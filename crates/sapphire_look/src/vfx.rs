@@ -30,7 +30,7 @@ use std::time::Duration;
 use glam::{Vec2, Vec3};
 
 pub use decal::VfxDecal;
-pub use mesh::{VfxDistortion, VfxMesh};
+pub use mesh::{VfxDistortion, VfxMesh, VfxMeshParticle};
 pub use sheet::{DRAWINGS_PER_SECOND, VfxAtlasId, VfxSheet, VfxSheetFrame, VfxSheetTiming, drawing_time};
 use stateless::{StatelessEmitter, StatelessInstance};
 
@@ -281,6 +281,11 @@ pub struct VfxStats {
     /// Effect meshes not drawn because the budget's cap was full, the lowest priority first, since the
     /// simulation began.
     pub dropped_meshes: u64,
+    /// Mesh particles written into the last frame (M6 N7): live particles of emitters that draw as meshes.
+    pub mesh_particles: u32,
+    /// Mesh particles not written because the budget's cap had no room for their effect when it was admitted, at its
+    /// first frame, since the simulation began, once a frame each. A stopped effect's (M6 N10) are neither.
+    pub dropped_mesh_particles: u64,
     /// Ground decals drawn (M5 L7).
     pub decals: u32,
     /// Ground decals not drawn because the budget's cap was full, the lowest priority first, since the
@@ -388,6 +393,15 @@ impl VfxBound {
         }
     }
 
+    /// Grows it to hold `particle`'s shape (M6 N7), as [`Self::hold_mesh`] does a mesh's.
+    pub fn hold_mesh_particle(&mut self, particle: &VfxMeshParticle) {
+        // The renderer's sanitizing: no scale below 0, and NaN 0.
+        let scale = particle.scale.max(0.0);
+        if particle.rotation.is_finite() {
+            self.hold(particle.position, MESH_REACH * scale);
+        }
+    }
+
     /// Grows it to hold `decal`'s quad on the ground, turned any way about its place: its shape's bounds moved out
     /// by the most noise allowed and its smoothing's margin ([`decal::DECAL_NOISE_SHARE`],
     /// [`decal::DECAL_EDGE_MARGIN`] and its share, the renderer's own), as the renderer packs it. Everything the
@@ -438,6 +452,8 @@ pub struct VfxOwners {
     pub distortions: Vec<u16>,
     /// Stateless instances' (M6 N8b).
     pub stateless: Vec<u16>,
+    /// Mesh particles' (M6 N7).
+    pub mesh_particles: Vec<u16>,
 }
 
 impl VfxOwners {
@@ -449,6 +465,7 @@ impl VfxOwners {
         self.decals.clear();
         self.distortions.clear();
         self.stateless.clear();
+        self.mesh_particles.clear();
     }
 
     /// The owners of a list `len` long, from `owners`: `None` where they aren't as long as it.
@@ -476,6 +493,9 @@ pub struct VfxFrame {
     /// [`Self::stateless_emitters`], its particles drawn on the GPU from its seed and its age alone. None costs the
     /// renderer nothing.
     pub stateless: Vec<StatelessInstance>,
+    /// Mesh particles (M6 N7), in the order their effects started: each a live particle drawn as a generated shape.
+    /// None costs the renderer nothing more than the meshes' part it already holds.
+    pub mesh_particles: Vec<VfxMeshParticle>,
     /// Each live effect's bound this frame (M6 E1), in the order the effects started: one an effect, empty where
     /// it draws nothing this frame. A frame written by hand may leave them out, and draws whole.
     pub effects: Vec<VfxBound>,
@@ -498,6 +518,7 @@ impl VfxFrame {
         self.distortions.clear();
         self.stateless_emitters.clear();
         self.stateless.clear();
+        self.mesh_particles.clear();
         self.effects.clear();
         self.owners.clear();
         self.appended_from = None;
@@ -516,6 +537,7 @@ impl VfxFrame {
             distortions,
             stateless_emitters,
             stateless,
+            mesh_particles,
             effects,
             owners,
             ..
@@ -533,6 +555,7 @@ impl VfxFrame {
         grow(effects, meshes, &owners.meshes, VfxBound::hold_mesh);
         grow(effects, decals, &owners.decals, VfxBound::hold_decal);
         grow(effects, distortions, &owners.distortions, |bound, bend| bound.hold_mesh(&bend.mesh));
+        grow(effects, mesh_particles, &owners.mesh_particles, VfxBound::hold_mesh_particle);
         grow(effects, stateless, &owners.stateless, |bound, instance| {
             if let Some(emitter) = stateless_emitters.get(instance.emitter() as usize) {
                 bound.hold_stateless(&emitter.emitter, instance);
@@ -548,6 +571,7 @@ impl VfxFrame {
             && self.decals.is_empty()
             && self.distortions.is_empty()
             && self.stateless.is_empty()
+            && self.mesh_particles.is_empty()
     }
 }
 

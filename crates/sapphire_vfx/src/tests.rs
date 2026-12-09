@@ -16,6 +16,7 @@ use crate::{
 mod events;
 mod forces;
 mod levels;
+mod meshes;
 mod strips;
 
 const TICK: f32 = 1.0 / 60.0;

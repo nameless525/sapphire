@@ -234,6 +234,12 @@ impl EffectPlayer {
         self.shown.library.has_banded()
     }
 
+    /// Whether its library has mesh particles in banded light (M6 N7): the meshes' banded variant, declared as
+    /// [`Self::has_banded`] is.
+    pub(crate) fn has_banded_meshes(&self) -> bool {
+        self.shown.library.has_banded_meshes()
+    }
+
     fn write(&mut self) {
         self.world.write_frame(&mut self.frame, 1.0);
     }
@@ -245,6 +251,7 @@ impl EffectPlayer {
             sprites,
             ribbon_points,
             meshes,
+            mesh_particles,
             decals,
             distortions,
             stateless_emitters,
@@ -257,6 +264,7 @@ impl EffectPlayer {
         frame.sprites.clone_from(sprites);
         frame.ribbon_points.clone_from(ribbon_points);
         frame.meshes.clone_from(meshes);
+        frame.mesh_particles.clone_from(mesh_particles);
         frame.decals.clone_from(decals);
         frame.distortions.clone_from(distortions);
         frame.stateless_emitters.clone_from(stateless_emitters);

@@ -268,6 +268,39 @@ fn strips_and_their_drops_allocate_nothing_once_warmed() {
     assert!(frame.stats.strips > 0 && world.stats().dropped_ribbon_points > 0, "{:?}", frame.stats);
 }
 
+/// Mesh particles (M6 N7) take their own streams, make their cap's room and write their frame with nothing from the
+/// heap: the shipped `ice_shards` and `petal_burst` played by turns under Mobile-Low's cap of 48, which they overflow,
+/// one owner frozen now and then.
+#[test]
+fn mesh_particles_and_their_drops_allocate_nothing_once_warmed() {
+    let shipped = EffectLibrary::default_effects();
+    let [ice, petals] = ["ice_shards", "petal_burst"].map(|name| shipped.find(name).expect("shipped"));
+    let mut world = VfxWorld::new(shipped, VfxBudget::MOBILE_LOW, 7);
+    let mut frame = VfxFrame::default();
+    let runner = OwnerId(1);
+    let mut tick = 0_u32;
+    let mut play = |world: &mut VfxWorld, frame: &mut VfxFrame, ticks: u32| {
+        for _ in 0..ticks {
+            let frozen = (tick % 90) < 6;
+            let held = [(runner, 0.0)];
+            let owners: &[(OwnerId, f32)] = if frozen { &held } else { &[] };
+            if tick.is_multiple_of(20) {
+                let at = Vec3::new((tick / 20 % 6) as f32, 1.0, 0.0);
+                world.spawn(if tick.is_multiple_of(40) { ice } else { petals }, runner, Placement::at(at));
+            }
+            world.advance(&OwnerSteps { world: TICK, owners });
+            world.write_frame(frame, 0.5);
+            tick += 1;
+        }
+    };
+    play(&mut world, &mut frame, 720);
+    let peak = world.stats();
+    let ((), counts) = count_in_scope(|| play(&mut world, &mut frame, 720));
+    assert_eq!(counts.allocations, 0, "after warming, {peak:?}");
+    let stats = world.stats();
+    assert!(frame.stats.mesh_particles > 0 && stats.dropped_mesh_particles > 0, "{:?}", frame.stats);
+}
+
 /// A burst of 120 that all die in one step, each firing an event: far past any tier's cap.
 const DEATH_FLOOD: &str = r#"(
     type: "sapphire::vfx::EffectLibrary",

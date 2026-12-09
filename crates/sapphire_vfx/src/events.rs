@@ -19,7 +19,10 @@ use bevy_reflect::{Reflect, ReflectDeserialize, ReflectSerialize};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
-use crate::document::{Effect, MAX_EMITTERS, Problem, Spawn, require, share_ok};
+use crate::document::{
+    BOUND_STEP, Effect, MAX_EMITTER_MESH_PARTICLES, MAX_EMITTERS, MOST_ROOMED_LIFE, Problem, Spawn, require,
+    share_ok,
+};
 use crate::rng::{Rng, mix};
 
 /// The most events an emitter has.
@@ -155,7 +158,10 @@ fn place_of(effect: &Effect, name: &str) -> Option<usize> {
 
 /// What's wrong with `effect`'s events as a whole, its emitters each valid: the place of the emitter at fault, and
 /// its field. An event naming no emitter of the effect, or a stateless one; a sub-emitter that isn't a burst,
-/// waits, or draws strips; events that lead back where they started, or nest past [`MAX_EVENT_DEPTH`].
+/// waits, or draws strips; events that lead back where they started, or nest past [`MAX_EVENT_DEPTH`]; a mesh
+/// sub-emitter whose parents can keep more of its particles alive than [`MAX_EMITTER_MESH_PARTICLES`] or live past
+/// [`MOST_ROOMED_LIFE`] or repeat past [`MOST_COUNTED_INTERVAL`](crate::MOST_COUNTED_INTERVAL), up the chain, or mesh
+/// emitters that together can keep more (M6 N7), so every tier's cap can draw any one effect's mesh particles whole.
 pub(crate) fn effect_problem(effect: &Effect) -> Result<(), (usize, Problem)> {
     let emitters = &effect.emitters;
     for (place, emitter) in emitters.iter().enumerate() {
@@ -194,7 +200,65 @@ pub(crate) fn effect_problem(effect: &Effect) -> Result<(), (usize, Problem)> {
             return Err((place, ("events", "events chain at most 2 deep")));
         }
     }
+    // M6 N7: the most of each mesh emitter's particles alive at once, from its parents' births up its chain, and of
+    // the effect's together: at most Mobile-Low's cap each, and all of them. After the walk above, so the chains it
+    // follows end.
+    let mut together = 0_u64;
+    for (place, emitter) in emitters.iter().enumerate().take(MAX_EMITTERS) {
+        if !emitter.render.is_mesh() {
+            continue;
+        }
+        let alive = most_alive(effect, place);
+        let cap = u64::from(MAX_EMITTER_MESH_PARTICLES);
+        if !alive.is_some_and(|alive| alive <= cap) {
+            let why = "a mesh sub-emitter keeps at most 48 alive, the bursts its parents can fire in its longest life, \
+                       and its parents and theirs live at most 240 s and repeat at most every 60 s";
+            return Err((place, ("render", why)));
+        }
+        together = together.saturating_add(alive.unwrap_or(u64::MAX));
+        if together > cap {
+            return Err((place, ("render", "an effect's mesh emitters keep at most 48 alive together")));
+        }
+    }
     Ok(())
+}
+
+/// The most particles the emitter at `place` keeps alive at once (M6 N7): those born within its longest life
+/// ([`births_within`]). `None` past what can be counted, for a parent or theirs living past [`MOST_ROOMED_LIFE`] or
+/// repeating past [`MOST_COUNTED_INTERVAL`](crate::MOST_COUNTED_INTERVAL), or for events nesting past
+/// [`MAX_EVENT_DEPTH`].
+pub(crate) fn most_alive(effect: &Effect, place: usize) -> Option<u64> {
+    births_within(effect, place, f64::from(effect.emitters[place].lifetime.1), 0)
+}
+
+/// The most particles the emitter at `place` births on the steps ending within any `window` seconds, saturating (M6
+/// N7). A root emitter's are its spawn's ([`EmitterDesc::births_within`](crate::EmitterDesc::births_within)). A
+/// sub-emitter's are its burst for each of its events of each parent particle that can fire in the window: a particle
+/// fires each event once, on a step within its life and a step ([`BOUND_STEP`]), so those born in the window or in the
+/// parent's longest life and a step before it. Up the chain each window grows by a parent's longest life and a step.
+/// `None` past what can be counted, for a parent living past [`MOST_ROOMED_LIFE`] or repeating past
+/// [`MOST_COUNTED_INTERVAL`](crate::MOST_COUNTED_INTERVAL) (past what the bound was searched to), or `depth` past
+/// [`MAX_EVENT_DEPTH`] (an effect not yet checked whole, whose events may loop).
+fn births_within(effect: &Effect, place: usize, window: f64, depth: usize) -> Option<u64> {
+    if depth > MAX_EVENT_DEPTH {
+        return None;
+    }
+    let emitter = &effect.emitters[place];
+    let own = emitter.births_within(window)?;
+    let mut fired = None::<u64>;
+    for (parent, other) in effect.emitters.iter().enumerate() {
+        let events = other.events.iter().filter(|event| event.emitter == emitter.name).count() as u64;
+        if events > 0 {
+            if other.lifetime.1 > MOST_ROOMED_LIFE || !other.counted_interval_ok() {
+                return None;
+            }
+            let reach = window + f64::from(other.lifetime.1) + BOUND_STEP;
+            let parents = births_within(effect, parent, reach, depth + 1)?;
+            fired =
+                Some(fired.unwrap_or(0).saturating_add(parents.saturating_mul(own).saturating_mul(events)));
+        }
+    }
+    Some(fired.unwrap_or(own))
 }
 
 /// The longest chain of events below the emitter at `place`, or the place of the emitter the walk met again: one

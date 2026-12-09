@@ -22,7 +22,7 @@ use crate::curve::{Curve, MAX_KEYS};
 use crate::decal::{DecalLayerDesc, MAX_DECAL_LAYERS};
 use crate::events::{MAX_EVENTS, ParticleEvent, effect_problem};
 use crate::forces::{Force, Ground, MAX_FORCES};
-use crate::mesh::{MAX_MESH_LAYERS, MeshLayerDesc};
+use crate::mesh::{MAX_MESH_LAYERS, MeshLayerDesc, MeshShape};
 
 /// The shipped effects (see [`EffectLibrary::default_effects`]).
 const DEFAULT_EFFECTS: &str = include_str!("../default_effects.ron");
@@ -259,8 +259,43 @@ pub const MAX_BEAM_JITTER: f32 = 8.0;
 /// ([`VfxBudget::MOBILE_LOW`](crate::VfxBudget::MOBILE_LOW)), so every tier can draw any one emitter's strips whole.
 pub const MAX_STRIP_POINTS: u32 = 384;
 
-/// How an emitter's particles draw (M6 N6): as quads, the default, or joined into strips through the ribbons' path.
-/// A strip is light, as a trail is: its emitter's `light` stays emissive, and it shows no `sheet` or `shape`.
+/// The most mesh particles an emitter keeps alive at once (M6 N7): Mobile-Low's cap on a frame's
+/// ([`VfxBudget::MOBILE_LOW`](crate::VfxBudget::MOBILE_LOW)), so every tier can draw any one emitter's whole.
+pub const MAX_EMITTER_MESH_PARTICLES: u32 = 48;
+
+/// The longest step the bounds on particles alive assume (M6 N7): the simulation's fixed tick
+/// (`sapphire_time::TICK_SECONDS`, which a test holds this to). Births land at the ends of steps, so those within a
+/// window cover up to a step more of spawn time; an owner's clock run faster than the world's steps further.
+pub(crate) const BOUND_STEP: f64 = 1.0 / 60.0;
+
+/// How far over its quotient a repeat's count of intervals in a window is taken, relative (M6 N7). The world counts in
+/// f32: a value written in decimals rounds (17/60 s, say), a particle's age summed a tick at a time outlives its life
+/// by more than a step past about three minutes, and a repeat's countdown rounds by up to half an ulp of its interval a
+/// step, so runs early, by about a step an interval past a minute. A search of that arithmetic at steps of the fixed
+/// tick, under [`MOST_ROOMED_LIFE`] and [`MOST_COUNTED_INTERVAL`], found no interval and life written to two or three
+/// decimals that keeps more alive than this margin's bound. Searched, not proved: past what was searched (other values,
+/// a sub-emitter's chain, or an owner's clock slowed over most of a long life, whose shorter steps round more) a repeat
+/// can keep a burst more for a step, which the world's guard drops whole.
+pub(crate) const BOUND_MARGIN: f64 = 1e-4;
+
+/// The longest a mesh or strip emitter's particles live, in seconds, and those of a mesh sub-emitter's parents and
+/// theirs (M6 N7): the lives `BOUND_MARGIN` was searched to, at steps of the fixed tick. Near five minutes a
+/// particle's age, summed a tick at a time in f32, outlives its life by nearly three steps, past what the margin
+/// covers; a document refuses longer, by `render`. A slowed clock's shorter steps round more, so held over most of a
+/// long life they can keep a burst more within it, which the world's guard drops whole.
+pub const MOST_ROOMED_LIFE: f32 = 240.0;
+
+/// The longest interval of a mesh or strip emitter's `Repeat`, in seconds, and of a mesh sub-emitter's parents' and
+/// theirs (M6 N7): the intervals `BOUND_MARGIN` was searched to, at steps of the fixed tick. A repeat's countdown
+/// rounds by up to half an ulp of its interval a step, which past about a minute adds up to a step an interval, past
+/// what the margin covers; a document refuses longer, by `render`. A slowed clock's shorter steps round more often an
+/// interval, so held over most of a long life they can keep a burst more within it, which the world's guard drops
+/// whole.
+pub const MOST_COUNTED_INTERVAL: f32 = 60.0;
+
+/// How an emitter's particles draw (M6 N6): as quads, the default, joined into strips through the ribbons' path, or
+/// as meshes (M6 N7). A strip is light, as a trail is: its emitter's `light` stays emissive, and it shows no `sheet`
+/// or `shape`.
 #[derive(Reflect, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[reflect(Serialize, Deserialize)]
 pub enum Render {
@@ -289,6 +324,40 @@ pub enum Render {
         #[serde(default)]
         jitter: f32,
     },
+    /// Each particle a generated `shape` (M6 N7): an effect mesh's, or a small solid for debris (`Shard`, `Petal`,
+    /// `Chip`), drawn as wide as its quad would be (the shape's metre at twice its size), in its colour and opacity,
+    /// turning as `align` says at `spin` radians a second, each particle's from the range. Unlit, as a mesh layer
+    /// is, unless its emitter's `light` is `Banded`. Its particles draw from random numbers of their own, so adding
+    /// a mesh emitter to an effect moves none of its other particles. It shows no `sheet` or `shape`.
+    Mesh {
+        shape: MeshShape,
+        #[serde(default, skip_serializing_if = "is_still")]
+        spin: Range,
+        #[serde(default, skip_serializing_if = "MeshAlign::is_tumble")]
+        align: MeshAlign,
+    },
+}
+
+/// How a mesh particle turns (M6 N7, [`Render::Mesh`]).
+#[derive(Reflect, Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[reflect(Serialize, Deserialize)]
+pub enum MeshAlign {
+    /// From a turn of its own, about an axis of its own: debris, petals.
+    #[default]
+    Tumble,
+    /// Its +Y along its velocity, rolling about it: a shard flying point first.
+    Velocity,
+}
+
+/// Whether a mesh's spin is none, which it writes by leaving it out.
+fn is_still(spin: &Range) -> bool {
+    *spin == (0.0, 0.0)
+}
+
+impl MeshAlign {
+    fn is_tumble(&self) -> bool {
+        *self == Self::Tumble
+    }
 }
 
 impl Render {
@@ -300,6 +369,12 @@ impl Render {
     #[must_use]
     pub fn is_strip(&self) -> bool {
         matches!(self, Self::Ribbon { .. } | Self::Beam { .. })
+    }
+
+    /// Whether its particles draw as meshes (M6 N7), through the effect meshes' family, not as quads or strips.
+    #[must_use]
+    pub fn is_mesh(&self) -> bool {
+        matches!(self, Self::Mesh { .. })
     }
 }
 
@@ -416,8 +491,9 @@ pub struct EmitterDesc {
     /// where it has none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub events: Vec<ParticleEvent>,
-    /// How its particles draw (M6 N6): as quads, left out, or joined into a ribbon or beams through the ribbons'
-    /// path. A strip takes no painted sheet and no light but its own.
+    /// How its particles draw (M6 N6): as quads, left out, joined into a ribbon or beams through the ribbons' path,
+    /// or as meshes (M6 N7). A strip takes no painted sheet and no light but its own; a mesh no painted sheet and no
+    /// light but its own or banded.
     #[serde(default, skip_serializing_if = "Render::is_sprite")]
     pub render: Render,
 }
@@ -720,12 +796,24 @@ impl EffectLibrary {
         self.effects.get(usize::from(id.0))
     }
 
-    /// Whether any of its effects has a mesh layer that draws light: what a scene declares so the renderer builds
-    /// the mesh family ahead (M5 L5), and builds none of it otherwise. A layer that only bends the picture (M5
-    /// L6) isn't one.
+    /// Whether any of its effects has a mesh layer that draws light, or an emitter whose particles draw as meshes (M6
+    /// N7): what a scene declares so the renderer builds the mesh family ahead (M5 L5), and builds none of it
+    /// otherwise. A layer that only bends the picture (M5 L6) isn't one.
     #[must_use]
     pub fn has_meshes(&self) -> bool {
         self.effects.iter().flat_map(|effect| &effect.meshes).any(MeshLayerDesc::has_color)
+            || self.emitters().any(|emitter| emitter.render.is_mesh())
+    }
+
+    /// Whether any of its emitters draws mesh particles in banded light (M6 N7): what a scene declares so the renderer
+    /// builds the mesh family's banded variant ahead, and builds none of it otherwise.
+    #[must_use]
+    pub fn has_banded_meshes(&self) -> bool {
+        self.emitters().any(|emitter| emitter.render.is_mesh() && emitter.light == Light::Banded)
+    }
+
+    fn emitters(&self) -> impl Iterator<Item = &EmitterDesc> {
+        self.effects.iter().flat_map(|effect| &effect.emitters)
     }
 
     /// Whether any of its effects has a mesh layer that bends the picture: what a scene declares so the renderer
@@ -791,8 +879,8 @@ impl EffectLibrary {
         else {
             return false;
         };
-        // A strip shows no sheet (M6 N6).
-        if sheet.is_some() && emitter.render.is_strip() {
+        // A strip or a mesh shows no sheet (M6 N6, N7).
+        if sheet.is_some() && (emitter.render.is_strip() || emitter.render.is_mesh()) {
             return false;
         }
         emitter.sheet = sheet;
@@ -819,8 +907,11 @@ impl EffectLibrary {
         if emitter.is_stateless() && (light == Light::Banded || step.is_some()) {
             return false;
         }
-        // A strip is light (M6 N6): it takes a step, never another light.
+        // A strip is light (M6 N6): it takes a step, never another light. A mesh (M6 N7) is light or banded.
         if emitter.render.is_strip() && light != Light::Emissive {
+            return false;
+        }
+        if emitter.render.is_mesh() && light == Light::Lit {
             return false;
         }
         emitter.light = light;
@@ -828,11 +919,12 @@ impl EffectLibrary {
         true
     }
 
-    /// Whether any of its emitters takes banded light (M6 N5): what a scene declares so the renderer builds the
-    /// sprites' banded variant ahead, and builds none of it otherwise.
+    /// Whether any of its emitters' quads take banded light (M6 N5): what a scene declares so the renderer builds the
+    /// sprites' banded variant ahead, and builds none of it otherwise. A banded mesh emitter's are
+    /// [`Self::has_banded_meshes`].
     #[must_use]
     pub fn has_banded(&self) -> bool {
-        self.effects.iter().flat_map(|effect| &effect.emitters).any(|emitter| emitter.light == Light::Banded)
+        self.emitters().any(|emitter| emitter.light == Light::Banded && !emitter.render.is_mesh())
     }
 }
 
@@ -1071,14 +1163,48 @@ impl EmitterDesc {
         if self.render.is_strip() {
             self.strip_problem()?;
         }
+        if let Render::Mesh { spin, .. } = self.render {
+            self.mesh_problem(spin)?;
+        }
         Ok(())
     }
 
+    /// What a mesh emitter can't do (M6 N7): be stateless, take a lit quad's light or a sheet, spawn along a move
+    /// (whose particles can't be counted), live past [`MOST_ROOMED_LIFE`] or repeat past [`MOST_COUNTED_INTERVAL`], or
+    /// keep more alive at once than [`MAX_EMITTER_MESH_PARTICLES`].
+    fn mesh_problem(&self, spin: Range) -> Result<(), Problem> {
+        require(range_ok(spin), "render", "a mesh's `spin` must be (low, high), finite and in order")?;
+        require(!self.is_stateless(), "sim", "a stateless emitter draws quads, never meshes")?;
+        require(self.light != Light::Lit, "light", "a mesh is unlit or banded: `Lit` is a quad's")?;
+        require(self.sheet.is_none(), "sheet", "a mesh shows no painted sheet")?;
+        require(
+            !matches!(self.spawn, Spawn::PerMeter { .. }),
+            "spawn",
+            "a mesh emitter's particles can't be counted along a move",
+        )?;
+        require(
+            self.lifetime.1 <= MOST_ROOMED_LIFE,
+            "render",
+            "a mesh emitter's particles live at most 240 s, as far as their count was searched",
+        )?;
+        require(
+            self.counted_interval_ok(),
+            "render",
+            "a mesh emitter repeats at most every 60 s, as far as its count was searched",
+        )?;
+        require(
+            self.most_alive().is_some_and(|alive| alive <= u64::from(MAX_EMITTER_MESH_PARTICLES)),
+            "render",
+            "an emitter keeps at most 48 mesh particles alive at once: fewer, or shorter lives",
+        )
+    }
+
     /// What a strip can't do (M6 N6): be stateless, take light or a sheet, spawn along a move (whose points can't be
-    /// counted), or draw more points at once than [`MAX_STRIP_POINTS`].
+    /// counted), live past [`MOST_ROOMED_LIFE`] or repeat past [`MOST_COUNTED_INTERVAL`] (M6 N7), or draw more points
+    /// at once than [`MAX_STRIP_POINTS`].
     fn strip_problem(&self) -> Result<(), Problem> {
         match &self.render {
-            Render::Sprite => {}
+            Render::Sprite | Render::Mesh { .. } => {}
             Render::Ribbon { width, uv } => {
                 curve_ok(width, "render")?;
                 require(width.never_negative(), "render", "a ribbon's `width` can't be negative")?;
@@ -1111,25 +1237,52 @@ impl EmitterDesc {
             "a strip's points can't be counted along a move",
         )?;
         require(
+            self.lifetime.1 <= MOST_ROOMED_LIFE,
+            "render",
+            "a strip emitter's particles live at most 240 s, as far as their count was searched",
+        )?;
+        require(
+            self.counted_interval_ok(),
+            "render",
+            "a strip emitter repeats at most every 60 s, as far as its count was searched",
+        )?;
+        require(
             self.strip_points().is_some_and(|points| points <= u64::from(MAX_STRIP_POINTS)),
             "render",
             "an emitter's strips draw at most 384 points at once: fewer particles alive, or fewer segments",
         )
     }
 
-    /// The most particles its spawn keeps alive at once (M6 N6), its longest life's worth, saturating: `None` for a
-    /// spawn along a move. A sub-emitter's count is its burst's, an event's worth.
+    /// The most particles its spawn keeps alive at once (M6 N6), its longest life's worth and a step's (M6 N7,
+    /// `births_within`), saturating: `None` for a spawn along a move. A sub-emitter's count is its burst's,
+    /// an event's worth.
     #[must_use]
     pub fn most_alive(&self) -> Option<u64> {
-        let life = f64::from(self.lifetime.1);
+        self.births_within(f64::from(self.lifetime.1))
+    }
+
+    /// The most particles its spawn births on the steps ending within any `window` seconds (M6 N7), saturating: a
+    /// burst's count, a rate's whole window and a step ([`BOUND_STEP`]) and one more, at most its `duration`'s and
+    /// one more, or a repeat's bursts that fit in the window and a step, their quotient taken [`BOUND_MARGIN`] over
+    /// against f32's rounding and drift, as far as that was searched at the fixed tick (lives to
+    /// [`MOST_ROOMED_LIFE`], intervals to [`MOST_COUNTED_INTERVAL`]). A step births what its whole span owed, so the
+    /// births on the steps within a window were owed over up to a step more. `None` for a spawn along a move. What
+    /// [`Self::most_alive`] is, over a particle's longest life, and what a sub-emitter's parents' bound is made of.
+    #[must_use]
+    pub(crate) fn births_within(&self, window: f64) -> Option<u64> {
+        let span = window + BOUND_STEP;
         Some(match self.spawn {
             Spawn::Burst { count } => u64::from(count),
-            // One more than a whole life's worth: a birth can land on the step a particle's life ends.
-            Spawn::Rate { per_second, .. } => {
-                ((f64::from(per_second) * life).ceil() as u64).saturating_add(1)
+            // One more than the span's worth: the owed fraction carried in can make a whole birth.
+            Spawn::Rate { per_second, duration } => {
+                let owed = |seconds: f64| ((f64::from(per_second) * seconds).ceil() as u64).saturating_add(1);
+                if duration > 0.0 { owed(span).min(owed(f64::from(duration))) } else { owed(span) }
             }
+            // The quotient a margin over: f32's rounding and drift mustn't make a window that holds a whole number
+            // of intervals, or just under, floor one short.
             Spawn::Repeat { count, interval, times } => {
-                let bursts = ((life / f64::from(interval)).floor() as u64).saturating_add(1);
+                let bursts =
+                    (((span / f64::from(interval)) * (1.0 + BOUND_MARGIN)).floor() as u64).saturating_add(1);
                 u64::from(count).saturating_mul(if times == 0 {
                     bursts
                 } else {
@@ -1140,6 +1293,12 @@ impl EmitterDesc {
         })
     }
 
+    /// Whether its spawn repeats no further apart than [`MOST_COUNTED_INTERVAL`] (M6 N7): what a counted emitter
+    /// (a mesh's or a strip's) and a mesh sub-emitter's parents and theirs keep to.
+    pub(crate) fn counted_interval_ok(&self) -> bool {
+        !matches!(self.spawn, Spawn::Repeat { interval, .. } if interval > MOST_COUNTED_INTERVAL)
+    }
+
     /// The most points its strips draw at once (M6 N6), from the most particles its spawn keeps alive
     /// ([`Self::most_alive`]): one a ribbon's particle, a beam's segments and one more each, saturating. `None` for a
     /// spawn along a move.
@@ -1147,7 +1306,7 @@ impl EmitterDesc {
     pub fn strip_points(&self) -> Option<u64> {
         let alive = self.most_alive()?;
         let each = match self.render {
-            Render::Sprite => 0,
+            Render::Sprite | Render::Mesh { .. } => 0,
             Render::Ribbon { .. } => 1,
             Render::Beam { segments, .. } => u64::from(segments) + 1,
         };
@@ -1390,7 +1549,9 @@ mod tests {
                 "ambient_embers",
                 "ambient_shrine_sparks",
                 "breath",
-                "breath_faint"
+                "breath_faint",
+                "ice_shards",
+                "petal_burst"
             ]
         );
         let trail = library.find("sword_trail").and_then(|id| library.effect(id)).expect("its trail");
@@ -1721,6 +1882,24 @@ mod tests {
         let burst = |count, render| EmitterDesc { spawn: Spawn::Burst { count }, render, ..emitter() };
         assert!(library_of(burst(MAX_STRIP_POINTS, ribbon(RibbonUv::Segment))).is_ok());
         assert!(library_of(burst(22, beam(16, 0.0))).is_ok(), "22 × 17 = 374");
+        // M6 N7: lives up to four minutes and repeats up to a minute apart, as far as the bounds were searched.
+        let lasting = |life| EmitterDesc { lifetime: (1.0, life), ..burst(8, ribbon(RibbonUv::Segment)) };
+        assert!(library_of(lasting(MOST_ROOMED_LIFE)).is_ok());
+        assert_eq!(
+            emitter_error(|bad| *bad = lasting(MOST_ROOMED_LIFE.next_up())),
+            "render",
+            "past four minutes"
+        );
+        let spaced = |interval| EmitterDesc {
+            spawn: Spawn::Repeat { count: 8, interval, times: 0 },
+            ..burst(8, ribbon(RibbonUv::Segment))
+        };
+        assert!(library_of(spaced(MOST_COUNTED_INTERVAL)).is_ok());
+        assert_eq!(
+            emitter_error(|bad| *bad = spaced(MOST_COUNTED_INTERVAL.next_up())),
+            "render",
+            "past a minute apart"
+        );
         for render in [ribbon(RibbonUv::Segment), beam(16, 0.0)] {
             let count = if render == beam(16, 0.0) { 23 } else { MAX_STRIP_POINTS + 1 };
             assert_eq!(
@@ -1737,7 +1916,7 @@ mod tests {
             render: ribbon(RibbonUv::Segment),
             ..emitter()
         };
-        assert_eq!(rate.strip_points(), Some(26), "the longest life's worth and one more");
+        assert_eq!(rate.strip_points(), Some(28), "the longest life's worth and a step's, and one more");
         let repeat = EmitterDesc {
             spawn: Spawn::Repeat { count: 2, interval: 0.125, times: 0 },
             lifetime: (0.25, 0.25),
@@ -1776,6 +1955,120 @@ mod tests {
             assert_eq!(strip, before, "a refused term changes nothing");
             assert!(strip.set_look(EffectId(0), 0, Light::Emissive, Some(Stepping::Twos)));
         }
+    }
+
+    fn shards(align: MeshAlign) -> Render {
+        Render::Mesh { shape: MeshShape::Shard, spin: (2.0, 6.0), align }
+    }
+
+    /// M6 N7: a mesh emitter takes only what a mesh particle can draw, and each refusal names its field: its spin,
+    /// a stateless emitter, a lit quad's light, a sheet, a spawn along a move, and more alive at once than
+    /// Mobile-Low's cap. It takes banded light and a step.
+    #[test]
+    fn a_mesh_emitter_takes_only_what_it_can_draw_and_each_refusal_is_named() {
+        let mesh = |render, light| EmitterDesc { render, light, ..emitter() };
+        let shapes = [
+            MeshShape::SlashArc,
+            MeshShape::Ring,
+            MeshShape::Column,
+            MeshShape::Dome,
+            MeshShape::Card,
+            MeshShape::Bolt,
+            MeshShape::Shard,
+            MeshShape::Petal,
+            MeshShape::Chip,
+        ];
+        assert_eq!(shapes.len(), sapphire_look::VfxMeshShape::ALL.len(), "every shape a mesh draws");
+        for shape in shapes {
+            for align in [MeshAlign::Tumble, MeshAlign::Velocity] {
+                for light in [Light::Emissive, Light::Banded] {
+                    let render = Render::Mesh { shape, spin: (0.0, 0.0), align };
+                    assert!(library_of(mesh(render, light)).is_ok(), "{shape:?} {align:?} {light:?}");
+                }
+            }
+        }
+        for spin in [(2.0, 1.0), (f32::NAN, 1.0), (0.0, f32::INFINITY)] {
+            let render = Render::Mesh { shape: MeshShape::Chip, spin, align: MeshAlign::Tumble };
+            assert_eq!(emitter_error(|bad| bad.render = render), "render", "{spin:?}");
+        }
+        type Edit = fn(&mut EmitterDesc);
+        let as_mesh = |bad: &mut EmitterDesc| bad.render = shards(MeshAlign::Tumble);
+        let refusals: [(&str, Edit); 4] = [
+            ("light", |bad| bad.light = Light::Lit),
+            ("sheet", |bad| bad.sheet = Some(AssetId::from_bytes([3; 16]))),
+            ("sim", |bad| bad.sim = Sim::Stateless),
+            ("spawn", |bad| bad.spawn = Spawn::PerMeter { per_meter: 4.0 }),
+        ];
+        for (field, edit) in refusals {
+            assert_eq!(
+                emitter_error(|bad| {
+                    as_mesh(bad);
+                    edit(bad);
+                }),
+                field
+            );
+        }
+        let burst = |count| EmitterDesc {
+            spawn: Spawn::Burst { count },
+            render: shards(MeshAlign::Tumble),
+            ..emitter()
+        };
+        assert!(library_of(burst(MAX_EMITTER_MESH_PARTICLES)).is_ok());
+        assert_eq!(
+            emitter_error(|bad| *bad = burst(MAX_EMITTER_MESH_PARTICLES + 1)),
+            "render",
+            "past Mobile-Low's cap"
+        );
+        // Lives up to four minutes and repeats up to a minute apart, as far as the bounds were searched.
+        let lasting = |life| EmitterDesc { lifetime: (1.0, life), ..burst(24) };
+        assert!(library_of(lasting(MOST_ROOMED_LIFE)).is_ok());
+        assert_eq!(
+            emitter_error(|bad| *bad = lasting(MOST_ROOMED_LIFE.next_up())),
+            "render",
+            "past four minutes"
+        );
+        let spaced =
+            |interval| EmitterDesc { spawn: Spawn::Repeat { count: 24, interval, times: 0 }, ..burst(24) };
+        assert!(library_of(spaced(MOST_COUNTED_INTERVAL)).is_ok());
+        assert_eq!(
+            emitter_error(|bad| *bad = spaced(MOST_COUNTED_INTERVAL.next_up())),
+            "render",
+            "past a minute apart"
+        );
+        let endless = EmitterDesc {
+            spawn: Spawn::Rate { per_second: 40.0, duration: 0.0 },
+            lifetime: (2.0, 2.0),
+            render: shards(MeshAlign::Velocity),
+            ..emitter()
+        };
+        assert!(library_of(endless.clone()).is_err(), "82 alive at once, with a step's births");
+        assert!(library_of(EmitterDesc { lifetime: (0.9, 1.15), ..endless }).is_ok(), "48 at most");
+    }
+
+    /// M6 N7: an emitter of mesh particles writes its shape, and its spin and turn where set, reads back as it was
+    /// (a library without one writes as it did, the N6 test above), takes a banded look but no sheet or lit look,
+    /// and is what a scene declares: the mesh family, and its banded variant only when banded.
+    #[test]
+    fn a_mesh_emitter_round_trips_and_declares_its_family() {
+        let plain = library_of(emitter()).expect("valid");
+        assert!(!plain.has_meshes() && !plain.has_banded_meshes());
+        let still = Render::Mesh { shape: MeshShape::Petal, spin: (0.0, 0.0), align: MeshAlign::Tumble };
+        let still = library_of(EmitterDesc { render: still, ..emitter() }).expect("valid");
+        let text = still.to_ron().expect("written");
+        assert!(text.contains("shape: Petal") && !text.contains("align"), "{text}");
+        assert_eq!(EffectLibrary::from_ron(&text).expect("reads"), still);
+        let mut mesh =
+            library_of(EmitterDesc { render: shards(MeshAlign::Velocity), ..emitter() }).expect("valid");
+        let text = mesh.to_ron().expect("written");
+        assert!(text.contains("render: Mesh(") && text.contains("align: Velocity"), "{text}");
+        assert_eq!(EffectLibrary::from_ron(&text).expect("reads"), mesh);
+        assert!(mesh.has_meshes() && !mesh.has_banded_meshes() && !mesh.has_banded());
+        let before = mesh.clone();
+        assert!(!mesh.set_sheet(EffectId(0), 0, Some(AssetId::from_bytes([3; 16]))));
+        assert!(!mesh.set_look(EffectId(0), 0, Light::Lit, None));
+        assert_eq!(mesh, before, "a refused term changes nothing");
+        assert!(mesh.set_look(EffectId(0), 0, Light::Banded, Some(Stepping::Twos)));
+        assert!(mesh.has_banded_meshes() && !mesh.has_banded(), "a banded mesh isn't a banded quad");
     }
 
     /// An emitter called `name` whose particles fire `events`, each `(trigger, sub-emitter)`.
@@ -1857,6 +2150,135 @@ mod tests {
             events_error(vec![firing("sparks", &[(Death, "embers")]), strip]),
             (part("embers"), "render")
         );
+        // M6 N7: a mesh sub-emitter keeps at most Mobile-Low's cap alive, its burst for each event its parents can
+        // fire within its longest life. Under a burst that's every parent: 40 sparks each firing ten chips keep 400,
+        // four keep 40, and four firing at birth and at death 80.
+        let chips = EmitterDesc {
+            spawn: Spawn::Burst { count: 10 },
+            render: Render::Mesh { shape: MeshShape::Chip, spin: (1.0, 2.0), align: MeshAlign::Tumble },
+            ..sub("chips")
+        };
+        let sparks = |count, events: &[(EventTrigger, &str)]| EmitterDesc {
+            spawn: Spawn::Burst { count },
+            ..firing("sparks", events)
+        };
+        assert_eq!(
+            events_error(vec![sparks(40, &[(Death, "chips")]), chips.clone()]),
+            (part("chips"), "render")
+        );
+        assert!(ok(vec![sparks(4, &[(Death, "chips")]), chips.clone()]));
+        assert_eq!(
+            events_error(vec![sparks(4, &[(Birth, "chips"), (Death, "chips")]), chips.clone()]),
+            (part("chips"), "render")
+        );
+        // A parent that keeps spawning fires all through a chip's life. Ten sparks a second living up to 0.5 s keep 7
+        // alive (a step's births more), but a chip alive now was fired within the last 3 s and a step, by a spark
+        // born within 0.5 s and a step before that, of 37: ten chips each keep 370, refused, and one each 37. A pulse
+        // of four sparks every quarter second fires 60 in that time.
+        let long_chips =
+            |count| EmitterDesc { spawn: Spawn::Burst { count }, lifetime: (2.0, 3.0), ..chips.clone() };
+        let brief =
+            |spawn| EmitterDesc { spawn, lifetime: (0.25, 0.5), ..firing("sparks", &[(Death, "chips")]) };
+        let rate = brief(Spawn::Rate { per_second: 10.0, duration: 0.0 });
+        assert_eq!(rate.most_alive(), Some(7));
+        assert_eq!(events_error(vec![rate.clone(), long_chips(10)]), (part("chips"), "render"));
+        assert!(ok(vec![rate, long_chips(1)]));
+        let pulse = brief(Spawn::Repeat { count: 4, interval: 0.25, times: 0 });
+        assert_eq!(events_error(vec![pulse, long_chips(1)]), (part("chips"), "render"));
+        // Up a chain the window grows by each parent's life and a step: four sparks a second living 0.5 s, each
+        // firing three embers that live 0.5 s and fire a chip living 3 s. A chip alive now came from a spark born
+        // within about 4 s, of 18: 54 chips, refused; two embers each, 36.
+        let chain = |embers| {
+            vec![
+                EmitterDesc {
+                    spawn: Spawn::Rate { per_second: 4.0, duration: 0.0 },
+                    lifetime: (0.5, 0.5),
+                    ..firing("sparks", &[(Death, "embers")])
+                },
+                EmitterDesc {
+                    spawn: Spawn::Burst { count: embers },
+                    lifetime: (0.5, 0.5),
+                    ..firing("embers", &[(Death, "chips")])
+                },
+                EmitterDesc { lifetime: (3.0, 3.0), ..long_chips(1) },
+            ]
+        };
+        assert_eq!(events_error(chain(3)), (part("chips"), "render"));
+        assert!(ok(chain(2)));
+        // Births land at the ends of steps, so a step's more spawn time is alive than a life's (three, at 60 Hz): a
+        // pulse of 30 every half second living 0.49 s keeps 60 alive on the step its first gap is short; one of 48
+        // every 0.21 s living 0.205 s keeps 96 on every other burst; 600 a second living 0.07 s keep 50. A pulse of 24
+        // every half second keeps 48 at most, which passes.
+        let pulse = |count, interval, life| EmitterDesc {
+            spawn: Spawn::Repeat { count, interval, times: 0 },
+            lifetime: (life, life),
+            render: chips.render.clone(),
+            ..firing("ice", &[])
+        };
+        let rate = EmitterDesc {
+            spawn: Spawn::Rate { per_second: 600.0, duration: 0.0 },
+            lifetime: (0.07, 0.07),
+            ..pulse(1, 1.0, 0.07)
+        };
+        for (desc, most) in [(pulse(30, 0.5, 0.49), 60), (pulse(48, 0.21, 0.205), 96), (rate, 50)] {
+            assert!(
+                desc.most_alive().is_some_and(|bound| bound >= most),
+                "{:?}: {:?}",
+                desc.spawn,
+                desc.most_alive()
+            );
+            assert_eq!(events_error(vec![desc]), (part("ice"), "render"));
+        }
+        assert!(ok(vec![pulse(24, 0.5, 0.49)]));
+        // A window that holds a whole number of intervals in f32's rounding holds them all: 16 every 17 ticks living
+        // 50 keep 64 alive four bursts in, which a quotient floored a hair short bounded at 48.
+        let edge = pulse(16, 17.0 / 60.0, 50.0 / 60.0);
+        assert!(edge.most_alive().is_some_and(|bound| bound >= 64), "{:?}", edge.most_alive());
+        assert_eq!(events_error(vec![edge]), (part("ice"), "render"));
+        // And f32's drift: six every 4.75 s living 33.233 s keep eight bursts alive for a step, the countdown early
+        // and the ages late, which a margin of 1e-6 counted as seven (42). The margin counts eight, at the cap.
+        let drift = pulse(6, 4.75, 33.233);
+        assert_eq!(drift.most_alive(), Some(48));
+        assert!(ok(vec![drift]));
+        // A mesh sub-emitter's parents keep to the same, as far as its bound was searched.
+        let lasting = |life| EmitterDesc { lifetime: (1.0, life), ..firing("sparks", &[(Death, "chips")]) };
+        assert!(ok(vec![lasting(MOST_ROOMED_LIFE), long_chips(1)]));
+        assert_eq!(
+            events_error(vec![lasting(MOST_ROOMED_LIFE.next_up()), long_chips(1)]),
+            (part("chips"), "render")
+        );
+        let spaced = |interval| EmitterDesc {
+            spawn: Spawn::Repeat { count: 4, interval, times: 0 },
+            ..firing("sparks", &[(Death, "chips")])
+        };
+        assert!(ok(vec![spaced(MOST_COUNTED_INTERVAL), long_chips(1)]));
+        assert_eq!(
+            events_error(vec![spaced(MOST_COUNTED_INTERVAL.next_up()), long_chips(1)]),
+            (part("chips"), "render")
+        );
+        // And theirs: a spark's parent past either limit leaves the chips uncounted too.
+        let grand = |life| EmitterDesc { lifetime: (1.0, life), ..firing("embers", &[(Death, "sparks")]) };
+        let middle =
+            EmitterDesc { spawn: Spawn::Burst { count: 1 }, ..firing("sparks", &[(Death, "chips")]) };
+        assert!(ok(vec![grand(MOST_ROOMED_LIFE), middle.clone(), long_chips(1)]));
+        assert_eq!(
+            events_error(vec![grand(MOST_ROOMED_LIFE.next_up()), middle, long_chips(1)]),
+            (part("chips"), "render")
+        );
+        // A rate that runs for a while is a short burst: 320 a second for 0.125 s, living 3 s, births 41 at most.
+        let brief =
+            EmitterDesc { spawn: Spawn::Rate { per_second: 320.0, duration: 0.125 }, ..pulse(1, 1.0, 3.0) };
+        assert_eq!(brief.most_alive(), Some(41));
+        assert!(ok(vec![brief]));
+        // An effect's mesh emitters keep at most the cap together, so a tier draws any one effect's whole: two of
+        // 24 pass, and two of 25 are refused at the second.
+        let shards = |name, count| EmitterDesc {
+            spawn: Spawn::Burst { count },
+            render: chips.render.clone(),
+            ..firing(name, &[])
+        };
+        assert!(ok(vec![shards("ice", 24), shards("glass", 24)]));
+        assert_eq!(events_error(vec![shards("ice", 25), shards("glass", 25)]), (part("glass"), "render"));
         let late = EmitterDesc { delay: 0.1, ..sub("embers") };
         assert_eq!(
             events_error(vec![firing("sparks", &[(Death, "embers")]), late]),

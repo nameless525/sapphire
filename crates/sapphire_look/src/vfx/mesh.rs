@@ -42,6 +42,17 @@ pub enum VfxMeshShape {
     /// edges, fading in from the cloud at its top, the forks narrowing to points. `u` runs down each, top to foot,
     /// `v` across.
     Bolt,
+    /// A crystal shard (M6 N7): a closed solid a metre long up +Y, a pentagonal bipyramid round the Y axis, its
+    /// longer point up, a little uneven so a tumbling one shows its facets. Its faces are wound counter-clockwise
+    /// seen from outside ([`Self::is_solid`]). Debris: ice, glass. `u` round it, `v` down it.
+    Shard,
+    /// A petal (M6 N7): an open card a metre long up +Y and about half as wide, pointed at its tip, its base
+    /// narrower, cupped across and curled back along its length toward +Z, so it catches light as it turns. `u`
+    /// across it, `v` from its base up.
+    Petal,
+    /// A chip of stone (M6 N7): a closed solid, an uneven octahedron flatter than it is broad, about a metre across in
+    /// X and Z and half that in Y, wound as [`Self::Shard`]. Debris: rock, rubble. `u` and `v` across it in X and Z.
+    Chip,
 }
 
 /// A vertex of a shape (`VfxMeshVertex` in `vfx_mesh.wgsl`), as it uploads.
@@ -89,11 +100,29 @@ const FORK_SEGMENTS: u16 = 8;
 const RIBBON: [(f32, f32); 3] = [(0.0, 0.0), (0.5, 1.0), (1.0, 0.0)];
 
 impl VfxMeshShape {
-    pub const ALL: [Self; 6] = [Self::SlashArc, Self::Ring, Self::Column, Self::Dome, Self::Card, Self::Bolt];
+    pub const ALL: [Self; 9] = [
+        Self::SlashArc,
+        Self::Ring,
+        Self::Column,
+        Self::Dome,
+        Self::Card,
+        Self::Bolt,
+        Self::Shard,
+        Self::Petal,
+        Self::Chip,
+    ];
 
     /// Its place among [`Self::ALL`].
     pub const fn index(self) -> usize {
         self as usize
+    }
+
+    /// Whether it's a closed solid whose faces are wound counter-clockwise seen from outside (M6 N7): drawn in
+    /// banded light, only the faces toward the eye show, so its far side never lights its near one. The open
+    /// shapes show both their faces.
+    #[must_use]
+    pub const fn is_solid(self) -> bool {
+        matches!(self, Self::Shard | Self::Chip)
     }
 
     /// Its triangles, generated (see the module docs). Pure: the same bytes on every machine.
@@ -136,8 +165,95 @@ impl VfxMeshShape {
                 }
             }
             Self::Bolt => bolt(),
+            Self::Shard => shard(),
+            Self::Petal => petal(),
+            Self::Chip => chip(),
         }
     }
+}
+
+/// The shard's girdle: each corner's angle round +Y from +Z toward +X, a share of a turn, and its distance from the
+/// axis; uneven, so no two facets face alike.
+const SHARD_GIRDLE: [(f32, f32); 5] = [(0.0, 0.19), (0.21, 0.15), (0.38, 0.2), (0.61, 0.16), (0.8, 0.18)];
+/// Its points: the tip up +Y and the butt down it, each a little off the axis but inside the girdle.
+const SHARD_TIP: [f32; 3] = [0.03, 0.62, -0.02];
+const SHARD_BUTT: [f32; 3] = [-0.02, -0.38, 0.01];
+
+/// The chip's corners on its axes, distances along +X, -X, +Y, -Y, +Z and -Z: broader than tall, uneven.
+const CHIP_REACH: [f32; 6] = [0.5, 0.42, 0.2, 0.16, 0.36, 0.46];
+
+/// The petal's rows from base to tip and columns across, and how far it cups across and curls back along it.
+const PETAL_ROWS: u16 = 8;
+const PETAL_COLUMNS: u16 = 4;
+const PETAL_CUP: f32 = 0.12;
+const PETAL_CURL: f32 = 0.18;
+
+/// The shard (see [`VfxMeshShape::Shard`]): its girdle's corners, then its tip and its butt, each joined to every
+/// side of the girdle.
+fn shard() -> VfxGeometry {
+    let mut points: Vec<[f32; 3]> =
+        SHARD_GIRDLE.iter().map(|&(turn, reach)| round(turn * std::f32::consts::TAU, reach, 0.0)).collect();
+    points.extend([SHARD_TIP, SHARD_BUTT]);
+    let (tip, butt) = (SHARD_GIRDLE.len() as u16, SHARD_GIRDLE.len() as u16 + 1);
+    let sides = SHARD_GIRDLE.len() as u16;
+    let faces: Vec<[u16; 3]> = (0..sides)
+        .flat_map(|side| {
+            let next = (side + 1) % sides;
+            [[side, next, tip], [side, next, butt]]
+        })
+        .collect();
+    solid(&points, &faces)
+}
+
+/// The chip (see [`VfxMeshShape::Chip`]): a corner on each half axis, and a face in each octant joining its three.
+fn chip() -> VfxGeometry {
+    let [px, nx, py, ny, pz, nz] = CHIP_REACH;
+    let points =
+        [[px, 0.0, 0.0], [-nx, 0.0, 0.0], [0.0, py, 0.0], [0.0, -ny, 0.0], [0.0, 0.0, pz], [0.0, 0.0, -nz]];
+    let faces: Vec<[u16; 3]> = [0, 1]
+        .into_iter()
+        .flat_map(|x| [2, 3].into_iter().flat_map(move |y| [4, 5].into_iter().map(move |z| [x, y, z])))
+        .collect();
+    solid(&points, &faces)
+}
+
+/// A closed convex solid of `points` and its triangular `faces`, each wound counter-clockwise seen from outside
+/// (away from the points' middle), whichever way it was listed. Its UVs are its points' X and Z across it, and it
+/// has no open border, so no fade.
+fn solid(points: &[[f32; 3]], faces: &[[u16; 3]]) -> VfxGeometry {
+    let middle = points.iter().map(|&point| Vec3::from(point)).sum::<Vec3>() / points.len() as f32;
+    let vertices = points
+        .iter()
+        .map(|&[x, y, z]| VfxMeshVertex {
+            position: [x, y, z],
+            uv: [(x + 0.5).clamp(0.0, 1.0), (0.5 - y).clamp(0.0, 1.0)],
+            fade: 1.0,
+        })
+        .collect();
+    let at = |index: u16| Vec3::from(points[usize::from(index)]);
+    let indices = faces
+        .iter()
+        .flat_map(|&[a, b, c]| {
+            let outward = (at(b) - at(a)).cross(at(c) - at(a)).dot((at(a) + at(b) + at(c)) / 3.0 - middle);
+            if outward >= 0.0 { [a, b, c] } else { [a, c, b] }
+        })
+        .collect();
+    VfxGeometry { vertices, indices }
+}
+
+/// The petal (see [`VfxMeshShape::Petal`]): a grid from its base to its tip, as wide at each row as its outline,
+/// cupped across and curled back along it.
+fn petal() -> VfxGeometry {
+    let rows: Vec<(f32, f32)> =
+        (0..=PETAL_ROWS).map(|row| (f32::from(row) / f32::from(PETAL_ROWS), 1.0)).collect();
+    grid(PETAL_COLUMNS, &rows, |u, v| {
+        // Narrow at its base, broadest past its middle, to a point at its tip.
+        let (rise, _) = det::sin_cos(v * std::f32::consts::PI);
+        let width = 0.26 * rise.max(0.0) * (0.45 + 0.55 * v);
+        let across = 2.0 * u - 1.0;
+        let z = PETAL_CUP * (across * across - 1.0) * rise.max(0.0) + PETAL_CURL * v * v;
+        [across * width, v - 0.5, z]
+    })
 }
 
 /// The bolt (see [`VfxMeshShape::Bolt`]): its channel's joints walk down from the top, each a step of the hash
@@ -453,6 +569,31 @@ pub struct VfxMesh {
     pub flipbook: Option<VfxFlipbook>,
 }
 
+/// A mesh particle the renderer draws (M6 N7, rule R4): one of an emitter's live particles drawn as a generated
+/// shape, placed, turned, sized and coloured as `sapphire_vfx` resolved it for the frame. The renderer draws a
+/// frame's neighbouring particles of one shape as one instanced call. No pattern, scroll, erosion or flipbook: a
+/// particle is small, and its look is its colour, its light and its turning.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VfxMeshParticle {
+    pub shape: VfxMeshShape,
+    pub position: Vec3,
+    pub rotation: Quat,
+    /// Metres the shape's own metre is drawn at, along each of its axes alike.
+    pub scale: f32,
+    /// Linear: relative to the display where it's unlit, as a [`VfxMesh`]'s, or an albedo where it's banded.
+    pub color: Vec3,
+    /// Its opacity, over its shape's fades.
+    pub alpha: f32,
+    /// As [`VfxMesh::additive`].
+    pub additive: f32,
+    /// As [`VfxMesh::soft`].
+    pub soft: f32,
+    /// Lit by the key light in painted bands (M6 N5's [`VfxLight::Banded`](super::VfxLight::Banded) for a solid
+    /// thing): its ambient, then the key light in hard steps by how far each facet faces it. Otherwise unlit, as a
+    /// mesh layer is.
+    pub banded: bool,
+}
+
 /// Which way an effect mesh bends what's behind it (M5 L6, [`VfxDistortion`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum VfxBend {
@@ -555,6 +696,51 @@ mod tests {
             let root = Vec3::from(ribbon[fork].position);
             assert!((root - Vec3::from(middle[usize::from(at)].position)).length() < 1e-6, "off the channel");
         }
+    }
+
+    /// M6 N7: a solid is closed, every edge between two of its faces, which run it opposite ways, and each face is
+    /// wound counter-clockwise seen from outside, so a back face is one turned from the eye.
+    #[test]
+    fn solids_are_closed_and_wound_outward() {
+        for shape in VfxMeshShape::ALL.into_iter().filter(|shape| shape.is_solid()) {
+            let geometry = shape.geometry();
+            let at = |index: u16| Vec3::from(geometry.vertices[usize::from(index)].position);
+            let mut edges = std::collections::BTreeMap::<(u16, u16), i32>::new();
+            for face in geometry.indices.as_chunks::<3>().0 {
+                let [a, b, c] = *face;
+                let normal = (at(b) - at(a)).cross(at(c) - at(a));
+                // The origin is inside each solid: every face looks away from it.
+                assert!(normal.dot(at(a)) > 0.0, "{shape:?}: {face:?} faces in");
+                for (from, to) in [(a, b), (b, c), (c, a)] {
+                    *edges.entry((from.min(to), from.max(to))).or_default() += if from < to { 1 } else { -1 };
+                }
+            }
+            assert!(edges.values().all(|&runs| runs == 0), "{shape:?} is open: {edges:?}");
+            assert!(geometry.vertices.iter().all(|vertex| vertex.fade == 1.0), "{shape:?} has no border");
+        }
+        assert!(!VfxMeshShape::Petal.is_solid() && !VfxMeshShape::Card.is_solid());
+    }
+
+    /// M6 N7: the shard and the petal stand a metre long up +Y, about their middles; the chip lies broader than tall.
+    #[test]
+    fn the_small_solids_are_their_size() {
+        let extent = |shape: VfxMeshShape| {
+            let points = shape
+                .geometry()
+                .vertices
+                .iter()
+                .map(|vertex| Vec3::from(vertex.position))
+                .collect::<Vec<_>>();
+            let min = points.iter().copied().fold(Vec3::INFINITY, Vec3::min);
+            let max = points.iter().copied().fold(Vec3::NEG_INFINITY, Vec3::max);
+            max - min
+        };
+        for shape in [VfxMeshShape::Shard, VfxMeshShape::Petal] {
+            assert!((extent(shape).y - 1.0).abs() < 1e-5, "{shape:?}: {}", extent(shape));
+            assert!(extent(shape).x < 0.6 && extent(shape).z < 0.6, "{shape:?}: {}", extent(shape));
+        }
+        let chip = extent(VfxMeshShape::Chip);
+        assert!(chip.y < chip.x * 0.5 && chip.y < chip.z * 0.5, "{chip}");
     }
 
     #[test]

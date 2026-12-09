@@ -26,8 +26,9 @@ use crate::cache::Stage;
 /// document it already read changes what the cook writes for it, whatever its schema's number: a default
 /// changed, a check tightened, a value written otherwise. Fields joining version 5 (M6's effects) leave a
 /// document without them written as it was, so they bump nothing; `an_older_library_cooks_as_its_rewrite_does`
-/// and the fixtures' write-back test hold that. 2: a force's unknown field is refused (M6 N12).
-pub const IMPORTER: Stage = Stage { name: "effects library document", version: 2 };
+/// and the fixtures' write-back test hold that. 2: a force's unknown field is refused (M6 N12). 3: strips' life
+/// and repeat bounded (M6 N7).
+pub const IMPORTER: Stage = Stage { name: "effects library document", version: 3 };
 
 /// The `.seffects` writer. Bump the version whenever it changes output for the same document. 2: the sheets its
 /// emitters name, beside the document (M6 N4a).
@@ -139,7 +140,7 @@ mod tests {
     /// as well as macOS). If it fails everywhere, the shipped library, the effects schema's writer or the
     /// envelope changed on purpose: update it, and bump [`COOKER`] or [`IMPORTER`] if the same document now
     /// cooks otherwise.
-    const SHIPPED_HASH: &str = "8ce9775859936c49831236f77ba3300926a838446cff3382945670421d03a34e";
+    const SHIPPED_HASH: &str = "918393e3b388e398a76a9d6b76c14e007c97989fdb46ea88da1bba55c17eda6a";
 
     /// A cooked library's bytes, aligned as a pack's reader hands them over.
     fn aligned(bytes: &[u8]) -> AlignedVec {

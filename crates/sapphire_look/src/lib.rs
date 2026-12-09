@@ -94,8 +94,8 @@ pub use vfx::decal::{
     DECAL_EDGE_MARGIN, DECAL_EDGE_MARGIN_SHARE, DECAL_NOISE_SHARE, VfxDecal, VfxDecalBlend, VfxDecalShape,
 };
 pub use vfx::mesh::{
-    VfxBend, VfxDistortion, VfxErosion, VfxFlipbook, VfxGeometry, VfxMesh, VfxMeshShape, VfxMeshVertex,
-    VfxPattern,
+    VfxBend, VfxDistortion, VfxErosion, VfxFlipbook, VfxGeometry, VfxMesh, VfxMeshParticle, VfxMeshShape,
+    VfxMeshVertex, VfxPattern,
 };
 pub use vfx::stamp::{
     STAMP_LEVELS, STAMP_SHAPES, STAMP_SIDE, STAMP_TEXEL_BYTES, StampShape, VfxStamp, stamp_at, stamp_atlas,

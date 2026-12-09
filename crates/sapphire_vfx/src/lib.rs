@@ -63,6 +63,12 @@
 //!   [`Placement::target`]) in segments jittered by curl noise on the effect's clock, held on twos under `step`.
 //!   Both write ribbon points, after the trails, under the same [`VfxBudget::max_ribbon_points`]: a ribbon over it
 //!   keeps its newest points, a beam that doesn't fit whole draws none, and what's left out is counted.
+//! - **Mesh particles** (M6 N7, [`Render::Mesh`]): an emitter whose particles each draw as a generated shape, an
+//!   effect mesh's or a small solid's ([`MeshShape`]), at twice its size, tumbling about an axis of its own or
+//!   pointing along its velocity ([`MeshAlign`]), unlit or banded. Its particles draw from streams of their own, so
+//!   adding one moves no other particle, and write to [`VfxFrame::mesh_particles`](sapphire_look::VfxFrame) under
+//!   [`VfxBudget::max_mesh_particles`]: an effect is admitted whole for its life by the most it keeps alive, the
+//!   effects that started first first, and a refused one's are counted.
 //!
 //! # Does not own
 //!
@@ -79,7 +85,7 @@
 //!
 //! # Later milestones
 //!
-//! GPU particles, mesh particles, distortion from sprites and ribbons, projected decals, and half-resolution smoke on
+//! GPU particles, distortion from sprites and ribbons, projected decals, and half-resolution smoke on
 //! phones (spec §5.16); strips beyond what one emitter's particles draw. [`VfxWorld::set_library`] is the
 //! hook a reload takes: live tuning's edited library, or a cooked one loaded again.
 
@@ -100,9 +106,9 @@ pub use curve::{Curve, CurveValue, MAX_KEYS};
 pub use decal::{DecalBlend, DecalLayerDesc, DecalShape, MAX_DECAL_LAYERS, MAX_DECAL_SIZE, on_ground};
 pub use document::{
     BeamEnd, DEFAULT_LIBRARY_FILE, Effect, EffectId, EffectLibrary, EffectLibraryError, EmitterDesc, Facing,
-    LIBRARY_SUFFIX, Light, MAX_BEAM_JITTER, MAX_BEAM_SEGMENTS, MAX_EMITTERS, MAX_STRIP_POINTS,
-    MAX_TRAIL_SAMPLES, Motion, Range, Render, RibbonUv, Shape, Sim, Source, Spawn, Stepping, TrailCore,
-    TrailDesc, is_library_file,
+    LIBRARY_SUFFIX, Light, MAX_BEAM_JITTER, MAX_BEAM_SEGMENTS, MAX_EMITTER_MESH_PARTICLES, MAX_EMITTERS,
+    MAX_STRIP_POINTS, MAX_TRAIL_SAMPLES, MOST_COUNTED_INTERVAL, MOST_ROOMED_LIFE, MeshAlign, Motion, Range,
+    Render, RibbonUv, Shape, Sim, Source, Spawn, Stepping, TrailCore, TrailDesc, is_library_file,
 };
 pub use events::{EventTrigger, MAX_EVENT_DEPTH, MAX_EVENTS, ParticleEvent};
 pub use forces::{Force, Ground, MAX_FORCES, MAX_NOISE_OCTAVES};

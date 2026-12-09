@@ -3,9 +3,9 @@
 //! particles, which are a later package, and far above what the CPU path should simulate.
 //!
 //! Each row also holds its tier's levels by distance ([`VfxLevels`], M6 N10): how far from the eye an effect's
-//! particles thin and then stop drawing. Two caps of N0's world limits aren't here, as nothing they bound is built
-//! yet: mesh particles (256 / 192 / 96 / 48, M6 N7's) and effect lights (4 / 4 / 2 / 0, M6 N13's), each its row's
-//! to add with what it bounds.
+//! particles thin and then stop drawing. One cap of N0's world limits isn't here, as nothing it bounds is built yet:
+//! effect lights (4 / 4 / 2 / 0, M6 N13's), its row's to add with what it bounds. Mesh particles' (256 / 192 / 96 /
+//! 48) came with them (M6 N7).
 
 /// How much effects may hold at once. Everything is sized from it when a [`VfxWorld`](crate::VfxWorld)
 /// starts: past a cap the simulation counts what it dropped and keeps drawing, never growing.
@@ -24,6 +24,11 @@ pub struct VfxBudget {
     /// Effect meshes a frame draws (M5 L5). Past it the lowest priority aren't drawn that frame, and are
     /// counted: a mesh is a whole draw, so this caps the effects' draws, not their pixels.
     pub max_meshes: u32,
+    /// Mesh particles a frame draws (M6 N7, `Render::Mesh`): live particles drawn as generated shapes, apart from
+    /// the mesh layers' cap. An effect draws all of its or none, for its whole life: at its first frame drawn, in the
+    /// order the effects started, it's admitted if the most its mesh emitters keep alive fits in what the cap leaves
+    /// after the effects admitted before it, and otherwise draws none, counted each frame.
+    pub max_mesh_particles: u32,
     /// Ground decals a frame draws (M5 L7). Past it the lowest priority aren't drawn that frame, and are
     /// counted: a telegraph should outrank a scorch, so a crowded frame keeps its warnings.
     pub max_decals: u32,
@@ -125,6 +130,7 @@ impl VfxBudget {
         max_trails: 16,
         trail_subdivisions: 4,
         max_meshes: 32,
+        max_mesh_particles: 256,
         max_decals: 24,
         max_distortions: 8,
         decal_noise: true,
@@ -141,6 +147,7 @@ impl VfxBudget {
         max_trails: 12,
         trail_subdivisions: 3,
         max_meshes: 24,
+        max_mesh_particles: 192,
         max_decals: 16,
         max_distortions: 8,
         decal_noise: true,
@@ -157,6 +164,7 @@ impl VfxBudget {
         max_trails: 8,
         trail_subdivisions: 3,
         max_meshes: 16,
+        max_mesh_particles: 96,
         max_decals: 12,
         max_distortions: 4,
         decal_noise: true,
@@ -173,6 +181,7 @@ impl VfxBudget {
         max_trails: 6,
         trail_subdivisions: 2,
         max_meshes: 8,
+        max_mesh_particles: 48,
         max_decals: 8,
         max_distortions: 0,
         decal_noise: false,

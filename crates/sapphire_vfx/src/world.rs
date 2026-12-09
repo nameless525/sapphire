@@ -7,23 +7,24 @@ use std::f32::consts::TAU;
 use glam::{Quat, Vec3};
 use sapphire_look::vfx::stateless::particles_hash;
 use sapphire_look::{
-    StatelessEmitter, StatelessInstance, VfxBound, VfxFrame, VfxRibbonPoint, VfxSheet, VfxSprite,
-    VfxStatelessEmitter, VfxStats, drawing_time,
+    StatelessEmitter, StatelessInstance, VfxBound, VfxFrame, VfxMeshParticle, VfxRibbonPoint, VfxSheet,
+    VfxSprite, VfxStatelessEmitter, VfxStats, drawing_time,
 };
 use sapphire_serialize::AssetId;
 
 use crate::budget::{VfxBudget, VfxLevel};
 use crate::decal::DecalLayerDesc;
 use crate::document::{
-    Effect, EffectId, EffectLibrary, EmitterDesc, Facing, MAX_EMITTERS, MAX_TRAIL_SAMPLES, Source, Spawn,
-    TrailDesc,
+    Effect, EffectId, EffectLibrary, EmitterDesc, Facing, Light, MAX_EMITTERS, MAX_TRAIL_SAMPLES, MeshAlign,
+    Render, Source, Spawn, TrailDesc,
 };
 use crate::events::{
-    EventTrigger, Fires, Links, ParticleEvent, Pending, Queue, child_key, event_base, event_stream, root_key,
+    EventTrigger, Fires, Links, ParticleEvent, Pending, Queue, child_key, event_base, event_stream,
+    most_alive, root_key,
 };
 use crate::forces::{Force, Here, Meeting, Resolved, noise_offset};
 use crate::mesh::MeshLayerDesc;
-use crate::rng::Rng;
+use crate::rng::{Rng, mix};
 use crate::trail::{Segment, TrailSample};
 use crate::wind::WindSample;
 
@@ -43,6 +44,10 @@ pub const MAX_PARTY: usize = 4;
 
 /// Every how many of its emitter's slots a thinned effect's stateless instances draw (M6 N10).
 const THINNED_STRIDE: u32 = 2;
+
+/// What sets a mesh particle's own stream apart from its key's events' (M6 N7), and its turn's numbers from both.
+const MESH_STREAM: u64 = 0x6D65_7368_6573;
+const MESH_TURN: u64 = 0x7475_6D62_6C65;
 
 /// Whose clock an effect runs on: a plain key, an actor's stable ID in a game. Gameplay never reads
 /// back through it (R3: effects read cues, never affect them).
@@ -175,6 +180,11 @@ struct Slot {
     /// How much of its particles play by its distance from the eye (M6 N10): what its emitters fire and its
     /// particles draw from the next step and frame.
     level: VfxLevel,
+    /// How many of its mesh particles the frame being written draws (M6 N7): counted, then all of them if it's
+    /// admitted, or none.
+    mesh_room: u32,
+    /// Whether its mesh particles draw (M6 N7), decided once, at its first frame written while it isn't stopped.
+    mesh_admission: MeshAdmission,
     /// What its particles would have drawn in the frame being written, had its level let them: a stopped effect's
     /// bound, which its distance is still measured by.
     unseen: VfxBound,
@@ -209,10 +219,23 @@ impl Slot {
             noise_owed: 0.0,
             drawn: 0,
             level: VfxLevel::Whole,
+            mesh_room: 0,
+            mesh_admission: MeshAdmission::Waiting,
             unseen: VfxBound::EMPTY,
             reach: [Vec3::ZERO; 2],
         }
     }
+}
+
+/// Whether an effect's mesh particles draw (M6 N7, [`VfxBudget::max_mesh_particles`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MeshAdmission {
+    /// Not yet drawn: started since the last frame, or stopped (M6 N10) since it started.
+    Waiting,
+    /// All of them, for its life, holding the most its mesh emitters keep alive of the cap.
+    Admitted(u32),
+    /// None, for its life: the cap had no room for its most at its first frame.
+    Refused,
 }
 
 /// A trail's samples: a ring in the world's pool, [`MAX_TRAIL_SAMPLES`] long per trail, of which
@@ -315,6 +338,10 @@ pub struct VfxWorld {
     dropped_decals: u64,
     dropped_distortions: u64,
     dropped_stateless: u64,
+    dropped_mesh_particles: u64,
+    /// The frame being written's mesh particles (M6 N7), each with its effect's place and its own in the pool, put in
+    /// the order their effects started before the frame takes them. Its capacity is the budget's cap's.
+    mesh_writes: Vec<(u16, u32, VfxMeshParticle)>,
     /// The stateless instances the last frame written held (M6 N10), which [`Self::stats`] reports.
     last_stateless: u32,
     /// Where the eye is, which its levels by distance measure from (M6 N10, [`Self::set_eye`]): none plays every
@@ -329,6 +356,12 @@ pub struct VfxWorld {
     /// whether any does, so a library without them passes over none of it.
     strips: Vec<u8>,
     has_strips: bool,
+    /// Each effect's emitters that draw as meshes (M6 N7), as [`Self::strips`]; and whether any does.
+    meshes: Vec<u8>,
+    /// The most each effect's mesh emitters keep alive at once (M6 N7, `events::most_alive`): what admitting it
+    /// holds of the cap.
+    mesh_bounds: Vec<u32>,
+    has_meshes: bool,
     /// The strips' particles in the frame being written, sorted into their strips (M6 N6): as many as the particles'
     /// pool holds, so a frame allocates nothing.
     strip_order: Vec<StripEntry>,
@@ -355,9 +388,13 @@ impl VfxWorld {
         let trails = budget.max_trails.min(u32::from(u16::MAX)) as usize;
         let (stateless, stateless_of) = stateless_of(&library);
         let strips = strips_of(&library);
+        let meshes = meshes_of(&library);
         Self {
             has_strips: strips.iter().any(|&bits| bits != 0),
             strips,
+            has_meshes: meshes.iter().any(|&bits| bits != 0),
+            meshes,
+            mesh_bounds: mesh_bounds_of(&library),
             strip_order: Vec::with_capacity(budget.max_particles as usize),
             links: links_of(&library),
             stateless_written: vec![(0, 0); stateless.len()],
@@ -391,6 +428,8 @@ impl VfxWorld {
             dropped_decals: 0,
             dropped_distortions: 0,
             dropped_stateless: 0,
+            dropped_mesh_particles: 0,
+            mesh_writes: Vec::with_capacity(budget.max_mesh_particles as usize),
             last_stateless: 0,
             eye: None,
             party: [OwnerId::WORLD; MAX_PARTY],
@@ -477,6 +516,9 @@ impl VfxWorld {
         self.links = links_of(&library);
         self.strips = strips_of(&library);
         self.has_strips = self.strips.iter().any(|&bits| bits != 0);
+        self.meshes = meshes_of(&library);
+        self.has_meshes = self.meshes.iter().any(|&bits| bits != 0);
+        self.mesh_bounds = mesh_bounds_of(&library);
         (self.stateless, self.stateless_of) = stateless_of(&library);
         self.stateless_written = vec![(0, 0); self.stateless.len()];
         self.library = library;
@@ -522,6 +564,7 @@ impl VfxWorld {
         self.dropped_decals = 0;
         self.dropped_distortions = 0;
         self.dropped_stateless = 0;
+        self.dropped_mesh_particles = 0;
         self.last_stateless = 0;
         self.queue.fired = 0;
         self.queue.dropped = 0;
@@ -982,7 +1025,16 @@ impl VfxWorld {
                         serial: slot.births,
                     };
                     slot.births = slot.births.wrapping_add(1);
-                    let particle = birth(emitter, &mut slot.rng, &slot.placement, at);
+                    // A mesh particle draws from a stream of its own (M6 N7), keyed by its key off its effect's
+                    // events' base, so adding a mesh emitter moves none of its effect's other particles.
+                    let mut own;
+                    let rng = if emitter.render.is_mesh() {
+                        own = slot.events.fork(mix(key ^ MESH_STREAM));
+                        &mut own
+                    } else {
+                        &mut slot.rng
+                    };
+                    let particle = birth(emitter, rng, &slot.placement, at);
                     if particle.fires.on(EventTrigger::Birth) {
                         queue.meet(&emitter.events, EventTrigger::Birth, pending(&particle));
                     }
@@ -1165,16 +1217,29 @@ impl VfxWorld {
         frame.sprites.reserve(self.particles.len());
         let mut stepped = 0;
         frame.owners.sprites.reserve(self.particles.len());
-        let Self { particles, slots, library, emitter_sheets, strips, .. } = self;
-        for particle in particles.iter() {
+        self.make_mesh_room();
+        let Self { particles, slots, library, emitter_sheets, strips, mesh_writes, .. } = self;
+        for (index, particle) in particles.iter().enumerate() {
             let slot = &mut slots[usize::from(particle.slot)];
             // A strip's particles draw as its points (M6 N6, `write_strips`).
-            if is_strip(strips, slot.effect, particle.emitter) {
+            if marked(strips, slot.effect, particle.emitter) {
                 continue;
             }
             let Some(effect) = library.effect(EffectId(slot.effect)) else { continue };
             let Some(emitter) = effect.emitters.get(usize::from(particle.emitter)) else { continue };
             let floor = emitter.collide.map(|_| slot.ground);
+            // A mesh emitter's particles draw as meshes (M6 N7), as many as the cap left their effect room for.
+            if let Render::Mesh { shape, align, .. } = emitter.render {
+                let mesh =
+                    mesh_particle(particle, emitter, (shape, align), (slot.age, unplayed * slot.step), floor);
+                if slot.level == VfxLevel::Stopped {
+                    slot.unseen.hold_mesh_particle(&mesh);
+                } else if slot.mesh_room > 0 {
+                    slot.mesh_room -= 1;
+                    mesh_writes.push((slot.drawn, index as u32, mesh));
+                }
+                continue;
+            }
             let sheet = emitter_sheets
                 .get(usize::from(slot.effect))
                 .and_then(|sheets| sheets.get(usize::from(particle.emitter)).copied().flatten());
@@ -1188,6 +1253,12 @@ impl VfxWorld {
             frame.owners.sprites.push(slot.drawn);
             stepped += u32::from(emitter.step.is_some());
         }
+        // In the order their effects started, each effect's in its pool's: unstable, so it never allocates, and each
+        // key is its own, so it's deterministic.
+        mesh_writes.sort_unstable_by_key(|&(drawn, index, _)| (drawn, index));
+        let mesh_particles = mesh_writes.len() as u32;
+        frame.mesh_particles.extend(mesh_writes.iter().map(|&(_, _, mesh)| mesh));
+        frame.owners.mesh_particles.extend(mesh_writes.drain(..).map(|(drawn, _, _)| drawn));
         let mut ribbons = 0;
         for slot in self.slots.iter().filter(|slot| slot.live) {
             let Some(trail) = slot.trail else { continue };
@@ -1226,12 +1297,75 @@ impl VfxWorld {
             strips,
             strip_points,
             meshes: wrote.meshes as u32,
+            mesh_particles,
             decals: wrote.decals as u32,
             distortions: wrote.distortions as u32,
             stepped_sprites: stepped,
             stateless,
             frame_events: self.frame_events(),
             ..self.stats()
+        }
+    }
+
+    /// How many of each live effect's mesh particles the frame being written draws (M6 N7, `Slot::mesh_room`): all of
+    /// an admitted effect's, or none, for its life, so none draws a part, and an admitted one draws whole every frame
+    /// while each effect's owner steps at the fixed tick its bound assumes and its values are within what the bounds'
+    /// margin was searched over (past that, a longer step, other values, a sub-emitter's chain, or a clock slowed over
+    /// most of a long life, whose shorter steps round more, can keep a burst more for a step, and the guard drops that
+    /// effect whole for the frame). An effect is admitted at its first frame written while it isn't stopped, in the
+    /// order the effects started, whichever slot each took, if the most its mesh emitters keep alive (`mesh_bounds`:
+    /// bounds on such steps, which the document's checks keep within Mobile-Low's cap) fits in what the cap leaves
+    /// after those admitted before it; a later one that fits is admitted after one refused. A refused effect's are
+    /// counted in `dropped_mesh_particles`, once a frame each. A stopped effect's (M6 N10) draw none, uncounted; one
+    /// admitted keeps its room. No live effect with a mesh emitter, no particle walked. Allocates nothing.
+    fn make_mesh_room(&mut self) {
+        let has = |index: &u16| {
+            self.meshes
+                .get(usize::from(self.slots[usize::from(*index)].effect))
+                .is_some_and(|&bits| bits != 0)
+        };
+        if !self.has_meshes || !self.by_age.iter().any(has) {
+            return;
+        }
+        let Self { particles, slots, by_age, meshes, mesh_bounds, budget, dropped_mesh_particles, .. } = self;
+        for &index in by_age.iter() {
+            slots[usize::from(index)].mesh_room = 0;
+        }
+        for particle in particles.iter() {
+            let slot = &mut slots[usize::from(particle.slot)];
+            if slot.level != VfxLevel::Stopped && marked(meshes, slot.effect, particle.emitter) {
+                slot.mesh_room += 1;
+            }
+        }
+        let cap = budget.max_mesh_particles;
+        let held = |slot: &Slot| match slot.mesh_admission {
+            MeshAdmission::Admitted(most) => most,
+            MeshAdmission::Waiting | MeshAdmission::Refused => 0,
+        };
+        let mut admitted =
+            by_age.iter().map(|&index| held(&slots[usize::from(index)])).fold(0, u32::saturating_add);
+        // The bounds keep what admitted effects draw within the cap; the room is spent as well, so a bound passed (a
+        // step longer than the tick, or f32's drift past what `BOUND_MARGIN` was searched to, as a clock slowed over a
+        // long life can make) drops a whole effect that frame, never more than the frame holds.
+        let mut room = cap;
+        for &index in by_age.iter() {
+            let slot = &mut slots[usize::from(index)];
+            let has = meshes.get(usize::from(slot.effect)).is_some_and(|&bits| bits != 0);
+            if has && slot.mesh_admission == MeshAdmission::Waiting && slot.level != VfxLevel::Stopped {
+                let most = mesh_bounds.get(usize::from(slot.effect)).copied().unwrap_or(u32::MAX);
+                slot.mesh_admission = if admitted.saturating_add(most) <= cap {
+                    admitted += most;
+                    MeshAdmission::Admitted(most)
+                } else {
+                    MeshAdmission::Refused
+                };
+            }
+            if matches!(slot.mesh_admission, MeshAdmission::Admitted(_)) && slot.mesh_room <= room {
+                room -= slot.mesh_room;
+            } else {
+                *dropped_mesh_particles = dropped_mesh_particles.saturating_add(u64::from(slot.mesh_room));
+                slot.mesh_room = 0;
+            }
         }
     }
 
@@ -1257,7 +1391,7 @@ impl VfxWorld {
         strip_order.clear();
         for (index, particle) in particles.iter().enumerate() {
             let slot = &slots[usize::from(particle.slot)];
-            if is_strip(strips, slot.effect, particle.emitter) {
+            if marked(strips, slot.effect, particle.emitter) {
                 let younger = u32::MAX - slot.births.wrapping_sub(particle.serial);
                 let (drawn, emitter) = (slot.drawn, particle.emitter);
                 strip_order.push(StripEntry { drawn, emitter, younger, index: index as u32 });
@@ -1446,6 +1580,7 @@ impl VfxWorld {
             events: self.queue.fired,
             dropped_events: self.queue.dropped,
             dropped_stateless: self.dropped_stateless,
+            dropped_mesh_particles: self.dropped_mesh_particles,
             stateless: self.last_stateless,
             thinned_effects: self.with_level(VfxLevel::Thinned),
             stopped_effects: self.with_level(VfxLevel::Stopped),
@@ -1798,9 +1933,36 @@ fn strips_of(library: &EffectLibrary) -> Vec<u8> {
     library.effects().iter().map(bits).collect()
 }
 
-/// Whether the emitter at `emitter` of the effect at `effect` draws as strips, by [`strips_of`]'s table.
-fn is_strip(strips: &[u8], effect: u16, emitter: u8) -> bool {
-    strips.get(usize::from(effect)).is_some_and(|bits| bits >> emitter & 1 == 1)
+/// The most each of `library`'s effects' mesh emitters keep alive together (M6 N7, `events::most_alive`),
+/// saturating: what admitting it holds of the cap. A document's checks keep it within Mobile-Low's cap.
+fn mesh_bounds_of(library: &EffectLibrary) -> Vec<u32> {
+    let most = |effect: &Effect| {
+        let together = (effect.emitters.iter().enumerate().take(MAX_EMITTERS))
+            .filter(|(_, emitter)| emitter.render.is_mesh())
+            .map(|(place, _)| most_alive(effect, place).unwrap_or(u64::MAX))
+            .fold(0_u64, u64::saturating_add);
+        u32::try_from(together).unwrap_or(u32::MAX)
+    };
+    library.effects().iter().map(most).collect()
+}
+
+/// Each effect's emitters that draw as meshes (M6 N7), as [`strips_of`] gives strips'.
+fn meshes_of(library: &EffectLibrary) -> Vec<u8> {
+    let bits = |effect: &Effect| {
+        effect
+            .emitters
+            .iter()
+            .take(MAX_EMITTERS)
+            .enumerate()
+            .fold(0_u8, |bits, (place, emitter)| bits | u8::from(emitter.render.is_mesh()) << place)
+    };
+    library.effects().iter().map(bits).collect()
+}
+
+/// Whether the emitter at `emitter` of the effect at `effect` is marked in `table`, [`strips_of`]'s or
+/// [`meshes_of`]'s.
+fn marked(table: &[u8], effect: u16, emitter: u8) -> bool {
+    table.get(usize::from(effect)).is_some_and(|bits| bits >> emitter & 1 == 1)
 }
 
 /// Each effect's events resolved, by its place in `library` (M6 N3).
@@ -1873,9 +2035,11 @@ fn birth(emitter: &EmitterDesc, rng: &mut Rng, placement: &Placement, born: Born
     let motion = &emitter.motion;
     let direction = cone(Vec3::from(motion.direction).normalize_or(Vec3::Y), motion.spread, rng);
     let velocity = placement.rotation * direction * rng.between(motion.speed);
-    let (rotation, spin) = match emitter.facing {
-        Facing::Camera { spin } => (TAU * rng.unit(), rng.between(spin)),
-        Facing::Velocity { .. } | Facing::Upright => (0.0, 0.0),
+    let (rotation, spin) = match (&emitter.render, emitter.facing) {
+        // A mesh turns by its own (M6 N7): its quad's facing is unread.
+        (Render::Mesh { spin, .. }, _) => (TAU * rng.unit(), rng.between(*spin)),
+        (_, Facing::Camera { spin }) => (TAU * rng.unit(), rng.between(spin)),
+        (_, Facing::Velocity { .. } | Facing::Upright) => (0.0, 0.0),
     };
     Particle {
         position: origin + placement.rotation * source,
@@ -1990,6 +2154,62 @@ fn sprite(
         light: emitter.light.into(),
         sheet: sheet.map(|sheet| sheet.at(age, particle.lifetime)),
     }
+}
+
+/// `particle` drawn as a `shape` (M6 N7, [`Render::Mesh`]), as [`sprite`] draws a quad: where it is and the age its
+/// look is read at by [`seen`], its shape's metre at twice its size, so it's as wide as its quad would be, turned as
+/// `align` says by its own angle, held for a drawing under `step` as a quad's turn is.
+fn mesh_particle(
+    particle: &Particle,
+    emitter: &EmitterDesc,
+    (shape, align): (crate::MeshShape, MeshAlign),
+    at: (f32, f32),
+    floor: Option<f32>,
+) -> VfxMeshParticle {
+    let Seen { position, age, turned_behind } = seen(particle, emitter, at, floor);
+    let t = age / particle.lifetime;
+    let angle = particle.rotation - particle.spin * turned_behind;
+    VfxMeshParticle {
+        shape: shape.into(),
+        position,
+        rotation: mesh_turn(particle, align, angle),
+        scale: 2.0 * emitter.size.sample(t) * particle.size,
+        color: emitter.color.sample_vec3(t),
+        alpha: emitter.alpha.sample(t),
+        additive: emitter.additive,
+        soft: emitter.soft,
+        banded: emitter.light == Light::Banded,
+    }
+}
+
+/// How a mesh particle is turned `angle` radians along its spin (M6 N7): tumbling, from a turn of its own about an
+/// axis of its own, both from its key, so they take no random number; or along its velocity, its +Y the way it
+/// moves (up while it stands still), rolled about that.
+fn mesh_turn(particle: &Particle, align: MeshAlign, angle: f32) -> Quat {
+    let turn = match align {
+        MeshAlign::Tumble => {
+            // Five shares of 0 to 1, 24 bits each, two a word.
+            let first = mix(particle.key ^ MESH_TURN);
+            let (second, third) = (mix(first), mix(mix(first)));
+            let unit = |word: u64| (word & 0xFF_FFFF) as f32 / (1 << 24) as f32;
+            let (u, v, w) = (unit(first), unit(first >> 24), unit(second));
+            // An axis even over the sphere, and a start even over every turn (Shoemake's).
+            let z = 2.0 * unit(second >> 24) - 1.0;
+            let (sin, cos) = (TAU * unit(third)).sin_cos();
+            let axis = Vec3::new((1.0 - z * z).max(0.0).sqrt() * cos, (1.0 - z * z).max(0.0).sqrt() * sin, z);
+            let (a, b) = ((1.0 - u).sqrt(), u.sqrt());
+            let (s1, c1) = (TAU * v).sin_cos();
+            let (s2, c2) = (TAU * w).sin_cos();
+            let start = Quat::from_xyzw(a * s1, a * c1, b * s2, b * c2);
+            Quat::from_axis_angle(axis, angle) * start
+        }
+        MeshAlign::Velocity => {
+            let way = particle.velocity.try_normalize().unwrap_or(Vec3::Y);
+            Quat::from_rotation_arc(Vec3::Y, way) * Quat::from_rotation_y(angle)
+        }
+    };
+    let turn = turn.normalize();
+    if turn.is_finite() { turn } else { Quat::IDENTITY }
 }
 
 /// Appends the strip of a trail's samples up to the effect's `age` to `points`, smoothed between them,

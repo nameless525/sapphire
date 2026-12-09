@@ -36,6 +36,12 @@ pub enum MeshShape {
     Card,
     /// A lightning bolt a metre tall facing +Z, its foot at the origin, with two forks (M6 W8b).
     Bolt,
+    /// A crystal shard a metre long up +Y, a closed solid (M6 N7): ice, glass.
+    Shard,
+    /// A petal a metre long up +Y, cupped and curled (M6 N7).
+    Petal,
+    /// A chip of stone about a metre across, flatter than broad, a closed solid (M6 N7): rock, rubble.
+    Chip,
 }
 
 impl From<MeshShape> for VfxMeshShape {
@@ -47,6 +53,9 @@ impl From<MeshShape> for VfxMeshShape {
             MeshShape::Dome => Self::Dome,
             MeshShape::Card => Self::Card,
             MeshShape::Bolt => Self::Bolt,
+            MeshShape::Shard => Self::Shard,
+            MeshShape::Petal => Self::Petal,
+            MeshShape::Chip => Self::Chip,
         }
     }
 }

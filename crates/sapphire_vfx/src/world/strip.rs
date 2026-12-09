@@ -47,7 +47,7 @@ impl Strip<'_> {
         points: &mut Vec<VfxRibbonPoint>,
     ) -> u32 {
         match &self.emitter.render {
-            Render::Sprite => 0,
+            Render::Sprite | Render::Mesh { .. } => 0,
             Render::Ribbon { width, uv } => u32::from(self.ribbon(particles, (width, *uv), points)),
             Render::Beam { to, segments, jitter } => self.beams(particles, (*to, *segments, *jitter), points),
         }

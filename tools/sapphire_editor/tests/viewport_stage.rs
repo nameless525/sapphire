@@ -3912,7 +3912,13 @@ fn a_library_that_comes_to_draw_meshes_builds_them_off_the_frame() {
     let plain: Vec<_> = shipped
         .effects()
         .iter()
-        .filter(|effect| effect.meshes.is_empty() && effect.decals.is_empty())
+        // No mesh layers, no decals and no emitter whose particles draw as meshes (M6 N7), so nothing in it
+        // declares the mesh family.
+        .filter(|effect| {
+            effect.meshes.is_empty()
+                && effect.decals.is_empty()
+                && effect.emitters.iter().all(|emitter| !emitter.render.is_mesh())
+        })
         .cloned()
         .collect();
     let plain = EffectLibrary::new(plain).expect("a library").to_ron().expect("its text");

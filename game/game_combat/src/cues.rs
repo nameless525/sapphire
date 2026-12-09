@@ -608,8 +608,8 @@ impl CueShow {
         });
     }
 
-    /// This frame's clip events where they happened (M6 A6), until the frame's end.
-    #[cfg(test)]
+    /// This frame's clip events where they happened (M6 A6), until the frame's end: what the stage's footprints
+    /// take their feet's from (M6 V7).
     pub(crate) fn contacts(&self) -> &[sapphire_cues::Contact] {
         self.dispatcher.contacts()
     }

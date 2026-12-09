@@ -52,7 +52,7 @@ use sapphire_render::terrain::{
     LayerTextures, TerrainLook, TerrainShape, TerrainTile as DrawnTile, TerrainTiles,
 };
 use sapphire_zone::terrain::{TerrainLayers, TerrainTile};
-use sapphire_zone::{Grid, GroundLayers, Zone};
+use sapphire_zone::{Grid, GroundLayers, Zone, ZoneError};
 
 use crate::LOG_TARGET;
 
@@ -196,6 +196,16 @@ impl ZoneTerrain {
     /// once one isn't resident.
     fn resident_tiles(&self, server: &AssetServer) -> Option<Vec<CpuResident<TerrainTile>>> {
         self.tiles.iter().map(|tile| server.cpu_resident(tile)).collect()
+    }
+
+    /// The layers its tiles paint, built here on the calling thread (M6 V7: the zone walk's prints, read once as it
+    /// stands, after its load has every tile in): `None` for a zone naming no layer's kind, or until every tile is in.
+    pub(crate) fn ground_layers_now(&self, server: &AssetServer) -> Option<Result<GroundLayers, ZoneError>> {
+        if !self.names_layers {
+            return None;
+        }
+        let tiles = self.resident_tiles(server)?;
+        Some(GroundLayers::of_tiles(tiles.iter().map(CpuResident::view)))
     }
 
     /// The layer table and every tile, for a load screen to wait for.

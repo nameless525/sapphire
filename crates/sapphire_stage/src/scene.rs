@@ -546,13 +546,22 @@ impl Fade {
     }
 }
 
-/// A quality tier's ambient motes (M6 V9, `QualityTier::ambient_motes` in the shipped table, read once): what a
-/// zone's ambient life lays within at that world tier ([`Scene::set_world_tier`]), beside its row of the world's
-/// effects. A tier's row, not a render setting: the renderer never reads it.
+/// The shipped tier table, read once: its rows a stage takes with its world tier ([`Scene::set_world_tier`]) that
+/// are no render setting, since the renderer never reads them.
+static SHIPPED_TIERS: std::sync::LazyLock<sapphire_render::quality::TierTable> =
+    std::sync::LazyLock::new(sapphire_render::quality::TierTable::shipped);
+
+/// A quality tier's ambient motes (M6 V9, `QualityTier::ambient_motes` in the shipped table): what a zone's ambient
+/// life lays within at that world tier ([`Scene::set_world_tier`]), beside its row of the world's effects. A tier's
+/// row, not a render setting: the renderer never reads it.
 fn ambient_motes(tier: TierId) -> u32 {
-    static SHIPPED: std::sync::LazyLock<sapphire_render::quality::TierTable> =
-        std::sync::LazyLock::new(sapphire_render::quality::TierTable::shipped);
-    SHIPPED.get(tier).ambient_motes
+    SHIPPED_TIERS.get(tier).ambient_motes
+}
+
+/// The most prints a quality tier's footprints' pool holds (M6 V7, `QualityTier::footprints` in the shipped table),
+/// taken with the world tier as the ambient motes are: a tier's row, not a render setting.
+fn footprint_cap(tier: TierId) -> usize {
+    SHIPPED_TIERS.get(tier).footprints as usize
 }
 
 /// How a character fades as the camera nears it, when not by the scene's own [`Fade::Proximity`] range
@@ -829,6 +838,8 @@ pub struct Scene {
     cold_characters_on: bool,
     /// The breath of the characters near the camera, among the world's own effects (M6 Y7).
     breathing: breath::Breathing,
+    /// The prints feet leave on ground that takes them (M6 V7), stepped every frame: `--footprints off` turns it off.
+    footprints: footprints::Footprints,
     /// What the audio hears of the weather this frame (M6 Y3, [`Self::sound`]): the states' keyed parameters
     /// and the air at the listener.
     weather_audio: WeatherAudio,
@@ -1070,6 +1081,7 @@ impl Scene {
             life_falling_framed: false,
             cold_characters_on: true,
             breathing: breath::Breathing::default(),
+            footprints: footprints::Footprints::default(),
             weather_audio: WeatherAudio::default(),
             lightning: Box::default(),
             ambience_air: (0.0, 0.0, 0.0),
@@ -2507,16 +2519,17 @@ impl Scene {
     /// Plays the zone's crowd and the world's effects as `tier` does, from the next step on: how many ambient
     /// characters it draws and their animation levels (M5 C10), the world's effects' row of caps and levels by
     /// distance (M6 N10, [`world_budget`]), whose change ends what plays and starts the placed loops again, and the
-    /// ambient motes its zone's ambience lays within (M6 V9, [`ambient_motes`]), together, so a tier change can't
-    /// take one without the other: the trimmed copies of a drop end with the rest. A stage's build, a zone stage's
-    /// setup and the editor's tier picker call it; [`Self::set_motion_tier`] calls it with the springs, ragdolls and
-    /// the stage's own animation levels.
+    /// ambient motes its zone's ambience lays within (M6 V9, [`ambient_motes`]) and the prints its footprints' pool
+    /// holds (M6 V7, [`footprint_cap`]), together, so a tier change can't take one without the other: the trimmed
+    /// copies of a drop end with the rest. A stage's build, a zone stage's setup and the editor's tier picker call
+    /// it; [`Self::set_motion_tier`] calls it with the springs, ragdolls and the stage's own animation levels.
     pub fn set_world_tier(&mut self, tier: TierId) {
         self.set_ambient_tier(tier);
         if self.world_effects.budget() != world_budget(tier) {
             self.world_effects.set_budget(world_budget(tier));
         }
         self.ambient_life.set_motes(ambient_motes(tier));
+        self.footprints.set_cap(footprint_cap(tier));
     }
 
     /// The stage's ragdolls against its tier's cap (M6 A10), for whoever poses characters that fall as
@@ -3435,6 +3448,31 @@ impl Scene {
         self.precipitation_on = on;
     }
 
+    /// Lays footprints where feet land on ground that takes them (on, the default), or none (`--footprints off`,
+    /// M6 V7): off, a frame lists no stamp, the frame before them exactly. Presentation alone either way.
+    pub fn set_footprints(&mut self, on: bool) {
+        self.footprints.set_on(on);
+    }
+
+    /// A foot landing where it prints (M6 V7), for the next frame's footprints: the game hands its footsteps'
+    /// contacts here ([`Footfall::on`] makes one of a contact's ground), and the next frame keeps it if it's among
+    /// the nearest within reach of the camera. Nothing while footprints are off.
+    pub fn offer_footfall(&mut self, footfall: Footfall) {
+        self.footprints.offer(footfall);
+    }
+
+    /// Lets every print go (M6 V7): a game's run started over in the same zone, whose last run's prints aren't this
+    /// one's. A zone's look taken or its close clears them on its own.
+    pub fn clear_footprints(&mut self) {
+        self.footprints.clear();
+    }
+
+    /// What the footprints' pool came to (M6 V7): prints held, laid and filled back in.
+    #[must_use]
+    pub fn footprint_stats(&self) -> FootprintStats {
+        self.footprints.stats()
+    }
+
     /// Lets the weather wet the characters, dust them with snow and soak them below a waterline, or none
     /// (`--wet-characters off`, M6 W9): off, every character draws dry, the frame before it exactly.
     pub fn set_wet_characters(&mut self, on: bool) {
@@ -3537,8 +3575,8 @@ impl Scene {
     /// screen effects it may push, its effects if it plays any, its sky, its characters' fades if they fade or
     /// dissolve (M5 L11: a dissolve draws through the fades' pipelines), its debug lines if it draws any, its wet
     /// surfaces if its frames may go wet ([`Self::may_be_wet`]), its rain and snow if they may fall
-    /// ([`Self::may_precipitate`]), its storm sky if it may storm ([`Self::may_storm`]), and what the show
-    /// declares.
+    /// ([`Self::may_precipitate`]), its storm sky if it may storm ([`Self::may_storm`]), its footprints if feet may
+    /// print ([`Self::may_print`]), and what the show declares.
     pub fn declared_pipelines(&self, show: &impl SceneShow) -> PipelineInventory {
         #[cfg(feature = "samples")]
         let demo = self.debug_draw_demo.is_some();
@@ -3568,6 +3606,7 @@ impl Scene {
             fog_volumes: !self.zone_air.fog_volumes.is_empty(),
             storm_sky: self.may_storm(),
             sky_optics: self.may_show_optics(),
+            footprints: self.may_print(),
             ..PipelineInventory::default()
         };
         self.zone_air.effects.declare(&mut inventory);
@@ -3602,6 +3641,12 @@ impl Scene {
                     || time_of_day.volumes().any(|(_, volume)| volume.timeline.may_be_wet())
             }
         }
+    }
+
+    /// Whether this scene's frames may draw footprints (M6 V7): with them on, on a zone whose ground takes a print,
+    /// whichever feet land on it. Ground no zone's look names (the stock arena's) takes none.
+    pub fn may_print(&self) -> bool {
+        self.footprints.on() && self.zone_air.prints
     }
 
     /// Whether this scene's frames may take a cover (M6 V5): snow, sand or frost by a tool's weather if it set one,
@@ -3713,11 +3758,12 @@ impl Scene {
         let storm_sky_on = self.storm_sky_on;
         let (sky_optics_on, moon_phase) = (self.sky_optics_on && !plain_sky, self.moon_phase);
         let shelter = self.shelter.map().cloned();
-        // What falls on the characters (M6 W9): the layers drawn, none with them off; and the air's temperature,
-        // none with the cold characters off (M6 Y7).
+        // What falls on the characters (M6 W9), and what fills the footprints back in (M6 V7): the layers drawn,
+        // none with them off; and the air's temperature, none with the cold characters off (M6 Y7).
         let mut falling = soaking::Falling::default();
         let mut temperature = None;
         let cold_characters_on = self.cold_characters_on;
+        let mut fills = footprints::Fills::default();
         let view_cut = &mut self.view_cut;
         let weather_system = &mut self.weather_system;
         let weather_audio = &mut self.weather_audio;
@@ -3885,6 +3931,7 @@ impl Scene {
                 packet.precipitation.shelter = shelter;
                 packet.precipitation.rings = weather_frame.environment.rings;
                 falling = soaking::Falling::of(&weather_frame.precipitation, weather_frame.temperature);
+                fills = footprints::Fills::of(&weather_frame.precipitation, weather_frame.temperature);
             }
             if cold_characters_on {
                 temperature = weather_frame.temperature;
@@ -3911,9 +3958,12 @@ impl Scene {
         let scene_figure = self.figure;
         let (fade, drive, close_up) = (self.fade, self.drive, self.close_up);
         let (character_lods, scene_character) = (self.character_lods, self.character);
+        // Whether the zone's ground takes prints (M6 V7), read before the frame's borrows.
+        let printing = self.may_print();
         // The weather on the characters (M6 W9), stepped on the world's clock about the shelter the frame's
         // rain stops at.
         let soaking = self.wet_characters_on.then_some(&mut self.soaking);
+        let footprints = &mut self.footprints;
         let shelter = self.shelter.map();
         // Their breath in the cold (M6 Y7), among the world's own effects while they play, the tier's nearest.
         // In warmer air nobody is listed or stepped, and a breath comes back staggered as it started.
@@ -4022,6 +4072,18 @@ impl Scene {
             }
             if let Some(soaking) = soaking {
                 soaking.end();
+            }
+            // The footprints (M6 V7): what feet laid since the last frame, nearest the camera first, and each print
+            // older, filled by what falls about the shelter the frame's rain stops at.
+            // Listed only while the zone on stage declares them: a walk stepped on past its zone's close lays prints
+            // still, over no ground, and none of them draws undeclared.
+            if footprints.on() {
+                let shelter = shelter.map(|map| &**map);
+                let listed = packet.stamps.len();
+                footprints.frame(packet.time_seconds, camera.position, fills, shelter, &mut packet.stamps);
+                if !printing {
+                    packet.stamps.truncate(listed);
+                }
             }
             if let Some((breathing, effects, most)) = breathing {
                 breathing.end(effects, temperature, most);
@@ -4325,6 +4387,9 @@ pub(crate) fn mesh_bounds(mesh: &ArchivedMesh) -> [[f32; 3]; 2] {
 
 mod ambient;
 pub use ambient::{AmbientCap, AmbientPerson, AmbientStats, ambient_cap};
+// The footprints' pool (M6 V7).
+mod footprints;
+pub use footprints::{Footfall, FootprintStats};
 mod layout;
 // The characters' breath in the cold (M6 Y7).
 mod breath;
@@ -4338,7 +4403,7 @@ mod zone;
 pub use zone::{
     ArrivedZone, ZoneEntity, ZoneLoad, ZoneShow, ZoneStage, ZoneStanding, ZoneTarget, stream_settings,
 };
-pub(crate) use zone::{WeatherReach, weather_reach};
+pub(crate) use zone::{WeatherReach, takes_prints, weather_reach};
 
 /// The look-dev character's place in `view`'s rotation: the lead, or the first of `characters` taking
 /// turns ([`Scene::set_spring_turns`]), the others entered as if they stood beside it.
@@ -7606,5 +7671,62 @@ mod tests {
         scene.set_fog(false);
         assert_eq!(look(&mut scene).2, Fog::default(), "the tool's look over everything");
         assert!(scene.weather_system().stats().tool);
+    }
+
+    /// A print of the zone's grass at `at`, as a foot's contact on it lays one (M6 V7): the fight's path into the
+    /// pool, [`Footfall::on`] its contact's ground, place, yaw and normal, then [`Scene::offer_footfall`].
+    fn grass_footfall(at: Vec3) -> Footfall {
+        let print = sapphire_zone::Print {
+            shape: 0,
+            shade: [0.8, 0.82, 0.76],
+            lifetime: 90.0,
+            refill: sapphire_zone::Refill::Snow,
+        };
+        let ground = sapphire_zone::Ground { name: sapphire_core::Name::new("grass"), print: Some(print) };
+        Footfall::on(Some(&ground), at, 0.5, Vec3::Y).expect("grass takes a print")
+    }
+
+    /// The fight's path into the pool (M6 V7): a foot's contact on ground that takes a print, offered, is a stamp
+    /// in the next packet, where the foot landed, turned its way and shaded by the print; one on ground with no
+    /// print is none; and while nothing may print (`Scene::may_print`: no zone whose ground takes one, or
+    /// `--footprints off`), none is drawn (review r3 N3).
+    #[test]
+    fn a_foot_contact_offered_is_a_stamp_in_the_next_packet() {
+        let mut scene = scene();
+        // On a zone whose ground takes a print.
+        scene.zone_air.prints = true;
+        let at = Vec3::new(0.5, 0.0, -1.0);
+        scene.offer_footfall(grass_footfall(at));
+        let packet = scene.frame_packet(1.0, Some((1, 1)), &mut ());
+        let [stamp] = packet.stamps.as_slice() else { panic!("one stamp: {:?}", packet.stamps) };
+        assert_eq!(stamp.position, at);
+        assert_eq!(stamp.shape, 0);
+        assert_eq!(stamp.shade, Vec3::new(0.8, 0.82, 0.76));
+        assert!((stamp.rotation * Vec3::Y).abs_diff_eq(Vec3::Y, 1e-5), "lying on the ground");
+        assert_eq!(scene.footprint_stats().laid, 1);
+        scene.zone_air.prints = false;
+        assert!(
+            scene.frame_packet(1.0, Some((1, 1)), &mut ()).stamps.is_empty(),
+            "none drawn while none may print"
+        );
+
+        let bare = sapphire_zone::Ground { name: sapphire_core::Name::new("stone"), print: None };
+        assert!(Footfall::on(Some(&bare), at, 0.0, Vec3::Y).is_none(), "stone takes none");
+        assert!(Footfall::on(None, at, 0.0, Vec3::Y).is_none(), "nor ground no row names");
+    }
+
+    /// A zone's look taken (a trip, an arrival, a stand) clears the last zone's prints (M6 V7, review S1): they lay
+    /// on its ground.
+    #[test]
+    fn a_zones_look_taken_clears_the_last_zones_prints() {
+        let mut scene = scene();
+        scene.zone_air.prints = true;
+        scene.offer_footfall(grass_footfall(Vec3::new(0.5, 0.0, -1.0)));
+        assert_eq!(scene.frame_packet(1.0, Some((1, 1)), &mut ()).stamps.len(), 1);
+        assert_eq!(scene.frame_packet(1.0, Some((1, 1)), &mut ()).stamps.len(), 1, "it stays");
+        scene.take_zone_look(zone::ZoneLook::of(None, None)).unwrap();
+        // The next zone's ground takes prints too: what's gone is the pool's, not the drawing.
+        scene.zone_air.prints = true;
+        assert!(scene.frame_packet(1.0, Some((1, 1)), &mut ()).stamps.is_empty(), "gone with the zone");
     }
 }

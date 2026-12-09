@@ -73,9 +73,10 @@ use sapphire_zone::CookedZoneSounds;
 use sapphire_zone::{
     ArchivedCookedBeam, ArchivedCookedEffect, ArchivedCookedLight, ArchivedScatterSet,
     ArchivedZonePresentation, CookedAtmosphere, CookedFlicker, CookedLightShape, CookedVolume,
-    CookedWeatherPlan, Foliage, WindKind, Zone, ZoneFog,
+    CookedWeatherPlan, Foliage, Print, SurfaceMap, WindKind, Zone, ZoneFog,
 };
 
+use super::footprints::{self, Footfall};
 use super::{Figure, LOG_TARGET, Lamp, Scene};
 use crate::content::{
     ComingWater, Content, DrawnWater, SeaDraw, TwinWater, ZoneSea, drawn_water, twin_water, zone_sea,
@@ -395,6 +396,7 @@ impl NextZone {
                 let storms_on = content.uses_storm_sky();
                 let optics_on = content.uses_sky_optics();
                 let beams = content.uses_beams();
+                let prints_on = content.uses_footprints();
                 let draws_water = content.draws_water();
                 let draws_fog_volumes = content.draws_fog_volumes();
                 let content_sea = content.sea_draw().filter(|_| draws_water);
@@ -446,6 +448,8 @@ impl NextZone {
                 let fog_volumes = draws_fog_volumes && !presentation.fog_volumes.is_empty();
                 // Its lights' beams' (M6 V10), if it has one.
                 let beams = beams && !presentation.beams.is_empty();
+                // And its footprints' (M6 V7), if its ground takes a print and feet leave them.
+                let footprints = prints_on && takes_prints(presentation);
                 let mut look = PipelineInventory {
                     wet_surfaces: wet,
                     cover_surfaces,
@@ -457,6 +461,7 @@ impl NextZone {
                     ocean: matches!(sea, Some((_, SeaDraw::Grid))),
                     terrain,
                     fog_volumes,
+                    footprints,
                     ..PipelineInventory::default()
                 };
                 EffectPipelines::placed(presentation, library).declare(&mut look);
@@ -609,6 +614,8 @@ pub struct ZoneLook {
     effects: Vec<String>,
     /// Its ambience (M6 V9): its kinds of mote and the volumes naming them, in the zone's space.
     ambience: ZoneAmbience,
+    /// Whether any kind of its ground takes a print (M6 V7).
+    prints: bool,
 }
 
 impl ZoneLook {
@@ -676,8 +683,30 @@ impl ZoneLook {
             sounds,
             effects,
             ambience,
+            prints: takes_prints(presentation),
         }
     }
+}
+
+/// The print a foot leaves where it lands on `presentation`'s terrain (M6 V7), as a footstep hears the ground there
+/// (M6 W13b): the kind its surfaces name for the layer `layers` say is under the foot, or the terrain's one kind
+/// where they name none; none on a kind that takes none. `None` for a zone naming no kinds. What the zone walk's
+/// character prints with.
+pub(super) fn terrain_prints<'a>(
+    presentation: &ArchivedZonePresentation,
+    layers: Option<&'a sapphire_zone::GroundLayers>,
+) -> Option<impl Fn(Vec3) -> Option<Print> + 'a> {
+    // No collider names: every ID is the terrain's, so its kind (or its layer's) is the one asked for.
+    let map = SurfaceMap::new(presentation.surfaces.as_ref()?, std::iter::empty());
+    Some(move |at: Vec3| map.ground_on(0, || layers?.layer_at(at.x, at.z))?.print)
+}
+
+/// Whether any kind of `presentation`'s ground takes a print (M6 V7): what its footprints are declared by.
+pub(crate) fn takes_prints(presentation: &ArchivedZonePresentation) -> bool {
+    presentation
+        .surfaces
+        .as_ref()
+        .is_some_and(|surfaces| surfaces.kinds.iter().any(|kind| kind.print.is_some()))
 }
 
 /// A zone's wind volumes as the wind field takes them (M6 Y1b), in its space, by ascending ID: each kind through
@@ -801,6 +830,7 @@ impl ZoneLook {
             sounds: Arc::default(),
             effects: Vec::new(),
             ambience: ZoneAmbience::default(),
+            prints: false,
         }
     }
 }
@@ -997,6 +1027,8 @@ pub(super) struct ZoneAir {
     pub(super) fog_volumes: Vec<PlacedFogVolume>,
     /// What its placed effects draw through (M6 N9), which the stage declares.
     pub(super) effects: EffectPipelines,
+    /// Whether any kind of its ground takes a print (M6 V7), so the stage declares the footprints' pipeline.
+    pub(super) prints: bool,
 }
 
 /// What the stage looked like before a zone's: see [`ZoneAir::own`].
@@ -1093,11 +1125,26 @@ pub(super) struct ZoneWalk {
     leg: usize,
     along: f32,
     metres_per_step: f32,
+    /// Its steps' prints on the zone's ground (M6 V7), each with how far along the rail it lies, read once its
+    /// terrain's tiles are in ([`Scene::light_zone`], [`footprints::walk_footfalls`]): none on ground that takes
+    /// none. The character is posed by no graph, so has no footsteps of its own.
+    footfalls: Vec<(f32, Footfall)>,
+    /// The first of them not yet offered.
+    next_footfall: usize,
 }
 
 impl ZoneWalk {
-    fn new(points: Vec<Vec3>, metres_per_step: f32) -> Self {
-        Self { points, leg: 0, along: 0.0, metres_per_step }
+    fn new(points: Vec<Vec3>, metres_per_step: f32, footfalls: Vec<(f32, Footfall)>) -> Self {
+        Self { points, leg: 0, along: 0.0, metres_per_step, footfalls, next_footfall: 0 }
+    }
+
+    /// The footfalls it's walked past since last asked.
+    fn footfalls_passed(&mut self) -> &[(f32, Footfall)] {
+        let walked = self.walked();
+        let from = self.next_footfall;
+        let passed = self.footfalls[from..].iter().take_while(|(along, _)| *along <= walked).count();
+        self.next_footfall = from + passed;
+        &self.footfalls[from..self.next_footfall]
     }
 
     /// How far along the rail it's walked, in metres.
@@ -1205,9 +1252,11 @@ impl Scene {
                     .iter()
                     .find(|spline| spline.name.as_str() == name)
                     .ok_or_else(|| AppInitError::msg(format!("zone {stem} has no spline {name:?}")))?;
-                let points = (0..spline.points.len()).map(|at| Vec3::from(spline.point(at))).collect();
+                let points: Vec<Vec3> =
+                    (0..spline.points.len()).map(|at| Vec3::from(spline.point(at))).collect();
                 let metres_per_step = metres_per_second / sapphire_time::TICK_HZ as f32;
-                Ok::<_, AppInitError>(ZoneWalk::new(points, metres_per_step))
+                // Its steps' prints come once its terrain's tiles are in ([`Self::light_zone`]).
+                Ok::<_, AppInitError>(ZoneWalk::new(points, metres_per_step, Vec::new()))
             })
             .transpose()?;
         self.figure = figure;
@@ -1238,7 +1287,9 @@ impl Scene {
 
     /// [`Self::stand_in_zone`]'s second part, after [`Self::begin_stand_in_zone`]: what the zone's meshes draw
     /// through built, and its probe grid on `renderer` (M4 H8), from what the first part asked for: once that has
-    /// come, it reads nothing on the frame's thread (M5 X3).
+    /// come, it reads nothing on the frame's thread (M5 X3) but a zone walk's prints (M6 V7): with the footprints on,
+    /// a walk on a zone whose ground takes a print reads its ground's layers here, once, on the stand's frame
+    /// (none under `--footprints off`).
     pub fn light_zone(
         &mut self,
         standing: ZoneStanding,
@@ -1248,6 +1299,19 @@ impl Scene {
     ) -> Result<ZoneStanding, AppInitError> {
         let pack = sapphire_zone::pack_name(&standing.stem);
         let zone = content.begin_zone(standing.zone.id(), &pack, renderer, gpu)?;
+        // The walk's prints (M6 V7), each on the kind of ground its layer names where the foot lands (M6 W13b), read
+        // once here, where its terrain's tiles are in; with the footprints off, nothing is read.
+        if self.footprints.on()
+            && let Some(walk) = self.zone_walk.as_mut()
+            && let Some(read) = content.read(&zone)
+            && takes_prints(&read.presentation)
+        {
+            let layers = content.zone_ground_layers();
+            if let Some(print_at) = terrain_prints(&read.presentation, layers.as_ref()) {
+                let terrain = read.simulation.terrain.as_ref();
+                walk.footfalls = footprints::walk_footfalls(&walk.points, terrain, print_at);
+            }
+        }
         Ok(ZoneStanding { zone, ..standing })
     }
 
@@ -1270,7 +1334,11 @@ impl Scene {
 
     /// Takes the zone stage's walk a step on.
     pub(super) fn step_zone_walk(&mut self) {
-        let Some((place, facing)) = self.zone_walk.as_mut().and_then(ZoneWalk::advance) else { return };
+        let Some(walk) = self.zone_walk.as_mut() else { return };
+        let Some((place, facing)) = walk.advance() else { return };
+        for &(_, footfall) in walk.footfalls_passed() {
+            self.footprints.offer(footfall);
+        }
         let character = self.character;
         let world = self.ecs.world_mut();
         let yaw = facing.x.atan2(facing.z);
@@ -1476,7 +1544,11 @@ impl Scene {
             sounds,
             effects,
             ambience,
+            prints,
         } = look;
+        self.zone_air.prints = prints;
+        // The last zone's prints lie on its ground, not this one's (M6 V7): a trip, an arrival or a stand clears them.
+        self.footprints.clear();
         self.zone_air.effects =
             EffectPipelines::of(effects.iter().map(String::as_str), self.world_effects.library());
         self.zone_air.plan_given_back = weather_plan.is_none();
@@ -1712,6 +1784,9 @@ impl Scene {
         // Its plants leave the foliage field with its foliage (M6 G2b); an arrival's field takes the next zone's.
         content.close_zone_field();
         self.ground_layers = None;
+        // And its prints, which lay on its ground (M6 V7): an arrival's look clears them as it takes the next.
+        self.footprints.clear();
+        self.zone_air.prints = false;
         self.close_zone_keeping(content, &[])
     }
 
@@ -1752,11 +1827,14 @@ impl Scene {
 
     /// Puts the zone stage's walk back at its rail's start, for a bench to walk the same tour again; the next
     /// step moves the character and the camera there, and the crowd forgets the cell it held, so the walk
-    /// stands whom it stood the first time (M6 X4). Nothing without a walk.
+    /// stands whom it stood the first time (M6 X4), and the last walk's footprints go (M6 V7). Nothing without a
+    /// walk.
     pub fn restart_zone_walk(&mut self) {
         if let Some(walk) = &mut self.zone_walk {
-            (walk.leg, walk.along) = (0, 0.0);
+            (walk.leg, walk.along, walk.next_footfall) = (0, 0.0, 0);
             self.ambient.forget_own_cell();
+            // Each walk prints its own trail (M6 V7).
+            self.footprints.clear();
         }
     }
 
@@ -2054,19 +2132,27 @@ mod tests {
     }
 
     /// The zone stage's walk goes the rail's length at its speed, faces along each leg, carries over a corner
-    /// what it had left of a step, and ends at the rail's end.
+    /// what it had left of a step, and ends at the rail's end; and offers each of its prints once it's passed it
+    /// (M6 V7).
     #[test]
     fn a_zone_walk_goes_round_its_corners_and_stops_at_the_end() {
         let points = vec![Vec3::ZERO, Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 1.0)];
-        let mut walk = ZoneWalk::new(points, 0.75);
+        let print = Print { shape: 0, shade: [0.5; 3], lifetime: 60.0, refill: sapphire_zone::Refill::Snow };
+        let footfalls = footprints::walk_footfalls(&points, None, |_| Some(print));
+        assert_eq!(footfalls.len(), 3, "at 0, 1 and 2 m");
+        let mut walk = ZoneWalk::new(points, 0.75, footfalls);
         assert_eq!(walk.walked(), 0.0);
+        assert_eq!(walk.footfalls_passed().len(), 1, "the first step, where it stands");
         let (place, facing) = walk.advance().expect("under way");
+        assert!(walk.footfalls_passed().is_empty());
         assert!(place.distance(Vec3::new(0.0, 0.0, 0.75)) < 1e-5, "{place}");
         assert!(facing.distance(Vec3::Z) < 1e-5);
         let (place, facing) = walk.advance().expect("past the corner");
         assert!(place.distance(Vec3::new(0.5, 0.0, 1.0)) < 1e-5, "{place}");
         assert!(facing.distance(Vec3::X) < 1e-5);
         assert!((walk.walked() - 1.5).abs() < 1e-5, "{}", walk.walked());
+        let passed: Vec<f32> = walk.footfalls_passed().iter().map(|(along, _)| *along).collect();
+        assert_eq!(passed, [1.0], "the corner's");
         assert!(walk.advance().is_none(), "it's walked the rail's 2 m");
         assert!(walk.advance().is_none());
     }

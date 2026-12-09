@@ -519,6 +519,9 @@ struct RoomLook {
     foliage: bool,
     /// It stands on terrain, one cell of it, whose `surfaces` name a kind for its second layer (M6 W13c).
     terrain: bool,
+    /// Its ground takes a print (M6 V7): one kind, `grass`, whose print is a boot's, all its ground; on its
+    /// `terrain`, the second layer's kind, `stone`, takes it instead, and the terrain's own, `grass`, none.
+    prints: bool,
 }
 
 /// The rooms' reflection probes' size, texels a side: the least a cook makes.
@@ -688,10 +691,11 @@ impl RoomLook {
             if let Some((drawn, field)) = terrain {
                 zone.simulation.terrain = Some(field);
                 zone.presentation.terrain = Some(drawn);
-                // Its second layer is stone, the rest the zone's terrain's one kind: grass.
-                let kind = |name: &str| CookedSurfaceKind { name: name.to_owned(), print: None };
+                // Its second layer is stone, the rest the zone's terrain's one kind: grass. With prints, the
+                // stone takes one.
+                let kind = |name: &str, print| CookedSurfaceKind { name: name.to_owned(), print };
                 zone.presentation.surfaces = Some(CookedSurfaces {
-                    kinds: vec![kind("grass"), kind("stone")],
+                    kinds: vec![kind("grass", None), kind("stone", look.prints.then_some(GRASS_PRINT))],
                     colliders: Vec::new(),
                     terrain: Some(0),
                     layers: vec![CookedLayerSurface { layer: 1, surface: 1 }],
@@ -731,6 +735,14 @@ impl RoomLook {
                         strength: 0.5,
                     })
                     .collect();
+            }
+            if look.prints && !look.terrain {
+                presentation.surfaces = Some(CookedSurfaces {
+                    kinds: vec![CookedSurfaceKind { name: "grass".to_owned(), print: Some(GRASS_PRINT) }],
+                    colliders: Vec::new(),
+                    terrain: Some(0),
+                    layers: Vec::new(),
+                });
             }
         };
         (assets, dress)
@@ -866,6 +878,93 @@ fn probe_grid(hours: &[f32]) -> ProbeGrid {
         bounce: vec![tenth; probes * hours.len() * BOUNCE_COEFFICIENTS as usize],
         probe_data: vec![ProbeData { free: [ProbeData::FULL; 6], valid: true }.to_bits(); probes],
     }
+}
+
+/// A boot's print that the snow fills (M6 V7), the rooms' grass's where a room's ground takes one.
+const GRASS_PRINT: sapphire_zone::Print = sapphire_zone::Print {
+    shape: 0,
+    shade: [0.8, 0.82, 0.76],
+    lifetime: 90.0,
+    refill: sapphire_zone::Refill::Snow,
+};
+
+/// The stage's content over one room dressed by `look` (pack `zone_room_0`, stem `room_0`), with no renderer: what
+/// a load declares is read off the zone alone.
+fn content_over_room(look: &RoomLook) -> Content {
+    let source = Arc::new(MemoryPackSource::new());
+    source.insert(BASE_PACK, write_pack(vec![character()]).expect("a pack"));
+    source.insert(&room_pack(0), dressed_room(SMALL, 0, 1, look));
+    let live_packs = Arc::new(LivePacks::new(source));
+    let mut server = AssetServer::new(live_packs.clone(), AssetBudgets::UNLIMITED);
+    server.mount_now(BASE_PACK).expect("the pack");
+    let character = server.load_with(CHARACTER, LoadPriority::Critical).expect("loading");
+    Content::over_server(server, CHARACTER, character, SKY, live_packs)
+}
+
+/// `--footprints off` is off (M6 V7, review r2 S2): a zone whose ground takes a print declares the footprints'
+/// pipeline (and so their atlas) as it loads, unless the stage lays none; a zone whose ground takes none never.
+#[test]
+#[ignore = "runs with CI's dev tests, which take --ignored"]
+fn a_zone_whose_ground_takes_a_print_declares_footprints_unless_they_are_off() {
+    let printing = RoomLook { prints: true, ..RoomLook::default() };
+    let declares = |look: &RoomLook, off: bool| {
+        let mut content = content_over_room(look);
+        if off {
+            content.without_footprints();
+        }
+        content.zone_pipelines("room_0").expect("its pipelines").footprints
+    };
+    assert!(declares(&printing, false), "its grass takes a print");
+    assert!(!declares(&printing, true), "off, nothing of them");
+    assert!(!declares(&RoomLook::default(), false), "ground that takes none");
+}
+
+/// The zone walk's character prints by the layer under each step (M6 V7 on W13c's layer kinds, review r2 S1): on
+/// terrain whose rock layer's kind takes a print and whose own kind, the meadow's, takes none, a step on the rock
+/// prints and one on the meadow doesn't; with no layers read, every step is on the terrain's one kind and prints
+/// nothing.
+#[test]
+#[ignore = "runs with CI's dev tests, which take --ignored"]
+fn the_zone_walks_prints_go_by_the_layer_under_each_step() {
+    let look = RoomLook { terrain: true, prints: true, ..RoomLook::default() };
+    let source = Arc::new(MemoryPackSource::new());
+    source.insert(&room_pack(0), dressed_room(SMALL, 0, 1, &look));
+    let mut server = AssetServer::new(Arc::new(LivePacks::new(source)), AssetBudgets::UNLIMITED);
+    server.mount_now(&room_pack(0)).expect("the room's pack");
+    let zone = server.load_with::<Zone>(SyntheticZone::room_id(0), LoadPriority::Critical).expect("loading");
+    let read = server.finish_cpu(&zone, &|| Duration::from_secs(30)).expect("it loads");
+    let presentation = &read.view().presentation;
+    let (_, tile, _) = RoomLook::terrain(SMALL.cell_size);
+    let cooked = tile.to_cooked().expect("a tile");
+    let layers = sapphire_zone::GroundLayers::of_tiles([TerrainTile::read(&cooked).expect("it reads")]);
+    let layers = layers.expect("one tile");
+    // The cell's west half is the meadow, its east half the rock.
+    let size = SMALL.cell_size;
+    let (meadow, rock) = (Vec3::new(0.25 * size, 0.0, 0.5 * size), Vec3::new(0.75 * size, 0.0, 0.5 * size));
+    assert!(takes_prints(presentation));
+    let prints = zone::terrain_prints(presentation, Some(&layers)).expect("its ground names kinds");
+    assert_eq!(prints(rock), Some(GRASS_PRINT), "the rock's kind's");
+    assert_eq!(prints(meadow), None, "the meadow's takes none");
+    let one_kind = zone::terrain_prints(presentation, None).expect("its ground names kinds");
+    assert_eq!((one_kind(rock), one_kind(meadow)), (None, None), "no layers read: the terrain's one kind");
+}
+
+/// A zone closed with no arrival lets its prints go (M6 V7, review r2): they lay on its ground, and nothing of
+/// them is declared after it.
+#[test]
+#[ignore = "runs with CI's dev tests, which take --ignored"]
+fn closing_a_zone_clears_its_prints() {
+    let mut content = content_over_room(&RoomLook::default());
+    let mut scene = Scene::new([[-0.5, 0.0, -0.5], [0.5, 2.0, 0.5]], false);
+    scene.zone_air.prints = true;
+    let grass = sapphire_zone::Ground { name: sapphire_core::Name::new("grass"), print: Some(GRASS_PRINT) };
+    let footfall = Footfall::on(Some(&grass), Vec3::new(0.5, 0.0, -1.0), 0.0, Vec3::Y).expect("a print");
+    scene.offer_footfall(footfall);
+    assert_eq!(scene.frame_packet(1.0, Some((1, 1)), &mut ()).stamps.len(), 1);
+    assert!(scene.may_print());
+    assert!(scene.close_zone(&mut content).is_none(), "nothing was open to give back");
+    assert!(scene.frame_packet(1.0, Some((1, 1)), &mut ()).stamps.is_empty(), "gone with the zone");
+    assert!(!scene.may_print(), "nor declared");
 }
 
 /// A little of everything, near enough to see all at once.

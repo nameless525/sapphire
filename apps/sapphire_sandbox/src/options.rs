@@ -94,6 +94,7 @@ Common options:
   --beams on|off            Whether lights' beams draw (on), none with off (M6 V10, dev builds)
   --cold-characters on|off  Whether the characters breathe and frost in the cold (on), or neither (off)
   --cover on|off            Whether snow, sand and frost lie on the world's surfaces (on), or none (off)
+  --footprints on|off       Whether feet leave prints on ground that takes them (on), or none (off)
   --replay <file>           Play a recorded simulation
   --record <file>           Record a simulation
   --scenario <name>         Scenario for a recording or fight
@@ -673,6 +674,11 @@ pub(crate) struct Options {
     /// unless it says off: off is the frame before it exactly, which older scenes whose cold air holds a character
     /// pin, and the `cold-characters` probe prices them against. Not `dev`-gated, so a shipped golden can pin it.
     pub cold_characters: Option<bool>,
+    /// `--footprints on|off`: whether feet leave prints on ground whose kind takes one (M6 V7,
+    /// `Scene::set_footprints`). On unless it says off: off lists no stamp, the frame before them exactly, the arm
+    /// the `footprints` probe prices the full pool against and what older scenes whose characters walk such ground
+    /// pin. Not `dev`-gated, so a shipped golden can pin it.
+    pub footprints: Option<bool>,
     /// `--spring-turns <n>`: the character takes turns with `n - 1` others, as a party member off the field
     /// does, in the tier's rotation (M5 C2), to see a waiting character's chains. Needs `--clip` or `--graph`.
     pub spring_turns: Option<u32>,
@@ -1455,6 +1461,9 @@ impl Options {
         if self.beams == Some(false) {
             content.without_beams();
         }
+        if self.footprints == Some(false) {
+            content.without_footprints();
+        }
         if self.no_water {
             content.without_water();
         }
@@ -2211,6 +2220,13 @@ impl Options {
                         "on" => true,
                         "off" => false,
                         other => return Err(format!("--storm-sky expects on or off, got {other:?}")),
+                    });
+                }
+                "--footprints" => {
+                    options.footprints = Some(match value("--footprints")?.as_str() {
+                        "on" => true,
+                        "off" => false,
+                        other => return Err(format!("--footprints expects on or off, got {other:?}")),
                     });
                 }
                 "--cover" => {
@@ -4943,6 +4959,14 @@ mod tests {
         assert!(parse(&[&bench[..], &["--cover", "off"]].concat()).unwrap().0.cover_off);
         assert!(!parse(&[&bench[..], &["--cover", "on"]].concat()).unwrap().0.cover_off);
         assert!(parse(&[&bench[..], &["--cover", "deep"]].concat()).unwrap_err().contains("on or off"));
+        // Footprints (M6 V7): on unless it says off, in any build.
+        assert_eq!(parse(&bench).unwrap().0.footprints, None);
+        assert_eq!(
+            parse(&[&bench[..], &["--footprints", "off"]].concat()).unwrap().0.footprints,
+            Some(false)
+        );
+        assert_eq!(parse(&[&bench[..], &["--footprints", "on"]].concat()).unwrap().0.footprints, Some(true));
+        assert!(parse(&[&bench[..], &["--footprints", "deep"]].concat()).unwrap_err().contains("on or off"));
         let dry = parse(&[&bench[..], &["--wet-characters", "off"]].concat()).unwrap().0;
         assert_eq!(dry.wet_characters, Some(false));
         assert!(dry.character_switches.is_shipping());

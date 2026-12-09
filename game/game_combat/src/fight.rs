@@ -82,8 +82,8 @@ use crate::faces::DialogueFaces;
 use crate::party_looks::{self, Drawn, PartyLooks};
 use crate::timeline::{self, TimelineShow};
 use sapphire_stage::scene::{
-    CharacterLevels, DEFAULT_TIME_OF_DAY, Fade, Figure, LookDev, NearFade, Scene, ZoneShow, ZoneStanding,
-    ZoneTarget, stream_settings,
+    CharacterLevels, DEFAULT_TIME_OF_DAY, Fade, Figure, Footfall, LookDev, NearFade, Scene, ZoneShow,
+    ZoneStanding, ZoneTarget, stream_settings,
 };
 use sapphire_stage::turntable::Turntable;
 use sapphire_stage::{ContentChanges, SceneShow};
@@ -1066,6 +1066,10 @@ impl FightShow {
             .followed_run
             .is_some_and(|(world, generation, tick)| world != run.0 || generation != run.1 || run.2 < tick);
         self.followed_run = Some(run);
+        if started_over {
+            // The last run's prints aren't this one's, though they lie on the same ground (M6 V7).
+            scene.clear_footprints();
+        }
         self.follow_slow_motion(scene, simulation);
         if let Some(cues) = &mut self.cues {
             cues.prepare(simulation);
@@ -2068,6 +2072,12 @@ impl FightShow {
                 alpha,
                 Some((content, simulation)),
             );
+            // Its feet's prints (M6 V7), for the stage's footprints, which keep the nearest.
+            if let Some(cues) = &self.cues {
+                for footfall in footfalls(cues.contacts()) {
+                    scene.offer_footfall(footfall);
+                }
+            }
         }
         self.animate_cutin(scene, content);
     }
@@ -3391,6 +3401,16 @@ fn shown_bends(frame: &mut VfxFrame, on: bool, motion: f32) {
 /// The playable kind `kind`'s own mesh on the renderer, whatever look it wears, once it's loaded and there.
 fn own_mesh(content: &Content, kind: AssetId) -> Option<MeshHandle> {
     content.playable(kind).and_then(|look| content.mesh_on_renderer(look.mesh))
+}
+
+/// The prints `contacts` leave (M6 V7): each foot's contact this frame on ground whose kind takes one, where the
+/// foot landed, turned its way, on the ground's normal there. A clip's own event (no foot) and ground with no print
+/// leave none.
+fn footfalls(contacts: &[sapphire_cues::Contact]) -> impl Iterator<Item = Footfall> + '_ {
+    contacts
+        .iter()
+        .filter(|contact| contact.foot.is_some())
+        .filter_map(|contact| Footfall::on(contact.ground.as_ref(), contact.at, contact.yaw, contact.normal))
 }
 
 #[cfg(test)]

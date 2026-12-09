@@ -245,6 +245,8 @@ pub(crate) struct ZoneLookPipelines {
     pub terrain: bool,
     /// It places plants in the foliage field (M6 G2b): the field's pipelines for its foliage meshes.
     pub foliage_field: bool,
+    /// Its ground takes a print (M6 V7): the footprints' pipeline.
+    pub footprints: bool,
 }
 
 /// What warms up off the frame from [`Content::update`]: what a zone coming next draws through
@@ -1371,6 +1373,9 @@ pub struct Content {
     /// Zones' light beams are declared and drawn; off, none is (`--beams off`, M6 V10, with `Scene::set_beams`: a
     /// development build's arm for the beams' timed probe).
     beams: bool,
+    /// Feet leave prints; off, no zone declares the footprints' pipeline or builds their atlas (`--footprints off`,
+    /// M6 V7, with `Scene::set_footprints`).
+    footprints: bool,
     /// The meshes whose textures are held whole whatever the views read ([`Self::keep_textures_whole`]).
     whole_meshes: Vec<MeshHandle>,
     /// The streamer's pool a run set, over the tier's ([`Self::set_texture_pool`]).
@@ -1749,6 +1754,30 @@ impl Content {
         self.beams
     }
 
+    /// The layers the open zone's terrain paints, built now (M6 V7: the zone walk's prints, on the kind each foot
+    /// lands on): `None` for a zone naming no layer's kind, standing on no terrain, or whose build fails, which is
+    /// warned of (its walk then prints on the terrain's one kind, if it names one).
+    pub(crate) fn zone_ground_layers(&self) -> Option<sapphire_zone::GroundLayers> {
+        match self.zone_terrain.as_ref()?.ground_layers_now(&self.server)? {
+            Ok(layers) => Some(layers),
+            Err(error) => {
+                tracing::warn!(target: LOG_TARGET, %error, "the zone walk's prints read its terrain's one kind");
+                None
+            }
+        }
+    }
+
+    /// Lays no footprints from here on (`--footprints off`, M6 V7, beside `Scene::set_footprints`): no zone
+    /// declares their pipeline or builds their atlas, so the off arm is the build before them.
+    pub fn without_footprints(&mut self) {
+        self.footprints = false;
+    }
+
+    /// Whether feet leave prints ([`Self::without_footprints`]).
+    pub(crate) fn uses_footprints(&self) -> bool {
+        self.footprints
+    }
+
     /// What a character built from here moves by: the shipped document, unless a game said otherwise. A
     /// playable kind whose document names a motion of its own moves by that instead
     /// ([`Self::character_motion_of`]).
@@ -1962,6 +1991,7 @@ impl Content {
             storm_sky: true,
             sky_optics: true,
             beams: true,
+            footprints: true,
             zone_prewarms: Vec::new(),
             zone_prewarm_time: std::time::Duration::ZERO,
             warm_up: WarmUpProgress::default(),
@@ -2802,6 +2832,7 @@ impl Content {
         let fog_volumes = self.fog_volumes && !read.view().presentation.fog_volumes.is_empty();
         let foliage_field = read.view().presentation.foliage.is_some();
         let beams = self.beams && !read.view().presentation.beams.is_empty();
+        let footprints = self.footprints && scene::takes_prints(&read.view().presentation);
         let pack = sapphire_zone::pack_name(stem);
         let mut inventory = PipelineInventory {
             meshes: self.server.pipeline_keys_of(&pack),
@@ -2818,6 +2849,7 @@ impl Content {
             terrain,
             fog_volumes,
             foliage_field,
+            footprints,
             ..PipelineInventory::default()
         };
         if let Some(entry) = &self.left_out_of_zones {
@@ -2907,6 +2939,8 @@ impl Content {
         let water: Vec<DrawnWater> =
             self.server.get(&zone).filter(|_| self.water).map_or_else(Vec::new, drawn_water);
         let terrain = self.server.get(&zone).is_some_and(|zone| self.draws_terrain(&zone.presentation));
+        let footprints = self.footprints
+            && self.server.get(&zone).is_some_and(|zone| scene::takes_prints(&zone.presentation));
         self.zone_twin = self.server.get(&zone).map_or_else(Vec::new, twin_water);
         // Its sea (M6 H1b), which the next update puts on the renderer.
         let sea = self.server.get(&zone).and_then(|zone| self.sea_to_draw(zone));
@@ -2929,6 +2963,7 @@ impl Content {
             ocean: matches!(sea, Some((_, SeaDraw::Grid))),
             terrain,
             foliage_field: foliage.is_some(),
+            footprints,
         };
         self.mount_zone_pack(pack, look, renderer)?;
         // A zone with no grid leaves the renderer the one it had, as a load screen always has.
@@ -3340,6 +3375,7 @@ impl Content {
             ocean,
             terrain,
             foliage_field,
+            footprints,
         } = look;
         let mut inventory = PipelineInventory {
             meshes: self.server.pipeline_keys_of(pack),
@@ -3355,6 +3391,7 @@ impl Content {
             ocean,
             terrain,
             foliage_field,
+            footprints,
             ..PipelineInventory::default()
         };
         if let Some(entry) = &self.left_out_of_zones {

@@ -2197,3 +2197,77 @@ fn the_players_effect_settings_reach_the_worlds_effects() {
     assert!(written.0 > 0 && written.1 > 0, "it still plays: {written:?}");
     assert_eq!(shown, (0, 0), "but neither its bends nor its marks draw");
 }
+
+/// A boot's print that the snow fills, on ground called `grass` (M6 V7).
+fn grass() -> sapphire_zone::Ground {
+    let print = sapphire_zone::Print {
+        shape: 0,
+        shade: [0.8, 0.82, 0.76],
+        lifetime: 90.0,
+        refill: sapphire_zone::Refill::Snow,
+    };
+    sapphire_zone::Ground { name: sapphire_core::Name::new("grass"), print: Some(print) }
+}
+
+/// A contact at `at`: a foot's where `foot`, else a clip's own event, on `ground`.
+fn contact(at: Vec3, foot: bool, ground: Option<sapphire_zone::Ground>) -> sapphire_cues::Contact {
+    sapphire_cues::Contact {
+        event: sapphire_core::Name::new("step"),
+        actor: None,
+        foot: foot.then_some(sapphire_assets::graph::v2::Foot::Left),
+        at,
+        yaw: 0.25,
+        normal: Vec3::Y,
+        ground,
+    }
+}
+
+/// The fight's feet into the stage's footprints (M6 V7, review r2): of a frame's contacts, each foot's on ground
+/// that takes a print lays one where it landed; a clip's own event, ground with no print and ground no row names
+/// lay none; and the stage's pool holds what's offered. It draws none here: the stock arena's ground takes no
+/// print (`Scene::may_print`), and the stage's own tests draw them on a zone whose ground does.
+#[test]
+fn a_foots_contact_on_ground_that_takes_a_print_lays_one() {
+    let stone = sapphire_zone::Ground { name: sapphire_core::Name::new("stone"), print: None };
+    let printed = Vec3::new(0.5, 0.0, -1.0);
+    let contacts = [
+        contact(printed, true, Some(grass())),
+        contact(Vec3::new(1.0, 0.0, -1.0), false, Some(grass())),
+        contact(Vec3::new(1.5, 0.0, -1.0), true, Some(stone)),
+        contact(Vec3::new(2.0, 0.0, -1.0), true, None),
+    ];
+    let laid: Vec<Footfall> = footfalls(&contacts).collect();
+    assert_eq!(laid.len(), 1, "the foot on grass alone");
+    let mut scene = scene();
+    for footfall in laid {
+        scene.offer_footfall(footfall);
+    }
+    assert!(scene.frame_packet(1.0, Some((1, 1))).stamps.is_empty(), "no zone whose ground prints");
+    assert_eq!(scene.footprint_stats().live, 1, "the pool holds it");
+}
+
+/// A run started over in the same place lets the last run's prints go (M6 V7, review r2): a game's restart with no
+/// trip, whose ground is the same but whose steps aren't. Following the same run keeps them.
+#[test]
+fn a_run_started_over_clears_the_last_runs_prints() {
+    use sapphire_gameplay::replay::{SCENARIOS, find_scenario};
+
+    let mut scene = scene();
+    let scenario = find_scenario(&SCENARIOS, "arena-captain").expect("listed");
+    let (mut sim, cast) = scenario.start(scenario.config).expect("it starts");
+    sim.step(&sapphire_gameplay::TickActions::NEUTRAL);
+    scene.follow_simulation(&sim, &cast);
+    let footfall = footfalls(&[contact(Vec3::new(0.5, 0.0, -1.0), true, Some(grass()))]).next();
+    scene.offer_footfall(footfall.expect("a print"));
+    let held = |scene: &mut Staged| {
+        scene.frame_packet(1.0, Some((1, 1)));
+        scene.footprint_stats().live
+    };
+    assert_eq!(held(&mut scene), 1);
+    sim.step(&sapphire_gameplay::TickActions::NEUTRAL);
+    scene.follow_simulation(&sim, &cast);
+    assert_eq!(held(&mut scene), 1, "the same run keeps them");
+    let (again, cast) = scenario.start(scenario.config).expect("it starts");
+    scene.follow_simulation(&again, &cast);
+    assert_eq!(held(&mut scene), 0, "the run started over");
+}

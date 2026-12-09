@@ -249,6 +249,7 @@ impl App for SandboxApp {
         scene.set_beams(options.beams != Some(false));
         scene.set_ambient_life(options.ambience);
         scene.set_cold_characters(options.cold_characters != Some(false));
+        scene.set_footprints(options.footprints != Some(false));
         scene.set_world_tier(quality.active().id);
         scene.set_sky_material(renderer.sky);
         if let Some(rig) = &options.character_rig {

@@ -377,6 +377,15 @@ pub(crate) struct Counted {
     pub cover_snow: u32,
     pub cover_sand: u32,
     pub cover_frost: u32,
+    /// The footprints (M6 V7): the prints the stage's pool holds and those it laid and saw filled back in this frame
+    /// (`Scene::footprint_stats`), and the ground decals and stamps the main pass drew (`VfxRenderStats::decals`,
+    /// `::stamps`), and the stamps' atlas resident (`::stamp_atlas_bytes`: 5,592,400 once it's made, else 0).
+    pub stamps_live: u32,
+    pub stamps_laid: u32,
+    pub stamps_refilled: u32,
+    pub stamps_drawn: u32,
+    pub stamp_atlas_bytes: u64,
+    pub decals_drawn: u32,
     /// What the renderer's bookkeeping worked on (M6 J6), for `--bench-trace` alone, never count rows: the frame
     /// graph's passes run and culled and its transients (`GraphStats`), 0 on a frame whose graph never ran
     /// (`Stage::lose_frames`), and the draw list's builds so far, patched or whole (`RenderStats::draw_list_builds`),
@@ -441,6 +450,7 @@ impl Counted {
         let ambient = scene.ambient_stats();
         let world_effects = scene.world_effect_stats();
         let life = scene.ambient_life_stats();
+        let footprints = scene.footprint_stats();
         Self {
             ambient_kinds: life.kinds(),
             ambient_kinds_missing: life.missing,
@@ -465,6 +475,9 @@ impl Counted {
             world_strip_points: world_effects.vfx.strip_points,
             water_sites: world_effects.water_sites,
             water_sites_firing: world_effects.water_sites_playing,
+            stamps_live: footprints.live,
+            stamps_laid: footprints.laid,
+            stamps_refilled: footprints.refilled,
             animated: anim.characters,
             posed: anim.evaluated,
             held: anim.held,
@@ -622,6 +635,9 @@ impl Counted {
             cover_snow: render.cover_surfaces.snow,
             cover_sand: render.cover_surfaces.sand,
             cover_frost: render.cover_surfaces.frost,
+            stamps_drawn: render.vfx.stamps,
+            stamp_atlas_bytes: render.vfx.stamp_atlas_bytes,
+            decals_drawn: render.vfx.decals,
             wet_characters: render.wet_characters,
             sky_optics: [render.sky.rainbow, render.sky.halo, render.sky.aurora, render.sky.moon_phase]
                 .into_iter()
@@ -866,8 +882,8 @@ const GROUPS: [&str; 24] = [
 /// the storm sky's (M6 Y4), the ragdolls' (M6 A10), powered reactions' among them (M6 A12), the far world's (M6 J7),
 /// the water's (M6 W3b, its waves M6 H1a, the sea's grid M6 H1b, running water M6 H3b), the foliage field's (M6 G2a)
 /// with the zone's cells on their way to it (M6 G2b), its trees' casters (M6 G3) and its grass ring (M6 W15a), a
-/// zone's terrain's (M6 W13a), the fog's volumes (M6 V2) and eye adaptation's (M6 V4).
-pub(crate) static COUNT_ROWS: [CountRow; 324] = [
+/// zone's terrain's (M6 W13a), the fog's volumes (M6 V2), eye adaptation's (M6 V4) and the footprints (M6 V7).
+pub(crate) static COUNT_ROWS: [CountRow; 330] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -1173,6 +1189,14 @@ pub(crate) static COUNT_ROWS: [CountRow; 324] = [
     row(EFFECTS, "cover snow", |c| u64::from(c.cover_snow)),
     row(EFFECTS, "cover sand", |c| u64::from(c.cover_sand)),
     row(EFFECTS, "cover frost", |c| u64::from(c.cover_frost)),
+    // The footprints (M6 V7): the prints held, laid and filled back in, the stamps drawn and their atlas's bytes, and
+    // the ground decals beside them, which the `footprints` probe reads.
+    row(EFFECTS, "stamps live", |c| u64::from(c.stamps_live)),
+    row(EFFECTS, "stamps laid", |c| u64::from(c.stamps_laid)),
+    row(EFFECTS, "stamps refilled", |c| u64::from(c.stamps_refilled)),
+    row(EFFECTS, "stamps drawn", |c| u64::from(c.stamps_drawn)),
+    row(EFFECTS, "stamp atlas bytes", |c| c.stamp_atlas_bytes),
+    row(EFFECTS, "decals drawn", |c| u64::from(c.decals_drawn)),
     // The weather on the characters (M6 W9): those drawn wet, dusted or by a waterline, which the `wet-characters`
     // probe's `rain-on` arm, `--weather-state rain` runs and the `ci` benchmark's four nature walks count (their plan
     // rains on the walk's character).

@@ -21,8 +21,8 @@ use sapphire_render::{
     BloomParams, CameraData, Celestial, CharacterBody, CharacterFace, CharacterInstance, CharacterLighting,
     ColorGrade, DirectionalLight, Focus, FramePacketRing, HistoryReset, InstanceId, MaterialDrive,
     MeshHandle, MeshInstance, Msaa, PostParams, PrepassTargets, RenderSettings, Renderer, ResolveOutputs,
-    ShaderError, ShaderFile, ShaderSources, ShaderUpdate, SkyDisc, SkyGradient, SkyLayers, ToneCurve,
-    VfxLight, VfxShape, VfxSprite, ViewData, Vignette, scaled_size,
+    ShaderError, ShaderFile, ShaderSources, ShaderUpdate, SkyDisc, SkyGradient, SkyLayers, TemporalUpscaler,
+    ToneCurve, UpscalerFallback, VfxLight, VfxShape, VfxSprite, ViewData, Vignette, scaled_size,
 };
 use sapphire_rhi::{GpuContext, GpuContextDesc, GpuInstance, GpuInstanceDesc, wgpu};
 
@@ -194,7 +194,7 @@ fn instance(id: u64, mesh: MeshHandle, transform: Mat4) -> MeshInstance {
 }
 
 fn taa_settings() -> RenderSettings {
-    RenderSettings { msaa: Msaa::Off, temporal: true, ..RenderSettings::default() }
+    super::upscaled(RenderSettings { msaa: Msaa::Off, temporal: true, ..RenderSettings::default() })
 }
 
 /// What to read back after a frame: a texture from the frame's targets.
@@ -924,9 +924,14 @@ fn moving_lines_leave_no_trail() {
     }
 }
 
-/// The measurement arm's separate outputs (M6 F6), which keep the responsive mask as a texture.
+/// The measurement arm's separate outputs (M6 F6), which keep the responsive mask as a texture: the resolve's
+/// arm, so TAAU's under every upscaler.
 fn separate_outputs() -> RenderSettings {
-    RenderSettings { resolve_outputs: ResolveOutputs::Separate, ..taa_settings() }
+    RenderSettings {
+        resolve_outputs: ResolveOutputs::Separate,
+        temporal_upscaler: TemporalUpscaler::Taau,
+        ..taa_settings()
+    }
 }
 
 /// The responsive mask holds each pixel's reactivity (M1 P1): characters' (half the moving cap,
@@ -1169,13 +1174,14 @@ fn upsampling_restores_the_detail_a_bilinear_upscale_loses() {
         let scene = scaled_size(size, scale);
         let texture = |name: &str| frames.report().textures.iter().find(|t| t.name == name).map(|t| t.size);
         assert_eq!(texture("scene color"), Some(scene));
-        assert_eq!(texture("resolved"), Some(size));
+        let output = if super::metal_fx(&frames.renderer) { "metal fx output" } else { "resolved" };
+        assert_eq!(texture(output), Some(size));
         let stats = frames.renderer.stats().temporal;
         assert_eq!((stats.input_size, stats.output_size), (scene, size));
         assert_eq!(stats.jitter_phases, jitter_phases(scene.1, size.1));
         let taa = difference(&upsampled, &native, 32);
         let old = difference(&bilinear, &native, 32);
-        eprintln!("scale {scale:.2}: TAAU {taa:?}, bilinear {old:?}");
+        eprintln!("scale {scale:.2}: {} {taa:?}, bilinear {old:?}", stats.upscaler.name());
         dump(&format!("upsampled_{}", (scale * 100.0) as u32), size, &upsampled);
         assert!(
             taa.mean < old.mean * 0.6 && taa.over < old.over * 3 / 4,
@@ -1201,18 +1207,25 @@ fn history_resets_on_start_resize_and_cut_but_not_on_rescale() {
         frames.complete(&gpu, view, &[], &[]);
         assert_eq!(reset(&frames), (1, None));
     }
-    // A render-scale change keeps the history: it is at the output's size.
+    // A render-scale change keeps the history: it is at the output's size. MetalFX's scaler is made for one input
+    // size, so under it a step (forced here: it runs only with dynamic resolution off) makes it again and resets.
+    let metal_fx = super::metal_fx(&frames.renderer);
     frames.renderer.set_render_scale(0.75);
     frames.complete(&gpu, view, &[], &[]);
-    assert_eq!(reset(&frames), (1, None), "a new render scale");
+    let rescaled = u32::from(metal_fx);
+    let rescale = metal_fx.then_some(HistoryReset::Rescale);
+    assert_eq!(reset(&frames), (1 + rescaled, rescale), "a new render scale");
+    assert_eq!(frames.renderer.stats().temporal.scaler_remakes, rescaled);
     frames.complete(&gpu, ViewData { cut: true, ..view }, &[], &[]);
-    assert_eq!(reset(&frames), (2, Some(HistoryReset::Cut)));
+    assert_eq!(reset(&frames), (2 + rescaled, Some(HistoryReset::Cut)));
     frames.complete(&gpu, view, &[], &[]);
-    assert_eq!(reset(&frames), (2, None), "a cut resets one frame");
+    assert_eq!(reset(&frames), (2 + rescaled, None), "a cut resets one frame");
     frames.resize(&gpu, (200, 100));
     let view = ViewData::new(camera(frames.size(), Vec3::ZERO, 2.0));
     frames.complete(&gpu, view, &[], &[]);
-    assert_eq!(reset(&frames), (3, Some(HistoryReset::Resize)));
+    assert_eq!(reset(&frames), (3 + rescaled, Some(HistoryReset::Resize)));
+    // A resize makes MetalFX's scaler again too, but as the resize's reset, not a step's.
+    assert_eq!(frames.renderer.stats().temporal.scaler_remakes, rescaled);
     // A renderer made again (device loss, a tier change) starts over.
     let mut again = Frames::taa(&gpu, (200, 100));
     let ball = upload(&mut again.renderer, &sphere(&flat([0.8, 0.4, 0.2], 5.5)));
@@ -1241,6 +1254,16 @@ fn a_render_scale_step_keeps_the_image_steady() {
     let cut = frames.frame(&gpu, ViewData { cut: true, ..view }, &[], &[]);
     let restart = difference(&cut, &converged, 32);
     eprintln!("render-scale step {step:?}, reset {restart:?}");
+    if super::metal_fx(&frames.renderer) {
+        // MetalFX takes one input size: the forced step made its scaler again, which starts over (it runs only with
+        // dynamic resolution off, so no shipped frame steps). The figure is the step's cost, reported, not judged.
+        assert_eq!(
+            frames.renderer.stats().temporal.scaler_remakes,
+            1,
+            "the step; the step back is the cut's reset"
+        );
+        return;
+    }
     assert!(step.over * 3 < restart.over && step.mean < 0.5, "{step:?} against a reset's {restart:?}");
 }
 
@@ -1333,7 +1356,9 @@ fn draw_sphere(
 fn edited_temporal_shaders_rebuild_its_pipelines() {
     let gpu = gpu();
     let size = (160, 90);
-    let mut frames = Frames::taa(&gpu, size);
+    // The resolve's pipelines: TAAU's under every upscaler (MetalFX's inputs pass is the next test's).
+    let settings = RenderSettings { temporal_upscaler: TemporalUpscaler::Taau, ..taa_settings() };
+    let mut frames = Frames::new(&gpu, settings, size);
     let ball = upload(&mut frames.renderer, &sphere(&flat([0.9, 0.6, 0.3], 5.5)));
     let middle = (size.1 / 2 * size.0 + size.0 / 2) as usize;
     let before = draw_sphere(&gpu, &mut frames, ball, 8, false);
@@ -1476,4 +1501,78 @@ fn stars_and_the_moon_hold_still_and_follow_a_turning_camera() {
     );
     assert!((taa_light / msaa_light - 1.0).abs() < 0.05, "{taa_light} against {msaa_light}");
     assert!(here * 3.0 < left.min(right), "the stars lag or smear: {left}, {here}, {right}");
+}
+
+/// MetalFX's temporal scaler in the resolve's place (M6 W17a), asked for whatever the run's upscaler: where the
+/// device has it, the frame draws its inputs pass and scales below wgpu, with no resolve, no history pair and one
+/// pipeline of temporal AA's, and its output is the frame's size; elsewhere TAAU runs, and the stats say why.
+#[test]
+#[ignore = "needs a GPU"]
+fn metal_fx_scales_in_the_resolves_place_or_falls_back_to_taau() {
+    let gpu = gpu();
+    let size = (320, 180);
+    let settings = RenderSettings { temporal_upscaler: TemporalUpscaler::MetalFx, ..taa_settings() };
+    let mut frames = Frames::new(&gpu, settings, size);
+    frames.renderer.set_render_scale(2.0 / 3.0);
+    let ball = upload(&mut frames.renderer, &character_sphere(&flat([0.8, 0.4, 0.2], 5.5)));
+    let view = ViewData::new(camera(size, Vec3::ZERO, 2.0));
+    frames.complete(&gpu, view, &[instance(0, ball, translate(0.0, 0.0, 0.5))], &[]);
+    frames.complete(&gpu, view, &[], &[]);
+    let report = frames.report();
+    let running: Vec<&str> = report.running().map(|pass| pass.name).collect();
+    let texture = |name: &str| report.textures.iter().find(|t| t.name == name).map(|t| t.size);
+    let stats = frames.renderer.stats().temporal;
+    if !gpu.caps().metal_fx.temporal {
+        assert_eq!(
+            (stats.upscaler, stats.fallback),
+            (TemporalUpscaler::Taau, Some(UpscalerFallback::NoMetalFx))
+        );
+        assert!(running.contains(&"taa"), "{running:?}");
+        return;
+    }
+    assert_eq!((stats.upscaler, stats.fallback), (TemporalUpscaler::MetalFx, None));
+    for pass in [sapphire_render::temporal::INPUTS_PASS, sapphire_render::temporal::METAL_FX_PASS] {
+        assert!(running.contains(&pass), "{pass}: {running:?}");
+    }
+    for pass in ["taa", "responsive mask"] {
+        assert!(!running.contains(&pass), "{pass}: {running:?}");
+    }
+    assert_eq!(texture("metal fx output"), Some(size));
+    assert_eq!(texture("resolved"), None);
+    assert_eq!(stats.input_size, scaled_size(size, 2.0 / 3.0));
+    assert!(
+        stats.scaler.bytes > 0 && stats.scaler.creation > std::time::Duration::ZERO,
+        "{:?}",
+        stats.scaler
+    );
+    eprintln!("MetalFX's scaler at {:?} to {size:?}: {:?}", stats.input_size, stats.scaler);
+}
+
+/// The first frame after a resize starts clean (M6 W17a: MetalFX's output is made again and cleared, its scaler
+/// reset; TAAU's history reset): it differs from a renderer made at that size only where the jitter's phase moves
+/// an edge, with nothing of the old size's frame left in it.
+#[test]
+#[ignore = "needs a GPU"]
+fn the_first_frame_after_a_resize_is_clean() {
+    let gpu = gpu();
+    let material = two_tone([0.9, 0.55, 0.3], 5.5);
+    let mut resized = Frames::taa(&gpu, (200, 120));
+    let ball = upload(&mut resized.renderer, &sphere(&material));
+    let view = ViewData::new(camera(resized.size(), Vec3::new(0.3, 0.0, 0.0), 2.0));
+    resized.complete(&gpu, view, &[instance(0, ball, translate(0.0, 0.0, 0.5))], &[]);
+    for _ in 0..12 {
+        resized.complete(&gpu, view, &[], &[]);
+    }
+    let size = (320, 180);
+    resized.resize(&gpu, size);
+    let view = ViewData::new(camera(size, Vec3::ZERO, 2.0));
+    let after = resized.frame(&gpu, view, &[], &[]);
+    assert_eq!(resized.renderer.stats().temporal.reset, Some(HistoryReset::Resize));
+    let mut made = Frames::taa(&gpu, size);
+    let ball = upload(&mut made.renderer, &sphere(&material));
+    let fresh = made.frame(&gpu, view, &[instance(0, ball, translate(0.0, 0.0, 0.5))], &[]);
+    let resize = difference(&after, &fresh, 32);
+    eprintln!("the first frame after a resize against a new renderer's first: {resize:?}");
+    let pixels = (size.0 * size.1) as usize;
+    assert!(resize.mean < 1.0 && resize.over * 100 < pixels, "{resize:?}");
 }

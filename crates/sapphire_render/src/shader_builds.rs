@@ -320,7 +320,7 @@ impl Job {
             + sky.as_ref().map_or(0, SkyPipelines::count)
             + if water.is_some() { WaterPipelines::COUNT } else { 0 }
             + post.as_ref().map_or(0, RebuiltPipelines::count)
-            + if temporal.is_some() { TemporalPipelines::COUNT } else { 0 }
+            + temporal.as_ref().map_or(0, TemporalPipelines::count)
             + if clusters.is_some() { ClusterPipelines::COUNT } else { 0 }
             + u32::from(skinning.is_some())
             + shadows.as_ref().map_or(0, ShadowPipelines::count)

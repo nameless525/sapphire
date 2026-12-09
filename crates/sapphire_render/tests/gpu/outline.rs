@@ -559,7 +559,8 @@ fn hulls_off_the_view_axis_are_culled_by_their_depth() {
         // Wholly past the cutoff in depth: culled, as before.
         ("past the cutoff", 45.0, 16.0 / 9.0, Vec3::new(5.9, 0.0, -10.6), Vec3::ONE),
     ];
-    let temporal = RenderSettings { msaa: Msaa::Off, temporal: true, ..RenderSettings::default() };
+    let temporal =
+        super::upscaled(RenderSettings { msaa: Msaa::Off, temporal: true, ..RenderSettings::default() });
     for settings in [RenderSettings::default(), temporal] {
         for (name, fov, aspect, place, scale) in cases {
             let mut frames = Frames::new(&gpu, settings);
@@ -1015,7 +1016,8 @@ fn compare_lines(
     view: impl Fn(u32) -> CameraData,
     transform: impl Fn(u32) -> Mat4,
 ) -> LineComparison {
-    let taa_settings = RenderSettings { msaa: Msaa::Off, temporal: true, ..RenderSettings::default() };
+    let taa_settings =
+        super::upscaled(RenderSettings { msaa: Msaa::Off, temporal: true, ..RenderSettings::default() });
     let mut taa = Frames::new(gpu, taa_settings);
     let mut msaa = Frames::msaa(gpu);
     let mesh = sphere(1.0, &flat([0.9, 0.6, 0.3], 5.5), |n| n);
@@ -1124,6 +1126,14 @@ fn lines_ride_out_a_render_scale_step() {
     let reduced = compare_lines(&gpu, |_| 0.85, 32, still_camera, turning);
     let stepped = compare_lines(&gpu, |frame| if frame < 28 { 1.0 } else { 0.85 }, 32, still_camera, turning);
     eprintln!("at 1: {native:?}\nat 0.85: {reduced:?}\nstepped from 1 to 0.85: {stepped:?}");
+    if super::temporal_upscaler() == sapphire_render::TemporalUpscaler::MetalFx
+        && gpu.caps().metal_fx.temporal
+    {
+        // MetalFX takes one input size: a forced step makes its scaler again and starts over (M6 W17a; it runs only
+        // with dynamic resolution off, so no shipped frame steps). The figures are the step's, reported, not judged.
+        eprintln!("under MetalFX a step is a reset: not held to the bounds");
+        return;
+    }
     for (name, found, at_native, at_reduced) in [
         ("strength", stepped.strength, native.strength, reduced.strength),
         ("contrast", stepped.contrast, native.contrast, reduced.contrast),
@@ -1196,7 +1206,8 @@ fn silhouette_peaks(pixels: &[[u8; 4]], reach: f32) -> Vec<f32> {
 /// moving across the view by about 2 px a frame under temporal AA at render scale `scale`: the
 /// line's peaks along its silhouette (`silhouette_peaks`) in the last 8 of 24 frames.
 fn moving_line(gpu: &GpuContext, width: f32, scale: f32) -> Vec<f32> {
-    let settings = RenderSettings { msaa: Msaa::Off, temporal: true, ..RenderSettings::default() };
+    let settings =
+        super::upscaled(RenderSettings { msaa: Msaa::Off, temporal: true, ..RenderSettings::default() });
     let mut frames = Frames::new(gpu, settings);
     let ball = upload(&mut frames.renderer, &sphere(1.0, &flat([0.9, 0.6, 0.3], width), |n| n));
     frames.renderer.set_render_scale(scale);

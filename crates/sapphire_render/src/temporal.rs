@@ -90,19 +90,35 @@
 //! `reactiveMaskTexture`), the jitter in pixels, the exposure and a reset flag, plus the output
 //! size (`TemporalInputs`), and nothing else (M1 P1): one of them replaces the `taa` pass behind
 //! the same inputs. Such an upscaler takes the mask as a texture, which the resolve no longer
-//! writes (M6 F6): it draws the measurement arm's mask pass, `fs_responsive_mask`, whose value is
-//! the resolve's own (`reactivity` in `temporal.wgsl`, which both call), ahead of itself. It needs
-//! a pipeline set of its own for that, the mask's pipeline and its upscaler: `ResolveFrame::Masked`
-//! panics on any but the arm's resolves, which build the mask with the masked resolve. Outline hulls are in all of them (M1 C4):
+//! writes (M6 F6), so it needs a pass of its own ahead of it and a pipeline set of its own:
+//! `ResolveFrame::Masked` panics on any but the measurement arm's resolves. Outline hulls are in all of them (M1 C4):
 //! their depth, their line's velocity (the silhouette's, which serves any upscaler: a hull point's
 //! would smear a turning body's line in each of them) and a reactivity of 1, so an upscaler takes
 //! a moving line from the current frame as the resolve does. Only `line_motion`'s search among
 //! reprojections is the resolve's own; an upscaler does without it.
 //!
+//! # MetalFX's temporal scaler (M6 W17a)
+//!
+//! [`TemporalUpscaler::MetalFx`] puts MetalFX's temporal scaler ([`sapphire_rhi::metal_fx`]) in
+//! the resolve's place on Apple's GPUs, where the device has it (TAAU otherwise,
+//! [`TemporalStats::fallback`]) and dynamic resolution is off (TAAU otherwise, resolved by
+//! [`Quality::fixed_size`](crate::quality::Quality::fixed_size); the scale holds still while it runs,
+//! [`Quality::follow_renderer`](crate::quality::Quality::follow_renderer)). Its arm builds one pipeline,
+//! [`INPUTS_PASS`]'s (`fs_upscaler_inputs`), and neither resolve nor the history pair. That pass
+//! writes what MetalFX takes besides what the resolve does, at the scene's size: the reactive
+//! mask, `reactivity` scaled by the pixel's speed against the moving cap's (MetalFX's 1 drops the
+//! history even where nothing moves, so a still line would alias), and motion completed with the
+//! camera's at infinity where nothing drew (MetalFX takes no matrices to work it out from depth,
+//! so the sky would smear). [`METAL_FX_PASS`], a raw-encoder pass of the frame graph's, then
+//! scales into a persistent output at the frame's size, which effects draw over (it is no
+//! history: MetalFX keeps its own) and post reads; wgpu clears it once, since wgpu-core can't see
+//! the scaler's writes. A forced render-scale step makes the scaler again and resets
+//! ([`HistoryReset::Rescale`]).
+//!
 //! # Later milestones
 //!
-//! - **External upscalers:** DLSS (`dlss_wgpu`, NVIDIA on Vulkan) and MetalFX temporal behind
-//!   `TemporalInputs`, chosen by `GpuCaps` and the tier; FSR 3 or Arm ASR where neither runs.
+//! - **External upscalers:** DLSS (`dlss_wgpu`, NVIDIA on Vulkan) is not built in M6 (W17c);
+//!   FSR 3 or Arm ASR where MetalFX doesn't run.
 //! - **Turning lines' stability:** drawn from the current frame, a line on a turning body
 //!   changes from frame to frame 2.9 times as much as 4× MSAA's on the GPU tests' sphere (4.2
 //!   before M1 P1), as each frame's jitter draws it anew. Reprojected exactly (with no motion,
@@ -126,11 +142,19 @@
 //!   spatial) for phones' internal resolutions.
 
 use std::num::NonZeroU64;
+use std::sync::atomic::{AtomicBool, Ordering};
 
+use bevy_reflect::Reflect;
 use bytemuck::{Pod, Zeroable};
 use glam::Mat4;
+use sapphire_rhi::metal_fx::{
+    EXPOSURE_FORMAT, MetalFxError, ScalerCost, ScalerTexture, TemporalScaler, TemporalScalerDesc,
+    TemporalScalerFrame,
+};
 use sapphire_rhi::{TransientDesc, wgpu};
+use serde::{Deserialize, Serialize};
 
+use crate::LOG_TARGET;
 use crate::bind_cache::CachedBindGroup;
 use crate::counts::{Counter, PassCounts};
 use crate::graph::{FrameGraph, PassContext, TextureId};
@@ -140,11 +164,78 @@ use crate::shader_builds::Step;
 use crate::shaders::{self, Program, ShaderSources};
 
 /// The frame graph passes temporal AA adds, the responsive mask's (the measurement arm's alone,
-/// M6 F6) and the resolve's: what the overlay and the bench sum for its GPU time against spec
-/// §3.3's budget (0.8 ms on desktop).
-pub const PASSES: [&str; 2] = [MASK_PASS, RESOLVE_PASS];
+/// M6 F6), the resolve's and, in the resolve's place under MetalFX, MetalFX's inputs pass's (M6
+/// W17a): what the overlay and the bench sum for its GPU time (`gpu taa`) against spec §3.3's
+/// budget (0.8 ms on desktop). MetalFX's own pass takes no timestamps.
+pub const PASSES: [&str; 3] = [MASK_PASS, RESOLVE_PASS, INPUTS_PASS];
 const MASK_PASS: &str = "responsive mask";
 const RESOLVE_PASS: &str = "taa";
+
+/// MetalFX's inputs pass (M6 W17a, [`TemporalUpscaler::MetalFx`]): its reactive mask and completed motion, timed;
+/// the scaler itself runs below wgpu, untimed, in [`METAL_FX_PASS`].
+pub const INPUTS_PASS: &str = "upscaler inputs";
+/// MetalFX's scaler, a raw-encoder pass ([`PassBuilder::raw_encoder`](crate::graph::PassBuilder::raw_encoder)):
+/// never timed, so its time shows only inside the frame's span.
+pub const METAL_FX_PASS: &str = "metal fx";
+/// MetalFX's motion: velocity's format, completed where no geometry drew.
+const MOTION_FORMAT: wgpu::TextureFormat = crate::pipelines::VELOCITY_FORMAT;
+
+/// Which temporal upscaler runs in the resolve's place (M6 W17a): temporal AA's own resolve (TAAU), or MetalFX's
+/// temporal scaler on Apple's devices. A tier's choice, or its GPU family's (`tiers.ron`'s `temporal_upscaler`),
+/// or a dev sandbox's `--temporal-upscaler`; no player row. MetalFX runs only where
+/// [`GpuCaps::metal_fx`](sapphire_rhi::GpuCaps::metal_fx) says its temporal scaler does (elsewhere TAAU, with one
+/// warning, and [`TemporalStats::fallback`] says why), and only while dynamic resolution is off, since its textures
+/// are fixed-size and a reset on each render-scale step would flash (spec §5.12):
+/// [`Quality::fixed_size`](crate::quality::Quality::fixed_size) resolves it to TAAU then, with one warning and
+/// [`QualityStats::upscaler_fallback`](crate::quality::QualityStats::upscaler_fallback), and
+/// [`Quality::follow_renderer`](crate::quality::Quality::follow_renderer) holds the render scale at its base while
+/// it runs, the thermal ladder passing its `Scale` rungs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Reflect)]
+#[type_path = "sapphire::render"]
+pub enum TemporalUpscaler {
+    /// Temporal AA's resolve, which upsamples where the scene is smaller: every shipped tier's.
+    #[default]
+    Taau,
+    /// MetalFX's temporal scaler, behind the same inputs as the resolve plus a pass of its own
+    /// ([`INPUTS_PASS`]).
+    MetalFx,
+}
+
+impl TemporalUpscaler {
+    /// Every upscaler, in the order the sandbox's `--temporal-upscaler` names them.
+    pub const ALL: [Self; 2] = [Self::Taau, Self::MetalFx];
+
+    /// Its name as the sandbox's `--temporal-upscaler` takes it.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Taau => "taau",
+            Self::MetalFx => "metal-fx",
+        }
+    }
+
+    /// What runs on a device whose MetalFX temporal scaler is `metal_fx`, and why that isn't what was asked, if
+    /// it isn't.
+    pub fn on(self, metal_fx: bool) -> (Self, Option<UpscalerFallback>) {
+        match self {
+            Self::MetalFx if !metal_fx => (Self::Taau, Some(UpscalerFallback::NoMetalFx)),
+            asked => (asked, None),
+        }
+    }
+}
+
+/// Why a renderer asked for MetalFX runs TAAU (M6 W17a, [`TemporalStats::fallback`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UpscalerFallback {
+    /// The device has no MetalFX temporal scaler with a reactive mask: not Apple's GPU, Vulkan on a Mac, the iOS
+    /// Simulator, or an OS before macOS 14.4 or iOS 17.4.
+    NoMetalFx,
+    /// Dynamic resolution is on: MetalFX's textures are fixed-size
+    /// ([`QualityStats::upscaler_fallback`](crate::quality::QualityStats::upscaler_fallback)).
+    DynamicResolution,
+    /// MetalFX refused a scaler for these sizes: the temporal arm then draws no upscale, since neither resolve is
+    /// built under it, and post reads MetalFX's output as it was (black on a new one).
+    Refused,
+}
 
 /// The responsive mask's format: one byte, each pixel's reactivity (FSR's reactive masks are
 /// fractional too): 0, characters' or lines' (see the module docs).
@@ -281,6 +372,11 @@ pub enum HistoryReset {
     Resize,
     /// The camera cut ([`ViewData::cut`](crate::ViewData::cut)).
     Cut,
+    /// The scene's size changed under MetalFX (M6 W17a), whose textures are fixed-size: its scaler is made again
+    /// and starts over, where the resolve keeps its history. Dynamic resolution resolves MetalFX to TAAU and
+    /// [`Quality`](crate::quality::Quality) holds the render scale still under it, the ladder passing its `Scale`
+    /// rungs, so only a scale set by hand (a test, `r.render_scale`) takes this.
+    Rescale,
 }
 
 /// Temporal AA's counters (rule R9). The resolve's GPU time is the frame graph's `taa` pass
@@ -300,6 +396,14 @@ pub struct TemporalStats {
     pub resets: u32,
     /// Why the last recorded frame dropped its history, if it did.
     pub reset: Option<HistoryReset>,
+    /// The upscaler that runs (M6 W17a), and why it isn't the one the settings asked for, if it isn't.
+    pub upscaler: TemporalUpscaler,
+    pub fallback: Option<UpscalerFallback>,
+    /// What making MetalFX's current scaler cost: its creation time, and the device's allocation step across it,
+    /// its own textures. Zero under TAAU.
+    pub scaler: ScalerCost,
+    /// MetalFX's scalers made again for a new scene size at the same output ([`HistoryReset::Rescale`]).
+    pub scaler_remakes: u32,
 }
 
 impl TemporalStats {
@@ -349,8 +453,19 @@ pub(crate) struct TemporalTargets {
     previous_depth: TextureId,
     /// Last frame's resolved frame.
     history: TextureId,
-    /// This frame's resolved frame, which post reads and the next frame takes as its history.
+    /// This frame's resolved frame, which post reads and the next frame takes as its history: under MetalFX its
+    /// output, which no frame reads back (the scaler keeps its history to itself).
     pub output: TextureId,
+    /// MetalFX's exposure (M6 W17a), 1 × 1; `None` under the resolve.
+    exposure: Option<TextureId>,
+}
+
+impl TemporalTargets {
+    /// The history this frame writes, which nothing drawn after the resolve may draw into: `None` under MetalFX,
+    /// whose output is no history.
+    pub(crate) fn history(&self) -> Option<TextureId> {
+        self.exposure.is_none().then_some(self.output)
+    }
 }
 
 /// The resolve's constants (WGSL `TemporalUniforms` in `shaders/temporal.wgsl`, group 0).
@@ -436,11 +551,35 @@ pub(crate) struct TemporalTextures {
     write: usize,
     /// Whether the other of each pair holds the last recorded frame's.
     previous: bool,
+    /// MetalFX's output and exposure (M6 W17a), in the history's place: no history pair is made, and one kept
+    /// depth (the first of the pair) serves every frame.
+    external: Option<ExternalTextures>,
+}
+
+/// MetalFX's persistent textures (M6 W17a).
+#[derive(Debug)]
+struct ExternalTextures {
+    /// The scaler's output, at the output's size, `Rgba16Float`: made by wgpu and cleared once by a wgpu pass, since
+    /// wgpu-core can't see the scaler's raw writes and would zero a texture it thinks unwritten before post reads
+    /// it. Effects draw over it, as they do over the display frame: the scaler keeps its own history.
+    output: Option<Persistent>,
+    /// 1 × 1 [`EXPOSURE_FORMAT`]: the exposure post applies this frame, which MetalFX multiplies its input by for
+    /// its own tone mapping (auto exposure is off and the pre-exposure 1). Cleared to the value by a wgpu pass,
+    /// only on a frame where it changed. V4's eye adaptation will write it there.
+    exposure: Persistent,
 }
 
 impl TemporalTextures {
     /// Imports this frame's textures into `graph`.
     pub(crate) fn import<'f>(&'f self, graph: &mut FrameGraph<'f>, reset: bool) -> TemporalTargets {
+        if let Some(external) = &self.external {
+            let kept = self.depth[0].as_ref().expect("`begin` makes this frame's textures");
+            let depth = graph.import_depth_stencil("kept depth", &kept.view, &kept.whole);
+            let output = external.output.as_ref().expect("`begin` makes this frame's textures");
+            let output = graph.import_texture("metal fx output", &output.view);
+            let exposure = Some(graph.import_texture("metal fx exposure", &external.exposure.view));
+            return TemporalTargets { depth, previous_depth: depth, history: output, output, exposure };
+        }
         let read = 1 - self.write;
         let view = |pair: &'f [Option<Persistent>; 2], slot: usize| {
             &pair[slot].as_ref().expect("`begin` makes this frame's textures").view
@@ -457,6 +596,7 @@ impl TemporalTextures {
             previous_depth,
             history: graph.import_texture("history", view(&self.history, read)),
             output: graph.import_texture("resolved", view(&self.history, self.write)),
+            exposure: None,
         }
     }
 }
@@ -469,13 +609,12 @@ const MAX_BINDINGS: usize = 9;
 pub(crate) struct TemporalPasses {
     device: wgpu::Device,
     builds: PipelineBuilds,
-    outputs: ResolveOutputs,
-    /// The arm's two pipelines' layouts, in [`TemporalPipelines`]' order, which rebuilt pipelines
-    /// keep.
-    pipeline_layouts: [wgpu::PipelineLayout; 2],
+    arm: Arm,
+    /// The arm's pipelines' layouts, in [`TemporalPipelines`]' order, which rebuilt pipelines keep.
+    pipeline_layouts: Vec<wgpu::PipelineLayout>,
     pipelines: TemporalPipelines,
     /// Their group 1's.
-    group_layouts: [wgpu::BindGroupLayout; 2],
+    group_layouts: Vec<wgpu::BindGroupLayout>,
     uniform_buffer: wgpu::Buffer,
     /// Group 0: the constants and the sampler.
     shared: wgpu::BindGroup,
@@ -483,6 +622,39 @@ pub(crate) struct TemporalPasses {
     groups: [[CachedBindGroup<MAX_BINDINGS>; 2]; 2],
     /// What the last `begin` computed for the uploads.
     uniforms: TemporalUniforms,
+    /// MetalFX's scaler (M6 W17a), made for the scene and output sizes at the first frame that needs it, and
+    /// what `begin` decided for its frame.
+    scaler: Option<TemporalScaler>,
+    /// The sizes, scene then output, MetalFX last refused a scaler for: not asked again until they change.
+    refused: Option<((u32, u32), (u32, u32))>,
+    external: ExternalFrame,
+}
+
+/// Which pipelines a [`Temporal`] builds: the resolve's, laid out as [`ResolveOutputs`] says, or MetalFX's inputs
+/// pass (M6 W17a).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Arm {
+    Resolve(ResolveOutputs),
+    MetalFx,
+}
+
+/// What [`Temporal::begin`] decided for MetalFX's frame.
+#[derive(Clone, Copy, Debug, Default)]
+struct ExternalFrame {
+    /// The jitter as MetalFX takes it, in scene pixels.
+    jitter: [f32; 2],
+    /// What MetalFX multiplies the motion by: texture coordinates `uv_now - uv_prev` to scene pixels toward where
+    /// the pixel was.
+    motion_scale: [f32; 2],
+    reset: bool,
+    /// The output was made this frame, so a wgpu pass clears it first.
+    clear_output: bool,
+    /// An output made for a frame that never ran, still to clear.
+    unclear: bool,
+    /// The exposure to write this frame, where it changed.
+    exposure: Option<f32>,
+    /// The exposure last written, which the texture holds.
+    written_exposure: Option<f32>,
 }
 
 /// The arm's two pipelines, from the `temporal` program.
@@ -492,20 +664,28 @@ pub(crate) enum TemporalPipelines {
     Inline { resolve: wgpu::ComputePipeline, display: wgpu::ComputePipeline },
     /// [`ResolveOutputs::Separate`]: the responsive mask's pass, and the resolve that reads it.
     Separate { mask: wgpu::RenderPipeline, resolve: wgpu::ComputePipeline },
+    /// [`TemporalUpscaler::MetalFx`] (M6 W17a): its inputs pass alone. MetalFX's scaler is no wgpu pipeline, and
+    /// neither resolve is built.
+    External { inputs: wgpu::RenderPipeline },
 }
 
 impl TemporalPipelines {
     /// How many there are, for [`Renderer::set_shader_sources`](crate::Renderer::set_shader_sources)'s count:
-    /// two in either arm.
-    pub(crate) const COUNT: u32 = 2;
+    /// two in either of the resolve's arms, one under MetalFX.
+    pub(crate) fn count(&self) -> u32 {
+        match self {
+            Self::Inline { .. } | Self::Separate { .. } => 2,
+            Self::External { .. } => 1,
+        }
+    }
 
-    /// The arm's two, from `module` on `layouts` (in the variants' order).
+    /// The arm's pipelines, from `module` on `layouts` (in the variants' order).
     fn new(
         device: &wgpu::Device,
         module: &wgpu::ShaderModule,
-        layouts: &[wgpu::PipelineLayout; 2],
+        layouts: &[wgpu::PipelineLayout],
         builds: &PipelineBuilds,
-        outputs: ResolveOutputs,
+        arm: Arm,
     ) -> Self {
         let resolve = |label, layout, entry_point| {
             builds.compute(
@@ -526,42 +706,52 @@ impl TemporalPipelines {
                 },
             )
         };
-        match outputs {
-            ResolveOutputs::Inline => Self::Inline {
+        // One fullscreen triangle's pipeline, writing `targets`.
+        let fullscreen = |label, layout, entry_point, targets: &[Option<wgpu::ColorTargetState>]| {
+            builds.render(
+                device,
+                PipelineFamily::Temporal,
+                &wgpu::RenderPipelineDescriptor {
+                    label: Some(label),
+                    layout: Some(layout),
+                    vertex: wgpu::VertexState {
+                        module,
+                        entry_point: Some("vs_fullscreen"),
+                        compilation_options: Default::default(),
+                        buffers: &[],
+                    },
+                    primitive: wgpu::PrimitiveState::default(),
+                    depth_stencil: None,
+                    multisample: wgpu::MultisampleState::default(),
+                    fragment: Some(wgpu::FragmentState {
+                        module,
+                        entry_point: Some(entry_point),
+                        compilation_options: Default::default(),
+                        targets,
+                    }),
+                    multiview_mask: None,
+                    cache: builds.cache(),
+                },
+            )
+        };
+        let target =
+            |format| Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL });
+        match arm {
+            Arm::Resolve(ResolveOutputs::Inline) => Self::Inline {
                 resolve: resolve(RESOLVE_PASS, &layouts[0], "cs_temporal_resolve"),
                 display: resolve(DISPLAY_PIPELINE, &layouts[1], "cs_temporal_resolve_display"),
             },
-            ResolveOutputs::Separate => Self::Separate {
-                mask: builds.render(
-                    device,
-                    PipelineFamily::Temporal,
-                    &wgpu::RenderPipelineDescriptor {
-                        label: Some(MASK_PASS),
-                        layout: Some(&layouts[0]),
-                        vertex: wgpu::VertexState {
-                            module,
-                            entry_point: Some("vs_fullscreen"),
-                            compilation_options: Default::default(),
-                            buffers: &[],
-                        },
-                        primitive: wgpu::PrimitiveState::default(),
-                        depth_stencil: None,
-                        multisample: wgpu::MultisampleState::default(),
-                        fragment: Some(wgpu::FragmentState {
-                            module,
-                            entry_point: Some("fs_responsive_mask"),
-                            compilation_options: Default::default(),
-                            targets: &[Some(wgpu::ColorTargetState {
-                                format: RESPONSIVE_FORMAT,
-                                blend: None,
-                                write_mask: wgpu::ColorWrites::ALL,
-                            })],
-                        }),
-                        multiview_mask: None,
-                        cache: builds.cache(),
-                    },
-                ),
+            Arm::Resolve(ResolveOutputs::Separate) => Self::Separate {
+                mask: fullscreen(MASK_PASS, &layouts[0], "fs_responsive_mask", &[target(RESPONSIVE_FORMAT)]),
                 resolve: resolve(RESOLVE_PASS, &layouts[1], "cs_temporal_resolve_masked"),
+            },
+            Arm::MetalFx => Self::External {
+                inputs: fullscreen(
+                    INPUTS_PASS,
+                    &layouts[0],
+                    "fs_upscaler_inputs",
+                    &[target(RESPONSIVE_FORMAT), target(MOTION_FORMAT)],
+                ),
             },
         }
     }
@@ -593,6 +783,8 @@ struct Before {
     previous: bool,
     frames: u64,
     stats: TemporalStats,
+    /// MetalFX's exposure as the texture held it (M6 W17a).
+    written_exposure: Option<f32>,
 }
 
 /// What [`Temporal::begin`] decided for a frame.
@@ -619,19 +811,36 @@ pub fn fade_turn(frame: u64) -> f32 {
 }
 
 impl Temporal {
-    /// Temporal AA with `outputs`' pipelines built from `sources`, keeping depths in `depth_format`.
+    /// Temporal AA with `outputs`' pipelines built from `sources`, keeping depths in `depth_format`, upscaled by
+    /// `upscaler` (what runs on the device: [`TemporalUpscaler::on`]), which fell back from what was asked for
+    /// `fallback`'s reason, if it did.
     pub(crate) fn new(
         device: &wgpu::Device,
         builds: &PipelineBuilds,
         sources: &ShaderSources,
         (outputs, depth_format): (ResolveOutputs, wgpu::TextureFormat),
+        (upscaler, fallback): (TemporalUpscaler, Option<UpscalerFallback>),
     ) -> Self {
+        let arm = match upscaler {
+            TemporalUpscaler::Taau => Arm::Resolve(outputs),
+            TemporalUpscaler::MetalFx => Arm::MetalFx,
+        };
+        let external = (arm == Arm::MetalFx).then(|| ExternalTextures {
+            output: None,
+            exposure: Persistent::new(
+                device,
+                "metal fx exposure",
+                (1, 1),
+                EXPOSURE_FORMAT,
+                wgpu::TextureUsages::RENDER_ATTACHMENT,
+            ),
+        });
         Self {
-            textures: TemporalTextures::default(),
-            passes: TemporalPasses::new(device, builds, sources, outputs),
+            textures: TemporalTextures { external, ..TemporalTextures::default() },
+            passes: TemporalPasses::new(device, builds, sources, arm),
             depth_format,
             frames: 0,
-            stats: TemporalStats { enabled: true, ..TemporalStats::default() },
+            stats: TemporalStats { enabled: true, upscaler, fallback, ..TemporalStats::default() },
             before: Before::default(),
         }
     }
@@ -660,22 +869,67 @@ impl Temporal {
         let device = &self.passes.device;
         let textures = &mut self.textures;
         let (write, frames, stats) = (textures.write, self.frames, self.stats);
-        textures.write = 1 - textures.write;
-        let resized =
-            textures.history.iter().any(|history| history.as_ref().is_none_or(|h| h.size != output));
-        if resized {
-            let usage = wgpu::TextureUsages::STORAGE_BINDING;
-            textures.history = std::array::from_fn(|_| {
-                Some(Persistent::new(device, "history", output, HISTORY_FORMAT, usage))
-            });
-        }
+        // MetalFX keeps no history of ours and reads no last depth: one kept depth serves every frame.
+        let external = textures.external.is_some();
+        textures.write = if external { 0 } else { 1 - textures.write };
+        let resized = match &mut textures.external {
+            Some(ExternalTextures { output: kept, .. }) => {
+                let resized = kept.as_ref().is_none_or(|kept| kept.size != output);
+                if resized {
+                    let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::STORAGE_BINDING;
+                    *kept = Some(Persistent::new(device, "metal fx output", output, HISTORY_FORMAT, usage));
+                }
+                resized
+            }
+            None => {
+                let resized =
+                    textures.history.iter().any(|history| history.as_ref().is_none_or(|h| h.size != output));
+                if resized {
+                    let usage = wgpu::TextureUsages::STORAGE_BINDING;
+                    textures.history = std::array::from_fn(|_| {
+                        Some(Persistent::new(device, "history", output, HISTORY_FORMAT, usage))
+                    });
+                }
+                resized
+            }
+        };
         let depth = &mut textures.depth[textures.write];
         if depth.as_ref().is_none_or(|depth| depth.size != input) {
             let usage = wgpu::TextureUsages::RENDER_ATTACHMENT;
             *depth = Some(Persistent::new(device, "kept depth", input, self.depth_format, usage));
         }
-        let reset = history_reset(textures.previous, resized, cut);
-        self.before = Before { write, previous: textures.previous && !resized, frames, stats };
+        let mut reset = history_reset(textures.previous, resized, cut);
+        let mut remade = false;
+        if external {
+            let scaler = &mut self.passes.scaler;
+            let fits = scaler.as_ref().is_some_and(|scaler| scaler.desc().input_size == input);
+            // Under the same output a new scene size is a render-scale step: `Quality` holds the scale still under
+            // MetalFX, so only one set by hand gets here, and it starts the scaler over.
+            if !fits && scaler.is_some() && reset.is_none() {
+                reset = Some(HistoryReset::Rescale);
+                remade = true;
+                static WARNED: AtomicBool = AtomicBool::new(false);
+                if !WARNED.swap(true, Ordering::Relaxed) {
+                    tracing::warn!(
+                        target: LOG_TARGET,
+                        ?input,
+                        ?output,
+                        "the render scale stepped under MetalFX, whose textures are fixed-size: its scaler starts over"
+                    );
+                }
+            }
+            let refused = self.passes.refused == Some((input, output));
+            if !refused
+                && (!fits || scaler.as_ref().is_some_and(|scaler| scaler.desc().output_size != output))
+            {
+                *scaler = make_scaler(device, input, output, self.depth_format);
+                self.passes.refused = scaler.is_none().then_some((input, output));
+            }
+        }
+        let scaler_cost = self.passes.scaler.as_ref().map(TemporalScaler::cost).unwrap_or_default();
+        let written_exposure = self.passes.external.written_exposure;
+        self.before =
+            Before { write, previous: textures.previous && !resized, frames, stats, written_exposure };
         textures.previous = true;
 
         let phases = jitter_phases(input.1, output.1);
@@ -705,6 +959,22 @@ impl Temporal {
                 0.0,
             ],
         };
+        if external {
+            let ExternalFrame { written_exposure, .. } = self.passes.external;
+            // Velocity is `uv_now - uv_prev` in texture coordinates, and MetalFX takes the way back to where the
+            // pixel was, in scene pixels; its jitter is the projection's, in scene pixels, as `jitter` gives it.
+            // Of the four pairs of signs, these draw the GPU tests' moving camera closest to 4× MSAA (a mean
+            // difference of 4.9 code values against 6.0 to 7.5) and the still stars steadiest.
+            self.passes.external = ExternalFrame {
+                jitter,
+                motion_scale: [-(input.0 as f32), -(input.1 as f32)],
+                reset: reset.is_some(),
+                clear_output: resized || self.passes.external.unclear,
+                unclear: false,
+                exposure: (written_exposure != Some(exposure)).then_some(exposure),
+                written_exposure: Some(exposure),
+            };
+        }
         self.stats = TemporalStats {
             enabled: true,
             input_size: input,
@@ -713,6 +983,14 @@ impl Temporal {
             jitter_phases: phases,
             resets: self.stats.resets + u32::from(reset.is_some()),
             reset,
+            scaler: scaler_cost,
+            scaler_remakes: self.stats.scaler_remakes + u32::from(remade),
+            fallback: if external {
+                self.passes.scaler.is_none().then_some(UpscalerFallback::Refused)
+            } else {
+                self.stats.fallback
+            },
+            ..self.stats
         };
         TemporalFrame { jitter, fade_turn, reset }
     }
@@ -721,9 +999,13 @@ impl Temporal {
     /// history of the last one that did, at the jitter's place after it. Textures it made for a
     /// new size stay, since sizes are checked again; they hold nothing to read.
     pub(crate) fn frame_lost(&mut self) {
-        let Before { write, previous, frames, stats } = self.before;
+        let Before { write, previous, frames, stats, written_exposure } = self.before;
         (self.textures.write, self.textures.previous) = (write, previous);
         (self.frames, self.stats) = (frames, stats);
+        // MetalFX's textures: the exposure as it was, and an output made for the lost frame still to clear.
+        let lost = self.passes.external;
+        self.passes.external =
+            ExternalFrame { written_exposure, unclear: lost.clear_output, ..ExternalFrame::default() };
     }
 
     /// The textures this frame imports, and the passes it records, borrowed apart.
@@ -742,6 +1024,53 @@ impl Temporal {
     }
 }
 
+/// MetalFX's scaler for a scene of `input` pixels into an output of `output`, on the kept depth's `depth_format`;
+/// `None`, with an error logged, if MetalFX refuses it: the frame then draws no upscale, and post reads MetalFX's
+/// output as it was, black if it is new, or the last frame MetalFX drew, the effects after the resolve drawn over
+/// it once more ([`UpscalerFallback::Refused`]). The sizes are remembered, so a refusal is asked and logged once.
+fn make_scaler(
+    device: &wgpu::Device,
+    input: (u32, u32),
+    output: (u32, u32),
+    depth_format: wgpu::TextureFormat,
+) -> Option<TemporalScaler> {
+    let sampled = |format, usage: wgpu::TextureUsages| ScalerTexture {
+        format,
+        usage: usage | wgpu::TextureUsages::TEXTURE_BINDING,
+    };
+    let attachment = wgpu::TextureUsages::RENDER_ATTACHMENT;
+    let desc = TemporalScalerDesc {
+        input_size: input,
+        output_size: output,
+        color: sampled(SCENE_COLOR_FORMAT, attachment),
+        depth: sampled(depth_format, attachment | wgpu::TextureUsages::COPY_SRC),
+        motion: sampled(MOTION_FORMAT, attachment),
+        reactive: sampled(RESPONSIVE_FORMAT, attachment | wgpu::TextureUsages::COPY_SRC),
+        output: sampled(
+            HISTORY_FORMAT,
+            attachment | wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC,
+        ),
+    };
+    match TemporalScaler::new(device, &desc) {
+        Ok(scaler) => {
+            let cost = scaler.cost();
+            tracing::debug!(
+                target: LOG_TARGET,
+                ?input,
+                ?output,
+                creation = ?cost.creation,
+                bytes = cost.bytes,
+                "MetalFX's temporal scaler made"
+            );
+            Some(scaler)
+        }
+        Err(error) => {
+            tracing::error!(target: LOG_TARGET, ?input, ?output, %error, "MetalFX made no temporal scaler");
+            None
+        }
+    }
+}
+
 /// Whether, and why, a frame drops its history: with no previous frame, at a new output size or
 /// on a camera cut.
 fn history_reset(previous: bool, resized: bool, cut: bool) -> Option<HistoryReset> {
@@ -757,12 +1086,7 @@ fn history_reset(previous: bool, resized: bool, cut: bool) -> Option<HistoryRese
 }
 
 impl TemporalPasses {
-    fn new(
-        device: &wgpu::Device,
-        builds: &PipelineBuilds,
-        sources: &ShaderSources,
-        outputs: ResolveOutputs,
-    ) -> Self {
+    fn new(device: &wgpu::Device, builds: &PipelineBuilds, sources: &ShaderSources, arm: Arm) -> Self {
         use wgpu::ShaderStages as S;
         let entry =
             |binding, visibility, ty| wgpu::BindGroupLayoutEntry { binding, visibility, ty, count: None };
@@ -816,35 +1140,40 @@ impl TemporalPasses {
                 written(8),
             ]
         };
-        let (names, group_layouts) = match outputs {
-            ResolveOutputs::Inline => {
+        // The mask pass's textures, which MetalFX's inputs pass reads too, with the velocity.
+        let mask = [
+            texture(0, S::FRAGMENT, depth),
+            texture(1, S::FRAGMENT, depth),
+            texture(2, S::FRAGMENT, loaded),
+            texture(3, S::FRAGMENT, loaded),
+        ];
+        let (names, group_layouts): (&[&str], Vec<_>) = match arm {
+            Arm::Resolve(ResolveOutputs::Inline) => {
                 let entries = resolve(depth);
                 (
-                    [RESOLVE_PASS, DISPLAY_PIPELINE],
-                    [layout(RESOLVE_PASS, &entries[..8]), layout(DISPLAY_PIPELINE, &entries)],
+                    &[RESOLVE_PASS, DISPLAY_PIPELINE],
+                    vec![layout(RESOLVE_PASS, &entries[..8]), layout(DISPLAY_PIPELINE, &entries)],
                 )
             }
-            ResolveOutputs::Separate => {
-                let mask = [
-                    texture(0, S::FRAGMENT, depth),
-                    texture(1, S::FRAGMENT, depth),
-                    texture(2, S::FRAGMENT, loaded),
-                ];
-                (
-                    [MASK_PASS, RESOLVE_PASS],
-                    [layout(MASK_PASS, &mask), layout(RESOLVE_PASS, &resolve(loaded)[..7])],
-                )
-            }
+            Arm::Resolve(ResolveOutputs::Separate) => (
+                &[MASK_PASS, RESOLVE_PASS],
+                vec![layout(MASK_PASS, &mask[..3]), layout(RESOLVE_PASS, &resolve(loaded)[..7])],
+            ),
+            Arm::MetalFx => (&[INPUTS_PASS], vec![layout(INPUTS_PASS, &mask)]),
         };
-        let pipeline_layouts = std::array::from_fn(|index| {
-            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some(names[index]),
-                bind_group_layouts: &[Some(&shared_layout), Some(&group_layouts[index])],
-                immediate_size: 0,
+        let pipeline_layouts = names
+            .iter()
+            .zip(&group_layouts)
+            .map(|(name, group)| {
+                device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some(name),
+                    bind_group_layouts: &[Some(&shared_layout), Some(group)],
+                    immediate_size: 0,
+                })
             })
-        });
+            .collect::<Vec<_>>();
         let module = shaders::module(device, Program::Temporal, sources);
-        let pipelines = TemporalPipelines::new(device, &module, &pipeline_layouts, builds, outputs);
+        let pipelines = TemporalPipelines::new(device, &module, &pipeline_layouts, builds, arm);
         let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("temporal uniforms"),
             size: size_of::<TemporalUniforms>() as u64,
@@ -874,7 +1203,7 @@ impl TemporalPasses {
         Self {
             device: device.clone(),
             builds: builds.clone(),
-            outputs,
+            arm,
             pipeline_layouts,
             pipelines,
             group_layouts,
@@ -882,23 +1211,32 @@ impl TemporalPasses {
             shared,
             groups: Default::default(),
             uniforms: TemporalUniforms::default(),
+            scaler: None,
+            refused: None,
+            external: ExternalFrame::default(),
         }
     }
 
     /// The pipelines, to build again from new sources on the layouts they had (off the frame
     /// thread: `shader_builds`), for the renderer to keep if every rebuilt pipeline is valid.
     fn rebuild(&self) -> Step<TemporalPipelines> {
-        let (device, layouts, builds, outputs) =
-            (self.device.clone(), self.pipeline_layouts.clone(), self.builds.clone(), self.outputs);
+        let (device, layouts, builds, arm) =
+            (self.device.clone(), self.pipeline_layouts.clone(), self.builds.clone(), self.arm);
         Box::new(move |sources, _| {
             let module = shaders::module(&device, Program::Temporal, sources);
-            TemporalPipelines::new(&device, &module, &layouts, &builds, outputs)
+            TemporalPipelines::new(&device, &module, &layouts, &builds, arm)
         })
     }
 
     /// The constants for this frame, and the buffer the frame's uploads write them to.
     pub(crate) fn uniforms(&self) -> (TemporalUniforms, &wgpu::Buffer) {
         (self.uniforms, &self.uniform_buffer)
+    }
+
+    /// Whether MetalFX runs in the resolve's place (M6 W17a): the renderer then asks for no display frame, since
+    /// effects draw over MetalFX's output, which is no history.
+    pub(crate) fn is_external(&self) -> bool {
+        self.arm == Arm::MetalFx
     }
 
     /// Adds the frame's resolve, a compute pass, from `inputs` and last frame's history and depth
@@ -922,7 +1260,16 @@ impl TemporalPasses {
         labels: bool,
         counter: &'f Counter,
     ) {
-        let Self { ref device, ref pipelines, ref group_layouts, ref shared, ref mut groups, .. } = *self;
+        let Self {
+            ref device,
+            ref pipelines,
+            ref group_layouts,
+            ref shared,
+            ref mut groups,
+            ref mut scaler,
+            external,
+            ..
+        } = *self;
         let [first, second] = groups;
         // The inline arm's two resolves take frames in turn: the one this frame doesn't run lets its
         // cached groups go, so they hold no texture the pool has given up (a display frame after the
@@ -934,9 +1281,10 @@ impl TemporalPasses {
             ResolveFrame::Masked(_) => {}
         }
         let (first, second) = (&mut first[slot], &mut second[slot]);
-        let [first_layout, second_layout] = group_layouts;
+        let first_layout = &group_layouts[0];
+        let second_layout = group_layouts.last().expect("every arm has a layout");
         let TemporalInputs { color, depth, velocity, characters, outlines } = inputs;
-        let TemporalTargets { history, previous_depth, output, .. } = targets;
+        let TemporalTargets { history, previous_depth, output, exposure, .. } = targets;
         match (pipelines, frame) {
             (TemporalPipelines::Inline { resolve: pipeline, .. }, ResolveFrame::Inline) => {
                 let textures =
@@ -966,8 +1314,98 @@ impl TemporalPasses {
                 let pass = Resolve { device, pipeline, layout: second_layout, shared, group: second, labels };
                 pass.add(graph, textures, &[6]);
             }
-            (_, frame) => panic!("the renderer asked {frame:?} of a resolve built for {:?}", self.outputs),
+            (TemporalPipelines::External { inputs: pipeline }, ResolveFrame::Inline) => {
+                let exposure = exposure.expect("MetalFX's targets have its exposure");
+                let size = graph.size(depth);
+                let reactive = graph.create_texture("reactive mask", responsive_desc(size));
+                let motion = graph.create_texture("upscaler motion", motion_desc(size));
+                let pass =
+                    graph.add_pass(INPUTS_PASS).read(characters).read(depth).read(outlines).read(velocity);
+                pass.write(reactive).write(motion).record(move |ctx| {
+                    let label = labels.then_some(INPUTS_PASS);
+                    let views =
+                        [ctx.view(characters), ctx.view(depth), ctx.view(outlines), ctx.view(velocity)];
+                    let group = first.get(device, label, first_layout, &views);
+                    let attachment = |texture| {
+                        Some(wgpu::RenderPassColorAttachment {
+                            view: ctx.view(texture),
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                                store: wgpu::StoreOp::Store,
+                            },
+                        })
+                    };
+                    let timestamp_writes = ctx.timestamp_writes();
+                    let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label,
+                        color_attachments: &[attachment(reactive), attachment(motion)],
+                        timestamp_writes,
+                        ..Default::default()
+                    });
+                    pass.set_pipeline(pipeline);
+                    pass.set_bind_group(0, shared, &[]);
+                    pass.set_bind_group(1, group, &[]);
+                    pass.draw(0..3, 0..1);
+                    counter.add(&PassCounts::fullscreen());
+                });
+                // The exposure where it changed, and an output made this frame, each cleared to its value by wgpu:
+                // wgpu-core then counts them written, where it can't see the scaler's own writes.
+                let clears = [(external.exposure, exposure), (external.clear_output.then_some(0.0), output)];
+                for (value, texture) in clears {
+                    let Some(value) = value else { continue };
+                    graph.add_pass(CLEAR_PASS).write(texture).side_effect().record(move |ctx| {
+                        let color = wgpu::Color { r: f64::from(value), g: 0.0, b: 0.0, a: 0.0 };
+                        ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                            label: labels.then_some(CLEAR_PASS),
+                            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                                view: ctx.view(texture),
+                                depth_slice: None,
+                                resolve_target: None,
+                                ops: wgpu::Operations {
+                                    load: wgpu::LoadOp::Clear(color),
+                                    store: wgpu::StoreOp::Store,
+                                },
+                            })],
+                            ..Default::default()
+                        });
+                    });
+                }
+                // MetalFX refused this size (logged as its scaler was made): post reads the last output.
+                let Some(scaler) = scaler.as_mut() else { return };
+                let pass = graph.add_pass(METAL_FX_PASS).raw_encoder().read(color).read(depth).read(reactive);
+                pass.read(motion).read(exposure).read(output).write(output).record(move |ctx| {
+                    let frame = TemporalScalerFrame {
+                        color: ctx.texture(color),
+                        depth: ctx.texture(depth),
+                        motion: ctx.texture(motion),
+                        reactive: ctx.texture(reactive),
+                        exposure: ctx.texture(exposure),
+                        output: ctx.texture(output),
+                        jitter: external.jitter,
+                        motion_scale: external.motion_scale,
+                        reset: external.reset,
+                    };
+                    if let Err(error) = scaler.encode(ctx.encoder, &frame) {
+                        report_encode(&error);
+                    }
+                });
+            }
+            (_, frame) => panic!("the renderer asked {frame:?} of a temporal pass built for {:?}", self.arm),
         }
+    }
+}
+
+/// A pass that clears one of MetalFX's persistent textures to its value (M6 W17a).
+const CLEAR_PASS: &str = "metal fx clear";
+
+/// Logs a frame MetalFX couldn't encode, once a process: its textures are the ones the scaler was made for, so
+/// this is a bug.
+fn report_encode(error: &MetalFxError) {
+    static WARNED: AtomicBool = AtomicBool::new(false);
+    if !WARNED.swap(true, Ordering::Relaxed) {
+        tracing::error!(target: LOG_TARGET, %error, "MetalFX couldn't encode a frame: post reads the last");
     }
 }
 
@@ -1025,6 +1463,17 @@ pub(crate) fn responsive_desc((width, height): (u32, u32)) -> TransientDesc {
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT
             | wgpu::TextureUsages::TEXTURE_BINDING
             | wgpu::TextureUsages::COPY_SRC,
+    }
+}
+
+/// MetalFX's motion (M6 W17a), a transient at the scene's `size`.
+pub(crate) fn motion_desc((width, height): (u32, u32)) -> TransientDesc {
+    TransientDesc {
+        width,
+        height,
+        format: MOTION_FORMAT,
+        sample_count: 1,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
     }
 }
 

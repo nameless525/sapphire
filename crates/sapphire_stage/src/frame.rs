@@ -922,6 +922,7 @@ impl<S: SceneShow, H: FrameHooks<S>> Stage<S, H> {
         self.laps.prepare_allocations = next_scope(&mut scope);
         let mut on_core = sapphire_platform::thread_cpu_time();
         let timing = FrameTiming::new(&self.graph, FRAME);
+        self.quality.follow_renderer(&self.renderer);
         self.follow_heat()?;
         self.renderer.set_render_scale(self.quality.render_scale((width, height), &timing));
         let gpu_timing = self.quality.wants_gpu_timing() || self.measure_gpu;

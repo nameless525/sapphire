@@ -16,6 +16,9 @@
 //      mask        0 character depth, 1 scene depth, 2 the outline mask (all the scene's size,
 //                  from the prepasses): the measurement arm's separate pass (M6 F6)
 //      masked      the resolve's 0 to 6, with 3 the mask pass's output: the arm's resolve
+//      inputs      the mask pass's 0 to 2, and 3 the velocity: MetalFX's inputs pass (M6 W17a), its
+//                  reactive mask and completed motion (`fs_upscaler_inputs`); MetalFX's scaler then
+//                  runs in the resolve's place, below wgpu
 //
 // The resolve works out each pixel's reactivity from the character prepass's depth, the scene
 // prepass's and the outline mask as it gathers its tile (`reactivity`, M6 F6), so the frame has no
@@ -145,6 +148,40 @@ fn fs_responsive_mask(in: FullscreenVaryings) -> @location(0) vec4<f32> {
     let scene = vec4<f32>(textureLoad(mask_scene_depth, pixel, 0));
     let outline = vec4<f32>(textureLoad(outline_mask, pixel, 0).r);
     return vec4<f32>(reactivity(character, scene, outline).x, 0.0, 0.0, 0.0);
+}
+
+// The velocity MetalFX's inputs pass reads (`fs_upscaler_inputs`: the mask pass's 0 to 2, and this).
+@group(1) @binding(3) var inputs_velocity: texture_2d<f32>;
+
+// What MetalFX's temporal scaler takes beside color and depth (M6 W17a), at the scene's size.
+struct UpscalerInputs {
+    // Its reactive mask (R8Unorm): `reactivity`, by how fast the pixel moves. MetalFX's 1 drops the
+    // history whatever the motion, where the resolve's only lowers a moving pixel's cap, so a still
+    // line would lose all its history and alias: scaled by the pixel's speed against the moving
+    // cap's (`response.x`, output pixels a frame), a still pixel keeps everything, as in the resolve.
+    @location(0) reactive: vec4<f32>,
+    // Its motion (Rg16Float, texture coordinates, `uv_now - uv_prev` as velocity has it): velocity
+    // where geometry drew, and the camera's motion at infinity where none did (the sky), which the
+    // resolve works out from depth and MetalFX, taking no camera matrices, can't.
+    @location(1) motion: vec4<f32>,
+}
+
+// MetalFX's inputs pass (M6 W17a), at the scene's size: the mask pass's textures and the velocity.
+@fragment
+fn fs_upscaler_inputs(in: FullscreenVaryings) -> UpscalerInputs {
+    let pixel = vec2<i32>(in.position.xy);
+    let depth = textureLoad(mask_scene_depth, pixel, 0);
+    let character = vec4<f32>(textureLoad(character_depth, pixel, 0));
+    let outline = vec4<f32>(textureLoad(outline_mask, pixel, 0).r);
+    var motion = textureLoad(inputs_velocity, pixel, 0).xy;
+    if depth == 0.0 {
+        motion = camera_motion(in.position.xy * taa.input_size.zw, 0.0);
+    }
+    let moving = saturate(length(motion * taa.output_size.xy) / taa.response.x);
+    var out: UpscalerInputs;
+    out.reactive = vec4<f32>(reactivity(character, vec4<f32>(depth), outline).x * moving, 0.0, 0.0, 0.0);
+    out.motion = vec4<f32>(motion, 0.0, 0.0);
+    return out;
 }
 
 const LUMA: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);

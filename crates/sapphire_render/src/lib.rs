@@ -1109,7 +1109,7 @@ pub use shaders::{ShaderError, ShaderFile, ShaderSources};
 pub use shadows::{CascadeCache, HOLD_SHARE, LightLatch, ShadowFilter, ShadowSettings, ShadowStats};
 pub use skinning::SkinningStats;
 pub use sky::{SkySettings, SkyStats};
-pub use temporal::{HistoryReset, ResolveOutputs, TemporalStats};
+pub use temporal::{HistoryReset, ResolveOutputs, TemporalStats, TemporalUpscaler, UpscalerFallback};
 pub use ui::{UI_PASS, UiStats};
 pub use vfx::VfxRenderStats;
 pub use vfx::atlas::{EffectAtlas, EffectAtlasError, layer_table as effect_atlas_layers};

@@ -114,6 +114,7 @@ pub mod gpus;
 pub mod ladder;
 
 use std::num::NonZeroU32;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use bevy_reflect::{Reflect, TypePath};
@@ -131,8 +132,8 @@ use crate::{
     GtaoSettings, HalfPrecision, InsetSettings, LOG_TARGET, LevelSettings, LevelsMode, LightPath,
     MAX_BLOOM_LEVELS, MAX_LIGHTS, MIN_RENDER_SCALE, MainDepth, Msaa, PostEffectSettings, PostVariants,
     PrecipitationSettings, RainSurfaceSettings, ReflectionSettings, RenderSettings, ResolveOutputs,
-    ShadowSettings, SkySettings, Upscaler, WaterSettings, WindSettings, renderer::HALF_UPSCALE_NEEDS_EDGE,
-    scaled_size, terrain::TerrainSettings,
+    ShadowSettings, SkySettings, TemporalUpscaler, Upscaler, UpscalerFallback, WaterSettings, WindSettings,
+    renderer::HALF_UPSCALE_NEEDS_EDGE, scaled_size, terrain::TerrainSettings,
 };
 pub use dynamic::{
     DynamicResolution, DynamicResolutionStats, FrameTiming, Pressure, ResolutionBudget, ResolutionSignal,
@@ -375,6 +376,11 @@ pub struct QualityTier {
     /// without it builds none, as every shipped tier does until the timed sitting reads the kill lines.
     #[serde(default)]
     pub half_precision: HalfPrecision,
+    /// Which temporal upscaler runs in the resolve's place (M6 W17a, [`RenderSettings::temporal_upscaler`]):
+    /// temporal AA's own resolve, or MetalFX's temporal scaler where the device runs it, and only on a tier whose
+    /// antialiasing is temporal. A table without it resolves with TAAU, as every shipped tier does.
+    #[serde(default)]
+    pub temporal_upscaler: TemporalUpscaler,
     /// The thermal ladder's rungs, from the top (M4 T2, [`ladder`]). A tier without them answers
     /// neither heat nor dynamic resolution's pressure.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -400,6 +406,10 @@ pub struct GpuChoice {
     /// tier's own, so an entry written for the main pass alone changes nothing else.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub half_precision: Option<HalfPrecision>,
+    /// In place of the tier's [`QualityTier::temporal_upscaler`] where given (M6 W17a): MetalFX on Apple's GPUs, say.
+    /// `None`, or left out, keeps the tier's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temporal_upscaler: Option<TemporalUpscaler>,
 }
 
 /// The scene's size relative to the output.
@@ -586,6 +596,7 @@ impl QualityTier {
                 main_depth: choice.main_depth,
                 draw_runs: draw_runs(choice.opaque_runs),
                 half_precision: choice.half_precision.unwrap_or(settings.half_precision),
+                temporal_upscaler: choice.temporal_upscaler.unwrap_or(settings.temporal_upscaler),
                 ..settings
             },
             None => settings,
@@ -634,6 +645,8 @@ impl QualityTier {
             measure_occlusion: false,
             measure_unfolded_overlays: false,
             resolve_outputs: ResolveOutputs::Inline,
+            temporal_upscaler: self.temporal_upscaler,
+            upscaler_fallback: None,
             measure_separate_prepasses: false,
             effects_view_test: true,
             hold_scene: true,
@@ -788,6 +801,14 @@ impl QualityTier {
             && !self.upscaler.edge()
         {
             return invalid("half_precision", HALF_UPSCALE_NEEDS_EDGE);
+        }
+        // MetalFX's temporal scaler, the tier's or a GPU family's, runs only in temporal AA's place (M6 W17a).
+        let metal_fx = |upscaler: TemporalUpscaler| upscaler == TemporalUpscaler::MetalFx;
+        if (metal_fx(self.temporal_upscaler)
+            || self.by_gpu.iter().filter_map(|choice| choice.temporal_upscaler).any(metal_fx))
+            && !self.antialiasing.temporal
+        {
+            return invalid("temporal_upscaler", "MetalFX upscales only in temporal AA's place");
         }
         Ok(())
     }
@@ -991,6 +1012,17 @@ impl CvarType for TierChoice {
             }
             _ => None,
         }
+    }
+}
+
+/// The temporal upscaler a renderer runs under dynamic resolution (`dynamic`, M6 W17a): MetalFX's textures are
+/// fixed-size, and a scaler started over at each render-scale step would flash (spec §5.12: a reset moves a still
+/// image 0.41 steps against the resolve's 0.01), so while dynamic resolution is on MetalFX resolves to TAAU, whose
+/// history is at the output's size and rides out a step.
+pub fn fixed_size_upscaler(upscaler: TemporalUpscaler, dynamic: bool) -> TemporalUpscaler {
+    match upscaler {
+        TemporalUpscaler::MetalFx if dynamic => TemporalUpscaler::Taau,
+        upscaler => upscaler,
     }
 }
 
@@ -1333,6 +1365,35 @@ pub struct Quality {
     /// What the last [`Self::render_scale`] chose.
     base_scale: f32,
     render_scale: f32,
+    /// What the renderer that draws runs (M6 W17a), as [`Self::follow_renderer`] last read it.
+    running: Running,
+    /// The value of dynamic resolution a new renderer was last asked for at ([`Self::update_tier`]), so a
+    /// renderer that can't be made isn't asked for again each frame; cleared once nothing is due, so the next
+    /// change asks again.
+    refixed_for: Option<bool>,
+}
+
+/// What the renderer that draws runs of MetalFX (M6 W17a), for [`Quality`].
+#[derive(Clone, Copy, Debug, Default)]
+struct Running {
+    /// MetalFX's temporal scaler runs: the scene's size holds still.
+    holds: bool,
+    /// Its settings run one of MetalFX's scalers.
+    metal_fx: bool,
+    /// Why one its settings asked for gave way.
+    fallback: Option<UpscalerFallback>,
+}
+
+impl Running {
+    /// What a renderer made with `settings` runs, `holds` whether its scene's size holds still
+    /// ([`Renderer::holds_scene_size`](crate::Renderer::holds_scene_size)).
+    fn of(settings: &RenderSettings, holds: bool) -> Self {
+        Self {
+            holds,
+            metal_fx: settings.temporal_upscaler == TemporalUpscaler::MetalFx,
+            fallback: settings.upscaler_fallback,
+        }
+    }
 }
 
 /// Quality counters for the stats overlay (rule R9).
@@ -1347,6 +1408,9 @@ pub struct QualityStats {
     pub render_scale: f32,
     pub dynamic: DynamicResolutionStats,
     pub ladder: LadderStats,
+    /// Why the renderer runs no MetalFX scaler its settings asked for, if dynamic resolution resolved it away
+    /// ([`Quality::fixed_size`], M6 W17); the device's own fallbacks are the renderer's stats'.
+    pub upscaler_fallback: Option<UpscalerFallback>,
 }
 
 impl Quality {
@@ -1381,6 +1445,8 @@ impl Quality {
             previous_ladder: None,
             base_scale: 1.0,
             render_scale: 1.0,
+            running: Running::default(),
+            refixed_for: None,
         }
     }
 
@@ -1402,8 +1468,8 @@ impl Quality {
     }
 
     /// Follows heat and dynamic resolution's pressure along the active tier's ladder ([`ladder`]):
-    /// call it once a frame, before [`Self::render_scale`], with the app's clock (it only moves
-    /// forward) and the platform's reading. A move is logged and returned for the app to apply:
+    /// call it once a frame, after [`Self::follow_renderer`] and before [`Self::render_scale`], with the app's
+    /// clock (it only moves forward) and the platform's reading. A move is logged and returned for the app to apply:
     /// [`Renderer::set_shed`](crate::Renderer::set_shed) with `to.shed` when the shed changed, and
     /// [`Self::frame_rate`] to the platform when the cap did; the scale follows in
     /// [`Self::render_scale`]. A tier the ladder asks for waits for [`Self::take_tier_request`].
@@ -1513,7 +1579,7 @@ impl Quality {
     /// What a renderer for tier `id` is made with, under the player's settings: [`Self::render_settings`] for a
     /// tier not yet active.
     pub fn render_settings_of(&self, id: TierId) -> RenderSettings {
-        self.settings_for(self.table.get(id))
+        self.fixed_size(self.settings_for(self.table.get(id)))
     }
 
     /// Makes [`Self::wanted_tier`] active, at `now` on the ladder's clock, once the game has the new tier's
@@ -1565,7 +1631,48 @@ impl Quality {
 
     /// What a renderer for the active tier is created with, under the player's settings.
     pub fn render_settings(&self) -> RenderSettings {
+        self.fixed_size(self.tier_settings())
+    }
+
+    /// The active tier's settings under the player's, before [`Self::fixed_size`]: for an app that overrides some
+    /// of them, then resolves what it made once.
+    pub fn tier_settings(&self) -> RenderSettings {
         self.settings_for(self.tier())
+    }
+
+    /// `settings` with MetalFX's scalers, whose textures are fixed-size, resolved for the render scale's steps
+    /// (M6 W17a): while dynamic resolution is on, the temporal scaler to TAAU ([`fixed_size_upscaler`]), with one
+    /// warning a process and [`RenderSettings::upscaler_fallback`] saying why, which the renderer made with them
+    /// keeps ([`QualityStats::upscaler_fallback`]). [`Self::render_settings`] calls it; an app that overrides the
+    /// tier's upscalers calls it on [`Self::tier_settings`] with its overrides. It changes nothing else: what the
+    /// renderer that draws runs is [`Self::follow_renderer`]'s.
+    pub fn fixed_size(&self, settings: RenderSettings) -> RenderSettings {
+        let dynamic = self.wants_gpu_timing();
+        let temporal_upscaler = fixed_size_upscaler(settings.temporal_upscaler, dynamic);
+        if temporal_upscaler == settings.temporal_upscaler {
+            return settings;
+        }
+        static WARNED: AtomicBool = AtomicBool::new(false);
+        if !WARNED.swap(true, Ordering::Relaxed) {
+            tracing::warn!(target: LOG_TARGET, "dynamic resolution is on: MetalFX's fixed-size scalers give way");
+        }
+        let upscaler_fallback = Some(UpscalerFallback::DynamicResolution);
+        RenderSettings { temporal_upscaler, upscaler_fallback, ..settings }
+    }
+
+    /// Follows the renderer that draws (M6 W17a): call it once a frame, before [`Self::follow_heat`] and
+    /// [`Self::render_scale`], so the ladder steps for the renderer it will draw with. While it
+    /// runs MetalFX's temporal scaler ([`Renderer::holds_scene_size`](crate::Renderer::holds_scene_size)),
+    /// the render scale holds at its base: dynamic resolution's controller is off, and the thermal ladder skips its
+    /// `Scale` rungs, so heat takes the next rung that relieves something and no step makes a scaler again on
+    /// the frame. What its settings run, and why one gave way, are what [`Self::update_tier`] re-decides from.
+    pub fn follow_renderer(&mut self, renderer: &crate::Renderer) {
+        self.follow(Running::of(renderer.settings(), renderer.holds_scene_size()));
+    }
+
+    fn follow(&mut self, running: Running) {
+        self.running = running;
+        self.ladder.hold_scale(running.holds);
     }
 
     /// What a renderer for `tier` is made with, under the player's settings.
@@ -1585,7 +1692,7 @@ impl Quality {
     pub fn update_tier(&mut self) -> Option<ActiveTier> {
         let choice = TIER.get();
         if choice == self.seen {
-            return None;
+            return self.refix();
         }
         self.seen = choice;
         let next = choose_tier(choice, self.settings.tier, self.device);
@@ -1606,6 +1713,32 @@ impl Quality {
             "quality tier changed"
         );
         Some(previous)
+    }
+
+    /// The active tier again, for a new renderer, when `r.dynamic_resolution` changed under the renderer that
+    /// draws so that [`Self::fixed_size`] would resolve its MetalFX scalers otherwise (M6 W17a): they give way, or
+    /// come back. Asked once a change: a renderer that can't be made isn't asked for again while the value
+    /// stands, and once nothing is due the next change asks again. Only an app
+    /// that follows `r.tier` here re-decides (the sandbox); a stage's game and the editor keep the renderer
+    /// they made until the next tier change.
+    fn refix(&mut self) -> Option<ActiveTier> {
+        let dynamic = self.wants_gpu_timing();
+        let running = self.running;
+        let due = if dynamic {
+            running.metal_fx
+        } else {
+            running.fallback == Some(UpscalerFallback::DynamicResolution)
+        };
+        if !due {
+            self.refixed_for = None;
+            return None;
+        }
+        if self.refixed_for == Some(dynamic) {
+            return None;
+        }
+        self.refixed_for = Some(dynamic);
+        self.previous_ladder = None;
+        Some(self.active)
     }
 
     /// Makes the next lower tier of the active one's class active, for good: a renderer for the active tier
@@ -1656,9 +1789,11 @@ impl Quality {
             self.settings.render_scale.unwrap_or_else(|| self.tier().resolution.base_scale(size.1))
         };
         let base = if base.is_finite() { base.clamp(MIN_RENDER_SCALE, 1.0) } else { 1.0 };
-        self.dynamic.set_enabled(self.wants_gpu_timing());
+        // Under MetalFX's temporal scaler the scale holds at its base (`follow_renderer`).
+        let held = self.running.holds;
+        self.dynamic.set_enabled(self.wants_gpu_timing() && !held);
         self.dynamic.limit_floor(MIN_RENDER_SCALE / base);
-        self.dynamic.set_ceiling(self.ladder.state().scale);
+        self.dynamic.set_ceiling(if held { 1.0 } else { self.ladder.state().scale });
         let (width, height) = scaled_size(size, base);
         let factor = self.dynamic.update(timing, width as f32 * height as f32);
         self.base_scale = base;
@@ -1682,7 +1817,14 @@ impl Quality {
             render_scale: self.render_scale,
             dynamic: self.dynamic.stats(),
             ladder: self.ladder.stats(),
+            upscaler_fallback: self.upscaler_fallback(),
         }
+    }
+
+    /// Why the renderer that draws runs no MetalFX scaler its settings asked for, if dynamic resolution resolved
+    /// it away.
+    fn upscaler_fallback(&self) -> Option<UpscalerFallback> {
+        self.running.fallback
     }
 }
 
@@ -1753,6 +1895,7 @@ mod tests {
                 main_depth: MainDepth::FromPrepass,
                 opaque_runs: true,
                 half_precision: None,
+                temporal_upscaler: None,
             }];
         });
         let text = TierTable::new(tiers).expect("valid").to_ron().expect("write");
@@ -1784,6 +1927,7 @@ mod tests {
                     main_depth: MainDepth::FromPrepass,
                     opaque_runs: true,
                     half_precision: None,
+                    temporal_upscaler: None,
                 }];
             }),
             "main_depth"
@@ -1802,6 +1946,7 @@ mod tests {
             main_depth: MainDepth::Own,
             opaque_runs: true,
             half_precision,
+            temporal_upscaler: None,
         };
         let tiers = edited(TierId::MobileHigh, |tier| {
             tier.half_precision = HalfPrecision::Upscaler;
@@ -1841,12 +1986,61 @@ mod tests {
                     main_depth: MainDepth::Own,
                     opaque_runs: false,
                     half_precision: Some(HalfPrecision::Both),
+                    temporal_upscaler: None,
                 }];
             }),
             "half_precision"
         );
         let character = edited(TierId::DesktopHigh, |tier| tier.half_precision = HalfPrecision::Character);
         assert!(TierTable::new(character).is_ok(), "the character's arm needs no upscale");
+    }
+
+    /// M6 W17a: MetalFX's temporal scaler, the tier's or a GPU family's, only where the tier runs temporal AA; a
+    /// family's choice in place of the tier's; TAAU while dynamic resolution is on, and where the device has no
+    /// MetalFX. Every shipped tier keeps TAAU until the timed pair says otherwise.
+    #[test]
+    fn metal_fx_needs_temporal_aa_a_fixed_render_size_and_the_device() {
+        let table = TierTable::shipped();
+        for id in TierId::ALL {
+            assert_eq!(table.get(id).temporal_upscaler, TemporalUpscaler::Taau, "{id}");
+        }
+        let apple =
+            TierRule { gpus: vec![GpuKind::Integrated], backends: vec![GpuBackend::Metal], min_ram_mib: 0 };
+        let choice = |temporal_upscaler| GpuChoice {
+            when: apple.clone(),
+            main_depth: MainDepth::Own,
+            opaque_runs: false,
+            half_precision: None,
+            temporal_upscaler,
+        };
+        // The phones have no temporal AA to stand in for, by the tier or by a family.
+        let phone = |edit: &dyn Fn(&mut QualityTier)| invalid_field(edited(TierId::MobileHigh, edit));
+        assert_eq!(phone(&|tier| tier.temporal_upscaler = TemporalUpscaler::MetalFx), "temporal_upscaler");
+        assert_eq!(
+            phone(&|tier| tier.by_gpu = vec![choice(Some(TemporalUpscaler::MetalFx))]),
+            "temporal_upscaler"
+        );
+        // A desktop tier: Apple's GPUs take the family's choice, the rest the tier's.
+        let tiers =
+            edited(TierId::DesktopHigh, |tier| tier.by_gpu = vec![choice(Some(TemporalUpscaler::MetalFx))]);
+        let table = TierTable::new(tiers).expect("valid");
+        let tier = table.get(TierId::DesktopHigh);
+        let mac = device(FormFactor::Desktop, GpuKind::Integrated, GpuBackend::Metal, 16);
+        let laptop = device(FormFactor::Desktop, GpuKind::Integrated, GpuBackend::Vulkan, 16);
+        assert_eq!(tier.render_settings_on(&mac).temporal_upscaler, TemporalUpscaler::MetalFx);
+        assert_eq!(tier.render_settings_on(&laptop).temporal_upscaler, TemporalUpscaler::Taau);
+        // Dynamic resolution steps the scene's size, which MetalFX's scaler is made for: TAAU rides the steps out.
+        for upscaler in TemporalUpscaler::ALL {
+            assert_eq!(fixed_size_upscaler(upscaler, false), upscaler);
+            assert_eq!(fixed_size_upscaler(upscaler, true), TemporalUpscaler::Taau);
+        }
+        // A device without MetalFX's temporal scaler falls back, and says why.
+        assert_eq!(TemporalUpscaler::MetalFx.on(true), (TemporalUpscaler::MetalFx, None));
+        assert_eq!(
+            TemporalUpscaler::MetalFx.on(false),
+            (TemporalUpscaler::Taau, Some(UpscalerFallback::NoMetalFx))
+        );
+        assert_eq!(TemporalUpscaler::Taau.on(false), (TemporalUpscaler::Taau, None));
     }
 
     /// M6 F5b: a tier's GPU entries are one a family. An entry that no device reaches, since an earlier entry's
@@ -1876,6 +2070,7 @@ mod tests {
             main_depth,
             opaque_runs: false,
             half_precision: None,
+            temporal_upscaler: None,
         };
         let table = |entries: Vec<GpuChoice>| {
             TierTable::new(edited(TierId::DesktopHigh, |tier| tier.by_gpu = entries))
@@ -2441,6 +2636,90 @@ mod tests {
             ..QualitySettings::default()
         });
         assert_eq!(unoccluded.render_settings().ambient_occlusion, AmbientOcclusion::OFF);
+
+        // MetalFX's fixed-size scalers (M6 W17a): a tier's MetalFX under an app's override, resolved once; the scale
+        // held at its base under the renderer that runs it, light heat passing the ladder's `Scale` rung to the
+        // next that relieves something; a change of dynamic resolution asks for a new renderer once a change, the
+        // fallback said, and MetalFX comes back.
+        let mut fx = quality(QualitySettings::default());
+        let tier = RenderSettings { temporal_upscaler: TemporalUpscaler::MetalFx, ..fx.tier_settings() };
+        let overridden = |settings: RenderSettings| RenderSettings { shafts: false, ..settings };
+        let running = |settings: &RenderSettings| {
+            Running::of(settings, settings.temporal_upscaler == TemporalUpscaler::MetalFx)
+        };
+        let made = fx.fixed_size(overridden(tier));
+        assert_eq!((made.temporal_upscaler, made.upscaler_fallback), (TemporalUpscaler::MetalFx, None));
+        fx.follow(running(&made));
+        let light = ThermalReading {
+            state: sapphire_core::thermal::ThermalState::Light,
+            ..ThermalReading::default()
+        };
+        let mut now = Duration::ZERO;
+        while fx.ladder().state().depth == 0 {
+            now += Duration::from_millis(100);
+            assert!(now < Duration::from_secs(600), "light heat never stepped");
+            fx.follow_heat(now, &light);
+        }
+        let state = fx.ladder().state();
+        assert_eq!(
+            (state.depth, state.scale),
+            (2, 1.0),
+            "past the held scale, to the shed, holding no scale"
+        );
+        assert_ne!(state.shed, OptionalPasses::NONE);
+        assert_eq!(fx.render_scale((1920, 1080), &timing), 1.0, "held at its base under MetalFX");
+        assert_eq!(fx.update_tier(), None);
+        fx.set_settings(QualitySettings { dynamic_resolution: true, ..fx.settings() });
+        assert_eq!(fx.update_tier(), Some(fx.active()), "a new renderer, to resolve it again");
+        assert_eq!(fx.update_tier(), None, "asked once");
+        let made = fx.fixed_size(overridden(tier));
+        let fallback = Some(UpscalerFallback::DynamicResolution);
+        assert_eq!((made.temporal_upscaler, made.upscaler_fallback), (TemporalUpscaler::Taau, fallback));
+        fx.follow(running(&made));
+        assert_eq!(fx.stats().upscaler_fallback, fallback, "said, from the renderer that draws");
+        assert_eq!(fx.ladder().state().scale, 0.85, "the scale rung counts again");
+        fx.set_settings(QualitySettings { dynamic_resolution: false, ..fx.settings() });
+        assert_eq!(fx.update_tier(), Some(fx.active()), "MetalFX comes back");
+        assert_eq!(fx.fixed_size(overridden(tier)).temporal_upscaler, TemporalUpscaler::MetalFx);
+        // A renderer that can't be made: the MetalFX one keeps drawing, nothing is asked again while dynamic
+        // resolution stays on, and off and on again asks again.
+        let metal_fx = running(&fx.fixed_size(overridden(tier)));
+        fx.follow(metal_fx);
+        assert_eq!(fx.update_tier(), None, "nothing due");
+        fx.set_settings(QualitySettings { dynamic_resolution: true, ..fx.settings() });
+        assert_eq!(fx.update_tier(), Some(fx.active()));
+        assert_eq!(fx.update_tier(), None, "the rebuild failed: not asked again each frame");
+        fx.set_settings(QualitySettings { dynamic_resolution: false, ..fx.settings() });
+        assert_eq!(fx.update_tier(), None, "nothing due under MetalFX");
+        fx.set_settings(QualitySettings { dynamic_resolution: true, ..fx.settings() });
+        assert_eq!(fx.update_tier(), Some(fx.active()), "asked again");
+        // A tier without MetalFX in between (a GPU family's switch and back): nothing due under it, and the
+        // change after it is asked.
+        fx.follow(Running::default());
+        fx.set_settings(QualitySettings { dynamic_resolution: false, ..fx.settings() });
+        assert_eq!(fx.update_tier(), None);
+        fx.follow(metal_fx);
+        fx.set_settings(QualitySettings { dynamic_resolution: true, ..fx.settings() });
+        assert_eq!(fx.update_tier(), Some(fx.active()), "asked after the switch back");
+        // Moderate heat under the hold: the shed and the levels of detail's bias, never a scale.
+        let mut held = quality(QualitySettings::default());
+        held.follow(metal_fx);
+        let moderate = ThermalReading {
+            state: sapphire_core::thermal::ThermalState::Moderate,
+            ..ThermalReading::default()
+        };
+        let mut now = Duration::ZERO;
+        while held.ladder().state().depth < 4 {
+            now += Duration::from_millis(100);
+            assert!(now < Duration::from_secs(600), "moderate heat never reached the bias");
+            held.follow_heat(now, &moderate);
+        }
+        let state = held.ladder().state();
+        assert_eq!((state.depth, state.scale), (4, 1.0), "the shed and the bias, holding no scale");
+        assert_ne!(state.shed, OptionalPasses::NONE);
+        assert!(state.lod_bias > 0.0, "the bias's rung: {state:?}");
+        held.follow_heat(now + Duration::from_secs(1), &moderate);
+        assert_eq!(held.ladder().state().depth, 4, "and no deeper");
 
         let mut quality = quality(QualitySettings::default());
         assert_eq!(quality.active().id, TierId::DesktopHigh);

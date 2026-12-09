@@ -93,7 +93,10 @@ use crate::shadows::plan::CasterCull;
 use crate::shadows::{CasterBindings, MAX_SPOT_SHADOWS, ShadowSettings, ShadowStats, ShadowTexels, Shadows};
 use crate::skinning::{Skinning, SkinningStats};
 use crate::sky::{self, Sky, SkySettings, SkyStats, cube_face_camera};
-use crate::temporal::{self, ResolveFrame, ResolveOutputs, Temporal, TemporalInputs, TemporalStats};
+use crate::temporal::{
+    self, ResolveFrame, ResolveOutputs, Temporal, TemporalInputs, TemporalStats, TemporalUpscaler,
+    UpscalerFallback,
+};
 use crate::terrain::{
     TerrainDraw, TerrainError, TerrainFrame, TerrainGpu, TerrainSettings, TerrainStats, TerrainTiles,
 };
@@ -399,6 +402,16 @@ pub struct RenderSettings {
     /// frame is the same to the byte either way, and each builds two pipelines.
     #[doc(hidden)]
     pub resolve_outputs: ResolveOutputs,
+    /// Which temporal upscaler runs in the resolve's place under [`Self::temporal`] (M6 W17a, [`TemporalUpscaler`]):
+    /// temporal AA's own resolve, every tier's, or MetalFX's temporal scaler, a tier's or its GPU family's choice
+    /// that the quality settings resolve to TAAU while dynamic resolution is on. A device without MetalFX's
+    /// temporal scaler ([`GpuCaps::metal_fx`](sapphire_rhi::GpuCaps::metal_fx)) runs TAAU whatever this asks,
+    /// with a warning, and [`TemporalStats::fallback`] says why. Without [`Self::temporal`] nothing runs.
+    pub temporal_upscaler: TemporalUpscaler,
+    /// Why a MetalFX scaler these settings asked for gave way, if the quality settings resolved it away
+    /// ([`Quality::fixed_size`](crate::quality::Quality::fixed_size), M6 W17a): carried so the renderer made with
+    /// them says what it was asked for. `None` from a tier.
+    pub upscaler_fallback: Option<UpscalerFallback>,
     /// The characters draw in a character prepass of their own as well as in the scene prepass, as before M6 F4,
     /// rather than once, first in the scene prepass (`shares_characters`): a measurement switch in B6's style,
     /// set only by a dev sandbox's `--character-prepass separate`, so a timed run prices F4's pass against the
@@ -550,6 +563,8 @@ impl Default for RenderSettings {
             measure_occlusion: false,
             measure_unfolded_overlays: false,
             resolve_outputs: ResolveOutputs::Inline,
+            temporal_upscaler: TemporalUpscaler::Taau,
+            upscaler_fallback: None,
             measure_separate_prepasses: false,
             effects_view_test: true,
             hold_scene: true,
@@ -1325,6 +1340,17 @@ impl Renderer {
                 "the device has no shader_f16: every program builds in 32-bit precision"
             );
         }
+        // MetalFX's temporal scaler (M6 W17a) only where the device runs it: elsewhere TAAU, and the stats say why.
+        // Warned once a process, as above.
+        let upscaler = settings.temporal_upscaler.on(gpu.caps().metal_fx.temporal);
+        static UPSCALER_WARNED: AtomicBool = AtomicBool::new(false);
+        if settings.temporal && upscaler.1.is_some() && !UPSCALER_WARNED.swap(true, Ordering::Relaxed) {
+            tracing::warn!(
+                target: LOG_TARGET,
+                adapter = %gpu.caps().adapter.name,
+                "the device has no MetalFX temporal scaler with a reactive mask: temporal AA resolves with TAAU"
+            );
+        }
         if let Some(shadows) = &settings.shadows {
             shadows.check_limit(gpu.device().limits().max_texture_dimension_2d)?;
         }
@@ -1414,6 +1440,7 @@ impl Renderer {
                                                 builds,
                                                 shaders_ref,
                                                 (settings.resolve_outputs, depth_format),
+                                                upscaler,
                                             ))
                                         })
                                     },
@@ -5203,7 +5230,9 @@ impl Renderer {
                     characters: targets.character_depth,
                     outlines: targets.outlines,
                 };
+                // MetalFX's output is no history (M6 W17a): effects draw over it as over a display frame.
                 let frame = match targets.responsive {
+                    _ if passes.is_external() => ResolveFrame::Inline,
                     Some(mask) => ResolveFrame::Masked(mask),
                     None if draws_after_resolve && !post.focuses() => {
                         let size = graph.size(temporal_targets.output);
@@ -5227,7 +5256,7 @@ impl Renderer {
         // post would have read, as before F6. Post hands them its input after depth of field's passes (M5 L8),
         // so an effect is drawn over the blurred frame and is never blurred itself: a slash across a sharp
         // subject's edge isn't half sharp and half soft.
-        let history = temporal_targets.map(|targets| targets.output);
+        let history = temporal_targets.and_then(|targets| targets.history());
         let effects = move |graph: &mut FrameGraph<'f>, input: TextureId| {
             if !draws_after_resolve {
                 return input;
@@ -5897,6 +5926,12 @@ impl Renderer {
     /// CPU wind volumes from them before each frame's packet (M6 Y1).
     pub fn settings(&self) -> &RenderSettings {
         &self.settings
+    }
+
+    /// Whether its scene's size must hold still (M6 W17a): MetalFX's temporal scaler runs, whose textures are
+    /// fixed-size ([`Quality::follow_renderer`](crate::quality::Quality::follow_renderer)).
+    pub fn holds_scene_size(&self) -> bool {
+        self.temporal.as_ref().is_some_and(|temporal| temporal.stats().upscaler == TemporalUpscaler::MetalFx)
     }
 
     /// Shows `view` from the next [`Self::prepare`] (M1 F5, the [`debug_view`](crate::debug_view)

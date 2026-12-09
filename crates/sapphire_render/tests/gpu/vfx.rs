@@ -102,7 +102,7 @@ pub(super) fn flat_settings() -> RenderSettings {
 }
 
 pub(super) fn temporal_settings() -> RenderSettings {
-    RenderSettings { msaa: Msaa::Off, temporal: true, ..RenderSettings::default() }
+    super::upscaled(RenderSettings { msaa: Msaa::Off, temporal: true, ..RenderSettings::default() })
 }
 
 /// Both of the paths effects draw through.

@@ -310,6 +310,9 @@ pub struct Ladder {
     backoff: u32,
     raise: Option<TierId>,
     steps: u64,
+    /// The render scale holds still (MetalFX's temporal scaler, M6 W17a): `Scale` rungs relieve nothing, so heat
+    /// passes them and the state holds no scale.
+    scale_held: bool,
 }
 
 impl Ladder {
@@ -333,7 +336,35 @@ impl Ladder {
             backoff: 1,
             raise: None,
             steps: 0,
+            scale_held: false,
         }
+    }
+
+    /// Holds the render scale still, or lets it go (M6 W17a, [`Quality::follow_renderer`](super::Quality::follow_renderer)):
+    /// while held, `Light` and `Moderate` heat count only the rungs that relieve something, and the state's scale is 1.
+    pub fn hold_scale(&mut self, held: bool) {
+        if held != self.scale_held {
+            self.scale_held = held;
+            self.state = self.state_at(self.depth);
+        }
+    }
+
+    /// The state with the first `depth` rungs taken, its scale 1 while the scale is held.
+    fn state_at(&self, depth: usize) -> LadderState {
+        let state = LadderState::of(&self.rungs[..depth]);
+        if self.scale_held { LadderState { scale: 1.0, ..state } } else { state }
+    }
+
+    /// How deep `count` rungs that relieve something reach, short of a tier: every rung but a held scale.
+    fn relieving(&self, count: usize) -> usize {
+        let mut depth = 0;
+        for _ in 0..count {
+            match self.next_saving(depth, 0.0) {
+                Some(next) if next <= self.soft => depth = next,
+                _ => break,
+            }
+        }
+        depth
     }
 
     /// The ladder of `tier`, entered at `now` from another ladder, `from`: at the deepest rung short of
@@ -454,7 +485,7 @@ impl Ladder {
                 let rate = |state: LadderState| state.frame_rate.unwrap_or(self.frame_rate) as f32;
                 let above = match self.depth {
                     0 => self.state,
-                    depth => LadderState::of(&self.rungs[..depth - 1]),
+                    depth => self.state_at(depth - 1),
                 };
                 share * rate(above) / rate(self.state) <= LOW_WATER
             }
@@ -465,6 +496,8 @@ impl Ladder {
     fn heat_depth(&self) -> usize {
         match self.heat {
             ThermalState::Unknown | ThermalState::Nominal => 0,
+            ThermalState::Light if self.scale_held => self.relieving(1),
+            ThermalState::Moderate if self.scale_held => self.relieving(2),
             ThermalState::Light => self.soft.min(1),
             ThermalState::Moderate => self.soft.min(2),
             ThermalState::Severe => self.soft,
@@ -509,7 +542,7 @@ impl Ladder {
         }
         let from = self.state;
         self.depth = depth;
-        self.state = LadderState::of(&self.rungs[..depth]);
+        self.state = self.state_at(depth);
         self.changed_at = Some(now);
         self.steps += 1;
         Some(LadderStep { from, to: self.state, cause })

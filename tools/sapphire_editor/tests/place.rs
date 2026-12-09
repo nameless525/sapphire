@@ -1,7 +1,7 @@
 //! Placing a prefab as a drag from the browser does (M6 T10), driven as a script drives it, with no window and no
-//! GPU: a ray lands on the zone's colliders, or its ground level where it meets none, on the gizmo's grid, as one
-//! step of undo with the placement selected; and "where used" over the shipped content lists every zone naming a
-//! prefab.
+//! GPU: a ray lands on the zone's colliders or its terrain (M6 T13b), or its ground level where it meets neither, on
+//! the gizmo's grid, as one step of undo with the placement selected; and "where used" over the shipped content
+//! lists every zone naming a prefab.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -13,6 +13,8 @@ use sapphire_document::Kind;
 use sapphire_editor::commands::{Command, SCRIPT_SUFFIX, Script};
 use sapphire_editor::{Editor, Options};
 use sapphire_zone::ZoneDocument;
+use sapphire_zone::grid::CellCoord;
+use sapphire_zone::terrain::{CookedTerrainField, HeightRange, TileFile};
 
 const PREFAB: &str = "2c0ce8b4-10c6-4cdd-b546-4249a9601188";
 
@@ -244,30 +246,111 @@ fn off_a_side_with_nothing_under_it_a_placement_lands_on_the_ground_level_as_a_m
     );
 }
 
-/// In a zone with a terrain, whose heights placing doesn't read yet, a landing on the ground level is refused,
-/// saying why, whether the ray missed every collider or left a side with nothing under it; a collider's top still
-/// takes a placement.
-#[test]
-fn in_a_zone_with_a_terrain_the_ground_level_is_refused() {
+const TERRAIN_ID: &str = "9b8c7d6e-5f4a-4b3c-8d2e-1f0a9b8c7d6e";
+const LAYERS_ID: &str = "9b8c7d6e-5f4a-4b3c-8d2e-1f0a9b8c7d6f";
+
+/// The zone over a terrain of two by two 16 m cells from the origin (M6 T13b), its tiles written flat at 0 m and a
+/// hill of 4 m raised about (16, 16), with a hole cut at (24, 24): the terrain open, the zone current.
+fn on_terrain(name: &str) -> Zone {
     let with_terrain = ZONE.replace(
         "        colliders: Some(",
-        "        terrain: Some(\"9b8c7d6e-5f4a-4b3c-8d2e-1f0a9b8c7d6e\"),\n        colliders: Some(",
+        &format!("        terrain: Some(\"{TERRAIN_ID}\"),\n        colliders: Some("),
     );
     assert_ne!(with_terrain, ZONE);
-    let mut zone = Zone::with_zone("terrain", &with_terrain);
-    let before = zone.editor.current().expect("the zone").text().to_owned();
-    let mut refused = |command: String| {
-        let why = zone.editor.run(Command::parse(&command).expect("a command")).expect_err("refused");
-        assert_eq!(zone.editor.current().expect("the zone").text(), before, "{why}: nothing placed");
-        why
+    let mut zone = Zone::with_zone(name, &with_terrain);
+    let terrain = zone.dir.write(
+        "z/place.terrain.ron",
+        &format!(
+            r#"(type: "sapphire::zone::TerrainDocument", version: 1, data: (spacing: 1.0, heights: (min: 0.0, max: 65.535), layers: "{LAYERS_ID}", cells: (min: (0, 0), max: (1, 1)), tiles: []))"#
+        ),
+    );
+    let layers = zone.dir.write(
+        "z/place.terrainlayers.ron",
+        r#"(type: "sapphire::zone::TerrainLayersDocument", version: 1, data: (layers: [(name: "grass", albedo: "9b8c7d6e-5f4a-4b3c-8d2e-1f0a9b8c7d70", normal: "9b8c7d6e-5f4a-4b3c-8d2e-1f0a9b8c7d71", tiling: 4.0)]))"#,
+    );
+    for (path, id) in [(&terrain, TERRAIN_ID), (&layers, LAYERS_ID)] {
+        let sidecar = sapphire_document::identity::sidecar_text(AssetId::from_text(id), None);
+        fs::write(sapphire_document::identity::sidecar_path(path), sidecar).expect("its sidecar");
+    }
+    zone.editor.documents_mut().rescan().expect("a look");
+    zone.run(
+        r#"Open("z/place.terrain.ron"), TerrainTiles(height: 0.0, layer: 0), TerrainEdit(edit: Raise(4.0), centre: (16.0, 16.0), radius: 10.0, strength: 1.0, falloff: 1.0), TerrainEdit(edit: Hole(true), centre: (24.0, 24.0), radius: 2.0, strength: 1.0, falloff: 0.0), Open("z/place.zone.ron")"#,
+    );
+    zone
+}
+
+/// The terrain's heights as the editor holds its tiles: the field a cook makes of them.
+fn field_of(editor: &Editor) -> CookedTerrainField {
+    let documents = editor.documents();
+    let mut tiles: Vec<(CellCoord, TileFile)> = documents
+        .ids()
+        .filter_map(|id| {
+            let name = documents.path(id)?.file_name()?.to_str()?.to_owned();
+            let parts: Vec<&str> = name.strip_suffix(".tile")?.split('.').collect();
+            let cell = CellCoord { x: parts[1].parse().ok()?, z: parts[2].parse().ok()? };
+            Some((cell, TileFile::read(documents.binary(id)?.bytes()).expect("a tile")))
+        })
+        .collect();
+    tiles.sort_unstable_by_key(|(cell, _)| *cell);
+    assert_eq!(tiles.len(), 4, "a tile a cell");
+    let range = HeightRange { min: 0.0, max: 65.535 };
+    CookedTerrainField::of_tiles(tiles[0].1.side, range, tiles.iter().map(|(cell, tile)| (*cell, tile)))
+}
+
+/// In a zone with a terrain (M6 T13b), a drop that meets it lands on its surface, as the editor holds its tiles, to
+/// within a millimetre: straight down or at a slant, on the grid; the snap to ground stands a placement lifted over
+/// it back on it; off the terrain the ground level still takes one, and over a hole in it a drop is refused.
+#[test]
+fn in_a_zone_with_a_terrain_a_drop_or_a_snap_lands_on_its_surface() {
+    let mut zone = on_terrain("terrain");
+    let field = field_of(&zone.editor);
+    let on_surface = |at: [f32; 3], why: &str| {
+        let height =
+            field.height_at(at[0], at[2]).unwrap_or_else(|| panic!("{why}: {at:?} is on the terrain"));
+        assert!((at[1] - height).abs() < 1e-3, "{why}: {at:?} is within 1 mm of the surface's {height}");
+        height
     };
-    let miss = refused(format!(r#"PlaceAt(prefab: "{PREFAB}", {})"#, down_onto(30.0, 30.0)));
-    assert!(miss.contains("terrain") && miss.contains("y = 0"), "{miss}");
-    let graze =
-        refused(format!(r#"PlaceAt(prefab: "{PREFAB}", from: (25.0, 3.0, 0.0), toward: (1.0, 0.0, 0.0))"#));
-    assert!(graze.contains("terrain"), "{graze}");
-    zone.run(&format!(r#"PlaceAtAs(prefab: "{PREFAB}", {}, id: "top")"#, down_onto(1.0, 1.0)));
-    assert_eq!(zone.value().placements.last().expect("placed").at, [1.0, 0.25, 1.0], "on the ground's top");
+    zone.run(&format!(r#"PlaceAtAs(prefab: "{PREFAB}", {}, id: "hill")"#, down_onto(17.0, 15.5)));
+    let placed = zone.value().placements.last().expect("placed").at;
+    assert_eq!((placed[0], placed[2]), (17.0, 15.5), "where it was dropped");
+    assert!(on_surface(placed, "straight down") > 3.0, "on the hill's top, not the zone's level");
+
+    // At a slant, over the hill's flank: it lands where the ray first meets the surface, on the grid.
+    let toward = sapphire_math::Vec3::new(1.0, -1.2, 0.9).normalize();
+    zone.run(&format!(
+        r#"PlaceAtAs(prefab: "{PREFAB}", from: (2.0, 14.0, 3.0), toward: ({:?}, {:?}, {:?}), id: "flank")"#,
+        toward.x, toward.y, toward.z
+    ));
+    let flank = zone.value().placements.last().expect("placed").at;
+    on_surface(flank, "at a slant");
+    let grid = |value: f32| ((value / 0.05).round() * 0.05 - value).abs() < 1e-4;
+    assert!(grid(flank[0]) && grid(flank[2]), "on the grid: {flank:?}");
+
+    // Lifted, and snapped back down.
+    zone.run(r#"SetProperty(path: "placements[\"hill\"].at[1]", value: "30.0"), SelectObjects([(document: "z/place.zone.ron", path: "placements[\"hill\"]")]), SnapToGround"#);
+    let snapped = zone.value().placements.iter().find(|placement| placement.id == "hill").expect("there").at;
+    on_surface(snapped, "snapped");
+    assert!((snapped[1] - placed[1]).abs() < 1e-4, "snapped to where it was dropped: {snapped:?}");
+
+    // Down the hole at a slant, toward its side: refused as a drop straight down it is, never on its rim.
+    let before = zone.editor.current().expect("the zone").text().to_owned();
+    let toward = sapphire_math::Vec3::new(1.0, -2.5, 0.0).normalize();
+    let command = Command::parse(&format!(
+        r#"PlaceAt(prefab: "{PREFAB}", from: (20.0, 10.0, 24.0), toward: ({:?}, {:?}, {:?}))"#,
+        toward.x, toward.y, toward.z
+    ));
+    let why = zone.editor.run(command.expect("a command")).expect_err("down the hole");
+    assert!(why.contains("hole"), "{why}");
+    assert_eq!(zone.editor.current().expect("the zone").text(), before, "nothing placed");
+
+    // Off the terrain, the zone's level (y = 0) still takes a drop; over the hole a drop is refused.
+    zone.run(&format!(r#"PlaceAtAs(prefab: "{PREFAB}", {}, id: "off")"#, down_onto(-20.0, -20.0)));
+    assert_eq!(zone.value().placements.last().expect("placed").at, [-20.0, 0.0, -20.0]);
+    let before = zone.editor.current().expect("the zone").text().to_owned();
+    let command = Command::parse(&format!(r#"PlaceAt(prefab: "{PREFAB}", {})"#, down_onto(24.0, 24.0)));
+    let why = zone.editor.run(command.expect("a command")).expect_err("over the hole");
+    assert!(why.contains("hole"), "{why}");
+    assert_eq!(zone.editor.current().expect("the zone").text(), before, "nothing placed");
 }
 
 /// A ray that meets no collider lands where it crosses y = 0, unless the grid puts that inside a collider's

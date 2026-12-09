@@ -319,18 +319,20 @@ pub enum Command {
     /// Shows a cell's plan in the foliage pane (M6 G7), drawn from the set the last cook made of it, by its `[x, z]`
     /// on the zone's grid; or the first cell the cook has.
     FoliageCell(Option<[i32; 2]>),
-    /// Strokes a kind of the current foliage document across the ground (M6 G7): a capsule `from` and `to` in X and
-    /// Z, `radius` metres wide, setting the kind to `density` of what its rules place there (255 as they place, 0
-    /// none). One step of undo across the document and every tile it touches; a cell with no tile gets one, beside
-    /// the document. The zone's grid is the cook's, so it needs a cook of the zone naming the document.
+    /// Strokes a kind of the current foliage document, or the current zone's (M6 T13b), across the ground (M6 G7):
+    /// a capsule `from` and `to` in X and Z, `radius` metres wide, setting the kind to `density` of what its rules
+    /// place there (255 as they place, 0 none). One step of undo across the document and every tile it touches; a
+    /// cell with no tile gets one, beside the document. The zone's grid is the cook's, so it needs a cook of the zone
+    /// naming the document.
     FoliageStroke { kind: String, from: [f32; 2], to: [f32; 2], radius: f32, density: u8 },
     /// Adds a rule to the current foliage document placing `kind` on its first layer, at one plant a hundred square
     /// metres and 2 m apart: one step of undo. Refused for a name a rule or grass has, or a kind it hasn't.
     AddFoliageRule { name: String, kind: String },
-    /// Strokes an edit over the current terrain document's tiles (M6 W14): raise, lower, smooth, flatten, paint a
-    /// layer, a hole, navigation, tint or cover (`sapphire_zone::terrain::edit::Edit`), over a disc about `centre`
-    /// in X and Z of `radius` metres, at `strength` (0 to 1) easing over `falloff` of the radius from its rim. One
-    /// step of undo across every tile it changes, shared edges in both.
+    /// Strokes an edit over the current terrain document's tiles, or the current zone's terrain's (M6 W14, T13b):
+    /// raise, lower, smooth, flatten, paint a layer, a hole, navigation, tint or cover
+    /// (`sapphire_zone::terrain::edit::Edit`), over a disc about `centre` in X and Z of `radius` metres, at
+    /// `strength` (0 to 1) easing over `falloff` of the radius from its rim. One step of undo across every tile it
+    /// changes, shared edges in both.
     TerrainEdit {
         edit: sapphire_zone::terrain::edit::Edit,
         centre: [f32; 2],
@@ -342,6 +344,26 @@ pub enum Command {
     /// metres on layer `layer`, beside the document with its sidecar, and names them in its `tiles`: one step of
     /// undo. The zone naming the terrain must be open, for its grid.
     TerrainTiles { height: f32, layer: u8 },
+    /// Takes up the brush on the current zone's viewport (M6 T13b, [`crate::brush`]), painting what `Some` says over
+    /// the zone's terrain or with its foliage document, which it opens if they aren't open; or, with `None`, puts it
+    /// down, leaving the viewport's clicks to picking and the gizmo. Refused for numbers a brush can't have (a hole
+    /// or navigation brush under half strength among them), and for a zone that names no terrain (or no foliage) to
+    /// paint. A stroke under way ends first.
+    Brush(Option<crate::brush::BrushSettings>),
+    /// Starts a stroke of the brush where a ray from `from` toward `toward` meets the zone's terrain, or its level
+    /// (y = 0) off the terrain, with a dab there, a pen pressing at `pressure` (1 for a mouse): what a press on the
+    /// viewport runs while the brush is up. The stroke is one step of undo across every document it writes.
+    BrushDown { from: [f32; 3], toward: [f32; 3], pressure: f32 },
+    /// Carries the stroke under way to where a ray meets the ground, with a dab there if the point has gone a quarter
+    /// of the radius from the last one: what each frame of a drag runs.
+    BrushTo { from: [f32; 3], toward: [f32; 3], pressure: f32 },
+    /// Ends the stroke under way, with a dab where it last went if that wasn't dabbed and is half the spacing on
+    /// from the last dab: its step is whole, and the document it painted is saved with its tiles, so its cook
+    /// remakes the zone's terrain field and navigation, or its foliage, from what it painted.
+    BrushUp,
+    /// Cancels the stroke under way (Escape mid-stroke): what it wrote since its step began is taken back, with no
+    /// step of undo, and nothing is saved.
+    BrushCancel,
     /// Plays the documents in the viewport, by a script of the game's if one's named, or by the keys.
     PlayInViewport(Option<String>),
     /// Stops what the viewport plays.
@@ -441,9 +463,9 @@ pub enum Command {
     WatchDeviceAudio(bool),
     /// Draws passes of the interface with no input, at a size in points, a tenth of a second apart on its clock as
     /// a window at rest repaints, then more while a save's cook is on its way, until it lands: a script's only
-    /// way to draw, which a headless walk times an idle stretch by (M6 T12). While a handle is held the pointer's
-    /// button is held down off the window, as a window's drag holds it, so a pass doesn't let go of the handle. A
-    /// window draws its own, and refuses it.
+    /// way to draw, which a headless walk times an idle stretch by (M6 T12). While a handle is held or a brush
+    /// stroke is under way, the pointer's button is held down off the window, as a window's drag holds it, so a
+    /// pass doesn't let go of either. A window draws its own, and refuses it.
     Idle { passes: u32, width: u32, height: u32 },
 }
 
@@ -596,6 +618,11 @@ impl Command {
             Self::AddFoliageRule { .. } => "AddFoliageRule",
             Self::TerrainEdit { .. } => "TerrainEdit",
             Self::TerrainTiles { .. } => "TerrainTiles",
+            Self::Brush(_) => "Brush",
+            Self::BrushDown { .. } => "BrushDown",
+            Self::BrushTo { .. } => "BrushTo",
+            Self::BrushUp => "BrushUp",
+            Self::BrushCancel => "BrushCancel",
             Self::PlayInViewport(_) => "PlayInViewport",
             Self::StopViewport => "StopViewport",
             Self::PlayInGame(_) => "PlayInGame",
@@ -808,6 +835,14 @@ const COMMANDS: &[Registered] = registry! {
         "Strokes an edit over the terrain's tiles: raise, lower, smooth, flatten, paint, hole, navigation, tint or cover";
     "TerrainTiles", "TerrainTiles(height: 0.0, layer: 0)", None,
         "Writes a flat tile for each of the terrain's cells that has none";
+    "Brush", "Brush(Some((paints: Terrain(Raise(0.5)), radius: 4.0, strength: 0.5, falloff: 0.5)))", None,
+        "Takes up the brush on the zone's viewport, painting its terrain or its foliage, or puts it down";
+    "BrushDown", "BrushDown(from: (0.0, 20.0, 0.0), toward: (0.0, -1.0, 0.0), pressure: 1.0)", None,
+        "Starts a stroke of the brush where a ray meets the ground";
+    "BrushTo", "BrushTo(from: (2.0, 20.0, 0.0), toward: (0.0, -1.0, 0.0), pressure: 1.0)", None,
+        "Carries the brush's stroke to where a ray meets the ground, dabbing every quarter radius";
+    "BrushUp", "BrushUp", None, "Ends the brush's stroke, saving what it painted so its cook remakes it";
+    "BrushCancel", "BrushCancel", None, "Cancels the brush's stroke, taking back what it painted";
     "PlayInViewport", "PlayInViewport(None)", None, "Plays the documents in the viewport";
     "StopViewport", "StopViewport", None, "Stops what the viewport plays";
     "PlayInGame", r#"PlayInGame(Arena(script: "attempts"))"#, None,

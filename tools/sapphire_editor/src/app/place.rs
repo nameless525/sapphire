@@ -4,24 +4,22 @@
 //! the pointer, saying what it places, and its release over the viewport runs [`Command::PlaceAt`] with the ray
 //! through the pointer, as a click's [`Command::PickInZone`] carries one. So a script places as a hand does. Where
 //! it lands follows from where the ray first meets the zone's colliders as the editor has them
-//! now ([`Ground::meet`]):
+//! now, or its terrain, its tiles as the editor holds them now (M6 T13b, [`Ground::meet`]):
 //!
-//! - **a top** (a face turned up): there, its x and z rounded to the gizmo's grid ([`crate::handles::snap`]) and
-//!   its y the first top under that, which is the one it met or, off its edge, the next one down;
+//! - **a top** (a face turned up, or the terrain's surface): there, its x and z rounded to the gizmo's grid
+//!   ([`crate::handles::snap`]) and its y the first top under that, which is the one it met or, off its edge, the
+//!   next one down; on the terrain, its surface's height at that x and z;
 //! - **a side** (a wall's): stepped out of it along its normal by [`LIFT`] and half the grid's diagonal, so the
 //!   rounding can't put it back in, then on the grid and down to the first top under that, the wall's foot, or,
 //!   with no top under it (a free-standing pillar's), on the ground level at the wall's foot, where a ray straight
 //!   down there lands;
 //! - **an underside** (a face turned down, a roof's from beneath) is refused: aim at a floor;
 //! - **none:** where the ray crosses the zone's origin's level (y = 0), on the grid, refused if that point, at the
-//!   ground level, is inside a solid collider.
+//!   ground level, is inside a solid collider, or the terrain covers it (only a hole lets a ray through to there).
 //!
-//! In a zone with a terrain (M6 W12a) every ground-level landing is refused, saying why: placing reads no
-//! terrain's heights yet, so y = 0 could be under the terrain or over it. The ray passes through the terrain, so a
-//! collider's top or a wall's foot is taken whether or not the terrain covers it: aimed at a hillside, a drop can
-//! land on a roof behind the hill or a slab buried under it. A ray that starts inside a collider is
-//! refused, and so is a point on the grid that's inside one, each with its own reason, as the snap to ground
-//! refuses what's sunk. A top steeper than
+//! A ray that starts inside a collider or under the terrain is refused, and so is a point on the grid that's inside a
+//! collider or sunk under the terrain, each with its own reason, as the snap to ground refuses what's sunk. A top
+//! steeper than
 //! the grid's rounding can climb (about 55° at the 0.05 m grid) can be refused as inside: the rounding moves the
 //! point uphill, into the slope. The y = 0 landing looks only for a solid collider at its point: the rounding can
 //! still move it over a top within 5 cm of 0 (left sunk in it) or one below 0 (left over it), by at most its
@@ -41,6 +39,7 @@ use sapphire_colliders::ColliderDocument;
 use sapphire_document::zone::{self as document_zone, ZoneEditError, edit_with_colliders};
 use sapphire_document::{Document, Kind, ObjectId, PropertyPath, Refused, Step};
 use sapphire_math::Vec3;
+use sapphire_zone::terrain::CookedTerrainField;
 use sapphire_zone::{Placement, ZoneDocument};
 
 use super::{Editor, selection, zone};
@@ -143,24 +142,16 @@ impl Editor {
             Some(colliders) => {
                 let document = self.documents.get::<ColliderDocument>(colliders).and_then(Document::value);
                 let document = document.ok_or("the zone's colliders don't read")?;
-                Some(
-                    Ground::of(document, &[])
-                        .map_err(|error| format!("the zone's colliders don't cook: {error}"))?,
-                )
+                Ground::of(document, &[])
+                    .map_err(|error| format!("the zone's colliders don't cook: {error}"))?
             }
-            None => None,
+            None => Ground::none(),
         };
-        // Placing reads no terrain's heights yet (placing on terrain is a later row's), so in a zone with one the
-        // ground level could be under it or over it.
-        let terrain = self
-            .documents
-            .get::<ZoneDocument>(zone)
-            .and_then(Document::value)
-            .is_some_and(|value| value.terrain.is_some());
+        let ground = ground.on_terrain(self.ground_heights(zone)?);
         let grid = self.gizmo_settings().2.grid;
         let on = |point: Vec3| Vec3::new(snap(point.x, grid), point.y, snap(point.z, grid));
-        let meeting = ground.as_ref().map_or(Meeting::Nothing, |ground| ground.meet(ray));
-        if let (Some(ground), Meeting::At { point: hit, normal }) = (&ground, meeting) {
+        let meeting = ground.meet(ray);
+        if let Meeting::At { point: hit, normal } = meeting {
             let point = if normal.y > 0.5 {
                 // A top: where the ray met it, on the grid, and down to the top under that, its own or, off its
                 // edge, the next one down.
@@ -174,26 +165,41 @@ impl Editor {
             };
             return match ground.under(point) {
                 Meeting::At { point: top, .. } => Ok([point.x, top.y, point.z]),
-                Meeting::Inside => {
-                    Err("on the grid, the point the ray meets is inside a collider: aim at a floor"
-                        .to_owned())
-                }
+                Meeting::Inside => Err(
+                    "on the grid, the point the ray meets is inside a collider or under the terrain: aim at a floor"
+                        .to_owned(),
+                ),
                 // Nothing to stand on under it (off a free-standing pillar's side): the ground level at the wall's
                 // foot, where a ray straight down there lands.
-                Meeting::Nothing => ground_level(Some(ground), point, terrain),
+                Meeting::Nothing => ground_level(&ground, point),
             };
         }
         if meeting == Meeting::Inside {
             return Err(
-                "the ray starts inside one of the zone's colliders: move the view out of it, then aim at a floor"
+                "the ray starts inside one of the zone's colliders or under its terrain: move the view out \
+                        of it, then aim at a floor"
                     .to_owned(),
             );
         }
         let along = -ray.origin.y / ray.direction.y;
         if ray.direction.y.abs() > f32::EPSILON && along > 0.0 && along <= REACH {
-            return ground_level(ground.as_ref(), on(ray.origin + ray.direction * along), terrain);
+            return ground_level(&ground, on(ray.origin + ray.direction * along));
         }
         Err("the ray meets neither the zone's colliders nor its ground level (y = 0)".to_owned())
+    }
+
+    /// The heights of the terrain zone `zone` names, opened if it isn't (M6 T13b), for a drop or a snap to stand on;
+    /// `None` for a zone with no terrain, and why for one whose heights don't read.
+    pub(super) fn ground_heights(
+        &mut self,
+        zone: AssetId,
+    ) -> Result<Option<std::sync::Arc<CookedTerrainField>>, String> {
+        let named =
+            self.documents.get::<ZoneDocument>(zone).and_then(Document::value).and_then(|zone| zone.terrain);
+        let Some(terrain) = named else { return Ok(None) };
+        let terrain = self.open_named(terrain, Kind::Terrain)?;
+        let heights = self.brush_heights(terrain);
+        heights.map(Some).map_err(|why| format!("the zone's terrain is no ground to stand on: {why}"))
     }
 
     /// Lists every document that uses `id` under the browser: what [`Command::WhereUsed`] does.
@@ -298,21 +304,19 @@ impl Editor {
     }
 }
 
-/// A landing on the zone's ground level (y = 0) at `point`'s x and z, already on the grid: refused in a zone with a
-/// terrain, whose heights placing doesn't read yet, and where the point, at that level, is inside a collider the
+/// A landing on the zone's ground level (y = 0) at `point`'s x and z, already on the grid: refused where the terrain
+/// covers it (over a hole, where a ray passes through), and where the point, at that level, is inside a collider the
 /// ray passed beside.
-fn ground_level(ground: Option<&Ground>, point: Vec3, terrain: bool) -> Result<[f32; 3], String> {
-    if terrain {
+fn ground_level(ground: &Ground, point: Vec3) -> Result<[f32; 3], String> {
+    if ground.covers(point.x, point.z) {
         return Err(
-            "the zone has a terrain, whose heights placing doesn't read yet, so its ground level (y = 0) \
-                    could be under the terrain or over it: aim at a collider's top"
+            "the point is over a hole in the terrain, whose ground isn't the zone's level (y = 0): aim at the \
+             terrain or a collider's top"
                 .to_owned(),
         );
     }
     // On the grid, the point can move into a collider the ray passed beside, at the ground level.
-    if let Some(ground) = ground
-        && ground.under(Vec3::new(point.x, 0.0, point.z)) == Meeting::Inside
-    {
+    if ground.under(Vec3::new(point.x, 0.0, point.z)) == Meeting::Inside {
         return Err(
             "on the grid, the point on the ground level (y = 0) is inside a collider: aim at a floor"
                 .to_owned(),

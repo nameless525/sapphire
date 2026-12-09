@@ -96,6 +96,7 @@ use sapphire_ui::Atlas;
 use sapphire_vfx::VfxBudget;
 use sapphire_zone::ZoneDocument;
 
+use crate::brush::Disc;
 use crate::gizmo::{Gizmo, ViewCamera};
 use crate::look::{LookShot, LookShown, LookView};
 use crate::markers::{Frustum, ZoneObjects};
@@ -407,6 +408,8 @@ pub struct ViewShow {
     camera_yaw: f32,
     /// The gizmo, on a zone's placement.
     pub gizmo: Option<Gizmo>,
+    /// The brush's disc on a zone's ground (M6 T13b).
+    pub brush: Option<Disc>,
     /// A zone's objects' marks.
     pub marks: Option<ZoneMarks>,
     /// What's drawn over a zone beside its marks (M6 T11).
@@ -570,7 +573,13 @@ impl SceneShow for ViewShow {
     }
 
     fn draw_debug(&mut self) {
-        self.drawn = draw_zone(self.marks.as_ref(), self.gizmo.as_ref(), &self.overlay, self.view.as_ref());
+        self.drawn = draw_zone(
+            self.marks.as_ref(),
+            self.gizmo.as_ref(),
+            self.brush.as_ref(),
+            &self.overlay,
+            self.view.as_ref(),
+        );
         if let Some(shot) = &self.shot {
             shot.draw();
         }
@@ -578,8 +587,8 @@ impl SceneShow for ViewShow {
     }
 }
 
-/// The gizmo, then what the last cook refused, then a zone's marks, those selected first (M6 T9a), then its
-/// colliders and its navmesh (M6 T11): in that order because debug draw keeps
+/// The gizmo, then the brush's disc (M6 T13b), then what the last cook refused, then a zone's marks, those
+/// selected first (M6 T9a), then its colliders and its navmesh (M6 T11): in that order because debug draw keeps
 /// [`THREAD_BUFFER`](sapphire_core::debug_draw::THREAD_BUFFER) calls a thread a frame and drops the rest, so a zone
 /// with more marks than that loses the last of those not selected, never the gizmo or what it moves; and the
 /// colliders and navmesh draw only in the room the rest leave, whole colliders and polygons, counting what didn't
@@ -590,6 +599,7 @@ impl SceneShow for ViewShow {
 pub fn draw_zone(
     marks: Option<&ZoneMarks>,
     gizmo: Option<&Gizmo>,
+    brush: Option<&Disc>,
     overlay: &ZoneOverlay,
     view: Option<&Frustum>,
 ) -> OverlayDrawn {
@@ -601,6 +611,10 @@ pub fn draw_zone(
     if let Some(gizmo) = gizmo {
         gizmo.draw();
         used += gizmo.calls();
+    }
+    if let Some(brush) = brush {
+        brush.draw();
+        used += brush.calls();
     }
     used += overlay.draw_refusals(&mut drawn, view);
     if let Some(marks) = marks {
@@ -774,6 +788,8 @@ pub struct ZoneShown<'a> {
     /// cook lands. `None` with a layer open, when it's laid out again whenever what it lays out isn't the same.
     pub revision: Option<u64>,
     pub gizmo: Option<Gizmo>,
+    /// The brush's disc under the pointer, while the brush is up (M6 T13b).
+    pub brush: Option<Disc>,
     /// Its objects' marks (M6 T9a).
     pub marks: Option<ZoneMarks>,
     /// What the zone pane's toggles have on over them (M6 T11).
@@ -1633,6 +1649,10 @@ impl StageView {
             stage.show.gizmo = zone.gizmo.clone();
             self.settling = SETTLING_FRAMES;
         }
+        if stage.show.brush != zone.brush {
+            stage.show.brush = zone.brush.clone();
+            self.settling = SETTLING_FRAMES;
+        }
         if stage.show.marks != zone.marks {
             stage.show.marks = zone.marks.clone();
             self.settling = SETTLING_FRAMES;
@@ -2318,7 +2338,7 @@ mod tests {
         dd::set_enabled(true);
         let (mut collector, mut list) = (Collector::new(), DebugDrawList::default());
         collector.collect(0.0, &mut list);
-        draw_zone(Some(&marks), Some(&gizmo), &ZoneOverlay::default(), None);
+        draw_zone(Some(&marks), Some(&gizmo), None, &ZoneOverlay::default(), None);
         collector.collect(0.0, &mut list);
         assert!(list.stats.dropped >= 1000, "past the limit: {:?}", list.stats);
         let on_top = |color: Color| {

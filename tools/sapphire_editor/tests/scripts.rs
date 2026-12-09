@@ -5732,6 +5732,110 @@ mod foliage {
             .find(|&(x, y)| (0..side).all(|line| row(y + line, x) == plan_row(line)));
         assert!(found.is_some(), "the capture shows the plan, pixel for pixel");
     }
+
+    /// The grove cooked, a zone naming it beside it (and colliders, which a zone with foliage names; the brush
+    /// stands on the zone's level), and an editor on them with the stand-in's cook, the zone open and current (M6
+    /// T13b).
+    fn zone_on_the_grove(dir: &TestDir) -> (Editor, Grove) {
+        let grove = Grove::new(&dir.0);
+        grove.cook();
+        let zone = grove.root.join("g").join("grove.zone.ron");
+        let text = format!(
+            r#"(type: "sapphire::zone::ZoneDocument", version: 2, data: (grid: (cell_size: 32.0), foliage: Some("{}"), colliders: Some("0f011a9e-0000-4000-8000-0000000000c2")))"#,
+            foliage_cook::FOLIAGE_ID
+        );
+        fs::write(&zone, text).expect("the zone");
+        let sidecar = sapphire_document::identity::sidecar_text(foliage_cook::ZONE, None);
+        fs::write(sapphire_document::identity::sidecar_path(&zone), sidecar).expect("its sidecar");
+        let mut editor = on_the_grove(&grove);
+        editor.cook_with(Box::new(StandIn(grove.clone())));
+        run(&mut editor, dir, r#"Open("content/g/grove.zone.ron")"#);
+        (editor, grove)
+    }
+
+    /// Every foliage tile the editor holds, by its file's name: two editors' trees compared.
+    fn tiles_by_name(editor: &mut Editor) -> BTreeMap<String, Vec<u8>> {
+        files(editor, &[])
+            .into_iter()
+            .filter(|(path, _)| path.extension().is_some_and(|e| e == "foliagetile"))
+            .map(|(path, bytes)| (path.file_name().expect("a name").to_string_lossy().into_owned(), bytes))
+            .collect()
+    }
+
+    /// A foliage document the author opened stays open, edits and all, when the zone naming it closes (M6 T13b):
+    /// it's in the zone's family for the brush's strokes, not to close with it. The close names it.
+    #[test]
+    fn a_foliage_document_opened_by_hand_stays_open_when_its_zone_closes() {
+        let dir = TestDir::new("foliage_brush_close");
+        let (mut editor, _grove) = zone_on_the_grove(&dir);
+        let foliage = sapphire_assets::AssetId::from_text(foliage_cook::FOLIAGE_ID);
+        run(&mut editor, &dir, &format!(r#"Open("content/g/grove.foliage.ron"), {DENSITY}"#));
+        let edited = text_of(&editor);
+        run(&mut editor, &dir, r#"Open("content/g/grove.zone.ron")"#);
+        let zone = editor.current().expect("the zone").id();
+        run(&mut editor, &dir, "Close");
+        assert!(editor.documents().any(zone).is_none(), "the zone closed");
+        let document = editor.documents().any(foliage).expect("still open");
+        assert_same(document.text(), &edited, "with its edits");
+
+        // With the zone's own edits, the close asks, and names the foliage document, which stays with its edits.
+        run(&mut editor, &dir, r#"Open("content/g/grove.zone.ron")"#);
+        run(&mut editor, &dir, r#"SetProperty(path: "grid.cell_size", value: "16.0"), Close"#);
+        let note = editor.closing_note().expect("a close that asks names what stays");
+        assert!(note.contains("grove.foliage.ron"), "{note}");
+        run(&mut editor, &dir, "CloseWithoutSaving");
+        let document = editor.documents().any(foliage).expect("still open");
+        assert_same(document.text(), &edited, "kept with its edits");
+    }
+
+    /// G7's strokes take the brush on the viewport (M6 T13b): a foliage brush's stroke over a zone writes the bytes
+    /// its dabs' `FoliageStroke`s write, each from the last dab to its own, as one step the zone's undo takes back
+    /// whole, and its end saves the document and its tiles and cooks them.
+    #[test]
+    fn a_foliage_brush_stroke_writes_the_bytes_its_foliage_strokes_do() {
+        let dir = TestDir::new("foliage_brush");
+        let (mut editor, grove) = zone_on_the_grove(&dir);
+        let foliage = sapphire_assets::AssetId::from_text(foliage_cook::FOLIAGE_ID);
+        let zone_text = text_of(&editor);
+        let down = |x: f32| format!("from: ({x:?}, 50.0, 10.0), toward: (0.0, -1.0, 0.0)");
+        run(
+            &mut editor,
+            &dir,
+            &format!(
+                r#"Brush(Some((paints: Foliage(kind: "fern", density: 0), radius: 6.0, strength: 1.0, falloff: 0.5))), BrushDown({}, pressure: 1.0), BrushTo({}, pressure: 1.0), BrushTo({}, pressure: 1.0), BrushTo({}, pressure: 1.0), BrushUp"#,
+                down(4.0),
+                down(7.0),
+                down(7.5),
+                down(12.0)
+            ),
+        );
+        editor.finish_cooks();
+        assert_eq!(editor.brush_stats().dabs, 3, "a dab every 1.5 m: {:?}", editor.brush_stats());
+        assert_eq!(editor.cooks_landed(), 1, "its end cooked: {:?}", editor.notice());
+        let stroked = tiles_by_name(&mut editor);
+        assert!(!stroked.is_empty(), "the stroke made tiles");
+        for (path, bytes) in files(&mut editor, &[]) {
+            assert!(fs::read(&path).expect("saved") == bytes, "{} saved at the stroke's end", path.display());
+        }
+
+        let twin_dir = TestDir::new("foliage_brush_twin");
+        let (mut twin, _) = cooked(&twin_dir);
+        for (from, to) in [(4.0_f32, 4.0_f32), (4.0, 7.0), (7.0, 12.0)] {
+            let stroke = format!(
+                r#"FoliageStroke(kind: "fern", from: ({from:?}, 10.0), to: ({to:?}, 10.0), radius: 6.0, density: 0)"#
+            );
+            run(&mut twin, &twin_dir, &stroke);
+        }
+        assert!(stroked == tiles_by_name(&mut twin), "the brush's tiles are its strokes'");
+
+        assert_same(&text_of(&editor), &zone_text, "the zone itself unchanged, and current");
+        run(&mut editor, &dir, "Undo");
+        let document = editor.documents().any(foliage).expect("open").text().to_owned();
+        assert_same(&document, GROVE, "the zone's undo takes the whole stroke back");
+        run(&mut editor, &dir, "Redo");
+        assert!(tiles_by_name(&mut editor) == stroked, "and its redo makes it again");
+        drop(grove);
+    }
 }
 
 /// Terrain edits (M6 W14), in commands, with no window: a terrain of 2 × 2 cells whose tiles the writer makes, then
@@ -6020,6 +6124,316 @@ mod terrain {
         assert!(why.contains("neighbours as they were"), "{why}");
         assert!(!tile(2, 0).exists() && !sidecar(2, 0).exists(), "no new file for the cell that had none");
         assert_same(&text_of(&editor), &before, "the terrain unchanged");
+    }
+
+    /// A ray straight down onto `(x, z)` from high over the hills, as the brush's commands carry one.
+    fn down(x: f32, z: f32) -> String {
+        format!("from: ({x:?}, 50.0, {z:?}), toward: (0.0, -1.0, 0.0)")
+    }
+
+    /// The tiles among `files`, by their files' names: two editors' trees compared.
+    fn by_name(files: &BTreeMap<PathBuf, Vec<u8>>) -> BTreeMap<String, Vec<u8>> {
+        files
+            .iter()
+            .filter(|(path, _)| path.extension().is_some_and(|e| e == "tile"))
+            .map(|(path, bytes)| {
+                (path.file_name().expect("a name").to_string_lossy().into_owned(), bytes.clone())
+            })
+            .collect()
+    }
+
+    /// What a cook of the saved tiles reads, each time the editor asks for one: the terrain's field as the pipeline's
+    /// cook makes it (`CookedTerrainField::of_tiles`), from the files.
+    #[derive(Debug)]
+    struct FieldCook {
+        dir: PathBuf,
+        cooked: std::sync::Arc<std::sync::Mutex<Vec<sapphire_zone::terrain::CookedTerrainField>>>,
+    }
+
+    impl sapphire_editor::cook::Runner for FieldCook {
+        fn reads(&self, _: &Path) -> bool {
+            true
+        }
+
+        fn start(
+            &mut self,
+            _: bool,
+        ) -> Result<Option<Box<dyn sapphire_editor::cook::Running>>, sapphire_editor::cook::CookRefusal>
+        {
+            let mut tiles = BTreeMap::new();
+            for entry in fs::read_dir(&self.dir).expect("the terrain's folder") {
+                let path = entry.expect("an entry").path();
+                if path.extension().is_some_and(|e| e == "tile") {
+                    tiles.insert(
+                        cell_of(&path),
+                        TileFile::read(&fs::read(&path).expect("a tile")).expect("reads"),
+                    );
+                }
+            }
+            let side = tiles.values().next().expect("tiles").side;
+            let field = sapphire_zone::terrain::CookedTerrainField::of_tiles(
+                side,
+                RANGE,
+                tiles.iter().map(|(c, t)| (*c, t)),
+            );
+            self.cooked.lock().expect("held").push(field);
+            Ok(Some(Box::new(FieldCooked)))
+        }
+    }
+
+    #[derive(Debug)]
+    struct FieldCooked;
+
+    impl sapphire_editor::cook::Running for FieldCooked {
+        fn finish(&mut self, _: bool) -> Option<sapphire_editor::cook::CookResult> {
+            Some(Ok(sapphire_editor::cook::Cooked { packs: vec!["hills".to_owned()], files: Vec::new() }))
+        }
+    }
+
+    /// A stroke of the brush on the zone's viewport (M6 T13b) writes the bytes its dabs' `TerrainEdit`s write: a dab
+    /// where it starts, one each time the point has gone a quarter of the radius, a pen's pressure scaling one; the
+    /// whole stroke, across the four cells' shared corner, is one step the zone's undo takes back whole and its redo
+    /// makes again; and its end saves the tiles and asks for one cook, whose field holds the raise.
+    #[test]
+    fn a_brush_stroke_is_its_dabs_terrain_edits_as_one_step_saved_and_cooked_at_its_end() {
+        let dir = TestDir::new("terrain_brush");
+        let (mut editor, terrain) = hills(&dir);
+        let cooked = std::sync::Arc::default();
+        let folder = terrain.parent().expect("its folder").to_owned();
+        editor.cook_with(Box::new(FieldCook { dir: folder, cooked: std::sync::Arc::clone(&cooked) }));
+        run(&mut editor, &dir, STEPS[0]);
+        run(&mut editor, &dir, "SaveAll");
+        editor.finish_cooks();
+        let written = files(&editor, &[]);
+        let twin_dir = TestDir::new("terrain_brush_twin");
+        let (mut twin, _) = hills(&twin_dir);
+        run(&mut twin, &twin_dir, STEPS[0]);
+
+        let brush = "Brush(Some((paints: Terrain(Raise(1.0)), radius: 2.0, strength: 0.8, falloff: 0.5)))";
+        run(&mut editor, &dir, &format!(r#"Open("content/h/hills.zone.ron"), {brush}"#));
+        let zone_text = text_of(&editor);
+        // Each command's dabs and reads: the first look reads the four cells, and each later one only the tiles the
+        // dab before it wrote.
+        let mut before = editor.brush_stats();
+        let mut written_by_the_last = None;
+        for (command, at, dabs) in [
+            ("BrushDown", (1.0, 4.0), 1),
+            ("BrushTo", (1.2, 4.0), 0),
+            ("BrushTo", (3.0, 4.0), 1),
+            ("BrushTo", (4.0, 4.0), 1),
+        ] {
+            let pressure = if at.0 == 3.0 { 0.5 } else { 1.0 };
+            run(&mut editor, &dir, &format!("{command}({}, pressure: {pressure:?})", down(at.0, at.1)));
+            let now = editor.brush_stats();
+            assert_eq!(now.dabs - before.dabs, dabs, "{command} at {at:?}: {now:?}");
+            let read = written_by_the_last.unwrap_or(4);
+            assert_eq!(
+                now.cells_read - before.cells_read,
+                read,
+                "{command} at {at:?} read again what was written"
+            );
+            written_by_the_last = Some(now.tiles_written - before.tiles_written);
+            before = now;
+        }
+        let stats = editor.brush_stats();
+        assert_eq!((stats.dabs, stats.most_dabs_a_command), (3, 1), "a dab at most a command: {stats:?}");
+        assert_eq!(stats.most_tiles_a_dab, 4, "the corner's dab wrote all four tiles: {stats:?}");
+        assert_eq!(cooked.lock().expect("held").len(), 1, "no dab cooks");
+        run(&mut editor, &dir, "BrushUp");
+        editor.finish_cooks();
+        assert_eq!(editor.brush_stats().strokes, 1);
+        for (centre, strength) in [("(1.0, 4.0)", "0.8"), ("(3.0, 4.0)", "0.4"), ("(4.0, 4.0)", "0.8")] {
+            let edit = format!(
+                "TerrainEdit(edit: Raise(1.0), centre: {centre}, radius: 2.0, strength: {strength}, falloff: 0.5)"
+            );
+            run(&mut twin, &twin_dir, &edit);
+        }
+        let stroked = files(&editor, &[]);
+        assert!(by_name(&stroked) == by_name(&files(&twin, &[])), "the stroke's tiles are its dabs' edits'");
+        assert!(by_name(&stroked) != by_name(&written), "the stroke changed them");
+        for (path, bytes) in &stroked {
+            assert!(&fs::read(path).expect("saved") == bytes, "{} saved at the stroke's end", path.display());
+        }
+        // The cook its end asked for reads the raise: at the four cells' corner and along the stroke, the heights
+        // the editor's tiles hold, over the 2 m the tiles were written at.
+        let fields = cooked.lock().expect("held").clone();
+        assert_eq!(fields.len(), 2, "one cook for the tiles, one for the stroke");
+        let held = tiles_in(&stroked);
+        let held = sapphire_zone::terrain::CookedTerrainField::of_tiles(
+            held.values().next().expect("tiles").side,
+            RANGE,
+            held.iter().map(|(cell, tile)| (*cell, tile)),
+        );
+        for (x, z) in [(4.0, 4.0), (1.0, 4.0), (3.0, 4.5), (6.0, 3.0)] {
+            let raised = fields[1].height_at(x, z).expect("on the terrain");
+            assert!((fields[0].height_at(x, z).expect("on it") - 2.0).abs() < 1e-3, "written at 2 m");
+            assert_eq!(raised.to_bits(), held.height_at(x, z).expect("held").to_bits(), "at ({x}, {z})");
+        }
+        assert!(fields[1].height_at(4.0, 4.0).expect("on it") > 2.5, "raised at the corner");
+
+        assert_same(&text_of(&editor), &zone_text, "the zone itself unchanged");
+        run(&mut editor, &dir, "Undo");
+        assert!(
+            by_name(&files(&editor, &[])) == by_name(&written),
+            "the zone's undo takes the whole stroke back"
+        );
+        assert_same(&text_of(&editor), &zone_text, "from the zone, still current");
+        run(&mut editor, &dir, "Redo");
+        assert!(by_name(&files(&editor, &[])) == by_name(&stroked), "and its redo makes it again");
+    }
+
+    /// A release dabs where the stroke last went if that's half the spacing on from its last dab, so a stroke reaches
+    /// its release and a tap that jitters is one dab (M6 T13b); a cancel (Escape) takes back what the stroke wrote,
+    /// and only that, and saves nothing.
+    #[test]
+    fn a_release_dabs_where_the_stroke_went_and_a_cancel_takes_it_back() {
+        let dir = TestDir::new("terrain_brush_release");
+        let (mut editor, _) = hills(&dir);
+        run(&mut editor, &dir, &format!("{}, SaveAll", STEPS[0]));
+        let written = files(&editor, &[]);
+        let twin_dir = TestDir::new("terrain_brush_release_twin");
+        let (mut twin, _) = hills(&twin_dir);
+        run(&mut twin, &twin_dir, STEPS[0]);
+        let brush = "Brush(Some((paints: Terrain(Lower(0.5)), radius: 2.0, strength: 1.0, falloff: 0.5)))";
+        run(&mut editor, &dir, &format!(r#"Open("content/h/hills.zone.ron"), {brush}"#));
+
+        // A cancel: the dabs taken back with no step, and nothing saved.
+        let stroke = format!(
+            "BrushDown({}, pressure: 1.0), BrushTo({}, pressure: 1.0)",
+            down(3.0, 3.0),
+            down(5.0, 3.0)
+        );
+        run(&mut editor, &dir, &format!("{stroke}, BrushCancel"));
+        assert_eq!(editor.brush_stats().dabs, 2);
+        assert!(by_name(&files(&editor, &[])) == by_name(&written), "the cancel took the dabs back");
+        for (path, bytes) in &written {
+            assert!(&fs::read(path).expect("there") == bytes, "{} not saved", path.display());
+        }
+        let why = refused(&mut editor, "BrushCancel");
+        assert!(why.contains("no stroke"), "{why}");
+
+        // A cancel of a stroke that changed nothing (off the terrain) leaves an earlier step standing.
+        let earlier =
+            "TerrainEdit(edit: Raise(1.0), centre: (2.0, 2.0), radius: 1.0, strength: 1.0, falloff: 0.5)";
+        run(&mut editor, &dir, earlier);
+        run(&mut twin, &twin_dir, earlier);
+        let raised = files(&editor, &[]);
+        let stroke = format!(
+            "BrushDown({}, pressure: 1.0), BrushTo({}, pressure: 1.0), BrushCancel",
+            down(-20.0, -20.0),
+            down(-17.0, -20.0)
+        );
+        run(&mut editor, &dir, &stroke);
+        assert_eq!(editor.brush_stats().dabs, 4, "two dabs off the terrain, which wrote nothing");
+        assert!(by_name(&files(&editor, &[])) == by_name(&raised), "the earlier step stands");
+        assert!(by_name(&raised) != by_name(&written), "and it raised the ground");
+
+        // A release under half the spacing (the spacing 0.5 m, its half 0.25 m) on from the last dab is no dab: a
+        // tap that jitters is one dab.
+        let tap = format!(
+            "BrushDown({}, pressure: 1.0), BrushTo({}, pressure: 1.0), BrushUp",
+            down(3.0, 3.0),
+            down(3.2, 3.0)
+        );
+        run(&mut editor, &dir, &tap);
+        assert_eq!(editor.brush_stats().dabs, 5, "the press's alone");
+        // At half the spacing or more, it dabs there: the stroke reaches its release.
+        let stroke = format!(
+            "BrushDown({}, pressure: 1.0), BrushTo({}, pressure: 1.0), BrushUp",
+            down(3.0, 3.0),
+            down(3.4, 3.0)
+        );
+        run(&mut editor, &dir, &stroke);
+        assert_eq!(editor.brush_stats().dabs, 7, "the press's and the release's");
+        for centre in ["(3.0, 3.0)", "(3.0, 3.0)", "(3.4, 3.0)"] {
+            let edit = format!(
+                "TerrainEdit(edit: Lower(0.5), centre: {centre}, radius: 2.0, strength: 1.0, falloff: 0.5)"
+            );
+            run(&mut twin, &twin_dir, &edit);
+        }
+        assert!(by_name(&files(&editor, &[])) == by_name(&files(&twin, &[])), "a dab at the release");
+    }
+
+    /// A script's passes between a stroke's commands hold the button, so the stroke stays one step (M6 T13b); and a
+    /// cancel takes back only its own stroke, so an earlier undo's redo stands.
+    #[test]
+    fn passes_mid_stroke_keep_it_one_step_and_a_cancel_keeps_the_redo() {
+        let dir = TestDir::new("terrain_brush_passes");
+        let (mut editor, _) = hills(&dir);
+        run(&mut editor, &dir, &format!("{}, SaveAll", STEPS[0]));
+        let brush = "Brush(Some((paints: Terrain(Lower(0.5)), radius: 2.0, strength: 1.0, falloff: 0.5)))";
+        run(&mut editor, &dir, &format!(r#"Open("content/h/hills.zone.ron"), {brush}"#));
+        let before = files(&editor, &[]);
+        let pass = "Idle(passes: 1, width: 64, height: 64)";
+        let stroke = format!(
+            "BrushDown({}, pressure: 1.0), {pass}, BrushTo({}, pressure: 1.0), {pass}, \
+             BrushTo({}, pressure: 1.0), {pass}, BrushUp",
+            down(3.0, 3.0),
+            down(4.0, 3.0),
+            down(5.0, 3.0)
+        );
+        run(&mut editor, &dir, &stroke);
+        assert_eq!(editor.brush_stats().dabs, 3);
+        let stroked = files(&editor, &[]);
+        assert!(by_name(&stroked) != by_name(&before), "the stroke lowered the ground");
+        run(&mut editor, &dir, "Undo");
+        assert!(by_name(&files(&editor, &[])) == by_name(&before), "one undo takes the whole stroke back");
+
+        // The redo of that undo stands through a cancelled stroke that wrote the ground.
+        let cancelled = format!(
+            "BrushDown({}, pressure: 1.0), BrushTo({}, pressure: 1.0), BrushCancel",
+            down(3.0, 6.0),
+            down(5.0, 6.0)
+        );
+        run(&mut editor, &dir, &cancelled);
+        assert_eq!(editor.brush_stats().dabs, 5, "the cancelled stroke dabbed");
+        assert!(by_name(&files(&editor, &[])) == by_name(&before), "and was taken back");
+        // The cancelled stroke (at z = 6) writes other bytes than the first (at z = 3), so only the first stroke's own
+        // redo makes `stroked` again.
+        run(&mut editor, &dir, "Redo");
+        assert!(by_name(&files(&editor, &[])) == by_name(&stroked), "the redo makes the first stroke again");
+    }
+
+    /// The brush refuses what it can't paint: a hole or navigation brush under half strength (W14's note: it would
+    /// set no square's bit), numbers no brush has, a stroke with no brush up, and a brush off a zone.
+    #[test]
+    fn the_brush_refuses_what_it_cant_paint() {
+        let dir = TestDir::new("terrain_brush_refusals");
+        let (mut editor, _) = hills(&dir);
+        let why = refused(
+            &mut editor,
+            "Brush(Some((paints: Terrain(Raise(1.0)), radius: 2.0, strength: 1.0, falloff: 0.5)))",
+        );
+        assert!(why.contains("zone"), "the terrain's current, not a zone: {why}");
+        run(&mut editor, &dir, r#"Open("content/h/hills.zone.ron")"#);
+        let why = refused(&mut editor, &format!("BrushDown({}, pressure: 1.0)", down(1.0, 1.0)));
+        assert!(why.contains("isn't up"), "{why}");
+        for (paints, strength) in [("Hole(true)", "0.4"), ("Navigation(false)", "0.49")] {
+            let command = format!(
+                "Brush(Some((paints: Terrain({paints}), radius: 2.0, strength: {strength}, falloff: 0.0)))"
+            );
+            let why = refused(&mut editor, &command);
+            assert!(why.contains("`brush.strength`"), "{paints}: {why}");
+        }
+        let why = refused(
+            &mut editor,
+            "Brush(Some((paints: Terrain(Smooth), radius: 300.0, strength: 1.0, falloff: 0.0)))",
+        );
+        assert!(why.contains("`brush.radius`"), "{why}");
+        let why = refused(
+            &mut editor,
+            "Brush(Some((paints: Terrain(Flatten(90.0)), radius: 2.0, strength: 1.0, falloff: 0.0)))",
+        );
+        assert!(why.contains("`edit`"), "{why}");
+        assert_eq!(editor.brush(), None, "nothing taken up");
+        run(
+            &mut editor,
+            &dir,
+            "Brush(Some((paints: Terrain(Hole(true)), radius: 2.0, strength: 0.5, falloff: 0.0)))",
+        );
+        assert!(editor.brush().is_some(), "half strength is enough");
+        run(&mut editor, &dir, "Brush(None)");
+        assert_eq!(editor.brush(), None, "put down");
     }
 }
 

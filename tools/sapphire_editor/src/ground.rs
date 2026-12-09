@@ -6,16 +6,34 @@
 //!
 //! [`Ground::below`] is what [`crate::commands::Command::SnapToGround`] drops an object by; [`Ground::meet`] is
 //! where a ray first meets it, and on which face, for a drag from the browser to place at (T10).
-
+//!
+//! **A zone's terrain is ground too** (M6 T13b): its heights as [`Heights`] holds them, the field a cook of the
+//! terrain document's tiles makes ([`CookedTerrainField`], by the function the zone's cook writes its simulation
+//! half with, `field_cell`), read from the tiles as the editor has them now, never from the cooked field: the two
+//! agree once a cook has taken the files as they are. A ray meets whichever of the colliders and the terrain it
+//! meets first; one that starts under the terrain's surface is inside it, as one that starts inside a collider is,
+//! so a point sunk more than [`LIFT`] under the surface is never lifted by a snap. The terrain has no underside to
+//! meet, and over a hole a ray passes down through it, straight or aslant, meeting nothing of the terrain's (a
+//! placing there is refused). A drop or a snap on the terrain stands on its surface at the height
+//! [`CookedTerrainField::height_at`] gives there, the height the simulation stands a body on.
 //!
 //! Only colliders in [`Group::World`] are ground, as [`PhysicsWorld::floor_below`] has it: a camera's or a
 //! character's blocker (an arena's unseen walls) is passed through. A snap of several objects cooks the colliders
 //! once for each, leaving out that one's own, so each lands on the others where they stood before the snap: two
 //! crates stacked and snapped together leave the top one where the lower one's top was.
 
+use std::borrow::Cow;
+use std::sync::Arc;
+
+use sapphire_assets::AssetId;
 use sapphire_colliders::ColliderDocument;
+use sapphire_document::DocumentSet;
 use sapphire_math::Vec3;
 use sapphire_physics::{Group, GroupMask, PhysicsWorld, QueryFilter};
+use sapphire_zone::grid::CellCoord;
+use sapphire_zone::terrain::{
+    CookedFieldCell, CookedTerrainField, SPACING, TerrainDocument, TileFile, field_cell,
+};
 
 use crate::gizmo::Ray;
 
@@ -37,15 +55,21 @@ pub enum Meeting {
     At { point: Vec3, normal: Vec3 },
 }
 
-/// A zone's colliders, for rays (see the [module docs](self)).
+/// A zone's colliders and its terrain, for rays (see the [module docs](self)).
 pub struct Ground {
     /// None for a zone with no colliders left to meet.
     world: Option<PhysicsWorld>,
+    /// The terrain's heights, for a zone with a terrain (M6 T13b).
+    terrain: Option<Arc<CookedTerrainField>>,
 }
 
 impl std::fmt::Debug for Ground {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.debug_struct("Ground").field("colliders", &self.world.is_some()).finish()
+        formatter
+            .debug_struct("Ground")
+            .field("colliders", &self.world.is_some())
+            .field("terrain", &self.terrain.is_some())
+            .finish()
     }
 }
 
@@ -55,25 +79,57 @@ impl Ground {
         let colliders: Vec<_> =
             (document.colliders.iter()).filter(|entry| !leaving_out.contains(&entry.name)).cloned().collect();
         if colliders.is_empty() {
-            return Ok(Self { world: None });
+            return Ok(Self::none());
         }
         let set = ColliderDocument { colliders }.cook().map_err(|error| error.to_string())?;
         let bytes = set.to_cooked().map_err(|error| error.to_string())?;
         let archived = sapphire_physics::ColliderSet::read(&bytes).map_err(|error| error.to_string())?;
         let world = PhysicsWorld::from_cooked(archived, 0).map_err(|error| error.to_string())?;
-        Ok(Self { world: Some(world) })
+        Ok(Self { world: Some(world), terrain: None })
     }
 
-    /// Where `ray` first meets the ground, within [`REACH`]: a ray that starts inside a collider meets it where
-    /// it starts, which is told apart from a hit.
+    /// No colliders, and no terrain until [`Self::on_terrain`] gives it one.
+    #[must_use]
+    pub const fn none() -> Self {
+        Self { world: None, terrain: None }
+    }
+
+    /// The same ground with a terrain's heights in it too (M6 T13b), or none with `None`.
+    #[must_use]
+    pub fn on_terrain(self, terrain: Option<Arc<CookedTerrainField>>) -> Self {
+        Self { terrain, ..self }
+    }
+
+    /// Whether its terrain has a cell at world `(x, z)`, a hole's square included: where the ground is the
+    /// terrain's, not the zone's level (y = 0).
+    #[must_use]
+    pub fn covers(&self, x: f32, z: f32) -> bool {
+        self.terrain.as_deref().is_some_and(|field| covers(field, x, z))
+    }
+
+    /// Where `ray` first meets the ground, within [`REACH`]: a ray that starts inside a collider, or under the
+    /// terrain's surface, meets it where it starts, which is told apart from a hit.
     #[must_use]
     pub fn meet(&self, ray: Ray) -> Meeting {
-        let Some(world) = &self.world else { return Meeting::Nothing };
-        let ground = QueryFilter::new(Group::World.mask()).excluding_groups(GroupMask::ALL);
-        match world.cast_ray(ray.origin, ray.direction, REACH, &ground) {
-            None => Meeting::Nothing,
-            Some(hit) if hit.distance <= 0.0 => Meeting::Inside,
-            Some(hit) => Meeting::At { point: hit.point, normal: hit.normal },
+        let colliders = self.world.as_ref().map_or(Meeting::Nothing, |world| {
+            let ground = QueryFilter::new(Group::World.mask()).excluding_groups(GroupMask::ALL);
+            match world.cast_ray(ray.origin, ray.direction, REACH, &ground) {
+                None => Meeting::Nothing,
+                Some(hit) if hit.distance <= 0.0 => Meeting::Inside,
+                Some(hit) => Meeting::At { point: hit.point, normal: hit.normal },
+            }
+        });
+        let terrain = self.terrain.as_deref().map_or(Meeting::Nothing, |field| meet_terrain(field, ray));
+        match (colliders, terrain) {
+            (Meeting::Inside, _) | (_, Meeting::Inside) => Meeting::Inside,
+            (Meeting::Nothing, other) | (other, Meeting::Nothing) => other,
+            (Meeting::At { point: first, .. }, Meeting::At { point: second, .. }) => {
+                if (first - ray.origin).length() <= (second - ray.origin).length() {
+                    colliders
+                } else {
+                    terrain
+                }
+            }
         }
     }
 
@@ -92,6 +148,224 @@ impl Ground {
     pub fn under(&self, point: Vec3) -> Meeting {
         self.meet(Ray { origin: point + Vec3::Y * LIFT, direction: Vec3::NEG_Y })
     }
+}
+
+/// How far a ray steps along over the terrain between looks, in metres: a quarter of the samples' spacing, so a
+/// ray grazing a ridge one sample wide still sees it.
+const MARCH: f32 = 0.25 * SPACING;
+
+/// Whether `field` holds a cell at world `(x, z)`.
+fn covers(field: &CookedTerrainField, x: f32, z: f32) -> bool {
+    let size = (field.side - 1) as f32 * field.spacing;
+    let (cx, cz) = ((x / size).floor(), (z / size).floor());
+    let fits = |value: f32| value.is_finite() && value >= i32::MIN as f32 && value < i32::MAX as f32;
+    if !(fits(cx) && fits(cz)) {
+        return false;
+    }
+    let key = [cx as i32, cz as i32];
+    field.cells.binary_search_by_key(&key, |cell| cell.coord).is_ok()
+}
+
+/// The box `field`'s ground lies within: its cells' corners in X and Z, and the heights its samples hold in Y. None
+/// for a field with no cells.
+fn bounds(field: &CookedTerrainField) -> Option<(Vec3, Vec3)> {
+    let size = (field.side - 1) as f32 * field.spacing;
+    let (mut low, mut high) = (u16::MAX, 0);
+    let (mut least, mut most) = ([i32::MAX; 2], [i32::MIN; 2]);
+    for cell in &field.cells {
+        for &height in &cell.heights {
+            (low, high) = (low.min(height), high.max(height));
+        }
+        for axis in 0..2 {
+            (least[axis], most[axis]) = (least[axis].min(cell.coord[axis]), most[axis].max(cell.coord[axis]));
+        }
+    }
+    if field.cells.is_empty() {
+        return None;
+    }
+    let metres = |value| sapphire_zone::terrain::metres(value, field.height_min, field.height_max);
+    Some((
+        Vec3::new(least[0] as f32 * size, metres(low), least[1] as f32 * size),
+        Vec3::new((most[0] + 1) as f32 * size, metres(high), (most[1] + 1) as f32 * size),
+    ))
+}
+
+/// Where `ray` first meets `field`'s surface from above (see the [module docs](self)), within [`REACH`]: stepped
+/// along by [`MARCH`] through the box the ground lies in, the crossing found by halves, and the point put on the
+/// surface at its x and z. A ray straight down meets it at the height under its origin exactly.
+fn meet_terrain(field: &CookedTerrainField, ray: Ray) -> Meeting {
+    let above = |point: Vec3| field.height_at(point.x, point.z).map(|height| point.y - height);
+    if above(ray.origin).is_some_and(|over| over < 0.0) {
+        return Meeting::Inside;
+    }
+    let at = |point: Vec3| {
+        let Some(height) = field.height_at(point.x, point.z) else { return Meeting::Nothing };
+        Meeting::At { point: Vec3::new(point.x, height, point.z), normal: normal_at(field, point.x, point.z) }
+    };
+    if ray.direction.x == 0.0 && ray.direction.z == 0.0 {
+        return if ray.direction.y < 0.0 { at(ray.origin) } else { Meeting::Nothing };
+    }
+    let Some((low, high)) = bounds(field) else { return Meeting::Nothing };
+    // The stretch of the ray inside the box, slab by slab.
+    let (mut enter, mut leave) = (0.0_f32, REACH);
+    for axis in 0..3 {
+        let (origin, direction) = (ray.origin[axis], ray.direction[axis]);
+        if direction.abs() < f32::EPSILON {
+            if origin < low[axis] || origin > high[axis] {
+                return Meeting::Nothing;
+            }
+            continue;
+        }
+        let (a, b) = ((low[axis] - origin) / direction, (high[axis] - origin) / direction);
+        enter = enter.max(a.min(b));
+        leave = leave.min(a.max(b));
+    }
+    let point = |along: f32| ray.origin + ray.direction * along;
+    let under = |along: f32| above(point(along)).is_some_and(|over| over <= 0.0);
+    let (mut before, mut along) = (enter, enter);
+    while along <= leave + MARCH {
+        if under(along) {
+            // Over the surface (or a hole, or off the terrain) at `before`, under it at `along`.
+            let (mut over, mut beneath) = (before, along);
+            for _ in 0..24 {
+                let middle = 0.5 * (over + beneath);
+                if under(middle) {
+                    beneath = middle;
+                } else {
+                    over = middle;
+                }
+            }
+            // Down a hole and into its side: the ray meets no ground of the terrain's, as one straight down a
+            // hole doesn't.
+            let last = point(over);
+            if above(last).is_none() && covers(field, last.x, last.z) {
+                return Meeting::Nothing;
+            }
+            return at(point(beneath));
+        }
+        before = along;
+        along += MARCH;
+    }
+    Meeting::Nothing
+}
+
+/// The surface's upward normal at world `(x, z)`, from its heights a little to either side.
+fn normal_at(field: &CookedTerrainField, x: f32, z: f32) -> Vec3 {
+    let step = 0.05 * field.spacing;
+    let height = |dx: f32, dz: f32| field.height_at(x + dx, z + dz);
+    let centre = height(0.0, 0.0).unwrap_or(0.0);
+    let slope = |less: Option<f32>, more: Option<f32>| {
+        let across = if less.is_some() && more.is_some() { 2.0 * step } else { step };
+        (more.unwrap_or(centre) - less.unwrap_or(centre)) / across
+    };
+    let along_x = slope(height(-step, 0.0), height(step, 0.0));
+    let along_z = slope(height(0.0, -step), height(0.0, step));
+    Vec3::new(-along_x, 1.0, -along_z).normalize_or(Vec3::Y)
+}
+
+/// A terrain's heights as the editor has them (M6 T13b, see the [module docs](self)): the field a cook makes of
+/// its tiles, each tile as its open document holds it or, while it isn't open, as its file is, read again a cell at
+/// a time as its tile's document changes. The brush's disc and its dabs, placing and the snap read it.
+#[derive(Debug, Default)]
+pub struct Heights {
+    /// The terrain document, and the revision of it the cells were laid out by.
+    terrain: Option<(AssetId, u64)>,
+    /// Each cell's tile, in the field's order, and the revision of its open document it was read at (`None`: read
+    /// from its file).
+    tiles: Vec<(AssetId, Option<u64>)>,
+    field: Option<Arc<CookedTerrainField>>,
+    /// Cells read from their tiles since it was made, counted: a stroke's dab reads again only what it wrote.
+    cells_read: u64,
+}
+
+impl Heights {
+    /// The heights of terrain document `terrain` as `documents` hold it now, read again where its tiles changed since
+    /// the last look; or why there are none: a terrain that isn't open or doesn't read, names no tiles yet, or names
+    /// one that doesn't read.
+    pub fn follow(
+        &mut self,
+        documents: &DocumentSet,
+        terrain: AssetId,
+    ) -> Result<Arc<CookedTerrainField>, String> {
+        let document = documents.get::<TerrainDocument>(terrain).ok_or("the terrain document isn't open")?;
+        let revision = document.revision();
+        if self.terrain != Some((terrain, revision)) {
+            self.terrain = None;
+            self.tiles.clear();
+            self.field = None;
+            let read = document.value().ok_or("the terrain document doesn't read now")?;
+            let named = read.tiles_by_cell();
+            let (mut cells, mut tiles, mut side) = (Vec::with_capacity(named.len()), Vec::new(), None);
+            for (cell, tile) in named {
+                let ((made, its_side), at) = read_tile(documents, cell, tile)?;
+                self.cells_read += 1;
+                if *side.get_or_insert(its_side) != its_side {
+                    return Err(format!(
+                        "cell ({}, {})'s tile is another size than the others",
+                        cell.x, cell.z
+                    ));
+                }
+                cells.push(made);
+                tiles.push((tile, at));
+            }
+            let side = side.ok_or("the terrain names no tiles yet")?;
+            let field = CookedTerrainField {
+                spacing: SPACING,
+                side,
+                height_min: read.heights.min,
+                height_max: read.heights.max,
+                cells,
+            };
+            self.tiles = tiles;
+            self.field = Some(Arc::new(field));
+            self.terrain = Some((terrain, revision));
+        }
+        let field = self.field.as_mut().ok_or("the terrain's heights didn't read")?;
+        for (index, (tile, at)) in self.tiles.iter_mut().enumerate() {
+            let now = documents.binary(*tile).map(sapphire_document::binary::BinaryDocument::revision);
+            if now.is_none() || now == *at {
+                continue;
+            }
+            let [x, z] = field.cells[index].coord;
+            let ((made, side), read_at) = read_tile(documents, CellCoord { x, z }, *tile)?;
+            if side != field.side {
+                return Err(format!("cell ({x}, {z})'s tile is another size than the others"));
+            }
+            Arc::make_mut(field).cells[index] = made;
+            *at = read_at;
+            self.cells_read += 1;
+        }
+        Ok(Arc::clone(field))
+    }
+
+    /// How many cells it has read from their tiles since it was made.
+    #[must_use]
+    pub const fn cells_read(&self) -> u64 {
+        self.cells_read
+    }
+}
+
+/// Cell `cell`'s heights and holes from tile `tile`, its open document's bytes or else its file's, with the tile's
+/// side, and the revision of the document it read (`None`: the file).
+fn read_tile(
+    documents: &DocumentSet,
+    cell: CellCoord,
+    tile: AssetId,
+) -> Result<((CookedFieldCell, u32), Option<u64>), String> {
+    let (bytes, at) = match documents.binary(tile) {
+        Some(open) => (Cow::Borrowed(open.bytes()), Some(open.revision())),
+        None => {
+            let path = documents
+                .sidecars()
+                .source_of(tile)
+                .ok_or_else(|| format!("the tile {tile} isn't under the editor's roots"))?;
+            let bytes = std::fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+            (Cow::Owned(bytes), None)
+        }
+    };
+    let read =
+        TileFile::read(&bytes).map_err(|error| format!("cell ({}, {})'s tile: {error}", cell.x, cell.z))?;
+    Ok(((field_cell(cell, &read), read.side), at))
 }
 
 #[cfg(test)]

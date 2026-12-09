@@ -692,7 +692,7 @@ pub(super) fn zone_shown<'a>(
         Some(cache) => (cache.whole(documents)?, cache.whole.is_none().then(|| file.revision())),
         None => (file.last_good()?, Some(file.revision())),
     };
-    Some(ZoneShown { id, stem, document, revision, gizmo, marks, overlay: panel.overlay(id) })
+    Some(ZoneShown { id, stem, document, revision, gizmo, brush: None, marks, overlay: panel.overlay(id) })
 }
 
 impl ZonePanel {
@@ -734,12 +734,49 @@ fn number_at(zone: &ZoneDocument, path: &PropertyPath) -> Option<f32> {
 }
 
 impl Editor {
-    /// The zone `id` is or is a layer of, then each layer of it open (M6 T8b): the documents that keep one
-    /// history. `[id]` for any other document.
+    /// The zone `id` is, is a layer of (M6 T8b) or names as its terrain or its foliage (M6 T13b), then each layer of it
+    /// open, then its terrain and its foliage document if they're open: the documents that keep one history, so an
+    /// undo from the zone reaches a stroke of the brush on its viewport. `[id]` for any other document.
     pub(super) fn family_of(&self, id: AssetId) -> Vec<AssetId> {
+        let id = self.zone_naming(id).unwrap_or(id);
         let Some(zone) = sapphire_document::zone::zone_of(&self.documents, id) else { return vec![id] };
         let layers = sapphire_document::zone::layers_of(&self.documents, zone);
-        std::iter::once(zone).chain(layers.into_iter().filter_map(|(_, _, open)| open)).collect()
+        let painted = [self.open_terrain_of(zone), self.open_foliage_of(zone)];
+        std::iter::once(zone)
+            .chain(layers.into_iter().filter_map(|(_, _, open)| open))
+            .chain(painted.into_iter().flatten())
+            .collect()
+    }
+
+    /// The terrain document zone `zone` names, if it's open (M6 T13b).
+    pub(super) fn open_terrain_of(&self, zone: AssetId) -> Option<AssetId> {
+        let document = self.documents.get::<ZoneDocument>(zone)?;
+        let terrain = document.value().or_else(|| document.last_good())?.terrain?;
+        self.documents.get::<sapphire_zone::TerrainDocument>(terrain).map(|_| terrain)
+    }
+
+    /// The terrain and the foliage document zone `zone` names that the author opened (M6 T13b): in its family, but
+    /// they stay open when it closes.
+    pub(super) fn painted_by_hand(&self, zone: AssetId) -> Vec<AssetId> {
+        [self.open_terrain_of(zone), self.open_foliage_of(zone)]
+            .into_iter()
+            .flatten()
+            .filter(|document| self.by_hand.contains(document))
+            .collect()
+    }
+
+    /// The foliage document zone `zone` names, if it's open (M6 T13b).
+    fn open_foliage_of(&self, zone: AssetId) -> Option<AssetId> {
+        let document = self.documents.get::<ZoneDocument>(zone)?;
+        let foliage = document.value().or_else(|| document.last_good())?.foliage?;
+        self.documents.get::<sapphire_zone::FoliageDocument>(foliage).map(|_| foliage)
+    }
+
+    /// The open zone that names document `id` as its terrain or its foliage, if one does (M6 T13b).
+    fn zone_naming(&self, id: AssetId) -> Option<AssetId> {
+        self.documents
+            .ids()
+            .find(|zone| self.open_terrain_of(*zone) == Some(id) || self.open_foliage_of(*zone) == Some(id))
     }
 
     /// The documents that keep one history with `id`: its zone's family ([`Self::family_of`], M6 T8b), and each
@@ -1150,11 +1187,14 @@ impl Editor {
     pub(super) fn viewport_pane(&mut self, ui: &mut Ui) {
         self.follow_zone();
         let zone = self.current_zone();
+        let terrain = zone.and_then(|zone| self.open_terrain_of(zone));
         let (documents, panel, asked, selection) =
             (&self.documents, &mut self.zone, &mut self.asked, &self.selection);
-        let (sequencer, current) = (&mut self.sequencer, self.current);
+        let (sequencer, current, brush) = (&mut self.sequencer, self.current, &mut self.brush);
         self.viewport.ui(ui, |response, camera, rect| {
-            panel.pointer(documents, zone, selection, response, camera, rect, asked)
+            // The brush, while it's up, has the pointer before picking and the gizmo (M6 T13b).
+            brush.pointer(documents, zone, terrain, response, camera, rect, asked)
+                || panel.pointer(documents, zone, selection, response, camera, rect, asked)
                 || super::sequencer::target_pointer(
                     sequencer, documents, current, response, camera, rect, asked,
                 )
@@ -1341,6 +1381,7 @@ impl Editor {
         self.follow_zone();
         self.zone_bar(ui);
         self.overlay_bar(ui);
+        self.brush_bar(ui, id);
         let Some(document) = self.documents.get::<ZoneDocument>(id).and_then(Document::value) else {
             ui.label("The zone doesn't read, so nothing here moves until it does.");
             return;
@@ -1793,9 +1834,9 @@ impl Editor {
         self.follow_zone();
     }
 
-    /// Puts each object of the current zone selected that has a position on the zone's colliders straight below
-    /// it, as one step: what [`Command::SnapToGround`] does ([`crate::ground`]). Refused if the zone names no
-    /// colliders, or nothing is below one of them.
+    /// Puts each object of the current zone selected that has a position on the zone's colliders or its terrain
+    /// (M6 T13b) straight below it, as one step: what [`Command::SnapToGround`] does ([`crate::ground`]). Refused if
+    /// the zone names neither, or nothing is below one of them.
     pub(super) fn snap_to_ground(&mut self) {
         let Some(zone) = self.current_zone() else {
             self.refuse("the current document isn't a zone");
@@ -1806,11 +1847,17 @@ impl Editor {
         }
         self.follow_zone();
         let colliders = match sapphire_document::zone::colliders_of(&mut self.documents, zone) {
-            Ok(Some(colliders)) => colliders,
-            Ok(None) => return self.refuse("the zone names no colliders to stand on"),
+            Ok(colliders) => colliders,
             Err(error) => return self.refuse(error.to_string()),
         };
-        let changed = match self.grounded(zone, colliders) {
+        let heights = match self.ground_heights(zone) {
+            Ok(heights) => heights,
+            Err(why) => return self.refuse(why),
+        };
+        if colliders.is_none() && heights.is_none() {
+            return self.refuse("the zone names no colliders or terrain to stand on");
+        }
+        let changed = match self.grounded(zone, colliders, heights) {
             Ok(changed) => changed,
             Err(why) => return self.refuse(why),
         };
@@ -1828,15 +1875,24 @@ impl Editor {
     }
 
     /// The numbers that put each object of `zone` selected that has a position on the colliders of the document
-    /// `colliders` below it, those that aren't there already, by the document each is in, or why they can't.
+    /// `colliders` or the terrain of `heights` below it, those that aren't there already, by the document each is in,
+    /// or why they can't.
     #[allow(clippy::type_complexity, reason = "each document's numbers")]
     fn grounded(
         &self,
         zone: AssetId,
-        colliders: AssetId,
+        colliders: Option<AssetId>,
+        heights: Option<Arc<sapphire_zone::terrain::CookedTerrainField>>,
     ) -> Result<Vec<(AssetId, Vec<(PropertyPath, String)>)>, String> {
-        let ground = self.documents.get::<ColliderDocument>(colliders).and_then(Document::value);
-        let ground = ground.ok_or("the zone's colliders don't read")?;
+        let ground = match colliders {
+            Some(colliders) => Some(
+                self.documents
+                    .get::<ColliderDocument>(colliders)
+                    .and_then(Document::value)
+                    .ok_or("the zone's colliders don't read")?,
+            ),
+            None => None,
+        };
         let document = self.documents.get::<ZoneDocument>(zone).ok_or("the current document isn't a zone")?;
         let unread = "the zone doesn't read, so nothing in it moves until it does";
         document.value().ok_or(unread)?;
@@ -1858,11 +1914,14 @@ impl Editor {
                 ObjectKind::Instance => value.instances.get(found.index).map(|instance| &instance.colliders),
                 _ => None,
             };
-            let ground = Ground::of(ground, own.map_or(&[][..], Vec::as_slice))
-                .map_err(|error| format!("the zone's colliders don't cook: {error}"))?;
-            let hit = ground
-                .below(position.value)
-                .ok_or_else(|| format!("nothing of the zone's colliders is below `{}`", object.path))?;
+            let ground = match ground {
+                Some(ground) => Ground::of(ground, own.map_or(&[][..], Vec::as_slice))
+                    .map_err(|error| format!("the zone's colliders don't cook: {error}"))?,
+                None => Ground::none(),
+            };
+            let hit = (ground.on_terrain(heights.clone())).below(position.value).ok_or_else(|| {
+                format!("nothing of the zone's colliders or terrain is below `{}`", object.path)
+            })?;
             numbers.push((object.document, Number { path: position.number(1), value: hit.y }));
         }
         if numbers.is_empty() {

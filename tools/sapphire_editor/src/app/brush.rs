@@ -1,0 +1,771 @@
+//! The brush on a zone's viewport (M6 T13b, [`crate::brush`]): taken up from the zone pane's brush row
+//! ([`Command::Brush`]), it paints the zone's terrain with one of W14's edits, or its foliage document with a kind
+//! at a density (G7's strokes, on the viewport as well as the foliage pane's plan). While it's up, the viewport
+//! draws its disc on the ground under the pointer and leaves picking and the gizmo alone; a press starts a stroke
+//! ([`Command::BrushDown`]), each frame the pointer moves carries it on ([`Command::BrushTo`], a dab a quarter
+//! radius of travel, at most one a frame) and the release ends it ([`Command::BrushUp`]). The commands carry rays,
+//! as a click's do, so a script strokes as a hand does.
+//!
+//! **One step.** A stroke is one gesture of the document set: every dab's writes, into every tile it touched, shared
+//! edges in both, are one step of undo, which the zone's history reaches ([`Editor::history_members`]: a zone's
+//! terrain and its tiles keep one history with it). An undo or a save mid-stroke ends the step; the rest of the drag
+//! is a step of its own.
+//!
+//! **Its end saves and cooks.** The editor's cook reads files, so at a stroke's end the document it painted is saved
+//! with its tiles (a terrain's with its tiles, a foliage document's with its), and that save asks for a cook as any
+//! does (M6 T5): never a dab's. The cook remakes the zone's terrain field and its navigation (the simulation's half
+//! holds the heights whole, and navigation bakes over them), or the cells' foliage. A file changed on disk or not
+//! reading refuses the save whole, before anything's written. A write that fails midway keeps what it wrote, the
+//! rest still dirty for the next save, and the cook asked for what was written; it says so. The tiles go first, so
+//! no document names a tile not written. A save that writes every file beside its own first and renames them
+//! together (the zone's save, T8b, needs it too) is owed.
+//!
+//! **Where a stroke ends.** A release dabs where the pointer last was if that's at least half the spacing past the
+//! last dab, so a stroke reaches its release and a tap that jitters is still one dab. From the viewport, at most one
+//! dab a command (and one command a pass; a script's `BrushDown` over a stroke with a point left to dab is two), so a
+//! terrain drag faster than a quarter radius a pass leaves the ground between its dabs alone; a foliage dab is a
+//! capsule from the last one, so it leaves no gap. Escape cancels a stroke: its gesture is taken back to where it
+//! began (as `Cancel` takes a drag's), leaving no step and nothing saved. A stroke whose viewport stops drawing
+//! mid-stroke (hidden, or its texture lost) stays under way, unsaved, until the viewport draws again and its button
+//! is up. A tap whose press and release come in one pass is a stroke of one dab, at the tap's pressure.
+//!
+//! **What a dab reads.** Where the pointer's ray meets the terrain is found on its heights as the editor holds them
+//! ([`Heights`]): its tiles as they are now, each from its open document or else its file, never the cooked field.
+//! They agree with the cook's once a cook has taken the files as they are. A cell is read again only when its tile's
+//! document changed, so a dab reads again only the tiles it wrote. Off the terrain, or in a zone with none, a stroke
+//! lands on the zone's level (y = 0).
+
+use egui::{RichText, Ui};
+use sapphire_assets::AssetId;
+use sapphire_document::{Document, DocumentSet};
+use sapphire_math::Vec3;
+use sapphire_zone::foliage::edit::Stroke;
+use sapphire_zone::terrain::edit::{Brush, Edit};
+use sapphire_zone::{FoliageDocument, ZoneDocument};
+
+use super::{Editor, zone};
+use crate::brush::{BrushSettings, Disc, MIN_BIT_STRENGTH, Paints, dab_due};
+use crate::commands::Command;
+use crate::gizmo::{Ray, ViewCamera};
+use crate::ground::{Ground, Heights, Meeting, REACH};
+
+/// What a stroke's dabs did, counted since the editor started (M6 T13b): what its frames cost is in what they write.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BrushStats {
+    /// Strokes ended.
+    pub strokes: u64,
+    /// Dabs that landed.
+    pub dabs: u64,
+    /// Tiles a terrain dab wrote, summed.
+    pub tiles_written: u64,
+    /// The most tiles one terrain dab wrote.
+    pub most_tiles_a_dab: u64,
+    /// The most dabs one command landed, counted about each command: one from the viewport (a script's `BrushDown`
+    /// over a stroke with a point left to dab lands two).
+    pub most_dabs_a_command: u64,
+    /// Cells of the terrain's heights read from their tiles.
+    pub cells_read: u64,
+}
+
+/// The document a brush paints.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Target {
+    Terrain(AssetId),
+    Foliage(AssetId),
+}
+
+impl Target {
+    const fn document(self) -> AssetId {
+        match self {
+            Self::Terrain(id) | Self::Foliage(id) => id,
+        }
+    }
+}
+
+/// A stroke under way.
+#[derive(Clone, Copy, Debug)]
+struct Stroking {
+    /// Where its last dab landed, in X and Z, if one has.
+    last: Option<[f32; 2]>,
+    /// The point it went to last and didn't dab, with its pressure, which its release dabs if it's far enough on.
+    pending: Option<(Vec3, f32)>,
+}
+
+/// The brush's state (see the [module docs](self)).
+#[derive(Debug, Default)]
+pub(super) struct BrushPanel {
+    /// What it paints while it's up.
+    settings: Option<BrushSettings>,
+    /// The zone it was taken up on, and the document it paints.
+    target: Option<(AssetId, Target)>,
+    stroke: Option<Stroking>,
+    /// The zone's terrain's heights.
+    heights: Heights,
+    /// Its disc under the pointer, while it's over the ground.
+    disc: Option<Disc>,
+    /// Whether a press in the viewport is the brush's, until its release.
+    held: bool,
+    /// A pen's pressure this pass, as the window hands it beside egui's events (`None`: a mouse, which presses at
+    /// 1).
+    pen: Option<f32>,
+    stats: BrushStats,
+    /// What the row's controls show while the brush is down, so taking it up again takes what was set.
+    shown: BrushSettings,
+}
+
+impl BrushPanel {
+    /// Whether a stroke is under way: a script's passes hold the button for it, as a hand does.
+    pub(super) const fn stroking(&self) -> bool {
+        self.stroke.is_some()
+    }
+
+    /// Its disc, while it's up and over the ground.
+    pub(super) fn disc(&self) -> Option<&Disc> {
+        self.disc.as_ref()
+    }
+
+    /// The brush's share of the viewport's pointer, before picking and the gizmo, over zone `zone` (the current one)
+    /// whose open terrain is `terrain`: while it's up, its disc follows the pointer over the ground, and a press, a
+    /// drag and a release are a stroke, as commands in `asked`. Says whether it took the pointer.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the viewport's pointer and camera, and what the editor holds"
+    )]
+    pub(super) fn pointer(
+        &mut self,
+        documents: &DocumentSet,
+        zone: Option<AssetId>,
+        terrain: Option<AssetId>,
+        response: &egui::Response,
+        camera: Option<&ViewCamera>,
+        rect: egui::Rect,
+        asked: &mut Vec<Command>,
+    ) -> bool {
+        let up = self.settings.is_some() && zone.is_some() && self.target.map(|(at, _)| at) == zone;
+        let (Some(camera), Some(settings), true) = (camera, self.settings.clone(), up) else {
+            self.disc = None;
+            if std::mem::take(&mut self.held) {
+                asked.push(Command::BrushUp);
+            }
+            return false;
+        };
+        let pointer = response.ctx.input(|input| input.pointer.clone());
+        let pressure = self.pen.unwrap_or(1.0);
+        let over = pointer.interact_pos().or_else(|| pointer.hover_pos()).filter(|at| rect.contains(*at));
+        let field = terrain.and_then(|terrain| self.heights.follow(documents, terrain).ok());
+        let held = self.held;
+        self.disc = over.and_then(|at| {
+            let ground = Ground::none().on_terrain(field.clone());
+            let point = level_or_ground(&ground, camera.ray(at, rect)).ok()?;
+            Some(Disc::of(&settings, point, field.as_deref(), held))
+        });
+        // A press is the brush's only on the viewport itself, not on a window or a popup lying over it. It's read
+        // from the pass's events: egui's own press origin is the last press of any button, and it forgets a press
+        // released in the pass it came in. Such a tap's stroke starts and ends here: one dab, at its own pressure.
+        if !self.held
+            && pointer.primary_pressed()
+            && response.contains_pointer()
+            && let Some(at) = response
+                .ctx
+                .input(|input| pressed_at(&input.events))
+                .or_else(|| pointer.press_origin())
+                .filter(|at| rect.contains(*at))
+        {
+            let ray = camera.ray(at, rect);
+            asked.push(Command::BrushDown {
+                from: ray.origin.to_array(),
+                toward: ray.direction.to_array(),
+                pressure,
+            });
+            if pointer.primary_down() {
+                self.held = true;
+            } else {
+                asked.push(Command::BrushUp);
+            }
+            return true;
+        }
+        if !self.held {
+            return false;
+        }
+        // A press the editor didn't take (its `BrushDown` refused) is no stroke, so its reason stands.
+        if self.stroke.is_none() && !asked.iter().any(|command| matches!(command, Command::BrushDown { .. }))
+        {
+            self.held = false;
+            return false;
+        }
+        if response.ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
+            asked.push(Command::BrushCancel);
+            self.held = false;
+            return true;
+        }
+        if !pointer.primary_down() {
+            asked.push(Command::BrushUp);
+            self.held = false;
+            return true;
+        }
+        if pointer.delta() != egui::Vec2::ZERO
+            && let Some(at) = pointer.interact_pos()
+        {
+            let ray = camera.ray(at, rect);
+            asked.push(Command::BrushTo {
+                from: ray.origin.to_array(),
+                toward: ray.direction.to_array(),
+                pressure,
+            });
+        }
+        true
+    }
+}
+
+/// Where the primary button was last pressed among a pass's `events`.
+fn pressed_at(events: &[egui::Event]) -> Option<egui::Pos2> {
+    events.iter().rev().find_map(|event| match event {
+        egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, .. } => {
+            Some(*pos)
+        }
+        _ => None,
+    })
+}
+
+impl Editor {
+    /// What the brush's strokes have done, counted.
+    #[must_use]
+    pub fn brush_stats(&self) -> BrushStats {
+        BrushStats { cells_read: self.brush.heights.cells_read(), ..self.brush.stats }
+    }
+
+    /// Hands the brush a pen's pressure for this pass (`None`: no pen down), from the window, which keeps egui's
+    /// events a mouse's.
+    pub fn set_pen_pressure(&mut self, pressure: Option<f32>) {
+        self.brush.pen =
+            pressure.filter(|pressure| pressure.is_finite()).map(|pressure| pressure.clamp(0.0, 1.0));
+    }
+
+    /// Counts the dabs command just ran landed, `before` being the count before it ran.
+    pub(super) fn count_dabs(&mut self, before: u64) {
+        let landed = self.brush.stats.dabs - before;
+        self.brush.stats.most_dabs_a_command = self.brush.stats.most_dabs_a_command.max(landed);
+    }
+
+    /// The brush, while it's up.
+    #[must_use]
+    pub fn brush(&self) -> Option<&BrushSettings> {
+        self.brush.settings.as_ref()
+    }
+
+    /// The brush's disc on the viewport, while it's up and over the ground.
+    #[must_use]
+    pub fn brush_disc(&self) -> Option<&Disc> {
+        self.brush.disc.as_ref()
+    }
+
+    /// Takes the brush up on the current zone painting what `settings` says, or puts it down: what [`Command::Brush`]
+    /// does.
+    pub(super) fn take_brush(&mut self, settings: Option<&BrushSettings>) {
+        if self.brush.stroke.is_some() {
+            self.brush_up();
+        }
+        let Some(settings) = settings else {
+            self.brush.settings = None;
+            self.brush.target = None;
+            self.brush.disc = None;
+            return;
+        };
+        if let Err(why) = settings.check() {
+            return self.refuse(why);
+        }
+        let Some(zone) = self.current_zone() else { return self.refuse("the brush paints a zone: open one") };
+        let target = match &settings.paints {
+            Paints::Terrain(edit) => {
+                let terrain = self.stroked_terrain().map(Target::Terrain);
+                if let (Ok(Target::Terrain(terrain)), Edit::Flatten(_) | Edit::Raise(_) | Edit::Lower(_)) =
+                    (&terrain, edit)
+                {
+                    let read = self.documents.get::<sapphire_zone::TerrainDocument>(*terrain);
+                    if let Some(read) = read.and_then(Document::value)
+                        && let Err(error) = edit.check(read.heights)
+                    {
+                        return self.refuse(error.to_string());
+                    }
+                }
+                terrain
+            }
+            Paints::Foliage { kind, .. } => self.stroked_foliage().and_then(|foliage| {
+                let read = self.documents.get::<FoliageDocument>(foliage).and_then(Document::value);
+                match read {
+                    Some(read) if read.kind_index(kind).is_none() => {
+                        Err(format!("`{kind}` isn't one of the foliage document's kinds"))
+                    }
+                    _ => Ok(Target::Foliage(foliage)),
+                }
+            }),
+        };
+        let target = match target {
+            Ok(target) => target,
+            Err(why) => return self.refuse(why),
+        };
+        // A foliage brush lies on the terrain too, where the zone has one.
+        if matches!(target, Target::Foliage(_)) {
+            let _ = self.stroked_terrain();
+        }
+        self.brush.settings = Some(settings.clone());
+        self.brush.shown = settings.clone();
+        self.brush.target = Some((zone, target));
+    }
+
+    /// Terrain document `terrain`'s heights as the editor holds them, read again where its tiles changed.
+    pub(super) fn brush_heights(
+        &mut self,
+        terrain: AssetId,
+    ) -> Result<std::sync::Arc<sapphire_zone::terrain::CookedTerrainField>, String> {
+        self.brush.heights.follow(&self.documents, terrain)
+    }
+
+    /// The zone's terrain's heights, if it has a terrain open whose tiles read.
+    pub(super) fn terrain_heights(
+        &mut self,
+        zone: AssetId,
+    ) -> Option<std::sync::Arc<sapphire_zone::terrain::CookedTerrainField>> {
+        let terrain = self.open_terrain_of(zone)?;
+        self.brush.heights.follow(&self.documents, terrain).ok()
+    }
+
+    /// Where a ray from `from` toward `toward` meets the ground a brush paints: the zone's terrain, or its level
+    /// (y = 0) off it; or why nowhere.
+    fn brush_point(&mut self, zone: AssetId, from: [f32; 3], toward: [f32; 3]) -> Result<Vec3, String> {
+        let ray = zone::ray_of(from, toward).ok_or("a stroke's ray must be numbers, and point somewhere")?;
+        let ground = Ground::none().on_terrain(self.terrain_heights(zone));
+        level_or_ground(&ground, ray)
+    }
+
+    /// Starts a stroke: what [`Command::BrushDown`] does.
+    pub(super) fn brush_down(&mut self, from: [f32; 3], toward: [f32; 3], pressure: f32) {
+        let (Some(settings), Some((zone, _))) = (self.brush.settings.clone(), self.brush.target) else {
+            return self.refuse("the brush isn't up: take it up from the zone pane first");
+        };
+        if self.current_zone() != Some(zone) {
+            return self.refuse("the brush was taken up on another zone");
+        }
+        if !self.take_typed() {
+            return;
+        }
+        if self.brush.stroke.is_some() {
+            self.brush_up();
+        }
+        let at = match self.brush_point(zone, from, toward) {
+            Ok(at) => at,
+            Err(why) => return self.refuse(why),
+        };
+        self.documents.begin_gesture(settings.label());
+        self.brush.stroke = Some(Stroking { last: None, pending: None });
+        self.dab(&settings, at, pressure);
+    }
+
+    /// Carries the stroke on: what [`Command::BrushTo`] does.
+    pub(super) fn brush_to(&mut self, from: [f32; 3], toward: [f32; 3], pressure: f32) {
+        let (Some(settings), Some((zone, _)), Some(stroke)) =
+            (self.brush.settings.clone(), self.brush.target, self.brush.stroke)
+        else {
+            return self.refuse("no stroke of the brush is under way");
+        };
+        let at = match self.brush_point(zone, from, toward) {
+            Ok(at) => at,
+            Err(why) => return self.refuse(why),
+        };
+        if !dab_due(stroke.last, [at.x, at.z], settings.spacing()) {
+            if let Some(stroke) = &mut self.brush.stroke {
+                stroke.pending = Some((at, pressure));
+            }
+            return;
+        }
+        self.dab_on(&settings, at, pressure);
+    }
+
+    /// A dab inside the stroke's step, begun again if an undo or a save ended it under the stroke: the rest of the
+    /// drag is a step of its own.
+    fn dab_on(&mut self, settings: &BrushSettings, at: Vec3, pressure: f32) {
+        if !self.documents.in_gesture() {
+            self.documents.begin_gesture(settings.label());
+        }
+        self.dab(settings, at, pressure);
+    }
+
+    /// Cancels the stroke: its gesture is taken back to where it began, every document it wrote as it was, with no
+    /// step made and the redo kept, and nothing is saved. What [`Command::BrushCancel`] (Escape mid-stroke) does.
+    pub(super) fn brush_cancel(&mut self) {
+        if self.brush.stroke.take().is_none() {
+            return self.refuse("no stroke of the brush is under way");
+        }
+        self.cancel_gestures();
+    }
+
+    /// Ends the stroke, saving what it painted: what [`Command::BrushUp`] does.
+    pub(super) fn brush_up(&mut self) {
+        // Where it was let go, if that wasn't dabbed and is half the spacing on from the last dab: the stroke reaches
+        // its release, and a tap that jitters is still one dab.
+        if let (Some(settings), Some(Stroking { pending: Some((at, pressure)), last })) =
+            (self.brush.settings.clone(), self.brush.stroke)
+            && dab_due(last, [at.x, at.z], 0.5 * settings.spacing())
+        {
+            self.dab_on(&settings, at, pressure);
+        }
+        let Some(stroke) = self.brush.stroke.take() else { return };
+        self.end_gestures();
+        self.brush.stats.strokes += 1;
+        let Some((_, target)) = self.brush.target else { return };
+        if stroke.last.is_none() {
+            return;
+        }
+        // Its tiles before the document that names them, so a write that fails midway leaves no document naming a
+        // tile that isn't written.
+        let document = target.document();
+        let mut saves: Vec<AssetId> = (self.owned_tiles(document).into_iter())
+            .chain(std::iter::once(document))
+            .filter(|id| self.documents.is_dirty(*id))
+            .collect();
+        saves.dedup();
+        if saves.is_empty() {
+            return;
+        }
+        let all = saves.len();
+        if let Err(why) = self.save_these(saves.clone()) {
+            let written = saves.iter().filter(|id| !self.documents.is_dirty(**id)).count();
+            if written == 0 {
+                self.refuse(format!("the stroke isn't saved, so it isn't cooked: {why}"));
+            } else {
+                self.refuse(format!(
+                    "the stroke saved {written} of its {all} files; the rest stay unsaved, and the cook was asked \
+                     for what was written: {why}"
+                ));
+            }
+        }
+    }
+
+    /// One dab of `settings` at `at`, pressed at `pressure`, inside the stroke's step.
+    fn dab(&mut self, settings: &BrushSettings, at: Vec3, pressure: f32) {
+        let Some((_, target)) = self.brush.target else { return };
+        let last = self.brush.stroke.and_then(|stroke| stroke.last);
+        let centre = [at.x, at.z];
+        let result = match (&settings.paints, target) {
+            (Paints::Terrain(edit), Target::Terrain(terrain)) => {
+                let brush = Brush {
+                    centre,
+                    radius: settings.radius,
+                    strength: settings.dab_strength(pressure),
+                    falloff: settings.falloff,
+                };
+                let written = crate::terrain::stroke(&mut self.documents, terrain, *edit, &brush);
+                written.map(|tiles| {
+                    let tiles = tiles as u64;
+                    self.brush.stats.tiles_written += tiles;
+                    self.brush.stats.most_tiles_a_dab = self.brush.stats.most_tiles_a_dab.max(tiles);
+                })
+            }
+            (Paints::Foliage { kind, density }, Target::Foliage(foliage)) => {
+                let stroke = Stroke {
+                    from: last.unwrap_or(centre),
+                    to: centre,
+                    radius: settings.radius,
+                    density: *density,
+                };
+                self.stroke_foliage(foliage, kind, &stroke)
+            }
+            _ => Err("the brush paints another document than it was taken up on".to_owned()),
+        };
+        let landed = result.is_ok();
+        self.after_property_edit(Some(target.document()), result);
+        if let Some(stroke) = &mut self.brush.stroke {
+            stroke.pending = None;
+            if landed {
+                stroke.last = Some(centre);
+            }
+        }
+        if landed {
+            self.brush.stats.dabs += 1;
+        }
+    }
+
+    /// The zone pane's brush row: up or down, what it paints and its numbers, each change a [`Command::Brush`].
+    pub(super) fn brush_bar(&mut self, ui: &mut Ui, zone: AssetId) {
+        let value = self.documents.get::<ZoneDocument>(zone).and_then(Document::value);
+        let (terrain, foliage) = value.map_or((None, None), |value| (value.terrain, value.foliage));
+        if terrain.is_none() && foliage.is_none() {
+            return;
+        }
+        let kinds: Vec<String> = foliage
+            .and_then(|foliage| self.documents.get::<FoliageDocument>(foliage))
+            .and_then(Document::value)
+            .map(|foliage| foliage.kinds.iter().map(|kind| kind.name.clone()).collect())
+            .unwrap_or_default();
+        let up = self.brush.settings.is_some();
+        let mut settings = self.brush.settings.clone().unwrap_or_else(|| self.brush.shown.clone());
+        let before = settings.clone();
+        let mut toggled = false;
+        ui.horizontal_wrapped(|ui| {
+            toggled = ui.selectable_label(up, "Brush").clicked();
+            egui::ComboBox::from_id_salt("brush paints")
+                .selected_text(paints_name(&settings.paints))
+                .show_ui(ui, |ui| {
+                    let choices =
+                        terrain.iter().flat_map(|_| TERRAIN_EDITS.iter().cloned().map(Paints::Terrain));
+                    let foliage_choice =
+                        kinds.first().map(|kind| Paints::Foliage { kind: kind.clone(), density: 0 });
+                    for paints in choices.chain(foliage_choice) {
+                        let picked = std::mem::discriminant(&paints)
+                            == std::mem::discriminant(&settings.paints)
+                            && paints_name(&paints) == paints_name(&settings.paints);
+                        if ui.selectable_label(picked, paints_name(&paints)).clicked() && !picked {
+                            settings.paints = paints;
+                        }
+                    }
+                });
+            amount_ui(ui, &mut settings.paints, &kinds);
+            ui.add(egui::DragValue::new(&mut settings.radius).range(0.5..=64.0).speed(0.1).prefix("radius "));
+            if !matches!(settings.paints, Paints::Foliage { .. }) {
+                // A hole or navigation brush under half strength would set no bit: the slider can't go there.
+                let least = if settings.is_bits() { MIN_BIT_STRENGTH } else { 0.0 };
+                settings.strength = settings.strength.max(least);
+                ui.add(
+                    egui::DragValue::new(&mut settings.strength)
+                        .range(least..=1.0)
+                        .speed(0.01)
+                        .prefix("strength "),
+                );
+                ui.add(
+                    egui::DragValue::new(&mut settings.falloff)
+                        .range(0.0..=1.0)
+                        .speed(0.01)
+                        .prefix("falloff "),
+                );
+            }
+        });
+        if toggled {
+            self.act(Command::Brush((!up).then_some(settings)));
+        } else if settings != before {
+            if up {
+                self.act(Command::Brush(Some(settings)));
+            } else {
+                self.brush.shown = settings;
+            }
+        }
+        if up && self.brush.disc.is_none() {
+            ui.label(RichText::new("The brush paints where the pointer meets the ground.").small().weak());
+        }
+    }
+}
+
+/// Where `ray` meets `ground`, or the zone's level (y = 0) where it meets nothing of it, within [`REACH`].
+fn level_or_ground(ground: &Ground, ray: Ray) -> Result<Vec3, String> {
+    match ground.meet(ray) {
+        Meeting::At { point, .. } => Ok(point),
+        Meeting::Inside => Err("the ray starts under the terrain: move the view over it".to_owned()),
+        Meeting::Nothing => {
+            let along = -ray.origin.y / ray.direction.y;
+            if ray.direction.y.abs() > f32::EPSILON && along > 0.0 && along <= REACH {
+                Ok(ray.origin + ray.direction * along)
+            } else {
+                Err("the ray meets neither the terrain nor the zone's level (y = 0)".to_owned())
+            }
+        }
+    }
+}
+
+/// The terrain edits the brush row offers, each at its first numbers.
+const TERRAIN_EDITS: [Edit; 9] = [
+    Edit::Raise(0.5),
+    Edit::Lower(0.5),
+    Edit::Smooth,
+    Edit::Flatten(0.0),
+    Edit::Paint(0),
+    Edit::Hole(true),
+    Edit::Navigation(false),
+    Edit::Tint([255, 255, 255]),
+    Edit::Cover { density: 255, layer: 0 },
+];
+
+/// What the brush row calls what a brush paints.
+fn paints_name(paints: &Paints) -> &'static str {
+    match paints {
+        Paints::Terrain(Edit::Raise(_)) => "Raise",
+        Paints::Terrain(Edit::Lower(_)) => "Lower",
+        Paints::Terrain(Edit::Smooth) => "Smooth",
+        Paints::Terrain(Edit::Flatten(_)) => "Flatten",
+        Paints::Terrain(Edit::Paint(_)) => "Paint a layer",
+        Paints::Terrain(Edit::Hole(_)) => "Hole",
+        Paints::Terrain(Edit::Navigation(_)) => "Navigation",
+        Paints::Terrain(Edit::Tint(_)) => "Tint",
+        Paints::Terrain(Edit::Cover { .. }) => "Grass cover",
+        Paints::Foliage { .. } => "Foliage",
+    }
+}
+
+/// The numbers of what a brush paints, as the brush row edits them.
+fn amount_ui(ui: &mut Ui, paints: &mut Paints, kinds: &[String]) {
+    match paints {
+        Paints::Terrain(Edit::Raise(metres) | Edit::Lower(metres)) => {
+            ui.add(egui::DragValue::new(metres).range(0.0..=16.0).speed(0.01).suffix(" m"));
+        }
+        Paints::Terrain(Edit::Flatten(height)) => {
+            ui.add(egui::DragValue::new(height).speed(0.05).prefix("to ").suffix(" m"));
+        }
+        Paints::Terrain(Edit::Paint(layer)) => {
+            ui.add(egui::DragValue::new(layer).range(0..=7).prefix("layer "));
+        }
+        Paints::Terrain(Edit::Hole(cut)) => {
+            ui.checkbox(cut, "cut (off: fill)");
+        }
+        Paints::Terrain(Edit::Navigation(walkable)) => {
+            ui.checkbox(walkable, "let in (off: keep out)");
+        }
+        Paints::Terrain(Edit::Tint(colour)) => {
+            ui.color_edit_button_srgb(colour);
+        }
+        Paints::Terrain(Edit::Cover { density, layer }) => {
+            ui.add(egui::DragValue::new(density).prefix("density "));
+            ui.add(egui::DragValue::new(layer).range(0..=7).prefix("layer "));
+        }
+        Paints::Terrain(Edit::Smooth) => {}
+        Paints::Foliage { kind, density } => {
+            egui::ComboBox::from_id_salt("brush foliage kind").selected_text(kind.as_str()).show_ui(
+                ui,
+                |ui| {
+                    for each in kinds {
+                        if ui.selectable_label(each == kind, each).clicked() {
+                            kind.clone_from(each);
+                        }
+                    }
+                },
+            );
+            ui.add(egui::DragValue::new(density).prefix("density "));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use sapphire_render::CameraData;
+
+    use super::*;
+
+    /// A tap whose press and release come in one pass, which egui forgets the press of, is a stroke of one dab at
+    /// its own pressure, where the primary button was last pressed; a press held past its pass starts a stroke and
+    /// goes on; and a tap outside the viewport, or on a window lying over it, is none of the brush's.
+    #[test]
+    fn a_tap_in_one_pass_is_a_stroke_and_a_held_press_starts_one() {
+        let zone = AssetId::from_bytes([1; 16]);
+        let documents = DocumentSet::new(Vec::new());
+        let camera = ViewCamera::of(&CameraData::look_at(
+            Vec3::new(0.0, 10.0, 10.0),
+            Vec3::ZERO,
+            Vec3::Y,
+            0.8,
+            1.5,
+            0.1,
+        ));
+        // The viewport, on a screen wider than it.
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 400.0));
+        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(600.0, 400.0));
+        let at = rect.center();
+        let press = |pos, button, pressed| egui::Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let button = |pressed| press(at, egui::PointerButton::Primary, pressed);
+        // The pointer's passes over the viewport, each with its events, and a window lying over the viewport at a
+        // point, if any; what the brush asked in the last.
+        let run = |passes: Vec<Vec<egui::Event>>, window: Option<egui::Pos2>| {
+            let context = egui::Context::default();
+            let mut brush = BrushPanel {
+                settings: Some(BrushSettings::default()),
+                target: Some((zone, Target::Terrain(zone))),
+                pen: Some(0.4),
+                ..BrushPanel::default()
+            };
+            let mut asked = Vec::new();
+            for events in passes {
+                asked.clear();
+                let input = egui::RawInput { screen_rect: Some(screen), events, ..egui::RawInput::default() };
+                let mut output = context.run_ui(input, |ui| {
+                    let response = ui.allocate_rect(rect, egui::Sense::click_and_drag());
+                    if let Some(corner) = window {
+                        egui::Area::new(egui::Id::unique("a window over the viewport"))
+                            .fixed_pos(corner)
+                            .show(ui.ctx(), |ui| ui.add_sized([120.0, 60.0], egui::Button::new("over")));
+                    }
+                    brush.pointer(&documents, Some(zone), None, &response, Some(&camera), rect, &mut asked);
+                });
+                output.textures_delta.clear();
+            }
+            (asked, brush.held)
+        };
+        let moved = vec![egui::Event::PointerMoved(at)];
+        // A tap's stroke: its dab's pressure and direction.
+        let tapped = |asked: &[Command]| match asked {
+            [Command::BrushDown { pressure, toward, .. }, Command::BrushUp] => Some((*pressure, *toward)),
+            _ => None,
+        };
+
+        let (asked, held) = run(vec![moved.clone(), vec![button(true), button(false)]], None);
+        assert!(!held, "the tap's stroke ended in its pass");
+        let pressure = tapped(&asked).map(|(pressure, _)| pressure);
+        assert!(
+            pressure.is_some_and(|pressure| (pressure - 0.4).abs() < 1e-6),
+            "a dab at the tap's pressure, then the stroke's end: {asked:?}"
+        );
+
+        let (asked, held) = run(vec![moved.clone(), vec![button(true)]], None);
+        assert!(
+            held && matches!(asked[..], [Command::BrushDown { .. }]),
+            "a held press's stroke goes on: {asked:?}"
+        );
+
+        // The primary's last press in a pass, not egui's last press of any button nor the pass's first tap.
+        let other = at + egui::vec2(120.0, 60.0);
+        let toward = |point| camera.ray(point, rect).direction.to_array();
+        for (events, point) in [
+            (vec![button(true), button(false), press(other, egui::PointerButton::Secondary, true)], at),
+            (
+                vec![
+                    button(true),
+                    button(false),
+                    press(other, egui::PointerButton::Primary, true),
+                    press(other, egui::PointerButton::Primary, false),
+                ],
+                other,
+            ),
+        ] {
+            let (asked, _) = run(vec![moved.clone(), events], None);
+            assert_eq!(
+                tapped(&asked).map(|(_, down)| down),
+                Some(toward(point)),
+                "the dab is where the primary button was last pressed, {point:?}: {asked:?}"
+            );
+        }
+
+        // Outside the viewport, and on a window lying over it, a tap or a held press asks nothing.
+        let outside = egui::pos2(700.0, 200.0);
+        let outside_button = |pressed| press(outside, egui::PointerButton::Primary, pressed);
+        for pressed in [vec![outside_button(true)], vec![outside_button(true), outside_button(false)]] {
+            let (asked, held) = run(vec![vec![egui::Event::PointerMoved(outside)], pressed], None);
+            assert!(
+                asked.is_empty() && !held,
+                "a press outside the viewport is none of the brush's: {asked:?}"
+            );
+        }
+        // A press outside the viewport with the pointer back over it by the pass's end: egui's hit test finds the
+        // viewport, so only the press point's own test refuses it.
+        let (asked, held) =
+            run(vec![moved.clone(), vec![outside_button(true), egui::Event::PointerMoved(at)]], None);
+        assert!(asked.is_empty() && !held, "a press outside the viewport is none of the brush's: {asked:?}");
+        let under = at - egui::vec2(10.0, 10.0);
+        for pressed in [vec![button(true)], vec![button(true), button(false)]] {
+            let (asked, held) = run(vec![moved.clone(), moved.clone(), pressed], Some(under));
+            assert!(
+                asked.is_empty() && !held,
+                "a press on a window over the viewport is the window's: {asked:?}"
+            );
+        }
+    }
+}

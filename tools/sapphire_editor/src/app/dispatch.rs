@@ -96,10 +96,13 @@ impl Editor {
         let troubles = self.troubles;
         // A drag frame is timed from its command, all of its work in it, to the pass that draws it, if it changed
         // anything (M6 T12): a move under the snap's step isn't a frame.
-        let dragged = matches!(command, Command::DragTo { .. }).then(|| self.editing());
+        let dragged =
+            matches!(command, Command::DragTo { .. } | Command::BrushTo { .. }).then(|| self.editing());
         // What a drag's frame edits: the document its handle is in, the zone's or a layer's (M6 T8b).
         let edits = self.zone.drag_document().or(self.current);
         let revision = edits.and_then(|id| self.documents.any(id)).map(|document| document.revision());
+        // A brush's frame edits tiles, not its zone: it's judged on whether it dabbed (M6 T13b).
+        let dabs = self.brush_stats().dabs;
         // The pass after a command isn't at rest (M6 T12); a script's passes are what's measured at rest.
         if !matches!(command, Command::Idle { .. }) {
             self.ran_command();
@@ -112,7 +115,11 @@ impl Editor {
             // Nor does a drag's frame, which only moves numbers (M6 T12).
             if !matches!(
                 command,
-                Command::MineOnTop | Command::TakeFile | Command::Idle { .. } | Command::DragTo { .. }
+                Command::MineOnTop
+                    | Command::TakeFile
+                    | Command::Idle { .. }
+                    | Command::DragTo { .. }
+                    | Command::BrushTo { .. }
             ) {
                 self.stand_selection();
             }
@@ -120,11 +127,15 @@ impl Editor {
         self.depth += 1;
         self.perform(&command);
         self.depth -= 1;
+        self.count_dabs(dabs);
         // A drag frame that moved nothing is judged on `perform`'s own edit (M6 T12); letting go of a zone family's
         // redo below moves no revision.
-        if dragged == Some(true)
-            && edits.and_then(|id| self.documents.any(id)).map(|document| document.revision()) == revision
-        {
+        let unmoved = if matches!(command, Command::BrushTo { .. }) {
+            self.brush_stats().dabs == dabs
+        } else {
+            edits.and_then(|id| self.documents.any(id)).map(|document| document.revision()) == revision
+        };
+        if dragged == Some(true) && unmoved {
             self.unedited();
         }
         if self.depth == 0 {
@@ -499,6 +510,11 @@ impl Editor {
                 self.terrain_edit(*edit, &brush);
             }
             Command::TerrainTiles { height, layer } => self.terrain_tiles(*height, *layer),
+            Command::Brush(settings) => self.take_brush(settings.as_ref()),
+            Command::BrushDown { from, toward, pressure } => self.brush_down(*from, *toward, *pressure),
+            Command::BrushTo { from, toward, pressure } => self.brush_to(*from, *toward, *pressure),
+            Command::BrushUp => self.brush_up(),
+            Command::BrushCancel => self.brush_cancel(),
             Command::PlayInViewport(script) => self.play_in_viewport(script.clone()),
             Command::StopViewport => self.viewport.stop_playing(),
             Command::PlayInGame(target) => self.play_in_game(target),
@@ -633,7 +649,7 @@ impl Editor {
 
     /// Ends every gesture under way: a drag let go, or a number's typing done. A gesture that edited several
     /// documents is one step of each, which undo takes back whole.
-    fn end_gestures(&mut self) {
+    pub(super) fn end_gestures(&mut self) {
         self.drag_label = None;
         self.typing_number = None;
         self.zone.let_go();
@@ -641,7 +657,7 @@ impl Editor {
     }
 
     /// Takes back every gesture under way, to where each began.
-    fn cancel_gestures(&mut self) {
+    pub(super) fn cancel_gestures(&mut self) {
         self.drag_label = None;
         self.typing_number = None;
         self.zone.let_go();

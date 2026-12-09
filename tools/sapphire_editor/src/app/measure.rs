@@ -42,9 +42,10 @@ pub(super) struct ScriptPasses {
     pressed: bool,
 }
 
-/// Where a script's passes hold the pointer's button down while a handle is held: off the window, so nothing in it
-/// is pressed, as a window's drag holds it down, so a pass doesn't let go of a handle a script holds (a pass with
-/// the button up ends every gesture, as one whose button went away with the window's focus).
+/// Where a script's passes hold the pointer's button down while a handle is held or a brush stroke is under way:
+/// off the window, so nothing in it is pressed, as a window's drag holds it down, so a pass doesn't let go of a
+/// handle or a stroke a script holds (a pass with the button up ends every gesture, as one whose button went away
+/// with the window's focus).
 const HOLD_AT: egui::Pos2 = egui::pos2(-1000.0, -1000.0);
 
 impl std::fmt::Debug for ScriptPasses {
@@ -172,7 +173,7 @@ impl Editor {
     }
 
     /// What [`Command::Idle`] does: `passes` passes of the interface at `width` × `height` points with no input but
-    /// the pointer's button held off the window while a handle is ([`HOLD_AT`]),
+    /// the pointer's button held off the window while a handle is held or a brush stroke is under way ([`HOLD_AT`]),
     /// [`IDLE_STEP`] apart on the editor's clock, then more while a save's cook is on its way, until it lands or
     /// [`COOK_WAIT`] seconds have gone by. Refused inside a window's pass, whose passes are its own.
     pub(super) fn idle(&mut self, passes: u32, width: u32, height: u32) {
@@ -193,7 +194,8 @@ impl Editor {
         let pass = |editor: &mut Self, script: &mut ScriptPasses| {
             script.time += IDLE_STEP;
             let mut input = capture::raw_input(width, height, script.time);
-            let held = editor.zone.holding();
+            // A gizmo's drag or a brush's stroke under way holds the button, as a hand does (M6 T13b).
+            let held = editor.zone.holding() || editor.brush.stroking();
             if held != script.pressed {
                 script.pressed = held;
                 input.events.push(egui::Event::PointerButton {

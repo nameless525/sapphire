@@ -17,6 +17,7 @@
 
 mod audio;
 mod browser;
+mod brush;
 mod cooking;
 mod cvars;
 mod device;
@@ -260,6 +261,8 @@ pub struct Editor {
     weather: weather::WeatherPanel,
     /// The foliage pane's cell and the plan it shows (M6 G7).
     foliage: foliage::FoliagePanel,
+    /// The brush on a zone's viewport, and the terrain's heights it reads (M6 T13b).
+    brush: brush::BrushPanel,
     /// The audio pane's list and its slot (M6 T18).
     audio: audio::AudioPanel,
     /// The graph pane's graph, its canvas and what plays in it (M6 T17b).
@@ -457,6 +460,7 @@ impl Editor {
             effects: effects::EffectsPanel::default(),
             weather: weather::WeatherPanel::default(),
             foliage: foliage::FoliagePanel::default(),
+            brush: brush::BrushPanel::default(),
             audio: audio::AudioPanel::default(),
             graph: graph::GraphPanel::default(),
             now: 0.0,
@@ -945,10 +949,13 @@ impl Editor {
                 family.into_iter().chain(joined).chain(colliders)
             })
             .collect();
+        // A terrain or foliage document the author opened stays open, edits and all, as a joined one does (M6
+        // T13b): it's in the family for the brush's strokes, not its pane.
+        let kept = self.painted_by_hand(id);
         let mut closes: Vec<AssetId> = self
             .family_of(id)
             .into_iter()
-            .filter(|member| *member == id || !others.contains(member))
+            .filter(|member| *member == id || (!others.contains(member) && !kept.contains(member)))
             .collect();
         // What their steps joined goes with them if it's the zone's colliders (a drag moved them), or Close
         // without saving keeps a collider moved for a zone that didn't move, or if the author didn't open it (a
@@ -972,8 +979,13 @@ impl Editor {
     pub(super) fn stays_with(&self, id: AssetId) -> Vec<AssetId> {
         let closes = self.closes_with(id);
         let mut stays: Vec<AssetId> = if self.documents.get::<sapphire_zone::ZoneDocument>(id).is_some() {
+            let painted = self.painted_by_hand(id);
+            let painted_tiles: Vec<AssetId> =
+                painted.iter().flat_map(|document| self.owned_tiles(*document)).collect();
             (closes.iter())
                 .flat_map(|member| self.documents.joined(*member))
+                .chain(painted)
+                .chain(painted_tiles)
                 .filter(|document| !closes.contains(document) && self.documents.is_dirty(*document))
                 .collect()
         } else {
@@ -1184,7 +1196,8 @@ impl Editor {
         let moves = self.moves.and_then(|id| self.documents.path(id)).and_then(Path::file_name);
         let current = self.current;
         let camera = self.viewport.camera();
-        let zone = zone::zone_shown(&self.documents, &self.zone, current, &self.selection, camera);
+        let zone = zone::zone_shown(&self.documents, &self.zone, current, &self.selection, camera)
+            .map(|shown| crate::viewport::ZoneShown { brush: self.brush.disc().cloned(), ..shown });
         let timeline = sequencer::timeline_shown(&self.documents, &mut self.sequencer, current);
         self.screen.follow(&self.documents, current);
         let screen = screen::screen_shown(&self.documents, &self.screen, current);
@@ -1586,7 +1599,14 @@ impl Editor {
         // several documents did to the others goes too, or one file says what the other doesn't: a placement
         // saved without the colliders it moved is a zone the cook refuses.
         let saves = self.saves_with(id);
-        // All or none: each is asked first, so one changed on disk or not reading writes nothing of the rest.
+        self.save_these(saves)
+    }
+
+    /// Writes each of `saves` in order, then pushes and cooks what was written: a save's own work, and a brush
+    /// stroke's end's (M6 T13b). One changed on disk or not reading refuses them all before any write; a write that
+    /// fails midway keeps what was written before it.
+    pub(super) fn save_these(&mut self, saves: Vec<AssetId>) -> Result<(), String> {
+        // Each is asked first, so one changed on disk or not reading writes nothing of the rest.
         for &document in &saves {
             self.documents.can_save(document).map_err(|error| save_trouble(&error))?;
         }

@@ -210,6 +210,16 @@ impl Host for ScriptHost<'_> {
                 command.name()
             ));
         }
+        if matches!(
+            command,
+            Command::BrushDown { .. } | Command::BrushTo { .. } | Command::BrushUp | Command::BrushCancel
+        ) {
+            return Err(format!(
+                "{} is a pointer's, a stroke of the brush: a script strokes terrain by `TerrainEdit` and foliage \
+                 by `FoliageStroke`",
+                command.name()
+            ));
+        }
         if self.stepping.is_some() && ends_a_step(&command) {
             return Err(format!(
                 "{} would end the step under way: run it after the step's function",

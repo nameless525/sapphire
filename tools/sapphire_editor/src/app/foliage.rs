@@ -197,19 +197,40 @@ impl Editor {
         self.foliage.cell = cell.map(|[x, z]| CellCoord { x, z });
     }
 
+    /// The foliage a stroke paints: the current document if it's a foliage document, else the foliage document the
+    /// current zone names, opened if it isn't open (M6 T13b); or why there's none.
+    pub(super) fn stroked_foliage(&mut self) -> Result<AssetId, String> {
+        if let Some(foliage) = self.current_foliage() {
+            return Ok(foliage);
+        }
+        let zone = self.current_zone().ok_or("no foliage document or zone to stroke")?;
+        let named = (self.documents.get::<sapphire_zone::ZoneDocument>(zone))
+            .and_then(Document::value)
+            .and_then(|zone| zone.foliage);
+        let foliage = named.ok_or("the zone names no foliage document")?;
+        self.open_named(foliage, sapphire_document::Kind::Foliage)
+    }
+
     pub(super) fn foliage_stroke(&mut self, kind: &str, painted: &Stroke) {
-        let Some(id) = self.current_foliage() else {
-            return self.refuse("no foliage document to stroke");
+        let id = match self.stroked_foliage() {
+            Ok(id) => id,
+            Err(why) => return self.refuse(why),
         };
         if !self.take_typed() {
             return;
         }
-        let grid = match self.foliage_cooked(id) {
-            Ok(cooked) => cooked.grid,
-            Err(why) => return self.refuse(format!("{why}: a stroke takes the zone's grid from its cook")),
-        };
-        let result = stroke(&mut self.documents, id, grid, kind, painted);
+        let result = self.stroke_foliage(id, kind, painted);
         self.after_property_edit(Some(id), result);
+    }
+
+    /// Strokes `kind` of foliage document `id` as `painted` says: what a [`Command::FoliageStroke`] and a foliage
+    /// brush's dab (M6 T13b) each write.
+    pub(super) fn stroke_foliage(&mut self, id: AssetId, kind: &str, painted: &Stroke) -> Result<(), String> {
+        let grid = self
+            .foliage_cooked(id)
+            .map_err(|why| format!("{why}: a stroke takes the zone's grid from its cook"))?
+            .grid;
+        stroke(&mut self.documents, id, grid, kind, painted)
     }
 
     pub(super) fn add_foliage_rule(&mut self, name: &str, kind: &str) {

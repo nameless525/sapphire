@@ -199,6 +199,8 @@ impl EditorApp {
         };
         raw.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(scale);
         let editor = &mut self.editor;
+        // A pen's pressure goes beside egui's events, which stay a mouse's (M6 T13b).
+        editor.set_pen_pressure(self.input.take_pen_pressure());
         let output = self.ctx.run_ui(raw, |ui| editor.ui(ui));
         if released {
             // egui has no event for this: a button down when focus went stays down, and a release would

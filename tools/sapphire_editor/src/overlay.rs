@@ -19,9 +19,10 @@
 //! **Nothing new on the GPU:** the marks and outlines are debug draw, which the zone's stage declares to the warm-up
 //! already, and the labels are egui's own painting over the pane, which builds nothing. Debug draw keeps
 //! [`THREAD_BUFFER`] calls a thread a frame and drops the rest, so the viewport draws in an order
-//! (`crate::viewport::draw_zone`): the gizmo, the refusals, the objects' marks, then the colliders and the
-//! navmesh in the room left, a whole collider or polygon at a time, counting what didn't fit ([`OverlayDrawn`]) for
-//! the pane to say. Nothing is drawn past the room, so the calls dropped are counted here, not lost to the ring.
+//! (`crate::viewport::draw_zone`): the gizmo, the brush's disc (M6 T13b), the refusals, the objects' marks, then the
+//! colliders and the navmesh in the room left, a whole collider or polygon at a time, counting what didn't fit
+//! ([`OverlayDrawn`]) for the pane to say. Nothing is drawn past the room, so the calls dropped are counted here,
+//! not lost to the ring.
 
 use std::path::Path;
 use std::sync::Arc;

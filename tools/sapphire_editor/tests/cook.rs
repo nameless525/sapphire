@@ -267,7 +267,7 @@ fn draw_overlay(editor: &mut Editor) -> (sapphire_editor::overlay::OverlayDrawn,
     dd::set_enabled(true);
     let (mut collector, mut list) = (dd::Collector::new(), dd::DebugDrawList::default());
     collector.collect(0.0, &mut list);
-    let drawn = sapphire_editor::viewport::draw_zone(Some(&marks), None, &overlay, None);
+    let drawn = sapphire_editor::viewport::draw_zone(Some(&marks), None, None, &overlay, None);
     collector.collect(0.0, &mut list);
     dd::set_enabled(false);
     (drawn, list.stats.dropped)

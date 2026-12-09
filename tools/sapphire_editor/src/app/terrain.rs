@@ -1,11 +1,14 @@
-//! A terrain's edits from the editor's commands (M6 W14): [`Command::TerrainEdit`] strokes the current terrain
-//! document's tiles, and [`Command::TerrainTiles`] writes the tiles it lacks ([`crate::terrain`]). The tiles keep
-//! one history with the document, and a save and a close of it take them, as a foliage document's do
-//! ([`Editor::history_members`]). No pane yet: T13b's brush draws a stroke on the viewport.
+//! A terrain's edits from the editor's commands (M6 W14): [`Command::TerrainEdit`] strokes the tiles of the current
+//! terrain document, or of the current zone's terrain (M6 T13b, opened if it isn't), and [`Command::TerrainTiles`]
+//! writes the tiles the current terrain lacks ([`crate::terrain`]). The tiles keep one history with the document, and
+//! the document with the zone naming it, and a save and a close of it take them, as a foliage document's do
+//! ([`Editor::history_members`]). The brush on the zone's viewport strokes the same way, a dab a stroke
+//! ([`crate::brush`]).
 
 use sapphire_assets::AssetId;
-use sapphire_zone::TerrainDocument;
+use sapphire_document::{Document, Kind};
 use sapphire_zone::terrain::edit::{Brush, Edit};
+use sapphire_zone::{TerrainDocument, ZoneDocument};
 
 use super::Editor;
 #[cfg(doc)]
@@ -18,9 +21,33 @@ impl Editor {
         self.current.filter(|id| self.documents.get::<TerrainDocument>(*id).is_some())
     }
 
+    /// The terrain a stroke paints: the current document if it's a terrain document, else the terrain the current
+    /// zone names, opened if it isn't open (M6 T13b); or why there's none.
+    pub(super) fn stroked_terrain(&mut self) -> Result<AssetId, String> {
+        if let Some(terrain) = self.current_terrain() {
+            return Ok(terrain);
+        }
+        let zone = self.current_zone().ok_or("no terrain document or zone to edit")?;
+        let named =
+            self.documents.get::<ZoneDocument>(zone).and_then(Document::value).and_then(|zone| zone.terrain);
+        let terrain = named.ok_or("the zone names no terrain")?;
+        self.open_named(terrain, Kind::Terrain)
+    }
+
+    /// Document `id`, a `kind` under the editor's roots, opened beside what's open if it isn't (M6 T13b): what a zone
+    /// names that its brush paints, as a zone's colliders open for a drag.
+    pub(super) fn open_named(&mut self, id: AssetId, kind: Kind) -> Result<AssetId, String> {
+        if self.documents.any(id).is_some() {
+            return Ok(id);
+        }
+        let path = self.documents.find(id).ok_or_else(|| format!("{id} isn't under the editor's roots"))?;
+        kind.open(&mut self.documents, &path).map_err(|error| error.to_string())
+    }
+
     pub(super) fn terrain_edit(&mut self, edit: Edit, brush: &Brush) {
-        let Some(id) = self.current_terrain() else {
-            return self.refuse("no terrain document to edit");
+        let id = match self.stroked_terrain() {
+            Ok(id) => id,
+            Err(why) => return self.refuse(why),
         };
         if !self.take_typed() {
             return;

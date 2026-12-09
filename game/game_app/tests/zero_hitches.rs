@@ -869,6 +869,7 @@ fn walk_the_ward(
     let (mut steps, mut cutscenes, mut was_cutscene, mut climb) = (0, 0, false, None);
     // The most of the world's own effects playing at once on the walk (M6 N9).
     let mut most_world_effects = 0;
+    let mut most_motes = 0;
     walk.what = "the walk".to_owned();
     while !matches!(state(walk), FlowState::Victory { .. }) {
         assert!(steps < MOST_STEPS, "never won: {:?} at tick {}", state(walk), simulation(walk).tick());
@@ -876,6 +877,7 @@ fn walk_the_ward(
         walk.play()?;
         steps += 1;
         most_world_effects = most_world_effects.max(walk.stage.scene.world_effect_stats().vfx.effects);
+        most_motes = most_motes.max(walk.stage.scene.ambient_life_stats().motes);
         let cutscene = matches!(state(walk), FlowState::Cutscene { .. });
         cutscenes += u32::from(cutscene && !was_cutscene);
         was_cutscene = cutscene;
@@ -908,6 +910,10 @@ fn walk_the_ward(
         world.total_spawned
     );
     assert!(world.total_spawned > 0 && most_world_effects > 0, "the walk met no world effect: {world:?}");
+    // And the zone's ambient life met on the way (M6 V9): the Blossom Garden's pollen, from 9:00 to 11:00 while the
+    // eye is in the garden, so the first kind of mote's pipelines are held to the lane's rule too.
+    eprintln!("zero_hitches: the zone's ambient life: at most {most_motes} motes laid at once");
+    assert!(most_motes > 0, "the walk met no ambient life");
 
     // Back to the title, as a win goes, under the wipe while the run stands again behind it.
     walk.what = "the way back to the title".to_owned();

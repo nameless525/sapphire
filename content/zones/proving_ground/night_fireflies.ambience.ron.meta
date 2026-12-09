@@ -1,0 +1,8 @@
+(
+    type: "sapphire::assets::AssetMeta",
+    version: 1,
+    data: (
+        id: "e0151763-737f-4822-bbdd-bdcc58e1481d",
+        importer: Ambience(()),
+    ),
+)

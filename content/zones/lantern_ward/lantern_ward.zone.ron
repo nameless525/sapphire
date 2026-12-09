@@ -393,5 +393,13 @@
         effects: [
             (id: "effect-0", effect: "ember_drift", position: (-68.0, 0.0, 4.0), hours: Some((from: 9.0, to: 11.0)), looped: true),
         ],
+        // Its atmosphere volumes (M6 V1): one over the Blossom Garden at no strength, so it tints nothing and
+        // carries only its ambience (M6 V9), the garden's pollen from 9:00 to 11:00 while the eye is in it
+        // (`garden_pollen.ambience.ron`).
+        volumes: [
+            (id: "volume-0", name: "blossom_garden", position: (-65.0, 4.0, 0.0), shape: Box(half_extents: (21.0, 6.0, 18.0)),
+             look: "../../looks/biomes/forest_haze_day.ron", blend: 0.0, strength: 0.0,
+             ambience: Some("f70b9ce8-b7c9-4adb-963c-198fd65780cc")),
+        ],
     ),
 )

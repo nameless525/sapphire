@@ -674,6 +674,21 @@ mod tests {
         );
     }
 
+    /// A zone's ambient fireflies' pair (M6 V9): the proving ground's own, a world stateless effect laid about the
+    /// eye, drawn a frame each tick and a frame each second tick to the same tick, the same bytes, as the stateless
+    /// pair are.
+    #[test]
+    fn the_ambient_pair_is_the_same_bytes() {
+        let read = |name: &str| {
+            let path = goldens().join(format!("{name}.metal.png"));
+            fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+        };
+        assert!(
+            read("ambient-fireflies-sixty") == read("ambient-fireflies-thirty"),
+            "the ambient pair's Metal goldens differ: capture both again (`cargo xtask golden --update --scene ...`)"
+        );
+    }
+
     #[test]
     fn the_document_holds_every_golden_and_nothing_else() {
         // It reads, which refuses a name given twice or a field it doesn't know (`document`'s tests). Each scene

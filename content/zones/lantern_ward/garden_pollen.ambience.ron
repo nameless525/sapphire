@@ -1,0 +1,14 @@
+// The Lantern Ward's quiet ambience (M6 V9): pollen in the Blossom Garden, the shipped pollen's mote but fewer and
+// only from 9:00 to 11:00, which holds the game's 10:00, so exit test 1's walk meets it through the garden's
+// fight. No ward golden sees it: those at 14:00 and 17:30 are outside its hours, and those at 10:00 stand
+// east and north of the garden, outside its volume.
+(
+    type: "sapphire::zone::Ambience",
+    version: 1,
+    data: (
+        effect: "ambient_pollen",
+        motes: 300,
+        hours: Some((from: 9.0, to: 11.0)),
+        shuns: [Rain, Snow, Hail],
+    ),
+)

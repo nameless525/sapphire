@@ -5494,6 +5494,26 @@
                 args: ["--zone", "nature", "--zone-walk", "walk", "--time-of-day", "22", "--tier", "mobile-low",
                        "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes"],
             ),
+            // A zone's ambient life (M6 V9): the proving ground's own fireflies (`night_fireflies.ambience.ron`, from
+            // 23:00 to 3:00, which no older scene's hour plays) about the eye at the start at midnight, a world
+            // stateless effect wrapping about the camera, drawn at one tick at 60 frames a second and at 30: the two
+            // byte-identical, as the stateless pair are (held by the testkit's `the_ambient_pair_is_the_same_bytes`),
+            // so MSAA, plain post and sky, and no shadows, fog or occlusion, which keep histories. Tick 420 (7 s) is
+            // past a firefly's slot period, so every slot has been born again. Metal only.
+            (
+                name: "ambient-fireflies-sixty",
+                ticks: 420,
+                args: ["--zone", "proving_ground:player_start", "--time-of-day", "0", "--tier", "desktop-high",
+                       "--plain-post", "--plain-sky", "--aa", "msaa", "--shadows", "off", "--fog", "off", "--ao", "off",
+                       "--capture-frames", "8", "--capture-step", "1"],
+            ),
+            (
+                name: "ambient-fireflies-thirty",
+                ticks: 420,
+                args: ["--zone", "proving_ground:player_start", "--time-of-day", "0", "--tier", "desktop-high",
+                       "--plain-post", "--plain-sky", "--aa", "msaa", "--shadows", "off", "--fog", "off", "--ao", "off",
+                       "--capture-frames", "8", "--capture-step", "2"],
+            ),
         ],
     ),
 )

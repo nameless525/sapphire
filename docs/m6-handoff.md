@@ -55,6 +55,7 @@ Nothing here has been run, for want of a device or a person. [m5-exit-run.md](m5
 **M6's** (each package's own):
 
 - **Android's memory pressure** (M6 X2): `Content::memory_warning` trims on iOS only, because SDL folds every `onTrimMemory` level into `LowMemory`, the one Android sends on each trip to the background included, so on Android the game never trims, even at `TRIM_MEMORY_RUNNING_CRITICAL` or `TRIM_MEMORY_COMPLETE`. To do: take the trim level from the activity's `onTrimMemory` (a `ComponentCallbacks2`), pass it down through sapphire_platform as a pressure level with the event, and have `memory_warning` trim at `TRIM_MEMORY_RUNNING_LOW` and above. Done when the emulator's `am send-trim-memory <package> RUNNING_LOW` trims the game (its `memory warning: unused assets unloaded` line) and a trip to the background doesn't.
+- **Photo mode's pictures on a phone** (M6 W18): a picture saved to the photo library on an iPhone, the OS asking with `NSPhotoLibraryAddUsageDescription` in each language, and to Android's shared pictures through the media store; until then a phone's picture stays in the app's container (`sapphire_platform::pictures_dir`). A person's eye on the looks, the hours and the weathers by photo mode's camera, and a pad's and a touch screen's orbit on a device. Done when a picture taken on each phone shows in its gallery.
 
 **M5's** ([m5-plan.md](m5-plan.md) §1, each exit test's "Owed"):
 

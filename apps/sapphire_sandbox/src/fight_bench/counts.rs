@@ -480,7 +480,7 @@ impl Counted {
             proxied_cells: render.view_culling.proxied_cells,
             replaced: render.view_culling.replaced,
             replaced_draws: render.view_culling.replaced_draws,
-            foliage_field: render.foliage_field,
+            foliage_field: FieldStats { cull_time: Duration::ZERO, ..render.foliage_field },
             effect_pixels: render.vfx.pixels,
             precipitation_drops: render.precipitation.drops,
             precipitation_passes: render.precipitation.passes,
@@ -547,6 +547,9 @@ pub(crate) struct Timed {
     /// A zone's terrain's quadtree walks, the main view's and the cascades' (M6 W13a, `TerrainStats::quadtree_us`):
     /// the CPU table's `terrain quadtree`, zero without terrain.
     pub terrain_quadtree: Duration,
+    /// The foliage field's cull and listing, the main view's and the cascades' (M6 G2a, `FieldStats::cull_time`):
+    /// the CPU table's `field cull`, zero without a field to cull.
+    pub field_cull: Duration,
 }
 
 impl Timed {
@@ -562,6 +565,7 @@ impl Timed {
             draw_list: timings.draw_list,
             draw_list_change: timings.draw_list_change,
             terrain_quadtree: Duration::from_micros(u64::from(stage.renderer.stats().terrain.quadtree_us)),
+            field_cull: stage.renderer.stats().foliage_field.cull_time,
         }
     }
 
@@ -705,7 +709,7 @@ const GROUPS: [&str; 23] = [
 /// the storm sky's (M6 Y4), the ragdolls' (M6 A10), powered reactions' among them (M6 A12), the far world's
 /// (M6 J7), the water's (M6 W3b), the foliage field's (M6 G2a) with the zone's cells on their way to it (M6 G2b)
 /// and its trees' casters (M6 G3), a zone's terrain's (M6 W13a) and the fog's volumes (M6 V2).
-pub(crate) static COUNT_ROWS: [CountRow; 254] = [
+pub(crate) static COUNT_ROWS: [CountRow; 253] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -1069,8 +1073,8 @@ pub(crate) static COUNT_ROWS: [CountRow; 254] = [
     row(WATER, "water waves", |c| u64::from(c.water_waves)),
     row(WATER, "water twin evaluations", |c| u64::from(c.water_twin_evaluations)),
     // The foliage field (M6 G2a): the main view's chunks culled and drawn, its plants by level and its draws, and
-    // the cascades' caster draws, each with those the tier's cap left out; and the cull's CPU, in microseconds
-    // (G2's kill line: 0.3 ms on Desktop-Low).
+    // the cascades' caster draws, each with those the tier's cap left out. Its cull's CPU (G2's kill line:
+    // 0.3 ms on Desktop-Low) is the CPU table's `field cull`.
     row(FOLIAGE_FIELD, "field chunks culled", |c| u64::from(c.foliage_field.chunks_culled)),
     row(FOLIAGE_FIELD, "field chunks drawn", |c| u64::from(c.foliage_field.chunks_drawn)),
     row(FOLIAGE_FIELD, "field plants at level 0", |c| u64::from(c.foliage_field.plants_by_level[0])),
@@ -1097,7 +1101,6 @@ pub(crate) static COUNT_ROWS: [CountRow; 254] = [
     row(FOLIAGE_FIELD, "zone grass chunks sent", |c| u64::from(c.zone_field.grass_sent)),
     row(FOLIAGE_FIELD, "zone grass chunks queued", |c| u64::from(c.zone_field.grass_queued)),
     row(FOLIAGE_FIELD, "zone resident kinds", |c| u64::from(c.zone_field.resident_kinds)),
-    row(FOLIAGE_FIELD, "field cull microseconds", |c| c.foliage_field.cull_time.as_micros() as u64),
     // M6 G3: the cascades' plants cast through their kind's canopy proxy, and those cast with their leaf cards.
     row(FOLIAGE_FIELD, "field plants cast as proxies", |c| u64::from(c.foliage_field.proxy_casters)),
     row(FOLIAGE_FIELD, "field plants cast as cards", |c| u64::from(c.foliage_field.card_casters)),

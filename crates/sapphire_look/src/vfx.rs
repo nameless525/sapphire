@@ -183,6 +183,10 @@ pub struct VfxSprite {
 ///
 /// Across the strip (0 at `base`, 1 at `tip`) a crisp bright band, the **core**, sits at
 /// [`Self::core_position`], and a soft glow falls away from it over [`Self::glow_reach`].
+///
+/// A point whose [`Self::half_width`] is above 0 faces the camera (M6 N6: an emitter's ribbons and beams): its rails
+/// are the renderer's to place, that far either side of `base` across the line its ribbon's points make there and the
+/// way to the eye, as a sprite's corners are; its `tip` is unread.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct VfxRibbonPoint {
     pub base: Vec3,
@@ -203,8 +207,46 @@ pub struct VfxRibbonPoint {
     pub additive: f32,
     /// As [`VfxSprite::soft`].
     pub soft: f32,
+    /// 0 for rails as given (a trail's); above 0, how far the strip reaches either side of `base`, facing the camera
+    /// (M6 N6).
+    pub half_width: f32,
     /// The ribbon's last point: no strip joins it to the next.
     pub ends: bool,
+}
+
+impl VfxRibbonPoint {
+    /// Whether it faces the camera (M6 N6, [`Self::half_width`]): its rails the renderer's to place.
+    #[must_use]
+    pub fn faces_camera(&self) -> bool {
+        self.half_width > 0.0
+    }
+
+    /// It with its rails placed, if it faces the camera: `half_width` either side of `base`, across `along` (the way
+    /// its ribbon runs there) and the way from it to `eye` ([`Self::side`]); where neither gives a way across, along
+    /// X. A point with rails as given is itself.
+    #[must_use]
+    pub fn railed(&self, along: Vec3, eye: Vec3) -> Self {
+        self.railed_across(self.side(along, eye).unwrap_or(Vec3::X))
+    }
+
+    /// The way across it a facing point's rails lie: across `along` and the way from it to `eye`, or, seen straight
+    /// along its ribbon, across `along` and the world's up. `None` where it runs nowhere, or straight up while seen
+    /// along it: the caller carries a neighbour's.
+    #[must_use]
+    pub fn side(&self, along: Vec3, eye: Vec3) -> Option<Vec3> {
+        along.cross(eye - self.base).try_normalize().or_else(|| along.cross(Vec3::Y).try_normalize())
+    }
+
+    /// It with its rails `half_width` either side of `base` along `side` (a unit vector), if it faces the camera; a
+    /// point with rails as given is itself.
+    #[must_use]
+    pub fn railed_across(&self, side: Vec3) -> Self {
+        if !self.faces_camera() {
+            return *self;
+        }
+        let reach = side * self.half_width;
+        Self { base: self.base - reach, tip: self.base + reach, half_width: 0.0, ..*self }
+    }
 }
 
 /// What the simulation holds and what it dropped (rule R9), carried with the frame so the
@@ -215,9 +257,13 @@ pub struct VfxStats {
     pub effects: u32,
     /// Live particles.
     pub particles: u32,
-    /// Ribbons drawn, and their points after smoothing.
+    /// Ribbons drawn, and their points after smoothing: trails' and emitters' strips (M6 N6) both.
     pub ribbons: u32,
     pub ribbon_points: u32,
+    /// Of them, the strips emitters drew (M6 N6): each ribbon emitter's one an effect, and each beam, and their
+    /// points.
+    pub strips: u32,
+    pub strip_points: u32,
     /// Particles not spawned because the budget's cap was full, since the simulation began.
     pub dropped_particles: u64,
     /// Ribbon points not drawn because the budget's cap was full, since the simulation began. Each
@@ -322,10 +368,11 @@ impl VfxBound {
         self.hold(sprite.position, width.hypot(length));
     }
 
-    /// Grows it to hold `point`'s rails: a ribbon's strip joins its points' rails, so it lies inside their box.
+    /// Grows it to hold `point`'s rails: a ribbon's strip joins its points' rails, so it lies inside their box. A point
+    /// facing the camera (M6 N6) holds the ball of its half width round its `base`, wherever its rails turn.
     pub fn hold_ribbon_point(&mut self, point: &VfxRibbonPoint) {
         if point.base.is_finite() && point.tip.is_finite() {
-            self.hold(point.base, 0.0);
+            self.hold(point.base, point.half_width.max(0.0));
             self.hold(point.tip, 0.0);
         }
     }
@@ -738,6 +785,7 @@ mod tests {
             glow_reach: 0.2,
             additive: 1.0,
             soft: 0.0,
+            half_width: 0.0,
             ends: true,
         });
         frame.meshes.push(mesh(Vec3::new(40.0, 0.0, 0.0), Vec3::new(2.0, 1.0, 0.5)));
@@ -777,6 +825,57 @@ mod tests {
         for (kind, (bound, (min, max))) in frame.effects.iter().zip(worked).enumerate() {
             let off = (bound.min - min).abs().max((bound.max - max).abs()).max_element();
             assert!(off < 1e-5, "kind {kind}: {bound:?} against {min} to {max}");
+        }
+    }
+
+    /// M6 N6: a point that faces the camera takes its rails across the way its ribbon runs and the way to the eye,
+    /// `half_width` either side of it; seen straight along its ribbon, across the world's up; a railed point is
+    /// itself. Its effect's bound holds its rails wherever the eye is: a ball of `half_width` round it.
+    #[test]
+    fn a_facing_point_takes_its_rails_across_its_ribbon_and_the_eye() {
+        let point = VfxRibbonPoint {
+            base: Vec3::new(1.0, 2.0, 3.0),
+            tip: Vec3::new(1.0, 2.0, 3.0),
+            color: Vec3::ONE,
+            alpha: 1.0,
+            core: Vec3::ONE,
+            core_position: 0.5,
+            core_half_width: 0.18,
+            glow_reach: 0.5,
+            additive: 1.0,
+            soft: 0.0,
+            half_width: 0.25,
+            ends: false,
+        };
+        assert!(point.faces_camera());
+        // Running along X, the eye up Z: its rails across Y.
+        let railed = point.railed(Vec3::X, point.base + Vec3::new(0.0, 0.0, 10.0));
+        assert!(!railed.faces_camera() && railed.railed(Vec3::Y, Vec3::ZERO) == railed);
+        assert!((railed.base - Vec3::new(1.0, 2.25, 3.0)).length() < 1e-6, "{railed:?}");
+        assert!((railed.tip - Vec3::new(1.0, 1.75, 3.0)).length() < 1e-6, "{railed:?}");
+        // Seen along its ribbon: across the world's up.
+        let end_on = point.railed(Vec3::Z, point.base + Vec3::new(0.0, 0.0, 10.0));
+        assert!(((end_on.tip - end_on.base).normalize().dot(Vec3::X)).abs() > 0.999, "{end_on:?}");
+        assert!(((end_on.tip - end_on.base).length() - 0.5).abs() < 1e-6);
+        // Nowhere to run: along X.
+        let alone = point.railed(Vec3::ZERO, Vec3::ZERO);
+        assert!(((alone.tip - alone.base).normalize().dot(Vec3::X)).abs() > 0.999);
+        let mut frame = VfxFrame::default();
+        frame.ribbon_points.push(point);
+        frame.owners.ribbon_points.push(0);
+        frame.effects.push(VfxBound::EMPTY);
+        frame.bound_effects();
+        let bound = frame.effects[0];
+        for eye in [Vec3::new(0.0, 0.0, 10.0), Vec3::new(10.0, 4.0, -2.0), Vec3::new(1.0, 30.0, 3.0)] {
+            for along in [Vec3::X, Vec3::new(0.3, 1.0, -0.2)] {
+                let railed = point.railed(along, eye);
+                for rail in [railed.base, railed.tip] {
+                    assert!(
+                        rail.cmpge(bound.min - 1e-5).all() && rail.cmple(bound.max + 1e-5).all(),
+                        "{rail}"
+                    );
+                }
+            }
         }
     }
 

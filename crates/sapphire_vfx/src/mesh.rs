@@ -582,7 +582,7 @@ mod tests {
         );
         let arc = layer(&library);
         let turned = det::quat_from_rotation_y(std::f32::consts::FRAC_PI_2);
-        let placement = Placement { position: Vec3::X, rotation: turned };
+        let placement = Placement::turned(Vec3::X, turned);
         assert!(arc.resolve(&placement, 0.05).is_none(), "not before its delay");
         assert!(arc.resolve(&placement, 1.1).is_none(), "not after its life");
         let mesh = arc.resolve(&placement, 0.1 + 0.5).expect("halfway");

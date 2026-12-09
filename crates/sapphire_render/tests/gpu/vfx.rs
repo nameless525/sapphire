@@ -92,6 +92,7 @@ fn strip(z: f32, color: Vec3, core: Vec3) -> [VfxRibbonPoint; 2] {
         glow_reach: 0.5,
         additive: 1.0,
         soft: 1e-3,
+        half_width: 0.0,
         ends,
     };
     [point(-1.0, false), point(1.0, true)]
@@ -803,6 +804,7 @@ fn glowing_ribbon(points: &[(f32, f32)], color: Vec3, additive: f32) -> Vec<VfxR
             glow_reach: 0.5,
             additive,
             soft: 1e-3,
+            half_width: 0.0,
             ends: place + 1 == points.len(),
         })
         .collect()

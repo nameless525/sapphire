@@ -588,7 +588,7 @@ impl VfxPlayer {
             if slot.is_none_or(|handle| !self.world.is_playing(handle)) {
                 let rotation =
                     sapphire_math::det::quat_from_rotation_y(index as f32 * std::f32::consts::FRAC_PI_4);
-                *slot = self.world.spawn(arc, OwnerId::WORLD, Placement { position: Vec3::ZERO, rotation });
+                *slot = self.world.spawn(arc, OwnerId::WORLD, Placement::turned(Vec3::ZERO, rotation));
             }
         }
     }
@@ -756,7 +756,7 @@ impl VfxPlayer {
 /// frame's plane rather than along it.
 fn facing_camera(at: Vec3) -> Placement {
     let rotation = Quat::from_rotation_arc(Vec3::Y, Vec3::new(0.2, 0.55, 0.8).normalize());
-    Placement { position: at, rotation }
+    Placement::turned(at, rotation)
 }
 
 #[cfg(test)]

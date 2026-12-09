@@ -228,6 +228,46 @@ fn events_and_their_drops_allocate_nothing_once_warmed() {
     assert!(flooded.events > 100 && flooded.dropped_events > 1000, "{flooded:?}");
 }
 
+/// Ribbons and beams (M6 N6) join their particles and write their points with nothing from the heap: the shipped
+/// `energy_ribbon` and `arc_beam` started and stopped by turns, the beams' target moving, under Mobile-Low's cap of
+/// ribbon points, which they overflow, one owner frozen now and then.
+#[test]
+fn strips_and_their_drops_allocate_nothing_once_warmed() {
+    let shipped = EffectLibrary::default_effects();
+    let [ribbon, beam] = ["energy_ribbon", "arc_beam"].map(|name| shipped.find(name).expect("shipped"));
+    let mut world = VfxWorld::new(shipped, VfxBudget::MOBILE_LOW, 7);
+    let mut frame = VfxFrame::default();
+    let runner = OwnerId(1);
+    let mut handles = Vec::with_capacity(16);
+    let mut tick = 0_u32;
+    let mut play = |world: &mut VfxWorld, frame: &mut VfxFrame, handles: &mut Vec<_>, ticks: u32| {
+        for _ in 0..ticks {
+            let frozen = (tick % 90) < 6;
+            let held = [(runner, 0.0)];
+            let owners: &[(OwnerId, f32)] = if frozen { &held } else { &[] };
+            if tick.is_multiple_of(10) && handles.len() < 16 {
+                let at = Vec3::new((tick / 10 % 8) as f32, 1.0, 0.0);
+                let target = at + Vec3::new(0.0, 0.5, 3.0);
+                handles.extend(world.spawn(ribbon, runner, Placement::at(at)));
+                handles.extend(world.spawn(beam, runner, Placement::at(at).with_target(target)));
+            }
+            if tick % 240 == 150 {
+                for handle in handles.drain(..) {
+                    world.stop(handle);
+                }
+            }
+            world.advance(&OwnerSteps { world: TICK, owners });
+            world.write_frame(frame, 0.5);
+            tick += 1;
+        }
+    };
+    play(&mut world, &mut frame, &mut handles, 720);
+    let peak = world.stats();
+    let ((), counts) = count_in_scope(|| play(&mut world, &mut frame, &mut handles, 720));
+    assert_eq!(counts.allocations, 0, "after warming, {peak:?}");
+    assert!(frame.stats.strips > 0 && world.stats().dropped_ribbon_points > 0, "{:?}", frame.stats);
+}
+
 /// A burst of 120 that all die in one step, each firing an event: far past any tier's cap.
 const DEATH_FLOOD: &str = r#"(
     type: "sapphire::vfx::EffectLibrary",

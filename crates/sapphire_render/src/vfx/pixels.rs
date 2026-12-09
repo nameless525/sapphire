@@ -228,6 +228,7 @@ mod tests {
             GpuVfxRibbonPoint::new(&VfxRibbonPoint {
                 base: Vec3::new(x, -0.5, 0.0),
                 tip: Vec3::new(x, 0.5, 0.0),
+                half_width: 0.0,
                 ends,
                 core_position: 0.5,
                 color: Vec3::ONE,
@@ -260,6 +261,7 @@ mod tests {
             GpuVfxRibbonPoint::new(&VfxRibbonPoint {
                 base: Vec3::new(x, -0.5, 0.0),
                 tip: Vec3::new(x, 0.5, 0.0),
+                half_width: 0.0,
                 ends,
                 core_position: 0.5,
                 color: Vec3::ONE,

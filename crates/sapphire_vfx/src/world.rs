@@ -1,5 +1,7 @@
 //! [`VfxWorld`]: the effects playing, each on its owner's clock, and the frame they resolve to.
 
+pub(crate) mod strip;
+
 use std::f32::consts::TAU;
 
 use glam::{Quat, Vec3};
@@ -74,11 +76,25 @@ impl OwnerSteps<'_> {
 pub struct Placement {
     pub position: Vec3,
     pub rotation: Quat,
+    /// The point its beams reach for (M6 N6, [`BeamEnd::Target`](crate::BeamEnd::Target)), in the world, if its owner
+    /// gives one: a cue's dispatcher gives the blow's other end. An effect with none draws no such beam.
+    pub target: Option<Vec3>,
 }
 
 impl Placement {
     pub fn at(position: Vec3) -> Self {
-        Self { position, rotation: Quat::IDENTITY }
+        Self { position, rotation: Quat::IDENTITY, target: None }
+    }
+
+    /// At `position`, turned by `rotation`, with no target.
+    pub fn turned(position: Vec3, rotation: Quat) -> Self {
+        Self { position, rotation, target: None }
+    }
+
+    /// It, its beams reaching for `target` (M6 N6).
+    #[must_use]
+    pub fn with_target(self, target: Vec3) -> Self {
+        Self { target: Some(target), ..self }
     }
 }
 
@@ -133,6 +149,9 @@ struct Slot {
     stopped_at: f32,
     /// Live particles it spawned.
     particles: u32,
+    /// Particles born to it so far, of every emitter, sub-emitters' too (M6 N6): each one's serial, which a ribbon
+    /// joins its particles in the order of.
+    births: u32,
     emitters: [EmitterState; MAX_EMITTERS],
     /// Its place in the trails, if its effect has one and there was room.
     trail: Option<u16>,
@@ -176,6 +195,7 @@ impl Slot {
             stopped: false,
             stopped_at: 0.0,
             particles: 0,
+            births: 0,
             emitters: [EmitterState::default(); MAX_EMITTERS],
             trail: None,
             strike: None,
@@ -228,6 +248,9 @@ struct Particle {
     /// from its emitter's place and count or its parent's, so it's the same whichever order a step meets it in.
     fires: Fires,
     key: u64,
+    /// Its place among its effect's births (M6 N6, `Slot::births`): what a ribbon joins its particles in the order of,
+    /// whatever order a step meets them in.
+    serial: u32,
 }
 
 /// The simulation (spec §5.16): effects spawned on owners, stepped by owners' clocks, resolved into
@@ -298,6 +321,26 @@ pub struct VfxWorld {
     party_len: usize,
     /// The events fired before the last frame written: what a frame's events are counted from.
     events_written: u64,
+    /// Each effect's emitters that draw as strips (M6 N6), a bit an emitter by its place, by the effect's place; and
+    /// whether any does, so a library without them passes over none of it.
+    strips: Vec<u8>,
+    has_strips: bool,
+    /// The strips' particles in the frame being written, sorted into their strips (M6 N6): as many as the particles'
+    /// pool holds, so a frame allocates nothing.
+    strip_order: Vec<StripEntry>,
+}
+
+/// A particle of a strip (M6 N6), by what sorts it into its strip and its place there: its effect's bound's place in
+/// the frame (so the strips go in the order their effects started), its emitter's place and how many of its effect's
+/// births came after it, most first (counted from its serial by wrapping, so the order holds past 2^32 births while
+/// fewer are alive), then its place among the particles.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct StripEntry {
+    drawn: u16,
+    emitter: u8,
+    /// `u32::MAX` less the births since its own: the oldest first.
+    younger: u32,
+    index: u32,
 }
 
 impl VfxWorld {
@@ -307,7 +350,11 @@ impl VfxWorld {
         let effects = budget.max_effects.min(u32::from(u16::MAX)) as u16;
         let trails = budget.max_trails.min(u32::from(u16::MAX)) as usize;
         let (stateless, stateless_of) = stateless_of(&library);
+        let strips = strips_of(&library);
         Self {
+            has_strips: strips.iter().any(|&bits| bits != 0),
+            strips,
+            strip_order: Vec::with_capacity(budget.max_particles as usize),
             links: links_of(&library),
             stateless_written: vec![(0, 0); stateless.len()],
             stateless,
@@ -424,6 +471,8 @@ impl VfxWorld {
     pub fn set_library(&mut self, library: EffectLibrary) {
         self.clear();
         self.links = links_of(&library);
+        self.strips = strips_of(&library);
+        self.has_strips = self.strips.iter().any(|&bits| bits != 0);
         (self.stateless, self.stateless_of) = stateless_of(&library);
         self.stateless_written = vec![(0, 0); self.stateless.len()];
         self.library = library;
@@ -579,7 +628,9 @@ impl VfxWorld {
         Some(EffectHandle { slot: index, generation: slot.generation })
     }
 
-    /// Moves where `handle`'s effect emits from now on. Particles already born stay where they are.
+    /// Moves where `handle`'s effect emits from now on. Particles already born stay where they are. It replaces the
+    /// placement whole, its beams' target too (M6 N6, [`Placement::target`]): a mover of an effect whose beams reach a
+    /// target gives it again, or they draw none.
     pub fn set_placement(&mut self, handle: EffectHandle, placement: Placement) {
         if let Some(slot) = self.slot_mut(handle) {
             slot.placement = placement;
@@ -914,7 +965,15 @@ impl VfxWorld {
                     if let_go {
                         continue;
                     }
-                    let at = Born { origin, slot: index as u16, emitter: place as u8, key, age: slot.age };
+                    let at = Born {
+                        origin,
+                        slot: index as u16,
+                        emitter: place as u8,
+                        key,
+                        age: slot.age,
+                        serial: slot.births,
+                    };
+                    slot.births = slot.births.wrapping_add(1);
                     let particle = birth(emitter, &mut slot.rng, &slot.placement, at);
                     if particle.fires.on(EventTrigger::Birth) {
                         queue.meet(&emitter.events, EventTrigger::Birth, pending(&particle));
@@ -961,7 +1020,9 @@ impl VfxWorld {
                     emitter: target as u8,
                     key,
                     age: slot.age,
+                    serial: slot.births,
                 };
+                slot.births = slot.births.wrapping_add(1);
                 let mut particle = birth(sub, &mut rng, &slot.placement, at);
                 particle.velocity += event.velocity * desc.inherit;
                 if particle.fires.on(EventTrigger::Birth) {
@@ -1096,9 +1157,13 @@ impl VfxWorld {
         frame.sprites.reserve(self.particles.len());
         let mut stepped = 0;
         frame.owners.sprites.reserve(self.particles.len());
-        let Self { particles, slots, library, emitter_sheets, .. } = self;
+        let Self { particles, slots, library, emitter_sheets, strips, .. } = self;
         for particle in particles.iter() {
             let slot = &mut slots[usize::from(particle.slot)];
+            // A strip's particles draw as its points (M6 N6, `write_strips`).
+            if is_strip(strips, slot.effect, particle.emitter) {
+                continue;
+            }
             let Some(effect) = library.effect(EffectId(slot.effect)) else { continue };
             let Some(emitter) = effect.emitters.get(usize::from(particle.emitter)) else { continue };
             let floor = emitter.collide.map(|_| slot.ground);
@@ -1138,6 +1203,7 @@ impl VfxWorld {
             frame.owners.ribbon_points.extend(std::iter::repeat_n(slot.drawn, wrote));
             ribbons += u32::from(drawn);
         }
+        let (strips, strip_points) = self.write_strips(frame, unplayed, first.ribbon_points);
         self.write_meshes(frame, unplayed);
         self.write_decals(frame, unplayed);
         self.write_distortions(frame, unplayed);
@@ -1147,8 +1213,10 @@ impl VfxWorld {
         self.measure_reach(frame);
         let wrote = Written::of(frame).since(first);
         VfxStats {
-            ribbons,
+            ribbons: ribbons + strips,
             ribbon_points: wrote.ribbon_points as u32,
+            strips,
+            strip_points,
             meshes: wrote.meshes as u32,
             decals: wrote.decals as u32,
             distortions: wrote.distortions as u32,
@@ -1157,6 +1225,62 @@ impl VfxWorld {
             frame_events: self.frame_events(),
             ..self.stats()
         }
+    }
+
+    /// The live effects' strips (M6 N6), after their trails, in the order their effects started: each ribbon emitter's
+    /// particles joined in the order they were born, and each of a beam emitter's particles a beam, as
+    /// [`crate::Render`] says, under the budget's cap on ribbon points past `first`, where this world's begin, which the trails share.
+    /// A ribbon over it keeps its newest points and loses its oldest, as a trail does; a beam draws whole or not at
+    /// all. What doesn't fit is counted in `dropped_ribbon_points`. A stopped effect's strips draw nothing, as its
+    /// quads don't (M6 N10), only growing what it reaches; a thinned one's join the particles it fired. Returns the
+    /// strips drawn and their points; allocates nothing once the frame has held as many.
+    fn write_strips(&mut self, frame: &mut VfxFrame, unplayed: f32, first: usize) -> (u32, u32) {
+        // No live effect with a strip emitter, no particle to walk: the shipped library holds strips, but most frames
+        // play none.
+        let has = |index: &u16| {
+            self.strips
+                .get(usize::from(self.slots[usize::from(*index)].effect))
+                .is_some_and(|&bits| bits != 0)
+        };
+        if !self.has_strips || !self.by_age.iter().any(has) {
+            return (0, 0);
+        }
+        let Self { particles, slots, library, strips, strip_order, budget, dropped_ribbon_points, .. } = self;
+        strip_order.clear();
+        for (index, particle) in particles.iter().enumerate() {
+            let slot = &slots[usize::from(particle.slot)];
+            if is_strip(strips, slot.effect, particle.emitter) {
+                let younger = u32::MAX - slot.births.wrapping_sub(particle.serial);
+                let (drawn, emitter) = (slot.drawn, particle.emitter);
+                strip_order.push(StripEntry { drawn, emitter, younger, index: index as u32 });
+            }
+        }
+        strip_order.sort_unstable();
+        let before = frame.ribbon_points.len();
+        let (mut drawn, mut dropped) = (0_u32, 0_u64);
+        let mut rest = &strip_order[..];
+        while let Some(head) = rest.first().copied() {
+            let len =
+                rest.iter().position(|entry| (entry.drawn, entry.emitter) != (head.drawn, head.emitter));
+            let (group, after) = rest.split_at(len.unwrap_or(rest.len()));
+            rest = after;
+            let slot = &mut slots[usize::from(particles[group[0].index as usize].slot)];
+            let Some(emitter) = library
+                .effect(EffectId(slot.effect))
+                .and_then(|effect| effect.emitters.get(usize::from(head.emitter)))
+            else {
+                continue;
+            };
+            let room = (budget.max_ribbon_points as usize).saturating_sub(frame.ribbon_points.len() - first);
+            let at = frame.ribbon_points.len();
+            let mut strip = strip::Strip { emitter, slot, unplayed, room, dropped: &mut dropped };
+            drawn += strip
+                .write(group.iter().map(|entry| &particles[entry.index as usize]), &mut frame.ribbon_points);
+            let wrote = frame.ribbon_points.len() - at;
+            frame.owners.ribbon_points.extend(std::iter::repeat_n(slot.drawn, wrote));
+        }
+        *dropped_ribbon_points = dropped_ribbon_points.saturating_add(dropped);
+        (drawn, (frame.ribbon_points.len() - before) as u32)
     }
 
     /// The live effects' stateless instances (M6 N8b), one an emitter that can show anything at the frame's age:
@@ -1650,6 +1774,25 @@ fn stateless_seed(seed: u64, slot: u16, generation: u32, place: usize) -> u32 {
     )
 }
 
+/// Each effect's emitters that draw as strips (M6 N6), a bit an emitter by its place, by the effect's place in
+/// `library`.
+fn strips_of(library: &EffectLibrary) -> Vec<u8> {
+    let bits = |effect: &Effect| {
+        effect
+            .emitters
+            .iter()
+            .take(MAX_EMITTERS)
+            .enumerate()
+            .fold(0_u8, |bits, (place, emitter)| bits | u8::from(emitter.render.is_strip()) << place)
+    };
+    library.effects().iter().map(bits).collect()
+}
+
+/// Whether the emitter at `emitter` of the effect at `effect` draws as strips, by [`strips_of`]'s table.
+fn is_strip(strips: &[u8], effect: u16, emitter: u8) -> bool {
+    strips.get(usize::from(effect)).is_some_and(|bits| bits >> emitter & 1 == 1)
+}
+
 /// Each effect's events resolved, by its place in `library` (M6 N3).
 fn links_of(library: &EffectLibrary) -> Vec<Links> {
     library.effects().iter().map(Links::of).collect()
@@ -1686,11 +1829,13 @@ struct Born {
     key: u64,
     /// Its effect's age (M6 N5).
     age: f32,
+    /// Its place among its effect's births (M6 N6).
+    serial: u32,
 }
 
 /// A new particle of `emitter`, from `rng` (its effect's stream, or an event's), in its effect's `placement`.
 fn birth(emitter: &EmitterDesc, rng: &mut Rng, placement: &Placement, born: Born) -> Particle {
-    let Born { origin, slot: slot_index, emitter: place, key, age: born } = born;
+    let Born { origin, slot: slot_index, emitter: place, key, age: born, serial } = born;
     let source = match emitter.source {
         Source::Point => Vec3::ZERO,
         Source::Sphere(radius) => radius * rng.unit().cbrt() * unit_vector(rng),
@@ -1739,6 +1884,7 @@ fn birth(emitter: &EmitterDesc, rng: &mut Rng, placement: &Placement, born: Born
         landed: false,
         fires: Fires::of(&emitter.events),
         key,
+        serial,
     }
 }
 
@@ -1760,6 +1906,41 @@ fn cone(axis: Vec3, spread: f32, rng: &mut Rng) -> Vec3 {
     axis * z + (x_axis * angle.cos() + y_axis * angle.sin()) * across
 }
 
+/// Where a frame sees a particle, and the age its look is read at (M6 N5): see [`sprite`].
+#[derive(Clone, Copy, Debug)]
+struct Seen {
+    position: Vec3,
+    age: f32,
+    /// How far before its latest step `age` is: the frame's own where its look isn't stepped.
+    turned_behind: f32,
+}
+
+/// Where `particle` is `behind` seconds of its owner's clock before its latest step, of its effect `effect_age`
+/// seconds old at that step, and the age its look is read at then: what [`sprite`] draws it by, and a strip's point
+/// (M6 N6).
+fn seen(
+    particle: &Particle,
+    emitter: &EmitterDesc,
+    (effect_age, behind): (f32, f32),
+    floor: Option<f32>,
+) -> Seen {
+    let now = effect_age - behind;
+    let behind = behind.min(particle.age);
+    // The age its look is read at, and how far before its latest step that is: the frame's own, unstepped.
+    let (age, turned_behind) = match emitter.step {
+        Some(step) => {
+            let age = (drawing_time(now, step.frames()) - particle.born).max(0.0);
+            (age, particle.age - age)
+        }
+        None => (particle.age - behind, behind),
+    };
+    let mut position = particle.position - particle.velocity * behind;
+    if let Some(floor) = floor {
+        position.y = position.y.max(floor);
+    }
+    Seen { position, age, turned_behind }
+}
+
 /// `particle` as its emitter's curves show it at its age, `behind` seconds of its owner's clock before
 /// its latest step, of its effect `effect_age` seconds old at that step. It moved in a straight line over that step,
 /// so this is where it was, and no further back than its birth; and never under the `floor` it bounced on, if it
@@ -1772,20 +1953,11 @@ fn cone(axis: Vec3, spread: f32, rng: &mut Rng) -> Vec3 {
 fn sprite(
     particle: &Particle,
     emitter: &EmitterDesc,
-    (effect_age, behind): (f32, f32),
+    at: (f32, f32),
     floor: Option<f32>,
     sheet: Option<VfxSheet>,
 ) -> VfxSprite {
-    let now = effect_age - behind;
-    let behind = behind.min(particle.age);
-    // The age its look is read at, and how far before its latest step that is: the frame's own, unstepped.
-    let (age, turned_behind) = match emitter.step {
-        Some(step) => {
-            let age = (drawing_time(now, step.frames()) - particle.born).max(0.0);
-            (age, particle.age - age)
-        }
-        None => (particle.age - behind, behind),
-    };
+    let Seen { position, age, turned_behind } = seen(particle, emitter, at, floor);
     let t = age / particle.lifetime;
     let half_width = emitter.size.sample(t) * particle.size;
     let (axis, half_length) = match emitter.facing {
@@ -1794,10 +1966,6 @@ fn sprite(
             (particle.velocity, half_width + particle.velocity.length() * stretch)
         }
     };
-    let mut position = particle.position - particle.velocity * behind;
-    if let Some(floor) = floor {
-        position.y = position.y.max(floor);
-    }
     VfxSprite {
         position,
         axis,
@@ -1880,6 +2048,7 @@ fn write_ribbon(
             glow_reach: desc.glow_reach,
             additive: desc.additive,
             soft: desc.soft,
+            half_width: 0.0,
             ends,
         }
     };

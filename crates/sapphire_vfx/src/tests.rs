@@ -10,12 +10,13 @@ use crate::curve::Curve;
 use crate::document::MAX_RATE;
 use crate::{
     Effect, EffectHandle, EffectId, EffectLibrary, EmitterDesc, Facing, Light, MAX_EMITTERS, Motion, OwnerId,
-    OwnerSteps, Placement, Shape, Sim, Source, Spawn, TrailCore, TrailDesc, VfxBudget, VfxWorld,
+    OwnerSteps, Placement, Render, Shape, Sim, Source, Spawn, TrailCore, TrailDesc, VfxBudget, VfxWorld,
 };
 
 mod events;
 mod forces;
 mod levels;
+mod strips;
 
 const TICK: f32 = 1.0 / 60.0;
 
@@ -43,6 +44,7 @@ fn dots(name: &str, spawn: Spawn) -> EmitterDesc {
         wrap: None,
         sheet: None,
         events: Vec::new(),
+        render: Render::Sprite,
     }
 }
 
@@ -713,8 +715,7 @@ fn a_placements_rotation_turns_its_emitters() {
     let mut effect = burst(1);
     effect.emitters[0].motion = Motion { speed: (1.0, 1.0), direction: [0.0, 1.0, 0.0], ..Motion::default() };
     let mut world = world_of(vec![effect], VfxBudget::DESKTOP_LOW);
-    let placement =
-        Placement { position: Vec3::ZERO, rotation: Quat::from_rotation_z(-std::f32::consts::FRAC_PI_2) };
+    let placement = Placement::turned(Vec3::ZERO, Quat::from_rotation_z(-std::f32::consts::FRAC_PI_2));
     world.spawn(EffectId(0), OwnerId(1), placement).expect("spawned");
     world.advance(&ALL_RUN);
     world.advance(&ALL_RUN);
@@ -1253,9 +1254,7 @@ fn the_new_sources_birth_within_their_shapes() {
             ..burst(1)
         };
         let mut world = world_of(vec![effect], VfxBudget::DESKTOP_LOW);
-        world
-            .spawn(EffectId(0), OwnerId(1), Placement { position: origin, rotation: turned })
-            .expect("spawned");
+        world.spawn(EffectId(0), OwnerId(1), Placement::turned(origin, turned)).expect("spawned");
         world.advance(&ALL_RUN);
         let sprites = frame_of(&mut world).sprites;
         assert_eq!(sprites.len(), 256);

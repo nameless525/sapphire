@@ -249,6 +249,86 @@ impl Stepping {
     }
 }
 
+/// The most stretches a beam is cut into (M6 N6, [`Render::Beam`]).
+pub const MAX_BEAM_SEGMENTS: u32 = 64;
+
+/// The most a beam's points stray from its straight line, in meters (M6 N6): past this it's a typo.
+pub const MAX_BEAM_JITTER: f32 = 8.0;
+
+/// The most points an emitter's strips draw at once (M6 N6): Mobile-Low's cap on a frame's ribbon points
+/// ([`VfxBudget::MOBILE_LOW`](crate::VfxBudget::MOBILE_LOW)), so every tier can draw any one emitter's strips whole.
+pub const MAX_STRIP_POINTS: u32 = 384;
+
+/// How an emitter's particles draw (M6 N6): as quads, the default, or joined into strips through the ribbons' path.
+/// A strip is light, as a trail is: its emitter's `light` stays emissive, and it shows no `sheet` or `shape`.
+#[derive(Reflect, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[reflect(Serialize, Deserialize)]
+pub enum Render {
+    /// Each particle a quad, as `shape`, `facing`, `light` and `sheet` say.
+    #[default]
+    Sprite,
+    /// The emitter's live particles joined in the order they were born, one strip an effect playing, facing the
+    /// camera along its length: a stream, a swirl, a tracer. Its half width at a particle is that particle's size
+    /// (its `size` curve and `size_scale`) times `width` there, along the strip from its newest particle (0) to its
+    /// oldest (1), so a ribbon can taper to its tail whatever its particles' ages. `uv` says what its curves are read
+    /// by along it.
+    Ribbon {
+        #[serde(default = "one")]
+        width: Curve<f32>,
+        #[serde(default)]
+        uv: RibbonUv,
+    },
+    /// Each particle a strip from where it is to `to`, cut into `segments` stretches, its points but the ends strayed
+    /// across the line by up to `jitter` meters by N2's noise, on the effect's clock (on its drawings', under `step`,
+    /// so an arc holds each drawing), from a seed of the particle's own: a lightning arc, a tether. Its width, color
+    /// and opacity are its particle's, by its age; a burst of one with a long life is a steady tether, a repeat of
+    /// short lives an arc that strikes again.
+    Beam {
+        to: BeamEnd,
+        segments: u32,
+        #[serde(default)]
+        jitter: f32,
+    },
+}
+
+impl Render {
+    fn is_sprite(&self) -> bool {
+        *self == Self::Sprite
+    }
+
+    /// Whether it joins its particles into strips (M6 N6), which draw through the ribbons' path, not as quads.
+    #[must_use]
+    pub fn is_strip(&self) -> bool {
+        matches!(self, Self::Ribbon { .. } | Self::Beam { .. })
+    }
+}
+
+/// What a ribbon's look is read by along it (M6 N6, [`Render::Ribbon`]). A ribbon draws its cross-section, a bright
+/// core in a glow, not a texture, so its "coordinates" along the strip are what its emitter's `size`, `color` and
+/// `alpha` curves are read by.
+#[derive(Reflect, Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[reflect(Serialize, Deserialize)]
+pub enum RibbonUv {
+    /// Once from the strip's head (0) to its tail (1), however many particles it joins: a streak that keeps its shape.
+    Stretch,
+    /// Again every this many meters along it from its head: beads of light down a stream.
+    Tile(f32),
+    /// Each point by its own particle's age, as its quad would be: a stream that fades as its particles do.
+    #[default]
+    Segment,
+}
+
+/// Where a beam ends (M6 N6, [`Render::Beam`]).
+#[derive(Reflect, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[reflect(Serialize, Deserialize)]
+pub enum BeamEnd {
+    /// The point its effect's owner sets ([`Placement::target`](crate::Placement::target)): a cue fills it with the
+    /// blow's other end. An effect with none draws no beam.
+    Target,
+    /// A point in the effect's space, which follows it where it's placed: an arc between two fixed points.
+    Local([f32; 3]),
+}
+
 /// Over how many meters a quad fades into the surface behind it, where nothing else says.
 const DEFAULT_SOFT: f32 = 0.02;
 
@@ -336,6 +416,10 @@ pub struct EmitterDesc {
     /// where it has none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub events: Vec<ParticleEvent>,
+    /// How its particles draw (M6 N6): as quads, left out, or joined into a ribbon or beams through the ribbons'
+    /// path. A strip takes no painted sheet and no light but its own.
+    #[serde(default, skip_serializing_if = "Render::is_sprite")]
+    pub render: Render,
 }
 
 fn same_size() -> Range {
@@ -607,7 +691,9 @@ impl EffectLibrary {
     /// `burst_card` for `--vfx`; and ground decals (M5 L7): a wind-up's `telegraph_ground` and a heavy landing's
     /// `scorch_mark`; and forces and the ground (M6 N2), for `--vfx forces`: `ember_drift`, `spark_bounce` and
     /// `charge_gather`; and events and sub-emitters (M6 N3), for `--vfx events`: `spark_burst` and `debris_splash`;
-    /// and the weather's lightning (M6 W8b): `lightning_bolt`, which the world's effects spawn where a strike falls.
+    /// and the weather's lightning (M6 W8b): `lightning_bolt`, which the world's effects spawn where a strike falls;
+    /// and strips (M6 N6), for `--vfx ribbon-beam`: `energy_ribbon`, a swirl joined into a ribbon, and `arc_beam`, a
+    /// lightning arc to the point its owner sets.
     /// Their colors and curves are starting points for art direction.
     pub fn default_effects() -> Self {
         Self::from_ron(DEFAULT_EFFECTS).expect("the shipped effects are checked by this module's tests")
@@ -695,24 +781,28 @@ impl EffectLibrary {
     }
 
     /// Names `sheet` on emitter `emitter` of effect `effect`, or none, saying whether it has one there: a sheet
-    /// changes only what its quads show, so the library stays valid. What a tool laying sheets over a library
-    /// calls (the sandbox's `--effect-sheets on`, M6 N4b); a world playing the library takes it again by
-    /// [`VfxWorld::set_library`](crate::VfxWorld::set_library).
+    /// changes only what its quads show, so the library stays valid. A strip (M6 N6) shows none, so it refuses one.
+    /// What a tool laying sheets over a library calls (the sandbox's `--effect-sheets on`, M6 N4b); a world playing
+    /// the library takes it again by [`VfxWorld::set_library`](crate::VfxWorld::set_library).
     pub fn set_sheet(&mut self, effect: EffectId, emitter: usize, sheet: Option<AssetId>) -> bool {
         let Some(emitter) =
             self.effects.get_mut(usize::from(effect.0)).and_then(|effect| effect.emitters.get_mut(emitter))
         else {
             return false;
         };
+        // A strip shows no sheet (M6 N6).
+        if sheet.is_some() && emitter.render.is_strip() {
+            return false;
+        }
         emitter.sheet = sheet;
         true
     }
 
     /// Gives emitter `emitter` of effect `effect` `light` and `step` (M6 N5), saying whether it took them: as
     /// [`Self::set_sheet`], they change only how its quads look, so the library stays valid. A stateless emitter
-    /// takes neither banded light nor a step (its draw has neither), so it refuses them, as a document would. What a
-    /// tool laying the look's terms over a library calls (the sandbox's `--effect-terms on`, the stage's
-    /// `banded-dust`).
+    /// takes neither banded light nor a step (its draw has neither), so it refuses them, as a document would; a strip
+    /// (M6 N6) takes a step and no light but its own. What a tool laying the look's terms over a library calls (the
+    /// sandbox's `--effect-terms on`, the stage's `banded-dust`).
     pub fn set_look(
         &mut self,
         effect: EffectId,
@@ -726,6 +816,10 @@ impl EffectLibrary {
             return false;
         };
         if emitter.is_stateless() && (light == Light::Banded || step.is_some()) {
+            return false;
+        }
+        // A strip is light (M6 N6): it takes a step, never another light.
+        if emitter.render.is_strip() && light != Light::Emissive {
             return false;
         }
         emitter.light = light;
@@ -973,7 +1067,90 @@ impl EmitterDesc {
         for event in &self.events {
             event.problem(self.collide.is_some())?;
         }
+        if self.render.is_strip() {
+            self.strip_problem()?;
+        }
         Ok(())
+    }
+
+    /// What a strip can't do (M6 N6): be stateless, take light or a sheet, spawn along a move (whose points can't be
+    /// counted), or draw more points at once than [`MAX_STRIP_POINTS`].
+    fn strip_problem(&self) -> Result<(), Problem> {
+        match &self.render {
+            Render::Sprite => {}
+            Render::Ribbon { width, uv } => {
+                curve_ok(width, "render")?;
+                require(width.never_negative(), "render", "a ribbon's `width` can't be negative")?;
+                if let RibbonUv::Tile(length) = *uv {
+                    require(length.is_finite() && length > 0.0, "render", "a ribbon's tile must be above 0")?;
+                }
+            }
+            Render::Beam { to, segments, jitter } => {
+                require((1..=MAX_BEAM_SEGMENTS).contains(segments), "render", "a beam has 1 to 64 segments")?;
+                require(
+                    jitter.is_finite() && (0.0..=MAX_BEAM_JITTER).contains(jitter),
+                    "render",
+                    "a beam's `jitter` must be 0 to 8",
+                )?;
+                if let BeamEnd::Local(point) = to {
+                    require(
+                        point.iter().all(|value| value.is_finite()),
+                        "render",
+                        "a beam's end must be finite",
+                    )?;
+                }
+            }
+        }
+        require(!self.is_stateless(), "sim", "a stateless emitter draws quads, never strips")?;
+        require(self.light == Light::Emissive, "light", "a strip is light: it takes no other")?;
+        require(self.sheet.is_none(), "sheet", "a strip shows no painted sheet")?;
+        require(
+            !matches!(self.spawn, Spawn::PerMeter { .. }),
+            "spawn",
+            "a strip's points can't be counted along a move",
+        )?;
+        require(
+            self.strip_points().is_some_and(|points| points <= u64::from(MAX_STRIP_POINTS)),
+            "render",
+            "an emitter's strips draw at most 384 points at once: fewer particles alive, or fewer segments",
+        )
+    }
+
+    /// The most particles its spawn keeps alive at once (M6 N6), its longest life's worth, saturating: `None` for a
+    /// spawn along a move. A sub-emitter's count is its burst's, an event's worth.
+    #[must_use]
+    pub fn most_alive(&self) -> Option<u64> {
+        let life = f64::from(self.lifetime.1);
+        Some(match self.spawn {
+            Spawn::Burst { count } => u64::from(count),
+            // One more than a whole life's worth: a birth can land on the step a particle's life ends.
+            Spawn::Rate { per_second, .. } => {
+                ((f64::from(per_second) * life).ceil() as u64).saturating_add(1)
+            }
+            Spawn::Repeat { count, interval, times } => {
+                let bursts = ((life / f64::from(interval)).floor() as u64).saturating_add(1);
+                u64::from(count).saturating_mul(if times == 0 {
+                    bursts
+                } else {
+                    bursts.min(u64::from(times))
+                })
+            }
+            Spawn::PerMeter { .. } => return None,
+        })
+    }
+
+    /// The most points its strips draw at once (M6 N6), from the most particles its spawn keeps alive
+    /// ([`Self::most_alive`]): one a ribbon's particle, a beam's segments and one more each, saturating. `None` for a
+    /// spawn along a move.
+    #[must_use]
+    pub fn strip_points(&self) -> Option<u64> {
+        let alive = self.most_alive()?;
+        let each = match self.render {
+            Render::Sprite => 0,
+            Render::Ribbon { .. } => 1,
+            Render::Beam { segments, .. } => u64::from(segments) + 1,
+        };
+        Some(alive.saturating_mul(each))
     }
 }
 
@@ -1080,6 +1257,7 @@ mod tests {
             wrap: None,
             sheet: None,
             events: Vec::new(),
+            render: Render::Sprite,
         }
     }
 
@@ -1199,7 +1377,9 @@ mod tests {
                 "debris_splash",
                 "lightning_bolt",
                 "drift_motes",
-                "shore_mist"
+                "shore_mist",
+                "energy_ribbon",
+                "arc_beam"
             ]
         );
         let trail = library.find("sword_trail").and_then(|id| library.effect(id)).expect("its trail");
@@ -1461,6 +1641,132 @@ mod tests {
         assert_eq!([Stepping::Ones, Stepping::Twos, Stepping::Threes].map(Stepping::frames), [1, 2, 3]);
     }
 
+    fn ribbon(uv: RibbonUv) -> Render {
+        Render::Ribbon { width: Curve(vec![(0.0, 1.0), (1.0, 0.25)]), uv }
+    }
+
+    fn beam(segments: u32, jitter: f32) -> Render {
+        Render::Beam { to: BeamEnd::Target, segments, jitter }
+    }
+
+    /// M6 N6: a ribbon and a beam take only what a strip can draw, and each refusal names its field: the render
+    /// mode's own fields, a stateless emitter, a light but its own, a sheet, a spawn along a move, and more points
+    /// at once than Mobile-Low's cap.
+    #[test]
+    fn a_strip_takes_only_what_it_can_draw_and_each_refusal_is_named() {
+        let strip = |render| EmitterDesc { render, ..emitter() };
+        for render in
+            [ribbon(RibbonUv::Segment), ribbon(RibbonUv::Stretch), ribbon(RibbonUv::Tile(0.5)), beam(16, 0.2)]
+        {
+            assert!(library_of(strip(render.clone())).is_ok(), "{render:?}");
+        }
+        let local = |point| Render::Beam { to: BeamEnd::Local(point), segments: 4, jitter: 0.0 };
+        assert!(library_of(strip(local([0.0, 1.0, 2.0]))).is_ok());
+        let bad_renders = [
+            ribbon(RibbonUv::Tile(0.0)),
+            ribbon(RibbonUv::Tile(f32::NAN)),
+            Render::Ribbon { width: Curve(vec![(0.0, -1.0)]), uv: RibbonUv::Segment },
+            Render::Ribbon { width: Curve(Vec::new()), uv: RibbonUv::Segment },
+            beam(0, 0.0),
+            beam(MAX_BEAM_SEGMENTS + 1, 0.0),
+            beam(4, -0.1),
+            beam(4, MAX_BEAM_JITTER + 0.1),
+            beam(4, f32::NAN),
+            local([f32::INFINITY, 0.0, 0.0]),
+        ];
+        for render in bad_renders {
+            assert_eq!(emitter_error(|bad| bad.render = render.clone()), "render", "{render:?}");
+        }
+        let as_ribbon = |bad: &mut EmitterDesc| bad.render = ribbon(RibbonUv::Segment);
+        assert_eq!(
+            emitter_error(|bad| {
+                as_ribbon(bad);
+                bad.light = Light::Lit;
+            }),
+            "light"
+        );
+        assert_eq!(
+            emitter_error(|bad| {
+                as_ribbon(bad);
+                bad.sheet = Some(AssetId::from_bytes([3; 16]));
+            }),
+            "sheet"
+        );
+        assert_eq!(
+            emitter_error(|bad| {
+                as_ribbon(bad);
+                bad.sim = Sim::Stateless;
+            }),
+            "sim"
+        );
+        assert_eq!(
+            emitter_error(|bad| {
+                as_ribbon(bad);
+                bad.spawn = Spawn::PerMeter { per_meter: 4.0 };
+            }),
+            "spawn"
+        );
+        // The most points at once: a ribbon's particle each, a beam's segments and one more each.
+        let burst = |count, render| EmitterDesc { spawn: Spawn::Burst { count }, render, ..emitter() };
+        assert!(library_of(burst(MAX_STRIP_POINTS, ribbon(RibbonUv::Segment))).is_ok());
+        assert!(library_of(burst(22, beam(16, 0.0))).is_ok(), "22 × 17 = 374");
+        for render in [ribbon(RibbonUv::Segment), beam(16, 0.0)] {
+            let count = if render == beam(16, 0.0) { 23 } else { MAX_STRIP_POINTS + 1 };
+            assert_eq!(
+                emitter_error(|bad| {
+                    bad.spawn = Spawn::Burst { count };
+                    bad.render = render;
+                }),
+                "render"
+            );
+        }
+        let rate = EmitterDesc {
+            spawn: Spawn::Rate { per_second: 100.0, duration: 0.0 },
+            lifetime: (0.1, 0.25),
+            render: ribbon(RibbonUv::Segment),
+            ..emitter()
+        };
+        assert_eq!(rate.strip_points(), Some(26), "the longest life's worth and one more");
+        let repeat = EmitterDesc {
+            spawn: Spawn::Repeat { count: 2, interval: 0.125, times: 0 },
+            lifetime: (0.25, 0.25),
+            render: beam(16, 0.0),
+            ..emitter()
+        };
+        assert_eq!(repeat.strip_points(), Some(3 * 2 * 17), "three bursts alive, two beams each");
+        // A finite life too long to count saturates, never overflows: refused, not passed by a wrap to 0.
+        for long in
+            [EmitterDesc { lifetime: (0.5, 1e20), ..rate }, EmitterDesc { lifetime: (0.5, 1e20), ..repeat }]
+        {
+            assert_eq!(long.strip_points(), Some(u64::MAX), "{:?}", long.spawn);
+            assert_eq!(emitter_error(|bad| *bad = long.clone()), "render", "{:?}", long.spawn);
+        }
+        let shipped = EffectLibrary::default_effects();
+        for name in ["energy_ribbon", "arc_beam"] {
+            let effect = shipped.find(name).and_then(|id| shipped.effect(id)).expect("a shipped strip");
+            assert!(effect.emitters.iter().any(|emitter| emitter.render.is_strip()), "{name}");
+        }
+    }
+
+    /// M6 N6: an emitter writes `render` only where it draws strips, so a library of quads writes as it did, and a
+    /// strip round-trips; a strip refuses a sheet or a light laid over it, as its document would, and takes a step.
+    #[test]
+    fn a_render_mode_writes_only_where_an_emitter_draws_strips() {
+        let plain = library_of(emitter()).expect("valid");
+        assert!(!plain.to_ron().expect("written").contains("render"));
+        for render in [ribbon(RibbonUv::Tile(0.5)), beam(8, 0.3)] {
+            let mut strip = library_of(EmitterDesc { render, ..emitter() }).expect("valid");
+            let text = strip.to_ron().expect("written");
+            assert!(text.contains("render: "), "{text}");
+            assert_eq!(EffectLibrary::from_ron(&text).expect("reads"), strip);
+            let before = strip.clone();
+            assert!(!strip.set_sheet(EffectId(0), 0, Some(AssetId::from_bytes([3; 16]))));
+            assert!(!strip.set_look(EffectId(0), 0, Light::Banded, None));
+            assert_eq!(strip, before, "a refused term changes nothing");
+            assert!(strip.set_look(EffectId(0), 0, Light::Emissive, Some(Stepping::Twos)));
+        }
+    }
+
     /// An emitter called `name` whose particles fire `events`, each `(trigger, sub-emitter)`.
     fn firing(name: &str, events: &[(EventTrigger, &str)]) -> EmitterDesc {
         let events = events.iter().map(|&(on, emitter)| ParticleEvent {
@@ -1533,6 +1839,12 @@ mod tests {
         assert_eq!(
             events_error(vec![firing("sparks", &[(Death, "embers")]), rate]),
             (part("embers"), "spawn")
+        );
+        // M6 N6: a sub-emitter draws quads.
+        let strip = EmitterDesc { render: ribbon(RibbonUv::Segment), ..sub("embers") };
+        assert_eq!(
+            events_error(vec![firing("sparks", &[(Death, "embers")]), strip]),
+            (part("embers"), "render")
         );
         let late = EmitterDesc { delay: 0.1, ..sub("embers") };
         assert_eq!(

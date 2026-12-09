@@ -403,8 +403,40 @@ impl GpuVfxRibbonPoint {
 /// holds side by side and nothing else: ribbons are told apart only by their `ends` marks, so the
 /// point before one left out ends there, or the mark it carried would go with it and the next ribbon
 /// would join on (review REN-002).
-fn pack_ribbon_points(points: &[VfxRibbonPoint], packed: &mut Vec<GpuVfxRibbonPoint>) {
-    for point in points {
+///
+/// A point that faces the camera (M6 N6, `VfxRibbonPoint::half_width`: an emitter's ribbon or beam) gets its
+/// rails here, across the way its ribbon runs there (from the point before it to the one after, of its own
+/// ribbon) and the way to `eye`, so its strip turns to the camera along its length as a streak does; the shader
+/// draws it as any other. Neighbours standing on it (a standing ribbon's newest two, read back a whole step) are
+/// stepped past to the nearest that doesn't, a few at most; with none, it takes the side of the point before it.
+/// Each side takes its sign from the stretch it closes: the same as the side before it across the plane through
+/// that stretch and the eye, which the plane parts on screen, so the two rails of a stretch never cross, however
+/// sharply it turns. Where either side lies in that plane (a stretch seen end on, none between points on one spot,
+/// or a turn of about 180° as seen, where the side runs along the stretch), it keeps instead the sign of the side
+/// before it, and there alone a stretch may pinch. Any sharp turn narrows the strip at its apex (to cos(θ/2) of its
+/// width at a turn of θ as seen, the sides being the way's central differences); neither crosses.
+fn pack_ribbon_points(points: &[VfxRibbonPoint], eye: Vec3, packed: &mut Vec<GpuVfxRibbonPoint>) {
+    let mut last: Option<(Vec3, Vec3)> = None;
+    for (index, point) in points.iter().enumerate() {
+        let railed;
+        let point = if point.faces_camera() {
+            let side =
+                point.side(way_along(points, index), eye).or(last.map(|(_, side)| side)).unwrap_or(Vec3::X);
+            let side = match last {
+                Some((last_base, last_side))
+                    if !same_way_across(point.base - last_base, eye - point.base, side, last_side) =>
+                {
+                    -side
+                }
+                _ => side,
+            };
+            last = (!point.ends).then_some((point.base, side));
+            railed = point.railed_across(side);
+            &railed
+        } else {
+            last = None;
+            point
+        };
         match GpuVfxRibbonPoint::new(point) {
             Some(point) => packed.push(point),
             None => {
@@ -418,6 +450,44 @@ fn pack_ribbon_points(points: &[VfxRibbonPoint], packed: &mut Vec<GpuVfxRibbonPo
     if let Some(last) = packed.last_mut() {
         last.ends = 1;
     }
+}
+
+/// Whether `side` lies across a stretch the same way as `last` (the side at its other end), its rails then apart on
+/// screen: on the same side of the plane through the stretch (`stretch`, to this end) and the eye (`to_eye`, from this
+/// end), or, where either lies in that plane or there's none, within a right angle of `last`.
+fn same_way_across(stretch: Vec3, to_eye: Vec3, side: Vec3, last: Vec3) -> bool {
+    // Sides are unit vectors: within a thousandth of the plane, the plane decides nothing.
+    const IN_PLANE: f32 = 1e-3;
+    let by_plane = stretch.cross(to_eye).try_normalize().and_then(|across| {
+        let (here, there) = (side.dot(across), last.dot(across));
+        (here.abs() > IN_PLANE && there.abs() > IN_PLANE).then_some(here.signum() == there.signum())
+    });
+    by_plane.unwrap_or(side.dot(last) >= 0.0)
+}
+
+/// The furthest a facing point's way is looked for past neighbours standing on it, each way.
+const WAY_REACH: usize = 8;
+
+/// The way the ribbon of the point at `index` runs there: from the nearest point before it that doesn't stand on it
+/// to the nearest after it, of its own ribbon, [`WAY_REACH`] at most each way; zero where all of them stand on it.
+fn way_along(points: &[VfxRibbonPoint], index: usize) -> Vec3 {
+    let here = points[index].base;
+    // Nearer than a thousandth of its half width, or a few of the rounding steps where it is (a zone's far reaches
+    // round to a tenth of a millimetre), a neighbour gives no way: rounding's, not the ribbon's.
+    let rounding = here.abs().max_element() * 4.0 * f32::EPSILON;
+    let near = (points[index].half_width * 1e-3).max(1e-6).max(rounding);
+    let apart = |other: &VfxRibbonPoint| other.base.distance(here) > near;
+    let before =
+        points[..index].iter().rev().take_while(|before| !before.ends).take(WAY_REACH).find(|p| apart(p));
+    let after = if points[index].ends {
+        None
+    } else {
+        // Up to and including its ribbon's last point.
+        let rest = &points[index + 1..];
+        let last = rest.iter().position(|after| after.ends).map_or(rest.len(), |end| end + 1);
+        rest[..last].iter().take(WAY_REACH).find(|p| apart(p))
+    };
+    after.map_or(here, |after| after.base) - before.map_or(here, |before| before.base)
 }
 
 /// Appends to `out` those of `items` whose effect the view test saw (M6 E1, [`Vfx::test_view`]), in their order:
@@ -1784,9 +1854,9 @@ impl Vfx {
         let split = (0..points.len())
             .find(|&index| of_world(&frame.owners.ribbon_points, frame.ribbon_points.len(), index))
             .unwrap_or(points.len());
-        pack_ribbon_points(&points[..split], &mut self.points);
+        pack_ribbon_points(&points[..split], camera.position, &mut self.points);
         self.points_from = self.points.len();
-        pack_ribbon_points(&points[split..], &mut self.points);
+        pack_ribbon_points(&points[split..], camera.position, &mut self.points);
         plan_color_draws(&self.sprites, &self.order, &self.points, camera, &mut self.plan);
         self.screen_share = pixels::screen_share(
             &self.sprites,
@@ -2456,6 +2526,7 @@ mod tests {
             glow_reach: 0.0,
             additive: 1.0,
             soft: 0.02,
+            half_width: 0.0,
             ends: true,
         };
         let gpu = GpuVfxRibbonPoint::new(&point).expect("finite rails");
@@ -2493,12 +2564,13 @@ mod tests {
                     glow_reach: 0.5,
                     additive: 0.8,
                     soft: 0.02,
+                    half_width: 0.0,
                     ends: place + 1 == ribbon.len(),
                 });
             }
         }
         let mut packed = Vec::new();
-        pack_ribbon_points(&points, &mut packed);
+        pack_ribbon_points(&points, camera.position, &mut packed);
         let mut plan = DrawPlan::default();
         plan_color_draws(&sprites, &order, &packed, &camera, &mut plan);
         plan.draws
@@ -2521,7 +2593,7 @@ mod tests {
         let camera = CameraData::look_at(Vec3::ZERO, Vec3::NEG_Z, Vec3::Y, 1.5, 1.0, 0.05);
         let mut plan = DrawPlan::default();
         let mut points = Vec::new();
-        pack_ribbon_points(&ribbon("o|"), &mut points);
+        pack_ribbon_points(&ribbon("o|"), Vec3::Z, &mut points);
         plan_color_draws(&[gone], &[(2.0, 0)], &points, &camera, &mut plan);
         assert_eq!(plan.draws, one(0..3));
     }
@@ -2570,7 +2642,7 @@ mod tests {
     /// The stretches `points` draw, each by its two ends' place in `points`: its rails' x hold them.
     fn stretches(points: &[VfxRibbonPoint]) -> Vec<(u32, u32)> {
         let mut packed = Vec::new();
-        pack_ribbon_points(points, &mut packed);
+        pack_ribbon_points(points, Vec3::Z, &mut packed);
         assert!(packed.last().is_none_or(|last| last.ends == 1), "the list ends: {points:?}");
         packed
             .windows(2)
@@ -2598,10 +2670,126 @@ mod tests {
                     glow_reach: 0.5,
                     additive: 1.0,
                     soft: 0.02,
+                    half_width: 0.0,
                     ends: mark == '|' || mark == 'X',
                 }
             })
             .collect()
+    }
+
+    /// M6 N6: a point facing the camera is packed with its rails across the way its own ribbon runs there (from the
+    /// point before it to the one after, neither past its ribbon's ends) and the way to the eye, `half_width` either
+    /// side; a point with rails is packed as it is.
+    #[test]
+    fn a_facing_point_is_railed_along_its_own_ribbon() {
+        let facing = |x: f32, y: f32, ends: bool| VfxRibbonPoint {
+            base: Vec3::new(x, y, 0.0),
+            tip: Vec3::new(x, y, 0.0),
+            half_width: 0.5,
+            ends,
+            ..ribbon("o")[0]
+        };
+        // A ribbon along X, then one up Y beside it; the eye far up Z, and a trail's point with its rails last.
+        let mut points = vec![facing(0.0, 0.0, false), facing(1.0, 0.0, false), facing(2.0, 0.0, true)];
+        points.extend([facing(5.0, 0.0, false), facing(5.0, 1.0, true)]);
+        points.push(ribbon("|")[0]);
+        let mut packed = Vec::new();
+        pack_ribbon_points(&points, Vec3::new(1.0, 0.0, 100.0), &mut packed);
+        assert_eq!(packed.len(), 6);
+        let rails = |index: usize| (Vec3::from(packed[index].base), Vec3::from(packed[index].tip));
+        for (index, point) in points.iter().enumerate().take(3) {
+            let (base, tip) = rails(index);
+            assert!((base - tip).normalize().dot(Vec3::Y).abs() > 0.999, "{index}: across X");
+            assert!(((base + tip) / 2.0 - point.base).length() < 1e-3 && (base - tip).length() > 0.99);
+        }
+        for index in 3..5 {
+            let (base, tip) = rails(index);
+            assert!(
+                (base - tip).normalize().dot(Vec3::X).abs() > 0.999,
+                "{index}: across Y, not toward the X one"
+            );
+        }
+        assert_eq!(rails(5), (Vec3::new(0.0, 0.0, 0.0), Vec3::Y), "a railed point as it is");
+        assert_eq!(packed.iter().map(|point| point.ends).collect::<Vec<_>>(), [0, 0, 1, 0, 1, 1]);
+    }
+
+    /// M6 N6: a standing ribbon's newest two points on one spot (read back a whole step, the newest at its birth) take
+    /// the way past them, so the head's rails lie as its neighbour's do; a ribbon all on one spot takes one side
+    /// throughout; and no stretch's rails cross, its two sides on one side of it as the eye sees it, however sharply
+    /// it turns: a triangle closing on itself seen from above (where a side kept within a right angle of the one
+    /// before crosses its middle stretch), and a hashed walk of forty one-metre stretches seen from eight eyes about
+    /// it, which mostly drifts (the hash's salt mixes only its low bits: 31 of its 39 turns are under 21°) with four
+    /// hairpins and four right angles among them.
+    #[test]
+    fn a_ribbon_on_one_spot_keeps_its_rails_and_none_cross() {
+        let facing = |base: Vec3, ends: bool| VfxRibbonPoint {
+            base,
+            tip: base,
+            half_width: 0.5,
+            ends,
+            ..ribbon("o")[0]
+        };
+        let along_x = |x: f32, ends: bool| facing(Vec3::new(x, 0.0, 0.0), ends);
+        let sides = |points: &[VfxRibbonPoint], eye: Vec3| {
+            let mut packed = Vec::new();
+            pack_ribbon_points(points, eye, &mut packed);
+            packed.iter().map(|point| Vec3::from(point.tip) - Vec3::from(point.base)).collect::<Vec<_>>()
+        };
+        // The stretches whose two sides lie either side of the plane through them and the eye: those that cross.
+        let crossed = |points: &[VfxRibbonPoint], eye: Vec3| {
+            let across = sides(points, eye);
+            (1..points.len())
+                .filter(|&at| !points[at - 1].ends)
+                .filter(|&at| {
+                    let (from, to) = (points[at - 1].base, points[at].base);
+                    let normal = (to - from).cross(eye - to).normalize();
+                    let (here, there) =
+                        (across[at].normalize().dot(normal), across[at - 1].normalize().dot(normal));
+                    here.abs() > 1e-3 && there.abs() > 1e-3 && here.signum() != there.signum()
+                })
+                .collect::<Vec<_>>()
+        };
+        // The head and the point before it on one spot, the eye up Z: every rail across Y, one way.
+        let head = [along_x(0.0, false), along_x(1.0, false), along_x(2.0, false), along_x(2.0, true)];
+        let across = sides(&head, Vec3::new(1.0, 0.0, 100.0));
+        for (index, side) in across.iter().enumerate() {
+            assert!(
+                side.normalize().dot(across[0].normalize()) > 0.999,
+                "{index}: {side} against {}",
+                across[0]
+            );
+            assert!((side.length() - 1.0).abs() < 1e-5, "{index}");
+        }
+        // A whole ribbon on one spot: one side throughout.
+        let still = [along_x(3.0, false), along_x(3.0, false), along_x(3.0, true)];
+        let across = sides(&still, Vec3::new(3.0, 0.0, 10.0));
+        assert!(across.windows(2).all(|pair| pair[0] == pair[1]), "{across:?}");
+        // The triangle closing on itself, from above.
+        let triangle = [
+            facing(Vec3::ZERO, false),
+            facing(Vec3::X, false),
+            facing(Vec3::new(0.5, 0.866, 0.0), false),
+            facing(Vec3::ZERO, true),
+        ];
+        assert_eq!(crossed(&triangle, Vec3::new(0.4, 0.3, 10.0)), Vec::<usize>::new());
+        // A hash's directions, each stretch a metre, seen from eight eyes about it: mostly a drift, with four
+        // hairpins and four right angles.
+        let mut at = Vec3::ZERO;
+        let turns = (0..40_u32)
+            .map(|index| {
+                let hash = |salt: u32| {
+                    let mixed = (index.wrapping_mul(2_654_435_761) ^ salt).wrapping_mul(2_246_822_519);
+                    (mixed >> 8) as f32 / (1 << 24) as f32 * 2.0 - 1.0
+                };
+                at += Vec3::new(hash(1), hash(2), hash(3)).normalize();
+                facing(at, index == 39)
+            })
+            .collect::<Vec<_>>();
+        for eye in [-1.0_f32, 1.0].into_iter().flat_map(|x| {
+            [-1.0_f32, 1.0].into_iter().flat_map(move |y| [-1.0_f32, 1.0].map(|z| Vec3::new(x, y, z) * 30.0))
+        }) {
+            assert_eq!(crossed(&turns, eye), Vec::<usize>::new(), "{eye}");
+        }
     }
 
     /// Every stretch drawn joins points the list holds side by side, in one ribbon, however many

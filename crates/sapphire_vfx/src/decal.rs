@@ -267,7 +267,7 @@ pub fn on_ground(position: Vec3, yaw: f32, normal: Vec3) -> Placement {
     let facing = sapphire_math::det::quat_from_rotation_y(yaw);
     let normal = normal.normalize_or(Vec3::Y);
     let tilt = Quat::from_rotation_arc(Vec3::Y, if normal.y > 0.0 { normal } else { Vec3::Y });
-    Placement { position, rotation: (tilt * facing).normalize() }
+    Placement::turned(position, (tilt * facing).normalize())
 }
 
 #[cfg(test)]

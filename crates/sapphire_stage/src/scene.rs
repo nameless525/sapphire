@@ -3226,7 +3226,7 @@ impl Scene {
         }
         let Some(bolt) = self.world_effects.find(BOLT_EFFECT) else { return };
         for strike in self.lightning.bolts() {
-            let placement = sapphire_vfx::Placement { position: strike.place, rotation: strike.facing };
+            let placement = sapphire_vfx::Placement::turned(strike.place, strike.facing);
             // A world full of effects counts the bolt dropped (`WorldEffectStats::vfx`).
             let _ = self.world_effects.spawn(bolt, placement);
         }

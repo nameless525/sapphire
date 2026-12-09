@@ -154,8 +154,8 @@ fn place_of(effect: &Effect, name: &str) -> Option<usize> {
 }
 
 /// What's wrong with `effect`'s events as a whole, its emitters each valid: the place of the emitter at fault, and
-/// its field. An event naming no emitter of the effect, or a stateless one; a sub-emitter that isn't a burst, or
-/// waits; events that lead back where they started, or nest past [`MAX_EVENT_DEPTH`].
+/// its field. An event naming no emitter of the effect, or a stateless one; a sub-emitter that isn't a burst,
+/// waits, or draws strips; events that lead back where they started, or nest past [`MAX_EVENT_DEPTH`].
 pub(crate) fn effect_problem(effect: &Effect) -> Result<(), (usize, Problem)> {
     let emitters = &effect.emitters;
     for (place, emitter) in emitters.iter().enumerate() {
@@ -175,6 +175,11 @@ pub(crate) fn effect_problem(effect: &Effect) -> Result<(), (usize, Problem)> {
             }
             if emitters[target].delay > 0.0 {
                 return at(("delay", "a sub-emitter starts at its event, with no delay"));
+            }
+            // M6 N6: many parents' bursts would join into one strip by birth, zigzagging between them, and pass
+            // the points a strip is counted by.
+            if emitters[target].render.is_strip() {
+                return at(("render", "a sub-emitter draws quads, never strips"));
             }
         }
     }

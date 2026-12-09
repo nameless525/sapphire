@@ -494,9 +494,8 @@ impl CueDispatcher {
                     (EffectPlace::Crown, _) => {
                         stand.map(|stand| Placement::at(stand.crown + Vec3::Y * CROWN_CLEARANCE))
                     }
-                    (EffectPlace::Facing, _) => stand.map(|stand| Placement {
-                        position: stand.feet,
-                        rotation: sapphire_math::det::quat_from_rotation_y(stand.yaw),
+                    (EffectPlace::Facing, _) => stand.map(|stand| {
+                        Placement::turned(stand.feet, sapphire_math::det::quat_from_rotation_y(stand.yaw))
                     }),
                     (EffectPlace::Ground, _) => {
                         stand.map(|stand| on_ground(stand.feet, stand.yaw, stand.ground))
@@ -776,7 +775,7 @@ fn along_normal(hit: &HitCue) -> Placement {
     let normal = hit.normal.normalize_or_zero();
     let rotation =
         if normal == Vec3::ZERO { Quat::IDENTITY } else { Quat::from_rotation_arc(Vec3::Y, normal) };
-    Placement { position: hit.point, rotation }
+    Placement::turned(hit.point, rotation)
 }
 
 /// Where a screen effect centers, in texture coordinates, or `None` for the preset's own.

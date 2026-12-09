@@ -207,10 +207,10 @@ impl WorldEffects {
             tracing::warn!(target: LOG_TARGET, effect = name, "a zone places an effect the world's library hasn't");
         }
         let (_, turn, _) = to_world.to_scale_rotation_translation();
-        let placement = Placement {
-            position: to_world.transform_point3(Vec3::from(effect.position())),
-            rotation: (turn * Quat::from_array(effect.rotation())).normalize(),
-        };
+        let placement = Placement::turned(
+            to_world.transform_point3(Vec3::from(effect.position())),
+            (turn * Quat::from_array(effect.rotation())).normalize(),
+        );
         let resident = Resident {
             live: true,
             generation: 0,

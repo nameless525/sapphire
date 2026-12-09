@@ -84,8 +84,8 @@ mod tests {
         effect.emitters.iter().find(|e| e.name == emitter).expect("its emitter")
     }
 
-    /// Every row of the map lands on the shipped library, which takes neither term; the lit puffs alone go banded,
-    /// and nothing but the terms moves.
+    /// Every row of the map lands on the shipped library, which takes neither term (but N6's `arc_beam`, on twos, which
+    /// no move plays); the lit puffs alone go banded, and nothing but the terms moves.
     #[test]
     fn the_terms_land_on_the_maps_emitters_and_nothing_else() {
         let shipped = EffectLibrary::default_effects();
@@ -94,7 +94,13 @@ mod tests {
             "the shipped library takes no banded light: the fight that ships is unchanged"
         );
         let stepped = |library: &EffectLibrary| {
-            library.effects().iter().flat_map(|effect| &effect.emitters).filter(|e| e.step.is_some()).count()
+            library
+                .effects()
+                .iter()
+                .filter(|effect| effect.name != "arc_beam")
+                .flat_map(|effect| &effect.emitters)
+                .filter(|e| e.step.is_some())
+                .count()
         };
         assert_eq!(stepped(&shipped), 0, "nor stepped timing");
         let mut laid = shipped.clone();

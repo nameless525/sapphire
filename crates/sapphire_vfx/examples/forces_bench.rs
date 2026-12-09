@@ -23,7 +23,7 @@ use sapphire_core::alloc::{CountingAllocator, count_in_scope};
 use sapphire_time::Stopwatch;
 use sapphire_vfx::{
     Curve, Effect, EffectId, EffectLibrary, EmitterDesc, Facing, Force, Ground, Light, Motion, OwnerId,
-    OwnerSteps, Placement, Shape, Sim, Source, Spawn, VfxBudget, VfxWorld, WindSample,
+    OwnerSteps, Placement, Render, Shape, Sim, Source, Spawn, VfxBudget, VfxWorld, WindSample,
 };
 
 #[global_allocator]
@@ -102,6 +102,7 @@ impl Arm {
             wrap: None,
             sheet: None,
             events: Vec::new(),
+            render: Render::Sprite,
         };
         let effect = Effect {
             name: "field".to_owned(),

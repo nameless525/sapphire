@@ -5083,13 +5083,14 @@
                        "--precipitation-kinds", "rain-snow"],
                 ci_seconds: (lavapipe: 6.3, warp: 28.4),
             ),
-            // The same under the snow: slow flakes drifting on the wind, none under the roof.
+            // The same under the snow: slow flakes drifting on the wind, none under the roof. With no cover on the
+            // surfaces (`--cover off`, M6 V5), as W6 drew it: the snow state's frost would lay one.
             (
                 name: "snow-shelter",
                 ticks: 90,
                 args: ["--zone", "proving_ground:-24,0,25,0", "--time-of-day", "13", "--tier", "desktop-high",
                        "--ao", "off", "--capture-frames", "32", "--weather-state", "snow", "--wet-characters", "off",
-                       "--precipitation-kinds", "rain-snow", "--cold-characters", "off"],
+                       "--precipitation-kinds", "rain-snow", "--cold-characters", "off", "--cover", "off"],
                 ci_seconds: (lavapipe: 6.0, warp: 23.4),
             ),
             // The rain in the main pass, against its depth (Mobile-High's MSAA, no TAA): the same place and look,
@@ -5395,14 +5396,54 @@
             ),
             // `snow-shelter`'s frame with the weather on the character: snow's white settled over what faces the
             // sky (her shoulders, her hair's crown), lit by the same split. Its snow is `Cold`, and it keeps her
-            // breath and frost off (`--cold-characters off`, M6 Y7), as W9 drew it; so does `snow-shelter`. Metal only.
+            // breath and frost off (`--cold-characters off`, M6 Y7), as W9 drew it; so does `snow-shelter`. Metal only. No cover on the surfaces
+            // (`--cover off`, M6 V5), as W9 drew it.
             (
                 name: "snow-character-dusted",
                 ticks: 90,
                 args: ["--zone", "proving_ground:-24,0,25,0", "--time-of-day", "13", "--tier", "desktop-high",
                        "--ao", "off", "--capture-frames", "32", "--weather-state", "snow",
-                       "--precipitation-kinds", "rain-snow", "--cold-characters", "off"],
+                       "--precipitation-kinds", "rain-snow", "--cold-characters", "off",
+                       "--cover", "off"],
                 ci_seconds: (lavapipe: 5.4, warp: 24.8),
+            ),
+            // The weather's cover (M6 V5): `snow-shelter`'s frame with the snow lying, its shares laid by the tool
+            // (`--weather`: snow 1, ice 0.2, a little wetness), on each tier. Snow over the yard's paving and every
+            // face turned up to the sky, softened by the normal maps, the state's frost over the rest; none under
+            // the shelter's roof, whose edge is a soft line; the snow's cool shade in shadow and its glints in the
+            // sun: Desktop-High's and Desktop-Low's in full, Mobile-High's at half strength, Mobile-Low's none.
+            // The character stays dry (`--wet-characters off`). Metal only.
+            (
+                name: "cover-snow-shelter",
+                ticks: 90,
+                args: ["--zone", "proving_ground:-24,0,25,0", "--time-of-day", "13", "--tier", "desktop-high",
+                       "--ao", "off", "--capture-frames", "32", "--weather-state", "snow", "--weather",
+                       "0.1,0,1,0,0.2", "--wet-characters", "off", "--precipitation-kinds",
+                       "rain-snow", "--cold-characters", "off"],
+            ),
+            (
+                name: "cover-snow-shelter-desktop-low",
+                ticks: 90,
+                args: ["--zone", "proving_ground:-24,0,25,0", "--time-of-day", "13", "--tier", "desktop-low",
+                       "--ao", "off", "--capture-frames", "32", "--weather-state", "snow", "--weather",
+                       "0.1,0,1,0,0.2", "--wet-characters", "off", "--precipitation-kinds",
+                       "rain-snow", "--cold-characters", "off"],
+            ),
+            (
+                name: "cover-snow-shelter-mobile-high",
+                ticks: 90,
+                args: ["--zone", "proving_ground:-24,0,25,0", "--time-of-day", "13", "--tier", "mobile-high",
+                       "--ao", "off", "--capture-frames", "32", "--weather-state", "snow", "--weather",
+                       "0.1,0,1,0,0.2", "--wet-characters", "off", "--precipitation-kinds",
+                       "rain-snow", "--cold-characters", "off"],
+            ),
+            (
+                name: "cover-snow-shelter-mobile-low",
+                ticks: 90,
+                args: ["--zone", "proving_ground:-24,0,25,0", "--time-of-day", "13", "--tier", "mobile-low",
+                       "--ao", "off", "--capture-frames", "32", "--weather-state", "snow", "--weather",
+                       "0.1,0,1,0,0.2", "--wet-characters", "off", "--precipitation-kinds",
+                       "rain-snow", "--cold-characters", "off"],
             ),
             // Tree levels and canopy proxies (M6 G3): the field's stand with its trees cooked with levels
             // and a canopy proxy over their six clumps, from 30 m off the big tree, a little above, in the

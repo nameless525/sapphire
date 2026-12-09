@@ -255,6 +255,12 @@ impl TerrainPlan {
         }
     }
 
+    /// Whether the mesh `id` stands in for a tile: the ground a zone's plants stand on, which they don't keep
+    /// off as they do the zone's other mesh instances (M6 G2c).
+    pub fn stands_in(&self, id: AssetId) -> bool {
+        self.terrain.tiles.iter().any(|entry| entry.stand_in == Some(id))
+    }
+
     /// The mesh a cell's entry names to stand in for its tile, if any: cooked into the tile, so in its recipe.
     fn stand_in(&self, cell: CellCoord) -> Option<AssetId> {
         (self.terrain.tiles.iter())

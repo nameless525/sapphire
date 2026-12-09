@@ -49,8 +49,9 @@
 //!
 //! A rule's [`Avoid`] can name what of the zone a plant keeps away from, across the ground: its splines (each
 //! the uniform Catmull-Rom through its points, sampled), its placements' footprints (each piece's box in its
-//! prefab's space, turned as placed) and its water bodies (a lake's outline, a river's banks, an ocean's shore
-//! by the ground round a root). The cook gives placement these as [`Surroundings`], made from the zone
+//! prefab's space, turned as placed), its mesh instances' (each cooked mesh's bounds, oriented as placed, but
+//! a terrain tile's stand-in: M6 G2c) and its water bodies (a lake's outline, a river's banks, an ocean's
+//! shore by the ground round a root). The cook gives placement these as [`Surroundings`], made from the zone
 //! ([`Surroundings::new`]), so whether a plant stands is still a pure function of the document, the ground and
 //! the zone, decided at cook time.
 //!
@@ -407,9 +408,11 @@ pub enum Avoid {
         names: Vec<String>,
         distance: f32,
     },
-    /// The footprints of the zone's placements, its backdrop's aside, by more than `distance` metres: nothing
-    /// grows through a house. Only prefab placements have footprints: a mesh the zone places as one of its
-    /// `instances` isn't kept off.
+    /// The footprints of the zone's placements and its mesh `instances`, its backdrop's aside, by more than
+    /// `distance` metres: nothing grows through a house or a rock. An instance's footprint is its cooked
+    /// mesh's whole bounds, turned, tipped and scaled as it is and laid flat, so a tree's keeps plants off
+    /// the square under its crown, not its trunk alone. A mesh a terrain tile names as its stand-in isn't
+    /// kept off: it is the ground the plants stand on.
     Placements { distance: f32 },
     /// The zone's water bodies, by more than `distance` metres from their edges, and never in one.
     Water { distance: f32 },

@@ -2842,6 +2842,86 @@ fn a_zones_plants_keep_off_its_spline_placements_and_water() {
     assert_eq!(by_id(&report, scatter_id(0, 0)).status, CookStatus::Cooked, "a moved placement it keeps off");
 }
 
+/// A flat square `side` metres a side from the origin along +X and +Z, as a glTF: a mesh whose cooked bounds
+/// have a footprint.
+fn slab_glb(side: f32) -> Vec<u8> {
+    let mut writer = GltfWriter::default();
+    let square = Geometry {
+        positions: vec![[0.0, 0.0, 0.0], [0.0, 0.0, side], [side, 0.0, side], [side, 0.0, 0.0]],
+        indices: vec![0, 1, 2, 0, 2, 3],
+        ..Geometry::default()
+    };
+    let mesh = writer.add_mesh("Slab", &[(&square, None)]);
+    let node = writer.add_node(json!({ "mesh": mesh }));
+    writer.add_root(node);
+    writer.to_glb()
+}
+
+/// A rule that keeps off placements keeps off the zone's mesh instances too, by their cooked meshes' bounds,
+/// but not a mesh a terrain tile names as its stand-in, which is the ground (M6 G2c); a moved instance
+/// recooks the sets that keep off it.
+#[test]
+fn a_zones_plants_keep_off_its_mesh_instances_but_not_a_terrains_stand_in() {
+    use sapphire_zone::grid::Grid;
+    use sapphire_zone::terrain::CellRange;
+    const ROCK: AssetId = AssetId::from_bytes([0x34; 16]);
+    const STAND_IN: AssetId = AssetId::from_bytes([0x35; 16]);
+    let ferns = "avoid: [\n                    Kinds(kinds: [\"oak\"], distance: 1.5),";
+    let keeping =
+        "avoid: [Placements(distance: 1.0),\n                    Kinds(kinds: [\"oak\"], distance: 1.5),";
+    assert!(grove_text().contains(ferns), "the grove's ferns are written as this test expects");
+
+    // The test terrain over cells (0, 0) to (1, 1), its first tile stood in for by a mesh the zone places.
+    let mut files =
+        terrain::generate("hills", Grid { cell_size: 16.0 }, CellRange { min: [0, 0], max: [1, 1] })
+            .expect("generates");
+    let document = files.iter_mut().find(|file| file.path.ends_with(".terrain.ron")).expect("generated");
+    let mut terrain = terrain::read_document(&document.bytes).expect("reads");
+    terrain.tiles[0].stand_in = Some(STAND_IN);
+    document.bytes = sapphire_serialize::to_ron(&terrain).expect("writes").into_bytes();
+    let terrain_id = document.sidecar.0;
+    // A 4 m slab of rock in cell (-1, -1), and the stand-in's slab, as wide, in (-1, 1), both on the
+    // colliders.
+    let (rock_at, stand_in_at) = ([-12.0, -12.0], [-12.0, 24.0]);
+    let instances = |rock: [f32; 2]| {
+        format!(
+            r##"terrain: Some("{terrain_id}"), instances: [(mesh: "{ROCK}", at: ({}, 0.0, {})), (mesh: "{STAND_IN}", at: ({}, 0.0, {}))],"##,
+            rock[0], rock[1], stand_in_at[0], stand_in_at[1]
+        )
+    };
+    let (tree, _, foliage) = foliage_tree("zone-foliage-instances", &instances(rock_at));
+    terrain::write(&tree.content().join("ground"), &files).expect("writes");
+    for (name, id) in [("rock", ROCK), ("stand_in", STAND_IN)] {
+        let mesh = tree.write(&format!("rocks/{name}.glb"), &slab_glb(4.0));
+        tree.sidecar(&mesh, id, ImportSettings::Gltf(MeshSettings::default()));
+    }
+
+    let roots = |report: &CookReport| -> Vec<[f32; 2]> {
+        grove_plants(report, 1).into_iter().map(|(_, [x, _, z])| [x, z]).collect()
+    };
+    let to_slab = |[x, z]: [f32; 2], at: [f32; 2]| {
+        let [dx, dz] = [(at[0] - x).max(x - at[0] - 4.0).max(0.0), (at[1] - z).max(z - at[1] - 4.0).max(0.0)];
+        (dx * dx + dz * dz).sqrt()
+    };
+    let free = roots(&tree.cook());
+    tree.write_at(&foliage, grove_text().replace(ferns, keeping).as_bytes());
+    let report = tree.cook();
+    let kept = roots(&report);
+    assert!(free.iter().any(|&root| to_slab(root, rock_at) < 1.0), "ferns grew by the rock before");
+    let near: Vec<_> = kept.iter().filter(|&&root| to_slab(root, rock_at) < 1.0 - 1e-3).collect();
+    assert!(near.is_empty(), "and keep off it now: {near:?}");
+    // The stand-in is the ground: ferns grow on its slab as they did.
+    let on_stand_in =
+        |roots: &[[f32; 2]]| roots.iter().filter(|&&root| to_slab(root, stand_in_at) == 0.0).count();
+    assert!(on_stand_in(&free) > 0, "ferns grew on the stand-in's slab before");
+    assert_eq!(on_stand_in(&kept), on_stand_in(&free), "and still do");
+
+    // The sets keep off the rock, so moving it recooks them.
+    tree.write("town.zone.ron", foliage_zone(&instances([-11.0, -12.0])).as_bytes());
+    let moved = tree.cook();
+    assert_eq!(by_id(&moved, scatter_id(-1, -1)).status, CookStatus::Cooked, "a moved instance it keeps off");
+}
+
 /// The joined colliders, the navmesh baked from them and the zone are the same bytes cooked on one worker or
 /// eight, as the scatter sets are.
 #[test]

@@ -1,12 +1,14 @@
-//! What of a zone a rule's plants keep off (M6 G1b): its splines, its placements' footprints and its water.
+//! What of a zone a rule's plants keep off (M6 G1b): its splines, its placements' and its mesh instances'
+//! footprints (M6 G2c) and its water.
 //!
 //! A cook makes [`Surroundings`] once a zone, from its document and the footprints it measures of its
-//! placements, and placement asks each rule's [`Keep`] of a candidate's root. Everything is across the ground,
-//! in X and Z, in `f32` sums, products and quotients with no root, but for an ocean's shore, which is the
-//! ground's height round a root against its surface. Nothing reads a platform's maths library: a footprint's
-//! turn is `det`'s sine and cosine. Its box is the prefab's import, which every machine makes alike, as it does
-//! the cells' meshes from the same import; it's rounded to a 64th of a metre before it's turned only as a grain,
-//! so the footprint is no finer than a placement is placed.
+//! placements and instances, and placement asks each rule's [`Keep`] of a candidate's root. Everything is
+//! across the ground, in X and Z, in `f32` sums, products and quotients with no root, but for an ocean's
+//! shore, which is the ground's height round a root against its surface. Nothing reads a platform's maths
+//! library: a footprint's turn is `det`'s sine and cosine. Its box is the prefab's import, or an instance's
+//! cooked mesh's bounds, which every machine makes alike, as it does the cells' meshes from the same import;
+//! it's rounded to a 64th of a metre before it's turned only as a grain, so the footprint is no finer than a
+//! placement is placed.
 
 use std::collections::BTreeMap;
 
@@ -66,6 +68,43 @@ impl Footprint {
         // About +Y: x' = x cos + z sin, z' = z cos − x sin.
         let centre = [at[0] + middle[0] * cos + middle[1] * sin, at[2] + middle[1] * cos - middle[0] * sin];
         Self { centre, half, turn: [cos, sin] }
+    }
+
+    /// [`Self::placed`] for a placement or an instance oriented by `turn` or by `rotation`, as
+    /// [`orientation`](crate::document::orientation) has it. A yaw alone is [`Self::placed`]'s turned box,
+    /// bit for bit; a pitch or a roll tips the box out of the ground's plane, so its footprint is the square
+    /// across the ground round its eight corners, turned by [`det`]'s quaternion and scalar `f32` products
+    /// and sums.
+    #[must_use]
+    pub fn oriented(
+        min: [f32; 3],
+        max: [f32; 3],
+        at: [f32; 3],
+        turn: f32,
+        rotation: Option<[f32; 3]>,
+        scale: [f32; 3],
+    ) -> Self {
+        let tipped = match rotation {
+            None => return Self::placed(min, max, at, turn, scale),
+            Some([pitch, yaw, roll]) if pitch == 0.0 && roll == 0.0 => {
+                return Self::placed(min, max, at, yaw, scale);
+            }
+            Some(_) => crate::document::orientation(turn, rotation),
+        };
+        let round = |value: f32| (value / FOOTPRINT_GRAIN).round() * FOOTPRINT_GRAIN;
+        let [x, y, z, w] = tipped.to_array();
+        let (mut low, mut high) = ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]);
+        for corner in 0..8 {
+            let pick = |axis: usize| if corner >> axis & 1 == 0 { min[axis] } else { max[axis] };
+            let v: [f32; 3] = std::array::from_fn(|axis| round(pick(axis)) * scale[axis]);
+            // v + 2w (q × v) + 2 q × (q × v), with q = (x, y, z).
+            let t = [2.0 * (y * v[2] - z * v[1]), 2.0 * (z * v[0] - x * v[2]), 2.0 * (x * v[1] - y * v[0])];
+            let across = [v[0] + w * t[0] + (y * t[2] - z * t[1]), v[2] + w * t[2] + (x * t[1] - y * t[0])];
+            low = [low[0].min(across[0]), low[1].min(across[1])];
+            high = [high[0].max(across[0]), high[1].max(across[1])];
+        }
+        let centre = [at[0] + (low[0] + high[0]) * 0.5, at[2] + (low[1] + high[1]) * 0.5];
+        Self { centre, half: [(high[0] - low[0]) * 0.5, (high[1] - low[1]) * 0.5], turn: [1.0, 0.0] }
     }
 
     /// How far `(x, z)` lies outside it along each of its axes, nought inside.

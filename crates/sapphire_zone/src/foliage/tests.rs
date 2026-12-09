@@ -438,6 +438,22 @@ fn a_rule_keeps_off_a_spline_a_placement_and_water() {
     assert!(message.contains("`lane`") && message.contains("rules[0].avoid[0].names[0]"), "{message}");
 }
 
+/// An oriented footprint (M6 G2c): a yaw alone is the turned box's, bit for bit, whether it's a `turn` or a
+/// `rotation`; a box tipped on its side lies along the ground as long as it stood tall, about its own place.
+#[test]
+fn a_tipped_footprint_lies_along_the_ground() {
+    let (min, max, at) = ([-1.0, 0.0, -0.5], [1.0, 4.0, 0.5], [10.0, 2.0, -6.0]);
+    let turned = Footprint::placed(min, max, at, 30.0, [1.0; 3]);
+    assert_eq!(Footprint::oriented(min, max, at, 30.0, None, [1.0; 3]), turned);
+    assert_eq!(Footprint::oriented(min, max, at, 0.0, Some([0.0, 30.0, 0.0]), [1.0; 3]), turned);
+    // Tipped a quarter about X, its height (8 m, scaled) lies along +Z by the right hand, its width along X.
+    let tipped = Footprint::oriented(min, max, at, 0.0, Some([90.0, 0.0, 0.0]), [1.0, 2.0, 1.0]);
+    let near = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).abs() < 1e-4 && (a[1] - b[1]).abs() < 1e-4;
+    assert!(near(tipped.half, [1.0, 4.0]), "{tipped:?}");
+    assert!(near(tipped.centre, [10.0, -2.0]), "{tipped:?}");
+    assert_eq!(tipped.turn, [1.0, 0.0]);
+}
+
 #[test]
 fn cooked_kinds_read_back_and_refuse_what_the_document_would() {
     let id = AssetId::from_bytes([0x30; 16]);

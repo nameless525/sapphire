@@ -163,11 +163,10 @@
 //! A document with `foliage` (M6 G1a) names a foliage document's sidecar ID, which the plan reads and checks
 //! before anything cooks, and makes a `.sscatter` for each cell the foliage's layers reach, a sub-asset of the
 //! zone (`grove.scatter.2.-1.sscatter`), its plants on the zone's colliders and its terrain, if it has one (M6
-//! G2b) ([`scatter`]), kept off what of the
-//! zone its rules say (its splines, its placements' footprints, its water: [`ZonePlan::cook_scatter`]). The
-//! `.szone` names the document and the sets outside its digest, and holds in its key the document's ID and the
-//! cells it plans. A zone without it cooks as it did but for the cooked version and an empty `foliage`, and keeps
-//! its digest.
+//! G2b) ([`scatter`]), kept off what of the zone its rules say (its splines, its placements' and its mesh
+//! instances' footprints, its water: [`ZonePlan::cook_scatter`]). The `.szone` names the document and the
+//! sets outside its digest, and holds in its key the document's ID and the cells it plans. A zone without it
+//! cooks as it did but for the cooked version and an empty `foliage`, and keeps its digest.
 //!
 //! # Shelter
 //!
@@ -672,6 +671,14 @@ struct InstanceRecipe {
     scale: [f32; 3],
 }
 
+impl InstanceRecipe {
+    fn of(instance: &sapphire_zone::document::Instance) -> Self {
+        let (mesh, at, turn, rotation, scale) =
+            (instance.mesh, instance.at, instance.turn, instance.rotation, instance.scale);
+        Self { mesh, at, turn, rotation, scale }
+    }
+}
+
 /// A prefab a zone places.
 struct Prefab {
     path: PathBuf,
@@ -853,6 +860,9 @@ struct AroundRecipe<'a> {
     water: Vec<&'a sapphire_zone::water::WaterShape>,
     /// Each piece in a cell, as its cell's recipe has it.
     placements: Option<Vec<FootprintRecipe>>,
+    /// Each mesh instance it keeps off (M6 G2c), as the reflection probes' key holds it, its mesh's bytes
+    /// held by the sets' dependencies.
+    instances: Option<Vec<InstanceRecipe>>,
 }
 
 /// What keys a zone's joined colliders and its `.szone` of its foliage, in place of the foliage document: the
@@ -871,6 +881,7 @@ struct FootprintRecipe {
     part: Option<u32>,
     at: [f32; 3],
     turn: f32,
+    rotation: Option<[f32; 3]>,
     scale: [f32; 3],
 }
 
@@ -1054,7 +1065,6 @@ impl ZonePlan {
             proxied: false,
             palette: Vec::new(),
         };
-        plan.foliage = plan.document.foliage.map(|id| FoliagePlan::read(id, &plan, sources)).transpose()?;
         plan.ambience = (plan.document.named_ambience().into_iter())
             .map(|(field, id)| read_ambience(&field, id, sources))
             .collect::<Result<_, _>>()?;
@@ -1063,6 +1073,8 @@ impl ZonePlan {
             .terrain
             .map(|id| terrain::TerrainPlan::read(id, &plan.document, sources))
             .transpose()?;
+        // After the terrain: its foliage keeps off mesh instances but its tiles' stand-ins.
+        plan.foliage = plan.document.foliage.map(|id| FoliagePlan::read(id, &plan, sources)).transpose()?;
         Ok(plan)
     }
 
@@ -1111,15 +1123,7 @@ impl ZonePlan {
     /// Where each of the document's instances stands, as the keys of what sees them hold it: the reflection
     /// probes' and the shelter tiles' (M6 W6).
     fn instance_recipes(&self) -> Vec<InstanceRecipe> {
-        (self.document.instances.iter())
-            .map(|instance| InstanceRecipe {
-                mesh: instance.mesh,
-                at: instance.at,
-                turn: instance.turn,
-                rotation: instance.rotation,
-                scale: instance.scale,
-            })
-            .collect()
+        self.document.instances.iter().map(InstanceRecipe::of).collect()
     }
 
     /// The ID of the zone's ambient characters, which it has if its document has an `ambient` section (M5
@@ -1275,13 +1279,33 @@ impl ZonePlan {
                     part: piece.part.map(|part| part as u32),
                     at: placement.at,
                     turn: placement.turn,
+                    rotation: placement.rotation,
                     scale: placement.scale,
                 }
             })
             .collect()
     }
 
-    /// Whether its scatter sets keep off its placements' footprints, and so read its prefabs.
+    /// The mesh instances its scatter sets keep off when they keep off placements (M6 G2c), by index: every
+    /// one but the backdrop's and those whose mesh stands in for a terrain tile, which is the ground the
+    /// plants stand on.
+    fn kept_instances(&self) -> impl Iterator<Item = (usize, &sapphire_zone::document::Instance)> {
+        let stands_in = |mesh| self.terrain.as_ref().is_some_and(|terrain| terrain.stands_in(mesh));
+        (self.document.instances.iter().enumerate())
+            .filter(move |(_, instance)| !instance.backdrop && !stands_in(instance.mesh))
+    }
+
+    /// Each mesh its scatter sets keep off an instance of (M6 G2c), once, ascending: what they read the
+    /// cooked bounds of. None unless they keep off placements.
+    pub fn kept_meshes(&self) -> BTreeSet<AssetId> {
+        if !self.scatter_reads_prefabs() {
+            return BTreeSet::new();
+        }
+        self.kept_instances().map(|(_, instance)| instance.mesh).collect()
+    }
+
+    /// Whether its scatter sets keep off its placements' and its mesh instances' footprints, and so read its
+    /// prefabs and its instances' cooked meshes ([`Self::kept_meshes`]).
     pub fn scatter_reads_prefabs(&self) -> bool {
         self.foliage.as_ref().is_some_and(|foliage| foliage.avoids_placements())
     }
@@ -1350,11 +1374,18 @@ impl ZonePlan {
 
     /// Cooks a cell's scatter set, standing on the zone's cooked `colliders` ([`scatter`]) and kept off what of
     /// the zone its rules say: its splines and its water from its document, its placements' footprints from
-    /// each piece's box in its prefab's space, each turned and placed as its placement is.
-    pub fn cook_scatter(&self, cell: CellCoord, colliders: &[u8]) -> Result<Vec<u8>, ZoneCookError> {
+    /// each piece's box in its prefab's space, each turned and placed as its placement is, and its mesh
+    /// instances' from the bounds `meshes` gives of each of [`Self::kept_meshes`] cooked (M6 G2c), or why it
+    /// can't.
+    pub fn cook_scatter(
+        &self,
+        cell: CellCoord,
+        colliders: &[u8],
+        meshes: &dyn Fn(AssetId) -> Result<Bounds, String>,
+    ) -> Result<Vec<u8>, ZoneCookError> {
         let foliage = self.foliage.as_ref().expect("only a zone that names `foliage` plans scatter sets");
         let ground = foliage.ground.of(colliders)?;
-        let around = self.surroundings(foliage)?;
+        let around = self.surroundings(foliage, meshes)?;
         let strokes = foliage.strokes.get(&cell).map(|file| StrokeTile::read(&file.bytes)).transpose();
         let strokes = strokes.expect("the plan read and checked every tile");
         let grid = self.document.grid;
@@ -1369,20 +1400,29 @@ impl ZonePlan {
     }
 
     /// What of the zone its scatter sets keep off, made once.
-    fn surroundings(&self, foliage: &FoliagePlan) -> Result<Arc<Surroundings>, ZoneCookError> {
+    fn surroundings(
+        &self,
+        foliage: &FoliagePlan,
+        meshes: &dyn Fn(AssetId) -> Result<Bounds, String>,
+    ) -> Result<Arc<Surroundings>, ZoneCookError> {
         let mut kept = foliage.surroundings.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(around) = &*kept {
             return Ok(Arc::clone(around));
         }
-        let footprints = if foliage.avoids_placements() { self.footprints()? } else { Vec::new() };
+        let footprints = if foliage.avoids_placements() { self.footprints(meshes)? } else { Vec::new() };
         let around = Arc::new(Surroundings::new(&self.document, footprints));
         *kept = Some(Arc::clone(&around));
         Ok(around)
     }
 
     /// Every piece's footprint in a cell, the backdrop's aside: the box round its triangles in its prefab's space
-    /// at full detail, placed as its placement is. A split placement's pieces are each their own.
-    fn footprints(&self) -> Result<Vec<Footprint>, ZoneCookError> {
+    /// at full detail, placed as its placement is. A split placement's pieces are each their own. Then each
+    /// kept mesh instance's ([`Self::kept_instances`]): its cooked mesh's bounds, which `meshes` gives,
+    /// placed as it is.
+    fn footprints(
+        &self,
+        meshes: &dyn Fn(AssetId) -> Result<Bounds, String>,
+    ) -> Result<Vec<Footprint>, ZoneCookError> {
         let mut footprints = Vec::new();
         for (place, plan) in &self.places {
             if *place == Place::Backdrop {
@@ -1409,15 +1449,22 @@ impl ZonePlan {
                     max = std::array::from_fn(|axis| det::max(max[axis], position[axis]));
                 }
                 if min[0] <= max[0] {
-                    footprints.push(Footprint::placed(
+                    footprints.push(Footprint::oriented(
                         min,
                         max,
                         placement.at,
                         placement.turn,
+                        placement.rotation,
                         placement.scale,
                     ));
                 }
             }
+        }
+        for (index, instance) in self.kept_instances() {
+            let Bounds { min, max } = meshes(instance.mesh)
+                .map_err(|problem| ZoneCookError::invalid(format!("instances[{index}].mesh"), problem))?;
+            let (at, turn, scale) = (instance.at, instance.turn, instance.scale);
+            footprints.push(Footprint::oriented(min, max, at, turn, instance.rotation, scale));
         }
         Ok(footprints)
     }
@@ -2136,6 +2183,8 @@ impl FoliagePlan {
                 .then_some(&zone.splines[..]),
             water: if water { zone.water.iter().map(|body| &body.shape).collect() } else { Vec::new() },
             placements: placements.then(|| plan.cell_pieces()),
+            instances: placements
+                .then(|| plan.kept_instances().map(|(_, instance)| InstanceRecipe::of(instance)).collect()),
         };
         let around =
             blake3::hash(&postcard::to_allocvec(&around).expect("a zone's surroundings always encode"));

@@ -29,11 +29,12 @@
 //! colliders' triangles ([`crate::nav::TRIANGULATION`]), the foliage document's bytes and the colliders' key, what
 //! the navmesh reads of the terrain if it has one (its heights and holes, W12c's recipe; G2b), and of the rest of
 //! the zone only what its rules keep off (M6 G1b): its splines if a rule keeps off splines, its water's shapes if
-//! one keeps off water, and each piece's prefab and transform, with the prefabs' documents, if
-//! one keeps off placements. So a save to a light or a spawner leaves every set alone, a save to the foliage
-//! document or a moved collider recooks every set, and a moved placement recooks them only if they keep off it.
-//! The zone's `.szone` holds the document's ID and its planned cells, since which cells have a set is the
-//! document's to say.
+//! one keeps off water, and each piece's prefab and transform, with the prefabs' documents, and each
+//! mesh instance's mesh and transform, with its cooked mesh's bytes (but a terrain tile's stand-ins: M6 G2c),
+//! if one keeps off placements. So a save to a light or a spawner leaves every set alone, a save to the
+//! foliage document or a moved collider recooks every set, and a moved placement recooks them only if they
+//! keep off it. The zone's `.szone` holds the document's ID and its planned cells, since which cells have a
+//! set is the document's to say.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -51,7 +52,8 @@ use crate::nav::{self, Triangle};
 /// The `.sscatter` writer. Bump the version whenever it changes output for the same document and ground, as a
 /// change to placement in `sapphire_zone::foliage` does. 2: keeping off the zone (M6 G1b). 3: strokes (M6 G7).
 /// 4: standing on terrain (M6 G2b). 5: no grass, which the run time places about the camera (M6 W15a).
-pub const SCATTER_COOKER: Stage = Stage { name: "sscatter", version: 5 };
+/// 6: keeping off mesh instances, and a placement's or an instance's `rotation` (M6 G2c).
+pub const SCATTER_COOKER: Stage = Stage { name: "sscatter", version: 6 };
 
 /// A bucket's side, in metres: the ground finds a point's triangles among its bucket's.
 const BUCKET: f64 = 8.0;

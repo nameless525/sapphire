@@ -4017,11 +4017,44 @@ fn cooked_part(
     read_cooked(cooked).map_err(|source| CookError::Read { path: cooked.output.clone(), source })
 }
 
-/// A zone's scatter set for `cell`, on its cooked colliders (M6 G1a).
+/// A zone's scatter set for `cell`, on its cooked colliders (M6 G1a), kept off its mesh instances by their
+/// cooked meshes' bounds (M6 G2c).
 fn cook_scatter(path: &Path, cell: CellCoord, assets: &Assets<'_>) -> Result<Vec<u8>, CookError> {
     let plan = &assets.zones[path];
     let bytes = zone_colliders(path, assets)?;
-    plan.cook_scatter(cell, &bytes).map_err(plan_error(path, plan))
+    let meshes = |id: AssetId| {
+        cooked_mesh_bounds(path, "instances", id, assets).map_err(|error| {
+            let mut text = error.to_string();
+            let mut source = std::error::Error::source(&error);
+            while let Some(next) = source {
+                text = format!("{text}: {next}");
+                source = next.source();
+            }
+            text
+        })
+    };
+    plan.cook_scatter(cell, &bytes, &meshes).map_err(plan_error(path, plan))
+}
+
+/// The bounds of the cooked mesh `id`, which the zone at `path` names in `field`.
+fn cooked_mesh_bounds(
+    path: &Path,
+    field: &str,
+    id: AssetId,
+    assets: &Assets<'_>,
+) -> Result<sapphire_zone::Bounds, CookError> {
+    let cooked = assets.cooked(id).ok_or_else(|| CookError::ZoneReference {
+        path: path.to_owned(),
+        field: field.to_owned(),
+        what: "a mesh",
+        id,
+    })?;
+    let read_error = |source| CookError::Read { path: cooked.output.clone(), source };
+    let bytes = read_cooked(cooked).map_err(read_error)?;
+    let mesh =
+        Mesh::read(&bytes).map_err(|source| CookError::Invalid { path: cooked.output.clone(), source })?;
+    let sapphire_assets::mesh::Bounds { min, max } = mesh.streams.bounds.to_native();
+    Ok(sapphire_zone::Bounds { min, max })
 }
 
 /// A zone's drawn surface of the lake or river `body` on `cook`, its bed on the zone's cooked colliders if it
@@ -4071,20 +4104,7 @@ fn cook_zone(path: &Path, assets: &Assets<'_>) -> Result<Vec<u8>, CookError> {
     }
     let rivers = plan.cook_rivers(colliders.as_deref()).map_err(plan_error(path, plan))?;
     proxies_fit(path, assets)?;
-    let bounds_of = |id: AssetId| -> Result<sapphire_zone::Bounds, CookError> {
-        let cooked = assets.cooked(id).ok_or_else(|| CookError::ZoneReference {
-            path: path.to_owned(),
-            field: "instances".to_owned(),
-            what: "a mesh",
-            id,
-        })?;
-        let read_error = |source| CookError::Read { path: cooked.output.clone(), source };
-        let bytes = read_cooked(cooked).map_err(read_error)?;
-        let mesh = Mesh::read(&bytes)
-            .map_err(|source| CookError::Invalid { path: cooked.output.clone(), source })?;
-        let sapphire_assets::mesh::Bounds { min, max } = mesh.streams.bounds.to_native();
-        Ok(sapphire_zone::Bounds { min, max })
-    };
+    let bounds_of = |id: AssetId| cooked_mesh_bounds(path, "instances", id, assets);
     let places = plan
         .places()
         .map(|place| {
@@ -5544,6 +5564,10 @@ fn zone_references(path: &Path, part: &Part, assets: &Assets<'_>) -> Result<Vec<
                 }
                 dependencies.push(Dependency::File { path: format!("#prefab {id}"), hash });
                 dependencies.extend(assembly_dependencies(prefab, &bytes)?);
+            }
+            // And its mesh instances' cooked bounds (M6 G2c), by their meshes' bytes.
+            for id in plan.kept_meshes() {
+                dependencies.push(cooked_bytes(id, "instances".to_owned(), "a static mesh")?);
             }
         }
         return Ok(dependencies);

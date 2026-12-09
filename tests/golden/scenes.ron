@@ -2280,24 +2280,28 @@
                 ticks: 40,
                 args: ["--shadow-cache", "turns", "--lods", "off", "--look-dev", "hero", "--time-of-day", "18", "--tier", "desktop-high", "--ao", "off",
                        "--capture-frames", "16", "--capture-step", "1", "--vfx", "banded-dust"],
+                ci_seconds: (lavapipe: 25.4, warp: 52.6),
             ),
             (
                 name: "vfx-banded-dust-desktop-low",
                 ticks: 40,
                 args: ["--shadow-cache", "turns", "--lods", "off", "--look-dev", "hero", "--time-of-day", "18", "--tier", "desktop-low", "--ao", "off",
                        "--capture-frames", "16", "--capture-step", "1", "--vfx", "banded-dust"],
+                ci_seconds: (lavapipe: 17.4, warp: 40.0),
             ),
             (
                 name: "vfx-banded-dust-mobile-high",
                 ticks: 40,
                 args: ["--shadow-cache", "turns", "--lods", "off", "--look-dev", "hero", "--time-of-day", "18", "--tier", "mobile-high", "--ao", "off",
                        "--capture-frames", "16", "--capture-step", "1", "--vfx", "banded-dust"],
+                ci_seconds: (lavapipe: 14.7, warp: 46.3),
             ),
             (
                 name: "vfx-banded-dust-mobile-low",
                 ticks: 40,
                 args: ["--shadow-cache", "turns", "--lods", "off", "--look-dev", "hero", "--time-of-day", "18", "--tier", "mobile-low", "--ao", "off",
                        "--capture-frames", "16", "--capture-step", "1", "--vfx", "banded-dust"],
+                ci_seconds: (lavapipe: 24.5, warp: 40.3),
             ),
             // The stateless path (M6 N8b): the shipped motes drifting about the camera, each a closed form of its
             // instance's seed and age that the GPU evaluates as it draws, captured at one tick at 60 frames a second
@@ -2311,12 +2315,14 @@
                 ticks: 420,
                 args: ["--vfx", "stateless", "--plain-post", "--plain-sky", "--aa", "msaa", "--shadows", "off",
                        "--fog", "off", "--ao", "off", "--capture-frames", "8", "--capture-step", "1"],
+                ci_seconds: (lavapipe: 0.7, warp: 3.1),
             ),
             (
                 name: "vfx-stateless-thirty",
                 ticks: 420,
                 args: ["--vfx", "stateless", "--plain-post", "--plain-sky", "--aa", "msaa", "--shadows", "off",
                        "--fog", "off", "--ao", "off", "--capture-frames", "8", "--capture-step", "2"],
+                ci_seconds: (lavapipe: 1.7, warp: 3.4),
             ),
             // A fight's hits as the cue table fires them (M2 E3), from G3's recording, landing on the
             // look-dev character until fighters are drawn: a medium hit two ticks in, which a spark and a
@@ -5062,24 +5068,28 @@
                 ticks: 90,
                 args: ["--zone", "water_garden:pond_shore", "--time-of-day", "12", "--tier", "desktop-high",
                        "--ao", "off", "--capture-frames", "32", "--sea", "0.2"],
+                ci_seconds: (lavapipe: 6.2, warp: 27.6),
             ),
             (
                 name: "water-waves-storm",
                 ticks: 90,
                 args: ["--zone", "water_garden:pond_shore", "--time-of-day", "12", "--tier", "desktop-high",
                        "--ao", "off", "--capture-frames", "32", "--sea", "storm"],
+                ci_seconds: (lavapipe: 8.6, warp: 27.7),
             ),
             (
                 name: "water-waves-calm-mobile-low",
                 ticks: 90,
                 args: ["--zone", "water_garden:pond_shore", "--time-of-day", "12", "--tier", "mobile-low",
                        "--ao", "off", "--capture-frames", "32", "--sea", "0.2"],
+                ci_seconds: (lavapipe: 6.9, warp: 17.1),
             ),
             (
                 name: "water-waves-storm-mobile-low",
                 ticks: 90,
                 args: ["--zone", "water_garden:pond_shore", "--time-of-day", "12", "--tier", "mobile-low",
                        "--ao", "off", "--capture-frames", "32", "--sea", "storm"],
+                ci_seconds: (lavapipe: 13.7, warp: 21.5),
             ),
         ],
     ),

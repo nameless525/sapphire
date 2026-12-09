@@ -696,6 +696,19 @@
 //!   read, so a run with it reads its probe rows alone; a counted run, never a timed one. The counts are the
 //!   resolved pixels': under MSAA an edge's alpha rounds to a neighbouring path, and alpha-to-coverage foliage
 //!   writes none.
+//! - `--measure-shadow-paths`: counts, on the same counters, the main view's opaque environment and foliage
+//!   pixels by their sun shadow lookup's path (M6 S3), as the four `cascade lookups` rows (past the cascades,
+//!   classified lit, classified shadowed, filtered). It rides scene colour's alpha after the probe paths, which
+//!   win where both are asked; a counted run's, never a timed one's, and under MSAA an edge's path rounds as the
+//!   probe paths' do.
+//! - `--measure-no-shadow-receiving`: every receiver reads 1 for the sun's cast shadow (the cascades, the
+//!   characters' received maps and capsules) while every map still draws and binds (M6 S3's arm): what
+//!   receiving costs apart from drawing. The face pass and spot shadows are left as they are.
+//! - `--measure-one-shadow-tap`: the cascades read in one hardware-filtered compare tap in place of the tent and
+//!   the blend (M6 S3's arm, P2's read for lines): what the taps cost apart from the rest.
+//! - `--shadow-classify on|off`: whether cascade lookups are classified against their cascades' bounds before
+//!   the tent (M6 S3, `ShadowSettings::classify`), over the tier's own (off on every tier). It holds only the
+//!   tier the sandbox starts with: a tier changed in place takes that tier's.
 //! - `--measure-occlusion`: counts, on the GPU, the main view's depth-writing surface draws no sample of which
 //!   survives the frame's finished depth (M6 J7), as the bench's count rows `unseen draws`, `unseen triangles`
 //!   and the rest of the far world's group: each draw is drawn again, depth-tested with no writes, inside an

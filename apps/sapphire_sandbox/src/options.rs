@@ -16,8 +16,8 @@ use sapphire_render::{
     FoliageSettings, GrassTrailSettings, HalfPrecision, HullShadow, IceSurfaceSettings, InsetSettings,
     LevelSettings, LevelsMode, LightLatch, LightPath, LocalAir, MIN_RENDER_SCALE, MainDepth, MaterialDrive,
     MaterialRead, Msaa, OceanSettings, PostVariants, PrecipitationKinds, PrecipitationSettings,
-    RainSurfaceSettings, RenderSettings, ResolveOutputs, ShadowSettings, SnowPressSettings, Supersample,
-    TemporalUpscaler, Upscaler, WaterSettings, Weather, Wind,
+    RainSurfaceSettings, RenderSettings, ResolveOutputs, ShadowSettings, ShadowSwitches, SnowPressSettings,
+    Supersample, TemporalUpscaler, Upscaler, WaterSettings, Weather, Wind,
 };
 use sapphire_ui::Insets;
 use sapphire_world::ambience::AmbienceArm;
@@ -121,6 +121,10 @@ Measuring the character pixel (dev builds; never a shipping look):
   --reflection-reshow <frames>   Show the zone's reflection probes again every n frames (--bench)
   --measure-pixels               Count character, hull, flat upscale and SSR pixels
   --measure-probe-paths          Count the probe grid's per-pixel lookups by path
+  --measure-no-shadow-receiving  Receivers read no cast shadow; every map still draws
+  --measure-one-shadow-tap       The cascades read in one tap, not the tent
+  --measure-shadow-paths         Count the cascade lookups by path
+  --shadow-classify on|off       Cascade lookups classified before the tent, or not (the tier's)
   --measure-occlusion            Count the main view's draws the depth hides
   --measure-unfolded-overlays    Interface and lines in own passes when upscaled
   --resolve-outputs <how>        inline, or separate: TAA's mask pass and the copy
@@ -895,6 +899,15 @@ pub(crate) struct Options {
     /// `RenderSettings::measure_probe_paths`), for a counted run, never a timed one; apart from
     /// `--measure-pixels`, since the path rides in scene colour's alpha, which those counters read.
     pub measure_probe_paths: bool,
+    /// `--measure-no-shadow-receiving`, `--measure-one-shadow-tap` and `--measure-shadow-paths` (`dev` builds): the
+    /// sun's shadow receiving priced apart from drawing the maps, the cascades read in one tap in place of the
+    /// tent, and the cascade lookups counted by path (M6 S3, `RenderSettings::shadow_switches`); the last for a
+    /// counted run, never a timed one, apart from `--measure-probe-paths`, which rides the same alpha.
+    pub shadow_switches: ShadowSwitches,
+    /// `--shadow-classify on|off` (`dev` builds): whether the cascade lookups classify against their cascade's
+    /// bounds before the tent (M6 S3, `ShadowSettings::classify`), the `shadow-receiving` probe's `classified`
+    /// arm. `None`, the default, is the tier's.
+    pub shadow_classify: Option<bool>,
     /// `--far-proxies on|off` (`dev` builds): `on` draws a zone cell wholly past the far line as its proxy and
     /// streams the proxies in (M6 J7b, `CullingThresholds::far_proxies`), at the tier's line or the row's
     /// [`FAR_PROXY_LINE`] where the tier has none; `off` streams and draws none, the path before J7b. `None`, the
@@ -1674,6 +1687,7 @@ impl Options {
             probe_cell_classes: !self.probe_cell_classes_off,
             spread_probe_shows: !self.probe_show_all,
             measure_probe_paths: self.measure_probe_paths,
+            shadow_switches: self.shadow_switches,
             shafts: tier.shafts && self.shafts != Some(Switch::Off),
             inset: InsetSettings {
                 supersample: self.inset_supersample.unwrap_or(tier.inset.supersample),
@@ -1744,6 +1758,7 @@ impl Options {
                 received_maps: self.received_maps.unwrap_or(shadows.received_maps),
                 spots: if self.no_spot_shadows { 0 } else { shadows.spots },
                 cache: self.shadow_cache.unwrap_or(shadows.cache),
+                classify: self.shadow_classify.unwrap_or(shadows.classify),
                 light_latch: match self.light_latch_frames {
                     // A table without a bound takes the shipped tiers' rather than latching nothing.
                     Some(frames) if shadows.light_latch.steps == 0 => {
@@ -2796,6 +2811,33 @@ impl Options {
                         ));
                     }
                     options.measure_probe_paths = true;
+                }
+                "--measure-no-shadow-receiving" | "--measure-one-shadow-tap" | "--measure-shadow-paths" => {
+                    if cfg!(not(feature = "dev")) {
+                        return Err(format!(
+                            "{name} prices the sun's shadow receiving, which only `dev` builds measure \
+                             (`--features dev`)"
+                        ));
+                    }
+                    let switches = &mut options.shadow_switches;
+                    match name {
+                        "--measure-no-shadow-receiving" => switches.no_receiving = true,
+                        "--measure-one-shadow-tap" => switches.one_tap = true,
+                        _ => switches.paths = true,
+                    }
+                }
+                "--shadow-classify" => {
+                    if cfg!(not(feature = "dev")) {
+                        return Err(format!(
+                            "{name} prices the classified shadow receiver, which only `dev` builds measure \
+                             (`--features dev`)"
+                        ));
+                    }
+                    options.shadow_classify = Some(match value(name)?.as_str() {
+                        "on" => true,
+                        "off" => false,
+                        other => return Err(format!("{name} expects on or off, got {other:?}")),
+                    });
                 }
                 "--probe-show" => {
                     if cfg!(not(feature = "dev")) {
@@ -7262,12 +7304,12 @@ mod tests {
     /// `--stateless`, V2's `--fog-volumes`, W7's `--ripples`, N10's `--effects-heavy`, N6's `--vfx-ribbons`, H3b's
     /// `--river-flow`, V3's `--darkness`, V10's `--beams`, V9's `--ambience`, Y5's `--far-sheets`, V6's `--ice`, V12's
     /// `--cloud-shadows`, W4's `--water-refraction`, H6's `--rain-on-water`, W10's `--ssr`, H5's `--floaters`, W5's
-    /// `--wakes`, H6b's `--wading`, W11's `--planar-reflection`, N13's `--vfx-lights` and `--vfx-bends`, and N6b's
-    /// `--strip-bands`) sets its one switch in a dev build, the default is the shipping pixel, and a build without
-    /// `dev` refuses them all.
+    /// `--wakes`, H6b's `--wading`, W11's `--planar-reflection`, N13's `--vfx-lights` and `--vfx-bends`, N6b's
+    /// `--strip-bands`, and S3's three shadow switches and `--shadow-classify`) sets its one switch in a dev build,
+    /// the default is the shipping pixel, and a build without `dev` refuses them all.
     #[test]
     fn each_measure_flag_sets_its_one_switch_in_dev_builds_alone() {
-        let flags: [&[&str]; 60] = [
+        let flags: [&[&str]; 64] = [
             &["--measure-no-rim"],
             &["--measure-no-local-lights"],
             &["--measure-light-cap", "8"],
@@ -7348,6 +7390,10 @@ mod tests {
                 "a.sreplay",
                 "--cues",
             ],
+            &["--measure-no-shadow-receiving"],
+            &["--measure-one-shadow-tap"],
+            &["--measure-shadow-paths"],
+            &["--shadow-classify", "on"],
         ];
         let (plain, _) = parse(&[]).expect("no flags");
         assert!(
@@ -7401,6 +7447,8 @@ mod tests {
                 && plain.vfx_lights.is_none()
                 && plain.vfx_bends.is_none()
                 && !plain.strip_bands
+                && plain.shadow_switches.is_shipping()
+                && plain.shadow_classify.is_none()
         );
         assert!(
             plain.render_settings_quietly(RenderSettings::default()).probe_cell_classes,
@@ -7464,7 +7512,11 @@ mod tests {
                 + usize::from(options.planar_reflection_off)
                 + usize::from(options.vfx_lights.is_some())
                 + usize::from(options.vfx_bends.is_some())
-                + usize::from(options.strip_bands);
+                + usize::from(options.strip_bands)
+                + usize::from(options.shadow_switches.no_receiving)
+                + usize::from(options.shadow_switches.one_tap)
+                + usize::from(options.shadow_switches.paths)
+                + usize::from(options.shadow_classify.is_some());
             // The terms are laid on the sheets' map, and the strips' bands on the strips, which their flags need.
             let needed = usize::from(options.effect_terms) + usize::from(options.strip_bands);
             assert_eq!(on, 1 + needed, "{flag:?} sets one thing");
@@ -7504,6 +7556,14 @@ mod tests {
             // M6 V3: darkness is on, as no flag is.
             assert!(!parse(&["--darkness", "on"]).expect("on").0.darkness_off);
             assert!(parse(&["--darkness", "dim"]).unwrap_err().contains("on or off"));
+            // M6 S3: `--shadow-classify` takes the tier's place in the shadows; the switches pass through.
+            let tier =
+                RenderSettings { shadows: Some(ShadowSettings::default()), ..RenderSettings::default() };
+            let (options, _) = parse(&["--shadow-classify", "on", "--measure-one-shadow-tap"]).expect("both");
+            let settings = options.render_settings_quietly(tier);
+            assert!(settings.shadows.is_some_and(|shadows| shadows.classify));
+            assert!(settings.shadow_switches.one_tap && !settings.shadow_switches.no_receiving);
+            assert!(parse(&["--shadow-classify", "some"]).unwrap_err().contains("on or off"));
             let (options, _) = parse(&["--effects-view-test=off"]).expect("off");
             assert!(!options.render_settings_quietly(RenderSettings::default()).effects_view_test);
             assert!(RenderSettings::default().effects_view_test, "on by default");

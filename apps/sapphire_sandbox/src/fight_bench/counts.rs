@@ -188,6 +188,9 @@ pub(crate) struct Counted {
     pub cascades_drawn: u32,
     pub cached_cascades_redrawn: u32,
     pub moving_shadow_casters: u32,
+    /// The cascades whose bounds were reduced this frame, each one drawn where the shadows classify (M6 S3,
+    /// `ShadowStats::cascade_bounds`).
+    pub cascade_bounds: u32,
     /// The frame's shadows took a step of the quantized key light, or held one back (M6 S1, `ShadowStats`).
     pub light_steps: u32,
     pub light_steps_held: u32,
@@ -211,6 +214,13 @@ pub(crate) struct Counted {
     pub probe_lookups_walled: u32,
     pub probe_lookups_edge: u32,
     pub probe_lookups_outside: u32,
+    /// The cascade lookups by path (M6 S3, `RenderStats::measured` under `--measure-shadow-paths`): the main
+    /// view's opaque environment and foliage pixels by their lookups' costliest path: none (past the cascades'
+    /// reach), classified lit, classified shadowed, filtered by the tent.
+    pub shadow_lookups_none: u32,
+    pub shadow_lookups_lit: u32,
+    pub shadow_lookups_shadowed: u32,
+    pub shadow_lookups_filtered: u32,
     /// The far line's swaps (M6 J7b, `ViewCullingStats::proxied_cells` and the two beside it): zone cells drawn as
     /// their proxies, and the instances and surface draws those stood in for.
     pub proxied_cells: u32,
@@ -692,6 +702,7 @@ impl Counted {
             cascades_drawn: render.shadows.cascades_drawn,
             cached_cascades_redrawn: render.shadows.cached_redrawn,
             moving_shadow_casters: render.shadows.moving_casters,
+            cascade_bounds: render.shadows.cascade_bounds,
             light_steps: u32::from(render.shadows.light_stepped),
             light_steps_held: u32::from(render.shadows.light_step_held),
             character_pixels: render.measured.character_pixels,
@@ -704,6 +715,10 @@ impl Counted {
             probe_lookups_walled: render.measured.probe_lookups_walled,
             probe_lookups_edge: render.measured.probe_lookups_edge,
             probe_lookups_outside: render.measured.probe_lookups_outside,
+            shadow_lookups_none: render.measured.shadow_lookups_none,
+            shadow_lookups_lit: render.measured.shadow_lookups_lit,
+            shadow_lookups_shadowed: render.measured.shadow_lookups_shadowed,
+            shadow_lookups_filtered: render.measured.shadow_lookups_filtered,
             proxied_cells: render.view_culling.proxied_cells,
             replaced: render.view_culling.replaced,
             replaced_draws: render.view_culling.replaced_draws,
@@ -972,6 +987,7 @@ const STREAMING: &str = "texture streaming";
 const CAPSULES: &str = "capsules by cluster";
 const CHARACTER_PIXEL: &str = "the character pixel";
 const PROBE_LOOKUPS: &str = "probe-grid lookups";
+const SHADOW_LOOKUPS: &str = "cascade lookups";
 const EFFECTS: &str = "effects";
 const SKY: &str = "the sky";
 const RAGDOLLS: &str = "ragdolls";
@@ -983,7 +999,7 @@ const FOG: &str = "fog";
 const ADAPTATION: &str = "eye adaptation";
 /// Every group, in the rows' order (a test holds `COUNT_ROWS` to it).
 #[cfg(test)]
-const GROUPS: [&str; 24] = [
+const GROUPS: [&str; 25] = [
     FRAME,
     PASSES,
     CULLING,
@@ -999,6 +1015,7 @@ const GROUPS: [&str; 24] = [
     CAPSULES,
     CHARACTER_PIXEL,
     PROBE_LOOKUPS,
+    SHADOW_LOOKUPS,
     EFFECTS,
     SKY,
     RAGDOLLS,
@@ -1014,14 +1031,15 @@ const GROUPS: [&str; 24] = [
 /// dispatches, then what culled, the levels drawn (the main view's and the shadows' apart, and the main view's
 /// switches, M5 D4), the state the mesh passes changed, the instanced runs, skinning, lights, the asset server's,
 /// animation's, a zone's crowd's, the texture streamer's, the characters' capsules by cluster, the character pixel's
-/// (M6 B6), the probe grid's lookups by path (M6 E3), the effects' pixels (M6 B5), stateless particles (M6 N8b), each
+/// (M6 B6), the probe grid's lookups by path (M6 E3), the cascade lookups by path (M6 S3), the effects' pixels (M6 B5),
+/// stateless particles (M6 N8b), each
 /// effects world's (M6 N10), the zone's ambient life (M6 V9), rain on surfaces (M6 W7) and wet characters (M6 W9),
 /// the storm sky's (M6 Y4) with its deck's shadow (M6 V12), the ragdolls' (M6 A10), powered reactions' among them
 /// (M6 A12), the far world's (M6 J7), the water's (M6 W3b, its waves M6 H1a, the sea's grid M6 H1b, running water
 /// M6 H3b, its ice M6 V6, rain on it M6 H6), the foliage field's (M6 G2a) with the zone's cells on their way to it
 /// (M6 G2b), its trees' casters (M6 G3) and its grass ring (M6 W15a), a zone's terrain's (M6 W13a), the fog's volumes
 /// (M6 V2), eye adaptation's (M6 V4) and the footprints (M6 V7).
-pub(crate) static COUNT_ROWS: [CountRow; 390] = [
+pub(crate) static COUNT_ROWS: [CountRow; 395] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -1056,6 +1074,8 @@ pub(crate) static COUNT_ROWS: [CountRow; 390] = [
     row(PASSES, "cascades drawn", |c| u64::from(c.cascades_drawn)),
     row(PASSES, "cached cascades redrawn", |c| u64::from(c.cached_cascades_redrawn)),
     row(PASSES, "moving shadow casters", |c| u64::from(c.moving_shadow_casters)),
+    // The classified receiver (M6 S3): each cascade drawn reduces its bounds where the shadows classify.
+    row(PASSES, "cascade bounds reduced", |c| u64::from(c.cascade_bounds)),
     // The key light's steps (M6 S1): each taken draws every cascade again; the latch holds the rest back.
     row(PASSES, "light steps", |c| u64::from(c.light_steps)),
     row(PASSES, "light steps held", |c| u64::from(c.light_steps_held)),
@@ -1231,6 +1251,14 @@ pub(crate) static COUNT_ROWS: [CountRow; 390] = [
     row(PROBE_LOOKUPS, "probe lookups read whole", |c| u64::from(c.probe_lookups_walled)),
     row(PROBE_LOOKUPS, "probe lookups at an edge", |c| u64::from(c.probe_lookups_edge)),
     row(PROBE_LOOKUPS, "probe lookups outside the grid", |c| u64::from(c.probe_lookups_outside)),
+    // The cascade lookups by path (M6 S3), which a dev sandbox's `--measure-shadow-paths` counts on the GPU: the
+    // main view's opaque environment and foliage pixels by their lookups' costliest path, none past the cascades'
+    // reach, classified exactly lit or exactly shadowed by the cascade's bounds, or filtered by the tent (every
+    // lookup where the shadows don't classify): the share the classified receiver saves the tent.
+    row(SHADOW_LOOKUPS, "shadow lookups past the cascades", |c| u64::from(c.shadow_lookups_none)),
+    row(SHADOW_LOOKUPS, "shadow lookups classified lit", |c| u64::from(c.shadow_lookups_lit)),
+    row(SHADOW_LOOKUPS, "shadow lookups classified shadowed", |c| u64::from(c.shadow_lookups_shadowed)),
+    row(SHADOW_LOOKUPS, "shadow lookups filtered", |c| u64::from(c.shadow_lookups_filtered)),
     // The effects' fill (M6 B5): the pixels their sprites and ribbons shade, every layer counted, from their quads
     // through the view, which N10 reads per world and N12's gauge shows.
     row(EFFECTS, "effect pixels", |c| c.effect_pixels),

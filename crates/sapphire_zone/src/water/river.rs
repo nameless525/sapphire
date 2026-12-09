@@ -52,6 +52,65 @@ pub const RAPIDS_SHALLOW: f64 = 0.3;
 pub const RAPIDS_FAR: f64 = 3.0;
 /// How near an obstacle rapids are at their fullest.
 pub const RAPIDS_NEAR: f64 = 0.5;
+/// The least score a rapids site has: the cook keeps none below it, and H3b's foam is pinned to it.
+pub const RAPIDS_MIN: f64 = 0.2;
+/// Over how many metres before its mouth a river's current comes to rest where it ends in a lake (M6 H3b), at
+/// most half its length, so its ripples meet the lake's still ones: [`rest_reach`].
+pub const FLOW_JOIN: f32 = 24.0;
+/// The least reach a fast river's current comes to rest over past a fall's foam (M6 H3b, [`rest_least`]), and the
+/// least its second phase's pattern closes over (the shader's `WATER_CLOSE_LEAST`, pinned by its test), so a short
+/// rest doesn't warp it: closing over 12 m stretches that pattern by at most a third (`2.61 × 1.5 / 12`). With the
+/// ride's own slowing too, the renderer's test holds each phase's pattern to 0.4 at the least through 2 m/s over
+/// 12 m; a 3 m/s river resting over 12 m past a fall squeezes its second phase to about 0.3 where it shows faintest.
+pub const FLOW_JOIN_LEAST: f32 = 12.0;
+/// The least reach a slow river's current comes to rest over past a fall's foam (M6 H3b, [`rest_least`]).
+pub const FLOW_JOIN_SLOWEST: f32 = 6.0;
+/// Metres of rest a metre a second of current needs past a fall's foam (M6 H3b, [`rest_least`]): coming to rest
+/// over five times its speed, it slows by at most 0.3 m/s a metre (`1.5 / 5`), so a ride two seconds old squeezes
+/// its pattern to no less than 0.4.
+pub const FLOW_JOIN_PER_SPEED: f32 = 5.0;
+/// How far past a fall's foot its drawn foam band reaches at the least, in metres (M6 H3b), and its share of the
+/// foot's width where that's further: the renderer's water shader's `WATER_FOOT_BAND` and `WATER_FOOT_SHARE`,
+/// pinned by its test, so a river's rest ([`rest_reach`]) starts past the foam it draws.
+pub const FOOT_BAND: f32 = 2.5;
+/// See [`FOOT_BAND`].
+pub const FOOT_SHARE: f32 = 0.3;
+
+/// Where a fall's drawn foam ends past its foot, metres along the river (M6 H3b): its band, [`FOOT_BAND`] or
+/// [`FOOT_SHARE`] of its width there, and the half metre the band eases out over.
+#[must_use]
+pub fn foot_foam_end(foot: f32, width: f32) -> f32 {
+    foot + FOOT_BAND.max(FOOT_SHARE * width) + 0.5
+}
+
+/// The least reach a river whose current runs `speed` metres a second where it enters its lake comes to rest over
+/// past a fall's foam (M6 H3b): [`FLOW_JOIN_PER_SPEED`] times its speed, from [`FLOW_JOIN_SLOWEST`] for slow water
+/// to [`FLOW_JOIN_LEAST`] for fast.
+#[must_use]
+pub fn rest_least(speed: f32) -> f32 {
+    (FLOW_JOIN_PER_SPEED * speed).clamp(FLOW_JOIN_SLOWEST, FLOW_JOIN_LEAST)
+}
+
+/// Where a river's current comes to rest (M6 H3b), `[from, to]` metres along it (the ribbon's `v`), given `mouth`,
+/// `[enters, ends]`, where it enters the lake it ends in and where it ends (`water::river_mouth`): over the
+/// [`FLOW_JOIN`] metres before it enters, or its second half where it's shorter than twice that, and never over a
+/// fall's face or its foot's foam, which end at `after` ([`foot_foam_end`], its last fall's). Past a fall's foam it
+/// rests over [`rest_least`] of `speed` at the least, its current's where it enters (or half the way to its entry,
+/// where that's shorter): where the foam leaves less before it enters, it rests from the foam's end on into the
+/// lake, over at most [`FLOW_JOIN`], if it runs that far; and where no such rest fits, none: it meets the lake at
+/// its speed past the foam, a seam. `[0, 0]` (it runs its whole length) for `None`, a river that ends in no lake.
+#[must_use]
+pub fn rest_reach(mouth: Option<[f32; 2]>, after: Option<f32>, speed: f32) -> [f32; 2] {
+    let Some([enters, ends]) = mouth.filter(|[enters, _]| *enters > 0.0) else { return [0.0, 0.0] };
+    let least = rest_least(speed);
+    let after = after.unwrap_or(0.0);
+    let from = (enters - FLOW_JOIN).max(0.5 * enters).max(after);
+    if enters - from >= least.min(0.5 * enters) {
+        return [from, enters];
+    }
+    let to = ends.min(after + FLOW_JOIN);
+    if to - after >= least { [after, to] } else { [0.0, 0.0] }
+}
 
 /// A river's cooked reading (see the [module docs](self)).
 #[derive(Clone, Debug, PartialEq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]

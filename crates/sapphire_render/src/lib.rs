@@ -1081,8 +1081,8 @@ pub use precipitation::{PrecipitationFrame, PrecipitationSettings, Precipitation
 pub use rain_surfaces::{RainSurfaceSettings, RainSurfaceStats};
 pub use unseen::UnseenDraws;
 pub use water::{
-    OceanSettings, WaterHandle, WaterInfo, WaterLook, WaterReflection, WaterSettings, WaterStats,
-    WaterSurface,
+    MAX_FALLS, OceanSettings, WaterFall, WaterFalls, WaterHandle, WaterInfo, WaterLook, WaterReflection,
+    WaterSettings, WaterStats, WaterSurface,
 };
 pub use wind::WindSettings;
 // The frame's look, which the packet carries and time of day resolves: plain data of a crate of

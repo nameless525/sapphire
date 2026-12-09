@@ -3690,6 +3690,8 @@ impl Renderer {
         self.follow_weather(packet.weather.is_wet());
         // And the sea's share, which the water's waves are drawn at (M6 H1a).
         self.water.set_sea(packet.sea);
+        // And whether a river runs (M6 H3b).
+        self.water.set_still(packet.still_water);
 
         if self.scene.prepare(device, queue, packet.frame, &packet.instances) {
             self.scene_bind_groups = create_scene_bind_groups(

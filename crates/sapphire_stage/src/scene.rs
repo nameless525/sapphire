@@ -732,6 +732,8 @@ pub struct Scene {
     weather: Option<Weather>,
     /// The sea's share in place of the weather's (`--sea`, M6 H1a): 0 calm to 1 a storm's.
     sea: Option<f32>,
+    /// Every water body drawn still ([`Self::set_river_flow`], M6 H3b).
+    still_water: bool,
     /// The zone's water's waves on the CPU (M6 H1a), at the share and tier the last packet drew them at, and the
     /// content's water stamp its bodies were read at.
     water_twin: WaterTwin,
@@ -973,6 +975,7 @@ impl Scene {
             fog: true,
             weather: None,
             sea: None,
+            still_water: false,
             water_twin: WaterTwin::default(),
             water_stamp: 0,
             water_stats: WaterTwinStats::default(),
@@ -1158,6 +1161,12 @@ impl Scene {
     /// at the weather's again with `None`: the tool's, for captures, benches and the water's probe (`--sea`).
     pub fn set_sea(&mut self, share: Option<f32>) {
         self.sea = share.map(|share| if share.is_finite() { share.clamp(0.0, 1.0) } else { 0.0 });
+    }
+
+    /// Draws a river running (`true`, the default) or every water body still (M6 H3b, [`FramePacket::still_water`]):
+    /// the running water's probe (`--river-flow`).
+    pub fn set_river_flow(&mut self, on: bool) {
+        self.still_water = !on;
     }
 
     /// The zone's water's waves on the CPU (M6 H1a): the twin of what the renderer draws, at the share and the tier's
@@ -3430,7 +3439,7 @@ impl Scene {
         let bodies = self.water_twin.bodies().len() as u32;
         self.water_stats = WaterTwinStats { bodies, evaluations: self.water_twin.take_evaluations() };
         let (sky_material, cloud_cover, plain_sky) = (self.sky_material, self.cloud_cover, self.plain_sky);
-        let (fog, weather, sea) = (self.fog, self.weather, self.sea);
+        let (fog, weather, sea, still_water) = (self.fog, self.weather, self.sea, self.still_water);
         let water_twin = &self.water_twin;
         let (plain_post, sharpening, wind) = (self.plain_post, self.sharpening, self.wind);
         let (focus, shafts) = (self.focus, self.shafts);
@@ -3560,6 +3569,7 @@ impl Scene {
             // The sea's share the water's waves are drawn at (M6 H1a): the tool's, or the weather's. The twin
             // follows it for the next frame's samples, which come before the next packet's weather resolves.
             packet.sea = sea.unwrap_or(weather_frame.sea);
+            packet.still_water = still_water;
             water_twin.follow(packet.sea, water_twin.limit(), water_twin.sea_limit());
             packet.wind = WindField::new(wind);
             // The weather's wind over the zone's, before its volumes over both.

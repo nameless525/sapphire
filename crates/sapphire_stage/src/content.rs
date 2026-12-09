@@ -135,8 +135,8 @@ use sapphire_render::quality::QualityTier;
 use sapphire_render::texture::GpuTexture;
 use sapphire_render::{
     MaterialHandle, MeshHandle, PipelineInventory, RaiseStaging, ReflectionProbesHandle, Renderer,
-    StreamedTops, VariantSlot, WarmUpProgress, WarmUpRequest, WaterHandle, WaterInfo, WaterLook,
-    WaterSurface, texture_streams,
+    StreamedTops, VariantSlot, WarmUpProgress, WarmUpRequest, WaterFall, WaterFalls, WaterHandle, WaterInfo,
+    WaterLook, WaterSurface, texture_streams,
 };
 use sapphire_rhi::GpuContext;
 use sapphire_time::Stopwatch;
@@ -373,9 +373,10 @@ struct GpuAssets {
     /// Every water body's surface uploaded (`.swater`, M6 W3b), by ID, as its handle on the renderer.
     water: HashMap<AssetId, Held<WaterHandle>>,
     /// How the zone on stage draws each of its bodies, by its surface's ID: its material's ID, its reflection
-    /// probe and its margin onto land, from its presentation. A body draws with its material once that's
-    /// uploaded, the renderer's own look until then ([`Self::follow_water_looks`]).
-    water_looks: HashMap<AssetId, (Option<AssetId>, Option<u32>, f32)>,
+    /// probe, its margin onto land and a river's falls and where its current comes to rest, from its presentation.
+    /// A body draws with its material once that's uploaded, the renderer's own look until then
+    /// ([`Self::follow_water_looks`]).
+    water_looks: HashMap<AssetId, BodyLook>,
     /// A water material uploaded, or the zone's water changed, since [`Content::update`] last looked: the water
     /// twin's bodies are read again (M6 H1a).
     water_changed: bool,
@@ -587,16 +588,22 @@ impl GpuAssets {
     fn sea_look(&self, sea: &ZoneSea) -> WaterLook {
         let material =
             sea.material.and_then(|material| self.materials.get(&material)).map(|held| held.object);
-        WaterLook { material, probe: sea.probe, shore_margin: sea.shore_margin, shown: true }
+        WaterLook {
+            material,
+            probe: sea.probe,
+            shore_margin: sea.shore_margin,
+            shown: true,
+            ..WaterLook::default()
+        }
     }
 
     /// How the body `id` draws: shown if it's the zone on stage's, with that zone's look; unshown if it's the
     /// zone a trip is bringing's, until the arrival hands its looks over (M6 W3b).
     fn water_look(&self, id: AssetId) -> WaterLook {
         let look = self.water_looks.get(&id).copied();
-        let (material, probe, shore_margin) = look.unwrap_or((None, None, 0.0));
+        let BodyLook { material, probe, shore_margin, falls, rest } = look.unwrap_or_default();
         let material = material.and_then(|material| self.materials.get(&material)).map(|held| held.object);
-        WaterLook { material, probe, shore_margin, shown: look.is_some() }
+        WaterLook { material, probe, shore_margin, shown: look.is_some(), falls, rest }
     }
 
     /// Nothing uploaded, for a new renderer, which is told what this one was: the server sends it
@@ -889,6 +896,7 @@ impl GpuAssets {
                     width: info.width.to_native(),
                     height: info.height.to_native(),
                     texels,
+                    flow_scale: info.flow_scale.to_native(),
                 },
             };
             let handle = renderer.upload_water(surface, self.water_look(id))?;
@@ -2749,8 +2757,7 @@ impl Content {
         let precipitation = self.precipitation && air.falls;
         let storm_sky = self.storm_sky && air.storms;
         let sea = self.sea_to_draw(read.view()).map(|(_, draw)| draw);
-        let water =
-            self.water && !drawn_water(&read.view().presentation).is_empty() || sea == Some(SeaDraw::Plane);
+        let water = self.water && !drawn_water(read.view()).is_empty() || sea == Some(SeaDraw::Plane);
         let ocean = sea == Some(SeaDraw::Grid);
         let terrain = self.draws_terrain(&read.view().presentation);
         let fog_volumes = self.fog_volumes && !read.view().presentation.fog_volumes.is_empty();
@@ -2852,11 +2859,8 @@ impl Content {
             });
         let scene::WeatherReach { wet, falls, storms } = air;
         // Each water body's drawn surface, and how it draws (M6 W3b); and its shape, for the twin (M6 H1a).
-        let water: Vec<DrawnWater> = self
-            .server
-            .get(&zone)
-            .filter(|_| self.water)
-            .map_or_else(Vec::new, |zone| drawn_water(&zone.presentation));
+        let water: Vec<DrawnWater> =
+            self.server.get(&zone).filter(|_| self.water).map_or_else(Vec::new, drawn_water);
         let terrain = self.server.get(&zone).is_some_and(|zone| self.draws_terrain(&zone.presentation));
         self.zone_twin = self.server.get(&zone).map_or_else(Vec::new, twin_water);
         // Its sea (M6 H1b), which the next update puts on the renderer.
@@ -2919,7 +2923,7 @@ impl Content {
         self.gpu.zone_sea = sea;
         self.zone_water_materials = water
             .iter()
-            .filter_map(|&(_, material, _, _)| material)
+            .filter_map(|body| body.look.material)
             .chain(sea.and_then(|(sea, _)| sea.material))
             .map(|material| {
                 let material =
@@ -2933,8 +2937,9 @@ impl Content {
             .collect::<Result<_, _>>()?;
         self.zone_water = water
             .iter()
-            .map(|&(mesh, ..)| {
-                let mesh = self.server.load_with(mesh, LoadPriority::Critical).map_err(AppInitError::msg)?;
+            .map(|body| {
+                let mesh =
+                    self.server.load_with(body.mesh, LoadPriority::Critical).map_err(AppInitError::msg)?;
                 let assets = &mut self.gpu;
                 self.server
                     .finish(&mesh, |upload| assets.upload(upload, renderer, gpu))
@@ -8324,19 +8329,77 @@ mod source_revision_tests {
     }
 }
 
-/// A water body a zone draws (M6 W3b): its surface's mesh, the material it names, its probe and its margin.
-pub(crate) type DrawnWater = (AssetId, Option<AssetId>, Option<u32>, f32);
+/// A water body a zone draws (M6 W3b): its surface's mesh, and how it draws.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct DrawnWater {
+    /// Its surface's ID (`.swater`).
+    pub(crate) mesh: AssetId,
+    pub(crate) look: BodyLook,
+}
 
-/// The water bodies `presentation` draws, in its order: those with a surface mesh (the sea's has none yet).
-pub(crate) fn drawn_water(presentation: &ArchivedZonePresentation) -> Vec<DrawnWater> {
-    presentation
+/// How a water body draws, as its zone names it: what [`WaterLook`] is once its material is uploaded.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct BodyLook {
+    material: Option<AssetId>,
+    probe: Option<u32>,
+    shore_margin: f32,
+    /// A river's falls, from its cooked reading (M6 H3b).
+    falls: WaterFalls,
+    /// Where a river's current comes to rest along it, `[from, to]` metres (M6 H3b, [`WaterLook::rest`]): before it
+    /// enters the lake it ends in, or past a fall's foam at its mouth on into it, never over the foam; `[0, 0]` for a
+    /// river that ends in no lake, for one with no room to rest past its foam, and for a lake.
+    rest: [f32; 2],
+}
+
+/// The water bodies `zone` draws, in its presentation's order: those with a surface mesh (the sea's has none yet).
+pub(crate) fn drawn_water(zone: &ArchivedZone) -> Vec<DrawnWater> {
+    zone.presentation
         .water
         .iter()
         .filter_map(|surface| {
             let mesh = surface.mesh.as_ref().copied()?;
-            let material = surface.material.as_ref().copied();
-            let probe = surface.probe.as_ref().map(|probe| probe.to_native());
-            Some((mesh, material, probe, surface.shore_margin.to_native()))
+            let river = surface.river.as_ref();
+            let falls: Vec<WaterFall> = river.map_or_else(Vec::new, |river| {
+                river
+                    .falls
+                    .iter()
+                    .map(|fall| WaterFall {
+                        along: fall.along.each_ref().map(|value| value.to_native()),
+                        width: fall.width.each_ref().map(|value| value.to_native()),
+                    })
+                    .collect()
+            });
+            // Its current comes to rest where it ends in a lake, if it does (M6 H3b): before it enters the lake, or
+            // past a fall's foam at its mouth on into it, by its speed where it enters.
+            let mouth = river.and_then(|_| {
+                sapphire_zone::water::river_mouth(&zone.simulation.water, surface.id.to_native())
+            });
+            let after = falls
+                .iter()
+                .map(|fall| sapphire_zone::water::river::foot_foam_end(fall.along[1], fall.width[1]))
+                .reduce(f32::max);
+            let speed = river.zip(mouth).map_or(0.0, |(river, [enters, _])| {
+                let stretches = &river.stretches;
+                let at = stretches
+                    .iter()
+                    .find(|stretch| enters <= stretch.along[1].to_native())
+                    .or_else(|| stretches.last());
+                at.map_or(0.0, |stretch| {
+                    let [start, end] = stretch.along.each_ref().map(|value| value.to_native());
+                    let [first, last] = stretch.speed.each_ref().map(|value| value.to_native());
+                    let share = ((enters - start) / (end - start).max(1e-3)).clamp(0.0, 1.0);
+                    first + (last - first) * share
+                })
+            });
+            let rest = sapphire_zone::water::river::rest_reach(mouth, after, speed);
+            let look = BodyLook {
+                material: surface.material.as_ref().copied(),
+                probe: surface.probe.as_ref().map(|probe| probe.to_native()),
+                shore_margin: surface.shore_margin.to_native(),
+                falls: WaterFalls::new(&falls),
+                rest,
+            };
+            Some(DrawnWater { mesh, look })
         })
         .collect()
 }
@@ -8421,13 +8484,14 @@ fn plane_surface<'a>(height: f32, vertices: &'a [[f32; 5]], indices: &'a [u32]) 
             width: 1,
             height: 1,
             texels: std::slice::from_ref(&sapphire_render::water::OPEN_SEA),
+            flow_scale: 0.0,
         },
     }
 }
 
 /// Each body's look, by its surface's ID, as [`GpuAssets`] holds them for the zone on stage.
-fn water_looks(water: &[DrawnWater]) -> HashMap<AssetId, (Option<AssetId>, Option<u32>, f32)> {
-    water.iter().map(|&(mesh, material, probe, margin)| (mesh, (material, probe, margin))).collect()
+fn water_looks(water: &[DrawnWater]) -> HashMap<AssetId, BodyLook> {
+    water.iter().map(|body| (body.mesh, body.look)).collect()
 }
 
 /// The water of a zone a trip is bringing (M6 W3b), asked for ahead of its arrival with the rest of its look:
@@ -8437,7 +8501,7 @@ fn water_looks(water: &[DrawnWater]) -> HashMap<AssetId, (Option<AssetId>, Optio
 pub(crate) struct ComingWater {
     meshes: Vec<Handle<WaterMesh>>,
     materials: Vec<Handle<Material>>,
-    looks: HashMap<AssetId, (Option<AssetId>, Option<u32>, f32)>,
+    looks: HashMap<AssetId, BodyLook>,
     /// Its bodies as the twin reads them ([`twin_water`], M6 H1a).
     twin: Vec<TwinWater>,
     /// Its sea and how it draws (M6 H1b), put on the renderer at the arrival.
@@ -8455,12 +8519,11 @@ impl ComingWater {
     ) -> Result<Self, String> {
         let materials = water
             .iter()
-            .filter_map(|&(_, material, _, _)| material)
+            .filter_map(|body| body.look.material)
             .chain(sea.and_then(|(sea, _)| sea.material))
             .map(|material| server.load_with(material, priority))
             .collect::<Result<_, _>>();
-        let meshes =
-            water.iter().map(|&(mesh, ..)| server.load_with(mesh, priority)).collect::<Result<_, _>>();
+        let meshes = water.iter().map(|body| server.load_with(body.mesh, priority)).collect::<Result<_, _>>();
         Ok(Self {
             meshes: meshes.map_err(|error| error.to_string())?,
             materials: materials.map_err(|error| error.to_string())?,

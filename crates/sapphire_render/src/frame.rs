@@ -133,6 +133,9 @@ pub struct FramePacket {
     /// The sea's share, 0 (calm) to 1 (a storm's), which scales every water body's waves (M6 H1a): the weather's
     /// (`WeatherFrame::sea`) or a tool's. The default is calm: flat water.
     pub sea: f32,
+    /// Draws every water body as still water (M6 H3b): no ripples riding a current, no rapids' foam and no falls,
+    /// for the running water's probe (`--river-flow off`). The default draws a river running.
+    pub still_water: bool,
     /// The wind field foliage sways in (M1 W6, M6 Y1; `sapphire_look::wind`): the global wind,
     /// turbulence and the volumes alive this frame, strongest first. A tier's GPU readers take the
     /// first of them (`WindSettings::volumes`). The default is calm.
@@ -268,6 +271,7 @@ impl FramePacket {
             shadow_tint,
             weather,
             sea,
+            still_water,
             wind,
             precipitation,
             storm,
@@ -304,6 +308,7 @@ impl FramePacket {
         *shadow_tint = Vec3::ZERO;
         *weather = Weather::default();
         *sea = 0.0;
+        *still_water = false;
         *wind = WindField::default();
         precipitation.clear();
         *storm = StormSky::default();
@@ -362,6 +367,7 @@ impl Default for FramePacket {
             shadow_tint: Vec3::ZERO,
             weather: Weather::default(),
             sea: 0.0,
+            still_water: false,
             wind: WindField::default(),
             precipitation: PrecipitationFrame::default(),
             storm: StormSky::default(),

@@ -2507,6 +2507,161 @@ mod tests {
         zone
     }
 
+    /// A river comes to rest before its mouth only where it ends in a lake (M6 H3b), measured to where it enters it:
+    /// the brook, ending in the sea's water and nothing else, runs to its end; ending in a pool, it enters where its
+    /// line crosses the pool's shore, not at its last point; ending half its width short of a shore, its ribbon
+    /// reaches the lake, so it enters at its last point, and further short it ends in none. Through a U-shaped lake,
+    /// a river enters at its line's last crossing into it, on its last stretch or, where that lies wholly inside,
+    /// an earlier one, and a river wholly inside enters at its end. It comes to rest over the 24 m before, or its
+    /// second half where it's shorter than 48 m, never over a fall's face or foot foam: past the foam, on into the
+    /// lake where there's too little room before it, and not at all where there's none; a lake is no river.
+    #[test]
+    fn a_river_comes_to_rest_only_where_it_ends_in_a_lake() {
+        use crate::water::river::{
+            FLOW_JOIN, FLOW_JOIN_LEAST, FLOW_JOIN_SLOWEST, foot_foam_end, rest_least, rest_reach,
+        };
+        use crate::water::river_mouth;
+        let mut document = document();
+        document.water = water_bodies();
+        let moat = document.water[0].clone();
+        let brook = document.water[1].clone();
+        let lake = |name: &str, outline: Vec<[f32; 2]>| WaterBody {
+            name: name.to_owned(),
+            shape: WaterShape::Lake { outline, height: 0.5 },
+            probe: None,
+            ..moat.clone()
+        };
+        let river = |name: &str, line: &[[f32; 2]]| WaterBody {
+            name: name.to_owned(),
+            shape: WaterShape::River {
+                points: line
+                    .iter()
+                    .map(|&[x, z]| RiverPoint { at: [x, 1.0, z], width: 2.0, speed: 1.0 })
+                    .collect(),
+            },
+            ..brook.clone()
+        };
+        let with = |bodies: Vec<WaterBody>| {
+            let mut document = document.clone();
+            document.water.extend(bodies);
+            cook(&document)
+        };
+        let mouth_of = |zone: Zone, name: &str| {
+            let bytes = zone.to_cooked().expect("write");
+            let read = Zone::read(&bytes).expect("reads");
+            let id = |name: &str| {
+                let volume = read.simulation.water.iter().find(|volume| volume.name == name).expect("there");
+                volume.id.to_native()
+            };
+            assert_eq!(river_mouth(&read.simulation.water, id("moat")), None, "a lake is no river");
+            river_mouth(&read.simulation.water, id(name))
+        };
+        let close = |found: Option<[f32; 2]>, mouth: Option<[f32; 2]>| match (found, mouth) {
+            (Some(found), Some(mouth)) => {
+                let apart = (found[0] - mouth[0]).abs().max((found[1] - mouth[1]).abs());
+                assert!(apart < 1e-3, "{found:?} against {mouth:?}");
+            }
+            (found, mouth) => assert_eq!(found, mouth),
+        };
+        // The brook runs from (20, -40) to (24, -20), 3 m wide at its end: 20.4 m across the ground.
+        let length = (4.0f32 * 4.0 + 20.0 * 20.0).sqrt();
+        let box_from = |z: f32| vec![[20.0, z], [28.0, z], [28.0, -10.0], [20.0, -10.0]];
+        for (bodies, mouth) in [
+            (vec![], None),
+            // Its line crosses z = -22 nine tenths of the way along.
+            (vec![lake("pool", box_from(-22.0))], Some([0.9 * length, length])),
+            // Its last point a metre short of the shore, within half its width.
+            (vec![lake("pool", box_from(-19.0))], Some([length, length])),
+            // Two metres short: its ribbon stops before the lake.
+            (vec![lake("pool", box_from(-18.0))], None),
+            // A lake its last point is merely near, listed first, gives way to the one holding it, which it enters
+            // where it crosses z = -21, nineteen twentieths of the way.
+            (
+                vec![
+                    lake("beside", vec![[25.2, -21.0], [30.0, -21.0], [30.0, -10.0], [25.2, -10.0]]),
+                    lake("pool", vec![[21.0, -21.0], [25.0, -21.0], [25.0, -10.0], [21.0, -10.0]]),
+                ],
+                Some([0.95 * length, length]),
+            ),
+            // Only the lake beside it: it ends at its shore, entering at its end.
+            (
+                vec![lake("beside", vec![[25.2, -21.0], [30.0, -21.0], [30.0, -10.0], [25.2, -10.0]])],
+                Some([length, length]),
+            ),
+        ] {
+            close(mouth_of(with(bodies), "brook"), mouth);
+        }
+        // A U open to +z: its arms x 40 to 50 and 60 to 70 from z 8 to 20, its base z 0 to 8.
+        let u = || {
+            lake(
+                "u",
+                vec![
+                    [40.0, 0.0],
+                    [70.0, 0.0],
+                    [70.0, 20.0],
+                    [60.0, 20.0],
+                    [60.0, 8.0],
+                    [50.0, 8.0],
+                    [50.0, 20.0],
+                    [40.0, 20.0],
+                ],
+            )
+        };
+        for (line, mouth) in [
+            // Its last stretch crosses into the right arm, out of it and into the left: the last crossing counts.
+            (vec![[80.0, 14.0], [75.0, 14.0], [45.0, 14.0]], [30.0, 35.0]),
+            // Its last stretch lies in the base: the stretch before crosses into it, two thirds of the way.
+            (vec![[80.0, 4.0], [65.0, 4.0], [55.0, 4.0]], [10.0, 25.0]),
+            // Wholly inside: no crossing, so it enters at its end.
+            (vec![[45.0, 2.0], [55.0, 2.0], [65.0, 2.0]], [20.0, 20.0]),
+        ] {
+            close(mouth_of(with(vec![u(), river("creek", &line)]), "creek"), Some(mouth));
+        }
+        // Fast water and slow, in metres a second.
+        const FAST: f32 = 3.0;
+        const SLOW: f32 = 1.0;
+        assert_eq!(rest_reach(None, None, FAST), [0.0, 0.0], "a river ending in no lake runs to its end");
+        assert_eq!(rest_reach(Some([48.0, 48.0]), None, FAST), [48.0 - FLOW_JOIN, 48.0]);
+        assert_eq!(rest_reach(Some([100.0, 108.4]), None, FAST), [76.0, 100.0], "it rests before it enters");
+        assert_eq!(
+            rest_reach(Some([10.0, 10.0]), None, FAST),
+            [5.0, 10.0],
+            "a short river runs its first half"
+        );
+        // A fall well upstream leaves the rest alone; one near the mouth starts it past its foot's foam, which
+        // reaches 2.5 m past its foot, or 0.3 of its width there, and half a metre more.
+        assert_eq!(foot_foam_end(70.0, 4.0), 73.0);
+        assert_eq!(foot_foam_end(70.0, 10.0), 73.5);
+        assert_eq!(rest_reach(Some([100.0, 100.0]), Some(foot_foam_end(70.0, 10.0)), FAST), [76.0, 100.0]);
+        assert_eq!(rest_reach(Some([100.0, 100.0]), Some(foot_foam_end(80.0, 10.0)), FAST), [83.5, 100.0]);
+        // A fall at the mouth: past its foam on into the lake where the river goes on far enough, at most 24 m
+        // past it; where no rest fits past the foam, none, and it meets the lake at its speed.
+        let foam = foot_foam_end(91.0, 10.0);
+        assert!(100.0 - foam < FLOW_JOIN_SLOWEST);
+        assert_eq!(rest_reach(Some([100.0, 108.4]), Some(foam), FAST), [foam, 108.4]);
+        assert_eq!(rest_reach(Some([100.0, 130.0]), Some(foam), FAST), [foam, foam + FLOW_JOIN]);
+        assert_eq!(rest_reach(Some([100.0, 104.0]), Some(foam), FAST), [0.0, 0.0]);
+        assert_eq!(rest_reach(Some([100.0, 100.0]), Some(foam), FAST), [0.0, 0.0]);
+        assert_eq!(rest_reach(Some([100.0, 100.0]), Some(foot_foam_end(100.0, 10.0)), FAST), [0.0, 0.0]);
+        // The least rest past a fall's foam goes with the river's speed where it enters: 12 m for fast water, down
+        // to 6 m for slow, five metres a metre a second between.
+        assert_eq!(rest_least(FAST), FLOW_JOIN_LEAST);
+        assert_eq!(rest_least(SLOW), FLOW_JOIN_SLOWEST);
+        assert_eq!(rest_least(0.0), FLOW_JOIN_SLOWEST);
+        assert_eq!(rest_least(1.8), 9.0);
+        // So slow water whose foam ends 6 to 12 m before the lake rests there, where fast water can't...
+        let near = foot_foam_end(88.0, 10.0);
+        assert_eq!(rest_reach(Some([100.0, 100.0]), Some(near), SLOW), [near, 100.0]);
+        assert_eq!(rest_reach(Some([100.0, 100.0]), Some(near), FAST), [0.0, 0.0]);
+        assert_eq!(rest_reach(Some([100.0, 100.0]), Some(near), 1.8), [0.0, 0.0], "8.5 m is under 9");
+        // ...rests on into the lake over less...
+        assert_eq!(rest_reach(Some([100.0, 104.0]), Some(foam), SLOW), [foam, 104.0]);
+        // ...and still not where even 6 m won't fit.
+        assert_eq!(rest_reach(Some([100.0, 100.0]), Some(foam), SLOW), [0.0, 0.0]);
+        // A short river with no fall rests over its second half whatever its speed.
+        assert_eq!(rest_reach(Some([10.0, 10.0]), None, SLOW), [5.0, 10.0]);
+    }
+
     /// A river's reading is presentation: never in the digest; a cook gives each river the one its geometry names,
     /// by the body's name; and a reader refuses one that isn't a river's, one whose stretches aren't its points'
     /// or run on from nothing, a steep stretch in no fall, a fall away from its stretches or of no width, and a site

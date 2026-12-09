@@ -40,7 +40,8 @@
 //! cook at the point it climbs to (`water[i].shape.points[j].at`): most likely its points run from its mouth.
 
 use sapphire_zone::water::river::{
-    FALL_SLOPE, MAX_SITES, RAPIDS_DEEP, RAPIDS_FAR, RAPIDS_FAST, RAPIDS_NEAR, RAPIDS_SHALLOW, RAPIDS_SLOW,
+    FALL_SLOPE, MAX_SITES, RAPIDS_DEEP, RAPIDS_FAR, RAPIDS_FAST, RAPIDS_MIN, RAPIDS_NEAR, RAPIDS_SHALLOW,
+    RAPIDS_SLOW,
 };
 use sapphire_zone::water::{CookedFall, CookedStretch, MAX_RIVER_POINTS};
 use sapphire_zone::{CookedRiver, RiverPoint, WaterSite, WaterSiteKind};
@@ -58,8 +59,6 @@ pub const RIVER_READING: Stage = Stage { name: "river reading", version: 1 };
 pub const RAPIDS_SPACING: f64 = 4.0;
 /// How many points across a river the cook looks at for rapids.
 pub const RAPIDS_LANES: u32 = 5;
-/// The least score a rapids site has.
-pub const RAPIDS_MIN: f64 = 0.2;
 /// The drop, in metres, at which a fall's foot is at its strongest.
 pub const FULL_FALL: f64 = 8.0;
 

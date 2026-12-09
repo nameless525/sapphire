@@ -12,7 +12,9 @@
 //! opaque sea leaves no background pixel below its horizon; the grid moves as the twin does near the eye, the
 //! stitched border vertices among them, within 1e-3 m, and lies at rest past its fade; a lake builds no grid
 //! pipeline, a declared sea builds nothing at its upload, and a sea draws its rings and skirt on every shipped tier,
-//! Mobile-Low's summing no wave. Run with
+//! Mobile-Low's summing no wave. And running water (M6 H3b): a body whose info texture holds a fast current over a
+//! shallow bed near the shore foams there and its foam rides with the clock, a fall draws its bands only where the
+//! water runs, and the same body drawn still, or with no current, draws as still water to the byte. Run with
 //! `cargo test -p sapphire_render --test gpu water:: -- --ignored --test-threads=1`.
 //!
 //! Post shows linear values as they are; the sky, the hemisphere and the key are set per test so a pixel holds
@@ -35,8 +37,8 @@ use sapphire_render::quality::TierTable;
 use sapphire_render::{
     AmbientLight, BloomParams, CameraData, ColorGrade, DirectionalLight, FramePacketRing, InstanceId,
     MainDepth, MaterialHandle, MeshInstance, Msaa, PipelineInventory, PostParams, RenderSettings,
-    RenderStats, Renderer, ShaderFile, SkyGradient, ToneCurve, ViewData, Vignette, WaterHandle, WaterInfo,
-    WaterLook, WaterSurface,
+    RenderStats, Renderer, ShaderFile, SkyGradient, ToneCurve, ViewData, Vignette, WaterFall, WaterFalls,
+    WaterHandle, WaterInfo, WaterLook, WaterSurface,
 };
 use sapphire_rhi::{GpuContext, GpuContextDesc, GpuInstance, GpuInstanceDesc, wgpu};
 
@@ -94,6 +96,8 @@ struct Lake {
     vertices: Vec<[f32; 5]>,
     indices: Vec<u32>,
     texels: Vec<[u8; 4]>,
+    /// Its info texture's flow scale: 0, still water, unless [`Lake::running`] gives it a current.
+    flow_scale: f32,
 }
 
 impl Lake {
@@ -119,7 +123,17 @@ impl Lake {
             let (depth, shore) = strips[index % side];
             [depth, shore, 128, 128]
         });
-        Self { vertices, indices, texels: texels.collect() }
+        Self { vertices, indices, texels: texels.collect(), flow_scale: 0.0 }
+    }
+
+    /// The same water running along +z at `speed` metres a second, every texel (M6 H3b): B and A at their reach.
+    fn running(mut self, speed: f32) -> Self {
+        for texel in &mut self.texels {
+            texel[2] = 128;
+            texel[3] = 255;
+        }
+        self.flow_scale = speed;
+        self
     }
 
     fn surface(&self) -> WaterSurface<'_> {
@@ -134,6 +148,7 @@ impl Lake {
                 width: side,
                 height: side,
                 texels: &self.texels,
+                flow_scale: self.flow_scale,
             },
         }
     }
@@ -196,6 +211,8 @@ struct Harness {
     time: f64,
     /// The sea's share (M6 H1a): calm unless a test raises it.
     sea: f32,
+    /// Every body drawn still (M6 H3b).
+    still_water: bool,
     /// Opaque instances added with the next frame.
     added: Vec<MeshInstance>,
 }
@@ -230,6 +247,7 @@ impl Harness {
             light,
             time: 0.0,
             sea: 0.0,
+            still_water: false,
             added: Vec::new(),
         }
     }
@@ -241,7 +259,8 @@ impl Harness {
     }
 
     fn lake(&mut self, lake: &Lake, material: Option<MaterialHandle>) -> WaterHandle {
-        let look = WaterLook { material, probe: None, shore_margin: 0.0, shown: true };
+        let look =
+            WaterLook { material, probe: None, shore_margin: 0.0, shown: true, ..WaterLook::default() };
         self.renderer.upload_water(lake.surface(), look).expect("a body")
     }
 
@@ -259,6 +278,7 @@ impl Harness {
         packet.ambient = AmbientLight { sky: ambient, ground: ambient, intensity: 1.0 };
         packet.time_seconds = self.time;
         packet.sea = self.sea;
+        packet.still_water = self.still_water;
         packet.post = passthrough();
         packet.instances.changed.append(&mut self.added);
         self.renderer.prepare(&self.gpu, self.packets.current());
@@ -391,9 +411,10 @@ fn a_body_draws_its_own_material_and_the_renderers_without_one() {
     let body = harness.lake(&lake, Some(material));
     let own = harness.settle(2).at(Lake::strip(1));
     assert!(own.x > 0.4 && own.z < 0.1, "the body's own deep red: {own}");
-    harness
-        .renderer
-        .set_water_look(body, WaterLook { material: None, probe: None, shore_margin: 0.0, shown: true });
+    harness.renderer.set_water_look(
+        body,
+        WaterLook { material: None, probe: None, shore_margin: 0.0, shown: true, ..WaterLook::default() },
+    );
     let default = harness.settle(1).at(Lake::strip(1));
     let deep = DepthBands::default().deep;
     assert!(
@@ -589,7 +610,13 @@ fn water_meets_an_opaque_wall_where_the_scene_depth_says() {
     let material = harness.material(&document);
     harness.wall(WALL, 1.0, (-1.5, 1.0));
     let body = harness.lake(&Lake::new(OPEN, 4), Some(material));
-    let look = |shown| WaterLook { material: Some(material), probe: None, shore_margin: 0.0, shown };
+    let look = |shown| WaterLook {
+        material: Some(material),
+        probe: None,
+        shore_margin: 0.0,
+        shown,
+        ..WaterLook::default()
+    };
     harness.renderer.set_water_look(body, look(false));
     let under = harness.settle(32);
     assert_eq!((under.stats.water.shown, under.stats.water.draws), (0, 0), "the lake held unshown");
@@ -1110,7 +1137,13 @@ fn the_seas_grid_moves_as_the_twin_does_near_the_eye() {
 fn a_sea_draws_through_its_own_pipelines_on_every_tier() {
     let instance = GpuInstance::new(&GpuInstanceDesc::default()).expect("instance");
     let gpu = Arc::new(GpuContext::new(&instance, &GpuContextDesc::default(), None).expect("device"));
-    let sea_look = |material| WaterLook { material, probe: None, shore_margin: 0.0, shown: true };
+    let sea_look = |material| WaterLook {
+        material,
+        probe: None,
+        shore_margin: 0.0,
+        shown: true,
+        ..WaterLook::default()
+    };
 
     let mut harness = Harness::on(gpu.clone(), settings(), AMBIENT);
     harness.lake(&Lake::new(OPEN, 4), None);
@@ -1188,7 +1221,13 @@ fn a_sea_draws_through_its_own_pipelines_on_every_tier() {
 fn the_seas_rings_leave_no_pinhole_at_a_grazing_angle() {
     let instance = GpuInstance::new(&GpuInstanceDesc::default()).expect("instance");
     let gpu = Arc::new(GpuContext::new(&instance, &GpuContextDesc::default(), None).expect("device"));
-    let look = |material| WaterLook { material, probe: None, shore_margin: 0.0, shown: true };
+    let look = |material| WaterLook {
+        material,
+        probe: None,
+        shore_margin: 0.0,
+        shown: true,
+        ..WaterLook::default()
+    };
     let mut harness = Harness::on(gpu, settings(), AMBIENT);
     let opaque = WaterMaterial { clear_depth: 0.1, waves: swell(), ..still() };
     let material = harness.material(&opaque);
@@ -1216,4 +1255,59 @@ fn the_seas_rings_leave_no_pinhole_at_a_grazing_angle() {
     }
     assert!(columns > 9 * SIDE as usize / 2, "the sea fills the views' columns: {columns}");
     assert_eq!(holes, 0, "background pixels below the sea's horizon");
+}
+
+/// Running water (M6 H3b): over a shallow bed a metre from the shore, a current of 3.5 m/s foams by the river
+/// cook's rapids rule and its foam rides on with the clock, while the same body still (no current, or the frame's
+/// `still_water`) draws as still water to the byte and never moves; a fall's lip band draws only where the water
+/// runs. The material draws no shore foam, no ripples and no reflection, so foam is all that's added.
+#[test]
+#[ignore = "needs a GPU"]
+fn running_water_foams_by_its_rapids_and_rides_the_clock() {
+    // Half a metre deep, a metre from the shore, in every strip.
+    let strips = [(5, 132); 4];
+    let document = WaterMaterial {
+        foam: Foam { color: [0.0, 1.0, 0.0], width: 0.0, softness: 0.2 },
+        bands: DepthBands { middle: [0.3, 0.0, 0.3], deep: [0.3, 0.0, 0.3], ..DepthBands::default() },
+        ..still()
+    };
+    let draw = |lake: &Lake, falls: &[WaterFall], time: f64, still_water: bool| {
+        let mut harness = Harness::new(settings(), AMBIENT);
+        harness.time = time;
+        harness.still_water = still_water;
+        let material = harness.material(&document);
+        let look = WaterLook {
+            material: Some(material),
+            shown: true,
+            falls: WaterFalls::new(falls),
+            ..WaterLook::default()
+        };
+        harness.renderer.upload_water(lake.surface(), look).expect("a body");
+        harness.settle(2)
+    };
+    let still_lake = Lake::new(strips, 4);
+    let running_lake = Lake::new(strips, 4).running(3.5);
+    let still = draw(&still_lake, &[], 1.0, false);
+    assert_eq!(still.stats.water.flowing, 0);
+    let running = draw(&running_lake, &[], 1.0, false);
+    assert_eq!(running.stats.water.flowing, 1, "a body with a current flows");
+    let green = |frame: &Frame| frame.pixels.iter().filter(|pixel| pixel[1] > pixel[0] + 40).count();
+    assert_eq!(green(&still), 0, "still water draws no foam here");
+    assert!(green(&running) > running.pixels.len() / 50, "rapids foam: {} pixels", green(&running));
+    let later = draw(&running_lake, &[], 1.37, false);
+    assert!(later.pixels != running.pixels, "its foam rides on with the clock");
+    assert!(draw(&still_lake, &[], 1.37, false).pixels == still.pixels, "still water holds");
+    let held = draw(&running_lake, &[], 1.0, true);
+    assert_eq!(held.stats.water.flowing, 0);
+    assert!(held.pixels == still.pixels, "drawn still, a running body is still water to the byte");
+    // A slow current over the same bed foams nowhere: under the rapids' least speed.
+    let slow = draw(&Lake::new(strips, 4).running(1.4), &[], 1.0, false);
+    assert_eq!(green(&slow), 0, "a slow current draws no rapids");
+    // A fall over the lake's middle (its `v` runs 0 to 1 across it) draws its lip's band there, and none on
+    // still water.
+    let fall = WaterFall { along: [0.45, 0.55], width: [20.0, 20.0] };
+    let falling = draw(&Lake::new(strips, 4).running(1.4), &[fall], 1.0, false);
+    assert!(green(&falling) > falling.pixels.len() / 20, "a fall's bands: {} pixels", green(&falling));
+    let still_fall = draw(&still_lake, &[fall], 1.0, false);
+    assert!(still_fall.pixels == still.pixels, "still water draws no fall");
 }

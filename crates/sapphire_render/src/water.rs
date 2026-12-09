@@ -40,10 +40,16 @@
 //!   flat. Its two pipelines (the grid's surface and underside, from the same fragments) are built only for a sea
 //!   ([`PipelineInventory::ocean`]), and its info texture is one texel of open water, deep and far from any shore,
 //!   so its shore fades in by the scene's depth where the tier reads it (H2 brings the coast's).
+//! - **Running water** (M6 H3b): a body whose info texture holds a current (a river's: its cooked flow scale
+//!   above 0) draws its ripples riding it along the ribbon's `v` at the current's speed, in two phases half a
+//!   cycle apart with a noise moving each point's start ([`WaterSettings::flow_phases`]: one on Mobile-Low),
+//!   foam where it runs fast and shallow by the shore or a rock, and each of its falls ([`WaterFall`], the river
+//!   cook's, at most [`MAX_FALLS`] a body) streaks down its face and foam bands at its lip and foot. A still
+//!   body's pixels take none of it, as they were. The material holds the terms (`WaterMaterial::flow`).
 //! - **Counters** ([`WaterStats`], rule R9): bodies, draws, triangles, the screen pixels the drawn bodies'
 //!   bounds cover (an upper bound of what the water shades), the bytes of the info textures and meshes, the
-//!   info textures' also a row of the memory ledger, the waves the drawn bodies sum, and the sea's rings and
-//!   vertices drawn.
+//!   info textures' also a row of the memory ledger, the waves the drawn bodies sum, the sea's rings and
+//!   vertices drawn, and the drawn bodies that flow.
 //!
 //! [`Renderer::upload_water`]: crate::Renderer::upload_water
 //! [`Renderer::upload_sea`]: crate::Renderer::upload_sea
@@ -78,6 +84,9 @@ pub const MAX_BODIES: usize = 16;
 /// A body's probe when it has none shown (`water.wgsl`'s `NO_WATER_PROBE`).
 pub(crate) const NO_PROBE: u32 = u32::MAX;
 
+/// The most falls a body draws (M6 H3b): a river's first, downstream; `water.wgsl`'s `WATER_MAX_FALLS`.
+pub const MAX_FALLS: usize = 4;
+
 /// Bytes a vertex of a body's mesh takes: position and UV (`sapphire_zone::water::drawn::WaterVertex`).
 const VERTEX_BYTES: u64 = 20;
 
@@ -90,6 +99,7 @@ mod override_constant {
     pub const BED_BAND: &str = "WATER_BED_BAND";
     pub const WAVES: &str = "WATER_WAVES";
     pub const OCEAN_CELLS: &str = "OCEAN_CELLS";
+    pub const FLOW_PHASES: &str = "WATER_FLOW_PHASES";
 }
 
 /// The open sea's info texel (`sapphire_zone::water::drawn`'s layout): as deep as the texture says (25.5 m), as far
@@ -139,6 +149,9 @@ pub struct WaterSettings {
     /// How many of a body's Gerstner waves it sums, 0 to 4 (M6 H1a): the first, as authored. Four on every
     /// tier; the row's kill line takes Mobile-High to two and Desktop-Low to three.
     pub waves: u8,
+    /// How many phases running water's ripples ride its current in, 1 or 2 (M6 H3b): two blend half a cycle apart
+    /// so the ride never visibly starts over; one (Mobile-Low) starts over at each point's own time.
+    pub flow_phases: u8,
     /// The sea's grid (M6 H1b).
     pub ocean: OceanSettings,
 }
@@ -186,6 +199,7 @@ impl Default for WaterSettings {
             bed_band: true,
             waves: MAX_WAVES as u8,
             ocean: OceanSettings::default(),
+            flow_phases: 2,
         }
     }
 }
@@ -193,6 +207,9 @@ impl Default for WaterSettings {
 impl WaterSettings {
     /// The most ripple layers.
     pub const MAX_RIPPLE_LAYERS: u8 = 2;
+
+    /// The most phases running water's ripples ride in.
+    pub const MAX_FLOW_PHASES: u8 = 2;
 
     /// Checks every knob is in its range, returning the field and what is wrong.
     pub fn validate(&self) -> Result<(), (&'static str, &'static str)> {
@@ -212,6 +229,9 @@ impl WaterSettings {
         if !(ocean.spacing > 0.0 && ocean.spacing <= 16.0) {
             return Err(("water.ocean.spacing", "must be over 0 and at most 16 m"));
         }
+        if !(1..=Self::MAX_FLOW_PHASES).contains(&self.flow_phases) {
+            return Err(("water.flow_phases", "must be 1 or 2"));
+        }
         Ok(())
     }
 
@@ -221,7 +241,7 @@ impl WaterSettings {
     }
 
     /// The surface pipeline's constants, for a renderer that runs the scene prepass if `prepass`.
-    fn constants(self, prepass: bool) -> [(&'static str, f64); 6] {
+    fn constants(self, prepass: bool) -> [(&'static str, f64); 7] {
         let flag = |on: bool| if on { 1.0 } else { 0.0 };
         [
             (override_constant::SCENE_DEPTH, flag(self.scene_depth && prepass)),
@@ -233,19 +253,20 @@ impl WaterSettings {
             (override_constant::SPARKLES, flag(self.sparkles)),
             (override_constant::BED_BAND, flag(self.bed_band)),
             (override_constant::WAVES, self.wave_count() as f64),
+            (override_constant::FLOW_PHASES, f64::from(self.flow_phases.clamp(1, Self::MAX_FLOW_PHASES))),
         ]
     }
 
     /// The sea's grid pipelines' constants: the surface's, its waves none where the tier's sea lies flat, and the
     /// rings' squares a side.
-    fn grid_constants(self, prepass: bool) -> [(&'static str, f64); 7] {
-        let mut constants = [("", 0.0); 7];
+    fn grid_constants(self, prepass: bool) -> [(&'static str, f64); 8] {
+        let mut constants = [("", 0.0); 8];
         let surface = self.constants(prepass);
-        constants[..6].copy_from_slice(&surface);
+        constants[..7].copy_from_slice(&surface);
         if !self.ocean.waves {
             constants[5].1 = 0.0;
         }
-        constants[6] = (override_constant::OCEAN_CELLS, f64::from(self.ocean.cells));
+        constants[7] = (override_constant::OCEAN_CELLS, f64::from(self.ocean.cells));
         constants
     }
 }
@@ -280,6 +301,8 @@ pub struct WaterStats {
     /// The distinct vertices those draws stand, a side's worth: the rings' lattices without their holes and the
     /// skirt's far points.
     pub grid_vertices: u64,
+    /// Drawn bodies whose water runs (M6 H3b): a river's, whose info texture holds a current.
+    pub flowing: u32,
 }
 
 /// One body's uniforms (`water.wgsl`'s `WaterBody`).
@@ -289,10 +312,16 @@ pub(crate) struct GpuWaterBody {
     params: WaterParams,
     /// xy: the info texture's origin (x, z); zw: one over its width and height in metres.
     info: [f32; 4],
-    /// x: how far the drawn surface runs onto land, metres; y: the sea's height (M6 H1b).
+    /// x: how far the drawn surface runs onto land, metres; y: the sea's height (M6 H1b); zw: 0.
     shape: [f32; 4],
     /// x: its probe among those shown, or [`NO_PROBE`].
     probe: [u32; 4],
+    /// Running water (M6 H3b): x its info texture's flow scale, metres a second (0 for still water, which draws
+    /// none of it); y its falls, as a float; z, w where its current comes to rest along it, metres
+    /// ([`WaterLook::rest`]; w 0 for nowhere).
+    flow: [f32; 4],
+    /// Each fall's lip and foot along the river (the ribbon's `v`) and its width at each, metres.
+    falls: [[f32; 4]; MAX_FALLS],
 }
 
 /// A body's surface as the renderer takes it: a cooked `.swater`'s mesh and info texture
@@ -316,6 +345,46 @@ pub struct WaterInfo<'a> {
     pub width: u32,
     pub height: u32,
     pub texels: &'a [[u8; 4]],
+    /// What B and A's full reach is, metres a second: 0 for still water, which draws no flow (M6 H3b).
+    pub flow_scale: f32,
+}
+
+/// One fall of a river as drawn (M6 H3b; `sapphire_zone::water::river::CookedFall`): where along the river its
+/// lip and foot are, in the metres its ribbon's `v` counts, and how wide the river is at each.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct WaterFall {
+    pub along: [f32; 2],
+    pub width: [f32; 2],
+}
+
+/// A body's falls ([`WaterLook::falls`]): at most [`MAX_FALLS`], downstream.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct WaterFalls {
+    falls: [WaterFall; MAX_FALLS],
+    count: u8,
+}
+
+impl WaterFalls {
+    /// The first [`MAX_FALLS`] of `falls`.
+    #[must_use]
+    pub fn new(falls: &[WaterFall]) -> Self {
+        let mut held = Self::default();
+        for (slot, fall) in held.falls.iter_mut().zip(falls) {
+            *slot = *fall;
+            held.count += 1;
+        }
+        held
+    }
+
+    #[must_use]
+    pub fn as_slice(&self) -> &[WaterFall] {
+        &self.falls[..usize::from(self.count)]
+    }
+
+    /// Each fall as the shader reads it: lip and foot along, their widths.
+    fn gpu(&self) -> [[f32; 4]; MAX_FALLS] {
+        self.falls.map(|fall| [fall.along[0], fall.along[1], fall.width[0], fall.width[1]])
+    }
 }
 
 /// A body uploaded ([`Renderer::upload_water`](crate::Renderer::upload_water)).
@@ -339,6 +408,13 @@ pub struct WaterLook {
     /// Whether it draws: a body of the zone on stage. A body of the zone a trip is bringing is uploaded
     /// unshown, and shown when the zone arrives.
     pub shown: bool,
+    /// A river's falls (M6 H3b), drawn where its water runs.
+    pub falls: WaterFalls,
+    /// Where a river's current comes to rest along it, `[from, to]` metres (the ribbon's `v`), to meet the still
+    /// water of the lake it ends in (M6 H3b, `sapphire_zone::water::river::rest_reach`): before it enters the
+    /// lake, or past a fall's foam at its mouth on into it, never over the foam; `[0, 0]` for a river that ends in
+    /// no lake, which runs to its end, and for one with no room to rest past its foam.
+    pub rest: [f32; 2],
 }
 
 /// What a body draws.
@@ -361,6 +437,8 @@ struct Body {
     look: WaterLook,
     /// The info texture's origin and size in metres.
     placement: [f32; 4],
+    /// Its info texture's flow scale: 0 for still water.
+    flow_scale: f32,
     info_bytes: u64,
     mesh_bytes: u64,
     /// Its group with the depth it reads, the two used last (the scene prepass's depth alternates frame by
@@ -604,6 +682,8 @@ pub(crate) struct Water {
     rings: Rings,
     /// The sea's share this frame (M6 H1a), 0 calm to 1 a storm's, which scales every body's waves.
     sea: f32,
+    /// Every body draws as still water ([`Self::set_still`]).
+    still: bool,
     /// The Gerstner waves a body sums on this tier ([`WaterSettings::waves`]).
     wave_limit: usize,
     stats: WaterStats,
@@ -713,6 +793,7 @@ impl Water {
             ocean: maker.settings.ocean,
             rings: Rings::default(),
             sea: 0.0,
+            still: false,
             wave_limit: maker.settings.wave_count(),
             stats: WaterStats::default(),
         }
@@ -723,6 +804,14 @@ impl Water {
     /// [`FramePacket::sea`]: crate::FramePacket::sea
     pub(crate) fn set_sea(&mut self, share: f32) {
         self.sea = share;
+    }
+
+    /// Draws every body as still water from the next prepared frame, or a river running again
+    /// ([`FramePacket::still_water`], M6 H3b).
+    ///
+    /// [`FramePacket::still_water`]: crate::FramePacket::still_water
+    pub(crate) fn set_still(&mut self, still: bool) {
+        self.still = still;
     }
 
     /// Whether its groups bind the scene prepass's depth.
@@ -892,13 +981,13 @@ impl Water {
         }
     }
 
-    /// Puts a body in `slot` drawing `surface` with `look`: its info texture's view, placement and bytes, and
-    /// its bounds and mesh's bytes.
+    /// Puts a body in `slot` drawing `surface` with `look`: its info texture's view, placement and bytes and its
+    /// flow scale (M6 H3b: 0 for still water), and its bounds and mesh's bytes.
     fn place(
         &mut self,
         slot: usize,
         surface: Surface,
-        (info, placement, info_bytes): (wgpu::TextureView, [f32; 4], u64),
+        (info, placement, info_bytes, flow_scale): (wgpu::TextureView, [f32; 4], u64, f32),
         (bounds, mesh_bytes): ((Vec3, Vec3), u64),
         look: WaterLook,
     ) -> WaterHandle {
@@ -918,6 +1007,7 @@ impl Water {
             bounds,
             look,
             placement,
+            flow_scale: if flow_scale.is_finite() { flow_scale.max(0.0) } else { 0.0 },
             info_bytes,
             mesh_bytes,
             groups: [None, None],
@@ -1002,7 +1092,7 @@ impl Water {
         Ok(self.place(
             slot,
             Surface::Mesh { vertices, indices, index_count },
-            (texture, placement, texels * 4),
+            (texture, placement, texels * 4, info.flow_scale),
             (surface.bounds, mesh_bytes),
             look,
         ))
@@ -1029,7 +1119,7 @@ impl Water {
         let texture = self.info_texture(queue, 1, 1, &[OPEN_SEA]);
         // One texel over everything: the sampler clamps.
         let level = Vec3::new(0.0, height, 0.0);
-        Ok(self.place(slot, Surface::Sea { height }, (texture, [0.0; 4], 4), ((level, level), 0), look))
+        Ok(self.place(slot, Surface::Sea { height }, (texture, [0.0; 4], 4, 0.0), ((level, level), 0), look))
     }
 
     /// The grid's indices and rings' buffer, unless they're made.
@@ -1115,6 +1205,7 @@ impl Water {
         self.stats.waves = 0;
         self.stats.grid_draws = 0;
         self.stats.grid_vertices = 0;
+        self.stats.flowing = 0;
         self.stats.shown = self.bodies.iter().flatten().filter(|body| body.look.shown).count() as u32;
         let Some((eye, clip_from_world, size)) = camera else { return };
         let mut sea_drawn = false;
@@ -1189,11 +1280,23 @@ impl Water {
             self.stats.bound_pixels += pixels;
             self.stats.waves += params.waves.wave_count() as u32;
             let height = sea.unwrap_or(0.0);
+            let flowing = body.flow_scale > 0.0 && !self.still;
+            self.stats.flowing += u32::from(flowing);
+            // Still water draws no fall: a fall is where a river runs.
+            let (falls, flow) = if flowing {
+                let [from, to] = body.look.rest.map(|value| value.max(0.0));
+                let falls = body.look.falls;
+                (falls, [body.flow_scale, f32::from(falls.count), from.min(to), to])
+            } else {
+                (WaterFalls::default(), [0.0; 4])
+            };
             let uniforms = GpuWaterBody {
                 params,
                 info: body.placement,
                 shape: [body.look.shore_margin.max(0.0), height, 0.0, 0.0],
                 probe: [body.look.probe.unwrap_or(NO_PROBE), 0, 0, 0],
+                flow,
+                falls: falls.gpu(),
             };
             queue.write_buffer(&body.uniforms, 0, bytemuck::bytes_of(&uniforms));
         }
@@ -1491,7 +1594,8 @@ mod tests {
                 let water = tier.render_settings().water;
                 let constants = water.grid_constants(true);
                 assert_eq!(constants[..5], water.constants(true)[..5], "{:?}", tier.id);
-                assert_eq!(constants[6], ("OCEAN_CELLS", f64::from(water.ocean.cells)), "{:?}", tier.id);
+                assert_eq!(constants[6], water.constants(true)[6], "{:?}", tier.id);
+                assert_eq!(constants[7], ("OCEAN_CELLS", f64::from(water.ocean.cells)), "{:?}", tier.id);
                 let summed = if water.ocean.waves { water.wave_count() } else { 0 };
                 assert_eq!(constants[5], ("WATER_WAVES", summed as f64), "{:?}", tier.id);
                 let OceanSettings { rings, cells, spacing, waves } = water.ocean;
@@ -1501,6 +1605,240 @@ mod tests {
         assert_eq!(grids, [(7, 64, 0.5, true), (6, 48, 0.5, true), (5, 32, 1.0, true), (4, 16, 1.0, false)]);
         // Desktop-High's rings reach about a kilometre each way.
         assert_eq!(OceanSettings::default().reach(), 1024.0);
+    }
+
+    /// Running water rides in two phases on every tier but Mobile-Low, which rides in one (M6 H3b); none or three
+    /// is refused, and the count is the pipeline's `WATER_FLOW_PHASES`.
+    #[test]
+    fn the_tiers_ride_running_water_in_one_or_two_phases() {
+        for phases in [0, 3] {
+            let settings = WaterSettings { flow_phases: phases, ..WaterSettings::default() };
+            assert_eq!(settings.validate().unwrap_err().0, "water.flow_phases");
+        }
+        let one = WaterSettings { flow_phases: 1, ..WaterSettings::default() };
+        assert_eq!(one.constants(true)[6], ("WATER_FLOW_PHASES", 1.0));
+        for tier in crate::quality::TierTable::shipped().tiers() {
+            let phases = tier.render_settings().water.flow_phases;
+            let expected = if tier.id == crate::quality::TierId::MobileLow { 1 } else { 2 };
+            assert_eq!(phases, expected, "{:?}", tier.id);
+        }
+    }
+
+    /// Running water's ride (M6 H3b) is a function of the shaders' clock alone, which a walk of 90 frames at 30 a
+    /// second and one of 180 at 60 bring to one time (so the ride, read on the GPU, is the same: this shows the
+    /// clock's wrap, not the renderer's frames); the two phases' shares add to 1 at every time, so the blend never
+    /// dims, and each phase starts over where its share is 0.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn running_water_rides_alike_at_two_frame_rates() {
+        use sapphire_assets::material::shader_time;
+
+        let text = shaders::ShaderFile::Water.compiled_in();
+        let start = text.find("fn water_ride(").expect("water_ride");
+        let end = text[start..].find("\n}\n").expect("its end") + start + 3;
+        let expression = "vec4<f32>(water_ride(input.x, input.y, input.z, input.w, 0u), \
+            water_ride(input.x, input.y, input.z, input.w, 1u))";
+        let walk = |rate: u32, frames: u32| {
+            let mut seconds = 1234.5f64;
+            for _ in 0..frames {
+                seconds += 1.0 / f64::from(rate);
+            }
+            shader_time(seconds)
+        };
+        let (thirty, sixty) = (walk(30, 90), walk(60, 180));
+        assert_eq!(thirty, sixty, "the clock reached the same time");
+        let flow = |time: f32| [time, 0.5, 2.5, 0.37];
+        let rides =
+            shaders::evaluate_on_gpu(&text[start..end], None, expression, &[flow(thirty), flow(sixty)]);
+        assert_eq!(rides[0], rides[1]);
+        let times: Vec<[f32; 4]> = (0..64).map(|step| flow(step as f32 * 0.0625)).collect();
+        for (input, [ride, share, other_ride, other_share]) in
+            times.iter().zip(shaders::evaluate_on_gpu(&text[start..end], None, expression, &times))
+        {
+            assert!((share + other_share - 1.0).abs() < 1e-5, "{input:?}");
+            // Each rides at most half a cycle's reach either way: 2.5 m/s over 2 s.
+            assert!(ride.abs() <= 2.5 + 1e-4 && other_ride.abs() <= 2.5 + 1e-4, "{input:?}");
+            // A phase at its reach's end has no share: it starts over unseen.
+            if ride.abs() > 2.4 {
+                assert!(share < 0.05, "{input:?}: {share}");
+            }
+        }
+    }
+
+    /// The running-water phases' shader functions (M6 H3b), with the constants they read, for a test to evaluate.
+    fn phase_functions() -> String {
+        let text = shaders::ShaderFile::Water.compiled_in();
+        let function = |name: &str| {
+            let start = text.find(&format!("fn {name}(")).expect(name);
+            let end = text[start..].find("\n}\n").expect("its end") + start + 3;
+            &text[start..end]
+        };
+        let line = |name: &str| {
+            let start = text.find(&format!("const {name}:")).expect(name);
+            let end = text[start..].find('\n').expect("its end") + start + 1;
+            &text[start..end]
+        };
+        [
+            line("WATER_RIDE_STILL"),
+            line("WATER_PHASE_JUMP"),
+            line("WATER_CLOSE_LEAST"),
+            "const WATER_FLOW_PHASES: u32 = 2u;\n",
+            function("water_step"),
+            function("water_ride"),
+            function("water_rest"),
+            function("water_close_reach"),
+            function("water_phase_weight"),
+            function("water_phase_close"),
+            function("water_phase_jump"),
+        ]
+        .concat()
+    }
+
+    /// Slow running water never pops (M6 H3b): at every speed up to a running river's, from at rest through the
+    /// slowest the crossfade shows, a 1/256 s step moves the blended pattern by at most three times what the current
+    /// carries it in that step (the step's ride, and a phase starting over at a share of at most a step's), so no
+    /// phase starting over shows; and below `WATER_RIDE_STILL` the two phases read one pattern, apart by at most
+    /// their jump and a whole reach, both closing with the speed, so at rest they're one.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn slow_running_water_never_pops_as_a_phase_starts_over() {
+        let source = phase_functions();
+        let offset = |phase: u32| {
+            format!(
+                "vec2<f32>(0.0, -water_ride(input.x, input.y, input.z, input.w, {phase}u).x) + \
+                 water_phase_jump(water_phase_close(input.z, 1.0), {phase}u)"
+            )
+        };
+        let offsets = format!("vec4<f32>({}, {})", offset(0), offset(1));
+        let weights = "vec4<f32>(water_phase_weight(water_ride(input.x, input.y, input.z, input.w, 0u)), \
+            water_phase_weight(water_ride(input.x, input.y, input.z, input.w, 1u)), 0.0, 0.0)";
+        let (rate, step, still, jump) = (0.5f32, 1.0f32 / 256.0, 0.25f32, [1.37f32, 2.61]);
+        for speed in [0.0f32, 0.0625, 0.125, 0.2, 0.25, 1.0, 2.5] {
+            let inputs: Vec<[f32; 4]> = (0..1024).map(|at| [at as f32 * step, rate, speed, 0.37]).collect();
+            let places = shaders::evaluate_on_gpu(&source, None, &offsets, &inputs);
+            let shares = shaders::evaluate_on_gpu(&source, None, weights, &inputs);
+            for at in 1..inputs.len() {
+                let (before, after) = (places[at - 1], places[at]);
+                let moved = |phase: usize| {
+                    let at = 2 * phase;
+                    (after[at] - before[at]).hypot(after[at + 1] - before[at + 1])
+                };
+                // A phase moves by its ride's step, or starts over, jumping its reach (speed / rate), at a share of
+                // at most a step's (2 rate step): never more than twice the step's ride on top.
+                let pop: f32 =
+                    (0..2).map(|phase| shares[at - 1][phase].min(shares[at][phase]) * moved(phase)).sum();
+                assert!(pop <= 3.0 * speed * step + 1e-4, "{speed} m/s at {:?}: {pop}", inputs[at]);
+            }
+            if speed < still {
+                let close = (jump[0].hypot(jump[1]) / still + 1.0 / rate) * speed + 1e-4;
+                for (input, place) in inputs.iter().zip(&places) {
+                    let apart = (place[2] - place[0]).hypot(place[3] - place[1]);
+                    assert!(apart <= close, "{speed} m/s at {input:?}: {apart} m apart");
+                }
+            }
+        }
+    }
+
+    /// A river coming to rest keeps its phases' patterns whole (M6 H3b): through its rest reach, for the nature
+    /// river's 0.65 m/s over 24 m, a 3 m/s river over 24 m, 2 m/s over the 12 m least rest past a fall, a slow
+    /// river's 1.2 m/s over its 6 m least, and short rivers with no fall resting over half the way to their lake,
+    /// 1.5 m/s over 9.2 m and 1 m/s over 5 m, the second phase's jump closing stretches its pattern along the river
+    /// by at most 0.35 of a metre a metre, and each phase's pattern where it shows, its ride's own slowing too, never
+    /// folds or squeezes past 0.4, at several times. The jump closes by its closing reach's share, which eases over
+    /// 12 m at the least; closing it by the rested speed, which falls below 0.25 m/s over a few metres, would warp
+    /// the nature river's by 0.42 and fold a fast river's, and closing it over a short rest would fold a short one's.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn a_rivers_phases_keep_their_pattern_as_it_comes_to_rest() {
+        let source = phase_functions()
+            + "fn place_of(v: f32, time: f32, base: f32, reach: f32, phase: u32) -> vec2<f32> {
+    let kept = water_rest(vec2<f32>(100.0 - reach, 100.0), v);
+    let ride = water_ride(time, 0.5, base * kept, 0.37, phase);
+    let closing = water_rest(water_close_reach(vec2<f32>(100.0 - reach, 100.0)), v);
+    let jump = water_phase_jump(water_phase_close(base, closing), phase);
+    return vec2<f32>(v - ride.x + jump.y, water_phase_weight(ride));
+}
+";
+        let expression = "vec4<f32>(place_of(input.x, input.y, input.z, input.w, 0u), \
+            place_of(input.x, input.y, input.z, input.w, 1u))";
+        let jump = "vec4<f32>(water_phase_jump(water_phase_close(input.z, \
+            water_rest(water_close_reach(vec2<f32>(100.0 - input.w, 100.0)), input.x)), 1u).y, 0.0, 0.0, 0.0)";
+        let step = 1.0f32 / 32.0;
+        // The nature river; fast water over 24 m and the least past a fall; a slow river's least past a fall, 6 m;
+        // and short rivers with no fall, resting over half the way to their lake: the zone test's brook, 9.2 m, and
+        // a 10 m river, 5 m.
+        for (base, reach) in
+            [(0.65f32, 24.0f32), (3.0, 24.0), (2.0, 12.0), (1.2, 6.0), (1.5, 9.2), (1.0, 5.0)]
+        {
+            for time in [0.0f32, 0.55, 1.1, 1.7] {
+                let first = 100.0 - reach.max(12.0) - 2.0;
+                let inputs: Vec<[f32; 4]> = (0..((reach.max(12.0) + 3.0) / step) as u32)
+                    .map(|at| [first + at as f32 * step, time, base, reach])
+                    .collect();
+                let places = shaders::evaluate_on_gpu(&source, None, expression, &inputs);
+                let jumps = shaders::evaluate_on_gpu(&source, None, jump, &inputs);
+                for at in 1..inputs.len() {
+                    let warp = ((jumps[at][0] - jumps[at - 1][0]) / step).abs();
+                    assert!(
+                        warp <= 0.35,
+                        "{base} m/s over {reach} m at {:?}: the jump warps by {warp}",
+                        inputs[at]
+                    );
+                    let (before, after) = (places[at - 1], places[at]);
+                    for phase in [0, 2] {
+                        // Where a phase shows: a phase starting over has no share and may jump.
+                        if before[phase + 1].min(after[phase + 1]) < 0.05 {
+                            continue;
+                        }
+                        let stretch = (after[phase] - before[phase]) / step;
+                        assert!(
+                            (0.4..=1.7).contains(&stretch),
+                            "{base} m/s over {reach} m at {:?}, phase {}: {stretch}",
+                            inputs[at],
+                            phase / 2,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// The shader's running-water constants are the renderer's and the river cook's (M6 H3b): its falls, the rapids'
+    /// thresholds, the score a site is kept at and a fall's foot band, so the drawn foam and the cooked sites agree,
+    /// and a river's rest starts past the foam it draws.
+    #[test]
+    fn the_shaders_running_water_constants_are_the_cooks() {
+        use sapphire_zone::water::river::{
+            FLOW_JOIN_LEAST, FOOT_BAND, FOOT_SHARE, RAPIDS_DEEP, RAPIDS_FAR, RAPIDS_FAST, RAPIDS_MIN,
+            RAPIDS_NEAR, RAPIDS_SHALLOW, RAPIDS_SLOW,
+        };
+        let source = shaders::ShaderFile::Water.compiled_in();
+        for constant in [
+            format!("const WATER_MAX_FALLS: u32 = {MAX_FALLS}u;"),
+            format!("const WATER_RAPIDS_SLOW: f32 = {RAPIDS_SLOW:?};"),
+            format!("const WATER_RAPIDS_FAST: f32 = {RAPIDS_FAST:?};"),
+            format!("const WATER_RAPIDS_DEEP: f32 = {RAPIDS_DEEP:?};"),
+            format!("const WATER_RAPIDS_SHALLOW: f32 = {RAPIDS_SHALLOW:?};"),
+            format!("const WATER_RAPIDS_FAR: f32 = {RAPIDS_FAR:?};"),
+            format!("const WATER_RAPIDS_NEAR: f32 = {RAPIDS_NEAR:?};"),
+            format!("const WATER_RAPIDS_KEPT: f32 = {RAPIDS_MIN:?};"),
+            format!("const WATER_FOOT_BAND: f32 = {FOOT_BAND:?};"),
+            format!("const WATER_FOOT_SHARE: f32 = {FOOT_SHARE:?};"),
+            format!("const WATER_CLOSE_LEAST: f32 = {FLOW_JOIN_LEAST:?};"),
+            format!("falls: array<vec4<f32>, {MAX_FALLS}>,"),
+        ] {
+            assert!(source.contains(&constant), "{constant}");
+        }
+    }
+
+    #[test]
+    fn a_body_holds_its_first_falls() {
+        let fall = |at: f32| WaterFall { along: [at, at + 3.0], width: [8.0, 10.0] };
+        let many: Vec<WaterFall> = (0..6).map(|index| fall(index as f32 * 10.0)).collect();
+        let held = WaterFalls::new(&many);
+        assert_eq!(held.as_slice(), &many[..MAX_FALLS]);
+        assert_eq!(held.gpu()[1], [10.0, 13.0, 8.0, 10.0]);
+        assert!(WaterFalls::new(&[]).as_slice().is_empty());
     }
 
     #[test]

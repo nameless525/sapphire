@@ -25,6 +25,16 @@
 // - **Ripples:** a normal map read at two sizes scrolling two ways (`WATER_RIPPLE_LAYERS`, one on Mobile-Low), or
 //   with none bound, the renderer's own gradient noise; then the waves' slope (`water_wave_slope`) and the live
 //   rings' slopes (`rings.wgsl`).
+// - **Running water** (M6 H3b): where the body's info texture holds a current (its flow scale, `flow.x`, above 0:
+//   a river's), the ripples ride it along the ribbon's `v` at the current's speed (B and A's length), in
+//   `WATER_FLOW_PHASES` phases half a cycle apart, each point's start moved by a slow noise so the stretch never
+//   starts over at once (`water_ride`); where the river ends in a lake its speed comes to rest before it enters
+//   the lake, or past a fall's foam at its mouth on into it (`flow.zw`), and the phases close on one pattern over
+//   at least `WATER_CLOSE_LEAST` metres ending where the rest ends, so the ripples meet the lake's still ones.
+//   Foam gathers where it runs fast and shallow near the shore or a rock, by the river cook's thresholds
+//   (`water_rapids`), and each fall (`water_body.falls`, the cook's lip and foot along the river) draws streaks
+//   riding down its face and foam bands at its lip and its foot. Still water takes none of it: a lake's pixels
+//   are as they were.
 // - **Light:** the bands lit by the key light (its cascades' shadow, tinted) and the frame's ambient; the sun's
 //   highlight; **sparkles**, footprint-sized glints of the sun, one a world cell where its hash passes the
 //   threshold, their edges filtered over the pixel's footprint so a turn of the camera moves their light little
@@ -64,6 +74,38 @@ const WATER_TWINKLE: f32 = 0.5;
 const WATER_SPARKLE_LOBE: f32 = 64.0;
 // Air into water's index ratio, and the critical angle's cosine past which the underside reflects whole.
 const WATER_IOR: f32 = 1.33;
+// The most falls a body draws (`water::MAX_FALLS`).
+const WATER_MAX_FALLS: u32 = 4u;
+// The river cook's rapids thresholds (`sapphire_zone::water::river`'s `RAPIDS_SLOW` to `RAPIDS_NEAR`): a current's
+// speed, metres a second; the bed's depth, metres; the distance to the shore or a rock, metres.
+const WATER_RAPIDS_SLOW: f32 = 1.5;
+const WATER_RAPIDS_FAST: f32 = 4.0;
+const WATER_RAPIDS_DEEP: f32 = 1.5;
+const WATER_RAPIDS_SHALLOW: f32 = 0.3;
+const WATER_RAPIDS_FAR: f32 = 3.0;
+const WATER_RAPIDS_NEAR: f32 = 0.5;
+// The score the river cook keeps a rapids site at (`RAPIDS_MIN`): the drawn foam ramps in from half of it to twice
+// it, so a strong site lies in foam and a weak one in a little.
+const WATER_RAPIDS_KEPT: f32 = 0.2;
+// Below what speed, metres a second, the phases close on one pattern (`water_phase_close`), so the crossfade's
+// dimming fades as the water nears rest, and still water reads one pattern, unmoving.
+const WATER_RIDE_STILL: f32 = 0.25;
+// Over how many metres at the least the phases close on one pattern where a river comes to rest, ending where its
+// rest ends (`water_close_reach`), so a short rest doesn't warp the second phase's (`sapphire_zone`'s
+// `FLOW_JOIN_LEAST`). The reach may begin on a fall's foam or before the river's start, closing the phases a
+// little early there, smoothly.
+const WATER_CLOSE_LEAST: f32 = 12.0;
+// How wide the noise that moves each point's start of a ride is, metres: wide, so a ride hardly bends the ripples.
+const WATER_RIDE_NOISE: f32 = 24.0;
+// How far apart a second phase's ripples are read, metres, so the two phases never show the same ripples while
+// the water runs.
+const WATER_PHASE_JUMP: vec2<f32> = vec2<f32>(1.37, 2.61);
+// How long a fall's lip band reaches either side of it, and its foot's band past its foot at the least, metres, or
+// that share of the foot's width where further (`sapphire_zone::water::river`'s `FOOT_BAND` and `FOOT_SHARE`, which
+// start a river's rest past it).
+const WATER_LIP_BAND: f32 = 0.6;
+const WATER_FOOT_BAND: f32 = 2.5;
+const WATER_FOOT_SHARE: f32 = 0.3;
 
 // Whether the frame's scene prepass depth is read (the desktops).
 override WATER_SCENE_DEPTH: bool = false;
@@ -79,8 +121,10 @@ override WATER_BED_BAND: bool = false;
 override WATER_WAVES: u32 = 4u;
 // The sea's grid's squares a ring side (M6 H1b; `OceanSettings::cells`).
 override OCEAN_CELLS: u32 = 64u;
+// The phases running water's ripples ride in, 1 or 2 (M6 H3b; `WaterSettings::flow_phases`).
+override WATER_FLOW_PHASES: u32 = 2u;
 
-// One body's uniforms (`water::GpuWaterBody`). 416 bytes.
+// One body's uniforms (`water::GpuWaterBody`). 512 bytes.
 struct WaterBody {
     params: WaterParams,
     // xy: the info texture's origin (x, z), metres; zw: one over its width and its height, metres.
@@ -89,6 +133,13 @@ struct WaterBody {
     shape: vec4<f32>,
     // x: the body's reflection probe, its place among the probes shown, or `NO_WATER_PROBE`; yzw: 0.
     probe: vec4<u32>,
+    // Running water (M6 H3b): x the info texture's flow scale, metres a second (0 for still water, which draws
+    // none of it); y its falls, as a float; z, w where its current comes to rest along it (the ribbon's `v`), w 0
+    // for nowhere: a river ending in no lake runs to its end.
+    flow: vec4<f32>,
+    // Each fall (M6 H3b): x, y its lip's and its foot's place along the river (the ribbon's `v`), metres; z, w
+    // the river's width at each.
+    falls: array<vec4<f32>, 4>,
 }
 
 @group(2) @binding(0) var<uniform> water_body: WaterBody;
@@ -156,10 +207,12 @@ fn vs_ocean(@builtin(vertex_index) index: u32, @location(0) ring: vec4<f32>) -> 
     return out;
 }
 
-// What the body's info texture says at a point: the bed's depth and the signed shore distance, metres.
+// What the body's info texture says at a point: the bed's depth and the signed shore distance, metres, and the
+// current, (x, z) metres a second.
 struct WaterInfo {
     depth: f32,
     shore: f32,
+    flow: vec2<f32>,
 }
 
 fn water_info_at(ground: vec2<f32>) -> WaterInfo {
@@ -168,6 +221,7 @@ fn water_info_at(ground: vec2<f32>) -> WaterInfo {
     var info: WaterInfo;
     info.depth = texel.r * 255.0 * WATER_DEPTH_STEP;
     info.shore = (texel.g * 255.0 - WATER_SIGNED_ZERO) * WATER_SHORE_STEP;
+    info.flow = (texel.ba * 255.0 - WATER_SIGNED_ZERO) / 127.0 * water_body.flow.x;
     return info;
 }
 
@@ -223,6 +277,176 @@ fn water_noise_slope(p: vec2<f32>, salt: u32) -> vec2<f32> {
     let c = water_hash(cell + vec2<i32>(0, 1), salt);
     let d = water_hash(cell + vec2<i32>(1, 1), salt);
     return du * vec2<f32>(b - a + (a - b - c + d) * u.y, c - a + (a - b - c + d) * u.x);
+}
+
+// Value noise at `p`, 0 to 1, quintic between lattice points.
+fn water_value_noise(p: vec2<f32>, salt: u32) -> f32 {
+    let cell = vec2<i32>(floor(p));
+    let f = fract(p);
+    let u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    let a = water_hash(cell, salt);
+    let b = water_hash(cell + vec2<i32>(1, 0), salt);
+    let c = water_hash(cell + vec2<i32>(0, 1), salt);
+    let d = water_hash(cell + vec2<i32>(1, 1), salt);
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+// Running water's ride (M6 H3b): how far phase `phase`'s ripples have ridden the current downstream at `time`,
+// metres, at `speed` metres a second, `rate` cycles a second, a point whose start the noise moves by `start` of
+// a cycle; and its share of the blend, rising from 0 as it starts over to 1 half a cycle on. Each phase rides
+// from half a cycle upstream to half a cycle down, so a ride bends the ripples least where it shows most. The
+// time is the shaders' clock, so two frame rates at one time ride alike; the rate is whole cycles an hour.
+fn water_ride(time: f32, rate: f32, speed: f32, start: f32, phase: u32) -> vec2<f32> {
+    let t = fract(rate * time + start + 0.5 * f32(phase));
+    let reach = speed / max(rate, 1e-4);
+    return vec2<f32>((t - 0.5) * reach, 1.0 - abs(2.0 * t - 1.0));
+}
+
+// How much of its current a river keeps `v` metres along it (M6 H3b), 1 to 0: all of it, or easing to none over
+// `rest`, `[from, to]` (`water_body.flow.zw`), where it ends in a lake, so its ripples meet the lake's still ones
+// at rest; `to` 0 for none.
+fn water_rest(rest: vec2<f32>, v: f32) -> f32 {
+    return select(1.0, 1.0 - water_step(rest.x, rest.y, v), rest.y > 0.0);
+}
+
+// The reach a river's phases close over as it comes to rest over `rest` (M6 H3b): the rest, or where that's shorter
+// than `WATER_CLOSE_LEAST`, that much ending where it ends. A jump closing over a few metres would stretch or fold
+// the second phase's pattern. It may begin on a fall's foam or before the river's start, closing the phases a
+// little early there, smoothly.
+fn water_close_reach(rest: vec2<f32>) -> vec2<f32> {
+    return vec2<f32>(min(rest.x, rest.y - WATER_CLOSE_LEAST), rest.y);
+}
+
+// How far a pixel's phases stand apart (M6 H3b), 0 to 1 of `WATER_PHASE_JUMP`: by its ridden speed before the
+// rest, `base`, below `WATER_RIDE_STILL`, and by `kept`, its share of its closing reach (`water_close_reach`).
+// Never by the rested speed itself: it falls over a few metres where a fast river comes to rest, and a jump
+// closing by it would stretch or fold the second phase's pattern there; the closing reach's share eases over 12 m
+// at the least, and `base` changes only from one river point to the next.
+fn water_phase_close(base: f32, kept: f32) -> f32 {
+    return saturate(base / WATER_RIDE_STILL) * kept;
+}
+
+// A phase's share of the blend (M6 H3b): one phase alone (Mobile-Low) is read whole; two blend by their shares,
+// which add to 1, so a phase starting over has none at any speed.
+fn water_phase_weight(ride: vec2<f32>) -> f32 {
+    return select(ride.y, 1.0, WATER_FLOW_PHASES == 1u);
+}
+
+// How far from the first phase's place a phase reads its pattern (M6 H3b), metres: `WATER_PHASE_JUMP` apart
+// while the water runs, closing to 0 with `close` (`water_phase_close`), so slow and resting water's phases show
+// one pattern a ride apart (a ride's reach, the speed over the rate, falls to 0 with the speed), its crossfade's
+// dimming fading as it nears rest; a phase starting over has no share, so the jump closing never pops.
+fn water_phase_jump(close: f32, phase: u32) -> vec2<f32> {
+    return f32(phase) * close * WATER_PHASE_JUMP;
+}
+
+// The ripples' slope at running water: each phase's layers read where its ride has carried them, blended.
+// `speed` is the ridden speed, `start` the ride's start noise at the pixel, `close` how far its phases stand apart.
+fn water_ridden_ripples(
+    in: WaterVaryings,
+    uv_dx: vec2<f32>,
+    uv_dy: vec2<f32>,
+    speed: f32,
+    start: f32,
+    close: f32,
+) -> vec2<f32> {
+    let params = water_body.params;
+    var slope = vec2<f32>(0.0);
+    var weights = 0.0;
+    for (var phase = 0u; phase < WATER_FLOW_PHASES; phase++) {
+        let ride = water_ride(frame.time.x, params.flow.y, speed, start, phase);
+        let weight = water_phase_weight(ride);
+        let uv = in.uv - vec2<f32>(0.0, ride.x) + water_phase_jump(close, phase);
+        var layers = water_ripple(uv, params.ripple_sizes.x, params.ripple_scroll.xy, 0u, uv_dx, uv_dy);
+        if WATER_RIPPLE_LAYERS > 1u {
+            layers += water_ripple(uv, params.ripple_sizes.y, params.ripple_scroll.zw, 1u, uv_dx, uv_dy);
+        }
+        slope += weight * layers;
+        weights += weight;
+    }
+    return slope / max(weights, 1e-4);
+}
+
+// How much the rapids' score is at a point (the river cook's `rapids` rule, by `RAPIDS_*`): the current's speed
+// times the bed's shallowness times nearness to the shore or a rock, each 0 to 1. The cook asks for a solid
+// standing in the water; the info texture's shore distance can't tell a rock from a bank, so a fast, shallow
+// bank foams too, and a strong site lies in foam.
+fn water_rapids(speed: f32, depth: f32, shore: f32) -> f32 {
+    let fast = saturate((speed - WATER_RAPIDS_SLOW) / (WATER_RAPIDS_FAST - WATER_RAPIDS_SLOW));
+    let shallow = saturate((WATER_RAPIDS_DEEP - depth) / (WATER_RAPIDS_DEEP - WATER_RAPIDS_SHALLOW));
+    let near = saturate((WATER_RAPIDS_FAR - shore) / (WATER_RAPIDS_FAR - WATER_RAPIDS_NEAR));
+    return fast * shallow * near;
+}
+
+// Foam's broken pattern riding the current, 0 to 1: value noise stretched along the flow, each phase read where
+// its ride has carried it, blended as the ripples are; the second phase's own noise closes on the first's with
+// `close`, as its jump does.
+fn water_ridden_noise(uv: vec2<f32>, speed: f32, start: f32, close: f32, scale: vec2<f32>, salt: u32) -> f32 {
+    let rate = water_body.params.flow.y;
+    var noise = 0.0;
+    var weights = 0.0;
+    for (var phase = 0u; phase < WATER_FLOW_PHASES; phase++) {
+        let ride = water_ride(frame.time.x, rate, speed, start, phase);
+        let weight = water_phase_weight(ride);
+        let at = (uv - vec2<f32>(0.0, ride.x) + water_phase_jump(close, phase)) * scale;
+        var value = water_value_noise(at, salt + phase);
+        if phase > 0u && close < 1.0 {
+            value = mix(water_value_noise(at, salt), value, close);
+        }
+        noise += weight * value;
+        weights += weight;
+    }
+    return noise / max(weights, 1e-4);
+}
+
+// 1 from `before` metres ahead of `at` along `v` to `after` past it, easing out over half a metre either side.
+fn water_band_at(v: f32, at: f32, before: f32, after: f32) -> f32 {
+    return water_step(at - before - 0.5, at - before, v) * (1.0 - water_step(at + after, at + after + 0.5, v));
+}
+
+// The foam running water gathers at a pixel (M6 H3b), 0 to 1: its rapids' and its falls' (the streaks down a
+// fall's face, the bands at its lip and its foot), riding the current. `uv` is the ribbon's (across, along);
+// `current` the current's speed, `start` the ride's start noise, `close` how far its phases stand apart. Each
+// noise is read only where it shows.
+fn water_running_foam(info: WaterInfo, uv: vec2<f32>, current: f32, start: f32, close: f32) -> f32 {
+    let params = water_body.params;
+    let speed = current * params.flow.x;
+    // Rapids: the cook's score, ramping in from half what it keeps, broken by foam riding the current.
+    let score = water_rapids(current, info.depth, info.shore);
+    var foam = 0.0;
+    var broken = 0.0;
+    if score > 0.5 * WATER_RAPIDS_KEPT {
+        broken = water_ridden_noise(uv, speed, start, close, vec2<f32>(0.9, 0.35), 17u);
+        let kept = water_step(0.5 * WATER_RAPIDS_KEPT, 2.0 * WATER_RAPIDS_KEPT, score);
+        foam = params.flow.z * kept * water_step(0.3, 0.6, broken + score * 0.5);
+    }
+    // Falls: streaks down each face at the current's speed, a band at its lip and a broken one at its foot.
+    let count = min(u32(water_body.flow.y), WATER_MAX_FALLS);
+    var streaks = -1.0;
+    for (var index = 0u; index < count; index++) {
+        let fall = water_body.falls[index];
+        let width = max(mix(fall.z, fall.w, saturate((uv.y - fall.x) / max(fall.y - fall.x, 1e-3))), 1e-3);
+        let across = 1.0 - water_step(0.5 * width - 0.5, 0.5 * width + 0.25, abs(uv.x));
+        let face = water_band_at(uv.y, 0.5 * (fall.x + fall.y), 0.5 * (fall.y - fall.x), 0.5 * (fall.y - fall.x));
+        let lip = water_band_at(uv.y, fall.x, WATER_LIP_BAND, WATER_LIP_BAND);
+        let reach = max(WATER_FOOT_BAND, WATER_FOOT_SHARE * fall.w);
+        let foot_band = water_band_at(uv.y, fall.y, WATER_LIP_BAND, reach);
+        if across <= 0.0 || max(max(face, lip), foot_band) <= 0.0 {
+            continue;
+        }
+        // One streak pattern for every fall, read the first time a face shows.
+        if face > 0.0 && streaks < 0.0 {
+            streaks = water_ridden_noise(uv, speed, start, close, vec2<f32>(2.5, 0.25), 19u);
+        }
+        if foot_band > 0.0 && score <= 0.5 * WATER_RAPIDS_KEPT {
+            broken = water_ridden_noise(uv, speed, start, close, vec2<f32>(0.9, 0.35), 17u);
+        }
+        let fade = 1.0 - saturate((uv.y - fall.y) / reach);
+        let foot = foot_band * water_step(0.15, 0.45, broken * fade + 0.25 * fade);
+        let fall_foam = max(max(face * water_step(0.35, 0.7, max(streaks, 0.0)), lip), foot);
+        foam = max(foam, params.flow.w * fall_foam * across);
+    }
+    return saturate(foam);
 }
 
 // One ripple layer's slope at `uv` (metres along the surface's UV), drifting at `rate` repeats a second.
@@ -307,12 +531,30 @@ fn water_fogged(color: vec4<f32>, position: vec3<f32>) -> vec4<f32> {
     return result;
 }
 
-// The surface's slope at a pixel: the ripples, the waves and the live rings.
-fn water_slope(in: WaterVaryings, uv_dx: vec2<f32>, uv_dy: vec2<f32>) -> vec2<f32> {
+// Running water's ride at a pixel (M6 H3b): its current's speed, metres a second, coming to rest where the river
+// ends in a lake; its ride's start noise; and how far its phases stand apart (`water_phase_close`). Read only
+// where the body runs (`flow.x` above 0).
+fn water_running(info: WaterInfo, uv: vec2<f32>) -> vec3<f32> {
+    let base = length(info.flow);
+    let rest = water_body.flow.zw;
+    let kept = water_rest(rest, uv.y);
+    let closing = water_rest(water_close_reach(rest), uv.y);
+    let start = water_value_noise(uv / WATER_RIDE_NOISE, 13u);
+    return vec3<f32>(base * kept, start, water_phase_close(base * water_body.params.flow.x, closing));
+}
+
+// The surface's slope at a pixel: the ripples (riding the current on running water, `running` from
+// `water_running`), the waves and the live rings.
+fn water_slope(in: WaterVaryings, uv_dx: vec2<f32>, uv_dy: vec2<f32>, running: vec3<f32>) -> vec2<f32> {
     let params = water_body.params;
-    var slope = water_ripple(in.uv, params.ripple_sizes.x, params.ripple_scroll.xy, 0u, uv_dx, uv_dy);
-    if WATER_RIPPLE_LAYERS > 1u {
-        slope += water_ripple(in.uv, params.ripple_sizes.y, params.ripple_scroll.zw, 1u, uv_dx, uv_dy);
+    var slope: vec2<f32>;
+    if water_body.flow.x > 0.0 {
+        slope = water_ridden_ripples(in, uv_dx, uv_dy, running.x * params.flow.x, running.y, running.z);
+    } else {
+        slope = water_ripple(in.uv, params.ripple_sizes.x, params.ripple_scroll.xy, 0u, uv_dx, uv_dy);
+        if WATER_RIPPLE_LAYERS > 1u {
+            slope += water_ripple(in.uv, params.ripple_sizes.y, params.ripple_scroll.zw, 1u, uv_dx, uv_dy);
+        }
     }
     slope *= params.surface.y;
     slope += water_wave_slope(in.rest, frame.time.x);
@@ -347,7 +589,11 @@ fn fs_water(in: WaterVaryings) -> @location(0) vec4<f32> {
         depth = min(depth, through);
     }
 
-    let slope = water_slope(in, uv_dx, uv_dy);
+    var running = vec3<f32>(0.0);
+    if water_body.flow.x > 0.0 {
+        running = water_running(info, in.uv);
+    }
+    let slope = water_slope(in, uv_dx, uv_dy, running);
     let n = normalize(vec3<f32>(-slope.x, 1.0, -slope.y));
     let v = -dir;
     let n_dot_v = saturate(dot(n, v));
@@ -371,7 +617,10 @@ fn fs_water(in: WaterVaryings) -> @location(0) vec4<f32> {
     } else {
         band = water_band(params, depth, WATER_BED_BAND);
     }
-    let foam = water_foam(params, info.shore);
+    var foam = water_foam(params, info.shore);
+    if water_body.flow.x > 0.0 {
+        foam = max(foam, water_running_foam(info, in.uv, running.x, running.y, running.z));
+    }
     let diffuse_light = sun * saturate(dot(up, l)) + ambient_light(up);
     let body = mix(band, params.foam.rgb, foam) * diffuse_light;
     let cover = max(water_alpha(params, depth), foam);
@@ -422,7 +671,11 @@ fn fs_water_underside(in: WaterVaryings) -> @location(0) vec4<f32> {
     let offset = in.world_position - view.position.xyz;
     let distance = max(length(offset), 1e-6);
     let dir = offset / distance;
-    let slope = water_slope(in, uv_dx, uv_dy);
+    var running = vec3<f32>(0.0);
+    if water_body.flow.x > 0.0 {
+        running = water_running(water_info_at(in.world_position.xz), in.uv);
+    }
+    let slope = water_slope(in, uv_dx, uv_dy, running);
     // Seen from below, the surface's normal looks down.
     let n = normalize(vec3<f32>(slope.x, -1.0, slope.y));
     let cos_in = saturate(dot(-dir, n));

@@ -840,6 +840,98 @@ impl WaterVolume for CookedWaterVolume {
     }
 }
 
+/// Where the river `id` among `volumes` enters the lake it ends in and where it ends (M6 H3b), `[enters, ends]`, in
+/// metres across the ground from its first point (its ribbon's `v`), or `None` where it ends in no lake. It ends in
+/// a lake whose outline holds its last point, or failing one, a lake whose outline comes within half the river's
+/// width there of it, since its ribbon reaches that far past its end; it enters where its line last crosses into
+/// that outline, or at its last point where that stops short of it or no crossing is found. Only there does its
+/// current come to rest ([`river::rest_reach`]); a river ending at the zone's edge, the sea or nowhere runs to its
+/// end. `None` for a body that isn't a river.
+#[must_use]
+pub fn river_mouth(volumes: &[ArchivedCookedWaterVolume], id: u64) -> Option<[f32; 2]> {
+    let river = volumes.iter().find(|volume| volume.id.to_native() == id)?;
+    let ArchivedWaterShape::River { points } = &river.shape else { return None };
+    let point = |index: usize| points[index].to_native();
+    let last = point(points.len().checked_sub(1)?);
+    let (x, z, half) = (last.at[0], last.at[2], 0.5 * last.width);
+    let lakes = || {
+        volumes.iter().filter(|volume| volume.id.to_native() != id).filter_map(|volume| match &volume.shape {
+            ArchivedWaterShape::Lake { outline, .. } => Some(outline),
+            _ => None,
+        })
+    };
+    let holds = |outline: &rkyv::Archived<Vec<[f32; 2]>>| {
+        inside(outline.len(), |index| outline[index].each_ref().map(|value| value.to_native()), x, z)
+    };
+    let near = |outline: &rkyv::Archived<Vec<[f32; 2]>>| {
+        let corner = |index: usize| outline[index].each_ref().map(|value| value.to_native());
+        (0..outline.len())
+            .any(|index| off_edge(corner(index), corner((index + 1) % outline.len()), x, z) <= half)
+    };
+    // A lake holding its last point before one merely near it.
+    let (outline, held) = lakes()
+        .find(|outline| holds(outline))
+        .map(|outline| (outline, true))
+        .or_else(|| lakes().find(|outline| near(outline)).map(|outline| (outline, false)))?;
+    // Its length to each point, across the ground, as the river cook measures `along`.
+    let mut along = vec![0.0f32; points.len()];
+    for index in 1..points.len() {
+        let (from, to) = (point(index - 1).at, point(index).at);
+        let (dx, dz) = (to[0] - from[0], to[2] - from[2]);
+        along[index] = along[index - 1] + (dx * dx + dz * dz).sqrt();
+    }
+    let end = along[points.len() - 1];
+    if !held {
+        return Some([end, end]);
+    }
+    let corner = |index: usize| outline[index].each_ref().map(|value| value.to_native());
+    for index in (1..points.len()).rev() {
+        let (from, to) = (point(index - 1).at, point(index).at);
+        // The last stretch's crossing may round just past its end where its last point lies on the shore.
+        let reach = if index == points.len() - 1 { 1.0 + 1e-4 } else { 1.0 };
+        let crossing = (0..outline.len())
+            .filter_map(|edge| {
+                let (a, b) = (corner(edge), corner((edge + 1) % outline.len()));
+                crossing([from[0], from[2]], [to[0], to[2]], a, b).filter(|t| *t <= reach)
+            })
+            .reduce(f32::max);
+        if let Some(t) = crossing {
+            return Some([along[index - 1] + t * (along[index] - along[index - 1]), end]);
+        }
+    }
+    // No crossing found (a line wholly inside the lake, or a last point on its edge that rounding put inside): it
+    // enters at its end, as a river stopping short of the shore does.
+    Some([end, end])
+}
+
+/// How far `(x, z)` lies from the edge `a` to `b`, in metres.
+fn off_edge(a: [f32; 2], b: [f32; 2], x: f32, z: f32) -> f32 {
+    let (dx, dz) = (b[0] - a[0], b[1] - a[1]);
+    let length_squared = dx * dx + dz * dz;
+    let t = if length_squared > 0.0 {
+        (((x - a[0]) * dx + (z - a[1]) * dz) / length_squared).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let (ox, oz) = (x - (a[0] + dx * t), z - (a[1] + dz * t));
+    (ox * ox + oz * oz).sqrt()
+}
+
+/// Where the segment `p` to `q`, run on a little past `q`, crosses the edge `a` to `b`, as its share of the way from
+/// `p`, if it does: the caller bounds the share.
+fn crossing(p: [f32; 2], q: [f32; 2], a: [f32; 2], b: [f32; 2]) -> Option<f32> {
+    let (rx, rz) = (q[0] - p[0], q[1] - p[1]);
+    let (sx, sz) = (b[0] - a[0], b[1] - a[1]);
+    let denominator = rx * sz - rz * sx;
+    if denominator == 0.0 {
+        return None;
+    }
+    let (ax, az) = (a[0] - p[0], a[1] - p[1]);
+    let t = (ax * sz - az * sx) / denominator;
+    let u = (ax * rz - az * rx) / denominator;
+    ((0.0..=1.0 + 1e-4).contains(&t) && (0.0..=1.0).contains(&u)).then_some(t)
+}
+
 /// Whether `(x, z)` lies inside a polygon, by the crossings of a ray toward +X: an odd count is inside. A point
 /// on an edge may count either way, the same way every time.
 fn inside(count: usize, point: impl Fn(usize) -> [f32; 2], x: f32, z: f32) -> bool {

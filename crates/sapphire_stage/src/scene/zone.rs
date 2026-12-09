@@ -379,7 +379,7 @@ impl NextZone {
                 let probes = presentation.probes.as_ref().copied().filter(|_| grids);
                 let foliage = presentation.foliage.as_ref().map(|foliage| foliage.foliage);
                 let names = (probes, presentation.sky.as_ref().copied(), reflections, foliage);
-                let water = if draws_water { drawn_water(presentation) } else { Vec::new() };
+                let water = if draws_water { drawn_water(cooked) } else { Vec::new() };
                 // Its sea (M6 H1b), through the grid or as the probe's plane.
                 let sea = content_sea.and_then(|draw| zone_sea(cooked).zip(Some(draw)));
                 // Its wet surfaces, off the frame, if it may go wet (M5 L4): the pack's prewarm

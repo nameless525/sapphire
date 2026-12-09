@@ -6532,6 +6532,17 @@
                        "desktop-high", "--ao", "off", "--capture-frames", "32", "--no-fog-volumes"],
                 ci_seconds: (lavapipe: 19.9, warp: 106.4),
             ),
+            // The classified shadow receiver (M6 S3): `shadows-courtyard`'s frame with each cascade lookup classified
+            // against its cascade's bounds before the tent (`--shadow-classify on`, a development build's), so the
+            // golden jobs compile and run the bounds' passes and the classified lookup, which no tier ships yet. Its
+            // pixels are the tent's: the golden is `shadows-courtyard`'s, byte for byte. Metal only.
+            (
+                name: "shadows-courtyard-classified",
+                ticks: 90,
+                args: ["--plain-post", "--environment", "--tier", "desktop-high", "--aa", "taa",
+                       "--capture-frames", "32", "--fog", "off", "--ao", "off", "--shadow-classify", "on"],
+                dev: true,
+            ),
         ],
     ),
 )

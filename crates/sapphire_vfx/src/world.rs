@@ -133,6 +133,9 @@ struct EmitterState {
 struct Slot {
     live: bool,
     generation: u32,
+    /// Its generation when its world last [started over](VfxWorld::start_over), else 0 (M6 N12): a stateless
+    /// instance's seed counts the generations since, so a world started over seeds as a fresh one does.
+    begun: u32,
     effect: u16,
     owner: OwnerId,
     placement: Placement,
@@ -185,6 +188,7 @@ impl Slot {
         Self {
             live: false,
             generation: 0,
+            begun: 0,
             effect: 0,
             owner: OwnerId::WORLD,
             placement: Placement::default(),
@@ -505,6 +509,9 @@ impl VfxWorld {
         self.clear();
         self.free_slots.clear();
         self.free_slots.extend((0..self.slots.len() as u16).rev());
+        for slot in &mut self.slots {
+            slot.begun = slot.generation;
+        }
         self.spawned = 0;
         self.marks = 0;
         self.dropped_particles = 0;
@@ -608,6 +615,7 @@ impl VfxWorld {
         *slot = Slot {
             live: true,
             generation: slot.generation,
+            begun: slot.begun,
             effect: effect.0,
             owner,
             placement,
@@ -1341,7 +1349,7 @@ impl VfxWorld {
                 };
                 let (age, stop) = emitter.wrapped_age(f64::from(age), stopped.map(f64::from));
                 let placement = &slot.placement;
-                let key = stateless_seed(seed, index, slot.generation, place);
+                let key = stateless_seed(seed, index, slot.generation.wrapping_sub(slot.begun), place);
                 let mut instance =
                     StatelessInstance::new(placement.position, placement.rotation, age, key, at)
                         .with_wind(wind)
@@ -1766,7 +1774,9 @@ fn stateless_of(library: &EffectLibrary) -> (Vec<StatelessEmitter>, Vec<[u16; MA
 
 /// A stateless instance's seed (M6 N8b): its world's seed, its effect's slot and the slot's generation, which no
 /// other effect has shared since the world began, and its emitter's place, hashed as the GPU hashes its particles'
-/// numbers. It draws from no stream, so playing a stateless effect moves no spark of another's.
+/// numbers. It draws from no stream, so playing a stateless effect moves no spark of another's. The generation is
+/// counted from the world's last start over (M6 N12), as a fresh world's is from 0, so the editor's effects pane,
+/// which starts one world over at each scrub, seeds as a fresh capture's world does.
 fn stateless_seed(seed: u64, slot: u16, generation: u32, place: usize) -> u32 {
     let world = particles_hash(seed as u32 ^ particles_hash((seed >> 32) as u32));
     particles_hash(

@@ -1032,6 +1032,48 @@ fn starting_over_matches_a_fresh_world_and_invalidates_handles() {
     }
 }
 
+/// M6 N12: a world started over seeds its stateless instances as a fresh world does, however many effects its
+/// slots played before, so the editor's effects pane, which starts its world over at each scrub, draws the motes a
+/// capture's fresh world draws; a stale handle still names nothing.
+#[test]
+fn starting_over_seeds_stateless_instances_as_a_fresh_world() {
+    let motes = EmitterDesc {
+        sim: Sim::Stateless,
+        source: Source::Box([2.0, 1.0, 2.0]),
+        ..dots("motes", Spawn::Rate { per_second: 40.0, duration: 0.0 })
+    };
+    let effect = Effect {
+        name: "motes".to_owned(),
+        emitters: vec![motes],
+        trail: None,
+        mark: false,
+        meshes: Vec::new(),
+        decals: Vec::new(),
+    };
+    let budget = VfxBudget { max_effects: 3, ..VfxBudget::DESKTOP_HIGH };
+    let mut world = world_of(vec![effect], budget);
+    let mut fresh = world.clone();
+    let played = |world: &mut VfxWorld| {
+        let handle = world.spawn(EffectId(0), OwnerId::WORLD, Placement::at(Vec3::X)).expect("spawned");
+        for _ in 0..12 {
+            world.advance(&ALL_RUN);
+        }
+        let seeds: Vec<u32> = frame_of(world).stateless.iter().map(|instance| instance.seed()).collect();
+        (handle, seeds)
+    };
+    let (old, _) = played(&mut world);
+    for _ in 0..4 {
+        world.start_over();
+        played(&mut world);
+    }
+    world.start_over();
+    let (_, again) = played(&mut world);
+    let (_, first) = played(&mut fresh);
+    assert_eq!(again.len(), 1);
+    assert_eq!(again, first, "seeded as a fresh world");
+    assert!(!world.is_playing(old), "a handle from before stays stale");
+}
+
 #[test]
 fn a_stale_handle_does_nothing() {
     let mut world = world_of(vec![burst(1)], VfxBudget { max_effects: 1, ..VfxBudget::DESKTOP_LOW });

@@ -5231,6 +5231,37 @@
                 args: ["--plain-post", "--fog", "off", "--ao", "off", "--foliage", "proxies",
                        "--tier", "desktop-high", "--aa", "taa", "--capture-frames", "32", "--local-air", "off"],
             ),
+            // The nature zone's forest (M6 G2b): its block's foliage document placed cell by cell as the streamer
+            // activates them, every tree, bush, fern, flower and clump of grass one of the field's instances, stood
+            // on W13a's terrain. Walked into along the `forest` rail at mid-morning on Desktop-High, the corridor
+            // kept clear. The probe grid and reflection probes are pinned off, as the terrain's scenes have them.
+            // Metal only.
+            (
+                name: "forest-day",
+                ticks: 1200,
+                args: ["--zone", "nature", "--zone-walk", "forest", "--time-of-day", "10", "--tier", "desktop-high",
+                       "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes",
+                       "--no-fog-volumes"],
+            ),
+            // The forest from its overlook off the block's east edge, 30 m up, looking west over the canopy at
+            // dusk in the plan's rain, on Desktop-High: the field's far chunks at their coarser levels, the cap's
+            // count of draws a view. Metal only.
+            (
+                name: "forest-overlook-dusk",
+                ticks: 300,
+                args: ["--zone", "nature", "--zone-walk", "overlook", "--time-of-day", "19.75", "--tier",
+                       "desktop-high", "--capture-frames", "32", "--ao", "off", "--no-probe-grid",
+                       "--no-reflection-probes", "--no-fog-volumes"],
+            ),
+            // The forest walked into on Mobile-Low: the field's four pipelines, grass placed four chunks a frame,
+            // the tier's 40 draws a view. Metal only.
+            (
+                name: "forest-mobile-low",
+                ticks: 1200,
+                args: ["--zone", "nature", "--zone-walk", "forest", "--time-of-day", "10", "--tier", "mobile-low",
+                       "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes",
+                       "--no-fog-volumes"],
+            ),
         ],
     ),
 )

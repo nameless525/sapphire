@@ -123,6 +123,7 @@ use sapphire_render::{
 use sapphire_render::{LightKind, LocalLight};
 use sapphire_time::{ScaleHandle, ScaleSource, Stopwatch, TICK_HZ};
 use sapphire_vfx::VfxBudget;
+use sapphire_world::ambience::{AmbienceAir, AmbienceArm, AmbienceStats, AmbientLife};
 use sapphire_world::effects::{WorldEffectStats, WorldEffects, world_budget};
 use sapphire_world::fade::ProximityFade;
 use sapphire_world::fog_volumes;
@@ -544,6 +545,15 @@ impl Fade {
     }
 }
 
+/// A quality tier's ambient motes (M6 V9, `QualityTier::ambient_motes` in the shipped table, read once): what a
+/// zone's ambient life lays within at that world tier ([`Scene::set_world_tier`]), beside its row of the world's
+/// effects. A tier's row, not a render setting: the renderer never reads it.
+fn ambient_motes(tier: TierId) -> u32 {
+    static SHIPPED: std::sync::LazyLock<sapphire_render::quality::TierTable> =
+        std::sync::LazyLock::new(sapphire_render::quality::TierTable::shipped);
+    SHIPPED.get(tier).ambient_motes
+}
+
 /// How a character fades as the camera nears it, when not by the scene's own [`Fade::Proximity`] range
 /// from its body capsule (M4 C7): what a fight's fighters and what they hold carry, so nothing near
 /// the eye sweeps whole across the view. Only a proximity fade reads it.
@@ -798,6 +808,15 @@ pub struct Scene {
     wet_characters_on: bool,
     /// The weather on each listed character, stepped every frame (M6 W9).
     soaking: soaking::Soaking,
+    /// The zone's ambient life (M6 V9): the kinds of mote its ambience lays about the eye in the world's own
+    /// effects, within the world tier's motes ([`Self::set_world_tier`]: none until a tier is set), and how
+    /// much of each kind falls as of the last frame, which a kind may shun. Plain fields, as the world's effects
+    /// are.
+    ambient_life: AmbientLife,
+    life_falling: [f32; 4],
+    /// Whether a frame has resolved the weather yet: before one, a step reads what falls from the state the weather
+    /// heads for (a capture steps before it draws).
+    life_falling_framed: bool,
     /// What the audio hears of the weather this frame (M6 Y3, [`Self::sound`]): the states' keyed parameters
     /// and the air at the listener.
     weather_audio: WeatherAudio,
@@ -1032,6 +1051,9 @@ impl Scene {
             stateless_particles: 0,
             wet_characters_on: true,
             soaking: soaking::Soaking::default(),
+            ambient_life: AmbientLife::new(0),
+            life_falling: [0.0; 4],
+            life_falling_framed: false,
             weather_audio: WeatherAudio::default(),
             lightning: Box::default(),
             ambience_air: (0.0, 0.0, 0.0),
@@ -2441,6 +2463,12 @@ impl Scene {
         self.spring_quality = quality;
     }
 
+    /// How spring bones run: the motion tier's ([`Self::set_motion_tier`]) or what [`Self::set_spring_quality`] set.
+    #[must_use]
+    pub fn spring_quality(&self) -> SpringQuality {
+        self.spring_quality
+    }
+
     /// Runs secondary motion and thins animation as `tier` does, from the next frame on: its springs'
     /// quality, its animation levels (M5 C1), its ragdolls' cap (M6 A10), the tier its voices are capped by (M6 U3),
     /// and, through [`Self::set_world_tier`], how many ambient characters it draws (M5 C10) and the world's
@@ -2453,16 +2481,19 @@ impl Scene {
         self.set_world_tier(tier);
     }
 
-    /// Plays the zone's crowd and the world's effects as `tier` does, from the next frame on: how many ambient
-    /// characters it draws and their animation levels (M5 C10), and the world's effects' row of caps and levels by
-    /// distance (M6 N10, [`world_budget`]), whose change ends what plays and starts the placed loops again. A zone
-    /// stage's setup and the editor's tier picker call it; [`Self::set_motion_tier`] calls it with the springs,
-    /// ragdolls and the stage's own animation levels.
+    /// Plays the zone's crowd and the world's effects as `tier` does, from the next step on: how many ambient
+    /// characters it draws and their animation levels (M5 C10), the world's effects' row of caps and levels by
+    /// distance (M6 N10, [`world_budget`]), whose change ends what plays and starts the placed loops again, and the
+    /// ambient motes its zone's ambience lays within (M6 V9, [`ambient_motes`]), together, so a tier change can't
+    /// take one without the other: the trimmed copies of a drop end with the rest. A stage's build, a zone stage's
+    /// setup and the editor's tier picker call it; [`Self::set_motion_tier`] calls it with the springs, ragdolls and
+    /// the stage's own animation levels.
     pub fn set_world_tier(&mut self, tier: TierId) {
         self.set_ambient_tier(tier);
         if self.world_effects.budget() != world_budget(tier) {
             self.world_effects.set_budget(world_budget(tier));
         }
+        self.ambient_life.set_motes(ambient_motes(tier));
     }
 
     /// The stage's ragdolls against its tier's cap (M6 A10), for whoever poses characters that fall as
@@ -3259,12 +3290,24 @@ impl Scene {
     }
 
     /// One step of the world's own effects (M6 N9) by the world clock's last step, their windows of hours read at
-    /// the hour time of day stands at. Allocates nothing.
+    /// the hour time of day stands at, and the zone's ambient life laid about the eye before it (M6 V9), its kinds
+    /// chosen by that hour and what fell in the last frame. Allocates nothing.
     fn step_world_effects(&mut self) {
         let world = self.ecs.world();
         let seconds = world.resource::<WorldClock>().0.last_delta().as_secs_f32();
         let hour = world.resource::<TimeOfDay>().clock().hours(1.0);
+        // The zone's atmosphere volumes are in the world's space, as time of day's are (`take_zone_look`).
+        let eye = world.resource::<OrbitCamera>().eye();
         self.world_effects.set_hour(hour);
+        let falling = if self.life_falling_framed {
+            self.life_falling
+        } else {
+            let clock = WeatherClock::of(world.resource::<TimeOfDay>(), 0.0, 1.0);
+            let zone_stand = self.zone.as_ref().map_or(Vec3::ZERO, |zone| zone.stand);
+            heading_falling(self.weather_system.heading_precipitation(clock, eye + zone_stand))
+        };
+        let air = AmbienceAir { eye, hour, falling };
+        self.ambient_life.step(&mut self.world_effects, &air);
         if self.stateless_motes {
             self.lay_motes();
         }
@@ -3328,6 +3371,18 @@ impl Scene {
             let Some(motes) = effects.spawn(id, sapphire_vfx::Placement::default()) else { break };
             self.motes.push(motes);
         }
+    }
+
+    /// Lays the zone's ambient life as `arm` says (`--ambience`, M6 V9, the `ambient-life` probe's arms): off, its
+    /// kinds stop at the next step, what they put out playing out; `cap`, the tier's whole motes.
+    #[doc(hidden)]
+    pub fn set_ambient_life(&mut self, arm: AmbienceArm) {
+        self.ambient_life.set_arm(arm);
+    }
+
+    /// What the zone's ambient life laid as of the last step (M6 V9, rule R9): its kinds live and their motes.
+    pub fn ambient_life_stats(&self) -> AmbienceStats {
+        self.ambient_life.stats()
     }
 
     /// The world's own effects (M6 N9): what a system playing an effect in the world spawns it in
@@ -3583,6 +3638,8 @@ impl Scene {
         let vfx = &mut self.vfx;
         let effect = &self.effect;
         let world_effects = self.world_effects_on.then_some(&mut *self.world_effects);
+        let life_falling = &mut self.life_falling;
+        let life_falling_framed = &mut self.life_falling_framed;
         let precipitation_on = self.precipitation_on;
         let storm_sky_on = self.storm_sky_on;
         let (sky_optics_on, moon_phase) = (self.sky_optics_on && !plain_sky, self.moon_phase);
@@ -3613,14 +3670,6 @@ impl Scene {
                 vfx.write(&mut packet.vfx, alpha);
             }
             show.write_effects(&mut packet.vfx, alpha);
-            // The world's own after combat's, each culled by its own bounds, and then what the show's settings
-            // take out of both (M6 N9).
-            if let Some(world_effects) = world_effects {
-                world_effects.set_wrap_center(eye);
-                world_effects.set_eye(Some(eye));
-                world_effects.append_frame(&mut packet.vfx, alpha);
-            }
-            show.filter_effects(&mut packet.vfx);
             if let Some(aspect) = drawable_aspect(target_size) {
                 let cut = std::mem::take(view_cut);
                 packet.views.push(ViewData { cut, ..ViewData::new(camera.camera_data(aspect)) });
@@ -3633,6 +3682,9 @@ impl Scene {
             let weather_clock = WeatherClock::of(&time_of_day, packet.time_seconds, alpha);
             let shot_weather = time_of_day.cutscene_weather(alpha);
             let weather_frame = *weather_system.resolve(weather_clock, probe + zone_stand, shot_weather);
+            // What falls, by kind, for the ambience's next step to shun (M6 V9).
+            *life_falling = falling_by_kind(&weather_frame.precipitation);
+            *life_falling_framed = true;
             weather_system.write(&mut time_of_day);
             // The weather's lightning (M6 W8b) at its rate, about the camera, held inside the region the camera stands
             // in only while that region's own state is the one striking (no override, tool or shot over it); its
@@ -3712,6 +3764,17 @@ impl Scene {
             // The weather's wind over the zone's, before its volumes over both.
             weather_frame.wind_over(&mut packet.wind);
             packet.wind.choose(wind_volumes, probe, wind_cap);
+            // The world's own effects after combat's, each culled by its own bounds, and then what the show's
+            // settings take out of both (M6 N9). They all drift in the field's wind at the eye, the one wind (M6
+            // V9): the ambient motes and the placed effects alike.
+            if let Some(world_effects) = world_effects {
+                let velocity = packet.wind.sample(eye, packet.time_seconds);
+                world_effects.set_wind(sapphire_vfx::WindSample { velocity });
+                world_effects.set_wrap_center(eye);
+                world_effects.set_eye(Some(eye));
+                world_effects.append_frame(&mut packet.vfx, alpha);
+            }
+            show.filter_effects(&mut packet.vfx);
             // What the audio hears of the weather (M6 Y3): the states' keys and the air at the listener, from the
             // field everything else reads this frame.
             *weather_audio =
@@ -4181,6 +4244,29 @@ fn look_dev_key(view: &mut SpringView, characters: u32) -> SpringKey {
 mod spring_tests;
 #[cfg(all(test, feature = "dev"))]
 mod zone_tests;
+
+/// How much of the one kind a state lets fall, 0 to 1, in `Falling::ALL`'s order (M6 V9).
+fn heading_falling(heading: Option<(sapphire_look::PrecipitationKind, f32)>) -> [f32; 4] {
+    let layer =
+        heading.map(|(kind, density)| sapphire_look::Precipitation { kind, density, ..Default::default() });
+    falling_by_kind(&[layer])
+}
+
+/// How much of each kind falls in a weather frame's `layers`, 0 to 1, in `Falling::ALL`'s order (M6 V9): the
+/// densest layer of each.
+fn falling_by_kind(layers: &[Option<sapphire_look::Precipitation>]) -> [f32; 4] {
+    let mut falling = [0.0_f32; 4];
+    for layer in layers.iter().flatten() {
+        let index = match layer.kind {
+            sapphire_look::PrecipitationKind::Rain => 0,
+            sapphire_look::PrecipitationKind::Snow => 1,
+            sapphire_look::PrecipitationKind::Hail => 2,
+            sapphire_look::PrecipitationKind::Dust => 3,
+        };
+        falling[index] = falling[index].max(layer.density);
+    }
+    falling
+}
 
 /// The wind field's candidates (M6 Y1, Y1b): one list, the zone's volumes first, by ascending ID, while its look is
 /// on ([`Scene::take_zone_look`], every one of them, since a zone holds at most the field's most), then the app's
@@ -6555,6 +6641,40 @@ mod tests {
         scene.step();
         let slowed = shown(&mut scene, 0.0);
         assert!(slowed >= before, "slowed: {slowed} after {before}");
+    }
+
+    /// A zone's ambient life lays within the world tier's motes from the first step, before any frame (M6 V9: a
+    /// capture steps before it draws): a scene with no world tier set lays none, and one set to Mobile-Low lays two
+    /// of pollen's 100-mote copies within its 250, never more than 250 kept and fading. It sets the tier itself, as
+    /// `Stage::new_with_renderer` does: the stage's own call is pinned by the `ambient-fireflies` goldens (Metal
+    /// only, so CI doesn't hold it), whose copies would otherwise start at the first frame rather than the first
+    /// step.
+    #[test]
+    fn ambient_life_keeps_the_tiers_motes_before_the_first_frame() {
+        let pollen = sapphire_zone::Ambience {
+            effect: "ambient_pollen".to_owned(),
+            motes: 600,
+            hours: None,
+            shuns: Vec::new(),
+            reach: 0.0,
+        };
+        let zone =
+            sapphire_world::ambience::ZoneAmbience { kinds: vec![pollen], own: Some(0), volumes: Vec::new() };
+        let mut unfollowed = scene();
+        unfollowed.ambient_life.set_zone(zone.clone());
+        for _ in 0..59 {
+            unfollowed.step();
+        }
+        assert_eq!(unfollowed.ambient_life_stats().motes, 0, "no tier set yet, none");
+        let mut scene = scene();
+        scene.ambient_life.set_zone(zone);
+        scene.set_world_tier(TierId::MobileLow);
+        for _ in 0..59 {
+            scene.step();
+            let stats = scene.ambient_life_stats();
+            assert!(stats.motes + stats.fading <= 250, "{stats:?}");
+        }
+        assert_eq!(scene.ambient_life_stats().motes, 200, "{:?}", scene.ambient_life_stats());
     }
 
     #[test]

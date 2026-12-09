@@ -288,6 +288,17 @@ pub(crate) struct Counted {
     /// and those of them firing, playing and not stopped by their distance from the eye (M6 N10's levels).
     pub water_sites: u32,
     pub water_sites_firing: u32,
+    /// The zone's ambient life (M6 V9, `Scene::ambient_life_stats`): the kinds of mote live, the motes they draw
+    /// all told and by kind in rank order (the nearest and most specific first), and those past the tier's.
+    pub ambient_kinds: u32,
+    /// Kinds that would play but whose effect the library hasn't, or that has none stateless
+    /// (`AmbienceStats::missing`): a misspelled ambience lays nothing, so it's counted here.
+    pub ambient_kinds_missing: u32,
+    pub ambient_motes: u32,
+    pub ambient_motes_by_kind: [u32; 3],
+    pub ambient_motes_left_out: u32,
+    /// Motes stopped copies still draw as they fade, within the tier's with the live ones'.
+    pub ambient_motes_fading: u32,
     /// Rain and snow (M6 W6, `RenderStats::precipitation`): the drops drawn a frame, every layer's, splashes
     /// counted; the passes drawn after the resolve (1, or 0 where they draw in the main pass or none fall); and the
     /// shelter map's bytes on the GPU.
@@ -404,7 +415,14 @@ impl Counted {
         let anim = scene.anim_stats();
         let ambient = scene.ambient_stats();
         let world_effects = scene.world_effect_stats();
+        let life = scene.ambient_life_stats();
         Self {
+            ambient_kinds: life.kinds(),
+            ambient_kinds_missing: life.missing,
+            ambient_motes: life.motes,
+            ambient_motes_by_kind: life.live.map(|live| live.map_or(0, |live| live.motes)),
+            ambient_motes_left_out: life.left_out,
+            ambient_motes_fading: life.fading,
             water_twin_evaluations: scene.water_twin_stats().evaluations,
             world_effects: world_effects.vfx.effects,
             world_effects_resident: world_effects.resident,
@@ -799,12 +817,12 @@ const GROUPS: [&str; 24] = [
 /// switches, M5 D4), the state the mesh passes changed, the instanced runs, skinning, lights, the asset server's,
 /// animation's, a zone's crowd's, the texture streamer's, the characters' capsules by cluster, the character pixel's
 /// (M6 B6), the probe grid's lookups by path (M6 E3), the effects' pixels (M6 B5), stateless particles (M6 N8b), each
-/// effects world's (M6 N10), rain on surfaces (M6 W7) and wet characters (M6 W9), the storm sky's (M6 Y4), the
+/// effects world's (M6 N10), the zone's ambient life (M6 V9), rain on surfaces (M6 W7) and wet characters (M6 W9), the storm sky's (M6 Y4), the
 /// ragdolls' (M6 A10), powered reactions' among them (M6 A12), the far world's (M6 J7), the water's (M6 W3b, its waves
 /// M6 H1a, the sea's grid M6 H1b, running water M6 H3b), the foliage field's (M6 G2a) with the zone's cells on their
 /// way to it (M6 G2b) and its trees' casters (M6 G3), a zone's terrain's (M6 W13a), the fog's volumes (M6 V2) and eye
 /// adaptation's (M6 V4).
-pub(crate) static COUNT_ROWS: [CountRow; 287] = [
+pub(crate) static COUNT_ROWS: [CountRow; 295] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -1076,6 +1094,16 @@ pub(crate) static COUNT_ROWS: [CountRow; 287] = [
     // A river's sites among them (M6 H3b): those resident and those firing, under the world's cap.
     row(EFFECTS, "water sites", |c| u64::from(c.water_sites)),
     row(EFFECTS, "water sites firing", |c| u64::from(c.water_sites_firing)),
+    // The zone's ambient life (M6 V9): its kinds live and those missing, their motes all told and by kind in rank
+    // order, and those past the tier's, which the `ambient-life` probe reads.
+    row(EFFECTS, "ambient kinds", |c| u64::from(c.ambient_kinds)),
+    row(EFFECTS, "ambient kinds missing", |c| u64::from(c.ambient_kinds_missing)),
+    row(EFFECTS, "ambient motes", |c| u64::from(c.ambient_motes)),
+    row(EFFECTS, "ambient motes first kind", |c| u64::from(c.ambient_motes_by_kind[0])),
+    row(EFFECTS, "ambient motes second kind", |c| u64::from(c.ambient_motes_by_kind[1])),
+    row(EFFECTS, "ambient motes third kind", |c| u64::from(c.ambient_motes_by_kind[2])),
+    row(EFFECTS, "ambient motes left out", |c| u64::from(c.ambient_motes_left_out)),
+    row(EFFECTS, "ambient motes fading", |c| u64::from(c.ambient_motes_fading)),
     // Rain and snow (M6 W6): the drops drawn, their pass after the resolve, and the shelter's bytes on the GPU,
     // which the `precipitation` probes read.
     row(EFFECTS, "precipitation drops", |c| u64::from(c.precipitation_drops)),

@@ -6246,6 +6246,75 @@ mod tests {
         }
     }
 
+    /// A game's tier change in place (`Stage::take_tier_change`, at a pause or a wipe) takes the whole motion tier with
+    /// the renderer's (M6 V9, `Scene::set_motion_tier`): the springs' quality and the ragdolls' cap move, beside the
+    /// world's effects' row and ambient motes, where before only the sandbox's window moved them.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn a_games_tier_change_takes_the_motion_tier() {
+        use sapphire_assets::material::SkyMaterial;
+        use sapphire_core::target::FormFactor;
+        use sapphire_render::quality::{
+            DeviceProfile, GpuTable, Quality, QualitySettings, TierId, TierTable,
+        };
+
+        use crate::animate::spring_quality;
+        use crate::ragdolls::ragdoll_cap;
+
+        // The first pack, with a plain sky, which a stage loads as it's made.
+        let swizzles = [Swizzle::IDENTITY; SkyMaterial::TEXTURE_SLOTS.len()];
+        let sky = Material::from_document(&SkyMaterial::default(), &swizzles).expect("a sky");
+        let sky = sky.to_cooked().expect("cooked");
+        let mut assets = pack_assets(0.0, 0, swing_graph(5), SWING, 0);
+        assets.push(packed(SKY, AssetKind::Material, &sky));
+        let source = Arc::new(MemoryPackSource::new());
+        source.insert(PACK, write_pack(assets).expect("a pack"));
+        let live_packs = Arc::new(LivePacks::new(source.clone()));
+        let mut server = AssetServer::new(live_packs.clone(), AssetBudgets::UNLIMITED);
+        server.mount_now(PACK).expect("the pack");
+        let character = server.load_with(MESH, LoadPriority::Critical).expect("loading");
+        let content = Content::over_server(server, MESH, character, SKY, live_packs);
+        let gpu = crate::headless_gpu().expect("a device");
+        let profile = DeviceProfile::new(FormFactor::Desktop, gpu.caps(), 16_384);
+        let pinned = |tier| QualitySettings { tier: Some(tier), ..QualitySettings::default() };
+        let quality =
+            Quality::new(TierTable::shipped(), &GpuTable::shipped(), &profile, pinned(TierId::DesktopHigh));
+        let desc = crate::StageDesc {
+            format: FORMAT,
+            settings: quality.render_settings(),
+            quality,
+            character: MESH,
+            sky: SKY,
+            keep_character_mesh: false,
+            uploads: None,
+            material_overrides: MaterialOverrides::default(),
+            skinned: false,
+            prewarm_packs: false,
+            inventory_without: None,
+            warm_load: false,
+        };
+        let mut stage = crate::Stage::new_with_content(gpu, desc, content).expect("a stage");
+        let start = TierId::DesktopHigh;
+        assert_eq!(stage.scene.spring_quality(), spring_quality(start));
+        assert_eq!(stage.scene.ragdoll_slots_mut().cap(), ragdoll_cap(start));
+        let to = TierId::MobileLow;
+        stage.quality.set_settings(pinned(to));
+        let mut took = None;
+        for _ in 0..3_000 {
+            stage.prepare_tier_change();
+            took = stage.take_tier_change();
+            if took.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(took, Some(to), "the tier's renderer built and taken");
+        assert_ne!(spring_quality(to), spring_quality(start));
+        assert_ne!(ragdoll_cap(to), ragdoll_cap(start));
+        assert_eq!(stage.scene.spring_quality(), spring_quality(to), "the springs' quality moved");
+        assert_eq!(stage.scene.ragdoll_slots_mut().cap(), ragdoll_cap(to), "the ragdolls' cap moved");
+    }
+
     /// A kind whose document names a motion of its own wears that motion's cloth through the stage (M5 C4):
     /// a swap to it makes its springs with the sheet, settled; each tier gives the sheet its iterations, and
     /// none past the tier's distance for cloth, coming back a tenth nearer; the switch either way moves no

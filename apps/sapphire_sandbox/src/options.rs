@@ -18,6 +18,7 @@ use sapphire_render::{
     RenderSettings, ResolveOutputs, ShadowSettings, TemporalUpscaler, Upscaler, Weather, Wind,
 };
 use sapphire_ui::Insets;
+use sapphire_world::ambience::AmbienceArm;
 use sapphire_world::streaming::{StreamBudget, StreamSettings};
 use sapphire_world::tod::CharacterShadeKey;
 use sapphire_world::tod::weather::{WeatherBlend, WeatherDocument};
@@ -883,6 +884,10 @@ pub(crate) struct Options {
     /// `--darkness off` (`dev` builds): no fog volume's darkness drawn, no light lifting it and no carried light
     /// (M6 V3's measure, on the nature zone's `cave` walk): `on`, the default, is the shipping pixel.
     pub darkness_off: bool,
+    /// `--ambience on|off|cap` (`dev` builds): `off` lays none of the zone's ambient life (M6 V9,
+    /// `Scene::set_ambient_life`), and `cap` lays the tier's whole `ambient_motes` of whatever kinds play, the
+    /// `ambient-life` probe's arms that price its motes. `on`, the default, lays what the zone's ambience names.
+    pub ambience: AmbienceArm,
     /// `--character-shadows own`: characters receive no other character's shadow (M5 L12), each
     /// casting only onto the world, for comparisons. `--character-shadows others`, the tier's, is
     /// the default.
@@ -2638,6 +2643,20 @@ impl Options {
                         "on" => true,
                         "off" => false,
                         other => return Err(format!("{name} expects on or off, got {other:?}")),
+                    };
+                }
+                "--ambience" => {
+                    if cfg!(not(feature = "dev")) {
+                        return Err(format!(
+                            "{name} prices a zone's ambient life, which only `dev` builds measure \
+                             (`--features dev`)"
+                        ));
+                    }
+                    options.ambience = match value(name)?.as_str() {
+                        "on" => AmbienceArm::On,
+                        "off" => AmbienceArm::Off,
+                        "cap" => AmbienceArm::Cap,
+                        other => return Err(format!("{name} expects on, off or cap, got {other:?}")),
                     };
                 }
                 "--effect-sheets" => {
@@ -6442,12 +6461,12 @@ mod tests {
     /// J6b's `--draw-list`, G2a's `--foliage-field`, W13a's `--terrain`, E4's `--probe-show`, G3's `--tree-proxies`,
     /// J7b's `--far-proxies`, N4b's `--effect-sheets`, N5's `--effect-terms`, N8b's `--stateless`, V2's
     /// `--fog-volumes`, W7's `--ripples`, N10's `--effects-heavy`, N6's `--vfx-ribbons`, H3b's `--river-flow`,
-    /// V3's `--darkness` and V10's `--beams`)
+    /// V3's `--darkness`, V10's `--beams` and V9's `--ambience`)
     /// sets its one switch in a dev build, the default is the shipping pixel, and a build without `dev` refuses them
     /// all.
     #[test]
     fn each_measure_flag_sets_its_one_switch_in_dev_builds_alone() {
-        let flags: [&[&str]; 39] = [
+        let flags: [&[&str]; 40] = [
             &["--measure-no-rim"],
             &["--measure-no-local-lights"],
             &["--measure-light-cap", "8"],
@@ -6497,6 +6516,7 @@ mod tests {
             &["--river-flow", "off"],
             &["--darkness", "off"],
             &["--beams", "off"],
+            &["--ambience", "off"],
         ];
         let (plain, _) = parse(&[]).expect("no flags");
         assert!(
@@ -6529,6 +6549,7 @@ mod tests {
                 && !plain.river_still
                 && !plain.darkness_off
                 && plain.beams.is_none()
+                && plain.ambience == AmbienceArm::On
         );
         assert!(
             plain.render_settings_quietly(RenderSettings::default()).probe_cell_classes,
@@ -6571,7 +6592,8 @@ mod tests {
                 + usize::from(options.vfx_ribbons)
                 + usize::from(options.river_still)
                 + usize::from(options.darkness_off)
-                + usize::from(options.beams == Some(false));
+                + usize::from(options.beams == Some(false))
+                + usize::from(options.ambience != AmbienceArm::On);
             // The terms are laid on the sheets' map, which their flag needs.
             assert_eq!(on, 1 + usize::from(options.effect_terms), "{flag:?} sets one thing");
         }

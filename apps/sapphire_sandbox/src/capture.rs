@@ -356,6 +356,20 @@ pub(crate) fn run(
             "the world's own effects at the capture"
         );
     }
+    // The zone's ambient life (M6 V9), where it lays motes or a kind is missing: what a golden of them shows.
+    let life = stage.scene.ambient_life_stats();
+    if life.kinds() > 0 || life.missing > 0 {
+        tracing::debug!(
+            target: LOG_TARGET,
+            kinds = life.kinds(),
+            motes = life.motes,
+            fading = life.fading,
+            left_out = life.left_out,
+            waiting = life.waiting,
+            missing = life.missing,
+            "the zone's ambient life at the capture"
+        );
+    }
     // The weather's lightning (M6 W8b), where it struck: what a golden of a strike shows.
     let lightning = stage.scene.lightning_stats();
     if lightning.strikes > 0 {

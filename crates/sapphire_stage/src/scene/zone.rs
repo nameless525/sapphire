@@ -58,6 +58,7 @@ use sapphire_render::{
     RenderSettings, Renderer, Weather, Wind, WindVolume,
 };
 use sapphire_rhi::GpuContext;
+use sapphire_world::ambience::ZoneAmbience;
 use sapphire_world::effects::{PlacedEffect, WorldEffects};
 use sapphire_world::field::FieldCells;
 use sapphire_world::fog_volumes::PlacedFogVolume;
@@ -575,8 +576,11 @@ pub struct ZoneLook {
     fog_volumes: Vec<PlacedFogVolume>,
     /// Its ambience (M6 U7), in the zone's space.
     sounds: Arc<CookedZoneSounds>,
-    /// The effects it places (M6 N9), each name once: what its pipelines are found by, in the world's library.
+    /// The effects it places (M6 N9) and its ambience plays (M6 V9), each name once: what its pipelines are found
+    /// by, in the world's library.
     effects: Vec<String>,
+    /// Its ambience (M6 V9): its kinds of mote and the volumes naming them, in the zone's space.
+    ambience: ZoneAmbience,
 }
 
 impl ZoneLook {
@@ -621,8 +625,8 @@ impl ZoneLook {
         let fog = presentation.fog.as_ref().map(|fog| fog.to_native());
         let (rooms, wind_volumes) = (rooms_of(presentation), wind_volumes_of(presentation));
         let sounds = Arc::new(presentation.sounds.to_native());
-        let mut effects: Vec<String> =
-            presentation.effects.iter().map(|placed| placed.effect.as_str().to_owned()).collect();
+        let ambience = ZoneAmbience::of(&presentation.ambience, &presentation.atmosphere);
+        let mut effects: Vec<String> = placed_and_ambient(presentation).map(str::to_owned).collect();
         effects.sort_unstable();
         effects.dedup();
         let fog_volumes = presentation
@@ -643,6 +647,7 @@ impl ZoneLook {
             fog_volumes,
             sounds,
             effects,
+            ambience,
         }
     }
 }
@@ -767,6 +772,7 @@ impl ZoneLook {
             fog_volumes: Vec::new(),
             sounds: Arc::default(),
             effects: Vec::new(),
+            ambience: ZoneAmbience::default(),
         }
     }
 }
@@ -854,6 +860,12 @@ pub(crate) fn weather_reach(presentation: &ArchivedZonePresentation) -> WeatherR
     }
 }
 
+/// The effects a zone places (M6 N9) and its ambience's kinds play (M6 V9), by name, a name as often as it's named.
+fn placed_and_ambient(presentation: &ArchivedZonePresentation) -> impl Iterator<Item = &str> {
+    let placed = presentation.effects.iter().map(|placed| placed.effect.as_str());
+    placed.chain(presentation.ambience.kinds.iter().map(|kind| kind.ambience.effect.as_str()))
+}
+
 /// What a zone's placed effects draw through (M6 N9), by the effects of the world's library they name: the effects'
 /// pipelines if it places any the library has, and the meshes', decals' and bends' if those have them. What the
 /// stage declares while the zone's on stage and a trip warms up as the zone comes, so its first ember builds
@@ -874,7 +886,7 @@ impl EffectPipelines {
         presentation: &ArchivedZonePresentation,
         library: &sapphire_vfx::EffectLibrary,
     ) -> Self {
-        Self::of(presentation.effects.iter().map(|placed| placed.effect.as_str()), library)
+        Self::of(placed_and_ambient(presentation), library)
     }
 
     /// Those of the effects called `names`.
@@ -1392,6 +1404,7 @@ impl Scene {
             fog_volumes,
             sounds,
             effects,
+            ambience,
         } = look;
         self.zone_air.effects =
             EffectPipelines::of(effects.iter().map(String::as_str), self.world_effects.library());
@@ -1421,6 +1434,7 @@ impl Scene {
         self.zone_air.fog = fog;
         self.zone_air.rooms = rooms;
         self.zone_air.sounds = sounds;
+        self.ambient_life.set_zone(ambience);
         self.weather_system.set_plan(document, plan);
         self.wind_volumes.set_zone(&wind_volumes);
         self.zone_air.fog_volumes = fog_volumes;

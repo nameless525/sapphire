@@ -155,30 +155,85 @@ impl SyntheticZone {
     ///
     /// If the zone it builds isn't one a cook could make.
     pub fn scattered_pack(self) -> Result<Vec<u8>, PackError> {
+        let (extra, foliage) = self.foliage_under(ROOT, false);
+        self.pack_under(ROOT, Vec::new(), extra, |zone| zone.presentation.foliage = Some(foliage))
+    }
+
+    /// The foliage [`Self::foliage_pack`] names (M6 G2d).
+    #[must_use]
+    pub fn foliage_id() -> AssetId {
+        ROOT.sub_asset("foliage")
+    }
+
+    /// The mesh of kind `kind` (0 the tree, 1 the grass) of [`Self::foliage_pack`]'s foliage.
+    #[must_use]
+    pub fn foliage_mesh(kind: u32) -> AssetId {
+        ROOT.sub_asset(&format!("foliage mesh/{kind}"))
+    }
+
+    /// [`Self::scattered_pack`] made whole for a stage, with `extra` besides (M6 G2d): the foliage it names, of two kinds, a tree
+    /// ([`FoliageModel::Tree`](sapphire_zone::foliage::FoliageModel)) and a grass, each a mesh of its own (an
+    /// upright card with a foliage stream, through a foliage material of its own), and in each cell of its
+    /// square's west half its `x + 1` trees. Its sets hold no grass, as no cooked set has since M6 W15a: a zone's
+    /// grass is its ring's, over a terrain's cover, and this zone has no terrain, so the grass kind places none.
+    ///
+    /// # Panics
+    ///
+    /// If the zone it builds isn't one a cook could make.
+    pub fn foliage_pack(self, mut extra: Vec<PackAsset>) -> Result<Vec<u8>, PackError> {
+        let (plants, foliage) = self.foliage_under(ROOT, true);
+        extra.extend(plants);
+        self.pack_under(ROOT, Vec::new(), extra, |zone| zone.presentation.foliage = Some(foliage))
+    }
+
+    /// The foliage [`Self::room_foliage`] names for room `room`.
+    #[must_use]
+    pub fn room_foliage_id(room: u32) -> AssetId {
+        room_root(room).sub_asset("foliage")
+    }
+
+    /// The mesh of kind `kind` of room `room`'s foliage.
+    #[must_use]
+    pub fn room_foliage_mesh(room: u32, kind: u32) -> AssetId {
+        room_root(room).sub_asset(&format!("foliage mesh/{kind}"))
+    }
+
+    /// Room `room`'s foliage as [`Self::foliage_pack`] has it, its foliage, kinds and meshes the room's own: the
+    /// assets to pack, and what its zone's presentation names (for [`Self::dressed_zone_pack`]).
+    #[must_use]
+    pub fn room_foliage(self, room: u32) -> (Vec<PackAsset>, sapphire_zone::CookedZoneFoliage) {
+        self.foliage_under(room_root(room), true)
+    }
+
+    /// The scatter sets of the cells in the square's west half under `root`: `x + 1` trees of kind 0 along the
+    /// cell's diagonal; and with `grass` the foliage they name, its tree and its grass, and its kinds' meshes and
+    /// materials too. The sets hold no grass, as no cooked set has since M6 W15a.
+    fn foliage_under(self, root: AssetId, grass: bool) -> (Vec<PackAsset>, sapphire_zone::CookedZoneFoliage) {
         use sapphire_zone::foliage::{Placed, ScatterInstance, ScatterSet};
         let mut extra = Vec::new();
         let mut cells = Vec::new();
         for x in 0..self.side / 2 {
             for z in 0..self.side {
-                let plants = (0..=x).map(|plant| {
-                    let along = (plant as f32 + 0.5) / (x + 1) as f32 * self.cell_size;
-                    let at = [x as f32 * self.cell_size + along, 0.0, z as f32 * self.cell_size + along];
-                    Placed { kind: 0, id: plant as u64, instance: ScatterInstance::new(at, 0, 128, 0, 0) }
-                });
-                let set = ScatterSet::from_placed([x, z], plants.collect());
+                let corner = [x as f32 * self.cell_size, z as f32 * self.cell_size];
+                let placed: Vec<Placed> = (0..=x)
+                    .map(|plant| {
+                        let along = (plant as f32 + 0.5) / (x + 1) as f32 * self.cell_size;
+                        let at = [corner[0] + along, 0.0, corner[1] + along];
+                        Placed { kind: 0, id: plant as u64, instance: ScatterInstance::new(at, 0, 128, 0, 0) }
+                    })
+                    .collect();
+                let set = ScatterSet::from_placed([x, z], placed);
                 let bytes = set.to_cooked().expect("a synthetic set writes");
-                extra.push(asset(Self::scatter_set(x, z), AssetKind::Scatter, &bytes));
-                cells.push(sapphire_zone::CookedScatterCell {
-                    coord: [x, z],
-                    scatter: Self::scatter_set(x, z),
-                });
+                let id = root.sub_asset(&format!("scatter/{x}/{z}"));
+                extra.push(asset(id, AssetKind::Scatter, &bytes));
+                cells.push(sapphire_zone::CookedScatterCell { coord: [x, z], scatter: id });
             }
         }
         cells.sort_by_key(|cell| cell.coord);
-        self.pack_under(ROOT, Vec::new(), extra, |zone| {
-            zone.presentation.foliage =
-                Some(sapphire_zone::CookedZoneFoliage { foliage: ROOT.sub_asset("foliage"), cells });
-        })
+        if grass {
+            extra.extend(foliage_kinds(root));
+        }
+        (extra, sapphire_zone::CookedZoneFoliage { foliage: root.sub_asset("foliage"), cells })
     }
 
     /// The zone numbered `room`, for a test of going between zones: one of a family, asset IDs of its own.
@@ -414,6 +469,67 @@ fn material_bytes(base_color_map: Option<AssetId>) -> Vec<u8> {
     let swizzles = [Swizzle::IDENTITY; AnimeCharacterMaterial::TEXTURE_SLOTS.len()];
     let material = Material::from_document(&document, &swizzles).expect("the default material is valid");
     material.to_cooked().expect("the default material cooks").into_vec()
+}
+
+/// The foliage under `root` (M6 G2d), of a tree (kind 0) and a grass (kind 1), and each kind's mesh and material:
+/// an upright card a metre square (the grass's half that), standing on its root and facing +Z, with a foliage
+/// stream whose sway rises to its top, through a foliage material of the kind's own colour.
+fn foliage_kinds(root: AssetId) -> Vec<PackAsset> {
+    use sapphire_assets::material::FoliageMaterial;
+    use sapphire_assets::mesh::FoliageVertex;
+    use sapphire_zone::foliage::{CookedFoliageKind, Foliage, FoliageModel};
+    let mut assets = Vec::new();
+    let mut kinds = Vec::new();
+    for (kind, (name, size, colour)) in
+        [("tree", 1.0, [0.3, 0.5, 0.2, 1.0]), ("grass", 0.5, [0.5, 0.7, 0.3, 1.0])].into_iter().enumerate()
+    {
+        let material = root.sub_asset(&format!("foliage material/{kind}"));
+        let document =
+            FoliageMaterial { base_color: colour, alpha_cutoff: 0.0, ..FoliageMaterial::default() };
+        let swizzles = [Swizzle::IDENTITY; FoliageMaterial::TEXTURE_SLOTS.len()];
+        let cooked =
+            Material::from_document(&document, &swizzles).expect("a synthetic foliage material is valid");
+        assets.push(asset(material, AssetKind::Material, &cooked.to_cooked().expect("it cooks").into_vec()));
+        let corner = |u: f32, v: f32| Vertex {
+            position: [(u - 0.5) * size, v * size, 0.0],
+            normal: [0.0, 0.0, 1.0],
+            outline_normal: [0.0, 0.0, 1.0],
+            uv: [u, 1.0 - v],
+            color: VERTEX_COLOR_NEUTRAL,
+            flags: VertexFlags::NONE,
+        };
+        let vertices = [corner(0.0, 0.0), corner(1.0, 0.0), corner(1.0, 1.0), corner(0.0, 1.0)];
+        let submeshes = vec![Submesh { first_index: 0, index_count: 6, material: 0 }];
+        let slot = MaterialSlot { name: name.into(), material: SlotMaterial::Asset(material) };
+        let mut mesh = Mesh::from_vertices(
+            &vertices,
+            vec![0, 1, 2, 0, 2, 3],
+            submeshes,
+            vec![slot],
+            PositionFormat::Float32,
+        );
+        let wind = |vertex: &Vertex| FoliageVertex {
+            sway: vertex.position[1] / size,
+            bend: 0.0,
+            flutter: 0.0,
+            phase: 0.0,
+            gradient: vertex.position[1] / size,
+        };
+        let data: Vec<FoliageVertex> = vertices.iter().map(wind).collect();
+        mesh.streams = mesh.streams.clone().with_foliage(&data);
+        let mesh_id = root.sub_asset(&format!("foliage mesh/{kind}"));
+        assets.push(asset(
+            mesh_id,
+            AssetKind::Mesh,
+            &mesh.to_cooked().expect("a synthetic mesh cooks").into_vec(),
+        ));
+        let model = if kind == 0 { FoliageModel::Tree(mesh_id) } else { FoliageModel::Cover(mesh_id) };
+        let id = sapphire_core::Name::new(name).as_u64();
+        kinds.push(CookedFoliageKind { id, name: name.into(), model, grass: kind == 1 });
+    }
+    let foliage = Foliage { kinds, grass: String::new() }.to_cooked().expect("a synthetic foliage writes");
+    assets.push(asset(root.sub_asset("foliage"), AssetKind::Foliage, &foliage));
+    assets
 }
 
 /// A flat grid of `quads * quads` squares from `corner`, `size` across, with one material.

@@ -11,6 +11,8 @@ license.workspace = true
 sapphire_assets.workspace = true
 # The district's colliders (M5 B5), as a document and cooked.
 sapphire_colliders.workspace = true
+# A foliage kind's ID, its name's hash (M6 G2d).
+sapphire_core.workspace = true
 # The district's navmesh (M5 B5), built here and cooked.
 sapphire_navmesh.workspace = true
 sapphire_serialize.workspace = true

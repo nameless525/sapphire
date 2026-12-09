@@ -7,6 +7,10 @@
 
 use glam::Vec3;
 
+mod volume;
+
+pub use volume::{FogVolume, FogVolumeShape};
+
 /// Meters above the camera the distance layers reach: a ray's path through them ends where it
 /// has risen that far, so the sky takes them as a band along the horizon and tall peaks rise out
 /// of the haze.
@@ -166,8 +170,65 @@ impl Fog {
         if finite_domain && !scalar_ray_inputs(&fog, eye, distance, share, horizon) {
             return wide_ray(&fog, eye, direction, distance, share, horizon, toward_key);
         }
+        let layers = Layers::along(&fog, eye, direction.y, distance);
+        let light = layers.light(&fog, horizon, Vec3::ZERO, 0.0);
+        fog.finish(direction, toward_key, share, layers.total, light)
+    }
+
+    /// [`Self::ray`] through `volumes` too (M6 V2, the `volume` module): each volume's optical depth along the
+    /// ray adds to the layers', and its colour mixes into their light by that depth, as `fog_ray` in the
+    /// renderer's `frame.wgsl` does under its `FOG_VOLUMES` constant. Without volumes it is [`Self::ray`]; with
+    /// any it takes the scalar arithmetic alone, the shader's, whose range a renderable ray is in.
+    #[allow(clippy::too_many_arguments, reason = "`Self::ray`'s, and the volumes")]
+    pub fn ray_through(
+        &self,
+        eye: Vec3,
+        direction: Vec3,
+        distance: f32,
+        share: f32,
+        (horizon, toward_key): (Vec3, Vec3),
+        volumes: &[FogVolume],
+    ) -> FogRay {
+        if volumes.is_empty() {
+            return self.ray(eye, direction, distance, share, horizon, toward_key);
+        }
+        if share == 0.0 {
+            return FogRay::CLEAR;
+        }
+        let fog = self.sanitized();
+        let layers = Layers::along(&fog, eye, direction.y, distance);
+        let (mut depth, mut lit) = (0.0, Vec3::ZERO);
+        for volume in volumes {
+            let volume = volume.sanitized();
+            let along = volume.depth(eye, direction, distance);
+            depth += along;
+            lit += volume.color.unwrap_or(fog.height.color) * along;
+        }
+        let light = layers.light(&fog, horizon, lit, depth);
+        fog.finish(direction, toward_key, share, layers.total + depth, light)
+    }
+
+    /// A ray's [`FogRay`] from its whole optical depth and its fog's light: the key light's lobe toward
+    /// `direction`, these values already [`Self::sanitized`].
+    fn finish(&self, direction: Vec3, toward_key: Vec3, share: f32, total: f32, light: Vec3) -> FogRay {
+        let c = direction.dot(toward_key).clamp(0.0, 1.0);
+        let lobe = (c * c) * (c * c);
+        FogRay { transmittance: (-share * total).exp(), light, sun: self.sun_inscatter * (lobe * lobe) }
+    }
+}
+
+/// The layers' optical depths along one ray, in the scalar arithmetic the shader shares.
+struct Layers {
+    /// Over the whole ray.
+    total: f32,
+    /// Near, far and height over the stretch the camera sees, which their colours mix by.
+    mixed: Vec3,
+}
+
+impl Layers {
+    /// Along the ray from `eye` rising `rise` a metre for `distance` metres, through `fog`, which is sanitized.
+    fn along(fog: &Fog, eye: Vec3, rise: f32, distance: f32) -> Self {
         let (near, far, height) = (fog.near, fog.far, fog.height);
-        let rise = direction.y;
         // The height layer's density at the eye, over its density at its base.
         let start = (-height.falloff * (eye.y - height.base)).min(MAX_EXPONENT).exp();
         // The layers' optical depths over the ray's first `length` meters.
@@ -178,23 +239,32 @@ impl Fog {
             let far_depth = far.density * (reach - far.start).max(0.0);
             // density × ∫₀ˡ exp(−k (h₀ + rise·t)) dt.
             let x = height.falloff * rise * length;
-            let ratio =
-                if x.abs() < SERIES_BELOW { 1.0 - 0.5 * x } else { (1.0 - (-x).min(MAX_EXPONENT).exp()) / x };
-            Vec3::new(near_depth, far_depth, height.density * start * length * ratio)
+            Vec3::new(near_depth, far_depth, height.density * start * length * series_ratio(x))
         };
         let total = depths(distance).element_sum();
         // The colors mix over the stretch the camera sees.
         let around = near.density + far.density + height.density * start;
         let mixed = depths(distance.min(MIX_DEPTH / around.max(MIN_DENSITY)));
-        let light = (near.color * mixed.x
-            + far.color * horizon * mixed.y
-            + height.color * mixed.z
-            + horizon * HORIZON_WEIGHT)
-            / (mixed.element_sum() + HORIZON_WEIGHT);
-        let c = direction.dot(toward_key).clamp(0.0, 1.0);
-        let lobe = (c * c) * (c * c);
-        FogRay { transmittance: (-share * total).exp(), light, sun: fog.sun_inscatter * (lobe * lobe) }
+        Self { total, mixed }
     }
+
+    /// The fog's light: the layers' colours by their mixed depths, the horizon's by [`HORIZON_WEIGHT`], and `lit`,
+    /// volumes' colours × their `depth` in all (none without volumes).
+    fn light(&self, fog: &Fog, horizon: Vec3, lit: Vec3, depth: f32) -> Vec3 {
+        let mixed = self.mixed;
+        let layers = fog.near.color * mixed.x
+            + fog.far.color * horizon * mixed.y
+            + fog.height.color * mixed.z
+            + horizon * HORIZON_WEIGHT;
+        let weight = mixed.element_sum() + HORIZON_WEIGHT;
+        if depth == 0.0 { layers / weight } else { (layers + lit) / (weight + depth) }
+    }
+}
+
+/// `(1 − e^(−x)) / x`, the share of its first metre's density an exponential layer keeps on average over a path
+/// whose exponent changes by `x`: its series near 0, and its exponent held under [`MAX_EXPONENT`].
+pub(crate) fn series_ratio(x: f32) -> f32 {
+    if x.abs() < SERIES_BELOW { 1.0 - 0.5 * x } else { (1.0 - (-x).min(MAX_EXPONENT).exp()) / x }
 }
 
 // Conservative precision selectors, not authoring limits: every other finite unit-ray input

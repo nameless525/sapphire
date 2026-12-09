@@ -68,7 +68,7 @@ pub mod weather;
 pub mod wind;
 
 pub use color_vision::Dichromacy;
-pub use fog::{Fog, FogLayer, FogRay, HeightFog};
+pub use fog::{Fog, FogLayer, FogRay, FogVolume, FogVolumeShape, HeightFog};
 pub use light::{
     AmbientLight, CameraRim, Celestial, CharacterGi, CharacterLight, CharacterLighting, CharacterShade,
     DirectionalLight,

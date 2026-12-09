@@ -71,7 +71,7 @@ use sapphire_assets::mesh::Mesh;
 use sapphire_assets::{
     AssetId, AssetKind, AssetServer, Handle, LoadPriority, LoadState, Upload, UploadError,
 };
-use sapphire_math::{Mat4, Quat, Vec3};
+use sapphire_math::Mat4;
 use sapphire_time::Stopwatch;
 use sapphire_zone::{
     ArchivedCookedBeam, ArchivedCookedEffect, ArchivedCookedLight, ArchivedPlaceContents, ArchivedScatterSet,
@@ -1064,12 +1064,7 @@ fn place_item<H: CellHost>(
     let instances = contents.instances();
     if item < instances.len() {
         let instance = &zone.instances[instances.start + item];
-        let transform = Mat4::from_scale_rotation_translation(
-            Vec3::from(instance.scale()),
-            Quat::from_array(instance.rotation()),
-            Vec3::from(instance.position()),
-        );
-        return host.place_mesh(instance.mesh, transform, cell);
+        return host.place_mesh(instance.mesh, instance.transform(), cell);
     }
     item -= instances.len();
     let lights = contents.lights();

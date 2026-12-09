@@ -586,6 +586,16 @@ impl ArchivedCookedInstance {
     pub fn scale(&self) -> [f32; 3] {
         native3(&self.scale)
     }
+
+    /// Where it stands in the zone's space: its scale, then its rotation, then its position, as the
+    /// streamer places it and an editor's preview lays it out alike (M6 G2c).
+    pub fn transform(&self) -> glam::Mat4 {
+        glam::Mat4::from_scale_rotation_translation(
+            glam::Vec3::from(self.scale()),
+            glam::Quat::from_array(self.rotation()),
+            glam::Vec3::from(self.position()),
+        )
+    }
 }
 
 impl ArchivedCookedLight {

@@ -5682,9 +5682,48 @@ mod foliage {
         assert_eq!(tile_bytes(&editor), ferns_out, "the stroke is");
     }
 
+    /// The viewport's 3D preview (M6 G2c) is the cell the pane shows as the cook made it: the zone's pack, the cell's
+    /// set read back from the packs byte for byte, and what the zone draws there; a picked cell is that cell's, and a
+    /// stroke shows there once its cook lands, as the next cook's set. What the viewport draws of it is the field's
+    /// own placing of a set (G2b's), and its pixels need a cook with plants' meshes, which no shipped zone has yet.
+    #[test]
+    fn the_viewports_preview_is_the_cells_cooked_set_and_follows_a_stroke() {
+        let dir = TestDir::new("foliage_preview");
+        let grove = Grove::new(&dir.0);
+        let before = grove.cook();
+        let mut editor = on_the_grove(&grove);
+        editor.cook_with(Box::new(StandIn(grove.clone())));
+        let cell = CellCoord { x: -1, z: -1 };
+        run(&mut editor, &dir, "OpenPane(Foliage), FoliageCell(Some((-1, -1)))");
+        let shown = |editor: &mut Editor| {
+            let preview = editor.foliage_preview().expect("a foliage document").expect("a preview");
+            assert_eq!((preview.pack.as_str(), preview.cell), ("grove", cell));
+            assert!(preview.laid.is_empty(), "the grove's zone draws nothing of its own");
+            (preview.landed, preview.set.to_vec())
+        };
+        let (landed, set) = shown(&mut editor);
+        assert!(set == before[&cell], "the cell's set as the cook made it");
+        assert!(editor.viewport_frame().foliage.is_some(), "what the viewport is handed");
+
+        // The ferns struck out across the cell: the preview moves once the save's cook lands.
+        run(&mut editor, &dir, STEPS[1]);
+        assert_eq!(shown(&mut editor), (landed, set.clone()), "not before the cook");
+        run(&mut editor, &dir, "SaveAll");
+        editor.finish_cooks();
+        let cook = sapphire_editor::cooked::Cook::open(&grove.cook).expect("the cook");
+        let cooked = cook.read(Grove::set_id(cell)).expect("reads").expect("its set").to_vec();
+        let (moved, struck) = shown(&mut editor);
+        assert!(moved > landed && struck == cooked && struck != set, "the next cook's set, with fewer ferns");
+
+        // Another cell picked is that cell's.
+        run(&mut editor, &dir, "FoliageCell(Some((0, -1)))");
+        let other = editor.foliage_preview().expect("a foliage document").expect("a preview");
+        assert_eq!(other.cell, CellCoord { x: 0, z: -1 });
+    }
+
     /// The pane's plan after a scripted edit and its cook is the plan drawn from the set read back from the packs,
-    /// byte for byte, and the same pixels a `--run … --capture` of the binary shows on the cook. The stage's 3D
-    /// preview isn't: that's G2a's drawing.
+    /// byte for byte, and the same pixels a `--run … --capture` of the binary shows on the cook. The viewport's 3D
+    /// preview is the set read back too (M6 G2c, above).
     #[test]
     fn the_foliage_plan_is_the_cooked_sets_and_the_captures() {
         let dir = TestDir::new("foliage_capture");

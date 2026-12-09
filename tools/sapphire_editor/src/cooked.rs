@@ -140,6 +140,14 @@ impl Cook {
         Ok(None)
     }
 
+    /// The name of the pack holding `id`, as a stage mounts it: its file's stem (`zone_town`). `None` if none
+    /// does.
+    #[must_use]
+    pub fn pack_of(&self, id: AssetId) -> Option<String> {
+        let pack = self.packs.iter().find(|pack| pack.toc.find(id).is_some())?;
+        Some(pack.path.file_stem()?.to_str()?.to_owned())
+    }
+
     /// The largest mesh in the cook that depends on `skeleton`: the character on it, not an accessory.
     #[must_use]
     pub fn mesh_on_skeleton(&self, skeleton: AssetId) -> Option<AssetId> {

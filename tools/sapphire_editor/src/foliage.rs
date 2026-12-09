@@ -25,6 +25,8 @@ use std::path::{Path, PathBuf};
 use sapphire_assets::{AssetId, AssetKind};
 use sapphire_document::kinds::FOLIAGE_TILE;
 use sapphire_document::{Document, DocumentSet, PropertyPath};
+use sapphire_math::Mat4;
+use sapphire_stage::scene::LaidOut;
 use sapphire_zone::foliage::edit::{self, Stroke};
 use sapphire_zone::foliage::{ArchivedScatterSet, StrokeTile, StrokeTileEntry};
 use sapphire_zone::foliage::{FoliageModel, MAX_CELLS};
@@ -67,6 +69,25 @@ impl CookedFoliage {
         Ok(None)
     }
 
+    /// What the cook's zone draws in `cell` besides its plants (M6 G2c, the viewport's preview): the cell's
+    /// merged mesh, in the zone's space, and its instances, each placed as the stage places it, ground
+    /// stand-ins included, laid out at the world's origin as an editor lays a zone out. Nothing for a cell
+    /// the zone has none in.
+    pub fn laid_out(&self, cook: &Cook, cell: CellCoord) -> Result<Vec<LaidOut>, String> {
+        let bytes = cook.read(self.zone)?.ok_or_else(|| format!("the cook has no zone {}", self.zone))?;
+        let read = Zone::read(&bytes).map_err(|error| format!("zone {}: {error}", self.zone))?;
+        let presentation = &read.presentation;
+        let Some(place) = presentation.cell_at(cell) else { return Ok(Vec::new()) };
+        let contents = &place.contents;
+        let merged = contents.mesh.as_ref().map(|mesh| LaidOut { mesh: *mesh, transform: Mat4::IDENTITY });
+        // The streamer's own ranges and transforms (`streaming::place_item`), so the two can't drift.
+        let instances = (presentation.instances.get(contents.instances()))
+            .ok_or_else(|| format!("zone {}: cell ({}, {})'s instances", self.zone, cell.x, cell.z))?;
+        let placed =
+            instances.iter().map(|instance| LaidOut { mesh: instance.mesh, transform: instance.transform() });
+        Ok(merged.into_iter().chain(placed).collect())
+    }
+
     /// The set of `cell` as the cook made it, read and checked.
     pub fn read_set(
         &self,
@@ -83,6 +104,24 @@ impl CookedFoliage {
         ScatterSet::read(&bytes).map_err(|error| format!("cell ({}, {})'s set: {error}", cell.x, cell.z))?;
         Ok(bytes)
     }
+}
+
+/// The cell the foliage pane shows, as the viewport draws it in 3D (M6 G2c, G7's preview through G2a's
+/// field): the zone's pack, its cell's set as the cook made it, and what else the zone draws there.
+#[derive(Debug)]
+pub struct FoliagePreview {
+    /// The foliage document, whose cooked kinds the field draws.
+    pub foliage: AssetId,
+    /// The pack holding its zone, which the viewport's stage mounts.
+    pub pack: String,
+    pub cell: CellCoord,
+    pub cell_size: f32,
+    /// The cell's `.sscatter`, read and checked.
+    pub set: sapphire_serialize::cooked::AlignedVec,
+    /// The zone's own meshes in the cell: its ground, its placements merged and its instances.
+    pub laid: Vec<LaidOut>,
+    /// The editor's cooks landed when it was read: a new cook is a new preview.
+    pub landed: u64,
 }
 
 /// A plan: RGBA, row by row from the cell's −Z edge, `size` a side.

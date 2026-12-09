@@ -17,6 +17,12 @@
 //! refusals, [`crate::overlay`]). An edit moves an instance: nothing is cooked, loaded or built. The character
 //! stands at the zone's origin, for a measure of size.
 //!
+//! A foliage document (M6 G2c) stands a zone's stage too, with the cell its pane shows drawn in 3D: the cook's set of
+//! the cell in the renderer's foliage field ([`sapphire_stage::Content::preview_zone_field`]), as a zone's streamer
+//! places a cell, every grass chunk at once, among the zone's own meshes there laid out as a zone's are
+//! ([`crate::foliage::FoliagePreview`]). A new cook, a cell picked or another document draws it again; the view
+//! starts over the cell's plants, and a new cook of the same cell keeps where it looks.
+//!
 //! A screen (M3 E5) stands a stage with no fight, and draws over it as the game does, through `game_ui`'s
 //! [`ScreenStack`], loaded from the cook and then shown as its document reads now, with the stand-in values the
 //! screen pane holds ([`crate::screen`]), over the flat color the game's screens' goldens stand behind them. A
@@ -94,9 +100,12 @@ use sapphire_time::{FixedStepConfig, FixedStepDriver, Stopwatch};
 use sapphire_timeline::{CameraKey, FocusOn, Timeline};
 use sapphire_ui::Atlas;
 use sapphire_vfx::VfxBudget;
-use sapphire_zone::ZoneDocument;
+use sapphire_zone::foliage::ArchivedScatterSet;
+use sapphire_zone::grid::CellCoord;
+use sapphire_zone::{ScatterSet, ZoneDocument};
 
 use crate::brush::Disc;
+use crate::foliage::FoliagePreview;
 use crate::gizmo::{Gizmo, ViewCamera};
 use crate::look::{LookShot, LookShown, LookView};
 use crate::markers::{Frustum, ZoneObjects};
@@ -188,6 +197,8 @@ enum Stood {
     /// A zone's scenario's fight, in its zone, for a timeline that scenario lists (M6 T16b).
     ZoneFight(&'static str),
     Zone,
+    /// A foliage document's cell, in its zone (M6 G2c).
+    Field,
     Screen,
 }
 
@@ -386,6 +397,25 @@ impl OutsideView {
         let count = zone.placements.len().max(1) as f32;
         let focus = points().fold(Vec3::ZERO, |sum, at| sum + at) / count;
         let reach = points().map(|at| at.distance(focus)).fold(0.0_f32, f32::max);
+        Self { focus, yaw: 0.6, pitch: 0.5, distance: ((reach + 3.0) * 1.8).clamp(5.0, 200.0), fov_y: 0.8 }
+    }
+
+    /// A view from above and aside of a cell's plants, whole (M6 G2c): round their roots, or the cell's
+    /// square at nought with none.
+    #[must_use]
+    pub fn of_cell(set: Option<&ArchivedScatterSet>, cell: CellCoord, cell_size: f32) -> Self {
+        let roots = set.into_iter().flat_map(|set| set.chunks.iter()).map(|chunk| {
+            let min = chunk.roots_min.each_ref().map(|value| value.to_native());
+            let max = chunk.roots_max.each_ref().map(|value| value.to_native());
+            (Vec3::from(min), Vec3::from(max))
+        });
+        let square = (
+            Vec3::new(cell.x as f32 * cell_size, 0.0, cell.z as f32 * cell_size),
+            Vec3::new((cell.x + 1) as f32 * cell_size, 0.0, (cell.z + 1) as f32 * cell_size),
+        );
+        let (min, max) = roots.reduce(|(a, b), (c, d)| (a.min(c), b.max(d))).unwrap_or(square);
+        let focus = (min + max) * 0.5;
+        let reach = (max - min).length() * 0.5;
         Self { focus, yaw: 0.6, pitch: 0.5, distance: ((reach + 3.0) * 1.8).clamp(5.0, 200.0), fov_y: 0.8 }
     }
 
@@ -1185,6 +1215,8 @@ pub struct ViewportFrame<'a> {
     pub moves: Option<(&'a str, &'a MoveSet)>,
     /// The zone being edited, if the current document is one: it's what shows, rather than the fight.
     pub zone: Option<ZoneShown<'a>>,
+    /// The cell the foliage pane shows, if the current document is a foliage document the cook placed (M6 G2c).
+    pub foliage: Option<&'a FoliagePreview>,
     /// The timeline being edited, if the current document is one that cooks: the fight plays it.
     pub timeline: Option<TimelineShown>,
     /// The screen being edited, if the current document is one with a model that reads.
@@ -1225,6 +1257,10 @@ pub struct StageView {
     zoned: bool,
     /// The zone laid out on it, as it was laid out.
     zone: Option<(AssetId, Option<u64>, Vec<LaidOut>)>,
+    /// The stage stood is a foliage document's cell's (M6 G2c).
+    fielded: bool,
+    /// The foliage document, cell and cook it draws the plants of.
+    field: Option<(AssetId, CellCoord, u64)>,
     /// The timeline the stage plays, and the frame it's played to.
     sequenced: Option<(Arc<Timeline>, u32)>,
     /// The stage stood is a screen's, with no fight.
@@ -1332,7 +1368,8 @@ impl StageView {
         painter: &mut egui_wgpu::Renderer,
         frame: ViewportFrame<'_>,
     ) {
-        let ViewportFrame { pane, open, content, cooked, moves, zone, timeline, screen, look, now } = frame;
+        let ViewportFrame { pane, open, content, cooked, moves, zone, foliage, timeline, screen, look, now } =
+            frame;
         pane.pilot = None;
         // Live only from a pass that draws a stage with a graph character (M6 T17b): a pane behind a tab, closed
         // or standing has no live graph state, whatever it last read.
@@ -1376,10 +1413,13 @@ impl StageView {
             Stood::Screen
         } else if zone.is_some() {
             Stood::Zone
+        } else if foliage.is_some() {
+            Stood::Field
         } else {
             fight.map_or(Stood::Fight, Stood::ZoneFight)
         };
         let changed = self.zoned != (stood == Stood::Zone)
+            || self.fielded != (stood == Stood::Field)
             || self.screened != (stood == Stood::Screen)
             || self.sequenced.is_some() != timeline.is_some()
             || self.fought != fight;
@@ -1411,11 +1451,14 @@ impl StageView {
             self.cooked = cooked;
         }
         if self.run.is_none() {
-            match (screen, zone, timeline) {
-                (Some(screen), _, _) => self.follow_screen(&screen, pane),
-                (None, Some(zone), _) => self.follow_zone(zone, pane),
-                (None, None, Some(timeline)) => self.follow_timeline(gpu, content, timeline, size, pane),
-                (None, None, None) => self.follow(moves, pane),
+            match (screen, zone, foliage, timeline) {
+                (Some(screen), ..) => self.follow_screen(&screen, pane),
+                (None, Some(zone), ..) => self.follow_zone(zone, pane),
+                (None, None, Some(foliage), _) => self.follow_field(foliage, pane),
+                (None, None, None, Some(timeline)) => {
+                    self.follow_timeline(gpu, content, timeline, size, pane);
+                }
+                (None, None, None, None) => self.follow(moves, pane),
             }
         }
         self.look(pane, size);
@@ -1438,6 +1481,8 @@ impl StageView {
         self.moves = None;
         self.zone = None;
         self.zoned = false;
+        self.field = None;
+        self.fielded = false;
         self.screened = false;
         self.screen = None;
         self.sequenced = None;
@@ -1533,7 +1578,7 @@ impl StageView {
         let stood = match what {
             Stood::Fight => stand(&host, gpu),
             Stood::ZoneFight(scenario) => stand_zone_fight(&host, gpu, scenario),
-            Stood::Zone => stand_zone_stage(&host, gpu),
+            Stood::Zone | Stood::Field => stand_zone_stage(&host, gpu),
             Stood::Screen => stand_screen_stage(&host, gpu),
         };
         match stood {
@@ -1548,6 +1593,8 @@ impl StageView {
                 self.sequenced = None;
                 self.screen = None;
                 self.zoned = what == Stood::Zone;
+                self.field = None;
+                self.fielded = what == Stood::Field;
                 self.screened = what == Stood::Screen;
                 self.fought = match what {
                     Stood::ZoneFight(scenario) => Some(scenario),
@@ -1698,6 +1745,42 @@ impl StageView {
             show.outside = Some(OutsideView::of_zone(zone.document));
         }
         self.zone = Some((zone.id, zone.revision, laid));
+        self.settling = SETTLING_FRAMES;
+    }
+
+    /// Draws the foliage pane's cell (M6 G2c): the zone's own meshes there laid out, and the cook's set of it in the
+    /// foliage field, each again only when the document, the cell or the cook moves. The view starts over the cell's
+    /// plants when the document or the cell is another; a new cook of the same keeps it.
+    fn follow_field(&mut self, preview: &FoliagePreview, pane: &mut ViewportPane) {
+        let Some(stage) = &mut self.stage else { return };
+        let key = (preview.foliage, preview.cell, preview.landed);
+        if self.field == Some(key) {
+            return;
+        }
+        let moved =
+            self.field.is_none_or(|(foliage, cell, _)| foliage != preview.foliage || cell != preview.cell);
+        let Stage { scene, content, renderer, gpu, show, .. } = stage;
+        let set = ScatterSet::read(&preview.set).map_err(|error| error.to_string());
+        let drawn = scene
+            .lay_out_zone(content, &preview.pack, &preview.laid, renderer, gpu)
+            .map_err(|error| error.to_string())
+            .and_then(|layout| {
+                let coord = [preview.cell.x, preview.cell.z];
+                content
+                    .preview_zone_field(preview.foliage, &[(coord, set?)], renderer, gpu)
+                    .map_err(|error| error.to_string())?;
+                Ok(layout)
+            });
+        pane.note = match drawn {
+            Ok(layout) if layout.missing.is_empty() => None,
+            Ok(layout) => Some(format!("{} of the cell's meshes aren't in the cook", layout.missing.len())),
+            Err(error) => Some(format!("The cell's plants can't be drawn: {error}")),
+        };
+        if moved {
+            let read = ScatterSet::read(&preview.set).ok();
+            show.outside = Some(OutsideView::of_cell(read, preview.cell, preview.cell_size));
+        }
+        self.field = Some(key);
         self.settling = SETTLING_FRAMES;
     }
 

@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use sapphire_assets::{AssetBudgets, MemoryPackSource, MountState};
+use sapphire_math::Vec3;
 use sapphire_synthetic_zone::SyntheticZone;
 
 use super::*;

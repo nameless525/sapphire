@@ -1201,6 +1201,8 @@ impl Editor {
     /// What a viewport's engine half takes from a pass that's just run, before egui paints it.
     pub fn viewport_frame(&mut self) -> ViewportFrame<'_> {
         self.follow_zone();
+        // The foliage pane's cell, made again if its document, cell or cook moved (M6 G2c).
+        let previewed = self.foliage_preview().is_some_and(|preview| preview.is_ok());
         if let Some((asked, active)) = self.viewport.take_look_refused() {
             self.tier_refused(asked, active);
         }
@@ -1213,6 +1215,8 @@ impl Editor {
         let timeline = sequencer::timeline_shown(&self.documents, &mut self.sequencer, current);
         self.screen.follow(&self.documents, current);
         let screen = screen::screen_shown(&self.documents, &self.screen, current);
+        let foliage =
+            (self.foliage.preview.as_ref()).filter(|_| previewed).and_then(|(_, made)| made.as_ref().ok());
         ViewportFrame {
             open: self.shell.is_open(Pane::Viewport),
             content: self.content.as_deref(),
@@ -1221,6 +1225,7 @@ impl Editor {
                 .and_then(|name| name.to_str())
                 .zip(self.preview.as_ref().map(|preview| &preview.set)),
             zone,
+            foliage,
             timeline,
             screen,
             look,

@@ -10,8 +10,12 @@
 //! the cook: what's saved and cooked, not what's being edited, so a stroke shows once a save's cook lands. Which cell
 //! it shows is [`Command::FoliageCell`].
 //!
-//! Joins later: G4's palettes, W16's and G2b's impostors and G3's proxies as previews beside the plan, T13b's brush
-//! for a stroke drawn on the viewport, and G2a's drawing for a 3D preview on the stage.
+//! The viewport draws the same cell in 3D (M6 G2c, [`Editor::foliage_preview`]): the cook's set of it in the
+//! renderer's foliage field, as a zone's streamer places a cell, on a stage laying out the zone's own meshes there,
+//! so a rule's edit or a stroke shows there too once its cook lands.
+//!
+//! Joins later: G4's palettes, W16's and G2b's impostors as previews beside the plan, and T13b's brush for a stroke
+//! drawn on the viewport.
 
 use std::collections::BTreeMap;
 
@@ -26,7 +30,7 @@ use sapphire_zone::{FoliageDocument, ScatterSet, TerrainDocument};
 use super::Editor;
 use crate::commands::Command;
 use crate::cooked::Cook;
-use crate::foliage::{CookedFoliage, PLAN_SIZE, Plan, kind_colour, plan, stroke};
+use crate::foliage::{CookedFoliage, FoliagePreview, PLAN_SIZE, Plan, kind_colour, plan, stroke};
 
 /// The pane's state: the cell it shows, and what it last read of the cook.
 #[derive(Default)]
@@ -52,6 +56,17 @@ pub(super) struct FoliagePanel {
     /// close asks about them and takes them and its history holds them; a foliage document's pane shows them (terrain
     /// has no pane yet).
     kept: BTreeMap<AssetId, AssetId>,
+    /// The viewport's preview of the cell shown (M6 G2c), and what it was made from.
+    pub(super) preview: Option<(PreviewKey, Result<FoliagePreview, String>)>,
+}
+
+/// What the viewport's preview was made from, so it's made again only when one moves: the document, the cook and
+/// the cell picked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct PreviewKey {
+    foliage: AssetId,
+    landed: u64,
+    cell: Option<CellCoord>,
 }
 
 #[derive(Debug)]
@@ -103,6 +118,39 @@ struct Made {
 const EDIT_RULE: &str = "edit a foliage rule";
 
 impl Editor {
+    /// The viewport's 3D preview of the cell the foliage pane shows (M6 G2c), if the current document is a
+    /// foliage document the cook has placed: made again when the cook, the cell picked or the document moves.
+    /// Why there's none, if there's none for a foliage document.
+    pub fn foliage_preview(&mut self) -> Option<Result<&FoliagePreview, &str>> {
+        let id = self.current_foliage()?;
+        let key = PreviewKey { foliage: id, landed: self.cooks_landed(), cell: self.foliage.cell };
+        if self.foliage.preview.as_ref().is_none_or(|(made, _)| *made != key) {
+            let made = self.foliage_cooked(id).and_then(|cooked| {
+                let cell = match key.cell {
+                    Some(cell) => cell,
+                    None => {
+                        cooked.cells.first().map(|(cell, _)| *cell).ok_or("the cook places no cell of it")?
+                    }
+                };
+                let Some(Ok(cook)) = self.foliage.cook.as_ref().map(|(_, cook)| cook) else {
+                    return Err("the cook went".to_owned());
+                };
+                let pack = cook.pack_of(cooked.zone).ok_or("no pack holds the zone")?;
+                Ok(FoliagePreview {
+                    foliage: id,
+                    pack,
+                    cell,
+                    cell_size: cooked.grid.cell_size,
+                    set: cooked.read_set(cook, cell)?,
+                    laid: cooked.laid_out(cook, cell)?,
+                    landed: key.landed,
+                })
+            });
+            self.foliage.preview = Some((key, made));
+        }
+        self.foliage.preview.as_ref().map(|(_, made)| made.as_ref().map_err(String::as_str))
+    }
+
     /// The plan the foliage pane shows and where it was last drawn, in points, if it shows one (M6 G7).
     #[must_use]
     pub fn foliage_plan(&self) -> Option<(&Plan, CellCoord, Option<egui::Rect>)> {

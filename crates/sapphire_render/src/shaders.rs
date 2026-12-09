@@ -2553,7 +2553,7 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
         use crate::pipelines::material_binding;
         use crate::sky::{
             CLOUDS_CONSTANT, DISCS_CONSTANT, LIT_CLOUDS_CONSTANT, NEBULA_CONSTANT, STARS_CONSTANT,
-            SkyUniforms,
+            STORM_CONSTANT, SkyUniforms,
         };
         let sky = validate(Program::Sky);
         let rust = offsets!(SkyUniforms {
@@ -2578,6 +2578,10 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
             nebula_clouds,
             nebula_wisps,
             nebula_accents,
+            storm,
+            storm_drift,
+            storm_flash,
+            storm_cells,
         });
         let (_, ty) = sky
             .types
@@ -2617,7 +2621,14 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
             .collect();
         expected.insert(material_binding::SAMPLER, "sky_sampler".into());
         assert_eq!(bindings, expected);
-        let names = [DISCS_CONSTANT, STARS_CONSTANT, CLOUDS_CONSTANT, NEBULA_CONSTANT, LIT_CLOUDS_CONSTANT];
+        let names = [
+            DISCS_CONSTANT,
+            STARS_CONSTANT,
+            CLOUDS_CONSTANT,
+            NEBULA_CONSTANT,
+            LIT_CLOUDS_CONSTANT,
+            STORM_CONSTANT,
+        ];
         for name in names {
             assert!(sky.overrides.iter().any(|(_, o)| o.name.as_deref() == Some(name)), "{name}");
         }

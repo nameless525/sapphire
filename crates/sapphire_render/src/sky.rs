@@ -31,6 +31,13 @@
 //! 5. **Cirrus**, a high layer on a plane over the camera, scrolled by the wind.
 //! 6. **Card clouds**, a band of cumulus cards around the horizon that drifts around it, as tall
 //!    as its map: the sandbox's clouds stand on the horizon, the look-dev stage's band reaches 58°.
+//! 7. **The storm** (M6 Y4, the [`storm`] module), while the weather gives its deck a cover
+//!    ([`FramePacket::storm`]): storm cells on the horizon, distant towers of cloud with a glowing
+//!    core that flashes with the strikes near them, and over everything the storm deck, a low lid
+//!    of cloud painted in three bands by its thickness, lit by the key light from above and by the
+//!    brightest flash from within over where it fell, thinning away over a lighter band at the
+//!    horizon. A painted layer of the dome on a plane over the camera, like the cirrus, from a
+//!    small tiling noise ([`storm::noise`]) the sky makes the first time a storm is declared.
 //!
 //! Both cloud layers sample RGBA maps whose B is a signed distance to the cloud's edge (0.5 on
 //! the silhouette, rising inward). Coverage from time of day moves the dissolve threshold along
@@ -117,14 +124,16 @@
 //! pipeline mid-game. A sky material that has either builds every variant it can draw the first
 //! time a frame draws with it (at most five more for both, compiled while that frame is
 //! prepared: a zone's sky arrives with the zone's load). A sky with neither builds none of
-//! them. [`SkyStats::pipelines`] counts every sky pipeline built so far.
+//! them. The storm's variants (M6 Y4: each variant again with the storm, so six more for the
+//! plainest sky) are built only when a load declares its weather may storm
+//! ([`PipelineInventory::storm_sky`](crate::PipelineInventory::storm_sky)), or as first uses by the
+//! first frame with a deck. [`SkyStats::pipelines`] counts every sky pipeline built so far.
 //!
 //! # Later milestones
 //!
-//! - **Weather** (time of day's later weather layer): coverage and cloud colors as partial
-//!   overrides, and a rain or storm sky.
 //! - **Moon phases** from the sun's direction, and sparkle shapes for the brightest stars.
-//! - **Cloud shadows** on the world from the card clouds' coverage (R4, W4).
+//! - **Cloud shadows** on the world from the storm deck's cover (M6 V12): the same noise and drift
+//!   on the deck's plane, read where the sun's ray through a point meets it.
 //! - **A sky filling the view** within 0.3 ms at 1080p. Above the horizon every layer is
 //!   arithmetic on every pixel: on an M5 at night, about 0.2 ms of full-screen shading for the
 //!   stars and the Milky Way, 0.15 ms for the two cloud layers and 0.07 ms for the fog. The
@@ -152,12 +161,16 @@ use crate::pipeline_builds::{PipelineBuilds, PipelineFamily};
 use crate::pipelines::{FrameGroup, Layouts, SCENE_COLOR_FORMAT};
 use crate::shader_builds::Step;
 use crate::shaders::{self, BuildOn, Program, ShaderSources};
-use crate::{CameraData, DirectionalLight, FramePacket, LOG_TARGET, RenderError};
+use crate::{CameraData, DirectionalLight, FramePacket, LOG_TARGET, MAX_STORM_CELLS, RenderError};
+
+pub(crate) mod storm;
+
+use storm::{DeckDrift, StormBinding};
 
 /// How much the sky costs on a quality tier (`tiers.ron`,
-/// [`QualityTier`](crate::quality::QualityTier)): its cube's size and update rate, and whether it
-/// draws the cirrus layer. The card clouds, stars and discs draw on every tier: they are the
-/// look.
+/// [`QualityTier`](crate::quality::QualityTier)): its cube's size and update rate, whether it
+/// draws the cirrus layer, and how much of a storm it draws (M6 Y4). The card clouds, stars,
+/// discs and the storm deck draw on every tier: they are the look.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Reflect)]
 #[type_path = "sapphire::render"]
 #[serde(deny_unknown_fields)]
@@ -169,12 +182,28 @@ pub struct SkySettings {
     pub cube_interval: u32,
     /// The high cirrus layer: one more texture sample per sky pixel.
     pub cirrus: bool,
+    /// The storm cells drawn on the horizon (M6 Y4), 0 to [`MAX_STORM_CELLS`]: each a few more
+    /// instructions on the pixels near the horizon. A table without it draws them all.
+    #[serde(default = "every_cell")]
+    pub storm_cells: u32,
+    /// The storm deck's detail (M6 Y4): a second, finer read of its noise per pixel under it. A
+    /// table without it draws it.
+    #[serde(default = "detail")]
+    pub storm_detail: bool,
+}
+
+fn every_cell() -> u32 {
+    MAX_STORM_CELLS as u32
+}
+
+fn detail() -> bool {
+    true
 }
 
 impl Default for SkySettings {
     /// The desktop tiers' sky, which every golden image renders with.
     fn default() -> Self {
-        Self { cube_size: 256, cube_interval: 1, cirrus: true }
+        Self { cube_size: 256, cube_interval: 1, cirrus: true, storm_cells: every_cell(), storm_detail: true }
     }
 }
 
@@ -189,6 +218,9 @@ impl SkySettings {
         }
         if !(1..=Self::MAX_CUBE_INTERVAL).contains(&self.cube_interval) {
             return Err(("sky.cube_interval", "must be within 1..=60"));
+        }
+        if self.storm_cells > MAX_STORM_CELLS as u32 {
+            return Err(("sky.storm_cells", "must be within 0..=4"));
         }
         Ok(())
     }
@@ -211,16 +243,20 @@ pub struct SkyStats {
     pub clouds: bool,
     pub lit_clouds: bool,
     pub cirrus: bool,
+    /// Whether the last prepared frame drew the storm deck (M6 Y4: the weather gave it a cover), and
+    /// how many storm cells stood on its horizon, as many as the tier draws at most.
+    pub storm: bool,
+    pub storm_cells: u32,
     /// Packets whose `sky_material` wasn't an uploaded sky material since the renderer was
     /// created; they draw with the default sky material.
     pub ignored_materials: u32,
     /// The sky's pipelines built so far, into the main pass and the cube: 6 for a sky without a
-    /// nebula or lit clouds (see the `sky` module's docs).
+    /// nebula or lit clouds, 12 once a storm is declared (see the `sky` module's docs).
     pub pipelines: u32,
 }
 
 /// The sky's group 2 (WGSL `SkyUniforms`): the frame's sky layers, the sky material's shapes and
-/// the clouds' drift, folded together on the CPU. 368 bytes.
+/// the clouds' drift, folded together on the CPU. 480 bytes.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub(crate) struct SkyUniforms {
@@ -265,12 +301,25 @@ pub(crate) struct SkyUniforms {
     pub nebula_clouds: [f32; 4],
     pub nebula_wisps: [f32; 4],
     pub nebula_accents: [f32; 4],
+    /// The storm (M6 Y4). x: the deck's cover (0 skips it and the cells); y: its darkness; z: its
+    /// base over the camera, in metres; w: 1 for its detail.
+    pub storm: [f32; 4],
+    /// xy: the deck's drift, in noise tiles (0 to 1, set by [`Sky::prepare`]); z: noise tiles a
+    /// metre; w: the cells drawn.
+    pub storm_drift: [f32; 4],
+    /// xyz: toward the brightest flash under the deck; w: its weight (0: none).
+    pub storm_flash: [f32; 4],
+    /// Each storm cell: its azimuth, half width, top's height (0: none) and core's glow.
+    pub storm_cells: [[f32; 4]; MAX_STORM_CELLS],
 }
 
 /// The sky pass's binding of [`SkyUniforms`] in group 2. Bindings 0 and 1 are the scene
 /// group's instances and anime character materials, which `frame.wgsl` declares for every
-/// scene pass; the sky reads neither, so its group 2 holds this binding alone.
+/// scene pass; the sky reads neither, so its group 2 starts here.
 const UNIFORMS_BINDING: u32 = 2;
+/// The storm's noise and its sampler in group 2 (M6 Y4).
+const STORM_NOISE_BINDING: u32 = 3;
+const STORM_SAMPLER_BINDING: u32 = 4;
 
 /// A low body's glow spreads along the horizon, as anime skies spread a setting sun's warmth
 /// along it: vertical offsets count up to this many times, fully once the body is at the horizon
@@ -282,14 +331,19 @@ const GLOW_HORIZON_STRETCH: f32 = 2.0;
 pub(crate) struct Sky {
     settings: SkySettings,
     uniforms: wgpu::Buffer,
-    /// Group 2 of the sky's pipelines.
+    /// Group 2 of the sky's pipelines, its layout, and what it binds for the storm (M6 Y4): its
+    /// noise, a grey texel until a storm is first declared, and its sampler.
     bind_group: wgpu::BindGroup,
+    group_layout: wgpu::BindGroupLayout,
+    storm: StormBinding,
+    deck_drift: DeckDrift,
     /// What the pipelines are built with besides their module and constants, kept to build more
     /// and to build them again from new shader sources (hot reload, [`Self::rebuild`]).
     builder: Builder,
     /// The variants built so far.
     pipelines: SkyPipelines,
-    /// The material features whose variants are built: a bit per [`Features::bit`].
+    /// The material features whose variants are built: a bit per [`Features::bit`], and
+    /// [`STORM_READY`] once the storm's are.
     ready: u8,
     /// [`SkyMaterial::default`], for packets without a sky material of their own.
     default_material: MaterialHandle,
@@ -316,7 +370,18 @@ struct Features {
     lit_clouds: bool,
 }
 
+/// [`Sky::ready`]'s bit for the storm's variants (M6 Y4), past the features' four.
+const STORM_READY: u8 = 1 << 4;
+
 impl Features {
+    /// Every set of features, in their bits' order.
+    const ALL: [Self; 4] = [
+        Self { nebula: false, lit_clouds: false },
+        Self { nebula: true, lit_clouds: false },
+        Self { nebula: false, lit_clouds: true },
+        Self { nebula: true, lit_clouds: true },
+    ];
+
     /// What a material with the block `params` can draw.
     fn of(params: &SkyParams) -> Self {
         let bound = |slot: usize| params.modes[0] & (1 << slot) != 0;
@@ -347,13 +412,15 @@ struct Layers {
     nebula: bool,
     /// Lit card clouds, with the clouds: the material's card clouds are lit by the key light.
     lit_clouds: bool,
+    /// The storm's deck and cells (M6 Y4): the weather gives the deck a cover.
+    storm: bool,
 }
 
 impl Layers {
     /// Variants into the main pass, by [`Self::index`]; not every one can be drawn.
-    const VARIANTS: usize = 16;
+    const VARIANTS: usize = 32;
     /// Variants into the cube, by [`Self::cube_index`].
-    const CUBE_VARIANTS: usize = 4;
+    const CUBE_VARIANTS: usize = 8;
 
     /// The layers `uniforms` draw with a material that has `features`.
     fn of(uniforms: &SkyUniforms, features: Features) -> Self {
@@ -367,16 +434,21 @@ impl Layers {
             clouds,
             nebula,
             lit_clouds: clouds && features.lit_clouds,
+            storm: uniforms.storm[0] > 0.0,
         }
     }
 
-    /// Every set of layers a material with `features` can draw: those its frames can pick, so
-    /// building them all ahead never compiles a pipeline as the hours pass.
-    fn drawable(features: Features) -> impl Iterator<Item = Self> {
-        (0..8u32).filter_map(move |bits| {
-            let (stars, clouds, nebula) = (bits & 1 != 0, bits & 2 != 0, bits & 4 != 0);
-            let layers = Self { stars, clouds, nebula, lit_clouds: clouds && features.lit_clouds };
-            (!nebula || stars && features.nebula).then_some(layers)
+    /// Every set of layers a material with `features` can draw, and with `storm` each again with
+    /// the storm: those its frames can pick, so building them all ahead never compiles a pipeline
+    /// as the hours pass or the weather turns.
+    fn drawable(features: Features, storm: bool) -> impl Iterator<Item = Self> {
+        let storms: &[bool] = if storm { &[false, true] } else { &[false] };
+        storms.iter().flat_map(move |&storm| {
+            (0..8u32).filter_map(move |bits| {
+                let (stars, clouds, nebula) = (bits & 1 != 0, bits & 2 != 0, bits & 4 != 0);
+                let layers = Self { stars, clouds, nebula, lit_clouds: clouds && features.lit_clouds, storm };
+                (!nebula || stars && features.nebula).then_some(layers)
+            })
         })
     }
 
@@ -387,7 +459,18 @@ impl Layers {
             clouds: index & 2 != 0,
             nebula: index & 4 != 0,
             lit_clouds: index & 8 != 0,
+            storm: index & 16 != 0,
         }
+    }
+
+    /// Every set of layers the features and the storm `ready` holds ([`Sky::ready`]'s bits) can draw.
+    fn ready(ready: u8) -> Vec<Self> {
+        let storm = ready & STORM_READY != 0;
+        Features::ALL
+            .into_iter()
+            .filter(|features| ready & features.bit() != 0)
+            .flat_map(|features| Self::drawable(features, storm))
+            .collect()
     }
 
     /// The main pass's variant.
@@ -396,11 +479,12 @@ impl Layers {
             | usize::from(self.clouds) << 1
             | usize::from(self.nebula) << 2
             | usize::from(self.lit_clouds) << 3
+            | usize::from(self.storm) << 4
     }
 
-    /// The cube's variant, which draws no night sky: the clouds as the main pass does.
+    /// The cube's variant, which draws no night sky: the clouds and the storm as the main pass does.
     fn cube_index(self) -> usize {
-        usize::from(self.clouds) | usize::from(self.lit_clouds) << 1
+        usize::from(self.clouds) | usize::from(self.lit_clouds) << 1 | usize::from(self.storm) << 2
     }
 }
 
@@ -433,6 +517,7 @@ impl Builder {
             (CLOUDS_CONSTANT, switch(layers.clouds)),
             (NEBULA_CONSTANT, switch(layers.nebula && !cube)),
             (LIT_CLOUDS_CONSTANT, switch(layers.lit_clouds)),
+            (STORM_CONSTANT, switch(layers.storm)),
         ];
         if !cube {
             constants.extend(self.fog_volumes.iter().copied());
@@ -737,25 +822,37 @@ impl Sky {
         });
         let group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("sky"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: UNIFORMS_BINDING,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: NonZeroU64::new(size_of::<SkyUniforms>() as u64),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: UNIFORMS_BINDING,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: NonZeroU64::new(size_of::<SkyUniforms>() as u64),
+                    },
+                    count: None,
                 },
-                count: None,
-            }],
+                wgpu::BindGroupLayoutEntry {
+                    binding: STORM_NOISE_BINDING,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: STORM_SAMPLER_BINDING,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
         });
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("sky"),
-            layout: &group_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: UNIFORMS_BINDING,
-                resource: uniforms.as_entire_binding(),
-            }],
-        });
+        let storm = StormBinding::new(gpu);
+        let bind_group = storm.bind_group(device, &group_layout, &uniforms);
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("sky"),
             bind_group_layouts: &[
@@ -780,7 +877,7 @@ impl Sky {
         // compiles a pipeline mid-game; a material with more builds its own when it arrives.
         let mut pipelines = SkyPipelines::new(shaders::module(device, Program::Sky, sources));
         let plain = Features::default();
-        pipelines.build_all(&builder, Layers::drawable(plain), BuildOn::Jobs);
+        pipelines.build_all(&builder, Layers::drawable(plain, false), BuildOn::Jobs);
         tracing::debug!(
             target: LOG_TARGET,
             cube_size = settings.cube_size,
@@ -795,6 +892,9 @@ impl Sky {
             settings,
             uniforms,
             bind_group,
+            group_layout,
+            storm,
+            deck_drift: DeckDrift::default(),
             builder,
             pipelines,
             ready: plain.bit(),
@@ -813,11 +913,7 @@ impl Sky {
         let (builder, built) = (self.builder.clone(), self.ready);
         Box::new(move |sources, cancel| {
             let mut pipelines = SkyPipelines::new(shaders::module(&builder.device, Program::Sky, sources));
-            let ready = [false, true]
-                .into_iter()
-                .flat_map(|nebula| [false, true].map(|lit_clouds| Features { nebula, lit_clouds }))
-                .filter(|features| built & features.bit() != 0);
-            let layers = ready.flat_map(Layers::drawable).take_while(|_| !cancel.is_set());
+            let layers = Layers::ready(built).into_iter().take_while(|_| !cancel.is_set());
             pipelines.build(&builder, layers);
             pipelines
         })
@@ -860,7 +956,13 @@ impl Sky {
 
     /// Builds every variant `material`, a sky material or not, can draw, for a prewarm.
     pub(crate) fn prewarm(&mut self, material: MaterialHandle, materials: &Materials, on: BuildOn) {
-        self.build_for(self.features_of(material, materials), on);
+        self.build_for(self.features_of(material, materials).bit(), on);
+    }
+
+    /// Builds the storm's variants (M6 Y4) of every material drawn or declared so far, and makes its
+    /// noise, for a prewarm whose weather may storm.
+    pub(crate) fn prewarm_storm(&mut self, on: BuildOn) {
+        self.build_for(STORM_READY, on);
     }
 
     /// What `material` can draw, or the default's if it isn't a sky material.
@@ -881,25 +983,30 @@ impl Sky {
     pub(crate) fn warm(
         &self,
         materials: &[MaterialHandle],
+        storm: bool,
         records: &Materials,
         fog_volumes: Option<Vec<(&'static str, f64)>>,
         on: BuildOn,
     ) -> Option<Step<SkyPipelines>> {
-        let mut features: Vec<Features> =
-            materials.iter().map(|&material| self.features_of(material, records)).collect();
-        features.retain(|features| self.ready & features.bit() == 0);
+        let wanted = materials.iter().fold(if storm { STORM_READY } else { 0 }, |bits, &material| {
+            bits | self.features_of(material, records).bit()
+        });
         let fog_volumes = fog_volumes.filter(|constants| *constants != self.builder.fog_volumes);
-        if features.is_empty() && fog_volumes.is_none() {
+        if wanted & !self.ready == 0 && fog_volumes.is_none() {
             return None;
         }
-        let (mut builder, mut pipelines) = (self.builder.clone(), self.pipelines.clone());
+        let (mut builder, mut pipelines, ready) =
+            (self.builder.clone(), self.pipelines.clone(), self.ready | wanted);
         Some(Box::new(move |_, _| {
             if let Some(constants) = fog_volumes {
                 builder.fog_volumes = constants;
                 pipelines.refog(&builder, on);
             }
-            let layers = features.into_iter().flat_map(Layers::drawable).collect::<Vec<_>>();
-            pipelines.build_all(&builder, layers.into_iter(), on);
+            if ready & STORM_READY != 0 {
+                // Made here, off the frame's thread, for the frame that first draws a deck to upload.
+                storm::noise();
+            }
+            pipelines.build_all(&builder, Layers::ready(ready).into_iter(), on);
             pipelines
         }))
     }
@@ -910,18 +1017,10 @@ impl Sky {
         self.ready
     }
 
-    /// Builds every variant `ready` (another sky's [`Self::ready`]) says its materials can draw, where `on` says.
+    /// Builds every variant `ready` (another sky's [`Self::ready`]) says its materials and the storm can draw,
+    /// where `on` says.
     pub(crate) fn build_ready(&mut self, ready: u8, on: BuildOn) {
-        let all = [false, true]
-            .into_iter()
-            .flat_map(|nebula| [false, true].map(|lit_clouds| Features { nebula, lit_clouds }));
-        let features: Vec<Features> = all.filter(|features| ready & features.bit() != 0).collect();
-        let layers = features.iter().copied().flat_map(Layers::drawable).collect::<Vec<_>>();
-        self.pipelines.build_all(&self.builder, layers.into_iter(), on);
-        for features in features {
-            self.ready |= features.bit();
-        }
-        self.stats.pipelines = self.pipelines.count();
+        self.build_for(ready, on);
     }
 
     /// Draws `held`'s default material, which another renderer's material store holds, in place of its own
@@ -959,13 +1058,20 @@ impl Sky {
         self.stats.pipelines = self.pipelines.count();
     }
 
-    /// Builds every variant a material with `features` can draw, the first time.
-    fn build_for(&mut self, features: Features, on: BuildOn) {
-        if self.ready & features.bit() == 0 {
-            self.ready |= features.bit();
-            let built = self.pipelines.build_all(&self.builder, Layers::drawable(features), on);
+    /// Builds every variant the features and the storm `bits` add to those ready can draw, the first time:
+    /// a material's features with the storm if it's ready, the storm with every material's ready. The storm's
+    /// first makes its noise.
+    fn build_for(&mut self, bits: u8, on: BuildOn) {
+        if bits & !self.ready != 0 {
+            self.ready |= bits;
+            let built = self.pipelines.build_all(&self.builder, Layers::ready(self.ready).into_iter(), on);
             self.stats.pipelines = self.pipelines.count();
-            tracing::debug!(target: LOG_TARGET, built, ?features, "sky variants built for a sky material");
+            if self.ready & STORM_READY != 0 && !self.storm.made() {
+                self.storm.make(&self.builder.device);
+                self.bind_group =
+                    self.storm.bind_group(&self.builder.device, &self.group_layout, &self.uniforms);
+            }
+            tracing::debug!(target: LOG_TARGET, built, bits, "sky variants built");
         }
     }
 
@@ -984,14 +1090,21 @@ impl Sky {
             materials.params(material).expect("a sky material's block is in its family's mirror"),
         );
         let features = Features::of(&params);
-        self.build_for(features, on);
-        let uniforms = SkyUniforms::new(packet, &params, self.settings);
+        let mut uniforms = SkyUniforms::new(packet, &params, self.settings);
+        let storm = uniforms.storm[0] > 0.0;
+        // A storm no load declared builds its variants now, as first uses.
+        self.build_for(features.bit() | if storm { STORM_READY } else { 0 }, on);
+        let drift = self.deck_drift.advance(packet.time_seconds, packet.storm.drift, storm);
+        uniforms.storm_drift[..2].copy_from_slice(&drift);
         let layers = Layers::of(&uniforms, features);
         self.stats.stars = uniforms.stars[0] > 0.0;
         self.stats.nebula = layers.nebula;
         self.stats.clouds = uniforms.cloud_lit[3] > 0.0;
         self.stats.lit_clouds = self.stats.clouds && features.lit_clouds;
         self.stats.cirrus = uniforms.cloud_shade[3] > 0.0;
+        self.stats.storm = storm;
+        self.stats.storm_cells =
+            if storm { packet.storm.cells_drawn(self.settings.storm_cells as usize) as u32 } else { 0 };
         self.prepared = Some(PreparedSky { uniforms, material, layers });
     }
 
@@ -1064,12 +1177,13 @@ impl Sky {
 }
 
 /// The names of `sky.wgsl`'s pipeline-overridable constants that turn the discs, the night sky,
-/// the clouds, the nebula and lit card clouds on.
+/// the clouds, the nebula, lit card clouds and the storm on.
 pub(crate) const DISCS_CONSTANT: &str = "SKY_DISCS";
 pub(crate) const STARS_CONSTANT: &str = "SKY_STARS";
 pub(crate) const CLOUDS_CONSTANT: &str = "SKY_CLOUDS";
 pub(crate) const NEBULA_CONSTANT: &str = "SKY_NEBULA";
 pub(crate) const LIT_CLOUDS_CONSTANT: &str = "SKY_LIT_CLOUDS";
+pub(crate) const STORM_CONSTANT: &str = "SKY_STORM";
 
 /// Faces of the sky cube, each with a view of its own after the main view's in the view buffer.
 pub(crate) const CUBE_FACES: u32 = 6;
@@ -1251,6 +1365,7 @@ impl SkyUniforms {
             nebula_clouds: color(nebula.clouds, 0.0),
             nebula_wisps: color(nebula.wisps, 0.0),
             nebula_accents: color(nebula.accents, 0.0),
+            ..storm::uniforms(&packet.storm, settings)
         }
     }
 }
@@ -1327,9 +1442,9 @@ mod tests {
     #[test]
     fn each_layer_set_has_its_variant() {
         let plain = Features::default();
-        let indices: Vec<usize> = Layers::drawable(plain).map(Layers::index).collect();
+        let indices: Vec<usize> = Layers::drawable(plain, false).map(Layers::index).collect();
         assert_eq!(indices, [0, 1, 2, 3], "the plainest sky's four variants, as before the nebula");
-        let cube: Vec<usize> = Layers::drawable(plain).map(Layers::cube_index).collect();
+        let cube: Vec<usize> = Layers::drawable(plain, false).map(Layers::cube_index).collect();
         assert_eq!(cube, [0, 0, 1, 1], "and the cube's two");
         let mut uniforms = SkyUniforms::new(
             &FramePacket::default(),
@@ -1346,18 +1461,37 @@ mod tests {
         // nebula, which brings the night sky's variant, while it has a color.
         let both = Features { nebula: true, lit_clouds: true };
         let lit = Layers::of(&uniforms, both);
-        assert_eq!(lit, Layers { stars: true, clouds: true, nebula: false, lit_clouds: true });
+        assert_eq!(lit, Layers { stars: true, clouds: true, nebula: false, lit_clouds: true, storm: false });
         uniforms.stars[0] = 0.0;
         uniforms.nebula_wisps = [0.0, 0.2, 0.3, 0.0];
         let nebula = Layers::of(&uniforms, both);
-        assert_eq!(nebula, Layers { stars: true, clouds: true, nebula: true, lit_clouds: true });
+        assert_eq!(
+            nebula,
+            Layers { stars: true, clouds: true, nebula: true, lit_clouds: true, storm: false }
+        );
         // Its frames draw only variants built for it: five more than the plainest sky's six.
-        let drawable: Vec<Layers> = Layers::drawable(both).collect();
+        let drawable: Vec<Layers> = Layers::drawable(both, false).collect();
         assert!(drawable.contains(&lit) && drawable.contains(&nebula));
-        let main = |features| Layers::drawable(features).map(Layers::index).collect::<BTreeSet<_>>();
-        let cube = |features| Layers::drawable(features).map(Layers::cube_index).collect::<BTreeSet<_>>();
+        let main = |features| Layers::drawable(features, false).map(Layers::index).collect::<BTreeSet<_>>();
+        let cube =
+            |features| Layers::drawable(features, false).map(Layers::cube_index).collect::<BTreeSet<_>>();
         assert_eq!(main(both).union(&main(plain)).count() + cube(both).union(&cube(plain)).count(), 6 + 5);
         assert!(main(both).iter().all(|&index| index < Layers::VARIANTS));
+        // The storm (M6 Y4): each of them again, the plainest sky's six and the richest's eleven, only once
+        // it's ready; a deck's cover picks it.
+        let count = |ready: u8| {
+            let layers = Layers::ready(ready);
+            let main: BTreeSet<usize> = layers.iter().map(|layers| layers.index()).collect();
+            let cube: BTreeSet<usize> = layers.iter().map(|layers| layers.cube_index()).collect();
+            assert!(main.iter().all(|&index| index < Layers::VARIANTS));
+            assert!(cube.iter().all(|&index| index < Layers::CUBE_VARIANTS));
+            main.len() + cube.len()
+        };
+        assert_eq!(count(plain.bit()), 6);
+        assert_eq!(count(plain.bit() | STORM_READY), 12);
+        assert_eq!(count(plain.bit() | both.bit() | STORM_READY), 22);
+        uniforms.storm[0] = 0.5;
+        assert!(Layers::of(&uniforms, both).storm);
     }
 
     #[test]

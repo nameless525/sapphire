@@ -239,6 +239,10 @@ pub struct PipelineInventory {
     pub focus: bool,
     /// The sky materials it draws, uploaded by the time they're listed.
     pub sky: Vec<MaterialHandle>,
+    /// Its weather may storm (M6 Y4: a zone's state with a storm deck, a trip's override, a cutscene's or a
+    /// tool's): the sky's storm variants of every material drawn or listed, so that the deck coming in builds
+    /// nothing. Undeclared, the first frame with a deck builds them as first uses.
+    pub storm_sky: bool,
     /// Water bodies are uploaded after this (a zone's, M6 W3b): the water's two pipelines, so that their upload
     /// builds nothing.
     pub water: bool,
@@ -281,8 +285,8 @@ pub struct PipelineInventory {
 impl PipelineInventory {
     /// The name of each entry: `mesh` and a key, `post`, `effects`, `effect-meshes`, `decals`, `distortion`,
     /// `effect-sheets`, `effect-bands`, `stateless-effects`, `skinning`, `ui`, `inset`, `focus`, `sky`, `water`,
-    /// `ambient`, `precipitation` and `terrain` as a miss names them, and `fades`, `wet`, `fog-volumes` and
-    /// `debug`.
+    /// `ambient`, `precipitation` and `terrain` as a miss names them, and `fades`, `wet`, `fog-volumes`, `storm`
+    /// and `debug`.
     pub fn entries(&self) -> Vec<String> {
         let mut entries: Vec<String> = self.meshes.iter().map(|key| format!("mesh {key}")).collect();
         let others = [
@@ -305,6 +309,7 @@ impl PipelineInventory {
             ("fades", self.fades),
             ("wet", self.wet_surfaces),
             ("fog-volumes", self.fog_volumes),
+            ("storm", self.storm_sky),
             (PipelineFamily::Debug.name(), self.debug_draw || !self.color_vision.is_empty()),
             (PipelineFamily::Precipitation.name(), self.precipitation),
         ];
@@ -338,6 +343,7 @@ impl PipelineInventory {
             "terrain" => self.terrain = false,
             "fades" => self.fades = false,
             "wet" => self.wet_surfaces = false,
+            "storm" => self.storm_sky = false,
             "precipitation" => self.precipitation = false,
             "fog-volumes" => self.fog_volumes = false,
             "debug" => {
@@ -367,6 +373,7 @@ impl PipelineInventory {
             insets,
             focus,
             sky,
+            storm_sky,
             water,
             probe_grid,
             reflection_probes,
@@ -396,6 +403,7 @@ impl PipelineInventory {
                 self.sky.push(*material);
             }
         }
+        self.storm_sky |= storm_sky;
         self.water |= water;
         self.probe_grid |= probe_grid;
         self.reflection_probes |= reflection_probes;

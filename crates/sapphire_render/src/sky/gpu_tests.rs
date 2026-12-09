@@ -19,8 +19,8 @@ use crate::shaders::{ShaderFile, ShaderSources};
 use crate::texture::GpuTexture;
 use crate::{
     BloomParams, CameraData, CloudLight, ColorGrade, DirectionalLight, FramePacket, FramePacketRing,
-    MaterialHandle, PostParams, RenderSettings, Renderer, SkyDisc, SkyGradient, ToneCurve, ViewData,
-    Vignette,
+    MaterialHandle, PipelineInventory, PostParams, RenderSettings, Renderer, SkyDisc, SkyGradient, StormDeck,
+    StormSky, ToneCurve, ViewData, Vignette,
 };
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -917,7 +917,7 @@ fn cube_direction(face: usize, (x, y): (u32, u32), size: u32) -> Vec3 {
 fn the_sky_cube_draws_every_face_first_then_one_a_frame() {
     let size = 32;
     let settings = RenderSettings {
-        sky: SkySettings { cube_size: size, cube_interval: 1, cirrus: true },
+        sky: SkySettings { cube_size: size, ..SkySettings::default() },
         ..RenderSettings::default()
     };
     let mut harness = Harness::new(settings, (64, 64));
@@ -1064,7 +1064,7 @@ fn panorama(gpu: &GpuContext, cube: &wgpu::TextureView, (width, height): (u32, u
 #[ignore = "needs a GPU"]
 fn the_sky_cube_reads_back_as_the_sky_through_a_cube_view() {
     let settings = RenderSettings {
-        sky: SkySettings { cube_size: 32, cube_interval: 1, cirrus: true },
+        sky: SkySettings { cube_size: 32, ..SkySettings::default() },
         ..RenderSettings::default()
     };
     let mut harness = Harness::new(settings, (64, 64));
@@ -1095,7 +1095,7 @@ fn the_sky_cube_reads_back_as_the_sky_through_a_cube_view() {
 fn the_sky_cube_keeps_glows_but_not_discs() {
     let size = 64;
     let settings = RenderSettings {
-        sky: SkySettings { cube_size: size, cube_interval: 1, cirrus: true },
+        sky: SkySettings { cube_size: size, ..SkySettings::default() },
         ..RenderSettings::default()
     };
     let mut harness = Harness::new(settings, (64, 64));
@@ -1191,4 +1191,124 @@ fn fog_light_respects_the_actual_sky_cube_format() {
         assert!(!harness.renderer.stats().fog.unsupported_profile);
     }
     check_finite_lit(&harness);
+}
+
+/// A storm deck over the shipped storm's numbers (`content/weather/presets.weather.ron`), in a zone seeded `seed`
+/// at half past noon (each hour's cells stand whole in its middle), in still air and with no flash.
+fn storm(cover: f32, seed: u64) -> StormSky {
+    StormSky::new(StormDeck { cover, base: 650.0, darkness: 0.55, drift: 1.2 }, seed, 12.5, Vec3::ZERO)
+}
+
+/// The share of pixels whose colors differ between two images by more than a step of 8-bit sRGB.
+fn changed(a: &[Vec3], b: &[Vec3]) -> f32 {
+    let moved = a.iter().zip(b).filter(|(a, b)| (**a - **b).abs().max_element() > 1.0 / 255.0).count();
+    moved as f32 / a.len() as f32
+}
+
+/// The storm deck (M6 Y4) draws only with a cover, through the sky's storm variants, which a storm no load
+/// declared builds at its first frame and never again; a frame with no storm draws exactly the plain sky,
+/// before the storm and after it.
+#[test]
+#[ignore = "needs a GPU"]
+fn the_storm_deck_draws_with_its_cover_and_leaves_the_plain_sky_alone() {
+    let mut harness = Harness::new(RenderSettings::default(), (160, 120));
+    harness.sky = tricolor();
+    harness.look(Vec3::new(0.0, 0.5, -1.0), 70.0);
+    let sun = key_light(toward(40.0, 30.0));
+    let plain = harness.render(|packet| packet.sun = sun);
+    let stats = harness.renderer.stats();
+    assert!(!stats.sky.storm);
+    assert_eq!(stats.sky.pipelines, 6, "no storm variant yet");
+    // A deck with no cover is no storm: the plain variants, the same pixels.
+    let uncovered = harness.render(|packet| (packet.sun, packet.storm) = (sun, storm(0.0, 7)));
+    assert_eq!(plain, uncovered);
+    assert_eq!(harness.renderer.stats().sky.pipelines, 6);
+    let builds = harness.renderer.stats().pipelines.first_use_builds;
+    let stormy = harness.render(|packet| (packet.sun, packet.storm) = (sun, storm(1.0, 7)));
+    let stats = harness.renderer.stats();
+    assert!(stats.sky.storm, "the deck drew");
+    assert_eq!(stats.sky.pipelines, 12, "the storm's variants, into the main pass and the cube");
+    assert!(stats.pipelines.first_use_builds > builds, "built as first uses, with no load declaring them");
+    // The deck over the upper half: most of it moved off the gradient.
+    let half = plain.len() / 2;
+    let moved = changed(&plain[..half], &stormy[..half]);
+    assert!(moved > 0.6, "the deck covers the sky above: {moved}");
+    // Again: nothing more to build, and the same pixels (the deck drifts with no wind by none).
+    let builds = harness.renderer.stats().pipelines.first_use_builds;
+    let again = harness.render(|packet| (packet.sun, packet.storm) = (sun, storm(1.0, 7)));
+    assert_eq!(harness.renderer.stats().pipelines.first_use_builds, builds);
+    assert_eq!(stormy, again);
+    // And the storm gone, the plain sky exactly.
+    let after = harness.render(|packet| packet.sun = sun);
+    assert_eq!(plain, after);
+    assert!(!harness.renderer.stats().sky.storm);
+}
+
+/// A load that declares a storm (`PipelineInventory::storm_sky`, M6 Y4) builds the sky's storm variants off the
+/// frame, so its first stormy frame builds nothing.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_declared_storm_builds_nothing_at_its_first_frame() {
+    let mut harness = Harness::new(RenderSettings::default(), (64, 64));
+    harness.sky = tricolor();
+    harness.render(|_| {});
+    let built =
+        harness.renderer.prewarm(&PipelineInventory { storm_sky: true, ..PipelineInventory::default() });
+    assert!(built > 0, "the declaration builds the storm's variants");
+    assert_eq!(harness.renderer.stats().sky.pipelines, 12);
+    let builds = harness.renderer.stats().pipelines.first_use_builds;
+    harness.render(|packet| packet.storm = storm(1.0, 7));
+    let stats = harness.renderer.stats();
+    assert!(stats.sky.storm);
+    assert_eq!(stats.pipelines.first_use_builds, builds, "no first use");
+    assert_eq!(
+        harness.renderer.prewarm(&PipelineInventory { storm_sky: true, ..PipelineInventory::default() }),
+        0
+    );
+}
+
+/// A strike under the deck (M6 W8b's flash, `StormSky::light`) lights it from within: brighter toward the
+/// strike than the same deck with none.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_strike_under_the_deck_lights_it_from_within() {
+    let mut harness = Harness::new(RenderSettings::default(), (160, 120));
+    harness.sky = tricolor();
+    harness.look(Vec3::new(0.0, 0.4, -1.0), 70.0);
+    let dark = harness.render(|packet| packet.storm = storm(1.0, 7));
+    let lit = harness.render(|packet| {
+        packet.storm = storm(1.0, 7);
+        packet.storm.light(Vec3::ZERO, std::iter::once((Vec3::new(0.0, 0.0, -400.0), 0.7)));
+    });
+    assert!(harness.renderer.stats().sky.storm);
+    let half = dark.len() / 2;
+    let (dark, lit) = (total(&dark[..half]), total(&lit[..half]));
+    assert!(lit > dark * 1.2, "the flash lifts the deck: {lit} vs {dark}");
+}
+
+/// The storm cells (M6 Y4) stand on the horizon where the zone's seed and the hour put them, as many as the
+/// tier's sky draws: a tier that draws none shows the deck alone there.
+#[test]
+#[ignore = "needs a GPU"]
+fn storm_cells_stand_on_the_horizon_as_many_as_the_tier_draws() {
+    let seed =
+        (0..64).find(|&seed| storm(1.0, seed).cells[0].height > 0.1).expect("a seed with a tall first cell");
+    let cell = storm(1.0, seed).cells[0];
+    let forward = Vec3::new(cell.azimuth.sin(), 0.06, -cell.azimuth.cos());
+    let images = [4, 0].map(|cells| {
+        let settings = RenderSettings {
+            sky: SkySettings { storm_cells: cells, ..SkySettings::default() },
+            ..RenderSettings::default()
+        };
+        let mut harness = Harness::new(settings, (160, 120));
+        harness.sky = tricolor();
+        harness.look(forward, 20.0);
+        let image = harness.render(|packet| packet.storm = storm(1.0, seed));
+        let stats = harness.renderer.stats().sky;
+        assert!(stats.storm);
+        assert_eq!(stats.storm_cells, storm(1.0, seed).cells_drawn(cells as usize) as u32);
+        image
+    });
+    let moved = changed(&images[0], &images[1]);
+    assert!(moved > 0.04, "the cell stands in front of the deck's horizon: {moved}");
 }

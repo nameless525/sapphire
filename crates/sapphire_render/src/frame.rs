@@ -50,9 +50,11 @@ use sapphire_look::{
     AmbientLight, Celestial, CharacterLight, CharacterLighting, DirectionalLight, Fog, FogVolume, PostParams,
     SkyGradient, SkyLayers, UiDrawList, VfxFrame,
 };
-// The frame's weather is the look's plain data (M5 L4), re-exported here as it always was, and so is
-// its wind (M6 Y1).
-pub use sapphire_look::{Weather, Wind, WindField, WindVolume};
+// The frame's weather is the look's plain data (M5 L4), re-exported here as it always was, and so are
+// its wind (M6 Y1) and its storm's sky (M6 Y4).
+pub use sapphire_look::{
+    MAX_STORM_CELLS, StormCell, StormDeck, StormSky, Weather, Wind, WindField, WindVolume,
+};
 
 use sapphire_assets::rig::ExpressionBinds;
 
@@ -139,6 +141,10 @@ pub struct FramePacket {
     /// module): the weather frame's layers, resolved by the stage, and the exposure map about the camera. The
     /// default has nothing falling and no shelter, which draws nothing.
     pub precipitation: PrecipitationFrame,
+    /// The storm's sky (M6 Y4, the sky's storm layer): the weather's storm deck, resolved by
+    /// the stage with its cells on the horizon and the lightning's flashes. The default has no deck, which draws
+    /// through the sky's plain variants.
+    pub storm: StormSky,
     /// Time of day's curve for the character rig's key light: the world resolves each
     /// character's [`CharacterLighting`] from it, so the renderer reads it only through
     /// [`Self::characters`].
@@ -264,6 +270,7 @@ impl FramePacket {
             sea,
             wind,
             precipitation,
+            storm,
             character_light,
             day_night,
             emission_scale,
@@ -299,6 +306,7 @@ impl FramePacket {
         *sea = 0.0;
         *wind = WindField::default();
         precipitation.clear();
+        *storm = StormSky::default();
         *character_light = CharacterLight::default();
         *day_night = 0.0;
         *emission_scale = 1.0;
@@ -356,6 +364,7 @@ impl Default for FramePacket {
             sea: 0.0,
             wind: WindField::default(),
             precipitation: PrecipitationFrame::default(),
+            storm: StormSky::default(),
             character_light: CharacterLight::default(),
             day_night: 0.0,
             emission_scale: 1.0,

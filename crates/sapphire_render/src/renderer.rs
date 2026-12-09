@@ -3188,7 +3188,13 @@ impl Renderer {
                 on,
             ),
             ui: inventory.ui.then(|| self.ui.warm()).flatten(),
-            sky: self.sky.warm(&inventory.sky, &self.materials, self.expected_fog_volumes(inventory), on),
+            sky: self.sky.warm(
+                &inventory.sky,
+                inventory.storm_sky,
+                &self.materials,
+                self.expected_fog_volumes(inventory),
+                on,
+            ),
             water: self.water.warm(inventory.water, self.expected_fog_volumes(inventory), on),
             debug_draw,
             precipitation,
@@ -3378,6 +3384,9 @@ impl Renderer {
             }
             for &material in &inventory.sky {
                 renderer.sky.prewarm(material, &renderer.materials, on);
+            }
+            if inventory.storm_sky {
+                renderer.sky.prewarm_storm(on);
             }
             if inventory.water {
                 renderer.water.build(&renderer.shaders, on);

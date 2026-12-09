@@ -7,8 +7,9 @@
 // Back to front, over the gradient (`sky_color()` in frame.wgsl, unchanged, which the anime
 // character shader also reads for ambient light): stars, the Milky Way and the nebula on the
 // celestial sphere, the sun's and moon's glows, their discs, the cirrus plane, and the band of
-// card clouds around the horizon, painted or lit by the key light. Stars, the nebula, clouds and
-// lit clouds are pipeline variants (below); within one, every layer is a branch every pixel takes
+// card clouds around the horizon, painted or lit by the key light; and in a storm (M6 Y4) its
+// cells on the horizon and its low deck over everything. Stars, the nebula, clouds, lit clouds and
+// the storm are pipeline variants (below); within one, every layer is a branch every pixel takes
 // alike, so a layer at zero is skipped and leaves the gradient exactly as it was. The sky shades
 // most of the screen, so every instruction counts: per-draw constants are worked out on the CPU
 // (`SkyUniforms`), and edges are linear ramps. Pixels also skip what
@@ -57,10 +58,24 @@ struct SkyUniforms {
     nebula_clouds: vec4<f32>,
     nebula_wisps: vec4<f32>,
     nebula_accents: vec4<f32>,
+    // The storm (M6 Y4). x: the deck's cover (0 skips it and the cells); y: its darkness; z: its
+    // base over the camera, in metres; w: 1 for its detail, a second read of the noise.
+    storm: vec4<f32>,
+    // xy: the deck's drift, in noise tiles (0 to 1); z: noise tiles a metre; w: the cells drawn.
+    storm_drift: vec4<f32>,
+    // xyz: toward the brightest flash under the deck; w: its weight (0: none).
+    storm_flash: vec4<f32>,
+    // Each storm cell: x its azimuth (as `band_texel` measures it, 0 to τ), y half its width in
+    // radians, z its top's height (0: none), w its core's glow.
+    storm_cells: array<vec4<f32>, 4>,
 }
 
 // Binding 2: frame.wgsl declares the scene group's bindings 0 and 1, which the sky doesn't read.
 @group(2) @binding(2) var<uniform> sky: SkyUniforms;
+// The storm's tiling noise (M6 Y4, `sky::storm`): R the deck's body, G its detail, B the cells'
+// billows; a texel of grey until a storm is first declared.
+@group(2) @binding(3) var storm_noise: texture_2d<f32>;
+@group(2) @binding(4) var storm_sampler: sampler;
 
 // The sky family's group 3 (`SkyMaterial::TEXTURE_SLOTS`): slot `i` at binding `i`, each unbound
 // one a white 1×1 fallback, and the material's trilinear repeating sampler.
@@ -92,6 +107,9 @@ override SKY_STARS: bool = true;
 override SKY_CLOUDS: bool = true;
 override SKY_NEBULA: bool = true;
 override SKY_LIT_CLOUDS: bool = true;
+// The storm's deck and cells (M6 Y4), while the weather gives the deck a cover: built only for a
+// load whose weather may storm.
+override SKY_STORM: bool = true;
 
 const SKY_PI: f32 = 3.14159265;
 const SKY_TAU: f32 = 6.28318531;
@@ -150,6 +168,40 @@ const CLOUD_BACKLIGHT: f32 = 0.25;
 // The cirrus plane's directions are lifted this much, so it recedes smoothly to the horizon.
 const CIRRUS_LIFT: f32 = 0.15;
 const CIRRUS_OPACITY: f32 = 0.6;
+// The storm deck (M6 Y4): its plane's directions are lifted like the cirrus's; it thins away over
+// the horizon between these heights, leaving a lighter band under it where the cells stand; its
+// detail is the noise's G this many times finer, moving its body by this much; its painted bands
+// fall at these shares of its thickness, each at least this soft; its rim is this wide inside its
+// dissolving edge; it melts into the horizon's color by this much toward the horizon.
+const DECK_LIFT: f32 = 0.1;
+const DECK_GAP: vec2<f32> = vec2<f32>(0.015, 0.12);
+const DECK_DETAIL: f32 = 3.7;
+const DECK_DETAIL_AMOUNT: f32 = 0.35;
+const DECK_BANDS: vec2<f32> = vec2<f32>(0.3, 0.62);
+// The body noise's densities its thickness runs between, thin to thick.
+const DECK_THICK: vec2<f32> = vec2<f32>(0.3, 0.8);
+const DECK_BAND_SOFTNESS: f32 = 0.03;
+const DECK_SOFTNESS: f32 = 0.04;
+const DECK_RIM_WIDTH: f32 = 0.05;
+const DECK_HAZE: f32 = 0.55;
+// The flash from within: how far from over the strike it reaches (a direction's distance), its
+// two painted steps, and its color, HDR.
+const DECK_FLASH_REACH: f32 = 0.85;
+const DECK_FLASH_STEPS: vec2<f32> = vec2<f32>(0.2, 0.5);
+const DECK_FLASH_COLOR: vec3<f32> = vec3<f32>(1.1, 1.15, 1.45);
+// Storm cells: their towers widen to an anvil from these shares of their height, the noise's B
+// billows their edges by this much, and they melt into the horizon by this much; their cores glow
+// in two painted steps, in this color.
+const CELL_ANVIL: vec2<f32> = vec2<f32>(0.6, 0.95);
+const CELL_TRUNK: f32 = 0.65;
+const CELL_SPREAD: f32 = 1.5;
+const CELL_BILLOW: f32 = 0.6;
+const CELL_BILLOW_SCALE: f32 = 6.0;
+const CELL_HAZE: f32 = 0.4;
+const CELL_CORE_STEPS: vec2<f32> = vec2<f32>(0.25, 0.55);
+const CELL_GLOW_COLOR: vec3<f32> = vec3<f32>(0.95, 0.85, 1.25);
+// The cells stand no higher than this, anvils included: pixels above it skip them.
+const CELL_CEILING: f32 = 0.2;
 
 struct SkyVaryings {
     // Invariant because the depth test is `Equal`: the position must not vary with how the
@@ -222,6 +274,17 @@ fn fs_sky(in: SkyVaryings) -> @location(0) vec4<f32> {
             color = lit_cloud_band(color, dir, ddx, ddy, above);
         } else {
             color = cloud_band(color, dir, ddx, ddy, above);
+        }
+    }
+    // The storm (M6 Y4): its cells on the horizon, then its deck over everything, both nearer
+    // than the card clouds. The deck's test is per quad, like the clouds', for its derivatives.
+    let deck = SKY_STORM && quad_any(dir.y > DECK_GAP.x - 1.001 * footprint);
+    if SKY_STORM && sky.storm.x > 0.0 {
+        if dir.y < CELL_CEILING {
+            color = storm_cells(color, dir, footprint, above);
+        }
+        if deck {
+            color = storm_deck(color, dir, ddx, ddy);
         }
     }
     // The frame's fog over all of it (M1 W3), as at infinite distance, so the sky agrees with
@@ -620,6 +683,109 @@ fn cirrus_layer(color: vec3<f32>, dir: vec3<f32>, ddx: vec3<f32>, ddy: vec3<f32>
     var result = color;
     if alpha > 0.0 {
         result = mix(color, paint_cloud(texel, widths, cover.y).color, alpha);
+    }
+    return result;
+}
+
+// --- The storm (M6 Y4)
+
+// The storm cells on the horizon: distant thunderheads, each a flat tower widening to an anvil, its
+// edges billowed by the noise, hazed by its distance, with a core that glows in two painted steps
+// by its steady light and the strikes near it (`StormSky::light`). Up to four, as the tier says.
+// Reads the noise by level, so it needs no derivatives in its per-pixel branches.
+fn storm_cells(color: vec3<f32>, dir: vec3<f32>, footprint: f32, above: f32) -> vec3<f32> {
+    var result = color;
+    let azimuth = sky_atan2(dir.x, -dir.z);
+    let darkness = sky.storm.y;
+    let tower = mix(sky.cloud_shade.rgb * (1.0 - 0.6 * darkness), frame.sky_horizon.rgb, CELL_HAZE);
+    let count = min(u32(sky.storm_drift.w), 4u);
+    for (var index = 0u; index < count; index += 1u) {
+        let cell = sky.storm_cells[index];
+        // Its bearing from the pixel's, wrapped to within half a turn.
+        let apart = (fract((azimuth - cell.x) / SKY_TAU + 0.5) - 0.5) * SKY_TAU;
+        let across = apart / max(cell.y, 1e-4);
+        let up = dir.y / max(cell.z, 1e-4);
+        if cell.z > 0.0 && abs(across) < CELL_SPREAD + CELL_BILLOW && up < 1.0 + CELL_BILLOW {
+            let place = vec2<f32>(apart, dir.y) * CELL_BILLOW_SCALE + vec2<f32>(cell.x, 0.37 * cell.x);
+            let billow = textureSampleLevel(storm_noise, storm_sampler, place, 0.0).b - 0.5;
+            let width = mix(CELL_TRUNK, CELL_SPREAD, smoothstep(CELL_ANVIL.x, CELL_ANVIL.y, up)) + CELL_BILLOW * billow;
+            let top = 1.0 + 0.3 * CELL_BILLOW * billow - 0.15 * across * across;
+            // Edges a pixel wide, in each axis's own units.
+            let side = saturate((width - abs(across)) * cell.y / footprint + 0.5);
+            let crown = saturate((top - up) * cell.z / footprint + 0.5);
+            let inside = side * crown * above;
+            if inside > 0.0 {
+                // Its core in the tower's middle, in two steps each a pixel wide.
+                let core = 1.0 - length(vec2<f32>(across / 0.8, (up - 0.5) / 0.45));
+                let pixel = footprint / (0.45 * min(cell.y, cell.z));
+                let steps = 0.5 * (saturate((core - CELL_CORE_STEPS.x) / pixel + 0.5)
+                    + saturate((core - CELL_CORE_STEPS.y) / pixel + 0.5));
+                let body = tower + CELL_GLOW_COLOR * (cell.w * steps);
+                result = mix(result, body, inside);
+            }
+        }
+    }
+    return result;
+}
+
+// The storm deck: a low lid of cloud on a plane `storm.z` metres over the camera, its directions
+// lifted so it recedes smoothly to the horizon, where it thins away over a lighter band. Its body is
+// the noise's R (and G finer, where the tier takes the detail), dissolved by the cover along its
+// value as the card clouds dissolve along their distance, so a storm coming in grows from its
+// thickest parts. Painted in three bands by its thickness: the lit tone where it is thin (lit from
+// above, the more toward the key light), the shade tone, and its thick cores darkened by its
+// darkness; a rim inside its dissolving edge; and the brightest flash lighting it from within over
+// where the strike fell, in two painted steps, the more where it is thin. Called in control flow
+// uniform per quad, like the cloud layers.
+fn storm_deck(color: vec3<f32>, dir: vec3<f32>, ddx: vec3<f32>, ddy: vec3<f32>) -> vec3<f32> {
+    let lift = max(dir.y + DECK_LIFT, 0.5 * DECK_LIFT);
+    let scale = sky.storm.z * sky.storm_drift.z;
+    let uv = dir.xz / lift * scale + sky.storm_drift.xy;
+    // d(xz / lift) = (d(xz) lift − xz dy) / lift², as the cirrus's.
+    let gx = (ddx.xz * lift - dir.xz * ddx.y) * (scale / (lift * lift));
+    let gy = (ddy.xz * lift - dir.xz * ddy.y) * (scale / (lift * lift));
+    var density = textureSampleGrad(storm_noise, storm_sampler, uv, gx, gy).r;
+    if sky.storm.w > 0.0 {
+        let detail = textureSampleGrad(storm_noise, storm_sampler, uv * DECK_DETAIL + vec2<f32>(0.31, 0.67), gx * DECK_DETAIL, gy * DECK_DETAIL).g;
+        density += DECK_DETAIL_AMOUNT * (detail - 0.5);
+    }
+    // At full cover even its thinnest parts cover: a lid from horizon to horizon.
+    let threshold = 1.0 - 1.3 * sky.storm.x;
+    let over = density - threshold;
+    let edge = max(fwidth(density), DECK_SOFTNESS);
+    // Its thickness is the noise's own, whatever the cover: a full lid keeps its lit gaps and dark belly.
+    let thick = saturate((density - DECK_THICK.x) / (DECK_THICK.y - DECK_THICK.x));
+    let band = max(fwidth(thick), DECK_BAND_SOFTNESS);
+    var flash = 0.0;
+    if sky.storm_flash.w > 0.0 {
+        let fall = 1.0 - saturate(length(dir - sky.storm_flash.xyz) / DECK_FLASH_REACH);
+        flash = fall * fall * (1.2 - thick);
+    }
+    let flash_band = max(fwidth(flash), DECK_BAND_SOFTNESS);
+    let alpha = saturate(over / (2.0 * edge) + 0.5) * smoothstep(DECK_GAP.x, DECK_GAP.y, dir.y);
+    var result = color;
+    if 0.0 < alpha {
+        let key = frame.sun_direction.xyz;
+        let toward_key = saturate(dot(dir, key) * 0.5 + 0.5);
+        // The key light through its thin parts, from above: none from under the horizon.
+        let through = saturate(key.y * 4.0 + 0.5) * (0.5 + 0.5 * toward_key * toward_key);
+        let thin = mix(sky.cloud_shade.rgb, sky.cloud_lit.rgb, through);
+        let dark = sky.cloud_shade.rgb * (1.0 - sky.storm.y);
+        let shaded = saturate((thick - DECK_BANDS.x) / (2.0 * band) + 0.5);
+        let cored = saturate((thick - DECK_BANDS.y) / (2.0 * band) + 0.5);
+        var deck = mix(mix(thin, sky.cloud_shade.rgb, shaded), dark, cored);
+        // The rim inside the dissolving edge, toward the key light; a full lid has no edge.
+        let rim = saturate(1.0 - over / max(DECK_RIM_WIDTH, 2.0 * edge));
+        let facing = CLOUD_RIM_AMBIENT + (1.0 - CLOUD_RIM_AMBIENT) * toward_key * toward_key * toward_key;
+        deck += sky.cloud_rim.rgb * (rim * facing);
+        if sky.storm_flash.w > 0.0 {
+            let steps = 0.5 * (saturate((flash - DECK_FLASH_STEPS.x) / (2.0 * flash_band) + 0.5)
+                + saturate((flash - DECK_FLASH_STEPS.y) / (2.0 * flash_band) + 0.5));
+            deck += DECK_FLASH_COLOR * (sky.storm_flash.w * steps);
+        }
+        // It melts into the horizon as it recedes, the anime way of showing distance.
+        deck = mix(deck, frame.sky_horizon.rgb, DECK_HAZE * saturate(1.0 - dir.y / 0.35));
+        result = mix(color, deck, alpha);
     }
     return result;
 }

@@ -10,6 +10,13 @@
 //!   [`DRYING`]; **dusting** toward the snow's over [`DUST_RISE`], washed off by rain over [`WET_RISE`] and melting
 //!   over [`MELTING`] otherwise. Each is the exact exponential of the time stepped, as the world's shares are
 //!   (Y2), so a minute in one step and in sixty land together.
+//! - **Frost by the cold (M6 Y7):** in `Cold` and `Freezing` air (the frame's temperature, given only while the
+//!   stage's cold characters are on) a character under the open sky gathers frost on the same dusting with no
+//!   snow falling at all, toward [`FROST_COLD`] or [`FROST_FREEZING`] over [`FROSTING`]; snow settles over it
+//!   toward the snowfall's density as above, twice as fast in freezing air ([`DUST_RISE_FREEZING`]), and in
+//!   freezing air nothing melts, sheltered or not. Hoar frost forms on what faces the open sky, so a roof's
+//!   character gathers none. The dusting's colour is snow's own, white a little blue, so frost needs no input
+//!   of its own.
 //! - **The waterline** is a height over its feet: the water's surface over them at once (W2's bodies, the zone's
 //!   own), falling back toward it over [`DRAINING`] once it stands shallower or out of the water. The drawn line is
 //!   that height over its feet in the world, so legs come out wet and dry from the top down.
@@ -38,6 +45,15 @@ pub(crate) const DRYING: f64 = 90.0;
 pub(crate) const DUST_RISE: f64 = 20.0;
 /// Seconds for a dusting to melt 63% of the way once the snow stops or it's sheltered.
 pub(crate) const MELTING: f64 = 120.0;
+/// Seconds for snow to settle 63% of the way to the snowfall's density in freezing air (M6 Y7): it doesn't
+/// melt as it lands.
+pub(crate) const DUST_RISE_FREEZING: f64 = 10.0;
+/// Seconds for frost to gather 63% of the way to the cold's floor (M6 Y7): slower than snow settles.
+pub(crate) const FROSTING: f64 = 60.0;
+/// The dusting a character under the open sky frosts to with no snow falling (M6 Y7): a light rime in freezing
+/// air, a trace in the cold.
+pub(crate) const FROST_FREEZING: f32 = 0.15;
+pub(crate) const FROST_COLD: f32 = 0.06;
 /// Seconds for the waterline to fall 63% of the way back toward the water's surface over its feet.
 pub(crate) const DRAINING: f64 = 45.0;
 /// How near its target a value arrives at it: a share dries to exactly 0, and a character to [`CharacterWeather::DRY`],
@@ -71,12 +87,32 @@ impl Falling {
     }
 }
 
-/// What a character stands in this frame: what falls on it (none under shelter) and how deep the water over
-/// its feet is, in meters (0 out of it).
+/// What a character stands in this frame: what falls on it (none under shelter), how deep the water over
+/// its feet is, in meters (0 out of it), and the air's temperature (M6 Y7: none with the cold characters off)
+/// and whether a roof stands over its head.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct Exposure {
     pub falling: Falling,
     pub depth: f32,
+    pub temperature: Option<Temperature>,
+    pub sheltered: bool,
+}
+
+impl Exposure {
+    /// The dusting frost brings it to with no snow falling (M6 Y7): the cold's floor under the open sky.
+    fn frost(self) -> f32 {
+        match self.temperature {
+            _ if self.sheltered => 0.0,
+            Some(Temperature::Freezing) => FROST_FREEZING,
+            Some(Temperature::Cold) => FROST_COLD,
+            Some(Temperature::Warm | Temperature::Mild) | None => 0.0,
+        }
+    }
+
+    /// Whether nothing melts in it: freezing air.
+    fn freezing(self) -> bool {
+        self.temperature == Some(Temperature::Freezing)
+    }
 }
 
 /// One character's weather as stepped: its wetness and dusting, 0 to 1, and its waterline's height over its
@@ -91,26 +127,37 @@ pub(super) struct Soaked {
 impl Soaked {
     /// Where `exposure` would have brought a character long kept in it.
     pub(super) fn settled(exposure: Exposure) -> Self {
-        let Exposure { falling, depth } = exposure;
-        let dusting = if falling.rain > 0.0 { 0.0 } else { falling.snow };
+        let Exposure { falling, depth, .. } = exposure;
+        let dusting = if falling.rain > 0.0 { 0.0 } else { falling.snow.max(exposure.frost()) };
         Self { wetness: falling.rain, dusting, line: depth.max(0.0) }
     }
 
     /// Where it is `seconds` on, kept in `exposure` all that while: exact, so one step over a minute and sixty
-    /// over its seconds agree but for rounding.
+    /// over its seconds agree but for rounding. Each share keeps one target and one time all the way there, so
+    /// that holds across the frost's floor too: snow heavier than the floor settles toward the snow, and
+    /// lighter snow or none frosts toward the floor.
     pub(super) fn after(self, exposure: Exposure, seconds: f64) -> Self {
         if seconds.is_nan() || seconds <= 0.0 {
             return self;
         }
-        let Exposure { falling, depth } = exposure;
+        let Exposure { falling, depth, .. } = exposure;
         let wetness =
             toward(self.wetness, falling.rain, if falling.rain > self.wetness { WET_RISE } else { DRYING });
+        let frost = exposure.frost();
         let dusting = if falling.rain > 0.0 {
             toward(self.dusting, 0.0, WET_RISE)
-        } else if falling.snow > self.dusting {
-            toward(self.dusting, falling.snow, DUST_RISE)
+        } else if falling.snow > self.dusting && falling.snow >= frost {
+            toward(
+                self.dusting,
+                falling.snow,
+                if exposure.freezing() { DUST_RISE_FREEZING } else { DUST_RISE },
+            )
+        } else if frost > self.dusting {
+            toward(self.dusting, frost, FROSTING)
+        } else if exposure.freezing() {
+            Share::at_once(self.dusting)
         } else {
-            toward(self.dusting, falling.snow, MELTING)
+            toward(self.dusting, falling.snow.max(frost), MELTING)
         };
         let depth = depth.max(0.0);
         let line =
@@ -204,20 +251,21 @@ impl Soaking {
     }
 
     /// The weather on `entity`'s character this frame, its head at `head` and its feet at `feet` in the world,
-    /// under `falling`, the shelter `shelter` and the water of a zone standing at `-stand`: its last frame's
-    /// stepped, or where it would have settled if it wasn't listed then.
+    /// under `falling` in air at `temperature` (none with the cold characters off), the shelter `shelter` and the
+    /// water of a zone standing at `-stand`: its last frame's stepped, or where it would have settled if it
+    /// wasn't listed then.
     pub(super) fn weather(
         &mut self,
         entity: Entity,
         (head, feet): (Vec3, Vec3),
-        falling: Falling,
+        (falling, temperature): (Falling, Option<Temperature>),
         shelter: Option<&ShelterMap>,
         stand: Vec3,
     ) -> CharacterWeather {
         let sheltered =
             shelter.and_then(|map| map.height_at(head.x, head.z)).is_some_and(|roof| roof > head.y);
         let falling = if sheltered { Falling::default() } else { falling };
-        let exposure = Exposure { falling, depth: self.depth(feet, stand) };
+        let exposure = Exposure { falling, depth: self.depth(feet, stand), temperature, sheltered };
         let (frame, elapsed) = (self.frame, self.elapsed);
         let kept = self.characters.entry(entity).or_insert(Kept { soaked: Soaked::settled(exposure), frame });
         if kept.frame != frame {
@@ -261,8 +309,13 @@ mod tests {
 
     const RAIN: Falling = Falling { rain: 1.0, snow: 0.0 };
     const SNOW: Falling = Falling { rain: 0.0, snow: 1.0 };
-    const OPEN: Exposure = Exposure { falling: RAIN, depth: 0.0 };
-    const NOTHING: Exposure = Exposure { falling: Falling { rain: 0.0, snow: 0.0 }, depth: 0.0 };
+    const OPEN: Exposure = Exposure { falling: RAIN, depth: 0.0, temperature: None, sheltered: false };
+    const NOTHING: Exposure = Exposure {
+        falling: Falling { rain: 0.0, snow: 0.0 },
+        depth: 0.0,
+        temperature: None,
+        sheltered: false,
+    };
 
     /// `soaked` stepped `steps` times by `seconds` each in `exposure`.
     fn stepped(mut soaked: Soaked, exposure: Exposure, steps: u32, seconds: f64) -> Soaked {
@@ -302,12 +355,62 @@ mod tests {
         let washed = dusted.after(OPEN, WET_RISE);
         assert!((washed.dusting - (-1.0f32).exp()).abs() < 1e-6, "{washed:?}");
         assert_eq!(
-            Soaked::settled(Exposure { falling: Falling { rain: 0.5, snow: 1.0 }, depth: 0.0 }).dusting,
+            Soaked::settled(Exposure { falling: Falling { rain: 0.5, snow: 1.0 }, ..NOTHING }).dusting,
             0.0
         );
         // Out of it, it melts slowly.
         let melting = dusted.after(NOTHING, MELTING);
         assert!((melting.dusting - (-1.0f32).exp()).abs() < 1e-6, "{melting:?}");
+    }
+
+    #[test]
+    fn the_cold_frosts_it_under_the_open_sky_and_freezing_air_melts_nothing() {
+        let air = |temperature| Exposure { temperature: Some(temperature), ..NOTHING };
+        let (freezing, cold) = (air(Temperature::Freezing), air(Temperature::Cold));
+        // With no snow falling, frost gathers toward the cold's floor over its time, exactly however stepped.
+        let clean = Soaked::default();
+        let rimed = clean.after(freezing, FROSTING);
+        let expected = FROST_FREEZING * (1.0 - (-1.0f32).exp());
+        assert!((rimed.dusting - expected).abs() < 1e-6, "63% in its time: {rimed:?}");
+        let whole = clean.after(freezing, 60.0);
+        let steps = stepped(clean, freezing, 60, 1.0);
+        assert!((whole.dusting - steps.dusting).abs() < 1e-6, "{whole:?} {steps:?}");
+        assert_eq!(clean.after(freezing, 20.0 * FROSTING).dusting, FROST_FREEZING, "arrives");
+        assert_eq!(clean.after(cold, 20.0 * FROSTING).dusting, FROST_COLD);
+        assert_eq!(Soaked::settled(freezing).dusting, FROST_FREEZING, "first listed in it");
+        assert_eq!(Soaked::settled(cold).dusting, FROST_COLD);
+        // Above freezing, or with the cold characters off (no temperature given), no frost: W9's as it was.
+        for warm in [air(Temperature::Mild), air(Temperature::Warm), NOTHING] {
+            assert_eq!(clean.after(warm, 20.0 * FROSTING), clean);
+            assert_eq!(Soaked::settled(warm), clean);
+        }
+        // A roof's character gathers none; freezing air keeps what it has there, the cold melts it to nothing.
+        let roofed = |exposure: Exposure| Exposure { sheltered: true, ..exposure };
+        assert_eq!(clean.after(roofed(freezing), 20.0 * FROSTING), clean);
+        let rimed = clean.after(freezing, 20.0 * FROSTING);
+        assert_eq!(rimed.after(roofed(freezing), 20.0 * MELTING), rimed);
+        assert_eq!(rimed.after(roofed(cold), 20.0 * MELTING).dusting, 0.0);
+        // Snow heavier than the floor settles toward the snow, twice as fast in freezing air, exactly however
+        // stepped across the floor it passes; lighter snow frosts toward the floor.
+        let snowing =
+            |exposure: Exposure, snow| Exposure { falling: Falling { rain: 0.0, snow }, ..exposure };
+        let settling = clean.after(snowing(freezing, 1.0), DUST_RISE_FREEZING);
+        assert!((settling.dusting - (1.0 - (-1.0f32).exp())).abs() < 1e-6, "{settling:?}");
+        let whole = clean.after(snowing(freezing, 0.6), 60.0);
+        let steps = stepped(clean, snowing(freezing, 0.6), 600, 0.1);
+        assert!((whole.dusting - steps.dusting).abs() < 1e-5, "{whole:?} {steps:?}");
+        let light = clean.after(snowing(freezing, 0.05), 20.0 * FROSTING);
+        assert_eq!(light.dusting, FROST_FREEZING);
+        let cold_settling = clean.after(snowing(cold, 1.0), DUST_RISE);
+        assert!((cold_settling.dusting - (1.0 - (-1.0f32).exp())).abs() < 1e-6, "{cold_settling:?}");
+        // The snow stops: freezing air holds it all, the cold melts it back to its floor and no further.
+        let dusted = clean.after(snowing(freezing, 1.0), 20.0 * DUST_RISE);
+        assert_eq!(dusted.after(freezing, 20.0 * MELTING), dusted);
+        assert_eq!(dusted.after(cold, 20.0 * MELTING).dusting, FROST_COLD);
+        // Rain washes frost off as it washes snow.
+        let washed =
+            rimed.after(Exposure { temperature: Some(Temperature::Freezing), ..OPEN }, 20.0 * WET_RISE);
+        assert_eq!(washed.dusting, 0.0);
     }
 
     #[test]
@@ -356,18 +459,18 @@ mod tests {
         let tall = (Vec3::new(0.0, 4.0, 0.0), Vec3::new(0.0, 2.5, 0.0));
         soaking.begin(0.0);
         // First listed: settled where it stands, soaked in the open, dry under the roof.
-        let under = soaking.weather(entity(1), (head, feet), RAIN, Some(&roof), Vec3::ZERO);
-        let open = soaking.weather(entity(2), (head, feet), RAIN, None, Vec3::ZERO);
+        let under = soaking.weather(entity(1), (head, feet), (RAIN, None), Some(&roof), Vec3::ZERO);
+        let open = soaking.weather(entity(2), (head, feet), (RAIN, None), None, Vec3::ZERO);
         // A head above the roof's top is in the open.
-        let above = soaking.weather(entity(3), tall, RAIN, Some(&roof), Vec3::ZERO);
+        let above = soaking.weather(entity(3), tall, (RAIN, None), Some(&roof), Vec3::ZERO);
         assert_eq!((under.wetness, open.wetness, above.wetness), (0.0, 1.0, 1.0));
         soaking.end();
         // The wet one walks under the roof: it dries over time, never wetter.
         let mut last = 1.0;
         for frame in 1..=30 {
             soaking.begin(f64::from(frame));
-            let under = soaking.weather(entity(1), (head, feet), RAIN, Some(&roof), Vec3::ZERO);
-            let walked = soaking.weather(entity(2), (head, feet), RAIN, Some(&roof), Vec3::ZERO);
+            let under = soaking.weather(entity(1), (head, feet), (RAIN, None), Some(&roof), Vec3::ZERO);
+            let walked = soaking.weather(entity(2), (head, feet), (RAIN, None), Some(&roof), Vec3::ZERO);
             soaking.end();
             assert_eq!(under.wetness, 0.0, "held dry");
             assert!(walked.wetness < last, "drying at {frame}");
@@ -376,7 +479,7 @@ mod tests {
         assert!((last - (-30.0 / DRYING as f32).exp()).abs() < 1e-5, "{last}");
         // A frame lists only the first: the others are forgotten.
         soaking.begin(31.0);
-        let _ = soaking.weather(entity(1), (head, feet), RAIN, Some(&roof), Vec3::ZERO);
+        let _ = soaking.weather(entity(1), (head, feet), (RAIN, None), Some(&roof), Vec3::ZERO);
         soaking.end();
         assert_eq!(soaking.kept(), 1);
     }
@@ -392,7 +495,7 @@ mod tests {
                 drawn.push(soaking.weather(
                     Entity::from_raw_u32(7).expect("an index"),
                     (Vec3::Y, Vec3::ZERO),
-                    falling,
+                    (falling, None),
                     None,
                     Vec3::ZERO,
                 ));

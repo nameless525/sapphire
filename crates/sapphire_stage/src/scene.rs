@@ -817,6 +817,9 @@ pub struct Scene {
     /// Whether a frame has resolved the weather yet: before one, a step reads what falls from the state the weather
     /// heads for (a capture steps before it draws).
     life_falling_framed: bool,
+    /// Whether the cold shows on the characters (`--cold-characters`, M6 Y7): frost on their dusting in `Cold` and
+    /// `Freezing` air. Off, none, the path before it.
+    cold_characters_on: bool,
     /// What the audio hears of the weather this frame (M6 Y3, [`Self::sound`]): the states' keyed parameters
     /// and the air at the listener.
     weather_audio: WeatherAudio,
@@ -1054,6 +1057,7 @@ impl Scene {
             ambient_life: AmbientLife::new(0),
             life_falling: [0.0; 4],
             life_falling_framed: false,
+            cold_characters_on: true,
             weather_audio: WeatherAudio::default(),
             lightning: Box::default(),
             ambience_air: (0.0, 0.0, 0.0),
@@ -3424,6 +3428,16 @@ impl Scene {
         self.beams_on = on;
     }
 
+    /// Lets the cold show on the characters, or not (`--cold-characters off`, M6 Y7): off, the cold gathers no
+    /// frost on them (snow still dusts them, W9's), the frame before it exactly: what gathered is cleared, and
+    /// each character starts again settled in the weather as it is.
+    pub fn set_cold_characters(&mut self, on: bool) {
+        self.cold_characters_on = on;
+        if !on {
+            self.soaking.clear();
+        }
+    }
+
     /// Whether rain or snow may fall in this scene's frames (M6 W6): the weather's tool, override or plan (the
     /// zone's, or the stage's) may show a state that lets them, and they're on. What it declares the
     /// precipitation pipeline by; a trip into a zone where they may fall declares it as the zone comes.
@@ -3645,8 +3659,11 @@ impl Scene {
         let storm_sky_on = self.storm_sky_on;
         let (sky_optics_on, moon_phase) = (self.sky_optics_on && !plain_sky, self.moon_phase);
         let shelter = self.shelter.map().cloned();
-        // What falls on the characters (M6 W9): the layers drawn, none with them off.
+        // What falls on the characters (M6 W9): the layers drawn, none with them off; and the air's temperature,
+        // none with the cold characters off (M6 Y7).
         let mut falling = soaking::Falling::default();
+        let mut temperature = None;
+        let cold_characters_on = self.cold_characters_on;
         let view_cut = &mut self.view_cut;
         let weather_system = &mut self.weather_system;
         let weather_audio = &mut self.weather_audio;
@@ -3811,6 +3828,9 @@ impl Scene {
                 packet.precipitation.rings = weather_frame.environment.rings;
                 falling = soaking::Falling::of(&weather_frame.precipitation, weather_frame.temperature);
             }
+            if cold_characters_on {
+                temperature = weather_frame.temperature;
+            }
             // The effects gameplay pushed, over whatever post's look is (M1 P3).
             packet.post.effects = effects.resolve(alpha);
             show.adjust_post(&mut packet.post);
@@ -3901,7 +3921,8 @@ impl Scene {
                 let feet = transform.0.transform_point3(figure.feet);
                 let weather = match soaking.as_deref_mut() {
                     Some(soaking) => {
-                        soaking.weather(entity, (head, feet), falling, shelter.map(|map| &**map), zone_stand)
+                        let air = (falling, temperature);
+                        soaking.weather(entity, (head, feet), air, shelter.map(|map| &**map), zone_stand)
                     }
                     None => drive.weather,
                 };
@@ -4488,7 +4509,7 @@ mod tests {
         let rain = soaking::Falling { rain: 1.0, snow: 0.0 };
         let frame = |scene: &mut Scene, seconds: f64, falling| {
             scene.soaking.begin(seconds);
-            let drawn = scene.soaking.weather(hero, (Vec3::Y, Vec3::ZERO), falling, None, Vec3::ZERO);
+            let drawn = scene.soaking.weather(hero, (Vec3::Y, Vec3::ZERO), (falling, None), None, Vec3::ZERO);
             scene.soaking.end();
             drawn.wetness
         };

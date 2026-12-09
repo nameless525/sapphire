@@ -392,7 +392,7 @@ A zone's look is its own since M5 M6, as it opens and when a trip arrives in it:
    weather: Some((wetness: 0.7, puddles: 0.3)),
    fog: Some((density: 1.5, height_base: Some(0.0))),
    ```
-   Wind is the way it blows, which must have a horizontal part, and a strength up to 8. `gustiness` is a share and defaults to 0. Weather is two shares, `puddles` defaulting to 0, and holds all day unless the day keys its own: "A zone's weather and wet surfaces" below says how it draws. Fog's `density` scales the day's near, far and height layers (0 to 16, 1 by default). `height_base` puts the height layer's floor at that height in the zone's space. Leave it out to keep the day's.
+   Wind is the way it blows, which must have a horizontal part, and a strength up to 8. `gustiness` is a share and defaults to 0. A zone whose weather may turn cold but never falls (a still, freezing night) should also set `shelter: true`: the cook plans shelter only for a plan that may rain or snow or a zone that asks, and without it frost (M6 Y7) gathers on a character under a roof. Weather is two shares, `puddles` defaulting to 0, and holds all day unless the day keys its own: "A zone's weather and wet surfaces" below says how it draws. Fog's `density` scales the day's near, far and height layers (0 to 16, 1 by default). `height_base` puts the height layer's floor at that height in the zone's space. Leave it out to keep the day's.
 5. **Its reflection probes** (M5 L2): a few, by hand, where a reflection would read wrong under the open sky alone: one in each interior or covered street, and one in each open place.
    ```ron
    reflections: [

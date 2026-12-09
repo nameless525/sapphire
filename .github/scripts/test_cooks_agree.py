@@ -1,5 +1,5 @@
 """Cooks agree: same-architecture cooks must match whole, and across architectures all but textures, their
-levels and effect sheets."""
+levels, effect sheets and terrains' layer tables."""
 
 from contextlib import redirect_stdout
 import io
@@ -10,7 +10,7 @@ import unittest
 
 import cooks_agree
 
-MESH, TEXTURE, TEXTURE_LEVEL, EFFECTS, EFFECT_SHEET = 1, 2, 26, 32, 33
+MESH, TEXTURE, TEXTURE_LEVEL, EFFECTS, EFFECT_SHEET, TERRAIN_LAYERS = 1, 2, 26, 32, 33, 39
 
 
 def pack(assets: dict) -> bytes:
@@ -40,6 +40,7 @@ class CooksAgreeTests(unittest.TestCase):
         self.level = ("33" * 16, (TEXTURE_LEVEL, 40, "ee" * 32))
         self.sheet = ("44" * 16, (EFFECT_SHEET, 60, "99" * 32))
         self.library = ("55" * 16, (EFFECTS, 8, "88" * 32))
+        self.layers = ("66" * 16, (TERRAIN_LAYERS, 90, "aa" * 32))
 
     def cook(self, name: str, assets: dict) -> cooks_agree.Cook:
         directory = self.root / name
@@ -73,6 +74,15 @@ class CooksAgreeTests(unittest.TestCase):
         second = self.cook("aarch64", dict([self.library, (sheet_id, (kind, size, "77" * 32))]))
         self.assertEqual(cooks_agree.compare(first, second, across_architectures=True), 0)
         self.assertGreater(cooks_agree.compare(first, second, across_architectures=False), 0)
+
+    def test_a_terrain_s_layer_table_may_differ_only_across_architectures_and_at_its_size(self):
+        layers_id, (kind, size, _) = self.layers
+        first = self.cook("x86-64", dict([self.texture, self.layers]))
+        second = self.cook("aarch64", dict([self.texture, (layers_id, (kind, size, "55" * 32))]))
+        self.assertEqual(cooks_agree.compare(first, second, across_architectures=True), 0)
+        self.assertGreater(cooks_agree.compare(first, second, across_architectures=False), 0)
+        resized = self.cook("arm64", dict([self.texture, (layers_id, (kind, size + 16, "55" * 32))]))
+        self.assertEqual(cooks_agree.compare(first, resized, across_architectures=True), 1)
 
     def test_an_effects_library_never_differs(self):
         library_id, (kind, size, _) = self.library

@@ -9,8 +9,9 @@ found without downloading anything.
 With `--across-architectures` the second cook is AArch64's (the Metal golden job's packs) and the first
 x86-64's. Block-compressed textures are encoded by each architecture's own kernels, by design, so
 they may differ and are only counted, a texture's tail and each of its levels alike (M5 M3), and so
-are effect sheets, whose layers the same encoders write (M6 N4a); every other asset, every mesh
-among them, must match."""
+are effect sheets, whose layers the same encoders write (M6 N4a). A terrain's layer table holds its
+textures' encoded levels whole (M6 W13b), so it may differ too, but only at the same size. Every
+other asset, every mesh among them, must match."""
 
 import argparse
 import hashlib
@@ -31,7 +32,7 @@ KINDS = {
     37: "character variant", 38: "terrain tile", 39: "terrain layers", 40: "ragdoll profile",
     41: "shelter tile",
 }
-TEXTURE, TEXTURE_LEVEL, EFFECT_SHEET = 2, 26, 33
+TEXTURE, TEXTURE_LEVEL, EFFECT_SHEET, TERRAIN_LAYERS = 2, 26, 33, 39
 
 
 class Cook:
@@ -85,7 +86,7 @@ def compare(first: Cook, second: Cook, across_architectures: bool) -> int:
     print(f"{len(a)} content files from {first.family}, {len(b)} from {second.family}"
           + (f", commit {first.commit}" if first.commit else ""))
     failures = 0
-    encoded = {TEXTURE: 0, TEXTURE_LEVEL: 0, EFFECT_SHEET: 0}
+    encoded = {TEXTURE: 0, TEXTURE_LEVEL: 0, EFFECT_SHEET: 0, TERRAIN_LAYERS: 0}
     for name in differing:
         if name not in a or name not in b:
             print(f"differs: {name} ({first.family} {a.get(name, 'missing')}, {second.family} {b.get(name, 'missing')})")
@@ -102,15 +103,19 @@ def compare(first: Cook, second: Cook, across_architectures: bool) -> int:
             if x == y:
                 continue
             kind = (x or y)[0]
-            if across_architectures and x and y and kind in encoded:
+            # A terrain's layer table is its textures' levels laid end to end beside the table's own fields,
+            # so only the encoded bytes may differ, never the size.
+            same_shape = kind != TERRAIN_LAYERS or (x and y and x[1] == y[1])
+            if across_architectures and x and y and kind in encoded and same_shape:
                 encoded[kind] += 1
                 continue
             if across_architectures:
                 failures += 1
             print(f"  {name}: asset {asset} ({KINDS.get(kind, kind)}): {x and x[1:]} against {y and y[1:]}")
     if across_architectures:
-        print(f"{encoded[TEXTURE]} textures, {encoded[TEXTURE_LEVEL]} texture levels and "
-              f"{encoded[EFFECT_SHEET]} effect sheets differ, as each architecture's block encoders do.")
+        print(f"{encoded[TEXTURE]} textures, {encoded[TEXTURE_LEVEL]} texture levels, "
+              f"{encoded[EFFECT_SHEET]} effect sheets and {encoded[TERRAIN_LAYERS]} terrain layer tables differ, "
+              "as each architecture's block encoders do.")
     return failures
 
 
@@ -119,8 +124,8 @@ def main() -> int:
     parser.add_argument("first", type=Path, help="a golden-bundle.tar.gz")
     parser.add_argument("second", type=Path, help="another from the same commit, or a directory of its packs")
     parser.add_argument("--across-architectures", action="store_true",
-                        help="the second cook is another architecture's: only textures, their levels and effect "
-                             "sheets may differ")
+                        help="the second cook is another architecture's: only textures, their levels, effect "
+                             "sheets and terrains' layer tables (at their size) may differ")
     args = parser.parse_args()
     first, second = Cook(args.first), Cook(args.second)
     if first.commit and second.commit and first.commit != second.commit:
@@ -130,7 +135,7 @@ def main() -> int:
               "\"Reproducible cooks\", says what must hold.")
         return 1
     print("The cooks agree"
-          + (" but for textures, their levels and effect sheets." if args.across_architectures
+          + (" but for textures, their levels, effect sheets and terrains' layer tables." if args.across_architectures
              else " byte for byte."))
     return 0
 

@@ -988,19 +988,20 @@ fn the_packers_name_tracks_its_encoders() {
     );
 }
 
-/// CI's cooks-agree check (`.github/scripts/cooks_agree.py`) lets a texture, a texture level and an effect
-/// sheet differ between architectures by their kind's number, and names every kind in its report: its
-/// numbers must be the enum's, or a renumbering would let another kind differ unseen.
+/// CI's cooks-agree check (`.github/scripts/cooks_agree.py`) lets a texture, a texture level, an effect sheet
+/// and a terrain's layer table differ between architectures by their kind's number, and names every kind in
+/// its report: its numbers must be the enum's, or a renumbering would let another kind differ unseen.
 #[test]
 fn the_cooks_agree_check_numbers_kinds_as_the_enum_does() {
     let script = include_str!("../../../../.github/scripts/cooks_agree.py");
     let line = script
         .lines()
-        .find(|line| line.starts_with("TEXTURE, TEXTURE_LEVEL, EFFECT_SHEET = "))
+        .find(|line| line.starts_with("TEXTURE, TEXTURE_LEVEL, EFFECT_SHEET, TERRAIN_LAYERS = "))
         .expect("the encoded kinds' line");
     let numbers: Vec<u8> =
         line.split(" = ").nth(1).unwrap().split(", ").map(|n| n.parse().unwrap()).collect();
-    let encoded = [AssetKind::Texture, AssetKind::TextureLevel, AssetKind::EffectSheet];
+    let encoded =
+        [AssetKind::Texture, AssetKind::TextureLevel, AssetKind::EffectSheet, AssetKind::TerrainLayers];
     assert_eq!(numbers, encoded.map(|kind| kind as u8));
 
     let start = script.find("KINDS = {").expect("the kinds' table") + "KINDS = {".len();

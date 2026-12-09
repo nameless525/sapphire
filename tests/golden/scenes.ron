@@ -5568,6 +5568,81 @@
                        "--plain-post", "--plain-sky", "--aa", "msaa", "--shadows", "off", "--fog", "off", "--ao", "off",
                        "--capture-frames", "8", "--capture-step", "2"],
             ),
+            // Storm precipitation (M6 Y5): `rain-shelter`'s frame under the tool's blizzard (snow at full density,
+            // curled by the field's turbulence), its sandstorm (soft dust motes on the wind, tinted by the state's
+            // light) and its hail (bright pellets falling fast through the air, hopping once off the paving and the
+            // roof, none under it); each on Desktop-High (TAA, after the resolve) and the blizzard and sandstorm on Mobile-Low (one
+            // sheet, no curl, no hops, in the main pass). Their far sheets don't read yet: the presets' fog, 2.5
+            // times the density, takes them to its own colour (Y6 tunes). The character stays dry, as the shelter
+            // scenes keep her. Metal only.
+            (
+                name: "weather-blizzard",
+                ticks: 90,
+                args: ["--zone", "proving_ground:-24,0,25,0", "--time-of-day", "13", "--tier", "desktop-high",
+                       "--ao", "off", "--capture-frames", "32", "--weather-state", "blizzard", "--wet-characters", "off"],
+            ),
+            (
+                name: "weather-blizzard-mobile-low",
+                ticks: 90,
+                args: ["--zone", "proving_ground:-24,0,25,0", "--time-of-day", "13", "--tier", "mobile-low",
+                       "--ao", "off", "--capture-frames", "32", "--weather-state", "blizzard", "--wet-characters", "off"],
+            ),
+            (
+                name: "weather-sandstorm",
+                ticks: 90,
+                args: ["--zone", "proving_ground:-24,0,25,0", "--time-of-day", "13", "--tier", "desktop-high",
+                       "--ao", "off", "--capture-frames", "32", "--weather-state", "sandstorm", "--wet-characters", "off"],
+            ),
+            (
+                name: "weather-sandstorm-mobile-low",
+                ticks: 90,
+                args: ["--zone", "proving_ground:-24,0,25,0", "--time-of-day", "13", "--tier", "mobile-low",
+                       "--ao", "off", "--capture-frames", "32", "--weather-state", "sandstorm", "--wet-characters", "off"],
+            ),
+            (
+                name: "weather-hail",
+                ticks: 90,
+                args: ["--zone", "proving_ground:-24,0,25,0", "--time-of-day", "13", "--tier", "desktop-high",
+                       "--ao", "off", "--capture-frames", "32", "--weather-state", "hail", "--wet-characters", "off"],
+            ),
+            // The shipped rain under Y5's draw: the same frame in the tool's storm (rain at full density, curled by
+            // its turbulence), on Desktop-High and Mobile-Low. It pins the rain's drops and the curl; its far sheets
+            // barely show past the shelter, too faint to measure, so no golden holds the sheets' look yet (Y6).
+            (
+                name: "weather-storm-precipitation",
+                ticks: 90,
+                args: ["--zone", "proving_ground:-24,0,25,0", "--time-of-day", "13", "--tier", "desktop-high",
+                       "--ao", "off", "--capture-frames", "32", "--weather-state", "storm", "--wet-characters", "off"],
+            ),
+            (
+                name: "weather-storm-precipitation-mobile-low",
+                ticks: 90,
+                args: ["--zone", "proving_ground:-24,0,25,0", "--time-of-day", "13", "--tier", "mobile-low",
+                       "--ao", "off", "--capture-frames", "32", "--weather-state", "storm", "--wet-characters", "off"],
+            ),
+            // The blizzard about a moving camera (M6 Y5): the district's street on the tour at dusk, drawn a frame
+            // each tick and a frame each second tick to the same tick, so the eye came by two paths of frames to
+            // the same place at the same world time. Every flake is a closed form of its slot, the world's clock and
+            // the eye, so the two are the same bytes (the testkit's `the_moving_blizzard_pair_is_the_same_bytes`).
+            // The far sheets' phases are summed on the CPU, a closed form only in steady weather, as this is, and
+            // fogged away here: their unit test holds them. MSAA and no shadows, occlusion or post's layers, so
+            // nothing else in the frame keeps a history; the district's probes off, as `zone-district-rain-walk`.
+            (
+                name: "weather-blizzard-walk-sixty",
+                ticks: 600,
+                args: ["--zone", "district", "--zone-walk", "tour", "--time-of-day", "19.75", "--tier", "desktop-high",
+                       "--no-probe-grid", "--no-reflection-probes", "--weather-state", "blizzard",
+                       "--wet-characters", "off", "--aa", "msaa", "--shadows", "off", "--ao", "off", "--plain-post",
+                       "--capture-frames", "8", "--capture-step", "1"],
+            ),
+            (
+                name: "weather-blizzard-walk-thirty",
+                ticks: 600,
+                args: ["--zone", "district", "--zone-walk", "tour", "--time-of-day", "19.75", "--tier", "desktop-high",
+                       "--no-probe-grid", "--no-reflection-probes", "--weather-state", "blizzard",
+                       "--wet-characters", "off", "--aa", "msaa", "--shadows", "off", "--ao", "off", "--plain-post",
+                       "--capture-frames", "8", "--capture-step", "2"],
+            ),
         ],
     ),
 )

@@ -689,6 +689,22 @@ mod tests {
         );
     }
 
+    /// The moving blizzard's pair (M6 Y5): the camera walking the district, drawn a frame each tick and a frame
+    /// each second tick to the same tick, their Metal goldens are the same bytes, since every flake is a closed
+    /// form of its slot, the world's clock and the eye (the far sheets' phases, summed on the CPU, are a closed
+    /// form in steady weather, and fogged away here: their unit test holds them).
+    #[test]
+    fn the_moving_blizzard_pair_is_the_same_bytes() {
+        let read = |name: &str| {
+            let path = goldens().join(format!("{name}.metal.png"));
+            fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+        };
+        assert!(
+            read("weather-blizzard-walk-sixty") == read("weather-blizzard-walk-thirty"),
+            "the moving blizzard's Metal goldens differ: capture both again (`cargo xtask golden --update --scene ...`)"
+        );
+    }
+
     #[test]
     fn the_document_holds_every_golden_and_nothing_else() {
         // It reads, which refuses a name given twice or a field it doesn't know (`document`'s tests). Each scene

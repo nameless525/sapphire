@@ -264,6 +264,9 @@ pub(crate) struct Counted {
     pub storm_deck: u32,
     pub storm_cells: u32,
     pub sky_pipelines: u32,
+    /// Characters drawn under weather (M6 W9, `RenderStats::wet_characters`): wet, dusted with snow or by a
+    /// waterline, instances counted as the renderer lists them.
+    pub wet_characters: u32,
     /// The water surface (M6 W3b, `RenderStats::water`): its draws from above and below, the main view's pixels
     /// the drawn bodies' bounds cover (an upper bound of what it shades), and its bodies' info textures' bytes.
     pub water_draws: u32,
@@ -485,6 +488,7 @@ impl Counted {
             wet_ring_layers: render.rain_surfaces.rings,
             wet_streaks: render.rain_surfaces.streaks,
             wet_shelter: render.rain_surfaces.shelter,
+            wet_characters: render.wet_characters,
             effects_tested: render.vfx.effects_tested,
             effects_culled: render.vfx.effects_culled,
             effect_frames: u32::from(render.vfx.effects_tested > 0),
@@ -694,10 +698,11 @@ const GROUPS: [&str; 23] = [
 /// and the main view's switches, M5 D4), the state the mesh passes changed, the instanced runs,
 /// skinning, lights, the asset server's, animation's, a zone's crowd's, the texture streamer's, the
 /// characters' capsules by cluster, the character pixel's (M6 B6), the probe grid's lookups by path (M6 E3),
-/// the effects' pixels (M6 B5), stateless particles (M6 N8b) and rain on surfaces (M6 W7), the storm sky's (M6 Y4),
-/// the ragdolls' (M6 A10), powered reactions' among them (M6 A12), the far world's (M6 J7), the water's (M6 W3b),
-/// the foliage field's (M6 G2a), a zone's terrain's (M6 W13a) and the fog's volumes (M6 V2).
-pub(crate) static COUNT_ROWS: [CountRow; 243] = [
+/// the effects' pixels (M6 B5), stateless particles (M6 N8b), rain on surfaces (M6 W7) and wet characters (M6 W9),
+/// the storm sky's (M6 Y4), the ragdolls' (M6 A10), powered reactions' among them (M6 A12), the far world's
+/// (M6 J7), the water's (M6 W3b), the foliage field's (M6 G2a), a zone's terrain's (M6 W13a) and the fog's volumes
+/// (M6 V2).
+pub(crate) static COUNT_ROWS: [CountRow; 244] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -951,6 +956,10 @@ pub(crate) static COUNT_ROWS: [CountRow; 243] = [
     row(EFFECTS, "wet ring layers", |c| u64::from(c.wet_ring_layers)),
     row(EFFECTS, "wet streaks", |c| u64::from(c.wet_streaks)),
     row(EFFECTS, "wet shelter", |c| u64::from(c.wet_shelter)),
+    // The weather on the characters (M6 W9): those drawn wet, dusted or by a waterline, which the `wet-characters`
+    // probe's rain arms, `--weather-state rain` runs and the `ci` benchmark's four nature walks count (their plan
+    // rains on the walk's character).
+    row(EFFECTS, "wet characters", |c| u64::from(c.wet_characters)),
     // The storm's sky (M6 Y4): the frames that drew its deck, the cells on its horizon and the sky's pipelines, which
     // the `storm-sky` probe reads.
     row(SKY, "storm deck", |c| u64::from(c.storm_deck)),

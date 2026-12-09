@@ -505,6 +505,7 @@ impl LookDevSteps<ShownFight> for Flags<'_> {
         scene.set_precipitation(options.precipitation != Some(false));
         scene.set_stateless_motes(options.stateless_motes);
         scene.set_storm_sky(options.storm_sky != Some(false));
+        scene.set_wet_characters(options.wet_characters != Some(false));
         if let Some(rig) = &options.character_rig {
             scene.set_character_rig(rig).map_err(AppInitError::msg)?;
         }

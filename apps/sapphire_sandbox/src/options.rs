@@ -82,6 +82,7 @@ Common options:
   --world-effects on|off    Whether the world's own effects step and draw (on), the bench's arm without them
   --precipitation on|off    Whether the weather's rain and snow fall (on), the frame before them with off
   --storm-sky on|off        Whether the weather's storm sky draws (on), the plain sky with off
+  --wet-characters on|off   Whether the weather wets and dusts the characters (on), or every one dry (off)
   --replay <file>           Play a recorded simulation
   --record <file>           Record a simulation
   --scenario <name>         Scenario for a recording or fight
@@ -100,6 +101,7 @@ Measuring the character pixel (dev builds; never a shipping look):
   --character-cleanups on|off    Character shader's cleanups, or the paths before P3
   --measure-material-read <how>  two-levels, fractional or whole
   --measure-control-unbound      Control maps never read
+  --measure-no-wet-characters    The character shader's weather branch compiled out
   --probe-cell-classes on|off    Probe lookup by cell class, or as before E3
   --probe-show spread|all        Reflection probes shown under a cover: spread, or whole at once
   --reflection-reshow <frames>   Show the zone's reflection probes again every n frames (--bench)
@@ -613,6 +615,12 @@ pub(crate) struct Options {
     /// says off: off draws the sky through its plain variants, which older scenes with a storm pin and the
     /// `storm-sky` probe prices the deck and its cells against. Not `dev`-gated, so a shipped golden can pin it.
     pub storm_sky: Option<bool>,
+    /// `--wet-characters on|off`: whether the weather wets the characters, dusts them with snow and soaks them
+    /// below a waterline (M6 W9, `Scene::set_wet_characters`). On unless it says off: off draws every character
+    /// dry, the frame before it exactly, which older scenes whose weather falls on a character pin. The branch
+    /// itself stays compiled in; `--measure-no-wet-characters` (dev) compiles it out
+    /// (`CharacterSwitches::no_wet_characters`), which the `wet-characters` probe's `off` arms add.
+    pub wet_characters: Option<bool>,
     /// `--spring-turns <n>`: the character takes turns with `n - 1` others, as a party member off the field
     /// does, in the tier's rotation (M5 C2), to see a waiting character's chains. Needs `--clip` or `--graph`.
     pub spring_turns: Option<u32>,
@@ -1997,6 +2005,14 @@ impl Options {
                         other => return Err(format!("--storm-sky expects on or off, got {other:?}")),
                     });
                 }
+                "--wet-characters" => {
+                    let on = match value("--wet-characters")?.as_str() {
+                        "on" => true,
+                        "off" => false,
+                        other => return Err(format!("--wet-characters expects on or off, got {other:?}")),
+                    };
+                    options.wet_characters = Some(on);
+                }
                 "--spring-turns" => {
                     let raw = value("--spring-turns")?;
                     let turns = raw.parse::<u32>().ok().filter(|turns| (2..=32).contains(turns));
@@ -2249,6 +2265,7 @@ impl Options {
                 | "--measure-unlit-hulls"
                 | "--measure-material-read"
                 | "--measure-control-unbound"
+                | "--measure-no-wet-characters"
                 | "--measure-pixels" => {
                     if cfg!(not(feature = "dev")) {
                         return Err(format!(
@@ -2278,6 +2295,7 @@ impl Options {
                             };
                         }
                         "--measure-control-unbound" => switches.control_unbound = true,
+                        "--measure-no-wet-characters" => switches.no_wet_characters = true,
                         _ => options.measure_pixels = true,
                     }
                 }
@@ -4441,6 +4459,17 @@ mod tests {
         let off = parse(&[&bench[..], &["--storm-sky", "off"]].concat()).unwrap().0;
         assert_eq!(off.storm_sky, Some(false));
         assert!(parse(&[&bench[..], &["--storm-sky", "low"]].concat()).unwrap_err().contains("on or off"));
+        // Weather on the characters (M6 W9): on unless it says off, which pins the characters dry and nothing
+        // more (`--measure-no-wet-characters` compiles the branch out).
+        assert_eq!(parse(&bench).unwrap().0.wet_characters, None);
+        let dry = parse(&[&bench[..], &["--wet-characters", "off"]].concat()).unwrap().0;
+        assert_eq!(dry.wet_characters, Some(false));
+        assert!(dry.character_switches.is_shipping());
+        let wet = parse(&[&bench[..], &["--wet-characters", "on"]].concat()).unwrap().0;
+        assert_eq!((wet.wet_characters, wet.character_switches.is_shipping()), (Some(true), true));
+        assert!(
+            parse(&[&bench[..], &["--wet-characters", "damp"]].concat()).unwrap_err().contains("on or off")
+        );
         let mounts = parse(&[
             "--zone",
             "district",
@@ -6133,7 +6162,7 @@ mod tests {
     /// default is the shipping pixel, and a build without `dev` refuses them all.
     #[test]
     fn each_measure_flag_sets_its_one_switch_in_dev_builds_alone() {
-        let flags: [&[&str]; 30] = [
+        let flags: [&[&str]; 31] = [
             &["--measure-no-rim"],
             &["--measure-no-local-lights"],
             &["--measure-light-cap", "8"],
@@ -6144,6 +6173,7 @@ mod tests {
             &["--character-cleanups", "off"],
             &["--measure-material-read", "whole"],
             &["--measure-control-unbound"],
+            &["--measure-no-wet-characters"],
             &["--measure-pixels"],
             &["--measure-occlusion"],
             &["--measure-unfolded-overlays"],

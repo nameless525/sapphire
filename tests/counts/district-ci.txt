@@ -247,6 +247,7 @@ desktop-high-dusk | water info bytes | not exercised
 desktop-high-dusk | water twin evaluations | not exercised
 desktop-high-dusk | water underside draws | not exercised
 desktop-high-dusk | water waves | not exercised
+desktop-high-dusk | wet characters | not exercised
 desktop-high-dusk | world effects | not exercised
 desktop-high-dusk | world effects resident | not exercised
 desktop-high-dusk | world effects spawned | not exercised
@@ -488,6 +489,7 @@ desktop-high-night | water info bytes | not exercised
 desktop-high-night | water twin evaluations | not exercised
 desktop-high-night | water underside draws | not exercised
 desktop-high-night | water waves | not exercised
+desktop-high-night | wet characters | not exercised
 desktop-high-night | world effects | not exercised
 desktop-high-night | world effects resident | not exercised
 desktop-high-night | world effects spawned | not exercised
@@ -729,6 +731,7 @@ desktop-low-dusk | water info bytes | not exercised
 desktop-low-dusk | water twin evaluations | not exercised
 desktop-low-dusk | water underside draws | not exercised
 desktop-low-dusk | water waves | not exercised
+desktop-low-dusk | wet characters | not exercised
 desktop-low-dusk | world effects | not exercised
 desktop-low-dusk | world effects resident | not exercised
 desktop-low-dusk | world effects spawned | not exercised
@@ -970,6 +973,7 @@ desktop-low-night | water info bytes | not exercised
 desktop-low-night | water twin evaluations | not exercised
 desktop-low-night | water underside draws | not exercised
 desktop-low-night | water waves | not exercised
+desktop-low-night | wet characters | not exercised
 desktop-low-night | world effects | not exercised
 desktop-low-night | world effects resident | not exercised
 desktop-low-night | world effects spawned | not exercised
@@ -1211,6 +1215,7 @@ mobile-high-dusk | water info bytes | not exercised
 mobile-high-dusk | water twin evaluations | not exercised
 mobile-high-dusk | water underside draws | not exercised
 mobile-high-dusk | water waves | not exercised
+mobile-high-dusk | wet characters | not exercised
 mobile-high-dusk | world effects | not exercised
 mobile-high-dusk | world effects resident | not exercised
 mobile-high-dusk | world effects spawned | not exercised
@@ -1452,6 +1457,7 @@ mobile-high-night | water info bytes | not exercised
 mobile-high-night | water twin evaluations | not exercised
 mobile-high-night | water underside draws | not exercised
 mobile-high-night | water waves | not exercised
+mobile-high-night | wet characters | not exercised
 mobile-high-night | world effects | not exercised
 mobile-high-night | world effects resident | not exercised
 mobile-high-night | world effects spawned | not exercised
@@ -1693,6 +1699,7 @@ mobile-low-dusk | water info bytes | not exercised
 mobile-low-dusk | water twin evaluations | not exercised
 mobile-low-dusk | water underside draws | not exercised
 mobile-low-dusk | water waves | not exercised
+mobile-low-dusk | wet characters | not exercised
 mobile-low-dusk | world effects | not exercised
 mobile-low-dusk | world effects resident | not exercised
 mobile-low-dusk | world effects spawned | not exercised
@@ -1934,6 +1941,7 @@ mobile-low-night | water info bytes | not exercised
 mobile-low-night | water twin evaluations | not exercised
 mobile-low-night | water underside draws | not exercised
 mobile-low-night | water waves | not exercised
+mobile-low-night | wet characters | not exercised
 mobile-low-night | world effects | not exercised
 mobile-low-night | world effects resident | not exercised
 mobile-low-night | world effects spawned | not exercised
@@ -2175,6 +2183,7 @@ nature-desktop-high-dusk | water info bytes | p50 308060 p95 308060 worst 308060
 nature-desktop-high-dusk | water twin evaluations | not exercised
 nature-desktop-high-dusk | water underside draws | not exercised
 nature-desktop-high-dusk | water waves | p50 4 p95 4 worst 4 total 3544
+nature-desktop-high-dusk | wet characters | not exercised
 nature-desktop-high-dusk | world effects | not exercised
 nature-desktop-high-dusk | world effects resident | not exercised
 nature-desktop-high-dusk | world effects spawned | not exercised
@@ -2416,6 +2425,7 @@ nature-desktop-low-dusk | water info bytes | p50 308060 p95 308060 worst 308060 
 nature-desktop-low-dusk | water twin evaluations | not exercised
 nature-desktop-low-dusk | water underside draws | not exercised
 nature-desktop-low-dusk | water waves | p50 4 p95 4 worst 4 total 3544
+nature-desktop-low-dusk | wet characters | not exercised
 nature-desktop-low-dusk | world effects | not exercised
 nature-desktop-low-dusk | world effects resident | not exercised
 nature-desktop-low-dusk | world effects spawned | not exercised
@@ -2657,6 +2667,7 @@ nature-mobile-high-dusk | water info bytes | p50 244924 p95 244924 worst 244924 
 nature-mobile-high-dusk | water twin evaluations | not exercised
 nature-mobile-high-dusk | water underside draws | not exercised
 nature-mobile-high-dusk | water waves | p50 4 p95 4 worst 4 total 3544
+nature-mobile-high-dusk | wet characters | not exercised
 nature-mobile-high-dusk | world effects | not exercised
 nature-mobile-high-dusk | world effects resident | not exercised
 nature-mobile-high-dusk | world effects spawned | not exercised
@@ -2898,6 +2909,7 @@ nature-mobile-low-dusk | water info bytes | p50 244924 p95 244924 worst 244924 t
 nature-mobile-low-dusk | water twin evaluations | not exercised
 nature-mobile-low-dusk | water underside draws | not exercised
 nature-mobile-low-dusk | water waves | p50 4 p95 4 worst 4 total 3544
+nature-mobile-low-dusk | wet characters | not exercised
 nature-mobile-low-dusk | world effects | not exercised
 nature-mobile-low-dusk | world effects resident | not exercised
 nature-mobile-low-dusk | world effects spawned | not exercised

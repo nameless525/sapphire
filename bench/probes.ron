@@ -1643,6 +1643,35 @@
                 rows: ["cpu frame", "gpu frame", "gpu main"],
                 settles: ["W7"],
             ),
+            // W9: the weather's branch on the characters, on the arena's party fight (`party-kinds` by its exact
+            // arguments) on all four tiers. Dry (no weather, so every character skips the branch): `on` is the
+            // shipping pixel; `off` draws them dry with the branch compiled out (`--wet-characters off
+            // --measure-no-wet-characters`, `MEASURE_NO_WET_CHARACTERS`), the pixel before W9. The kill line (W9's
+            // row) reads `on` against `off` on Desktop-High's `gpu main`: over 0.05 ms dry makes the term a pipeline
+            // constant swapped as `WET_SURFACES` is. In rain (`rain-on` against `rain-off`, `--weather-state rain`)
+            // the same reads what wet characters cost, the branch's second GI call with it, on every tier; no line.
+            // `wet characters` reads 0 on the dry arms and every character drawn on `rain-on`.
+            (
+                name: "wet-characters",
+                about: "the arena's party fight, dry, with the weather's branch on the characters against it compiled out",
+                args: [
+                    "--arena", "--party", "--replay", "{replays}/party-three-kinds.sreplay", "--no-hot-reload",
+                    "--live-link", "off",
+                ],
+                frames: Count(600),
+                read: [Cpu, Gpu, Counts],
+                variants: [
+                    (name: "on", args: []),
+                    (name: "off", args: ["--wet-characters", "off", "--measure-no-wet-characters"]),
+                    (name: "rain-on", args: ["--weather-state", "rain"]),
+                    (
+                        name: "rain-off",
+                        args: ["--weather-state", "rain", "--wet-characters", "off", "--measure-no-wet-characters"],
+                    ),
+                ],
+                rows: ["gpu frame", "gpu main", "wet characters"],
+                settles: ["W9"],
+            ),
         ],
     ),
 )

@@ -320,6 +320,10 @@
 //!   on by default (M6 N9). Off, neither: `nature-storm-effects`' arm that prices them.
 //! - `--precipitation on|off`: whether the weather's rain and snow fall, on by default (M6 W6). Off, the frame
 //!   before them exactly: older scenes whose weather rains pin it, and the `precipitation` probe's arm.
+//! - `--wet-characters on|off`: whether the weather wets the characters, dusts them with snow and soaks them below
+//!   a waterline, on by default (M6 W9). Off, every character dry, the frame before it exactly: older scenes whose
+//!   weather falls on a character pin it. The branch stays compiled in; `--measure-no-wet-characters` compiles it
+//!   out.
 //! - `--spring-turns <n>` (with `--clip` or `--graph`): the character takes its springs' turns among `n`, as a
 //!   party member off the field does (M5 C2), so a capture shows a waiting character's chains.
 //! - `--playable <name>` (with `--look-dev`): the character draws as the playable kind this build holds as
@@ -628,6 +632,8 @@
 //!   whole levels, one read at the fractional level or one at the nearest whole level (P4).
 //! - `--measure-control-unbound`: no control map is read, as if unbound (K4's probe); it acts on every character,
 //!   so it stands for K4 only where every figure's control map is constant per region, as the benchmark's are.
+//! - `--measure-no-wet-characters`: the character shader's weather branch compiled out (M6 W9's probe, the
+//!   pixel before W9), beside `--wet-characters off`, which draws every character dry.
 //! - `--probe-cell-classes on|off`: whether the probe grid's lookup reads through the relight's cell classes (M6
 //!   E3's arm): `on`, the default and every tier's; `off` the lookup and the relight as they were before E3. It
 //!   changes the environment's and foliage's pipelines and the relight's constants, never a character's.

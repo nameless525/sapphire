@@ -63,6 +63,14 @@ fn room(room: u32) -> ZoneTarget {
     ZoneTarget { zone: SyntheticZone::room_id(room), pack: room_pack(room), arrive: 0 }
 }
 
+/// The pipeline key of [`SyntheticZone::foliage_pack`]'s and [`SyntheticZone::room_foliage`]'s plants' meshes.
+const FOLIAGE_KEY: PipelineKey = PipelineKey {
+    family: MaterialFamily::Foliage,
+    flags: MaterialFlags::empty(),
+    format: PositionFormat::Float32,
+    reflection: false,
+};
+
 /// An asset listing `keys`.
 fn listing(keys: Vec<PipelineKey>) -> PackAsset {
     listing_as(LISTS_KEYS, keys)
@@ -145,8 +153,26 @@ impl Walk {
         keys: Vec<PipelineKey>,
         left_out: Option<String>,
     ) -> Self {
+        let pack = zone.pack(vec![character(), listing(keys)]).expect("a pack");
+        Self::opening(pack, settings, start, budgets, left_out)
+    }
+
+    /// As [`Self::new`], over [`SyntheticZone::foliage_pack`]'s zone, its plants in the foliage field (M6 G2d).
+    fn foliage(zone: SyntheticZone, settings: StreamSettings, start: Vec3) -> Self {
+        let pack = zone.foliage_pack(vec![character(), listing(vec![FOLIAGE_KEY])]).expect("a pack");
+        Self::opening(pack, settings, start, AssetBudgets::UNLIMITED, None)
+    }
+
+    /// The stage with the zone in `pack` open, its first focus at `start`.
+    fn opening(
+        pack: Vec<u8>,
+        settings: StreamSettings,
+        start: Vec3,
+        budgets: AssetBudgets,
+        left_out: Option<String>,
+    ) -> Self {
         let source = Arc::new(MemoryPackSource::new());
-        source.insert(PACK, zone.pack(vec![character(), listing(keys)]).expect("a pack"));
+        source.insert(PACK, pack);
         let mut walk = Self::standing(source, PACK, budgets, left_out);
         let opened = ZoneStage::open(
             &mut walk.content,
@@ -483,6 +509,8 @@ struct RoomLook {
     fog_volumes: Vec<sapphire_zone::CookedFogVolume>,
     /// Every light has a beam (M6 V10): half strength, 3 m long.
     beams: bool,
+    /// It has [`SyntheticZone::room_foliage`]'s plants (M6 G2d).
+    foliage: bool,
 }
 
 /// The rooms' reflection probes' size, texels a side: the least a cook makes.
@@ -518,7 +546,7 @@ impl RoomLook {
     }
 
     /// Room `room`'s assets for this look, and what its presentation says of it.
-    fn assets(&self, room: u32) -> (Vec<PackAsset>, impl FnOnce(&mut Zone) + use<>) {
+    fn assets(&self, zone: SyntheticZone, room: u32) -> (Vec<PackAsset>, impl FnOnce(&mut Zone) + use<>) {
         let mut assets = Vec::new();
         if let Some(hours) = &self.grid {
             let bytes = probe_grid(hours).to_cooked().expect("a grid").into_vec();
@@ -570,8 +598,17 @@ impl RoomLook {
                     .unwrap(),
             );
         }
+        let foliage = self.foliage.then(|| {
+            let (plants, foliage) = zone.room_foliage(room);
+            assets.extend(plants);
+            // Its plants' meshes' key, listed as a cook lists every mesh's in its pack.
+            let listed = LISTS_KEYS.sub_asset(&format!("foliage/{room}"));
+            assets.push(listing_as(listed, vec![FOLIAGE_KEY]));
+            foliage
+        });
         let look = self.clone();
         let dress = move |zone: &mut Zone| {
+            zone.presentation.foliage = foliage;
             if let Some((volume, _)) = pond {
                 zone.presentation.water.push(sapphire_zone::CookedWaterSurface {
                     id: volume.id,
@@ -624,7 +661,7 @@ fn dressed_room(zone: SyntheticZone, room: u32, rooms: u32, look: &RoomLook) -> 
         arrive: 0,
         prefetch: true,
     };
-    let (extra, dress) = look.assets(room);
+    let (extra, dress) = look.assets(zone, room);
     zone.dressed_zone_pack(room, vec![exit], extra, dress).expect("a pack")
 }
 
@@ -2259,4 +2296,273 @@ fn lighting_a_zone_stood_in_waits_for_no_read() {
     walk.scene
         .finish_stand_in_zone(standing, &mut walk.content, &mut walk.renderer, &walk.gpu)
         .expect("the zone stood in");
+}
+
+/// [`small_settings`] with `entities` and `grass` chunks a frame: a budget the foliage field's tests can outrun.
+fn field_settings(entities: u32, grass: u32) -> StreamSettings {
+    let settings = small_settings();
+    StreamSettings { budget: StreamBudget { entities, grass_chunks: grass, ..settings.budget }, ..settings }
+}
+
+impl Walk {
+    /// What the foliage field holds against what the zone's cells hold on their way to it (M6 G2d), after a
+    /// frame: every cell held is in the field, every plant held with it, and the field holds nothing else.
+    fn field_follows_its_cells(&self, frame: u32) {
+        let cells = self.content.zone_field_stats();
+        let field = self.renderer.stats().foliage_field;
+        assert_eq!(field.cells, cells.cells, "frame {frame}: the field holds the cells held, {cells:?}");
+        assert_eq!(
+            field.plants, cells.plants,
+            "frame {frame}: every plant held is in the field: {cells:?}, {field:?}"
+        );
+    }
+
+    /// The content's update and a pass of the zone's streaming with no frame drawn, as a capture settles.
+    fn stream_without_frame(&mut self) {
+        self.content.update(&mut self.renderer, &self.gpu);
+        self.scene.place_zone(&mut self.content);
+    }
+}
+
+/// The zone's cells reach the foliage field (M6 G2b, proved here for G2d): a cell's plants whole the frame after
+/// the streamer activates it, none lost, and a cell the focus leaves goes out of the field. Its grass is the
+/// ring's (M6 W15a), placed over a terrain's cover by the zone's grass document; the synthetic zone has neither,
+/// so it grows none here. The ring's cap, nearest-first order and margin are `sapphire_world::field::ring`'s
+/// tests, a grass chunk let go of leaving the cells is `sapphire_world::field`'s, and the grass placed is the
+/// `grass-ring-*` goldens'. The stage's glue between them (a chunk the ring lets go of taken out of the cells, a
+/// take skipping one let go while its job ran, the streamer's `grass_chunks` reaching the ring) has no test
+/// yet: each runs through a zone's grass bed, which needs a terrain, so it waits on a synthetic terrain fixture
+/// (W15a's row, Owed).
+#[test]
+#[ignore = "needs a GPU"]
+fn a_zones_cells_reach_the_field_at_once_and_leave_it_with_the_focus() {
+    let mut walk = Walk::foliage(SMALL, field_settings(1_000, 2), Vec3::new(16.0, 0.0, 16.0));
+    let mut activated = walk.scene.stream_stats().expect("a zone is open").scatter_sets;
+    let mut frames = 0;
+    // In the west half, where the plants are.
+    for frame in 0..200 {
+        walk.frame();
+        frames += 1;
+        let cells = walk.content.zone_field_stats();
+        assert!(walk.content.zone_field_kinds_in(), "frame {frame}: the kinds were set as the zone opened");
+        assert_eq!(walk.renderer.stats().foliage_field.kinds, 2, "frame {frame}");
+        assert_eq!(cells.cells, activated, "frame {frame}: the cells the streamer held the frame before");
+        assert_eq!(cells.grass_queued, 0, "frame {frame}: no terrain, no grass: {cells:?}");
+        walk.field_follows_its_cells(frame);
+        activated = walk.scene.stream_stats().expect("a zone is open").scatter_sets;
+        if cells.cells == activated && frame > 2 {
+            break;
+        }
+    }
+    let held = walk.content.zone_field_stats();
+    assert!(held.cells >= 2 && held.plants > 0 && frames < 200, "{held:?} after {frames} frames");
+
+    // Off past the zone's east edge, where none grow: the cells left go.
+    walk.look_from(Vec3::new(240.0, 0.0, 240.0));
+    let mut removed = 0;
+    for frame in 0..200 {
+        walk.frame();
+        let cells = walk.content.zone_field_stats();
+        removed += cells.removed;
+        walk.field_follows_its_cells(frame);
+        if cells.cells == 0 && removed > 0 {
+            break;
+        }
+    }
+    let field = walk.renderer.stats().foliage_field;
+    assert!(removed >= held.cells, "every cell held was taken out: {removed}");
+    assert_eq!((field.cells, field.plants), (0, 0), "nothing left behind: {field:?}");
+}
+
+/// A trip from a zone with foliage into another with foliage (M6 G2b, proved here for G2d): the coming zone's kinds
+/// and their meshes are in before its arrival ends, the field never holds the last zone's plants in the next,
+/// and the last zone's meshes are held until the field has let them go.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_trip_brings_the_plants_of_the_zone_it_arrives_in() {
+    let settings = small_settings();
+    // Three rooms, so that room 1's exit leads on to room 2 and nothing comes back for room 0.
+    let looks = [
+        RoomLook { foliage: true, ..RoomLook::default() },
+        RoomLook { foliage: true, ..RoomLook::default() },
+        RoomLook::default(),
+    ];
+    let mut walk = Walk::dressed_rooms(SMALL, &looks, no_limits());
+    walk.look_from(Vec3::new(16.0, 0.0, 16.0));
+    walk.trip(0, settings);
+    walk.settle();
+    walk.frame();
+    let mesh = |room: u32| [0, 1].map(|kind| SyntheticZone::room_foliage_mesh(room, kind));
+    assert!(mesh(0).iter().all(|&id| walk.content.mesh_on_renderer(id).is_some()), "room 0's kinds' meshes");
+    let first = walk.renderer.stats().foliage_field;
+    assert!(first.kinds == 2 && first.plants > 0, "room 0's plants drawn: {first:?}");
+    walk.field_follows_its_cells(0);
+
+    // Room 1 comes under the prefetch: its foliage and its kinds' meshes read beside its look.
+    let target = room(1);
+    walk.scene.prefetch_zone(target.clone(), settings);
+    walk.scene.hurry_zone(target.zone);
+    let mut frames = 0;
+    while walk.scene.zone_load(target.zone) != ZoneLoad::Ready {
+        walk.frame();
+        frames += 1;
+        assert!(frames < 100_000, "it never came");
+        std::thread::sleep(Duration::from_micros(100));
+    }
+    assert!(
+        mesh(1).iter().all(|&id| walk.content.is_resident(id)),
+        "room 1's kinds' meshes came with its look"
+    );
+    walk.scene.arrive_in_zone(target.zone, &mut walk.content).expect("it's ready");
+    // Until the field lets them go, room 0's meshes stay on the renderer.
+    assert!(mesh(0).iter().all(|&id| walk.content.mesh_on_renderer(id).is_some()), "held for the field");
+    let mut arriving = 0;
+    while !walk.scene.zone_arrived(&walk.content) {
+        walk.frame();
+        // From the arrival's first frame the field holds the cells of the zone arrived in alone, none of the last's.
+        walk.field_follows_its_cells(arriving);
+        arriving += 1;
+        assert!(arriving < 1_000, "{:?}", walk.scene.stream_stats());
+    }
+    // The wipe lifts on the new zone's kinds, their meshes on the renderer.
+    assert!(walk.content.zone_field_kinds_in());
+    assert!(mesh(1).iter().all(|&id| walk.content.mesh_on_renderer(id).is_some()), "room 1's kinds' meshes");
+    assert_eq!(walk.renderer.stats().foliage_field.kinds, 2);
+    walk.scene.end_arrival(&mut walk.content);
+    for frame in 0..400 {
+        walk.frame();
+        walk.field_follows_its_cells(arriving + frame);
+        if walk.content.zone_field_settled() && frame > 0 {
+            break;
+        }
+    }
+    let arrived = walk.renderer.stats().foliage_field;
+    assert_eq!(arrived.plants, first.plants, "room 1's plants, as many as room 0's: {arrived:?}");
+    // And once what the trip let go of has gone, room 0's meshes are off the renderer.
+    walk.holds();
+    let mounted = walk.content.streaming_parts().0.is_mounted(&room_pack(0));
+    let field = walk.renderer.stats().foliage_field;
+    assert!(
+        mesh(0).iter().all(|&id| walk.content.mesh_on_renderer(id).is_none()),
+        "room 0's let go (its pack mounted: {mounted}; the field: {field:?})"
+    );
+    assert!(mesh(1).iter().all(|&id| walk.content.mesh_on_renderer(id).is_some()));
+}
+
+/// A capture's settle (M6 G2b's `Scene::zone_streaming_unsettled`, proved here for G2d): each reason the zone's
+/// streaming hasn't settled is reached and named, and it settles once each has cleared.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_zones_streaming_settles_only_once_every_reason_has_cleared() {
+    // A place's entities one a frame, and a grass chunk a frame: each reason lasts a while.
+    let mut walk = Walk::foliage(SMALL, field_settings(1, 1), Vec3::new(16.0, 0.0, 16.0));
+    let why = |walk: &Walk| walk.scene.zone_streaming_unsettled(&walk.content).map(|(why, _)| why);
+    let mut seen: Vec<&'static str> = Vec::new();
+    let mut note = |walk: &Walk| {
+        let reason = why(walk);
+        if let Some(reason) = reason.filter(|reason| !seen.contains(reason)) {
+            seen.push(reason);
+        }
+        reason
+    };
+    let settle = |walk: &mut Walk, note: &mut dyn FnMut(&Walk) -> Option<&'static str>| {
+        for _ in 0..2_000 {
+            if note(walk).is_none() {
+                return;
+            }
+            walk.stream_without_frame();
+        }
+        panic!("it never settled: {:?}", why(walk));
+    };
+    settle(&mut walk, &mut note);
+    // Settled: a hold let go looks again at the next pass's focus, which hasn't scanned the zone.
+    let zone = walk.scene.zone.as_mut().expect("a zone is open");
+    zone.streamer.hold(true);
+    zone.streamer.hold(false);
+    assert_eq!(note(&walk), Some("its streamer hasn't scanned the zone"));
+    settle(&mut walk, &mut note);
+    // A new renderer takes the kinds again at its next update.
+    let _old = walk.content.renderer_rebuilt();
+    let mut renderer = Renderer::new(&walk.gpu, FORMAT, RenderSettings::default()).expect("renderer");
+    walk.content.character(&mut renderer, &walk.gpu).expect("the character");
+    walk.scene.set_zone_meshes(&mut walk.content, &mut renderer, &walk.gpu);
+    walk.renderer = renderer;
+    walk.scene.resend_instances();
+    assert_eq!(note(&walk), Some("the foliage field's kinds aren't in"));
+    settle(&mut walk, &mut note);
+    // The camera moved: no pass has streamed from where it looks.
+    walk.look_from(Vec3::new(48.0, 0.0, 48.0));
+    assert_eq!(note(&walk), Some("no pass has streamed from the camera's focus"));
+    settle(&mut walk, &mut note);
+    eprintln!("reasons seen, in order: {seen:?}");
+    for reason in [
+        "its streamer hasn't scanned the zone",
+        "no pass has streamed from the camera's focus",
+        "places in reach have entities to come",
+        "the foliage field's kinds aren't in",
+        "cells wait to go into the foliage field",
+    ] {
+        assert!(seen.contains(&reason), "{reason:?} never reached: {seen:?}");
+    }
+    assert!(walk.content.zone_field_settled());
+    // The new renderer has drawn no frame yet: one draws the plants.
+    walk.frame();
+    assert!(walk.renderer.stats().foliage_field.plants > 0, "{:?}", walk.renderer.stats().foliage_field);
+    let stats = walk.scene.stream_stats().expect("a zone is open");
+    assert_eq!(stats.unready, 0, "{stats:?}");
+}
+
+/// A walk in a zone with scatter builds no pipeline after its load (M6 G2b's owed `zero_hitches` stage test,
+/// proved here for G2d): opened under its load, and arrived in by a trip, the field's pipelines were built as
+/// the zone came, so its plants draw with nothing built on the frame's thread or at first use.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_walk_among_a_zones_plants_builds_no_pipeline_after_its_load() {
+    let settings = small_settings();
+    // Opened: its load declares the field's pipelines.
+    let mut walk = Walk::foliage(SMALL, settings, Vec3::new(16.0, 0.0, 16.0));
+    walk.frame();
+    let before = walk.renderer.stats().pipelines;
+    for place in [Vec3::new(16.0, 0.0, 48.0), Vec3::new(48.0, 0.0, 80.0), Vec3::new(16.0, 0.0, 16.0)] {
+        walk.look_from(place);
+        walk.settle();
+    }
+    let stats = walk.renderer.stats();
+    assert!(stats.foliage_field.pipelines > 0 && stats.foliage_field.draws > 0, "{:?}", stats.foliage_field);
+    assert_eq!(
+        stats.pipelines.first_use_builds,
+        before.first_use_builds,
+        "{}",
+        walk.renderer.first_use_report()
+    );
+    assert_eq!(stats.pipelines.frame_thread_builds, before.frame_thread_builds);
+    // From the open on, its first frame's included: none of the field's built at first use or on a frame.
+    let report = walk.renderer.first_use_report().to_string();
+    assert!(!report.contains("foliage field"), "{report}");
+
+    // Arrived in by a trip from a zone without foliage: the trip's warm-up builds them off the frame.
+    let looks = [RoomLook::default(), RoomLook { foliage: true, ..RoomLook::default() }];
+    let mut walk = Walk::dressed_rooms(SMALL, &looks, no_limits());
+    walk.look_from(Vec3::new(16.0, 0.0, 16.0));
+    walk.trip(0, settings);
+    walk.settle();
+    let before = walk.renderer.stats();
+    assert_eq!(before.foliage_field.pipelines, 0, "a zone without foliage builds none of the field's");
+    walk.trip(1, settings);
+    walk.settle();
+    for place in [Vec3::new(16.0, 0.0, 48.0), Vec3::new(16.0, 0.0, 16.0)] {
+        walk.look_from(place);
+        walk.settle();
+    }
+    let after = walk.renderer.stats();
+    assert!(after.foliage_field.pipelines > 0 && after.foliage_field.draws > 0, "{:?}", after.foliage_field);
+    assert_eq!(
+        after.pipelines.first_use_builds,
+        before.pipelines.first_use_builds,
+        "{}",
+        walk.renderer.first_use_report()
+    );
+    assert_eq!(after.pipelines.frame_thread_builds, before.pipelines.frame_thread_builds);
+    let report = walk.renderer.first_use_report().to_string();
+    assert!(!report.contains("foliage field"), "{report}");
 }

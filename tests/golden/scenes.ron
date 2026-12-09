@@ -5855,8 +5855,9 @@
             // of 32 or more holds the whole walk's (Desktop-High's 64, Desktop-Low's 48, Mobile-High's 32);
             // Mobile-Low's 16 only the newest, the way out's far end gone. The probe grid, reflection probes and
             // fog volumes are pinned off, as the terrain's scenes have them; the `ocean-coast` scenes, whose walk
-            // crosses the beach's sand, pin the footprints off (`--footprints off`), and no other scene's walk
-            // crosses snow or sand. Metal only.
+            // crosses the beach's sand, and the `ice-sheet` scenes (M6 V6), whose `pond` walk crosses the shore's
+            // snow, pin the footprints off (`--footprints off`), and no other scene's walk crosses snow or sand.
+            // Metal only.
             (
                 name: "footprints-snow",
                 ticks: 550,
@@ -5884,6 +5885,42 @@
                 args: ["--zone", "nature", "--zone-walk", "trail:3", "--time-of-day", "13", "--tier", "mobile-low",
                        "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes",
                        "--no-fog-volumes", "--weather-state", "snow", "--weather", "0.1,0,0.8,0,0.2"],
+            ),
+            // Ice (M6 V6): the nature zone's frozen pond from its west shore at the day's key, its `pond` view, on
+            // Desktop-High: the sheet's pale top in cloudy and clear patches over three layers of cracks and
+            // bubbles, the key's highlight held under its clamp, and glints. The probe grid, reflection probes and
+            // fog volumes are pinned off, as the terrain's scenes have them, and the footprints too (M6 V7): the
+            // `pond` walk prints the shore's snow, and the ice takes no print. Metal only.
+            (
+                name: "ice-sheet",
+                ticks: 480,
+                args: ["--zone", "nature", "--zone-walk", "pond", "--time-of-day", "13", "--tier", "desktop-high",
+                       "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes",
+                       "--no-fog-volumes", "--footprints", "off"],
+            ),
+            // The same on Desktop-Low: three layers and full glints, its own post and shadows.
+            (
+                name: "ice-sheet-desktop-low",
+                ticks: 480,
+                args: ["--zone", "nature", "--zone-walk", "pond", "--time-of-day", "13", "--tier", "desktop-low",
+                       "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes",
+                       "--no-fog-volumes", "--footprints", "off"],
+            ),
+            // On Mobile-High: two layers, half the glints.
+            (
+                name: "ice-sheet-mobile-high",
+                ticks: 480,
+                args: ["--zone", "nature", "--zone-walk", "pond", "--time-of-day", "13", "--tier", "mobile-high",
+                       "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes",
+                       "--no-fog-volumes", "--footprints", "off"],
+            ),
+            // On Mobile-Low: the cracks alone, and no glints.
+            (
+                name: "ice-sheet-mobile-low",
+                ticks: 480,
+                args: ["--zone", "nature", "--zone-walk", "pond", "--time-of-day", "13", "--tier", "mobile-low",
+                       "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes",
+                       "--no-fog-volumes", "--footprints", "off"],
             ),
         ],
     ),

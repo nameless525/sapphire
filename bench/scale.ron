@@ -715,6 +715,19 @@
                 read: [Counts, Pipelines],
                 timed: false,
             ),
+            // M6 V2: the valley walked at dusk, down into its mist and across its floor, the tier's nearest fog
+            // volumes drawn a frame (8, 8, 6 and 4 of the zone's ten). `bench/probes.ron`'s `fog-volumes` prices
+            // them against fewer.
+            (
+                name: "nature-valley",
+                about: "the valley walked at dusk in the plan's rain, down into its mist and out across its floor, the tier's nearest fog volumes drawn (V3's darkness and the cave wait)",
+                args: [
+                    "--zone", "nature", "--zone-walk", "valley", "--time-of-day", "19.75", "--no-hot-reload",
+                    "--live-link", "off",
+                ],
+                frames: Lap,
+                read: [Cpu, Gpu, Counts],
+            ),
         ],
         // Where a run with `devices` walks (M5 Z2). Each device's bundle is the release `dev` sandbox with the
         // mobile cook and its preset's district beside it; its walks read counts only, never a time.

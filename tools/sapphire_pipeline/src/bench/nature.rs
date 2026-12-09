@@ -30,7 +30,9 @@
 //!   ground of the area its middle stands in.
 //! - **The named areas** (`areas`): the forest block (1 km², grown with today's trees until G2b fills it), the
 //!   coast, the cave, the valley and the frozen pond, each plain ground shaped as its row asks with a stone
-//!   marker at its middle: the placeholders later packages fill, each in its own pull request.
+//!   marker at its middle: the placeholders later packages fill, each in its own pull request. The valley's
+//!   bowl holds mist (`fog_volumes`, M6 V2): ten fog volumes, more than any tier draws, so a frame's nearest
+//!   choose.
 //! - **Trees** (`trees`): the trees part's species at their ages (`bench/trees/`, by ID), instances on a jittered
 //!   grid, dense in the forest block and sparse over the meadow, clear of water, the clearing and the walks.
 //! - **Grass** (`grass`): one generated tuft of blades with W6's foliage stream (blades lit as the ground, by
@@ -38,10 +40,12 @@
 //!   takes this over.
 //! - **The look:** `nature_day.ron` and a weather plan over `nature.weather.ron` (clear by day, rain from 19:00),
 //!   wind and fog; a probe grid over the walks' ground ([`NatureGrid`]); reflection probes over the water, the
-//!   clearing and the meadow, each body's named as the body is, which its surface reflects.
+//!   clearing and the meadow, each body's named as the body is, which its surface reflects. Fog volumes
+//!   (`fog_volumes`) are the zone's own, each standing its `position.y` over the terrain at its `x, z`.
 //! - **Walks** (`walks`): rails a zone walk follows (`--zone-walk <name>`), each point at the terrain's height:
 //!   `walk` along the river and the lake to the clearing, `forest` into the forest block, `overlook` standing
-//!   over it, `coast` along the shore and `coast_dive` down the beach.
+//!   over it, `coast` along the shore, `coast_dive` down the beach and `valley` down into the valley's mist
+//!   and out across its floor (M6 V2).
 //!
 //! # Presets
 //!
@@ -78,7 +82,7 @@ use sapphire_zone::terrain::{
 };
 use sapphire_zone::water::WaterBody;
 use sapphire_zone::weather::ZoneWeatherPlan;
-use sapphire_zone::{ReflectionProbe, ZoneFog, ZoneWind};
+use sapphire_zone::{ReflectionProbe, ZoneFog, ZoneFogVolume, ZoneWind};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -156,6 +160,10 @@ pub struct BenchNature {
     pub wind: Option<ZoneWind>,
     #[serde(default)]
     pub fog: Option<ZoneFog>,
+    /// The zone's fog volumes (M6 V2), each `position.y` metres over the terrain at its `x, z`: the valley's
+    /// mist.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fog_volumes: Vec<ZoneFogVolume>,
     pub probe_grid: NatureGrid,
     /// The zone's reflection probes; every water body's (`lake`, `river`, `frozen_pond`) among them.
     pub reflections: Vec<ReflectionProbe>,
@@ -484,7 +492,14 @@ pub fn generate(dir: &Path, preset: Preset, _cook: Cook) -> Result<Vec<Source>, 
         volumes: Vec::new(),
         terrain: Some(terrain_id),
         wind_volumes: Vec::new(),
-        fog_volumes: Vec::new(),
+        fog_volumes: nature
+            .fog_volumes
+            .iter()
+            .map(|volume| {
+                let [x, lift, z] = volume.position;
+                ZoneFogVolume { position: [x, land.height([x, z]) + lift, z], ..volume.clone() }
+            })
+            .collect(),
         surfaces: None,
         anchors: Vec::new(),
         sounds: None,

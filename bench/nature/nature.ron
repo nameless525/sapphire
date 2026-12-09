@@ -31,7 +31,7 @@
             ),
             (
                 name: "valley",
-                about: "the valley: a rock bowl until V2's and V3's valley",
+                about: "the valley: a rock bowl holding V2's mist (`fog_volumes`), until V3's valley",
                 ground: "rock",
             ),
             (
@@ -80,6 +80,13 @@
             // Along the coast, north to south, and down the beach to the east.
             (name: "coast", points: [(900.0, -560.0), (900.0, 560.0)]),
             (name: "coast_dive", points: [(850.0, 0.0), (1010.0, 0.0)]),
+            // Down from the valley's north rim into its mist and out across its floor to the south-east, about
+            // 420 m (M6 V2): every tier's nearest volumes change along it. Its trees and grass stand as they did.
+            (
+                name: "valley",
+                points: [(470.0, -300.0), (560.0, -400.0), (608.0, -448.0), (680.0, -520.0), (740.0, -590.0)],
+                corridor: false,
+            ),
         ],
         day: "nature_day.ron",
         // Clear by day and rain from 19:00, so the dusk key stands in rain: the shares wet as Y2 integrates them.
@@ -90,6 +97,22 @@
         ),
         wind: Some((direction: (0.6, 0.0, 0.8), strength: 0.5, gustiness: 0.35)),
         fog: Some((density: 1.0)),
+        // The valley's mist (M6 V2): a wide low layer filling the bowl and nine pockets along its floor and banks,
+        // ten in all, more than any tier draws (8, 8, 6 and 4), so a frame takes its nearest. Each `position.y` is
+        // metres over the terrain at its `x, z`; a volume with no colour takes the height layer's. Each `edge` is the
+        // metres inside its surface over which it thins to nothing, at most its least extent.
+        fog_volumes: [
+            (name: "valley_mist", position: (608.0, 3.0, -448.0), shape: Ellipsoid(radii: (150.0, 10.0, 150.0)), density: 0.008, color: (0.66, 0.72, 0.82), falloff: 0.12, edge: 6.0),
+            (name: "stream_north", position: (520.0, 1.5, -360.0), shape: Ellipsoid(radii: (40.0, 4.0, 25.0), yaw: 45.0), density: 0.03, falloff: 0.3, edge: 3.0),
+            (name: "stream_south", position: (700.0, 1.5, -540.0), shape: Ellipsoid(radii: (45.0, 4.0, 28.0), yaw: 45.0), density: 0.03, falloff: 0.3, edge: 3.0),
+            (name: "hollow_east", position: (720.0, 2.0, -380.0), shape: Sphere(radius: 30.0), density: 0.025, edge: 12.0),
+            (name: "hollow_west", position: (490.0, 2.0, -520.0), shape: Sphere(radius: 28.0), density: 0.025, edge: 12.0),
+            (name: "rock_shade", position: (608.0, 2.0, -560.0), shape: Box(half_extents: (30.0, 3.0, 15.0), yaw: 30.0), density: 0.03, color: (0.5, 0.52, 0.6), edge: 2.0),
+            (name: "pool_mist", position: (560.0, 1.0, -470.0), shape: Ellipsoid(radii: (18.0, 2.5, 18.0)), density: 0.06, falloff: 0.5, edge: 2.0),
+            (name: "rim_veil", position: (640.0, 6.0, -320.0), shape: Box(half_extents: (60.0, 5.0, 10.0)), density: 0.015, color: (0.8, 0.74, 0.7), edge: 4.0),
+            (name: "far_bank", position: (740.0, 3.0, -460.0), shape: Ellipsoid(radii: (20.0, 5.0, 50.0)), density: 0.025, edge: 4.0),
+            (name: "west_bank", position: (470.0, 3.0, -420.0), shape: Ellipsoid(radii: (20.0, 5.0, 40.0), yaw: 15.0), density: 0.025, edge: 4.0),
+        ],
         // The ambient probe grid over the walk's end: the lake, its shore and the clearing, at the shipped zones'
         // settings but 4 m apart on the desktops and 8 m on the phones.
         probe_grid: (

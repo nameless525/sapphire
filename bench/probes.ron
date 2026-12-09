@@ -1578,6 +1578,28 @@
                 rows: ["gpu frame", "gpu main", "cpu frame"],
                 settles: ["H1a"],
             ),
+            // V2: the valley walk's fog volumes, none, four and the tier's most (`--fog-volumes`, `dev` builds alone),
+            // on the tiers the kill line names: the most over 0.1 ms on Desktop-High's `gpu frame` beyond none, or 0.06
+            // on Mobile-Low's. `0` keeps the programs the zone declared, so the pair prices the volumes' loop alone;
+            // `fog volumes drawn` says what each arm drew.
+            (
+                name: "fog-volumes",
+                about: "the valley walked at dusk with none, four and the tier's most of its fog volumes drawn a frame",
+                args: [
+                    "--zone", "nature", "--zone-walk", "valley", "--time-of-day", "19.75", "--no-hot-reload",
+                    "--live-link", "off",
+                ],
+                tiers: ["desktop-high", "mobile-low"],
+                frames: Count(3800),
+                read: [Cpu, Gpu, Counts],
+                variants: [
+                    (name: "none", args: ["--fog-volumes", "0"]),
+                    (name: "four", args: ["--fog-volumes", "4"]),
+                    (name: "most", args: ["--fog-volumes", "most"]),
+                ],
+                rows: ["gpu frame", "gpu main", "render", "fog volumes drawn", "frame uniform bytes"],
+                settles: ["V2"],
+            ),
         ],
     ),
 )

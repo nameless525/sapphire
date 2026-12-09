@@ -329,3 +329,37 @@ fn each_tile_names_its_cells_mesh_as_its_stand_in() {
     meshes.sort_unstable();
     assert_eq!(stood_in, meshes);
 }
+
+/// The valley's mist (M6 V2): more fog volumes than any tier draws, each standing its `position.y` over the
+/// terrain at its middle, all in the valley, with the `valley` walk going down into them; a zone with them keeps
+/// its simulation half (`the_zones_simulation_is_the_codes`), since they are presentation alone.
+#[test]
+fn the_valley_holds_its_mist() {
+    let nature = document();
+    let land = Land;
+    let (_, zone) = generated(Preset::Ci);
+    let valley = land::AREAS.iter().find(|area| area.name == "valley").unwrap();
+    assert_eq!(zone.fog_volumes.len(), nature.fog_volumes.len());
+    assert!(zone.fog_volumes.len() > 8, "more than any tier draws: {}", zone.fog_volumes.len());
+    for (placed, written) in zone.fog_volumes.iter().zip(&nature.fog_volumes) {
+        let [x, lift, z] = written.position;
+        assert_eq!(placed.position, [x, land.height([x, z]) + lift, z], "{}", written.name);
+        assert!(valley.contains([x, z]), "{} is in the valley", written.name);
+        assert!(!placed.id.is_empty(), "{} has an ID", written.name);
+        let least = match placed.shape {
+            sapphire_zone::ZoneShape::Sphere { radius } => radius,
+            sapphire_zone::ZoneShape::Ellipsoid { radii, .. } => radii[0].min(radii[1]).min(radii[2]),
+            sapphire_zone::ZoneShape::Box { half_extents, .. } => {
+                half_extents[0].min(half_extents[1]).min(half_extents[2])
+            }
+        };
+        assert!(
+            placed.edge <= least,
+            "{}'s edge, {} m, is within its least extent, {least} m",
+            written.name,
+            placed.edge
+        );
+    }
+    let rail = &zone.splines.iter().find(|spline| spline.name == "valley").unwrap().points;
+    assert!(rail.iter().any(|point| valley.contains([point[0], point[2]])), "the walk goes into the valley");
+}

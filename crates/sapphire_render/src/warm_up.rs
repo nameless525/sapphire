@@ -146,12 +146,12 @@ pub(crate) struct Warmed {
 }
 
 /// Terrain's pipelines as a warm-up built them (M6 W13a), and what they were built from: the shader sources'
-/// generation and the ambient constants.
+/// generation, the ambient constants and the fog volumes' (M6 V2).
 pub(crate) type WarmedTerrain = (crate::pipelines::TerrainPipelines, TerrainStamp);
 
 /// What terrain's pipelines were built from: the shader sources' generation and the mesh pipelines' ambient
-/// constants.
-pub(crate) type TerrainStamp = (u32, Vec<(&'static str, f64)>);
+/// constants and fog volumes' constants (M6 V2).
+pub(crate) type TerrainStamp = (u32, Vec<(&'static str, f64)>, Vec<(&'static str, f64)>);
 
 /// One owner's built pipelines, as a step returns them: boxed, as their sizes differ by a kilobyte.
 enum Part {

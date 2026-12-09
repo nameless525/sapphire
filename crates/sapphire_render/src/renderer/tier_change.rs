@@ -48,6 +48,8 @@ struct Held {
     water: bool,
     /// Terrain's pipelines, with terrain set (M6 W13a).
     terrain: bool,
+    /// The fogged pipelines take the fog volumes' constants (M6 V2): the next tier's take its own.
+    fog_volumes: bool,
     /// The shader sources' generation ([`RenderStats::shader_rebuilds`](super::RenderStats)).
     shader_rebuilds: u32,
 }
@@ -187,6 +189,7 @@ impl Renderer {
             precipitation: self.precipitation.is_some(),
             water: self.water.held(),
             terrain: self.terrain.is_some(),
+            fog_volumes: self.pipelines.fog_volumes(),
             shader_rebuilds: self.stats.shader_rebuilds,
         }
     }
@@ -267,6 +270,11 @@ fn build(
     next.ambient.build_held(held.ambient, &next.shaders);
     let constants = next.ambient.constants();
     next.pipelines.set_ambient_constants(&next.device, constants);
+    // The fog volumes' constants before anything is built, as the ambient ones are: every fogged pipeline is then
+    // built once, with them.
+    if held.fog_volumes {
+        next.draw_fog_volumes(on);
+    }
     next.pipelines.build_shape(&next.device, &held.mesh, on);
     for format in held.mesh.formats() {
         next.shadows.prepare_format(&next.device, format, &next.shaders);

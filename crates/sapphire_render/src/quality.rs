@@ -127,11 +127,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AmbientOcclusion, CharacterSwitches, CullingMode, CullingThresholds, DepthOfFieldSettings,
-    DistortionResolution, DrawRuns, EnvironmentSettings, FieldSettings, FoliageSettings, GtaoSettings,
-    HalfPrecision, InsetSettings, LOG_TARGET, LevelSettings, LevelsMode, LightPath, MAX_BLOOM_LEVELS,
-    MAX_LIGHTS, MIN_RENDER_SCALE, MainDepth, Msaa, PostEffectSettings, PostVariants, PrecipitationSettings,
-    ReflectionSettings, RenderSettings, ResolveOutputs, ShadowSettings, SkySettings, Upscaler, WaterSettings,
-    WindSettings, renderer::HALF_UPSCALE_NEEDS_EDGE, scaled_size, terrain::TerrainSettings,
+    DistortionResolution, DrawRuns, EnvironmentSettings, FieldSettings, FogVolumeSettings, FoliageSettings,
+    GtaoSettings, HalfPrecision, InsetSettings, LOG_TARGET, LevelSettings, LevelsMode, LightPath,
+    MAX_BLOOM_LEVELS, MAX_LIGHTS, MIN_RENDER_SCALE, MainDepth, Msaa, PostEffectSettings, PostVariants,
+    PrecipitationSettings, ReflectionSettings, RenderSettings, ResolveOutputs, ShadowSettings, SkySettings,
+    Upscaler, WaterSettings, WindSettings, renderer::HALF_UPSCALE_NEEDS_EDGE, scaled_size,
+    terrain::TerrainSettings,
 };
 pub use dynamic::{
     DynamicResolution, DynamicResolutionStats, FrameTiming, Pressure, ResolutionBudget, ResolutionSignal,
@@ -315,6 +316,10 @@ pub struct QualityTier {
     /// How terrain draws (M6 W13a, [`RenderSettings::terrain`]). A table without it gets the desktop tiers'.
     #[serde(default)]
     pub terrain: TerrainSettings,
+    /// How many local fog volumes a frame draws, and whether they thin with height (M6 V2,
+    /// [`RenderSettings::fog_volumes`]). A table without it gets the desktop tiers' eight.
+    #[serde(default)]
+    pub fog_volumes: FogVolumeSettings,
     /// The reflection cube a probe grid's environment specular reads (M1 W5,
     /// [`RenderSettings::reflections`]). A table without it gets the desktop tiers'.
     #[serde(default)]
@@ -604,6 +609,7 @@ impl QualityTier {
             water: self.water,
             foliage_field: self.foliage_field,
             terrain: self.terrain,
+            fog_volumes: self.fog_volumes,
             ambient_occlusion: self.ambient_occlusion,
             reflections: self.reflections,
             inset: self.inset,
@@ -731,6 +737,9 @@ impl QualityTier {
             return invalid(field, problem);
         }
         if let Err((field, problem)) = self.terrain.validate() {
+            return invalid(field, problem);
+        }
+        if let Err((field, problem)) = self.fog_volumes.validate() {
             return invalid(field, problem);
         }
         if let Err((field, problem)) = self.ambient_occlusion.validate() {

@@ -276,7 +276,8 @@ struct Body {
     last_group: usize,
 }
 
-/// What the water's pipelines are built with: fixed for a renderer's life.
+/// What the water's pipelines are built with: fixed for a renderer's life but for the fog volumes' constants
+/// (M6 V2), which it takes once the renderer draws volumes.
 #[derive(Clone, Debug)]
 pub(crate) struct WaterBuilder {
     device: wgpu::Device,
@@ -319,6 +320,20 @@ const BLEND: wgpu::BlendState = wgpu::BlendState {
 };
 
 impl WaterBuilder {
+    /// Whether its constants hold `fog_volumes` (M6 V2): every one, as the fogged pipelines take them.
+    fn takes(&self, fog_volumes: &[(&'static str, f64)]) -> bool {
+        fog_volumes.iter().all(|constant| self.constants.contains(constant))
+    }
+
+    /// Itself with `fog_volumes` in its constants in place of any it held.
+    fn with_fog_volumes(&self, fog_volumes: &[(&'static str, f64)]) -> Self {
+        let mut builder = self.clone();
+        let names = [crate::fog::override_constant::VOLUMES, crate::fog::override_constant::VOLUME_FALLOFF];
+        builder.constants.retain(|(name, _)| !names.contains(name));
+        builder.constants.extend_from_slice(fog_volumes);
+        builder
+    }
+
     /// A water pipeline of the main pass: its samples and depth, testing and never writing it; the surface
     /// culling faces that look down (the mesh's triangles face up, counter-clockwise from above), the underside
     /// those that look up; the colour alone written.
@@ -530,20 +545,51 @@ impl Water {
         self.pipelines.is_some()
     }
 
-    /// A warm-up's step: what [`Self::build`] would build, off the frame. `None` when they're built.
-    pub(crate) fn warm(&self, on: BuildOn) -> Option<Step<WaterPipelines>> {
-        if self.pipelines.is_some() {
-            return None;
-        }
-        let builder = self.builder.clone();
+    /// A warm-up's step: what [`Self::build`] would build, off the frame, if `wanted` (a load with water); and
+    /// with `fog_volumes`, a load's fog volumes' constants (M6 V2), built with them, whether or not they're built
+    /// without. `None` when they're built as asked, or not asked for.
+    pub(crate) fn warm(
+        &self,
+        wanted: bool,
+        fog_volumes: Option<Vec<(&'static str, f64)>>,
+        on: BuildOn,
+    ) -> Option<Step<WaterPipelines>> {
+        let fog_volumes = fog_volumes.filter(|constants| !self.builder.takes(constants));
+        let builder = match (&self.pipelines, fog_volumes) {
+            (Some(_), None) => return None,
+            (None, _) if !wanted => return None,
+            (_, Some(constants)) => self.builder.with_fog_volumes(&constants),
+            (None, None) => self.builder.clone(),
+        };
         Some(Box::new(move |sources, _| WaterPipelines::build(&builder, sources, on)))
     }
 
-    /// Takes what a warm-up built, unless a body built its own meanwhile.
-    pub(crate) fn adopt(&mut self, built: WaterPipelines) {
-        if self.pipelines.is_none() {
+    /// Takes what a warm-up built, unless a body built its own meanwhile; or, with `fog_volumes` its load's
+    /// ([`Self::warm`]) and the builder without them, in place of its own, taking the constants.
+    pub(crate) fn adopt(&mut self, built: WaterPipelines, fog_volumes: Option<Vec<(&'static str, f64)>>) {
+        if let Some(constants) = fog_volumes.filter(|constants| !self.builder.takes(constants)) {
+            self.builder = self.builder.with_fog_volumes(&constants);
             self.pipelines = Some(built);
-            self.stats.pipelines = WaterPipelines::COUNT;
+        } else if self.pipelines.is_none() {
+            self.pipelines = Some(built);
+        }
+        self.stats.pipelines = WaterPipelines::COUNT;
+    }
+
+    /// Takes the fog volumes' constants (M6 V2: the first frame with volumes, or a load that declared them), and
+    /// builds both pipelines again with them where `on` says, if they're built.
+    pub(crate) fn set_fog_volumes(
+        &mut self,
+        fog_volumes: &[(&'static str, f64)],
+        sources: &ShaderSources,
+        on: BuildOn,
+    ) {
+        if self.builder.takes(fog_volumes) {
+            return;
+        }
+        self.builder = self.builder.with_fog_volumes(fog_volumes);
+        if self.pipelines.is_some() {
+            self.pipelines = Some(WaterPipelines::build(&self.builder, sources, on));
         }
     }
 

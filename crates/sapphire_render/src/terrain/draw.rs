@@ -614,8 +614,8 @@ fn write_texels(queue: &wgpu::Queue, texture: &wgpu::Texture, layer: u32, size: 
 }
 
 /// Terrain as a renderer draws it (`Renderer::set_terrain`): the CPU half, the GPU half and the pipelines, and
-/// what those were `built` from (the shader sources' generation and the mesh pipelines' ambient constants: built
-/// again when either moves, a shader edited or a probe grid arrived).
+/// what those were `built` from (the shader sources' generation and the mesh pipelines' ambient and fog volumes'
+/// constants: built again when any moves, a shader edited, a probe grid arrived or fog volumes came, M6 V2).
 #[derive(Debug)]
 pub(crate) struct TerrainDraw {
     pub frame: TerrainFrame,

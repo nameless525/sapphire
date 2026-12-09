@@ -2289,6 +2289,9 @@ impl MeshPipelines {
     }
 }
 
+/// Override constants by name, as a pipeline is built with them.
+type Overrides<'a> = &'a [(&'static str, f64)];
+
 /// The mesh pipelines (the sky's are the `sky` module's). Quantized-mesh pipelines are built up
 /// front, the prepasses' and opaque anime character surfaces only; the f32 ones when the first
 /// f32 mesh, or skinned or morphed mesh, is uploaded ([`Self::prepare_format`]); the other
@@ -2363,6 +2366,8 @@ pub(crate) struct MeshWarm {
     pub scene_prepass: bool,
     /// The environment's surfaces for both weathers, kept from then on: its frames may go wet (M5 L4).
     pub wet_surfaces: bool,
+    /// The fog volumes' constants a zone's volumes set, if it has them (M6 V2).
+    pub fog_volumes: Option<Vec<(&'static str, f64)>>,
 }
 
 /// What a renderer's mesh pipelines have built, as pieces per [`PositionFormat::ALL`] entry
@@ -2499,6 +2504,10 @@ struct PipelineTarget {
     /// The measurement switches' constants (M6 B6, `measure::CharacterSwitches::constants`), which the
     /// anime character family's main-pass pipelines take: none at the shipping default.
     character_switches: Vec<(&'static str, f64)>,
+    /// The fog volumes' constants (M6 V2, `fog::FogVolumeSettings::constants`), which every main-pass pipeline
+    /// that fogs its colour takes (surfaces, hulls, eyes through hair): none until the renderer draws volumes,
+    /// which keeps the shaders as they were without them.
+    fog_volumes: Vec<(&'static str, f64)>,
     /// The anime character's program is built in half precision (M6 P7, `RenderSettings::half_precision`, on a
     /// device with `shader_f16`): every pipeline of its, the debug views' copies among them, is built from it.
     half_character: bool,
@@ -2564,13 +2573,15 @@ impl Pipelines {
     /// Both cull back faces: the ground is seen from above. With `casts` (shadows on), the cascades' caster too, on
     /// the shadow views' group with the casters' bias, two-sided as every caster is, writing the maps' depth; and
     /// on a renderer whose main pass may test `Equal`, the main pass's twin. `ambient` is the mesh pipelines'
-    /// ambient constants they're built with ([`Self::ambient_constants`], or a warm-up's expected ones).
+    /// ambient constants they're built with ([`Self::ambient_constants`], or a warm-up's expected ones), and
+    /// `fog_volumes` their fog volumes' (M6 V2, [`Self::fog_volume_constants`] or a warm-up's), which the main
+    /// pass and its twin take, since the ground ends in the fog as every surface does.
     pub(crate) fn terrain(
         &self,
         device: &wgpu::Device,
         layouts: &Layouts,
         (group, module): (&wgpu::BindGroupLayout, &wgpu::ShaderModule),
-        ambient: &[(&'static str, f64)],
+        (ambient, fog_volumes): (Overrides<'_>, Overrides<'_>),
         casts: bool,
     ) -> TerrainPipelines {
         let target = &self.target;
@@ -2588,6 +2599,7 @@ impl Pipelines {
         let probes = ambient::override_constant::REFLECTION_PROBES;
         let mut constants: Vec<(&str, f64)> = target.shadows.iter().flatten().copied().collect();
         constants.extend(ambient.iter().copied().filter(|&(name, _)| name != probes));
+        constants.extend(fog_volumes.iter().copied());
         let prepass_constants = [target.velocity_constant()];
         let instances = [Some(crate::terrain::INSTANCE_LAYOUT)];
         let color = [Some(wgpu::ColorTargetState {
@@ -2858,6 +2870,7 @@ impl Pipelines {
             equal_depth,
             wet: false,
             character_switches: character_switches.constants(),
+            fog_volumes: Vec::new(),
             half_character,
             replay: None,
         };
@@ -2915,9 +2928,8 @@ impl Pipelines {
         }
         let (mut pipelines, device) = (self.clone(), device.clone());
         Some(Box::new(move |_, cancel| {
-            if let Some(constants) = warm.ambient {
-                pipelines.set_ambient_constants(&device, constants);
-            }
+            // Both at once, so a surface that takes both is built once.
+            pipelines.set_look_constants(&device, warm.ambient, warm.fog_volumes, on);
             if warm.wet_surfaces {
                 pipelines.keep_wet_surfaces(&device, on);
             }
@@ -2943,6 +2955,7 @@ impl Pipelines {
     /// Whether [`Self::warm`] would build anything.
     fn lacks(&self, warm: &MeshWarm) -> bool {
         if warm.ambient.as_ref().is_some_and(|constants| *constants != self.target.ambient)
+            || warm.fog_volumes.as_ref().is_some_and(|constants| *constants != self.target.fog_volumes)
             || (warm.scene_prepass && !self.scene_prepass)
             || (warm.wet_surfaces && !self.other_weather.kept)
         {
@@ -3378,36 +3391,84 @@ impl Pipelines {
         device: &wgpu::Device,
         constants: Vec<(&'static str, f64)>,
     ) -> u32 {
-        if self.target.ambient == constants {
+        self.set_look_constants(device, Some(constants), None, BuildOn::ThisThread)
+    }
+
+    /// Sets the fog volumes' constants (M6 V2: the first frame with volumes, or a load that declared them) and
+    /// builds every main-pass pipeline built so far that fogs its colour again with them, where `on` says: the
+    /// surfaces of every family, the hulls and eyes through hair, each for both depths, and the other
+    /// weather's twins. Returns the pipelines built: none if the constants didn't change.
+    pub(crate) fn set_fog_volume_constants(
+        &mut self,
+        device: &wgpu::Device,
+        constants: Vec<(&'static str, f64)>,
+        on: BuildOn,
+    ) -> u32 {
+        self.set_look_constants(device, None, Some(constants), on)
+    }
+
+    /// Sets the ambient constants and the fog volumes' (each where given) and builds every pipeline built so far
+    /// that takes one that changed again, once, where `on` says ([`Self::set_ambient_constants`] and
+    /// [`Self::set_fog_volume_constants`] say which): a load that brings a probe grid and fog volumes together
+    /// builds each surface once, not once for each. Returns the pipelines built: none if neither changed.
+    pub(crate) fn set_look_constants(
+        &mut self,
+        device: &wgpu::Device,
+        ambient: Option<Vec<(&'static str, f64)>>,
+        fog_volumes: Option<Vec<(&'static str, f64)>>,
+        on: BuildOn,
+    ) -> u32 {
+        let ambient = ambient.filter(|constants| *constants != self.target.ambient);
+        let fog_volumes = fog_volumes.filter(|constants| *constants != self.target.fog_volumes);
+        let (lit, fogged) = (ambient.is_some(), fog_volumes.is_some());
+        if !lit && !fogged {
             return 0;
         }
-        self.target.ambient = constants;
+        if let Some(constants) = ambient {
+            self.target.ambient = constants;
+            self.field_generation += 1;
+        }
+        if let Some(constants) = fog_volumes {
+            self.target.fog_volumes = constants;
+        }
         self.generation += 1;
-        self.field_generation += 1;
+        let takes = |piece: &Piece| match *piece {
+            Piece::Surface(variant) | Piece::EqualSurface(variant) => {
+                fogged || (lit && matches!(variant.shading, Shading::Environment | Shading::Foliage))
+            }
+            Piece::Outline(_) | Piece::EqualOutline(_) | Piece::ThroughHair(_) => fogged,
+            _ => false,
+        };
         let mut built = 0;
         for format in PositionFormat::ALL {
-            let Some(mesh) = self.mesh[format_index(format)].as_mut() else { continue };
-            let lit_by_ambient =
-                |v: &SurfaceVariant| matches!(v.shading, Shading::Environment | Shading::Foliage);
-            for variant in SurfaceVariant::ALL.into_iter().filter(lit_by_ambient) {
-                if mesh.surfaces[variant.index()].is_some() {
-                    let depth = MainDepth::Own;
-                    let pipeline = build_surface(device, &self.target, &self.modules, format, variant, depth);
-                    mesh.surfaces[variant.index()] = Some(pipeline);
-                    built += 1;
-                }
-                if mesh.equal_surfaces.get(variant.index()).is_some_and(Option::is_some) {
-                    let depth = MainDepth::FromPrepass;
-                    let pipeline = build_surface(device, &self.target, &self.modules, format, variant, depth);
-                    mesh.equal_surfaces[variant.index()] = Some(pipeline);
-                    built += 1;
-                }
+            let slot = format_index(format);
+            let Some(mesh) = self.mesh[slot].as_ref() else { continue };
+            let pieces: Vec<Piece> = mesh.built_pieces().into_iter().filter(takes).collect();
+            let (target, modules) = (&self.target, &self.modules);
+            let builds =
+                pieces.iter().map(|&piece| move || piece.build(device, target, modules, format)).collect();
+            let pipelines = on.run(builds);
+            let mesh = self.mesh[slot].as_mut().expect("checked above");
+            for (&piece, pipeline) in pieces.iter().zip(pipelines) {
+                mesh.store(piece, pipeline);
             }
+            built += pieces.len() as u32;
         }
         // The other weather's were built with the old constants: kept ones are built again, and any
         // others go, to be built when the weather next changes.
         self.other_weather.twins.clear();
-        built + self.build_twins(device, BuildOn::ThisThread)
+        built + self.build_twins(device, on)
+    }
+
+    /// The fog volumes' constants the fogged pipelines take ([`Self::set_fog_volume_constants`]), which terrain's
+    /// take too: none until the renderer draws volumes.
+    pub(crate) fn fog_volume_constants(&self) -> &[(&'static str, f64)] {
+        &self.target.fog_volumes
+    }
+
+    /// Whether the fogged pipelines take the fog volumes' constants ([`Self::set_fog_volume_constants`]).
+    pub(crate) fn fog_volumes(&self) -> bool {
+        !self.target.fog_volumes.is_empty()
     }
 
     /// Whether the environment's surfaces are a wet frame's ([`Self::set_wet`]).
@@ -3587,6 +3648,8 @@ fn build_surface(
     if variant.shading != Shading::FogCard {
         constants.extend(target.shadows.iter().flatten());
     }
+    // Every family's surfaces end in the fog (M6 V2).
+    constants.extend(target.fog_volumes.iter().copied());
     let (mut fragment, mut cull) = (None, Some(wgpu::Face::Back));
     let name = match variant.shading {
         Shading::Character(_) => {
@@ -3780,6 +3843,7 @@ fn build_outline(
     let covered = target.covered(coverage);
     constants.extend(covered);
     constants.extend(target.character_switches.iter().copied());
+    constants.extend(target.fog_volumes.iter().copied());
     // Inverted hull: keep only the back faces of the extruded shell.
     target.build_with(
         device,
@@ -4139,6 +4203,7 @@ fn build_through_hair(
     let covered = target.covered(variant.coverage);
     constants.extend(covered);
     constants.extend(target.character_switches.iter().copied());
+    constants.extend(target.fog_volumes.iter().copied());
     target.build_with(
         device,
         &target.family_layouts[variant.shading.scene_group()],

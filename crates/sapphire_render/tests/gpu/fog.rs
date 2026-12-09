@@ -1,6 +1,6 @@
 //! Fog tests that need a GPU (M1 W3): the world and the sky against the CPU model (`Fog::ray`),
 //! frames without density drawing as without fog, characters' share, and fog cards' fades,
-//! facings and order. Run with `cargo test -p sapphire_render --test gpu fog:: -- --ignored`.
+//! facings and order; fog volumes (M6 V2) against `Fog::ray_through`. Run with `cargo test -p sapphire_render --test gpu fog:: -- --ignored`.
 //!
 //! Scenes have no MSAA (temporal AA where a test is about it) and post that shows linear values
 //! as they are, so each pixel can be predicted: surfaces are emissive or black, and each pixel's
@@ -19,9 +19,9 @@ use sapphire_render::fog::SKY_DISTANCE;
 use sapphire_render::graph::{FrameGraph, GraphExecutor};
 use sapphire_render::{
     AmbientLight, BloomParams, CameraData, CharacterBody, CharacterFace, CharacterInstance,
-    CharacterLighting, ColorGrade, DirectionalLight, Fog, FogLayer, FramePacketRing, HeightFog, InstanceId,
-    MaterialDrive, MaterialHandle, MeshHandle, MeshInstance, Msaa, PostParams, RenderSettings, Renderer,
-    SkyGradient, ToneCurve, ViewData, Vignette,
+    CharacterLighting, ColorGrade, DirectionalLight, Fog, FogLayer, FogVolume, FogVolumeSettings,
+    FogVolumeShape, FramePacketRing, HeightFog, InstanceId, MaterialDrive, MaterialHandle, MeshHandle,
+    MeshInstance, Msaa, PostParams, RenderSettings, Renderer, SkyGradient, ToneCurve, ViewData, Vignette,
 };
 use sapphire_rhi::{GpuContext, GpuContextDesc, GpuInstance, GpuInstanceDesc, wgpu};
 
@@ -267,6 +267,8 @@ struct Harness {
     sky: SkyGradient,
     ambient: AmbientLight,
     fog: Fog,
+    /// The frame's fog volumes (M6 V2), as a stage's choice would offer them.
+    volumes: Vec<FogVolume>,
     exposure: f32,
     characters: Vec<CharacterInstance>,
     added: Vec<MeshInstance>,
@@ -306,6 +308,7 @@ impl Harness {
             // None: black surfaces stay black, their ambient reflection too.
             ambient: AmbientLight { sky: Vec3::ZERO, ground: Vec3::ZERO, intensity: 0.0 },
             fog: Fog::default(),
+            volumes: Vec::new(),
             exposure: 0.0,
             characters: Vec::new(),
             added: Vec::new(),
@@ -376,6 +379,7 @@ impl Harness {
         packet.sky = self.sky;
         packet.ambient = self.ambient;
         packet.fog = self.fog;
+        packet.fog_volumes.extend_from_slice(&self.volumes);
         packet.post = passthrough();
         packet.post.exposure = self.exposure;
         packet.characters.extend_from_slice(&self.characters);
@@ -1077,4 +1081,134 @@ fn unsupported_volume_and_card_light_degrade_at_their_owners() {
     harness.fog.near = FogLayer { color: Vec3::splat(0.6), density: 0.2, start: 0.0 };
     assert!(harness.render().pixels != clear.pixels);
     assert_eq!(harness.renderer.stats().fog.layers, 1);
+}
+
+/// The fog volumes' test scene (M6 V2): an ellipsoid the eye stands in, a box the floor cuts through with a soft
+/// edge most of its half-height deep, a sphere off to the side no ray reaches, and a sphere behind the wall, which no ray
+/// reaching the wall goes into.
+fn volumes() -> [FogVolume; 4] {
+    [
+        FogVolume {
+            center: Vec3::new(1.0, 3.5, -6.0),
+            shape: FogVolumeShape::Ellipsoid { radii: Vec3::new(5.0, 3.0, 9.0) },
+            yaw: 30f32.to_radians(),
+            density: 0.06,
+            color: Some(Vec3::new(0.8, 0.35, 0.3)),
+            falloff: 0.2,
+            edge: 1.5,
+        },
+        FogVolume {
+            center: Vec3::new(8.0, 1.5, -45.0),
+            shape: FogVolumeShape::Box { half_extents: Vec3::new(9.0, 3.5, 14.0) },
+            yaw: -20f32.to_radians(),
+            density: 0.08,
+            color: Some(Vec3::new(0.2, 0.55, 0.9)),
+            falloff: 0.0,
+            edge: 3.0,
+        },
+        FogVolume {
+            center: Vec3::new(-300.0, 4.0, 60.0),
+            shape: FogVolumeShape::Ellipsoid { radii: Vec3::splat(20.0) },
+            density: 0.5,
+            color: Some(Vec3::ONE),
+            ..FogVolume::default()
+        },
+        FogVolume {
+            center: Vec3::new(30.0, 8.0, -140.0),
+            shape: FogVolumeShape::Ellipsoid { radii: Vec3::splat(12.0) },
+            density: 0.5,
+            ..FogVolume::default()
+        },
+    ]
+}
+
+/// The world and the sky through fog volumes, each pixel against `Fog::ray_through` along its ray: from inside a
+/// volume, through one the floor cuts (the surface inside it), at its soft edge, past one no ray reaches and in
+/// front of one behind the wall. The frame's counts say what it drew.
+#[test]
+#[ignore = "needs a GPU"]
+fn fog_volumes_take_the_model_s_depth_inside_outside_straddling_and_at_the_edge() {
+    volumes_against_the_model(FogVolumeSettings::default());
+}
+
+/// `fog_volumes_take_the_model_s_depth_inside_outside_straddling_and_at_the_edge` on Mobile-Low's volumes: four,
+/// none thinning with height, which the model reads as volumes with no falloff, since that is what the frame hands
+/// the shader.
+#[test]
+#[ignore = "needs a GPU"]
+fn mobile_low_s_fog_volumes_take_the_model_s_depth_without_falloff() {
+    volumes_against_the_model(FogVolumeSettings { volumes: 4, falloff: false });
+}
+
+fn volumes_against_the_model(fog_volumes: FogVolumeSettings) {
+    let mut harness =
+        Harness::new(RenderSettings { msaa: Msaa::Off, fog_volumes, ..RenderSettings::default() });
+    let (floor_glow, wall_glow) = (Vec3::new(0.1, 0.25, 0.05), Vec3::new(0.3, 0.15, 0.1));
+    let floor = harness.material(&glowing(floor_glow));
+    let wall = harness.material(&glowing(wall_glow));
+    let scene = harness.mesh(&mesh(vec![FLOOR.part(), WALL.part()]), &[floor, wall]);
+    harness.add(scene, Mat4::IDENTITY);
+    harness.camera =
+        CameraData::look_at(Vec3::new(0.0, 3.0, 0.0), Vec3::new(0.0, 2.0, -20.0), Vec3::Y, 1.2, 1.0, 0.05);
+    harness.sun.direction = -Vec3::new(0.2, 0.15, -1.0).normalize();
+    // Thin layers, so the volumes show through them.
+    harness.fog = Fog {
+        near: FogLayer { color: Vec3::new(0.6, 0.5, 0.4), density: 0.002, start: 3.0 },
+        far: FogLayer { color: Vec3::new(0.9, 0.95, 1.0), density: 0.001, start: 20.0 },
+        height: HeightFog { color: Vec3::new(0.4, 0.5, 0.6), density: 0.01, falloff: 0.25, base: 0.0 },
+        sun_inscatter: Vec3::new(0.15, 0.1, 0.05),
+        characters: 0.25,
+    };
+    let without = harness.render();
+    harness.volumes = volumes().to_vec();
+    let frame = harness.render();
+    let stats = harness.renderer.stats().fog;
+    assert_eq!((stats.volumes_offered, stats.volumes_drawn, stats.volume_constants), (4, 4, true));
+    let (fog, toward_key, volumes) = (harness.fog, harness.toward_key(), volumes());
+    let [inside, cut, _, behind] = volumes;
+    // As the shader draws them: without falloff where the tier has none.
+    let drawn = volumes.map(|volume| FogVolume {
+        falloff: if fog_volumes.falloff { volume.falloff } else { 0.0 },
+        ..volume
+    });
+    let (mut straddling, mut soft, mut moved) = (0, 0, 0);
+    let ray = frame.rays();
+    let (worst, at, compared) = compare(&frame, |x, y| {
+        let (eye, dir) = ray(x, y);
+        let margin = 0.6;
+        let floor = FLOOR.hit(eye, dir, margin).map(|distance| (distance, floor_glow));
+        let wall = WALL.hit(eye, dir, margin).map(|distance| (distance, wall_glow));
+        let near_an_edge = |rect: &Rect| rect.hit(eye, dir, -margin).is_some();
+        let nearest = match (wall, floor) {
+            (Some(wall), Some(floor)) => Some(if wall.0 < floor.0 { wall } else { floor }),
+            (wall, floor) => wall.or(floor),
+        };
+        let (distance, color) = match nearest {
+            Some(hit) => hit,
+            None if near_an_edge(&FLOOR) || near_an_edge(&WALL) => return None,
+            None => (SKY_DISTANCE, sky_color(&SKY, dir)),
+        };
+        let depth = cut.depth(eye, dir, distance);
+        if depth > 0.0 && depth < cut.depth(eye, dir, SKY_DISTANCE) {
+            straddling += 1;
+        }
+        if depth > 0.0 && depth < (FogVolume { edge: 0.0, ..cut }).depth(eye, dir, distance) {
+            soft += 1;
+        }
+        if (frame.linear(x, y) - without.linear(x, y)).abs().max_element() > 0.05 {
+            moved += 1;
+        }
+        assert!(inside.depth(eye, dir, distance) > 0.0, "the eye is inside the first");
+        if distance < SKY_DISTANCE && WALL.hit(eye, dir, margin).is_some() {
+            assert_eq!(behind.depth(eye, dir, distance), 0.0, "the wall hides the last");
+        }
+        Some(fog.ray_through(eye, dir, distance, 1.0, (SKY.horizon, toward_key), &drawn).apply(color))
+    });
+    assert!(straddling > 100 && soft > 200 && moved > 4000, "{straddling} cut, {soft} soft, {moved} moved");
+    assert!(worst < TOLERANCE, "{worst} off the model at {at:?} ({compared} pixels)");
+    // Without volumes again, the frame is the one before them: the programs keep their constants, the loop takes
+    // none.
+    harness.volumes.clear();
+    assert_eq!(harness.render().pixels, without.pixels);
+    assert_eq!(harness.renderer.stats().fog.volumes_drawn, 0);
 }

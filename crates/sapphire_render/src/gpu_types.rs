@@ -5,7 +5,7 @@ use bytemuck::{Pod, Zeroable};
 use glam::{Mat3, Mat4, Vec2, Vec3};
 use sapphire_assets::material;
 
-use crate::fog::GpuFog;
+use crate::fog::{GpuFog, GpuFogVolumes};
 use crate::lights::LightUniforms;
 use crate::lights::capsule_bins::UNBINNED_CAPSULES;
 use crate::{CameraData, FramePacket};
@@ -63,6 +63,9 @@ pub(crate) struct FrameUniforms {
     /// capacity, and an inset's [`UNBINNED_CAPSULES`] whatever its lists hold, since it reads no
     /// masks. yzw: 0. Set by [`Self::with_capsules`].
     pub capsules: [u32; 4],
+    /// The frame's local fog volumes (`FramePacket::fog_volumes`, M6 V2), WGSL's `fog_volumes` (its `count` and
+    /// its `volumes`): none until [`Self::with_fog_volumes`].
+    pub fog_volumes: GpuFogVolumes,
 }
 
 impl FrameUniforms {
@@ -97,7 +100,13 @@ impl FrameUniforms {
                 [weather.wetness, weather.puddles, weather.snow, weather.sand]
             },
             fog,
+            fog_volumes: GpuFogVolumes::default(),
         }
+    }
+
+    /// These constants with the frame's fog volumes.
+    pub(crate) fn with_fog_volumes(self, fog_volumes: GpuFogVolumes) -> Self {
+        Self { fog_volumes, ..self }
     }
 
     /// These constants as an inset's (M5 L18): the capsules are binned for the main view's clusters,

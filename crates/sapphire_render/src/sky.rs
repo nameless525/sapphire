@@ -380,6 +380,16 @@ impl Layers {
         })
     }
 
+    /// The layers of the main pass's variant `index` ([`Self::index`]).
+    fn at(index: usize) -> Self {
+        Self {
+            stars: index & 1 != 0,
+            clouds: index & 2 != 0,
+            nebula: index & 4 != 0,
+            lit_clouds: index & 8 != 0,
+        }
+    }
+
     /// The main pass's variant.
     fn index(self) -> usize {
         usize::from(self.stars)
@@ -405,6 +415,10 @@ struct Builder {
     depth_format: wgpu::TextureFormat,
     cube_format: wgpu::TextureFormat,
     builds: PipelineBuilds,
+    /// The fog volumes' constants (M6 V2, `fog::FogVolumeSettings::constants`), which the main pass's variants
+    /// take once the renderer draws volumes: the cube's faces, drawn from the world's origin, take the layers
+    /// alone.
+    fog_volumes: Vec<(&'static str, f64)>,
 }
 
 impl Builder {
@@ -413,13 +427,16 @@ impl Builder {
     /// night sky).
     fn pipeline(&self, module: &wgpu::ShaderModule, layers: Layers, cube: bool) -> wgpu::RenderPipeline {
         let switch = |on: bool| if on { 1.0 } else { 0.0 };
-        let constants = [
+        let mut constants = vec![
             (DISCS_CONSTANT, switch(!cube)),
             (STARS_CONSTANT, switch(layers.stars && !cube)),
             (CLOUDS_CONSTANT, switch(layers.clouds)),
             (NEBULA_CONSTANT, switch(layers.nebula && !cube)),
             (LIT_CLOUDS_CONSTANT, switch(layers.lit_clouds)),
         ];
+        if !cube {
+            constants.extend(self.fog_volumes.iter().copied());
+        }
         let compilation_options =
             wgpu::PipelineCompilationOptions { constants: &constants, ..Default::default() };
         // A fullscreen triangle at the far plane, drawn after the opaque surfaces: `Equal`
@@ -654,6 +671,16 @@ impl SkyPipelines {
         built
     }
 
+    /// Builds the main pass's variants built so far again from `builder`, whose fog volumes' constants changed
+    /// (M6 V2), where `on` says: the cube's faces take none. Returns how many it built.
+    fn refog(&mut self, builder: &Builder, on: BuildOn) -> u32 {
+        let built: Vec<Layers> = (0..Layers::VARIANTS)
+            .filter(|&index| self.main[index].take().is_some())
+            .map(Layers::at)
+            .collect();
+        self.build_all(builder, built.into_iter(), on)
+    }
+
     /// [`Self::build`] of a batch, where `on` says.
     fn build_all(&mut self, builder: &Builder, layers: impl Iterator<Item = Layers>, on: BuildOn) -> u32 {
         let mut missing: Vec<(Layers, bool)> = Vec::new();
@@ -747,6 +774,7 @@ impl Sky {
             depth_format,
             cube_format: cube.format(),
             builds: builds.clone(),
+            fog_volumes: Vec::new(),
         };
         // The plainest material's variants now, behind the load, so night falling never
         // compiles a pipeline mid-game; a material with more builds its own when it arrives.
@@ -818,6 +846,18 @@ impl Sky {
         self.cube.schedule = FaceSchedule::new(self.settings.cube_interval);
     }
 
+    /// Sets the fog volumes' constants (M6 V2) and builds the main pass's variants built so far again with
+    /// them, where `on` says. Returns how many it built: none if they didn't change.
+    pub(crate) fn set_fog_volumes(&mut self, constants: Vec<(&'static str, f64)>, on: BuildOn) -> u32 {
+        if self.builder.fog_volumes == constants {
+            return 0;
+        }
+        self.builder.fog_volumes = constants;
+        let rebuilt = self.pipelines.refog(&self.builder, on);
+        self.stats.pipelines = self.pipelines.count();
+        rebuilt
+    }
+
     /// Builds every variant `material`, a sky material or not, can draw, for a prewarm.
     pub(crate) fn prewarm(&mut self, material: MaterialHandle, materials: &Materials, on: BuildOn) {
         self.build_for(self.features_of(material, materials), on);
@@ -835,21 +875,29 @@ impl Sky {
     }
 
     /// A warm-up's step (`warm_up`): what [`Self::prewarm`] of each of `materials` would build, on a clone of
-    /// the pipelines, where `on` says, for [`Self::adopt`]. `None` when it's built.
+    /// the pipelines, where `on` says, for [`Self::adopt`]; and with `fog_volumes`, the fog volumes' constants a
+    /// load declared (M6 V2), every main variant built so far again with them first, so that taking it in builds
+    /// nothing. `None` when it's built.
     pub(crate) fn warm(
         &self,
         materials: &[MaterialHandle],
         records: &Materials,
+        fog_volumes: Option<Vec<(&'static str, f64)>>,
         on: BuildOn,
     ) -> Option<Step<SkyPipelines>> {
         let mut features: Vec<Features> =
             materials.iter().map(|&material| self.features_of(material, records)).collect();
         features.retain(|features| self.ready & features.bit() == 0);
-        if features.is_empty() {
+        let fog_volumes = fog_volumes.filter(|constants| *constants != self.builder.fog_volumes);
+        if features.is_empty() && fog_volumes.is_none() {
             return None;
         }
-        let (builder, mut pipelines) = (self.builder.clone(), self.pipelines.clone());
+        let (mut builder, mut pipelines) = (self.builder.clone(), self.pipelines.clone());
         Some(Box::new(move |_, _| {
+            if let Some(constants) = fog_volumes {
+                builder.fog_volumes = constants;
+                pipelines.refog(&builder, on);
+            }
             let layers = features.into_iter().flat_map(Layers::drawable).collect::<Vec<_>>();
             pipelines.build_all(&builder, layers.into_iter(), on);
             pipelines
@@ -882,15 +930,28 @@ impl Sky {
         self.default_material = held.default_material;
     }
 
-    /// Takes in what a warm-up built that isn't built yet.
-    pub(crate) fn adopt(&mut self, warmed: SkyPipelines) {
-        let pipelines = &mut self.pipelines;
-        for (slot, pipeline) in pipelines
-            .main
-            .iter_mut()
-            .chain(&mut pipelines.cube)
-            .zip(warmed.main.into_iter().chain(warmed.cube))
-        {
+    /// Takes in what a warm-up built that isn't built yet; and with `fog_volumes`, the constants the warm-up's
+    /// load declared ([`Self::warm`], M6 V2), where this sky's main variants lack them, the warm-up's in their
+    /// place, any built here meanwhile that it lacks built again with them.
+    pub(crate) fn adopt(&mut self, warmed: SkyPipelines, fog_volumes: Option<Vec<(&'static str, f64)>>) {
+        let SkyPipelines { main, cube, .. } = warmed;
+        let (pipelines, builder) = (&mut self.pipelines, &mut self.builder);
+        if let Some(constants) = fog_volumes.filter(|constants| *constants != builder.fog_volumes) {
+            builder.fog_volumes = constants;
+            let lacking: Vec<Layers> = (0..Layers::VARIANTS)
+                .filter(|&index| pipelines.main[index].is_some() && main[index].is_none())
+                .map(Layers::at)
+                .collect();
+            pipelines.main = main;
+            pipelines.build(builder, lacking.into_iter());
+        } else {
+            for (slot, pipeline) in pipelines.main.iter_mut().zip(main) {
+                if slot.is_none() {
+                    *slot = pipeline;
+                }
+            }
+        }
+        for (slot, pipeline) in pipelines.cube.iter_mut().zip(cube) {
             if slot.is_none() {
                 *slot = pipeline;
             }

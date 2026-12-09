@@ -262,6 +262,10 @@ pub struct PipelineInventory {
     /// shadows are drawn, built with the ambient constants [`Self::probe_grid`] and [`Self::reflection_probes`]
     /// expect, so that setting the terrain builds nothing.
     pub terrain: bool,
+    /// Its zone has fog volumes (M6 V2): every fogged pipeline (the mesh families' main passes and the sky's) with
+    /// the tier's fog-volume constants on, kept from then on, so that the first frame with volumes builds
+    /// nothing. Undeclared, that frame builds them as first uses.
+    pub fog_volumes: bool,
     /// Its characters may fade (M1 C7, `--fade` or the proximity fade): the alpha-tested variants of the anime
     /// character surfaces built by then and of [`Self::meshes`]' own, with their outlines, eyes through hair and
     /// the prepasses' masked pipelines, which a fading character's opaque draws move to.
@@ -277,7 +281,8 @@ pub struct PipelineInventory {
 impl PipelineInventory {
     /// The name of each entry: `mesh` and a key, `post`, `effects`, `effect-meshes`, `decals`, `distortion`,
     /// `effect-sheets`, `effect-bands`, `stateless-effects`, `skinning`, `ui`, `inset`, `focus`, `sky`, `water`,
-    /// `ambient`, `precipitation` and `terrain` as a miss names them, and `fades`, `wet` and `debug`.
+    /// `ambient`, `precipitation` and `terrain` as a miss names them, and `fades`, `wet`, `fog-volumes` and
+    /// `debug`.
     pub fn entries(&self) -> Vec<String> {
         let mut entries: Vec<String> = self.meshes.iter().map(|key| format!("mesh {key}")).collect();
         let others = [
@@ -299,6 +304,7 @@ impl PipelineInventory {
             (PipelineFamily::Terrain.name(), self.terrain),
             ("fades", self.fades),
             ("wet", self.wet_surfaces),
+            ("fog-volumes", self.fog_volumes),
             (PipelineFamily::Debug.name(), self.debug_draw || !self.color_vision.is_empty()),
             (PipelineFamily::Precipitation.name(), self.precipitation),
         ];
@@ -333,6 +339,7 @@ impl PipelineInventory {
             "fades" => self.fades = false,
             "wet" => self.wet_surfaces = false,
             "precipitation" => self.precipitation = false,
+            "fog-volumes" => self.fog_volumes = false,
             "debug" => {
                 self.debug_draw = false;
                 self.color_vision.clear();
@@ -366,6 +373,7 @@ impl PipelineInventory {
             wet_surfaces,
             precipitation,
             terrain,
+            fog_volumes,
             fades,
             debug_draw,
             color_vision,
@@ -394,6 +402,7 @@ impl PipelineInventory {
         self.wet_surfaces |= wet_surfaces;
         self.precipitation |= precipitation;
         self.terrain |= terrain;
+        self.fog_volumes |= fog_volumes;
         self.fades |= fades;
         self.debug_draw |= debug_draw;
         for dichromacy in color_vision {

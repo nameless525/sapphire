@@ -70,6 +70,8 @@ struct FrameUniforms {
     // x: the most of each capsule list the plain loops walk (M5 L18): the main view's lists'
     // capacity; an inset's 16, since its lists may hold 64 for the main view's masks. yzw: 0.
     capsules: vec4<u32>,
+    // The frame's local fog volumes (M6 V2; see "Fog volumes" below).
+    fog_volumes: FogVolumes,
 }
 
 // The frame's fog (`sapphire_render::fog::GpuFog`).
@@ -86,6 +88,29 @@ struct FogUniforms {
     // rgb: the light scattered toward the camera around the key light; a: characters' share of
     // the fog.
     light: vec4<f32>,
+}
+
+// The most fog volumes a frame holds (`fog::FOG_VOLUME_SLOTS`): the most any tier loops over.
+const FOG_VOLUME_SLOTS: u32 = 8u;
+
+// The frame's local fog volumes (`sapphire_render::fog::GpuFogVolumes`).
+struct FogVolumes {
+    // x: how many of `volumes` the frame has, at most the tier's `FOG_VOLUMES`; yzw: 0.
+    count: vec4<u32>,
+    // Nearest the camera first.
+    volumes: array<FogVolumeUniforms, FOG_VOLUME_SLOTS>,
+}
+
+// One local fog volume (M6 V2, `sapphire_render::fog::GpuFogVolume`; `sapphire_look::fog::FogVolume`).
+struct FogVolumeUniforms {
+    // xyz: its centre; w: its extinction per meter at the centre's height.
+    center: vec4<f32>,
+    // xyz: its radii (an ellipsoid) or half-extents (a box); w: its edge's width in meters, 0 hard.
+    extents: vec4<f32>,
+    // rgb: its color; a: how fast it thins with height, per meter.
+    color: vec4<f32>,
+    // x, y: its yaw's cosine and sine; z: 1 for a box, 0 for an ellipsoid; w: 0.
+    turn: vec4<f32>,
 }
 
 // Under temporal AA (M1 R7) every matrix into clip space carries the frame's sub-pixel jitter,
@@ -665,10 +690,81 @@ struct FogRay {
     sun: vec3<f32>,
 }
 
-// Whether the frame has fog: some layer has a density. A uniform branch on it keeps frames
-// without fog exactly as they were.
+// Fog volumes (M6 V2, `sapphire_render::fog`'s "Fog volumes"): how many of the frame's the pipeline loops over
+// (`fog::override_constant::VOLUMES`, the tier's count). 0, which every pipeline is built with until the
+// renderer first draws volumes, compiles them out: the shader is as it was without them.
+override FOG_VOLUMES: u32 = 0u;
+// Whether a volume thins with height (`fog::override_constant::VOLUME_FALLOFF`): off on Mobile-Low, whose
+// volumes are each one density throughout.
+override FOG_VOLUME_FALLOFF: bool = true;
+// A ray's direction component under this, in a volume's frame, is this in the box's slab test
+// (`sapphire_look::fog::volume`'s `LEAST_COMPONENT`).
+const FOG_VOLUME_LEAST_COMPONENT: f32 = 1e-30;
+
+// Whether the frame has fog: some layer has a density, or it has a fog volume. A uniform branch on it
+// keeps frames without fog exactly as they were.
 fn fog_on() -> bool {
-    return frame.fog.near.a + frame.fog.far.a + frame.fog.height.a > 0.0;
+    var on = frame.fog.near.a + frame.fog.far.a + frame.fog.height.a > 0.0;
+    if FOG_VOLUMES > 0u {
+        on = on || frame.fog_volumes.count.x > 0u;
+    }
+    return on;
+}
+
+// `volume`'s optical depth over the ray from `eye` along the unit vector `dir` to what lies `distance` meters
+// along it (`FogVolume::depth` on the CPU): the path through its shape found in its own frame, where it is the
+// unit sphere or cube, its density thinning with height as the height layer's does, its edge softened by how
+// many meters deep the path's middle lies.
+fn fog_volume_depth(volume: FogVolumeUniforms, eye: vec3<f32>, dir: vec3<f32>, distance: f32) -> f32 {
+    let c = volume.turn.x;
+    let s = volume.turn.y;
+    let extents = volume.extents.xyz;
+    let offset = eye - volume.center.xyz;
+    let origin = vec3<f32>(c * offset.x - s * offset.z, offset.y, s * offset.x + c * offset.z) / extents;
+    let step = vec3<f32>(c * dir.x - s * dir.z, dir.y, s * dir.x + c * dir.z) / extents;
+    let is_box = volume.turn.z > 0.5;
+    var span = vec2<f32>(0.0);
+    if is_box {
+        let least = vec3<f32>(FOG_VOLUME_LEAST_COMPONENT);
+        let safe = select(step, least, abs(step) < least);
+        let low = (vec3<f32>(-1.0) - origin) / safe;
+        let high = (vec3<f32>(1.0) - origin) / safe;
+        let near = min(low, high);
+        let far = max(low, high);
+        span = vec2<f32>(max(max(near.x, near.y), near.z), min(min(far.x, far.y), far.z));
+    } else {
+        let a = dot(step, step);
+        let b = dot(origin, step);
+        let discriminant = b * b - a * (dot(origin, origin) - 1.0);
+        let root = sqrt(max(discriminant, 0.0));
+        span = select(vec2<f32>(0.0), vec2<f32>(-b - root, -b + root) / a, discriminant > 0.0);
+    }
+    let enter = max(span.x, 0.0);
+    let leave = min(span.y, distance);
+    let path = leave - enter;
+    // How deep the path's middle lies, in meters: a box's least distance to a face; an ellipsoid's depth in the
+    // unit sphere times its least extent, which is never more than its distance to the surface.
+    let middle = origin + step * (0.5 * (enter + leave));
+    var inset = (1.0 - length(middle)) * min(min(extents.x, extents.y), extents.z);
+    if is_box {
+        let room = (vec3<f32>(1.0) - abs(middle)) * extents;
+        inset = min(min(room.x, room.y), room.z);
+    }
+    let edge = volume.extents.w;
+    let soft = select(1.0, saturate(inset / edge), edge > 0.0);
+    var thinned = path;
+    if FOG_VOLUME_FALLOFF {
+        let falloff = volume.color.a;
+        let entry = eye.y + dir.y * enter - volume.center.y;
+        let start = exp(min(-falloff * entry, FOG_MAX_EXPONENT));
+        let x = falloff * dir.y * path;
+        var ratio = 1.0 - 0.5 * x;
+        if abs(x) >= FOG_SERIES_BELOW {
+            ratio = (1.0 - exp(min(-x, FOG_MAX_EXPONENT))) / x;
+        }
+        thinned = start * path * ratio;
+    }
+    return select(0.0, volume.center.w * soft * thinned, leave > enter);
 }
 
 // The share of the fog an instance's surfaces take: characters' (`characters` entries other than
@@ -728,6 +824,28 @@ fn fog_ray(eye: vec3<f32>, dir: vec3<f32>, distance: f32, share: f32) -> FogRay 
     let c2 = c * c;
     let c4 = c2 * c2;
     ray.sun = frame.fog.light.rgb * (c4 * c4);
+    // The frame's fog volumes add their depths to the layers' and mix their colors into the light by them. The
+    // layers' sums are written again here rather than shared with the lines above, which stay as they were
+    // without volumes (Metal reassociates across a change of either, `render-core`'s shader rules).
+    // A frame with none takes the ray as it was, by a uniform branch on the frame's count, inside the constant's.
+    if FOG_VOLUMES > 0u {
+        let count = min(frame.fog_volumes.count.x, FOG_VOLUMES);
+        if count > 0u {
+            var depth = 0.0;
+            var lit = vec3<f32>(0.0);
+            for (var i = 0u; i < count; i += 1u) {
+                let volume = frame.fog_volumes.volumes[i];
+                let along = fog_volume_depth(volume, eye, dir, distance);
+                depth += along;
+                lit += volume.color.rgb * along;
+            }
+            let layers = frame.fog.near.rgb * mixed.x + frame.fog.far.rgb * horizon * mixed.y
+                + frame.fog.height.rgb * mixed.z + horizon * FOG_HORIZON_WEIGHT;
+            let weight = mixed.x + mixed.y + mixed.z + FOG_HORIZON_WEIGHT;
+            ray.transmittance = exp(-share * (total + depth));
+            ray.light = (layers + lit) / (weight + depth);
+        }
+    }
 
     return ray;
 }

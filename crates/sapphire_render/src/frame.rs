@@ -47,7 +47,7 @@ use glam::camera::rh::{proj::directx, view};
 use glam::{Affine3A, Mat4, Quat, Vec2, Vec3};
 use sapphire_core::debug_draw::DebugDrawList;
 use sapphire_look::{
-    AmbientLight, Celestial, CharacterLight, CharacterLighting, DirectionalLight, Fog, PostParams,
+    AmbientLight, Celestial, CharacterLight, CharacterLighting, DirectionalLight, Fog, FogVolume, PostParams,
     SkyGradient, SkyLayers, UiDrawList, VfxFrame,
 };
 // The frame's weather is the look's plain data (M5 L4), re-exported here as it always was, and so is
@@ -114,6 +114,11 @@ pub struct FramePacket {
     /// atmosphere and reports it in [`crate::FogStats`]. Cards are checked separately.
     /// The wider CPU evaluator is available through [`Fog::ray`].
     pub fog: Fog,
+    /// The local fog volumes this frame draws (M6 V2, the [`fog`](crate::fog) module's "Fog volumes"), the
+    /// nearest the camera first: the world chooses at most its tier's
+    /// ([`FogVolumeSettings::volumes`](crate::fog::FogVolumeSettings::volumes)) and fades the last, and the
+    /// renderer draws at most that many of them. The default has none.
+    pub fog_volumes: Vec<FogVolume>,
     /// Linear RGB the key light keeps inside cast shadows, so shadows are colored rather than
     /// black (look pillar 4): black is a physical shadow, a dim blue-violet the anime one. Read
     /// by the environment shader (W4) on the shadow side of its terminator and in cast shadow
@@ -253,6 +258,7 @@ impl FramePacket {
             probe_keys,
             reflection_keys,
             fog,
+            fog_volumes,
             shadow_tint,
             weather,
             sea,
@@ -287,6 +293,7 @@ impl FramePacket {
         *probe_keys = ProbeKeys::default();
         *reflection_keys = ProbeKeys::default();
         *fog = Fog::default();
+        fog_volumes.clear();
         *shadow_tint = Vec3::ZERO;
         *weather = Weather::default();
         *sea = 0.0;
@@ -343,6 +350,7 @@ impl Default for FramePacket {
             probe_keys: ProbeKeys::default(),
             reflection_keys: ProbeKeys::default(),
             fog: Fog::default(),
+            fog_volumes: Vec::new(),
             shadow_tint: Vec3::ZERO,
             weather: Weather::default(),
             sea: 0.0,

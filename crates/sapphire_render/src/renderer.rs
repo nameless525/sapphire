@@ -40,7 +40,7 @@ use crate::draw::{
     DrawRef, DrawRuns, DrawSet, MeshDraws, Pick, RunRecords, RunStats, Source, ViewLists, ViewTests, Walk,
 };
 use crate::environment::EnvironmentSettings;
-use crate::fog::{FogAdmission, FogCards, FogStats, GpuFog};
+use crate::fog::{FogAdmission, FogCards, FogStats, FogVolumeSettings, GpuFog};
 use crate::foliage::{self, FoliageSettings, WindPush};
 use crate::foliage_field::{
     FieldChunk, FieldError, FieldFrameInputs, FieldKind, FieldSettings, FieldStats, FieldView, FoliageField,
@@ -299,6 +299,9 @@ pub struct RenderSettings {
     /// How terrain draws (M6 W13a, the [`terrain`](crate::terrain) module): its patches, levels, morph and
     /// pages.
     pub terrain: TerrainSettings,
+    /// How many local fog volumes a frame draws, and whether they thin with height (M6 V2, the [`fog`](crate::fog)
+    /// module's "Fog volumes"): pipeline constants every fogged pipeline takes once a frame draws volumes.
+    pub fog_volumes: FogVolumeSettings,
     /// Ambient occlusion (M1 W5, the [`ambient`](crate::ambient) module): capsule AO from the
     /// characters' bodies, and GTAO. Off draws none: no passes, and shaders compiled as they were
     /// without it.
@@ -523,6 +526,7 @@ impl Default for RenderSettings {
             precipitation: PrecipitationSettings::default(),
             water: WaterSettings::default(),
             terrain: TerrainSettings::default(),
+            fog_volumes: FogVolumeSettings::default(),
             ambient_occlusion: AmbientOcclusion::OFF,
             reflections: ReflectionSettings::default(),
             inset: InsetSettings::default(),
@@ -572,6 +576,7 @@ impl RenderSettings {
         self.foliage.validate()?;
         self.water.validate()?;
         self.foliage_field.validate()?;
+        self.fog_volumes.validate()?;
         self.ambient_occlusion.validate()?;
         self.reflections.validate()?;
         self.inset.validate()?;
@@ -3140,6 +3145,7 @@ impl Renderer {
             fades: inventory.fades,
             scene_prepass: inventory.debug_draw,
             wet_surfaces: inventory.wet_surfaces,
+            fog_volumes: self.expected_fog_volumes(inventory),
             keys,
         };
         let debug_draw = (inventory.debug_draw && self.debug_draw.is_none()).then(|| {
@@ -3182,8 +3188,8 @@ impl Renderer {
                 on,
             ),
             ui: inventory.ui.then(|| self.ui.warm()).flatten(),
-            sky: self.sky.warm(&inventory.sky, &self.materials, on),
-            water: inventory.water.then(|| self.water.warm(on)).flatten(),
+            sky: self.sky.warm(&inventory.sky, &self.materials, self.expected_fog_volumes(inventory), on),
+            water: self.water.warm(inventory.water, self.expected_fog_volumes(inventory), on),
             debug_draw,
             precipitation,
             terrain: inventory
@@ -3194,10 +3200,20 @@ impl Renderer {
                     } else {
                         self.pipelines.ambient_constants().to_vec()
                     };
-                    self.warm_terrain(ambient)
+                    let fog_volumes = self.expected_fog_volumes(inventory);
+                    let fog_volumes =
+                        fog_volumes.unwrap_or_else(|| self.pipelines.fog_volume_constants().to_vec());
+                    self.warm_terrain(ambient, fog_volumes)
                 })
                 .flatten(),
         }
+    }
+
+    /// The fog volumes' constants a load that declares them (`PipelineInventory::fog_volumes`, M6 V2) builds its
+    /// fogged pipelines with, the tier's: what a warm-up builds the mesh families', the sky's, the water's and
+    /// terrain's with, and what taking it in finds they were built with. `None` for one that doesn't.
+    fn expected_fog_volumes(&self, inventory: &PipelineInventory) -> Option<Vec<(&'static str, f64)>> {
+        inventory.fog_volumes.then(|| self.settings.fog_volumes.constants())
     }
 
     /// At a frame boundary, before anything reads a pipeline: takes in a warm-up that finished. Never waits.
@@ -3238,7 +3254,7 @@ impl Renderer {
             terrain,
         } = warmed;
         if let Some(pipelines) = water {
-            self.water.adopt(pipelines);
+            self.water.adopt(pipelines, self.expected_fog_volumes(&inventory));
         }
         if let Some(built) = terrain {
             self.terrain_built = Some(built);
@@ -3262,7 +3278,7 @@ impl Renderer {
             self.ui.adopt(warmed);
         }
         if let Some(pipelines) = sky {
-            self.sky.adopt(pipelines);
+            self.sky.adopt(pipelines, self.expected_fog_volumes(&inventory));
         }
         if let Some(draw) = debug_draw {
             self.debug_draw.get_or_insert_with(|| Box::new(draw));
@@ -3310,9 +3326,14 @@ impl Renderer {
             if inventory.reflection_probes {
                 renderer.ambient.expect_probes(&renderer.shaders);
             }
-            if inventory.probe_grid || inventory.reflection_probes {
-                let constants = renderer.ambient.constants();
-                renderer.pipelines.set_ambient_constants(&renderer.device, constants);
+            // The ambient and fog volumes' constants at once (M6 V2), so a surface that takes both is built once.
+            let ambient =
+                (inventory.probe_grid || inventory.reflection_probes).then(|| renderer.ambient.constants());
+            let fog_volumes = renderer.expected_fog_volumes(inventory);
+            let on = BuildOn::sources(renderer.edited_shaders);
+            renderer.pipelines.set_look_constants(&renderer.device, ambient, fog_volumes.clone(), on);
+            if let Some(constants) = fog_volumes {
+                renderer.fog_volumes_past_the_meshes(constants, on);
             }
             for format in PositionFormat::ALL {
                 let keys: Vec<PipelineKey> =
@@ -3420,17 +3441,20 @@ impl Renderer {
     }
 
     /// Terrain's patches for the main view as `camera` draws it, and for each cascade the frame draws (M6 W13a):
-    /// its pages and quarters copied in, its pipelines taken again first if new shader sources or a probe grid's
-    /// ambient constants moved the mesh pipelines' (a first use, as the environment's are, unless a load expected
-    /// the grid). Whether the main view draws any.
+    /// its pages and quarters copied in, its pipelines taken again first if new shader sources, a probe grid's
+    /// ambient constants or the fog volumes' (M6 V2) moved the mesh pipelines' (a first use, as the environment's
+    /// are, unless a load expected the grid or the volumes). Whether the main view draws any.
     fn prepare_terrain(&mut self, camera: &CameraData) -> bool {
         let Some(mut terrain) = self.terrain.take() else {
             self.stats.terrain = TerrainStats::default();
             return false;
         };
         // Compared in place: the stamp is built only when it moved.
-        let (rebuilds, ambient) = &terrain.built;
-        if *rebuilds != self.stats.shader_rebuilds || ambient[..] != *self.pipelines.ambient_constants() {
+        let (rebuilds, ambient, fog_volumes) = &terrain.built;
+        if *rebuilds != self.stats.shader_rebuilds
+            || ambient[..] != *self.pipelines.ambient_constants()
+            || fog_volumes[..] != *self.pipelines.fog_volume_constants()
+        {
             (terrain.pipelines, terrain.built) = self.terrain_pipelines();
             self.stats.terrain_pipelines = terrain.pipelines.count();
         }
@@ -3451,9 +3475,11 @@ impl Renderer {
     }
 
     /// What terrain's pipelines are built from now: the shader sources' generation and the mesh pipelines' ambient
-    /// constants.
+    /// and fog volumes' constants.
     fn terrain_stamp(&self) -> TerrainStamp {
-        (self.stats.shader_rebuilds, self.pipelines.ambient_constants().to_vec())
+        let pipelines = &self.pipelines;
+        let fog_volumes = pipelines.fog_volume_constants().to_vec();
+        (self.stats.shader_rebuilds, pipelines.ambient_constants().to_vec(), fog_volumes)
     }
 
     /// Terrain's pipelines as they're built now ([`Self::terrain_stamp`]), and what they were built from: a
@@ -3469,23 +3495,22 @@ impl Renderer {
         let pipelines = self.checked_build(|renderer| {
             let module = crate::shaders::module(&renderer.device, Program::Terrain, &renderer.shaders);
             let group = (&renderer.terrain_layout, &module);
-            let ambient = renderer.pipelines.ambient_constants();
-            renderer.pipelines.terrain(
-                &renderer.device,
-                &renderer.layouts,
-                group,
-                ambient,
-                renderer.shadows.casts(),
-            )
+            let pipelines = &renderer.pipelines;
+            let constants = (pipelines.ambient_constants(), pipelines.fog_volume_constants());
+            pipelines.terrain(&renderer.device, &renderer.layouts, group, constants, renderer.shadows.casts())
         });
         self.terrain_built = Some((pipelines.clone(), stamp.clone()));
         (pipelines, stamp)
     }
 
-    /// A warm-up's step for terrain's pipelines (M6 W13a), built with the ambient constants the inventory expects:
-    /// `None` when they're built so already.
-    fn warm_terrain(&self, ambient: Vec<(&'static str, f64)>) -> Option<Step<WarmedTerrain>> {
-        let stamp: TerrainStamp = (self.stats.shader_rebuilds, ambient);
+    /// A warm-up's step for terrain's pipelines (M6 W13a), built with the ambient and fog volumes' constants the
+    /// inventory expects: `None` when they're built so already.
+    fn warm_terrain(
+        &self,
+        ambient: Vec<(&'static str, f64)>,
+        fog_volumes: Vec<(&'static str, f64)>,
+    ) -> Option<Step<WarmedTerrain>> {
+        let stamp: TerrainStamp = (self.stats.shader_rebuilds, ambient, fog_volumes);
         if self.terrain_built.as_ref().is_some_and(|(_, built)| *built == stamp) {
             return None;
         }
@@ -3494,7 +3519,7 @@ impl Renderer {
         let (layout, casts) = (self.terrain_layout.clone(), self.shadows.casts());
         Some(Box::new(move |sources, _| {
             let module = crate::shaders::module(&device, Program::Terrain, sources);
-            let built = pipelines.terrain(&device, &layouts, (&layout, &module), &stamp.1, casts);
+            let built = pipelines.terrain(&device, &layouts, (&layout, &module), (&stamp.1, &stamp.2), casts);
             (built, stamp)
         }))
     }
@@ -3717,7 +3742,7 @@ impl Renderer {
         // Without a main view the frame has nothing to draw.
         let lights = self.lights.uniforms();
         let main_view = packet.main_view();
-        let fog = main_view.map(|view| {
+        let mut fog = main_view.map(|view| {
             FogAdmission::new(
                 &packet.fog,
                 packet.sky.horizon,
@@ -3730,12 +3755,31 @@ impl Renderer {
             tracing::warn!(target: LOG_TARGET, reason, "unsupported GPU fog profile draws clear");
         }
         self.stats.fog.unsupported_profile = profile_issue.is_some();
+        // The first frame with fog volumes builds the fogged pipelines with their constants, unless a load did.
+        if main_view.is_some() && !packet.fog_volumes.is_empty() && !self.pipelines.fog_volumes() {
+            self.checked_build(|renderer| {
+                renderer.draw_fog_volumes(BuildOn::sources(renderer.edited_shaders))
+            });
+        }
+        // None where the programs don't take them (a tier that draws none).
+        let drawn = if self.pipelines.fog_volumes() {
+            self.settings.fog_volumes
+        } else {
+            FogVolumeSettings { volumes: 0, ..self.settings.fog_volumes }
+        };
+        let volumes = fog.as_mut().map(|fog| fog.volumes(&packet.fog_volumes, &packet.fog, drawn));
+        self.stats.fog.volumes_offered = packet.fog_volumes.len() as u32;
+        self.stats.fog.volumes_drawn = volumes.map_or(0, |volumes| volumes.count());
+        self.stats.fog.volume_constants = self.pipelines.fog_volumes();
+        self.stats.fog.frame_uniform_bytes = size_of::<FrameUniforms>() as u32;
         self.pending_cut |= main_view.is_some_and(|view| view.cut);
-        self.prepared = main_view.zip(fog.as_ref()).map(|(view, fog)| PreparedFrame {
-            camera: view.camera,
-            constants: FrameUniforms::new(packet, lights, self.outline_distance, fog.uniforms),
-            wind: push,
-        });
+        self.prepared =
+            main_view.zip(fog.as_ref()).zip(volumes).map(|((view, fog), volumes)| PreparedFrame {
+                camera: view.camera,
+                constants: FrameUniforms::new(packet, lights, self.outline_distance, fog.uniforms)
+                    .with_fog_volumes(volumes),
+                wind: push,
+            });
         // A sky material with a nebula or lit clouds builds its variants the first time it draws.
         self.checked_build(|renderer| {
             let on = BuildOn::sources(renderer.edited_shaders);
@@ -5713,6 +5757,32 @@ impl Renderer {
         self.checked_build(|renderer| renderer.pipelines.set_ambient_constants(&renderer.device, constants));
         self.characters.invalidate();
         self.insets.redraw();
+    }
+
+    /// Builds every fogged pipeline built so far again with the tier's fog-volume constants (M6 V2), the mesh
+    /// families', the sky's, the water's and terrain's, where `on` says, and every later one with them: the first
+    /// frame with volumes, or a load that declared them (`PipelineInventory::fog_volumes`). They keep them from
+    /// then on. Builds nothing on a tier that draws no volumes, or once they have them.
+    fn draw_fog_volumes(&mut self, on: BuildOn) {
+        let constants = self.settings.fog_volumes.constants();
+        self.pipelines.set_fog_volume_constants(&self.device, constants.clone(), on);
+        self.fog_volumes_past_the_meshes(constants, on);
+    }
+
+    /// [`Self::draw_fog_volumes`] past the mesh families: the sky's main variants, the water's surface and
+    /// underside, and terrain's main pass and its twin, taken again by their stamp, which holds the mesh
+    /// pipelines' constants (a warm-up's, if it built them so), where `on` says. Builds nothing once they have
+    /// them, or a warm-up built them with them.
+    fn fog_volumes_past_the_meshes(&mut self, constants: Vec<(&'static str, f64)>, on: BuildOn) {
+        self.sky.set_fog_volumes(constants.clone(), on);
+        self.water.set_fog_volumes(&constants, &self.shaders, on);
+        if let Some(mut terrain) = self.terrain.take() {
+            if terrain.built != self.terrain_stamp() {
+                (terrain.pipelines, terrain.built) = self.terrain_pipelines();
+                self.stats.terrain_pipelines = terrain.pipelines.count();
+            }
+            self.terrain = Some(terrain);
+        }
     }
 
     /// Rebuilds group 0 after a buffer or texture in it was replaced.

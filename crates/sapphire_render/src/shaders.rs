@@ -1034,7 +1034,7 @@ mod tests {
         GpuCharacter, GpuCharacterAmbient, GpuCharacterBind, GpuCharacterDrive, GpuCharacterFade,
         GpuCharacterReflection, GpuCharacterShadow, GpuCharacterStyle, GpuFace, GpuReceived, GpuRig,
     };
-    use crate::fog::GpuFog;
+    use crate::fog::{GpuFog, GpuFogVolume, GpuFogVolumes};
     use crate::gpu_types::{FrameUniforms, InstanceData, ViewUniforms};
     use crate::lights::GpuLight;
     use crate::pipelines::{
@@ -2039,9 +2039,12 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
                     weather,
                     fog,
                     capsules,
+                    fog_volumes,
                 }),
             ),
             ("FogUniforms", offsets!(GpuFog { near, far, height, shape, light })),
+            ("FogVolumes", offsets!(GpuFogVolumes { count, volumes })),
+            ("FogVolumeUniforms", offsets!(GpuFogVolume { center, extents, color, turn })),
             (
                 "ViewUniforms",
                 offsets!(ViewUniforms {
@@ -2346,6 +2349,9 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
             overrides,
             [
                 crate::pipelines::override_constant::VELOCITY,
+                // The fog volumes' (M6 V2), in `frame.wgsl`'s fog.
+                crate::fog::override_constant::VOLUMES,
+                crate::fog::override_constant::VOLUME_FALLOFF,
                 shadows::SHADOWS,
                 shadows::TENT,
                 shadows::SPOTS,
@@ -2484,6 +2490,9 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
             overrides,
             [
                 crate::pipelines::override_constant::VELOCITY,
+                // The fog volumes' (M6 V2), in `frame.wgsl`'s fog.
+                crate::fog::override_constant::VOLUMES,
+                crate::fog::override_constant::VOLUME_FALLOFF,
                 shadows::SHADOWS,
                 shadows::TENT,
                 shadows::SPOTS,

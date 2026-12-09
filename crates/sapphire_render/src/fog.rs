@@ -89,25 +89,62 @@
 //!   for GTAO (M1 W5), but the thermal ladder can shed GTAO and the prepass with it, and the
 //!   depth fade follows temporal AA (`FogCards::new`), so cards there don't read it.
 //!
+//! # Fog volumes
+//!
+//! Local fog (M6 V2): mist a zone places in a valley, a cave's haze, a marsh's low fog, each a
+//! [`FogVolume`] (`sapphire_look::fog`'s `volume` module has its model and the CPU reference) with a
+//! shape, a density, a colour (or the height layer's), a falloff with height and a soft edge. The world
+//! chooses a frame's nearest, the tier's count of them ([`FogVolumeSettings::volumes`]: 8, 8, 6 and 4),
+//! the camera's own first, fading the last chosen out as the next comes level with it, folds the
+//! weather's fog density in, and hands them over in
+//! [`FramePacket::fog_volumes`](crate::FramePacket::fog_volumes).
+//!
+//! - **Inside the existing fog ray.** `fog_ray` in `frame.wgsl` integrates each volume along the view
+//!   ray analytically (its entry and exit in its own frame, its height falloff in closed form) and adds
+//!   its depth to the layers', its colour to their light by that depth. Every pipeline that calls
+//!   `fog_ray` and is built with the volumes' constants takes them: surfaces (characters at their
+//!   share), outlines, eyes through hair, fog cards, terrain, the water and the sky, so a valley's mist
+//!   lies on its floor and meets the sky behind it without a seam.
+//! - **Exactly nothing without them.** The loop is behind an override constant
+//!   (`FOG_VOLUMES`, the tier's count, 0 compiling it out), so a renderer that never drew a volume runs
+//!   the shaders as they were. The first frame with volumes builds the fogged pipelines again with the
+//!   tier's constants, unless a load declared them (`PipelineInventory::fog_volumes`), and they keep
+//!   them from then on, as a probe grid's constants stay: a frame with none then loops over none. A
+//!   load sets both the ambient and the volumes' constants before it builds, so each surface is built
+//!   once, and its warm-up builds the sky's, the water's and terrain's with them too, so taking it in
+//!   builds nothing on the frame's thread. Mobile-Low's volumes are its cheapest: four, each one
+//!   density throughout (its [`FogVolumeSettings::falloff`] off drops a volume's two exponentials, and
+//!   the frame hands its shader a falloff of 0, so `Fog::ray_through` reads what it draws).
+//! - **What doesn't take them:** the sky cube's faces (reflections see the layers alone), the rain
+//!   and snow (M6 W6), and the particle effects and decals, whose pipelines aren't built with the
+//!   constants; they take the layers as before.
+//! - **Colours are held to the HDR target's room** over the sun's scatter, never to the layers' light,
+//!   so a bright volume keeps its colour; the fog cards' admission bound rises to the drawn volumes'
+//!   colours (`FogAdmission::volumes`), so a tinted card never goes past the HDR range; densities to
+//!   [`MAX_VOLUME_DENSITY`]. A profile that draws clear draws no volumes.
+//!
 //! # Later milestones
 //!
 //! - **Volumetric fog** on desktop (froxels lit by the shadow cascades and local lights, the
 //!   quality tiers' `volumetric_fog`), with light shafts, over this analytic fog.
-//! - **Fog density volumes** per zone (beyond time of day's zone overrides of the whole fog),
-//!   and cards lit by local lights and probes.
+//! - **Cards lit by local lights and probes.** (Fog density volumes per zone came with M6 V2: "Fog
+//!   volumes" above.)
 //! - **One sort for every transparent surface**, with draw sorting (the crate docs); cards sort
 //!   among themselves today.
 //! - **Soft cards on Mobile-High,** from the scene prepass GTAO already runs there, with the
 //!   lens fade alone while the ladder has shed it.
 
+use bevy_reflect::Reflect;
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
 use sapphire_assets::material::{CardFacing, FogCardParams};
 use sapphire_assets::mesh::PositionFormat;
 pub use sapphire_look::fog::{
-    CEILING, FogRay, HORIZON_WEIGHT, MAX_EXPONENT, MIN_DENSITY, MIX_DEPTH, SERIES_BELOW, SKY_DISTANCE,
+    CEILING, FogRay, FogVolume, FogVolumeShape, HORIZON_WEIGHT, MAX_EXPONENT, MIN_DENSITY, MIX_DEPTH,
+    SERIES_BELOW, SKY_DISTANCE,
 };
 use sapphire_rhi::wgpu;
+use serde::{Deserialize, Serialize};
 
 use crate::draw::DrawRef;
 use crate::materials::Materials;
@@ -160,6 +197,148 @@ impl GpuFog {
     }
 }
 
+/// The most fog volumes a frame holds (`FOG_VOLUME_SLOTS` in `frame.wgsl`): the most any tier loops over.
+pub const FOG_VOLUME_SLOTS: usize = 8;
+
+/// The most extinction per meter a fog volume's density is held to on the GPU: past any mist, and far inside
+/// the scalar shader's range over any path through a volume.
+pub const MAX_VOLUME_DENSITY: f32 = 10.0;
+
+/// The most a fog volume's falloff with height is held to on the GPU, per meter.
+const MAX_VOLUME_FALLOFF: f32 = 10.0;
+
+/// The fog volumes' pipeline-overridable constants (`frame.wgsl`).
+pub(crate) mod override_constant {
+    /// How many of the frame's volumes `fog_ray` loops over: 0 compiles them out.
+    pub const VOLUMES: &str = "FOG_VOLUMES";
+    /// Whether a volume thins with height.
+    pub const VOLUME_FALLOFF: &str = "FOG_VOLUME_FALLOFF";
+}
+
+/// How many fog volumes a tier draws and how (M6 V2, `tiers.ron`; the module docs' "Fog volumes").
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Reflect)]
+#[type_path = "sapphire::render"]
+#[serde(default, deny_unknown_fields)]
+pub struct FogVolumeSettings {
+    /// The most a frame draws, 0..=[`FOG_VOLUME_SLOTS`]: the world chooses the nearest this many. A pipeline
+    /// constant, so only a new renderer changes it; 0 draws none and builds nothing for them.
+    pub volumes: u32,
+    /// Whether a volume thins with height ([`FogVolume::falloff`]); off, each is one density throughout.
+    pub falloff: bool,
+}
+
+impl Default for FogVolumeSettings {
+    /// The desktop tiers': every slot, thinning with height.
+    fn default() -> Self {
+        Self { volumes: FOG_VOLUME_SLOTS as u32, falloff: true }
+    }
+}
+
+impl FogVolumeSettings {
+    /// Checks every knob is in its range, returning the field and what is wrong.
+    pub fn validate(&self) -> Result<(), (&'static str, &'static str)> {
+        if self.volumes as usize > FOG_VOLUME_SLOTS {
+            return Err(("fog_volumes.volumes", "must be within 0..=8"));
+        }
+        Ok(())
+    }
+
+    /// The fogged pipelines' constants once the renderer draws volumes (two): none on a tier that draws none.
+    pub(crate) fn constants(&self) -> Vec<(&'static str, f64)> {
+        if self.volumes == 0 {
+            return Vec::new();
+        }
+        let falloff = if self.falloff { 1.0 } else { 0.0 };
+        vec![
+            (override_constant::VOLUMES, f64::from(self.volumes)),
+            (override_constant::VOLUME_FALLOFF, falloff),
+        ]
+    }
+}
+
+/// One fog volume as the shaders read it (WGSL `FogVolumeUniforms`). 64 bytes.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+pub(crate) struct GpuFogVolume {
+    /// xyz: its centre; w: its extinction per meter at the centre's height.
+    pub center: [f32; 4],
+    /// xyz: its radii or half-extents; w: its edge's width in meters.
+    pub extents: [f32; 4],
+    /// rgb: its color; a: its falloff with height per meter.
+    pub color: [f32; 4],
+    /// x, y: its yaw's cosine and sine; z: 1 for a box; w: 0.
+    pub turn: [f32; 4],
+}
+
+/// The frame's fog volumes as the shaders read them (`FrameUniforms`' last two fields), 528 bytes.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+pub(crate) struct GpuFogVolumes {
+    /// x: how many of `volumes` the frame has; yzw: 0.
+    pub count: [u32; 4],
+    pub volumes: [GpuFogVolume; FOG_VOLUME_SLOTS],
+}
+
+impl GpuFogVolumes {
+    /// The first of `volumes` (the world's nearest first) that `drawn`, the tier's settings, takes, each
+    /// [`FogVolume::sanitized`] as [`Fog::ray_through`] takes it, its density held to [`MAX_VOLUME_DENSITY`], its
+    /// falloff to 10 per meter, or 0 on a tier that draws none (whose shader reads none), and its colour (the
+    /// height layer's of `fog`, which is sanitized, where it has none) to `light`, the room the HDR target leaves
+    /// over the sun's scatter. Volumes with no density are left out.
+    pub(crate) fn new(volumes: &[FogVolume], fog: &Fog, drawn: FogVolumeSettings, light: [f64; 3]) -> Self {
+        let mut gpu = Self::default();
+        let mut count = 0;
+        let most = if drawn.falloff { MAX_VOLUME_FALLOFF } else { 0.0 };
+        for volume in volumes.iter().take((drawn.volumes as usize).min(FOG_VOLUME_SLOTS)) {
+            let volume = volume.sanitized();
+            if volume.density <= 0.0 {
+                continue;
+            }
+            let color = volume.color.unwrap_or(fog.height.color);
+            let held = |i: usize| f64::from(color[i]).min(light[i]) as f32;
+            let (sin, cos) = volume.yaw.sin_cos();
+            gpu.volumes[count] = GpuFogVolume {
+                center: volume.center.extend(volume.density.min(MAX_VOLUME_DENSITY)).to_array(),
+                extents: volume.shape.extents().extend(volume.edge).to_array(),
+                color: [held(0), held(1), held(2), volume.falloff.min(most)],
+                turn: [cos, sin, if volume.shape.is_box() { 1.0 } else { 0.0 }, 0.0],
+            };
+            count += 1;
+        }
+        gpu.count[0] = count as u32;
+        gpu
+    }
+
+    /// How many the frame draws.
+    pub(crate) fn count(&self) -> u32 {
+        self.count[0]
+    }
+
+    /// The volumes as [`Fog::ray_through`] reads what the shaders draw: for tests.
+    #[cfg(test)]
+    pub(crate) fn volumes(&self) -> Vec<FogVolume> {
+        self.volumes[..self.count[0] as usize]
+            .iter()
+            .map(|gpu| {
+                let extents = Vec3::from_slice(&gpu.extents[..3]);
+                FogVolume {
+                    center: Vec3::from_slice(&gpu.center[..3]),
+                    shape: if gpu.turn[2] > 0.5 {
+                        FogVolumeShape::Box { half_extents: extents }
+                    } else {
+                        FogVolumeShape::Ellipsoid { radii: extents }
+                    },
+                    yaw: gpu.turn[1].atan2(gpu.turn[0]),
+                    density: gpu.center[3],
+                    color: Some(Vec3::from_slice(&gpu.color[..3])),
+                    falloff: gpu.color[3],
+                    edge: gpu.extents[3],
+                }
+            })
+            .collect()
+    }
+}
+
 /// A finite squared length in the world shaders gives a distance below 2^64 meters.
 const MAX_RAY_DISTANCE: f64 = (1_u128 << 64) as f64;
 /// Headroom for rounded f32 products and sums in the scalar fog shader.
@@ -175,6 +354,10 @@ pub(crate) struct FogAdmission {
     pub(crate) uniforms: GpuFog,
     pub(crate) profile_issue: Option<&'static str>,
     light_bound: Option<[f64; 3]>,
+    /// The brightest a fog volume's colour may be: what the HDR target leaves over the sun's scatter, with
+    /// room for the mix's rounding. Volumes mix their colours into the light, so they are held to this rather
+    /// than to the layers' bound, which would dim a volume brighter than the layers.
+    volume_light: [f64; 3],
 }
 
 impl FogAdmission {
@@ -188,8 +371,14 @@ impl FogAdmission {
             debug_assert_eq!(cube_format, wgpu::TextureFormat::Rgba16Float);
             [MAX_FOG_SCENE_LIGHT; 3]
         };
+        let volume_light: [f64; 3] = std::array::from_fn(|i| {
+            let room = target_limit[i] / FOG_LIGHT_ROUNDING - f64::from(uniforms.light[i]).abs();
+            (room / FOG_LIGHT_ROUNDING).max(0.0)
+        });
         match fog_light_bound(uniforms, horizon, eye_y, target_limit) {
-            Ok(light_bound) => Self { uniforms, profile_issue: None, light_bound: Some(light_bound) },
+            Ok(light_bound) => {
+                Self { uniforms, profile_issue: None, light_bound: Some(light_bound), volume_light }
+            }
             Err(reason) => {
                 // Preserve the card sun lobe and the horizon for a clear atmosphere. The
                 // card check below still guards their sum and the final tinted light.
@@ -198,9 +387,32 @@ impl FogAdmission {
                     uniforms: clear,
                     profile_issue: Some(reason),
                     light_bound: fog_light_bound(clear, horizon, eye_y, target_limit).ok(),
+                    volume_light,
                 }
             }
         }
+    }
+
+    /// The frame's fog volumes for the GPU, the first of `volumes` the tier's `drawn` takes
+    /// ([`GpuFogVolumes::new`]): none where the profile draws clear. The fog light's bound rises to the colours of those drawn, since the
+    /// light mixes them in, so the cards admitted after it (whose shader takes the volumes too) are checked
+    /// against the light they may really take.
+    pub(crate) fn volumes(
+        &mut self,
+        volumes: &[FogVolume],
+        fog: &Fog,
+        drawn: FogVolumeSettings,
+    ) -> GpuFogVolumes {
+        let Some(bound) = self.light_bound.as_mut().filter(|_| self.profile_issue.is_none()) else {
+            return GpuFogVolumes::default();
+        };
+        let gpu = GpuFogVolumes::new(volumes, &fog.sanitized(), drawn, self.volume_light);
+        for volume in &gpu.volumes[..gpu.count() as usize] {
+            for (bound, color) in bound.iter_mut().zip(volume.color) {
+                *bound = bound.max(f64::from(color) * FOG_LIGHT_ROUNDING);
+            }
+        }
+        gpu
     }
 
     fn allows_card(&self, params: &FogCardParams) -> bool {
@@ -527,6 +739,14 @@ pub struct FogStats {
     pub unsupported_cards: u32,
     /// Fog card pipelines built, across position formats.
     pub card_pipelines: u32,
+    /// Fog volumes the last prepared frame's packet offered (M6 V2), and those it drew: at most the tier's.
+    pub volumes_offered: u32,
+    pub volumes_drawn: u32,
+    /// The fogged pipelines are built with the tier's fog-volume constants: some frame drew volumes, or a load
+    /// declared them.
+    pub volume_constants: bool,
+    /// The frame's uniform bytes (`FrameUniforms`, its fog volumes' 528 among them), one copy a frame group.
+    pub frame_uniform_bytes: u32,
 }
 
 #[cfg(test)]
@@ -623,5 +843,73 @@ mod tests {
         assert_eq!(gpu.shape, [0.0; 4]);
         assert_eq!(gpu.light, [0.0; 4]);
         assert_eq!(gpu.layers(), 1, "the height layer's");
+    }
+
+    /// The volumes the GPU takes (M6 V2) are the first of the tier's slots, sanitized as `Fog::ray_through` takes
+    /// them, with no density left out, the height layer's colour where one has none and every colour held to the
+    /// frame's light bound; a profile that draws clear takes none.
+    #[test]
+    fn the_gpu_takes_the_tier_s_first_volumes_as_the_model_reads_them() {
+        let fog = Fog {
+            height: HeightFog { color: Vec3::new(0.3, 0.4, 0.5), density: 0.02, falloff: 0.1, base: 0.0 },
+            ..Fog::default()
+        };
+        let mist = |x: f32| FogVolume {
+            center: Vec3::new(x, 1.0, -4.0),
+            shape: FogVolumeShape::Box { half_extents: Vec3::new(3.0, 2.0, 1.0) },
+            yaw: 0.5,
+            density: 0.1,
+            color: None,
+            falloff: 0.25,
+            edge: 0.5,
+        };
+        let volumes = [
+            mist(0.0),
+            FogVolume { density: 0.0, ..mist(1.0) },
+            FogVolume { color: Some(Vec3::new(1e9, 0.2, 0.1)), density: 50.0, ..mist(2.0) },
+            mist(3.0),
+            mist(4.0),
+        ];
+        let mut admission = FogAdmission::new(&fog, Vec3::splat(0.5), 2.0, wgpu::TextureFormat::Rgba16Float);
+        let slots = |volumes: u32| FogVolumeSettings { volumes, falloff: true };
+        let gpu = admission.volumes(&volumes, &fog, slots(4));
+        assert_eq!(gpu.count(), 3, "four slots, one with no density");
+        let read = gpu.volumes();
+        assert_eq!(read[0].center, volumes[0].center);
+        assert_eq!(read[0].color, Some(fog.height.color), "the height layer's");
+        assert!((read[0].yaw - 0.5).abs() < 1e-6);
+        assert_eq!(read[0].shape, volumes[0].shape);
+        assert_eq!((read[0].falloff, read[0].edge), (0.25, 0.5));
+        assert_eq!(read[1].density, MAX_VOLUME_DENSITY);
+        assert!(read[1].color.expect("given")[0] < 65_504.0, "held to the HDR target's room");
+        let bright = Some(Vec3::new(0.95, 3.0, 0.9));
+        let kept = admission.volumes(&[FogVolume { color: bright, ..mist(0.0) }], &fog, slots(1)).volumes();
+        assert_eq!(kept[0].color, bright, "a colour brighter than the layers' is the volume's own");
+        // A card the layers' light admits is refused once a drawn volume's colour could take its tint past
+        // the HDR target: the cards' shader mixes the volumes in too.
+        let card = sapphire_assets::material::FogCardMaterial {
+            color: [100.0, 100.0, 100.0, 1.0],
+            ..sapphire_assets::material::FogCardMaterial::default()
+        }
+        .gpu_params(&[sapphire_assets::texture::Swizzle::IDENTITY]);
+        let mut lit = FogAdmission::new(&fog, Vec3::splat(0.5), 2.0, wgpu::TextureFormat::Rgba16Float);
+        assert!(lit.allows_card(&card), "under the layers' light");
+        lit.volumes(&[FogVolume { color: Some(Vec3::splat(1000.0)), ..mist(0.0) }], &fog, slots(1));
+        assert!(!lit.allows_card(&card), "past it under a volume's");
+        assert_eq!(read[2].center.x, 3.0);
+        assert_eq!(admission.volumes(&volumes, &fog, slots(0)).count(), 0);
+        // Mobile-Low's: four, none thinning with height, as its shader draws them (`FOG_VOLUME_FALLOFF` off), so
+        // the model reads what's drawn on every tier.
+        let low =
+            admission.volumes(&volumes, &fog, FogVolumeSettings { volumes: 4, falloff: false }).volumes();
+        assert!(low.iter().all(|volume| volume.falloff == 0.0), "{low:?}");
+        let clear = Fog { near: FogLayer { color: Vec3::ONE, density: f32::MAX, start: 0.0 }, ..fog };
+        let mut refused = FogAdmission::new(&clear, Vec3::splat(0.5), 2.0, wgpu::TextureFormat::Rgba16Float);
+        assert_eq!(refused.volumes(&volumes, &clear, slots(8)).count(), 0, "none where the fog draws clear");
+        // The tiers' settings: two constants where any are drawn, none where none are, and no more than eight.
+        assert_eq!(FogVolumeSettings::default().constants().len(), 2);
+        assert!(FogVolumeSettings { volumes: 0, falloff: true }.constants().is_empty());
+        assert!(FogVolumeSettings { volumes: 9, falloff: true }.validate().is_err());
+        assert_eq!(size_of::<GpuFogVolumes>(), 528);
     }
 }

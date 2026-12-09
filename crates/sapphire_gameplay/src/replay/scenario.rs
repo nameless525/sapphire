@@ -836,6 +836,16 @@ impl FightWorld {
         self.simulation.set_timing_assist(step)
     }
 
+    /// Gives the terrain's colliders a brush's edit, between steps (M6 W14b), as [`Simulation::edit_terrain`]
+    /// does. A restart keeps it, as it keeps the zone's statics.
+    ///
+    /// # Errors
+    ///
+    /// As [`Simulation::edit_terrain`]'s, with nothing changed.
+    pub fn edit_terrain(&mut self, cells: &[crate::zone::TerrainCellEdit]) -> Result<u32, WorldError> {
+        self.simulation.edit_terrain(cells)
+    }
+
     /// Start again at revision zero of the current moves, allocating no new storage. A live edit
     /// that no longer supports this party is refused before changing any state, allowing recovery.
     pub fn restart(&mut self) -> Result<(), ScenarioError> {

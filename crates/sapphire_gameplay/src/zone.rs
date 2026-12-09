@@ -35,7 +35,8 @@ use sapphire_ecs::prelude::*;
 use sapphire_math::Vec3;
 use sapphire_navmesh::NavMeshError;
 use sapphire_physics::{
-    ColliderId, ColliderSet, Group, HeightField, PhysicsWorld, Pose, StaticCollider, StaticShape, WorldError,
+    ColliderId, ColliderSet, Group, HeightField, PhysicsWorld, Pose, StaticCollider, StaticGeometryView,
+    StaticShape, WorldError,
 };
 use sapphire_serialize::AssetId;
 use sapphire_serialize::cooked::AlignedVec;
@@ -162,6 +163,62 @@ impl sapphire_nav::GroundHeights for TerrainHeights {
     fn height_at(&self, x: f32, z: f32) -> Option<f32> {
         TerrainHeights::height_at(self, x, z)
     }
+}
+
+/// A terrain cell's ground as a brush left it (M6 W14b): what a cooked field holds of a cell
+/// (`sapphire_zone::terrain::field_cell`), its heights whole and its holes' words.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TerrainCellEdit {
+    /// `[x, z]`.
+    pub cell: [i32; 2],
+    pub heights: Vec<u16>,
+    pub holes: Vec<u32>,
+}
+
+/// Takes `cells` into `physics`' terrain (M6 W14b): each cell's collider, the height field standing at its −X −Z
+/// corner as [`terrain_colliders`] posed it, takes the cell's new heights and holes, its spacing, size and range
+/// kept, all in one rebuild of the statics' tree ([`PhysicsWorld::replace_height_fields`]). A cell no field stands
+/// on (a world without terrain, or a cell past it) is passed over. All or none: a refusal changes nothing. Returns
+/// how many colliders it replaced. Allocates: between steps only.
+pub fn replace_terrain_cells(
+    physics: &mut PhysicsWorld,
+    cells: &[TerrainCellEdit],
+) -> Result<u32, WorldError> {
+    let mut found = Vec::with_capacity(cells.len());
+    for edit in cells {
+        let at = |field: &HeightField| {
+            let size = (field.columns - 1) as f32 * field.spacing;
+            Vec3::new(edit.cell[0] as f32 * size, 0.0, edit.cell[1] as f32 * size)
+        };
+        let standing = physics.statics().find_map(|view| match view.geometry {
+            StaticGeometryView::HeightField(field) if view.pose == Pose::at(at(field)) => {
+                Some((view.id, field))
+            }
+            _ => None,
+        });
+        let Some((id, field)) = standing else { continue };
+        let words = HeightField::hole_words(field.columns, field.rows);
+        if edit.heights.len() != (field.columns * field.rows) as usize || edit.holes.len() != words {
+            let problem = format!(
+                "cell ({}, {})'s edit holds {} heights and {} hole words, where its field holds {} and {words}",
+                edit.cell[0],
+                edit.cell[1],
+                edit.heights.len(),
+                edit.holes.len(),
+                field.columns * field.rows,
+            );
+            return Err(WorldError::InvalidCollider { id, problem });
+        }
+        let field = HeightField {
+            heights: edit.heights.as_slice().into(),
+            holes: edit.holes.as_slice().into(),
+            ..field.clone()
+        };
+        found.push((id, field));
+    }
+    let replaced = found.len() as u32;
+    physics.replace_height_fields(found)?;
+    Ok(replaced)
 }
 
 /// A row of a simulation's shelf: what [`Simulation::add_zone`](crate::Simulation::add_zone) gave.
@@ -719,5 +776,84 @@ mod terrain_tests {
         });
         assert_eq!(found, 11, "every point is found at the ground's height");
         assert_eq!(counts.allocations, 0, "a walk over terrain allocated");
+    }
+
+    /// A brush's edit taken between steps (M6 W14b): the next step's world meets the cell's new ground and the
+    /// other cell's as it was, the statics' digest moves `tables_hash` (what ends a recording) and the checksum (the
+    /// physics world's canonical bytes carry the digest), against an unedited twin equal to it before, at the same
+    /// tick; a cell past the terrain is passed over, an edit that finds no cell moves nothing, and an edit of the
+    /// wrong size is refused with nothing changed.
+    #[test]
+    fn an_edited_cell_is_met_at_its_new_height_the_step_after() {
+        use crate::{SimConfig, Simulation, TickActions};
+
+        // Two 16 m cells side by side along X, flat at 8 m over 0 to 64 m.
+        let side = 17;
+        let flat = |coord: [i32; 2]| CookedFieldCell {
+            coord,
+            heights: vec![u16::MAX / 8; (side * side) as usize],
+            holes: vec![0; hole_words(side)],
+        };
+        let field = CookedTerrainField {
+            spacing: 1.0,
+            side,
+            height_min: 0.0,
+            height_max: 64.0,
+            cells: vec![flat([0, 0]), flat([1, 0])],
+        };
+        let bytes = rkyv::to_bytes::<rkyv::rancor::Error>(&field).expect("archives");
+        let archived =
+            rkyv::access::<ArchivedCookedTerrainField, rkyv::rancor::Error>(&bytes).expect("reads");
+        let world = || {
+            let mut sim = Simulation::new(SimConfig { max_actors: 4, ..SimConfig::default() });
+            let statics = zone_statics(None, Some(archived)).expect("good");
+            sim.set_physics_world(PhysicsWorld::new(statics, sim.body_capacity()).expect("builds"))
+                .expect("takes it");
+            sim.step(&TickActions::NEUTRAL);
+            sim
+        };
+        let (mut sim, mut twin) = (world(), world());
+        let tables = sim.tables_hash();
+        assert_eq!((sim.tick(), sim.checksum()), (twin.tick(), twin.checksum()), "twins before the edit");
+        let down = |sim: &Simulation, x: f32| sim.physics().floor_below(Vec3::new(x, 60.0, 8.0), 64.0);
+        let metres = |value: u16| sapphire_zone::terrain::metres(value, 0.0, 64.0);
+        assert_eq!(down(&sim, 24.0), Some(metres(u16::MAX / 8)));
+
+        // Cell (1, 0) raised to 24 m, with a hole at its square (3, 8); cell (5, 5) lies past the terrain.
+        let mut raised = TerrainCellEdit {
+            cell: [1, 0],
+            heights: vec![u16::MAX / 64 * 24; (side * side) as usize],
+            holes: vec![0; hole_words(side)],
+        };
+        let square = 8 * (side - 1) + 3;
+        raised.holes[(square / 32) as usize] |= 1 << (square % 32);
+        let past = TerrainCellEdit { cell: [5, 5], ..raised.clone() };
+        let torn = TerrainCellEdit { heights: vec![0; 3], ..raised.clone() };
+        assert!(sim.edit_terrain(&[raised.clone(), torn]).is_err());
+        assert_eq!(sim.tables_hash(), tables, "a refusal changes nothing");
+        assert_eq!(sim.edit_terrain(std::slice::from_ref(&past)).expect("takes it"), 0);
+        assert_eq!(
+            sim.tables_hash(),
+            tables,
+            "an edit that finds no cell moves nothing, so a recording goes on"
+        );
+        assert_eq!(
+            sim.edit_terrain(&[raised.clone(), past]).expect("takes it"),
+            1,
+            "one collider, the other passed over"
+        );
+        sim.step(&TickActions::NEUTRAL);
+        assert_eq!(down(&sim, 24.0), Some(metres(u16::MAX / 64 * 24)), "the new ground");
+        assert_eq!(down(&sim, 8.0), Some(metres(u16::MAX / 8)), "the other cell as it was");
+        assert_eq!(
+            sim.physics().floor_below(Vec3::new(16.0 + 3.5, 60.0, 8.5), 64.0),
+            None,
+            "through the hole"
+        );
+        assert_ne!(sim.tables_hash(), tables, "a recording ends its file at it");
+        twin.step(&TickActions::NEUTRAL);
+        assert_eq!(twin.tables_hash(), tables);
+        assert_eq!(sim.tick(), twin.tick());
+        assert_ne!(sim.checksum(), twin.checksum(), "the checksum holds the statics' digest");
     }
 }

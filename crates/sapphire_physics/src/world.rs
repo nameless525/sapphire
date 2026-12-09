@@ -388,6 +388,63 @@ impl PhysicsWorld {
         std::mem::swap(&mut self.statics_digest, &mut other.statics_digest);
     }
 
+    /// Takes `field` for the height field static collider `id` is, its pose and groups kept (M6 W14b: a terrain's
+    /// cell edited as a game runs, in a `dev` build, between steps), as [`Self::replace_height_fields`] takes one.
+    pub fn replace_height_field(&mut self, id: ColliderId, field: HeightField) -> Result<(), WorldError> {
+        self.replace_height_fields(vec![(id, field)])
+    }
+
+    /// Takes each `(id, field)` for the height field static collider `id` is, its pose and groups kept (M6 W14b: a
+    /// brush's dab over a terrain's cells, edited as a game runs, in a `dev` build, between steps). The statics' tree
+    /// is built again once, over every static, as [`Self::new`] builds it, and the digest folds each new field in
+    /// after the old digest, in the order given, so a world edited this way digests as no world built from
+    /// colliders does; none given changes nothing, the digest included. All or none: refused, changing nothing, for
+    /// an ID no height field has, one named twice or a field that isn't valid. Allocates: never in a step.
+    pub fn replace_height_fields(
+        &mut self,
+        fields: Vec<(ColliderId, HeightField)>,
+    ) -> Result<(), WorldError> {
+        if fields.is_empty() {
+            return Ok(());
+        }
+        let mut digest = Xxh3::new();
+        digest.update(&self.statics_digest.to_le_bytes());
+        let mut entries = Vec::with_capacity(fields.len());
+        for (id, field) in fields {
+            let invalid = |problem: &str| WorldError::InvalidCollider { id, problem: problem.to_owned() };
+            let slot = self
+                .statics
+                .binary_search_by_key(&id, |entry| entry.id)
+                .map_err(|_| invalid("isn't held"))?;
+            if !matches!(self.statics[slot].geometry, StaticGeometry::Field(_)) {
+                return Err(invalid("isn't a height field, the only static an edit replaces"));
+            }
+            if entries.iter().any(|(taken, _)| *taken == slot) {
+                return Err(invalid("is named twice"));
+            }
+            let view = self.statics().nth(slot).expect("held");
+            let collider = StaticCollider {
+                id,
+                shape: StaticShape::HeightField(field),
+                pose: view.pose,
+                memberships: view.memberships,
+            };
+            entries.push((slot, build_static(collider, &mut digest)?));
+        }
+        let mut aabbs: Vec<Aabb> = self.statics.iter().map(|old| old.aabb).collect();
+        for (slot, entry) in &entries {
+            aabbs[*slot] = entry.aabb;
+        }
+        let tree = Bvh::from_leaves(BvhBuildStrategy::Binned, &aabbs);
+        check_tree_depth(&tree)?;
+        for (slot, entry) in entries {
+            self.statics[slot] = entry;
+        }
+        self.tree = tree;
+        self.statics_digest = digest.digest();
+        Ok(())
+    }
+
     /// A digest of every static collider, in ID order.
     pub fn statics_digest(&self) -> u64 {
         self.statics_digest

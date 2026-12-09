@@ -724,6 +724,36 @@ impl Combat {
         }
     }
 
+    /// Gives this fight a brush's edit of the terrain under it, between steps (M6 W14b: a terrain push on the live
+    /// link): each cell's collider in the simulation's world takes its new ground ([`Simulation::edit_terrain`]), so
+    /// the next step meets it. The arena's own ground world, which the fighters' feet casts, ragdoll falls, the camera
+    /// director and footsteps read, keeps the cook's (owed to M6 W14d). Returns how many colliders it replaced; a
+    /// fight with no terrain under it replaces none and moves nothing. A replay refuses, as
+    /// it does any edit, so a replay never runs on ground a push changed; a recording ends its file at the first
+    /// edit that replaces one, since the statics' digest is in its tables' hash, and the fight goes on unrecorded.
+    #[cfg(feature = "dev")]
+    pub fn edit_terrain(&mut self, cells: &[sapphire_gameplay::TerrainCellEdit]) -> Result<u32, String> {
+        let edit = |sim: &mut Simulation| sim.edit_terrain(cells).map_err(|error| error.to_string());
+        match &mut self.mode {
+            Mode::Replaying { name, .. } => {
+                Err(format!("`{name}` is a replay, which plays what it recorded: it takes no live edits"))
+            }
+            Mode::Recording { recording, .. } => {
+                let ended = recording.edited_at();
+                let replaced = recording.edit(edit)?;
+                if let (None, Some(tick)) = (ended, recording.edited_at()) {
+                    tracing::warn!(
+                        target: LOG_TARGET,
+                        tick,
+                        "a terrain edit ends the recording's file at this tick: the fight goes on, unrecorded",
+                    );
+                }
+                Ok(replaced)
+            }
+            Mode::Fighting(fight) => fight.sim.edit_terrain(cells).map_err(|error| error.to_string()),
+        }
+    }
+
     /// Gives this fight new targeting weights, between steps. A replay refuses, as it does any edit: a file
     /// on other weights wouldn't start. A recording ends its file if they change anything.
     #[cfg(feature = "dev")]

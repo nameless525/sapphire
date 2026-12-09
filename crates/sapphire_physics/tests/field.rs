@@ -406,3 +406,55 @@ fn a_field_cell_off_its_world_origin_and_a_bad_one_are_told_apart() {
         other => panic!("not refused as it should be: {:?}", other.map(|_| ())),
     }
 }
+
+/// A cell's field taken anew as the game runs (M6 W14b): a ray down meets the new height at once, the other cell
+/// is as it was, the statics' digest is one no world built from colliders has, and an ID that isn't a height field
+/// or a field that isn't valid is refused with the world unchanged.
+#[test]
+fn a_height_field_replaced_in_place_is_met_at_its_new_height() {
+    let mut world = world(false);
+    let fresh = world.statics_digest();
+    let (id, mut field, _) = cells().swap_remove(1);
+    let at = Vec3::new(16.0 + 7.0, 30.0, -16.0 + 9.0);
+    let other = Vec3::new(-16.0 + 2.0, 30.0, -16.0 + 2.0);
+    let (before, beside) = (world.floor_below(at, 64.0).expect("ground"), world.floor_below(other, 64.0));
+    let mut heights = field.heights.to_vec();
+    heights.iter_mut().for_each(|height| *height = height.saturating_add(20_000));
+    field.heights = heights.into();
+    world.replace_height_field(id, field.clone()).expect("a valid field");
+    let after = world.floor_below(at, 64.0).expect("ground");
+    assert!(after > before + 1.0, "the new ground: {after} against {before}");
+    assert!((after - field.height(7, 9)).abs() <= SAME, "{after} against {}", field.height(7, 9));
+    assert_eq!(world.floor_below(other, 64.0), beside, "the other cell stays");
+    let hit = world.cast_ray(at, Vec3::NEG_Y, 64.0, &ALL).expect("meets it");
+    assert_eq!(hit.target, HitTarget::Static(id));
+    let edited = world.statics_digest();
+    assert_ne!(edited, fresh);
+    let built = |id: ColliderId, field: HeightField, pose: Pose| StaticCollider {
+        id,
+        shape: StaticShape::HeightField(field),
+        pose,
+        memberships: Group::World.mask(),
+    };
+    let [first, second] = [0, 1].map(|at| cells()[at].clone());
+    let rebuilt =
+        PhysicsWorld::new(vec![built(first.0, first.1, first.2), built(id, field.clone(), second.2)], 8)
+            .expect("builds");
+    assert_ne!(edited, rebuilt.statics_digest(), "an edited world digests as no built one");
+    assert_eq!(rebuilt.floor_below(at, 64.0), Some(after), "and is met as the built one is");
+
+    let mut bad = field.clone();
+    bad.heights = bad.heights[1..].into();
+    assert!(matches!(world.replace_height_field(id, bad), Err(WorldError::InvalidCollider { .. })));
+    assert!(matches!(
+        world.replace_height_field(ColliderId(9), field.clone()),
+        Err(WorldError::InvalidCollider { .. })
+    ));
+    // A batch is all or none: one field named twice refuses the whole, the first taking nothing either.
+    let twice = vec![(id, field.clone()), (id, field)];
+    assert!(matches!(world.replace_height_fields(twice), Err(WorldError::InvalidCollider { .. })));
+    assert_eq!(world.statics_digest(), edited, "a refusal changes nothing");
+    world.replace_height_fields(Vec::new()).expect("nothing to take");
+    assert_eq!(world.statics_digest(), edited, "nor does an empty batch");
+    assert_eq!(world.floor_below(at, 64.0), Some(after));
+}

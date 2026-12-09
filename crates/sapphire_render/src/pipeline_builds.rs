@@ -293,8 +293,8 @@ pub struct PipelineInventory {
     pub fog_volumes: bool,
     /// It places plants in the foliage field (M6 G2b, a zone with scatter): the field's pipelines, for each position
     /// format a foliage key of [`Self::meshes`] draws in (the main pass's, the scene prepass's where it is read and
-    /// the casters' where shadows are on, each opaque and alpha-tested), so that setting the zone's kinds builds
-    /// nothing.
+    /// the casters' where shadows are on, each opaque and alpha-tested) and its impostors' one (M6 W16), so that
+    /// setting the zone's kinds builds nothing.
     pub foliage_field: bool,
     /// Its characters may fade (M1 C7, `--fade` or the proximity fade): the alpha-tested variants of the anime
     /// character surfaces built by then and of [`Self::meshes`]' own, with their outlines, eyes through hair and

@@ -56,6 +56,8 @@ struct Held {
     shader_rebuilds: u32,
     /// The position formats the foliage field has its pipelines for (M6 G2b).
     field: Vec<sapphire_assets::mesh::PositionFormat>,
+    /// Whether it has its impostor pipeline (M6 W16).
+    field_impostor: bool,
 }
 
 /// A renderer for another tier, building on the warm-up's threads ([`Renderer::build_tier`]).
@@ -197,6 +199,7 @@ impl Renderer {
             fog_volumes: self.pipelines.fog_volumes(),
             shader_rebuilds: self.stats.shader_rebuilds,
             field: self.field.built_formats(&self.pipelines),
+            field_impostor: self.field.impostor_built(),
         }
     }
 
@@ -304,6 +307,9 @@ fn build(
     // The foliage field's, for the formats the live field has, against the layouts both share (M6 G2b).
     if next.settings.foliage_field.enabled {
         next.field.build_formats(&next.device, &next.pipelines, &held.field);
+        if held.field_impostor {
+            next.field.build_impostor(&next.device, &next.pipelines);
+        }
     }
     if gpu.is_lost() {
         return Err(RenderError::DeviceLost);

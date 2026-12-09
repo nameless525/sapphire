@@ -61,6 +61,7 @@ fn lists(kinds: &[bool], resolved: Vec<KindDraws>) -> FieldLists {
         mesh: MeshHandle::from_raw(0),
         casts_shadows,
         ring_grass: false,
+        impostor: None,
     });
     FieldLists { kinds: kinds.collect(), resolved, ..FieldLists::default() }
 }
@@ -509,4 +510,154 @@ fn a_chunk_takes_the_four_lights_most_influential_on_it() {
     let mut taken = lists.cells[&[0, 0]].chunks[0].lights.lights();
     taken.sort_unstable();
     assert_eq!(taken, [0, 1, 3, 5], "the four brightest of six (3, 6, 5 and 4)");
+}
+
+/// A tree of `levels` levels with an impostor (M6 W16): its cards cut out, framed by a 6 m sphere.
+fn tree(levels: usize) -> KindDraws {
+    let cards = KindSubmesh {
+        indices: (0, 300),
+        material: MaterialHandle::from_raw(2),
+        slot: 9,
+        coverage: Coverage::AlphaTest,
+    };
+    let frame = Sphere { center: Vec3::new(0.0, 4.0, 0.0), radius: 6.0 };
+    KindDraws { impostor: Some((cards, frame)), ..kind(levels) }
+}
+
+#[test]
+fn past_the_last_level_a_tree_draws_impostors_with_the_levels_hysteresis() {
+    let mut lists = lists(&[true], vec![tree(4)]);
+    let settings = FieldSettings::default();
+    let last = settings.level_distances[2] as f32;
+    // One tree straight ahead, its box a metre round its root: the camera stands `d` from its near side.
+    let plants = chunk_plants(0.0, 0.0, 1);
+    lists.place([0, 0], &[chunk(0, &plants)]).unwrap();
+    let at = |d: f32| {
+        let z = d + 1.0;
+        CameraData::look_at(Vec3::new(0.0, 0.0, z), Vec3::new(0.0, 0.0, z - 1.0), Vec3::Y, 1.0, 1.0, 0.1)
+    };
+    let main = |lists: &FieldLists| lists.draws[lists.main.clone()].to_vec();
+
+    // Past the last switch: one impostor draw of its plant, in its cards' material, framed by its sphere.
+    cull(&mut lists, &frame(&at(last + 10.0), settings));
+    let draws = main(&lists);
+    assert_eq!(draws.len(), 1);
+    assert_eq!((draws[0].impostor, draws[0].plants, draws[0].indices.clone()), (Some(0), 1, 0..6));
+    assert_eq!(draws[0].material, MaterialHandle::from_raw(2));
+    let block = lists.blocks[draws[0].block as usize];
+    assert_eq!((block.position_offset, block.position_scale[0], block.material), ([0.0, 4.0, 0.0], 6.0, 9));
+    assert_eq!(
+        (lists.stats.impostors, lists.stats.impostor_draws, lists.stats.plants_by_level),
+        (1, 1, [0; 4])
+    );
+    // It casts its mesh's coarsest level: an impostor casts nothing of its own.
+    let cast = lists.cells[&[0, 0]].chunks[0].cast;
+    assert_eq!(cast, Some(3));
+
+    // Nearer than the switch but within its return share: still an impostor.
+    cull(&mut lists, &frame(&at(last * LEVEL_RETURN + 2.0), settings));
+    assert_eq!(main(&lists)[0].impostor, Some(0), "held within the band");
+    // Past the band: the mesh's level 2.
+    cull(&mut lists, &frame(&at(last * LEVEL_RETURN - 2.0), settings));
+    let draws = main(&lists);
+    assert_eq!((draws[0].impostor, draws[0].level), (None, 2));
+    // Out again past the switch: an impostor at once; and a cut inside the band chooses afresh, level 2.
+    cull(&mut lists, &frame(&at(last + 1.0), settings));
+    assert_eq!(main(&lists)[0].impostor, Some(0));
+    cull(&mut lists, &CullFrame { cut: true, ..frame(&at(last - 2.0), settings) });
+    let draws = main(&lists);
+    assert_eq!((draws[0].impostor, draws[0].level), (None, 2));
+
+    // With impostors off (the probe's other arm), the coarsest level draws past the last switch.
+    let off = FieldSettings { impostors: false, ..settings };
+    cull(&mut lists, &CullFrame { cut: true, ..frame(&at(last + 10.0), off) });
+    let draws = main(&lists);
+    assert_eq!((draws[0].impostor, draws[0].level, lists.stats.impostors), (None, 3, 0));
+}
+
+#[test]
+fn a_tree_of_fewer_levels_draws_its_coarsest_until_the_last_switch_then_impostors() {
+    let mut lists = lists(&[true], vec![tree(2)]);
+    let settings = FieldSettings::default();
+    let [_, second, last] = settings.level_distances.map(|distance| distance as f32);
+    let plants = chunk_plants(0.0, 0.0, 3);
+    lists.place([0, 0], &[chunk(0, &plants)]).unwrap();
+    let at = |d: f32| {
+        let z = d + 1.0;
+        CameraData::look_at(Vec3::new(1.0, 0.0, z), Vec3::new(1.0, 0.0, z - 1.0), Vec3::Y, 1.0, 1.0, 0.1)
+    };
+    // Past the second switch, below the last: its level 1, the mesh's coarsest.
+    cull(&mut lists, &CullFrame { cut: true, ..frame(&at(second + 5.0), settings) });
+    let draws = lists.draws[lists.main.clone()].to_vec();
+    assert_eq!((draws[0].impostor, draws[0].level, draws[0].plants), (None, 1, 3));
+    assert_eq!(lists.cells[&[0, 0]].chunks[0].cast, Some(1));
+    // Past the last: impostors, casting its coarsest level still.
+    cull(&mut lists, &CullFrame { cut: true, ..frame(&at(last + 5.0), settings) });
+    let draws = lists.draws[lists.main.clone()].to_vec();
+    assert_eq!((draws[0].impostor, draws[0].plants), (Some(0), 3));
+    assert_eq!(lists.cells[&[0, 0]].chunks[0].cast, Some(1));
+    // A tree whose impostor isn't drawable here (no pipeline, no atlas) keeps its coarsest level.
+    lists.resolved[0].impostor = None;
+    cull(&mut lists, &CullFrame { cut: true, ..frame(&at(last + 5.0), settings) });
+    let draws = lists.draws[lists.main.clone()].to_vec();
+    assert_eq!((draws[0].impostor, draws[0].level), (None, 1));
+}
+
+#[test]
+fn the_cap_leaves_impostors_out_first() {
+    let mut lists = lists(&[true, true], vec![tree(4), kind(4)]);
+    let settings = FieldSettings { max_draws: 1, ..FieldSettings::default() };
+    let last = settings.level_distances[2] as f32;
+    let far = chunk_plants(0.0, -(last + 20.0), 1);
+    let farther = chunk_plants(0.0, -(last + 40.0), 1);
+    lists.place([0, 0], &[chunk(0, &far), chunk(1, &farther)]).unwrap();
+    cull(&mut lists, &frame(&camera(), settings));
+    let draws = lists.draws[lists.main.clone()].to_vec();
+    assert_eq!(draws.len(), 1);
+    assert_eq!(
+        (draws[0].impostor, draws[0].level),
+        (None, 3),
+        "the other kind's coarsest level, though farther"
+    );
+    assert_eq!(lists.stats.draws_over_cap, 1);
+}
+
+#[test]
+fn an_impostor_chooses_no_lights_and_reads_no_texture() {
+    // M6 W16 over G2d: a chunk drawn as impostors reads no local light and none of its mesh's textures (only
+    // its atlas, whole), so on the per-object path it takes the empty list without choosing any, and it stays
+    // out of the texture coverage; a lamp by it lights its mesh's levels once it's near enough to draw them.
+    let mut lists = lists(&[true], vec![tree(4)]);
+    let settings = FieldSettings::default();
+    let last = settings.level_distances[2] as f32;
+    let plants = chunk_plants(0.0, 0.0, 1);
+    lists.place([0, 0], &[chunk(0, &plants)]).unwrap();
+    let lamp = crate::LocalLight {
+        position: Vec3::new(0.0, 1.0, 0.0),
+        color: Vec3::ONE,
+        intensity: 1.0,
+        range: 3.0,
+        kind: crate::LightKind::Point,
+    };
+    let lamps = [crate::lights::GpuLight::new(&lamp).expect("a light")];
+    let lit = || FieldLights { lights: &lamps, changed: true, base: 100, room: 8 };
+    let at = |d: f32| {
+        let z = d + 1.0;
+        CameraData::look_at(Vec3::new(0.0, 0.0, z), Vec3::new(0.0, 0.0, z - 1.0), Vec3::Y, 1.0, 1.0, 0.1)
+    };
+
+    cull(&mut lists, &CullFrame { lights: Some(lit()), ..frame(&at(last + 10.0), settings) });
+    let draws = lists.draws[lists.main.clone()].to_vec();
+    assert_eq!(draws.iter().map(|draw| draw.impostor).collect::<Vec<_>>(), [Some(0)]);
+    assert_eq!(lists.stats.lights_chosen, 0, "an impostor chooses no lights: {:?}", lists.stats);
+    assert!(lists.runs.iter().all(|run| run[2] == 100), "the empty list, at the base: {:?}", lists.runs);
+    assert!(lists.main_reads.is_empty(), "an impostor reads none of its mesh's textures");
+
+    // Near enough for its level 2: the lamp's list, and the cards' reads.
+    cull(&mut lists, &CullFrame { lights: Some(lit()), cut: true, ..frame(&at(last - 20.0), settings) });
+    let draws = lists.draws[lists.main.clone()].to_vec();
+    assert!(draws.iter().all(|draw| draw.impostor.is_none() && draw.level == 2), "{draws:?}");
+    assert_eq!(lists.stats.lights_chosen, 1);
+    assert!(lists.runs.iter().all(|run| run[2] == 101), "{:?}", lists.runs);
+    assert_eq!(lists.main_reads.len(), draws.len());
 }

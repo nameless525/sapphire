@@ -45,7 +45,8 @@ use sapphire_assets::material::Material;
 use sapphire_assets::mesh::Mesh;
 use sapphire_assets::probes::ProbeGrid;
 use sapphire_assets::{
-    AssetId, AssetServer, Handle, LoadPriority, LoadState, MountError, MountState, UnmountReport,
+    AssetId, AssetServer, Handle, LoadPriority, LoadState, MountError, MountState, TextureAsset,
+    UnmountReport,
 };
 use sapphire_audio::{Room, RoomShape};
 use sapphire_core::Name;
@@ -85,7 +86,7 @@ use crate::lookdev;
 use crate::orbit::OrbitCamera;
 use crate::terrain::{ZoneGround, ZoneTerrain};
 use crate::turntable::Turntable;
-use crate::zone_field::ask_kind_meshes;
+use crate::zone_field::{ask_atlases, ask_kind_meshes};
 
 /// The zone stage's camera, as a third-person game's sits behind its character.
 const ZONE_CAMERA_HEIGHT: f32 = 1.5;
@@ -220,6 +221,9 @@ struct ComingLook {
     /// it reads: the zone isn't ready until they're in, so its plants are drawn as the wipe lifts.
     foliage: Option<Handle<Foliage>>,
     foliage_meshes: Vec<Handle<Mesh>>,
+    /// Its trees' impostor atlases (M6 W16), asked for once every one of the meshes is in and waited for, so
+    /// the arrival's field draws them at once; one that fails leaves its kind drawing its coarsest level.
+    foliage_atlases: Option<Vec<Handle<TextureAsset>>>,
     /// Its day, rigs and air, read as the zone came in: one that doesn't read can't come.
     read: Option<ZoneLook>,
     /// All are in, or the zone names none.
@@ -251,6 +255,7 @@ impl ComingLook {
             terrain: None,
             foliage: foliage.map_err(|error| error.to_string())?,
             foliage_meshes: Vec::new(),
+            foliage_atlases: None,
             read: None,
             ready: false,
         })
@@ -284,6 +289,16 @@ impl ComingLook {
                         LoadState::Ready => {}
                         _ => return Ok(()),
                     }
+                }
+                // Asked for once: one that isn't in any pack is warned of then, and one that fails draws its kind's
+                // coarsest level.
+                if self.foliage_atlases.is_none() {
+                    self.foliage_atlases =
+                        self.foliage.as_ref().and_then(|foliage| ask_atlases(server, foliage, priority));
+                }
+                let atlases = self.foliage_atlases.as_deref().unwrap_or_default();
+                if atlases.iter().any(|atlas| matches!(server.state(atlas), LoadState::Loading)) {
+                    return Ok(());
                 }
                 self.ready = self.water.follow(server)?;
                 Ok(())
@@ -1371,7 +1386,7 @@ impl Scene {
             .filter(|exit| exit.prefetch)
             .map(|exit| exit.pack.as_str().to_owned())
             .collect();
-        let foliage = (look.foliage, look.foliage_meshes);
+        let foliage = (look.foliage, look.foliage_meshes, look.foliage_atlases);
         content.arrive_in_zone(look.grid, look.sky, look.reflections, look.water, look.terrain, foliage);
         let left = self.close_zone_keeping(content, &ahead);
         self.leave_town();

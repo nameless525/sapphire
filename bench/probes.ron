@@ -2245,6 +2245,32 @@
                 rows: ["gpu frame", "gpu main", "gpu shadows"],
                 settles: ["G2d"],
             ),
+            // W16: the forest's far trees as impostors against their coarsest level, from `nature-forest`'s overlook
+            // (30 m up off the block's east edge, looking west over the canopy at dusk). `on` is the tiers' (every
+            // tier draws them past its last level distance); `off` (`--tree-impostors off`, `dev` builds alone)
+            // draws each far tree's coarsest level, as before W16. Until the far layer lands this reads the switch's
+            // band alone, from the last level distance (160 m on the desktops, 120 on Mobile-High, 100 on
+            // Mobile-Low) out to the streamer's activation radius, not the row's 2 km: the reading is reported, not
+            // judged, and W16's kill line is judged once the far layer exists. Mobile-Low's arms match here: its cap
+            // of 40 is spent before the band. `field impostors drawn`, `field impostor draws` and `field atlas bytes`
+            // say what each arm drew. It settles nothing until the far layer lands, whose package lists W16 again.
+            (
+                name: "tree-impostors",
+                about: "the forest's far trees drawn as impostors against their coarsest level, from its overlook",
+                args: [
+                    "--zone", "nature", "--zone-walk", "overlook", "--time-of-day", "19.75", "--no-hot-reload",
+                    "--live-link", "off",
+                ],
+                tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
+                frames: Lap,
+                read: [Cpu, Gpu, Counts],
+                variants: [
+                    (name: "on", args: ["--tree-impostors", "on"]),
+                    (name: "off", args: ["--tree-impostors", "off"]),
+                ],
+                rows: ["gpu frame", "gpu main", "render", "main draws", "main triangles"],
+                settles: [],
+            ),
         ],
     ),
 )

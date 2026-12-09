@@ -26,11 +26,11 @@ use sapphire_render::graph::{FrameGraph, GraphExecutor, TextureId};
 use sapphire_render::quality::TierTable;
 use sapphire_render::texture::GpuTexture;
 use sapphire_render::{
-    AmbientLight, BloomParams, CameraData, ColorGrade, DirectionalLight, FieldChunk, FieldInstance,
-    FieldKind, FieldSettings, Fog, FogLayer, FoliageSettings, FramePacketRing, HeightFog, InstanceId,
-    LightKind, LocalLight, MaterialHandle, MeshHandle, MeshInstance, Msaa, PostParams, PrepassTargets,
-    RenderError, RenderSettings, Renderer, ShadowSettings, SkyGradient, ToneCurve, ViewData, Vignette, Wind,
-    WindField, WindVolume,
+    AmbientLight, BloomParams, CameraData, ColorGrade, DirectionalLight, FieldChunk, FieldImpostor,
+    FieldInstance, FieldKind, FieldSettings, Fog, FogLayer, FoliageSettings, FramePacketRing, HeightFog,
+    InstanceId, LightKind, LocalLight, MaterialHandle, MeshHandle, MeshInstance, Msaa, PostParams,
+    PrepassTargets, RenderError, RenderSettings, Renderer, ShadowSettings, SkyGradient, ToneCurve, ViewData,
+    Vignette, Wind, WindField, WindVolume,
 };
 use sapphire_rhi::{GpuContext, GpuContextDesc, GpuInstance, GpuInstanceDesc, wgpu};
 
@@ -923,11 +923,11 @@ fn plants_on_ground_in_ring(
     let roots = if planted { &roots[..] } else { &[] };
     match field {
         Some(casts_shadows) if !planted => {
-            let kind = FieldKind { mesh: plant, casts_shadows, ring_grass: !casts_shadows };
+            let kind = FieldKind { mesh: plant, casts_shadows, ring_grass: !casts_shadows, impostor: None };
             harness.renderer.set_field_kinds(&[kind]).expect("kinds");
         }
         Some(casts_shadows) => {
-            let kind = FieldKind { mesh: plant, casts_shadows, ring_grass: !casts_shadows };
+            let kind = FieldKind { mesh: plant, casts_shadows, ring_grass: !casts_shadows, impostor: None };
             harness.renderer.set_field_kinds(&[kind]).expect("kinds");
             let plants: Vec<FieldInstance> =
                 roots.iter().map(|&root| FieldInstance::new(root, 0, 255, 0, 0)).collect();
@@ -1049,7 +1049,7 @@ fn a_field_chunk_out_of_view_draws_nothing() {
     let plant = plant(&mut harness);
     harness
         .renderer
-        .set_field_kinds(&[FieldKind { mesh: plant, casts_shadows: true, ring_grass: false }])
+        .set_field_kinds(&[FieldKind { mesh: plant, casts_shadows: true, ring_grass: false, impostor: None }])
         .expect("kinds");
     // A chunk behind the camera at z = 2, looking down -z.
     let behind = [FieldInstance::new(Vec3::new(0.0, -0.4, 4.0), 0, 0, 0, 0)];
@@ -1103,7 +1103,12 @@ fn field_plants_in_a_breeze_draw_the_fresh_held_cascades_every_frame() {
         let plant = harness.mesh(&mesh(vec![crown], Some(data)), &[leaves]);
         harness
             .renderer
-            .set_field_kinds(&[FieldKind { mesh: plant, casts_shadows: true, ring_grass: false }])
+            .set_field_kinds(&[FieldKind {
+                mesh: plant,
+                casts_shadows: true,
+                ring_grass: false,
+                impostor: None,
+            }])
             .expect("kinds");
         let roots = [Vec3::new(-0.6, 0.0, 0.0), Vec3::new(0.5, 0.0, -0.4)];
         let plants: Vec<FieldInstance> =
@@ -1176,7 +1181,7 @@ fn crown_shadows(proxies: bool) -> (Frame, sapphire_render::RenderStats) {
     let crown = crown(&mut harness, true);
     harness
         .renderer
-        .set_field_kinds(&[FieldKind { mesh: crown, casts_shadows: true, ring_grass: false }])
+        .set_field_kinds(&[FieldKind { mesh: crown, casts_shadows: true, ring_grass: false, impostor: None }])
         .expect("kinds");
     let roots = [Vec3::new(-0.6, 0.0, 0.0), Vec3::new(0.5, 0.0, -0.4)];
     let plants: Vec<FieldInstance> =
@@ -1276,7 +1281,12 @@ fn swaying_card_shadow(
         // A field plant at its root, scale byte 128 (1.003): the field's casters drop flutter.
         harness
             .renderer
-            .set_field_kinds(&[FieldKind { mesh: card, casts_shadows: true, ring_grass: false }])
+            .set_field_kinds(&[FieldKind {
+                mesh: card,
+                casts_shadows: true,
+                ring_grass: false,
+                impostor: None,
+            }])
             .expect("kinds");
         let plant = [FieldInstance::new(Vec3::ZERO, 0, 128, 0, 0)];
         let chunk = FieldChunk { kind: 0, roots_min: Vec3::ZERO, roots_max: Vec3::ZERO, instances: &plant };
@@ -1370,7 +1380,12 @@ fn a_field_the_inventory_declares_is_built_before_its_kinds_are_set() {
         let before = harness.renderer.stats().pipelines.first_use_builds;
         harness
             .renderer
-            .set_field_kinds(&[FieldKind { mesh: plant, casts_shadows: true, ring_grass: false }])
+            .set_field_kinds(&[FieldKind {
+                mesh: plant,
+                casts_shadows: true,
+                ring_grass: false,
+                impostor: None,
+            }])
             .expect("kinds");
         let built = harness.renderer.stats().pipelines.first_use_builds - before;
         if declared {
@@ -1400,7 +1415,7 @@ fn a_tier_change_builds_the_field_in_its_own_build_and_keeps_its_plants() {
     let plant = plant(&mut harness);
     harness
         .renderer
-        .set_field_kinds(&[FieldKind { mesh: plant, casts_shadows: true, ring_grass: false }])
+        .set_field_kinds(&[FieldKind { mesh: plant, casts_shadows: true, ring_grass: false, impostor: None }])
         .expect("kinds");
     let plants = [FieldInstance::new(Vec3::ZERO, 0, 128, 0, 0)];
     let chunk = FieldChunk { kind: 0, roots_min: Vec3::ZERO, roots_max: Vec3::ZERO, instances: &plants };
@@ -1453,7 +1468,7 @@ fn field_under_a_lamp(roots: &[Vec3], casts_shadows: bool) -> [(Frame, sapphire_
     let plant = plant(&mut harness);
     harness
         .renderer
-        .set_field_kinds(&[FieldKind { mesh: plant, casts_shadows, ring_grass: false }])
+        .set_field_kinds(&[FieldKind { mesh: plant, casts_shadows, ring_grass: false, impostor: None }])
         .expect("kinds");
     for (cell, &root) in roots.iter().enumerate() {
         let plants = [FieldInstance::new(root, 0, 255, 0, 0)];
@@ -1543,7 +1558,12 @@ fn plants_by_a_lamp(field: Option<bool>, lamp: bool) -> (Frame, sapphire_render:
     if field == Some(true) {
         harness
             .renderer
-            .set_field_kinds(&[FieldKind { mesh: plant, casts_shadows: true, ring_grass: false }])
+            .set_field_kinds(&[FieldKind {
+                mesh: plant,
+                casts_shadows: true,
+                ring_grass: false,
+                impostor: None,
+            }])
             .expect("kinds");
         let plants: Vec<FieldInstance> =
             roots.iter().map(|&root| FieldInstance::new(root, 0, 255, 0, 0)).collect();
@@ -1612,7 +1632,12 @@ fn a_near_field_plant_asks_for_finer_levels_of_its_texture() {
         let plant = plant(&mut harness);
         harness
             .renderer
-            .set_field_kinds(&[FieldKind { mesh: plant, casts_shadows: false, ring_grass: false }])
+            .set_field_kinds(&[FieldKind {
+                mesh: plant,
+                casts_shadows: false,
+                ring_grass: false,
+                impostor: None,
+            }])
             .expect("kinds");
         if let Some(root) = root {
             let plants = [FieldInstance::new(root, 0, 127, 0, 0)];
@@ -1629,4 +1654,240 @@ fn a_near_field_plant_asks_for_finer_levels_of_its_texture() {
     eprintln!("uv per pixel: near {near}, far {far}");
     assert!(near > 0.0 && near * 4.0 < far, "near {near} against far {far}: at least two levels finer");
     assert_eq!(wanted(None), None, "no plant, no read");
+}
+
+/// A far tree (M6 W16): one plant 200 m ahead, seen through a narrow lens, of a kind with an impostor atlas
+/// whose every view is a green, front-facing disc, or without one. Returns the frame, the field's counters and
+/// the pipelines the field built.
+fn far_tree(atlas: bool) -> (Frame, sapphire_render::FieldStats) {
+    let mut harness = Harness::exact();
+    harness.camera =
+        CameraData::look_at(Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, 1.0, -1.0), Vec3::Y, 0.02, 1.0, 0.05);
+    let plant = plant(&mut harness);
+    let side = 48;
+    let disc = |u: f32, v: f32| {
+        // Each view's cell is a twelfth of the side: a disc in each.
+        let (x, y) = ((u * 12.0).fract() - 0.5, (v * 12.0).fract() - 0.5);
+        x * x + y * y < 0.16
+    };
+    let albedo =
+        half_texture(&harness.gpu, side, |u, v| if disc(u, v) { [0.1, 0.6, 0.1, 1.0] } else { [0.0; 4] });
+    // The surface: the octahedral normal facing the view (0.5, 0.5 folds to +Z), full occlusion, the centre's depth.
+    let surface = half_texture(&harness.gpu, side, |_, _| [0.5, 0.5, 1.0, 0.5]);
+    let impostor = atlas.then(|| FieldImpostor {
+        albedo: albedo.view().clone(),
+        surface: surface.view().clone(),
+        size: side,
+        bytes: albedo.bytes() + surface.bytes(),
+    });
+    let kinds = [FieldKind { mesh: plant, casts_shadows: true, ring_grass: false, impostor }];
+    harness.renderer.set_field_kinds(&kinds).expect("kinds");
+    let plants = [FieldInstance::new(Vec3::new(0.0, 0.0, -200.0), 0, 255, 0, 0)];
+    let at = Vec3::from(plants[0].position);
+    let chunk = FieldChunk { kind: 0, roots_min: at, roots_max: at, instances: &plants };
+    harness.renderer.place_field_cell([0, 0], &[chunk]).expect("a cell");
+    harness.render();
+    let frame = harness.render();
+    (frame, harness.renderer.stats().foliage_field)
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn a_far_tree_with_an_atlas_draws_an_impostor_and_builds_its_one_pipeline() {
+    let (level, without) = far_tree(false);
+    let (card, with) = far_tree(true);
+    // Without an atlas: its coarsest level, bark and leaves, and no impostor pipeline.
+    assert_eq!((without.impostors, without.impostor_draws, without.atlas_bytes), (0, 0, 0), "{without:?}");
+    assert_eq!(without.draws, 2, "{without:?}");
+    // With one: a draw of one impostor in the level's place, and one pipeline more.
+    assert_eq!((with.impostors, with.impostor_draws, with.draws), (1, 1, 1), "{with:?}");
+    assert_eq!(with.plants_by_level, [0; 4], "{with:?}");
+    assert_eq!(with.atlas_bytes, 48 * 48 * 8 * 2, "{with:?}");
+    assert_eq!(with.pipelines, without.pipelines + 1, "the impostor's, alone");
+    // The card's green disc where the plant stood, and nothing drawn over the rest of the frame's black.
+    let green = (0..SIDE * SIDE).filter(|&i| {
+        let pixel = card.linear(i % SIDE, i / SIDE);
+        pixel.y > 2.0 * pixel.x && pixel.y > 2.0 * pixel.z && pixel.y > 0.01
+    });
+    assert!(green.count() > 20, "the impostor's disc is drawn");
+    let drawn = |frame: &Frame| (0..SIDE * SIDE).filter(|&i| frame.drawn(i % SIDE, i / SIDE)).count();
+    assert!(drawn(&level) > 0 && drawn(&card) > 0);
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn a_tier_change_carries_the_impostor_pipeline_and_draws_the_live_fields_atlases() {
+    let mut harness = Harness::exact();
+    harness.camera =
+        CameraData::look_at(Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, 1.0, -1.0), Vec3::Y, 0.02, 1.0, 0.05);
+    let plant = plant(&mut harness);
+    let side = 48;
+    let albedo = half_texture(&harness.gpu, side, |_, _| [0.1, 0.6, 0.1, 1.0]);
+    let surface = half_texture(&harness.gpu, side, |_, _| [0.5, 0.5, 1.0, 0.5]);
+    let impostor = Some(FieldImpostor {
+        albedo: albedo.view().clone(),
+        surface: surface.view().clone(),
+        size: side,
+        bytes: albedo.bytes() + surface.bytes(),
+    });
+    harness
+        .renderer
+        .set_field_kinds(&[FieldKind { mesh: plant, casts_shadows: true, ring_grass: false, impostor }])
+        .expect("kinds");
+    let plants = [FieldInstance::new(Vec3::new(0.0, 0.0, -200.0), 0, 255, 0, 0)];
+    let at = Vec3::from(plants[0].position);
+    let chunk = FieldChunk { kind: 0, roots_min: at, roots_max: at, instances: &plants };
+    harness.renderer.place_field_cell([0, 0], &[chunk]).expect("a cell");
+    harness.render();
+    assert_eq!(harness.renderer.stats().foliage_field.impostor_draws, 1);
+    let settings = RenderSettings { msaa: Msaa::Off, ..*harness.renderer.settings() };
+    let mut build = harness.renderer.build_tier(&harness.gpu, settings).expect("builds");
+    for _ in 0..600 {
+        if build.is_ready() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    harness.renderer.take_tier(build, None).expect("taken");
+    let builds = harness.renderer.stats().pipelines.first_use_builds;
+    let frame = harness.render();
+    let stats = harness.renderer.stats();
+    assert_eq!(stats.foliage_field.impostor_draws, 1, "the impostor stays: {:?}", stats.foliage_field);
+    assert_eq!(stats.pipelines.first_use_builds, builds, "the new tier's first frame builds nothing");
+    let green = (0..SIDE * SIDE).filter(|&i| {
+        let pixel = frame.linear(i % SIDE, i / SIDE);
+        pixel.y > 2.0 * pixel.x && pixel.y > 2.0 * pixel.z && pixel.y > 0.01
+    });
+    assert!(green.count() > 20, "the card is drawn with the live field's atlas");
+}
+
+/// A far tree turned by `yaw` (a 256th of a turn) under a sky of linear grey 0.3, its impostor atlas's every view a
+/// disc whose left half is red and right half green under a cap on its top, a clear band between cap and body. The
+/// cap is cyan on the views nearer the plant's object +Z than either x side, else blue on those from object -X and
+/// magenta on those from +X (by the view's direction, `impostor_direction`). Its surface's normal is the plant's
+/// object +X, with the sun from behind the camera (along -Z) and a shadow tint of a quarter. Returns the frame.
+fn turned_tree(yaw: u8) -> Frame {
+    let mut harness = Harness::exact();
+    harness.camera =
+        CameraData::look_at(Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, 1.0, -1.0), Vec3::Y, 0.02, 1.0, 0.05);
+    let grey = Vec3::splat(0.3);
+    harness.sky = SkyGradient { zenith: grey, horizon: grey, ground: grey };
+    harness.shadow_tint = Vec3::splat(0.25);
+    let plant = plant(&mut harness);
+    // 16 texels a view, so the cap, its clear band and the body stay apart under the bilinear tap.
+    let side = 192;
+    let albedo = half_texture(&harness.gpu, side, |u, v| {
+        let (x, y) = ((u * 12.0).fract() - 0.5, (v * 12.0).fract() - 0.5);
+        // The view's hemi-octahedral point, and its direction's x and z: `impostor_direction`'s `p.x + p.y` and
+        // `p.x - p.y`.
+        let at = |t: f32| ((t * 12.0).floor() + 0.5) / 12.0 * 2.0 - 1.0;
+        let (from_x, from_z) = (at(u) + at(v), at(u) - at(v));
+        // A cell's rows run down the view, so its top is `y < 0`.
+        match (x * x + y * y < 0.16 && !(-0.2..-0.08).contains(&y), y < -0.2, x < 0.0) {
+            (false, _, _) => [0.0; 4],
+            (true, true, _) if from_z > from_x.abs() => [0.05, 0.8, 0.8, 1.0],
+            (true, true, _) if from_x < 0.0 => [0.05, 0.05, 0.8, 1.0],
+            (true, true, _) => [0.8, 0.05, 0.8, 1.0],
+            (true, false, true) => [0.8, 0.05, 0.05, 1.0],
+            (true, false, false) => [0.05, 0.8, 0.05, 1.0],
+        }
+    });
+    // The octahedral packing of object +X, full occlusion, the centre's depth.
+    let surface = half_texture(&harness.gpu, side, |_, _| [1.0, 0.5, 1.0, 0.5]);
+    let impostor = Some(FieldImpostor {
+        albedo: albedo.view().clone(),
+        surface: surface.view().clone(),
+        size: side,
+        bytes: albedo.bytes() + surface.bytes(),
+    });
+    harness
+        .renderer
+        .set_field_kinds(&[FieldKind { mesh: plant, casts_shadows: true, ring_grass: false, impostor }])
+        .expect("kinds");
+    let plants = [FieldInstance::new(Vec3::new(0.0, 0.0, -200.0), yaw, 255, 0, 0)];
+    let at = Vec3::from(plants[0].position);
+    let chunk = FieldChunk { kind: 0, roots_min: at, roots_max: at, instances: &plants };
+    harness.renderer.place_field_cell([0, 0], &[chunk]).expect("a cell");
+    harness.render();
+    harness.render()
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn an_impostor_keeps_its_views_sides_and_turns_its_normals_with_its_yaw_over_a_grey_sky() {
+    // Red and green pixels' columns, and their summed brightness.
+    let sides = |frame: &Frame| {
+        let (mut red, mut green) = ((0.0, 0.0, 0u32), (0.0, 0.0, 0u32));
+        for i in 0..SIDE * SIDE {
+            let pixel = frame.linear(i % SIDE, i / SIDE);
+            let x = f64::from(i % SIDE);
+            if pixel.x > 2.0 * pixel.y && pixel.x > 2.0 * pixel.z {
+                red = (red.0 + x, red.1 + f64::from(pixel.x), red.2 + 1);
+            } else if pixel.y > 2.0 * pixel.x && pixel.y > 2.0 * pixel.z {
+                green = (green.0 + x, green.1 + f64::from(pixel.y), green.2 + 1);
+            }
+        }
+        (red, green)
+    };
+    // The caps' pixels by colour, blue, magenta then cyan, each its count and summed row.
+    let caps = |frame: &Frame| {
+        let (mut blue, mut magenta, mut cyan) = ((0u32, 0.0), (0u32, 0.0), (0u32, 0.0));
+        for i in 0..SIDE * SIDE {
+            let pixel = frame.linear(i % SIDE, i / SIDE);
+            let row = f64::from(i / SIDE);
+            if pixel.z > 2.0 * pixel.x && pixel.z > 2.0 * pixel.y {
+                blue = (blue.0 + 1, blue.1 + row);
+            } else if pixel.x > 2.0 * pixel.y && pixel.z > 2.0 * pixel.y && pixel.z > 0.5 * pixel.x {
+                magenta = (magenta.0 + 1, magenta.1 + row);
+            } else if pixel.y > 2.0 * pixel.x && pixel.z > 2.0 * pixel.x && pixel.z > 0.5 * pixel.y {
+                cyan = (cyan.0 + 1, cyan.1 + row);
+            }
+        }
+        (blue, magenta, cyan)
+    };
+    // The red and green pixels' mean row.
+    let body_row = |frame: &Frame| {
+        let rows: Vec<f64> = (0..SIDE * SIDE)
+            .filter(|&i| {
+                let pixel = frame.linear(i % SIDE, i / SIDE);
+                (pixel.x > 2.0 * pixel.y && pixel.x > 2.0 * pixel.z)
+                    || (pixel.y > 2.0 * pixel.x && pixel.y > 2.0 * pixel.z)
+            })
+            .map(|i| f64::from(i / SIDE))
+            .collect();
+        rows.iter().sum::<f64>() / rows.len() as f64
+    };
+    // Every yaw: the views' left halves on the screen's left (a mirrored view or flipped `right` swaps them), and
+    // the cut-out's holes showing the grey sky, never black (conventions.md's cut-out rule).
+    let mut brightness = Vec::new();
+    for yaw in [0, 64, 192] {
+        let frame = turned_tree(yaw);
+        let ((red_x, red_sum, reds), (green_x, green_sum, greens)) = sides(&frame);
+        assert!(reds > 10 && greens > 10, "yaw {yaw}: {reds} red and {greens} green pixels");
+        assert!(red_x / f64::from(reds) < green_x / f64::from(greens), "yaw {yaw}: red stands left of green");
+        // No turn leaves the eye on the plant's object +Z, cell (11, 0), so the views from +Z show, cyan-capped: a
+        // layout transposed in both the bake and the renderer reads cell (0, 11), whose view is from -Z, and loses
+        // the cyan. A quarter turn puts the eye on object -X, so the views from -X show, blue-capped; three quarters
+        // put it on +X, magenta-capped. A wrong yaw sign on the eye or a reversed cell order swaps them, and a
+        // flipped up axis puts the cap under the disc.
+        let ((blues, blue_rows), (magentas, magenta_rows), (cyans, cyan_rows)) = caps(&frame);
+        let (shown, hidden, rows) = match yaw {
+            0 => (cyans, blues + magentas, cyan_rows),
+            64 => (blues, magentas + cyans, blue_rows),
+            _ => (magentas, blues + cyans, magenta_rows),
+        };
+        assert!(
+            shown > 5 && hidden == 0,
+            "yaw {yaw}: {blues} blue, {magentas} magenta and {cyans} cyan cap pixels"
+        );
+        assert!(rows / f64::from(shown) < body_row(&frame), "yaw {yaw}: the cap stands on top");
+        let black =
+            (0..SIDE * SIDE).filter(|&i| frame.linear(i % SIDE, i / SIDE).max_element() < 0.02).count();
+        assert_eq!(black, 0, "yaw {yaw}: no black hole in the card");
+        brightness.push((red_sum + green_sum) / f64::from(reds + greens));
+    }
+    // A quarter turn takes object +X to -Z (`field_world_from_object`'s first column): away from the sun, in the
+    // shadow tint; three quarters take it to +Z, toward the sun, lit. A wrong yaw sign swaps them.
+    let (away, toward) = (brightness[1], brightness[2]);
+    assert!(toward > 2.0 * away, "lit toward the sun {toward}, shaded away {away}");
 }

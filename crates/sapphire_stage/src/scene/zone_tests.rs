@@ -2396,6 +2396,7 @@ fn a_trip_brings_the_plants_of_the_zone_it_arrives_in() {
     assert!(mesh(0).iter().all(|&id| walk.content.mesh_on_renderer(id).is_some()), "room 0's kinds' meshes");
     let first = walk.renderer.stats().foliage_field;
     assert!(first.kinds == 2 && first.plants > 0, "room 0's plants drawn: {first:?}");
+    assert!(first.atlas_bytes > 0, "room 0's tree with its impostor atlas (M6 W16): {first:?}");
     walk.field_follows_its_cells(0);
 
     // Room 1 comes under the prefetch: its foliage and its kinds' meshes read beside its look.
@@ -2428,6 +2429,9 @@ fn a_trip_brings_the_plants_of_the_zone_it_arrives_in() {
     assert!(walk.content.zone_field_kinds_in());
     assert!(mesh(1).iter().all(|&id| walk.content.mesh_on_renderer(id).is_some()), "room 1's kinds' meshes");
     assert_eq!(walk.renderer.stats().foliage_field.kinds, 2);
+    // Its tree's impostor atlas too (M6 W16): the coming look waited for it, so the arrival draws it at once.
+    let lifted = walk.renderer.stats().foliage_field;
+    assert_eq!(lifted.atlas_bytes, first.atlas_bytes, "room 1's atlas as the wipe lifts: {lifted:?}");
     walk.scene.end_arrival(&mut walk.content);
     for frame in 0..400 {
         walk.frame();
@@ -2447,6 +2451,40 @@ fn a_trip_brings_the_plants_of_the_zone_it_arrives_in() {
         "room 0's let go (its pack mounted: {mounted}; the field: {field:?})"
     );
     assert!(mesh(1).iter().all(|&id| walk.content.mesh_on_renderer(id).is_some()));
+}
+
+/// A new renderer (a device lost, or the sandbox's new tier: M6 W16) takes the zone's foliage, its kinds' meshes
+/// and its trees' impostor atlases, so its field has the atlas from its first update and draws every plant it
+/// had. No tree here stands past a level distance's last switch (the zone is 128 m, its cells held to 32 m),
+/// so none draws as an impostor: what's proved is the atlas on the new renderer, not an impostor drawn from it
+/// (the field's GPU tests draw those).
+#[test]
+#[ignore = "needs a GPU"]
+fn a_new_renderer_draws_the_zones_plants_with_their_impostor_atlases() {
+    let mut walk = Walk::foliage(SMALL, field_settings(1_000, 2), Vec3::new(16.0, 0.0, 16.0));
+    walk.settle();
+    walk.frame();
+    let before = walk.renderer.stats().foliage_field;
+    assert!(before.kinds == 2 && before.plants > 0 && before.atlas_bytes > 0, "{before:?}");
+
+    let _old = walk.content.renderer_rebuilt();
+    let mut renderer = Renderer::new(&walk.gpu, FORMAT, RenderSettings::default()).expect("renderer");
+    walk.content.character(&mut renderer, &walk.gpu).expect("the character");
+    walk.scene.set_zone_meshes(&mut walk.content, &mut renderer, &walk.gpu);
+    walk.renderer = renderer;
+    walk.scene.resend_instances();
+    walk.frame();
+    let after = walk.renderer.stats().foliage_field;
+    assert_eq!(after.kinds, before.kinds, "the kinds, set at the first update: {after:?}");
+    assert_eq!(after.atlas_bytes, before.atlas_bytes, "the tree's atlas with them: {after:?}");
+    for frame in 0..400 {
+        walk.frame();
+        if walk.content.zone_field_settled() && frame > 0 {
+            break;
+        }
+    }
+    walk.field_follows_its_cells(0);
+    assert_eq!(walk.renderer.stats().foliage_field.plants, before.plants, "every plant it had");
 }
 
 /// A capture's settle (M6 G2b's `Scene::zone_streaming_unsettled`, proved here for G2d): each reason the zone's

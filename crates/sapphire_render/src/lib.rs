@@ -1052,7 +1052,9 @@ pub use draw::{DrawRuns, RunStats};
 pub use environment::{EnvironmentSettings, EnvironmentSpecular, ProbeLookup};
 pub use fog::{FOG_LIFT_SLOTS, FOG_VOLUME_SLOTS, FogStats, FogVolumeSettings};
 pub use foliage::{FoliageSettings, LocalAir};
-pub use foliage_field::{FieldChunk, FieldError, FieldInstance, FieldKind, FieldSettings, FieldStats};
+pub use foliage_field::{
+    FieldChunk, FieldError, FieldImpostor, FieldInstance, FieldKind, FieldSettings, FieldStats,
+};
 pub use frame::{
     CameraData, CellPart, CharacterBody, CharacterDetail, CharacterFace, CharacterInstance, CharacterWeather,
     FaceExpression, FramePacket, FramePacketRing, HeadBasis, InsetCutIn, InsetView, InstanceDeltas,

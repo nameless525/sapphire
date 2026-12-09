@@ -3558,6 +3558,9 @@ impl Renderer {
                     })
                     .collect();
                 renderer.field.build_formats(&renderer.device, &renderer.pipelines, &formats);
+                // Its tree kinds' impostors' (M6 W16): one pipeline, whatever the formats, as a field's kinds
+                // with an atlas build it at their setting.
+                renderer.field.build_impostor(&renderer.device, &renderer.pipelines);
             }
         });
         self.prewarmed_keys.extend(inventory.meshes.iter().copied());

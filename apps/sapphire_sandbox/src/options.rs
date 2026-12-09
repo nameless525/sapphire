@@ -130,6 +130,7 @@ Measuring the character pixel (dev builds; never a shipping look):
   --tree-proxies on|off          Field trees cast their canopy proxies (the tier's), or their cards
   --grass on|off                 A zone's grass placed about the camera (the tier's ring), or none
   --field-spot-casters on|off    Field plants cast into spot lights' shadows (the tier's), or not
+  --tree-impostors on|off        Far field trees drawn as impostors (the tier's), or at their coarsest level
   --effect-sheets on|off         Fight's sparks and dust as N4a's placeholder sheets
   --effect-terms on|off          Those sheets on twos and the dust in banded light (needs the sheets)
   --fog-volumes 0|4|most         A zone's fog volumes a frame: none, four, or the tier's (most)
@@ -878,6 +879,10 @@ pub(crate) struct Options {
     /// lights' shadow tiles (M6 G2d, `FieldSettings::spot_casters`), the `field-spot-lights` probe's two arms.
     /// `None`, the default, is the tier's (on).
     pub field_spot_casters: Option<bool>,
+    /// `--tree-impostors on|off` (`dev` builds): whether a field tree with an impostor atlas draws impostors in
+    /// its coarsest level's place (M6 W16, `FieldSettings::impostors`), the `tree-impostors` probe's two arms.
+    /// `None`, the default, is the tier's (on).
+    pub tree_impostors: Option<bool>,
     /// `--effect-sheets on|off` (`dev` builds): `on` lays the placeholder map
     /// (`sapphire_stage::vfx::PLACEHOLDER_SHEETS`) over the library `--cues` fires (M6 N4b), so the fight's sparks
     /// and dust show N4a's painted sheets through their atlas in place of their shapes, with nothing else changed:
@@ -1555,6 +1560,7 @@ impl Options {
                 proxies: self.tree_proxies.unwrap_or(tier.foliage_field.proxies),
                 grass_ring: if self.grass == Some(false) { 0 } else { tier.foliage_field.grass_ring },
                 spot_casters: self.field_spot_casters.unwrap_or(tier.foliage_field.spot_casters),
+                impostors: self.tree_impostors.unwrap_or(tier.foliage_field.impostors),
                 ..tier.foliage_field
             },
             rain_surfaces: RainSurfaceSettings {
@@ -2942,6 +2948,19 @@ impl Options {
                         ));
                     }
                     options.field_spot_casters = Some(match value(name)?.as_str() {
+                        "on" => true,
+                        "off" => false,
+                        other => return Err(format!("{name} expects on or off, got {other:?}")),
+                    });
+                }
+                "--tree-impostors" => {
+                    if cfg!(not(feature = "dev")) {
+                        return Err(format!(
+                            "{name} prices far trees' impostors against their coarsest level, which only `dev` \
+                             builds measure (`--features dev`)"
+                        ));
+                    }
+                    options.tree_impostors = Some(match value(name)?.as_str() {
                         "on" => true,
                         "off" => false,
                         other => return Err(format!("{name} expects on or off, got {other:?}")),
@@ -6656,14 +6675,14 @@ mod tests {
     /// `--resolve-outputs`, F4's `--character-prepass`, E1's `--effects-view-test`, P7's `--half-precision`, W17a's
     /// `--temporal-upscaler`, W17b's `--upscaler metal-fx`, E3's `--probe-cell-classes` and `--measure-probe-paths`,
     /// J6b's `--draw-list`, G2a's `--foliage-field`, W13a's `--terrain`, E4's `--probe-show`, G3's `--tree-proxies`,
-    /// W15a's `--grass`, G2d's `--field-spot-casters`, J7b's `--far-proxies`, N4b's `--effect-sheets`, N5's
-    /// `--effect-terms`, N8b's `--stateless`, V2's `--fog-volumes`, W7's `--ripples`, N10's `--effects-heavy`, N6's
-    /// `--vfx-ribbons`, H3b's `--river-flow`, V3's `--darkness`, V10's `--beams`, V9's `--ambience` and Y5's
-    /// `--far-sheets`) sets its one switch in a dev build, the default is the shipping pixel, and a build without
-    /// `dev` refuses them all.
+    /// W15a's `--grass`, G2d's `--field-spot-casters`, W16's `--tree-impostors`, J7b's `--far-proxies`, N4b's
+    /// `--effect-sheets`, N5's `--effect-terms`, N8b's `--stateless`, V2's `--fog-volumes`, W7's `--ripples`, N10's
+    /// `--effects-heavy`, N6's `--vfx-ribbons`, H3b's `--river-flow`, V3's `--darkness`, V10's `--beams`, V9's
+    /// `--ambience` and Y5's `--far-sheets`) sets its one switch in a dev build, the default is the shipping
+    /// pixel, and a build without `dev` refuses them all.
     #[test]
     fn each_measure_flag_sets_its_one_switch_in_dev_builds_alone() {
-        let flags: [&[&str]; 43] = [
+        let flags: [&[&str]; 44] = [
             &["--measure-no-rim"],
             &["--measure-no-local-lights"],
             &["--measure-light-cap", "8"],
@@ -6694,6 +6713,7 @@ mod tests {
             &["--tree-proxies", "off"],
             &["--grass", "off"],
             &["--field-spot-casters", "off"],
+            &["--tree-impostors", "off"],
             &["--effect-sheets", "on", "--capture", "x.png", "--replay", "a.sreplay", "--cues"],
             &["--draw-list", "rebuild"],
             &[
@@ -6740,6 +6760,7 @@ mod tests {
                 && plain.tree_proxies.is_none()
                 && plain.grass.is_none()
                 && plain.field_spot_casters.is_none()
+                && plain.tree_impostors.is_none()
                 && !plain.effect_sheets
                 && !plain.draw_list_rebuild
                 && !plain.effect_terms
@@ -6787,6 +6808,7 @@ mod tests {
                 + usize::from(options.tree_proxies.is_some())
                 + usize::from(options.grass.is_some())
                 + usize::from(options.field_spot_casters.is_some())
+                + usize::from(options.tree_impostors.is_some())
                 + usize::from(options.effect_sheets)
                 + usize::from(options.draw_list_rebuild)
                 + usize::from(options.effect_terms)

@@ -867,7 +867,7 @@ const GROUPS: [&str; 24] = [
 /// the water's (M6 W3b, its waves M6 H1a, the sea's grid M6 H1b, running water M6 H3b), the foliage field's (M6 G2a)
 /// with the zone's cells on their way to it (M6 G2b), its trees' casters (M6 G3) and its grass ring (M6 W15a), a
 /// zone's terrain's (M6 W13a), the fog's volumes (M6 V2) and eye adaptation's (M6 V4).
-pub(crate) static COUNT_ROWS: [CountRow; 319] = [
+pub(crate) static COUNT_ROWS: [CountRow; 322] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -1352,6 +1352,10 @@ pub(crate) static COUNT_ROWS: [CountRow; 319] = [
     row(FOLIAGE_FIELD, "field chunks lit again", |c| u64::from(c.foliage_field.lights_chosen)),
     row(FOLIAGE_FIELD, "field light lists", |c| u64::from(c.foliage_field.light_lists)),
     row(FOLIAGE_FIELD, "field light lists over room", |c| u64::from(c.foliage_field.light_lists_over_room)),
+    // M6 W16: the main view's trees drawn as impostors and its impostor draws, and the kinds' atlases' bytes resident.
+    row(FOLIAGE_FIELD, "field impostors drawn", |c| u64::from(c.foliage_field.impostors)),
+    row(FOLIAGE_FIELD, "field impostor draws", |c| u64::from(c.foliage_field.impostor_draws)),
+    row(FOLIAGE_FIELD, "field atlas bytes", |c| c.foliage_field.atlas_bytes),
     // A zone's terrain (M6 W13a): the main view's patches by level (a quarter counting as a patch), the shadow
     // cascades' at their coarser levels, and its pages resident and uploaded: `bench/probes.ron`'s `terrain`. Its
     // draws are in the passes' rows (one a view, one a cascade that casts it); its quadtree's walks are the CPU

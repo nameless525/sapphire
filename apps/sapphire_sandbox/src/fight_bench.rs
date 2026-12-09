@@ -1774,6 +1774,7 @@ mod tests {
                                 || arg == "--beams"
                                 || arg == "--far-sheets"
                                 || arg.starts_with("--field-spot-casters")
+                                || arg.starts_with("--tree-impostors")
                                 || arg == "--max-encoders"
                                 || arg == "--streamer-walk"
                                 || arg == "--raise-staging"

@@ -688,7 +688,7 @@
             ),
             (
                 name: "nature-forest",
-                about: "the forest block from its overlook at its east edge and walked into (its trees, cover and grass placed in the foliage field since G2b; G3's levels and W16's impostors to come)",
+                about: "the forest block from its overlook at its east edge and walked into (its trees, cover and grass placed in the foliage field since G2b; G3's levels, and W16's impostors past the last level distance)",
                 args: ["--zone", "nature", "--time-of-day", "19.75", "--no-hot-reload", "--live-link", "off"],
                 frames: Count(3800),
                 read: [Cpu, Gpu, Counts],

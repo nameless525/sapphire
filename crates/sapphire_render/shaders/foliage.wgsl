@@ -851,3 +851,190 @@ fn vs_foliage_field_caster(
     out.material = draw.material;
     return out;
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// Tree impostors (M6 W16, `foliage_field`'s "Impostors"): a far tree drawn as one camera-facing card through the
+// field, from its kind's atlas of 12 × 12 hemi-octahedral views of its LOD0 (`sapphire_pipeline`'s
+// `bake::foliage::impostor`). The card is the square of the sphere around the mesh's bounds (the draw block's
+// frame), turned to the eye about its centre; the fragment stage reads the four views nearest the eye's
+// direction, each where the card's point falls in that view, and blends them by their nearness and coverage.
+// It lights as `shade_foliage` does, with the atlas's volume normal and occlusion: the key light through the
+// terminator and cast shadow, the ambient and the fog, so a far crown follows the hour and keeps the two-tone
+// edge. No local lights (impostors are far) and no casting (the kind's coarsest level casts). The card sways
+// with the trunk alone. Its group 3 is the atlas: the albedo with coverage in the material group's colour
+// slot, the surface (octahedral normal, occlusion, depth) in its mask slot, and a trilinear sampler in its
+// sampler slot.
+
+const IMPOSTOR_VIEWS: f32 = 12.0;
+// A card's corners, two triangles counter-clockwise from the eye.
+const IMPOSTOR_CORNERS: array<vec2<f32>, 6> = array<vec2<f32>, 6>(
+    vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(1.0, 1.0),
+    vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, 1.0),
+);
+// Coverage under this is cut out: the atlas's coverage is 0 or 1 at its base, filtered between.
+const IMPOSTOR_CUTOFF: f32 = 0.5;
+
+struct ImpostorVaryings {
+    @builtin(position) clip_position: vec4<f32>,
+    // The card's point in world space.
+    @location(0) world_position: vec3<f32>,
+    // The card's point about the frame's centre and the direction to the eye, in the plant's object axes (its yaw
+    // undone), the point over the frame's radius.
+    @location(1) card: vec3<f32>,
+    // The eye's direction is the card centre's, the same at every corner.
+    @location(2) @interpolate(flat) eye: vec3<f32>,
+    // The plant's yaw's cosine and sine, the frame's radius in metres and a view's share of the atlas's side.
+    @location(3) @interpolate(flat) yaw: vec4<f32>,
+    @location(4) @interpolate(flat) material: u32,
+}
+
+// A view's screen axes, right (level) and up, looking along `-direction`
+// (`bake::foliage::impostor::view_basis`).
+// Chosen without a branch, so the atlas's samples after it stay in uniform control flow.
+fn impostor_right(direction: vec3<f32>) -> vec3<f32> {
+    let level = length(direction.xz);
+    let right = vec3<f32>(direction.z, 0.0, -direction.x) / max(level, 1e-4);
+    return select(right, vec3<f32>(1.0, 0.0, 0.0), level < 1e-4);
+}
+
+// The direction the hemi-octahedral point `p` in [-1, 1]² decodes to, +Y up.
+fn impostor_direction(p: vec2<f32>) -> vec3<f32> {
+    let x = (p.x + p.y) * 0.5;
+    let z = (p.x - p.y) * 0.5;
+    return normalize(vec3<f32>(x, 1.0 - abs(x) - abs(z), z));
+}
+
+// `direction` (at or above the horizon) as a hemi-octahedral point in [-1, 1]².
+fn impostor_encode(direction: vec3<f32>) -> vec2<f32> {
+    let q = direction / (abs(direction.x) + abs(direction.y) + abs(direction.z));
+    return vec2<f32>(q.x + q.z, q.x - q.z);
+}
+
+// `n` from its octahedral packing in [0, 1]², folded over its -Z half.
+fn impostor_normal(packed: vec2<f32>) -> vec3<f32> {
+    let p = packed * 2.0 - 1.0;
+    var n = vec3<f32>(p, 1.0 - abs(p.x) - abs(p.y));
+    if n.z < 0.0 {
+        let folded = (1.0 - abs(n.yx)) * select(vec2<f32>(-1.0), vec2<f32>(1.0), n.xy >= vec2<f32>(0.0));
+        n = vec3<f32>(folded, n.z);
+    }
+    return normalize(n);
+}
+
+// `v` in world axes turned into the plant's object axes, its yaw `(cos, sin)` undone
+// (`field_world_from_object`'s rotation, transposed).
+fn impostor_unturn(v: vec3<f32>, yaw: vec2<f32>) -> vec3<f32> {
+    return vec3<f32>(yaw.x * v.x - yaw.y * v.z, v.y, yaw.y * v.x + yaw.x * v.z);
+}
+
+@vertex
+fn vs_foliage_impostor(
+    @builtin(vertex_index) index: u32,
+    @builtin(instance_index) plant_index: u32,
+) -> ImpostorVaryings {
+    let world_from_object = field_world_from_object(field_plant(plant_index));
+    let scale = world_from_object[1].y;
+    let yaw = vec2<f32>(world_from_object[0].x, world_from_object[2].x) / scale;
+    let radius = field_draw.position_scale.x;
+    let origin = world_from_object[3].xyz;
+    let centre = (world_from_object * vec4<f32>(field_draw.position_offset, 1.0)).xyz;
+    let to_eye = safe_normalize(view.position.xyz - centre);
+    let right = impostor_right(to_eye);
+    let up = cross(to_eye, right);
+    let corner = IMPOSTOR_CORNERS[index];
+    let across = right * corner.x + up * corner.y;
+    var world = centre + across * (radius * scale);
+    // The trunk's sway alone: its weight the corner's height over the card's, squared, as the bake's.
+    let height = saturate((world.y - origin.y) / max(2.0 * radius * scale, 1e-4));
+    let response = foliage_materials[field_draw.material].wind;
+    world += wind_offset(wind.current, world, origin, vec4<f32>(height * height, 0.0, 0.0, 0.0), response);
+    var out: ImpostorVaryings;
+    out.clip_position = view.clip_from_world * vec4<f32>(world, 1.0);
+    out.world_position = world;
+    out.card = impostor_unturn(across, yaw);
+    out.eye = impostor_unturn(to_eye, yaw);
+    out.yaw = vec4<f32>(yaw, radius * scale, field_draw.position_scale.y);
+    out.material = field_draw.material;
+    return out;
+}
+
+// What one view `cell` of the atlas holds where the card's point `card` falls in it: its albedo with coverage,
+// and its surface.
+struct ImpostorTexel {
+    albedo: vec4<f32>,
+    surface: vec4<f32>,
+}
+
+fn impostor_texel(cell: vec2<f32>, card: vec3<f32>, share: f32) -> ImpostorTexel {
+    let direction = impostor_direction((cell + 0.5) / IMPOSTOR_VIEWS * 2.0 - 1.0);
+    let right = impostor_right(direction);
+    let up = cross(direction, right);
+    let inside = saturate(vec2<f32>(dot(card, right), -dot(card, up)) * 0.5 + 0.5);
+    let uv = (cell + inside) * share;
+    var texel: ImpostorTexel;
+    texel.albedo = textureSample(base_color_map, material_sampler, uv);
+    texel.surface = textureSample(mask_map, material_sampler, uv);
+    return texel;
+}
+
+@fragment
+fn fs_foliage_impostor(in: ImpostorVaryings) -> @location(0) vec4<f32> {
+    // The four views around the eye's direction, at or above the horizon, and their weights.
+    let eye = normalize(vec3<f32>(in.eye.x, max(in.eye.y, 0.0), in.eye.z));
+    let at = (impostor_encode(eye) * 0.5 + 0.5) * IMPOSTOR_VIEWS - 0.5;
+    let base = clamp(floor(at), vec2<f32>(0.0), vec2<f32>(IMPOSTOR_VIEWS - 2.0));
+    let f = clamp(at - base, vec2<f32>(0.0), vec2<f32>(1.0));
+    let card = in.card;
+    let t00 = impostor_texel(base, card, in.yaw.w);
+    let t10 = impostor_texel(base + vec2<f32>(1.0, 0.0), card, in.yaw.w);
+    let t01 = impostor_texel(base + vec2<f32>(0.0, 1.0), card, in.yaw.w);
+    let t11 = impostor_texel(base + vec2<f32>(1.0, 1.0), card, in.yaw.w);
+    let w = vec4<f32>((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y);
+    let covered = w * vec4<f32>(t00.albedo.a, t10.albedo.a, t01.albedo.a, t11.albedo.a);
+    let coverage = covered.x + covered.y + covered.z + covered.w;
+    let share = covered / max(coverage, 1e-4);
+    let rgb = share.x * t00.albedo.rgb + share.y * t10.albedo.rgb + share.z * t01.albedo.rgb + share.w * t11.albedo.rgb;
+    let surface = share.x * t00.surface + share.y * t10.surface + share.z * t01.surface + share.w * t11.surface;
+    let object_normal = share.x * impostor_normal(t00.surface.xy) + share.y * impostor_normal(t10.surface.xy)
+        + share.z * impostor_normal(t01.surface.xy) + share.w * impostor_normal(t11.surface.xy);
+    let yaw = in.yaw.xy;
+    let o = safe_normalize(object_normal);
+    let n = vec3<f32>(yaw.x * o.x + yaw.y * o.z, o.y, yaw.x * o.z - yaw.y * o.x);
+    let occlusion = surface.z;
+
+    // Where the view's hit lies: off the card toward the eye by its depth, which the shadow and fog read.
+    let to_card = view.position.xyz - in.world_position;
+    let position = in.world_position + safe_normalize(to_card) * ((surface.w - 0.5) * 2.0 * in.yaw.z);
+    let to_camera = view.position.xyz - position;
+    let distance = length(to_camera);
+    let v = to_camera / max(distance, 1e-6);
+
+    // `shade_foliage`'s light split, from the atlas's albedo, normal and occlusion.
+    let material = in.material;
+    let shading = foliage_materials[material].shading;
+    let stylization = foliage_materials[material].distance;
+    let albedo = mix(rgb, vec3<f32>(dot(rgb, LUMINANCE)), stylization.z * distance_amount(distance, stylization));
+    let l = frame.sun_direction.xyz;
+    let n_dot_l = dot(n, l);
+    let shadow = shadow_visibility(position, n);
+    let x = occluded(n_dot_l, shadow * occlusion);
+    let width = shading.z + shading.w * distance;
+    let lit = light_step(0.0, max(width, 0.5 * fwidth(x)), x);
+    let keep = frame.shadow_tint.rgb * foliage_materials[material].shadow_tint.rgb;
+    let key = frame.sun_radiance.rgb * mix(keep, vec3<f32>(1.0), lit * wrapped(n_dot_l, shading.y));
+    var point: FoliageVaryings;
+    point.clip_position = in.clip_position;
+    point.world_position = position;
+    point.probe = vec4<f32>(0.0);
+    var color = albedo * (key + foliage_ambient(point, n, v, albedo) * occlusion);
+    if FOLIAGE_TRANSLUCENCY {
+        let translucency = foliage_materials[material].translucency;
+        let through = pow(saturate(dot(-l, v)), max(translucency.a, 1e-3));
+        let away = saturate(0.5 - 0.5 * n_dot_l);
+        color += frame.sun_radiance.rgb * translucency.rgb * (through * away * 0.6 * shadow);
+    }
+    if coverage < IMPOSTOR_CUTOFF {
+        discard;
+    }
+    return vec4<f32>(fogged(color, position, 1.0), 1.0);
+}

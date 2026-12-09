@@ -26,8 +26,9 @@
 //! [`Content::update`]: crate::content::Content::update
 
 use sapphire_assets::mesh::Mesh;
-use sapphire_assets::{AssetId, AssetServer, Handle, LoadPriority, LoadState};
-use sapphire_render::{FieldChunk, FieldInstance, FieldKind, MeshHandle, Renderer};
+use sapphire_assets::{AssetId, AssetServer, Handle, LoadPriority, LoadState, TextureAsset};
+use sapphire_render::texture::GpuTexture;
+use sapphire_render::{FieldChunk, FieldImpostor, FieldInstance, FieldKind, MeshHandle, Renderer};
 use sapphire_world::field::{FieldCellStats, FieldCells, FieldChange};
 use sapphire_zone::foliage::ScatterInstance;
 use sapphire_zone::terrain::TerrainTile;
@@ -43,6 +44,11 @@ pub(crate) struct ZoneField {
     foliage: Option<Handle<Foliage>>,
     /// Its kinds' meshes, in its kinds' order, once asked for.
     meshes: Vec<Handle<Mesh>>,
+    /// Its tree kinds' impostor atlases' textures (M6 W16), albedo then surface, kind by kind, once asked for:
+    /// whole textures, never split into streamed levels. One that isn't in any pack is left out, warned of once.
+    atlases: Vec<Handle<TextureAsset>>,
+    /// The atlases are asked for (or the coming look asked), so they're never asked for, or warned of, again.
+    atlases_asked: bool,
     /// What the field was last given the kinds of, and their meshes, held until the next kinds are set.
     leaving: Option<(Handle<Foliage>, Vec<Handle<Mesh>>)>,
     /// The kinds are to be set on the renderer at the next update.
@@ -66,9 +72,16 @@ pub(crate) struct ZoneField {
 impl ZoneField {
     /// Takes `foliage` as the zone on stage's, with its kinds' `meshes` if they're asked for already (a trip's),
     /// its kinds set at the next update, every cell held let go of: the zone opening, arriving or closing.
-    pub(crate) fn take(&mut self, foliage: Option<Handle<Foliage>>, meshes: Vec<Handle<Mesh>>) {
+    pub(crate) fn take(
+        &mut self,
+        foliage: Option<Handle<Foliage>>,
+        meshes: Vec<Handle<Mesh>>,
+        atlases: Option<Vec<Handle<TextureAsset>>>,
+    ) {
         let last = std::mem::replace(&mut self.foliage, foliage);
         let meshes = std::mem::replace(&mut self.meshes, meshes);
+        self.atlases_asked = atlases.is_some();
+        self.atlases = atlases.unwrap_or_default();
         if self.leaving.is_none() {
             self.leaving = last.map(|last| (last, meshes));
         }
@@ -100,6 +113,11 @@ impl ZoneField {
         self.foliage.as_ref().map(|foliage| (foliage, &self.meshes[..]))
     }
 
+    /// The impostor atlases held (M6 W16), for bringing them to a new renderer with the meshes.
+    pub(crate) fn atlases(&self) -> &[Handle<TextureAsset>] {
+        &self.atlases
+    }
+
     /// Asks for the foliage's kinds' meshes at `priority`, once it reads and if they aren't asked for yet, and
     /// returns what's held: none while the foliage loads or for a zone without one.
     ///
@@ -118,6 +136,24 @@ impl ZoneField {
             self.meshes = meshes?;
         }
         Ok(&self.meshes)
+    }
+
+    /// Asks for the foliage's tree kinds' impostor atlases at `priority` (M6 W16), once it reads and if they
+    /// aren't asked for yet, and returns what's held: none while the foliage loads, or for a zone without trees.
+    /// One that isn't in any pack is warned of once and left out, so its kind alone draws its coarsest level.
+    pub(crate) fn ask_atlases(
+        &mut self,
+        server: &mut AssetServer,
+        priority: LoadPriority,
+    ) -> &[Handle<TextureAsset>] {
+        if !self.atlases_asked
+            && let Some(atlases) =
+                self.foliage.as_ref().and_then(|foliage| ask_atlases(server, foliage, priority))
+        {
+            self.atlases = atlases;
+            self.atlases_asked = true;
+        }
+        &self.atlases
     }
 
     /// Whether the zone's kinds are set in the field, or it has none to set: what a trip's arrival waits for, so
@@ -156,10 +192,11 @@ impl ZoneField {
     }
 
     /// A frame of it, after the uploads: the kinds set if they're wanted and in, then the cells' changes.
-    pub(crate) fn update(
+    pub(crate) fn update<'t>(
         &mut self,
         server: &mut AssetServer,
         mesh: impl Fn(AssetId) -> Option<MeshHandle>,
+        texture: impl Fn(AssetId) -> Option<&'t GpuTexture>,
         renderer: &mut Renderer,
     ) {
         if self.kinds_wanted {
@@ -184,14 +221,39 @@ impl ZoneField {
                 self.leaving = None;
                 return;
             }
+            // Its trees' impostor atlases, on the renderer too (M6 W16); one that won't load leaves its kind
+            // drawing its coarsest level.
+            let atlases = self.ask_atlases(server, LoadPriority::High);
+            // An atlas cooks whole, never as a tail and levels, so the view the field holds is the whole texture.
+            let loading = |handle: &Handle<TextureAsset>| {
+                !matches!(server.state(handle), LoadState::Failed(_)) && texture(handle.id()).is_none()
+            };
+            if !failed && atlases.iter().any(loading) {
+                if std::mem::take(&mut self.renderer_kinds) {
+                    let _ = renderer.set_field_kinds(&[]);
+                }
+                self.leaving = None;
+                return;
+            }
             let read = self.foliage.as_ref().and_then(|foliage| server.get(foliage)).filter(|_| !failed);
             let kinds = read.map_or_else(Vec::new, |foliage| {
                 let kinds = foliage.kinds.iter().map(|kind| {
                     let id = kind.model.to_native().mesh();
+                    let impostor = kind.impostor.as_ref().and_then(|atlas| {
+                        let atlas = atlas.to_native();
+                        let (albedo, surface) = (texture(atlas.albedo)?, texture(atlas.surface)?);
+                        Some(FieldImpostor {
+                            albedo: albedo.view().clone(),
+                            surface: surface.view().clone(),
+                            size: albedo.whole().width,
+                            bytes: albedo.bytes() + surface.bytes(),
+                        })
+                    });
                     mesh(id).map(|mesh| FieldKind {
                         mesh,
                         casts_shadows: !kind.grass,
                         ring_grass: kind.grass,
+                        impostor,
                     })
                 });
                 kinds.collect::<Option<Vec<_>>>().unwrap_or_else(|| {
@@ -264,6 +326,25 @@ pub(crate) fn ask_kind_meshes(
     Some(
         ids.into_iter().map(|id| server.load_with(id, priority).map_err(|error| error.to_string())).collect(),
     )
+}
+
+/// Asks for a foliage's impostor atlases (M6 W16), each a whole texture, once it reads: a zone's load and a
+/// trip's coming look ask for them with the kinds' meshes, once. One that isn't in any pack is warned of and left
+/// out, and its kind alone draws its coarsest level.
+pub(crate) fn ask_atlases(
+    server: &mut AssetServer,
+    foliage: &Handle<Foliage>,
+    priority: LoadPriority,
+) -> Option<Vec<Handle<TextureAsset>>> {
+    let ids = server.get(foliage)?.impostor_textures();
+    let asked = ids.into_iter().filter_map(|id| match server.load_with(id, priority) {
+        Ok(handle) => Some(handle),
+        Err(error) => {
+            tracing::warn!(target: LOG_TARGET, %id, %error, "an impostor atlas can't be asked for: its kind draws its coarsest level");
+            None
+        }
+    });
+    Some(asked.collect())
 }
 
 /// A cooked plant as the field draws it: the same sixteen bytes.

@@ -730,6 +730,9 @@
 //!   probe's two arms.
 //! - `--field-spot-casters on|off`: whether the foliage field's plants cast into the spot lights' shadow tiles (M6
 //!   G2d, `on`), or into the cascades alone (`off`). Unset, the tier's: on. The `field-spot-lights` probe's two arms.
+//! - `--tree-impostors on|off`: whether a field tree with an impostor atlas (M6 W16) draws impostors in its
+//!   coarsest level's place past the tier's last level distance (`on`), or that level (`off`). Unset, the tier's:
+//!   on. The `tree-impostors` probe's two arms.
 //!
 //! The character triangles by pass (`main character triangles` and the rest) are count rows in every build.
 //!

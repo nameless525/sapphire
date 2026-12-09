@@ -471,13 +471,17 @@ fn material_bytes(base_color_map: Option<AssetId>) -> Vec<u8> {
     material.to_cooked().expect("the default material cooks").into_vec()
 }
 
+/// Texels a side of [`foliage_kinds`]' tree's impostor atlas textures: a view a texel pair, 12 a side.
+const IMPOSTOR_SIDE: u32 = 24;
+
 /// The foliage under `root` (M6 G2d), of a tree (kind 0) and a grass (kind 1), and each kind's mesh and material:
 /// an upright card a metre square (the grass's half that), standing on its root and facing +Z, with a foliage
-/// stream whose sway rises to its top, through a foliage material of the kind's own colour.
+/// stream whose sway rises to its top, through a foliage material of the kind's own colour. The tree has an
+/// impostor atlas too (M6 W16), the cook's two textures.
 fn foliage_kinds(root: AssetId) -> Vec<PackAsset> {
     use sapphire_assets::material::FoliageMaterial;
     use sapphire_assets::mesh::FoliageVertex;
-    use sapphire_zone::foliage::{CookedFoliageKind, Foliage, FoliageModel};
+    use sapphire_zone::foliage::{CookedFoliageKind, Foliage, FoliageModel, ImpostorAtlas};
     let mut assets = Vec::new();
     let mut kinds = Vec::new();
     for (kind, (name, size, colour)) in
@@ -525,7 +529,14 @@ fn foliage_kinds(root: AssetId) -> Vec<PackAsset> {
         ));
         let model = if kind == 0 { FoliageModel::Tree(mesh_id) } else { FoliageModel::Cover(mesh_id) };
         let id = sapphire_core::Name::new(name).as_u64();
-        kinds.push(CookedFoliageKind { id, name: name.into(), model, grass: kind == 1, impostor: None });
+        // The tree's impostor atlas (M6 W16): two small squares of one colour, as a cook names them.
+        let impostor = (kind == 0).then(|| ImpostorAtlas::of(root.sub_asset("foliage"), name));
+        if let Some(atlas) = impostor {
+            for (map, texture) in [(0, atlas.albedo), (1, atlas.surface)] {
+                assets.push(asset(texture, AssetKind::Texture, &texture_bytes(IMPOSTOR_SIDE, map, 0)));
+            }
+        }
+        kinds.push(CookedFoliageKind { id, name: name.into(), model, grass: kind == 1, impostor });
     }
     let foliage = Foliage { kinds, grass: String::new() }.to_cooked().expect("a synthetic foliage writes");
     assets.push(asset(root.sub_asset("foliage"), AssetKind::Foliage, &foliage));

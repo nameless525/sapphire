@@ -71,6 +71,20 @@
 //! field keeps the main pass's own depth
 //! ([`MainDepth::Own`](crate::MainDepth)): the field has no `Equal` twins.
 //!
+//! # Impostors (M6 W16)
+//!
+//! A tree kind with an impostor atlas ([`FieldImpostor`], baked by the cook: 12 × 12 hemi-octahedral views of
+//! its LOD0, albedo with coverage and surface) draws, where the tier's [`FieldSettings::impostors`] is on, a
+//! camera-facing card a plant in its coarsest level's place: in the main view, past the last of the tier's
+//! `level_distances`, with the levels' hysteresis. One instanced draw a kind (`foliage.wgsl`'s
+//! `vs_foliage_impostor`, six vertices a plant, no vertex streams), its card the square of the sphere around
+//! the mesh's bounds, blending the four views nearest the eye's direction and lit by foliage's light split
+//! with the frame's key, ambient and fog, so it follows the hour. Impostors cast nothing (the kind's coarsest
+//! level casts, its canopy proxy where proxies are on) and draw in neither the scene prepass nor a cascade. A
+//! switch pops. G2c's dithered crossfade, which ships on the desktops alone, is theirs to take the impostor
+//! switch into; Mobile-High's last level to its impostor pops by decision, as its level switches do (the W16
+//! row). Its one pipeline is built with the field's when a kind set has an atlas, and never otherwise.
+//!
 //! # What it can't yet do
 //!
 //! A level switch pops rather than crossfading by dither: G3's trees have four levels, but a
@@ -124,6 +138,13 @@ pub const LEVEL_RETURN: f32 = 0.9;
 /// The levels a field draw can choose among.
 const LEVELS: usize = crate::counts::MESH_LEVELS;
 
+/// The level a listed chunk drawn as impostors takes (M6 W16): past every mesh level, so the cap leaves its
+/// draws out first.
+const IMPOSTOR_LEVEL: u8 = LEVELS as u8;
+
+/// Views a side of an impostor atlas (`sapphire_pipeline::bake::foliage::impostor::VIEWS`).
+const IMPOSTOR_VIEWS: u32 = 12;
+
 /// One plant: its root and its packed yaw, scale, tint and flags, byte for byte the cooked
 /// `sapphire_zone::foliage::ScatterInstance` (a cooked set's instances cast to these).
 #[repr(C)]
@@ -175,7 +196,7 @@ impl FieldInstance {
 /// A kind of plant the field draws: a static mesh cooked with its foliage stream, drawing with
 /// foliage materials (submeshes of other families draw nothing here), whether it casts shadows,
 /// and whether it's the grass ring's.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FieldKind {
     pub mesh: MeshHandle,
     /// Off for grass (G6b's blades), which casts no shadow on any tier.
@@ -186,6 +207,22 @@ pub struct FieldKind {
     /// distance. Nothing refuses a kind both ring grass and casting: its casters wouldn't shrink
     /// (`vs_foliage_field_caster`), so it would cast whole in the band. The zone never sets both.
     pub ring_grass: bool,
+    /// A tree's impostor atlas (M6 W16): drawn in its coarsest level's place in the main view. `None` for
+    /// cover, or a tree without one: its coarsest level draws.
+    pub impostor: Option<FieldImpostor>,
+}
+
+/// A tree kind's impostor atlas (M6 W16, `sapphire_zone::foliage::ImpostorAtlas`), whole on the GPU: 12 × 12
+/// views of its LOD0 framed by the sphere around its mesh's bounds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FieldImpostor {
+    /// The albedo with coverage, and the surface (octahedral normal, occlusion, depth).
+    pub albedo: wgpu::TextureView,
+    pub surface: wgpu::TextureView,
+    /// Texels a side, of the cooked atlas's base: each view spans a twelfth of it, rounded down.
+    pub size: u32,
+    /// Both textures' bytes on the GPU.
+    pub bytes: u64,
 }
 
 /// One chunk of a cell: one kind's plants whose roots lie in one chunk square, and the box around
@@ -238,11 +275,14 @@ pub struct FieldSettings {
     /// Whether the kinds that cast shadows cast into the spot lights' tiles too (M6 G2d, the sandbox's
     /// `--field-spot-casters`); off, into the cascades alone.
     pub spot_casters: bool,
+    /// Whether a kind with an impostor atlas draws impostors in its coarsest level's place (M6 W16, the
+    /// sandbox's `--tree-impostors`); off, its coarsest level draws, as G3 drew it.
+    pub impostors: bool,
 }
 
 impl Default for FieldSettings {
-    /// Desktop-High's: on, levels from 40, 90 and 160 m, 150 draws, proxies cast, grass to 60 m, and the spot
-    /// tiles cast into.
+    /// Desktop-High's: on, levels from 40, 90 and 160 m, 150 draws, proxies cast, impostors past 160 m, grass
+    /// to 60 m, and the spot tiles cast into.
     fn default() -> Self {
         Self {
             enabled: true,
@@ -250,6 +290,7 @@ impl Default for FieldSettings {
             max_draws: 150,
             proxies: true,
             grass_ring: 60,
+            impostors: true,
             spot_casters: true,
         }
     }
@@ -327,6 +368,11 @@ pub struct FieldStats {
     pub lights_chosen: u32,
     pub light_lists: u32,
     pub light_lists_over_room: u32,
+    /// The main view's plants drawn as impostors (M6 W16), and its impostor draws, within the cap.
+    pub impostors: u32,
+    pub impostor_draws: u32,
+    /// The kinds' impostor atlases' bytes on the GPU (M6 W16): resident while their kinds are set.
+    pub atlas_bytes: u64,
     /// The field's pipelines built.
     pub pipelines: u32,
     /// This frame's lay-outs of every cell's plants (0 or 1: a cell placed or taken out lays out
@@ -356,9 +402,14 @@ pub(crate) struct FieldDraw {
     /// (the texture coverage's, M6 G2d).
     pub mesh: u32,
     pub near: f32,
+    /// An impostor draw's kind (M6 W16): six vertices a plant through the impostor pipeline, its atlas's group
+    /// at group 3; its block holds the kind's frame in its dequantization's place.
+    pub impostor: Option<u32>,
 }
 
-/// A field draw's record, `foliage.wgsl`'s `FieldDraw`: 64 bytes, at a dynamic offset.
+/// A field draw's record, `foliage.wgsl`'s `FieldDraw`: 64 bytes, at a dynamic offset. An impostor draw's
+/// (M6 W16) holds its frame's centre in `position_offset`, and its radius and a view's share of the atlas's
+/// side in `position_scale`'s x and y.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
 pub(crate) struct FieldDrawBlock {
@@ -445,6 +496,9 @@ struct KindDraws {
     levels: Vec<Vec<KindSubmesh>>,
     /// Its canopy proxy (M6 G3), opaque, in its leaves' material.
     proxy: Option<KindSubmesh>,
+    /// Its impostor (M6 W16): the material its cards draw in, and the frame its atlas's views look at, the
+    /// sphere around its mesh's bounds.
+    impostor: Option<(KindSubmesh, Sphere)>,
 }
 
 /// A chunk a view draws: its kind, level and plants, and its distance from the eye (an `f32`'s
@@ -573,6 +627,15 @@ struct FieldGpu {
     /// The pipelines built, and the generation of the renderer's pipelines they were built from.
     pipelines: Vec<((PositionFormat, FieldPiece), wgpu::RenderPipeline)>,
     generation: u32,
+    /// The impostor pipeline (M6 W16), built with the others where a kind has an atlas, and its layout.
+    impostor: Option<wgpu::RenderPipeline>,
+    impostor_layout: wgpu::PipelineLayout,
+    /// The impostor atlases' group layout, and each kind's group (none for a kind without an atlas), made
+    /// again when kinds are set.
+    atlas_layout: wgpu::BindGroupLayout,
+    atlas_sampler: wgpu::Sampler,
+    atlases: Vec<Option<wgpu::BindGroup>>,
+    atlases_stale: bool,
 }
 
 /// The field's pipelines a warm-up built (M6 G2b), and the generation of the mesh pipelines they were
@@ -580,6 +643,8 @@ struct FieldGpu {
 pub(crate) struct WarmedField {
     generation: u32,
     built: Vec<((PositionFormat, FieldPiece), wgpu::RenderPipeline)>,
+    /// The impostor pipeline (M6 W16), if it was lacking.
+    impostor: Option<wgpu::RenderPipeline>,
 }
 
 /// The pieces a format's field pipelines are, for `pipelines`' tier: the main pass's, the scene
@@ -637,6 +702,33 @@ pub(crate) fn group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     ];
     let label = Some("foliage field");
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label, entries: &entries })
+}
+
+/// Group 3 of the impostor pipeline (M6 W16, `foliage.wgsl`): the atlas's albedo (0) and surface (1), and its
+/// sampler (8): the slots of foliage's material group, whose globals it reads.
+pub(crate) fn atlas_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    use wgpu::ShaderStages as S;
+    let texture = |binding| wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: S::FRAGMENT,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        },
+        count: None,
+    };
+    let sampler = wgpu::BindGroupLayoutEntry {
+        binding: 8,
+        visibility: S::FRAGMENT,
+        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+        count: None,
+    };
+    let label = Some("foliage impostor atlas");
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label,
+        entries: &[texture(0), texture(1), sampler],
+    })
 }
 
 impl FieldLists {
@@ -786,10 +878,14 @@ impl FieldLists {
     }
 
     /// The reads of `draws`, as the texture coverage takes them: in a shadow view (`casting`) only the
-    /// cut-out ones, since an opaque caster (a canopy proxy among them) casts its triangles whole.
+    /// cut-out ones, since an opaque caster (a canopy proxy among them) casts its triangles whole. An
+    /// impostor's draw (M6 W16) reads none of its mesh's textures, only its atlas, which is whole and which
+    /// streaming never lowers, so it's left out.
     fn reads(draws: &[FieldDraw], casting: bool, into: &mut Vec<FieldRead>) {
         into.clear();
-        let read = draws.iter().filter(|draw| !casting || draw.coverage != Coverage::Opaque);
+        let read = draws
+            .iter()
+            .filter(|draw| draw.impostor.is_none() && (!casting || draw.coverage != Coverage::Opaque));
         into.extend(read.map(|draw| FieldRead {
             material: draw.material.index() as u32,
             mesh: draw.mesh,
@@ -823,12 +919,23 @@ impl FieldLists {
                 chunk.held = None;
             } else {
                 let held = if frame.cut { None } else { chunk.held };
-                let level = settings.level(distance, kind.levels.len(), held);
+                // A kind drawn as impostors (M6 W16) chooses among every level the tier has, its last the
+                // impostor's, whatever levels its mesh has.
+                let impostor = settings.impostors && kind.impostor.is_some();
+                let level = settings.level(distance, if impostor { LEVELS } else { kind.levels.len() }, held);
                 chunk.held = Some(level);
                 self.stats.chunks_drawn += 1;
-                self.stats.plants_by_level[usize::from(level)] += chunk.count;
+                let listed = if impostor && usize::from(level) == LEVELS - 1 {
+                    IMPOSTOR_LEVEL
+                } else {
+                    let level = level.min(kind.levels.len().max(1) as u8 - 1);
+                    self.stats.plants_by_level[usize::from(level)] += chunk.count;
+                    level
+                };
                 let (first, count, near) = (chunk.first, chunk.count, distance.to_bits());
+                // An impostor (M6 W16) reads no local light: its chunk takes the empty list, choosing none.
                 let list = match frame.lights {
+                    Some(lights) if listed == IMPOSTOR_LEVEL => lights.base,
                     Some(lights) => {
                         if chunk.lit != self.light_turn {
                             chunk.lights = choose_lights(lights.lights, &box_sphere(min, max));
@@ -846,11 +953,14 @@ impl FieldLists {
                     }
                     None => 0,
                 };
-                self.listed.push(Listed { level, kind: chunk.kind, first, count, near, list });
+                self.listed.push(Listed { level: listed, kind: chunk.kind, first, count, near, list });
             }
-            // The level its plants cast at in every cascade: the main view's, or by distance.
-            let cast = (drawable && self.kinds[chunk.kind as usize].casts_shadows)
-                .then(|| chunk.held.unwrap_or_else(|| settings.level(distance, kind.levels.len(), None)));
+            // The level its plants cast at in every cascade: the main view's, or by distance, of its mesh's
+            // levels (an impostor's plants cast its coarsest).
+            let last = kind.levels.len().max(1) as u8 - 1;
+            let cast = (drawable && self.kinds[chunk.kind as usize].casts_shadows).then(|| {
+                chunk.held.unwrap_or_else(|| settings.level(distance, kind.levels.len(), None)).min(last)
+            });
             self.cast_changed |= chunk.cast.is_some() && cast != chunk.cast;
             chunk.cast = cast;
         }
@@ -974,6 +1084,47 @@ impl FieldLists {
             }
             let run_count = self.runs.len() as u32 - first_run;
             let resolved = &self.resolved[kind as usize];
+            if level == IMPOSTOR_LEVEL {
+                let Some((submesh, frame)) = resolved.impostor else { continue };
+                if made == cap {
+                    over += 1;
+                    continue;
+                }
+                made += 1;
+                self.stats.impostors += before;
+                self.stats.impostor_draws += 1;
+                let block = self.blocks.len() as u32;
+                let share = self.kinds[kind as usize]
+                    .impostor
+                    .as_ref()
+                    .map_or(0.0, |atlas| (atlas.size / IMPOSTOR_VIEWS) as f32 / atlas.size.max(1) as f32);
+                self.blocks.push(FieldDrawBlock {
+                    position_offset: frame.center.to_array(),
+                    material: submesh.slot,
+                    position_scale: [frame.radius, share, 0.0],
+                    first_run,
+                    uv_transform: [0.0; 4],
+                    run_count,
+                    ring: 0.0,
+                    fade: GRASS_FADE,
+                    pad: 0,
+                });
+                self.draws.push(FieldDraw {
+                    block,
+                    format: resolved.format.expect("only drawable kinds are listed"),
+                    coverage: Coverage::AlphaTest,
+                    material: submesh.material,
+                    first_vertex: 0,
+                    foliage: 0,
+                    indices: 0..6,
+                    plants: before,
+                    level: (LEVELS - 1) as u8,
+                    mesh: resolved.mesh,
+                    near: f32::from_bits(near),
+                    impostor: Some(kind),
+                });
+                continue;
+            }
             let submeshes = resolved.levels.get(usize::from(level)).map_or(&[][..], Vec::as_slice);
             let proxy = resolved.proxy.filter(|_| proxies == Some(true));
             match (proxies, proxy) {
@@ -1013,6 +1164,7 @@ impl FieldLists {
                     level,
                     mesh: resolved.mesh,
                     near: f32::from_bits(near),
+                    impostor: None,
                 });
             }
         }
@@ -1035,6 +1187,25 @@ impl FoliageField {
             surfaces: pipeline_layout("foliage field", Some(layouts.frame(FrameGroup::World))),
             casters: pipeline_layout("foliage field shadow caster", None),
         };
+        let atlas_layout = layouts.field_atlas.clone();
+        let impostor_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("foliage impostor"),
+            bind_group_layouts: &[
+                Some(layouts.frame(FrameGroup::World)),
+                Some(&layouts.view),
+                Some(&group_layout),
+                Some(&atlas_layout),
+            ],
+            immediate_size: 0,
+        });
+        // Trilinear and clamped: a far card reads its atlas's filtered levels, and a view never its neighbour.
+        let atlas_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("foliage impostor atlas"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            ..Default::default()
+        });
         let alignment = u64::from(device.limits().min_uniform_buffer_offset_alignment.max(1));
         let block_stride = (size_of::<FieldDrawBlock>() as u64).next_multiple_of(alignment);
         Self {
@@ -1051,6 +1222,12 @@ impl FoliageField {
                 staging: Vec::new(),
                 pipelines: Vec::new(),
                 generation: 0,
+                impostor: None,
+                impostor_layout,
+                atlas_layout,
+                atlas_sampler,
+                atlases: Vec::new(),
+                atlases_stale: false,
             },
         }
     }
@@ -1076,6 +1253,7 @@ impl FoliageField {
         self.lists.kinds = kinds.to_vec();
         self.lists.cells.clear();
         self.lists.repack();
+        self.gpu.atlases_stale = true;
         Ok(())
     }
 
@@ -1130,6 +1308,11 @@ impl FoliageField {
     /// Whether the field has kinds whose pipelines a frame may need.
     pub(crate) fn has_kinds(&self) -> bool {
         !self.lists.kinds.is_empty()
+    }
+
+    /// Whether a kind set has an impostor atlas (M6 W16), so the impostor pipeline is built.
+    pub(crate) fn has_impostors(&self) -> bool {
+        self.lists.kinds.iter().any(|kind| kind.impostor.is_some())
     }
 
     /// What the field casts into the cascades and the spot tiles this frame, before the shadow plan
@@ -1202,7 +1385,27 @@ impl FoliageField {
         meshes: &MeshPool,
     ) -> u32 {
         let formats = self.kind_formats(meshes);
-        self.build_formats(device, pipelines, &formats)
+        let built = self.build_formats(device, pipelines, &formats);
+        built + u32::from(self.has_impostors() && self.build_impostor(device, pipelines))
+    }
+
+    /// Builds the impostor pipeline (M6 W16) if it isn't built for `pipelines`' generation; whether it built it.
+    pub(crate) fn build_impostor(&mut self, device: &wgpu::Device, pipelines: &Pipelines) -> bool {
+        if pipelines.field_generation() != self.gpu.generation {
+            self.gpu.pipelines.clear();
+            self.gpu.impostor = None;
+            self.gpu.generation = pipelines.field_generation();
+        }
+        if self.gpu.impostor.is_some() {
+            return false;
+        }
+        self.gpu.impostor = Some(pipelines.build_impostor(device, &self.gpu.impostor_layout));
+        true
+    }
+
+    /// Whether its impostor pipeline is built.
+    pub(crate) fn impostor_built(&self) -> bool {
+        self.gpu.impostor.is_some()
     }
 
     /// Builds the field's pipelines for meshes in `formats` that aren't built: for each, the main pass's,
@@ -1216,6 +1419,7 @@ impl FoliageField {
     ) -> u32 {
         if pipelines.field_generation() != self.gpu.generation {
             self.gpu.pipelines.clear();
+            self.gpu.impostor = None;
             self.gpu.generation = pipelines.field_generation();
         }
         let mut built = 0;
@@ -1243,9 +1447,9 @@ impl FoliageField {
             .collect()
     }
 
-    /// A warm-up's step for the field's pipelines in `formats` it lacks (M6 G2b), off the frame's thread:
-    /// built from `pipelines` with `ambient`, the constants the mesh pipelines will have once the warm-up's
-    /// own step is taken in, if they change. `None` if it has them all.
+    /// A warm-up's step for the field's pipelines in `formats` it lacks (M6 G2b), and its impostor pipeline
+    /// (M6 W16), off the frame's thread: built from `pipelines` with `ambient`, the constants the mesh pipelines
+    /// will have once the warm-up's own step is taken in, if they change. `None` if it has them all.
     pub(crate) fn warm(
         &self,
         device: &wgpu::Device,
@@ -1261,10 +1465,12 @@ impl FoliageField {
             .flat_map(|&format| pieces(&builder).map(move |piece| (format, piece)))
             .filter(|key| !held.iter().any(|(built, _)| built == key))
             .collect();
-        if missing.is_empty() {
+        let impostor = builder.field_generation() != self.gpu.generation || self.gpu.impostor.is_none();
+        if missing.is_empty() && !impostor {
             return None;
         }
         let (device, layouts) = (device.clone(), self.gpu.layouts.clone());
+        let impostor_layout = impostor.then(|| self.gpu.impostor_layout.clone());
         Some(Box::new(move |_, cancel| {
             let mut built = Vec::with_capacity(missing.len());
             for (format, piece) in missing {
@@ -1273,7 +1479,10 @@ impl FoliageField {
                 }
                 built.push(((format, piece), builder.build_field(&device, &layouts, format, piece)));
             }
-            WarmedField { generation: builder.field_generation(), built }
+            let impostor = impostor_layout
+                .filter(|_| !cancel.is_set())
+                .map(|layout| builder.build_impostor(&device, &layout));
+            WarmedField { generation: builder.field_generation(), built, impostor }
         }))
     }
 
@@ -1285,6 +1494,7 @@ impl FoliageField {
         }
         if self.gpu.generation != warmed.generation {
             self.gpu.pipelines.clear();
+            self.gpu.impostor = None;
             self.gpu.generation = warmed.generation;
         }
         for (key, pipeline) in warmed.built {
@@ -1292,12 +1502,16 @@ impl FoliageField {
                 self.gpu.pipelines.push((key, pipeline));
             }
         }
+        if self.gpu.impostor.is_none() {
+            self.gpu.impostor = warmed.impostor;
+        }
     }
 
     /// Takes `next`'s pipelines, built for the tier a tier change swaps in (M6 G2b), with the generation
     /// of the pipelines they were built from: the plants and buffers stay its own.
     pub(crate) fn take_pipelines(&mut self, next: &mut Self) {
         std::mem::swap(&mut self.gpu.pipelines, &mut next.gpu.pipelines);
+        std::mem::swap(&mut self.gpu.impostor, &mut next.gpu.impostor);
         std::mem::swap(&mut self.gpu.generation, &mut next.gpu.generation);
         self.gpu.group = None;
         self.gpu.bound = None;
@@ -1309,7 +1523,7 @@ impl FoliageField {
 
     /// The pipelines built.
     pub(crate) fn pipelines_built(&self) -> u32 {
-        self.gpu.pipelines.len() as u32
+        self.gpu.pipelines.len() as u32 + u32::from(self.gpu.impostor.is_some())
     }
 
     /// Whether the last prepared frame draws the field in the main view.
@@ -1346,6 +1560,13 @@ impl FoliageField {
                     resolve(record, inputs.materials, resolved);
                     resolved.mesh = kind.mesh.index() as u32;
                     resolved.reach += (inputs.margin)(record);
+                    // Drawn through its cards' material, framed by its bounds' sphere, once its pipeline is in.
+                    let cards = resolved.levels.first().and_then(|level| {
+                        let cut = level.iter().find(|submesh| submesh.coverage == Coverage::AlphaTest);
+                        cut.or(level.first()).copied()
+                    });
+                    let drawn = kind.impostor.is_some() && self.gpu.impostor.is_some();
+                    resolved.impostor = cards.filter(|_| drawn).map(|cards| (cards, record.bounds));
                 }
                 None => resolved.format = None,
             }
@@ -1366,6 +1587,8 @@ impl FoliageField {
         };
         lists.cull(&frame);
         lists.stats.cull_time = stopwatch.elapsed();
+        lists.stats.atlas_bytes =
+            lists.kinds.iter().filter_map(|kind| kind.impostor.as_ref()).map(|atlas| atlas.bytes).sum();
         self.upload(device, queue, inputs);
     }
 
@@ -1374,6 +1597,29 @@ impl FoliageField {
         let (lists, gpu) = (&mut self.lists, &mut self.gpu);
         if lists.draws.is_empty() {
             return;
+        }
+        if std::mem::take(&mut gpu.atlases_stale) {
+            let group = |atlas: &FieldImpostor| {
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("foliage impostor atlas"),
+                    layout: &gpu.atlas_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::TextureView(&atlas.albedo),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(&atlas.surface),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 8,
+                            resource: wgpu::BindingResource::Sampler(&gpu.atlas_sampler),
+                        },
+                    ],
+                })
+            };
+            gpu.atlases = lists.kinds.iter().map(|kind| kind.impostor.as_ref().map(group)).collect();
         }
         let storage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
         let plants: &[u8] = bytemuck::cast_slice(&lists.plants);
@@ -1564,7 +1810,9 @@ pub(crate) struct FieldPass<'f> {
 impl FieldPass<'_> {
     /// Whether it draws anything.
     pub(crate) fn is_empty(&self) -> bool {
-        self.draws.is_empty() || self.field.gpu.group.is_none()
+        let prepass = self.view == FieldView::Prepass;
+        let drawn = |draw: &FieldDraw| !(prepass && draw.impostor.is_some());
+        !self.draws.iter().any(drawn) || self.field.gpu.group.is_none()
     }
 
     /// Records its draws into `pass`, binding group 2 (and, but in a
@@ -1590,11 +1838,33 @@ impl FieldPass<'_> {
         let mut counts = PassCounts::default();
         let mut bound: Option<(PositionFormat, Coverage)> = None;
         let mut material: Option<MaterialHandle> = None;
+        let mut impostor_bound = false;
         for draw in self.draws {
+            // An impostor (M6 W16): the main view's alone, through its own pipeline, its atlas at group 3.
+            if let Some(kind) = draw.impostor {
+                let atlas = self.field.gpu.atlases.get(kind as usize).and_then(Option::as_ref);
+                let (Some(pipeline), Some(atlas), FieldView::Main) =
+                    (&self.field.gpu.impostor, atlas, self.view)
+                else {
+                    continue;
+                };
+                if !impostor_bound {
+                    draws.set_pipeline(pass, pipeline);
+                    (impostor_bound, bound) = (true, None);
+                }
+                pass.set_bind_group(3, atlas, &[]);
+                material = None;
+                let offset =
+                    u32::try_from(u64::from(draw.block) * self.field.gpu.block_stride).unwrap_or(u32::MAX);
+                pass.set_bind_group(2, group, &[offset]);
+                pass.draw(0..6, 0..draw.plants);
+                counts.mesh_call(draw.plants, 2, draw.level, false);
+                continue;
+            }
             if bound != Some((draw.format, draw.coverage)) {
                 let Some(pipeline) = self.field.pipeline(draw.format, piece(draw.coverage)) else { continue };
                 draws.set_pipeline(pass, pipeline);
-                bound = Some((draw.format, draw.coverage));
+                (bound, impostor_bound) = (Some((draw.format, draw.coverage)), false);
             }
             if material != Some(draw.material) {
                 let Some(record) = draws.materials.get(draw.material.index()) else { continue };

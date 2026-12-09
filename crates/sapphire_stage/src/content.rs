@@ -122,7 +122,7 @@ use sapphire_assets::voice::{self, VoiceLines};
 use sapphire_assets::{
     Asset, AssetBudgets, AssetId, AssetKind, AssetServer, AssetSlot, AssetStats, CpuResident, Handle,
     LoadError, LoadPriority, LoadState, MountError, MountState, NamedAsset, PackFile, PackSource, ReadDone,
-    Unloaded, Upload, UploadError,
+    TextureAsset, Unloaded, Upload, UploadError,
 };
 use sapphire_dialogue::Dialogue;
 #[cfg(feature = "dev")]
@@ -2006,9 +2006,10 @@ impl Content {
         if std::mem::take(&mut self.gpu.water_changed) {
             self.water_stamp += 1;
         }
-        let meshes = &self.gpu.meshes;
+        let (meshes, textures) = (&self.gpu.meshes, &self.gpu.textures);
         let mesh = |id| meshes.get(&id).map(|held| held.object.handle);
-        self.zone_field.update(&mut self.server, mesh, renderer);
+        let texture = |id| textures.get(&id).map(|held| &held.object);
+        self.zone_field.update(&mut self.server, mesh, texture, renderer);
         self.gpu.hold_whole(&self.whole_meshes);
         self.gpu.follow_levels(&mut self.server, renderer, false);
         self.gpu.follow_give_back(renderer);
@@ -3032,7 +3033,7 @@ impl Content {
                 Ok::<_, AppInitError>(foliage)
             })
             .transpose()?;
-        self.zone_field.take(foliage, Vec::new());
+        self.zone_field.take(foliage, Vec::new(), None);
         // Its kinds' meshes, which the foliage names but doesn't depend on, on the renderer before it draws.
         let meshes = self
             .zone_field
@@ -3043,6 +3044,17 @@ impl Content {
             self.server
                 .finish(mesh, |upload| assets.upload(upload, renderer, gpu))
                 .map_err(failed("foliage mesh"))?;
+        }
+        // Its trees' impostor atlases (M6 W16), on the renderer before the field draws. One that won't load is
+        // warned of and leaves its kind drawing its coarsest level, as at the field's update: never the zone's
+        // failure.
+        let atlases = self.zone_field.ask_atlases(&mut self.server, LoadPriority::Critical);
+        let assets = &mut self.gpu;
+        for atlas in atlases {
+            if let Err(error) = self.server.finish(atlas, |upload| assets.upload(upload, renderer, gpu)) {
+                let error = error.to_string();
+                tracing::warn!(target: LOG_TARGET, error, "an impostor atlas didn't load: its kind draws its coarsest level");
+            }
         }
         // A zone without reflection probes reflects its sky alone, whatever the last one had.
         self.gpu.wanted_reflections = reflections;
@@ -3077,7 +3089,7 @@ impl Content {
         reflections: Option<AssetId>,
         water: ComingWater,
         mut terrain: Option<ZoneTerrain>,
-        (foliage, meshes): (Option<Handle<Foliage>>, Vec<Handle<Mesh>>),
+        (foliage, meshes, atlases): ComingFoliage,
     ) {
         if let Some(terrain) = &mut terrain {
             // Read before the arriving zone's cells are placed: none needs placing again for them.
@@ -3092,7 +3104,7 @@ impl Content {
                 None
             }
         });
-        self.zone_field.take(foliage, meshes);
+        self.zone_field.take(foliage, meshes, atlases);
         self.gpu.wanted_grid = grid.as_ref().map(Handle::id);
         self.gpu.wanted_reflections = reflections.as_ref().map(Handle::id);
         self.gpu.covered_show = true;
@@ -3425,7 +3437,7 @@ impl Content {
 
     /// Lets go of the zone on stage's foliage: the field is cleared at the next update (M6 G2b).
     pub(crate) fn close_zone_field(&mut self) {
-        self.zone_field.take(None, Vec::new());
+        self.zone_field.take(None, Vec::new(), None);
     }
 
     /// Brings the zone on stage's foliage to `renderer`, a new one, whose field takes its kinds and every cell
@@ -3442,6 +3454,13 @@ impl Content {
                     );
             for error in finished.filter_map(Result::err) {
                 tracing::warn!(target: LOG_TARGET, %error, "a zone's foliage didn't reach the new renderer");
+            }
+        }
+        // Its impostor atlases too (M6 W16), so the field's kinds are set at the next update rather than after the
+        // re-upload's queue; one that fails leaves its kind drawing its coarsest level.
+        for atlas in self.zone_field.atlases() {
+            if let Err(error) = self.server.finish(atlas, |upload| assets.upload(upload, renderer, gpu)) {
+                tracing::warn!(target: LOG_TARGET, %error, "an impostor atlas didn't reach the new renderer");
             }
         }
         self.zone_field.renderer_changed();
@@ -8654,6 +8673,11 @@ fn plane_surface<'a>(height: f32, vertices: &'a [[f32; 5]], indices: &'a [u32]) 
 fn water_looks(water: &[DrawnWater]) -> HashMap<AssetId, BodyLook> {
     water.iter().map(|body| (body.mesh, body.look)).collect()
 }
+
+/// The foliage of a zone a trip is bringing, held in by its coming look: the foliage (M6 G2b), its kinds' meshes
+/// and their impostor atlases (M6 W16).
+pub(crate) type ComingFoliage =
+    (Option<Handle<Foliage>>, Vec<Handle<Mesh>>, Option<Vec<Handle<TextureAsset>>>);
 
 /// The water of a zone a trip is bringing (M6 W3b), asked for ahead of its arrival with the rest of its look:
 /// its surfaces, uploaded unshown as they come, the materials they name, and how each draws, which

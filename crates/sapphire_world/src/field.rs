@@ -15,7 +15,7 @@
 //!
 //! The kinds a zone keeps resident for as long as it's on stage, whatever streams: its trees
 //! ([`FoliageModel::Tree`](sapphire_zone::foliage::FoliageModel)), which W16's far layer draws past the
-//! activation radius as impostors. Until W16 bakes them nothing draws them there; the set is held and counted
+//! activation radius as impostors. Until the far layer lands nothing draws them there; the set is held and counted
 //! ([`FieldCellStats::resident_kinds`]), and the host keeps their meshes loaded with the zone's foliage.
 //!
 //! Presentation only: nothing here reaches the simulation.

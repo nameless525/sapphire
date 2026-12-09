@@ -1179,6 +1179,9 @@ pub(crate) struct Layouts {
     /// plants. Here, not the field's own, so a tier's renderer builds field pipelines the live field binds with
     /// (M6 G2b).
     pub field: wgpu::BindGroupLayout,
+    /// The impostor pipeline's group 3, a kind's atlas (M6 W16): here for the same reason, so a tier's impostor
+    /// pipeline binds the live field's atlas groups.
+    pub field_atlas: wgpu::BindGroupLayout,
 }
 
 /// `prepass.wgsl`'s `character_values_written` (M6 F4): past frame.wgsl's group 0 bindings, on a layout
@@ -1210,6 +1213,7 @@ impl Layouts {
                 }],
             ),
             field: crate::foliage_field::group_layout(device),
+            field_atlas: crate::foliage_field::atlas_layout(device),
         }
     }
 
@@ -4187,6 +4191,38 @@ impl Pipelines {
                 build_caster_of(device, target, modules, format, coverage, &layouts.casters, caster)
             }
         }
+    }
+
+    /// The foliage field's impostor pipeline (M6 W16), on `layout` (the world's frame group, the view, the field's
+    /// group 2 and an atlas's group 3): foliage's program through `vs_foliage_impostor` and `fs_foliage_impostor`,
+    /// a card's six vertices a plant and no vertex streams, alpha-tested by the atlas's coverage, with the main
+    /// pass's foliage constants and the shadows'.
+    pub(crate) fn build_impostor(
+        &self,
+        device: &wgpu::Device,
+        layout: &wgpu::PipelineLayout,
+    ) -> wgpu::RenderPipeline {
+        let target = &self.target;
+        let mut constants = SurfaceVariant::foliage(Coverage::AlphaTest).constants();
+        constants.extend(target.shadows.iter().flatten());
+        let _ = foliage_surface(target, Coverage::AlphaTest, &mut constants);
+        target.build_with(
+            device,
+            layout,
+            PassDesc {
+                name: "foliage impostor",
+                fragment: None,
+                module: &self.modules.foliage,
+                vertex_buffers: &[],
+                cull: None,
+                depth_write: true,
+                depth_compare: wgpu::CompareFunction::Greater,
+                shader_depth: false,
+                blend: None,
+                constants: &constants,
+                debug: None,
+            },
+        )
     }
 
     /// Whether the renderer's shadows are on, so foliage casts into them.

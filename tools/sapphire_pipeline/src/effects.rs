@@ -26,8 +26,8 @@ use crate::cache::Stage;
 /// document it already read changes what the cook writes for it, whatever its schema's number: a default
 /// changed, a check tightened, a value written otherwise. Fields joining version 5 (M6's effects) leave a
 /// document without them written as it was, so they bump nothing; `an_older_library_cooks_as_its_rewrite_does`
-/// and the fixtures' write-back test hold that.
-pub const IMPORTER: Stage = Stage { name: "effects library document", version: 1 };
+/// and the fixtures' write-back test hold that. 2: a force's unknown field is refused (M6 N12).
+pub const IMPORTER: Stage = Stage { name: "effects library document", version: 2 };
 
 /// The `.seffects` writer. Bump the version whenever it changes output for the same document. 2: the sheets its
 /// emitters name, beside the document (M6 N4a).

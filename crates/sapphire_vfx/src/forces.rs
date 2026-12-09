@@ -30,9 +30,11 @@ const CURL_SCALE: f32 = 0.62;
 
 /// A force on an emitter's particles, each step of their owner's clock, in the order the emitter lists them.
 /// Points and axes are in the effect's space, so they follow it where it's [placed](crate::VfxWorld::set_placement)
-/// from step to step, while the particles stay in the world.
+/// from step to step, while the particles stay in the world. A field it doesn't know is refused, as the library's
+/// other terms refuse one (M6 N12): the editor's effects pane writes an emitter's forces whole, which would drop it.
 #[derive(Reflect, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[reflect(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub enum Force {
     /// Carried by the [wind](crate::VfxWorld::set_wind): the gap between a particle's velocity and the air's
     /// closes as `e^(-response t)`, so a mote of 8 drifts with a breeze within a fraction of a second and an

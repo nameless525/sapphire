@@ -27,6 +27,19 @@ fn only(positions: &[Vec3]) -> Vec3 {
     positions[0]
 }
 
+/// M6 N12: a force's field the library doesn't know is refused, naming it, as the library's other terms are;
+/// before, it read and was dropped, and the editor's effects pane, writing an emitter's forces whole, lost it.
+#[test]
+fn a_forces_unknown_field_is_refused_by_name() {
+    let shipped = include_str!("../../default_effects.ron");
+    let known = "Wind(response: 1.5),";
+    assert_eq!(shipped.matches(known).count(), 1, "the shipped library's one wind of 1.5");
+    assert!(EffectLibrary::from_ron(shipped).is_ok());
+    let typo = shipped.replacen(known, "Wind(response: 1.5, gust: 2.0),", 1);
+    let error = EffectLibrary::from_ron(&typo).expect_err("refused").to_string();
+    assert!(error.contains("gust"), "{error}");
+}
+
 #[test]
 fn wind_carries_a_particle_toward_its_speed_and_calm_carries_none() {
     let mut world = world_of(vec![mote(vec![Force::Wind { response: 4.0 }], None)], VfxBudget::DESKTOP_LOW);

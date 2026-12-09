@@ -5016,6 +5016,7 @@
                 args: ["--lods", "off", "--look-dev", "wide", "--time-of-day", "16.5", "--tier", "desktop-high", "--ao", "off",
                        "--capture-frames", "32", "--local-air", "off", "--weather-state", "storm",
                        "--precipitation", "off"],
+                ci_seconds: (lavapipe: 43.2, warp: 128.4),
             ),
             (
                 name: "weather-storm-sky-desktop-low",
@@ -5023,6 +5024,7 @@
                 args: ["--lods", "off", "--look-dev", "wide", "--time-of-day", "16.5", "--tier", "desktop-low", "--ao", "off",
                        "--capture-frames", "32", "--local-air", "off", "--weather-state", "storm",
                        "--precipitation", "off"],
+                ci_seconds: (lavapipe: 28.9, warp: 67.2),
             ),
             (
                 name: "weather-storm-sky-mobile-high",
@@ -5030,6 +5032,7 @@
                 args: ["--lods", "off", "--look-dev", "wide", "--time-of-day", "16.5", "--tier", "mobile-high", "--ao", "off",
                        "--capture-frames", "32", "--local-air", "off", "--weather-state", "storm",
                        "--precipitation", "off"],
+                ci_seconds: (lavapipe: 66.0, warp: 65.8),
             ),
             (
                 name: "weather-storm-sky-mobile-low",
@@ -5037,6 +5040,7 @@
                 args: ["--lods", "off", "--look-dev", "wide", "--time-of-day", "16.5", "--tier", "mobile-low", "--ao", "off",
                        "--capture-frames", "32", "--local-air", "off", "--weather-state", "storm",
                        "--precipitation", "off"],
+                ci_seconds: (lavapipe: 38.2, warp: 52.3),
             ),
             // The water surface (M6 W3b) in the water garden, the first zone with water, so no scene before these
             // draws any. The pond at noon on Desktop-High from its south shore: the bed's band over the shelf, the
@@ -5138,6 +5142,7 @@
                 ticks: 240,
                 args: ["--zone", "nature", "--zone-walk", "valley", "--time-of-day", "17", "--tier", "desktop-high",
                        "--capture-frames", "32"],
+                ci_seconds: (lavapipe: 34.3, warp: 42.1),
             ),
             // The same on Desktop-Low: eight volumes, its own post and shadows.
             (
@@ -5145,6 +5150,7 @@
                 ticks: 240,
                 args: ["--zone", "nature", "--zone-walk", "valley", "--time-of-day", "17", "--tier", "desktop-low",
                        "--capture-frames", "32"],
+                ci_seconds: (lavapipe: 12.7, warp: 67.2),
             ),
             // On Mobile-High: its six nearest.
             (
@@ -5152,6 +5158,7 @@
                 ticks: 240,
                 args: ["--zone", "nature", "--zone-walk", "valley", "--time-of-day", "17", "--tier", "mobile-high",
                        "--capture-frames", "32"],
+                ci_seconds: (lavapipe: 25.6, warp: 65.7),
             ),
             // On Mobile-Low: its four nearest, each one density throughout (no falloff with height).
             (
@@ -5159,6 +5166,7 @@
                 ticks: 240,
                 args: ["--zone", "nature", "--zone-walk", "valley", "--time-of-day", "17", "--tier", "mobile-low",
                        "--capture-frames", "32"],
+                ci_seconds: (lavapipe: 43.0, warp: 51.5),
             ),
             // Rain on surfaces (M6 W7): `rain-shelter` soaked through (wetness and puddles full) in the tool's rain.
             // The yard's paving darkens and floods, the rain ringing its puddles and streaking the shelter's
@@ -5170,6 +5178,7 @@
                 args: ["--zone", "proving_ground:-24,0,25,0", "--time-of-day", "13", "--tier", "desktop-high",
                        "--ao", "off", "--capture-frames", "32", "--weather-state", "rain", "--weather", "1,1",
                        "--wet-characters", "off"],
+                ci_seconds: (lavapipe: 7.2, warp: 26.1),
             ),
             // Wet characters (M6 W9): `rain-shelter`'s frame with the weather on the character, who stands in the
             // open rain and was listed in it, so she draws soaked to the rain's density from her first frame: her
@@ -5180,6 +5189,7 @@
                 ticks: 90,
                 args: ["--zone", "proving_ground:-24,0,25,0", "--time-of-day", "13", "--tier", "desktop-high",
                        "--ao", "off", "--capture-frames", "32", "--weather-state", "rain"],
+                ci_seconds: (lavapipe: 9.1, warp: 29.3),
             ),
             // `snow-shelter`'s frame with the weather on the character: snow's white settled over what faces the
             // sky (her shoulders, her hair's crown), lit by the same split. Metal only.
@@ -5188,6 +5198,7 @@
                 ticks: 90,
                 args: ["--zone", "proving_ground:-24,0,25,0", "--time-of-day", "13", "--tier", "desktop-high",
                        "--ao", "off", "--capture-frames", "32", "--weather-state", "snow"],
+                ci_seconds: (lavapipe: 5.4, warp: 24.8),
             ),
         ],
     ),

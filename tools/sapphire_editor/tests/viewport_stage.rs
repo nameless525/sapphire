@@ -3900,7 +3900,8 @@ fn the_effects_pane_draws_a_capture_after_each_v5_edit_at_every_tier() {
 
 /// A library that draws no mesh, decal or bend, then someone else's save that does, taken (M6 T14): the pane
 /// declares what the new text draws and builds it off the frame before it draws a frame of it, so the scorch's
-/// layers draw what a capture of the new library does, with nothing built on a frame.
+/// layers, and the ice shards' particles drawn as banded meshes (M6 N7), draw what a capture of the new library
+/// does, with nothing built on a frame.
 #[test]
 #[ignore = "needs a GPU and a cook"]
 fn a_library_that_comes_to_draw_meshes_builds_them_off_the_frame() {
@@ -3943,6 +3944,13 @@ fn a_library_that_comes_to_draw_meshes_builds_them_off_the_frame() {
     let drawn = harness.state_mut().viewport().effect_counts().expect("counted");
     // The scorch's two meshes only bend what's behind them, with no colour, so they count as distortions.
     assert!(drawn.decals > 0 && drawn.distortions == 2, "{drawn:?}");
+    // And an emitter's particles drawn as meshes, in banded light (M6 N7): their instanced runs, declared with the
+    // scorch's.
+    harness.state_mut().run(Command::PickEffect("ice_shards".to_owned())).expect("an effect");
+    harness.state_mut().run(Command::EffectTime(15)).expect("a time");
+    effect_against((&mut harness, &mut view, &gpu, &painter), EFFECTS, "mesh_particles");
+    let drawn = harness.state_mut().viewport().effect_counts().expect("counted");
+    assert!(drawn.mesh_particles > 0 && drawn.mesh_runs > 0, "{drawn:?}");
     assert_eq!(view.stands(), 1);
 }
 

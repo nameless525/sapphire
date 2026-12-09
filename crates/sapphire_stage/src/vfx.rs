@@ -32,6 +32,10 @@
 //! The `ribbon-beam` show plays the shipped strips (M6 N6): `energy_ribbon`'s swirl rising beside the character,
 //! joined into a ribbon, and `arc_beam` striking from the paving behind it to a point over its shoulder.
 //!
+//! The `mesh-particles` show plays the shipped mesh particles (M6 N7): `ice_shards` bursting beside the character,
+//! its shards tumbling in banded light, closed solids each face of which takes its band, and `petal_burst` rising on
+//! the other side, its petals in banded light too ([`lay_banded_petals`]: the shipped petals are unlit).
+//!
 //! [`EffectAt`] is no show: one effect of any library, still at a time in front of the character (M6 T14,
 //! `preview`), what the editor's effects pane and `--effect` show on the look-dev stage.
 
@@ -55,7 +59,7 @@ use crate::ik::IkGround;
 pub(crate) use preview::EffectPlayer;
 pub use preview::{EffectAt, EffectPlace, MAX_TICKS, TICK_SECONDS};
 pub use sheets::{LoadedAtlas, PLACEHOLDER_SHEETS, atlas_top, lay_placeholder_sheets};
-pub use terms::{lay_banded_dust, lay_placeholder_terms};
+pub use terms::{lay_banded_dust, lay_banded_petals, lay_placeholder_terms};
 
 /// Whose clock the attacker's effects run on, and the victim's.
 const ATTACKER: OwnerId = OwnerId(1);
@@ -121,10 +125,13 @@ pub enum VfxShow {
     /// `energy_ribbon` beside the character and `arc_beam` from the paving behind it to a point over its
     /// shoulder.
     RibbonBeam,
+    /// Particles drawn as shapes (M6 N7): the shipped `ice_shards` bursting beside the character, its shards
+    /// tumbling in banded light, and `petal_burst` rising on its other side, its petals banded too.
+    MeshParticles,
 }
 
 impl VfxShow {
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 23] = [
         Self::Arc,
         Self::Hit,
         Self::Dust,
@@ -147,6 +154,7 @@ impl VfxShow {
         Self::BandedDust,
         Self::Stateless,
         Self::RibbonBeam,
+        Self::MeshParticles,
     ];
 
     pub fn name(self) -> &'static str {
@@ -173,6 +181,7 @@ impl VfxShow {
             Self::BandedDust => "banded-dust",
             Self::Stateless => "stateless",
             Self::RibbonBeam => "ribbon-beam",
+            Self::MeshParticles => "mesh-particles",
         }
     }
 
@@ -231,6 +240,13 @@ const ARC_TO: Vec3 = Vec3::new(0.2, 1.9, -0.9);
 
 /// The ticks between the `ribbon-beam` show's arcs: each strikes four times over about two thirds of a second.
 const ARC_TICKS: u32 = 36;
+
+/// Where the `mesh-particles` show's ice bursts, beside the character on the camera's left, and its petals rise,
+/// on its right (M6 N7); every [`MESH_PARTICLE_TICKS`], the petals at its tick 30 and the ice at 70, so the goldens'
+/// tick 90 shows the petals a second up and the shards a third of a second out, 48 particles, Mobile-Low's cap.
+const ICE_SPOT: Vec3 = Vec3::new(-0.85, 1.0, -1.3);
+const PETAL_SPOT: Vec3 = Vec3::new(0.8, 0.2, -0.9);
+const MESH_PARTICLE_TICKS: u32 = 120;
 
 /// The ticks a swing takes: a sixth of a second, as a light attack's strike.
 const SWING_TICKS: f32 = 10.0;
@@ -316,6 +332,8 @@ pub(crate) struct VfxPlayer {
     motes: Option<EffectId>,
     /// The ribbon and the arc, for the `ribbon-beam` show (M6 N6).
     strips: Option<[EffectId; 2]>,
+    /// The ice and the petals, for the `mesh-particles` show (M6 N7).
+    mesh_particles: Option<[EffectId; 2]>,
     /// Whether its bends draw (`--distortion`): when not, a frame has none.
     distortion: bool,
     /// Whether it lays the placeholder sheets over its library (the `sheets` show, which otherwise plays the duel).
@@ -353,6 +371,9 @@ impl VfxPlayer {
         if banded {
             lay_banded_dust(&mut library);
         }
+        if show == VfxShow::MeshParticles {
+            lay_banded_petals(&mut library);
+        }
         let effect = |name: &str| library.find(name).expect("a shipped effect");
         let (spark, sword, dust) = (effect("hit_spark"), effect("sword_trail"), effect("dust_puff"));
         let mesh = match show {
@@ -375,6 +396,7 @@ impl VfxPlayer {
             | VfxShow::Events
             | VfxShow::Stateless
             | VfxShow::RibbonBeam
+            | VfxShow::MeshParticles
             // Played as the duel, with its sheets laid, and as the dust, banded.
             | VfxShow::Sheets
             | VfxShow::BandedDust => None,
@@ -392,6 +414,8 @@ impl VfxPlayer {
         let events = (show == VfxShow::Events).then(|| [effect("spark_burst"), effect("debris_splash")]);
         let motes = (show == VfxShow::Stateless).then(|| effect("drift_motes"));
         let strips = (show == VfxShow::RibbonBeam).then(|| [effect("energy_ribbon"), effect("arc_beam")]);
+        let mesh_particles =
+            (show == VfxShow::MeshParticles).then(|| [effect("ice_shards"), effect("petal_burst")]);
         let shown_count = match show {
             VfxShow::DecalOne | VfxShow::DistortOne => 1,
             VfxShow::DecalFull => (budget.max_decals as usize).min(MAX_SHOWN_DECALS),
@@ -413,6 +437,7 @@ impl VfxPlayer {
             events,
             motes,
             strips,
+            mesh_particles,
             distortion: true,
             sheets,
             shown: [None; MAX_SHOWN_DECALS],
@@ -431,9 +456,14 @@ impl VfxPlayer {
         }
     }
 
-    /// Whether its show plays effect meshes: what the scene declares (M5 L5).
+    /// Whether its show plays effect meshes, or mesh particles (M6 N7): what the scene declares (M5 L5).
     pub(crate) fn has_meshes(&self) -> bool {
-        self.mesh.is_some()
+        self.mesh.is_some() || self.mesh_particles.is_some()
+    }
+
+    /// Whether its mesh particles may take banded light: what the scene declares (M6 N7).
+    pub(crate) fn has_banded_meshes(&self) -> bool {
+        self.world.library().has_banded_meshes()
     }
 
     /// Whether its show plays ground decals: what the scene declares (M5 L7).
@@ -575,6 +605,10 @@ impl VfxPlayer {
                 self.start_the_strips();
                 None
             }
+            VfxShow::MeshParticles if world_step > 0.0 => {
+                self.start_the_mesh_particles();
+                None
+            }
             VfxShow::Stateless if world_step > 0.0 && self.world_ticks == 0 => {
                 if let Some(motes) = self.motes {
                     self.world.spawn(motes, OwnerId::WORLD, Placement::default());
@@ -692,6 +726,17 @@ impl VfxPlayer {
         self.world.spawn(arc, OwnerId::WORLD, Placement::at(ARC_FROM).with_target(ARC_TO));
     }
 
+    /// The mesh particles' two effects (M6 N7), each once every [`MESH_PARTICLE_TICKS`]: the petals rising on the
+    /// character's right at its tick 30, and the ice bursting on its left at 70.
+    fn start_the_mesh_particles(&mut self) {
+        let Some([ice, petals]) = self.mesh_particles else { return };
+        match self.world_ticks % MESH_PARTICLE_TICKS {
+            30 => self.world.spawn(petals, OwnerId::WORLD, Placement::at(PETAL_SPOT)),
+            70 => self.world.spawn(ice, OwnerId::WORLD, Placement::at(ICE_SPOT)),
+            _ => None,
+        };
+    }
+
     /// A heavy's landing at `at` on flat ground, turned `turn` radians: its scorch, shockwave and haze.
     fn land(&mut self, at: Vec3, turn: f32) -> Option<EffectHandle> {
         let landing = self.landing?;
@@ -765,7 +810,8 @@ impl VfxPlayer {
             | VfxShow::Sheets
             | VfxShow::BandedDust
             | VfxShow::Stateless
-            | VfxShow::RibbonBeam => {}
+            | VfxShow::RibbonBeam
+            | VfxShow::MeshParticles => {}
         }
     }
 
@@ -1098,6 +1144,29 @@ mod tests {
                 assert_eq!((arc[0].base.distance(ARC_FROM) < 1e-3, arc[arc.len() - 1].base), (true, ARC_TO));
             }
             assert!(frame.sprites.iter().all(|sprite| sprite.position.distance(RIBBON_SPOT) < 1.5));
+        }
+    }
+
+    /// The mesh particles' show draws its shards and petals whole on every tier (M6 N7), at the tick the
+    /// `vfx-mesh-particles` goldens capture: 48 of them, Mobile-Low's cap, the shards round the ice's spot and the
+    /// petals round theirs, all banded, nothing dropped; and it declares the meshes and their banded variant.
+    #[test]
+    fn the_mesh_particles_show_draws_its_shards_and_petals() {
+        for budget in
+            [VfxBudget::DESKTOP_HIGH, VfxBudget::DESKTOP_LOW, VfxBudget::MOBILE_HIGH, VfxBudget::MOBILE_LOW]
+        {
+            let (player, frame) = frame_after(VfxShow::MeshParticles, budget, 90);
+            let stats = frame.stats;
+            assert_eq!(stats.effects, 2, "{budget:?}");
+            assert_eq!((stats.mesh_particles, stats.dropped_mesh_particles), (48, 0), "{budget:?}");
+            assert!(player.has_meshes() && player.has_banded_meshes() && !player.has_banded());
+            use sapphire_look::{VfxMeshParticle, VfxMeshShape};
+            let (shards, petals): (Vec<&VfxMeshParticle>, Vec<_>) =
+                frame.mesh_particles.iter().partition(|particle| particle.shape == VfxMeshShape::Shard);
+            assert_eq!((shards.len(), petals.len()), (24, 24), "{budget:?}");
+            assert!(shards.iter().all(|shard| shard.banded && shard.position.distance(ICE_SPOT) < 2.5));
+            assert!(petals.iter().all(|petal| petal.banded && petal.shape == VfxMeshShape::Petal));
+            assert!(petals.iter().all(|petal| petal.position.distance(PETAL_SPOT) < 3.0));
         }
     }
 

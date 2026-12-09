@@ -3627,6 +3627,8 @@ impl Scene {
             effect_sheets: self.vfx.as_deref().is_some_and(VfxPlayer::has_sheets),
             effect_bands: self.vfx.as_deref().is_some_and(VfxPlayer::has_banded)
                 || self.effect.as_ref().is_some_and(EffectPlayer::has_banded),
+            effect_mesh_bands: self.vfx.as_deref().is_some_and(VfxPlayer::has_banded_meshes)
+                || self.effect.as_ref().is_some_and(EffectPlayer::has_banded_meshes),
             stateless_effects: self.vfx.as_deref().is_some_and(VfxPlayer::has_stateless)
                 || effect.3
                 || self.stateless_motes,

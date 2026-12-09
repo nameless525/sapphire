@@ -939,8 +939,10 @@ fn placed_and_ambient(presentation: &ArchivedZonePresentation) -> impl Iterator<
 /// nothing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct EffectPipelines {
-    /// The sprites' banded variant, if a placed effect has an emitter in banded light (M6 N5).
+    /// The sprites' banded variant, if a placed effect has an emitter of quads in banded light (M6 N5), and the
+    /// meshes' if it has one of mesh particles (M6 N7).
     bands: bool,
+    mesh_bands: bool,
     effects: bool,
     meshes: bool,
     decals: bool,
@@ -962,11 +964,16 @@ impl EffectPipelines {
         library: &sapphire_vfx::EffectLibrary,
     ) -> Self {
         let named = names.into_iter().filter_map(|name| library.find(name).and_then(|id| library.effect(id)));
+        let banded = |emitter: &sapphire_vfx::EmitterDesc| emitter.light == sapphire_vfx::Light::Banded;
         named.fold(Self::default(), |all, effect| Self {
             bands: all.bands
-                || effect.emitters.iter().any(|emitter| emitter.light == sapphire_vfx::Light::Banded),
+                || effect.emitters.iter().any(|emitter| banded(emitter) && !emitter.render.is_mesh()),
+            mesh_bands: all.mesh_bands
+                || effect.emitters.iter().any(|emitter| banded(emitter) && emitter.render.is_mesh()),
             effects: true,
-            meshes: all.meshes || effect.meshes.iter().any(sapphire_vfx::MeshLayerDesc::has_color),
+            meshes: all.meshes
+                || effect.meshes.iter().any(sapphire_vfx::MeshLayerDesc::has_color)
+                || effect.emitters.iter().any(|emitter| emitter.render.is_mesh()),
             decals: all.decals || !effect.decals.is_empty(),
             distortion: all.distortion || effect.meshes.iter().any(|layer| layer.distortion.is_some()),
             stateless: all.stateless || effect.emitters.iter().any(sapphire_vfx::EmitterDesc::is_stateless),
@@ -975,6 +982,7 @@ impl EffectPipelines {
 
     pub(crate) fn declare(self, inventory: &mut PipelineInventory) {
         inventory.effect_bands |= self.bands;
+        inventory.effect_mesh_bands |= self.mesh_bands;
         inventory.effects |= self.effects;
         inventory.effect_meshes |= self.meshes;
         inventory.decals |= self.decals;

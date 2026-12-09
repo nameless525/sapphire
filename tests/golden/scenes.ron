@@ -2322,6 +2322,23 @@
                        "--capture-frames", "16", "--capture-step", "1", "--vfx", "ribbon-beam"],
                 ci_seconds: (lavapipe: 17.2, warp: 28.8),
             ),
+            // Mesh particles (M6 N7) at dusk: the shipped `ice_shards` bursting beside the character on the left, two
+            // dozen cyan shards of ice tumbling out of a cold flash with frost glinting among them, and `petal_burst`
+            // rising on the right, two dozen petals turning over as they're swept round, both in banded light by each
+            // face, a closed shard covering once; 48 particles, every one drawn on both tiers, and the phones draw
+            // them in the main pass.
+            (
+                name: "vfx-mesh-particles-desktop-high",
+                ticks: 90,
+                args: ["--shadow-cache", "turns", "--lods", "off", "--look-dev", "hero", "--time-of-day", "17", "--tier", "desktop-high", "--ao", "off",
+                       "--capture-frames", "16", "--capture-step", "1", "--vfx", "mesh-particles"],
+            ),
+            (
+                name: "vfx-mesh-particles-mobile-low",
+                ticks: 90,
+                args: ["--shadow-cache", "turns", "--lods", "off", "--look-dev", "hero", "--time-of-day", "17", "--tier", "mobile-low", "--ao", "off",
+                       "--capture-frames", "16", "--capture-step", "1", "--vfx", "mesh-particles"],
+            ),
             // The stateless path (M6 N8b): the shipped motes drifting about the camera, each a closed form of its
             // instance's seed and age that the GPU evaluates as it draws, captured at one tick at 60 frames a second
             // (a frame each tick) and at 30 (a frame each second tick): the two byte-identical (exit test 14, held by

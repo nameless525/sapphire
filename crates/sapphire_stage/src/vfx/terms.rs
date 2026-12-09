@@ -7,6 +7,8 @@
 //!   sheets alone.
 //! - **Banded dust** ([`lay_banded_dust`]): the dust's puffs in banded light, as shapes, grown so their bands read,
 //!   for the `banded-dust` show and the `vfx-banded-dust` golden.
+//! - **Banded petals** ([`lay_banded_petals`], M6 N7): the shipped petals, mesh particles, in banded light, for the
+//!   `mesh-particles` show and the `vfx-mesh-particles` goldens.
 
 use sapphire_vfx::{EffectLibrary, Light, Stepping};
 
@@ -36,6 +38,12 @@ pub fn lay_placeholder_terms(library: &mut EffectLibrary) -> usize {
         .iter()
         .filter(|&&(effect, emitter, _)| lay(library, (effect, emitter), Some(Stepping::Twos)))
         .count()
+}
+
+/// Lays banded light on the shipped `petal_burst`'s petals (M6 N7), the `mesh-particles` show's: mesh particles in
+/// the key light's painted bands by each face. `false`, changing nothing, if the library has no such emitter.
+pub fn lay_banded_petals(library: &mut EffectLibrary) -> bool {
+    library.find("petal_burst").is_some_and(|petals| library.set_look(petals, 0, Light::Banded, None))
 }
 
 /// How much bigger the `banded-dust` show's puffs are than the shipped ones, and how much of them shows at their

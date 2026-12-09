@@ -5845,6 +5845,46 @@
                        "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes",
                        "--no-fog-volumes"],
             ),
+            // Footprints (M6 V7): the benchmark's nature zone (its `ci` preset) in the snow at 13:00, its shares
+            // laid by the tool (`--weather`, the `nature-rain` snow arm's), walked at 3 m/s along `trail`, out east
+            // across the frozen pond's snow, whose kind takes a boot's print (grass takes none), and back west 2.5 m
+            // beside the way out. Captured 7 m into the way back, the camera
+            // behind the walker sees the trail it laid going out, off to the left: a print a metre, boots in turn
+            // either side of its line, each a hollow in the snow's own cool shade with its rim lifted, the oldest
+            // fainter, filling in under the falling snow, the newest fresh; and its latest behind its feet. A pool
+            // of 32 or more holds the whole walk's (Desktop-High's 64, Desktop-Low's 48, Mobile-High's 32);
+            // Mobile-Low's 16 only the newest, the way out's far end gone. The probe grid, reflection probes and
+            // fog volumes are pinned off, as the terrain's scenes have them; the `ocean-coast` scenes, whose walk
+            // crosses the beach's sand, pin the footprints off (`--footprints off`), and no other scene's walk
+            // crosses snow or sand. Metal only.
+            (
+                name: "footprints-snow",
+                ticks: 550,
+                args: ["--zone", "nature", "--zone-walk", "trail:3", "--time-of-day", "13", "--tier", "desktop-high",
+                       "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes",
+                       "--no-fog-volumes", "--weather-state", "snow", "--weather", "0.1,0,0.8,0,0.2"],
+            ),
+            (
+                name: "footprints-snow-desktop-low",
+                ticks: 550,
+                args: ["--zone", "nature", "--zone-walk", "trail:3", "--time-of-day", "13", "--tier", "desktop-low",
+                       "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes",
+                       "--no-fog-volumes", "--weather-state", "snow", "--weather", "0.1,0,0.8,0,0.2"],
+            ),
+            (
+                name: "footprints-snow-mobile-high",
+                ticks: 550,
+                args: ["--zone", "nature", "--zone-walk", "trail:3", "--time-of-day", "13", "--tier", "mobile-high",
+                       "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes",
+                       "--no-fog-volumes", "--weather-state", "snow", "--weather", "0.1,0,0.8,0,0.2"],
+            ),
+            (
+                name: "footprints-snow-mobile-low",
+                ticks: 550,
+                args: ["--zone", "nature", "--zone-walk", "trail:3", "--time-of-day", "13", "--tier", "mobile-low",
+                       "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes",
+                       "--no-fog-volumes", "--weather-state", "snow", "--weather", "0.1,0,0.8,0,0.2"],
+            ),
         ],
     ),
 )

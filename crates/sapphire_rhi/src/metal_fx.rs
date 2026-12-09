@@ -347,8 +347,8 @@ fn metal_usage(format: TextureFormat, usage: TextureUsages) -> u64 {
 
 /// Checks that a texture made with `given` has every Metal usage bit in `needs`.
 #[cfg_attr(
-    not(all(target_vendor = "apple", not(target_abi = "sim"))),
-    expect(dead_code, reason = "Apple's devices only")
+    not(any(test, all(target_vendor = "apple", not(target_abi = "sim")))),
+    expect(dead_code, reason = "Apple's devices and the tests only")
 )]
 fn check_usage(texture: &'static str, given: ScalerTexture, needs: u64) -> Result<(), MetalFxError> {
     if needs & !metal_usage(given.format, given.usage) == 0 {

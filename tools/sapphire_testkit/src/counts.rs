@@ -16,8 +16,8 @@
 //!   the walk, which did (an asset's late upload landed inside one walk in sixteen on an M5), aren't a row.
 //!   The table can still hold a row under a ceiling ([`CEILINGS`]), for a row that can't be made exact.
 //! - **Only what no timing moves is held.** The rows that follow the order the district's cells arrived in
-//!   (the materials and vertex buffers a pass binds, [`REPORTED`]) are in `counts.txt` and the table's header
-//!   says why, but no walk is held to them.
+//!   (the materials and vertex buffers a pass binds) and eye adaptation's offset, read back a few frames late
+//!   ([`REPORTED`]), are in `counts.txt` and the table's header says why, but no walk is held to them.
 //! - **The radius.** The `ci` district is 128 m square: the desktop tiers' 256 m place all of it at the load,
 //!   and the phones' 128 m place its far cells as the tour nears them, 32 entities a frame within a frame's
 //!   time budget. Which frame a cell lands on came out the same in every run on an M5, at loads of 14 to 19,
@@ -77,9 +77,19 @@ pub const CEILINGS: [&str; 0] = [];
 /// material only when the next draw's differ, so one more or one fewer run of the same mesh or material moves
 /// these rows with nothing else changed (one in 624 on the budget district's Mobile-Low). Draws, instances,
 /// triangles and the pipelines set, once per group drawn, don't depend on the order, and are held.
-pub const REPORTED: [(&str, &str); 2] = [
+/// Eye adaptation's offset rows (M6 V4) are read back from the GPU one to three frames late, by when a map
+/// callback fires, so which frame each drawn frame's reading is follows timing too.
+pub const REPORTED: [(&str, &str); 4] = [
     ("materials bound", "bound when the next draw's material differs, so it follows the draws' order"),
     ("vertex buffers bound", "bound when the next draw's mesh differs, so it follows the draws' order"),
+    (
+        "adaptation opened milli-ev",
+        "read back a few frames late, by when the map lands, so it follows timing",
+    ),
+    (
+        "adaptation closed milli-ev",
+        "read back a few frames late, by when the map lands, so it follows timing",
+    ),
 ];
 
 /// One walk of the lane: a zone's rail at a tier's settings and an hour.
@@ -472,7 +482,11 @@ fn header(digest: Option<&str>, mobile_digest: Option<&str>) -> Vec<String> {
             tour.extra.iter().map(|arg| format!(" {arg}")).collect::<String>()
         ));
     }
-    header.push("reported in counts.txt, not held (the order cells arrive in is timing):".to_owned());
+    header.push(
+        "reported in counts.txt, not held (each follows timing: the draws' order is the order cells arrive in, \
+         and a reading lands when its map does):"
+            .to_owned(),
+    );
     header.extend(REPORTED.iter().map(|(row, why)| format!("  {row}: {why}")));
     header
 }

@@ -248,6 +248,11 @@ pub(crate) struct Counted {
     pub stateless_particles_left_out: u32,
     pub stateless_draws: u32,
     pub stateless_bytes: u64,
+    /// Eye adaptation (M6 V4, `PostStats::adaptation` and `RenderStats::adaptation`): whether its pass ran, and its
+    /// offset from the authored exposure in thousandths of an EV, read back a few frames late, as the character
+    /// pixel's counters are.
+    pub adaptation_passes: u32,
+    pub adaptation_offset_milli_ev: i32,
     /// The world's own effects (M6 N9, `Scene::world_effect_stats`): those playing, a zone's placed effects whose
     /// places are in, and those placed effects started and stopped by their residency or their hours this frame.
     pub world_effects: u32,
@@ -591,6 +596,8 @@ impl Counted {
             dark_volumes: render.fog.dark_volumes,
             fog_lifts: render.fog.lifts_drawn,
             carried_lights: render.lights.priority,
+            adaptation_passes: u32::from(render.post.adaptation),
+            adaptation_offset_milli_ev: render.adaptation.offset_milli_ev,
             draw_list_builds: render.draw_list_builds,
             draw_list_patches: render.draw_list_patches,
             draw_records: render.draw_records_written,
@@ -745,9 +752,10 @@ const WATER: &str = "water";
 const FOLIAGE_FIELD: &str = "the foliage field";
 const TERRAIN: &str = "terrain";
 const FOG: &str = "fog";
+const ADAPTATION: &str = "eye adaptation";
 /// Every group, in the rows' order (a test holds `COUNT_ROWS` to it).
 #[cfg(test)]
-const GROUPS: [&str; 23] = [
+const GROUPS: [&str; 24] = [
     FRAME,
     PASSES,
     CULLING,
@@ -771,6 +779,7 @@ const GROUPS: [&str; 23] = [
     FOLIAGE_FIELD,
     TERRAIN,
     FOG,
+    ADAPTATION,
 ];
 
 /// What's logged, the frame's whole first, then pass by pass (spot lights' shadow tiles among them), the ambient pass's
@@ -781,8 +790,9 @@ const GROUPS: [&str; 23] = [
 /// effects world's (M6 N10), rain on surfaces (M6 W7) and wet characters (M6 W9), the storm sky's (M6 Y4), the
 /// ragdolls' (M6 A10), powered reactions' among them (M6 A12), the far world's (M6 J7), the water's (M6 W3b, its waves
 /// M6 H1a, the sea's grid M6 H1b, running water M6 H3b), the foliage field's (M6 G2a) with the zone's cells on their
-/// way to it (M6 G2b) and its trees' casters (M6 G3), a zone's terrain's (M6 W13a) and the fog's volumes (M6 V2).
-pub(crate) static COUNT_ROWS: [CountRow; 280] = [
+/// way to it (M6 G2b) and its trees' casters (M6 G3), a zone's terrain's (M6 W13a), the fog's volumes (M6 V2) and eye
+/// adaptation's (M6 V4).
+pub(crate) static COUNT_ROWS: [CountRow; 283] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -1238,6 +1248,16 @@ pub(crate) static COUNT_ROWS: [CountRow; 280] = [
     row(FOG, "dark fog volumes drawn", |c| u64::from(c.dark_volumes)),
     row(FOG, "lights lifting darkness", |c| u64::from(c.fog_lifts)),
     row(FOG, "carried lights drawn", |c| u64::from(c.carried_lights)),
+    // Eye adaptation (M6 V4): its pass, once a frame on the three tiers that have it, and its offset from the authored
+    // exposure in milli-EV, opened (into the dark) and closed (into daylight) apart, as a row counts upward. At most
+    // 750 either way (±0.75 EV).
+    row(ADAPTATION, "adaptation passes", |c| u64::from(c.adaptation_passes)),
+    row(ADAPTATION, "adaptation opened milli-ev", |c| {
+        c.adaptation_offset_milli_ev.max(0).unsigned_abs().into()
+    }),
+    row(ADAPTATION, "adaptation closed milli-ev", |c| {
+        c.adaptation_offset_milli_ev.min(0).unsigned_abs().into()
+    }),
 ];
 
 /// A frame's counts, the tick it was drawn at and the metres walked by then.

@@ -16,8 +16,10 @@
 //!
 //! The zone is [`HALF_EXTENT`] either way of the origin, in cells of [`CELL_SIZE`]: +X is east, +Z south. The
 //! water is a lake in the meadow east of the middle, a river running into it from the north and a frozen pond
-//! in the south-west, every surface at [`WATER_HEIGHT`], and since M6 H1b the sea at [`SEA_HEIGHT`], which the
-//! coast falls into at the zone's east edge, the only ground lower ([`water`]). The clearing is a flat square of ground
+//! in the south-west, every surface at [`WATER_HEIGHT`] but the river's upper reach: since M6 H3b it runs
+//! [`FALL_DROP`] higher, fast and shallow past a rock ([`RIVER_ROCK`]) and over a fall down to the rest, so its
+//! cook reads rapids, a fall and the fall's foot; and since M6 H1b the sea at [`SEA_HEIGHT`], which the coast
+//! falls into at the zone's east edge, the only ground lower ([`water`]). The clearing is a flat square of ground
 //! [`FLAT_HALF`] either way of [`CLEARING`], south-west of the lake. The player starts at its south edge
 //! facing north ([`START`]); six enemies wait in it in two rows of three, facing the way the player comes;
 //! entering its volume ([`CLEARING_EVENT`]) starts the fight, all six in one wave: the party of three against
@@ -26,8 +28,8 @@
 //! # What a body meets
 //!
 //! The terrain everywhere ([`land::terrain_field`]), and over the clearing [`colliders`], the flat ground under
-//! the fight, its top at 0, where the terrain is 0 too; [`navmesh`] is the clearing's square, a body's radius in
-//! from its edge. Trees and grass are presentation, and nothing collides with them.
+//! the fight, its top at 0, where the terrain is 0 too, and the river's rock; [`navmesh`] is the clearing's
+//! square, a body's radius in from its edge. Trees and grass are presentation, and nothing collides with them.
 
 pub mod land;
 
@@ -80,16 +82,30 @@ const BODY_RADIUS: f32 = 0.5;
 const NAV_HALF: f32 = FLAT_HALF - BODY_RADIUS;
 /// The navmesh's cell, in metres: every corner lies on it.
 const NAV_CELL: f32 = 0.5;
-/// The river's points, `(x, z, width, speed)`, from the zone's north edge south into the lake.
-const RIVER: [[f32; 4]; 7] = [
-    [180.0, -640.0, 10.0, 1.4],
-    [200.0, -480.0, 10.0, 1.4],
-    [260.0, -360.0, 12.0, 1.2],
-    [300.0, -220.0, 12.0, 1.2],
-    [380.0, -60.0, 14.0, 1.0],
-    [420.0, 60.0, 16.0, 0.8],
-    [440.0, 130.0, 16.0, 0.6],
+/// How far the river's upper reach runs over the rest of the water, in metres (M6 H3b): what its fall drops.
+pub const FALL_DROP: f32 = 4.0;
+/// The river's points, `(x, z, width, speed, rise)`, from the zone's north edge south into the lake, each
+/// `rise` metres over [`WATER_HEIGHT`]. Its upper reach narrows and quickens past [`RIVER_ROCK`], then drops
+/// [`FALL_DROP`] over 2.7 m across the ground (56°, past the 50° of a fall) and runs on as it did (M6 H3b); the
+/// four points from the rock's down lie on one line.
+const RIVER: [[f32; 5]; 10] = [
+    [180.0, -640.0, 10.0, 1.4, FALL_DROP],
+    [200.0, -480.0, 10.0, 1.4, FALL_DROP],
+    [210.0, -460.0, 8.0, 3.0, FALL_DROP],
+    [226.0, -428.0, 8.0, 3.0, FALL_DROP],
+    [227.2, -425.6, 10.0, 2.0, 0.0],
+    [260.0, -360.0, 12.0, 1.2, 0.0],
+    [300.0, -220.0, 12.0, 1.2, 0.0],
+    [380.0, -60.0, 14.0, 1.0, 0.0],
+    [420.0, 60.0, 16.0, 0.8, 0.0],
+    [440.0, 130.0, 16.0, 0.6, 0.0],
 ];
+/// The rock in the river's rapids (M6 H3b), its middle `(x, y, z)` on the upper reach's surface: a block 2 m a
+/// side standing [`RIVER_ROCK_HALF`] up and down through the surface, a closed solid the river cook reads as an
+/// obstacle, drawn by the generator as an area's stone marker is.
+pub const RIVER_ROCK: [f32; 3] = [218.9, WATER_HEIGHT + FALL_DROP, -444.5];
+/// Half the rock's extent along X, Y and Z, in metres.
+pub const RIVER_ROCK_HALF: [f32; 3] = [1.0, 1.5, 1.0];
 
 /// The clearing's encounter, by the ID the generator gives it: `nature/clearing.encounter.ron` under the benchmark.
 #[must_use]
@@ -124,7 +140,7 @@ pub fn water() -> Vec<WaterBody> {
     };
     let river = RIVER
         .iter()
-        .map(|&[x, z, width, speed]| RiverPoint { at: [x, WATER_HEIGHT, z], width, speed })
+        .map(|&[x, z, width, speed, rise]| RiverPoint { at: [x, WATER_HEIGHT + rise, z], width, speed })
         .collect();
     vec![
         body("lake", WaterShape::Lake { outline: ellipse(LAKE), height: WATER_HEIGHT }, WaterSurface::Liquid),
@@ -213,17 +229,26 @@ pub fn encounter() -> EncounterDocument {
     }
 }
 
-/// The zone's colliders: the clearing's flat ground, its top at 0.
+/// The zone's colliders: the clearing's flat ground, its top at 0, and the river's rock (M6 H3b).
 #[must_use]
 pub fn colliders() -> ColliderDocument {
     ColliderDocument {
-        colliders: vec![ColliderEntry {
-            name: "clearing_ground".to_owned(),
-            shape: ColliderShape::Box { half_extents: [FLAT_HALF, 0.5, FLAT_HALF] },
-            position: [CLEARING[0], -0.5, CLEARING[1]],
-            rotation: Rotation::None,
-            groups: vec![Group::World],
-        }],
+        colliders: vec![
+            ColliderEntry {
+                name: "clearing_ground".to_owned(),
+                shape: ColliderShape::Box { half_extents: [FLAT_HALF, 0.5, FLAT_HALF] },
+                position: [CLEARING[0], -0.5, CLEARING[1]],
+                rotation: Rotation::None,
+                groups: vec![Group::World],
+            },
+            ColliderEntry {
+                name: "river_rock".to_owned(),
+                shape: ColliderShape::Box { half_extents: RIVER_ROCK_HALF },
+                position: RIVER_ROCK,
+                rotation: Rotation::None,
+                groups: vec![Group::World],
+            },
+        ],
     }
 }
 
@@ -386,7 +411,7 @@ mod tests {
                 assert!(point[0].abs() < HALF_EXTENT[0] && point[1].abs() < HALF_EXTENT[1]);
             }
         }
-        for [x, z, width, _] in RIVER {
+        for [x, z, width, ..] in RIVER {
             assert!(clear([x, z], width * 0.5), "the river at ({x}, {z})");
             assert!(x.abs() <= HALF_EXTENT[0] && z.abs() <= HALF_EXTENT[1]);
         }

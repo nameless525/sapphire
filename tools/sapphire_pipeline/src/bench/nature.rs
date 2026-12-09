@@ -432,25 +432,29 @@ pub fn generate(dir: &Path, preset: Preset, _cook: Cook) -> Result<Vec<Source>, 
             ..MeshSettings::default()
         }),
     ));
-    let placements: Vec<Placement> = nature
+    let marker = |at: [f32; 3]| Placement {
+        id: String::new(),
+        prefab: asset_id(PART, MARKER_PREFAB),
+        at,
+        turn: 0.0,
+        rotation: None,
+        scale: [1.0; 3],
+        materials: BTreeMap::new(),
+        backdrop: false,
+        split: None,
+        colliders: Vec::new(),
+    };
+    let mut placements: Vec<Placement> = nature
         .areas
         .iter()
         .map(|area| {
             let middle = area.middle();
-            Placement {
-                id: String::new(),
-                prefab: asset_id(PART, MARKER_PREFAB),
-                at: [middle[0], land.height(middle), middle[1]],
-                turn: 0.0,
-                rotation: None,
-                scale: [1.0; 3],
-                materials: BTreeMap::new(),
-                backdrop: false,
-                split: None,
-                colliders: Vec::new(),
-            }
+            marker([middle[0], land.height(middle), middle[1]])
         })
         .collect();
+    // The river's rock (M6 H3b), drawn as the same stone block over its collider: its foot under the surface.
+    let [x, y, z] = simulation::RIVER_ROCK;
+    placements.push(marker([x, y - simulation::RIVER_ROCK_HALF[1], z]));
 
     // The simulation half, as `sapphire_synthetic_zone::nature` builds it, and the look.
     let encounter = asset_id(PART, ENCOUNTER);

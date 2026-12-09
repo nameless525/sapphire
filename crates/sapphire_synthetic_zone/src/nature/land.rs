@@ -107,23 +107,33 @@ impl Area {
 /// outline, the polygon its volume is; a river's, its banks.
 #[must_use]
 pub fn water_reach(at: [f32; 2]) -> f32 {
-    let mut reach = f32::MAX;
+    nearest_water(at).0
+}
+
+/// [`water_reach`], and the height of that body's surface there: a lake's level, or a river's surface on its
+/// nearest leg at the point's place along it, which rises over the fall's upper reach (M6 H3b).
+#[must_use]
+pub fn nearest_water(at: [f32; 2]) -> (f32, f32) {
+    let mut nearest = (f32::MAX, WATER_HEIGHT);
     for body in water() {
         let outside = match &body.shape {
-            WaterShape::Lake { outline, .. } => from_outline(at, outline),
+            WaterShape::Lake { outline, height } => (from_outline(at, outline), *height),
             WaterShape::River { points } => points
                 .windows(2)
                 .map(|leg| {
                     let (a, b) = (leg[0], leg[1]);
                     let (along, across) = segment(at, [a.at[0], a.at[2]], [b.at[0], b.at[2]]);
-                    across - (a.width + (b.width - a.width) * along) * 0.5
+                    let reach = across - (a.width + (b.width - a.width) * along) * 0.5;
+                    (reach, a.at[1] + (b.at[1] - a.at[1]) * along)
                 })
-                .fold(f32::MAX, f32::min),
-            WaterShape::Ocean { .. } => f32::MAX,
+                .fold((f32::MAX, WATER_HEIGHT), |best, leg| if leg.0 < best.0 { leg } else { best }),
+            WaterShape::Ocean { .. } => (f32::MAX, WATER_HEIGHT),
         };
-        reach = reach.min(outside);
+        if outside.0 < nearest.0 {
+            nearest = outside;
+        }
     }
-    reach
+    nearest
 }
 
 /// The land's height at `at`, in metres, before a tile's 16 bits hold it.
@@ -156,8 +166,8 @@ pub fn height(at: [f32; 2]) -> f32 {
     }
     // Under every body, a bed sloping down from its edge; beside it, a bank rising to the land: the ground meets
     // the surface at the body's edge, so no dry trench lies under a surface drawn to it.
-    let reach = water_reach(at);
-    let bed = if reach < 0.0 { WATER_HEIGHT + (0.25 * reach).max(-2.5) } else { WATER_HEIGHT + 0.1 * reach };
+    let (reach, surface) = nearest_water(at);
+    let bed = if reach < 0.0 { surface + (0.25 * reach).max(-2.5) } else { surface + 0.1 * reach };
     let wet = 1.0 - smoothstep(0.0, 30.0, reach);
     height = height + (bed - height) * wet;
     // The clearing, flat at 0 over the colliders' ground and easing into the hills past it.

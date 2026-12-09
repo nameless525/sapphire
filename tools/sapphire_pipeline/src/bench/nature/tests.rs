@@ -191,7 +191,8 @@ fn the_named_areas_are_reserved() {
     let (pond, _) = simulation::POND;
     assert!(nature.areas[4].contains(pond));
     let (_, zone) = generated(Preset::Ci);
-    assert_eq!(zone.placements.len(), nature.areas.len(), "a marker an area");
+    // And the river's rock above its fall (M6 H3b), the last.
+    assert_eq!(zone.placements.len(), nature.areas.len() + 1, "a marker an area and the rock's");
 }
 
 /// What each preset scatters: the budget's denser than `ci`'s, every tree one of the trees part's models, and

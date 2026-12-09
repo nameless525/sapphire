@@ -183,10 +183,15 @@ impl EffectPlayer {
         &self.frame
     }
 
-    /// Its world from the start: the effect spawned at its place, nothing stepped.
+    /// Its world from the start: the effect spawned at its place, nothing stepped. A wrapping stateless emitter's box
+    /// (M6 N8b) is centred on that place, where the camera's eye centres it in a zone, so it plays where the effect is
+    /// shown rather than about the origin (M6 N12). At the ground spot half the box is under the paving, and a box
+    /// wider than the shot shows only its middle.
     fn start(&mut self) {
         self.world.start_over();
-        self.handle = self.world.spawn(self.effect, OwnerId::WORLD, self.shown.place.placement());
+        let placement = self.shown.place.placement();
+        self.world.set_wrap_center(placement.position);
+        self.handle = self.world.spawn(self.effect, OwnerId::WORLD, placement);
         if let Some(handle) = self.handle {
             // The character's feet are on the paving at the world's origin.
             self.world.set_ground(handle, 0.0);
@@ -332,6 +337,20 @@ mod tests {
             EffectPlayer::new(at("hit_spark", 8), budget).expect("shipped").frame(),
             "the edit draws"
         );
+    }
+
+    /// A wrapping stateless emitter (the shipped motes) plays its box about the place it's shown at, at either
+    /// place, and its instance plays there too (M6 N12).
+    #[test]
+    fn a_wrapping_stateless_emitter_wraps_about_its_place() {
+        for place in EffectPlace::ALL {
+            let shown = EffectAt { place, ..at("drift_motes", 30) };
+            let player = EffectPlayer::new(shown, VfxBudget::DESKTOP_HIGH).expect("shipped");
+            let instance = player.frame().stateless.first().copied().expect("the motes play");
+            let there = place.placement().position;
+            assert_eq!(instance.wrap_center(), there, "{place:?}");
+            assert_eq!(instance.position(), there, "{place:?}");
+        }
     }
 
     /// A trail is swung and drawn mid-swing, and fades once its blade has gone by.

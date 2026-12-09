@@ -88,7 +88,7 @@ use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use bevy_ecs::prelude::Resource;
-use sapphire_look::{Accumulation, Rainbow, Temperature, Weather, WeatherFrame};
+use sapphire_look::{Accumulation, Rainbow, Weather, WeatherFrame};
 use sapphire_math::{Ease, Vec3};
 use sapphire_time::Stopwatch;
 use sapphire_tod::DAY_HOURS;
@@ -101,6 +101,8 @@ pub mod lightning;
 
 /// What the audio reads of the weather each frame (M6 W8a, Y3), as the stage publishes it.
 pub use sapphire_look::WeatherAudio;
+/// What falls and how cold it is (M6 W8a), as the stage reads them for the weather on its characters (M6 W9).
+pub use sapphire_look::{Precipitation, PrecipitationKind, Temperature};
 
 /// The shipped weather states' document (see [`default_weather`]).
 const PRESETS: &str = include_str!("../../../content/weather/presets.weather.ron");

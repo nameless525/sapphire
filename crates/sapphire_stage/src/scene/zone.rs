@@ -1619,8 +1619,14 @@ impl Scene {
                 }
                 None => self.shelter.clear(),
             }
+            // The water the characters' waterlines read (M6 W9).
+            let zone_id = zone.streamer.zone().id();
+            let water =
+                server.get(zone.streamer.zone()).map(|zone| (zone_id, zone.simulation.water.as_slice()));
+            self.soaking.follow_water(water);
         } else {
             self.shelter.clear();
+            self.soaking.follow_water(None);
         }
         self.follow_ambient(content);
         let stopwatch = sapphire_time::Stopwatch::start();

@@ -766,6 +766,11 @@ pub struct Scene {
     /// The tier's stateless particles drawn at most (M6 N8b), from the renderer's settings: what the motes' arm
     /// fills. Zero until a stage follows them, when the arm lays one copy.
     stateless_particles: u32,
+    /// Whether the weather wets, dusts and soaks the characters (`--wet-characters`, M6 W9): off, every character
+    /// draws dry, the path before it, which older scenes whose weather falls on a character pin.
+    wet_characters_on: bool,
+    /// The weather on each listed character, stepped every frame (M6 W9).
+    soaking: soaking::Soaking,
     /// What the audio hears of the weather this frame (M6 Y3, [`Self::sound`]): the states' keyed parameters
     /// and the air at the listener.
     weather_audio: WeatherAudio,
@@ -984,6 +989,8 @@ impl Scene {
             stateless_motes: false,
             motes: Vec::new(),
             stateless_particles: 0,
+            wet_characters_on: true,
+            soaking: soaking::Soaking::default(),
             weather_audio: WeatherAudio::default(),
             lightning: Box::default(),
             ambience_air: (0.0, 0.0, 0.0),
@@ -2874,7 +2881,8 @@ impl Scene {
     /// the characters' presets (characters keep theirs by ID), and its partial day, if it has one, laid over the
     /// whole town at full strength, as an atmosphere volume's look is wherever the camera stands in one; and its
     /// weather, if it has some, in place of the stage's own (M6 Y8): its states, their blend as the tool's and its
-    /// shares as the frame's, which a look with none gives back. Nothing is built or loaded. Fails, keeping what it
+    /// shares as the frame's, which a look with none gives back; the characters' weather settles to it at once
+    /// (M6 W9). Nothing is built or loaded. Fails, keeping what it
     /// had, on a day that isn't complete, a blend naming a state its library hasn't, or a town that isn't stood.
     pub fn set_town_look(&mut self, look: TownLook) -> Result<(), String> {
         if self.town_stand.is_none() {
@@ -2916,6 +2924,9 @@ impl Scene {
             }
             None => self.give_town_weather_back(),
         }
+        // The look's weather is laid at once, as its shares are, never weathered into: each character settles
+        // where it would have brought them (M6 W9), as a look-dev capture's first frame does.
+        self.soaking.clear();
         Ok(())
     }
 
@@ -3274,6 +3285,15 @@ impl Scene {
         self.precipitation_on = on;
     }
 
+    /// Lets the weather wet the characters, dust them with snow and soak them below a waterline, or none
+    /// (`--wet-characters off`, M6 W9): off, every character draws dry, the frame before it exactly.
+    pub fn set_wet_characters(&mut self, on: bool) {
+        self.wet_characters_on = on;
+        if !on {
+            self.soaking.clear();
+        }
+    }
+
     /// Whether rain or snow may fall in this scene's frames (M6 W6): the weather's tool, override or plan (the
     /// zone's, or the stage's) may show a state that lets them, and they're on. What it declares the
     /// precipitation pipeline by; a trip into a zone where they may fall declares it as the zone comes.
@@ -3413,6 +3433,8 @@ impl Scene {
         let precipitation_on = self.precipitation_on;
         let storm_sky_on = self.storm_sky_on;
         let shelter = self.shelter.map().cloned();
+        // What falls on the characters (M6 W9): the layers drawn, none with them off.
+        let mut falling = soaking::Falling::default();
         let view_cut = &mut self.view_cut;
         let weather_system = &mut self.weather_system;
         let weather_audio = &mut self.weather_audio;
@@ -3548,6 +3570,7 @@ impl Scene {
                 packet.precipitation.layers = weather_frame.precipitation;
                 packet.precipitation.shelter = shelter;
                 packet.precipitation.rings = weather_frame.environment.rings;
+                falling = soaking::Falling::of(&weather_frame.precipitation, weather_frame.temperature);
             }
             // The effects gameplay pushed, over whatever post's look is (M1 P3).
             packet.post.effects = effects.resolve(alpha);
@@ -3570,6 +3593,10 @@ impl Scene {
         let scene_figure = self.figure;
         let (fade, drive, close_up) = (self.fade, self.drive, self.close_up);
         let (character_lods, scene_character) = (self.character_lods, self.character);
+        // The weather on the characters (M6 W9), stepped on the world's clock about the shelter the frame's
+        // rain stops at.
+        let soaking = self.wet_characters_on.then_some(&mut self.soaking);
+        let shelter = self.shelter.map();
         #[cfg(feature = "samples")]
         let face_layout = self.face_layout;
         let (mut extract, time_of_day, rigs, characters, heads) = self
@@ -3583,6 +3610,10 @@ impl Scene {
         if let Some(camera) = packet.main_view().map(|view| view.camera) {
             let frame = time_of_day.frame();
             let listed = packet.characters.len();
+            let mut soaking = soaking;
+            if let Some(soaking) = soaking.as_deref_mut() {
+                soaking.begin(packet.time_seconds);
+            }
             for (entity, character, transform, key, figure, near, ambient, levels) in &characters {
                 let figure = figure.copied().unwrap_or(scene_figure);
                 let head = transform.0.transform_point3(character.head);
@@ -3621,8 +3652,16 @@ impl Scene {
                 };
                 let body = body.with_detail(detail);
                 let opacity = fade.opacity(camera.position, &body, near);
-                // Its face's expressions' material binds over the scene's drive (M6 A21).
-                let drive = MaterialDrive { binds: figure.binds, ..drive };
+                // Its face's expressions' material binds over the scene's drive (M6 A21), and the weather on it
+                // (M6 W9).
+                let feet = transform.0.transform_point3(figure.feet);
+                let weather = match soaking.as_deref_mut() {
+                    Some(soaking) => {
+                        soaking.weather(entity, (head, feet), falling, shelter.map(|map| &**map), zone_stand)
+                    }
+                    None => drive.weather,
+                };
+                let drive = MaterialDrive { binds: figure.binds, weather, ..drive };
                 packet.characters.push(CharacterInstance {
                     id: extract::instance_id(entity),
                     lighting,
@@ -3631,6 +3670,9 @@ impl Scene {
                     opacity,
                     drive,
                 });
+            }
+            if let Some(soaking) = soaking {
+                soaking.end();
             }
             // What fades with its holder takes the holder's opacity, once every holder's is known: the
             // query lists them in the same order again, so nothing is gathered.
@@ -3934,6 +3976,8 @@ pub use ambient::{AmbientCap, AmbientPerson, AmbientStats, ambient_cap};
 mod layout;
 // The shelter about the camera (M6 W6).
 mod shelter;
+// The weather on the characters (M6 W9).
+mod soaking;
 pub use layout::{LaidOut, Layout};
 mod zone;
 pub use zone::{
@@ -4094,6 +4138,31 @@ mod tests {
             .expect_err("refused");
         assert!(why.contains("names a state"), "{why}");
         given_back(&scene, "a refused blend");
+    }
+
+    /// A look set outright (the weather pane's scrub, M6 Y8) lays its weather at once, as it lays its shares: the
+    /// characters' weather settles where the new weather brings them on the next frame, never weathered into from
+    /// the last look's over the world's clock (M6 W9), as a look-dev capture's first frame settles them.
+    #[test]
+    fn a_town_look_settles_the_characters_weather_at_once() {
+        let mut scene = scene();
+        scene.town_stand = Some(Vec3::ZERO);
+        let hero = Entity::from_raw_u32(7).expect("an index");
+        let rain = soaking::Falling { rain: 1.0, snow: 0.0 };
+        let frame = |scene: &mut Scene, seconds: f64, falling| {
+            scene.soaking.begin(seconds);
+            let drawn = scene.soaking.weather(hero, (Vec3::Y, Vec3::ZERO), falling, None, Vec3::ZERO);
+            scene.soaking.end();
+            drawn.wetness
+        };
+        // Dry in the morning, then a frame into the rain with no time between: kept, it stays dry.
+        assert_eq!(frame(&mut scene, 1.0, soaking::Falling::default()), 0.0);
+        assert_eq!(frame(&mut scene, 1.0, rain), 0.0, "weathered into over no time");
+        // A look set outright: the next frame settles it in the rain at once.
+        assert_eq!(frame(&mut scene, 2.0, soaking::Falling::default()), 0.0);
+        scene.set_town_look(TownLook::default()).expect("a look");
+        assert_eq!(scene.soaking.kept(), 0, "forgotten");
+        assert_eq!(frame(&mut scene, 2.0, rain), 1.0, "settled in the rain");
     }
 
     #[test]

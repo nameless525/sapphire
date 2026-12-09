@@ -1,18 +1,19 @@
 //! Version 24 of the cooked zone (M6 V2), frozen, read for one release after version 25 (cooker rule 2): the
-//! same halves with surfaces that name no terrain layer's kind (M6 W13b's `layers`). Versions 18 to 23 wrote the
-//! same surfaces, so their readers share [`SurfacesV24`].
+//! same halves with surfaces that name no terrain layer's kind (M6 W13b's `layers`), and with its lights and fog
+//! volumes as version 25 wrote them ([`LightV25`], [`FogVolumeV25`]). Versions 18 to 23 wrote the same surfaces,
+//! so their readers share [`SurfacesV24`].
 
 use bevy_reflect::TypePath;
 use sapphire_reflect::Versioned;
 use sapphire_serialize::AssetId;
 
+use super::v25::{FogVolumeV25, LightV25};
 use super::{
-    CookedInstance, CookedLight, CookedSpline, CookedZoneFoliage, PlaceContents, Zone, ZoneCell, ZoneError,
+    CookedInstance, CookedSpline, CookedZoneFoliage, PlaceContents, Zone, ZoneCell, ZoneError,
     ZonePresentation, ZoneSimulation,
 };
 use crate::atmosphere::CookedAtmosphere;
 use crate::effects::CookedEffect;
-use crate::fog_volumes::CookedFogVolume;
 use crate::look::{ZoneFog, ZoneWeather, ZoneWind};
 use crate::rooms::CookedRoom;
 use crate::shelter::CookedZoneShelter;
@@ -70,7 +71,7 @@ pub(super) struct PresentationV24 {
     pub backdrop: Option<PlaceContents>,
     pub cells: Vec<ZoneCell>,
     pub instances: Vec<CookedInstance>,
-    pub lights: Vec<CookedLight>,
+    pub lights: Vec<LightV25>,
     pub probes: Option<AssetId>,
     pub reflections: Option<AssetId>,
     pub day: Option<String>,
@@ -92,7 +93,7 @@ pub(super) struct PresentationV24 {
     pub effects: Vec<CookedEffect>,
     pub proxies: Vec<Option<AssetId>>,
     pub shelter: Option<CookedZoneShelter>,
-    pub fog_volumes: Vec<CookedFogVolume>,
+    pub fog_volumes: Vec<FogVolumeV25>,
 }
 
 impl From<PresentationV24> for ZonePresentation {
@@ -131,7 +132,7 @@ impl From<PresentationV24> for ZonePresentation {
             backdrop,
             cells,
             instances,
-            lights,
+            lights: lights.into_iter().map(Into::into).collect(),
             probes,
             reflections,
             day,
@@ -153,7 +154,7 @@ impl From<PresentationV24> for ZonePresentation {
             effects,
             proxies,
             shelter,
-            fog_volumes,
+            fog_volumes: fog_volumes.into_iter().map(Into::into).collect(),
         }
     }
 }
@@ -196,7 +197,7 @@ impl From<ZonePresentation> for PresentationV24 {
             backdrop,
             cells,
             instances,
-            lights,
+            lights: lights.into_iter().map(Into::into).collect(),
             probes,
             reflections,
             day,
@@ -218,7 +219,7 @@ impl From<ZonePresentation> for PresentationV24 {
             effects,
             proxies,
             shelter,
-            fog_volumes,
+            fog_volumes: fog_volumes.into_iter().map(Into::into).collect(),
         }
     }
 }

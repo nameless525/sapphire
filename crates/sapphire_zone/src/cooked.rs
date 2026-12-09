@@ -61,6 +61,7 @@ mod v21;
 mod v22;
 mod v23;
 mod v24;
+mod v25;
 mod v8;
 mod v9;
 
@@ -89,8 +90,9 @@ impl Versioned for Zone {
     /// 20: sounds, in the presentation's (M6 U7). 21: placed effects, in the presentation's (M6 N9). 22: each cell's
     /// proxy, in the presentation's (M6 J7b). 23: shelter tiles, in the presentation's (M6 W6). 24: fog volumes,
     /// in the presentation's (M6 V2). 25: each terrain layer's kind of ground, in the presentation's surfaces
-    /// (M6 W13b). Versions 8 to 24 are still read ([`Zone::upgrade`]).
-    const VERSION: u32 = 25;
+    /// (M6 W13b). 26: a fog volume's darkness and a light's flicker, in the presentation's (M6 V3). Versions 8 to
+    /// 25 are still read ([`Zone::upgrade`]).
+    const VERSION: u32 = 26;
 }
 
 impl Versioned for ZoneSimulation {
@@ -377,6 +379,19 @@ pub struct CookedLight {
     pub shape: CookedLightShape,
     /// Its intensity follows time of day's night, as a lamp's does.
     pub at_night: bool,
+    /// How it flickers (M6 V3, [`LightFlicker`](crate::LightFlicker)), or `None` for steady.
+    pub flicker: Option<CookedFlicker>,
+}
+
+/// A [`CookedLight`]'s flicker: [`LightFlicker`](crate::LightFlicker)'s values and its phase.
+#[derive(Clone, Copy, Debug, PartialEq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+#[rkyv(derive(Debug))]
+pub struct CookedFlicker {
+    pub amplitude: f32,
+    /// Changes a second.
+    pub rate: f32,
+    /// Its phase: the low bits of the hash of the light's ID ([`Name`]).
+    pub seed: u32,
 }
 
 /// The shape of a [`CookedLight`]'s light.
@@ -426,9 +441,11 @@ impl Zone {
     /// no drawn water, version 14 as one with no river readings, version 15 as one with no terrain, version 16 as
     /// one with no wind volumes, version 17 as one with no surfaces, version 18 as one with no anchors, version 19
     /// as one with no sounds, version 20 as one with no placed effects, version 21 as one with no cell proxies,
-    /// version 22 as one with no shelter tiles, version 23 as one with no fog volumes and version 24 as one whose
-    /// surfaces name no terrain layer's kind, each with the digest it had (cooker rule 2, for one release); an old
-    /// zone reads as having surfaces that name no layer's kind, none before 24 has fog volumes, none before 23 shelter
+    /// version 22 as one with no shelter tiles, version 23 as one with no fog volumes, version 24 as one whose
+    /// surfaces name no terrain layer's kind and version 25 as one whose fog volumes have no darkness and whose
+    /// lights don't flicker, each with the digest it had (cooker rule 2, for one release); an old zone reads as
+    /// having no darkness and no flicker, none before 25 surfaces that name a layer's kind, none before 24 fog
+    /// volumes, none before 23 shelter
     /// (rain and snow fall through it as through open sky), none before 22 proxies, none before 21 placed effects,
     /// none before 20 sounds, none before 19 anchors, none before 18 surfaces, none before 17 wind volumes, none
     /// before 16 terrain, none before 15 a river's reading,
@@ -457,6 +474,7 @@ impl Zone {
             v22::VERSION => v22::read(bytes)?,
             v23::VERSION => v23::read(bytes)?,
             v24::VERSION => v24::read(bytes)?,
+            v25::VERSION => v25::read(bytes)?,
             _ => return Err(sapphire_serialize::CookedError::Stale { found, current: Self::VERSION }.into()),
         };
         let cooked = zone.to_cooked()?;
@@ -566,6 +584,15 @@ impl ArchivedCookedLight {
     /// Linear RGB.
     pub fn color(&self) -> [f32; 3] {
         native3(&self.color)
+    }
+
+    /// Its flicker (M6 V3), if it has one.
+    pub fn flicker(&self) -> Option<CookedFlicker> {
+        self.flicker.as_ref().map(|flicker| CookedFlicker {
+            amplitude: flicker.amplitude.to_native(),
+            rate: flicker.rate.to_native(),
+            seed: flicker.seed.to_native(),
+        })
     }
 
     pub fn shape(&self) -> CookedLightShape {
@@ -935,6 +962,12 @@ impl ArchivedZone {
             check_positive(light.range.to_native()).map_err(invalid)?;
             if let CookedLightShape::Spot { direction, inner_angle, outer_angle, .. } = light.shape() {
                 check_spot(direction, inner_angle, outer_angle).map_err(invalid)?;
+            }
+            if let Some(flicker) = light.flicker() {
+                let flicker = crate::LightFlicker { amplitude: flicker.amplitude, rate: flicker.rate };
+                flicker
+                    .check()
+                    .map_err(|(name, problem)| invalid(format!("its `flicker.{name}`: {problem}")))?;
             }
         }
 
@@ -3686,6 +3719,7 @@ mod tests {
             color: None,
             falloff: 0.0,
             edge: 0.0,
+            darkness: 0.0,
         };
         document.fog_volumes = vec![
             crate::ZoneFogVolume {
@@ -3776,5 +3810,88 @@ mod tests {
             Zone::read(bytes).expect("read").simulation_digest(|_| Some(&colliders[..])).expect("digests")
         };
         assert_eq!(digest(&dropped), digest(&fogged.to_cooked().expect("write")), "the digest it had");
+    }
+
+    /// A zone whose fog volume is dark and whose light flickers (M6 V3).
+    fn dark_zone() -> Zone {
+        let mut document = document();
+        document.fog_volumes = vec![crate::ZoneFogVolume {
+            id: "cave".to_owned(),
+            name: "cave".to_owned(),
+            position: [6.0, 1.5, -10.0],
+            shape: ZoneShape::Box { half_extents: [8.0, 3.0, 12.0], yaw: 0.0 },
+            density: 0.12,
+            color: None,
+            falloff: 0.0,
+            edge: 1.0,
+            darkness: 0.9,
+        }];
+        document.lights[0].flicker = Some(crate::LightFlicker { amplitude: 0.35, rate: 7.0 });
+        cook(&document)
+    }
+
+    /// The flickering light's flicker, for a tamper.
+    fn flickering(zone: &mut Zone) -> &mut CookedFlicker {
+        zone.presentation.lights.iter_mut().find_map(|light| light.flicker.as_mut()).expect("one flickers")
+    }
+
+    /// A dark volume's darkness and a light's flicker cook into the presentation, flicker phased by the light's
+    /// ID, and move no digest; a cooked value the document would refuse is refused by its field.
+    #[test]
+    fn darkness_and_flicker_cook_as_presentation() {
+        let dark = dark_zone();
+        let bytes = dark.to_cooked().expect("write");
+        let read = Zone::read(&bytes).expect("read");
+        assert_eq!(read.presentation.fog_volumes[0].darkness.to_native(), 0.9);
+        let flickers: Vec<CookedFlicker> =
+            read.presentation.lights.iter().filter_map(ArchivedCookedLight::flicker).collect();
+        let [flicker] = flickers[..] else { panic!("one flickers, the other is steady: {flickers:?}") };
+        assert_eq!((flicker.amplitude, flicker.rate), (0.35, 7.0));
+        let id = &document().lights[0].id;
+        assert_eq!(flicker.seed, Name::new(id).as_u64() as u32, "its ID's phase");
+        let colliders = colliders();
+        let digest = |bytes: &[u8]| {
+            Zone::read(bytes).expect("read").simulation_digest(|_| Some(&colliders[..])).expect("digests")
+        };
+        assert_eq!(digest(&bytes), digest(&zone_bytes()), "presentation alone");
+        type Tamper = fn(&mut Zone);
+        let cases: [(&str, &str, Tamper); 4] = [
+            ("darkness", "darkness", |zone| zone.presentation.fog_volumes[0].darkness = 1.5),
+            ("amplitude", "flicker.amplitude", |zone| {
+                flickering(zone).amplitude = -0.1;
+            }),
+            ("rate", "flicker.rate", |zone| flickering(zone).rate = 0.0),
+            ("a rate past the most", "flicker.rate", |zone| {
+                flickering(zone).rate = 31.0;
+            }),
+        ];
+        for (what, field, tamper) in cases {
+            let mut tampered = dark.clone();
+            tamper(&mut tampered);
+            let message = Zone::read(&tampered.to_cooked().expect("write")).expect_err(what).to_string();
+            assert!(message.contains(field), "{what}: {message}");
+        }
+    }
+
+    /// Version 25 bytes, as M6 W13b cooked them, read for one release (cooker rule 2): `upgrade` makes them this
+    /// version's, a zone with no darkness and no flicker whose bytes are those it had at this version, its fog
+    /// volumes kept, and whose digest is the one it had.
+    #[test]
+    fn a_version_25_zone_upgrades_to_one_without_darkness_or_flicker() {
+        let current = fog_zone();
+        let old = v25::write(&current);
+        let message = Zone::read(&old).expect_err("stale").to_string();
+        assert!(message.contains("schema version 25") && message.contains("recook"), "{message}");
+        let upgraded = Zone::upgrade(&old).expect("reads").expect("version 25 bytes are rewritten");
+        assert_eq!(
+            upgraded.as_slice(),
+            current.to_cooked().expect("write").as_slice(),
+            "today's very bytes, fog volumes and all"
+        );
+        let dark = dark_zone();
+        let dropped = Zone::upgrade(&v25::write(&dark)).expect("reads").expect("rewritten");
+        let read = Zone::read(&dropped).expect("read");
+        assert_eq!(read.presentation.fog_volumes[0].darkness.to_native(), 0.0, "no darkness");
+        assert!(read.presentation.lights.iter().all(|light| light.flicker().is_none()), "no flicker");
     }
 }

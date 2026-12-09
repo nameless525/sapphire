@@ -139,14 +139,14 @@ pub use cooked::{
     ArchivedCookedCheckpoint, ArchivedCookedExit, ArchivedCookedInstance, ArchivedCookedLight,
     ArchivedCookedLightShape, ArchivedCookedPatrol, ArchivedCookedSpawner, ArchivedCookedSpline,
     ArchivedCookedTrigger, ArchivedCookedVolume, ArchivedPlaceContents, ArchivedZone, ArchivedZoneCell,
-    ArchivedZonePresentation, ArchivedZoneSimulation, CookedCheckpoint, CookedExit, CookedInstance,
-    CookedLight, CookedLightShape, CookedPatrol, CookedScatterCell, CookedSpawner, CookedSpline,
-    CookedTrigger, CookedVolume, CookedZoneFoliage, PlaceContents, ZONE_EXTENSION, Zone, ZoneCell,
-    ZonePresentation, ZoneSimulation,
+    ArchivedZonePresentation, ArchivedZoneSimulation, CookedCheckpoint, CookedExit, CookedFlicker,
+    CookedInstance, CookedLight, CookedLightShape, CookedPatrol, CookedScatterCell, CookedSpawner,
+    CookedSpline, CookedTrigger, CookedVolume, CookedZoneFoliage, PlaceContents, ZONE_EXTENSION, Zone,
+    ZoneCell, ZonePresentation, ZoneSimulation,
 };
 pub use document::{
-    Checkpoint, Exit, Instance, Light, LightShape, Placement, Spawner, Spline, Split, Trigger, Volume,
-    ZoneDocument, ZoneError, ZoneGeometry, ZoneNavigation,
+    Checkpoint, Exit, Instance, Light, LightFlicker, LightShape, MAX_FLICKER_RATE, Placement, Spawner,
+    Spline, Split, Trigger, Volume, ZoneDocument, ZoneError, ZoneGeometry, ZoneNavigation,
 };
 pub use effects::{ArchivedCookedEffect, CookedEffect, EffectPlacement, MAX_EFFECTS};
 pub use encounter::{
@@ -154,8 +154,8 @@ pub use encounter::{
     EncounterDocument, MAX_FACTION, MAX_TOKENS, MAX_WAVE_SPAWNS, MAX_WAVES, Wave, WaveStart,
 };
 pub use fog_volumes::{
-    ArchivedCookedFogVolume, CookedFogVolume, MAX_FOG_COLOR, MAX_FOG_DENSITY, MAX_FOG_FALLOFF,
-    MAX_FOG_VOLUMES, ZoneFogVolume,
+    ArchivedCookedFogVolume, CARRIED_DARKNESS, CookedFogVolume, MAX_FOG_COLOR, MAX_FOG_DENSITY,
+    MAX_FOG_FALLOFF, MAX_FOG_VOLUMES, ZoneFogVolume,
 };
 pub use foliage::{
     ArchivedFoliage, ArchivedScatterSet, FOLIAGE_EXTENSION, Foliage, FoliageDocument, SCATTER_EXTENSION,

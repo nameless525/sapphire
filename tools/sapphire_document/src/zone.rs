@@ -973,6 +973,7 @@ pub fn add_entry_among(
             color: None,
             falloff: 0.0,
             edge: 0.0,
+            darkness: 0.0,
         }),
     };
     let open = document.as_any_mut();

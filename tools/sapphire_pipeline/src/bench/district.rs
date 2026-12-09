@@ -503,6 +503,7 @@ pub fn generate(dir: &Path, preset: Preset, cook: Cook) -> Result<Vec<Source>, B
             shape: LightShape::Point,
             at_night: true,
             backdrop: false,
+            flicker: None,
         })
         .collect();
 

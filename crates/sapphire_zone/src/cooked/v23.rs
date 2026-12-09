@@ -6,8 +6,9 @@ use sapphire_reflect::Versioned;
 use sapphire_serialize::AssetId;
 
 use super::v24::SurfacesV24;
+use super::v25::LightV25;
 use super::{
-    CookedInstance, CookedLight, CookedSpline, CookedZoneFoliage, PlaceContents, Zone, ZoneCell, ZoneError,
+    CookedInstance, CookedSpline, CookedZoneFoliage, PlaceContents, Zone, ZoneCell, ZoneError,
     ZonePresentation, ZoneSimulation,
 };
 use crate::atmosphere::CookedAtmosphere;
@@ -44,7 +45,7 @@ pub(super) struct PresentationV23 {
     pub backdrop: Option<PlaceContents>,
     pub cells: Vec<ZoneCell>,
     pub instances: Vec<CookedInstance>,
-    pub lights: Vec<CookedLight>,
+    pub lights: Vec<LightV25>,
     pub probes: Option<AssetId>,
     pub reflections: Option<AssetId>,
     pub day: Option<String>,
@@ -103,7 +104,7 @@ impl From<PresentationV23> for ZonePresentation {
             backdrop,
             cells,
             instances,
-            lights,
+            lights: lights.into_iter().map(Into::into).collect(),
             probes,
             reflections,
             day,
@@ -168,7 +169,7 @@ impl From<ZonePresentation> for PresentationV23 {
             backdrop,
             cells,
             instances,
-            lights,
+            lights: lights.into_iter().map(Into::into).collect(),
             probes,
             reflections,
             day,

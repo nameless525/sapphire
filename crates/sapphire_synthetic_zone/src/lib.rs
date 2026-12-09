@@ -307,6 +307,7 @@ impl SyntheticZone {
                     range: 8.0,
                     shape: CookedLightShape::Point,
                     at_night: false,
+                    flicker: None,
                 }));
                 cells.push(ZoneCell {
                     coord: [x, z],

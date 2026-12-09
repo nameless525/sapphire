@@ -8,8 +8,9 @@ use sapphire_serialize::AssetId;
 
 use super::v13::{self, SurfaceV13};
 use super::v15::SimulationV15;
+use super::v25::LightV25;
 use super::{
-    CookedInstance, CookedLight, CookedSpline, CookedZoneFoliage, PlaceContents, Zone, ZoneCell, ZoneError,
+    CookedInstance, CookedSpline, CookedZoneFoliage, PlaceContents, Zone, ZoneCell, ZoneError,
     ZonePresentation,
 };
 use crate::atmosphere::CookedAtmosphere;
@@ -39,7 +40,7 @@ pub(super) struct PresentationV12 {
     pub backdrop: Option<PlaceContents>,
     pub cells: Vec<ZoneCell>,
     pub instances: Vec<CookedInstance>,
-    pub lights: Vec<CookedLight>,
+    pub lights: Vec<LightV25>,
     pub probes: Option<AssetId>,
     pub reflections: Option<AssetId>,
     pub day: Option<String>,
@@ -88,7 +89,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Zone, ZoneError> {
             backdrop,
             cells,
             instances,
-            lights,
+            lights: lights.into_iter().map(Into::into).collect(),
             probes,
             reflections,
             day,
@@ -126,7 +127,7 @@ pub(super) fn write(zone: &Zone) -> sapphire_serialize::cooked::AlignedVec {
             backdrop: presentation.backdrop,
             cells: presentation.cells,
             instances: presentation.instances,
-            lights: presentation.lights,
+            lights: presentation.lights.into_iter().map(Into::into).collect(),
             probes: presentation.probes,
             reflections: presentation.reflections,
             day: presentation.day,

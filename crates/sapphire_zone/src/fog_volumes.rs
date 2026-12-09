@@ -18,6 +18,11 @@
 //! the stage chooses each frame. A density is extinction per metre at the centre's height, from 0 to
 //! [`MAX_FOG_DENSITY`]; the weather's fog density scales it as the frame draws it.
 //!
+//! A volume may be dark (M6 V3): its `darkness`, 0 to 1, takes the light out of what its fog shows, so a cave's
+//! air thickens to black with distance, and lights lift it near them (`sapphire_look::fog`'s "Darkness"): the
+//! zone's lights, a torch's flicker with them, and the party's carried light, which comes on inside a volume this
+//! dark or darker ([`CARRIED_DARKNESS`]).
+//!
 //! **Presentation only:** volumes cook into [`ZonePresentation::fog_volumes`](crate::ZonePresentation), by
 //! ascending ID, which no digest reads, so placing them moves no replay.
 
@@ -37,6 +42,8 @@ pub const MAX_FOG_DENSITY: f32 = 1.0;
 pub const MAX_FOG_FALLOFF: f32 = 10.0;
 /// The brightest a fog volume's colour may be, each linear channel.
 pub const MAX_FOG_COLOR: f32 = 16.0;
+/// The least darkness of a fog volume the party's lead carries a light inside (M6 V3).
+pub const CARRIED_DARKNESS: f32 = 0.5;
 
 /// One fog volume of a zone (see the [module docs](self)).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Reflect)]
@@ -65,6 +72,11 @@ pub struct ZoneFogVolume {
     /// a hard edge.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub edge: f32,
+    /// How much of the light its fog scatters is taken out (M6 V3), 0 to 1: 0, the default, is ordinary fog; 1 is
+    /// black fog that lights lift near them. At [`CARRIED_DARKNESS`] or more the party's lead carries a light
+    /// inside it.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub darkness: f32,
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref, reason = "serde's `skip_serializing_if` passes a reference")]
@@ -86,6 +98,7 @@ pub struct CookedFogVolume {
     pub color: Option<[f32; 3]>,
     pub falloff: f32,
     pub edge: f32,
+    pub darkness: f32,
 }
 
 impl ArchivedCookedFogVolume {
@@ -102,6 +115,7 @@ impl ArchivedCookedFogVolume {
             color: self.color.as_ref().map(three),
             falloff: self.falloff.to_native(),
             edge: self.edge.to_native(),
+            darkness: self.darkness.to_native(),
         }
     }
 }
@@ -116,14 +130,13 @@ fn least_extent(shape: ZoneShape) -> f32 {
     }
 }
 
-/// What a fog volume's values must be, by their field names: `density`, `color`, `falloff` and `edge`, the edge
-/// no wider than `shape`'s least extent (a checked shape's).
+/// What a fog volume's values must be, by their field names: `density`, `color`, `falloff`, `edge` and
+/// `darkness`, the edge no wider than `shape`'s least extent (a checked shape's).
 fn check_values(
     shape: ZoneShape,
     density: f32,
     color: Option<[f32; 3]>,
-    falloff: f32,
-    edge: f32,
+    (falloff, edge, darkness): (f32, f32, f32),
 ) -> Result<(), (&'static str, String)> {
     let within = |value: f32, most: f32| value.is_finite() && (0.0..=most).contains(&value);
     if !within(density, MAX_FOG_DENSITY) {
@@ -139,6 +152,9 @@ fn check_values(
     if !within(edge, least) {
         return Err(("edge", format!("{edge} isn't from 0 to its shape's least extent, {least} m")));
     }
+    if !within(darkness, 1.0) {
+        return Err(("darkness", format!("{darkness} isn't from 0 to 1")));
+    }
     Ok(())
 }
 
@@ -153,9 +169,10 @@ pub(crate) fn check(volumes: &[ZoneFogVolume]) -> Result<(), ZoneError> {
         };
         check_position(volume.position).map_err(invalid("position"))?;
         volume.shape.check().map_err(invalid("shape"))?;
-        check_values(volume.shape, volume.density, volume.color, volume.falloff, volume.edge).map_err(
-            |(field, problem)| ZoneError::invalid(format!("fog_volumes[{index}].{field}"), problem),
-        )?;
+        let shading = (volume.falloff, volume.edge, volume.darkness);
+        check_values(volume.shape, volume.density, volume.color, shading).map_err(|(field, problem)| {
+            ZoneError::invalid(format!("fog_volumes[{index}].{field}"), problem)
+        })?;
     }
     Ok(())
 }
@@ -182,6 +199,7 @@ pub(crate) fn cook(volumes: &[ZoneFogVolume]) -> Result<Vec<CookedFogVolume>, Zo
             color: volume.color,
             falloff: volume.falloff,
             edge: volume.edge,
+            darkness: volume.darkness,
         })
         .collect();
     cooked.sort_unstable_by_key(|volume| volume.id);
@@ -200,8 +218,13 @@ pub(crate) fn validate(presentation: &ArchivedZonePresentation) -> Result<(), Zo
         let invalid = |problem: String| ZoneError::invalid(format!("fog volume `{}`", volume.name), problem);
         check_position(volume.position).map_err(invalid)?;
         volume.shape.check().map_err(invalid)?;
-        check_values(volume.shape, volume.density, volume.color, volume.falloff, volume.edge)
-            .map_err(|(field, problem)| invalid(format!("its `{field}`: {problem}")))?;
+        check_values(
+            volume.shape,
+            volume.density,
+            volume.color,
+            (volume.falloff, volume.edge, volume.darkness),
+        )
+        .map_err(|(field, problem)| invalid(format!("its `{field}`: {problem}")))?;
     }
     Ok(())
 }
@@ -227,13 +250,15 @@ mod tests {
     fn a_volume_takes_its_defaults_and_writes_only_what_it_sets() {
         let read = document(&mist("")).expect("a good document");
         let volume = &read.fog_volumes[0];
-        assert_eq!((volume.color, volume.falloff, volume.edge), (None, 0.0, 0.0));
+        assert_eq!((volume.color, volume.falloff, volume.edge, volume.darkness), (None, 0.0, 0.0, 0.0));
         let text = sapphire_serialize::to_ron(&read).expect("writes");
-        assert!(!text.contains("falloff") && !text.contains("edge") && !text.contains("color"), "{text}");
+        assert!(!["falloff", "edge", "color", "darkness"].iter().any(|field| text.contains(field)), "{text}");
         assert_eq!(ZoneDocument::from_ron(&text).expect("reads back"), read);
-        let full =
-            document(&mist(", color: (0.3, 0.4, 0.5), falloff: 0.25, edge: 3.0")).expect("every field");
+        let full = document(&mist(", color: (0.3, 0.4, 0.5), falloff: 0.25, edge: 3.0, darkness: 0.9"))
+            .expect("every field");
         assert_eq!(full.fog_volumes[0].color, Some([0.3, 0.4, 0.5]));
+        assert_eq!(full.fog_volumes[0].darkness, 0.9);
+        assert_eq!(cook(&full.fog_volumes).expect("cooks")[0].darkness, 0.9, "cooks as placed");
         let none = document("").expect("no fog volumes");
         assert!(!sapphire_serialize::to_ron(&none).expect("writes").contains("fog_volumes"));
     }
@@ -258,6 +283,9 @@ mod tests {
             (mist(", edge: -2.0"), "fog_volumes[0].edge", ""),
             (mist(", edge: 4.5"), "fog_volumes[0].edge", "least extent, 4 m"),
             (mist(", edge: inf"), "fog_volumes[0].edge", ""),
+            (mist(", darkness: 1.5"), "fog_volumes[0].darkness", "from 0 to 1"),
+            (mist(", darkness: -0.5"), "fog_volumes[0].darkness", ""),
+            (mist(", darkness: NaN"), "fog_volumes[0].darkness", ""),
             (
                 format!("{}, {}", mist(""), mist("").replace(r#"id: "mist""#, r#"id: "other""#)),
                 "fog_volumes[1].name",

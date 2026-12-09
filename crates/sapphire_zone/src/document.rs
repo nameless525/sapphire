@@ -116,9 +116,9 @@ use crate::ambient::{Ambient, ZoneAmbient};
 use crate::anchors::{self, GrappleAnchor};
 use crate::atmosphere::{self, AtmosphereVolume};
 use crate::cooked::{
-    CookedCheckpoint, CookedExit, CookedInstance, CookedLight, CookedLightShape, CookedPatrol, CookedSpawner,
-    CookedSpline, CookedTrigger, CookedVolume, CookedZoneFoliage, PlaceContents, Zone, ZoneCell,
-    ZonePresentation, ZoneSimulation,
+    CookedCheckpoint, CookedExit, CookedFlicker, CookedInstance, CookedLight, CookedLightShape, CookedPatrol,
+    CookedSpawner, CookedSpline, CookedTrigger, CookedVolume, CookedZoneFoliage, PlaceContents, Zone,
+    ZoneCell, ZonePresentation, ZoneSimulation,
 };
 use crate::effects::{self, EffectPlacement};
 use crate::fog_volumes::{self, ZoneFogVolume};
@@ -387,6 +387,41 @@ pub struct Light {
     /// Stays for as long as the zone does, in no cell.
     #[serde(default, skip_serializing_if = "is_false")]
     pub backdrop: bool,
+    /// Its intensity and lit radius gutter, as a torch's do (M6 V3), as presentation alone; left out, steady.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[reflect(default)]
+    pub flicker: Option<LightFlicker>,
+}
+
+/// The most a [`LightFlicker`] changes a second.
+pub const MAX_FLICKER_RATE: f32 = 30.0;
+
+/// How a [`Light`] flickers (M6 V3): it dims toward `1 − amplitude` of its intensity and its lit radius (the
+/// darkness it lifts, `sapphire_look::fog::FogLift`) and back, by a value noise over the presentation clock at
+/// `rate` changes a second, its phase the light's ID's: the same at the same clock, frame rate or not, with no
+/// state. The simulation never reads it.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Reflect)]
+#[type_path = "sapphire::zone"]
+#[serde(deny_unknown_fields)]
+pub struct LightFlicker {
+    /// How far it dims at its deepest, a share of its intensity, 0 to 1.
+    pub amplitude: f32,
+    /// How many times a second it changes, above 0 and at most [`MAX_FLICKER_RATE`].
+    pub rate: f32,
+}
+
+impl LightFlicker {
+    /// Checks its values, naming the field that's wrong.
+    pub(crate) fn check(&self) -> Result<(), (&'static str, String)> {
+        let (amplitude, rate) = (self.amplitude, self.rate);
+        if !(amplitude.is_finite() && (0.0..=1.0).contains(&amplitude)) {
+            return Err(("amplitude", format!("{amplitude} isn't from 0 to 1")));
+        }
+        if !(rate.is_finite() && rate > 0.0 && rate <= MAX_FLICKER_RATE) {
+            return Err(("rate", format!("{rate} isn't above 0 and at most {MAX_FLICKER_RATE} a second")));
+        }
+        Ok(())
+    }
 }
 
 /// The shape of a [`Light`]'s light.
@@ -578,6 +613,7 @@ impl Default for Light {
             shape: LightShape::Point,
             at_night: false,
             backdrop: false,
+            flicker: None,
         }
     }
 }
@@ -1448,6 +1484,12 @@ impl Light {
                 }
             },
             at_night: self.at_night,
+            // Its phase is its ID's, so two torches side by side gutter apart.
+            flicker: self.flicker.map(|flicker| CookedFlicker {
+                amplitude: flicker.amplitude,
+                rate: flicker.rate,
+                seed: Name::new(&self.id).as_u64() as u32,
+            }),
         }
     }
 }
@@ -1562,6 +1604,11 @@ pub(crate) fn check_dressing(
         if let LightShape::Spot { direction, inner_degrees, outer_degrees, .. } = light.shape {
             check_spot(direction, inner_degrees.to_radians(), outer_degrees.to_radians())
                 .map_err(invalid(field("shape")))?;
+        }
+        if let Some(flicker) = &light.flicker {
+            flicker
+                .check()
+                .map_err(|(name, problem)| ZoneError::invalid(field(&format!("flicker.{name}")), problem))?;
         }
     }
     Ok(())

@@ -9,9 +9,13 @@
 //!   a key moves between its neighbours (onto one is allowed, as a curve allows; past one is refused), a key is added
 //!   at a time with the value the curve has there, so the curve's shape doesn't change until it's moved, and the last
 //!   key can't go. Each edit writes the whole curve as its file spells a curve, `[(0.0, 0.05), (1.0, 0.0)]`.
-//! - **What it edits is v4's:** emitters' modules and curves, the trail, mesh layers and decals. What a library of
-//!   schema 5 has besides (forces, ground, events, painted sheets, stateless emitters) shows, read only
-//!   ([`unedited`]), and its text is never touched, since every edit is a splice of one value.
+//! - **What it edits is schema 5's (M6 N12):** emitters' modules and curves, the trail, mesh layers and decals, and an
+//!   emitter's forces ([`ForceKind`], [`force_numbers`]), its ground ([`GROUND_NUMBERS`]), its events and
+//!   sub-emitters ([`events_added`]), its painted sheet, its path and wrap box ([`source_numbers`],
+//!   [`WRAP_NUMBERS`]), its stepped timing and its light. A list the pane adds to or reorders is written whole,
+//!   through reflection as every value is, as a curve is; everything else is a splice of one value. What the library
+//!   refuses (a seventh force, a ground on a stateless emitter, an event naming an emitter that isn't a burst) is
+//!   refused by the document, in its own words, and the text stays.
 
 use std::sync::Arc;
 
@@ -19,7 +23,10 @@ use sapphire_look::VfxDecalShape;
 use sapphire_render::quality::TierId;
 use sapphire_stage::lookdev::Shot;
 use sapphire_stage::vfx::{EffectAt, EffectPlace, MAX_TICKS};
-use sapphire_vfx::{Curve, Effect, EffectLibrary, MAX_BEND, MAX_KEYS, Sim};
+use sapphire_vfx::{
+    Curve, Effect, EffectLibrary, EmitterDesc, EventTrigger, Force, Light, MAX_BEND, MAX_KEYS, ParticleEvent,
+    Sim, Source, Stepping, VfxBudget,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::look::LookShot;
@@ -346,36 +353,228 @@ impl KeyBounds {
     }
 }
 
-/// What an effect of a library of schema 5 has that the pane doesn't edit (M6 N2, N3, N4a, N8a, for N12): each
-/// line names a layer and what it has. Its text stays as it is through every edit the pane makes.
-#[must_use]
-pub fn unedited(effect: &Effect) -> Vec<String> {
-    let mut lines = Vec::new();
-    for emitter in &effect.emitters {
-        let mut has = Vec::new();
-        if !emitter.forces.is_empty() {
-            has.push(format!("{} forces", emitter.forces.len()));
-        }
-        if emitter.collide.is_some() {
-            has.push("a ground".to_owned());
-        }
-        if !emitter.events.is_empty() {
-            has.push(format!("{} events", emitter.events.len()));
-        }
-        if emitter.sheet.is_some() {
-            has.push("a painted sheet".to_owned());
-        }
-        if emitter.sim == Sim::Stateless {
-            has.push("the stateless path".to_owned());
-        }
-        if emitter.wrap.is_some() {
-            has.push("a wrap box".to_owned());
-        }
-        if !has.is_empty() {
-            lines.push(format!("Emitter {}: {}", emitter.name, has.join(", ")));
+/// A kind of force on an emitter's particles (M6 N2's [`Force`]), as the pane adds one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ForceKind {
+    Wind,
+    Noise,
+    Vortex,
+    Attract,
+    LimitSpeed,
+}
+
+impl ForceKind {
+    pub const ALL: [Self; 5] = [Self::Wind, Self::Noise, Self::Vortex, Self::Attract, Self::LimitSpeed];
+
+    /// Its variant's name, as the file spells it.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Wind => "Wind",
+            Self::Noise => "Noise",
+            Self::Vortex => "Vortex",
+            Self::Attract => "Attract",
+            Self::LimitSpeed => "LimitSpeed",
         }
     }
-    lines
+
+    #[must_use]
+    pub const fn of(force: &Force) -> Self {
+        match force {
+            Force::Wind { .. } => Self::Wind,
+            Force::Noise { .. } => Self::Noise,
+            Force::Vortex { .. } => Self::Vortex,
+            Force::Attract { .. } => Self::Attract,
+            Force::LimitSpeed { .. } => Self::LimitSpeed,
+        }
+    }
+
+    /// What one starts as when the pane adds it: numbers the library allows, each a force a person sees act, where
+    /// a blank one (a noise of no cells a meter) wouldn't read.
+    #[must_use]
+    pub const fn start(self) -> Force {
+        match self {
+            Self::Wind => Force::Wind { response: 1.0 },
+            Self::Noise => Force::Noise { strength: 1.0, frequency: 1.0, octaves: 1, drift: 0.0 },
+            Self::Vortex => Force::Vortex { axis: [0.0, 1.0, 0.0], strength: 1.0, pull: 0.0 },
+            Self::Attract => Force::Attract { point: [0.0, 0.5, 0.0], strength: 1.0, kill_radius: 0.0 },
+            Self::LimitSpeed => Force::LimitSpeed { max: 4.0 },
+        }
+    }
+}
+
+/// A force's plain numbers, each by its name, its field under the emitter's `forces[at]` (`.strength`,
+/// `.axis[1]`), its value and what it may be, as the library's check holds it: what the pane drags. A noise's
+/// octaves, 1 or 2, are picked, not dragged.
+#[must_use]
+pub fn force_numbers(force: &Force) -> Vec<(&'static str, &'static str, f32, Bounds)> {
+    use Bounds as B;
+    match *force {
+        Force::Wind { response } => vec![("Response", ".response", response, B::NOT_NEGATIVE)],
+        Force::Noise { strength, frequency, drift, .. } => vec![
+            ("Strength", ".strength", strength, B::FINITE),
+            ("Frequency", ".frequency", frequency, B::ABOVE_ZERO),
+            ("Drift", ".drift", drift, B::NOT_NEGATIVE),
+        ],
+        Force::Vortex { axis, strength, pull } => vec![
+            ("Axis, x", ".axis[0]", axis[0], B::FINITE),
+            ("Axis, y", ".axis[1]", axis[1], B::FINITE),
+            ("Axis, z", ".axis[2]", axis[2], B::FINITE),
+            ("Strength", ".strength", strength, B::FINITE),
+            ("Pull", ".pull", pull, B::FINITE),
+        ],
+        Force::Attract { point, strength, kill_radius } => vec![
+            ("Point, x", ".point[0]", point[0], B::FINITE),
+            ("Point, y", ".point[1]", point[1], B::FINITE),
+            ("Point, z", ".point[2]", point[2], B::FINITE),
+            ("Strength", ".strength", strength, B::FINITE),
+            ("Kill radius", ".kill_radius", kill_radius, B::NOT_NEGATIVE),
+        ],
+        Force::LimitSpeed { max } => vec![("Most speed", ".max", max, B::ABOVE_ZERO)],
+    }
+}
+
+/// `forces` with a `kind` added after them: the list the pane writes whole. A seventh is the library's to refuse.
+#[must_use]
+pub fn forces_added(forces: &[Force], kind: ForceKind) -> Vec<Force> {
+    let mut added = forces.to_vec();
+    added.push(kind.start());
+    added
+}
+
+/// `forces` with the one at `from` moved to `to`, the rest in their order, or none if either isn't a place in
+/// them or they're the same: an order changes what each force acts on (a speed limit after a vortex holds the
+/// vortex's speed, before it doesn't).
+#[must_use]
+pub fn forces_moved(forces: &[Force], from: usize, to: usize) -> Option<Vec<Force>> {
+    if from == to || from >= forces.len() || to >= forces.len() {
+        return None;
+    }
+    let mut moved = forces.to_vec();
+    let force = moved.remove(from);
+    moved.insert(to, force);
+    Some(moved)
+}
+
+/// A ground's numbers under the emitter (M6 N2's [`Ground`](sapphire_vfx::Ground)): each a share.
+pub const GROUND_NUMBERS: [(&str, &str); 2] =
+    [("Bounce", "collide?.bounce"), ("Friction", "collide?.friction")];
+
+/// `events` with one on `on` firing the sub-emitter `emitter` added after them, inheriting none of the particle's
+/// velocity: the list the pane writes whole. What the library refuses of it (a fourth, an emitter that isn't a
+/// burst with no delay, a collision with no ground, a chain three deep) is the library's to say.
+#[must_use]
+pub fn events_added(events: &[ParticleEvent], on: EventTrigger, emitter: &str) -> Vec<ParticleEvent> {
+    let mut added = events.to_vec();
+    added.push(ParticleEvent { on, emitter: emitter.to_owned(), inherit: 0.0 });
+    added
+}
+
+/// The triggers an event may fire on, by their variants' names.
+pub const TRIGGERS: [(EventTrigger, &str); 3] =
+    [(EventTrigger::Birth, "Birth"), (EventTrigger::Death, "Death"), (EventTrigger::Collide, "Collide")];
+
+/// The places an emitter's particles may be born in (M6 N8a's among them), by their variants' names.
+pub const SOURCES: [&str; 7] = ["Point", "Sphere", "Disc", "Ring", "Cone", "Box", "Line"];
+
+/// Its variant's name.
+#[must_use]
+pub const fn source_name(source: &Source) -> &'static str {
+    match source {
+        Source::Point => "Point",
+        Source::Sphere(_) => "Sphere",
+        Source::Disc(_) => "Disc",
+        Source::Ring { .. } => "Ring",
+        Source::Cone { .. } => "Cone",
+        Source::Box(_) => "Box",
+        Source::Line(_) => "Line",
+    }
+}
+
+/// A source's numbers, each by its name, its field under the emitter (`source[0]` for a tuple variant's), its value
+/// and what it may be. A blank variant (each number 0) reads, so a pick is a variant's blank and these move it.
+#[must_use]
+pub fn source_numbers(source: &Source) -> Vec<(&'static str, &'static str, f32, Bounds)> {
+    use Bounds as B;
+    match *source {
+        Source::Point => Vec::new(),
+        Source::Sphere(radius) | Source::Disc(radius) => {
+            vec![("Radius", "source[0]", radius, B::NOT_NEGATIVE)]
+        }
+        Source::Ring { radius, width } => vec![
+            ("Radius", "source.radius", radius, B::NOT_NEGATIVE),
+            ("Width", "source.width", width, B::NOT_NEGATIVE),
+        ],
+        Source::Cone { angle, length } => vec![
+            // Under 90 degrees, as a thousandth is the finest the pane writes.
+            ("Angle", "source.angle", angle, B::to(89.999)),
+            ("Length", "source.length", length, B::NOT_NEGATIVE),
+        ],
+        Source::Box(half) => vec![
+            ("Half, x", "source[0][0]", half[0], B::NOT_NEGATIVE),
+            ("Half, y", "source[0][1]", half[1], B::NOT_NEGATIVE),
+            ("Half, z", "source[0][2]", half[2], B::NOT_NEGATIVE),
+        ],
+        Source::Line(length) => vec![("Length", "source[0]", length, B::NOT_NEGATIVE)],
+    }
+}
+
+/// A stateless emitter's wrap box's half extents under the emitter (M6 N8a): each above 0.
+pub const WRAP_NUMBERS: [(&str, &str); 3] =
+    [("Wrap, half x", "wrap?[0]"), ("Wrap, half y", "wrap?[1]"), ("Wrap, half z", "wrap?[2]")];
+
+/// A wrap box an emitter starts with when the pane turns it on: a room's worth about the centre.
+pub const WRAP: [f32; 3] = [2.0, 2.0, 2.0];
+
+/// The lights an emitter may take (N5's banded among them), by their variants' names.
+pub const LIGHTS: [(Light, &str); 3] =
+    [(Light::Emissive, "Emissive"), (Light::Lit, "Lit"), (Light::Banded, "Banded")];
+
+/// How an emitter's look may be timed (M6 N5): every frame, or on a drawing clock's ones, twos or threes.
+pub const STEPS: [(Option<Stepping>, &str); 4] = [
+    (None, "Every frame"),
+    (Some(Stepping::Ones), "Ones"),
+    (Some(Stepping::Twos), "Twos"),
+    (Some(Stepping::Threes), "Threes"),
+];
+
+/// A painted sheet's document's suffix, in any case (M6 N4a: `sapphire_pipeline`'s `effect_sheet::SOURCE_SUFFIX`,
+/// whose rule this is).
+const SHEET_SUFFIX: &str = ".sheet.ron";
+
+/// A painted sheet's name, its file's less `.sheet.ron`, if `path` is a sheet's document: what an emitter's
+/// `sheet` names by its sidecar's ID. Compared in place, with nothing allocated.
+#[must_use]
+pub fn sheet_name(path: &std::path::Path) -> Option<&str> {
+    let name = path.file_name()?.to_str()?;
+    let cut = name.len().checked_sub(SHEET_SUFFIX.len())?;
+    name.as_bytes()[cut..].eq_ignore_ascii_case(SHEET_SUFFIX.as_bytes()).then(|| &name[..cut])
+}
+
+/// What an emitter of a library of schema 5 has, as the emitter's view says it at its head (M6 N12): its forces,
+/// a ground, events, a painted sheet, the stateless path, a step.
+#[must_use]
+pub fn emitter_terms(emitter: &EmitterDesc) -> Vec<String> {
+    let mut has = Vec::new();
+    if !emitter.forces.is_empty() {
+        has.push(format!("{} forces", emitter.forces.len()));
+    }
+    if emitter.collide.is_some() {
+        has.push("a ground".to_owned());
+    }
+    if !emitter.events.is_empty() {
+        has.push(format!("{} events", emitter.events.len()));
+    }
+    if emitter.sheet.is_some() {
+        has.push("a painted sheet".to_owned());
+    }
+    if emitter.sim == Sim::Stateless {
+        has.push(if emitter.wrap.is_some() { "stateless, wrapping" } else { "stateless" }.to_owned());
+    }
+    if let Some(step) = emitter.step {
+        has.push(format!("on {}", STEPS.iter().find(|(s, _)| *s == Some(step)).map_or("", |(_, n)| n)));
+    }
+    has
 }
 
 /// A curve's keys, as the widget handles them: each a time and a value of one number or three.
@@ -542,17 +741,30 @@ fn check(t: f32, value: &[f32], width: usize) -> Result<(), String> {
     Ok(())
 }
 
-/// The tier's name as the pane's picker shows it, with the effects' budget beside it.
+/// The tier's name as the pane's picker shows it, with what its effects may hold, by world (M6 N10): combat's row,
+/// which the stage plays the effect within, and the world's, which a placed effect plays within in a zone; each
+/// with the distances past which an effect's particles thin and stop.
 #[must_use]
 pub fn budget_line(tier: TierId) -> String {
-    let budget = sapphire_stage::vfx::budget(tier);
+    let (combat, world) = (sapphire_stage::vfx::budget(tier), sapphire_world::effects::world_budget(tier));
+    let row = |budget: VfxBudget| {
+        format!(
+            "{} particles, {} stateless instances, {} events a step, thinned past {} m and stopped past {} m",
+            budget.max_particles,
+            budget.max_stateless,
+            budget.max_events,
+            budget.levels.thin,
+            budget.levels.stop
+        )
+    };
     format!(
-        "{}: at most {} particles, {} meshes, {} decals, {} bends",
+        "{}: combat at most {}; {} meshes, {} decals, {} bends. The world at most {}",
         tier.name(),
-        budget.max_particles,
-        budget.max_meshes,
-        budget.max_decals,
-        budget.max_distortions
+        row(combat),
+        combat.max_meshes,
+        combat.max_decals,
+        combat.max_distortions,
+        row(world)
     )
 }
 
@@ -719,17 +931,90 @@ mod tests {
         assert_eq!(view.effect_of(&library).0, 0, "a name it hasn't plays the first");
     }
 
-    /// A shipped effect with forces, a ground and events says so, read only.
+    /// A shipped emitter with forces, a ground, events or the stateless path says so beside its name.
     #[test]
     fn what_schema_5_adds_shows() {
         let library = EffectLibrary::default_effects();
-        let spark = library.effect(library.find("spark_bounce").expect("shipped")).expect("there");
-        let lines = unedited(spark);
-        assert!(lines.iter().any(|line| line.contains("a ground")), "{lines:?}");
-        let burst = library.effect(library.find("spark_burst").expect("shipped")).expect("there");
-        assert!(unedited(burst).iter().any(|line| line.contains("events")));
-        let hit = library.effect(library.find("hit_spark").expect("shipped")).expect("there");
-        assert!(unedited(hit).is_empty());
+        let effect = |name: &str| library.effect(library.find(name).expect("shipped")).expect("there");
+        let terms = emitter_terms(&effect("spark_bounce").emitters[0]);
+        assert!(terms.iter().any(|term| term == "a ground"), "{terms:?}");
+        assert!(emitter_terms(&effect("spark_burst").emitters[0]).iter().any(|term| term.contains("events")));
+        let motes = emitter_terms(&effect("drift_motes").emitters[0]);
+        assert!(motes.contains(&"stateless, wrapping".to_owned()), "{motes:?}");
+        let hit = effect("hit_spark");
+        assert!(hit.emitters.iter().all(|emitter| emitter_terms(emitter).is_empty()));
         assert_eq!(Layer::all(hit).len(), hit.emitters.len());
+    }
+
+    /// Every shipped emitter's forces, ground, source and wrap are within the bounds the pane holds a drag to, and
+    /// each force the pane adds, alone on an emitter, is a library's: none is a blank the library refuses.
+    #[test]
+    fn the_shipped_terms_are_within_their_bounds_and_an_added_force_reads() {
+        let library = EffectLibrary::default_effects();
+        let within = |name: &str, value: f32, bounds: Bounds| {
+            assert_eq!(bounds.clamp(value), value, "{name}: {value} in {bounds:?}");
+        };
+        let mut seen = 0;
+        for emitter in library.effects().iter().flat_map(|effect| &effect.emitters) {
+            for force in &emitter.forces {
+                for (name, _, value, bounds) in force_numbers(force) {
+                    within(name, value, bounds);
+                    seen += 1;
+                }
+            }
+            if let Some(ground) = emitter.collide {
+                within("bounce", ground.bounce, Bounds::SHARE);
+                within("friction", ground.friction, Bounds::SHARE);
+            }
+            for (name, _, value, bounds) in source_numbers(&emitter.source) {
+                within(name, value, bounds);
+            }
+            for value in emitter.wrap.into_iter().flatten() {
+                within("wrap", value, Bounds::ABOVE_ZERO);
+            }
+        }
+        assert!(seen > 10, "the shipped forces are measured: {seen}");
+        let mut effects = library.effects().to_vec();
+        let hit = effects.iter().position(|effect| effect.name == "hit_spark").expect("shipped");
+        for kind in ForceKind::ALL {
+            effects[hit].emitters[0].forces = forces_added(&[], kind);
+            assert_eq!(ForceKind::of(&effects[hit].emitters[0].forces[0]), kind);
+            EffectLibrary::new(effects.clone()).unwrap_or_else(|error| panic!("{}: {error}", kind.name()));
+        }
+    }
+
+    /// A list of forces reorders by places in it, and refuses places it hasn't; an event added fires its
+    /// sub-emitter with none of the particle's velocity.
+    #[test]
+    fn forces_reorder_and_events_add() {
+        let forces = forces_added(&forces_added(&[], ForceKind::Vortex), ForceKind::LimitSpeed);
+        let moved = forces_moved(&forces, 1, 0).expect("two places");
+        assert_eq!(
+            [ForceKind::of(&moved[0]), ForceKind::of(&moved[1])],
+            [ForceKind::LimitSpeed, ForceKind::Vortex]
+        );
+        assert_eq!(forces_moved(&forces, 0, 0), None);
+        assert_eq!(forces_moved(&forces, 0, 2), None);
+        let events = events_added(&[], EventTrigger::Death, "embers");
+        assert_eq!(
+            events,
+            [ParticleEvent { on: EventTrigger::Death, emitter: "embers".to_owned(), inherit: 0.0 }]
+        );
+        assert_eq!(sheet_name(std::path::Path::new("fx/Smoke_Puff.SHEET.RON")), Some("Smoke_Puff"));
+        assert_eq!(sheet_name(std::path::Path::new("fx/smoke_puff.sheet.png")), None);
+        assert_eq!(sheet_name(std::path::Path::new("fx/é.ron")), None, "shorter than the suffix");
+        assert_eq!(sheet_name(std::path::Path::new("fx/ébb.sheet.ron")), Some("ébb"));
+    }
+
+    /// The budget line names both worlds' rows at a tier, with their levels by distance (M6 N10).
+    #[test]
+    fn the_budget_line_names_both_worlds() {
+        let line = budget_line(TierId::MobileLow);
+        assert!(
+            line.starts_with("Mobile-Low: combat at most 512 particles, 16 stateless instances"),
+            "{line}"
+        );
+        assert!(line.contains("The world at most 256 particles, 32 stateless instances"), "{line}");
+        assert!(line.contains("thinned past 30 m and stopped past 55 m"), "{line}");
     }
 }

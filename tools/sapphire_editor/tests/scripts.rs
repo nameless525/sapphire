@@ -3089,6 +3089,92 @@ mod panes {
         assert_same(&fs::read_to_string(&path).expect("saved"), &EFFECTS.replacen(was, now, 1), "saved");
     }
 
+    /// The flash, as the effects pane's v5 kittests edit it (M6 N12).
+    const FLASH: &str = "effects[0].emitters[0]";
+
+    /// What the effects pane's "+ Noise", "+ LimitSpeed" and "Earlier 2" send: the flash's forces written whole,
+    /// a step each (M6 N12).
+    #[test]
+    fn a_force_added_in_the_effects_pane_is_one_step() {
+        let dir = TestDir::new("effects_force");
+        let path = dir.write("fx/default_effects.ron", EFFECTS);
+        let mut editor = editor(&dir, Some(&path));
+        let (noise, limit) =
+            ("Noise(strength: 1.0, frequency: 1.0, octaves: 1, drift: 0.0)", "LimitSpeed(max: 4.0)");
+        run(
+            &mut editor,
+            &dir,
+            &format!(
+                r#"SetProperty(path: "{FLASH}.forces", value: "[{noise}]"),
+                SetProperty(path: "{FLASH}.forces", value: "[{noise}, {limit}]"),
+                SetProperty(path: "{FLASH}.forces", value: "[{limit}, {noise}]")"#
+            ),
+        );
+        let library = sapphire_vfx::EffectLibrary::from_ron(&text_of(&editor)).expect("it reads");
+        assert_eq!(library.effects()[0].emitters[0].forces[0], sapphire_vfx::Force::LimitSpeed { max: 4.0 });
+        run(&mut editor, &dir, "Undo, Undo, Undo");
+        assert_same(&text_of(&editor), EFFECTS, "a step each");
+    }
+
+    /// What the effects pane's "Meets the ground" and "Ends where it lands" send, a step each (M6 N12).
+    #[test]
+    fn the_ground_turned_on_in_the_effects_pane_is_one_step() {
+        let dir = TestDir::new("effects_ground");
+        let path = dir.write("fx/default_effects.ron", EFFECTS);
+        let mut editor = editor(&dir, Some(&path));
+        run(
+            &mut editor,
+            &dir,
+            &format!(
+                r#"SetOption(path: "{FLASH}.collide", on: true),
+                SetProperty(path: "{FLASH}.collide?.dies", value: "true")"#
+            ),
+        );
+        let library = sapphire_vfx::EffectLibrary::from_ron(&text_of(&editor)).expect("it reads");
+        let ground = sapphire_vfx::Ground { dies: true, ..sapphire_vfx::Ground::default() };
+        assert_eq!(library.effects()[0].emitters[0].collide, Some(ground));
+        run(&mut editor, &dir, "Undo, Undo");
+        assert_same(&text_of(&editor), EFFECTS, "a step each");
+    }
+
+    /// What the effects pane's "Stateless", "Wraps about its centre" and "Banded" send: the last refused by the
+    /// library in its words (M6 N12).
+    #[test]
+    fn stateless_picked_in_the_effects_pane_wraps_and_is_one_step() {
+        let dir = TestDir::new("effects_stateless");
+        let path = dir.write("fx/default_effects.ron", EFFECTS);
+        let mut editor = editor(&dir, Some(&path));
+        run(
+            &mut editor,
+            &dir,
+            &format!(
+                r#"PickVariant(path: "{FLASH}.sim", variant: "Stateless"),
+                SetProperty(path: "{FLASH}.wrap", value: "Some((2.0, 2.0, 2.0))")"#
+            ),
+        );
+        let wrapped = text_of(&editor);
+        let why = refused(&mut editor, &format!(r#"PickVariant(path: "{FLASH}.light", variant: "Banded")"#));
+        assert!(why.contains("a stateless emitter takes no banded light"), "{why}");
+        assert_same(&text_of(&editor), &wrapped, "refused");
+        run(&mut editor, &dir, "Undo, Undo");
+        assert_same(&text_of(&editor), EFFECTS, "a step each");
+    }
+
+    /// What the effects pane's sheet picker sends for a sheet of the project's: the flash's sheet by its ID, one
+    /// step (M6 N12).
+    #[test]
+    fn a_sheet_picked_in_the_effects_pane_is_one_step() {
+        let dir = TestDir::new("effects_sheet_picker");
+        let path = dir.write("fx/default_effects.ron", EFFECTS);
+        let mut editor = editor(&dir, Some(&path));
+        let sheet = "5e1f0c2a-7b3d-4e8a-9c61-2d4f8a0b7e13";
+        run(&mut editor, &dir, &format!(r#"SetProperty(path: "{FLASH}.sheet", value: "Some(\"{sheet}\")")"#));
+        let library = sapphire_vfx::EffectLibrary::from_ron(&text_of(&editor)).expect("it reads");
+        assert_eq!(library.effects()[0].emitters[0].sheet, Some(sapphire_assets::AssetId::from_text(sheet)));
+        run(&mut editor, &dir, "Undo");
+        assert_same(&text_of(&editor), EFFECTS, "one step");
+    }
+
     /// The twin of the kittest (M6 T11): with the refusals on, a spawner, the checkpoint and a patrol point dragged
     /// off the stand-in cook's navmesh and saved are each marked where they stand after one cook, with what the cook
     /// said, and each has a row in the problems pane; turned off, nothing is marked; dragged back and saved, the
@@ -5934,5 +6020,269 @@ mod terrain {
         assert!(why.contains("neighbours as they were"), "{why}");
         assert!(!tile(2, 0).exists() && !sidecar(2, 0).exists(), "no new file for the cell that had none");
         assert_same(&text_of(&editor), &before, "the terrain unchanged");
+    }
+}
+
+/// The effects pane's schema-5 terms (M6 N12), by the commands its widgets send, on a copy of the shipped library:
+/// each edit one step of undo, the library reading by its own check after each, undo giving back the bytes
+/// before it, and what the library refuses refused in its words with the text as it was.
+mod effects_v5 {
+    use sapphire_vfx::{EffectLibrary, EventTrigger, Force, Light, Sim, Source, Stepping};
+
+    use super::*;
+
+    /// The shipped hit spark's sparks: a burst on the CPU, with no forces, ground or events.
+    const SPARKS: &str = "effects[0].emitters[2]";
+    /// The shipped dust's puff: lit, on the CPU, with nothing that needs a particle's state.
+    const PUFF: &str = "effects[2].emitters[0]";
+
+    /// An editor on a copy of the shipped library.
+    fn on_the_library(dir: &TestDir) -> Editor {
+        let path = dir.write("fx/default_effects.ron", EFFECTS);
+        editor(dir, Some(&path))
+    }
+
+    /// Runs each of `steps`, each one step of undo: after each the library reads, and is handed back; then each
+    /// undo, from the last, gives back the bytes before it, to the library as shipped.
+    #[track_caller]
+    fn one_step_each(editor: &mut Editor, dir: &TestDir, steps: &[&str]) -> Vec<EffectLibrary> {
+        let mut texts = vec![text_of(editor)];
+        let mut read = Vec::new();
+        for step in steps {
+            run(editor, dir, step);
+            let text = text_of(editor);
+            assert_ne!(&text, texts.last().expect("one"), "{step} changed nothing: {:?}", editor.notice());
+            read.push(EffectLibrary::from_ron(&text).unwrap_or_else(|error| panic!("{step}: {error}")));
+            texts.push(text);
+        }
+        for (step, before) in steps.iter().zip(&texts).rev() {
+            run(editor, dir, "Undo");
+            assert_same(&text_of(editor), before, &format!("an undo of {step}"));
+        }
+        assert_same(&text_of(editor), EFFECTS, "the library as shipped");
+        read
+    }
+
+    /// The emitter at `effect` and `emitter` of a library.
+    fn emitter(library: &EffectLibrary, effect: usize, emitter: usize) -> &sapphire_vfx::EmitterDesc {
+        &library.effects()[effect].emitters[emitter]
+    }
+
+    /// A refused command leaves the text as it was, and says why in the library's words.
+    #[track_caller]
+    fn refused_as_was(editor: &mut Editor, command: &str, words: &str) {
+        let was = text_of(editor);
+        let why = refused(editor, command);
+        assert!(why.contains(words), "{command}: {why}");
+        assert_same(&text_of(editor), &was, command);
+    }
+
+    /// Forces added (a noise, then a speed limit, the whole list written as the pane writes it), one's number
+    /// dragged, the two reordered, one's octaves picked and the other taken out; a seventh, and a noise of no
+    /// cells a meter, refused by the library.
+    #[test]
+    fn a_force_is_added_edited_reordered_and_removed_each_one_step() {
+        let dir = TestDir::new("effects_forces");
+        let mut editor = on_the_library(&dir);
+        let noise = "Noise(strength: 1.0, frequency: 1.0, octaves: 1, drift: 0.0)";
+        let limit = "LimitSpeed(max: 4.0)";
+        let read = one_step_each(
+            &mut editor,
+            &dir,
+            &[
+                &format!(r#"SetProperty(path: "{SPARKS}.forces", value: "[{noise}]")"#),
+                &format!(r#"SetProperty(path: "{SPARKS}.forces", value: "[{noise}, {limit}]")"#),
+                &format!(
+                    r#"Begin("edit a layer's strength"),
+                    SetProperty(path: "{SPARKS}.forces[0].strength", value: "2.5"),
+                    SetProperty(path: "{SPARKS}.forces[0].strength", value: "3.0"), End"#
+                ),
+                &format!(
+                    r#"SetProperty(path: "{SPARKS}.forces",
+                    value: "[{limit}, Noise(strength: 3.0, frequency: 1.0, octaves: 1, drift: 0.0)]")"#
+                ),
+                &format!(r#"SetProperty(path: "{SPARKS}.forces[1].octaves", value: "2")"#),
+                &format!(r#"RemoveEntry("{SPARKS}.forces[0]")"#),
+            ],
+        );
+        let forces = |at: usize| emitter(&read[at], 0, 2).forces.clone();
+        assert_eq!(forces(0), [Force::Noise { strength: 1.0, frequency: 1.0, octaves: 1, drift: 0.0 }]);
+        assert_eq!(forces(1).len(), 2);
+        assert!(matches!(forces(2)[0], Force::Noise { strength: 3.0, .. }), "{:?}", forces(2));
+        assert_eq!(forces(3)[0], Force::LimitSpeed { max: 4.0 }, "reordered");
+        assert_eq!(forces(5), [Force::Noise { strength: 3.0, frequency: 1.0, octaves: 2, drift: 0.0 }]);
+
+        let seven = [limit; 7].join(", ");
+        let forces = |list: &str| format!(r#"SetProperty(path: "{SPARKS}.forces", value: "[{list}]")"#);
+        refused_as_was(&mut editor, &forces(&seven), "at most 6");
+        let still = "Noise(strength: 1.0, frequency: 0.0, octaves: 1, drift: 0.0)";
+        refused_as_was(&mut editor, &forces(still), "`frequency` must be above 0");
+    }
+
+    /// A ground turned on (blank: dead on landing, sliding), its bounce dragged and its friction typed, its end on
+    /// landing ticked, and turned off; a ground on a stateless emitter refused.
+    #[test]
+    fn a_ground_is_turned_on_edited_and_off_each_one_step() {
+        let dir = TestDir::new("effects_ground");
+        let mut editor = on_the_library(&dir);
+        let read = one_step_each(
+            &mut editor,
+            &dir,
+            &[
+                &format!(r#"SetOption(path: "{SPARKS}.collide", on: true)"#),
+                &format!(
+                    r#"Begin("edit a layer's bounce"),
+                    SetProperty(path: "{SPARKS}.collide?.bounce", value: "0.4"), End"#
+                ),
+                &format!(r#"SetProperty(path: "{SPARKS}.collide?.friction", value: "0.3")"#),
+                &format!(r#"SetProperty(path: "{SPARKS}.collide?.dies", value: "true")"#),
+                &format!(r#"SetOption(path: "{SPARKS}.collide", on: false)"#),
+            ],
+        );
+        let ground = |at: usize| emitter(&read[at], 0, 2).collide;
+        assert_eq!(ground(0), Some(sapphire_vfx::Ground::default()));
+        assert_eq!(ground(3), Some(sapphire_vfx::Ground { bounce: 0.4, friction: 0.3, dies: true }));
+        assert_eq!(ground(4), None);
+        // The shipped motes are stateless: the library refuses them a ground.
+        let shipped = EffectLibrary::default_effects();
+        let motes =
+            shipped.effects().iter().position(|effect| effect.name == "drift_motes").expect("shipped");
+        refused_as_was(
+            &mut editor,
+            &format!(r#"SetOption(path: "effects[{motes}].emitters[0].collide", on: true)"#),
+            "a stateless emitter can't meet the ground",
+        );
+    }
+
+    /// An event added (the sparks' deaths firing the motes, as the pane writes the list), its share dragged, its
+    /// trigger picked, its sub-emitter picked, and taken out; a collision with no ground, an emitter the effect
+    /// hasn't and an event on its own emitter refused.
+    #[test]
+    fn an_event_is_added_edited_and_removed_each_one_step() {
+        let dir = TestDir::new("effects_events");
+        let mut editor = on_the_library(&dir);
+        let event = |on: &str, sub: &str| {
+            format!(
+                r#"SetProperty(path: "{SPARKS}.events", value: "[(on: {on}, emitter: \"{sub}\", inherit: 0.0)]")"#
+            )
+        };
+        let read = one_step_each(
+            &mut editor,
+            &dir,
+            &[
+                &event("Death", "motes"),
+                &format!(
+                    r#"Begin("edit a layer's event 1 inherits"),
+                    SetProperty(path: "{SPARKS}.events[0].inherit", value: "0.25"), End"#
+                ),
+                &format!(r#"PickVariant(path: "{SPARKS}.events[0].on", variant: "Birth")"#),
+                &format!(r#"SetProperty(path: "{SPARKS}.events[0].emitter", value: "\"ring\"")"#),
+                &format!(r#"RemoveEntry("{SPARKS}.events[0]")"#),
+            ],
+        );
+        let events = |at: usize| emitter(&read[at], 0, 2).events.clone();
+        assert_eq!((events(0)[0].on, events(0)[0].emitter.as_str()), (EventTrigger::Death, "motes"));
+        assert_eq!(events(1)[0].inherit, 0.25);
+        assert_eq!(events(2)[0].on, EventTrigger::Birth);
+        assert_eq!(events(3)[0].emitter, "ring");
+        assert!(events(4).is_empty());
+        refused_as_was(&mut editor, &event("Collide", "motes"), "needs a ground");
+        refused_as_was(&mut editor, &event("Death", "embers"), "events");
+        refused_as_was(&mut editor, &event("Death", "sparks"), "events");
+    }
+
+    /// A painted sheet picked by its source's ID (N4a's smoke puff), and its shape again.
+    #[test]
+    fn a_sheet_is_picked_and_taken_off_each_one_step() {
+        let dir = TestDir::new("effects_sheet");
+        let mut editor = on_the_library(&dir);
+        let puff = "9a7b0e25-8891-4931-a16a-f9fc723da1d9";
+        let read = one_step_each(
+            &mut editor,
+            &dir,
+            &[
+                &format!(r#"SetProperty(path: "{PUFF}.sheet", value: "Some(\"{puff}\")")"#),
+                &format!(r#"SetOption(path: "{PUFF}.sheet", on: false)"#),
+            ],
+        );
+        assert_eq!(emitter(&read[0], 2, 0).sheet, Some(sapphire_assets::AssetId::from_text(puff)));
+        assert_eq!(emitter(&read[1], 2, 0).sheet, None);
+    }
+
+    /// The dust's puff moved to the stateless path, given a wrap box whose half height is dragged, born on a ring
+    /// whose radius is typed, its box taken off and back on the CPU; banded light and a step refused while it's
+    /// stateless, and the CPU refused while it wraps.
+    #[test]
+    fn a_stateless_emitter_is_made_wrapped_and_unmade_each_one_step() {
+        let dir = TestDir::new("effects_stateless");
+        let mut editor = on_the_library(&dir);
+        run(&mut editor, &dir, &format!(r#"PickVariant(path: "{PUFF}.sim", variant: "Stateless")"#));
+        refused_as_was(
+            &mut editor,
+            &format!(r#"PickVariant(path: "{PUFF}.light", variant: "Banded")"#),
+            "a stateless emitter takes no banded light",
+        );
+        refused_as_was(
+            &mut editor,
+            &format!(r#"SetProperty(path: "{PUFF}.step", value: "Some(Twos)")"#),
+            "a stateless emitter can't step its look",
+        );
+        run(
+            &mut editor,
+            &dir,
+            &format!(r#"SetProperty(path: "{PUFF}.wrap", value: "Some((2.0, 2.0, 2.0))")"#),
+        );
+        refused_as_was(
+            &mut editor,
+            &format!(r#"PickVariant(path: "{PUFF}.sim", variant: "Cpu")"#),
+            "only a stateless emitter wraps",
+        );
+        run(&mut editor, &dir, "Undo, Undo");
+        assert_same(&text_of(&editor), EFFECTS, "two steps");
+        let read = one_step_each(
+            &mut editor,
+            &dir,
+            &[
+                &format!(r#"PickVariant(path: "{PUFF}.sim", variant: "Stateless")"#),
+                &format!(r#"SetProperty(path: "{PUFF}.wrap", value: "Some((2.0, 2.0, 2.0))")"#),
+                &format!(
+                    r#"Begin("edit a layer's wrap, half y"), SetProperty(path: "{PUFF}.wrap?[1]", value: "1.25"),
+                    End"#
+                ),
+                &format!(r#"PickVariant(path: "{PUFF}.source", variant: "Ring")"#),
+                &format!(r#"SetProperty(path: "{PUFF}.source.radius", value: "0.6")"#),
+                &format!(r#"SetOption(path: "{PUFF}.wrap", on: false)"#),
+                &format!(r#"PickVariant(path: "{PUFF}.sim", variant: "Cpu")"#),
+            ],
+        );
+        let puff = |at: usize| emitter(&read[at], 2, 0);
+        assert!(puff(0).stateless().is_some(), "the closed form reads it");
+        assert_eq!(puff(2).wrap, Some([2.0, 1.25, 2.0]));
+        assert_eq!(puff(4).source, Source::Ring { radius: 0.6, width: 0.0 });
+        assert_eq!((puff(5).sim, puff(5).wrap), (Sim::Stateless, None));
+        assert_eq!(puff(6).sim, Sim::Cpu);
+    }
+
+    /// A step on twos, banded light, a step on threes, every frame again and the light as shipped, each one step.
+    #[test]
+    fn a_step_and_banded_light_are_picked_each_one_step() {
+        let dir = TestDir::new("effects_step");
+        let mut editor = on_the_library(&dir);
+        let read = one_step_each(
+            &mut editor,
+            &dir,
+            &[
+                &format!(r#"SetProperty(path: "{PUFF}.step", value: "Some(Twos)")"#),
+                &format!(r#"PickVariant(path: "{PUFF}.light", variant: "Banded")"#),
+                &format!(r#"SetProperty(path: "{PUFF}.step", value: "Some(Threes)")"#),
+                &format!(r#"SetOption(path: "{PUFF}.step", on: false)"#),
+                &format!(r#"PickVariant(path: "{PUFF}.light", variant: "Lit")"#),
+            ],
+        );
+        let puff = |at: usize| emitter(&read[at], 2, 0);
+        assert_eq!(puff(0).step, Some(Stepping::Twos));
+        assert_eq!((puff(1).light, puff(2).step), (Light::Banded, Some(Stepping::Threes)));
+        assert_eq!((puff(3).step, puff(4).light), (None, Light::Lit));
+        assert!(read[1].has_banded() && !read[4].has_banded());
     }
 }

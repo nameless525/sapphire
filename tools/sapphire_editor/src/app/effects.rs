@@ -6,7 +6,11 @@
 //! Every edit is the document's: a number by [`Command::Begin`], [`Command::SetProperty`] and [`Command::End`], a
 //! curve's key by [`Command::MoveCurveKey`] (a drag, one step of undo with its `Begin` and `End`),
 //! [`Command::AddCurveKey`] and [`Command::RemoveCurveKey`], each worked out and checked by [`crate::effects::Keys`]
-//! and written as the whole curve. How the stage shows is the pane's: [`Command::PickEffect`],
+//! and written as the whole curve. An emitter's schema-5 terms (M6 N12) are the document's own commands too: a
+//! force or an event added, or forces reordered, is the whole list by [`Command::SetProperty`], spelled through
+//! reflection ([`write::canonical`]); one taken out is [`Command::RemoveEntry`]; a ground, a wrap box, a step or a
+//! sheet turned off is [`Command::SetOption`]; a light, a path, a source or a trigger picked is
+//! [`Command::PickVariant`]; each a step of undo, and what the library refuses is refused in its words. How the stage shows is the pane's: [`Command::PickEffect`],
 //! [`Command::EffectTime`], [`Command::PlayEffect`], [`Command::EffectLoop`], [`Command::EffectsShot`],
 //! [`Command::EffectsTier`] and [`Command::EffectsPlace`]. Nothing cooks: the stage takes the library as it reads.
 //! [`Command::FireInFight`] plays it in the game's fight instead (M6 T19's child).
@@ -16,15 +20,19 @@ use std::sync::Arc;
 use bevy_reflect::PartialReflect;
 use egui::{Color32, Pos2, RichText, Sense, Stroke, Ui, pos2, vec2};
 use sapphire_assets::AssetId;
-use sapphire_document::{PropertyPath, walk};
+use sapphire_document::{PropertyPath, walk, write};
 use sapphire_render::quality::TierId;
 use sapphire_stage::scene::TownLook;
 use sapphire_stage::vfx::MAX_TICKS;
-use sapphire_vfx::{Curve, EffectLibrary};
+use sapphire_vfx::{Curve, Effect, EffectLibrary, EventTrigger, Force, MAX_EVENTS, MAX_FORCES, Sim};
 
 use super::Editor;
 use crate::commands::{Command, Picked};
-use crate::effects::{EffectsView, HOUR, KeyBounds, Keys, Layer, Place, budget_line, unedited};
+use crate::effects::{
+    Bounds, EffectsView, ForceKind, GROUND_NUMBERS, HOUR, KeyBounds, Keys, LIGHTS, Layer, Place, SOURCES,
+    STEPS, TRIGGERS, WRAP, WRAP_NUMBERS, budget_line, emitter_terms, events_added, force_numbers,
+    forces_added, forces_moved, sheet_name, source_name, source_numbers,
+};
 use crate::game::GameTarget;
 use crate::look::{LookShot, LookShown, LookView, Side};
 
@@ -298,9 +306,6 @@ impl Editor {
                 }
             }
         });
-        for line in unedited(effect) {
-            ui.label(RichText::new(format!("{line}: N12's to edit, kept as written")).weak());
-        }
         if let Some(layer) = self.effects.layer.filter(|layer| layers.contains(layer)) {
             self.layer_ui(ui, id, at, effect, layer, &mut asked);
         } else {
@@ -334,6 +339,19 @@ impl Editor {
              bench counts them",
             drawn.sprites, drawn.meshes, drawn.decals, drawn.distortions, drawn.pixels
         ));
+        // Schema 5's (M6 N12), as N10's count rows say them: the stateless path's instances and the particles their
+        // slots cover, and events fired. N10's levels by distance aren't counted here: the stand sets its world no
+        // eye, so it plays every effect whole and they'd read 0.
+        ui.label(format!(
+            "stateless: {} instances, {} particles' slots (left out {}); events {} (this frame {}, dropped {}); the \
+             stand plays every effect whole, with no level by distance",
+            drawn.stateless_instances,
+            drawn.stateless_particles,
+            drawn.stateless_particles_left_out,
+            stats.events,
+            stats.frame_events,
+            stats.dropped_events
+        ));
     }
 
     /// A layer's numbers, its curves' names, and the curve picked in the widget.
@@ -342,43 +360,297 @@ impl Editor {
         ui: &mut Ui,
         id: AssetId,
         at: usize,
-        effect: &sapphire_vfx::Effect,
+        effect: &Effect,
         layer: Layer,
         asked: &mut Vec<Command>,
     ) {
         let path = layer.path(at);
         egui::Grid::new("effect layer").num_columns(2).show(ui, |ui| {
             for (name, field, was, bounds) in layer.numbers(effect) {
-                ui.label(name);
-                let mut value = was;
-                // Held to what the library allows, so the drag never leaves it unreadable.
-                let drag = egui::DragValue::new(&mut value).speed(0.01).max_decimals(3).range(bounds.range());
-                let response = ui.add(drag.clamp_existing_to_range(false));
-                self.number_gesture(&response, &format!("edit a layer's {}", name.to_lowercase()), id);
-                let value = bounds.clamp(value);
-                if response.changed() && value.to_bits() != was.to_bits() {
-                    asked.push(Command::SetProperty {
-                        path: format!("{path}.{field}"),
-                        value: format!("{value:?}"),
-                    });
-                }
-                ui.end_row();
+                self.number_row(ui, id, (name, &format!("{path}.{field}")), was, bounds, asked);
             }
         });
         let curves = layer.curves(effect);
-        if curves.is_empty() {
-            return;
+        if !curves.is_empty() {
+            self.effects.curve = self.effects.curve.min(curves.len() - 1);
+            ui.horizontal_wrapped(|ui| {
+                for (index, (name, ..)) in curves.iter().enumerate() {
+                    if ui.selectable_label(self.effects.curve == index, *name).clicked() {
+                        (self.effects.curve, self.effects.key) = (index, None);
+                    }
+                }
+            });
+            let (name, field, keys, bounds) = &curves[self.effects.curve];
+            self.curve_ui(ui, id, (&format!("{path}.{field}"), name), keys, *bounds, asked);
         }
-        self.effects.curve = self.effects.curve.min(curves.len() - 1);
+        if let Layer::Emitter(emitter) = layer {
+            let mut whole = Vec::new();
+            self.emitter_ui(ui, id, (&path, effect, emitter), asked, &mut whole);
+            // A list added to or reordered, and an option turned on with a value, written as every value is.
+            for (path, value) in whole {
+                let spelled =
+                    self.documents.any(id).map(|document| write::canonical(&*value, document.registry()));
+                match spelled {
+                    Some(Ok(value)) => asked.push(Command::SetProperty { path, value }),
+                    Some(Err(why)) => self.refuse(why.to_string()),
+                    None => {}
+                }
+            }
+        }
+    }
+
+    /// A number dragged in a grid's row, named `name`, at `path`: held to what the library allows, so the drag
+    /// never leaves it unreadable; each drag one step of undo.
+    fn number_row(
+        &mut self,
+        ui: &mut Ui,
+        id: AssetId,
+        (name, path): (&str, &str),
+        was: f32,
+        bounds: Bounds,
+        asked: &mut Vec<Command>,
+    ) {
+        ui.label(name);
+        let mut value = was;
+        let drag = egui::DragValue::new(&mut value).speed(0.01).max_decimals(3).range(bounds.range());
+        let response = ui.add(drag.clamp_existing_to_range(false));
+        self.number_gesture(&response, &format!("edit a layer's {}", name.to_lowercase()), id);
+        let value = bounds.clamp(value);
+        if response.changed() && value.to_bits() != was.to_bits() {
+            asked.push(Command::SetProperty { path: path.to_owned(), value: format!("{value:?}") });
+        }
+        ui.end_row();
+    }
+
+    /// An emitter's schema-5 terms (M6 N12): its path and wrap box, where it's born, its light, step and painted
+    /// sheet, its forces, its ground and its events. What's written whole (a list, an option with a value) goes to
+    /// `whole` by its path, to be spelled through reflection.
+    fn emitter_ui(
+        &mut self,
+        ui: &mut Ui,
+        id: AssetId,
+        (path, effect, at): (&str, &Effect, usize),
+        asked: &mut Vec<Command>,
+        whole: &mut Vec<(String, Box<dyn PartialReflect>)>,
+    ) {
+        let Some(emitter) = effect.emitters.get(at) else { return };
+        let terms = emitter_terms(emitter);
+        if !terms.is_empty() {
+            ui.label(RichText::new(terms.join(", ")).weak());
+        }
+        let pick = |path: String, variant: &str| Command::PickVariant { path, variant: variant.to_owned() };
+
+        ui.separator();
+        ui.label(RichText::new("Path").strong());
         ui.horizontal_wrapped(|ui| {
-            for (index, (name, ..)) in curves.iter().enumerate() {
-                if ui.selectable_label(self.effects.curve == index, *name).clicked() {
-                    (self.effects.curve, self.effects.key) = (index, None);
+            for (sim, name) in [(Sim::Cpu, "Cpu"), (Sim::Stateless, "Stateless")] {
+                if ui.selectable_label(emitter.sim == sim, name).clicked() && emitter.sim != sim {
+                    asked.push(pick(format!("{path}.sim"), name));
+                }
+            }
+            if emitter.sim == Sim::Stateless {
+                let mut wraps = emitter.wrap.is_some();
+                if ui.checkbox(&mut wraps, "Wraps about its centre").changed() {
+                    if wraps {
+                        whole.push((format!("{path}.wrap"), Box::new(Some(WRAP))));
+                    } else {
+                        asked.push(Command::SetOption { path: format!("{path}.wrap"), on: false });
+                    }
                 }
             }
         });
-        let (name, field, keys, bounds) = &curves[self.effects.curve];
-        self.curve_ui(ui, id, (&format!("{path}.{field}"), name), keys, *bounds, asked);
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Born at");
+            let now = source_name(&emitter.source);
+            for name in SOURCES {
+                if ui.selectable_label(now == name, name).clicked() && now != name {
+                    asked.push(pick(format!("{path}.source"), name));
+                }
+            }
+        });
+        egui::Grid::new("effect emitter path").num_columns(2).show(ui, |ui| {
+            for (name, field, was, bounds) in source_numbers(&emitter.source) {
+                self.number_row(ui, id, (name, &format!("{path}.{field}")), was, bounds, asked);
+            }
+            for (part, (name, field)) in emitter.wrap.iter().flatten().zip(WRAP_NUMBERS) {
+                self.number_row(ui, id, (name, &format!("{path}.{field}")), *part, Bounds::ABOVE_ZERO, asked);
+            }
+        });
+
+        ui.separator();
+        ui.label(RichText::new("Look").strong());
+        ui.horizontal_wrapped(|ui| {
+            for (light, name) in LIGHTS {
+                if ui.selectable_label(emitter.light == light, name).clicked() && emitter.light != light {
+                    asked.push(pick(format!("{path}.light"), name));
+                }
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Drawn on");
+            for (step, name) in STEPS {
+                if ui.selectable_label(emitter.step == step, name).clicked() && emitter.step != step {
+                    match step {
+                        None => asked.push(Command::SetOption { path: format!("{path}.step"), on: false }),
+                        Some(step) => whole.push((format!("{path}.step"), Box::new(Some(step)))),
+                    }
+                }
+            }
+        });
+        self.sheet_ui(ui, path, emitter.sheet, asked, whole);
+
+        ui.separator();
+        ui.label(RichText::new(format!("Forces ({} of {MAX_FORCES})", emitter.forces.len())).strong());
+        for (place, force) in emitter.forces.iter().enumerate() {
+            let at = format!("{path}.forces[{place}]");
+            ui.horizontal_wrapped(|ui| {
+                ui.label(format!("Force {} {}", place + 1, ForceKind::of(force).name()));
+                let moved = |to: usize| forces_moved(&emitter.forces, place, to);
+                if let Some(moved) = place.checked_sub(1).and_then(moved)
+                    && ui.small_button(format!("Earlier {}", place + 1)).clicked()
+                {
+                    whole.push((format!("{path}.forces"), Box::new(moved)));
+                }
+                if let Some(moved) = moved(place + 1)
+                    && ui.small_button(format!("Later {}", place + 1)).clicked()
+                {
+                    whole.push((format!("{path}.forces"), Box::new(moved)));
+                }
+                if ui.small_button(format!("Remove force {}", place + 1)).clicked() {
+                    asked.push(Command::RemoveEntry(at.clone()));
+                }
+                if let Force::Noise { octaves, .. } = force {
+                    for count in 1..=sapphire_vfx::MAX_NOISE_OCTAVES {
+                        let name = format!("{count} octave{}", if count == 1 { "" } else { "s" });
+                        if ui.selectable_label(*octaves == count, name).clicked() && *octaves != count {
+                            let path = format!("{at}.octaves");
+                            asked.push(Command::SetProperty { path, value: count.to_string() });
+                        }
+                    }
+                }
+            });
+            egui::Grid::new(("effect force", place)).num_columns(2).show(ui, |ui| {
+                for (name, field, was, bounds) in force_numbers(force) {
+                    self.number_row(ui, id, (name, &format!("{at}{field}")), was, bounds, asked);
+                }
+            });
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Add a force");
+            for kind in ForceKind::ALL {
+                if ui.button(format!("+ {}", kind.name())).clicked() {
+                    whole.push((format!("{path}.forces"), Box::new(forces_added(&emitter.forces, kind))));
+                }
+            }
+        });
+
+        ui.separator();
+        let mut grounded = emitter.collide.is_some();
+        if ui.checkbox(&mut grounded, "Meets the ground").changed() {
+            asked.push(Command::SetOption { path: format!("{path}.collide"), on: grounded });
+        }
+        if let Some(ground) = emitter.collide {
+            egui::Grid::new("effect ground").num_columns(2).show(ui, |ui| {
+                for ((name, field), was) in GROUND_NUMBERS.into_iter().zip([ground.bounce, ground.friction]) {
+                    self.number_row(ui, id, (name, &format!("{path}.{field}")), was, Bounds::SHARE, asked);
+                }
+            });
+            let mut dies = ground.dies;
+            if ui.checkbox(&mut dies, "Ends where it lands").changed() {
+                asked.push(Command::SetProperty {
+                    path: format!("{path}.collide?.dies"),
+                    value: dies.to_string(),
+                });
+            }
+        }
+
+        ui.separator();
+        ui.label(RichText::new(format!("Events ({} of {MAX_EVENTS})", emitter.events.len())).strong());
+        let others: Vec<&str> = effect
+            .emitters
+            .iter()
+            .map(|other| other.name.as_str())
+            .filter(|name| *name != emitter.name)
+            .collect();
+        for (place, event) in emitter.events.iter().enumerate() {
+            let at = format!("{path}.events[{place}]");
+            ui.horizontal_wrapped(|ui| {
+                ui.label(format!("Event {} fires", place + 1));
+                egui::ComboBox::from_id_salt(("effect event", place)).selected_text(&event.emitter).show_ui(
+                    ui,
+                    |ui| {
+                        for name in &others {
+                            if ui.selectable_label(event.emitter == *name, *name).clicked()
+                                && event.emitter != *name
+                            {
+                                whole.push((format!("{at}.emitter"), Box::new((*name).to_owned())));
+                            }
+                        }
+                    },
+                );
+                ui.label("on");
+                for (trigger, name) in TRIGGERS {
+                    if ui.selectable_label(event.on == trigger, name).clicked() && event.on != trigger {
+                        asked.push(pick(format!("{at}.on"), name));
+                    }
+                }
+                if ui.small_button(format!("Remove event {}", place + 1)).clicked() {
+                    asked.push(Command::RemoveEntry(at.clone()));
+                }
+            });
+            egui::Grid::new(("effect event inherit", place)).num_columns(2).show(ui, |ui| {
+                let inherit = (event_label(place), &format!("{at}.inherit"));
+                self.number_row(ui, id, (&inherit.0, inherit.1), event.inherit, Bounds::SHARE, asked);
+            });
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Add an event, on death, firing");
+            for name in &others {
+                if ui.button(format!("+ {name}")).clicked() {
+                    let added = events_added(&emitter.events, EventTrigger::Death, name);
+                    whole.push((format!("{path}.events"), Box::new(added)));
+                }
+            }
+        });
+    }
+
+    /// An emitter's painted sheet (M6 N4a): its shape, or a sheet of the project's by its source's ID, from the
+    /// sheets with a sidecar under the set's roots. Importing a new one is the cook's (`content --watch`). The
+    /// project's sheets are listed only while the menu is open; the picked one's name is one lookup by its ID.
+    fn sheet_ui(
+        &self,
+        ui: &mut Ui,
+        path: &str,
+        sheet: Option<AssetId>,
+        asked: &mut Vec<Command>,
+        whole: &mut Vec<(String, Box<dyn PartialReflect>)>,
+    ) {
+        let sidecars = self.documents.sidecars();
+        let shown = match sheet {
+            None => "its shape".to_owned(),
+            Some(id) => sidecars
+                .source_of(id)
+                .and_then(|source| sheet_name(&source).map(str::to_owned))
+                .unwrap_or_else(|| format!("{id}, not one sheet the project holds")),
+        };
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Painted sheet");
+            egui::ComboBox::from_id_salt("effect sheet").selected_text(shown).show_ui(ui, |ui| {
+                if ui.selectable_label(sheet.is_none(), "its shape").clicked() && sheet.is_some() {
+                    asked.push(Command::SetOption { path: format!("{path}.sheet"), on: false });
+                }
+                let mut sheets: Vec<(String, AssetId)> = sidecars
+                    .assets()
+                    .filter_map(|(source, id)| sheet_name(&source).map(|name| (name.to_owned(), id)))
+                    .collect();
+                sheets.sort();
+                for (name, id) in sheets {
+                    if ui.selectable_label(sheet == Some(id), name).clicked() && sheet != Some(id) {
+                        whole.push((format!("{path}.sheet"), Box::new(Some(id))));
+                    }
+                }
+            });
+        });
     }
 
     /// The curve widget: `keys` over a life from 0 to 1, a key dragged in time (and in value, for one number),
@@ -531,6 +803,11 @@ impl Editor {
             }
         });
     }
+}
+
+/// What event `place`'s share of its particle's velocity is called in its row.
+fn event_label(place: usize) -> String {
+    format!("Event {} inherits", place + 1)
 }
 
 /// A colour curve's channels' colours: red, green, blue.

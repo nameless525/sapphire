@@ -3178,3 +3178,138 @@ fn a_tile_no_stroke_names_shows_on_the_foliage_pane_until_saved() {
     assert_eq!(fs::read(&file).expect("there"), held, "written with its document");
     assert!(harness.query_by_label_contains(shown).is_none(), "saved, let go");
 }
+
+/// The hit spark's flash as the library reads now: the emitter the effects pane's tests edit (M6 N12).
+fn flash(harness: &Harness<'static, Editor>) -> sapphire_vfx::EmitterDesc {
+    let library = sapphire_vfx::EffectLibrary::from_ron(&text_of(harness))
+        .unwrap_or_else(|error| panic!("it reads: {error}, {:?}", harness.state().notice()));
+    library.effects()[0].emitters[0].clone()
+}
+
+/// What the pane wrote is what `command` writes on the same text: the pane's edit undone, the command run and its
+/// text compared, which leaves the command's edit in the pane's place. Two frames follow, so the pane lays out the
+/// text the command wrote before the next press: without them, the next press missed its button.
+fn same_as(harness: &mut Harness<'static, Editor>, command: Command) {
+    let written = text_of(harness);
+    undo(harness);
+    harness.state_mut().run(command).expect("the twin's command");
+    assert_eq!(text_of(harness), written, "the pane writes what its command does");
+    harness.run_steps(2);
+}
+
+/// A force added in the effects pane is its whole list, written through reflection as its command writes it, one
+/// step of undo; a second added and moved before the first are a step each (M6 N12).
+#[test]
+fn a_force_added_in_the_effects_pane_is_one_step() {
+    let dir = TestDir::new("effects_force");
+    let mut harness = on_the_effects_pane(&dir);
+    press(&mut harness, "+ Noise");
+    let noise = sapphire_vfx::Force::Noise { strength: 1.0, frequency: 1.0, octaves: 1, drift: 0.0 };
+    assert_eq!(flash(&harness).forces, [noise]);
+    let path = "effects[0].emitters[0].forces".to_owned();
+    let value = "[Noise(strength: 1.0, frequency: 1.0, octaves: 1, drift: 0.0)]".to_owned();
+    same_as(&mut harness, Command::SetProperty { path, value });
+    press(&mut harness, "+ LimitSpeed");
+    press(&mut harness, "Earlier 2");
+    let limit = sapphire_vfx::Force::LimitSpeed { max: 4.0 };
+    assert_eq!(flash(&harness).forces, [limit, noise], "{:?}", harness.state().notice());
+    for _ in 0..3 {
+        undo(&mut harness);
+    }
+    assert_eq!(text_of(&harness), EFFECTS, "a step each");
+}
+
+/// A ground turned on in the effects pane and set to end what lands are a step each (M6 N12).
+#[test]
+fn the_ground_turned_on_in_the_effects_pane_is_one_step() {
+    let dir = TestDir::new("effects_ground");
+    let mut harness = on_the_effects_pane(&dir);
+    press(&mut harness, "Meets the ground");
+    assert_eq!(flash(&harness).collide, Some(sapphire_vfx::Ground::default()));
+    press(&mut harness, "Ends where it lands");
+    let ground = sapphire_vfx::Ground { dies: true, ..sapphire_vfx::Ground::default() };
+    assert_eq!(flash(&harness).collide, Some(ground));
+    undo(&mut harness);
+    undo(&mut harness);
+    assert_eq!(text_of(&harness), EFFECTS, "a step each");
+}
+
+/// The stateless path picked in the effects pane, and its wrap box turned on, are a step each; banded light, which
+/// the library refuses a stateless emitter, is refused in its words with the text as it was (M6 N12).
+#[test]
+fn stateless_picked_in_the_effects_pane_wraps_and_is_one_step() {
+    let dir = TestDir::new("effects_stateless");
+    let mut harness = on_the_effects_pane(&dir);
+    press(&mut harness, "Stateless");
+    assert_eq!(flash(&harness).sim, sapphire_vfx::Sim::Stateless, "{:?}", harness.state().notice());
+    press(&mut harness, "Wraps about its centre");
+    assert_eq!(flash(&harness).wrap, Some([2.0, 2.0, 2.0]));
+    let path = "effects[0].emitters[0].wrap".to_owned();
+    same_as(&mut harness, Command::SetProperty { path, value: "Some((2.0, 2.0, 2.0))".to_owned() });
+    let wrapped = text_of(&harness);
+    press(&mut harness, "Banded");
+    assert_eq!(text_of(&harness), wrapped, "refused");
+    let notice = harness.state().notice().map(|notice| notice.text.clone()).unwrap_or_default();
+    assert!(notice.contains("a stateless emitter takes no banded light"), "{notice}");
+    undo(&mut harness);
+    undo(&mut harness);
+    assert_eq!(text_of(&harness), EFFECTS, "a step each");
+}
+
+/// A painted sheet of the test's own, with its sidecar, beside the library: what the effects pane's sheet picker
+/// lists by its file's name (M6 N12).
+const EMBER_SHEET: &str = "5e1f0c2a-7b3d-4e8a-9c61-2d4f8a0b7e13";
+
+fn write_ember_sheet(dir: &TestDir) {
+    dir.write(
+        "fx/ember_test.sheet.ron",
+        "(\n    type: \"sapphire::pipeline::EffectSheetDocument\",\n    version: 1,\n    data: (\n        image: \
+         \"ember_test.sheet.png\",\n        columns: 2,\n        rows: 2,\n        frames: 4,\n        timing: Life,\n    \
+         ),\n)\n",
+    );
+    dir.write(
+        "fx/ember_test.sheet.ron.meta",
+        &format!(
+            "(\n    type: \"sapphire::assets::AssetMeta\",\n    version: 1,\n    data: (\n        id: \
+             \"{EMBER_SHEET}\",\n        importer: EffectSheet(()),\n    ),\n)\n"
+        ),
+    );
+}
+
+/// The effects pane's sheet picker lists the project's sheets by name: the test's own picked from it is the flash's
+/// sheet by its ID, one step of undo, as its command writes it, and the picker shows its name; a sheet the project
+/// hasn't is shown by its ID (M6 N12).
+#[test]
+fn a_sheet_picked_in_the_effects_pane_is_one_step() {
+    let dir = TestDir::new("effects_sheet_picker");
+    write_ember_sheet(&dir);
+    let mut harness = on_the_effects_pane(&dir);
+    let picker = |value: &'static str| By::new().role(Role::ComboBox).value(value);
+    harness.get(picker("its shape")).scroll_to_me();
+    harness.run_steps(4);
+    harness.get(picker("its shape")).click();
+    harness.run_steps(2);
+    harness.get_by_label("ember_test").click();
+    harness.run_steps(3);
+    let id = sapphire_assets::AssetId::from_text(EMBER_SHEET);
+    assert_eq!(flash(&harness).sheet, Some(id), "{:?}", harness.state().notice());
+    assert!(harness.query(picker("ember_test")).is_some(), "the picker names it");
+    let path = "effects[0].emitters[0].sheet".to_owned();
+    same_as(
+        &mut harness,
+        Command::SetProperty { path: path.clone(), value: format!("Some(\"{EMBER_SHEET}\")") },
+    );
+    undo(&mut harness);
+    assert_eq!(text_of(&harness), EFFECTS, "one step");
+    let stranger = "0f0f0f0f-1111-4222-8333-444444444444";
+    harness
+        .state_mut()
+        .run(Command::SetProperty { path, value: format!("Some(\"{stranger}\")") })
+        .expect("set");
+    harness.run_steps(2);
+    let shown = format!("{}, not one sheet the project holds", sapphire_assets::AssetId::from_text(stranger));
+    assert!(
+        harness.query(By::new().role(Role::ComboBox).value(&shown)).is_some(),
+        "shown by its ID: {shown}"
+    );
+}

@@ -4950,12 +4950,13 @@
             // Rain and snow (M6 W6), under the tool's weather: the proving ground's shelter by day, the character
             // in the yard 2.7 m before its open front, facing in, the camera behind her. Streaks fall about her
             // and before the shelter, splash on the paving, and none falls under the roof, which its cell's
-            // shelter tile stops them at. After the resolve (Desktop-High's TAA). Metal only.
+            // shelter tile stops them at. After the resolve (Desktop-High's TAA). Metal only. These four keep the
+            // character dry (`--wet-characters off`, M6 W9), as W6 drew them.
             (
                 name: "rain-shelter",
                 ticks: 90,
                 args: ["--zone", "proving_ground:-24,0,25,0", "--time-of-day", "13", "--tier", "desktop-high",
-                       "--ao", "off", "--capture-frames", "32", "--weather-state", "rain"],
+                       "--ao", "off", "--capture-frames", "32", "--weather-state", "rain", "--wet-characters", "off"],
                 ci_seconds: (lavapipe: 6.3, warp: 28.4),
             ),
             // The same under the snow: slow flakes drifting on the wind, none under the roof.
@@ -4963,7 +4964,7 @@
                 name: "snow-shelter",
                 ticks: 90,
                 args: ["--zone", "proving_ground:-24,0,25,0", "--time-of-day", "13", "--tier", "desktop-high",
-                       "--ao", "off", "--capture-frames", "32", "--weather-state", "snow"],
+                       "--ao", "off", "--capture-frames", "32", "--weather-state", "snow", "--wet-characters", "off"],
                 ci_seconds: (lavapipe: 6.0, warp: 23.4),
             ),
             // The rain in the main pass, against its depth (Mobile-High's MSAA, no TAA): the same place and look,
@@ -4972,7 +4973,8 @@
                 name: "rain-shelter-mobile-high",
                 ticks: 90,
                 args: ["--zone", "proving_ground:-24,0,25,0", "--time-of-day", "13", "--tier", "mobile-high",
-                       "--ao", "off", "--capture-frames", "32", "--weather-state", "rain"],
+                       "--ao", "off", "--capture-frames", "32", "--weather-state", "rain",
+                       "--wet-characters", "off"],
                 ci_seconds: (lavapipe: 9.1, warp: 23.6),
             ),
             // The rain about a moving camera: the district's street at dusk, 8 m down it on the tour, as
@@ -4985,7 +4987,7 @@
                 ticks: 1600,
                 args: ["--zone", "district", "--zone-walk", "tour", "--time-of-day", "19.75",
                        "--tier", "desktop-high", "--capture-frames", "32", "--no-probe-grid",
-                       "--no-reflection-probes", "--weather-state", "rain"],
+                       "--no-reflection-probes", "--weather-state", "rain", "--wet-characters", "off"],
                 ci_seconds: (lavapipe: 15.1, warp: 35.6),
             ),
             // Lightning (M6 W8b): the environment in a settled storm at 21:00, a strike forced 14 degrees right of
@@ -5160,12 +5162,32 @@
             ),
             // Rain on surfaces (M6 W7): `rain-shelter` soaked through (wetness and puddles full) in the tool's rain.
             // The yard's paving darkens and floods, the rain ringing its puddles and streaking the shelter's
-            // walls, and the floor under the roof stays dry, its shelter tile keeping the water off. Metal only.
+            // walls, and the floor under the roof stays dry, its shelter tile keeping the water off. Its character
+            // stays dry (`--wet-characters off`, M6 W9), as W7 drew it. Metal only.
             (
                 name: "wet-shelter-rain",
                 ticks: 90,
                 args: ["--zone", "proving_ground:-24,0,25,0", "--time-of-day", "13", "--tier", "desktop-high",
-                       "--ao", "off", "--capture-frames", "32", "--weather-state", "rain", "--weather", "1,1"],
+                       "--ao", "off", "--capture-frames", "32", "--weather-state", "rain", "--weather", "1,1",
+                       "--wet-characters", "off"],
+            ),
+            // Wet characters (M6 W9): `rain-shelter`'s frame with the weather on the character, who stands in the
+            // open rain and was listed in it, so she draws soaked to the rain's density from her first frame: her
+            // clothes and hair darker and richer on both sides of the split, its edge and the ramp where they
+            // were, a wet film lifting her rim, her hair's band and a small sheen of the sun. Metal only.
+            (
+                name: "rain-character-wet",
+                ticks: 90,
+                args: ["--zone", "proving_ground:-24,0,25,0", "--time-of-day", "13", "--tier", "desktop-high",
+                       "--ao", "off", "--capture-frames", "32", "--weather-state", "rain"],
+            ),
+            // `snow-shelter`'s frame with the weather on the character: snow's white settled over what faces the
+            // sky (her shoulders, her hair's crown), lit by the same split. Metal only.
+            (
+                name: "snow-character-dusted",
+                ticks: 90,
+                args: ["--zone", "proving_ground:-24,0,25,0", "--time-of-day", "13", "--tier", "desktop-high",
+                       "--ao", "off", "--capture-frames", "32", "--weather-state", "snow"],
             ),
         ],
     ),

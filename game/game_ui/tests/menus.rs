@@ -11,6 +11,7 @@ use game_ui::menus::{
     CharacterModel, DialogueChoice, DialogueModel, Flashes, GameMenus, HudModel, MenuCommand, MenuModel,
     MenuScreen, MenuSetup, OPENED_BY_CODE, PlayerSettings, RowAction, ScreenModel, VoicePack,
 };
+use game_ui::photo::PhotoAsk;
 use sapphire_assets::ui::UiModel;
 use sapphire_gameplay::assist::TimingAssist;
 use sapphire_look::UiDrawList;
@@ -19,7 +20,7 @@ use sapphire_platform::Scancode;
 use sapphire_strings::Pattern;
 use sapphire_ui::{Atlas, BossBar, FighterValues, HudValues};
 use support::walk::{
-    CHARACTER, CONTROLS, DISPLAY, Device, GRAPHICS, PRIVACY, REMAP_KEYS, REMAP_PAD, SETTINGS, SOUND,
+    CHARACTER, CONTROLS, DISPLAY, Device, GRAPHICS, PHOTO, PRIVACY, REMAP_KEYS, REMAP_PAD, SETTINGS, SOUND,
     SUBTITLES, Walk,
 };
 use support::{
@@ -197,6 +198,23 @@ fn walk_every_menu(walk: &mut Walk, pseudo: bool) {
         }
     }
     walk.back(CHARACTER);
+    // Photo mode (M6 W18): shown alone over the pause, its rows ask the stage, and back goes to the pause.
+    walk.choose(MenuScreen::PAUSE, "photo");
+    walk.check(PHOTO, pseudo);
+    walk.choose(PHOTO, "hour");
+    assert!(walk.commands.contains(&MenuCommand::Photo(PhotoAsk::Hour)), "{:?}", walk.commands);
+    walk.choose(PHOTO, "capture");
+    assert!(walk.commands.contains(&MenuCommand::Photo(PhotoAsk::Capture)), "{:?}", walk.commands);
+    // The wheel turns the camera, and only the camera: the panel's list stays where it was.
+    let list = walk.tree(PHOTO).find("list").expect("photo mode's list");
+    let stood = walk.tree(PHOTO).scroll_offset(list);
+    walk.wheel(Vec2::new(0.0, -240.0));
+    assert_ne!(walk.menus.turned(), Vec2::ZERO, "the wheel turns the camera");
+    walk.settle();
+    assert_eq!(walk.tree(PHOTO).scroll_offset(list), stood, "and leaves the list");
+    assert_eq!(walk.menus.turned(), Vec2::ZERO, "for the frame it turned");
+    walk.back(PHOTO);
+    assert!(walk.menus.is_open(MenuScreen::PAUSE), "photo mode goes back to the pause");
     walk.choose(MenuScreen::PAUSE, "settings");
     walk.back(SETTINGS);
     assert!(walk.menus.is_open(MenuScreen::PAUSE), "and the pause is still there");
@@ -816,7 +834,13 @@ fn a_platform_with_no_way_out_offers_none() {
 #[test]
 fn the_documents_and_the_code_agree() {
     let ui = content().join("ui");
-    for kind in [ScreenModel::Menu, ScreenModel::Character, ScreenModel::Dialogue, ScreenModel::Hud] {
+    for kind in [
+        ScreenModel::Menu,
+        ScreenModel::Character,
+        ScreenModel::Dialogue,
+        ScreenModel::Hud,
+        ScreenModel::Photo,
+    ] {
         let model = UiModel::from_document(&std::fs::read_to_string(ui.join(kind.file())).unwrap()).unwrap();
         assert_eq!(model, UiModel::of_model(kind.sample().as_ref()), "{kind:?}");
     }

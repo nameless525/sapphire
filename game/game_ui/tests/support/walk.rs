@@ -14,6 +14,8 @@ use super::Screens;
 pub const SETTINGS: MenuScreen = MenuScreen::named("settings");
 /// The character screen, likewise.
 pub const CHARACTER: MenuScreen = MenuScreen::named("character");
+/// Photo mode (M6 W18), which the pause opens.
+pub const PHOTO: MenuScreen = MenuScreen::named("photo");
 /// The settings' pages (M4 A1), which their hub opens.
 pub const DISPLAY: MenuScreen = MenuScreen::named("display");
 /// The graphics page (M4 T3).
@@ -131,6 +133,13 @@ impl Walk {
         self.press(at(true), at(false));
     }
 
+    /// A wheel turned by `delta`, in notches (the menus' bindings make a notch 48 points), one frame.
+    pub fn wheel(&mut self, delta: Vec2) {
+        let at = self.now();
+        self.menus.controls_mut().push(at, RawInput::MouseWheel { delta });
+        self.frame();
+    }
+
     /// A finger down and up at `point`, in the interface's points: what the window calls it is scaled by
     /// the player's size.
     pub fn tap(&mut self, point: Vec2) {
@@ -229,6 +238,10 @@ impl Walk {
     pub fn drag_to(&mut self, screen: MenuScreen, node: &str) {
         let list = match node {
             "back" | "reset" | "tab-gamepad" | "tab-keyboard" | "continue" => return,
+            // Photo mode's picture row stands above its back, out of the list (M6 W18).
+            "capture" if screen == PHOTO => return,
+            // Photo mode's rows scroll in one list (M6 W18).
+            _ if screen == PHOTO => "list",
             _ if SETTINGS_SCREENS.contains(&screen) => "list",
             _ if screen == MenuScreen::PAUSE || screen == MenuScreen::NOTICE => "list",
             "skill-attack" | "skill-dodge" | "skill-art" if screen == CHARACTER => "skills",

@@ -1,0 +1,771 @@
+//! Photo mode (M6 W18): the paused fight held still for a picture. Its screen is documents
+//! (`content/ui/photo.ui.ron`, opened from the pause and shown alone, so the pause and the HUD under it don't
+//! draw); this is what its rows do on the stage, and the picture.
+//!
+//! - **Still:** it stands over the paused fight, whose steps stop, so every clock a frame reads interpolates
+//!   at the same alpha frame after frame (stage.md's "clocks"): time of day, the weather, wind, water and the
+//!   fighters stand still. Unlike the pause it doesn't hold the drawn frame (M6 F7's hold): the camera, the
+//!   look and the light move.
+//! - **The camera:** a rig round the player's head within [`MIN_DISTANCE`] and [`MAX_DISTANCE`], meeting
+//!   nothing (it's presentation), turned by its row an eighth of a turn at a time and by the right stick or a
+//!   wheel ([`GameMenus::turned`](game_ui::menus::GameMenus::turned)); its distance steps through three.
+//! - **Choices:** focus through depth of field (M5 L8), a look laid over the world's grade, the hour, one of
+//!   the weather's states (M6 W8a), shown at once through the weather's tool, and an expression held on the
+//!   player's face (M6 A21's binds included). Each previews at once, and leaving puts the hour and the weather
+//!   back as they were found, byte for byte, and lets the look, the focus and the face go.
+//! - **The picture** ([`take_picture`]): the frame drawn again, with no interface, into a target of its own
+//!   at [`picture_scale`] times the window's size, read back and encoded as PNG off the frame, then written
+//!   through `sapphire_platform::save_picture`. On desktop it's twice the window's width and height, so it
+//!   supersamples what the window shows: a line's width is a share of the target's height (`outline.wgsl`'s
+//!   reference height), and so is depth of field's blur, so they read the same at twice the size. A phone's is
+//!   the window's size.
+//!
+//! Nothing here reaches the simulation, so no replay moves, and nothing is kept: a picture's choices aren't
+//! saved. What it draws through is declared with the game's screens
+//! ([`GameShow::declare_pipelines`](sapphire_stage::SceneShow::declare_pipelines)), so opening it and every
+//! choice build nothing.
+
+use std::f32::consts::{FRAC_PI_4, TAU};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+
+use game_ui::photo::{PhotoAsk, PhotoModel};
+use sapphire_core::Name;
+use sapphire_look::{ColorGrade, Focus, PostParams};
+use sapphire_math::{Vec2, Vec3};
+use sapphire_platform::{AppInitError, Os};
+use sapphire_rhi::wgpu;
+use sapphire_stage::scene::Scene;
+use sapphire_stage::{FrameHooks, Readback, Stage};
+use sapphire_tod::weather::WeatherBlend;
+use sapphire_world::tod::TodClock;
+
+use crate::LOG_TARGET;
+use crate::show::GameShow;
+
+/// The camera's distances from the player's head, by name, in metres.
+pub const DISTANCES: [(&str, f32); 3] = [("close", 1.4), ("middle", 2.6), ("far", 4.4)];
+/// The nearest and farthest the camera stands from the player's head.
+pub const MIN_DISTANCE: f32 = 1.0;
+pub const MAX_DISTANCE: f32 = 6.0;
+/// The camera's pitch above the head, radians: from a little below to well above.
+const PITCH: (f32, f32) = (-0.35, 1.2);
+/// Radians the camera turns for a point of scroll: a wheel's notch (48 points) turns it about a tenth of a
+/// radian, a stick at full tilt (900 points a second) two a second.
+const TURN_PER_POINT: f32 = 1.0 / 450.0;
+/// What the camera aims at, below the eyes: the chest, so a whole figure frames.
+const AIM_BELOW_EYES: f32 = 0.35;
+
+/// Where the picture is sharp, by name.
+pub const FOCUSES: [&str; 3] = ["off", "character", "background"];
+/// The looks over the world's grade, by name.
+pub const LOOKS: [&str; 5] = ["world", "warm", "cool", "faded", "vivid"];
+/// The hours, by name: `now` is the world's.
+pub const HOURS: [(&str, Option<f32>); 5] =
+    [("now", None), ("dawn", Some(6.5)), ("noon", Some(12.0)), ("dusk", Some(18.25)), ("night", Some(22.5))];
+/// The weathers, by name and the state of the weather's document each shows: `now` is the world's. A state
+/// the document hasn't is passed over ([`PhotoChoices::step`]) and not counted ([`PhotoChoices::count`]).
+pub const WEATHERS: [(&str, Option<&str>); 6] = [
+    ("now", None),
+    ("clear", Some("clear")),
+    ("overcast", Some("overcast")),
+    ("rain", Some("rain")),
+    ("snow", Some("snow")),
+    ("mist", Some("mist")),
+];
+/// The expressions, by name and the VRM expression each holds: `own` is the face the fight gives.
+pub const EXPRESSIONS: [(&str, Option<&str>); 6] = [
+    ("own", None),
+    ("happy", Some("happy")),
+    ("relaxed", Some("relaxed")),
+    ("surprised", Some("surprised")),
+    ("star", Some("starEyes")),
+    ("blush", Some("blush")),
+];
+
+/// How many frames a picture draws at its size before the one read back: what temporal AA's history and the
+/// renderer's other frame-to-frame state need to settle on a still frame at a new size.
+pub const PICTURE_FRAMES: u32 = 8;
+
+/// How many times the window's width and height a picture is on `os`: twice on desktop, the window's on
+/// phones, whose memory and heat a picture four times the screen's would cost.
+#[must_use]
+pub const fn picture_scale(os: Os) -> u32 {
+    match os {
+        Os::Ios | Os::Android => 1,
+        Os::MacOs | Os::Windows | Os::Linux => 2,
+    }
+}
+
+/// The most pixels a picture draws inside on desktop: 3840 × 2160, past which it's drawn smaller and upscaled.
+pub const DESKTOP_PICTURE_PIXELS: u64 = 3840 * 2160;
+
+/// The most pixels a picture draws inside on `os`: [`DESKTOP_PICTURE_PIXELS`] on desktop, and on phones twice what
+/// the window's own frame draws inside, `window_internal` (the tier's height cap stands for their memory and heat).
+#[must_use]
+pub const fn picture_budget(os: Os, window_internal: u64) -> u64 {
+    match os {
+        Os::Ios | Os::Android => window_internal.saturating_mul(2),
+        Os::MacOs | Os::Windows | Os::Linux => DESKTOP_PICTURE_PIXELS,
+    }
+}
+
+/// The most pixels a picture is, out: four times [`DESKTOP_PICTURE_PIXELS`], 7680 × 4320. Twice a window bigger
+/// than 4K would be past it, and is taken at the window's size, so for any window up to 7680 × 4320 what's drawn
+/// inside is never under half the picture's side and its targets, readback and encoding stay within a 4K-twice
+/// picture's memory (a window past that, across several monitors, is taken at once and drawn under half).
+pub const MOST_PICTURE_PIXELS: u64 = 4 * DESKTOP_PICTURE_PIXELS;
+
+/// How many times `window` a picture is: `scale`, else the largest under it whose picture fits both `most`, the
+/// device's largest texture side, and [`MOST_PICTURE_PIXELS`]; 1 where none does.
+#[must_use]
+pub fn picture_times(window: (u32, u32), scale: u32, most: u32) -> u32 {
+    let (width, height) = (window.0.max(1), window.1.max(1));
+    (1..=scale.max(1))
+        .rev()
+        .find(|&scale| {
+            let (wide, tall) = (u64::from(width) * u64::from(scale), u64::from(height) * u64::from(scale));
+            wide <= u64::from(most) && tall <= u64::from(most) && wide * tall <= MOST_PICTURE_PIXELS
+        })
+        .unwrap_or(1)
+}
+
+/// The render scale a picture `size` pixels big draws at: 1, every pixel drawn, within `budget`; past it, the
+/// scale that draws `budget` pixels, and temporal AA upscales the rest. Held over the tier's height cap and
+/// dynamic resolution ([`sapphire_render::quality::Quality::pin_render_scale`]), which would otherwise draw a
+/// picture twice the window's size from no more than the window's own pixels.
+#[must_use]
+pub fn picture_render_scale(size: (u32, u32), budget: u64) -> f32 {
+    let pixels = f64::from(size.0) * f64::from(size.1);
+    if pixels <= budget as f64 { 1.0 } else { (budget as f64 / pixels).sqrt() as f32 }
+}
+
+/// What photo mode has chosen, each a place in its list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PhotoChoices {
+    pub distance: usize,
+    pub focus: usize,
+    pub look: usize,
+    pub hour: usize,
+    pub weather: usize,
+    pub expression: usize,
+}
+
+impl Default for PhotoChoices {
+    /// Everything as the world has it, the camera at its middle distance.
+    fn default() -> Self {
+        Self { distance: 1, focus: 0, look: 0, hour: 0, weather: 0, expression: 0 }
+    }
+}
+
+impl PhotoChoices {
+    /// Steps the choice `ask` names on, round to its first, past any weather whose state the document hasn't
+    /// (`has` says whether it has a state, by name). Nothing for a turn or a picture.
+    pub fn step(&mut self, ask: PhotoAsk, has: impl Fn(&str) -> bool) {
+        let count = Self::listed(ask);
+        if count == 0 {
+            return;
+        }
+        if ask == PhotoAsk::Weather {
+            // `now` is always there, so this ends.
+            self.weather = (self.weather + 1) % count;
+            while !shows(WEATHERS[self.weather].1, &has) {
+                self.weather = (self.weather + 1) % count;
+            }
+            return;
+        }
+        let place = match ask {
+            PhotoAsk::Distance => &mut self.distance,
+            PhotoAsk::Focus => &mut self.focus,
+            PhotoAsk::Look => &mut self.look,
+            PhotoAsk::Hour => &mut self.hour,
+            PhotoAsk::Weather => &mut self.weather,
+            PhotoAsk::Expression => &mut self.expression,
+            PhotoAsk::Turn | PhotoAsk::Capture => return,
+        };
+        *place = (*place + 1) % count;
+    }
+
+    /// How many choices the row asking `ask` steps through, a weather's only those whose state the document has
+    /// (`has`, as for [`Self::step`]): none for a turn or a picture.
+    #[must_use]
+    pub fn count(ask: PhotoAsk, has: impl Fn(&str) -> bool) -> usize {
+        match ask {
+            PhotoAsk::Weather => WEATHERS.iter().filter(|(_, state)| shows(*state, &has)).count(),
+            ask => Self::listed(ask),
+        }
+    }
+
+    /// How many choices the row asking `ask` lists.
+    const fn listed(ask: PhotoAsk) -> usize {
+        match ask {
+            PhotoAsk::Distance => DISTANCES.len(),
+            PhotoAsk::Focus => FOCUSES.len(),
+            PhotoAsk::Look => LOOKS.len(),
+            PhotoAsk::Hour => HOURS.len(),
+            PhotoAsk::Weather => WEATHERS.len(),
+            PhotoAsk::Expression => EXPRESSIONS.len(),
+            PhotoAsk::Turn | PhotoAsk::Capture => 0,
+        }
+    }
+
+    /// Shows each choice by name in `model`, allocating nothing once the model has held a longer name.
+    pub fn show(&self, model: &mut PhotoModel) {
+        PhotoModel::show(&mut model.distance, "distance", DISTANCES[self.distance].0);
+        PhotoModel::show(&mut model.focus, "focus", FOCUSES[self.focus]);
+        PhotoModel::show(&mut model.look, "look", LOOKS[self.look]);
+        PhotoModel::show(&mut model.hour, "hour", HOURS[self.hour].0);
+        PhotoModel::show(&mut model.weather, "weather", WEATHERS[self.weather].0);
+        PhotoModel::show(&mut model.expression, "expression", EXPRESSIONS[self.expression].0);
+    }
+}
+
+/// Whether a weather of `state` is one to show: the world's own (`None`), or a state the document has.
+fn shows(state: Option<&str>, has: impl Fn(&str) -> bool) -> bool {
+    state.is_none_or(has)
+}
+
+/// What the stage had when photo mode opened, put back as it leaves.
+#[derive(Clone, Debug)]
+struct Found {
+    clock: TodClock,
+    tool: Option<WeatherBlend>,
+}
+
+/// What came of the last picture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Saved {
+    None,
+    /// Drawn, and being written: another isn't taken until it's done.
+    Saving,
+    Done,
+    Failed,
+}
+
+impl Saved {
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Saving => "saving",
+            Self::Done => "done",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+/// Photo mode while its screen is up: see the [module docs](self).
+#[derive(Debug)]
+pub struct PhotoMode {
+    choices: PhotoChoices,
+    /// Round the head, from +Z toward +X, radians.
+    yaw: f32,
+    /// Above the head, radians.
+    pitch: f32,
+    found: Found,
+    saved: Saved,
+    /// How far the camera stood from what it aims at, last frame: where focus on the character falls.
+    subject: f32,
+    /// The picture being encoded and written, off the frame.
+    writing: Option<mpsc::Receiver<Result<PathBuf, String>>>,
+}
+
+impl PhotoMode {
+    /// Photo mode over `scene` as it stands, the camera starting where the frame's camera looks from.
+    fn open(scene: &Scene, head: Option<Vec3>) -> Self {
+        let found = Found { clock: scene.time_of_day().clock().clone(), tool: scene.weather_system().tool() };
+        let (mut yaw, mut pitch) = (0.0, 0.25);
+        if let Some(aim) = head.map(aim_at) {
+            let from = scene.camera().eye() - aim;
+            if from.length_squared() > 1e-6 {
+                let from = from.normalize();
+                yaw = from.x.atan2(from.z);
+                pitch = from.y.asin();
+            }
+        }
+        Self {
+            choices: PhotoChoices::default(),
+            yaw,
+            pitch: pitch.clamp(PITCH.0, PITCH.1),
+            found,
+            saved: Saved::None,
+            subject: DISTANCES[PhotoChoices::default().distance].1,
+            writing: None,
+        }
+    }
+
+    /// What it has chosen.
+    #[must_use]
+    pub const fn choices(&self) -> PhotoChoices {
+        self.choices
+    }
+
+    /// What came of the last picture.
+    #[must_use]
+    pub const fn saved(&self) -> Saved {
+        self.saved
+    }
+
+    /// The camera's eye and what it looks at, round `head`, kept [`GROUND_CLEARANCE`] over `feet`.
+    #[must_use]
+    pub fn view(&self, head: Vec3, feet: Vec3) -> (Vec3, Vec3) {
+        let aim = aim_at(head);
+        let distance = DISTANCES[self.choices.distance].1.clamp(MIN_DISTANCE, MAX_DISTANCE);
+        let (yaw, pitch) = (self.yaw, self.pitch);
+        let from = Vec3::new(yaw.sin() * pitch.cos(), pitch.sin(), yaw.cos() * pitch.cos());
+        let mut eye = aim + from * distance;
+        eye.y = eye.y.max(feet.y + GROUND_CLEARANCE);
+        (eye, aim)
+    }
+
+    /// Aims `scene`'s camera round `head`, through the lens it had.
+    pub(crate) fn aim(&mut self, scene: &mut Scene, head: Vec3, feet: Vec3) {
+        let (eye, aim) = self.view(head, feet);
+        self.subject = eye.distance(aim);
+        let mut camera = scene.camera_mut();
+        let projection = camera.camera_data(1.0).proj;
+        let fov_y = 2.0 * (1.0 / projection.y_axis.y).atan();
+        camera.set_view(eye, aim - eye, fov_y);
+    }
+
+    /// Turns the camera by `turned` points of scroll, +x to the right and +y down.
+    fn turn(&mut self, turned: Vec2) {
+        self.yaw = (self.yaw + turned.x * TURN_PER_POINT).rem_euclid(TAU);
+        self.pitch = (self.pitch - turned.y * TURN_PER_POINT).clamp(PITCH.0, PITCH.1);
+    }
+
+    /// Lays its look and its focus over the frame's post: the world's grade warmed, cooled, faded or made
+    /// vivid, on both grades a blend reads, and focus on the character, where the camera aims, or far away.
+    pub fn adjust_post(&self, post: &mut PostParams) {
+        let subject = self.subject;
+        for grade in [&mut post.grade_a, &mut post.grade_b] {
+            *grade = look(LOOKS[self.choices.look], *grade);
+        }
+        match FOCUSES[self.choices.focus] {
+            "character" => {
+                post.focus = Focus { distance: subject, sharp: 0.35, near: 0.6, far: 4.0, blur: 0.012 };
+            }
+            "background" => {
+                post.focus = Focus { distance: 40.0, sharp: 20.0, near: 30.0, far: 200.0, blur: 0.01 };
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The look `name` over `grade`: the world's own, or that shifted.
+fn look(name: &str, grade: ColorGrade) -> ColorGrade {
+    match name {
+        "warm" => {
+            ColorGrade { temperature: grade.temperature + 0.35, saturation: grade.saturation * 1.05, ..grade }
+        }
+        "cool" => ColorGrade { temperature: grade.temperature - 0.35, tint: grade.tint + 0.05, ..grade },
+        "faded" => ColorGrade {
+            saturation: grade.saturation * 0.6,
+            contrast: grade.contrast * 0.85,
+            lift: grade.lift + Vec3::splat(0.03),
+            ..grade
+        },
+        "vivid" => ColorGrade { saturation: grade.saturation * 1.3, contrast: grade.contrast * 1.1, ..grade },
+        _ => grade,
+    }
+}
+
+/// How far over the player's feet the camera's eye stays, in metres: a low pitch at a far distance would
+/// otherwise put it under the ground she stands on. Not collision: walls and steps still cut in.
+pub const GROUND_CLEARANCE: f32 = 0.2;
+
+/// Where the camera aims, for a head at `head`.
+fn aim_at(head: Vec3) -> Vec3 {
+    head - Vec3::Y * AIM_BELOW_EYES
+}
+
+/// Opens or closes photo mode as its screen comes and goes, and does what its rows asked since the last frame:
+/// the hour, the weather and the face on the stage, and a picture. `pictures` is where pictures go and the
+/// window's size, which a picture is drawn at [`picture_scale`] times; with `None` (a capture that only shows the
+/// screen, a test's walk) a picture's asked for and none is taken. Call it once a frame, between frames, as the
+/// wardrobe is followed. `alpha` is what the frame draws at.
+pub fn follow_photo<H: FrameHooks<GameShow>>(
+    stage: &mut Stage<GameShow, H>,
+    alpha: f32,
+    pictures: Option<(&Path, (u32, u32))>,
+) {
+    let wanted = stage.show.shows_photo_mode();
+    stage.show.settle_after_photo();
+    match (wanted, stage.show.photo.is_some()) {
+        (true, false) => {
+            let head = stage.show.shown.fight.show.player_head(alpha);
+            stage.show.photo = Some(Box::new(PhotoMode::open(&stage.scene, head)));
+            // The camera jumps to photo mode's, and back as it leaves: no history is carried across either.
+            stage.scene.cut_view();
+            tracing::info!(target: LOG_TARGET, "photo mode opens");
+        }
+        (false, true) => {
+            if let Some(photo) = stage.show.photo.take() {
+                leave(&photo, &mut stage.scene);
+                stage.scene.cut_view();
+                stage.show.left_photo_mode();
+                stage.show.shown.fight.show.hold_player_face(None);
+                tracing::info!(target: LOG_TARGET, "photo mode closes, and the stage is as it was");
+            }
+            stage.show.photo_asked.clear();
+            return;
+        }
+        (false, false) => {
+            stage.show.photo_asked.clear();
+            return;
+        }
+        (true, true) => {}
+    }
+    let turned = stage.show.menus().map_or(Vec2::ZERO, game_ui::menus::GameMenus::turned);
+    let mut picture = false;
+    for index in 0..stage.show.photo_asked.len() {
+        let ask = stage.show.photo_asked[index];
+        let Some(photo) = stage.show.photo.as_deref_mut() else { break };
+        match ask {
+            PhotoAsk::Turn => photo.yaw = (photo.yaw + FRAC_PI_4).rem_euclid(TAU),
+            PhotoAsk::Capture => picture = true,
+            ask => {
+                let document = stage.scene.weather_system().document();
+                photo.choices.step(ask, |state| document.state(state).is_some());
+                apply(photo, ask, &mut stage.scene, &mut stage.show.shown.fight.show);
+            }
+        }
+    }
+    stage.show.photo_asked.clear();
+    if let Some(photo) = stage.show.photo.as_deref_mut() {
+        photo.turn(turned);
+        let written = match photo.writing.as_ref().map(mpsc::Receiver::try_recv) {
+            Some(Ok(written)) => Some(written),
+            // A write job that ended without a word failed: the screen mustn't say Saving for good.
+            Some(Err(mpsc::TryRecvError::Disconnected)) => Some(Err("the job writing it ended".to_owned())),
+            Some(Err(mpsc::TryRecvError::Empty)) | None => None,
+        };
+        if let Some(written) = written {
+            photo.writing = None;
+            photo.saved = match written {
+                Ok(path) => {
+                    tracing::info!(target: LOG_TARGET, path = %path.display(), "a picture is saved");
+                    Saved::Done
+                }
+                Err(error) => {
+                    tracing::warn!(target: LOG_TARGET, %error, "a picture isn't saved");
+                    Saved::Failed
+                }
+            };
+        }
+    }
+    // One picture writes at a time: another asked for while one saves is refused (each holds its pixels).
+    let writing = stage.show.photo.as_deref().is_some_and(|photo| photo.writing.is_some());
+    if picture && writing {
+        tracing::info!(target: LOG_TARGET, "a picture is still saving: this one isn't taken");
+    } else if picture && pictures.is_none() {
+        tracing::warn!(target: LOG_TARGET, "a picture has nowhere to go: none is taken");
+        if let Some(photo) = stage.show.photo.as_deref_mut() {
+            photo.saved = Saved::Failed;
+        }
+    } else if picture && let Some((pictures, size)) = pictures {
+        let scale = picture_scale(Os::CURRENT);
+        let taken = take_picture(stage, alpha, size, scale);
+        let Some(photo) = stage.show.photo.as_deref_mut() else { return };
+        match taken {
+            Ok(taken) => {
+                photo.writing = Some(write_off_frame(taken, pictures.to_owned()));
+                photo.saved = Saved::Saving;
+            }
+            Err(error) => {
+                tracing::warn!(target: LOG_TARGET, %error, "a picture isn't drawn");
+                photo.saved = Saved::Failed;
+            }
+        }
+    }
+    stage.show.show_photo_choices();
+}
+
+/// Does what stepping `ask` on chose: the hour, the weather or the face.
+fn apply(photo: &PhotoMode, ask: PhotoAsk, scene: &mut Scene, fight: &mut game_combat::fight::FightShow) {
+    match ask {
+        PhotoAsk::Hour => {
+            let mut time_of_day = scene.time_of_day_mut();
+            let clock = time_of_day.clock_mut();
+            match HOURS[photo.choices.hour].1 {
+                Some(hours) => clock.set_hours(hours),
+                None => *clock = photo.found.clock.clone(),
+            }
+        }
+        PhotoAsk::Weather => {
+            let state = WEATHERS[photo.choices.weather].1;
+            let blend = match state {
+                Some(name) => scene.weather_system().document().state(name).map(WeatherBlend::settled),
+                None => photo.found.tool,
+            };
+            if state.is_some() && blend.is_none() {
+                tracing::info!(target: LOG_TARGET, ?state, "the weather has no such state: it's left as it is");
+            } else if let Err(error) = scene.set_weather_state(blend) {
+                tracing::warn!(target: LOG_TARGET, %error, "photo mode's weather isn't shown");
+            }
+        }
+        PhotoAsk::Expression => {
+            let held = EXPRESSIONS[photo.choices.expression].1.map(|expression| (Name::new(expression), 1.0));
+            fight.hold_player_face(held);
+        }
+        PhotoAsk::Turn | PhotoAsk::Distance | PhotoAsk::Focus | PhotoAsk::Look | PhotoAsk::Capture => {}
+    }
+}
+
+/// Puts back what photo mode found on `scene`: the hour, as its clock had it, and the weather's tool.
+fn leave(photo: &PhotoMode, scene: &mut Scene) {
+    *scene.time_of_day_mut().clock_mut() = photo.found.clock.clone();
+    if let Err(error) = scene.set_weather_state(photo.found.tool) {
+        tracing::warn!(target: LOG_TARGET, %error, "the weather's tool isn't put back");
+    }
+}
+
+/// A picture: tightly packed RGBA8 rows, sRGB.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Picture {
+    pub width: u32,
+    pub height: u32,
+    pub pixels: Vec<u8>,
+}
+
+impl Picture {
+    /// Each `factor` × `factor` block of it averaged into one pixel, in display encoding, as the inset's resolve
+    /// boxes a supersampled scene: what a picture twice the window's size looks like at the window's.
+    #[must_use]
+    pub fn boxed_down(&self, factor: u32) -> Self {
+        let factor = factor.max(1);
+        let (width, height) = (self.width / factor, self.height / factor);
+        let mut pixels = Vec::with_capacity((width * height * 4) as usize);
+        let count = factor * factor;
+        for y in 0..height {
+            for x in 0..width {
+                let mut sum = [0u32; 4];
+                for dy in 0..factor {
+                    for dx in 0..factor {
+                        let at = (((y * factor + dy) * self.width + x * factor + dx) * 4) as usize;
+                        for (total, value) in sum.iter_mut().zip(&self.pixels[at..at + 4]) {
+                            *total += u32::from(*value);
+                        }
+                    }
+                }
+                pixels.extend(sum.map(|total| ((total + count / 2) / count) as u8));
+            }
+        }
+        Self { width, height, pixels }
+    }
+
+    /// Encoded as PNG.
+    ///
+    /// # Errors
+    ///
+    /// The encoder's.
+    pub fn png(&self) -> Result<Vec<u8>, png::EncodingError> {
+        let mut bytes = Vec::new();
+        let mut encoder = png::Encoder::new(&mut bytes, self.width, self.height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.write_header()?.write_image_data(&self.pixels)?;
+        Ok(bytes)
+    }
+}
+
+/// The stage's frame drawn again with no interface, at `scale` times `size`, held at most to what the device
+/// takes, and read back: [`PICTURE_FRAMES`] frames, then the one read. The window's next frame draws at its own
+/// size again, which drops temporal AA's history as a camera cut does.
+///
+/// # Errors
+///
+/// The GPU's, a frame's or the readback's.
+pub fn take_picture<H: FrameHooks<GameShow>>(
+    stage: &mut Stage<GameShow, H>,
+    alpha: f32,
+    size: (u32, u32),
+    scale: u32,
+) -> Result<Picture, AppInitError> {
+    let most = stage.gpu.device().limits().max_texture_dimension_2d;
+    let asked = scale;
+    let scale = picture_times(size, scale, most);
+    if scale < asked {
+        tracing::info!(target: LOG_TARGET, ?size, scale, "the picture is taken smaller than asked, to fit");
+    }
+    let (width, height) = (size.0.max(1) * scale, size.1.max(1) * scale);
+    let target = stage.target(width, height, wgpu::TextureUsages::COPY_SRC);
+    let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+    let base = stage.quality.tier().resolution.base_scale(size.1);
+    let window = (f64::from(size.0) * f64::from(size.1) * f64::from(base * base)) as u64;
+    let pinned = picture_render_scale((width, height), picture_budget(Os::CURRENT, window));
+    if pinned < 1.0 {
+        tracing::info!(target: LOG_TARGET, width, height, scale = pinned, "the picture is drawn smaller and upscaled");
+    }
+    stage.show.taking_picture = true;
+    let drawn = stage.draw_aside(pinned, |stage| {
+        for _ in 0..PICTURE_FRAMES {
+            stage.render(&view, alpha, |_, _| {})?;
+        }
+        let readback = Readback::new(&stage.gpu, width, height);
+        stage.render(&view, alpha, |graph, target| readback.record(graph, target))?;
+        stage.check_gpu()?;
+        readback.read(&stage.gpu).map_err(AppInitError::msg)
+    });
+    stage.show.taking_picture = false;
+    let mut pixels = drawn?;
+    if matches!(stage.format(), wgpu::TextureFormat::Bgra8UnormSrgb | wgpu::TextureFormat::Bgra8Unorm) {
+        for pixel in pixels.as_chunks_mut::<4>().0 {
+            pixel.swap(0, 2);
+        }
+    }
+    Ok(Picture { width, height, pixels })
+}
+
+/// Encodes `picture` and writes it into `pictures` on a job, saying how it went on the channel returned.
+fn write_off_frame(picture: Picture, pictures: PathBuf) -> mpsc::Receiver<Result<PathBuf, String>> {
+    let (sender, receiver) = mpsc::channel();
+    sapphire_jobs::spawn_async(move || {
+        let written = picture.png().map_err(|error| error.to_string()).and_then(|png| {
+            sapphire_platform::save_picture(&pictures, &png, sapphire_time::calendar_seconds())
+                .map_err(|error| error.to_string())
+        });
+        let _ = sender.send(written);
+    });
+    receiver
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_choice_comes_round_and_shows_by_its_name() {
+        let mut choices = PhotoChoices::default();
+        let mut model = PhotoModel::default();
+        choices.show(&mut model);
+        assert_eq!(model, PhotoModel::default(), "the screen's sample is what it opens with");
+        let all = |_: &str| true;
+        for _ in 0..HOURS.len() {
+            choices.step(PhotoAsk::Hour, all);
+        }
+        assert_eq!(choices, PhotoChoices::default(), "round to its first");
+        choices.step(PhotoAsk::Weather, all);
+        choices.step(PhotoAsk::Expression, all);
+        choices.step(PhotoAsk::Turn, all);
+        choices.show(&mut model);
+        assert_eq!(
+            (model.weather.as_str(), model.expression.as_str()),
+            ("photo-weather-clear", "photo-expression-happy")
+        );
+    }
+
+    /// A weather whose state the document hasn't is passed over as the row steps, and isn't counted.
+    #[test]
+    fn a_weather_the_document_hasnt_is_passed_over() {
+        let has = |state: &str| state != "snow" && state != "clear";
+        assert_eq!(PhotoChoices::count(PhotoAsk::Weather, has), WEATHERS.len() - 2);
+        assert_eq!(PhotoChoices::count(PhotoAsk::Weather, |_| true), WEATHERS.len());
+        assert_eq!(PhotoChoices::count(PhotoAsk::Hour, has), HOURS.len());
+        let mut choices = PhotoChoices::default();
+        let mut shown = Vec::new();
+        for _ in 0..PhotoChoices::count(PhotoAsk::Weather, has) {
+            choices.step(PhotoAsk::Weather, has);
+            shown.push(WEATHERS[choices.weather].0);
+        }
+        assert_eq!(shown, ["overcast", "rain", "mist", "now"], "round to its first, past snow and clear");
+    }
+
+    #[test]
+    fn the_camera_stays_round_the_head_within_its_reach() {
+        let mode = PhotoMode {
+            choices: PhotoChoices::default(),
+            yaw: 0.0,
+            pitch: 0.0,
+            found: Found {
+                clock: TodClock::new(sapphire_time::ScaledClock::new().new_local_clock(), 9.0),
+                tool: None,
+            },
+            saved: Saved::None,
+            subject: 1.0,
+            writing: None,
+        };
+        let (head, feet) = (Vec3::new(1.0, 1.6, -2.0), Vec3::new(1.0, 0.1, -2.0));
+        let mut turned = mode;
+        for step in 0..200 {
+            turned.turn(Vec2::new(37.0, if step % 2 == 0 { 900.0 } else { -900.0 }));
+            turned.choices.step(PhotoAsk::Distance, |_| true);
+            let (eye, aim) = turned.view(head, feet);
+            let reach = eye.distance(aim);
+            assert!((MIN_DISTANCE..=MAX_DISTANCE).contains(&reach), "{reach}");
+            assert!(
+                eye.y >= feet.y + GROUND_CLEARANCE - 1e-5,
+                "the eye at {eye} is under her feet at {feet}"
+            );
+            assert!(turned.pitch >= PITCH.0 && turned.pitch <= PITCH.1);
+        }
+    }
+
+    #[test]
+    fn a_look_shifts_the_grade_and_the_worlds_is_untouched() {
+        let grade = PostParams::default().grade_a;
+        assert_eq!(look("world", grade), grade);
+        for name in &LOOKS[1..] {
+            assert_ne!(look(name, grade), grade, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_picture_boxes_down_to_the_mean_of_each_block() {
+        let picture = Picture {
+            width: 2,
+            height: 2,
+            pixels: vec![0, 0, 0, 255, 255, 255, 255, 255, 2, 4, 6, 255, 1, 1, 1, 255],
+        };
+        assert_eq!(picture.boxed_down(2).pixels, [65, 65, 66, 255]);
+        let png = picture.png().expect("encodes");
+        assert_eq!(&png[1..4], b"PNG");
+    }
+
+    #[test]
+    fn desktop_pictures_are_twice_the_window_and_phones_its_size() {
+        assert_eq!(picture_scale(Os::MacOs), 2);
+        assert_eq!(picture_scale(Os::Windows), 2);
+        assert_eq!(picture_scale(Os::Linux), 2);
+        assert_eq!(picture_scale(Os::Ios), 1);
+        assert_eq!(picture_scale(Os::Android), 1);
+    }
+
+    #[test]
+    fn a_picture_draws_every_pixel_within_its_budget() {
+        // A 1280 x 720 window on Desktop-Low, whose 1080 rows' cap would draw its 2x picture from 1080 rows:
+        // the picture's own 1440 are drawn.
+        let budget = picture_budget(Os::MacOs, 1280 * 720);
+        assert_eq!(picture_render_scale((2560, 1440), budget), 1.0);
+        assert_eq!(picture_render_scale((3840, 2160), budget), 1.0, "a 1080p window's, every pixel");
+        // A 1440p window's 2x picture draws the budget's 3840 x 2160 and is upscaled.
+        let scale = picture_render_scale((5120, 2880), budget);
+        assert!((scale - 0.75).abs() < 1e-6, "{scale}");
+        // On a phone, twice the window's own frame: a 2532 x 1170 screen drawn at 0.75, its picture at its size.
+        let window = (2532.0 * 1170.0 * 0.75 * 0.75) as u64;
+        let scale = picture_render_scale((2532, 1170), picture_budget(Os::Ios, window));
+        assert_eq!(scale, 1.0, "within twice the window's");
+        let scale = picture_render_scale((2532, 1170), picture_budget(Os::Android, window / 4));
+        assert!((scale - 0.75 * 2f32.sqrt() / 2.0).abs() < 1e-3, "{scale}");
+    }
+
+    #[test]
+    fn a_picture_is_at_most_twice_4k() {
+        const MOST: u32 = 16_384;
+        assert_eq!(picture_times((1920, 1080), 2, MOST), 2);
+        assert_eq!(picture_times((3840, 2160), 2, MOST), 2, "4K's is 7680 x 4320");
+        assert_eq!(picture_times((5120, 2880), 2, MOST), 1, "5K's is taken at its size");
+        assert_eq!(picture_times((6016, 3384), 2, MOST), 1);
+        assert_eq!(picture_times((1920, 1080), 2, 2048), 1, "the device's largest texture");
+        assert_eq!(picture_times((1280, 720), 1, MOST), 1, "a phone's");
+        // So what's drawn inside is never under half the picture's side.
+        for window in [(1920, 1080), (2560, 1440), (3840, 2160), (5120, 2880), (6016, 3384), (7680, 4320)] {
+            let times = picture_times(window, 2, MOST);
+            let size = (window.0 * times, window.1 * times);
+            let inside = picture_render_scale(size, picture_budget(Os::MacOs, 0));
+            assert!(inside >= 0.5, "{window:?}: {inside}");
+        }
+        assert_eq!(picture_render_scale((5120, 2880), picture_budget(Os::MacOs, 0)), 0.75, "5K at its size");
+    }
+}

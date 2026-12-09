@@ -1,0 +1,17 @@
+// What `photo.ui.ron`'s paths can read, generated from `game_ui::photo::PhotoModel`, which a test holds this to.
+// A cook refuses a path that isn't here.
+(
+    type: "sapphire::assets::UiModel",
+    version: 1,
+    data: (
+        fields: [
+            (path: "distance", kind: Text),
+            (path: "expression", kind: Text),
+            (path: "focus", kind: Text),
+            (path: "hour", kind: Text),
+            (path: "look", kind: Text),
+            (path: "saved", kind: Text),
+            (path: "weather", kind: Text),
+        ],
+    ),
+)

@@ -20,6 +20,7 @@
 //! stands on the release that's current then. The launch is confirmed, and earlier releases' files cleared,
 //! once the stood game has presented a frame.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -89,6 +90,8 @@ pub struct GameApp {
     /// What the player had chosen as the app started: what a boot stands the first show with.
     chosen: PlayerSettings,
     settings: Kept<SettingsFile<PlayerSettings>>,
+    /// Where photo mode's pictures go (M6 W18): `None` where the OS has nowhere, and photo mode takes none.
+    pictures: Option<PathBuf>,
     /// The quality tier, the heat and the frame cap, frame by frame (M4 T3).
     tiers: TierFollower,
     /// Whether a pad may shake.
@@ -148,6 +151,11 @@ impl App for GameApp {
         let audio_prepared = DeviceAudio::prepare(platform);
         let (settings, chosen) = Kept::load_settings(platform.user_dir(), PLAYER_SETTINGS, durable_replace);
         let tiers = TierFollower::new(&chosen, info.device_class);
+        let pictures = sapphire_platform::pictures_dir(&Self::METADATA)
+            .inspect_err(
+                |error| tracing::warn!(target: LOG_TARGET, %error, "photo mode has nowhere to keep pictures"),
+            )
+            .ok();
         #[cfg(feature = "playtest")]
         let playtest = {
             let dir = options.save_dir.clone().unwrap_or_else(|| platform.user_dir().to_owned());
@@ -176,6 +184,7 @@ impl App for GameApp {
             launched: false,
             chosen,
             settings,
+            pictures,
             tiers,
             rumble,
             window,
@@ -316,6 +325,10 @@ impl App for GameApp {
         // The thermal ladder's holds count real time, whatever the frame rate (M4 H4).
         stage.hand_frame_time(dt);
         let view_dt = stage.show.drive_view(dt);
+        // Photo mode's camera, choices and picture (M6 W18), between frames, at the frame's own size.
+        let size = surface.as_ref().and_then(RenderSurface::size);
+        let pictures = self.pictures.as_deref().zip(size);
+        game_flow::photo::follow_photo(stage, steps.alpha, pictures);
         let dt = dt.as_secs_f32();
         if let Some(opened) = self.sounds.as_mut().and_then(DeviceOpening::take) {
             self.sounds = None;

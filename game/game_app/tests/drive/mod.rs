@@ -12,7 +12,9 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use game_app::GameShow;
-use game_ui::menus::{MenuScreen, PlayerSettings, RowAction, Setting};
+use game_flow::photo::PhotoChoices;
+use game_ui::menus::{MenuCommand, MenuScreen, PlayerSettings, RowAction, Setting};
+use game_ui::photo::PhotoAsk;
 use sapphire_platform::{
     App, AppInitError, Event, KeyEvent, Keycode, Modifiers, RunOptions, Scancode, Timestamp, WindowId,
     run_with,
@@ -99,6 +101,8 @@ impl<D: Draw> Driver<D> {
     }
 
     fn draw(&mut self) -> Result<(), AppInitError> {
+        // Photo mode's camera and choices, between frames as the window's frame follows them (M6 W18): no picture.
+        game_flow::photo::follow_photo(&mut self.stage, 1.0, None);
         self.draw.draw(&mut self.stage, &self.began, &self.what)
     }
 
@@ -197,19 +201,17 @@ impl<D: Draw> Driver<D> {
                         continue;
                     }
                     self.opened.push(opened.clone());
+                    self.walk_into(screen, &row.node, &opened)?;
+                }
+                // Photo mode's rows (M6 W18) each pressed round their choices, back to the first, so every hour,
+                // weather, look, focus and face draws a frame; a picture isn't taken.
+                RowAction::Command(MenuCommand::Photo(ask)) if ask != PhotoAsk::Capture => {
                     self.focus(screen, &row.node)?;
-                    self.what = format!("the {opened} screen");
-                    self.press(Scancode::RETURN)?;
-                    self.settle(&format!("opening {opened}"), |walk| walk.is_open(&opened))?;
-                    self.walk_screen(&opened)?;
-                    self.what = format!("the {opened} screen, closing");
-                    self.settle(&format!("{opened}, before it closes"), |walk| walk.is_open(&opened))?;
-                    self.press(Scancode::ESCAPE)?;
-                    // Gone, not just leaving, so that `screen` is on top again and takes the next press.
-                    self.settle(&format!("closing {opened}"), |walk| {
-                        let menus = walk.stage.show.menus().expect("the menus stand");
-                        menus.tree(MenuScreen::named(&opened)).is_none() && walk.is_open(screen)
-                    })?;
+                    let document = self.stage.scene.weather_system().document().clone();
+                    for _ in 0..PhotoChoices::count(ask, |state| document.state(state).is_some()).max(1) {
+                        self.what = format!("photo mode's {ask:?}");
+                        self.press(Scancode::RETURN)?;
+                    }
                 }
                 // A tab and remapping (M4 A4) change bindings, not what a frame declares: `game_ui`'s remap
                 // tests walk them.
@@ -223,6 +225,24 @@ impl<D: Draw> Driver<D> {
             }
         }
         Ok(())
+    }
+
+    /// From `screen`, open on top, opens `opened` by its row `node`, walks it ([`Self::walk_screen`]) and backs
+    /// out of it, until `screen` is on top again.
+    pub fn walk_into(&mut self, screen: &str, node: &str, opened: &str) -> Result<(), AppInitError> {
+        self.focus(screen, node)?;
+        self.what = format!("the {opened} screen");
+        self.press(Scancode::RETURN)?;
+        self.settle(&format!("opening {opened}"), |walk| walk.is_open(opened))?;
+        self.walk_screen(opened)?;
+        self.what = format!("the {opened} screen, closing");
+        self.settle(&format!("{opened}, before it closes"), |walk| walk.is_open(opened))?;
+        self.press(Scancode::ESCAPE)?;
+        // Gone, not just leaving, so that `screen` is on top again and takes the next press.
+        self.settle(&format!("closing {opened}"), |walk| {
+            let menus = walk.stage.show.menus().expect("the menus stand");
+            menus.tree(MenuScreen::named(opened)).is_none() && walk.is_open(screen)
+        })
     }
 
     /// From `from`, open on top, opens screens by their rows as a player would until the one whose row steps

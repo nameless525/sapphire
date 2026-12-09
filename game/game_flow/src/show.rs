@@ -36,6 +36,7 @@ use game_ui::menus::{
     CharacterModel, GameMenus, HudModel, MenuCommand, MenuDocument, MenuScreen, MenuSetup, PLAYER_SPEAKER,
     PlayerSettings, ScreenModel,
 };
+use game_ui::photo::{PhotoAsk, PhotoModel};
 use game_ui::wipe::ZoneWipe;
 use sapphire_controls::{CombatControls, ControlsError, default_bindings};
 use sapphire_ecs::prelude::Entity;
@@ -59,6 +60,7 @@ use crate::LOG_TARGET;
 use crate::flow::{After, FlowAction, FlowCommand, FlowState, WipeAsk};
 use crate::game::{FlowContent, Game, GameSetup};
 use crate::menus::{flow_command, show_hud, show_title};
+use crate::photo::PhotoMode;
 
 /// `bindings`, a game's document, with the player's remaps and toggles over it, compiled; or the document as it
 /// is, with a log line, if those don't compile, so a player's file can't stop the game.
@@ -151,6 +153,15 @@ pub struct GameShow {
     play_warm: Option<Box<PipelineInventory>>,
     /// What would have begun play while it waited, taken once it doesn't.
     held: Option<HeldPlay>,
+    /// Photo mode, while its screen is up (M6 W18): `crate::photo::follow_photo` opens and closes it.
+    pub(crate) photo: Option<Box<PhotoMode>>,
+    /// What photo mode's rows asked since `follow_photo` last acted on them.
+    pub(crate) photo_asked: Vec<PhotoAsk>,
+    /// Whether the frame drawing is photo mode's picture, which shows no interface.
+    pub(crate) taking_picture: bool,
+    /// Frames left after photo mode closes before the pause holds its picture: its cut left temporal AA no
+    /// history, and the hold would keep that frame, unsettled, for the rest of the pause (M6 W18).
+    pub(crate) settling_after_photo: u32,
 }
 
 /// What would begin play, held while it waits on the title for what the boot left to warm there
@@ -227,6 +238,10 @@ impl GameShow {
             play_waits: false,
             play_warm: None,
             held: None,
+            photo: None,
+            photo_asked: Vec::with_capacity(4),
+            taking_picture: false,
+            settling_after_photo: 0,
         })
     }
 
@@ -788,6 +803,66 @@ impl GameShow {
         !self.fight_open
     }
 
+    /// Whether photo mode's screen is up and isn't on its way out (M6 W18).
+    #[must_use]
+    pub fn shows_photo_mode(&self) -> bool {
+        self.fight_open && self.menus.as_deref().is_some_and(|menus| menus.shows(ScreenModel::Photo))
+    }
+
+    /// Photo mode has just closed: the pause holds its picture again after [`crate::photo::PICTURE_FRAMES`]
+    /// more frames ([`Self::settle_after_photo`]).
+    pub(crate) const fn left_photo_mode(&mut self) {
+        self.settling_after_photo = crate::photo::PICTURE_FRAMES;
+    }
+
+    /// One frame of the settle after photo mode closes, counted once a frame by `follow_photo`.
+    pub(crate) const fn settle_after_photo(&mut self) {
+        self.settling_after_photo = self.settling_after_photo.saturating_sub(1);
+    }
+
+    /// Photo mode, while it's open: what it has chosen, and what came of its last picture.
+    #[must_use]
+    pub fn photo_mode(&self) -> Option<&PhotoMode> {
+        self.photo.as_deref()
+    }
+
+    /// Opens photo mode over the fight, as the pause's row would: the fight pauses, and the pause stands under
+    /// it for its back to return to. Nothing on the title, or with no photo mode among the game's screens.
+    pub fn open_photo_mode(&mut self) {
+        if !self.fight_open || self.shows_photo_mode() {
+            return;
+        }
+        self.controls.set_paused(true);
+        let Some(menus) = self.menus.as_deref_mut() else { return };
+        if !menus.is_open(MenuScreen::PAUSE) {
+            menus.open(MenuScreen::PAUSE);
+        }
+        menus.open_showing(ScreenModel::Photo);
+    }
+
+    /// Asks photo mode for `ask`, as its screen's row does: done by the next `follow_photo`.
+    pub fn ask_photo(&mut self, ask: PhotoAsk) {
+        self.photo_asked.push(ask);
+    }
+
+    /// Takes photo mode's screen out, as its back does, leaving the pause under it: the next `follow_photo`
+    /// puts the stage back as photo mode found it.
+    pub fn close_photo_mode(&mut self) {
+        if let Some(menus) = self.menus.as_deref_mut() {
+            menus.close_showing(ScreenModel::Photo);
+        }
+    }
+
+    /// Photo mode's choices and its last picture, on its screen.
+    pub(crate) fn show_photo_choices(&mut self) {
+        let (Some(photo), Some(menus)) = (self.photo.as_deref(), self.menus.as_deref_mut()) else { return };
+        let (choices, saved) = (photo.choices(), photo.saved());
+        menus.visit_models(|model: &mut PhotoModel| {
+            choices.show(model);
+            PhotoModel::show(&mut model.saved, "saved", saved.name());
+        });
+    }
+
     /// Whether a quality tier may change now (M4 T3): at the title, at a pause, or while a wipe covers the
     /// screen, when nothing a player is fighting moves on it. Never in a fight's frames: the change cuts the
     /// camera's history and the shadows' caches.
@@ -888,6 +963,7 @@ impl GameShow {
                 MenuCommand::Pause => self.controls.set_paused(true),
                 MenuCommand::SettingsChanged => self.follow_settings(),
                 MenuCommand::Wear(place) => self.wear_asked = Some(place),
+                MenuCommand::Photo(ask) => self.photo_asked.push(ask),
                 MenuCommand::DeleteVoices => self.delete_voices_asked = true,
                 MenuCommand::FetchVoices => self.fetch_voices_asked = true,
                 MenuCommand::VoicePack => {}
@@ -1142,6 +1218,12 @@ impl SceneShow for GameShow {
         self.shown.declare_pipelines(inventory);
         inventory.ui = true;
         inventory.insets |= self.menus.as_deref().is_some_and(GameMenus::holds_insets);
+        // Photo mode (M6 W18) pulls focus, and its weather may go wet and rain or snow wherever it opens.
+        if self.menus.as_deref().is_some_and(|menus| menus.holds(ScreenModel::Photo)) {
+            inventory.focus = true;
+            inventory.wet_surfaces = true;
+            inventory.precipitation = true;
+        }
     }
 
     fn step(&mut self, scene: &mut Scene, laps: &mut FrameLaps) {
@@ -1198,6 +1280,13 @@ impl SceneShow for GameShow {
 
     fn present(&mut self, scene: &mut Scene, alpha: f32, aspect: Option<f32>) {
         self.shown.present(scene, alpha, aspect);
+        // Photo mode's camera, over the director's (M6 W18).
+        let fight = &self.shown.fight.show;
+        if let (Some(photo), Some(head), Some(feet)) =
+            (self.photo.as_deref_mut(), fight.player_head(alpha), fight.player_feet(alpha))
+        {
+            photo.aim(scene, head, feet);
+        }
         // The character screen's inset shows a showcase of the character while it's open, and none after.
         let wanted = self.menus.as_ref().is_some_and(|menus| menus.shows(ScreenModel::Character));
         match (wanted, self.showcase) {
@@ -1220,9 +1309,23 @@ impl SceneShow for GameShow {
 
     fn adjust_post(&mut self, post: &mut sapphire_render::PostParams) {
         self.shown.adjust_post(post);
+        if let Some(photo) = self.photo.as_deref() {
+            photo.adjust_post(post);
+        }
     }
 
     fn draw_interface(&mut self, size: (u32, u32), list: &mut UiDrawList) {
+        // Photo mode's picture is the world alone (M6 W18).
+        if self.taking_picture {
+            return;
+        }
+        // And under its screen the fight's own interface doesn't draw, as the HUD's words don't.
+        if self.shows_photo_mode() {
+            if let Some(menus) = &mut self.menus {
+                menus.draw(size, list);
+            }
+            return;
+        }
         // A cut-in (M5 L10) goes under the fight's interface and the game's screens, the HUD's among them.
         let under = list.quads.len() as u32;
         self.shown.draw_fight_interface(size, list);
@@ -1266,11 +1369,16 @@ impl SceneShow for GameShow {
     }
 
     /// Under the pause and the screens it opens (M6 F7): a modal screen over the paused fight, which stands
-    /// still, so only ambient motion would move under it. A conversation's panel is modal too, but its world
+    /// still, so only ambient motion would move under it. Not under photo mode (M6 W18), whose camera, look and
+    /// light move over the still fight. A conversation's panel is modal too, but its world
     /// moves on under it; and the title's scene lives under the title, with no fight open.
     fn holds_scene(&self) -> bool {
         self.fight_open
             && self.controls.is_paused()
+            && !self.shows_photo_mode()
+            && self.photo.is_none()
+            && !self.taking_picture
+            && self.settling_after_photo == 0
             && !self.panel.is_up()
             && self.menus.as_deref().is_some_and(GameMenus::is_modal)
     }
@@ -1499,6 +1607,23 @@ mod tests {
         frame(&mut show, &mut 0);
         assert!(!is_open(&show, MenuScreen::TITLE));
         assert!(is_open(&show, MenuScreen::HUD));
+    }
+
+    /// M6 W18: once photo mode closes, the pause holds its picture again only after eight frames have settled
+    /// temporal AA from its cut, and then does.
+    #[test]
+    fn the_pause_holds_again_once_photo_modes_cut_has_settled() {
+        let (mut show, mut clock) = fight();
+        press(&mut show, &mut clock, Scancode::ESCAPE);
+        assert!(show.holds_scene());
+        show.left_photo_mode();
+        for left in (1..=crate::photo::PICTURE_FRAMES).rev() {
+            assert!(!show.holds_scene(), "{left} frames to settle");
+            show.settle_after_photo();
+        }
+        assert!(show.holds_scene(), "settled");
+        show.settle_after_photo();
+        assert!(show.holds_scene(), "and stays");
     }
 
     #[test]

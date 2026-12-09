@@ -153,11 +153,13 @@ pub const HELP: &str = "5f0c7f4e-9d3b-4a51-8e2a-6b1d0c9e7a43";
 pub fn with_help() -> MenuDocument {
     let text = std::fs::read_to_string(content().join("ui/menus.ron")).unwrap();
     let pause_rows = "(node: \"character\", does: Open(\"character\")),\n                    \
+                      (node: \"photo\", does: Open(\"photo\")),\n                    \
                       (node: \"settings\", does: Open(\"settings\")),";
     assert!(text.contains(pause_rows), "the pause's rows as the test knows them");
     let text = text.replacen(
         pause_rows,
-        "(node: \"character\", does: Open(\"character\")),\n(node: \"settings\", does: Open(\"help\")),",
+        "(node: \"character\", does: Open(\"character\")),\n(node: \"photo\", does: Open(\"photo\")),\n\
+         (node: \"settings\", does: Open(\"help\")),",
         1,
     );
     let end = text.rfind("        ],\n    ),\n)").expect("the end of the screens");

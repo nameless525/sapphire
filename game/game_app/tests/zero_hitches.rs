@@ -1,8 +1,8 @@
 //! Exit test 1, the scripted playthrough (M4 H4): the game booted as its window boots it, then the title and a
 //! new game; the Lantern Ward's whole walk (`tests/replays/ward-whole-walk.sreplay`, as `wins_the_ward` plays it)
 //! with its cutscene, conversation, encounters and boss; at the gate cutscene's first line a pause, where every
-//! setting a player can step is pressed round its values (the language among them, as H3's walk does), the
-//! quality tier is changed by its row and changed back, and heat forced to critical walks the thermal ladder
+//! setting a player can step is pressed round its values (the language among them, as H3's walk does), photo mode
+//! is opened from its row, cold and then warm, and each of its choices pressed round (M6 W18), the quality tier is changed by its row and changed back, and heat forced to critical walks the thermal ladder
 //! down and, cooled, back up; then on to the boss's defeat, and back to the title under the restart's wipe.
 //!
 //! After every frame, from the boot screen's first, the renderer's ledger is read: a pipeline built on a first
@@ -765,6 +765,8 @@ fn at_the_pause(
     walk.opened.clear();
     walk.walk_screen("pause")?;
     drive::walked_every_row(screens, &walk.stepped, &walk.opened, "at the pause");
+    // Photo mode again, warm (M6 W18): the walk opened it cold from the pause's row, and every choice it has.
+    walk.walk_into("pause", "photo", "photo")?;
 
     // The tier, by the graphics page's row, to the class's other and back; each built off the frame and taken
     // while the pause holds still.

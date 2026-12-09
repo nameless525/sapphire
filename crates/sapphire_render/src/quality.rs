@@ -1407,6 +1407,8 @@ pub struct Quality {
     /// renderer that can't be made isn't asked for again each frame; cleared once nothing is due, so the next
     /// change asks again.
     refixed_for: Option<bool>,
+    /// A scale held over the tier's and dynamic resolution's ([`Self::pin_render_scale`]).
+    pinned: Option<f32>,
 }
 
 /// What the renderer that draws runs of MetalFX (M6 W17a), for [`Quality`].
@@ -1484,7 +1486,24 @@ impl Quality {
             render_scale: 1.0,
             running: Running::default(),
             refixed_for: None,
+            pinned: None,
         }
+    }
+
+    /// Holds every frame's render scale at `scale` until called with `None`, over the tier's base and its
+    /// height cap, with dynamic resolution and the ladder left where they stood: frames drawn aside from play,
+    /// such as photo mode's picture (M6 W18), which must neither be lowered by the frame's budget nor move it.
+    /// Dynamic resolution stays here; the ladder stays because the stage skips it while pinned. Pin through
+    /// `sapphire_stage`'s `Stage::draw_aside`, which always lets go.
+    pub fn pin_render_scale(&mut self, scale: Option<f32>) {
+        self.pinned =
+            scale.map(|scale| if scale.is_finite() { scale.clamp(MIN_RENDER_SCALE, 1.0) } else { 1.0 });
+    }
+
+    /// The scale [`Self::pin_render_scale`] holds, if any.
+    #[must_use]
+    pub fn pinned_render_scale(&self) -> Option<f32> {
+        self.pinned
     }
 
     /// The active tier's knobs.
@@ -1822,6 +1841,9 @@ impl Quality {
     /// measured: the base scale, lowered by dynamic resolution while it is on. Pass it to
     /// [`Renderer::set_render_scale`](crate::Renderer::set_render_scale) before recording.
     pub fn render_scale(&mut self, size: (u32, u32), timing: &FrameTiming) -> f32 {
+        if let Some(pinned) = self.pinned {
+            return pinned;
+        }
         let cvar = RENDER_SCALE.get();
         let base = if cvar > 0.0 {
             cvar
@@ -2878,6 +2900,37 @@ mod tests {
         // Here rather than a test of its own: both read `r.tier`, which this one sets.
         tier_changes_wait_for_the_game();
         a_tier_that_cant_be_built_falls_back_for_good();
+        a_pinned_scale_holds_over_the_tiers_cap_and_dynamic_resolution();
+    }
+
+    /// M6 W18: a picture's pin holds over Desktop-Low's 1080 rows and over dynamic resolution under a load far
+    /// past its budget, leaves dynamic resolution as it stood, and lets the tier's scale back once it's taken.
+    /// Here rather than a test of its own: the scale reads `r.render_scale`, which the test above sets.
+    fn a_pinned_scale_holds_over_the_tiers_cap_and_dynamic_resolution() {
+        use std::time::Duration;
+        let mut quality = quality(QualitySettings {
+            tier: Some(TierId::DesktopLow),
+            dynamic_resolution: true,
+            ..QualitySettings::default()
+        });
+        let steady = FrameTiming::default();
+        assert_eq!(quality.render_scale((2560, 1440), &steady), 0.75, "1080 of 1440 rows");
+        let stood = format!("{:?}", quality.stats().dynamic);
+        quality.pin_render_scale(Some(1.0));
+        for frame in 1..=120u64 {
+            let slow = Duration::from_millis(80);
+            let over = FrameTiming { frame, gpu: Some((frame - 1, slow)), frame_time: slow };
+            assert_eq!(quality.render_scale((2560, 1440), &over), 1.0, "frame {frame}");
+        }
+        assert_eq!(quality.pinned_render_scale(), Some(1.0));
+        assert_eq!(format!("{:?}", quality.stats().dynamic), stood, "dynamic resolution as it stood");
+        quality.pin_render_scale(None);
+        assert_eq!(quality.render_scale((2560, 1440), &steady), 0.75, "the tier's again");
+        quality.pin_render_scale(Some(f32::NAN));
+        assert_eq!(quality.render_scale((2560, 1440), &steady), 1.0);
+        quality.pin_render_scale(Some(0.1));
+        assert_eq!(quality.render_scale((2560, 1440), &steady), MIN_RENDER_SCALE);
+        quality.pin_render_scale(None);
     }
 
     /// M4 H9: a tier whose renderer couldn't be built falls to the next lower of its class, and nothing asks for

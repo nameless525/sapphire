@@ -49,6 +49,7 @@ pub use self::settings::{
     DynamicRange, Flashes, FrameCap, HeldAction, HoldMode, Holds, LANGUAGES, PlayerSettings, QualityChoice,
     SIZES, Setting, SubtitleBackground, SubtitleSize, Subtitles, TextSize,
 };
+use crate::photo::{PhotoAsk, PhotoModel};
 use crate::screen::{ScreenStack, StackSetup};
 use crate::version::PINNED_LABEL;
 
@@ -75,6 +76,7 @@ impl ScreenModel {
                 Box::new(menu)
             }
             Self::Character => Box::new(CharacterModel::default()),
+            Self::Photo => Box::new(PhotoModel::default()),
             Self::Dialogue => Box::new(DialogueModel::default()),
             // Every word the HUD can say, the document's own: a foe's name and an objective too.
             Self::Hud => Box::new(HudModel {
@@ -746,6 +748,8 @@ pub enum MenuCommand {
     /// installed: the menus keep the first press themselves, the row asking again, and say this on the second.
     /// Whoever holds the install deletes it.
     DeleteVoices,
+    /// Photo mode's row (M6 W18): a choice stepped on, or the picture taken. Whoever holds the stage acts on it.
+    Photo(PhotoAsk),
 }
 
 /// What the install has of the chosen voice language's pack (M6 U13b), as the settings show it beside the Voice
@@ -844,6 +848,8 @@ pub struct GameMenus {
     version: String,
     commands: Vec<MenuCommand>,
     events: Vec<UiEvent>,
+    /// What the last update's scroll asked of a screen shown alone (M6 W18): see [`Self::turned`].
+    turned: Vec2,
     /// The name of a focus timeline, kept to be written into.
     timeline: String,
     now: Timestamp,
@@ -895,6 +901,7 @@ impl GameMenus {
             version,
             commands: Vec::with_capacity(8),
             events: Vec::with_capacity(8),
+            turned: Vec2::ZERO,
             timeline: String::with_capacity(32),
             now: Timestamp::default(),
         })
@@ -972,9 +979,30 @@ impl GameMenus {
         &self.screens.screens[self.shown[index]]
     }
 
+    /// Puts the first of the game's screens that reads `kind` of model on top: photo mode's, which the code
+    /// opens by what it is, not by a name (M6 W18). Nothing if the game has none.
+    pub fn open_showing(&mut self, kind: ScreenModel) {
+        if let Some(place) = self.screens.screens.iter().position(|screen| screen.model == kind) {
+            self.place(place, self.shown.len());
+        }
+    }
+
+    /// Whether any of the game's screens reads `kind` of model, opened or not: what declares what photo mode
+    /// draws through before it first opens (M6 W18).
+    #[must_use]
+    pub fn holds(&self, kind: ScreenModel) -> bool {
+        self.screens.screens.iter().any(|screen| screen.model == kind)
+    }
+
     /// Takes `screen` out through its machine, if it's showing.
     pub fn close(&mut self, screen: MenuScreen) {
-        let Some(index) = self.index_of(screen) else { return };
+        if let Some(index) = self.index_of(screen) {
+            self.close_at(index);
+        }
+    }
+
+    /// Takes the screen at `index` out through its machine.
+    fn close_at(&mut self, index: usize) {
         // One that's never been drawn has nothing to leave through, and would open at its first draw; one
         // with no machine, the HUD's, has none at all.
         if self.stack.has_opened(index) && self.stack.tree(index).state().is_some() {
@@ -982,6 +1010,17 @@ impl GameMenus {
         } else {
             self.stack.remove(index);
             self.shown.remove(index);
+        }
+    }
+
+    /// Takes every showing screen that reads `kind` of model out through its machine, as its back would.
+    pub fn close_showing(&mut self, kind: ScreenModel) {
+        let mut index = self.shown.len();
+        while index > 0 {
+            index -= 1;
+            if self.entry_at(index).model == kind && self.stays(index) {
+                self.close_at(index);
+            }
         }
     }
 
@@ -1140,8 +1179,13 @@ impl GameMenus {
             }
         }
         let modal = self.is_modal();
+        let alone = self.alone().is_some();
         let input = self.controls.update(now);
-        if modal {
+        self.turned = if alone { input.scroll } else { Vec2::ZERO };
+        if modal && alone {
+            // The scroll is the camera's alone: the screen's list moves with focus and a drag.
+            self.stack.input(&UiInput { scroll: Vec2::ZERO, ..input });
+        } else if modal {
             self.stack.input(&input);
         } else {
             self.stack.input(&UiInput { pointers: input.pointers, ..UiInput::default() });
@@ -1149,6 +1193,20 @@ impl GameMenus {
         self.follow_family();
         self.follow_capture();
         self.read_events();
+    }
+
+    /// Where on the stack the topmost screen shown alone is ([`ScreenEntry::alone`]), if one is up and isn't
+    /// on its way out: the screens under it aren't drawn.
+    fn alone(&self) -> Option<usize> {
+        (0..self.shown.len()).rev().find(|&index| self.entry_at(index).alone && self.stays(index))
+    }
+
+    /// What the last update's scroll (the right stick, a wheel) asked while a screen shown alone was up, in
+    /// points, +y further down: what turns photo mode's camera (M6 W18), and nothing else then; the screen's
+    /// list moves with focus and a drag. Nothing under any other screen, whose lists it scrolls.
+    #[must_use]
+    pub const fn turned(&self) -> Vec2 {
+        self.turned
     }
 
     /// Whether a remap is waiting for a press.
@@ -1435,6 +1493,8 @@ impl GameMenus {
 
     /// Writes what's showing into `list`, for a target of `size` pixels.
     pub fn draw(&mut self, size: (u32, u32), list: &mut UiDrawList) {
-        self.stack.draw(size, list);
+        // A screen shown alone hides those under it, the HUD's words too (M6 W18).
+        let from = self.alone().unwrap_or(0);
+        self.stack.draw_from(from, size, list);
     }
 }

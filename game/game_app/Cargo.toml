@@ -124,6 +124,12 @@ harness = false
 name = "zero_hitches"
 harness = false
 
+# Photo mode over the game's run (M6 W18): its picture at twice the frame's size against once, and the stage put back
+# as it was found on leaving.
+[[test]]
+name = "photo_mode"
+harness = false
+
 # A playtest's mark, drawn: a run's file played to the tick it names (M4 F2).
 [[test]]
 name = "draws_a_marked_tick"

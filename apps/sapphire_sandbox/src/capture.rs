@@ -145,7 +145,7 @@ fn step(stage: &mut impl Steps, through: bool) -> Result<(), AppInitError> {
 /// unless `spring_wind` says not (`--spring-wind`, M6 Y3), and written as
 /// any capture is (M3 G1). In `language` if one's given, and walking forward
 /// into a cutscene if `forward` (M3 Q4), drawing from frame `draw_from` (`GameCapture::draw_from`), its menus
-/// and HUD as `display` shows them (M4 S5), and the title's version labelled `version` (0.1.0). It keeps no run's file, and the save only in a scratch directory it
+/// and HUD as `display` shows them (M4 S5), photo mode opened before the last frame if `photo` (M6 W18), and the title's version labelled `version` (0.1.0). It keeps no run's file, and the save only in a scratch directory it
 /// takes away after.
 pub(crate) fn game(
     platform: &Platform,
@@ -158,7 +158,7 @@ pub(crate) fn game(
         u32,
         String,
     ),
-    (ticks, size, display): (u32, (u32, u32), OffscreenDisplay),
+    (ticks, size, display, photo): (u32, (u32, u32), OffscreenDisplay, bool),
     (quality, shadow_cache, local_air, spring_wind): (
         QualitySettings,
         Option<CascadeCache>,
@@ -188,6 +188,7 @@ pub(crate) fn game(
         shadow_cache,
         local_air,
         spring_wind,
+        photo,
     };
     let captured = game_flow::capture::capture(platform.host(), show, &first, &capture, None)?;
     write_png(path, size.0, size.1, &captured.pixels)?;

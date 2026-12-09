@@ -28,6 +28,9 @@
 //!   while the renderer and what the game draws through build where no frame waits (M4 H2).
 //! - **The wardrobe** ([`wardrobe`]): the look the wardrobe's rows ask the character to wear, worn on the stage
 //!   and kept in the save, and the saved look worn as the game stands (M6 W19).
+//! - **Photo mode** ([`photo`]): the paused fight held still for a picture, its camera, focus, look, hour,
+//!   weather and expression previewed and put back on leaving, and the picture drawn at twice the window's size on
+//!   desktop and saved (M6 W18).
 //! - **Patches** ([`update`]): [`Patches`](update::Patches), which release the game starts on, a staged one
 //!   installed first, and the boot's check for the next, downloaded and installed under its screen (M4 P4).
 //!
@@ -41,6 +44,7 @@ pub mod flow;
 pub mod game;
 pub mod kept;
 pub mod menus;
+pub mod photo;
 pub mod progress;
 pub mod show;
 pub mod update;

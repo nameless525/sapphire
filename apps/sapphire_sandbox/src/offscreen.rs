@@ -86,7 +86,7 @@ impl App for OffscreenApp {
                     options.game_draw_from,
                     options.ui_version.clone().unwrap_or_else(|| crate::options::build_version().label()),
                 );
-                let frame = (*ticks, (width, height), options.display);
+                let frame = (*ticks, (width, height), options.display, options.game_photo);
                 crate::capture::game(
                     platform,
                     path,

@@ -344,6 +344,12 @@ impl ScreenStack {
 
     /// Writes the screens into `list`, for a target of `size` pixels.
     pub fn draw(&mut self, size: (u32, u32), list: &mut UiDrawList) {
+        self.draw_from(0, size, list);
+    }
+
+    /// [`Self::draw`], drawing none of the screens under the one at `from` (M6 W18: a screen shown alone),
+    /// though every one is laid out, so their state goes on as if they were drawn.
+    pub fn draw_from(&mut self, from: usize, size: (u32, u32), list: &mut UiDrawList) {
         let metrics = self.metrics.unwrap_or_else(|| {
             UiMetrics::of_pixels(size, self.display_scale * self.scale, Insets::default())
         });
@@ -371,7 +377,7 @@ impl ScreenStack {
         }
         // What a screen's opaque backdrop covers shows nowhere (M6 F7): the screens under the topmost one whose
         // root covers the frame aren't drawn. Laid out all the same, so their state goes on as if they were.
-        let first = self.covered();
+        let first = self.covered().max(from).min(self.screens.len());
         for screen in &mut self.screens[first..] {
             screen.tree.draw(&mut self.fonts, &self.atlas, list);
         }

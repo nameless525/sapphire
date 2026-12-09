@@ -37,6 +37,10 @@ pub(crate) struct Options {
     /// With `--capture` and `--replay`: the run's tick whose frame it draws.
     pub at_tick: Option<u64>,
     pub capture: Option<PathBuf>,
+    /// `--photo` (with `--capture` and `--new-game`, `--continue` or `--replay`): photo mode opens over the paused
+    /// fight before the last frame, as the pause's row opens it, and takes a picture into the player's pictures
+    /// (M6 W18): what proves a device saves one. A capture that never took one fails.
+    pub photo: bool,
     pub size: (u32, u32),
     pub ticks: u32,
     /// Where patches install and stage, in place of the platform's directory for them (M4 P4).
@@ -62,6 +66,7 @@ impl Default for Options {
             replay: None,
             at_tick: None,
             capture: None,
+            photo: false,
             size: (1280, 720),
             ticks: 180,
             patch_dir: None,
@@ -92,6 +97,7 @@ impl Options {
                 // `--open-fight` is M3 S2's name for it, from before the flow.
                 "--new-game" | "--open-fight" => options.choose = Some(FlowCommand::NewGame),
                 "--continue" => options.choose = Some(FlowCommand::Continue),
+                "--photo" => options.photo = true,
                 "--script" => options.script = Some(value()?.to_owned()),
                 "--save-dir" => options.save_dir = Some(PathBuf::from(value()?)),
                 "--patch-dir" => options.patch_dir = Some(PathBuf::from(value()?)),
@@ -162,6 +168,16 @@ impl Options {
                 .ok()
                 .and_then(|tick| tick.checked_add(HELD_FRAMES))
                 .ok_or_else(|| format!("--at-tick {tick} is past any run's end"))?;
+        }
+        if options.photo && options.capture.is_none() {
+            return Err("--photo takes a picture in a capture's photo mode: it needs --capture".to_owned());
+        }
+        if options.photo && options.choose.is_none() {
+            // Photo mode opens over a fight, which a capture of the title never reaches.
+            return Err(
+                "--photo opens photo mode over the fight: it needs --new-game, --continue or --replay"
+                    .to_owned(),
+            );
         }
         if options.choose == Some(FlowCommand::Continue) && !options.saves() {
             // It would draw the title, as a continue with nothing to continue does, and say nothing.
@@ -252,6 +268,7 @@ impl Options {
             shadow_cache: None,
             local_air: None,
             spring_wind: None,
+            photo: self.photo,
         }
     }
 }
@@ -354,6 +371,7 @@ mod tests {
                 shadow_cache: None,
                 local_air: None,
                 spring_wind: None,
+                photo: false,
             }
         );
         assert!(!options.saves());
@@ -395,6 +413,19 @@ mod tests {
         ] {
             assert!(parse(refused).is_err(), "{refused:?}");
         }
+    }
+
+    /// Photo mode's picture in a capture (M6 W18), and only there, past the title to a fight.
+    #[test]
+    fn a_capture_can_take_photo_modes_picture() {
+        let options = parse(&["--capture", "a.png", "--new-game", "--photo"]).unwrap();
+        assert!(options.photo && options.capture().photo);
+        assert!(!parse(&["--capture", "a.png"]).unwrap().capture().photo);
+        assert!(parse(&["--photo"]).unwrap_err().contains("needs --capture"));
+        let title = parse(&["--capture", "a.png", "--photo"]).unwrap_err();
+        assert!(title.contains("needs --new-game, --continue or --replay"), "{title}");
+        // A run's file starts its own new game, so it reaches the fight too.
+        assert!(parse(&["--capture", "a.png", "--replay", "a.sreplay", "--photo"]).unwrap().photo);
     }
 
     #[test]

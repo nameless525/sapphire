@@ -8,12 +8,18 @@
 
 use std::fs::File;
 use std::io::BufWriter;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use game_flow::boot::BootUpdate;
+use game_flow::capture::GameCapture;
+use game_flow::photo::{picture_scale, take_picture};
+use game_flow::show::GameShow;
 use game_flow::update::Patches;
 use game_ui::menus::PlayerSettings;
-use sapphire_platform::{App, AppControl, AppInitError, AppMetadata, Event, Platform};
+use sapphire_platform::{
+    App, AppControl, AppInitError, AppMetadata, Event, Os, Platform, pictures_dir, save_picture,
+};
+use sapphire_stage::Stage;
 
 use crate::LOG_TARGET;
 use crate::app::GameApp;
@@ -38,7 +44,15 @@ impl App for OffscreenGame {
         });
         let capture = options.capture();
         #[cfg(not(feature = "playtest"))]
-        let captured = game_flow::capture::capture(&host, show, &first, &capture, update)?;
+        let captured = {
+            let mut picture = Picture::default();
+            let captured =
+                game_flow::capture::capture_with(&host, show, &first, &capture, update, |stage| {
+                    picture.follow(stage, &capture);
+                })?;
+            picture.saved(capture.photo)?;
+            captured
+        };
         #[cfg(feature = "playtest")]
         let captured = crate::playtest::capture(
             platform,
@@ -67,6 +81,50 @@ impl App for OffscreenGame {
     }
 }
 
+/// Photo mode's picture in a capture with `--photo` (M6 W18): taken on the first frame photo mode's open, at the
+/// device's scale of the capture's size, and written at once where the player's pictures go, since the capture's
+/// process ends at its last frame, before a job writing it would.
+#[derive(Default)]
+#[cfg_attr(feature = "playtest", allow(dead_code, reason = "a playtest's capture takes no picture"))]
+struct Picture {
+    taken: Option<Result<PathBuf, AppInitError>>,
+}
+
+#[cfg_attr(feature = "playtest", allow(dead_code, reason = "a playtest's capture takes no picture"))]
+impl Picture {
+    fn follow(&mut self, stage: &mut Stage<GameShow>, capture: &GameCapture) {
+        if !capture.photo || self.taken.is_some() || stage.show.photo_mode().is_none() {
+            return;
+        }
+        let scale = picture_scale(Os::CURRENT);
+        let saved = take_picture(stage, 1.0, capture.size, scale).and_then(|picture| {
+            let png = picture.png().map_err(|error| AppInitError::msg(error.to_string()))?;
+            let dir =
+                pictures_dir(&GameApp::METADATA).map_err(|error| AppInitError::msg(error.to_string()))?;
+            save_picture(&dir, &png, sapphire_time::calendar_seconds())
+                .map_err(|error| AppInitError::msg(error.to_string()))
+        });
+        self.taken = Some(saved);
+    }
+
+    /// What came of it: nothing asked, a picture saved, or why not. A picture `asked` for and never taken is an
+    /// error, so a run meant to prove a device saves one can't pass without one.
+    fn saved(self, asked: bool) -> Result<(), AppInitError> {
+        match self.taken {
+            None if asked => Err(AppInitError::msg(
+                "--photo: photo mode never opened over a fight, so no picture was taken (a capture of 20 frames or \
+                 fewer, an --at-tick before photo mode opens, or a run that never reaches a fight)",
+            )),
+            None => Ok(()),
+            Some(Ok(path)) => {
+                tracing::info!(target: LOG_TARGET, path = %path.display(), "photo mode's picture saved");
+                Ok(())
+            }
+            Some(Err(error)) => Err(error),
+        }
+    }
+}
+
 fn write_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<(), AppInitError> {
     let file = BufWriter::new(File::create(path)?);
     let mut encoder = png::Encoder::new(file, width, height);
@@ -75,4 +133,17 @@ fn write_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<(), Ap
     encoder.set_source_srgb(png::SrgbRenderingIntent::Perceptual);
     encoder.write_header()?.write_image_data(rgba)?;
     Ok(())
+}
+
+#[cfg(all(test, not(feature = "playtest")))]
+mod tests {
+    use super::*;
+
+    /// `--photo` asked for a picture: a capture that never took one fails, one that wasn't asked passes.
+    #[test]
+    fn a_picture_asked_for_and_never_taken_fails_the_capture() {
+        let error = Picture::default().saved(true).expect_err("asked, none taken");
+        assert!(error.to_string().contains("no picture was taken"), "{error}");
+        assert!(Picture::default().saved(false).is_ok());
+    }
 }

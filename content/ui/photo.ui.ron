@@ -1,0 +1,540 @@
+// Photo mode (M6 W18): the paused fight with nothing over it but this panel, at the frame's left edge, which
+// photo mode's picture leaves out. Each row steps one choice on (`Command(Photo(..))` in `menus.ron`) and shows
+// it by its name in `photo.model.ron`; the right stick or a wheel turns the camera round the character. It's
+// shown alone, so the pause and the HUD under it don't draw, and back goes to the pause.
+(
+    type: "sapphire::assets::UiDocument",
+    version: 2,
+    data: (
+        model: "photo.model.ron",
+        styles: [
+            (name: "title", role: "heading", size: 20, weight: 800),
+            (name: "row", role: "body", size: 14, weight: 500),
+            (name: "value", role: "body", size: 14, weight: 700),
+            (name: "note", role: "body", size: 14, weight: 500),
+        ],
+        nodes: [
+            (
+                name: "root",
+                layout: (direction: Column, align: Start, justify: Center, safe_area: true, padding: (left: 16)),
+            ),
+            (
+                name: "panel",
+                parent: "root",
+                layout: (direction: Column, gap: 4, width: Points(300), max_width: Percent(46), max_height: Percent(96), padding: (left: 14, right: 14, top: 10, bottom: 10)),
+                look: (shape: Slice(sprite: Button, corner: 12),
+                    fill: Color((20, 26, 60, 240)),
+                    outline: (color: (120, 190, 255, 255), width: 1.5),),
+            ),
+            (
+                name: "title",
+                parent: "panel",
+                layout: (margin: (left: 4, right: 4)),
+                text: (
+                    key: "photo-title",
+                    style: "title",
+                    color: (240, 246, 255, 255),
+                    shadow: (color: (0, 0, 0, 180), offset: (2, 2)),
+                ),
+            ),
+            (
+                name: "list",
+                parent: "panel",
+                layout: (direction: Column, gap: 4, shrink: 1, min_height: Points(80), padding: (left: 4, right: 4, top: 4, bottom: 4)),
+                mask: true,
+                scroll: Vertical,
+            ),
+            (
+                name: "turn",
+                parent: "list",
+                layout: (
+                    direction: Row,
+                    align: Center,
+                    justify: SpaceBetween,
+                    gap: 12,
+                    min_height: Points(30),
+                    padding: (left: 12, right: 12, top: 2, bottom: 2),
+                    shrink: 0,
+                ),
+                look: (shape: Slice(sprite: Button, corner: 8), fill: Color((36, 44, 92, 255))),
+                focus: (
+                    first: true,
+                    up: "back",
+                    down: "distance",
+                    focused: (
+                        shape: Slice(sprite: Button, corner: 8),
+                        fill: Gradient(from: (64, 104, 196, 255), to: (116, 68, 188, 255), angle: 0),
+                        outline: (color: (230, 240, 255, 255), width: 2),
+                    ),
+                    pressed: (
+                        shape: Slice(sprite: Button, corner: 8),
+                        fill: Color((180, 204, 250, 255)),
+                    ),
+                ),
+            ),
+            (
+                name: "turn-text",
+                parent: "turn",
+                layout: (shrink: 1),
+                text: (
+                    key: "photo-turn",
+                    style: "row",
+                    color: (240, 246, 255, 255),
+                    wrap: true,
+                ),
+            ),
+            (
+                name: "distance",
+                parent: "list",
+                layout: (
+                    direction: Row,
+                    align: Center,
+                    justify: SpaceBetween,
+                    gap: 12,
+                    min_height: Points(30),
+                    padding: (left: 12, right: 12, top: 2, bottom: 2),
+                    shrink: 0,
+                ),
+                look: (shape: Slice(sprite: Button, corner: 8), fill: Color((36, 44, 92, 255))),
+                focus: (
+                    up: "turn",
+                    down: "focus",
+                    focused: (
+                        shape: Slice(sprite: Button, corner: 8),
+                        fill: Gradient(from: (64, 104, 196, 255), to: (116, 68, 188, 255), angle: 0),
+                        outline: (color: (230, 240, 255, 255), width: 2),
+                    ),
+                    pressed: (
+                        shape: Slice(sprite: Button, corner: 8),
+                        fill: Color((180, 204, 250, 255)),
+                    ),
+                ),
+            ),
+            (
+                name: "distance-text",
+                parent: "distance",
+                layout: (shrink: 1),
+                text: (
+                    key: "photo-distance",
+                    style: "row",
+                    color: (240, 246, 255, 255),
+                    wrap: true,
+                ),
+            ),
+            (
+                name: "distance-value",
+                parent: "distance",
+                layout: (shrink: 1),
+                text: (
+                    key: "photo-distance-middle",
+                    style: "value",
+                    color: (255, 226, 160, 255),
+                    wrap: true,
+                    key_from: (path: "distance", prefix: "photo-distance-"),
+                ),
+            ),
+            (
+                name: "focus",
+                parent: "list",
+                layout: (
+                    direction: Row,
+                    align: Center,
+                    justify: SpaceBetween,
+                    gap: 12,
+                    min_height: Points(30),
+                    padding: (left: 12, right: 12, top: 2, bottom: 2),
+                    shrink: 0,
+                ),
+                look: (shape: Slice(sprite: Button, corner: 8), fill: Color((36, 44, 92, 255))),
+                focus: (
+                    up: "distance",
+                    down: "look",
+                    focused: (
+                        shape: Slice(sprite: Button, corner: 8),
+                        fill: Gradient(from: (64, 104, 196, 255), to: (116, 68, 188, 255), angle: 0),
+                        outline: (color: (230, 240, 255, 255), width: 2),
+                    ),
+                    pressed: (
+                        shape: Slice(sprite: Button, corner: 8),
+                        fill: Color((180, 204, 250, 255)),
+                    ),
+                ),
+            ),
+            (
+                name: "focus-text",
+                parent: "focus",
+                layout: (shrink: 1),
+                text: (
+                    key: "photo-focus",
+                    style: "row",
+                    color: (240, 246, 255, 255),
+                    wrap: true,
+                ),
+            ),
+            (
+                name: "focus-value",
+                parent: "focus",
+                layout: (shrink: 1),
+                text: (
+                    key: "photo-focus-off",
+                    style: "value",
+                    color: (255, 226, 160, 255),
+                    wrap: true,
+                    key_from: (path: "focus", prefix: "photo-focus-"),
+                ),
+            ),
+            (
+                name: "look",
+                parent: "list",
+                layout: (
+                    direction: Row,
+                    align: Center,
+                    justify: SpaceBetween,
+                    gap: 12,
+                    min_height: Points(30),
+                    padding: (left: 12, right: 12, top: 2, bottom: 2),
+                    shrink: 0,
+                ),
+                look: (shape: Slice(sprite: Button, corner: 8), fill: Color((36, 44, 92, 255))),
+                focus: (
+                    up: "focus",
+                    down: "hour",
+                    focused: (
+                        shape: Slice(sprite: Button, corner: 8),
+                        fill: Gradient(from: (64, 104, 196, 255), to: (116, 68, 188, 255), angle: 0),
+                        outline: (color: (230, 240, 255, 255), width: 2),
+                    ),
+                    pressed: (
+                        shape: Slice(sprite: Button, corner: 8),
+                        fill: Color((180, 204, 250, 255)),
+                    ),
+                ),
+            ),
+            (
+                name: "look-text",
+                parent: "look",
+                layout: (shrink: 1),
+                text: (
+                    key: "photo-look",
+                    style: "row",
+                    color: (240, 246, 255, 255),
+                    wrap: true,
+                ),
+            ),
+            (
+                name: "look-value",
+                parent: "look",
+                layout: (shrink: 1),
+                text: (
+                    key: "photo-look-world",
+                    style: "value",
+                    color: (255, 226, 160, 255),
+                    wrap: true,
+                    key_from: (path: "look", prefix: "photo-look-"),
+                ),
+            ),
+            (
+                name: "hour",
+                parent: "list",
+                layout: (
+                    direction: Row,
+                    align: Center,
+                    justify: SpaceBetween,
+                    gap: 12,
+                    min_height: Points(30),
+                    padding: (left: 12, right: 12, top: 2, bottom: 2),
+                    shrink: 0,
+                ),
+                look: (shape: Slice(sprite: Button, corner: 8), fill: Color((36, 44, 92, 255))),
+                focus: (
+                    up: "look",
+                    down: "weather",
+                    focused: (
+                        shape: Slice(sprite: Button, corner: 8),
+                        fill: Gradient(from: (64, 104, 196, 255), to: (116, 68, 188, 255), angle: 0),
+                        outline: (color: (230, 240, 255, 255), width: 2),
+                    ),
+                    pressed: (
+                        shape: Slice(sprite: Button, corner: 8),
+                        fill: Color((180, 204, 250, 255)),
+                    ),
+                ),
+            ),
+            (
+                name: "hour-text",
+                parent: "hour",
+                layout: (shrink: 1),
+                text: (
+                    key: "photo-hour",
+                    style: "row",
+                    color: (240, 246, 255, 255),
+                    wrap: true,
+                ),
+            ),
+            (
+                name: "hour-value",
+                parent: "hour",
+                layout: (shrink: 1),
+                text: (
+                    key: "photo-hour-now",
+                    style: "value",
+                    color: (255, 226, 160, 255),
+                    wrap: true,
+                    key_from: (path: "hour", prefix: "photo-hour-"),
+                ),
+            ),
+            (
+                name: "weather",
+                parent: "list",
+                layout: (
+                    direction: Row,
+                    align: Center,
+                    justify: SpaceBetween,
+                    gap: 12,
+                    min_height: Points(30),
+                    padding: (left: 12, right: 12, top: 2, bottom: 2),
+                    shrink: 0,
+                ),
+                look: (shape: Slice(sprite: Button, corner: 8), fill: Color((36, 44, 92, 255))),
+                focus: (
+                    up: "hour",
+                    down: "expression",
+                    focused: (
+                        shape: Slice(sprite: Button, corner: 8),
+                        fill: Gradient(from: (64, 104, 196, 255), to: (116, 68, 188, 255), angle: 0),
+                        outline: (color: (230, 240, 255, 255), width: 2),
+                    ),
+                    pressed: (
+                        shape: Slice(sprite: Button, corner: 8),
+                        fill: Color((180, 204, 250, 255)),
+                    ),
+                ),
+            ),
+            (
+                name: "weather-text",
+                parent: "weather",
+                layout: (shrink: 1),
+                text: (
+                    key: "photo-weather",
+                    style: "row",
+                    color: (240, 246, 255, 255),
+                    wrap: true,
+                ),
+            ),
+            (
+                name: "weather-value",
+                parent: "weather",
+                layout: (shrink: 1),
+                text: (
+                    key: "photo-weather-now",
+                    style: "value",
+                    color: (255, 226, 160, 255),
+                    wrap: true,
+                    key_from: (path: "weather", prefix: "photo-weather-"),
+                ),
+            ),
+            (
+                name: "expression",
+                parent: "list",
+                layout: (
+                    direction: Row,
+                    align: Center,
+                    justify: SpaceBetween,
+                    gap: 12,
+                    min_height: Points(30),
+                    padding: (left: 12, right: 12, top: 2, bottom: 2),
+                    shrink: 0,
+                ),
+                look: (shape: Slice(sprite: Button, corner: 8), fill: Color((36, 44, 92, 255))),
+                focus: (
+                    up: "weather",
+                    down: "capture",
+                    focused: (
+                        shape: Slice(sprite: Button, corner: 8),
+                        fill: Gradient(from: (64, 104, 196, 255), to: (116, 68, 188, 255), angle: 0),
+                        outline: (color: (230, 240, 255, 255), width: 2),
+                    ),
+                    pressed: (
+                        shape: Slice(sprite: Button, corner: 8),
+                        fill: Color((180, 204, 250, 255)),
+                    ),
+                ),
+            ),
+            (
+                name: "expression-text",
+                parent: "expression",
+                layout: (shrink: 1),
+                text: (
+                    key: "photo-expression",
+                    style: "row",
+                    color: (240, 246, 255, 255),
+                    wrap: true,
+                ),
+            ),
+            (
+                name: "expression-value",
+                parent: "expression",
+                layout: (shrink: 1),
+                text: (
+                    key: "photo-expression-own",
+                    style: "value",
+                    color: (255, 226, 160, 255),
+                    wrap: true,
+                    key_from: (path: "expression", prefix: "photo-expression-"),
+                ),
+            ),
+            (
+                name: "capture",
+                parent: "panel",
+                layout: (
+                    direction: Row,
+                    align: Center,
+                    justify: SpaceBetween,
+                    gap: 12,
+                    min_height: Points(30),
+                    padding: (left: 12, right: 12, top: 2, bottom: 2),
+                    shrink: 0,
+                ),
+                look: (shape: Slice(sprite: Button, corner: 8), fill: Color((36, 44, 92, 255))),
+                focus: (
+                    up: "expression",
+                    down: "back",
+                    focused: (
+                        shape: Slice(sprite: Button, corner: 8),
+                        fill: Gradient(from: (64, 104, 196, 255), to: (116, 68, 188, 255), angle: 0),
+                        outline: (color: (230, 240, 255, 255), width: 2),
+                    ),
+                    pressed: (
+                        shape: Slice(sprite: Button, corner: 8),
+                        fill: Color((180, 204, 250, 255)),
+                    ),
+                ),
+            ),
+            (
+                name: "capture-text",
+                parent: "capture",
+                layout: (shrink: 1),
+                text: (
+                    key: "photo-capture",
+                    style: "row",
+                    color: (240, 246, 255, 255),
+                    wrap: true,
+                ),
+            ),
+            (
+                name: "back",
+                parent: "panel",
+                layout: (
+                    direction: Row,
+                    align: Center,
+                    justify: SpaceBetween,
+                    gap: 12,
+                    min_height: Points(30),
+                    padding: (left: 12, right: 12, top: 2, bottom: 2),
+                    shrink: 0,
+                ),
+                look: (shape: Slice(sprite: Button, corner: 8), fill: Color((36, 44, 92, 255))),
+                focus: (
+                    up: "capture",
+                    down: "turn",
+                    fires: "back",
+                    focused: (
+                        shape: Slice(sprite: Button, corner: 8),
+                        fill: Gradient(from: (64, 104, 196, 255), to: (116, 68, 188, 255), angle: 0),
+                        outline: (color: (230, 240, 255, 255), width: 2),
+                    ),
+                    pressed: (
+                        shape: Slice(sprite: Button, corner: 8),
+                        fill: Color((180, 204, 250, 255)),
+                    ),
+                ),
+            ),
+            (
+                name: "back-text",
+                parent: "back",
+                layout: (shrink: 1),
+                text: (
+                    key: "photo-back",
+                    style: "row",
+                    color: (240, 246, 255, 255),
+                    wrap: true,
+                ),
+            ),
+            (
+                name: "saved",
+                parent: "panel",
+                layout: (margin: (left: 4, right: 4)),
+                text: (
+                    key: "photo-saved-none",
+                    style: "note",
+                    color: (240, 246, 255, 255),
+                    wrap: true,
+                    key_from: (path: "saved", prefix: "photo-saved-"),
+                ),
+            ),
+        ],
+        timelines: [
+            (name: "gone", tracks: [(node: "panel", property: Opacity, keys: [(at: 0, value: 0)])]),
+            (
+                name: "enter",
+                tracks: [
+                    (node: "panel", property: Opacity, keys: [(at: 0, value: 0), (at: 0.18, value: 1, ease: Out)]),
+                    (node: "panel", property: X, keys: [(at: 0, value: -24), (at: 0.18, value: 0, ease: Out)]),
+                ],
+            ),
+            (
+                name: "leave",
+                tracks: [
+                    (node: "panel", property: Opacity, keys: [(at: 0, value: 1), (at: 0.14, value: 0, ease: In)]),
+                ],
+            ),
+            (
+                name: "focus-turn",
+                tracks: [(node: "turn", property: Scale, keys: [(at: 0, value: 1.03), (at: 0.14, value: 1, ease: Out)])],
+            ),
+            (
+                name: "focus-distance",
+                tracks: [(node: "distance", property: Scale, keys: [(at: 0, value: 1.03), (at: 0.14, value: 1, ease: Out)])],
+            ),
+            (
+                name: "focus-focus",
+                tracks: [(node: "focus", property: Scale, keys: [(at: 0, value: 1.03), (at: 0.14, value: 1, ease: Out)])],
+            ),
+            (
+                name: "focus-look",
+                tracks: [(node: "look", property: Scale, keys: [(at: 0, value: 1.03), (at: 0.14, value: 1, ease: Out)])],
+            ),
+            (
+                name: "focus-hour",
+                tracks: [(node: "hour", property: Scale, keys: [(at: 0, value: 1.03), (at: 0.14, value: 1, ease: Out)])],
+            ),
+            (
+                name: "focus-weather",
+                tracks: [(node: "weather", property: Scale, keys: [(at: 0, value: 1.03), (at: 0.14, value: 1, ease: Out)])],
+            ),
+            (
+                name: "focus-expression",
+                tracks: [(node: "expression", property: Scale, keys: [(at: 0, value: 1.03), (at: 0.14, value: 1, ease: Out)])],
+            ),
+            (
+                name: "focus-capture",
+                tracks: [(node: "capture", property: Scale, keys: [(at: 0, value: 1.03), (at: 0.14, value: 1, ease: Out)])],
+            ),
+            (
+                name: "focus-back",
+                tracks: [(node: "back", property: Scale, keys: [(at: 0, value: 1.03), (at: 0.14, value: 1, ease: Out)])],
+            ),
+        ],
+        states: [
+            (name: "hidden", play: "gone"),
+            (name: "entering", play: "enter", then: "open"),
+            (name: "open", input: true),
+            (name: "leaving", play: "leave", then: "hidden"),
+        ],
+        transitions: [
+            (from: "hidden", on: "open", to: "entering"),
+            (from: "open", on: "back", to: "leaving"),
+            (from: "open", on: "close", to: "leaving"),
+        ],
+    ),
+)

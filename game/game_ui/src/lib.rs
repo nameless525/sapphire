@@ -2,7 +2,7 @@
 //!
 //! [`hud::ShownFight`] is a fight with its HUD on it, as a `sapphire_stage::SceneShow`, and [`menus::GameMenus`]
 //! the title, the pause and the rest, on documents, over it. [`dialogue::DialoguePanel`] puts the dialogue
-//! screen up on a fight's conversation.
+//! screen up on a fight's conversation. [`photo`] is photo mode's screen (M6 W18): what its rows ask and show.
 //! [`boot::BootScreen`] is what the game shows from its first frame until the title (M4 H2).
 //! [`version::BuildVersion`] is what a build says it is: the title's label and `--version`'s line (0.1.0).
 
@@ -13,6 +13,7 @@ pub mod boot;
 pub mod dialogue;
 pub mod hud;
 pub mod menus;
+pub mod photo;
 pub mod screen;
 pub mod touch;
 pub mod version;

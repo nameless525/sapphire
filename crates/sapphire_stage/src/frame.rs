@@ -777,6 +777,12 @@ impl<S: SceneShow, H: FrameHooks<S>> Stage<S, H> {
         )
     }
 
+    /// The format the stage draws into: its window's, or a capture's.
+    #[must_use]
+    pub const fn format(&self) -> wgpu::TextureFormat {
+        self.format
+    }
+
     /// A 2D render target in the stage's format with `usage` on top of `RENDER_ATTACHMENT`.
     pub fn target(&self, width: u32, height: u32, usage: wgpu::TextureUsages) -> wgpu::Texture {
         self.gpu.device().create_texture(&wgpu::TextureDescriptor {
@@ -789,6 +795,17 @@ impl<S: SceneShow, H: FrameHooks<S>> Stage<S, H> {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | usage,
             view_formats: &[],
         })
+    }
+
+    /// Runs `draw` with the render scale pinned at `scale` ([`Quality::pin_render_scale`]), and puts the pin back
+    /// as it was whatever `draw` returns. The frames it renders leave the ladder and dynamic resolution where
+    /// they stood (M6 W18: a picture drawn aside from the window's frames).
+    pub fn draw_aside<T>(&mut self, scale: f32, draw: impl FnOnce(&mut Self) -> T) -> T {
+        let was = self.quality.pinned_render_scale();
+        self.quality.pin_render_scale(Some(scale));
+        let drawn = draw(self);
+        self.quality.pin_render_scale(was);
+        drawn
     }
 
     /// Renders the scene as it stands into `view` and submits it. `after` adds passes that
@@ -944,7 +961,10 @@ impl<S: SceneShow, H: FrameHooks<S>> Stage<S, H> {
         let mut on_core = sapphire_platform::thread_cpu_time();
         let timing = FrameTiming::new(&self.graph, FRAME);
         self.quality.follow_renderer(&self.renderer);
-        self.follow_heat()?;
+        // A pinned scale (a picture's) leaves the ladder and dynamic resolution where they stood.
+        if self.quality.pinned_render_scale().is_none() {
+            self.follow_heat()?;
+        }
         self.renderer.set_render_scale(self.quality.render_scale((width, height), &timing));
         let gpu_timing = self.quality.wants_gpu_timing() || self.measure_gpu;
         if H::TOOLS {

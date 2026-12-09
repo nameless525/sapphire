@@ -82,7 +82,13 @@ pub struct GameCapture {
     /// the springs' wind pins it off, as the sandbox's `--spring-wind` does for its own scenes. As with
     /// [`shadow_cache`](Self::shadow_cache), a capture that boots refuses it.
     pub spring_wind: Option<bool>,
+    /// Whether photo mode opens over the fight [`PHOTO_LEAD`] frames before the last, as the pause's row opens
+    /// it (M6 W18): the last frame shows its screen over the paused fight. A capture saves no picture.
+    pub photo: bool,
 }
+
+/// How many frames before a capture's last photo mode opens ([`GameCapture::photo`]): past its screen's way in.
+pub const PHOTO_LEAD: u32 = 20;
 
 /// A capture's last frame.
 #[derive(Clone, Debug)]
@@ -191,6 +197,9 @@ pub fn capture_with(
             stage.show.handle_event(&forward_key(now, true));
             held = true;
         }
+        if capture.photo && frame_at + PHOTO_LEAD == capture.ticks {
+            stage.show.open_photo_mode();
+        }
         // What a window's `read_input` does after the menus and the press: the HUD follows the fight.
         stage.show.follow_input(at);
         if forward && held && stage.show.shown.fight.show.timeline_player().is_some() {
@@ -199,13 +208,17 @@ pub fn capture_with(
             // Where a golden pins its frame from: the timeline's first.
             tracing::info!(target: LOG_TARGET, frame = frame_at, "walked into a timeline");
         }
-        stage.step();
+        // A pause steps nothing, as a window's frame advances no steps in one: photo mode's is (M6 W18).
+        if !stage.show.controls.is_paused() {
+            stage.step();
+        }
         stage.show.drive_view(frame);
         let whole = match capture.at_tick {
             Some(tick) => run_tick(&stage).is_some_and(|now| now + AT_TICK_LEAD >= tick),
             None => frame_at >= capture.draw_from,
         };
         let into = if whole { &view } else { &small };
+        crate::photo::follow_photo(&mut stage, 1.0, None);
         stage.render(into, 1.0, |_, _| {})?;
         stage.show.say_first_uses(&stage.renderer);
         after(&mut stage);
@@ -226,12 +239,13 @@ pub fn capture_with(
             let at = Timestamp::from_nanos(now.as_nanos() as u64);
             stage.show.update_menus(at);
             stage.show.follow_input(at);
-            if capture.ticks > 0 {
+            if capture.ticks > 0 && !stage.show.controls.is_paused() {
                 stage.step();
                 stage.show.drive_view(frame);
             }
         }
     }
+    crate::photo::follow_photo(&mut stage, 1.0, None);
     let readback = Readback::new(&stage.gpu, width, height);
     stage.render(&view, 1.0, |graph, target| readback.record(graph, target))?;
     stage.check_gpu()?;

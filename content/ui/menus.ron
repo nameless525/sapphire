@@ -30,6 +30,7 @@
                     // A playtest build's alone (M4 F1): it keeps the tick, and the run goes on.
                     (node: "mark", does: Command(Mark)),
                     (node: "character", does: Open("character")),
+                    (node: "photo", does: Open("photo")),
                     (node: "settings", does: Open("settings")),
                     (node: "to-title", does: Command(ToTitle)),
                     (node: "leave", does: Command(Leave)),
@@ -203,6 +204,25 @@
                 rows: [
                     (node: "own", does: Command(Wear(0))),
                     (node: "dusk", does: Command(Wear(1))),
+                    (node: "back", does: Nothing),
+                ],
+            ),
+            // Photo mode (M6 W18): the world with only its panel over it (`alone`), each row stepping one choice
+            // on, which the game's stage previews and puts back on leaving, or taking the picture.
+            (
+                name: "photo",
+                document: "1da410b1-4a60-4327-b9c7-28d4bf96177d",
+                model: Photo,
+                alone: true,
+                rows: [
+                    (node: "turn", does: Command(Photo(Turn))),
+                    (node: "distance", does: Command(Photo(Distance))),
+                    (node: "focus", does: Command(Photo(Focus))),
+                    (node: "look", does: Command(Photo(Look))),
+                    (node: "hour", does: Command(Photo(Hour))),
+                    (node: "weather", does: Command(Photo(Weather))),
+                    (node: "expression", does: Command(Photo(Expression))),
+                    (node: "capture", does: Command(Photo(Capture))),
                     (node: "back", does: Nothing),
                 ],
             ),

@@ -550,6 +550,9 @@ pub(crate) struct Options {
     /// it are drawn a tenth as wide and high (`GameCapture::draw_from`), so a golden on a software rasterizer
     /// pays for few pixels until its last camera cut.
     pub game_draw_from: u32,
+    /// `--game-photo` (with `--game`): photo mode opens over the paused fight before the capture's last frame
+    /// (M6 W18, `GameCapture::photo`), which shows its screen over the world.
+    pub game_photo: bool,
     /// `--ui-version <label>` (with `--ui-game` or `--game`): the title's version label in place of this build's,
     /// as a golden pins it (0.1.0). Empty shows none.
     pub ui_version: Option<String>,
@@ -1857,6 +1860,7 @@ impl Options {
                 "--game" => options.game = Some(GameStart::parse(&value("--game")?)?),
                 "--progress" => options.progress = Some(PathBuf::from(value("--progress")?)),
                 "--game-forward" => options.game_forward = true,
+                "--game-photo" => options.game_photo = true,
                 "--game-language" => {
                     let language = value("--game-language")?;
                     if !game_ui::menus::LANGUAGES.contains(&language.as_str()) {
@@ -3507,11 +3511,13 @@ impl Options {
         if options.progress.is_some() && options.game.is_none() {
             return Err("--progress is the save the game's own show starts over: it needs --game".to_owned());
         }
-        let game_flags =
-            options.game_forward || options.game_language.is_some() || options.game_draw_from > 0;
+        let game_flags = options.game_forward
+            || options.game_photo
+            || options.game_language.is_some()
+            || options.game_draw_from > 0;
         if game_flags && options.game.is_none() {
             return Err(
-                "--game-forward, --game-language and --game-draw-from play the game's own show: they \
+                "--game-forward, --game-photo, --game-language and --game-draw-from play the game's own show: they \
                         need --game"
                     .to_owned(),
             );
@@ -5633,14 +5639,16 @@ mod tests {
             "ja",
             "--game-draw-from",
             "161",
+            "--game-photo",
             "--capture",
             "x",
         ])
         .unwrap();
-        assert!(game.game_forward);
+        assert!(game.game_forward && game.game_photo);
         assert_eq!(game.game_language.as_deref(), Some("ja"));
         assert_eq!(game.game_draw_from, 161);
         refused(&["--game-draw-from", "161", "--capture", "x"], "--game-draw-from");
+        refused(&["--game-photo", "--capture", "x"], "--game-photo");
         refused(&["--game", "title", "--game-draw-from", "late", "--capture", "x"], "expects a number");
         // A store's screen (M4 S5): a phone's three pixels a point, or a desktop's, with no touch controls.
         assert_eq!(game.display, game_ui::hud::OffscreenDisplay::default(), "as captures always drew");

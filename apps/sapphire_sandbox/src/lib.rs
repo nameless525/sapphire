@@ -261,6 +261,8 @@
 //! - `--game title|new-game|continue` (with `--capture`): the game's own show, as `game_app` stands it, on the
 //!   flow the content names (M3 G1, `game_flow::capture`): its title, or past it as that row would, with no
 //!   save kept. `--capture-ticks` frames, a tick each, and `--size`; the scene's flags don't reach it.
+//!   `--game-photo` opens photo mode over the paused fight before the last frame (M6 W18), as the pause's row
+//!   does: the `game-photo-mode-*` goldens.
 //! - `--ui-version <label>` (with `--ui-game` or `--game`): the title's version label, in place of this build's
 //!   (`v0.1.0`), so a golden of the title stays still when the version moves (0.1.0). Empty shows none.
 //! - `--clip <name>` (with `--look-dev` or `--arena`): plays that clip on the character instead of holding it,

@@ -66,13 +66,18 @@ pub enum ScreenModel {
     /// The fight's names, banner, skip and touch ([`HudModel`](super::HudModel)), from the fight and the
     /// flow.
     Hud,
+    /// Photo mode's choices and its last picture ([`PhotoModel`](crate::photo::PhotoModel), M6 W18), from
+    /// whoever holds the stage.
+    Photo,
 }
 
 impl ScreenModel {
     /// The kind whose model document is `file`, as a screen's document names it.
     #[must_use]
     pub fn of_file(file: &str) -> Option<Self> {
-        [Self::Menu, Self::Character, Self::Dialogue, Self::Hud].into_iter().find(|kind| kind.file() == file)
+        [Self::Menu, Self::Character, Self::Dialogue, Self::Hud, Self::Photo]
+            .into_iter()
+            .find(|kind| kind.file() == file)
     }
 
     /// Its model document's file name, beside the screens' documents.
@@ -83,6 +88,7 @@ impl ScreenModel {
             Self::Character => "character.model.ron",
             Self::Dialogue => "dialogue.model.ron",
             Self::Hud => "hud.model.ron",
+            Self::Photo => "photo.model.ron",
         }
     }
 }
@@ -140,6 +146,10 @@ pub struct ScreenEntry {
     /// What the menus' back does on it, beyond what its machine does: a title's leaves, a pause's resumes.
     #[serde(default)]
     pub back: Option<RowAction>,
+    /// Whether it's shown alone (M6 W18): the screens under it, the HUD's words among them, aren't drawn while
+    /// it's up, though they stay where they were. Photo mode's, which shows the world with nothing over it.
+    #[serde(default)]
+    pub alone: bool,
     /// What each of its focusable nodes does. A test holds every focusable node of its document to a row.
     #[serde(default)]
     pub rows: Vec<ScreenRow>,

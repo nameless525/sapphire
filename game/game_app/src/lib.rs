@@ -30,7 +30,10 @@
 //! - `--save-dir <dir>`: the save's kept here. A capture keeps one only where this says.
 //! - `--record <dir>`: each run's replay is kept here, `<scenario>-<n>.sreplay`.
 //! - `--capture <png>`, with `--size <w>x<h>` and `--ticks <n>`: draws that many steps with no window, writes
-//!   the last frame and exits.
+//!   the last frame and exits. With `--photo` (and `--new-game`, `--continue` or `--replay`), photo mode opens over
+//!   the paused fight before the last frame and takes a picture, saved where the player's pictures go (M6 W18,
+//!   `sapphire_platform::pictures_dir`): what shows a simulator or an emulator saves one. A capture that took
+//!   none fails.
 //! - `--replay <file>`: each run plays this run's file from its start, past the title, in place of anyone's
 //!   input (M4 F2): a playtest's run watched again. With `--capture`, `--at-tick <n>` draws the frame of the
 //!   run's tick `n` in place of `--ticks`: what a playtest's report gives for each mark.

@@ -1570,13 +1570,13 @@
             // The kill line: over 0.05 ms of `gpu main` on Desktop-High between the arms, Mobile-High takes two waves
             // and Desktop-Low three (`tiers.ron`'s `water.waves`). `water waves` and `water twin evaluations` are the
             // counts' rows (spec §3.2's "Water: the wave twin"); nothing swims on the coast walk, so the twin answers
-            // nothing there and its CPU time is nil.
+            // nothing there and its CPU time is nil. The coast's sand takes a print (M6 V7), pinned off here.
             (
                 name: "water-waves",
                 about: "the coast walked at dusk with its lake calm and at a storm's waves",
                 args: [
                     "--zone", "nature", "--zone-walk", "coast", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
-                    "off",
+                    "off", "--footprints", "off",
                 ],
                 frames: Count(3800),
                 read: [Cpu, Gpu, Counts],
@@ -1815,13 +1815,14 @@
             // surface's row. `water grid draws` and `water grid vertices` are the counts' rows. On Mobile-Low the
             // arms differ by more than the mesh: the plane, a cooked body's, sums the tier's four waves into its
             // normals, where the grid's flat sea sums none, so that row favours the grid; the kill line reads only
-            // Desktop-High and Mobile-High, where both arms sum the same waves.
+            // Desktop-High and Mobile-High, where both arms sum the same waves. The coast's sand takes a print (M6 V7),
+            // pinned off here.
             (
                 name: "ocean-grid",
                 about: "the coast walked at dusk with its sea through the ring grid against one flat plane",
                 args: [
                     "--zone", "nature", "--zone-walk", "coast", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
-                    "off",
+                    "off", "--footprints", "off",
                 ],
                 tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
                 frames: Count(3800),
@@ -2326,6 +2327,35 @@
                 ],
                 rows: ["gpu frame", "gpu main"],
                 settles: ["W13c"],
+            ),
+            // V7: the footprints in `nature-rain`'s snow arm's weather and hour (`weather-cover`'s run, cover on), on
+            // the `trail` rail over the frozen pond's snow, whose print the snow fills: the zone walk's character runs
+            // it, a step every metre, so its pool is full in the walk's first seconds (each tier's 64, 48, 32 or 16)
+            // and stays full for its 3,800 frames (the trail's first 380 m, counted at each tier's cap). The count
+            // walks' `walk` rail crosses grass and stone, which take no print; the probes on `coast`, whose sand takes
+            // one, pin the footprints off. `--footprints off` (any build) lays none and declares nothing of them,
+            // neither the pipeline nor the atlas: the build before V7, so the memory and pipelines read fair too. The
+            // kill line (V7's row: the full pool over 0.05 ms on Desktop-High or 0.03 on Mobile-Low) reads `gpu main`
+            // on against off, where the stamps draw, before the ground decals (no timer of their own), and `cpu frame`
+            // for the pool's step. `Q_COUNTS=1` walks read `stamps live` (the tier's cap once full), `stamps laid`,
+            // `stamps refilled`, `stamps drawn` (1 draw a frame with any), `stamp atlas bytes` and `decals drawn`, and
+            // the pipelines, none after the load (the stamps' one declared by the zone's prints).
+            (
+                name: "footprints",
+                about: "the frozen pond's snow walked in the snow, the walker's trail of prints drawn or not",
+                args: [
+                    "--zone", "nature", "--zone-walk", "trail", "--time-of-day", "19.75", "--no-hot-reload",
+                    "--live-link", "off", "--weather-state", "snow", "--weather", "0.1,0,0.8,0,0.2",
+                ],
+                tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
+                frames: Count(3800),
+                read: [Cpu, Gpu, Counts],
+                variants: [(name: "on", args: []), (name: "off", args: ["--footprints", "off"])],
+                rows: [
+                    "cpu frame", "gpu frame", "gpu main", "stamps live", "stamps laid", "stamps drawn",
+                    "stamp atlas bytes",
+                ],
+                settles: ["V7"],
             ),
         ],
     ),

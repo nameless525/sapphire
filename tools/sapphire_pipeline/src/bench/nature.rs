@@ -30,7 +30,9 @@
 //!   mound's west foot into a pit the simulation's colliders floor and wall, lined with rock blocks
 //!   (`prefabs/pit.assembly.ron`) merged into its cell.
 //! - **Kinds of ground** (`surfaces`, W13c): the footsteps' kinds a layer of the terrain and the clearing's
-//!   ground, presentation alone.
+//!   ground, presentation alone. Snow's and sand's take a boot's print that falling snow or blown sand fills back
+//!   in, grass's and stone's none, so a walk leaves a trail on the frozen pond's snow and the coast's sand alone
+//!   (V7's footprints).
 //! - **Cell meshes** of the same land (`terrain/tile_<x>_<z>.glb`, an instance each, `tile_quads` a side): what
 //!   the probe grid bakes against, and the ground the terrain's drawing is measured against. Each draws the
 //!   ground of the area its middle stands in.
@@ -64,8 +66,9 @@
 //!   `walk` along the river and the lake to the clearing, `forest` into the forest block, `overlook` standing
 //!   over it, `edge` along its east edge where the meadow meets its floor (W13b), `coast` along the shore,
 //!   `coast_dive` down the beach, `valley` down into the valley's mist and out across its floor (M6 V2), `cave`
-//!   up the mound and through the tunnel into the cave's chamber (M6 V3) and `pit` along the cave mound's foot to
-//!   the cut (W13c).
+//!   up the mound and through the tunnel into the cave's chamber (M6 V3), `pit` along the cave mound's foot to
+//!   the cut (W13c) and `trail` out across the frozen pond's snow and back beside its way out, then on round the
+//!   pond (V7's footprints).
 //!
 //! # Presets
 //!

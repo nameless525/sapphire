@@ -4707,40 +4707,45 @@
             // grid that follows the camera at the sea's height, out to its horizon skirt, shaded as open water (deep,
             // far from any shore: the coast's info texture is H2's), its shore fading in by the scene's depth on the
             // desktops. The weather's clear sea is calm; the storm's scene draws its swell (four waves 24 to 48 m),
-            // which Mobile-Low's flat sea never sums.
+            // which Mobile-Low's flat sea never sums. The beach's sand takes a print (M6 V7), pinned off here.
             (
                 name: "ocean-coast-desktop-high",
                 ticks: 600,
                 args: ["--zone", "nature", "--zone-walk", "coast_dive:4", "--time-of-day", "10", "--tier", "desktop-high",
-                       "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes"],
+                       "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes",
+                       "--footprints", "off"],
                 ci_seconds: (lavapipe: 12.5, warp: 26.4),
             ),
             (
                 name: "ocean-coast-desktop-low",
                 ticks: 600,
                 args: ["--zone", "nature", "--zone-walk", "coast_dive:4", "--time-of-day", "10", "--tier", "desktop-low",
-                       "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes"],
+                       "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes",
+                       "--footprints", "off"],
                 ci_seconds: (lavapipe: 11.9, warp: 35.9),
             ),
             (
                 name: "ocean-coast-mobile-high",
                 ticks: 600,
                 args: ["--zone", "nature", "--zone-walk", "coast_dive:4", "--time-of-day", "10", "--tier", "mobile-high",
-                       "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes"],
+                       "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes",
+                       "--footprints", "off"],
                 ci_seconds: (lavapipe: 76.7, warp: 40.2),
             ),
             (
                 name: "ocean-coast-mobile-low",
                 ticks: 600,
                 args: ["--zone", "nature", "--zone-walk", "coast_dive:4", "--time-of-day", "10", "--tier", "mobile-low",
-                       "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes"],
+                       "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes",
+                       "--footprints", "off"],
                 ci_seconds: (lavapipe: 45.7, warp: 38.2),
             ),
             (
                 name: "ocean-coast-storm",
                 ticks: 600,
                 args: ["--zone", "nature", "--zone-walk", "coast_dive:4", "--time-of-day", "10", "--sea", "storm", "--tier", "desktop-high",
-                       "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes"],
+                       "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes",
+                       "--footprints", "off"],
                 ci_seconds: (lavapipe: 13.4, warp: 25.6),
             ),
             // A hole in terrain (M6 W13c): north along the cave mound's west foot to the cut there, looking over it

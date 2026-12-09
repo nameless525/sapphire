@@ -91,6 +91,15 @@
             // North (−Z) along the cave mound's west foot, across its slope, to 3 m south of the cut there, looking
             // over the cut into its pit (M6 W13c); the rail ends there, and the view holds.
             (name: "pit", points: [(584.0, 540.0), (584.0, 527.0)], corridor: false),
+            // East over the frozen pond's snow, north of the pond, then back west 2.5 m to the north: the way back runs
+            // beside the way out, so a camera behind the walker sees the trail it laid going out; then on west and
+            // round the pond, about 760 m in all, so a walk's prints fill any tier's pool (M6 V7's footprints).
+            (
+                name: "trail",
+                points: [(-400.0, 460.0), (-382.0, 460.0), (-382.0, 457.5), (-600.0, 457.5), (-600.0, 600.0),
+                    (-360.0, 600.0), (-360.0, 457.5)],
+                corridor: false,
+            ),
             // Along the coast, north to south, and down the beach to the east.
             (name: "coast", points: [(900.0, -560.0), (900.0, 560.0)]),
             (name: "coast_dive", points: [(850.0, 0.0), (1010.0, 0.0)]),
@@ -168,8 +177,15 @@
         ],
         // The kinds of ground footsteps hear (M6 W13c): each terrain layer's, by its ground, and the clearing's ground's.
         // The step cue plays stone and grass; sand and snow play its default until they have sounds of their own.
+        // Snow and sand take a boot's print (M6 V7): snow's a cool hollow the falling snow fills, sand's a warmer one
+        // blown sand fills; grass and stone take none.
         surfaces: Some((
-            kinds: [(name: "grass"), (name: "stone"), (name: "sand"), (name: "snow")],
+            kinds: [
+                (name: "grass"),
+                (name: "stone"),
+                (name: "sand", print: Some((shape: 0, shade: (0.82, 0.76, 0.66), lifetime: 90.0, refill: Sand))),
+                (name: "snow", print: Some((shape: 0, shade: (0.78, 0.82, 0.9), lifetime: 120.0, refill: Snow))),
+            ],
             colliders: [(collider: "clearing_ground", surface: "grass")],
             layers: [
                 (layer: "meadow", surface: "grass"),

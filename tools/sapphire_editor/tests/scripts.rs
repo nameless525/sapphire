@@ -5489,6 +5489,46 @@ mod foliage {
         assert!(editor.documents().binary(tile).is_none(), "it went with the last naming it");
     }
 
+    /// A zone and a foliage document open together keep their own histories (M6 G7's leftovers): a new step in
+    /// either, after an undo in both, lets go of its own redo, never the other's, whose labels and redo stand.
+    #[test]
+    fn a_zone_and_a_foliage_document_open_together_keep_their_own_histories() {
+        let dir = TestDir::new("foliage_and_zone");
+        let (mut editor, _grove) = cooked(&dir);
+        dir.write("z/every_kind.zone.ron", include_str!("zones/every_kind.zone.ron"));
+        let (zone, foliage) = (r#"Open("z/every_kind.zone.ron")"#, r#"Open("content/g/grove.foliage.ron")"#);
+        let spawner = |at: f32| {
+            format!(r#"SetProperty(path: "spawners[\"player_start\"].position[2]", value: "{at:?}")"#)
+        };
+        run(&mut editor, &dir, OAKS);
+
+        // The zone's step undone, then a step in the foliage document after one of its own undone.
+        run(&mut editor, &dir, &format!("{zone}, {}", spawner(4.0)));
+        let moved = text_of(&editor);
+        run(&mut editor, &dir, "Undo");
+        let (zone_text, zone_labels) = (text_of(&editor), editor.history_labels());
+        assert!(zone_labels.1.is_some(), "the zone's step waits to be redone");
+        run(&mut editor, &dir, &format!("{foliage}, {DENSITY}, Undo, {FERNS}"));
+        let (stroked, ferns) = (text_of(&editor), tile_bytes(&editor));
+        assert_eq!(editor.history_labels().1, None, "the foliage document's own redo let go");
+        run(&mut editor, &dir, zone);
+        assert_eq!(editor.history_labels(), zone_labels, "the zone's history stands");
+        assert_same(&text_of(&editor), &zone_text, "and its text");
+        run(&mut editor, &dir, "Redo");
+        assert_same(&text_of(&editor), &moved, "its step redone");
+
+        // The mirror: the stroke undone, then a step in the zone.
+        run(&mut editor, &dir, &format!("{foliage}, Undo"));
+        let foliage_labels = editor.history_labels();
+        assert!(foliage_labels.1.is_some(), "the stroke waits to be redone");
+        run(&mut editor, &dir, &format!("{zone}, {}", spawner(6.0)));
+        run(&mut editor, &dir, foliage);
+        assert_eq!(editor.history_labels(), foliage_labels, "the foliage document's history stands");
+        run(&mut editor, &dir, "Redo");
+        assert_same(&text_of(&editor), &stroked, "the stroke redone");
+        assert_eq!(tile_bytes(&editor), ferns, "and its tile");
+    }
+
     /// A tile file under the cell's name that holds strokes (here one the document named until its entry was taken
     /// out) is never taken up and painted over: the stroke makes a new tile under a free name, and the old file
     /// keeps its bytes (round 2 review item 4).

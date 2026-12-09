@@ -3034,6 +3034,7 @@ impl Content {
             })
             .transpose()?;
         self.zone_field.take(foliage, Vec::new(), None);
+        self.zone_field.zone_on_stage = true;
         // Its kinds' meshes, which the foliage names but doesn't depend on, on the renderer before it draws.
         let meshes = self
             .zone_field
@@ -3105,6 +3106,7 @@ impl Content {
             }
         });
         self.zone_field.take(foliage, meshes, atlases);
+        self.zone_field.zone_on_stage = true;
         self.gpu.wanted_grid = grid.as_ref().map(Handle::id);
         self.gpu.wanted_reflections = reflections.as_ref().map(Handle::id);
         self.gpu.covered_show = true;
@@ -3438,6 +3440,65 @@ impl Content {
     /// Lets go of the zone on stage's foliage: the field is cleared at the next update (M6 G2b).
     pub(crate) fn close_zone_field(&mut self) {
         self.zone_field.take(None, Vec::new(), None);
+        self.zone_field.zone_on_stage = false;
+    }
+
+    /// Draws the plants of `cells` in the foliage field as an editor's still view shows them (M6 G2c, G7's 3D
+    /// preview): `foliage`'s kinds, from a mounted pack, with their meshes on `renderer` before this returns,
+    /// and each cell's set in the zone's own space, as
+    /// [`Scene::lay_out_zone`](crate::scene::Scene::lay_out_zone) lays a zone out at the world's origin;
+    /// every cell held before goes. The kinds and the cells go into the field at the next [`Self::update`],
+    /// every grass chunk at once, as a capture settles; again with the same `foliage` takes the kinds again,
+    /// a new cook's. Only a stage with no zone on it previews, since its field is the zone's.
+    ///
+    /// # Errors
+    ///
+    /// When a zone is on stage, whose streamer the field is; when the foliage or one of its kinds' meshes
+    /// isn't in a mounted pack or doesn't load.
+    pub fn preview_zone_field(
+        &mut self,
+        foliage: AssetId,
+        cells: &[([i32; 2], &sapphire_zone::ArchivedScatterSet)],
+        renderer: &mut Renderer,
+        gpu: &GpuContext,
+    ) -> Result<(), AppInitError> {
+        if self.zone_field.zone_on_stage {
+            return Err(AppInitError::msg(
+                "a zone is on stage: its field is its streamer's, not a preview's",
+            ));
+        }
+        let assets = &mut self.gpu;
+        let handle: Handle<Foliage> =
+            self.server.load_with(foliage, LoadPriority::Critical).map_err(AppInitError::msg)?;
+        self.server
+            .finish(&handle, |upload| assets.upload(upload, renderer, gpu))
+            .map_err(|error| AppInitError::msg(format!("a preview's foliage: {error}")))?;
+        self.zone_field.take(Some(handle), Vec::new(), None);
+        let meshes = self
+            .zone_field
+            .ask_meshes(&mut self.server, LoadPriority::Critical)
+            .map_err(AppInitError::msg)?;
+        for mesh in meshes {
+            self.server
+                .finish(mesh, |upload| assets.upload(upload, renderer, gpu))
+                .map_err(|error| AppInitError::msg(format!("a preview's foliage mesh: {error}")))?;
+        }
+        // Its trees' impostor atlases (M6 W16), as a zone's load asks for them: one that won't load is warned of
+        // and leaves its kind drawing its coarsest level.
+        let atlases = self.zone_field.ask_atlases(&mut self.server, LoadPriority::Critical);
+        let assets = &mut self.gpu;
+        for atlas in atlases {
+            if let Err(error) = self.server.finish(atlas, |upload| assets.upload(upload, renderer, gpu)) {
+                let error = error.to_string();
+                tracing::warn!(target: LOG_TARGET, error, "an impostor atlas didn't load: its kind draws its coarsest level");
+            }
+        }
+        renderer.prewarm(&PipelineInventory { foliage_field: true, ..PipelineInventory::default() });
+        for &(coord, set) in cells {
+            self.zone_field.cells.place(coord, set, [0.0; 3]);
+        }
+        self.zone_field.grass_chunks = u32::MAX;
+        Ok(())
     }
 
     /// Brings the zone on stage's foliage to `renderer`, a new one, whose field takes its kinds and every cell

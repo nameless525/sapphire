@@ -67,6 +67,9 @@ pub(crate) struct ZoneField {
     grass_ring: f32,
     /// Each update waits for the grass still on the jobs pool ([`Self::set_grass_waits`]).
     grass_waits: bool,
+    /// A zone is on stage, from its opening to its closing: its streamer places the cells, and no editor's
+    /// preview may (M6 G2c).
+    pub(crate) zone_on_stage: bool,
 }
 
 impl ZoneField {

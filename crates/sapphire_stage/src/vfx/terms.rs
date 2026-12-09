@@ -16,7 +16,7 @@ use super::PLACEHOLDER_SHEETS;
 const DUST: (&str, &str) = ("dust_puff", "puff");
 
 /// Gives emitter `emitter` of effect `effect` of `library` banded light if it's lit, else its own, and `step`: whether
-/// it has one and took them (`set_look` refuses both on a stateless emitter).
+/// it has one and took them (`set_look` refuses either on a stateless emitter).
 fn lay(library: &mut EffectLibrary, (effect, emitter): (&str, &str), step: Option<Stepping>) -> bool {
     let Some(id) = library.find(effect) else { return false };
     let Some((place, light)) = library.effect(id).and_then(|effect| {
@@ -43,7 +43,7 @@ pub fn lay_placeholder_terms(library: &mut EffectLibrary) -> usize {
 const SHOWN_DUST: (f32, f32) = (3.0, 0.9);
 
 /// Lays banded light on the shipped dust's puffs, on ones as they ship, grown by [`SHOWN_DUST`] so the bands read:
-/// whether it found them.
+/// whether it found them and they took it.
 pub fn lay_banded_dust(library: &mut EffectLibrary) -> bool {
     if !lay(library, DUST, None) {
         return false;

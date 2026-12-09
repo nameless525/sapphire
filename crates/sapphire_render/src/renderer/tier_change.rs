@@ -44,8 +44,8 @@ struct Held {
     /// The rain's pass (M6 W6), made or not: its pipeline draws after temporal AA's resolve on a tier with it and
     /// at the end of the main pass on one without, so a tier's own is built.
     precipitation: bool,
-    /// The water's pipelines (M6 W3b).
-    water: bool,
+    /// The water's pipelines (M6 W3b): the cooked bodies' and the sea's grid's (M6 H1b).
+    water: crate::water::WaterParts,
     /// Terrain's pipelines, with terrain set (M6 W13a).
     terrain: bool,
     /// The fogged pipelines take the fog volumes' constants (M6 V2): the next tier's take its own.
@@ -289,9 +289,7 @@ fn build(
     if held.precipitation {
         next.make_precipitation();
     }
-    if held.water {
-        next.water.build(&next.shaders, on);
-    }
+    next.water.build(&next.shaders, on, held.water);
     if held.terrain {
         // Kept for the take's terrain, which finds them built so.
         next.terrain_pipelines();

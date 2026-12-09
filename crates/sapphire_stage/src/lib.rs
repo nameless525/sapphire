@@ -125,6 +125,7 @@ mod zone_field;
 pub use content::Content;
 #[cfg(feature = "tools")]
 pub use content::CookTaken;
+pub use content::SeaDraw;
 pub use extract::{RenderMesh, RenderPose, RenderTransform};
 pub use frame::{
     CaptureTextures, FRAME, FrameHooks, FrameLaps, LoadingFrame, Stage, StageDesc, StageTimes, ToolFrame,

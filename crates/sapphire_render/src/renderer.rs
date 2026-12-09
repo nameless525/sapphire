@@ -113,7 +113,9 @@ use crate::warm_up::{
     Done as WarmUpDone, Job as WarmUpJob, TerrainStamp, WarmUpProgress, WarmUpRequest, WarmUpStats, WarmUps,
     Warmed as WarmedParts, WarmedTerrain,
 };
-use crate::water::{Water, WaterHandle, WaterLook, WaterMaker, WaterSettings, WaterStats, WaterSurface};
+use crate::water::{
+    Water, WaterHandle, WaterLook, WaterMaker, WaterParts, WaterSettings, WaterStats, WaterSurface,
+};
 use crate::wind::{GpuWind, WindSettings};
 use crate::{CameraData, FramePacket, InstanceId, LOG_TARGET, MeshHandle};
 
@@ -3250,7 +3252,7 @@ impl Renderer {
                 self.expected_fog_volumes(inventory),
                 on,
             ),
-            water: self.water.warm(inventory.water, self.expected_fog_volumes(inventory), on),
+            water: self.water.warm(WaterParts::declared(inventory), self.expected_fog_volumes(inventory), on),
             debug_draw,
             precipitation,
             terrain: inventory
@@ -3317,7 +3319,8 @@ impl Renderer {
             field,
         } = warmed;
         if let Some(pipelines) = water {
-            self.water.adopt(pipelines, self.expected_fog_volumes(&inventory));
+            let on = BuildOn::sources(self.edited_shaders);
+            self.water.adopt(pipelines, self.expected_fog_volumes(&inventory), &self.shaders, on);
         }
         if let Some(built) = terrain {
             self.terrain_built = Some(built);
@@ -3449,9 +3452,7 @@ impl Renderer {
             if inventory.storm_sky {
                 renderer.sky.prewarm_storm(on);
             }
-            if inventory.water {
-                renderer.water.build(&renderer.shaders, on);
-            }
+            renderer.water.build(&renderer.shaders, on, WaterParts::declared(inventory));
             if inventory.fades {
                 renderer.prepare_fades();
             }
@@ -5778,6 +5779,19 @@ impl Renderer {
         })
     }
 
+    /// Uploads a zone's sea (M6 H1b, the [`water`](crate::water) module's grid) at `height` metres, drawn with
+    /// `look` from the next frame if it's shown, through the grid that follows the camera; the handle is a water
+    /// body's like any other. The first sea builds the grid's two pipelines, unless a load declared one
+    /// ([`PipelineInventory::ocean`](crate::PipelineInventory)). Fails if the height isn't finite or the renderer
+    /// holds [`MAX_BODIES`](crate::water::MAX_BODIES).
+    pub fn upload_sea(&mut self, height: f32, look: WaterLook) -> Result<WaterHandle, RenderError> {
+        profiling::scope!("Renderer::upload_sea");
+        self.checked_build(|renderer| {
+            let materials = (&renderer.queue, &mut renderer.materials, &renderer.layouts.materials[..]);
+            renderer.water.upload_sea(height, look, materials, &renderer.shaders)
+        })
+    }
+
     /// Sets how an uploaded water body draws, from the next frame.
     pub fn set_water_look(&mut self, handle: WaterHandle, look: WaterLook) {
         self.water.set_look(handle, look);
@@ -5874,19 +5888,19 @@ impl Renderer {
     }
 
     /// Builds every fogged pipeline built so far again with the tier's fog-volume constants (M6 V2), the mesh
-    /// families', the sky's, the water's and terrain's, where `on` says, and every later one with them: the first
-    /// frame with volumes, or a load that declared them (`PipelineInventory::fog_volumes`). They keep them from
-    /// then on. Builds nothing on a tier that draws no volumes, or once they have them.
+    /// families', the sky's, the water's (its bodies' and its sea's) and terrain's, where `on` says, and every later
+    /// one with them: the first frame with volumes, or a load that declared them (`PipelineInventory::fog_volumes`).
+    /// They keep them from then on. Builds nothing on a tier that draws no volumes, or once they have them.
     fn draw_fog_volumes(&mut self, on: BuildOn) {
         let constants = self.settings.fog_volumes.constants();
         self.pipelines.set_fog_volume_constants(&self.device, constants.clone(), on);
         self.fog_volumes_past_the_meshes(constants, on);
     }
 
-    /// [`Self::draw_fog_volumes`] past the mesh families: the sky's main variants, the water's surface and
-    /// underside, and terrain's main pass and its twin, taken again by their stamp, which holds the mesh
-    /// pipelines' constants (a warm-up's, if it built them so), where `on` says. Builds nothing once they have
-    /// them, or a warm-up built them with them.
+    /// [`Self::draw_fog_volumes`] past the mesh families: the sky's main variants, the water's pairs (each a surface
+    /// and an underside: the bodies' and the sea's grid's, M6 H1b), and terrain's main pass and its twin, taken
+    /// again by their stamp, which holds the mesh pipelines' constants (a warm-up's, if it built them so), where
+    /// `on` says. Builds nothing once they have them, or a warm-up built them with them.
     fn fog_volumes_past_the_meshes(&mut self, constants: Vec<(&'static str, f64)>, on: BuildOn) {
         self.sky.set_fog_volumes(constants.clone(), on);
         self.water.set_fog_volumes(&constants, &self.shaders, on);

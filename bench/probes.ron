@@ -1801,6 +1801,29 @@
                 rows: ["gpu frame", "gpu effects", "vfx simulation", "vfx ribbon points"],
                 settles: ["N6"],
             ),
+            // H1b: the sea's ring grid on `nature-coast`'s walk at dusk (the plan's rain, a sea of 0.45), the sea drawn
+            // through the grid (`--ocean grid`, as it ships: a draw a ring and the skirt, the tier's waves) against one
+            // flat plane of the same sea through the cooked bodies' pipelines (`--ocean plane`, two triangles; its
+            // waves bend only its normals), on all four tiers (dev builds: `--ocean` is a development build's). The kill
+            // line: over 0.15 ms of `gpu main` on Desktop-High or 0.1 on Mobile-High between the arms, beyond the
+            // surface's row. `water grid draws` and `water grid vertices` are the counts' rows. On Mobile-Low the
+            // arms differ by more than the mesh: the plane, a cooked body's, sums the tier's four waves into its
+            // normals, where the grid's flat sea sums none, so that row favours the grid; the kill line reads only
+            // Desktop-High and Mobile-High, where both arms sum the same waves.
+            (
+                name: "ocean-grid",
+                about: "the coast walked at dusk with its sea through the ring grid against one flat plane",
+                args: [
+                    "--zone", "nature", "--zone-walk", "coast", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
+                    "off",
+                ],
+                tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
+                frames: Count(3800),
+                read: [Cpu, Gpu, Counts, Pipelines],
+                variants: [(name: "grid", args: ["--ocean", "grid"]), (name: "plane", args: ["--ocean", "plane"])],
+                rows: ["gpu frame", "gpu main", "cpu frame"],
+                settles: ["H1b"],
+            ),
         ],
     ),
 )

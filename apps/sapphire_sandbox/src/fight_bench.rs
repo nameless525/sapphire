@@ -1754,6 +1754,7 @@ mod tests {
                                 || arg == "--reflection-reshow"
                                 || arg.starts_with("--far-proxies")
                                 || arg == "--water"
+                                || arg == "--ocean"
                                 || arg == "--foliage-field"
                                 || arg == "--terrain"
                                 || arg.starts_with("--stateless")

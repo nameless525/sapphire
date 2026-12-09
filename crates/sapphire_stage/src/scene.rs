@@ -1666,7 +1666,8 @@ impl Scene {
     pub fn follow_render_settings(&mut self, settings: &RenderSettings) {
         self.wind_volumes.cap = settings.wind.cpu_volumes as usize;
         self.stateless_particles = settings.stateless_particles;
-        self.water_twin.follow(self.water_twin.share(), settings.water.wave_count());
+        let (limit, sea_limit) = crate::water::wave_limits(&settings.water);
+        self.water_twin.follow(self.water_twin.share(), limit, sea_limit);
         self.fog_volumes.tier = settings.fog_volumes.volumes as usize;
     }
 
@@ -3559,7 +3560,7 @@ impl Scene {
             // The sea's share the water's waves are drawn at (M6 H1a): the tool's, or the weather's. The twin
             // follows it for the next frame's samples, which come before the next packet's weather resolves.
             packet.sea = sea.unwrap_or(weather_frame.sea);
-            water_twin.follow(packet.sea, water_twin.limit());
+            water_twin.follow(packet.sea, water_twin.limit(), water_twin.sea_limit());
             packet.wind = WindField::new(wind);
             // The weather's wind over the zone's, before its volumes over both.
             weather_frame.wind_over(&mut packet.wind);

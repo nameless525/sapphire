@@ -31,12 +31,26 @@
 //!   moves the cooked mesh's vertices as they are: a wave shorter than twice the mesh's squares (4 m on the
 //!   desktops' 2 m cook, 8 m on the phones' 4 m) aliases there, and one under four squares draws faceted, its
 //!   slope per pixel carrying the look; H1b's grid is the dense mesh. A calm body sums no wave.
+//! - **The sea** (M6 H1b, [`Renderer::upload_sea`]): a zone's ocean has no cooked mesh. It draws through a grid
+//!   that follows the camera (`water::grid`, `ocean_grid.wgsl`): rings of squares, each twice the last's
+//!   side ([`OceanSettings`]: 7 rings of 64 a side on Desktop-High, 6 of 48 on Desktop-Low, 5 of 32 on
+//!   Mobile-High and 4 of 16 on Mobile-Low), each snapped to its own lattice so the waves don't swim, one draw a
+//!   ring, and a skirt out to the horizon. It sums the body's waves as a lake does, so the twin answers it, each
+//!   wave fading out where the rings' squares grow past a quarter of it; Mobile-Low's sea sums none and lies
+//!   flat. Its two pipelines (the grid's surface and underside, from the same fragments) are built only for a sea
+//!   ([`PipelineInventory::ocean`]), and its info texture is one texel of open water, deep and far from any shore,
+//!   so its shore fades in by the scene's depth where the tier reads it (H2 brings the coast's).
 //! - **Counters** ([`WaterStats`], rule R9): bodies, draws, triangles, the screen pixels the drawn bodies'
 //!   bounds cover (an upper bound of what the water shades), the bytes of the info textures and meshes, the
-//!   info textures' also a row of the memory ledger, and the waves the drawn bodies sum.
+//!   info textures' also a row of the memory ledger, the waves the drawn bodies sum, and the sea's rings and
+//!   vertices drawn.
 //!
 //! [`Renderer::upload_water`]: crate::Renderer::upload_water
+//! [`Renderer::upload_sea`]: crate::Renderer::upload_sea
 //! [`PipelineInventory::water`]: crate::PipelineInventory::water
+//! [`PipelineInventory::ocean`]: crate::PipelineInventory::ocean
+
+pub(crate) mod grid;
 
 use std::num::NonZeroU64;
 
@@ -56,6 +70,7 @@ use crate::pipelines::SCENE_COLOR_FORMAT;
 use crate::shader_builds::Step;
 use crate::shaders::{self, BuildOn, Program, ShaderSources};
 use crate::{RenderError, buffer};
+use grid::{GridIndices, MAX_RINGS, RING_BYTES, Rings};
 
 /// The most bodies the renderer holds at once: a zone's most (`sapphire_zone::water::MAX_BODIES`).
 pub const MAX_BODIES: usize = 16;
@@ -74,7 +89,15 @@ mod override_constant {
     pub const SPARKLES: &str = "WATER_SPARKLES";
     pub const BED_BAND: &str = "WATER_BED_BAND";
     pub const WAVES: &str = "WATER_WAVES";
+    pub const OCEAN_CELLS: &str = "OCEAN_CELLS";
 }
+
+/// The open sea's info texel (`sapphire_zone::water::drawn`'s layout): as deep as the texture says (25.5 m), as far
+/// from a shore as it says (31.75 m), still. The sea's whole info texture (M6 H1b).
+pub const OPEN_SEA: [u8; 4] = [255, 255, 128, 128];
+
+/// How far the sea's grid's skirt runs from the rings' middle, metres: its horizon (M6 H1b).
+pub const SEA_HORIZON: f32 = grid::HORIZON;
 
 /// What the water reflects ([`WaterSettings::reflection`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, bevy_reflect::Reflect)]
@@ -100,7 +123,7 @@ impl WaterReflection {
 }
 
 /// The water's settings for a renderer, from its quality tier (`tiers.ron`; see the [module docs](self)).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, bevy_reflect::Reflect)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, bevy_reflect::Reflect)]
 #[type_path = "sapphire::render"]
 #[serde(default)]
 pub struct WaterSettings {
@@ -116,6 +139,40 @@ pub struct WaterSettings {
     /// How many of a body's Gerstner waves it sums, 0 to 4 (M6 H1a): the first, as authored. Four on every
     /// tier; the row's kill line takes Mobile-High to two and Desktop-Low to three.
     pub waves: u8,
+    /// The sea's grid (M6 H1b).
+    pub ocean: OceanSettings,
+}
+
+impl Eq for WaterSettings {}
+
+/// How a tier draws the sea's ring grid (M6 H1b; `tiers.ron`'s `water.ocean`, the [module docs](self)).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, bevy_reflect::Reflect)]
+#[type_path = "sapphire::render"]
+#[serde(default, deny_unknown_fields)]
+pub struct OceanSettings {
+    /// Rings about the camera, 1 to 8, each twice the last's squares.
+    pub rings: u8,
+    /// Squares a ring side, a multiple of 4 from 8 to 64.
+    pub cells: u8,
+    /// The innermost ring's squares, metres.
+    pub spacing: f32,
+    /// Whether the sea sums the body's waves (the tier's [`WaterSettings::waves`] of them); off, it lies flat
+    /// (Mobile-Low).
+    pub waves: bool,
+}
+
+impl Default for OceanSettings {
+    /// Desktop-High's: 7 rings of 64 from half a metre, about a kilometre each way.
+    fn default() -> Self {
+        Self { rings: 7, cells: 64, spacing: 0.5, waves: true }
+    }
+}
+
+impl OceanSettings {
+    /// How far the rings reach from their middle each way, metres; the skirt runs on from there to the horizon.
+    pub fn reach(&self) -> f32 {
+        f32::from(self.cells / 2) * self.spacing * (1u32 << self.rings.saturating_sub(1)) as f32
+    }
 }
 
 impl Default for WaterSettings {
@@ -128,6 +185,7 @@ impl Default for WaterSettings {
             sparkles: true,
             bed_band: true,
             waves: MAX_WAVES as u8,
+            ocean: OceanSettings::default(),
         }
     }
 }
@@ -143,6 +201,16 @@ impl WaterSettings {
         }
         if usize::from(self.waves) > MAX_WAVES {
             return Err(("water.waves", "must be 0 to 4"));
+        }
+        let ocean = self.ocean;
+        if !(1..=MAX_RINGS).contains(&usize::from(ocean.rings)) {
+            return Err(("water.ocean.rings", "must be 1 to 8"));
+        }
+        if !(8..=64).contains(&ocean.cells) || !ocean.cells.is_multiple_of(4) {
+            return Err(("water.ocean.cells", "must be a multiple of 4 from 8 to 64"));
+        }
+        if !(ocean.spacing > 0.0 && ocean.spacing <= 16.0) {
+            return Err(("water.ocean.spacing", "must be over 0 and at most 16 m"));
         }
         Ok(())
     }
@@ -167,6 +235,19 @@ impl WaterSettings {
             (override_constant::WAVES, self.wave_count() as f64),
         ]
     }
+
+    /// The sea's grid pipelines' constants: the surface's, its waves none where the tier's sea lies flat, and the
+    /// rings' squares a side.
+    fn grid_constants(self, prepass: bool) -> [(&'static str, f64); 7] {
+        let mut constants = [("", 0.0); 7];
+        let surface = self.constants(prepass);
+        constants[..6].copy_from_slice(&surface);
+        if !self.ocean.waves {
+            constants[5].1 = 0.0;
+        }
+        constants[6] = (override_constant::OCEAN_CELLS, f64::from(self.ocean.cells));
+        constants
+    }
 }
 
 /// What the water drew in the last prepared frame, and what it holds (rule R9).
@@ -189,11 +270,16 @@ pub struct WaterStats {
     pub info_bytes: u64,
     /// Bytes of the bodies' vertices and indices.
     pub mesh_bytes: u64,
-    /// Pipelines built: 0, or the surface's and the underside's.
+    /// Pipelines built: 0, 2 (the bodies' surface and underside, or the sea's grid's) or 4 (both pairs, M6 H1b).
     pub pipelines: u32,
     /// The Gerstner waves the drawn bodies sum this frame, at the frame's sea state and the tier's count (M6 H1a):
     /// none on a calm frame.
     pub waves: u32,
+    /// The sea's grid's draws this frame (M6 H1b): its rings and its skirt, from above and from below.
+    pub grid_draws: u32,
+    /// The distinct vertices those draws stand, a side's worth: the rings' lattices without their holes and the
+    /// skirt's far points.
+    pub grid_vertices: u64,
 }
 
 /// One body's uniforms (`water.wgsl`'s `WaterBody`).
@@ -203,7 +289,7 @@ pub(crate) struct GpuWaterBody {
     params: WaterParams,
     /// xy: the info texture's origin (x, z); zw: one over its width and height in metres.
     info: [f32; 4],
-    /// x: how far the drawn surface runs onto land, metres.
+    /// x: how far the drawn surface runs onto land, metres; y: the sea's height (M6 H1b).
     shape: [f32; 4],
     /// x: its probe among those shown, or [`NO_PROBE`].
     probe: [u32; 4],
@@ -255,12 +341,19 @@ pub struct WaterLook {
     pub shown: bool,
 }
 
+/// What a body draws.
+#[derive(Debug)]
+enum Surface {
+    /// A lake's or a river's cooked mesh.
+    Mesh { vertices: wgpu::Buffer, indices: wgpu::Buffer, index_count: u32 },
+    /// The sea at its height, through the grid (M6 H1b).
+    Sea { height: f32 },
+}
+
 #[derive(Debug)]
 struct Body {
     generation: u32,
-    vertices: wgpu::Buffer,
-    indices: wgpu::Buffer,
-    index_count: u32,
+    surface: Surface,
     /// The info texture's view: kept to make its group again when the depth it reads changes.
     info: wgpu::TextureView,
     uniforms: wgpu::Buffer,
@@ -286,26 +379,90 @@ pub(crate) struct WaterBuilder {
     depth_format: wgpu::TextureFormat,
     builds: PipelineBuilds,
     constants: Vec<(&'static str, f64)>,
+    /// The sea's grid's (M6 H1b).
+    grid_constants: Vec<(&'static str, f64)>,
 }
 
-/// The surface's and the underside's pipelines, built together.
+/// What of the water's pipelines a renderer builds: the cooked bodies' pair, the sea's grid's pair (M6 H1b), or
+/// both.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct WaterParts {
+    pub bodies: bool,
+    pub sea: bool,
+}
+
+impl WaterParts {
+    /// The parts a load's `inventory` declares.
+    pub(crate) fn declared(inventory: &crate::PipelineInventory) -> Self {
+        Self { bodies: inventory.water, sea: inventory.ocean }
+    }
+
+    fn any(self) -> bool {
+        self.bodies || self.sea
+    }
+}
+
+/// A surface's and an underside's pipelines, built together.
 #[derive(Clone, Debug)]
-pub(crate) struct WaterPipelines {
+struct Sides {
     surface: wgpu::RenderPipeline,
     underside: wgpu::RenderPipeline,
 }
 
-impl WaterPipelines {
-    pub(crate) const COUNT: u32 = 2;
+/// The water's pipelines: each pair once something asked for it.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct WaterPipelines {
+    bodies: Option<Sides>,
+    sea: Option<Sides>,
+}
 
-    fn build(builder: &WaterBuilder, sources: &ShaderSources, on: BuildOn) -> Self {
+impl WaterPipelines {
+    /// Each pair `parts` lists, from one module, in one batch.
+    fn build(builder: &WaterBuilder, sources: &ShaderSources, on: BuildOn, parts: WaterParts) -> Self {
         let module = shaders::module(&builder.device, Program::Water, sources);
         let module = &module;
-        let builds = [false, true].map(|underside| move || builder.pipeline(module, underside));
-        let mut built = on.run(builds.into());
-        let underside = built.pop().expect("two built");
-        let surface = built.pop().expect("two built");
-        Self { surface, underside }
+        let wanted = [(false, parts.bodies), (true, parts.sea)];
+        let builds: Vec<_> = wanted
+            .iter()
+            .filter(|&&(_, wanted)| wanted)
+            .flat_map(|&(sea, _)| [false, true].map(|underside| (sea, underside)))
+            .map(|(sea, underside)| move || builder.pipeline(module, sea, underside))
+            .collect();
+        let mut built = on.run(builds).into_iter();
+        let mut pair = |wanted: bool| {
+            wanted.then(|| Sides {
+                surface: built.next().expect("a surface built"),
+                underside: built.next().expect("an underside built"),
+            })
+        };
+        let bodies = pair(parts.bodies);
+        let sea = pair(parts.sea);
+        Self { bodies, sea }
+    }
+
+    /// The pairs it holds.
+    fn parts(&self) -> WaterParts {
+        WaterParts { bodies: self.bodies.is_some(), sea: self.sea.is_some() }
+    }
+
+    /// Pipelines it holds: two a pair.
+    pub(crate) fn count(&self) -> u32 {
+        2 * (u32::from(self.bodies.is_some()) + u32::from(self.sea.is_some()))
+    }
+
+    /// `parts` as a [`WaterParts`] missing from these.
+    fn missing(&self, parts: WaterParts) -> WaterParts {
+        WaterParts { bodies: parts.bodies && self.bodies.is_none(), sea: parts.sea && self.sea.is_none() }
+    }
+
+    /// Takes each pair of `built` these lack.
+    fn fill(&mut self, built: Self) {
+        if self.bodies.is_none() {
+            self.bodies = built.bodies;
+        }
+        if self.sea.is_none() {
+            self.sea = built.sea;
+        }
     }
 }
 
@@ -325,37 +482,57 @@ impl WaterBuilder {
         fog_volumes.iter().all(|constant| self.constants.contains(constant))
     }
 
-    /// Itself with `fog_volumes` in its constants in place of any it held.
+    /// Itself with `fog_volumes` in its constants, the bodies' and the sea's grid's (M6 H1b), in place of any they
+    /// held.
     fn with_fog_volumes(&self, fog_volumes: &[(&'static str, f64)]) -> Self {
         let mut builder = self.clone();
         let names = [crate::fog::override_constant::VOLUMES, crate::fog::override_constant::VOLUME_FALLOFF];
-        builder.constants.retain(|(name, _)| !names.contains(name));
-        builder.constants.extend_from_slice(fog_volumes);
+        for constants in [&mut builder.constants, &mut builder.grid_constants] {
+            constants.retain(|(name, _)| !names.contains(name));
+            constants.extend_from_slice(fog_volumes);
+        }
         builder
     }
 
     /// A water pipeline of the main pass: its samples and depth, testing and never writing it; the surface
-    /// culling faces that look down (the mesh's triangles face up, counter-clockwise from above), the underside
-    /// those that look up; the colour alone written.
-    fn pipeline(&self, module: &wgpu::ShaderModule, underside: bool) -> wgpu::RenderPipeline {
-        let compilation_options =
-            wgpu::PipelineCompilationOptions { constants: &self.constants, ..Default::default() };
-        let attributes = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2];
+    /// culling faces that look down (the mesh's triangles face up, counter-clockwise from above, as the grid's
+    /// do), the underside those that look up; the colour alone written. The sea's (M6 H1b) stands the grid's
+    /// vertices from their index and a ring's instance.
+    fn pipeline(&self, module: &wgpu::ShaderModule, sea: bool, underside: bool) -> wgpu::RenderPipeline {
+        let constants = if sea { &self.grid_constants } else { &self.constants };
+        let compilation_options = wgpu::PipelineCompilationOptions { constants, ..Default::default() };
+        let mesh_attributes = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2];
+        let ring_attributes = wgpu::vertex_attr_array![0 => Float32x4];
+        let buffer = if sea {
+            wgpu::VertexBufferLayout {
+                array_stride: RING_BYTES,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes: &ring_attributes,
+            }
+        } else {
+            wgpu::VertexBufferLayout {
+                array_stride: VERTEX_BYTES,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &mesh_attributes,
+            }
+        };
+        let label = match (sea, underside) {
+            (false, false) => "water surface",
+            (false, true) => "water underside",
+            (true, false) => "water sea surface",
+            (true, true) => "water sea underside",
+        };
         self.builds.render(
             &self.device,
             PipelineFamily::Water,
             &wgpu::RenderPipelineDescriptor {
-                label: Some(if underside { "water underside" } else { "water surface" }),
+                label: Some(label),
                 layout: Some(&self.layout),
                 vertex: wgpu::VertexState {
                     module,
-                    entry_point: Some("vs_water"),
+                    entry_point: Some(if sea { "vs_ocean" } else { "vs_water" }),
                     compilation_options: compilation_options.clone(),
-                    buffers: &[Some(wgpu::VertexBufferLayout {
-                        array_stride: VERTEX_BYTES,
-                        step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &attributes,
-                    })],
+                    buffers: &[Some(buffer)],
                 },
                 primitive: wgpu::PrimitiveState {
                     front_face: wgpu::FrontFace::Ccw,
@@ -412,18 +589,33 @@ pub(crate) struct Water {
     /// A 1×1 depth the bodies' groups bind where they read no scene depth.
     stand_in: wgpu::TextureView,
     reads_depth: bool,
-    pipelines: Option<WaterPipelines>,
+    pipelines: WaterPipelines,
     bodies: Vec<Option<Body>>,
     generations: Vec<u32>,
     /// The renderer's own look, uploaded with the first body.
     default_material: Option<MaterialHandle>,
     /// This frame's draws: a body's slot, and whether its surface and its underside draw.
     drawn: Vec<Drawn>,
+    /// The sea's grid (M6 H1b): made with the first sea.
+    grid: Option<Grid>,
+    /// The tier's grid.
+    ocean: OceanSettings,
+    /// This frame's rings, where a sea draws.
+    rings: Rings,
     /// The sea's share this frame (M6 H1a), 0 calm to 1 a storm's, which scales every body's waves.
     sea: f32,
     /// The Gerstner waves a body sums on this tier ([`WaterSettings::waves`]).
     wave_limit: usize,
     stats: WaterStats,
+}
+
+/// The sea's grid on the GPU (M6 H1b): its indices and the frame's rings' records.
+#[derive(Debug)]
+struct Grid {
+    indices: wgpu::Buffer,
+    ranges: GridIndices,
+    rings: wgpu::Buffer,
+    bytes: u64,
 }
 
 impl Water {
@@ -478,6 +670,8 @@ impl Water {
         let reads_depth = maker.settings.scene_depth && maker.prepass;
         let mut constants = maker.settings.constants(maker.prepass).to_vec();
         constants.extend(maker.shadows.into_iter().flatten());
+        let mut grid_constants = maker.settings.grid_constants(maker.prepass).to_vec();
+        grid_constants.extend(maker.shadows.into_iter().flatten());
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("water info"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -504,16 +698,20 @@ impl Water {
                 depth_format: maker.depth_format,
                 builds: maker.builds.clone(),
                 constants,
+                grid_constants,
             },
             group_layout,
             sampler,
             stand_in,
             reads_depth,
-            pipelines: None,
+            pipelines: WaterPipelines::default(),
             bodies: Vec::new(),
             generations: Vec::new(),
             default_material: None,
             drawn: Vec::new(),
+            grid: None,
+            ocean: maker.settings.ocean,
+            rings: Rings::default(),
             sea: 0.0,
             wave_limit: maker.settings.wave_count(),
             stats: WaterStats::default(),
@@ -532,52 +730,75 @@ impl Water {
         self.reads_depth
     }
 
-    /// Builds both pipelines, unless they're built.
-    pub(crate) fn build(&mut self, sources: &ShaderSources, on: BuildOn) {
-        if self.pipelines.is_none() {
-            self.pipelines = Some(WaterPipelines::build(&self.builder, sources, on));
-            self.stats.pipelines = WaterPipelines::COUNT;
+    /// Builds the pairs `parts` lists, unless they're built.
+    pub(crate) fn build(&mut self, sources: &ShaderSources, on: BuildOn, parts: WaterParts) {
+        let missing = self.pipelines.missing(parts);
+        if missing.any() {
+            self.pipelines.fill(WaterPipelines::build(&self.builder, sources, on, missing));
+            self.stats.pipelines = self.pipelines.count();
         }
     }
 
-    /// Whether they're built.
-    pub(crate) fn held(&self) -> bool {
-        self.pipelines.is_some()
+    /// The pairs it holds.
+    pub(crate) fn held(&self) -> WaterParts {
+        self.pipelines.parts()
     }
 
-    /// A warm-up's step: what [`Self::build`] would build, off the frame, if `wanted` (a load with water); and
-    /// with `fog_volumes`, a load's fog volumes' constants (M6 V2), built with them, whether or not they're built
-    /// without. `None` when they're built as asked, or not asked for.
+    /// A warm-up's step: what [`Self::build`] would build of `parts`, off the frame; and with `fog_volumes`, a
+    /// load's fog volumes' constants (M6 V2), every pair it holds or `parts` lists built with them, whether or not
+    /// they're built without. `None` when they're built as asked, or nothing is asked for.
     pub(crate) fn warm(
         &self,
-        wanted: bool,
+        parts: WaterParts,
         fog_volumes: Option<Vec<(&'static str, f64)>>,
         on: BuildOn,
     ) -> Option<Step<WaterPipelines>> {
-        let fog_volumes = fog_volumes.filter(|constants| !self.builder.takes(constants));
-        let builder = match (&self.pipelines, fog_volumes) {
-            (Some(_), None) => return None,
-            (None, _) if !wanted => return None,
-            (_, Some(constants)) => self.builder.with_fog_volumes(&constants),
-            (None, None) => self.builder.clone(),
+        let (builder, wanted) = match fog_volumes.filter(|constants| !self.builder.takes(constants)) {
+            Some(constants) => {
+                let held = self.pipelines.parts();
+                let wanted = WaterParts { bodies: held.bodies || parts.bodies, sea: held.sea || parts.sea };
+                (self.builder.with_fog_volumes(&constants), wanted)
+            }
+            None => (self.builder.clone(), self.pipelines.missing(parts)),
         };
-        Some(Box::new(move |sources, _| WaterPipelines::build(&builder, sources, on)))
+        if !wanted.any() {
+            return None;
+        }
+        Some(Box::new(move |sources, _| WaterPipelines::build(&builder, sources, on, wanted)))
     }
 
-    /// Takes what a warm-up built, unless a body built its own meanwhile; or, with `fog_volumes` its load's
-    /// ([`Self::warm`]) and the builder without them, in place of its own, taking the constants.
-    pub(crate) fn adopt(&mut self, built: WaterPipelines, fog_volumes: Option<Vec<(&'static str, f64)>>) {
-        if let Some(constants) = fog_volumes.filter(|constants| !self.builder.takes(constants)) {
-            self.builder = self.builder.with_fog_volumes(&constants);
-            self.pipelines = Some(built);
-        } else if self.pipelines.is_none() {
-            self.pipelines = Some(built);
+    /// Takes what a warm-up built, where a body didn't build its own meanwhile; or, with `fog_volumes` its load's
+    /// ([`Self::warm`]) and the builder without them, in place of its own, taking the constants. Then a pair it
+    /// holds that the warm-up didn't build, one an upload the load didn't declare built without them meanwhile, is
+    /// built again with them where `on` says, as the sky builds the variants its warm-up lacks: the builder takes
+    /// them from now on, so [`Self::set_fog_volumes`] would never build it again and it would draw unfogged.
+    pub(crate) fn adopt(
+        &mut self,
+        built: WaterPipelines,
+        fog_volumes: Option<Vec<(&'static str, f64)>>,
+        sources: &ShaderSources,
+        on: BuildOn,
+    ) {
+        match fog_volumes.filter(|constants| !self.builder.takes(constants)) {
+            Some(constants) => {
+                self.builder = self.builder.with_fog_volumes(&constants);
+                let held = self.pipelines.parts();
+                let lacking = WaterParts {
+                    bodies: held.bodies && built.bodies.is_none(),
+                    sea: held.sea && built.sea.is_none(),
+                };
+                self.pipelines = built;
+                if lacking.any() {
+                    self.pipelines.fill(WaterPipelines::build(&self.builder, sources, on, lacking));
+                }
+            }
+            None => self.pipelines.fill(built),
         }
-        self.stats.pipelines = WaterPipelines::COUNT;
+        self.stats.pipelines = self.pipelines.count();
     }
 
     /// Takes the fog volumes' constants (M6 V2: the first frame with volumes, or a load that declared them), and
-    /// builds both pipelines again with them where `on` says, if they're built.
+    /// builds the pairs it holds again with them where `on` says.
     pub(crate) fn set_fog_volumes(
         &mut self,
         fog_volumes: &[(&'static str, f64)],
@@ -588,31 +809,43 @@ impl Water {
             return;
         }
         self.builder = self.builder.with_fog_volumes(fog_volumes);
-        if self.pipelines.is_some() {
-            self.pipelines = Some(WaterPipelines::build(&self.builder, sources, on));
+        let parts = self.pipelines.parts();
+        if parts.any() {
+            self.pipelines = WaterPipelines::build(&self.builder, sources, on, parts);
         }
     }
 
-    /// Both pipelines anew from new sources, if they're built.
+    /// The pairs it holds anew from new sources, if any.
     pub(crate) fn rebuild(&self) -> Option<Step<WaterPipelines>> {
-        self.pipelines.as_ref()?;
+        let parts = self.pipelines.parts();
+        if !parts.any() {
+            return None;
+        }
         let builder = self.builder.clone();
-        Some(Box::new(move |sources, _cancel| WaterPipelines::build(&builder, sources, BuildOn::ThisThread)))
+        Some(Box::new(move |sources, _cancel| {
+            WaterPipelines::build(&builder, sources, BuildOn::ThisThread, parts)
+        }))
     }
 
+    /// Replaces the pairs it holds with a rebuild's.
     pub(crate) fn set_pipelines(&mut self, pipelines: WaterPipelines) {
-        if self.pipelines.is_some() {
-            self.pipelines = Some(pipelines);
+        let WaterPipelines { bodies, sea } = pipelines;
+        if self.pipelines.bodies.is_some() && bodies.is_some() {
+            self.pipelines.bodies = bodies;
+        }
+        if self.pipelines.sea.is_some() && sea.is_some() {
+            self.pipelines.sea = sea;
         }
     }
 
     /// Pipelines built.
     pub(crate) fn pipelines_built(&self) -> u32 {
-        if self.pipelines.is_some() { WaterPipelines::COUNT } else { 0 }
+        self.pipelines.count()
     }
 
     /// Takes another renderer's bodies and default material, which this one's material store shares (M4 T3, a
-    /// tier change): their buffers and textures move, and their groups are made again for this one's depth.
+    /// tier change): their buffers and textures move, and their groups are made again for this one's depth. The
+    /// sea's grid is this tier's own, made again with its rings.
     pub(crate) fn take_bodies(&mut self, other: &mut Self) {
         self.bodies = std::mem::take(&mut other.bodies);
         self.generations = std::mem::take(&mut other.generations);
@@ -620,27 +853,17 @@ impl Water {
         for body in self.bodies.iter_mut().flatten() {
             body.groups = [None, None];
         }
+        if self.bodies.iter().flatten().any(|body| matches!(body.surface, Surface::Sea { .. })) {
+            self.make_grid();
+        }
         self.count_bodies();
     }
 
-    /// Uploads `surface` as a body drawn with `look`, building the pipelines if they aren't (a load-time cost a
-    /// prewarm saves), and the renderer's own material with the first body.
-    pub(crate) fn upload(
+    /// The renderer's own material, uploaded with the first body.
+    fn default_material(
         &mut self,
-        surface: WaterSurface<'_>,
-        look: WaterLook,
         (queue, materials, material_layouts): (&wgpu::Queue, &mut Materials, &[wgpu::BindGroupLayout]),
-        sources: &ShaderSources,
-    ) -> Result<WaterHandle, RenderError> {
-        let slot = match self.bodies.iter().position(Option::is_none) {
-            Some(slot) => slot,
-            None if self.bodies.len() < MAX_BODIES => {
-                self.bodies.push(None);
-                self.generations.push(0);
-                self.bodies.len() - 1
-            }
-            None => return Err(RenderError::WaterBodies(MAX_BODIES)),
-        };
+    ) -> Result<(), RenderError> {
         if self.default_material.is_none() {
             let cooked = Material::from_document(
                 &WaterMaterial::default(),
@@ -653,51 +876,33 @@ impl Water {
                 materials.upload(device, queue, material_layouts, Material::read(&cooked)?, |_| None)?;
             self.default_material = Some(handle);
         }
-        self.build(sources, BuildOn::ThisThread);
-        let device = &self.builder.device;
-        let info = surface.info;
-        let texels = u64::from(info.width) * u64::from(info.height);
-        if info.width == 0
-            || info.height == 0
-            || info.texels.len() as u64 != texels
-            || !surface.indices.len().is_multiple_of(3)
-        {
-            return Err(RenderError::InvalidWater("its info texture's texels or its indices don't add up"));
+        Ok(())
+    }
+
+    /// A free slot, or why there's none.
+    fn free_slot(&mut self) -> Result<usize, RenderError> {
+        match self.bodies.iter().position(Option::is_none) {
+            Some(slot) => Ok(slot),
+            None if self.bodies.len() < MAX_BODIES => {
+                self.bodies.push(None);
+                self.generations.push(0);
+                Ok(self.bodies.len() - 1)
+            }
+            None => Err(RenderError::WaterBodies(MAX_BODIES)),
         }
-        let vertex_buffer = buffer::filled(
-            device,
-            Some("water vertices"),
-            bytemuck::cast_slice(surface.vertices),
-            wgpu::BufferUsages::VERTEX,
-        );
-        let index_buffer = buffer::filled(
-            device,
-            Some("water indices"),
-            bytemuck::cast_slice(surface.indices),
-            wgpu::BufferUsages::INDEX,
-        );
-        let texture = device.create_texture_with_data(
-            queue,
-            &wgpu::TextureDescriptor {
-                label: Some("water info"),
-                size: wgpu::Extent3d { width: info.width, height: info.height, depth_or_array_layers: 1 },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            },
-            wgpu::util::TextureDataOrder::LayerMajor,
-            bytemuck::cast_slice(info.texels),
-        );
-        let placement = [
-            info.origin[0],
-            info.origin[1],
-            1.0 / (info.width as f32 * info.texel),
-            1.0 / (info.height as f32 * info.texel),
-        ];
-        let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
+    }
+
+    /// Puts a body in `slot` drawing `surface` with `look`: its info texture's view, placement and bytes, and
+    /// its bounds and mesh's bytes.
+    fn place(
+        &mut self,
+        slot: usize,
+        surface: Surface,
+        (info, placement, info_bytes): (wgpu::TextureView, [f32; 4], u64),
+        (bounds, mesh_bytes): ((Vec3, Vec3), u64),
+        look: WaterLook,
+    ) -> WaterHandle {
+        let uniforms = self.builder.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("water body"),
             size: size_of::<GpuWaterBody>() as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
@@ -707,21 +912,148 @@ impl Water {
         let generation = self.generations[slot];
         self.bodies[slot] = Some(Body {
             generation,
-            vertices: vertex_buffer,
-            indices: index_buffer,
-            index_count: surface.indices.len() as u32,
-            info: texture.create_view(&Default::default()),
+            surface,
+            info,
             uniforms,
-            bounds: surface.bounds,
+            bounds,
             look,
             placement,
-            info_bytes: texels * 4,
-            mesh_bytes: (size_of_val(surface.vertices) + size_of_val(surface.indices)) as u64,
+            info_bytes,
+            mesh_bytes,
             groups: [None, None],
             last_group: 0,
         });
         self.count_bodies();
-        Ok(WaterHandle { slot: slot as u32, generation })
+        WaterHandle { slot: slot as u32, generation }
+    }
+
+    /// An info texture of `width` × `height` `texels`.
+    fn info_texture(
+        &self,
+        queue: &wgpu::Queue,
+        width: u32,
+        height: u32,
+        texels: &[[u8; 4]],
+    ) -> wgpu::TextureView {
+        self.builder
+            .device
+            .create_texture_with_data(
+                queue,
+                &wgpu::TextureDescriptor {
+                    label: Some("water info"),
+                    size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                },
+                wgpu::util::TextureDataOrder::LayerMajor,
+                bytemuck::cast_slice(texels),
+            )
+            .create_view(&Default::default())
+    }
+
+    /// Uploads `surface` as a body drawn with `look`, building the bodies' pipelines if they aren't (a load-time
+    /// cost a prewarm saves), and the renderer's own material with the first body.
+    pub(crate) fn upload(
+        &mut self,
+        surface: WaterSurface<'_>,
+        look: WaterLook,
+        gpu: (&wgpu::Queue, &mut Materials, &[wgpu::BindGroupLayout]),
+        sources: &ShaderSources,
+    ) -> Result<WaterHandle, RenderError> {
+        let slot = self.free_slot()?;
+        let queue = gpu.0;
+        self.default_material(gpu)?;
+        self.build(sources, BuildOn::ThisThread, WaterParts { bodies: true, sea: false });
+        let info = surface.info;
+        let texels = u64::from(info.width) * u64::from(info.height);
+        if info.width == 0
+            || info.height == 0
+            || info.texels.len() as u64 != texels
+            || !surface.indices.len().is_multiple_of(3)
+        {
+            return Err(RenderError::InvalidWater("its info texture's texels or its indices don't add up"));
+        }
+        let device = &self.builder.device;
+        let vertices = buffer::filled(
+            device,
+            Some("water vertices"),
+            bytemuck::cast_slice(surface.vertices),
+            wgpu::BufferUsages::VERTEX,
+        );
+        let indices = buffer::filled(
+            device,
+            Some("water indices"),
+            bytemuck::cast_slice(surface.indices),
+            wgpu::BufferUsages::INDEX,
+        );
+        let texture = self.info_texture(queue, info.width, info.height, info.texels);
+        let placement = [
+            info.origin[0],
+            info.origin[1],
+            1.0 / (info.width as f32 * info.texel),
+            1.0 / (info.height as f32 * info.texel),
+        ];
+        let index_count = surface.indices.len() as u32;
+        let mesh_bytes = (size_of_val(surface.vertices) + size_of_val(surface.indices)) as u64;
+        Ok(self.place(
+            slot,
+            Surface::Mesh { vertices, indices, index_count },
+            (texture, placement, texels * 4),
+            (surface.bounds, mesh_bytes),
+            look,
+        ))
+    }
+
+    /// Uploads a zone's sea at `height` metres, drawn with `look` through the grid (M6 H1b), building the grid's
+    /// pipelines if they aren't (a load-time cost a prewarm saves) and its indices, and the renderer's own material
+    /// with the first body.
+    pub(crate) fn upload_sea(
+        &mut self,
+        height: f32,
+        look: WaterLook,
+        gpu: (&wgpu::Queue, &mut Materials, &[wgpu::BindGroupLayout]),
+        sources: &ShaderSources,
+    ) -> Result<WaterHandle, RenderError> {
+        if !height.is_finite() {
+            return Err(RenderError::InvalidWater("the sea's height isn't finite"));
+        }
+        let slot = self.free_slot()?;
+        let queue = gpu.0;
+        self.default_material(gpu)?;
+        self.build(sources, BuildOn::ThisThread, WaterParts { bodies: false, sea: true });
+        self.make_grid();
+        let texture = self.info_texture(queue, 1, 1, &[OPEN_SEA]);
+        // One texel over everything: the sampler clamps.
+        let level = Vec3::new(0.0, height, 0.0);
+        Ok(self.place(slot, Surface::Sea { height }, (texture, [0.0; 4], 4), ((level, level), 0), look))
+    }
+
+    /// The grid's indices and rings' buffer, unless they're made.
+    fn make_grid(&mut self) {
+        if self.grid.is_some() {
+            return;
+        }
+        let ranges = GridIndices::new(u32::from(self.ocean.cells));
+        let device = &self.builder.device;
+        let indices = buffer::filled(
+            device,
+            Some("water sea grid"),
+            bytemuck::cast_slice(&ranges.indices),
+            wgpu::BufferUsages::INDEX,
+        );
+        let rings = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("water sea rings"),
+            size: RING_BYTES * MAX_RINGS as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let bytes = indices.size() + rings.size();
+        self.grid =
+            Some(Grid { indices, ranges: GridIndices { indices: Vec::new(), ..ranges }, rings, bytes });
     }
 
     /// Lets go of a body: nothing draws it from the next frame. A stale handle frees nothing.
@@ -757,7 +1089,8 @@ impl Water {
         let bodies = self.bodies.iter().flatten();
         self.stats.bodies = bodies.clone().count() as u32;
         self.stats.info_bytes = bodies.clone().map(|body| body.info_bytes).sum();
-        self.stats.mesh_bytes = bodies.map(|body| body.mesh_bytes).sum();
+        let grid = self.grid.as_ref().map_or(0, |grid| grid.bytes);
+        self.stats.mesh_bytes = bodies.map(|body| body.mesh_bytes).sum::<u64>() + grid;
     }
 
     pub(crate) fn stats(&self) -> WaterStats {
@@ -765,8 +1098,9 @@ impl Water {
     }
 
     /// The CPU half of a frame: which bodies draw from `camera` (where the main view stands, with its
-    /// `clip_from_world` and its size in pixels) and their uniforms, from their materials' blocks. Without a view,
-    /// nothing. A body's probe past those shown reflects the sky (`water.wgsl` checks it against the probes' count).
+    /// `clip_from_world` and its size in pixels) and their uniforms, from their materials' blocks, and where the
+    /// sea's rings stand. Without a view, nothing. A body's probe past those shown reflects the sky (`water.wgsl`
+    /// checks it against the probes' count). One sea draws at most: the first shown, as a zone has one.
     pub(crate) fn prepare(
         &mut self,
         camera: Option<(Vec3, Mat4, (u32, u32))>,
@@ -779,13 +1113,18 @@ impl Water {
         self.stats.triangles = 0;
         self.stats.bound_pixels = 0;
         self.stats.waves = 0;
+        self.stats.grid_draws = 0;
+        self.stats.grid_vertices = 0;
         self.stats.shown = self.bodies.iter().flatten().filter(|body| body.look.shown).count() as u32;
         let Some((eye, clip_from_world, size)) = camera else { return };
-        if self.pipelines.is_none() {
-            return;
-        }
+        let mut sea_drawn = false;
         for (slot, body) in self.bodies.iter().enumerate() {
             let Some(body) = body.as_ref().filter(|body| body.look.shown) else { continue };
+            let sea = match body.surface {
+                Surface::Mesh { .. } if self.pipelines.bodies.is_some() => None,
+                Surface::Sea { height } if self.pipelines.sea.is_some() && !sea_drawn => Some(height),
+                _ => continue,
+            };
             let water = |handle: &MaterialHandle| {
                 materials.record(*handle).is_some_and(|record| record.family == MaterialFamily::Water)
             };
@@ -798,11 +1137,21 @@ impl Water {
                 .and_then(WaterParams::from_block)
                 .unwrap_or_else(|| WaterMaterial::default().gpu_params(&[Swizzle::IDENTITY; 2]));
             // The waves at this frame's sea state and the tier's count, and the bounds grown by the most they move
-            // the surface: up and down by their amplitudes, across by their reaches.
-            params.waves = SeaState { storm: params.waves, share: self.sea }.waves(self.wave_limit);
+            // the surface: up and down by their amplitudes, across by their reaches. The sea's run to its horizon
+            // about the eye, and where its tier lies flat, it sums none.
+            let limit = if sea.is_some() && !self.ocean.waves { 0 } else { self.wave_limit };
+            params.waves = SeaState { storm: params.waves, share: self.sea }.waves(limit);
             let (rise, reach) = (params.waves.max_amplitude(), params.waves.max_reach());
             let grow = Vec3::new(reach, rise, reach);
-            let (min, max) = (body.bounds.0 - grow, body.bounds.1 + grow);
+            let bounds = match sea {
+                Some(height) => {
+                    let horizon = Vec3::new(grid::HORIZON, 0.0, grid::HORIZON);
+                    let level = Vec3::new(eye.x, height, eye.z);
+                    (level - horizon, level + horizon)
+                }
+                None => body.bounds,
+            };
+            let (min, max) = (bounds.0 - grow, bounds.1 + grow);
             let pixels = bound_pixels(clip_from_world, min, max, size);
             if pixels == 0 {
                 continue;
@@ -811,16 +1160,39 @@ impl Water {
             let surface = eye.y >= min.y;
             let underside = eye.y <= max.y;
             self.drawn.push(Drawn { slot: slot as u32, surface, underside, material });
+            let sides = u64::from(surface) + u64::from(underside);
             self.stats.draws += u32::from(surface);
             self.stats.underside_draws += u32::from(underside);
-            let triangles = u64::from(body.index_count / 3);
-            self.stats.triangles += triangles * (u64::from(surface) + u64::from(underside));
+            let triangles = match (&body.surface, &self.grid) {
+                (Surface::Mesh { index_count, .. }, _) => u64::from(index_count / 3),
+                (Surface::Sea { .. }, Some(grid)) => {
+                    sea_drawn = true;
+                    let cells = u32::from(self.ocean.cells);
+                    self.rings = Rings::about(eye, usize::from(self.ocean.rings), cells, self.ocean.spacing);
+                    queue.write_buffer(
+                        &grid.rings,
+                        0,
+                        bytemuck::cast_slice(&self.rings.records[..self.rings.count]),
+                    );
+                    self.stats.grid_draws += (self.rings.count as u32 + 1) * sides as u32;
+                    self.stats.grid_vertices += grid::vertices_drawn(self.rings.count, cells);
+                    let ranges = &grid.ranges;
+                    let rings: u64 = self.rings.ranges[..self.rings.count]
+                        .iter()
+                        .map(|&place| ranges.range(place).len() as u64)
+                        .sum();
+                    (rings + ranges.skirt.len() as u64) / 3
+                }
+                (Surface::Sea { .. }, None) => 0,
+            };
+            self.stats.triangles += triangles * sides;
             self.stats.bound_pixels += pixels;
             self.stats.waves += params.waves.wave_count() as u32;
+            let height = sea.unwrap_or(0.0);
             let uniforms = GpuWaterBody {
                 params,
                 info: body.placement,
-                shape: [body.look.shore_margin.max(0.0), 0.0, 0.0, 0.0],
+                shape: [body.look.shore_margin.max(0.0), height, 0.0, 0.0],
                 probe: [body.look.probe.unwrap_or(NO_PROBE), 0, 0, 0],
             };
             queue.write_buffer(&body.uniforms, 0, bytemuck::bytes_of(&uniforms));
@@ -873,24 +1245,33 @@ impl Water {
             }
             body.last_group = index;
         }
-        let pipelines = self.pipelines.as_ref()?;
         // A body a slot at most, so a frame's draws fit an array: nothing allocated a frame.
         let mut draws = [None; MAX_BODIES];
         for (draw, drawn) in draws.iter_mut().zip(&self.drawn) {
             let Some(body) = self.bodies[drawn.slot as usize].as_ref() else { continue };
             let Some(material) = records.get(drawn.material.index()) else { continue };
             let Some((_, group)) = body.groups[body.last_group].as_ref() else { continue };
+            let shape = match (&body.surface, &self.grid) {
+                (Surface::Mesh { vertices, indices, index_count }, _) => {
+                    DrawnShape::Mesh { vertices, indices, index_count: *index_count }
+                }
+                (Surface::Sea { .. }, Some(grid)) => DrawnShape::Grid {
+                    rings: &grid.rings,
+                    indices: &grid.indices,
+                    ranges: &grid.ranges,
+                    placed: self.rings,
+                },
+                (Surface::Sea { .. }, None) => continue,
+            };
             *draw = Some(BodyDraw {
-                vertices: &body.vertices,
-                indices: &body.indices,
-                index_count: body.index_count,
+                shape,
                 group,
                 material: material.bind_group(),
                 surface: drawn.surface,
                 underside: drawn.underside,
             });
         }
-        Some(WaterDraw { surface: &pipelines.surface, underside: &pipelines.underside, bodies: draws })
+        Some(WaterDraw { bodies: self.pipelines.bodies.as_ref(), sea: self.pipelines.sea.as_ref(), draws })
     }
 }
 
@@ -935,12 +1316,19 @@ fn bound_pixels(clip_from_world: Mat4, min: Vec3, max: Vec3, (width, height): (u
     across(span.x, width) * across(span.y, height)
 }
 
+/// What one body's draw draws through.
+#[derive(Clone, Copy, Debug)]
+enum DrawnShape<'a> {
+    /// A cooked mesh: one indexed draw.
+    Mesh { vertices: &'a wgpu::Buffer, indices: &'a wgpu::Buffer, index_count: u32 },
+    /// The sea's grid (M6 H1b): a draw a ring, each with its record, then the skirt with the outermost's.
+    Grid { rings: &'a wgpu::Buffer, indices: &'a wgpu::Buffer, ranges: &'a GridIndices, placed: Rings },
+}
+
 /// One body's draw.
 #[derive(Clone, Copy, Debug)]
 struct BodyDraw<'a> {
-    vertices: &'a wgpu::Buffer,
-    indices: &'a wgpu::Buffer,
-    index_count: u32,
+    shape: DrawnShape<'a>,
     group: &'a wgpu::BindGroup,
     material: &'a wgpu::BindGroup,
     surface: bool,
@@ -950,37 +1338,76 @@ struct BodyDraw<'a> {
 /// The frame's water draws in the main pass, or in the fog cards' pass after it (see the module docs for where).
 #[derive(Debug)]
 pub(crate) struct WaterDraw<'a> {
-    surface: &'a wgpu::RenderPipeline,
-    underside: &'a wgpu::RenderPipeline,
-    bodies: [Option<BodyDraw<'a>>; MAX_BODIES],
+    /// The cooked bodies' pipelines and the sea's, those built.
+    bodies: Option<&'a Sides>,
+    sea: Option<&'a Sides>,
+    draws: [Option<BodyDraw<'a>>; MAX_BODIES],
 }
 
 impl WaterDraw<'_> {
     /// Binds `frame`, the world's frame group, as group 0, and each body's groups 2 and 3; group 1 stays as the
-    /// pass bound it. What it drew: a call a body and side.
+    /// pass bound it. The surfaces first, then the undersides, each side's sea before its cooked bodies. What it
+    /// drew: a call a body and side, a call a ring and the skirt for the sea.
     pub(crate) fn draw(&self, pass: &mut wgpu::RenderPass<'_>, frame: &wgpu::BindGroup) -> PassCounts {
         let mut counts = PassCounts::default();
         pass.set_bind_group(0, frame, &[]);
-        for (pipeline, underside) in [(self.surface, false), (self.underside, true)] {
-            let mut set = false;
-            for body in self.bodies.iter().flatten() {
-                let draws = if underside { body.underside } else { body.surface };
-                if draws {
+        for underside in [false, true] {
+            for sea in [true, false] {
+                let Some(sides) = (if sea { self.sea } else { self.bodies }) else { continue };
+                let pipeline = if underside { &sides.underside } else { &sides.surface };
+                let mut set = false;
+                for body in self.draws.iter().flatten() {
+                    let draws = if underside { body.underside } else { body.surface };
+                    if !draws || matches!(body.shape, DrawnShape::Grid { .. }) != sea {
+                        continue;
+                    }
                     if !set {
                         pass.set_pipeline(pipeline);
                         set = true;
                     }
                     pass.set_bind_group(2, body.group, &[]);
                     pass.set_bind_group(3, body.material, &[]);
-                    pass.set_vertex_buffer(0, body.vertices.slice(..));
-                    pass.set_index_buffer(body.indices.slice(..), wgpu::IndexFormat::Uint32);
-                    pass.draw_indexed(0..body.index_count, 0, 0..1);
-                    counts = counts.plus(&PassCounts::call(1, u64::from(body.index_count / 3)));
+                    counts = counts.plus(&match body.shape {
+                        DrawnShape::Mesh { vertices, indices, index_count } => {
+                            pass.set_vertex_buffer(0, vertices.slice(..));
+                            pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+                            pass.draw_indexed(0..index_count, 0, 0..1);
+                            PassCounts::call(1, u64::from(index_count / 3))
+                        }
+                        DrawnShape::Grid { rings, indices, ranges, placed } => {
+                            draw_grid(pass, (rings, indices), ranges, &placed)
+                        }
+                    });
                 }
             }
         }
         counts
     }
+}
+
+/// The sea's rings, each through its range of `ranges` with its record in `rings`, then the skirt with the
+/// outermost's record.
+fn draw_grid(
+    pass: &mut wgpu::RenderPass<'_>,
+    (rings, indices): (&wgpu::Buffer, &wgpu::Buffer),
+    ranges: &GridIndices,
+    placed: &Rings,
+) -> PassCounts {
+    let mut counts = PassCounts::default();
+    pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint16);
+    let record = |ring: usize| rings.slice(ring as u64 * RING_BYTES..(ring as u64 + 1) * RING_BYTES);
+    for ring in 0..placed.count {
+        let range = ranges.range(placed.ranges[ring]);
+        pass.set_vertex_buffer(0, record(ring));
+        pass.draw_indexed(range.clone(), 0, 0..1);
+        counts = counts.plus(&PassCounts::call(1, u64::from(range.len() as u32 / 3)));
+    }
+    if placed.count > 0 {
+        pass.set_vertex_buffer(0, record(placed.count - 1));
+        pass.draw_indexed(ranges.skirt.clone(), 0, 0..1);
+        counts = counts.plus(&PassCounts::call(1, u64::from(ranges.skirt.len() as u32 / 3)));
+    }
+    counts
 }
 
 #[cfg(test)]
@@ -1043,6 +1470,37 @@ mod tests {
             f64::from(sapphire_look::water::WAVE_PERIOD),
             sapphire_assets::material::SHADER_TIME_PERIOD
         );
+    }
+
+    /// The sea's grid (M6 H1b): each tier's rings, cells and spacing inside their limits, its pipelines' constants
+    /// the surface's with the cells beside them, and Mobile-Low's sea flat (`WATER_WAVES` 0 on its grid alone).
+    #[test]
+    fn the_tiers_seas_hold_their_grids_and_mobile_lows_lies_flat() {
+        for (field, ocean) in [
+            ("water.ocean.rings", OceanSettings { rings: 9, ..OceanSettings::default() }),
+            ("water.ocean.cells", OceanSettings { cells: 66, ..OceanSettings::default() }),
+            ("water.ocean.cells", OceanSettings { cells: 10, ..OceanSettings::default() }),
+            ("water.ocean.spacing", OceanSettings { spacing: 0.0, ..OceanSettings::default() }),
+        ] {
+            assert_eq!(WaterSettings { ocean, ..WaterSettings::default() }.validate().unwrap_err().0, field);
+        }
+        let grids: Vec<(u8, u8, f32, bool)> = crate::quality::TierTable::shipped()
+            .tiers()
+            .iter()
+            .map(|tier| {
+                let water = tier.render_settings().water;
+                let constants = water.grid_constants(true);
+                assert_eq!(constants[..5], water.constants(true)[..5], "{:?}", tier.id);
+                assert_eq!(constants[6], ("OCEAN_CELLS", f64::from(water.ocean.cells)), "{:?}", tier.id);
+                let summed = if water.ocean.waves { water.wave_count() } else { 0 };
+                assert_eq!(constants[5], ("WATER_WAVES", summed as f64), "{:?}", tier.id);
+                let OceanSettings { rings, cells, spacing, waves } = water.ocean;
+                (rings, cells, spacing, waves)
+            })
+            .collect();
+        assert_eq!(grids, [(7, 64, 0.5, true), (6, 48, 0.5, true), (5, 32, 1.0, true), (4, 16, 1.0, false)]);
+        // Desktop-High's rings reach about a kilometre each way.
+        assert_eq!(OceanSettings::default().reach(), 1024.0);
     }
 
     #[test]

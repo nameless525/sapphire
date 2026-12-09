@@ -246,6 +246,9 @@ pub struct PipelineInventory {
     /// Water bodies are uploaded after this (a zone's, M6 W3b): the water's two pipelines, so that their upload
     /// builds nothing.
     pub water: bool,
+    /// A sea is uploaded after this (a zone's ocean, M6 H1b, `Renderer::upload_sea`): the sea's grid's two
+    /// pipelines, so that its upload builds nothing. Part of the `water` family, its entry `ocean`.
+    pub ocean: bool,
     /// A probe grid arrives after this (a zone's, M3 C1): the ambient pass's pipelines, and the environment
     /// and foliage surfaces with the grid's constants on, so that its arrival builds nothing.
     pub probe_grid: bool,
@@ -291,8 +294,8 @@ pub struct PipelineInventory {
 impl PipelineInventory {
     /// The name of each entry: `mesh` and a key, `post`, `effects`, `effect-meshes`, `decals`, `distortion`,
     /// `effect-sheets`, `effect-bands`, `stateless-effects`, `skinning`, `ui`, `inset`, `focus`, `sky`, `water`,
-    /// `ambient`, `precipitation` and `terrain` as a miss names them, and `fades`, `wet`, `fog-volumes`, `storm`,
-    /// `foliage-field` and `debug`.
+    /// `ambient`, `precipitation` and `terrain` as a miss names them, and `ocean`, `fades`, `wet`, `fog-volumes`,
+    /// `storm`, `foliage-field` and `debug`.
     pub fn entries(&self) -> Vec<String> {
         let mut entries: Vec<String> = self.meshes.iter().map(|key| format!("mesh {key}")).collect();
         let others = [
@@ -310,6 +313,7 @@ impl PipelineInventory {
             (PipelineFamily::Focus.name(), self.focus),
             (PipelineFamily::Sky.name(), !self.sky.is_empty()),
             (PipelineFamily::Water.name(), self.water),
+            ("ocean", self.ocean),
             (PipelineFamily::Ambient.name(), self.probe_grid || self.reflection_probes),
             (PipelineFamily::Terrain.name(), self.terrain),
             ("fades", self.fades),
@@ -343,6 +347,7 @@ impl PipelineInventory {
             "focus" => self.focus = false,
             "sky" => self.sky.clear(),
             "water" => self.water = false,
+            "ocean" => self.ocean = false,
             "ambient" => {
                 self.probe_grid = false;
                 self.reflection_probes = false;
@@ -383,6 +388,7 @@ impl PipelineInventory {
             sky,
             storm_sky,
             water,
+            ocean,
             probe_grid,
             reflection_probes,
             wet_surfaces,
@@ -414,6 +420,7 @@ impl PipelineInventory {
         }
         self.storm_sky |= storm_sky;
         self.water |= water;
+        self.ocean |= ocean;
         self.probe_grid |= probe_grid;
         self.reflection_probes |= reflection_probes;
         self.wet_surfaces |= wet_surfaces;

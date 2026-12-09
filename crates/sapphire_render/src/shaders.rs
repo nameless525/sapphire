@@ -130,6 +130,8 @@ pub enum ShaderFile {
     Rings,
     /// The waves on water (M6 H1a), the one wave model's sums, which the water surface reads after materials.wgsl.
     Waves,
+    /// The sea's ring grid (M6 H1b): where a ring's vertex stands and how far the waves move it, after waves.wgsl.
+    OceanGrid,
     /// The water surface (M6 W3b).
     Water,
     /// Terrain's vertex stage (M6 W13a): where a patch's vertex stands and its height, which terrain's
@@ -144,7 +146,7 @@ pub enum ShaderFile {
 }
 
 impl ShaderFile {
-    pub const ALL: [Self; 45] = [
+    pub const ALL: [Self; 46] = [
         Self::Frame,
         Self::Materials,
         Self::Lights,
@@ -185,6 +187,7 @@ impl ShaderFile {
         Self::Precipitation,
         Self::Rings,
         Self::Waves,
+        Self::OceanGrid,
         Self::Water,
         Self::Terrain,
         Self::TerrainFetch,
@@ -235,6 +238,7 @@ impl ShaderFile {
             Self::Precipitation => "precipitation.wgsl",
             Self::Rings => "rings.wgsl",
             Self::Waves => "waves.wgsl",
+            Self::OceanGrid => "ocean_grid.wgsl",
             Self::Water => "water.wgsl",
             Self::Terrain => "terrain.wgsl",
             Self::TerrainFetch => "terrain_fetch.wgsl",
@@ -291,6 +295,7 @@ impl ShaderFile {
             Self::Precipitation => include_str!("../shaders/precipitation.wgsl"),
             Self::Rings => include_str!("../shaders/rings.wgsl"),
             Self::Waves => include_str!("../shaders/waves.wgsl"),
+            Self::OceanGrid => include_str!("../shaders/ocean_grid.wgsl"),
             Self::Water => include_str!("../shaders/water.wgsl"),
             Self::Terrain => include_str!("../shaders/terrain.wgsl"),
             Self::TerrainFetch => include_str!("../shaders/terrain_fetch.wgsl"),
@@ -450,6 +455,7 @@ impl Program {
                 F::Reflections,
                 F::Rings,
                 F::Waves,
+                F::OceanGrid,
                 F::Water,
             ],
             Self::Terrain => {
@@ -493,6 +499,7 @@ impl Program {
                 F::Reflections,
                 F::Rings,
                 F::Waves,
+                F::OceanGrid,
                 F::Water,
             ],
             (Self::Outline, ProbeRead::CubeArray) => &[

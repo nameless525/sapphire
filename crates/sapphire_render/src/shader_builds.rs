@@ -318,7 +318,7 @@ impl Job {
         }
         let pipelines = mesh.as_ref().map_or(0, |(_, built)| *built)
             + sky.as_ref().map_or(0, SkyPipelines::count)
-            + if water.is_some() { WaterPipelines::COUNT } else { 0 }
+            + water.as_ref().map_or(0, WaterPipelines::count)
             + post.as_ref().map_or(0, RebuiltPipelines::count)
             + temporal.as_ref().map_or(0, TemporalPipelines::count)
             + if clusters.is_some() { ClusterPipelines::COUNT } else { 0 }

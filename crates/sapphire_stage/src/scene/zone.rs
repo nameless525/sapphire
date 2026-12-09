@@ -74,7 +74,9 @@ use sapphire_zone::{
 };
 
 use super::{Figure, LOG_TARGET, Lamp, Scene};
-use crate::content::{ComingWater, Content, DrawnWater, TwinWater, drawn_water, twin_water};
+use crate::content::{
+    ComingWater, Content, DrawnWater, SeaDraw, TwinWater, ZoneSea, drawn_water, twin_water, zone_sea,
+};
 use crate::extract::{RenderCell, RenderLight, RenderMesh, RenderPose, RenderTransform};
 use crate::lookdev;
 use crate::orbit::OrbitCamera;
@@ -231,7 +233,7 @@ impl ComingLook {
     fn ask(
         server: &mut AssetServer,
         (grid, sky, reflections, foliage): LookNames,
-        water: &[DrawnWater],
+        water: (&[DrawnWater], Option<(ZoneSea, SeaDraw)>),
         twin: Vec<TwinWater>,
         priority: LoadPriority,
     ) -> Result<Self, String> {
@@ -367,6 +369,7 @@ impl NextZone {
                 let storms_on = content.uses_storm_sky();
                 let draws_water = content.draws_water();
                 let draws_fog_volumes = content.draws_fog_volumes();
+                let content_sea = content.sea_draw().filter(|_| draws_water);
                 let ground = content.zone_ground();
                 let (server, _) = content.streaming_parts();
                 self.focus = arrival(server, zone, self.target.arrive);
@@ -377,6 +380,8 @@ impl NextZone {
                 let foliage = presentation.foliage.as_ref().map(|foliage| foliage.foliage);
                 let names = (probes, presentation.sky.as_ref().copied(), reflections, foliage);
                 let water = if draws_water { drawn_water(presentation) } else { Vec::new() };
+                // Its sea (M6 H1b), through the grid or as the probe's plane.
+                let sea = content_sea.and_then(|draw| zone_sea(cooked).zip(Some(draw)));
                 // Its wet surfaces, off the frame, if it may go wet (M5 L4): the pack's prewarm
                 // couldn't say, with the zone unread.
                 let day_wet = matches!(&parsed, Ok(look) if look.day.as_ref().is_some_and(TodTimeline::may_be_wet)
@@ -404,7 +409,8 @@ impl NextZone {
                     wet_surfaces: wet,
                     precipitation,
                     storm_sky,
-                    water: !water.is_empty(),
+                    water: !water.is_empty() || matches!(sea, Some((_, SeaDraw::Plane))),
+                    ocean: matches!(sea, Some((_, SeaDraw::Grid))),
                     terrain,
                     fog_volumes,
                     ..PipelineInventory::default()
@@ -424,7 +430,7 @@ impl NextZone {
                 };
                 self.coming = match read.and_then(|read| {
                     let terrain = terrain?;
-                    ComingLook::ask(server, names, &water, twin, priority).map(|look| ComingLook {
+                    ComingLook::ask(server, names, (&water, sea), twin, priority).map(|look| ComingLook {
                         read: Some(read),
                         terrain,
                         ..look
@@ -1582,8 +1588,9 @@ impl Scene {
         for id in self.zone_air.volumes.drain(..) {
             time_of_day.remove_volume(id);
         }
-        // Its terrain too (M6 W13a): the next content update takes it off the renderer.
+        // Its terrain and its sea too (M6 W13a, H1b): the next content update takes them off the renderer.
         content.leave_zone_terrain();
+        content.leave_zone_sea();
         // Its plants leave the foliage field with its foliage (M6 G2b); an arrival's field takes the next zone's.
         content.close_zone_field();
         self.close_zone_keeping(content, &[])

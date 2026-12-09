@@ -1990,7 +1990,7 @@ mod tests {
         let storm = Waves { gerstner, details: Vec::new() }.set().expect("valid").resolve();
         let shape = sapphire_zone::water::WaterShape::Ocean { height: 0.0 };
         let twin = WaterTwin::new(vec![sapphire_stage::water::TwinBody { shape, storm }]);
-        twin.follow(1.0, 4);
+        twin.follow(1.0, 4, 4);
         twin
     }
 
@@ -2041,7 +2041,7 @@ mod tests {
         let rendered = world.get::<RenderTransform>(actors.fighters[0].entity).expect("drawn").0;
         assert_eq!(rendered, actors.drawn(0, 1.0), "her RenderTransform is the drawn root");
         // A calmer sea reaches her copy with no new hand: the same bodies, the frame's share.
-        water.follow(0.25, 4);
+        water.follow(0.25, 4, 4);
         let (calmer, wanted) = bob_at(&actors, alpha);
         assert!((calmer - wanted).abs() < 1e-5 && (calmer - posed).abs() > 1e-4, "{calmer} against {wanted}");
     }

@@ -1,6 +1,8 @@
 //! Fog tests that need a GPU (M1 W3): the world and the sky against the CPU model (`Fog::ray`),
 //! frames without density drawing as without fog, characters' share, and fog cards' fades,
-//! facings and order; fog volumes (M6 V2) against `Fog::ray_through`. Run with `cargo test -p sapphire_render --test gpu fog:: -- --ignored`.
+//! facings and order; fog volumes (M6 V2) against `Fog::ray_through`, and the sea's grid (M6 H1b) drawn through
+//! them, built with their constants on their first frame, at a load that declared them, or as a load's warm-up is
+//! taken in after the sea built without them. Run with `cargo test -p sapphire_render --test gpu fog:: -- --ignored`.
 //!
 //! Scenes have no MSAA (temporal AA where a test is about it) and post that shows linear values
 //! as they are, so each pixel can be predicted: surfaces are emissive or black, and each pixel's
@@ -8,8 +10,9 @@
 
 use glam::{Mat4, Quat, Vec3};
 use sapphire_assets::material::{
-    AnimeCharacterMaterial, CardFacing, CharacterRegion, DistanceStylization, EnvironmentMaterial,
-    FogCardMaterial, LightSplit, Material, MaterialDocument, Outline, Rim, Terminator,
+    AnimeCharacterMaterial, CardFacing, CharacterRegion, DistanceStylization, EnvironmentMaterial, Foam,
+    FogCardMaterial, LightSplit, Material, MaterialDocument, Outline, Rim, Sparkles, Terminator,
+    WaterMaterial,
 };
 use sapphire_assets::mesh::{
     MaterialSlot, Mesh, PositionFormat, Submesh, VERTEX_COLOR_NEUTRAL, Vertex, VertexFlags,
@@ -21,7 +24,8 @@ use sapphire_render::{
     AmbientLight, BloomParams, CameraData, CharacterBody, CharacterFace, CharacterInstance,
     CharacterLighting, ColorGrade, DirectionalLight, Fog, FogLayer, FogVolume, FogVolumeSettings,
     FogVolumeShape, FramePacketRing, HeightFog, InstanceId, MaterialDrive, MaterialHandle, MeshHandle,
-    MeshInstance, Msaa, PostParams, RenderSettings, Renderer, SkyGradient, ToneCurve, ViewData, Vignette,
+    MeshInstance, Msaa, PipelineInventory, PostParams, RenderSettings, Renderer, SkyGradient, ToneCurve,
+    ViewData, Vignette, WaterLook,
 };
 use sapphire_rhi::{GpuContext, GpuContextDesc, GpuInstance, GpuInstanceDesc, wgpu};
 
@@ -1211,4 +1215,148 @@ fn volumes_against_the_model(fog_volumes: FogVolumeSettings) {
     harness.volumes.clear();
     assert_eq!(harness.render().pixels, without.pixels);
     assert_eq!(harness.renderer.stats().fog.volumes_drawn, 0);
+}
+
+/// A box of fog over the sea west of x = 20 (M6 H1b's sea under fog volumes): from 2 m below the sea's surface at
+/// −1 m to 3 m above it, a hard edge and one density throughout, so every ray from an eye over x = 20 to the sea
+/// west of it passes at least 4 m of it and none to the east passes any.
+fn fog_west() -> FogVolume {
+    FogVolume {
+        center: Vec3::new(10.0, 0.0, 0.0),
+        shape: FogVolumeShape::Box { half_extents: Vec3::new(10.0, 3.0, 20.0) },
+        yaw: 0.0,
+        density: 0.3,
+        color: Some(Vec3::new(0.9, 0.3, 0.1)),
+        falloff: 0.0,
+        edge: 0.0,
+    }
+}
+
+/// An opaque, still sea at −1 m (M6 H1b) under the hemisphere's light alone, looked at straight down from 7 m over
+/// x = 20, x to the right: [`fog_west`] lies under the left half of the view.
+fn sea_under_fog(harness: &mut Harness) {
+    let opaque = WaterMaterial {
+        clear_depth: 0.1,
+        ripple_strength: 0.0,
+        reflection: 0.0,
+        foam: Foam { width: 0.0, ..Foam::default() },
+        sparkles: Sparkles { intensity: 0.0, ..Sparkles::default() },
+        ..WaterMaterial::default()
+    };
+    let material = harness.material(&opaque);
+    let look = WaterLook {
+        material: Some(material),
+        probe: None,
+        shore_margin: 0.0,
+        shown: true,
+        ..WaterLook::default()
+    };
+    harness.renderer.upload_sea(-1.0, look).expect("a sea");
+    harness.ambient = AmbientLight { sky: Vec3::ONE, ground: Vec3::ONE, intensity: 1.0 };
+    harness.camera = CameraData::look_at(
+        Vec3::new(20.0, 6.0, 0.0),
+        Vec3::new(20.0, -1.0, 0.0),
+        Vec3::NEG_Z,
+        0.9,
+        1.0,
+        0.05,
+    );
+}
+
+/// The pixels left of the view's middle, short of it by [`fogged_west`]'s margin.
+const WEST: usize = ((SIDE / 2 - 4) * SIDE) as usize;
+
+/// What [`fog_west`] did to the sea, `with` it against `without` it: the pixels left of the view's middle, by a
+/// margin, that it moved by more than two codes, and the most it moved a pixel right of the middle.
+fn fogged_west(without: &Frame, with: &Frame) -> (usize, u8) {
+    let margin = 4;
+    let (mut west, mut east) = (0, 0);
+    for (index, (before, after)) in without.pixels.iter().zip(&with.pixels).enumerate() {
+        let column = index as u32 % SIDE;
+        let most = before[..3].iter().zip(&after[..3]).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
+        if column + margin < SIDE / 2 {
+            west += usize::from(most > 2);
+        } else if column > SIDE / 2 + margin {
+            east = east.max(most);
+        }
+    }
+    (west, east)
+}
+
+/// The sea under fog volumes (M6 H1b, the line's review): with the bodies' pair prewarmed and a sea uploaded, the
+/// first frame with volumes builds both pairs again with the volumes' constants, the sea's grid's among them, so
+/// the sea draws through a volume where it lies in one and as before where it doesn't; and a load that declared the
+/// sea and fog volumes builds nothing at the sea's upload or at the first frame with volumes, and draws it fogged.
+#[test]
+#[ignore = "needs a GPU"]
+fn the_sea_draws_through_fog_volumes_built_on_their_first_frame_or_at_load() {
+    let mut harness = Harness::exact();
+    harness.renderer.prewarm(&PipelineInventory { water: true, ..PipelineInventory::default() });
+    sea_under_fog(&mut harness);
+    let without = harness.render();
+    let stats = harness.renderer.stats();
+    assert_eq!(stats.water.pipelines, 4, "the bodies' pair and the sea's");
+    assert!(!stats.fog.volume_constants, "no volume yet");
+    harness.volumes = vec![fog_west()];
+    let with = harness.render();
+    let after = harness.renderer.stats();
+    assert_eq!((after.fog.volumes_drawn, after.fog.volume_constants), (1, true));
+    assert_eq!(after.water.pipelines, 4, "the same pairs, built again");
+    assert!(after.pipelines.built() >= stats.pipelines.built() + 4, "both pairs built again among the rest");
+    let (west, east) = fogged_west(&without, &with);
+    assert!(west > WEST * 9 / 10, "the sea in the volume takes its fog: {west} of {WEST}");
+    assert!(east <= 1, "the sea out of it draws as before: {east} codes");
+
+    let mut declared = Harness::exact();
+    let inventory = PipelineInventory { ocean: true, fog_volumes: true, ..PipelineInventory::default() };
+    let built = declared.renderer.prewarm(&inventory);
+    assert!(built >= 2, "the grid's two among what's prewarmed: {built}");
+    let before = declared.renderer.stats().pipelines;
+    sea_under_fog(&mut declared);
+    declared.volumes = vec![fog_west()];
+    let with = declared.render();
+    let stats = declared.renderer.stats();
+    assert_eq!(stats.pipelines, before, "nothing built at the upload or the first frame with volumes");
+    assert_eq!((stats.water.pipelines, stats.fog.volumes_drawn), (2, 1), "the grid's pair alone");
+    declared.volumes.clear();
+    let without = declared.render();
+    assert_eq!(declared.renderer.stats().pipelines, before, "nor a frame without them");
+    let (west, east) = fogged_west(&without, &with);
+    assert!(west > WEST * 9 / 10, "the declared sea takes the volume's fog: {west} of {WEST}");
+    assert!(east <= 1, "{east} codes");
+}
+
+/// A pair built without the fog volumes' constants while a load's warm-up builds the rest with them (M6 H1b, the
+/// line's review): a sea the load didn't declare, uploaded before the warm-up is taken in, is built again with them
+/// as it's taken in, so it draws through a volume. Without that it would keep drawing unfogged, since the renderer
+/// takes the constants then and the first frame with volumes builds nothing.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_sea_built_while_a_fogged_warm_up_builds_takes_the_fog_as_its_taken_in() {
+    let mut harness = Harness::exact();
+    let inventory = PipelineInventory { water: true, fog_volumes: true, ..PipelineInventory::default() };
+    let request = harness.renderer.warm(&inventory);
+    sea_under_fog(&mut harness);
+    for _ in 0..30_000 {
+        if harness.renderer.is_warm(request) {
+            break;
+        }
+        harness.renderer.take_in_warm_up();
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(harness.renderer.is_warm(request), "the warm-up is taken in");
+    let without = harness.render();
+    let stats = harness.renderer.stats();
+    assert_eq!(stats.water.pipelines, 4, "the bodies' pair warmed, the sea's built at its upload");
+    harness.volumes = vec![fog_west()];
+    let with = harness.render();
+    let after = harness.renderer.stats();
+    assert_eq!(
+        after.pipelines, stats.pipelines,
+        "the first frame with volumes builds nothing: the load declared them"
+    );
+    assert_eq!(after.fog.volumes_drawn, 1);
+    let (west, east) = fogged_west(&without, &with);
+    assert!(west > WEST * 9 / 10, "the sea takes the volume's fog: {west} of {WEST}");
+    assert!(east <= 1, "{east} codes");
 }

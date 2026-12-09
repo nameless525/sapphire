@@ -171,7 +171,7 @@ use crate::water::TwinBody;
 use sapphire_loc::StringTable;
 use sapphire_world::field::FieldCellStats;
 use sapphire_world::streaming::{StreamSettings, Streamer};
-use sapphire_zone::water::WaterShape;
+use sapphire_zone::water::{ArchivedWaterShape, WaterShape};
 use sapphire_zone::{ArchivedZone, ArchivedZonePresentation, Foliage, WaterMesh, Zone};
 
 use crate::zone_field::ZoneField;
@@ -233,6 +233,8 @@ pub(crate) struct ZoneLookPipelines {
     pub storms: bool,
     /// It has water bodies with drawn surfaces (M6 W3b): the water's pipelines.
     pub water: bool,
+    /// It has a sea drawn through the grid (M6 H1b): the grid's pipelines.
+    pub ocean: bool,
     /// Its ground is terrain the renderer draws (M6 W13a): terrain's pipelines.
     pub terrain: bool,
     /// It places plants in the foliage field (M6 G2b): the field's pipelines for its foliage meshes.
@@ -379,6 +381,10 @@ struct GpuAssets {
     water_changed: bool,
     /// Water surfaces unloaded, for the next [`Self::free_stale`].
     stale_water: Vec<WaterHandle>,
+    /// The zone on stage's sea and how it draws (M6 H1b), which [`Self::follow_sea`] puts on the renderer.
+    zone_sea: Option<(ZoneSea, SeaDraw)>,
+    /// The sea on the renderer, and its handle unless its upload failed.
+    sea: Option<(ZoneSea, SeaDraw, Option<WaterHandle>)>,
     /// Meshes and materials of assets unloaded, for the next [`Self::free_stale`].
     stale_meshes: Vec<MeshHandle>,
     stale_materials: Vec<MaterialHandle>,
@@ -435,6 +441,8 @@ impl GpuAssets {
             water_looks: HashMap::new(),
             water_changed: false,
             stale_water: Vec::new(),
+            zone_sea: None,
+            sea: None,
             stale_meshes: Vec::new(),
             stale_materials: Vec::new(),
             give_back: GiveBack::Idle,
@@ -544,6 +552,44 @@ impl GpuAssets {
         }
     }
 
+    /// Puts the zone on stage's sea on the renderer, or takes the last one off, and gives it its look (M6 H1b): its
+    /// material once that's uploaded, its probe and its margin. A sea whose upload fails is logged once and draws
+    /// nothing.
+    fn follow_sea(&mut self, renderer: &mut Renderer) {
+        let held = self.sea.as_ref().map(|&(sea, draw, _)| (sea, draw));
+        if held != self.zone_sea {
+            if let Some((_, _, Some(handle))) = self.sea.take() {
+                renderer.free_water(handle);
+            }
+            self.sea = self.zone_sea.map(|(sea, draw)| {
+                let look = self.sea_look(&sea);
+                let uploaded = match draw {
+                    SeaDraw::Grid => renderer.upload_sea(sea.height, look),
+                    SeaDraw::Plane => {
+                        let (vertices, indices) = sea_plane(sea.height);
+                        renderer.upload_water(plane_surface(sea.height, &vertices, &indices), look)
+                    }
+                };
+                let handle = uploaded
+                    .inspect_err(
+                        |error| tracing::error!(target: LOG_TARGET, %error, "the zone's sea can't be drawn"),
+                    )
+                    .ok();
+                (sea, draw, handle)
+            });
+        }
+        if let Some((sea, _, Some(handle))) = &self.sea {
+            renderer.set_water_look(*handle, self.sea_look(sea));
+        }
+    }
+
+    /// How the sea `sea` draws: shown, with its material once uploaded.
+    fn sea_look(&self, sea: &ZoneSea) -> WaterLook {
+        let material =
+            sea.material.and_then(|material| self.materials.get(&material)).map(|held| held.object);
+        WaterLook { material, probe: sea.probe, shore_margin: sea.shore_margin, shown: true }
+    }
+
     /// How the body `id` draws: shown if it's the zone on stage's, with that zone's look; unshown if it's the
     /// zone a trip is bringing's, until the arrival hands its looks over (M6 W3b).
     fn water_look(&self, id: AssetId) -> WaterLook {
@@ -564,6 +610,7 @@ impl GpuAssets {
             wanted_grid: self.wanted_grid,
             wanted_reflections: self.wanted_reflections,
             water_looks: self.water_looks.clone(),
+            zone_sea: self.zone_sea,
             ..Self::new(self.character, self.keep_character)
         }
     }
@@ -1289,6 +1336,9 @@ pub struct Content {
     /// Zones' water surfaces are loaded and drawn (M6 W3b); off, none is (`--water off`, a development build's
     /// arm for the water's timed probe).
     water: bool,
+    /// How zones' seas draw (M6 H1b): through the grid, as a plane, or with `None` not at all (`--ocean`, a
+    /// development build's arms for the grid's timed probe).
+    sea_draw: Option<SeaDraw>,
     /// Zones' probe grids are asked for; off, none is loaded and the environment keeps the hemisphere
     /// (`--no-probe-grid`, M6 B4: what the benchmark's district drew before it had one).
     probe_grids: bool,
@@ -1514,7 +1564,8 @@ impl Content {
             skinning: true,
             probe_grid: self.zone_probes.is_some(),
             reflection_probes: self.zone_reflections.is_some(),
-            water: !self.zone_water.is_empty(),
+            water: !self.zone_water.is_empty() || matches!(self.gpu.zone_sea, Some((_, SeaDraw::Plane))),
+            ocean: matches!(self.gpu.zone_sea, Some((_, SeaDraw::Grid))),
             terrain: self.zone_terrain.is_some(),
             foliage_field: self.zone_field.foliage().is_some(),
             ..PipelineInventory::default()
@@ -1536,6 +1587,23 @@ impl Content {
     /// Loads and draws no zone's water surface from the next zone on (M6 W3b): the water probe's `off` arm.
     pub fn without_water(&mut self) {
         self.water = false;
+    }
+
+    /// How zones' seas draw from the next zone on (M6 H1b): through the grid (the default), as one flat plane of
+    /// two triangles through the cooked bodies' pipelines, or, with `None`, not at all. The grid's timed probe's
+    /// arms (`--ocean grid|plane|off`).
+    pub fn set_sea_draw(&mut self, draw: Option<SeaDraw>) {
+        self.sea_draw = draw;
+    }
+
+    /// How zones' seas draw ([`Self::set_sea_draw`]).
+    pub(crate) fn sea_draw(&self) -> Option<SeaDraw> {
+        self.sea_draw
+    }
+
+    /// The zone `zone`'s sea as this content draws it, if it has one and draws it.
+    pub(crate) fn sea_to_draw(&self, zone: &ArchivedZone) -> Option<(ZoneSea, SeaDraw)> {
+        zone_sea(zone).filter(|_| self.water).zip(self.sea_draw)
     }
 
     /// Whether zones' water surfaces are loaded and drawn ([`Self::without_water`]).
@@ -1845,6 +1913,7 @@ impl Content {
             water_stamp: 0,
             reflection_probes: true,
             water: true,
+            sea_draw: Some(SeaDraw::Grid),
             probe_grids: true,
             precipitation: true,
             fog_volumes: true,
@@ -1888,6 +1957,7 @@ impl Content {
         self.gpu.follow_wanted_grid(&self.server, self.zone_probes.as_ref(), renderer);
         self.gpu.follow_wanted_reflections(renderer);
         self.gpu.follow_water_looks(renderer);
+        self.gpu.follow_sea(renderer);
         self.follow_terrain(renderer);
         if std::mem::take(&mut self.gpu.water_changed) {
             self.water_stamp += 1;
@@ -2678,7 +2748,10 @@ impl Content {
         let wet_surfaces = air.wet;
         let precipitation = self.precipitation && air.falls;
         let storm_sky = self.storm_sky && air.storms;
-        let water = self.water && !drawn_water(&read.view().presentation).is_empty();
+        let sea = self.sea_to_draw(read.view()).map(|(_, draw)| draw);
+        let water =
+            self.water && !drawn_water(&read.view().presentation).is_empty() || sea == Some(SeaDraw::Plane);
+        let ocean = sea == Some(SeaDraw::Grid);
         let terrain = self.draws_terrain(&read.view().presentation);
         let fog_volumes = self.fog_volumes && !read.view().presentation.fog_volumes.is_empty();
         let foliage_field = read.view().presentation.foliage.is_some();
@@ -2691,6 +2764,7 @@ impl Content {
             precipitation,
             storm_sky,
             water,
+            ocean,
             terrain,
             fog_volumes,
             foliage_field,
@@ -2785,6 +2859,8 @@ impl Content {
             .map_or_else(Vec::new, |zone| drawn_water(&zone.presentation));
         let terrain = self.server.get(&zone).is_some_and(|zone| self.draws_terrain(&zone.presentation));
         self.zone_twin = self.server.get(&zone).map_or_else(Vec::new, twin_water);
+        // Its sea (M6 H1b), which the next update puts on the renderer.
+        let sea = self.server.get(&zone).and_then(|zone| self.sea_to_draw(zone));
         let (probes, reflections) =
             (probes.filter(|_| self.probe_grids), reflections.filter(|_| self.reflection_probes));
         let (probe_grid, reflection_probes) = (probes.is_some(), reflections.is_some());
@@ -2796,7 +2872,8 @@ impl Content {
             wet,
             falls,
             storms,
-            water: !water.is_empty(),
+            water: !water.is_empty() || matches!(sea, Some((_, SeaDraw::Plane))),
+            ocean: matches!(sea, Some((_, SeaDraw::Grid))),
             terrain,
             foliage_field: foliage.is_some(),
         };
@@ -2839,9 +2916,11 @@ impl Content {
             .transpose()?;
         // Its water: the materials first, so each body draws with its own from its first frame.
         self.gpu.water_looks = water_looks(&water);
+        self.gpu.zone_sea = sea;
         self.zone_water_materials = water
             .iter()
             .filter_map(|&(_, material, _, _)| material)
+            .chain(sea.and_then(|(sea, _)| sea.material))
             .map(|material| {
                 let material =
                     self.server.load_with(material, LoadPriority::Critical).map_err(AppInitError::msg)?;
@@ -2975,11 +3054,12 @@ impl Content {
         }
         // Its water bodies, uploaded unshown as they came, are shown at the next update with its looks; the last
         // zone's go with their handles, and the renderer frees them as the server lets them go (M6 W3b).
-        let ComingWater { meshes, materials, looks, twin } = water;
+        let ComingWater { meshes, materials, looks, twin, sea } = water;
         self.zone_water = meshes;
         self.zone_twin = twin;
         self.zone_water_materials = materials;
         self.gpu.water_looks = looks;
+        self.gpu.zone_sea = sea;
         self.gpu.water_changed = true;
         self.gpu.give_back = GiveBack::Arrived;
     }
@@ -2988,6 +3068,11 @@ impl Content {
     /// close.
     pub(crate) fn leave_zone_terrain(&mut self) {
         self.zone_terrain = None;
+    }
+
+    /// Lets go of the zone on stage's sea: the next update takes it off the renderer (M6 H1b). A zone's close.
+    pub(crate) fn leave_zone_sea(&mut self) {
+        self.gpu.zone_sea = None;
     }
 
     /// Gives the renderer the zone on stage's terrain once it's in, again for a new version or a new renderer, or
@@ -3167,6 +3252,7 @@ impl Content {
             falls,
             storms,
             water,
+            ocean,
             terrain,
             foliage_field,
         } = look;
@@ -3178,6 +3264,7 @@ impl Content {
             precipitation: falls,
             storm_sky: storms,
             water,
+            ocean,
             terrain,
             foliage_field,
             ..PipelineInventory::default()
@@ -8272,6 +8359,72 @@ pub(crate) fn twin_water(zone: &ArchivedZone) -> Vec<TwinWater> {
         .collect()
 }
 
+/// How a zone's sea draws (M6 H1b, `--ocean`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SeaDraw {
+    /// Through the grid that follows the camera, as it ships.
+    Grid,
+    /// As one flat plane of two triangles out to the grid's horizon, through the cooked bodies' pipelines: what the
+    /// grid's timed probe prices it against.
+    Plane,
+}
+
+/// A zone's sea as the stage draws it (M6 H1b): its volume's ID and height, and its surface's material, probe and
+/// margin.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ZoneSea {
+    pub body: u64,
+    pub height: f32,
+    pub material: Option<AssetId>,
+    pub probe: Option<u32>,
+    pub shore_margin: f32,
+}
+
+/// The sea of `zone`, if it has one: the first surface whose volume is an ocean (a zone holds one at most).
+pub(crate) fn zone_sea(zone: &ArchivedZone) -> Option<ZoneSea> {
+    let volumes = &zone.simulation.water;
+    zone.presentation.water.iter().find_map(|surface| {
+        let body = surface.id.to_native();
+        let volume = volumes.iter().find(|volume| volume.id.to_native() == body)?;
+        let ArchivedWaterShape::Ocean { height } = &volume.shape else { return None };
+        Some(ZoneSea {
+            body,
+            height: height.to_native(),
+            material: surface.material.as_ref().copied(),
+            probe: surface.probe.as_ref().map(|probe| probe.to_native()),
+            shore_margin: surface.shore_margin.to_native(),
+        })
+    })
+}
+
+/// The sea's plane at `height` (`--ocean plane`): four corners out to the grid's horizon, their UV their X and Z,
+/// two triangles counter-clockwise from above.
+fn sea_plane(height: f32) -> ([[f32; 5]; 4], [u32; 6]) {
+    let reach = sapphire_render::water::SEA_HORIZON;
+    let corner = |x: f32, z: f32| [x * reach, height, z * reach, x * reach, z * reach];
+    ([corner(-1.0, -1.0), corner(1.0, -1.0), corner(-1.0, 1.0), corner(1.0, 1.0)], [0, 2, 1, 1, 2, 3])
+}
+
+/// [`sea_plane`]'s surface, its info texture one texel of open sea over it.
+fn plane_surface<'a>(height: f32, vertices: &'a [[f32; 5]], indices: &'a [u32]) -> WaterSurface<'a> {
+    let reach = sapphire_render::water::SEA_HORIZON;
+    WaterSurface {
+        vertices,
+        indices,
+        bounds: (
+            sapphire_math::Vec3::new(-reach, height, -reach),
+            sapphire_math::Vec3::new(reach, height, reach),
+        ),
+        info: WaterInfo {
+            origin: [-reach, -reach],
+            texel: 2.0 * reach,
+            width: 1,
+            height: 1,
+            texels: std::slice::from_ref(&sapphire_render::water::OPEN_SEA),
+        },
+    }
+}
+
 /// Each body's look, by its surface's ID, as [`GpuAssets`] holds them for the zone on stage.
 fn water_looks(water: &[DrawnWater]) -> HashMap<AssetId, (Option<AssetId>, Option<u32>, f32)> {
     water.iter().map(|&(mesh, material, probe, margin)| (mesh, (material, probe, margin))).collect()
@@ -8287,19 +8440,23 @@ pub(crate) struct ComingWater {
     looks: HashMap<AssetId, (Option<AssetId>, Option<u32>, f32)>,
     /// Its bodies as the twin reads them ([`twin_water`], M6 H1a).
     twin: Vec<TwinWater>,
+    /// Its sea and how it draws (M6 H1b), put on the renderer at the arrival.
+    sea: Option<(ZoneSea, SeaDraw)>,
 }
 
 impl ComingWater {
-    /// Asks for `water`'s surfaces and materials at `priority`, with `twin`, its bodies as the twin reads them.
+    /// Asks for `water`'s surfaces and materials at `priority`, and `sea`'s material (M6 H1b), with `twin`, its
+    /// bodies as the twin reads them.
     pub(crate) fn ask(
         server: &mut AssetServer,
-        water: &[DrawnWater],
+        (water, sea): (&[DrawnWater], Option<(ZoneSea, SeaDraw)>),
         twin: Vec<TwinWater>,
         priority: LoadPriority,
     ) -> Result<Self, String> {
         let materials = water
             .iter()
             .filter_map(|&(_, material, _, _)| material)
+            .chain(sea.and_then(|(sea, _)| sea.material))
             .map(|material| server.load_with(material, priority))
             .collect::<Result<_, _>>();
         let meshes =
@@ -8309,6 +8466,7 @@ impl ComingWater {
             materials: materials.map_err(|error| error.to_string())?,
             looks: water_looks(water),
             twin,
+            sea,
         })
     }
 

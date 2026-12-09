@@ -41,7 +41,7 @@ use sapphire_stage::rims::RimLayout;
 use sapphire_stage::scene::{self, CharacterLods, Fade, Scene};
 use sapphire_stage::studio::StudioLayout;
 use sapphire_stage::vfx::VfxShow;
-use sapphire_stage::{StreamerWalk, ZoneGround};
+use sapphire_stage::{SeaDraw, StreamerWalk, ZoneGround};
 
 pub(crate) const USAGE: &str = "\
 Usage: sapphire_sandbox [options]
@@ -695,6 +695,9 @@ pub(crate) struct Options {
     /// `--water off|on` (a development build's): whether zones' water surfaces load and draw (M6 W3b), on by
     /// default; off is the water probe's arm without them.
     pub no_water: bool,
+    /// `--ocean grid|plane|off` (a development build's): how zones' seas draw (M6 H1b), `None` as they ship (the
+    /// grid); `Some(None)` draws none. The grid's timed probe's arms.
+    pub ocean: Option<Option<SeaDraw>>,
     /// `--stream`: how the town's zone streams.
     pub stream: StreamChoice,
     /// `--fog off`: no fog (M1 W3): time of day's fog left out of every frame, and no fog cards
@@ -1349,6 +1352,9 @@ impl Options {
         }
         if self.no_water {
             content.without_water();
+        }
+        if let Some(draw) = self.ocean {
+            content.set_sea_draw(draw);
         }
         content.set_zone_ground(self.terrain);
         for pack in &self.mount {
@@ -2200,6 +2206,15 @@ impl Options {
                         "on" => false,
                         other => return Err(format!("--water expects off or on, got {other:?}")),
                     };
+                }
+                #[cfg(feature = "dev")]
+                "--ocean" => {
+                    options.ocean = Some(match value("--ocean")?.as_str() {
+                        "grid" => Some(SeaDraw::Grid),
+                        "plane" => Some(SeaDraw::Plane),
+                        "off" => None,
+                        other => return Err(format!("--ocean expects grid, plane or off, got {other:?}")),
+                    });
                 }
                 "--stream" => options.stream = StreamChoice::parse(&value("--stream")?)?,
                 "--zone" => {
@@ -4695,6 +4710,12 @@ mod tests {
             assert!(parse(&["--water", "off"]).unwrap().0.no_water);
             assert!(!parse(&["--water", "on"]).unwrap().0.no_water && !Options::default().no_water);
             assert!(parse(&["--water", "dry"]).is_err());
+            // The sea's grid's probe arms (M6 H1b).
+            assert_eq!(parse(&["--ocean", "plane"]).unwrap().0.ocean, Some(Some(SeaDraw::Plane)));
+            assert_eq!(parse(&["--ocean", "grid"]).unwrap().0.ocean, Some(Some(SeaDraw::Grid)));
+            assert_eq!(parse(&["--ocean", "off"]).unwrap().0.ocean, Some(None));
+            assert_eq!(Options::default().ocean, None);
+            assert!(parse(&["--ocean", "lake"]).is_err());
         }
         // The sea's share (M6 H1a): by name or number, from 0 to 1; the weather's without one.
         assert_eq!(parse(&["--sea", "calm"]).unwrap().0.sea, Some(0.0));

@@ -3,8 +3,11 @@
 // the fog cards, blended over what the pass drew under it and writing no depth. The program is frame.wgsl,
 // materials.wgsl, lights.wgsl, ambient.wgsl, the probes' read and reflections.wgsl (the light, fog and probe
 // helpers it shares with the environment, called as they stand), then rings.wgsl (W7's ring include), waves.wgsl
-// (H1a's waves) and this file.
+// (H1a's waves), ocean_grid.wgsl (H1b's ring grid) and this file.
 //
+// - **The sea** (M6 H1b) draws through its own pair of pipelines: `vs_ocean` stands each ring's vertex of the grid
+//   that follows the camera (`ocean_grid.wgsl`) at the sea's height (`WaterBody::shape.y`), and the same
+//   fragments shade it, its info texture one texel of open water: deep and far from any shore.
 // - **Waves** (M6 H1a): each cooked vertex moves by the body's waves at the frame's sea state (`waves.wgsl`,
 //   `WATER_WAVES` of them at most, the tier's), and each pixel bends by their slope at its rest point, which the
 //   vertex stage passes on; the CPU's twin (`sapphire_look::water::ResolvedWaves`) sums the same. A calm body sums
@@ -74,13 +77,15 @@ override WATER_SPARKLES: bool = false;
 override WATER_BED_BAND: bool = false;
 // The most Gerstner waves summed, 0 to 4 (M6 H1a; `WaterSettings::waves`).
 override WATER_WAVES: u32 = 4u;
+// The sea's grid's squares a ring side (M6 H1b; `OceanSettings::cells`).
+override OCEAN_CELLS: u32 = 64u;
 
 // One body's uniforms (`water::GpuWaterBody`). 416 bytes.
 struct WaterBody {
     params: WaterParams,
     // xy: the info texture's origin (x, z), metres; zw: one over its width and its height, metres.
     info: vec4<f32>,
-    // x: how far the drawn surface runs onto land, metres; yzw: 0.
+    // x: how far the drawn surface runs onto land, metres; y: the sea's height, metres; zw: 0.
     shape: vec4<f32>,
     // x: the body's reflection probe, its place among the probes shown, or `NO_WATER_PROBE`; yzw: 0.
     probe: vec4<u32>,
@@ -134,6 +139,20 @@ fn vs_water(vertex: WaterVertex) -> WaterVaryings {
     out.world_position = world;
     out.uv = vertex.uv;
     out.rest = vertex.position.xz;
+    return out;
+}
+
+// The sea's grid (M6 H1b): vertex `index` of the ring this draw's instance names (xy its −X −Z corner, z its
+// squares' side, w 1 where a coarser ring meets its outer edge), at the sea's height.
+@vertex
+fn vs_ocean(@builtin(vertex_index) index: u32, @location(0) ring: vec4<f32>) -> WaterVaryings {
+    let point = ocean_point(index, ring, OCEAN_CELLS, water_body.params.waves, WATER_WAVES, view.position.xz, frame.time.x);
+    let world = vec3<f32>(point.rest.x, water_body.shape.y, point.rest.y) + point.moved;
+    var out: WaterVaryings;
+    out.clip_position = view.clip_from_world * vec4<f32>(world, 1.0);
+    out.world_position = world;
+    out.uv = point.rest;
+    out.rest = point.rest;
     return out;
 }
 

@@ -7,7 +7,12 @@
 //! opaque wall standing in it meets the water where the scene's depth says, within 0.03 of the model. And its
 //! waves (M6 H1a): `waves.wgsl` moves a point and slopes the surface as the CPU's twin does
 //! (`sapphire_look::water::ResolvedWaves`), within 1e-3 m and 1e-3 of slope, and a calm sea draws a wavy body as
-//! one without waves, to the byte, where a storm moves it. Run with
+//! one without waves, to the byte, where a storm moves it. And the sea's grid (M6 H1b): each ring's outer edge lies
+//! on the next ring's coarser edge as drawn, bit for bit at rest and in a storm (no crack), and a grazing view of an
+//! opaque sea leaves no background pixel below its horizon; the grid moves as the twin does near the eye, the
+//! stitched border vertices among them, within 1e-3 m, and lies at rest past its fade; a lake builds no grid
+//! pipeline, a declared sea builds nothing at its upload, and a sea draws its rings and skirt on every shipped tier,
+//! Mobile-Low's summing no wave. Run with
 //! `cargo test -p sapphire_render --test gpu water:: -- --ignored --test-threads=1`.
 //!
 //! Post shows linear values as they are; the sky, the hemisphere and the key are set per test so a pixel holds
@@ -823,4 +828,392 @@ fn a_calm_sea_draws_a_wavy_body_flat_and_a_storm_moves_it() {
     // A storm moves about a quarter of the frame on Metal (26%) and a little less on lavapipe (22%); a body
     // whose waves didn't draw would move none.
     assert!(moved > storm.pixels.len() / 8, "a storm moves the surface: {moved} pixels");
+}
+
+/// The sea's grid (M6 H1b): `ocean_grid.wgsl`'s vertices run in a compute pass, every lattice vertex of every ring,
+/// so the test reads where the vertex stage stands them.
+struct GridSampler {
+    gpu: GpuContext,
+    pipeline: wgpu::ComputePipeline,
+}
+
+/// What a grid sample is asked: the eye (x, z), the time, the waves summed.
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct GridAsk {
+    eye: [f32; 2],
+    time: f32,
+    count: u32,
+    cells: u32,
+    rings: u32,
+    pad: [u32; 2],
+}
+
+impl GridSampler {
+    fn new() -> Self {
+        let instance = GpuInstance::new(&GpuInstanceDesc::default()).expect("instance");
+        let gpu = GpuContext::new(&instance, &GpuContextDesc::default(), None).expect("device");
+        // The water program's order: frame.wgsl, materials.wgsl (`Waves`), waves.wgsl, then ocean_grid.wgsl.
+        let source = format!(
+            "{}\n{}\n{}\n{}
+struct GridAsk {{
+    eye: vec2<f32>,
+    time: f32,
+    count: u32,
+    cells: u32,
+    rings: u32,
+    pad: vec2<u32>,
+}}
+@group(3) @binding(0) var<uniform> tested: Waves;
+@group(3) @binding(1) var<uniform> ask: GridAsk;
+@group(3) @binding(2) var<storage, read> rings: array<vec4<f32>>;
+@group(3) @binding(3) var<storage, read_write> results: array<vec4<f32>>;
+@compute @workgroup_size(1)
+fn cs_grid(@builtin(global_invocation_id) id: vec3<u32>) {{
+    let side = ask.cells + 1u;
+    let ring = id.x / (side * side);
+    let index = id.x % (side * side);
+    let point = ocean_point(index, rings[ring], ask.cells, tested, ask.count, ask.eye, ask.time);
+    results[2u * id.x] = vec4<f32>(point.rest, 0.0, 0.0);
+    results[2u * id.x + 1u] = vec4<f32>(point.moved, 0.0);
+}}
+",
+            ShaderFile::Frame.compiled_in(),
+            ShaderFile::Materials.compiled_in(),
+            ShaderFile::Waves.compiled_in(),
+            ShaderFile::OceanGrid.compiled_in(),
+        );
+        let module = gpu.device().create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("grid sampler"),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
+        });
+        let pipeline = gpu.device().create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("grid sampler"),
+            layout: None,
+            module: &module,
+            entry_point: Some("cs_grid"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        Self { gpu, pipeline }
+    }
+
+    /// Every lattice vertex of each of `rings` (records as the renderer places them), ring after ring: its rest
+    /// point and how far the waves move it.
+    fn sample(&self, waves: &ResolvedWaves, ask: GridAsk, rings: &[[f32; 4]]) -> Vec<(Vec2, Vec3)> {
+        let (device, queue) = (self.gpu.device(), self.gpu.queue());
+        let buffer = |size: usize, usage| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: size as u64,
+                usage,
+                mapped_at_creation: false,
+            })
+        };
+        let vertices = rings.len() * ((ask.cells + 1) * (ask.cells + 1)) as usize;
+        let bytes = vertices * 2 * 16;
+        let uniform = wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST;
+        let tested = buffer(size_of::<ResolvedWaves>(), uniform);
+        let asked = buffer(size_of::<GridAsk>(), uniform);
+        let records = buffer(size_of_val(rings), wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST);
+        let results = buffer(bytes, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
+        let read = buffer(bytes, wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
+        queue.write_buffer(&tested, 0, bytemuck::bytes_of(waves));
+        queue.write_buffer(&asked, 0, bytemuck::bytes_of(&ask));
+        queue.write_buffer(&records, 0, bytemuck::cast_slice(rings));
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &self.pipeline.get_bind_group_layout(3),
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: tested.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: asked.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 2, resource: records.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 3, resource: results.as_entire_binding() },
+            ],
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(3, &group, &[]);
+            pass.dispatch_workgroups(vertices as u32, 1, 1);
+        }
+        encoder.copy_buffer_to_buffer(&results, 0, &read, 0, read.size());
+        queue.submit([encoder.finish()]);
+        read.map_async(wgpu::MapMode::Read, .., |result| result.expect("map"));
+        device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+        let values: Vec<[f32; 4]> = {
+            let mapped = read.get_mapped_range(..).expect("mapped");
+            bytemuck::pod_collect_to_vec(&mapped[..])
+        };
+        read.unmap();
+        values
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|[rest, moved]| (Vec2::new(rest[0], rest[1]), Vec3::from_slice(&moved[..3])))
+            .collect()
+    }
+}
+
+/// The rings about `eye` as the renderer places them (`water::grid::Rings`): ring `k`'s squares `spacing × 2^k`,
+/// its middle the eye snapped down to twice that, its corner `cells / 2` squares before it; 1 where a coarser
+/// ring follows.
+fn ring_records(eye: Vec2, rings: usize, cells: u32, spacing: f32) -> Vec<[f32; 4]> {
+    (0..rings)
+        .map(|k| {
+            let step = spacing * (1 << k) as f32;
+            let snap = |at: f32| (at / (2.0 * step)).floor() * (2.0 * step) - (cells / 2) as f32 * step;
+            [snap(eye.x), snap(eye.y), step, if k + 1 < rings { 1.0 } else { 0.0 }]
+        })
+        .collect()
+}
+
+/// A swell over the sea: four waves 6 to 14 m across each other, their fold sum about 0.6, long enough for the
+/// innermost rings and short enough that the outer ones fade them.
+fn swell() -> Waves {
+    let wave = |direction, wavelength, amplitude| GerstnerWave {
+        direction,
+        wavelength,
+        amplitude,
+        steepness: 0.7,
+        speed: None,
+    };
+    Waves {
+        gerstner: vec![
+            wave([1.0, 0.3], 14.0, 0.34),
+            wave([0.4, 1.0], 11.0, 0.3),
+            wave([-0.8, 1.0], 8.0, 0.2),
+            wave([1.0, -0.6], 6.0, 0.1),
+        ],
+        details: Vec::new(),
+    }
+}
+
+/// No crack between rings (M6 H1b): each ring's outer edge, as the GPU stands it, lies on the next ring's coarser
+/// edge's vertices, bit for bit: an even vertex where the coarser ring's own vertex stands, an odd one on its
+/// even neighbour before it, so the edge has no T-junction. At rest and at a storm, four rings of 16 squares about
+/// eyes that snap each ring differently, at two times.
+#[test]
+#[ignore = "needs a GPU"]
+fn the_seas_rings_meet_without_a_crack() {
+    let sampler = GridSampler::new();
+    let (cells, count, spacing) = (16_u32, 4, 1.0);
+    let set = swell().set().expect("valid").resolve();
+    let side = cells + 1;
+    let mut worst = 0.0_f32;
+    for share in [0.0, 1.0] {
+        let waves = SeaState { storm: set, share }.waves(MAX_WAVES);
+        for eye in [Vec2::new(0.3, -0.2), Vec2::new(5.1, 2.7), Vec2::new(-13.9, 7.2), Vec2::new(41.0, -33.0)]
+        {
+            for time in [3.0, 1799.4] {
+                let records = ring_records(eye, count, cells, spacing);
+                let ask =
+                    GridAsk { eye: eye.into(), time, count: 4, cells, rings: count as u32, pad: [0; 2] };
+                let points = sampler.sample(&waves, ask, &records);
+                let at = |ring: usize, i: u32, j: u32| {
+                    points[ring * (side * side) as usize + (j * side + i) as usize]
+                };
+                let surface = |(rest, moved): (Vec2, Vec3)| Vec3::new(rest.x, 0.0, rest.y) + moved;
+                for ring in 0..count - 1 {
+                    let [x, z, step, _] = records[ring];
+                    let [cx, cz, coarse, _] = records[ring + 1];
+                    // The coarser ring's vertex at a world rest point on its lattice.
+                    let coarse_at = |rest: Vec2| {
+                        let (i, j) = (((rest.x - cx) / coarse) as u32, ((rest.y - cz) / coarse) as u32);
+                        let found = at(ring + 1, i, j);
+                        assert_eq!(found.0, rest, "the coarser ring has a vertex at {rest}");
+                        surface(found)
+                    };
+                    for t in 0..4 * cells {
+                        let along = t % cells;
+                        let (i, j) = match t / cells {
+                            0 => (along, 0),
+                            1 => (cells, along),
+                            2 => (cells - along, cells),
+                            _ => (0, cells - along),
+                        };
+                        let fine = at(ring, i, j);
+                        let lattice = Vec2::new(x + i as f32 * step, z + j as f32 * step);
+                        // An odd vertex stands on its neighbour before it along the edge, an even one where it is.
+                        let across = if t / cells % 2 == 0 { Vec2::X } else { Vec2::Y } * step;
+                        let rest = if (if t / cells % 2 == 0 { i } else { j }) % 2 == 1 {
+                            lattice - across
+                        } else {
+                            lattice
+                        };
+                        assert_eq!(fine.0, rest);
+                        let lies = coarse_at(rest);
+                        let gap = surface(fine).distance(lies);
+                        worst = worst.max(gap);
+                        assert_eq!(
+                            surface(fine),
+                            lies,
+                            "{share} of a storm, eye {eye}, ring {ring} at ({i}, {j}): {gap} m"
+                        );
+                    }
+                }
+                if share > 0.0 {
+                    let moved = points.iter().map(|(_, moved)| moved.length()).fold(0.0, f32::max);
+                    assert!(moved > 0.2, "a storm moves the grid: {moved}");
+                }
+            }
+        }
+    }
+    eprintln!("the rings' edges meet exactly, {worst} m apart at worst");
+}
+
+/// The grid moves as the twin does (M6 H1b), within H1a's 1e-3 m, at every vertex inside the fade, `cells / 16`
+/// wavelengths of its shortest wave from the eye, a ring's stitched border vertices among them; past twice that of
+/// its longest, it lies at rest.
+#[test]
+#[ignore = "needs a GPU"]
+fn the_seas_grid_moves_as_the_twin_does_near_the_eye() {
+    const TOLERANCE: f32 = 1e-3;
+    let sampler = GridSampler::new();
+    let (cells, count, spacing) = (32_u32, 5, 0.5);
+    let waves = SeaState { storm: swell().set().expect("valid").resolve(), share: 1.0 }.waves(MAX_WAVES);
+    let eye = Vec2::new(3.3, -7.9);
+    let time = 41.37;
+    let records = ring_records(eye, count, cells, spacing);
+    let ask = GridAsk { eye: eye.into(), time, count: 4, cells, rings: count as u32, pad: [0; 2] };
+    let points = sampler.sample(&waves, ask, &records);
+    let fade = cells as f32 / 16.0;
+    let (near, far) = (fade * 6.0, 2.0 * fade * 14.0);
+    let (mut inside, mut outside, mut worst) = (0, 0, 0.0_f32);
+    for &(rest, moved) in &points {
+        let reach = rest.distance(eye);
+        if reach < near {
+            let gap = moved.distance(waves.displacement(rest, time));
+            worst = worst.max(gap);
+            assert!(
+                gap <= TOLERANCE,
+                "{rest}: the grid's {moved}, the twin's {}",
+                waves.displacement(rest, time)
+            );
+            inside += 1;
+        } else if reach > far {
+            assert_eq!(moved, Vec3::ZERO, "{rest} lies at rest");
+            outside += 1;
+        }
+    }
+    assert!(inside > 100 && outside > 100, "{inside} near, {outside} far");
+    eprintln!("within {worst} m at {inside} vertices near the eye; {outside} far at rest");
+}
+
+/// The sea through the renderer (M6 H1b): a renderer with a lake alone builds the bodies' two pipelines and no grid;
+/// a sea builds the grid's two; a load that declared the sea builds nothing at its upload. On every shipped tier a
+/// storm's sea draws its rings and skirt from above, without a validation error, summing the tier's waves, and
+/// Mobile-Low's none; from below, the underside.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_sea_draws_through_its_own_pipelines_on_every_tier() {
+    let instance = GpuInstance::new(&GpuInstanceDesc::default()).expect("instance");
+    let gpu = Arc::new(GpuContext::new(&instance, &GpuContextDesc::default(), None).expect("device"));
+    let sea_look = |material| WaterLook { material, probe: None, shore_margin: 0.0, shown: true };
+
+    let mut harness = Harness::on(gpu.clone(), settings(), AMBIENT);
+    harness.lake(&Lake::new(OPEN, 4), None);
+    let frame = harness.settle(1);
+    assert_eq!((frame.stats.water.pipelines, frame.stats.water.grid_draws), (2, 0), "no grid for a lake");
+    harness.renderer.upload_sea(-1.0, sea_look(None)).expect("a sea");
+    let frame = harness.settle(1);
+    assert_eq!(frame.stats.water.pipelines, 4, "the grid's two beside the lake's");
+
+    let mut declared = Harness::on(gpu.clone(), settings(), AMBIENT);
+    let built = declared.renderer.prewarm(&PipelineInventory { ocean: true, ..PipelineInventory::default() });
+    assert!(built >= 2, "the grid's two pipelines prewarmed: {built}");
+    let before = declared.renderer.stats().pipelines;
+    declared.renderer.upload_sea(-1.0, sea_look(None)).expect("a sea");
+    let frame = declared.settle(1);
+    assert_eq!(
+        frame.stats.pipelines.first_use_builds, before.first_use_builds,
+        "a declared sea builds nothing"
+    );
+    assert_eq!(frame.stats.water.pipelines, 2, "the grid's alone");
+
+    let wavy = WaterMaterial { waves: swell(), ..still() };
+    for tier in TierTable::shipped().tiers() {
+        let settings = tier.render_settings();
+        let ocean = settings.water.ocean;
+        let mut harness = Harness::on(gpu.clone(), settings, AMBIENT);
+        harness.camera = CameraData::look_at(
+            Vec3::new(0.0, 4.0, 0.0),
+            Vec3::new(0.0, -1.0, -12.0),
+            Vec3::Y,
+            FOV,
+            1.0,
+            0.05,
+        );
+        harness.sea = 1.0;
+        let material = harness.material(&wavy);
+        let sea = harness.renderer.upload_sea(-1.0, sea_look(Some(material))).expect("a sea");
+        let frame = harness.settle(3);
+        let water = frame.stats.water;
+        assert_eq!(
+            water.grid_draws,
+            u32::from(ocean.rings) + 1,
+            "{:?}: a draw a ring and the skirt",
+            tier.id
+        );
+        let expected = if ocean.waves { settings.water.wave_count() as u32 } else { 0 };
+        assert_eq!(water.waves, expected, "{:?}: the waves summed", tier.id);
+        assert!(water.grid_vertices > 1000, "{:?}: {} vertices", tier.id, water.grid_vertices);
+        assert!(
+            frame.covered() > (SIDE * SIDE / 3) as usize,
+            "{:?} draws the sea: {}",
+            tier.id,
+            frame.covered()
+        );
+        // From below, the underside alone.
+        harness.camera = CameraData::look_at(
+            Vec3::new(0.0, -6.0, 0.0),
+            Vec3::new(0.0, 0.0, -12.0),
+            Vec3::Y,
+            FOV,
+            1.0,
+            0.05,
+        );
+        let frame = harness.settle(1);
+        assert_eq!((frame.stats.water.draws, frame.stats.water.underside_draws), (0, 1), "{:?}", tier.id);
+        assert!(harness.renderer.free_water(sea));
+    }
+}
+
+/// The rings' joins leave no pinhole (M6 H1b, the review's T-junction question): a still, opaque sea seen at a
+/// grazing angle, 2.5 m over it toward the horizon, about eyes that snap the rings differently and at a storm,
+/// covers every pixel below its horizon in each column, so no ring's edge lets the cleared background through.
+#[test]
+#[ignore = "needs a GPU"]
+fn the_seas_rings_leave_no_pinhole_at_a_grazing_angle() {
+    let instance = GpuInstance::new(&GpuInstanceDesc::default()).expect("instance");
+    let gpu = Arc::new(GpuContext::new(&instance, &GpuContextDesc::default(), None).expect("device"));
+    let look = |material| WaterLook { material, probe: None, shore_margin: 0.0, shown: true };
+    let mut harness = Harness::on(gpu, settings(), AMBIENT);
+    let opaque = WaterMaterial { clear_depth: 0.1, waves: swell(), ..still() };
+    let material = harness.material(&opaque);
+    harness.renderer.upload_sea(-1.0, look(Some(material))).expect("a sea");
+    let (mut columns, mut holes) = (0, 0);
+    for (share, eye) in [
+        (0.0, Vec3::new(0.3, 1.5, -0.2)),
+        (0.0, Vec3::new(13.7, 1.5, 5.1)),
+        (1.0, Vec3::new(-6.6, 1.5, 21.9)),
+    ] {
+        harness.sea = share;
+        for turn in [0.0_f32, 0.7, 1.9] {
+            let ahead = Vec3::new(turn.sin(), 0.0, -turn.cos()) * 100.0;
+            harness.camera = CameraData::look_at(eye, eye + ahead - Vec3::Y * 3.0, Vec3::Y, FOV, 1.0, 0.05);
+            let frame = harness.settle(1);
+            assert_eq!(frame.stats.water.grid_draws, 8, "the rings and the skirt");
+            let drawn =
+                |x: u32, y: u32| frame.pixels[(y * SIDE + x) as usize][..3].iter().any(|&value| value > 2);
+            for x in 0..SIDE {
+                let Some(top) = (0..SIDE).find(|&y| drawn(x, y)) else { continue };
+                columns += 1;
+                holes += (top..SIDE).filter(|&y| !drawn(x, y)).count();
+            }
+        }
+    }
+    assert!(columns > 9 * SIDE as usize / 2, "the sea fills the views' columns: {columns}");
+    assert_eq!(holes, 0, "background pixels below the sea's horizon");
 }

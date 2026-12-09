@@ -315,6 +315,9 @@ pub(crate) struct Counted {
     pub wet_ring_layers: u32,
     pub wet_streaks: u32,
     pub wet_shelter: u32,
+    /// The sea's grid's draws and the vertices they stand (M6 H1b).
+    pub water_grid_draws: u32,
+    pub water_grid_vertices: u64,
     /// What the renderer's bookkeeping worked on (M6 J6), for `--bench-trace` alone, never count rows: the frame
     /// graph's passes run and culled and its transients (`GraphStats`), 0 on a frame whose graph never ran
     /// (`Stage::lose_frames`), and the draw list's builds so far, patched or whole (`RenderStats::draw_list_builds`),
@@ -561,6 +564,8 @@ impl Counted {
             water_waves: render.water.waves,
             fog_volumes_drawn: render.fog.volumes_drawn,
             frame_uniform_bytes: render.fog.frame_uniform_bytes,
+            water_grid_draws: render.water.grid_draws,
+            water_grid_vertices: render.water.grid_vertices,
             draw_list_builds: render.draw_list_builds,
             draw_list_patches: render.draw_list_patches,
             draw_records: render.draw_records_written,
@@ -750,10 +755,10 @@ const GROUPS: [&str; 23] = [
 /// characters' capsules by cluster, the character pixel's (M6 B6), the probe grid's lookups by path (M6 E3),
 /// the effects' pixels (M6 B5), stateless particles (M6 N8b), each effects world's (M6 N10), rain on surfaces (M6
 /// W7) and wet characters (M6 W9), the storm sky's (M6 Y4), the ragdolls' (M6 A10), powered reactions' among them
-/// (M6 A12), the far world's (M6 J7), the water's (M6 W3b, its waves M6 H1a), the foliage field's (M6 G2a) with the
-/// zone's cells on their way to it (M6 G2b) and its trees' casters (M6 G3), a zone's terrain's (M6 W13a) and the
-/// fog's volumes (M6 V2).
-pub(crate) static COUNT_ROWS: [CountRow; 271] = [
+/// (M6 A12), the far world's (M6 J7), the water's (M6 W3b, its waves M6 H1a, the sea's grid M6 H1b), the foliage
+/// field's (M6 G2a) with the zone's cells on their way to it (M6 G2b) and its trees' casters (M6 G3), a zone's
+/// terrain's (M6 W13a) and the fog's volumes (M6 V2).
+pub(crate) static COUNT_ROWS: [CountRow; 273] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -1141,6 +1146,9 @@ pub(crate) static COUNT_ROWS: [CountRow; 271] = [
     // (the swim's bob; H5's floaters later), spec §3.2's "Water: the wave twin" row.
     row(WATER, "water waves", |c| u64::from(c.water_waves)),
     row(WATER, "water twin evaluations", |c| u64::from(c.water_twin_evaluations)),
+    // The sea's grid (M6 H1b): a draw a ring and the skirt's, a side, and the vertices they stand.
+    row(WATER, "water grid draws", |c| u64::from(c.water_grid_draws)),
+    row(WATER, "water grid vertices", |c| c.water_grid_vertices),
     // The foliage field (M6 G2a): the main view's chunks culled and drawn, its plants by level and its draws, and
     // the cascades' caster draws, each with those the tier's cap left out. Its cull's CPU (G2's kill line:
     // 0.3 ms on Desktop-Low) is the CPU table's `field cull`.

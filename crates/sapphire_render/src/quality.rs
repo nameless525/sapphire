@@ -2146,6 +2146,14 @@ mod tests {
                 precipitation: tier.precipitation,
                 // Spec §3.3's proposed row (M6 N8b): 24,000 and 16,000 stateless particles.
                 stateless_particles: if id == TierId::DesktopHigh { 24_000 } else { 16_000 },
+                // The sea's grid (M6 H1b): Desktop-Low 6 rings of 48 squares, Desktop-High the default 7 of 64.
+                water: if id == TierId::DesktopHigh {
+                    WaterSettings::default()
+                } else {
+                    let ocean =
+                        crate::OceanSettings { rings: 6, cells: 48, ..crate::OceanSettings::default() };
+                    WaterSettings { ocean, ..WaterSettings::default() }
+                },
                 ..RenderSettings::default()
             };
             assert_eq!(tier.render_settings(), expected, "{id}");

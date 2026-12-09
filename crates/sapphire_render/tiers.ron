@@ -49,7 +49,13 @@
 //   second layer by the same fields. `waves` (M6 H1a): how many of a body's Gerstner waves are summed, four on
 //   every tier, Mobile-Low's included: on a cooked body's few thousand vertices their sum costs little, and a
 //   swimmer's bob reads the same sum. H1a's kill line (over 0.05 ms of the water's draw on Desktop-High) would
-//   take Mobile-High to 2 and Desktop-Low to 3.
+//   take Mobile-High to 2 and Desktop-Low to 3. `ocean` (M6 H1b): the sea's ring grid, built only where a zone
+//   has a sea: `rings` about the camera, each `cells` squares a side and each twice the last's squares, the
+//   innermost `spacing` metres (Desktop-High 7 of 64 from 0.5 m, about a kilometre each way; Desktop-Low 6 of 48
+//   from 0.5 m; Mobile-High 5 of 32 from 1 m; Mobile-Low 4 of 16 from 1 m), then a skirt to the horizon.
+//   `waves: false` lays Mobile-Low's sea flat, the row's, drawn and in the twin, its lakes still summing theirs. H1b's kill line (over
+//   0.15 ms on Desktop-High or 0.1 on Mobile-High beyond the surface's row, probe `ocean-grid`) would take a ring
+//   or the cells down.
 // - `foliage_field` (M6 G2a): the foliage field's distances, in whole metres, past which a chunk
 //   of plants draws its mesh's level 1, 2 and 3 (finer again only within 90% of a switch), and the
 //   most field draws a view makes, the exit test 11 foliage row's 150 / 150 / 60 / 40, the coarsest
@@ -301,7 +307,8 @@
                 foliage: (wind_levels: 3, alpha_to_coverage: true, translucency: true, local_air: Vertex),
                 wind: (volumes: 8, cpu_volumes: 8),
                 precipitation: (drops: 8000, splashes: true),
-                water: (scene_depth: true, reflection: ProbeBox, ripple_layers: 2, sparkles: true, bed_band: true, waves: 4),
+                water: (scene_depth: true, reflection: ProbeBox, ripple_layers: 2, sparkles: true, bed_band: true, waves: 4,
+                    ocean: (rings: 7, cells: 64, spacing: 0.5, waves: true)),
                 foliage_field: (enabled: true, level_distances: (40, 90, 160), max_draws: 150, proxies: true),
                 terrain: (patch: 16, near: 5.0, levels: 7, morph: 0.2, coarse_level: 2, pages: 512,
                           layers: 8, noise: true, normal_maps: true, slope_side: true),
@@ -363,7 +370,8 @@
                 foliage: (wind_levels: 3, alpha_to_coverage: true, translucency: true, local_air: Vertex),
                 wind: (volumes: 8, cpu_volumes: 8),
                 precipitation: (drops: 6000, splashes: true),
-                water: (scene_depth: true, reflection: ProbeBox, ripple_layers: 2, sparkles: true, bed_band: true, waves: 4),
+                water: (scene_depth: true, reflection: ProbeBox, ripple_layers: 2, sparkles: true, bed_band: true, waves: 4,
+                    ocean: (rings: 6, cells: 48, spacing: 0.5, waves: true)),
                 foliage_field: (enabled: true, level_distances: (40, 90, 160), max_draws: 150, proxies: true),
                 terrain: (patch: 16, near: 5.0, levels: 7, morph: 0.2, coarse_level: 2, pages: 512,
                           layers: 8, noise: true, normal_maps: true, slope_side: true),
@@ -424,7 +432,8 @@
                 foliage: (wind_levels: 3, alpha_to_coverage: true, translucency: true, local_air: Vertex),
                 wind: (volumes: 4, cpu_volumes: 4),
                 precipitation: (drops: 3000, splashes: true),
-                water: (scene_depth: false, reflection: Probe, ripple_layers: 2, sparkles: false, bed_band: false, waves: 4),
+                water: (scene_depth: false, reflection: Probe, ripple_layers: 2, sparkles: false, bed_band: false, waves: 4,
+                    ocean: (rings: 5, cells: 32, spacing: 1.0, waves: true)),
                 foliage_field: (enabled: true, level_distances: (30, 70, 120), max_draws: 60, proxies: true),
                 terrain: (patch: 16, near: 5.0, levels: 6, morph: 0.2, coarse_level: 1, pages: 256,
                           layers: 8, noise: true, normal_maps: true, slope_side: false),
@@ -492,7 +501,8 @@
                 foliage: (wind_levels: 2, alpha_to_coverage: true, translucency: false, local_air: Off),
                 wind: (volumes: 0, cpu_volumes: 4),
                 precipitation: (drops: 1200, splashes: false),
-                water: (scene_depth: false, reflection: Sky, ripple_layers: 1, sparkles: false, bed_band: false, waves: 4),
+                water: (scene_depth: false, reflection: Sky, ripple_layers: 1, sparkles: false, bed_band: false, waves: 4,
+                    ocean: (rings: 4, cells: 16, spacing: 1.0, waves: false)),
                 foliage_field: (enabled: true, level_distances: (25, 55, 100), max_draws: 40, proxies: true),
                 terrain: (patch: 16, near: 5.0, levels: 6, morph: 0.2, coarse_level: 1, pages: 256,
                           layers: 4, noise: false, normal_maps: false, slope_side: false),

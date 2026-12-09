@@ -160,6 +160,9 @@ pub enum TileError {
     Side { found: u32, expected: u32, cell_size: f32 },
     #[error("sample ({i}, {j}) {problem}")]
     Sample { i: u32, j: u32, problem: String },
+    /// A write that would reach past its body, or into its header (M6 W14b: a push's write comes from a peer).
+    #[error("a write of {len} bytes at byte {at} lies outside its body, bytes {HEADER_LEN} to {file}")]
+    Outside { at: usize, len: usize, file: usize },
 }
 
 /// A source tile, read (see the [module docs](self#the-file)): each channel `side × side`, row after row along

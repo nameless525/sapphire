@@ -41,7 +41,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use super::tile::{SAMPLE_BYTES, channel_offsets};
+use super::tile::{HEADER_LEN, SAMPLE_BYTES, TileError, channel_offsets, check_write};
 use super::{Control, HeightRange, MAX_LAYERS, SPACING, TileFile, tile_side};
 use crate::document::ZoneError;
 use crate::grid::{CellCoord, Grid, MAX_COORDINATE};
@@ -537,6 +537,24 @@ fn writes(old: &TileFile, new: &TileFile) -> Vec<Write> {
     }
     writes.sort_unstable_by_key(|write| write.at);
     writes
+}
+
+/// Lays `writes` on `tile` in order, each a tile file's offset and bytes as [`stroke`] returns them, and each held to
+/// the file's write rule ([`check_write`]): what a running game takes of a stroke pushed to it (M6 W14b), which holds
+/// a tile's channels and no file. Refused, with `tile` as it was, for a write outside the file's body (the header is
+/// never written) or one the format can't hold, naming the sample. Later writes land over earlier ones, so a frame's
+/// dabs may be sent one after another.
+pub fn apply_writes(tile: &mut TileFile, writes: &[Write]) -> Result<(), TileError> {
+    let mut bytes = tile.to_bytes();
+    for write in writes {
+        let (at, len) = (write.at, write.bytes.len());
+        let end = at.checked_add(len).filter(|&end| at >= HEADER_LEN && end <= bytes.len());
+        let Some(end) = end else { return Err(TileError::Outside { at, len, file: bytes.len() }) };
+        check_write(&bytes, at, &write.bytes)?;
+        bytes[at..end].copy_from_slice(&write.bytes);
+    }
+    *tile = TileFile::read(&bytes)?;
+    Ok(())
 }
 
 #[cfg(test)]

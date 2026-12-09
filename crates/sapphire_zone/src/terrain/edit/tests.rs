@@ -412,3 +412,36 @@ fn a_write_a_tile_cant_hold_is_refused_by_its_sample() {
     // Heights take any bytes.
     check_write(&bytes, heights_at, &[0xff; 50]).expect("heights");
 }
+
+/// What a running game takes of a pushed stroke (M6 W14b): the writes laid on a tile's channels in order give the
+/// tile the stroke's writes give its file, two strokes' writes one after the other give both, and a write outside the
+/// body or one the format can't hold leaves the tile as it was.
+#[test]
+fn writes_laid_on_a_tile_give_what_they_give_its_file() {
+    let tiles = four(1000);
+    let raise = stroke(&tiles, RANGE, Edit::Raise(0.5), &brush([4.0, 4.0], 3.0)).expect("strokes");
+    let raised = stroked(&tiles, Edit::Raise(0.5), &brush([4.0, 4.0], 3.0));
+    let hole = stroke(&raised, RANGE, Edit::Hole(true), &brush([4.0, 4.0], 2.0)).expect("strokes");
+    let holed = stroked(&raised, Edit::Hole(true), &brush([4.0, 4.0], 2.0));
+    assert_eq!(raise.len(), 4, "every tile at the corner");
+    for (cell, writes) in &raise {
+        let mut tile = tiles[cell].clone();
+        apply_writes(&mut tile, writes).expect("the stroke's own writes");
+        assert_eq!(tile, raised[cell], "{cell:?}");
+        let more = hole.iter().find(|(other, _)| other == cell).map_or(&[][..], |(_, writes)| writes);
+        apply_writes(&mut tile, more).expect("the next stroke's");
+        assert_eq!(tile, holed[cell], "{cell:?}, both strokes");
+    }
+
+    let mut tile = flat(1000);
+    let file = file_len(SIDE);
+    for (at, len) in [(HEADER_LEN - 2, 4), (file - 1, 2), (usize::MAX, 2)] {
+        let error = apply_writes(&mut tile, &[Write { at, bytes: vec![0; len] }]).expect_err("outside");
+        assert_eq!(error, TileError::Outside { at, len, file });
+    }
+    let [control, ..] = channel_offsets(SIDE);
+    let good = Write { at: HEADER_LEN + 4 * SIDE as usize * SIDE as usize * 2, bytes: vec![7, 7] };
+    let spare = Write { at: control, bytes: (1_u32 << 20).to_le_bytes().to_vec() };
+    assert!(matches!(apply_writes(&mut tile, &[good, spare]), Err(TileError::Sample { i: 0, j: 0, .. })));
+    assert_eq!(tile, flat(1000), "none of a refused list lands");
+}

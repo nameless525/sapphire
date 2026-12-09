@@ -342,3 +342,114 @@ fn the_resolve_at_one_and_a_half_times_is_the_footprints_box() {
     }
     eprintln!("the 1.5× checker's box within {worst} code value(s) at every pixel");
 }
+
+/// The cut-in's 1× filter (M6 E2) leaves a flat scene exact, and only softens where the scene steps. A shallow
+/// stair of texels (bright below the line rising one texel in three), read in place of the scene: pixels on the
+/// stair move toward the other side, never past the sides' midpoint in the compressed luma the filter blends in,
+/// and every pixel two or more from a step keeps its side's value. Through an ungraded resolve with sides 0.2 and
+/// 0.8, and through the grade with 0.05 and 8.0, an edge far brighter than white: a linear blend takes its dark
+/// side's stair pixels past the midpoint to near white (251 of 255 against a midpoint of 241), where the
+/// compressed blend moves them at most a third of the way there. A supersampled cut-in ignores the filter.
+#[test]
+#[ignore = "needs a GPU"]
+fn the_cut_ins_one_times_filter_softens_steps_and_nothing_else() {
+    let gpu = gpu();
+    let once = InsetSettings { cutin_supersample: Supersample::One, ..InsetSettings::default() };
+    let filtered = InsetSettings { cutin_filter: true, ..once };
+    let flat = Vec3::new(0.05, 0.2, 0.6);
+    let size = (64, 48);
+    let plain = backdrop_picture(&gpu, once, true, size, flat, None);
+    assert_eq!(backdrop_picture(&gpu, filtered, true, size, flat, None), plain, "a flat scene is exact");
+    let twice = InsetSettings { cutin_filter: true, ..InsetSettings::default() };
+    assert_eq!(
+        backdrop_picture(&gpu, twice, true, size, flat, None),
+        backdrop_picture(&gpu, InsetSettings::default(), true, size, flat, None),
+        "a supersampled cut-in isn't filtered"
+    );
+    let ldr = filtered_stair(&gpu, filtered, size, (0.2, 0.8), false);
+    assert_eq!(ldr, (51, 204), "the ungraded sides");
+    let (dark, bright) = filtered_stair(&gpu, filtered, size, (0.05, 8.0), true);
+    assert!(bright - dark > 100, "graded, the sides stand apart: {dark} and {bright}");
+}
+
+/// [`the_cut_ins_one_times_filter_softens_steps_and_nothing_else`]'s stair with sides `(dark, bright)`, filtered
+/// at 1× and resolved through the grade where `graded`, checked as that test says: its sides' code values.
+fn filtered_stair(
+    gpu: &GpuContext,
+    filtered: InsetSettings,
+    size: (u32, u32),
+    (dark, bright): (f32, f32),
+    graded: bool,
+) -> (i32, i32) {
+    let flat = Vec3::new(0.05, 0.2, 0.6);
+    let sources = ShaderSources::compiled_in();
+    let text = sources.get(ShaderFile::Post);
+    let texel = "return textureLoad(texture0, clamp(texel, vec2<i32>(0), last), 0);";
+    let stair = format!(
+        "let at = clamp(texel, vec2<i32>(0), last); \
+         return vec4<f32>(vec3<f32>(select({dark:.4}, {bright:.4}, at.y * 3 > at.x + 30)), 1.0);"
+    );
+    // The sides' midpoint in the compressed luma, everywhere: the furthest the filter may take either side.
+    let midpoint = format!(
+        "let e = post.composite.x; \
+         let middle = 0.5 * ({dark:.4} * e / (1.0 + {dark:.4} * e) + {bright:.4} * e / (1.0 + {bright:.4} * e)); \
+         return vec4<f32>(vec3<f32>(middle / (1.0 - middle) / e), 1.0);"
+    );
+    let grade = "var display = graded(light * post.composite.x);";
+    let edit = |texel_now: &str| {
+        let mut text = text.replace(texel, texel_now);
+        if !graded {
+            text = text.replace(grade, "var display = light;");
+        }
+        let mut edited = sources.clone();
+        edited.set(ShaderFile::Post, text);
+        edited
+    };
+    let on = backdrop_picture(gpu, filtered, true, size, flat, Some(&edit(&stair)));
+    let middle = backdrop_picture(gpu, filtered, true, size, flat, Some(&edit(&midpoint)));
+    let middle = i32::from(middle[0][0]);
+    let (width, height) = (size.0 as i32, size.1 as i32);
+    let bright_at = |x: i32, y: i32| {
+        let (x, y) = (x.clamp(0, width - 1), y.clamp(0, height - 1));
+        y * 3 > x + 30
+    };
+    let side = |x: i32, y: i32| i32::from(on[(y * width + x) as usize][0]);
+    let (dark, bright) = (side(width - 1, 0), side(0, height - 1));
+    let sides = format!("sides {dark} and {bright}, midpoint {middle}");
+    assert!(dark < middle && middle < bright, "{sides}");
+    let (mut moved, mut most) = ([0, 0], [0, 0]);
+    for y in 0..height {
+        for x in 0..width {
+            let index = (y * width + x) as usize;
+            let is_bright = bright_at(x, y);
+            let expected = if is_bright { bright } else { dark };
+            let near_a_step = (-1..=1).any(|dy| (-1..=1).any(|dx| bright_at(x + dx, y + dy) != is_bright));
+            let value = i32::from(on[index][0]);
+            if near_a_step {
+                let between = if is_bright { middle - 1..=bright + 1 } else { dark - 1..=middle + 1 };
+                assert!(
+                    between.contains(&value),
+                    "({x}, {y}) stays its side of the midpoint: {value}, {sides}"
+                );
+                let shift = (value - expected).abs();
+                moved[usize::from(is_bright)] += usize::from(shift > 2);
+                most[usize::from(is_bright)] = most[usize::from(is_bright)].max(shift);
+            } else {
+                let exact = on[index][..3].iter().all(|&c| (i32::from(c) - expected).abs() <= 1);
+                assert!(
+                    exact,
+                    "({x}, {y}) is two or more from a step: its side's {expected}, {:?}",
+                    on[index]
+                );
+            }
+        }
+    }
+    eprintln!(
+        "the 1x filter, {sides}: moved {moved:?} pixels (dark side, bright side), at most {most:?} code values"
+    );
+    assert!(moved[0] + moved[1] > 20, "the stair's pixels soften: {moved:?} moved, {sides}");
+    // Where the grade leaves a side room to move: past the midpoint, 8.0's side grades within a few codes of white.
+    let reach = |side: usize, span: i32| span < 32 || most[side] * 8 > span;
+    assert!(reach(0, middle - dark) && reach(1, bright - middle), "both sides soften: {most:?}, {sides}");
+    (dark, bright)
+}

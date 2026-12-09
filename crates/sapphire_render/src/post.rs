@@ -413,9 +413,8 @@ pub fn frame_passes(bloom_levels: u32, bloom_chain: bool) -> impl Iterator<Item 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
 pub(crate) struct PostUniforms {
     /// x: exposure multiplier; y: bloom intensity; z: LUT blend (0: A alone, 1: B alone);
-    /// w: 1 when one tap can't read scene color at the pixel, else 0: in the frame's post, scene color is
-    /// smaller than the target (a render scale below 1); in an inset's resolve, its scene isn't its picture's
-    /// size or twice it (M6 E2's 1.5×), so it filters each pixel's footprint.
+    /// w: how scene color is read at the pixel: in the frame's post, 1 when it is smaller than the target (a
+    /// render scale below 1), else 0; in an inset's resolve, its [`SceneRead`](crate::inset::SceneRead) (M6 E2).
     pub composite: [f32; 4],
     /// x: threshold; y: knee width (threshold × knee); z: 1 / (4 × knee width); w: scatter.
     pub bloom: [f32; 4],
@@ -1475,20 +1474,19 @@ impl PostProcess {
     }
 
     /// An inset's constants this frame, for a picture of `picture` pixels: the frame's grade at the inset's
-    /// `exposure` (1 where it isn't a positive number), its picture's pixel as the frame's, its scene filtered by
-    /// each pixel's footprint where `footprint` says one tap can't resolve it (M6 E2's 1.5×,
-    /// `inset::resolves_by_footprint`), and its `soft_backdrop`'s blur where the tier has soft backdrops (M5 L8),
-    /// none of the main view's focus.
+    /// `exposure` (1 where it isn't a positive number), its picture's pixel as the frame's, its scene read as
+    /// `read` says (M6 E2), and its `soft_backdrop`'s blur where the tier has soft backdrops (M5 L8), none of the
+    /// main view's focus.
     pub(crate) fn inset_uniforms(
         &self,
         exposure: f32,
         soft_backdrop: f32,
         picture: (u32, u32),
-        footprint: bool,
+        read: crate::inset::SceneRead,
     ) -> PostUniforms {
         let mut uniforms = *self.uniforms;
         uniforms.composite[0] = if exposure.is_finite() && exposure > 0.0 { exposure } else { 1.0 };
-        uniforms.composite[3] = if footprint { 1.0 } else { 0.0 };
+        uniforms.composite[3] = read.mode();
         let (width, height) = (picture.0.max(1) as f32, picture.1.max(1) as f32);
         uniforms.frame = [width / height, 1.0 / width, 1.0 / height, uniforms.frame[3]];
         let blur = if self.depth_of_field.insets { focus::backdrop_blur(soft_backdrop) } else { 0.0 };
@@ -1501,18 +1499,18 @@ impl PostProcess {
     }
 
     /// A cut-in's constants this frame (M5 L10): [`Self::inset_uniforms`], with `cutin`'s backdrop gradient and
-    /// its speed lines over the backdrop alone, for a picture of `size` pixels (filtered by `footprint` as an
-    /// inset's) whose backdrop's near side is `near`. The frame's own effects aren't a cut-in's: it draws only its
-    /// own lines, and no soft backdrop, whose pass would draw in place of its gradient.
+    /// its speed lines over the backdrop alone, for a picture of `size` pixels (its scene read as `read` says)
+    /// whose backdrop's near side is `near`. The frame's own effects aren't a cut-in's: it draws only its own
+    /// lines, and no soft backdrop, whose pass would draw in place of its gradient.
     pub(crate) fn cutin_uniforms(
         &self,
         exposure: f32,
         cutin: &crate::InsetCutIn,
         near: Vec3,
         size: (u32, u32),
-        footprint: bool,
+        read: crate::inset::SceneRead,
     ) -> PostUniforms {
-        let mut uniforms = self.inset_uniforms(exposure, 0.0, size, footprint);
+        let mut uniforms = self.inset_uniforms(exposure, 0.0, size, read);
         let finite = |value: Vec3| if value.is_finite() { value.max(Vec3::ZERO) } else { near };
         let effects = PostEffects {
             speed_lines: SpeedLines { coverage: EffectCoverage::WORLD, ..cutin.lines },

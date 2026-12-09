@@ -126,6 +126,10 @@ pub struct InsetSettings {
     /// A cut-in's scene's width and height over its picture's (M6 E2), apart from a showcase's: the cut-in is
     /// the fight's most-watched frame and draws every frame while it plays, so its price is its own.
     pub cutin_supersample: Supersample,
+    /// Whether a cut-in drawn at [`Supersample::One`] is filtered along its edges in its resolve (M6 E2): a
+    /// 3 × 3 neighbourhood a pixel, the cheap antialiasing a 1× cut-in has in place of a supersample. Off on
+    /// every tier; the sandbox's `--cutin-filter` prices it.
+    pub cutin_filter: bool,
 }
 
 impl Default for InsetSettings {
@@ -136,6 +140,7 @@ impl Default for InsetSettings {
             supersample: Supersample::Two,
             cutin_side: 1920,
             cutin_supersample: Supersample::Two,
+            cutin_filter: false,
         }
     }
 }
@@ -208,12 +213,37 @@ fn sizes(
     Some((picture, (supersample.scene_side(picture.0), supersample.scene_side(picture.1))))
 }
 
-/// Whether a resolve from a scene of `scene` pixels into a picture of `picture` can't be one bilinear tap at
-/// each pixel's center: the scene isn't the picture's size or twice it on both sides (M6 E2's 1.5×), so it
-/// takes the footprint's box.
-pub(crate) fn resolves_by_footprint(picture: (u32, u32), scene: (u32, u32)) -> bool {
-    let whole = |factor: u32| scene == (picture.0 * factor, picture.1 * factor);
-    !whole(1) && !whole(2)
+/// How an inset's resolve reads its scene at each picture pixel (M6 E2; post's `composite.w` there).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SceneRead {
+    /// One bilinear tap at the pixel's center: the scene's texel at 1×, the box of four at 2×.
+    Tap,
+    /// The box of every scene texel under the pixel's footprint, weighted by the area each covers: 1.5×.
+    Footprint,
+    /// A 1× cut-in's texel, filtered along its edges ([`InsetSettings::cutin_filter`]).
+    EdgeFiltered,
+}
+
+impl SceneRead {
+    /// From a scene of `scene` pixels for a picture of `picture`: one tap where the scene is the picture's size
+    /// or twice it on both sides, else the footprint's box; a cut-in at the picture's size, `filter`ed, filters.
+    pub(crate) fn of(picture: (u32, u32), scene: (u32, u32), filter: bool) -> Self {
+        let whole = |factor: u32| scene == (picture.0 * factor, picture.1 * factor);
+        match (whole(1), whole(2)) {
+            (true, _) if filter => Self::EdgeFiltered,
+            (true, _) | (_, true) => Self::Tap,
+            _ => Self::Footprint,
+        }
+    }
+
+    /// Its value in post's `composite.w`.
+    pub(crate) fn mode(self) -> f32 {
+        match self {
+            Self::Tap => 0.0,
+            Self::Footprint => 1.0,
+            Self::EdgeFiltered => 2.0,
+        }
+    }
 }
 
 fn bytes_per_pixel(format: wgpu::TextureFormat) -> u64 {
@@ -255,6 +285,8 @@ struct InsetTarget {
     inset: u16,
     picture_size: (u32, u32),
     scene_size: (u32, u32),
+    /// How its resolve reads its scene, from the sizes and, for a cut-in, the filter (M6 E2).
+    read: SceneRead,
     frame_uniforms: wgpu::Buffer,
     frame_groups: FrameBindGroups,
     character_prepass: CharacterPrepassTargets,
@@ -359,6 +391,7 @@ impl Insets {
             let target = &mut self.targets[index];
             target.live = true;
             target.fit(picture, scene, bindings);
+            target.read = SceneRead::of(picture, scene, view.cutin.is_some() && self.settings.cutin_filter);
         }
         self.targets.retain(|target| target.live);
 
@@ -524,6 +557,7 @@ impl InsetTarget {
             inset,
             picture_size: (1, 1),
             scene_size: (1, 1),
+            read: SceneRead::Tap,
             frame_uniforms,
             frame_groups,
             character_prepass,
@@ -637,12 +671,10 @@ impl InsetTarget {
         let camera = view.camera;
         self.view = ViewUniforms::new(&camera, self.scene_size, camera.proj * camera.view, [0.0; 2]);
         self.backdrop = if view.backdrop.is_finite() { view.backdrop.max(Vec3::ZERO) } else { Vec3::ZERO };
-        let footprint = resolves_by_footprint(self.picture_size, self.scene_size);
+        let (picture, read) = (self.picture_size, self.read);
         self.post_uniforms = match &view.cutin {
-            Some(cutin) => {
-                post.cutin_uniforms(view.exposure, cutin, self.backdrop, self.picture_size, footprint)
-            }
-            None => post.inset_uniforms(view.exposure, view.soft_backdrop, self.picture_size, footprint),
+            Some(cutin) => post.cutin_uniforms(view.exposure, cutin, self.backdrop, picture, read),
+            None => post.inset_uniforms(view.exposure, view.soft_backdrop, picture, read),
         };
     }
 }
@@ -750,7 +782,19 @@ mod tests {
         supersample: Supersample::One,
         cutin_side: 960,
         cutin_supersample: Supersample::One,
+        cutin_filter: false,
     };
+
+    /// The 1× filter (M6 E2) acts only where the scene is the picture's size: a supersampled cut-in reads its tap
+    /// or its footprint as before, filter or not.
+    #[test]
+    fn only_a_scene_at_the_pictures_size_is_filtered() {
+        assert_eq!(SceneRead::of((960, 540), (960, 540), true), SceneRead::EdgeFiltered);
+        assert_eq!(SceneRead::of((960, 540), (1920, 1080), true), SceneRead::Tap);
+        assert_eq!(SceneRead::of((960, 540), (1440, 810), true), SceneRead::Footprint);
+        let modes = [SceneRead::Tap, SceneRead::Footprint, SceneRead::EdgeFiltered].map(SceneRead::mode);
+        assert_eq!(modes, [0.0, 1.0, 2.0], "post.wgsl's `composite.w`");
+    }
 
     /// 1.5× (M6 E2) is exact where the picture's side is even and rounds up where it is odd, by integers alone,
     /// so every backend and call gets the same scene; only its sizes resolve by the footprint.
@@ -776,12 +820,14 @@ mod tests {
 
         // One tap resolves the whole multiples; 1.5× takes the footprint, and a side that rounded to a whole
         // multiple alone still does when the other didn't.
-        assert!(!resolves_by_footprint((960, 540), (960, 540)));
-        assert!(!resolves_by_footprint((960, 540), (1920, 1080)));
-        assert!(resolves_by_footprint((1920, 1080), (2880, 1620)));
-        assert!(resolves_by_footprint((63, 1), (95, 2)));
-        assert!(
-            !resolves_by_footprint((1, 1), (2, 2)),
+        let read = |picture, scene| SceneRead::of(picture, scene, false);
+        assert_eq!(read((960, 540), (960, 540)), SceneRead::Tap);
+        assert_eq!(read((960, 540), (1920, 1080)), SceneRead::Tap);
+        assert_eq!(read((1920, 1080), (2880, 1620)), SceneRead::Footprint);
+        assert_eq!(read((63, 1), (95, 2)), SceneRead::Footprint);
+        assert_eq!(
+            read((1, 1), (2, 2)),
+            SceneRead::Tap,
             "1.5× of one pixel rounds to two: one tap is its box"
         );
     }

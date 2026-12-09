@@ -2199,6 +2199,7 @@ mod tests {
                 (Supersample::Two, Supersample::Two),
                 "{id}: no MSAA, so an inset supersamples"
             );
+            assert!(!tier.inset.cutin_filter, "{id}: no 1× cut-in, so none filtered");
             assert_eq!(tier.resolution.base_scale(360), 1.0, "{id}");
             assert_eq!(tier.resolution.base_scale(1080), 1.0, "{id}: the bench's size");
         }

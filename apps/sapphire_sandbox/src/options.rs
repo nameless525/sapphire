@@ -70,6 +70,7 @@ Common options:
   --received-maps <0..4>    Received character shadows read from maps, not the tier's
   --inset-supersample 1|1.5|2 Insets' and cut-ins' supersample override
   --cutin-supersample 1|1.5|2 Cut-ins' supersample override, over --inset-supersample
+  --cutin-filter on|off     Whether a 1x cut-in is filtered along its edges (dev)
   --spring-interval <ticks> Ticks between the clothes' clearance solves, not the tier's
   --spring-close <meters>   Out to where the clothes' clearance solves every frame
   --spring-entry seed|chain|settle How springs enter: seeded, the chain solved, or settled
@@ -985,6 +986,9 @@ pub(crate) struct Options {
     /// `--cutin-supersample 1|1.5|2`: the cut-ins' alone (`InsetSettings::cutin_supersample`, M6 E2), over
     /// `--inset-supersample`'s.
     pub cutin_supersample: Option<Supersample>,
+    /// `--cutin-filter on|off` (`dev` builds, M6 E2): whether a cut-in drawn at 1× is filtered along its edges
+    /// (`InsetSettings::cutin_filter`), in place of the tier's, for E2's probe of the 1× arm.
+    pub cutin_filter: Option<bool>,
     /// `--cutins off`: the cues play no cut-in (M5 L10), as goldens from before them pin.
     pub cutins_off: bool,
     /// `--cutins full`: the cues' cut-ins drawn across the whole frame, whatever their panels' shapes.
@@ -1498,6 +1502,7 @@ impl Options {
                 supersample: self.inset_supersample.unwrap_or(tier.inset.supersample),
                 cutin_supersample: (self.cutin_supersample.or(self.inset_supersample))
                     .unwrap_or(tier.inset.cutin_supersample),
+                cutin_filter: self.cutin_filter.unwrap_or(tier.inset.cutin_filter),
                 ..tier.inset
             },
             foliage: FoliageSettings {
@@ -2949,6 +2954,18 @@ impl Options {
                         "--inset-supersample" => options.inset_supersample = Some(supersample),
                         _ => options.cutin_supersample = Some(supersample),
                     }
+                }
+                "--cutin-filter" => {
+                    if cfg!(not(feature = "dev")) {
+                        return Err(format!(
+                            "{name} prices a filter no tier ships, which only `dev` builds change (`--features dev`)"
+                        ));
+                    }
+                    options.cutin_filter = Some(match value(name)?.as_str() {
+                        "on" => true,
+                        "off" => false,
+                        other => return Err(format!("{name} expects on or off, got {other:?}")),
+                    });
                 }
                 "--cutin-library" => options.cutin_library = Some(PathBuf::from(value("--cutin-library")?)),
                 "--vfx" => {
@@ -5288,6 +5305,16 @@ mod tests {
         for wrong in ["3", "1.25", "half"] {
             assert!(parse(&["--inset-supersample", wrong]).is_err(), "{wrong}");
             assert!(parse(&["--cutin-supersample", wrong]).is_err(), "{wrong}");
+        }
+        // The 1× filter (M6 E2): the tier's, off everywhere, unless a `dev` build says.
+        assert!(!inset(&[], desktop).cutin_filter && !inset(&[], phone).cutin_filter);
+        let filtered = parse(&["--cutin-filter", "on"]);
+        if cfg!(feature = "dev") {
+            assert!(filtered.unwrap().0.render_settings(desktop).inset.cutin_filter);
+            assert!(!inset(&["--cutin-filter", "off"], desktop).cutin_filter);
+            assert!(parse(&["--cutin-filter", "yes"]).is_err());
+        } else {
+            assert!(filtered.unwrap_err().contains("dev"));
         }
 
         let fight = ["--bench", "1", "--arena", "--replay", "a"];

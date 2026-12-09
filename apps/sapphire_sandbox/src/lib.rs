@@ -597,7 +597,7 @@
 //!     in place of the tier's (M6 B9 and E2, `InsetSettings::supersample` and `cutin_supersample`: 2 on the
 //!     desktops, 1 on the phones), for E2's probe of the cut-in's cost; 1 on a desktop leaves an inset with no
 //!     antialiasing at all, and 1.5 resolves each pixel's footprint. `--cutin-supersample 1|1.5|2` sets the
-//!     cut-ins' alone, over it.
+//!     cut-ins' alone, over it, and `--cutin-filter on|off` (`dev` builds) filters a 1× cut-in along its edges.
 //!   - `--serial-passes`: submit each frame graph pass on its own and wait for the GPU after
 //!     it, logging each at debug level: a GPU crash or device loss then names its pass in the
 //!     log, even on drivers that report nothing. Slow; for debugging, and for timing each pass

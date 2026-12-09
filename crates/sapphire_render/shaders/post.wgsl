@@ -35,8 +35,9 @@
 // Mirrors `post::PostUniforms`.
 struct PostUniforms {
     // x: exposure multiplier; y: bloom intensity; z: LUT blend (0: A alone, 1: B alone);
-    // w: 1 when one tap can't read scene color at the pixel: in the frame's, it is smaller than the target
-    // (render scale below 1); in an inset's resolve, the scene is 1.5 times the picture (M6 E2).
+    // w: how scene color is read at the pixel: in the frame's, 1 when it is smaller than the target (render
+    // scale below 1), else 0; in an inset's resolve (M6 E2), 0 for one tap, 1 for the footprint's box (a scene
+    // 1.5 times the picture) and 2 for a cut-in's 1x scene filtered along its edges.
     composite: vec4<f32>,
     // x: threshold; y: knee width (threshold × knee); z: 1 / (4 × knee width); w: scatter.
     bloom: vec4<f32>,
@@ -454,11 +455,80 @@ fn inset_footprint(position: vec2<f32>) -> vec4<f32> {
     return sum / weights;
 }
 
+// The cut-in's 1x filter (M6 E2): a pixel acts only where its cross's compressed luma steps by more than an
+// eighth of its brightest, and by at least 1/32.
+const INSET_EDGE_RELATIVE: f32 = 0.125;
+const INSET_EDGE_FLOOR: f32 = 0.03125;
+
+// A texel's exposed luma compressed into [0, 1), where the 1x filter weighs steps as the eye does. The cut-in's
+// `gradient` at the pixel is added where the texel's mask shows the backdrop, as the resolve adds it.
+fn inset_luma(texel: vec4<f32>, gradient: vec3<f32>) -> f32 {
+    let light = clamp(texel.rgb + gradient * saturate(texel.a), vec3<f32>(0.0), vec3<f32>(COLOR_MAX));
+    let luma = dot(light, LUMA) * post.composite.x;
+    return luma / (1.0 + luma);
+}
+
+// A cut-in's scene at 1x, filtered along its edges (M6 E2, `InsetSettings::cutin_filter`): a 3 x 3 neighbourhood
+// read where the scene is the picture's size, so it has no supersample to antialias it. Where the cross's luma
+// steps (an edge), the pixel blends toward its neighbour across the edge, the more the further it stands from
+// its neighbourhood's mean: a staircase's step stands out and softens, while a long straight edge barely moves
+// and flat areas are left exact. No search along the edge, so a long, shallow stair keeps part of its steps.
+// Luma is read with the backdrop's `gradient` added by the mask, so a silhouette as dark as the clear colour
+// but not as the gradient over it is still an edge. The blend is in the compressed luma, each side weighted by
+// `1 / (1 + luma)` and the weights undone after, as temporal AA blends: a linear blend of an edge brighter than
+// white (a rim's glow, a blade's glint) stays white past the grade, so its stair would survive. It dims thin
+// features, by the same share at any brightness in the compressed luma: a dark line one pixel wide keeps about
+// three quarters of its contrast along a row or column and a little over half on a diagonal (0.19 and 0.28 for
+// a 0.05 line on 0.8), and a lone pixel (a glint) about half (1.1 for a 20 on 0.1).
+fn inset_edge_filtered(position: vec2<f32>, gradient: vec3<f32>) -> vec4<f32> {
+    let last = vec2<i32>(textureDimensions(texture0)) - 1;
+    let at = vec2<i32>(floor(position));
+    let center = inset_texel(at, last);
+    let north = inset_texel(at + vec2<i32>(0, -1), last);
+    let south = inset_texel(at + vec2<i32>(0, 1), last);
+    let west = inset_texel(at + vec2<i32>(-1, 0), last);
+    let east = inset_texel(at + vec2<i32>(1, 0), last);
+    let lc = inset_luma(center, gradient);
+    let ln = inset_luma(north, gradient);
+    let ls = inset_luma(south, gradient);
+    let lw = inset_luma(west, gradient);
+    let le = inset_luma(east, gradient);
+    let high = max(lc, max(max(ln, ls), max(lw, le)));
+    let contrast = high - min(lc, min(min(ln, ls), min(lw, le)));
+    if contrast < max(INSET_EDGE_FLOOR, high * INSET_EDGE_RELATIVE) {
+        return center;
+    }
+    let lnw = inset_luma(inset_texel(at + vec2<i32>(-1, -1), last), gradient);
+    let lne = inset_luma(inset_texel(at + vec2<i32>(1, -1), last), gradient);
+    let lsw = inset_luma(inset_texel(at + vec2<i32>(-1, 1), last), gradient);
+    let lse = inset_luma(inset_texel(at + vec2<i32>(1, 1), last), gradient);
+    // Which way the edge runs: the luma's second difference down the columns against along the rows.
+    let down = 2.0 * abs(ln + ls - 2.0 * lc) + abs(lnw + lsw - 2.0 * lw) + abs(lne + lse - 2.0 * le);
+    let along = 2.0 * abs(lw + le - 2.0 * lc) + abs(lnw + lne - 2.0 * ln) + abs(lsw + lse - 2.0 * ls);
+    let horizontal = down >= along;
+    // Across it, the side whose luma steps further from the pixel's.
+    let one = select(west, north, horizontal);
+    let other = select(east, south, horizontal);
+    let sides = vec2<f32>(select(lw, ln, horizontal), select(le, ls, horizontal));
+    let toward_one = abs(sides.x - lc) >= abs(sides.y - lc);
+    let across = select(other, one, toward_one);
+    let la = select(sides.y, sides.x, toward_one);
+    let mean = (2.0 * (ln + ls + lw + le) + lnw + lne + lsw + lse) / 12.0;
+    let stands = smoothstep(0.0, 1.0, saturate(abs(mean - lc) / contrast));
+    // Each side weighted by 1 / (1 + its luma), which is 1 less its compressed luma, and the weights undone. Past
+    // about 1.6e7 exposed luma both weights round to 0, so the sum is held off zero.
+    let share = 0.5 * stands * stands;
+    let near = (1.0 - lc) * (1.0 - share);
+    let far = (1.0 - la) * share;
+    return (center * near + across * far) / max(near + far, 1e-6);
+}
+
 // An inset's resolve (M3 U6, `sapphire_render::inset`): its scene, exposed by its own exposure (its
 // group 0's `composite.x`) and graded through the frame's LUTs, into its picture, which encodes on
 // write. No bloom, vignette or effects. Where the picture is as large as the scene or half as wide and
 // tall, a bilinear tap at each pixel's center is the scene's texel or the box of four under it; at 1.5 times
-// (`composite.w`, a uniform branch) the pixel's footprint is filtered instead.
+// the pixel's footprint is filtered instead, and a cut-in's 1x scene may be filtered along its edges
+// (`composite.w`, uniform branches).
 //
 // A cut-in's (M5 L10) adds its backdrop's gradient and draws speed lines over it, both weighted by the scene's
 // alpha, which is the frame's character mask: 1 where the clear shows, 0 on a character but for its glow, as
@@ -466,7 +536,13 @@ fn inset_footprint(position: vec2<f32>) -> vec4<f32> {
 @fragment
 fn fs_inset(in: FullscreenVaryings) -> @location(0) vec4<f32> {
     var scene: vec4<f32>;
-    if post.composite.w > 0.0 {
+    if post.composite.w > 1.5 {
+        var gradient = vec3<f32>(0.0);
+        if post.cutin.toward.z > 0.0 {
+            gradient = post.cutin.far.rgb * saturate(dot(in.uv - vec2<f32>(0.5), post.cutin.toward.xy) + 0.5);
+        }
+        scene = inset_edge_filtered(in.position.xy, gradient);
+    } else if post.composite.w > 0.0 {
         scene = inset_footprint(in.position.xy);
     } else {
         scene = textureSampleLevel(texture0, linear_clamp, in.uv, 0.0);

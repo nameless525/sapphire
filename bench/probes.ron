@@ -555,13 +555,14 @@
                 trace: true,
                 settles: ["J5"],
             ),
-            // E2: the cut-in's supersample, the desktops' 2 against 1 (`--inset-supersample`, M6 B9) and 1.5 (`half`,
-            // M6 E2, joined at the end so the first two keep their order), over the cut-in's ticks of M6 B5's fight
+            // E2: the cut-in's supersample, the desktops' 2 against 1 (`--inset-supersample`, M6 B9), then 1.5 (`half`)
+            // and 1 filtered along its edges (`filtered`, `--cutin-filter`, a `dev` switch as the prepared sandbox is),
+            // M6 E2's, joined at the end so the first two keep their order, over the cut-in's ticks of M6 B5's fight
             // that ships, as `fight-ships-cutin` reads them. The fight shows no showcase, so the flag prices the
             // cut-in's own field.
             (
                 name: "cutin-supersample",
-                about: "the fight that ships over its cut-in's ticks, the inset supersampled twice, once and 1.5 times",
+                about: "the fight that ships over its cut-in's ticks, the inset supersampled twice, once, 1.5 times, and once filtered",
                 args: [
                     "--arena", "--replay", "{replays}/district-ultimate.sreplay", "--party", "--time-of-day", "13",
                     "--mount", "zone_proving_hub", "--ambient", "on", "--hud", "live", "--cues", "--no-hot-reload",
@@ -574,6 +575,7 @@
                     (name: "twice", args: ["--inset-supersample", "2"]),
                     (name: "once", args: ["--inset-supersample", "1"]),
                     (name: "half", args: ["--inset-supersample", "1.5"]),
+                    (name: "filtered", args: ["--inset-supersample", "1", "--cutin-filter", "on"]),
                 ],
                 rows: ["cpu frame", "gpu frame", "gpu main", "gpu ui", "gpu post", "inset draws", "inset held bytes"],
                 settles: ["E2"],

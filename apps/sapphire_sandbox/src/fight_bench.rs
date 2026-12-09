@@ -1762,6 +1762,7 @@ mod tests {
                                 || arg.starts_with("--tree-proxies")
                                 || arg.starts_with("--darkness")
                                 || arg == "--beams"
+                                || arg == "--far-sheets"
                                 || arg == "--max-encoders"
                                 || arg == "--streamer-walk"
                                 || arg == "--raise-staging"

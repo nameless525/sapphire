@@ -309,6 +309,11 @@ pub(crate) struct Counted {
     pub precipitation_drops: u32,
     pub precipitation_passes: u32,
     pub precipitation_shelter_bytes: u64,
+    /// Hail, dust and the far sheets (M6 Y5, `RenderStats::precipitation`): the layers drawn, each one draw; the
+    /// far sheets past their drops, every layer's; and the pipelines built for it, 0 or 1.
+    pub precipitation_layers: u32,
+    pub precipitation_sheets: u32,
+    pub precipitation_pipelines: u32,
     /// The storm's sky (M6 Y4, `SkyStats`): 1 on a frame that drew the storm deck, the storm cells standing on its
     /// horizon, as many as the tier draws, and the sky's pipelines built so far (12 with the storm's for the plainest
     /// sky, 6 without).
@@ -585,6 +590,9 @@ impl Counted {
             precipitation_drops: render.precipitation.drops,
             precipitation_passes: render.precipitation.passes,
             precipitation_shelter_bytes: render.precipitation.shelter_bytes,
+            precipitation_layers: render.precipitation.layers,
+            precipitation_sheets: render.precipitation.sheets,
+            precipitation_pipelines: render.precipitation.pipelines,
             storm_deck: u32::from(render.sky.storm),
             storm_cells: render.sky.storm_cells,
             sky_pipelines: render.sky.pipelines,
@@ -828,7 +836,7 @@ const GROUPS: [&str; 24] = [
 /// the water's (M6 W3b, its waves M6 H1a, the sea's grid M6 H1b, running water M6 H3b), the foliage field's (M6 G2a)
 /// with the zone's cells on their way to it (M6 G2b) and its trees' casters (M6 G3), a zone's terrain's (M6 W13a),
 /// the fog's volumes (M6 V2) and eye adaptation's (M6 V4).
-pub(crate) static COUNT_ROWS: [CountRow; 297] = [
+pub(crate) static COUNT_ROWS: [CountRow; 300] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -1117,6 +1125,11 @@ pub(crate) static COUNT_ROWS: [CountRow; 297] = [
     row(EFFECTS, "precipitation drops", |c| u64::from(c.precipitation_drops)),
     row(EFFECTS, "precipitation passes", |c| u64::from(c.precipitation_passes)),
     row(EFFECTS, "precipitation shelter bytes", |c| c.precipitation_shelter_bytes),
+    // Storm precipitation (M6 Y5): the layers drawn, the far sheets behind their drops and the one pipeline, which
+    // the `storm-precipitation` probe reads.
+    row(EFFECTS, "precipitation layers", |c| u64::from(c.precipitation_layers)),
+    row(EFFECTS, "precipitation sheets", |c| u64::from(c.precipitation_sheets)),
+    row(EFFECTS, "precipitation pipelines", |c| u64::from(c.precipitation_pipelines)),
     // Rain on surfaces (M6 W7): the ring layers a puddle walked, whether walls streaked and whether the wet frame
     // read a shelter map, which the `ripples` probe reads.
     row(EFFECTS, "wet ring layers", |c| u64::from(c.wet_ring_layers)),

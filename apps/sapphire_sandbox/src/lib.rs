@@ -325,7 +325,7 @@
 //!   Off, the frame before it exactly: older scenes whose weather rains pin it, and the `precipitation` probe's arm.
 //! - `--precipitation-kinds all|rain-snow`: which kinds fall and how (M6 Y5). `all`, the default, draws hail and
 //!   dust, the tier's far sheets and its curl; `rain-snow` is W6's draw to the instruction: older scenes that rain
-//!   or snow pin it.
+//!   or snow pin it, and the `storm-precipitation` probe's arm. `--far-sheets off` (`dev` builds) draws no sheet.
 //! - `--wet-characters on|off`: whether the weather wets the characters, dusts them with snow and soaks them below
 //!   a waterline, on by default (M6 W9). Off, every character dry, the frame before it exactly: older scenes whose
 //!   weather falls on a character pin it. The branch stays compiled in; `--measure-no-wet-characters` compiles it

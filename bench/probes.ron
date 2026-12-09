@@ -2028,6 +2028,62 @@
                 rows: ["render", "cpu frame", "gpu frame", "gpu main", "gpu effects"],
                 settles: ["V9"],
             ),
+            // Y5: storm precipitation's price, on `nature-rain`'s blizzard and sandstorm arms by their exact arguments
+            // (the tool's state over the plan's rain), on every tier: two runs, since a round's seven arms would pass
+            // a sitting (`b9_probes.sh --runs 'storm-precipitation*'`). `all` is the shipping draw: hail and dust,
+            // the tier's far sheets (3, 3, 2 and 1) and its curl; `rain-snow` (`--precipitation-kinds rain-snow`) is
+            // W6's draw to the instruction, so the blizzard falls as W6's snow and the sandstorm draws nothing;
+            // `sheets-off` (`--far-sheets off`, dev builds) is `all` without the sheets; the blizzard's `off`
+            // (`--precipitation off`) draws nothing at all, and also turns off the shelter map and W9's snow on the
+            // characters, so the phones' blizzard figure is an upper bound on Y5's cost. Under temporal AA the drops and sheets draw in a pass of
+            // their own (`gpu precipitation`, the whole cost, read in `all`); on the phones in the main pass, so the
+            // whole cost is a difference of `gpu main`: the blizzard's `all` less its `off`, the sandstorm's `all`
+            // less its `rain-snow`. The kill line (Y5's row): any tier's whole cost over 1.5 times its precipitation
+            // rows together (spec §3.3: 0.25, 0.25, 0.3 and 0.25 ms, W6's proposal, plus the far sheets and curl's
+            // 0.10, 0.08, 0.08 and 0.05; the line at 0.525, 0.495, 0.57 and 0.45 ms), in either run; Y5's own share is `all` less
+            // `rain-snow` in the blizzard, against 1.5 times its row alone. `Q_COUNTS=1` walks read `precipitation
+            // drops`, `precipitation sheets`, `precipitation layers` and `precipitation pipelines`.
+            (
+                name: "storm-precipitation-blizzard",
+                about: "the nature walk's first half in the blizzard, Y5's draw against W6's, without its sheets and without any (off also drops the shelter and W9's snow: an upper bound)",
+                args: [
+                    "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
+                    "off", "--weather-state", "blizzard",
+                ],
+                frames: Count(3800),
+                read: [Cpu, Gpu, Counts],
+                variants: [
+                    (name: "all", args: []),
+                    (name: "rain-snow", args: ["--precipitation-kinds", "rain-snow"]),
+                    (name: "sheets-off", args: ["--far-sheets", "off"]),
+                    (name: "off", args: ["--precipitation", "off"]),
+                ],
+                rows: [
+                    "gpu frame", "gpu precipitation", "gpu main", "precipitation drops", "precipitation sheets",
+                    "precipitation layers", "precipitation pipelines",
+                ],
+                settles: ["Y5"],
+            ),
+            (
+                name: "storm-precipitation-sandstorm",
+                about: "the nature walk's first half in the sandstorm, Y5's draw against W6's (none) and without its sheets",
+                args: [
+                    "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
+                    "off", "--weather-state", "sandstorm",
+                ],
+                frames: Count(3800),
+                read: [Cpu, Gpu, Counts],
+                variants: [
+                    (name: "all", args: []),
+                    (name: "rain-snow", args: ["--precipitation-kinds", "rain-snow"]),
+                    (name: "sheets-off", args: ["--far-sheets", "off"]),
+                ],
+                rows: [
+                    "gpu frame", "gpu precipitation", "gpu main", "precipitation drops", "precipitation sheets",
+                    "precipitation layers", "precipitation pipelines",
+                ],
+                settles: ["Y5"],
+            ),
         ],
     ),
 )

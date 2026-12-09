@@ -131,6 +131,7 @@ Measuring the character pixel (dev builds; never a shipping look):
   --fog-volumes 0|4|most         A zone's fog volumes a frame: none, four, or the tier's (most)
   --ripples on|off               Rain's rings in puddles, or none (the tier's: on)
   --darkness on|off              Fog volumes' darkness, its lifting lights and the carried light (on)
+  --far-sheets on|off            The weather's far sheets behind its drops (the tier's: on), or none
 
 The texture streamer's CPU (dev builds; M6 J4):
   --streamer-walk all|skip       Walk every texture a frame, or skip the idle ones (skip)
@@ -901,6 +902,10 @@ pub(crate) struct Options {
     /// `Scene::set_ambient_life`), and `cap` lays the tier's whole `ambient_motes` of whatever kinds play, the
     /// `ambient-life` probe's arms that price its motes. `on`, the default, lays what the zone's ambience names.
     pub ambience: AmbienceArm,
+    /// `--far-sheets on|off` (`dev` builds): `off` draws no far sheet behind the weather's drops (M6 Y5,
+    /// `PrecipitationSettings::far_sheets` at 0), the arm the `storm-precipitation` probe prices the tier's sheets
+    /// against; `on` is the tier's, the default.
+    pub far_sheets_off: bool,
     /// `--character-shadows own`: characters receive no other character's shadow (M5 L12), each
     /// casting only onto the world, for comparisons. `--character-shadows others`, the tier's, is
     /// the default.
@@ -1530,6 +1535,7 @@ impl Options {
                 ..tier.rain_surfaces
             },
             precipitation: PrecipitationSettings {
+                far_sheets: if self.far_sheets_off { 0 } else { tier.precipitation.far_sheets },
                 kinds: self.precipitation_kinds.unwrap_or(tier.precipitation.kinds),
                 ..tier.precipitation
             },
@@ -2800,6 +2806,19 @@ impl Options {
                             .find(|upscaler| upscaler.name() == which)
                             .ok_or_else(|| format!("{name} expects taau or metal-fx, got {which:?}"))?,
                     );
+                }
+                "--far-sheets" => {
+                    if cfg!(not(feature = "dev")) {
+                        return Err(format!(
+                            "{name} prices the weather's far sheets against none, which only `dev` builds measure \
+                             (`--features dev`)"
+                        ));
+                    }
+                    options.far_sheets_off = match value(name)?.as_str() {
+                        "on" => false,
+                        "off" => true,
+                        other => return Err(format!("{name} expects on or off, got {other:?}")),
+                    };
                 }
                 "--far-proxies" => {
                     if cfg!(not(feature = "dev")) {
@@ -6549,12 +6568,12 @@ mod tests {
     /// J6b's `--draw-list`, G2a's `--foliage-field`, W13a's `--terrain`, E4's `--probe-show`, G3's `--tree-proxies`,
     /// J7b's `--far-proxies`, N4b's `--effect-sheets`, N5's `--effect-terms`, N8b's `--stateless`, V2's
     /// `--fog-volumes`, W7's `--ripples`, N10's `--effects-heavy`, N6's `--vfx-ribbons`, H3b's `--river-flow`,
-    /// V3's `--darkness`, V10's `--beams` and V9's `--ambience`)
+    /// V3's `--darkness`, V10's `--beams`, V9's `--ambience` and Y5's `--far-sheets`)
     /// sets its one switch in a dev build, the default is the shipping pixel, and a build without `dev` refuses them
     /// all.
     #[test]
     fn each_measure_flag_sets_its_one_switch_in_dev_builds_alone() {
-        let flags: [&[&str]; 40] = [
+        let flags: [&[&str]; 41] = [
             &["--measure-no-rim"],
             &["--measure-no-local-lights"],
             &["--measure-light-cap", "8"],
@@ -6605,6 +6624,7 @@ mod tests {
             &["--darkness", "off"],
             &["--beams", "off"],
             &["--ambience", "off"],
+            &["--far-sheets", "off"],
         ];
         let (plain, _) = parse(&[]).expect("no flags");
         assert!(
@@ -6638,6 +6658,7 @@ mod tests {
                 && !plain.darkness_off
                 && plain.beams.is_none()
                 && plain.ambience == AmbienceArm::On
+                && !plain.far_sheets_off
         );
         assert!(
             plain.render_settings_quietly(RenderSettings::default()).probe_cell_classes,
@@ -6681,7 +6702,8 @@ mod tests {
                 + usize::from(options.river_still)
                 + usize::from(options.darkness_off)
                 + usize::from(options.beams == Some(false))
-                + usize::from(options.ambience != AmbienceArm::On);
+                + usize::from(options.ambience != AmbienceArm::On)
+                + usize::from(options.far_sheets_off);
             // The terms are laid on the sheets' map, which their flag needs.
             assert_eq!(on, 1 + usize::from(options.effect_terms), "{flag:?} sets one thing");
         }

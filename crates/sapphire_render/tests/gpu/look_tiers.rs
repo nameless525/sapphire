@@ -421,6 +421,87 @@ fn the_edge_upscaler_beats_bilinear_at_each_phone_floor() {
     }
 }
 
+/// MetalFX's spatial scaler against the edge upscaler and bilinear (M6 W17b's spike, the W17 row's kill line), at
+/// each phone tier's floor and its own scale, on the slanted line and the two-tone edge, each with the tier's
+/// sharpen after it. The row's "equal line contrast" is MetalFX's contrast within 0.01 of the edge upscaler's or
+/// above it at every scale, with its line's strength inside the look test's 0.95 to 1.05; the test prints the
+/// table, MetalFX's without the sharpen beside it, and the reading, and holds what it read on an M5 Max (Metal,
+/// 2026-12-09, the spike's note has the table): MetalFX keeps the lines' width and beats bilinear on every gate the
+/// edge upscaler's own test holds, and its contrast is the edge upscaler's or more. Skips with a line on a device
+/// without MetalFX's spatial scaler (the renderer draws the edge upscaler there).
+#[test]
+#[ignore = "needs a GPU"]
+fn metal_fx_spatial_against_the_edge_upscaler_at_each_phone_floor() {
+    let gpu = gpu();
+    if !gpu.caps().metal_fx.spatial {
+        eprintln!("{}: no MetalFX spatial scaler, nothing to measure", gpu.caps().adapter.name);
+        return;
+    }
+    let table = TierTable::shipped();
+    let mut equal = true;
+    for id in [TierId::MobileHigh, TierId::MobileLow] {
+        let tier = table.get(id);
+        let size = output(id);
+        let settings = tier.render_settings();
+        let Upscaler::Edge { sharpen } = settings.upscaler else { panic!("{id} ships the edge upscaler") };
+        let mut edge = Shot::new(&gpu, tier);
+        let mut metal_fx =
+            Shot::with(&gpu, tier, RenderSettings { upscaler: Upscaler::MetalFx { sharpen }, ..settings });
+        let mut unsharpened =
+            Shot::with(&gpu, tier, RenderSettings { upscaler: Upscaler::MetalFx { sharpen: 0 }, ..settings });
+        let mut bilinear =
+            Shot::with(&gpu, tier, RenderSettings { upscaler: Upscaler::Bilinear, ..settings });
+        let reference = edge.render(&gpu, 1.0, 2);
+        let at_one = Look::of(&reference, size);
+        for (name, scale) in scales(tier, size.1).into_iter().filter(|(name, _)| *name != "scale 1") {
+            let pixels = [&mut edge, &mut metal_fx, &mut bilinear, &mut unsharpened]
+                .map(|shot| shot.render(&gpu, scale, 2));
+            let stats = metal_fx.renderer.stats().post;
+            assert!(
+                stats.upscale
+                    && stats.upscaler == Upscaler::MetalFx { sharpen }
+                    && stats.metal_fx_scalers > 0,
+                "{id} at {name}: MetalFX drew ({stats:?})"
+            );
+            let [sharp, fx, soft, plain] = pixels.each_ref().map(|pixels| Look::of(pixels, size));
+            let [sharp_error, fx_error, soft_error, plain_error] =
+                pixels.each_ref().map(|pixels| line_error(pixels, &reference, size));
+            let contrast = |look: &Look| look.lines.contrast() / at_one.lines.contrast();
+            let strength = |look: &Look| look.lines.strength / at_one.lines.strength;
+            eprintln!(
+                "{id} at {name} ({scale:.3}): MetalFX / edge / bilinear: line strength {:.3} / {:.3} / {:.3}, \
+                 contrast {:.3} / {:.3} / {:.3}, error {fx_error:.4} / {sharp_error:.4} / {soft_error:.4}; two-tone \
+                 edge {:.2} / {:.2} / {:.2} px; MetalFX unsharpened: strength {:.3}, contrast {:.3}, error \
+                 {plain_error:.4}, edge {:.2} px",
+                strength(&fx),
+                strength(&sharp),
+                strength(&soft),
+                contrast(&fx),
+                contrast(&sharp),
+                contrast(&soft),
+                fx.edge_width,
+                sharp.edge_width,
+                soft.edge_width,
+                strength(&plain),
+                contrast(&plain),
+                plain.edge_width,
+            );
+            let what = format!("{id} at {name}: {fx:?} against {sharp:?}");
+            // The look test's gates against bilinear, as the edge upscaler's own test holds them.
+            assert!((0.95..1.05).contains(&strength(&fx)), "{what}");
+            assert!(contrast(&fx) > contrast(&soft) + 0.03, "{what}: contrast against bilinear");
+            assert!(fx.edge_width < 0.85 * soft.edge_width, "{what}: two-tone edge against bilinear");
+            assert!(fx_error < 0.9 * soft_error, "{what}: {fx_error} against bilinear's {soft_error}");
+            equal &= contrast(&fx) >= contrast(&sharp) - 0.01;
+        }
+    }
+    eprintln!(
+        "the kill line's reading: MetalFX {} the edge upscaler's line contrast at every phone floor",
+        if equal { "keeps" } else { "falls short of" }
+    );
+    assert!(equal, "MetalFX's line contrast fell below the edge upscaler's: the kill line's reading changed");
+}
+
 /// Each tier at each of its scales, against itself at scale 1 and at its own scale. Measured on an
 /// Apple M5 (Metal), 2026-11-10 (the phones' bilinear upscale, in brackets) and 2026-11-14 (their edge
 /// upscaler, M5 L14), in output pixels, held still (the line is 5.5 px at 1080 rows and 5.96 at 1170;
@@ -497,14 +578,26 @@ fn lines_and_two_tone_edges_hold_at_every_tier_and_scale() {
 /// Each shipped tier's thermal ladder walked down to its deepest rung short of a tier and back up
 /// (M4 T2), on one renderer, as `Quality::follow_heat` moves it: every rung's passes shed in place
 /// and its scale under the tier's own, so no step builds a pipeline on the frame, GTAO's textures go
-/// with it and come back, and nothing draws invalidly.
+/// with it and come back, and nothing draws invalidly. The phones walk it again with MetalFX's spatial
+/// scaler in their edge upscale's place where the device has it (M6 W17b's arm), which makes a scaler
+/// the first frame at each rung's scale but builds no pipeline.
 #[test]
 #[ignore = "needs a GPU"]
 fn the_ladder_walks_down_and_back_without_building_on_the_frame() {
     let gpu = gpu();
     let table = TierTable::shipped();
-    for tier in table.tiers() {
-        let mut shot = Shot::new(&gpu, tier);
+    let spatial = gpu.caps().metal_fx.spatial;
+    let arms = table.tiers().iter().flat_map(|tier| {
+        let settings = tier.render_settings();
+        let metal_fx = match settings.upscaler {
+            Upscaler::Edge { sharpen } if spatial => Some(Upscaler::MetalFx { sharpen }),
+            _ => None,
+        };
+        let metal_fx = metal_fx.map(|upscaler| (tier, RenderSettings { upscaler, ..settings }));
+        [(tier, settings)].into_iter().chain(metal_fx)
+    });
+    for (tier, settings) in arms {
+        let mut shot = Shot::with(&gpu, tier, settings);
         let base = tier.resolution.base_scale(output(tier.id).1);
         let frames = if tier.antialiasing.temporal { 3 } else { 2 };
         shot.render(&gpu, base, frames);
@@ -515,7 +608,10 @@ fn the_ladder_walks_down_and_back_without_building_on_the_frame() {
             shot.renderer.set_rung_lod_bias(state.lod_bias).expect("every shipped rung's bias is in range");
             shot.render(&gpu, state.scale * base, frames);
             let stats = shot.renderer.stats();
-            let what = format!("{} at rung {depth} ({}, scale {})", tier.id, state.shed, state.scale);
+            let what = format!(
+                "{} with {:?} at rung {depth} ({}, scale {})",
+                tier.id, settings.upscaler, state.shed, state.scale
+            );
             assert_eq!(
                 (stats.pipelines.frame_thread_builds, stats.pipelines.hitches()),
                 (0, 0),

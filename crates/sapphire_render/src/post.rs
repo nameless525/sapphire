@@ -278,9 +278,9 @@
 //! - **Mobile-Low:** the chain starts at ½ of the scene, and the tier's render scale (M1 R6)
 //!   already puts the scene at about half the output, so the prefilter covers a sixteenth of
 //!   the output's pixels. Starting at ¼ of the scene as well waits for device measurements.
-//! - **The platforms' own spatial upscalers** (MetalFX spatial and the like), in the edge upscaler's
-//!   place where a device has one, once devices can measure them against it (M5 L14 built the edge
-//!   upscaler alone).
+//! - **The platforms' own spatial upscalers** in the edge upscaler's place where a device has one, once
+//!   devices can measure them against it. M6 W17b built MetalFX's spatial scaler as a dev arm
+//!   ([`Upscaler::MetalFx`]) for the timed sitting and a phone's session to price.
 //! - **Bloom at the scene's size under TAA upsampling:** the chain now starts at half the
 //!   output's size; starting it at half the scene's would save the 4K case its biggest levels,
 //!   and keep the bloom's and the diffusion's share of the frame the same at 4K as at 1080p.
@@ -314,6 +314,7 @@ use std::num::NonZeroU64;
 use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
 use sapphire_look::Dichromacy;
+use sapphire_rhi::metal_fx::{MetalFxError, ScalerTexture, SpatialScaler, SpatialScalerDesc};
 use sapphire_rhi::{GpuContext, TransientDesc, wgpu};
 
 use crate::color_vision::ColorVisionDraw;
@@ -325,7 +326,7 @@ use crate::pipeline_builds::PipelineBuilds;
 use crate::pipelines::SCENE_COLOR_FORMAT;
 use crate::shader_builds::Step;
 use crate::shaders::{BuildOn, ShaderSources};
-use crate::{CameraData, RenderError, bind_cache};
+use crate::{CameraData, RenderError, UpscalerFallback, bind_cache};
 pub(crate) use effects::{COLOR_EFFECTS_CONSTANT, GpuEffects, LENS_EFFECTS_CONSTANT, RADIAL_TAPS_CONSTANT};
 pub use effects::{DrawnEffects, MAX_RADIAL_BLUR_TAPS, PostEffectSettings};
 use focus::FocusPass;
@@ -348,7 +349,8 @@ use shafts::{ShaftFrame, ShaftPass};
 use upscale::UpscalePass;
 pub(crate) use upscale::UpscaleUniforms;
 pub use upscale::{
-    EDGE_PASS as UPSCALE_EDGE_PASS, PASSES as UPSCALE_PASSES, SHARPEN_PASS as UPSCALE_SHARPEN_PASS, Upscaler,
+    EDGE_PASS as UPSCALE_EDGE_PASS, METAL_FX_PASS as UPSCALE_METAL_FX_PASS, PASSES as UPSCALE_PASSES,
+    SHARPEN_PASS as UPSCALE_SHARPEN_PASS, Upscaler,
 };
 pub use variants::PostVariants;
 use variants::{Builder, Modules, Pipelines, Slot};
@@ -535,6 +537,18 @@ pub struct PostStats {
     /// The frame was drawn below render scale 1 on a tier that upscales along edges (M5 L14, [`Upscaler`]): the
     /// fused pass wrote the scene's size and the upscale and sharpen took it to the target's.
     pub upscale: bool,
+    /// The upscaler a frame below scale 1 draws (M6 W17b): the settings' own, or the edge upscaler in MetalFX's
+    /// spatial scaler's place on a device without it ([`Self::upscaler_fallback`]).
+    pub upscaler: Upscaler,
+    /// Why the MetalFX spatial scaler asked for isn't the upscaler that draws (M6 W17b).
+    pub upscaler_fallback: Option<UpscalerFallback>,
+    /// MetalFX spatial scalers made since the renderer was (M6 W17b): one a scene size, the first frame drawn at
+    /// it. Each is made on the frame (R9).
+    pub metal_fx_scalers: u32,
+    /// The device memory MetalFX's last spatial scaler took as it was made (`MTLDevice.currentAllocatedSize`'s
+    /// step), in bytes, and the CPU time its making took, in microseconds.
+    pub metal_fx_bytes: u64,
+    pub metal_fx_creation_us: u64,
     /// Light shafts drew (M5 L13, [`LightShafts`]): the mask and the march ran, and bloom's top up level added them.
     pub shafts: bool,
     /// Post's pipelines built so far, of 16 variants and the inset's, color vision's, depth of
@@ -602,8 +616,12 @@ pub(crate) struct PostProcess {
     /// How a frame smaller than the target reaches it (M5 L14): bilinear in the fused pass, or the upscale and
     /// sharpen after it.
     upscaler: Upscaler,
-    /// The upscaler's constants and their group 0: only on a tier that upscales along edges.
+    /// Why `upscaler` isn't what the settings asked for (M6 W17b): MetalFX's spatial scaler on a device without.
+    upscaler_fallback: Option<UpscalerFallback>,
+    /// The upscaler's constants and their group 0: only on a tier that upscales along edges, or MetalFX's arm.
     upscale: Option<UpscaleGroup>,
+    /// MetalFX's spatial scalers and their output (M6 W17b): only under its arm.
+    metal_fx: Option<Box<MetalFxSpatial>>,
     /// Light shafts' constants and their group 0 (M5 L13): only on a tier that has them.
     shafts: Option<ShaftGroup>,
     /// The shafts the last prepared frame draws, where the tier has them, they aren't shed, the key asks and bloom
@@ -645,6 +663,141 @@ impl RebuiltPipelines {
 struct UpscaleGroup {
     buffer: wgpu::Buffer,
     shared: wgpu::BindGroup,
+}
+
+/// MetalFX's spatial scaler in the edge upscale's place (M6 W17b, [`Upscaler::MetalFx`]): a scaler for each scene
+/// size frames have drawn at, and the persistent output they all write, at the target's size and format.
+#[derive(Debug)]
+struct MetalFxSpatial {
+    /// Made for the output's size; the oldest goes past [`MetalFxSpatial::KEPT`].
+    scalers: Vec<SpatialScaler>,
+    /// Scene sizes MetalFX refused at this output size: the fused pass's bilinear read draws them.
+    refused: Vec<(u32, u32)>,
+    output: Option<MetalFxOutput>,
+    /// The output was made for a frame that never ran, so the next clears it.
+    unclear: bool,
+    /// This frame's graph clears the output.
+    clearing: bool,
+    made: u32,
+    cost: sapphire_rhi::metal_fx::ScalerCost,
+}
+
+/// MetalFX's output, which only raw code writes: wgpu clears it once before, as it can't see MetalFX's writes and
+/// would otherwise clear it before the sharpen reads it (`sapphire_rhi::metal_fx`).
+#[derive(Debug)]
+struct MetalFxOutput {
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+}
+
+impl MetalFxSpatial {
+    /// The scalers kept, past which the oldest goes: a phone's own scale, the ladder's rungs and its floor.
+    const KEPT: usize = 6;
+    /// What MetalFX's input is made with: the fused pass's output, a frame graph transient of the target's
+    /// format.
+    const INPUT: wgpu::TextureUsages =
+        wgpu::TextureUsages::RENDER_ATTACHMENT.union(wgpu::TextureUsages::TEXTURE_BINDING);
+    /// What its output is made with: a render target, which MetalFX writes, and sampled by the sharpen.
+    const OUTPUT: wgpu::TextureUsages = Self::INPUT;
+
+    fn new() -> Self {
+        Self {
+            scalers: Vec::new(),
+            refused: Vec::new(),
+            output: None,
+            unclear: false,
+            clearing: false,
+            made: 0,
+            cost: Default::default(),
+        }
+    }
+
+    /// Whether a frame from `input` to `output` has its scaler and output made ([`Self::ready`]).
+    fn drawable(&self, input: (u32, u32), output: (u32, u32)) -> bool {
+        let sized =
+            self.output.as_ref().is_some_and(|made| (made.texture.width(), made.texture.height()) == output);
+        sized && self.scalers.iter().any(|scaler| scaler.desc().input_size == input)
+    }
+
+    /// Readies a scaler from `input` to `output` in `format` and the output it writes, making what isn't made:
+    /// false where MetalFX refuses the sizes.
+    fn ready(
+        &mut self,
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        input: (u32, u32),
+        output: (u32, u32),
+    ) -> bool {
+        let size = |made: &MetalFxOutput| (made.texture.width(), made.texture.height());
+        let sized = self.output.as_ref().is_some_and(|made| size(made) == output);
+        if !sized {
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("metal fx upscale"),
+                size: wgpu::Extent3d { width: output.0, height: output.1, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: Self::OUTPUT,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&Default::default());
+            self.output = Some(MetalFxOutput { texture, view });
+            self.scalers.clear();
+            self.refused.clear();
+            self.unclear = true;
+        }
+        if self.refused.contains(&input) {
+            return false;
+        }
+        if self.scalers.iter().any(|scaler| scaler.desc().input_size == input) {
+            return true;
+        }
+        let desc = SpatialScalerDesc {
+            input_size: input,
+            output_size: output,
+            color: ScalerTexture { format, usage: Self::INPUT },
+            output: ScalerTexture { format, usage: Self::OUTPUT },
+        };
+        match SpatialScaler::new(device, &desc) {
+            Ok(scaler) => {
+                (self.made, self.cost) = (self.made + 1, scaler.cost());
+                tracing::debug!(
+                    target: crate::LOG_TARGET,
+                    ?input,
+                    ?output,
+                    creation = ?scaler.cost().creation,
+                    bytes = scaler.cost().bytes,
+                    "made a MetalFX spatial scaler"
+                );
+                if self.scalers.len() == Self::KEPT {
+                    self.scalers.remove(0);
+                }
+                self.scalers.push(scaler);
+                true
+            }
+            Err(error) => {
+                tracing::warn!(
+                    target: crate::LOG_TARGET,
+                    %error,
+                    ?input,
+                    ?output,
+                    "MetalFX refused a spatial scaler: frames at this size upscale bilinearly"
+                );
+                self.refused.push(input);
+                false
+            }
+        }
+    }
+}
+
+/// Logs a frame MetalFX's spatial scaler couldn't encode, once a process: its textures are the ones it was made
+/// for, so this is a bug.
+fn report_encode(error: &MetalFxError) {
+    static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        tracing::error!(target: crate::LOG_TARGET, %error, "MetalFX couldn't upscale a frame: the sharpen reads its last");
+    }
 }
 
 /// Light shafts' constants buffer and the group 0 that binds it with post's own (M5 L13).
@@ -952,16 +1105,27 @@ impl PostProcess {
             effects,
             builds: builds.clone(),
         };
+        // MetalFX's spatial scaler (M6 W17b) only where the device runs it: elsewhere the edge upscaler with its
+        // sharpen, and the stats say why. Warned once a process: the device's caps don't change.
+        let (upscaler, upscaler_fallback) = upscaler.on(gpu.caps().metal_fx.spatial);
+        static UPSCALER_WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if upscaler_fallback.is_some() && !UPSCALER_WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            tracing::warn!(
+                target: crate::LOG_TARGET,
+                adapter = %gpu.caps().adapter.name,
+                "the device has no MetalFX spatial scaler: the edge upscaler draws in its place"
+            );
+        }
         let module = Modules::new(device, sources, half_upscale && upscaler.edge());
         let bloom_levels = bloom_levels.min(MAX_BLOOM_LEVELS);
         let mut pipelines = Pipelines::default();
         // The upscaler's with the variants: a phone's frames are below scale 1 from the first (`upscale`).
-        let upscaling = UpscalePass::ALL.map(Slot::Upscale).into_iter().filter(|_| upscaler.edge());
+        let upscaling = upscaler.passes().iter().map(|&pass| Slot::Upscale(pass));
         // Light shafts' with them (M5 L13): the frame a key's strength first rises from zero builds nothing.
         let shafting = ShaftPass::ALL.map(Slot::Shafts).into_iter().filter(|_| shafts);
         let slots = Slot::within(variants, bloom_levels).chain(upscaling).chain(shafting);
         let built = pipelines.build_all(&builder, &module, slots, BuildOn::Jobs);
-        let upscale = upscaler.edge().then(|| {
+        let upscale = upscaler.passes_after().then(|| {
             let buffer = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("upscale uniforms"),
                 size: size_of::<UpscaleUniforms>() as u64,
@@ -1078,7 +1242,9 @@ impl PostProcess {
             bends: false,
             distorting: false,
             upscaler,
+            upscaler_fallback,
             upscale,
+            metal_fx: matches!(upscaler, Upscaler::MetalFx { .. }).then(|| Box::new(MetalFxSpatial::new())),
             shafts,
             shaft_frame: None,
             shed_shafts: false,
@@ -1185,7 +1351,7 @@ impl PostProcess {
         let drawable: Vec<Slot> = Slot::within(PostVariants::ALL, self.bloom_levels)
             .chain(Slot::others().filter(|slot| {
                 let shafts = self.shafts.is_some();
-                slot.drawable_with(self.depth_of_field, self.distortion, self.upscaler.edge(), shafts)
+                slot.drawable_with(self.depth_of_field, self.distortion, self.upscaler, shafts)
             }))
             .collect();
         let carried = held.slots.iter().copied().filter(|slot| drawable.contains(slot));
@@ -1502,10 +1668,37 @@ impl PostProcess {
     /// that upscales along edges, while the sizes differ, which they do below render scale 1 without temporal AA
     /// (whose resolve gives post the target's size). Then the fused pass writes `input`'s size, so its constants
     /// are for that size ([`Self::uniforms`] with `upsample` false and `input`). Decided as the frame records, so
-    /// a frame whose render scale changed after its `prepare` upscales at the scale it draws at.
+    /// a frame whose render scale changed after its `prepare` upscales at the scale it draws at. Under MetalFX's
+    /// arm (M6 W17b) only once [`Self::ready_upscale`] made its scaler for the sizes: at sizes MetalFX refuses,
+    /// the fused pass reads the scene bilinearly into the target, as without an upscaler.
     pub(crate) fn upscales(&self, input: (u32, u32), output: (u32, u32)) -> bool {
-        let built = UpscalePass::ALL.iter().all(|&pass| self.pipelines.get(Slot::Upscale(pass)).is_some());
-        self.upscale.is_some() && input != output && built
+        let built =
+            self.upscaler.passes().iter().all(|&pass| self.pipelines.get(Slot::Upscale(pass)).is_some());
+        let metal_fx = self.metal_fx.as_ref().is_none_or(|metal_fx| metal_fx.drawable(input, output));
+        self.upscale.is_some() && input != output && built && metal_fx
+    }
+
+    /// [`Self::upscales`], having made what MetalFX's arm needs for the sizes first (M6 W17b): the renderer calls
+    /// it before it chooses post's constants, so they and `record` agree.
+    pub(crate) fn ready_upscale(&mut self, input: (u32, u32), output: (u32, u32)) -> bool {
+        let built =
+            self.upscaler.passes().iter().all(|&pass| self.pipelines.get(Slot::Upscale(pass)).is_some());
+        if let Some(metal_fx) = self.metal_fx.as_deref_mut()
+            && self.upscale.is_some()
+            && input != output
+            && built
+        {
+            metal_fx.ready(&self.builder.device, self.builder.output_format, input, output);
+        }
+        self.upscales(input, output)
+    }
+
+    /// A frame that never ran (M6 W17b): MetalFX's output it cleared is still to clear.
+    pub(crate) fn frame_lost(&mut self) {
+        if let Some(metal_fx) = &mut self.metal_fx {
+            metal_fx.unclear |= metal_fx.clearing;
+            metal_fx.clearing = false;
+        }
     }
 
     /// The upscaler's constants for a frame [`Self::upscales`] says draws it, and the buffer `record`'s caller
@@ -1560,7 +1753,18 @@ impl PostProcess {
 
     /// What the last prepared frame drew, and the pipelines built so far.
     pub(crate) fn stats(&self) -> PostStats {
-        PostStats { pipelines: self.pipelines.count(), first_use_builds: self.first_use_builds, ..self.stats }
+        let metal_fx = self.metal_fx.as_deref();
+        PostStats {
+            pipelines: self.pipelines.count(),
+            first_use_builds: self.first_use_builds,
+            upscaler: self.upscaler,
+            upscaler_fallback: self.upscaler_fallback,
+            metal_fx_scalers: metal_fx.map_or(0, |metal_fx| metal_fx.made),
+            metal_fx_bytes: metal_fx.map_or(0, |metal_fx| metal_fx.cost.bytes),
+            metal_fx_creation_us: metal_fx
+                .map_or(0, |metal_fx| u64::try_from(metal_fx.cost.creation.as_micros()).unwrap_or(u64::MAX)),
+            ..self.stats
+        }
     }
 
     /// Adds the bloom chain and the fused composite to `graph`, reading `inputs.input` and writing
@@ -1589,7 +1793,8 @@ impl PostProcess {
         upscale_counter: &'f Counter,
     ) -> (Option<TextureId>, Option<Overlays<'f>>) {
         let PostInputs { input, scene_color, depth, target: output, distortion, shaft_depth } = inputs;
-        // The upscaler (M5 L14), at the sizes this frame draws at.
+        // The upscaler (M5 L14), at the sizes this frame draws at. MetalFX's arm (M6 W17b): the renderer readied
+        // its scaler before choosing the constants (`ready_upscale`); at sizes MetalFX refuses the fused pass reads bilinearly.
         let (input_size, output_size) = (graph.size(input), graph.size(output));
         let upscaling = self.upscales(input_size, output_size);
         self.stats.upscale = upscaling;
@@ -1612,6 +1817,7 @@ impl PostProcess {
             focus,
             distorting,
             ref upscale,
+            ref mut metal_fx,
             ..
         } = *self;
         let Builder { ref device, ref layouts, bloom_format, output_format, .. } = *builder;
@@ -1943,42 +2149,102 @@ impl PostProcess {
             );
         }
         if let Some(UpscaleGroup { shared, .. }) = upscale {
-            let desc = TransientDesc {
-                width: output_size.0,
-                height: output_size.1,
-                format: upscale::FORMAT,
-                sample_count: 1,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            let sharpen = if metal_fx.is_some() { UpscalePass::SharpenDisplay } else { UpscalePass::Sharpen };
+            let upscaled = match metal_fx.as_deref_mut() {
+                // MetalFX's spatial scaler in the upscale's place (M6 W17b): into its persistent output, cleared
+                // by wgpu where it was made for this frame, which the sharpen reads as display light.
+                Some(metal_fx) => {
+                    let MetalFxSpatial { scalers, output: made, unclear, clearing, .. } = metal_fx;
+                    let made = made.as_ref().expect("a frame that upscales readied MetalFX's output");
+                    let scaler = scalers
+                        .iter_mut()
+                        .find(|scaler| scaler.desc().input_size == input_size)
+                        .expect("a frame that upscales readied its scaler");
+                    let upscaled = graph.import_texture(upscale::METAL_FX_PASS, &made.view);
+                    (*clearing, *unclear) = (*unclear, false);
+                    if *clearing {
+                        graph.add_pass(METAL_FX_CLEAR_PASS).write(upscaled).side_effect().record(
+                            move |ctx| {
+                                ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                                    label: labels.then_some(METAL_FX_CLEAR_PASS),
+                                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                                        view: ctx.view(upscaled),
+                                        depth_slice: None,
+                                        resolve_target: None,
+                                        ops: wgpu::Operations {
+                                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                                            store: wgpu::StoreOp::Store,
+                                        },
+                                    })],
+                                    ..Default::default()
+                                });
+                            },
+                        );
+                    }
+                    let pass =
+                        graph.add_pass(upscale::METAL_FX_PASS).raw_encoder().read(target).read(upscaled);
+                    pass.write(upscaled).record(move |ctx| {
+                        let (from, into) = (ctx.texture(target), ctx.texture(upscaled));
+                        if let Err(error) = scaler.encode(ctx.encoder, from, into) {
+                            report_encode(&error);
+                        }
+                    });
+                    upscaled
+                }
+                None => {
+                    let desc = TransientDesc {
+                        width: output_size.0,
+                        height: output_size.1,
+                        format: upscale::FORMAT,
+                        sample_count: 1,
+                        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                    };
+                    let upscaled = graph.create_texture(upscale::EDGE_PASS, desc);
+                    add_fullscreen(
+                        graph,
+                        upscale::EDGE_PASS,
+                        [Input::Graph(target)],
+                        upscaled,
+                        Fullscreen {
+                            device,
+                            labels,
+                            pipeline: pipeline(Slot::Upscale(UpscalePass::Edge)),
+                            shared,
+                            layout: &layouts.one,
+                            cache: upscale_edge,
+                            counter: upscale_counter,
+                            bindings: &[],
+                            overlays: None,
+                        },
+                    );
+                    upscaled
+                }
             };
-            let upscaled = graph.create_texture(upscale::EDGE_PASS, desc);
             // The interface and debug lines draw in the sharpen's pass, the frame's last (M6 F1).
-            let draws = [
-                (UpscalePass::Edge, target, upscaled, upscale_edge, None),
-                (UpscalePass::Sharpen, upscaled, output, upscale_sharpen, overlays.take()),
-            ];
-            for (pass, from, into, cache, overlays) in draws {
-                add_fullscreen(
-                    graph,
-                    pass.names().0,
-                    [Input::Graph(from)],
-                    into,
-                    Fullscreen {
-                        device,
-                        labels,
-                        pipeline: pipeline(Slot::Upscale(pass)),
-                        shared,
-                        layout: &layouts.one,
-                        cache,
-                        counter: upscale_counter,
-                        bindings: &[],
-                        overlays,
-                    },
-                );
-            }
+            add_fullscreen(
+                graph,
+                upscale::SHARPEN_PASS,
+                [Input::Graph(upscaled)],
+                output,
+                Fullscreen {
+                    device,
+                    labels,
+                    pipeline: pipeline(Slot::Upscale(sharpen)),
+                    shared,
+                    layout: &layouts.one,
+                    cache: upscale_sharpen,
+                    counter: upscale_counter,
+                    bindings: &[],
+                    overlays: overlays.take(),
+                },
+            );
         }
         (upscale.map(|_| target), overlays)
     }
 }
+
+/// A pass that clears MetalFX's output where it was made for the frame (M6 W17b).
+const METAL_FX_CLEAR_PASS: &str = "upscale metal fx clear";
 
 /// Preserve ordinary packing arithmetic; recover a finite result when an intermediate
 /// overflows, saturating only a threshold that itself cannot fit the GPU uniform.

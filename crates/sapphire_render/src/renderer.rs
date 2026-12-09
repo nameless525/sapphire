@@ -4073,6 +4073,7 @@ impl Renderer {
         self.ambient.frame_lost();
         self.sky.frame_lost();
         self.wind.frame_lost();
+        self.post.frame_lost();
         if let Some(temporal) = &mut self.temporal {
             temporal.frame_lost();
             self.stats.temporal = temporal.stats();
@@ -4229,7 +4230,7 @@ impl Renderer {
         let size = scaled_size(output, self.render_scale);
         self.stats.scene_size = size;
         // The upscaler (M5 L14) follows the size this frame draws at, whatever the scale was at `prepare`.
-        self.stats.post.upscale = self.temporal.is_none() && self.post.upscales(size, output);
+        self.stats.post.upscale = self.temporal.is_none() && self.post.ready_upscale(size, output);
         // The character prepass's targets follow the scene's size, and GTAO's (new textures for a
         // new size): group 0 binds both.
         let prepass_resized = self.character_prepass.resize(&self.device, size);

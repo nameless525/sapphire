@@ -2,7 +2,9 @@
 //! sharpen bring a dark line and a hard two-tone edge closer to what scale 1 draws than the fused pass's bilinear
 //! read does, with no halo beside a line against a bright wall or the sky, no ring on the edge, and a flat field
 //! flat to the code value; neighbouring scales differ no more than bilinear's do; at scale 1 and on a tier without
-//! it nothing of it is built or drawn, and its two passes count exactly in their own row. Run with
+//! it nothing of it is built or drawn, and its two passes count exactly in their own row. MetalFX's spatial scaler
+//! in the upscale's place (M6 W17b's dev arm) is held to the same flat field, steps and counts where the device
+//! has it ([`arms`]). Run with
 //! `cargo test -p sapphire_render --test gpu upscale:: -- --ignored --test-threads=1 --nocapture`.
 //!
 //! The scenes are `vfx`'s: linear values as they are, the camera at the origin looking down -Z over 90° of the
@@ -37,6 +39,27 @@ fn settings(upscaler: Upscaler) -> RenderSettings {
 }
 
 const EDGE: Upscaler = Upscaler::Edge { sharpen: SHARPEN };
+/// MetalFX's spatial scaler in the edge upscale's place, with the same sharpen (M6 W17b).
+const METAL_FX: Upscaler = Upscaler::MetalFx { sharpen: SHARPEN };
+
+/// The upscalers a test holds to its bounds: the edge upscaler, and MetalFX's where the device has its spatial
+/// scaler (elsewhere the renderer draws the edge upscaler in its place, and this says so).
+fn arms() -> Vec<Upscaler> {
+    let probe = Scene::Flat(0.5).harness(METAL_FX);
+    match probe.renderer.stats().post.upscaler_fallback {
+        None => vec![EDGE, METAL_FX],
+        Some(fallback) => {
+            eprintln!("no MetalFX spatial scaler here ({fallback:?}): the edge upscaler alone");
+            vec![EDGE]
+        }
+    }
+}
+
+/// The draws an upscaler's passes make below scale 1: the upscale and the sharpen, or MetalFX's sharpen alone
+/// (its own pass draws nothing of wgpu's).
+fn upscale_draws(upscaler: Upscaler) -> u32 {
+    if upscaler.edge() { 2 } else { 1 }
+}
 
 /// A band `width` metres wide at depth `z`, its middle `across` metres from the view's axis, slanted, glowing
 /// `emission`.
@@ -226,59 +249,77 @@ fn the_edge_upscaler_beats_bilinear_with_no_halo_or_ring() {
     }
 }
 
-/// A flat field comes out flat, to the code value, at every scale from the floors to 1, whatever its level.
+/// A flat field comes out flat, to the code value, at every scale from the floors to 1, whatever its level, through
+/// the edge upscaler; through MetalFX's arm to within a code, which is MetalFX's own: its spatial scaler moves a
+/// bright flat frame (codes 231 and 252) by one on an M5 Max (`sapphire_rhi`'s
+/// `metal_fx_spatial_upscales_a_display_frame_where_the_device_reports_it`).
 #[test]
 #[ignore = "needs a GPU"]
 fn a_flat_field_stays_flat() {
-    for level in [0.002, 0.05, 0.25, 0.8, 0.97] {
-        let scene = Scene::Flat(level);
-        let mut harness = scene.harness(EDGE);
-        let reference = scene.shot(&mut harness, 1.0);
-        let value = code(&reference, (0, 0));
-        assert!(
-            reference.pixels.iter().all(|pixel| i32::from(pixel[0]) == value),
-            "{level}: flat at scale 1"
-        );
-        for scale in [0.378_205, 0.474_359, 0.6, 0.85, 0.99] {
-            let frame = scene.shot(&mut harness, scale);
-            let off = frame.pixels.iter().map(|pixel| (i32::from(pixel[0]) - value).abs()).max();
-            assert_eq!(off, Some(0), "{level} at {scale}: codes off a flat {value}");
+    for upscaler in arms() {
+        for level in [0.002, 0.05, 0.25, 0.8, 0.97] {
+            let scene = Scene::Flat(level);
+            let mut harness = scene.harness(upscaler);
+            let reference = scene.shot(&mut harness, 1.0);
+            let value = code(&reference, (0, 0));
+            assert!(
+                reference.pixels.iter().all(|pixel| i32::from(pixel[0]) == value),
+                "{upscaler:?}, {level}: flat at scale 1"
+            );
+            for scale in [0.378_205, 0.474_359, 0.6, 0.85, 0.99] {
+                let frame = scene.shot(&mut harness, scale);
+                let off = frame.pixels.iter().map(|pixel| (i32::from(pixel[0]) - value).abs()).max();
+                let within = if upscaler.edge() { 0 } else { 1 };
+                assert!(
+                    off <= Some(within),
+                    "{upscaler:?}, {level} at {scale}: {off:?} codes off a flat {value}"
+                );
+            }
         }
     }
 }
 
 /// Neighbouring scales as dynamic resolution steps between them differ by no more than either differs from scale
 /// 1, so a step is no pop past what drawing at either scale already costs; and the last steps to 1, where the
-/// sharpen fades out and the passes stop, move the frame no more than bilinear's do.
+/// sharpen fades out and the passes stop, move the frame no more than bilinear's do. MetalFX's arm, which draws a
+/// step through another of its scalers (one a scene size), holds the first bound and misses the second: its last
+/// steps to 1 move the line 4.4, 4.0 and 2.6 codes against bilinear's 5.0, 4.4 and 1.9 (an M5 Max): near 1 its
+/// scaler draws further from scale 1's frame than the edge upscale, held to the four nearest texels, does. The test
+/// prints them.
 #[test]
 #[ignore = "needs a GPU"]
 fn a_step_in_scale_is_no_pop() {
     let scene = Scene::LineOnWall;
-    let mut edge = scene.harness(EDGE);
     let mut bilinear = scene.harness(Upscaler::Bilinear);
-    let reference = scene.shot(&mut edge, 1.0);
-    // Mobile-High's own scale and its 5% steps down to its floor, and Mobile-Low's ladder's last step.
-    let base = 0.632_479;
-    let inside = [(base, 0.95 * base), (0.8 * base, 0.75 * base), (0.504_274 * 0.8, 0.504_274 * 0.75)];
-    for (from, to) in inside {
-        let (a, b) = (scene.shot(&mut edge, from), scene.shot(&mut edge, to));
-        let (step, own) = (error(&a, &b), error(&a, &reference).max(error(&b, &reference)));
-        let (c, d) = (scene.shot(&mut bilinear, from), scene.shot(&mut bilinear, to));
-        eprintln!(
-            "{from:.3} to {to:.3}: the edge upscaler moves {step:.2} codes, against {own:.2} from scale 1 (bilinear \
-             {:.2})",
-            error(&c, &d)
-        );
-        assert!(step <= own, "{from} to {to}: a step of {step} against {own} from scale 1");
-    }
-    for from in [0.9, 0.95, 0.99] {
-        let differ = |harness: &mut Harness| {
-            let (a, b) = (scene.shot(harness, from), scene.shot(harness, 1.0));
-            error(&a, &b)
-        };
-        let (sharp, soft) = (differ(&mut edge), differ(&mut bilinear));
-        eprintln!("{from:.3} to 1: the edge upscaler moves {sharp:.2} codes, bilinear {soft:.2}");
-        assert!(sharp <= soft, "{from} to 1: {sharp} against bilinear's {soft}");
+    for upscaler in arms() {
+        let mut sharp = scene.harness(upscaler);
+        let reference = scene.shot(&mut sharp, 1.0);
+        // Mobile-High's own scale and its 5% steps down to its floor, and Mobile-Low's ladder's last step.
+        let base = 0.632_479;
+        let inside = [(base, 0.95 * base), (0.8 * base, 0.75 * base), (0.504_274 * 0.8, 0.504_274 * 0.75)];
+        for (from, to) in inside {
+            let (a, b) = (scene.shot(&mut sharp, from), scene.shot(&mut sharp, to));
+            let (step, own) = (error(&a, &b), error(&a, &reference).max(error(&b, &reference)));
+            let (c, d) = (scene.shot(&mut bilinear, from), scene.shot(&mut bilinear, to));
+            eprintln!(
+                "{upscaler:?}, {from:.3} to {to:.3}: moves {step:.2} codes, against {own:.2} from scale 1 \
+                 (bilinear {:.2})",
+                error(&c, &d)
+            );
+            assert!(step <= own, "{upscaler:?}, {from} to {to}: a step of {step} against {own} from scale 1");
+        }
+        for from in [0.9, 0.95, 0.99] {
+            let differ = |harness: &mut Harness| {
+                let (a, b) = (scene.shot(harness, from), scene.shot(harness, 1.0));
+                error(&a, &b)
+            };
+            let (moved, soft) = (differ(&mut sharp), differ(&mut bilinear));
+            eprintln!("{upscaler:?}, {from:.3} to 1: moves {moved:.2} codes, bilinear {soft:.2}");
+            assert!(
+                moved <= soft || upscaler == METAL_FX,
+                "{upscaler:?}, {from} to 1: {moved} against bilinear's {soft}"
+            );
+        }
     }
 }
 
@@ -290,20 +331,25 @@ fn a_step_in_scale_is_no_pop() {
 fn a_scale_set_after_prepare_upscales_its_own_frame() {
     let scene = Scene::LineOnWall;
     let (_, floor) = FLOORS[0];
-    let mut before = scene.harness(EDGE);
-    let expected = scene.shot(&mut before, floor);
-    let mut after = scene.harness(EDGE);
-    let at_one = scene.shot(&mut after, 1.0);
-    after.scale_after_prepare = Some(floor);
-    let stepped = scene.frame(&mut after);
-    assert!(after.renderer.stats().post.upscale, "the step's own frame upscaled");
-    assert_eq!(after.renderer.stats().passes.upscale.draws, 2);
-    assert!(stepped.pixels == expected.pixels, "the step's frame is the floor's, drawn as any other");
-    after.scale_after_prepare = Some(1.0);
-    let back = scene.frame(&mut after);
-    assert!(!after.renderer.stats().post.upscale, "back at 1, nothing upscaled");
-    assert_eq!(after.renderer.stats().passes.upscale.draws, 0);
-    assert!(back.pixels == at_one.pixels, "back at 1, the frame is scale 1's");
+    for upscaler in arms() {
+        let mut before = scene.harness(upscaler);
+        let expected = scene.shot(&mut before, floor);
+        let mut after = scene.harness(upscaler);
+        let at_one = scene.shot(&mut after, 1.0);
+        after.scale_after_prepare = Some(floor);
+        let stepped = scene.frame(&mut after);
+        assert!(after.renderer.stats().post.upscale, "{upscaler:?}: the step's own frame upscaled");
+        assert_eq!(after.renderer.stats().passes.upscale.draws, upscale_draws(upscaler), "{upscaler:?}");
+        assert!(
+            stepped.pixels == expected.pixels,
+            "{upscaler:?}: the step's frame is the floor's, as any other"
+        );
+        after.scale_after_prepare = Some(1.0);
+        let back = scene.frame(&mut after);
+        assert!(!after.renderer.stats().post.upscale, "{upscaler:?}: back at 1, nothing upscaled");
+        assert_eq!(after.renderer.stats().passes.upscale.draws, 0, "{upscaler:?}");
+        assert!(back.pixels == at_one.pixels, "{upscaler:?}: back at 1, the frame is scale 1's");
+    }
 }
 
 /// The upscaler's two passes count exactly in their own row, two fullscreen triangles below scale 1 and nothing
@@ -322,6 +368,7 @@ fn its_passes_count_apart_and_build_with_the_renderer_alone() {
     assert!(!with.post.upscale);
     assert_eq!(with.passes, without.passes, "at scale 1 the frame is bilinear's");
     assert_eq!(with.post.pipelines, without.post.pipelines + 2, "its two pipelines, built with the renderer");
+    let without_at_one = without;
     for (floor, scale) in FLOORS {
         scene.shot(&mut edge, scale);
         scene.shot(&mut bilinear, scale);
@@ -335,6 +382,39 @@ fn its_passes_count_apart_and_build_with_the_renderer_alone() {
         assert_eq!(others(&with.passes), others(&without.passes), "{floor}: no other pass's counts move");
         assert_eq!(with.post.first_use_builds, 0, "{floor}: nothing built on the frame");
         assert_eq!(with.pipelines.frame_thread_builds, without.pipelines.frame_thread_builds, "{floor}");
+    }
+    // MetalFX's arm (M6 W17b), where the device has it: its sharpen alone is a pipeline, built with the renderer,
+    // and a draw; its scaler is made the first frame at each scene size, never a pipeline built on the frame.
+    if arms().contains(&METAL_FX) {
+        let mut metal_fx = scene.harness(METAL_FX);
+        scene.shot(&mut metal_fx, 1.0);
+        let with = metal_fx.renderer.stats();
+        assert_eq!(with.passes, without_at_one.passes, "MetalFX: at scale 1 the frame is bilinear's");
+        assert_eq!(with.post.pipelines, without_at_one.post.pipelines + 1, "MetalFX: its sharpen alone");
+        assert_eq!(with.post.metal_fx_scalers, 0, "MetalFX: nothing made at scale 1");
+        for (made, (floor, scale)) in (1..).zip(FLOORS) {
+            scene.shot(&mut metal_fx, scale);
+            scene.shot(&mut bilinear, scale);
+            let (with, without) = (metal_fx.renderer.stats(), bilinear.renderer.stats());
+            assert_eq!(
+                with.passes.upscale,
+                PassCounts { draws: 1, instances: 1, triangles: 1, ..PassCounts::default() },
+                "MetalFX at {floor}"
+            );
+            let others = |counts: &FrameCounts| FrameCounts { upscale: PassCounts::default(), ..*counts };
+            assert_eq!(
+                others(&with.passes),
+                others(&without.passes),
+                "MetalFX at {floor}: no other pass moves"
+            );
+            assert_eq!(with.post.first_use_builds, 0, "MetalFX at {floor}: nothing built on the frame");
+            assert_eq!(with.pipelines.frame_thread_builds, without.pipelines.frame_thread_builds, "{floor}");
+            assert_eq!(with.post.metal_fx_scalers, made, "MetalFX at {floor}: one scaler a scene size");
+            eprintln!(
+                "MetalFX's scaler at {floor}: made in {} µs, {} bytes",
+                with.post.metal_fx_creation_us, with.post.metal_fx_bytes
+            );
+        }
     }
     // A desktop tier, its temporal AA upsampling: nothing of the upscaler even if asked for.
     let desktop = TierTable::shipped().get(TierId::DesktopHigh).render_settings();

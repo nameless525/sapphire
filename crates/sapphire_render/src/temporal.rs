@@ -223,11 +223,12 @@ impl TemporalUpscaler {
     }
 }
 
-/// Why a renderer asked for MetalFX runs TAAU (M6 W17a, [`TemporalStats::fallback`]).
+/// Why a renderer asked for MetalFX runs TAAU (M6 W17a, [`TemporalStats::fallback`]), or the edge upscaler in
+/// MetalFX's spatial scaler's place (M6 W17b, [`PostStats::upscaler_fallback`](crate::PostStats::upscaler_fallback)).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UpscalerFallback {
-    /// The device has no MetalFX temporal scaler with a reactive mask: not Apple's GPU, Vulkan on a Mac, the iOS
-    /// Simulator, or an OS before macOS 14.4 or iOS 17.4.
+    /// The device has no MetalFX scaler of the kind asked for: not Apple's GPU, Vulkan on a Mac, the iOS
+    /// Simulator, or for the temporal scaler with a reactive mask, an OS before macOS 14.4 or iOS 17.4.
     NoMetalFx,
     /// Dynamic resolution is on: MetalFX's textures are fixed-size
     /// ([`QualityStats::upscaler_fallback`](crate::quality::QualityStats::upscaler_fallback)).

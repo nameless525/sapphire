@@ -810,6 +810,11 @@ impl QualityTier {
         {
             return invalid("temporal_upscaler", "MetalFX upscales only in temporal AA's place");
         }
+        // MetalFX's spatial scaler is a dev arm (M6 W17b), the timed sitting's and a phone session's to price: a
+        // dev sandbox's `--upscaler metal-fx` sets it, never a tier.
+        if matches!(self.upscaler, Upscaler::MetalFx { .. }) {
+            return invalid("upscaler", "MetalFX's spatial scaler is a dev arm, never a tier's");
+        }
         Ok(())
     }
 }
@@ -1390,7 +1395,8 @@ impl Running {
     fn of(settings: &RenderSettings, holds: bool) -> Self {
         Self {
             holds,
-            metal_fx: settings.temporal_upscaler == TemporalUpscaler::MetalFx,
+            metal_fx: settings.temporal_upscaler == TemporalUpscaler::MetalFx
+                || matches!(settings.upscaler, Upscaler::MetalFx { .. }),
             fallback: settings.upscaler_fallback,
         }
     }
@@ -1641,15 +1647,17 @@ impl Quality {
     }
 
     /// `settings` with MetalFX's scalers, whose textures are fixed-size, resolved for the render scale's steps
-    /// (M6 W17a): while dynamic resolution is on, the temporal scaler to TAAU ([`fixed_size_upscaler`]), with one
-    /// warning a process and [`RenderSettings::upscaler_fallback`] saying why, which the renderer made with them
-    /// keeps ([`QualityStats::upscaler_fallback`]). [`Self::render_settings`] calls it; an app that overrides the
-    /// tier's upscalers calls it on [`Self::tier_settings`] with its overrides. It changes nothing else: what the
-    /// renderer that draws runs is [`Self::follow_renderer`]'s.
+    /// (M6 W17a, W17b): while dynamic resolution is on, the temporal scaler to TAAU ([`fixed_size_upscaler`]) and
+    /// the spatial one to the edge upscaler ([`Upscaler::fixed_size`]), with one warning a process and
+    /// [`RenderSettings::upscaler_fallback`] saying why, which the renderer made with them keeps
+    /// ([`QualityStats::upscaler_fallback`]). [`Self::render_settings`] calls it; an app that overrides the tier's
+    /// upscalers calls it on [`Self::tier_settings`] with its overrides. It changes nothing else: what the renderer
+    /// that draws runs is [`Self::follow_renderer`]'s.
     pub fn fixed_size(&self, settings: RenderSettings) -> RenderSettings {
         let dynamic = self.wants_gpu_timing();
         let temporal_upscaler = fixed_size_upscaler(settings.temporal_upscaler, dynamic);
-        if temporal_upscaler == settings.temporal_upscaler {
+        let upscaler = settings.upscaler.fixed_size(dynamic);
+        if (temporal_upscaler, upscaler) == (settings.temporal_upscaler, settings.upscaler) {
             return settings;
         }
         static WARNED: AtomicBool = AtomicBool::new(false);
@@ -1657,7 +1665,7 @@ impl Quality {
             tracing::warn!(target: LOG_TARGET, "dynamic resolution is on: MetalFX's fixed-size scalers give way");
         }
         let upscaler_fallback = Some(UpscalerFallback::DynamicResolution);
-        RenderSettings { temporal_upscaler, upscaler_fallback, ..settings }
+        RenderSettings { temporal_upscaler, upscaler, upscaler_fallback, ..settings }
     }
 
     /// Follows the renderer that draws (M6 W17a): call it once a frame, before [`Self::follow_heat`] and
@@ -2041,6 +2049,8 @@ mod tests {
             (TemporalUpscaler::Taau, Some(UpscalerFallback::NoMetalFx))
         );
         assert_eq!(TemporalUpscaler::Taau.on(false), (TemporalUpscaler::Taau, None));
+        // M6 W17b: MetalFX's spatial scaler is a dev arm, never a tier's (its fallbacks are `post::upscale`'s).
+        assert_eq!(phone(&|tier| tier.upscaler = Upscaler::MetalFx { sharpen: 50 }), "upscaler");
     }
 
     /// M6 F5b: a tier's GPU entries are one a family. An entry that no device reaches, since an earlier entry's
@@ -2642,13 +2652,18 @@ mod tests {
         // next that relieves something; a change of dynamic resolution asks for a new renderer once a change, the
         // fallback said, and MetalFX comes back.
         let mut fx = quality(QualitySettings::default());
-        let tier = RenderSettings { temporal_upscaler: TemporalUpscaler::MetalFx, ..fx.tier_settings() };
+        let tier = RenderSettings {
+            temporal_upscaler: TemporalUpscaler::MetalFx,
+            upscaler: Upscaler::MetalFx { sharpen: 50 },
+            ..fx.tier_settings()
+        };
         let overridden = |settings: RenderSettings| RenderSettings { shafts: false, ..settings };
         let running = |settings: &RenderSettings| {
             Running::of(settings, settings.temporal_upscaler == TemporalUpscaler::MetalFx)
         };
         let made = fx.fixed_size(overridden(tier));
         assert_eq!((made.temporal_upscaler, made.upscaler_fallback), (TemporalUpscaler::MetalFx, None));
+        assert_eq!(made.upscaler, Upscaler::MetalFx { sharpen: 50 });
         fx.follow(running(&made));
         let light = ThermalReading {
             state: sapphire_core::thermal::ThermalState::Light,
@@ -2675,6 +2690,7 @@ mod tests {
         let made = fx.fixed_size(overridden(tier));
         let fallback = Some(UpscalerFallback::DynamicResolution);
         assert_eq!((made.temporal_upscaler, made.upscaler_fallback), (TemporalUpscaler::Taau, fallback));
+        assert_eq!(made.upscaler, Upscaler::Edge { sharpen: 50 });
         fx.follow(running(&made));
         assert_eq!(fx.stats().upscaler_fallback, fallback, "said, from the renderer that draws");
         assert_eq!(fx.ladder().state().scale, 0.85, "the scale rung counts again");
@@ -2720,6 +2736,27 @@ mod tests {
         assert!(state.lod_bias > 0.0, "the bias's rung: {state:?}");
         held.follow_heat(now + Duration::from_secs(1), &moderate);
         assert_eq!(held.ladder().state().depth, 4, "and no deeper");
+        // MetalFX's spatial scaler alone (M6 W17b), the temporal one left at TAAU: the edge upscaler under dynamic
+        // resolution, the fallback said, and a change asks for a new renderer once.
+        let mut alone = quality(QualitySettings::default());
+        let asked = RenderSettings { upscaler: Upscaler::MetalFx { sharpen: 50 }, ..alone.tier_settings() };
+        assert_eq!(asked.temporal_upscaler, TemporalUpscaler::Taau);
+        let made = alone.fixed_size(asked);
+        assert_eq!(made, asked, "nothing to resolve with dynamic resolution off");
+        alone.follow(running(&made));
+        assert_eq!(alone.update_tier(), None);
+        alone.set_settings(QualitySettings { dynamic_resolution: true, ..alone.settings() });
+        assert_eq!(alone.update_tier(), Some(alone.active()), "the spatial scaler alone is due");
+        assert_eq!(alone.update_tier(), None, "asked once");
+        let made = alone.fixed_size(asked);
+        let fallback = Some(UpscalerFallback::DynamicResolution);
+        assert_eq!(
+            (made.temporal_upscaler, made.upscaler, made.upscaler_fallback),
+            (TemporalUpscaler::Taau, Upscaler::Edge { sharpen: 50 }, fallback)
+        );
+        alone.follow(running(&made));
+        assert_eq!(alone.stats().upscaler_fallback, fallback);
+        assert_eq!(alone.update_tier(), None, "nothing due under the edge upscaler");
 
         let mut quality = quality(QualitySettings::default());
         assert_eq!(quality.active().id, TierId::DesktopHigh);

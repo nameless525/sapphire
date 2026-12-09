@@ -32,11 +32,23 @@
 //!   effects (the CRT's scanlines and grille, the glitch's whole-pixel shifts, the halftone) are the fused pass's,
 //!   so on these tiers they're drawn at the scene's pixels and upscaled with it, as everything else in the frame
 //!   is.
+//! - **MetalFX's spatial scaler (M6 W17b's spike, [`Upscaler::MetalFx`]):** a dev arm in the upscale's place, never a
+//!   tier's. The fused pass writes the scene's size as for the edge upscale; MetalFX's spatial scaler
+//!   (`sapphire_rhi::metal_fx`) takes it to the output's in a raw-encoder pass of its own ([`METAL_FX_PASS`]), in
+//!   its Perceptual mode, on the display-encoded values, into a persistent texture of the target's format (wgpu
+//!   clears it once, since it can't see MetalFX's writes); the sharpen then reads that through the format's sRGB
+//!   view, as linear light, and takes its square root before its lobe, as the upscale does of its own input
+//!   (`fs_upscale_sharpen_display`), so the interface still draws in its pass. One scaler a scene size, made the
+//!   first frame that draws at it, before post's constants are chosen, and kept while the output's size holds. A
+//!   device without MetalFX's spatial scaler draws the edge upscale in its place, and a frame at a size MetalFX
+//!   refuses the fused pass's bilinear read (its constants chosen for it).
 
 use bevy_reflect::Reflect;
 use bytemuck::{Pod, Zeroable};
 use sapphire_rhi::wgpu;
 use serde::{Deserialize, Serialize};
+
+use crate::UpscalerFallback;
 
 /// The edge-adaptive upscale's pass, from the fused pass's output at the scene's size into `Rgb10a2Unorm` at the
 /// output's.
@@ -45,6 +57,9 @@ pub const EDGE_PASS: &str = "upscale";
 pub const SHARPEN_PASS: &str = "upscale sharpen";
 /// Both, in the order a frame draws them: what the bench and the overlay sum for the upscaler's GPU time.
 pub const PASSES: [&str; 2] = [EDGE_PASS, SHARPEN_PASS];
+/// MetalFX's spatial scaler's pass, in the upscale's place under [`Upscaler::MetalFx`] (M6 W17b): a raw-encoder
+/// pass, which takes no timestamps, so its time shows only within the frame's.
+pub const METAL_FX_PASS: &str = "upscale metal fx";
 
 /// The upscale's output: perceptual values (the square root of linear light), 10 bits a channel, renderable and
 /// filterable everywhere.
@@ -69,12 +84,66 @@ pub enum Upscaler {
         /// The sharpen's strength, as a percentage of its strongest lobe: 0 to 100.
         sharpen: u8,
     },
+    /// MetalFX's spatial scaler in the edge upscale's place, and the same sharpen after it (M6 W17b's spike; see
+    /// the module docs): a dev arm, set by the sandbox's `--upscaler metal-fx` and the tests, refused in a tier.
+    /// Where the device has no MetalFX spatial scaler the renderer draws [`Self::Edge`] with this sharpen, and
+    /// under dynamic resolution [`Quality::fixed_size`](crate::quality::Quality::fixed_size) resolves it so too,
+    /// with the sandbox's override ([`Self::fixed_size`]).
+    MetalFx {
+        /// The sharpen's strength, as [`Self::Edge`]'s.
+        sharpen: u8,
+    },
 }
 
 impl Upscaler {
     /// Whether it upscales along edges.
     pub const fn edge(self) -> bool {
         matches!(self, Self::Edge { .. })
+    }
+
+    /// Whether it draws passes of its own after the fused pass, rather than the fused pass's bilinear read.
+    pub const fn passes_after(self) -> bool {
+        !matches!(self, Self::Bilinear)
+    }
+
+    /// What a renderer on a device with MetalFX's spatial scaler or not (`spatial`) draws: [`Self::MetalFx`]'s
+    /// sharpen after the edge upscale where it hasn't, with the fallback's reason.
+    pub const fn on(self, spatial: bool) -> (Self, Option<UpscalerFallback>) {
+        match self {
+            Self::MetalFx { sharpen } if !spatial => {
+                (Self::Edge { sharpen }, Some(UpscalerFallback::NoMetalFx))
+            }
+            asked => (asked, None),
+        }
+    }
+
+    /// What a renderer draws under dynamic resolution (`dynamic`): MetalFX's scaler is made for one scene size,
+    /// and each new size makes another on the frame, so dynamic resolution's steps take the edge upscale (the rule
+    /// W17a's temporal scaler follows, [`fixed_size_upscaler`](crate::quality::fixed_size_upscaler)); applied by
+    /// [`Quality::fixed_size`](crate::quality::Quality::fixed_size).
+    pub const fn fixed_size(self, dynamic: bool) -> Self {
+        match self {
+            Self::MetalFx { sharpen } if dynamic => Self::Edge { sharpen },
+            upscaler => upscaler,
+        }
+    }
+
+    /// The sharpen's strength, 0 to 100: none for bilinear.
+    const fn sharpen(self) -> Option<u8> {
+        match self {
+            Self::Bilinear => None,
+            Self::Edge { sharpen } | Self::MetalFx { sharpen } => Some(sharpen),
+        }
+    }
+
+    /// The passes it draws after the fused pass, in order, which are its pipelines: none for bilinear. MetalFX's
+    /// own pass is no pipeline.
+    pub(super) const fn passes(self) -> &'static [UpscalePass] {
+        match self {
+            Self::Bilinear => &[],
+            Self::Edge { .. } => &[UpscalePass::Edge, UpscalePass::Sharpen],
+            Self::MetalFx { .. } => &[UpscalePass::SharpenDisplay],
+        }
     }
 
     /// What a renderer with temporal AA (`temporal`) draws: bilinear, whose read its resolve never needs.
@@ -84,8 +153,8 @@ impl Upscaler {
 
     /// Checks the sharpen's strength.
     pub(crate) fn validate(self) -> Result<(), (&'static str, &'static str)> {
-        match self {
-            Self::Edge { sharpen } if sharpen > 100 => Err(("upscaler.sharpen", "must be 0 to 100")),
+        match self.sharpen() {
+            Some(sharpen) if sharpen > 100 => Err(("upscaler.sharpen", "must be 0 to 100")),
             _ => Ok(()),
         }
     }
@@ -93,7 +162,7 @@ impl Upscaler {
     /// The sharpen's lobe scale for an input of `input` texels drawn into `output`'s: the strength faded in over
     /// the last quarter of scale below 1. 0 for bilinear.
     pub fn sharpen_at(self, input: (u32, u32), output: (u32, u32)) -> f32 {
-        let Self::Edge { sharpen } = self else { return 0.0 };
+        let Some(sharpen) = self.sharpen() else { return 0.0 };
         let ratio = |input: u32, output: u32| input as f32 / output.max(1) as f32;
         let scale = ratio(input.0, output.0).max(ratio(input.1, output.1));
         f32::from(sharpen.min(100)) / 100.0 * ((1.0 - scale) / FADE).clamp(0.0, 1.0)
@@ -126,21 +195,24 @@ impl UpscaleUniforms {
     }
 }
 
-/// One of the upscaler's two pipelines.
+/// One of the upscaler's pipelines.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum UpscalePass {
     Edge,
     Sharpen,
+    /// The sharpen over MetalFX's output, display light read through the target format's sRGB view (M6 W17b).
+    SharpenDisplay,
 }
 
 impl UpscalePass {
-    pub(super) const ALL: [Self; 2] = [Self::Edge, Self::Sharpen];
+    pub(super) const ALL: [Self; 3] = [Self::Edge, Self::Sharpen, Self::SharpenDisplay];
 
     /// Its pass's name and its fragment shader's entry point.
     pub(super) const fn names(self) -> (&'static str, &'static str) {
         match self {
             Self::Edge => (EDGE_PASS, "fs_upscale_edge"),
             Self::Sharpen => (SHARPEN_PASS, "fs_upscale_sharpen"),
+            Self::SharpenDisplay => (SHARPEN_PASS, "fs_upscale_sharpen_display"),
         }
     }
 }
@@ -165,6 +237,28 @@ mod tests {
         assert!(Upscaler::Edge { sharpen: 100 }.validate().is_ok());
         assert_eq!(edge.without_temporal(true), Upscaler::Bilinear);
         assert_eq!(edge.without_temporal(false), edge);
+        // M6 W17b: MetalFX's arm sharpens as the edge upscaler does.
+        let metal_fx = Upscaler::MetalFx { sharpen: 80 };
+        assert_eq!(metal_fx.sharpen_at((800, 585), output), edge.sharpen_at((800, 585), output));
+        assert!(Upscaler::MetalFx { sharpen: 101 }.validate().is_err());
+        assert_eq!(metal_fx.without_temporal(true), Upscaler::Bilinear);
+        assert!(!metal_fx.edge() && metal_fx.passes_after() && !Upscaler::Bilinear.passes_after());
+    }
+
+    /// M6 W17b: MetalFX's spatial scaler only on a device with it and at a fixed scene size; the edge upscaler with
+    /// the same sharpen otherwise.
+    #[test]
+    fn metal_fx_falls_back_to_the_edge_upscaler() {
+        let (metal_fx, edge) = (Upscaler::MetalFx { sharpen: 50 }, Upscaler::Edge { sharpen: 50 });
+        assert_eq!(metal_fx.on(true), (metal_fx, None));
+        assert_eq!(metal_fx.on(false), (edge, Some(UpscalerFallback::NoMetalFx)));
+        assert_eq!(edge.on(false), (edge, None));
+        assert_eq!(metal_fx.fixed_size(false), metal_fx);
+        assert_eq!(metal_fx.fixed_size(true), edge);
+        assert_eq!(edge.fixed_size(true), edge);
+        assert_eq!(metal_fx.passes(), [UpscalePass::SharpenDisplay]);
+        assert_eq!(edge.passes(), [UpscalePass::Edge, UpscalePass::Sharpen]);
+        assert!(Upscaler::Bilinear.passes().is_empty());
     }
 
     #[test]

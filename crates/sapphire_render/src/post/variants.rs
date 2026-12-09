@@ -10,7 +10,7 @@ use sapphire_rhi::wgpu;
 use super::focus::{DepthOfFieldSettings, FocusPass};
 use super::layers::Variant;
 use super::shafts::{self, ShaftPass};
-use super::upscale::{self, UpscalePass};
+use super::upscale::{self, UpscalePass, Upscaler};
 use super::{
     CHARACTERS_CONSTANT, COLOR_EFFECTS_CONSTANT, COMPOSITE_PASS, GpuEffects, LAYERS_CONSTANT,
     LENS_EFFECTS_CONSTANT, Layouts, PostEffectSettings, PostEffects, RADIAL_TAPS_CONSTANT, SHARPEN_CONSTANT,
@@ -134,8 +134,8 @@ pub(super) enum Slot {
     /// `post_distortion.wgsl`): outside [`Self::all`], built where a tier has bends and an inventory declares
     /// them, or a frame first draws one.
     Distorted(usize),
-    /// The upscaler's passes (M5 L14, `upscale`): outside [`Self::all`], built with the renderer on a tier that
-    /// upscales along edges, and on no other.
+    /// The upscaler's passes (M5 L14, `upscale`): outside [`Self::all`], built with the renderer where its
+    /// [`Upscaler`] draws them (MetalFX's arm, M6 W17b, its sharpen alone), and on no other.
     Upscale(UpscalePass),
     /// Light shafts' passes (M5 L13, `shafts`): outside [`Self::all`], built with the renderer on a tier that has
     /// them, and on no other.
@@ -166,21 +166,20 @@ impl Slot {
             .chain(ShaftPass::ALL.map(Self::Shafts))
     }
 
-    /// Whether a post pass with depth of field's `settings`, bends or not (`distortion`), the edge upscaler or
-    /// not (`upscaler`) and light shafts or not (`shafts`) can draw with it: not depth of field's passes a tier
-    /// lacks, a distorted composite on a tier without bends, nor the upscaler's or the shafts' passes on a tier
-    /// without them.
+    /// Whether a post pass with depth of field's `settings`, bends or not (`distortion`), its `upscaler` and light
+    /// shafts or not (`shafts`) can draw with it: not depth of field's passes a tier lacks, a distorted composite
+    /// on a tier without bends, nor an upscaler's or the shafts' passes on a tier without them.
     pub(super) fn drawable_with(
         self,
         settings: DepthOfFieldSettings,
         distortion: bool,
-        upscaler: bool,
+        upscaler: Upscaler,
         shafts: bool,
     ) -> bool {
         match self {
             Self::Focus(pass) => settings.has(pass),
             Self::Distorted(_) => distortion,
-            Self::Upscale(_) => upscaler,
+            Self::Upscale(pass) => upscaler.passes().contains(&pass),
             Self::Shafts(_) => shafts,
             _ => true,
         }
@@ -402,12 +401,12 @@ impl Builder {
                 self.pipeline(module, family, names, layout, SCENE_COLOR_FORMAT, &[])
             }
             // The upscaler's (M5 L14): its own group 0, its constants alone, and one texture in. The upscale writes
-            // its perceptual values at 10 bits, the sharpen the target.
+            // its perceptual values at 10 bits, either sharpen the target.
             Slot::Upscale(pass) => {
                 let (name, fragment) = pass.names();
                 let format = match pass {
                     UpscalePass::Edge => upscale::FORMAT,
-                    UpscalePass::Sharpen => self.output_format,
+                    UpscalePass::Sharpen | UpscalePass::SharpenDisplay => self.output_format,
                 };
                 let groups = [&self.layouts.upscale, &self.layouts.one];
                 self.pipeline_in(

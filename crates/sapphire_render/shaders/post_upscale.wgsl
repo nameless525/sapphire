@@ -28,9 +28,10 @@
 // Bind groups: 0 holds `UpscaleUniforms` and a nearest sampler clamped to the edge, at bindings 2 and 3, past what
 // post.wgsl's group 0 binds, so the two never meet; 1 is post's one-texture group, `texture0`: the fused pass's
 // output (display light, read through the target format's sRGB view as linear) for the upscale, the upscale's
-// output (perceptual) for the sharpen. Texels are read through the sampler at their centers, which gives each
-// texel's value exactly, as a load would, without a load's bounds checks (which cost the first TAA resolve half
-// its time, spec §5.12) and with the frame's edge held for free.
+// output (perceptual) for the sharpen, MetalFX's (display light again) for the sharpen after it (M6 W17b). Texels
+// are read through the sampler at their centers, which gives each texel's value exactly, as a load would, without
+// a load's bounds checks (which cost the first TAA resolve half its time, spec §5.12) and with the frame's edge
+// held for free.
 //
 // Both passes work on perceptual values, the square root of linear light (gamma 2), as FSR 1 asks: its edge
 // weights and its sharpen's limits assume a roughly even response. The upscale writes them at 10 bits a channel,
@@ -222,6 +223,31 @@ fn fs_upscale_sharpen(in: FullscreenVaryings) -> @location(0) vec4<f32> {
     let left = rcas_pixel(middle, vec2<f32>(-1.0, 0.0));
     let right = rcas_pixel(middle, vec2<f32>(1.0, 0.0));
     let down = rcas_pixel(middle, vec2<f32>(0.0, 1.0));
+    return vec4<f32>(rcas(center, up, left, right, down), 1.0);
+}
+
+// The same sharpen over MetalFX's spatial scaler's output (M6 W17b's dev arm; `post::upscale`'s module docs),
+// which holds display light in the target's format: read through its sRGB view as linear light, and taken to the
+// sharpen's perceptual values as the upscale takes its own input.
+@fragment
+fn fs_upscale_sharpen_display(in: FullscreenVaryings) -> @location(0) vec4<f32> {
+    let middle = in.position.xy * upscale.texel.zw;
+    let center = rcas_display_pixel(middle, vec2<f32>(0.0, 0.0));
+    let up = rcas_display_pixel(middle, vec2<f32>(0.0, -1.0));
+    let left = rcas_display_pixel(middle, vec2<f32>(-1.0, 0.0));
+    let right = rcas_display_pixel(middle, vec2<f32>(1.0, 0.0));
+    let down = rcas_display_pixel(middle, vec2<f32>(0.0, 1.0));
+    return vec4<f32>(rcas(center, up, left, right, down), 1.0);
+}
+
+// `rcas_pixel` of display light, as perceptual light.
+fn rcas_display_pixel(center: vec2<f32>, offset: vec2<f32>) -> vec3<f32> {
+    return sqrt(max(rcas_pixel(center, offset), vec3<f32>(0.0)));
+}
+
+// RCAS's lobe and our hold over a pixel and its four neighbours, perceptual values: the result, squared back to
+// linear light.
+fn rcas(center: vec3<f32>, up: vec3<f32>, left: vec3<f32>, right: vec3<f32>, down: vec3<f32>) -> vec3<f32> {
     let lowest4 = min(min(up, left), min(right, down));
     let highest4 = max(max(up, left), max(right, down));
     // How far the lobe may go before the result leaves [0, 1], channel by channel.
@@ -231,5 +257,5 @@ fn fs_upscale_sharpen(in: FullscreenVaryings) -> @location(0) vec4<f32> {
     let lobe = max(-RCAS_STRONGEST, min(max(lobe_rgb.r, max(lobe_rgb.g, lobe_rgb.b)), 0.0)) * upscale.sharpen.x;
     let sharpened = (lobe * (up + left + right + down) + center) / (4.0 * lobe + 1.0);
     let held = clamp(sharpened, min(lowest4, center), max(highest4, center));
-    return vec4<f32>(held * held, 1.0);
+    return held * held;
 }

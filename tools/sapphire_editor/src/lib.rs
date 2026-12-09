@@ -58,6 +58,7 @@ pub mod run;
 pub mod screen;
 pub mod sequence;
 pub mod shell;
+pub mod terrain;
 pub mod thumbs;
 pub mod timeline;
 pub mod timing;

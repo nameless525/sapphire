@@ -324,6 +324,21 @@ pub enum Command {
     /// Adds a rule to the current foliage document placing `kind` on its first layer, at one plant a hundred square
     /// metres and 2 m apart: one step of undo. Refused for a name a rule or grass has, or a kind it hasn't.
     AddFoliageRule { name: String, kind: String },
+    /// Strokes an edit over the current terrain document's tiles (M6 W14): raise, lower, smooth, flatten, paint a
+    /// layer, a hole, navigation, tint or cover (`sapphire_zone::terrain::edit::Edit`), over a disc about `centre`
+    /// in X and Z of `radius` metres, at `strength` (0 to 1) easing over `falloff` of the radius from its rim. One
+    /// step of undo across every tile it changes, shared edges in both.
+    TerrainEdit {
+        edit: sapphire_zone::terrain::edit::Edit,
+        centre: [f32; 2],
+        radius: f32,
+        strength: f32,
+        falloff: f32,
+    },
+    /// Writes a tile for each of the current terrain document's cells that has none (M6 W14), flat at `height`
+    /// metres on layer `layer`, beside the document with its sidecar, and names them in its `tiles`: one step of
+    /// undo. The zone naming the terrain must be open, for its grid.
+    TerrainTiles { height: f32, layer: u8 },
     /// Plays the documents in the viewport, by a script of the game's if one's named, or by the keys.
     PlayInViewport(Option<String>),
     /// Stops what the viewport plays.
@@ -575,6 +590,8 @@ impl Command {
             Self::FoliageCell(_) => "FoliageCell",
             Self::FoliageStroke { .. } => "FoliageStroke",
             Self::AddFoliageRule { .. } => "AddFoliageRule",
+            Self::TerrainEdit { .. } => "TerrainEdit",
+            Self::TerrainTiles { .. } => "TerrainTiles",
             Self::PlayInViewport(_) => "PlayInViewport",
             Self::StopViewport => "StopViewport",
             Self::PlayInGame(_) => "PlayInGame",
@@ -781,6 +798,11 @@ const COMMANDS: &[Registered] = registry! {
         r#"FoliageStroke(kind: "fern", from: (0.0, 0.0), to: (8.0, 0.0), radius: 3.0, density: 0)"#, None,
         "Strokes a kind of the foliage thinner or back toward what its rules place";
     "AddFoliageRule", r#"AddFoliageRule(name: "ferns", kind: "fern")"#, None, "Adds a rule to the foliage";
+    "TerrainEdit",
+        "TerrainEdit(edit: Raise(1.0), centre: (8.0, 8.0), radius: 4.0, strength: 1.0, falloff: 0.5)", None,
+        "Strokes an edit over the terrain's tiles: raise, lower, smooth, flatten, paint, hole, navigation, tint or cover";
+    "TerrainTiles", "TerrainTiles(height: 0.0, layer: 0)", None,
+        "Writes a flat tile for each of the terrain's cells that has none";
     "PlayInViewport", "PlayInViewport(None)", None, "Plays the documents in the viewport";
     "StopViewport", "StopViewport", None, "Stops what the viewport plays";
     "PlayInGame", r#"PlayInGame(Arena(script: "attempts"))"#, None,

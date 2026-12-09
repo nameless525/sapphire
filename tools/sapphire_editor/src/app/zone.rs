@@ -744,12 +744,12 @@ impl Editor {
 
     /// The documents that keep one history with `id`: its zone's family ([`Self::family_of`], M6 T8b), and each
     /// member's open foliage tiles (M6 G7), since a stroke into tiles a foliage document names already is a step of
-    /// the tiles alone. A tile's are those of the open foliage document naming it, as recovery can leave a tile
-    /// current. `[id]` for a document that shares its history with none.
+    /// the tiles alone. A tile's are those of the open foliage or terrain document naming it (M6 W14), as recovery
+    /// can leave a tile current. `[id]` for a document that shares its history with none.
     pub(super) fn history_members(&self, id: AssetId) -> Vec<AssetId> {
-        let id = self.foliage_naming(id).unwrap_or(id);
+        let id = self.tile_owner(id).unwrap_or(id);
         let mut members = self.family_of(id);
-        let tiles: Vec<AssetId> = members.iter().flat_map(|member| self.foliage_tiles(*member)).collect();
+        let tiles: Vec<AssetId> = members.iter().flat_map(|member| self.owned_tiles(*member)).collect();
         push_new(&mut members, tiles);
         members
     }

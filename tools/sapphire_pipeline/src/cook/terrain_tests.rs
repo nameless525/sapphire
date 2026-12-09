@@ -178,6 +178,69 @@ fn the_terrain_cook_is_the_same_bytes_twice_and_on_one_and_eight_threads() {
     }
 }
 
+/// The test terrain's tiles made anew by `sapphire_zone::terrain::edit` (M6 W14): each flat at 4 m on layer 1, then a
+/// 3 m raise and a hole about the four cells' shared corner, (16, 16), each stroke's writes laid on every tile it
+/// touched. No hand-written tile.
+fn written_and_edited(files: &mut [Generated]) {
+    use sapphire_zone::terrain::edit::{self, Brush, Edit};
+    let terrain = files.iter().find(|file| file.path.ends_with(".terrain.ron")).unwrap();
+    let document =
+        sapphire_zone::TerrainDocument::from_ron(std::str::from_utf8(&terrain.bytes).unwrap()).unwrap();
+    let mut tiles: BTreeMap<CellCoord, TileFile> = BTreeMap::new();
+    for cell in CELLS.iter() {
+        let bytes = edit::new_tile(GRID, document.heights, 4.0, 1).unwrap();
+        tiles.insert(cell, TileFile::read(&bytes).unwrap());
+    }
+    let corner = [16.0, 16.0];
+    let strokes = [
+        (Edit::Raise(3.0), Brush { centre: corner, radius: 6.0, strength: 1.0, falloff: 0.5 }),
+        (Edit::Hole(true), Brush { centre: corner, radius: 1.5, strength: 1.0, falloff: 0.0 }),
+    ];
+    for (edit, brush) in strokes {
+        for (cell, writes) in edit::stroke(&tiles, document.heights, edit, &brush).unwrap() {
+            let mut bytes = tiles[&cell].to_bytes();
+            edit::apply(&mut bytes, &writes);
+            tiles.insert(cell, TileFile::read(&bytes).unwrap());
+        }
+    }
+    for (cell, tile) in tiles {
+        let name = format!("hills.{}.{}.tile", cell.x, cell.z);
+        files.iter_mut().find(|file| file.path.ends_with(&name)).unwrap().bytes = tile.to_bytes();
+    }
+}
+
+/// A terrain whose tiles the edits wrote and edited cooks, the same bytes twice, its field holding the raise and
+/// the hole where they were stroked, in all four cells about the corner (M6 W14).
+#[test]
+fn a_terrain_written_and_edited_by_its_edits_cooks_the_same_twice() {
+    let cook = |name: &str| {
+        let (tree, _) = terrain_tree(name, "", |files| written_and_edited(files));
+        let report = cook_on(&tree, Cook::Desktop, "out", 4).unwrap();
+        let zone = read_aligned(&by_id(&report, ZONE).output);
+        let mut assets: Vec<(AssetId, Vec<u8>)> =
+            report.assets.iter().map(|asset| (asset.id, fs::read(&asset.output).unwrap())).collect();
+        assets.sort_unstable_by_key(|(id, _)| *id);
+        (zone, assets)
+    };
+    let (zone, first) = cook("terrain-edited");
+    assert_eq!(first, cook("terrain-edited-again").1, "the same bytes twice");
+    let zone = Zone::read(&zone).unwrap();
+    let field = zone.simulation.terrain.as_ref().expect("terrain");
+    for at in [15.5, 16.5] {
+        assert_eq!(field.height_at(at, at), None, "the squares at the corner are a hole");
+    }
+    let near = field.height_at(14.5, 14.5).expect("ground");
+    assert!((near - 7.0).abs() < 0.01, "raised 3 m from 4 m at full weight: {near}");
+    assert!((field.height_at(2.0, 2.0).unwrap() - 4.0).abs() < 0.01, "flat where no stroke reached");
+    let holes: Vec<[i32; 2]> = field
+        .cells
+        .iter()
+        .filter(|cell| (0..16).any(|j| (0..16).any(|i| cell.is_hole(17, i, j))))
+        .map(|cell| cell.coord())
+        .collect();
+    assert_eq!(holes, [[0, 0], [0, 1], [1, 0], [1, 1]], "the hole is in each cell about the corner");
+}
+
 /// The bytes a field of `x` by `z` cells of 64 m takes archived, as it rides inline in a zone's simulation half.
 fn field_bytes(x: i32, z: i32) -> usize {
     use sapphire_zone::terrain::{CookedFieldCell, CookedTerrainField, hole_words};

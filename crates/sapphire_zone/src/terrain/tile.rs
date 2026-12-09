@@ -351,6 +351,60 @@ impl TileFile {
     }
 }
 
+/// Whether `new` may go at `at` of `bytes`, a whole file [`TileFile::read`] passes, past its header (M6 W14, the
+/// editor's binary documents): each control word it writes, whole or in part, keeps its spare bits clear and, on
+/// the last column or row, its square's bits too; each tint it writes keeps its spare fourth byte at 255. Heights
+/// and cover take any bytes, and a layer index any of its three bits (a cook holds it below the table's length).
+/// Names the sample it refuses.
+pub fn check_write(bytes: &[u8], at: usize, new: &[u8]) -> Result<(), TileError> {
+    let Some(side) = bytes.get(8..12).map(|word| u32::from_le_bytes(word.try_into().expect("four bytes")))
+    else {
+        return Err(TileError::Header("is too short to read".to_owned()));
+    };
+    let end = at + new.len();
+    let samples = side as usize * side as usize;
+    let [control, tint, ..] = channel_offsets(side);
+    // The bytes at `from..from + 4` once the write lands.
+    let landed = |from: usize| -> [u8; 4] {
+        std::array::from_fn(|k| {
+            let place = from + k;
+            if (at..end).contains(&place) { new[place - at] } else { bytes[place] }
+        })
+    };
+    // The samples of a channel at `offset` the write meets.
+    let met = |offset: usize| {
+        let first = at.max(offset).saturating_sub(offset) / 4;
+        let last = end.min(offset + samples * 4).saturating_sub(offset).div_ceil(4);
+        first..last.max(first)
+    };
+    for index in met(control) {
+        let (i, j) = (index as u32 % side, index as u32 / side);
+        let bits = u32::from_le_bytes(landed(control + index * 4));
+        let problem = |problem: String| Err(TileError::Sample { i, j, problem });
+        if bits & !Control::USED != 0 {
+            return problem(format!(
+                "would set spare bits {:#010x} of its control map",
+                bits & !Control::USED
+            ));
+        }
+        if (i == side - 1 || j == side - 1) && bits & (Control::HOLE | Control::NO_NAVIGATION) != 0 {
+            return problem(
+                "would mark a hole or no navigation on its last column or row, which start no square"
+                    .to_owned(),
+            );
+        }
+    }
+    for index in met(tint) {
+        let spare = landed(tint + index * 4)[3];
+        if spare != 255 {
+            let (i, j) = (index as u32 % side, index as u32 / side);
+            let problem = format!("would set its tint's spare fourth byte to {spare}, not 255");
+            return Err(TileError::Sample { i, j, problem });
+        }
+    }
+    Ok(())
+}
+
 /// `tile` at the mobile cook's spacing (see the [module docs](self#halving)): `(side − 1) / 2 + 1` samples a side,
 /// its source's `side − 1` even.
 #[must_use]

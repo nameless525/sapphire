@@ -8,7 +8,8 @@
 //!   heights map to, its layer table by its sidecar's ID, the rectangle of the zone's cells it covers, and a
 //!   binary tile for each of those cells by its sidecar's ID. A zone names it by `terrain`.
 //! - **A tile**, `<name>.<x>.<z>.tile` by convention (any name ending `.tile`, each with its own `.meta`): the
-//!   flat file [`tile`] describes, one a cell, its channels planar so a region of it is a set of byte ranges.
+//!   flat file [`tile`] describes, one a cell, its channels planar so a region of it is a set of byte ranges. An
+//!   editor writes new ones and strokes them by [`edit`] (M6 W14).
 //! - **`<name>.terrainlayers.ron`** ([`TerrainLayersDocument`], version 1): at most [`MAX_LAYERS`] layers, each
 //!   naming its albedo and normal textures by ID, its tiling and, past the fourth, the layer Mobile-Low draws in
 //!   its place; and (M6 W13b) the terrain material the ground draws with, by ID (`material`, optional: none
@@ -55,6 +56,7 @@
 //!
 //! Everything here is plain data and integer arithmetic: a cook makes it the same bytes on every machine.
 
+pub mod edit;
 pub mod tile;
 
 use bevy_reflect::{Reflect, TypePath};
@@ -189,6 +191,17 @@ impl TerrainDocument {
     /// that's real, a rectangle of cells within [`MAX_TILES`], and a tile for each of its cells, once, each tile
     /// named once. Whether each tile is a tile and the right size is the cook's to say.
     pub fn check(&self) -> Result<(), ZoneError> {
+        self.check_entries()?;
+        if let Some(cell) = self.cells_without_tiles().first() {
+            let problem = format!("cell ({}, {}) has no tile", cell.x, cell.z);
+            return Err(ZoneError::invalid("tiles", problem));
+        }
+        Ok(())
+    }
+
+    /// [`Self::check`] but that every cell has a tile (M6 W14): what an editor holds a terrain to while its tiles
+    /// are still to write ([`edit::new_tile`]), each cell without one an issue rather than a refusal.
+    pub fn check_entries(&self) -> Result<(), ZoneError> {
         if self.spacing != SPACING {
             let problem = format!("{} m isn't the {SPACING} m every terrain is sampled at", self.spacing);
             return Err(ZoneError::invalid("spacing", problem));
@@ -233,11 +246,18 @@ impl TerrainDocument {
                 return Err(ZoneError::invalid(format!("{field}.tile"), problem));
             }
         }
-        if let Some(cell) = cells.iter().find(|cell| !seen.contains_key(&[cell.x, cell.z])) {
-            let problem = format!("cell ({}, {}) has no tile", cell.x, cell.z);
-            return Err(ZoneError::invalid("tiles", problem));
-        }
         Ok(())
+    }
+
+    /// Its cells that no entry of `tiles` names, by ascending `[x, z]`: none for cells that aren't a rectangle
+    /// within [`MAX_TILES`], which [`Self::check_entries`] refuses.
+    #[must_use]
+    pub fn cells_without_tiles(&self) -> Vec<CellCoord> {
+        if self.cells.count().is_none_or(|count| count > MAX_TILES) {
+            return Vec::new();
+        }
+        let named: std::collections::BTreeSet<[i32; 2]> = self.tiles.iter().map(|entry| entry.cell).collect();
+        self.cells.iter().filter(|cell| !named.contains(&[cell.x, cell.z])).collect()
     }
 
     /// Checks it against the zone's grid, naming the field: its cells within [`MAX_COORDINATE`] of the origin.

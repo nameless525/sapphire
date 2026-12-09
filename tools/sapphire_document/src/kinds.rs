@@ -38,6 +38,8 @@ use sapphire_zone::encounter::EncounterDocument;
 use sapphire_zone::foliage::{StrokeTile, edit as foliage_edit};
 use sapphire_zone::prefab::Assembly;
 use sapphire_zone::probe_grid::{PerCook, ShOrder};
+use sapphire_zone::terrain::TileFile;
+use sapphire_zone::terrain::tile as terrain_tile;
 use sapphire_zone::{FoliageDocument, ProbeGridDocument, TerrainDocument, ZoneDocument, ZoneLayer};
 
 use crate::binary::BinaryKind;
@@ -146,13 +148,29 @@ pub fn foliage() -> Schema<FoliageDocument> {
     }
 }
 
-/// A `.terrain.ron` (M6 W12a): a zone's heights by tile, its range and its layer table. Its checks are its parse's;
-/// whether its tiles and table are the tree's, and its tiles' sizes against a zone's grid, are a cook's to check.
+/// A `.terrain.ron` (M6 W12a): a zone's heights by tile, its range and its layer table. Its checks are its parse's
+/// but one: a cell with no tile yet is an issue, not a refusal (M6 W14), so a terrain whose tiles are still to write
+/// opens for the editor's tile writer to name them in (`TerrainDocument::check_entries`); a cook refuses it. Whether
+/// its tiles and table are the tree's, and its tiles' sizes against a zone's grid, are a cook's to check.
 #[must_use]
 pub fn terrain() -> Schema<TerrainDocument> {
     Schema {
-        parse: |text| TerrainDocument::from_ron(text).map_err(|error| error.to_string()),
-        check: no_rules,
+        parse: |text| {
+            let document: TerrainDocument =
+                sapphire_serialize::from_ron(text).map_err(|error| error.to_string())?;
+            document.check_entries().map_err(|error| error.to_string())?;
+            Ok(document)
+        },
+        check: |document| {
+            (document.cells_without_tiles().into_iter())
+                .map(|cell| {
+                    format!(
+                        "cell ({}, {}) has no tile yet: the editor's tile writer (`TerrainTiles`) writes one",
+                        cell.x, cell.z
+                    )
+                })
+                .collect()
+        },
         importer: Some("Terrain(())"),
     }
 }
@@ -431,12 +449,40 @@ impl crate::binary::Layout for FoliageTileLayout {
     }
 }
 
+/// A terrain's tile (`.tile`, M6 W12a, its edits M6 W14): a cell's heights, control map, tint and cover, which
+/// `sapphire_zone::terrain::edit` writes. Its header, the format and the side, is never written; a write keeps each
+/// control word's spare bits clear and a square's bits off the last row and column, and a tint's spare byte at 255
+/// (`sapphire_zone::terrain::tile::check_write`).
+pub const TERRAIN_TILE: BinaryKind = BinaryKind {
+    name: "terrain tile",
+    suffix: terrain_tile::TILE_SUFFIX,
+    layout: &TerrainTileLayout,
+    importer: Some("TerrainTile(())"),
+};
+
+/// [`TERRAIN_TILE`]'s layout: what `sapphire_zone`'s reader checks.
+struct TerrainTileLayout;
+
+impl crate::binary::Layout for TerrainTileLayout {
+    fn check(&self, bytes: &[u8]) -> Result<(), String> {
+        TileFile::read(bytes).map(|_| ()).map_err(|error| error.to_string())
+    }
+
+    fn writable(&self, bytes: &[u8]) -> std::ops::Range<usize> {
+        terrain_tile::HEADER_LEN..bytes.len()
+    }
+
+    fn check_write(&self, bytes: &[u8], at: usize, new: &[u8]) -> Result<(), String> {
+        terrain_tile::check_write(bytes, at, new).map_err(|error| error.to_string())
+    }
+}
+
 /// The binary kinds (M6 T13a), each a suffix, its layout and its importer ([`BinaryKind`]): foliage's tiles of
-/// strokes (G7). W14 registers terrain's tiles here; the lib's own tests register a test tile.
+/// strokes (G7) and terrain's tiles (W14); the lib's own tests register a test tile.
 #[cfg(not(test))]
-const BINARY: &[BinaryKind] = &[FOLIAGE_TILE];
+const BINARY: &[BinaryKind] = &[FOLIAGE_TILE, TERRAIN_TILE];
 #[cfg(test)]
-const BINARY: &[BinaryKind] = &[crate::binary::test_kind::KIND, FOLIAGE_TILE];
+const BINARY: &[BinaryKind] = &[crate::binary::test_kind::KIND, FOLIAGE_TILE, TERRAIN_TILE];
 
 /// The binary kinds registered: what [`BinaryKind::of`] looks a file's name up in.
 #[must_use]
@@ -954,6 +1000,39 @@ mod tests {
     fn a_new_ramps_sidecar_bakes_at_the_default_width() {
         let width = format!("width: {},", sapphire_assets::ramp::DEFAULT_WIDTH);
         assert!(RAMP_IMPORTER.contains(&width), "{RAMP_IMPORTER}");
+    }
+
+    /// A terrain's tile opens as a binary document by its name (M6 W14), takes writes past its header, and refuses
+    /// by its sample a write of a hole on its last row or a tint's spare byte, and its header by range, with
+    /// nothing changed.
+    #[test]
+    fn a_terrain_tile_takes_edits_past_its_header_and_refuses_what_a_tile_cant_hold() {
+        use crate::binary::{BinaryDocument, WriteRefused};
+        use sapphire_zone::grid::Grid;
+        use sapphire_zone::terrain::{HeightRange, edit};
+        let path = Path::new("hills/hills.0.-1.tile");
+        assert_eq!(BinaryKind::of(path).map(|kind| kind.name), Some("terrain tile"));
+        assert_eq!(
+            BinaryKind::of(Path::new("g/grove.0.0.foliagetile")).map(|kind| kind.name),
+            Some("foliage tile")
+        );
+        let range = HeightRange { min: 0.0, max: 64.0 };
+        let fresh = edit::new_tile(Grid { cell_size: 4.0 }, range, 1.0, 0).expect("a tile");
+        let mut document = BinaryDocument::open(&TERRAIN_TILE, fresh.clone()).expect("opens");
+        assert_eq!(document.writable(), terrain_tile::HEADER_LEN..fresh.len());
+        let [control, tint, heights, _] = terrain_tile::channel_offsets(5);
+        let header = document.write("w", 8, &[9, 0, 0, 0]);
+        assert!(matches!(header, Err(WriteRefused::NotWritable { .. })), "{header:?}");
+        let hole = sapphire_zone::terrain::Control::HOLE.to_le_bytes();
+        let last_row = document.write("w", control + 4 * 22, &hole).expect_err("a last row's hole");
+        assert!(last_row.to_string().contains("sample (2, 4)"), "{last_row}");
+        let spare = document.write("w", tint + 3, &[7]).expect_err("a spare byte");
+        assert!(spare.to_string().contains("sample (0, 0)"), "{spare}");
+        assert_eq!(document.bytes(), fresh, "refused writes change nothing");
+        document.write("w", control + 4 * 6, &hole).expect("a square's own hole");
+        document.write("w", heights, &[1, 2, 3, 4]).expect("heights");
+        assert!(document.undo() && document.undo());
+        assert_eq!(document.bytes(), fresh);
     }
 
     /// A name's kind is matched as the cook matches it: in any case but for a screen. The pipeline's

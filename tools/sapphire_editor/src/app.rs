@@ -38,6 +38,7 @@ mod properties;
 mod screen;
 mod selection;
 mod sequencer;
+mod terrain;
 mod timeline_pane;
 mod top_bar;
 mod weather;
@@ -845,8 +846,8 @@ impl Editor {
         });
         match kind {
             Some(kind) => self.opened(entry.id, &now, kind),
-            // A tile has no pane: its foliage document does, if one open names it (M6 G7).
-            None if binary.is_some() => self.go_to(self.foliage_naming(entry.id).unwrap_or(entry.id)),
+            // A tile has no pane: its foliage or terrain document does, if one open names it (M6 G7, W14).
+            None if binary.is_some() => self.go_to(self.tile_owner(entry.id).unwrap_or(entry.id)),
             None => self.go_to(entry.id),
         }
         self.say_noticed(noticed);
@@ -915,7 +916,7 @@ impl Editor {
         let Some(id) = self.current else { return };
         // What closing closes, and each of those documents' tiles (M6 G7), asked about if any has edits.
         let closes = self.closes_with(id);
-        let tiles: Vec<AssetId> = closes.iter().flat_map(|document| self.foliage_tiles(*document)).collect();
+        let tiles: Vec<AssetId> = closes.iter().flat_map(|document| self.owned_tiles(*document)).collect();
         if closes.iter().chain(&tiles).any(|document| self.documents.is_dirty(*document)) {
             self.closing = Some(id);
         } else {
@@ -981,9 +982,9 @@ impl Editor {
         };
         let elsewhere: BTreeSet<AssetId> = (self.documents.ids())
             .filter(|other| !closes.contains(other))
-            .flat_map(|other| self.foliage_tiles(other))
+            .flat_map(|other| self.owned_tiles(other))
             .collect();
-        let tiles = closes.iter().flat_map(|document| self.foliage_tiles(*document));
+        let tiles = closes.iter().flat_map(|document| self.owned_tiles(*document));
         stays.extend(tiles.filter(|tile| elsewhere.contains(tile) && self.documents.is_dirty(*tile)));
         stays.sort_unstable();
         stays.dedup();
@@ -1038,11 +1039,12 @@ impl Editor {
 
     fn close_one(&mut self, id: AssetId) {
         self.closing = None;
-        // A foliage document's tiles have no pane of their own: they go with it, unless another open names them.
-        let tiles = self.foliage_tiles(id);
+        // A foliage or terrain document's tiles have no pane of their own: they go with it, unless another open
+        // names them.
+        let tiles = self.owned_tiles(id);
         self.documents.close(id);
         for tile in tiles {
-            if self.foliage_naming(tile).is_none() {
+            if self.tile_owner(tile).is_none() {
                 self.documents.close(tile);
             }
         }
@@ -1617,7 +1619,7 @@ impl Editor {
         let joined: Vec<AssetId> = family.iter().flat_map(|member| self.documents.joined(*member)).collect();
         let dirty = |document: &AssetId| self.documents.is_dirty(*document);
         zone::push_new(&mut saves, family.iter().copied().chain(joined).filter(dirty));
-        let tiles: Vec<AssetId> = saves.iter().flat_map(|document| self.foliage_tiles(*document)).collect();
+        let tiles: Vec<AssetId> = saves.iter().flat_map(|document| self.owned_tiles(*document)).collect();
         zone::push_new(&mut saves, tiles.into_iter().filter(dirty));
         saves
     }

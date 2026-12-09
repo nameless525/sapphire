@@ -5647,3 +5647,292 @@ mod foliage {
         assert!(found.is_some(), "the capture shows the plan, pixel for pixel");
     }
 }
+
+/// Terrain edits (M6 W14), in commands, with no window: a terrain of 2 × 2 cells whose tiles the writer makes, then
+/// a raise, a paint and a hole across the cells' shared corner, each a step; every file's bytes through undo and
+/// redo, the seams held after each, and what's saved a terrain a cook takes.
+mod terrain {
+    use std::collections::BTreeMap;
+
+    use sapphire_assets::AssetId;
+    use sapphire_zone::grid::{CellCoord, Grid};
+    use sapphire_zone::terrain::{HeightRange, MAX_LAYERS, TerrainDocument, TileFile, check_seams, edit};
+
+    use super::*;
+
+    const ZONE_ID: &str = "7e44a1b0-0000-4000-8000-0000000000a1";
+    const TERRAIN_ID: &str = "7e44a1b0-0000-4000-8000-0000000000a2";
+    const LAYERS_ID: &str = "7e44a1b0-0000-4000-8000-0000000000a3";
+    const GRID: Grid = Grid { cell_size: 4.0 };
+    const RANGE: HeightRange = HeightRange { min: 0.0, max: 65.535 };
+
+    /// The terrain, every tile still to write.
+    fn terrain_text() -> String {
+        format!(
+            r#"(
+    type: "sapphire::zone::TerrainDocument",
+    version: 1,
+    data: (
+        spacing: 1.0,
+        heights: (min: 0.0, max: 65.535),
+        layers: "{LAYERS_ID}",
+        cells: (min: (0, 0), max: (1, 1)),
+        tiles: [],
+    ),
+)
+"#
+        )
+    }
+
+    /// A zone on 4 m cells naming the terrain, and the terrain, each with its sidecar, under `dir`'s `content/h/`,
+    /// both open, the terrain current.
+    fn hills(dir: &TestDir) -> (Editor, PathBuf) {
+        let zone = dir.write(
+            "content/h/hills.zone.ron",
+            &format!(
+                r#"(type: "sapphire::zone::ZoneDocument", version: 2, data: (grid: (cell_size: 4.0), terrain: Some("{TERRAIN_ID}")))"#
+            ),
+        );
+        let terrain = dir.write("content/h/hills.terrain.ron", &terrain_text());
+        // Three layers: a stroke or the writer naming a fourth is refused.
+        let layer = |name: &str| {
+            format!(
+                r#"(name: "{name}", albedo: "7e44a1b0-0000-4000-8000-0000000000b1", normal: "7e44a1b0-0000-4000-8000-0000000000b2", tiling: 4.0)"#
+            )
+        };
+        let layers = dir.write(
+            "content/h/hills.terrainlayers.ron",
+            &format!(
+                r#"(type: "sapphire::zone::TerrainLayersDocument", version: 1, data: (layers: [{}, {}, {}]))"#,
+                layer("grass"),
+                layer("rock"),
+                layer("sand")
+            ),
+        );
+        for (path, id) in [(&zone, ZONE_ID), (&terrain, TERRAIN_ID), (&layers, LAYERS_ID)] {
+            let sidecar = sapphire_document::identity::sidecar_text(AssetId::from_text(id), None);
+            fs::write(sapphire_document::identity::sidecar_path(path), sidecar).expect("its sidecar");
+        }
+        let mut editor = editor(dir, None);
+        editor.documents_mut().set_roots(vec![dir.0.join("content")]);
+        editor.documents_mut().rescan().expect("a look");
+        run(&mut editor, dir, r#"Open("content/h/hills.zone.ron"), Open("content/h/hills.terrain.ron")"#);
+        (editor, terrain)
+    }
+
+    /// The steps: the tiles written at 2 m, a raise, a paint and a hole about the four cells' shared corner.
+    const STEPS: [&str; 4] = [
+        "TerrainTiles(height: 2.0, layer: 0)",
+        "TerrainEdit(edit: Raise(1.5), centre: (4.0, 4.0), radius: 2.5, strength: 1.0, falloff: 0.5)",
+        "TerrainEdit(edit: Paint(2), centre: (3.0, 4.5), radius: 2.0, strength: 0.75, falloff: 0.5)",
+        "TerrainEdit(edit: Hole(true), centre: (4.0, 4.0), radius: 1.2, strength: 1.0, falloff: 0.0)",
+    ];
+
+    fn fresh() -> Vec<u8> {
+        edit::new_tile(GRID, RANGE, 2.0, 0).expect("a tile")
+    }
+
+    /// Every file the editor holds, as bytes: the terrain's text and each tile's, a tile of `tiles` that isn't open
+    /// yet as the writer makes it.
+    fn files(editor: &Editor, tiles: &[PathBuf]) -> BTreeMap<PathBuf, Vec<u8>> {
+        let mut files = BTreeMap::new();
+        let documents = editor.documents();
+        for id in documents.ids() {
+            let path = documents.path(id).expect("a file").to_owned();
+            let bytes = match documents.binary(id) {
+                Some(binary) => binary.bytes().to_vec(),
+                None => documents.any(id).expect("open").text().as_bytes().to_vec(),
+            };
+            files.insert(path, bytes);
+        }
+        for tile in tiles {
+            files.entry(tile.clone()).or_insert_with(fresh);
+        }
+        files
+    }
+
+    /// The cell of a tile by its file's name, `hills.<x>.<z>.tile`.
+    fn cell_of(path: &Path) -> CellCoord {
+        let name = path.file_name().and_then(|name| name.to_str()).expect("a name");
+        let parts: Vec<&str> = name.split('.').collect();
+        CellCoord { x: parts[1].parse().expect("x"), z: parts[2].parse().expect("z") }
+    }
+
+    /// The tiles among `files`, read, by cell.
+    fn tiles_in(files: &BTreeMap<PathBuf, Vec<u8>>) -> BTreeMap<CellCoord, TileFile> {
+        files
+            .iter()
+            .filter(|(path, _)| path.extension().is_some_and(|e| e == "tile"))
+            .map(|(path, bytes)| (cell_of(path), TileFile::read(bytes).expect("a tile")))
+            .collect()
+    }
+
+    #[test]
+    fn a_scripted_terrain_edit_round_trips_every_files_bytes_and_holds_its_seams() {
+        let dir = TestDir::new("terrain_round_trip");
+        let (mut editor, terrain) = hills(&dir);
+        let mut seen = vec![files(&editor, &[])];
+        for step in STEPS {
+            run(&mut editor, &dir, step);
+            seen.push(files(&editor, &[]));
+        }
+        let end = seen.last().expect("the end").clone();
+        let tiles: Vec<PathBuf> =
+            end.keys().filter(|path| path.extension().is_some_and(|e| e == "tile")).cloned().collect();
+        assert_eq!(tiles.len(), 4, "a tile a cell: {tiles:?}");
+        let seen: Vec<_> = seen
+            .into_iter()
+            .map(|mut files| {
+                for tile in &tiles {
+                    files.entry(tile.clone()).or_insert_with(fresh);
+                }
+                files
+            })
+            .collect();
+        for (at, files) in seen.iter().enumerate() {
+            let tiles = tiles_in(files);
+            check_seams(tiles.iter().map(|(cell, tile)| (*cell, tile)))
+                .unwrap_or_else(|error| panic!("after step {at}: {error}"));
+            if at > 0 {
+                assert!(seen[at - 1] != *files, "step {at} changed something");
+            }
+        }
+        // The raise and the hole each reached all four tiles: the corner is each one's.
+        let corner = [((0, 0), (4, 4)), ((1, 0), (0, 4)), ((0, 1), (4, 0)), ((1, 1), (0, 0))];
+        let last = tiles_in(&end);
+        let at = |(x, z): (i32, i32), (i, j): (u32, u32)| last[&CellCoord { x, z }].height(i, j);
+        assert!(corner.iter().all(|&(cell, sample)| at(cell, sample) == 3500), "raised 1.5 m from 2 m");
+        for ((x, z), (i, j)) in [((0, 0), (3, 3)), ((1, 0), (0, 3)), ((0, 1), (3, 0)), ((1, 1), (0, 0))] {
+            assert!(last[&CellCoord { x, z }].control(i, j).hole, "cell ({x}, {z})'s square by the corner");
+        }
+
+        for at in (0..STEPS.len()).rev() {
+            run(&mut editor, &dir, "Undo");
+            assert!(files(&editor, &tiles) == seen[at], "undone to {at}: every file's bytes");
+        }
+        for (at, expected) in seen.iter().enumerate().skip(1) {
+            run(&mut editor, &dir, "Redo");
+            assert!(files(&editor, &tiles) == *expected, "redone to {at}: every file's bytes");
+        }
+
+        run(&mut editor, &dir, "SaveAll");
+        for (path, bytes) in &end {
+            assert!(&fs::read(path).expect("saved") == bytes, "{} saved as held", path.display());
+        }
+        // What's saved is a whole terrain, each tile a cook's.
+        let saved = TerrainDocument::from_ron(&file(&terrain)).expect("every cell has its tile");
+        assert_eq!(saved.tiles.len(), 4);
+        for tile in last.values() {
+            tile.check(5, GRID.cell_size, MAX_LAYERS).expect("a cook takes it");
+        }
+    }
+
+    #[test]
+    fn the_tile_writer_and_a_stroke_refuse_what_cant_be_and_change_nothing() {
+        let dir = TestDir::new("terrain_refusals");
+        let (mut editor, _) = hills(&dir);
+        let stroke = |edit: &str, radius: &str| {
+            format!(
+                "TerrainEdit(edit: {edit}, centre: (1.0, 1.0), radius: {radius}, strength: 1.0, falloff: 0.0)"
+            )
+        };
+        let why = refused(&mut editor, &stroke("Raise(1.0)", "1.0"));
+        assert!(why.contains("write them first"), "{why}");
+        let why = refused(&mut editor, "TerrainTiles(height: 70.0, layer: 0)");
+        assert!(why.contains("`height`"), "{why}");
+        let why = refused(&mut editor, "TerrainTiles(height: 1.0, layer: 9)");
+        assert!(why.contains("`layer`"), "{why}");
+        let why = refused(&mut editor, "TerrainTiles(height: 1.0, layer: 3)");
+        assert!(why.contains("`layer`") && why.contains("has 3"), "past the terrain's own table: {why}");
+        assert_same(&text_of(&editor), &terrain_text(), "refused");
+        run(&mut editor, &dir, "TerrainTiles(height: 1.0, layer: 0)");
+        let why = refused(&mut editor, "TerrainTiles(height: 1.0, layer: 0)");
+        assert!(why.contains("every cell"), "{why}");
+        let why = refused(&mut editor, &stroke("Smooth", "0.0"));
+        assert!(why.contains("`brush.radius`"), "{why}");
+        let why = refused(&mut editor, &stroke("Flatten(80.0)", "1.0"));
+        assert!(why.contains("`edit`"), "{why}");
+        let why = refused(&mut editor, &stroke("Paint(5)", "1.0"));
+        assert!(why.contains("`edit`") && why.contains("has 3"), "past the terrain's own table: {why}");
+        // Undone, the tiles stay on disk, new, and the writer takes them up again.
+        let written = text_of(&editor);
+        run(&mut editor, &dir, "Undo");
+        assert_same(&text_of(&editor), &terrain_text(), "undone");
+        run(&mut editor, &dir, "TerrainTiles(height: 1.0, layer: 0)");
+        assert_same(&text_of(&editor), &written, "the same tiles named again");
+    }
+
+    /// A terrain widened by a row of cells beside sculpted, painted, tinted and grassed ground: the writer's new
+    /// tiles take their neighbours' edges and corners, so the seams hold and a cook takes every tile.
+    #[test]
+    fn tiles_written_beside_sculpted_ones_meet_their_edges() {
+        let dir = TestDir::new("terrain_widened");
+        let (mut editor, _) = hills(&dir);
+        run(&mut editor, &dir, STEPS[0]);
+        // The +X edge, x = 8 m, shaped every way a stroke can.
+        for edit in ["Raise(3.0)", "Paint(1)", "Tint((40, 90, 160))", "Cover(density: 120, layer: 1)"] {
+            run(
+                &mut editor,
+                &dir,
+                &format!(
+                    "TerrainEdit(edit: {edit}, centre: (8.0, 4.0), radius: 3.0, strength: 1.0, falloff: 0.5)"
+                ),
+            );
+        }
+        run(&mut editor, &dir, r#"SetProperty(path: "cells.max[0]", value: "2")"#);
+        run(&mut editor, &dir, "TerrainTiles(height: 2.0, layer: 0)");
+        let tiles = tiles_in(&files(&editor, &[]));
+        assert_eq!(tiles.len(), 6, "a tile a cell");
+        check_seams(tiles.iter().map(|(cell, tile)| (*cell, tile)))
+            .expect("the new tiles meet the sculpted edge");
+        for tile in tiles.values() {
+            tile.check(5, GRID.cell_size, 3).expect("a cook takes it");
+        }
+        assert_eq!(tiles[&CellCoord { x: 2, z: 0 }].height(0, 4), 5000, "the raise's centre, its edge's");
+        TerrainDocument::from_ron(&text_of(&editor)).expect("every cell has its tile");
+    }
+
+    /// The writer looks at every cell's place before it makes any file: a leftover whose neighbour was stroked
+    /// since, or a sidecar with no tile, refuses the run with no new file for a cell that had none.
+    #[test]
+    fn a_refused_tile_writer_leaves_no_new_file() {
+        let dir = TestDir::new("terrain_writer_refused");
+        let (mut editor, terrain) = hills(&dir);
+        let tile = |x: i32, z: i32| terrain.with_file_name(format!("hills.{x}.{z}.tile"));
+        let sidecar = |x: i32, z: i32| sapphire_document::identity::sidecar_path(&tile(x, z));
+        // A sidecar left where a tile isn't: refused before any tile is made.
+        fs::write(
+            sidecar(1, 1),
+            sapphire_document::identity::sidecar_text(
+                AssetId::from_text("7e44a1b0-0000-4000-8000-0000000000c1"),
+                None,
+            ),
+        )
+        .expect("a sidecar");
+        let why = refused(&mut editor, "TerrainTiles(height: 1.0, layer: 0)");
+        assert!(why.contains("has a sidecar but no tile"), "{why}");
+        for (x, z) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+            assert!(!tile(x, z).exists(), "no tile made at ({x}, {z})");
+        }
+        fs::remove_file(sidecar(1, 1)).expect("gone");
+        // Widened, written, undone: the new column's files stay. A stroke on (1, 1)'s +X edge since, and (2, 0)'s
+        // file gone: run again, (2, 1)'s leftover no longer matches, and (2, 0) isn't made.
+        run(&mut editor, &dir, "TerrainTiles(height: 1.0, layer: 0)");
+        run(&mut editor, &dir, r#"SetProperty(path: "cells.max[0]", value: "2")"#);
+        run(&mut editor, &dir, "TerrainTiles(height: 1.0, layer: 0)");
+        run(&mut editor, &dir, "Undo");
+        assert!(tile(2, 0).exists() && tile(2, 1).exists(), "undo leaves the new files");
+        run(
+            &mut editor,
+            &dir,
+            "TerrainEdit(edit: Raise(2.0), centre: (8.0, 7.0), radius: 1.5, strength: 1.0, falloff: 0.0)",
+        );
+        fs::remove_file(tile(2, 0)).expect("gone");
+        fs::remove_file(sidecar(2, 0)).expect("gone");
+        let before = text_of(&editor);
+        let why = refused(&mut editor, "TerrainTiles(height: 1.0, layer: 0)");
+        assert!(why.contains("neighbours as they were"), "{why}");
+        assert!(!tile(2, 0).exists() && !sidecar(2, 0).exists(), "no new file for the cell that had none");
+        assert_same(&text_of(&editor), &before, "the terrain unchanged");
+    }
+}

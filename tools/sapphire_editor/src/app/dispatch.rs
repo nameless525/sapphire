@@ -488,6 +488,16 @@ impl Editor {
                 self.foliage_stroke(kind, &stroke);
             }
             Command::AddFoliageRule { name, kind } => self.add_foliage_rule(name, kind),
+            Command::TerrainEdit { edit, centre, radius, strength, falloff } => {
+                let brush = sapphire_zone::terrain::edit::Brush {
+                    centre: *centre,
+                    radius: *radius,
+                    strength: *strength,
+                    falloff: *falloff,
+                };
+                self.terrain_edit(*edit, &brush);
+            }
+            Command::TerrainTiles { height, layer } => self.terrain_tiles(*height, *layer),
             Command::PlayInViewport(script) => self.play_in_viewport(script.clone()),
             Command::StopViewport => self.viewport.stop_playing(),
             Command::PlayInGame(target) => self.play_in_game(target),

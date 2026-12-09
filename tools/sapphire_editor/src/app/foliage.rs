@@ -21,7 +21,7 @@ use sapphire_document::{Document, PropertyPath, Refused};
 use sapphire_zone::foliage::FoliageModel;
 use sapphire_zone::foliage::edit::Stroke;
 use sapphire_zone::grid::CellCoord;
-use sapphire_zone::{FoliageDocument, ScatterSet};
+use sapphire_zone::{FoliageDocument, ScatterSet, TerrainDocument};
 
 use super::Editor;
 use crate::commands::Command;
@@ -44,12 +44,13 @@ pub(super) struct FoliagePanel {
     brush: Brush,
     /// Where on the ground a drag across the plan began, in X and Z.
     stroking: Option<[f32; 2]>,
-    /// Each open tile an open foliage document's strokes named when [`Editor::follow_tiles`] last looked, by the
+    /// Each open tile an open foliage or terrain document named when [`Editor::follow_tiles`] last looked, by the
     /// first document naming it.
     named: BTreeMap<AssetId, AssetId>,
     /// The open tiles no stroke names now that hold unsaved edits, by the document that named them last (M6 G7's
     /// leftovers): still that document's until they're saved, taken back or closed, so its save writes them, its
-    /// close asks about them and takes them, its history holds them and its pane shows them.
+    /// close asks about them and takes them and its history holds them; a foliage document's pane shows them (terrain
+    /// has no pane yet).
     kept: BTreeMap<AssetId, AssetId>,
 }
 
@@ -120,27 +121,29 @@ impl Editor {
         self.current.filter(|id| self.documents.get::<FoliageDocument>(*id).is_some())
     }
 
-    /// The open tiles foliage document `id` names, by its last text that read, then those it keeps with unsaved
-    /// edits though no stroke names them now ([`FoliagePanel::kept`]): none for any other document. They keep one
-    /// history with it ([`Self::history_members`]), save with it (`saves_with`) and close with it (`close_one`,
-    /// unless another open document names them).
-    pub(super) fn foliage_tiles(&self, id: AssetId) -> Vec<AssetId> {
+    /// The open tiles document `id` owns: those a foliage document's strokes or a terrain document's `tiles` name
+    /// (M6 W14), by its last text that read, then those it keeps with unsaved edits though nothing names them now
+    /// ([`FoliagePanel::kept`]): none for any other document. They keep one history with it
+    /// ([`Self::history_members`]), save with it (`saves_with`) and close with it (`close_one`, unless another open
+    /// document names them).
+    pub(super) fn owned_tiles(&self, id: AssetId) -> Vec<AssetId> {
         let mut tiles = self.named_tiles(id);
         let kept: Vec<AssetId> = self.kept_tiles(id).filter(|tile| !tiles.contains(tile)).collect();
         tiles.extend(kept);
         tiles
     }
 
-    /// The open tiles foliage document `id`'s strokes name, by its last text that read.
+    /// The open tiles foliage document `id`'s strokes name, or terrain document `id`'s `tiles` do
+    /// ([`crate::terrain::open_tiles`], M6 W14), by its last text that read.
     fn named_tiles(&self, id: AssetId) -> Vec<AssetId> {
         let Some(document) = self.documents.get::<FoliageDocument>(id).and_then(Document::last_good) else {
-            return Vec::new();
+            return crate::terrain::open_tiles(&self.documents, id);
         };
         let named = document.strokes.iter().map(|entry| entry.tile);
         named.filter(|tile| self.documents.binary(*tile).is_some()).collect()
     }
 
-    /// The tiles foliage document `id` keeps that still hold unsaved edits.
+    /// The tiles foliage or terrain document `id` keeps that still hold unsaved edits.
     fn kept_tiles(&self, id: AssetId) -> impl Iterator<Item = AssetId> + '_ {
         let kept =
             self.foliage.kept.iter().filter(move |(tile, by)| **by == id && self.documents.is_dirty(**tile));
@@ -156,13 +159,13 @@ impl Editor {
         self.kept_tiles(id).filter(|tile| !named.contains(tile)).collect()
     }
 
-    /// Follows which open foliage document names each open tile, as the history settles (M6 G7's leftovers): a tile
-    /// whose entry in `strokes` went while its edits were unsaved stays the document's that named it last
-    /// ([`FoliagePanel::kept`]), until it's saved or taken back, it or that document is closed, or a stroke names it
-    /// again.
+    /// Follows which open foliage or terrain document names each open tile, as the history settles (M6 G7's
+    /// leftovers; terrain's, M6 W14): a tile whose entry in `strokes` or `tiles` went while its edits were unsaved
+    /// stays the document's that named it last ([`FoliagePanel::kept`]), until it's saved or taken back, it or that
+    /// document is closed, or a stroke names it again.
     pub(super) fn follow_tiles(&mut self) {
         let mut named = BTreeMap::new();
-        for id in self.documents.ids().filter(|id| self.documents.get::<FoliageDocument>(*id).is_some()) {
+        for id in self.documents.ids().filter(|id| self.owns_tiles(*id)) {
             for tile in self.named_tiles(id) {
                 named.entry(tile).or_insert(id);
             }
@@ -172,18 +175,22 @@ impl Editor {
             kept.entry(tile).or_insert(by);
         }
         kept.retain(|tile, by| {
-            !named.contains_key(tile)
-                && self.documents.is_dirty(*tile)
-                && self.documents.get::<FoliageDocument>(*by).is_some()
+            !named.contains_key(tile) && self.documents.is_dirty(*tile) && self.owns_tiles(*by)
         });
         self.foliage.named = named;
         self.foliage.kept = kept;
     }
 
-    /// The open foliage document naming tile `tile`, if one does.
-    pub(super) fn foliage_naming(&self, tile: AssetId) -> Option<AssetId> {
+    /// Whether document `id` is one that owns tiles: a foliage document or a terrain document (M6 W14).
+    fn owns_tiles(&self, id: AssetId) -> bool {
+        self.documents.get::<FoliageDocument>(id).is_some()
+            || self.documents.get::<TerrainDocument>(id).is_some()
+    }
+
+    /// The open foliage or terrain document owning tile `tile`, if one does ([`Self::owned_tiles`]).
+    pub(super) fn tile_owner(&self, tile: AssetId) -> Option<AssetId> {
         self.documents.binary(tile)?;
-        self.documents.ids().find(|id| self.foliage_tiles(*id).contains(&tile))
+        self.documents.ids().find(|id| self.owned_tiles(*id).contains(&tile))
     }
 
     pub(super) fn foliage_cell(&mut self, cell: Option<[i32; 2]>) {

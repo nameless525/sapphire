@@ -780,8 +780,9 @@ pub struct Scene {
     character_lods: CharacterLods,
     /// The post variants of the presets [`Self::push_effect`] pushed (`--post-effect`).
     pushed_effects: PostVariants,
-    /// The effects `--vfx` plays (M2 E2).
-    vfx: Option<VfxPlayer>,
+    /// The effects `--vfx` plays (M2 E2), boxed: only `--vfx` runs have one, and a scene must stay small enough to
+    /// move on the main thread (`a_scene_is_small_enough_to_move_on_the_main_thread`).
+    vfx: Option<Box<VfxPlayer>>,
     /// One effect still at a time (M6 T14, `--effect`, the editor's effects pane), drawn in place of `vfx`'s.
     effect: Option<EffectPlayer>,
     /// Width over height of the last frame drawn, which puts a hit's point on screen.
@@ -3047,7 +3048,7 @@ impl Scene {
 
     /// Plays `show` within `budget` from now on (`--vfx`, M2 E2).
     pub fn play_vfx(&mut self, show: VfxShow, budget: VfxBudget) {
-        self.vfx = Some(VfxPlayer::new(show, budget));
+        self.vfx = Some(Box::new(VfxPlayer::new(show, budget)));
     }
 
     /// Shows one effect still at a time within `budget` (M6 T14, [`EffectAt`]), in place of what `--vfx` plays, or
@@ -3067,7 +3068,7 @@ impl Scene {
     /// The library `--vfx`'s show plays, if it plays one whose quads may show painted sheets (M6 N4b): what the stage
     /// loads as its atlas, then hands back by [`Self::set_vfx_sheets`].
     pub fn vfx_library_with_sheets(&self) -> Option<&sapphire_vfx::EffectLibrary> {
-        self.vfx.as_ref().filter(|player| player.has_sheets()).map(VfxPlayer::library)
+        self.vfx.as_deref().filter(|player| player.has_sheets()).map(VfxPlayer::library)
     }
 
     /// Shows `sheets` on `--vfx`'s show (M6 N4b): its library's atlas as `Content::load_effect_atlas` loaded it.
@@ -3190,11 +3191,11 @@ impl Scene {
         let mut inventory = PipelineInventory {
             post: self.effect_variants(),
             effects: self.vfx.is_some() || self.effect.is_some(),
-            effect_meshes: self.vfx.as_ref().is_some_and(VfxPlayer::has_meshes) || effect.0,
-            decals: self.vfx.as_ref().is_some_and(VfxPlayer::has_decals) || effect.1,
-            distortion: self.vfx.as_ref().is_some_and(VfxPlayer::has_distortion) || effect.2,
-            effect_sheets: self.vfx.as_ref().is_some_and(VfxPlayer::has_sheets),
-            effect_bands: self.vfx.as_ref().is_some_and(VfxPlayer::has_banded)
+            effect_meshes: self.vfx.as_deref().is_some_and(VfxPlayer::has_meshes) || effect.0,
+            decals: self.vfx.as_deref().is_some_and(VfxPlayer::has_decals) || effect.1,
+            distortion: self.vfx.as_deref().is_some_and(VfxPlayer::has_distortion) || effect.2,
+            effect_sheets: self.vfx.as_deref().is_some_and(VfxPlayer::has_sheets),
+            effect_bands: self.vfx.as_deref().is_some_and(VfxPlayer::has_banded)
                 || self.effect.as_ref().is_some_and(EffectPlayer::has_banded),
             sky: self.sky_material.into_iter().chain(self.zone_air.sky).collect(),
             fades: self.fade != Fade::Off || self.drive.dissolved() > 0.0,

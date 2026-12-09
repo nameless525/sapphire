@@ -324,6 +324,12 @@ pub(crate) struct Counted {
     pub water_grid_vertices: u64,
     /// Drawn bodies whose water runs (M6 H3b, `WaterStats::flowing`): a river's.
     pub water_flowing: u32,
+    /// Darkness (M6 V3): the dark volumes the frame drew and the lights lifting them (`FogStats::dark_volumes`,
+    /// `FogStats::lifts_drawn`), and the priority lights it drew, the party's carried light while it is on
+    /// (`LightStats::priority`), which a phone's cap never drops.
+    pub dark_volumes: u32,
+    pub fog_lifts: u32,
+    pub carried_lights: u32,
     /// What the renderer's bookkeeping worked on (M6 J6), for `--bench-trace` alone, never count rows: the frame
     /// graph's passes run and culled and its transients (`GraphStats`), 0 on a frame whose graph never ran
     /// (`Stage::lose_frames`), and the draw list's builds so far, patched or whole (`RenderStats::draw_list_builds`),
@@ -575,6 +581,9 @@ impl Counted {
             water_grid_draws: render.water.grid_draws,
             water_grid_vertices: render.water.grid_vertices,
             water_flowing: render.water.flowing,
+            dark_volumes: render.fog.dark_volumes,
+            fog_lifts: render.fog.lifts_drawn,
+            carried_lights: render.lights.priority,
             draw_list_builds: render.draw_list_builds,
             draw_list_patches: render.draw_list_patches,
             draw_records: render.draw_records_written,
@@ -766,7 +775,7 @@ const GROUPS: [&str; 23] = [
 /// ragdolls' (M6 A10), powered reactions' among them (M6 A12), the far world's (M6 J7), the water's (M6 W3b, its waves
 /// M6 H1a, the sea's grid M6 H1b, running water M6 H3b), the foliage field's (M6 G2a) with the zone's cells on their
 /// way to it (M6 G2b) and its trees' casters (M6 G3), a zone's terrain's (M6 W13a) and the fog's volumes (M6 V2).
-pub(crate) static COUNT_ROWS: [CountRow; 276] = [
+pub(crate) static COUNT_ROWS: [CountRow; 279] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -1211,10 +1220,16 @@ pub(crate) static COUNT_ROWS: [CountRow; 276] = [
     row(TERRAIN, "terrain pages resident", |c| u64::from(c.terrain.pages_resident)),
     row(TERRAIN, "terrain pages uploaded", |c| u64::from(c.terrain.pages_uploaded)),
     // The fog's volumes (M6 V2): the zone's, those the frame drew (its tier's nearest), and the frame's uniform
-    // bytes, the 528 of the volumes' slots among them, which V2's kill line reads beside the GPU's rows.
+    // bytes, the 592 of the volumes' slots and their lifts among them, which V2's kill line reads beside the GPU's
+    // rows.
     row(FOG, "fog volumes in the zone", |c| u64::from(c.fog_volumes_zone)),
     row(FOG, "fog volumes drawn", |c| u64::from(c.fog_volumes_drawn)),
     row(FOG, "frame uniform bytes", |c| u64::from(c.frame_uniform_bytes)),
+    // Darkness (M6 V3): the dark volumes drawn, the lights lifting them (the tier's 4, 4, 4 and 2 at most) and the
+    // carried light, drawn whenever it is on, past the phones' cap.
+    row(FOG, "dark fog volumes drawn", |c| u64::from(c.dark_volumes)),
+    row(FOG, "lights lifting darkness", |c| u64::from(c.fog_lifts)),
+    row(FOG, "carried lights drawn", |c| u64::from(c.carried_lights)),
 ];
 
 /// A frame's counts, the tick it was drawn at and the metres walked by then.

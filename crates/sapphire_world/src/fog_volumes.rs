@@ -10,8 +10,15 @@
 //! is taken, and one fades out over the last [`CUT_FADE`] before it, so a frame anywhere else in a large zone
 //! pays for none, and a volume that comes into range does so from nothing. The weather's fog density
 //! (`WeatherEnvironment::fog_density`) scales every density.
+//!
+//! **Darkness** (M6 V3): a dark volume's light is lifted by the frame's lights near it (`sapphire_look::fog`'s
+//! "Darkness"). [`lifts`] chooses them: those whose lit circle reaches a dark volume the frame draws, the carried
+//! light's first, then the nearest the camera, the tier's count of them. A zone's light lifts out to
+//! [`LIT_SHARE`] of its range, a presentation value the flicker ([`flicker`]) scales as it scales the light's
+//! intensity; [`darkness_at`] says how dark the air is where the party's lead stands, which the stage lights its
+//! carried light by.
 
-use sapphire_look::{FogVolume, FogVolumeShape};
+use sapphire_look::{FogLift, FogVolume, FogVolumeShape};
 use sapphire_math::Vec3;
 use sapphire_zone::CookedFogVolume;
 
@@ -26,6 +33,10 @@ pub const CUT_DISTANCE: f32 = 400.0;
 
 /// Metres before [`CUT_DISTANCE`] over which a volume fades out, as the camera walks away from it.
 pub const CUT_FADE: f32 = 48.0;
+
+/// The share of a zone light's range out to which it lifts a dark volume's darkness (M6 V3): its lit circle, where
+/// its light still reads against the dark, short of where it fades to nothing.
+pub const LIT_SHARE: f32 = 0.6;
 
 /// One of a zone's fog volumes, placed: its shape, which the world measures from, and the volume the renderer
 /// draws.
@@ -63,6 +74,95 @@ impl PlacedFogVolume {
         };
         Self { shape, volume }
     }
+}
+
+/// The darkest of `volumes`, the frame's drawn, that holds `at`, 0 where none does: how dark the air is where the
+/// party's lead stands. As for [`lifts`], only a drawn volume with darkness and density counts, so a frame that
+/// draws no volume (fog off, a tier's or a sandbox's count of none) or one the weather thins to nothing is dark
+/// nowhere.
+#[must_use]
+pub fn darkness_at(volumes: &[FogVolume], at: Vec3) -> f32 {
+    volumes
+        .iter()
+        .filter(|volume| {
+            volume.darkness > 0.0 && volume.density > 0.0 && drawn_shape(volume).distance(at) <= 0.0
+        })
+        .fold(0.0, |darkest, volume| darkest.max(volume.darkness))
+}
+
+/// A drawn volume's shape, as the world measures from.
+fn drawn_shape(volume: &FogVolume) -> VolumeShape {
+    let (center, yaw) = (volume.center, volume.yaw);
+    match volume.shape {
+        FogVolumeShape::Ellipsoid { radii } => VolumeShape::Ellipsoid { center, radii, yaw },
+        FogVolumeShape::Box { half_extents } => VolumeShape::Box { center, half_extents, yaw },
+    }
+}
+
+/// The candidates [`lifts`] sorts, kept between frames: whether each is not carried, its distance, its index and
+/// its lift.
+pub type LiftScratch = Vec<(bool, f32, usize, FogLift)>;
+
+/// Writes into `out` (cleared first) the lifts of `lights` (each a lit circle and whether it is the carried light)
+/// whose circles reach a dark one of `volumes`, the frame's drawn: the carried ones first, then the nearest `eye`
+/// by the distance to its circle, `count` in all; equal distances go to the earlier. None where no drawn volume is
+/// dark. `scratch` holds the candidates between frames.
+pub fn lifts(
+    lights: impl IntoIterator<Item = (FogLift, bool)>,
+    (volumes, eye, count): (&[FogVolume], Vec3, usize),
+    (out, scratch): (&mut Vec<FogLift>, &mut LiftScratch),
+) {
+    out.clear();
+    scratch.clear();
+    if count == 0 || !volumes.iter().any(|volume| volume.darkness > 0.0 && volume.density > 0.0) {
+        return;
+    }
+    // A dark volume's reach: the sphere around its shape, an ellipsoid's largest radius or a box's corner.
+    let reaches = |lift: &FogLift| {
+        volumes.iter().filter(|volume| volume.darkness > 0.0 && volume.density > 0.0).any(|volume| {
+            let bound = match volume.shape {
+                FogVolumeShape::Box { half_extents } => half_extents.length(),
+                FogVolumeShape::Ellipsoid { radii } => radii.max_element(),
+            };
+            lift.position.distance(volume.center) < bound + lift.radius
+        })
+    };
+    let candidates =
+        lights.into_iter().enumerate().filter(|(_, (lift, _))| lift.radius > 0.0 && reaches(lift));
+    scratch.extend(candidates.map(|(index, (lift, carried))| {
+        (!carried, (lift.position.distance(eye) - lift.radius).max(0.0), index, lift)
+    }));
+    scratch.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.cmp(&b.2)));
+    out.extend(scratch.iter().take(count).map(|&(.., lift)| lift));
+}
+
+/// A flickering light's share of its intensity and its lit radius at `seconds` of the presentation clock (M6 V3,
+/// a zone light's `flicker`): from `1 − amplitude` to 1, a value noise that changes `rate` times a second, eased
+/// between, its phase `seed` (the light's ID's). A pure function of its arguments on integer hashes, so it repeats
+/// at the same clock whatever the frame rate, on any machine.
+#[must_use]
+pub fn flicker(amplitude: f32, rate: f32, seed: u32, seconds: f64) -> f32 {
+    let at = seconds * f64::from(rate);
+    if !at.is_finite() {
+        return 1.0;
+    }
+    let step = at.floor();
+    let within = (at - step) as f32;
+    // Two's complement wraps a step past `u32`'s range: every 136 years at the most rate.
+    let step = step as i64 as u32;
+    let noise = |step: u32| (mix(seed ^ mix(step)) >> 8) as f32 / (1 << 24) as f32;
+    let (from, to) = (noise(step), noise(step.wrapping_add(1)));
+    let eased = within * within * (3.0 - 2.0 * within);
+    1.0 - amplitude.clamp(0.0, 1.0) * (from + (to - from) * eased)
+}
+
+/// A 32-bit integer hash (lowbias32).
+fn mix(mut x: u32) -> u32 {
+    x ^= x >> 16;
+    x = x.wrapping_mul(0x7feb_352d);
+    x ^= x >> 15;
+    x = x.wrapping_mul(0x846c_a68b);
+    x ^ (x >> 16)
 }
 
 /// Writes into `out` (cleared first) the `count` of `placed` nearest `eye` within [`CUT_DISTANCE`], the nearest
@@ -105,6 +205,9 @@ mod tests {
     use sapphire_zone::ZoneShape;
 
     use super::*;
+
+    /// `flicker(0.4, 8.0, 0x5eed, 1.5)`'s bits.
+    const FLICKER_PIN: u32 = 1_059_375_095;
 
     fn placed(name: &str, x: f32, shape: ZoneShape) -> PlacedFogVolume {
         PlacedFogVolume::from_zone(&CookedFogVolume {
@@ -173,5 +276,79 @@ mod tests {
         assert!(out.is_empty());
         choose(&all, Vec3::ZERO, 4, 0.0, (&mut out, &mut scratch));
         assert!(out.is_empty());
+    }
+
+    #[test]
+    fn a_frame_lifts_by_the_carried_light_first_then_the_nearest_that_reach_a_dark_volume() {
+        let cave = FogVolume {
+            center: Vec3::new(50.0, 0.0, 0.0),
+            shape: FogVolumeShape::Box { half_extents: Vec3::new(10.0, 4.0, 10.0) },
+            density: 0.1,
+            darkness: 0.9,
+            ..FogVolume::default()
+        };
+        let lift = |x: f32| FogLift { position: Vec3::new(x, 0.0, 0.0), radius: 4.0 };
+        // Torches at 45, 55, 58 and 120 (out of reach), and the carried light at 62, the farthest of those near.
+        let lights = [
+            (lift(55.0), false),
+            (lift(120.0), false),
+            (lift(45.0), false),
+            (lift(62.0), true),
+            (lift(58.0), false),
+        ];
+        let (mut out, mut scratch) = (Vec::new(), Vec::new());
+        lifts(lights, (&[cave], Vec3::new(40.0, 0.0, 0.0), 2), (&mut out, &mut scratch));
+        assert_eq!(out, [lift(62.0), lift(45.0)], "the carried light, then the nearest the camera");
+        lifts(lights, (&[cave], Vec3::new(40.0, 0.0, 0.0), 4), (&mut out, &mut scratch));
+        assert_eq!(out, [lift(62.0), lift(45.0), lift(55.0), lift(58.0)], "none out of reach");
+        // A box reaches to its corners: a short circle near one, 15.6 m from the centre of a 20 m cube, lifts it.
+        let cube = FogVolume { shape: FogVolumeShape::Box { half_extents: Vec3::splat(10.0) }, ..cave };
+        let corner = FogLift { position: cave.center + Vec3::new(9.0, -9.0, 9.0), radius: 3.6 };
+        lifts([(corner, false)], (&[cube], Vec3::ZERO, 4), (&mut out, &mut scratch));
+        assert_eq!(out, [corner]);
+        // An ellipsoid's reach is its largest radius: the same circle past it lifts nothing.
+        let round = FogVolume { shape: FogVolumeShape::Ellipsoid { radii: Vec3::splat(10.0) }, ..cave };
+        lifts([(corner, false)], (&[round], Vec3::ZERO, 4), (&mut out, &mut scratch));
+        assert!(out.is_empty());
+        // No dark volume drawn, nothing to lift; nor a light with no lit circle.
+        let plain = FogVolume { darkness: 0.0, ..cave };
+        lifts(lights, (&[plain], Vec3::ZERO, 4), (&mut out, &mut scratch));
+        assert!(out.is_empty());
+        lifts(
+            [(FogLift { radius: 0.0, ..lift(50.0) }, true)],
+            (&[cave], Vec3::ZERO, 4),
+            (&mut out, &mut scratch),
+        );
+        assert!(out.is_empty());
+        // How dark the air is where one stands: the darkest drawn volume holding it, with darkness and density.
+        let inside = Vec3::new(52.0, 1.0, 3.0);
+        assert_eq!(darkness_at(&[cave], inside), 0.9);
+        assert_eq!(darkness_at(&[cave], Vec3::new(70.0, 1.0, 3.0)), 0.0);
+        let dim = FogVolume { darkness: 0.5, ..cave };
+        assert_eq!(darkness_at(&[dim, cave], inside), 0.9);
+        assert_eq!(darkness_at(&[FogVolume { density: 0.0, ..cave }], inside), 0.0, "thinned to nothing");
+        assert_eq!(darkness_at(&[plain], inside), 0.0);
+        assert_eq!(darkness_at(&[], inside), 0.0, "none drawn");
+    }
+
+    #[test]
+    fn a_flicker_repeats_at_a_fixed_clock_and_stays_in_its_band() {
+        let at = |seconds: f64| flicker(0.4, 8.0, 0x5eed, seconds);
+        let samples: Vec<f32> = (0..2000).map(|frame| at(f64::from(frame) / 60.0)).collect();
+        assert!(samples.iter().all(|&share| (0.6..=1.0).contains(&share)), "within 1 − amplitude and 1");
+        let (low, high) = samples.iter().fold((1.0f32, 0.0f32), |(low, high), &v| (low.min(v), high.max(v)));
+        assert!(high - low > 0.2, "it moves: {low} to {high}");
+        // The same clock, the same bits, whatever came before; another seed gutters apart.
+        assert_eq!(at(12.345).to_bits(), at(12.345).to_bits());
+        assert_eq!(at(12.345).to_bits(), flicker(0.4, 8.0, 0x5eed, 12.345).to_bits());
+        assert_ne!(at(12.345), flicker(0.4, 8.0, 0xbeef, 12.345));
+        // Continuous across a step: no pop as the noise moves on.
+        let step = 3.0 / 8.0;
+        assert!((at(step - 1e-6) - at(step + 1e-6)).abs() < 1e-3);
+        // No amplitude is steady; a clock that isn't finite is steady too.
+        assert_eq!(flicker(0.0, 8.0, 1, 3.3), 1.0);
+        assert_eq!(flicker(0.4, 8.0, 1, f64::NAN), 1.0);
+        // Pinned, so a change to the noise is seen: a phone and a desktop draw the same torch.
+        assert_eq!(flicker(0.4, 8.0, 0x5eed, 1.5).to_bits(), FLICKER_PIN);
     }
 }

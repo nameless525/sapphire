@@ -80,6 +80,7 @@ pub mod audio;
 pub mod content;
 pub mod cutin;
 pub mod cvars;
+pub mod darkness;
 #[cfg(feature = "samples")]
 pub mod debug_shapes;
 pub mod environment;

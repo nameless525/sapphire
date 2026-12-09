@@ -48,6 +48,11 @@ pub(crate) struct RenderCell(pub CellPart);
 #[require(RenderTransform)]
 pub(crate) struct RenderLight(pub LocalLight);
 
+/// A [`RenderLight`] the renderer's cap on lights never drops (M6 V3: the party's carried light): extraction writes
+/// these first, and the packet's `priority_lights` counts them.
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct PriorityLight;
+
 /// Where an entity draws this frame: object to world, interpolated between the last two fixed
 /// steps. Written before [`extract_instances`] runs, through `set_if_neq` so an entity that
 /// holds still isn't extracted again.
@@ -151,12 +156,20 @@ pub(crate) fn extract_instances(
     }
 }
 
-/// Writes this frame's lights, in query order. Runs in `Extract`.
+/// Writes this frame's lights, the priority lights first ([`PriorityLight`]), each part in query order. Runs in
+/// `Extract`.
 pub(crate) fn extract_lights(
     mut extract: ResMut<'_, RenderExtract>,
-    lights: Query<'_, '_, (&RenderLight, &RenderTransform)>,
+    priority: Query<'_, '_, (&RenderLight, &RenderTransform), With<PriorityLight>>,
+    lights: Query<'_, '_, (&RenderLight, &RenderTransform), Without<PriorityLight>>,
 ) {
     let packet = extract.packet_mut();
+    // Only what this query adds, ahead of any light written before extraction, which the cap may drop.
+    let before = packet.lights.len();
+    packet.lights.extend(priority.iter().map(|(light, transform)| place(light.0, transform.0)));
+    let added = packet.lights.len() - before;
+    packet.lights.rotate_right(added);
+    packet.priority_lights = added as u32;
     packet.lights.extend(lights.iter().map(|(light, transform)| place(light.0, transform.0)));
 }
 
@@ -371,6 +384,22 @@ mod tests {
         assert!((direction - Vec3::X).length() < 1e-5);
         assert_eq!((first[0].range, first[0].intensity, first[0].color), (3.0, 2.0, spot.color));
         assert_eq!(lights(&mut ecs), first, "unchanged lights are still sent every frame");
+        // A priority light (M6 V3) comes first, counted, whenever it was spawned.
+        let carried = LocalLight { position: Vec3::new(9.0, 1.0, 0.0), ..point };
+        ecs.world_mut().spawn((RenderLight(carried), PriorityLight));
+        ecs.world_mut().resource_mut::<RenderExtract>().begin();
+        ecs.extract();
+        let packet = ecs.world().resource::<RenderExtract>().packet();
+        assert_eq!((packet.lights.len(), packet.priority_lights, packet.lights[0]), (3, 1, carried));
+        ecs.cleanup();
+        // A light written before extraction is no priority one, and goes after them.
+        ecs.world_mut().resource_mut::<RenderExtract>().begin();
+        ecs.world_mut().resource_mut::<RenderExtract>().packet_mut().lights.push(point);
+        ecs.extract();
+        let packet = ecs.world().resource::<RenderExtract>().packet();
+        assert_eq!((packet.lights.len(), packet.priority_lights), (4, 1));
+        assert_eq!((packet.lights[0], packet.lights[1]), (carried, point));
+        ecs.cleanup();
     }
 
     /// Runs one frame's extraction and returns its poses: instance, palette and weights.

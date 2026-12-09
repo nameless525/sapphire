@@ -70,13 +70,15 @@ use sapphire_world::weather::{WeatherPlan, WeatherSetup, WeatherSystem};
 use sapphire_zone::CookedZoneSounds;
 use sapphire_zone::{
     ArchivedCookedEffect, ArchivedCookedLight, ArchivedScatterSet, ArchivedZonePresentation,
-    CookedAtmosphere, CookedLightShape, CookedVolume, CookedWeatherPlan, Foliage, WindKind, Zone, ZoneFog,
+    CookedAtmosphere, CookedFlicker, CookedLightShape, CookedVolume, CookedWeatherPlan, Foliage, WindKind,
+    Zone, ZoneFog,
 };
 
 use super::{Figure, LOG_TARGET, Lamp, Scene};
 use crate::content::{
     ComingWater, Content, DrawnWater, SeaDraw, TwinWater, ZoneSea, drawn_water, twin_water, zone_sea,
 };
+use crate::darkness::Flickering;
 use crate::extract::{RenderCell, RenderLight, RenderMesh, RenderPose, RenderTransform};
 use crate::lookdev;
 use crate::orbit::OrbitCamera;
@@ -1793,6 +1795,26 @@ pub struct ArrivedZone {
     pub left: Option<Result<UnmountReport, MountError>>,
 }
 
+/// A zone light as the scene's entity: a lamp follows the night, and a flickering light flickers (M6 V3). Each kind
+/// is spawned whole, so a light with neither makes the archetypes, and the order extraction writes them in, it made
+/// before.
+pub(super) fn spawn_light(
+    world: &mut World,
+    render: RenderLight,
+    at_night: bool,
+    flicker: Option<CookedFlicker>,
+) -> Entity {
+    let intensity = render.0.intensity;
+    match (at_night, flicker) {
+        (false, None) => world.spawn(render).id(),
+        (true, None) => world.spawn((Lamp { intensity }, render)).id(),
+        (false, Some(flicker)) => world.spawn((render, Flickering::new(intensity, flicker))).id(),
+        (true, Some(flicker)) => {
+            world.spawn((Lamp { intensity }, render, Flickering::new(intensity, flicker))).id()
+        }
+    }
+}
+
 /// Places what the streamer says in the scene's world, its effects in the world's effects, and its cells' plants
 /// on their way to the foliage field.
 struct Host<'a, F> {
@@ -1841,11 +1863,7 @@ impl<F: Fn(AssetId) -> Option<MeshHandle>> CellHost for Host<'_, F> {
                 }
             },
         });
-        let entity = if light.at_night {
-            self.world.spawn((Lamp { intensity }, render)).id()
-        } else {
-            self.world.spawn(render).id()
-        };
+        let entity = spawn_light(self.world, render, light.at_night, light.flicker());
         ZoneEntity(Placed::Entity { entity, mesh: None })
     }
 

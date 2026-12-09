@@ -121,6 +121,7 @@ Measuring the character pixel (dev builds; never a shipping look):
   --effect-terms on|off          Those sheets on twos and the dust in banded light (needs the sheets)
   --fog-volumes 0|4|most         A zone's fog volumes a frame: none, four, or the tier's (most)
   --ripples on|off               Rain's rings in puddles, or none (the tier's: on)
+  --darkness on|off              Fog volumes' darkness, its lifting lights and the carried light (on)
 
 The texture streamer's CPU (dev builds; M6 J4):
   --streamer-walk all|skip       Walk every texture a frame, or skip the idle ones (skip)
@@ -860,6 +861,9 @@ pub(crate) struct Options {
     /// no ripples riding a current, no rapids' foam, no falls; the `river-falls` probe's arm against `on`, the
     /// default, a river running.
     pub river_still: bool,
+    /// `--darkness off` (`dev` builds): no fog volume's darkness drawn, no light lifting it and no carried light
+    /// (M6 V3's measure, on the nature zone's `cave` walk): `on`, the default, is the shipping pixel.
+    pub darkness_off: bool,
     /// `--character-shadows own`: characters receive no other character's shadow (M5 L12), each
     /// casting only onto the world, for comparisons. `--character-shadows others`, the tier's, is
     /// the default.
@@ -1178,6 +1182,7 @@ impl Options {
         }
         scene.set_wind_volumes(&foliage::wind_volumes(self.wind_volumes));
         scene.set_fog_volume_arm(self.fog_volumes);
+        scene.set_darkness(!self.darkness_off);
         scene.set_cloud_cover(self.cloud_cover);
         scene.set_plain_sky(self.plain_sky);
         scene.set_weather(self.weather);
@@ -2615,6 +2620,19 @@ impl Options {
                         "4" => Some(4),
                         "most" => None,
                         other => return Err(format!("{name} expects 0, 4 or most, got {other:?}")),
+                    };
+                }
+                "--darkness" => {
+                    if cfg!(not(feature = "dev")) {
+                        return Err(format!(
+                            "{name} prices fog volumes' darkness and the carried light against none, which only \
+                             `dev` builds measure (`--features dev`)"
+                        ));
+                    }
+                    options.darkness_off = match value(name)?.as_str() {
+                        "on" => false,
+                        "off" => true,
+                        other => return Err(format!("{name} expects on or off, got {other:?}")),
                     };
                 }
                 "--half-precision" => {
@@ -6320,12 +6338,13 @@ mod tests {
     /// `--temporal-upscaler`, W17b's `--upscaler metal-fx`, E3's `--probe-cell-classes` and `--measure-probe-paths`,
     /// J6b's `--draw-list`, G2a's `--foliage-field`, W13a's `--terrain`, E4's `--probe-show`, G3's `--tree-proxies`,
     /// J7b's `--far-proxies`, N4b's `--effect-sheets`, N5's `--effect-terms`, N8b's `--stateless`, V2's
-    /// `--fog-volumes`, W7's `--ripples`, N10's `--effects-heavy`, N6's `--vfx-ribbons` and H3b's `--river-flow`)
+    /// `--fog-volumes`, W7's `--ripples`, N10's `--effects-heavy`, N6's `--vfx-ribbons`, H3b's `--river-flow` and
+    /// V3's `--darkness`)
     /// sets its one switch in a dev build, the default is the shipping pixel, and a build without `dev` refuses them
     /// all.
     #[test]
     fn each_measure_flag_sets_its_one_switch_in_dev_builds_alone() {
-        let flags: [&[&str]; 37] = [
+        let flags: [&[&str]; 38] = [
             &["--measure-no-rim"],
             &["--measure-no-local-lights"],
             &["--measure-light-cap", "8"],
@@ -6373,6 +6392,7 @@ mod tests {
             &["--effects-heavy", "on", "--capture", "x.png", "--replay", "a.sreplay", "--cues"],
             &["--vfx-ribbons", "on", "--capture", "x.png", "--replay", "a.sreplay", "--cues"],
             &["--river-flow", "off"],
+            &["--darkness", "off"],
         ];
         let (plain, _) = parse(&[]).expect("no flags");
         assert!(
@@ -6403,6 +6423,7 @@ mod tests {
                 && !plain.effects_heavy
                 && !plain.vfx_ribbons
                 && !plain.river_still
+                && !plain.darkness_off
         );
         assert!(
             plain.render_settings_quietly(RenderSettings::default()).probe_cell_classes,
@@ -6443,7 +6464,8 @@ mod tests {
                 + usize::from(options.ripples_off)
                 + usize::from(options.effects_heavy)
                 + usize::from(options.vfx_ribbons)
-                + usize::from(options.river_still);
+                + usize::from(options.river_still)
+                + usize::from(options.darkness_off);
             // The terms are laid on the sheets' map, which their flag needs.
             assert_eq!(on, 1 + usize::from(options.effect_terms), "{flag:?} sets one thing");
         }
@@ -6469,6 +6491,9 @@ mod tests {
             assert_eq!(parse(&["--fog-volumes", "most"]).expect("most").0.fog_volumes, None);
             assert_eq!(parse(&["--fog-volumes", "0"]).expect("none").0.fog_volumes, Some(0));
             assert!(parse(&["--fog-volumes", "6"]).unwrap_err().contains("0, 4 or most"));
+            // M6 V3: darkness is on, as no flag is.
+            assert!(!parse(&["--darkness", "on"]).expect("on").0.darkness_off);
+            assert!(parse(&["--darkness", "dim"]).unwrap_err().contains("on or off"));
             let (options, _) = parse(&["--effects-view-test=off"]).expect("off");
             assert!(!options.render_settings_quietly(RenderSettings::default()).effects_view_test);
             assert!(RenderSettings::default().effects_view_test, "on by default");

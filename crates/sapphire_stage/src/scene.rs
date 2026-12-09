@@ -114,9 +114,10 @@ use sapphire_physics::PhysicsWorld;
 use sapphire_render::color_vision::COLOR_VISION;
 use sapphire_render::quality::TierId;
 use sapphire_render::{
-    CharacterBody, CharacterDetail, CharacterFace, CharacterInstance, FaceExpression, Fog, FramePacket,
-    HeadBasis, MaterialDrive, MaterialHandle, MeshHandle, PipelineInventory, PostVariants, RenderSettings,
-    Renderer, ShadowRole, SkyLayers, StormSky, ViewData, Weather, Wind, WindField, WindVolume,
+    CharacterBody, CharacterDetail, CharacterFace, CharacterInstance, FaceExpression, Fog, FogLift,
+    FramePacket, HeadBasis, MaterialDrive, MaterialHandle, MeshHandle, PipelineInventory, PostVariants,
+    RenderSettings, Renderer, ShadowRole, SkyLayers, StormSky, ViewData, Weather, Wind, WindField,
+    WindVolume,
 };
 #[cfg(feature = "samples")]
 use sapphire_render::{LightKind, LocalLight};
@@ -155,10 +156,13 @@ enum CutInSprings {
     /// `None` for a rig with no springs.
     Fitted(Option<Box<sapphire_anim::SpringBones>>),
 }
+use crate::darkness::{CARRIED_AT, CarriedLight, Flickering, LitCircle, lit_radius};
 #[cfg(feature = "samples")]
 use crate::debug_shapes::DebugDrawDemo;
 use crate::environment;
-use crate::extract::{self, RenderExtract, RenderLight, RenderMesh, RenderPose, RenderTransform};
+use crate::extract::{
+    self, PriorityLight, RenderExtract, RenderLight, RenderMesh, RenderPose, RenderTransform,
+};
 #[cfg(feature = "samples")]
 use crate::faces::{self, FaceLayout, FaceRig};
 #[cfg(feature = "samples")]
@@ -398,6 +402,17 @@ struct Lamp {
 
 /// The look-dev town's lamps, whose intensities follow the night.
 type Lamps = QueryState<(&'static Lamp, &'static mut RenderLight)>;
+
+/// The zone's flickering lights (M6 V3): their flicker and night set their intensities.
+type LitLights = QueryState<(Option<&'static Lamp>, &'static mut Flickering, &'static mut RenderLight)>;
+
+/// Every light where it stands, what sets its lit circle, and whether it is carried, for the frame's lifts.
+type LitCircles = QueryState<(
+    &'static RenderLight,
+    &'static RenderTransform,
+    (Option<&'static Lamp>, Option<&'static Flickering>, Option<&'static LitCircle>),
+    Has<PriorityLight>,
+)>;
 
 /// What the look-dev stage (`--look-dev`) draws: the town, its fog cards where frames draw fog,
 /// and the character's held pose and the figure it makes.
@@ -720,6 +735,8 @@ pub struct Scene {
     /// Made once, like the queries: [`Self::with_screen_effects`] runs inside fixed steps.
     screen_effects: ScreenEffects,
     lamps: Lamps,
+    /// Darkness and the carried light (M6 V3), boxed, as every zone's frame pays for it but a scene moves by value.
+    dark: Box<Dark>,
     /// The zone's sky material on the current renderer, once loaded.
     sky_material: Option<MaterialHandle>,
     /// Both cloud layers' coverage instead of time of day's (`--cloud-cover`).
@@ -865,6 +882,8 @@ impl Scene {
         let cutin_stands = ecs.world_mut().query();
         let screen_effects = SystemState::new(ecs.world_mut());
         let lamps = ecs.world_mut().query();
+        let lit_lights = ecs.world_mut().query();
+        let lit_circles = ecs.world_mut().query();
         let players = ecs.world_mut().query();
         let graph_players = ecs.world_mut().query();
         // The lightning's flash look (M6 W8b), parsed here once so the first strike's frame allocates nothing.
@@ -898,6 +917,7 @@ impl Scene {
             wind_volumes: WindCandidates { list: Vec::new(), zone: 0, cap: usize::MAX },
             fog_volumes: FogVolumeCount {
                 tier: sapphire_render::FOG_VOLUME_SLOTS,
+                lifts: sapphire_render::FOG_LIFT_SLOTS,
                 arm: None,
                 scratch: Vec::new(),
             },
@@ -969,6 +989,13 @@ impl Scene {
             cutin_stands,
             screen_effects,
             lamps,
+            dark: Box::new(Dark {
+                lit_lights,
+                lit_circles,
+                carried: CarriedLight::default(),
+                lift_scratch: Vec::new(),
+                lift_candidates: Vec::new(),
+            }),
             sky_material: None,
             cloud_cover: None,
             plain_sky: false,
@@ -1678,6 +1705,15 @@ impl Scene {
         let (limit, sea_limit) = crate::water::wave_limits(&settings.water);
         self.water_twin.follow(self.water_twin.share(), limit, sea_limit);
         self.fog_volumes.tier = settings.fog_volumes.volumes as usize;
+        self.fog_volumes.lifts = settings.fog_volumes.lifts as usize;
+    }
+
+    /// Draws fog volumes' darkness, the lights that lift it and the party's carried light (M6 V3, the
+    /// [`darkness`](crate::darkness) module), or none of them (`--darkness off` in a development sandbox, the
+    /// `cave-darkness` probe's other arm): every volume then draws as if it had no darkness. On unless told
+    /// otherwise.
+    pub fn set_darkness(&mut self, on: bool) {
+        self.dark.carried.off = !on;
     }
 
     /// Takes at most `count` of the zone's fog volumes a frame, under the tier's own count (M6 V2's measure:
@@ -3417,6 +3453,56 @@ impl Scene {
         renderer.prewarm(&self.declared_pipelines(show));
     }
 
+    /// The frame's darkness (M6 V3, the [`darkness`](crate::darkness) module), after time of day and the fog
+    /// volumes are written and before extraction: each zone light's flicker and night over its intensity and lit
+    /// circle at the presentation clock, the carried light at the lead's presented hip, on as far as the lead has
+    /// stood in the dark the frame draws, and the lifts the frame's dark volumes take, in the packet's `fog_lifts`.
+    fn light_the_dark(&mut self, day_night: f32) {
+        let world = self.ecs.world_mut();
+        let seconds = world.resource::<RenderExtract>().packet().time_seconds;
+        let Dark { lit_lights, lit_circles, carried, lift_scratch, lift_candidates } = &mut *self.dark;
+        for (lamp, mut lit, mut light) in lit_lights.iter_mut(world) {
+            let night = if lamp.is_some() { day_night } else { 1.0 };
+            let flicker = lit.flicker;
+            lit.share = fog_volumes::flicker(flicker.amplitude, flicker.rate, flicker.seed, seconds);
+            light.0.intensity = lit.intensity * night * lit.share;
+        }
+        // The lead's hip as it's drawn this frame: presentation's, never the simulation's. A turntable's light trails
+        // its pose by a frame, since a turntable is posed at the head of `Extract`, after this.
+        let hip =
+            world.get::<RenderTransform>(self.character).map(|place| place.0.transform_point3(CARRIED_AT));
+        // In the dark the frame draws, as the lifts are: none with the volumes or their darkness off, or thinned out.
+        let drawn = &world.resource::<RenderExtract>().packet().fog_volumes;
+        let inside =
+            hip.is_some_and(|hip| fog_volumes::darkness_at(drawn, hip) >= sapphire_zone::CARRIED_DARKNESS);
+        let on = carried.step(inside, seconds);
+        carried.place(world, hip.unwrap_or(Vec3::ZERO), on);
+        // Lifts only where a drawn volume is dark: a frame anywhere else gathers no light (the packet's reset left
+        // its `fog_lifts` empty).
+        let count = if carried.off { 0 } else { self.fog_volumes.lifts };
+        let packet = world.resource::<RenderExtract>().packet();
+        if count == 0
+            || !packet.fog_volumes.iter().any(|volume| volume.darkness > 0.0 && volume.density > 0.0)
+        {
+            return;
+        }
+        let candidates = lift_candidates;
+        candidates.clear();
+        candidates.extend(lit_circles.iter(world).map(
+            |(light, place, (lamp, flicker, circle), priority)| {
+                let position = place.0.transform_point3(light.0.position);
+                let night = if lamp.is_some() { day_night } else { 1.0 };
+                (FogLift { position, radius: lit_radius(light.0.range, circle, flicker, night) }, priority)
+            },
+        ));
+        let mut extract = world.resource_mut::<RenderExtract>();
+        let packet = extract.packet_mut();
+        let eye = packet.main_view().map_or(Vec3::ZERO, |view| view.camera.position);
+        let FramePacket { fog_volumes: drawn, fog_lifts, .. } = packet;
+        let lights = candidates.iter().copied();
+        fog_volumes::lifts(lights, (drawn, eye, count), (fog_lifts, lift_scratch));
+    }
+
     /// Runs presentation and extraction, then returns this frame's packet, with the main view
     /// drawing into a target of `target_size`. Call it every frame: on frames that draw nothing,
     /// pass `None`; their packets have no view but still carry instance deltas, which the renderer
@@ -3448,6 +3534,7 @@ impl Scene {
         let zone_stand = self.zone.as_ref().map_or(Vec3::ZERO, |zone| zone.stand);
         let (wind_volumes, wind_cap) = (&self.wind_volumes.list, self.wind_volumes.cap);
         let (placed_fog, fog_count) = (&self.zone_air.fog_volumes, &mut self.fog_volumes);
+        let dark_off = self.dark.carried.off;
         let vfx = &mut self.vfx;
         let effect = &self.effect;
         let world_effects = self.world_effects_on.then_some(&mut *self.world_effects);
@@ -3560,6 +3647,10 @@ impl Scene {
                 weather_frame.environment.fog_density,
                 (out, scratch),
             );
+            // Darkness off draws every volume as if it had none (M6 V3).
+            if dark_off {
+                packet.fog_volumes.iter_mut().for_each(|volume| volume.darkness = 0.0);
+            }
             if !fog {
                 packet.fog = Fog::default();
             }
@@ -3612,6 +3703,7 @@ impl Scene {
         for (lamp, mut light) in self.lamps.iter_mut(self.ecs.world_mut()) {
             light.0.intensity = lamp.intensity * day_night;
         }
+        self.light_the_dark(day_night);
         self.follow_showcases();
         self.ecs.extract();
         let scene_figure = self.figure;
@@ -4056,10 +4148,24 @@ impl WindCandidates {
     }
 }
 
+/// Darkness and the carried light's state (M6 V3, the [`darkness`](crate::darkness) module).
+struct Dark {
+    /// The zone's lights' flicker and night over their lit circles, and every lit circle.
+    lit_lights: LitLights,
+    lit_circles: LitCircles,
+    /// The party's carried light.
+    carried: CarriedLight,
+    /// The frame's lifts' candidates, kept between frames.
+    lift_scratch: fog_volumes::LiftScratch,
+    lift_candidates: Vec<(FogLift, bool)>,
+}
+
 /// How many of the zone's fog volumes a frame takes (M6 V2), and the choice's scratch.
 struct FogVolumeCount {
     /// The tier's (`fog_volumes.volumes`), the renderer's every slot until a stage follows its renderer.
     tier: usize,
+    /// The lights that lift a dark volume's darkness a frame (M6 V3, `fog_volumes.lifts`), likewise.
+    lifts: usize,
     /// A development measure's count under the tier's, which takes the fewer of the two.
     arm: Option<usize>,
     /// The candidates' distances, kept between frames.
@@ -4218,6 +4324,124 @@ mod tests {
         // A cutscene's or a cut-in's shot draws everyone whole.
         assert_eq!(resolve(Some(&by_error), false, true), Whole);
         assert_eq!(resolve(None, true, true), Whole);
+    }
+
+    /// The frame's darkness (M6 V3, `Scene::light_the_dark`) through the whole path: a dark volume about the lead and a
+    /// flickering lamp at night. Inside, the carried light comes on over its fade at the lead's presented hip, first
+    /// in the packet's lights and its one priority light, the first lift, the lamp's intensity its steady one times
+    /// the night and its flicker at the packet's clock, and the lamp's lift its lit circle likewise. Outside, the
+    /// light goes out and nothing lifts; where the frame draws no volume it does too, and with darkness off no volume
+    /// is dark, nothing lifts and nothing is carried.
+    #[test]
+    fn a_frame_lights_the_dark_with_the_carried_light_first_and_flickering_lamps() {
+        use crate::darkness::{CARRIED_AT, CARRIED_INTENSITY, CARRIED_LIT};
+        use sapphire_render::{FogVolume, LightKind, LocalLight};
+        use sapphire_world::fog_volumes::{LIT_SHARE, PlacedFogVolume, flicker};
+        use sapphire_zone::{CookedFlicker, CookedFogVolume, ZoneShape};
+
+        /// What a frame's packet says of the dark.
+        struct Seen {
+            lights: Vec<LocalLight>,
+            priority_lights: u32,
+            day_night: f32,
+            time_seconds: f64,
+            fog_volumes: Vec<FogVolume>,
+            fog_lifts: Vec<FogLift>,
+        }
+
+        let mut scene = Scene::with_character(MeshHandle::from_raw(0), BOUNDS, false);
+        // It holds still, so its hip is where the frame placed the light.
+        let character = scene.character;
+        scene.ecs.world_mut().entity_mut(character).remove::<Turntable>();
+        scene.set_day(23.0, None);
+        let cave = |x: f32| {
+            PlacedFogVolume::from_zone(&CookedFogVolume {
+                id: 1,
+                name: "cave".to_owned(),
+                position: [x, 1.0, 0.0],
+                shape: ZoneShape::Box { half_extents: [10.0, 4.0, 10.0], yaw: 0.0 },
+                density: 0.1,
+                color: None,
+                falloff: 0.0,
+                edge: 0.0,
+                darkness: 0.9,
+            })
+        };
+        scene.zone_air.fog_volumes = vec![cave(0.0)];
+        let (steady, range) = (4.0, 10.0);
+        let flickering = CookedFlicker { amplitude: 0.4, rate: 8.0, seed: 7 };
+        let lamp = LocalLight {
+            position: Vec3::new(3.0, 2.0, 0.0),
+            color: Vec3::ONE,
+            intensity: steady,
+            range,
+            kind: LightKind::Point,
+        };
+        // As a zone places a cooked light that's lit at night and flickers.
+        zone::spawn_light(scene.ecs.world_mut(), RenderLight(lamp), true, Some(flickering));
+        // Frames a second apart in ticks, past the carried light's fade.
+        let frames = |scene: &mut Scene| {
+            for _ in 0..TICK_HZ {
+                scene.step();
+                scene.frame_packet(1.0, Some((64, 64)), &mut ());
+                scene.end_frame();
+            }
+            scene.step();
+            let packet = scene.frame_packet(1.0, Some((64, 64)), &mut ());
+            Seen {
+                lights: packet.lights.clone(),
+                priority_lights: packet.priority_lights,
+                day_night: packet.day_night,
+                time_seconds: packet.time_seconds,
+                fog_volumes: packet.fog_volumes.clone(),
+                fog_lifts: packet.fog_lifts.clone(),
+            }
+        };
+
+        let packet = frames(&mut scene);
+        let world = scene.ecs.world();
+        let hip = world.get::<RenderTransform>(scene.character).unwrap().0.transform_point3(CARRIED_AT);
+        // 23:00: a lamp is lit, short of its full night (1.0 at midnight).
+        assert!(packet.day_night > 0.0 && packet.day_night < 1.0, "a night: {}", packet.day_night);
+        assert_eq!((packet.lights.len(), packet.priority_lights), (2, 1));
+        assert_eq!((packet.lights[0].position, packet.lights[0].intensity), (hip, CARRIED_INTENSITY));
+        let share = flicker(0.4, 8.0, 7, packet.time_seconds);
+        assert!(share < 1.0, "it flickers at this clock: {share}");
+        assert_eq!(packet.lights[1].intensity, steady * packet.day_night * share);
+        let lit = range * LIT_SHARE * share * packet.day_night;
+        let carried = FogLift { position: hip, radius: CARRIED_LIT };
+        assert_eq!(packet.fog_lifts, [carried, FogLift { position: Vec3::new(3.0, 2.0, 0.0), radius: lit }]);
+        scene.end_frame();
+
+        // Out of the dark, the light goes out and nothing lifts.
+        scene.zone_air.fog_volumes = vec![cave(60.0)];
+        let packet = frames(&mut scene);
+        assert_eq!((packet.lights.len(), packet.priority_lights), (1, 0));
+        assert!(packet.fog_volumes.iter().any(|volume| volume.darkness > 0.0), "drawn dark, but far");
+        assert!(packet.fog_lifts.is_empty());
+        scene.end_frame();
+
+        // In the cave's place with no volume drawn (`--fog-volumes 0`): the zone's dark isn't drawn, so nothing is
+        // carried.
+        scene.zone_air.fog_volumes = vec![cave(0.0)];
+        scene.set_fog_volume_arm(Some(0));
+        let packet = frames(&mut scene);
+        assert!(packet.fog_volumes.is_empty());
+        assert_eq!((packet.lights.len(), packet.priority_lights), (1, 0));
+        assert!(packet.fog_lifts.is_empty());
+        scene.set_fog_volume_arm(None);
+        scene.end_frame();
+
+        // Back in, with darkness off: nothing is dark, lifted or carried.
+        scene.zone_air.fog_volumes = vec![cave(0.0)];
+        scene.set_darkness(false);
+        let packet = frames(&mut scene);
+        assert!(
+            !packet.fog_volumes.is_empty() && packet.fog_volumes.iter().all(|volume| volume.darkness == 0.0)
+        );
+        assert_eq!((packet.lights.len(), packet.priority_lights), (1, 0));
+        assert!(packet.fog_lifts.is_empty());
+        scene.end_frame();
     }
 
     /// A scene moves by value through the app's startup on the main thread, which has 1 MiB on iOS,

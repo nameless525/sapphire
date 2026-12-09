@@ -13,7 +13,9 @@
 //   Both desktop tiers draw the same sky, so golden images match on every desktop GPU. The storm
 //   (M6 Y4): its deck draws on every tier, the storm cells on the horizon four on both desktop
 //   tiers (`storm_cells`), two on Mobile-High and none on Mobile-Low, and the deck's finer detail
-//   (`storm_detail`, a second read of its noise) everywhere but Mobile-Low.
+//   (`storm_detail`, a second read of its noise) everywhere but Mobile-Low. The aurora (M6 V11):
+//   three bands of curtains on the desktops, two on Mobile-High and one on Mobile-Low
+//   (`aurora_bands`), by spec §3.3's row (0.15, 0.15, 0.12 and 0.05 ms).
 // - `environment` (M1 W4): the environment shader's specular model. Desktop tiers take the full
 //   GGX (distribution, height-correlated Smith visibility, Schlick Fresnel); Mobile-High a
 //   cheaper GGX that folds visibility and Fresnel into one term; Mobile-Low none, where the world
@@ -306,7 +308,7 @@
                 max_particles: 50000,
                 stateless_particles: 24000,
                 lod_bias: 0.0,
-                sky: (cube_size: 256, cube_interval: 1, cirrus: true, storm_cells: 4, storm_detail: true),
+                sky: (cube_size: 256, cube_interval: 1, cirrus: true, storm_cells: 4, storm_detail: true, aurora_bands: 3),
                 environment: (specular: Full, probes: PerPixel),
                 post_effects: (radial_blur_taps: 16),
                 foliage: (wind_levels: 3, alpha_to_coverage: true, translucency: true, local_air: Vertex),
@@ -369,7 +371,7 @@
                 max_particles: 50000,
                 stateless_particles: 16000,
                 lod_bias: 0.5,
-                sky: (cube_size: 256, cube_interval: 1, cirrus: true, storm_cells: 4, storm_detail: true),
+                sky: (cube_size: 256, cube_interval: 1, cirrus: true, storm_cells: 4, storm_detail: true, aurora_bands: 3),
                 environment: (specular: Full, probes: PerPixel),
                 post_effects: (radial_blur_taps: 12),
                 foliage: (wind_levels: 3, alpha_to_coverage: true, translucency: true, local_air: Vertex),
@@ -431,7 +433,7 @@
                 max_particles: 8000,
                 stateless_particles: 6000,
                 lod_bias: 0.0,
-                sky: (cube_size: 128, cube_interval: 1, cirrus: true, storm_cells: 2, storm_detail: true),
+                sky: (cube_size: 128, cube_interval: 1, cirrus: true, storm_cells: 2, storm_detail: true, aurora_bands: 2),
                 environment: (specular: Approximate, probes: PerPixel),
                 post_effects: (radial_blur_taps: 8),
                 foliage: (wind_levels: 3, alpha_to_coverage: true, translucency: true, local_air: Vertex),
@@ -498,7 +500,7 @@
                 lod_bias: 0.5,
                 // A face every other frame is a full cube every 0.4 s at 30 fps; the card clouds
                 // carry the look without the cirrus layer.
-                sky: (cube_size: 64, cube_interval: 2, cirrus: false, storm_cells: 0, storm_detail: false),
+                sky: (cube_size: 64, cube_interval: 2, cirrus: false, storm_cells: 0, storm_detail: false, aurora_bands: 1),
                 // The world's highlights go first: a 30 fps phone spends its budget on the
                 // characters and the frame's atmosphere.
                 environment: (specular: Off, probes: PerVertex),

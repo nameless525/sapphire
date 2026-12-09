@@ -51,9 +51,10 @@ use sapphire_look::{
     PostParams, SkyGradient, SkyLayers, UiDrawList, VfxFrame,
 };
 // The frame's weather is the look's plain data (M5 L4), re-exported here as it always was, and so are
-// its wind (M6 Y1) and its storm's sky (M6 Y4).
+// its wind (M6 Y1), its storm's sky (M6 Y4) and the sky's optics (M6 V11).
 pub use sapphire_look::{
-    MAX_STORM_CELLS, StormCell, StormDeck, StormSky, Weather, Wind, WindField, WindVolume,
+    MAX_STORM_CELLS, MoonPhase, Rainbow, SkyOptics, StormCell, StormDeck, StormSky, Weather, Wind, WindField,
+    WindVolume,
 };
 
 use sapphire_assets::rig::ExpressionBinds;
@@ -153,6 +154,9 @@ pub struct FramePacket {
     /// the stage with its cells on the horizon and the lightning's flashes. The default has no deck, which draws
     /// through the sky's plain variants.
     pub storm: StormSky,
+    /// The sky's optics (M6 V11, the sky's optics layer): the rainbow, the halo and the aurora, resolved by the
+    /// stage from the weather. The default draws none, through the sky's plain variants.
+    pub sky_optics: SkyOptics,
     /// Time of day's curve for the character rig's key light: the world resolves each
     /// character's [`CharacterLighting`] from it, so the renderer reads it only through
     /// [`Self::characters`].
@@ -287,6 +291,7 @@ impl FramePacket {
             wind,
             precipitation,
             storm,
+            sky_optics,
             character_light,
             day_night,
             emission_scale,
@@ -326,6 +331,7 @@ impl FramePacket {
         *wind = WindField::default();
         precipitation.clear();
         *storm = StormSky::default();
+        *sky_optics = SkyOptics::default();
         *character_light = CharacterLight::default();
         *day_night = 0.0;
         *emission_scale = 1.0;
@@ -387,6 +393,7 @@ impl Default for FramePacket {
             wind: WindField::default(),
             precipitation: PrecipitationFrame::default(),
             storm: StormSky::default(),
+            sky_optics: SkyOptics::default(),
             character_light: CharacterLight::default(),
             day_night: 0.0,
             emission_scale: 1.0,

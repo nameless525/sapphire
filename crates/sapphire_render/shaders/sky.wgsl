@@ -8,8 +8,9 @@
 // character shader also reads for ambient light): stars, the Milky Way and the nebula on the
 // celestial sphere, the sun's and moon's glows, their discs, the cirrus plane, and the band of
 // card clouds around the horizon, painted or lit by the key light; and in a storm (M6 Y4) its
-// cells on the horizon and its low deck over everything. Stars, the nebula, clouds, lit clouds and
-// the storm are pipeline variants (below); within one, every layer is a branch every pixel takes
+// cells on the horizon and its low deck over everything; and the optics (M6 V11): the aurora over the
+// stars, a halo about the sun or moon, a rainbow over the card clouds and the moon's phase. Stars, the
+// nebula, clouds, lit clouds, the storm and the optics are pipeline variants (below); within one, every layer is a branch every pixel takes
 // alike, so a layer at zero is skipped and leaves the gradient exactly as it was. The sky shades
 // most of the screen, so every instruction counts: per-draw constants are worked out on the CPU
 // (`SkyUniforms`), and edges are linear ramps. Pixels also skip what
@@ -68,6 +69,17 @@ struct SkyUniforms {
     // Each storm cell: x its azimuth (as `band_texel` measures it, 0 to τ), y half its width in
     // radians, z its top's height (0: none), w its core's glow.
     storm_cells: array<vec4<f32>, 4>,
+    // The rainbow (M6 V11): xyz toward the antisolar point; w its strength (0: none).
+    rainbow: vec4<f32>,
+    // The halo: xyz toward its body; w its strength (0: none). rgb: its light.
+    halo: vec4<f32>,
+    halo_color: vec4<f32>,
+    // The aurora: x its strength (0: none); y, z its curtains' and rays' drift, in turns of their noise's
+    // period (0 to 1); w the bands drawn.
+    aurora: vec4<f32>,
+    // The moon's phase: xyz the sunlight on its face in the face's frame (x right, y up, z toward the
+    // viewer); w 1 to light the face by it.
+    moon_phase: vec4<f32>,
 }
 
 // Binding 2: frame.wgsl declares the scene group's bindings 0 and 1, which the sky doesn't read.
@@ -110,6 +122,9 @@ override SKY_LIT_CLOUDS: bool = true;
 // The storm's deck and cells (M6 Y4), while the weather gives the deck a cover: built only for a
 // load whose weather may storm.
 override SKY_STORM: bool = true;
+// The optics (M6 V11), while the frame has a rainbow, a halo, an aurora or a moon that isn't full: built
+// only for a load whose weather or day may show one. Never in the cube, which they would only light.
+override SKY_OPTICS: bool = true;
 
 const SKY_PI: f32 = 3.14159265;
 const SKY_TAU: f32 = 6.28318531;
@@ -203,6 +218,63 @@ const CELL_GLOW_COLOR: vec3<f32> = vec3<f32>(0.95, 0.85, 1.25);
 // The cells stand no higher than this, anvils included: pixels above it skip them.
 const CELL_CEILING: f32 = 0.2;
 
+// The rainbow (M6 V11): its bows' radii about the antisolar point, in radians (42° and 51°, the
+// primary's red outer edge and the secondary's red inner one), each band's width, painted in six hues
+// red to violet, each step this soft (in a band's share), its edges a pixel. The secondary is this
+// faint; the sky between the bows (Alexander's band) darkens by this much over this soft an edge, and
+// inside the primary lightens by this much, fading inward over this far. Its light is this share of the
+// horizon's brightness, so a bow reads the same at any exposure.
+const BOW_PRIMARY: f32 = 0.7330383;
+const BOW_SECONDARY: f32 = 0.8901179;
+const BOW_WIDTH: vec2<f32> = vec2<f32>(0.0349066, 0.0610865);
+const BOW_STEP_SOFTNESS: f32 = 0.1;
+const BOW_SECONDARY_SHARE: f32 = 0.45;
+const BOW_DARK: f32 = 0.12;
+const BOW_DARK_EDGE: f32 = 0.006;
+const BOW_INNER: f32 = 0.18;
+const BOW_INNER_REACH: f32 = 0.14;
+const BOW_LIGHT: f32 = 0.55;
+// Every pixel further than this from both bows (its cosine's range about the antisolar point) skips it.
+const BOW_REACH: vec2<f32> = vec2<f32>(0.5, 0.88);
+const BOW_HUES: array<vec3<f32>, 6> = array<vec3<f32>, 6>(
+    vec3<f32>(0.95, 0.18, 0.2),
+    vec3<f32>(1.0, 0.55, 0.15),
+    vec3<f32>(1.0, 0.92, 0.3),
+    vec3<f32>(0.3, 0.9, 0.4),
+    vec3<f32>(0.25, 0.5, 1.0),
+    vec3<f32>(0.55, 0.3, 0.95),
+);
+// The halo: its radius about its body (22°), its bright inner edge a pixel sharp, fading outward over
+// this width; warm at the edge, white beyond. Pixels further out than its cosine's range skip it.
+const HALO_RADIUS: f32 = 0.3839724;
+const HALO_WIDTH: f32 = 0.035;
+const HALO_WARM: vec3<f32> = vec3<f32>(1.0, 0.72, 0.55);
+const HALO_REACH: vec2<f32> = vec2<f32>(0.88, 0.95);
+// The aurora: curtains on a high plane over the camera, its directions lifted as the cirrus's so it
+// recedes to the horizon, hanging toward +Z, the side the shipped days' moon stands at night. Each
+// band's lower edge lies this far away (in the plane's heights), the next this much further,
+// wandering by this much along a noise of this many cells a height (a second, finer one by this
+// much), a pixel-sharp lower edge and a curtain
+// rising toward the viewer this deep, its rays a finer noise along it. The noise repeats every
+// `AURORA_PERIOD` cells, so its drift (`aurora.yz`, in turns of it) never jumps. Green at its lower edge
+// to violet at its top, this bright, fading toward the horizon.
+const AURORA_LIFT: f32 = 0.08;
+const AURORA_BASE: f32 = 1.6;
+const AURORA_SPACING: f32 = 0.85;
+const AURORA_WAVE: vec2<f32> = vec2<f32>(0.9, 0.3);
+const AURORA_CELLS: f32 = 0.45;
+const AURORA_DEPTH: f32 = 1.1;
+const AURORA_EDGE: f32 = 0.06;
+const AURORA_RAYS: f32 = 7.0;
+const AURORA_PERIOD: f32 = 64.0;
+const AURORA_GREEN: vec3<f32> = vec3<f32>(0.12, 0.95, 0.5);
+const AURORA_VIOLET: vec3<f32> = vec3<f32>(0.55, 0.25, 0.95);
+const AURORA_LIGHT: f32 = 0.3;
+// The moon's phase: its terminator's softness, in the face's normal's units (at least a pixel's), and
+// the faint earthshine its dark side keeps.
+const MOON_TERMINATOR: f32 = 0.06;
+const MOON_EARTHSHINE: vec3<f32> = vec3<f32>(0.05, 0.06, 0.085);
+
 struct SkyVaryings {
     // Invariant because the depth test is `Equal`: the position must not vary with how the
     // shader happens to be compiled.
@@ -255,6 +327,11 @@ fn fs_sky(in: SkyVaryings) -> @location(0) vec4<f32> {
             // The moon hides the stars behind it.
             color += night_sky(dir, footprint) * (1.0 - moon.a);
         }
+        // The aurora's curtains (M6 V11), in front of the stars, behind the moon and the clouds:
+        // the moon's disc hides them as it hides the stars.
+        if SKY_OPTICS && sky.aurora.x > 0.0 && dir.y > 0.0 {
+            color += aurora_light(dir, footprint) * (1.0 - moon.a);
+        }
         if sky.sun_glow.w > 0.0 || sky.moon_glow.w > 0.0 {
             // The glows light only the sky above the horizon.
             let glows = glow(dir, sky.sun, sky.sun_glow, sky.glow_shape.xy)
@@ -266,6 +343,10 @@ fn fs_sky(in: SkyVaryings) -> @location(0) vec4<f32> {
             color += sky.moon_disc.rgb * moon.rgb * moon.a;
         }
     }
+    // The halo (M6 V11), in the high thin cloud with the cirrus.
+    if SKY_OPTICS && sky.halo.w > 0.0 {
+        color = halo_layer(color, dir, footprint, above);
+    }
     if clouds && sky.cloud_shade.w > 0.0 {
         color = cirrus_layer(color, dir, ddx, ddy);
     }
@@ -275,6 +356,10 @@ fn fs_sky(in: SkyVaryings) -> @location(0) vec4<f32> {
         } else {
             color = cloud_band(color, dir, ddx, ddy, above);
         }
+    }
+    // The rainbow (M6 V11), in the rain before the clouds.
+    if SKY_OPTICS && sky.rainbow.w > 0.0 {
+        color = rainbow_layer(color, dir, footprint, above);
     }
     // The storm (M6 Y4): its cells on the horizon, then its deck over everything, both nearer
     // than the card clouds. The deck's test is per quad, like the clouds', for its derivatives.
@@ -362,6 +447,9 @@ fn moon_face(dir: vec3<f32>, ddx: vec3<f32>, ddy: vec3<f32>, footprint: f32, abo
             let uv = vec2<f32>(0.5) + (dir - sky.moon.xyz) * axes;
             let sampled = textureSampleGrad(moon_map, sky_sampler, uv, ddx * axes, ddy * axes);
             face = sky_texel(sampled, SKY_SLOT_MOON);
+        }
+        if SKY_OPTICS && sky.moon_phase.w > 0.0 {
+            face = vec4<f32>(face.rgb * moon_lit(dir, footprint), face.a);
         }
         moon = vec4<f32>(face.rgb, face.a * cover);
     }
@@ -788,4 +876,122 @@ fn storm_deck(color: vec3<f32>, dir: vec3<f32>, ddx: vec3<f32>, ddy: vec3<f32>) 
         result = mix(color, deck, alpha);
     }
     return result;
+}
+
+// --- The optics (M6 V11)
+
+// How the moon's face is lit by its phase toward `dir` on its disc: the face's normal there (the disc a
+// sphere facing the viewer) against the sunlight in the face's frame, split by a painted terminator a
+// pixel or `MOON_TERMINATOR` soft, the dark side keeping a faint earthshine. A light the face's own
+// colors multiply.
+fn moon_lit(dir: vec3<f32>, footprint: f32) -> vec3<f32> {
+    let radius = max(sky.moon.w, 1e-6);
+    let offset = (dir - sky.moon.xyz) / radius;
+    let across = vec2<f32>(dot(offset, sky.moon_right.xyz), dot(offset, sky.moon_up.xyz));
+    let normal = vec3<f32>(across, sqrt(saturate(1.0 - dot(across, across))));
+    let width = max(MOON_TERMINATOR, footprint / radius);
+    let lit = saturate(dot(normal, sky.moon_phase.xyz) / width + 0.5);
+    return mix(MOON_EARTHSHINE, vec3<f32>(1.0), lit);
+}
+
+// The angle between unit directions `a` and `b`, to well under a pixel at any angle (an arccosine
+// loses it near 0).
+fn sky_angle(a: vec3<f32>, b: vec3<f32>) -> f32 {
+    return sky_atan2(length(cross(a, b)), dot(a, b));
+}
+
+// One painted band of the rainbow at `t` across it (0 at its red edge, 1 at its violet), `pixel` a
+// pixel's share of it: the six hues in soft steps, and how much of the band covers the pixel, its edges
+// a pixel wide.
+fn bow_band(t: f32, pixel: f32) -> vec4<f32> {
+    var hue = BOW_HUES[0];
+    let soft = max(BOW_STEP_SOFTNESS, pixel) * 6.0;
+    for (var k = 1u; k < 6u; k += 1u) {
+        let at = saturate((t * 6.0 - f32(k)) / soft + 0.5);
+        hue = mix(hue, BOW_HUES[k], at);
+    }
+    let cover = saturate(t / pixel + 0.5) * saturate((1.0 - t) / pixel + 0.5);
+    return vec4<f32>(hue, cover);
+}
+
+// The rainbow about the antisolar point (see the constants): the primary bow, red outermost, and the
+// fainter secondary, red innermost, laid over the sky in their painted hues; the sky between them darker
+// and inside the primary lighter. Cut by the horizon, `above`. One exit, under a per-pixel branch.
+fn rainbow_layer(color: vec3<f32>, dir: vec3<f32>, footprint: f32, above: f32) -> vec3<f32> {
+    var result = color;
+    let toward = dot(dir, sky.rainbow.xyz);
+    if toward > BOW_REACH.x && toward < BOW_REACH.y && above > 0.0 {
+        let angle = sky_angle(dir, sky.rainbow.xyz);
+        let strength = sky.rainbow.w * above;
+        let light = BOW_LIGHT * max(dot(frame.sky_horizon.rgb, SKY_LUMINANCE), 0.02);
+        // Alexander's band, and the lighter sky inside the primary.
+        let between = saturate((angle - BOW_PRIMARY) / BOW_DARK_EDGE + 0.5)
+            * saturate((BOW_SECONDARY - angle) / BOW_DARK_EDGE + 0.5);
+        result *= 1.0 - BOW_DARK * strength * between;
+        let inner_edge = BOW_PRIMARY - BOW_WIDTH.x;
+        let inside = saturate(1.0 - (inner_edge - angle) / BOW_INNER_REACH) * select(0.0, 1.0, angle < inner_edge);
+        result += vec3<f32>(light * BOW_INNER * strength * inside);
+        let primary = bow_band((BOW_PRIMARY - angle) / BOW_WIDTH.x, footprint / BOW_WIDTH.x);
+        let secondary = bow_band((angle - BOW_SECONDARY) / BOW_WIDTH.y, footprint / BOW_WIDTH.y);
+        result += primary.rgb * (light * strength * primary.a);
+        result += secondary.rgb * (light * strength * BOW_SECONDARY_SHARE * secondary.a);
+    }
+    return result;
+}
+
+// The halo about its body (see the constants): a ring whose inner edge is a pixel sharp and warm, fading
+// outward to white, in the body's light. Cut by the horizon, `above`. One exit, under a per-pixel branch.
+fn halo_layer(color: vec3<f32>, dir: vec3<f32>, footprint: f32, above: f32) -> vec3<f32> {
+    var result = color;
+    let toward = dot(dir, sky.halo.xyz);
+    if toward > HALO_REACH.x && toward < HALO_REACH.y && above > 0.0 {
+        let past = (sky_angle(dir, sky.halo.xyz) - HALO_RADIUS) / HALO_WIDTH;
+        let fall = 1.0 - saturate(past);
+        let ring = saturate(past / (footprint / HALO_WIDTH) + 0.5) * fall * fall;
+        let tint = mix(HALO_WARM, vec3<f32>(1.0), saturate(past * 2.0));
+        result += sky.halo_color.rgb * tint * (ring * sky.halo.w * above);
+    }
+    return result;
+}
+
+// Value noise along one axis, repeating every `AURORA_PERIOD` cells: hashed values at whole cells,
+// smoothly between, 0 to 1.
+fn aurora_noise(x: f32, seed: u32) -> f32 {
+    let cell = floor(x);
+    let t = x - cell;
+    let index = bitcast<u32>(i32(cell));
+    let period = u32(AURORA_PERIOD) - 1u;
+    let a = f32(star_hash(((index & period) | (seed << 8u))) >> 8u) / 16777216.0;
+    let b = f32(star_hash((((index + 1u) & period) | (seed << 8u))) >> 8u) / 16777216.0;
+    return mix(a, b, t * t * (3.0 - 2.0 * t));
+}
+
+// The aurora's light toward `dir` (above the horizon; see the constants): its bands of curtains on the
+// high plane, each wandering along itself on the presentation clock, a pixel-sharp lower edge rising
+// in a curtain of rays, green to violet. It lights nothing else.
+fn aurora_light(dir: vec3<f32>, footprint: f32) -> vec3<f32> {
+    let lift = dir.y + AURORA_LIFT;
+    // Across, and away toward +Z, in the plane's heights.
+    let place = vec2<f32>(dir.x, dir.z) / lift;
+    // A pixel's size there: d(place) grows with 1 / lift.
+    let pixel = footprint / (lift * lift);
+    var light = vec3<f32>(0.0);
+    let bands = min(u32(sky.aurora.w), 3u);
+    for (var band = 0u; band < bands; band += 1u) {
+        let along = place.x * AURORA_CELLS + f32(band) * 17.3;
+        let wander = sky.aurora.y * AURORA_PERIOD;
+        let line = AURORA_BASE + f32(band) * AURORA_SPACING
+            + AURORA_WAVE.x * (aurora_noise(along + wander, band) - 0.5)
+            + AURORA_WAVE.y * (aurora_noise(along * 3.1 - wander, band + 4u) - 0.5);
+        let away = place.y - line;
+        if away < max(AURORA_EDGE, pixel) && away > -AURORA_DEPTH {
+            // The lower edge (furthest, lowest in the sky), then the curtain fading up toward the viewer.
+            let edge = saturate(-away / max(AURORA_EDGE, pixel) + 0.5);
+            let up = saturate(-away / AURORA_DEPTH);
+            let rays = 0.45 + 0.55 * aurora_noise(along * AURORA_RAYS + sky.aurora.z * AURORA_PERIOD, band + 8u);
+            let curtain = edge * (1.0 - up) * (1.0 - up) * rays;
+            light += mix(AURORA_GREEN, AURORA_VIOLET, up) * (curtain * (1.0 - 0.25 * f32(band)));
+        }
+    }
+    return light * (AURORA_LIGHT * sky.aurora.x * smoothstep(0.02, 0.22, dir.y));
 }

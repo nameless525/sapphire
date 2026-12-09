@@ -243,6 +243,10 @@ pub struct PipelineInventory {
     /// tool's): the sky's storm variants of every material drawn or listed, so that the deck coming in builds
     /// nothing. Undeclared, the first frame with a deck builds them as first uses.
     pub storm_sky: bool,
+    /// Its weather or day may show the sky's optics (M6 V11: a rainbow after rain, a halo, an aurora, a moon that
+    /// isn't full): their variants of every material drawn or listed, so the first frame with one builds nothing.
+    /// Undeclared, it builds them as first uses.
+    pub sky_optics: bool,
     /// Water bodies are uploaded after this (a zone's, M6 W3b): the water's two pipelines, so that their upload
     /// builds nothing.
     pub water: bool,
@@ -295,7 +299,7 @@ impl PipelineInventory {
     /// The name of each entry: `mesh` and a key, `post`, `effects`, `effect-meshes`, `decals`, `distortion`,
     /// `effect-sheets`, `effect-bands`, `stateless-effects`, `skinning`, `ui`, `inset`, `focus`, `sky`, `water`,
     /// `ambient`, `precipitation` and `terrain` as a miss names them, and `ocean`, `fades`, `wet`, `fog-volumes`,
-    /// `storm`, `foliage-field` and `debug`.
+    /// `storm`, `optics`, `foliage-field` and `debug`.
     pub fn entries(&self) -> Vec<String> {
         let mut entries: Vec<String> = self.meshes.iter().map(|key| format!("mesh {key}")).collect();
         let others = [
@@ -320,6 +324,7 @@ impl PipelineInventory {
             ("wet", self.wet_surfaces),
             ("fog-volumes", self.fog_volumes),
             ("storm", self.storm_sky),
+            ("optics", self.sky_optics),
             ("foliage-field", self.foliage_field),
             (PipelineFamily::Debug.name(), self.debug_draw || !self.color_vision.is_empty()),
             (PipelineFamily::Precipitation.name(), self.precipitation),
@@ -356,6 +361,7 @@ impl PipelineInventory {
             "fades" => self.fades = false,
             "wet" => self.wet_surfaces = false,
             "storm" => self.storm_sky = false,
+            "optics" => self.sky_optics = false,
             "precipitation" => self.precipitation = false,
             "fog-volumes" => self.fog_volumes = false,
             "foliage-field" => self.foliage_field = false,
@@ -387,6 +393,7 @@ impl PipelineInventory {
             focus,
             sky,
             storm_sky,
+            sky_optics,
             water,
             ocean,
             probe_grid,
@@ -419,6 +426,7 @@ impl PipelineInventory {
             }
         }
         self.storm_sky |= storm_sky;
+        self.sky_optics |= sky_optics;
         self.water |= water;
         self.ocean |= ocean;
         self.probe_grid |= probe_grid;

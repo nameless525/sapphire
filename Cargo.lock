@@ -4905,6 +4905,7 @@ dependencies = [
  "sapphire_testkit",
  "sapphire_text",
  "sapphire_time",
+ "sapphire_tod",
  "sapphire_ui",
  "sapphire_zone",
  "serde",

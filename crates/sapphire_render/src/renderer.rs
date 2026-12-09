@@ -3247,7 +3247,7 @@ impl Renderer {
             ui: inventory.ui.then(|| self.ui.warm()).flatten(),
             sky: self.sky.warm(
                 &inventory.sky,
-                inventory.storm_sky,
+                (inventory.storm_sky, inventory.sky_optics),
                 &self.materials,
                 self.expected_fog_volumes(inventory),
                 on,
@@ -3451,6 +3451,9 @@ impl Renderer {
             }
             if inventory.storm_sky {
                 renderer.sky.prewarm_storm(on);
+            }
+            if inventory.sky_optics {
+                renderer.sky.prewarm_optics(on);
             }
             renderer.water.build(&renderer.shaders, on, WaterParts::declared(inventory));
             if inventory.fades {

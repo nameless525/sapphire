@@ -11,6 +11,7 @@ use half::f16;
 use sapphire_assets::AssetId;
 use sapphire_assets::material::{CloudLayer, CloudShading, Material, MaterialDocument, SkyMaterial};
 use sapphire_assets::texture::{Swizzle, Texture, TextureDesc, TextureFormat};
+use sapphire_look::{HALO_RING, PRIMARY_BOW, SECONDARY_BOW};
 use sapphire_rhi::{GpuContext, GpuContextDesc, GpuInstance, GpuInstanceDesc, wgpu};
 
 use super::{CUBE_FACES, SkySettings, cube_face_axes};
@@ -1311,4 +1312,315 @@ fn storm_cells_stand_on_the_horizon_as_many_as_the_tier_draws() {
     });
     let moved = changed(&images[0], &images[1]);
     assert!(moved > 0.04, "the cell stands in front of the deck's horizon: {moved}");
+}
+
+/// The angle in degrees between unit directions `a` and `b`, as the sky shader measures it.
+fn degrees_between(a: Vec3, b: Vec3) -> f32 {
+    a.cross(b).length().atan2(a.dot(b)).to_degrees()
+}
+
+/// The centre column of a frame from `harness`: each row's direction's angle from `about`, and the light the
+/// optics added over `plain` there.
+fn column(harness: &Harness, about: Vec3, plain: &[Vec3], drawn: &[Vec3]) -> Vec<(f32, Vec3)> {
+    let (width, height) = harness.size;
+    let x = width / 2;
+    (0..height)
+        .map(|y| {
+            let at = (y * width + x) as usize;
+            (degrees_between(harness.direction(x, y), about), drawn[at] - plain[at])
+        })
+        .collect()
+}
+
+/// The largest angle between neighboring rows of a column: a pixel.
+fn row_pixel(rows: &[(f32, Vec3)]) -> f32 {
+    rows.windows(2).map(|pair| (pair[0].0 - pair[1].0).abs()).fold(0.0, f32::max)
+}
+
+/// The bows' widths, violet to red: `sky.wgsl`'s `BOW_WIDTH`, 2° and 3.5°.
+const PRIMARY_WIDTH: f32 = 2.0;
+const SECONDARY_WIDTH: f32 = 3.5;
+
+/// The rainbow (M6 V11) stands where the CPU's model of it does, to a pixel: the primary's red outer edge at 42°
+/// about the antisolar point, red outermost and violet in; the secondary's red inner edge at 51°, its colors
+/// reversed; the sky between them darker (Alexander's band). Drawn through the optics' variants, built at first
+/// use; without one the plain sky exactly.
+#[test]
+#[ignore = "needs a GPU"]
+fn the_rainbow_stands_at_its_angles_to_a_pixel() {
+    let mut harness = Harness::new(RenderSettings::default(), (96, 240));
+    harness.sky = tricolor();
+    harness.look(-toward(40.0, 0.0), 40.0);
+    let antisolar = -toward(-5.0, 0.0);
+    let plain = harness.render(|_| {});
+    assert_eq!(harness.renderer.stats().sky.pipelines, 6);
+    let bow = crate::Rainbow { strength: 1.0, antisolar };
+    let drawn = harness.render(|packet| packet.sky_optics.rainbow = bow);
+    let stats = harness.renderer.stats().sky;
+    assert!(stats.rainbow && !stats.halo && !stats.aurora && !stats.moon_phase);
+    assert_eq!(stats.pipelines, 10, "the optics' variants, in the main pass alone");
+    let rows = column(&harness, antisolar, &plain, &drawn);
+    let pixel = row_pixel(&rows);
+    assert!(pixel < 0.25, "rows a fifth of a degree apart: {pixel}");
+    let within = |angle: f32, from: f32, to: f32| angle > from + pixel && angle < to - pixel;
+    let (mut primary, mut secondary, mut between) = (0, 0, 0);
+    for &(angle, added) in &rows {
+        if within(angle, PRIMARY_BOW - PRIMARY_WIDTH, PRIMARY_BOW) {
+            primary += 1;
+            assert!(added.max_element() > 0.03, "the primary at {angle}°: {added}");
+        } else if within(angle, PRIMARY_BOW, SECONDARY_BOW) {
+            between += 1;
+            assert!(added.max_element() < 0.0, "Alexander's band at {angle}°: {added}");
+        } else if within(angle, SECONDARY_BOW, SECONDARY_BOW + SECONDARY_WIDTH) {
+            secondary += 1;
+            assert!(added.max_element() > 0.01, "the secondary at {angle}°: {added}");
+        }
+    }
+    assert!(primary > 6 && between > 30 && secondary > 12, "{primary}, {between}, {secondary} rows");
+    // Its hues: red at the primary's outer edge and the secondary's inner one, violet at the far sides.
+    let near = |target: f32| {
+        rows.iter().min_by(|a, b| (a.0 - target).abs().total_cmp(&(b.0 - target).abs())).expect("rows").1
+    };
+    let (outer, inner) = (near(PRIMARY_BOW - 0.3), near(PRIMARY_BOW - PRIMARY_WIDTH + 0.3));
+    assert!(outer.x > outer.z && inner.z > inner.x, "red outside, violet inside: {outer}, {inner}");
+    let (inner, outer) = (near(SECONDARY_BOW + 0.4), near(SECONDARY_BOW + SECONDARY_WIDTH - 0.3));
+    assert!(outer.z > outer.x && inner.x > inner.z, "the secondary reversed: {inner}, {outer}");
+    // And gone, the plain sky exactly.
+    assert_eq!(harness.render(|_| {}), plain);
+    assert!(!harness.renderer.stats().sky.rainbow);
+}
+
+/// The halo (M6 V11) rings the sun at 22° to a pixel, its inner edge warm and sharp, nothing inside it; at night
+/// it rings the moon instead, fainter.
+#[test]
+#[ignore = "needs a GPU"]
+fn the_halo_rings_its_body_at_22_degrees() {
+    let mut harness = Harness::new(RenderSettings::default(), (96, 240));
+    harness.sky = tricolor();
+    harness.look(-toward(40.0, 0.0), 40.0);
+    let sun = toward(25.0, 0.0);
+    let day = |packet: &mut FramePacket| {
+        packet.celestial.sun.direction = sun;
+        packet.sky_layers.sun = disc(Vec3::ONE, 20.0, Vec3::ZERO, 0.0);
+    };
+    let plain = harness.render(day);
+    let drawn = harness.render(|packet| {
+        day(packet);
+        packet.sky_optics.halo = 1.0;
+    });
+    assert!(harness.renderer.stats().sky.halo);
+    let rows = column(&harness, -sun, &plain, &drawn);
+    let pixel = row_pixel(&rows);
+    let step = 1.5 / 255.0;
+    let (mut inside, mut ring) = (0, 0);
+    for &(angle, added) in &rows {
+        if angle > 8.0 && angle < HALO_RING - pixel {
+            inside += 1;
+            assert!(added.abs().max_element() < step, "nothing inside the ring at {angle}°: {added}");
+        } else if angle > HALO_RING + pixel && angle < HALO_RING + 0.5 {
+            ring += 1;
+            assert!(added.x > 0.08 && added.x > added.z * 1.1, "the warm inner edge at {angle}°: {added}");
+        } else if angle > HALO_RING + 0.5 && angle < HALO_RING + 1.5 {
+            assert!(added.x > 0.01, "fading out at {angle}°: {added}");
+        } else if angle > HALO_RING + 2.2 {
+            assert!(added.abs().max_element() < step, "faded out at {angle}°: {added}");
+        }
+    }
+    assert!(inside > 50 && ring > 0, "{inside}, {ring} rows");
+    // Set, the moon's: a fainter ring about it.
+    let moon = toward(25.0, 0.0);
+    let night = |packet: &mut FramePacket| {
+        packet.celestial.sun.direction = toward(-20.0, 180.0);
+        packet.celestial.moon.direction = moon;
+        packet.sky_layers.moon = disc(Vec3::ONE, 2.0, Vec3::ZERO, 0.0);
+    };
+    let plain = harness.render(night);
+    let drawn = harness.render(|packet| {
+        night(packet);
+        packet.sky_optics.halo = 1.0;
+    });
+    let rows = column(&harness, -moon, &plain, &drawn);
+    let ring: Vec<Vec3> = rows
+        .iter()
+        .filter(|(angle, _)| *angle > HALO_RING + pixel && *angle < HALO_RING + 1.0)
+        .map(|row| row.1)
+        .collect();
+    assert!(ring.len() > 2 && ring.iter().all(|added| added.x > 0.005 && added.x < 0.05), "{ring:?}");
+    // A new moon's light rings nothing: the plain sky exactly.
+    let new = |packet: &mut FramePacket| {
+        night(packet);
+        packet.sky_layers.moon_phase = crate::MoonPhase(0.5);
+    };
+    let plain = harness.render(new);
+    let drawn = harness.render(|packet| {
+        new(packet);
+        packet.sky_optics.halo = 1.0;
+    });
+    assert!(!harness.renderer.stats().sky.halo);
+    assert_eq!(drawn, plain);
+}
+
+/// The aurora (M6 V11) hangs its curtains in the night sky and draws nothing by day or at share 0: the weather's
+/// share gated by the sun (`SkyOptics::new`), the plain sky exactly. Its curtains drift on the presentation clock.
+#[test]
+#[ignore = "needs a GPU"]
+fn the_aurora_shows_only_at_night_and_with_a_share() {
+    let mut harness = Harness::new(RenderSettings::default(), (160, 120));
+    harness.look(-toward(28.0, 180.0), 70.0);
+    let environment = |aurora: f32| sapphire_look::WeatherEnvironment { aurora, ..Default::default() };
+    let night = toward(-30.0, 180.0);
+    let plain = harness.render(|packet| packet.celestial.sun.direction = night);
+    for (sun, share) in [(toward(30.0, 180.0), 1.0), (night, 0.0)] {
+        let image = harness.render(|packet| {
+            packet.celestial.sun.direction = sun;
+            packet.sky_optics = crate::SkyOptics::new(crate::Rainbow::default(), environment(share), -sun);
+        });
+        let stats = harness.renderer.stats().sky;
+        assert!(!stats.aurora, "none with the sun at {sun} and share {share}");
+        assert_eq!(stats.pipelines, 6);
+        if share == 0.0 {
+            assert_eq!(image, plain, "the plain night exactly");
+        }
+    }
+    let lit = |harness: &mut Harness, seconds: f64| {
+        harness.render(|packet| {
+            packet.celestial.sun.direction = night;
+            packet.time_seconds = seconds;
+            packet.sky_optics = crate::SkyOptics::new(crate::Rainbow::default(), environment(1.0), -night);
+        })
+    };
+    let curtains = lit(&mut harness, 100.0);
+    assert!(harness.renderer.stats().sky.aurora);
+    let moved = changed(&plain, &curtains);
+    assert!(moved > 0.1, "curtains over a tenth of the frame: {moved}");
+    // Green more than violet: their feet are brightest.
+    let light = curtains.iter().fold(Vec3::ZERO, |sum, light| sum + *light);
+    assert!(light.y > light.x && light.y > light.z, "{light}");
+    // A second later they have moved a little; a minute later more.
+    let later = lit(&mut harness, 101.0);
+    let much_later = lit(&mut harness, 160.0);
+    let (a, b) = (changed(&curtains, &later), changed(&curtains, &much_later));
+    assert!(a > 0.0 && a < b, "a second {a}, a minute {b}");
+}
+
+/// The moon's disc hides the aurora's curtains behind it (M6 V11), as it hides the stars: inside a full moon standing in
+/// the curtains every pixel draws as it does with no aurora at all, though the curtains light the same pixels with the
+/// moon elsewhere.
+#[test]
+#[ignore = "needs a GPU"]
+fn the_moon_hides_the_aurora_behind_it() {
+    let mut harness = Harness::new(RenderSettings::default(), (128, 128));
+    // Toward +Z at 35 degrees: in the first band's curtain, above its foot.
+    let moon = toward(35.0, 180.0);
+    let size = SkyMaterial::default().moon.disc.size;
+    harness.look(-moon, size * 2.5);
+    let night = toward(-30.0, 180.0);
+    let frame = |harness: &mut Harness, share: f32, moon: Vec3| {
+        harness.render(|packet| {
+            packet.celestial.sun.direction = night;
+            packet.celestial.moon.direction = moon;
+            packet.sky_layers.moon = disc(Vec3::ONE, 0.2, Vec3::ZERO, 0.0);
+            let environment = sapphire_look::WeatherEnvironment { aurora: share, ..Default::default() };
+            packet.sky_optics = crate::SkyOptics::new(crate::Rainbow::default(), environment, -night);
+        })
+    };
+    // The moon out of view, toward -Z.
+    let away = toward(20.0, 0.0);
+    let (dark, curtains) = (frame(&mut harness, 0.0, away), frame(&mut harness, 1.0, away));
+    let (moonlit, both) = (frame(&mut harness, 0.0, moon), frame(&mut harness, 1.0, moon));
+    assert!(harness.renderer.stats().sky.aurora);
+    let radius = (size * 0.5).to_radians();
+    let (mut inside, mut lit) = (0, 0);
+    for y in 0..harness.size.1 {
+        for x in 0..harness.size.0 {
+            // Clear of the limb, where the disc's edge lets the sky behind show.
+            if (harness.direction(x, y) + moon).length() / radius > 0.85 {
+                continue;
+            }
+            let at = (y * harness.size.0 + x) as usize;
+            inside += 1;
+            if (curtains[at] - dark[at]).max_element() > 2.0 / 255.0 {
+                lit += 1;
+            }
+            assert_eq!(both[at], moonlit[at], "the moon's face at ({x}, {y}) shows no curtain");
+        }
+    }
+    assert!(inside > 1000 && lit * 2 > inside, "the curtains cross the disc: {lit} of {inside}");
+}
+
+/// The moon's phase (M6 V11) lights its face from the side the phase says: every pixel the CPU's hand-computed
+/// face calls lit (the face a sphere toward the viewer, the sunlight in its frame) draws bright and every one it
+/// calls dark keeps only the faint earthshine, the terminator within its soft band. A full moon draws as before.
+#[test]
+#[ignore = "needs a GPU"]
+fn the_moon_phase_lights_the_face_the_hand_computed_face_does() {
+    let mut harness = Harness::new(RenderSettings::default(), (128, 128));
+    let moon = toward(20.0, 0.0);
+    let size = SkyMaterial::default().moon.disc.size;
+    harness.look(-moon, size * 2.5);
+    let fill = |packet: &mut FramePacket, phase: f32| {
+        packet.celestial.sun.direction = toward(-30.0, 180.0);
+        packet.celestial.moon.direction = moon;
+        packet.sky_layers.moon = disc(Vec3::ONE, 0.5, Vec3::ZERO, 0.0);
+        packet.sky_layers.moon_phase = crate::MoonPhase(phase);
+    };
+    let full = harness.render(|packet| fill(packet, 0.0));
+    assert!(!harness.renderer.stats().sky.moon_phase);
+    let radius = (size * 0.5).to_radians();
+    let (up, right) = {
+        let at = -moon;
+        let up = (Vec3::Y - at * at.y).normalize();
+        (up, at.cross(up))
+    };
+    for phase in [0.125, 0.25, 0.35, 0.75] {
+        let image = harness.render(|packet| fill(packet, phase));
+        assert!(harness.renderer.stats().sky.moon_phase);
+        let light = crate::MoonPhase(phase).light();
+        let (mut lit, mut dark) = (0, 0);
+        for y in 0..harness.size.1 {
+            for x in 0..harness.size.0 {
+                let offset = (harness.direction(x, y) + moon) / radius;
+                let across = Vec3::new(offset.dot(right), offset.dot(up), 0.0);
+                // Clear of the limb, where the disc's edge softens it.
+                if across.length() > 0.85 {
+                    continue;
+                }
+                let normal = across + Vec3::Z * (1.0 - across.length_squared()).sqrt();
+                let facing = normal.dot(light);
+                let drawn = image[(y * harness.size.0 + x) as usize];
+                if facing > 0.08 {
+                    lit += 1;
+                    assert!(drawn.x > 0.4, "lit at ({x}, {y}), phase {phase}: {drawn}");
+                } else if facing < -0.08 {
+                    dark += 1;
+                    assert!(
+                        drawn.x < 0.04 && drawn.z > 0.03,
+                        "earthshine at ({x}, {y}), phase {phase}: {drawn}"
+                    );
+                }
+            }
+        }
+        assert!(lit > 50 && (dark > 50 || phase == 0.125), "phase {phase}: {lit} lit, {dark} dark");
+    }
+    assert_eq!(harness.render(|packet| fill(packet, 1.0)), full, "a whole turn is full again");
+}
+
+/// A load that declares the optics (`PipelineInventory::sky_optics`, M6 V11) builds their variants off the frame,
+/// so its first rainbow builds nothing.
+#[test]
+#[ignore = "needs a GPU"]
+fn declared_optics_build_nothing_at_their_first_frame() {
+    let mut harness = Harness::new(RenderSettings::default(), (64, 64));
+    harness.sky = tricolor();
+    harness.render(|_| {});
+    let declared = PipelineInventory { sky_optics: true, ..PipelineInventory::default() };
+    assert!(harness.renderer.prewarm(&declared) > 0, "the declaration builds the optics' variants");
+    assert_eq!(harness.renderer.stats().sky.pipelines, 10);
+    let builds = harness.renderer.stats().pipelines.first_use_builds;
+    let bow = crate::Rainbow { strength: 1.0, antisolar: Vec3::NEG_Z };
+    harness.render(|packet| packet.sky_optics.rainbow = bow);
+    let stats = harness.renderer.stats();
+    assert!(stats.sky.rainbow);
+    assert_eq!(stats.pipelines.first_use_builds, builds, "no first use");
+    assert_eq!(harness.renderer.prewarm(&declared), 0);
 }

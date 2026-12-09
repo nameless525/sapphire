@@ -1052,8 +1052,9 @@ pub use foliage_field::{FieldChunk, FieldError, FieldInstance, FieldKind, FieldS
 pub use frame::{
     CameraData, CellPart, CharacterBody, CharacterDetail, CharacterFace, CharacterInstance, CharacterWeather,
     FaceExpression, FramePacket, FramePacketRing, HeadBasis, InsetCutIn, InsetView, InstanceDeltas,
-    InstanceId, LightKind, LocalLight, MAX_STORM_CELLS, MaterialDrive, MeshInstance, PacketRange, ShadowRole,
-    SkinnedInstance, StormCell, StormDeck, StormSky, ViewData, Weather, Wind, WindField, WindVolume,
+    InstanceId, LightKind, LocalLight, MAX_STORM_CELLS, MaterialDrive, MeshInstance, MoonPhase, PacketRange,
+    Rainbow, ShadowRole, SkinnedInstance, SkyOptics, StormCell, StormDeck, StormSky, ViewData, Weather, Wind,
+    WindField, WindVolume,
 };
 pub use held::{HELD_CLEAR_PASS, HoldStats};
 pub use inset::{InsetSettings, InsetStats, MAX_INSETS};

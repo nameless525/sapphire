@@ -2211,6 +2211,19 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
         }
     }
 
+    /// The sky's optics (M6 V11) stand at the CPU model's angles: `sky.wgsl` keeps them in radians.
+    #[test]
+    fn wgsl_sky_optics_angles_match_rust() {
+        use sapphire_look::{HALO_RING, PRIMARY_BOW, SECONDARY_BOW};
+        let sky = validate(Program::Sky);
+        for (name, degrees) in
+            [("BOW_PRIMARY", PRIMARY_BOW), ("BOW_SECONDARY", SECONDARY_BOW), ("HALO_RADIUS", HALO_RING)]
+        {
+            let wgsl = wgsl_f32(&sky, name);
+            assert!((wgsl - degrees.to_radians()).abs() < 1e-6, "{name}: {wgsl} against {degrees}°");
+        }
+    }
+
     #[test]
     fn wgsl_ui_flags_match_rust() {
         use crate::ui::{
@@ -2582,8 +2595,8 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
 
         use crate::pipelines::material_binding;
         use crate::sky::{
-            CLOUDS_CONSTANT, DISCS_CONSTANT, LIT_CLOUDS_CONSTANT, NEBULA_CONSTANT, STARS_CONSTANT,
-            STORM_CONSTANT, SkyUniforms,
+            CLOUDS_CONSTANT, DISCS_CONSTANT, LIT_CLOUDS_CONSTANT, NEBULA_CONSTANT, OPTICS_CONSTANT,
+            STARS_CONSTANT, STORM_CONSTANT, SkyUniforms,
         };
         let sky = validate(Program::Sky);
         let rust = offsets!(SkyUniforms {
@@ -2612,6 +2625,11 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
             storm_drift,
             storm_flash,
             storm_cells,
+            rainbow,
+            halo,
+            halo_color,
+            aurora,
+            moon_phase,
         });
         let (_, ty) = sky
             .types
@@ -2658,6 +2676,7 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
             NEBULA_CONSTANT,
             LIT_CLOUDS_CONSTANT,
             STORM_CONSTANT,
+            OPTICS_CONSTANT,
         ];
         for name in names {
             assert!(sky.overrides.iter().any(|(_, o)| o.name.as_deref() == Some(name)), "{name}");

@@ -814,6 +814,7 @@ impl Editor {
     /// stroke undone, then a rule's edit, leaves nothing to redo in a tile. A step a change on disk made is a new step
     /// as any other. Run after each command and each frame's follow, and before an undo or a redo chooses.
     pub(super) fn settle_history(&mut self) {
+        self.follow_tiles();
         let zones: Vec<AssetId> = (self.documents.ids())
             .filter(|id| {
                 self.documents.get::<ZoneDocument>(*id).is_some()

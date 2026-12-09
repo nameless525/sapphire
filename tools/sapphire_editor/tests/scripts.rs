@@ -3467,6 +3467,58 @@ mod panes {
         assert!(why.contains("`birch` isn't one of the document's kinds"), "{why}");
     }
 
+    /// The twin of a tile no stroke names on the foliage pane (M6 G7's leftovers): a stroke into a tile the
+    /// document names, then the tile's entry taken out, leaves the tile the document's while its strokes are
+    /// unsaved. The pane names it, the title says unsaved, undo and redo take its stroke with the document's
+    /// steps, Save and push (Cmd+S) writes it, and closing asks about it and Close without saving closes it.
+    #[test]
+    fn a_tile_no_stroke_names_shows_on_the_foliage_pane_until_saved() {
+        const OAKS: &str =
+            r#"FoliageStroke(kind: "oak", from: (8.0, 16.0), to: (24.0, 16.0), radius: 4.0, density: 0)"#;
+        const FERNS: &str =
+            r#"FoliageStroke(kind: "fern", from: (10.0, 10.0), to: (20.0, 10.0), radius: 3.0, density: 0)"#;
+        const TAKE_OUT: &str = r#"RemoveEntry("strokes[0]")"#;
+        let dir = TestDir::new("foliage_kept");
+        let (mut editor, grove) = on_the_grove(&dir, true);
+        run(&mut editor, &dir, &format!("{OAKS}, SaveAll"));
+        let named = text_of(&editor);
+        let (_, tile) = foliage_cook::tiles_of(&named)[0];
+        let file = editor.documents().path(tile).expect("a file").to_owned();
+        let bytes = |editor: &Editor| editor.documents().binary(tile).expect("open").bytes().to_vec();
+        let oaks = bytes(&editor);
+        run(&mut editor, &dir, &format!("{FERNS}, {TAKE_OUT}"));
+        let (taken_out, ferns) = (text_of(&editor), bytes(&editor));
+        assert!(foliage_cook::tiles_of(&taken_out).is_empty(), "no stroke names the tile");
+        assert_eq!(editor.foliage_kept(), [tile], "the pane names it");
+        assert!(editor.unsaved(), "the title's `*`");
+
+        // One history with the document still: the entry's removal back, then the stroke, and both again.
+        run(&mut editor, &dir, "Undo, Undo");
+        assert_same(&text_of(&editor), &named, "named again");
+        assert_eq!(bytes(&editor), oaks, "the stroke undone");
+        run(&mut editor, &dir, "Redo, Redo");
+        assert_same(&text_of(&editor), &taken_out, "taken out again");
+        assert_eq!(bytes(&editor), ferns, "the stroke redone");
+
+        // Save and push writes it, and lets it go: nothing unsaved, nothing on the pane.
+        run(&mut editor, &dir, "SaveAndPush");
+        assert_eq!(fs::read(&file).expect("there"), ferns, "written with its document");
+        assert_same(&fs::read_to_string(&grove.foliage).expect("there"), &taken_out, "and the document");
+        assert!(editor.foliage_kept().is_empty(), "saved, let go");
+        assert!(!editor.unsaved());
+
+        // Named again, stroked and taken out unsaved: Close asks, and Close without saving closes the tile with the
+        // document, its stroke lost and its file as saved.
+        let back =
+            r#"FoliageStroke(kind: "fern", from: (12.0, 10.0), to: (12.0, 10.0), radius: 2.0, density: 255)"#;
+        run(&mut editor, &dir, &format!("Undo, {back}, {TAKE_OUT}, Close"));
+        assert_eq!(editor.foliage_kept(), [tile]);
+        assert!(editor.documents().binary(tile).is_some(), "asked, not closed");
+        run(&mut editor, &dir, "CloseWithoutSaving");
+        assert!(editor.current().is_none(), "the document closed");
+        assert!(editor.documents().binary(tile).is_none(), "the tile with it");
+        assert_eq!(fs::read(&file).expect("there"), ferns, "as saved");
+    }
 }
 
 /// The look pane (M6 T15a): a day's and a light rig library's edits, each one step of undo, a partial day's, and

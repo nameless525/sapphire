@@ -3145,3 +3145,36 @@ fn a_stroke_dragged_on_the_foliage_plan_is_one_step_of_undo() {
     assert_eq!(text_of(&harness), stroked, "redone");
     assert_eq!(bytes(&harness), painted, "the tile too");
 }
+
+/// A tile stroked, its entry in `strokes` then taken out, is named on the foliage pane while its strokes are unsaved,
+/// and Cmd+S writes it with the document (M6 G7's leftovers).
+#[test]
+fn a_tile_no_stroke_names_shows_on_the_foliage_pane_until_saved() {
+    let dir = TestDir::new("foliage_kept");
+    let (mut harness, grove) = on_the_grove(&dir, true);
+    let stroke = |kind: &str, from: [f32; 2], to: [f32; 2], radius: f32| Command::FoliageStroke {
+        kind: kind.to_owned(),
+        from,
+        to,
+        radius,
+        density: 0,
+    };
+    let editor = harness.state_mut();
+    editor.run(stroke("oak", [8.0, 16.0], [24.0, 16.0], 4.0)).expect("a stroke");
+    editor.run(Command::SaveAll).expect("saved");
+    let file = grove.foliage.with_file_name("grove.0.0.foliagetile");
+    let oaks = fs::read(&file).expect("saved");
+    editor.run(stroke("fern", [10.0, 10.0], [20.0, 10.0], 3.0)).expect("a stroke into the named tile");
+    editor.run(Command::RemoveEntry("strokes[0]".to_owned())).expect("its entry taken out");
+    harness.run_steps(2);
+    let shown = "though no stroke names it now: grove.0.0.foliagetile";
+    assert!(harness.query_by_label_contains(shown).is_some(), "{:?}", harness.state().notice());
+    let kept = harness.state().foliage_kept();
+    assert_eq!(kept.len(), 1);
+    let held = harness.state().documents().binary(kept[0]).expect("open").bytes().to_vec();
+    assert_ne!(held, oaks, "the ferns' stroke");
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::S);
+    harness.run_steps(2);
+    assert_eq!(fs::read(&file).expect("there"), held, "written with its document");
+    assert!(harness.query_by_label_contains(shown).is_none(), "saved, let go");
+}

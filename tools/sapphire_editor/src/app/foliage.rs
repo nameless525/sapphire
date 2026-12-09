@@ -13,6 +13,8 @@
 //! Joins later: G4's palettes, W16's and G2b's impostors and G3's proxies as previews beside the plan, T13b's brush
 //! for a stroke drawn on the viewport, and G2a's drawing for a 3D preview on the stage.
 
+use std::collections::BTreeMap;
+
 use egui::{Color32, RichText, Sense, Ui, vec2};
 use sapphire_assets::AssetId;
 use sapphire_document::{Document, PropertyPath, Refused};
@@ -42,6 +44,13 @@ pub(super) struct FoliagePanel {
     brush: Brush,
     /// Where on the ground a drag across the plan began, in X and Z.
     stroking: Option<[f32; 2]>,
+    /// Each open tile an open foliage document's strokes named when [`Editor::follow_tiles`] last looked, by the
+    /// first document naming it.
+    named: BTreeMap<AssetId, AssetId>,
+    /// The open tiles no stroke names now that hold unsaved edits, by the document that named them last (M6 G7's
+    /// leftovers): still that document's until they're saved, taken back or closed, so its save writes them, its
+    /// close asks about them and takes them, its history holds them and its pane shows them.
+    kept: BTreeMap<AssetId, AssetId>,
 }
 
 #[derive(Debug)]
@@ -111,15 +120,64 @@ impl Editor {
         self.current.filter(|id| self.documents.get::<FoliageDocument>(*id).is_some())
     }
 
-    /// The open tiles foliage document `id` names, by its last text that read: none for any other document. They
-    /// keep one history with it ([`Self::history_members`]), save with it (`saves_with`) and close with it
-    /// (`close_one`, unless another open document names them).
+    /// The open tiles foliage document `id` names, by its last text that read, then those it keeps with unsaved
+    /// edits though no stroke names them now ([`FoliagePanel::kept`]): none for any other document. They keep one
+    /// history with it ([`Self::history_members`]), save with it (`saves_with`) and close with it (`close_one`,
+    /// unless another open document names them).
     pub(super) fn foliage_tiles(&self, id: AssetId) -> Vec<AssetId> {
+        let mut tiles = self.named_tiles(id);
+        let kept: Vec<AssetId> = self.kept_tiles(id).filter(|tile| !tiles.contains(tile)).collect();
+        tiles.extend(kept);
+        tiles
+    }
+
+    /// The open tiles foliage document `id`'s strokes name, by its last text that read.
+    fn named_tiles(&self, id: AssetId) -> Vec<AssetId> {
         let Some(document) = self.documents.get::<FoliageDocument>(id).and_then(Document::last_good) else {
             return Vec::new();
         };
         let named = document.strokes.iter().map(|entry| entry.tile);
         named.filter(|tile| self.documents.binary(*tile).is_some()).collect()
+    }
+
+    /// The tiles foliage document `id` keeps that still hold unsaved edits.
+    fn kept_tiles(&self, id: AssetId) -> impl Iterator<Item = AssetId> + '_ {
+        let kept =
+            self.foliage.kept.iter().filter(move |(tile, by)| **by == id && self.documents.is_dirty(**tile));
+        kept.map(|(tile, _)| *tile)
+    }
+
+    /// The current foliage document's open tiles that no stroke names now and that hold unsaved edits, which it
+    /// keeps until they're saved or taken back (M6 G7's leftovers): its pane names them.
+    #[must_use]
+    pub fn foliage_kept(&self) -> Vec<AssetId> {
+        let Some(id) = self.current_foliage() else { return Vec::new() };
+        let named = self.named_tiles(id);
+        self.kept_tiles(id).filter(|tile| !named.contains(tile)).collect()
+    }
+
+    /// Follows which open foliage document names each open tile, as the history settles (M6 G7's leftovers): a tile
+    /// whose entry in `strokes` went while its edits were unsaved stays the document's that named it last
+    /// ([`FoliagePanel::kept`]), until it's saved or taken back, it or that document is closed, or a stroke names it
+    /// again.
+    pub(super) fn follow_tiles(&mut self) {
+        let mut named = BTreeMap::new();
+        for id in self.documents.ids().filter(|id| self.documents.get::<FoliageDocument>(*id).is_some()) {
+            for tile in self.named_tiles(id) {
+                named.entry(tile).or_insert(id);
+            }
+        }
+        let mut kept = std::mem::take(&mut self.foliage.kept);
+        for (tile, by) in std::mem::take(&mut self.foliage.named) {
+            kept.entry(tile).or_insert(by);
+        }
+        kept.retain(|tile, by| {
+            !named.contains_key(tile)
+                && self.documents.is_dirty(*tile)
+                && self.documents.get::<FoliageDocument>(*by).is_some()
+        });
+        self.foliage.named = named;
+        self.foliage.kept = kept;
     }
 
     /// The open foliage document naming tile `tile`, if one does.
@@ -304,6 +362,19 @@ impl Editor {
             asked.push(Command::AddFoliageRule { name, kind: kind.name.clone() });
         }
         ui.label(RichText::new(format!("Strokes: {} cells' tiles", document.strokes.len())).weak());
+        let kept = self.foliage_kept();
+        if !kept.is_empty() {
+            let names: Vec<String> = (kept.iter())
+                .filter_map(|tile| self.documents.path(*tile)?.file_name())
+                .map(|name| name.to_string_lossy().into_owned())
+                .collect();
+            let them = if kept.len() == 1 { "it" } else { "them" };
+            ui.label(format!(
+                "Unsaved, though no stroke names {them} now: {}. Saving this document writes {them}, and closing it \
+                 without saving lets {them} go.",
+                names.join(", ")
+            ));
+        }
         for command in asked {
             self.act(command);
         }

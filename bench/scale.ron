@@ -766,6 +766,19 @@
                 frames: Lap,
                 read: [Cpu, Gpu, Counts],
             ),
+            // M6 V4: the cave's mouth by day, from the open meadow into the cave's hill's shade, a lap at every tier:
+            // the walk eye adaptation is judged on (its probe, `eye-adaptation`, runs it with adaptation on and off),
+            // which V3's cave then darkens.
+            (
+                name: "nature-cave-mouth",
+                about: "the cave's mouth at midday, from the open meadow into the shade of the cave's hill, a lap at every tier (a rock mound until V2's and V3's cave darkens it)",
+                args: [
+                    "--zone", "nature", "--zone-walk", "cave_mouth", "--time-of-day", "13", "--no-hot-reload",
+                    "--live-link", "off",
+                ],
+                frames: Lap,
+                read: [Cpu, Gpu, Counts],
+            ),
         ],
         // Where a run with `devices` walks (M5 Z2). Each device's bundle is the release `dev` sandbox with the
         // mobile cook and its preset's district beside it; its walks read counts only, never a time.

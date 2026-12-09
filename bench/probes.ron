@@ -1904,6 +1904,51 @@
                 rows: ["cpu frame", "gpu frame", "gpu main", "sky optics", "sky pipelines"],
                 settles: ["V11"],
             ),
+            // V4: `nature-cave-mouth`'s walk by its exact arguments, eye adaptation on (`--adaptation on`, the three
+            // tiers' default) and off (the authored exposure alone). The pass has a timing scope of its own, `gpu eye
+            // adaptation`, read against the row's kill line (over 0.03 ms on the MacBook) where the frame pair alone
+            // can't separate it; the count rows say the pass ran a frame and how far the eye opened or closed. The
+            // doorway's judgement is the maintainer's, from a live or `--offscreen` run of the walk with `--adaptation
+            // on|off`: a capture draws from the authored exposure with no history, so no strip of captures shows it.
+            (
+                name: "eye-adaptation",
+                about: "the cave's mouth at midday with eye adaptation on and off",
+                args: [
+                    "--zone", "nature", "--zone-walk", "cave_mouth", "--time-of-day", "13", "--no-hot-reload",
+                    "--live-link", "off",
+                ],
+                tiers: ["desktop-high", "desktop-low", "mobile-high"],
+                frames: Lap,
+                read: [Cpu, Gpu, Counts],
+                variants: [
+                    (name: "on", args: ["--adaptation", "on"]),
+                    (name: "off", args: ["--adaptation", "off"]),
+                ],
+                rows: ["gpu frame", "gpu eye adaptation", "gpu post", "adaptation passes", "adaptation opened milli-ev",
+                    "adaptation closed milli-ev"],
+                settles: ["V4"],
+            ),
+            (
+                // At noon the walk stays inside the dead band, so `eye-adaptation` times the pass and its opened and
+                // closed rows read "not exercised"; at dusk the mound's shade leaves it (the counted walk opened to
+                // +0.326 EV), so this arm is the one with the eye moving, until V3's cave darkens the noon walk too.
+                name: "eye-adaptation-dusk",
+                about: "the cave's mouth at dusk, where the eye opens, with eye adaptation on and off",
+                args: [
+                    "--zone", "nature", "--zone-walk", "cave_mouth", "--time-of-day", "19.75", "--no-hot-reload",
+                    "--live-link", "off",
+                ],
+                tiers: ["desktop-high", "desktop-low", "mobile-high"],
+                frames: Lap,
+                read: [Cpu, Gpu, Counts],
+                variants: [
+                    (name: "on", args: ["--adaptation", "on"]),
+                    (name: "off", args: ["--adaptation", "off"]),
+                ],
+                rows: ["gpu frame", "gpu eye adaptation", "gpu post", "adaptation passes", "adaptation opened milli-ev",
+                    "adaptation closed milli-ev"],
+                settles: ["V4"],
+            ),
         ],
     ),
 )

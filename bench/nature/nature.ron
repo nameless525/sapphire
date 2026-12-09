@@ -96,6 +96,10 @@
             // Up the cave's mound from the west, through the tunnel's mouth and into the dark chamber, about 52 m
             // (M6 V3): the lead walks out of the day into the dark, the carried light coming on.
             (name: "cave", points: [(632.0, 512.0), (660.0, 512.0), (676.0, 512.0), (684.0, 512.0)], corridor: false),
+            // The cave's mouth (M6 V4): from the open meadow north of the cave's hill south into the mound's shaded
+            // north flank, about 150 m, the walk eye adaptation is judged on; V3's cave darkens its end. Through the
+            // grass as it stands, clearing nothing.
+            (name: "cave_mouth", points: [(672.0, 290.0), (672.0, 380.0), (672.0, 440.0)], corridor: false),
         ],
         day: "nature_day.ron",
         // Clear by day and rain from 19:00, so the dusk key stands in rain: the shares wet as Y2 integrates them.

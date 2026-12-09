@@ -1024,10 +1024,9 @@ mod tests {
 
     /// The packages whose plan row names B9 among what it waits on but that no run here settles, each with why:
     /// what it reads is its own, or another package's.
-    const LEFT_OUT: [(&str, &str); 9] = [
+    const LEFT_OUT: [(&str, &str); 8] = [
         ("X3", "the phone session"),
         ("Z1", "the exit run"),
-        ("V4", "its own probe, added in its pull request"),
         ("V5", "its own probe, added in its pull request"),
         ("V10", "its own probe, added in its pull request"),
         ("V14a", "its own probe, added in its pull request"),
@@ -1399,10 +1398,11 @@ mod tests {
 
     /// M6 W1's nature units are named from the start, every one in the nature zone, all after every earlier
     /// unit: each earlier sitting holds the units it held without them, in their order, at its head, so no M5,
-    /// B4 or B5 unit moves among its own; and the storm, blizzard and sandstorm arms name their states.
+    /// B4 or B5 unit moves among its own; and the storm, blizzard and sandstorm arms name their states. V4's cave
+    /// mouth comes last, after W1's.
     #[test]
     fn the_nature_units_come_after_every_earlier_unit() {
-        const NATURE: [&str; 9] = [
+        const NATURE: [&str; 10] = [
             "nature-walk",
             "nature-rain",
             "nature-fight",
@@ -1412,6 +1412,7 @@ mod tests {
             "counted-nature",
             "nature-valley",
             "nature-cave",
+            "nature-cave-mouth",
         ];
         let manifest = ScaleBench::parse(include_str!("../../../../bench/scale.ron")).unwrap();
         let first = manifest.runs.iter().position(|run| NATURE.contains(&run.name.as_str())).unwrap();

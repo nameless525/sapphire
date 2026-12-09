@@ -37,6 +37,8 @@
 //!   (a sphere, or a box or an ellipsoid turned about +Y), which the world measures distances from.
 //! - **Atmosphere volumes** ([`atmosphere`], M6 V1): places with a look of their own, each a [`ZoneShape`]
 //!   naming a partial day (a biome preset or the zone's own) with a blend, in [`ZonePresentation`] alone.
+//! - **Beams** ([`beams`], M6 V10): a soft cone of a light's light in the air, a lamp's or a window's, an optional
+//!   part of a [`Light`], at most [`MAX_BEAMS`] a zone, in [`ZonePresentation`] alone.
 //! - **Wind volumes** ([`wind_volumes`], M6 Y1b): spheres of local air, each a draught, a vortex or a burst that
 //!   maps one to one onto the wind field's own kinds (`sapphire_look::wind::WindVolume`), at most
 //!   [`wind_volumes::MAX_WIND_VOLUMES`], in [`ZonePresentation`] alone.
@@ -101,6 +103,7 @@
 pub mod ambient;
 pub mod anchors;
 pub mod atmosphere;
+pub mod beams;
 pub mod built;
 pub mod cooked;
 pub mod document;
@@ -134,6 +137,7 @@ pub use atmosphere::{
     ArchivedCookedAtmosphere, ArchivedCookedAtmosphereVolume, AtmosphereVolume, CookedAtmosphere,
     CookedAtmosphereVolume,
 };
+pub use beams::{ArchivedCookedBeam, CookedBeam, LightBeam, MAX_BEAMS};
 pub use built::{BuildZone, BuiltZone};
 pub use cooked::{
     ArchivedCookedCheckpoint, ArchivedCookedExit, ArchivedCookedInstance, ArchivedCookedLight,

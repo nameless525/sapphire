@@ -155,6 +155,7 @@ impl From<PresentationV24> for ZonePresentation {
             proxies,
             shelter,
             fog_volumes: fog_volumes.into_iter().map(Into::into).collect(),
+            beams: Vec::new(),
         }
     }
 }
@@ -191,6 +192,7 @@ impl From<ZonePresentation> for PresentationV24 {
             proxies,
             shelter,
             fog_volumes,
+            beams: _,
         } = presentation;
         Self {
             cell_size,

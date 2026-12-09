@@ -176,6 +176,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Zone, ZoneError> {
             proxies: Vec::new(),
             shelter: None,
             fog_volumes: Vec::new(),
+            beams: Vec::new(),
         },
     })
 }

@@ -115,6 +115,7 @@ use serde::{Deserialize, Serialize};
 use crate::ambient::{Ambient, ZoneAmbient};
 use crate::anchors::{self, GrappleAnchor};
 use crate::atmosphere::{self, AtmosphereVolume};
+use crate::beams::{LightBeam, MAX_BEAMS};
 use crate::cooked::{
     CookedCheckpoint, CookedExit, CookedFlicker, CookedInstance, CookedLight, CookedLightShape, CookedPatrol,
     CookedSpawner, CookedSpline, CookedTrigger, CookedVolume, CookedZoneFoliage, PlaceContents, Zone,
@@ -391,6 +392,10 @@ pub struct Light {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[reflect(default)]
     pub flicker: Option<LightFlicker>,
+    /// A soft cone of its light in the air (M6 V10): the [`beams`](crate::beams) module.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[reflect(default)]
+    pub beam: Option<LightBeam>,
 }
 
 /// The most a [`LightFlicker`] changes a second.
@@ -614,6 +619,7 @@ impl Default for Light {
             at_night: false,
             backdrop: false,
             flicker: None,
+            beam: None,
         }
     }
 }
@@ -1240,6 +1246,7 @@ impl ZoneDocument {
             proxies: Vec::new(),
             shelter: geometry.shelter,
             fog_volumes: fog_volumes::cook(&self.fog_volumes)?,
+            beams: Vec::new(),
         };
         // In `Place`'s order: the backdrop's entries, then each cell's.
         for &place in &places {
@@ -1284,6 +1291,9 @@ impl ZoneDocument {
                     max: [reach(0)[1], reach(1)[1], reach(2)[1]],
                 };
                 grow(sphere, format!("lights[{index}]"))?;
+                if let Some(beam) = &light.beam {
+                    presentation.beams.push(beam.cooked(presentation.lights.len() as u32));
+                }
                 presentation.lights.push(light.cooked());
             }
             // An effect's place is its point: its cell is active as the focus nears it, whatever it puts out.
@@ -1299,6 +1309,15 @@ impl ZoneDocument {
             for (field, site) in sites.get(&place).map_or(&[][..], Vec::as_slice) {
                 grow(Bounds { min: site.position, max: site.position }, field.clone())?;
                 presentation.effects.push(site.cooked(cell));
+            }
+            if presentation.beams.len() > MAX_BEAMS {
+                return Err(ZoneError::invalid(
+                    "lights",
+                    format!(
+                        "{} beams are more than the {MAX_BEAMS} a zone may hold",
+                        presentation.beams.len()
+                    ),
+                ));
             }
             let bounds = bounds.expect("a place has a mesh, an instance, a light or an effect");
             let contents = PlaceContents {
@@ -1466,6 +1485,15 @@ pub fn orientation(turn: f32, rotation: Option<[f32; 3]>) -> Quat {
 }
 
 impl Light {
+    /// The half angle, in degrees, of a beam of it (M6 V10): its spot's outer angle, or
+    /// [`POINT_DEGREES`](crate::beams::POINT_DEGREES) straight down from a point light.
+    pub fn beam_degrees(&self) -> f32 {
+        match self.shape {
+            LightShape::Point => crate::beams::POINT_DEGREES,
+            LightShape::Spot { outer_degrees, .. } => outer_degrees,
+        }
+    }
+
     fn cooked(&self) -> CookedLight {
         CookedLight {
             position: self.position,
@@ -1609,6 +1637,12 @@ pub(crate) fn check_dressing(
             flicker
                 .check()
                 .map_err(|(name, problem)| ZoneError::invalid(field(&format!("flicker.{name}")), problem))?;
+        }
+        if let Some(beam) = &light.beam {
+            beam.check(light.range, light.beam_degrees()).map_err(|(name, problem)| match name {
+                "shape" => ZoneError::invalid(field("shape"), problem),
+                name => ZoneError::invalid(field(&format!("beam.{name}")), problem),
+            })?;
         }
     }
     Ok(())
@@ -1865,6 +1899,81 @@ mod tests {
             let message = document.check().expect_err(field).to_string();
             assert!(message.contains(&format!("`{field}`")), "`{message}` must name `{field}`");
         }
+    }
+
+    /// Lights' beams (M6 V10) cook into the presentation, each with its light, and a bad one is refused naming its
+    /// field; a zone holds at most [`MAX_BEAMS`].
+    #[test]
+    fn a_beam_cooks_with_its_light_and_a_bad_one_names_its_field() {
+        // What it cooks without a pack's geometry: no instance, probe or exit to bake for.
+        let bare = || {
+            let mut document = full();
+            document.instances.clear();
+            document.reflections.clear();
+            document.exits.clear();
+            document
+        };
+        let beamed = || {
+            let mut document = bare();
+            for light in &mut document.lights {
+                light.beam = Some(LightBeam { length: 3.0, ..LightBeam::default() });
+            }
+            document
+        };
+        let zone = beamed().cook(ZoneGeometry::default()).expect("cooks");
+        let bytes = zone.to_cooked().expect("writes");
+        let read = Zone::read(&bytes).expect("reads");
+        let presentation = &read.presentation;
+        assert_eq!(presentation.beams.len(), 2);
+        for (index, light) in presentation.lights.iter().enumerate() {
+            let beam = presentation.beam_of(index).expect("each light has its beam");
+            assert_eq!((beam.light.to_native() as usize, beam.length.to_native()), (index, 3.0));
+            let spot = matches!(light.shape(), CookedLightShape::Spot { .. });
+            let degrees = if spot { 30.0 } else { crate::beams::POINT_DEGREES };
+            assert!(
+                (light.beam_degrees() - degrees).abs() < 1e-4,
+                "{} against {degrees}",
+                light.beam_degrees()
+            );
+        }
+        assert!(bare().cook(ZoneGeometry::default()).expect("cooks").presentation.beams.is_empty());
+
+        type Tamper = fn(&mut LightBeam);
+        let cases: [(&str, usize, Tamper); 7] = [
+            ("lights[0].beam.length", 0, |beam| beam.length = 0.0),
+            ("lights[1].beam.length", 1, |beam| beam.length = 4.5),
+            ("lights[0].beam.radius", 0, |beam| beam.radius = 3.5),
+            ("lights[1].beam.softness", 1, |beam| beam.softness = 1.5),
+            ("lights[0].beam.strength", 0, |beam| beam.strength = 0.0),
+            ("lights[1].beam.strength", 1, |beam| beam.strength = f32::NAN),
+            ("lights[0].beam.radius", 0, |beam| beam.radius = -0.1),
+        ];
+        for (field, light, tamper) in cases {
+            let mut document = beamed();
+            tamper(document.lights[light].beam.as_mut().expect("beamed"));
+            let message = document.check().expect_err(field).to_string();
+            assert!(message.contains(&format!("`{field}`")), "`{message}` must name `{field}`");
+        }
+        // A cone wider than a beam follows.
+        let mut wide = beamed();
+        wide.lights[1].shape = LightShape::Spot {
+            direction: [0.0, -1.0, 0.0],
+            inner_degrees: 40.0,
+            outer_degrees: 80.0,
+            shadow: false,
+        };
+        let message = wide.check().expect_err("too wide").to_string();
+        assert!(message.contains("`lights[1].shape`"), "{message}");
+        // And a zone of more beams than it may hold.
+        let mut many = beamed();
+        let lamp = many.lights[0].clone();
+        many.lights.extend((0..MAX_BEAMS).map(|i| Light {
+            id: format!("lamp-{i}"),
+            position: [i as f32, 2.4, -35.4],
+            ..lamp.clone()
+        }));
+        let message = many.cook(ZoneGeometry::default()).expect_err("too many").to_string();
+        assert!(message.contains("`lights`") && message.contains("beams"), "{message}");
     }
 
     #[test]

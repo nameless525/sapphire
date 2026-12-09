@@ -504,6 +504,7 @@ pub fn generate(dir: &Path, preset: Preset, cook: Cook) -> Result<Vec<Source>, B
             at_night: true,
             backdrop: false,
             flicker: None,
+            beam: None,
         })
         .collect();
 

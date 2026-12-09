@@ -1043,6 +1043,7 @@ fn archive(
             proxies: Vec::new(),
             shelter: None,
             fog_volumes: Vec::new(),
+            beams: Vec::new(),
         },
     };
     Ok(zone.to_cooked()?)

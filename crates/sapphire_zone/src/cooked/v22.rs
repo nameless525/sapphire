@@ -124,6 +124,7 @@ impl From<PresentationV22> for ZonePresentation {
             proxies,
             shelter: None,
             fog_volumes: Vec::new(),
+            beams: Vec::new(),
         }
     }
 }
@@ -160,6 +161,7 @@ impl From<ZonePresentation> for PresentationV22 {
             proxies,
             shelter: _,
             fog_volumes: _,
+            beams: _,
         } = presentation;
         Self {
             cell_size,

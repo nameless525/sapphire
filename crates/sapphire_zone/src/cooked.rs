@@ -23,6 +23,7 @@ use xxhash_rust::xxh3::Xxh3;
 
 use crate::anchors::CookedAnchor;
 use crate::atmosphere::CookedAtmosphere;
+use crate::beams::CookedBeam;
 use crate::document::{
     MAX_ENTRIES, MIN_EXTENT, ZoneError, check_color, check_finite, check_name, check_points, check_position,
     check_positive, check_scale, check_spot,
@@ -62,6 +63,7 @@ mod v22;
 mod v23;
 mod v24;
 mod v25;
+mod v26;
 mod v8;
 mod v9;
 
@@ -90,9 +92,9 @@ impl Versioned for Zone {
     /// 20: sounds, in the presentation's (M6 U7). 21: placed effects, in the presentation's (M6 N9). 22: each cell's
     /// proxy, in the presentation's (M6 J7b). 23: shelter tiles, in the presentation's (M6 W6). 24: fog volumes,
     /// in the presentation's (M6 V2). 25: each terrain layer's kind of ground, in the presentation's surfaces
-    /// (M6 W13b). 26: a fog volume's darkness and a light's flicker, in the presentation's (M6 V3). Versions 8 to
-    /// 25 are still read ([`Zone::upgrade`]).
-    const VERSION: u32 = 26;
+    /// (M6 W13b). 26: a fog volume's darkness and a light's flicker, in the presentation's (M6 V3). 27: lights'
+    /// beams, in the presentation's (M6 V10). Versions 8 to 26 are still read ([`Zone::upgrade`]).
+    const VERSION: u32 = 27;
 }
 
 impl Versioned for ZoneSimulation {
@@ -306,6 +308,8 @@ pub struct ZonePresentation {
     pub shelter: Option<CookedZoneShelter>,
     /// Its fog volumes (M6 V2), by ascending ID: the [`fog_volumes`](crate::fog_volumes) module.
     pub fog_volumes: Vec<CookedFogVolume>,
+    /// Its lights' beams (M6 V10), by ascending light, at most one a light: the [`beams`](crate::beams) module.
+    pub beams: Vec<CookedBeam>,
 }
 
 /// A zone's foliage, cooked: the assets a renderer draws its plants from.
@@ -442,10 +446,10 @@ impl Zone {
     /// one with no wind volumes, version 17 as one with no surfaces, version 18 as one with no anchors, version 19
     /// as one with no sounds, version 20 as one with no placed effects, version 21 as one with no cell proxies,
     /// version 22 as one with no shelter tiles, version 23 as one with no fog volumes, version 24 as one whose
-    /// surfaces name no terrain layer's kind and version 25 as one whose fog volumes have no darkness and whose
-    /// lights don't flicker, each with the digest it had (cooker rule 2, for one release); an old zone reads as
-    /// having no darkness and no flicker, none before 25 surfaces that name a layer's kind, none before 24 fog
-    /// volumes, none before 23 shelter
+    /// surfaces name no terrain layer's kind, version 25 as one whose fog volumes have no darkness and whose
+    /// lights don't flicker and version 26 as one with no beams, each with the digest it had (cooker rule 2, for
+    /// one release); an old zone's lights have no beams, an old zone reads as having no darkness and no flicker,
+    /// none before 25 surfaces that name a layer's kind, none before 24 fog volumes, none before 23 shelter
     /// (rain and snow fall through it as through open sky), none before 22 proxies, none before 21 placed effects,
     /// none before 20 sounds, none before 19 anchors, none before 18 surfaces, none before 17 wind volumes, none
     /// before 16 terrain, none before 15 a river's reading,
@@ -475,6 +479,7 @@ impl Zone {
             v23::VERSION => v23::read(bytes)?,
             v24::VERSION => v24::read(bytes)?,
             v25::VERSION => v25::read(bytes)?,
+            v26::VERSION => v26::read(bytes)?,
             _ => return Err(sapphire_serialize::CookedError::Stale { found, current: Self::VERSION }.into()),
         };
         let cooked = zone.to_cooked()?;
@@ -606,6 +611,15 @@ impl ArchivedCookedLight {
                     shadow: *shadow,
                 }
             }
+        }
+    }
+
+    /// The half angle, in degrees, of a beam that goes with it (M6 V10, the [`beams`](crate::beams) module): its
+    /// spot's outer angle, or [`POINT_DEGREES`](crate::beams::POINT_DEGREES) straight down from a point light.
+    pub fn beam_degrees(&self) -> f32 {
+        match &self.shape {
+            ArchivedCookedLightShape::Point => crate::beams::POINT_DEGREES,
+            ArchivedCookedLightShape::Spot { outer_angle, .. } => outer_angle.to_native().to_degrees(),
         }
     }
 }
@@ -1032,6 +1046,7 @@ impl ArchivedZone {
         crate::sounds::validate(presentation)?;
         crate::effects::validate(presentation)?;
         crate::shelter::validate(presentation)?;
+        presentation.validate_beams()?;
         self.validate_foliage()?;
         self.validate_water_surfaces()
     }
@@ -3893,5 +3908,60 @@ mod tests {
         let read = Zone::read(&dropped).expect("read");
         assert_eq!(read.presentation.fog_volumes[0].darkness.to_native(), 0.0, "no darkness");
         assert!(read.presentation.lights.iter().all(|light| light.flicker().is_none()), "no flicker");
+    }
+    /// A version 26 zone (before M6 V10) is refused as stale, and upgraded is today's zone without beams: today's
+    /// very bytes for a zone with none, its shelter kept, and the digest it had, beams being presentation only.
+    #[test]
+    fn a_version_26_zone_upgrades_to_one_without_beams() {
+        let current = shelter_zone();
+        let old = v26::write(&current);
+        let message = Zone::read(&old).expect_err("stale").to_string();
+        assert!(message.contains("schema version 26") && message.contains("recook"), "{message}");
+        let upgraded = Zone::upgrade(&old).expect("reads").expect("version 26 bytes are rewritten");
+        assert_eq!(upgraded.as_slice(), current.to_cooked().expect("write").as_slice(), "today's very bytes");
+        assert!(Zone::read(&upgraded).expect("read").presentation.shelter.is_some(), "its shelter kept");
+
+        let mut document = document();
+        for light in &mut document.lights {
+            light.beam = Some(crate::beams::LightBeam { length: 1.0, ..Default::default() });
+        }
+        let beamed = cook(&document);
+        assert!(!beamed.presentation.beams.is_empty(), "the zone has beams");
+        let dropped = Zone::upgrade(&v26::write(&beamed)).expect("reads").expect("rewritten");
+        assert!(Zone::read(&dropped).expect("read").presentation.beams.is_empty(), "no beams");
+        let colliders = colliders();
+        let digest = |bytes: &[u8]| {
+            Zone::read(bytes).expect("read").simulation_digest(|_| Some(&colliders[..])).expect("digests")
+        };
+        assert_eq!(digest(&dropped), digest(&beamed.to_cooked().expect("write")), "the digest it had");
+    }
+
+    /// What a reader can't trust of a cooked zone's beams is refused by its field (M6 V10's review): a beam on a
+    /// light that isn't there, two on one light, beams out of order, and one longer than its light's range.
+    #[test]
+    fn a_tampered_beam_is_refused() {
+        type Tamper = fn(&mut Vec<CookedBeam>);
+        let cases: [(&str, Tamper); 4] = [
+            ("beams[0].light", |beams| beams[0].light = 999),
+            ("beams[1].light", |beams| beams.insert(1, beams[0])),
+            ("beams[1].light", |beams| {
+                let first = beams[0];
+                beams.insert(0, CookedBeam { light: first.light + 1, ..first });
+            }),
+            ("beams[0].length", |beams| beams[0].length = 1.0e6),
+        ];
+        let mut document = document();
+        for light in &mut document.lights {
+            light.beam = Some(crate::beams::LightBeam { length: 1.0, ..Default::default() });
+        }
+        let beamed = cook(&document);
+        assert!(Zone::read(&beamed.to_cooked().expect("write")).is_ok(), "the untampered zone reads");
+        for (expected, tamper) in cases {
+            let mut tampered = beamed.clone();
+            tamper(&mut tampered.presentation.beams);
+            let bytes = tampered.to_cooked().expect("write");
+            let message = Zone::read(&bytes).expect_err(expected).to_string();
+            assert!(message.contains(expected), "{expected}: {message}");
+        }
     }
 }

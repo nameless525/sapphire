@@ -93,6 +93,7 @@ impl Small {
                 proxies: Vec::new(),
                 shelter: None,
                 fog_volumes: Vec::new(),
+                beams: Vec::new(),
             },
         };
         let encounter = format!(

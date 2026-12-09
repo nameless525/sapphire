@@ -140,6 +140,14 @@
 // and frost where a facet turns the key light toward the camera, on the tiers with them (`COVER_GLINTS`). All of
 // it is in the pipelines built for a frame with a cover (`COVER_SURFACES`), which the renderer swaps in while the
 // frame's snow, sand or frost is above 0, so a bare frame, dry or wet, draws exactly as before.
+// Ice (M6 V6, `sapphire_render::ice_surfaces`, ice.wgsl's functions): a frozen body's sheet, its cooked water mesh
+// drawn through `vs_ice` (and `vs_ice_equal`, its `Equal` twin's) in the pipelines built with `ICE_SURFACES`, with
+// the ice material the renderer makes from its water's. The sheet is the material's lighting over ice.wgsl's albedo: a pale glossy top in cloudy and clear
+// patches over parallax layers of cracks and bubbles (`ICE_LAYERS` of them by tier), the key light's highlight held
+// under the material's clamp, glints on the top at the tier's strength, and a dark underside from below. GTAO
+// darkens it as any surface, since the scene prepass's depth over it is its own (`vs_ice_prepass`); on the tiers
+// that list lights by instance it takes no local light (it has no instance). No other pipeline is built with it, so
+// nothing else draws differently.
 
 // The specular models, by tier (`EnvironmentSpecular`).
 const ENVIRONMENT_SPECULAR_OFF: u32 = 0u;
@@ -202,6 +210,10 @@ override WET_SURFACES: bool = false;
 // frost draws through; and its glints, in those of a tier with them (`cover_surfaces::GLINTS_CONSTANT`).
 override COVER_SURFACES: bool = false;
 override COVER_GLINTS: bool = false;
+// Ice (M6 V6, `ice_surfaces::ICE_CONSTANT`): set in the ice's pipelines alone, which draw a frozen body's sheet
+// through `vs_ice`; and how many parallax layers lie under its top, by tier (`ice_surfaces::LAYERS_CONSTANT`).
+override ICE_SURFACES: bool = false;
+override ICE_LAYERS: u32 = 0u;
 // The ambient terms beyond the hemisphere (M1 W5, `ambient::override_constant`): a probe grid,
 // set while the renderer has one, read per vertex rather than per pixel on the tiers that say so
 // (`ProbeLookup`), and the tier's capsule AO and GTAO. Pipelines without them compile to the
@@ -267,6 +279,62 @@ fn vs_environment(packed: PackedVertex, draw: DrawRecord) -> EnvironmentVaryings
         out.probe = vec4<f32>(grid_irradiance(grid, normal), grid.weight);
     }
     return out;
+}
+
+// A frozen body's sheet (M6 V6, the ice's pipelines alone): its cooked water mesh, in world space already and facing
+// up, a vertex a position and its UV; `instance_index` is the slot of the ice material the renderer made from the
+// body's water material, which the draw passes as its first instance. It has no instance of its own.
+struct IceVertex {
+    @location(0) position: vec3<f32>,
+    @location(1) uv: vec2<f32>,
+}
+
+@vertex
+fn vs_ice(vertex: IceVertex, @builtin(instance_index) material: u32) -> EnvironmentVaryings {
+    return ice_varyings(vertex, material);
+}
+
+// The same, for the `Equal` twin (M6 F5) a main pass that loads the scene prepass's depth draws the ice through.
+@vertex
+fn vs_ice_equal(vertex: IceVertex, @builtin(instance_index) material: u32) -> EnvironmentVaryings {
+    return ice_varyings(vertex, material);
+}
+
+fn ice_varyings(vertex: IceVertex, material: u32) -> EnvironmentVaryings {
+    var out: EnvironmentVaryings;
+    out.clip_position = view.clip_from_world * vec4<f32>(vertex.position, 1.0);
+    out.world_position = vertex.position;
+    out.world_normal = vec3<f32>(0.0, 1.0, 0.0);
+    out.uv = vertex.uv;
+    out.occlusion = 1.0;
+    out.material = material;
+    out.instance = 0u;
+    if AMBIENT_PROBES && AMBIENT_PROBES_PER_VERTEX {
+        let view_dir = safe_normalize(view.position.xyz - out.world_position);
+        let grid = grid_lookup(out.world_position, out.world_normal, view_dir);
+        out.probe = vec4<f32>(grid_irradiance(grid, out.world_normal), grid.weight);
+    }
+    return out;
+}
+
+// The ice's scene prepass (M6 V6), its last draw: its depth, computed as `vs_ice` computes it, an up normal, the
+// camera's motion over a sheet that doesn't move and an outline mask of 0, so temporal AA, depth of field and GTAO
+// read the ice, not the bed under it.
+@vertex
+fn vs_ice_prepass(@location(0) position: vec3<f32>) -> ScenePrepassVaryings {
+    var out: ScenePrepassVaryings;
+    out.clip_position = view.clip_from_world * vec4<f32>(position, 1.0);
+    out.world_normal = vec3<f32>(0.0, 1.0, 0.0);
+    if SCENE_PREPASS_VELOCITY {
+        out.current = view.unjittered_clip_from_world * vec4<f32>(position, 1.0);
+        out.previous = view.previous_clip_from_world * vec4<f32>(position, 1.0);
+    }
+    return out;
+}
+
+@fragment
+fn fs_ice_prepass(in: ScenePrepassVaryings) -> ScenePrepassTargets {
+    return scene_prepass_targets(in);
 }
 
 // Everything the lighting stages need about one shaded point.
@@ -723,6 +791,16 @@ fn fs_environment(in: EnvironmentVaryings) -> @location(0) vec4<f32> {
             surface.roughness = max(cover_roughness(surface.roughness, cover), MIN_ROUGHNESS);
         }
     }
+    // Ice (M6 V6): only in the ice pipelines, whose material's albedo is the ice's tint. The sheet's albedo and its
+    // normal, up from above and down from below.
+    let ice_frame = ICE_SURFACES;
+    if ice_frame {
+        let footprint = max(length(position_dx), length(position_dy));
+        let up = safe_normalize(in.world_normal);
+        let ice = ice_surface(base.rgb, in.world_position, up, surface.view_dir, footprint, ICE_LAYERS);
+        base = vec4<f32>(ice.albedo, base.a);
+        surface.normal = ice.normal;
+    }
 
     // Distance desaturation, on the albedo alone: the frame's light keeps its hue.
     let stylization = environment_materials[material].distance;
@@ -799,8 +877,9 @@ fn fs_environment(in: EnvironmentVaryings) -> @location(0) vec4<f32> {
     var color = surface.diffuse * (key_light + ambient_diffuse)
         + key_radiance * specular(surface, key_direction, n_dot_l) * lit
         + ambient_specular(surface, sources, in.world_position);
-    // A uniform branch: frames without local lights skip them.
-    if frame.lights.y != LIGHT_LISTS_NONE {
+    // A uniform branch: frames without local lights skip them; and ice where lights are listed by instance (M6 V6),
+    // since it has none.
+    if frame.lights.y != LIGHT_LISTS_NONE && !(ice_frame && frame.lights.y == LIGHT_LISTS_OBJECTS) {
         let list = light_list(in.clip_position, in.instance);
         color += local_lighting(surface, list, in.world_position, in.world_normal, derivatives);
     }
@@ -823,6 +902,13 @@ fn fs_environment(in: EnvironmentVaryings) -> @location(0) vec4<f32> {
             );
             color += key_radiance * (GLINT_INTENSITY * glint * lit * saturate(cover.snow + cover.frost));
         }
+    }
+    // The ice's glints on its top in the key light (M6 V6), on the tiers with them.
+    if ice_frame && COVER_GLINTS {
+        let footprint = max(length(position_dx), length(position_dy));
+        let up = safe_normalize(in.world_normal);
+        let glint = ice_glint(in.world_position, up, surface.view_dir, key_direction, footprint, frame.cover.y);
+        color += key_radiance * (GLINT_INTENSITY * glint * lit);
     }
     let emission_params = environment_materials[material].emission;
     var emission = emission_params.rgb * mix(frame.emission_scale, 1.0, emission_params.a);

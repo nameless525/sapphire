@@ -509,6 +509,8 @@ struct RoomLook {
     wind_volumes: Vec<sapphire_zone::CookedWindVolume>,
     /// It has a pond with a drawn surface (M6 W3b).
     water: bool,
+    /// Its pond is frozen (M6 V6): it draws as ice.
+    frozen: bool,
     /// How many reflection probes it has, if any (M6 E4): one key each, at [`REFLECTION_SIZE`].
     reflections: Option<u32>,
     /// Its fog volumes (M6 V2).
@@ -618,7 +620,8 @@ impl RoomLook {
             assets
                 .push(PackAsset::encode(id, AssetKind::Material, Codec::Lz4, &bytes, Vec::new(), 3).unwrap());
         }
-        let pond = self.water.then(pond);
+        let frozen = self.frozen;
+        let pond = self.water.then(|| pond(frozen));
         if let Some((_, mesh)) = &pond {
             let bytes = mesh.to_cooked().expect("a water mesh").into_vec();
             let id = Self::water_id(room);
@@ -766,8 +769,8 @@ fn dressed_room(zone: SyntheticZone, room: u32, rooms: u32, look: &RoomLook) -> 
 }
 
 /// A pond 8 m across at the room's corner, half a metre up, and its drawn surface: one triangle over it and a
-/// 4 m texel's info texture (M6 W3b).
-fn pond() -> (sapphire_zone::CookedWaterVolume, sapphire_zone::WaterMesh) {
+/// 4 m texel's info texture (M6 W3b); `frozen`, its surface ice (M6 V6).
+fn pond(frozen: bool) -> (sapphire_zone::CookedWaterVolume, sapphire_zone::WaterMesh) {
     use sapphire_zone::water::{InfoTexture, WaterVertex};
     let shape = sapphire_zone::WaterShape::Lake {
         outline: vec![[4.0, 4.0], [12.0, 4.0], [12.0, 12.0], [4.0, 12.0]],
@@ -778,8 +781,12 @@ fn pond() -> (sapphire_zone::CookedWaterVolume, sapphire_zone::WaterMesh) {
         id: sapphire_core::Name::new("pond").as_u64(),
         name: "pond".to_owned(),
         shape,
-        surface: sapphire_zone::WaterSurface::Liquid,
-        swim: true,
+        surface: if frozen {
+            sapphire_zone::WaterSurface::Frozen
+        } else {
+            sapphire_zone::WaterSurface::Liquid
+        },
+        swim: !frozen,
         bounds_min,
         bounds_max,
     };
@@ -1616,6 +1623,51 @@ fn a_trip_brings_the_water_of_the_zone_it_arrives_in() {
         // The water twin samples the arrived room's pond alone (M6 H1a): the coming room's isn't its yet.
         let bodies = walk.scene.water_twin().bodies().len();
         assert_eq!(bodies, usize::from(looks[to as usize].water), "in room {to}, the twin's bodies");
+    }
+}
+
+/// A frozen pond draws as ice (M6 V6): each room's inventory declares ice where its pond is frozen and water where
+/// it's liquid, and neither without one; in a room whose pond is frozen the renderer draws it through the ice
+/// pipeline and never as water, and a room with a liquid pond draws no ice. The first trip, into the frozen room
+/// from none with water, builds no water pipeline and nothing on first use: the coming pond, uploaded unshown
+/// before its look says it's frozen, builds nothing.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_frozen_pond_draws_as_ice() {
+    let settings = small_settings();
+    let looks = [
+        RoomLook { water: true, ..RoomLook::default() },
+        RoomLook { water: true, frozen: true, ..RoomLook::default() },
+        RoomLook::default(),
+    ];
+    let mut walk = Walk::dressed_rooms(SMALL, &looks, no_limits());
+    for (room, look) in looks.iter().enumerate() {
+        let inventory = walk.content.zone_pipelines(&format!("room_{room}")).expect("the room's inventory");
+        let declared = (inventory.water, inventory.ice);
+        assert_eq!(declared, (look.water && !look.frozen, look.water && look.frozen), "room {room}");
+    }
+    walk.look_from(Vec3::new(8.0, 0.5, 8.0));
+    for to in [1, 2, 0] {
+        let first_uses = walk.renderer.stats().pipelines.first_use_builds;
+        walk.trip(to, settings);
+        walk.holds();
+        walk.frame();
+        let stats = walk.renderer.stats();
+        if to == 1 {
+            let built = stats.pipelines.first_use_builds - first_uses;
+            assert_eq!(
+                (stats.water.pipelines, built),
+                (0, 0),
+                "into the frozen room, no water and no first use"
+            );
+        }
+        let (water, ice) = (stats.water, stats.ice_surfaces);
+        let frozen = looks[to as usize].frozen;
+        assert_eq!(water.shown, u32::from(looks[to as usize].water), "in room {to}, its own pond shown");
+        assert_eq!(ice.frames > 0, frozen, "in room {to}, ice where its pond is frozen alone");
+        if frozen {
+            assert_eq!((ice.draws, water.draws, ice.pipelines), (1, 0, 1), "in room {to}, the pond as ice");
+        }
     }
 }
 

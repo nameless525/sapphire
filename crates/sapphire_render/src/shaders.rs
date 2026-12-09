@@ -136,6 +136,9 @@ pub enum ShaderFile {
     /// Weather cover (M6 V5): snow, sand and frost on surfaces and their glints, pure functions the environment's
     /// cover surfaces call (terrain's and foliage's too, M6 W13 and G4).
     Cover,
+    /// Ice (M6 V6): a frozen body's sheet, its parallax layers of cracks and bubbles and its glints, pure functions the
+    /// environment's ice pipelines call.
+    Ice,
     /// The waves on water (M6 H1a), the one wave model's sums, which the water surface reads after materials.wgsl.
     Waves,
     /// The sea's ring grid (M6 H1b): where a ring's vertex stands and how far the waves move it, after waves.wgsl.
@@ -154,7 +157,7 @@ pub enum ShaderFile {
 }
 
 impl ShaderFile {
-    pub const ALL: [Self; 49] = [
+    pub const ALL: [Self; 50] = [
         Self::Frame,
         Self::Materials,
         Self::Lights,
@@ -197,6 +200,7 @@ impl ShaderFile {
         Self::Beams,
         Self::Rings,
         Self::Cover,
+        Self::Ice,
         Self::Waves,
         Self::OceanGrid,
         Self::Water,
@@ -251,6 +255,7 @@ impl ShaderFile {
             Self::Beams => "beams.wgsl",
             Self::Rings => "rings.wgsl",
             Self::Cover => "cover.wgsl",
+            Self::Ice => "ice.wgsl",
             Self::Waves => "waves.wgsl",
             Self::OceanGrid => "ocean_grid.wgsl",
             Self::Water => "water.wgsl",
@@ -311,6 +316,7 @@ impl ShaderFile {
             Self::Beams => include_str!("../shaders/beams.wgsl"),
             Self::Rings => include_str!("../shaders/rings.wgsl"),
             Self::Cover => include_str!("../shaders/cover.wgsl"),
+            Self::Ice => include_str!("../shaders/ice.wgsl"),
             Self::Waves => include_str!("../shaders/waves.wgsl"),
             Self::OceanGrid => include_str!("../shaders/ocean_grid.wgsl"),
             Self::Water => include_str!("../shaders/water.wgsl"),
@@ -432,6 +438,7 @@ impl Program {
                 F::Reflections,
                 F::Rings,
                 F::Cover,
+                F::Ice,
                 F::Environment,
             ],
             Self::FogCard => &[F::Frame, F::Materials, F::FogCard],
@@ -524,6 +531,7 @@ impl Program {
                 F::Reflections,
                 F::Rings,
                 F::Cover,
+                F::Ice,
                 F::Environment,
             ],
             (Self::Water, ProbeRead::CubeArray) => &[
@@ -2454,6 +2462,9 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
                 // The weather's cover and its glints (M6 V5).
                 crate::cover_surfaces::COVER_CONSTANT,
                 crate::cover_surfaces::GLINTS_CONSTANT,
+                // Ice and its layers (M6 V6).
+                crate::ice_surfaces::ICE_CONSTANT,
+                crate::ice_surfaces::LAYERS_CONSTANT,
                 ambient::PROBES,
                 ambient::PROBES_PER_VERTEX,
                 ambient::CAPSULE_AO,

@@ -83,6 +83,9 @@ pub enum PipelineFamily {
     Beams,
     /// Terrain's patches (M6 W13a): a family of its own, built only for a zone with terrain.
     Terrain,
+    /// A frozen body's ice (M6 V6): its main pass's pipeline, the scene prepass's where that's read and an `Equal`
+    /// twin where the main pass may take the prepass's depth, built only for a load with a frozen body.
+    Ice,
 }
 
 impl PipelineFamily {
@@ -112,6 +115,7 @@ impl PipelineFamily {
             Self::Precipitation => "precipitation",
             Self::Beams => "beams",
             Self::Terrain => "terrain",
+            Self::Ice => "ice",
         }
     }
 }
@@ -291,6 +295,11 @@ pub struct PipelineInventory {
     /// the ambient constants [`Self::probe_grid`] and [`Self::reflection_probes`] expect, so that setting the
     /// terrain builds nothing.
     pub terrain: bool,
+    /// It has a frozen water body (M6 V6, `WaterLook::frozen`): the ice's pipelines (its prepass's too where the tier
+    /// reads the scene prepass), built with the ambient constants [`Self::probe_grid`] and [`Self::reflection_probes`]
+    /// expect and the fog volumes' where [`Self::fog_volumes`] is declared, so that the first frozen body builds
+    /// nothing. A tier that draws no ice builds none.
+    pub ice: bool,
     /// Its zone has fog volumes (M6 V2): every fogged pipeline (the mesh families' main passes and the sky's) with
     /// the tier's fog-volume constants on, kept from then on, so that the first frame with volumes builds
     /// nothing. Undeclared, that frame builds them as first uses.
@@ -315,8 +324,8 @@ pub struct PipelineInventory {
 impl PipelineInventory {
     /// The name of each entry: `mesh` and a key, `post`, `effects`, `effect-meshes`, `decals`, `distortion`,
     /// `effect-sheets`, `effect-bands`, `stateless-effects`, `skinning`, `ui`, `inset`, `focus`, `sky`, `water`,
-    /// `ambient`, `precipitation`, `beams` and `terrain` as a miss names them, and `ocean`, `footprints`, `fades`,
-    /// `wet`, `cover`, `fog-volumes`, `storm`, `optics`, `foliage-field` and `debug`.
+    /// `ambient`, `precipitation`, `beams`, `terrain` and `ice` as a miss names them, and `ocean`, `footprints`,
+    /// `fades`, `wet`, `cover`, `fog-volumes`, `storm`, `optics`, `foliage-field` and `debug`.
     pub fn entries(&self) -> Vec<String> {
         let mut entries: Vec<String> = self.meshes.iter().map(|key| format!("mesh {key}")).collect();
         let others = [
@@ -337,6 +346,7 @@ impl PipelineInventory {
             ("ocean", self.ocean),
             (PipelineFamily::Ambient.name(), self.probe_grid || self.reflection_probes),
             (PipelineFamily::Terrain.name(), self.terrain),
+            (PipelineFamily::Ice.name(), self.ice),
             ("footprints", self.footprints),
             ("fades", self.fades),
             ("wet", self.wet_surfaces),
@@ -379,6 +389,7 @@ impl PipelineInventory {
                 self.reflection_probes = false;
             }
             "terrain" => self.terrain = false,
+            "ice" => self.ice = false,
             "fades" => self.fades = false,
             "wet" => self.wet_surfaces = false,
             "cover" => self.cover_surfaces = false,
@@ -427,6 +438,7 @@ impl PipelineInventory {
             precipitation,
             beams,
             terrain,
+            ice,
             fog_volumes,
             foliage_field,
             fades,
@@ -463,6 +475,7 @@ impl PipelineInventory {
         self.precipitation |= precipitation;
         self.beams |= beams;
         self.terrain |= terrain;
+        self.ice |= ice;
         self.fog_volumes |= fog_volumes;
         self.foliage_field |= foliage_field;
         self.fades |= fades;

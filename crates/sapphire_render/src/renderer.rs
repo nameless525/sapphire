@@ -11,7 +11,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use bevy_reflect::Reflect;
 use glam::Mat4;
-use sapphire_assets::material::{ArchivedMaterial, MaterialError, MaterialFamily, MaterialFlags};
+use sapphire_assets::material::{
+    ArchivedMaterial, EnvironmentMaterial, Material, MaterialError, MaterialFamily, MaterialFlags,
+};
 use sapphire_assets::mesh::{ArchivedMesh, ArchivedSlotMaterial, MeshError, PositionFormat};
 use sapphire_assets::probes::ArchivedProbeGrid;
 use sapphire_assets::reflections::ArchivedReflectionProbes;
@@ -51,6 +53,7 @@ use crate::foliage_field::{
 use crate::gpu_types::{FrameUniforms, ViewUniforms};
 use crate::graph::{FrameGraph, GraphExecutor, PassContext, TextureId};
 use crate::held::{HELD_CLEAR_PASS, Hold, HoldStats};
+use crate::ice_surfaces::{IceSurfaceSettings, IceSurfaceStats, cooked_ice};
 use crate::inset::{
     INSET_CHARACTER_PASS, INSET_MAIN_PASS, InsetBindings, InsetDraw, InsetFrame, InsetSettings, InsetStats,
     Insets, MAX_INSETS,
@@ -115,8 +118,8 @@ use crate::view_cull::{
     self, CullInputs, CullView, CullingMode, CullingThresholds, DrawnBy, ViewCull, ViewCullingStats,
 };
 use crate::warm_up::{
-    Done as WarmUpDone, Job as WarmUpJob, TerrainStamp, WarmUpProgress, WarmUpRequest, WarmUpStats, WarmUps,
-    Warmed as WarmedParts, WarmedTerrain,
+    Done as WarmUpDone, IceStamp, Job as WarmUpJob, TerrainStamp, WarmUpProgress, WarmUpRequest, WarmUpStats,
+    WarmUps, Warmed as WarmedParts, WarmedIce, WarmedTerrain,
 };
 use crate::water::{
     Water, WaterHandle, WaterLook, WaterMaker, WaterParts, WaterSettings, WaterStats, WaterSurface,
@@ -323,6 +326,9 @@ pub struct RenderSettings {
     /// What the weather's cover draws (M6 V5, the [`cover_surfaces`](crate::cover_surfaces) module): whether snow,
     /// sand and frost lie on the environment's surfaces, and how strongly snow and frost glint.
     pub cover_surfaces: CoverSurfaceSettings,
+    /// What ice draws (M6 V6, the [`ice_surfaces`](crate::ice_surfaces) module): whether a frozen water body draws
+    /// as ice, and the parallax layers under its top.
+    pub ice_surfaces: IceSurfaceSettings,
     /// Ambient occlusion (M1 W5, the [`ambient`](crate::ambient) module): capsule AO from the
     /// characters' bodies, and GTAO. Off draws none: no passes, and shaders compiled as they were
     /// without it.
@@ -570,6 +576,7 @@ impl Default for RenderSettings {
             fog_volumes: FogVolumeSettings::default(),
             rain_surfaces: RainSurfaceSettings::default(),
             cover_surfaces: CoverSurfaceSettings::default(),
+            ice_surfaces: IceSurfaceSettings::default(),
             ambient_occlusion: AmbientOcclusion::OFF,
             reflections: ReflectionSettings::default(),
             inset: InsetSettings::default(),
@@ -996,6 +1003,9 @@ pub struct RenderStats {
     /// The weather's cover on the frame's surfaces (M6 V5, the [`cover_surfaces`](crate::cover_surfaces) module):
     /// whether the frame drew through the cover pipelines, whether they glint, and its shares.
     pub cover_surfaces: CoverSurfaceStats,
+    /// Ice on the frame (M6 V6, the [`ice_surfaces`](crate::ice_surfaces) module): whether it drew any, the frozen
+    /// bodies drawn, their triangles and bound pixels, and its pipeline.
+    pub ice_surfaces: IceSurfaceStats,
     /// The frame's effects (M2 E2), and what the simulation that made them reported.
     pub vfx: VfxRenderStats,
     /// The on-screen interface's quads and what it built (M2 I2).
@@ -1214,6 +1224,9 @@ pub struct Renderer {
     /// Terrain's pipelines as last built, by a warm-up that declared terrain or by [`Self::set_terrain`], and what
     /// from: a terrain set later takes them if they're still what it would build.
     terrain_built: Option<WarmedTerrain>,
+    /// The ice's pipelines as last built (M6 V6, the [`ice_surfaces`](crate::ice_surfaces) module), by a warm-up that
+    /// declared ice or for the first frozen body, and what from: none until either.
+    ice_built: Option<WarmedIce>,
     /// Group 2 per [`MESH_FAMILIES`] entry: the instances and that family's materials.
     scene_bind_groups: [wgpu::BindGroup; MESH_FAMILIES.len()],
     /// Skinned and morphed instances' outputs and the pass that writes them.
@@ -1701,6 +1714,7 @@ impl Renderer {
             terrain: None,
             terrain_layout,
             terrain_built: None,
+            ice_built: None,
             scene_bind_groups,
             skinning,
             post,
@@ -3352,6 +3366,23 @@ impl Renderer {
                 })
                 .flatten(),
             field,
+            // The ice's pipelines where the load has a frozen body and the tier draws ice (M6 V6), with the
+            // constants terrain's take.
+            ice: (inventory.ice && self.settings.ice_surfaces.ice)
+                .then(|| {
+                    let ambient = if grid || probes {
+                        self.ambient.constants_expecting(grid, probes)
+                    } else {
+                        self.pipelines.ambient_constants().to_vec()
+                    };
+                    let fog_volumes = self.expected_fog_volumes(inventory);
+                    let fog_volumes =
+                        fog_volumes.unwrap_or_else(|| self.pipelines.fog_volume_constants().to_vec());
+                    // With the scene prepass's where the load turns that pass on (debug lines) or it's on.
+                    let prepass = inventory.debug_draw || self.pipelines.reads_scene_prepass();
+                    self.warm_ice(ambient, fog_volumes, prepass)
+                })
+                .flatten(),
         }
     }
 
@@ -3400,6 +3431,7 @@ impl Renderer {
             beams,
             terrain,
             field,
+            ice,
         } = warmed;
         if let Some(pipelines) = water {
             let on = BuildOn::sources(self.edited_shaders);
@@ -3407,6 +3439,9 @@ impl Renderer {
         }
         if let Some(built) = terrain {
             self.terrain_built = Some(built);
+        }
+        if let Some(built) = ice {
+            self.ice_built = Some(built);
         }
         if let Some(casters) = shadows {
             self.shadows.adopt_casters(casters);
@@ -3566,6 +3601,9 @@ impl Renderer {
             }
             if inventory.terrain {
                 renderer.terrain_pipelines();
+            }
+            if inventory.ice && renderer.settings.ice_surfaces.ice {
+                renderer.ice_pipeline();
             }
             // What a warm-up's field step built is in by now; a failed one's is built here (M6 G2b).
             if inventory.foliage_field && renderer.settings.foliage_field.enabled {
@@ -4552,6 +4590,9 @@ impl Renderer {
         // Unjittered: velocity and reprojection compare the camera's motion alone. After a cut
         // the camera counts as unmoved.
         let clip_from_world = camera.proj * camera.view;
+        // Frozen bodies' ice (M6 V6): their ice materials as their water's make them, and the ice's pipelines as
+        // the mesh pipelines' constants are, where the tier draws ice and a frozen body is held.
+        self.follow_ice();
         // The water's bodies that draw, and their uniforms from their materials' blocks (M6 W3b).
         self.water.prepare(Some((camera.position, clip_from_world, size)), &self.materials, &self.queue);
         let before = self.previous_clip_from_world.replace(clip_from_world);
@@ -4655,6 +4696,7 @@ impl Renderer {
             ref mut vfx,
             ref mut water,
             ref terrain,
+            ref ice_built,
             ref scene_bind_groups,
             ref layouts,
             ref device,
@@ -5076,6 +5118,12 @@ impl Renderer {
             scene_prepass = scene_prepass.write(values);
         }
         let prepass_terrain = terrain.as_deref().filter(|_| terrain_drawn);
+        // Frozen bodies' ice (M6 V6), where its prepass pipeline is built: its depth, normal, velocity and mask, so
+        // what reads this pass reads the ice's surface, not the bed under it.
+        let prepass_ice = ice_built
+            .as_ref()
+            .and_then(|(built, _)| built.prepass.as_ref())
+            .and_then(|pipeline| Some((water.ice_prepass(material_records)?, pipeline)));
         scene_prepass.record(move |ctx| {
             let colors = [Some(targets.normals), targets.velocity, Some(targets.outlines), shared_values];
             let colors = if shared_values.is_some() { &colors[..] } else { &colors[..3] };
@@ -5192,6 +5240,10 @@ impl Renderer {
                 pass.set_bind_group(0, groups.frame.get(FrameGroup::World), &[]);
                 scene_draws.counter.add(&terrain.draw(&mut pass, &terrain.pipelines.prepass));
             }
+            // Then the ice (M6 V6), last, on the world's frame group and the view alone, with its own buffers.
+            if let Some((ice, pipeline)) = &prepass_ice {
+                scene_draws.counter.add(&ice.draw(&mut pass, pipeline, groups.frame.get(FrameGroup::World)));
+            }
         });
         // The character prepass where the scene prepass drew the characters (M6 F4): their depth and
         // IDs, from the colour its character section wrote, for the rim, the bangs' shadow, eyes
@@ -5286,7 +5338,7 @@ impl Renderer {
             // timestamp on the first and the end's on the second.
             let cards_apart = card_depth.is_some() && depth.is_none() && !card_draws.is_empty();
             // So does the water where it samples that depth, and the cards then follow it there, over it.
-            let water_draw =
+            let (water_draw, ice_draw) =
                 water.split_for_record(water_depth.map(|depth| ctx.view(depth)), material_records);
             let water_apart = water_draw.is_some() && water_depth.is_some() && depth.is_none();
             let apart = cards_apart || water_apart;
@@ -5345,13 +5397,18 @@ impl Renderer {
             // opaque and alpha-tested surfaces, the world's frame group bound, then the footprints' stamps (M6 V7)
             // and the ground decals over all of them, under outlines and everything after (M5 L7). Terrain binds its
             // own index buffer, and the mesh pool's is bound again after it; the field and the decals bind their own
-            // groups 0 and 2, and what follows binds its own again.
+            // groups 0 and 2, and what follows binds its own again. Frozen bodies' ice (M6 V6) after terrain, opaque,
+            // binding its own groups 0, 2 and 3, vertex and index buffers, the mesh pool's index buffer bound again
+            // after it.
             let counter = &view_draws.counter;
             let terrain = terrain.as_deref().filter(|_| terrain_drawn);
             let terrain_covered = pipelines.weather().covered;
             let field_draws = field.view(FieldView::Main);
             let world = groups.frame.get(FrameGroup::World);
+            let ice = ice_draw.as_ref().zip(ice_built.as_ref().map(|(built, _)| built));
+            let ice_scene = &scene_bind_groups[Shading::Environment.scene_group()];
             let after_surfaces = (terrain.is_some()
+                || ice.is_some()
                 || vfx_decals.is_some()
                 || vfx_stamps.is_some()
                 || !field_draws.is_empty())
@@ -5364,6 +5421,13 @@ impl Renderer {
                     let equal = main_depth == MainDepth::FromPrepass;
                     let pipelines = terrain.pipelines.drawn(terrain_covered, equal);
                     counter.add(&terrain.draw(pass, pipelines));
+                    pass.set_index_buffer(meshes.index_buffer().slice(..), wgpu::IndexFormat::Uint32);
+                }
+                if let Some((ice, built)) = ice {
+                    // Its `Equal` twin where the main pass tests against the prepass's depth, which the ice's
+                    // prepass draw wrote (M6 F5).
+                    let pipeline = built.drawn(main_depth == MainDepth::FromPrepass);
+                    counter.add(&ice.draw(pass, pipeline, (world, ice_scene)));
                     pass.set_index_buffer(meshes.index_buffer().slice(..), wgpu::IndexFormat::Uint32);
                 }
                 field_draws.record(pass, Some(world), &view_draws);
@@ -6009,6 +6073,10 @@ impl Renderer {
             foliage_field: FieldStats { pipelines: self.field.pipelines_built(), ..self.field.stats() },
             sky: self.sky.stats(),
             water: self.water.stats(),
+            ice_surfaces: IceSurfaceStats {
+                pipelines: self.ice_built.as_ref().map_or(0, |(built, _)| built.count()),
+                ..self.water.ice_stats()
+            },
             fog: FogStats { card_pipelines: self.pipelines.built(MaterialFamily::FogCard), ..self.stats.fog },
             ambient: self.ambient.stats(),
             vfx: self.vfx.stats(),
@@ -6072,9 +6140,113 @@ impl Renderer {
         look: WaterLook,
     ) -> Result<WaterHandle, RenderError> {
         profiling::scope!("Renderer::upload_water");
-        self.checked_build(|renderer| {
+        let handle = self.checked_build(|renderer| {
             let materials = (&renderer.queue, &mut renderer.materials, &renderer.layouts.materials[..]);
             renderer.water.upload(surface, look, materials, &renderer.shaders)
+        })?;
+        self.follow_frozen(look);
+        Ok(handle)
+    }
+
+    /// Sets how an uploaded water body draws, from the next frame. A body that thaws on a renderer that built no
+    /// water pipeline builds them here, and one that freezes the ice's pipelines (M6 V6), each as first uses
+    /// unless a load declared them.
+    pub fn set_water_look(&mut self, handle: WaterHandle, look: WaterLook) {
+        if self.water.set_look(handle, look) {
+            self.follow_frozen(look);
+        }
+    }
+
+    /// Builds what a shown body draws through, unless it's built: the ice's pipelines where it's frozen and the
+    /// tier draws ice (M6 V6), or the water's. An unshown body builds nothing: a body a trip is bringing doesn't know
+    /// yet whether it's frozen, so its zone's prewarm builds what it draws through, or its arrival does. Only for a
+    /// cooked mesh's body: the sea builds its own pair at its upload and never freezes.
+    fn follow_frozen(&mut self, look: WaterLook) {
+        if !look.shown {
+            return;
+        }
+        if look.frozen {
+            if self.settings.ice_surfaces.ice {
+                self.ice_pipeline();
+            }
+        } else if !self.water.held().bodies {
+            let parts = WaterParts { bodies: true, sea: false };
+            self.checked_build(|renderer| {
+                renderer.water.build(&renderer.shaders, BuildOn::ThisThread, parts)
+            });
+        }
+    }
+
+    /// Lets go of a water body, and its ice material if it's frozen (M6 V6): it draws no more. Says whether
+    /// `handle` named one.
+    pub fn free_water(&mut self, handle: WaterHandle) -> bool {
+        let Some(ice) = self.water.free(handle) else { return false };
+        if let Some(material) = ice {
+            self.free_material(material);
+        }
+        true
+    }
+
+    /// Frozen bodies' ice (M6 V6, the [`ice_surfaces`](crate::ice_surfaces) module), each frame before the water
+    /// prepares: each body's ice material made, or made again in its slot when its water material changed (a hot
+    /// reload), and the ice's pipelines taken again if new shader sources, a probe grid or fog volumes moved the mesh
+    /// pipelines' constants (as terrain's are). Builds nothing while no frozen body is held or the tier draws no
+    /// ice; allocates nothing while every body's is current.
+    fn follow_ice(&mut self) {
+        let drawn = self.settings.ice_surfaces.ice && self.water.holds_ice();
+        if drawn {
+            for (body, held, made) in self.water.stale_ice(&self.materials) {
+                if let Some(material) = self.make_ice_material(held, &made) {
+                    self.water.set_ice(body, material, made);
+                }
+            }
+            self.ice_pipeline();
+        }
+        self.water.set_ice_drawn(drawn && self.ice_built.is_some());
+    }
+
+    /// Uploads `made`, a frozen body's ice material (M6 V6), into `held`'s slot if it has one, else a new one.
+    /// `None`, with a warning, if the material store refuses it.
+    fn make_ice_material(
+        &mut self,
+        held: Option<MaterialHandle>,
+        made: &EnvironmentMaterial,
+    ) -> Option<MaterialHandle> {
+        let made = cooked_ice(made).and_then(|cooked| {
+            let material = Material::read(&cooked)?;
+            match held {
+                Some(handle) => self.update_material(handle, material, |_| None).map(|()| handle),
+                None => self.upload_material(material, |_| None),
+            }
+        });
+        made.map_err(|error| tracing::warn!(target: LOG_TARGET, %error, "a frozen body's ice material")).ok()
+    }
+
+    /// The ice's pipelines as the mesh pipelines' constants are now (M6 V6): a warm-up's, if it built them so, else
+    /// built here (first uses, unless a load holds a warm-up) and kept.
+    fn ice_pipeline(&mut self) {
+        if self.ice_current() {
+            return;
+        }
+        let stamp = self.ice_stamp();
+        let pipeline = self.checked_build(|renderer| {
+            let pipelines = &renderer.pipelines;
+            let constants = (pipelines.ambient_constants(), pipelines.fog_volume_constants());
+            let ice = (renderer.settings.ice_surfaces, stamp.3);
+            pipelines.ice(&renderer.device, &renderer.layouts, None, constants, ice)
+        });
+        self.ice_built = Some((pipeline, stamp));
+    }
+
+    /// Whether the ice's pipelines are built as [`Self::ice_stamp`] says they should be now, allocating nothing:
+    /// asked every frame ice draws.
+    fn ice_current(&self) -> bool {
+        let pipelines = &self.pipelines;
+        self.ice_built.as_ref().is_some_and(|(_, (rebuilds, ambient, fog_volumes, prepass))| {
+            *rebuilds == self.stats.shader_rebuilds
+                && ambient[..] == *pipelines.ambient_constants()
+                && fog_volumes[..] == *pipelines.fog_volume_constants()
+                && *prepass == pipelines.reads_scene_prepass()
         })
     }
 
@@ -6091,14 +6263,33 @@ impl Renderer {
         })
     }
 
-    /// Sets how an uploaded water body draws, from the next frame.
-    pub fn set_water_look(&mut self, handle: WaterHandle, look: WaterLook) {
-        self.water.set_look(handle, look);
+    /// What the ice's pipelines are built from now: the shader sources' generation, the mesh pipelines' ambient and
+    /// fog volumes' constants, and whether they read the scene prepass.
+    fn ice_stamp(&self) -> IceStamp {
+        let pipelines = &self.pipelines;
+        let (ambient, fog_volumes) = (pipelines.ambient_constants(), pipelines.fog_volume_constants());
+        (self.stats.shader_rebuilds, ambient.to_vec(), fog_volumes.to_vec(), pipelines.reads_scene_prepass())
     }
 
-    /// Lets go of a water body: it draws no more. Says whether `handle` named one.
-    pub fn free_water(&mut self, handle: WaterHandle) -> bool {
-        self.water.free(handle)
+    /// A warm-up's step for the ice's pipelines (M6 V6), built with the ambient and fog volumes' constants the
+    /// inventory expects: `None` when they're built so already.
+    fn warm_ice(
+        &self,
+        ambient: Vec<(&'static str, f64)>,
+        fog_volumes: Vec<(&'static str, f64)>,
+        prepass: bool,
+    ) -> Option<Step<WarmedIce>> {
+        let stamp: IceStamp = (self.stats.shader_rebuilds, ambient, fog_volumes, prepass);
+        if self.ice_built.as_ref().is_some_and(|(_, built)| *built == stamp) {
+            return None;
+        }
+        let (device, layouts, pipelines, ice) =
+            (self.device.clone(), self.layouts.clone(), self.pipelines.clone(), self.settings.ice_surfaces);
+        Some(Box::new(move |sources, _| {
+            let module = crate::shaders::module(&device, Program::Environment, sources);
+            let built = pipelines.ice(&device, &layouts, Some(&module), (&stamp.1, &stamp.2), (ice, stamp.3));
+            (built, stamp)
+        }))
     }
 
     /// Lets go of uploaded reflection probes, hiding them first if they're shown.
@@ -6197,9 +6388,9 @@ impl Renderer {
     }
 
     /// [`Self::draw_fog_volumes`] past the mesh families: the sky's main variants, the water's pairs (each a surface
-    /// and an underside: the bodies' and the sea's grid's, M6 H1b), and terrain's main pass and its twin, taken
-    /// again by their stamp, which holds the mesh pipelines' constants (a warm-up's, if it built them so), where
-    /// `on` says. Builds nothing once they have them, or a warm-up built them with them.
+    /// and an underside: the bodies' and the sea's grid's, M6 H1b), terrain's main pass and its twin, and the ice's
+    /// (M6 V6), taken again by their stamp, which holds the mesh pipelines' constants (a warm-up's, if it built them
+    /// so), where `on` says. Builds nothing once they have them, or a warm-up built them with them.
     fn fog_volumes_past_the_meshes(&mut self, constants: Vec<(&'static str, f64)>, on: BuildOn) {
         self.sky.set_fog_volumes(constants.clone(), on);
         self.water.set_fog_volumes(&constants, &self.shaders, on);
@@ -6209,6 +6400,11 @@ impl Renderer {
                 self.stats.terrain_pipelines = terrain.pipelines.count();
             }
             self.terrain = Some(terrain);
+        }
+        // A load that warmed the ice before its zone's fog volumes were known takes it again here, with them, not
+        // on the first frame.
+        if self.ice_built.is_some() {
+            self.ice_pipeline();
         }
     }
 

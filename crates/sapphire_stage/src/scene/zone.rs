@@ -457,8 +457,10 @@ impl NextZone {
                     storm_sky,
                     sky_optics,
                     beams,
-                    water: !water.is_empty() || matches!(sea, Some((_, SeaDraw::Plane))),
+                    water: water.iter().any(|body| !body.look.frozen)
+                        || matches!(sea, Some((_, SeaDraw::Plane))),
                     ocean: matches!(sea, Some((_, SeaDraw::Grid))),
+                    ice: water.iter().any(|body| body.look.frozen),
                     terrain,
                     fog_volumes,
                     footprints,

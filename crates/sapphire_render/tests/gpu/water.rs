@@ -43,10 +43,10 @@ use sapphire_render::{
 use sapphire_rhi::{GpuContext, GpuContextDesc, GpuInstance, GpuInstanceDesc, wgpu};
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
-const SIDE: u32 = 128;
-const FOV: f32 = 0.9;
+pub(super) const SIDE: u32 = 128;
+pub(super) const FOV: f32 = 0.9;
 /// The lake's half side, metres: a square of four strips one metre wide, each its own depth and shore.
-const HALF: f32 = 2.0;
+pub(super) const HALF: f32 = 2.0;
 
 fn passthrough() -> PostParams {
     PostParams {
@@ -73,13 +73,13 @@ fn srgb_to_linear(value: u8) -> f32 {
 }
 
 /// No MSAA or temporal AA: a single frame shows all of it.
-fn settings() -> RenderSettings {
+pub(super) fn settings() -> RenderSettings {
     RenderSettings { msaa: Msaa::Off, ..RenderSettings::default() }
 }
 
 /// A flat, still water material: no ripples, no reflection, no sparkles and no foam, so what's drawn is the band
 /// times its alpha.
-fn still() -> WaterMaterial {
+pub(super) fn still() -> WaterMaterial {
     WaterMaterial {
         ripple_strength: 0.0,
         reflection: 0.0,
@@ -92,16 +92,18 @@ fn still() -> WaterMaterial {
 /// The lake's mesh: a square `HALF` metres from its middle to each side at height 0, cut into `cuts` squares a
 /// side, counter-clockwise from above; and its info texture, a texel a metre, whose columns (along x) hold
 /// `strips`' depth and shore bytes.
-struct Lake {
+pub(super) struct Lake {
     vertices: Vec<[f32; 5]>,
-    indices: Vec<u32>,
+    pub(super) indices: Vec<u32>,
     texels: Vec<[u8; 4]>,
     /// Its info texture's flow scale: 0, still water, unless [`Lake::running`] gives it a current.
     flow_scale: f32,
+    /// Its surface's height: 0 but where [`Self::at_height`] moved it.
+    height: f32,
 }
 
 impl Lake {
-    fn new(strips: [(u8, u8); 4], cuts: u32) -> Self {
+    pub(super) fn new(strips: [(u8, u8); 4], cuts: u32) -> Self {
         let mut vertices = Vec::new();
         for j in 0..=cuts {
             for i in 0..=cuts {
@@ -123,7 +125,7 @@ impl Lake {
             let (depth, shore) = strips[index % side];
             [depth, shore, 128, 128]
         });
-        Self { vertices, indices, texels: texels.collect(), flow_scale: 0.0 }
+        Self { vertices, indices, texels: texels.collect(), flow_scale: 0.0, height: 0.0 }
     }
 
     /// The same water running along +z at `speed` metres a second, every texel (M6 H3b): B and A at their reach.
@@ -136,12 +138,21 @@ impl Lake {
         self
     }
 
+    /// The same lake with its surface at `height`.
+    pub(super) fn at_height(mut self, height: f32) -> Self {
+        for vertex in &mut self.vertices {
+            vertex[1] = height;
+        }
+        self.height = height;
+        self
+    }
+
     fn surface(&self) -> WaterSurface<'_> {
         let side = (2.0 * HALF) as u32;
         WaterSurface {
             vertices: &self.vertices,
             indices: &self.indices,
-            bounds: (Vec3::new(-HALF, 0.0, -HALF), Vec3::new(HALF, 0.0, HALF)),
+            bounds: (Vec3::new(-HALF, self.height, -HALF), Vec3::new(HALF, self.height, HALF)),
             info: WaterInfo {
                 origin: [-HALF, -HALF],
                 texel: 1.0,
@@ -154,34 +165,35 @@ impl Lake {
     }
 
     /// The middle of strip `index`, on the surface.
-    fn strip(index: usize) -> Vec3 {
+    pub(super) fn strip(index: usize) -> Vec3 {
         Vec3::new(-HALF + 0.5 + index as f32, 0.0, 0.0)
     }
 }
 
 /// Deep everywhere, far from any shore.
-const OPEN: [(u8, u8); 4] = [(40, 200); 4];
+pub(super) const OPEN: [(u8, u8); 4] = [(40, 200); 4];
 
 #[derive(Clone, Copy)]
-struct Light {
+pub(super) struct Light {
     /// The hemisphere's colour, sky and ground alike.
-    ambient: f32,
-    sky: Vec3,
-    key: f32,
-    key_direction: Vec3,
+    pub(super) ambient: f32,
+    pub(super) sky: Vec3,
+    pub(super) key: f32,
+    pub(super) key_direction: Vec3,
 }
 
 /// The hemisphere at 1 and nothing else: what's drawn is the band times its alpha.
-const AMBIENT: Light = Light { ambient: 1.0, sky: Vec3::ZERO, key: 0.0, key_direction: Vec3::NEG_Y };
+pub(super) const AMBIENT: Light =
+    Light { ambient: 1.0, sky: Vec3::ZERO, key: 0.0, key_direction: Vec3::NEG_Y };
 
-struct Frame {
-    pixels: Vec<[u8; 4]>,
-    camera: CameraData,
-    stats: RenderStats,
+pub(super) struct Frame {
+    pub(super) pixels: Vec<[u8; 4]>,
+    pub(super) camera: CameraData,
+    pub(super) stats: RenderStats,
 }
 
 impl Frame {
-    fn at(&self, point: Vec3) -> Vec3 {
+    pub(super) fn at(&self, point: Vec3) -> Vec3 {
         let ndc = (self.camera.proj * self.camera.view).project_point3(point);
         let (x, y) = ((ndc.x + 1.0) * 0.5 * SIDE as f32, (1.0 - ndc.y) * 0.5 * SIDE as f32);
         let pixel = self.pixels[(y as u32 * SIDE + x as u32) as usize];
@@ -195,18 +207,18 @@ impl Frame {
     }
 
     /// Pixels with anything drawn.
-    fn covered(&self) -> usize {
+    pub(super) fn covered(&self) -> usize {
         self.pixels.iter().filter(|pixel| pixel[..3].iter().any(|&value| value > 2)).count()
     }
 }
 
-struct Harness {
-    gpu: Arc<GpuContext>,
-    renderer: Renderer,
+pub(super) struct Harness {
+    pub(super) gpu: Arc<GpuContext>,
+    pub(super) renderer: Renderer,
     graph: GraphExecutor,
     packets: FramePacketRing,
     target: wgpu::Texture,
-    camera: CameraData,
+    pub(super) camera: CameraData,
     light: Light,
     time: f64,
     /// The sea's share (M6 H1a): calm unless a test raises it.
@@ -218,13 +230,13 @@ struct Harness {
 }
 
 impl Harness {
-    fn new(settings: RenderSettings, light: Light) -> Self {
+    pub(super) fn new(settings: RenderSettings, light: Light) -> Self {
         let instance = GpuInstance::new(&GpuInstanceDesc::default()).expect("instance");
         let gpu = Arc::new(GpuContext::new(&instance, &GpuContextDesc::default(), None).expect("device"));
         Self::on(gpu, settings, light)
     }
 
-    fn on(gpu: Arc<GpuContext>, settings: RenderSettings, light: Light) -> Self {
+    pub(super) fn on(gpu: Arc<GpuContext>, settings: RenderSettings, light: Light) -> Self {
         let renderer = Renderer::new(&gpu, FORMAT, settings).expect("renderer");
         let target = gpu.device().create_texture(&wgpu::TextureDescriptor {
             label: None,
@@ -252,7 +264,7 @@ impl Harness {
         }
     }
 
-    fn material<D: MaterialDocument>(&mut self, document: &D) -> MaterialHandle {
+    pub(super) fn material<D: MaterialDocument>(&mut self, document: &D) -> MaterialHandle {
         let swizzles = vec![Swizzle::IDENTITY; document.textures().len()];
         let bytes = Material::from_document(document, &swizzles).expect("valid").to_cooked().expect("cook");
         self.renderer.upload_material(Material::read(&bytes).expect("read"), |_| None).expect("upload")
@@ -261,10 +273,21 @@ impl Harness {
     fn lake(&mut self, lake: &Lake, material: Option<MaterialHandle>) -> WaterHandle {
         let look =
             WaterLook { material, probe: None, shore_margin: 0.0, shown: true, ..WaterLook::default() };
+        self.body(lake, look)
+    }
+
+    /// `lake` uploaded as a body drawn with `look`: frozen, say (M6 V6, the `ice::` family).
+    pub(super) fn body(&mut self, lake: &Lake, look: WaterLook) -> WaterHandle {
         self.renderer.upload_water(lake.surface(), look).expect("a body")
     }
 
     fn draw(&mut self) {
+        self.draw_reading(None);
+    }
+
+    /// A frame, copying the scene prepass's depth into `depth` where it's given (rows top to bottom, a `f32` a
+    /// pixel).
+    fn draw_reading(&mut self, depth: Option<&wgpu::Buffer>) {
         let scope = self.gpu.device().push_error_scope(wgpu::ErrorFilter::Validation);
         let packet = self.packets.begin();
         packet.views.push(ViewData::new(self.camera));
@@ -285,22 +308,75 @@ impl Harness {
         let view = self.target.create_view(&Default::default());
         let mut graph = FrameGraph::new();
         let target = graph.import_texture("target", &view);
-        self.renderer.record(&mut graph, target).expect("a view and a target");
+        let targets = self.renderer.record(&mut graph, target).expect("a view and a target");
+        if let Some(buffer) = depth {
+            let texture = targets.depth;
+            graph.add_pass("read back depth").side_effect().read(texture).record(move |ctx| {
+                let texture = ctx.texture(texture);
+                ctx.encoder.copy_texture_to_buffer(
+                    wgpu::TexelCopyTextureInfo {
+                        aspect: wgpu::TextureAspect::DepthOnly,
+                        ..texture.as_image_copy()
+                    },
+                    wgpu::TexelCopyBufferInfo {
+                        buffer,
+                        layout: wgpu::TexelCopyBufferLayout {
+                            offset: 0,
+                            bytes_per_row: Some(SIDE * 4),
+                            rows_per_image: Some(SIDE),
+                        },
+                    },
+                    texture.size(),
+                );
+            });
+        }
         self.graph.execute(&self.gpu, graph).expect("a valid graph");
         let error = pollster::block_on(scope.pop());
         assert!(error.is_none(), "{error:?}");
     }
 
-    fn settle(&mut self, frames: u32) -> Frame {
+    pub(super) fn settle(&mut self, frames: u32) -> Frame {
         for _ in 0..frames {
             self.draw();
         }
         Frame { pixels: self.read_back(), camera: self.camera, stats: self.renderer.stats() }
     }
 
+    /// One more frame, with the scene prepass's depth read back: each pixel's, rows top to bottom.
+    pub(super) fn settle_reading_depth(&mut self) -> (Frame, Vec<f32>) {
+        const _: () = assert!((SIDE * 4).is_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT));
+        let buffer = self.gpu.device().create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: u64::from(SIDE * SIDE * 4),
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        self.draw_reading(Some(&buffer));
+        let frame = Frame { pixels: self.read_back(), camera: self.camera, stats: self.renderer.stats() };
+        buffer.map_async(wgpu::MapMode::Read, .., |result| result.expect("map"));
+        self.gpu.device().poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+        let depth = {
+            let mapped = buffer.get_mapped_range(..).expect("mapped");
+            mapped.as_chunks::<4>().0.iter().map(|&bytes| f32::from_le_bytes(bytes)).collect()
+        };
+        buffer.unmap();
+        (frame, depth)
+    }
+
     /// Stands an opaque wall in the lake: a quad facing +z at `z`, `half_width` from x = 0 each way, from `bottom`
     /// to `top`, drawn with the default environment material.
-    fn wall(&mut self, z: f32, half_width: f32, (bottom, top): (f32, f32)) {
+    fn wall(&mut self, z: f32, half_width: f32, span: (f32, f32)) {
+        self.wall_of(&EnvironmentMaterial::default(), z, half_width, span);
+    }
+
+    /// [`Self::wall`] drawn with `document`.
+    pub(super) fn wall_of(
+        &mut self,
+        document: &EnvironmentMaterial,
+        z: f32,
+        half_width: f32,
+        (bottom, top): (f32, f32),
+    ) {
         let corner = |x: f32, y: f32| Vertex {
             position: [x, y, z],
             normal: [0.0, 0.0, 1.0],
@@ -315,9 +391,8 @@ impl Harness {
             corner(half_width, top),
             corner(-half_width, top),
         ];
-        let document = EnvironmentMaterial::default();
         let swizzles = vec![Swizzle::IDENTITY; document.textures().len()];
-        let placeholder = Material::from_document(&document, &swizzles).expect("valid");
+        let placeholder = Material::from_document(document, &swizzles).expect("valid");
         let mesh = Mesh::from_vertices(
             &vertices,
             vec![0, 1, 2, 0, 2, 3],
@@ -325,7 +400,7 @@ impl Harness {
             vec![MaterialSlot::embedded("wall", placeholder)],
             PositionFormat::Float32,
         );
-        let material = self.material(&document);
+        let material = self.material(document);
         let bytes = mesh.to_cooked().expect("cook");
         let mesh = self
             .renderer

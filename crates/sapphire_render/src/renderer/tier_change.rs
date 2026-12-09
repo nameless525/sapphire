@@ -50,6 +50,8 @@ struct Held {
     water: crate::water::WaterParts,
     /// Terrain's pipelines, with terrain set (M6 W13a).
     terrain: bool,
+    /// The ice's pipelines (M6 V6): the next tier's built where it draws ice.
+    ice: bool,
     /// The fogged pipelines take the fog volumes' constants (M6 V2): the next tier's take its own.
     fog_volumes: bool,
     /// The shader sources' generation ([`RenderStats::shader_rebuilds`](super::RenderStats)).
@@ -196,6 +198,7 @@ impl Renderer {
             beams: self.beams.is_some(),
             water: self.water.held(),
             terrain: self.terrain.is_some(),
+            ice: self.ice_built.is_some(),
             fog_volumes: self.pipelines.fog_volumes(),
             shader_rebuilds: self.stats.shader_rebuilds,
             field: self.field.built_formats(&self.pipelines),
@@ -228,6 +231,12 @@ impl Renderer {
         swap(&mut self.terrain_built, &mut next.terrain_built);
         swap(&mut self.terrain_layout, &mut next.terrain_layout);
         self.stats.terrain_pipelines = self.terrain.as_ref().map_or(0, |terrain| terrain.pipelines.count());
+        // The ice's pipelines built for the new tier's target and layers (M6 V6), from the sources this renderer's
+        // generation names (the take checked they're the build's).
+        swap(&mut self.ice_built, &mut next.ice_built);
+        if let Some((_, stamp)) = &mut self.ice_built {
+            stamp.0 = self.stats.shader_rebuilds;
+        }
         swap(&mut self.post, &mut next.post);
         swap(&mut self.insets, &mut next.insets);
         swap(&mut self.temporal, &mut next.temporal);
@@ -303,6 +312,9 @@ fn build(
     if held.terrain {
         // Kept for the take's terrain, which finds them built so.
         next.terrain_pipelines();
+    }
+    if held.ice && next.settings.ice_surfaces.ice {
+        next.ice_pipeline();
     }
     // The foliage field's, for the formats the live field has, against the layouts both share (M6 G2b).
     if next.settings.foliage_field.enabled {

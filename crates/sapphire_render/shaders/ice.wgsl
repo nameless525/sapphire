@@ -1,0 +1,196 @@
+// Ice (M6 V6, `sapphire_render::ice_surfaces`): a frozen body's sheet, drawn through the environment's ice pipelines
+// (`ICE_SURFACES`, environment.wgsl) over the body's cooked water mesh with the ice material the renderer makes from
+// its water's. Pure functions of the point on the sheet, the view and the ice's tint; it follows cover.wgsl, whose
+// hash and glints it shares, and binds nothing and reads no frame.
+//
+// - **The top.** A pale, glossy sheet: the tint taken ICE_TOP_PALE of the way to ICE_WHITE where the ice is
+//   cloudy, and toward the tint darkened by depth where it's clear, in broad world-space patches (`ice_clarity`).
+//   Flat, so its gloss mirrors the probe and the sky, and the key light's highlight is the material's, held under
+//   its specular clamp.
+// - **Depth under it.** Up to three parallax layers (`ICE_LAYERS`: 3, 3, 2 and 1 by tier) at ICE_DEPTHS under the
+//   top, each read where the view's ray, bent into the ice, meets it: the first holds cracks (the edges of a
+//   jittered cellular pattern), the others bubbles (small discs on jittered cells, larger deeper). Generated, no
+//   texture. A deeper layer shows less and takes more of the tint, as light through ice does, and clear ice shows
+//   its layers more than cloudy; each fades to its mean where a pixel is wider than its features, so far ice
+//   neither shimmers nor swims.
+// - **Glints.** cover.wgsl's flat-topped glints on the top in the key light, at the tier's strength, on the snow's
+//   own cells: sparks near the shore, fading where a pixel is wider than a cell, as the snow's do. (Cells four
+//   times larger caught the light across the pond but drew square tiles near it.)
+// - **From below** the sheet is dark: the tint, deep, with no layers.
+
+// The white the top goes toward where it's cloudy, and how far.
+const ICE_WHITE: vec3<f32> = vec3<f32>(0.88, 0.94, 1.0);
+const ICE_TOP_PALE: f32 = 0.72;
+// What clear ice keeps of its tint, seen down into it, and how far the clearest patch goes toward that.
+const ICE_DEPTH_TINT: f32 = 0.45;
+const ICE_CLEAR: f32 = 0.7;
+// The clarity patches' cells, metres, and the levels of their noise over which ice goes from cloudy to clear.
+const ICE_CLARITY_CELL: f32 = 7.0;
+const ICE_CLARITY_LEVELS: vec2<f32> = vec2<f32>(0.4, 0.75);
+// Ice's index of refraction's inverse, which bends the view's ray into the sheet.
+const ICE_ETA: f32 = 0.763;
+// The layers' depths under the top, metres.
+const ICE_DEPTHS: vec3<f32> = vec3<f32>(0.03, 0.11, 0.26);
+// How much of each layer shows at its strongest, and how much of the tint its inclusions take.
+const ICE_SHOWN: vec3<f32> = vec3<f32>(0.85, 0.6, 0.45);
+const ICE_TINTED: vec3<f32> = vec3<f32>(0.1, 0.3, 0.5);
+// Cracks: their cells, metres, a crack's half width and its mean cover where a pixel is wider than a cell.
+const ICE_CRACK_CELL: f32 = 1.6;
+const ICE_CRACK_HALF_WIDTH: f32 = 0.008;
+const ICE_CRACK_MEAN: f32 = 0.02;
+// The share of the cells' edges that crack, by a hash both cells on an edge agree on: the rest stay whole, so the
+// cracks end where they meet and never close into a net of tiles.
+const ICE_CRACK_KEPT: f32 = 0.55;
+// How far the cells' lookup bends, in cells, over a noise ICE_CRACK_BEND_CELL metres across: the cracks run curved
+// and the cells come in many sizes, not a lattice's one.
+const ICE_CRACK_BEND: f32 = 0.7;
+const ICE_CRACK_BEND_CELL: f32 = 4.5;
+// Bubbles: the second and third layers' cells, metres, the chance a cell holds one, its radius's least and its
+// spread as shares of the cell, and the mean cover where a pixel is wider than a cell.
+const ICE_BUBBLE_CELLS: vec2<f32> = vec2<f32>(0.07, 0.15);
+const ICE_BUBBLE_CHANCE: f32 = 0.45;
+const ICE_BUBBLE_RADIUS: vec2<f32> = vec2<f32>(0.1, 0.14);
+const ICE_BUBBLE_MEAN: f32 = 0.04;
+// What the underside keeps of the tint.
+const ICE_UNDERSIDE: f32 = 0.25;
+
+// A point of the sheet as the lighting reads it: its albedo and its normal.
+struct IceSurface {
+    albedo: vec3<f32>,
+    normal: vec3<f32>,
+}
+
+// Value noise over the plane at `cell` metres, 0 to 1, by `salt`.
+fn ice_noise(ground: vec2<f32>, cell: f32, salt: u32) -> f32 {
+    let p = ground / cell;
+    let low = floor(p);
+    let t = p - low;
+    let corner = vec3<i32>(i32(low.x), 0, i32(low.y));
+    let u = t * t * (3.0 - 2.0 * t);
+    let near = mix(cover_hash(corner, salt), cover_hash(corner + vec3<i32>(1, 0, 0), salt), u.x);
+    let far = mix(cover_hash(corner + vec3<i32>(0, 0, 1), salt), cover_hash(corner + vec3<i32>(1, 0, 1), salt), u.x);
+    return mix(near, far, u.y);
+}
+
+// How clear the ice is at a point of its plane, 0 (cloudy, pale) to 1 (clear, showing its depth).
+fn ice_clarity(ground: vec2<f32>) -> f32 {
+    return smoothstep(ICE_CLARITY_LEVELS.x, ICE_CLARITY_LEVELS.y, ice_noise(ground, ICE_CLARITY_CELL, 11u));
+}
+
+// How far across the plane the view's ray, bent into the ice, moves for each metre it goes down: zero straight
+// down, at most about 1.2 along the sheet. `view_dir` is toward the camera, above the sheet.
+fn ice_parallax(view_dir: vec3<f32>) -> vec2<f32> {
+    let bent = refract(-view_dir, vec3<f32>(0.0, 1.0, 0.0), ICE_ETA);
+    return bent.xz / max(-bent.y, 0.3);
+}
+
+// The cracks at a point of the first layer, 0 to 1: the edges between a jittered cellular pattern's cells, looked
+// up through a bend so they run curved and the cells vary in size, ICE_CRACK_KEPT of the edges cracked by a hash
+// of the two cells either side, each as bright as that hash says, a line ICE_CRACK_HALF_WIDTH either side, thinned
+// to its share of a wider pixel (`footprint`, metres), and its mean past a cell.
+fn ice_cracks(ground: vec2<f32>, footprint: f32) -> f32 {
+    let bend = vec2<f32>(
+        ice_noise(ground, ICE_CRACK_BEND_CELL, 24u),
+        ice_noise(ground + vec2<f32>(37.0, 11.0), ICE_CRACK_BEND_CELL, 25u),
+    );
+    let p = ground / ICE_CRACK_CELL + (bend - 0.5) * (2.0 * ICE_CRACK_BEND);
+    let home = floor(p);
+    var nearest = 8.0;
+    var second = 8.0;
+    var nearest_hash = 0.0;
+    var second_hash = 0.0;
+    for (var dz = -1; dz <= 1; dz++) {
+        for (var dx = -1; dx <= 1; dx++) {
+            let cell = vec3<i32>(i32(home.x) + dx, 0, i32(home.y) + dz);
+            let point = vec2<f32>(f32(cell.x), f32(cell.z)) + vec2<f32>(cover_hash(cell, 21u), cover_hash(cell, 22u));
+            let d = distance(p, point);
+            let hash = cover_hash(cell, 23u);
+            if d < nearest {
+                second = nearest;
+                second_hash = nearest_hash;
+                nearest = d;
+                nearest_hash = hash;
+            } else if d < second {
+                second = d;
+                second_hash = hash;
+            }
+        }
+    }
+    // Half the gap between the two nearest is about the distance to the edge between them, in cells.
+    let edge = 0.5 * (second - nearest) * ICE_CRACK_CELL;
+    // One value along the whole edge, which both its cells give alike: whether it cracks, and how brightly.
+    let pair = fract(nearest_hash + second_hash);
+    let strength = select(0.0, mix(0.35, 1.0, pair / ICE_CRACK_KEPT), pair < ICE_CRACK_KEPT);
+    let blur = max(ICE_CRACK_HALF_WIDTH, footprint);
+    let line = saturate(1.0 - edge / blur) * (ICE_CRACK_HALF_WIDTH / blur) * strength;
+    return mix(line, ICE_CRACK_MEAN * ICE_CRACK_KEPT, smoothstep(0.25, 1.0, footprint / ICE_CRACK_CELL));
+}
+
+// The bubbles at a point of a layer whose cells are `cell` metres, 0 to 1: a disc in about half the cells, inside
+// its own cell, its rim brighter than its middle, softened across a pixel `footprint` wide and at its mean past
+// a cell.
+fn ice_bubbles(ground: vec2<f32>, cell: f32, footprint: f32, salt: u32) -> f32 {
+    let p = ground / cell;
+    let home = floor(p);
+    let lattice = vec3<i32>(i32(home.x), 0, i32(home.y));
+    let radius = ICE_BUBBLE_RADIUS.x + ICE_BUBBLE_RADIUS.y * cover_hash(lattice, salt + 2u);
+    let jitter = vec2<f32>(cover_hash(lattice, salt), cover_hash(lattice, salt + 1u));
+    let middle = home + radius + jitter * (1.0 - 2.0 * radius);
+    let d = distance(p, middle) * cell;
+    let r = radius * cell;
+    let disc = saturate((r - d) / max(footprint, 1e-4) + 0.5) * mix(0.55, 1.0, saturate(d / r));
+    let held = select(0.0, disc, cover_hash(lattice, salt + 3u) < ICE_BUBBLE_CHANCE);
+    return mix(held, ICE_BUBBLE_MEAN, smoothstep(r, cell, footprint));
+}
+
+// What the first `layers` layers under a point of the sheet hold, each 0 to 1: the cracks, then the bubbles. The
+// point is `position`, seen along `view_dir` (toward the camera) by a pixel `footprint` metres wide.
+fn ice_inclusions(position: vec3<f32>, view_dir: vec3<f32>, footprint: f32, layers: u32) -> vec3<f32> {
+    let along = ice_parallax(view_dir);
+    var found = vec3<f32>(0.0);
+    found.x = ice_cracks(position.xz + along * ICE_DEPTHS.x, footprint);
+    if layers >= 2u {
+        found.y = ice_bubbles(position.xz + along * ICE_DEPTHS.y, ICE_BUBBLE_CELLS.x, footprint, 31u);
+    }
+    if layers >= 3u {
+        found.z = ice_bubbles(position.xz + along * ICE_DEPTHS.z, ICE_BUBBLE_CELLS.y, footprint, 41u);
+    }
+    return found;
+}
+
+// The sheet at `position`, facing `up` (its geometric normal, straight up), seen along `view_dir` (toward the
+// camera) by a pixel `footprint` metres wide, with its material's `tint` and `layers` parallax layers: from above,
+// the top over its layers; from below, the dark underside, facing down.
+fn ice_surface(tint: vec3<f32>, position: vec3<f32>, up: vec3<f32>, view_dir: vec3<f32>, footprint: f32, layers: u32)
+    -> IceSurface {
+    // One exit (WARP's compiler fails on an early return under a per-pixel condition).
+    var ice: IceSurface;
+    if dot(up, view_dir) > 0.0 {
+        let clarity = ice_clarity(position.xz);
+        let cloudy = mix(tint, ICE_WHITE, ICE_TOP_PALE);
+        var albedo = mix(cloudy, tint * ICE_DEPTH_TINT, clarity * ICE_CLEAR);
+        let found = ice_inclusions(position, view_dir, footprint, layers) * ICE_SHOWN * mix(0.6, 1.0, clarity);
+        albedo = mix(albedo, mix(ICE_WHITE, tint, ICE_TINTED.x), found.x);
+        albedo = mix(albedo, mix(ICE_WHITE, tint, ICE_TINTED.y), found.y);
+        albedo = mix(albedo, mix(ICE_WHITE, tint, ICE_TINTED.z), found.z);
+        ice.albedo = albedo;
+        ice.normal = up;
+    } else {
+        ice.albedo = tint * ICE_UNDERSIDE;
+        ice.normal = -up;
+    }
+    return ice;
+}
+
+// A glint on the sheet's top at `position`, as cover.wgsl's are (`cover_glint`); none from below.
+fn ice_glint(
+    position: vec3<f32>,
+    up: vec3<f32>,
+    view_dir: vec3<f32>,
+    light_dir: vec3<f32>,
+    footprint: f32,
+    strength: f32,
+) -> f32 {
+    let above = select(0.0, 1.0, dot(up, view_dir) > 0.0);
+    return above * cover_glint(position, up, view_dir, light_dir, footprint, strength);
+}

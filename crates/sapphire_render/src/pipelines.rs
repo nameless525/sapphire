@@ -2952,6 +2952,122 @@ impl Pipelines {
         )
     }
 
+    /// The ice's pipelines (M6 V6, the [`ice_surfaces`](crate::ice_surfaces) module): a frozen body's water mesh
+    /// (`water::VERTEX_BYTES` a vertex) through the environment's `vs_ice` and `fs_environment` built with `ice`'s
+    /// constants, on the environment family's layout, in the main pass; where the main pass may take the scene
+    /// prepass's depth (M5 D10), its `Equal` twin (`vs_ice_equal`), as terrain's (M6 F5); and with `prepass`, its
+    /// draw in the scene prepass (`vs_ice_prepass`, on the world's frame group and the view alone: depth, normal,
+    /// velocity and mask). The main pass's is opaque, culling nothing (a sheet seen from below shades its dark
+    /// underside), testing `Greater` and writing depth; the twin tests `Equal` with the tie bit and writes none. Both
+    /// take the environment's surfaces' constants: the tier's specular model, `ambient` (GTAO too, which reads the
+    /// ice's depth from its prepass draw), the shadows', `fog_volumes`, and the cover's glints where the tier glints.
+    /// From `module`, the environment program's, else the one the surfaces are built from.
+    pub(crate) fn ice(
+        &self,
+        device: &wgpu::Device,
+        layouts: &Layouts,
+        module: Option<&wgpu::ShaderModule>,
+        (ambient, fog_volumes): (Overrides<'_>, Overrides<'_>),
+        (ice, prepass): (crate::ice_surfaces::IceSurfaceSettings, bool),
+    ) -> crate::ice_surfaces::IcePipelines {
+        let target = &self.target;
+        let module = module.unwrap_or(&self.modules.environment);
+        let mut constants: Vec<(&'static str, f64)> = target.shadows.iter().flatten().copied().collect();
+        constants.extend(fog_volumes.iter().copied());
+        constants.push((environment::SPECULAR_CONSTANT, target.environment.specular.constant()));
+        constants.extend(ambient.iter().copied());
+        if target.glints {
+            constants.push((crate::cover_surfaces::GLINTS_CONSTANT, 1.0));
+        }
+        constants.extend(ice.constants());
+        let attributes = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2];
+        let buffers = [Some(wgpu::VertexBufferLayout {
+            array_stride: crate::water::VERTEX_BYTES,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &attributes,
+        })];
+        let build = |name, equal: bool| {
+            target.build_in(
+                device,
+                &target.family_layouts[Shading::Environment.scene_group()],
+                PassDesc {
+                    name,
+                    fragment: Some("fs_environment"),
+                    module,
+                    vertex_buffers: &buffers,
+                    cull: None,
+                    depth_write: !equal,
+                    depth_compare: if equal {
+                        wgpu::CompareFunction::Equal
+                    } else {
+                        wgpu::CompareFunction::Greater
+                    },
+                    shader_depth: false,
+                    blend: None,
+                    constants: &constants,
+                    debug: None,
+                },
+                PipelineFamily::Ice,
+            )
+        };
+        let main = build("ice", false);
+        let twin = target.equal_depth.then(|| build("ice equal", true));
+        let prepass = prepass.then(|| {
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("ice prepass"),
+                bind_group_layouts: &[Some(layouts.frame(FrameGroup::World)), Some(&layouts.view)],
+                immediate_size: 0,
+            });
+            let attributes = wgpu::vertex_attr_array![0 => Float32x3];
+            let buffers = [Some(wgpu::VertexBufferLayout {
+                array_stride: crate::water::VERTEX_BYTES,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &attributes,
+            })];
+            let constants = [target.velocity_constant()];
+            let compilation_options =
+                wgpu::PipelineCompilationOptions { constants: &constants, ..Default::default() };
+            tracing::debug!(target: LOG_TARGET, pipeline = "ice prepass", "building the ice's prepass pipeline");
+            target.builds.render(
+                device,
+                PipelineFamily::Ice,
+                &wgpu::RenderPipelineDescriptor {
+                    label: Some("ice prepass"),
+                    layout: Some(&layout),
+                    vertex: wgpu::VertexState {
+                        module,
+                        entry_point: Some("vs_ice_prepass"),
+                        compilation_options: compilation_options.clone(),
+                        buffers: &buffers,
+                    },
+                    primitive: wgpu::PrimitiveState {
+                        topology: wgpu::PrimitiveTopology::TriangleList,
+                        front_face: wgpu::FrontFace::Ccw,
+                        cull_mode: None,
+                        ..Default::default()
+                    },
+                    depth_stencil: Some(wgpu::DepthStencilState {
+                        format: target.depth_format(),
+                        depth_write_enabled: Some(true),
+                        depth_compare: Some(wgpu::CompareFunction::Greater),
+                        stencil: Default::default(),
+                        bias: Default::default(),
+                    }),
+                    multisample: wgpu::MultisampleState::default(),
+                    fragment: Some(wgpu::FragmentState {
+                        module,
+                        entry_point: Some("fs_ice_prepass"),
+                        compilation_options,
+                        targets: &target.scene_prepass_targets(None),
+                    }),
+                    multiview_mask: None,
+                    cache: target.builds.cache(),
+                },
+            )
+        });
+        crate::ice_surfaces::IcePipelines { main, twin, prepass }
+    }
+
     /// `constants` with the weather's cover on (M6 V5), and its glints where the tier glints.
     fn covered_terrain(&self, constants: &[(&'static str, f64)]) -> Vec<(&'static str, f64)> {
         let mut covered = constants.to_vec();
@@ -4788,6 +4904,17 @@ impl PipelineTarget {
         layout: &wgpu::PipelineLayout,
         pass: PassDesc<'_>,
     ) -> wgpu::RenderPipeline {
+        self.build_in(device, layout, pass, PipelineFamily::Mesh)
+    }
+
+    /// [`Self::build_with`], filed in the ledger under `family` (M6 V6: the ice's pipelines).
+    fn build_in(
+        &self,
+        device: &wgpu::Device,
+        layout: &wgpu::PipelineLayout,
+        pass: PassDesc<'_>,
+        family: PipelineFamily,
+    ) -> wgpu::RenderPipeline {
         let entry = pass.name.replace(' ', "_");
         let mut vs = format!("vs_{entry}");
         let mut fs = pass.fragment.map_or_else(|| format!("fs_{entry}"), str::to_owned);
@@ -4844,7 +4971,7 @@ impl PipelineTarget {
         let (fragment_module, fragment_entry, fragment_options) = fragment;
         let built = self.builds.render(
             device,
-            PipelineFamily::Mesh,
+            family,
             &wgpu::RenderPipelineDescriptor {
                 label: Some(pass.name),
                 layout: Some(layout),

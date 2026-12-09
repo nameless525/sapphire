@@ -23,6 +23,7 @@ mod foliage;
 mod graph;
 mod held;
 mod hot_reload;
+mod ice;
 mod inventory;
 mod layers;
 mod look_tiers;

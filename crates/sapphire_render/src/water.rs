@@ -50,6 +50,12 @@
 //!   bounds cover (an upper bound of what the water shades), the bytes of the info textures and meshes, the
 //!   info textures' also a row of the memory ledger, the waves the drawn bodies sum, the sea's rings and
 //!   vertices drawn, and the drawn bodies that flow.
+//! - **A frozen body** ([`WaterLook::frozen`], M6 V6) is held here as every body is, but draws as ice: never in
+//!   the water's draws, but through the [`ice_surfaces`](crate::ice_surfaces) pipelines with the ice material the
+//!   renderer made from its water material (`Water::stale_ice`), its uniforms unwritten, in the scene prepass
+//!   (its depth, normal, velocity and mask) as well as the main pass. A zone whose bodies are all frozen builds no
+//!   water pipeline, and a body uploaded unshown (one a trip brings) builds none, water's or the ice's, until it's
+//!   shown, since it doesn't know yet whether it's frozen.
 //!
 //! [`Renderer::upload_water`]: crate::Renderer::upload_water
 //! [`Renderer::upload_sea`]: crate::Renderer::upload_sea
@@ -62,7 +68,7 @@ use std::num::NonZeroU64;
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3, Vec4};
-use sapphire_assets::material::{Material, MaterialFamily, WaterMaterial, WaterParams};
+use sapphire_assets::material::{EnvironmentMaterial, Material, MaterialFamily, WaterMaterial, WaterParams};
 use sapphire_assets::texture::Swizzle;
 use sapphire_look::water::{MAX_WAVES, SeaState};
 use sapphire_rhi::wgpu;
@@ -70,6 +76,7 @@ use sapphire_rhi::wgpu::util::DeviceExt;
 use serde::{Deserialize, Serialize};
 
 use crate::counts::PassCounts;
+use crate::ice_surfaces::{IceSurfaceStats, ice_material};
 use crate::materials::{MaterialHandle, MaterialRecord, Materials};
 use crate::pipeline_builds::{PipelineBuilds, PipelineFamily};
 use crate::pipelines::SCENE_COLOR_FORMAT;
@@ -88,7 +95,7 @@ pub(crate) const NO_PROBE: u32 = u32::MAX;
 pub const MAX_FALLS: usize = 4;
 
 /// Bytes a vertex of a body's mesh takes: position and UV (`sapphire_zone::water::drawn::WaterVertex`).
-const VERTEX_BYTES: u64 = 20;
+pub(crate) const VERTEX_BYTES: u64 = 20;
 
 /// The shader's constants.
 mod override_constant {
@@ -415,6 +422,10 @@ pub struct WaterLook {
     /// lake, or past a fall's foam at its mouth on into it, never over the foam; `[0, 0]` for a river that ends in
     /// no lake, which runs to its end, and for one with no room to rest past its foam.
     pub rest: [f32; 2],
+    /// Its surface is frozen (`sapphire_zone::water::WaterSurface::Frozen`, M6 V6): it draws as ice, through the
+    /// [`ice_surfaces`](crate::ice_surfaces) pipelines with an ice material made from its water material, and never
+    /// as water. A sea never freezes: on one uploaded through the grid it's ignored, and the sea draws as water.
+    pub frozen: bool,
 }
 
 /// What a body draws.
@@ -445,6 +456,16 @@ struct Body {
     /// frame under temporal AA), made again only when that depth changes.
     groups: [Option<(wgpu::TextureView, wgpu::BindGroup)>; 2],
     last_group: usize,
+    /// A frozen body's ice material (M6 V6) and what it was made from, once the renderer made it
+    /// ([`Water::stale_ice`]).
+    ice: Option<(MaterialHandle, EnvironmentMaterial)>,
+}
+
+impl Body {
+    /// Whether it draws as ice (M6 V6): a frozen lake's or river's cooked mesh. A sea never freezes.
+    fn iced(&self) -> bool {
+        self.look.frozen && matches!(self.surface, Surface::Mesh { .. })
+    }
 }
 
 /// What the water's pipelines are built with: fixed for a renderer's life but for the fog volumes' constants
@@ -680,6 +701,11 @@ pub(crate) struct Water {
     ocean: OceanSettings,
     /// This frame's rings, where a sea draws.
     rings: Rings,
+    /// This frame's frozen bodies drawn as ice (M6 V6): a body's slot and its ice material.
+    iced: Vec<(u32, MaterialHandle)>,
+    /// Whether frozen bodies draw as ice this frame: the tier draws ice and its pipelines are built.
+    ice: bool,
+    ice_stats: IceSurfaceStats,
     /// The sea's share this frame (M6 H1a), 0 calm to 1 a storm's, which scales every body's waves.
     sea: f32,
     /// Every body draws as still water ([`Self::set_still`]).
@@ -792,6 +818,9 @@ impl Water {
             grid: None,
             ocean: maker.settings.ocean,
             rings: Rings::default(),
+            iced: Vec::new(),
+            ice: false,
+            ice_stats: IceSurfaceStats::default(),
             sea: 0.0,
             still: false,
             wave_limit: maker.settings.wave_count(),
@@ -1012,6 +1041,7 @@ impl Water {
             mesh_bytes,
             groups: [None, None],
             last_group: 0,
+            ice: None,
         });
         self.count_bodies();
         WaterHandle { slot: slot as u32, generation }
@@ -1045,8 +1075,9 @@ impl Water {
             .create_view(&Default::default())
     }
 
-    /// Uploads `surface` as a body drawn with `look`, building the bodies' pipelines if they aren't (a load-time
-    /// cost a prewarm saves), and the renderer's own material with the first body.
+    /// Uploads `surface` as a body drawn with `look`, building the bodies' pipelines if they aren't and it's shown
+    /// and not frozen (a load-time cost a prewarm saves; a body a trip brings unshown doesn't know yet whether it's
+    /// frozen), and the renderer's own material with the first body.
     pub(crate) fn upload(
         &mut self,
         surface: WaterSurface<'_>,
@@ -1057,7 +1088,9 @@ impl Water {
         let slot = self.free_slot()?;
         let queue = gpu.0;
         self.default_material(gpu)?;
-        self.build(sources, BuildOn::ThisThread, WaterParts { bodies: true, sea: false });
+        if look.shown && !look.frozen {
+            self.build(sources, BuildOn::ThisThread, WaterParts { bodies: true, sea: false });
+        }
         let info = surface.info;
         let texels = u64::from(info.width) * u64::from(info.height);
         if info.width == 0
@@ -1146,26 +1179,82 @@ impl Water {
             Some(Grid { indices, ranges: GridIndices { indices: Vec::new(), ..ranges }, rings, bytes });
     }
 
-    /// Lets go of a body: nothing draws it from the next frame. A stale handle frees nothing.
-    pub(crate) fn free(&mut self, handle: WaterHandle) -> bool {
+    /// Lets go of a body: nothing draws it from the next frame. A stale handle frees nothing. `None` if it named
+    /// none; else its ice material, if it had one (M6 V6), which the caller frees.
+    pub(crate) fn free(&mut self, handle: WaterHandle) -> Option<Option<MaterialHandle>> {
         let slot = handle.slot as usize;
         let current = self
             .bodies
             .get(slot)
             .and_then(Option::as_ref)
             .is_some_and(|body| body.generation == handle.generation);
-        if current {
-            self.bodies[slot] = None;
-            self.count_bodies();
+        if !current {
+            return None;
         }
-        current
+        let ice = self.bodies[slot].take().and_then(|body| body.ice).map(|(material, _)| material);
+        self.count_bodies();
+        Some(ice)
     }
 
-    /// Sets how a body draws from the next frame.
-    pub(crate) fn set_look(&mut self, handle: WaterHandle, look: WaterLook) {
-        if let Some(body) = self.body_mut(handle) {
-            body.look = look;
+    /// Whether a shown frozen body is held (M6 V6): the ice's pipelines have something to draw. An unshown one
+    /// builds nothing, as it doesn't know yet whether it's frozen (one a trip brings).
+    pub(crate) fn holds_ice(&self) -> bool {
+        self.bodies.iter().flatten().any(|body| body.look.shown && body.iced())
+    }
+
+    /// Each frozen body whose ice material (M6 V6) is missing or was made from another water material than its
+    /// own now: its handle, its ice material if it has one, and the ice material it should have
+    /// ([`ice_material`], from its water material's block or the renderer's own look's). Nothing allocated while
+    /// every body's is current.
+    pub(crate) fn stale_ice(
+        &self,
+        materials: &Materials,
+    ) -> Vec<(WaterHandle, Option<MaterialHandle>, EnvironmentMaterial)> {
+        let mut stale = Vec::new();
+        for (slot, body) in self.bodies.iter().enumerate() {
+            let Some(body) = body.as_ref().filter(|body| body.iced()) else { continue };
+            let made = ice_material(&self.params(body.look.material, materials));
+            if body.ice.as_ref().is_some_and(|(_, from)| *from == made) {
+                continue;
+            }
+            let handle = WaterHandle { slot: slot as u32, generation: body.generation };
+            stale.push((handle, body.ice.as_ref().map(|(material, _)| *material), made));
         }
+        stale
+    }
+
+    /// Sets a frozen body's ice material, `made` as it says (M6 V6, [`Self::stale_ice`]).
+    pub(crate) fn set_ice(
+        &mut self,
+        handle: WaterHandle,
+        material: MaterialHandle,
+        made: EnvironmentMaterial,
+    ) {
+        if let Some(body) = self.body_mut(handle) {
+            body.ice = Some((material, made));
+        }
+    }
+
+    /// The block of `material` where it's a water material's, else the renderer's own look's.
+    fn params(&self, material: Option<MaterialHandle>, materials: &Materials) -> WaterParams {
+        let water = |handle: &MaterialHandle| {
+            materials.record(*handle).is_some_and(|record| record.family == MaterialFamily::Water)
+        };
+        material
+            .filter(water)
+            .or(self.default_material)
+            .filter(water)
+            .and_then(|material| materials.params(material))
+            .and_then(WaterParams::from_block)
+            .unwrap_or_else(|| WaterMaterial::default().gpu_params(&[Swizzle::IDENTITY; 2]))
+    }
+
+    /// Sets how a body draws from the next frame. Whether `handle` names a lake's or a river's cooked mesh: `false`
+    /// for the sea (which never freezes, M6 V6) or a stale handle.
+    pub(crate) fn set_look(&mut self, handle: WaterHandle, look: WaterLook) -> bool {
+        let Some(body) = self.body_mut(handle) else { return false };
+        body.look = look;
+        matches!(body.surface, Surface::Mesh { .. })
     }
 
     fn body_mut(&mut self, handle: WaterHandle) -> Option<&mut Body> {
@@ -1187,6 +1276,18 @@ impl Water {
         self.stats
     }
 
+    /// What its frozen bodies drew as ice in the last prepared frame (M6 V6), but for the pipeline, which the
+    /// renderer counts.
+    pub(crate) fn ice_stats(&self) -> IceSurfaceStats {
+        self.ice_stats
+    }
+
+    /// Whether frozen bodies draw as ice from the next prepared frame: the tier draws ice and its pipelines are
+    /// built (M6 V6).
+    pub(crate) fn set_ice_drawn(&mut self, drawn: bool) {
+        self.ice = drawn;
+    }
+
     /// The CPU half of a frame: which bodies draw from `camera` (where the main view stands, with its
     /// `clip_from_world` and its size in pixels) and their uniforms, from their materials' blocks, and where the
     /// sea's rings stand. Without a view, nothing. A body's probe past those shown reflects the sky (`water.wgsl`
@@ -1198,6 +1299,7 @@ impl Water {
         queue: &wgpu::Queue,
     ) {
         self.drawn.clear();
+        self.iced.clear();
         self.stats.draws = 0;
         self.stats.underside_draws = 0;
         self.stats.triangles = 0;
@@ -1207,10 +1309,28 @@ impl Water {
         self.stats.grid_vertices = 0;
         self.stats.flowing = 0;
         self.stats.shown = self.bodies.iter().flatten().filter(|body| body.look.shown).count() as u32;
+        self.ice_stats = IceSurfaceStats::default();
         let Some((eye, clip_from_world, size)) = camera else { return };
         let mut sea_drawn = false;
         for (slot, body) in self.bodies.iter().enumerate() {
             let Some(body) = body.as_ref().filter(|body| body.look.shown) else { continue };
+            // A frozen body draws as ice (M6 V6), from either side through the ice's main pipeline (or its twin),
+            // where the frame draws ice and its material is made; flat, so its bounds are its mesh's. A sea never
+            // freezes: it draws as water whatever its look says.
+            if body.iced() {
+                let Surface::Mesh { index_count, .. } = body.surface else { continue };
+                let Some((material, _)) = body.ice.as_ref().filter(|_| self.ice) else { continue };
+                let pixels = bound_pixels(clip_from_world, body.bounds.0, body.bounds.1, size);
+                if pixels > 0 {
+                    self.iced.push((slot as u32, *material));
+                    let stats = &mut self.ice_stats;
+                    stats.frames = 1;
+                    stats.draws += 1;
+                    stats.triangles += u64::from(index_count / 3);
+                    stats.bound_pixels += pixels;
+                }
+                continue;
+            }
             let sea = match body.surface {
                 Surface::Mesh { .. } if self.pipelines.bodies.is_some() => None,
                 Surface::Sea { height } if self.pipelines.sea.is_some() && !sea_drawn => Some(height),
@@ -1308,14 +1428,15 @@ impl Water {
     }
 
     /// This frame's draw, with each drawn body's group made for `depth` (the scene prepass's, where it's read)
-    /// and its material's from `records`: `None` when nothing draws.
+    /// and its material's from `records`: `None` when nothing draws. And its frozen bodies' draws as ice (M6 V6),
+    /// `None` when none draws.
     pub(crate) fn split_for_record<'a>(
         &'a mut self,
         depth: Option<&wgpu::TextureView>,
         records: &'a [MaterialRecord],
-    ) -> Option<WaterDraw<'a>> {
+    ) -> (Option<WaterDraw<'a>>, Option<IceDraw<'a>>) {
         if self.drawn.is_empty() {
-            return None;
+            return (None, self.ice_draw(records));
         }
         let depth = depth.filter(|_| self.reads_depth).unwrap_or(&self.stand_in);
         for drawn in &self.drawn {
@@ -1374,7 +1495,48 @@ impl Water {
                 underside: drawn.underside,
             });
         }
-        Some(WaterDraw { bodies: self.pipelines.bodies.as_ref(), sea: self.pipelines.sea.as_ref(), draws })
+        let water =
+            WaterDraw { bodies: self.pipelines.bodies.as_ref(), sea: self.pipelines.sea.as_ref(), draws };
+        (Some(water), self.ice_draw(records))
+    }
+
+    /// This frame's frozen bodies drawn as ice (M6 V6), each with its ice material's slot and group 3 from
+    /// `records`: `None` when none draws.
+    fn ice_draw<'a>(&'a self, records: &'a [MaterialRecord]) -> Option<IceDraw<'a>> {
+        if self.iced.is_empty() {
+            return None;
+        }
+        let mut bodies = [None; MAX_BODIES];
+        for (draw, &(slot, material)) in bodies.iter_mut().zip(&self.iced) {
+            let Some(body) = self.bodies[slot as usize].as_ref() else { continue };
+            let Surface::Mesh { vertices, indices, index_count } = &body.surface else { continue };
+            let Some(record) = records.get(material.index()) else { continue };
+            *draw = Some(IceBodyDraw {
+                vertices,
+                indices,
+                index_count: *index_count,
+                slot: record.slot,
+                material: record.bind_group(),
+            });
+        }
+        Some(IceDraw { bodies })
+    }
+
+    /// The frame's frozen bodies for the scene prepass (M6 V6), the ones [`Self::split_for_record`]'s ice draws:
+    /// their buffers, held apart from this, which the main pass records with.
+    pub(crate) fn ice_prepass(&self, records: &[MaterialRecord]) -> Option<IcePrepassDraw> {
+        if self.iced.is_empty() {
+            return None;
+        }
+        let mut bodies = std::array::from_fn(|_| None);
+        for (draw, &(slot, material)) in bodies.iter_mut().zip(&self.iced) {
+            let Some(body) = self.bodies[slot as usize].as_ref() else { continue };
+            let Surface::Mesh { vertices, indices, index_count } = &body.surface else { continue };
+            if records.get(material.index()).is_some() {
+                *draw = Some((vertices.clone(), indices.clone(), *index_count));
+            }
+        }
+        Some(IcePrepassDraw { bodies })
     }
 }
 
@@ -1436,6 +1598,81 @@ struct BodyDraw<'a> {
     material: &'a wgpu::BindGroup,
     surface: bool,
     underside: bool,
+}
+
+/// One frozen body's draw as ice (M6 V6): its mesh, and its ice material's slot in the environment family's buffer
+/// and group 3.
+#[derive(Clone, Copy, Debug)]
+struct IceBodyDraw<'a> {
+    vertices: &'a wgpu::Buffer,
+    indices: &'a wgpu::Buffer,
+    index_count: u32,
+    slot: u32,
+    material: &'a wgpu::BindGroup,
+}
+
+/// The frame's frozen bodies drawn as ice in the main pass (M6 V6, the [`ice_surfaces`](crate::ice_surfaces)
+/// module), after terrain.
+#[derive(Debug)]
+pub(crate) struct IceDraw<'a> {
+    bodies: [Option<IceBodyDraw<'a>>; MAX_BODIES],
+}
+
+impl IceDraw<'_> {
+    /// Draws each body through `pipeline`, the ice's main pipeline or its `Equal` twin, with `frame` the world's
+    /// frame group as group 0 and `scene` the environment family's scene group as group 2; group 1 stays as the
+    /// pass bound it. Each body's ice material is its group 3, and its slot the draw's first instance, which
+    /// `vs_ice` reads. Binds its own index buffers. What it drew: a call a body.
+    pub(crate) fn draw(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        pipeline: &wgpu::RenderPipeline,
+        (frame, scene): (&wgpu::BindGroup, &wgpu::BindGroup),
+    ) -> PassCounts {
+        let mut counts = PassCounts::default();
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, frame, &[]);
+        pass.set_bind_group(2, scene, &[]);
+        for body in self.bodies.iter().flatten() {
+            pass.set_bind_group(3, body.material, &[]);
+            pass.set_vertex_buffer(0, body.vertices.slice(..));
+            pass.set_index_buffer(body.indices.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..body.index_count, 0, body.slot..body.slot + 1);
+            counts = counts.plus(&PassCounts::call(1, u64::from(body.index_count / 3)));
+        }
+        counts
+    }
+}
+
+/// The frame's frozen bodies drawn into the scene prepass (M6 V6), its last draw: their depth, normal, velocity
+/// and mask, so what reads that pass (temporal AA, depth of field, GTAO) reads the ice's surface and not the bed
+/// under it. Each body's vertex and index buffers and its index count.
+#[derive(Debug)]
+pub(crate) struct IcePrepassDraw {
+    bodies: [Option<(wgpu::Buffer, wgpu::Buffer, u32)>; MAX_BODIES],
+}
+
+impl IcePrepassDraw {
+    /// Draws each body through `pipeline`, the ice's prepass pipeline, with `frame` the world's frame group as
+    /// group 0; group 1 stays as the pass bound it. Binds its own vertex and index buffers. What it drew: a call a
+    /// body.
+    pub(crate) fn draw(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        pipeline: &wgpu::RenderPipeline,
+        frame: &wgpu::BindGroup,
+    ) -> PassCounts {
+        let mut counts = PassCounts::default();
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, frame, &[]);
+        for (vertices, indices, index_count) in self.bodies.iter().flatten() {
+            pass.set_vertex_buffer(0, vertices.slice(..));
+            pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..*index_count, 0, 0..1);
+            counts = counts.plus(&PassCounts::call(1, u64::from(index_count / 3)));
+        }
+        counts
+    }
 }
 
 /// The frame's water draws in the main pass, or in the fog cards' pass after it (see the module docs for where).

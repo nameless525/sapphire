@@ -171,7 +171,7 @@ use crate::water::TwinBody;
 use sapphire_loc::StringTable;
 use sapphire_world::field::FieldCellStats;
 use sapphire_world::streaming::{StreamSettings, Streamer};
-use sapphire_zone::water::{ArchivedWaterShape, WaterShape};
+use sapphire_zone::water::{ArchivedWaterShape, WaterShape, WaterSurface as ZoneWaterSurface};
 use sapphire_zone::{ArchivedZone, ArchivedZonePresentation, Foliage, WaterMesh, Zone};
 
 use crate::zone_field::ZoneField;
@@ -237,10 +237,12 @@ pub(crate) struct ZoneLookPipelines {
     pub beams: bool,
     /// A cover may lie in it: the environment's cover surfaces (M6 V5).
     pub covers: bool,
-    /// It has water bodies with drawn surfaces (M6 W3b): the water's pipelines.
+    /// It has water bodies with drawn surfaces (M6 W3b): the water's pipelines, for those that aren't frozen.
     pub water: bool,
     /// It has a sea drawn through the grid (M6 H1b): the grid's pipelines.
     pub ocean: bool,
+    /// It has a frozen body with a drawn surface (M6 V6): the ice's pipelines.
+    pub ice: bool,
     /// Its ground is terrain the renderer draws (M6 W13a): terrain's pipelines.
     pub terrain: bool,
     /// It places plants in the foliage field (M6 G2b): the field's pipelines for its foliage meshes.
@@ -381,9 +383,9 @@ struct GpuAssets {
     /// Every water body's surface uploaded (`.swater`, M6 W3b), by ID, as its handle on the renderer.
     water: HashMap<AssetId, Held<WaterHandle>>,
     /// How the zone on stage draws each of its bodies, by its surface's ID: its material's ID, its reflection
-    /// probe, its margin onto land and a river's falls and where its current comes to rest, from its presentation.
-    /// A body draws with its material once that's uploaded, the renderer's own look until then
-    /// ([`Self::follow_water_looks`]).
+    /// probe, its margin onto land, a river's falls and where its current comes to rest, and whether it's frozen
+    /// (M6 V6), from its presentation and simulation. A body draws with its material once that's uploaded, the
+    /// renderer's own look until then ([`Self::follow_water_looks`]).
     water_looks: HashMap<AssetId, BodyLook>,
     /// A water material uploaded, or the zone's water changed, since [`Content::update`] last looked: the water
     /// twin's bodies are read again (M6 H1a).
@@ -609,9 +611,9 @@ impl GpuAssets {
     /// zone a trip is bringing's, until the arrival hands its looks over (M6 W3b).
     fn water_look(&self, id: AssetId) -> WaterLook {
         let look = self.water_looks.get(&id).copied();
-        let BodyLook { material, probe, shore_margin, falls, rest } = look.unwrap_or_default();
+        let BodyLook { material, probe, shore_margin, falls, rest, frozen } = look.unwrap_or_default();
         let material = material.and_then(|material| self.materials.get(&material)).map(|held| held.object);
-        WaterLook { material, probe, shore_margin, shown: look.is_some(), falls, rest }
+        WaterLook { material, probe, shore_margin, shown: look.is_some(), falls, rest, frozen }
     }
 
     /// Nothing uploaded, for a new renderer, which is told what this one was: the server sends it
@@ -1581,16 +1583,20 @@ impl Content {
     }
 
     /// What the mounted packs' meshes draw through, and the skinning that deforms theirs (M3 K1), and the zone on
-    /// stage's water and terrain (M6 W3b, W13a) and its plants' foliage field (M6 G2b): for a renderer to prewarm
-    /// before any of them is uploaded.
+    /// stage's water, ice and terrain (M6 W3b, V6, W13a) and its plants' foliage field (M6 G2b): for a renderer to
+    /// prewarm before any of them is uploaded.
     pub fn pipeline_inventory(&self) -> PipelineInventory {
+        let frozen =
+            |body: &Handle<WaterMesh>| self.gpu.water_looks.get(&body.id()).is_some_and(|look| look.frozen);
         PipelineInventory {
             meshes: self.server.pipeline_keys(),
             skinning: true,
             probe_grid: self.zone_probes.is_some(),
             reflection_probes: self.zone_reflections.is_some(),
-            water: !self.zone_water.is_empty() || matches!(self.gpu.zone_sea, Some((_, SeaDraw::Plane))),
+            water: self.zone_water.iter().any(|body| !frozen(body))
+                || matches!(self.gpu.zone_sea, Some((_, SeaDraw::Plane))),
             ocean: matches!(self.gpu.zone_sea, Some((_, SeaDraw::Grid))),
+            ice: self.zone_water.iter().any(frozen),
             terrain: self.zone_terrain.is_some(),
             foliage_field: self.zone_field.foliage().is_some(),
             ..PipelineInventory::default()
@@ -2826,7 +2832,9 @@ impl Content {
         let storm_sky = self.storm_sky && air.storms;
         let sky_optics = self.sky_optics && air.optics;
         let sea = self.sea_to_draw(read.view()).map(|(_, draw)| draw);
-        let water = self.water && !drawn_water(read.view()).is_empty() || sea == Some(SeaDraw::Plane);
+        let drawn = if self.water { drawn_water(read.view()) } else { Vec::new() };
+        let water = drawn.iter().any(|body| !body.look.frozen) || sea == Some(SeaDraw::Plane);
+        let ice = drawn.iter().any(|body| body.look.frozen);
         let ocean = sea == Some(SeaDraw::Grid);
         let terrain = self.draws_terrain(&read.view().presentation);
         let fog_volumes = self.fog_volumes && !read.view().presentation.fog_volumes.is_empty();
@@ -2846,6 +2854,7 @@ impl Content {
             beams,
             water,
             ocean,
+            ice,
             terrain,
             fog_volumes,
             foliage_field,
@@ -2959,8 +2968,9 @@ impl Content {
             optics,
             beams,
             covers,
-            water: !water.is_empty() || matches!(sea, Some((_, SeaDraw::Plane))),
+            water: water.iter().any(|body| !body.look.frozen) || matches!(sea, Some((_, SeaDraw::Plane))),
             ocean: matches!(sea, Some((_, SeaDraw::Grid))),
+            ice: water.iter().any(|body| body.look.frozen),
             terrain,
             foliage_field: foliage.is_some(),
             footprints,
@@ -3373,6 +3383,7 @@ impl Content {
             covers,
             water,
             ocean,
+            ice,
             terrain,
             foliage_field,
             footprints,
@@ -3389,6 +3400,7 @@ impl Content {
             beams,
             water,
             ocean,
+            ice,
             terrain,
             foliage_field,
             footprints,
@@ -8627,15 +8639,21 @@ pub(crate) struct BodyLook {
     /// enters the lake it ends in, or past a fall's foam at its mouth on into it, never over the foam; `[0, 0]` for a
     /// river that ends in no lake, for one with no room to rest past its foam, and for a lake.
     rest: [f32; 2],
+    /// Its surface is frozen, as its volume in the zone's simulation is (M6 V6): it draws as ice.
+    pub(crate) frozen: bool,
 }
 
-/// The water bodies `zone` draws, in its presentation's order: those with a surface mesh (the sea's has none yet).
+/// The water bodies `zone` draws, in its presentation's order: those with a surface mesh (the sea's has none yet),
+/// each frozen as its volume in the zone's simulation is (M6 V6).
 pub(crate) fn drawn_water(zone: &ArchivedZone) -> Vec<DrawnWater> {
     zone.presentation
         .water
         .iter()
         .filter_map(|surface| {
             let mesh = surface.mesh.as_ref().copied()?;
+            let volume =
+                zone.simulation.water.iter().find(|volume| volume.id.to_native() == surface.id.to_native());
+            let frozen = volume.is_some_and(|volume| volume.surface == ZoneWaterSurface::Frozen);
             let river = surface.river.as_ref();
             let falls: Vec<WaterFall> = river.map_or_else(Vec::new, |river| {
                 river
@@ -8676,6 +8694,7 @@ pub(crate) fn drawn_water(zone: &ArchivedZone) -> Vec<DrawnWater> {
                 shore_margin: surface.shore_margin.to_native(),
                 falls: WaterFalls::new(&falls),
                 rest,
+                frozen,
             };
             Some(DrawnWater { mesh, look })
         })

@@ -995,6 +995,7 @@ mod frame;
 mod gpu_types;
 pub mod graph;
 mod held;
+pub mod ice_surfaces;
 pub mod inset;
 mod interface_screen;
 mod levels;
@@ -1063,6 +1064,7 @@ pub use frame::{
     WindField, WindVolume,
 };
 pub use held::{HELD_CLEAR_PASS, HoldStats};
+pub use ice_surfaces::{IceSurfaceSettings, IceSurfaceStats};
 pub use inset::{InsetSettings, InsetStats, MAX_INSETS, Supersample};
 pub use interface_screen::InterfaceScreen;
 pub use lights::capsule_bins::{BINNED_CAPSULES, CapsuleBinStats, UNBINNED_CAPSULES};

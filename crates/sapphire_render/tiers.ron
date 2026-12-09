@@ -117,6 +117,9 @@
 // - `cover_surfaces` (M6 V5): whether snow, sand and frost lie on the environment's surfaces (on every tier) and
 //   the glints' strength in snow and frost: full on the desktops, half on Mobile-High (half the cells hold one),
 //   none on Mobile-Low, whose cover pipelines are built without them.
+// - `ice_surfaces` (M6 V6): whether a frozen water body draws as ice (on every tier) and the parallax layers of
+//   cracks and bubbles under its top: 3 on the desktops, 2 on Mobile-High, 1 (the cracks) on Mobile-Low. Its
+//   glints are the cover's.
 // - `ambient_occlusion` (M1 W5): capsule AO from the characters' bodies on every tier, a short
 //   loop per pixel; GTAO at half resolution on desktop (two slices of four steps out to 1 m, the
 //   same on both desktop tiers, as with the sky) and Mobile-High (one slice of four steps, out to
@@ -369,6 +372,7 @@
                 fog_volumes: (volumes: 8, falloff: true, lifts: 4),
                 rain_surfaces: (ripples: 3, streaks: true),
                 cover_surfaces: (cover: true, glints: Full),
+                ice_surfaces: (ice: true, layers: 3),
                 reflections: (cube_size: 128),
                 inset: (max_side: 960, supersample: Two, cutin_side: 1920, cutin_supersample: Two, cutin_filter: false),
                 depth_of_field: (view: true, insets: true),
@@ -438,6 +442,7 @@
                 fog_volumes: (volumes: 8, falloff: true, lifts: 4),
                 rain_surfaces: (ripples: 3, streaks: true),
                 cover_surfaces: (cover: true, glints: Full),
+                ice_surfaces: (ice: true, layers: 3),
                 reflections: (cube_size: 128),
                 inset: (max_side: 720, supersample: Two, cutin_side: 1440, cutin_supersample: Two, cutin_filter: false),
                 depth_of_field: (view: true, insets: true),
@@ -506,6 +511,7 @@
                 fog_volumes: (volumes: 6, falloff: true, lifts: 4),
                 rain_surfaces: (ripples: 2, streaks: true),
                 cover_surfaces: (cover: true, glints: Half),
+                ice_surfaces: (ice: true, layers: 2),
                 reflections: (cube_size: 64),
                 inset: (max_side: 720, supersample: One, cutin_side: 1280, cutin_supersample: One, cutin_filter: false),
                 depth_of_field: (insets: true),
@@ -581,6 +587,7 @@
                 fog_volumes: (volumes: 4, falloff: false, lifts: 2),
                 rain_surfaces: (ripples: 0, streaks: false),
                 cover_surfaces: (cover: true, glints: Off),
+                ice_surfaces: (ice: true, layers: 1),
                 reflections: (cube_size: 32),
                 inset: (max_side: 512, supersample: One, cutin_side: 960, cutin_supersample: One, cutin_filter: false),
                 culling: (distance: 4500, least_pixels: 1.5, least_texels: 1.0),

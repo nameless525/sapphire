@@ -129,11 +129,11 @@ use serde::{Deserialize, Serialize};
 use crate::{
     AmbientOcclusion, BeamSettings, CharacterSwitches, CoverSurfaceSettings, CullingMode, CullingThresholds,
     DepthOfFieldSettings, DistortionResolution, DrawRuns, EnvironmentSettings, FieldSettings,
-    FogVolumeSettings, FoliageSettings, GtaoSettings, HalfPrecision, InsetSettings, LOG_TARGET,
-    LevelSettings, LevelsMode, LightPath, MAX_BLOOM_LEVELS, MAX_LIGHTS, MIN_RENDER_SCALE, MainDepth, Msaa,
-    PostEffectSettings, PostVariants, PrecipitationSettings, RainSurfaceSettings, ReflectionSettings,
-    RenderSettings, ResolveOutputs, ShadowSettings, SkySettings, TemporalUpscaler, Upscaler,
-    UpscalerFallback, WaterSettings, WindSettings, renderer::HALF_UPSCALE_NEEDS_EDGE, scaled_size,
+    FogVolumeSettings, FoliageSettings, GtaoSettings, HalfPrecision, IceSurfaceSettings, InsetSettings,
+    LOG_TARGET, LevelSettings, LevelsMode, LightPath, MAX_BLOOM_LEVELS, MAX_LIGHTS, MIN_RENDER_SCALE,
+    MainDepth, Msaa, PostEffectSettings, PostVariants, PrecipitationSettings, RainSurfaceSettings,
+    ReflectionSettings, RenderSettings, ResolveOutputs, ShadowSettings, SkySettings, TemporalUpscaler,
+    Upscaler, UpscalerFallback, WaterSettings, WindSettings, renderer::HALF_UPSCALE_NEEDS_EDGE, scaled_size,
     terrain::TerrainSettings,
 };
 pub use dynamic::{
@@ -344,6 +344,9 @@ pub struct QualityTier {
     /// desktop tiers'.
     #[serde(default)]
     pub cover_surfaces: CoverSurfaceSettings,
+    /// What ice draws (M6 V6, [`RenderSettings::ice_surfaces`]). A table without it gets the desktop tiers'.
+    #[serde(default)]
+    pub ice_surfaces: IceSurfaceSettings,
     /// The reflection cube a probe grid's environment specular reads (M1 W5,
     /// [`RenderSettings::reflections`]). A table without it gets the desktop tiers'.
     #[serde(default)]
@@ -655,6 +658,7 @@ impl QualityTier {
             fog_volumes: self.fog_volumes,
             rain_surfaces: self.rain_surfaces,
             cover_surfaces: self.cover_surfaces,
+            ice_surfaces: self.ice_surfaces,
             ambient_occlusion: self.ambient_occlusion,
             reflections: self.reflections,
             inset: self.inset,
@@ -804,6 +808,9 @@ impl QualityTier {
             return invalid(field, problem);
         }
         if let Err((field, problem)) = self.cover_surfaces.validate() {
+            return invalid(field, problem);
+        }
+        if let Err((field, problem)) = self.ice_surfaces.validate() {
             return invalid(field, problem);
         }
         if let Err((field, problem)) = self.ambient_occlusion.validate() {

@@ -3,8 +3,9 @@
 //! # Owns
 //!
 //! - Backend policy: Metal on Apple, Vulkan elsewhere, with a DX12 fallback on Windows
-//!   (spec §2). This is the only place in the engine where platform `cfg` picks a GPU API
-//!   (rule R7).
+//!   (spec §2). This is the only place in the engine where platform `cfg` picks a GPU API, or reaches
+//!   below one for the backend's own extensions (rule R7): [`metal_fx`], MetalFX's upscalers on Apple's
+//!   devices (M6 W17a).
 //! - Device creation with a deliberately chosen limit floor, and [`GpuCaps`], the probed
 //!   feature set the renderer selects passes by.
 //! - Presentable surfaces ([`RenderSurface`]) that are cheap to drop and recreate, because
@@ -40,6 +41,7 @@ mod backend;
 mod caps;
 mod context;
 mod error;
+pub mod metal_fx;
 mod pipeline_cache;
 mod surface;
 mod transient;

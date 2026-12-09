@@ -20,6 +20,14 @@ tracing.workspace = true
 wgpu.workspace = true
 xxhash-rust.workspace = true
 
+# MetalFX (M6 W17a, `metal_fx`): the Metal backend's own extension, on Apple's devices only. The iOS
+# Simulator has no MetalFX framework, and objc2's framework crates link theirs unconditionally, so the
+# Simulator's ABI takes none of these: there `metal_fx` answers `Unsupported`.
+[target.'cfg(all(target_vendor = "apple", not(target_abi = "sim")))'.dependencies]
+objc2.workspace = true
+objc2-metal.workspace = true
+objc2-metal-fx.workspace = true
+
 [target.'cfg(target_vendor = "apple")'.dev-dependencies]
 objc2-quartz-core.workspace = true
 

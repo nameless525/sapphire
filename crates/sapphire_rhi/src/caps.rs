@@ -7,6 +7,7 @@ use wgpu::{
 };
 
 use crate::LOG_TARGET;
+use crate::metal_fx::{self, MetalFxSupport};
 
 /// Downlevel capabilities every Sapphire renderer path relies on: storage buffers in vertex
 /// and fragment shaders. Vulkan, Metal and DX12 always have them, including the iOS
@@ -93,6 +94,9 @@ pub struct GpuCaps {
     /// `texture_cube_array`, used or not (naga's `CUBE_ARRAY_TEXTURES` capability), though not a
     /// cube array view: a program that declares one is assembled only where this is set.
     pub cube_array_textures: bool,
+    /// Which of MetalFX's scalers the device runs (M6 W17a), from the adapter's own `MTLDevice`: none off
+    /// Apple's devices, on Vulkan on a Mac and on the iOS Simulator.
+    pub metal_fx: MetalFxSupport,
     /// Limits the device was created with: a fixed floor rather than everything the adapter
     /// offers, so code that quietly depends on a desktop-only limit fails on the developer's
     /// machine instead of on a phone. The floor is wgpu's `downlevel_defaults` (the Vulkan 1.1
@@ -111,12 +115,15 @@ impl GpuCaps {
     }
 
     pub(crate) fn probe(adapter: &wgpu::Adapter) -> Self {
-        Self::from_parts(
-            adapter.get_info(),
-            adapter.features(),
-            adapter.get_downlevel_capabilities().flags,
-            adapter.limits(),
-        )
+        Self {
+            metal_fx: metal_fx::support(adapter),
+            ..Self::from_parts(
+                adapter.get_info(),
+                adapter.features(),
+                adapter.get_downlevel_capabilities().flags,
+                adapter.limits(),
+            )
+        }
     }
 
     fn from_parts(
@@ -150,6 +157,7 @@ impl GpuCaps {
             pipeline_cache: features.contains(Features::PIPELINE_CACHE),
             depth32float_stencil8: features.contains(Features::DEPTH32FLOAT_STENCIL8),
             cube_array_textures: downlevel.contains(DownlevelFlags::CUBE_ARRAY_TEXTURES),
+            metal_fx: MetalFxSupport::default(),
             features,
             downlevel,
             limits,
@@ -207,6 +215,8 @@ impl GpuCaps {
             pipeline_cache = self.pipeline_cache,
             depth32float_stencil8 = self.depth32float_stencil8,
             cube_arrays = self.cube_array_textures,
+            metal_fx_temporal = self.metal_fx.temporal,
+            metal_fx_spatial = self.metal_fx.spatial,
             transient_saves_memory = ?info.transient_saves_memory,
             max_texture_2d = self.limits.max_texture_dimension_2d,
             adapter_max_storage_binding = self.adapter_limits.max_storage_buffer_binding_size,

@@ -303,6 +303,14 @@ png = "0.18"
 # Dev-only in sapphire_rhi: a detached CAMetalLayer lets it test surfaces without a window. On iOS,
 # sapphire_platform's display link (M1 F7) adds the features it needs.
 objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["std", "CALayer", "CAMetalLayer"] }
+# MetalFX's temporal scaler on Apple's desktops (M6 W17a, m6-plan §7 item 11): sapphire_rhi's `metal_fx`,
+# on Apple's devices only (never the iOS Simulator, which has no MetalFX framework). Licensed Zlib OR
+# Apache-2.0 OR MIT; Zlib is the one taken, so no notice is owed in a binary. MetalFX itself is Apple's
+# system framework, linked from the OS, so it ships nothing of ours.
+objc2-metal-fx = { version = "0.3.2", default-features = false, features = ["std", "MTLFXTemporalScaler", "MTLFXSpatialScaler"] }
+# The raw `MTLDevice` and `MTLTexture` MetalFX takes. Pinned to the version wgpu-hal's Metal backend
+# already brings, so its `ProtocolObject<dyn MTLTexture>` and ours are one type.
+objc2-metal = { version = "0.3.2", default-features = false, features = ["std", "MTLDevice", "MTLTexture", "MTLResource", "MTLCommandBuffer", "MTLPixelFormat", "MTLAllocation"] }
 
 # --- Audio (spec §5.15, m2-plan §3, Q8) ---
 # The mixer. No default features: its `cpal` backend can't pause a stream and unwraps a restart that

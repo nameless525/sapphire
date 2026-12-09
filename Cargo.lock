@@ -3340,6 +3340,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "objc2-metal-fx"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2db6f3a9d3b07481d9e5884f592aff6fd3f99e155423d1d1af3977e77a90ea0e"
+dependencies = [
+ "objc2",
+ "objc2-foundation",
+ "objc2-metal",
+]
+
+[[package]]
 name = "objc2-quartz-core"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4919,6 +4930,9 @@ dependencies = [
 name = "sapphire_rhi"
 version = "0.2.0"
 dependencies = [
+ "objc2",
+ "objc2-metal",
+ "objc2-metal-fx",
  "objc2-quartz-core",
  "pollster",
  "profiling",

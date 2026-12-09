@@ -207,3 +207,103 @@ fn cs_cubes(@builtin(global_invocation_id) id: vec3<u32>) {
         );
     }
 }
+
+/// MetalFX (M6 W17a): a device reports its scalers only where they run, and where the temporal one does, it is
+/// made for the renderer's own formats and usages and encodes a frame through its own encoder, the textures
+/// taken one guard at a time (a second guard on this thread would panic in a debug build). Anywhere else,
+/// the iOS Simulator included, it reports none and making one answers `Unsupported`. Run with
+/// `cargo test -p sapphire_rhi -- --ignored`.
+#[test]
+#[ignore = "needs a GPU"]
+fn metal_fx_runs_where_the_device_reports_it_and_answers_unsupported_elsewhere() {
+    use crate::metal_fx::{
+        EXPOSURE_FORMAT, MetalFxError, ScalerTexture, TemporalScaler, TemporalScalerDesc, TemporalScalerFrame,
+    };
+
+    let instance = GpuInstance::new(&GpuInstanceDesc::default()).expect("instance");
+    let gpu = GpuContext::new(&instance, &GpuContextDesc::default(), None).expect("device");
+    let caps = gpu.caps();
+    let on = format!("{} ({})", caps.adapter.name, caps.adapter.backend);
+    eprintln!("MetalFX on {on}: {:?}", caps.metal_fx);
+    if caps.adapter.backend != wgpu::Backend::Metal {
+        assert_eq!(caps.metal_fx, Default::default(), "{on} isn't Metal");
+    }
+    let device = gpu.device();
+    let sampled = TextureUsages::TEXTURE_BINDING | TextureUsages::RENDER_ATTACHMENT;
+    let texture = |format, usage| ScalerTexture { format, usage };
+    let desc = TemporalScalerDesc {
+        input_size: (96, 64),
+        output_size: (144, 96),
+        color: texture(TextureFormat::Rgba16Float, sampled),
+        depth: texture(TextureFormat::Depth32FloatStencil8, sampled),
+        motion: texture(TextureFormat::Rg16Float, sampled),
+        reactive: texture(TextureFormat::R8Unorm, sampled),
+        output: texture(
+            TextureFormat::Rgba16Float,
+            TextureUsages::RENDER_ATTACHMENT
+                | TextureUsages::TEXTURE_BINDING
+                | TextureUsages::STORAGE_BINDING,
+        ),
+    };
+    let scaler = TemporalScaler::new(device, &desc);
+    if !caps.metal_fx.temporal {
+        assert_eq!(scaler.err(), Some(MetalFxError::Unsupported), "{on}");
+        return;
+    }
+    let mut scaler = scaler.expect("a scaler where the device reports one");
+    eprintln!("made in {:?}, {} bytes", scaler.cost().creation, scaler.cost().bytes);
+    // The scene's depth either way it is kept (M6 F5): with the main pass's tie bit (above), or without.
+    let plain_depth = TemporalScalerDesc { depth: texture(TextureFormat::Depth32Float, sampled), ..desc };
+    let plain = TemporalScaler::new(device, &plain_depth).expect("a scaler on a plain 32-bit depth");
+    eprintln!("another made in {:?}", plain.cost().creation);
+    // A sampled-only output lacks the write MetalFX needs: refused at creation, never a GPU fault.
+    let unwritable = TemporalScalerDesc { output: texture(TextureFormat::Rgba16Float, sampled), ..desc };
+    assert!(
+        matches!(
+            TemporalScaler::new(device, &unwritable),
+            Err(MetalFxError::Usage { texture: "output", .. })
+        ),
+        "{on}"
+    );
+    let make = |given: ScalerTexture, (width, height): (u32, u32)| {
+        device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: given.format,
+            usage: given.usage,
+            view_formats: &[],
+        })
+    };
+    let (input, output) = (desc.input_size, desc.output_size);
+    let (color, depth, motion, reactive) = (
+        make(desc.color, input),
+        make(desc.depth, input),
+        make(desc.motion, input),
+        make(desc.reactive, input),
+    );
+    let exposure = make(texture(EXPOSURE_FORMAT, TextureUsages::TEXTURE_BINDING), (1, 1));
+    let written = make(desc.output, output);
+    let frame = TemporalScalerFrame {
+        color: &color,
+        depth: &depth,
+        motion: &motion,
+        reactive: &reactive,
+        exposure: &exposure,
+        output: &written,
+        jitter: [0.25, -0.25],
+        motion_scale: [-96.0, -64.0],
+        reset: true,
+    };
+    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let mut encoder = device.create_command_encoder(&Default::default());
+    // A texture of another size is refused before anything is encoded.
+    let wrong = TemporalScalerFrame { output: &color, ..frame };
+    assert_eq!(scaler.encode(&mut encoder, &wrong), Err(MetalFxError::Mismatch { texture: "output" }));
+    scaler.encode(&mut encoder, &frame).expect("encodes");
+    gpu.queue().submit([encoder.finish()]);
+    device.poll(wgpu::PollType::wait_indefinitely()).expect("the GPU finishes");
+    assert!(pollster::block_on(scope.pop()).is_none(), "{on}");
+}

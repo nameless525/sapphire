@@ -176,6 +176,10 @@ pub(crate) struct Counted {
     pub spot_tiles_redrawn: u32,
     pub spot_tiles_cached: u32,
     pub spot_load_bytes: u64,
+    /// The insets' pictures and character targets held while shown, and the transient bytes the ones drawn this
+    /// frame take, their scene's color and depth (`InsetStats`; M6 E2 prices a cut-in's supersample by them).
+    pub inset_held_bytes: u64,
+    pub inset_drawn_bytes: u64,
     /// The cascades drawn this frame, the cached ones among them drawn under the fit they had
     /// since something in them changed, and the casters that change their depth without the plan
     /// seeing it (M5 D8, `ShadowStats`).
@@ -545,6 +549,8 @@ impl Counted {
             spot_tiles_redrawn: render.shadows.spot_tiles_drawn,
             spot_tiles_cached: render.shadows.spot_tiles_cached,
             spot_load_bytes: render.shadows.spot_load_bytes,
+            inset_held_bytes: render.insets.held_bytes,
+            inset_drawn_bytes: render.insets.drawn_bytes,
             cascades_drawn: render.shadows.cascades_drawn,
             cached_cascades_redrawn: render.shadows.cached_redrawn,
             moving_shadow_casters: render.shadows.moving_casters,
@@ -817,12 +823,12 @@ const GROUPS: [&str; 24] = [
 /// switches, M5 D4), the state the mesh passes changed, the instanced runs, skinning, lights, the asset server's,
 /// animation's, a zone's crowd's, the texture streamer's, the characters' capsules by cluster, the character pixel's
 /// (M6 B6), the probe grid's lookups by path (M6 E3), the effects' pixels (M6 B5), stateless particles (M6 N8b), each
-/// effects world's (M6 N10), the zone's ambient life (M6 V9), rain on surfaces (M6 W7) and wet characters (M6 W9), the storm sky's (M6 Y4), the
-/// ragdolls' (M6 A10), powered reactions' among them (M6 A12), the far world's (M6 J7), the water's (M6 W3b, its waves
-/// M6 H1a, the sea's grid M6 H1b, running water M6 H3b), the foliage field's (M6 G2a) with the zone's cells on their
-/// way to it (M6 G2b) and its trees' casters (M6 G3), a zone's terrain's (M6 W13a), the fog's volumes (M6 V2) and eye
-/// adaptation's (M6 V4).
-pub(crate) static COUNT_ROWS: [CountRow; 295] = [
+/// effects world's (M6 N10), the zone's ambient life (M6 V9), rain on surfaces (M6 W7) and wet characters (M6 W9),
+/// the storm sky's (M6 Y4), the ragdolls' (M6 A10), powered reactions' among them (M6 A12), the far world's (M6 J7),
+/// the water's (M6 W3b, its waves M6 H1a, the sea's grid M6 H1b, running water M6 H3b), the foliage field's (M6 G2a)
+/// with the zone's cells on their way to it (M6 G2b) and its trees' casters (M6 G3), a zone's terrain's (M6 W13a),
+/// the fog's volumes (M6 V2) and eye adaptation's (M6 V4).
+pub(crate) static COUNT_ROWS: [CountRow; 297] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -866,6 +872,8 @@ pub(crate) static COUNT_ROWS: [CountRow; 295] = [
     row(PASSES, "spot draws", |c| u64::from(c.passes.spots.draws)),
     row(PASSES, "spot load bytes", |c| c.spot_load_bytes),
     row(PASSES, "inset draws", |c| c.passes.insets.iter().map(|inset| u64::from(inset.draws)).sum()),
+    row(PASSES, "inset held bytes", |c| c.inset_held_bytes),
+    row(PASSES, "inset drawn bytes", |c| c.inset_drawn_bytes),
     row(PASSES, "temporal draws", |c| u64::from(c.passes.temporal.draws)),
     row(PASSES, "post draws", |c| u64::from(c.passes.post.draws)),
     row(PASSES, "upscale draws", |c| u64::from(c.passes.upscale.draws)),

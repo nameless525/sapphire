@@ -2595,6 +2595,8 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
                 override_constant::WIND_LEVELS,
                 override_constant::LOCAL_AIR,
                 override_constant::TRANSLUCENCY,
+                // The foliage field's own pipelines, which alone read a draw's crossfade word (M6 G2c).
+                override_constant::FIELD,
                 // The ambient terms, by the names the environment shader's take (M1 W5).
                 crate::ambient::override_constant::PROBES,
                 crate::ambient::override_constant::PROBES_PER_VERTEX,

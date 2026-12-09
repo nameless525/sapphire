@@ -4581,7 +4581,7 @@ fn a_foliage_cell_shows_what_a_capture_of_its_field_does() {
     assert!(plants > 5000, "the plants show: {plants} pixels differ from the cell without them");
 
     // The pane's preview of G3's bake: every plant at LOD3 (each kind at its last), the trees' proxies drawn.
-    let coarse = FieldPreview { level: Some(3), proxies: true };
+    let coarse = FieldPreview { level: Some(3), proxies: true, ..FieldPreview::default() };
     harness.state_mut().set_foliage_view(coarse);
     settle(&mut harness, &mut view, &gpu, &painter);
     let field = view.stage().expect("stood").renderer.stats().foliage_field;

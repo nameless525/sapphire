@@ -1,5 +1,5 @@
-//! The field's CPU side: levels and their hysteresis, culling by chunk, the casters it leaves out,
-//! the draw cap, and the runs a vertex stage searches.
+//! The field's CPU side: levels and their hysteresis, the crossfade between them, culling by chunk,
+//! the casters it leaves out, the draw cap, and the runs a vertex stage searches.
 
 use glam::{Mat4, Vec3};
 
@@ -78,6 +78,7 @@ fn frame(camera: &CameraData, settings: FieldSettings) -> CullFrame<'static> {
         settings,
         preview: FieldPreview::default(),
         cut: false,
+        time: 0.0,
         cascades: [None; MAX_CASCADES],
         spots: [None; MAX_SPOT_SHADOWS],
         lights: None,
@@ -218,7 +219,8 @@ fn every_plant_of_a_draw_is_found_by_halving_its_runs() {
 #[test]
 fn levels_hold_by_chunk_and_a_cut_chooses_afresh() {
     let mut lists = lists(&[true], vec![kind(4)]);
-    let settings = FieldSettings::default();
+    // Switches pop, so each frame draws one level (the crossfade has its own test).
+    let settings = FieldSettings { crossfade: false, ..FieldSettings::default() };
     let first = settings.level_distances[0] as f32;
     // A chunk just past the first switch, straight ahead.
     let plants = chunk_plants(0.0, -(first + 2.0), 1);
@@ -528,7 +530,8 @@ fn tree(levels: usize) -> KindDraws {
 #[test]
 fn past_the_last_level_a_tree_draws_impostors_with_the_levels_hysteresis() {
     let mut lists = lists(&[true], vec![tree(4)]);
-    let settings = FieldSettings::default();
+    // Switches pop, so each frame draws one side (the crossfade to the impostor has its own test).
+    let settings = FieldSettings { crossfade: false, ..FieldSettings::default() };
     let last = settings.level_distances[2] as f32;
     // One tree straight ahead, its box a metre round its root: the camera stands `d` from its near side.
     let plants = chunk_plants(0.0, 0.0, 1);
@@ -702,7 +705,7 @@ fn a_previews_level_overrides_distance_clamped_to_the_kinds_last_in_both_views()
     assert_eq!(main_draws(&lists), [(0, 0), (0, 100), (0, 0)]);
 
     // Level 2 forced: the tree at its third level, the bush at its last, in the cascade too.
-    let preview = FieldPreview { level: Some(2), proxies: false };
+    let preview = FieldPreview { level: Some(2), proxies: false, still: false };
     cull(&mut lists, &CullFrame { preview, ..tier });
     assert_eq!(main_draws(&lists), [(1, 300), (2, 400), (2, 500)]);
     assert_eq!(lists.stats.plants_by_level, [0, 3, 4, 0]);
@@ -710,7 +713,10 @@ fn a_previews_level_overrides_distance_clamped_to_the_kinds_last_in_both_views()
     assert_eq!(cascade.iter().map(|draw| draw.level).collect::<Vec<_>>(), [1, 2, 2]);
 
     // Past every kind's last: each at its own last. Off again: the distances choose.
-    cull(&mut lists, &CullFrame { preview: FieldPreview { level: Some(9), proxies: false }, ..tier });
+    cull(
+        &mut lists,
+        &CullFrame { preview: FieldPreview { level: Some(9), proxies: false, still: false }, ..tier },
+    );
     assert_eq!(lists.stats.plants_by_level, [0, 3, 0, 4]);
     cull(&mut lists, &CullFrame { cut: true, ..tier });
     assert_eq!(lists.stats.plants_by_level, [7, 0, 0, 0]);
@@ -731,7 +737,7 @@ fn a_previews_proxies_draw_the_main_view_as_the_cascades_cast_it_and_count_no_ca
     assert_eq!(cards, [(0, 0), (0, 100)], "the wood and the cards");
     assert_eq!(counted, (4, 0, 2), "the cascade casts the wood and the proxy");
 
-    let preview = FieldPreview { level: None, proxies: true };
+    let preview = FieldPreview { level: None, proxies: true, still: false };
     cull(&mut lists, &CullFrame { preview, ..tier });
     assert_eq!(main_draws(&lists), [(0, 0), (0, 800)], "the wood and the proxy, as cast");
     let cascade = lists.draws[lists.cascades[0].clone()].to_vec();
@@ -747,4 +753,179 @@ fn a_previews_proxies_draw_the_main_view_as_the_cascades_cast_it_and_count_no_ca
     cull(&mut lists, &CullFrame { preview, cascades, ..frame(&camera, settings) });
     assert_eq!(main_draws(&lists), [(0, 0), (0, 800)]);
     assert_eq!((lists.stats.proxy_casters, lists.stats.card_casters), (0, 4));
+}
+
+/// `foliage.wgsl`'s `field_fade_rank`: a pixel's rank in the 4 × 4 ordered dither.
+fn fade_rank(pixel: [u32; 2]) -> u32 {
+    const RANKS: [u32; 16] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
+    RANKS[((pixel[1] % 4) * 4 + pixel[0] % 4) as usize]
+}
+
+/// `foliage.wgsl`'s `field_fade_covers`, operation for operation: whether a draw with fade word `fade`
+/// covers `pixel`.
+fn fade_covers(fade: u32, pixel: [u32; 2]) -> bool {
+    let outgoing = (fade & 0x100) != 0;
+    fade == 0 || ((fade_rank(pixel) < (fade & 0xff)) != outgoing)
+}
+
+#[test]
+fn a_fading_chunks_two_levels_cover_each_pixel_once() {
+    let mut ranks: Vec<u32> = (0..16).map(|at| fade_rank([at % 4, at / 4])).collect();
+    ranks.sort_unstable();
+    assert_eq!(ranks, (0..FADE_RANKS).collect::<Vec<_>>(), "each rank once in a tile");
+    assert_eq!(FADE_OUT, 0x100, "foliage.wgsl's outgoing flag");
+    for step in 1..FADE_RANKS {
+        let (incoming, outgoing) = fade_words(step);
+        let mut shown = 0;
+        for pixel in (0..8).flat_map(|y| (0..8).map(move |x| [x, y])) {
+            let (new, old) = (fade_covers(incoming, pixel), fade_covers(outgoing, pixel));
+            assert!(new != old, "step {step}, pixel {pixel:?}: one level of the two");
+            assert!(fade_covers(0, pixel), "a steady draw covers every pixel");
+            shown += u32::from(new);
+        }
+        assert_eq!(shown, step * 4, "the incoming level's share, {step} of 16 in each of 4 tiles");
+    }
+}
+
+#[test]
+fn the_fades_share_grows_from_its_first_step_to_its_last_over_its_time() {
+    assert_eq!(fade_step(-0.01), None, "before it starts");
+    assert_eq!(fade_step(0.0), Some(1), "its first frame shows some of the incoming level");
+    assert_eq!(fade_step(0.5), Some(8), "half way, half each");
+    assert_eq!(fade_step(0.99), Some(15), "its last still some of the outgoing");
+    assert_eq!(fade_step(1.0), None, "then it's over");
+    let steps: Vec<u32> = (0..100).filter_map(|at| fade_step(f64::from(at) / 100.0)).collect();
+    assert_eq!(steps.len(), 100);
+    assert!(steps.windows(2).all(|pair| pair[0] <= pair[1]), "it never fades back");
+}
+
+#[test]
+fn a_level_switch_crossfades_its_chunk_through_alpha_tested_draws_for_its_time() {
+    let mut lists = lists(&[true], vec![kind(4)]);
+    let settings = FieldSettings::default();
+    let first = settings.level_distances[0] as f32;
+    // Three plants whose nearest point is 3 m inside the first switch from the origin.
+    let plants = chunk_plants(0.0, -(first - 2.0), 3);
+    lists.place([0, 0], &[chunk(0, &plants)]).unwrap();
+    let at = |z: f32| {
+        CameraData::look_at(Vec3::new(0.0, 0.0, z), Vec3::new(0.0, 0.0, z - 1.0), Vec3::Y, 1.0, 1.0, 0.1)
+    };
+    let view = |z: f32, time: f64| CullFrame { time, ..frame(&at(z), settings) };
+    let drawn = |lists: &FieldLists| -> Vec<(u8, Coverage, u32)> {
+        lists.draws[lists.main.clone()]
+            .iter()
+            .map(|draw| (draw.level, draw.coverage, draw.crossfade))
+            .collect()
+    };
+    let steady = |level: u8| vec![(level, Coverage::Opaque, 0)];
+    // Level 0 fading out and 1 fading in, or back, at `step`, finest first.
+    let fading = |step: u32, outward: bool| {
+        let (incoming, outgoing) = fade_words(step);
+        let (zero, one) = if outward { (outgoing, incoming) } else { (incoming, outgoing) };
+        vec![(0, Coverage::AlphaTest, zero), (1, Coverage::AlphaTest, one)]
+    };
+    cull(&mut lists, &view(0.0, 10.0));
+    assert_eq!(drawn(&lists), steady(0), "a steady chunk keeps its opaque variant");
+    // 4 m back, past the switch: level 0 fades out as 1 fades in, both alpha-tested.
+    let start = 10.1;
+    cull(&mut lists, &view(4.0, start));
+    assert_eq!(drawn(&lists), fading(1, true));
+    assert_eq!((lists.stats.chunks_fading, lists.stats.plants_by_level), (1, [0, 3, 0, 0]));
+    cull(&mut lists, &view(4.0, start + CROSSFADE_SECONDS / 2.0));
+    assert_eq!(drawn(&lists), fading(8, true), "half way");
+    let main = &lists.draws[lists.main.clone()];
+    let words: Vec<u32> = main.iter().map(|draw| lists.blocks[draw.block as usize].crossfade).collect();
+    assert_eq!(words, [8 | FADE_OUT, 8], "the blocks carry the words to the shader");
+    assert!(main.iter().all(|draw| draw.plants == 3), "each level draws every plant");
+    cull(&mut lists, &view(4.0, start + CROSSFADE_SECONDS));
+    assert_eq!((drawn(&lists), lists.stats.chunks_fading), (steady(1), 0), "over, steady again");
+
+    // Back within the return share fades back; out again mid-fade fades afresh from the level held.
+    cull(&mut lists, &view(-2.0, 20.0));
+    assert_eq!(drawn(&lists), fading(1, false));
+    cull(&mut lists, &view(4.0, 20.1));
+    assert_eq!(drawn(&lists), fading(1, true));
+
+    // A cut, the tier's crossfade off or a forced level pops.
+    cull(&mut lists, &CullFrame { cut: true, ..view(-2.0, 30.0) });
+    assert_eq!(drawn(&lists), steady(0), "a cut");
+    let pop = FieldSettings { crossfade: false, ..settings };
+    cull(&mut lists, &CullFrame { time: 30.1, ..frame(&at(4.0), pop) });
+    assert_eq!((drawn(&lists), lists.stats.chunks_fading), (steady(1), 0), "crossfade off");
+    let preview = FieldPreview { level: Some(0), proxies: false, still: false };
+    cull(&mut lists, &CullFrame { preview, ..view(4.0, 30.2) });
+    assert_eq!(drawn(&lists), steady(0), "a forced level");
+    // An editor's still view at Auto: its clock stands, so a switch shows its new level steady.
+    let still = FieldPreview { still: true, ..FieldPreview::default() };
+    cull(&mut lists, &CullFrame { preview: still, cut: true, ..view(-2.0, 40.0) });
+    cull(&mut lists, &CullFrame { preview: still, ..view(4.0, 40.0) });
+    assert_eq!((drawn(&lists), lists.stats.chunks_fading), (steady(1), 0), "a still view");
+
+    // Where a fade would take the main view past the cap, it ends: never one level of the two left out.
+    let capped = FieldSettings { max_draws: 1, ..settings };
+    cull(&mut lists, &CullFrame { time: 50.0, ..frame(&at(-2.0), capped) });
+    cull(&mut lists, &CullFrame { time: 50.1, ..frame(&at(4.0), capped) });
+    assert_eq!(drawn(&lists), steady(1), "the new level, steady");
+    let stats = lists.stats;
+    assert_eq!((stats.chunks_fading, stats.fades_over_cap, stats.draws_over_cap), (0, 1, 0));
+    cull(&mut lists, &CullFrame { time: 50.15, ..frame(&at(4.0), capped) });
+    assert_eq!((drawn(&lists), lists.stats.fades_over_cap), (steady(1), 0), "and it stays ended");
+}
+
+#[test]
+fn a_trees_switch_to_its_impostor_crossfades_and_a_clamped_switch_draws_on() {
+    // M6 G2c at its rebase onto W16: a tree of two levels and an impostor, its box a metre round its root.
+    let mut lists = lists(&[true], vec![tree(2)]);
+    let settings = FieldSettings::default();
+    let [_, second, last] = settings.level_distances.map(|distance| distance as f32);
+    let plants = chunk_plants(0.0, 0.0, 1);
+    lists.place([0, 0], &[chunk(0, &plants)]).unwrap();
+    let at = |d: f32| {
+        let z = d + 1.0;
+        CameraData::look_at(Vec3::new(0.0, 0.0, z), Vec3::new(0.0, 0.0, z - 1.0), Vec3::Y, 1.0, 1.0, 0.1)
+    };
+    let view = |d: f32, time: f64| CullFrame { time, ..frame(&at(d), settings) };
+    // Each main-view draw: whether it's the impostor's, its level, coverage and crossfade word.
+    let drawn = |lists: &FieldLists| -> Vec<(bool, u8, Coverage, u32)> {
+        (lists.draws[lists.main.clone()].iter())
+            .map(|draw| (draw.impostor.is_some(), draw.level, draw.coverage, draw.crossfade))
+            .collect()
+    };
+    let mesh = |word: u32| (false, 1, if word == 0 { Coverage::Opaque } else { Coverage::AlphaTest }, word);
+    let impostor = |word: u32| (true, 3, Coverage::AlphaTest, word);
+
+    // Its level 1 and then the tier's level 2 both draw its mesh's last level: no fade between them.
+    cull(&mut lists, &view(second - 5.0, 10.0));
+    assert_eq!(drawn(&lists), [mesh(0)]);
+    cull(&mut lists, &view(second + 5.0, 10.1));
+    assert_eq!((drawn(&lists), lists.stats.chunks_fading), (vec![mesh(0)], 0), "the same level drawn");
+
+    // Past the last switch: its last level fades out as the impostor fades in, the level first.
+    let start = 20.0;
+    cull(&mut lists, &view(last + 5.0, start));
+    let (incoming, outgoing) = fade_words(1);
+    assert_eq!(drawn(&lists), [mesh(outgoing), impostor(incoming)]);
+    assert_eq!(
+        (lists.stats.chunks_fading, lists.stats.impostors, lists.stats.plants_by_level),
+        (1, 1, [0; 4])
+    );
+    cull(&mut lists, &view(last + 5.0, start + CROSSFADE_SECONDS / 2.0));
+    let (incoming, outgoing) = fade_words(8);
+    assert_eq!(drawn(&lists), [mesh(outgoing), impostor(incoming)], "half way");
+    let main = &lists.draws[lists.main.clone()];
+    let words: Vec<u32> = main.iter().map(|draw| lists.blocks[draw.block as usize].crossfade).collect();
+    assert_eq!(words, [8 | FADE_OUT, 8], "the impostor's block carries its word to the shader too");
+    cull(&mut lists, &view(last + 5.0, start + CROSSFADE_SECONDS));
+    assert_eq!((drawn(&lists), lists.stats.chunks_fading), (vec![impostor(0)], 0), "over");
+
+    // Back past the return share: the impostor fades out as the level fades in.
+    cull(&mut lists, &view(last * LEVEL_RETURN - 5.0, 30.0));
+    let (incoming, outgoing) = fade_words(1);
+    assert_eq!(drawn(&lists), [mesh(incoming), impostor(outgoing)]);
+
+    // The tier's crossfade off (both phones): the switch pops.
+    let pop = FieldSettings { crossfade: false, ..settings };
+    cull(&mut lists, &CullFrame { time: 40.0, ..frame(&at(last * LEVEL_RETURN - 5.0), pop) });
+    cull(&mut lists, &CullFrame { time: 40.1, ..frame(&at(last + 5.0), pop) });
+    assert_eq!((drawn(&lists), lists.stats.chunks_fading), (vec![impostor(0)], 0), "a pop");
 }

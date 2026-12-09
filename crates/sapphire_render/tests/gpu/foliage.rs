@@ -16,7 +16,7 @@ use sapphire_assets::material::{
     Material, MaterialDocument, Terminator, Translucency, Wind as WindResponse,
 };
 use sapphire_assets::mesh::{
-    FoliageVertex, MaterialSlot, Mesh, MorphDelta, MorphTarget, PositionFormat, Submesh,
+    FoliageVertex, Lod, MaterialSlot, Mesh, MorphDelta, MorphTarget, PositionFormat, Submesh,
     VERTEX_COLOR_NEUTRAL, Vertex, VertexFlags,
 };
 use sapphire_assets::texture::{Swizzle, Texture, TextureDesc, TextureFormat};
@@ -27,8 +27,8 @@ use sapphire_render::quality::TierTable;
 use sapphire_render::texture::GpuTexture;
 use sapphire_render::{
     AmbientLight, BloomParams, CameraData, ColorGrade, DirectionalLight, FieldChunk, FieldImpostor,
-    FieldInstance, FieldKind, FieldSettings, Fog, FogLayer, FoliageSettings, FramePacketRing, HeightFog,
-    InstanceId, LightKind, LocalLight, MaterialHandle, MeshHandle, MeshInstance, Msaa, PostParams,
+    FieldInstance, FieldKind, FieldPreview, FieldSettings, Fog, FogLayer, FoliageSettings, FramePacketRing,
+    HeightFog, InstanceId, LightKind, LocalLight, MaterialHandle, MeshHandle, MeshInstance, Msaa, PostParams,
     PrepassTargets, RenderError, RenderSettings, Renderer, ShadowSettings, SkyGradient, ToneCurve, ViewData,
     Vignette, Wind, WindField, WindVolume,
 };
@@ -1890,4 +1890,312 @@ fn an_impostor_keeps_its_views_sides_and_turns_its_normals_with_its_yaw_over_a_g
     // shadow tint; three quarters take it to +Z, toward the sun, lit. A wrong yaw sign swaps them.
     let (away, toward) = (brightness[1], brightness[2]);
     assert!(toward > 2.0 * away, "lit toward the sun {toward}, shaded away {away}");
+}
+
+/// How [`fading_square`] draws: the tier's crossfade, its MSAA (×4 with alpha-to-coverage, as the
+/// phones draw cards, or off with the scene prepass), a level forced on every plant, and whether the
+/// outgoing dark level is the nearer square, so that a pixel the outgoing level failed to cut would
+/// hide the incoming one.
+#[derive(Clone, Copy)]
+struct Fading {
+    crossfade: bool,
+    msaa: Msaa,
+    forced: Option<u8>,
+    dark_in_front: bool,
+}
+
+/// What [`fading_square`] drew: its frames, the scene prepass's depth under each without MSAA, and
+/// the last frame's stats.
+struct Faded {
+    frames: Vec<Frame>,
+    depths: Vec<Vec<[u8; 4]>>,
+    stats: sapphire_render::RenderStats,
+}
+
+/// A field plant whose two levels are opaque squares in one material before a grey sky (M6 G2c):
+/// level 0 dark (its vertices fully occluded, so in the shadow tint), level 1 lit, the one a quarter
+/// of a metre nearer than the other (the lit one unless `dark_in_front`), so the prepass's depth
+/// tells them apart and whichever is nearer would hide the other where it failed to cut. Its level
+/// switches at 3 m: the camera
+/// 3.5 m off it at 10 s, then 6 m off from 10.1 s, past the switch. The frames at `times` after that.
+fn fading_square(fading: Fading, times: &[f64]) -> Faded {
+    let off = fading.msaa == Msaa::Off;
+    // Without MSAA, as `Harness::exact`'s: every pixel shaded once at its center.
+    let mut settings = RenderSettings {
+        msaa: fading.msaa,
+        temporal: false,
+        scene_velocity: off,
+        ..RenderSettings::default()
+    };
+    settings.foliage_field.level_distances = [3, 50, 100];
+    settings.foliage_field.crossfade = fading.crossfade;
+    let mut harness = Harness::new(settings);
+    harness.shadow_tint = Vec3::splat(0.3);
+    let grey = Vec3::splat(0.5);
+    harness.sky = SkyGradient { zenith: grey, horizon: grey, ground: grey };
+    let forced = fading.forced.map(|level| FieldPreview { level: Some(level), ..FieldPreview::default() });
+    harness.renderer.set_field_preview(forced);
+    let map = card_map(&harness.gpu, |_, _| 1.0);
+    let leaf = harness.material(&flat(0.8, 0.0, STILL), &[(CARD, &map)]);
+    let data = stored(FoliageVertex { sway: 0.0, bend: 0.0, flutter: 0.0, phase: 0.0, gradient: 0.6 });
+    let (dark_z, lit_z) = if fading.dark_in_front { (0.25, 0.0) } else { (0.0, 0.25) };
+    let mut occluded = square(Vec3::new(0.0, 0.5, dark_z), Vec3::Z, Vec3::X, 0.5);
+    occluded.0.iter_mut().for_each(|vertex| vertex.color = [0; 3]);
+    let lit = square(Vec3::new(0.0, 0.5, lit_z), Vec3::Z, Vec3::X, 0.5);
+    let mut built = mesh(vec![occluded, lit], Some(data));
+    let (parts, vertex_count) = (built.lods[0].submeshes.clone(), built.lods[0].vertex_count);
+    // A level draws its slots as LOD0's do: the lit square at level 1 in the first part's slot.
+    built.lods = vec![
+        Lod { vertex_count, error: 0.0, submeshes: vec![parts[0]] },
+        Lod { vertex_count, error: 0.01, submeshes: vec![Submesh { material: 0, ..parts[1] }] },
+    ];
+    let square = harness.mesh(&built, &[leaf, leaf]);
+    let kind = FieldKind { mesh: square, casts_shadows: false, ring_grass: false, impostor: None };
+    harness.renderer.set_field_kinds(&[kind]).expect("kinds");
+    let plants = [FieldInstance::new(Vec3::ZERO, 0, 127, 0, 0)];
+    let chunk = FieldChunk { kind: 0, roots_min: Vec3::ZERO, roots_max: Vec3::ZERO, instances: &plants };
+    harness.renderer.place_field_cell([0, 0], &[chunk]).expect("a cell");
+    let at = |z: f32| {
+        CameraData::look_at(Vec3::new(0.0, 0.5, z), Vec3::new(0.0, 0.5, 0.0), Vec3::Y, 0.9, 1.0, 0.05)
+    };
+    (harness.camera, harness.time_seconds) = (at(3.5), 10.0);
+    harness.render();
+    harness.camera = at(6.0);
+    let (mut frames, mut depths) = (Vec::new(), Vec::new());
+    for &time in times {
+        harness.time_seconds = time;
+        if off {
+            let readback = Readback::new(&harness.gpu, (SIDE, SIDE), 4);
+            let reads: [Read<'_>; 1] = [(|t| t.depth, &readback)];
+            frames.push(harness.render_reading(&reads));
+            depths.push(readback.texels(&harness.gpu));
+        } else {
+            frames.push(harness.render());
+        }
+    }
+    Faded { frames, depths, stats: harness.renderer.stats() }
+}
+
+/// A crossfading chunk's frame half way through its fade, against its two levels drawn steady:
+/// each pixel's level (1 for the incoming lit one, 0 for the dark one, `None` where both draw it
+/// alike), and how many pixels are neither's.
+fn fade_levels(half: &Frame, light: &Frame, dark: &Frame) -> (Vec<Option<u8>>, u32) {
+    let mut neither = 0;
+    let levels = (0..(SIDE * SIDE) as usize)
+        .map(|at| {
+            let pixel = half.pixels[at];
+            match (pixel == light.pixels[at], pixel == dark.pixels[at]) {
+                (true, true) => None,
+                (true, false) => Some(1),
+                (false, true) => Some(0),
+                (false, false) => {
+                    neither += 1;
+                    None
+                }
+            }
+        })
+        .collect();
+    (levels, neither)
+}
+
+/// The incoming level's share of the pixels a fade's frame gives one level, and how many those are.
+fn lit_share(levels: &[Option<u8>]) -> (f32, usize) {
+    let given: Vec<u8> = levels.iter().flatten().copied().collect();
+    (given.iter().filter(|&&level| level == 1).count() as f32 / given.len().max(1) as f32, given.len())
+}
+
+/// A crossfading field chunk's two levels cover each pixel once, in the main pass and the scene
+/// prepass (M6 G2c, G2c's row): half way through its fade, before a grey sky, every pixel is the
+/// dark level's or the lit level's as each draws it steady, never the sky through a hole, black or
+/// a blend, half of them each; the prepass's depth under each pixel is its own level's alone; and
+/// once the fade is over the frame is the switch's at once.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_crossfading_field_chunks_two_levels_cover_each_pixel_once() {
+    // Each level in front in turn: a pixel either level failed to cut would hide the other there.
+    for dark_in_front in [false, true] {
+        crossfade_without_msaa(dark_in_front);
+    }
+}
+
+fn crossfade_without_msaa(dark_in_front: bool) {
+    let (half, over) = (10.1 + 0.125, 10.1 + 0.25);
+    let pop = Fading { crossfade: false, msaa: Msaa::Off, forced: None, dark_in_front };
+    let popped = fading_square(pop, &[10.1]);
+    assert_eq!(popped.stats.foliage_field.chunks_fading, 0, "{:?}", popped.stats.foliage_field);
+    let dark = fading_square(Fading { forced: Some(0), ..pop }, &[10.1]);
+    let faded = fading_square(Fading { crossfade: true, ..pop }, &[10.1, half, over]);
+    let counters = faded.stats.foliage_field;
+    assert_eq!((counters.chunks_fading, counters.draws), (0, 1), "over: {counters:?}");
+    let counters = fading_square(Fading { crossfade: true, ..pop }, &[10.1, half]).stats.foliage_field;
+    assert_eq!((counters.chunks_fading, counters.draws), (1, 2), "two levels, alpha-tested: {counters:?}");
+
+    let (light, dark_frame, frame) = (&popped.frames[0], &dark.frames[0], &faded.frames[1]);
+    let sky = light.pixels[0];
+    // The dark level differs from the sky and the lit level wherever it draws, so a hole through it
+    // can't pass as it.
+    let apart = (0..frame.pixels.len())
+        .filter(|&at| dark_frame.pixels[at] != sky && light.pixels[at] != dark_frame.pixels[at])
+        .count();
+    assert!(apart > 400, "the levels draw apart from the sky and each other: {apart}");
+    let (levels, neither) = fade_levels(frame, light, dark_frame);
+    let (share, given) = lit_share(&levels);
+    eprintln!(
+        "main pass, dark in front {dark_in_front}: {given} px given a level, {share} lit, {neither} neither"
+    );
+    assert_eq!(neither, 0, "each pixel one level's, never the sky, black or a blend");
+    assert!(given > 400, "the squares are drawn: {given}");
+    // Step 8 of 16: half of each 4 × 4 tile, give or take the squares' edge tiles.
+    assert!((0.45..=0.55).contains(&share), "the incoming level's share {share}");
+
+    // The scene prepass cuts as the main pass does: each pixel's depth is its level's alone.
+    let (light_depth, dark_depth, depths) = (&popped.depths[0], &dark.depths[0], &faded.depths[1]);
+    let mut wrong = 0;
+    for (at, level) in levels.iter().enumerate() {
+        let expected = match level {
+            Some(1) => light_depth[at],
+            Some(_) => dark_depth[at],
+            None => continue,
+        };
+        wrong += u32::from(depths[at] != expected);
+    }
+    assert_eq!(wrong, 0, "the prepass's depth under each pixel is its own level's");
+    assert_eq!(faded.frames[2].pixels, light.pixels, "once over, the switch's frame");
+    assert_eq!(faded.depths[2], *light_depth, "and its depth");
+}
+
+/// The same under MSAA ×4 with alpha-to-coverage, as the phones draw cards (`fs_foliage_coverage`):
+/// half way through, every pixel is one level's as it resolves steady, edges included, never the
+/// grey sky through a hole, black or both levels' samples at once.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_crossfade_covers_each_pixel_once_under_alpha_to_coverage() {
+    for dark_in_front in [false, true] {
+        let pop = Fading { crossfade: false, msaa: Msaa::X4, forced: None, dark_in_front };
+        let light = fading_square(pop, &[10.1]).frames.remove(0);
+        let dark = fading_square(Fading { forced: Some(0), ..pop }, &[10.1]).frames.remove(0);
+        let mid = fading_square(Fading { crossfade: true, ..pop }, &[10.1, 10.1 + 0.125]);
+        let counters = mid.stats.foliage_field;
+        assert_eq!((counters.chunks_fading, counters.draws), (1, 2), "{counters:?}");
+        let (levels, neither) = fade_levels(&mid.frames[1], &light, &dark);
+        let (share, given) = lit_share(&levels);
+        eprintln!(
+            "alpha-to-coverage, dark in front {dark_in_front}: {given} px given a level, {share} lit, {neither} neither"
+        );
+        assert_eq!(neither, 0, "each pixel one level's, never the sky, black or a blend");
+        assert!(given > 400, "the squares are drawn: {given}");
+        assert!((0.45..=0.55).contains(&share), "the incoming level's share {share}");
+    }
+}
+
+/// How [`fading_impostor`] draws: the tier's crossfade, and whether it draws impostors at all.
+#[derive(Clone, Copy)]
+struct ImpostorFade {
+    crossfade: bool,
+    impostors: bool,
+}
+
+/// A field tree with an impostor atlas whose one level is a lit square before a dark one half a metre
+/// behind it, over a grey sky (M6 G2c at its rebase onto W16): its impostor's card, a green disc a cell
+/// wide, stands between the two, at the centre of the sphere around the mesh, facing the eye. The tier's
+/// levels switch at 1, 2 and 3 m, so the camera 3.5 m off it at 10 s draws the mesh, and 6 m off from
+/// 10.1 s draws the impostor, past the last switch. The frames at `times`, and the last one's field
+/// stats.
+fn fading_impostor(arm: ImpostorFade, times: &[f64]) -> (Vec<Frame>, sapphire_render::FieldStats) {
+    let mut settings = RenderSettings { msaa: Msaa::Off, temporal: false, ..RenderSettings::default() };
+    settings.foliage_field.level_distances = [1, 2, 3];
+    settings.foliage_field.crossfade = arm.crossfade;
+    settings.foliage_field.impostors = arm.impostors;
+    let mut harness = Harness::new(settings);
+    harness.shadow_tint = Vec3::splat(0.3);
+    let grey = Vec3::splat(0.5);
+    harness.sky = SkyGradient { zenith: grey, horizon: grey, ground: grey };
+    let map = card_map(&harness.gpu, |_, _| 1.0);
+    let leaf = harness.material(&flat(0.8, 0.0, STILL), &[(CARD, &map)]);
+    let data = stored(FoliageVertex { sway: 0.0, bend: 0.0, flutter: 0.0, phase: 0.0, gradient: 0.6 });
+    let lit = square(Vec3::new(0.0, 0.5, 0.25), Vec3::Z, Vec3::X, 0.5);
+    let mut behind = square(Vec3::new(0.0, 0.5, -0.25), Vec3::Z, Vec3::X, 0.5);
+    behind.0.iter_mut().for_each(|vertex| vertex.color = [0; 3]);
+    let tree = harness.mesh(&mesh(vec![lit, behind], Some(data)), &[leaf, leaf]);
+    let side = 48;
+    let disc = |u: f32, v: f32| {
+        let (x, y) = ((u * 12.0).fract() - 0.5, (v * 12.0).fract() - 0.5);
+        x * x + y * y < 0.2
+    };
+    let albedo =
+        half_texture(&harness.gpu, side, |u, v| if disc(u, v) { [0.1, 0.6, 0.1, 1.0] } else { [0.0; 4] });
+    let surface = half_texture(&harness.gpu, side, |_, _| [0.5, 0.5, 1.0, 0.5]);
+    let impostor = Some(FieldImpostor {
+        albedo: albedo.view().clone(),
+        surface: surface.view().clone(),
+        size: side,
+        bytes: albedo.bytes() + surface.bytes(),
+    });
+    let kinds = [FieldKind { mesh: tree, casts_shadows: false, ring_grass: false, impostor }];
+    harness.renderer.set_field_kinds(&kinds).expect("kinds");
+    let plants = [FieldInstance::new(Vec3::ZERO, 0, 127, 0, 0)];
+    let chunk = FieldChunk { kind: 0, roots_min: Vec3::ZERO, roots_max: Vec3::ZERO, instances: &plants };
+    harness.renderer.place_field_cell([0, 0], &[chunk]).expect("a cell");
+    let at = |z: f32| {
+        CameraData::look_at(Vec3::new(0.0, 0.5, z), Vec3::new(0.0, 0.5, 0.0), Vec3::Y, 0.5, 1.0, 0.05)
+    };
+    (harness.camera, harness.time_seconds) = (at(3.5), 10.0);
+    harness.render();
+    harness.camera = at(6.0);
+    let mut frames = Vec::new();
+    for &time in times {
+        harness.time_seconds = time;
+        frames.push(harness.render());
+    }
+    (frames, harness.renderer.stats().foliage_field)
+}
+
+/// A tree's switch from its last level to its impostor crossfades on a tier whose crossfade is on (M6
+/// G2c at its rebase onto W16, the desktops'): half way through, each pixel is the level's or the
+/// impostor's as each draws it steady, never the sky through a hole, black or a blend. Where the level's
+/// lit square stands in front of the impostor's card, half of the square's pixels show the card: so
+/// the outgoing level cuts, and a switch that popped would show only the card there. Where the card
+/// stands over the sky, half its pixels are the sky, so the incoming impostor cuts too. Once over, the
+/// frame is the pop's.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_trees_switch_to_its_impostor_crossfades_and_both_cut() {
+    let (half, over) = (10.1 + 0.125, 10.1 + 0.25);
+    let times = [10.1, half, over];
+    let (cards, popped) = fading_impostor(ImpostorFade { crossfade: false, impostors: true }, &times);
+    assert_eq!((popped.impostor_draws, popped.chunks_fading), (1, 0), "{popped:?}");
+    let (levels, steady) = fading_impostor(ImpostorFade { crossfade: false, impostors: false }, &times);
+    assert_eq!((steady.impostor_draws, steady.chunks_fading), (0, 0), "{steady:?}");
+    let (faded, ended) = fading_impostor(ImpostorFade { crossfade: true, impostors: true }, &times);
+    assert_eq!((ended.impostor_draws, ended.chunks_fading), (1, 0), "over: {ended:?}");
+    let (_, mid) = fading_impostor(ImpostorFade { crossfade: true, impostors: true }, &times[..2]);
+    assert_eq!((mid.impostor_draws, mid.chunks_fading), (1, 1), "both drawn half way: {mid:?}");
+    assert_eq!(faded[2].pixels, cards[2].pixels, "once over, the pop's frame");
+
+    let (card, level, frame) = (&cards[1], &levels[1], &faded[1]);
+    let sky = level.pixels[0];
+    // Each pixel the two steady frames differ at: the impostor's (true) or the level's (false).
+    let (mut in_front, mut over_sky, mut neither) = ((0, 0), (0, 0), 0);
+    for at in 0..frame.pixels.len() {
+        let (pixel, steady_card, steady_level) = (frame.pixels[at], card.pixels[at], level.pixels[at]);
+        if steady_card == steady_level {
+            neither += u32::from(pixel != steady_card);
+            continue;
+        }
+        let tally = if steady_level == sky { &mut over_sky } else { &mut in_front };
+        match (pixel == steady_card, pixel == steady_level) {
+            (true, false) => tally.0 += 1,
+            (false, true) => tally.1 += 1,
+            _ => neither += 1,
+        }
+    }
+    eprintln!(
+        "impostor switch: square {in_front:?} (card, level), over the sky {over_sky:?}, {neither} neither"
+    );
+    assert_eq!(neither, 0, "each pixel the level's or the impostor's, never a hole, black or a blend");
+    let share = |(card, level): (u32, u32)| card as f32 / (card + level).max(1) as f32;
+    assert!(in_front.0 + in_front.1 > 200 && over_sky.0 + over_sky.1 > 100, "{in_front:?} {over_sky:?}");
+    // Step 8 of 16: the impostor takes half of each 4 × 4 tile, give or take the edges' tiles.
+    assert!((0.4..=0.6).contains(&share(in_front)), "the outgoing level cuts: {in_front:?}");
+    assert!((0.4..=0.6).contains(&share(over_sky)), "the incoming impostor cuts: {over_sky:?}");
 }

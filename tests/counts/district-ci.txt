@@ -101,8 +101,10 @@ desktop-high-dusk | field caster draws | not exercised
 desktop-high-dusk | field caster draws over the cap | not exercised
 desktop-high-dusk | field chunks culled | not exercised
 desktop-high-dusk | field chunks drawn | not exercised
+desktop-high-dusk | field chunks fading | not exercised
 desktop-high-dusk | field draws | not exercised
 desktop-high-dusk | field draws over the cap | not exercised
+desktop-high-dusk | field fades over the cap | not exercised
 desktop-high-dusk | field plants at level 0 | not exercised
 desktop-high-dusk | field plants at level 1 | not exercised
 desktop-high-dusk | field plants at level 2 | not exercised
@@ -413,8 +415,10 @@ desktop-high-night | field caster draws | not exercised
 desktop-high-night | field caster draws over the cap | not exercised
 desktop-high-night | field chunks culled | not exercised
 desktop-high-night | field chunks drawn | not exercised
+desktop-high-night | field chunks fading | not exercised
 desktop-high-night | field draws | not exercised
 desktop-high-night | field draws over the cap | not exercised
+desktop-high-night | field fades over the cap | not exercised
 desktop-high-night | field plants at level 0 | not exercised
 desktop-high-night | field plants at level 1 | not exercised
 desktop-high-night | field plants at level 2 | not exercised
@@ -725,8 +729,10 @@ desktop-low-dusk | field caster draws | not exercised
 desktop-low-dusk | field caster draws over the cap | not exercised
 desktop-low-dusk | field chunks culled | not exercised
 desktop-low-dusk | field chunks drawn | not exercised
+desktop-low-dusk | field chunks fading | not exercised
 desktop-low-dusk | field draws | not exercised
 desktop-low-dusk | field draws over the cap | not exercised
+desktop-low-dusk | field fades over the cap | not exercised
 desktop-low-dusk | field plants at level 0 | not exercised
 desktop-low-dusk | field plants at level 1 | not exercised
 desktop-low-dusk | field plants at level 2 | not exercised
@@ -1037,8 +1043,10 @@ desktop-low-night | field caster draws | not exercised
 desktop-low-night | field caster draws over the cap | not exercised
 desktop-low-night | field chunks culled | not exercised
 desktop-low-night | field chunks drawn | not exercised
+desktop-low-night | field chunks fading | not exercised
 desktop-low-night | field draws | not exercised
 desktop-low-night | field draws over the cap | not exercised
+desktop-low-night | field fades over the cap | not exercised
 desktop-low-night | field plants at level 0 | not exercised
 desktop-low-night | field plants at level 1 | not exercised
 desktop-low-night | field plants at level 2 | not exercised
@@ -1349,8 +1357,10 @@ mobile-high-dusk | field caster draws | not exercised
 mobile-high-dusk | field caster draws over the cap | not exercised
 mobile-high-dusk | field chunks culled | not exercised
 mobile-high-dusk | field chunks drawn | not exercised
+mobile-high-dusk | field chunks fading | not exercised
 mobile-high-dusk | field draws | not exercised
 mobile-high-dusk | field draws over the cap | not exercised
+mobile-high-dusk | field fades over the cap | not exercised
 mobile-high-dusk | field plants at level 0 | not exercised
 mobile-high-dusk | field plants at level 1 | not exercised
 mobile-high-dusk | field plants at level 2 | not exercised
@@ -1661,8 +1671,10 @@ mobile-high-night | field caster draws | not exercised
 mobile-high-night | field caster draws over the cap | not exercised
 mobile-high-night | field chunks culled | not exercised
 mobile-high-night | field chunks drawn | not exercised
+mobile-high-night | field chunks fading | not exercised
 mobile-high-night | field draws | not exercised
 mobile-high-night | field draws over the cap | not exercised
+mobile-high-night | field fades over the cap | not exercised
 mobile-high-night | field plants at level 0 | not exercised
 mobile-high-night | field plants at level 1 | not exercised
 mobile-high-night | field plants at level 2 | not exercised
@@ -1973,8 +1985,10 @@ mobile-low-dusk | field caster draws | not exercised
 mobile-low-dusk | field caster draws over the cap | not exercised
 mobile-low-dusk | field chunks culled | not exercised
 mobile-low-dusk | field chunks drawn | not exercised
+mobile-low-dusk | field chunks fading | not exercised
 mobile-low-dusk | field draws | not exercised
 mobile-low-dusk | field draws over the cap | not exercised
+mobile-low-dusk | field fades over the cap | not exercised
 mobile-low-dusk | field plants at level 0 | not exercised
 mobile-low-dusk | field plants at level 1 | not exercised
 mobile-low-dusk | field plants at level 2 | not exercised
@@ -2285,8 +2299,10 @@ mobile-low-night | field caster draws | not exercised
 mobile-low-night | field caster draws over the cap | not exercised
 mobile-low-night | field chunks culled | not exercised
 mobile-low-night | field chunks drawn | not exercised
+mobile-low-night | field chunks fading | not exercised
 mobile-low-night | field draws | not exercised
 mobile-low-night | field draws over the cap | not exercised
+mobile-low-night | field fades over the cap | not exercised
 mobile-low-night | field plants at level 0 | not exercised
 mobile-low-night | field plants at level 1 | not exercised
 mobile-low-night | field plants at level 2 | not exercised
@@ -2597,8 +2613,10 @@ nature-desktop-high-dusk | field caster draws | p50 0 p95 0 worst 6 total 30
 nature-desktop-high-dusk | field caster draws over the cap | not exercised
 nature-desktop-high-dusk | field chunks culled | p50 280 p95 653 worst 746 total 339215
 nature-desktop-high-dusk | field chunks drawn | not exercised
+nature-desktop-high-dusk | field chunks fading | not exercised
 nature-desktop-high-dusk | field draws | not exercised
 nature-desktop-high-dusk | field draws over the cap | not exercised
+nature-desktop-high-dusk | field fades over the cap | not exercised
 nature-desktop-high-dusk | field plants at level 0 | not exercised
 nature-desktop-high-dusk | field plants at level 1 | not exercised
 nature-desktop-high-dusk | field plants at level 2 | not exercised
@@ -2909,8 +2927,10 @@ nature-desktop-low-dusk | field caster draws | p50 0 p95 0 worst 2 total 8
 nature-desktop-low-dusk | field caster draws over the cap | not exercised
 nature-desktop-low-dusk | field chunks culled | p50 280 p95 653 worst 746 total 339215
 nature-desktop-low-dusk | field chunks drawn | not exercised
+nature-desktop-low-dusk | field chunks fading | not exercised
 nature-desktop-low-dusk | field draws | not exercised
 nature-desktop-low-dusk | field draws over the cap | not exercised
+nature-desktop-low-dusk | field fades over the cap | not exercised
 nature-desktop-low-dusk | field plants at level 0 | not exercised
 nature-desktop-low-dusk | field plants at level 1 | not exercised
 nature-desktop-low-dusk | field plants at level 2 | not exercised
@@ -3221,8 +3241,10 @@ nature-mobile-high-dusk | field caster draws | not exercised
 nature-mobile-high-dusk | field caster draws over the cap | not exercised
 nature-mobile-high-dusk | field chunks culled | not exercised
 nature-mobile-high-dusk | field chunks drawn | not exercised
+nature-mobile-high-dusk | field chunks fading | not exercised
 nature-mobile-high-dusk | field draws | not exercised
 nature-mobile-high-dusk | field draws over the cap | not exercised
+nature-mobile-high-dusk | field fades over the cap | not exercised
 nature-mobile-high-dusk | field plants at level 0 | not exercised
 nature-mobile-high-dusk | field plants at level 1 | not exercised
 nature-mobile-high-dusk | field plants at level 2 | not exercised
@@ -3533,8 +3555,10 @@ nature-mobile-low-dusk | field caster draws | not exercised
 nature-mobile-low-dusk | field caster draws over the cap | not exercised
 nature-mobile-low-dusk | field chunks culled | not exercised
 nature-mobile-low-dusk | field chunks drawn | not exercised
+nature-mobile-low-dusk | field chunks fading | not exercised
 nature-mobile-low-dusk | field draws | not exercised
 nature-mobile-low-dusk | field draws over the cap | not exercised
+nature-mobile-low-dusk | field fades over the cap | not exercised
 nature-mobile-low-dusk | field plants at level 0 | not exercised
 nature-mobile-low-dusk | field plants at level 1 | not exercised
 nature-mobile-low-dusk | field plants at level 2 | not exercised

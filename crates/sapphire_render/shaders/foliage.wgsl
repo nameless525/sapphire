@@ -98,6 +98,9 @@ override FOLIAGE_WIND_LEVELS: u32 = 3u;
 // 1 at each vertex, 2 at the plant's root.
 override FOLIAGE_LOCAL_AIR: u32 = 0u;
 override FOLIAGE_TRANSLUCENCY: bool = true;
+// The foliage field's pipelines (M6 G2c), its main pass's, its prepass's and its impostors': only they read a
+// draw's crossfade word (`field_fade_covers`), so the entities' variants keep no discard of it.
+override FOLIAGE_FIELD: bool = false;
 // The ambient terms beyond the hemisphere, as the environment shader's (M1 W5,
 // `ambient::override_constant`): a probe grid, read per vertex on the tiers that say so, and the
 // tier's capsule AO and GTAO. Pipelines without them compile to the shader as it was without
@@ -148,6 +151,9 @@ struct FoliageVaryings {
     // With the grid read per vertex (M1 W5): its irradiance along the vertex's volume normal (rgb)
     // and how much it speaks for the vertex (a). Zero otherwise.
     @location(7) probe: vec4<f32>,
+    // A field draw's crossfade word (M6 G2c, `field_fade_covers`): 0, as every entity's, but for a
+    // crossfading chunk's levels.
+    @location(8) @interpolate(flat) crossfade: u32,
 }
 
 // How far the wind `state` moves a vertex at world position `position` (before wind), of an
@@ -466,19 +472,38 @@ fn shade_foliage(in: FoliageVaryings) -> FoliageShade {
     return shaded;
 }
 
-// Opaque foliage, and alpha-tested foliage without MSAA: discards below the cutoff. Scene color's
-// alpha is 1, the world's.
+// A pixel's rank in a 4 × 4 ordered dither (Bayer's), 0 to 15: `foliage_field`'s tests mirror it.
+fn field_fade_rank(pixel: vec2<u32>) -> u32 {
+    let ranks = array<u32, 16>(0u, 8u, 2u, 10u, 12u, 4u, 14u, 6u, 3u, 11u, 1u, 9u, 15u, 7u, 13u, 5u);
+    return ranks[(pixel.y % 4u) * 4u + pixel.x % 4u];
+}
+
+// Whether a field draw with crossfade word `crossfade` covers `pixel` (M6 G2c,
+// `foliage_field::fade_words`): a steady draw (0) every pixel; a crossfading chunk's incoming level the
+// ranks below its step (bits 0 to 7), and its outgoing level (bit 8 set) the rest, so the two cover each
+// pixel once. Only the field's pipelines read the word (`FOLIAGE_FIELD`), and only their alpha-tested
+// variants can discard, so the opaque variants keep their hidden-surface removal.
+fn field_fade_covers(crossfade: u32, pixel: vec2<u32>) -> bool {
+    let outgoing = (crossfade & 0x100u) != 0u;
+    return !FOLIAGE_FIELD || crossfade == 0u || ((field_fade_rank(pixel) < (crossfade & 0xffu)) != outgoing);
+}
+
+// Opaque foliage, and alpha-tested foliage without MSAA: cuts below the cutoff, and where a field draw's
+// crossfade leaves the pixel to its other level, at its one exit. Scene color's alpha is 1, the world's.
 @fragment
 fn fs_foliage(in: FoliageVaryings) -> @location(0) vec4<f32> {
     let shaded = shade_foliage(in);
-    if PERMUTATION_ALPHA_TEST && shaded.alpha < foliage_materials[in.material].shading.x {
+    let pixel = vec2<u32>(in.clip_position.xy);
+    let kept = shaded.alpha >= foliage_materials[in.material].shading.x && field_fade_covers(in.crossfade, pixel);
+    // A counted run's pixels carry their grid lookup's path in alpha (M6 E3, `measure.wgsl`).
+    var color = vec4<f32>(shaded.color, 1.0);
+    if MEASURE_PROBE_PATHS {
+        color.a = 1.0 + f32(probe_lookup_path);
+    }
+    if PERMUTATION_ALPHA_TEST && !kept {
         discard;
     }
-    // A counted run's pixels carry their grid lookup's path in alpha (M6 E3, `measure.wgsl`).
-    if MEASURE_PROBE_PATHS {
-        return vec4<f32>(shaded.color, 1.0 + f32(probe_lookup_path));
-    }
-    return vec4<f32>(shaded.color, 1.0);
+    return color;
 }
 
 struct FoliageCoverage {
@@ -515,13 +540,19 @@ fn coverage_mask(coverage: f32, samples: u32, pixel: vec2<u32>, card: u32) -> u3
 
 // Alpha-tested foliage under MSAA (the tier's `alpha_to_coverage`): alpha-to-coverage through the
 // sample mask (`coverage_mask`), so a card's edge covers the share of the pixel it covers and
-// resolves smoothly.
+// resolves smoothly. A field draw's crossfade cuts whole pixels, as without MSAA, at its one exit.
 @fragment
 fn fs_foliage_coverage(in: FoliageVaryings) -> FoliageCoverage {
     let shaded = shade_foliage(in);
+    let pixel = vec2<u32>(in.clip_position.xy);
     var out: FoliageCoverage;
     out.color = vec4<f32>(shaded.color, 1.0);
-    out.mask = coverage_mask(shaded.coverage, FOLIAGE_SAMPLES, vec2<u32>(in.clip_position.xy), in.card);
+    out.mask = coverage_mask(shaded.coverage, FOLIAGE_SAMPLES, pixel, in.card);
+    let kept = field_fade_covers(in.crossfade, pixel);
+    // Only a field draw's crossfade cuts here, so the entities' variants keep no discard.
+    if PERMUTATION_ALPHA_TEST && FOLIAGE_FIELD && !kept {
+        discard;
+    }
     return out;
 }
 
@@ -533,6 +564,8 @@ struct FoliagePrepassVaryings {
     @location(2) previous: vec4<f32>,
     @location(3) uv: vec2<f32>,
     @location(4) @interpolate(flat) material: u32,
+    // A field draw's crossfade word, as the main pass's (`FoliageVaryings::crossfade`).
+    @location(5) @interpolate(flat) crossfade: u32,
 }
 
 // The scene prepass (prepass.wgsl's, for foliage): depth, normals and velocity, the wind included
@@ -585,7 +618,9 @@ fn foliage_covered(material: u32, uv: vec2<f32>) -> bool {
 fn fs_foliage_prepass(in: FoliagePrepassVaryings) -> ScenePrepassTargets {
     let covered = foliage_covered(in.material, in.uv);
     let targets = scene_prepass_targets(ScenePrepassVaryings(in.clip_position, in.world_normal, in.current, in.previous));
-    if PERMUTATION_ALPHA_TEST && !covered {
+    // The main pass's cut: below the cutoff, or the pixel a field draw's crossfade leaves to its other level.
+    let kept = covered && field_fade_covers(in.crossfade, vec2<u32>(in.clip_position.xy));
+    if PERMUTATION_ALPHA_TEST && !kept {
         discard;
     }
     return targets;
@@ -658,6 +693,8 @@ struct FieldDraw {
     // and how far inside its edge the blades start to shrink (`foliage_field::GRASS_FADE`).
     ring: f32,
     fade: f32,
+    // 0, or a crossfading chunk's level's crossfade word (`field_fade_covers`).
+    crossfade: u32,
 }
 
 // The share of a grass plant standing at `root` (M6 W15a): 1 short of the ring's last band, falling
@@ -783,6 +820,7 @@ fn vs_foliage_field(
     // Its chunk's light list, where an entity's slot names its own (M6 G2d).
     out.instance = run.z;
     out.card = index;
+    out.crossfade = field_draw.crossfade;
     if AMBIENT_PROBES && AMBIENT_PROBES_PER_VERTEX {
         let normal = safe_normalize(out.world_normal);
         let grid = grid_lookup(world, normal, safe_normalize(view.position.xyz - world));
@@ -828,6 +866,7 @@ fn vs_foliage_field_prepass(
     out.world_normal = field_normal_from_object(world_from_object) * vertex.normal;
     out.uv = vertex.uv;
     out.material = draw.material;
+    out.crossfade = field_draw.crossfade;
     return out;
 }
 
@@ -886,6 +925,9 @@ struct ImpostorVaryings {
     // The plant's yaw's cosine and sine, the frame's radius in metres and a view's share of the atlas's side.
     @location(3) @interpolate(flat) yaw: vec4<f32>,
     @location(4) @interpolate(flat) material: u32,
+    // Its draw's crossfade word (M6 G2c, `field_fade_covers`): a fade from the tree's last level to its
+    // impostor, or back.
+    @location(5) @interpolate(flat) crossfade: u32,
 }
 
 // A view's screen axes, right (level) and up, looking along `-direction`
@@ -955,6 +997,7 @@ fn vs_foliage_impostor(
     out.eye = impostor_unturn(to_eye, yaw);
     out.yaw = vec4<f32>(yaw, radius * scale, field_draw.position_scale.y);
     out.material = field_draw.material;
+    out.crossfade = field_draw.crossfade;
     return out;
 }
 
@@ -1033,7 +1076,10 @@ fn fs_foliage_impostor(in: ImpostorVaryings) -> @location(0) vec4<f32> {
         let away = saturate(0.5 - 0.5 * n_dot_l);
         color += frame.sun_radiance.rgb * translucency.rgb * (through * away * 0.6 * shadow);
     }
-    if coverage < IMPOSTOR_CUTOFF {
+    // Cut where the atlas covers nothing, and where a crossfade leaves the pixel to the tree's last level, at
+    // its one exit.
+    let kept = coverage >= IMPOSTOR_CUTOFF && field_fade_covers(in.crossfade, vec2<u32>(in.clip_position.xy));
+    if !kept {
         discard;
     }
     return vec4<f32>(fogged(color, position, 1.0), 1.0);

@@ -2271,6 +2271,38 @@
                 rows: ["gpu frame", "gpu main", "render", "main draws", "main triangles"],
                 settles: [],
             ),
+            // G2c: the field's level crossfade against popping, on `nature-forest`'s walk into the forest
+            // (its trees, cover and grass in the field, switching levels at the tier's distances as the
+            // camera walks). `crossfade` (`--field-crossfade on`) fades on every tier, the phones' included,
+            // which pop by default (the count arm below turned them off: their walk is past their cap on
+            // every frame, and the crossfade leaves out more); `pop` (`--field-crossfade off`, `dev` builds
+            // alone) switches at once, as before G2c. `field chunks fading` says how many chunks each frame
+            // drew at two levels, alpha-tested, and `field fades over the cap` how many fades ended because
+            // the tier's cap would have left out a fading draw (it never parts a fade's two levels); `field
+            // draws` and `field draws over the cap` are the main view's, `gpu prepasses` the scene prepass's
+            // (it cuts as the main pass does). The kill line (G2c's row): the crossfade over 0.1 ms of
+            // Desktop-High's `gpu main` or 0.05 ms of Mobile-Low's, or more `field draws over the cap` than
+            // `pop` on a tier; it then ships off on that tier, and the switch pops.
+            (
+                name: "field-crossfade",
+                about: "the forest walk with the foliage field's level switches crossfaded by dither against popping",
+                args: [
+                    "--zone", "nature", "--zone-walk", "forest", "--time-of-day", "19.75", "--no-hot-reload",
+                    "--live-link", "off",
+                ],
+                tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
+                frames: Count(3800),
+                read: [Gpu, Counts],
+                variants: [
+                    (name: "crossfade", args: ["--field-crossfade", "on"]),
+                    (name: "pop", args: ["--field-crossfade", "off"]),
+                ],
+                rows: [
+                    "gpu frame", "gpu main", "gpu prepasses", "main draws", "field draws", "field draws over the cap",
+                    "field chunks fading", "field fades over the cap",
+                ],
+                settles: ["G2c"],
+            ),
         ],
     ),
 )

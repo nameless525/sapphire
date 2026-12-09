@@ -867,7 +867,7 @@ const GROUPS: [&str; 24] = [
 /// the water's (M6 W3b, its waves M6 H1a, the sea's grid M6 H1b, running water M6 H3b), the foliage field's (M6 G2a)
 /// with the zone's cells on their way to it (M6 G2b), its trees' casters (M6 G3) and its grass ring (M6 W15a), a
 /// zone's terrain's (M6 W13a), the fog's volumes (M6 V2) and eye adaptation's (M6 V4).
-pub(crate) static COUNT_ROWS: [CountRow; 322] = [
+pub(crate) static COUNT_ROWS: [CountRow; 324] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -1303,6 +1303,10 @@ pub(crate) static COUNT_ROWS: [CountRow; 322] = [
     // 0.3 ms on Desktop-Low) is the CPU table's `field cull`.
     row(FOLIAGE_FIELD, "field chunks culled", |c| u64::from(c.foliage_field.chunks_culled)),
     row(FOLIAGE_FIELD, "field chunks drawn", |c| u64::from(c.foliage_field.chunks_drawn)),
+    // M6 G2c: of those, the chunks crossfading between two levels, each drawn at both, and the fades ended
+    // because the tier's cap would have left out a fading draw.
+    row(FOLIAGE_FIELD, "field chunks fading", |c| u64::from(c.foliage_field.chunks_fading)),
+    row(FOLIAGE_FIELD, "field fades over the cap", |c| u64::from(c.foliage_field.fades_over_cap)),
     row(FOLIAGE_FIELD, "field plants at level 0", |c| u64::from(c.foliage_field.plants_by_level[0])),
     row(FOLIAGE_FIELD, "field plants at level 1", |c| u64::from(c.foliage_field.plants_by_level[1])),
     row(FOLIAGE_FIELD, "field plants at level 2", |c| u64::from(c.foliage_field.plants_by_level[2])),

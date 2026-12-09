@@ -79,10 +79,20 @@
 //   carries the ground beyond): 60, 45, 40 and 25. Its kill line (over twice the grass row on
 //   Desktop-High) shrinks the rings before the grass goes. `impostors` (M6 W16): a tree kind with a
 //   baked impostor atlas draws a card a tree in its coarsest level's place past the last level
-//   distance, in the main view, on every tier; the switch pops (Mobile-High's by decision, as its
-//   level switches do). `spot_casters` (M6 G2d) is left at its default, on, on every tier: a spot
-//   tile draws the field's casting chunks in its view where the tier has spot shadows (the
-//   desktops; the phones cast none, so it does nothing there).
+//   distance, in the main view, on every tier; the switch to it crossfades where `crossfade` is on,
+//   as the level switches do (the desktops, M6 G2c), and pops on both phones. `spot_casters` (M6
+//   G2d) is left at its default, on, on every tier: a spot tile draws the field's casting chunks in
+//   its view where the tier has spot shadows (the desktops; the phones cast none, so it does nothing
+//   there). `crossfade` (M6 G2c): a chunk's level switch, its last level's to its impostor's
+//   included, crossfades by dither over 0.25 s, its two levels alpha-tested and each pixel one
+//   level's in the main pass (and, between mesh levels, the scene prepass), on the desktops until
+//   the `field-crossfade` probe's kill line (over 0.1 ms of Desktop-High's main pass, 0.05 ms of
+//   Mobile-Low's, or more draws over the cap than popping) turns it off there, and the switch pops.
+//   A frame where `max_draws` would leave out a fading draw ends every fade, so the cap never parts
+//   a fade's two levels. The phones pop, by the kill line's count arm: their forest walk is past
+//   their cap on every frame, and the crossfade leaves out more (Mobile-High 18 / 30 / 38 over at
+//   p50 / p95 / worst against 16 / 26 / 30 popping, 10,048 draws in all against 8,978; Mobile-Low
+//   36 / 46 / 52 against 36 / 44 / 50).
 // - `terrain` (M6 W13a, `sapphire_render::terrain`): a zone's height field as a CDLOD quadtree of
 //   `patch`-square patches over `levels` levels, the finest drawn out to `near` patches and each level
 //   twice the last's, the last `morph` of each range sliding onto the next level's grid; levels below
@@ -349,7 +359,7 @@
                 beams: (cap: 8),
                 water: (scene_depth: true, reflection: ProbeBox, ripple_layers: 2, sparkles: true, bed_band: true, waves: 4,
                     flow_phases: 2, ocean: (rings: 7, cells: 64, spacing: 0.5, waves: true)),
-                foliage_field: (enabled: true, level_distances: (40, 90, 160), max_draws: 150, proxies: true, impostors: true, grass_ring: 60),
+                foliage_field: (enabled: true, level_distances: (40, 90, 160), max_draws: 150, proxies: true, crossfade: true, impostors: true, grass_ring: 60),
                 terrain: (patch: 16, near: 5.0, levels: 7, morph: 0.2, coarse_level: 2, pages: 512,
                           layers: 8, noise: true, normal_maps: true, slope_side: true),
                 fog_volumes: (volumes: 8, falloff: true, lifts: 4),
@@ -417,7 +427,7 @@
                 beams: (cap: 8),
                 water: (scene_depth: true, reflection: ProbeBox, ripple_layers: 2, sparkles: true, bed_band: true, waves: 4,
                     flow_phases: 2, ocean: (rings: 6, cells: 48, spacing: 0.5, waves: true)),
-                foliage_field: (enabled: true, level_distances: (40, 90, 160), max_draws: 150, proxies: true, impostors: true, grass_ring: 45),
+                foliage_field: (enabled: true, level_distances: (40, 90, 160), max_draws: 150, proxies: true, crossfade: true, impostors: true, grass_ring: 45),
                 terrain: (patch: 16, near: 5.0, levels: 7, morph: 0.2, coarse_level: 2, pages: 512,
                           layers: 8, noise: true, normal_maps: true, slope_side: true),
                 fog_volumes: (volumes: 8, falloff: true, lifts: 4),
@@ -484,7 +494,7 @@
                 beams: (cap: 4),
                 water: (scene_depth: false, reflection: Probe, ripple_layers: 2, sparkles: false, bed_band: false, waves: 4,
                     flow_phases: 2, ocean: (rings: 5, cells: 32, spacing: 1.0, waves: true)),
-                foliage_field: (enabled: true, level_distances: (30, 70, 120), max_draws: 60, proxies: true, impostors: true, grass_ring: 40),
+                foliage_field: (enabled: true, level_distances: (30, 70, 120), max_draws: 60, proxies: true, crossfade: false, impostors: true, grass_ring: 40),
                 terrain: (patch: 16, near: 5.0, levels: 6, morph: 0.2, coarse_level: 1, pages: 256,
                           layers: 8, noise: true, normal_maps: true, slope_side: false),
                 fog_volumes: (volumes: 6, falloff: true, lifts: 4),
@@ -558,7 +568,7 @@
                 beams: (cap: 2),
                 water: (scene_depth: false, reflection: Sky, ripple_layers: 1, sparkles: false, bed_band: false, waves: 4,
                     flow_phases: 1, ocean: (rings: 4, cells: 16, spacing: 1.0, waves: false)),
-                foliage_field: (enabled: true, level_distances: (25, 55, 100), max_draws: 40, proxies: true, impostors: true, grass_ring: 25),
+                foliage_field: (enabled: true, level_distances: (25, 55, 100), max_draws: 40, proxies: true, crossfade: false, impostors: true, grass_ring: 25),
                 terrain: (patch: 16, near: 5.0, levels: 6, morph: 0.2, coarse_level: 1, pages: 256,
                           layers: 4, noise: false, normal_maps: false, slope_side: false),
                 fog_volumes: (volumes: 4, falloff: false, lifts: 2),

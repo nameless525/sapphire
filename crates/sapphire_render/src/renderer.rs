@@ -1971,9 +1971,11 @@ impl Renderer {
     /// Sets an editor's preview of the foliage field (M6 G2c, G7's foliage pane): every chunk at a
     /// forced level, or the main view drawn with the canopy proxies the cascades cast; `None` for
     /// none, as a game and a capture have. Not a tier setting. A change chooses every chunk's level
-    /// afresh on the next frame, as a camera cut does.
+    /// afresh on the next frame, as a camera cut does. A preview stands still
+    /// ([`FieldPreview::still`]): an editor's viewport doesn't step its clock, so it never crossfades.
     pub fn set_field_preview(&mut self, preview: Option<FieldPreview>) {
-        let preview = preview.unwrap_or_default();
+        let preview =
+            preview.map_or_else(FieldPreview::default, |preview| FieldPreview { still: true, ..preview });
         self.field_preview_cut |= preview != self.field_preview;
         self.field_preview = preview;
     }
@@ -5945,6 +5947,7 @@ impl Renderer {
             materials: self.materials.records(),
             camera: view.map(|view| (&view.camera, self.stats.scene_size)),
             cut: view.is_some_and(|view| view.cut) || std::mem::take(&mut self.field_preview_cut),
+            time: packet.time_seconds,
             settings,
             preview: self.field_preview,
             margin: &margin,

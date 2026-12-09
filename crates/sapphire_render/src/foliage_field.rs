@@ -80,23 +80,37 @@
 //! `vs_foliage_impostor`, six vertices a plant, no vertex streams), its card the square of the sphere around
 //! the mesh's bounds, blending the four views nearest the eye's direction and lit by foliage's light split
 //! with the frame's key, ambient and fog, so it follows the hour. Impostors cast nothing (the kind's coarsest
-//! level casts, its canopy proxy where proxies are on) and draw in neither the scene prepass nor a cascade. A
-//! switch pops. G2c's dithered crossfade, which ships on the desktops alone, is theirs to take the impostor
-//! switch into; Mobile-High's last level to its impostor pops by decision, as its level switches do (the W16
-//! row). Its one pipeline is built with the field's when a kind set has an atlas, and never otherwise.
+//! level casts, its canopy proxy where proxies are on) and draw in neither the scene prepass nor a cascade. The
+//! switch from the last level to the impostor crossfades as a level switch does (below) where the tier's
+//! [`FieldSettings::crossfade`] is on, the desktops, and pops on both phones, as their level switches do: the
+//! impostor's own pipeline takes the same dither, and its cut is the impostor's one discard. Its one pipeline
+//! is built with the field's when a kind set has an atlas, and never otherwise.
 //!
-//! # What it can't yet do
+//! # Previews and crossfades (M6 G2c)
 //!
-//! - **A preview (M6 G2c, G7's foliage pane):** [`FieldPreview`], an editor's override and not a
-//!   tier setting ([`Renderer::set_field_preview`](crate::Renderer::set_field_preview)), forces
-//!   every chunk's level, clamped to its kind's last, in the main view and the cascades alike, and
-//!   can draw the main view as the cascades cast it: a kind with a canopy proxy as its opaque
-//!   submeshes and its proxy, in place of its cut-out cards. The cascades' lists and counters are
-//!   the tier's whatever the preview.
+//! - **A preview (G7's foliage pane):** [`FieldPreview`], an editor's override and not a tier
+//!   setting ([`Renderer::set_field_preview`](crate::Renderer::set_field_preview)), forces every
+//!   chunk's level, clamped to its kind's last (a tree drawn as impostors has the tier's levels, its
+//!   last the impostor's), in the main view and the cascades alike, and can
+//!   draw the main view as the cascades cast it: a kind with a canopy proxy as its opaque submeshes
+//!   and its proxy, in place of its cut-out cards. The cascades' lists and counters are the tier's
+//!   whatever the preview. A preview's view stands still (the editor steps no clock), so it never
+//!   crossfades, and shows each chunk's level steady, as a capture does.
+//! - **A crossfade:** where the tier's [`FieldSettings::crossfade`] is on, a chunk whose main-view
+//!   level switches draws both levels for [`CROSSFADE_SECONDS`], each through its kind's
+//!   alpha-tested variants under complementary halves of a 4 × 4 ordered dither (its draws'
+//!   crossfade word, `fade_words`), so the two levels cover each pixel once, in the main pass and
+//!   the scene prepass alike (an impostor, which draws in no prepass, in the main pass alone), and
+//!   the incoming one's share grows in 15 steps. Steady chunks keep
+//!   the opaque variants and their hidden-surface removal, and the fade needs no pipeline of its
+//!   own. A cut, a cull, a forced level, a still preview or the tier's crossfade off ends a fade,
+//!   and so does a frame where the tier's cap would leave out a fading draw, so the cap never
+//!   parts a fade's two levels (`fades_over_cap`). The cascades cast the main view's level, and
+//!   pop.
 //!
-//! A level switch pops rather than crossfading by dither: G3's trees have four levels, but a
-//! dithered fade would cost the opaque variants their hidden-surface removal, and isn't built. The
-//! debug views' replays don't know the field. Its pipelines are the pipeline inventory's
+//! # Its pipelines, and what it can't yet do
+//!
+//! The debug views' replays don't know the field. Its pipelines are the pipeline inventory's
 //! `foliage_field` entry (M6 G2b): a warm-up builds them off the frame for the foliage-family
 //! position formats the inventory names, which a zone with foliage declares; a tier change builds
 //! the formats it held in its own build and swaps them in, keeping the plants; and a kind set whose
@@ -144,6 +158,27 @@ pub const MAX_SCALE: f32 = 2.0;
 pub const LEVEL_RETURN: f32 = 0.9;
 /// The levels a field draw can choose among.
 const LEVELS: usize = crate::counts::MESH_LEVELS;
+/// How long a chunk's level switch crossfades, in seconds (M6 G2c).
+pub const CROSSFADE_SECONDS: f64 = 0.25;
+/// The crossfade's dither: a 4 × 4 ordered dither's 16 ranks, `foliage.wgsl`'s `field_fade_rank`.
+pub(crate) const FADE_RANKS: u32 = 16;
+/// A fade word's flag for the level fading out, which covers the ranks at or past its step; the
+/// incoming level's word is its step alone, covering the ranks below it. A steady draw's word is 0.
+pub(crate) const FADE_OUT: u32 = 1 << 8;
+
+/// The step a crossfade `t` of the way through shows, the ranks the incoming level covers (1 to 15,
+/// rounded), or `None` before it starts or once it is over.
+#[must_use]
+pub(crate) fn fade_step(t: f64) -> Option<u32> {
+    let step = (t * f64::from(FADE_RANKS)).round() as u32;
+    (0.0..1.0).contains(&t).then(|| step.clamp(1, FADE_RANKS - 1))
+}
+
+/// A fading chunk's fade words at `step`: its incoming level's draws', then its outgoing level's.
+#[must_use]
+pub(crate) fn fade_words(step: u32) -> (u32, u32) {
+    (step, step | FADE_OUT)
+}
 
 /// The level a listed chunk drawn as impostors takes (M6 W16): past every mesh level, so the cap leaves its
 /// draws out first.
@@ -285,11 +320,14 @@ pub struct FieldSettings {
     /// Whether a kind with an impostor atlas draws impostors in its coarsest level's place (M6 W16, the
     /// sandbox's `--tree-impostors`); off, its coarsest level draws, as G3 drew it.
     pub impostors: bool,
+    /// Whether a chunk's level switch crossfades by dither over [`CROSSFADE_SECONDS`] (M6 G2c, the
+    /// sandbox's `--field-crossfade`); off, it pops.
+    pub crossfade: bool,
 }
 
 impl Default for FieldSettings {
     /// Desktop-High's: on, levels from 40, 90 and 160 m, 150 draws, proxies cast, impostors past 160 m, grass
-    /// to 60 m, and the spot tiles cast into.
+    /// to 60 m, the spot tiles cast into, and switches crossfaded.
     fn default() -> Self {
         Self {
             enabled: true,
@@ -299,6 +337,7 @@ impl Default for FieldSettings {
             grass_ring: 60,
             impostors: true,
             spot_casters: true,
+            crossfade: true,
         }
     }
 }
@@ -343,6 +382,11 @@ pub struct FieldPreview {
     /// The main view draws each kind with a canopy proxy as the cascades cast it: its opaque
     /// submeshes and its proxy, in place of its cut-out cards.
     pub proxies: bool,
+    /// The view's clock stands still (an editor's viewport, which draws a few frames after each move
+    /// without stepping its stage): a level switch never crossfades, so the view shows each chunk's
+    /// level steady, as a capture does. [`Renderer::set_field_preview`](crate::Renderer::set_field_preview)
+    /// sets it.
+    pub still: bool,
 }
 
 impl FieldPreview {
@@ -380,6 +424,10 @@ pub struct FieldStats {
     pub chunks_tested: u32,
     pub chunks_culled: u32,
     pub chunks_drawn: u32,
+    /// Of those, the chunks crossfading between two levels, each drawn at both (M6 G2c), and the fades
+    /// ended because the cap would have left out a fading draw, parting a chunk's two levels.
+    pub chunks_fading: u32,
+    pub fades_over_cap: u32,
     /// The main view's plants drawn by level, LOD0 first.
     pub plants_by_level: [u32; LEVELS],
     /// The main view's draws, and those past the cap left out.
@@ -443,6 +491,8 @@ pub(crate) struct FieldDraw {
     /// An impostor draw's kind (M6 W16): six vertices a plant through the impostor pipeline, its atlas's group
     /// at group 3; its block holds the kind's frame in its dequantization's place.
     pub impostor: Option<u32>,
+    /// Its block's crossfade word: 0, or a crossfading chunk's level's ([`fade_words`]).
+    pub crossfade: u32,
 }
 
 /// A field draw's record, `foliage.wgsl`'s `FieldDraw`: 64 bytes, at a dynamic offset. An impostor draw's
@@ -462,7 +512,8 @@ pub(crate) struct FieldDrawBlock {
     /// copy of it. `ring` 0 for every other draw: no fade.
     pub ring: f32,
     pub fade: f32,
-    pub pad: u32,
+    /// 0, or a crossfading chunk's level's crossfade word ([`fade_words`]).
+    pub crossfade: u32,
 }
 
 /// The band inside the grass ring's edge over which a grass kind's plants shrink into the ground,
@@ -496,6 +547,15 @@ struct Chunk {
     /// [`FieldLists::light_turn`] `lit`.
     lights: ObjectLightList,
     lit: u64,
+    /// Its crossfade from the level it switched from, while one runs.
+    fade: Option<Fade>,
+}
+
+/// A chunk's crossfade: the level it switched from, and the frame time it switched.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Fade {
+    from: u8,
+    since: f64,
 }
 
 /// A placed cell: its chunks and their plants, in its own order.
@@ -545,6 +605,8 @@ struct KindDraws {
 struct Listed {
     level: u8,
     kind: u32,
+    /// 0, or a crossfading chunk's crossfade word at this level.
+    crossfade: u32,
     first: u32,
     count: u32,
     near: u32,
@@ -568,6 +630,8 @@ pub(crate) struct FieldFrameInputs<'a> {
     pub lights: Option<FieldLights<'a>>,
     /// A camera cut: levels are chosen afresh.
     pub cut: bool,
+    /// The frame's time in seconds, which a crossfade runs by.
+    pub time: f64,
     pub settings: FieldSettings,
     /// An editor's preview, none in a game or a capture.
     pub preview: FieldPreview,
@@ -638,6 +702,8 @@ struct FieldLists {
     grass_ring: f32,
     // A frame's lists, kept for their allocations.
     listed: Vec<Listed>,
+    /// Whether the last [`Self::list_draws`] left out a crossfading draw (M6 G2c).
+    fades_left_out: bool,
     groups: Vec<Group>,
     runs: Vec<Run>,
     blocks: Vec<FieldDrawBlock>,
@@ -710,6 +776,8 @@ struct CullFrame<'a> {
     preview: FieldPreview,
     /// A camera cut: levels are chosen afresh.
     cut: bool,
+    /// The frame's time in seconds, which a crossfade runs by.
+    time: f64,
     cascades: [Option<HoldsSphere<'a>>; MAX_CASCADES],
     /// The spot tiles drawn this frame, by tile (M6 G2d).
     spots: [Option<SpotFit>; MAX_SPOT_SHADOWS],
@@ -790,9 +858,20 @@ impl FieldLists {
             placed.plants.extend_from_slice(chunk.instances);
             let count = chunk.instances.len() as u32;
             let roots = (chunk.roots_min, chunk.roots_max);
-            let (held, cast, lights, lit) = (None, None, ObjectLightList::default(), 0);
+            let (held, cast, lights, lit, fade) = (None, None, ObjectLightList::default(), 0, None);
             let kind = chunk.kind;
-            placed.chunks.push(Chunk { kind, roots, local, first: local, count, held, cast, lights, lit });
+            placed.chunks.push(Chunk {
+                kind,
+                roots,
+                local,
+                first: local,
+                count,
+                held,
+                cast,
+                lights,
+                lit,
+                fade,
+            });
         }
         let others: usize =
             self.cells.iter().filter(|(at, _)| **at != cell).map(|(_, held)| held.plants.len()).sum();
@@ -910,7 +989,7 @@ impl FieldLists {
     /// A frame that doesn't draw the field: every chunk forgets its level.
     fn forget_levels(&mut self) {
         for chunk in self.cells.values_mut().flat_map(|cell| cell.chunks.iter_mut()) {
-            chunk.held = None;
+            (chunk.held, chunk.fade) = (None, None);
             self.cast_changed |= chunk.cast.take().is_some();
         }
         self.cascade_reads.iter_mut().for_each(Vec::clear);
@@ -957,7 +1036,7 @@ impl FieldLists {
             let drawable = kind.format.is_some() && chunk.count > 0;
             if !drawable || frame.frustum.excludes_box(min, max) {
                 self.stats.chunks_culled += 1;
-                chunk.held = None;
+                (chunk.held, chunk.fade) = (None, None);
             } else {
                 let held = if frame.cut { None } else { chunk.held };
                 // A kind drawn as impostors (M6 W16) chooses among every level the tier has, its last the
@@ -966,19 +1045,42 @@ impl FieldLists {
                 let levels = if impostor { LEVELS } else { kind.levels.len() };
                 let level = preview.level(&settings, distance, levels, held);
                 chunk.held = Some(level);
-                self.stats.chunks_drawn += 1;
-                let listed = if impostor && usize::from(level) == LEVELS - 1 {
-                    IMPOSTOR_LEVEL
-                } else {
-                    let level = level.min(kind.levels.len().max(1) as u8 - 1);
-                    self.stats.plants_by_level[usize::from(level)] += chunk.count;
-                    level
+                // What a level draws as: the impostor at the tier's last, where the kind draws them, else its
+                // mesh's level, its last where it has fewer.
+                let last = kind.levels.len().max(1) as u8 - 1;
+                let drawn_as = |level: u8| {
+                    if impostor && usize::from(level) == LEVELS - 1 {
+                        IMPOSTOR_LEVEL
+                    } else {
+                        level.min(last)
+                    }
                 };
-                let (first, count, near) = (chunk.first, chunk.count, distance.to_bits());
-                // An impostor (M6 W16) reads no local light: its chunk takes the empty list, choosing none.
-                let list = match frame.lights {
-                    Some(lights) if listed == IMPOSTOR_LEVEL => lights.base,
-                    Some(lights) => {
+                let to = drawn_as(level);
+                // A switch from a held level that draws otherwise starts a crossfade from what it drew, afresh
+                // where one ran: between two of the mesh's levels, or from its last to its impostor and back.
+                chunk.fade = match held.map(drawn_as) {
+                    _ if !settings.crossfade || preview.level.is_some() || preview.still => None,
+                    Some(from) if from != to => Some(Fade { from, since: frame.time }),
+                    // A fade from an impostor the tier no longer draws has nothing to fade from.
+                    Some(_) => chunk.fade.filter(|fade| impostor || fade.from != IMPOSTOR_LEVEL),
+                    None => None,
+                };
+                let step =
+                    chunk.fade.and_then(|fade| fade_step((frame.time - fade.since) / CROSSFADE_SECONDS));
+                self.stats.chunks_drawn += 1;
+                if to != IMPOSTOR_LEVEL {
+                    self.stats.plants_by_level[usize::from(to)] += chunk.count;
+                }
+                let fading = chunk.fade.zip(step);
+                if fading.is_none() {
+                    chunk.fade = None;
+                }
+                // An impostor (M6 W16) reads no local light: its chunk takes the empty list, choosing none. A
+                // mesh level, the outgoing one of a fade to the impostor's included, takes its chunk's.
+                let meshed =
+                    to != IMPOSTOR_LEVEL || fading.is_some_and(|(fade, _)| fade.from != IMPOSTOR_LEVEL);
+                let mesh_list = match frame.lights {
+                    Some(lights) if meshed => {
                         if chunk.lit != self.light_turn {
                             chunk.lights = choose_lights(lights.lights, &box_sphere(min, max));
                             chunk.lit = self.light_turn;
@@ -993,9 +1095,48 @@ impl FieldLists {
                             }
                         }
                     }
+                    Some(lights) => lights.base,
                     None => 0,
                 };
-                self.listed.push(Listed { level: listed, kind: chunk.kind, first, count, near, list });
+                let list = |listed: u8| match frame.lights {
+                    Some(lights) if listed == IMPOSTOR_LEVEL => lights.base,
+                    _ => mesh_list,
+                };
+                let (kind, first, count, near) = (chunk.kind, chunk.first, chunk.count, distance.to_bits());
+                match fading {
+                    Some((Fade { from, .. }, step)) => {
+                        self.stats.chunks_fading += 1;
+                        let (incoming, outgoing) = fade_words(step);
+                        let (into, out) = (list(to), list(from));
+                        self.listed.push(Listed {
+                            level: to,
+                            kind,
+                            crossfade: incoming,
+                            first,
+                            count,
+                            near,
+                            list: into,
+                        });
+                        self.listed.push(Listed {
+                            level: from,
+                            kind,
+                            crossfade: outgoing,
+                            first,
+                            count,
+                            near,
+                            list: out,
+                        });
+                    }
+                    None => self.listed.push(Listed {
+                        level: to,
+                        kind,
+                        crossfade: 0,
+                        first,
+                        count,
+                        near,
+                        list: list(to),
+                    }),
+                }
             }
             // The level its plants cast at in every cascade: the main view's, or by distance, of its mesh's
             // levels (an impostor's plants cast its coarsest).
@@ -1009,8 +1150,23 @@ impl FieldLists {
             self.cast_changed |= chunk.cast.is_some() && cast != chunk.cast;
             chunk.cast = cast;
         }
-        let start = self.draws.len();
-        let over = self.list_draws(settings.max_draws, ListView::Main { proxies: preview.proxies });
+        let (start, blocks, runs) = (self.draws.len(), self.blocks.len(), self.runs.len());
+        let main = ListView::Main { proxies: preview.proxies };
+        let mut over = self.list_draws(settings.max_draws, main);
+        // The cap never parts a fading chunk's two levels: where it leaves out any fading draw, every fade
+        // ends this frame and its chunk draws its new level steady, listed afresh.
+        if self.fades_left_out {
+            self.draws.truncate(start);
+            self.blocks.truncate(blocks);
+            self.runs.truncate(runs);
+            self.listed.retain(|listed| listed.crossfade & FADE_OUT == 0);
+            self.listed.iter_mut().for_each(|listed| listed.crossfade = 0);
+            for chunk in self.cells.values_mut().flat_map(|cell| cell.chunks.iter_mut()) {
+                chunk.fade = None;
+            }
+            self.stats.fades_over_cap = std::mem::take(&mut self.stats.chunks_fading);
+            over = self.list_draws(settings.max_draws, main);
+        }
         self.main = start..self.draws.len();
         Self::reads(&self.draws[self.main.clone()], false, &mut self.main_reads);
         self.stats.light_lists = self.light_lists.len() as u32;
@@ -1040,6 +1196,7 @@ impl FieldLists {
                 self.listed.push(Listed {
                     level,
                     kind: chunk.kind,
+                    crossfade: 0,
                     first: chunk.first,
                     count: chunk.count,
                     near,
@@ -1070,7 +1227,7 @@ impl FieldLists {
                 self.stats.spot_chunks += 1;
                 let near = fit.position.clamp(min, max).distance(fit.position).to_bits();
                 let (kind, first, count) = (chunk.kind, chunk.first, chunk.count);
-                self.listed.push(Listed { level, kind, first, count, near, list: 0 });
+                self.listed.push(Listed { level, kind, crossfade: 0, first, count, near, list: 0 });
             }
             let start = self.draws.len();
             let view = ListView::Cascade { proxies: settings.proxies };
@@ -1096,16 +1253,18 @@ impl FieldLists {
     /// its chunks' plants merged into runs. Finest levels first, and within a level the groups
     /// nearest the eye first (by their nearest chunk), so the cap leaves out the coarsest and, of
     /// those, the farthest. With `view`'s proxies on, a kind with a canopy proxy draws its opaque
-    /// submeshes and its proxy instead of its cut-out ones; only a cascade's count as casters.
+    /// submeshes and its proxy instead of its cut-out ones; only a cascade's count as casters. A
+    /// crossfading chunk's levels group by their fade word, and draw every submesh alpha-tested.
     /// Returns how many were left out.
     fn list_draws(&mut self, cap: u32, view: ListView) -> u32 {
         self.listed.sort_unstable();
         self.groups.clear();
+        self.fades_left_out = false;
         let mut at = 0;
         while at < self.listed.len() {
-            let Listed { level, kind, .. } = self.listed[at];
-            let end =
-                at + self.listed[at..].iter().take_while(|l| l.level == level && l.kind == kind).count();
+            let Listed { level, kind, crossfade, .. } = self.listed[at];
+            let same = |l: &Listed| l.level == level && l.kind == kind && l.crossfade == crossfade;
+            let end = at + self.listed[at..].iter().take_while(|l| same(l)).count();
             let near = self.listed[at..end].iter().map(|listed| listed.near).min().unwrap_or(0);
             self.groups.push((level, near, at..end));
             at = end;
@@ -1115,7 +1274,7 @@ impl FieldLists {
         for index in 0..self.groups.len() {
             let (level, near, ref range) = self.groups[index];
             let (at, end) = (range.start, range.end);
-            let kind = self.listed[at].kind;
+            let Listed { kind, crossfade, .. } = self.listed[at];
             let first_run = self.runs.len() as u32;
             let mut before = 0u32;
             for listed in &self.listed[at..end] {
@@ -1135,6 +1294,7 @@ impl FieldLists {
                 let Some((submesh, frame)) = resolved.impostor else { continue };
                 if made == cap {
                     over += 1;
+                    self.fades_left_out |= crossfade != 0;
                     continue;
                 }
                 made += 1;
@@ -1154,7 +1314,7 @@ impl FieldLists {
                     run_count,
                     ring: 0.0,
                     fade: GRASS_FADE,
-                    pad: 0,
+                    crossfade,
                 });
                 self.draws.push(FieldDraw {
                     block,
@@ -1169,6 +1329,7 @@ impl FieldLists {
                     mesh: resolved.mesh,
                     near: f32::from_bits(near),
                     impostor: Some(kind),
+                    crossfade,
                 });
                 continue;
             }
@@ -1185,6 +1346,7 @@ impl FieldLists {
             for submesh in kept.chain(proxy.as_ref()) {
                 if made == cap {
                     over += 1;
+                    self.fades_left_out |= crossfade != 0;
                     continue;
                 }
                 made += 1;
@@ -1198,12 +1360,14 @@ impl FieldLists {
                     run_count,
                     ring: if self.kinds[kind as usize].ring_grass { self.grass_ring } else { 0.0 },
                     fade: GRASS_FADE,
-                    pad: 0,
+                    crossfade,
                 });
+                // A fading level's dither discards, which only the alpha-tested variants do.
+                let faded = crossfade != 0 && submesh.coverage == Coverage::Opaque;
                 self.draws.push(FieldDraw {
                     block,
                     format: resolved.format.expect("only drawable kinds are listed"),
-                    coverage: submesh.coverage,
+                    coverage: if faded { Coverage::AlphaTest } else { submesh.coverage },
                     material: submesh.material,
                     first_vertex: resolved.first_vertex,
                     foliage: resolved.foliage,
@@ -1213,6 +1377,7 @@ impl FieldLists {
                     mesh: resolved.mesh,
                     near: f32::from_bits(near),
                     impostor: None,
+                    crossfade,
                 });
             }
         }
@@ -1628,6 +1793,7 @@ impl FoliageField {
             settings: inputs.settings,
             preview: inputs.preview,
             cut: inputs.cut,
+            time: inputs.time,
             cascades: std::array::from_fn(|index| {
                 tests[index].as_ref().map(|test| test as &dyn Fn(&Sphere) -> bool)
             }),

@@ -4147,12 +4147,16 @@ impl Pipelines {
         piece: FieldPiece,
     ) -> wgpu::RenderPipeline {
         let (target, modules) = (&self.target, &self.modules);
+        // The field's (M6 G2c): its main pass's and its prepass's alpha-tested variants cut a crossfading
+        // chunk's levels.
+        let field = (foliage::override_constant::FIELD, 1.0);
         match piece {
             FieldPiece::Surface(coverage) => {
                 let variant = SurfaceVariant::foliage(coverage);
                 let mut constants = variant.constants();
                 constants.extend(target.shadows.iter().flatten());
                 let (fragment, cull) = foliage_surface(target, coverage, &mut constants);
+                constants.push(field);
                 target.build_with(
                     device,
                     &layouts.surfaces,
@@ -4175,6 +4179,9 @@ impl Pipelines {
                 let mut constants = coverage.constants().to_vec();
                 constants.extend(target.foliage.wind_constants(&target.wind));
                 constants.push(target.velocity_constant());
+                // The field's, so its alpha-tested variant cuts a crossfading chunk's levels as the main pass
+                // does.
+                constants.push(field);
                 target.build_prepass_through(
                     device,
                     ("foliage field prepass", foliage::cull(coverage), target.depth_format()),
@@ -4206,6 +4213,8 @@ impl Pipelines {
         let mut constants = SurfaceVariant::foliage(Coverage::AlphaTest).constants();
         constants.extend(target.shadows.iter().flatten());
         let _ = foliage_surface(target, Coverage::AlphaTest, &mut constants);
+        // The field's (M6 G2c): a tree's switch from its last level to its impostor crossfades.
+        constants.push((foliage::override_constant::FIELD, 1.0));
         target.build_with(
             device,
             layout,

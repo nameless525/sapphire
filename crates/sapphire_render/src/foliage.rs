@@ -151,6 +151,9 @@ pub(crate) mod override_constant {
     pub const LOCAL_AIR: &str = "FOLIAGE_LOCAL_AIR";
     pub const TRANSLUCENCY: &str = "FOLIAGE_TRANSLUCENCY";
     pub const SAMPLES: &str = "FOLIAGE_SAMPLES";
+    /// The foliage field's pipelines (M6 G2c): only they read a draw's crossfade word, so only their
+    /// alpha-tested variants cut a crossfading chunk's levels.
+    pub const FIELD: &str = "FOLIAGE_FIELD";
 }
 
 /// Foliage's settings for a renderer, from its quality tier (`tiers.ron`; see the

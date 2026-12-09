@@ -844,10 +844,11 @@ mod tests {
                 );
                 district += 1;
             }
-            // The nature zone gained fog volumes in M6 V2: every scene of it but their own pins them off, as it drew
-            // before them.
+            // The nature zone gained fog volumes in M6 V2: every scene of it but their own and the cave's darkness
+            // (M6 V3) pins them off, as it drew before them.
             if scene.value("--zone").is_some_and(|zone| zone == "nature" || zone.starts_with("nature:"))
                 && !scene.name.starts_with("fog-volume-")
+                && !scene.name.starts_with("darkness-")
             {
                 assert!(
                     scene.has("--no-fog-volumes"),
@@ -883,9 +884,9 @@ mod tests {
                 // A tier as it ships (M4 T0), whose GTAO the thermal ladder's rungs shed; its levels of
                 // detail (M5 D4) too.
                 assert!(scene.has("--tier") && !scene.has("--ao"), "{}", scene.name);
-            } else if scene.name.starts_with("fog-volume-") {
-                // A zone's fog volumes (M6 V2) walked on a tier as it ships: each tier's count and falloff, and its
-                // ambient occlusion, are the picture.
+            } else if scene.name.starts_with("fog-volume-") || scene.name.starts_with("darkness-") {
+                // A zone's fog volumes (M6 V2) and their darkness (M6 V3) walked on a tier as it ships: each tier's
+                // count, falloff and lifts, and its ambient occlusion, are the picture.
                 assert!(scene.has("--zone") && scene.has("--tier") && !scene.has("--ao"), "{}", scene.name);
                 assert!(!scene.has("--probes"), "{}", scene.name);
             } else if scene.name.starts_with("upscale-") {

@@ -5360,6 +5360,37 @@
                        "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes"],
                 ci_seconds: (lavapipe: 79.0, warp: 44.1),
             ),
+            // Darkness and carried light (M6 V3): the benchmark's nature zone (its `ci` preset) walked at 8 m/s up the
+            // cave's mound at midday and 48 m through the tunnel into the chamber, its dark fog volume taking the light out of
+            // the air but where the two flickering torches and the lead's carried light, on since the mouth, lift it. The
+            // presentation clock is the ticks', so the torches' flicker is the same each run. Metal only.
+            (
+                name: "darkness-lantern",
+                ticks: 360,
+                args: ["--zone", "nature", "--zone-walk", "cave:8", "--time-of-day", "13", "--tier", "desktop-high",
+                       "--capture-frames", "32"],
+            ),
+            // The same on Desktop-Low: four lifts, its own post and shadows.
+            (
+                name: "darkness-lantern-desktop-low",
+                ticks: 360,
+                args: ["--zone", "nature", "--zone-walk", "cave:8", "--time-of-day", "13", "--tier", "desktop-low",
+                       "--capture-frames", "32"],
+            ),
+            // On Mobile-High: four lifts, eight lights with the carried one first.
+            (
+                name: "darkness-lantern-mobile-high",
+                ticks: 360,
+                args: ["--zone", "nature", "--zone-walk", "cave:8", "--time-of-day", "13", "--tier", "mobile-high",
+                       "--capture-frames", "32"],
+            ),
+            // On Mobile-Low: two lifts, the carried light's and the nearer torch's.
+            (
+                name: "darkness-lantern-mobile-low",
+                ticks: 360,
+                args: ["--zone", "nature", "--zone-walk", "cave:8", "--time-of-day", "13", "--tier", "mobile-low",
+                       "--capture-frames", "32"],
+            ),
         ],
     ),
 )

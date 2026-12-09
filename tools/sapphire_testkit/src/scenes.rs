@@ -880,8 +880,9 @@ mod tests {
                 assert!(!scene.has("--probes"), "{}", scene.name);
             } else if scene.name.starts_with("zone-") {
                 assert!(scene.has("--zone"), "{}", scene.name);
-            } else if scene.name.starts_with("game-ward-") {
-                // The game as it ships, on the zone's own look, at a tier no device chooses for it.
+            } else if scene.name.starts_with("game-ward-") || scene.name.starts_with("game-photo-") {
+                // The game as it ships, on the zone's own look, at a tier no device chooses for it; photo mode
+                // (M6 W18) over it too.
                 assert!(scene.has("--game"), "{}", scene.name);
                 assert!(pinned("--tier", "desktop-high"), "{}", scene.name);
             } else if scene.name.starts_with("lod-crowd-") {

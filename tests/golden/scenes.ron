@@ -3054,6 +3054,25 @@
                 args: ["--shadow-cache", "turns", "--game-language", "ja", "--game-draw-from", "161", "--local-air", "off"],
                 ci_seconds: (lavapipe: 297.7, warp: 632.8),
             ),
+            // Photo mode (M6 W18) over the game as it ships: a continue at the court's checkpoint, and photo mode
+            // opened from the pause 20 frames before the last, its screen alone over the paused fight, in both
+            // languages.
+            (
+                name: "game-photo-mode-en",
+                size: "640x360",
+                ticks: 90,
+                args: ["--shadow-cache", "turns", "--tier", "desktop-high", "--game", "continue",
+                       "--progress", "tests/saves/ward-court.progress.ron", "--local-air", "off",
+                       "--spring-wind", "off", "--game-language", "en", "--game-photo"],
+            ),
+            (
+                name: "game-photo-mode-ja",
+                size: "640x360",
+                ticks: 90,
+                args: ["--shadow-cache", "turns", "--tier", "desktop-high", "--game", "continue",
+                       "--progress", "tests/saves/ward-court.progress.ron", "--local-air", "off",
+                       "--spring-wind", "off", "--game-language", "ja", "--game-photo"],
+            ),
             // The character screen's inset (M3 U6) on a phone's 19.5:9 at twice the points, on Mobile-Low, a
             // quarter turn round by a drag.
             (

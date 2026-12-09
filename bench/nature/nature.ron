@@ -4,7 +4,7 @@
 // the zone runs 1,024 m either way east to west and 640 m north to south.
 (
     type: "sapphire::pipeline::BenchNature",
-    version: 2,
+    version: 3,
     data: (
         cell_size: 64.0,
         // The land's hills and each area's rectangle and shape are the simulation's, compiled in
@@ -26,7 +26,7 @@
             ),
             (
                 name: "cave",
-                about: "the cave's hill: a rock mound until V2's and V3's cave",
+                about: "the cave's hill: a rock mound holding V3's cave, a tunnel from its west into a dark chamber",
                 ground: "rock",
             ),
             (
@@ -93,6 +93,9 @@
                 points: [(470.0, -300.0), (560.0, -400.0), (608.0, -448.0), (680.0, -520.0), (740.0, -590.0)],
                 corridor: false,
             ),
+            // Up the cave's mound from the west, through the tunnel's mouth and into the dark chamber, about 52 m
+            // (M6 V3): the lead walks out of the day into the dark, the carried light coming on.
+            (name: "cave", points: [(632.0, 512.0), (660.0, 512.0), (676.0, 512.0), (684.0, 512.0)], corridor: false),
         ],
         day: "nature_day.ron",
         // Clear by day and rain from 19:00, so the dusk key stands in rain: the shares wet as Y2 integrates them.
@@ -118,6 +121,16 @@
             (name: "rim_veil", position: (640.0, 6.0, -320.0), shape: Box(half_extents: (60.0, 5.0, 10.0)), density: 0.015, color: (0.8, 0.74, 0.7), edge: 4.0),
             (name: "far_bank", position: (740.0, 3.0, -460.0), shape: Ellipsoid(radii: (20.0, 5.0, 50.0)), density: 0.025, edge: 4.0),
             (name: "west_bank", position: (470.0, 3.0, -420.0), shape: Ellipsoid(radii: (20.0, 5.0, 40.0), yaw: 15.0), density: 0.025, edge: 4.0),
+            // The cave's dark (M6 V3): a box over the tunnel and the chamber, its sides inside their rock, thinning
+            // over the 2 m inside the tunnel's mouth. Its darkness takes all but a tenth of the light out of the air
+            // the torches and the carried light don't reach.
+            (name: "cave_dark", position: (674.0, 3.5, 512.0), shape: Box(half_extents: (14.0, 3.5, 8.0)), density: 0.12, color: (0.5, 0.42, 0.34), edge: 2.0, darkness: 0.9),
+        ],
+        // The cave's torches (M6 V3), on the chamber's north and south walls, each `position.y` metres over the
+        // terrain at its `x, z`, flickering apart.
+        lights: [
+            (id: "cave_torch_north", position: (676.0, 2.2, 504.8), color: (1.0, 0.6, 0.3), intensity: 6.0, range: 10.0, flicker: Some((amplitude: 0.35, rate: 7.0))),
+            (id: "cave_torch_south", position: (684.0, 2.2, 519.2), color: (1.0, 0.6, 0.3), intensity: 6.0, range: 10.0, flicker: Some((amplitude: 0.3, rate: 9.0))),
         ],
         // The ambient probe grid over the walk's end: the lake, its shore and the clearing, at the shipped zones'
         // settings but 4 m apart on the desktops and 8 m on the phones.

@@ -745,9 +745,22 @@
             // them against fewer.
             (
                 name: "nature-valley",
-                about: "the valley walked at dusk in the plan's rain, down into its mist and out across its floor, the tier's nearest fog volumes drawn (V3's darkness and the cave wait)",
+                about: "the valley walked at dusk in the plan's rain, down into its mist and out across its floor, the tier's nearest fog volumes drawn",
                 args: [
                     "--zone", "nature", "--zone-walk", "valley", "--time-of-day", "19.75", "--no-hot-reload",
+                    "--live-link", "off",
+                ],
+                frames: Lap,
+                read: [Cpu, Gpu, Counts],
+            ),
+            // M6 V3: up the cave's mound by day and through its tunnel into the dark chamber, the lead's carried
+            // light coming on at the mouth, the torches flickering and the tier's lights lifting the dark (4, 4, 4
+            // and 2). `bench/probes.ron`'s `cave-darkness` prices the dark against none.
+            (
+                name: "nature-cave",
+                about: "the cave walked at midday, up the mound and through the tunnel into the dark chamber, its torches and the lead's carried light lifting the dark",
+                args: [
+                    "--zone", "nature", "--zone-walk", "cave", "--time-of-day", "13", "--no-hot-reload",
                     "--live-link", "off",
                 ],
                 frames: Lap,

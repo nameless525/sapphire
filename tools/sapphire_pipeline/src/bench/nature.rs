@@ -34,7 +34,10 @@
 //!   coast, the cave, the valley and the frozen pond, each plain ground shaped as its row asks with a stone
 //!   marker at its middle: the placeholders later packages fill, each in its own pull request. The valley's
 //!   bowl holds mist (`fog_volumes`, M6 V2): ten fog volumes, more than any tier draws, so a frame's nearest
-//!   choose.
+//!   choose. The cave's mound holds the cave (M6 V3, `prefabs/cave.assembly.ron` in place of its marker): a
+//!   tunnel from the mound's west into a roofed chamber, rock boxes of the generator's own, with no collider, so
+//!   the simulation stands on the mound's terrain alone. A dark fog volume fills it and two flickering torches light it
+//!   (`fog_volumes`' `cave_dark` and `lights`).
 //! - **Trees** (`trees`): the trees part's species at their ages (`bench/trees/`, by ID), instances on a jittered
 //!   grid sparse over the meadow, clear of water, the clearing and the walks.
 //! - **The forest** (M6 G2b, [`forest`], `forest.foliage.ron`): the forest block's trees, G6b's cover and its
@@ -46,11 +49,13 @@
 //! - **The look:** `nature_day.ron` and a weather plan over `nature.weather.ron` (clear by day, rain from 19:00),
 //!   wind and fog; a probe grid over the walks' ground ([`NatureGrid`]); reflection probes over the water, the
 //!   clearing and the meadow, each body's named as the body is, which its surface reflects. Fog volumes
-//!   (`fog_volumes`) are the zone's own, each standing its `position.y` over the terrain at its `x, z`.
+//!   (`fog_volumes`) and lights (`lights`) are the zone's own, each standing its `position.y` over the terrain at
+//!   its `x, z`.
 //! - **Walks** (`walks`): rails a zone walk follows (`--zone-walk <name>`), each point at the terrain's height:
 //!   `walk` along the river and the lake to the clearing, `forest` into the forest block, `overlook` standing
 //!   over it, `edge` along its east edge where the meadow meets its floor (W13b), `coast` along the shore,
-//!   `coast_dive` down the beach and `valley` down into the valley's mist and out across its floor (M6 V2).
+//!   `coast_dive` down the beach, `valley` down into the valley's mist and out across its floor (M6 V2) and `cave` up the mound and through the tunnel into the cave's chamber
+//!   (M6 V3).
 //!
 //! # Presets
 //!
@@ -78,7 +83,7 @@ use sapphire_reflect::Versioned;
 use sapphire_synthetic_zone::nature as simulation;
 use sapphire_synthetic_zone::nature::land::{self, distance, seed, segment, unit};
 use sapphire_zone::EffectPlacement;
-use sapphire_zone::document::{Instance, Placement, Spline, ZoneDocument};
+use sapphire_zone::document::{Instance, Light, Placement, Spline, ZoneDocument};
 use sapphire_zone::grid::Grid;
 use sapphire_zone::terrain::tile::TILE_SUFFIX;
 use sapphire_zone::terrain::{
@@ -172,6 +177,9 @@ pub struct BenchNature {
     /// mist.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fog_volumes: Vec<ZoneFogVolume>,
+    /// The zone's lights (M6 V3), each `position.y` metres over the terrain at its `x, z`: the cave's torches.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lights: Vec<Light>,
     pub probe_grid: NatureGrid,
     /// The zone's reflection probes; every water body's (`lake`, `river`, `frozen_pond`) among them.
     pub reflections: Vec<ReflectionProbe>,
@@ -181,7 +189,8 @@ pub struct BenchNature {
 impl Versioned for BenchNature {
     /// 1: M6 W1. 2: M6 W13a, the hills and each area's rectangle and shape moved into the simulation's code
     /// (`sapphire_synthetic_zone::nature::land`), since the zone stands on its terrain.
-    const VERSION: u32 = 2;
+    /// 3: M6 V3, the zone's `lights`.
+    const VERSION: u32 = 3;
 }
 
 /// A named area of the zone: a rectangle a later package fills, plain ground until then. Its rectangle and how
@@ -423,18 +432,21 @@ pub fn generate(dir: &Path, preset: Preset, _cook: Cook) -> Result<Vec<Source>, 
         ImportSettings::Material(MaterialSettings::default()),
     ));
 
-    // The areas' markers: a stone block at each one's middle, merged into its cell.
-    sources.push(Source::uncooked(
-        MARKER_PREFAB,
-        marker_prefab(),
-        ImportSettings::Assembly(MeshSettings {
-            materials: BTreeMap::from([("stone".to_owned(), ground("rock")?)]),
-            ..MeshSettings::default()
-        }),
-    ));
-    let marker = |at: [f32; 3]| Placement {
+    // The areas' markers: a stone block at each one's middle, merged into its cell; the cave's mound has the cave
+    // there instead (M6 V3).
+    for (path, bytes) in [(MARKER_PREFAB, marker_prefab()), (CAVE_PREFAB, cave_prefab())] {
+        sources.push(Source::uncooked(
+            path,
+            bytes,
+            ImportSettings::Assembly(MeshSettings {
+                materials: BTreeMap::from([("stone".to_owned(), ground("rock")?)]),
+                ..MeshSettings::default()
+            }),
+        ));
+    }
+    let placed = |prefab: &str, at: [f32; 3]| Placement {
         id: String::new(),
-        prefab: asset_id(PART, MARKER_PREFAB),
+        prefab: asset_id(PART, prefab),
         at,
         turn: 0.0,
         rotation: None,
@@ -449,12 +461,13 @@ pub fn generate(dir: &Path, preset: Preset, _cook: Cook) -> Result<Vec<Source>, 
         .iter()
         .map(|area| {
             let middle = area.middle();
-            marker([middle[0], land.height(middle), middle[1]])
+            let prefab = if area.name == CAVE { CAVE_PREFAB } else { MARKER_PREFAB };
+            placed(prefab, [middle[0], land.height(middle), middle[1]])
         })
         .collect();
     // The river's rock (M6 H3b), drawn as the same stone block over its collider: its foot under the surface.
     let [x, y, z] = simulation::RIVER_ROCK;
-    placements.push(marker([x, y - simulation::RIVER_ROCK_HALF[1], z]));
+    placements.push(placed(MARKER_PREFAB, [x, y - simulation::RIVER_ROCK_HALF[1], z]));
 
     // The simulation half, as `sapphire_synthetic_zone::nature` builds it, and the look.
     let encounter = asset_id(PART, ENCOUNTER);
@@ -474,7 +487,14 @@ pub fn generate(dir: &Path, preset: Preset, _cook: Cook) -> Result<Vec<Source>, 
         grid: Grid { cell_size: nature.cell_size },
         placements,
         instances,
-        lights: Vec::new(),
+        lights: nature
+            .lights
+            .iter()
+            .map(|light| {
+                let [x, lift, z] = light.position;
+                Light { position: [x, land.height([x, z]) + lift, z], ..light.clone() }
+            })
+            .collect(),
         probes: Some(asset_id(PART, PROBES)),
         reflections: nature.reflections.clone(),
         day: Some(DAY.to_owned()),
@@ -1118,6 +1138,64 @@ fn sea_material() -> WaterMaterial {
 
 /// A named area's marker, a stone block 2 m a side and 3 m tall in one slot, which its cell merges.
 const MARKER_PREFAB: &str = "prefabs/marker.assembly.ron";
+
+/// The cave (M6 V3), standing at the cave area's middle in place of its marker.
+const CAVE_PREFAB: &str = "prefabs/cave.assembly.ron";
+/// The area the cave stands in.
+const CAVE: &str = "cave";
+
+/// The cave, rock boxes in the one `stone` slot about the mound's middle at its ground (+X east): a tunnel 4 m wide
+/// and 4.5 m tall running east from its mouth at x = -12 to a chamber 16 m square and 7 m tall from x = 0, its
+/// walls 2 m or more thick and sunk 4 m, so ground that rolls under them leaves no gap, and two rough blocks of
+/// rock heaped over the roof. Axis-aligned, every size and place a whole or half metre.
+fn cave_prefab() -> Vec<u8> {
+    // (scale, at): each a `#box`, centred where it's placed.
+    const ROCKS: [([f32; 3], [f32; 3]); 12] = [
+        // The chamber: its back wall, its north and south walls, its front either side of the tunnel, the lintel
+        // over the tunnel's end, and its roof.
+        ([2.0, 12.0, 20.0], [17.0, 2.0, 0.0]),
+        ([20.0, 12.0, 2.0], [8.0, 2.0, 9.0]),
+        ([20.0, 12.0, 2.0], [8.0, 2.0, -9.0]),
+        ([2.0, 12.0, 8.0], [-1.0, 2.0, 6.0]),
+        ([2.0, 12.0, 8.0], [-1.0, 2.0, -6.0]),
+        ([2.0, 3.5, 4.0], [-1.0, 6.25, 0.0]),
+        ([20.0, 2.0, 20.0], [8.0, 8.0, 0.0]),
+        // The tunnel: its walls, 6 m thick, and its roof.
+        ([10.0, 9.0, 6.0], [-7.0, 0.5, 5.0]),
+        ([10.0, 9.0, 6.0], [-7.0, 0.5, -5.0]),
+        ([10.0, 2.0, 16.0], [-7.0, 5.5, 0.0]),
+        // The rock heaped over both.
+        ([24.0, 6.0, 24.0], [8.0, 12.0, 0.0]),
+        ([12.0, 4.0, 14.0], [-7.0, 8.5, 0.0]),
+    ];
+    let place: Vec<String> = ROCKS
+        .iter()
+        .map(|([sx, sy, sz], [x, y, z])| {
+            format!(
+                "            (piece: \"#box\", scale: ({sx:?}, {sy:?}, {sz:?}), at: ({x:?}, {y:?}, {z:?}), slot: \
+                 Some(\"stone\")),"
+            )
+        })
+        .collect();
+    format!(
+        "// The nature zone's cave, generated by the benchmark's nature zone (`sapphire_pipeline::bench::nature`).
+(
+    type: \"sapphire::pipeline::Assembly\",
+    version: 1,
+    data: (
+        kits: {{}},
+        slots: [(name: \"stone\", tile: (2.0, 2.0))],
+        surfaces: [],
+        place: [
+{}
+        ],
+    ),
+)
+",
+        place.join("\n")
+    )
+    .into_bytes()
+}
 
 fn marker_prefab() -> Vec<u8> {
     "// A named area's marker, generated by the benchmark's nature zone (`sapphire_pipeline::bench::nature`).

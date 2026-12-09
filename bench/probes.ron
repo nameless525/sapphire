@@ -1861,6 +1861,28 @@
                 rows: ["gpu frame", "gpu main", "cpu frame"],
                 settles: ["H3b"],
             ),
+            // V3: the cave walk's darkness, its lifting lights and the carried light, on and off (`--darkness`, `dev`
+            // builds alone), on the tiers the kill line names. Off draws the cave's volume as plain fog, with no lift
+            // and no carried light, so the pair prices the darkness's loop, its lifts and the one more light;
+            // `dark fog volumes drawn`, `lights lifting darkness` and `carried lights drawn` say what each arm drew.
+            (
+                name: "cave-darkness",
+                about: "the cave walked at midday with fog volumes' darkness, its lifting lights and the carried light on and off",
+                args: [
+                    "--zone", "nature", "--zone-walk", "cave", "--time-of-day", "13", "--no-hot-reload",
+                    "--live-link", "off",
+                ],
+                tiers: ["desktop-high", "mobile-low"],
+                frames: Count(1600),
+                read: [Cpu, Gpu, Counts],
+                variants: [
+                    (name: "on", args: ["--darkness", "on"]),
+                    (name: "off", args: ["--darkness", "off"]),
+                ],
+                rows: ["gpu frame", "gpu main", "render", "dark fog volumes drawn", "lights lifting darkness",
+                    "carried lights drawn", "lights"],
+                settles: ["V3"],
+            ),
         ],
     ),
 )

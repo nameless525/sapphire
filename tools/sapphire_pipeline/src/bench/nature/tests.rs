@@ -418,11 +418,14 @@ fn the_valley_holds_its_mist() {
     let (_, zone) = generated(Preset::Ci);
     let valley = land::AREAS.iter().find(|area| area.name == "valley").unwrap();
     assert_eq!(zone.fog_volumes.len(), nature.fog_volumes.len());
-    assert!(zone.fog_volumes.len() > 8, "more than any tier draws: {}", zone.fog_volumes.len());
+    let mist = nature.fog_volumes.iter().filter(|volume| volume.darkness == 0.0).count();
+    assert!(mist > 8, "more than any tier draws: {mist}");
     for (placed, written) in zone.fog_volumes.iter().zip(&nature.fog_volumes) {
         let [x, lift, z] = written.position;
         assert_eq!(placed.position, [x, land.height([x, z]) + lift, z], "{}", written.name);
-        assert!(valley.contains([x, z]), "{} is in the valley", written.name);
+        let cave = land::AREAS.iter().find(|area| area.name == CAVE).unwrap();
+        let home = if written.darkness > 0.0 { cave } else { valley };
+        assert!(home.contains([x, z]), "{} is in the {}", written.name, home.name);
         assert!(!placed.id.is_empty(), "{} has an ID", written.name);
         let least = match placed.shape {
             sapphire_zone::ZoneShape::Sphere { radius } => radius,
@@ -440,4 +443,42 @@ fn the_valley_holds_its_mist() {
     }
     let rail = &zone.splines.iter().find(|spline| spline.name == "valley").unwrap().points;
     assert!(rail.iter().any(|point| valley.contains([point[0], point[2]])), "the walk goes into the valley");
+}
+
+/// The cave (M6 V3): its mound's marker is the cave's rock, a dark fog volume fills its tunnel and chamber, two
+/// flickering torches light it, and the `cave` walk climbs the mound from the west and goes into the dark.
+#[test]
+fn the_cave_holds_its_dark_and_its_torches() {
+    let nature = document();
+    let land = Land;
+    let (sources, zone) = generated(Preset::Ci);
+    let cave = land::AREAS.iter().find(|area| area.name == CAVE).unwrap();
+    let prefabs: Vec<AssetId> = zone.placements.iter().map(|placement| placement.prefab).collect();
+    let at = nature.areas.iter().position(|area| area.name == CAVE).unwrap();
+    assert_eq!(prefabs[at], asset_id(PART, CAVE_PREFAB));
+    assert!(
+        prefabs.iter().enumerate().all(|(n, &prefab)| n == at || prefab == asset_id(PART, MARKER_PREFAB))
+    );
+    assert!(sources.contains_key(CAVE_PREFAB));
+    let [dark] = zone.fog_volumes.iter().filter(|volume| volume.darkness > 0.0).collect::<Vec<_>>()[..]
+    else {
+        panic!("one dark volume");
+    };
+    assert!(dark.darkness >= sapphire_zone::CARRIED_DARKNESS, "dark enough to light the lead's lantern");
+    assert!(cave.contains([dark.position[0], dark.position[2]]));
+    assert_eq!(zone.lights.len(), 2);
+    for (placed, written) in zone.lights.iter().zip(&nature.lights) {
+        let [x, lift, z] = written.position;
+        assert_eq!(placed.position, [x, land.height([x, z]) + lift, z], "{}", written.id);
+        assert!(placed.flicker.is_some() && !placed.at_night, "{} flickers day and night", written.id);
+        let [cx, _, cz] = dark.position;
+        assert!((x - cx).abs() < 14.0 && (z - cz).abs() < 8.0, "{} is inside the dark", written.id);
+    }
+    let rail = &zone.splines.iter().find(|spline| spline.name == "cave").unwrap().points;
+    let (first, last) = (rail[0], *rail.last().unwrap());
+    assert!(first[0] < dark.position[0] - 14.0, "the walk starts outside");
+    assert!(
+        (last[0] - dark.position[0]).abs() < 14.0 && (last[2] - dark.position[2]).abs() < 8.0,
+        "and ends in"
+    );
 }

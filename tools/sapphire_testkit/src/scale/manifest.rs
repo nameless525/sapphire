@@ -1403,7 +1403,7 @@ mod tests {
     /// B4 or B5 unit moves among its own; and the storm, blizzard and sandstorm arms name their states.
     #[test]
     fn the_nature_units_come_after_every_earlier_unit() {
-        const NATURE: [&str; 8] = [
+        const NATURE: [&str; 9] = [
             "nature-walk",
             "nature-rain",
             "nature-fight",
@@ -1412,6 +1412,7 @@ mod tests {
             "nature-storm-effects",
             "counted-nature",
             "nature-valley",
+            "nature-cave",
         ];
         let manifest = ScaleBench::parse(include_str!("../../../../bench/scale.ron")).unwrap();
         let first = manifest.runs.iter().position(|run| NATURE.contains(&run.name.as_str())).unwrap();

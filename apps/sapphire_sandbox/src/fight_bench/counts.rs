@@ -348,6 +348,12 @@ pub(crate) struct Counted {
     /// the stage's twin answered over a body (`Scene::water_twin_stats`), spec §3.2's "Water: the wave twin" row.
     pub water_waves: u32,
     pub water_twin_evaluations: u32,
+    /// Ice (M6 V6, `RenderStats::ice_surfaces`): whether the frame drew a frozen body as ice, the bodies drawn, the
+    /// main view's pixels their bounds cover (an upper bound of what the ice shades), and its pipelines, once built.
+    pub ice_frames: u32,
+    pub ice_draws: u32,
+    pub ice_pixels: u64,
+    pub ice_pipelines: u32,
     /// The zone's fog volumes (M6 V2, `Scene::zone_fog_volumes`), those the frame drew (`FogStats::volumes_drawn`,
     /// at most the tier's), and the frame's uniform bytes (`FogStats::frame_uniform_bytes`), the volumes' among
     /// them.
@@ -631,6 +637,10 @@ impl Counted {
             wet_streaks: render.rain_surfaces.streaks,
             wet_shelter: render.rain_surfaces.shelter,
             cover_frames: render.cover_surfaces.covered,
+            ice_frames: render.ice_surfaces.frames,
+            ice_draws: render.ice_surfaces.draws,
+            ice_pixels: render.ice_surfaces.bound_pixels,
+            ice_pipelines: render.ice_surfaces.pipelines,
             cover_glints: render.cover_surfaces.glints,
             cover_snow: render.cover_surfaces.snow,
             cover_sand: render.cover_surfaces.sand,
@@ -880,10 +890,11 @@ const GROUPS: [&str; 24] = [
 /// (M6 B6), the probe grid's lookups by path (M6 E3), the effects' pixels (M6 B5), stateless particles (M6 N8b), each
 /// effects world's (M6 N10), the zone's ambient life (M6 V9), rain on surfaces (M6 W7) and wet characters (M6 W9),
 /// the storm sky's (M6 Y4), the ragdolls' (M6 A10), powered reactions' among them (M6 A12), the far world's (M6 J7),
-/// the water's (M6 W3b, its waves M6 H1a, the sea's grid M6 H1b, running water M6 H3b), the foliage field's (M6 G2a)
-/// with the zone's cells on their way to it (M6 G2b), its trees' casters (M6 G3) and its grass ring (M6 W15a), a
-/// zone's terrain's (M6 W13a), the fog's volumes (M6 V2), eye adaptation's (M6 V4) and the footprints (M6 V7).
-pub(crate) static COUNT_ROWS: [CountRow; 330] = [
+/// the water's (M6 W3b, its waves M6 H1a, the sea's grid M6 H1b, running water M6 H3b, its ice M6 V6), the foliage
+/// field's (M6 G2a) with the zone's cells on their way to it (M6 G2b), its trees' casters (M6 G3) and its grass
+/// ring (M6 W15a), a zone's terrain's (M6 W13a), the fog's volumes (M6 V2), eye adaptation's (M6 V4) and the
+/// footprints (M6 V7).
+pub(crate) static COUNT_ROWS: [CountRow; 334] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -1322,6 +1333,12 @@ pub(crate) static COUNT_ROWS: [CountRow; 330] = [
     row(WATER, "water grid vertices", |c| c.water_grid_vertices),
     // Running water (M6 H3b): the drawn bodies whose ripples ride a current, foam gathers and falls draw.
     row(WATER, "water flowing", |c| u64::from(c.water_flowing)),
+    // Ice (M6 V6): the frames that drew a frozen body as ice, its draws, the pixels their bounds cover and its
+    // pipelines, which the `ice-pond` probe reads (none where the tier or `--ice off` draws none).
+    row(WATER, "ice frames", |c| u64::from(c.ice_frames)),
+    row(WATER, "ice draws", |c| u64::from(c.ice_draws)),
+    row(WATER, "ice bound pixels", |c| c.ice_pixels),
+    row(WATER, "ice pipelines", |c| u64::from(c.ice_pipelines)),
     // The foliage field (M6 G2a): the main view's chunks culled and drawn, its plants by level and its draws, and
     // the cascades' caster draws, each with those the tier's cap left out. Its cull's CPU (G2's kill line:
     // 0.3 ms on Desktop-Low) is the CPU table's `field cull`.

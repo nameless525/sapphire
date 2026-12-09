@@ -2328,18 +2328,19 @@
                 rows: ["gpu frame", "gpu main"],
                 settles: ["W13c"],
             ),
-            // V7: the footprints in `nature-rain`'s snow arm's weather and hour (`weather-cover`'s run, cover on), on
-            // the `trail` rail over the frozen pond's snow, whose print the snow fills: the zone walk's character runs
-            // it, a step every metre, so its pool is full in the walk's first seconds (each tier's 64, 48, 32 or 16)
-            // and stays full for its 3,800 frames (the trail's first 380 m, counted at each tier's cap). The count
-            // walks' `walk` rail crosses grass and stone, which take no print; the probes on `coast`, whose sand takes
-            // one, pin the footprints off. `--footprints off` (any build) lays none and declares nothing of them,
-            // neither the pipeline nor the atlas: the build before V7, so the memory and pipelines read fair too. The
-            // kill line (V7's row: the full pool over 0.05 ms on Desktop-High or 0.03 on Mobile-Low) reads `gpu main`
-            // on against off, where the stamps draw, before the ground decals (no timer of their own), and `cpu frame`
-            // for the pool's step. `Q_COUNTS=1` walks read `stamps live` (the tier's cap once full), `stamps laid`,
-            // `stamps refilled`, `stamps drawn` (1 draw a frame with any), `stamp atlas bytes` and `decals drawn`, and
-            // the pipelines, none after the load (the stamps' one declared by the zone's prints).
+            // V7: the footprints in `nature-rain`'s snow arm's weather and hour (`weather-cover`'s run, cover on),
+            // on the `trail` rail over the frozen pond's snow, whose print the snow fills: the zone walk's character
+            // runs it, a step every metre, so its pool is full in the walk's first seconds (each tier's 64, 48, 32
+            // or 16) and stays full for its 3,800 frames (the trail's first 380 m, counted at each tier's cap). The
+            // count walks' `walk` rail crosses grass and stone, which take no print; the probes on `coast`, whose
+            // sand takes one, and `ice-pond` (M6 V6), whose `pond` walk crosses snow, pin the footprints off.
+            // `--footprints off` (any build) lays none and declares nothing of them, neither the pipeline nor the
+            // atlas: the build before V7, so the memory and pipelines read fair too. The kill line (V7's row: the
+            // full pool over 0.05 ms on Desktop-High or 0.03 on Mobile-Low) reads `gpu main` on against off, where
+            // the stamps draw, before the ground decals (no timer of their own), and `cpu frame` for the pool's
+            // step. `Q_COUNTS=1` walks read `stamps live` (the tier's cap once full), `stamps laid`, `stamps
+            // refilled`, `stamps drawn` (1 draw a frame with any), `stamp atlas bytes` and `decals drawn`, and the
+            // pipelines, none after the load (the stamps' one declared by the zone's prints).
             (
                 name: "footprints",
                 about: "the frozen pond's snow walked in the snow, the walker's trail of prints drawn or not",
@@ -2356,6 +2357,27 @@
                     "stamp atlas bytes",
                 ],
                 settles: ["V7"],
+            ),
+            // V6: the frozen pond's ice from its west shore at the day's key (the nature zone's `pond` view, the ice
+            // about 30% of Desktop-High's frame), drawn or not (`--ice off`, dev builds: no frozen body draws, and
+            // no ice pipeline is built). The kill line (V6's row: over 0.05 ms in the `pond` view on Desktop-High)
+            // reads `gpu main`, where the ice draws after terrain, and `gpu frame`. `Q_COUNTS=1` walks read `ice
+            // frames` (1 a frame that drew ice), `ice draws`, `ice bound pixels` and `ice pipelines`. Its walk crosses the
+            // pond's snow, which takes a print, so it pins the footprints off (`--footprints off`, M6 V7), as the
+            // `coast` probes do.
+            (
+                name: "ice-pond",
+                about: "the frozen pond's ice from its west shore by day, drawn or not",
+                args: [
+                    "--zone", "nature", "--zone-walk", "pond", "--time-of-day", "13", "--no-hot-reload", "--live-link",
+                    "off", "--footprints", "off",
+                ],
+                tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
+                frames: Count(1600),
+                read: [Cpu, Gpu, Counts],
+                variants: [(name: "on", args: []), (name: "off", args: ["--ice", "off"])],
+                rows: ["gpu frame", "gpu main", "ice frames", "ice bound pixels"],
+                settles: ["V6"],
             ),
         ],
     ),

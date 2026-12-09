@@ -13,10 +13,10 @@ use sapphire_render::quality::{
 use sapphire_render::{
     CascadeCache, CharacterCleanups, CharacterSwitches, ColorVision, CoverSurfaceSettings, CullPose,
     CullingMode, CullingThresholds, DebugView, DrawRuns, EffectScale, FAR_PROXY_LINE, FieldSettings,
-    FoliageSettings, HalfPrecision, HullShadow, InsetSettings, LevelSettings, LevelsMode, LightLatch,
-    LightPath, LocalAir, MIN_RENDER_SCALE, MainDepth, MaterialDrive, MaterialRead, Msaa, PostVariants,
-    PrecipitationKinds, PrecipitationSettings, RainSurfaceSettings, RenderSettings, ResolveOutputs,
-    ShadowSettings, Supersample, TemporalUpscaler, Upscaler, Weather, Wind,
+    FoliageSettings, HalfPrecision, HullShadow, IceSurfaceSettings, InsetSettings, LevelSettings, LevelsMode,
+    LightLatch, LightPath, LocalAir, MIN_RENDER_SCALE, MainDepth, MaterialDrive, MaterialRead, Msaa,
+    PostVariants, PrecipitationKinds, PrecipitationSettings, RainSurfaceSettings, RenderSettings,
+    ResolveOutputs, ShadowSettings, Supersample, TemporalUpscaler, Upscaler, Weather, Wind,
 };
 use sapphire_ui::Insets;
 use sapphire_world::ambience::AmbienceArm;
@@ -140,6 +140,7 @@ Measuring the character pixel (dev builds; never a shipping look):
   --ripples on|off               Rain's rings in puddles, or none (the tier's: on)
   --darkness on|off              Fog volumes' darkness, its lifting lights and the carried light (on)
   --far-sheets on|off            The weather's far sheets behind its drops (the tier's: on), or none
+  --ice on|off                   Frozen water drawn as ice (the tier's: on), or not drawn
 
 The texture streamer's CPU (dev builds; M6 J4):
   --streamer-walk all|skip       Walk every texture a frame, or skip the idle ones (skip)
@@ -947,6 +948,9 @@ pub(crate) struct Options {
     /// `PrecipitationSettings::far_sheets` at 0), the arm the `storm-precipitation` probe prices the tier's sheets
     /// against; `on` is the tier's, the default.
     pub far_sheets_off: bool,
+    /// `--ice on|off` (`dev` builds): `off` draws no frozen body (M6 V6, `IceSurfaceSettings::ice` off, which builds
+    /// no ice pipeline), the arm the `ice-pond` probe prices the tier's ice against; `on` is the tier's, the default.
+    pub ice_off: bool,
     /// `--cover on|off`: `off` lays no snow, sand or frost on the environment's surfaces (M6 V5,
     /// `CoverSurfaceSettings::cover` off), the arm the `weather-cover` probe prices the tier's cover against and
     /// what the captures from before the cover pin; `on`, the tier's, is the default.
@@ -1599,6 +1603,10 @@ impl Options {
             terrain: sapphire_render::terrain::TerrainSettings {
                 broad: self.terrain_broad.unwrap_or(tier.terrain.broad),
                 ..tier.terrain
+            },
+            ice_surfaces: IceSurfaceSettings {
+                ice: tier.ice_surfaces.ice && !self.ice_off,
+                ..tier.ice_surfaces
             },
             shadows: tier.shadows.map(|shadows| ShadowSettings {
                 others: if self.own_shadows_only { 0 } else { shadows.others },
@@ -2873,6 +2881,19 @@ impl Options {
                         ));
                     }
                     options.ripples_off = match value(name)?.as_str() {
+                        "on" => false,
+                        "off" => true,
+                        other => return Err(format!("{name} expects on or off, got {other:?}")),
+                    };
+                }
+                "--ice" => {
+                    if cfg!(not(feature = "dev")) {
+                        return Err(format!(
+                            "{name} prices frozen water drawn as ice against none, which only `dev` builds measure \
+                             (`--features dev`)"
+                        ));
+                    }
+                    options.ice_off = match value(name)?.as_str() {
                         "on" => false,
                         "off" => true,
                         other => return Err(format!("{name} expects on or off, got {other:?}")),
@@ -6740,15 +6761,16 @@ mod tests {
     /// `--resolve-outputs`, F4's `--character-prepass`, E1's `--effects-view-test`, P7's `--half-precision`, W17a's
     /// `--temporal-upscaler`, W17b's `--upscaler metal-fx`, E3's `--probe-cell-classes` and `--measure-probe-paths`,
     /// J6b's `--draw-list`, G2a's `--foliage-field`, W13a's `--terrain`, W13c's `--terrain-broad`, E4's
+    /// J6b's `--draw-list`, G2a's `--foliage-field`, W13a's `--terrain`, W13c's `--terrain-broad`, E4's
     /// `--probe-show`, G3's `--tree-proxies`, W15a's `--grass`, G2d's `--field-spot-casters`, W16's
     /// `--tree-impostors`, G2c's `--field-crossfade`, J7b's `--far-proxies`, N4b's `--effect-sheets`, N5's
     /// `--effect-terms`, N8b's `--stateless`, V2's `--fog-volumes`, W7's `--ripples`, N10's `--effects-heavy`, N6's
-    /// `--vfx-ribbons`, H3b's `--river-flow`, V3's `--darkness`, V10's `--beams`, V9's `--ambience` and Y5's
-    /// `--far-sheets`) sets its one switch in a dev build, the default is the shipping pixel, and a build without
-    /// `dev` refuses them all.
+    /// `--vfx-ribbons`, H3b's `--river-flow`, V3's `--darkness`, V10's `--beams`, V9's `--ambience`, Y5's
+    /// `--far-sheets` and V6's `--ice`) sets its one switch in a dev build, the default is the shipping pixel, and a
+    /// build without `dev` refuses them all.
     #[test]
     fn each_measure_flag_sets_its_one_switch_in_dev_builds_alone() {
-        let flags: [&[&str]; 46] = [
+        let flags: [&[&str]; 47] = [
             &["--measure-no-rim"],
             &["--measure-no-local-lights"],
             &["--measure-light-cap", "8"],
@@ -6805,6 +6827,7 @@ mod tests {
             &["--beams", "off"],
             &["--ambience", "off"],
             &["--far-sheets", "off"],
+            &["--ice", "off"],
         ];
         let (plain, _) = parse(&[]).expect("no flags");
         assert!(
@@ -6844,6 +6867,7 @@ mod tests {
                 && plain.beams.is_none()
                 && plain.ambience == AmbienceArm::On
                 && !plain.far_sheets_off
+                && !plain.ice_off
         );
         assert!(
             plain.render_settings_quietly(RenderSettings::default()).probe_cell_classes,
@@ -6893,7 +6917,8 @@ mod tests {
                 + usize::from(options.darkness_off)
                 + usize::from(options.beams == Some(false))
                 + usize::from(options.ambience != AmbienceArm::On)
-                + usize::from(options.far_sheets_off);
+                + usize::from(options.far_sheets_off)
+                + usize::from(options.ice_off);
             // The terms are laid on the sheets' map, which their flag needs.
             assert_eq!(on, 1 + usize::from(options.effect_terms), "{flag:?} sets one thing");
         }

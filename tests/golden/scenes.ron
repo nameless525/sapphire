@@ -4910,6 +4910,28 @@
                        "--character-shadows", "own"],
                 ci_seconds: (lavapipe: 67.6, warp: 210.4),
             ),
+            // `cutin-full` with the cut-in's scene at 1.5 times its picture (M6 E2's `--cutin-supersample 1.5`), the
+            // resolve filtering each pixel's footprint: the pair the maintainer judges the aliasing by, beside it.
+            (
+                name: "cutin-full-half",
+                ticks: 88,
+                args: ["--cues", "--cutins", "full", "--hud", "live", "--arena",
+                       "--replay", "tests/replays/arena-ultimate.sreplay", "--time-of-day", "10",
+                       "--tier", "desktop-high", "--ao", "off", "--blade", "on", "--capture-frames", "32",
+                       "--character-shadows", "own", "--cutin-supersample", "1.5"],
+            ),
+            // `cutin-full` with the cut-in's scene at its picture's size and filtered along its edges (M6 E2's
+            // `--cutin-supersample 1 --cutin-filter on`, a development arm): the third of the set, where thin lines
+            // and glints dim.
+            (
+                name: "cutin-full-filtered",
+                ticks: 88,
+                args: ["--cues", "--cutins", "full", "--hud", "live", "--arena",
+                       "--replay", "tests/replays/arena-ultimate.sreplay", "--time-of-day", "10",
+                       "--tier", "desktop-high", "--ao", "off", "--blade", "on", "--capture-frames", "32",
+                       "--character-shadows", "own", "--cutin-supersample", "1", "--cutin-filter", "on"],
+                dev: true,
+            ),
             // Partway through the enter: the band sliding in from the left, its picture with it, cut where the
             // frame's left edge would be.
             (

@@ -783,6 +783,31 @@ fn lightning_may_strike_by_any_state_that_could_show() {
     assert!(system.may_strike(), "the tool's");
 }
 
+/// The air may turn cold by any state that could show (M6 Y7), as lightning may strike: the plan's, the override's,
+/// the tool's, and a cutscene's from the shot's first resolve; `Cold` and `Freezing` both, `Mild` neither.
+#[test]
+fn the_air_may_chill_by_any_state_that_could_show() {
+    let document = default_weather();
+    let (clear, snow, blizzard) =
+        (index(&document, "clear"), index(&document, "snow"), index(&document, "blizzard"));
+    let at = clock(0.0, 900.0);
+    let mut system = WeatherSystem::new(Arc::clone(&document), Some(WeatherPlan::always(clear)));
+    system.resolve(at, Vec3::ZERO, None);
+    assert!(!system.may_chill(), "a mild clear day");
+    for cold in [snow, blizzard] {
+        assert!(WeatherSystem::new(Arc::clone(&document), Some(WeatherPlan::always(cold))).may_chill());
+    }
+    system.resolve(at, Vec3::ZERO, Some(("blizzard", 0.5)));
+    assert!(system.may_chill(), "a freezing shot");
+    system.resolve(at, Vec3::ZERO, None);
+    assert!(!system.may_chill(), "the shot over");
+    system.set_override(Some(WeatherOverride { state: snow, seconds: None })).expect("a state");
+    assert!(system.may_chill(), "a story flag's snow");
+    system.set_override(None).expect("none");
+    system.set_tool(Some(WeatherBlend::settled(blizzard))).expect("a state");
+    assert!(system.may_chill(), "the tool's");
+}
+
 /// The rainbow's condition reads the world's shares and the frame's rain: none while it pours, a bow
 /// a minute after it stops under a low sun, none under a closed sky.
 #[test]

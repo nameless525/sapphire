@@ -372,6 +372,15 @@ pub enum Temperature {
     Freezing,
 }
 
+impl Temperature {
+    /// Whether it's cold enough for a character's breath to show and frost to gather on them (M6 Y7): `Cold`
+    /// or `Freezing`, the states snow falls as snow in.
+    #[must_use]
+    pub fn is_cold(self) -> bool {
+        self >= Self::Cold
+    }
+}
+
 /// The audio's weather parameters (M6 W8a, Y3): what the zone's ambience (U7) fades its beds by.
 ///
 /// The first three are the weather states' keys blended (W8a), each 0 to 1. The last two are the air itself

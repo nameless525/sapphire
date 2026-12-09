@@ -256,6 +256,12 @@ fn strikes(document: &WeatherDocument, state: usize) -> bool {
     document.states().get(state).and_then(|state| state.lightning).is_some_and(|key| key.per_minute > 0.0)
 }
 
+/// Whether `state` of `document` is cold enough for breath to show (M6 Y7, [`Temperature::is_cold`]).
+fn chills(document: &WeatherDocument, state: usize) -> bool {
+    let temperature = document.states().get(state).and_then(|state| state.temperature);
+    temperature.is_some_and(|key| Temperature::from(key).is_cold())
+}
+
 /// Whether `state` of `document` wets surfaces.
 fn wets(document: &WeatherDocument, state: Option<usize>) -> bool {
     let (toward, temperature) = accumulation(document, state);
@@ -828,6 +834,20 @@ impl WeatherSystem {
                 .tool
                 .as_ref()
                 .is_some_and(|(blend, ..)| blend.from.into_iter().chain([blend.to]).any(strikes))
+    }
+
+    /// Whether the air may turn cold here (M6 Y7): a state the plan may show, the override's, the tool's or the last
+    /// resolve's cutscene's is `Cold` or `Freezing`, as [`Self::may_strike`] asks of the lightning. What a stage
+    /// declares the characters' breath's pipelines by.
+    pub fn may_chill(&self) -> bool {
+        let chills = |state: usize| chills(&self.document, state);
+        self.plan.as_ref().is_some_and(|plan| plan.states().any(chills))
+            || self.request.as_ref().is_some_and(|(request, _)| chills(request.state))
+            || self.shot.is_some_and(|(state, _)| chills(state))
+            || self
+                .tool
+                .as_ref()
+                .is_some_and(|(blend, ..)| blend.from.into_iter().chain([blend.to]).any(chills))
     }
 
     /// Whether a storm deck may draw here (M6 Y4): a state the plan may show, the override's, the tool's or the

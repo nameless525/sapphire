@@ -20,7 +20,8 @@ use sapphire_assets::{
 use sapphire_core::cvar::{AnyCvar, Cvar, CvarRegistry};
 use sapphire_livelink::protocol::{
     AudioCounters, AudioReport, BusReport, Capture, DeviceStatus, GraphTrace, MAX_FRAME, Preamble, Reply,
-    ReplyBody, Request, RequestBody, TracedParameter, VoiceReport, read_frame, write_frame,
+    ReplyBody, Request, RequestBody, TerrainApplied, TerrainEdit, TileWrite, TileWrites, TracedParameter,
+    VoiceReport, read_frame, write_frame,
 };
 use sapphire_livelink::{
     Client, LinkError, LinkMode, LiveLink, LivePacks, PROTOCOL_VERSION, Push, PushLimits, ReloadTracker,
@@ -32,6 +33,10 @@ use sapphire_world::tod::{TodTimeline, default_day};
 const TEXTURE: AssetId = AssetId::from_bytes([1; 16]);
 const MATERIAL: AssetId = AssetId::from_bytes([2; 16]);
 const ZONE_TEXTURE: AssetId = AssetId::from_bytes([9; 16]);
+/// The zone on stage here, whose terrain takes pushed strokes (M6 W14b).
+const ZONE: AssetId = AssetId::from_bytes([10; 16]);
+/// Its tiles' side, in samples.
+const SIDE: u32 = 9;
 
 static EXPOSURE: Cvar<f32> = Cvar::with_range("test.exposure", 0.0, -4.0, 4.0, "Exposure, in stops.");
 /// A cvar a test has to itself: tests run at once, and this one reads what it leaves alone.
@@ -101,6 +106,9 @@ struct App {
     frame: u64,
     /// The length of the PNG a capture answers with.
     capture_len: usize,
+    /// [`ZONE`]'s terrain: a tile's bytes a cell, as pushed strokes leave them. What a renderer and a collision world
+    /// make of them is the stage's (M6 W14b): here, only who they reach.
+    terrain: BTreeMap<[i32; 2], Vec<u8>>,
 }
 
 impl App {
@@ -131,6 +139,7 @@ impl App {
             frame: 0,
             // As large as a phone's PNG gets.
             capture_len: 3 << 20,
+            terrain: [[0, 0], [1, 0]].into_iter().map(|cell| (cell, vec![0; 256])).collect(),
         }
     }
 
@@ -213,6 +222,10 @@ impl App {
                     reply.refuse(format!("{graph}: no character plays it"));
                 }
                 Push::Shaders { reply, .. } => reply.refuse("no renderer here"),
+                Push::Terrain { edit, reply } => match self.take_terrain(edit) {
+                    Ok(applied) => reply.reply(ReplyBody::TerrainApplied(applied)),
+                    Err(error) => reply.refuse(error),
+                },
                 Push::Pack { pack, reply } => match pack.apply(&self.packs, &mut self.server) {
                     Ok(outcome) => self.tracker.track(reply, outcome),
                     Err(error) => reply.refuse(error.to_string()),
@@ -249,6 +262,29 @@ impl App {
                 })),
             }
         }
+    }
+
+    /// Lays a pushed frame of strokes on [`ZONE`]'s tiles, all or none: another zone, a cell it lacks or a tile of
+    /// another side or a write past a tile is refused.
+    fn take_terrain(&mut self, edit: TerrainEdit) -> Result<TerrainApplied, String> {
+        if edit.zone != ZONE {
+            return Err(format!("zone {} isn't the zone on stage", edit.zone));
+        }
+        if edit.side != SIDE {
+            return Err(format!("tiles of {} samples a side aren't this game's {SIDE}", edit.side));
+        }
+        let mut terrain = self.terrain.clone();
+        for tile in &edit.tiles {
+            let bytes =
+                terrain.get_mut(&tile.cell).ok_or(format!("the terrain has no cell {:?}", tile.cell))?;
+            for write in &tile.writes {
+                let at = write.at as usize;
+                let place = bytes.get_mut(at..at + write.bytes.len()).ok_or("a write past its tile")?;
+                place.copy_from_slice(&write.bytes);
+            }
+        }
+        self.terrain = terrain;
+        Ok(TerrainApplied { tiles: edit.tiles.len() as u32, colliders: 0 })
     }
 
     /// Runs frames until `client` (on another thread) is done, and returns its result.
@@ -537,6 +573,49 @@ fn a_script_reaches_the_fight_running_it_by_its_file_name() {
         "{elsewhere}"
     );
     assert_eq!(app.script, source);
+}
+
+/// A frame of terrain strokes reaches the zone on stage, its runs landing in order, and a push for another zone or a
+/// write its tile can't hold is refused whole (M6 W14b).
+#[test]
+fn a_terrain_edit_reaches_the_zone_on_stage_its_runs_in_order() {
+    let mut app = App::new({
+        let base = MemoryPackSource::new();
+        base.insert("shared", shared([1.0; 4]));
+        base
+    });
+    let run = |at: u32, bytes: &[u8]| TileWrite { at, bytes: bytes.to_vec() };
+    let stroke = TerrainEdit {
+        zone: ZONE,
+        side: SIDE,
+        tiles: vec![
+            TileWrites { cell: [0, 0], writes: vec![run(64, &[1, 2, 3]), run(65, &[9])] },
+            TileWrites { cell: [1, 0], writes: vec![run(100, &[7; 8])] },
+        ],
+    };
+    let elsewhere = TerrainEdit { zone: TEXTURE, ..stroke.clone() };
+    let halved = TerrainEdit { side: 5, ..stroke.clone() };
+    let torn = TerrainEdit {
+        zone: ZONE,
+        side: SIDE,
+        tiles: vec![
+            TileWrites { cell: [0, 0], writes: vec![run(0, &[5])] },
+            TileWrites { cell: [1, 0], writes: vec![run(250, &[5; 8])] },
+        ],
+    };
+    let (applied, refused) = app.serve(on_client(app.address(), move |client| {
+        let applied = client.push_terrain(stroke).unwrap();
+        let refused =
+            [elsewhere, halved, torn].map(|edit| client.push_terrain(edit).unwrap_err().to_string());
+        (applied, refused)
+    }));
+    assert_eq!(applied, TerrainApplied { tiles: 2, colliders: 0 });
+    assert_eq!(app.terrain[&[0, 0]][64..67], [1, 9, 3], "a later run lands over an earlier");
+    assert_eq!(app.terrain[&[1, 0]][100..108], [7; 8]);
+    assert!(refused[0].contains("isn't the zone on stage"), "{}", refused[0]);
+    assert!(refused[1].contains("aren't this game's 9"), "{}", refused[1]);
+    assert!(refused[2].contains("past its tile"), "{}", refused[2]);
+    assert_eq!(app.terrain[&[0, 0]][0], 0, "a refused push lands none of its tiles");
 }
 
 /// A graph's trace and its overrides go by its file name, an override shows in the next trace, and a clear lets

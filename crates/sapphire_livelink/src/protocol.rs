@@ -33,6 +33,9 @@
 //! A capture ([`RequestBody::Capture`]) is answered once the device has drawn its next frame,
 //! with that frame as a PNG ([`Capture`]), so the desktop sees what any device shows without
 //! tools of its own (a phone's screenshot tools, a window to look at).
+//!
+//! A terrain edit ([`RequestBody::Terrain`], M6 W14b) is binary: the bytes a frame of brush strokes wrote into a
+//! zone's terrain tiles, a tile at a time, each as runs at its source file's offsets ([`TerrainEdit`]).
 
 use std::fmt;
 use std::io::{self, Read, Write};
@@ -53,8 +56,9 @@ use serde::{Deserialize, Serialize};
 /// (M3 L3) [`RequestBody::Script`], a script's source for a running fight; version 7 (M6 A9) a fighter's
 /// animation graph as it plays ([`RequestBody::GraphTrace`]) and its parameters set by hand
 /// ([`RequestBody::GraphOverride`], [`RequestBody::GraphClear`]); version 8 (M6 U12b) a running app's audio, its
-/// counters, its buses' meters and every voice it keeps ([`RequestBody::Audio`]).
-pub const PROTOCOL_VERSION: u32 = 8;
+/// counters, its buses' meters and every voice it keeps ([`RequestBody::Audio`]); version 9 (M6 W14b) a terrain's
+/// tiles as a brush writes them ([`RequestBody::Terrain`]).
+pub const PROTOCOL_VERSION: u32 = 9;
 
 /// The port a device listens on and the tool connects to by default.
 pub const DEFAULT_PORT: u16 = 7811;
@@ -271,6 +275,11 @@ pub enum RequestBody {
     /// The app's audio as of its last frame (M6 U12b): its mixer's counters, each bus's meter and every voice it
     /// keeps. [`ReplyBody::Audio`].
     Audio,
+    /// What a frame of terrain strokes wrote into the tiles of a zone's terrain (M6 W14b), for the zone on stage if it
+    /// is that zone: its renderer takes each tile's page, coarse map and holes again, alone, and a fight's
+    /// collision each edited cell's height field, between steps. Refused whole, keeping what it had, by an app
+    /// whose zone is another, a write the tile's format can't hold, or a replay. [`ReplyBody::TerrainApplied`].
+    Terrain(TerrainEdit),
 }
 
 impl RequestBody {
@@ -291,6 +300,7 @@ impl RequestBody {
             Self::GraphOverride { .. } => "graph override",
             Self::GraphClear { .. } => "graph clear",
             Self::Audio => "audio",
+            Self::Terrain(_) => "terrain",
         }
     }
 }
@@ -334,8 +344,114 @@ impl fmt::Debug for RequestBody {
                 .finish(),
             Self::GraphClear { graph } => f.debug_struct("GraphClear").field("graph", graph).finish(),
             Self::Audio => f.write_str("Audio"),
+            Self::Terrain(edit) => edit.fmt(f),
         }
     }
+}
+
+/// What a frame of terrain strokes wrote (M6 W14b, [`RequestBody::Terrain`]): the zone, by its ID (its zone
+/// document's), and each tile changed, by its cell, with the runs of bytes written into its source file
+/// (`sapphire_zone::terrain::tile`'s format: a 64-byte header, then its planar channels), as W14's edits return them.
+/// A tile's runs land in order, a later one over an earlier, so a frame's dabs merge by appending. Every shared edge
+/// a stroke changed is in each tile holding it, so the seams hold.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TerrainEdit {
+    pub zone: AssetId,
+    /// Its tiles' side, in samples, as their source files have it: a game whose tiles are of another side (a mobile
+    /// cook's, at half the samples) refuses the edit, whose runs land by the source's offsets.
+    pub side: u32,
+    pub tiles: Vec<TileWrites>,
+}
+
+impl TerrainEdit {
+    /// Takes `other`'s tiles after its own: a later frame's runs land over an earlier's.
+    pub fn merge(&mut self, other: Self) {
+        for tile in other.tiles {
+            match self.tiles.iter_mut().find(|own| own.cell == tile.cell) {
+                Some(own) => own.writes.extend(tile.writes),
+                None => self.tiles.push(tile),
+            }
+        }
+    }
+
+    /// Splits it, in order, into edits each carrying at most about `most` bytes of runs (a run's own bytes and 8 for
+    /// its offset and length), so a merged frame never outgrows [`MAX_FRAME`]: a tile's runs past the limit go on in
+    /// the next, and laid one after another they land as the whole does. A run longer than `most` goes alone. At
+    /// least one edit, if empty.
+    #[must_use]
+    pub fn split(self, most: usize) -> Vec<Self> {
+        let empty = || Self { zone: self.zone, side: self.side, tiles: Vec::new() };
+        let mut edits = Vec::new();
+        let (mut current, mut carried) = (empty(), 0);
+        for tile in self.tiles {
+            let mut writes = Vec::new();
+            for write in tile.writes {
+                let weight = write.bytes.len() + 8;
+                if carried > 0 && carried + weight > most {
+                    if !writes.is_empty() {
+                        current
+                            .tiles
+                            .push(TileWrites { cell: tile.cell, writes: std::mem::take(&mut writes) });
+                    }
+                    edits.push(std::mem::replace(&mut current, empty()));
+                    carried = 0;
+                }
+                carried += weight;
+                writes.push(write);
+            }
+            if !writes.is_empty() {
+                current.tiles.push(TileWrites { cell: tile.cell, writes });
+            }
+        }
+        if !current.tiles.is_empty() || edits.is_empty() {
+            edits.push(current);
+        }
+        edits
+    }
+
+    /// The bytes its runs carry, all told.
+    #[must_use]
+    pub fn bytes(&self) -> usize {
+        self.tiles.iter().flat_map(|tile| &tile.writes).map(|write| write.bytes.len()).sum()
+    }
+}
+
+impl fmt::Debug for TerrainEdit {
+    // The runs are long; their count and bytes say enough.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let runs: usize = self.tiles.iter().map(|tile| tile.writes.len()).sum();
+        f.debug_struct("Terrain")
+            .field("zone", &self.zone)
+            .field("tiles", &self.tiles.len())
+            .field("runs", &runs)
+            .field("bytes", &self.bytes())
+            .finish()
+    }
+}
+
+/// One tile's runs in a [`TerrainEdit`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TileWrites {
+    /// The tile's cell, `[x, z]`.
+    pub cell: [i32; 2],
+    pub writes: Vec<TileWrite>,
+}
+
+/// Bytes written into a tile's source file at `at`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TileWrite {
+    pub at: u32,
+    #[serde(with = "whole_bytes")]
+    pub bytes: Vec<u8>,
+}
+
+/// What a running app did with a [`TerrainEdit`]: the tiles its renderer took again and the height fields its fight's
+/// collision swapped in (none without a fight). A fight's are found by where they stand, so the app's fight must
+/// stand on the zone the stage shows, as the dev sandbox's does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TerrainApplied {
+    pub tiles: u32,
+    pub colliders: u32,
 }
 
 /// What a cvar takes, as a tool's panel needs to know it.
@@ -418,6 +534,8 @@ pub enum ReplyBody {
     },
     /// What a [`RequestBody::Audio`] asked for.
     Audio(AudioReport),
+    /// What a [`RequestBody::Terrain`] changed.
+    TerrainApplied(TerrainApplied),
 }
 
 impl ReplyBody {
@@ -437,6 +555,7 @@ impl ReplyBody {
             Self::GraphTrace(_) => "graph trace",
             Self::GraphOverridden { .. } => "graph overridden",
             Self::Audio(_) => "audio",
+            Self::TerrainApplied(_) => "terrain applied",
         }
     }
 }
@@ -834,6 +953,20 @@ mod tests {
             },
             RequestBody::GraphClear { graph: "warrior.animgraph.ron".into() },
             RequestBody::Audio,
+            RequestBody::Terrain(TerrainEdit {
+                zone: AssetId::from_bytes([6; 16]),
+                side: 257,
+                tiles: vec![
+                    TileWrites {
+                        cell: [-1, 2],
+                        writes: vec![
+                            TileWrite { at: 64, bytes: vec![1, 2, 3, 4] },
+                            TileWrite { at: 50_000, bytes: (0..=255).collect() },
+                        ],
+                    },
+                    TileWrites { cell: [0, 2], writes: Vec::new() },
+                ],
+            }),
         ];
         for (id, body) in requests.into_iter().enumerate() {
             let request = Request { id: id as u32, body };
@@ -928,6 +1061,7 @@ mod tests {
                 }],
             }),
             ReplyBody::ScriptApplied { changed: true },
+            ReplyBody::TerrainApplied(TerrainApplied { tiles: 4, colliders: 4 }),
             ReplyBody::PackNeed { ranges: vec![ByteRange { offset: 512, len: 64 }] },
             ReplyBody::PackApplied(outcome),
             ReplyBody::Error("no".into()),
@@ -993,6 +1127,67 @@ mod tests {
         };
         let bytes = postcard::to_stdvec(&Reply { id: 1, body: ReplyBody::Audio(report) }).unwrap();
         assert!(bytes.len() < MAX_FRAME / 16, "{} bytes", bytes.len());
+    }
+
+    /// A merged frame past a frame's size goes as several, in order, none lost (M6 W14b): laid one after another
+    /// they hold every run, a tile's runs split across two keep their order, and none passes the limit unless one
+    /// run alone does.
+    #[test]
+    fn a_terrain_edit_past_the_limit_splits_in_order() {
+        let run = |at: u32, len: usize| TileWrite { at, bytes: vec![at as u8; len] };
+        let zone = AssetId::from_bytes([3; 16]);
+        let edit = TerrainEdit {
+            zone,
+            side: 33,
+            tiles: vec![
+                TileWrites { cell: [0, 0], writes: vec![run(100, 40), run(200, 40), run(300, 40)] },
+                TileWrites { cell: [1, 0], writes: vec![run(400, 200)] },
+                TileWrites { cell: [0, 1], writes: Vec::new() },
+            ],
+        };
+        let parts = edit.clone().split(100);
+        assert_eq!(parts.len(), 3, "{parts:?}");
+        assert!(parts.iter().all(|part| part.zone == zone && part.side == 33));
+        let mut whole: Vec<([i32; 2], u32)> = Vec::new();
+        for part in &parts {
+            assert!(
+                part.bytes() <= 100 || part.tiles.iter().map(|tile| tile.writes.len()).sum::<usize>() == 1
+            );
+            whole.extend(
+                part.tiles.iter().flat_map(|tile| tile.writes.iter().map(|write| (tile.cell, write.at))),
+            );
+        }
+        assert_eq!(whole, [([0, 0], 100), ([0, 0], 200), ([0, 0], 300), ([1, 0], 400)]);
+        assert_eq!(
+            TerrainEdit { tiles: Vec::new(), ..edit }.split(100).len(),
+            1,
+            "an empty edit goes as one"
+        );
+    }
+
+    /// A frame's dabs merge by appending: a tile the next frame wrote again keeps both lists, its own first, and a
+    /// new tile joins after.
+    #[test]
+    fn a_later_terrain_edit_lands_over_an_earlier() {
+        let run = |at: u32, byte: u8| TileWrite { at, bytes: vec![byte; 2] };
+        let zone = AssetId::from_bytes([1; 16]);
+        let mut first = TerrainEdit {
+            zone,
+            side: 33,
+            tiles: vec![TileWrites { cell: [0, 0], writes: vec![run(64, 1)] }],
+        };
+        first.merge(TerrainEdit {
+            zone,
+            side: 33,
+            tiles: vec![
+                TileWrites { cell: [1, 0], writes: vec![run(70, 3)] },
+                TileWrites { cell: [0, 0], writes: vec![run(64, 2)] },
+            ],
+        });
+        assert_eq!(first.tiles.len(), 2);
+        assert_eq!(first.tiles[0].writes, [run(64, 1), run(64, 2)], "the later lands over the earlier");
+        assert_eq!(first.tiles[1].cell, [1, 0]);
+        assert_eq!(first.bytes(), 6);
     }
 
     #[test]

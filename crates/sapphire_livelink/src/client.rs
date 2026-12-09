@@ -9,7 +9,7 @@ use sapphire_time::Stopwatch;
 
 use crate::protocol::{
     AudioReport, CHUNK_LEN, Capture, CvarStatus, DeviceStatus, GraphTrace, LinkError, PackOutcome, Preamble,
-    Reply, ReplyBody, Request, RequestBody, SourceFile, read_frame, write_frame,
+    Reply, ReplyBody, Request, RequestBody, SourceFile, TerrainApplied, TerrainEdit, read_frame, write_frame,
 };
 
 /// How long a device has to answer a request, and to connect; and how long it may go without
@@ -136,6 +136,15 @@ impl Client {
         match self.request(RequestBody::Shaders { files }, Self::PACK_TIMEOUT)? {
             ReplyBody::ShadersApplied { programs, pipelines, frames } => Ok((programs, pipelines, frames)),
             other => Err(unexpected("shaders applied", &other)),
+        }
+    }
+
+    /// Pushes a frame of terrain strokes (M6 W14b), and returns what took it: the tiles its renderer took again and
+    /// the height fields its fight's collision swapped in.
+    pub fn push_terrain(&mut self, edit: TerrainEdit) -> Result<TerrainApplied, LinkError> {
+        match self.request(RequestBody::Terrain(edit), TIMEOUT)? {
+            ReplyBody::TerrainApplied(applied) => Ok(applied),
+            other => Err(unexpected("terrain applied", &other)),
         }
     }
 

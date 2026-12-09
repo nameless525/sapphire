@@ -18,7 +18,8 @@ use crate::LOG_TARGET;
 use crate::packs::{LivePacks, PackPlan, PushedPack};
 use crate::protocol::{
     AssetFailure, AssetGeneration, CvarStatus, CvarStatusKind, DEFAULT_PORT, LinkError, MAX_FRAME,
-    PackOutcome, Preamble, Reply, ReplyBody, Request, RequestBody, SourceFile, read_frame, write_frame,
+    PackOutcome, Preamble, Reply, ReplyBody, Request, RequestBody, SourceFile, TerrainEdit, read_frame,
+    write_frame,
 };
 
 /// How long a connection to a listening device has to send its preamble.
@@ -101,6 +102,8 @@ pub enum Push {
     GraphOverride { graph: String, set: Option<(String, f32)>, reply: Responder },
     /// The app's audio as of its last frame (M6 U12b): answer with [`ReplyBody::Audio`].
     Audio { reply: Responder },
+    /// A frame of terrain strokes (M6 W14b), for the zone on stage: answer with [`ReplyBody::TerrainApplied`].
+    Terrain { edit: TerrainEdit, reply: Responder },
 }
 
 /// Answers one request, on the connection it came from. Replying never blocks: the
@@ -730,6 +733,7 @@ impl Session<'_> {
                 self.forward(Push::GraphOverride { graph, set: None, reply })
             }
             RequestBody::Audio => self.forward(Push::Audio { reply }),
+            RequestBody::Terrain(edit) => self.forward(Push::Terrain { edit, reply }),
         }
     }
 }
@@ -754,7 +758,8 @@ fn overlong(body: &RequestBody) -> Option<String> {
         | RequestBody::PackChunk { .. }
         | RequestBody::PackEnd
         | RequestBody::Capture
-        | RequestBody::Audio => {
+        | RequestBody::Audio
+        | RequestBody::Terrain(_) => {
             return None;
         }
     };

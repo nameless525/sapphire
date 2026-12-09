@@ -327,6 +327,8 @@ impl Link {
                 Push::Capture { reply } => {
                     reply.refuse(format!("{WAITING_CAPTURES} captures wait for a frame already"))
                 }
+                // Terrain edits land with the stage's half (M6 W14b): until then this app takes none.
+                Push::Terrain { reply, .. } => reply.refuse("this app takes no terrain edits"),
                 Push::Audio { reply } if self.audio_asks.len() < WAITING_AUDIO => self.audio_asks.push(reply),
                 Push::Audio { reply } => {
                     reply.refuse(format!("{WAITING_AUDIO} audio reports wait for a frame already"))

@@ -40,6 +40,9 @@
 //!   `Renderer::request_shader_sources`, as its hot reload does, which builds them off the frame
 //!   thread and answers once they show; each keeps what it has if the new one doesn't parse,
 //!   validate or compile.
+//! - Applying a brush's terrain edits ([`protocol::TerrainEdit`], M6 W14b): the app lays the runs on the zone on
+//!   stage's tiles (`sapphire_stage::Content::edit_terrain`), the renderer writes each tile alone and the fight's
+//!   collision world takes each cell's field between steps; the editor sends them once a frame.
 //! - Reloading assets: the asset server's remount (`sapphire_assets::AssetServer::remount`) and
 //!   the app's uploader, which replaces each new version in place by its generation.
 //! - Watching files: the renderer-independent `sapphire_watch::FileWatcher`, which the tool's `watch` uses, with

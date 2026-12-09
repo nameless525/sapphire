@@ -5320,6 +5320,35 @@
                        "--no-fog-volumes"],
                 ci_seconds: (lavapipe: 92.5, warp: 52.4),
             ),
+            // The nature river's fall (M6 H3b) from its east bank below it, by day: the fall's streaks riding down its
+            // face and its lip's and foot's bands, foam along the fast, shallow reach above it, and the current's
+            // ripples riding on below. The sites' spray and mist play among the world's effects but hardly show at
+            // this distance (the world's effects test proves they draw). On four tiers: Mobile-Low rides in one phase.
+            // As `terrain-nature-*`, no grid or probes. Metal only.
+            (
+                name: "water-falls-desktop-high",
+                ticks: 90,
+                args: ["--zone", "nature", "--zone-walk", "falls", "--time-of-day", "10", "--tier", "desktop-high",
+                       "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes"],
+            ),
+            (
+                name: "water-falls-desktop-low",
+                ticks: 90,
+                args: ["--zone", "nature", "--zone-walk", "falls", "--time-of-day", "10", "--tier", "desktop-low",
+                       "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes"],
+            ),
+            (
+                name: "water-falls-mobile-high",
+                ticks: 90,
+                args: ["--zone", "nature", "--zone-walk", "falls", "--time-of-day", "10", "--tier", "mobile-high",
+                       "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes"],
+            ),
+            (
+                name: "water-falls-mobile-low",
+                ticks: 90,
+                args: ["--zone", "nature", "--zone-walk", "falls", "--time-of-day", "10", "--tier", "mobile-low",
+                       "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes"],
+            ),
         ],
     ),
 )

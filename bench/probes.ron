@@ -2084,6 +2084,54 @@
                 ],
                 settles: ["Y5"],
             ),
+            // Y7: the cold on the characters (`--cold-characters on|off`; off, no breath and no frost, the frame before
+            // Y7), on every tier, in two probes. Each breath is one of the world's own effects, so its price is the
+            // world's effects': `gpu effects` (the effects' pass, combat's and the world's), `world vfx simulation`
+            // (their CPU steps) and `world effects` (those playing). Frost rides W9's dusting and adds no cost of
+            // its own. `Q_COUNTS=1` runs read `characters breathing` (the tier's nearest within 12 m) and `breath
+            // puffs live`.
+            // - `cold-characters`: the batch's `nature-rain` blizzard arm by its exact arguments (the tool's blizzard,
+            //   `Freezing`, over the plan's rain), the walk's one character in view: the pass's fixed cost, one
+            //   breather and at most one puff on every tier.
+            // - `cold-characters-fight`: the batch's `nature-fight` by its exact arguments in the tool's blizzard, the
+            //   party of three against six in view: the tier's breathers filled (2 / 4 / 6 / 6 from Mobile-Low up)
+            //   and the dodges quickening some, the worst case. Its replay needs a `dev` build, as the prepared
+            //   sandbox is; a run by hand needs `--features dev`. The kill line (Y7's row) reads this one: with them
+            //   on, the world's effects over spec §3.3's "Particles, world" row (0.2 / 0.3 / 0.3 / 0.8 ms) on any
+            //   tier, the effects' share read by `nature-fight`'s own factor (`nature-walk`'s on the tiers it
+            //   borrows).
+            (
+                name: "cold-characters",
+                about: "the nature walk's first half in the tool's blizzard, its characters breathing and frosted or not",
+                args: [
+                    "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
+                    "off", "--weather-state", "blizzard",
+                ],
+                frames: Count(3800),
+                read: [Cpu, Gpu, Counts],
+                variants: [(name: "on", args: []), (name: "off", args: ["--cold-characters", "off"])],
+                rows: [
+                    "gpu frame", "gpu effects", "world vfx simulation", "world effects", "characters breathing",
+                    "breath puffs live",
+                ],
+                settles: ["Y7"],
+            ),
+            (
+                name: "cold-characters-fight",
+                about: "the clearing's encounter in the tool's blizzard, the party of three against six breathing and frosted or not",
+                args: [
+                    "--arena", "--replay", "{replays}/nature-encounter.sreplay", "--party", "--time-of-day", "19.75",
+                    "--hud", "live", "--no-hot-reload", "--live-link", "off", "--weather-state", "blizzard",
+                ],
+                frames: Count(1600),
+                read: [Cpu, Gpu, Counts],
+                variants: [(name: "on", args: []), (name: "off", args: ["--cold-characters", "off"])],
+                rows: [
+                    "gpu frame", "gpu effects", "world vfx simulation", "world effects", "characters breathing",
+                    "breath puffs live",
+                ],
+                settles: ["Y7"],
+            ),
         ],
     ),
 )

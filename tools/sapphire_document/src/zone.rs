@@ -41,7 +41,7 @@ use sapphire_reflect::Versioned;
 use sapphire_zone::document::orientation;
 use sapphire_zone::{
     AtmosphereVolume, EffectPlacement, IdList, Instance, Light, Placement, WindKind, ZoneDocument, ZoneError,
-    ZoneLayer, ZoneShape, ZoneWindVolume,
+    ZoneFogVolume, ZoneLayer, ZoneShape, ZoneWindVolume,
 };
 
 use crate::document::{Document, Outcome, Refused};
@@ -124,9 +124,9 @@ impl<'a> Dressing<'a> {
         }
     }
 
-    /// How many entries each list with IDs has, in [`IdList::ALL`]'s order: a layer has no volumes and no placed
-    /// effects.
-    fn id_lengths(self) -> [usize; 6] {
+    /// How many entries each list with IDs has, in [`IdList::ALL`]'s order: a layer has no volumes, no placed
+    /// effects and no fog volumes.
+    fn id_lengths(self) -> [usize; 7] {
         match self {
             Self::Zone(zone) => [
                 zone.placements.len(),
@@ -135,8 +135,11 @@ impl<'a> Dressing<'a> {
                 zone.volumes.len(),
                 zone.wind_volumes.len(),
                 zone.effects.len(),
+                zone.fog_volumes.len(),
             ],
-            Self::Layer(layer) => [layer.placements.len(), layer.instances.len(), layer.lights.len(), 0, 0, 0],
+            Self::Layer(layer) => {
+                [layer.placements.len(), layer.instances.len(), layer.lights.len(), 0, 0, 0, 0]
+            }
         }
     }
 
@@ -872,13 +875,20 @@ pub const NEW_WIND_RADIUS: f32 = 4.0;
 /// of the compiled-in library the world plays.
 pub const NEW_EFFECT: &str = "ember_drift";
 
+/// The radius a fog volume [`add_entry`] adds starts with, in metres (M6 V2).
+pub const NEW_FOG_RADIUS: f32 = 8.0;
+
+/// The density a fog volume [`add_entry`] adds starts with, per metre (M6 V2): a light mist.
+pub const NEW_FOG_DENSITY: f32 = 0.05;
+
 /// Adds a new entry to the end of `list`, one of the zone's lists with IDs, called `id`, or by an ID of its own
 /// ([`new_id`]) when that's `None`: what an inspector's "add" does there, and what a recorded one replays, with
 /// the ID it drew. A placement, an instance or a light starts as its type's `Default` (at the origin, unscaled,
 /// a placement naming no prefab yet); an atmosphere volume, which has no look to start from, as its type's blank
 /// ([`crate::blank`]); a wind volume (M6 Y1b), which needs a name and a strength, as a draught of 1 blowing +X
 /// through a sphere of [`NEW_WIND_RADIUS`] m, named by its ID; a placed effect (M6 N9) as [`NEW_EFFECT`] at the
-/// origin, looped. What else it starts as is for a person to fill in,
+/// origin, looped; a fog volume (M6 V2) as a sphere of [`NEW_FOG_RADIUS`] m at the origin, [`NEW_FOG_DENSITY`] thick
+/// in the height layer's colour, named by its ID. What else it starts as is for a person to fill in,
 /// and the zone's checks may refuse it, as they would any edit. Returns the entry's ID.
 pub fn add_entry(
     document: &mut Document<ZoneDocument>,
@@ -905,7 +915,8 @@ pub fn add_entry_among(
     let path = PropertyPath::root().join(Step::Field(list.field().to_owned()));
     let open = document.as_any();
     let layered = !open.is::<Document<ZoneDocument>>();
-    if layered && matches!(list, IdList::Volumes | IdList::WindVolumes | IdList::Effects) {
+    if layered && matches!(list, IdList::Volumes | IdList::WindVolumes | IdList::Effects | IdList::FogVolumes)
+    {
         return Err(ZoneEditError::NotInALayer(path.to_string()));
     }
     let at = match (open.downcast_ref::<Document<ZoneDocument>>(), open.downcast_ref::<Document<ZoneLayer>>())
@@ -952,6 +963,16 @@ pub fn add_entry_among(
             effect: NEW_EFFECT.to_owned(),
             looped: true,
             ..EffectPlacement::default()
+        }),
+        IdList::FogVolumes => Box::new(ZoneFogVolume {
+            name: id.clone(),
+            id,
+            position: [0.0; 3],
+            shape: ZoneShape::Sphere { radius: NEW_FOG_RADIUS },
+            density: NEW_FOG_DENSITY,
+            color: None,
+            falloff: 0.0,
+            edge: 0.0,
         }),
     };
     let open = document.as_any_mut();

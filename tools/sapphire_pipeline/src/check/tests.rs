@@ -815,6 +815,70 @@ fn a_zone_s_bad_wind_volume_is_refused_by_its_field() {
     assert!(report.failures().all(|finding| finding.rule == Rule::ZoneDocument), "{report}");
 }
 
+/// A zone's fog volume (M6 V2) with a bad shape, a density, colour, falloff or edge out of its range, a name
+/// another has, or a 65th, is refused by its field as the cook refuses it, and a zone placing one of each shape
+/// passes.
+#[test]
+fn a_zone_s_bad_fog_volume_is_refused_by_its_field() {
+    let tree = Tree::new("zone_fog");
+    let entry = |id: &str, shape: &str, more: &str| {
+        format!(
+            r#"(id: "{id}", name: "{id}", position: (0.0, 1.0, 0.0), shape: {shape}, density: 0.05{more})"#
+        )
+    };
+    let mist = |id: &str| entry(id, "Sphere(radius: 4.0)", "");
+    let text = |volumes: &[String]| {
+        format!(
+            r#"(type: "sapphire::zone::ZoneDocument", version: 2, data: (grid: (cell_size: 16.0), fog_volumes: [{}]))"#,
+            volumes.join(", ")
+        )
+    };
+    let shapes = vec![
+        mist("pond"),
+        entry(
+            "haze",
+            "Box(half_extents: (4.0, 2.0, 6.0), yaw: 30.0)",
+            ", color: (0.3, 0.3, 0.35), edge: 1.0",
+        ),
+        entry("valley", "Ellipsoid(radii: (40.0, 6.0, 24.0), yaw: 15.0)", ", falloff: 0.3, edge: 6.0"),
+    ];
+    let zones: Vec<(&str, Vec<String>)> = vec![
+        ("each_shape", shapes),
+        ("flat", vec![entry("flat", "Box(half_extents: (1.0, 0.0, 1.0))", "")]),
+        ("thick", vec![mist("thick").replace("density: 0.05", "density: 2.0")]),
+        ("glaring", vec![entry("glaring", "Sphere(radius: 4.0)", ", color: (0.3, 20.0, 0.3)")]),
+        ("steep", vec![entry("steep", "Sphere(radius: 4.0)", ", falloff: 12.0")]),
+        ("inside_out", vec![entry("inside_out", "Sphere(radius: 4.0)", ", edge: -1.0")]),
+        ("namesakes", vec![mist("twin"), mist("twin").replace(r#"id: "twin""#, r#"id: "other""#)]),
+        ("crowded", (0..65).map(|index| mist(&format!("mist_{index}"))).collect()),
+    ];
+    let importer = || ImportSettings::Zone(zone::ZoneSettings::default());
+    for (name, volumes) in &zones {
+        tree.source(&format!("zones/{name}.zone.ron"), text(volumes).as_bytes(), importer(), None);
+    }
+
+    let report = tree.check();
+    let found: Vec<(&str, &str)> = (report.findings.iter())
+        .filter(|finding| finding.rule == Rule::ZoneDocument)
+        .map(|finding| (finding.source.as_str(), finding.message.as_str()))
+        .collect();
+    let expected = [
+        ("zones/crowded.zone.ron", "`fog_volumes`", "more than the 64"),
+        ("zones/flat.zone.ron", "fog_volumes[0].shape", ""),
+        ("zones/glaring.zone.ron", "fog_volumes[0].color", "from 0 to 16"),
+        ("zones/inside_out.zone.ron", "fog_volumes[0].edge", ""),
+        ("zones/namesakes.zone.ron", "fog_volumes[1].name", "earlier"),
+        ("zones/steep.zone.ron", "fog_volumes[0].falloff", "from 0 to 10"),
+        ("zones/thick.zone.ron", "fog_volumes[0].density", "from 0 to 1"),
+    ];
+    assert_eq!(found.len(), expected.len(), "{report}");
+    for (&(source, message), (want, field, says)) in found.iter().zip(expected) {
+        assert_eq!(source, want);
+        assert!(message.contains(field) && message.contains(says), "{source}: {message}");
+    }
+    assert!(report.failures().all(|finding| finding.rule == Rule::ZoneDocument), "{report}");
+}
+
 /// A version 2 zone (M6 T8a) with an ID two entries share, or an entry with both a `turn` and a `rotation`, is
 /// refused by its field as the cook refuses it; one with its IDs its own and a rotation alone passes.
 #[test]

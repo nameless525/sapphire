@@ -229,6 +229,13 @@
 //! so no file is read and nothing becomes a dependency. A zone without them cooks as it did but for the cooked
 //! version (21), and keeps its digest.
 //!
+//! # Fog volumes
+//!
+//! A document's `fog_volumes` (M6 V2) are plain values the document's check refuses by field (a bad shape, a
+//! density past 1 per metre, a colour past 16, a falloff past 10, an edge negative or wider than its shape's least
+//! extent, a 65th), which the cook writes into the `.szone`'s presentation by ascending ID: no file is read and no
+//! key moves. A zone without them cooks as it did but for the cooked version (24), and keeps its digest.
+//!
 //! # What it doesn't do
 //!
 //! The coplanar check runs within an assembly and not between placements, so two prefabs fighting in

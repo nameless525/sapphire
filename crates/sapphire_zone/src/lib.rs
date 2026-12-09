@@ -40,6 +40,9 @@
 //! - **Wind volumes** ([`wind_volumes`], M6 Y1b): spheres of local air, each a draught, a vortex or a burst that
 //!   maps one to one onto the wind field's own kinds (`sapphire_look::wind::WindVolume`), at most
 //!   [`wind_volumes::MAX_WIND_VOLUMES`], in [`ZonePresentation`] alone.
+//! - **Fog volumes** ([`fog_volumes`], M6 V2): local fog, each a density inside a [`ZoneShape`] with a colour, a
+//!   falloff with height and a soft edge, which the frame's fog takes along every view ray through it, at most
+//!   [`fog_volumes::MAX_FOG_VOLUMES`], in [`ZonePresentation`] alone.
 //! - **Surfaces** ([`surfaces`], M6 A6): kinds of ground, each collider's by its name and the terrain's, with a
 //!   print each may leave, which a footstep's cue switches on and V7's footprints read, in [`ZonePresentation`] alone.
 //! - **Grapple anchors** ([`anchors`], M6 A18): points a fighter in the air grapples to, each with a reach and
@@ -103,6 +106,7 @@ pub mod cooked;
 pub mod document;
 pub mod effects;
 pub mod encounter;
+pub mod fog_volumes;
 pub mod foliage;
 pub mod grid;
 pub mod ids;
@@ -148,6 +152,10 @@ pub use effects::{ArchivedCookedEffect, CookedEffect, EffectPlacement, MAX_EFFEC
 pub use encounter::{
     ArchivedCookedWave, ArchivedEncounter, ArchivedWaveStart, CookedWave, ENCOUNTER_EXTENSION, Encounter,
     EncounterDocument, MAX_FACTION, MAX_TOKENS, MAX_WAVE_SPAWNS, MAX_WAVES, Wave, WaveStart,
+};
+pub use fog_volumes::{
+    ArchivedCookedFogVolume, CookedFogVolume, MAX_FOG_COLOR, MAX_FOG_DENSITY, MAX_FOG_FALLOFF,
+    MAX_FOG_VOLUMES, ZoneFogVolume,
 };
 pub use foliage::{
     ArchivedFoliage, ArchivedScatterSet, FOLIAGE_EXTENSION, Foliage, FoliageDocument, SCATTER_EXTENSION,

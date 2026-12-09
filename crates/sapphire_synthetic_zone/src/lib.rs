@@ -331,6 +331,7 @@ impl SyntheticZone {
                 effects: Vec::new(),
                 proxies: Vec::new(),
                 shelter: None,
+                fog_volumes: Vec::new(),
             },
         };
         dress(&mut zone);

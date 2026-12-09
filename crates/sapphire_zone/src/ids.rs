@@ -1,5 +1,5 @@
-//! What a zone's placements, instances, lights, atmosphere volumes, wind volumes (M6 Y1b) and placed effects (M6
-//! N9) are called (M6 T8a): an ID each, unique across all six lists, which no edit of another entry, no reorder and
+//! What a zone's placements, instances, lights, atmosphere volumes, wind volumes (M6 Y1b), placed effects (M6 N9)
+//! and fog volumes (M6 V2) are called (M6 T8a): an ID each, unique across all seven lists, which no edit of another entry, no reorder and
 //! no merge changes.
 //!
 //! An ID is text. One an editor makes on insert is short and random, eight hexadecimal digits drawn again while the
@@ -27,12 +27,21 @@ pub enum IdList {
     WindVolumes,
     /// Placed effects (M6 N9).
     Effects,
+    /// Fog volumes (M6 V2).
+    FogVolumes,
 }
 
 impl IdList {
     /// Every one, in the document's order.
-    pub const ALL: [Self; 6] =
-        [Self::Placements, Self::Instances, Self::Lights, Self::Volumes, Self::WindVolumes, Self::Effects];
+    pub const ALL: [Self; 7] = [
+        Self::Placements,
+        Self::Instances,
+        Self::Lights,
+        Self::Volumes,
+        Self::WindVolumes,
+        Self::Effects,
+        Self::FogVolumes,
+    ];
 
     /// The list's field in the document (`placements`).
     #[must_use]
@@ -44,6 +53,7 @@ impl IdList {
             Self::Volumes => "volumes",
             Self::WindVolumes => "wind_volumes",
             Self::Effects => "effects",
+            Self::FogVolumes => "fog_volumes",
         }
     }
 
@@ -63,6 +73,7 @@ impl IdList {
             Self::Volumes => "volume",
             Self::WindVolumes => "wind-volume",
             Self::Effects => "effect",
+            Self::FogVolumes => "fog-volume",
         };
         format!("{one}-{index}")
     }
@@ -83,6 +94,7 @@ impl ZoneDocument {
             .chain(of(IdList::Volumes, self.volumes.iter().map(|entry| &entry.id)))
             .chain(of(IdList::WindVolumes, self.wind_volumes.iter().map(|entry| &entry.id)))
             .chain(of(IdList::Effects, self.effects.iter().map(|entry| &entry.id)))
+            .chain(of(IdList::FogVolumes, self.fog_volumes.iter().map(|entry| &entry.id)))
     }
 
     /// Whether some entry of the zone is called `id`.
@@ -119,6 +131,9 @@ impl ZoneDocument {
         for (index, entry) in self.effects.iter_mut().enumerate() {
             entry.id = IdList::Effects.place_id(index);
         }
+        for (index, entry) in self.fog_volumes.iter_mut().enumerate() {
+            entry.id = IdList::FogVolumes.place_id(index);
+        }
         self
     }
 
@@ -132,6 +147,7 @@ impl ZoneDocument {
             IdList::Volumes => &self.volumes.get(index)?.id,
             IdList::WindVolumes => &self.wind_volumes.get(index)?.id,
             IdList::Effects => &self.effects.get(index)?.id,
+            IdList::FogVolumes => &self.fog_volumes.get(index)?.id,
         };
         Some(id)
     }

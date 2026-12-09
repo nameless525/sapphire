@@ -1,5 +1,5 @@
 //! Version 22 of the cooked zone (M6 J7b), frozen, read for one release after version 23 (cooker rule 2): the
-//! same halves with no shelter tiles.
+//! same halves with no shelter tiles and no fog volumes.
 
 use bevy_reflect::TypePath;
 use sapphire_reflect::Versioned;
@@ -36,7 +36,7 @@ impl Versioned for ZoneV22 {
     const VERSION: u32 = VERSION;
 }
 
-/// [`ZonePresentation`] as version 22 wrote it: no shelter tiles.
+/// [`ZonePresentation`] as version 22 wrote it: no shelter tiles and no fog volumes.
 #[derive(Clone, Debug, PartialEq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 pub(super) struct PresentationV22 {
     pub cell_size: f32,
@@ -122,11 +122,12 @@ impl From<PresentationV22> for ZonePresentation {
             effects,
             proxies,
             shelter: None,
+            fog_volumes: Vec::new(),
         }
     }
 }
 
-/// `presentation` as version 22 wrote it, for tests: its shelter dropped.
+/// `presentation` as version 22 wrote it, for tests: its shelter and fog volumes dropped.
 #[cfg(test)]
 impl From<ZonePresentation> for PresentationV22 {
     fn from(presentation: ZonePresentation) -> Self {
@@ -157,6 +158,7 @@ impl From<ZonePresentation> for PresentationV22 {
             effects,
             proxies,
             shelter: _,
+            fog_volumes: _,
         } = presentation;
         Self {
             cell_size,
@@ -197,7 +199,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Zone, ZoneError> {
     Ok(Zone { simulation: old.simulation, presentation: old.presentation.into() })
 }
 
-/// `zone` written as version 22 would have, for tests: its shelter dropped.
+/// `zone` written as version 22 would have, for tests: its shelter and fog volumes dropped.
 #[cfg(test)]
 pub(super) fn write(zone: &Zone) -> sapphire_serialize::cooked::AlignedVec {
     let Zone { simulation, presentation } = zone.clone();

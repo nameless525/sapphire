@@ -28,6 +28,7 @@ use crate::document::{
     check_positive, check_scale, check_spot,
 };
 use crate::effects::CookedEffect;
+use crate::fog_volumes::CookedFogVolume;
 use crate::grid::{Bounds, CellCoord, Grid, MAX_COORDINATE};
 use crate::look::{ZoneFog, ZoneWeather, ZoneWind};
 use crate::reflections::MAX_PROBES;
@@ -58,6 +59,7 @@ mod v19;
 mod v20;
 mod v21;
 mod v22;
+mod v23;
 mod v8;
 mod v9;
 
@@ -84,9 +86,9 @@ impl Versioned for Zone {
     /// simulation's and its tiles in the presentation's (M6 W12a). 17: wind volumes, in the presentation's
     /// (M6 Y1b). 18: surfaces, in the presentation's (M6 A6). 19: grapple anchors, in the simulation's (M6 A18).
     /// 20: sounds, in the presentation's (M6 U7). 21: placed effects, in the presentation's (M6 N9). 22: each cell's
-    /// proxy, in the presentation's (M6 J7b). 23: shelter tiles, in the presentation's (M6 W6). Versions 8 to 22
-    /// are still read ([`Zone::upgrade`]).
-    const VERSION: u32 = 23;
+    /// proxy, in the presentation's (M6 J7b). 23: shelter tiles, in the presentation's (M6 W6). 24: fog volumes,
+    /// in the presentation's (M6 V2). Versions 8 to 23 are still read ([`Zone::upgrade`]).
+    const VERSION: u32 = 24;
 }
 
 impl Versioned for ZoneSimulation {
@@ -298,6 +300,8 @@ pub struct ZonePresentation {
     /// Where rain and snow stop (M6 W6), a tile a cell, if its weather may let them fall: the
     /// [`shelter`](crate::shelter) module.
     pub shelter: Option<CookedZoneShelter>,
+    /// Its fog volumes (M6 V2), by ascending ID: the [`fog_volumes`](crate::fog_volumes) module.
+    pub fog_volumes: Vec<CookedFogVolume>,
 }
 
 /// A zone's foliage, cooked: the assets a renderer draws its plants from.
@@ -419,11 +423,12 @@ impl Zone {
     /// version 11 as one with no foliage, version 12 as one with no atmosphere volumes, version 13 as one with
     /// no drawn water, version 14 as one with no river readings, version 15 as one with no terrain, version 16 as
     /// one with no wind volumes, version 17 as one with no surfaces, version 18 as one with no anchors, version 19
-    /// as one with no sounds, version 20 as one with no placed effects, version 21 as one with no cell proxies and
-    /// version 22 as one with no shelter tiles, each with the digest it had (cooker rule 2, for one release); an
-    /// old zone reads as having no shelter (rain and snow fall through it as through open sky), none before 22 has
-    /// proxies, none before 21 placed effects, none before 20 sounds, none before 19 anchors, none before 18
-    /// surfaces, none before 17 wind volumes, none before 16 terrain, none before 15 a river's reading,
+    /// as one with no sounds, version 20 as one with no placed effects, version 21 as one with no cell proxies,
+    /// version 22 as one with no shelter tiles and version 23 as one with no fog volumes, each with the digest it
+    /// had (cooker rule 2, for one release); an old zone reads as having no fog volumes, none before 23 has shelter
+    /// (rain and snow fall through it as through open sky), none before 22 proxies, none before 21 placed effects,
+    /// none before 20 sounds, none before 19 anchors, none before 18 surfaces, none before 17 wind volumes, none
+    /// before 16 terrain, none before 15 a river's reading,
     /// none before 14 a water surface's mesh, and none before 13 atmosphere volumes. Any other version is
     /// [`CookedError::Stale`](sapphire_serialize::CookedError::Stale).
     pub fn upgrade(bytes: &[u8]) -> Result<Option<AlignedVec>, ZoneError> {
@@ -447,6 +452,7 @@ impl Zone {
             v20::VERSION => v20::read(bytes)?,
             v21::VERSION => v21::read(bytes)?,
             v22::VERSION => v22::read(bytes)?,
+            v23::VERSION => v23::read(bytes)?,
             _ => return Err(sapphire_serialize::CookedError::Stale { found, current: Self::VERSION }.into()),
         };
         let cooked = zone.to_cooked()?;
@@ -984,6 +990,7 @@ impl ArchivedZone {
         crate::weather::validate(presentation)?;
         crate::atmosphere::validate(presentation)?;
         crate::wind_volumes::validate(presentation)?;
+        crate::fog_volumes::validate(presentation)?;
         crate::surfaces::validate(presentation)?;
         crate::sounds::validate(presentation)?;
         crate::effects::validate(presentation)?;
@@ -3388,5 +3395,109 @@ mod tests {
             Zone::read(bytes).expect("read").simulation_digest(|_| Some(&colliders[..])).expect("digests")
         };
         assert_eq!(digest(&dropped), digest(&sheltered.to_cooked().expect("write")), "the digest it had");
+    }
+
+    /// [`document`] with three fog volumes (M6 V2): a valley's mist, a cave's haze and a pond's.
+    fn fog_zone() -> Zone {
+        let mut document = document();
+        let volume = |name: &str, shape: ZoneShape, density: f32| crate::ZoneFogVolume {
+            id: name.to_owned(),
+            name: name.to_owned(),
+            position: [6.0, 1.5, -10.0],
+            shape,
+            density,
+            color: None,
+            falloff: 0.0,
+            edge: 0.0,
+        };
+        document.fog_volumes = vec![
+            crate::ZoneFogVolume {
+                falloff: 0.3,
+                edge: 4.0,
+                ..volume("mist", ZoneShape::Ellipsoid { radii: [30.0, 5.0, 20.0], yaw: 20.0 }, 0.08)
+            },
+            crate::ZoneFogVolume {
+                color: Some([0.3, 0.32, 0.4]),
+                ..volume("haze", ZoneShape::Box { half_extents: [4.0, 2.0, 6.0], yaw: 0.0 }, 0.05)
+            },
+            volume("pond", ZoneShape::Sphere { radius: 5.0 }, 0.2),
+        ];
+        cook(&document)
+    }
+
+    /// Fog volumes are presentation: they read back as written, by ascending ID, name no asset, and the digest is
+    /// [`digest_pins`'] for the same zone without them.
+    #[test]
+    fn fog_volumes_read_back_and_leave_the_digest_alone() {
+        let zone = fog_zone();
+        let bytes = zone.to_cooked().expect("write");
+        let read = Zone::read(&bytes).expect("read");
+        let natives: Vec<CookedFogVolume> =
+            read.presentation.fog_volumes.iter().map(|volume| volume.to_native()).collect();
+        assert_eq!(natives, zone.presentation.fog_volumes, "as written");
+        assert!(natives.windows(2).all(|pair| pair[0].id < pair[1].id), "by ascending ID");
+        let haze = natives.iter().find(|volume| volume.name == "haze").expect("there");
+        assert_eq!((haze.density, haze.color), (0.05, Some([0.3, 0.32, 0.4])));
+        let colliders = colliders();
+        let digest = read.simulation_digest(|_| Some(&colliders[..])).expect("digests");
+        assert_eq!(digest, 0x15dc_b5da_8e03_1351, "digest_pins's: fog isn't the simulation's");
+        let plain = zone_bytes();
+        let plain = Zone::read(&plain).expect("read");
+        assert!(plain.presentation.fog_volumes.is_empty(), "a zone placing none cooks none");
+        assert_eq!(read.presentation_references(), plain.presentation_references(), "volumes name no asset");
+        assert_eq!(read.references(), plain.references());
+    }
+
+    #[test]
+    fn cooked_fog_volumes_the_document_would_refuse_are_refused() {
+        type Tamper = fn(&mut Vec<CookedFogVolume>);
+        let cases: [(&str, &str, Tamper); 7] = [
+            ("an order", "out of order", |volumes| volumes.swap(0, 1)),
+            ("a name", "isn't its name's hash", |volumes| volumes[0].name.push('!')),
+            ("a density", "isn't from 0 to 1", |volumes| volumes[0].density = 1.5),
+            ("a colour", "isn't each from 0 to 16", |volumes| volumes[0].color = Some([0.0, f32::NAN, 0.0])),
+            ("a place", "isn't finite", |volumes| volumes[0].position[1] = f32::NAN),
+            ("a shape", "extents", |volumes| volumes[0].shape = ZoneShape::Sphere { radius: 0.0 }),
+            ("a 65th", "more than the 64", |volumes| {
+                let more: Vec<CookedFogVolume> = (0..62)
+                    .map(|index| CookedFogVolume { name: format!("mist_{index}"), ..volumes[0].clone() })
+                    .map(|volume| CookedFogVolume { id: Name::new(&volume.name).as_u64(), ..volume })
+                    .collect();
+                volumes.extend(more);
+                volumes.sort_unstable_by_key(|volume| volume.id);
+            }),
+        ];
+        for (what, expected, tamper) in cases {
+            let mut tampered = fog_zone();
+            tamper(&mut tampered.presentation.fog_volumes);
+            let bytes = tampered.to_cooked().expect("write");
+            let message = Zone::read(&bytes).expect_err(what).to_string();
+            assert!(message.contains("fog") && message.contains(expected), "{what}: {message}");
+        }
+    }
+
+    /// Version 23 bytes, as M6 W6 cooked them, read for one release (cooker rule 2): `upgrade` makes them this
+    /// version's, a zone with no fog volumes whose bytes are those it had at this version, its shelter kept, and
+    /// whose digest is the one it had.
+    #[test]
+    fn a_version_23_zone_upgrades_to_one_without_fog_volumes() {
+        let current = shelter_zone();
+        let old = v23::write(&current);
+        let message = Zone::read(&old).expect_err("stale").to_string();
+        assert!(message.contains("schema version 23") && message.contains("recook"), "{message}");
+        let upgraded = Zone::upgrade(&old).expect("reads").expect("version 23 bytes are rewritten");
+        assert_eq!(
+            upgraded.as_slice(),
+            current.to_cooked().expect("write").as_slice(),
+            "today's very bytes, shelter and all"
+        );
+        let fogged = fog_zone();
+        let dropped = Zone::upgrade(&v23::write(&fogged)).expect("reads").expect("rewritten");
+        assert!(Zone::read(&dropped).expect("read").presentation.fog_volumes.is_empty(), "no fog volumes");
+        let colliders = colliders();
+        let digest = |bytes: &[u8]| {
+            Zone::read(bytes).expect("read").simulation_digest(|_| Some(&colliders[..])).expect("digests")
+        };
+        assert_eq!(digest(&dropped), digest(&fogged.to_cooked().expect("write")), "the digest it had");
     }
 }

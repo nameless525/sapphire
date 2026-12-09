@@ -133,6 +133,9 @@ pub enum ShaderFile {
     /// Ring events on water and in puddles (M6 §5's ring include): W7 writes it, the environment's wet surfaces
     /// and the water surface loop over it.
     Rings,
+    /// Weather cover (M6 V5): snow, sand and frost on surfaces and their glints, pure functions the environment's
+    /// cover surfaces call (terrain's and foliage's too, M6 W13 and G4).
+    Cover,
     /// The waves on water (M6 H1a), the one wave model's sums, which the water surface reads after materials.wgsl.
     Waves,
     /// The sea's ring grid (M6 H1b): where a ring's vertex stands and how far the waves move it, after waves.wgsl.
@@ -151,7 +154,7 @@ pub enum ShaderFile {
 }
 
 impl ShaderFile {
-    pub const ALL: [Self; 48] = [
+    pub const ALL: [Self; 49] = [
         Self::Frame,
         Self::Materials,
         Self::Lights,
@@ -193,6 +196,7 @@ impl ShaderFile {
         Self::Precipitation,
         Self::Beams,
         Self::Rings,
+        Self::Cover,
         Self::Waves,
         Self::OceanGrid,
         Self::Water,
@@ -246,6 +250,7 @@ impl ShaderFile {
             Self::Precipitation => "precipitation.wgsl",
             Self::Beams => "beams.wgsl",
             Self::Rings => "rings.wgsl",
+            Self::Cover => "cover.wgsl",
             Self::Waves => "waves.wgsl",
             Self::OceanGrid => "ocean_grid.wgsl",
             Self::Water => "water.wgsl",
@@ -305,6 +310,7 @@ impl ShaderFile {
             Self::Precipitation => include_str!("../shaders/precipitation.wgsl"),
             Self::Beams => include_str!("../shaders/beams.wgsl"),
             Self::Rings => include_str!("../shaders/rings.wgsl"),
+            Self::Cover => include_str!("../shaders/cover.wgsl"),
             Self::Waves => include_str!("../shaders/waves.wgsl"),
             Self::OceanGrid => include_str!("../shaders/ocean_grid.wgsl"),
             Self::Water => include_str!("../shaders/water.wgsl"),
@@ -425,6 +431,7 @@ impl Program {
                 F::ProbeFaces,
                 F::Reflections,
                 F::Rings,
+                F::Cover,
                 F::Environment,
             ],
             Self::FogCard => &[F::Frame, F::Materials, F::FogCard],
@@ -479,9 +486,16 @@ impl Program {
                 F::OceanGrid,
                 F::Water,
             ],
-            Self::Terrain => {
-                &[F::Frame, F::Materials, F::Lights, F::Ambient, F::Terrain, F::TerrainFetch, F::TerrainDraw]
-            }
+            Self::Terrain => &[
+                F::Frame,
+                F::Materials,
+                F::Lights,
+                F::Ambient,
+                F::Terrain,
+                F::TerrainFetch,
+                F::Cover,
+                F::TerrainDraw,
+            ],
             Self::VfxStateless => &[F::Frame, F::Materials, F::Vfx, F::ProceduralParticles, F::VfxStateless],
         }
     }
@@ -509,6 +523,7 @@ impl Program {
                 F::ProbeCubes,
                 F::Reflections,
                 F::Rings,
+                F::Cover,
                 F::Environment,
             ],
             (Self::Water, ProbeRead::CubeArray) => &[
@@ -2095,6 +2110,7 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
                     fog_volumes,
                     rain,
                     shelter,
+                    cover,
                 }),
             ),
             ("FogUniforms", offsets!(GpuFog { near, far, height, shape, light })),
@@ -2434,6 +2450,9 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
                 "PERMUTATION_TRANSPARENT",
                 crate::environment::SPECULAR_CONSTANT,
                 crate::environment::WET_CONSTANT,
+                // The weather's cover and its glints (M6 V5).
+                crate::cover_surfaces::COVER_CONSTANT,
+                crate::cover_surfaces::GLINTS_CONSTANT,
                 ambient::PROBES,
                 ambient::PROBES_PER_VERTEX,
                 ambient::CAPSULE_AO,

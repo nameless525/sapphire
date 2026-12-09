@@ -62,8 +62,8 @@ struct FrameUniforms {
     shadow_tint: vec4<f32>,
     // The weather's shares (`FramePacket::weather`), each 0 to 1 and 0 on a dry frame: x how wet
     // surfaces are, y how far puddles have filled, z how much snow lies, w how much sand (M6 Y2).
-    // The environment's wet surfaces read x and y (M5 L4, environment.wgsl's header); z and w wait
-    // for the passes that draw snow and sand.
+    // The environment's wet surfaces read x and y (M5 L4, environment.wgsl's header), its cover
+    // surfaces z and w (M6 V5, cover.wgsl).
     weather: vec4<f32>,
     // The fog over the world and the sky (M1 W3, `FramePacket::fog`; see "Fog" below).
     fog: FogUniforms,
@@ -78,6 +78,10 @@ struct FrameUniforms {
     rain: vec4<f32>,
     // Where the shelter map lies (M6 W6; `shelter_height` below takes it as `shelter`): w 0 with no map.
     shelter: vec4<f32>,
+    // The weather's cover past snow and sand (M6 V5, cover.wgsl and environment.wgsl's cover surfaces, which read
+    // snow and sand from `weather.zw`): x how much frost rimes surfaces, 0 to 1; y the glints' strength, the
+    // tier's (1 on the desktops, 0.5 on Mobile-High, 0 on Mobile-Low); zw 0.
+    cover: vec4<f32>,
 }
 
 // The frame's fog (`sapphire_render::fog::GpuFog`).

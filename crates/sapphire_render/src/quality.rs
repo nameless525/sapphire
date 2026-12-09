@@ -127,13 +127,14 @@ use sapphire_serialize::DocumentError;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AmbientOcclusion, BeamSettings, CharacterSwitches, CullingMode, CullingThresholds, DepthOfFieldSettings,
-    DistortionResolution, DrawRuns, EnvironmentSettings, FieldSettings, FogVolumeSettings, FoliageSettings,
-    GtaoSettings, HalfPrecision, InsetSettings, LOG_TARGET, LevelSettings, LevelsMode, LightPath,
-    MAX_BLOOM_LEVELS, MAX_LIGHTS, MIN_RENDER_SCALE, MainDepth, Msaa, PostEffectSettings, PostVariants,
-    PrecipitationSettings, RainSurfaceSettings, ReflectionSettings, RenderSettings, ResolveOutputs,
-    ShadowSettings, SkySettings, TemporalUpscaler, Upscaler, UpscalerFallback, WaterSettings, WindSettings,
-    renderer::HALF_UPSCALE_NEEDS_EDGE, scaled_size, terrain::TerrainSettings,
+    AmbientOcclusion, BeamSettings, CharacterSwitches, CoverSurfaceSettings, CullingMode, CullingThresholds,
+    DepthOfFieldSettings, DistortionResolution, DrawRuns, EnvironmentSettings, FieldSettings,
+    FogVolumeSettings, FoliageSettings, GtaoSettings, HalfPrecision, InsetSettings, LOG_TARGET,
+    LevelSettings, LevelsMode, LightPath, MAX_BLOOM_LEVELS, MAX_LIGHTS, MIN_RENDER_SCALE, MainDepth, Msaa,
+    PostEffectSettings, PostVariants, PrecipitationSettings, RainSurfaceSettings, ReflectionSettings,
+    RenderSettings, ResolveOutputs, ShadowSettings, SkySettings, TemporalUpscaler, Upscaler,
+    UpscalerFallback, WaterSettings, WindSettings, renderer::HALF_UPSCALE_NEEDS_EDGE, scaled_size,
+    terrain::TerrainSettings,
 };
 pub use dynamic::{
     DynamicResolution, DynamicResolutionStats, FrameTiming, Pressure, ResolutionBudget, ResolutionSignal,
@@ -335,6 +336,10 @@ pub struct QualityTier {
     /// desktop tiers'.
     #[serde(default)]
     pub rain_surfaces: RainSurfaceSettings,
+    /// What the weather's cover draws (M6 V5, [`RenderSettings::cover_surfaces`]). A table without it gets the
+    /// desktop tiers'.
+    #[serde(default)]
+    pub cover_surfaces: CoverSurfaceSettings,
     /// The reflection cube a probe grid's environment specular reads (M1 W5,
     /// [`RenderSettings::reflections`]). A table without it gets the desktop tiers'.
     #[serde(default)]
@@ -645,6 +650,7 @@ impl QualityTier {
             terrain: self.terrain,
             fog_volumes: self.fog_volumes,
             rain_surfaces: self.rain_surfaces,
+            cover_surfaces: self.cover_surfaces,
             ambient_occlusion: self.ambient_occlusion,
             reflections: self.reflections,
             inset: self.inset,
@@ -788,6 +794,9 @@ impl QualityTier {
             return invalid(field, problem);
         }
         if let Err((field, problem)) = self.rain_surfaces.validate() {
+            return invalid(field, problem);
+        }
+        if let Err((field, problem)) = self.cover_surfaces.validate() {
             return invalid(field, problem);
         }
         if let Err((field, problem)) = self.ambient_occlusion.validate() {

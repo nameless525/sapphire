@@ -32,7 +32,10 @@
 //! swap builds nothing. Undeclared, nothing wet is built until a frame goes wet, which then builds
 //! the wet surfaces on its thread as first uses. Rain on them (M6 W7, the
 //! [`rain_surfaces`](crate::rain_surfaces) module) is in the same pipelines: the shelter map keeps the ground
-//! under a roof dry, and the rain rings the puddles and streaks the walls.
+//! under a roof dry, and the rain rings the puddles and streaks the walls. The weather's cover (M6 V5, the
+//! [`cover_surfaces`](crate::cover_surfaces) module) is built the same way: snow, sand and frost lie only in the
+//! surfaces built with `COVER_SURFACES` on, swapped in while the frame is covered, so the surfaces' twins are a
+//! two-by-two of wet and covered.
 //!
 //! # Tiers
 //!

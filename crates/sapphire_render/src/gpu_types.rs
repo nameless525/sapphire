@@ -54,8 +54,7 @@ pub(crate) struct FrameUniforms {
     pub shadow_tint: [f32; 4],
     /// x: wetness; y: how far puddles have filled (`FramePacket::weather`, held to 0 to 1, NaN
     /// dry), which the environment's wet surfaces read (M5 L4); both 0 is a dry frame. z: snow; w:
-    /// sand (M6 Y2), the covers the environment's cover will read (V); no shader reads them yet. Ice
-    /// waits for the cover's own lanes.
+    /// sand (M6 Y2), which the environment's cover surfaces read (M6 V5). Frost is [`Self::cover`]'s.
     pub weather: [f32; 4],
     /// The fog over the world and the sky (`FramePacket::fog`, M1 W3).
     pub fog: GpuFog,
@@ -72,6 +71,9 @@ pub(crate) struct FrameUniforms {
     /// Where the shelter map lies (M6 W6, `ShelterTexture::place`, frame.wgsl's `shelter_height`): xy its first
     /// texel's corner, z texels a meter, w texels a side, 0 with no map. Set by [`Self::with_rain`].
     pub shelter: [f32; 4],
+    /// The weather's cover past snow and sand (M6 V5, `CoverSurfaceSettings::uniform`): x frost, y the glints'
+    /// strength, zw 0. Set by [`Self::with_cover`].
+    pub cover: [f32; 4],
 }
 
 impl FrameUniforms {
@@ -100,6 +102,7 @@ impl FrameUniforms {
             capsules: [UNBINNED_CAPSULES as u32, 0, 0, 0],
             rain: [0.0; 4],
             shelter: [0.0; 4],
+            cover: [0.0; 4],
             ambient_sky: (frame.ambient.sky * frame.ambient.intensity).extend(0.0).to_array(),
             ambient_ground: (frame.ambient.ground * frame.ambient.intensity).extend(0.0).to_array(),
             shadow_tint: frame.shadow_tint.extend(0.0).to_array(),
@@ -127,6 +130,11 @@ impl FrameUniforms {
     /// These constants with the rain on surfaces `rain` and the shelter map's `place` (M6 W7).
     pub(crate) fn with_rain(self, rain: [f32; 4], place: [f32; 4]) -> Self {
         Self { rain, shelter: place, ..self }
+    }
+
+    /// These constants with the weather's cover past snow and sand (M6 V5).
+    pub(crate) fn with_cover(self, cover: [f32; 4]) -> Self {
+        Self { cover, ..self }
     }
 
     /// These constants with their view reading the capsules by cluster where `masks` (M5 L18), and

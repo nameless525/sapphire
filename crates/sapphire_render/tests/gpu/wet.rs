@@ -785,3 +785,7 @@ fn mobile_low_draws_no_rings_or_streaks() {
     assert_eq!(rain.differs_from(&still), 0, "Mobile-Low's wet surfaces darken alone, rain or none");
     assert_eq!(rain.stats.rain_surfaces, RainSurfaceStats { rings: 0, streaks: 0, shelter: 0 });
 }
+
+// The weather's cover (M6 V5) on the same floor and harness: its tests are `wet::cover::`.
+#[path = "cover.rs"]
+mod cover;

@@ -1,0 +1,199 @@
+// Weather cover (M6 V5, `sapphire_render::cover_surfaces`): snow, sand and frost lying on surfaces, and the glints
+// in snow and frost, as pure functions of a surface's facing, its world position and the frame's shares. One
+// include, which every surface that takes cover calls: the environment's cover pipelines (`COVER_SURFACES`,
+// environment.wgsl), terrain's (terrain_draw.wgsl, M6 W13) and foliage's (G4). It follows frame.wgsl (whose
+// `shelter_height` it reads) and binds nothing and reads no frame: its callers pass the shares (`frame.weather.zw`
+// and `frame.cover`) and the shelter map their group 0 binds (binding 23).
+//
+// - **Where it lies.** Each cover lies on what faces up past its threshold (COVER_SNOW_FACING,
+//   COVER_SAND_FACING, COVER_FROST_FACING), coming in over the COVER_SOFT of facing below it: snow on what
+//   faces up past 0.55, sand past 0.75, frost on every face but the undersides. A caller's facing is softened by
+//   its normal map (`cover_up`), so a bumpy floor's tilted texels show through a light cover.
+// - **How much.** Snow and sand fill the ground in patches as their shares rise: a world-space mask, the same
+//   for every surface, filled from its low values up until about the share of the ground is under cover,
+//   all of it at 1 (`cover_patch`). Frost is a rime over the whole face, as thick as its share. All three
+//   stop where the shelter does: no snow under a roof.
+// - **The look.** Painted, as the environment's highlights are: flat cover colors over the albedo, snow
+//   flattening the normal map and taking a cool shade, and sparse glints in snow and frost, flat-topped points
+//   that light where a facet in the snow turns the key light toward the camera (`cover_glint`). A glint is a
+//   hash of its cell in world space, so it holds still under the camera and under temporal antialiasing.
+
+// The up-facing (a normal's y) past which each cover lies: snow, sand and frost (spec §3.3's cover row).
+const COVER_SNOW_FACING: f32 = 0.55;
+const COVER_SAND_FACING: f32 = 0.75;
+const COVER_FROST_FACING: f32 = 0.0;
+// The facing below a threshold over which a cover comes in.
+const COVER_SOFT: f32 = 0.05;
+// How far off a surface, along its face, the shelter is read, meters: environment.wgsl's SHELTER_REACH, which the
+// wet surfaces read by (`cover_surfaces`' tests hold the two equal).
+const COVER_SHELTER_REACH: f32 = 0.25;
+// How far a normal map's tilt speaks for the facing a cover reads: half, so a bump shows through.
+const COVER_DETAIL: f32 = 0.5;
+// The patch mask's cells, meters, and the width of a patch's edge in the mask's levels.
+const COVER_PATCH_CELL: f32 = 1.7;
+const COVER_PATCH_EDGE: f32 = 0.08;
+// The covers' colors (linear), roughness and how far each flattens the normal map: snow a cool white, sand a
+// warm ochre, frost a pale blue rime that lets FROST_OPACITY of itself over the surface at a full share.
+const SNOW_ALBEDO: vec3<f32> = vec3<f32>(0.86, 0.9, 0.96);
+const SAND_ALBEDO: vec3<f32> = vec3<f32>(0.72, 0.6, 0.42);
+const FROST_ALBEDO: vec3<f32> = vec3<f32>(0.78, 0.86, 0.98);
+const FROST_OPACITY: f32 = 0.55;
+const SNOW_ROUGHNESS: f32 = 0.7;
+const SAND_ROUGHNESS: f32 = 0.9;
+const FROST_ROUGHNESS: f32 = 0.5;
+const SNOW_FLATTEN: f32 = 0.75;
+const SAND_FLATTEN: f32 = 0.5;
+// The share of the key light snow keeps in shadow, over the frame's shadow tint: a cool blue shade.
+const SNOW_SHADE: vec3<f32> = vec3<f32>(0.72, 0.8, 1.0);
+// Glints: the cells of world space each may hold one, meters; the chance a cell holds one at the full glint
+// strength; how far a glint's facet leans from the surface; the cosine past which a facet's half vector lights
+// it, and over how much of a cosine it comes in (narrow, so a glint is flat-topped); how bright it is, times the
+// key light; and the pixel footprints, meters, over which glints fade out where a pixel is wider than a cell.
+const GLINT_CELL: f32 = 0.04;
+const GLINT_CHANCE: f32 = 0.35;
+const GLINT_LEAN: f32 = 0.35;
+const GLINT_ALIGN: f32 = 0.99;
+const GLINT_EDGE: f32 = 0.002;
+const GLINT_INTENSITY: f32 = 4.0;
+const GLINT_FADE: vec2<f32> = vec2<f32>(0.012, 0.03);
+
+// The covers on one surface, each 0 to 1.
+struct Cover {
+    snow: f32,
+    sand: f32,
+    frost: f32,
+}
+
+// A lattice point's value, 0 to 1, by its cell and a salt: an integer hash, so every backend and every frame
+// agrees on it.
+fn cover_hash(cell: vec3<i32>, salt: u32) -> f32 {
+    var h = (bitcast<u32>(cell.x) * 0x8da6b343u) ^ (bitcast<u32>(cell.y) * 0xd8163841u)
+        ^ (bitcast<u32>(cell.z) * 0xcb1ab31fu) ^ (salt * 0x165667b1u);
+    h = (h ^ (h >> 16u)) * 0x7feb352du;
+    h = (h ^ (h >> 15u)) * 0x846ca68bu;
+    h = h ^ (h >> 16u);
+    return f32(h >> 8u) * (1.0 / 16777216.0);
+}
+
+// How open to the sky a surface at `position` facing `facing` (its geometric normal) is, 1 open and 0 under an
+// occluder, by the shelter map `map` laid at `place` (frame.wgsl's `shelter_height` and `FrameUniforms::shelter`,
+// M6 W6): read COVER_SHELTER_REACH off its face, past a roof's own top, and filtered across the map's four nearest
+// texels, so a roof's edge is a soft line. 1 everywhere with no map. The same read as the environment's wet
+// surfaces' (environment.wgsl's `surface_exposure`, M6 W7), for every program that takes cover.
+fn cover_exposure(map: texture_2d<u32>, place: vec4<f32>, position: vec3<f32>, facing: vec3<f32>) -> f32 {
+    if place.w == 0.0 {
+        return 1.0;
+    }
+    let probe = position + facing * COVER_SHELTER_REACH;
+    let texel = (probe.xz - place.xy) * place.z - 0.5;
+    let low = floor(texel);
+    let t = texel - low;
+    var open: array<f32, 4>;
+    for (var corner = 0u; corner < 4u; corner++) {
+        let centre = place.xy + (low + vec2<f32>(f32(corner & 1u), f32(corner >> 1u)) + 0.5) / place.z;
+        open[corner] = select(1.0, 0.0, probe.y < shelter_height(map, place, centre));
+    }
+    return mix(mix(open[0], open[1], t.x), mix(open[2], open[3], t.x), t.y);
+}
+
+// The facing a cover reads: the geometric normal's up, moved COVER_DETAIL of the way to the mapped normal's.
+fn cover_up(geometric: vec3<f32>, mapped: vec3<f32>) -> f32 {
+    return mix(geometric.y, mapped.y, COVER_DETAIL);
+}
+
+// How far a cover whose threshold is `threshold` lies on a face whose facing is `up`: 0 at or below
+// `threshold - COVER_SOFT`, 1 at or above `threshold`.
+fn cover_facing(up: f32, threshold: f32) -> f32 {
+    return smoothstep(threshold - COVER_SOFT, threshold, up);
+}
+
+// The patch mask's level at a point of the ground's plane, 0 to 1: value noise over COVER_PATCH_CELL cells.
+fn cover_level(ground: vec2<f32>) -> f32 {
+    let p = ground / COVER_PATCH_CELL;
+    let cell = floor(p);
+    let t = p - cell;
+    let corner = vec3<i32>(i32(cell.x), 0, i32(cell.y));
+    let u = t * t * (3.0 - 2.0 * t);
+    let low = mix(cover_hash(corner, 1u), cover_hash(corner + vec3<i32>(1, 0, 0), 1u), u.x);
+    let high = mix(cover_hash(corner + vec3<i32>(0, 0, 1), 1u), cover_hash(corner + vec3<i32>(1, 0, 1), 1u), u.x);
+    return mix(low, high, u.y);
+}
+
+// How much of a patch of a cover at share `share` lies where the mask's level is `level`: none at 0, all of the
+// ground at 1, filled from the mask's low values up across an edge COVER_PATCH_EDGE wide, fading to the share
+// where the level changes faster than a pixel can show (`width`, its change across the pixel).
+fn cover_patch(level: f32, width: f32, share: f32) -> f32 {
+    let fill = share * (1.0 + 2.0 * COVER_PATCH_EDGE) - COVER_PATCH_EDGE;
+    let edge = saturate((fill - level) / COVER_PATCH_EDGE + 0.5);
+    return mix(edge, share, saturate(width * 8.0 - 1.0));
+}
+
+// The covers on a surface facing `up` (`cover_up`) at a point whose patch level is `level` changing by `width`
+// across the pixel, under `shares` (snow, sand, frost) and `exposure` open to the sky (1 open, 0 under a roof).
+// Snow lies over sand.
+fn surface_cover(shares: vec3<f32>, up: f32, level: f32, width: f32, exposure: f32) -> Cover {
+    var cover: Cover;
+    cover.snow = cover_patch(level, width, shares.x) * cover_facing(up, COVER_SNOW_FACING) * exposure;
+    cover.sand = cover_patch(level, width, shares.y) * cover_facing(up, COVER_SAND_FACING) * exposure;
+    cover.sand *= 1.0 - cover.snow;
+    cover.frost = shares.z * cover_facing(up, COVER_FROST_FACING) * exposure;
+    return cover;
+}
+
+// An albedo under `cover`: sand, then frost's rime, then snow over it.
+fn cover_albedo(albedo: vec3<f32>, cover: Cover) -> vec3<f32> {
+    var covered = mix(albedo, SAND_ALBEDO, cover.sand);
+    covered = mix(covered, FROST_ALBEDO, cover.frost * FROST_OPACITY);
+    return mix(covered, SNOW_ALBEDO, cover.snow);
+}
+
+// A perceptual roughness under `cover`.
+fn cover_roughness(roughness: f32, cover: Cover) -> f32 {
+    var covered = mix(roughness, SAND_ROUGHNESS, cover.sand);
+    covered = mix(covered, FROST_ROUGHNESS, cover.frost * FROST_OPACITY);
+    return mix(covered, SNOW_ROUGHNESS, cover.snow);
+}
+
+// How far `cover` hides what lies under it, 0 to 1: what takes a covered metal's sheen and a normal map's tilt.
+fn cover_hides(cover: Cover) -> f32 {
+    return max(max(cover.snow, cover.sand), cover.frost * FROST_OPACITY);
+}
+
+// A normal under `cover`: the normal map's tilt flattened toward the geometric normal.
+fn cover_normal(mapped: vec3<f32>, geometric: vec3<f32>, cover: Cover) -> vec3<f32> {
+    let flatten = max(cover.snow * SNOW_FLATTEN, cover.sand * SAND_FLATTEN);
+    return normalize(mix(mapped, geometric, flatten));
+}
+
+// The share of the key light a covered surface keeps in shadow, over its own `keep`: snow's cool shade.
+fn cover_shade(keep: vec3<f32>, cover: Cover) -> vec3<f32> {
+    return mix(keep, keep * SNOW_SHADE, cover.snow);
+}
+
+// A glint at `position` on a surface of normal `normal`, seen along `view_dir` (toward the camera) in a key light
+// toward `light_dir`, 0 to 1 and flat-topped: a cell of GLINT_CELL holds one with the chance `strength` ×
+// GLINT_CHANCE, a facet leaning from the surface by a hash of the cell, lit where its half vector lines up.
+// `footprint` is the pixel's width in meters: glints fade where a pixel is wider than a cell. The caller scales it
+// by how much snow and frost glint there.
+fn cover_glint(
+    position: vec3<f32>,
+    normal: vec3<f32>,
+    view_dir: vec3<f32>,
+    light_dir: vec3<f32>,
+    footprint: f32,
+    strength: f32,
+) -> f32 {
+    let fade = 1.0 - smoothstep(GLINT_FADE.x, GLINT_FADE.y, footprint);
+    if fade <= 0.0 || strength <= 0.0 {
+        return 0.0;
+    }
+    let cell = vec3<i32>(floor(position / GLINT_CELL));
+    if cover_hash(cell, 2u) >= GLINT_CHANCE * strength {
+        return 0.0;
+    }
+    let lean = vec3<f32>(cover_hash(cell, 3u), cover_hash(cell, 4u), cover_hash(cell, 5u)) - 0.5;
+    let facet = normalize(normal + 2.0 * GLINT_LEAN * lean);
+    let half_vector = normalize(view_dir + light_dir);
+    let align = dot(facet, half_vector);
+    return smoothstep(GLINT_ALIGN, GLINT_ALIGN + GLINT_EDGE, align) * fade;
+}

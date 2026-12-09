@@ -137,6 +137,10 @@ pub struct FramePacket {
     /// The weather's wetness inputs, which the environment's wet surfaces read (M5 L4). The
     /// default is dry, which draws as the world drew before weather.
     pub weather: Weather,
+    /// How much frost rimes the world's surfaces, 0 (none) to 1 (M6 V5): the weather's keyed frost or its ice,
+    /// resolved by the stage, which the environment's cover surfaces draw over every face with snow and sand
+    /// ([`Weather::snow`], [`Weather::sand`]). The default has none.
+    pub frost: f32,
     /// The sea's share, 0 (calm) to 1 (a storm's), which scales every water body's waves (M6 H1a): the weather's
     /// (`WeatherFrame::sea`) or a tool's. The default is calm: flat water.
     pub sea: f32,
@@ -291,6 +295,7 @@ impl FramePacket {
             priority_lights,
             shadow_tint,
             weather,
+            frost,
             sea,
             still_water,
             wind,
@@ -332,6 +337,7 @@ impl FramePacket {
         *priority_lights = 0;
         *shadow_tint = Vec3::ZERO;
         *weather = Weather::default();
+        *frost = 0.0;
         *sea = 0.0;
         *still_water = false;
         *wind = WindField::default();
@@ -395,6 +401,7 @@ impl Default for FramePacket {
             priority_lights: 0,
             shadow_tint: Vec3::ZERO,
             weather: Weather::default(),
+            frost: 0.0,
             sea: 0.0,
             still_water: false,
             wind: WindField::default(),

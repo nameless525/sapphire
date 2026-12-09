@@ -14,6 +14,11 @@
 // maps, and the slope rule's second sample (its layer seen side-on on steep ground). Mobile-Low draws none of
 // the three, and four layers.
 //
+// The weather's cover (M6 V5, cover.wgsl's functions, `sapphire_render::cover_surfaces`): snow, sand and frost over
+// the ground by its facing and the frame's shares, none under the shelter, with snow's cool shade and its glints,
+// as the environment's surfaces take them. Only in the main pass's covered pipelines (`COVER_SURFACES`,
+// `TerrainPipelines::covered`), which a frame with a cover draws through, so a bare frame draws as before.
+//
 // Holes: the quarters over a hole draw through an alpha-tested variant of each pipeline (`TerrainPipelines::holes`),
 // discarding where the field's hole bit is set (`terrain_hole`), and every other quarter through the plain ones,
 // which keep early depth: the main pass's (`TERRAIN_HOLES`), the scene prepass's and the caster's (their
@@ -23,6 +28,9 @@ override TERRAIN_HOLES: bool = false;
 override TERRAIN_NOISE: bool = true;
 override TERRAIN_NORMAL_MAPS: bool = true;
 override TERRAIN_SIDE: bool = true;
+// The weather's cover and its glints (M6 V5): set in the covered pipelines alone.
+override COVER_SURFACES: bool = false;
+override COVER_GLINTS: bool = false;
 
 // How much a layer's texture height (its albedo's luminance and its bias) weighs against its share of the
 // square: up to half a sample's weight, so the heights decide only near an edge.
@@ -39,6 +47,8 @@ override CAPSULE_AO: bool = false;
 override GTAO: bool = false;
 
 @group(0) @binding(2) var<storage, read> light_lists: array<u32>;
+// The shelter map about the camera (M6 W6), which only the covered pipelines read (M6 V5).
+@group(0) @binding(23) var shelter_map: texture_2d<u32>;
 
 struct TerrainVaryings {
     // Invariant, so the scene prepass computes the same depth.
@@ -300,7 +310,23 @@ fn fs_terrain(in: TerrainVaryings) -> @location(0) vec4<f32> {
     let distance = length(to_camera);
     let v = to_camera / max(distance, 1e-6);
     let look = terrain_draw.look;
-    let ground = terrain_ground(in.world_position, geometric, position_dx, position_dy);
+    var ground = terrain_ground(in.world_position, geometric, position_dx, position_dy);
+    // The weather's cover (M6 V5): only in the covered pipelines. Its patches' level is taken in uniform control
+    // flow, for its screen derivative.
+    let cover_frame = COVER_SURFACES;
+    var cover: Cover;
+    var covered = 0.0;
+    if cover_frame {
+        let level = cover_level(in.world_position.xz);
+        let shares = vec3<f32>(frame.weather.z, frame.weather.w, frame.cover.x);
+        let exposure = cover_exposure(shelter_map, frame.shelter, in.world_position, geometric);
+        cover = surface_cover(shares, cover_up(geometric, ground.normal), level, fwidth(level), exposure);
+        covered = cover_hides(cover);
+        if covered > 0.0 {
+            ground.albedo = cover_albedo(ground.albedo, cover);
+            ground.normal = cover_normal(ground.normal, geometric, cover);
+        }
+    }
     let n = ground.normal;
     let base = ground.albedo;
     let albedo = mix(base, vec3<f32>(dot(base, LUMINANCE)), look.distance.z * distance_amount(distance, look.distance));
@@ -318,6 +344,17 @@ fn fs_terrain(in: TerrainVaryings) -> @location(0) vec4<f32> {
         let list = light_list(in.clip_position, 0u);
         color += albedo
             * terrain_local_lights(n, in.world_position, list, width, normal_dx, normal_dy, position_dx, position_dy);
+    }
+    // The cover's shade and glints (M6 V5), as the environment's: snow's cooler share of the key light in shadow,
+    // and snow and frost glinting in the key light where it reaches them.
+    if cover_frame && covered > 0.0 {
+        let shadowed = 1.0 - lit * wrapped(n_dot_l, look.light.x);
+        color += albedo * frame.sun_radiance.rgb * (cover_shade(frame.shadow_tint.rgb, cover) - frame.shadow_tint.rgb) * shadowed;
+        if COVER_GLINTS {
+            let footprint = max(length(position_dx), length(position_dy));
+            let glint = cover_glint(in.world_position, geometric, v, l, footprint, frame.cover.y);
+            color += frame.sun_radiance.rgb * (GLINT_INTENSITY * glint * lit * saturate(cover.snow + cover.frost));
+        }
     }
     // The ground's final colour, with the frame's fog over it, as every world pass's.
     return vec4<f32>(fogged(color, in.world_position, 1.0), 1.0);

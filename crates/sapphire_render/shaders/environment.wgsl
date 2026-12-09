@@ -133,6 +133,13 @@
 // a wet pipeline keeps its dry albedo and normal as they were. Mobile-Low, with no specular, darkens
 // only: no gloss, no puddles (it has no probe to reflect), no rings and no streaks; the shelter still dries
 // what's under a roof.
+// The weather's cover over them (M6 V5, `sapphire_render::cover_surfaces`, cover.wgsl's functions): snow on what
+// faces up past 0.55, sand past 0.75 and frost on every face but the undersides, each by the frame's share, in
+// world-space patches as snow and sand come in, and none under the shelter; flat cover colors, snow flattening
+// the normal map and taking a cool shade, and a covered metal shedding its sheen; sparse flat-topped glints in snow
+// and frost where a facet turns the key light toward the camera, on the tiers with them (`COVER_GLINTS`). All of
+// it is in the pipelines built for a frame with a cover (`COVER_SURFACES`), which the renderer swaps in while the
+// frame's snow, sand or frost is above 0, so a bare frame, dry or wet, draws exactly as before.
 
 // The specular models, by tier (`EnvironmentSpecular`).
 const ENVIRONMENT_SPECULAR_OFF: u32 = 0u;
@@ -191,6 +198,10 @@ override PERMUTATION_TRANSPARENT: bool = false;
 override ENVIRONMENT_SPECULAR: u32 = 2u;
 // Wet surfaces (M5 L4, `environment::WET_CONSTANT`): set in the pipelines a wet frame draws through.
 override WET_SURFACES: bool = false;
+// The weather's cover (M6 V5, `cover_surfaces::COVER_CONSTANT`): set in the pipelines a frame with snow, sand or
+// frost draws through; and its glints, in those of a tier with them (`cover_surfaces::GLINTS_CONSTANT`).
+override COVER_SURFACES: bool = false;
+override COVER_GLINTS: bool = false;
 // The ambient terms beyond the hemisphere (M1 W5, `ambient::override_constant`): a probe grid,
 // set while the renderer has one, read per vertex rather than per pixel on the tiers that say so
 // (`ProbeLookup`), and the tier's capsule AO and GTAO. Pipelines without them compile to the
@@ -692,6 +703,26 @@ fn fs_environment(in: EnvironmentVaryings) -> @location(0) vec4<f32> {
         surface.roughness = max(mix(surface.roughness, PUDDLE_ROUGHNESS, wet.puddle), MIN_ROUGHNESS);
         surface.specular_clamp = mix(surface.specular_clamp, max(surface.specular_clamp, WET_SPECULAR_CLAMP), wet.film);
     }
+    // The weather's cover (M6 V5): only in the pipelines a frame with snow, sand or frost draws through, over the
+    // water if both lie. Its patches' level is taken in uniform control flow, for its screen derivative.
+    let cover_frame = COVER_SURFACES;
+    var cover: Cover;
+    var covered = 0.0;
+    if cover_frame {
+        let geometric = safe_normalize(in.world_normal);
+        let level = cover_level(in.world_position.xz);
+        let shares = vec3<f32>(frame.weather.z, frame.weather.w, frame.cover.x);
+        let up = cover_up(geometric, surface.normal);
+        let exposure = cover_exposure(shelter_map, frame.shelter, in.world_position, geometric);
+        cover = surface_cover(shares, up, level, fwidth(level), exposure);
+        covered = cover_hides(cover);
+        // Where nothing lies, the surface keeps its albedo, normal and roughness as they were.
+        if covered > 0.0 {
+            base = vec4<f32>(cover_albedo(base.rgb, cover), base.a);
+            surface.normal = cover_normal(surface.normal, geometric, cover);
+            surface.roughness = max(cover_roughness(surface.roughness, cover), MIN_ROUGHNESS);
+        }
+    }
 
     // Distance desaturation, on the albedo alone: the frame's light keeps its hue.
     let stylization = environment_materials[material].distance;
@@ -710,6 +741,11 @@ fn fs_environment(in: EnvironmentVaryings) -> @location(0) vec4<f32> {
             // texels too, and a puddle as a puddle does, whatever lies under it.
             surface.f0 = max(surface.f0, vec3<f32>(WATER_F0 * wet.film));
             surface.f0 = mix(surface.f0, vec3<f32>(PUDDLE_F0), wet.puddle);
+        }
+        if cover_frame {
+            // A cover is a dielectric: a covered metal sheds its sheen (M6 V5).
+            surface.diffuse = mix(surface.diffuse, albedo, covered);
+            surface.f0 = mix(surface.f0, vec3<f32>(DIELECTRIC_F0), covered);
         }
     }
 
@@ -767,6 +803,26 @@ fn fs_environment(in: EnvironmentVaryings) -> @location(0) vec4<f32> {
     if frame.lights.y != LIGHT_LISTS_NONE {
         let list = light_list(in.clip_position, in.instance);
         color += local_lighting(surface, list, in.world_position, in.world_normal, derivatives);
+    }
+    // The cover's shade and glints (M6 V5): snow keeps a cooler share of the key light in shadow than the surface
+    // under it (the key light's shadow side again, with the cover's keep for the surface's), and snow and frost
+    // glint in the key light where it reaches them.
+    if cover_frame && covered > 0.0 {
+        let shadowed = 1.0 - lit * wrapped(n_dot_l, surface.wrap);
+        color += surface.diffuse * key_radiance * (cover_shade(keep, cover) - keep) * (shadowed * band);
+        if COVER_GLINTS {
+            let footprint = max(length(position_dx), length(position_dy));
+            let geometric = safe_normalize(in.world_normal);
+            let glint = cover_glint(
+                in.world_position,
+                geometric,
+                surface.view_dir,
+                key_direction,
+                footprint,
+                frame.cover.y,
+            );
+            color += key_radiance * (GLINT_INTENSITY * glint * lit * saturate(cover.snow + cover.frost));
+        }
     }
     let emission_params = environment_materials[material].emission;
     var emission = emission_params.rgb * mix(frame.emission_scale, 1.0, emission_params.a);

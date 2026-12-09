@@ -51,8 +51,8 @@ use sapphire_math::ease::smoothstep;
 ///   the lights' highlights.
 /// - **Puddles** fill the flat, upward-facing places a material lets water stand in, which go
 ///   flat and mirror-like.
-/// - **Snow**, **sand** and **ice** lie on what faces the sky (M6 Y2): accumulated now, drawn by
-///   the environment's cover when it lands (V).
+/// - **Snow**, **sand** and **ice** lie on what faces the sky (M6 Y2). The environment's cover draws
+///   snow and sand (M6 V5), and ice as frost where the weather keys less (the stage's frame).
 ///
 /// Where these come from is the world's to decide (the stage resolves them); the renderer reads
 /// only the values (rule R4).
@@ -78,6 +78,13 @@ impl Weather {
     #[must_use]
     pub fn is_wet(&self) -> bool {
         self.wetness > 0.0 || self.puddles > 0.0
+    }
+
+    /// Whether snow or sand lies anywhere: either share above 0 (M6 V5). The environment's cover draws them,
+    /// and frost with them, which the frame carries beside the weather.
+    #[must_use]
+    pub fn is_covered(&self) -> bool {
+        self.snow > 0.0 || self.sand > 0.0
     }
 
     /// The same weather with each share held to 0 to 1, a NaN counting as none: what the frame
@@ -360,6 +367,14 @@ impl Accumulation {
         let coupled = self.coupled(temperature);
         coupled.wetness.target > 0.0 || coupled.puddles.target > 0.0
     }
+
+    /// Whether these targets at `temperature` lay snow, sand or ice (M6 V5): what a plan's states declare the
+    /// environment's cover by.
+    #[must_use]
+    pub fn covers(self, temperature: Temperature) -> bool {
+        let coupled = self.coupled(temperature);
+        coupled.snow.target > 0.0 || coupled.sand.target > 0.0 || coupled.ice.target > 0.0
+    }
 }
 
 /// How cold a state is (M6 W8a): what melts and what freezes, and breath in the cold.
@@ -590,6 +605,13 @@ mod tests {
             !Weather { snow: 1.0, sand: 1.0, ice: 1.0, ..Weather::DRY }.is_wet(),
             "a cover isn't wet: the wet surfaces' pipelines draw water alone"
         );
+        assert!(!Weather::DRY.is_covered());
+        assert!(
+            !Weather { wetness: 1.0, puddles: 1.0, ice: 1.0, ..Weather::DRY }.is_covered(),
+            "ice is frost's"
+        );
+        assert!(Weather { snow: 0.1, ..Weather::DRY }.is_covered());
+        assert!(Weather { sand: 0.1, ..Weather::DRY }.is_covered());
     }
 
     #[test]

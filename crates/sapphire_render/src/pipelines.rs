@@ -17,6 +17,7 @@ use crate::MainDepth;
 use crate::ambient;
 use crate::character_prepass;
 use crate::characters::GpuCharacter;
+use crate::cover_surfaces::CoverSurfaceSettings;
 use crate::draw::DrawSet;
 use crate::environment::{self, EnvironmentSettings};
 use crate::fog;
@@ -2358,7 +2359,7 @@ pub(crate) struct Pipelines {
     /// a tier that never reads it, as Mobile-Low, pays nothing for a pass the frame graph culls
     /// ([`Self::keep_scene_prepass`]).
     scene_prepass: bool,
-    /// The environment's surfaces for the weather the frame isn't in (M5 L4, [`Self::set_wet`]).
+    /// The environment's surfaces for the weathers the frame isn't in (M5 L4, M6 V5, [`Self::set_weather`]).
     other_weather: OtherWeather,
     /// The pass that writes the characters' depth from the scene prepass's character section (M6 F4,
     /// `fs_character_depth`): built with the renderer where that section draws
@@ -2366,22 +2367,65 @@ pub(crate) struct Pipelines {
     character_depth: Option<wgpu::RenderPipeline>,
 }
 
-/// The environment's surfaces built for the weather the frame isn't in (M5 L4): what [`Pipelines::set_wet`]
-/// swaps in for those the frame draws through, keeping those for the swap back.
+/// The weather an environment surface is built for (M5 L4, M6 V5): wet (`environment::WET_CONSTANT`), covered
+/// (`cover_surfaces::COVER_CONSTANT`), both or neither, which is the shader as it was before weather.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SurfaceWeather {
+    /// Built with the wet surfaces: the frame's wetness or puddles are above 0.
+    pub wet: bool,
+    /// Built with the cover: the frame's snow, sand or frost is above 0 and its tier draws cover.
+    pub covered: bool,
+}
+
+impl SurfaceWeather {
+    /// Every weather a surface may be built for.
+    const ALL: [Self; 4] = [
+        Self { wet: false, covered: false },
+        Self { wet: true, covered: false },
+        Self { wet: false, covered: true },
+        Self { wet: true, covered: true },
+    ];
+
+    /// Its place in [`Self::ALL`].
+    const fn index(self) -> usize {
+        self.wet as usize + 2 * self.covered as usize
+    }
+}
+
+/// The environment's surfaces built for the weathers the frame isn't in (M5 L4, M6 V5): what
+/// [`Pipelines::set_weather`] swaps in for those the frame draws through, keeping those for the swap back.
 #[derive(Clone, Debug, Default)]
 struct OtherWeather {
-    /// A load declared that its frames may go wet (`PipelineInventory::wet_surfaces`): every environment surface
-    /// built has its twin here, so the frame's weather changes without building any
-    /// ([`Pipelines::keep_wet_surfaces`]).
-    kept: bool,
-    /// Per position format, surface variant and the main pass's depth (M5 D10: a surface's `Equal`
-    /// twin has its twin for the other weather too).
-    twins: Vec<(PositionFormat, SurfaceVariant, MainDepth, wgpu::RenderPipeline)>,
+    /// What a load declared its frames may do (`PipelineInventory::wet_surfaces` and `cover_surfaces`): go wet,
+    /// take a cover, or both. Every environment surface built has its twin here for each weather the frame may
+    /// move to along a kept axis, so the frame's weather changes without building any
+    /// ([`Pipelines::keep_weathers`]).
+    kept: SurfaceWeather,
+    /// Per weather, position format, surface variant and the main pass's depth (M5 D10: a surface's `Equal`
+    /// twin has its twin for each other weather too).
+    twins: Vec<(SurfaceWeather, PositionFormat, SurfaceVariant, MainDepth, wgpu::RenderPipeline)>,
 }
 
 impl OtherWeather {
-    fn has(&self, format: PositionFormat, variant: SurfaceVariant, depth: MainDepth) -> bool {
-        self.twins.iter().any(|&(of, is, at, _)| of == format && is == variant && at == depth)
+    fn has(
+        &self,
+        weather: SurfaceWeather,
+        format: PositionFormat,
+        variant: SurfaceVariant,
+        depth: MainDepth,
+    ) -> bool {
+        self.twins
+            .iter()
+            .any(|&(as_in, of, is, at, _)| as_in == weather && of == format && is == variant && at == depth)
+    }
+
+    /// The weathers besides `current` its kept axes reach: each axis kept may flip, the others stay.
+    fn reached(&self, current: SurfaceWeather) -> impl Iterator<Item = SurfaceWeather> + '_ {
+        SurfaceWeather::ALL.into_iter().filter(move |&weather| {
+            weather != current
+                && (self.kept.wet || weather.wet == current.wet)
+                && (self.kept.covered || weather.covered == current.covered)
+        })
     }
 }
 
@@ -2403,6 +2447,8 @@ pub(crate) struct MeshWarm {
     pub scene_prepass: bool,
     /// The environment's surfaces for both weathers, kept from then on: its frames may go wet (M5 L4).
     pub wet_surfaces: bool,
+    /// And for a cover and none, kept from then on: its frames may take one (M6 V5).
+    pub cover_surfaces: bool,
     /// The fog volumes' constants a zone's volumes set, if it has them (M6 V2).
     pub fog_volumes: Option<Vec<(&'static str, f64)>>,
 }
@@ -2412,10 +2458,10 @@ pub(crate) struct MeshWarm {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct MeshShape {
     pieces: [Option<Vec<Piece>>; 2],
-    /// The environment's surfaces are a wet frame's ([`Pipelines::set_wet`]).
-    wet: bool,
-    /// Both weathers' are kept ([`Pipelines::keep_wet_surfaces`]).
-    kept_wet: bool,
+    /// The weather the environment's surfaces are built for ([`Pipelines::set_weather`]).
+    weather: SurfaceWeather,
+    /// The weathers kept beside it ([`Pipelines::keep_weathers`]).
+    kept: SurfaceWeather,
 }
 
 impl MeshShape {
@@ -2536,9 +2582,11 @@ struct PipelineTarget {
     /// that shares it, and its hull, is built twice, the second testing `Equal` and keeping ties by the
     /// stencil's [`TIE_BIT`] (M6 F5), and the scene's depth has that stencil ([`scene_depth_format`]).
     equal_depth: bool,
-    /// The environment's surfaces are built for a wet frame (M5 L4, `environment::WET_CONSTANT`):
-    /// off, they are the shader as it was without weather.
-    wet: bool,
+    /// The weather the environment's surfaces are built for (M5 L4, `environment::WET_CONSTANT`; M6 V5,
+    /// `cover_surfaces::COVER_CONSTANT`): neither, they are the shader as it was without weather.
+    weather: SurfaceWeather,
+    /// The cover pipelines glint (M6 V5, `cover_surfaces::GLINTS_CONSTANT`): the tier's glints have a strength.
+    glints: bool,
     /// The measurement switches' constants (M6 B6, `measure::CharacterSwitches::constants`), which the
     /// anime character family's main-pass pipelines take: none at the shipping default.
     character_switches: Vec<(&'static str, f64)>,
@@ -2594,12 +2642,58 @@ pub(crate) struct TerrainPipelines {
     /// The main pass's `Equal` twin (M6 F5), on a renderer whose main pass may take the scene prepass's depth:
     /// the same shading, testing `Equal` against that depth with the stencil's tie bit and writing none.
     pub twin: Option<[wgpu::RenderPipeline; 2]>,
+    /// The main pass's covered pipelines (M6 V5), which a frame with the weather's cover draws through: built once
+    /// a frame is covered, or a load declared a cover. `None` until then.
+    pub covered: Option<TerrainCovered>,
+}
+
+/// Terrain's main pass and its twin with the weather's cover (M6 V5): built as [`TerrainPipelines::main`] and
+/// [`TerrainPipelines::twin`] are, with `cover_surfaces::COVER_CONSTANT` on (and `GLINTS_CONSTANT` where the
+/// tier glints).
+#[derive(Clone, Debug)]
+pub(crate) struct TerrainCovered {
+    pub main: [wgpu::RenderPipeline; 2],
+    pub twin: Option<[wgpu::RenderPipeline; 2]>,
+}
+
+/// A terrain pipeline layout over terrain's `group` (its group 2) and the view's group, on the world's frame group
+/// with `frame`, else leaving group 0 out, as every caster's does.
+fn terrain_layout(
+    device: &wgpu::Device,
+    layouts: &Layouts,
+    group: &wgpu::BindGroupLayout,
+    label: &str,
+    frame: bool,
+) -> wgpu::PipelineLayout {
+    device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some(label),
+        bind_group_layouts: &[
+            frame.then(|| layouts.frame(FrameGroup::World)),
+            Some(&layouts.view),
+            Some(group),
+        ],
+        immediate_size: 0,
+    })
 }
 
 impl TerrainPipelines {
     /// How many it holds.
     pub(crate) fn count(&self) -> u32 {
-        2 * (2 + u32::from(self.caster.is_some()) + u32::from(self.twin.is_some()))
+        let covered = self.covered.as_ref().map_or(0, |covered| 1 + u32::from(covered.twin.is_some()));
+        2 * (2 + u32::from(self.caster.is_some()) + u32::from(self.twin.is_some()) + covered)
+    }
+
+    /// The main pass's pipelines for a frame `covered` or not, `Equal` against the prepass's depth with `equal`
+    /// (M6 F5): the covered ones on a covered frame, which has them ([`Self::covered`]).
+    pub(crate) fn drawn(&self, covered: bool, equal: bool) -> &[wgpu::RenderPipeline; 2] {
+        let (main, twin) = match self.covered.as_ref().filter(|_| covered) {
+            Some(covered) => (&covered.main, covered.twin.as_ref()),
+            None => (&self.main, self.twin.as_ref()),
+        };
+        match twin {
+            Some(twin) if equal => twin,
+            _ => main,
+        }
     }
 }
 
@@ -2618,89 +2712,43 @@ impl Pipelines {
     /// pass and its twin take, since the ground ends in the fog as every surface does; `look` the tier's terrain
     /// settings, whose look constants the main pass takes (M6 W13b). Each comes with its alpha-tested variant: the
     /// main pass's and its twin's with `TERRAIN_HOLES` on, the prepass's and the caster's through their `_holes`
-    /// entries, the caster's with a fragment stage for the test.
+    /// entries, the caster's with a fragment stage for the test. With `covered`, the main pass's and its twin's
+    /// covered pipelines too (M6 V5, [`TerrainPipelines::covered`]).
     pub(crate) fn terrain(
         &self,
         device: &wgpu::Device,
         layouts: &Layouts,
         (group, module): (&wgpu::BindGroupLayout, &wgpu::ShaderModule),
         (ambient, fog_volumes): (Overrides<'_>, Overrides<'_>),
-        casts: bool,
+        (casts, covered): (bool, bool),
         look: &crate::terrain::TerrainSettings,
     ) -> TerrainPipelines {
         let target = &self.target;
-        let layout = |label, frame: Option<&wgpu::BindGroupLayout>| {
-            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some(label),
-                bind_group_layouts: &[frame, Some(&layouts.view), Some(group)],
-                immediate_size: 0,
-            })
-        };
-        let main_layout = layout("terrain", Some(layouts.frame(FrameGroup::World)));
-        let prepass_layout = layout("terrain prepass", Some(layouts.frame(FrameGroup::World)));
+        let main_layout = terrain_layout(device, layouts, group, "terrain", true);
+        let prepass_layout = terrain_layout(device, layouts, group, "terrain prepass", true);
         // As every caster's: the shadow passes leave group 0 out of all of theirs.
-        let caster_layout = layout("terrain caster", None);
+        let caster_layout = terrain_layout(device, layouts, group, "terrain caster", false);
         let constants = self.terrain_constants(ambient, fog_volumes, look);
         let prepass_constants = [target.velocity_constant()];
         let instances = [Some(crate::terrain::INSTANCE_LAYOUT)];
-        let color = [Some(wgpu::ColorTargetState {
-            format: target.color_format,
-            blend: None,
-            write_mask: wgpu::ColorWrites::ALL,
-        })];
+        let color = self.terrain_color();
         let prepass_targets = target.scene_prepass_targets(None);
         let mut holes_constants = constants.clone();
         holes_constants.push((crate::terrain::override_constant::HOLES, 1.0));
         let build = |label,
                      layout: &wgpu::PipelineLayout,
-                     entry: &str,
+                     entry,
                      constants: &[(&str, f64)],
                      samples,
                      targets,
-                     equal: bool| {
-            let compilation_options = wgpu::PipelineCompilationOptions { constants, ..Default::default() };
-            tracing::debug!(target: LOG_TARGET, pipeline = label, samples, "building a terrain pipeline");
-            // An `Equal` twin keeps ties by the stencil's tie bit and writes no depth (M6 F5).
-            let (depth_write, compare, stencil) = if equal {
-                (false, wgpu::CompareFunction::Equal, tie_stencil())
-            } else {
-                (true, wgpu::CompareFunction::Greater, wgpu::StencilState::default())
-            };
-            target.builds.render(
+                     equal| {
+            self.terrain_pipeline(
                 device,
-                PipelineFamily::Terrain,
-                &wgpu::RenderPipelineDescriptor {
-                    label: Some(label),
-                    layout: Some(layout),
-                    vertex: wgpu::VertexState {
-                        module,
-                        entry_point: Some(&format!("vs_{entry}")),
-                        compilation_options: compilation_options.clone(),
-                        buffers: &instances,
-                    },
-                    primitive: wgpu::PrimitiveState {
-                        topology: wgpu::PrimitiveTopology::TriangleList,
-                        front_face: wgpu::FrontFace::Ccw,
-                        cull_mode: Some(wgpu::Face::Back),
-                        ..Default::default()
-                    },
-                    depth_stencil: Some(wgpu::DepthStencilState {
-                        format: target.depth_format(),
-                        depth_write_enabled: Some(depth_write),
-                        depth_compare: Some(compare),
-                        stencil,
-                        bias: Default::default(),
-                    }),
-                    multisample: wgpu::MultisampleState { count: samples, ..Default::default() },
-                    fragment: Some(wgpu::FragmentState {
-                        module,
-                        entry_point: Some(&format!("fs_{entry}")),
-                        compilation_options,
-                        targets,
-                    }),
-                    multiview_mask: None,
-                    cache: target.builds.cache(),
-                },
+                (layout, module),
+                (label, entry),
+                constants,
+                (samples, targets),
+                equal,
             )
         };
         let caster = |label, entry: &str, holes: bool| {
@@ -2766,9 +2814,11 @@ impl Pipelines {
         let prepass = |label, entry| {
             build(label, &prepass_layout, entry, &prepass_constants, 1, &prepass_targets, false)
         };
+        let covered = covered.then(|| self.covered_pair(device, (&main_layout, module), &constants));
         TerrainPipelines {
             caster,
             twin,
+            covered,
             main: [
                 build("terrain", &main_layout, "terrain", &constants, samples, &color, false),
                 build("terrain holes", &main_layout, "terrain", &holes_constants, samples, &color, false),
@@ -2778,6 +2828,134 @@ impl Pipelines {
                 prepass("terrain prepass holes", "terrain_prepass_holes"),
             ],
         }
+    }
+
+    /// The main pass's covered terrain pipelines alone ([`TerrainCovered`], M6 V5), as [`Self::terrain`] builds
+    /// them from the same arguments: what a covered frame adds to pipelines built bare, the rest kept.
+    pub(crate) fn terrain_covered(
+        &self,
+        device: &wgpu::Device,
+        layouts: &Layouts,
+        (group, module): (&wgpu::BindGroupLayout, &wgpu::ShaderModule),
+        (ambient, fog_volumes): (Overrides<'_>, Overrides<'_>),
+        look: &crate::terrain::TerrainSettings,
+    ) -> TerrainCovered {
+        let main_layout = terrain_layout(device, layouts, group, "terrain", true);
+        let constants = self.terrain_constants(ambient, fog_volumes, look);
+        self.covered_pair(device, (&main_layout, module), &constants)
+    }
+
+    /// The main pass's covered pair from its bare `constants`, and their `Equal` twin where the main pass may test
+    /// it.
+    fn covered_pair(
+        &self,
+        device: &wgpu::Device,
+        (layout, module): (&wgpu::PipelineLayout, &wgpu::ShaderModule),
+        constants: &[(&'static str, f64)],
+    ) -> TerrainCovered {
+        let constants = self.covered_terrain(constants);
+        let mut holes_constants = constants.clone();
+        holes_constants.push((crate::terrain::override_constant::HOLES, 1.0));
+        let color = self.terrain_color();
+        let samples = self.target.sample_count;
+        let pair = |(label, holes), equal| {
+            let main = (samples, &color[..]);
+            [
+                self.terrain_pipeline(device, (layout, module), (label, "terrain"), &constants, main, equal),
+                self.terrain_pipeline(
+                    device,
+                    (layout, module),
+                    (holes, "terrain"),
+                    &holes_constants,
+                    main,
+                    equal,
+                ),
+            ]
+        };
+        TerrainCovered {
+            main: pair(("terrain covered", "terrain covered holes"), false),
+            twin: self
+                .target
+                .equal_depth
+                .then(|| pair(("terrain covered equal", "terrain covered equal holes"), true)),
+        }
+    }
+
+    /// The main pass's colour target, which terrain writes unblended.
+    fn terrain_color(&self) -> [Option<wgpu::ColorTargetState>; 1] {
+        [Some(wgpu::ColorTargetState {
+            format: self.target.color_format,
+            blend: None,
+            write_mask: wgpu::ColorWrites::ALL,
+        })]
+    }
+
+    /// One of terrain's main-pass or prepass pipelines: `entry`'s stages from `module` with `constants`, back
+    /// faces culled, drawn at `samples` into `targets`; testing `Greater` and writing depth, or with `equal` an
+    /// `Equal` twin, which keeps ties by the stencil's tie bit and writes no depth (M6 F5).
+    fn terrain_pipeline(
+        &self,
+        device: &wgpu::Device,
+        (layout, module): (&wgpu::PipelineLayout, &wgpu::ShaderModule),
+        (label, entry): (&str, &str),
+        constants: &[(&str, f64)],
+        (samples, targets): (u32, &[Option<wgpu::ColorTargetState>]),
+        equal: bool,
+    ) -> wgpu::RenderPipeline {
+        let target = &self.target;
+        let compilation_options = wgpu::PipelineCompilationOptions { constants, ..Default::default() };
+        tracing::debug!(target: LOG_TARGET, pipeline = label, samples, "building a terrain pipeline");
+        let (depth_write, compare, stencil) = if equal {
+            (false, wgpu::CompareFunction::Equal, tie_stencil())
+        } else {
+            (true, wgpu::CompareFunction::Greater, wgpu::StencilState::default())
+        };
+        target.builds.render(
+            device,
+            PipelineFamily::Terrain,
+            &wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(layout),
+                vertex: wgpu::VertexState {
+                    module,
+                    entry_point: Some(&format!("vs_{entry}")),
+                    compilation_options: compilation_options.clone(),
+                    buffers: &[Some(crate::terrain::INSTANCE_LAYOUT)],
+                },
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    front_face: wgpu::FrontFace::Ccw,
+                    cull_mode: Some(wgpu::Face::Back),
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: target.depth_format(),
+                    depth_write_enabled: Some(depth_write),
+                    depth_compare: Some(compare),
+                    stencil,
+                    bias: Default::default(),
+                }),
+                multisample: wgpu::MultisampleState { count: samples, ..Default::default() },
+                fragment: Some(wgpu::FragmentState {
+                    module,
+                    entry_point: Some(&format!("fs_{entry}")),
+                    compilation_options,
+                    targets,
+                }),
+                multiview_mask: None,
+                cache: target.builds.cache(),
+            },
+        )
+    }
+
+    /// `constants` with the weather's cover on (M6 V5), and its glints where the tier glints.
+    fn covered_terrain(&self, constants: &[(&'static str, f64)]) -> Vec<(&'static str, f64)> {
+        let mut covered = constants.to_vec();
+        covered.push((crate::cover_surfaces::COVER_CONSTANT, 1.0));
+        if self.target.glints {
+            covered.push((crate::cover_surfaces::GLINTS_CONSTANT, 1.0));
+        }
+        covered
     }
 
     /// The main pass's terrain constants: the receivers' shadows, `ambient` but the reflection probes' (which
@@ -2919,7 +3097,7 @@ impl Pipelines {
         layouts: &Layouts,
         color_format: wgpu::TextureFormat,
         sample_count: u32,
-        environment: EnvironmentSettings,
+        (environment, cover): (EnvironmentSettings, CoverSurfaceSettings),
         (foliage, wind): (FoliageSettings, WindSettings),
         builds: &PipelineBuilds,
         sources: &ShaderSources,
@@ -3025,7 +3203,8 @@ impl Pipelines {
             velocity,
             ambient,
             equal_depth,
-            wet: false,
+            weather: SurfaceWeather::default(),
+            glints: cover.glints(),
             character_switches: character_switches.constants(),
             fog_volumes: Vec::new(),
             half_character,
@@ -3087,8 +3266,9 @@ impl Pipelines {
         Some(Box::new(move |_, cancel| {
             // Both at once, so a surface that takes both is built once.
             pipelines.set_look_constants(&device, warm.ambient, warm.fog_volumes, on);
-            if warm.wet_surfaces {
-                pipelines.keep_wet_surfaces(&device, on);
+            let kept = SurfaceWeather { wet: warm.wet_surfaces, covered: warm.cover_surfaces };
+            if kept != SurfaceWeather::default() {
+                pipelines.keep_weathers(&device, kept, on);
             }
             for format in PositionFormat::ALL {
                 let keys = warm.keys.iter().filter(|key| key.format == format);
@@ -3114,7 +3294,8 @@ impl Pipelines {
         if warm.ambient.as_ref().is_some_and(|constants| *constants != self.target.ambient)
             || warm.fog_volumes.as_ref().is_some_and(|constants| *constants != self.target.fog_volumes)
             || (warm.scene_prepass && !self.scene_prepass)
-            || (warm.wet_surfaces && !self.other_weather.kept)
+            || (warm.wet_surfaces && !self.other_weather.kept.wet)
+            || (warm.cover_surfaces && !self.other_weather.kept.covered)
         {
             return true;
         }
@@ -3157,8 +3338,8 @@ impl Pipelines {
     pub(crate) fn shape(&self) -> MeshShape {
         MeshShape {
             pieces: self.mesh.each_ref().map(|mesh| mesh.as_ref().map(MeshPipelines::built_pieces)),
-            wet: self.target.wet,
-            kept_wet: self.other_weather.kept,
+            weather: self.target.weather,
+            kept: self.other_weather.kept,
         }
     }
 
@@ -3167,8 +3348,9 @@ impl Pipelines {
     /// then any piece `shape` has beyond those, for its weather (M5 L4: a wet frame's surfaces, and both weathers'
     /// if it keeps them). What's built is left as it is.
     pub(crate) fn build_shape(&mut self, device: &wgpu::Device, shape: &MeshShape, on: BuildOn) {
-        self.set_wet(device, shape.wet);
-        self.other_weather.kept |= shape.kept_wet;
+        self.set_weather(device, shape.weather);
+        self.other_weather.kept.wet |= shape.kept.wet;
+        self.other_weather.kept.covered |= shape.kept.covered;
         for format in PositionFormat::ALL {
             let Some(pieces) = &shape.pieces[format_index(format)] else { continue };
             self.prepare_format(device, format, on);
@@ -3364,13 +3546,13 @@ impl Pipelines {
             }
             mesh[format_index(format)] = Some(pipelines);
         }
-        // The other weather's surfaces (M5 L4), from the same new module.
-        let other = PipelineTarget { wet: !target.wet, ..target.clone() };
-        let twins = self.other_weather.twins.iter().map(|(format, variant, depth, old)| {
+        // The other weathers' surfaces (M5 L4, M6 V5), from the same new module.
+        let twins = self.other_weather.twins.iter().map(|(weather, format, variant, depth, old)| {
+            let other = PipelineTarget { weather: *weather, ..target.clone() };
             let pipeline = rebuild(Program::Environment, old, &|| {
                 build_surface(device, &other, &modules, *format, *variant, *depth)
             });
-            (*format, *variant, *depth, pipeline)
+            (*weather, *format, *variant, *depth, pipeline)
         });
         let other_weather = OtherWeather { kept: self.other_weather.kept, twins: twins.collect() };
         // Copies of the main pass's pipelines are stale once any of them is built again.
@@ -3611,7 +3793,7 @@ impl Pipelines {
             }
             built += pieces.len() as u32;
         }
-        // The other weather's were built with the old constants: kept ones are built again, and any
+        // The other weathers' were built with the old constants: kept ones are built again, and any
         // others go, to be built when the weather next changes.
         self.other_weather.twins.clear();
         built + self.build_twins(device, on)
@@ -3628,22 +3810,29 @@ impl Pipelines {
         !self.target.fog_volumes.is_empty()
     }
 
-    /// Whether the environment's surfaces are a wet frame's ([`Self::set_wet`]).
-    pub(crate) fn wet(&self) -> bool {
-        self.target.wet
+    /// The weather the environment's surfaces are built for ([`Self::set_weather`]).
+    pub(crate) fn weather(&self) -> SurfaceWeather {
+        self.target.weather
     }
 
-    /// Makes the environment's surfaces a wet frame's (M5 L4: built with `environment::WET_CONSTANT` on), or a dry
-    /// frame's again: each built so far swaps with its twin for the other weather, which keeps it for the swap
-    /// back. Where it has no twin (a load that didn't declare `PipelineInventory::wet_surfaces`), it builds one on
-    /// this thread, which counts as a first use like any other undeclared build. Draw lists don't change: the
-    /// weather is the frame's, and a surface draws through the same variant either way. Returns the pipelines
-    /// built: none if both weathers' were kept, or the weather didn't change.
-    pub(crate) fn set_wet(&mut self, device: &wgpu::Device, wet: bool) -> u32 {
-        if self.target.wet == wet {
+    /// The weathers a load declared, whose surfaces are kept built ([`Self::keep_weathers`]).
+    pub(crate) fn kept_weather(&self) -> SurfaceWeather {
+        self.other_weather.kept
+    }
+
+    /// Makes the environment's surfaces `weather`'s (M5 L4: built with `environment::WET_CONSTANT` on while wet;
+    /// M6 V5: with `cover_surfaces::COVER_CONSTANT` while covered), or a bare frame's again: each built so far swaps
+    /// with its twin for that weather, and is kept for the swap back. Where it has no twin (a load that didn't
+    /// declare `PipelineInventory::wet_surfaces` or `cover_surfaces`), it builds one on this thread, which counts
+    /// as a first use like any other undeclared build. Draw lists don't change: the weather is the frame's, and a
+    /// surface draws through the same variant in every weather. Returns the pipelines built: none if the weather's
+    /// were kept, or the weather didn't change.
+    pub(crate) fn set_weather(&mut self, device: &wgpu::Device, weather: SurfaceWeather) -> u32 {
+        let from = self.target.weather;
+        if from == weather {
             return 0;
         }
-        self.target.wet = wet;
+        self.target.weather = weather;
         // Copies of the old surfaces (a debug view's) are stale.
         self.generation += 1;
         let mut twins = std::mem::take(&mut self.other_weather.twins);
@@ -3655,55 +3844,65 @@ impl Pipelines {
             {
                 let Some(slot) = mesh.surface_slot(variant, depth) else { continue };
                 let Some(old) = slot.take() else { continue };
-                let found =
-                    twins.iter().position(|&(of, is, at, _)| of == format && is == variant && at == depth);
+                let found = twins.iter().position(|&(as_in, of, is, at, _)| {
+                    as_in == weather && of == format && is == variant && at == depth
+                });
                 let twin = match found {
-                    Some(at) => twins.swap_remove(at).3,
+                    Some(at) => twins.swap_remove(at).4,
                     None => {
                         built += 1;
                         build_surface(device, &self.target, &self.modules, format, variant, depth)
                     }
                 };
                 *slot = Some(twin);
-                kept.push((format, variant, depth, old));
+                kept.push((from, format, variant, depth, old));
             }
         }
+        // The other weathers' twins stay as they were.
+        kept.append(&mut twins);
         self.other_weather.twins = kept;
         built
     }
 
-    /// Keeps the environment's surfaces for both weathers from here on (M5 L4, `PipelineInventory::wet_surfaces`):
-    /// builds the other weather's twin of every one built so far, where `on` says, and from here on of every one
-    /// built with it, so [`Self::set_wet`] builds nothing.
-    pub(crate) fn keep_wet_surfaces(&mut self, device: &wgpu::Device, on: BuildOn) {
-        self.other_weather.kept = true;
+    /// Keeps the environment's surfaces for the weathers `kept`'s axes reach from here on (M5 L4,
+    /// `PipelineInventory::wet_surfaces`: wet and dry; M6 V5, `cover_surfaces`: covered and bare): builds each
+    /// reached weather's twin of every one built so far, where `on` says, and from here on of every one built with
+    /// it, so [`Self::set_weather`] builds nothing along those axes.
+    pub(crate) fn keep_weathers(&mut self, device: &wgpu::Device, kept: SurfaceWeather, on: BuildOn) {
+        self.other_weather.kept.wet |= kept.wet;
+        self.other_weather.kept.covered |= kept.covered;
         self.build_twins(device, on);
     }
 
-    /// Builds the other weather's twin of every environment surface built that has none, where `on` says, while
-    /// both weathers' are kept. Returns the pipelines built.
+    /// Builds each kept weather's twin of every environment surface built that has none, where `on` says. Returns
+    /// the pipelines built.
     fn build_twins(&mut self, device: &wgpu::Device, on: BuildOn) -> u32 {
-        if !self.other_weather.kept {
-            return 0;
-        }
         let mut wanted = Vec::new();
-        for format in PositionFormat::ALL {
-            let Some(mesh) = self.mesh(format) else { continue };
-            for depth in [MainDepth::Own, MainDepth::FromPrepass] {
-                let lacking = |variant: &SurfaceVariant| {
-                    mesh.surface_built(*variant, depth) && !self.other_weather.has(format, *variant, depth)
-                };
-                wanted.extend(environment_variants().filter(lacking).map(|variant| (format, variant, depth)));
+        for weather in self.other_weather.reached(self.target.weather) {
+            for format in PositionFormat::ALL {
+                let Some(mesh) = self.mesh(format) else { continue };
+                for depth in [MainDepth::Own, MainDepth::FromPrepass] {
+                    let lacking = |variant: &SurfaceVariant| {
+                        mesh.surface_built(*variant, depth)
+                            && !self.other_weather.has(weather, format, *variant, depth)
+                    };
+                    wanted.extend(
+                        environment_variants()
+                            .filter(lacking)
+                            .map(|variant| (weather, format, variant, depth)),
+                    );
+                }
             }
         }
         if wanted.is_empty() {
             return 0;
         }
-        let other = PipelineTarget { wet: !self.target.wet, ..self.target.clone() };
-        let (target, modules) = (&other, &self.modules);
+        let targets = SurfaceWeather::ALL.map(|weather| PipelineTarget { weather, ..self.target.clone() });
+        let (targets, modules) = (&targets, &self.modules);
         let builds: Vec<_> = wanted
             .iter()
-            .map(|&(format, variant, depth)| {
+            .map(|&(weather, format, variant, depth)| {
+                let target = &targets[weather.index()];
                 move || build_surface(device, target, modules, format, variant, depth)
             })
             .collect();
@@ -3712,7 +3911,7 @@ impl Pipelines {
         let twins = wanted
             .into_iter()
             .zip(built)
-            .map(|((format, variant, depth), pipeline)| (format, variant, depth, pipeline));
+            .map(|((weather, format, variant, depth), pipeline)| (weather, format, variant, depth, pipeline));
         self.other_weather.twins.extend(twins);
         count
     }
@@ -3839,10 +4038,17 @@ fn build_surface(
             constants.push((environment::SPECULAR_CONSTANT, target.environment.specular.constant()));
             constants.extend(target.ambient.iter().copied());
             // Left out of a dry frame's, which are the shader as it was before weather (M5 L4).
-            if target.wet {
+            if target.weather.wet {
                 constants.push((environment::WET_CONSTANT, 1.0));
                 // And the rain rings its puddles (M6 W7).
                 constants.push((crate::rain_surfaces::RAIN_RINGS, 1.0));
+            }
+            // And out of a bare frame's (M6 V5): a frame with snow, sand or frost, and its glints on a tier with them.
+            if target.weather.covered {
+                constants.push((crate::cover_surfaces::COVER_CONSTANT, 1.0));
+                if target.glints {
+                    constants.push((crate::cover_surfaces::GLINTS_CONSTANT, 1.0));
+                }
             }
             "environment"
         }

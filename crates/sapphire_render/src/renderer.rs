@@ -32,6 +32,7 @@ use crate::character_prepass::{CharacterPrepassStats, CharacterPrepassTargets};
 use crate::characters::Characters;
 use crate::color_vision::{ColorVision, ColorVisionDraw};
 use crate::counts::{Counted, FrameCounts, PassCounters, PassCounts, StateChanges};
+use crate::cover_surfaces::{CoverSurfaceSettings, CoverSurfaceStats};
 use crate::coverage::{CoverageEstimate, CoverageInputs, CoverageViews, Footprint, TextureCoverageFrame};
 use crate::debug_draw::{self, DebugDraw, DebugDrawPassStats, DebugDrawUniforms};
 use crate::debug_view::{
@@ -70,8 +71,8 @@ use crate::pipeline_builds::{
 use crate::pipelines::{
     Coverage, DEPTH_FORMAT, Drawn, FOG_CARD_DEPTH_BINDING, FOLIAGE_WIND_BINDING, FrameGroup, Layouts,
     MESH_FAMILIES, MeshPass, MeshPipelines, MeshWarm, NORMALS_FORMAT, OUTLINES_FORMAT, Part, Pipelines,
-    PrepassDraws, SCENE_COLOR_FORMAT, Shading, SurfaceVariant, TerrainPipelines, VELOCITY_FORMAT,
-    frame_binding, scene_depth_format, tie_stencil_ops,
+    PrepassDraws, SCENE_COLOR_FORMAT, Shading, SurfaceVariant, SurfaceWeather, TerrainPipelines,
+    VELOCITY_FORMAT, frame_binding, scene_depth_format, tie_stencil_ops,
 };
 use crate::post::{
     AdaptationStats, DepthOfFieldSettings, InsetResolve, PostEffectSettings, PostInputs, PostProcess,
@@ -317,6 +318,9 @@ pub struct RenderSettings {
     /// What rain does to surfaces (M6 W7, the [`rain_surfaces`](crate::rain_surfaces) module): the ring
     /// layers a puddle walks and whether walls streak, inside the wet surfaces.
     pub rain_surfaces: RainSurfaceSettings,
+    /// What the weather's cover draws (M6 V5, the [`cover_surfaces`](crate::cover_surfaces) module): whether snow,
+    /// sand and frost lie on the environment's surfaces, and how strongly snow and frost glint.
+    pub cover_surfaces: CoverSurfaceSettings,
     /// Ambient occlusion (M1 W5, the [`ambient`](crate::ambient) module): capsule AO from the
     /// characters' bodies, and GTAO. Off draws none: no passes, and shaders compiled as they were
     /// without it.
@@ -563,6 +567,7 @@ impl Default for RenderSettings {
             terrain: TerrainSettings::default(),
             fog_volumes: FogVolumeSettings::default(),
             rain_surfaces: RainSurfaceSettings::default(),
+            cover_surfaces: CoverSurfaceSettings::default(),
             ambient_occlusion: AmbientOcclusion::OFF,
             reflections: ReflectionSettings::default(),
             inset: InsetSettings::default(),
@@ -986,6 +991,9 @@ pub struct RenderStats {
     pub rain_surfaces: RainSurfaceStats,
     /// The frame's light beams (M6 V10, [`FramePacket::beams`]).
     pub beams: BeamStats,
+    /// The weather's cover on the frame's surfaces (M6 V5, the [`cover_surfaces`](crate::cover_surfaces) module):
+    /// whether the frame drew through the cover pipelines, whether they glint, and its shares.
+    pub cover_surfaces: CoverSurfaceStats,
     /// The frame's effects (M2 E2), and what the simulation that made them reported.
     pub vfx: VfxRenderStats,
     /// The on-screen interface's quads and what it built (M2 I2).
@@ -1432,7 +1440,7 @@ impl Renderer {
                             layouts_ref,
                             SCENE_COLOR_FORMAT,
                             samples,
-                            settings.environment,
+                            (settings.environment, settings.cover_surfaces),
                             (settings.foliage, settings.wind),
                             builds,
                             shaders_ref,
@@ -3045,19 +3053,21 @@ impl Renderer {
         update
     }
 
-    /// Makes the environment's surfaces the frame's weather's (M5 L4, [`Pipelines::set_wet`]): a wet frame draws
-    /// through surfaces built with the weather, a dry one through those built without it, which are the shader as
-    /// it was before weather. The swap is the whole frame's, so draw lists don't change. A load that declared
-    /// [`PipelineInventory::wet_surfaces`] has both weathers' built, and the swap builds nothing; one that didn't
-    /// builds the wet surfaces here, on the frame's thread, as first uses.
-    fn follow_weather(&mut self, wet: bool) {
-        if self.pipelines.wet() == wet {
+    /// Makes the environment's surfaces the frame's weather's (M5 L4, M6 V5, [`Pipelines::set_weather`]): a wet
+    /// frame draws through surfaces built with the wet surfaces, a covered one through those built with the cover,
+    /// a bare dry one through those built without either, which are the shader as it was before weather. The swap
+    /// is the whole frame's, so draw lists don't change. A load that declared [`PipelineInventory::wet_surfaces`]
+    /// or [`PipelineInventory::cover_surfaces`] has those weathers' built, and the swap builds nothing; one that
+    /// didn't builds them here, on the frame's thread, as first uses.
+    fn follow_weather(&mut self, weather: SurfaceWeather) {
+        if self.pipelines.weather() == weather {
             return;
         }
-        let built = self.checked_build(|renderer| renderer.pipelines.set_wet(&renderer.device, wet));
+        let built = self.checked_build(|renderer| renderer.pipelines.set_weather(&renderer.device, weather));
         // Held inset pictures were drawn through the surfaces just swapped out.
         self.insets.redraw();
-        tracing::debug!(target: LOG_TARGET, wet, built, "the environment's surfaces follow the weather");
+        let SurfaceWeather { wet, covered } = weather;
+        tracing::debug!(target: LOG_TARGET, wet, covered, built, "the environment's surfaces follow the weather");
     }
 
     /// Runs `build`, which may build pipelines from the current shader sources. Edited sources
@@ -3244,6 +3254,7 @@ impl Renderer {
             fades: inventory.fades,
             scene_prepass: inventory.debug_draw,
             wet_surfaces: inventory.wet_surfaces,
+            cover_surfaces: inventory.cover_surfaces && self.settings.cover_surfaces.cover,
             fog_volumes: self.expected_fog_volumes(inventory),
             keys,
         };
@@ -3310,7 +3321,10 @@ impl Renderer {
                     let fog_volumes = self.expected_fog_volumes(inventory);
                     let fog_volumes =
                         fog_volumes.unwrap_or_else(|| self.pipelines.fog_volume_constants().to_vec());
-                    self.warm_terrain(ambient, fog_volumes)
+                    // With the covered pipelines where the load may draw a cover (M6 V5).
+                    let covered = (inventory.cover_surfaces && self.settings.cover_surfaces.cover)
+                        || self.terrain_covers();
+                    self.warm_terrain(ambient, fog_volumes, covered)
                 })
                 .flatten(),
             field,
@@ -3511,8 +3525,13 @@ impl Renderer {
                 renderer.pipelines.keep_scene_prepass(&renderer.device, on);
                 renderer.make_debug_draw();
             }
-            if inventory.wet_surfaces {
-                renderer.pipelines.keep_wet_surfaces(&renderer.device, on);
+            // The weathers its frames may draw in (M5 L4, M6 V5): a cover only where the tier draws one.
+            let kept = SurfaceWeather {
+                wet: inventory.wet_surfaces,
+                covered: inventory.cover_surfaces && renderer.settings.cover_surfaces.cover,
+            };
+            if kept != SurfaceWeather::default() {
+                renderer.pipelines.keep_weathers(&renderer.device, kept, on);
             }
             if inventory.precipitation {
                 renderer.make_precipitation();
@@ -3586,10 +3605,11 @@ impl Renderer {
             return false;
         };
         // Compared in place: the stamp is built only when it moved.
-        let (rebuilds, ambient, fog_volumes) = &terrain.built;
+        let (rebuilds, ambient, fog_volumes, covered) = &terrain.built;
         if *rebuilds != self.stats.shader_rebuilds
             || ambient[..] != *self.pipelines.ambient_constants()
             || fog_volumes[..] != *self.pipelines.fog_volume_constants()
+            || *covered != self.terrain_covers()
         {
             (terrain.pipelines, terrain.built) = self.terrain_pipelines();
             self.stats.terrain_pipelines = terrain.pipelines.count();
@@ -3610,12 +3630,28 @@ impl Renderer {
         drawn
     }
 
-    /// What terrain's pipelines are built from now: the shader sources' generation and the mesh pipelines' ambient
-    /// and fog volumes' constants.
+    /// What terrain's pipelines are built from now: the shader sources' generation, the mesh pipelines' ambient
+    /// and fog volumes' constants, and whether they hold the covered pipelines ([`Self::terrain_covers`]).
     fn terrain_stamp(&self) -> TerrainStamp {
         let pipelines = &self.pipelines;
         let fog_volumes = pipelines.fog_volume_constants().to_vec();
-        (self.stats.shader_rebuilds, pipelines.ambient_constants().to_vec(), fog_volumes)
+        (
+            self.stats.shader_rebuilds,
+            pipelines.ambient_constants().to_vec(),
+            fog_volumes,
+            self.terrain_covers(),
+        )
+    }
+
+    /// Whether terrain's pipelines hold the main pass's covered ones (M6 V5, `TerrainPipelines::covered`): from the
+    /// first covered frame on, or from a load that declared a cover (as the environment's surfaces keep theirs),
+    /// and kept once built, so a bare frame after a covered one builds nothing. The first covered frame of a load
+    /// that didn't declare one builds the covered pipelines alone, as first uses, and keeps the rest.
+    fn terrain_covers(&self) -> bool {
+        let pipelines = &self.pipelines;
+        pipelines.weather().covered
+            || pipelines.kept_weather().covered
+            || self.terrain_built.as_ref().is_some_and(|(built, _)| built.covered.is_some())
     }
 
     /// Terrain's pipelines as they're built now ([`Self::terrain_stamp`]), and what they were built from: a
@@ -3628,6 +3664,24 @@ impl Renderer {
         {
             return (pipelines.clone(), stamp);
         }
+        // Built bare from the same constants, and now covered (M6 V5): the covered pipelines alone, the rest kept.
+        let bare = (stamp.0, &stamp.1, &stamp.2, false);
+        if let Some((pipelines, built)) = &self.terrain_built
+            && stamp.3
+            && (built.0, &built.1, &built.2, built.3) == bare
+        {
+            let mut pipelines = pipelines.clone();
+            pipelines.covered = Some(self.checked_build(|renderer| {
+                let module = crate::shaders::module(&renderer.device, Program::Terrain, &renderer.shaders);
+                let group = (&renderer.terrain_layout, &module);
+                let pipelines = &renderer.pipelines;
+                let constants = (pipelines.ambient_constants(), pipelines.fog_volume_constants());
+                let look = &renderer.settings.terrain;
+                pipelines.terrain_covered(&renderer.device, &renderer.layouts, group, constants, look)
+            }));
+            self.terrain_built = Some((pipelines.clone(), stamp.clone()));
+            return (pipelines, stamp);
+        }
         let pipelines = self.checked_build(|renderer| {
             let module = crate::shaders::module(&renderer.device, Program::Terrain, &renderer.shaders);
             let group = (&renderer.terrain_layout, &module);
@@ -3639,7 +3693,7 @@ impl Renderer {
                 &renderer.layouts,
                 group,
                 constants,
-                renderer.shadows.casts(),
+                (renderer.shadows.casts(), stamp.3),
                 look,
             )
         });
@@ -3653,8 +3707,9 @@ impl Renderer {
         &self,
         ambient: Vec<(&'static str, f64)>,
         fog_volumes: Vec<(&'static str, f64)>,
+        covered: bool,
     ) -> Option<Step<WarmedTerrain>> {
-        let stamp: TerrainStamp = (self.stats.shader_rebuilds, ambient, fog_volumes);
+        let stamp: TerrainStamp = (self.stats.shader_rebuilds, ambient, fog_volumes, covered);
         if self.terrain_built.as_ref().is_some_and(|(_, built)| *built == stamp) {
             return None;
         }
@@ -3664,8 +3719,9 @@ impl Renderer {
             (self.terrain_layout.clone(), self.shadows.casts(), self.settings.terrain);
         Some(Box::new(move |sources, _| {
             let module = crate::shaders::module(&device, Program::Terrain, sources);
+            let constants = (&stamp.1[..], &stamp.2[..]);
             let built =
-                pipelines.terrain(&device, &layouts, (&layout, &module), (&stamp.1, &stamp.2), casts, &look);
+                pipelines.terrain(&device, &layouts, (&layout, &module), constants, (casts, stamp.3), &look);
             (built, stamp)
         }))
     }
@@ -3741,7 +3797,8 @@ impl Renderer {
         // And a finished warm-up is taken in, after it: one built from sources just replaced starts again.
         self.poll_warm_ups();
         // Then the weather's surfaces, before anything reads a pipeline (M5 L4).
-        self.follow_weather(packet.weather.is_wet());
+        let covered = self.settings.cover_surfaces.covers(&packet.weather, packet.frost);
+        self.follow_weather(SurfaceWeather { wet: packet.weather.is_wet(), covered });
         // And the sea's share, which the water's waves are drawn at (M6 H1a).
         self.water.set_sea(packet.sea);
         // And whether a river runs (M6 H3b).
@@ -3933,12 +3990,17 @@ impl Renderer {
         let rain = self.settings.rain_surfaces.uniform(&packet.precipitation);
         let place = self.shelter.place();
         self.stats.rain_surfaces = RainSurfaceStats::of(packet.weather.is_wet(), rain, place[3] > 0.0);
+        // The weather's cover (M6 V5): frost and the tier's glints beside the weather's snow and sand.
+        let cover = self.settings.cover_surfaces.uniform(packet.frost);
+        let covered = self.pipelines.weather().covered;
+        self.stats.cover_surfaces = CoverSurfaceStats::of(covered, &packet.weather.clamped(), cover);
         self.prepared =
             main_view.zip(fog.as_ref()).zip(volumes).map(|((view, fog), volumes)| PreparedFrame {
                 camera: view.camera,
                 constants: FrameUniforms::new(packet, lights, self.outline_distance, fog.uniforms)
                     .with_fog_volumes(volumes)
-                    .with_rain(rain, place),
+                    .with_rain(rain, place)
+                    .with_cover(cover),
                 wind: push,
             });
         // A sky material with a nebula or lit clouds builds its variants the first time it draws.
@@ -5202,6 +5264,7 @@ impl Renderer {
             // own again.
             let counter = &view_draws.counter;
             let terrain = terrain.as_deref().filter(|_| terrain_drawn);
+            let terrain_covered = pipelines.weather().covered;
             let field_draws = field.view(FieldView::Main);
             let world = groups.frame.get(FrameGroup::World);
             let after_surfaces = (terrain.is_some() || vfx_decals.is_some() || !field_draws.is_empty())
@@ -5210,10 +5273,9 @@ impl Renderer {
                         pass.set_bind_group(0, world, &[]);
                         // Its `Equal` twin where the main pass tests against the prepass's depth (M6 F5), which
                         // terrain's prepass drew.
-                        let pipelines = match (main_depth, &terrain.pipelines.twin) {
-                            (MainDepth::FromPrepass, Some(twin)) => twin,
-                            _ => &terrain.pipelines.main,
-                        };
+                        // And its covered ones on a frame with the weather's cover (M6 V5).
+                        let equal = main_depth == MainDepth::FromPrepass;
+                        let pipelines = terrain.pipelines.drawn(terrain_covered, equal);
                         counter.add(&terrain.draw(pass, pipelines));
                         pass.set_index_buffer(meshes.index_buffer().slice(..), wgpu::IndexFormat::Uint32);
                     }

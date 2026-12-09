@@ -686,3 +686,62 @@ fn the_debug_views_show_terrains_layers_and_slope() {
     let actual = byte(&frame, pixel_from(&camera, point(45.0, 3)));
     assert!(near(actual, display([0.12; 3])), "45°: {actual:?}");
 }
+
+/// The frame of [`view`] with snow lying (M6 V5): the snow's share alone, no fall.
+fn snowed(packet: &mut FramePacket) {
+    view(packet);
+    packet.weather = sapphire_render::Weather { snow: 1.0, ..sapphire_render::Weather::DRY };
+}
+
+/// The weather's cover on terrain (M6 V5): a covered frame draws the ground through the main pass's covered
+/// pipelines, whitening it where it faces up (the rolling ground all does), built on that frame as first uses
+/// where no load declared a cover, the covered pair alone, the bare ones kept, and kept after it; a bare frame
+/// after it draws byte for byte as before. A
+/// warm-up declaring a cover builds them with the rest, so its first covered frame builds nothing.
+#[test]
+#[ignore = "needs a GPU"]
+fn snow_lies_on_terrain_through_its_covered_pipelines_and_a_bare_frame_draws_as_before() {
+    let mut harness = Harness::new(flat_settings());
+    harness.render(view);
+    harness.renderer.set_terrain(Some(terrain())).expect("the test terrain draws");
+    let bare = harness.render(view);
+    let plain = harness.renderer.stats().terrain_pipelines;
+    let built = harness.renderer.stats().pipelines.first_use_builds;
+
+    let snow = harness.render(snowed);
+    let stats = harness.renderer.stats();
+    assert_eq!(stats.terrain_pipelines, plain + 2, "the main pass's covered pair, kept with the rest");
+    let covered = stats.pipelines.first_use_builds - built;
+    assert_eq!(covered, 2, "an undeclared cover builds its covered pair as it comes, and nothing else");
+    let (mut whiter, mut seen) = (0, 0);
+    for y in (SIDE / 2..SIDE).step_by(3) {
+        for x in (0..SIDE).step_by(3) {
+            let (before, after) = (bare.linear((x, y)), snow.linear((x, y)));
+            seen += 1;
+            // Snow is near white: the layer's two dim channels rise.
+            if after.min_element() > before.min_element() + 0.05 {
+                whiter += 1;
+            }
+        }
+    }
+    assert!(whiter * 10 > seen * 9, "the snow lies on the ground: {whiter} of {seen}");
+
+    let built = harness.renderer.stats().pipelines.first_use_builds;
+    let again = harness.render(view);
+    assert_eq!(harness.renderer.stats().pipelines.first_use_builds, built, "back to bare builds nothing");
+    assert_eq!(again.pixels, bare.pixels, "a bare frame after the snow draws as before");
+    harness.render(snowed);
+    assert_eq!(harness.renderer.stats().pipelines.first_use_builds, built, "nor snow again");
+
+    // Declared, the warm-up builds them.
+    let mut harness = Harness::new(flat_settings());
+    harness.render(view);
+    let inventory = PipelineInventory { terrain: true, cover_surfaces: true, ..PipelineInventory::default() };
+    assert!(harness.renderer.prewarm(&inventory) > 0);
+    harness.renderer.set_terrain(Some(terrain())).expect("the test terrain draws");
+    let built = harness.renderer.stats().pipelines.first_use_builds;
+    harness.render(snowed);
+    harness.render(view);
+    assert_eq!(harness.renderer.stats().pipelines.first_use_builds, built, "a declared cover builds nothing");
+    assert_eq!(harness.renderer.stats().terrain_pipelines, plain + 2);
+}

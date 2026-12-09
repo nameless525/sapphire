@@ -155,7 +155,7 @@ pub(crate) type WarmedTerrain = (crate::pipelines::TerrainPipelines, TerrainStam
 
 /// What terrain's pipelines were built from: the shader sources' generation and the mesh pipelines' ambient
 /// constants and fog volumes' constants (M6 V2).
-pub(crate) type TerrainStamp = (u32, Vec<(&'static str, f64)>, Vec<(&'static str, f64)>);
+pub(crate) type TerrainStamp = (u32, Vec<(&'static str, f64)>, Vec<(&'static str, f64)>, bool);
 
 /// One owner's built pipelines, as a step returns them: boxed, as their sizes differ by a kilobyte.
 enum Part {

@@ -1218,10 +1218,12 @@ impl SceneShow for GameShow {
         self.shown.declare_pipelines(inventory);
         inventory.ui = true;
         inventory.insets |= self.menus.as_deref().is_some_and(GameMenus::holds_insets);
-        // Photo mode (M6 W18) pulls focus, and its weather may go wet and rain or snow wherever it opens.
+        // Photo mode (M6 W18) pulls focus, and its weather may go wet, rain or snow and lay a cover (M6 V5)
+        // wherever it opens.
         if self.menus.as_deref().is_some_and(|menus| menus.holds(ScreenModel::Photo)) {
             inventory.focus = true;
             inventory.wet_surfaces = true;
+            inventory.cover_surfaces = true;
             inventory.precipitation = true;
         }
     }

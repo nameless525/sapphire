@@ -267,6 +267,12 @@ pub struct PipelineInventory {
     /// for a wet frame beside a dry frame's, both kept from then on, so that the weather changes without building
     /// any. Undeclared, nothing wet is built until a frame goes wet, which builds them as first uses.
     pub wet_surfaces: bool,
+    /// Its frames may take a cover (M6 V5: snow, sand, ice or frost by a zone's weather, a trip's override, a
+    /// cutscene's or a tool's): the environment surfaces for a covered frame beside a bare frame's (each wet and
+    /// dry where [`Self::wet_surfaces`] is declared too), all kept from then on, so the cover coming in builds
+    /// nothing. A tier that draws no cover builds none. Undeclared, nothing covered is built until a frame takes a
+    /// cover, which builds them as first uses.
+    pub cover_surfaces: bool,
     /// Rain or snow may fall in its frames (M6 W6: a zone's weather or day that may precipitate, a trip's
     /// override or a tool's state): the one pipeline of the [`precipitation`](crate::precipitation) pass, so the
     /// first drop builds nothing. Undeclared, the first frame with drops builds it as a first use.
@@ -306,7 +312,7 @@ impl PipelineInventory {
     /// The name of each entry: `mesh` and a key, `post`, `effects`, `effect-meshes`, `decals`, `distortion`,
     /// `effect-sheets`, `effect-bands`, `stateless-effects`, `skinning`, `ui`, `inset`, `focus`, `sky`, `water`,
     /// `ambient`, `precipitation`, `beams` and
-    /// `terrain` as a miss names them, and `ocean`, `fades`, `wet`, `fog-volumes`,
+    /// `terrain` as a miss names them, and `ocean`, `fades`, `wet`, `cover`, `fog-volumes`,
     /// `storm`, `optics`, `foliage-field` and `debug`.
     pub fn entries(&self) -> Vec<String> {
         let mut entries: Vec<String> = self.meshes.iter().map(|key| format!("mesh {key}")).collect();
@@ -330,6 +336,7 @@ impl PipelineInventory {
             (PipelineFamily::Terrain.name(), self.terrain),
             ("fades", self.fades),
             ("wet", self.wet_surfaces),
+            ("cover", self.cover_surfaces),
             ("fog-volumes", self.fog_volumes),
             ("storm", self.storm_sky),
             ("optics", self.sky_optics),
@@ -369,6 +376,7 @@ impl PipelineInventory {
             "terrain" => self.terrain = false,
             "fades" => self.fades = false,
             "wet" => self.wet_surfaces = false,
+            "cover" => self.cover_surfaces = false,
             "storm" => self.storm_sky = false,
             "optics" => self.sky_optics = false,
             "precipitation" => self.precipitation = false,
@@ -409,6 +417,7 @@ impl PipelineInventory {
             probe_grid,
             reflection_probes,
             wet_surfaces,
+            cover_surfaces,
             precipitation,
             beams,
             terrain,
@@ -443,6 +452,7 @@ impl PipelineInventory {
         self.probe_grid |= probe_grid;
         self.reflection_probes |= reflection_probes;
         self.wet_surfaces |= wet_surfaces;
+        self.cover_surfaces |= cover_surfaces;
         self.precipitation |= precipitation;
         self.beams |= beams;
         self.terrain |= terrain;

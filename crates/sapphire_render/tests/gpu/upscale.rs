@@ -45,7 +45,10 @@ const METAL_FX: Upscaler = Upscaler::MetalFx { sharpen: SHARPEN };
 /// The upscalers a test holds to its bounds: the edge upscaler, and MetalFX's where the device has its spatial
 /// scaler (elsewhere the renderer draws the edge upscaler in its place, and this says so).
 fn arms() -> Vec<Upscaler> {
-    let probe = Scene::Flat(0.5).harness(METAL_FX);
+    let scene = Scene::Flat(0.5);
+    let mut probe = scene.harness(METAL_FX);
+    // The fallback comes with a frame's stats, so the probe draws one before it asks.
+    scene.frame(&mut probe);
     match probe.renderer.stats().post.upscaler_fallback {
         None => vec![EDGE, METAL_FX],
         Some(fallback) => {

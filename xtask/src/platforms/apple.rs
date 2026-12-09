@@ -75,18 +75,39 @@ pub fn push_xml_escaped(out: &mut String, text: &str) {
     }
 }
 
-/// A language's `InfoPlist.strings`, which names the app under its icon in that language: a strings
-/// file, UTF-8, with the name quoted and escaped as C strings are.
-pub fn info_plist_strings(display_name: &str) -> String {
-    let mut quoted = String::with_capacity(display_name.len());
-    for c in display_name.chars() {
-        match c {
-            '"' => quoted.push_str("\\\""),
-            '\\' => quoted.push_str("\\\\"),
-            c => quoted.push(c),
+/// Why photo mode may ask to add to the photo library (M6 W18), by language: what the OS shows when it
+/// asks. Info.plist's `NSPhotoLibraryAddUsageDescription` is the English, and a language not here uses it.
+pub const PHOTO_LIBRARY_ADD_USAGE: [(&str, &str); 2] = [
+    ("en", "Photo mode saves the pictures you take to your photo library."),
+    ("ja", "フォトモードで撮った写真を写真ライブラリに保存します。"),
+];
+
+/// A language's `InfoPlist.strings`, which names the app under its icon in `language` and says why photo
+/// mode may ask for the photo library ([`PHOTO_LIBRARY_ADD_USAGE`]): a strings file, UTF-8, each value
+/// quoted and escaped as C strings are.
+pub fn info_plist_strings(language: &str, display_name: &str) -> String {
+    let quoted = |text: &str| {
+        let mut quoted = String::with_capacity(text.len());
+        for c in text.chars() {
+            match c {
+                '"' => quoted.push_str("\\\""),
+                '\\' => quoted.push_str("\\\\"),
+                c => quoted.push(c),
+            }
         }
-    }
-    format!("/* Made by xtask from platform/identity.toml. */\n\"CFBundleDisplayName\" = \"{quoted}\";\n")
+        quoted
+    };
+    let usage = PHOTO_LIBRARY_ADD_USAGE
+        .iter()
+        .find(|(code, _)| *code == language)
+        .unwrap_or(&PHOTO_LIBRARY_ADD_USAGE[0])
+        .1;
+    format!(
+        "/* Made by xtask from platform/identity.toml. */\n\"CFBundleDisplayName\" = \"{}\";\n\
+         \"NSPhotoLibraryAddUsageDescription\" = \"{}\";\n",
+        quoted(display_name),
+        quoted(usage)
+    )
 }
 
 /// The `<string>` value of `key` in a plist's top-level dictionary.
@@ -135,7 +156,7 @@ pub fn assemble(
         let dir = layout.resources_dir.join(format!("{language}.lproj"));
         fs::create_dir_all(&dir).with_context(|| format!("failed to create {}", dir.display()))?;
         let path = dir.join("InfoPlist.strings");
-        fs::write(&path, info_plist_strings(name))
+        fs::write(&path, info_plist_strings(language, name))
             .with_context(|| format!("failed to write {}", path.display()))?;
     }
     let bundled_exe = layout.executable_dir.join(&app.package);
@@ -267,6 +288,8 @@ mod tests {
         // SDL needs it to receive mouse and trackpad events as such on iPad.
         assert!(plist.contains("<key>UIApplicationSupportsIndirectInputEvents</key>\n\t<true/>"));
         assert!(!plist.contains("Portrait"), "the game is landscape only");
+        // Photo mode's reason for the photo library (M6 W18): the English, as each language's strings file says it.
+        assert_eq!(value_of(&plist, "NSPhotoLibraryAddUsageDescription"), PHOTO_LIBRARY_ADD_USAGE[0].1);
     }
 
     #[test]
@@ -336,9 +359,9 @@ mod tests {
             assert_eq!(read.strip_suffix('\n').unwrap_or(&read), name);
 
             // Each language's strings file reads back as the same name too, Japanese as well.
-            for name in [name, "サファイア"] {
+            for (language, name) in [("en", name), ("ja", "サファイア")] {
                 let strings = scratch.join(format!("{index}.strings"));
-                fs::write(&strings, info_plist_strings(name)).unwrap();
+                fs::write(&strings, info_plist_strings(language, name)).unwrap();
                 workspace::run(Command::new("plutil").arg("-lint").arg(&strings)).unwrap();
                 let json = workspace::output(
                     Command::new("plutil").args(["-convert", "json", "-o", "-"]).arg(&strings),
@@ -346,6 +369,8 @@ mod tests {
                 .unwrap();
                 let read: serde_json::Value = serde_json::from_str(&json).unwrap();
                 assert_eq!(read["CFBundleDisplayName"], name);
+                let usage = PHOTO_LIBRARY_ADD_USAGE.iter().find(|(code, _)| *code == language).unwrap().1;
+                assert_eq!(read["NSPhotoLibraryAddUsageDescription"], usage);
             }
         }
         workspace::remove_dir_if_exists(&scratch).unwrap();

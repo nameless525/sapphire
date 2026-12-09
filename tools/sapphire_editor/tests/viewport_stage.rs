@@ -3675,7 +3675,9 @@ fn effect_against(
     assert_eq!(builds_on_frames(stage), (0, 0, 0), "{name}: {}", stage.renderer.first_use_report());
     assert_eq!(harness.state_mut().viewport().note(), None, "{name}");
     let drawn = harness.state_mut().viewport().effect_counts().expect("counted");
-    assert!(drawn.sprites + drawn.ribbon_points + drawn.meshes + drawn.decals > 0, "{name}: {drawn:?}");
+    let things =
+        drawn.sprites + drawn.ribbon_points + drawn.meshes + drawn.decals + drawn.stateless_instances;
+    assert!(things > 0, "{name}: {drawn:?}");
     let shell = painter.paint(gpu, harness);
     let rect = harness.state_mut().viewport().rect().expect("shown");
     let (_, size) = on_pixels(rect, 1.0);
@@ -3773,6 +3775,124 @@ fn the_effects_pane_draws_a_capture_of_the_saved_library_at_every_tier() {
         println!("the scorch's decal alone on {}: it moves {shows} pixels", tier.name());
         assert!(shows > 24, "{}: the decal moves {shows}", tier.name());
     }
+}
+
+/// The effects pane after a scripted edit of each of schema 5's kinds (M6 N12, exit test 14's pane clause): the
+/// dust's puff given forces, a ground, a step on twos, banded light and a painted sheet, each in turn at
+/// Desktop-High and again at Mobile-Low, then all five at the other two tiers; the hit spark's sparks given an event
+/// firing its motes, and the puff made stateless in a wrap box, each at all four. Each, settled, draws what a plain
+/// capture of the library as edited does at its effect, playhead and tier, as two captures agree; no edit or tier
+/// change builds a pipeline on a frame (banded light's and the stateless path's variants build off it). The edits
+/// show: the puff's terms and its stateless form each move more than 24 pixels of the shipped puff's capture. The
+/// stand loads no effects atlas, so a picked sheet draws its shape here as on the capture: the sheet's step proves
+/// the pane and the capture agree, not the sheet's look.
+#[test]
+#[ignore = "needs a GPU and a cook"]
+fn the_effects_pane_draws_a_capture_after_each_v5_edit_at_every_tier() {
+    let gpu = device();
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("effects_pane_v5");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("a folder");
+    let path = dir.join("default_effects.ron");
+    std::fs::write(&path, EFFECTS).expect("a library");
+    let painter = Painter::new(&gpu, SRGB);
+    let mut harness = look_harness(&painter, &path);
+    let mut view = StageView::default();
+    let mut apart = Vec::new();
+    let mut against = |harness: &mut Harness<'_, Editor>, view: &mut StageView, name: &str| {
+        let library = harness.state().current().expect("the library").text().to_owned();
+        EffectLibrary::from_ron(&library).unwrap_or_else(|error| panic!("{name}: {error}"));
+        apart.push((name.to_owned(), effect_against((harness, view, &gpu, &painter), &library, name)));
+    };
+    let edit = |harness: &mut Harness<'_, Editor>, commands: &str| {
+        let script = Script::parse(&format!("(version: 1, commands: [{commands}])")).expect("a script");
+        harness.state_mut().run_script(&script).unwrap_or_else(|error| panic!("{commands}: {error}"));
+    };
+    let puff = "effects[2].emitters[0]";
+    let forces = "[Noise(strength: 2.0, frequency: 1.5, octaves: 2, drift: 0.5), Wind(response: 1.0)]";
+    harness.state_mut().run(Command::PickEffect("dust_puff".to_owned())).expect("an effect");
+    harness.state_mut().run(Command::EffectTime(24)).expect("a time");
+    let kinds = [
+        ("forces", format!(r#"SetProperty(path: "{puff}.forces", value: "{forces}")"#)),
+        (
+            "ground",
+            format!(
+                r#"SetOption(path: "{puff}.collide", on: true),
+                SetProperty(path: "{puff}.collide?.bounce", value: "0.5")"#
+            ),
+        ),
+        ("step", format!(r#"SetProperty(path: "{puff}.step", value: "Some(Twos)")"#)),
+        ("banded", format!(r#"PickVariant(path: "{puff}.light", variant: "Banded")"#)),
+        (
+            "sheet",
+            format!(
+                r#"SetProperty(path: "{puff}.sheet", value: "Some(\"9a7b0e25-8891-4931-a16a-f9fc723da1d9\")")"#
+            ),
+        ),
+    ];
+    // Each kind as it's added, on top of the ones before, at the top tier and the bottom; the six steps taken
+    // back between.
+    for (pass, tier) in [TierId::DesktopHigh, TierId::MobileLow].into_iter().enumerate() {
+        harness.state_mut().run(Command::EffectsTier(tier)).expect("a tier");
+        if pass > 0 {
+            for _ in 0..6 {
+                harness.state_mut().run(Command::Undo).expect("undo");
+            }
+            assert_eq!(harness.state().current().expect("the library").text(), EFFECTS, "taken back");
+        }
+        for (kind, commands) in &kinds {
+            edit(&mut harness, commands);
+            against(&mut harness, &mut view, &format!("{kind}_{}", tier.key()));
+        }
+    }
+    let terms = harness.state().current().expect("the library").text().to_owned();
+    for tier in [TierId::DesktopLow, TierId::MobileHigh] {
+        harness.state_mut().run(Command::EffectsTier(tier)).expect("a tier");
+        against(&mut harness, &mut view, &format!("terms_{}", tier.key()));
+    }
+    // The sparks' deaths fire the motes, on the tier it's at and back up.
+    edit(
+        &mut harness,
+        r#"SetProperty(path: "effects[0].emitters[2].events", value: "[(on: Death, emitter: \"motes\", inherit: 0.5)]")"#,
+    );
+    harness.state_mut().run(Command::PickEffect("hit_spark".to_owned())).expect("an effect");
+    harness.state_mut().run(Command::EffectTime(16)).expect("a time");
+    for tier in [TierId::MobileLow, TierId::MobileHigh, TierId::DesktopLow, TierId::DesktopHigh] {
+        harness.state_mut().run(Command::EffectsTier(tier)).expect("a tier");
+        against(&mut harness, &mut view, &format!("event_{}", tier.key()));
+    }
+    // Every term but the forces taken back, and the puff on the stateless path in a wrap box about where it plays.
+    for _ in 0..6 {
+        harness.state_mut().run(Command::Undo).expect("undo");
+    }
+    edit(
+        &mut harness,
+        &format!(
+            r#"PickVariant(path: "{puff}.sim", variant: "Stateless"),
+            SetProperty(path: "{puff}.wrap", value: "Some((1.5, 1.0, 1.5))")"#
+        ),
+    );
+    let stateless = harness.state().current().expect("the library").text().to_owned();
+    assert!(EffectLibrary::from_ron(&stateless).expect("reads").has_stateless());
+    harness.state_mut().run(Command::PickEffect("dust_puff".to_owned())).expect("an effect");
+    harness.state_mut().run(Command::EffectTime(24)).expect("a time");
+    for tier in [TierId::DesktopHigh, TierId::DesktopLow, TierId::MobileHigh, TierId::MobileLow] {
+        harness.state_mut().run(Command::EffectsTier(tier)).expect("a tier");
+        against(&mut harness, &mut view, &format!("stateless_{}", tier.key()));
+    }
+    let drawn = harness.state_mut().viewport().effect_counts().expect("counted");
+    assert!(drawn.stateless_instances > 0, "the stateless path draws it: {drawn:?}");
+    assert_eq!(view.stands(), 1, "every edit and tier was handed to the stage it stood");
+    // The edits show, or the pane's agreeing with a capture proves nothing of them.
+    let size = (480, 270);
+    let at = |library: &str| effect_capture(&gpu, library, ("dust_puff", 24), TierId::DesktopHigh, size);
+    let shipped = at(EFFECTS);
+    for (name, library) in [("terms", &terms), ("stateless", &stateless)] {
+        let (_, shows, _) = differences(&shipped, &at(library), egui::Rect::ZERO, 1.0, 0);
+        println!("the puff's {name} move {shows} pixels of the shipped puff's");
+        assert!(shows > 24, "{name}: {shows}");
+    }
+    println!("{apart:?}");
 }
 
 /// A library that draws no mesh, decal or bend, then someone else's save that does, taken (M6 T14): the pane

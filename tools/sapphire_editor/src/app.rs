@@ -292,6 +292,15 @@ pub struct Editor {
     game_held: Vec<in_game::Held>,
     /// The files pushed to a game since a script last waited for it, whose answers that wait reads.
     game_pushes: Vec<String>,
+    /// The frame's brush runs for a game playing the zone their terrain is of (M6 W14b), by the terrain document,
+    /// merged a tile at a time and pushed once the frame ends ([`Self::push_live_terrain`]).
+    live_terrain: Option<(AssetId, sapphire_livelink::protocol::TerrainEdit)>,
+    /// The tiles a game has taken whole in the stroke under way (M6 W14b): a stroke's first dab on a tile sends it
+    /// whole, making the game's copy the editor's again whatever it missed.
+    live_whole: BTreeSet<(AssetId, sapphire_zone::grid::CellCoord)>,
+    /// A digest of each tile as last sent to the game playing (M6 W14b), taken as the runs were made: what a cancel,
+    /// an undo or a redo is checked against. Cleared at Play and StopGame.
+    live_sent: std::collections::BTreeMap<(AssetId, sapphire_zone::grid::CellCoord), u64>,
     /// The text the latest diagnostics were made from.
     judged: Option<String>,
     issues: Vec<sapphire_moves::Issue>,
@@ -477,6 +486,9 @@ impl Editor {
             link_before_game: None,
             game_held: Vec::new(),
             game_pushes: Vec::new(),
+            live_terrain: None,
+            live_whole: BTreeSet::new(),
+            live_sent: std::collections::BTreeMap::new(),
             judged: None,
             issues: Vec::new(),
             preview: None,
@@ -1883,6 +1895,7 @@ impl Editor {
         self.link.clear_push();
         self.refresh();
         self.check_selection();
+        self.resync_live_terrain();
     }
 
     fn check_selection(&mut self) {
@@ -2455,6 +2468,47 @@ mod tests {
             (editor.effects.view.tier, editor.look.view.tier),
             (TierId::DesktopLow, TierId::DesktopLow)
         );
+    }
+
+    /// A Play drops a frame's brush runs still waiting for its end even when it fails (M6 W14b), so they don't go
+    /// out at that frame's end. The runs are set by hand: no game plays here, so nothing is replaced and the link
+    /// isn't given back. The path through a replaced game, and StopGame's drop, wait for a stand-in game that says
+    /// where it listens (W14c's item 3).
+    #[test]
+    fn a_play_drops_a_frames_terrain_runs_even_when_it_fails() {
+        #[derive(Debug)]
+        struct Refuses;
+        impl Launcher for Refuses {
+            fn command(
+                &self,
+                _: &crate::game::GameTarget,
+                _: &Path,
+                _: &Path,
+            ) -> Result<std::process::Command, String> {
+                Err("no game here".to_owned())
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("sapphire_editor_failed_play_{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("directory");
+        let path = dir.join("warrior.moves.ron");
+        fs::write(&path, WARRIOR).expect("source");
+        let mut editor = Editor::new(Options {
+            file: Some(path),
+            content: Some(dir.join("no cook")),
+            link: Some("127.0.0.1:9".parse().expect("address")),
+            pipeline: None,
+            game: None,
+        });
+        editor.play_with(Box::new(Refuses));
+        // A frame's runs, by a document with a file name, as a dab leaves them before its frame ends.
+        let named = editor.current.expect("the move set is open");
+        let tile = sapphire_livelink::protocol::TileWrites { cell: [0, 0], writes: Vec::new() };
+        let edit = sapphire_livelink::protocol::TerrainEdit { zone: named, side: 65, tiles: vec![tile] };
+        editor.live_terrain = Some((named, edit));
+        assert!(!editor.link.is_waiting());
+        assert!(editor.run(Command::PlayInGame(crate::game::GameTarget::Zone("hills".to_owned()))).is_err());
+        assert!(!editor.link.is_waiting(), "the frame's runs went out after the Play");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

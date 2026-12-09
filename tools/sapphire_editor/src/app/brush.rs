@@ -358,6 +358,8 @@ impl Editor {
         };
         self.documents.begin_gesture(settings.label());
         self.brush.stroke = Some(Stroking { last: None, pending: None });
+        // A new stroke: its first dab on each tile goes to a game whole.
+        self.live_whole.clear();
         self.dab(&settings, at, pressure);
     }
 
@@ -455,10 +457,11 @@ impl Editor {
                     falloff: settings.falloff,
                 };
                 let written = crate::terrain::stroke(&mut self.documents, terrain, *edit, &brush);
-                written.map(|tiles| {
-                    let tiles = tiles as u64;
+                written.map(|stroked| {
+                    let tiles = stroked.tiles.len() as u64;
                     self.brush.stats.tiles_written += tiles;
                     self.brush.stats.most_tiles_a_dab = self.brush.stats.most_tiles_a_dab.max(tiles);
+                    self.live_terrain(terrain, stroked);
                 })
             }
             (Paints::Foliage { kind, density }, Target::Foliage(foliage)) => {

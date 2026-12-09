@@ -74,16 +74,24 @@ fn tile_of(documents: &DocumentSet, id: AssetId) -> Result<TileFile, String> {
     TileFile::read(document.bytes()).map_err(|error| format!("the tile {id}: {error}"))
 }
 
+/// What a stroke wrote into a terrain's tiles: each changed tile's runs, by its cell, at offsets into its file, and
+/// the tiles' side (M6 W14b: what a game playing the zone takes live, [`crate::link::Link::push_terrain`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Stroked {
+    pub side: u32,
+    pub tiles: Vec<(CellCoord, Vec<edit::Write>)>,
+}
+
 /// Strokes `edit` with `brush` over the tiles of the terrain document `terrain` (open in `documents`): one step of
 /// undo across every tile it changed (see the [module docs](self)). Refused, with nothing changed, for a brush or
 /// an edit that can't be (by its field), a terrain that doesn't read or has no tiles, or a tile that doesn't read.
-/// Returns how many tiles it changed.
+/// Returns what it wrote, a tile it changed at a time.
 pub fn stroke(
     documents: &mut DocumentSet,
     terrain: AssetId,
     edit: Edit,
     brush: &Brush,
-) -> Result<usize, String> {
+) -> Result<Stroked, String> {
     let document = read(documents, terrain)?;
     brush.check().map_err(|error| error.to_string())?;
     edit.check(document.heights).map_err(|error| error.to_string())?;
@@ -103,19 +111,18 @@ pub fn stroke(
         ids.insert(cell, id);
     }
     let writes = edit::stroke(&tiles, document.heights, edit, brush).map_err(|error| error.to_string())?;
-    let changed = writes.len();
     let label = edit.label();
     documents.together(label, |set| {
-        for (cell, writes) in writes {
-            let tile = set.edit_binary(ids[&cell]).ok_or("a tile went as it was stroked")?;
+        for (cell, writes) in &writes {
+            let tile = set.edit_binary(ids[cell]).ok_or("a tile went as it was stroked")?;
             let writes: Vec<(usize, Vec<u8>)> =
-                writes.into_iter().map(|write| (write.at, write.bytes)).collect();
+                writes.iter().map(|write| (write.at, write.bytes.clone())).collect();
             tile.write_all(label, &writes)
                 .map_err(|error| format!("cell ({}, {}): {error}", cell.x, cell.z))?;
         }
         Ok::<(), String>(())
     })?;
-    Ok(changed)
+    Ok(Stroked { side, tiles: writes })
 }
 
 /// Writes a tile for each cell of the terrain document `terrain` (open in `documents`) that has none, flat at
@@ -227,6 +234,61 @@ fn check_layer(
         }
         _ => Ok(()),
     }
+}
+
+/// The bytes of the open tile of terrain `terrain` at `cell`, as its document holds them: its source file (M6 W14b).
+#[must_use]
+pub fn tile_bytes(documents: &DocumentSet, terrain: AssetId, cell: CellCoord) -> Option<&[u8]> {
+    let id = read(documents, terrain).ok()?.tiles_by_cell().into_iter().find(|(at, _)| *at == cell)?.1;
+    documents.binary(id).map(|document| document.bytes())
+}
+
+/// The tiles of terrain `terrain` at `cells` whole, each its body from the header's end in runs ([`whole_runs`]), as
+/// their documents hold them now (M6 W14b: what makes a game's live copy of a tile the editor's again, at a stroke's
+/// first dab on it and after a cancel, an undo or a redo). A cell with no open tile that reads is passed over.
+#[must_use]
+pub fn whole_tiles(
+    documents: &DocumentSet,
+    terrain: AssetId,
+    cells: impl IntoIterator<Item = CellCoord>,
+) -> Stroked {
+    let mut whole = Stroked::default();
+    for cell in cells {
+        let Some(bytes) = tile_bytes(documents, terrain, cell) else { continue };
+        let Ok(tile) = TileFile::read(bytes) else { continue };
+        whole.side = tile.side;
+        whole.tiles.push((cell, whole_runs(bytes)));
+    }
+    whole
+}
+
+/// The most bytes a run of a whole tile carries: a quarter of a live-link frame, a multiple of 4.
+pub const WHOLE_RUN: usize = sapphire_livelink::protocol::MAX_FRAME / 4;
+const _: () = assert!(WHOLE_RUN.is_multiple_of(4), "a whole tile's cuts split no sample");
+
+/// A tile file's body, from the header's end, as runs of at most [`WHOLE_RUN`] bytes in order (M6 W14b): a frame
+/// carries each, so a tile of any side goes whole (12.6 MB at 1,025 samples a side). Each cut lies a multiple of 4
+/// bytes from the header's end, as the 4-byte channels (control and tint) start, and every sample is 2 or 4 bytes,
+/// so no cut splits a sample, and none splits a control or tint sample a run's check reads. A tile past about 295
+/// samples a side (its body over one run) goes over several pushes, so a game may draw it part-new for a few frames.
+#[must_use]
+pub fn whole_runs(bytes: &[u8]) -> Vec<edit::Write> {
+    let from = sapphire_zone::terrain::tile::HEADER_LEN;
+    let body = bytes.get(from..).unwrap_or_default();
+    (body.chunks(WHOLE_RUN).enumerate())
+        .map(|(at, run)| edit::Write { at: from + at * WHOLE_RUN, bytes: run.to_vec() })
+        .collect()
+}
+
+/// The open zone document naming the terrain `terrain`, if one is open (M6 W14b: the zone a live push is of).
+#[must_use]
+pub fn zone_naming(documents: &DocumentSet, terrain: AssetId) -> Option<AssetId> {
+    documents.ids().find(|&id| {
+        documents
+            .get::<ZoneDocument>(id)
+            .and_then(Document::last_good)
+            .is_some_and(|zone| zone.terrain == Some(terrain))
+    })
 }
 
 /// The grid of the open zone naming the terrain `terrain`.

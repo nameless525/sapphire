@@ -30,7 +30,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use sapphire_livelink::protocol::{
-    AudioReport, CvarStatus, DeviceStatus, GraphTrace, MoveAttempt, PackOutcome,
+    AudioReport, CvarStatus, DeviceStatus, GraphTrace, MoveAttempt, PackOutcome, TerrainEdit,
 };
 use sapphire_livelink::{Client, LinkError};
 use sapphire_time::Stopwatch;
@@ -126,6 +126,8 @@ enum Payload {
     Document(String),
     /// A pack, read from its file when it goes, so the newest cook's is what crosses.
     Pack(PathBuf),
+    /// A frame of a brush's runs into a terrain's tiles (M6 W14b): one waiting takes a later one's after its own.
+    Terrain(TerrainEdit),
 }
 
 /// A push the thread hasn't begun.
@@ -207,14 +209,24 @@ impl Mailbox {
         self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Leaves `push`, returning the push of its file it takes the place of, if one was waiting.
-    fn put_push(&self, push: WaitingPush) -> Option<WaitingPush> {
+    /// Leaves `push`, returning the push of its file it takes the place of, if one was waiting. A terrain's runs
+    /// carry the waiting push's first, so what it wrote still goes, under the later's (M6 W14b).
+    fn put_push(&self, mut push: WaitingPush) -> Option<WaitingPush> {
         let mut waiting = self.lock();
-        let replaced = waiting
+        let mut replaced = waiting
             .pushes
             .iter()
             .position(|other| other.origin == push.origin)
             .map(|index| waiting.pushes.remove(index));
+        if let Some(earlier) = &mut replaced
+            && let (Payload::Terrain(earlier), Payload::Terrain(later)) =
+                (&mut earlier.payload, &mut push.payload)
+        {
+            let newest =
+                TerrainEdit { zone: later.zone, side: later.side, tiles: std::mem::take(&mut later.tiles) };
+            std::mem::swap(earlier, later);
+            later.merge(newest);
+        }
         waiting.pushes.push(push);
         self.wake.notify_one();
         replaced
@@ -521,6 +533,12 @@ impl Link {
     /// what the device lacks of it crosses, once the thread reads it. [`Self::answer`] says what it came to.
     pub fn push_pack(&mut self, name: String, path: PathBuf) {
         self.send(name, Payload::Pack(path));
+    }
+
+    /// Pushes a frame of a brush's runs into the tiles of the terrain document `origin` names (M6 W14b): merged into
+    /// any push of that file still waiting for the thread, so none is lost. [`Self::answer`] says what it came to.
+    pub fn push_terrain(&mut self, origin: String, edit: TerrainEdit) {
+        self.send(origin, Payload::Terrain(edit));
     }
 
     fn send(&mut self, origin: String, payload: Payload) {
@@ -1065,6 +1083,24 @@ fn push(
             Ok(bytes) => connection.push_pack(origin, &bytes).map(|outcome| pack_took(&outcome)),
             Err(error) => return Pushed::Failed(format!("{}: {error}", path.display())),
         },
+        // A frame merged past a frame's size goes as several, in order (M6 W14b): none is lost to `MAX_FRAME`.
+        Payload::Terrain(edit) => {
+            let mut applied = sapphire_livelink::protocol::TerrainApplied::default();
+            let mut took = Ok(());
+            for part in edit.split(sapphire_livelink::protocol::MAX_FRAME / 2) {
+                match connection.push_terrain(part) {
+                    Ok(part) => {
+                        applied.tiles += part.tiles;
+                        applied.colliders += part.colliders;
+                    }
+                    Err(error) => {
+                        took = Err(error);
+                        break;
+                    }
+                }
+            }
+            took.map(|()| format!("terrain: {} tiles drawn, {} colliders", applied.tiles, applied.colliders))
+        }
     };
     match took {
         Ok(owner) => Pushed::Took { owner, milliseconds: stopwatch.elapsed().as_millis() as u32 },

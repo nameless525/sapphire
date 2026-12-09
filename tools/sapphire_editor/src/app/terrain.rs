@@ -52,7 +52,10 @@ impl Editor {
         if !self.take_typed() {
             return;
         }
-        let result = terrain::stroke(&mut self.documents, id, edit, brush).map(|_| ());
+        // A command is a stroke of its own: each tile it writes goes to a game whole.
+        self.live_whole.clear();
+        let result = terrain::stroke(&mut self.documents, id, edit, brush)
+            .map(|stroked| self.live_terrain(id, stroked));
         self.after_property_edit(Some(id), result);
     }
 

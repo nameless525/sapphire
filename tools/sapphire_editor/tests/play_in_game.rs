@@ -31,7 +31,7 @@ use sapphire_editor::cook::{CookRefusal, Cooked, Runner, Running};
 use sapphire_editor::game::{Game, GameTarget, Launcher, Sandbox};
 use sapphire_editor::link::Pushed;
 use sapphire_editor::{Editor, Options};
-use sapphire_livelink::protocol::{DeviceStatus, PackOutcome, ReplyBody};
+use sapphire_livelink::protocol::{DeviceStatus, PackOutcome, ReplyBody, TerrainApplied, TerrainEdit};
 use sapphire_livelink::{Client, LinkMode, LiveLink, LivePacks, Push};
 use sapphire_time::Stopwatch;
 
@@ -213,12 +213,13 @@ impl Running for Wrote {
     }
 }
 
-/// A game's live link with nothing behind it: it takes every document and pack, and keeps their names, and each
-/// document's text.
+/// A game's live link with nothing behind it: it takes every document, pack and terrain edit, and keeps their names,
+/// each document's text and each terrain edit.
 struct FakeGame {
     address: SocketAddr,
     seen: Arc<Mutex<Vec<String>>>,
     texts: Arc<Mutex<Vec<String>>>,
+    terrain: Arc<Mutex<Vec<TerrainEdit>>>,
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -230,9 +231,10 @@ impl FakeGame {
             LiveLink::start(LinkMode::Listen(SocketAddr::from(([127, 0, 0, 1], 0))), packs).expect("a link");
         let address = link.address();
         let (seen, stop) = (Arc::new(Mutex::new(Vec::new())), Arc::new(AtomicBool::new(false)));
-        let texts = Arc::new(Mutex::new(Vec::new()));
+        let (texts, terrain) = (Arc::new(Mutex::new(Vec::new())), Arc::new(Mutex::new(Vec::new())));
         let thread = std::thread::spawn({
             let (seen, texts, stop) = (Arc::clone(&seen), Arc::clone(&texts), Arc::clone(&stop));
+            let terrain = Arc::clone(&terrain);
             move || {
                 while !stop.load(Ordering::Relaxed) {
                     match link.poll() {
@@ -248,13 +250,23 @@ impl FakeGame {
                             seen.lock().expect("seen").push(pack.name().to_owned());
                             reply.reply(ReplyBody::PackApplied(PackOutcome::default()));
                         }
+                        Some(Push::Terrain { edit, reply }) => {
+                            let tiles = edit.tiles.len() as u32;
+                            terrain.lock().expect("terrain").push(edit);
+                            reply.reply(ReplyBody::TerrainApplied(TerrainApplied { tiles, colliders: 0 }));
+                        }
                         Some(_) => {}
                         None => std::thread::sleep(Duration::from_millis(2)),
                     }
                 }
             }
         });
-        Self { address, seen, texts, stop, thread: Some(thread) }
+        Self { address, seen, texts, terrain, stop, thread: Some(thread) }
+    }
+
+    /// Each terrain edit it took, in order.
+    fn terrain(&self) -> Vec<TerrainEdit> {
+        self.terrain.lock().expect("terrain").clone()
     }
 
     fn seen(&self) -> Vec<String> {
@@ -284,6 +296,224 @@ fn poll_until(editor: &mut Editor, what: &str, mut done: impl FnMut(&Editor) -> 
         editor.poll(waited.elapsed().as_secs_f64());
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+/// Runs `commands`, a version-1 script's list, as `--run` does: each waits for the game playing to answer.
+fn script(editor: &mut Editor, dir: &Path, commands: &str) {
+    let path = dir.join("steps.commands.ron");
+    fs::write(&path, format!("(version: 1, commands: [{commands}])")).expect("a script");
+    let script = Script::read(&path).unwrap_or_else(|error| panic!("{error}"));
+    editor.run_script(&script).unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// The tiles the editor holds, by their files' names (`hills.<x>.<z>.tile`), as their cells and bytes.
+fn tiles_held(editor: &Editor) -> std::collections::BTreeMap<[i32; 2], Vec<u8>> {
+    let documents = editor.documents();
+    (documents.ids())
+        .filter_map(|id| {
+            let path = documents.path(id)?;
+            let name = path.file_name()?.to_str()?;
+            let parts: Vec<&str> = name.strip_suffix(".tile")?.split('.').collect();
+            let cell = [parts[1].parse().ok()?, parts[2].parse().ok()?];
+            Some((cell, documents.binary(id)?.bytes().to_vec()))
+        })
+        .collect()
+}
+
+/// A brush's strokes while a game plays their zone (M6 W14b) go to it at the end of each frame that dabbed, by the
+/// terrain's file name, each frame's runs a tile at a time, a stroke's first dab on a tile sending it whole: laid in
+/// order on the tiles the game had, they make the tiles the stroke wrote, the seams at the four cells' corner
+/// included, and the game's answer is the push's. A cancel, an undo and a redo each send the tiles they moved whole,
+/// so the game's tiles are the editor's after each.
+#[test]
+fn a_stroke_reaches_a_game_playing_its_zone_a_frame_at_a_time() {
+    const ZONE: &str = "7e44a1b0-0000-4000-8000-0000000000a1";
+    const TERRAIN: &str = "7e44a1b0-0000-4000-8000-0000000000a2";
+    let dir = TestDir::new("terrain");
+    let content = dir.0.join("content/h");
+    fs::create_dir_all(&content).expect("its folder");
+    let write = |name: &str, id: Option<&str>, text: String| {
+        let path = content.join(name);
+        fs::write(&path, text).expect("a document");
+        if let Some(id) = id {
+            let sidecar = sapphire_document::identity::sidecar_text(AssetId::from_text(id), None);
+            fs::write(sapphire_document::identity::sidecar_path(&path), sidecar).expect("its sidecar");
+        }
+    };
+    write(
+        "hills.zone.ron",
+        Some(ZONE),
+        format!(
+            r#"(type: "sapphire::zone::ZoneDocument", version: 2, data: (grid: (cell_size: 4.0), terrain: Some("{TERRAIN}")))"#
+        ),
+    );
+    let layer = r#"(name: "grass", albedo: "7e44a1b0-0000-4000-8000-0000000000b1", normal: "7e44a1b0-0000-4000-8000-0000000000b2", tiling: 4.0)"#;
+    write(
+        "hills.terrainlayers.ron",
+        Some("7e44a1b0-0000-4000-8000-0000000000a3"),
+        format!(r#"(type: "sapphire::zone::TerrainLayersDocument", version: 1, data: (layers: [{layer}]))"#),
+    );
+    write(
+        "hills.terrain.ron",
+        Some(TERRAIN),
+        r#"(type: "sapphire::zone::TerrainDocument", version: 1, data: (spacing: 1.0, heights: (min: 0.0, max: 65.535), layers: "7e44a1b0-0000-4000-8000-0000000000a3", cells: (min: (0, 0), max: (1, 1)), tiles: []))"#.to_owned(),
+    );
+    let mut editor = Editor::new(Options {
+        file: None,
+        content: Some(dir.0.join("no cook here")),
+        link: Some("127.0.0.1:9".parse().expect("an address")),
+        pipeline: None,
+        game: None,
+    });
+    editor.documents_mut().set_roots(vec![dir.0.join("content")]);
+    editor.documents_mut().rescan().expect("a look");
+    script(
+        &mut editor,
+        &dir.0,
+        r#"Open("content/h/hills.zone.ron"), Open("content/h/hills.terrain.ron"), TerrainTiles(height: 2.0, layer: 0), SaveAll"#,
+    );
+    let before = tiles_held(&editor);
+    assert_eq!(before.len(), 4);
+
+    let device = FakeGame::start();
+    editor.play_with(Box::new(StandIn(format!("runs {}", dir.0.display()))));
+    editor.run(Command::PlayInGame(GameTarget::Zone("hills".to_owned()))).expect("it plays");
+    first_beat(&dir.0);
+    let folder = editor.game().expect("playing").log_path().parent().expect("its folder").to_owned();
+    fs::write(folder.join("link.address"), device.address.to_string()).expect("the address");
+    let down = |x: f32| format!("from: ({x:?}, 50.0, 4.0), toward: (0.0, -1.0, 0.0), pressure: 1.0");
+    script(
+        &mut editor,
+        &dir.0,
+        &format!(
+            r#"Open("content/h/hills.zone.ron"), Brush(Some((paints: Terrain(Raise(1.0)), radius: 2.0, strength: 0.8, falloff: 0.5))), BrushDown({}), BrushTo({}), BrushTo({}), BrushTo({})"#,
+            down(1.0),
+            down(1.2),
+            down(3.0),
+            down(4.0)
+        ),
+    );
+    let after = tiles_held(&editor);
+    assert_ne!(after, before, "the stroke raised them");
+    let pushed = device.terrain();
+    assert_eq!(pushed.len(), 3, "a push a frame that dabbed, and none for the one that didn't");
+    assert!(pushed.iter().all(|edit| edit.zone == AssetId::from_text(ZONE) && edit.side == 5), "{pushed:?}");
+    assert_eq!(pushed[2].tiles.len(), 4, "the corner's dab wrote all four tiles");
+    assert!(
+        matches!(editor.link().answer("hills.terrain.ron"), Some(Pushed::Took { owner, .. }) if owner.contains("4 tiles"))
+    );
+    // A stroke's first dab on each tile sends it whole, one run of its body from the header's end.
+    let whole = |tile: &sapphire_livelink::protocol::TileWrites| {
+        tile.writes.len() == 1
+            && tile.writes[0].at == 64
+            && tile.writes[0].bytes.len() == before[&tile.cell].len() - 64
+    };
+    let mut sent = std::collections::BTreeSet::new();
+    for tile in pushed.iter().flat_map(|edit| &edit.tiles) {
+        let first = sent.insert(tile.cell);
+        assert_eq!(whole(tile), first, "cell {:?}: whole at the stroke's first dab on it alone", tile.cell);
+    }
+    // Laid in order on what the game had, the runs make what the stroke wrote.
+    let lay = |laid: &mut std::collections::BTreeMap<[i32; 2], Vec<u8>>, edits: &[TerrainEdit]| {
+        for edit in edits {
+            for tile in &edit.tiles {
+                let bytes = laid.get_mut(&tile.cell).expect("a cell of the terrain");
+                for write in &tile.writes {
+                    let at = write.at as usize;
+                    bytes[at..at + write.bytes.len()].copy_from_slice(&write.bytes);
+                }
+            }
+        }
+    };
+    let mut laid = before.clone();
+    lay(&mut laid, &pushed);
+    assert!(laid == after, "the game's tiles are the editor's");
+
+    // Escape mid-stroke takes it back with nothing pushed by the stroke itself: the tiles the game took go to it
+    // whole, as the editor holds them again.
+    script(&mut editor, &dir.0, "BrushCancel");
+    assert!(tiles_held(&editor) == before, "the cancel took the stroke back");
+    let mut taken = pushed.len();
+    let pushed = device.terrain();
+    assert!(pushed.len() > taken && pushed[taken..].iter().all(|edit| edit.tiles.iter().all(whole)));
+    lay(&mut laid, &pushed[taken..]);
+    assert!(laid == before, "the game's tiles are the editor's after a cancel");
+
+    // A command's stroke, then its undo: the game's tiles are the editor's after each.
+    taken = pushed.len();
+    script(
+        &mut editor,
+        &dir.0,
+        r#"Open("content/h/hills.terrain.ron"), TerrainEdit(edit: Raise(1.0), centre: (4.0, 4.0), radius: 2.0, strength: 1.0, falloff: 0.5)"#,
+    );
+    let raised = tiles_held(&editor);
+    assert!(raised != before, "the command raised them");
+    let pushed = device.terrain();
+    lay(&mut laid, &pushed[taken..]);
+    assert!(laid == raised, "the game's tiles are the editor's after the command");
+    taken = pushed.len();
+    script(&mut editor, &dir.0, "Undo");
+    assert!(tiles_held(&editor) == before, "the undo took the command back");
+    let pushed = device.terrain();
+    assert!(pushed.len() > taken, "the undo sent the tiles it moved");
+    lay(&mut laid, &pushed[taken..]);
+    assert!(laid == before, "the game's tiles are the editor's after an undo");
+    taken = pushed.len();
+    script(&mut editor, &dir.0, "Redo");
+    assert!(tiles_held(&editor) == raised, "the redo put the command back");
+    let pushed = device.terrain();
+    assert!(pushed.len() > taken, "the redo sent the tiles it moved");
+    lay(&mut laid, &pushed[taken..]);
+    assert!(laid == raised, "the game's tiles are the editor's after a redo");
+    editor.run(Command::StopGame).expect("stops");
+}
+
+/// A whole tile of the largest side (M6 W14b), 12.6 MB: its runs, split as the link splits a merged push, go in parts
+/// a frame carries, each cut a multiple of 4 bytes from the header's end, and laid in order on another tile of that
+/// side, as the game lays them, they make it.
+#[test]
+fn a_whole_tile_of_the_largest_side_goes_in_frames_and_lands_whole() {
+    use sapphire_livelink::protocol::{MAX_FRAME, TileWrite, TileWrites};
+    use sapphire_zone::terrain::edit::{Write, apply_writes};
+    use sapphire_zone::terrain::tile::{Control, HEADER_LEN, MAX_SIDE, TileFile};
+
+    let mut tile = TileFile::filled(MAX_SIDE, Control::default(), [255; 4], 0, [0, 0]);
+    for (at, height) in tile.heights.iter_mut().enumerate() {
+        *height = (at % 65_521) as u16;
+    }
+    for (at, tint) in tile.tint.iter_mut().enumerate() {
+        *tint = [at as u8, (at >> 8) as u8, (at >> 16) as u8, 255];
+    }
+    for (at, cover) in tile.cover.iter_mut().enumerate() {
+        *cover = [at as u8, 7];
+    }
+    let bytes = tile.to_bytes();
+    assert!(bytes.len() > 3 * MAX_FRAME, "{} bytes", bytes.len());
+    let runs = sapphire_editor::terrain::whole_runs(&bytes);
+    assert!(
+        runs.iter().all(|run| (run.at - HEADER_LEN).is_multiple_of(4) && run.bytes.len() <= MAX_FRAME / 4)
+    );
+    let writes = runs.into_iter().map(|run| TileWrite { at: run.at as u32, bytes: run.bytes }).collect();
+    let edit = TerrainEdit {
+        zone: AssetId::from_text("7e44a1b0-0000-4000-8000-0000000000c1"),
+        side: MAX_SIDE,
+        tiles: vec![TileWrites { cell: [0, 0], writes }],
+    };
+    let parts = edit.split(MAX_FRAME / 2);
+    assert!(parts.len() > 3, "{} parts", parts.len());
+    let mut game = TileFile::filled(MAX_SIDE, Control::default(), [0; 4], 9, [0, 0]);
+    for part in &parts {
+        assert!(part.bytes() <= MAX_FRAME / 2, "a part of {} bytes", part.bytes());
+        for tile in &part.tiles {
+            let writes: Vec<Write> = tile
+                .writes
+                .iter()
+                .map(|write| Write { at: write.at as usize, bytes: write.bytes.clone() })
+                .collect();
+            apply_writes(&mut game, &writes).unwrap_or_else(|error| panic!("{error}"));
+        }
+    }
+    assert!(game == tile, "laid in order, the parts make the tile");
 }
 
 /// What's saved and cooked while a game starts waits for it to say where it listens, and goes then, its answers

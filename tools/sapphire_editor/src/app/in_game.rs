@@ -56,6 +56,10 @@ impl Editor {
         }
         self.game_held.clear();
         self.game_pushes.clear();
+        self.live_sent.clear();
+        self.live_whole.clear();
+        // A frame's runs were for the game this replaces: never for the device the link goes back to.
+        self.live_terrain = None;
         let replaced = self.game.take().map(Game::stop).is_some();
         let started = match &self.launcher {
             Some(launcher) => Game::start(launcher.as_ref(), target.clone()),
@@ -91,6 +95,9 @@ impl Editor {
             self.refuse("no game is playing");
             return;
         };
+        self.live_sent.clear();
+        self.live_whole.clear();
+        self.live_terrain = None;
         // A scenario's recording kept goes where it's asked to, once the game has quit and written it (M6 T21).
         let keep = match game.target() {
             GameTarget::Scenario { keep: Some(keep), .. } => Some(keep.clone()),
@@ -166,6 +173,99 @@ impl Editor {
             let text = document.text().to_owned();
             self.pushed_to_game(&name);
             self.link.push(name, text);
+        }
+    }
+
+    /// A stroke's runs into the tiles of terrain `terrain` (M6 W14b), for a game playing the zone that names it
+    /// (`--zone`, its stem the zone document's): kept until the frame ends, merged with the frame's other dabs a tile
+    /// at a time, a later run landing over an earlier. A stroke's first dab on a tile sends the tile whole instead
+    /// (its body, in runs a frame carries: about 50 KB at 65 samples a side), so a push the game missed or refused,
+    /// or a game started on an older cook, is made good at the next stroke there. A game playing anything else takes
+    /// the terrain from the save's cook, as one still starting does.
+    pub(super) fn live_terrain(&mut self, terrain: AssetId, mut stroked: crate::terrain::Stroked) {
+        use sapphire_livelink::protocol::{TerrainEdit, TileWrite, TileWrites};
+
+        let Some(GameTarget::Zone(playing)) = self.game.as_ref().map(Game::target) else { return };
+        let Some(zone) = crate::terrain::zone_naming(&self.documents, terrain) else { return };
+        let stem = self.documents.path(zone).and_then(|path| Kind::Zone.stem(path));
+        if stem != Some(playing.as_str()) || stroked.tiles.is_empty() {
+            return;
+        }
+        let first: Vec<_> = (stroked.tiles.iter())
+            .map(|(cell, _)| *cell)
+            .filter(|&cell| self.live_whole.insert((terrain, cell)))
+            .collect();
+        for (cell, whole) in crate::terrain::whole_tiles(&self.documents, terrain, first).tiles {
+            if let Some((_, writes)) = stroked.tiles.iter_mut().find(|(at, _)| *at == cell) {
+                *writes = whole;
+            }
+        }
+        // Its digest now, while the document holds what the runs make (an undo before the frame's end is then seen).
+        for (cell, _) in &stroked.tiles {
+            if let Some(bytes) = crate::terrain::tile_bytes(&self.documents, terrain, *cell) {
+                self.live_sent.insert((terrain, *cell), digest(bytes));
+            }
+        }
+        let tiles = (stroked.tiles.into_iter())
+            .map(|(cell, writes)| TileWrites {
+                cell: [cell.x, cell.z],
+                writes: (writes.into_iter())
+                    .map(|write| TileWrite { at: write.at as u32, bytes: write.bytes })
+                    .collect(),
+            })
+            .collect();
+        let edit = TerrainEdit { zone, side: stroked.side, tiles };
+        match &mut self.live_terrain {
+            Some((pending, frame)) if *pending == terrain => frame.merge(edit),
+            _ => {
+                self.push_live_terrain();
+                self.live_terrain = Some((terrain, edit));
+            }
+        }
+    }
+
+    /// Pushes the frame's brush runs to the game ([`Self::live_terrain`]), by the terrain document's file name: once
+    /// a frame, at its end. The link merges them into a push of that file still waiting for its thread, so a frame
+    /// the thread hasn't sent loses none. Dropped while the game hasn't said where it listens: it starts on the
+    /// cook, and the stroke's save cooks again.
+    pub(super) fn push_live_terrain(&mut self) {
+        let Some((terrain, edit)) = self.live_terrain.take() else { return };
+        if self.link.address().is_none() {
+            // The game never had these: the rest of the stroke sends each whole once it listens.
+            for tile in &edit.tiles {
+                let cell = sapphire_zone::grid::CellCoord { x: tile.cell[0], z: tile.cell[1] };
+                self.live_whole.remove(&(terrain, cell));
+                self.live_sent.remove(&(terrain, cell));
+            }
+            return;
+        }
+        let Some(name) = self.documents.path(terrain).and_then(Path::file_name) else { return };
+        let name = name.to_string_lossy().into_owned();
+        self.pushed_to_game(&name);
+        self.link.push_terrain(name, edit);
+    }
+
+    /// After a cancel, an undo or a redo (M6 W14b): each tile a game took whose document no longer holds what it took
+    /// goes to it whole, so its live copy is the editor's tile again; and the next stroke starts afresh, its first
+    /// dab on each tile sending it whole.
+    pub(super) fn resync_live_terrain(&mut self) {
+        self.live_whole.clear();
+        if !matches!(self.game.as_ref().map(Game::target), Some(GameTarget::Zone(_)))
+            || self.live_sent.is_empty()
+        {
+            return;
+        }
+        let mut moved: std::collections::BTreeMap<AssetId, Vec<sapphire_zone::grid::CellCoord>> =
+            std::collections::BTreeMap::new();
+        for (&(terrain, cell), &sent) in &self.live_sent {
+            let now = crate::terrain::tile_bytes(&self.documents, terrain, cell).map(digest);
+            if now.is_some_and(|now| now != sent) {
+                moved.entry(terrain).or_default().push(cell);
+            }
+        }
+        for (terrain, cells) in moved {
+            let whole = crate::terrain::whole_tiles(&self.documents, terrain, cells);
+            self.live_terrain(terrain, whole);
         }
     }
 
@@ -338,4 +438,12 @@ fn game_kept(game: Game, keep: &Path) -> Result<String, String> {
     game.stop_keeping(keep)
         .map(|()| format!("stopped the game, its recording kept at {}", keep.display()))
         .map_err(|why| format!("stopped the game, keeping no recording: {why}"))
+}
+
+/// A tile's digest, for telling whether the game still holds what it took (M6 W14b): within a run only.
+fn digest(bytes: &[u8]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    hasher.finish()
 }

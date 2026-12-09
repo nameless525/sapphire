@@ -182,6 +182,7 @@ impl Editor {
     /// it once its commands have run and what was typed has landed; a command run outside a frame, when it's done.
     /// What's failing is left to the poll inside a window's frame, and tried again by a command run outside one.
     pub(super) fn end_frame(&mut self) {
+        self.push_live_terrain();
         if let Some(recording) = &mut self.recording
             && !(self.in_frame && recording.failing())
         {

@@ -839,8 +839,9 @@ fn snowed(packet: &mut FramePacket) {
 /// The weather's cover on terrain (M6 V5): a covered frame draws the ground through the main pass's covered
 /// pipelines, whitening it where it faces up (the rolling ground all does), built on that frame as first uses
 /// where no load declared a cover, the covered pair alone, the bare ones kept, and kept after it; a bare frame
-/// after it draws byte for byte as before. A
-/// warm-up declaring a cover builds them with the rest, so its first covered frame builds nothing.
+/// after it draws byte for byte as before. A warm-up declaring a cover builds them with the rest, so its first
+/// covered frame builds nothing, and so does a later one declaring a cover alone over terrain built bare (a scene's
+/// tool snow after its zone's load, M6 V7).
 #[test]
 #[ignore = "needs a GPU"]
 fn snow_lies_on_terrain_through_its_covered_pipelines_and_a_bare_frame_draws_as_before() {
@@ -886,6 +887,25 @@ fn snow_lies_on_terrain_through_its_covered_pipelines_and_a_bare_frame_draws_as_
     harness.render(snowed);
     harness.render(view);
     assert_eq!(harness.renderer.stats().pipelines.first_use_builds, built, "a declared cover builds nothing");
+    assert_eq!(harness.renderer.stats().terrain_pipelines, plain + 2);
+
+    // Terrain declared bare and drawn, then a cover declared alone: that warm-up builds terrain's covered set.
+    let mut harness = Harness::new(flat_settings());
+    harness.render(view);
+    assert!(
+        harness.renderer.prewarm(&PipelineInventory { terrain: true, ..PipelineInventory::default() }) > 0
+    );
+    harness.renderer.set_terrain(Some(terrain())).expect("the test terrain draws");
+    harness.render(view);
+    let built = harness.renderer.stats().pipelines.first_use_builds;
+    let cover = PipelineInventory { cover_surfaces: true, ..PipelineInventory::default() };
+    assert!(harness.renderer.prewarm(&cover) > 0, "the cover's own and terrain's covered set");
+    harness.render(snowed);
+    assert_eq!(
+        harness.renderer.stats().pipelines.first_use_builds,
+        built,
+        "a cover declared later builds nothing"
+    );
     assert_eq!(harness.renderer.stats().terrain_pipelines, plain + 2);
 }
 

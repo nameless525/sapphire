@@ -3335,8 +3335,7 @@ impl Renderer {
             debug_draw,
             precipitation,
             beams,
-            terrain: inventory
-                .terrain
+            terrain: (inventory.terrain || self.terrain_uncovered(inventory))
                 .then(|| {
                     let ambient = if grid || probes {
                         self.ambient.constants_expecting(grid, probes)
@@ -3703,6 +3702,15 @@ impl Renderer {
             fog_volumes,
             self.terrain_covers(),
         )
+    }
+
+    /// Whether `inventory` declares a cover (M6 V5) while terrain's pipelines are built bare: a scene's own
+    /// declaration after its zone's load, as a tool's snow is (`--weather`), whose warm-up then builds the covered
+    /// set with the rest, so the first covered frame builds none (M6 V7's goldens on the nature zone found it).
+    fn terrain_uncovered(&self, inventory: &PipelineInventory) -> bool {
+        inventory.cover_surfaces
+            && self.settings.cover_surfaces.cover
+            && self.terrain_built.as_ref().is_some_and(|(built, _)| built.covered.is_none())
     }
 
     /// Whether terrain's pipelines hold the main pass's covered ones (M6 V5, `TerrainPipelines::covered`): from the

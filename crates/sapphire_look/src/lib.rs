@@ -97,6 +97,9 @@ pub use vfx::mesh::{
     VfxBend, VfxDistortion, VfxErosion, VfxFlipbook, VfxGeometry, VfxMesh, VfxMeshShape, VfxMeshVertex,
     VfxPattern,
 };
+pub use vfx::stamp::{
+    STAMP_LEVELS, STAMP_SHAPES, STAMP_SIDE, STAMP_TEXEL_BYTES, StampShape, VfxStamp, stamp_at, stamp_atlas,
+};
 pub use vfx::stateless::{
     MAX_STATELESS_SLOTS, STATELESS_CYCLES, STATELESS_KEYS, STATELESS_NEVER, StatelessEmitter,
     StatelessFacing, StatelessInstance, StatelessNoise, StatelessParams, StatelessParticle, StatelessSource,

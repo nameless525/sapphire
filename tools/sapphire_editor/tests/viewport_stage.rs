@@ -55,6 +55,8 @@ use sapphire_tod::light_rig::LightRigLibrary;
 use sapphire_vfx::EffectLibrary;
 use sapphire_world::effects::world_budget;
 
+mod foliage_cook;
+
 /// Moves that name no clip.
 const SLICE: &str = include_str!("../../../crates/sapphire_moves/test_content/slice.moves.ron");
 const TARGETING: &str = include_str!("../../../crates/sapphire_gameplay/default_targeting.ron");
@@ -4462,4 +4464,112 @@ fn the_weather_panes_switch_turns_eye_adaptation_on() {
     assert!(why.contains("Eye adaptation"), "{why}");
     harness.state_mut().run(Command::WeatherAdaptation(false)).expect("the switch");
     harness.state_mut().weather_capture().expect("a scrub").expect("the preview off");
+}
+
+/// The grove's document with the shipped foliage samples' meshes for its kinds (`sapphire_stage::foliage`'s tree,
+/// bush and grass): its oaks the tree, its ferns the bush and its grass clumps the grass.
+fn sampled_grove() -> String {
+    foliage_cook::GROVE
+        .replace("2b0f0d43-6d4e-4b59-9b1f-5f3c6f0b8e21", "2feef8a7-6b16-4c41-ae6d-44b73cdabb44")
+        .replace("8f5a7c1e-0c3d-4e1b-a2f6-3d9e4b7c5a10", "a24406d9-3d40-4468-b165-d8eaa06d10bf")
+        .replace("4d2c6b8a-1e3f-4a5b-9c7d-0e1f2a3b4c5d", "14d8adcb-6683-4cdd-babd-a3433d3dac33")
+}
+
+/// Copies the folder `from` into `to`, file by file.
+fn copy_folder(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).expect("a folder");
+    for entry in std::fs::read_dir(from).expect("the folder") {
+        let entry = entry.expect("an entry");
+        let target = to.join(entry.file_name());
+        if entry.file_type().expect("its type").is_dir() {
+            copy_folder(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).expect("copied");
+        }
+    }
+}
+
+/// Names the pack `name` in the release of the cook at `cook`, as a cook of it would have.
+fn release_too(cook: &Path, name: &str) {
+    use sapphire_assets::manifest::{Manifest, ReleasedPack};
+    let path = cook.join("release.smanifest");
+    let mut release = Manifest::read(&std::fs::read(&path).expect("the release")).expect("it reads");
+    let pack = std::fs::read(cook.join(sapphire_assets::pack::file_name(name))).expect("the pack");
+    let header = sapphire_assets::pack::PackHeader::read(&pack).expect("a header");
+    release.packs.retain(|released| released.name != name);
+    let released = ReleasedPack {
+        name: name.to_owned(),
+        size: pack.len() as u64,
+        header_hash: header.hash(),
+        group: None,
+    };
+    release.packs.push(released);
+    release.packs.sort_by(|a, b| a.name.cmp(&b.name));
+    std::fs::write(&path, release.encode(&[]).expect("encodes")).expect("written");
+}
+
+/// The foliage pane's cell drawn in the viewport (M6 G2c, G7's 3D preview) is what a capture of the same draws: a
+/// zone's stage with the cook's set of the cell in the foliage field, through the same `Content::preview_zone_field`
+/// a still view of a zone calls, every grass chunk placed. The grove's kinds are the shipped samples' meshes, its
+/// cook the shipped one with the grove's pack beside it (its zone, its `.sfoliage` and its sets), so the plants are
+/// real meshes the field draws: the pane shows plants a stage without the field doesn't, and the field drew them.
+#[test]
+#[ignore = "needs a GPU and a cook"]
+fn a_foliage_cell_shows_what_a_capture_of_its_field_does() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("foliage_cell");
+    let _ = std::fs::remove_dir_all(&dir);
+    let grove = foliage_cook::Grove::with(&dir, &sampled_grove());
+    copy_folder(&cook(), &grove.cook);
+    grove.cook();
+    release_too(&grove.cook, "grove");
+    let gpu = device();
+    let painter = Painter::new(&gpu, PLAIN);
+    let mut editor = foliage_cook::editor(&grove);
+    editor.shell_mut().open(Pane::Viewport);
+    let script = Script::parse("(version: 1, commands: [OpenPane(Foliage), FoliageCell(Some((-1, -1)))])")
+        .expect("a script");
+    editor.run_script(&script).expect("runs");
+    let mut harness = harness_on(&painter, editor, (1200.0, 700.0), 1.0);
+    let mut view = StageView::default();
+    settle(&mut harness, &mut view, &gpu, &painter);
+    assert_eq!(harness.state_mut().viewport().note(), None, "the cell's plants are drawn");
+    let field = view.stage().expect("stood").renderer.stats().foliage_field;
+    println!("the field: {field:?}");
+    assert!(field.kinds == 3 && field.plants > 0 && field.draws > 0, "the field drew the cell: {field:?}");
+
+    let shell = painter.paint(&gpu, &harness);
+    let rect = harness.state_mut().viewport().rect().expect("shown");
+    let (_, pixels) = on_pixels(rect, 1.0);
+    let drawn = read_texture(&gpu, view.frame().expect("drawn"));
+    assert_eq!(differences(&drawn, &shell, rect, 1.0, 0).1, 0, "the pane is its frame");
+    let outside = view.stage().expect("stood").show.outside;
+    assert!(outside.is_some(), "a cell's view is from outside");
+    let preview = harness.state_mut().foliage_preview().expect("a foliage document").expect("a preview");
+    let (foliage, pack, cell) = (preview.foliage, preview.pack.clone(), preview.cell);
+    let (laid, set) = (preview.laid.clone(), preview.set.clone());
+
+    // A capture: a zone's stage, the cell laid out and its set placed in the field.
+    let capture_cell = |placed: bool| {
+        let mut stage = stand_zone_stage(&Host::with_content_at(&grove.cook), &gpu).expect("stands");
+        stage.show.outside = outside;
+        capture(&mut stage, &[pixels], |stage, _| {
+            let Stage { scene, content, renderer, gpu, .. } = stage;
+            let layout = scene.lay_out_zone(content, &pack, &laid, renderer, gpu).expect("laid out");
+            assert!(layout.missing.is_empty(), "{layout:?}");
+            if placed {
+                let set = sapphire_zone::ScatterSet::read(&set).expect("a set");
+                content
+                    .preview_zone_field(foliage, &[([cell.x, cell.z], set)], renderer, gpu)
+                    .expect("placed");
+            }
+        })
+    };
+    let frame = capture_cell(true);
+    is_a_picture(&frame, "foliage_cell");
+    let (most, count, all) = differences(&frame, &shell, rect, 1.0, 0);
+    println!("the cell: {count} of {all} pixels differ, by at most {most}");
+    assert_runs_agree(most, count, "the foliage cell");
+    let bare = capture_cell(false);
+    let (_, plants, _) = differences(&bare, &shell, rect, 1.0, 0);
+    assert!(plants > 5000, "the plants show: {plants} pixels differ from the cell without them");
 }

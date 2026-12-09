@@ -5463,6 +5463,7 @@ mod foliage {
             root: dir.0.join("content"),
             cook: dir.0.join("cook"),
             foliage: dir.0.join("content/g/grove.foliage.ron"),
+            instance: None,
         };
         let mut again = on_the_grove(&grove);
         run(&mut again, &dir, OAKS);
@@ -5682,10 +5683,11 @@ mod foliage {
         assert_eq!(tile_bytes(&editor), ferns_out, "the stroke is");
     }
 
-    /// The viewport's 3D preview (M6 G2c) is the cell the pane shows as the cook made it: the zone's pack, the cell's
-    /// set read back from the packs byte for byte, and what the zone draws there; a picked cell is that cell's, and a
-    /// stroke shows there once its cook lands, as the next cook's set. What the viewport draws of it is the field's
-    /// own placing of a set (G2b's), and its pixels need a cook with plants' meshes, which no shipped zone has yet.
+    /// The viewport's 3D preview (M6 G2c) is the cell the pane shows as the cook made it: the zone's pack,
+    /// the cell's set read back from the packs byte for byte, and what the zone draws there; a picked cell is
+    /// that cell's, and a stroke shows there once its cook lands, as the next cook's set. Its pixels, with
+    /// real plants' meshes, are `viewport_stage.rs`'s
+    /// `a_foliage_cell_shows_what_a_capture_of_its_field_does`.
     #[test]
     fn the_viewports_preview_is_the_cells_cooked_set_and_follows_a_stroke() {
         let dir = TestDir::new("foliage_preview");
@@ -5721,9 +5723,98 @@ mod foliage {
         assert_eq!(other.cell, CellCoord { x: 0, z: -1 });
     }
 
+    /// The viewport's preview of a cell is what the zone's streamer places there (M6 G2c): the zone's own
+    /// meshes, each at the transform the streamer gives it, and the cell's set, which put in a field of
+    /// cells, as a stage's zone host puts it, holds the same chunks and plants. The grove's zone places one
+    /// mesh instance in the cell.
+    #[test]
+    fn the_viewports_preview_is_what_the_zones_streamer_places_in_the_cell() {
+        use sapphire_assets::{AssetBudgets, AssetId, AssetServer, Handle, MemoryPackSource};
+
+        use super::foliage_cook::ZONE;
+        use sapphire_math::Mat4;
+        use sapphire_world::field::FieldCells;
+        use sapphire_world::streaming::{CellHost, InCell, StreamBudget, StreamSettings, Streamer};
+        use sapphire_zone::{
+            ArchivedCookedBeam, ArchivedCookedEffect, ArchivedCookedLight, ArchivedScatterSet, ScatterSet,
+            Zone,
+        };
+
+        /// A stage's zone host, but for what it draws: the meshes it places, and each set put in a field of
+        /// cells.
+        #[derive(Default)]
+        struct Host {
+            meshes: Vec<(AssetId, Mat4, Option<InCell>)>,
+            fields: BTreeMap<[i32; 2], FieldCells>,
+        }
+        impl CellHost for Host {
+            type Placed = ();
+            fn place_mesh(&mut self, mesh: AssetId, transform: Mat4, cell: Option<InCell>) {
+                self.meshes.push((mesh, transform, cell));
+            }
+            fn place_light(&mut self, _: &ArchivedCookedLight, _: Option<&ArchivedCookedBeam>) {}
+            fn place_effect(&mut self, _: &ArchivedCookedEffect) {}
+            fn place_scatter(&mut self, coord: [i32; 2], set: &ArchivedScatterSet) {
+                self.fields.entry(coord).or_default().place(coord, set, [0.0; 3]);
+            }
+            fn remove(&mut self, (): ()) {}
+        }
+
+        let dir = TestDir::new("foliage_preview_streamed");
+        let cell = CellCoord { x: -1, z: -1 };
+        let rock = AssetId::from_text("0f011a9e-0000-4000-8000-0000000000d1");
+        let grove = Grove { instance: Some((rock, [-16.5, 0.0, -15.5])), ..Grove::new(&dir.0) };
+        grove.cook();
+        let mut editor = on_the_grove(&grove);
+        run(&mut editor, &dir, "OpenPane(Foliage), FoliageCell(Some((-1, -1)))");
+        let preview = editor.foliage_preview().expect("a foliage document").expect("a preview");
+        let (laid, set) = (preview.laid.clone(), preview.set.clone());
+
+        // The zone streamed with the stand at the origin, the focus on the cell: its meshes and its sets.
+        let source = std::sync::Arc::new(MemoryPackSource::new());
+        source.insert("grove", fs::read(grove.cook.join("grove.spack")).expect("the pack"));
+        let mut server = AssetServer::new(source, AssetBudgets::UNLIMITED);
+        server.mount_now("grove").expect("mounts");
+        let zone: Handle<Zone> = server.load(ZONE).expect("the zone");
+        server.finish(&zone, |_| Ok(())).expect("reads");
+        let budget = StreamBudget { entities: 10_000, micros: u32::MAX, grass_chunks: u32::MAX };
+        let settings = StreamSettings { activate: 40.0, load: 60.0, release: 80.0, budget, proxies: false };
+        let mut streamer = Streamer::new(zone, settings);
+        let mut host = Host::default();
+        let start = Stopwatch::start();
+        loop {
+            server.update();
+            server.upload(|_| Ok(()));
+            streamer.update([-16.0, 0.0, -16.0], &mut server, &mut host);
+            let stats = streamer.stats();
+            if streamer.scanned() && stats.pending == 0 && stats.loading == 0 {
+                assert_eq!(stats.failed, 0, "every place's meshes load");
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(60), "it stalled: {stats:?}");
+            server.wait(Duration::from_millis(1));
+        }
+        // The zone's one mesh is the rock, in the cell.
+        let streamed: Vec<_> = host.meshes.iter().map(|&(mesh, transform, _)| (mesh, transform)).collect();
+        let previewed: Vec<_> = laid.iter().map(|laid| (laid.mesh, laid.transform)).collect();
+        assert_eq!(previewed, streamed, "the cell's own meshes, as the streamer places them");
+        assert!(previewed.iter().any(|&(mesh, _)| mesh == rock), "the instance: {previewed:?}");
+
+        // The preview's set and the streamed one, each in a field of its own, flushed as a stage's host does.
+        let counted = |field: &mut FieldCells| {
+            field.flush(|_| {});
+            field.stats()
+        };
+        let mut field = FieldCells::default();
+        field.place([cell.x, cell.z], ScatterSet::read(&set).expect("a set"), [0.0; 3]);
+        let streamed = counted(host.fields.get_mut(&[cell.x, cell.z]).expect("the cell's set streamed"));
+        assert!(streamed.chunks > 0 && streamed.plants > 0, "{streamed:?}");
+        assert_eq!(counted(&mut field), streamed, "the cell's chunks and plants");
+    }
+
     /// The pane's plan after a scripted edit and its cook is the plan drawn from the set read back from the packs,
-    /// byte for byte, and the same pixels a `--run … --capture` of the binary shows on the cook. The viewport's 3D
-    /// preview is the set read back too (M6 G2c, above).
+    /// byte for byte, and the same pixels a `--run … --capture` of the binary shows on the cook. The
+    /// viewport's 3D preview is the set read back too (M6 G2c, above).
     #[test]
     fn the_foliage_plan_is_the_cooked_sets_and_the_captures() {
         let dir = TestDir::new("foliage_capture");

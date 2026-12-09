@@ -1,9 +1,11 @@
 //! The foliage pane's tests' content and cook (M6 G7), shared by its kittests (`panes.rs`), their script twins and
 //! the round trip (`scripts.rs`) and the journal's test of a stroke (`journal.rs`): the grove of `sapphire_zone`'s
 //! tests, with a sidecar, on flat ground and a 32 m grid. The cook is this test's own pack, written as the cooker
-//! writes one, by ID, and replaced whole through a rename: a zone naming the grove, and each cell's set placed by
-//! `sapphire_zone`'s own `scatter_set`, through the tile the document names for it, read from beside it. The
-//! pipeline's cook of the same is its own tests'.
+//! writes one, by ID, and replaced whole through a rename: a zone naming the grove, the grove's kinds
+//! (`.sfoliage`), and each cell's set placed by `sapphire_zone`'s own `scatter_set`, through the tile the
+//! document names for it, read from beside it. The pipeline's cook of the same is its own tests'. The
+//! viewport's test of the cell drawn in 3D (`viewport_stage.rs`, M6 G2c) names the shipped foliage samples'
+//! meshes for its kinds ([`Grove::with`]).
 #![allow(dead_code)]
 
 use std::collections::BTreeMap;
@@ -31,22 +33,32 @@ pub struct Grove {
     pub root: PathBuf,
     pub cook: PathBuf,
     pub foliage: PathBuf,
+    /// A mesh instance its zone places, if any, and where (M6 G2c): what the viewport's preview lays out
+    /// beside the plants. Its bounds are a 2 m cube around it. With one, the pack holds a square for its mesh
+    /// and for each of the grove's kinds, so that a zone's streamer can load what it places.
+    pub instance: Option<(AssetId, [f32; 3])>,
 }
 
 impl Grove {
     /// The grove under `dir`'s `content/g/`, with its sidecar, and an empty cook folder beside it.
     #[must_use]
     pub fn new(dir: &Path) -> Self {
+        Self::with(dir, GROVE)
+    }
+
+    /// [`Self::new`] with the document `text` in the grove's place.
+    #[must_use]
+    pub fn with(dir: &Path, text: &str) -> Self {
         let root = dir.join("content");
         let foliage = root.join("g").join("grove.foliage.ron");
         fs::create_dir_all(foliage.parent().expect("a folder")).expect("its folder");
-        fs::write(&foliage, GROVE).expect("the grove");
+        fs::write(&foliage, text).expect("the grove");
         let id = AssetId::from_text(FOLIAGE_ID);
         let sidecar = sapphire_document::identity::sidecar_text(id, None);
         fs::write(sapphire_document::identity::sidecar_path(&foliage), sidecar).expect("its sidecar");
         let cook = dir.join("cook");
         fs::create_dir_all(&cook).expect("the cook's folder");
-        Self { root, cook, foliage }
+        Self { root, cook, foliage, instance: None }
     }
 
     /// Each cell's set as the grove on disk places it, with the tiles its document names, by cell.
@@ -99,22 +111,47 @@ impl Grove {
             .keys()
             .map(|cell| CookedScatterCell { coord: [cell.x, cell.z], scatter: Self::set_id(*cell) })
             .collect();
-        let document = sapphire_zone::ZoneDocument::from_ron(
+        let instances = self.instance.map_or_else(String::new, |(mesh, [x, y, z])| {
+            format!(r#"instances: [(id: "rock", mesh: "{mesh}", at: ({x:?}, {y:?}, {z:?}))],"#)
+        });
+        let document = sapphire_zone::ZoneDocument::from_ron(&format!(
             r#"(type: "sapphire::zone::ZoneDocument", version: 2, data: (
                 grid: (cell_size: 32.0),
                 spawners: [(name: "start", position: (1.0, 0.0, 1.0), spawns: "player")],
-            ))"#,
-        )
+                {instances}
+            ))"#
+        ))
         .expect("parses");
-        let mut zone = document.cook(sapphire_zone::ZoneGeometry::default()).expect("cooks");
+        let mut geometry = sapphire_zone::ZoneGeometry::default();
+        if let Some((_, at)) = self.instance {
+            let bounds =
+                sapphire_zone::Bounds { min: at.map(|value| value - 1.0), max: at.map(|value| value + 1.0) };
+            geometry.instances.push(bounds);
+        }
+        let mut zone = document.cook(geometry).expect("cooks");
         let foliage = AssetId::from_text(FOLIAGE_ID);
         zone.presentation.foliage = Some(CookedZoneFoliage { foliage, cells: cells.clone() });
         let encode = |id, kind, bytes: &[u8]| {
             PackAsset::encode(id, kind, Codec::None, bytes, Vec::new(), 1).expect("encoded")
         };
-        let mut assets = vec![encode(ZONE, AssetKind::Zone, &zone.to_cooked().expect("cooked"))];
+        let text = fs::read_to_string(&self.foliage).expect("the grove");
+        let kinds = FoliageDocument::from_ron(&text).expect("it reads").cook(foliage);
+        let mut assets = vec![
+            encode(ZONE, AssetKind::Zone, &zone.to_cooked().expect("cooked")),
+            encode(foliage, AssetKind::Foliage, &kinds.to_cooked().expect("cooked")),
+        ];
         for (cell, bytes) in &sets {
             assets.push(encode(Self::set_id(*cell), AssetKind::Scatter, bytes));
+        }
+        if let Some((mesh, _)) = self.instance {
+            let kinds = [
+                "2b0f0d43-6d4e-4b59-9b1f-5f3c6f0b8e21",
+                "8f5a7c1e-0c3d-4e1b-a2f6-3d9e4b7c5a10",
+                "4d2c6b8a-1e3f-4a5b-9c7d-0e1f2a3b4c5d",
+            ];
+            for id in kinds.into_iter().map(AssetId::from_text).chain([mesh]) {
+                assets.push(encode(id, AssetKind::Mesh, &square()));
+            }
         }
         let pack = write_pack(assets).expect("a pack");
         let staged = self.cook.join("grove.spack.new");
@@ -181,4 +218,34 @@ pub fn plan_of(grove: &Grove, cell: CellCoord, size: u32) -> Plan {
 pub fn tiles_of(text: &str) -> Vec<([i32; 2], AssetId)> {
     let document = FoliageDocument::from_ron(text).expect("it reads");
     document.strokes.iter().map(|entry| (entry.cell, entry.tile)).collect()
+}
+
+/// A 1 m square with the default material embedded: a mesh a streamer can load with nothing else.
+fn square() -> Vec<u8> {
+    use sapphire_assets::material::{AnimeCharacterMaterial, Material};
+    use sapphire_assets::mesh::{
+        MaterialSlot, Mesh, PositionFormat, Submesh, VERTEX_COLOR_NEUTRAL, Vertex, VertexFlags,
+    };
+    use sapphire_assets::texture::Swizzle;
+    let vertices: Vec<Vertex> = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]]
+        .into_iter()
+        .map(|[u, v]| Vertex {
+            position: [u, 0.0, v],
+            normal: [0.0, 1.0, 0.0],
+            outline_normal: [0.0, 1.0, 0.0],
+            uv: [u, v],
+            color: VERTEX_COLOR_NEUTRAL,
+            flags: VertexFlags::NONE,
+        })
+        .collect();
+    let indices = vec![0, 2, 1, 1, 2, 3];
+    let submeshes = vec![Submesh { first_index: 0, index_count: 6, material: 0 }];
+    let document = AnimeCharacterMaterial::default();
+    let swizzles = [Swizzle::IDENTITY; AnimeCharacterMaterial::TEXTURE_SLOTS.len()];
+    let material = Material::from_document(&document, &swizzles).expect("the default material is valid");
+    let slot = MaterialSlot::embedded("ground", material);
+    Mesh::from_vertices(&vertices, indices, submeshes, vec![slot], PositionFormat::Float32)
+        .to_cooked()
+        .expect("a square cooks")
+        .into_vec()
 }

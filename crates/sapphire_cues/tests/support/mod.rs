@@ -91,10 +91,14 @@ fn player(name: &str) -> Player {
 impl Fight {
     /// `tests/replays/<name>.sreplay`, under the shipped table with the cue documents it names.
     pub fn new(name: &str) -> Self {
-        let table = sapphire_cues::default_table();
+        Self::with_table(name, &sapphire_cues::default_table())
+    }
+
+    /// `tests/replays/<name>.sreplay`, under `table` with the shipped cue documents.
+    pub fn with_table(name: &str, table: &sapphire_cues::CueTable) -> Self {
         let (effects, presets) = (VfxLibrary::default_effects(), ScreenLibrary::default_effects());
         let tuning = CameraTuning::default_tuning();
-        let cues = CueDispatcher::new(&table, &effects, &presets, &tuning).expect("resolves");
+        let cues = CueDispatcher::new(table, &effects, &presets, &tuning).expect("resolves");
         let mut audio = AudioSystem::new(MockBackend::new());
         load_cue_documents(&mut audio);
         audio.backend_mut().reserve_calls(1 << 14);

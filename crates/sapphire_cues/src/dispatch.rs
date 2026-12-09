@@ -502,6 +502,16 @@ impl CueDispatcher {
                     }
                     _ => stand.map(|stand| Placement::at(stand.feet)),
                 };
+                // Where its beams reach (M6 N6): the blow's other end, where it lands, or from where it lands, the
+                // middle of the one who struck it. A cue without a hit knows no other end.
+                let target = hit.and_then(|hit| match effect.at {
+                    EffectPlace::Hit => (step.stand_of)(actor).map(|stand| stand.feet.lerp(stand.crown, 0.5)),
+                    _ => Some(hit.point),
+                });
+                let placement = placement.map(|placement| match target {
+                    Some(target) => placement.with_target(target),
+                    None => placement,
+                });
                 let owner = match effect.clock {
                     EffectOwner::World => OwnerId::WORLD,
                     EffectOwner::Subject => owner_of(subject),

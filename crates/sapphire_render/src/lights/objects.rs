@@ -31,7 +31,7 @@ pub(crate) const LIGHTS_PER_OBJECT: u32 = 4;
 
 /// One instance's list as the GPU reads it.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod, Zeroable)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Pod, Zeroable)]
 pub(crate) struct ObjectLightList {
     count: u32,
     /// Two 16-bit light indices per word, low half first.
@@ -43,7 +43,7 @@ pub(crate) const LIST_BYTES: u64 = size_of::<ObjectLightList>() as u64;
 
 impl ObjectLightList {
     /// A list of `lights`, at most four indices below 2¹⁶.
-    fn new(lights: &[u32]) -> Self {
+    pub(super) fn new(lights: &[u32]) -> Self {
         debug_assert!(lights.len() <= LIGHTS_PER_OBJECT as usize);
         let mut indices = [0; 2];
         for (position, &light) in lights.iter().enumerate() {
@@ -51,6 +51,11 @@ impl ObjectLightList {
             indices[position / 2] |= light << (16 * (position % 2));
         }
         Self { count: lights.len() as u32, indices }
+    }
+
+    /// Whether it holds no light.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.count == 0
     }
 
     /// The listed light indices.
@@ -209,6 +214,16 @@ impl ObjectLists {
         }
     }
 
+    /// Writes the lists of `slots` again with the next flush, changed or not: the foliage field's lists
+    /// were there (M6 G2d).
+    pub(crate) fn rewrite(&mut self, slots: std::ops::Range<u32>) {
+        for slot in slots.filter(|&slot| (slot as usize) < self.lists.len()) {
+            if !std::mem::replace(&mut self.queued[slot as usize], true) {
+                self.dirty.push(slot);
+            }
+        }
+    }
+
     /// Hands each run of consecutive changed lists to `write` (first slot, lists), then marks
     /// them uploaded.
     pub(crate) fn flush(&mut self, mut write: impl FnMut(u32, &[ObjectLightList])) {
@@ -275,6 +290,20 @@ mod tests {
         let grazing = influence(&past(0.55), &UNIT);
         assert!(grazing > 0.1 && grazing < aimed * 0.9, "{grazing}");
         assert_eq!(influence(&past(0.7), &UNIT), 0.0);
+    }
+
+    #[test]
+    fn a_rewrite_queues_the_slots_it_is_given_once() {
+        // M6 G2d: slots the foliage field's lists were in are written again with their own lists.
+        let one = ObjectLightList::new(&[1]);
+        let mut lists = ObjectLists { lists: vec![one; 4], queued: vec![false; 4], ..ObjectLists::default() };
+        lists.rewrite(1..3);
+        lists.rewrite(2..6);
+        let mut written = Vec::new();
+        lists.flush(|first, run| written.push((first, run.to_vec())));
+        assert_eq!(written, [(1, vec![one; 3])], "slots 1 to 3, each once; none past the lists");
+        lists.flush(|first, run| written.push((first, run.to_vec())));
+        assert_eq!(written.len(), 1, "and not again");
     }
 
     #[test]

@@ -28,8 +28,9 @@ use sapphire_render::texture::GpuTexture;
 use sapphire_render::{
     AmbientLight, BloomParams, CameraData, ColorGrade, DirectionalLight, FieldChunk, FieldInstance,
     FieldKind, FieldSettings, Fog, FogLayer, FoliageSettings, FramePacketRing, HeightFog, InstanceId,
-    MaterialHandle, MeshHandle, MeshInstance, Msaa, PostParams, PrepassTargets, RenderError, RenderSettings,
-    Renderer, ShadowSettings, SkyGradient, ToneCurve, ViewData, Vignette, Wind, WindField, WindVolume,
+    LightKind, LocalLight, MaterialHandle, MeshHandle, MeshInstance, Msaa, PostParams, PrepassTargets,
+    RenderError, RenderSettings, Renderer, ShadowSettings, SkyGradient, ToneCurve, ViewData, Vignette, Wind,
+    WindField, WindVolume,
 };
 use sapphire_rhi::{GpuContext, GpuContextDesc, GpuInstance, GpuInstanceDesc, wgpu};
 
@@ -248,6 +249,8 @@ struct Harness {
     time_seconds: f64,
     added: Vec<MeshInstance>,
     next_id: u64,
+    /// Copied into every packet (M6 G2d's spot and local lights).
+    lights: Vec<LocalLight>,
 }
 
 impl Harness {
@@ -280,6 +283,7 @@ impl Harness {
             time_seconds: 0.0,
             added: Vec::new(),
             next_id: 0,
+            lights: Vec::new(),
         }
     }
 
@@ -339,6 +343,7 @@ impl Harness {
         packet.shadow_tint = self.shadow_tint;
         packet.post = passthrough();
         packet.instances.changed.append(&mut self.added);
+        packet.lights.extend_from_slice(&self.lights);
         self.renderer.prepare(&self.gpu, self.packets.current());
     }
 
@@ -1416,4 +1421,212 @@ fn a_tier_change_builds_the_field_in_its_own_build_and_keeps_its_plants() {
     let stats = harness.renderer.stats();
     assert!(stats.foliage_field.draws > 0, "the plants stay: {:?}", stats.foliage_field);
     assert_eq!(stats.pipelines.first_use_builds, builds, "the new tier's first frame builds nothing");
+}
+
+/// The plant of [`plant`] as field plants by a lamp at night (M6 G2d): no sun, a spot 3 m over the origin
+/// pointing straight down with a 25° cone that casts a shadow, onto lit ground seen from the front and
+/// above; each of `roots` a cell of its own of one plant, its kind casting or not. The frames and the
+/// counters of the second and third frames, after the first's tile.
+fn field_under_a_lamp(roots: &[Vec3], casts_shadows: bool) -> [(Frame, sapphire_render::RenderStats); 2] {
+    let settings = RenderSettings {
+        msaa: Msaa::Off,
+        temporal: false,
+        shadows: Some(ShadowSettings::default()),
+        ..RenderSettings::default()
+    };
+    let mut harness = Harness::new(settings);
+    harness.sun.intensity = 0.0;
+    harness.camera =
+        CameraData::look_at(Vec3::new(0.0, 2.4, 3.2), Vec3::new(0.0, 0.2, 0.0), Vec3::Y, 0.9, 1.0, 0.05);
+    harness.lights.push(LocalLight {
+        position: Vec3::new(0.0, 3.0, 0.0),
+        color: Vec3::ONE,
+        intensity: 1.0,
+        range: 10.0,
+        kind: LightKind::Spot {
+            direction: Vec3::NEG_Y,
+            inner_angle: 20f32.to_radians(),
+            outer_angle: 25f32.to_radians(),
+            shadow: true,
+        },
+    });
+    let plant = plant(&mut harness);
+    harness
+        .renderer
+        .set_field_kinds(&[FieldKind { mesh: plant, casts_shadows, ring_grass: false }])
+        .expect("kinds");
+    for (cell, &root) in roots.iter().enumerate() {
+        let plants = [FieldInstance::new(root, 0, 255, 0, 0)];
+        let chunk = FieldChunk { kind: 0, roots_min: root, roots_max: root, instances: &plants };
+        harness.renderer.place_field_cell([cell as i32, 0], &[chunk]).expect("a cell");
+    }
+    let ground = EnvironmentMaterial {
+        base_color: [0.6, 0.6, 0.6, 1.0],
+        specular_clamp: 0.0,
+        wrap: 0.0,
+        terminator: Terminator { width: 0.0, growth: 0.0, band: None },
+        distance: DistanceStylization { start: 0.0, end: 0.0, desaturation: 0.0 },
+        ..EnvironmentMaterial::default()
+    };
+    let ground = harness.material(&ground, &[]);
+    let floor = harness.mesh(&mesh(vec![square(Vec3::ZERO, Vec3::Y, Vec3::X, 3.0)], None), &[ground]);
+    harness.add(floor, Mat4::IDENTITY);
+    harness.render();
+    std::array::from_fn(|_| {
+        let frame = harness.render();
+        (frame, harness.renderer.stats())
+    })
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn a_field_plant_by_a_casting_spot_shadows_the_ground_in_its_tile() {
+    // One plant under the lamp, inside its tile's view, and one 6 m off its axis, outside it.
+    let (under, aside) = (Vec3::new(0.2, 0.0, 0.3), Vec3::new(6.0, 0.0, 0.0));
+    let [(casting, stats), (kept, kept_stats)] = field_under_a_lamp(&[under, aside], true);
+    let counters = stats.foliage_field;
+    assert_eq!(stats.shadows.spot_tiles, 1, "{:?}", stats.shadows);
+    assert_eq!(counters.spot_chunks, 1, "only the plant under the lamp casts into its tile: {counters:?}");
+    assert_eq!(counters.spot_draws, 2, "bark and leaves: {counters:?}");
+    // Still plants and a still lamp: the next frame keeps the tile, and draws the same.
+    assert_eq!(kept_stats.shadows.spot_tiles_drawn, 0, "{:?}", kept_stats.shadows);
+    assert_eq!(kept_stats.foliage_field.spot_draws, 0, "{:?}", kept_stats.foliage_field);
+    assert!(casting.pixels == kept.pixels, "a kept tile shades as it was drawn");
+    // Against the same plants of a kind that casts nothing: the lamp's light on the ground is blocked
+    // under the near plant, and nowhere is the casting frame brighter.
+    let [(open, open_stats), _] = field_under_a_lamp(&[under, aside], false);
+    assert_eq!(open_stats.foliage_field.spot_chunks, 0, "{:?}", open_stats.foliage_field);
+    let pixels = || (0..SIDE).flat_map(|y| (0..SIDE).map(move |x| (x, y)));
+    let lit = pixels().filter(|&(x, y)| open.linear(x, y).x > 0.05).count();
+    let shadowed = pixels()
+        .filter(|&(x, y)| open.linear(x, y).x > 0.05 && casting.linear(x, y).x < 0.5 * open.linear(x, y).x)
+        .count();
+    let brighter = pixels().filter(|&(x, y)| casting.linear(x, y).x > open.linear(x, y).x + 0.01).count();
+    eprintln!("lit {lit}, shadowed by the plant {shadowed}, brighter {brighter}");
+    assert!(lit > 1_000, "the lamp lights the ground: {lit} pixels");
+    assert!(shadowed > 100, "the plant under the lamp shades the ground: {shadowed} pixels");
+    assert_eq!(brighter, 0, "a shadow only takes light away");
+    // The plant aside alone: its tile holds nothing of it (outside the camera's view too, so no pixel says so).
+    let [(_, aside_stats), _] = field_under_a_lamp(&[aside], true);
+    assert_eq!(aside_stats.foliage_field.spot_chunks, 0, "{:?}", aside_stats.foliage_field);
+}
+
+/// The two plants of [`plants_on_ground`] on a floor, as field plants (`Some(true)`), entities (`Some(false)`) or
+/// none, at night on the per-object light path (the phones', M6 G2d), by a warm point lamp beside them or with
+/// none; no shadows. The floor is an instance, so the field's lists sit after an instance's. The second frame.
+fn plants_by_a_lamp(field: Option<bool>, lamp: bool) -> (Frame, sapphire_render::RenderStats) {
+    let settings = RenderSettings {
+        msaa: Msaa::Off,
+        temporal: false,
+        shadows: None,
+        light_path: sapphire_render::LightPath::PerObject,
+        ..RenderSettings::default()
+    };
+    let mut harness = Harness::new(settings);
+    harness.sun.intensity = 0.0;
+    harness.camera =
+        CameraData::look_at(Vec3::new(0.0, 1.6, 3.2), Vec3::new(0.0, 0.4, 0.0), Vec3::Y, 0.9, 1.0, 0.05);
+    if lamp {
+        harness.lights.push(LocalLight {
+            position: Vec3::new(0.3, 1.2, 1.0),
+            color: Vec3::new(1.0, 0.8, 0.6),
+            intensity: 2.0,
+            range: 6.0,
+            kind: LightKind::Point,
+        });
+    }
+    let ground = harness.material(&EnvironmentMaterial::default(), &[]);
+    let floor = harness.mesh(&mesh(vec![square(Vec3::ZERO, Vec3::Y, Vec3::X, 3.0)], None), &[ground]);
+    harness.add(floor, Mat4::IDENTITY);
+    let plant = plant(&mut harness);
+    let roots = [Vec3::new(-0.6, 0.0, 0.0), Vec3::new(0.5, 0.0, -0.4)];
+    if field == Some(true) {
+        harness
+            .renderer
+            .set_field_kinds(&[FieldKind { mesh: plant, casts_shadows: true, ring_grass: false }])
+            .expect("kinds");
+        let plants: Vec<FieldInstance> =
+            roots.iter().map(|&root| FieldInstance::new(root, 0, 255, 0, 0)).collect();
+        let chunk = FieldChunk {
+            kind: 0,
+            roots_min: roots[0].min(roots[1]),
+            roots_max: roots[0].max(roots[1]),
+            instances: &plants,
+        };
+        harness.renderer.place_field_cell([0, 0], &[chunk]).expect("a cell");
+    } else if field == Some(false) {
+        for &root in &roots {
+            harness.add(
+                plant,
+                Mat4::from_scale_rotation_translation(Vec3::splat(2.0), glam::Quat::IDENTITY, root),
+            );
+        }
+    }
+    harness.render();
+    let frame = harness.render();
+    (frame, harness.renderer.stats())
+}
+
+/// On the per-object light path a field chunk takes a list of its own (M6 G2d): its plants are lit by the
+/// lamp beside them, as entities of their mesh at their transforms are, pixel for pixel (both lists hold the
+/// one lamp), where before they took no local light.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_field_chunk_takes_its_local_lights_on_the_per_object_path() {
+    let (entities, entity_stats) = plants_by_a_lamp(Some(false), true);
+    let (field, stats) = plants_by_a_lamp(Some(true), true);
+    let (dark, _) = plants_by_a_lamp(Some(true), false);
+    let (floor, _) = plants_by_a_lamp(None, true);
+    assert_eq!(entity_stats.lights.drawn, 1, "{:?}", entity_stats.lights);
+    let counters = stats.foliage_field;
+    assert_eq!(counters.draws, 2, "{counters:?}");
+    assert_eq!(
+        (counters.lights_chosen, counters.light_lists),
+        (0, 2),
+        "kept, and the empty list and the lamp's: {counters:?}"
+    );
+    let pixels = || (0..SIDE).flat_map(|y| (0..SIDE).map(move |x| (x, y)));
+    // On the plants (where the frame isn't the lit floor's alone), brighter than without the lamp.
+    let at = |frame: &Frame, x: u32, y: u32| frame.pixels[(y * SIDE + x) as usize];
+    let lit = pixels()
+        .filter(|&(x, y)| at(&field, x, y) != at(&floor, x, y))
+        .filter(|&(x, y)| field.linear(x, y).x > dark.linear(x, y).x + 0.02)
+        .count();
+    assert!(lit > 500, "the lamp lights the plants: {lit} pixels");
+    let differing: Vec<(u32, u32)> = pixels()
+        .filter(|&(x, y)| entities.pixels[(y * SIDE + x) as usize] != field.pixels[(y * SIDE + x) as usize])
+        .collect();
+    assert!(differing.is_empty(), "{} pixels differ, first at {:?}", differing.len(), differing.first());
+}
+
+/// The field's draws join the texture coverage (M6 G2d): a field plant near the camera asks for its card's
+/// texture at a finer level than the same plant far off, and a frame without the field's plants asks for it not
+/// at all.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_near_field_plant_asks_for_finer_levels_of_its_texture() {
+    let wanted = |root: Option<Vec3>| {
+        let mut harness = Harness::exact();
+        harness.camera =
+            CameraData::look_at(Vec3::new(0.0, 0.6, 3.0), Vec3::new(0.0, 0.6, 0.0), Vec3::Y, 0.9, 1.0, 0.05);
+        let plant = plant(&mut harness);
+        harness
+            .renderer
+            .set_field_kinds(&[FieldKind { mesh: plant, casts_shadows: false, ring_grass: false }])
+            .expect("kinds");
+        if let Some(root) = root {
+            let plants = [FieldInstance::new(root, 0, 127, 0, 0)];
+            let chunk = FieldChunk { kind: 0, roots_min: root, roots_max: root, instances: &plants };
+            harness.renderer.place_field_cell([0, 0], &[chunk]).expect("a cell");
+        }
+        harness.render();
+        harness.renderer.estimate_texture_coverage();
+        let coverage = harness.renderer.texture_coverage();
+        coverage.textures.iter().find(|entry| entry.texture == id(CARD)).map(|entry| entry.uv_per_pixel)
+    };
+    let near = wanted(Some(Vec3::new(0.0, 0.0, 1.5))).expect("the near plant's card is read");
+    let far = wanted(Some(Vec3::new(0.0, 0.0, -20.0))).expect("the far plant's card is read");
+    eprintln!("uv per pixel: near {near}, far {far}");
+    assert!(near > 0.0 && near * 4.0 < far, "near {near} against far {far}: at least two levels finer");
+    assert_eq!(wanted(None), None, "no plant, no read");
 }

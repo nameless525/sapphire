@@ -77,6 +77,8 @@ fn frame(camera: &CameraData, settings: FieldSettings) -> CullFrame<'static> {
         settings,
         cut: false,
         cascades: [None; MAX_CASCADES],
+        spots: [None; MAX_SPOT_SHADOWS],
+        lights: None,
     }
 }
 
@@ -371,4 +373,140 @@ fn a_frame_lays_the_plants_out_once_and_only_casting_plants_stale_the_cascades()
     assert!(!lists.place([0, 0], &[]).unwrap());
     assert_eq!(lists.remove([1, 0]), Some(true));
     assert_eq!(lists.remove([1, 0]), None);
+}
+
+/// A spot 5 m over the origin pointing straight down, its tile's view 60° across and 10 m deep.
+fn spot_fit() -> SpotFit {
+    SpotFit {
+        position: Vec3::new(0.0, 5.0, 0.0),
+        direction: Vec3::NEG_Y,
+        tangent: 30f32.to_radians().tan(),
+        far: 10.0,
+        resolution: 512,
+    }
+}
+
+#[test]
+fn a_spot_tile_knows_its_field_casters_by_their_cells_placings_levels_and_textures() {
+    // M6 G2d: the signature the shadow plan folds into the tile's, of the casting chunks its view holds.
+    let mut lists = lists(&[true, false], vec![kind(2), kind(1)]);
+    lists.cast_reach = vec![Some((1.0, false)), None];
+    let (under, aside) = (chunk_plants(-1.0, 0.0, 2), chunk_plants(40.0, 0.0, 2));
+    lists.place([0, 0], &[chunk(0, &under), chunk(1, &under)]).unwrap();
+    lists.place([5, 0], &[chunk(0, &aside)]).unwrap();
+    let fit = spot_fit();
+    let (first, windy) = lists.spot_casters(&fit);
+    assert!(first != 0 && !windy);
+    assert_eq!(lists.spot_casters(&fit).0, first, "nothing changed");
+    // The same plants placed again are another placing: the tile is drawn again.
+    lists.place([0, 0], &[chunk(0, &under), chunk(1, &under)]).unwrap();
+    let placed = lists.spot_casters(&fit).0;
+    assert_ne!(placed, first);
+    // A chunk casting at another level, and a texture its kind reads turning, each change it.
+    lists.cells.get_mut(&[0, 0]).unwrap().chunks[0].cast = Some(1);
+    let level = lists.spot_casters(&fit).0;
+    assert_ne!(level, placed);
+    lists.texture_turns += 1;
+    assert_ne!(lists.spot_casters(&fit).0, level);
+    // A casting kind in the wind draws the tile every frame.
+    lists.cast_reach[0] = Some((1.0, true));
+    assert!(lists.spot_casters(&fit).1);
+    // The cell under the lamp gone: the one aside is outside the tile's view, and the kind that casts
+    // nothing is never signed.
+    lists.remove([0, 0]);
+    assert_eq!(lists.spot_casters(&fit), (0, false));
+    lists.place([0, 0], &[chunk(1, &under)]).unwrap();
+    assert_eq!(lists.spot_casters(&fit), (0, false));
+}
+
+#[test]
+fn a_spot_tile_lists_the_casting_chunks_its_view_holds() {
+    let mut lists = lists(&[true, false], vec![kind(2), kind(1)]);
+    let (under, aside) = (chunk_plants(-1.0, 0.0, 2), chunk_plants(40.0, 0.0, 2));
+    lists.place([0, 0], &[chunk(0, &under), chunk(1, &under)]).unwrap();
+    lists.place([5, 0], &[chunk(0, &aside)]).unwrap();
+    let camera = camera();
+    let mut spots = [None; MAX_SPOT_SHADOWS];
+    spots[1] = Some(spot_fit());
+    cull(&mut lists, &CullFrame { spots, ..frame(&camera, FieldSettings::default()) });
+    assert_eq!(lists.stats.spot_chunks, 1, "the casting chunk under the lamp: {:?}", lists.stats);
+    assert!(lists.spots[0].is_empty() && lists.spots[1].len() == 1, "{:?}", lists.spots);
+    let draw = &lists.draws[lists.spots[1].start];
+    assert_eq!((draw.plants, draw.level), (2, 0), "at the level it casts at in the cascades");
+}
+
+#[test]
+fn each_chunk_drawn_takes_its_lights_and_runs_part_where_their_lists_differ() {
+    // M6 G2d, the per-object path: a lamp by the first of three chunks in a cell, the other two out of its
+    // reach and next to each other in the plant buffer.
+    let mut lists = lists(&[true], vec![kind(1)]);
+    let rows = [chunk_plants(-1.0, -10.0, 2), chunk_plants(-1.0, -20.0, 2), chunk_plants(-1.0, -22.0, 2)];
+    lists.place([0, 0], &[chunk(0, &rows[0]), chunk(0, &rows[1]), chunk(0, &rows[2])]).unwrap();
+    let lamp = crate::LocalLight {
+        position: Vec3::new(0.0, 1.0, -10.0),
+        color: Vec3::ONE,
+        intensity: 1.0,
+        range: 3.0,
+        kind: crate::LightKind::Point,
+    };
+    let lamps = [crate::lights::GpuLight::new(&lamp).expect("a light")];
+    let lit = |changed: bool, room: u32| FieldLights { lights: &lamps, changed, base: 100, room };
+    let camera = camera();
+    let runs =
+        |lists: &FieldLists| -> Vec<[u32; 2]> { lists.runs.iter().map(|run| [run[1], run[2]]).collect() };
+
+    cull(&mut lists, &CullFrame { lights: Some(lit(true, 8)), ..frame(&camera, FieldSettings::default()) });
+    assert_eq!((lists.stats.lights_chosen, lists.stats.light_lists), (3, 2), "{:?}", lists.stats);
+    let listed: Vec<Vec<u32>> = lists.light_lists.iter().map(ObjectLightList::lights).collect();
+    assert_eq!(listed, [vec![], vec![0]], "the empty list first, then the lamp's");
+    assert_eq!(runs(&lists), [[0, 101], [2, 100]], "the lamp's chunk alone, the other two merged");
+    // Each chunk's list is the one an instance over its plants' bounds would take.
+    let reach = lists.resolved[0].reach;
+    for chunk in &lists.cells[&[0, 0]].chunks {
+        let sphere = box_sphere(chunk.roots.0 - reach, chunk.roots.1 + reach);
+        assert_eq!(chunk.lights, choose_lights(&lamps, &sphere));
+    }
+
+    // The same lights: nothing chosen again, the same lists.
+    cull(&mut lists, &CullFrame { lights: Some(lit(false, 8)), ..frame(&camera, FieldSettings::default()) });
+    assert_eq!((lists.stats.lights_chosen, lists.stats.light_lists), (0, 2));
+    assert_eq!(runs(&lists), [[0, 101], [2, 100]]);
+
+    // No room past the empty list: the lamp's chunk is lit by none, counted, and the three merge.
+    cull(&mut lists, &CullFrame { lights: Some(lit(false, 1)), ..frame(&camera, FieldSettings::default()) });
+    assert_eq!((lists.stats.light_lists, lists.stats.light_lists_over_room), (1, 1));
+    assert_eq!(runs(&lists), [[0, 100]]);
+
+    // The clustered path: every run 0, as before.
+    cull(&mut lists, &frame(&camera, FieldSettings::default()));
+    assert_eq!((lists.stats.lights_chosen, lists.stats.light_lists), (0, 0));
+    assert_eq!(runs(&lists), [[0, 0]]);
+}
+
+#[test]
+fn a_chunk_takes_the_four_lights_most_influential_on_it() {
+    // M6 G2d: six lamps at one chunk, of six brightnesses out of order: it takes the four brightest, as an
+    // instance over its plants would.
+    let mut lists = lists(&[true], vec![kind(1)]);
+    let row = chunk_plants(-1.0, -10.0, 2);
+    lists.place([0, 0], &[chunk(0, &row)]).unwrap();
+    let lamps: Vec<_> = [3.0, 6.0, 1.0, 5.0, 2.0, 4.0]
+        .into_iter()
+        .map(|intensity| {
+            let lamp = crate::LocalLight {
+                position: Vec3::new(0.0, 1.0, -10.0),
+                color: Vec3::ONE,
+                intensity,
+                range: 8.0,
+                kind: crate::LightKind::Point,
+            };
+            crate::lights::GpuLight::new(&lamp).expect("a light")
+        })
+        .collect();
+    let camera = camera();
+    let lit = FieldLights { lights: &lamps, changed: true, base: 0, room: 4 };
+    cull(&mut lists, &CullFrame { lights: Some(lit), ..frame(&camera, FieldSettings::default()) });
+    let mut taken = lists.cells[&[0, 0]].chunks[0].lights.lights();
+    taken.sort_unstable();
+    assert_eq!(taken, [0, 1, 3, 5], "the four brightest of six (3, 6, 5 and 4)");
 }

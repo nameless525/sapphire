@@ -81,6 +81,7 @@ use crate::{CameraData, FramePacket, LightKind, LocalLight, MeshHandle, RenderSe
 use capsule_bins::CapsuleBins;
 use clusters::{ClusterPass, ClusterPipelines};
 use objects::{LIGHTS_PER_OBJECT, LIST_BYTES, ObjectLists};
+pub(crate) use objects::{ObjectLightList, choose as choose_lights};
 
 /// The most local lights any frame can draw, whatever
 /// [`RenderSettings::max_lights`](crate::RenderSettings::max_lights) says: the cluster pass
@@ -254,6 +255,86 @@ pub(crate) struct Lights {
     warned: bool,
     /// The characters' capsules by cluster (M5 L18), over the clusters' grid on every tier.
     capsule_bins: CapsuleBins,
+    /// `packed` differs from `previous`.
+    changed: bool,
+    /// The foliage field's lists on the per-object path (M6 G2d), after the instances'.
+    field: FieldListRoom,
+}
+
+/// The foliage field's lists on the per-object path (M6 G2d): its chunks have no instance slot, so the
+/// lists they take go in the list buffer after the instances', each distinct list once.
+#[derive(Debug, Default)]
+struct FieldListRoom {
+    /// The list the field's first goes at this frame, and how many lists it has room for.
+    base: u32,
+    room: u32,
+    /// Its lists, as given; the base they were last written at; and what of the buffer still holds them, which
+    /// the instances' slots take back as they grow.
+    lists: Vec<ObjectLightList>,
+    sent_at: Option<u32>,
+    written: std::ops::Range<u32>,
+    /// `lists` aren't in the buffer at `base`.
+    unsent: bool,
+}
+
+impl FieldListRoom {
+    /// How many lists the field has room for after `listed` instance slots, of the `asked` it may write, within
+    /// the buffer's `limit`. With no room left, its chunks name a list the buffer doesn't hold; but the
+    /// instances' own buffer is full long before this one (a list is a sixteenth of an instance's bytes).
+    fn room(asked: u32, listed: u32, limit: u32) -> u32 {
+        asked.min(limit.saturating_sub(listed))
+    }
+
+    /// Puts the field's lists after `listed` instance slots this frame, with `room` for them. Returns the slots
+    /// that grew over what the field last wrote, for the instances' own lists to be written there again: each
+    /// slot once, as what's left of the field's is only what's past them.
+    fn place(&mut self, listed: u32, room: u32) -> std::ops::Range<u32> {
+        let over = self.written.start..self.written.end.min(listed);
+        if !over.is_empty() {
+            self.written.start = self.written.start.max(listed);
+            self.written.end = self.written.end.max(self.written.start);
+        }
+        (self.base, self.room) = (listed, room);
+        over
+    }
+
+    /// The field's lists this frame, at most its room: sent when they or their base changed.
+    fn set(&mut self, lists: &[ObjectLightList]) {
+        let lists = &lists[..lists.len().min(self.room as usize)];
+        if lists.is_empty() {
+            return;
+        }
+        if self.sent_at != Some(self.base) || self.lists != lists {
+            self.lists.clear();
+            self.lists.extend_from_slice(lists);
+            self.unsent = true;
+        }
+    }
+
+    /// What to write, if anything: the byte offset of the field's lists in the list buffer, and the lists.
+    fn take_upload(&mut self) -> Option<(u64, &[ObjectLightList])> {
+        if !std::mem::take(&mut self.unsent) {
+            return None;
+        }
+        self.sent_at = Some(self.base);
+        // Fewer lists than last time at the same base leave the old tail in the buffer: still the field's, for
+        // slots that grow over it to take back. `place` keeps `written.start` at or past the base, and the base
+        // never moves down (the instances' slots only grow, and the buffer's size is fixed), so a non-empty
+        // `written` starts at the base and dropping its old start loses nothing.
+        self.written = self.base..self.written.end.max(self.base + self.lists.len() as u32);
+        Some((u64::from(self.base) * LIST_BYTES, &self.lists))
+    }
+}
+
+/// What the foliage field chooses its chunks' lists by on the per-object path (M6 G2d,
+/// [`Lights::field_lights`]): the frame's lights, whether they changed since the frame before, and
+/// where its lists go in the list buffer, the first of them at `base`, at most `room` of them.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FieldLights<'a> {
+    pub lights: &'a [GpuLight],
+    pub changed: bool,
+    pub base: u32,
+    pub room: u32,
 }
 
 impl Lights {
@@ -323,6 +404,8 @@ impl Lights {
             stats: LightStats::default(),
             warned: false,
             capsule_bins: CapsuleBins::new(device, settings.capsule_bins),
+            changed: false,
+            field: FieldListRoom::default(),
         }
     }
 
@@ -347,7 +430,8 @@ impl Lights {
     /// Culls, caps and packs the packet's lights for its main view, each spot that casts a shadow
     /// with its tile (`spot_tiles`: a light's index in the packet and its tile, M5 L16), and on the
     /// per-object path chooses the lists that need it (`slots` already has the packet's instance
-    /// deltas applied), with the bounds of `meshes`. Returns `true` when the list buffer was
+    /// deltas applied), with the bounds of `meshes`, and makes room after them for `field_lists` of the
+    /// foliage field's (M6 G2d, [`Self::field_lights`]). Returns `true` when the list buffer was
     /// replaced, so bind groups that use it must be rebuilt.
     pub(crate) fn prepare(
         &mut self,
@@ -356,9 +440,11 @@ impl Lights {
         spot_tiles: &[(u32, u8)],
         slots: &InstanceSlots,
         meshes: &[MeshRecord],
+        field_lists: u32,
     ) -> bool {
         profiling::scope!("Lights::prepare");
         self.bin = false;
+        self.field.room = 0;
         let Some(view) = packet.main_view() else {
             // Nothing draws, so nothing is listed; the next frame with a view lists everything.
             self.objects.invalidate();
@@ -379,6 +465,7 @@ impl Lights {
         }
         let changed = self.packed != self.previous;
         self.unsent |= changed;
+        self.changed = changed;
 
         let drawn = self.packed.len() as u32;
         let (mut replaced, mut lists_over_limit) = (false, 0);
@@ -401,12 +488,19 @@ impl Lights {
                     );
                 }
                 let listed = (slots.len() as u64).min(u64::from(limit));
+                // The foliage field's after them, as many as it may write, within the limit (M6 G2d).
+                let room = u64::from(FieldListRoom::room(field_lists, listed as u32, limit));
                 // The old buffer holds every list uploaded so far: a GPU copy keeps them.
                 let uploaded = self.lists.buffer().size();
-                replaced = self.lists.reserve(device, queue, listed * LIST_BYTES, uploaded);
+                replaced = self.lists.reserve(device, queue, (listed + room) * LIST_BYTES, uploaded);
                 let bounds = |mesh: MeshHandle| meshes.get(mesh.index()).map(|record| record.bounds);
                 let changed_instances = &packet.instances.changed;
                 self.objects.update(&self.packed, changed, slots, changed_instances, limit, bounds);
+                // Slots that grew over where the field's lists were are written again with their own.
+                let over = self.field.place(listed as u32, room as u32);
+                if !over.is_empty() {
+                    self.objects.rewrite(over);
+                }
                 ListMode::Objects
             }
         };
@@ -425,6 +519,23 @@ impl Lights {
             lists_over_limit,
         };
         replaced
+    }
+
+    /// On the per-object path, with lights to draw, what the foliage field chooses its chunks' lists by
+    /// (M6 G2d); `None` on the clustered path, whose pixels find their lights by cluster.
+    pub(crate) fn field_lights(&self) -> Option<FieldLights<'_>> {
+        (self.uniforms.lights[1] == ListMode::Objects as u32).then_some(FieldLights {
+            lights: &self.packed,
+            changed: self.changed,
+            base: self.field.base,
+            room: self.field.room,
+        })
+    }
+
+    /// The foliage field's lists this frame (M6 G2d), at most the room [`Self::field_lights`] gave: written
+    /// at its base with the frame's uploads when they or the base changed.
+    pub(crate) fn set_field_lists(&mut self, lists: &[ObjectLightList]) {
+        self.field.set(lists);
     }
 
     /// `frame.lights` and `frame.clusters` for the last prepared frame.
@@ -496,10 +607,11 @@ impl Lights {
             ref cluster_pass,
             bin,
             ref capsule_bins,
+            ref mut field,
             ..
         } = *self;
         let upload =
-            LightUpload { packed, unsent, light_buffer, lists: lists.buffer(), objects, capsule_bins };
+            LightUpload { packed, unsent, light_buffer, lists: lists.buffer(), objects, capsule_bins, field };
         let drawn = packed.len() as u32;
         (upload, cluster_pass.as_ref().filter(|_| bin).map(|pass| (pass, drawn)))
     }
@@ -513,13 +625,14 @@ pub(crate) struct LightUpload<'a> {
     lists: &'a wgpu::Buffer,
     objects: &'a mut ObjectLists,
     capsule_bins: &'a CapsuleBins,
+    field: &'a mut FieldListRoom,
 }
 
 impl LightUpload<'_> {
     /// Writes the lights if they changed, the per-object lists that did, and the capsules' masks
     /// on a frame that reads them, through `belt`.
     pub(crate) fn write(self, belt: &mut wgpu::util::StagingBelt, encoder: &mut wgpu::CommandEncoder) {
-        let Self { packed, unsent, light_buffer, lists, objects, capsule_bins } = self;
+        let Self { packed, unsent, light_buffer, lists, objects, capsule_bins, field } = self;
         capsule_bins.upload(belt, encoder);
         if std::mem::take(unsent) {
             buffer::stage(belt, encoder, light_buffer, 0, bytemuck::cast_slice(packed));
@@ -527,6 +640,10 @@ impl LightUpload<'_> {
         objects.flush(|first, written| {
             buffer::stage(belt, encoder, lists, u64::from(first) * LIST_BYTES, bytemuck::cast_slice(written));
         });
+        // The foliage field's, after the instances' (M6 G2d).
+        if let Some((offset, field_lists)) = field.take_upload() {
+            buffer::stage(belt, encoder, lists, offset, bytemuck::cast_slice(field_lists));
+        }
     }
 }
 
@@ -662,6 +779,55 @@ mod tests {
             },
             ..point(Vec3::ZERO, 2.0)
         }
+    }
+
+    #[test]
+    fn the_fields_lists_follow_the_instances_slots_and_give_back_what_they_grow_over() {
+        // M6 G2d: the field's lists go right after the instances' slots, within the buffer's limit.
+        assert_eq!(FieldListRoom::room(8, 10, 100), 8);
+        assert_eq!(FieldListRoom::room(8, 95, 100), 5, "within the limit");
+        assert_eq!(FieldListRoom::room(8, 100, 100), 0);
+        let lists = [ObjectLightList::default(), ObjectLightList::new(&[0]), ObjectLightList::new(&[0, 1])];
+        let mut field = FieldListRoom::default();
+
+        // Ten slots: the three lists at 10, at list 10's bytes.
+        assert!(field.place(10, 8).is_empty());
+        field.set(&lists);
+        let (offset, sent) = field.take_upload().expect("sent");
+        assert_eq!((offset, sent), (10 * LIST_BYTES, &lists[..]));
+        // The same lists at the same base aren't sent again.
+        assert!(field.place(10, 8).is_empty());
+        field.set(&lists);
+        assert!(field.take_upload().is_none());
+
+        // The slots grow to 12, over the field's first two: those two slots are written again with the
+        // instances' own lists, once, and the field's go again, at the new base.
+        assert_eq!(field.place(12, 8), 10..12);
+        field.set(&lists);
+        assert_eq!(field.take_upload().map(|(offset, _)| offset), Some(12 * LIST_BYTES));
+        assert!(field.place(12, 8).is_empty());
+
+        // The slots grow over all of them while the field writes nothing (no chunk drawn): given back once.
+        assert_eq!(field.place(16, 8), 12..15);
+        field.set(&[]);
+        assert!(field.take_upload().is_none());
+        assert!(field.place(16, 8).is_empty(), "never asked for again");
+        assert!(field.place(20, 8).is_empty());
+
+        // Past its room, a frame's lists are cut to it.
+        field.place(20, 2);
+        field.set(&lists);
+        assert_eq!(field.take_upload().map(|(_, sent)| sent.len()), Some(2));
+
+        // Three lists at 20, then one: the two left behind are still the field's, and slots growing over them
+        // write their own there again.
+        field.place(20, 8);
+        field.set(&lists);
+        assert_eq!(field.take_upload().map(|(_, sent)| sent.len()), Some(3));
+        field.place(20, 8);
+        field.set(&lists[..1]);
+        assert_eq!(field.take_upload().map(|(_, sent)| sent.len()), Some(1));
+        assert_eq!(field.place(23, 8), 20..23);
     }
 
     #[test]

@@ -4143,14 +4143,12 @@ impl Pipelines {
         piece: FieldPiece,
     ) -> wgpu::RenderPipeline {
         let (target, modules) = (&self.target, &self.modules);
-        let field = (foliage::override_constant::FIELD, 1.0);
         match piece {
             FieldPiece::Surface(coverage) => {
                 let variant = SurfaceVariant::foliage(coverage);
                 let mut constants = variant.constants();
                 constants.extend(target.shadows.iter().flatten());
                 let (fragment, cull) = foliage_surface(target, coverage, &mut constants);
-                constants.push(field);
                 target.build_with(
                     device,
                     &layouts.surfaces,

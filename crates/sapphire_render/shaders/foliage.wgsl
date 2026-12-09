@@ -102,9 +102,6 @@ override FOLIAGE_TRANSLUCENCY: bool = true;
 // `ambient::override_constant`): a probe grid, read per vertex on the tiers that say so, and the
 // tier's capsule AO and GTAO. Pipelines without them compile to the shader as it was without
 // them.
-// The foliage field's pipelines (M6 G2a, the end of this file): their plants have no instance slot,
-// so on the per-object light path, which lists lights by slot, they take no local lights.
-override FOLIAGE_FIELD: bool = false;
 override AMBIENT_PROBES: bool = false;
 override AMBIENT_PROBES_PER_VERTEX: bool = false;
 override CAPSULE_AO: bool = false;
@@ -140,7 +137,8 @@ struct FoliageVaryings {
     // x: vertex AO; y: the gradient coordinate.
     @location(3) shape: vec2<f32>,
     @location(4) @interpolate(flat) material: u32,
-    // The instance's slot: its light list on the per-object path.
+    // The instance's slot, or a field plant's chunk's list (M6 G2d): its light list on the per-object
+    // path.
     @location(5) @interpolate(flat) instance: u32,
     // The triangle's first vertex (flat interpolation takes the first): a number for its card,
     // which alpha-to-coverage's dither hashes so stacked cards cover different samples. A card's
@@ -444,7 +442,7 @@ fn shade_foliage(in: FoliageVaryings) -> FoliageShade {
     // either way, in uniform control flow.
     let normal_dx = dpdx(n);
     let normal_dy = dpdy(n);
-    if frame.lights.y != LIGHT_LISTS_NONE && !(FOLIAGE_FIELD && frame.lights.y == LIGHT_LISTS_OBJECTS) {
+    if frame.lights.y != LIGHT_LISTS_NONE {
         let list = light_list(in.clip_position, in.instance);
         let local = foliage_local_lights(
             n,
@@ -692,8 +690,10 @@ struct FieldPlant {
 }
 
 @group(2) @binding(3) var<uniform> field_draw: FieldDraw;
-// Each run: x its first plant in `field_plants`, y how many of the draw's plants come before it.
-@group(2) @binding(4) var<storage, read> field_runs: array<vec2<u32>>;
+// Each run: x its first plant in `field_plants`, y how many of the draw's plants come before it, z
+// the light list its plants take on the per-object path (M6 G2d; 0 on the clustered path, which
+// finds a pixel's lights by its cluster).
+@group(2) @binding(4) var<storage, read> field_runs: array<vec4<u32>>;
 @group(2) @binding(5) var<storage, read> field_plants: array<FieldPlant>;
 
 // The draw's record, as an entity's draw record holds it (its instance unused).
@@ -701,9 +701,9 @@ fn field_record() -> DrawRecord {
     return DrawRecord(0u, field_draw.material, field_draw.position_offset, field_draw.position_scale, field_draw.uv_transform);
 }
 
-// The draw's `index`th plant: in the last run starting at or before it, found by halving the
+// The run holding the draw's `index`th plant: the last starting at or before it, found by halving the
 // draw's runs.
-fn field_plant(index: u32) -> FieldPlant {
+fn field_run(index: u32) -> vec4<u32> {
     var low = field_draw.first_run;
     var high = field_draw.first_run + max(field_draw.run_count, 1u);
     // 32 halvings cover any count of runs a u32 holds.
@@ -718,8 +718,17 @@ fn field_plant(index: u32) -> FieldPlant {
             high = middle;
         }
     }
-    let run = field_runs[low];
+    return field_runs[low];
+}
+
+// The draw's `index`th plant, in `run`, the run holding it.
+fn field_plant_in(run: vec4<u32>, index: u32) -> FieldPlant {
     return field_plants[run.x + index - run.y];
+}
+
+// The draw's `index`th plant.
+fn field_plant(index: u32) -> FieldPlant {
+    return field_plant_in(field_run(index), index);
 }
 
 // A plant's object-to-world transform: its scale, then its yaw about +Y, then its root
@@ -758,7 +767,8 @@ fn vs_foliage_field(
 ) -> FoliageVaryings {
     let draw = field_record();
     let vertex = decode_vertex(packed, draw);
-    let world_from_object = field_world_from_object(field_plant(plant_index));
+    let run = field_run(plant_index);
+    let world_from_object = field_world_from_object(field_plant_in(run, plant_index));
     let root = world_from_object[3].xyz;
     let response = foliage_materials[draw.material].wind;
     let swayed = foliage_position(wind.current, 0u, world_from_object, vertex.position, foliage.wind, response);
@@ -770,7 +780,8 @@ fn vs_foliage_field(
     out.uv = vertex.uv;
     out.shape = vec2<f32>(vertex.color.r, foliage.shape.x);
     out.material = draw.material;
-    out.instance = 0u;
+    // Its chunk's light list, where an entity's slot names its own (M6 G2d).
+    out.instance = run.z;
     out.card = index;
     if AMBIENT_PROBES && AMBIENT_PROBES_PER_VERTEX {
         let normal = safe_normalize(out.world_normal);

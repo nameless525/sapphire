@@ -40,6 +40,22 @@
 //!   base vertex, so it draws on every backend the renderer does (the iOS Simulator has neither).
 //!   Each draw's record is a uniform block at a dynamic offset. Draws past the tier's cap
 //!   ([`FieldSettings::max_draws`]) are left out, coarsest first, and counted.
+//! - **Spot lights' tiles (M6 G2d):** each spot tile a frame draws lists the casting kinds' chunks
+//!   whose boxes its view holds (`SpotFit::holds`), at the level they cast at in the cascades, through
+//!   their canopy proxies where the tier casts them, and draws them after the instances; grass casts into
+//!   none, and the phones have no spot shadows. Before the shadow plan, the field signs each chosen tile's
+//!   casters (each chunk's cell, that cell's placing, its place and its casting level, and the casting
+//!   kinds' texture turns), which the plan folds into the tile's signature: a plant arriving or leaving,
+//!   changing level or casting through a changed texture draws the tile again, and a casting kind in the
+//!   wind draws it every frame, as a windy instance does. Off with [`FieldSettings::spot_casters`].
+//! - **Local lights on the per-object path (M6 G2d):** a plant has no instance slot, so each chunk the
+//!   main view draws takes the four lights most influential on its box (the instances' rule, chosen again
+//!   when the frame's lights change), each distinct list once in the list buffer after the instances'
+//!   ([`Renderer`](crate::Renderer)'s `Lights`), and its runs carry the list's index, which the vertex
+//!   stage passes on where an entity passes its slot. Chunks of different lists don't share a run. On
+//!   the clustered path every run carries 0 and a pixel finds its lights by its cluster.
+//! - **Texture coverage (M6 G2d):** the main view's draws and each cascade's, as last drawn, join the
+//!   streamer's estimate (the `coverage` module), so a near plant's textures are raised as an entity's.
 //!
 //! # Pipelines
 //!
@@ -50,9 +66,9 @@
 //! reads no prepass. They are built when a zone sets its kinds, the load that opens a zone with
 //! scatter, and never for a zone without; shader edits rebuild them on the next frame. Their
 //! fragment stages are the entities' own, so a plant shades as an entity of the same mesh at the
-//! same transform does, but for local lights on the per-object path (Mobile-High and Mobile-Low),
-//! whose lists are by instance slot, which a plant hasn't: there it takes none
-//! (`FOLIAGE_FIELD`). A frame that draws the field keeps the main pass's own depth
+//! same transform does. On the per-object light path (Mobile-High and Mobile-Low), whose lists are by
+//! instance slot, which a plant hasn't, its chunk takes a list (M6 G2d, below). A frame that draws the
+//! field keeps the main pass's own depth
 //! ([`MainDepth::Own`](crate::MainDepth)): the field has no `Equal` twins.
 //!
 //! # What it can't yet do
@@ -66,7 +82,7 @@
 //! format nothing built builds it on the frame thread, as a first use. Rocks stay zone props: the
 //! field draws foliage-family meshes alone.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 use std::time::Duration;
 
@@ -80,8 +96,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::bounds::Sphere;
 use crate::counts::PassCounts;
+use crate::coverage::{FieldRead, FieldReads};
 use crate::draw::MeshDraws;
 use crate::frame::CameraData;
+use crate::lights::{FieldLights, ObjectLightList, choose_lights};
 use crate::materials::MaterialRecord;
 use crate::mesh_pool::{MeshPool, MeshRecord, MeshStreams};
 use crate::pipelines::{
@@ -89,9 +107,10 @@ use crate::pipelines::{
     mesh_draw, slot,
 };
 use crate::shader_builds::Step;
-use crate::shadows::MAX_CASCADES;
 use crate::shadows::fit::CascadeFit;
 use crate::shadows::plan::FieldCasters;
+use crate::shadows::spots::{Signature, SpotFit};
+use crate::shadows::{MAX_CASCADES, MAX_SPOT_SHADOWS};
 use crate::view_cull::{Frustum, PAD_PIXELS};
 use crate::wind::WindBuffer;
 use crate::{MaterialHandle, MeshHandle};
@@ -216,12 +235,23 @@ pub struct FieldSettings {
     /// comes nearer the camera than this, and none past it (0 places none, the sandbox's `--grass off`). 60,
     /// 45, 40 and 25 a tier.
     pub grass_ring: u32,
+    /// Whether the kinds that cast shadows cast into the spot lights' tiles too (M6 G2d, the sandbox's
+    /// `--field-spot-casters`); off, into the cascades alone.
+    pub spot_casters: bool,
 }
 
 impl Default for FieldSettings {
-    /// Desktop-High's: on, levels from 40, 90 and 160 m, 150 draws, proxies cast, grass to 60 m.
+    /// Desktop-High's: on, levels from 40, 90 and 160 m, 150 draws, proxies cast, grass to 60 m, and the spot
+    /// tiles cast into.
     fn default() -> Self {
-        Self { enabled: true, level_distances: [40, 90, 160], max_draws: 150, proxies: true, grass_ring: 60 }
+        Self {
+            enabled: true,
+            level_distances: [40, 90, 160],
+            max_draws: 150,
+            proxies: true,
+            grass_ring: 60,
+            spot_casters: true,
+        }
     }
 }
 
@@ -282,10 +312,21 @@ pub struct FieldStats {
     pub casters_left_out: u32,
     pub caster_draws: u32,
     pub caster_draws_over_cap: u32,
-    /// Over the cascades drawn (M6 G3): plants cast through their kind's canopy proxy, and plants
-    /// cast with their leaf cards (a kind without a proxy, or proxies off).
+    /// Over the spot tiles drawn (M6 G2d): chunks that cast into them, their draws, and those past the
+    /// cap left out (a tile's cap is a view's).
+    pub spot_chunks: u32,
+    pub spot_draws: u32,
+    pub spot_draws_over_cap: u32,
+    /// Over the cascades and spot tiles drawn (M6 G3): plants cast through their kind's canopy proxy,
+    /// and plants cast with their leaf cards (a kind without a proxy, or proxies off).
     pub proxy_casters: u32,
     pub card_casters: u32,
+    /// On the per-object light path (M6 G2d): the main view's chunks whose lights were chosen again, the
+    /// distinct lists written for its chunks (the empty one included, which goes first whenever there's
+    /// room), and its chunks lit by none for want of room in the list buffer.
+    pub lights_chosen: u32,
+    pub light_lists: u32,
+    pub light_lists_over_room: u32,
     /// The field's pipelines built.
     pub pipelines: u32,
     /// This frame's lay-outs of every cell's plants (0 or 1: a cell placed or taken out lays out
@@ -311,6 +352,10 @@ pub(crate) struct FieldDraw {
     pub indices: Range<u32>,
     pub plants: u32,
     pub level: u8,
+    /// Its kind's mesh's index in the pool, and the distance from the eye to its nearest chunk's box
+    /// (the texture coverage's, M6 G2d).
+    pub mesh: u32,
+    pub near: f32,
 }
 
 /// A field draw's record, `foliage.wgsl`'s `FieldDraw`: 64 bytes, at a dynamic offset.
@@ -339,9 +384,10 @@ pub const GRASS_FADE: f32 = 8.0;
 
 const _: () = assert!(size_of::<FieldDrawBlock>() == 64);
 
-/// A run of the plant buffer in a draw: its first plant, and how many of the draw's plants come
-/// before it.
-type Run = [u32; 2];
+/// A run of the plant buffer in a draw: its first plant, how many of the draw's plants come before
+/// it, the light list its plants take on the per-object path (M6 G2d; 0 on the clustered path), and
+/// a word of padding, as `foliage.wgsl` reads a `vec4<u32>`.
+type Run = [u32; 4];
 
 /// A placed chunk.
 #[derive(Clone, Copy, Debug)]
@@ -357,6 +403,10 @@ struct Chunk {
     /// The level its plants cast at last frame (the main view's, or by distance), where its kind
     /// casts and draws: a change leaves the kept cascades' maps of it stale.
     cast: Option<u8>,
+    /// On the per-object light path (M6 G2d): its four most influential lights by its box, chosen at
+    /// [`FieldLists::light_turn`] `lit`.
+    lights: ObjectLightList,
+    lit: u64,
 }
 
 /// A placed cell: its chunks and their plants, in its own order.
@@ -364,6 +414,9 @@ struct Chunk {
 struct Cell {
     chunks: Vec<Chunk>,
     plants: Vec<FieldInstance>,
+    /// Which placing put it there, counted over the field's life: what a spot tile's signature knows
+    /// its plants by (M6 G2d).
+    placing: u64,
 }
 
 /// A submesh a kind draws at a level.
@@ -380,6 +433,8 @@ struct KindSubmesh {
 struct KindDraws {
     /// `None` where its mesh is stale or can't draw here: its chunks draw nothing.
     format: Option<PositionFormat>,
+    /// Its mesh's index in the pool.
+    mesh: u32,
     first_vertex: u32,
     foliage: u32,
     dequantize: crate::gpu_types::Dequantize,
@@ -401,6 +456,8 @@ struct Listed {
     first: u32,
     count: u32,
     near: u32,
+    /// Its light list's index in the list buffer, on the per-object path (M6 G2d).
+    list: u32,
 }
 
 /// A kind's chunks at a level in a view's list, drawn together: its level, its nearest chunk's
@@ -411,8 +468,12 @@ type Group = (u8, u32, Range<usize>);
 pub(crate) struct FieldFrameInputs<'a> {
     pub meshes: &'a MeshPool,
     pub materials: &'a [MaterialRecord],
+    /// The spot tiles this frame draws, by tile (M6 G2d).
+    pub spots: [Option<SpotFit>; MAX_SPOT_SHADOWS],
     /// The main view's camera, and its scene's size in pixels; `None` draws nothing.
     pub camera: Option<(&'a CameraData, (u32, u32))>,
+    /// On the per-object light path, what the chunks' light lists are chosen by (M6 G2d).
+    pub lights: Option<FieldLights<'a>>,
     /// A camera cut: levels are chosen afresh.
     pub cut: bool,
     pub settings: FieldSettings,
@@ -456,8 +517,27 @@ struct FieldLists {
     cast_changed: bool,
     /// How many times [`Self::plants`] was laid out.
     repacks: u64,
+    /// Cells placed over the field's life: the next one's [`Cell::placing`].
+    placings: u64,
+    /// Per kind, as [`FoliageField::casters`] last found it: how far a plant reaches past its root and
+    /// whether it moves in the frame's wind, or `None` where it casts no shadow or its mesh is gone.
+    cast_reach: Vec<Option<(f32, bool)>>,
     /// Whether a frame's draws past the cap were logged: once a field.
     warned: bool,
+    /// Times a texture a casting kind's draws read was raised, lowered or rewritten (M6 G2d): what a
+    /// spot tile's signature knows the change by, as the cascades know it by [`Self::cast_changed`].
+    texture_turns: u64,
+    /// The draws the texture coverage reads (M6 G2d): the main view's this frame, and each cascade's as
+    /// the field last drew it, which a held cascade's map still holds.
+    main_reads: Vec<FieldRead>,
+    cascade_reads: [Vec<FieldRead>; MAX_CASCADES],
+    /// On the per-object light path (M6 G2d): turned when the frame's lights change, or when a frame
+    /// lights the field after one that didn't, which chooses every drawn chunk's lights again; whether
+    /// the last frame lit it; and this frame's distinct lists, the empty one first, by index.
+    light_turn: u64,
+    lit_last: bool,
+    light_lists: Vec<ObjectLightList>,
+    light_index: HashMap<ObjectLightList, u32>,
     /// The kinds as their meshes draw this frame.
     resolved: Vec<KindDraws>,
     /// The frame's grass ring, in metres: its grass kinds' draws fade toward it (M6 W15a).
@@ -468,9 +548,10 @@ struct FieldLists {
     runs: Vec<Run>,
     blocks: Vec<FieldDrawBlock>,
     draws: Vec<FieldDraw>,
-    /// The main view's draws, and each cascade's, in [`Self::draws`].
+    /// The main view's draws, each cascade's and each spot tile's, in [`Self::draws`].
     main: Range<usize>,
     cascades: [Range<usize>; MAX_CASCADES],
+    spots: [Range<usize>; MAX_SPOT_SHADOWS],
     stats: FieldStats,
 }
 
@@ -524,6 +605,10 @@ struct CullFrame<'a> {
     /// A camera cut: levels are chosen afresh.
     cut: bool,
     cascades: [Option<HoldsSphere<'a>>; MAX_CASCADES],
+    /// The spot tiles drawn this frame, by tile (M6 G2d).
+    spots: [Option<SpotFit>; MAX_SPOT_SHADOWS],
+    /// On the per-object light path (M6 G2d).
+    lights: Option<FieldLights<'a>>,
 }
 
 /// Group 2's bindings for the field's pipelines (`foliage.wgsl`): foliage's material blocks (1) and
@@ -558,7 +643,8 @@ impl FieldLists {
     /// Places `chunks` as cell `cell`, replacing what it held; whether the plants of a kind that
     /// casts changed, which leaves the kept cascades' maps stale. Laid out at the next [`Self::settle`].
     fn place(&mut self, cell: [i32; 2], chunks: &[FieldChunk<'_>]) -> Result<bool, FieldError> {
-        let mut placed = Cell::default();
+        self.placings += 1;
+        let mut placed = Cell { placing: self.placings, ..Cell::default() };
         for (index, chunk) in chunks.iter().enumerate() {
             if chunk.kind as usize >= self.kinds.len() {
                 return Err(FieldError::NoKind { chunk: index, kind: chunk.kind, kinds: self.kinds.len() });
@@ -571,8 +657,9 @@ impl FieldLists {
             placed.plants.extend_from_slice(chunk.instances);
             let count = chunk.instances.len() as u32;
             let roots = (chunk.roots_min, chunk.roots_max);
-            let (held, cast) = (None, None);
-            placed.chunks.push(Chunk { kind: chunk.kind, roots, local, first: local, count, held, cast });
+            let (held, cast, lights, lit) = (None, None, ObjectLightList::default(), 0);
+            let kind = chunk.kind;
+            placed.chunks.push(Chunk { kind, roots, local, first: local, count, held, cast, lights, lit });
         }
         let others: usize =
             self.cells.iter().filter(|(at, _)| **at != cell).map(|(_, held)| held.plants.len()).sum();
@@ -587,6 +674,39 @@ impl FieldLists {
             Some(old) => !Self::cast_plants(kinds, &old).eq(Self::cast_plants(kinds, new)),
             None => Self::cast_plants(kinds, new).next().is_some(),
         })
+    }
+
+    /// What casts into the spot tile `fit` looks through (M6 G2d), by [`Self::cast_reach`]: a signature
+    /// of its casting chunks there, each its cell, the cell's placing, its place in the cell and the
+    /// level it last cast at (all ones for none), and of the casting kinds' texture turns; and whether
+    /// any of them moves in the frame's wind.
+    fn spot_casters(&self, fit: &SpotFit) -> (u64, bool) {
+        let mut signature = Signature::default();
+        let (mut any, mut windy) = (false, false);
+        for (coord, cell) in &self.cells {
+            for (index, chunk) in cell.chunks.iter().enumerate() {
+                let reach = self.cast_reach.get(chunk.kind as usize).copied().flatten();
+                let Some((reach, moves)) = reach.filter(|_| chunk.count > 0) else { continue };
+                if !fit.holds(&box_sphere(chunk.roots.0 - reach, chunk.roots.1 + reach)) {
+                    continue;
+                }
+                any = true;
+                windy |= moves;
+                for word in
+                    [coord[0] as u32, coord[1] as u32, cell.placing as u32, (cell.placing >> 32) as u32]
+                {
+                    signature.word(word);
+                }
+                signature.word(index as u32);
+                signature.word(chunk.cast.map_or(u32::MAX, u32::from));
+            }
+        }
+        if !any {
+            return (0, false);
+        }
+        signature.word(self.texture_turns as u32);
+        signature.word((self.texture_turns >> 32) as u32);
+        (signature.0.max(1), windy)
     }
 
     /// Takes cell `cell` out: `None` if it held none, else whether it held plants of a kind that casts.
@@ -638,7 +758,11 @@ impl FieldLists {
         self.runs.clear();
         self.blocks.clear();
         self.main = 0..0;
+        self.main_reads.clear();
+        self.light_lists.clear();
+        self.light_index.clear();
         self.cascades = std::array::from_fn(|_| 0..0);
+        self.spots = std::array::from_fn(|_| 0..0);
         self.stats = FieldStats {
             kinds: self.kinds.len() as u32,
             cells: self.cells.len() as u32,
@@ -656,6 +780,22 @@ impl FieldLists {
             chunk.held = None;
             self.cast_changed |= chunk.cast.take().is_some();
         }
+        self.cascade_reads.iter_mut().for_each(Vec::clear);
+        // A change of lights in a frame not culled isn't seen: the next lit frame chooses every chunk's again.
+        self.lit_last = false;
+    }
+
+    /// The reads of `draws`, as the texture coverage takes them: in a shadow view (`casting`) only the
+    /// cut-out ones, since an opaque caster (a canopy proxy among them) casts its triangles whole.
+    fn reads(draws: &[FieldDraw], casting: bool, into: &mut Vec<FieldRead>) {
+        into.clear();
+        let read = draws.iter().filter(|draw| !casting || draw.coverage != Coverage::Opaque);
+        into.extend(read.map(|draw| FieldRead {
+            material: draw.material.index() as u32,
+            mesh: draw.mesh,
+            first_index: draw.indices.start,
+            near: draw.near,
+        }));
     }
 
     /// Culls the chunks against the main view and each cascade of `frame`, choosing their levels,
@@ -664,6 +804,14 @@ impl FieldLists {
         let (eye, settings) = (frame.eye, frame.settings);
         self.grass_ring = settings.grass_ring as f32;
         self.listed.clear();
+        // The chunks' lights on the per-object path (M6 G2d), chosen again when the frame's change.
+        if frame.lights.is_some_and(|lights| lights.changed) || frame.lights.is_some() != self.lit_last {
+            self.light_turn += 1;
+        }
+        self.lit_last = frame.lights.is_some();
+        if frame.lights.is_some_and(|lights| lights.room > 0) {
+            self.light_lists.push(ObjectLightList::default());
+        }
         for chunk in self.cells.values_mut().flat_map(|cell| cell.chunks.iter_mut()) {
             self.stats.chunks_tested += 1;
             let kind = &self.resolved[chunk.kind as usize];
@@ -680,7 +828,25 @@ impl FieldLists {
                 self.stats.chunks_drawn += 1;
                 self.stats.plants_by_level[usize::from(level)] += chunk.count;
                 let (first, count, near) = (chunk.first, chunk.count, distance.to_bits());
-                self.listed.push(Listed { level, kind: chunk.kind, first, count, near });
+                let list = match frame.lights {
+                    Some(lights) => {
+                        if chunk.lit != self.light_turn {
+                            chunk.lights = choose_lights(lights.lights, &box_sphere(min, max));
+                            chunk.lit = self.light_turn;
+                            self.stats.lights_chosen += 1;
+                        }
+                        let (lists, index) = (&mut self.light_lists, &mut self.light_index);
+                        match list_index(lists, index, chunk.lights, lights.room) {
+                            Some(at) => lights.base + at,
+                            None => {
+                                self.stats.light_lists_over_room += u32::from(!chunk.lights.is_empty());
+                                lights.base
+                            }
+                        }
+                    }
+                    None => 0,
+                };
+                self.listed.push(Listed { level, kind: chunk.kind, first, count, near, list });
             }
             // The level its plants cast at in every cascade: the main view's, or by distance.
             let cast = (drawable && self.kinds[chunk.kind as usize].casts_shadows)
@@ -691,6 +857,8 @@ impl FieldLists {
         let start = self.draws.len();
         let over = self.list_draws(settings.max_draws, None);
         self.main = start..self.draws.len();
+        Self::reads(&self.draws[self.main.clone()], false, &mut self.main_reads);
+        self.stats.light_lists = self.light_lists.len() as u32;
         self.stats.draws = self.main.len() as u32;
         self.stats.draws_over_cap = over;
 
@@ -704,8 +872,7 @@ impl FieldLists {
                     continue;
                 }
                 let (min, max) = (chunk.roots.0 - kind.reach, chunk.roots.1 + kind.reach);
-                let sphere = Sphere { center: (min + max) * 0.5, radius: (max - min).length() * 0.5 };
-                if !holds(&sphere) {
+                if !holds(&box_sphere(min, max)) {
                     continue;
                 }
                 if !self.kinds[chunk.kind as usize].casts_shadows {
@@ -721,18 +888,46 @@ impl FieldLists {
                     first: chunk.first,
                     count: chunk.count,
                     near,
+                    list: 0,
                 });
             }
             let start = self.draws.len();
             self.stats.caster_draws_over_cap += self.list_draws(settings.max_draws, Some(settings.proxies));
             self.cascades[index] = start..self.draws.len();
+            Self::reads(&self.draws[self.cascades[index].clone()], true, &mut self.cascade_reads[index]);
             self.stats.caster_draws += self.cascades[index].len() as u32;
         }
-        let over = self.stats.draws_over_cap + self.stats.caster_draws_over_cap;
+
+        // Each spot tile drawn (M6 G2d): the kinds that cast, at the level they cast at in the cascades.
+        for (tile, fit) in frame.spots.iter().enumerate() {
+            let Some(fit) = fit else { continue };
+            self.listed.clear();
+            for chunk in self.cells.values().flat_map(|cell| cell.chunks.iter()) {
+                let kind = &self.resolved[chunk.kind as usize];
+                let Some(level) = chunk.cast.filter(|_| kind.format.is_some() && chunk.count > 0) else {
+                    continue;
+                };
+                let (min, max) = (chunk.roots.0 - kind.reach, chunk.roots.1 + kind.reach);
+                if !fit.holds(&box_sphere(min, max)) {
+                    continue;
+                }
+                self.stats.spot_chunks += 1;
+                let near = fit.position.clamp(min, max).distance(fit.position).to_bits();
+                let (kind, first, count) = (chunk.kind, chunk.first, chunk.count);
+                self.listed.push(Listed { level, kind, first, count, near, list: 0 });
+            }
+            let start = self.draws.len();
+            self.stats.spot_draws_over_cap += self.list_draws(settings.max_draws, Some(settings.proxies));
+            self.spots[tile] = start..self.draws.len();
+            self.stats.spot_draws += self.spots[tile].len() as u32;
+        }
+        let over =
+            self.stats.draws_over_cap + self.stats.caster_draws_over_cap + self.stats.spot_draws_over_cap;
         if over > 0 && !std::mem::replace(&mut self.warned, true) {
             tracing::warn!(
                 main = self.stats.draws_over_cap,
                 cascades = self.stats.caster_draws_over_cap,
+                spots = self.stats.spot_draws_over_cap,
                 cap = settings.max_draws,
                 "the foliage field lists more draws than the tier's cap: the farthest groups are left out \
                  (logged once)"
@@ -761,17 +956,19 @@ impl FieldLists {
         self.groups.sort_unstable_by_key(|(level, near, at)| (*level, *near, at.start));
         let (mut made, mut over) = (0u32, 0u32);
         for index in 0..self.groups.len() {
-            let (level, _, ref range) = self.groups[index];
+            let (level, near, ref range) = self.groups[index];
             let (at, end) = (range.start, range.end);
             let kind = self.listed[at].kind;
             let first_run = self.runs.len() as u32;
             let mut before = 0u32;
             for listed in &self.listed[at..end] {
-                // A chunk right after the last run's plants extends it.
+                // A chunk right after the last run's plants, taking its lights, extends it.
                 let extends = self.runs.len() as u32 > first_run
-                    && self.runs.last().is_some_and(|run| run[0] + (before - run[1]) == listed.first);
+                    && self.runs.last().is_some_and(|run| {
+                        run[0] + (before - run[1]) == listed.first && run[2] == listed.list
+                    });
                 if !extends {
-                    self.runs.push([listed.first, before]);
+                    self.runs.push([listed.first, before, listed.list, 0]);
                 }
                 before += listed.count;
             }
@@ -814,6 +1011,8 @@ impl FieldLists {
                     indices: submesh.indices.0..submesh.indices.0 + submesh.indices.1,
                     plants: before,
                     level,
+                    mesh: resolved.mesh,
+                    near: f32::from_bits(near),
                 });
             }
         }
@@ -891,20 +1090,61 @@ impl FoliageField {
         self.lists.remove(cell)
     }
 
+    /// Notes that a texture material `material` (its index) binds was raised, lowered or rewritten (M6
+    /// G2d): where a casting kind's cut-out submeshes draw with it, as the last frame resolved them, its
+    /// plants cast through other levels now, and the cascades and spot tiles holding them are drawn again.
+    pub(crate) fn texture_changed(&mut self, material: u32) {
+        let lists = &mut self.lists;
+        let casts = lists.kinds.iter().zip(&lists.resolved).filter(|(kind, _)| kind.casts_shadows);
+        let reads = casts.flat_map(|(_, resolved)| resolved.levels.iter().flatten().chain(&resolved.proxy));
+        // An opaque submesh casts its triangles whole, reading no texture.
+        let cut_out = |submesh: &&KindSubmesh| submesh.coverage != Coverage::Opaque;
+        if reads.filter(cut_out).any(|submesh| submesh.material.index() as u32 == material) {
+            lists.cast_changed = true;
+            lists.texture_turns += 1;
+        }
+    }
+
+    /// The most light lists the field's chunks can take on the per-object path (M6 G2d): one a chunk, and
+    /// the empty one.
+    pub(crate) fn light_room(&self) -> u32 {
+        let chunks = self.lists.cells.values().map(|cell| cell.chunks.len() as u32).sum::<u32>();
+        if chunks == 0 { 0 } else { chunks + 1 }
+    }
+
+    /// This frame's distinct light lists on the per-object path (M6 G2d), the empty one first, for the
+    /// list buffer at the base [`FieldFrameInputs::lights`] gave; none on the clustered path.
+    pub(crate) fn light_lists(&self) -> &[ObjectLightList] {
+        &self.lists.light_lists
+    }
+
+    /// The draws the texture coverage reads ([`FieldReads`]).
+    pub(crate) fn reads(&self) -> FieldReads<'_> {
+        let lists = &self.lists;
+        FieldReads {
+            main: &lists.main_reads,
+            cascades: std::array::from_fn(|index| &lists.cascade_reads[index][..]),
+        }
+    }
+
     /// Whether the field has kinds whose pipelines a frame may need.
     pub(crate) fn has_kinds(&self) -> bool {
         !self.lists.kinds.is_empty()
     }
 
-    /// What the field casts into the cascades this frame, before the shadow plan keeps their maps
-    /// by it (`enabled`, the tier's setting; `margin`, how far the frame's wind carries a mesh's
-    /// vertices): whether it has plants placed of a kind that casts, whether any of them moves in
-    /// the wind, and the cascades stale for the level changes the last frame found.
+    /// What the field casts into the cascades and the spot tiles this frame, before the shadow plan
+    /// keeps their maps by it (`enabled`, the tier's setting; `margin`, how far the frame's wind
+    /// carries a mesh's vertices; `spots`, the frame's chosen spots' tiles and fits): whether it has
+    /// plants placed of a kind that casts, whether any of them moves in the wind, the cascades stale
+    /// for the level changes the last frame found, and what casts into each spot tile (M6 G2d). A
+    /// tile signs its chunks by the levels the last frame chose, so a chunk that changes level redraws
+    /// it the frame after, as a cascade is.
     pub(crate) fn casters(
         &mut self,
         enabled: bool,
         meshes: &MeshPool,
         margin: &dyn Fn(&MeshRecord) -> f32,
+        spots: impl Iterator<Item = (u8, SpotFit)>,
     ) -> FieldCasters {
         let lists = &mut self.lists;
         lists.settle();
@@ -913,13 +1153,27 @@ impl FoliageField {
         if !enabled || self.gpu.pipelines.is_empty() {
             return casters;
         }
+        lists.cast_reach.clear();
         for (kind, &plants) in lists.kinds.iter().zip(&lists.placed) {
+            let record = meshes.records().get(kind.mesh.index()).filter(|_| meshes.is_current(kind.mesh));
+            let reach = record.filter(|_| kind.casts_shadows).map(|record| {
+                let margin = margin(record);
+                (cast_reach(record) + margin, margin > 0.0)
+            });
+            lists.cast_reach.push(reach);
             if !kind.casts_shadows || plants == 0 {
                 continue;
             }
             casters.placed = true;
-            let record = meshes.records().get(kind.mesh.index()).filter(|_| meshes.is_current(kind.mesh));
-            casters.windy |= record.is_some_and(|record| margin(record) > 0.0);
+            casters.windy |= reach.is_some_and(|(_, windy)| windy);
+        }
+        for (tile, fit) in spots {
+            let Some(tile) = Some(usize::from(tile)).filter(|&tile| tile < MAX_SPOT_SHADOWS) else {
+                continue;
+            };
+            let (signature, windy) = lists.spot_casters(&fit);
+            casters.spots[tile] = signature;
+            casters.spots_windy |= u8::from(windy) << tile;
         }
         casters
     }
@@ -1090,12 +1344,14 @@ impl FoliageField {
             match record.filter(|_| inputs.meshes.is_current(kind.mesh)) {
                 Some(record) => {
                     resolve(record, inputs.materials, resolved);
+                    resolved.mesh = kind.mesh.index() as u32;
                     resolved.reach += (inputs.margin)(record);
                 }
                 None => resolved.format = None,
             }
         }
         let tests = inputs.cascades.map(|fit| fit.map(|fit| move |sphere: &Sphere| fit.holds(sphere)));
+        let (spots, lights) = (inputs.spots, inputs.lights);
         let frame = CullFrame {
             // The main view's frustum, padded as the entities' is.
             frustum: Frustum::new(camera.proj * camera.view, size, PAD_PIXELS + 1.0),
@@ -1105,6 +1361,8 @@ impl FoliageField {
             cascades: std::array::from_fn(|index| {
                 tests[index].as_ref().map(|test| test as &dyn Fn(&Sphere) -> bool)
             }),
+            spots,
+            lights,
         };
         lists.cull(&frame);
         lists.stats.cull_time = stopwatch.elapsed();
@@ -1177,6 +1435,7 @@ impl FoliageField {
         let range = match view {
             FieldView::Main | FieldView::Prepass => self.lists.main.clone(),
             FieldView::Cascade(index) => self.lists.cascades[index].clone(),
+            FieldView::Spot(tile) => self.lists.spots[tile].clone(),
         };
         FieldPass { field: self, view, draws: &self.lists.draws[range] }
     }
@@ -1249,7 +1508,39 @@ fn resolve(record: &MeshRecord, materials: &[MaterialRecord], into: &mut KindDra
     into.first_vertex = *first_vertex;
     into.foliage = foliage;
     into.dequantize = record.dequantize;
-    into.reach = (record.bounds.center.length() + record.bounds.radius) * MAX_SCALE;
+    into.reach = cast_reach(record);
+}
+
+/// `list`'s index among `lists`, the frame's distinct ones (`index` finds them), added if it's new and
+/// there's room for `room`: `None` where there isn't, whose chunk takes the empty list first among them.
+fn list_index(
+    lists: &mut Vec<ObjectLightList>,
+    index: &mut HashMap<ObjectLightList, u32>,
+    list: ObjectLightList,
+    room: u32,
+) -> Option<u32> {
+    if list.is_empty() {
+        return (!lists.is_empty()).then_some(0);
+    }
+    if let Some(&at) = index.get(&list) {
+        return Some(at);
+    }
+    if lists.len() as u32 >= room {
+        return None;
+    }
+    lists.push(list);
+    index.insert(list, lists.len() as u32 - 1);
+    Some(lists.len() as u32 - 1)
+}
+
+/// How far a plant of `record`'s mesh reaches past its root: its bounds at the largest scale.
+fn cast_reach(record: &MeshRecord) -> f32 {
+    (record.bounds.center.length() + record.bounds.radius) * MAX_SCALE
+}
+
+/// The sphere around a box, which a cascade or a spot tile tests a chunk by.
+fn box_sphere(min: Vec3, max: Vec3) -> Sphere {
+    Sphere { center: (min + max) * 0.5, radius: (max - min).length() * 0.5 }
 }
 
 /// Which of a frame's views a field pass draws.
@@ -1258,6 +1549,8 @@ pub(crate) enum FieldView {
     Main,
     Prepass,
     Cascade(usize),
+    /// A spot light's tile (M6 G2d).
+    Spot(usize),
 }
 
 /// A view's field draws, ready to record.
@@ -1291,7 +1584,7 @@ impl FieldPass<'_> {
         let (kind, piece): (MeshPass, fn(Coverage) -> FieldPiece) = match self.view {
             FieldView::Main => (MeshPass::Field, FieldPiece::Surface),
             FieldView::Prepass => (MeshPass::FieldPrepass, FieldPiece::Prepass),
-            FieldView::Cascade(_) => (MeshPass::FieldShadow, FieldPiece::Caster),
+            FieldView::Cascade(_) | FieldView::Spot(_) => (MeshPass::FieldShadow, FieldPiece::Caster),
         };
         let meshes = draws.meshes;
         let mut counts = PassCounts::default();

@@ -136,9 +136,9 @@ impl CasterCull<'_> {
     };
 }
 
-/// What the foliage field (M6 G2a) casts into the cascades, whose plants hold no instance slot:
-/// the field culls them for each cascade drawn after the plan, so the plan keeps its maps by these
-/// alone.
+/// What the foliage field (M6 G2a) casts into the cascades and the spot tiles (M6 G2d), whose plants
+/// hold no instance slot: the field culls them for each cascade and spot tile drawn after the plan, so
+/// the plan keeps its maps by these alone.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct FieldCasters {
     /// It has plants placed of a kind that casts, which any cascade may hold: none is skipped as
@@ -150,11 +150,24 @@ pub(crate) struct FieldCasters {
     /// The cascades whose field casters changed level since the field last listed them (all of
     /// them, as the field can't tell which cascades a kept map holds a chunk in): they are stale.
     pub changed: u8,
+    /// Per spot tile (M6 G2d), what the field casts into it: a signature of its casting chunks in the
+    /// tile's view (each one's cell, the cell's placing, its place in the cell and the level it casts
+    /// at), folded into the tile's own; 0 where it casts nothing there.
+    pub spots: [u64; MAX_SPOT_SHADOWS],
+    /// Bit `i`: some of what it casts into spot tile `i` moves in the frame's wind, so the tile is
+    /// drawn every frame, as for a windy instance.
+    pub spots_windy: u8,
 }
 
 impl FieldCasters {
     /// No field.
-    pub(crate) const NONE: FieldCasters = FieldCasters { placed: false, windy: false, changed: 0 };
+    pub(crate) const NONE: FieldCasters = FieldCasters {
+        placed: false,
+        windy: false,
+        changed: 0,
+        spots: [0; MAX_SPOT_SHADOWS],
+        spots_windy: 0,
+    };
 }
 
 /// Whether an instance slot is a character this frame (it has an entry in the character
@@ -893,6 +906,16 @@ impl ShadowPlan {
                 // A texture it reads as it casts changed: its tile casts other depth.
                 moving[index] |= moves || self.read_changed[slot as usize];
             }
+        }
+        // The foliage field's plants in each tile (M6 G2d), which it lists after the plan.
+        for (index, spot) in self.spots.iter().enumerate() {
+            let tile = usize::from(spot.tile);
+            let field = cull.field.spots[tile];
+            if field != 0 {
+                signatures[index].word(field as u32);
+                signatures[index].word((field >> 32) as u32);
+            }
+            moving[index] |= cull.field.spots_windy & (1 << tile) != 0;
         }
         self.decide_spots(&signatures, &moving);
         self.stats.character_maps = self.maps.len() as u32;

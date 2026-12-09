@@ -2087,6 +2087,7 @@ impl Renderer {
             lists: &self.view_lists,
             views,
             kept: self.shadows.kept(),
+            field: self.field.reads(),
         });
     }
 
@@ -2258,9 +2259,10 @@ impl Renderer {
         let old = std::mem::replace(texture, new);
         // A caster reading it casts through other levels now (M5 D8): the cascades and spot tiles
         // it's in are drawn again.
-        let shadows = &mut self.shadows;
+        let (shadows, field) = (&mut self.shadows, &mut self.field);
         let rebinds = self.materials.rebind(&self.device, &self.layouts.materials, id, texture, |material| {
             shadows.texture_changed(material);
+            field.texture_changed(material);
         });
         // Frames up to the one being prepared or recorded may draw the old texture, and the copies out of
         // it are submitted by the next at the latest.
@@ -2270,8 +2272,11 @@ impl Renderer {
 
     /// Notes that texture `id` changed in place (hot reload): the shadows of what casts reading it.
     fn texture_rewritten(&mut self, id: AssetId) {
-        let shadows = &mut self.shadows;
-        self.materials.binding(id, |material| shadows.texture_changed(material));
+        let (shadows, field) = (&mut self.shadows, &mut self.field);
+        self.materials.binding(id, |material| {
+            shadows.texture_changed(material);
+            field.texture_changed(material);
+        });
     }
 
     /// Writes `level` over `texture`'s, as hot reload hands a changed level: one of the levels it holds
@@ -3876,12 +3881,16 @@ impl Renderer {
             *slot = tile;
             spots += 1;
         }
+        // On the per-object path, room after the instances' lists for the foliage field's (M6 G2d).
+        let per_object = self.settings.light_path == LightPath::PerObject;
+        let field_lists = if per_object { self.field.light_room() } else { 0 };
         let lists_replaced = self.lights.prepare(
             (device, queue),
             packet,
             &spot_tiles[..spots],
             self.scene.slots(),
             self.meshes.records(),
+            field_lists,
         );
         // A set shown under a cover is read from the frame that makes it whole (M6 E4), and an inset's picture
         // drawn while it was made reflects the sky: it draws again.
@@ -3945,8 +3954,10 @@ impl Renderer {
         let margin = |record: &MeshRecord| wind_margin(materials, record, &push);
         let least_texels =
             if self.settings.view_culling.thresholds() { self.settings.culling.least_texels } else { 0.0 };
-        // What the foliage field casts (M6 G2a), which the cascades keep their maps by.
-        let field = self.field.casters(self.settings.foliage_field.enabled, &self.meshes, &margin);
+        // What the foliage field casts (M6 G2a), which the cascades and the spot tiles (M6 G2d) keep their maps by.
+        let field_settings = self.settings.foliage_field;
+        let spots = self.shadows.chosen_spots().filter(|_| field_settings.spot_casters);
+        let field = self.field.casters(field_settings.enabled, &self.meshes, &margin, spots);
         self.shadows.prepare(
             packet,
             self.scene.slots(),
@@ -5918,10 +5929,18 @@ impl Renderer {
             settings,
             margin: &margin,
             cascades: self.shadows.drawn_fits(),
+            spots: if settings.spot_casters {
+                self.shadows.drawn_spot_fits()
+            } else {
+                [None; MAX_SPOT_SHADOWS]
+            },
+            lights: self.lights.field_lights(),
             foliage_materials: self.materials.buffer(MaterialFamily::Foliage),
             wind: self.wind.buffer(),
         };
         self.field.prepare(device, queue, &inputs);
+        // Its chunks' light lists on the per-object path (M6 G2d), after the instances'.
+        self.lights.set_field_lists(self.field.light_lists());
     }
 
     /// Settles eye adaptation (M6 V4) at once on the next frame that runs, at the offset that frame wants, as a

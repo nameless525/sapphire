@@ -30,6 +30,11 @@
 //!   The lines read an outlined character's base color through hulls whose footprint isn't the surface's,
 //!   so an outlined draw wants its base color whole.
 //! - **Deformed meshes** stretch their surfaces as they pose: their bound is halved, one level finer.
+//! - **The foliage field** (M6 G2d) lists its own draws, which no draw list holds: each one it drew in the
+//!   main view reads its kind's submesh by the footprint at the distance of the draw's nearest chunk, at
+//!   the widest angle the frustum allows and the largest scale a plant takes ([`FieldRead`]); each cascade
+//!   reads the cut-out draws it last drew by its texel, held or not, as the field keeps them until it draws
+//!   the cascade again (an opaque caster, a canopy proxy among them, reads no texture). The spot tiles read no streamed texture here, the entities' no more than the field's.
 //! - **Cost.** Once a recorded frame, when the stage asks ([`crate::Renderer::estimate_texture_coverage`],
 //!   at the top of its loading, only while it streams), on the frame's thread, over the main view's list,
 //!   the insets' and the shadow views' masked and foliage groups, and where a cascade is held, once over
@@ -48,6 +53,7 @@ use sapphire_assets::mesh::{ArchivedMesh, PositionFormat};
 
 use crate::bounds::{Sphere, max_stretch};
 use crate::draw::{DrawSet, Source, ViewList, ViewLists, Walk, has_level};
+use crate::foliage_field::MAX_SCALE;
 use crate::inset::MAX_INSETS;
 use crate::materials::MaterialRecord;
 use crate::mesh_pool::MeshRecord;
@@ -344,6 +350,25 @@ pub(crate) struct CoverageViews {
     pub maps: usize,
 }
 
+/// A foliage field draw a view read textures through (M6 G2d): its material and its kind's mesh (their
+/// indices), its submesh's first index, and in the main view, the distance from the eye to its nearest
+/// chunk's box, its plants' reach about their roots included.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct FieldRead {
+    pub material: u32,
+    pub mesh: u32,
+    pub first_index: u32,
+    pub near: f32,
+}
+
+/// The foliage field's draws the frame's views read (M6 G2d): the main view's, and each cascade's as the
+/// field last drew it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FieldReads<'a> {
+    pub main: &'a [FieldRead],
+    pub cascades: [&'a [FieldRead]; MAX_CASCADES],
+}
+
 /// What [`CoverageEstimate::estimate`] reads: the frame's views, and what they drew.
 pub(crate) struct CoverageInputs<'a> {
     pub list: &'a DrawList,
@@ -355,6 +380,8 @@ pub(crate) struct CoverageInputs<'a> {
     pub views: CoverageViews,
     /// Per instance slot: what the cascades' maps hold of it, as they were last drawn (M5 D8).
     pub kept: &'a [KeptCaster],
+    /// The foliage field's draws (M6 G2d).
+    pub field: FieldReads<'a>,
 }
 
 impl CoverageEstimate {
@@ -382,6 +409,7 @@ impl CoverageEstimate {
         if views.held != 0 {
             self.walk_held(inputs);
         }
+        self.walk_field(inputs);
         self.textures.clear();
         for &material in &self.touched {
             let Some(record) = inputs.materials.get(material as usize) else { continue };
@@ -465,9 +493,37 @@ impl CoverageEstimate {
         }
     }
 
+    /// Takes the foliage field's draws (M6 G2d): the main view's by the footprint at their nearest chunk,
+    /// and each cascade drawn or held by its texel.
+    fn walk_field(&mut self, inputs: &CoverageInputs<'_>) {
+        let footprint = &inputs.views.footprint;
+        // A sphere of no size about the eye: the footprint at `near`, at the widest angle off the axis.
+        let eye = Sphere { center: footprint.eye, radius: 0.0 };
+        for read in inputs.field.main {
+            let meters = footprint.meters_per_pixel(eye, read.near);
+            self.take_field(inputs, read, meters);
+        }
+        for (cascade, reads) in inputs.field.cascades.iter().enumerate() {
+            let Some(texel) = inputs.views.cascades[cascade] else { continue };
+            for read in *reads {
+                self.take_field(inputs, read, texel);
+            }
+        }
+    }
+
+    /// Takes one field draw's bound, a pixel spanning `meters`, into its material's: its plants at the
+    /// largest scale they take.
+    fn take_field(&mut self, inputs: &CoverageInputs<'_>, read: &FieldRead, meters: f32) {
+        let record = inputs.meshes.get(read.mesh as usize);
+        let density =
+            record.map_or(0.0, |record| record.texel_density.of_draw(&record.lods, read.first_index));
+        let bound = density / MAX_SCALE * meters * std::f32::consts::FRAC_1_SQRT_2;
+        let bound = if bound.is_finite() && bound > 0.0 { bound } else { 0.0 };
+        self.fold(read.material as usize, bound, false);
+    }
+
     /// Takes one draw's bound into its material's.
     fn take(&mut self, inputs: &CoverageInputs<'_>, draw: Drawn, view: View) {
-        let Some(entry) = self.materials.get_mut(draw.material) else { return };
         let bound = view.bound_of(|| {
             let record = inputs.meshes.get(draw.mesh);
             let density =
@@ -494,11 +550,17 @@ impl CoverageEstimate {
             let bound = density / (stretch * deformed) * meters * std::f32::consts::FRAC_1_SQRT_2;
             if bound.is_finite() && bound > 0.0 { bound } else { 0.0 }
         });
+        self.fold(draw.material, bound, draw.outline);
+    }
+
+    /// Folds a draw's `bound` into material `material`'s; an outlined draw reads its base color whole.
+    fn fold(&mut self, material: usize, bound: f32, outline: bool) {
+        let Some(entry) = self.materials.get_mut(material) else { return };
         if entry[0].is_infinite() && entry[1].is_infinite() {
-            self.touched.push(draw.material as u32);
+            self.touched.push(material as u32);
         }
         entry[0] = entry[0].min(bound);
-        entry[1] = entry[1].min(if draw.outline { 0.0 } else { bound });
+        entry[1] = entry[1].min(if outline { 0.0 } else { bound });
     }
 }
 

@@ -256,7 +256,10 @@
 //! - **Casters:** everything a cascade would take inside the tile's view, at the level its texel
 //!   asks for there, with the shared casters' bias; characters and their masked parts too, one that
 //!   chooses its level by error (M5 D5) at its tile's as at its map's, so skinning skins no more of it
-//!   for a lamp (M5 Z3g), one kept whole at level 0.
+//!   for a lamp (M5 Z3g), one kept whole at level 0. Then the foliage field's plants (M6 G2d) that cast
+//!   inside the tile's view, at the level they cast at in the cascades: the field signs them before the
+//!   plan (`FieldCasters::spots`), which folds that into the tile's signature, and lists their
+//!   draws after its own cull (the `foliage_field` module).
 //! - **Receivers:** the local lights' loops (environment, anime character, foliage): a light's
 //!   record names its tile (`GpuLight::cone`'s z), and `spot_visibility` in `frame.wgsl` takes the
 //!   cascades' tent and bias at the tile's texel, its center kept inside the tile so the filter never
@@ -1228,6 +1231,25 @@ impl Shadows {
         self.plan.spot_tiles()
     }
 
+    /// This frame's spots, as [`Self::choose_spots`] chose them: each one's tile and fit, what the
+    /// foliage field signs its casters into each tile by before the plan (M6 G2d).
+    pub(crate) fn chosen_spots(&self) -> impl Iterator<Item = (u8, spots::SpotFit)> + '_ {
+        let casts = self.pipelines.is_some();
+        self.plan.spots.iter().filter(move |_| casts).map(|spot| (spot.tile, spot.fit))
+    }
+
+    /// The fits of the spot tiles drawn this frame, by tile (none while the plan draws nothing): what
+    /// the foliage field lists its casters for (M6 G2d).
+    pub(crate) fn drawn_spot_fits(&self) -> [Option<spots::SpotFit>; MAX_SPOT_SHADOWS] {
+        let mut fits = [None; MAX_SPOT_SHADOWS];
+        if self.pipelines.is_some() && self.plan.active {
+            for spot in self.plan.spots.iter().filter(|spot| spot.redraw) {
+                fits[usize::from(spot.tile)] = Some(spot.fit);
+            }
+        }
+        fits
+    }
+
     /// Forgets what the spot tiles and the cascades' maps hold, so each is drawn again on its next
     /// turn: a mesh or material was replaced in place, or the shaders rebuilt (M5 L16, D8).
     pub(crate) fn forget_maps(&mut self) {
@@ -1650,6 +1672,8 @@ impl Shadows {
                 pass.set_bind_group(1, view_group, &[offset(SPOT_VIEW + usize::from(spot.tile))]);
                 let draws = MeshDraws { walk: Walk::Spot(usize::from(spot.tile)), ..draws };
                 draw_casters(&mut pass, pipelines, casters, &draws);
+                // Then the foliage field's (M6 G2d), which it culled for this tile.
+                casters.field.view(FieldView::Spot(usize::from(spot.tile))).record(&mut pass, None, &draws);
             }
         });
     }

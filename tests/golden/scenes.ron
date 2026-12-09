@@ -5466,6 +5466,34 @@
                 args: ["--zone", "nature", "--zone-walk", "cave:8", "--time-of-day", "13", "--tier", "mobile-low",
                        "--capture-frames", "32"],
             ),
+            // Light beams (M6 V10): the nature zone's walk at 22:00 in its plan's rain, its lamps lit: each a light
+            // hung where a lamp would stand, with no post (the bench has no lamp mesh), and a soft cone of warm light
+            // under it, thickened by the fog. One beam is in view; the tiers' caps are the GPU tests'. The probe grid,
+            // reflection probes and fog volumes are pinned off, as the zone's other scenes' are. Metal only.
+            (
+                name: "night-lamps-desktop-high",
+                ticks: 90,
+                args: ["--zone", "nature", "--zone-walk", "walk", "--time-of-day", "22", "--tier", "desktop-high",
+                       "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes"],
+            ),
+            (
+                name: "night-lamps-desktop-low",
+                ticks: 90,
+                args: ["--zone", "nature", "--zone-walk", "walk", "--time-of-day", "22", "--tier", "desktop-low",
+                       "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes"],
+            ),
+            (
+                name: "night-lamps-mobile-high",
+                ticks: 90,
+                args: ["--zone", "nature", "--zone-walk", "walk", "--time-of-day", "22", "--tier", "mobile-high",
+                       "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes"],
+            ),
+            (
+                name: "night-lamps-mobile-low",
+                ticks: 90,
+                args: ["--zone", "nature", "--zone-walk", "walk", "--time-of-day", "22", "--tier", "mobile-low",
+                       "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes"],
+            ),
         ],
     ),
 )

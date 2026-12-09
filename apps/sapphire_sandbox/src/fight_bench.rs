@@ -1794,6 +1794,7 @@ mod tests {
                                 || arg == "metal-fx"
                                 || arg == "--ripples"
                                 || arg == "--cloud-shadows"
+                                || arg == "--shadow-classify"
                                 || arg.starts_with("--tree-proxies")
                                 || arg == "--grass"
                                 || arg.starts_with("--darkness")

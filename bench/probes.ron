@@ -3109,6 +3109,90 @@
                 rows: ["gpu frame", "gpu prepasses", "gpu clustering and ao", "gpu main", "gpu post"],
                 settles: ["F3"],
             ),
+            // S3: the sun's shadow receiving, split and then classified, on the district's fight by `df-terms`' exact
+            // arguments on all four tiers, and the arena's party fight by `pk-terms`' on the desktops (B9's reading of
+            // the term: main with every shadow off against on). `base` is the shipping receiver; `no-receiving` reads
+            // 1 for every cast shadow while every map still draws and binds (`--measure-no-shadow-receiving`), what
+            // receiving costs apart from drawing; `one-tap` reads the cascades in one hardware-filtered tap in place
+            // of the tent (`--measure-one-shadow-tap`), what the taps cost apart from the rest; `classified` classifies
+            // each lookup against its cascade's bounds before the tent (`--shadow-classify on`), whose pixels are the
+            // tent's. The kill line (S3's row) reads Desktop-High's district `gpu main` p95: `no-receiving` saving
+            // under 0.5 ms kills S3; else `classified` saving under 0.2 ms keeps it off there, and on each other tier
+            // it turns on where it saves 0.05 ms of `gpu main` p50. `gpu shadows` holds the bounds' two passes.
+            (
+                name: "shadow-receiving",
+                about: "the district's fight by the sun's shadow receiving: none, one tap and classified, against the tent",
+                args: [
+                    "--arena", "--replay", "{replays}/district-encounter.sreplay", "--party", "--time-of-day", "23",
+                    "--mount", "zone_proving_hub", "--ambient", "on", "--hud", "live", "--no-hot-reload", "--live-link", "off",
+                    "--no-probe-grid", "--no-reflection-probes",
+                ],
+                frames: Count(1600),
+                read: [Cpu, Gpu, Counts],
+                variants: [
+                    (name: "base", args: []),
+                    (name: "no-receiving", args: ["--measure-no-shadow-receiving"]),
+                    (name: "one-tap", args: ["--measure-one-shadow-tap"]),
+                    (name: "classified", args: ["--shadow-classify", "on"]),
+                ],
+                rows: ["gpu frame", "gpu main", "gpu shadows", "cascades drawn"],
+                settles: ["S3"],
+            ),
+            (
+                name: "shadow-receiving-party",
+                about: "the arena's party fight by the sun's shadow receiving: none, one tap and classified, against the tent",
+                args: [
+                    "--arena", "--party", "--replay", "{replays}/party-three-kinds.sreplay", "--no-hot-reload",
+                    "--live-link", "off",
+                ],
+                tiers: ["desktop-high", "desktop-low"],
+                frames: Count(600),
+                read: [Cpu, Gpu, Counts],
+                variants: [
+                    (name: "base", args: []),
+                    (name: "no-receiving", args: ["--measure-no-shadow-receiving"]),
+                    (name: "one-tap", args: ["--measure-one-shadow-tap"]),
+                    (name: "classified", args: ["--shadow-classify", "on"]),
+                ],
+                rows: ["gpu frame", "gpu main", "gpu shadows", "cascades drawn"],
+                settles: ["S3"],
+            ),
+            // S3's counts, untimed: the district's fight and its tour at night, classified, by their cascade lookups'
+            // paths (`--measure-shadow-paths`, a frame in seven drawn): the main view's opaque environment and foliage
+            // pixels classified lit, classified shadowed, filtered by the tent, or past the cascades. The filtered
+            // share is what the classified receiver can't save; it says whether the kill line can pass before anyone
+            // times it.
+            (
+                name: "counted-shadow-lookups",
+                about: "the district's fight at night by its cascade lookups' paths, classified, a frame in seven drawn",
+                args: [
+                    "--draw-every", "7", "--measure-shadow-paths", "--shadow-classify", "on", "--arena", "--replay",
+                    "{replays}/district-encounter.sreplay", "--party", "--time-of-day", "23", "--mount", "zone_proving_hub",
+                    "--ambient", "on", "--hud", "live", "--no-hot-reload", "--live-link", "off", "--no-probe-grid",
+                    "--no-reflection-probes",
+                ],
+                frames: Count(1600),
+                phases: 1,
+                rounds: Some(1),
+                read: [Counts],
+                timed: false,
+                settles: ["S3"],
+            ),
+            (
+                name: "counted-shadow-lookups-tour",
+                about: "the tour at night by its cascade lookups' paths, classified, a frame in seven drawn",
+                args: [
+                    "--draw-every", "7", "--measure-shadow-paths", "--shadow-classify", "on", "--zone", "district",
+                    "--zone-walk", "tour", "--time-of-day", "23", "--mount", "zone_proving_hub", "--ambient", "on",
+                    "--no-hot-reload", "--live-link", "off", "--no-probe-grid", "--no-reflection-probes",
+                ],
+                frames: Lap,
+                phases: 1,
+                rounds: Some(1),
+                read: [Counts],
+                timed: false,
+                settles: ["S3"],
+            ),
         ],
     ),
 )

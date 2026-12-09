@@ -1054,11 +1054,10 @@ mod tests {
 
     /// The packages whose plan row names B9 among what it waits on but that no run here settles, each with why:
     /// what it reads is its own, or another package's.
-    const LEFT_OUT: [(&str, &str); 4] = [
+    const LEFT_OUT: [(&str, &str); 3] = [
         ("Z1", "the exit run"),
         ("V14a", "its own probe, added in its pull request"),
         ("N14", "its own probe, added in its pull request"),
-        ("S3", "its own probe, added in its pull request"),
     ];
 
     /// Each package row of the plan (`| ID | ... | size | waits on | as built |`): its ID and what it waits on.
@@ -1145,6 +1144,33 @@ mod tests {
             probe.variants.iter().map(|variant| (variant.name.as_str(), variant.args.as_slice())).collect();
         let separate = ["--resolve-outputs".to_owned(), "separate".to_owned()];
         assert_eq!(arms, [("inline", &[][..]), ("separate", &separate[..])]);
+    }
+
+    /// M6 S3's probes are `df-terms`' district fight on every tier and `pk-terms`' party fight on the desktops, by
+    /// their exact arguments and frames, the shipping receiver against no receiving, one tap and classified.
+    #[test]
+    fn the_shadow_receiving_probes_are_the_terms_fights() {
+        let probes = ScaleBench::parse(PROBES).unwrap();
+        let owned = |args: &[&str]| args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
+        for (name, terms, tiers) in [
+            ("shadow-receiving", "df-terms", &[][..]),
+            ("shadow-receiving-party", "pk-terms", &["desktop-high", "desktop-low"][..]),
+        ] {
+            let (probe, terms) = (probes.run(name).unwrap(), probes.run(terms).unwrap());
+            assert_eq!((&probe.args, probe.frames), (&terms.args, terms.frames), "{name}");
+            assert_eq!(probe.tiers, tiers, "{name}");
+            let arms: Vec<(String, Vec<String>)> =
+                probe.variants.iter().map(|variant| (variant.name.clone(), variant.args.clone())).collect();
+            let expected = [
+                ("base", owned(&[])),
+                ("no-receiving", owned(&["--measure-no-shadow-receiving"])),
+                ("one-tap", owned(&["--measure-one-shadow-tap"])),
+                ("classified", owned(&["--shadow-classify", "on"])),
+            ]
+            .map(|(arm, args)| (arm.to_owned(), args));
+            assert_eq!(arms, expected, "{name}");
+            assert_eq!(probe.rows, ["gpu frame", "gpu main", "gpu shadows", "cascades drawn"], "{name}");
+        }
     }
 
     /// M6 N4b's probe is B5's fight that ships by its exact arguments and frames on Desktop-Low and Mobile-Low, the

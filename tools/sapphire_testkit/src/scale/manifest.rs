@@ -1023,7 +1023,7 @@ mod tests {
 
     /// The packages whose plan row names B9 among what it waits on but that no run here settles, each with why:
     /// what it reads is its own, or another package's.
-    const LEFT_OUT: [(&str, &str); 9] = [
+    const LEFT_OUT: [(&str, &str); 10] = [
         ("X3", "the phone session"),
         ("Z1", "the exit run"),
         ("V4", "its own probe, added in its pull request"),
@@ -1033,6 +1033,7 @@ mod tests {
         ("V14a", "its own probe, added in its pull request"),
         ("N13", "its own probe, added in its pull request"),
         ("N14", "its own probe, added in its pull request"),
+        ("S3", "its own probe, added in its pull request"),
     ];
 
     /// Each package row of the plan (`| ID | ... | size | waits on | as built |`): its ID and what it waits on.

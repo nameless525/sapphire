@@ -765,7 +765,8 @@ impl<S: SceneShow, H: FrameHooks<S>> Stage<S, H> {
 
     /// What the stage holds after its last frame, by the engine's accounting and the OS's (M6 X2): the memory
     /// ledger a bench logs and the overlay shows, with the decoded sound of `audio`, the app's mixer's counters,
-    /// if it plays any (M6 U1).
+    /// if it plays any (M6 U1), and the ground's layers its scene holds within the terrain's CPU row (M6 W13c,
+    /// `Scene::ground_layer_bytes`).
     pub fn memory_ledger(&self, audio: Option<&AudioStats>) -> MemoryLedger {
         memory_ledger(
             &self.renderer.stats(),
@@ -775,6 +776,7 @@ impl<S: SceneShow, H: FrameHooks<S>> Stage<S, H> {
             audio,
             sapphire_platform::process_memory().map_or(0, |memory| memory.now),
         )
+        .with_ground_layers(self.scene.ground_layer_bytes())
     }
 
     /// The format the stage draws into: its window's, or a capture's.

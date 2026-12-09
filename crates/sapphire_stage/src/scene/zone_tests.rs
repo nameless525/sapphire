@@ -29,8 +29,14 @@ use sapphire_synthetic_zone::SyntheticZone;
 use sapphire_time::Stopwatch;
 use sapphire_world::streaming::{StreamBudget, StreamSettings};
 use sapphire_world::weather::WeatherOverride;
+use sapphire_zone::grid::CellCoord;
+use sapphire_zone::terrain::{
+    Control, CookedTerrainCell, CookedTerrainField, CookedTerrainLayer, CookedZoneTerrain, HeightRange,
+    LayerTextures as CookedLayerTextures, TerrainLayers, TerrainTile, TileFile,
+};
 use sapphire_zone::{
-    CookedExit, CookedWeatherPlan, WeatherChoice, WeatherSlot, Zone, ZoneFog, ZoneWeather, ZoneWind,
+    CookedExit, CookedLayerSurface, CookedSurfaceKind, CookedSurfaces, CookedWeatherPlan, WeatherChoice,
+    WeatherSlot, Zone, ZoneFog, ZoneWeather, ZoneWind,
 };
 
 use super::*;
@@ -511,6 +517,8 @@ struct RoomLook {
     beams: bool,
     /// It has [`SyntheticZone::room_foliage`]'s plants (M6 G2d).
     foliage: bool,
+    /// It stands on terrain, one cell of it, whose `surfaces` name a kind for its second layer (M6 W13c).
+    terrain: bool,
 }
 
 /// The rooms' reflection probes' size, texels a side: the least a cook makes.
@@ -538,6 +546,50 @@ impl RoomLook {
 
     fn reflections_id(room: u32) -> AssetId {
         SyntheticZone::room_id(room).sub_asset("reflections")
+    }
+
+    /// Room `room`'s terrain's layer table and its one tile (M6 W13c).
+    fn terrain_ids(room: u32) -> (AssetId, AssetId) {
+        let zone = SyntheticZone::room_id(room);
+        (zone.sub_asset("terrain.layers"), zone.sub_asset("terrain.0.0"))
+    }
+
+    /// A room's terrain (M6 W13c): one cell at the zone's origin, flat at 0, its −X half the first of two layers and
+    /// its +X half the second, each a white texel; and its field, which the simulation stands on.
+    fn terrain(cell_size: f32) -> (TerrainLayers, TerrainTile, CookedTerrainField) {
+        let side = cell_size as u32 + 1;
+        let mut file = TileFile::filled(side, Control::default(), [255; 4], 0, [0, 0]);
+        for j in 0..side {
+            for i in side / 2..side {
+                let index = file.index_of(i, j);
+                file.control[index] = Control { base: 1, ..Control::default() }.pack();
+            }
+        }
+        let range = HeightRange { min: 0.0, max: 1.0 };
+        let field = CookedTerrainField::of_tiles(side, range, [(CellCoord { x: 0, z: 0 }, &file)]);
+        let tile = TerrainTile::of(CellCoord { x: 0, z: 0 }, file, 1, [range.min, range.max], None);
+        let texels = |count: usize| CookedLayerTextures {
+            format: 37, // VK_FORMAT_R8G8B8A8_UNORM
+            width: 1,
+            height: 1,
+            levels: 1,
+            swizzle: *b"rgba",
+            layers: vec![vec![255; 4]; count],
+        };
+        let layer = |name: &str| CookedTerrainLayer {
+            name: name.to_owned(),
+            albedo: AssetId::from_bytes([0x7a; 16]),
+            normal: AssetId::from_bytes([0x7b; 16]),
+            tiling: 4.0,
+        };
+        let layers = TerrainLayers {
+            layers: vec![layer("meadow"), layer("rock")],
+            low: vec![0, 1],
+            material: None,
+            albedo: texels(2),
+            normal: texels(2),
+        };
+        (layers, tile, field)
     }
 
     /// The bytes of keys `probes` of the rooms' probes hold on a desktop renderer: six layers of one key each.
@@ -606,9 +658,45 @@ impl RoomLook {
             assets.push(listing_as(listed, vec![FOLIAGE_KEY]));
             foliage
         });
+        let terrain = self.terrain.then(|| {
+            let (layers, tile, field) = Self::terrain(SMALL.cell_size);
+            let (layers_id, tile_id) = Self::terrain_ids(room);
+            let bytes = layers.to_cooked().expect("a table").into_vec();
+            assets.push(
+                PackAsset::encode(layers_id, AssetKind::TerrainLayers, Codec::Lz4, &bytes, Vec::new(), 3)
+                    .unwrap(),
+            );
+            let bytes = tile.to_cooked().expect("a tile").into_vec();
+            assets.push(
+                PackAsset::encode(tile_id, AssetKind::TerrainTile, Codec::Lz4, &bytes, Vec::new(), 3)
+                    .unwrap(),
+            );
+            let side = tile.side;
+            let drawn = CookedZoneTerrain {
+                layers: layers_id,
+                spacing: 1.0,
+                side,
+                height_min: field.height_min,
+                height_max: field.height_max,
+                cells: vec![CookedTerrainCell { coord: [0, 0], tile: tile_id }],
+            };
+            (drawn, field)
+        });
         let look = self.clone();
         let dress = move |zone: &mut Zone| {
             zone.presentation.foliage = foliage;
+            if let Some((drawn, field)) = terrain {
+                zone.simulation.terrain = Some(field);
+                zone.presentation.terrain = Some(drawn);
+                // Its second layer is stone, the rest the zone's terrain's one kind: grass.
+                let kind = |name: &str| CookedSurfaceKind { name: name.to_owned(), print: None };
+                zone.presentation.surfaces = Some(CookedSurfaces {
+                    kinds: vec![kind("grass"), kind("stone")],
+                    colliders: Vec::new(),
+                    terrain: Some(0),
+                    layers: vec![CookedLayerSurface { layer: 1, surface: 1 }],
+                });
+            }
             if let Some((volume, _)) = pond {
                 zone.presentation.water.push(sapphire_zone::CookedWaterSurface {
                     id: volume.id,
@@ -1321,6 +1409,69 @@ fn a_zone_coming_next_places_nothing_until_it_is_arrived_in_and_then_the_last_on
     // Once it's all in, as the first room was counted.
     walk.holds();
     assert_eq!(walk.drawing(), drawing);
+}
+
+/// A trip into a zone whose `surfaces` name a kind for a terrain layer takes the layers its footsteps read ready
+/// (M6 W13c): built on a job as the zone came, before it's ready to arrive in, so the swap builds none; a hub's next
+/// zone builds its own under the prefetch, before anyone goes (a warm trip's); the stage counts what it holds, the
+/// zone on stage's and those coming; and a zone coming that nobody goes to, dropped when another arrives, drops its
+/// layers with it. A zone naming none builds none.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_trip_takes_the_ground_layers_its_zone_built_as_it_came() {
+    let settings = small_settings();
+    let looks = [
+        RoomLook::default(),
+        RoomLook { terrain: true, ..RoomLook::default() },
+        RoomLook { terrain: true, ..RoomLook::default() },
+        RoomLook::default(),
+    ];
+    let mut walk = Walk::dressed_rooms(SMALL, &looks, no_limits());
+    walk.look_from(Vec3::new(8.0, 0.5, 8.0));
+    walk.trip(0, settings);
+    assert!(walk.scene.ground_layers().is_none(), "room 0 names no layer's kind");
+    assert_eq!(walk.scene.ground_layer_bytes(), 0);
+
+    // Room 1 comes as the hub's next: its layers are built before it's ready, with nobody going.
+    let ready = |walk: &mut Walk, to: u32| {
+        walk.scene.prefetch_exits(&mut walk.content, settings);
+        let mut frames = 0;
+        while walk.scene.zone_load(room(to).zone) != ZoneLoad::Ready {
+            walk.frame();
+            frames += 1;
+            assert!(frames < 100_000, "room {to} never came");
+            std::thread::sleep(Duration::from_micros(100));
+        }
+        walk.scene.zone_built_ground(room(to).zone).expect("built before it's ready to arrive in")
+    };
+    let first = ready(&mut walk, 1);
+    assert_eq!(first.layer_at(4.0, 4.0), Some(0), "the −X half's meadow");
+    assert_eq!(first.layer_at(28.0, 4.0), Some(1), "the +X half's rock");
+    assert_eq!(walk.scene.ground_layer_bytes(), first.bytes(), "counted while it comes");
+    assert!(walk.scene.ground_layers().is_none());
+
+    // The trip only takes them: the very layers built as it came.
+    walk.trip(1, settings);
+    let taken = walk.scene.ground_layers().expect("room 1's");
+    assert!(Arc::ptr_eq(&taken, &first));
+    assert_eq!(walk.scene.ground_layer_bytes(), first.bytes());
+
+    // Room 2, the next hub's, builds its own under the prefetch: a warm trip's.
+    let second = ready(&mut walk, 2);
+    assert!(!Arc::ptr_eq(&second, &first));
+    assert_eq!(
+        walk.scene.ground_layer_bytes(),
+        first.bytes() + second.bytes(),
+        "the zone on stage's and the next's"
+    );
+
+    // Nobody goes to room 2: the trip goes to room 3 instead, whose exit leads elsewhere, and room 2's layers go
+    // with it, as do room 1's, left behind.
+    drop((taken, first));
+    walk.trip(3, settings);
+    assert!(walk.scene.ground_layers().is_none(), "room 3 names no layer's kind");
+    assert_eq!(walk.scene.ground_layer_bytes(), 0);
+    assert_eq!(Arc::strong_count(&second), 1, "room 2's layers went with it");
 }
 
 /// A trip brings the water of the zone it arrives in (M6 W3b): the coming zone's bodies are on the renderer

@@ -846,6 +846,14 @@ impl GroundLayers {
         self.cells.is_empty()
     }
 
+    /// What it holds on the heap, in bytes: each tile's control bits and its place in the list (M6 W13c), what the
+    /// memory ledger counts it as.
+    #[must_use]
+    pub fn bytes(&self) -> u64 {
+        let tile = size_of::<([i32; 2], Vec<u16>)>();
+        self.cells.iter().map(|(_, control)| (tile + control.len() * 2) as u64).sum()
+    }
+
     /// The index in the terrain's layer table of the layer that weighs most at world `(x, z)`, `None` off its
     /// tiles: as the drawn blend weighs its square (`terrain_draw.wgsl`'s `terrain_weights`), each of the
     /// square's four corners by its bilinear weight, its base by one less its blend and its overlay by its

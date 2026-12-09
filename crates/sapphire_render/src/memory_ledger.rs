@@ -66,8 +66,13 @@ pub struct MemoryLedger {
     /// The asset server's resident bytes hold the same tiles again, cooked, for as long as the zone holds them
     /// (the stage's `ZoneTerrain`, which gives them to the renderer again on a hot reload or a new renderer); the
     /// textures are the server's own bytes of the layer table, shared, not a second copy (M6 W13b).
+    /// Since M6 W13c, `terrain_cpu` holds the ground's layers too ([`Self::with_ground_layers`]).
     pub terrain_gpu: u64,
     pub terrain_cpu: u64,
+    /// Of `terrain_cpu`, the layers a zone's terrain paints as its footsteps read them (M6 W13c,
+    /// `sapphire_zone::GroundLayers`), which the stage holds and no renderer sees: the zone on stage's and those of
+    /// zones coming next. Not a row of its own: a bench's memory line splits it out.
+    pub ground_layers: u64,
     /// The process, as its OS counts it (`sapphire_platform::process_memory`): 0 where it isn't read.
     pub process: u64,
 }
@@ -104,8 +109,16 @@ impl MemoryLedger {
             water: render.water.info_bytes + render.water.mesh_bytes,
             terrain_gpu: render.terrain.gpu_bytes,
             terrain_cpu: render.terrain.cpu_bytes,
+            ground_layers: 0,
             process,
         }
+    }
+
+    /// The ledger with `bytes` of the ground's layers (M6 W13c), which the stage holds and the renderer knows
+    /// nothing of: in [`Self::ground_layers`], and within the terrain's CPU row.
+    #[must_use]
+    pub fn with_ground_layers(self, bytes: u64) -> Self {
+        Self { ground_layers: bytes, terrain_cpu: self.terrain_cpu + bytes, ..self }
     }
 }
 
@@ -213,6 +226,10 @@ mod tests {
                 ("process_mib", 31_000),
             ]
         );
+        // The ground's layers (M6 W13c) count within the terrain's CPU row, and apart.
+        let grounded = ledger.with_ground_layers(61_000);
+        assert_eq!((grounded.terrain_cpu, grounded.ground_layers), (120_000, 61_000));
+        assert_eq!(ledger.ground_layers, 0);
     }
 
     /// The bench logs each row by its field, which its report reads by name: no two alike, each in MiB,

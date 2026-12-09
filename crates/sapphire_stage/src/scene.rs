@@ -651,6 +651,9 @@ pub struct Scene {
     stream_ahead: ([Vec3; sapphire_world::streaming::AHEAD], usize),
     /// Zones on their way (M3 W4).
     next_zones: Vec<zone::NextZone>,
+    /// The layers the zone on stage's terrain paints, as its footsteps read them (M6 W13c): what a trip's zone
+    /// built before it arrived, or a fight's load gave ([`Self::ground_layers`]).
+    ground_layers: Option<Arc<sapphire_zone::GroundLayers>>,
     /// What the zone on stage's look leaves on the frame beyond its day and rigs (M5 M6).
     zone_air: zone::ZoneAir,
     /// What this frame's zones on their way took: [`Self::prefetch_time`].
@@ -978,6 +981,7 @@ impl Scene {
             zone_walk: None,
             stream_ahead: ([Vec3::ZERO; sapphire_world::streaming::AHEAD], 0),
             next_zones: Vec::new(),
+            ground_layers: None,
             zone_air: zone::ZoneAir::default(),
             prefetch_time: Duration::ZERO,
             layout: None,

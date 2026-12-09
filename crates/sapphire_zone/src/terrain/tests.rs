@@ -509,4 +509,9 @@ fn ground_layers_name_the_layer_that_weighs_most_under_a_point() {
     assert_eq!(mobile.layer_at(3.2, 1.0), Some(2), "rock's corner weighs 0.6 at 2 m");
     let mixed = GroundLayers::of_tiles([read[0], TerrainTile::read(&bytes).unwrap()]);
     assert!(mixed.is_err(), "two spacings");
+    // What the ledger counts (M6 W13c): two bytes a sample a tile, and each tile's place in the list.
+    let place = size_of::<([i32; 2], Vec<u16>)>() as u64;
+    assert_eq!(layers.bytes(), 2 * (81 * 2 + place));
+    assert_eq!(mobile.bytes(), 5 * 5 * 2 + place);
+    assert_eq!(GroundLayers::default().bytes(), 0);
 }

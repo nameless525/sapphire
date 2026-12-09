@@ -1019,6 +1019,8 @@ impl FightShow {
         ground: ArenaGround,
     ) {
         scene.world_mut().insert_resource(shot.camera(ground.spawns().player.position()));
+        // The layers its load read for footsteps are the zone on stage's, which the stage counts (M6 W13c).
+        scene.hold_ground_layers(ground.layers());
         // Fighters near the eye fade (M4 C7): the player as the camera clips into it, the others by
         // `FIGHTER_FADE`, which `spawn_warrior` gives them.
         scene.set_fade(Fade::Proximity(ProximityFade::default()));

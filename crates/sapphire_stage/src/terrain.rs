@@ -26,6 +26,23 @@
 //! no terrain until it's given it. A terrain the renderer refuses is logged once a version, and the zone draws
 //! its stand-ins in its place. It lies in the zone's space, as a stand in a zone and an arrival place the zone: the look-dev town's
 //! zone, the one zone the stage moves, has none.
+//!
+//! # The ground's layers, off the frame (M6 W13c)
+//!
+//! A zone whose `surfaces` name a kind for a terrain layer has its footsteps hear the layer under a foot, read from
+//! the tiles' control maps ([`GroundLayers`]: 8,450 bytes a 64 m cell, from every tile, 640 for the nature zone).
+//! A zone coming next builds them on the job system's async pool once its tiles are in, from the server's own
+//! bytes ([`CpuResident`]), and isn't ready to arrive in until they're built, so a trip's swap only takes them
+//! ([`GroundBuild`], `Scene::ground_layers`): a warm trip's zone built them under the hub's prefetch, before anyone
+//! went. Another zone arriving drops the zones still coming, and their builds' results with them; until then a
+//! zone coming holds its layers, which the memory ledger counts. A build that fails warns once and the zone's
+//! footsteps hear its terrain's one kind, as a zone naming no layer's do; a zone naming none builds nothing.
+//! Under `--terrain meshes` (dev) a zone coming has no terrain, so builds none: a trip's footsteps there hear the
+//! terrain's one kind, though a fight's load in the same zone still builds them (`ArenaGround`). A trip turned
+//! back leaves its zone coming, layers and all, until another zone arrives (owed: dropping them as it turns).
+
+use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use sapphire_assets::material::{Material, TerrainMaterial};
 use sapphire_assets::texture::{Swizzle, TextureDesc, TextureFormat};
@@ -35,7 +52,7 @@ use sapphire_render::terrain::{
     LayerTextures, TerrainLook, TerrainShape, TerrainTile as DrawnTile, TerrainTiles,
 };
 use sapphire_zone::terrain::{TerrainLayers, TerrainTile};
-use sapphire_zone::{Grid, Zone};
+use sapphire_zone::{Grid, GroundLayers, Zone};
 
 use crate::LOG_TARGET;
 
@@ -74,6 +91,8 @@ pub(crate) struct ZoneTerrain {
     /// is laid on, laid again over the cook's after each re-give until a cook equal to it lands ([`Self::edit`]).
     #[cfg(feature = "dev")]
     live: std::collections::BTreeMap<[i32; 2], sapphire_zone::terrain::TileFile>,
+    /// Its zone's `surfaces` name a kind for one of its layers, so its footsteps read them (M6 W13c).
+    names_layers: bool,
 }
 
 /// The meshes a zone places undrawn while its terrain draws, sorted, and whether that list moved since the stage
@@ -127,6 +146,7 @@ impl ZoneTerrain {
         let shape = shape_of(presentation.grid(), terrain, &coords)?;
         let ids: Vec<AssetId> = terrain.cells.iter().map(|cell| cell.tile).collect();
         let layers = terrain.layers;
+        let names_layers = presentation.surfaces.as_ref().is_some_and(|surfaces| !surfaces.layers.is_empty());
         let places = coords
             .iter()
             .map(|&[x, z]| {
@@ -153,6 +173,7 @@ impl ZoneTerrain {
             priority,
             #[cfg(feature = "dev")]
             live: std::collections::BTreeMap::new(),
+            names_layers,
         }))
     }
 
@@ -169,6 +190,12 @@ impl ZoneTerrain {
             }
         }
         ready
+    }
+
+    /// Every tile's cooked bytes, the server's own, for a job to read (M6 W13c): `None` until they're all in, or
+    /// once one isn't resident.
+    fn resident_tiles(&self, server: &AssetServer) -> Option<Vec<CpuResident<TerrainTile>>> {
+        self.tiles.iter().map(|tile| server.cpu_resident(tile)).collect()
     }
 
     /// The layer table and every tile, for a load screen to wait for.
@@ -361,6 +388,85 @@ impl ZoneTerrain {
     }
 }
 
+/// A zone coming next's ground layers, built on a job from its tiles (the
+/// [module docs](self#the-grounds-layers-off-the-frame-m6-w13c)).
+#[derive(Debug, Default)]
+pub(crate) enum GroundBuild {
+    /// Not started: its terrain isn't in yet.
+    #[default]
+    Unasked,
+    /// On the async compute pool.
+    Building(Receiver<Result<GroundLayers, String>>),
+    /// Done: `None` for a zone naming no layer's kind, or a build that failed.
+    Built(Option<Arc<GroundLayers>>),
+}
+
+impl GroundBuild {
+    /// Starts building the layers `tiles` paint on the job system's async pool, which [`Self::follow`] picks up.
+    fn start(tiles: Vec<CpuResident<TerrainTile>>) -> Self {
+        let (sender, receiver) = mpsc::sync_channel(1);
+        sapphire_jobs::spawn_async(move || {
+            let built = GroundLayers::of_tiles(tiles.iter().map(CpuResident::view));
+            // The zone may have gone, and its receiver with it: then nobody wants them.
+            let _ = sender.send(built.map_err(|error| error.to_string()));
+        });
+        Self::Building(receiver)
+    }
+
+    /// Follows the build for `terrain`, whose table and tiles are in: starts it for a zone naming a layer's kind,
+    /// and takes it once it's done. Whether it's done, or nothing need be built. A build that fails is warned of
+    /// here, once.
+    pub(crate) fn follow(&mut self, terrain: &ZoneTerrain, server: &AssetServer) -> bool {
+        if let Self::Unasked = self {
+            if !terrain.names_layers {
+                *self = Self::Built(None);
+                return true;
+            }
+            *self = match terrain.resident_tiles(server) {
+                Some(tiles) => Self::start(tiles),
+                None => Self::Building(failed("a tile's bytes aren't resident")),
+            };
+        }
+        let Self::Building(receiver) = self else { return true };
+        let built = match receiver.try_recv() {
+            Ok(built) => built,
+            Err(TryRecvError::Empty) => return false,
+            Err(TryRecvError::Disconnected) => Err("its build stopped".to_owned()),
+        };
+        *self = Self::Built(match built {
+            Ok(layers) => Some(Arc::new(layers)),
+            Err(error) => {
+                tracing::warn!(target: LOG_TARGET, zone = %terrain.zone, error, "footsteps on a zone's terrain hear its one kind");
+                None
+            }
+        });
+        true
+    }
+
+    /// The layers, once built: `None` for a zone naming none, a build that failed or one not done.
+    pub(crate) fn layers(&self) -> Option<&Arc<GroundLayers>> {
+        match self {
+            Self::Built(layers) => layers.as_ref(),
+            Self::Unasked | Self::Building(_) => None,
+        }
+    }
+
+    /// Takes the layers, once built ([`Self::layers`]).
+    pub(crate) fn take(&mut self) -> Option<Arc<GroundLayers>> {
+        match std::mem::take(self) {
+            Self::Built(layers) => layers,
+            Self::Unasked | Self::Building(_) => None,
+        }
+    }
+}
+
+/// A build that failed before it started, as [`GroundBuild::follow`] reads one that failed on its job.
+fn failed(error: &str) -> Receiver<Result<GroundLayers, String>> {
+    let (sender, receiver) = mpsc::sync_channel(1);
+    let _ = sender.send(Err(error.to_owned()));
+    receiver
+}
+
 /// The cooked table's bytes, as the renderer's layers lie in them.
 struct TableBytes(CpuResident<TerrainLayers>);
 
@@ -399,7 +505,7 @@ fn layer_textures(
             at.map(|at| at..at + layer.len()).ok_or("a layer lies outside its table")
         })
         .collect::<Result<_, _>>()?;
-    Ok(LayerTextures { desc, bytes: std::sync::Arc::new(TableBytes(resident.clone())), layers })
+    Ok(LayerTextures { desc, bytes: Arc::new(TableBytes(resident.clone())), layers })
 }
 
 /// The rectangle `coords` span on `grid`, at `terrain`'s spacing and heights: refused unless they fill it, each

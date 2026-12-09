@@ -436,6 +436,7 @@ impl DevTools {
                     frame.audio.as_ref(),
                     sapphire_platform::process_memory().map_or(0, |memory| memory.now),
                 )
+                .with_ground_layers(frame.scene.ground_layer_bytes())
             }),
             audio: frame.audio,
             streaming: frame.scene.stream_stats(),

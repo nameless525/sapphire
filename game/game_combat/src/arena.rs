@@ -480,6 +480,11 @@ impl ArenaGround {
         Self { layers, ..self }
     }
 
+    /// The layers its terrain's tiles paint ([`Self::with_layers`]), for the stage to hold and count (M6 W13c).
+    pub(crate) fn layers(&self) -> Option<Arc<GroundLayers>> {
+        self.layers.clone()
+    }
+
     /// What a footstep's ray is cast on and names the ground by (M6 A6): the statics-only world, so it never
     /// reaches the simulation's counters, and the terrain's layers (M6 W13b).
     pub(crate) fn underfoot(&self) -> Underfoot<'_> {

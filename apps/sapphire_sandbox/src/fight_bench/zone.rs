@@ -34,8 +34,9 @@ pub(super) struct Held {
     heap: u64,
 }
 
-/// The memory line's fields: the ledger's rows in MiB, then the counts and the heap.
-const FIELDS: usize = LEDGER_ROWS.len() + 4;
+/// The memory line's fields: the ledger's rows in MiB, then the ground's layers within its terrain's CPU row
+/// (M6 W13c), the counts and the heap.
+const FIELDS: usize = LEDGER_ROWS.len() + 5;
 
 impl Held {
     /// What `stage` holds, and the bench's mixer if it plays the fight's sound (`audio`, its counters).
@@ -69,6 +70,7 @@ impl Held {
             *field = (row.field, mib((row.read)(&self.ledger)));
         }
         fields[LEDGER_ROWS.len()..].copy_from_slice(&[
+            ("ground_layers_mib", mib(self.ledger.ground_layers)),
             ("meshes", f64::from(self.meshes)),
             ("materials", f64::from(self.materials)),
             ("entities", f64::from(self.entities)),

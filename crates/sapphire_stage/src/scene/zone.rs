@@ -84,7 +84,7 @@ use crate::darkness::Flickering;
 use crate::extract::{RenderBeam, RenderCell, RenderLight, RenderMesh, RenderPose, RenderTransform};
 use crate::lookdev;
 use crate::orbit::OrbitCamera;
-use crate::terrain::{ZoneGround, ZoneTerrain};
+use crate::terrain::{GroundBuild, ZoneGround, ZoneTerrain};
 use crate::turntable::Turntable;
 use crate::zone_field::{ask_atlases, ask_kind_meshes};
 
@@ -224,6 +224,9 @@ struct ComingLook {
     /// Its trees' impostor atlases (M6 W16), asked for once every one of the meshes is in and waited for, so
     /// the arrival's field draws them at once; one that fails leaves its kind drawing its coarsest level.
     foliage_atlases: Option<Vec<Handle<TextureAsset>>>,
+    /// The layers its terrain paints, for its footsteps, built on a job once its tiles are in (M6 W13c): the
+    /// arrival gives them to the stage ([`Scene::ground_layers`]).
+    ground: GroundBuild,
     /// Its day, rigs and air, read as the zone came in: one that doesn't read can't come.
     read: Option<ZoneLook>,
     /// All are in, or the zone names none.
@@ -256,6 +259,7 @@ impl ComingLook {
             foliage: foliage.map_err(|error| error.to_string())?,
             foliage_meshes: Vec::new(),
             foliage_atlases: None,
+            ground: GroundBuild::default(),
             read: None,
             ready: false,
         })
@@ -268,7 +272,11 @@ impl ComingLook {
         if let Some(LoadState::Failed(error)) = self.terrain.as_ref().map(|terrain| terrain.state(server)) {
             return Err(format!("its terrain didn't load: {error}"));
         }
-        let terrain = self.terrain.as_ref().is_none_or(|terrain| terrain.state(server) == LoadState::Ready);
+        // Its terrain in, and the layers its footsteps read built from it, if it names any (M6 W13c).
+        let terrain = match &self.terrain {
+            None => true,
+            Some(terrain) => terrain.state(server) == LoadState::Ready && self.ground.follow(terrain, server),
+        };
         let foliage = self.foliage.as_ref().map_or(LoadState::Ready, |foliage| server.state(foliage));
         match (grid, sky, foliage) {
             (LoadState::Failed(error), _, _) => Err(format!("its probe grid didn't load: {error}")),
@@ -1145,6 +1153,9 @@ impl Scene {
             previous.streamer.close(&mut host);
             server.update();
         }
+        // The layers held are the zone on stage's (M6 W13c): a fight in a zone gives the new one's after this; a
+        // town arena's ground, held before its zone opens, has none.
+        self.ground_layers = None;
         self.zone = Some(zone);
         Ok(())
     }
@@ -1356,6 +1367,37 @@ impl Scene {
         }
     }
 
+    /// The layers the zone on stage's terrain paints, as its footsteps read them (M6 W13c, the
+    /// [`terrain`](crate::terrain#the-grounds-layers-off-the-frame-m6-w13c) module): those a trip's zone built on a
+    /// job before it was ready to arrive in, which [`Self::arrive_in_zone`] takes, or those a fight's load gave
+    /// ([`Self::hold_ground_layers`]). `None` for a zone naming no layer's kind, and once the zone closes.
+    #[must_use]
+    pub fn ground_layers(&self) -> Option<Arc<sapphire_zone::GroundLayers>> {
+        self.ground_layers.clone()
+    }
+
+    /// Holds `layers` as the zone on stage's ([`Self::ground_layers`]): what a fight's load built as it loaded.
+    pub fn hold_ground_layers(&mut self, layers: Option<Arc<sapphire_zone::GroundLayers>>) {
+        self.ground_layers = layers;
+    }
+
+    /// The bytes of every ground's layers the stage holds (M6 W13c): the zone on stage's, and those zones coming
+    /// next built, which the memory ledger counts within the terrain's CPU row.
+    #[must_use]
+    pub fn ground_layer_bytes(&self) -> u64 {
+        let coming = self.next_zones.iter().filter_map(|next| next.look.ground.layers());
+        self.ground_layers.iter().chain(coming).map(|layers| layers.bytes()).sum()
+    }
+
+    /// The layers zone `zone`, coming next, built for its footsteps (M6 W13c): `None` until they're built, and for
+    /// a zone naming no layer's kind or nobody asked for. What a trip's tests read.
+    #[cfg(all(test, feature = "dev"))]
+    #[must_use]
+    pub(crate) fn zone_built_ground(&self, zone: AssetId) -> Option<Arc<sapphire_zone::GroundLayers>> {
+        let next = self.next_zones.iter().find(|next| next.target.zone == zone)?;
+        next.look.ground.layers().cloned()
+    }
+
     /// Makes a zone that's [`ZoneLoad::Ready`] the one on stage, where it lies, with the focus at where it's
     /// arrived at, and its look the stage's ([`ZoneLook`]; its grid goes on the renderer with the next content
     /// update): the town's dressing goes, the last zone goes, entities and handles, and its pack unmounts, and
@@ -1375,7 +1417,9 @@ impl Scene {
             self.next_zones[at].coming = Coming::Failed(format!("its look: {error}"));
             return None;
         }
-        let NextZone { target, coming, focus, look, .. } = self.next_zones.remove(at);
+        let NextZone { target, coming, focus, mut look, .. } = self.next_zones.remove(at);
+        // The layers its footsteps read, built as it came (M6 W13c): the swap only takes them.
+        self.ground_layers = look.ground.take();
         let Coming::Near(streamer) = coming else { unreachable!("it was just looked at") };
         let (server, _) = content.streaming_parts();
         let arrived = server.get(streamer.zone()).expect("a zone ready to arrive in is resident");
@@ -1661,11 +1705,13 @@ impl Scene {
         for id in self.zone_air.volumes.drain(..) {
             time_of_day.remove_volume(id);
         }
-        // Its terrain and its sea too (M6 W13a, H1b): the next content update takes them off the renderer.
+        // Its terrain and its sea too (M6 W13a, H1b): the next content update takes them off the renderer. And its
+        // ground's layers (M6 W13c).
         content.leave_zone_terrain();
         content.leave_zone_sea();
         // Its plants leave the foliage field with its foliage (M6 G2b); an arrival's field takes the next zone's.
         content.close_zone_field();
+        self.ground_layers = None;
         self.close_zone_keeping(content, &[])
     }
 

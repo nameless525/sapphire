@@ -768,7 +768,7 @@ pub(crate) fn run(
     let view = target.create_view(&wgpu::TextureViewDescriptor::default());
     let rate = stage.quality.frame_rate().map_or(TICK_HZ, std::num::NonZero::get);
     let steps = steps_a_frame(rate);
-    let settings = options.render_settings(stage.quality.render_settings());
+    let settings = stage.quality.fixed_size(options.render_settings(stage.quality.tier_settings()));
     let audio = match stage.show.fight.show.cue_show().map(game_combat::cues::CueShow::sounds_to_load) {
         Some(sounds) => {
             Some(OfflineAudio::for_show(&sounds, &mut stage.content, &mut stage.renderer, &stage.gpu)?)
@@ -1739,6 +1739,7 @@ mod tests {
                                 || arg.starts_with("--draw-list")
                                 || arg.starts_with("--effect-terms")
                                 || arg.starts_with("--fog-volumes")
+                                || arg.starts_with("--temporal-upscaler")
                                 || arg == "--ripples"
                                 || arg == "--max-encoders"
                                 || arg == "--streamer-walk"

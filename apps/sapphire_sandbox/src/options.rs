@@ -15,7 +15,7 @@ use sapphire_render::{
     CullingThresholds, DebugView, DrawRuns, EffectScale, FAR_PROXY_LINE, FieldSettings, FoliageSettings,
     HalfPrecision, HullShadow, InsetSettings, LevelSettings, LevelsMode, LightLatch, LightPath, LocalAir,
     MIN_RENDER_SCALE, MainDepth, MaterialDrive, MaterialRead, Msaa, PostVariants, RainSurfaceSettings,
-    RenderSettings, ResolveOutputs, ShadowSettings, Upscaler, Weather, Wind,
+    RenderSettings, ResolveOutputs, ShadowSettings, TemporalUpscaler, Upscaler, Weather, Wind,
 };
 use sapphire_ui::Insets;
 use sapphire_world::streaming::{StreamBudget, StreamSettings};
@@ -112,6 +112,7 @@ Measuring the character pixel (dev builds; never a shipping look):
   --resolve-outputs <how>        inline, or separate: TAA's mask pass and the copy
   --character-prepass <how>      separate (two passes, before F4) or shared
   --half-precision <arm>         off, upscaler, character or both: programs in half
+  --temporal-upscaler <which>    taau, or metal-fx: MetalFX's temporal scaler in TAA's place
   --far-proxies on|off           Far cells drawn as their proxies past 64 m, or never (the tier's)
   --foliage-field on|off         Plants placed in the foliage field drawn by it (the tier's), or not
   --terrain draw|meshes          A zone's ground as its terrain (default) or as cell meshes
@@ -777,6 +778,11 @@ pub(crate) struct Options {
     /// anime character's colour assembly, or both, on a device with `shader_f16`. `off` is the shipping frame, byte
     /// for byte; the arms are for the timed sitting's kill lines and the goldens' comparison.
     pub half_precision: Option<HalfPrecision>,
+    /// `--temporal-upscaler taau|metal-fx` (`dev` builds): which temporal upscaler runs in temporal AA's resolve's
+    /// place (M6 W17a, `RenderSettings::temporal_upscaler`) in place of the tier's, every tier's being `taau`:
+    /// MetalFX's temporal scaler where the device has it, else TAAU with a warning. For the timed sitting's kill
+    /// line (`bench/probes.ron`'s `metal-fx-4k`); `taau` is the shipping frame.
+    pub temporal_upscaler: Option<TemporalUpscaler>,
     /// `--probe-cell-classes off` (`dev` builds): the probe grid's lookup and relight as they were before M6 E3,
     /// without the cell classes (`RenderSettings::probe_cell_classes`), that package's arm; `on`, the default and
     /// every tier's, reads through them.
@@ -1401,6 +1407,7 @@ impl Options {
             hold_scene: !self.hold_off,
             patch_draw_list: !self.draw_list_rebuild,
             half_precision: self.half_precision.unwrap_or(tier.half_precision),
+            temporal_upscaler: self.temporal_upscaler.unwrap_or(tier.temporal_upscaler),
             probe_cell_classes: !self.probe_cell_classes_off,
             spread_probe_shows: !self.probe_show_all,
             measure_probe_paths: self.measure_probe_paths,
@@ -2533,6 +2540,21 @@ impl Options {
                         "off" => true,
                         other => return Err(format!("{name} expects on or off, got {other:?}")),
                     };
+                }
+                "--temporal-upscaler" => {
+                    if cfg!(not(feature = "dev")) {
+                        return Err(format!(
+                            "{name} prices MetalFX's temporal scaler against temporal AA's resolve, which only `dev` \
+                             builds measure (`--features dev`)"
+                        ));
+                    }
+                    let which = value(name)?;
+                    options.temporal_upscaler = Some(
+                        TemporalUpscaler::ALL
+                            .into_iter()
+                            .find(|upscaler| upscaler.name() == which)
+                            .ok_or_else(|| format!("{name} expects taau or metal-fx, got {which:?}"))?,
+                    );
                 }
                 "--far-proxies" => {
                     if cfg!(not(feature = "dev")) {
@@ -6155,14 +6177,14 @@ mod tests {
     }
 
     /// M6 B6: each `--measure-*` flag (and P2's `--hull-shadow`, P3's `--character-cleanups`, F6's
-    /// `--resolve-outputs`, F4's `--character-prepass`, E1's `--effects-view-test`, P7's `--half-precision`, E3's
-    /// `--probe-cell-classes` and `--measure-probe-paths`, J6b's `--draw-list`, G2a's `--foliage-field`, W13a's
-    /// `--terrain`, E4's `--probe-show`, J7b's `--far-proxies`, N4b's `--effect-sheets`, N5's `--effect-terms`,
-    /// N8b's `--stateless`, V2's `--fog-volumes` and W7's `--ripples`) sets its one switch in a dev build, the
-    /// default is the shipping pixel, and a build without `dev` refuses them all.
+    /// `--resolve-outputs`, F4's `--character-prepass`, E1's `--effects-view-test`, P7's `--half-precision`, W17a's
+    /// `--temporal-upscaler`, E3's `--probe-cell-classes` and `--measure-probe-paths`, J6b's `--draw-list`, G2a's
+    /// `--foliage-field`, W13a's `--terrain`, E4's `--probe-show`, J7b's `--far-proxies`, N4b's `--effect-sheets`,
+    /// N5's `--effect-terms`, N8b's `--stateless`, V2's `--fog-volumes` and W7's `--ripples`) sets its one switch in
+    /// a dev build, the default is the shipping pixel, and a build without `dev` refuses them all.
     #[test]
     fn each_measure_flag_sets_its_one_switch_in_dev_builds_alone() {
-        let flags: [&[&str]; 31] = [
+        let flags: [&[&str]; 32] = [
             &["--measure-no-rim"],
             &["--measure-no-local-lights"],
             &["--measure-light-cap", "8"],
@@ -6182,6 +6204,7 @@ mod tests {
             &["--effects-view-test", "off"],
             &["--hold-under-menus", "off"],
             &["--half-precision", "both"],
+            &["--temporal-upscaler", "metal-fx"],
             &["--probe-cell-classes", "off"],
             &["--probe-show", "all"],
             &["--measure-probe-paths"],
@@ -6216,6 +6239,7 @@ mod tests {
                 && !plain.effects_view_test_off
                 && !plain.hold_off
                 && plain.half_precision.is_none()
+                && plain.temporal_upscaler.is_none()
                 && !plain.probe_cell_classes_off
                 && !plain.probe_show_all
                 && !plain.measure_probe_paths
@@ -6251,6 +6275,7 @@ mod tests {
                 + usize::from(options.effects_view_test_off)
                 + usize::from(options.hold_off)
                 + usize::from(options.half_precision.is_some())
+                + usize::from(options.temporal_upscaler.is_some())
                 + usize::from(options.probe_cell_classes_off)
                 + usize::from(options.probe_show_all)
                 + usize::from(options.measure_probe_paths)
@@ -6340,6 +6365,14 @@ mod tests {
             assert!(
                 parse(&["--half-precision", "half"]).unwrap_err().contains("upscaler, character or both")
             );
+            // M6 W17a: each upscaler by its name, in place of the tier's; the tiers' own is TAAU, anything else refused.
+            assert_eq!(tier.temporal_upscaler, TemporalUpscaler::Taau);
+            for upscaler in TemporalUpscaler::ALL {
+                let (options, _) = parse(&["--temporal-upscaler", upscaler.name()]).expect("an upscaler");
+                assert_eq!(options.render_settings_quietly(tier).temporal_upscaler, upscaler);
+            }
+            assert_eq!(plain.render_settings_quietly(tier).temporal_upscaler, TemporalUpscaler::Taau);
+            assert!(parse(&["--temporal-upscaler", "dlss"]).unwrap_err().contains("taau or metal-fx"));
             // M6 E3: `on`, the tiers' lookup, through the classes; off restores the lookup before them.
             let classes = |args: &[&str]| {
                 parse(args)

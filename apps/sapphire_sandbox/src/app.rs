@@ -201,7 +201,8 @@ impl App for SandboxApp {
         // `CreationLosses`' policy, rather than a renderer of dead objects.
         let mut losses = CreationLosses::default();
         let mut renderer = loop {
-            let settings = losses.settings(options.render_settings(quality.render_settings()));
+            let settings =
+                losses.settings(quality.fixed_size(options.render_settings(quality.tier_settings())));
             match create_renderer(
                 &mut content,
                 &mut show.fight.show,
@@ -769,6 +770,9 @@ impl App for SandboxApp {
         self.stages.audio = stopwatch.lap();
         // Before the render scale, which reads the ladder's rung.
         let thermal = platform.thermal();
+        // The ladder steps, and `render` picks the render scale, for the renderer that draws (MetalFX's hold,
+        // M6 W17a): nothing makes another before then.
+        self.quality.follow_renderer(&self.renderer);
         self.follow_heat(platform, &thermal);
         let presented = match self.render(steps.alpha, &mut stopwatch, presentation) {
             Ok(presented) => presented,
@@ -1289,7 +1293,8 @@ impl SandboxApp {
     /// The renderer settings: the quality tier's, with the command line's overrides, and GTAO off
     /// if [`CreationLosses`] turned it off.
     fn render_settings(&self) -> RenderSettings {
-        self.losses.settings(self.options.render_settings(self.quality.render_settings()))
+        self.losses
+            .settings(self.quality.fixed_size(self.options.render_settings(self.quality.tier_settings())))
     }
 
     /// Follows `r.tier`: a new tier gets a new renderer with its settings, on the same device,

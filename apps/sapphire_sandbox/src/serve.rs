@@ -240,7 +240,7 @@ impl Serving {
     fn follow_tier(&mut self) {
         let stage = &mut self.stage;
         let Some(previous) = stage.quality.update_tier() else { return };
-        let settings = self.options.render_settings(stage.quality.render_settings());
+        let settings = stage.quality.fixed_size(self.options.render_settings(stage.quality.tier_settings()));
         match create_renderer(
             &mut stage.content,
             &mut stage.show.fight.show,

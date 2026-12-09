@@ -616,7 +616,7 @@ pub(crate) fn run(
     let micros = |duration: Duration| duration.as_secs_f64() * 1e6;
     let quality = stage.quality.stats();
     let (scene_width, scene_height) = stage.renderer.stats().scene_size;
-    let settings = options.render_settings(stage.quality.render_settings());
+    let settings = stage.quality.fixed_size(options.render_settings(stage.quality.tier_settings()));
     let gpu_span = match timed {
         0 => "untimed".to_owned(),
         timed => format!("{:.1}", micros(gpu_span / timed)),

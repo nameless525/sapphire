@@ -252,7 +252,7 @@ fn scene_stage(host: &Host, options: &Options) -> Result<SceneStage, AppInitErro
         }
     }
     let mut desc = StageDesc::new(host, &gpu, FORMAT, options.quality_settings());
-    desc.settings = options.render_settings(desc.quality.render_settings());
+    desc.settings = desc.quality.fixed_size(options.render_settings(desc.quality.tier_settings()));
     desc.character = options.character();
     desc.sky = options.sky();
     desc.keep_character_mesh = options.keeps_character_mesh();

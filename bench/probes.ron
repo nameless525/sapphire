@@ -1672,6 +1672,56 @@
                 rows: ["gpu frame", "gpu main", "wet characters"],
                 settles: ["W9"],
             ),
+            // W17a: MetalFX's temporal scaler (`--temporal-upscaler metal-fx`, dev builds) against temporal AA's
+            // resolve on the fight that ships, by `resolve-outputs`' exact arguments, on Desktop-High at a 4K output:
+            // the tier caps the scene at 1440 rows, so both upscale from scale 0.667. `gpu taa` sums temporal AA's
+            // passes, which under MetalFX are its inputs pass alone (`upscaler inputs`, the reactive mask and
+            // completed motion); the scaler itself, below wgpu, takes no timestamps, so it shows in `gpu frame` alone. The kill line (W17's row): `gpu frame` p50
+            // better by under 0.5 ms, or the moving-outline GPU test failed under MetalFX, kills W17a; read p95 beside
+            // it. The test's half fired first: under MetalFX the moving line trails at 1.256 of 4× MSAA's darkness,
+            // against the test's 1.25 (an M5 Max, scale 1), so this pair is the record of what the scaler costs, not
+            // the verdict. On a Mac without MetalFX's temporal scaler both arms run TAAU (the log warns once).
+            (
+                name: "metal-fx-4k",
+                about: "the fight that ships at a 4K output, upscaled by MetalFX's temporal scaler against temporal AA's resolve",
+                args: [
+                    "--arena", "--replay", "{replays}/district-ultimate.sreplay", "--party", "--time-of-day", "13",
+                    "--mount", "zone_proving_hub", "--ambient", "on", "--hud", "live", "--cues", "--no-hot-reload",
+                    "--live-link", "off",
+                ],
+                tiers: ["desktop-high"],
+                size: Some("3840x2160"),
+                frames: Count(1600),
+                read: [Cpu, Gpu],
+                variants: [
+                    (name: "taau", args: ["--temporal-upscaler", "taau"]),
+                    (name: "metal-fx", args: ["--temporal-upscaler", "metal-fx"]),
+                ],
+                rows: ["gpu frame", "gpu taa", "gpu post"],
+                settles: [],
+            ),
+            // W17a's diagnostic: the same pair at Desktop-High's native 1440 rows, scale 1, which MetalFX's temporal
+            // scaler takes (the GPU tests make it at scale 1): whether it pays as antialiasing alone, which scopes the
+            // flip to Apple's GPUs beyond 4K outputs. It settles nothing.
+            (
+                name: "metal-fx-1440",
+                about: "the fight that ships at Desktop-High's native 2560x1440, MetalFX's temporal scaler against temporal AA's resolve",
+                args: [
+                    "--arena", "--replay", "{replays}/district-ultimate.sreplay", "--party", "--time-of-day", "13",
+                    "--mount", "zone_proving_hub", "--ambient", "on", "--hud", "live", "--cues", "--no-hot-reload",
+                    "--live-link", "off",
+                ],
+                tiers: ["desktop-high"],
+                size: Some("2560x1440"),
+                frames: Count(1600),
+                read: [Cpu, Gpu],
+                variants: [
+                    (name: "taau", args: ["--temporal-upscaler", "taau"]),
+                    (name: "metal-fx", args: ["--temporal-upscaler", "metal-fx"]),
+                ],
+                rows: ["gpu frame", "gpu taa", "gpu post"],
+                settles: [],
+            ),
         ],
     ),
 )

@@ -18,7 +18,7 @@ use sapphire_assets::character_maps::face_sdf::{self, HeadLight};
 use sapphire_assets::character_maps::{MaterialId, ilm};
 use sapphire_assets::material::{
     AlphaMode, AnimeCharacterMaterial, CharacterRegion, CharacterSurface, DiffuseMode, FaceShading,
-    LightSplit, Material, MaterialDocument, Outline, RampDiffuse, Rim,
+    HairHighlight, HairShading, LightSplit, Material, MaterialDocument, Outline, RampDiffuse, Rim,
 };
 use sapphire_assets::mesh::{MaterialSlot, Mesh, PositionFormat, Submesh, Vertex, VertexFlags};
 use sapphire_assets::rig::{ExpressionBinds, MaterialColor, MaterialColorBind, TextureTransformBind};
@@ -27,9 +27,9 @@ use sapphire_render::graph::{FrameGraph, GraphExecutor};
 use sapphire_render::texture::GpuTexture;
 use sapphire_render::{
     AmbientLight, BloomParams, CameraData, CharacterBody, CharacterFace, CharacterInstance,
-    CharacterLighting, ColorGrade, DirectionalLight, FaceExpression, FramePacketRing, HeadBasis, InstanceId,
-    MaterialDrive, MaterialHandle, MeshHandle, MeshInstance, Msaa, PostParams, RenderSettings, Renderer,
-    SkyGradient, ToneCurve, ViewData, Vignette,
+    CharacterLighting, CharacterSwitches, ColorGrade, DirectionalLight, FaceExpression, FramePacketRing,
+    HeadBasis, InstanceId, MaterialDrive, MaterialHandle, MeshHandle, MeshInstance, Msaa, PostParams,
+    RenderSettings, Renderer, SkyGradient, ToneCurve, ViewData, Vignette,
 };
 use sapphire_rhi::{GpuContext, GpuContextDesc, GpuInstance, GpuInstanceDesc, wgpu};
 
@@ -202,9 +202,14 @@ impl Harness {
     /// A square target, seen by a camera on +Z that frames the unit square at the origin edge to
     /// edge, lit by a white sun from the camera.
     fn new() -> Self {
+        Self::with_switches(CharacterSwitches::SHIPPING)
+    }
+
+    /// [`Self::new`] with the character pixel's measurement switches set (M6 B6).
+    fn with_switches(character_switches: CharacterSwitches) -> Self {
         let instance = GpuInstance::new(&GpuInstanceDesc::default()).expect("instance");
         let gpu = GpuContext::new(&instance, &GpuContextDesc::default(), None).expect("device");
-        let settings = RenderSettings { msaa: Msaa::X4, ..RenderSettings::default() };
+        let settings = RenderSettings { msaa: Msaa::X4, character_switches, ..RenderSettings::default() };
         let renderer = Renderer::new(&gpu, FORMAT, settings).expect("renderer");
         let target = gpu.device().create_texture(&wgpu::TextureDescriptor {
             label: None,
@@ -1012,5 +1017,48 @@ fn a_see_through_region_under_a_transform_dithers_where_its_prepass_does() {
     for (transform, what) in [(right, "the opaque region's half"), (left, "the see-through region's half")] {
         harness.bind(square, ExpressionBinds::resolve([(&[][..], &transform[..], 1.0)]));
         assert!(harness.render().pixels == unbound.pixels, "reading {what} moves no cut");
+    }
+}
+
+/// M6 W9: a dry character draws the same pixels with the weather's branch compiled in, untaken, as compiled out
+/// (`MEASURE_NO_WET_CHARACTERS`), on a body, a face and hair, through the same frames: on Metal an untaken branch
+/// that shares work with the light sum moved pixels by a code value before its inputs were made its own.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_dry_character_draws_the_same_with_the_weather_branch_compiled_out() {
+    let frames = |character_switches: CharacterSwitches| -> Vec<Vec<[u8; 4]>> {
+        let mut harness = Harness::with_switches(character_switches);
+        let sdf = harness.sdf(right_lit_longest, top_lit_longest);
+        let textures = [(SDF, &sdf)];
+        let face = face_material(plain_face());
+        let body = AnimeCharacterMaterial {
+            surface: CharacterSurface::Body,
+            rim: Rim { strength: 1.0, ..Rim::default() },
+            ..face_material(plain_face())
+        };
+        let hair = AnimeCharacterMaterial {
+            surface: CharacterSurface::Hair(HairShading {
+                highlight: HairHighlight { strength: 1.0, ..HairHighlight::default() },
+                ..HairShading::default()
+            }),
+            ..body.clone()
+        };
+        let material = harness.material(&body, &textures);
+        let mesh = harness.mesh(&square(), material);
+        let id = harness.add(mesh, Mat4::IDENTITY);
+        let turned = HeadBasis::turned(Quat::from_rotation_y(20f32.to_radians()));
+        harness.character(id, toward(35.0, 20.0), turned, FaceExpression::default());
+        let mut frames = vec![harness.render().pixels];
+        for document in [&face, &hair] {
+            harness.update(material, document, &textures);
+            frames.push(harness.render().pixels);
+        }
+        frames
+    };
+    let compiled_out = CharacterSwitches { no_wet_characters: true, ..CharacterSwitches::SHIPPING };
+    let (shipping, measured) = (frames(CharacterSwitches::SHIPPING), frames(compiled_out));
+    for (what, (a, b)) in ["body", "face", "hair"].iter().zip(shipping.iter().zip(&measured)) {
+        let differing = a.iter().zip(b).filter(|(a, b)| a != b).count();
+        assert_eq!(differing, 0, "{what}: {differing} pixels differ with the branch compiled out");
     }
 }

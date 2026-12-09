@@ -7,7 +7,8 @@
 //!   as it was before M6 P2 (that package's arm, [`HullShadow::Both`]), the hull's light, the material
 //!   reads' second level and the control map; and the character shader's three paths as they were before
 //!   M6 P3 (that package's arm, [`CharacterCleanups::Off`]), which prices exactly what B6's one ramp row,
-//!   one hair style and constant face light stood in for, so those three switches are gone. Each is a
+//!   one hair style and constant face light stood in for, so those three switches are gone; and the
+//!   weather's branch (M6 W9's arm, [`CharacterSwitches::no_wet_characters`]), which prices it dry. Each is a
 //!   pipeline-overridable constant (`MEASURE_*` in `anime_character.wgsl`) whose default is the shipping
 //!   pipeline's, so a switch at its default
 //!   compiles the shipping program: a uniform branch around the same code moved six goldens by up to 13
@@ -115,6 +116,10 @@ pub struct CharacterSwitches {
     /// so it stands for K4 only where every figure's control map is constant per region, as the
     /// benchmark's generated figures' are.
     pub control_unbound: bool,
+    /// No weather on characters (M6 W9's probe): the shader's weather branch compiled out, so the dry
+    /// character pixel's price of it is the difference from the shipping pipeline. A frame drawn with it
+    /// draws no character wet, dusted or by a waterline.
+    pub no_wet_characters: bool,
 }
 
 /// The constants' names (`anime_character.wgsl`).
@@ -129,10 +134,11 @@ pub(crate) mod override_constant {
     pub const MATERIAL_READ: &str = "MEASURE_MATERIAL_READ";
     pub const CHARACTER_CLEANUPS_OFF: &str = "MEASURE_CHARACTER_CLEANUPS_OFF";
     pub const CONTROL_UNBOUND: &str = "MEASURE_CONTROL_UNBOUND";
+    pub const NO_WET_CHARACTERS: &str = "MEASURE_NO_WET_CHARACTERS";
 
     /// Every one, in the order [`super::CharacterSwitches::constants`] gives them.
     #[cfg(test)]
-    pub const ALL: [&str; 10] = [
+    pub const ALL: [&str; 11] = [
         NO_RIM,
         NO_LOCAL_LIGHTS,
         LIGHT_CAP,
@@ -143,6 +149,7 @@ pub(crate) mod override_constant {
         MATERIAL_READ,
         CHARACTER_CLEANUPS_OFF,
         CONTROL_UNBOUND,
+        NO_WET_CHARACTERS,
     ];
 }
 
@@ -159,6 +166,7 @@ impl CharacterSwitches {
         material_read: MaterialRead::TwoLevels,
         cleanups: CharacterCleanups::On,
         control_unbound: false,
+        no_wet_characters: false,
     };
 
     /// Whether every switch is off.
@@ -179,6 +187,7 @@ impl CharacterSwitches {
             (name::HULL_SHADOW_BOTH, self.hull_shadow == HullShadow::Both),
             (name::CHARACTER_CLEANUPS_OFF, self.cleanups == CharacterCleanups::Off),
             (name::CONTROL_UNBOUND, self.control_unbound),
+            (name::NO_WET_CHARACTERS, self.no_wet_characters),
         ];
         let mut constants: Vec<_> =
             flags.into_iter().filter(|&(_, on)| on).map(|(name, _)| (name, 1.0)).collect();
@@ -598,6 +607,7 @@ mod tests {
             material_read: MaterialRead::Whole,
             cleanups: CharacterCleanups::Off,
             control_unbound: true,
+            no_wet_characters: true,
         }
     }
 

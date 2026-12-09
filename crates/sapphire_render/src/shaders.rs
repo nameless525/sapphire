@@ -2087,7 +2087,7 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
             ("CharacterStyle", offsets!(GpuCharacterStyle { shade, camera_rim })),
             ("CharacterAmbient", offsets!(GpuCharacterAmbient { sky, ground, axis, probe })),
             ("CharacterFade", offsets!(GpuCharacterFade { amount })),
-            ("CharacterDrive", offsets!(GpuCharacterDrive { levels, flash, binds })),
+            ("CharacterDrive", offsets!(GpuCharacterDrive { levels, flash, binds, weather })),
             (
                 "CharacterBind",
                 offsets!(GpuCharacterBind { material, uv, weights, base, shade, emission, rim, outline }),

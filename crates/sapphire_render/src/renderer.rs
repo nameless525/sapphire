@@ -870,6 +870,10 @@ pub struct RenderStats {
     /// Their anime character draws, their opaque ones moved to the alpha-tested variants, which
     /// the prepasses draw through their masked pipelines.
     pub faded_draws: u32,
+    /// Of [`Self::characters`], those that frame drew under weather (M6 W9,
+    /// [`MaterialDrive::weather`](crate::MaterialDrive::weather)): wet, dusted with snow or by a
+    /// waterline.
+    pub wet_characters: u32,
     /// The character prepass's draws, and what reads it: faces with the bangs' shadow, eyes
     /// through hair (M1 C5).
     pub character_prepass: CharacterPrepassStats,
@@ -3926,6 +3930,7 @@ impl Renderer {
         self.stats.ignored_characters = self.characters.ignored();
         self.stats.faded_characters = self.characters.faded();
         self.stats.faded_draws = self.scene.draw_list().faded;
+        self.stats.wet_characters = self.characters.weathered();
         let characters = &self.characters;
         self.stats.character_prepass = CharacterPrepassStats::count(
             self.scene.draw_list(),

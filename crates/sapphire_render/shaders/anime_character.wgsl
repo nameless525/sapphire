@@ -267,6 +267,26 @@
 //   the dissolve's noise (whose cut the prepasses share) aren't moved.
 // - **What's cut isn't moved:** an alpha-tested slot cuts by its own base color's alpha at its own
 //   coordinates, as the masked prepasses cut it.
+//
+// Weather on the character (M6 W9; spec §5.12, "As built (M6 W9)"): the drive's `weather`, stepped on
+// the CPU from the shelter over the head, what falls and the water at the feet (`CharacterWeather`),
+// changes the surface the shading lights, never how it lights it, as the world's wet surfaces do
+// (M5 L4): the split, its two tones' tints and the ramp rows stay where they are. One branch every
+// pixel of a draw takes alike, no permutation, on every tier: a dry character (entry 0's, and every
+// character outside weather) skips it, and it adds its difference last, after the dissolve's edge
+// (`color += after - before`). Untaken, a branch still moves Metal's pixels where it shares work with
+// the sum (its fast math fuses the sum differently), so the branch reads everything it takes from the
+// sum through a select on a condition the drive never holds, and works out its own GI: a dry pixel is
+// the sum as it was, to the byte.
+// - **Wetness** soaks the albedo on both sides of the split darker and richer (`character_wet`, the
+//   environment's `wet_albedo` by the same numbers), the GI's light on it too; skin soaks by half
+//   (`CHARACTER_WET_SKIN`), and eyes take none. A wet film lifts the rim, a hair's highlight band and,
+//   on bodies, a small hard sheen of the key light on the lit side.
+// - **Dusting** lays snow's white over what faces the sky (`CHARACTER_DUST_FACING`), its shadow side
+//   by the same tint, so it takes the split and the ramp as the albedo under it does. It hides the
+//   wet film's lift under it.
+// - **The waterline** soaks every point below it (an edge a pixel wide, from the position's
+//   derivatives taken above) and washes the dusting off there.
 
 // The control map's shadow bias (`character_maps::ilm`): neutral, and the values at and beyond
 // which a point stays lit or in shadow whatever the light.
@@ -316,6 +336,29 @@ const OUTLINE_CUTOFF_FADE: f32 = 0.25;
 // base color's, as MToon's import takes it (`import::vrm::mtoon`'s `BLACK`).
 const MTOON_BLACK: f32 = 1e-4;
 
+// Weather on the character (M6 W9; see the top of this file). A soaked albedo is `1 +
+// CHARACTER_WET_SATURATION` times as far from its luminance, then scaled by `1 -
+// CHARACTER_WET_DARKENING`: the environment's porous surface's numbers (`WET_SATURATION`,
+// `WET_DARKENING` in environment.wgsl), so a character and the paving under it darken alike.
+const CHARACTER_WET_SATURATION: f32 = 0.3;
+const CHARACTER_WET_DARKENING: f32 = 0.4;
+// Skin isn't porous: a face soaks this share of the wetness.
+const CHARACTER_WET_SKIN: f32 = 0.5;
+// The wet film's lift, at full wetness: the rim's light by this share again, a hair's highlight band
+// by this, and the body's sheen of the key light, a thresholded spot on N·H past its edge.
+const CHARACTER_WET_RIM: f32 = 0.6;
+const CHARACTER_WET_HAIR_GLOSS: f32 = 0.6;
+const CHARACTER_WET_SHEEN: f32 = 0.25;
+const CHARACTER_WET_SHEEN_EDGE: vec2<f32> = vec2<f32>(0.96, 0.015);
+// Snow's albedo, a little blue, and the up-facing share of the normal over which it settles.
+const CHARACTER_SNOW: vec3<f32> = vec3<f32>(0.86, 0.9, 0.95);
+const CHARACTER_DUST_FACING: vec2<f32> = vec2<f32>(0.25, 0.7);
+// The waterline's narrowest edge, in meters: a pixel's reach in height, at least this.
+const CHARACTER_WATERLINE_EDGE: f32 = 0.005;
+// The least albedo channel the snow's shadow tint divides the shade by; a darker one takes the region's
+// shade colour instead.
+const CHARACTER_TINT_FLOOR: f32 = 1e-3;
+
 // Static permutation bits (`pipelines::Permutation`), set per pipeline.
 override PERMUTATION_ALPHA_TEST: bool = false;
 override PERMUTATION_TRANSPARENT: bool = false;
@@ -363,6 +406,9 @@ override MEASURE_HULL_SHADOW_BOTH: bool = false;
 // own mask, bias and threshold, the neutral ones unless authored or folded (m6-plan K4's probe;
 // surfaces and hulls).
 override MEASURE_CONTROL_UNBOUND: bool = false;
+// No weather on characters (M6 W9's probe): its branch compiled out, so the dry pixel's price (the
+// entry's weather read and the branch) is the difference from the shipping pipeline.
+override MEASURE_NO_WET_CHARACTERS: bool = false;
 
 // The layers (M1 C7). The reflection add's gate: from `layer_mask::REFLECTS` up, over this much
 // more metallic, so a mask's filtered edge doesn't alias.
@@ -1238,6 +1284,14 @@ fn fade_mask(fade: f32, pixel: vec2<f32>, character: u32) -> u32 {
 }
 
 // A shaded surface pixel, for the surface and the eyes-through-hair entry points.
+// A wet albedo (M6 W9): darker and richer in color by how far it soaks, as the environment's
+// `wet_albedo` (environment.wgsl).
+fn character_wet(albedo: vec3<f32>, soak: f32) -> vec3<f32> {
+    let luminance = dot(albedo, LUMINANCE);
+    let richer = max(mix(vec3<f32>(luminance), albedo, 1.0 + CHARACTER_WET_SATURATION * soak), vec3<f32>(0.0));
+    return richer * (1.0 - CHARACTER_WET_DARKENING * soak);
+}
+
 struct ShadedCharacter {
     color: vec3<f32>,
     // The base color's alpha: transparent surfaces' coverage.
@@ -1739,6 +1793,79 @@ fn shade_character(in: CharacterVaryings) -> ShadedCharacter {
     if edge > 0.0 {
         edge_light = materials[material].dissolve_edge.rgb * edge;
         color += vec3<h16>(edge_light);
+    }
+    // The weather on the character (M6 W9; see the top of this file): a branch every pixel of a draw
+    // takes alike, which a dry character skips, adding its difference last, after the dissolve's edge.
+    let weather = characters[in.character].drive.weather;
+    if !PERMUTATION_EYE && !MEASURE_NO_WET_CHARACTERS && any(weather != vec4<f32>(0.0)) {
+        var soak = weather.x;
+        var dust = weather.y;
+        if weather.w > 0.0 {
+            // Soaked below the waterline, a pixel's edge, and the snow washed off there.
+            let reach = max(abs(position_dx.y) + abs(position_dy.y), CHARACTER_WATERLINE_EDGE);
+            let below = 1.0 - smoothstep(weather.z - reach, weather.z + reach, in.world_position.y);
+            soak = max(soak, below);
+            dust *= 1.0 - below;
+        }
+        if PERMUTATION_FACE {
+            soak *= CHARACTER_WET_SKIN;
+        }
+        // What the branch takes from the sum, each through a select on a condition the drive never
+        // holds (its shares are packed at 0 or over): Metal's fast math otherwise shares the branch's
+        // products with the sum's and fuses the sum differently, moving a dry pixel by a code value
+        // though the branch isn't taken (M5 L4's and M6 Y1's lesson).
+        let apart = weather.x < 0.0;
+        let albedo_in = select(surface.albedo, vec3<f32>(0.0), apart);
+        let shade_in = select(surface.shade, vec3<f32>(0.0), apart);
+        let lit_in = select(lit, 0.0, apart);
+        let radiance_in = select(key_radiance, vec3<f32>(0.0), apart);
+        // The shadow side's tint as the surface has it, its shade over its albedo (a bound shade's too);
+        // a channel too dark to divide takes the region's shade colour, so snow on a black or saturated
+        // albedo keeps its tint on the shadow side.
+        let ratio = shade_in / max(albedo_in, vec3<f32>(CHARACTER_TINT_FLOOR));
+        let region_shade = select(surface.region.shade.rgb, vec3<f32>(0.0), apart);
+        let tint = select(region_shade, ratio, albedo_in >= vec3<f32>(CHARACTER_TINT_FLOOR));
+        let normal_in = select(surface.normal, vec3<f32>(0.0), apart);
+        // The GI again, on the same surface made opaque, so none of its work is the sum's: called on the
+        // surface as it is, its shared work alone moved two pixels of the `faces` golden.
+        var surface_in = surface;
+        surface_in.normal = normal_in;
+        let position_in = select(in.world_position, vec3<f32>(0.0), apart);
+        let gi = character_gi(surface_in, rig, characters[in.character].ambient, position_in);
+        let view_in = select(surface.view_dir, vec3<f32>(0.0), apart);
+        let key_in = select(key_direction, vec3<f32>(0.0), apart);
+        let rim_in = CharacterRim(
+            select(rim.mask, 0.0, apart),
+            select(rim.tint, vec3<f32>(0.0), apart),
+            select(rim.settings, vec4<f32>(0.0), apart),
+        );
+        let cover = dust * smoothstep(CHARACTER_DUST_FACING.x, CHARACTER_DUST_FACING.y, normal_in.y);
+        // Both tones soaked, then snow over them: its shadow side by the same tint, so the split and
+        // the ramp stay the albedo's.
+        let albedo_after = mix(character_wet(albedo_in, soak), CHARACTER_SNOW, cover);
+        let shade_after = mix(character_wet(shade_in, soak), CHARACTER_SNOW * tint, cover);
+        let toned = mix(shade_after, albedo_after, lit_in) - mix(shade_in, albedo_in, lit_in);
+        var lift = toned * radiance_in + (albedo_after - albedo_in) * gi;
+        // The wet film, where no snow lies over it.
+        let film = soak * (1.0 - cover);
+        if film > 0.0 {
+            lift += rim_light(rim_in, key_in, view_in, lit_in) * radiance_in * (CHARACTER_WET_RIM * film);
+            if PERMUTATION_HAIR {
+                let params = materials[material].surface;
+                let width_in = select(band_width, 0.0, apart);
+                let input_in = select(band_input, 0.0, apart);
+                let mask_in = select(hair_mask.r, 0.0, apart);
+                let band = light_step(1.0 - params.y, width_in, input_in) * mask_in;
+                let strength = params.x * band * mix(HAIR_HIGHLIGHT_SHADOW, 1.0, lit_in);
+                lift += materials[material].surface_color.rgb * radiance_in * (strength * CHARACTER_WET_HAIR_GLOSS * film);
+            } else if !PERMUTATION_FACE {
+                let h = safe_normalize(key_in + view_in);
+                let edge = CHARACTER_WET_SHEEN_EDGE;
+                let sheen = light_step(edge.x, edge.y, dot(normal_in, h)) * lit_in;
+                lift += radiance_in * (CHARACTER_WET_SHEEN * film * sheen);
+            }
+        }
+        color += vec3<h16>(lift);
     }
     let summed = vec3<f32>(color);
     var shaded: ShadedCharacter;

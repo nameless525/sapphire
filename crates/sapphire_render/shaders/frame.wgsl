@@ -273,6 +273,10 @@ struct CharacterDrive {
     // materials first, then entries whose material is NO_BIND. `material_bind` in materials.wgsl
     // finds a draw's.
     binds: array<CharacterBind, 4>,
+    // The weather on it (M6 W9; `characters::GpuCharacterDrive::weather`): x how wet it is, 0 to 1;
+    // y how much snow dusts it, 0 to 1; z the waterline's height in world space; w 1 where it has
+    // one. All 0 for a dry character (entry 0's).
+    weather: vec4<f32>,
 }
 
 // One material's expression binds (M6 A21): VRM 1.0's color and texture-transform binds of the
@@ -314,8 +318,8 @@ struct CharacterReflection {
 
 // One character's data for the frame. Each package's per-character data is a struct of its
 // own here: the light rig (C2), the face (C3), the shadow (R4), the ambient light (W5), the
-// fade (C7), the shading follow-ups' style (C8), the driven material values (M5 L11) and the
-// reflection probe (M5 L3).
+// fade (C7), the shading follow-ups' style (C8), the driven material values (M5 L11, with M6 A21's
+// binds and M6 W9's weather) and the reflection probe (M5 L3).
 struct CharacterData {
     rig: CharacterRig,
     face: CharacterFace,

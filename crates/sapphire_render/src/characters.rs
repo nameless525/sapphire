@@ -8,7 +8,7 @@
 //!   ([`CharacterFace::default`]) and no shadow probe. It is rewritten whole when any entry
 //!   changes (while the hour runs, the camera moves for a rig whose key, GI or camera rim
 //!   depends on it, or a head, an expression, a body, an opacity or a drive changes, the
-//!   frame's ambient light changes, or the reflection probe it stands by, M5 L3): 880 bytes a
+//!   frame's ambient light changes, or the reflection probe it stands by, M5 L3): 896 bytes a
 //!   character. With shadows on, the face pass (M1 R4) writes each entry's `shadow.visibility`
 //!   on the GPU, after the upload, in every frame where a face or an eye draws; with a probe
 //!   grid, the character ambient pass (M1 W5) writes its `ambient`.
@@ -88,6 +88,15 @@
 //! its own material. A character with no binds holds [`NO_BIND`] in every entry and draws its
 //! pixels as before.
 //!
+//! # Weather (M6 W9)
+//!
+//! A character's [`MaterialDrive::weather`] ([`CharacterWeather`], stepped by the stage) fills its drive's
+//! `weather`: how wet it is, how much snow dusts it and its waterline, which the anime character shader reads
+//! on one branch a dry character skips (`anime_character.wgsl`'s "Weather on the character"). It is part of
+//! what makes one character ([`one_character`]), so a character's parts, listed with one state, share it, and
+//! [`Characters::weathered`] counts the instances drawn under it. A frame with no weather on any character
+//! uploads the entries it uploaded before, all zeros in the weather.
+//!
 //! # Per-character data of later packages
 //!
 //! Each package's per-character data is a struct of its own inside [`GpuCharacter`] (WGSL
@@ -117,8 +126,8 @@ use crate::mesh_pool::MeshRecord;
 use crate::scene::InstanceSlots;
 use crate::{
     AmbientLight, CameraRim, CharacterBody, CharacterDetail, CharacterFace, CharacterInstance,
-    CharacterLighting, CharacterShade, FramePacket, InsetView, InstanceId, MaterialDrive, MaterialHandle,
-    ShadowRole,
+    CharacterLighting, CharacterShade, CharacterWeather, FramePacket, InsetView, InstanceId, MaterialDrive,
+    MaterialHandle, ShadowRole,
 };
 
 /// The frame's instances as the characters' entries read them: the slots (the packet's instance
@@ -137,7 +146,7 @@ pub(crate) fn anime_family(_: MaterialHandle) -> MaterialFamily {
 pub(crate) const HEAD_PROBE_RADIUS: f32 = 0.12;
 
 const ENTRY_BYTES: u64 = size_of::<GpuCharacter>() as u64;
-const _: () = assert!(ENTRY_BYTES == 880, "the module docs' size of an entry");
+const _: () = assert!(ENTRY_BYTES == 896, "the module docs' size of an entry");
 
 /// One character's entry in the character buffer (WGSL `CharacterData`).
 #[repr(C)]
@@ -348,8 +357,8 @@ pub(crate) struct GpuCharacterStyle {
 }
 
 /// What the game drives on a character's materials as the shaders read it (WGSL
-/// `CharacterDrive`, M5 L11, [`MaterialDrive`]). 544 bytes since M6 A21 added the binds (32
-/// before).
+/// `CharacterDrive`, M5 L11, [`MaterialDrive`]). 560 bytes since M6 W9 added the weather (544 since
+/// M6 A21 added the binds, 32 before).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub(crate) struct GpuCharacterDrive {
@@ -360,6 +369,10 @@ pub(crate) struct GpuCharacterDrive {
     /// The expressions' binds (M6 A21; see the module docs, "Expression binds"): the bound
     /// materials first, then [`NO_BIND`]s.
     pub binds: [GpuCharacterBind; MAX_BOUND_SLOTS],
+    /// The weather on it (M6 W9, [`CharacterWeather`]): x how wet it is, 0 to 1; y how much snow
+    /// dusts it, 0 to 1; z the waterline's height in world space; w 1 where it has one, else 0.
+    /// All 0 for a dry character, which takes the shader's weather branch nowhere.
+    pub weather: [f32; 4],
 }
 
 /// A bind entry's material when it binds nothing (WGSL `NO_BIND`).
@@ -442,7 +455,20 @@ impl GpuCharacterDrive {
             levels: [drive.dissolved(), drive.emission.max(0.0), 0.0, 0.0],
             flash: drive.flash.max(Vec3::ZERO).extend(if flashes { 1.0 } else { 0.0 }).to_array(),
             binds: GpuCharacterBind::pack(&drive.binds, material),
+            weather: Self::weather(&drive.weather),
         }
+    }
+
+    /// `weather` packed, its shares held to 0 to 1.
+    fn weather(weather: &CharacterWeather) -> [f32; 4] {
+        let share = |value: f32| value.clamp(0.0, 1.0);
+        let (line, has_line) = weather.waterline.map_or((0.0, 0.0), |line| (line, 1.0));
+        [share(weather.wetness), share(weather.dusting), line, has_line]
+    }
+
+    /// Whether the weather draws on it (M6 W9).
+    fn weathered(&self) -> bool {
+        self.weather != [0.0; 4]
     }
 }
 
@@ -650,6 +676,12 @@ impl Characters {
         self.list.faded
     }
 
+    /// Instances the last frame with a view drew under weather (M6 W9): wet, dusted or by a
+    /// waterline.
+    pub(crate) fn weathered(&self) -> u32 {
+        self.list.weathered
+    }
+
     /// The slots whose instances this frame started or stopped fading or dissolving: the draw
     /// list, which draws such instances through other variants, must follow them (M6 J6b: it
     /// patches each, or rebuilds whole on the arm that never patches). None on a frame without a
@@ -815,6 +847,8 @@ pub(crate) struct CharacterList {
     /// Instances the last frame lit with their own rigs, and the entries it ignored.
     lit: u32,
     ignored: u32,
+    /// Instances the last frame drew under weather (M6 W9): wet, dusted or by a waterline.
+    weathered: u32,
     /// Instances the last frame drew faded or dissolving, and the slots it started or stopped
     /// either for (M6 J6b: the draw list patches each).
     faded: u32,
@@ -871,7 +905,7 @@ impl CharacterList {
             self.dissolves[slot as usize] = 0.0;
         }
         self.listing.clear();
-        (self.lit, self.ignored, self.faded) = (0, 0, 0);
+        (self.lit, self.ignored, self.faded, self.weathered) = (0, 0, 0, 0);
         self.cut_changed.clear();
         for (index, character) in packet.characters.iter().enumerate() {
             let Some(slot) = slots.slot(character.id).filter(|_| character.is_valid()) else {
@@ -905,6 +939,7 @@ impl CharacterList {
             // takes its last entry, and counts once.
             if self.next[slot as usize] == 0 {
                 self.lit += 1;
+                self.weathered += u32::from(self.entries[entry as usize].drive.weathered());
                 self.listing.push(slot);
             }
             self.next[slot as usize] = entry;
@@ -1644,6 +1679,44 @@ mod tests {
         frame.characters[0].opacity = 0.0;
         list.update(&frame, (&mut slots, &[], &anime_family), true, None);
         assert_eq!((list.table().body(0), list.occluders.len()), (None, 1), "faded out: no shadow");
+    }
+
+    #[test]
+    fn the_weather_packs_into_the_drive_and_its_characters_are_counted() {
+        // M6 W9: the shares held to 0 to 1, the waterline as it is with its flag; dry is all zeros, which the
+        // shader's branch skips.
+        let weather = CharacterWeather { wetness: 1.5, dusting: 0.25, waterline: Some(-2.0) };
+        let drive = MaterialDrive { weather, ..MaterialDrive::NONE };
+        assert_eq!(GpuCharacterDrive::new(&drive, &|_| None).weather, [1.0, 0.25, -2.0, 1.0]);
+        let dry = GpuCharacterDrive::new(&MaterialDrive::NONE, &|_| None);
+        assert_eq!(dry.weather, [0.0; 4]);
+        assert!(!dry.weathered());
+        let line_at_zero = CharacterWeather { waterline: Some(0.0), ..CharacterWeather::DRY };
+        let drawn = GpuCharacterDrive::new(&MaterialDrive { weather: line_at_zero, ..drive }, &|_| None);
+        assert!(drawn.weathered(), "a waterline at 0 is a waterline");
+        for bad in [
+            CharacterWeather { wetness: f32::NAN, ..weather },
+            CharacterWeather { dusting: f32::INFINITY, ..weather },
+            CharacterWeather { waterline: Some(f32::NAN), ..weather },
+        ] {
+            let character = CharacterInstance {
+                drive: MaterialDrive { weather: bad, ..MaterialDrive::NONE },
+                ..packet(&[(0, 1.0)]).characters[0]
+            };
+            assert!(!character.is_valid(), "{bad:?}");
+        }
+        // Two characters, one wet: counted once, and the weather is part of what makes one character.
+        let mut slots = slots(0..2);
+        let mut list = CharacterList::default();
+        let mut frame = packet(&[(0, 1.0), (1, 1.0)]);
+        list.update(&frame, (&mut slots, &[], &anime_family), false, None);
+        assert_eq!(list.weathered, 0);
+        frame.characters[1].drive.weather = CharacterWeather { wetness: 0.5, ..CharacterWeather::DRY };
+        assert!(list.update(&frame, (&mut slots, &[], &anime_family), false, None), "its entry changed");
+        assert_eq!(list.weathered, 1);
+        let wet = &list.entries[entry_of(&slots, 1) as usize];
+        assert_eq!(wet.drive.weather, [0.5, 0.0, 0.0, 0.0]);
+        assert_eq!(list.entries[entry_of(&slots, 0) as usize].drive.weather, [0.0; 4]);
     }
 
     #[test]

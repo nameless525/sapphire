@@ -1,7 +1,8 @@
 //! Tests of the character shading follow-ups that need a GPU (M1 C8), each against what the
 //! feature should draw: two-sided surfaces shade their back faces as the side the camera sees,
 //! and the character prepass holds them; the shadow side takes its hue by its share; thin hair
-//! lets a back light through. Run with
+//! lets a back light through; the weather soaks, dusts and cuts a waterline on a character on both
+//! sides of its split (M6 W9). Run with
 //! `cargo test -p sapphire_render --test gpu character_shading:: -- --ignored`.
 //!
 //! Scenes have no ambient light, a black sky and no outline unless a test says otherwise.
@@ -22,9 +23,9 @@ use sapphire_render::graph::{FrameGraph, GraphExecutor};
 use sapphire_render::texture::GpuTexture;
 use sapphire_render::{
     AmbientLight, BloomParams, CameraData, CharacterBody, CharacterFace, CharacterInstance,
-    CharacterLighting, CharacterShade, ColorGrade, DirectionalLight, FramePacketRing, HeadBasis, InstanceId,
-    MaterialHandle, MeshHandle, MeshInstance, Msaa, PostParams, RenderSettings, RenderStats, Renderer,
-    SkyGradient, ToneCurve, ViewData, Vignette,
+    CharacterLighting, CharacterShade, CharacterWeather, ColorGrade, DirectionalLight, FramePacketRing,
+    HeadBasis, InstanceId, MaterialHandle, MeshHandle, MeshInstance, Msaa, PostParams, RenderSettings,
+    RenderStats, Renderer, SkyGradient, ToneCurve, ViewData, Vignette,
 };
 use sapphire_rhi::{GpuContext, GpuContextDesc, GpuInstance, GpuInstanceDesc, wgpu};
 
@@ -292,6 +293,12 @@ impl Harness {
             opacity: 1.0,
             drive: sapphire_render::MaterialDrive::NONE,
         });
+    }
+
+    /// Puts `weather` on character `id` from the next frame on (M6 W9).
+    fn weather(&mut self, id: InstanceId, weather: CharacterWeather) {
+        let character = self.characters.iter_mut().find(|character| character.id == id).expect("listed");
+        character.drive.weather = weather;
     }
 
     /// Removes instance `id` with the next frame.
@@ -642,4 +649,81 @@ fn two_sided_pipelines_are_built_only_for_two_sided_materials() {
         built += 3;
         assert_eq!(held(&harness), built, "{:?}", document.alpha);
     }
+}
+
+/// `albedo` soaked by `soak` as the shader soaks it (`character_wet`): `1 + 0.3 × soak` times as far
+/// from its luminance, then darker by `0.4 × soak`.
+fn wet(albedo: [f32; 3], soak: f32) -> [f32; 3] {
+    let luminance = luminance(Vec3::from(albedo));
+    albedo.map(|c| (luminance + (c - luminance) * (1.0 + 0.3 * soak)).max(0.0) * (1.0 - 0.4 * soak))
+}
+
+/// The snow a dusting lays (`CHARACTER_SNOW`).
+const SNOW: [f32; 3] = [0.86, 0.9, 0.95];
+
+#[test]
+#[ignore = "needs a GPU adapter"]
+fn the_weather_soaks_dusts_and_cuts_a_waterline_on_both_sides_of_the_split() {
+    let mut harness = Harness::new();
+    let material = harness.material(&flat_material(CLOTH));
+    let panel = harness.mesh(&[rect((-1.0, -1.0), (1.0, 1.0), 0.0, false)], &[material]);
+    // Lit by a key 45 degrees off the camera, so no wet sheen reaches the middle (its N·H is 0.92).
+    let lit_key = Vec3::new(0.6, 0.3, 0.75);
+    let character = harness.character(panel, Mat4::IDENTITY, lit_key);
+    let dry = harness.render();
+    assert_near(dry.at(Vec3::ZERO), CLOTH, "dry and lit");
+    assert_eq!(dry.stats.wet_characters, 0);
+    // Dry weather is no weather: the same pixels.
+    harness.weather(character, CharacterWeather { wetness: 0.0, dusting: 0.0, waterline: None });
+    assert!(harness.render().pixels == dry.pixels, "dry weather draws as before");
+
+    // Soaked: both tones darker and richer, the lit side the albedo's, the shadow side the tint's on it, on
+    // the sides of the split they were on.
+    for soak in [0.5, 1.0] {
+        harness.light(character, CharacterLighting::unstyled(white_key(lit_key)));
+        harness.weather(character, CharacterWeather { wetness: soak, ..CharacterWeather::DRY });
+        let frame = harness.render();
+        assert_eq!(frame.stats.wet_characters, 1);
+        assert_near(frame.at(Vec3::ZERO), wet(CLOTH, soak), &format!("lit, soaked {soak}"));
+        harness.light(character, CharacterLighting::unstyled(white_key(-lit_key)));
+        harness.weather(character, CharacterWeather { wetness: soak, ..CharacterWeather::DRY });
+        assert_near(
+            harness.render().at(Vec3::ZERO),
+            scale(wet(CLOTH, soak), 0.25),
+            &format!("shaded, soaked {soak}"),
+        );
+    }
+
+    // A waterline at 0: soaked below it, as it was above it.
+    harness.light(character, CharacterLighting::unstyled(white_key(lit_key)));
+    harness.weather(character, CharacterWeather { waterline: Some(0.0), ..CharacterWeather::DRY });
+    let wading = harness.render();
+    assert_near(wading.at(Vec3::new(0.0, -0.5, 0.0)), wet(CLOTH, 1.0), "below the line");
+    assert_near(wading.at(Vec3::new(0.0, 0.5, 0.0)), CLOTH, "above the line");
+    assert_eq!(wading.stats.wet_characters, 1);
+
+    // Dusted: a panel facing the camera takes no snow; one facing the sky takes it whole, on both sides of
+    // the split, and a waterline over it washes it off.
+    harness.weather(character, CharacterWeather { dusting: 1.0, ..CharacterWeather::DRY });
+    assert_near(harness.render().at(Vec3::ZERO), CLOTH, "facing the camera, no snow");
+    harness.remove(character);
+    let up = Mat4::from_rotation_x(-std::f32::consts::FRAC_PI_2);
+    harness.view(Vec3::new(0.0, 1.0, 0.3), 3.0, 38.0);
+    let floor = harness.character(panel, up, Vec3::new(0.3, 1.0, 0.2));
+    harness.weather(floor, CharacterWeather { dusting: 1.0, ..CharacterWeather::DRY });
+    assert_near(harness.render().at(Vec3::ZERO), SNOW, "facing the sky, lit");
+    harness.light(floor, CharacterLighting::unstyled(white_key(Vec3::NEG_Y)));
+    harness.weather(floor, CharacterWeather { dusting: 1.0, ..CharacterWeather::DRY });
+    assert_near(harness.render().at(Vec3::ZERO), scale(SNOW, 0.25), "facing the sky, shaded");
+    harness.weather(floor, CharacterWeather { dusting: 1.0, waterline: Some(1.0), ..CharacterWeather::DRY });
+    assert_near(harness.render().at(Vec3::ZERO), scale(wet(CLOTH, 1.0), 0.25), "washed off under water");
+
+    // A saturated albedo, red with no green or blue: its snow's shadow side keeps the region's tint in every
+    // channel, where dividing its shade by its albedo would leave only red.
+    let red = harness.material(&flat_material([1.0, 0.0, 0.0]));
+    let red_panel = harness.mesh(&[rect((-1.0, -1.0), (1.0, 1.0), 0.0, false)], &[red]);
+    harness.remove(floor);
+    let ribbon = harness.character(red_panel, up, Vec3::NEG_Y);
+    harness.weather(ribbon, CharacterWeather { dusting: 1.0, ..CharacterWeather::DRY });
+    assert_near(harness.render().at(Vec3::ZERO), scale(SNOW, 0.25), "a saturated albedo, dusted, shaded");
 }

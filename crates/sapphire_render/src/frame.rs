@@ -791,6 +791,9 @@ impl CharacterInstance {
 ///   reads the atlas instead, `sapphire_assets::material::EyeShading::atlas`). Binds move what
 ///   draws, never what's cut: an alpha-tested slot cuts by its own coverage at its own
 ///   coordinates, as the masked prepasses do. [`ExpressionBinds::NONE`] binds nothing.
+/// - **Weather** (M6 W9, [`weather`](Self::weather)): how wet the character is, how much snow
+///   dusts it and the waterline it stands in, which the stage steps from the shelter over its head,
+///   what falls and the water at its feet. [`CharacterWeather::DRY`] draws it as authored.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MaterialDrive {
     /// How far the character has dissolved: 0 whole, 1 gone, clamped to that range.
@@ -805,12 +808,19 @@ pub struct MaterialDrive {
     /// material its slot draws with, so two slots of one character drawing one material share the
     /// first bind on it, and a second slot's bind on that material is never read.
     pub binds: ExpressionBinds,
+    /// The weather on it (M6 W9).
+    pub weather: CharacterWeather,
 }
 
 impl MaterialDrive {
     /// Nothing driven: the materials as authored.
-    pub const NONE: Self =
-        Self { dissolve: 0.0, emission: 1.0, flash: Vec3::ZERO, binds: ExpressionBinds::NONE };
+    pub const NONE: Self = Self {
+        dissolve: 0.0,
+        emission: 1.0,
+        flash: Vec3::ZERO,
+        binds: ExpressionBinds::NONE,
+        weather: CharacterWeather::DRY,
+    };
 
     /// Whether the renderer can draw by it: every value finite, the emission's scale and the
     /// flash not negative.
@@ -821,6 +831,7 @@ impl MaterialDrive {
             && self.flash.is_finite()
             && self.flash.cmpge(Vec3::ZERO).all()
             && self.binds.is_finite()
+            && self.weather.is_valid()
     }
 
     /// How far the character has dissolved, within 0 to 1.
@@ -837,6 +848,40 @@ impl MaterialDrive {
 impl Default for MaterialDrive {
     fn default() -> Self {
         Self::NONE
+    }
+}
+
+/// The weather on a character, as the anime character shader draws it (M6 W9, spec §5.12, "As
+/// built (M6 W9)"): presentation alone, resolved by the stage (`sapphire_stage`'s soaking, from the
+/// shelter over its head, what falls and the water at its feet) and read here as values (R4). It
+/// changes the surface the shading lights, never how it lights it: the ramps and the two-tone split
+/// stay where they are, as the world's wet surfaces keep theirs (M5 L4).
+///
+/// - **Wetness** darkens and deepens the albedo on both sides of the split, as rain darkens the
+///   world's porous surfaces, and lifts a highlight of the key light and the rim: clothes and hair
+///   wholly, skin by half, eyes not at all.
+/// - **Dusting** lays snow's white over what faces the sky, lit by the same split.
+/// - **The waterline** soaks every point below it, whatever the wetness, and washes the dusting off
+///   there: wading, or come out of the water.
+///
+/// [`Self::DRY`] draws exactly what the character drew before weather.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CharacterWeather {
+    /// How wet it is, 0 (dry) to 1 (soaked), clamped to that range.
+    pub wetness: f32,
+    /// How much snow dusts what faces up, 0 to 1, clamped to that range.
+    pub dusting: f32,
+    /// The height in world space under which it is soaked, if any.
+    pub waterline: Option<f32>,
+}
+
+impl CharacterWeather {
+    /// No weather: the character as authored.
+    pub const DRY: Self = Self { wetness: 0.0, dusting: 0.0, waterline: None };
+
+    /// Whether the renderer can draw by it: every value finite.
+    pub fn is_valid(&self) -> bool {
+        self.wetness.is_finite() && self.dusting.is_finite() && self.waterline.is_none_or(f32::is_finite)
     }
 }
 

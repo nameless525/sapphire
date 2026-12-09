@@ -331,6 +331,7 @@ fn the_measurement_switches_build_every_tiers_inventory_and_nothing_more() {
         material_read: MaterialRead::Whole,
         cleanups: CharacterCleanups::Off,
         control_unbound: true,
+        no_wet_characters: true,
     };
     let mut tiers = 0;
     for tier in TierTable::shipped().tiers() {

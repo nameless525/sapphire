@@ -57,7 +57,11 @@ fn chunk(kind: u32, plants: &[FieldInstance]) -> FieldChunk<'_> {
 
 /// Lists with `kinds`, whose casting each says, resolved as `resolved`.
 fn lists(kinds: &[bool], resolved: Vec<KindDraws>) -> FieldLists {
-    let kinds = kinds.iter().map(|&casts_shadows| FieldKind { mesh: MeshHandle::from_raw(0), casts_shadows });
+    let kinds = kinds.iter().map(|&casts_shadows| FieldKind {
+        mesh: MeshHandle::from_raw(0),
+        casts_shadows,
+        ring_grass: false,
+    });
     FieldLists { kinds: kinds.collect(), resolved, ..FieldLists::default() }
 }
 

@@ -235,7 +235,11 @@ pub(crate) fn stand() -> Vec<(Plant, FieldInstance)> {
 ///
 /// When the field refuses the kinds' meshes (one not of the foliage family) or the cell.
 pub fn place_stand(renderer: &mut Renderer, meshes: &mut FoliageMeshes) -> Result<(), FieldError> {
-    let kinds = KINDS.map(|(plant, casts_shadows)| FieldKind { mesh: meshes.get(plant), casts_shadows });
+    let kinds = KINDS.map(|(plant, casts_shadows)| FieldKind {
+        mesh: meshes.get(plant),
+        casts_shadows,
+        ring_grass: false,
+    });
     renderer.set_field_kinds(&kinds)?;
     let stand = stand();
     let by_kind: Vec<Vec<FieldInstance>> = KINDS

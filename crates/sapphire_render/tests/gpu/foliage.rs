@@ -27,9 +27,9 @@ use sapphire_render::quality::TierTable;
 use sapphire_render::texture::GpuTexture;
 use sapphire_render::{
     AmbientLight, BloomParams, CameraData, ColorGrade, DirectionalLight, FieldChunk, FieldInstance,
-    FieldKind, Fog, FogLayer, FoliageSettings, FramePacketRing, HeightFog, InstanceId, MaterialHandle,
-    MeshHandle, MeshInstance, Msaa, PostParams, PrepassTargets, RenderError, RenderSettings, Renderer,
-    ShadowSettings, SkyGradient, ToneCurve, ViewData, Vignette, Wind, WindField, WindVolume,
+    FieldKind, FieldSettings, Fog, FogLayer, FoliageSettings, FramePacketRing, HeightFog, InstanceId,
+    MaterialHandle, MeshHandle, MeshInstance, Msaa, PostParams, PrepassTargets, RenderError, RenderSettings,
+    Renderer, ShadowSettings, SkyGradient, ToneCurve, ViewData, Vignette, Wind, WindField, WindVolume,
 };
 use sapphire_rhi::{GpuContext, GpuContextDesc, GpuInstance, GpuInstanceDesc, wgpu};
 
@@ -855,10 +855,22 @@ fn foliage_needs_its_stream_on_a_static_mesh_and_is_counted() {
 
 /// A plant of bark and alpha-tested leaves, two upright cards, still in the wind.
 fn plant(harness: &mut Harness) -> MeshHandle {
+    plant_swaying(harness, 0.0)
+}
+
+/// [`plant`] in the wind (M6 W15a), as a blade is cooked: each card's foot still, and its top
+/// swaying by `sway` and fluttering as far, its two top corners in their own phases, so a card
+/// shrunk to its root before the wind would still have an area after it. Still at 0.
+fn plant_swaying(harness: &mut Harness, sway: f32) -> MeshHandle {
     let map = card_map(&harness.gpu, |u, v| if (u - 0.5).abs() + (v - 0.5).abs() < 0.45 { 1.0 } else { 0.0 });
-    let leaves = harness.material(&flat(0.5, 0.5, STILL), &[(CARD, &map)]);
-    let bark = harness.material(&flat(0.3, 0.0, STILL), &[(CARD, &map)]);
-    let data = stored(FoliageVertex { sway: 0.0, bend: 0.0, flutter: 0.0, phase: 0.0, gradient: 0.6 });
+    let response = WindResponse { sway, flutter: sway, ..STILL };
+    let leaves = harness.material(&flat(0.5, 0.5, response), &[(CARD, &map)]);
+    let bark = harness.material(&flat(0.3, 0.0, response), &[(CARD, &map)]);
+    // A card's corners are its foot's two, then its top's (`square`).
+    let top = if sway > 0.0 { 1.0 } else { 0.0 };
+    let data = [(0.0, 0.0), (0.0, 0.0), (top, 0.0), (top, 0.4 * top)].map(|(weight, phase)| {
+        stored(FoliageVertex { sway: weight, bend: 0.0, flutter: weight, phase, gradient: 0.6 })
+    });
     let trunk = square(
         Vec3::new(0.0, 0.25, 0.0),
         Vec3::new(0.3, 0.0, 1.0).normalize(),
@@ -866,7 +878,8 @@ fn plant(harness: &mut Harness) -> MeshHandle {
         0.25,
     );
     let crown = square(Vec3::new(0.0, 0.6, 0.0), Vec3::new(-0.2, 0.1, 1.0).normalize(), Vec3::X, 0.3);
-    let plant = mesh(vec![trunk, crown], Some(data));
+    let mut plant = mesh(vec![trunk, crown], None);
+    plant.streams = plant.streams.clone().with_foliage(&[data, data].concat());
     harness.mesh(&plant, &[bark, leaves])
 }
 
@@ -875,26 +888,42 @@ fn plant(harness: &mut Harness) -> MeshHandle {
 /// or not, else as entities: each scaled 2 about its root (scale byte 255) and unturned (yaw byte
 /// 0). Without `planted`, the ground alone (the field's kinds set, no plants).
 fn plants_on_ground(field: Option<bool>, planted: bool) -> (Frame, sapphire_render::RenderStats) {
+    plants_on_ground_in_ring(field, planted, FieldSettings::default().grass_ring, None)
+}
+
+/// [`plants_on_ground`] with the field's grass ring `ring` metres about the eye (M6 W15a), in calm
+/// air, or swaying in `wind`: a kind that casts no shadow is the ring's grass, as a zone's grass
+/// kinds are.
+fn plants_on_ground_in_ring(
+    field: Option<bool>,
+    planted: bool,
+    ring: u32,
+    wind: Option<WindField>,
+) -> (Frame, sapphire_render::RenderStats) {
     let settings = RenderSettings {
         msaa: Msaa::Off,
         temporal: false,
         shadows: Some(ShadowSettings::default()),
+        foliage_field: FieldSettings { grass_ring: ring, ..FieldSettings::default() },
         ..RenderSettings::default()
     };
     let mut harness = Harness::new(settings);
+    harness.wind = wind.unwrap_or_default();
     harness.sun.direction = -Vec3::new(-1.0, 0.8, 0.3).normalize();
     harness.shadow_tint = Vec3::splat(0.2);
     harness.camera =
         CameraData::look_at(Vec3::new(0.0, 1.6, 3.2), Vec3::new(0.0, 0.4, 0.0), Vec3::Y, 0.9, 1.0, 0.05);
-    let plant = plant(&mut harness);
+    let plant = plant_swaying(&mut harness, if wind.is_some() { 0.4 } else { 0.0 });
     let roots = [Vec3::new(-0.6, 0.0, 0.0), Vec3::new(0.5, 0.0, -0.4)];
     let roots = if planted { &roots[..] } else { &[] };
     match field {
         Some(casts_shadows) if !planted => {
-            harness.renderer.set_field_kinds(&[FieldKind { mesh: plant, casts_shadows }]).expect("kinds");
+            let kind = FieldKind { mesh: plant, casts_shadows, ring_grass: !casts_shadows };
+            harness.renderer.set_field_kinds(&[kind]).expect("kinds");
         }
         Some(casts_shadows) => {
-            harness.renderer.set_field_kinds(&[FieldKind { mesh: plant, casts_shadows }]).expect("kinds");
+            let kind = FieldKind { mesh: plant, casts_shadows, ring_grass: !casts_shadows };
+            harness.renderer.set_field_kinds(&[kind]).expect("kinds");
             let plants: Vec<FieldInstance> =
                 roots.iter().map(|&root| FieldInstance::new(root, 0, 255, 0, 0)).collect();
             let chunk = FieldChunk {
@@ -957,6 +986,36 @@ fn a_field_plant_draws_the_pixels_of_an_entity_of_its_mesh() {
 
 #[test]
 #[ignore = "needs a GPU"]
+fn grass_shrinks_into_the_ground_toward_the_rings_edge() {
+    // M6 W15a: the plants stand 3.3 and 3.6 m from the eye across the ground. A kind of the ring's
+    // grass inside the ring short of its last 8 m draws whole; with the ring at 2 m its plants
+    // stand past the edge and draw nothing, the ground as bare, in calm air and in a breeze alike
+    // (the shrink comes after the wind, so the wind leaves no sliver); at 11 m they stand in the
+    // last band, shrunk toward their roots. A kind not of the ring stands whole at any ring.
+    let pixels = |frame: &Frame| frame.pixels.clone();
+    let calm = None;
+    let breeze = Some(WindField::new(Wind { direction: Vec3::X, strength: 1.0, gustiness: 0.0 }));
+    let (bare, _) = plants_on_ground_in_ring(Some(false), false, 60, calm);
+    let (whole, _) = plants_on_ground_in_ring(Some(false), true, 60, calm);
+    let (past, _) = plants_on_ground_in_ring(Some(false), true, 2, calm);
+    let (band, _) = plants_on_ground_in_ring(Some(false), true, 11, calm);
+    assert_ne!(pixels(&whole), pixels(&bare), "grass inside the ring draws");
+    assert_eq!(pixels(&past), pixels(&bare), "grass past the ring's edge draws nothing");
+    let differ = |a: &Frame, b: &Frame| a.pixels.iter().zip(&b.pixels).filter(|(a, b)| a != b).count();
+    let (drawn, shrunk) = (differ(&whole, &bare), differ(&band, &bare));
+    assert!(shrunk > 0 && shrunk < drawn, "shrunk grass covers less: {shrunk} of {drawn} pixels");
+    let (bare_in_breeze, _) = plants_on_ground_in_ring(Some(false), false, 60, breeze);
+    let (whole_in_breeze, _) = plants_on_ground_in_ring(Some(false), true, 60, breeze);
+    let (past_in_breeze, _) = plants_on_ground_in_ring(Some(false), true, 2, breeze);
+    assert_ne!(pixels(&whole_in_breeze), pixels(&whole), "the breeze moves the grass");
+    assert_eq!(pixels(&past_in_breeze), pixels(&bare_in_breeze), "past the ring, the breeze leaves nothing");
+    let (casting, _) = plants_on_ground_in_ring(Some(true), true, 60, calm);
+    let (casting_past, _) = plants_on_ground_in_ring(Some(true), true, 2, calm);
+    assert_eq!(pixels(&casting_past), pixels(&casting), "a kind not of the ring never fades");
+}
+
+#[test]
+#[ignore = "needs a GPU"]
 fn kinds_that_cast_no_shadow_leave_the_ground_lit() {
     // Grass's kind casts no shadow on any tier: where casting plants' shadows fall, the ground
     // under plants of a kind that casts none is as bright as with no plants at all.
@@ -983,7 +1042,10 @@ fn kinds_that_cast_no_shadow_leave_the_ground_lit() {
 fn a_field_chunk_out_of_view_draws_nothing() {
     let mut harness = Harness::exact();
     let plant = plant(&mut harness);
-    harness.renderer.set_field_kinds(&[FieldKind { mesh: plant, casts_shadows: true }]).expect("kinds");
+    harness
+        .renderer
+        .set_field_kinds(&[FieldKind { mesh: plant, casts_shadows: true, ring_grass: false }])
+        .expect("kinds");
     // A chunk behind the camera at z = 2, looking down -z.
     let behind = [FieldInstance::new(Vec3::new(0.0, -0.4, 4.0), 0, 0, 0, 0)];
     let at = Vec3::from(behind[0].position);
@@ -1034,7 +1096,10 @@ fn field_plants_in_a_breeze_draw_the_fresh_held_cascades_every_frame() {
         let data = stored(FoliageVertex { sway: 1.0, bend: 0.0, flutter: 0.0, phase: 0.0, gradient: 0.6 });
         let crown = square(Vec3::new(0.0, 0.6, 0.0), Vec3::new(-0.2, 0.1, 1.0).normalize(), Vec3::X, 0.3);
         let plant = harness.mesh(&mesh(vec![crown], Some(data)), &[leaves]);
-        harness.renderer.set_field_kinds(&[FieldKind { mesh: plant, casts_shadows: true }]).expect("kinds");
+        harness
+            .renderer
+            .set_field_kinds(&[FieldKind { mesh: plant, casts_shadows: true, ring_grass: false }])
+            .expect("kinds");
         let roots = [Vec3::new(-0.6, 0.0, 0.0), Vec3::new(0.5, 0.0, -0.4)];
         let plants: Vec<FieldInstance> =
             roots.iter().map(|&root| FieldInstance::new(root, 0, 255, 0, 0)).collect();
@@ -1104,7 +1169,10 @@ fn crown_shadows(proxies: bool) -> (Frame, sapphire_render::RenderStats) {
     harness.camera =
         CameraData::look_at(Vec3::new(0.0, 1.6, 3.2), Vec3::new(0.0, 0.4, 0.0), Vec3::Y, 0.9, 1.0, 0.05);
     let crown = crown(&mut harness, true);
-    harness.renderer.set_field_kinds(&[FieldKind { mesh: crown, casts_shadows: true }]).expect("kinds");
+    harness
+        .renderer
+        .set_field_kinds(&[FieldKind { mesh: crown, casts_shadows: true, ring_grass: false }])
+        .expect("kinds");
     let roots = [Vec3::new(-0.6, 0.0, 0.0), Vec3::new(0.5, 0.0, -0.4)];
     let plants: Vec<FieldInstance> =
         roots.iter().map(|&root| FieldInstance::new(root, 0, 255, 0, 0)).collect();
@@ -1201,7 +1269,10 @@ fn swaying_card_shadow(
     let card = harness.mesh(&card, &[leaves]);
     if field {
         // A field plant at its root, scale byte 128 (1.003): the field's casters drop flutter.
-        harness.renderer.set_field_kinds(&[FieldKind { mesh: card, casts_shadows: true }]).expect("kinds");
+        harness
+            .renderer
+            .set_field_kinds(&[FieldKind { mesh: card, casts_shadows: true, ring_grass: false }])
+            .expect("kinds");
         let plant = [FieldInstance::new(Vec3::ZERO, 0, 128, 0, 0)];
         let chunk = FieldChunk { kind: 0, roots_min: Vec3::ZERO, roots_max: Vec3::ZERO, instances: &plant };
         harness.renderer.place_field_cell([0, 0], &[chunk]).expect("a cell");
@@ -1292,7 +1363,10 @@ fn a_field_the_inventory_declares_is_built_before_its_kinds_are_set() {
         on_frame[usize::from(declared)] = pipelines.prewarmed - pipelines.warmed_off_frame;
         let plant = plant(&mut harness);
         let before = harness.renderer.stats().pipelines.first_use_builds;
-        harness.renderer.set_field_kinds(&[FieldKind { mesh: plant, casts_shadows: true }]).expect("kinds");
+        harness
+            .renderer
+            .set_field_kinds(&[FieldKind { mesh: plant, casts_shadows: true, ring_grass: false }])
+            .expect("kinds");
         let built = harness.renderer.stats().pipelines.first_use_builds - before;
         if declared {
             assert_eq!(built, 0, "the inventory built the field's pipelines");
@@ -1319,7 +1393,10 @@ fn a_tier_change_builds_the_field_in_its_own_build_and_keeps_its_plants() {
     harness.camera =
         CameraData::look_at(Vec3::new(0.0, 1.6, 3.2), Vec3::new(0.0, 0.4, 0.0), Vec3::Y, 0.9, 1.0, 0.05);
     let plant = plant(&mut harness);
-    harness.renderer.set_field_kinds(&[FieldKind { mesh: plant, casts_shadows: true }]).expect("kinds");
+    harness
+        .renderer
+        .set_field_kinds(&[FieldKind { mesh: plant, casts_shadows: true, ring_grass: false }])
+        .expect("kinds");
     let plants = [FieldInstance::new(Vec3::ZERO, 0, 128, 0, 0)];
     let chunk = FieldChunk { kind: 0, roots_min: Vec3::ZERO, roots_max: Vec3::ZERO, instances: &plants };
     harness.renderer.place_field_cell([0, 0], &[chunk]).expect("a cell");

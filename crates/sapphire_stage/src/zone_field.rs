@@ -148,7 +148,11 @@ impl ZoneField {
             let kinds = read.map_or_else(Vec::new, |foliage| {
                 let kinds = foliage.kinds.iter().map(|kind| {
                     let id = kind.model.to_native().mesh();
-                    mesh(id).map(|mesh| FieldKind { mesh, casts_shadows: !kind.grass })
+                    mesh(id).map(|mesh| FieldKind {
+                        mesh,
+                        casts_shadows: !kind.grass,
+                        ring_grass: kind.grass,
+                    })
                 });
                 kinds.collect::<Option<Vec<_>>>().unwrap_or_else(|| {
                     tracing::warn!(target: LOG_TARGET, "a zone's foliage meshes aren't on the renderer");

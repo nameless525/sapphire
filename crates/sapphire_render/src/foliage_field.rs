@@ -154,12 +154,19 @@ impl FieldInstance {
 }
 
 /// A kind of plant the field draws: a static mesh cooked with its foliage stream, drawing with
-/// foliage materials (submeshes of other families draw nothing here), and whether it casts shadows.
+/// foliage materials (submeshes of other families draw nothing here), whether it casts shadows,
+/// and whether it's the grass ring's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FieldKind {
     pub mesh: MeshHandle,
     /// Off for grass (G6b's blades), which casts no shadow on any tier.
     pub casts_shadows: bool,
+    /// Placed about the camera out to [`FieldSettings::grass_ring`] (a zone's grass, M6 W15a): its
+    /// plants shrink into the ground over the ring's last [`GRASS_FADE`] metres. Off for every
+    /// other kind, grass placed otherwise among them (a stand's), which stands whole at any
+    /// distance. Nothing refuses a kind both ring grass and casting: its casters wouldn't shrink
+    /// (`vs_foliage_field_caster`), so it would cast whole in the band. The zone never sets both.
+    pub ring_grass: bool,
 }
 
 /// One chunk of a cell: one kind's plants whose roots lie in one chunk square, and the box around
@@ -205,12 +212,16 @@ pub struct FieldSettings {
     /// Whether a kind with a canopy proxy casts it in the cascades in its leaves' place (M6 G3, the
     /// sandbox's `--tree-proxies`); off, its cards cast as they draw.
     pub proxies: bool,
+    /// The grass ring's radius, in whole metres (M6 W15a): a zone's grass is placed in the chunks whose square
+    /// comes nearer the camera than this, and none past it (0 places none, the sandbox's `--grass off`). 60,
+    /// 45, 40 and 25 a tier.
+    pub grass_ring: u32,
 }
 
 impl Default for FieldSettings {
-    /// The desktops': on, levels from 40, 90 and 160 m, 150 draws, proxies cast.
+    /// Desktop-High's: on, levels from 40, 90 and 160 m, 150 draws, proxies cast, grass to 60 m.
     fn default() -> Self {
-        Self { enabled: true, level_distances: [40, 90, 160], max_draws: 150, proxies: true }
+        Self { enabled: true, level_distances: [40, 90, 160], max_draws: 150, proxies: true, grass_ring: 60 }
     }
 }
 
@@ -277,6 +288,11 @@ pub struct FieldStats {
     pub card_casters: u32,
     /// The field's pipelines built.
     pub pipelines: u32,
+    /// This frame's lay-outs of every cell's plants (0 or 1: a cell placed or taken out lays out
+    /// the whole field), and the plant bytes it wrote to the GPU, the whole buffer's (M6 W15a: the
+    /// grass ring's chunks change cells every few frames as the eye moves).
+    pub repacks: u32,
+    pub plant_bytes_uploaded: u64,
     /// The CPU time culling and listing took this frame.
     pub cull_time: Duration,
 }
@@ -307,8 +323,19 @@ pub(crate) struct FieldDrawBlock {
     pub first_run: u32,
     pub uv_transform: [f32; 4],
     pub run_count: u32,
-    pub pad: [u32; 3],
+    /// The grass ring's radius for a grass kind's draw, in metres: its plants shrink into the
+    /// ground over the last `fade` metres inside it, [`GRASS_FADE`] (M6 W15a), the shader's only
+    /// copy of it. `ring` 0 for every other draw: no fade.
+    pub ring: f32,
+    pub fade: f32,
+    pub pad: u32,
 }
+
+/// The band inside the grass ring's edge over which a grass kind's plants shrink into the ground,
+/// in metres (M6 W15a): half a chunk. A chunk let go of holds none drawn whatever the band's width,
+/// since the ring keeps a chunk until its square is past the ring by its margin
+/// (`sapphire_world::field::ring::MARGIN`), so every root in it is past the edge.
+pub const GRASS_FADE: f32 = 8.0;
 
 const _: () = assert!(size_of::<FieldDrawBlock>() == 64);
 
@@ -433,6 +460,8 @@ struct FieldLists {
     warned: bool,
     /// The kinds as their meshes draw this frame.
     resolved: Vec<KindDraws>,
+    /// The frame's grass ring, in metres: its grass kinds' draws fade toward it (M6 W15a).
+    grass_ring: f32,
     // A frame's lists, kept for their allocations.
     listed: Vec<Listed>,
     groups: Vec<Group>,
@@ -603,6 +632,7 @@ impl FieldLists {
 
     /// Starts a frame: no draws, and the counts of what the field holds.
     fn begin(&mut self) {
+        let repacks = self.repacks;
         self.settle();
         self.draws.clear();
         self.runs.clear();
@@ -615,6 +645,7 @@ impl FieldLists {
             chunks: self.cells.values().map(|cell| cell.chunks.len() as u32).sum(),
             plants: self.plants.len() as u32,
             resident_bytes: self.stats.resident_bytes,
+            repacks: (self.repacks - repacks) as u32,
             ..FieldStats::default()
         };
     }
@@ -631,6 +662,7 @@ impl FieldLists {
     /// and lists the draws, with [`Self::resolved`] set for the frame.
     fn cull(&mut self, frame: &CullFrame<'_>) {
         let (eye, settings) = (frame.eye, frame.settings);
+        self.grass_ring = settings.grass_ring as f32;
         self.listed.clear();
         for chunk in self.cells.values_mut().flat_map(|cell| cell.chunks.iter_mut()) {
             self.stats.chunks_tested += 1;
@@ -768,7 +800,9 @@ impl FieldLists {
                     first_run,
                     uv_transform: resolved.dequantize.uv_transform,
                     run_count,
-                    pad: [0; 3],
+                    ring: if self.kinds[kind as usize].ring_grass { self.grass_ring } else { 0.0 },
+                    fade: GRASS_FADE,
+                    pad: 0,
                 });
                 self.draws.push(FieldDraw {
                     block,
@@ -1088,6 +1122,7 @@ impl FoliageField {
         let mut replaced = fit(device, &mut gpu.plants, "foliage field plants", plants.len() as u64, storage);
         if replaced || std::mem::take(&mut lists.plants_changed) {
             queue.write_buffer(gpu.plants.as_ref().expect("fitted"), 0, plants);
+            lists.stats.plant_bytes_uploaded = plants.len() as u64;
         }
         let runs: &[u8] = bytemuck::cast_slice(&lists.runs);
         replaced |= fit(device, &mut gpu.runs, "foliage field runs", runs.len() as u64, storage);

@@ -2220,6 +2220,11 @@ mod tests {
                         crate::OceanSettings { rings: 6, cells: 48, ..crate::OceanSettings::default() };
                     WaterSettings { ocean, ..WaterSettings::default() }
                 },
+                // Spec §3.4's grass rings (M6 W15a): 60 and 45 m.
+                foliage_field: FieldSettings {
+                    grass_ring: if id == TierId::DesktopHigh { 60 } else { 45 },
+                    ..FieldSettings::default()
+                },
                 ..RenderSettings::default()
             };
             assert_eq!(tier.render_settings(), expected, "{id}");

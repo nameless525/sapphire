@@ -656,6 +656,32 @@ struct FieldDraw {
     first_run: u32,
     uv_transform: vec4<f32>,
     run_count: u32,
+    // A grass kind's ring radius in metres, 0 for any other draw (`FieldDrawBlock::ring`, M6 W15a),
+    // and how far inside its edge the blades start to shrink (`foliage_field::GRASS_FADE`).
+    ring: f32,
+    fade: f32,
+}
+
+// The share of a grass plant standing at `root` (M6 W15a): 1 short of the ring's last band, falling
+// to 0 at its edge by the root's distance from the eye across the ground, so the blades shrink into
+// the ground's macro tint and the ring's edge, and its chunks' squares, never read as a line. Every
+// draw that isn't grass, and every blade short of the band, stands whole, its vertices exact.
+fn field_grass_share(root: vec3<f32>) -> f32 {
+    if field_draw.ring <= 0.0 {
+        return 1.0;
+    }
+    let distance = length(root.xz - view.position.xz);
+    return clamp((field_draw.ring - distance) / field_draw.fade, 0.0, 1.0);
+}
+
+// `world`, a grass plant's vertex with the wind's offset in it, shrunk toward its `root` by `share`
+// (`field_grass_share`): after the wind, so a plant at 0 is its root alone, whatever the air does,
+// and its sway shrinks with it. A whole plant's vertex is left exact.
+fn field_grass_shrink(world: vec3<f32>, root: vec3<f32>, share: f32) -> vec3<f32> {
+    if share >= 1.0 {
+        return world;
+    }
+    return root + (world - root) * share;
 }
 
 // A plant: its root in world space, and its yaw (bits 0 to 7, `yaw · 2π / 256` about +Y), scale (8
@@ -733,8 +759,10 @@ fn vs_foliage_field(
     let draw = field_record();
     let vertex = decode_vertex(packed, draw);
     let world_from_object = field_world_from_object(field_plant(plant_index));
+    let root = world_from_object[3].xyz;
     let response = foliage_materials[draw.material].wind;
-    let world = foliage_position(wind.current, 0u, world_from_object, vertex.position, foliage.wind, response);
+    let swayed = foliage_position(wind.current, 0u, world_from_object, vertex.position, foliage.wind, response);
+    let world = field_grass_shrink(swayed, root, field_grass_share(root));
     var out: FoliageVaryings;
     out.clip_position = view.clip_from_world * vec4<f32>(world, 1.0);
     out.world_position = world;
@@ -764,13 +792,17 @@ fn vs_foliage_field_prepass(
     let draw = field_record();
     let vertex = decode_vertex(packed, draw);
     let world_from_object = field_world_from_object(field_plant(plant_index));
+    let root = world_from_object[3].xyz;
+    let share = field_grass_share(root);
     let response = foliage_materials[draw.material].wind;
-    let world = foliage_position(wind.current, 0u, world_from_object, vertex.position, foliage.wind, response);
+    let swayed = foliage_position(wind.current, 0u, world_from_object, vertex.position, foliage.wind, response);
+    let world = field_grass_shrink(swayed, root, share);
     var out: FoliagePrepassVaryings;
     out.clip_position = view.clip_from_world * vec4<f32>(world, 1.0);
     if SCENE_PREPASS_VELOCITY {
+        // Last frame's position shrinks by this frame's share, toward the same root.
         let previous_object = object_position(previous_position, draw);
-        let previous = foliage_position(
+        let previous_swayed = foliage_position(
             wind.previous,
             MAX_WIND_VOLUMES,
             world_from_object,
@@ -778,6 +810,7 @@ fn vs_foliage_field_prepass(
             foliage.wind,
             response,
         );
+        let previous = field_grass_shrink(previous_swayed, root, share);
         out.current = view.unjittered_clip_from_world * vec4<f32>(world, 1.0);
         out.previous = view.previous_clip_from_world * vec4<f32>(previous, 1.0);
     }

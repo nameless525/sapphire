@@ -493,14 +493,15 @@ fn settled_against_fresh(gpu: &GpuContext, settings: RenderSettings, seed: u64) 
 }
 
 /// However a run went, what it settles to is what a fresh renderer draws: nothing is left of the
-/// frames that were lost. Without temporal AA, whose history converges rather than matches.
+/// frames that were lost. Without temporal AA or eye adaptation (M6 V4), whose histories converge rather than
+/// match: `adaptation::` holds the eye's steps.
 #[test]
 #[ignore = "needs a GPU"]
 fn settled_frames_match_a_fresh_renderer_on_every_tier() {
     for tier in TierTable::shipped().tiers() {
         for seed in 1..=seeds() {
             let gpu = gpu();
-            let settings = RenderSettings { temporal: false, ..tier.render_settings() };
+            let settings = RenderSettings { temporal: false, adaptation: false, ..tier.render_settings() };
             let (off, drawn) = settled_against_fresh(&gpu, settings, seed);
             assert!(drawn > 0, "{} seed {seed}: the frame draws something", tier.id);
             assert_eq!(off, 0, "{} seed {seed}: {drawn} pixels drawn", tier.id);

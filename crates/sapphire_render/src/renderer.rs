@@ -73,8 +73,8 @@ use crate::pipelines::{
     frame_binding, scene_depth_format, tie_stencil_ops,
 };
 use crate::post::{
-    DepthOfFieldSettings, InsetResolve, PostEffectSettings, PostInputs, PostProcess, PostStats, PostVariants,
-    SunOnScreen, Upscaler,
+    AdaptationStats, DepthOfFieldSettings, InsetResolve, PostEffectSettings, PostInputs, PostProcess,
+    PostStats, PostVariants, SunOnScreen, Upscaler,
 };
 use crate::precipitation::{
     DrawInputs, FrameLayers, PrecipitationDraw, PrecipitationSettings, PrecipitationStats, ShelterTexture,
@@ -337,6 +337,11 @@ pub struct RenderSettings {
     /// pipelines build with the renderer where this is on and the frame reads the prepass, and none otherwise.
     /// Off by default.
     pub shafts: bool,
+    /// Eye adaptation (M6 V4, `post`'s `adaptation` module): post measures each frame it reads and steps an offset
+    /// from the authored exposure toward it, within ±0.75 EV, by the presentation clock; its one compute pipeline
+    /// builds with the renderer where this is on, and none otherwise. Off by default, as the goldens and most GPU
+    /// tests draw: the authored exposure alone.
+    pub adaptation: bool,
     /// What view culling does (review RA-O01, M5 D3, the `view_cull` module): every view culls the
     /// instances it draws by their bounds, which changes no pixel, and by the tier's distance and
     /// size ([`Self::culling`]). On by default; only tests and the bench set
@@ -554,6 +559,7 @@ impl Default for RenderSettings {
             distortion: DistortionResolution::Off,
             upscaler: Upscaler::Bilinear,
             shafts: false,
+            adaptation: false,
             view_culling: CullingMode::On,
             culling: CullingThresholds::NONE,
             levels: LevelSettings::ON,
@@ -943,6 +949,10 @@ pub struct RenderStats {
     pub temporal: TemporalStats,
     /// The compositing layers post drew (M1 P2).
     pub post: PostStats,
+    /// What eye adaptation did (M6 V4, [`RenderSettings::adaptation`]): its offset from the authored exposure, the
+    /// frame's exposed log-mean and what it stepped toward, the newest frame read back, a few frames late. All zero
+    /// where it isn't built; whether its pass ran is [`PostStats::adaptation`].
+    pub adaptation: AdaptationStats,
     /// The fog's layers and the fog cards drawn (M1 W3).
     pub fog: FogStats,
     /// Textures raised and lowered a level at a time since the frame before the last prepared one, and
@@ -1195,6 +1205,10 @@ pub struct Renderer {
     /// A camera cut that no frame that ran has applied yet. Prepared frames can be lost in many
     /// ways before their passes run, and the cut applies to the next frame that runs.
     pending_cut: bool,
+    /// Eye adaptation settles at once on the next frame that runs, as on a cut but with nothing else reset: asked
+    /// by [`Self::settle_eye`] before a prepare, and pending from that prepare until a frame runs, as a cut is.
+    settle_asked: bool,
+    pending_settle: bool,
     /// Whether the last prepared frame ran. Passes record only while their graph executes, so its
     /// uploads pass sets this, and a frame never recorded, or recorded into a graph that was
     /// dropped, rejected, sized to nothing or skipped on a lost device, leaves it unset for the
@@ -1388,6 +1402,7 @@ impl Renderer {
                             settings.distortion.any(),
                             settings.upscaler.without_temporal(settings.temporal),
                             settings.shafts && settings.reads_scene_prepass(),
+                            settings.adaptation,
                             settings.post_variants,
                             half.upscaler(),
                             builds,
@@ -1664,6 +1679,8 @@ impl Renderer {
             prepared: None,
             previous_clip_from_world: None,
             pending_cut: false,
+            settle_asked: false,
+            pending_settle: false,
             frame_ran: AtomicBool::new(false),
             measure,
             unseen,
@@ -3873,6 +3890,7 @@ impl Renderer {
         self.stats.fog.volume_constants = self.pipelines.fog_volumes();
         self.stats.fog.frame_uniform_bytes = size_of::<FrameUniforms>() as u32;
         self.pending_cut |= main_view.is_some_and(|view| view.cut);
+        self.pending_settle |= std::mem::take(&mut self.settle_asked);
         // The shelter's map when the stage hands a new one (M6 W6), which the world's group 0 binds and the
         // frame's constants place (M6 W7), and the rain on surfaces.
         if self.shelter.prepare(&self.device, &self.queue, packet.precipitation.shelter.as_ref()) {
@@ -3912,7 +3930,9 @@ impl Renderer {
         let bends = self.vfx.bends_draw(&packet.vfx);
         self.checked_build(|renderer| {
             let toward = renderer.sky.sun_disc().map(|disc| disc.toward);
-            renderer.post.prepare(queue, &packet.post, camera.as_ref(), sun, toward, bends)
+            // Eye adaptation (M6 V4) settles at once on a cut, as temporal AA starts its history again.
+            let clock = (packet.time_seconds, renderer.pending_cut || renderer.pending_settle);
+            renderer.post.prepare(queue, &packet.post, camera.as_ref(), sun, toward, bends, clock)
         });
         // The insets (M3 U6), graded as post just settled: their targets, which instances stand in them,
         // and which draw. The first frame showing one builds its resolve unless an inventory declared it.
@@ -4000,6 +4020,7 @@ impl Renderer {
         self.stats.draw_records_written = self.scene.last_build().1;
         self.stats.lut_bakes = self.post.bakes();
         self.stats.post = self.post.stats();
+        self.stats.adaptation = self.post.adaptation_stats();
         self.stats.measured =
             self.measure.as_deref().map_or_else(MeasuredPixels::default, PixelCounter::latest);
         self.stats.unseen = self.unseen.as_deref().map_or_else(UnseenDraws::default, UnseenCounter::latest);
@@ -4109,9 +4130,11 @@ impl Renderer {
         if let Some(unseen) = &mut self.unseen {
             unseen.settle(ran);
         }
+        self.post.settle(ran);
         self.hold.settle(ran);
         if ran {
             self.pending_cut = false;
+            self.pending_settle = false;
             return;
         }
         // The shadows' and the insets' plans are made in `prepare`, so a frame never recorded
@@ -5704,6 +5727,13 @@ impl Renderer {
             wind: self.wind.buffer(),
         };
         self.field.prepare(device, queue, &inputs);
+    }
+
+    /// Settles eye adaptation (M6 V4) at once on the next frame that runs, at the offset that frame wants, as a
+    /// camera cut does but with nothing else started over: for a still preview, whose clock never moves, so the
+    /// eye would never step (the editor's weather pane). Nothing on a tier without adaptation.
+    pub fn settle_eye(&mut self) {
+        self.settle_asked = true;
     }
 
     /// Counters from the last [`Self::prepare`] plus pool totals, and the last recorded scene

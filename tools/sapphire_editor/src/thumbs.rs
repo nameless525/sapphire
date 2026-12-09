@@ -48,7 +48,7 @@ use sapphire_assets::texture::TextureFormat;
 use sapphire_document::DocumentSet;
 use sapphire_math::{Mat4, Vec3};
 use sapphire_platform::Host;
-use sapphire_render::quality::QualitySettings;
+use sapphire_render::quality::{QualitySettings, Switch};
 use sapphire_render::{Msaa, RenderSettings, Renderer, WarmUpRequest};
 use sapphire_rhi::{GpuContext, wgpu};
 use sapphire_stage::scene::LaidOut;
@@ -528,9 +528,11 @@ impl Drop for Making {
     }
 }
 
-/// The stage's description: the zone stage's, temporal AA off and 4x MSAA.
+/// The stage's description: the zone stage's, temporal AA off and 4x MSAA, and no eye adaptation (M6 V4), whose
+/// history a still thumbnail has none of.
 fn thumbnail_desc(host: &Host, gpu: &GpuContext) -> StageDesc {
-    let mut desc = StageDesc::new(host, gpu, VIEWPORT_FORMAT, QualitySettings::default());
+    let quality = QualitySettings { adaptation: Switch::Off, ..QualitySettings::default() };
+    let mut desc = StageDesc::new(host, gpu, VIEWPORT_FORMAT, quality);
     desc.settings = RenderSettings { msaa: Msaa::X4, temporal: false, ..desc.settings };
     desc
 }

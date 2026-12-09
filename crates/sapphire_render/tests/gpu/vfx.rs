@@ -320,6 +320,15 @@ impl Harness {
         Frame { pixels: self.read_back(), width: self.size.0 }
     }
 
+    /// Prepares a frame as [`Self::render`] does and never records it: a frame lost before its passes run.
+    pub(super) fn lose(&mut self, fill: impl FnOnce(&mut FramePacket)) {
+        let packet = self.packets.begin();
+        packet.views.push(ViewData::new(camera_for(self.size)));
+        packet.post = passthrough();
+        fill(packet);
+        self.renderer.prepare(&self.gpu, self.packets.current());
+    }
+
     fn read_back(&self) -> Vec<[u8; 4]> {
         let (width, height) = self.size;
         let padded = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);

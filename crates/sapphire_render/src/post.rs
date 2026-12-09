@@ -284,8 +284,9 @@
 //! - **Bloom at the scene's size under TAA upsampling:** the chain now starts at half the
 //!   output's size; starting it at half the scene's would save the 4K case its biggest levels,
 //!   and keep the bloom's and the diffusion's share of the frame the same at 4K as at 1080p.
-//! - **Exposure:** fixed per frame from `PostParams` (later, per time-of-day key); eye
-//!   adaptation, if any, is clamped to ±0.5 EV.
+//! - **Exposure:** keyed per time of day in `PostParams`; eye adaptation (M6 V4, the `adaptation` module) stays
+//!   within ±0.75 EV of it (m6-plan §3). Glare (V15) is next on post: it reads the adapted exposure from post's
+//!   constants as every pass after the adaptation's does, and goes before the fused pass.
 //! - **HDR output:** when HDR surfaces arrive (spec §5.11), a second output transform that
 //!   stays close to the SDR look, as Genshin's does.
 //! - **MSAA resolve:** the hardware resolve averages HDR samples, which can alias where very
@@ -298,6 +299,7 @@
 //! - **Dithering** the 8-bit output, if dark gradients band once real content arrives (golden
 //!   images render without it).
 
+mod adaptation;
 mod effects;
 pub(crate) mod focus;
 pub(crate) mod layers;
@@ -327,6 +329,15 @@ use crate::pipelines::SCENE_COLOR_FORMAT;
 use crate::shader_builds::Step;
 use crate::shaders::{BuildOn, ShaderSources};
 use crate::{CameraData, RenderError, UpscalerFallback, bind_cache};
+use adaptation::{AdaptationBuilder, EyeAdaptation};
+#[cfg(test)]
+pub(crate) use adaptation::{AdaptationState, AdaptationUniforms, grid as adaptation_grid};
+pub use adaptation::{
+    AdaptationStats, BAND as ADAPTATION_BAND, CLOSING_RATE as ADAPTATION_CLOSING_RATE,
+    DEAD_BAND as ADAPTATION_DEAD_BAND, KEY as ADAPTATION_KEY, MAX_STEP as ADAPTATION_MAX_STEP,
+    OPENING_RATE as ADAPTATION_OPENING_RATE, PASS as ADAPTATION_PASS, step as adaptation_step,
+    wanted as adaptation_wanted,
+};
 pub(crate) use effects::{COLOR_EFFECTS_CONSTANT, GpuEffects, LENS_EFFECTS_CONSTANT, RADIAL_TAPS_CONSTANT};
 pub use effects::{DrawnEffects, MAX_RADIAL_BLUR_TAPS, PostEffectSettings};
 use focus::FocusPass;
@@ -497,6 +508,13 @@ impl PostUniforms {
     }
 }
 
+/// The words of [`PostUniforms`] eye adaptation writes (M6 V4): the exposure multiplier, `composite`'s x, and the
+/// lens flare's threshold, `flare_sun`'s w.
+const ADAPTED_WORDS: [u32; 2] = [
+    (std::mem::offset_of!(PostUniforms, composite) / 4) as u32,
+    (std::mem::offset_of!(PostUniforms, flare_sun) / 4 + 3) as u32,
+];
+
 /// Labels for the bloom passes and textures, by level (½, ¼, …).
 const DOWN_NAMES: [&str; MAX_BLOOM_LEVELS as usize] =
     ["bloom 1/2", "bloom 1/4", "bloom 1/8", "bloom 1/16", "bloom 1/32", "bloom 1/64"];
@@ -551,6 +569,8 @@ pub struct PostStats {
     pub metal_fx_creation_us: u64,
     /// Light shafts drew (M5 L13, [`LightShafts`]): the mask and the march ran, and bloom's top up level added them.
     pub shafts: bool,
+    /// Eye adaptation's pass ran (M6 V4, [`ADAPTATION_PASS`]): on every frame post draws on a tier that has it.
+    pub adaptation: bool,
     /// Post's pipelines built so far, of 16 variants and the inset's, color vision's, depth of
     /// field's (M5 L8), the distorted composites (M5 L6) and the upscaler's (M5 L14) beside them:
     /// the variants built ahead of the frames
@@ -631,6 +651,8 @@ pub(crate) struct PostProcess {
     shed_shafts: bool,
     /// Levels the thermal ladder sheds in place, from the widest ([`Self::shed_bloom_levels`]).
     shed_levels: u32,
+    /// Eye adaptation's pass (M6 V4): only on a tier that has it. Boxed: a renderer moves whole.
+    adaptation: Option<Box<EyeAdaptation>>,
     bind_groups: Box<BindGroups>,
     /// What the last `prepare` decided: boxed, as it's over a kilobyte and a renderer is moved whole.
     uniforms: Box<PostUniforms>,
@@ -648,13 +670,15 @@ pub(crate) struct PostProcess {
 pub(crate) struct RebuiltPipelines {
     module: Modules,
     pipelines: Pipelines,
+    /// Eye adaptation's (M6 V4), where the tier has it.
+    adaptation: Option<wgpu::ComputePipeline>,
 }
 
 impl RebuiltPipelines {
     /// How many pipelines were rebuilt, for
     /// [`Renderer::set_shader_sources`](crate::Renderer::set_shader_sources)'s count.
     pub(crate) fn count(&self) -> u32 {
-        self.pipelines.count()
+        self.pipelines.count() + u32::from(self.adaptation.is_some())
     }
 }
 
@@ -940,7 +964,7 @@ impl PostProcess {
     /// the tier's `effects`, and builds the pipelines of `variants` (the module docs' "Building
     /// the variants"). `distortion` says the tier has bends (M5 L6), and `upscaler` how a smaller frame reaches
     /// the target (M5 L14): the edge upscaler's pipelines build here, where the tier has it, and light shafts' with
-    /// `shafts` (M5 L13). Fails if the device
+    /// `shafts` (M5 L13), and eye adaptation's with `adaptation` (M6 V4). Fails if the device
     /// can't filter the
     /// grading LUTs' format. The scene-color format is the renderer's to check: it is the main pass's
     /// attachment.
@@ -954,6 +978,7 @@ impl PostProcess {
         distortion: bool,
         upscaler: Upscaler,
         shafts: bool,
+        adaptation: bool,
         variants: PostVariants,
         half_upscale: bool,
         builds: &PipelineBuilds,
@@ -1149,12 +1174,16 @@ impl PostProcess {
             UpscaleGroup { buffer, shared }
         });
 
+        // Eye adaptation (M6 V4) writes the adapted exposure into these, as storage.
+        let written = if adaptation { wgpu::BufferUsages::STORAGE } else { wgpu::BufferUsages::empty() };
         let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("post uniforms"),
             size: size_of::<PostUniforms>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST | written,
             mapped_at_creation: false,
         });
+        let adaptation =
+            adaptation.then(|| Box::new(EyeAdaptation::new(device, builds, module.full(), &uniform_buffer)));
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("post linear clamp"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -1249,6 +1278,7 @@ impl PostProcess {
             shaft_frame: None,
             shed_shafts: false,
             shed_levels: 0,
+            adaptation,
             bind_groups: Box::default(),
             uniforms: Box::default(),
             variant: Variant::default(),
@@ -1507,22 +1537,29 @@ impl PostProcess {
     pub(crate) fn rebuild(&self) -> Step<RebuiltPipelines> {
         let (builder, built) = (self.builder.clone(), self.pipelines.clone());
         let half_upscale = self.module.half_upscale();
+        let adaptation: Option<AdaptationBuilder> =
+            self.adaptation.as_ref().map(|adaptation| adaptation.builder());
         Box::new(move |sources, cancel| {
             let module = Modules::new(&builder.device, sources, half_upscale);
             let pipelines = built.rebuilt(&builder, &module, cancel);
-            RebuiltPipelines { module, pipelines }
+            let adaptation =
+                adaptation.filter(|_| !cancel.is_set()).map(|adaptation| adaptation.build(module.full()));
+            RebuiltPipelines { module, pipelines, adaptation }
         })
     }
 
     /// The pipelines built so far, which a build off the frame thread checks it rebuilt all of
     /// (`shader_builds`).
     pub(crate) fn pipelines_built(&self) -> u32 {
-        self.pipelines.count()
+        self.pipelines.count() + u32::from(self.adaptation.is_some())
     }
 
     pub(crate) fn set_pipelines(&mut self, rebuilt: RebuiltPipelines) {
         self.module = rebuilt.module;
         self.pipelines = rebuilt.pipelines;
+        if let (Some(adaptation), Some(pipeline)) = (self.adaptation.as_mut(), rebuilt.adaptation) {
+            adaptation.set_pipeline(pipeline);
+        }
     }
 
     /// Takes the frame's parameters: bakes the LUTs they need that aren't baked yet, computes
@@ -1531,9 +1568,12 @@ impl PostProcess {
     /// logged). `camera` is the main view's (the frame's aspect, which round gradients and flare
     /// elements need), `sun` where it sees the sun's disc, for the lens flare, and `bends` whether the frame's
     /// effects bend the picture (M5 L6): on a tier with bends, its fused pass reads the frame through them.
-    /// `sun_toward` is the sky's sun's direction, which light shafts stream from (M5 L13).
+    /// `sun_toward` is the sky's sun's direction, which light shafts stream from (M5 L13), and `time` the presentation
+    /// clock in seconds, which eye adaptation steps by (M6 V4), and `settle` whether it settles at once instead (a
+    /// cut, a still preview).
     /// Whether the upscaler (M5 L14) draws is `record`'s to say, from the sizes it is given: the render scale
     /// may change between the two.
+    #[expect(clippy::too_many_arguments, reason = "the frame's inputs to post, each read once")]
     pub(crate) fn prepare(
         &mut self,
         queue: &wgpu::Queue,
@@ -1542,6 +1582,7 @@ impl PostProcess {
         sun: Option<SunOnScreen>,
         sun_toward: Option<Vec3>,
         bends: bool,
+        (time, settle): (f64, bool),
     ) {
         profiling::scope!("PostProcess::prepare");
         let aspect = camera.map_or(1.0, |camera| layers::aspect(&camera.proj));
@@ -1620,8 +1661,15 @@ impl PostProcess {
             sharpening: self.variant.sharpen && !self.variant.lens_effects,
             effects: drawn,
             focus: self.focus,
+            adaptation: self.adaptation.is_some(),
             ..PostStats::default()
         };
+        // Eye adaptation (M6 V4) from the authored exposure and flare threshold just settled.
+        if let Some(adaptation) = &mut self.adaptation {
+            let multiplier = uniforms.composite[0];
+            let authored = (multiplier.log2(), multiplier, uniforms.flare_sun[3]);
+            adaptation.prepare(queue, authored, (time, settle), ADAPTED_WORDS);
+        }
         // Bends (M5 L6): the fused pass of the frame's variant draws its distorted form instead.
         self.distorting = bends && self.distortion && camera.is_some();
         self.stats.distortion = self.distorting;
@@ -1726,7 +1774,9 @@ impl PostProcess {
         depth && self.shafts.is_some() && self.shaft_frame.is_some() && built
     }
 
-    /// The frame's exposure multiplier (2^EV), which temporal AA weights its resolve by.
+    /// The frame's authored exposure multiplier (2^EV), which temporal AA weights its resolve by and effects drawn
+    /// after it divide by: eye adaptation's offset (M6 V4) reaches post's own passes alone (the `adaptation` module's
+    /// "What keeps the authored exposure").
     pub(crate) fn exposure(&self) -> f32 {
         self.uniforms.composite[0]
     }
@@ -1749,6 +1799,19 @@ impl PostProcess {
     /// Grading LUTs baked since creation.
     pub(crate) fn bakes(&self) -> u32 {
         self.bakes
+    }
+
+    /// At the start of a prepared frame: whether the frame before ran, so what eye adaptation copied for its stats is
+    /// read (M6 V4).
+    pub(crate) fn settle(&mut self, ran: bool) {
+        if let Some(adaptation) = &mut self.adaptation {
+            adaptation.settle(ran);
+        }
+    }
+
+    /// What eye adaptation did, read back a few frames late (M6 V4): all zero on a tier without it.
+    pub(crate) fn adaptation_stats(&self) -> AdaptationStats {
+        self.adaptation.as_deref().map_or_else(AdaptationStats::default, EyeAdaptation::latest)
     }
 
     /// What the last prepared frame drew, and the pipelines built so far.
@@ -1818,6 +1881,7 @@ impl PostProcess {
             distorting,
             ref upscale,
             ref mut metal_fx,
+            ref mut adaptation,
             ..
         } = *self;
         let Builder { ref device, ref layouts, bloom_format, output_format, .. } = *builder;
@@ -1909,6 +1973,11 @@ impl PostProcess {
         };
         // What draws over the frame after its resolve: the effects, over the blurred frame.
         let input = effects(graph, input);
+        // Eye adaptation (M6 V4): the frame measured and the adapted exposure written into post's constants, before
+        // any pass reads them.
+        if let Some(adaptation) = adaptation {
+            adaptation.add_pass(graph, input, labels);
+        }
 
         let chain = bloom.then(|| {
             let (width, height) = graph.size(input);

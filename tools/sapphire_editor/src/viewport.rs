@@ -638,7 +638,7 @@ pub fn stand_fight(
     documents: FightDocuments,
     moves: LiveMoves,
 ) -> Result<Stage<ViewShow>, AppInitError> {
-    let desc = fight_stage(StageDesc::new(host, gpu, VIEWPORT_FORMAT, QualitySettings::default()));
+    let desc = fight_stage(StageDesc::new(host, gpu, VIEWPORT_FORMAT, as_a_capture()));
     let mut content = Content::new(host, desc.character, desc.sky)?;
     let mut show = ViewShow::default();
     show.fight.documents = documents;
@@ -669,7 +669,7 @@ pub fn stand_zone_fight(
         script: None,
         keep: None,
     };
-    let desc = fight_stage(StageDesc::new(host, gpu, VIEWPORT_FORMAT, QualitySettings::default()));
+    let desc = fight_stage(StageDesc::new(host, gpu, VIEWPORT_FORMAT, as_a_capture()));
     let mut content = Content::new(host, desc.character, desc.sky)?;
     let mut show = ViewShow::default();
     show.fight.documents = documents;
@@ -692,7 +692,7 @@ fn prewarm_marks(renderer: &mut sapphire_render::Renderer) {
 /// through built: [`Scene::lay_out_zone`] builds what the zone's pack does. Its textures are
 /// [whole](Stage::capture_textures).
 pub fn stand_zone_stage(host: &Host, gpu: &Arc<GpuContext>) -> Result<Stage<ViewShow>, AppInitError> {
-    let desc = StageDesc::new(host, gpu, VIEWPORT_FORMAT, QualitySettings::default());
+    let desc = StageDesc::new(host, gpu, VIEWPORT_FORMAT, as_a_capture());
     let content = Content::new(host, desc.character, desc.sky)?;
     let mut stage = Stage::new_with_content(Arc::clone(gpu), desc, content)?.with_show(ViewShow::default());
     let Stage { show, scene, renderer, .. } = &mut stage;
@@ -701,6 +701,12 @@ pub fn stand_zone_stage(host: &Host, gpu: &Arc<GpuContext>) -> Result<Stage<View
     renderer.prewarm(&PipelineInventory { debug_draw: true, ..PipelineInventory::default() });
     sapphire_core::debug_draw::set_enabled(true);
     Ok(with_whole_textures(stage))
+}
+
+/// The quality a pane's stage stands at: the device's tier with nothing turned down but eye adaptation (M6 V4), which
+/// a capture keeps off, so a pane shows what a capture does.
+fn as_a_capture() -> QualitySettings {
+    QualitySettings { adaptation: Switch::Off, ..QualitySettings::default() }
 }
 
 /// A stage on `gpu` with `host`'s content and no fight, for a screen to draw over, with the interface's pipeline
@@ -713,7 +719,7 @@ pub fn stand_screen_stage(host: &Host, gpu: &Arc<GpuContext>) -> Result<Stage<Vi
         tier: Some(TierId::DesktopHigh),
         shadows: Switch::Off,
         ambient_occlusion: OcclusionSetting::Off,
-        ..QualitySettings::default()
+        ..as_a_capture()
     };
     let mut desc = StageDesc::new(host, gpu, VIEWPORT_FORMAT, quality);
     let msaa = if desc.settings.msaa == Msaa::Off { Msaa::X4 } else { desc.settings.msaa };

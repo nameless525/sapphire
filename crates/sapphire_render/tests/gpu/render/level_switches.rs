@@ -128,7 +128,10 @@ struct Subject {
 
 impl Subject {
     fn new(gpu: &GpuContext, tier: &QualityTier, family: Family, width: u32) -> Self {
-        let mut renderer = Renderer::new(gpu, FORMAT, tier.render_settings()).expect("renderer");
+        // The eye held at the authored exposure (M6 V4): each level's picture would adapt it otherwise, and the
+        // gradients compared are the line's and the edge's, not the exposure's.
+        let settings = RenderSettings { adaptation: false, ..tier.render_settings() };
+        let mut renderer = Renderer::new(gpu, FORMAT, settings).expect("renderer");
         let environment = (family == Family::Environment).then(|| {
             let document = EnvironmentMaterial {
                 base_color: [look::GREY[0], look::GREY[1], look::GREY[2], 1.0],

@@ -1071,12 +1071,14 @@ pub use pipeline_builds::{
     WarmUpBuilds, warm_up_builds,
 };
 pub use post::{
-    BloomParams, CharacterBloom, ChromaticAberration, ColorGrade, Crt, DepthOfFieldSettings, Desaturation,
-    Diffusion, DrawnEffects, Duotone, EffectCoverage, EffectScale, Flash, Focus, Glitch, GradientBlend,
-    GradientLayer, GradientShape, Halftone, Inversion, LensFlare, LightShafts, MAX_BLOOM_LEVELS,
-    MAX_GRADIENT_LAYERS, MAX_RADIAL_BLUR_TAPS, MAX_SHAFT_LENGTH, MAX_SHAFT_TAPS, MIN_SHAFT_TAPS,
-    PostEffectSettings, PostEffects, PostParams, PostStats, PostVariants, RadialBlur, SHAFT_MARCH_PASS,
-    SHAFT_MASK_PASS, SHAFT_PASSES, SpeedLines, ToneCurve, UPSCALE_PASSES, Upscaler, Vignette, shaft_taps,
+    ADAPTATION_BAND, ADAPTATION_DEAD_BAND, ADAPTATION_KEY, ADAPTATION_PASS, AdaptationStats, BloomParams,
+    CharacterBloom, ChromaticAberration, ColorGrade, Crt, DepthOfFieldSettings, Desaturation, Diffusion,
+    DrawnEffects, Duotone, EffectCoverage, EffectScale, Flash, Focus, Glitch, GradientBlend, GradientLayer,
+    GradientShape, Halftone, Inversion, LensFlare, LightShafts, MAX_BLOOM_LEVELS, MAX_GRADIENT_LAYERS,
+    MAX_RADIAL_BLUR_TAPS, MAX_SHAFT_LENGTH, MAX_SHAFT_TAPS, MIN_SHAFT_TAPS, PostEffectSettings, PostEffects,
+    PostParams, PostStats, PostVariants, RadialBlur, SHAFT_MARCH_PASS, SHAFT_MASK_PASS, SHAFT_PASSES,
+    SpeedLines, ToneCurve, UPSCALE_PASSES, Upscaler, Vignette, adaptation_step, adaptation_wanted,
+    shaft_taps,
 };
 pub use precipitation::{PrecipitationFrame, PrecipitationSettings, PrecipitationStats, ShelterMap};
 pub use rain_surfaces::{RainSurfaceSettings, RainSurfaceStats};

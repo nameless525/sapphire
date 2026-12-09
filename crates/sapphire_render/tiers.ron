@@ -161,6 +161,10 @@
 //   the scene prepass's depth and never make it run: the desktops' TAA keeps it; Mobile-High's GTAO writes it,
 //   so shedding GTAO sheds them too. Mobile-Low has neither and draws none. The ladder sheds them first of its
 //   in-place rung, as an accent the look keeps without.
+// - `adaptation` (M6 V4, `sapphire_render::post`'s `adaptation` module): eye adaptation, within ±0.75 EV of the
+//   authored exposure, rising at 3 EV a second as the scene brightens and falling at 1 as it darkens (m6-plan §3):
+//   one compute pass of post's, its pipeline built with the renderer. Mobile-Low keeps the authored exposure and
+//   builds nothing of it. Left out, a tier keeps the authored exposure.
 // - `half_precision` (M6 P7, `sapphire_render::HalfPrecision`): `Off`, `Upscaler` (the edge upscale's colour in
 //   16-bit floats), `Character` (the anime character's colour assembly) or `Both`, built only on a device with
 //   `shader_f16` (every Metal device; elsewhere a warning, and every program in 32-bit). `Upscaler` and `Both`
@@ -326,6 +330,7 @@
                 depth_of_field: (view: true, insets: true),
                 distortion: Half,
                 shafts: true,
+                adaptation: true,
                 culling: (distance: 6000, least_pixels: 1.0, least_texels: 1.0),
                 ladder: [
                     Scale(0.85),
@@ -389,6 +394,7 @@
                 depth_of_field: (view: true, insets: true),
                 distortion: Half,
                 shafts: true,
+                adaptation: true,
                 culling: (distance: 5000, least_pixels: 1.0, least_texels: 1.0),
                 ladder: [
                     Scale(0.85),
@@ -454,6 +460,7 @@
                 upscaler: Edge(sharpen: 50),
                 opaque_runs: true,
                 shafts: true,
+                adaptation: true,
                 ladder: [
                     Shed([SkyFaceRate, Shafts, BloomLevel, Gtao]),
                     Scale(0.85),

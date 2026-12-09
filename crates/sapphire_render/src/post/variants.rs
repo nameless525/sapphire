@@ -292,6 +292,11 @@ impl Modules {
         Self { full: shaders::module(device, Program::Post, sources), half }
     }
 
+    /// The program in full precision, which every pass but a half edge upscale is built from.
+    pub(super) fn full(&self) -> &wgpu::ShaderModule {
+        &self.full
+    }
+
     /// Whether the edge upscale is built in half.
     pub(crate) fn half_upscale(&self) -> bool {
         self.half.is_some()

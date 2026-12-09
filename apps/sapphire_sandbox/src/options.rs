@@ -65,6 +65,7 @@ Common options:
   --render-scale <0.25..1>   Render scale override
   --upscaler <which>        Phone tiers' upscaler override: bilinear, edge, or metal-fx (dev)
   --shafts on|off           Light shafts override
+  --adaptation on|off       Eye adaptation override (captures: off unless on)
   --received-maps <0..4>    Received character shadows read from maps, not the tier's
   --inset-supersample 1|2   Insets' and cut-ins' supersample override
   --spring-interval <ticks> Ticks between the clothes' clearance solves, not the tier's
@@ -418,6 +419,10 @@ pub(crate) struct Options {
     /// `--shafts on|off` (M5 L13): light shafts on a tier that has them, or none, as the goldens from before them
     /// pin; the tier's without it. `on` can't give a tier without them any.
     pub shafts: Option<Switch>,
+    /// `--adaptation on|off` (M6 V4): eye adaptation on a tier that has it, or the authored exposure alone. A capture
+    /// (`--capture`, `--contact-sheet`) keeps the authored exposure unless it says `on`, so every golden from before
+    /// draws as it did; every other mode takes the tier's. `on` can't give a tier without it any.
+    pub adaptation: Option<Switch>,
     /// `--shafts-look <strength>,<length>[,<r>,<g>,<b>]`: light shafts for look-dev (M5 L13), over whatever the
     /// day's keys ask, as a day's shafts key says them; the tint is white without its three.
     pub shafts_look: Option<sapphire_render::LightShafts>,
@@ -1508,6 +1513,16 @@ impl Options {
         }
     }
 
+    /// Eye adaptation's setting (M6 V4): as `--adaptation` says, else off for a capture's pictures, which keep the
+    /// authored exposure so the goldens draw as they did, and the tier's everywhere else. It is a quality setting, as
+    /// `--shadows` is, so every stage the run stands (a game capture's and a tier change's too) resolves it alike.
+    fn adaptation(&self) -> Switch {
+        let picture = self.offscreen.as_ref().is_some_and(|offscreen| {
+            matches!(offscreen.mode, OffscreenMode::Capture { .. } | OffscreenMode::ContactSheet { .. })
+        });
+        self.adaptation.unwrap_or(if picture { Switch::Off } else { Switch::Auto })
+    }
+
     /// The player's quality settings: the command line's, until a settings screen (M3).
     pub fn quality_settings(&self) -> QualitySettings {
         QualitySettings {
@@ -1516,6 +1531,7 @@ impl Options {
             dynamic_resolution: self.dynamic_resolution,
             shadows: self.shadows.unwrap_or_default(),
             ambient_occlusion: self.ambient_occlusion.unwrap_or_default(),
+            adaptation: self.adaptation(),
             shed: self.shed,
             ceiling: None,
         }
@@ -1615,6 +1631,13 @@ impl Options {
                         "on" => Switch::On,
                         "off" => Switch::Off,
                         other => return Err(format!("--shafts expects on or off, got {other:?}")),
+                    });
+                }
+                "--adaptation" => {
+                    options.adaptation = Some(match value("--adaptation")?.as_str() {
+                        "on" => Switch::On,
+                        "off" => Switch::Off,
+                        other => return Err(format!("--adaptation expects on or off, got {other:?}")),
                     });
                 }
                 "--shafts-look" => options.shafts_look = Some(parse_shafts(&value("--shafts-look")?)?),
@@ -4215,6 +4238,7 @@ mod tests {
                 dynamic_resolution: true,
                 shadows: Switch::Auto,
                 ambient_occlusion: OcclusionSetting::Auto,
+                adaptation: Switch::Auto,
                 shed: OptionalPasses::NONE,
                 ceiling: None,
             }
@@ -5052,6 +5076,28 @@ mod tests {
         assert!(!options(&["--shafts", "off"]).render_settings(tier()).shafts);
         assert!(!options(&["--shafts", "on"]).render_settings(RenderSettings::default()).shafts);
         assert!(parse(&["--shafts", "maybe"]).unwrap_err().contains("on or off"));
+    }
+
+    /// Eye adaptation (M6 V4): the tier's in a bench or a window, off in a capture unless asked (a game capture's
+    /// too). It is a quality setting, which `Quality` resolves against the tier (never on one without it), so
+    /// `render_settings` leaves the tier's alone.
+    #[test]
+    fn eye_adaptation_follows_the_tier_but_a_capture_keeps_the_authored_exposure() {
+        let options = |args: &[&str]| parse(args).unwrap().0;
+        let adapts = |args: &[&str]| options(args).quality_settings().adaptation;
+        assert_eq!(adapts(&[]), Switch::Auto);
+        assert_eq!(adapts(&["--bench", "4"]), Switch::Auto);
+        assert_eq!(adapts(&["--bench", "4", "--adaptation", "off"]), Switch::Off);
+        assert_eq!(adapts(&["--capture", "x.png"]), Switch::Off, "the goldens' exposure");
+        assert_eq!(adapts(&["--game", "title", "--capture", "x.png"]), Switch::Off, "a game capture's too");
+        assert_eq!(adapts(&["--capture", "x.png", "--adaptation", "on"]), Switch::On);
+        assert_eq!(adapts(&["--game", "title", "--capture", "x.png", "--adaptation", "on"]), Switch::On);
+        let tier = RenderSettings { adaptation: true, ..RenderSettings::default() };
+        assert!(
+            options(&["--capture", "x.png"]).render_settings(tier).adaptation,
+            "the quality's call, not here"
+        );
+        assert!(parse(&["--adaptation", "maybe"]).unwrap_err().contains("on or off"));
         let look = options(&["--shafts-look", "0.5,0.6,1,0.7,0.4"]).shafts_look.expect("a look");
         assert_eq!(look.tint, Vec3::new(1.0, 0.7, 0.4));
         assert_eq!((look.strength, look.length), (0.5, 0.6));

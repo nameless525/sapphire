@@ -372,6 +372,10 @@ pub struct QualityTier {
     /// Light shafts from a low sun (M5 L13, [`RenderSettings::shafts`]). A table without it draws none.
     #[serde(default)]
     pub shafts: bool,
+    /// Eye adaptation within ±0.75 EV of the authored exposure (M6 V4, [`RenderSettings::adaptation`]). A table
+    /// without it keeps the authored exposure alone.
+    #[serde(default)]
+    pub adaptation: bool,
     /// Which programs build in half precision (M6 P7, [`RenderSettings::half_precision`]): the edge upscale, the
     /// anime character's colour assembly, both or neither, on a device with `shader_f16` (elsewhere none). A table
     /// without it builds none, as every shipped tier does until the timed sitting reads the kill lines.
@@ -634,6 +638,7 @@ impl QualityTier {
             distortion: self.distortion,
             upscaler: self.upscaler,
             shafts: self.shafts,
+            adaptation: self.adaptation,
             view_culling: CullingMode::On,
             culling: self.culling,
             levels: LevelSettings { mode: LevelsMode::On, bias: self.lod_bias },
@@ -1146,6 +1151,10 @@ pub struct QualitySettings {
     pub shadows: Switch,
     /// Ambient occlusion: the tier's, or a level of the player's (M1 W5).
     pub ambient_occlusion: OcclusionSetting,
+    /// Eye adaptation (M6 V4): the tier's (`Auto`, the default, or `On`), or the authored exposure alone (`Off`),
+    /// which builds and dispatches nothing of it. `On` adds none where the tier has none (Mobile-Low). A capture, and
+    /// a tool's pane that shows what a capture does, keep it off.
+    pub adaptation: Switch,
     /// Optional passes to go without, after the settings above, with the renderer: the sandbox's
     /// `--shed` for captures and benches (M4 T0). The ladder sheds in place on top of them.
     pub shed: OptionalPasses,
@@ -1690,6 +1699,7 @@ impl Quality {
         self.settings.shed.shed(RenderSettings {
             shadows: tier.shadows.filter(|_| self.settings.shadows.resolve(true)),
             ambient_occlusion: self.settings.ambient_occlusion.resolve(tier.ambient_occlusion),
+            adaptation: tier.adaptation && self.settings.adaptation.resolve(true),
             ..tier
         })
     }
@@ -2142,6 +2152,7 @@ mod tests {
                 depth_of_field: DepthOfFieldSettings { view: true, insets: true },
                 distortion: DistortionResolution::Half,
                 shafts: true,
+                adaptation: true,
                 culling: tier.culling,
                 levels: LevelSettings { mode: LevelsMode::On, bias: tier.lod_bias },
                 precipitation: tier.precipitation,
@@ -2190,6 +2201,8 @@ mod tests {
             assert_eq!(settings.shafts, insets && settings.reads_scene_prepass(), "{id}");
             // Stateless particles drawn at most (M6 N8b, spec §3.3's proposed row).
             assert_eq!(settings.stateless_particles, if insets { 6_000 } else { 3_000 }, "{id}");
+            // Eye adaptation (M6 V4) on Mobile-High; Mobile-Low keeps the authored exposure (m6-plan §3).
+            assert_eq!(settings.adaptation, insets, "{id}");
         }
         // And on both desktops, whose temporal AA keeps it.
         for id in [TierId::DesktopHigh, TierId::DesktopLow] {
@@ -2640,6 +2653,7 @@ mod tests {
             dynamic_resolution: false,
             shadows: Switch::Auto,
             ambient_occlusion: OcclusionSetting::Auto,
+            adaptation: Switch::Auto,
             ceiling: None,
             shed: OptionalPasses::NONE,
         });

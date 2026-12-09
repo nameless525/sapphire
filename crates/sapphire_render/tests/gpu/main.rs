@@ -6,6 +6,7 @@
 //! `cargo test -p sapphire_render --test gpu -- --ignored --test-threads=1`, or select one with
 //! `cargo test -p sapphire_render --test gpu ambient:: -- --ignored --test-threads=1`.
 
+mod adaptation;
 mod ambient;
 mod capsule_bins;
 mod character;

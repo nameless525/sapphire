@@ -13,7 +13,7 @@ use game_flow::update::PatchSetup;
 use game_ui::hud::OffscreenDisplay;
 use game_ui::menus::PlayerSettings;
 use sapphire_platform::{AppInitError, ContentFs, DeviceClass, Platform, durable_replace};
-use sapphire_render::quality::QualitySettings;
+use sapphire_render::quality::{QualitySettings, Switch};
 
 use crate::build_info;
 
@@ -237,14 +237,14 @@ impl Options {
         })
     }
 
-    /// What `--capture` draws.
+    /// What `--capture` draws: with the authored exposure, as every capture keeps it (M6 V4).
     pub(crate) fn capture(&self) -> GameCapture {
         GameCapture {
             choose: self.choose,
             size: self.size,
             ticks: self.ticks,
             at_tick: self.at_tick,
-            quality: QualitySettings::default(),
+            quality: QualitySettings { adaptation: Switch::Off, ..QualitySettings::default() },
             forward: false,
             draw_from: 0,
             boot: true,
@@ -346,7 +346,7 @@ mod tests {
                 size: (640, 360),
                 ticks: 9,
                 at_tick: None,
-                quality: QualitySettings::default(),
+                quality: QualitySettings { adaptation: Switch::Off, ..QualitySettings::default() },
                 forward: false,
                 draw_from: 0,
                 boot: true,

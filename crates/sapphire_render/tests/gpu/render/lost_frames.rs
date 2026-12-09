@@ -549,7 +549,8 @@ fn prepare_scene(frames: &mut Frames, gpu: &GpuContext, frame: u32, changed: &[M
 
 /// RC-4: on every shipped tier, a frame whose graph is lost in the middle of a run leaves no trace
 /// in the frames after: temporal AA's history and jitter, skinning, the camera velocity compares
-/// with, the sky cube's schedule and the ambient uniforms carry on from the last frame that ran.
+/// with, the sky cube's schedule, the ambient uniforms and eye adaptation's clock (M6 V4) carry on from the last
+/// frame that ran.
 /// (The wind's velocity has a test of its own, `foliage.rs`: the pixels here don't show it.)
 #[test]
 #[ignore = "needs a GPU"]

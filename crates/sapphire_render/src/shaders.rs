@@ -70,9 +70,12 @@ pub enum ShaderFile {
     /// The phone tiers' edge-adaptive upscale and sharpen (M5 L14), after the distorted composites in post's
     /// program.
     PostUpscale,
-    /// Light shafts from a low sun (M5 L13): the sky's mask, the march and bloom's top level with the shafts, last in
-    /// post's program.
+    /// Light shafts from a low sun (M5 L13): the sky's mask, the march and bloom's top level with the shafts, after the
+    /// upscaler in post's program.
     PostShafts,
+    /// Eye adaptation (M6 V4): the frame's log-mean luminance and the step of the adapted exposure, last in post's
+    /// program.
+    PostAdaptation,
     /// Temporal AA: the resolve (with the measurement arm's responsive mask pass), which binds its own
     /// groups.
     Temporal,
@@ -146,7 +149,7 @@ pub enum ShaderFile {
 }
 
 impl ShaderFile {
-    pub const ALL: [Self; 46] = [
+    pub const ALL: [Self; 47] = [
         Self::Frame,
         Self::Materials,
         Self::Lights,
@@ -163,6 +166,7 @@ impl ShaderFile {
         Self::PostDistortion,
         Self::PostUpscale,
         Self::PostShafts,
+        Self::PostAdaptation,
         Self::Temporal,
         Self::Shadows,
         Self::Foliage,
@@ -214,6 +218,7 @@ impl ShaderFile {
             Self::PostDistortion => "post_distortion.wgsl",
             Self::PostUpscale => "post_upscale.wgsl",
             Self::PostShafts => "post_shafts.wgsl",
+            Self::PostAdaptation => "post_adaptation.wgsl",
             Self::Temporal => "temporal.wgsl",
             Self::Shadows => "shadows.wgsl",
             Self::Foliage => "foliage.wgsl",
@@ -271,6 +276,7 @@ impl ShaderFile {
             Self::PostDistortion => include_str!("../shaders/post_distortion.wgsl"),
             Self::PostUpscale => include_str!("../shaders/post_upscale.wgsl"),
             Self::PostShafts => include_str!("../shaders/post_shafts.wgsl"),
+            Self::PostAdaptation => include_str!("../shaders/post_adaptation.wgsl"),
             Self::Temporal => include_str!("../shaders/temporal.wgsl"),
             Self::Shadows => include_str!("../shaders/shadows.wgsl"),
             Self::Foliage => include_str!("../shaders/foliage.wgsl"),
@@ -428,9 +434,15 @@ impl Program {
             Self::Clusters => &[F::Frame, F::Materials, F::Lights, F::Clusters],
             Self::Prepass => &[F::Frame, F::Materials, F::Prepass],
             Self::Skinning => &[F::Skinning],
-            Self::Post => {
-                &[F::PrecisionFull, F::Post, F::Focus, F::PostDistortion, F::PostUpscale, F::PostShafts]
-            }
+            Self::Post => &[
+                F::PrecisionFull,
+                F::Post,
+                F::Focus,
+                F::PostDistortion,
+                F::PostUpscale,
+                F::PostShafts,
+                F::PostAdaptation,
+            ],
             Self::Temporal => &[F::Temporal],
             Self::Shadows => &[F::Frame, F::Materials, F::Shadows],
             Self::Foliage => &[F::Frame, F::Materials, F::Lights, F::Ambient, F::Wind, F::Foliage],
@@ -1120,6 +1132,7 @@ mod tests {
                 "fs_color_vision",
                 "fs_post_distorted",
                 "fs_composite_distorted",
+                "cs_eye_adaptation",
             ],
         ),
         (
@@ -1330,7 +1343,9 @@ mod tests {
             "\n",
             include_str!("../shaders/post_upscale.wgsl"),
             "\n",
-            include_str!("../shaders/post_shafts.wgsl")
+            include_str!("../shaders/post_shafts.wgsl"),
+            "\n",
+            include_str!("../shaders/post_adaptation.wgsl")
         );
         assert_eq!(sources.program(Program::Post), post);
         // Every file is in a program, and found by its name.
@@ -1792,6 +1807,8 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
             (Program::Sky, "ViewUniforms", size_of::<ViewUniforms>()),
             (Program::Post, "PostUniforms", size_of::<PostUniforms>()),
             (Program::Post, "UpscaleUniforms", size_of::<crate::post::UpscaleUniforms>()),
+            (Program::Post, "AdaptationUniforms", size_of::<crate::post::AdaptationUniforms>()),
+            (Program::Post, "AdaptationState", size_of::<crate::post::AdaptationState>()),
             (Program::AnimeCharacter, "LocalLight", size_of::<GpuLight>()),
             (Program::AnimeCharacter, "CharacterData", size_of::<GpuCharacter>()),
             (Program::AnimeCharacter, "CharacterRig", size_of::<GpuRig>()),
@@ -2759,6 +2776,18 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
         assert_eq!(fields("PostEffects"), owned(effects), "PostEffects: WGSL vs Rust fields");
         let upscale = offsets!(crate::post::UpscaleUniforms { easu, sharpen, texel });
         assert_eq!(fields("UpscaleUniforms"), owned(upscale), "UpscaleUniforms: WGSL vs Rust fields");
+        // Eye adaptation's (M6 V4): its constants, its state and its grid.
+        use crate::post::{AdaptationState, AdaptationUniforms, adaptation_grid};
+        let adaptation = offsets!(AdaptationUniforms { exposure, rates, key, words });
+        assert_eq!(
+            fields("AdaptationUniforms"),
+            owned(adaptation),
+            "AdaptationUniforms: WGSL vs Rust fields"
+        );
+        let state = offsets!(AdaptationState { offset, exposed, wanted, steps, dropped, resets, owed, pad1 });
+        assert_eq!(fields("AdaptationState"), owned(state), "AdaptationState: WGSL vs Rust fields");
+        assert_eq!(wgsl_u32(&post, "ADAPTATION_GRID"), adaptation_grid::GRID);
+        assert_eq!(wgsl_f32(&post, "ADAPTATION_FLOOR"), adaptation_grid::FLOOR);
         assert_eq!(
             fields("GradientLayer"),
             owned(offsets!(GpuGradient { color, geometry, mode, scale, offset }))

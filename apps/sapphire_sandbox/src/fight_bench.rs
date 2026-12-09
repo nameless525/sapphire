@@ -1798,6 +1798,7 @@ mod tests {
                                 || arg == "--river-flow"
                                 || arg.starts_with("--ambience")
                                 || arg == "--cutin-filter"
+                                || arg.starts_with("--vfx-mesh-particles")
                         };
                         if cfg!(not(feature = "dev")) && args.iter().any(dev_only) {
                             continue;

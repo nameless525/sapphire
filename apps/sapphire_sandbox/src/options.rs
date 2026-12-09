@@ -965,6 +965,11 @@ pub(crate) struct Options {
     /// `ShadowSettings::clouds`), the `cloud-shadows` probe's two arms; `off` builds the receivers as Mobile-Low's
     /// are, without it. `None`, the default, is the tier's.
     pub cloud_shadows: Option<bool>,
+    /// `--vfx-mesh-particles on|off` (`dev` builds, with `--cues`): `on` lays the shipped mesh particles on the first
+    /// fighters (M6 N7, `FightShow::set_mesh_particle_effects`), a stated dev load: `ice_shards` at each one's middle
+    /// and `petal_burst` at its feet, as many as the tier's cap holds: the `mesh-particles` probe's on against off.
+    /// `off`, the default, lays none.
+    pub vfx_mesh_particles: bool,
     /// `--character-shadows own`: characters receive no other character's shadow (M5 L12), each
     /// casting only onto the world, for comparisons. `--character-shadows others`, the tier's, is
     /// the default.
@@ -1001,8 +1006,8 @@ pub(crate) struct Options {
     /// `--effect-scale <flashes>:<motion>`: the player's flashes (`normal` or `reduced`) and camera motion (0 to
     /// 1) on the fight's screen effects (M4 A2, A3; `FightShow::set_effect_scale`). None draws them as authored.
     pub effect_scale: Option<EffectScale>,
-    /// `--vfx arc|hit|dust|duel|mesh-*|decal-*|distort-*|forces|events|sheets|banded-dust|ribbon-beam`: plays
-    /// effects at fixed ticks (M2 E2, M5 L5, L6, L7, M6 N2, N3, N4b, N5, N6).
+    /// `--vfx arc|hit|dust|duel|mesh-*|decal-*|distort-*|forces|events|sheets|banded-dust|ribbon-beam|
+    /// mesh-particles`: plays effects at fixed ticks (M2 E2, M5 L5, L6, L7, M6 N2, N3, N4b, N5, N6, N7).
     pub vfx: Option<VfxShow>,
     /// `--view <yaw>,<pitch>`: the orbit camera's starting angles in degrees instead of the
     /// framing's (yaw orbits right from in front of the character; negative pitch looks up).
@@ -2793,6 +2798,19 @@ impl Options {
                         other => return Err(format!("{name} expects on or off, got {other:?}")),
                     };
                 }
+                "--vfx-mesh-particles" => {
+                    if cfg!(not(feature = "dev")) {
+                        return Err(format!(
+                            "{name} lays the shipped mesh particles on the fighters for their measure, which only \
+                             `dev` builds take (`--features dev`)"
+                        ));
+                    }
+                    options.vfx_mesh_particles = match value(name)?.as_str() {
+                        "on" => true,
+                        "off" => false,
+                        other => return Err(format!("{name} expects on or off, got {other:?}")),
+                    };
+                }
                 "--vfx-ribbons" => {
                     if cfg!(not(feature = "dev")) {
                         return Err(format!(
@@ -3841,6 +3859,12 @@ impl Options {
         }
         if options.effects_heavy && !options.cues {
             return Err("--effects-heavy needs --cues: it lays the cues' effects on the fighters".to_owned());
+        }
+        if options.vfx_mesh_particles && !options.cues {
+            return Err(
+                "--vfx-mesh-particles needs --cues: it lays the cues' mesh particles on the fighters"
+                    .to_owned(),
+            );
         }
         if options.vfx_ribbons && !options.cues {
             return Err(
@@ -6815,7 +6839,7 @@ mod tests {
     /// the shipping pixel, and a build without `dev` refuses them all.
     #[test]
     fn each_measure_flag_sets_its_one_switch_in_dev_builds_alone() {
-        let flags: [&[&str]; 48] = [
+        let flags: [&[&str]; 49] = [
             &["--measure-no-rim"],
             &["--measure-no-local-lights"],
             &["--measure-light-cap", "8"],
@@ -6874,6 +6898,7 @@ mod tests {
             &["--far-sheets", "off"],
             &["--ice", "off"],
             &["--cloud-shadows", "off"],
+            &["--vfx-mesh-particles", "on", "--capture", "x.png", "--replay", "a.sreplay", "--cues"],
         ];
         let (plain, _) = parse(&[]).expect("no flags");
         assert!(
@@ -6915,6 +6940,7 @@ mod tests {
                 && !plain.far_sheets_off
                 && !plain.ice_off
                 && plain.cloud_shadows.is_none()
+                && !plain.vfx_mesh_particles
         );
         assert!(
             plain.render_settings_quietly(RenderSettings::default()).probe_cell_classes,
@@ -6966,7 +6992,8 @@ mod tests {
                 + usize::from(options.ambience != AmbienceArm::On)
                 + usize::from(options.far_sheets_off)
                 + usize::from(options.ice_off)
-                + usize::from(options.cloud_shadows.is_some());
+                + usize::from(options.cloud_shadows.is_some())
+                + usize::from(options.vfx_mesh_particles);
             // The terms are laid on the sheets' map, which their flag needs.
             assert_eq!(on, 1 + usize::from(options.effect_terms), "{flag:?} sets one thing");
         }
@@ -6983,6 +7010,9 @@ mod tests {
             assert!(parse(&["--effects-heavy", "on"]).unwrap_err().contains("--effects-heavy needs --cues"));
             // M6 N6: the strips are laid on the cues' fighters, so they need them.
             assert!(parse(&["--vfx-ribbons", "on"]).unwrap_err().contains("--vfx-ribbons needs --cues"));
+            // M6 N7: the mesh particles are laid on the cues' fighters, so they need them.
+            let meshes = parse(&["--vfx-mesh-particles", "on"]).unwrap_err();
+            assert!(meshes.contains("--vfx-mesh-particles needs --cues"));
             assert!(!parse(&["--effect-sheets", "off"]).expect("off, the default").0.effect_sheets);
             // M6 N5: the terms are laid on the sheets' map, so the arm needs it.
             let terms = ["--effect-terms", "on", "--replay", "a.sreplay", "--cues"];

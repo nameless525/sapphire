@@ -1793,6 +1793,16 @@ impl FightShow {
         }
     }
 
+    /// Lays the shipped mesh particles on the first fighters, as many as the tier's cap holds, or stops them (M6 N7, a
+    /// dev build's `--vfx-mesh-particles on`): ice bursting at each one's middle and petals rising at its feet, the
+    /// `mesh-particles` probe's load. Nothing without cues.
+    #[cfg(feature = "dev")]
+    pub fn set_mesh_particle_effects(&mut self, on: bool) {
+        if let Some(cues) = &mut self.cues {
+            cues.set_mesh_particles(on);
+        }
+    }
+
     /// Shows `sheets` on the cues' effects (M6 N4b): their library's atlas as `Content::load_effect_atlas` loaded
     /// it, each painted sheet's ID and where the atlas holds it. Nothing without cues.
     pub fn set_effect_sheets(&mut self, sheets: &[(AssetId, sapphire_render::VfxSheet)]) {
@@ -2471,6 +2481,7 @@ impl SceneShow for FightShow {
         inventory.effect_meshes |= self.cues.as_ref().is_some_and(|cues| cues.has_meshes());
         inventory.effect_sheets |= self.cues.as_ref().is_some_and(|cues| cues.has_sheets());
         inventory.effect_bands |= self.cues.as_ref().is_some_and(|cues| cues.has_banded());
+        inventory.effect_mesh_bands |= self.cues.as_ref().is_some_and(|cues| cues.has_banded_meshes());
         inventory.stateless_effects |= self.cues.as_ref().is_some_and(|cues| cues.has_stateless());
         inventory.decals |= !self.decals_off && self.cues.as_ref().is_some_and(|cues| cues.has_decals());
         inventory.distortion |=

@@ -2446,6 +2446,41 @@
                 rows: ["gpu frame", "gpu main"],
                 settles: ["H2"],
             ),
+            // N7: mesh particles in the fight that ships (`fight-ships`, by its exact arguments). `on`
+            // (`--vfx-mesh-particles on`, `dev` builds alone) lays the shipped `ice_shards` at the middle of the
+            // fight's first fighters and `petal_burst` at their feet, each on its fighter's own clock and laid again
+            // as it ends (a stated dev load: no move plays them until N11's moves do), on as many as the tier's mesh
+            // particles hold, by the most each pair keeps alive (48): 5, 4, 2 and 1 fighters down the tiers, so the
+            // mesh particles stand at the cap (256, 192, 96 and 48) and nothing is refused; `off` is the fight as it
+            // ships. The ice's are banded, through the meshes' banded variant (which a fight with the shipped library
+            // declares on and off), and the petals' unlit, through the effect meshes' pipelines. The rows: `gpu
+            // effects` (the runs draw where the effects do), `cpu frame` and `main draws` (a run a call, and its
+            // mask's, the binds between sprites and meshes encoded on the CPU), `vfx simulation` (their own streams
+            // and the cap's walk on the CPU) and the counts `vfx mesh particles` and `vfx mesh runs`, beside `combat
+            // mesh particles`.
+            // The kill line (N7's row): with them at the cap, combat's effects over spec §3.3's "Particles, combat"
+            // row on any tier (0.6, 0.9, 0.7 and 2.2 ms).
+            (
+                name: "mesh-particles",
+                about: "the fight that ships with the shipped ice shards and petals on its first fighters at the tier's cap against the fight as it ships",
+                args: [
+                    "--arena", "--replay", "{replays}/district-ultimate.sreplay", "--party", "--time-of-day", "13",
+                    "--mount", "zone_proving_hub", "--ambient", "on", "--hud", "live", "--cues", "--no-hot-reload",
+                    "--live-link", "off",
+                ],
+                tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
+                frames: Count(1600),
+                read: [Cpu, Gpu, Counts],
+                variants: [
+                    (name: "on", args: ["--vfx-mesh-particles", "on"]),
+                    (name: "off", args: ["--vfx-mesh-particles", "off"]),
+                ],
+                rows: [
+                    "gpu frame", "cpu frame", "gpu effects", "vfx simulation", "main draws", "vfx mesh particles",
+                    "vfx mesh runs",
+                ],
+                settles: ["N7"],
+            ),
         ],
     ),
 )

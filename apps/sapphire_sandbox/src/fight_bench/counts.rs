@@ -303,6 +303,15 @@ pub(crate) struct Counted {
     pub ambient_motes_left_out: u32,
     /// Motes stopped copies still draw as they fade, within the tier's with the live ones'.
     pub ambient_motes_fading: u32,
+    /// Mesh particles (M6 N7): those the renderer drew (`VfxRenderStats::mesh_particles`) and the instanced calls
+    /// their runs took (`mesh_runs`), and each world's written and dropped past its cap (`VfxStats::mesh_particles`,
+    /// `dropped_mesh_particles`, counted each frame).
+    pub vfx_mesh_particles: u32,
+    pub vfx_mesh_runs: u32,
+    pub combat_mesh_particles: u32,
+    pub combat_mesh_particles_dropped: u64,
+    pub world_mesh_particles: u32,
+    pub world_mesh_particles_dropped: u64,
     /// Rain and snow (M6 W6, `RenderStats::precipitation`): the drops drawn a frame, every layer's, splashes
     /// counted; the passes drawn after the resolve (1, or 0 where they draw in the main pass or none fall); and the
     /// shelter map's bytes on the GPU.
@@ -486,6 +495,8 @@ impl Counted {
             stamps_live: footprints.live,
             stamps_laid: footprints.laid,
             stamps_refilled: footprints.refilled,
+            world_mesh_particles: world_effects.vfx.mesh_particles,
+            world_mesh_particles_dropped: world_effects.vfx.dropped_mesh_particles,
             animated: anim.characters,
             posed: anim.evaluated,
             held: anim.held,
@@ -626,6 +637,10 @@ impl Counted {
             combat_strips: render.vfx.simulation.strips,
             combat_strip_points: render.vfx.simulation.strip_points,
             vfx_ribbon_points: render.vfx.ribbon_points,
+            vfx_mesh_particles: render.vfx.mesh_particles,
+            vfx_mesh_runs: render.vfx.mesh_runs,
+            combat_mesh_particles: render.vfx.simulation.mesh_particles,
+            combat_mesh_particles_dropped: render.vfx.simulation.dropped_mesh_particles,
             precipitation_drops: render.precipitation.drops,
             precipitation_passes: render.precipitation.passes,
             precipitation_shelter_bytes: render.precipitation.shelter_bytes,
@@ -897,7 +912,7 @@ const GROUPS: [&str; 24] = [
 /// M6 H3b, its ice M6 V6), the foliage field's (M6 G2a) with the zone's cells on their way to it (M6 G2b), its
 /// trees' casters (M6 G3) and its grass ring (M6 W15a), a zone's terrain's (M6 W13a), the fog's volumes (M6 V2),
 /// eye adaptation's (M6 V4) and the footprints (M6 V7).
-pub(crate) static COUNT_ROWS: [CountRow; 335] = [
+pub(crate) static COUNT_ROWS: [CountRow; 341] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -1181,6 +1196,14 @@ pub(crate) static COUNT_ROWS: [CountRow; 335] = [
     row(EFFECTS, "ambient motes third kind", |c| u64::from(c.ambient_motes_by_kind[2])),
     row(EFFECTS, "ambient motes left out", |c| u64::from(c.ambient_motes_left_out)),
     row(EFFECTS, "ambient motes fading", |c| u64::from(c.ambient_motes_fading)),
+    // Mesh particles (M6 N7): those drawn and their runs' calls, and each world's written and dropped past the
+    // tier's cap, which the `mesh-particles` probe reads on against off.
+    row(EFFECTS, "vfx mesh particles", |c| u64::from(c.vfx_mesh_particles)),
+    row(EFFECTS, "vfx mesh runs", |c| u64::from(c.vfx_mesh_runs)),
+    row(EFFECTS, "combat mesh particles", |c| u64::from(c.combat_mesh_particles)),
+    row(EFFECTS, "combat mesh particles dropped", |c| c.combat_mesh_particles_dropped),
+    row(EFFECTS, "world mesh particles", |c| u64::from(c.world_mesh_particles)),
+    row(EFFECTS, "world mesh particles dropped", |c| c.world_mesh_particles_dropped),
     // Rain and snow (M6 W6): the drops drawn, their pass after the resolve, and the shelter's bytes on the GPU,
     // which the `precipitation` probes read.
     row(EFFECTS, "precipitation drops", |c| u64::from(c.precipitation_drops)),

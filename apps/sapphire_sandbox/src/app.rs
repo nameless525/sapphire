@@ -496,6 +496,8 @@ impl App for SandboxApp {
             show.fight.show.set_heavy_effects(options.effects_heavy);
             #[cfg(feature = "dev")]
             show.fight.show.set_ribbon_effects(options.vfx_ribbons);
+            #[cfg(feature = "dev")]
+            show.fight.show.set_mesh_particle_effects(options.vfx_mesh_particles);
         }
         if let Some(combat) = combat {
             show.fight.attach_prepared_combat(combat, &mut scene, &content)?;

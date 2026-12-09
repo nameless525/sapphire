@@ -299,6 +299,15 @@ pub struct CueShow {
     /// Each fighter's ribbon and arc, as laid: held for [`FOOTED`] fighters without allocating.
     #[cfg(any(test, feature = "dev"))]
     ribboned: Vec<(ActorId, [Option<sapphire_vfx::EffectHandle>; 2])>,
+    /// The shipped mesh particles a dev build lays on the first fighters (M6 N7, [`Self::set_mesh_particles`]):
+    /// `ice_shards` and `petal_burst`, or none, off; how many fighters, as many as the tier's cap holds; and each
+    /// one's two, as laid, held for [`FOOTED`] fighters without allocating.
+    #[cfg(any(test, feature = "dev"))]
+    meshes: Option<[sapphire_vfx::EffectId; 2]>,
+    #[cfg(any(test, feature = "dev"))]
+    mesh_fighters: usize,
+    #[cfg(any(test, feature = "dev"))]
+    meshed: Vec<(ActorId, [Option<sapphire_vfx::EffectHandle>; 2])>,
     dispatcher: CueDispatcher,
     /// The cues no document names: a perfect dodge's window and a named phase, for their marks (M4 A5).
     marks: CueMarks,
@@ -368,6 +377,12 @@ impl CueShow {
             ribbon_fighters: 0,
             #[cfg(any(test, feature = "dev"))]
             ribboned: Vec::with_capacity(FOOTED),
+            #[cfg(any(test, feature = "dev"))]
+            meshes: None,
+            #[cfg(any(test, feature = "dev"))]
+            mesh_fighters: 0,
+            #[cfg(any(test, feature = "dev"))]
+            meshed: Vec::with_capacity(FOOTED),
             table,
             dispatcher,
             marks: CueMarks::default(),
@@ -400,6 +415,11 @@ impl CueShow {
     /// Whether its effects take banded light (M6 N5): what the fight declares, as it does sheets.
     pub(crate) fn has_banded(&self) -> bool {
         self.world.library().has_banded()
+    }
+
+    /// Whether its effects have mesh particles in banded light (M6 N7): what the fight declares, as it does sheets.
+    pub(crate) fn has_banded_meshes(&self) -> bool {
+        self.world.library().has_banded_meshes()
     }
 
     /// Whether its effects have stateless emitters (M6 N8b): what the fight declares, as it does meshes. The shipped
@@ -531,6 +551,8 @@ impl CueShow {
         self.lay_heavy(sim);
         #[cfg(any(test, feature = "dev"))]
         self.lay_ribbons(sim);
+        #[cfg(any(test, feature = "dev"))]
+        self.lay_mesh_particles(sim);
         self.emitters.clear();
         self.emitters.extend(sim.actors().map(|actor| {
             let emitter = actor_emitter(&actor);
@@ -741,6 +763,63 @@ impl CueShow {
             let placements =
                 [sapphire_vfx::Placement::at(at), sapphire_vfx::Placement::at(at).with_target(next)];
             let (_, handles) = &mut self.ribboned[place];
+            for ((handle, effect), placement) in handles.iter_mut().zip(effects).zip(placements) {
+                match *handle {
+                    Some(laid) if self.world.is_playing(laid) => self.world.set_placement(laid, placement),
+                    _ => *handle = self.world.spawn(effect, owner_of(actor.id), placement),
+                }
+            }
+        }
+    }
+
+    /// Lays the shipped mesh particles on the fight's first fighters from now on, or stops them (M6 N7, a dev build's
+    /// `--vfx-mesh-particles on`): `ice_shards` bursting at each one's middle and `petal_burst` rising at its feet,
+    /// each on the fighter's own clock and laid again as it ends, so the fight's mesh particles stand at the tier's
+    /// cap beside its own effects: the `mesh-particles` probe's on against off. As many fighters as the tier's mesh
+    /// particles hold, by the most each pair keeps alive (`EmitterDesc::most_alive`, 48), and three quarters of its
+    /// particles, at most [`FOOTED`]: 5, 4, 2 and 1 down the tiers. A library without either lays none.
+    #[cfg(any(test, feature = "dev"))]
+    pub(crate) fn set_mesh_particles(&mut self, on: bool) {
+        for (_, handles) in self.meshed.drain(..) {
+            for handle in handles.into_iter().flatten() {
+                self.world.stop(handle);
+            }
+        }
+        let (library, budget) = (self.world.library(), self.world.budget());
+        self.meshes = match (on, library.find("ice_shards"), library.find("petal_burst")) {
+            (true, Some(ice), Some(petals)) => Some([ice, petals]),
+            _ => None,
+        };
+        let (mut particles, mut meshes) = (0_u64, 0_u64);
+        let emitters = self.meshes.iter().flatten().filter_map(|&id| library.effect(id));
+        for emitter in emitters.flat_map(|effect| &effect.emitters) {
+            let alive = emitter.most_alive().unwrap_or(0);
+            particles = particles.saturating_add(alive);
+            meshes = meshes.saturating_add(if emitter.render.is_mesh() { alive } else { 0 });
+        }
+        let room = |cap: u64, each: u64| cap.checked_div(each).unwrap_or(u64::MAX);
+        let fighters = room(u64::from(budget.max_mesh_particles), meshes)
+            .min(room(u64::from(budget.max_particles) * 3 / 4, particles));
+        self.mesh_fighters = usize::try_from(fighters).unwrap_or(usize::MAX).min(FOOTED);
+    }
+
+    /// One step's mesh particles: see [`Self::set_mesh_particles`]. A fighter's follow it while they play, and are
+    /// laid again where it is once they end; a fighter that's gone keeps its own until they end, and no fighter
+    /// after it takes its place. Allocates nothing.
+    #[cfg(any(test, feature = "dev"))]
+    fn lay_mesh_particles(&mut self, sim: &Simulation) {
+        let Some(effects) = self.meshes else { return };
+        for actor in sim.actors().take(self.mesh_fighters) {
+            let place = match self.meshed.iter().position(|(laid, _)| *laid == actor.id) {
+                Some(place) => place,
+                None if self.meshed.len() < self.mesh_fighters => {
+                    self.meshed.push((actor.id, [None; 2]));
+                    self.meshed.len() - 1
+                }
+                None => continue,
+            };
+            let placements = [actor.position + Vec3::Y, actor.position].map(sapphire_vfx::Placement::at);
+            let (_, handles) = &mut self.meshed[place];
             for ((handle, effect), placement) in handles.iter_mut().zip(effects).zip(placements) {
                 match *handle {
                     Some(laid) if self.world.is_playing(laid) => self.world.set_placement(laid, placement),
@@ -1061,6 +1140,49 @@ mod tests {
             show.lay_ribbons(&sim);
             assert!(show.ribbons.is_none() && show.ribboned.is_empty());
             for _ in 0..120 {
+                show.advance_held(1.0 / 60.0);
+            }
+            assert_eq!(show.world.stats().effects, 0, "stopped, they end");
+        }
+    }
+
+    /// The mesh particles' load (M6 N7) alone: the ice and the petals on as many of the first fighters as each tier's
+    /// mesh particles hold (5, 4, 2 and 1), laid again as they end; the mesh particles stay at or under the cap and
+    /// none is dropped, and they reach it; off, they stop and nothing more is laid.
+    #[test]
+    fn the_mesh_particles_load_fills_its_tiers_cap() {
+        use sapphire_gameplay::replay::{SCENARIOS, find_scenario};
+
+        let presets = ScreenLibrary::default_effects();
+        let scenario = find_scenario(&SCENARIOS, crate::arena::THREE_KINDS_SCENARIO).expect("listed");
+        let (sim, _) = scenario.start(scenario.config).expect("sets up");
+        let tiers = [
+            (VfxBudget::DESKTOP_HIGH, 5),
+            (VfxBudget::DESKTOP_LOW, 4),
+            (VfxBudget::MOBILE_HIGH, 2),
+            (VfxBudget::MOBILE_LOW, 1),
+        ];
+        for (budget, laid) in tiers {
+            let mut show = CueShow::new(budget, &presets).expect("resolves");
+            show.set_mesh_particles(true);
+            assert!(show.meshes.is_some(), "the shipped library has both");
+            assert_eq!(show.mesh_fighters, laid, "{budget:?}");
+            let (mut frame, mut most) = (VfxFrame::default(), 0);
+            for _ in 0..240 {
+                show.lay_mesh_particles(&sim);
+                show.advance_held(1.0 / 60.0);
+                show.world.write_frame(&mut frame, 1.0);
+                let stats = frame.stats;
+                assert!(stats.mesh_particles <= budget.max_mesh_particles, "{budget:?}: {stats:?}");
+                assert_eq!((stats.dropped_mesh_particles, stats.dropped_particles), (0, 0), "{budget:?}");
+                most = most.max(stats.mesh_particles);
+            }
+            assert_eq!(most, 48 * laid as u32, "{budget:?}: every pair whole at once");
+            assert_eq!(show.meshed.len(), laid, "{budget:?}");
+            show.set_mesh_particles(false);
+            show.lay_mesh_particles(&sim);
+            assert!(show.meshes.is_none() && show.meshed.is_empty());
+            for _ in 0..180 {
                 show.advance_held(1.0 / 60.0);
             }
             assert_eq!(show.world.stats().effects, 0, "stopped, they end");

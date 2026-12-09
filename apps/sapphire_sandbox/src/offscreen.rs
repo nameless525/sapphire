@@ -724,6 +724,8 @@ impl LookDevSteps<ShownFight> for Flags<'_> {
             fight.set_heavy_effects(options.effects_heavy);
             #[cfg(feature = "dev")]
             fight.set_ribbon_effects(options.vfx_ribbons);
+            #[cfg(feature = "dev")]
+            fight.set_mesh_particle_effects(options.vfx_mesh_particles);
         }
         // The stage after the hour, which places its pillars.
         if let Some(layout) = options.stage {

@@ -1875,6 +1875,7 @@ fn is_zero(value: &u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Supersample;
 
     /// A device whose adapter reports no vendor and no name, which the GPU table never knows.
     fn device(class: FormFactor, gpu: GpuKind, backend: GpuBackend, ram_gib: u32) -> DeviceProfile {
@@ -2191,7 +2192,13 @@ mod tests {
                 ..RenderSettings::default()
             };
             assert_eq!(tier.render_settings(), expected, "{id}");
-            assert_eq!(tier.inset.supersample, 2, "{id}: no MSAA, so an inset supersamples");
+            // No MSAA, so an inset supersamples: a cut-in too, until E2's probe prices 1.5× (M6 E2).
+            let twice = (tier.inset.supersample, tier.inset.cutin_supersample);
+            assert_eq!(
+                twice,
+                (Supersample::Two, Supersample::Two),
+                "{id}: no MSAA, so an inset supersamples"
+            );
             assert_eq!(tier.resolution.base_scale(360), 1.0, "{id}");
             assert_eq!(tier.resolution.base_scale(1080), 1.0, "{id}: the bench's size");
         }
@@ -2209,7 +2216,12 @@ mod tests {
                 "{id}: spec §3.4's mobile budget"
             );
             assert_eq!(settings.post_effects.radial_blur_taps, 8, "{id}");
-            assert_eq!(settings.inset.supersample, 1, "{id}: an inset takes the main pass's MSAA");
+            let once = (settings.inset.supersample, settings.inset.cutin_supersample);
+            assert_eq!(
+                once,
+                (Supersample::One, Supersample::One),
+                "{id}: an inset takes the main pass's MSAA"
+            );
             // Depth of field reads temporal AA's depth, so a phone's main view has none; Mobile-High softens
             // an inset's backdrop (M5 L8).
             let insets = id == TierId::MobileHigh;

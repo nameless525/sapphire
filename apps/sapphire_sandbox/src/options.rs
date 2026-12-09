@@ -15,7 +15,7 @@ use sapphire_render::{
     CullingThresholds, DebugView, DrawRuns, EffectScale, FAR_PROXY_LINE, FieldSettings, FoliageSettings,
     HalfPrecision, HullShadow, InsetSettings, LevelSettings, LevelsMode, LightLatch, LightPath, LocalAir,
     MIN_RENDER_SCALE, MainDepth, MaterialDrive, MaterialRead, Msaa, PostVariants, RainSurfaceSettings,
-    RenderSettings, ResolveOutputs, ShadowSettings, TemporalUpscaler, Upscaler, Weather, Wind,
+    RenderSettings, ResolveOutputs, ShadowSettings, Supersample, TemporalUpscaler, Upscaler, Weather, Wind,
 };
 use sapphire_ui::Insets;
 use sapphire_world::ambience::AmbienceArm;
@@ -68,7 +68,8 @@ Common options:
   --shafts on|off           Light shafts override
   --adaptation on|off       Eye adaptation override (captures: off unless on)
   --received-maps <0..4>    Received character shadows read from maps, not the tier's
-  --inset-supersample 1|2   Insets' and cut-ins' supersample override
+  --inset-supersample 1|1.5|2 Insets' and cut-ins' supersample override
+  --cutin-supersample 1|1.5|2 Cut-ins' supersample override, over --inset-supersample
   --spring-interval <ticks> Ticks between the clothes' clearance solves, not the tier's
   --spring-close <meters>   Out to where the clothes' clearance solves every frame
   --spring-entry seed|chain|settle How springs enter: seeded, the chain solved, or settled
@@ -977,9 +978,13 @@ pub(crate) struct Options {
     /// says off, which the goldens from before bends pin. Needs `--cues` or `--vfx`. A tier without bends draws
     /// none either way.
     pub distortion: Option<bool>,
-    /// `--inset-supersample 1|2`: the insets' and cut-ins' supersample in place of the tier's
-    /// (`InsetSettings::supersample`, M6 B9: E2's probe prices the desktops' 2 against 1).
-    pub inset_supersample: Option<u32>,
+    /// `--inset-supersample 1|1.5|2`: the insets' and cut-ins' supersample in place of the tier's
+    /// (`InsetSettings::supersample` and `cutin_supersample`, M6 B9 and E2: E2's probe prices the desktops' 2
+    /// against 1.5 and 1).
+    pub inset_supersample: Option<Supersample>,
+    /// `--cutin-supersample 1|1.5|2`: the cut-ins' alone (`InsetSettings::cutin_supersample`, M6 E2), over
+    /// `--inset-supersample`'s.
+    pub cutin_supersample: Option<Supersample>,
     /// `--cutins off`: the cues play no cut-in (M5 L10), as goldens from before them pin.
     pub cutins_off: bool,
     /// `--cutins full`: the cues' cut-ins drawn across the whole frame, whatever their panels' shapes.
@@ -1491,6 +1496,8 @@ impl Options {
             shafts: tier.shafts && self.shafts != Some(Switch::Off),
             inset: InsetSettings {
                 supersample: self.inset_supersample.unwrap_or(tier.inset.supersample),
+                cutin_supersample: (self.cutin_supersample.or(self.inset_supersample))
+                    .unwrap_or(tier.inset.cutin_supersample),
                 ..tier.inset
             },
             foliage: FoliageSettings {
@@ -2934,12 +2941,14 @@ impl Options {
                         other => return Err(format!("--cutins expects on, off or full, got {other:?}")),
                     };
                 }
-                "--inset-supersample" => {
-                    options.inset_supersample = Some(match value("--inset-supersample")?.as_str() {
-                        "1" => 1,
-                        "2" => 2,
-                        other => return Err(format!("--inset-supersample expects 1 or 2, got {other:?}")),
-                    });
+                flag @ ("--inset-supersample" | "--cutin-supersample") => {
+                    let raw = value(flag)?;
+                    let supersample = Supersample::from_factor(&raw)
+                        .ok_or_else(|| format!("{flag} expects 1, 1.5 or 2, got {raw:?}"))?;
+                    match flag {
+                        "--inset-supersample" => options.inset_supersample = Some(supersample),
+                        _ => options.cutin_supersample = Some(supersample),
+                    }
                 }
                 "--cutin-library" => options.cutin_library = Some(PathBuf::from(value("--cutin-library")?)),
                 "--vfx" => {
@@ -5264,11 +5273,22 @@ mod tests {
         let inset = |args: &[&str], tier| parse(args).unwrap().0.render_settings(tier).inset;
         assert_eq!(inset(&[], desktop), desktop.inset, "the tier's");
         assert_eq!(inset(&[], phone), phone.inset, "the tier's");
-        assert_eq!(inset(&["--inset-supersample", "1"], desktop).supersample, 1);
-        assert_eq!(inset(&["--inset-supersample=2"], phone).supersample, 2);
+        let both = |settings: InsetSettings| (settings.supersample, settings.cutin_supersample);
+        assert_eq!(both(inset(&["--inset-supersample", "1"], desktop)), (Supersample::One, Supersample::One));
+        assert_eq!(both(inset(&["--inset-supersample=2"], phone)), (Supersample::Two, Supersample::Two));
+        let half = (Supersample::OneAndHalf, Supersample::OneAndHalf);
+        assert_eq!(both(inset(&["--inset-supersample", "1.5"], desktop)), half, "M6 E2's arm");
         let one = inset(&["--inset-supersample", "1"], desktop);
         assert_eq!((one.max_side, one.cutin_side), (desktop.inset.max_side, desktop.inset.cutin_side));
-        assert!(parse(&["--inset-supersample", "1.5"]).is_err(), "a whole multiple until E2");
+        // The cut-in's own, over the insets' whichever comes first, and the showcase's left as it was.
+        let cutin = inset(&["--cutin-supersample", "1.5"], desktop);
+        assert_eq!(both(cutin), (desktop.inset.supersample, Supersample::OneAndHalf));
+        let over = inset(&["--cutin-supersample", "1.5", "--inset-supersample", "1"], desktop);
+        assert_eq!(both(over), (Supersample::One, Supersample::OneAndHalf));
+        for wrong in ["3", "1.25", "half"] {
+            assert!(parse(&["--inset-supersample", wrong]).is_err(), "{wrong}");
+            assert!(parse(&["--cutin-supersample", wrong]).is_err(), "{wrong}");
+        }
 
         let fight = ["--bench", "1", "--arena", "--replay", "a"];
         let interval = |args: &[&str]| parse(&[&fight[..], args].concat()).unwrap().0.spring_interval;

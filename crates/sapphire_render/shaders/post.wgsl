@@ -35,7 +35,8 @@
 // Mirrors `post::PostUniforms`.
 struct PostUniforms {
     // x: exposure multiplier; y: bloom intensity; z: LUT blend (0: A alone, 1: B alone);
-    // w: 1 when scene color is smaller than the target (render scale below 1).
+    // w: 1 when one tap can't read scene color at the pixel: in the frame's, it is smaller than the target
+    // (render scale below 1); in an inset's resolve, the scene is 1.5 times the picture (M6 E2).
     composite: vec4<f32>,
     // x: threshold; y: knee width (threshold × knee); z: 1 / (4 × knee width); w: scatter.
     bloom: vec4<f32>,
@@ -53,8 +54,8 @@ struct PostUniforms {
     diffusion: vec4<f32>,
     // The diffusion's soft threshold, as `bloom`'s xyz.
     diffusion_threshold: vec4<f32>,
-    // x: the frame's width / height; yz: one output pixel in texture coordinates; w: sharpening,
-    // the RCAS lobe's scale (0: none).
+    // x: the frame's width / height; yz: one output pixel in texture coordinates (an inset's picture's, in
+    // its resolve); w: sharpening, the RCAS lobe's scale (0: none).
     frame: vec4<f32>,
     // xy: the sun's disc's center in texture coordinates; z: its radius in frame heights (0: no
     // flare); w: the exposed luminance at which a disc pixel counts as fully visible.
@@ -413,17 +414,63 @@ fn fs_post(in: FullscreenVaryings) -> @location(0) vec4<f32> {
     return vec4<f32>(srgb_to_linear(graded(color)), 1.0);
 }
 
+// One texel of an inset's scene, clamped to its edge: what `inset_footprint` weighs.
+fn inset_texel(texel: vec2<i32>, last: vec2<i32>) -> vec4<f32> {
+    return textureLoad(texture0, clamp(texel, vec2<i32>(0), last), 0);
+}
+
+// The box of an inset's scene under the picture pixel at `position` (M6 E2): every scene texel its footprint
+// touches, weighted by the area it covers. At 1.5 times a footprint is one and a half texels a side; where an
+// odd side rounded up it is a little more and may start partway into a texel, so three texels a side hold it.
+fn inset_footprint(position: vec2<f32>) -> vec4<f32> {
+    // The picture's size, whole again from its pixel, so 1.5 times holds exactly and the weights are halves.
+    let picture = round(1.0 / post.frame.yz);
+    let size = vec2<f32>(textureDimensions(texture0));
+    if all(size * 2.0 == picture * 3.0) {
+        // Even sides: each axis's weights are two thirds and one third over two texels, which one bilinear tap
+        // a twelfth of a texel off the footprint's centre, toward the texel it holds a third of, reads.
+        let pixel = floor(position);
+        let odd = pixel - 2.0 * floor(pixel * 0.5);
+        let center = (pixel + 0.5) * 1.5 + (1.0 - 2.0 * odd) / 12.0;
+        return textureSampleLevel(texture0, linear_clamp, center / size, 0.0);
+    }
+    let ratio = size / picture;
+    let low = floor(position) * ratio;
+    let high = low + ratio;
+    let first = vec2<i32>(floor(low));
+    let last = vec2<i32>(textureDimensions(texture0)) - 1;
+    var sum = vec4<f32>(0.0);
+    var weights = 0.0;
+    for (var y = 0; y < 3; y++) {
+        let row = f32(first.y + y);
+        let tall = max(min(high.y, row + 1.0) - max(low.y, row), 0.0);
+        for (var x = 0; x < 3; x++) {
+            let column = f32(first.x + x);
+            let weight = max(min(high.x, column + 1.0) - max(low.x, column), 0.0) * tall;
+            sum += inset_texel(first + vec2<i32>(x, y), last) * weight;
+            weights += weight;
+        }
+    }
+    return sum / weights;
+}
+
 // An inset's resolve (M3 U6, `sapphire_render::inset`): its scene, exposed by its own exposure (its
 // group 0's `composite.x`) and graded through the frame's LUTs, into its picture, which encodes on
-// write. No bloom, vignette or effects. The picture is as large as the scene or half as wide and
-// tall, so a bilinear tap at each pixel's center is the scene's texel or the box of four under it.
+// write. No bloom, vignette or effects. Where the picture is as large as the scene or half as wide and
+// tall, a bilinear tap at each pixel's center is the scene's texel or the box of four under it; at 1.5 times
+// (`composite.w`, a uniform branch) the pixel's footprint is filtered instead.
 //
 // A cut-in's (M5 L10) adds its backdrop's gradient and draws speed lines over it, both weighted by the scene's
 // alpha, which is the frame's character mask: 1 where the clear shows, 0 on a character but for its glow, as
 // the frame's screen effects weigh the world. Both are uniform branches a showcase skips, drawing as before.
 @fragment
 fn fs_inset(in: FullscreenVaryings) -> @location(0) vec4<f32> {
-    let scene = textureSampleLevel(texture0, linear_clamp, in.uv, 0.0);
+    var scene: vec4<f32>;
+    if post.composite.w > 0.0 {
+        scene = inset_footprint(in.position.xy);
+    } else {
+        scene = textureSampleLevel(texture0, linear_clamp, in.uv, 0.0);
+    }
     let backdrop = saturate(scene.a);
     var light = scene.rgb;
     if post.cutin.toward.z > 0.0 {

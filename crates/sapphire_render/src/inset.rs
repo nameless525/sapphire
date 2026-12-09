@@ -10,8 +10,10 @@
 //! theirs), its main pass and its resolve. They draw through the tier's pipelines, so an inset brings
 //! no mesh pipeline of its own: 4× MSAA in tile memory on phones, as their main pass has, and no MSAA
 //! on desktop, whose temporal AA has no history to give a picture that holds still. Desktop
-//! supersamples instead ([`InsetSettings::supersample`]): its scene is twice the picture's width and
-//! height, and the resolve's one bilinear tap at each pixel's center is the box of four under it.
+//! supersamples instead ([`InsetSettings::supersample`], a cut-in by [`InsetSettings::cutin_supersample`]):
+//! its scene is twice the picture's width and height, and the resolve's one bilinear tap at each pixel's
+//! center is the box of four under it. At one and a half times (M6 E2) one tap is no box, so the resolve
+//! weighs every scene texel under the pixel's footprint by the area it covers ([`Supersample::OneAndHalf`]).
 //! The resolve exposes by the inset's exposure and grades through the frame's LUTs into the picture,
 //! sRGB-encoded 8-bit RGBA, which is all the interface samples. It is post's one pipeline more
 //! (`fs_inset`, `PipelineFamily::Inset`), which an inventory declares (`PipelineInventory::insets`).
@@ -72,6 +74,42 @@ pub const INSET_RESOLVE_PASS: &str = "inset resolve";
 /// All of them, in the order they run.
 pub const PASSES: [&str; 3] = [INSET_CHARACTER_PASS, INSET_MAIN_PASS, INSET_RESOLVE_PASS];
 
+/// How much larger an inset's scene is than its picture, along each side ([`InsetSettings`]): a fixed set, so a
+/// tier reads its value exactly, and the scene's sides are whole pixels the same way on every backend.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Reflect)]
+#[type_path = "sapphire::render"]
+pub enum Supersample {
+    /// The picture's own size: the phones', whose MSAA antialiases it, and nothing on desktop.
+    One,
+    /// One and a half times (M6 E2), rounded up to a whole pixel: the resolve weighs the scene's texels under
+    /// each picture pixel's footprint by the area each covers, an exact box.
+    OneAndHalf,
+    /// Twice: the resolve's one bilinear tap at each pixel's center is the box of four under it.
+    Two,
+}
+
+impl Supersample {
+    /// The scene's side for a picture's `side` pixels: 1.5× rounds up, so an odd side's last half texel is
+    /// still drawn.
+    pub fn scene_side(self, side: u32) -> u32 {
+        match self {
+            Self::One => side,
+            Self::OneAndHalf => (side * 3).div_ceil(2),
+            Self::Two => side * 2,
+        }
+    }
+
+    /// The multiple from its number, as the sandbox's flags write it: `"1"`, `"1.5"` or `"2"`.
+    pub fn from_factor(text: &str) -> Option<Self> {
+        match text {
+            "1" => Some(Self::One),
+            "1.5" => Some(Self::OneAndHalf),
+            "2" => Some(Self::Two),
+            _ => None,
+        }
+    }
+}
+
 /// How large an inset's picture and scene are on a tier ([`RenderSettings::inset`](crate::RenderSettings::inset)).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Reflect)]
 #[type_path = "sapphire::render"]
@@ -79,29 +117,34 @@ pub const PASSES: [&str; 3] = [INSET_CHARACTER_PASS, INSET_MAIN_PASS, INSET_RESO
 pub struct InsetSettings {
     /// The longest side of a picture in pixels, 64..=2048: a larger node shows its picture stretched.
     pub max_side: u32,
-    /// The scene's width and height over the picture's, 1 or 2: 2 on desktop, whose main pass has no
-    /// MSAA; 1 on phones, which draw insets with MSAA as their main pass.
-    pub supersample: u32,
+    /// A showcase's scene's width and height over its picture's: two on desktop, whose main pass has no
+    /// MSAA; one on phones, which draw insets with MSAA as their main pass.
+    pub supersample: Supersample,
     /// The longest side of a cut-in's picture in pixels (M5 L10), 64..=4096: desktop draws one at up to 1080p's
-    /// width, phones at less, which the interface scales up. Its scene is [`Self::supersample`] times it.
+    /// width, phones at less, which the interface scales up. Its scene is [`Self::cutin_supersample`] times it.
     pub cutin_side: u32,
+    /// A cut-in's scene's width and height over its picture's (M6 E2), apart from a showcase's: the cut-in is
+    /// the fight's most-watched frame and draws every frame while it plays, so its price is its own.
+    pub cutin_supersample: Supersample,
 }
 
 impl Default for InsetSettings {
-    /// The desktop tiers': pictures up to 960 pixels, supersampled, and cut-ins up to 1080p's width.
+    /// The desktop tiers': pictures up to 960 pixels and cut-ins up to 1080p's width, both supersampled twice.
     fn default() -> Self {
-        Self { max_side: 960, supersample: 2, cutin_side: 1920 }
+        Self {
+            max_side: 960,
+            supersample: Supersample::Two,
+            cutin_side: 1920,
+            cutin_supersample: Supersample::Two,
+        }
     }
 }
 
 impl InsetSettings {
-    /// Checks the ranges, returning the field and what is wrong.
+    /// Checks the sides' ranges, returning the field and what is wrong; the supersamples are a fixed set.
     pub fn validate(&self) -> Result<(), (&'static str, &'static str)> {
         if !(64..=2048).contains(&self.max_side) {
             return Err(("inset.max_side", "must be within 64..=2048"));
-        }
-        if !(1..=2).contains(&self.supersample) {
-            return Err(("inset.supersample", "must be 1 or 2"));
         }
         if !(64..=4096).contains(&self.cutin_side) {
             return Err(("inset.cutin_side", "must be within 64..=4096"));
@@ -109,31 +152,20 @@ impl InsetSettings {
         Ok(())
     }
 
-    /// [`Self::sizes`] for `view`: a cut-in's longest side is [`Self::cutin_side`], a showcase's
-    /// [`Self::max_side`].
+    /// The picture's and scene's sizes for `view` ([`Self::sizes`]): a cut-in's longest side is
+    /// [`Self::cutin_side`] and its scene [`Self::cutin_supersample`] times it, a showcase's [`Self::max_side`]
+    /// and [`Self::supersample`].
     pub fn sizes_of(&self, view: &InsetView) -> Option<((u32, u32), (u32, u32))> {
         match view.cutin {
-            Some(_) => Self { max_side: self.cutin_side, ..*self }.sizes(view.size),
+            Some(_) => sizes(view.size, self.cutin_side, self.cutin_supersample),
             None => self.sizes(view.size),
         }
     }
 
-    /// The picture's size for a node covering `size` pixels, and the scene's: the node's, scaled down
+    /// A showcase's picture's size for a node covering `size` pixels, and its scene's: the node's, scaled down
     /// to [`Self::max_side`] if it is longer, then times [`Self::supersample`]. `None` for an empty one.
-    pub fn sizes(&self, (width, height): (u32, u32)) -> Option<((u32, u32), (u32, u32))> {
-        if width == 0 || height == 0 {
-            return None;
-        }
-        let longest = width.max(height);
-        let picture = if longest > self.max_side {
-            let scale = f64::from(self.max_side) / f64::from(longest);
-            let side = |pixels: u32| ((f64::from(pixels) * scale).round() as u32).max(1);
-            (side(width), side(height))
-        } else {
-            (width, height)
-        };
-        let factor = self.supersample.clamp(1, 2);
-        Some((picture, (picture.0 * factor, picture.1 * factor)))
+    pub fn sizes(&self, size: (u32, u32)) -> Option<((u32, u32), (u32, u32))> {
+        sizes(size, self.max_side, self.supersample)
     }
 
     /// The bytes an inset of these sizes holds while shown: its picture, and its character prepass's
@@ -153,6 +185,35 @@ impl InsetSettings {
         let multisampled = if samples > 1 { color * u64::from(samples) } else { 0 };
         pixels * (color + multisampled + depth_bytes(depth) * u64::from(samples))
     }
+}
+
+/// A picture's size for a node covering `width` × `height` pixels, scaled down to `max_side` if it is longer,
+/// and its scene's, `supersample` times it.
+fn sizes(
+    (width, height): (u32, u32),
+    max_side: u32,
+    supersample: Supersample,
+) -> Option<((u32, u32), (u32, u32))> {
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let longest = width.max(height);
+    let picture = if longest > max_side {
+        let scale = f64::from(max_side) / f64::from(longest);
+        let side = |pixels: u32| ((f64::from(pixels) * scale).round() as u32).max(1);
+        (side(width), side(height))
+    } else {
+        (width, height)
+    };
+    Some((picture, (supersample.scene_side(picture.0), supersample.scene_side(picture.1))))
+}
+
+/// Whether a resolve from a scene of `scene` pixels into a picture of `picture` can't be one bilinear tap at
+/// each pixel's center: the scene isn't the picture's size or twice it on both sides (M6 E2's 1.5×), so it
+/// takes the footprint's box.
+pub(crate) fn resolves_by_footprint(picture: (u32, u32), scene: (u32, u32)) -> bool {
+    let whole = |factor: u32| scene == (picture.0 * factor, picture.1 * factor);
+    !whole(1) && !whole(2)
 }
 
 fn bytes_per_pixel(format: wgpu::TextureFormat) -> u64 {
@@ -576,9 +637,12 @@ impl InsetTarget {
         let camera = view.camera;
         self.view = ViewUniforms::new(&camera, self.scene_size, camera.proj * camera.view, [0.0; 2]);
         self.backdrop = if view.backdrop.is_finite() { view.backdrop.max(Vec3::ZERO) } else { Vec3::ZERO };
+        let footprint = resolves_by_footprint(self.picture_size, self.scene_size);
         self.post_uniforms = match &view.cutin {
-            Some(cutin) => post.cutin_uniforms(view.exposure, cutin, self.backdrop, self.picture_size),
-            None => post.inset_uniforms(view.exposure, view.soft_backdrop),
+            Some(cutin) => {
+                post.cutin_uniforms(view.exposure, cutin, self.backdrop, self.picture_size, footprint)
+            }
+            None => post.inset_uniforms(view.exposure, view.soft_backdrop, self.picture_size, footprint),
         };
     }
 }
@@ -674,10 +738,52 @@ mod tests {
         assert_eq!(desktop.sizes((400, 600)), Some(((400, 600), (800, 1200))));
         // Longer than the tier's side: scaled down, keeping its shape.
         assert_eq!(desktop.sizes((640, 1920)), Some(((320, 960), (640, 1920))));
-        let phone = InsetSettings { max_side: 512, supersample: 1, cutin_side: 960 };
+        let phone = PHONE;
         assert_eq!(phone.sizes((1024, 512)), Some(((512, 256), (512, 256))));
         assert_eq!(phone.sizes((0, 512)), None, "an empty node shows nothing");
         assert_eq!(phone.sizes((5000, 1)), Some(((512, 1), (512, 1))), "never below a pixel");
+    }
+
+    /// Mobile-Low's: no supersample, the main pass's MSAA instead.
+    const PHONE: InsetSettings = InsetSettings {
+        max_side: 512,
+        supersample: Supersample::One,
+        cutin_side: 960,
+        cutin_supersample: Supersample::One,
+    };
+
+    /// 1.5× (M6 E2) is exact where the picture's side is even and rounds up where it is odd, by integers alone,
+    /// so every backend and call gets the same scene; only its sizes resolve by the footprint.
+    #[test]
+    fn one_and_a_half_times_rounds_each_side_up_to_a_whole_pixel() {
+        let half = InsetSettings { supersample: Supersample::OneAndHalf, ..InsetSettings::default() };
+        assert_eq!(half.sizes((400, 600)), Some(((400, 600), (600, 900))));
+        assert_eq!(half.sizes((63, 1)), Some(((63, 1), (95, 2))), "94.5 and 1.5 round up");
+        for side in [1, 2, 63, 64, 959, 960, 1081, 1919, 1920, 4096] {
+            let scene = Supersample::OneAndHalf.scene_side(side);
+            assert_eq!(scene, (3 * side).div_ceil(2), "{side}");
+            assert!(2 * scene >= 3 * side && 2 * scene <= 3 * side + 1, "{side}: within half a texel");
+            assert_eq!(Supersample::One.scene_side(side), side);
+            assert_eq!(Supersample::Two.scene_side(side), 2 * side);
+        }
+        let multiples = [("1", Supersample::One), ("1.5", Supersample::OneAndHalf), ("2", Supersample::Two)];
+        for (text, supersample) in multiples {
+            assert_eq!(Supersample::from_factor(text), Some(supersample), "{text}");
+        }
+        for text in ["3", "1.50", "2.0", "OneAndHalf", ""] {
+            assert_eq!(Supersample::from_factor(text), None, "{text}");
+        }
+
+        // One tap resolves the whole multiples; 1.5× takes the footprint, and a side that rounded to a whole
+        // multiple alone still does when the other didn't.
+        assert!(!resolves_by_footprint((960, 540), (960, 540)));
+        assert!(!resolves_by_footprint((960, 540), (1920, 1080)));
+        assert!(resolves_by_footprint((1920, 1080), (2880, 1620)));
+        assert!(resolves_by_footprint((63, 1), (95, 2)));
+        assert!(
+            !resolves_by_footprint((1, 1), (2, 2)),
+            "1.5× of one pixel rounds to two: one tap is its box"
+        );
     }
 
     #[test]
@@ -685,15 +791,29 @@ mod tests {
         assert_eq!(InsetSettings::default().validate(), Ok(()));
         let small = InsetSettings { max_side: 32, ..InsetSettings::default() };
         assert_eq!(small.validate(), Err(("inset.max_side", "must be within 64..=2048")));
-        let thrice = InsetSettings { supersample: 3, ..InsetSettings::default() };
-        assert_eq!(thrice.validate(), Err(("inset.supersample", "must be 1 or 2")));
         let huge = InsetSettings { cutin_side: 8192, ..InsetSettings::default() };
         assert_eq!(huge.validate(), Err(("inset.cutin_side", "must be within 64..=4096")));
     }
 
+    /// A tier says 1.5× by name and reads it exactly; a number or another name is refused with the table's error.
+    #[test]
+    fn a_tier_reads_its_supersamples_exactly() {
+        let shipped = include_str!("../tiers.ron");
+        let field = "cutin_side: 1920, cutin_supersample: Two";
+        assert_eq!(shipped.matches(field).count(), 1, "Desktop-High's cut-in");
+        let half = shipped.replace(field, "cutin_side: 1920, cutin_supersample: OneAndHalf");
+        let table = crate::quality::TierTable::from_ron(&half).expect("1.5× is a tier's value");
+        let inset = table.get(crate::quality::TierId::DesktopHigh).inset;
+        assert_eq!((inset.supersample, inset.cutin_supersample), (Supersample::Two, Supersample::OneAndHalf));
+        for wrong in ["1.5", "2", "Three"] {
+            let text = shipped.replace(field, &format!("cutin_side: 1920, cutin_supersample: {wrong}"));
+            assert!(crate::quality::TierTable::from_ron(&text).is_err(), "{wrong} is refused");
+        }
+    }
+
     #[test]
     fn a_cut_in_is_sized_by_its_own_side() {
-        let phone = InsetSettings { max_side: 512, supersample: 1, cutin_side: 960 };
+        let phone = PHONE;
         let camera = CameraData::look_at(Vec3::Z, Vec3::ZERO, Vec3::Y, 1.0, 1.0, 0.1);
         let ambient = crate::AmbientLight { sky: Vec3::ONE, ground: Vec3::ONE, intensity: 1.0 };
         let showcase = InsetView::new(0, camera, (1920, 1080), ambient);
@@ -706,12 +826,25 @@ mod tests {
         assert_eq!(InsetSettings::default().sizes_of(&cutin), Some(((1920, 1080), (3840, 2160))));
         let wide = InsetView { size: (3840, 2160), ..cutin };
         assert_eq!(InsetSettings::default().sizes_of(&wide), Some(((1920, 1080), (3840, 2160))));
+
+        // Its supersample is its own (M6 E2): a showcase keeps twice while the cut-in takes 1.5×, and the other
+        // way about.
+        let half = InsetSettings { cutin_supersample: Supersample::OneAndHalf, ..InsetSettings::default() };
+        assert_eq!(half.sizes_of(&cutin), Some(((1920, 1080), (2880, 1620))));
+        assert_eq!(half.sizes_of(&showcase), Some(((960, 540), (1920, 1080))));
+        let showcase_half =
+            InsetSettings { supersample: Supersample::OneAndHalf, ..InsetSettings::default() };
+        assert_eq!(showcase_half.sizes_of(&cutin), Some(((1920, 1080), (3840, 2160))));
+        assert_eq!(showcase_half.sizes_of(&showcase), Some(((960, 540), (1440, 810))));
     }
 
     #[test]
     fn memory_counts_the_picture_and_the_character_targets() {
         // A 4-byte picture texel, and 4 bytes of depth and 4 of IDs per scene pixel.
         assert_eq!(InsetSettings::held_bytes((10, 10), (20, 20)), 400 + 400 * 8);
+        // Desktop-High's cut-in: its 1080p picture, and its scene at 1.5× (2880 × 1620) against twice (3840 × 2160).
+        assert_eq!(InsetSettings::held_bytes((1920, 1080), (2880, 1620)), 8_294_400 + 37_324_800);
+        assert_eq!(InsetSettings::held_bytes((1920, 1080), (3840, 2160)), 8_294_400 + 66_355_200);
         // 8 bytes of scene color and 4 of depth, then 4× MSAA's color and depth.
         assert_eq!(InsetSettings::drawn_bytes((10, 10), 1, DEPTH_FORMAT), 100 * 12);
         assert_eq!(InsetSettings::drawn_bytes((10, 10), 4, DEPTH_FORMAT), 100 * (8 + 32 + 16));

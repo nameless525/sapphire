@@ -1,13 +1,16 @@
 //! A held inset picture draws again once what drew it is replaced (M3 Z5c): a shader reload's
 //! pipelines, a material or mesh reloaded in place. Before, nothing moved a held picture but a
-//! change in the packet, so a showcase kept showing the old shader or content until it turned. And an
-//! inset's soft backdrop (M5 L8) blurs only what isn't a character.
+//! change in the packet, so a showcase kept showing the old shader or content until it turned. An
+//! inset's soft backdrop (M5 L8) blurs only what isn't a character. And at 1.5× (M6 E2) the resolve is the box
+//! of each picture pixel's footprint.
 
+use glam::Vec2;
 use sapphire_assets::material::Material;
 use sapphire_assets::texture::Swizzle;
 use sapphire_render::{
-    CharacterBody, CharacterFace, CharacterInstance, CharacterLighting, DepthOfFieldSettings, InsetView,
-    MaterialDrive, ShaderFile, ShaderSources, UiDrawList, UiQuad,
+    CharacterBody, CharacterFace, CharacterInstance, CharacterLighting, DepthOfFieldSettings, InsetCutIn,
+    InsetSettings, InsetView, MaterialDrive, ShaderFile, ShaderSources, SpeedLines, Supersample, UiDrawList,
+    UiQuad,
 };
 
 use super::*;
@@ -212,4 +215,130 @@ fn a_soft_backdrop_blurs_what_isnt_a_character_and_leaves_the_characters_exact()
     eprintln!(
         "{exact} character pixels exact; blue spread over {spread} black pixels; red added at most {leak:.4}"
     );
+}
+
+/// An inset of nothing but its `backdrop`, `size` pixels across the whole target, at `inset`'s sizes and
+/// supersamples: a cut-in's if `cutin`, else a showcase's. Its picture, as the target shows it, drawn by
+/// `sources` where given (M6 E2).
+fn backdrop_picture(
+    gpu: &GpuContext,
+    inset: InsetSettings,
+    cutin: bool,
+    size: (u32, u32),
+    backdrop: Vec3,
+    sources: Option<&ShaderSources>,
+) -> Vec<[u8; 4]> {
+    let settings = RenderSettings { inset, ..RenderSettings::default() };
+    let mut frames = Frames::with_settings(gpu, FORMAT, settings).expect("renderer");
+    if let Some(sources) = sources {
+        frames.renderer.set_shader_sources(sources).expect("a valid edit");
+    }
+    let texture = target(gpu, FORMAT, size);
+    let view = texture.create_view(&Default::default());
+    let (width, height) = (size.0 as f32, size.1 as f32);
+    let mut ui = UiDrawList { viewport: [width, height], ..UiDrawList::default() };
+    ui.push_inset_quad(1, UiQuad::picture([0.0, 0.0], [width, 0.0], [0.0, height], 255));
+    let camera = framing_camera(38.0, size, 0.4);
+    let packet = frames.packets.begin();
+    packet.views.push(ViewData::new(camera));
+    packet.sun = frames.sun;
+    packet.sky = frames.sky;
+    packet.ambient = frames.ambient;
+    packet.post = frames.post;
+    let lines = SpeedLines::NONE;
+    let cutin = cutin.then_some(InsetCutIn { backdrop_far: backdrop, toward: Vec2::ZERO, lines });
+    let inset = InsetView { backdrop, cutin, ..InsetView::new(1, camera, size, frames.ambient) };
+    packet.push_inset(inset, []);
+    packet.ui.clone_from(&ui);
+    frames.renderer.prepare(gpu, frames.packets.current());
+    assert_eq!(frames.renderer.stats().insets.drawn, 1);
+    let mut graph = FrameGraph::new();
+    let target = graph.import_texture("target", &view);
+    frames.renderer.record(&mut graph, target).expect("a view and a target");
+    frames.graph.execute(gpu, graph).expect("a valid graph");
+    read_back(gpu, &texture)
+}
+
+/// The resolve at 1.5× (M6 E2) is an exact box. A flat scene resolves to exactly the picture a whole multiple
+/// draws of it, a showcase's and a cut-in's, at an even size and an odd one. A checker of the scene's texels,
+/// drawn through a resolve that reads it in place of the scene and skips the grade, is each pixel's area-weighted
+/// mean of the texels under its footprint, within one code value, where one bilinear tap would read two or
+/// three texels at the wrong weights.
+#[test]
+#[ignore = "needs a GPU"]
+fn the_resolve_at_one_and_a_half_times_is_the_footprints_box() {
+    let gpu = gpu();
+    let half = InsetSettings {
+        supersample: Supersample::OneAndHalf,
+        cutin_supersample: Supersample::OneAndHalf,
+        ..InsetSettings::default()
+    };
+    let once = InsetSettings { supersample: Supersample::One, cutin_supersample: Supersample::One, ..half };
+    let flat = Vec3::new(0.05, 0.2, 0.6);
+    for size in [(64, 64), (63, 45)] {
+        for cutin in [false, true] {
+            let whole = backdrop_picture(&gpu, once, cutin, size, flat, None);
+            let twice = backdrop_picture(&gpu, InsetSettings::default(), cutin, size, flat, None);
+            assert_eq!(twice, whole, "{size:?}, cut-in {cutin}: the flat colour at 2× and 1×");
+            let footprint = backdrop_picture(&gpu, half, cutin, size, flat, None);
+            assert_eq!(footprint, whole, "{size:?}, cut-in {cutin}: the flat colour exactly at 1.5×");
+        }
+    }
+
+    // The checker: texels whose coordinates sum odd read 0.8, even 0.2, linear and ungraded.
+    let sources = ShaderSources::compiled_in();
+    let text = sources.get(ShaderFile::Post);
+    let texel = "return textureLoad(texture0, clamp(texel, vec2<i32>(0), last), 0);";
+    let checker = "return vec4<f32>(vec3<f32>(select(0.2, 0.8, ((texel.x + texel.y) & 1) == 1)), 1.0);";
+    let grade = "var display = graded(light * post.composite.x);";
+    // An even side's one bilinear tap, taken by hand from the same texels so it reads the checker too.
+    let tap = "return textureSampleLevel(texture0, linear_clamp, center / size, 0.0);";
+    let by_hand = "let corner = vec2<i32>(floor(center - 0.5));
+        let part = fract(center - 0.5);
+        let end = vec2<i32>(size) - 1;
+        let top = mix(inset_texel(corner, end), inset_texel(corner + vec2<i32>(1, 0), end), part.x);
+        let bottom = mix(inset_texel(corner + vec2<i32>(0, 1), end), inset_texel(corner + vec2<i32>(1, 1), end), part.x);
+        return mix(top, bottom, part.y);";
+    let counts = (text.matches(texel).count(), text.matches(grade).count(), text.matches(tap).count());
+    assert_eq!(counts, (1, 1, 1), "fs_inset's footprint");
+    let mut edited = sources.clone();
+    let text = text.replace(texel, checker).replace(grade, "var display = light;").replace(tap, by_hand);
+    edited.set(ShaderFile::Post, text);
+    // Only the cut-in's own field is 1.5×, so the cut-in alone resolves by its footprint.
+    let cutin_half = InsetSettings { cutin_supersample: Supersample::OneAndHalf, ..InsetSettings::default() };
+    let mut worst = 0;
+    for size in [(64, 64), (63, 45)] {
+        let pixels = backdrop_picture(&gpu, cutin_half, true, size, flat, Some(&edited));
+        let scene = (Supersample::OneAndHalf.scene_side(size.0), Supersample::OneAndHalf.scene_side(size.1));
+        let ratio = (f64::from(scene.0) / f64::from(size.0), f64::from(scene.1) / f64::from(size.1));
+        // The texels under `[low, low + ratio)` along one side, each with the length it covers.
+        let covered = |pixel: u32, ratio: f64| {
+            let low = f64::from(pixel) * ratio;
+            let high = low + ratio;
+            (low.floor() as i32..high.ceil() as i32).map(move |texel| {
+                let texel_low = f64::from(texel);
+                (texel, (high.min(texel_low + 1.0) - low.max(texel_low)).max(0.0))
+            })
+        };
+        for y in 0..size.1 {
+            for x in 0..size.0 {
+                let (mut sum, mut weights) = (0.0, 0.0);
+                for (row, tall) in covered(y, ratio.1) {
+                    for (column, wide) in covered(x, ratio.0) {
+                        let value = if (row + column) & 1 == 1 { 0.8 } else { 0.2 };
+                        sum += value * tall * wide;
+                        weights += tall * wide;
+                    }
+                }
+                let expected = (sum / weights * 255.0).round() as i32;
+                let got = pixels[(y * size.0 + x) as usize];
+                for channel in &got[..3] {
+                    let off = (i32::from(*channel) - expected).abs();
+                    assert!(off <= 1, "{size:?} ({x}, {y}): {got:?} against {expected}");
+                    worst = worst.max(off);
+                }
+            }
+        }
+    }
+    eprintln!("the 1.5× checker's box within {worst} code value(s) at every pixel");
 }

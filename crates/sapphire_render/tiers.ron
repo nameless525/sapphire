@@ -107,7 +107,10 @@
 //   with their 4x MSAA in tile memory at the picture's size. The sides hold a character screen's
 //   showcase at each tier's height (`sapphire_render::inset`). A cut-in's picture (M5 L10) is at most
 //   `cutin_side` on its longest side: 1080p's width on Desktop-High, three quarters of it on
-//   Desktop-Low, and less on phones; the interface scales it up to the band or frame it fills.
+//   Desktop-Low, and less on phones; the interface scales it up to the band or frame it fills. Its
+//   scene is `cutin_supersample` times it (M6 E2), apart from a showcase's: `One`, `OneAndHalf`
+//   (whose resolve filters each pixel's footprint) or `Two`. Each is `Two` on the desktops and `One`
+//   on the phones until `cutin-supersample` (`bench/probes.ron`) prices 1.5 against 2.
 // - `depth_of_field` (M5 L8, `sapphire_render::post`'s `focus` module): the main view's authored focus on the
 //   desktop tiers, a half-size gather after temporal AA's resolve reading the scene prepass's depth, which
 //   only TAA keeps; and the soft backdrop an inset may ask for behind its characters, on the desktop tiers
@@ -337,7 +340,7 @@
                 fog_volumes: (volumes: 8, falloff: true, lifts: 4),
                 rain_surfaces: (ripples: 3, streaks: true),
                 reflections: (cube_size: 128),
-                inset: (max_side: 960, supersample: 2, cutin_side: 1920),
+                inset: (max_side: 960, supersample: Two, cutin_side: 1920, cutin_supersample: Two),
                 depth_of_field: (view: true, insets: true),
                 distortion: Half,
                 shafts: true,
@@ -404,7 +407,7 @@
                 fog_volumes: (volumes: 8, falloff: true, lifts: 4),
                 rain_surfaces: (ripples: 3, streaks: true),
                 reflections: (cube_size: 128),
-                inset: (max_side: 720, supersample: 2, cutin_side: 1440),
+                inset: (max_side: 720, supersample: Two, cutin_side: 1440, cutin_supersample: Two),
                 depth_of_field: (view: true, insets: true),
                 distortion: Half,
                 shafts: true,
@@ -470,7 +473,7 @@
                 fog_volumes: (volumes: 6, falloff: true, lifts: 4),
                 rain_surfaces: (ripples: 2, streaks: true),
                 reflections: (cube_size: 64),
-                inset: (max_side: 720, supersample: 1, cutin_side: 1280),
+                inset: (max_side: 720, supersample: One, cutin_side: 1280, cutin_supersample: One),
                 depth_of_field: (insets: true),
                 distortion: Quarter,
                 culling: (distance: 5000, least_pixels: 1.5, least_texels: 1.0),
@@ -543,7 +546,7 @@
                 fog_volumes: (volumes: 4, falloff: false, lifts: 2),
                 rain_surfaces: (ripples: 0, streaks: false),
                 reflections: (cube_size: 32),
-                inset: (max_side: 512, supersample: 1, cutin_side: 960),
+                inset: (max_side: 512, supersample: One, cutin_side: 960, cutin_supersample: One),
                 culling: (distance: 4500, least_pixels: 1.5, least_texels: 1.0),
                 upscaler: Edge(sharpen: 50),
                 opaque_runs: true,

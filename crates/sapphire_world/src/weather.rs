@@ -972,6 +972,21 @@ impl WeatherSystem {
         &self.frame
     }
 
+    /// What the state the weather heads for at `clock`, seen from `probe`, lets fall (M6 V9): the tool's, else the
+    /// override's, else the plan's; none with none of them. It changes nothing, so a step before any frame has
+    /// resolved the weather (a capture's) reads what the first frame's will settle on.
+    pub fn heading_precipitation(
+        &self,
+        clock: WeatherClock,
+        probe: Vec3,
+    ) -> Option<(PrecipitationKind, f32)> {
+        let state = (self.tool.as_ref().map(|(blend, ..)| blend.to))
+            .or_else(|| self.request.as_ref().map(|(request, _)| request.state))
+            .or_else(|| self.plan.as_ref().map(|plan| plan.state_at(clock.day, clock.hours, probe).0))?;
+        let key = self.document.states().get(state)?.precipitation?;
+        Some((key.kind.into(), key.density))
+    }
+
     pub fn stats(&self) -> WeatherStats {
         self.stats
     }

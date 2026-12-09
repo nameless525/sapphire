@@ -14,13 +14,14 @@ use sapphire_render::{
 };
 use sapphire_time::ScaledClock;
 use sapphire_vfx::EffectLibrary as VfxLibrary;
+use sapphire_world::ambience::{AmbienceAir, AmbienceVolume, AmbientLife, ZoneAmbience};
 use sapphire_world::effects::{WorldEffects, world_budget};
 use sapphire_world::light_rig::LightRigId;
 use sapphire_world::screen_effects::{EffectLibrary, EffectStack};
 use sapphire_world::tod::{
     ShotTime, TimeOfDay, TodCutscene, TodKey, TodTimeline, TodVolume, VolumeShape, default_day,
 };
-use sapphire_zone::{ArchivedCookedEffect, CookedEffect};
+use sapphire_zone::{Ambience, ArchivedCookedEffect, CookedEffect};
 
 #[global_allocator]
 static GLOBAL: CountingAllocator<System> = CountingAllocator::new(System);
@@ -144,4 +145,46 @@ fn the_worlds_own_effects_step_and_append_allocating_nothing() {
     let stats = effects.stats();
     assert_eq!((stats.resident, stats.vfx.effects), (1, 1), "{stats:?}");
     assert!(stats.vfx.particles > 0, "the embers play: {stats:?}");
+}
+
+/// A zone's ambient life (M6 V9) chooses and lays its kinds allocating nothing, the eye walking in and out of a
+/// volume's reach so a kind comes and goes, once each kind's copies have held as many.
+#[test]
+fn ambient_life_chooses_and_lays_allocating_nothing() {
+    let mut effects = WorldEffects::new(VfxLibrary::default_effects(), world_budget(TierId::DesktopHigh));
+    let ambience = |effect: &str, motes: u32| Ambience {
+        effect: effect.to_owned(),
+        motes,
+        hours: None,
+        shuns: Vec::new(),
+        reach: 2.0,
+    };
+    let mut life = AmbientLife::new(1_500);
+    life.set_zone(ZoneAmbience {
+        kinds: vec![ambience("ambient_pollen", 600), ambience("ambient_fireflies", 300)],
+        own: Some(0),
+        volumes: vec![AmbienceVolume {
+            shape: VolumeShape::Sphere { center: Vec3::new(10.0, 0.0, 0.0), radius: 3.0 },
+            kind: 1,
+            priority: 0,
+            order: 0,
+        }],
+    });
+    let mut frame = VfxFrame::default();
+    let mut run = |life: &mut AmbientLife, effects: &mut WorldEffects, steps: u32| {
+        for step in 0..steps {
+            // Into the volume's reach and out again every two seconds.
+            let x = if (step / 120) % 2 == 0 { 0.0 } else { 9.0 };
+            life.step(effects, &AmbienceAir { eye: Vec3::new(x, 0.0, 0.0), hour: 22.0, falling: [0.0; 4] });
+            effects.step(1.0 / 60.0);
+            frame.clear();
+            effects.append_frame(&mut frame, 0.5);
+        }
+    };
+    run(&mut life, &mut effects, 600);
+    let ((), counts) = alloc::count_in_scope(|| run(&mut life, &mut effects, 1200));
+    if PER_THREAD_COUNTS {
+        assert_eq!(counts.allocations, 0, "rule R6");
+    }
+    assert_eq!(life.stats().kinds(), 2, "in the volume's reach at the end: {:?}", life.stats());
 }

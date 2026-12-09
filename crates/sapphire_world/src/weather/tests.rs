@@ -1015,3 +1015,23 @@ fn the_storm_deck_follows_the_blend_through_a_transition() {
     assert!(system.tool_storms() && system.may_storm(), "the blend's from side storms");
     assert!(WeatherPlan::always(storm).may_storm(&document), "a plan's state");
 }
+
+/// What the state the weather heads for lets fall (M6 V9), read before any resolve and changing nothing: the
+/// plan's, an override's over it, the tool's over both, and none with none of them.
+#[test]
+fn the_heading_precipitation_reads_the_state_ahead_before_any_frame() {
+    let document = default_weather();
+    let (clear, rain, snow) = (index(&document, "clear"), index(&document, "rain"), index(&document, "snow"));
+    let at = clock(0.0, 900.0);
+    let kind = |system: &WeatherSystem| system.heading_precipitation(at, Vec3::ZERO).map(|(kind, _)| kind);
+    assert_eq!(kind(&WeatherSystem::new(Arc::clone(&document), None)), None, "no plan, no weather");
+    let mut system = WeatherSystem::new(
+        Arc::clone(&document),
+        Some(WeatherPlan::new(WeatherSchedule::always(rain), Vec::new())),
+    );
+    assert_eq!(kind(&system), Some(PrecipitationKind::Rain), "the plan's rain before its first frame");
+    system.set_override(Some(WeatherOverride { state: clear, seconds: None })).expect("a state");
+    assert_eq!(kind(&system), None, "a story flag's clear sky");
+    system.set_tool(Some(WeatherBlend { from: Some(clear), to: snow, weight: 0.5 })).expect("states");
+    assert_eq!(kind(&system), Some(PrecipitationKind::Snow), "the tool's blend heads for snow");
+}

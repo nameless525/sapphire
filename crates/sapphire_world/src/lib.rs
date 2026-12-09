@@ -54,6 +54,7 @@
 //! - Loading timelines and presets from packs (A4): the default day, the default light rig
 //!   presets and the sample effect presets are compiled in for now.
 
+pub mod ambience;
 pub mod cutin;
 pub mod effects;
 pub mod fade;

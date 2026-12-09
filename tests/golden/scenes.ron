@@ -5719,9 +5719,10 @@
             // curled by the field's turbulence), its sandstorm (soft dust motes on the wind, tinted by the state's
             // light) and its hail (bright pellets falling fast through the air, hopping once off the paving and the
             // roof, none under it); each on Desktop-High (TAA, after the resolve) and the blizzard and sandstorm on Mobile-Low (one
-            // sheet, no curl, no hops, in the main pass). Their far sheets don't read yet: the presets' fog, 2.5
-            // times the density, takes them to its own colour (Y6 tunes). The character stays dry, as the shelter
-            // scenes keep her. Metal only.
+            // sheet, no curl, no hops, in the main pass). Their far sheets don't read: each state's own fog takes
+            // them to its colour, which M6 Y6 kept by decision (the white-out and the haze are the look). Since Y6
+            // the hail has a full-lid storm deck of its own (`weather-hail` re-captured). The character stays dry, as
+            // the shelter scenes keep her. Metal only.
             (
                 name: "weather-blizzard",
                 ticks: 90,
@@ -5759,7 +5760,7 @@
             ),
             // The shipped rain under Y5's draw: the same frame in the tool's storm (rain at full density, curled by
             // its turbulence), on Desktop-High and Mobile-Low. It pins the rain's drops and the curl; its far sheets
-            // barely show past the shelter, too faint to measure, so no golden holds the sheets' look yet (Y6).
+            // barely show past the shelter, too faint to measure: `weather-preset-storm` (M6 Y6) holds them.
             (
                 name: "weather-storm-precipitation",
                 ticks: 90,
@@ -5952,6 +5953,82 @@
                 args: ["--zone", "nature", "--zone-walk", "pond", "--time-of-day", "13", "--tier", "mobile-low",
                        "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes",
                        "--no-fog-volumes", "--footprints", "off"],
+            ),
+            // The ten presets (M6 Y6), one a scene: the nature zone from where the player arrives at 15:00, Desktop-High,
+            // each state settled by the tool (`--weather-state`) and its shares at its own targets (`--weather`), as an
+            // hour of it leaves them: its partial day, deck, fog and what falls, and the character's wetting (W9). The
+            // view's terrain and grass show none of the ground's shares yet (terrain stays dry, and cover is V5's).
+            // The probe grid, reflection probes and fog volumes pinned off, as `terrain-nature-*`'s, so the weather
+            // is what each shows. Metal only.
+            (
+                name: "weather-preset-clear",
+                ticks: 90,
+                args: ["--zone", "nature", "--time-of-day", "15", "--tier", "desktop-high", "--capture-frames", "32",
+                       "--ao", "off", "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes",
+                       "--weather-state", "clear", "--weather", "dry"],
+            ),
+            (
+                name: "weather-preset-overcast",
+                ticks: 90,
+                args: ["--zone", "nature", "--time-of-day", "15", "--tier", "desktop-high", "--capture-frames", "32",
+                       "--ao", "off", "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes",
+                       "--weather-state", "overcast", "--weather", "dry"],
+            ),
+            (
+                name: "weather-preset-drizzle",
+                ticks: 90,
+                args: ["--zone", "nature", "--time-of-day", "15", "--tier", "desktop-high", "--capture-frames", "32",
+                       "--ao", "off", "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes",
+                       "--weather-state", "drizzle", "--weather", "0.6,0.2"],
+            ),
+            (
+                name: "weather-preset-rain",
+                ticks: 90,
+                args: ["--zone", "nature", "--time-of-day", "15", "--tier", "desktop-high", "--capture-frames", "32",
+                       "--ao", "off", "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes",
+                       "--weather-state", "rain", "--weather", "1,0.6"],
+            ),
+            (
+                name: "weather-preset-storm",
+                ticks: 90,
+                args: ["--zone", "nature", "--time-of-day", "15", "--tier", "desktop-high", "--capture-frames", "32",
+                       "--ao", "off", "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes",
+                       "--weather-state", "storm", "--weather", "1,1"],
+            ),
+            (
+                name: "weather-preset-snow",
+                ticks: 90,
+                args: ["--zone", "nature", "--time-of-day", "15", "--tier", "desktop-high", "--capture-frames", "32",
+                       "--ao", "off", "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes",
+                       "--weather-state", "snow", "--weather", "0.2,0,0.8,0,0.2"],
+            ),
+            (
+                name: "weather-preset-blizzard",
+                ticks: 90,
+                args: ["--zone", "nature", "--time-of-day", "15", "--tier", "desktop-high", "--capture-frames", "32",
+                       "--ao", "off", "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes",
+                       "--weather-state", "blizzard", "--weather", "0.1,0,1,0,0.4"],
+            ),
+            (
+                name: "weather-preset-hail",
+                ticks: 90,
+                args: ["--zone", "nature", "--time-of-day", "15", "--tier", "desktop-high", "--capture-frames", "32",
+                       "--ao", "off", "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes",
+                       "--weather-state", "hail", "--weather", "0.7,0.3,0,0,0.3"],
+            ),
+            (
+                name: "weather-preset-sandstorm",
+                ticks: 90,
+                args: ["--zone", "nature", "--time-of-day", "15", "--tier", "desktop-high", "--capture-frames", "32",
+                       "--ao", "off", "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes",
+                       "--weather-state", "sandstorm", "--weather", "0,0,0,0.7,0"],
+            ),
+            (
+                name: "weather-preset-mist",
+                ticks: 90,
+                args: ["--zone", "nature", "--time-of-day", "15", "--tier", "desktop-high", "--capture-frames", "32",
+                       "--ao", "off", "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes",
+                       "--weather-state", "mist", "--weather", "0.3,0"],
             ),
         ],
     ),

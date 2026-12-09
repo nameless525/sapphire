@@ -5745,6 +5745,38 @@
                        "--ao", "off", "--capture-frames", "32", "--capture-step", "3", "--weather-state", "blizzard"],
                 ci_seconds: (lavapipe: 44.6, warp: 69.2),
             ),
+            // The grass ring (M6 W15a): north along the forest's east edge from the meadow, where `terrain-blend-*`
+            // stand, in the afternoon's lower light, the forest block's grass placed about the camera on the jobs
+            // pool out to the tier's ring (60, 45, 40 and 25 m), its blades shrinking into the ground over the
+            // ring's last 8 m ahead along the edge. Metal only.
+            (
+                name: "grass-ring-desktop-high",
+                ticks: 90,
+                args: ["--zone", "nature", "--zone-walk", "edge", "--time-of-day", "16", "--tier", "desktop-high",
+                       "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes",
+                       "--no-fog-volumes"],
+            ),
+            (
+                name: "grass-ring-desktop-low",
+                ticks: 90,
+                args: ["--zone", "nature", "--zone-walk", "edge", "--time-of-day", "16", "--tier", "desktop-low",
+                       "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes",
+                       "--no-fog-volumes"],
+            ),
+            (
+                name: "grass-ring-mobile-high",
+                ticks: 90,
+                args: ["--zone", "nature", "--zone-walk", "edge", "--time-of-day", "16", "--tier", "mobile-high",
+                       "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes",
+                       "--no-fog-volumes"],
+            ),
+            (
+                name: "grass-ring-mobile-low",
+                ticks: 90,
+                args: ["--zone", "nature", "--zone-walk", "edge", "--time-of-day", "16", "--tier", "mobile-low",
+                       "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes",
+                       "--no-fog-volumes"],
+            ),
         ],
     ),
 )

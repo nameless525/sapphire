@@ -298,6 +298,9 @@ pub(crate) struct Counted {
     /// Characters drawn under weather (M6 W9, `RenderStats::wet_characters`): wet, dusted with snow or by a
     /// waterline, instances counted as the renderer lists them.
     pub wet_characters: u32,
+    /// The sky's optics (M6 V11, `SkyStats`): how many drew on the frame, of the rainbow, the halo, the aurora and
+    /// a moon in a phase other than full (the sky's pipelines grow by four for the plainest sky with them).
+    pub sky_optics: u32,
     /// The water surface (M6 W3b, `RenderStats::water`): its draws from above and below, the main view's pixels
     /// the drawn bodies' bounds cover (an upper bound of what it shades), and its bodies' info textures' bytes.
     pub water_draws: u32,
@@ -552,6 +555,10 @@ impl Counted {
             wet_streaks: render.rain_surfaces.streaks,
             wet_shelter: render.rain_surfaces.shelter,
             wet_characters: render.wet_characters,
+            sky_optics: [render.sky.rainbow, render.sky.halo, render.sky.aurora, render.sky.moon_phase]
+                .into_iter()
+                .map(u32::from)
+                .sum(),
             effects_tested: render.vfx.effects_tested,
             effects_culled: render.vfx.effects_culled,
             effect_frames: u32::from(render.vfx.effects_tested > 0),
@@ -775,7 +782,7 @@ const GROUPS: [&str; 23] = [
 /// ragdolls' (M6 A10), powered reactions' among them (M6 A12), the far world's (M6 J7), the water's (M6 W3b, its waves
 /// M6 H1a, the sea's grid M6 H1b, running water M6 H3b), the foliage field's (M6 G2a) with the zone's cells on their
 /// way to it (M6 G2b) and its trees' casters (M6 G3), a zone's terrain's (M6 W13a) and the fog's volumes (M6 V2).
-pub(crate) static COUNT_ROWS: [CountRow; 279] = [
+pub(crate) static COUNT_ROWS: [CountRow; 280] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -1066,6 +1073,7 @@ pub(crate) static COUNT_ROWS: [CountRow; 279] = [
     row(SKY, "storm deck", |c| u64::from(c.storm_deck)),
     row(SKY, "storm cells", |c| u64::from(c.storm_cells)),
     row(SKY, "sky pipelines", |c| u64::from(c.sky_pipelines)),
+    row(SKY, "sky optics", |c| u64::from(c.sky_optics)),
     // Ragdolls (M6 A10): held against each tier's cap (spec §5.13: 4, 2, 2 and 1), refused past it, ended
     // after too long in the air, and their stepping's work.
     CountRow {

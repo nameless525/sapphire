@@ -231,6 +231,8 @@ pub(crate) struct ZoneLookPipelines {
     pub falls: bool,
     /// Its weather may storm: the sky's storm variants (M6 Y4).
     pub storms: bool,
+    /// Its weather or day may show the sky's optics (M6 V11): their variants.
+    pub optics: bool,
     /// It has water bodies with drawn surfaces (M6 W3b): the water's pipelines.
     pub water: bool,
     /// It has a sea drawn through the grid (M6 H1b): the grid's pipelines.
@@ -1359,6 +1361,9 @@ pub struct Content {
     /// The weather's storm sky draws; off, no zone declares the sky's storm variants (`--storm-sky off`, M6 Y4,
     /// with `Scene::set_storm_sky`).
     storm_sky: bool,
+    /// The sky's optics draw; off, no zone declares their variants (`--sky-optics off`, M6 V11, with
+    /// `Scene::set_sky_optics`).
+    sky_optics: bool,
     /// The meshes whose textures are held whole whatever the views read ([`Self::keep_textures_whole`]).
     whole_meshes: Vec<MeshHandle>,
     /// The streamer's pool a run set, over the tier's ([`Self::set_texture_pool`]).
@@ -1715,6 +1720,17 @@ impl Content {
         self.storm_sky
     }
 
+    /// Draws no sky optics from here on (`--sky-optics off`, M6 V11, beside `Scene::set_sky_optics`): no zone
+    /// declares their variants.
+    pub fn without_sky_optics(&mut self) {
+        self.sky_optics = false;
+    }
+
+    /// Whether the sky's optics draw ([`Self::without_sky_optics`]).
+    pub(crate) fn uses_sky_optics(&self) -> bool {
+        self.sky_optics
+    }
+
     /// What a character built from here moves by: the shipped document, unless a game said otherwise. A
     /// playable kind whose document names a motion of its own moves by that instead
     /// ([`Self::character_motion_of`]).
@@ -1926,6 +1942,7 @@ impl Content {
             precipitation: true,
             fog_volumes: true,
             storm_sky: true,
+            sky_optics: true,
             zone_prewarms: Vec::new(),
             zone_prewarm_time: std::time::Duration::ZERO,
             warm_up: WarmUpProgress::default(),
@@ -2756,6 +2773,7 @@ impl Content {
         let wet_surfaces = air.wet;
         let precipitation = self.precipitation && air.falls;
         let storm_sky = self.storm_sky && air.storms;
+        let sky_optics = self.sky_optics && air.optics;
         let sea = self.sea_to_draw(read.view()).map(|(_, draw)| draw);
         let water = self.water && !drawn_water(read.view()).is_empty() || sea == Some(SeaDraw::Plane);
         let ocean = sea == Some(SeaDraw::Grid);
@@ -2770,6 +2788,7 @@ impl Content {
             wet_surfaces,
             precipitation,
             storm_sky,
+            sky_optics,
             water,
             ocean,
             terrain,
@@ -2857,7 +2876,7 @@ impl Content {
                     (presentation.probes.as_ref().copied(), presentation.sky.as_ref().copied());
                 (probes, sky, reflections, air, foliage)
             });
-        let scene::WeatherReach { wet, falls, storms } = air;
+        let scene::WeatherReach { wet, falls, storms, optics } = air;
         // Each water body's drawn surface, and how it draws (M6 W3b); and its shape, for the twin (M6 H1a).
         let water: Vec<DrawnWater> =
             self.server.get(&zone).filter(|_| self.water).map_or_else(Vec::new, drawn_water);
@@ -2870,12 +2889,14 @@ impl Content {
         let (probe_grid, reflection_probes) = (probes.is_some(), reflections.is_some());
         let falls = falls && self.precipitation;
         let storms = storms && self.storm_sky;
+        let optics = optics && self.sky_optics;
         let look = ZoneLookPipelines {
             probe_grid,
             reflection_probes,
             wet,
             falls,
             storms,
+            optics,
             water: !water.is_empty() || matches!(sea, Some((_, SeaDraw::Plane))),
             ocean: matches!(sea, Some((_, SeaDraw::Grid))),
             terrain,
@@ -3256,6 +3277,7 @@ impl Content {
             wet,
             falls,
             storms,
+            optics,
             water,
             ocean,
             terrain,
@@ -3268,6 +3290,7 @@ impl Content {
             wet_surfaces: wet,
             precipitation: falls,
             storm_sky: storms,
+            sky_optics: optics,
             water,
             ocean,
             terrain,

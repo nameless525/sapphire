@@ -796,15 +796,15 @@ fn a_rainbow_comes_as_the_rain_ends() {
     let at = |seconds: f64| clock(seconds, DAY_SECONDS);
     let mut seconds = 11.0 * 900.0;
     system.resolve(at(seconds), Vec3::ZERO, None);
-    assert_eq!(system.rainbow(low_sun, 0.3).strength, 0.0, "pouring");
+    assert_eq!(system.rainbow(system.shares(), low_sun, 0.3).strength, 0.0, "pouring");
     while seconds < 12.0 * 900.0 + 60.0 {
         seconds += 0.5;
         system.resolve(at(seconds), Vec3::ZERO, None);
     }
-    let bow = system.rainbow(low_sun, 0.3);
+    let bow = system.rainbow(system.shares(), low_sun, 0.3);
     assert!(bow.strength > 0.9, "{bow:?}");
     assert!((bow.antisolar + low_sun.normalize()).length() < 1e-6);
-    assert_eq!(system.rainbow(low_sun, 0.95).strength, 0.0, "overcast hides the sun");
+    assert_eq!(system.rainbow(system.shares(), low_sun, 0.95).strength, 0.0, "overcast hides the sun");
 }
 
 /// A tool's scrub arrives at each hour (M6 Y8): the blend [`WeatherPlan::played`] gives there is the one a day

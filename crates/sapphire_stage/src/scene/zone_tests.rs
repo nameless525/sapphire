@@ -1446,6 +1446,31 @@ fn a_trip_brings_the_look_of_the_zone_it_arrives_in() {
     assert!(again.sky_material.is_some());
 }
 
+/// A trip keeps the tool's moon in its phase (`--moon-phase`, M6 V11; V11's review): the coming zone's day keys
+/// none, yet the trip declares the sky's optics variants for it, so its first frames under the crescent build none.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_trip_declares_the_optics_of_the_tools_moon() {
+    let settings = small_settings();
+    let looks = [RoomLook::default(), RoomLook::default()];
+    let mut walk = Walk::dressed_rooms(SMALL, &looks, no_limits());
+    walk.look_from(Vec3::new(16.0, 0.0, 16.0));
+    // Midnight, the shipped day's moon high.
+    walk.scene.time_of_day_mut().clock_mut().set_hours(0.0);
+    walk.scene.set_moon_phase(Some(MoonPhase(0.3)));
+    // The stage draws no optics while the zone comes, as the app's warm of the scene would own them: what draws
+    // on arrival is the trip's to declare.
+    walk.scene.set_sky_optics(false);
+    let first_uses = walk.renderer.stats().pipelines.first_use_builds;
+    walk.trip(0, settings);
+    walk.scene.set_sky_optics(true);
+    walk.frame();
+    walk.frame();
+    assert!(walk.renderer.stats().sky.moon_phase, "the crescent draws through the optics' variants");
+    let built = walk.renderer.stats().pipelines.first_use_builds - first_uses;
+    assert_eq!(built, 0, "the tool's moon's optics built as the zone came");
+}
+
 /// A trip into a zone with no weather of its own declares the wet surfaces (M6 Y2) when the weather it keeps may
 /// wet it: the stage's own plan, which a zone naming none gives back, and a story flag's override, which a trip
 /// keeps; the rain (M6 W6) when it may fall, and the sky's storm variants (M6 Y4) when it may storm. Either way no

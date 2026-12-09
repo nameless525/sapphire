@@ -83,6 +83,8 @@ Common options:
   --precipitation on|off    Whether the weather's rain and snow fall (on), the frame before them with off
   --storm-sky on|off        Whether the weather's storm sky draws (on), the plain sky with off
   --wet-characters on|off   Whether the weather wets and dusts the characters (on), or every one dry (off)
+  --sky-optics on|off       Whether the sky's rainbow, halo, aurora and moon phase draw (on), the plain sky with off
+  --moon-phase <0..1>       The moon's phase in place of the day's: its cycle's share from full (0.5 new)
   --replay <file>           Play a recorded simulation
   --record <file>           Record a simulation
   --scenario <name>         Scenario for a recording or fight
@@ -627,6 +629,14 @@ pub(crate) struct Options {
     /// itself stays compiled in; `--measure-no-wet-characters` (dev) compiles it out
     /// (`CharacterSwitches::no_wet_characters`), which the `wet-characters` probe's `off` arms add.
     pub wet_characters: Option<bool>,
+    /// `--sky-optics on|off`: whether the sky's optics draw (M6 V11, `Scene::set_sky_optics`): the rainbow, the
+    /// halo, the aurora and the moon's phase. On unless it says off: off draws the sky through its plain variants
+    /// with a full moon, which older scenes whose air or day would show one pin and the `aurora-night` probe
+    /// prices them against. Not `dev`-gated, so a shipped golden can pin it.
+    pub sky_optics: Option<bool>,
+    /// `--moon-phase <0..1>`: the moon's phase in place of the day's (M6 V11, `Scene::set_moon_phase`), the share
+    /// of its cycle from full: a quarter waning, a half new, three quarters waxing.
+    pub moon_phase: Option<f32>,
     /// `--spring-turns <n>`: the character takes turns with `n - 1` others, as a party member off the field
     /// does, in the tier's rotation (M5 C2), to see a waiting character's chains. Needs `--clip` or `--graph`.
     pub spring_turns: Option<u32>,
@@ -1187,6 +1197,7 @@ impl Options {
         scene.set_plain_sky(self.plain_sky);
         scene.set_weather(self.weather);
         scene.set_sea(self.sea);
+        scene.set_moon_phase(self.moon_phase.map(sapphire_render::MoonPhase));
         if let Some(state) = &self.weather_state {
             let blend = state.blend(scene.weather_system().document())?;
             scene.set_weather_state(Some(blend)).map_err(|error| format!("--weather-state: {error}"))?;
@@ -1358,6 +1369,9 @@ impl Options {
         }
         if self.storm_sky == Some(false) {
             content.without_storm_sky();
+        }
+        if self.sky_optics == Some(false) {
+            content.without_sky_optics();
         }
         if self.no_water {
             content.without_water();
@@ -2078,6 +2092,20 @@ impl Options {
                         other => return Err(format!("--wet-characters expects on or off, got {other:?}")),
                     };
                     options.wet_characters = Some(on);
+                }
+                "--sky-optics" => {
+                    options.sky_optics = Some(match value("--sky-optics")?.as_str() {
+                        "on" => true,
+                        "off" => false,
+                        other => return Err(format!("--sky-optics expects on or off, got {other:?}")),
+                    });
+                }
+                "--moon-phase" => {
+                    let raw = value("--moon-phase")?;
+                    let phase = raw.parse::<f32>().ok().filter(|phase| (0.0..=1.0).contains(phase));
+                    options.moon_phase = Some(phase.ok_or_else(|| {
+                        format!("--moon-phase expects a share of the cycle, 0 to 1, got {raw:?}")
+                    })?);
                 }
                 "--spring-turns" => {
                     let raw = value("--spring-turns")?;
@@ -4633,6 +4661,12 @@ mod tests {
         assert!(
             parse(&[&bench[..], &["--wet-characters", "damp"]].concat()).unwrap_err().contains("on or off")
         );
+        // The sky's optics (M6 V11): on unless it says off; the moon's phase a share of its cycle.
+        assert_eq!((parse(&bench).unwrap().0.sky_optics, parse(&bench).unwrap().0.moon_phase), (None, None));
+        let off = parse(&[&bench[..], &["--sky-optics", "off", "--moon-phase", "0.8"]].concat()).unwrap().0;
+        assert_eq!((off.sky_optics, off.moon_phase), (Some(false), Some(0.8)));
+        assert!(parse(&[&bench[..], &["--sky-optics", "dim"]].concat()).unwrap_err().contains("on or off"));
+        assert!(parse(&[&bench[..], &["--moon-phase", "1.5"]].concat()).unwrap_err().contains("0 to 1"));
         let mounts = parse(&[
             "--zone",
             "district",

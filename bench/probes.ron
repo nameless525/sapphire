@@ -1883,6 +1883,27 @@
                     "carried lights drawn", "lights"],
                 settles: ["V3"],
             ),
+            // V11: the aurora's price (`--sky-optics on|off`; off draws the sky through its plain variants with a full
+            // moon, the frame before the optics exactly), on every tier: the nature walk's first half at night under the
+            // shipped `aurora` state (its curtains toward +Z, three bands on the desktops, two on Mobile-High, one on
+            // Mobile-Low) with a crescent moon. The sky draws in the main pass, so its row is `gpu main`. The kill line
+            // (V11's row): the aurora over 0.15 ms on Desktop-High, read as `gpu main` on against off (spec §3.3's row:
+            // 0.15, 0.15, 0.12 and 0.05 ms). `Q_COUNTS=1` walks read `sky optics` (2 a frame: the aurora and the
+            // moon's phase) and `sky pipelines`.
+            (
+                name: "aurora-night",
+                about: "the nature walk's first half on an aurora night with a crescent moon, the sky's optics drawn or not",
+                args: [
+                    "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "23", "--no-hot-reload", "--live-link",
+                    "off", "--weather-state", "aurora", "--moon-phase", "0.62",
+                ],
+                frames: Count(3800),
+                read: [Cpu, Gpu, Counts],
+                variants: [(name: "on", args: []), (name: "off", args: ["--sky-optics", "off"])],
+                trace: true,
+                rows: ["cpu frame", "gpu frame", "gpu main", "sky optics", "sky pipelines"],
+                settles: ["V11"],
+            ),
         ],
     ),
 )

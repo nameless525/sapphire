@@ -115,9 +115,9 @@ use sapphire_render::color_vision::COLOR_VISION;
 use sapphire_render::quality::TierId;
 use sapphire_render::{
     CharacterBody, CharacterDetail, CharacterFace, CharacterInstance, FaceExpression, Fog, FogLift,
-    FramePacket, HeadBasis, MaterialDrive, MaterialHandle, MeshHandle, PipelineInventory, PostVariants,
-    RenderSettings, Renderer, ShadowRole, SkyLayers, StormSky, ViewData, Weather, Wind, WindField,
-    WindVolume,
+    FramePacket, HeadBasis, MaterialDrive, MaterialHandle, MeshHandle, MoonPhase, PipelineInventory,
+    PostVariants, RenderSettings, Renderer, ShadowRole, SkyLayers, SkyOptics, StormSky, ViewData, Weather,
+    Wind, WindField, WindVolume,
 };
 #[cfg(feature = "samples")]
 use sapphire_render::{LightKind, LocalLight};
@@ -774,6 +774,11 @@ pub struct Scene {
     /// Whether the weather's storm sky draws (`--storm-sky`, M6 Y4, dev builds): off, its deck and cells don't,
     /// the frame drawing through the sky's plain variants, the arm a probe prices them against.
     storm_sky_on: bool,
+    /// Whether the sky's optics draw (`--sky-optics`, M6 V11): off, no rainbow, halo or aurora and a full moon,
+    /// the frame drawing through the sky's plain variants, the arm a probe prices them against.
+    sky_optics_on: bool,
+    /// The moon's phase in place of the day's (`--moon-phase`, M6 V11), for captures and benches.
+    moon_phase: Option<MoonPhase>,
     /// The zone's shelter tiles about the camera, laid into the map the frame's rain and snow stop at (M6 W6).
     shelter: shelter::ShelterWindow,
     /// Whether a dev arm lays the shipped stateless motes (`drift_motes`) in the world's own effects about the
@@ -1015,6 +1020,8 @@ impl Scene {
             world_effects_on: true,
             precipitation_on: true,
             storm_sky_on: true,
+            sky_optics_on: true,
+            moon_phase: None,
             shelter: shelter::ShelterWindow::default(),
             stateless_motes: false,
             motes: Vec::new(),
@@ -3383,6 +3390,33 @@ impl Scene {
         self.storm_sky_on && self.weather_system.may_storm()
     }
 
+    /// Draws the sky's optics, or none (`--sky-optics off`, M6 V11): off, the frame carries no rainbow, halo or
+    /// aurora and a full moon, and declares no optics variant, the sky as it drew before them.
+    pub fn set_sky_optics(&mut self, on: bool) {
+        self.sky_optics_on = on;
+    }
+
+    /// Draws the moon in `phase` whatever the day keys (`--moon-phase`, M6 V11), or the day's again with `None`.
+    pub fn set_moon_phase(&mut self, phase: Option<MoonPhase>) {
+        self.moon_phase = phase;
+    }
+
+    /// Whether the sky's optics may draw in this scene's frames (M6 V11), and they're on: a rainbow where its
+    /// frames may go wet ([`Self::may_be_wet`]), a halo or an aurora where the weather's tool, override, cutscene
+    /// or plan may show a state with one, or a moon that isn't full where the tool keys one, else the day or a
+    /// look volume (as [`Self::may_be_wet`] reads them). What it declares the sky's optics variants by.
+    pub fn may_show_optics(&self) -> bool {
+        let keyed = || {
+            let time_of_day = self.time_of_day();
+            time_of_day.timeline().keys_a_moon_phase()
+                || time_of_day.volumes().any(|(_, volume)| volume.timeline.keys_a_moon_phase())
+        };
+        let moon = self.moon_phase.map_or_else(keyed, |phase| !phase.is_full());
+        self.sky_optics_on
+            && !self.plain_sky
+            && (self.may_be_wet() || self.weather_system.may_show_halo_or_aurora() || moon)
+    }
+
     /// What this scene and `show` may draw through that no pack's table can say (M3 K1): the post variants of the
     /// screen effects it may push, its effects if it plays any, its sky, its characters' fades if they fade or
     /// dissolve (M5 L11: a dissolve draws through the fades' pipelines), its debug lines if it draws any, its wet
@@ -3416,6 +3450,7 @@ impl Scene {
             precipitation: self.may_precipitate(),
             fog_volumes: !self.zone_air.fog_volumes.is_empty(),
             storm_sky: self.may_storm(),
+            sky_optics: self.may_show_optics(),
             ..PipelineInventory::default()
         };
         self.zone_air.effects.declare(&mut inventory);
@@ -3540,6 +3575,7 @@ impl Scene {
         let world_effects = self.world_effects_on.then_some(&mut *self.world_effects);
         let precipitation_on = self.precipitation_on;
         let storm_sky_on = self.storm_sky_on;
+        let (sky_optics_on, moon_phase) = (self.sky_optics_on && !plain_sky, self.moon_phase);
         let shelter = self.shelter.map().cloned();
         // What falls on the characters (M6 W9): the layers drawn, none with them off.
         let mut falling = soaking::Falling::default();
@@ -3678,6 +3714,20 @@ impl Scene {
                 let hours = time_of_day.clock().hours(alpha);
                 packet.storm = StormSky::new(weather_frame.deck, seed, hours, wind);
                 packet.storm.light(probe, lightning.flashes());
+            }
+            // The sky's optics (M6 V11): a rainbow where the streets the frame draws are wet under a low sun that
+            // the clouds and the deck let through, the weather's halo and aurora, and the tool's moon phase over the
+            // day's; none, and a full moon, with them off.
+            if sky_optics_on {
+                if let Some(phase) = moon_phase {
+                    packet.sky_layers.moon_phase = phase;
+                }
+                let toward_sun = -packet.celestial.sun.direction;
+                let cover = packet.sky_layers.clouds.coverage.max(packet.storm.deck.cover);
+                let rainbow = weather_system.rainbow(packet.weather, toward_sun, cover);
+                packet.sky_optics = SkyOptics::new(rainbow, weather_frame.environment, toward_sun);
+            } else {
+                packet.sky_layers.moon_phase = MoonPhase::FULL;
             }
             // What falls (M6 W6): the weather's layers as resolved, and how much the rain rings puddles (M6 W7),
             // none with them off.
@@ -4239,6 +4289,49 @@ mod tests {
             assert_eq!(scene.spring_quality, SpringQuality::DESKTOP_HIGH, "{tier:?}");
         }
         assert_ne!(world_budget(TierId::MobileLow), world_budget(TierId::DesktopHigh));
+    }
+
+    /// The sky's optics' declaration (M6 V11): their variants are declared while the weather may show a rainbow
+    /// (its frames may go wet), a halo or an aurora, by the tool's blend, an override or the plan, or the moon is
+    /// in a phase, by the tool, the day or a look volume; and not with `--sky-optics off`, even under a plan that
+    /// shows them.
+    #[test]
+    fn the_sky_optics_are_declared_while_the_air_or_the_moon_may_show_them() {
+        use sapphire_world::tod::weather::WeatherBlend;
+        use sapphire_world::weather::WeatherOverride;
+        let shipped = sapphire_world::weather::default_weather();
+        let state = |name: &str| shipped.state(name).expect("shipped");
+        let declared = |scene: &Scene| scene.declared_pipelines(&()).sky_optics;
+        let mut scene = scene();
+        scene.set_weather_plan(Arc::clone(&shipped), Some(WeatherPlan::always(state("clear"))));
+        assert!(!declared(&scene), "a clear plan shows none");
+        scene.weather_system_mut().set_tool(Some(WeatherBlend::settled(state("veil")))).expect("a state");
+        assert!(declared(&scene), "the tool's halo");
+        scene.weather_system_mut().set_tool(None).expect("none");
+        let held = WeatherOverride { state: state("aurora"), seconds: None };
+        scene.weather_system_mut().set_override(Some(held)).expect("a state");
+        assert!(declared(&scene), "an override's aurora");
+        scene.weather_system_mut().set_override(None).expect("none");
+        assert!(!declared(&scene));
+        scene.set_weather_plan(Arc::clone(&shipped), Some(WeatherPlan::always(state("rain"))));
+        assert!(declared(&scene), "a rainbow after the rain");
+        scene.set_sky_optics(false);
+        assert!(!declared(&scene), "off, even under a plan that shows them");
+        scene.set_sky_optics(true);
+        scene.set_weather_plan(Arc::clone(&shipped), Some(WeatherPlan::always(state("clear"))));
+        scene.set_moon_phase(Some(MoonPhase(0.4)));
+        assert!(declared(&scene), "a moon in its phase");
+        scene.set_moon_phase(Some(MoonPhase::FULL));
+        assert!(!declared(&scene), "a full moon draws as it always did");
+        // A look volume keying a phase declares them, as its keyed weather wets.
+        use sapphire_world::tod::{TodKey, TodVolume, VolumeShape};
+        scene.set_moon_phase(None);
+        assert!(!declared(&scene));
+        let look =
+            tod::TodTimeline::new(vec![TodKey { time: 0.0, moon_phase: Some(0.3), ..TodKey::default() }]);
+        let everywhere = VolumeShape::Sphere { center: Vec3::ZERO, radius: 1.0e4 };
+        scene.time_of_day_mut().add_volume(TodVolume::new(everywhere, Arc::new(look.expect("valid"))));
+        assert!(declared(&scene), "a volume's crescent");
     }
 
     /// The look-dev town's weather (M6 Y8): a look with weather puts its library, its blend as the tool's and its

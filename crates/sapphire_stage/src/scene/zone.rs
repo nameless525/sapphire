@@ -369,6 +369,7 @@ impl NextZone {
                 let (reflects, grids) = (content.reflects_probes(), content.uses_probe_grids());
                 let falls = content.uses_precipitation();
                 let storms_on = content.uses_storm_sky();
+                let optics_on = content.uses_sky_optics();
                 let draws_water = content.draws_water();
                 let draws_fog_volumes = content.draws_fog_volumes();
                 let content_sea = content.sea_draw().filter(|_| draws_water);
@@ -402,6 +403,13 @@ impl NextZone {
                 let plan_storms =
                     matches!(&parsed, Ok(ParsedLook { weather: Some(setup), .. }) if setup.may_storm());
                 let storm_sky = storms_on && (plan_storms || carried.storms);
+                // Its sky's optics (M6 V11): a rainbow where it may go wet, a halo or an aurora a state its plan
+                // may show or the weather the trip keeps draws, or a moon its day or a look volume keys in a phase.
+                let plan_optics = matches!(&parsed, Ok(ParsedLook { weather: Some(setup), .. }) if setup.may_show_halo_or_aurora());
+                let day_moon = matches!(&parsed, Ok(look) if look.day.as_ref().is_some_and(TodTimeline::keys_a_moon_phase)
+                    || look.volumes.iter().any(|volume| volume.timeline.keys_a_moon_phase()));
+                let sky_optics =
+                    optics_on && (wet || carried.wet || plan_optics || carried.optics || day_moon);
                 // And its placed effects' (M6 N9), as unsaid.
                 // And terrain's (M6 W13a), for a zone whose ground it draws.
                 let terrain = ground == ZoneGround::Terrain && presentation.terrain.is_some();
@@ -411,6 +419,7 @@ impl NextZone {
                     wet_surfaces: wet,
                     precipitation,
                     storm_sky,
+                    sky_optics,
                     water: !water.is_empty() || matches!(sea, Some((_, SeaDraw::Plane))),
                     ocean: matches!(sea, Some((_, SeaDraw::Grid))),
                     terrain,
@@ -766,6 +775,8 @@ pub(crate) struct Carried {
     pub falls: bool,
     /// Its storm deck may draw (M6 Y4).
     pub storms: bool,
+    /// A halo or an aurora may draw, or the tool's moon is in a phase (M6 V11).
+    pub optics: bool,
 }
 
 /// Which of the weather's questions a trip asks of the plan it keeps (`Carried`).
@@ -774,6 +785,7 @@ enum Air {
     Wet,
     Falls,
     Storms,
+    Optics,
 }
 
 /// What a zone's weather may bring to its frames (M6 W6, Y4), read from its plan once: what a load or a trip
@@ -788,6 +800,9 @@ pub(crate) struct WeatherReach {
     pub falls: bool,
     /// Its sky may storm (M6 Y4): a state its plan may show draws a storm deck (`PipelineInventory::storm_sky`).
     pub storms: bool,
+    /// Its sky may show its optics (M6 V11): a rainbow where it may go wet, a halo or an aurora a state its plan
+    /// may show draws, or a moon its day or a look volume keys in a phase (`PipelineInventory::sky_optics`).
+    pub optics: bool,
 }
 
 /// What a zone's weather may bring ([`WeatherReach`]): a load's or a boot's, which parses its plan, day and looks on a
@@ -798,30 +813,41 @@ pub(crate) fn weather_reach(presentation: &ArchivedZonePresentation) -> WeatherR
         WeatherSetup::read(&plan.to_native()).ok()
     });
     let asks = |ask: fn(&WeatherSetup) -> bool| setup.as_ref().is_some_and(ask);
+    // The day, parsed once if a question needs it.
+    let day = std::cell::OnceCell::new();
+    let day = || {
+        day.get_or_init(|| {
+            presentation.day.as_ref().and_then(|text| {
+                sapphire_core::frame_loads::count(sapphire_core::frame_loads::LoadWork::Build);
+                TodTimeline::from_ron(text.as_str()).ok()
+            })
+        })
+        .as_ref()
+    };
+    // Its atmosphere volumes' looks, parsed once if a question needs them, as the day.
+    let looks = std::cell::OnceCell::new();
+    let looks = |ask: fn(&TodTimeline) -> bool| {
+        let parsed: &Vec<TodTimeline> = looks.get_or_init(|| {
+            let texts = &presentation.atmosphere.looks;
+            if !texts.is_empty() {
+                sapphire_core::frame_loads::count(sapphire_core::frame_loads::LoadWork::Build);
+            }
+            texts.iter().filter_map(|text| TodTimeline::from_ron(text.as_str()).ok()).collect()
+        });
+        parsed.iter().any(ask)
+    };
+    let wet = own_weather_wets(presentation, || asks(WeatherSetup::may_be_wet))
+        || day().is_some_and(TodTimeline::may_be_wet)
+        || looks(TodTimeline::may_be_wet);
     WeatherReach {
-        wet: may_be_wet(presentation, || asks(WeatherSetup::may_be_wet)),
+        wet,
         falls: asks(WeatherSetup::may_precipitate),
         storms: asks(WeatherSetup::may_storm),
+        optics: wet
+            || asks(WeatherSetup::may_show_halo_or_aurora)
+            || day().is_some_and(TodTimeline::keys_a_moon_phase)
+            || looks(TodTimeline::keys_a_moon_phase),
     }
-}
-
-/// Whether a zone's frames may draw wet ([`WeatherReach::wet`]), `plan` saying whether a state its plan may show wets.
-fn may_be_wet(presentation: &ArchivedZonePresentation, plan: impl FnOnce() -> bool) -> bool {
-    let day = || {
-        let day = presentation.day.as_ref().map(|text| {
-            sapphire_core::frame_loads::count(sapphire_core::frame_loads::LoadWork::Build);
-            TodTimeline::from_ron(text.as_str())
-        });
-        day.is_some_and(|day| day.is_ok_and(|day| day.may_be_wet()))
-    };
-    let looks = || {
-        let looks = &presentation.atmosphere.looks;
-        if !looks.is_empty() {
-            sapphire_core::frame_loads::count(sapphire_core::frame_loads::LoadWork::Build);
-        }
-        looks.iter().any(|text| TodTimeline::from_ron(text.as_str()).is_ok_and(|look| look.may_be_wet()))
-    };
-    own_weather_wets(presentation, plan) || day() || looks()
 }
 
 /// What a zone's placed effects draw through (M6 N9), by the effects of the world's library they name: the effects'
@@ -1736,12 +1762,15 @@ impl Scene {
         let tool_weather = self.weather.is_some();
         // What a trip keeps of the weather (M6 Y2): an override, and the stage's own plan for a zone naming none.
         let (own, system) = (&self.zone_air.own, &self.weather_system);
+        // The tool's moon (`--moon-phase`, M6 V11) whatever the zone's day keys, as `may_show_optics` counts it.
+        let tool_moon = self.moon_phase.is_some_and(|phase| !phase.is_full());
         let carried = |names_a_plan: bool| {
             let own_plan = |read: Air| {
                 let reads = |plan: &WeatherPlan, document: &WeatherDocument| match read {
                     Air::Wet => plan.may_be_wet(document),
                     Air::Falls => plan.may_precipitate(document),
                     Air::Storms => plan.may_storm(document),
+                    Air::Optics => plan.may_show_halo_or_aurora(document),
                 };
                 !names_a_plan
                     && match own {
@@ -1753,6 +1782,10 @@ impl Scene {
                 wet: system.override_wets() || own_plan(Air::Wet),
                 falls: system.override_falls() || system.tool_falls() || own_plan(Air::Falls),
                 storms: system.override_storms() || system.tool_storms() || own_plan(Air::Storms),
+                optics: tool_moon
+                    || system.override_halo_or_aurora()
+                    || system.tool_halo_or_aurora()
+                    || own_plan(Air::Optics),
             }
         };
         let library = self.world_effects.library();

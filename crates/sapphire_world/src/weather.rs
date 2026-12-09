@@ -884,10 +884,12 @@ impl WeatherSystem {
     }
 
     /// Whether the last resolve's air and light allow a rainbow (M6 Y2, [`Rainbow::condition`]), and where:
-    /// the shares' wetness and the frame's rain, under a sun `toward_sun` (a direction toward it) and clouds
-    /// covering `coverage` of the sky, both as time of day resolved them this frame. For the sky (V11).
-    pub fn rainbow(&self, toward_sun: Vec3, coverage: f32) -> Rainbow {
-        Rainbow::condition(self.shares.now, self.frame.rain(), toward_sun, coverage)
+    /// `drawn`'s wetness and the frame's rain, under a sun `toward_sun` (a direction toward it) and clouds
+    /// covering `coverage` of the sky, both as time of day resolved them this frame. For the sky (M6 V11), which
+    /// passes the weather the frame draws: the shares where a plan leads, with what volumes, a cutscene or a tool
+    /// lay over them, so a bow stands over the wet streets the frame shows.
+    pub fn rainbow(&self, drawn: Weather, toward_sun: Vec3, coverage: f32) -> Rainbow {
+        Rainbow::condition(drawn, self.frame.rain(), toward_sun, coverage)
     }
 
     /// Seconds a change from `from` to `to` takes: the override's own if it is the override's state, or the

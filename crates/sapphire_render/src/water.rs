@@ -1321,9 +1321,9 @@ impl Water {
             })
         });
         let mut constants = settings.constants(maker.prepass).to_vec();
-        constants.extend(maker.shadows.into_iter().flatten());
+        constants.extend(maker.shadows.iter().flatten().copied());
         let mut grid_constants = settings.grid_constants(maker.prepass).to_vec();
-        grid_constants.extend(maker.shadows.into_iter().flatten());
+        grid_constants.extend(maker.shadows.iter().flatten().copied());
         // Screen-space reflections (M6 W10): the surface reads the trace, from the rest depth's pipeline's layout.
         // The characters mirrored in water (M6 W11): the surface reads the mirror, on a renderer that doesn't trace.
         if maker.mirrors {

@@ -632,7 +632,7 @@ fn cast_shadow_at(position: vec3<f32>, normal: vec3<f32>, character: u32) -> f32
 // slot taken, so a character alone draws as before. It goes into the light split as occlusion,
 // with the cascades', so another character's shadow lands in the receiver's authored shadow tones.
 fn received_visibility(position: vec3<f32>, normal: vec3<f32>, character: u32) -> f32 {
-    if !SHADOWS {
+    if !SHADOWS || MEASURE_NO_SHADOW_RECEIVING {
         return 1.0;
     }
     let received = characters[character].shadow.received;

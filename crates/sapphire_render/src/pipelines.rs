@@ -25,7 +25,7 @@ use crate::foliage::{self, FoliageSettings};
 use crate::gpu_types::{Dequantize, DrawData, FrameUniforms, InstanceData, ViewUniforms};
 use crate::grass_trail::TrailRead;
 use crate::lights::{GpuLight, capsule_bins};
-use crate::measure::CharacterSwitches;
+use crate::measure::{CharacterSwitches, ShadowSwitches};
 use crate::pipeline_builds::{PipelineBuilds, PipelineFamily};
 use crate::shader_builds::{Cancel, Step};
 use crate::shaders::{self, BuildOn, Precision, ProbeRead, Program, ShaderSources};
@@ -3273,7 +3273,7 @@ impl Pipelines {
         (foliage, wind): (FoliageSettings, WindSettings),
         builds: &PipelineBuilds,
         sources: &ShaderSources,
-        shadows: Option<&ShadowSettings>,
+        shadows: Option<(&ShadowSettings, &ShadowSwitches)>,
         (card_depth_fade, velocity, scene_prepass, equal_depth, shares_characters, screen_reflections): (
             bool,
             bool,
@@ -3371,8 +3371,8 @@ impl Pipelines {
             wind,
             foliage_caster_layout,
             builds: builds.clone(),
-            shadows: shadows.map(ShadowSettings::constants),
-            clouds: shadows.is_some_and(|shadows| shadows.clouds),
+            shadows: shadows.map(|(shadows, switches)| shadows.constants(switches)),
+            clouds: shadows.is_some_and(|(shadows, _)| shadows.clouds),
             card_depth_fade,
             velocity,
             ambient,
@@ -3996,6 +3996,7 @@ impl Pipelines {
     pub(crate) fn casts_clouds(&self) -> bool {
         self.target
             .shadows
+            .as_ref()
             .is_some_and(|constants| constants.contains(&(shadow::override_constant::CLOUDS, 1.0)))
     }
 

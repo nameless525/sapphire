@@ -203,6 +203,61 @@ impl CharacterSwitches {
     }
 }
 
+/// The measurement switches for the sun's shadow receiving (M6 S3; m6-plan's S3 row), in B6's form: each a
+/// pipeline-overridable constant (`MEASURE_*` in `frame.wgsl`) at its shipping value unless set, passed with the
+/// receivers' shadow constants to every pipeline that takes them (the environment's, foliage's, terrain's,
+/// water's, the anime character family's and the outlines'), and none passed at the default. A hidden settings
+/// field ([`RenderSettings::shadow_switches`](crate::RenderSettings::shadow_switches)) only a dev sandbox's flags
+/// set, never a tier. The face pass keeps its own constants: the head's shadow is the shadows' pass, not the
+/// main one's receiving.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ShadowSwitches {
+    /// Receivers read 1 for the key light's cast shadow, the cascades', the other characters' maps and
+    /// capsules alike, while every map still draws and binds: what receiving costs apart from drawing.
+    pub no_receiving: bool,
+    /// The cascades read in one hardware-filtered compare tap (`cascade_visibility_once`, an outline's line's
+    /// read since M6 P2) in place of the tent and the blend into the next: what the taps cost apart from the
+    /// rest of the shadows' code.
+    pub one_tap: bool,
+    /// Count the cascade lookups by path (`MEASURE_SHADOW_PATHS`): the environment's and foliage's opaque
+    /// pixels carry their lookups' path in scene colour's alpha, which the measurement counters count into
+    /// [`MeasuredPixels`]'s `shadow_lookups_*`. A counted run's, never a timed one's; apart from the probe
+    /// grid's paths, which ride the same alpha and come first where both are asked.
+    pub paths: bool,
+}
+
+/// The shadow switches' constants' names (`frame.wgsl`).
+pub(crate) mod shadow_constant {
+    pub const NO_RECEIVING: &str = "MEASURE_NO_SHADOW_RECEIVING";
+    pub const ONE_TAP: &str = "MEASURE_ONE_SHADOW_TAP";
+    pub const PATHS: &str = "MEASURE_SHADOW_PATHS";
+
+    /// Every one, in the order [`super::ShadowSwitches::constants`] gives them.
+    #[cfg(test)]
+    pub const ALL: [&str; 3] = [NO_RECEIVING, ONE_TAP, PATHS];
+}
+
+impl ShadowSwitches {
+    /// The shipping receivers: every switch off.
+    pub const SHIPPING: Self = Self { no_receiving: false, one_tap: false, paths: false };
+
+    /// Whether every switch is off.
+    pub fn is_shipping(&self) -> bool {
+        *self == Self::SHIPPING
+    }
+
+    /// The constants of the switches that are on; none at the default, so every receiver is built exactly
+    /// as without them.
+    pub(crate) fn constants(&self) -> Vec<(&'static str, f64)> {
+        use shadow_constant as name;
+        [(name::NO_RECEIVING, self.no_receiving), (name::ONE_TAP, self.one_tap), (name::PATHS, self.paths)]
+            .into_iter()
+            .filter(|&(_, on)| on)
+            .map(|(name, _)| (name, 1.0))
+            .collect()
+    }
+}
+
 /// What the character pixel's counters counted in one frame (M6 B6;
 /// [`RenderSettings::measure_pixels`](crate::RenderSettings::measure_pixels)), read back a few frames late.
 /// All zero, at frame 0, before the first reading and wherever the counters aren't built.
@@ -234,6 +289,15 @@ pub struct MeasuredPixels {
     /// ... and a point past the grid's box or in an empty brick, read whole for a weight of 0: the grid speaks
     /// for nothing there.
     pub probe_lookups_outside: u32,
+    /// The main view's pixels whose opaque environment or foliage surface carries its cascade lookups' path
+    /// (M6 S3, [`ShadowSwitches::paths`]): none, past the cascades' reach ...
+    pub shadow_lookups_none: u32,
+    /// ... every lookup classified exactly lit by its cascade's bounds ...
+    pub shadow_lookups_lit: u32,
+    /// ... classified, one at least exactly shadowed ...
+    pub shadow_lookups_shadowed: u32,
+    /// ... and one at least filtered by the tent: all of them where receivers don't classify.
+    pub shadow_lookups_filtered: u32,
 }
 
 /// `MeasureUniforms` in `measure.wgsl`.
@@ -259,7 +323,7 @@ impl MeasurePipelines {
 }
 
 /// The counters `measure.wgsl` adds into.
-const COUNTERS: usize = 9;
+const COUNTERS: usize = 13;
 const COUNTER_BYTES: u64 = (COUNTERS * size_of::<u32>()) as u64;
 /// Readbacks in flight at most; a frame finding none free goes uncounted.
 const READBACKS: usize = 3;
@@ -452,6 +516,10 @@ impl PixelCounter {
                         walled,
                         edge,
                         outside,
+                        shadow_none,
+                        shadow_lit,
+                        shadow_shadowed,
+                        shadow_filtered,
                     ] = counts;
                     self.latest = MeasuredPixels {
                         frame: readback.frame,
@@ -464,6 +532,10 @@ impl PixelCounter {
                         probe_lookups_walled: walled,
                         probe_lookups_edge: edge,
                         probe_lookups_outside: outside,
+                        shadow_lookups_none: shadow_none,
+                        shadow_lookups_lit: shadow_lit,
+                        shadow_lookups_shadowed: shadow_shadowed,
+                        shadow_lookups_filtered: shadow_filtered,
                     };
                 }
             }
@@ -625,6 +697,45 @@ mod tests {
         for tier in table.tiers() {
             let settings = tier.render_settings();
             assert!(settings.character_switches.is_shipping(), "{:?}", tier.id);
+            assert!(settings.shadow_switches.is_shipping(), "{:?}", tier.id);
+        }
+    }
+
+    /// The shadow switches (M6 S3): none passed at the default, each its own constant alone, and every one
+    /// declared by every program that takes the receivers' constants, as a bool off by default.
+    #[test]
+    fn the_shadow_switches_pass_their_constants_and_every_receiver_declares_them() {
+        use sapphire_rhi::wgpu::naga;
+
+        assert_eq!(ShadowSwitches::default(), ShadowSwitches::SHIPPING);
+        assert_eq!(ShadowSwitches::SHIPPING.constants(), []);
+        let every = ShadowSwitches { no_receiving: true, one_tap: true, paths: true };
+        let names: Vec<_> = every.constants().into_iter().map(|(name, _)| name).collect();
+        assert_eq!(names, shadow_constant::ALL);
+        let one_tap = ShadowSwitches { one_tap: true, ..ShadowSwitches::SHIPPING };
+        assert_eq!(one_tap.constants(), [(shadow_constant::ONE_TAP, 1.0)]);
+        for program in [
+            Program::AnimeCharacter,
+            Program::Environment,
+            Program::Foliage,
+            Program::Outline,
+            Program::Water,
+            Program::Terrain,
+        ] {
+            let module = shaders::validate(program, &ShaderSources::compiled_in())
+                .expect("compiled-in shaders validate");
+            for name in shadow_constant::ALL {
+                let found = module.overrides.iter().find(|(_, o)| o.name.as_deref() == Some(name));
+                let (_, declared) = found.unwrap_or_else(|| panic!("{program:?} doesn't declare {name}"));
+                let init = declared.init.expect("a default");
+                assert!(
+                    matches!(
+                        module.global_expressions[init],
+                        naga::Expression::Literal(naga::Literal::Bool(false))
+                    ),
+                    "{program:?}'s {name}"
+                );
+            }
         }
     }
 

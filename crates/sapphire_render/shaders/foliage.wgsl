@@ -505,6 +505,9 @@ fn fs_foliage(in: FoliageVaryings) -> @location(0) vec4<f32> {
     var color = vec4<f32>(shaded.color, 1.0);
     if MEASURE_PROBE_PATHS {
         color.a = 1.0 + f32(probe_lookup_path);
+    } else if MEASURE_SHADOW_PATHS {
+        // Or their cascade lookups' path, 8 and up (M6 S3, `measure.wgsl`).
+        color.a = 8.0 + f32(shadow_lookup_path);
     }
     if PERMUTATION_ALPHA_TEST && !kept {
         discard;

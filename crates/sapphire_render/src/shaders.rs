@@ -1206,7 +1206,16 @@ mod tests {
                 "cs_temporal_resolve_masked",
             ],
         ),
-        (Program::Shadows, &["vs_shadow_caster", "cs_face_shadow"]),
+        (
+            Program::Shadows,
+            &[
+                "vs_shadow_caster",
+                "cs_face_shadow",
+                "vs_clear_tile",
+                "fs_cascade_squares",
+                "fs_cascade_bounds",
+            ],
+        ),
         (
             Program::Foliage,
             &[
@@ -2495,6 +2504,11 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
                 shadows::SPOTS,
                 // The cloud shadows' (M6 V12), after the receivers' functions.
                 shadows::CLOUDS,
+                // The classified receiver and the shadow switches (M6 S3).
+                shadows::CLASSIFY,
+                crate::measure::shadow_constant::NO_RECEIVING,
+                crate::measure::shadow_constant::ONE_TAP,
+                crate::measure::shadow_constant::PATHS,
                 // `ambient.wgsl`'s: the lookup through the cell classes and its counter (M6 E3).
                 ambient::CELL_CLASSES,
                 ambient::MEASURE_PATHS,
@@ -2649,6 +2663,11 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
                 shadows::SPOTS,
                 // The cloud shadows' (M6 V12), after the receivers' functions.
                 shadows::CLOUDS,
+                // The classified receiver and the shadow switches (M6 S3).
+                shadows::CLASSIFY,
+                crate::measure::shadow_constant::NO_RECEIVING,
+                crate::measure::shadow_constant::ONE_TAP,
+                crate::measure::shadow_constant::PATHS,
                 // `ambient.wgsl`'s: the lookup through the cell classes and its counter (M6 E3).
                 crate::ambient::override_constant::CELL_CLASSES,
                 crate::ambient::override_constant::MEASURE_PATHS,
@@ -3252,13 +3271,27 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
     #[test]
     fn every_permutation_specializes_and_validates() {
         use crate::foliage::FoliageSettings;
+        use crate::measure::ShadowSwitches;
         use crate::pipelines::{Coverage, Shading, SurfaceVariant, override_constant};
         use crate::shadows::{ShadowFilter, ShadowSettings};
         use crate::{EnvironmentSpecular, foliage};
         type Constants = Vec<(&'static str, f64)>;
-        // Every surface variant without shadows, and with them under either filter (M1 R4).
-        let shadows = [None, Some(ShadowFilter::Tent3), Some(ShadowFilter::Tent5)].map(|filter| {
-            filter.map(|filter| ShadowSettings { filter, ..ShadowSettings::default() }.constants())
+        // Every surface variant without shadows, and with them under either filter (M1 R4), classified (M6 S3)
+        // or not, and under every shadow switch at once.
+        let shipping = ShadowSwitches::SHIPPING;
+        let every = ShadowSwitches { no_receiving: true, one_tap: true, paths: true };
+        let shadows = [
+            None,
+            Some((ShadowFilter::Tent3, false, shipping)),
+            Some((ShadowFilter::Tent5, false, shipping)),
+            Some((ShadowFilter::Tent3, true, shipping)),
+            Some((ShadowFilter::Tent5, true, shipping)),
+            Some((ShadowFilter::Tent5, true, every)),
+        ]
+        .map(|shadows| {
+            shadows.map(|(filter, classify, switches)| {
+                ShadowSettings { filter, classify, ..ShadowSettings::default() }.constants(&switches)
+            })
         });
         let surfaces = |shading: fn(Shading) -> bool| -> Vec<(String, Constants)> {
             SurfaceVariant::ALL
@@ -3512,11 +3545,13 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
             assert_eq!(wgsl_u32(module, "SHADOW_CAPSULE_ENTRIES") as usize, CAPSULE_ENTRIES);
             assert_eq!(wgsl_u32(module, "CAPSULE_BIN_WORDS") as usize, crate::lights::capsule_bins::WORDS);
             assert_eq!(wgsl_u32(module, "MAX_SPOT_SHADOWS") as usize, MAX_SPOT_SHADOWS);
+            assert_eq!(wgsl_u32(module, "SHADOW_BOUND_SQUARE"), crate::shadows::BOUND_SQUARE);
             let constants = [
                 override_constant::SHADOWS,
                 override_constant::TENT,
                 override_constant::SPOTS,
                 override_constant::CLOUDS,
+                override_constant::CLASSIFY,
             ];
             for constant in constants {
                 assert!(

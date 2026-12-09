@@ -63,7 +63,7 @@ use crate::levels::{LevelSettings, LevelStats, RungBias};
 use crate::lights::capsule_bins::{self, CapsuleBinStats};
 use crate::lights::{LightPath, LightStats, Lights};
 use crate::materials::{MaterialHandle, MaterialRecord, Materials};
-use crate::measure::{CharacterSwitches, MeasuredPixels, PixelCounter};
+use crate::measure::{CharacterSwitches, MeasuredPixels, PixelCounter, ShadowSwitches};
 use crate::mesh_pool::{
     MeshPool, MeshPoolStats, MeshRecord, PoolMoves, SlotChoice, SubmeshMaterial, VariantSlot,
 };
@@ -427,6 +427,12 @@ pub struct RenderSettings {
     /// builds the shipping pipelines exactly.
     #[doc(hidden)]
     pub character_switches: CharacterSwitches,
+    /// The measurement switches for the sun's shadow receiving (M6 S3, `measure::ShadowSwitches`): set only by
+    /// a dev sandbox's flags, to split receiving's cost or count its lookups by path, never by a tier. The
+    /// default, every switch off, builds the shipping pipelines exactly; `paths` builds the measurement
+    /// counters, as [`Self::measure_probe_paths`] does.
+    #[doc(hidden)]
+    pub shadow_switches: ShadowSwitches,
     /// The measurement counters (M6 B6): the character and hull pixels the main view shows, and the phones'
     /// edge upscaler's wholly flat 32-pixel groups, counted on the GPU and read back a few frames late
     /// ([`RenderStats::measured`]). Off by default and on every tier: on, it builds two compute pipelines
@@ -622,6 +628,7 @@ impl Default for RenderSettings {
             capsule_bins: true,
             main_depth: MainDepth::default(),
             character_switches: CharacterSwitches::SHIPPING,
+            shadow_switches: ShadowSwitches::SHIPPING,
             measure_pixels: false,
             measure_occlusion: false,
             measure_unfolded_overlays: false,
@@ -1533,7 +1540,7 @@ impl Renderer {
                             (settings.foliage, settings.wind),
                             builds,
                             shaders_ref,
-                            settings.shadows.as_ref(),
+                            settings.shadows.as_ref().map(|shadows| (shadows, &settings.shadow_switches)),
                             (
                                 settings.temporal,
                                 settings.writes_velocity(),
@@ -1638,7 +1645,7 @@ impl Renderer {
             builds,
             settings: settings.water,
             prepass: settings.temporal,
-            shadows: settings.shadows.as_ref().map(ShadowSettings::constants),
+            shadows: settings.shadows.map(|shadows| shadows.constants(&settings.shadow_switches)),
             traces,
             mirrors,
         });
@@ -1758,8 +1765,9 @@ impl Renderer {
                 (settings.screen_reflections, settings.measure_pixels),
             ))
         });
-        let measure = (settings.measure_pixels || settings.measure_probe_paths)
-            .then(|| Box::new(PixelCounter::new(&device, &pipeline_builds, &shaders)));
+        let measure =
+            (settings.measure_pixels || settings.measure_probe_paths || settings.shadow_switches.paths)
+                .then(|| Box::new(PixelCounter::new(&device, &pipeline_builds, &shaders)));
         // Tested against the main pass's depth, so built for its format and samples (M6 J7): the scene's depth
         // format, its own or the prepass's alike, with F5's tie stencil where the main pass tests `Equal`.
         let unseen = settings.measure_occlusion.then(|| {
@@ -2267,6 +2275,15 @@ impl Renderer {
     #[doc(hidden)]
     pub fn snow_press_texels(&self) -> Option<(u32, Vec<u16>)> {
         self.field.trail().press().read(&self.device, &self.queue)
+    }
+
+    /// Each shadow cascade's bounds as the last frame left them (M6 S3), where the shadows classify: per
+    /// square of 8 × 8 texels, row by row, the nearest caster's depth over it and its next across, down and
+    /// both, then the farthest's, read back once the GPU is done with the work submitted. For tests that
+    /// hold the bounds to the maps ([`Self::shadow_cascades`]).
+    #[doc(hidden)]
+    pub fn shadow_cascade_bounds(&self) -> Vec<(Vec<f32>, Vec<f32>)> {
+        self.shadows.read_bounds(&self.device, &self.queue)
     }
 
     /// How finely the last estimated frame's views read each streamed texture (M5 M5, the `coverage`

@@ -276,6 +276,35 @@
 //! `ShadowUniforms::clouds`, which the face pass binds as the receivers do; [`ShadowSettings::clouds`] says
 //! which tiers take it, and the `CLOUD_SHADOWS` constant is on there from the first load that may storm.
 //!
+//! # Classified receiving (M6 S3)
+//!
+//! Every receiver filters its cascade lookup through the tent (`cascade_lookup` in `frame.wgsl`), though
+//! the look thresholds the result into a hard two-tone edge, so all but a band a few texels wide reads
+//! exactly lit or exactly shadowed. Where [`ShadowSettings::classify`] is on, a lookup first reads its
+//! cascade's **bounds**, the nearest and farthest caster under its whole footprint, and its taps read the
+//! map only where its reference passes some casters' comparison and fails others'. Elsewhere every tap
+//! takes the one value they would all have read (1 or 0), and the weights are summed as the tent sums
+//! them, so the pixels are the tent's to the bit on Metal, where it was proved (exactness is the compiled
+//! code's): a hard 1 wasn't, since a tent of agreeing taps can land an ulp off 1 under Metal's fast math.
+//!
+//! - **The bounds** are a further layer of the cascades' array (the bounds layer, after the spot layer),
+//!   so receivers read them through the binding they already have, by `textureLoad`, and no binding is
+//!   added: the environment's group 0 keeps its free texture slot. Per cascade, a column of squares of
+//!   `BOUND_SQUARE` (8) texels across: its nearest depths in the top half and its farthest below, each
+//!   square's taken over it and its next three, since a lookup's footprint (6 × 6 texels for the 5 × 5
+//!   tent, 4 × 4 for the 3 × 3, read within 4 texels of its center with one to spare for the filter's
+//!   rounding) always lies within 2 × 2 squares. 18 MiB on Desktop-High's 2048² cascades
+//!   ([`ShadowSettings::bounds_bytes`]: the layer's 16 MiB and the squares' 2 MiB scratch).
+//! - **Reduced after the cascades a frame draws,** in two passes (`cascade squares`, each cascade drawn
+//!   by squares into its column of an `Rg32Float` scratch target, then `cascade bounds`, each one's
+//!   column of the bounds layer through `frag_depth`), so a cached or held cascade keeps the bounds it
+//!   was drawn with, and a lost frame's cascades, drawn again with the next, are reduced again with them.
+//!   Two passes whatever the cascades drawn, each one render pass, so Apple's GPUs time them; they're in
+//!   [`PASSES`], the shadows' GPU time. [`ShadowStats::cascade_bounds`] counts the cascades reduced.
+//! - **Off on every tier** until its probe (`shadow-receiving`, `bench/probes.ron`) reads: off, the
+//!   lookup compiles as it was, the array has no bounds layer and nothing is built or drawn for it.
+//!   The face pass keeps the tent; the character maps and spot tiles aren't classified.
+//!
 //! # Passes and bindings
 //!
 //! Side-effect passes before the main pass, since the maps are persistent textures outside the
@@ -338,6 +367,7 @@ use crate::draw::{CasterTests, DrawSet, MeshDraws, Walk};
 use crate::foliage_field::{FieldView, FoliageField};
 use crate::gpu_types::ViewUniforms;
 use crate::graph::FrameGraph;
+use crate::measure::ShadowSwitches;
 use crate::mesh_pool::MeshRecord;
 use crate::pipeline_builds::{PipelineBuilds, PipelineFamily};
 use crate::pipelines::{
@@ -383,7 +413,7 @@ const ATLAS_ROWS: u32 = MAX_CHARACTER_MAPS as u32 / ATLAS_COLUMNS;
 
 /// The frame graph passes shadows add: what the overlay and the bench sum for their GPU time
 /// against spec §3.3's budget (2 ms with 4 cascades on desktop, 3 ms with 2 on phones).
-pub const PASSES: [&str; MAX_CASCADES + 3] = [
+pub const PASSES: [&str; MAX_CASCADES + 5] = [
     CASCADE_PASSES[0],
     CASCADE_PASSES[1],
     CASCADE_PASSES[2],
@@ -391,12 +421,25 @@ pub const PASSES: [&str; MAX_CASCADES + 3] = [
     CHARACTER_PASS,
     FACE_PASS,
     SPOT_PASS,
+    SQUARES_PASS,
+    BOUNDS_PASS,
 ];
 const CASCADE_PASSES: [&str; MAX_CASCADES] =
     ["shadow cascade 0", "shadow cascade 1", "shadow cascade 2", "shadow cascade 3"];
 const CHARACTER_PASS: &str = "character shadows";
 const FACE_PASS: &str = "face shadows";
 const SPOT_PASS: &str = "spot shadows";
+/// The cascades' bounds (M6 S3), where receivers classify: each cascade drawn this frame by squares,
+/// then into the bounds layer.
+const SQUARES_PASS: &str = "cascade squares";
+const BOUNDS_PASS: &str = "cascade bounds";
+
+/// Texels a square of the cascades' bounds spans across (M6 S3; WGSL `SHADOW_BOUND_SQUARE`): a
+/// lookup's footprint, 8 texels across on either filter with a texel to spare each side, always lies
+/// within 2 × 2 of them, so the bounds hold per square the extremes over it and its next three.
+pub(crate) const BOUND_SQUARE: u32 = 8;
+/// The squares' scratch target's format: each square's nearest and farthest depth.
+const SQUARES_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Float;
 
 /// Threads per workgroup of the face pass (`FACE_SHADOW_WORKGROUP` in `shadows.wgsl`).
 pub(crate) const FACE_WORKGROUP: u32 = 64;
@@ -407,7 +450,7 @@ pub(crate) const CASTER_BIAS: wgpu::DepthBiasState =
 
 /// The receivers' pipeline constants ([`ShadowSettings::constants`]), which every surface, outline,
 /// the water and terrain take.
-pub(crate) type ReceiverConstants = [(&'static str, f64); 4];
+pub(crate) type ReceiverConstants = Vec<(&'static str, f64)>;
 
 /// The pipeline-overridable constants of the receivers (`frame.wgsl`).
 pub(crate) mod override_constant {
@@ -419,6 +462,8 @@ pub(crate) mod override_constant {
     pub const SPOTS: &str = "SPOT_SHADOWS";
     /// Every receiver takes the storm deck's shadow (M6 V12, the `clouds` module).
     pub const CLOUDS: &str = "CLOUD_SHADOWS";
+    /// Lookups classify against their cascade's bounds before filtering (M6 S3).
+    pub const CLASSIFY: &str = "SHADOW_CLASSIFY";
 }
 
 /// The shadows of a quality tier (`tiers.ron`, [`QualityTier`](crate::quality::QualityTier)):
@@ -482,6 +527,12 @@ pub struct ShadowSettings {
     /// Off, the receivers compile as they were without it. A table without it casts none.
     #[serde(default)]
     pub clouds: bool,
+    /// Receivers classify each cascade lookup before filtering it (M6 S3; the module docs' "Classified
+    /// receiving"): its taps read the map only where the casters under its footprint part around
+    /// it, and every pixel is the tent's. It costs a bounds layer in the cascades'
+    /// array and two small passes after the cascades a frame draws. A table without it doesn't.
+    #[serde(default)]
+    pub classify: bool,
 }
 
 /// How the shadows latch the quantized key light (M6 S1; the module docs' "And latched"): a step
@@ -600,6 +651,7 @@ impl Default for ShadowSettings {
             cache: CascadeCache::Turns,
             light_latch: LightLatch::OFF,
             clouds: false,
+            classify: false,
         }
     }
 }
@@ -659,9 +711,31 @@ impl ShadowSettings {
         (self.spots as usize).min(MAX_SPOT_SHADOWS)
     }
 
-    /// Layers of the cascades' array: one per cascade, and the spot layer where spots cast.
+    /// Layers of the cascades' array: one per cascade, the spot layer where spots cast, and the bounds
+    /// layer where receivers classify (M6 S3).
     fn layers(&self) -> u32 {
-        self.cascades + u32::from(self.spot_count() > 0)
+        self.cascades + u32::from(self.spot_count() > 0) + u32::from(self.classify)
+    }
+
+    /// The cascades' array's bounds layer (M6 S3), where receivers classify: its last.
+    pub(crate) fn bounds_layer(&self) -> Option<u32> {
+        self.classify.then(|| self.cascades + u32::from(self.spot_count() > 0))
+    }
+
+    /// Squares of the cascades' bounds across a cascade (M6 S3).
+    fn bound_squares(&self) -> u32 {
+        self.resolution / BOUND_SQUARE
+    }
+
+    /// The bytes the classified receiver adds (M6 S3): the bounds layer, a cascade's size of 4-byte
+    /// depth, and the squares' scratch target, a column of squares for each cascade there can be, of
+    /// 8-byte texels. 0 where receivers don't classify.
+    pub fn bounds_bytes(&self) -> u64 {
+        if !self.classify {
+            return 0;
+        }
+        let squares = u64::from(self.bound_squares());
+        u64::from(self.resolution).pow(2) * 4 + MAX_CASCADES as u64 * squares * squares * 8
     }
 
     /// A spot tile's texels across: a quarter of the spot layer, 2 × 2 tiles of a cascade's size.
@@ -694,22 +768,28 @@ impl ShadowSettings {
     }
 
     /// The receivers' pipeline constants for these settings (`SHADOWS`, `SHADOW_TENT`,
-    /// `SPOT_SHADOWS`, `CLOUD_SHADOWS`) before any load declares a storm deck: a tier that casts no spot's
-    /// shadow compiles the local lights' loops as they were before them (M5 L16), and every receiver is
-    /// built as it was before cloud shadows (M6 V12) until a load that may storm, on a tier that casts them,
-    /// turns `CLOUD_SHADOWS` on for good ([`Self::casting_clouds`]).
-    pub(crate) fn constants(&self) -> ReceiverConstants {
-        self.casting_clouds(false)
+    /// `SPOT_SHADOWS`, `CLOUD_SHADOWS`, and `SHADOW_CLASSIFY` where they classify), then those of `switches`
+    /// that are on (M6 S3), before any load declares a storm deck: a tier that casts no spot's shadow compiles
+    /// the local lights' loops as they were before them (M5 L16), one that doesn't classify the lookup as it
+    /// was before M6 S3, and every receiver is built as it was before cloud shadows (M6 V12) until a load that
+    /// may storm, on a tier that casts them, turns `CLOUD_SHADOWS` on for good ([`Self::casting_clouds`]).
+    pub(crate) fn constants(&self, switches: &ShadowSwitches) -> ReceiverConstants {
+        self.casting_clouds(false, switches)
     }
 
     /// [`Self::constants`], with `CLOUD_SHADOWS` on where `clouds` and the tier casts them.
-    pub(crate) fn casting_clouds(&self, clouds: bool) -> ReceiverConstants {
-        [
+    pub(crate) fn casting_clouds(&self, clouds: bool, switches: &ShadowSwitches) -> ReceiverConstants {
+        let mut constants = vec![
             (override_constant::SHADOWS, 1.0),
             (override_constant::TENT, f64::from(self.filter.texels())),
             (override_constant::SPOTS, if self.spot_count() > 0 { 1.0 } else { 0.0 }),
             (override_constant::CLOUDS, if clouds && self.clouds { 1.0 } else { 0.0 }),
-        ]
+        ];
+        if self.classify {
+            constants.push((override_constant::CLASSIFY, 1.0));
+        }
+        constants.extend(switches.constants());
+        constants
     }
 }
 
@@ -725,6 +805,8 @@ pub struct ShadowStats {
     /// empty with nothing casting into them).
     pub cascades_drawn: u32,
     pub cascades_cached: u32,
+    /// Cascades whose bounds were reduced this frame (M6 S3): each one drawn, where receivers classify.
+    pub cascade_bounds: u32,
     /// Characters that drew a map of their own this frame, and those that cast a capsule.
     pub character_maps: u32,
     pub capsules: u32,
@@ -791,7 +873,8 @@ pub(crate) struct GpuCascade {
     /// xy: the square's center in light space; z: texture coordinates per meter, 1 / its width;
     /// w: one texel, in meters.
     pub area: [f32; 4],
-    /// xy: reverse-Z depth of light-space z, `z × x + y`; z: texels across; w: 0.
+    /// xy: reverse-Z depth of light-space z, `z × x + y`; z: texels across; w: the array's layer
+    /// holding its bounds where receivers classify (M6 S3), else 0.
     pub depth: [f32; 4],
 }
 
@@ -869,8 +952,8 @@ impl Default for ShadowUniforms {
     }
 }
 
-/// The shadow pipelines: the caster's per position format, the face pass's, and the spot tiles'
-/// clear.
+/// The shadow pipelines: the caster's per position format, the face pass's, the spot tiles' clear and
+/// the cascades' bounds.
 #[derive(Debug)]
 pub(crate) struct ShadowPipelines {
     /// Per [`PositionFormat::ALL`] entry, built with the first mesh drawn in the format.
@@ -878,12 +961,16 @@ pub(crate) struct ShadowPipelines {
     face: wgpu::ComputePipeline,
     /// Clears one spot tile to the farthest depth (M5 L16): built where spots cast.
     clear: Option<wgpu::RenderPipeline>,
+    /// The cascades' squares and bounds (M6 S3): built where receivers classify.
+    bounds: Option<[wgpu::RenderPipeline; 2]>,
 }
 
 impl ShadowPipelines {
     /// How many there are, for [`Renderer::set_shader_sources`](crate::Renderer::set_shader_sources)'s count.
     pub(crate) fn count(&self) -> u32 {
-        1 + self.casters.iter().flatten().count() as u32 + u32::from(self.clear.is_some())
+        1 + self.casters.iter().flatten().count() as u32
+            + u32::from(self.clear.is_some())
+            + if self.bounds.is_some() { 2 } else { 0 }
     }
 }
 
@@ -899,6 +986,17 @@ struct ShadowTextures {
     /// The character atlas, drawn into and sampled whole.
     atlas: wgpu::TextureView,
     atlas_size: (u32, u32),
+    /// The squares' scratch target (M6 S3), where receivers classify: each cascade's column of
+    /// [`BOUND_SQUARE`]-texel squares across, each square's nearest and farthest depth.
+    squares: Option<wgpu::TextureView>,
+}
+
+/// What the cascades' bounds passes bind (M6 S3), where receivers classify: each cascade's layer, for
+/// the squares, and the squares, for the bounds.
+#[derive(Debug)]
+struct BoundsGroups {
+    cascades: Vec<wgpu::BindGroup>,
+    squares: wgpu::BindGroup,
 }
 
 /// One texel, in meters, of each shadow view whose casters' textures a frame's estimate reads
@@ -933,6 +1031,8 @@ pub(crate) struct Shadows {
     face_layouts: [wgpu::BindGroupLayout; 2],
     face_maps: wgpu::BindGroup,
     face_entries: Option<wgpu::BindGroup>,
+    /// The cascades' bounds passes' groups (M6 S3), where receivers classify.
+    bounds_groups: Option<BoundsGroups>,
     /// Character entries the face pass writes this frame; 0 skips it.
     entries: u32,
     /// A face or an eye draws this frame: only they read what the face pass writes.
@@ -956,6 +1056,8 @@ struct ShadowBuilder {
     face_layout: wgpu::PipelineLayout,
     clear_layout: Option<wgpu::PipelineLayout>,
     clouds: bool,
+    /// The cascades' squares' and bounds' (M6 S3), where receivers classify.
+    bounds_layouts: Option<[wgpu::PipelineLayout; 2]>,
     builds: PipelineBuilds,
 }
 
@@ -975,7 +1077,8 @@ impl ShadowBuilder {
         }
         let face = self.build_face(device, &module);
         let clear = self.clear_layout.as_ref().map(|layout| self.build_clear(device, &module, layout));
-        ShadowPipelines { casters, face, clear }
+        let bounds = self.bounds_layouts.as_ref().map(|layouts| self.build_bounds(device, &module, layouts));
+        ShadowPipelines { casters, face, clear, bounds }
     }
 
     /// The face pass's pipeline from `module`: a head under a cloud's shadow takes it as its body does, once the
@@ -1000,6 +1103,66 @@ impl ShadowBuilder {
                 cache: self.builds.cache(),
             },
         )
+    }
+
+    /// The cascades' bounds (M6 S3), from `module` on `layouts`: the squares', into the scratch target,
+    /// and the bounds', writing the bounds layer's depth whatever it held.
+    fn build_bounds(
+        &self,
+        device: &wgpu::Device,
+        module: &wgpu::ShaderModule,
+        [squares_layout, bounds_layout]: &[wgpu::PipelineLayout; 2],
+    ) -> [wgpu::RenderPipeline; 2] {
+        let vertex = wgpu::VertexState {
+            module,
+            entry_point: Some("vs_clear_tile"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        };
+        let fragment = |entry_point, targets| wgpu::FragmentState {
+            module,
+            entry_point: Some(entry_point),
+            compilation_options: Default::default(),
+            targets,
+        };
+        let squares_target = [Some(SQUARES_FORMAT.into())];
+        let squares = self.builds.render(
+            device,
+            PipelineFamily::Shadow,
+            &wgpu::RenderPipelineDescriptor {
+                label: Some(SQUARES_PASS),
+                layout: Some(squares_layout),
+                vertex: vertex.clone(),
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                fragment: Some(fragment("fs_cascade_squares", &squares_target)),
+                multiview_mask: None,
+                cache: self.builds.cache(),
+            },
+        );
+        let bounds = self.builds.render(
+            device,
+            PipelineFamily::Shadow,
+            &wgpu::RenderPipelineDescriptor {
+                label: Some(BOUNDS_PASS),
+                layout: Some(bounds_layout),
+                vertex,
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Always),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: wgpu::MultisampleState::default(),
+                fragment: Some(fragment("fs_cascade_bounds", &[])),
+                multiview_mask: None,
+                cache: self.builds.cache(),
+            },
+        );
+        [squares, bounds]
     }
 
     /// The spot tiles' clear (M5 L16): a triangle over the viewport at the farthest depth, written
@@ -1128,6 +1291,9 @@ impl Shadows {
                 immediate_size: 0,
             })
         });
+        let bounds = settings
+            .filter(|settings| settings.classify)
+            .map(|settings| bounds_layouts(device, &textures, settings.cascades as usize));
         let face_layouts = face_layouts(device);
         let face_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some(FACE_PASS),
@@ -1146,6 +1312,7 @@ impl Shadows {
                 wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::Sampler(&sampler) },
             ],
         });
+        let (bounds_layouts, bounds_groups) = bounds.unzip();
         let mut shadows = Self {
             settings,
             textures,
@@ -1157,6 +1324,7 @@ impl Shadows {
                 caster_layout,
                 face_layout,
                 clear_layout,
+                bounds_layouts,
                 // Until a load declares a deck (M6 V12, `Self::cast_clouds`), but for a tier change's renderer for
                 // one that cast it.
                 clouds: clouds && settings.as_ref().is_some_and(|settings| settings.clouds),
@@ -1165,6 +1333,7 @@ impl Shadows {
             face_layouts,
             face_maps,
             face_entries: None,
+            bounds_groups,
             entries: 0,
             head_readers: false,
             plan: ShadowPlan::default(),
@@ -1412,12 +1581,54 @@ impl Shadows {
     ) -> Vec<(GpuCascade, Vec<f32>)> {
         let Some(settings) = self.settings else { return Vec::new() };
         let side = settings.resolution;
+        let cascades = settings.cascades;
+        let depths = self.read_layers(device, queue, 0..cascades);
+        let texels = (side * side) as usize;
+        let fits = &self.plan.uniforms.cascades;
+        (0..cascades as usize)
+            .map(|index| (fits[index], depths[index * texels..][..texels].to_vec()))
+            .collect()
+    }
+
+    /// Each cascade's bounds as the last frame planned left them (M6 S3), where receivers classify: the
+    /// nearest and the farthest caster's depth per square of [`BOUND_SQUARE`] texels, over it and its
+    /// next across, down and both, `(resolution / 8)²` squares row by row, read back from the bounds
+    /// layer once the work submitted is done. None where receivers don't classify. For tests.
+    pub(crate) fn read_bounds(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> Vec<(Vec<f32>, Vec<f32>)> {
+        let Some(settings) = self.settings else { return Vec::new() };
+        let Some(layer) = settings.bounds_layer() else { return Vec::new() };
+        let (side, squares) = (settings.resolution as usize, settings.bound_squares() as usize);
+        let depths = self.read_layers(device, queue, layer..layer + 1);
+        let region = |index: usize, row: usize| -> Vec<f32> {
+            (0..squares)
+                .flat_map(|y| {
+                    let start = (row * squares + y) * side + index * squares;
+                    depths[start..start + squares].iter().copied()
+                })
+                .collect()
+        };
+        (0..settings.cascades as usize).map(|index| (region(index, 0), region(index, 1))).collect()
+    }
+
+    /// The depth of the cascades' array's `layers`, each `resolution`² texels row by row, read back once
+    /// the work submitted is done.
+    fn read_layers(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        layers: std::ops::Range<u32>,
+    ) -> Vec<f32> {
+        let Some(settings) = self.settings else { return Vec::new() };
+        let side = settings.resolution;
         let row = side * 4;
         let layer_bytes = u64::from(row) * u64::from(side);
-        let cascades = settings.cascades;
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("shadow cascades read back"),
-            size: layer_bytes * u64::from(cascades),
+            size: layer_bytes * u64::from(layers.len() as u32),
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -1426,7 +1637,7 @@ impl Shadows {
             wgpu::TexelCopyTextureInfo {
                 texture: &self.textures.texture,
                 mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
+                origin: wgpu::Origin3d { x: 0, y: 0, z: layers.start },
                 aspect: wgpu::TextureAspect::DepthOnly,
             },
             wgpu::TexelCopyBufferInfo {
@@ -1437,18 +1648,13 @@ impl Shadows {
                     rows_per_image: Some(side),
                 },
             },
-            wgpu::Extent3d { width: side, height: side, depth_or_array_layers: cascades },
+            wgpu::Extent3d { width: side, height: side, depth_or_array_layers: layers.len() as u32 },
         );
         queue.submit([encoder.finish()]);
         buffer.slice(..).map_async(wgpu::MapMode::Read, |result| result.expect("the read back maps"));
         device.poll(wgpu::PollType::wait_indefinitely()).expect("the read back completes");
         let bytes = buffer.slice(..).get_mapped_range().expect("the read back is mapped");
-        let depths: &[f32] = bytemuck::cast_slice(&bytes);
-        let texels = (side * side) as usize;
-        let fits = &self.plan.uniforms.cascades;
-        (0..cascades as usize)
-            .map(|index| (fits[index], depths[index * texels..][..texels].to_vec()))
-            .collect()
+        bytemuck::cast_slice(&bytes).to_vec()
     }
 
     /// Per body group of the last frame with a view ([`CharacterTable::bodies`]), the other
@@ -1724,6 +1930,7 @@ impl Shadows {
                 }
             });
         }
+        self.record_bounds(graph, labels);
         if let Some(settings) = self.settings.filter(|_| !self.plan.maps.is_empty()) {
             let (tile, maps) = (settings.character_resolution, self.plan.maps.len());
             let draws =
@@ -1765,6 +1972,71 @@ impl Shadows {
 }
 
 impl Shadows {
+    /// Adds the cascades' bounds passes to `graph` (M6 S3) where receivers classify and the frame draws a
+    /// cascade, after the cascades' passes: each cascade drawn by squares into its column of the scratch
+    /// target, then each one's column of the bounds layer, the others' kept as earlier frames drew them.
+    /// Two passes whatever the cascades drawn, so each is one render pass, which Apple's GPUs time.
+    fn record_bounds<'f>(&'f self, graph: &mut FrameGraph<'f>, labels: bool) {
+        let Some(pipelines) = &self.pipelines else { return };
+        let (Some([squares, bounds]), Some(groups)) = (&pipelines.bounds, &self.bounds_groups) else {
+            return;
+        };
+        let (Some(settings), Some(target)) = (self.settings, &self.textures.squares) else { return };
+        let Some(layer) = settings.bounds_layer().and_then(|layer| self.textures.layers.get(layer as usize))
+        else {
+            return;
+        };
+        let drawn =
+            || self.plan.drawn.iter().enumerate().filter(|(_, fit)| fit.is_some()).map(|(index, _)| index);
+        if drawn().next().is_none() {
+            return;
+        }
+        let side = settings.bound_squares();
+        graph.add_pass(SQUARES_PASS).side_effect().record(move |ctx| {
+            let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: labels.then_some(SQUARES_PASS),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: target,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                timestamp_writes: ctx.timestamp_writes(),
+                ..Default::default()
+            });
+            pass.set_pipeline(squares);
+            for index in drawn() {
+                let x = index as u32 * side;
+                pass.set_viewport(x as f32, 0.0, side as f32, side as f32, 0.0, 1.0);
+                pass.set_scissor_rect(x, 0, side, side);
+                pass.set_bind_group(1, &groups.cascades[index], &[]);
+                pass.draw(0..3, 0..1);
+            }
+        });
+        graph.add_pass(BOUNDS_PASS).side_effect().record(move |ctx| {
+            let timestamps = ctx.timestamp_writes();
+            let mut pass = begin_depth_pass_with(
+                ctx.encoder,
+                BOUNDS_PASS,
+                layer,
+                timestamps,
+                labels,
+                wgpu::LoadOp::Load,
+            );
+            pass.set_pipeline(bounds);
+            pass.set_bind_group(1, &groups.squares, &[]);
+            for index in drawn() {
+                let x = index as u32 * side;
+                pass.set_viewport(x as f32, 0.0, side as f32, 2.0 * side as f32, 0.0, 1.0);
+                pass.set_scissor_rect(x, 0, side, 2 * side);
+                pass.draw(0..3, 0..1);
+            }
+        });
+    }
+
     /// Adds the spot pass to `graph` (M5 L16) where the frame draws a spot tile: one pass into the
     /// spot layer, cleared whole when every tile a spot holds is drawn, else loaded with each tile
     /// drawn cleared first by the clear pipeline. Each tile draws its casters through its own view
@@ -1972,14 +2244,79 @@ impl ShadowTextures {
         });
         let atlas_size = settings.and_then(ShadowSettings::atlas_size).unwrap_or((1, 1));
         let atlas = depth("character shadows", atlas_size.0, atlas_size.1, 1, wgpu::TextureUsages::empty());
+        let squares = settings.filter(|settings| settings.classify).map(|settings| {
+            let side = settings.bound_squares();
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(SQUARES_PASS),
+                size: wgpu::Extent3d {
+                    width: MAX_CASCADES as u32 * side,
+                    height: side,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: SQUARES_FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            });
+            texture.create_view(&wgpu::TextureViewDescriptor::default())
+        });
         Self {
             texture: cascades,
             layers: layer_views,
             cascades: sampled,
             atlas: atlas.create_view(&wgpu::TextureViewDescriptor::default()),
             atlas_size,
+            squares,
         }
     }
+}
+
+/// The cascades' bounds passes' pipeline layouts (M6 S3), the squares' then the bounds', and their groups
+/// over `textures`' first `cascades` layers: group 1 holds a cascade's layer at binding 2 for the squares, the squares at binding 3
+/// for the bounds (`shadows.wgsl`). Group 0 is left out: it holds the array they read and draw into.
+fn bounds_layouts(
+    device: &wgpu::Device,
+    textures: &ShadowTextures,
+    cascades: usize,
+) -> ([wgpu::PipelineLayout; 2], BoundsGroups) {
+    let texture = |label, binding, sample_type| {
+        device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some(label),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            }],
+        })
+    };
+    let cascade = texture(SQUARES_PASS, 2, wgpu::TextureSampleType::Depth);
+    let squares = texture(BOUNDS_PASS, 3, wgpu::TextureSampleType::Float { filterable: false });
+    let layouts = [(SQUARES_PASS, &cascade), (BOUNDS_PASS, &squares)].map(|(label, layout)| {
+        device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some(label),
+            bind_group_layouts: &[None, Some(layout)],
+            immediate_size: 0,
+        })
+    });
+    let group = |label, layout, binding, view| {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some(label),
+            layout,
+            entries: &[wgpu::BindGroupEntry { binding, resource: wgpu::BindingResource::TextureView(view) }],
+        })
+    };
+    let cascades =
+        textures.layers[..cascades].iter().map(|layer| group(SQUARES_PASS, &cascade, 2, layer)).collect();
+    let target = textures.squares.as_ref().expect("built where receivers classify");
+    let groups = BoundsGroups { cascades, squares: group(BOUNDS_PASS, &squares, 3, target) };
+    (layouts, groups)
 }
 
 /// The face pass's bind group layouts: group 0 the shadow uniforms, the cascades and the
@@ -2044,10 +2381,21 @@ mod tests {
     fn cloud_shadows_wait_for_a_load_that_may_storm() {
         let casting = ShadowSettings { clouds: true, ..ShadowSettings::default() };
         let off = (override_constant::CLOUDS, 0.0);
-        assert_eq!(casting.constants()[3], off, "before a load declares a deck");
-        assert_eq!(casting.casting_clouds(true)[3], (override_constant::CLOUDS, 1.0));
-        assert_eq!(ShadowSettings::default().casting_clouds(true)[3], off, "a tier without them");
-        assert_eq!(casting.casting_clouds(true)[..3], casting.constants()[..3], "the rest as they were");
+        assert_eq!(casting.constants(&ShadowSwitches::SHIPPING)[3], off, "before a load declares a deck");
+        assert_eq!(
+            casting.casting_clouds(true, &ShadowSwitches::SHIPPING)[3],
+            (override_constant::CLOUDS, 1.0)
+        );
+        assert_eq!(
+            ShadowSettings::default().casting_clouds(true, &ShadowSwitches::SHIPPING)[3],
+            off,
+            "a tier without them"
+        );
+        assert_eq!(
+            casting.casting_clouds(true, &ShadowSwitches::SHIPPING)[..3],
+            casting.constants(&ShadowSwitches::SHIPPING)[..3],
+            "the rest as they were"
+        );
     }
 
     /// What each size of map asks of each device's limit, at the sizes on either side of it.

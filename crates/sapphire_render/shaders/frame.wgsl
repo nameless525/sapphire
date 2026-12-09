@@ -1198,6 +1198,24 @@ override SHADOW_TENT: u32 = 5u;
 // Spot lights may cast shadows (M5 L16): the local lights' loops look up the tiles of those that
 // do. Off, they compile as they were before spot shadows.
 override SPOT_SHADOWS: bool = false;
+// The classified receiver (M6 S3, `ShadowSettings::classify`): a lookup reads its cascade's bounds,
+// the nearest and the farthest caster under its whole footprint (`cascade_bounds`), before any tap,
+// and its taps read the map only where its reference passes some and fails others; elsewhere each
+// tap takes the value they would all have read, summed with the tent's weights as the tent sums
+// them, so it reads what the tent reads. Off, the lookup compiles as it was before.
+override SHADOW_CLASSIFY: bool = false;
+// The sun's shadow receiving, measured (M6 S3, `measure::ShadowSwitches`, a dev sandbox's alone):
+// receivers read 1 while every map still draws and binds (the cascades', the characters' maps and
+// capsules, environment and character receivers alike), or the cascades in one hardware-filtered
+// tap (`cascade_visibility_once`) in place of the tent and the blend.
+override MEASURE_NO_SHADOW_RECEIVING: bool = false;
+override MEASURE_ONE_SHADOW_TAP: bool = false;
+// The counter of cascade lookups by path (M6 S3, a dev sandbox's `--measure-shadow-paths`): each
+// lookup leaves its path here, the costliest of the pixel's, and the environment's and foliage's
+// opaque pixels write it into scene colour's alpha, where `measure.wgsl` counts it (1 classified
+// lit, 2 classified shadowed, 3 filtered by the tent; 0 no lookup: past the cascades' reach).
+override MEASURE_SHADOW_PATHS: bool = false;
+var<private> shadow_lookup_path: u32;
 
 // Receivers' bias (`shadows` module docs): the point moves off the surface along its normal by
 // SHADOW_NORMAL_OFFSET texels, plus half the tent's width × sin θ where the light grazes it, then
@@ -1224,8 +1242,8 @@ fn light_space(p: vec3<f32>) -> vec3<f32> {
 
 // The tent filter's taps (Castaño 2013's optimized PCF) around texel coordinate `texel` (texel
 // centers at .5): up to three per axis, each a bilinear compare tap at `base + offset`, weighted.
-// Lookups divide by the weights' sum as they add them, so a point every tap lights is exactly 1
-// and one every tap shadows exactly 0.
+// Lookups divide by the weights' sum as they add them, so a point every tap lights is 1 in exact
+// arithmetic (under fast math it can read an ulp under 1, M6 S3) and one every tap shadows exactly 0.
 struct ShadowTent {
     base: vec2<f32>,
     u: vec3<f32>,
@@ -1278,19 +1296,75 @@ fn cascade_lookup(index: u32, p: vec3<f32>, n: vec3<f32>, slope: f32) -> vec2<f3
         return vec2<f32>(1.0, edge);
     }
     let depth = saturate((at.z + texel * SHADOW_DEPTH_BIAS) * cascade.depth.x + cascade.depth.y);
+    if !SHADOW_CLASSIFY {
+        let tent = shadow_tent(uv * size);
+        var sum = 0.0;
+        var weights = 0.0;
+        for (var j = 0u; j < tent.taps; j++) {
+            for (var i = 0u; i < tent.taps; i++) {
+                let coords = (tent.base + vec2<f32>(tent.u[i], tent.v[j])) / size;
+                let lit = textureSampleCompareLevel(shadow_cascades, shadow_sampler, coords, index, depth);
+                let weight = tent.weight_u[i] * tent.weight_v[j];
+                sum += weight * lit;
+                weights += weight;
+            }
+        }
+        if MEASURE_SHADOW_PATHS {
+            shadow_lookup_path = 3u;
+        }
+        return vec2<f32>(sum / weights, edge);
+    }
+    // Classified (M6 S3): the taps read only where the casters under its footprint part around the
+    // reference; elsewhere every tap takes the one value they would all have read. The weights are
+    // summed as the tent sums them either way, so a lookup whose taps all pass reads what the tent
+    // reads, to the bit on Metal where it was proved (a tent of agreeing taps can land an ulp off 1
+    // under fast math, which a hard 1 would move). One exit, no read behind an early return (WARP's
+    // compiler, render notes).
+    let bounds = cascade_bounds(index, uv * size, size);
+    let filtered = depth < bounds.x && depth >= bounds.y;
+    let agreed = select(0.0, 1.0, depth >= bounds.x);
     let tent = shadow_tent(uv * size);
     var sum = 0.0;
     var weights = 0.0;
     for (var j = 0u; j < tent.taps; j++) {
         for (var i = 0u; i < tent.taps; i++) {
-            let coords = (tent.base + vec2<f32>(tent.u[i], tent.v[j])) / size;
-            let lit = textureSampleCompareLevel(shadow_cascades, shadow_sampler, coords, index, depth);
+            var lit = agreed;
+            if filtered {
+                let coords = (tent.base + vec2<f32>(tent.u[i], tent.v[j])) / size;
+                lit = textureSampleCompareLevel(shadow_cascades, shadow_sampler, coords, index, depth);
+            }
             let weight = tent.weight_u[i] * tent.weight_v[j];
             sum += weight * lit;
             weights += weight;
         }
     }
+    if MEASURE_SHADOW_PATHS {
+        let path = select(select(2u, 1u, agreed == 1.0), 3u, filtered);
+        shadow_lookup_path = max(shadow_lookup_path, path);
+    }
     return vec2<f32>(sum / weights, edge);
+}
+
+// Texels a square of the cascades' bounds spans across (`shadows::BOUND_SQUARE`, M6 S3).
+const SHADOW_BOUND_SQUARE: u32 = 8u;
+
+// Cascade `index`'s bounds about `texel` (a lookup's texel coordinate, as `shadow_tent` takes it):
+// x the nearest caster's depth (reverse-Z: the greatest), y the farthest's, over every texel within
+// 4 of the tent's center either way. That holds every texel a tap reads on either filter (5 × 5's
+// reach 3 texels below the center and 2 above, 3 × 3's 2 and 1, with a texel to spare for the
+// filter's rounding), and lies within the 2 × 2 squares from the one 4 texels below the center. The
+// bounds layer (the cascade array's last, `depth.w` names it) holds per square the extremes over it
+// and its neighbours across, down and both (`shadows.wgsl`'s `fs_cascade_bounds`): each cascade a
+// column of squares across, its nearest in the top half and its farthest below.
+fn cascade_bounds(index: u32, texel: vec2<f32>, size: f32) -> vec2<f32> {
+    let squares = u32(size) / SHADOW_BOUND_SQUARE;
+    let first = floor((floor(texel + 0.5) - 4.0) / f32(SHADOW_BOUND_SQUARE));
+    let square = vec2<u32>(clamp(first, vec2<f32>(0.0), vec2<f32>(f32(squares - 1u))));
+    let layer = u32(shadows.cascades[index].depth.w);
+    let column = index * squares + square.x;
+    let nearest = textureLoad(shadow_cascades, vec2<u32>(column, square.y), layer, 0);
+    let farthest = textureLoad(shadow_cascades, vec2<u32>(column, square.y + squares), layer, 0);
+    return vec2<f32>(nearest, farthest);
 }
 
 // The key light's visibility at `position` past the cascades' casters, which are environment
@@ -1298,8 +1372,11 @@ fn cascade_lookup(index: u32, p: vec3<f32>, n: vec3<f32>, slope: f32) -> vec2<f3
 // the cascades' reach too: what character surfaces receive (anime_character.wgsl's `cast_shadow`),
 // and part of what environment surfaces do. `normal` is the surface's geometric normal, unit length.
 fn cascade_visibility(position: vec3<f32>, normal: vec3<f32>) -> f32 {
-    if !SHADOWS {
+    if !SHADOWS || MEASURE_NO_SHADOW_RECEIVING {
         return 1.0;
+    }
+    if MEASURE_ONE_SHADOW_TAP {
+        return cascade_visibility_once(position, normal);
     }
     return cascades_cast(position, normal) * cloud_shadow(position);
 }
@@ -1346,10 +1423,11 @@ fn cascades_cast(position: vec3<f32>, normal: vec3<f32>) -> f32 {
 // cascade is found without a read and the one read is taken whichever holds the point, then weighed
 // out where none does: no read behind a per-pixel branch and no early return (WARP's compiler,
 // outline.wgsl). Under the storm deck's shadow as `cascade_visibility` is. `normal` is the surface's
-// geometric normal, unit length.
+// geometric normal, unit length. It is also what `cascade_visibility` reads under
+// `MEASURE_ONE_SHADOW_TAP`, and reads 1 under `MEASURE_NO_SHADOW_RECEIVING` (M6 S3's arms).
 fn cascade_visibility_once(position: vec3<f32>, normal: vec3<f32>) -> f32 {
     var visibility = 1.0;
-    if SHADOWS {
+    if SHADOWS && !MEASURE_NO_SHADOW_RECEIVING {
         let count = min(shadows.counts.x, MAX_SHADOW_CASCADES);
         let reach = shadows.camera.w;
         let fade = smoothstep(reach * SHADOW_FADE_START, reach, distance(position, shadows.camera.xyz));
@@ -1547,7 +1625,7 @@ fn capsule_bin(position: vec3<f32>) -> vec4<u32> {
 // `normal` (unit): past the cascades' casters and every character's own shadow, and under the storm
 // deck's (through `cascade_visibility`).
 fn shadow_visibility(position: vec3<f32>, normal: vec3<f32>) -> f32 {
-    if !SHADOWS {
+    if !SHADOWS || MEASURE_NO_SHADOW_RECEIVING {
         return 1.0;
     }
     var visibility = cascade_visibility(position, normal);

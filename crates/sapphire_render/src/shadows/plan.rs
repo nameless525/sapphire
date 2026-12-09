@@ -1087,7 +1087,8 @@ impl ShadowPlan {
         // Every cascade has been drawn by now: the cache keeps those not drawn this frame.
         for (gpu, fit) in uniforms.cascades.iter_mut().zip(&self.cached[..cascades]) {
             if let Some(fit) = fit {
-                *gpu = GpuCascade { area: area(fit), depth: depth(fit, fit.resolution as f32, 0.0) };
+                let bounds = settings.bounds_layer().map_or(0.0, |layer| layer as f32);
+                *gpu = GpuCascade { area: area(fit), depth: depth(fit, fit.resolution as f32, bounds) };
             }
         }
         let tile = settings.character_resolution as f32;
@@ -1174,6 +1175,7 @@ impl ShadowPlan {
             resolution: settings.resolution,
             cascades_drawn: drawn.count_ones(),
             cascades_cached: settings.cascades - drawn.count_ones(),
+            cascade_bounds: if settings.classify { drawn.count_ones() } else { 0 },
             caster_draws: draws,
             culled_draws: culled,
             spot_tiles: self.spots.len() as u32,
@@ -1357,6 +1359,7 @@ mod tests {
         cache: CascadeCache::Turns,
         light_latch: LightLatch::OFF,
         clouds: false,
+        classify: false,
     };
 
     /// A static unit cube (mesh 0) and a deformable one (mesh 1).

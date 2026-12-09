@@ -37,6 +37,7 @@ use sapphire_render::{
 };
 use sapphire_rhi::{GpuContext, GpuContextDesc, GpuInstance, GpuInstanceDesc, TransientDesc, wgpu};
 
+mod classified;
 mod clouds;
 mod kept;
 mod spots;
@@ -1268,9 +1269,10 @@ fn eyes_follow_the_environments_shadow_after_their_face_stops_drawing() {
 #[test]
 #[ignore = "needs a GPU"]
 fn shadows_with_nothing_casting_leave_the_frame_as_without_them() {
-    // Receivers return exactly 1 where nothing occludes them, so a lit scene draws the same
-    // tones with shadows on as with them off: no pixel turns to shade or back. The shaders with
-    // shadows are other code, so a split's edge pixel may round a few steps differently.
+    // Receivers return 1 where nothing occludes them (to an ulp under fast math, M6 S3), so a lit
+    // scene draws the same tones with shadows on as with them off: no pixel turns to shade or back.
+    // The shaders with shadows are other code, so a split's edge pixel may round a few steps
+    // differently.
     let frame = |settings: RenderSettings| {
         let mut harness = Harness::new(settings);
         harness.ground();

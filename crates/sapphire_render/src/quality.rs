@@ -696,6 +696,7 @@ impl QualityTier {
             main_depth: self.main_depth,
             // A dev sandbox's alone (M6 B6).
             character_switches: CharacterSwitches::SHIPPING,
+            shadow_switches: crate::measure::ShadowSwitches::SHIPPING,
             measure_pixels: false,
             measure_occlusion: false,
             measure_unfolded_overlays: false,

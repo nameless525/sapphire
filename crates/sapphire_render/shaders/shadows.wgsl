@@ -14,6 +14,12 @@
 //   read-write, at binding 1 (binding 0 is the view's, which the face pass doesn't bind).
 // - The spot tiles' clear (`vs_clear_tile`, M5 L16): a tile the spot pass draws again in a layer
 //   it loads is cleared first, the others left as earlier frames drew them.
+// - The cascades' bounds (M6 S3, `fs_cascade_squares` and `fs_cascade_bounds`, where the tier
+//   classifies): after the cascades a frame draws, each one's nearest and farthest caster over
+//   squares of 8 × 8 texels into a scratch target, then over each square and its neighbours across,
+//   down and both into the cascade array's bounds layer, which `cascade_bounds` in frame.wgsl reads.
+//   Both draw `vs_clear_tile`'s triangle over a viewport: the cascade's column of the target. Group 1
+//   holds the cascade's layer at binding 2 and the scratch at binding 3, one or the other.
 
 // Threads per workgroup of the face pass (`shadows::FACE_WORKGROUP`).
 const FACE_SHADOW_WORKGROUP: u32 = 64u;
@@ -34,6 +40,49 @@ fn vs_shadow_caster(@location(0) position: vec4<f32>, draw: DrawRecord) -> @buil
 fn vs_clear_tile(@builtin(vertex_index) vertex: u32) -> @builtin(position) vec4<f32> {
     let corner = vec2<f32>(f32((vertex << 1u) & 2u), f32(vertex & 2u));
     return vec4<f32>(corner * 2.0 - 1.0, 0.0, 1.0);
+}
+
+// The cascades' bounds (M6 S3): the cascade the squares are taken over, and the squares' extremes,
+// each cascade's column of them across (`shadows::ShadowTextures::squares`).
+@group(1) @binding(2) var bounds_cascade: texture_depth_2d;
+@group(1) @binding(3) var bounds_squares: texture_2d<f32>;
+
+// A square's extremes, at the pixel the viewport (the cascade's column, a square a pixel) puts it:
+// x its nearest caster's depth (reverse-Z: the greatest), y its farthest's (the least; 0 where
+// nothing casts).
+@fragment
+fn fs_cascade_squares(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
+    let squares = textureDimensions(bounds_cascade).x / SHADOW_BOUND_SQUARE;
+    let corner = vec2<u32>(u32(at.x) % squares, u32(at.y)) * SHADOW_BOUND_SQUARE;
+    var nearest = 0.0;
+    var farthest = 1.0;
+    for (var y = 0u; y < SHADOW_BOUND_SQUARE; y++) {
+        for (var x = 0u; x < SHADOW_BOUND_SQUARE; x++) {
+            let depth = textureLoad(bounds_cascade, corner + vec2<u32>(x, y), 0);
+            nearest = max(nearest, depth);
+            farthest = min(farthest, depth);
+        }
+    }
+    return vec4<f32>(nearest, farthest, 0.0, 0.0);
+}
+
+// A cascade's bounds, at the pixel the viewport (the cascade's column of the bounds layer, its
+// nearest above its farthest) puts them: the extremes over a square and its neighbours across, down
+// and both (the last square's its own), written as depth.
+@fragment
+fn fs_cascade_bounds(@builtin(position) at: vec4<f32>) -> @builtin(frag_depth) f32 {
+    let squares = textureDimensions(bounds_squares).y;
+    let pixel = vec2<u32>(at.xy);
+    let square = vec2<u32>(pixel.x % squares, pixel.y % squares);
+    let column = pixel.x - square.x;
+    let next = min(square + 1u, vec2<u32>(squares - 1u));
+    let a = textureLoad(bounds_squares, vec2<u32>(column + square.x, square.y), 0).xy;
+    let b = textureLoad(bounds_squares, vec2<u32>(column + next.x, square.y), 0).xy;
+    let c = textureLoad(bounds_squares, vec2<u32>(column + square.x, next.y), 0).xy;
+    let d = textureLoad(bounds_squares, vec2<u32>(column + next.x, next.y), 0).xy;
+    let nearest = max(max(a.x, b.x), max(c.x, d.x));
+    let farthest = min(min(a.y, b.y), min(c.y, d.y));
+    return select(nearest, farthest, pixel.y >= squares);
 }
 
 @compute @workgroup_size(FACE_SHADOW_WORKGROUP)

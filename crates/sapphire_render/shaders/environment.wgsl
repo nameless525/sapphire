@@ -930,5 +930,9 @@ fn fs_environment(in: EnvironmentVaryings) -> @location(0) vec4<f32> {
     if MEASURE_PROBE_PATHS && !PERMUTATION_TRANSPARENT {
         return vec4<f32>(final_color, 1.0 + f32(probe_lookup_path));
     }
+    // Or their cascade lookups' path, 8 and up (M6 S3, `measure.wgsl`).
+    if MEASURE_SHADOW_PATHS && !PERMUTATION_TRANSPARENT {
+        return vec4<f32>(final_color, 8.0 + f32(shadow_lookup_path));
+    }
     return vec4<f32>(final_color, select(1.0, base.a, PERMUTATION_TRANSPARENT));
 }

@@ -343,6 +343,9 @@
 // Mobile-High; Mobile-Low's receivers compile as they were without it. A branch on the frame's deck, so
 // no pixel moves without a storm; what it costs there is unmeasured until the `cloud-shadows-clear` probe
 // runs. A table without it casts none.
+// `classify` (M6 S3, the shadows module docs' "Classified receiving"): cascade lookups are
+// classified against their cascades' bounds before the tent, which costs a bounds layer and two
+// passes. Off on every tier until S3's probe reads; a table without it doesn't classify.
 //
 // Antialiasing (M1 R7, look pillar 6): desktop tiers resolve with temporal AA and MSAA off.
 // TAA's jittered history resolves edges inside a surface (painted shadow-bias steps, the

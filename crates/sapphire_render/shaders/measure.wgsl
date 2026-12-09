@@ -16,6 +16,10 @@
 //      1 more than the path): an open cell, a walled cell its class serves, a walled cell read whole, a cell
 //      with a corner outside the kept bricks, and a point past the grid's box or in an empty brick, which the
 //      grid speaks for not at all. Under MSAA an edge's resolved alpha rounds to a path.
+//   9 to 12: cascade lookups by path (M6 S3): the main view's pixels whose opaque environment or foliage surface
+//      carries its lookups' path in alpha (`frame.wgsl`'s `shadow_lookup_path`, 8 more than the path): none
+//      (past the cascades' reach), classified lit, classified shadowed, and filtered by the tent (any of the
+//      pixel's lookups).
 //
 // It stands alone: no frame group, nothing shared with the scene's programs.
 
@@ -28,7 +32,7 @@ struct MeasureUniforms {
     output: vec4<u32>,
 }
 
-@group(0) @binding(0) var<storage, read_write> counts: array<atomic<u32>, 9>;
+@group(0) @binding(0) var<storage, read_write> counts: array<atomic<u32>, 13>;
 @group(0) @binding(1) var<uniform> measure: MeasureUniforms;
 
 // The pixels' pass: the main pass's resolved scene colour and the character prepass's IDs, both at the scene's
@@ -46,6 +50,7 @@ var<workgroup> characters: atomic<u32>;
 var<workgroup> hulls: atomic<u32>;
 var<workgroup> not_flat: atomic<u32>;
 var<workgroup> lookups: array<atomic<u32>, 5>;
+var<workgroup> shadow_paths: array<atomic<u32>, 4>;
 
 @compute @workgroup_size(8, 8)
 fn cs_measure_pixels(
@@ -61,8 +66,11 @@ fn cs_measure_pixels(
                 atomicAdd(&hulls, 1u);
             }
         }
-        if alpha > 1.5 {
+        if alpha > 1.5 && alpha < 7.5 {
             atomicAdd(&lookups[min(u32(round(alpha)) - 2u, 4u)], 1u);
+        }
+        if alpha > 7.5 {
+            atomicAdd(&shadow_paths[min(u32(round(alpha)) - 8u, 3u)], 1u);
         }
     }
     workgroupBarrier();
@@ -71,6 +79,9 @@ fn cs_measure_pixels(
         atomicAdd(&counts[1], atomicLoad(&hulls));
         for (var path = 0u; path < 5u; path++) {
             atomicAdd(&counts[4u + path], atomicLoad(&lookups[path]));
+        }
+        for (var path = 0u; path < 4u; path++) {
+            atomicAdd(&counts[9u + path], atomicLoad(&shadow_paths[path]));
         }
     }
 }

@@ -161,7 +161,8 @@ pub const GRASS: &str = "grass/tuft.glb";
 const MAX_SCATTERED: usize = 100_000;
 /// How far apart a walk's points are laid, in metres, each at the terrain's height.
 const WALK_STEP: f32 = 8.0;
-/// How far from a water body's edge nothing stands and no walk goes, in metres.
+/// How far from a water body's edge nothing stands, and no walk goes but beside ice (which nobody wades into: the
+/// `pond` view stands a metre from the frozen pond), in metres.
 const WATER_CLEAR: f32 = 4.0;
 /// The lamps along the nature walk (M6 V10): one every this many metres of it, from its start.
 const LAMP_SPACING: f32 = 40.0;

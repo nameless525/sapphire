@@ -21,7 +21,7 @@ use sapphire_zone::grid::CellCoord;
 use sapphire_zone::terrain::{
     CellRange, Control, CookedTerrainField, HeightRange, SPACING, TileFile, metres,
 };
-use sapphire_zone::water::WaterShape;
+use sapphire_zone::water::{WaterBody, WaterShape};
 
 use super::{CELL_SIZE, CLEARING, FLAT_HALF, HALF_EXTENT, WATER_HEIGHT, water};
 
@@ -109,8 +109,7 @@ impl Area {
     }
 }
 
-/// How far `at` is outside the nearest water body's edge, in metres: negative inside one. A lake's edge is its
-/// outline, the polygon its volume is; a river's, its banks.
+/// How far `at` is outside the nearest water body's edge, in metres: negative inside one ([`body_reach`]).
 #[must_use]
 pub fn water_reach(at: [f32; 2]) -> f32 {
     nearest_water(at).0
@@ -122,24 +121,36 @@ pub fn water_reach(at: [f32; 2]) -> f32 {
 pub fn nearest_water(at: [f32; 2]) -> (f32, f32) {
     let mut nearest = (f32::MAX, WATER_HEIGHT);
     for body in water() {
-        let outside = match &body.shape {
-            WaterShape::Lake { outline, height } => (from_outline(at, outline), *height),
-            WaterShape::River { points } => points
-                .windows(2)
-                .map(|leg| {
-                    let (a, b) = (leg[0], leg[1]);
-                    let (along, across) = segment(at, [a.at[0], a.at[2]], [b.at[0], b.at[2]]);
-                    let reach = across - (a.width + (b.width - a.width) * along) * 0.5;
-                    (reach, a.at[1] + (b.at[1] - a.at[1]) * along)
-                })
-                .fold((f32::MAX, WATER_HEIGHT), |best, leg| if leg.0 < best.0 { leg } else { best }),
-            WaterShape::Ocean { .. } => (f32::MAX, WATER_HEIGHT),
-        };
+        let outside = body_edge(at, &body);
         if outside.0 < nearest.0 {
             nearest = outside;
         }
     }
     nearest
+}
+
+/// How far `at` is outside `body`'s edge, in metres: negative inside it (`body_edge`).
+#[must_use]
+pub fn body_reach(at: [f32; 2], body: &WaterBody) -> f32 {
+    body_edge(at, body).0
+}
+
+/// How far `at` is outside `body`'s edge, in metres, negative inside it, and the height of its surface there. A
+/// lake's edge is its outline, the polygon its volume is; a river's, its banks.
+fn body_edge(at: [f32; 2], body: &WaterBody) -> (f32, f32) {
+    match &body.shape {
+        WaterShape::Lake { outline, height } => (from_outline(at, outline), *height),
+        WaterShape::River { points } => points
+            .windows(2)
+            .map(|leg| {
+                let (a, b) = (leg[0], leg[1]);
+                let (along, across) = segment(at, [a.at[0], a.at[2]], [b.at[0], b.at[2]]);
+                let reach = across - (a.width + (b.width - a.width) * along) * 0.5;
+                (reach, a.at[1] + (b.at[1] - a.at[1]) * along)
+            })
+            .fold((f32::MAX, WATER_HEIGHT), |best, leg| if leg.0 < best.0 { leg } else { best }),
+        WaterShape::Ocean { .. } => (f32::MAX, WATER_HEIGHT),
+    }
 }
 
 /// The land's height at `at`, in metres, before a tile's 16 bits hold it.

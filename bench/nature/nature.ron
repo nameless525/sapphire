@@ -36,7 +36,7 @@
             ),
             (
                 name: "frozen_pond",
-                about: "the frozen pond and its snowy ground: W2's frozen lake, plain until V6's ice",
+                about: "the frozen pond and its snowy ground: W2's frozen lake, drawn as V6's ice",
                 ground: "snow",
             ),
         ],
@@ -117,6 +117,10 @@
             // north flank, about 150 m, the walk eye adaptation is judged on; V3's cave darkens its end. Through the
             // grass as it stands, clearing nothing.
             (name: "cave_mouth", points: [(672.0, 290.0), (672.0, 380.0), (672.0, 440.0)], corridor: false),
+            // East to the frozen pond's west shore, about 39 m, and standing a metre from its edge looking across its
+            // ice toward the day's sun (M6 V6): the `pond` view, the ice about 30% of the frame. A walk keeps 4 m
+            // from open water, but may stand beside ice.
+            (name: "pond", points: [(-560.0, 512.0), (-521.0, 512.0)], corridor: false),
         ],
         day: "nature_day.ron",
         // Clear by day and rain from 19:00, so the dusk key stands in rain: the shares wet as Y2 integrates them.

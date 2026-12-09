@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use sapphire_synthetic_zone::nature::land::from_outline;
 use sapphire_zone::terrain::{CookedTerrainField, TileFile};
-use sapphire_zone::water::WaterShape;
+use sapphire_zone::water::{WaterShape, WaterSurface};
 
 use sapphire_zone::foliage::FoliageDocument;
 
@@ -152,13 +152,22 @@ fn the_ground_is_flat_under_the_fight_and_sinks_under_the_water() {
     assert!(shores > 50, "{shores} shore points");
 }
 
-/// Every walk stays on land, clear of every water body's edge, inside the zone; the nature walk ends in the
-/// clearing, where the fight is; each rail is laid at most [`WALK_STEP`] apart at the terrain's height.
+/// Every walk stays on land, clear of every liquid body's edge, inside the zone; beside ice, which nobody wades
+/// into, a walk may stand at the edge (the `pond` view, M6 V6); the nature walk ends in the clearing, where the
+/// fight is; each rail is laid at most [`WALK_STEP`] apart at the terrain's height.
 #[test]
 fn the_walks_keep_to_land_and_the_nature_walk_ends_in_the_clearing() {
     let nature = document();
     let land = Land;
     let (_, zone) = generated(Preset::Ci);
+    let bodies = simulation::water();
+    let reach = |at: [f32; 2], frozen: bool| {
+        bodies
+            .iter()
+            .filter(|body| (body.surface == WaterSurface::Frozen) == frozen)
+            .map(|body| land::body_reach(at, body))
+            .fold(f32::MAX, f32::min)
+    };
     for walk in &nature.walks {
         let rail = &zone.splines.iter().find(|spline| spline.name == walk.name).unwrap().points;
         for pair in rail.windows(2) {
@@ -167,7 +176,8 @@ fn the_walks_keep_to_land_and_the_nature_walk_ends_in_the_clearing() {
             assert_eq!(pair[0][1], land.height(a) + walk.lift);
             for t in 0..=4 {
                 let at = [a[0] + (b[0] - a[0]) * t as f32 / 4.0, a[1] + (b[1] - a[1]) * t as f32 / 4.0];
-                assert!(land.water_reach(at) > WATER_CLEAR, "{} is in the water at {at:?}", walk.name);
+                assert!(reach(at, false) > WATER_CLEAR, "{} is in the water at {at:?}", walk.name);
+                assert!(reach(at, true) > 0.0, "{} is on the ice at {at:?}", walk.name);
             }
         }
     }

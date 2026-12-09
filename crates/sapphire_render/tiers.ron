@@ -102,8 +102,8 @@
 //   Every tier draws one patch mesh. The look (M6 W13b): `layers` the most the layer arrays hold (8 on all
 //   but Mobile-Low's 4, whose table's later layers draw as their stand-ins), `noise` the noise moving an edge
 //   where two layers meet, `normal_maps` the layers' normal maps, `slope_side` the slope rule's second sample
-//   (its layer seen side-on on steep ground). The desktops draw all of it; Mobile-High drops the second
-//   sample; Mobile-Low drops all three.
+//   (its layer seen side-on on steep ground), `broad` each layer's broader sample against its repeat (M6
+//   W13c). The desktops draw all of it; Mobile-High drops the side-on sample; Mobile-Low drops all four.
 // - `fog_volumes` (M6 V2): how many of a zone's local fog volumes a frame draws, the nearest, and
 //   whether each thins with height; pipeline constants every fogged pipeline takes once a frame has
 //   volumes, so a zone without them builds and draws nothing for them. 8 on the desktops, 6 on
@@ -361,7 +361,7 @@
                     flow_phases: 2, ocean: (rings: 7, cells: 64, spacing: 0.5, waves: true)),
                 foliage_field: (enabled: true, level_distances: (40, 90, 160), max_draws: 150, proxies: true, crossfade: true, impostors: true, grass_ring: 60),
                 terrain: (patch: 16, near: 5.0, levels: 7, morph: 0.2, coarse_level: 2, pages: 512,
-                          layers: 8, noise: true, normal_maps: true, slope_side: true),
+                          layers: 8, noise: true, normal_maps: true, slope_side: true, broad: true),
                 fog_volumes: (volumes: 8, falloff: true, lifts: 4),
                 rain_surfaces: (ripples: 3, streaks: true),
                 cover_surfaces: (cover: true, glints: Full),
@@ -429,7 +429,7 @@
                     flow_phases: 2, ocean: (rings: 6, cells: 48, spacing: 0.5, waves: true)),
                 foliage_field: (enabled: true, level_distances: (40, 90, 160), max_draws: 150, proxies: true, crossfade: true, impostors: true, grass_ring: 45),
                 terrain: (patch: 16, near: 5.0, levels: 7, morph: 0.2, coarse_level: 2, pages: 512,
-                          layers: 8, noise: true, normal_maps: true, slope_side: true),
+                          layers: 8, noise: true, normal_maps: true, slope_side: true, broad: true),
                 fog_volumes: (volumes: 8, falloff: true, lifts: 4),
                 rain_surfaces: (ripples: 3, streaks: true),
                 cover_surfaces: (cover: true, glints: Full),
@@ -496,7 +496,7 @@
                     flow_phases: 2, ocean: (rings: 5, cells: 32, spacing: 1.0, waves: true)),
                 foliage_field: (enabled: true, level_distances: (30, 70, 120), max_draws: 60, proxies: true, crossfade: false, impostors: true, grass_ring: 40),
                 terrain: (patch: 16, near: 5.0, levels: 6, morph: 0.2, coarse_level: 1, pages: 256,
-                          layers: 8, noise: true, normal_maps: true, slope_side: false),
+                          layers: 8, noise: true, normal_maps: true, slope_side: false, broad: true),
                 fog_volumes: (volumes: 6, falloff: true, lifts: 4),
                 rain_surfaces: (ripples: 2, streaks: true),
                 cover_surfaces: (cover: true, glints: Half),
@@ -570,7 +570,7 @@
                     flow_phases: 1, ocean: (rings: 4, cells: 16, spacing: 1.0, waves: false)),
                 foliage_field: (enabled: true, level_distances: (25, 55, 100), max_draws: 40, proxies: true, crossfade: false, impostors: true, grass_ring: 25),
                 terrain: (patch: 16, near: 5.0, levels: 6, morph: 0.2, coarse_level: 1, pages: 256,
-                          layers: 4, noise: false, normal_maps: false, slope_side: false),
+                          layers: 4, noise: false, normal_maps: false, slope_side: false, broad: false),
                 fog_volumes: (volumes: 4, falloff: false, lifts: 2),
                 rain_surfaces: (ripples: 0, streaks: false),
                 cover_surfaces: (cover: true, glints: Off),

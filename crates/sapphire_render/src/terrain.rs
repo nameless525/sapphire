@@ -140,6 +140,10 @@ pub struct TerrainSettings {
     pub normal_maps: bool,
     /// Whether the slope rule's layer is seen side-on on steep ground too: its second sample.
     pub slope_side: bool,
+    /// Whether each layer is sampled a second time, broader and turned, over its first (M6 W13c), so its repeat
+    /// doesn't read as a grid across open ground; faded in from 2 to 6 of the layer's repeats from the eye, so the
+    /// ground up close keeps its own texture. Off on Mobile-Low.
+    pub broad: bool,
 }
 
 /// Settings compare whole (`RenderSettings` is `Eq`): `near` and `morph` are finite where they're used
@@ -149,7 +153,7 @@ impl Eq for TerrainSettings {}
 impl Default for TerrainSettings {
     /// The desktop tiers': 16-square patches, the finest level out to five patches (80 m at 1 m), seven
     /// levels, a fifth of each range to morph over, and pages for levels 0 and 1, at most 512 of them; the look
-    /// whole, eight layers with noise, normal maps and the slope rule's second sample.
+    /// whole, eight layers with noise, normal maps, the slope rule's second sample and the broader sample.
     fn default() -> Self {
         Self {
             patch: 16,
@@ -162,6 +166,7 @@ impl Default for TerrainSettings {
             noise: true,
             normal_maps: true,
             slope_side: true,
+            broad: true,
         }
     }
 }
@@ -171,6 +176,7 @@ pub(crate) mod override_constant {
     pub const NOISE: &str = "TERRAIN_NOISE";
     pub const NORMAL_MAPS: &str = "TERRAIN_NORMAL_MAPS";
     pub const SIDE: &str = "TERRAIN_SIDE";
+    pub const BROAD: &str = "TERRAIN_BROAD";
     /// The main pass's alpha-tested variant (`TerrainPipelines`' second of each), not a tier's.
     pub const HOLES: &str = "TERRAIN_HOLES";
 }
@@ -208,14 +214,15 @@ impl TerrainSettings {
         Ok(())
     }
 
-    /// The main pass's constants for the look: each of [`Self::noise`], [`Self::normal_maps`] and
-    /// [`Self::slope_side`], on or off.
-    pub(crate) fn constants(&self) -> [(&'static str, f64); 3] {
+    /// The main pass's constants for the look: each of [`Self::noise`], [`Self::normal_maps`],
+    /// [`Self::slope_side`] and [`Self::broad`], on or off.
+    pub(crate) fn constants(&self) -> [(&'static str, f64); 4] {
         let on = |on: bool| f64::from(u8::from(on));
         [
             (override_constant::NOISE, on(self.noise)),
             (override_constant::NORMAL_MAPS, on(self.normal_maps)),
             (override_constant::SIDE, on(self.slope_side)),
+            (override_constant::BROAD, on(self.broad)),
         ]
     }
 

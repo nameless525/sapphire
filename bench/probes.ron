@@ -2303,6 +2303,30 @@
                 ],
                 settles: ["G2c"],
             ),
+            // W13c: terrain's broader sample against a layer's repeat (two more albedo fetches a ground pixel), on
+            // the `terrain` probe's walk along the nature zone's river with its ground drawn as terrain, on every
+            // tier. `broad` is the tiers' (on but on Mobile-Low, where both arms draw the same); `plain`
+            // (`--terrain-broad off`, `dev` builds alone) samples each layer once, as before W13c. The cost reads
+            // in `gpu main` on Mobile-High, where the sample is on and the fetches dearest. The kill line (W13c's
+            // row): `broad` over `plain` by more than 0.05 ms of `gpu main` on Mobile-High turns the sample off there
+            // (`tiers.ron`), and by more than 0.1 ms on a desktop tier turns it off on that tier.
+            (
+                name: "terrain-broad",
+                about: "terrain's broader sample against each layer's repeat, against each layer's own sample alone",
+                args: [
+                    "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
+                    "off",
+                ],
+                tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
+                frames: Lap,
+                read: [Gpu],
+                variants: [
+                    (name: "broad", args: []),
+                    (name: "plain", args: ["--terrain-broad", "off"]),
+                ],
+                rows: ["gpu frame", "gpu main"],
+                settles: ["W13c"],
+            ),
         ],
     ),
 )

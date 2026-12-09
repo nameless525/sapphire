@@ -27,6 +27,7 @@ pub(super) const SETTINGS: TerrainSettings = TerrainSettings {
     noise: true,
     normal_maps: true,
     slope_side: true,
+    broad: true,
 };
 
 /// Rolling ground with a ridge, smooth enough that a pop shows as more than a step of the eye moves it.

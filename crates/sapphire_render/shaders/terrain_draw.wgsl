@@ -11,8 +11,8 @@
 // Terrain is a rough dielectric with no highlight. Every parameter is the terrain material's (`TerrainParams`).
 //
 // The tier's constants (`TerrainSettings`), each compiled out where off: the noise that moves an edge, the normal
-// maps, and the slope rule's second sample (its layer seen side-on on steep ground). Mobile-Low draws none of
-// the three, and four layers.
+// maps, the slope rule's second sample (its layer seen side-on on steep ground), and the broader sample that
+// breaks a layer's repeat (W13c). Mobile-Low draws none of the four, and four layers.
 //
 // The weather's cover (M6 V5, cover.wgsl's functions, `sapphire_render::cover_surfaces`): snow, sand and frost over
 // the ground by its facing and the frame's shares, none under the shelter, with snow's cool shade and its glints,
@@ -31,6 +31,7 @@ override TERRAIN_SIDE: bool = true;
 // The weather's cover and its glints (M6 V5): set in the covered pipelines alone.
 override COVER_SURFACES: bool = false;
 override COVER_GLINTS: bool = false;
+override TERRAIN_BROAD: bool = true;
 
 // How much a layer's texture height (its albedo's luminance and its bias) weighs against its share of the
 // square: up to half a sample's weight, so the heights decide only near an edge.
@@ -40,6 +41,19 @@ const TERRAIN_HEIGHT_SHARE: f32 = 0.5;
 // alone.
 const TERRAIN_SIDE_FROM: f32 = 0.9;
 const TERRAIN_SIDE_TO: f32 = 0.6;
+
+// The broader sample (M6 W13c), against a layer's repeat (4 m in the nature zone), which reads as a grid across a
+// meadow: the same texture again at this share of its tiling (a repeat 3.7 times as wide), turned by about 37°
+// so its rows run across the first's, laid over it at this weight. A plain colour samples the same through both,
+// so the blend's model holds.
+const TERRAIN_BROAD_SCALE: f32 = 0.27;
+const TERRAIN_BROAD_TURN: mat2x2<f32> = mat2x2<f32>(0.8, 0.6, -0.6, 0.8);
+const TERRAIN_BROAD_SHARE: f32 = 0.4;
+// Where the broader sample fades in, in the layer's own repeats from the eye (8 to 24 m at the nature zone's 4 m):
+// none nearer than the first, so the ground at a player's feet keeps its own texture (a flagstone's seams aren't
+// crossed by a second, wider set), its full share past the second, where the repeat reads as a grid.
+const TERRAIN_BROAD_NEAR: f32 = 2.0;
+const TERRAIN_BROAD_FAR: f32 = 6.0;
 
 override AMBIENT_PROBES: bool = false;
 override AMBIENT_PROBES_PER_VERTEX: bool = false;
@@ -202,6 +216,29 @@ fn terrain_albedo(slot: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> vec
     return material_swizzle(sampled, swizzles, 0u).rgb;
 }
 
+// A layer's albedo at world `xz` through its `tiling` (repeats a metre), the pixel spanning `dx` and `dy` in
+// metres and `distance` metres from the eye: its texture's, and with the broader sample, that over it at up to
+// `TERRAIN_BROAD_SHARE`, faded in from `TERRAIN_BROAD_NEAR` to `TERRAIN_BROAD_FAR` repeats away. Both samples are
+// taken at every distance, so the control flow stays the override's alone: only the weight fades.
+fn terrain_layer_albedo(
+    slot: u32,
+    xz: vec2<f32>,
+    tiling: f32,
+    dx: vec2<f32>,
+    dy: vec2<f32>,
+    distance: f32,
+) -> vec3<f32> {
+    let fine = terrain_albedo(slot, xz * tiling, dx * tiling, dy * tiling);
+    if !TERRAIN_BROAD {
+        return fine;
+    }
+    let broad = tiling * TERRAIN_BROAD_SCALE;
+    let turned = TERRAIN_BROAD_TURN;
+    let wide = terrain_albedo(slot, turned * (xz * broad), turned * (dx * broad), turned * (dy * broad));
+    let share = TERRAIN_BROAD_SHARE * smoothstep(TERRAIN_BROAD_NEAR, TERRAIN_BROAD_FAR, distance * tiling);
+    return mix(fine, wide, share);
+}
+
 // A slot's normal map's tilt at `uv`, X and Y from −1 to 1.
 fn terrain_tilt(slot: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> vec2<f32> {
     let swizzles = vec4<u32>(terrain_draw.cells.w, 0u, 0u, 0u);
@@ -246,8 +283,9 @@ fn terrain_ground(position: vec3<f32>, n: vec3<f32>, position_dx: vec3<f32>, pos
         }
     }
     let tiling = vec2<f32>(terrain_tiling(a), terrain_tiling(b));
-    var albedo_a = terrain_albedo(a, xz * tiling.x, position_dx.xz * tiling.x, position_dy.xz * tiling.x);
-    let albedo_b = terrain_albedo(b, xz * tiling.y, position_dx.xz * tiling.y, position_dy.xz * tiling.y);
+    let distance = length(view.position.xyz - position);
+    let albedo_a = terrain_layer_albedo(a, xz, tiling.x, position_dx.xz, position_dy.xz, distance);
+    let albedo_b = terrain_layer_albedo(b, xz, tiling.y, position_dx.xz, position_dy.xz, distance);
     // The slope rule's second sample: its layer seen side-on, along whichever of X and Z the ground faces more,
     // over steep ground, so its texture doesn't stretch down a cliff.
     var side_albedo = vec3<f32>(0.0);

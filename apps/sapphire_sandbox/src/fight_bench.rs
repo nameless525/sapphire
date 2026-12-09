@@ -1788,6 +1788,7 @@ mod tests {
                                 || arg == "--ocean"
                                 || arg == "--foliage-field"
                                 || arg == "--terrain"
+                                || arg == "--terrain-broad"
                                 || arg.starts_with("--stateless")
                                 || arg.starts_with("--effects-heavy")
                                 || arg.starts_with("--vfx-ribbons")

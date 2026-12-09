@@ -645,6 +645,71 @@ fn the_blend_draws_as_its_cpu_model_of_corners_noise_and_heights() {
     );
 }
 
+/// The broader sample (M6 W13c), against a layer's repeat: one layer over level ground, its albedo a 2 × 2 texture
+/// of greys tiling every 4 m, seen straight down (the ground lies parallel to the frame, so a metre is the same
+/// pixels everywhere). From 32 m, past the fade's far end (6 repeats, 24 m), where 4 m is a sixteenth of the frame:
+/// without the broader sample every pixel matches the one 4 m along X; with it the pixels 4 m apart differ (the
+/// broader sample's repeat is 14.8 m, turned). From 4 m, where 4 m is half the frame and every pixel is nearer
+/// than the fade's near end (2 repeats, 8 m), the ground keeps its own texture alone and repeats again. Mobile-Low
+/// draws without it.
+#[test]
+#[ignore = "needs a GPU"]
+fn the_broader_sample_breaks_a_layers_repeat() {
+    use sapphire_assets::texture::{Swizzle, TextureDesc, TextureFormat};
+    use sapphire_render::terrain::LayerTextures;
+    let mut tiles = painted(&[[128, 128, 128]], |_| 0.0, |_| 0);
+    let greys = [40u8, 200, 120, 240];
+    tiles.look.albedo = LayerTextures::from_layers(
+        TextureDesc {
+            format: TextureFormat::Rgba8UnormSrgb,
+            width: 2,
+            height: 2,
+            mip_level_count: 1,
+            swizzle: Swizzle::IDENTITY,
+        },
+        vec![greys.iter().flat_map(|&grey| [grey, grey, grey, 255]).collect()],
+    );
+    let lightest = srgb_linear(240);
+    let mut apart = Vec::new();
+    // (broad, height, the pixels 4 m spans).
+    for (broad, height, repeat) in [(false, 32.0, SIDE / 16), (true, 32.0, SIDE / 16), (true, 4.0, SIDE / 2)]
+    {
+        let camera = looking_down([0.0, 0.0], height);
+        let mut settings = flat_settings();
+        settings.terrain.broad = broad;
+        let mut harness = Harness::new(settings);
+        harness.renderer.set_terrain(Some(tiles.clone())).expect("the test terrain draws");
+        harness.render(seen_from(camera));
+        let frame = harness.render(seen_from(camera));
+        let light = |colour: Vec3| colour.x;
+        let mut worst = 0.0f32;
+        let mut differ = 0;
+        for y in (8..SIDE - 8).step_by(5) {
+            for x in (8..SIDE - 8 - repeat).step_by(3) {
+                let (here, there) = (light(frame.linear((x, y))), light(frame.linear((x + repeat, y))));
+                worst = worst.max((here - there).abs());
+                differ += u32::from((here - there).abs() > 0.02);
+            }
+        }
+        // Lit: the brightest pixel is the lightest grey's or a share of it.
+        let brightest =
+            (0..SIDE).flat_map(|y| (0..SIDE).map(move |x| (x, y))).map(|at| light(frame.linear(at)));
+        let brightest = brightest.fold(0.0f32, f32::max);
+        assert!(
+            brightest / lightest > 0.5,
+            "broad {broad} from {height} m: lit ({brightest} for {lightest})"
+        );
+        apart.push((worst, differ));
+    }
+    assert!(apart[0].0 < 0.01, "without it the ground repeats every 4 m: {apart:?}");
+    assert!(apart[1].0 > 0.05 && apart[1].1 > 50, "with it, far off, it doesn't: {apart:?}");
+    assert!(apart[2].0 < 0.01, "with it, up close, the ground keeps its own texture: {apart:?}");
+
+    let table = TierTable::shipped();
+    let tier = |id| table.get(id).render_settings().terrain.broad;
+    assert!(tier(TierId::DesktopHigh) && !tier(TierId::MobileLow));
+}
+
 /// Ground in four strips along Z, each a ramp up +X at its own angle: strip k's samples run z = −10 + 5k to
 /// −6 + 5k, so its middle, −7.5 + 5k, is two samples from the next strip's.
 const STRIPS: [f32; 4] = [30.0, 36.5, 38.0, 45.0];

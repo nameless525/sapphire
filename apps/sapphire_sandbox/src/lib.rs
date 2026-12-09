@@ -725,6 +725,9 @@
 //!   renderer (`meshes`): the measure m6-plan's W13 row asks for first (`bench/probes.ron`'s `terrain`). The nature
 //!   zone's stand-ins are its cell meshes, 8 squares a side on `ci` and 16 on `budget`, coarser than the terrain's
 //!   finest level; see the row's As built.
+//! - `--terrain-broad on|off`: whether terrain samples each layer again, broader and turned, against its repeat
+//!   (M6 W13c), faded in from 8 to 24 m at a 4 m repeat (`on`), or draws each layer's own sample alone (`off`).
+//!   Unset, the tier's: on but on Mobile-Low. The `terrain-broad` probe's two arms.
 //! - `--tree-proxies on|off`: whether a field tree whose mesh carries a canopy proxy (M6 G3) casts it in the
 //!   cascades in its leaves' place (`on`), or casts its cards (`off`). Unset, the tier's: on. The `tree-proxies`
 //!   probe's two arms.

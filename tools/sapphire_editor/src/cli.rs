@@ -193,6 +193,19 @@ pub fn run_script(options: Options, args: &RunArgs) -> Result<(), String> {
     // output, with its journal's writes (whole, and changes appended, M6 T12f) against the steps its document holds.
     if editor.timings().pass.taken() > 0 {
         eprint!("{}", editor.timings().report());
+        // A brush's strokes say what their dabs did (M6 T13b): what its frames' times are paying for.
+        let brush = editor.brush_stats();
+        if brush.dabs > 0 {
+            eprintln!(
+                "brush: {} strokes, {} dabs, at most {} a command, {} tiles written, at most {} a dab, {} cells read",
+                brush.strokes,
+                brush.dabs,
+                brush.most_dabs_a_command,
+                brush.tiles_written,
+                brush.most_tiles_a_dab,
+                brush.cells_read
+            );
+        }
         if let Some(counters) = journal {
             let counters: Vec<String> =
                 counters.iter().map(|(name, count)| format!("{name} {count}")).collect();

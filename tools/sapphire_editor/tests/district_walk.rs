@@ -97,7 +97,7 @@ fn pick(x: f32, z: f32) -> Command {
 #[test]
 fn the_committed_walks_read() {
     let walks = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("walks");
-    for walk in ["district.commands.ron", "save_to_pixel.commands.ron"] {
+    for walk in ["district.commands.ron", "save_to_pixel.commands.ron", "terrain_brush.commands.ron"] {
         let script = Script::read(&walks.join(walk)).unwrap_or_else(|error| panic!("{walk}: {error}"));
         assert!(
             script.commands.iter().any(|command| matches!(command, Command::Idle { .. })),

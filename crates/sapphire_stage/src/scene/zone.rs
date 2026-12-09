@@ -1782,6 +1782,10 @@ impl Scene {
             let water =
                 server.get(zone.streamer.zone()).map(|zone| (zone_id, zone.simulation.water.as_slice()));
             self.soaking.follow_water(water);
+            // The grass about the camera's own eye, not a held focus (M6 W15a), once the streaming's parts are done.
+            drop(meshes);
+            let at = eye + zone.stand;
+            content.follow_zone_grass(zone.streamer.zone(), [at.x, at.z], (-zone.stand).to_array());
         } else {
             self.shelter.clear();
             self.soaking.follow_water(None);

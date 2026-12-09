@@ -371,7 +371,7 @@ const fn low(desktop: u32, mobile: u32) -> [Option<u32>; 4] {
 const UNBUDGETED: [Option<u32>; 4] = [None; 4];
 
 /// What's logged, in the order of spec §3: the whole, §3.2's rows, what §3.2 has no row for, §3.3's.
-const ROWS: [Row; 52] = [
+const ROWS: [Row; 54] = [
     cpu_row("cpu frame", |t| Some(t.cpu), [Some(8_000), Some(12_000), Some(12_000), Some(22_000)]),
     cpu_row("game side", |t| Some(t.cpu.saturating_sub(t.laps.prepare + t.laps.record)), low(6_000, 13_600)),
     cpu_row("simulation", |t| Some(t.laps.simulation), low(1_000, 3_000)),
@@ -425,6 +425,15 @@ const ROWS: [Row; 52] = [
     ),
     // Of `render`, the foliage field's cull and listing (M6 G2a), in `prepare`: only the frames it culled.
     cpu_row("field cull", |t| (!t.timed.field_cull.is_zero()).then_some(t.timed.field_cull), UNBUDGETED),
+    // Of `content`, the zone's grass ring (M6 W15a): the jobs pool's time placing the chunks a frame took (summed,
+    // none of it the frame thread's), and the frame thread's wait for those still on the pool, which a counted or
+    // timed walk owes (a game's frame takes what's done). Only the frames that took or waited.
+    cpu_row(
+        "grass placing",
+        |t| (!t.timed.grass_placing.is_zero()).then_some(t.timed.grass_placing),
+        UNBUDGETED,
+    ),
+    cpu_row("grass wait", |t| (!t.timed.grass_wait.is_zero()).then_some(t.timed.grass_wait), UNBUDGETED),
     // Only the frames a zone was on its way in, as a hub's exits come behind a trip.
     cpu_row("zone prefetch", |t| (!t.prefetch.is_zero()).then_some(t.prefetch), UNBUDGETED),
     cpu_row("gpu wait", |t| Some(t.wait), UNBUDGETED),

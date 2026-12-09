@@ -13,9 +13,14 @@
 //!   if the next kinds can't be set at once, so the field never draws a mesh that's gone, nor the last zone's
 //!   plants in the next.
 //! - **The cells** are [`FieldCells`]: the streamer's `place_scatter` holds a cell's set as it activates, and
-//!   [`Content::update`] hands them on, a cell's trees and cover whole and its grass within the tier's
-//!   [`StreamBudget::grass_chunks`](sapphire_world::streaming::StreamBudget), once the kinds are set. Nothing
-//!   goes before them: a cell the field doesn't know the kinds of waits.
+//!   [`Content::update`] hands them on, a cell's trees and cover whole, once the kinds are set. Nothing goes
+//!   before them: a cell the field doesn't know the kinds of waits.
+//! - **The grass** is placed about the camera at run time ([`ZoneGrass`], M6 W15a): the zone's streaming
+//!   follows the eye ([`ZoneField::follow_grass`]), which starts the tier's
+//!   [`StreamBudget::grass_chunks`](sapphire_world::streaming::StreamBudget) a frame on the jobs pool, out to
+//!   the tier's `foliage_field.grass_ring`, and a later update hands those done to the field with their cells
+//!   (the next, waiting for them, where [`ZoneField::set_grass_waits`]). Its kinds are the field's ring grass
+//!   ([`FieldKind::ring_grass`]).
 //!
 //! [`Content::begin_zone`]: crate::content::Content::begin_zone
 //! [`Content::update`]: crate::content::Content::update
@@ -24,10 +29,12 @@ use sapphire_assets::mesh::Mesh;
 use sapphire_assets::{AssetId, AssetServer, Handle, LoadPriority, LoadState};
 use sapphire_render::{FieldChunk, FieldInstance, FieldKind, MeshHandle, Renderer};
 use sapphire_world::field::{FieldCellStats, FieldCells, FieldChange};
-use sapphire_zone::Foliage;
 use sapphire_zone::foliage::ScatterInstance;
+use sapphire_zone::terrain::TerrainTile;
+use sapphire_zone::{Foliage, Zone};
 
 use crate::LOG_TARGET;
+use crate::grass_ring::ZoneGrass;
 
 /// See the [module docs](self).
 #[derive(Default)]
@@ -48,6 +55,12 @@ pub(crate) struct ZoneField {
     pub(crate) cells: FieldCells,
     /// Grass chunks a frame, the streamer's.
     pub(crate) grass_chunks: u32,
+    /// The zone's grass about the camera (M6 W15a).
+    grass: ZoneGrass,
+    /// The renderer's grass ring, in metres: 0 while its field draws nothing.
+    grass_ring: f32,
+    /// Each update waits for the grass still on the jobs pool ([`Self::set_grass_waits`]).
+    grass_waits: bool,
 }
 
 impl ZoneField {
@@ -60,8 +73,19 @@ impl ZoneField {
             self.leaving = last.map(|last| (last, meshes));
         }
         self.cells.clear();
+        self.grass.clear();
         self.kinds_wanted = true;
         self.kinds_set = false;
+    }
+
+    /// Whether each update waits for the grass chunks still on the jobs pool: [`ZoneGrass::set_waits`].
+    pub(crate) fn set_grass_waits(&mut self, waits: bool) {
+        self.grass_waits = waits;
+        self.grass.set_waits(waits);
+    }
+
+    pub(crate) fn grass_waits(&self) -> bool {
+        self.grass_waits
     }
 
     /// Sets the kinds again from the next update, and every cell after them: a new renderer.
@@ -102,17 +126,33 @@ impl ZoneField {
         !self.kinds_wanted
     }
 
-    /// Whether every cell held is in the field, its grass whole, and none waits to come out. A zone without
-    /// foliage, whose field this never gave kinds, has nothing to wait for, though its kinds are still to be
-    /// cleared at the next update.
+    /// Whether every cell held is in the field, every grass chunk inside the ring with it, and none waits to come
+    /// out. A zone without foliage, whose field this never gave kinds, has nothing to wait for, though its kinds
+    /// are still to be cleared at the next update.
     pub(crate) fn settled(&self) -> bool {
         let nothing = self.foliage.is_none() && !self.renderer_kinds && self.cells.settled();
-        nothing || (self.kinds_in() && (!self.kinds_set || self.cells.settled()))
+        nothing || (self.kinds_in() && (!self.kinds_set || (self.cells.settled() && self.grass.settled())))
     }
 
-    /// What the cells held and did at the last update (rule R9).
+    /// What the cells held and did at the last update, and the grass ring (rule R9).
     pub(crate) fn stats(&self) -> FieldCellStats {
-        self.cells.stats()
+        self.grass.stats(self.cells.stats())
+    }
+
+    /// Follows the eye at `eye`, in `zone`'s space (`[x, z]`), the zone's space `offset` from the world's, with
+    /// the zone's grass ring (M6 W15a): the chunks past it let go of and this frame's started on the jobs pool,
+    /// handed to the field at the next update. `tiles` are the zone's terrain's.
+    pub(crate) fn follow_grass(
+        &mut self,
+        server: &AssetServer,
+        zone: &Handle<Zone>,
+        tiles: &[Handle<TerrainTile>],
+        eye: [f32; 2],
+        offset: [f32; 3],
+    ) {
+        let parts = (zone, self.foliage.as_ref(), tiles);
+        let ring = (self.grass_ring, self.grass_chunks);
+        self.grass.follow(server, parts, self.kinds_set, &mut self.cells, eye, offset, ring);
     }
 
     /// A frame of it, after the uploads: the kinds set if they're wanted and in, then the cells' changes.
@@ -182,8 +222,11 @@ impl ZoneField {
         if !self.kinds_set {
             return;
         }
+        let field = renderer.settings().foliage_field;
+        self.grass_ring = if field.enabled { field.grass_ring as f32 } else { 0.0 };
+        self.grass.take_placed(&mut self.cells);
         let mut instances = Vec::new();
-        self.cells.flush(self.grass_chunks, |change| match change {
+        self.cells.flush(|change| match change {
             FieldChange::Place { coord, chunks: held, plants } => {
                 instances.clear();
                 instances.extend(plants.iter().map(|&plant| field_instance(plant)));

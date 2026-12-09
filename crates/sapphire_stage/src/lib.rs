@@ -94,6 +94,7 @@ mod frame;
 pub mod garments;
 #[cfg(feature = "samples")]
 pub mod glass;
+mod grass_ring;
 pub mod ik;
 #[cfg(feature = "samples")]
 pub mod layers;

@@ -1,14 +1,15 @@
 //! A zone's plants on their way to the renderer's foliage field (M6 G2b, spec §5.12 "Foliage"): what a
-//! [`CellHost`](crate::streaming::CellHost) keeps of each scatter set the streamer places, and hands on a frame at
-//! a time.
+//! [`CellHost`](crate::streaming::CellHost) keeps of each scatter set the streamer places, the grass the ring
+//! places about the eye ([`ring`], M6 W15a), and what goes to the field a frame.
 //!
-//! A set placed ([`FieldCells::place`]) is copied out of its archive, its chunks by kind with the zone's grass
-//! last: a cell's trees and cover go to the field the frame after it activates, whole, and its grass at most
-//! [`StreamBudget::grass_chunks`](crate::streaming::StreamBudget) chunks a frame over every cell (8 on the
-//! desktops, 4 on the phones), the rest queued, nearest-placed cell first ([`FieldCells::flush`]). A cell taken
-//! out ([`FieldCells::remove`]) leaves the field at the next flush, queued grass and all, so nothing it held is
-//! lost or left behind. Which kinds are grass is the zone's foliage's to say ([`FieldCells::set_kinds`]): a kind
-//! a grass rule places (`CookedFoliageKind::grass`). The grass is G1a's cooked grass until W15a's rings.
+//! A set placed ([`FieldCells::place`]) is copied out of its archive, its chunks by kind, and goes to the field
+//! whole at the next flush: a cell's trees and cover (a cooked set holds no grass since W15a). The grass comes a
+//! chunk at a time ([`FieldCells::place_grass`]), as the [ring](ring::GrassRing) places it, at most
+//! [`StreamBudget::grass_chunks`](crate::streaming::StreamBudget) chunks a frame (8 on the desktops, 4 on the
+//! phones), and goes to the field with the cell its square lies in, so the field holds a cell's plants, set
+//! and grass, as one. A cell taken out ([`FieldCells::remove`]) or a grass chunk let go of
+//! ([`FieldCells::remove_grass`]) leaves the field at the next flush, so nothing it held is lost or left behind.
+//! Which kinds are grass is the zone's foliage's to say: a kind a grass rule places (`CookedFoliageKind::grass`).
 //!
 //! # The zone-resident kinds
 //!
@@ -18,6 +19,8 @@
 //! ([`FieldCellStats::resident_kinds`]), and the host keeps their meshes loaded with the zone's foliage.
 //!
 //! Presentation only: nothing here reaches the simulation.
+
+pub mod ring;
 
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -44,10 +47,11 @@ pub enum FieldChange<'a> {
     Remove { coord: [i32; 2] },
 }
 
-/// What [`FieldCells`] holds and did at its last flush (rule R9), beside the field's own counters.
+/// What [`FieldCells`] holds and did at its last flush, and what the grass ring did (rule R9), beside the field's
+/// own counters.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FieldCellStats {
-    /// Cells, chunks and plants held.
+    /// Cells, chunks and plants held, the ring's grass among them.
     pub cells: u32,
     pub chunks: u32,
     pub plants: u32,
@@ -58,57 +62,68 @@ pub struct FieldCellStats {
     pub placed: u32,
     pub removed: u32,
     pub grass_sent: u32,
-    /// Grass chunks waiting for a later frame's budget.
+    /// The ring's grass chunks inside its radius not yet sent: started, or waiting for a later frame's budget.
     pub grass_queued: u32,
+    /// The ring's grass chunks held with grass in them, and their clumps (M6 W15a).
+    pub grass_chunks: u32,
+    pub grass_plants: u32,
+    /// The ring's chunks started on the jobs pool at the last frame, and let go of.
+    pub grass_started: u32,
+    pub grass_dropped: u32,
+    /// The time the chunks taken at the last frame took to place on the jobs pool, summed over them, in
+    /// microseconds: none of it the frame thread's. A stopwatch's, so never a count row.
+    pub grass_place_micros: u32,
+    /// The frame thread's wait at the last frame for chunks still on the pool, in microseconds: only where
+    /// what's drawn is owed to be the same whatever the pool's timing (a capture, a settle, a bench). A
+    /// stopwatch's, so never a count row.
+    pub grass_wait_micros: u32,
+    /// The ring's batches (a frame's chunks started together) with chunks still on the pool at the last frame,
+    /// left for a later one rather than waited for: a frame's grass a frame or more late. Batches, not chunks.
+    pub grass_late: u32,
     /// The zone-resident kinds (the [module docs](self#the-zone-resident-kinds)).
     pub resident_kinds: u32,
 }
 
-/// A placed cell: its chunks, grass last, and how many have gone to the field.
-#[derive(Debug)]
-struct HeldCell {
+/// A kind's plants of one chunk, in a list of its own.
+#[derive(Debug, Default)]
+struct Part {
     chunks: Vec<CellChunk>,
     plants: Vec<ScatterInstance>,
-    /// Its chunks that aren't grass, which go at once.
-    first_grass: usize,
-    /// Chunks sent to the field: `None` before its first flush.
-    sent: Option<usize>,
 }
 
-/// A zone's placed cells, on their way to the field: see the [module docs](self).
+/// A cell held: its set's plants, if it's placed, and the ring's grass chunks in its square, by chunk.
+#[derive(Debug, Default)]
+struct HeldCell {
+    set: Option<Part>,
+    grass: BTreeMap<[i32; 2], Part>,
+}
+
+/// A zone's placed cells and grass, on their way to the field: see the [module docs](self).
 #[derive(Debug, Default)]
 pub struct FieldCells {
-    /// Whether each of the zone's kinds is grass.
-    grass: Vec<bool>,
     resident_kinds: u32,
     cells: BTreeMap<[i32; 2], HeldCell>,
-    /// Cells with chunks still to send, in the order they were placed.
+    /// Cells to send at the next flush, in the order they changed.
     pending: Vec<[i32; 2]>,
     /// Cells to take out of the field at the next flush.
     removed: Vec<[i32; 2]>,
+    /// Grass chunks placed since the last flush.
+    grass_sent: u32,
+    /// A cell's chunks and plants as sent, kept to allocate nothing once they've grown.
+    sending: Part,
     stats: FieldCellStats,
 }
 
 impl FieldCells {
     /// Takes the kinds of the zone's foliage (`None` for a zone without), as the field was just given them,
-    /// which took out every cell it held: which are grass, and which stay resident. Every cell held is sent
-    /// again from the next flush, its grass within the budget.
+    /// which took out every cell it held: which stay resident. Every cell held is sent again at the next flush.
     pub fn set_kinds(&mut self, foliage: Option<&ArchivedFoliage>) {
         let kinds = foliage.map(|foliage| foliage.kinds.as_slice()).unwrap_or_default();
-        self.grass = kinds.iter().map(|kind| kind.grass).collect();
         let tree =
             |kind: &&ArchivedCookedFoliageKind| matches!(kind.model.to_native(), FoliageModel::Tree(_));
         self.resident_kinds = kinds.iter().filter(tree).count() as u32;
         self.removed.clear();
-        let grass = &self.grass;
-        for (coord, cell) in &mut self.cells {
-            cell.chunks.sort_by_key(|chunk| grass.get(chunk.kind as usize).copied().unwrap_or(false));
-            cell.first_grass = cell
-                .chunks
-                .iter()
-                .filter(|chunk| !grass.get(chunk.kind as usize).copied().unwrap_or(false))
-                .count();
-            cell.sent = None;
+        for coord in self.cells.keys() {
             if !self.pending.contains(coord) {
                 self.pending.push(*coord);
             }
@@ -116,57 +131,91 @@ impl FieldCells {
     }
 
     /// Holds cell `coord`'s plants from `set`, in the zone's space moved by `offset` into the world's, replacing
-    /// what it held: its chunks that aren't grass go to the field at the next flush, and its grass within the
-    /// budget.
+    /// what it held of a set: they go to the field at the next flush, with its grass.
     pub fn place(&mut self, coord: [i32; 2], set: &ArchivedScatterSet, offset: [f32; 3]) {
         let moved = |point: [f32; 3]| [point[0] + offset[0], point[1] + offset[1], point[2] + offset[2]];
-        let mut chunks = Vec::with_capacity(set.chunks.len());
-        let mut plants = Vec::with_capacity(set.len());
-        let mut grass = Vec::new();
+        let mut part =
+            Part { chunks: Vec::with_capacity(set.chunks.len()), plants: Vec::with_capacity(set.len()) };
         for run in set.runs.iter() {
             let kind = run.kind.to_native();
             let first = run.first_chunk.to_native() as usize;
             for chunk in &set.chunks[first..first + run.chunk_count.to_native() as usize] {
                 let range = chunk.first.to_native() as usize
                     ..(chunk.first.to_native() + chunk.count.to_native()) as usize;
-                let start = plants.len();
-                plants.extend(range.map(|index| {
+                let start = part.plants.len();
+                part.plants.extend(range.map(|index| {
                     let plant = set.instance(index);
                     ScatterInstance { position: moved(plant.position), ..plant }
                 }));
-                let held = CellChunk {
+                part.chunks.push(CellChunk {
                     kind,
                     roots_min: moved(chunk.roots_min.each_ref().map(|value| value.to_native())),
                     roots_max: moved(chunk.roots_max.each_ref().map(|value| value.to_native())),
-                    plants: start..plants.len(),
-                };
-                if self.grass.get(kind as usize).copied().unwrap_or(false) {
-                    grass.push(held);
-                } else {
-                    chunks.push(held);
-                }
+                    plants: start..part.plants.len(),
+                });
             }
         }
-        let first_grass = chunks.len();
-        chunks.append(&mut grass);
-        self.removed.retain(|&removed| removed != coord);
-        self.cells.insert(coord, HeldCell { chunks, plants, first_grass, sent: None });
-        if !self.pending.contains(&coord) {
-            self.pending.push(coord);
-        }
+        self.cells.entry(coord).or_default().set = Some(part);
+        self.changed(coord);
     }
 
-    /// Lets go of cell `coord`, queued grass and all: it leaves the field at the next flush.
+    /// Lets go of cell `coord`'s set: its plants leave the field at the next flush, and the cell with them if
+    /// it holds no grass.
     pub fn remove(&mut self, coord: [i32; 2]) {
-        if self.cells.remove(&coord).is_some() {
-            self.pending.retain(|&pending| pending != coord);
-            if !self.removed.contains(&coord) {
-                self.removed.push(coord);
-            }
+        if let Some(cell) = self.cells.get_mut(&coord)
+            && cell.set.take().is_some()
+        {
+            self.changed(coord);
         }
     }
 
-    /// Lets go of every cell, as a zone leaving does: each leaves the field at the next flush.
+    /// Holds grass chunk `chunk`'s `plants`, each a kind's index and its clump, already in the world's space,
+    /// with cell `coord`, whose square its square lies in: they go to the field with the cell at the next flush.
+    /// A chunk with none is held as nothing, and sends its cell again only if it held grass there.
+    pub fn place_grass(&mut self, coord: [i32; 2], chunk: [i32; 2], plants: &[(u32, ScatterInstance)]) {
+        if plants.is_empty() {
+            // A chunk with no grass sends nothing: its cell is sent again only if it held some there.
+            self.remove_grass(coord, chunk);
+            return;
+        }
+        let mut part = Part::default();
+        let mut sorted: Vec<&(u32, ScatterInstance)> = plants.iter().collect();
+        sorted.sort_by_key(|(kind, _)| *kind);
+        for (kind, plant) in sorted {
+            let start = part.plants.len();
+            part.plants.push(*plant);
+            match part.chunks.last_mut().filter(|last| last.kind == *kind) {
+                Some(last) => {
+                    last.roots_min =
+                        std::array::from_fn(|axis| last.roots_min[axis].min(plant.position[axis]));
+                    last.roots_max =
+                        std::array::from_fn(|axis| last.roots_max[axis].max(plant.position[axis]));
+                    last.plants.end = start + 1;
+                }
+                None => part.chunks.push(CellChunk {
+                    kind: *kind,
+                    roots_min: plant.position,
+                    roots_max: plant.position,
+                    plants: start..start + 1,
+                }),
+            }
+        }
+        self.cells.entry(coord).or_default().grass.insert(chunk, part);
+        self.grass_sent += 1;
+        self.changed(coord);
+    }
+
+    /// Lets go of grass chunk `chunk` of cell `coord`: it leaves the field at the next flush.
+    pub fn remove_grass(&mut self, coord: [i32; 2], chunk: [i32; 2]) {
+        if let Some(cell) = self.cells.get_mut(&coord)
+            && cell.grass.remove(&chunk).is_some()
+        {
+            self.changed(coord);
+        }
+    }
+
+    /// Lets go of every cell and every grass chunk, as a zone leaving does: each leaves the field at the next
+    /// flush.
     pub fn clear(&mut self) {
         for coord in std::mem::take(&mut self.cells).into_keys() {
             if !self.removed.contains(&coord) {
@@ -176,57 +225,85 @@ impl FieldCells {
         self.pending.clear();
     }
 
-    /// A frame's changes to the field, into `send`: the cells taken out, then each cell waiting, in the order
-    /// placed, with its chunks that aren't grass and as many more grass chunks as `grass_chunks` a frame leaves,
-    /// shared over every cell. A cell is sent whole each time ([`FieldChange::Place`] replaces what the field
-    /// held of it).
-    pub fn flush(&mut self, grass_chunks: u32, mut send: impl FnMut(FieldChange<'_>)) {
-        let (mut placed, mut grass_sent) = (0, 0);
-        let removed = self.removed.len() as u32;
+    /// Marks cell `coord` to be sent at the next flush.
+    fn changed(&mut self, coord: [i32; 2]) {
+        self.removed.retain(|&removed| removed != coord);
+        if !self.pending.contains(&coord) {
+            self.pending.push(coord);
+        }
+    }
+
+    /// A frame's changes to the field, into `send`: the cells taken out, then each cell changed, in the order
+    /// it changed, whole, its set's chunks and then its grass by chunk ([`FieldChange::Place`] replaces what the
+    /// field held of it). A cell left with neither a set nor grass is taken out.
+    pub fn flush(&mut self, mut send: impl FnMut(FieldChange<'_>)) {
+        let mut placed = 0;
+        let mut removed = self.removed.len() as u32;
         for coord in self.removed.drain(..) {
             send(FieldChange::Remove { coord });
         }
-        let mut budget = grass_chunks as usize;
-        let cells = &mut self.cells;
-        self.pending.retain(|coord| {
-            let cell = cells.get_mut(coord).expect("a pending cell is held");
-            let from = cell.sent.unwrap_or(cell.first_grass).max(cell.first_grass);
-            let to = (from + budget).min(cell.chunks.len());
-            if cell.sent.is_none() || to > from {
-                budget -= to - from;
-                grass_sent += (to - from) as u32;
-                placed += 1;
-                cell.sent = Some(to);
-                send(FieldChange::Place { coord: *coord, chunks: &cell.chunks[..to], plants: &cell.plants });
+        for coord in self.pending.drain(..) {
+            let Some(cell) = self.cells.get(&coord) else { continue };
+            if cell.set.is_none() && cell.grass.is_empty() {
+                self.cells.remove(&coord);
+                removed += 1;
+                send(FieldChange::Remove { coord });
+                continue;
             }
-            cell.sent != Some(cell.chunks.len())
-        });
-        let plants: usize = self.cells.values().map(|cell| cell.plants.len()).sum();
+            let sending = &mut self.sending;
+            sending.chunks.clear();
+            sending.plants.clear();
+            for part in cell.set.iter().chain(cell.grass.values()) {
+                let base = sending.plants.len();
+                sending.plants.extend_from_slice(&part.plants);
+                sending.chunks.extend(part.chunks.iter().map(|chunk| CellChunk {
+                    plants: chunk.plants.start + base..chunk.plants.end + base,
+                    ..chunk.clone()
+                }));
+            }
+            placed += 1;
+            send(FieldChange::Place { coord, chunks: &sending.chunks, plants: &sending.plants });
+        }
+        let parts = || self.cells.values().flat_map(|cell| cell.set.iter().chain(cell.grass.values()));
+        let plants: usize = parts().map(|part| part.plants.len()).sum();
+        let grass = || self.cells.values().flat_map(|cell| cell.grass.values());
         self.stats = FieldCellStats {
             cells: self.cells.len() as u32,
-            chunks: self.cells.values().map(|cell| cell.chunks.len() as u32).sum(),
+            chunks: parts().map(|part| part.chunks.len() as u32).sum(),
             plants: plants as u32,
             bytes: (plants * size_of::<ScatterInstance>()) as u64,
             placed,
             removed,
-            grass_sent,
-            grass_queued: (self.pending.iter())
-                .map(|coord| {
-                    let cell = &self.cells[coord];
-                    (cell.chunks.len() - cell.sent.unwrap_or(cell.first_grass).max(cell.first_grass)) as u32
-                })
-                .sum(),
+            grass_sent: std::mem::take(&mut self.grass_sent),
+            grass_chunks: grass().count() as u32,
+            grass_plants: grass().map(|part| part.plants.len() as u32).sum(),
             resident_kinds: self.resident_kinds,
+            ..FieldCellStats::default()
         };
     }
 
-    /// Whether nothing waits to go to the field: no cell to take out, and every chunk of every cell sent.
+    /// Whether cell `coord`'s set is held: what grass placed by it keeps its distance from is in.
+    #[must_use]
+    pub fn holds_set(&self, coord: [i32; 2]) -> bool {
+        self.cells.get(&coord).is_some_and(|cell| cell.set.is_some())
+    }
+
+    /// Cell `coord`'s set's plants, each with its kind, in the world's space: none for a cell without one.
+    pub fn set_plants(&self, coord: [i32; 2]) -> impl Iterator<Item = (u32, ScatterInstance)> + '_ {
+        let set = self.cells.get(&coord).and_then(|cell| cell.set.as_ref());
+        set.into_iter().flat_map(|set| {
+            (set.chunks.iter())
+                .flat_map(|chunk| set.plants[chunk.plants.clone()].iter().map(|plant| (chunk.kind, *plant)))
+        })
+    }
+
+    /// Whether nothing waits to go to the field: no cell to send or take out.
     #[must_use]
     pub fn settled(&self) -> bool {
         self.pending.is_empty() && self.removed.is_empty()
     }
 
-    /// What it held and did at the last flush.
+    /// What it held and did at the last flush; the ring's counts are its host's to add.
     #[must_use]
     pub fn stats(&self) -> FieldCellStats {
         self.stats

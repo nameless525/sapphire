@@ -857,7 +857,11 @@ impl<S: SceneShow, H: FrameHooks<S>> Stage<S, H> {
     /// a first use, as it would be in the first frame.
     pub fn stream_without_frame(&mut self) {
         self.load_warmup = None;
+        // A settle waits for the grass on the pool (M6 W15a), so it ends the same whatever the pool's timing.
+        let waits = self.content.grass_waits();
+        self.content.set_grass_waits(true);
         self.content.update(&mut self.renderer, &self.gpu);
+        self.content.set_grass_waits(waits);
         self.scene.place_zone(&mut self.content);
     }
 

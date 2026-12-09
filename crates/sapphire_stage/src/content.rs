@@ -3400,6 +3400,29 @@ impl Content {
         (&mut self.server, find, undrawn, &mut self.zone_field)
     }
 
+    /// Follows the eye at `eye`, in `zone`'s space (`[x, z]`), with the zone on stage's grass ring (M6 W15a), the
+    /// zone's space `offset` from the world's: its chunks started on the jobs pool go in the field at a later
+    /// update, the next if [`Self::set_grass_waits`].
+    pub(crate) fn follow_zone_grass(&mut self, zone: &Handle<Zone>, eye: [f32; 2], offset: [f32; 3]) {
+        let tiles = self.zone_terrain.as_ref().map_or(&[][..], |terrain| terrain.handles().1);
+        self.zone_field.follow_grass(&self.server, zone, tiles, eye, offset);
+    }
+
+    /// Whether each update waits for the zone's grass chunks still on the jobs pool (M6 W15a): `true` where what's
+    /// drawn is owed to be the same whatever the pool's timing (a capture, a counted or timed walk), `false` (the
+    /// default, a game's) to take what's done and leave the rest for a later frame, since the pool is shared with
+    /// decodes and shader builds. A settle's update waits for the chunks whatever this says, but its follow waits
+    /// for the zone's grass bed only where this does: a settle ends the same either way, since it runs until
+    /// everything is in, only in more passes.
+    pub fn set_grass_waits(&mut self, waits: bool) {
+        self.zone_field.set_grass_waits(waits);
+    }
+
+    /// See [`Self::set_grass_waits`].
+    pub fn grass_waits(&self) -> bool {
+        self.zone_field.grass_waits()
+    }
+
     /// Lets go of the zone on stage's foliage: the field is cleared at the next update (M6 G2b).
     pub(crate) fn close_zone_field(&mut self) {
         self.zone_field.take(None, Vec::new());

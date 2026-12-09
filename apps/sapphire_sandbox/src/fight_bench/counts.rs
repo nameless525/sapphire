@@ -421,7 +421,12 @@ impl Counted {
         let graph = if stage.lose_frames { GraphStats::default() } else { stage.graph.stats() };
         Self {
             pipelines_by_pass: stage.renderer.pipelines_by_pass(),
-            zone_field: stage.content.zone_field_stats(),
+            // The grass ring's stopwatches are the CPU table's (`Timed`), never count rows (M6 W15a).
+            zone_field: sapphire_world::field::FieldCellStats {
+                grass_place_micros: 0,
+                grass_wait_micros: 0,
+                ..stage.content.zone_field_stats()
+            },
             graph_passes: graph.passes,
             graph_culled: graph.culled,
             graph_transients: graph.transients,
@@ -692,12 +697,18 @@ pub(crate) struct Timed {
     /// The foliage field's cull and listing, the main view's and the cascades' (M6 G2a, `FieldStats::cull_time`):
     /// the CPU table's `field cull`, zero without a field to cull.
     pub field_cull: Duration,
+    /// The zone's grass ring (M6 W15a, `FieldCellStats`): the pool's time placing the chunks the frame took, the
+    /// CPU table's `grass placing`, none of it the frame thread's; and the frame thread's wait for those still on
+    /// the pool, `grass wait`. Each zero on a frame with none.
+    pub grass_placing: Duration,
+    pub grass_wait: Duration,
 }
 
 impl Timed {
     /// A frame's readings: the texture streamer's `streaming`, and the stage's renderer's spans in its last frame.
     pub(crate) fn of(streaming: &TextureStreamingStats, stage: &Stage) -> Self {
         let timings = stage.renderer.timings(&stage.graph);
+        let grass = stage.content.zone_field_stats();
         Self {
             streaming: streaming.time,
             raising: streaming.raising,
@@ -708,6 +719,8 @@ impl Timed {
             draw_list_change: timings.draw_list_change,
             terrain_quadtree: Duration::from_micros(u64::from(stage.renderer.stats().terrain.quadtree_us)),
             field_cull: stage.renderer.stats().foliage_field.cull_time,
+            grass_placing: Duration::from_micros(u64::from(grass.grass_place_micros)),
+            grass_wait: Duration::from_micros(u64::from(grass.grass_wait_micros)),
         }
     }
 
@@ -852,9 +865,9 @@ const GROUPS: [&str; 24] = [
 /// effects world's (M6 N10), the zone's ambient life (M6 V9), rain on surfaces (M6 W7) and wet characters (M6 W9),
 /// the storm sky's (M6 Y4), the ragdolls' (M6 A10), powered reactions' among them (M6 A12), the far world's (M6 J7),
 /// the water's (M6 W3b, its waves M6 H1a, the sea's grid M6 H1b, running water M6 H3b), the foliage field's (M6 G2a)
-/// with the zone's cells on their way to it (M6 G2b) and its trees' casters (M6 G3), a zone's terrain's (M6 W13a),
-/// the fog's volumes (M6 V2) and eye adaptation's (M6 V4).
-pub(crate) static COUNT_ROWS: [CountRow; 307] = [
+/// with the zone's cells on their way to it (M6 G2b), its trees' casters (M6 G3) and its grass ring (M6 W15a), a
+/// zone's terrain's (M6 W13a), the fog's volumes (M6 V2) and eye adaptation's (M6 V4).
+pub(crate) static COUNT_ROWS: [CountRow; 313] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -1303,7 +1316,7 @@ pub(crate) static COUNT_ROWS: [CountRow; 307] = [
     }),
     // The zone's scatter cells on their way to the field (M6 G2b): those held, the plants in them and their bytes, the
     // cells sent and taken out, the grass chunks sent within the tier's budget (8 a frame on the desktops, 4 on the
-    // phones) and those queued, and the kinds held resident for the whole zone (its trees, W16's far layer). Sent,
+    // phones) and those inside the ring still to come, and the kinds held resident for the whole zone (its trees, W16's far layer). Sent,
     // taken out and grass sent are the sampled frame's flush alone: a counted walk samples one frame in seven, so
     // they miss the flushes between and read near zero while the cells held climb.
     row(FOLIAGE_FIELD, "zone scatter cells held", |c| u64::from(c.zone_field.cells)),
@@ -1313,6 +1326,17 @@ pub(crate) static COUNT_ROWS: [CountRow; 307] = [
     row(FOLIAGE_FIELD, "zone scatter cells taken out", |c| u64::from(c.zone_field.removed)),
     row(FOLIAGE_FIELD, "zone grass chunks sent", |c| u64::from(c.zone_field.grass_sent)),
     row(FOLIAGE_FIELD, "zone grass chunks queued", |c| u64::from(c.zone_field.grass_queued)),
+    // M6 W15a: the grass ring's chunks and clumps held, and those it started on the jobs pool and let go of a
+    // frame: `bench/probes.ron`'s `grass-ring`. The pool's time placing them, and the frame thread's wait for
+    // them, are the CPU table's `grass placing` and `grass wait`.
+    row(FOLIAGE_FIELD, "zone grass chunks held", |c| u64::from(c.zone_field.grass_chunks)),
+    row(FOLIAGE_FIELD, "zone grass clumps held", |c| u64::from(c.zone_field.grass_plants)),
+    row(FOLIAGE_FIELD, "zone grass chunks started", |c| u64::from(c.zone_field.grass_started)),
+    row(FOLIAGE_FIELD, "zone grass chunks let go", |c| u64::from(c.zone_field.grass_dropped)),
+    // What an arrival costs the renderer: the field laid out whole, and its plant buffer written whole (G2b's
+    // design; a cell's own share of the buffer is owed, W15's row).
+    row(FOLIAGE_FIELD, "field repacks", |c| u64::from(c.foliage_field.repacks)),
+    row(FOLIAGE_FIELD, "field plant bytes uploaded", |c| c.foliage_field.plant_bytes_uploaded),
     row(FOLIAGE_FIELD, "zone resident kinds", |c| u64::from(c.zone_field.resident_kinds)),
     // M6 G3: the cascades' plants cast through their kind's canopy proxy, and those cast with their leaf cards.
     row(FOLIAGE_FIELD, "field plants cast as proxies", |c| u64::from(c.foliage_field.proxy_casters)),

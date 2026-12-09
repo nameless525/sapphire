@@ -488,6 +488,11 @@ impl LookDevSteps<ShownFight> for Flags<'_> {
         stage.content.set_texture_streaming(streams);
         stage.content.set_streamer_walk(options.streamer_walk.unwrap_or_default());
         stage.content.set_raise_staging(options.raise_staging.unwrap_or_default());
+        // A capture's and a walk's grass is the same whatever the jobs pool's timing (M6 W15a): every update
+        // waits for the chunks on the pool, timed in the CPU table's `grass wait`. A served stage, live as a
+        // game, takes what's done.
+        let serves = options.offscreen.as_ref().is_some_and(|run| matches!(run.mode, OffscreenMode::Serve));
+        stage.content.set_grass_waits(!serves);
         stage.graph.set_serial(options.serial_passes);
         let character = stage.character;
         let sapphire_stage::Stage { scene, content, renderer, gpu, quality, show, .. } = stage;

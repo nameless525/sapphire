@@ -41,7 +41,7 @@
 //! ([`Command::MoveToLayer`]), as one step of both documents. An object is selected in the document it's in, so an
 //! edit of it lands there; the objects and their index are made once a revision of the zone or any layer of it.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use egui::{RichText, Ui};
@@ -711,6 +711,14 @@ impl ZonePanel {
     }
 }
 
+/// Puts each of `more` that `members` doesn't hold yet at its end, in order, once. Through a set, so a foliage
+/// document's thousand tiles cost comparisons by the thousand rather than one a pair (M6 G7's leftovers): the top bar
+/// asks for a history's members several times a frame, and Save's list once.
+pub(super) fn push_new<T: Ord + Copy>(members: &mut Vec<T>, more: impl IntoIterator<Item = T>) {
+    let mut held: BTreeSet<T> = members.iter().copied().collect();
+    members.extend(more.into_iter().filter(|member| held.insert(*member)));
+}
+
 /// A ray a command carries, or `None` if it isn't numbers.
 pub(super) fn ray_of(from: [f32; 3], toward: [f32; 3]) -> Option<Ray> {
     let (origin, direction) = (Vec3::from(from), Vec3::from(toward));
@@ -742,11 +750,7 @@ impl Editor {
         let id = self.foliage_naming(id).unwrap_or(id);
         let mut members = self.family_of(id);
         let tiles: Vec<AssetId> = members.iter().flat_map(|member| self.foliage_tiles(*member)).collect();
-        for tile in tiles {
-            if !members.contains(&tile) {
-                members.push(tile);
-            }
-        }
+        push_new(&mut members, tiles);
         members
     }
 
@@ -1986,5 +1990,53 @@ mod tests {
         assert!(panel.held.is_none());
         panel.lost_view(&mut asked);
         assert_eq!(asked.len(), 1, "nothing held, nothing to end");
+    }
+
+    std::thread_local! {
+        /// How many times a [`Counted`] has been compared on this thread.
+        static COMPARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    /// A member that counts its comparisons, equality and order alike.
+    #[derive(Clone, Copy, Debug)]
+    struct Counted(usize);
+
+    impl PartialEq for Counted {
+        fn eq(&self, other: &Self) -> bool {
+            COMPARED.set(COMPARED.get() + 1);
+            self.0 == other.0
+        }
+    }
+
+    impl Eq for Counted {}
+
+    impl PartialOrd for Counted {
+        fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+            Some(self.cmp(other))
+        }
+    }
+
+    impl Ord for Counted {
+        fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+            COMPARED.set(COMPARED.get() + 1);
+            self.0.cmp(&other.0)
+        }
+    }
+
+    /// A foliage document's members at the spec's 1,024 tiles, some named twice, keep their order, each once, for
+    /// comparisons by the thousand: the dedup the top bar runs several times a frame made one a pair, over half a
+    /// million (M6 G7's leftovers).
+    #[test]
+    fn a_thousand_tiles_join_a_history_once_each_for_a_sorts_comparisons() {
+        const TILES: usize = 1024;
+        let mut members = vec![Counted(0)];
+        let tiles = (1..=TILES).chain([1, 512, TILES]).map(Counted);
+        COMPARED.set(0);
+        push_new(&mut members, tiles);
+        let compared = COMPARED.get();
+        let order: Vec<usize> = members.iter().map(|member| member.0).collect();
+        assert_eq!(order, (0..=TILES).collect::<Vec<_>>(), "in order, once each");
+        let pairs = TILES * TILES / 2;
+        assert!(compared <= 32 * TILES, "{compared} comparisons, against {pairs} a pair each");
     }
 }

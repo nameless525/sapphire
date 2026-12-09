@@ -1594,18 +1594,11 @@ impl Editor {
     fn saves_with(&self, id: AssetId) -> Vec<AssetId> {
         let family = self.family_of(id);
         let mut saves = vec![id];
-        let joined = family.iter().flat_map(|member| self.documents.joined(*member));
-        for document in family.iter().copied().chain(joined.collect::<Vec<_>>()) {
-            if document != id && self.documents.is_dirty(document) && !saves.contains(&document) {
-                saves.push(document);
-            }
-        }
+        let joined: Vec<AssetId> = family.iter().flat_map(|member| self.documents.joined(*member)).collect();
+        let dirty = |document: &AssetId| self.documents.is_dirty(*document);
+        zone::push_new(&mut saves, family.iter().copied().chain(joined).filter(dirty));
         let tiles: Vec<AssetId> = saves.iter().flat_map(|document| self.foliage_tiles(*document)).collect();
-        for tile in tiles {
-            if self.documents.is_dirty(tile) && !saves.contains(&tile) {
-                saves.push(tile);
-            }
-        }
+        zone::push_new(&mut saves, tiles.into_iter().filter(dirty));
         saves
     }
 

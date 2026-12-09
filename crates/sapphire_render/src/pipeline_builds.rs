@@ -62,6 +62,9 @@ pub enum PipelineFamily {
     /// Banded light (M6 N5): the sprites' banded colour pipelines, beside the plain one and the textured one, built
     /// only for a load whose effects take banded light.
     EffectBands,
+    /// Banded mesh particles (M6 N7): the effect meshes' banded variant, built only for a load whose effects have
+    /// mesh particles in banded light.
+    EffectMeshBands,
     /// Stateless particles (M6 N8b): their pipeline and its sheet variant, built only for a load whose effects have
     /// stateless emitters.
     StatelessEffects,
@@ -102,6 +105,7 @@ impl PipelineFamily {
             Self::Distortion => "distortion",
             Self::EffectSheets => "effect-sheets",
             Self::EffectBands => "effect-bands",
+            Self::EffectMeshBands => "effect-mesh-bands",
             Self::StatelessEffects => "stateless-effects",
             Self::Sky => "sky",
             Self::Water => "water",
@@ -234,6 +238,10 @@ pub struct PipelineInventory {
     /// Its effects take banded light (M6 N5, `EffectLibrary::has_banded`): the sprites' banded colour pipeline, and
     /// the textured variant's with [`Self::effect_sheets`], so a load whose effects take none builds none of them.
     pub effect_bands: bool,
+    /// Its effects have mesh particles in banded light (M6 N7, `EffectLibrary::has_banded_meshes`): the effect
+    /// meshes' banded variant, beside [`Self::effect_meshes`]' pipelines, so a load whose effects have none builds
+    /// none of it.
+    pub effect_mesh_bands: bool,
     /// Its effects have stateless emitters (M6 N8b, `EffectLibrary::has_stateless`): the stateless particles'
     /// pipeline, and with [`Self::effect_sheets`] its sheet variant, so a load whose effects have none builds
     /// neither.
@@ -323,9 +331,9 @@ pub struct PipelineInventory {
 
 impl PipelineInventory {
     /// The name of each entry: `mesh` and a key, `post`, `effects`, `effect-meshes`, `decals`, `distortion`,
-    /// `effect-sheets`, `effect-bands`, `stateless-effects`, `skinning`, `ui`, `inset`, `focus`, `sky`, `water`,
-    /// `ambient`, `precipitation`, `beams`, `terrain` and `ice` as a miss names them, and `ocean`, `footprints`,
-    /// `fades`, `wet`, `cover`, `fog-volumes`, `storm`, `optics`, `foliage-field` and `debug`.
+    /// `effect-sheets`, `effect-bands`, `effect-mesh-bands`, `stateless-effects`, `skinning`, `ui`, `inset`,
+    /// `focus`, `sky`, `water`, `ambient`, `precipitation`, `beams`, `terrain` and `ice` as a miss names them, and
+    /// `ocean`, `footprints`, `fades`, `wet`, `cover`, `fog-volumes`, `storm`, `optics`, `foliage-field` and `debug`.
     pub fn entries(&self) -> Vec<String> {
         let mut entries: Vec<String> = self.meshes.iter().map(|key| format!("mesh {key}")).collect();
         let others = [
@@ -336,6 +344,7 @@ impl PipelineInventory {
             (PipelineFamily::Distortion.name(), self.distortion),
             (PipelineFamily::EffectSheets.name(), self.effect_sheets),
             (PipelineFamily::EffectBands.name(), self.effect_bands),
+            (PipelineFamily::EffectMeshBands.name(), self.effect_mesh_bands),
             (PipelineFamily::StatelessEffects.name(), self.stateless_effects),
             (PipelineFamily::Skinning.name(), self.skinning),
             (PipelineFamily::Ui.name(), self.ui),
@@ -376,6 +385,7 @@ impl PipelineInventory {
             "distortion" => self.distortion = false,
             "effect-sheets" => self.effect_sheets = false,
             "effect-bands" => self.effect_bands = false,
+            "effect-mesh-bands" => self.effect_mesh_bands = false,
             "stateless-effects" => self.stateless_effects = false,
             "skinning" => self.skinning = false,
             "ui" => self.ui = false,
@@ -421,6 +431,7 @@ impl PipelineInventory {
             distortion,
             effect_sheets,
             effect_bands,
+            effect_mesh_bands,
             stateless_effects,
             skinning,
             ui,
@@ -454,6 +465,7 @@ impl PipelineInventory {
         self.distortion |= distortion;
         self.effect_sheets |= effect_sheets;
         self.effect_bands |= effect_bands;
+        self.effect_mesh_bands |= effect_mesh_bands;
         self.stateless_effects |= stateless_effects;
         self.skinning |= skinning;
         self.ui |= ui;

@@ -21,13 +21,22 @@
 //! - **Ground decals (M5 L7)** can reuse the rest: a `Card` laid flat is a ground-facing quad, the shape list
 //!   ([`VfxMeshShape`]) is where an SDF shape's quad joins, and the document's layer, the order and the draw
 //!   point are the same.
+//! - **Mesh particles (M6 N7)** are [`VfxFrame::mesh_particles`](sapphire_look::VfxFrame): particles each drawn as
+//!   a shape, packed as meshes of a solid pattern into the same buffer and sorted with the layers, each by its own
+//!   middle. Next to each other in that order, particles of one shape and one light draw as one instanced call, a
+//!   run; a layer is never in one, so a frame of layers draws its calls as it always has. An unlit particle draws
+//!   through the layers' pipelines; a [banded](sapphire_look::VfxMeshParticle::banded) one through the **banded
+//!   variant** (`vs_vfx_mesh_banded` and `fs_vfx_mesh_banded`, a family of its own,
+//!   [`PipelineInventory::effect_mesh_bands`](crate::PipelineInventory)), which takes N5's banded light by each
+//!   face's own normal and hides a closed solid's far faces. Its mask is the layers' mask: banded light changes no
+//!   coverage.
 
 use std::ops::Range;
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
 use sapphire_look::vfx::mesh::PATTERN_SIZE;
-use sapphire_look::{VfxMesh, VfxMeshShape, VfxMeshVertex, VfxPattern};
+use sapphire_look::{VfxMesh, VfxMeshParticle, VfxMeshShape, VfxMeshVertex, VfxPattern};
 use sapphire_rhi::wgpu;
 
 use super::{COLOR_BLEND, COLOR_MAX, MASK_BLEND, VfxMaker, sane, sane_color};
@@ -46,9 +55,17 @@ const AFTER_RESOLVE_CONSTANT: &str = "VFX_MESH_AFTER_RESOLVE";
 /// `GpuVfxMesh::flags`: the erosion is on, and the pattern is read as a flipbook.
 pub(super) const ERODES: u32 = 1;
 pub(super) const FLIPBOOK: u32 = 2;
+/// `GpuVfxMesh::flags` of a mesh particle (M6 N7): it takes banded light, and it's a closed solid that covers once,
+/// the layers' colour pipeline drawing its front faces alone and the banded variant hiding its far faces. A layer
+/// sets neither. Bit 2 is kept for `DISTORTS` (`vfx_mesh.wgsl`).
+pub(super) const BANDED: u32 = 8;
+pub(super) const SOLID: u32 = 16;
 
-/// Meshes the buffer holds when first made: past a desktop tier's budget, so it never grows in a fight.
-const INITIAL_MESHES: u64 = 32;
+/// Meshes the buffer holds when first made, so it never grows in a fight on any tier: the most a frame draws on the
+/// top one, two worlds' each (the fight's and the world's, M6 N9), each Desktop-High's 32 layers (`VfxBudget`'s
+/// `max_meshes`) and 256 mesh particles (`max_mesh_particles`, M6 N7): 576 of 176 bytes, about 99 KB, made only
+/// once a library has meshes. The renderer doesn't see the tier's budget, so a phone's is as big.
+const INITIAL_MESHES: u64 = 2 * (32 + 256);
 
 /// A mesh (`VfxMesh` in `vfx_mesh.wgsl`).
 #[repr(C)]
@@ -148,6 +165,30 @@ impl GpuVfxMesh {
             flags,
             fog: sane(mesh.fog, 1.0),
         })
+    }
+
+    /// A mesh particle (M6 N7) as a mesh: its shape at its scale on every axis, its color and opacity over a solid
+    /// pattern, under the world's fog, marked banded and solid as it is. `None` as [`Self::new`].
+    pub(super) fn particle(particle: &VfxMeshParticle) -> Option<Self> {
+        let mut packed = Self::new(&VfxMesh {
+            shape: particle.shape,
+            position: particle.position,
+            rotation: particle.rotation,
+            scale: Vec3::splat(particle.scale),
+            color: particle.color,
+            alpha: particle.alpha,
+            additive: particle.additive,
+            soft: particle.soft,
+            fog: 1.0,
+            pattern: VfxPattern::Solid,
+            tiling: glam::Vec2::ONE,
+            scroll: glam::Vec2::ZERO,
+            erosion: None,
+            flipbook: None,
+        })?;
+        packed.flags |=
+            if particle.banded { BANDED } else { 0 } | if particle.shape.is_solid() { SOLID } else { 0 };
+        Some(packed)
     }
 }
 
@@ -289,12 +330,13 @@ pub(super) const VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 3] =
     wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Float32];
 
 impl MeshBuilder {
-    /// As the sprites' `Builder::pipeline`, of triangle lists from the shapes' buffer, both faces.
+    /// As the sprites' `Builder::pipeline`, of triangle lists from the shapes' buffer, both faces: `entries` the
+    /// vertex and fragment stages', in `family`.
     fn pipeline(
         &self,
         module: &wgpu::ShaderModule,
-        label: &'static str,
-        fragment: &'static str,
+        (label, family): (&'static str, PipelineFamily),
+        (vertex, fragment): (&'static str, &'static str),
         blend: wgpu::BlendState,
         write_mask: wgpu::ColorWrites,
         after_resolve: bool,
@@ -312,13 +354,13 @@ impl MeshBuilder {
         let samples = if after_resolve { 1 } else { self.samples };
         self.builds.render(
             &self.device,
-            PipelineFamily::EffectMeshes,
+            family,
             &wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&self.layout),
                 vertex: wgpu::VertexState {
                     module,
-                    entry_point: Some("vs_vfx_mesh"),
+                    entry_point: Some(vertex),
                     compilation_options: compilation_options.clone(),
                     buffers: &[Some(wgpu::VertexBufferLayout {
                         array_stride: size_of::<VfxMeshVertex>() as u64,
@@ -349,20 +391,44 @@ impl MeshBuilder {
     }
 
     fn color(&self, module: &wgpu::ShaderModule) -> wgpu::RenderPipeline {
-        let after_resolve = self.after_resolve;
-        self.pipeline(module, "vfx mesh", "fs_vfx_mesh", COLOR_BLEND, wgpu::ColorWrites::COLOR, after_resolve)
+        let (after_resolve, family) = (self.after_resolve, PipelineFamily::EffectMeshes);
+        let entries = ("vs_vfx_mesh", "fs_vfx_mesh");
+        self.pipeline(
+            module,
+            ("vfx mesh", family),
+            entries,
+            COLOR_BLEND,
+            wgpu::ColorWrites::COLOR,
+            after_resolve,
+        )
     }
 
     fn mask(&self, module: &wgpu::ShaderModule) -> wgpu::RenderPipeline {
         self.pipeline(
             module,
-            "vfx mesh mask",
-            "fs_vfx_mesh_mask",
+            ("vfx mesh mask", PipelineFamily::EffectMeshes),
+            ("vs_vfx_mesh", "fs_vfx_mesh_mask"),
             MASK_BLEND,
             wgpu::ColorWrites::ALPHA,
             false,
         )
     }
+
+    /// The banded variant (M6 N7): banded mesh particles' colour, by entry points of its own.
+    fn banded(&self, module: &wgpu::ShaderModule) -> wgpu::RenderPipeline {
+        let (after_resolve, family) = (self.after_resolve, PipelineFamily::EffectMeshBands);
+        let entries = ("vs_vfx_mesh_banded", "fs_vfx_mesh_banded");
+        let label = ("vfx mesh banded", family);
+        self.pipeline(module, label, entries, COLOR_BLEND, wgpu::ColorWrites::COLOR, after_resolve)
+    }
+}
+
+/// Which of the meshes' pipelines a build is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Which {
+    Color,
+    Mask,
+    Banded,
 }
 
 /// The meshes' pipelines built so far, and the module later ones come from.
@@ -371,31 +437,55 @@ pub(crate) struct MeshPipelines {
     module: wgpu::ShaderModule,
     pub(super) color: Option<wgpu::RenderPipeline>,
     pub(super) mask: Option<wgpu::RenderPipeline>,
+    /// The banded variant (M6 N7), only for banded mesh particles.
+    pub(super) banded: Option<wgpu::RenderPipeline>,
 }
 
 impl MeshPipelines {
-    pub(super) fn count(&self) -> u32 {
-        u32::from(self.color.is_some()) + u32::from(self.mask.is_some())
+    fn new(module: wgpu::ShaderModule) -> Self {
+        Self { module, color: None, mask: None, banded: None }
     }
 
-    fn build_missing(&mut self, builder: &MeshBuilder, mask: bool, on: BuildOn) {
-        let mut missing = Vec::new();
-        if self.color.is_none() {
-            missing.push(false);
+    pub(super) fn count(&self) -> u32 {
+        u32::from(self.color.is_some()) + u32::from(self.mask.is_some()) + u32::from(self.banded.is_some())
+    }
+
+    /// Whether it holds the colour pipeline, and the mask's with `mask` and the banded variant with `banded`.
+    fn holds(&self, mask: bool, banded: bool) -> bool {
+        self.color.is_some() && (!mask || self.mask.is_some()) && (!banded || self.banded.is_some())
+    }
+
+    fn slot(&mut self, which: Which) -> &mut Option<wgpu::RenderPipeline> {
+        match which {
+            Which::Color => &mut self.color,
+            Which::Mask => &mut self.mask,
+            Which::Banded => &mut self.banded,
         }
-        if mask && self.mask.is_none() {
-            missing.push(true);
-        }
+    }
+
+    fn build_missing(&mut self, builder: &MeshBuilder, (mask, banded): (bool, bool), on: BuildOn) {
+        let wanted = [(Which::Color, true), (Which::Mask, mask), (Which::Banded, banded)];
+        let missing: Vec<Which> = wanted
+            .into_iter()
+            .filter(|&(which, wanted)| wanted && self.slot(which).is_none())
+            .map(|(which, _)| which)
+            .collect();
         if missing.is_empty() {
             return;
         }
         let module = &self.module;
         let builds = missing
             .iter()
-            .map(|&mask| move || if mask { builder.mask(module) } else { builder.color(module) })
+            .map(|&which| {
+                move || match which {
+                    Which::Color => builder.color(module),
+                    Which::Mask => builder.mask(module),
+                    Which::Banded => builder.banded(module),
+                }
+            })
             .collect();
-        for (is_mask, pipeline) in missing.iter().zip(on.run(builds)) {
-            *(if *is_mask { &mut self.mask } else { &mut self.color }) = Some(pipeline);
+        for (&which, pipeline) in missing.iter().zip(on.run(builds)) {
+            *self.slot(which) = Some(pipeline);
         }
     }
 }
@@ -601,6 +691,13 @@ pub(crate) struct VfxMeshes {
     packed: Vec<GpuVfxMesh>,
     shapes: Vec<VfxMeshShape>,
     depths: Vec<f32>,
+    /// Each packed mesh's draw (M6 N7): whether it joins the run of the one before it, a particle of the same
+    /// shape and light as it, and whether it's a banded particle.
+    joins: Vec<bool>,
+    banded: Vec<bool>,
+    particle_flags: Vec<bool>,
+    /// Of them, mesh particles (M6 N7).
+    pub(super) particles: u32,
     /// The sort's keys, kept so a warm frame allocates nothing.
     order: Vec<(f32, u32)>,
     /// Meshes left out because they weren't finite or didn't fit the buffer's limit.
@@ -608,44 +705,48 @@ pub(crate) struct VfxMeshes {
 }
 
 impl VfxMeshes {
-    /// Makes what the first mesh needs and builds its pipelines (`mask` too) that aren't built yet.
+    /// Makes what the first mesh needs and builds its pipelines (`mask` too, and with `banded` the banded variant,
+    /// M6 N7) that aren't built yet.
     pub(super) fn build(
         &mut self,
         maker: &VfxMaker,
         queue: &wgpu::Queue,
         sources: &ShaderSources,
-        mask: bool,
+        (mask, banded): (bool, bool),
         on: BuildOn,
     ) {
         if self.gpu.is_none() {
             let (builder, layouts) = builder(maker);
             let module = shaders::module(&maker.device, Program::VfxMesh, sources);
-            let pipelines = MeshPipelines { module, color: None, mask: None };
+            let pipelines = MeshPipelines::new(module);
             self.gpu = Some(Box::new(MeshGpu::new(&maker.device, queue, builder, pipelines, layouts)));
         }
         let gpu = self.gpu.as_mut().expect("made above");
-        gpu.pipelines.build_missing(&gpu.builder, mask, on);
+        gpu.pipelines.build_missing(&gpu.builder, (mask, banded), on);
     }
 
-    /// Whether the color pipeline is built, and the mask's.
-    pub(super) fn held(&self) -> Option<bool> {
-        self.gpu.as_ref().filter(|gpu| gpu.pipelines.color.is_some()).map(|gpu| gpu.pipelines.mask.is_some())
+    /// Whether the color pipeline is built, and then whether the mask's is and the banded variant (M6 N7).
+    pub(super) fn held(&self) -> Option<(bool, bool)> {
+        self.gpu
+            .as_ref()
+            .filter(|gpu| gpu.pipelines.color.is_some())
+            .map(|gpu| (gpu.pipelines.mask.is_some(), gpu.pipelines.banded.is_some()))
     }
 
     pub(super) fn warm(
         &self,
         maker: VfxMaker,
         queue: &wgpu::Queue,
-        mask: bool,
+        wanted: (bool, bool),
         on: BuildOn,
     ) -> Option<Step<WarmedMeshes>> {
         if let Some(gpu) = &self.gpu {
-            if gpu.pipelines.color.is_some() && (!mask || gpu.pipelines.mask.is_some()) {
+            if gpu.pipelines.holds(wanted.0, wanted.1) {
                 return None;
             }
             let (builder, mut pipelines) = (gpu.builder.clone(), gpu.pipelines.clone());
             return Some(Box::new(move |_, _| {
-                pipelines.build_missing(&builder, mask, on);
+                pipelines.build_missing(&builder, wanted, on);
                 WarmedMeshes::Pipelines(pipelines)
             }));
         }
@@ -653,8 +754,8 @@ impl VfxMeshes {
         Some(Box::new(move |sources, _| {
             let (builder, layouts) = builder(&maker);
             let module = shaders::module(&maker.device, Program::VfxMesh, sources);
-            let mut pipelines = MeshPipelines { module, color: None, mask: None };
-            pipelines.build_missing(&builder, mask, on);
+            let mut pipelines = MeshPipelines::new(module);
+            pipelines.build_missing(&builder, wanted, on);
             WarmedMeshes::Made(Box::new(MeshGpu::new(&maker.device, &queue, builder, pipelines, layouts)))
         }))
     }
@@ -665,6 +766,7 @@ impl VfxMeshes {
             (WarmedMeshes::Pipelines(warmed), Some(gpu)) => {
                 gpu.pipelines.color = gpu.pipelines.color.take().or(warmed.color);
                 gpu.pipelines.mask = gpu.pipelines.mask.take().or(warmed.mask);
+                gpu.pipelines.banded = gpu.pipelines.banded.take().or(warmed.banded);
             }
             _ => {}
         }
@@ -677,12 +779,15 @@ impl VfxMeshes {
     pub(super) fn rebuild(&self) -> Option<Step<MeshPipelines>> {
         let gpu = self.gpu.as_ref()?;
         let builder = gpu.builder.clone();
-        let (color, mask) = (gpu.pipelines.color.is_some(), gpu.pipelines.mask.is_some());
+        let pipelines = &gpu.pipelines;
+        let (color, mask, banded) =
+            (pipelines.color.is_some(), pipelines.mask.is_some(), pipelines.banded.is_some());
         Some(Box::new(move |sources, _cancel| {
             let module = shaders::module(&builder.device, Program::VfxMesh, sources);
             MeshPipelines {
                 color: color.then(|| builder.color(&module)),
                 mask: mask.then(|| builder.mask(&module)),
+                banded: banded.then(|| builder.banded(&module)),
                 module,
             }
         }))
@@ -706,14 +811,19 @@ impl VfxMeshes {
         self.packed.clear();
         self.shapes.clear();
         self.depths.clear();
+        self.joins.clear();
+        self.banded.clear();
+        self.particle_flags.clear();
         self.order.clear();
+        self.particles = 0;
         self.rejected = 0;
     }
 
-    /// Orders `meshes` back to front from `camera`, packs them and sizes their buffer. [`Self::build`] first.
+    /// Orders `meshes` and `particles` (M6 N7) back to front from `camera`, together, packs them and sizes their
+    /// buffer. [`Self::build`] first. Ties keep the layers first, then the frame's order.
     pub(super) fn prepare(
         &mut self,
-        meshes: &[VfxMesh],
+        (meshes, particles): (&[VfxMesh], &[VfxMeshParticle]),
         camera: &CameraData,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -721,24 +831,45 @@ impl VfxMeshes {
         self.clear();
         let Some(gpu) = self.gpu.as_mut() else { return };
         let size = size_of::<GpuVfxMesh>() as u64;
-        let fits = &meshes[..meshes.len().min(gpu.meshes.max_items(size) as usize)];
+        let room = gpu.meshes.max_items(size) as usize;
+        let fits = &meshes[..meshes.len().min(room)];
+        let particles_fit = &particles[..particles.len().min(room - fits.len())];
+        let layers = fits.len() as u32;
         self.order.extend(
             fits.iter()
+                .map(|mesh| mesh.position)
+                .chain(particles_fit.iter().map(|particle| particle.position))
                 .enumerate()
-                .filter(|(_, mesh)| mesh.position.is_finite())
-                .map(|(index, mesh)| (camera.view_depth(mesh.position), index as u32)),
+                .filter(|(_, position)| position.is_finite())
+                .map(|(index, position)| (camera.view_depth(position), index as u32)),
         );
         // Ties keep the frame's order; unstable, so sorting never allocates.
         self.order.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        // The run the last packed particle is in: its shape and light.
+        let mut run = None;
         for &(depth, index) in &self.order {
-            let mesh = &fits[index as usize];
-            if let Some(packed) = GpuVfxMesh::new(mesh) {
-                self.packed.push(packed);
-                self.shapes.push(mesh.shape);
-                self.depths.push(depth);
-            }
+            let (packed, shape, banded) = match index.checked_sub(layers) {
+                None => {
+                    let mesh = &fits[index as usize];
+                    (GpuVfxMesh::new(mesh), mesh.shape, None)
+                }
+                Some(particle) => {
+                    let particle = &particles_fit[particle as usize];
+                    (GpuVfxMesh::particle(particle), particle.shape, Some(particle.banded))
+                }
+            };
+            let Some(packed) = packed else { continue };
+            let this = banded.map(|banded| (shape, banded));
+            self.packed.push(packed);
+            self.shapes.push(shape);
+            self.depths.push(depth);
+            self.joins.push(this.is_some() && this == run);
+            self.banded.push(banded == Some(true));
+            self.particle_flags.push(this.is_some());
+            self.particles += u32::from(this.is_some());
+            run = this;
         }
-        self.rejected = (meshes.len() - self.packed.len()) as u32;
+        self.rejected = (meshes.len() + particles.len() - self.packed.len()) as u32;
         if gpu.meshes.reserve(device, queue, self.packed.len() as u64 * size, 0) {
             gpu.buffers_group =
                 buffers_group(device, &gpu.buffers_layout, gpu.meshes.buffer(), &gpu.uniforms, &gpu.sampler);
@@ -748,6 +879,18 @@ impl VfxMeshes {
     /// The meshes' view depths, back to front.
     pub(super) fn depths(&self) -> &[f32] {
         &self.depths
+    }
+
+    /// Whether each mesh, back to front, joins the run of the one before it (M6 N7).
+    pub(super) fn joins(&self) -> &[bool] {
+        &self.joins
+    }
+
+    /// The colour draw's runs of mesh particles among `steps` (M6 N7): an instanced call each.
+    pub(super) fn particle_runs(&self, steps: &[ColorStep]) -> u32 {
+        let particle = |mesh: u32| self.particle_flags.get(mesh as usize) == Some(&true);
+        steps.iter().filter(|step| matches!(step, ColorStep::Meshes(run) if particle(run.start))).count()
+            as u32
     }
 
     pub(super) fn count(&self) -> u32 {
@@ -787,9 +930,10 @@ impl VfxMeshes {
             meshes: &self.packed,
             buffer: gpu.meshes.buffer(),
         };
-        let shapes = &self.shapes;
+        let (shapes, runs) = (&self.shapes, Runs { joins: &self.joins, banded: &self.banded });
+        let banded = gpu.pipelines.banded.as_ref();
         let main = MeshMain {
-            color: (!after_resolve).then_some(color),
+            color: (!after_resolve).then_some(MeshColor { color, banded }),
             mask: gpu.pipelines.mask.as_ref().filter(|_| mask),
             bind: MeshBind {
                 buffers: &gpu.buffers_group,
@@ -798,10 +942,11 @@ impl VfxMeshes {
                 indices: &gpu.shapes.indices,
                 ranges: &gpu.shapes.ranges,
                 shapes,
+                runs,
             },
         };
         let after = after_resolve.then_some(MeshAfter {
-            color,
+            color: MeshColor { color, banded },
             textures_layout: &gpu.textures_layout,
             patterns: &gpu.patterns,
             depth_groups: &mut gpu.depth_groups,
@@ -810,6 +955,7 @@ impl VfxMeshes {
             indices: &gpu.shapes.indices,
             ranges: &gpu.shapes.ranges,
             shapes,
+            runs,
         });
         Some((upload, MeshDraws { main, after }))
     }
@@ -831,7 +977,32 @@ impl MeshUpload<'_> {
     }
 }
 
-/// What a pass binds to draw meshes: groups 2 and 3, the shapes' buffers, and each mesh's shape.
+/// How the packed meshes draw (M6 N7): whether each joins the run of the one before it, and whether it's banded.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Runs<'a> {
+    joins: &'a [bool],
+    banded: &'a [bool],
+}
+
+/// What draws the meshes' colour: the layers' and unlit particles' pipeline, and banded particles' variant once
+/// it's built (M6 N7).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct MeshColor<'a> {
+    pub(super) color: &'a wgpu::RenderPipeline,
+    pub(super) banded: Option<&'a wgpu::RenderPipeline>,
+}
+
+impl<'a> MeshColor<'a> {
+    /// The pipeline the run starting at `first` draws through: a banded particle's the variant, if it's built.
+    pub(super) fn for_run(&self, bind: &MeshBind<'_>, first: u32) -> (&'a wgpu::RenderPipeline, bool) {
+        match self.banded {
+            Some(banded) if bind.runs.banded[first as usize] => (banded, true),
+            _ => (self.color, false),
+        }
+    }
+}
+
+/// What a pass binds to draw meshes: groups 2 and 3, the shapes' buffers, and each mesh's shape and run.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct MeshBind<'a> {
     buffers: &'a wgpu::BindGroup,
@@ -840,6 +1011,7 @@ pub(crate) struct MeshBind<'a> {
     indices: &'a wgpu::Buffer,
     ranges: &'a [ShapeRange; VfxMeshShape::ALL.len()],
     shapes: &'a [VfxMeshShape],
+    runs: Runs<'a>,
 }
 
 impl MeshBind<'_> {
@@ -852,14 +1024,16 @@ impl MeshBind<'_> {
         pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint16);
     }
 
-    /// Draws mesh `index`, bound: one call of one instance, and what it drew.
-    pub(super) fn draw(&self, pass: &mut wgpu::RenderPass<'_>, index: u32) -> PassCounts {
-        let range = self.ranges[self.shapes[index as usize].index()];
-        pass.draw_indexed(range.indices.0..range.indices.1, range.base_vertex, index..index + 1);
-        PassCounts::call(1, u64::from(range.indices.1 - range.indices.0) / 3)
+    /// Draws the meshes of `run`, bound, all of one shape: one call of an instance each (one for a layer), and
+    /// what it drew.
+    pub(super) fn draw(&self, pass: &mut wgpu::RenderPass<'_>, run: Range<u32>) -> PassCounts {
+        let range = self.ranges[self.shapes[run.start as usize].index()];
+        let instances = run.len() as u32;
+        pass.draw_indexed(range.indices.0..range.indices.1, range.base_vertex, run);
+        PassCounts::call(instances, u64::from(range.indices.1 - range.indices.0) / 3)
     }
 
-    /// Binds `pipeline` and draws every mesh: what they drew.
+    /// Binds `pipeline` and draws every mesh, a run at a time: what they drew.
     pub(super) fn draw_all(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
@@ -867,8 +1041,12 @@ impl MeshBind<'_> {
     ) -> PassCounts {
         self.bind(pass, pipeline);
         let mut counts = PassCounts::default();
-        for index in 0..self.shapes.len() as u32 {
-            counts = counts.plus(&self.draw(pass, index));
+        let mut start = 0;
+        for end in 1..=self.shapes.len() as u32 {
+            if self.runs.joins.get(end as usize) != Some(&true) {
+                counts = counts.plus(&self.draw(pass, start..end));
+                start = end;
+            }
         }
         counts
     }
@@ -884,7 +1062,7 @@ pub(crate) struct MeshDraws<'a> {
 /// What ends the main pass: the mask where post reads it, and the color without temporal AA.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct MeshMain<'a> {
-    pub(super) color: Option<&'a wgpu::RenderPipeline>,
+    pub(super) color: Option<MeshColor<'a>>,
     pub(super) mask: Option<&'a wgpu::RenderPipeline>,
     pub(super) bind: MeshBind<'a>,
 }
@@ -892,7 +1070,7 @@ pub(crate) struct MeshMain<'a> {
 /// What draws over temporal AA's resolve, its depth group made when the pass records.
 #[derive(Debug)]
 pub(crate) struct MeshAfter<'a> {
-    pub(super) color: &'a wgpu::RenderPipeline,
+    pub(super) color: MeshColor<'a>,
     textures_layout: &'a wgpu::BindGroupLayout,
     patterns: &'a wgpu::TextureView,
     depth_groups: &'a mut CachedBindGroup<2>,
@@ -901,6 +1079,7 @@ pub(crate) struct MeshAfter<'a> {
     indices: &'a wgpu::Buffer,
     ranges: &'a [ShapeRange; VfxMeshShape::ALL.len()],
     shapes: &'a [VfxMeshShape],
+    runs: Runs<'a>,
 }
 
 impl MeshAfter<'_> {
@@ -919,27 +1098,36 @@ impl MeshAfter<'_> {
             indices: self.indices,
             ranges: self.ranges,
             shapes: self.shapes,
+            runs: self.runs,
         }
     }
 }
 
-/// A step of the color draw: a range of sprite and ribbon instances, or a mesh by its place back to front.
+/// A step of the color draw: a range of sprite and ribbon instances, or a run of meshes by their places back to
+/// front: a layer alone, or mesh particles of one shape and light (M6 N7).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ColorStep {
     Instances(Range<u32>),
-    Mesh(u32),
+    Meshes(Range<u32>),
 }
 
 /// Plans the color draw: `draws` (the sprites' and ribbons' ranges, `plan_color_draws`'s) with each mesh put
 /// just before the first sprite nearer than its middle (see the module docs). `sprite_depths` are the drawn
-/// sprites' view depths back to front, and `mesh_depths` the meshes'. With no meshes the steps are the draws.
+/// sprites' view depths back to front, and `mesh_depths` the meshes'; a mesh that `joins` the one before it, with
+/// no sprite between them, draws in its run (M6 N7). With no meshes the steps are the draws.
 pub(super) fn plan_steps(
     draws: &[Range<u32>],
     sprite_depths: &[f32],
-    mesh_depths: &[f32],
+    (mesh_depths, joins): (&[f32], &[bool]),
     steps: &mut Vec<ColorStep>,
 ) {
     steps.clear();
+    let push_mesh = |steps: &mut Vec<ColorStep>, mesh: usize| match steps.last_mut() {
+        Some(ColorStep::Meshes(run)) if run.end as usize == mesh && joins.get(mesh) == Some(&true) => {
+            run.end += 1
+        }
+        _ => steps.push(ColorStep::Meshes(mesh as u32..mesh as u32 + 1)),
+    };
     let sprite_count = sprite_depths.len() as u32;
     // Where each mesh goes: before the sprite at this place.
     let before = |mesh: usize| sprite_depths.partition_point(|&depth| depth >= mesh_depths[mesh]) as u32;
@@ -954,7 +1142,7 @@ pub(super) fn plan_steps(
         let sprites_end = range.end.min(sprite_count);
         while start < sprites_end {
             while mesh < mesh_depths.len() && before(mesh) <= start {
-                steps.push(ColorStep::Mesh(mesh as u32));
+                push_mesh(steps, mesh);
                 mesh += 1;
             }
             let stop = if mesh < mesh_depths.len() { before(mesh).min(sprites_end) } else { sprites_end };
@@ -963,7 +1151,9 @@ pub(super) fn plan_steps(
         }
         push(steps, start.max(range.start)..range.end);
     }
-    steps.extend((mesh as u32..mesh_depths.len() as u32).map(ColorStep::Mesh));
+    for mesh in mesh..mesh_depths.len() {
+        push_mesh(steps, mesh);
+    }
 }
 
 #[cfg(test)]
@@ -1032,12 +1222,21 @@ mod tests {
     }
 
     fn steps(draws: &[Range<u32>], sprites: &[f32], meshes: &[f32]) -> Vec<ColorStep> {
+        runs(draws, sprites, meshes, &[])
+    }
+
+    fn runs(draws: &[Range<u32>], sprites: &[f32], meshes: &[f32], joins: &[bool]) -> Vec<ColorStep> {
         let mut steps = Vec::new();
-        plan_steps(draws, sprites, meshes, &mut steps);
+        plan_steps(draws, sprites, (meshes, joins), &mut steps);
         steps
     }
 
-    use ColorStep::{Instances as I, Mesh as M};
+    use ColorStep::Instances as I;
+
+    #[allow(non_snake_case, reason = "the steps' shorthand, beside `I`")]
+    fn M(mesh: u32) -> ColorStep {
+        ColorStep::Meshes(mesh..mesh + 1)
+    }
 
     #[test]
     fn with_no_meshes_the_steps_are_the_draws() {
@@ -1062,5 +1261,44 @@ mod tests {
             [I(0..1), I(4..5), M(0), I(1..4), I(5..7)]
         );
         assert_eq!(steps(&[], &[], &[3.0, 1.0]), [M(0), M(1)]);
+    }
+
+    /// M6 N7: particles next to each other in the order, of one shape and light, draw as one call, broken by a
+    /// sprite between them, by another shape or light, and never joined by a layer.
+    #[test]
+    fn mesh_particles_draw_in_runs_broken_by_sprites_and_layers() {
+        // Meshes at 8, 7, 6 (a layer), 5, 4, 2 and 1 metres; a sprite at 3. Mesh 1 joins 0, 4 joins 3, 6 joins 5.
+        let depths = [8.0, 7.0, 6.0, 5.0, 4.0, 2.0, 1.0];
+        let joins = [false, true, false, false, true, true, true];
+        assert_eq!(
+            runs(std::slice::from_ref(&(0..1)), &[3.0], &depths, &joins),
+            [ColorStep::Meshes(0..2), M(2), ColorStep::Meshes(3..5), I(0..1), ColorStep::Meshes(5..7)]
+        );
+        assert_eq!(runs(&[], &[], &depths[..2], &[false, true]), [ColorStep::Meshes(0..2)]);
+    }
+
+    /// M6 N7: a particle packs as a mesh of a solid pattern at its scale on every axis, under the world's fog,
+    /// marked banded and solid as it is; one that isn't finite packs nothing.
+    #[test]
+    fn a_mesh_particle_packs_as_a_solid_mesh() {
+        let particle = VfxMeshParticle {
+            shape: VfxMeshShape::Shard,
+            position: Vec3::new(1.0, 2.0, 3.0),
+            rotation: Quat::IDENTITY,
+            scale: 0.5,
+            color: Vec3::ONE,
+            alpha: 0.5,
+            additive: 0.25,
+            soft: 0.1,
+            banded: true,
+        };
+        let packed = GpuVfxMesh::particle(&particle).expect("finite");
+        assert_eq!(packed.flags, BANDED | SOLID);
+        assert_eq!((packed.pattern, packed.fog, packed.alpha), (VfxPattern::Solid.layer(), 1.0, 0.5));
+        assert_eq!(packed.world_from_local[0][0], 0.5);
+        assert_eq!(packed.world_from_local[3], [1.0, 2.0, 3.0, 1.0]);
+        let petal = VfxMeshParticle { shape: VfxMeshShape::Petal, banded: false, ..particle };
+        assert_eq!(GpuVfxMesh::particle(&petal).expect("finite").flags, 0);
+        assert!(GpuVfxMesh::particle(&VfxMeshParticle { position: Vec3::NAN, ..particle }).is_none());
     }
 }

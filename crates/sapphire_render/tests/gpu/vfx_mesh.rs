@@ -9,7 +9,8 @@
 
 use glam::{Quat, Vec2, Vec3};
 use sapphire_render::{
-    FrameCounts, PassCounts, PipelineInventory, VfxErosion, VfxFlipbook, VfxMesh, VfxMeshShape, VfxPattern,
+    DirectionalLight, FrameCounts, FramePacket, PassCounts, PipelineInventory, VfxErosion, VfxFlipbook,
+    VfxMesh, VfxMeshParticle, VfxMeshShape, VfxPattern,
 };
 
 use super::vfx::{GREY, Harness, SIDE, assert_near, flat_settings, paths, temporal_settings};
@@ -386,4 +387,153 @@ fn a_device_lost_before_the_meshes_warm_panics_on_no_thread() {
     let panics = Panics::count();
     harness.renderer.prewarm(&PipelineInventory { effect_meshes: true, ..PipelineInventory::default() });
     assert_eq!(panics.so_far(), 0, "a panic while the meshes warmed on a lost device");
+}
+
+/// A mesh particle (M6 N7): a shard a metre and a half long at `at`, standing up, in `COLOR`, covering.
+fn shard(at: Vec3, banded: bool) -> VfxMeshParticle {
+    VfxMeshParticle {
+        shape: VfxMeshShape::Shard,
+        position: at,
+        rotation: Quat::IDENTITY,
+        scale: 1.5,
+        color: COLOR,
+        alpha: 1.0,
+        additive: 0.0,
+        soft: 1e-3,
+        banded,
+    }
+}
+
+/// Mesh particles next to each other back to front, of one shape and light, draw as one instanced call (M6 N7), in
+/// the pass that draws them, its triangles the shard's for each; another shape between them breaks the run, and a
+/// banded one takes a run of its own.
+#[test]
+#[ignore = "needs a GPU"]
+fn mesh_particles_draw_in_runs_of_one_call() {
+    let row = |index: u32| Vec3::new(-1.5 + 0.3 * index as f32, 0.0, -4.0 + 0.01 * index as f32);
+    let triangles = u64::from(VfxMeshShape::Shard.geometry().indices.len() as u32 / 3);
+    for (path, settings) in paths() {
+        let mut harness = Harness::new(settings);
+        for _ in 0..2 {
+            harness.render(|_| {});
+        }
+        let without = harness.renderer.stats().passes;
+        harness
+            .render(|packet| packet.vfx.mesh_particles.extend((0..10).map(|index| shard(row(index), false))));
+        let stats = harness.renderer.stats();
+        assert_eq!((stats.vfx.meshes, stats.vfx.mesh_particles, stats.vfx.mesh_runs), (10, 10, 1), "{path}");
+        let pass = |counts: &FrameCounts| if path == "the main pass" { counts.main } else { counts.temporal };
+        let (before, after) = (pass(&without), pass(&stats.passes));
+        let calls = after.draws - before.draws;
+        assert!(
+            (1..=2).contains(&calls),
+            "{path}: the run's call, and its mask's where post reads it: {calls}"
+        );
+        assert_eq!(after.instances - before.instances, 10 * calls, "{path}: ten instances a call");
+        assert_eq!(after.triangles - before.triangles, u64::from(10 * calls) * triangles, "{path}");
+
+        // Every other one of the first seven a chip, and the last three banded: a run each, but the banded three one.
+        harness.render(|packet| {
+            packet.vfx.mesh_particles.extend((0..10).map(|index| VfxMeshParticle {
+                shape: if index % 2 == 1 && index < 7 { VfxMeshShape::Chip } else { VfxMeshShape::Shard },
+                ..shard(row(index), index >= 7)
+            }));
+        });
+        let stats = harness.renderer.stats().vfx;
+        assert_eq!((stats.mesh_particles, stats.mesh_runs), (10, 8), "{path}");
+    }
+}
+
+/// A frame of sprites and mesh layers builds what it did; an unlit mesh particle draws through the layers' pipeline,
+/// building nothing more, and a banded one builds the meshes' banded variant (M6 N7), its own family, once.
+/// Declared (`effect_mesh_bands`), it's built ahead, so its first draw builds none; a load declaring the meshes
+/// alone builds their two as it did.
+#[test]
+#[ignore = "needs a GPU"]
+fn the_banded_variant_is_built_only_for_banded_mesh_particles() {
+    let at = Vec3::new(0.0, 0.0, -3.0);
+    for (path, settings) in paths() {
+        let mut harness = Harness::new(settings);
+        harness.render(|_| {});
+        let before = harness.render_pipelines();
+        harness.render(|packet| packet.vfx.meshes.push(card(COLOR, VfxPattern::Solid)));
+        harness.render(|packet| packet.vfx.mesh_particles.push(shard(at, false)));
+        assert_eq!(harness.render_pipelines(), before + 1, "{path}: the meshes' colour pipeline alone");
+        let first_uses = harness.renderer.stats().pipelines.first_use_builds;
+        let banded = harness.render(|packet| packet.vfx.mesh_particles.push(shard(at, true)));
+        assert_eq!(harness.render_pipelines(), before + 2, "{path}: and the banded variant");
+        assert_eq!(harness.renderer.stats().pipelines.first_use_builds, first_uses + 1, "{path}");
+        assert_eq!(harness.renderer.stats().vfx.pipelines, 2, "{path}");
+        let unlit = harness.render(|packet| packet.vfx.mesh_particles.push(shard(at, false)));
+        assert!((banded.middle() - unlit.middle()).abs().max_element() > 0.01, "{path}: banded light shows");
+        assert!((banded.middle() - Vec3::splat(GREY)).abs().max_element() > 0.01, "{path}: the shard covers");
+
+        let mut declared = Harness::new(settings);
+        declared.render(|_| {});
+        let before = declared.render_pipelines();
+        declared.renderer.prewarm(&PipelineInventory { effect_meshes: true, ..PipelineInventory::default() });
+        assert_eq!(declared.render_pipelines(), before + 2, "{path}: the meshes' colour and mask, as before");
+        let inventory = PipelineInventory {
+            effect_meshes: true,
+            effect_mesh_bands: true,
+            ..PipelineInventory::default()
+        };
+        declared.renderer.prewarm(&inventory);
+        assert_eq!(declared.render_pipelines(), before + 3, "{path}: and the banded variant");
+        let first_uses = declared.renderer.stats().pipelines.first_use_builds;
+        declared.render(|packet| packet.vfx.mesh_particles.push(shard(at, true)));
+        assert_eq!(declared.render_pipelines(), before + 3, "{path}: none at the first banded particle");
+        assert_eq!(declared.renderer.stats().pipelines.first_use_builds, first_uses, "{path}");
+    }
+}
+
+/// A solid mesh particle covers each pixel once (M6 N7), unlit or banded: at half its opacity a pixel is half what
+/// it draws opaque over half the sky, never its near and far faces compounded. Unlit, the layers' pipeline draws a
+/// solid's front faces alone; banded, its variant hides the faces turned from the camera, so with the key light from
+/// +X the faces it shows on the right are the bright ones (a far face there turns from the light, so a far-face test
+/// the wrong way round would show them dark).
+#[test]
+#[ignore = "needs a GPU"]
+fn a_solid_mesh_particle_covers_each_pixel_once() {
+    let at = Vec3::new(0.0, 0.0, -2.5);
+    // Half a metre up the shard, a quarter of a metre either side of its axis, in its middle's plane.
+    let pixel = |x: f32| (((0.5 + 0.5 * x / 2.5) * SIDE as f32) as u32, (0.4 * SIDE as f32) as u32);
+    let (right, left) = (pixel(0.25), pixel(-0.25));
+    let big = |alpha, banded| VfxMeshParticle { scale: 4.0, alpha, ..shard(at, banded) };
+    let lit = |packet: &mut FramePacket| {
+        packet.sun = DirectionalLight { direction: Vec3::NEG_X, color: Vec3::ONE, intensity: 1.0 };
+    };
+    for (path, settings) in paths() {
+        let mut harness = Harness::new(settings);
+        let sky = harness.render(lit);
+        for banded in [false, true] {
+            let opaque = harness.render(|packet| {
+                lit(packet);
+                packet.vfx.mesh_particles.push(big(1.0, banded));
+            });
+            let half = harness.render(|packet| {
+                lit(packet);
+                packet.vfx.mesh_particles.push(big(0.5, banded));
+            });
+            for at in [right, left] {
+                let once = (opaque.linear(at) + sky.linear(at)) * 0.5;
+                assert_near(
+                    half.linear(at),
+                    once,
+                    &format!("{path}: banded {banded}, covered once at {at:?}"),
+                );
+                assert!(
+                    (opaque.linear(at) - sky.linear(at)).abs().max_element() > 0.05,
+                    "{path}: it covers {at:?}"
+                );
+            }
+            if banded {
+                let (bright, dark) = (opaque.linear(right), opaque.linear(left));
+                assert!(
+                    bright.max_element() > dark.max_element() + 0.02,
+                    "{path}: the near faces, {bright} {dark}"
+                );
+            }
+        }
+    }
 }

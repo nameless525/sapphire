@@ -108,6 +108,13 @@
 //! through it, the rest as the pipelines without bands do; every other frame takes those, whose program is what it
 //! was. Off, a banded sprite draws lit.
 //!
+//! # Mesh particles
+//!
+//! Particles drawn as shapes (M6 N7, `VfxFrame::mesh_particles`) are the effect meshes' (the `mesh` module): packed
+//! beside the layers, sorted with them among the sprites, and drawn in runs of one shape and light, one instanced call
+//! a run. Unlit ones take the layers' pipelines; banded ones the meshes' banded variant, a pipeline of its own
+//! declared only where a library has banded mesh particles. A frame of sprites and layers alone draws as it did.
+//!
 //! # Debug views
 //!
 //! The views replay the main pass's meshes, and effects aren't meshes, so they don't show there.
@@ -197,8 +204,12 @@ pub struct VfxRenderStats {
     /// Pipelines built, the sprites', the meshes' and the decals': 0 until a frame has effects, or
     /// [`Renderer::prewarm_vfx`](crate::Renderer::prewarm_vfx).
     pub pipelines: u32,
-    /// Effect meshes drawn in the last prepared frame (M5 L5, the `mesh` module).
+    /// Effect meshes drawn in the last prepared frame (M5 L5, the `mesh` module), mesh particles among them.
     pub meshes: u32,
+    /// Of them, mesh particles (M6 N7): particles drawn as shapes, and the instanced calls their runs took in the
+    /// colour draw, each a run of one shape and light between the sprites and layers.
+    pub mesh_particles: u32,
+    pub mesh_runs: u32,
     /// Ground decals drawn in the last prepared frame (M5 L7, the `decal` module), in the main pass.
     pub decals: u32,
     /// Footprints' stamps drawn in the last prepared frame (M6 V7, the `stamp` module), in the main pass, and their
@@ -1031,6 +1042,8 @@ pub(crate) struct VfxParts {
     pub mask: bool,
     pub sheets: bool,
     pub banded: bool,
+    /// With `meshes`, the meshes' banded variant (M6 N7), for banded mesh particles.
+    pub mesh_bands: bool,
     pub stateless: bool,
     pub stateless_sheets: bool,
 }
@@ -1435,7 +1448,7 @@ impl Vfx {
             gpu.pipelines.build_missing(&gpu.builder, parts.sprite_parts(), on);
         }
         if parts.meshes {
-            self.meshes.build(&self.maker(), &self.queue, sources, parts.mask, on);
+            self.meshes.build(&self.maker(), &self.queue, sources, (parts.mask, parts.mesh_bands), on);
         }
         if parts.decals {
             self.decals.build(&self.maker(), sources, on);
@@ -1523,6 +1536,12 @@ impl Vfx {
             (&mut kept.ribbon_points, &mut to.ribbon_points),
         );
         keep(&frame.meshes, &owners.meshes, seen, (&mut kept.meshes, &mut to.meshes));
+        keep(
+            &frame.mesh_particles,
+            &owners.mesh_particles,
+            seen,
+            (&mut kept.mesh_particles, &mut to.mesh_particles),
+        );
         keep(&frame.decals, &owners.decals, seen, (&mut kept.decals, &mut to.decals));
         keep(&frame.distortions, &owners.distortions, seen, (&mut kept.distortions, &mut to.distortions));
         keep(&frame.stateless, &owners.stateless, seen, (&mut kept.stateless, &mut to.stateless));
@@ -1561,9 +1580,10 @@ impl Vfx {
                 decals,
                 stamps,
                 distortion,
-                mask: sprites.unwrap_or(false) || meshes.unwrap_or(false),
+                mask: sprites.unwrap_or(false) || meshes.is_some_and(|(mask, _)| mask),
                 sheets,
                 banded,
+                mesh_bands: meshes.is_some_and(|(_, banded)| banded),
                 stateless: stateless.is_some(),
                 stateless_sheets: stateless.unwrap_or(false),
             },
@@ -1574,8 +1594,9 @@ impl Vfx {
     /// for [`Self::adopt`]. `None` when it's built.
     pub(crate) fn warm(&self, parts: VfxParts, on: BuildOn) -> Option<Step<WarmedVfx>> {
         let sprites = parts.sprites.then(|| self.warm_sprites(parts.sprite_parts(), on)).flatten();
+        let mesh_parts = (parts.mask, parts.mesh_bands);
         let meshes =
-            parts.meshes.then(|| self.meshes.warm(self.maker(), &self.queue, parts.mask, on)).flatten();
+            parts.meshes.then(|| self.meshes.warm(self.maker(), &self.queue, mesh_parts, on)).flatten();
         let decals = parts.decals.then(|| self.decals.warm(self.maker(), on)).flatten();
         let stamps = parts.stamps.then(|| self.stamps.warm(self.maker(), &self.queue, on)).flatten();
         let distortion =
@@ -1741,6 +1762,8 @@ impl Vfx {
         self.stats.sprites = 0;
         self.stats.ribbon_points = 0;
         self.stats.meshes = 0;
+        self.stats.mesh_particles = 0;
+        self.stats.mesh_runs = 0;
         self.stats.decals = 0;
         self.stats.distortions = 0;
         self.stats.rejected = 0;
@@ -1777,13 +1800,14 @@ impl Vfx {
         let atlases = &self.atlases;
         let parts_of = |frame: &VfxFrame| VfxParts {
             sprites: !(frame.sprites.is_empty() && frame.ribbon_points.is_empty()),
-            meshes: !frame.meshes.is_empty(),
+            meshes: !(frame.meshes.is_empty() && frame.mesh_particles.is_empty()),
             decals: !frame.decals.is_empty(),
             stamps: false,
             distortion: !frame.distortions.is_empty() && bends,
             mask,
             sheets: frame_atlas(&frame.sprites, atlases).is_some(),
             banded: frame.sprites.iter().any(|sprite| sprite.light == VfxLight::Banded),
+            mesh_bands: frame.mesh_particles.iter().any(|particle| particle.banded),
             stateless: !frame.stateless.is_empty(),
             stateless_sheets: !frame.stateless.is_empty()
                 && VfxStateless::frame_atlas(&frame.stateless_emitters, atlases).is_some(),
@@ -1806,8 +1830,10 @@ impl Vfx {
             gpu.sheet_depth_groups = CachedBindGroup::default();
         }
         if parts.meshes {
-            self.meshes.prepare(&drawn.meshes, camera, &self.device, &self.queue);
+            let meshes = (drawn.meshes.as_slice(), drawn.mesh_particles.as_slice());
+            self.meshes.prepare(meshes, camera, &self.device, &self.queue);
             self.stats.meshes = self.meshes.count();
+            self.stats.mesh_particles = self.meshes.particles;
             self.stats.rejected += self.meshes.rejected;
             self.stats.bytes += self.meshes.bytes();
         } else {
@@ -1851,8 +1877,10 @@ impl Vfx {
             self.stateless.forget_depth();
         }
         self.sprite_depths.extend(self.order.iter().take(self.sprites.len()).map(|&(depth, _)| depth));
-        mesh::plan_steps(&self.plan.draws, &self.sprite_depths, self.meshes.depths(), &mut self.steps);
+        let meshes = (self.meshes.depths(), self.meshes.joins());
+        mesh::plan_steps(&self.plan.draws, &self.sprite_depths, meshes, &mut self.steps);
         self.stats.color_draws = self.steps.len() as u32;
+        self.stats.mesh_runs = self.meshes.particle_runs(&self.steps);
     }
 
     /// The sprites' and ribbons' share of [`Self::prepare`], once their part is built.
@@ -2327,35 +2355,43 @@ impl SpriteBind<'_> {
     }
 }
 
+/// What a colour draw has bound: sprites', or meshes' (banded or not, M6 N7).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Bound {
+    Sprites,
+    Meshes { banded: bool },
+}
+
 /// Draws the color `steps` in order, binding sprites' or meshes' pipeline and groups only when the kind of
-/// step changes, so a frame of sprites alone draws as it always has.
+/// step changes, so a frame of sprites alone draws as it always has. A run of banded mesh particles binds the
+/// meshes' banded variant (M6 N7).
 fn draw_steps(
     pass: &mut wgpu::RenderPass<'_>,
     steps: &[ColorStep],
     sprites: Option<(&wgpu::RenderPipeline, SpriteBind<'_>)>,
-    meshes: Option<(&wgpu::RenderPipeline, MeshBind<'_>)>,
+    meshes: Option<(mesh::MeshColor<'_>, MeshBind<'_>)>,
 ) -> PassCounts {
     let mut counts = PassCounts::default();
-    // Which kind is bound: none, sprites' or meshes'.
     let mut bound = None;
     for step in steps {
         match step {
             ColorStep::Instances(range) => {
                 let Some((pipeline, bind)) = sprites else { continue };
-                if bound != Some(false) {
+                if bound != Some(Bound::Sprites) {
                     bind.bind(pass, pipeline);
-                    bound = Some(false);
+                    bound = Some(Bound::Sprites);
                 }
                 pass.draw(0..4, range.clone());
                 counts = counts.plus(&PassCounts::call(range.len() as u32, 2));
             }
-            ColorStep::Mesh(index) => {
-                let Some((pipeline, bind)) = &meshes else { continue };
-                if bound != Some(true) {
+            ColorStep::Meshes(run) => {
+                let Some((color, bind)) = &meshes else { continue };
+                let (pipeline, banded) = color.for_run(bind, run.start);
+                if bound != Some(Bound::Meshes { banded }) {
                     bind.bind(pass, pipeline);
-                    bound = Some(true);
+                    bound = Some(Bound::Meshes { banded });
                 }
-                counts = counts.plus(&bind.draw(pass, *index));
+                counts = counts.plus(&bind.draw(pass, run.clone()));
             }
         }
     }

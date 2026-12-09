@@ -171,8 +171,14 @@ fn vfx_mesh_scene_fade(in: VfxMeshVaryings) -> f32 {
     return fade;
 }
 
+// An unlit mesh particle's closed solid (M6 N7, `VFX_MESH_SOLID`) shows its front faces alone, wound outward, so it
+// covers once; a layer never sets the flag, and draws both faces. The test recompiles the entry, which moved two
+// layer goldens on Metal by a few pixels (M6 N7).
 @fragment
-fn fs_vfx_mesh(in: VfxMeshVaryings) -> @location(0) vec4<f32> {
+fn fs_vfx_mesh(in: VfxMeshVaryings, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    if (in.layers.z & VFX_MESH_SOLID) != 0u && !front {
+        discard;
+    }
     let surface = vfx_mesh_surface(in);
     let coverage = surface.coverage * vfx_mesh_scene_fade(in);
     return vec4<f32>((surface.color + in.air.rgb) * coverage, coverage * in.params.z);
@@ -182,4 +188,88 @@ fn fs_vfx_mesh(in: VfxMeshVaryings) -> @location(0) vec4<f32> {
 @fragment
 fn fs_vfx_mesh_mask(in: VfxMeshVaryings) -> @location(0) vec4<f32> {
     return vec4<f32>(0.0, 0.0, 0.0, vfx_mesh_surface(in).coverage);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Mesh particles in banded light (M6 N7; `vfx::mesh`'s docs): the banded variant's own entry points, which the
+// pipelines above never use. A particle takes N5's banded light (vfx.wgsl's `vfx_bands`)
+// by each face's own normal, from how its point moves across the screen: the ambient's hemisphere and the key
+// light in hard steps of half N·L plus a half, so a facet reads as one tone and its edges as painted lines. A
+// closed solid's faces turned away from the camera are hidden, so it covers once.
+
+// `vfx::mesh::SOLID`.
+const VFX_MESH_SOLID: u32 = 16u;
+// vfx.wgsl's `VFX_LIGHT_BANDS` and `VFX_BANDED_KEY`: the key light in this many bands, at this share at its brightest.
+const VFX_MESH_LIGHT_BANDS: f32 = 3.0;
+const VFX_MESH_BANDED_KEY: f32 = 0.675;
+
+struct VfxMeshBandedVaryings {
+    @builtin(position) clip_position: vec4<f32>,
+    // rgb: its color, with the fog over it. a: opacity, with the shape's fade.
+    @location(0) color: vec4<f32>,
+    // rgb: the key light's share at its brightest band. a: 1 − additive.
+    @location(1) key: vec4<f32>,
+    // rgb: the fog's own light in front of it, where it covers. a: its soft distance.
+    @location(2) air: vec4<f32>,
+    // Where it is in the world, whose derivatives are its face's normal.
+    @location(3) world: vec3<f32>,
+    // Its middle, which a solid's faces turn out from.
+    @location(4) @interpolate(flat) middle: vec3<f32>,
+    @location(5) @interpolate(flat) flags: u32,
+}
+
+@vertex
+fn vs_vfx_mesh_banded(vertex: VfxMeshVertex, @builtin(instance_index) instance: u32) -> VfxMeshBandedVaryings {
+    let mesh = vfx_meshes[instance];
+    let world = (mesh.world_from_local * vec4<f32>(vertex.position, 1.0)).xyz;
+    var out: VfxMeshBandedVaryings;
+    out.clip_position = vfx_mesh_clip(world);
+    var transmittance = 1.0;
+    var air = vec3<f32>(0.0);
+    if fog_on() {
+        let offset = world - view.position.xyz;
+        let distance = length(offset);
+        let ray = fog_ray(view.position.xyz, offset / max(distance, 1e-6), distance, mesh.fog);
+        transmittance = ray.transmittance;
+        air = (ray.light + ray.sun) * (1.0 - ray.transmittance);
+    }
+    out.color = vec4<f32>(mesh.color * transmittance, mesh.alpha * vertex.fade);
+    out.key = vec4<f32>(frame.sun_radiance.rgb * VFX_MESH_BANDED_KEY, 1.0 - mesh.additive);
+    out.air = vec4<f32>(air * (1.0 - mesh.additive), mesh.soft);
+    out.world = world;
+    out.middle = mesh.world_from_local[3].xyz;
+    out.flags = mesh.flags;
+    return out;
+}
+
+// `vfx_mesh_scene_fade` for the banded varyings.
+fn vfx_mesh_banded_fade(in: VfxMeshBandedVaryings) -> f32 {
+    var fade = 1.0;
+    if VFX_MESH_AFTER_RESOLVE {
+        let depths = textureGather(vfx_mesh_scene_depth, character_sampler, in.clip_position.xy * vfx_mesh.target_size.zw);
+        let near = view.clip_from_view[3][2];
+        let own = near / in.clip_position.z;
+        let scene = near / max(depths, vec4<f32>(1e-9));
+        fade = dot(saturate((scene - vec4<f32>(own)) / max(in.air.a, 1e-4)), vec4<f32>(0.25));
+    }
+    return fade;
+}
+
+@fragment
+fn fs_vfx_mesh_banded(in: VfxMeshBandedVaryings) -> @location(0) vec4<f32> {
+    let toward = view.position.xyz - in.world;
+    let face = safe_normalize(cross(dpdx(in.world), dpdy(in.world)));
+    // The side the camera sees, for an open shape's light; the way out of a solid, from its middle.
+    let normal = select(-face, face, dot(face, toward) >= 0.0);
+    let outward = select(-face, face, dot(face, in.world - in.middle) >= 0.0);
+    let hidden = (in.flags & VFX_MESH_SOLID) != 0u && dot(outward, toward) < 0.0;
+    let facing = dot(normal, frame.sun_direction.xyz) * 0.5 + 0.5;
+    let aa = max(fwidth(facing), 1e-4);
+    var tone = 1.0;
+    for (var band = 1.0; band < VFX_MESH_LIGHT_BANDS; band += 1.0) {
+        tone += smoothstep(band / VFX_MESH_LIGHT_BANDS - aa, band / VFX_MESH_LIGHT_BANDS + aa, facing);
+    }
+    let light = in.color.rgb * (ambient_light(normal) + in.key.rgb * (tone / VFX_MESH_LIGHT_BANDS));
+    let opacity = in.color.a * vfx_mesh_banded_fade(in) * select(1.0, 0.0, hidden);
+    return vec4<f32>((light + in.air.rgb) * opacity, opacity * in.key.a);
 }

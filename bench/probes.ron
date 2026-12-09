@@ -2155,6 +2155,68 @@
                 rows: ["cpu frame", "gpu frame", "gpu main", "cover frames", "cover glints", "cover snow"],
                 settles: ["V5"],
             ),
+            // W15a: the nature zone's grass placed about the camera against none, on `nature-walk`'s and
+            // `nature-fight`'s exact arguments, on every tier. `on` is the tiers' ring (60, 45, 40 and 25 m, its
+            // chunks placed on the jobs pool, 8 a frame on the desktops and 4 on the phones); `off` (`--grass off`,
+            // `dev` builds alone) places none. The kill line (W15's row: over twice the grass row on Desktop-High;
+            // the rings shrink before the grass goes) reads Desktop-High's `gpu main` and `gpu frame` and the CPU's
+            // `render`, `content` and `grass wait` (the frame thread's wait for the pool, which a walk owes); the
+            // count rows say what each arm placed (`zone grass chunks held`, `clumps held`, `started`), and the CPU
+            // table's `grass placing` the pool's time, none of it the frame thread's.
+            (
+                name: "grass-ring",
+                about: "the nature walk with its grass placed about the camera against none",
+                args: [
+                    "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
+                    "off",
+                ],
+                tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
+                frames: Lap,
+                read: [Cpu, Gpu, Counts],
+                variants: [
+                    (name: "on", args: ["--grass", "on"]),
+                    (name: "off", args: ["--grass", "off"]),
+                ],
+                rows: ["gpu frame", "gpu main", "render", "content", "grass wait", "main draws", "main instances"],
+                settles: ["W15"],
+            ),
+            (
+                name: "grass-ring-fight",
+                about: "the clearing's encounter with the zone's grass placed about the camera against none",
+                args: [
+                    "--arena", "--replay", "{replays}/nature-encounter.sreplay", "--party", "--time-of-day", "19.75",
+                    "--hud", "live", "--no-hot-reload", "--live-link", "off",
+                ],
+                tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
+                frames: Count(1600),
+                read: [Cpu, Gpu, Counts],
+                variants: [
+                    (name: "on", args: ["--grass", "on"]),
+                    (name: "off", args: ["--grass", "off"]),
+                ],
+                rows: ["gpu frame", "gpu main", "render", "content", "grass wait", "main draws", "main instances"],
+                settles: ["W15"],
+            ),
+            // Neither of the two above passes the forest block, the one place the nature zone grows grass, so
+            // their `on` arms place the ring's chunks and find none: the pool's cost alone. `nature-forest`'s walk
+            // into the block (its exact arguments) draws it.
+            (
+                name: "grass-ring-forest",
+                about: "the forest block walked into with its grass placed about the camera against none",
+                args: [
+                    "--zone", "nature", "--time-of-day", "19.75", "--no-hot-reload", "--live-link", "off", "--zone-walk",
+                    "forest",
+                ],
+                tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
+                frames: Count(3800),
+                read: [Cpu, Gpu, Counts],
+                variants: [
+                    (name: "on", args: ["--grass", "on"]),
+                    (name: "off", args: ["--grass", "off"]),
+                ],
+                rows: ["gpu frame", "gpu main", "render", "content", "grass wait", "main draws", "main instances"],
+                settles: ["W15"],
+            ),
         ],
     ),
 )

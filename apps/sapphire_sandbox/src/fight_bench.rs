@@ -1769,6 +1769,7 @@ mod tests {
                                 || arg == "metal-fx"
                                 || arg == "--ripples"
                                 || arg.starts_with("--tree-proxies")
+                                || arg == "--grass"
                                 || arg.starts_with("--darkness")
                                 || arg == "--beams"
                                 || arg == "--far-sheets"

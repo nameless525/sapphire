@@ -2982,8 +2982,10 @@ impl Pipelines {
     /// pass's vertex stage, layout and constants, single-sampled, with the replay's depth, stencil and color
     /// state (`Replay`), through `fs_terrain_debug`, which keeps the fragments the main pass keeps (cutting the
     /// holes) and writes the material views' values, kept only by [`Replay::Values`]'s copies. Built for the
-    /// depth-writing replays alone ([`Replay::Depth`], [`Replay::Hide`], [`Replay::Count`], [`Replay::Tag`],
-    /// [`Replay::Values`]): terrain draws no edges and counts in the overdraw view as an opaque surface.
+    /// depth-writing replays ([`Replay::Depth`], [`Replay::Hide`], [`Replay::Count`], [`Replay::Tag`],
+    /// [`Replay::Values`]) and for [`Replay::Edges`] (M6 W13c), whose copies draw line lists of the quarters'
+    /// edges (`TerrainDraw::draw_edges`): terrain counts in the overdraw view as an opaque surface, so never
+    /// through [`Replay::Invocations`].
     pub(crate) fn terrain_replay(
         &self,
         device: &wgpu::Device,
@@ -2993,7 +2995,7 @@ impl Pipelines {
         look: &crate::terrain::TerrainSettings,
         replay: &ReplayTarget,
     ) -> [wgpu::RenderPipeline; 2] {
-        debug_assert!(!matches!(replay.replay, Replay::Edges | Replay::Invocations), "{:?}", replay.replay);
+        debug_assert!(replay.replay != Replay::Invocations, "{:?}", replay.replay);
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("terrain replay"),
             bind_group_layouts: &[Some(layouts.frame(FrameGroup::World)), Some(&layouts.view), Some(group)],
@@ -3015,6 +3017,12 @@ impl Pipelines {
             (wgpu::CompareFunction::Greater, true),
             false,
         );
+        // The wireframe's edges (M6 W13c) as line lists, which no cull mode is for.
+        let (topology, cull_mode) = if replay.replay == Replay::Edges {
+            (wgpu::PrimitiveTopology::LineList, None)
+        } else {
+            (wgpu::PrimitiveTopology::TriangleList, Some(wgpu::Face::Back))
+        };
         let build = |label, constants: &[(&str, f64)]| {
             let compilation_options = wgpu::PipelineCompilationOptions { constants, ..Default::default() };
             tracing::debug!(target: LOG_TARGET, pipeline = label, replay = ?replay.replay, "building a terrain replay");
@@ -3031,9 +3039,9 @@ impl Pipelines {
                         buffers: &instances,
                     },
                     primitive: wgpu::PrimitiveState {
-                        topology: wgpu::PrimitiveTopology::TriangleList,
+                        topology,
                         front_face: wgpu::FrontFace::Ccw,
-                        cull_mode: Some(wgpu::Face::Back),
+                        cull_mode,
                         ..Default::default()
                     },
                     depth_stencil: Some(depth_stencil.clone()),

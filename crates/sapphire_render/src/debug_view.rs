@@ -38,8 +38,9 @@
 //! copies of its own pipelines (`Pipelines::terrain_replay`: its vertex stage and constants, a plain
 //! and a holes variant, through `fs_terrain_debug`), one kind a view (`Plan::terrain_replay`),
 //! built from what terrain's own pipelines are built from and made again when those are. It is an
-//! opaque surface that writes depth: the wireframe hides edges behind it and draws none of its
-//! own, overdraw counts what it keeps, the light lists and scale views take its depth (tagged with
+//! opaque surface that writes depth: the wireframe hides edges behind it and draws its own (M6 W13c:
+//! its quarters' triangles' edges as line lists, `TerrainDraw::draw_edges`, through a third copy,
+//! in the environment's tone), overdraw counts what it keeps, the light lists and scale views take its depth (tagged with
 //! no list and no scale cell, since it is no instance), and the material views its values, which
 //! only material IDs shows (`debug_view.wgsl`).
 //!
@@ -854,8 +855,8 @@ impl Plan {
     }
 
     /// The kind of copy its replay draws terrain through (M6 W13b), an opaque surface that writes
-    /// depth wherever it keeps a fragment: the wireframe hides edges behind it (and draws none of
-    /// its own), overdraw counts what it keeps, the light lists and the scale views take its depth,
+    /// depth wherever it keeps a fragment: the wireframe hides edges behind it (and draws its own
+    /// through [`Self::terrain_edges`]' copy), overdraw counts what it keeps, the light lists and the scale views take its depth,
     /// and the material views its values (its layer and slope, `fs_terrain_debug`).
     fn terrain_replay(self) -> Replay {
         match self {
@@ -865,6 +866,12 @@ impl Plan {
             Self::ObjectLights | Self::Levels | Self::Textures | Self::Culling | Self::Runs => Replay::Tag,
             Self::MaterialIds | Self::RampRows | Self::OutlineWidths => Replay::Values,
         }
+    }
+
+    /// Whether its replay draws terrain's edges too (M6 W13c): the wireframe's, through a
+    /// [`Replay::Edges`] copy of terrain's pipelines, after what hides them.
+    fn terrain_edges(self) -> bool {
+        self == Self::Wireframe
     }
 
     fn entry_point(self) -> &'static str {
@@ -1524,12 +1531,15 @@ impl DebugViews {
     /// unless built from it already.
     pub(crate) fn prepare_terrain(&mut self, pipelines: &Pipelines, source: &TerrainSource<'_>) {
         let Some(plan) = self.plan else { return };
-        let target = ReplayTarget {
-            replay: plan.terrain_replay(),
-            depth_format: self.depth_format,
-            stand_in: self.pipelines.module.clone(),
-        };
-        self.copies_made += self.terrain.prepare(&self.device, &target, pipelines, source);
+        let edges = plan.terrain_edges().then_some(Replay::Edges);
+        for replay in std::iter::once(plan.terrain_replay()).chain(edges) {
+            let target = ReplayTarget {
+                replay,
+                depth_format: self.depth_format,
+                stand_in: self.pipelines.module.clone(),
+            };
+            self.copies_made += self.terrain.prepare(&self.device, &target, pipelines, source);
+        }
     }
 
     /// Whether the last prepared frame shows a scale view (M5 X1), which replays the main view's
@@ -1719,6 +1729,7 @@ impl DebugViews {
         let view_bind_group = &self.view_bind_group;
         let DebugFrame { draws, groups, index_buffer, cards, labels, main_depth, terrain, .. } = *frame;
         let terrain_copies = self.terrain.copies[replay_index(plan.terrain_replay())].as_ref();
+        let terrain_edges = terrain.zip(self.terrain.copies[replay_index(Replay::Edges)].as_ref());
         let terrain = terrain.zip(terrain_copies);
         pass.record(move |ctx| {
             let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1814,6 +1825,13 @@ impl DebugViews {
                     // terrain among them, which draws no edges of its own.
                     draw_terrain(&mut pass, 0);
                     draw_main_pass(&mut pass, &one(Replay::Hide), &draws, groups, None, None, everything);
+                    // Terrain's edges (M6 W13c), in the environment's tone: its quarters' through its
+                    // own index buffer, the mesh pool's lines bound after it.
+                    if let Some((terrain, copies)) = terrain_edges {
+                        pass.set_stencil_reference(wireframe_tag(Shading::Environment));
+                        pass.set_bind_group(0, groups.frame.get(FrameGroup::World), &[]);
+                        draws.counter.add(&terrain.draw_edges(&mut pass, copies));
+                    }
                     // Then every surface's edges, a family at a time, each tagged with its tone.
                     let (edges, draws) = (one(Replay::Edges), MeshDraws { lines: true, ..draws });
                     pass.set_index_buffer(lines.slice(..), wgpu::IndexFormat::Uint32);

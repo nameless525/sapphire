@@ -362,6 +362,15 @@ impl TerrainFrame {
         indices
     }
 
+    /// The quarter mesh's edges for `squares` squares a side, as line lists (M6 W13c, the wireframe debug view's):
+    /// each of [`Self::quarter_indices`]' triangles' three edges, two indices each, an edge two triangles share
+    /// twice.
+    #[must_use]
+    pub fn quarter_edges(squares: u32) -> Vec<u32> {
+        let triangles = Self::quarter_indices(squares);
+        triangles.as_chunks::<3>().0.iter().flat_map(|&[a, b, c]| [a, b, b, c, c, a]).collect()
+    }
+
     /// The coarse map's size, `[x, z]`: every `2^coarse_level`th sample and the last.
     #[must_use]
     pub fn coarse_size(&self) -> [u32; 2] {
@@ -787,6 +796,9 @@ pub(crate) struct TerrainGpu {
     table: wgpu::Texture,
     indices: wgpu::Buffer,
     index_count: u32,
+    /// The quarter's edges as line lists, which the wireframe debug view draws (M6 W13c).
+    edges: wgpu::Buffer,
+    edge_count: u32,
     instances: wgpu::Buffer,
     /// The main view's quarters, the first of the buffer's.
     /// The main view's quarters in [`Self::instances`].
@@ -925,6 +937,14 @@ impl TerrainGpu {
             mapped_at_creation: false,
         });
         queue.write_buffer(&indices, 0, bytemuck::cast_slice(&quarter));
+        let quarter_edges = TerrainFrame::quarter_edges(frame.quarter_squares());
+        let edges = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("terrain quarter edges"),
+            size: size_of_val(quarter_edges.as_slice()) as u64,
+            usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        queue.write_buffer(&edges, 0, bytemuck::cast_slice(&quarter_edges));
         // Both formats are uncompressed, a texel a block.
         let fixed_bytes = [&pages, &coarse_map, &table]
             .iter()
@@ -937,7 +957,8 @@ impl TerrainGpu {
             + layer_bytes(&look.albedo, held)
             + layer_bytes(&look.normal, held)
             + uniforms.size()
-            + indices.size();
+            + indices.size()
+            + edges.size();
         let view = |texture: &wgpu::Texture, dimension| {
             texture.create_view(&wgpu::TextureViewDescriptor {
                 dimension: Some(dimension),
@@ -998,6 +1019,8 @@ impl TerrainGpu {
             table,
             indices,
             index_count: quarter.len() as u32,
+            edges,
+            edge_count: quarter_edges.len() as u32,
             instances: instance_buffer(device, 256),
             main: Split::default(),
             texels: Vec::new(),
@@ -1075,7 +1098,7 @@ impl TerrainGpu {
     /// (a test's, which binds one pipeline for both).
     #[cfg(test)]
     pub(crate) fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
-        self.draw_range(pass, self.main.plain.start..self.main.holes.end);
+        self.draw_range(pass, self.main.plain.start..self.main.holes.end, Mesh::Triangles);
     }
 
     /// Draws `split`'s two lists through `pipelines`' plain and alpha-tested variant: what it submitted.
@@ -1085,35 +1108,73 @@ impl TerrainGpu {
         pipelines: &[wgpu::RenderPipeline; 2],
         split: &Split,
     ) -> PassCounts {
+        self.draw_lists(pass, pipelines, split, Mesh::Triangles)
+    }
+
+    /// As [`Self::draw_split`], each quarter's edges as line lists through line-list `pipelines` (M6 W13c, the
+    /// wireframe debug view's).
+    pub(crate) fn draw_split_edges(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        pipelines: &[wgpu::RenderPipeline; 2],
+        split: &Split,
+    ) -> PassCounts {
+        self.draw_lists(pass, pipelines, split, Mesh::Edges)
+    }
+
+    fn draw_lists(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        pipelines: &[wgpu::RenderPipeline; 2],
+        split: &Split,
+        mesh: Mesh,
+    ) -> PassCounts {
         let mut counts = PassCounts::default();
         for (variant, range) in split.lists() {
             if !range.is_empty() {
                 pass.set_pipeline(&pipelines[variant]);
-                self.draw_range(pass, range.clone());
-                counts = counts.plus(&self.range_counts(range));
+                self.draw_range(pass, range.clone(), mesh);
+                counts = counts.plus(&self.range_counts(range, mesh));
             }
         }
         counts
     }
 
-    /// Draws the quarters `range` of the buffer through the pipeline `pass` has bound, its group 2 bound here.
-    pub(crate) fn draw_range(&self, pass: &mut wgpu::RenderPass<'_>, range: Range<u32>) {
+    /// Draws the quarters `range` of the buffer as `mesh` through the pipeline `pass` has bound, its group 2 bound
+    /// here.
+    fn draw_range(&self, pass: &mut wgpu::RenderPass<'_>, range: Range<u32>, mesh: Mesh) {
         if range.is_empty() {
             return;
         }
+        let (indices, count) = match mesh {
+            Mesh::Triangles => (&self.indices, self.index_count),
+            Mesh::Edges => (&self.edges, self.edge_count),
+        };
         pass.set_bind_group(2, &self.bind_group, &[]);
         pass.set_vertex_buffer(0, self.instances.slice(..));
-        pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
-        pass.draw_indexed(0..self.index_count, 0, range);
+        pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+        pass.draw_indexed(0..count, 0, range);
     }
 
-    /// What [`Self::draw_range`] submits for `range`: one call of a quarter's triangles per quarter.
-    pub(crate) fn range_counts(&self, range: Range<u32>) -> PassCounts {
+    /// What [`Self::draw_range`] submits for `range` as `mesh`: one call a quarter, of its triangles or its edges'
+    /// lines.
+    fn range_counts(&self, range: Range<u32>, mesh: Mesh) -> PassCounts {
         if range.is_empty() {
             return PassCounts::default();
         }
-        PassCounts::call(range.len() as u32, u64::from(self.index_count / 3))
+        let primitives = match mesh {
+            Mesh::Triangles => self.index_count / 3,
+            Mesh::Edges => self.edge_count / 2,
+        };
+        PassCounts::call(range.len() as u32, u64::from(primitives))
     }
+}
+
+/// What a draw of the quarters draws of each: its triangles, or their edges as lines (the wireframe's).
+#[derive(Clone, Copy, Debug)]
+enum Mesh {
+    Triangles,
+    Edges,
 }
 
 fn instance_buffer(device: &wgpu::Device, instances: usize) -> wgpu::Buffer {
@@ -1288,5 +1349,15 @@ impl TerrainDraw {
         pipelines: &[wgpu::RenderPipeline; 2],
     ) -> PassCounts {
         self.gpu.draw_split(pass, pipelines, &self.frame.main_range())
+    }
+
+    /// Draws the prepared frame's quarters' edges through the line-list `pipelines` (M6 W13c, the wireframe debug
+    /// view's), as [`Self::draw`] draws their triangles: what it submitted.
+    pub(crate) fn draw_edges(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        pipelines: &[wgpu::RenderPipeline; 2],
+    ) -> PassCounts {
+        self.gpu.draw_split_edges(pass, pipelines, &self.frame.main_range())
     }
 }

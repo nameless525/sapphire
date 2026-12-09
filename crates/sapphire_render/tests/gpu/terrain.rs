@@ -1,14 +1,15 @@
 //! Terrain in the frame (M6 W13a): a renderer never given terrain builds nothing of it; given some, it draws
 //! the ground in the main pass in each cell's layer colour and in the scene prepass, counts its patches, pages
 //! and walk, and given none again draws none. Its look (M6 W13b): holes, the Mobile-Low remap, the blend held to
-//! a CPU model of it, the slope rule's switch, and terrain in the debug views. Run with
+//! a CPU model of it, the slope rule's switch, and terrain in the debug views; the broader sample and terrain's edges
+//! in the wireframe (M6 W13c). Run with
 //! `cargo test -p sapphire_render --test gpu terrain:: -- --ignored --test-threads=1`.
 //!
 //! The scenes are `vfx`'s: linear values as they are, over a flat grey sky. The camera stands over the middle of
 //! a gently rolling terrain of four by four cells, looking down at it.
 
 use glam::Vec3;
-use sapphire_render::debug_view::{heat, overdraw_position, region_color};
+use sapphire_render::debug_view::{WIREFRAME_TONES, heat, overdraw_position, region_color};
 use sapphire_render::quality::{TierId, TierTable};
 use sapphire_render::terrain::{TerrainLook, TerrainShape, TerrainTile, TerrainTiles};
 use sapphire_render::{
@@ -886,4 +887,50 @@ fn snow_lies_on_terrain_through_its_covered_pipelines_and_a_bare_frame_draws_as_
     harness.render(view);
     assert_eq!(harness.renderer.stats().pipelines.first_use_builds, built, "a declared cover builds nothing");
     assert_eq!(harness.renderer.stats().terrain_pipelines, plain + 2);
+}
+
+/// Terrain in the wireframe view (M6 W13c): its quarters' edges in the environment's tone, a line along every
+/// square's sides and diagonal, where W13b's drew none (terrain only hid the edges behind it). Seen straight down
+/// from 6 m over level ground, a square is 10.7 pixels a side: every run of the frame's middle row crosses a
+/// line at least every 16 pixels, and with the terrain gone no pixel is the tone.
+#[test]
+#[ignore = "needs a GPU"]
+fn the_wireframe_draws_terrains_edges() {
+    let display = |color: [f32; 3]| color.map(|channel| (channel.clamp(0.0, 1.0) * 255.0).round() as u8);
+    let byte = |frame: &super::vfx::Frame, pixel: (u32, u32)| {
+        frame.linear(pixel).to_array().map(|channel| {
+            let encoded = if channel <= 0.003_130_8 {
+                channel * 12.92
+            } else {
+                1.055 * channel.powf(1.0 / 2.4) - 0.055
+            };
+            (encoded * 255.0).round() as u8
+        })
+    };
+    let (family, tone) = WIREFRAME_TONES[0];
+    assert_eq!(family, "environment");
+    let tone = display(tone);
+    let lined = |frame: &super::vfx::Frame, pixel| {
+        let actual = byte(frame, pixel);
+        (0..3).all(|c| actual[c].abs_diff(tone[c]) <= 3)
+    };
+    let camera = looking_down([0.0, 0.0], 6.0);
+    let mut harness = Harness::new(flat_settings());
+    harness.renderer.set_terrain(Some(painted(&BLEND_LAYERS, |_| 0.0, |_| 0))).expect("draws");
+    harness.renderer.set_debug_view(DebugView::Wireframe);
+    harness.render(seen_from(camera));
+    let frame = harness.render(seen_from(camera));
+    let every = (0..SIDE).flat_map(|y| (0..SIDE).map(move |x| (x, y)));
+    let lines = every.clone().filter(|&pixel| lined(&frame, pixel)).count() as u32;
+    assert!(lines > SIDE * SIDE / 10, "{lines} pixels of terrain's edges");
+    let mut gap = 0;
+    for x in 0..SIDE {
+        gap = if lined(&frame, (x, SIDE / 2)) { 0 } else { gap + 1 };
+        assert!(gap <= 16, "no line for {gap} pixels by ({x}, {})", SIDE / 2);
+    }
+
+    harness.renderer.set_terrain(None).expect("none");
+    harness.render(seen_from(camera));
+    let frame = harness.render(seen_from(camera));
+    assert_eq!(every.filter(|&pixel| lined(&frame, pixel)).count(), 0, "no terrain, no edges");
 }

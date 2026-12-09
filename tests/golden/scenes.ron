@@ -2303,6 +2303,23 @@
                        "--capture-frames", "16", "--capture-step", "1", "--vfx", "banded-dust"],
                 ci_seconds: (lavapipe: 24.5, warp: 40.3),
             ),
+            // Ribbons and beams (M6 N6) at dusk: the shipped `energy_ribbon`'s swirl rising beside the character on
+            // the right, its live particles joined in the order they were born into one glowing strip narrowing to
+            // its tail, its sparks beside it, and `arc_beam` striking from the paving behind the character on the
+            // left to a point over its shoulder, jittered on twos; on Desktop-High and Mobile-Low, since the phones
+            // draw the strips in the main pass under a smaller cap of ribbon points.
+            (
+                name: "vfx-ribbon-beam-desktop-high",
+                ticks: 90,
+                args: ["--shadow-cache", "turns", "--lods", "off", "--look-dev", "hero", "--time-of-day", "19", "--tier", "desktop-high", "--ao", "off",
+                       "--capture-frames", "16", "--capture-step", "1", "--vfx", "ribbon-beam"],
+            ),
+            (
+                name: "vfx-ribbon-beam-mobile-low",
+                ticks: 90,
+                args: ["--shadow-cache", "turns", "--lods", "off", "--look-dev", "hero", "--time-of-day", "19", "--tier", "mobile-low", "--ao", "off",
+                       "--capture-frames", "16", "--capture-step", "1", "--vfx", "ribbon-beam"],
+            ),
             // The stateless path (M6 N8b): the shipped motes drifting about the camera, each a closed form of its
             // instance's seed and age that the GPU evaluates as it draws, captured at one tick at 60 frames a second
             // (a frame each tick) and at 30 (a frame each second tick): the two byte-identical (exit test 14, held by

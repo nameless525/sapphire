@@ -29,6 +29,9 @@
 //! The `sheets` show is the duel with N4a's placeholder sheets laid on it (M6 N4b, the `sheets` module), and
 //! `banded-dust` the `dust` show with its puffs in banded light (M6 N5, the `terms` module).
 //!
+//! The `ribbon-beam` show plays the shipped strips (M6 N6): `energy_ribbon`'s swirl rising beside the character,
+//! joined into a ribbon, and `arc_beam` striking from the paving behind it to a point over its shoulder.
+//!
 //! [`EffectAt`] is no show: one effect of any library, still at a time in front of the character (M6 T14,
 //! `preview`), what the editor's effects pane and `--effect` show on the look-dev stage.
 
@@ -114,10 +117,14 @@ pub enum VfxShow {
     /// Motes drifting in the air about the camera on the stateless path (M6 N8b): the shipped `drift_motes`, its
     /// box following the eye.
     Stateless,
+    /// A swirl joined into a ribbon and a lightning arc between two points (M6 N6): the shipped
+    /// `energy_ribbon` beside the character and `arc_beam` from the paving behind it to a point over its
+    /// shoulder.
+    RibbonBeam,
 }
 
 impl VfxShow {
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 22] = [
         Self::Arc,
         Self::Hit,
         Self::Dust,
@@ -139,6 +146,7 @@ impl VfxShow {
         Self::Sheets,
         Self::BandedDust,
         Self::Stateless,
+        Self::RibbonBeam,
     ];
 
     pub fn name(self) -> &'static str {
@@ -164,6 +172,7 @@ impl VfxShow {
             Self::Sheets => "sheets",
             Self::BandedDust => "banded-dust",
             Self::Stateless => "stateless",
+            Self::RibbonBeam => "ribbon-beam",
         }
     }
 
@@ -213,6 +222,15 @@ const FORCES_WIND: WindSample = WindSample { velocity: Vec3::new(0.9, 0.0, 0.25)
 /// side of the character, behind it.
 const BURST_SPOT: Vec3 = Vec3::new(-0.9, 0.9, -2.2);
 const DEBRIS_SPOT: Vec3 = Vec3::new(1.0, 0.0, -3.4);
+
+/// Where the `ribbon-beam` show's swirl rises, beside the character on the camera's right, and where its arc runs
+/// from and to (M6 N6): from the paving behind the character on the left to a point over its right shoulder.
+const RIBBON_SPOT: Vec3 = Vec3::new(0.75, 0.6, -0.6);
+const ARC_FROM: Vec3 = Vec3::new(-1.3, 0.05, -2.4);
+const ARC_TO: Vec3 = Vec3::new(0.2, 1.9, -0.9);
+
+/// The ticks between the `ribbon-beam` show's arcs: each strikes four times over about two thirds of a second.
+const ARC_TICKS: u32 = 36;
 
 /// The ticks a swing takes: a sixth of a second, as a light attack's strike.
 const SWING_TICKS: f32 = 10.0;
@@ -296,6 +314,8 @@ pub(crate) struct VfxPlayer {
     events: Option<[EffectId; 2]>,
     /// The drifting motes, for the `stateless` show (M6 N8b).
     motes: Option<EffectId>,
+    /// The ribbon and the arc, for the `ribbon-beam` show (M6 N6).
+    strips: Option<[EffectId; 2]>,
     /// Whether its bends draw (`--distortion`): when not, a frame has none.
     distortion: bool,
     /// Whether it lays the placeholder sheets over its library (the `sheets` show, which otherwise plays the duel).
@@ -354,6 +374,7 @@ impl VfxPlayer {
             | VfxShow::Forces
             | VfxShow::Events
             | VfxShow::Stateless
+            | VfxShow::RibbonBeam
             // Played as the duel, with its sheets laid, and as the dust, banded.
             | VfxShow::Sheets
             | VfxShow::BandedDust => None,
@@ -370,6 +391,7 @@ impl VfxPlayer {
             .then(|| [effect("ember_drift"), effect("spark_bounce"), effect("charge_gather")]);
         let events = (show == VfxShow::Events).then(|| [effect("spark_burst"), effect("debris_splash")]);
         let motes = (show == VfxShow::Stateless).then(|| effect("drift_motes"));
+        let strips = (show == VfxShow::RibbonBeam).then(|| [effect("energy_ribbon"), effect("arc_beam")]);
         let shown_count = match show {
             VfxShow::DecalOne | VfxShow::DistortOne => 1,
             VfxShow::DecalFull => (budget.max_decals as usize).min(MAX_SHOWN_DECALS),
@@ -390,6 +412,7 @@ impl VfxPlayer {
             forces,
             events,
             motes,
+            strips,
             distortion: true,
             sheets,
             shown: [None; MAX_SHOWN_DECALS],
@@ -548,6 +571,10 @@ impl VfxPlayer {
                 self.start_the_events();
                 None
             }
+            VfxShow::RibbonBeam if world_step > 0.0 && self.world_ticks.is_multiple_of(ARC_TICKS) => {
+                self.start_the_strips();
+                None
+            }
             VfxShow::Stateless if world_step > 0.0 && self.world_ticks == 0 => {
                 if let Some(motes) = self.motes {
                     self.world.spawn(motes, OwnerId::WORLD, Placement::default());
@@ -654,6 +681,17 @@ impl VfxPlayer {
         self.world.spawn(debris, OwnerId::WORLD, Placement::at(DEBRIS_SPOT));
     }
 
+    /// The strips' two effects (M6 N6): on the first tick the ribbon's swirl rising beside the character, playing until
+    /// the show ends, and every [`ARC_TICKS`] the arc from the paving behind it to the point it's given over the
+    /// character's other shoulder.
+    fn start_the_strips(&mut self) {
+        let Some([ribbon, arc]) = self.strips else { return };
+        if self.world_ticks == 0 {
+            self.world.spawn(ribbon, OwnerId::WORLD, Placement::at(RIBBON_SPOT));
+        }
+        self.world.spawn(arc, OwnerId::WORLD, Placement::at(ARC_FROM).with_target(ARC_TO));
+    }
+
     /// A heavy's landing at `at` on flat ground, turned `turn` radians: its scorch, shockwave and haze.
     fn land(&mut self, at: Vec3, turn: f32) -> Option<EffectHandle> {
         let landing = self.landing?;
@@ -726,7 +764,8 @@ impl VfxPlayer {
             | VfxShow::Events
             | VfxShow::Sheets
             | VfxShow::BandedDust
-            | VfxShow::Stateless => {}
+            | VfxShow::Stateless
+            | VfxShow::RibbonBeam => {}
         }
     }
 
@@ -1035,6 +1074,30 @@ mod tests {
                 .count();
             assert!(flashes >= 3, "{budget:?}: births' flashes, {flashes}");
             assert!(frame.sprites.iter().all(|sprite| sprite.position.y >= 0.0), "{budget:?}");
+        }
+    }
+
+    /// The strips' show draws its ribbon and its arc whole on every tier (M6 N6), at the tick the `vfx-ribbon-beam`
+    /// goldens capture: the ribbon round its spot, the arc from the paving to its target, nothing dropped, and only
+    /// the ribbon's sparks as quads.
+    #[test]
+    fn the_ribbon_beam_show_draws_its_strips() {
+        for budget in
+            [VfxBudget::DESKTOP_HIGH, VfxBudget::DESKTOP_LOW, VfxBudget::MOBILE_HIGH, VfxBudget::MOBILE_LOW]
+        {
+            let (player, frame) = frame_after(VfxShow::RibbonBeam, budget, 90);
+            let stats = frame.stats;
+            assert_eq!(stats.effects, 2, "{budget:?}");
+            assert_eq!((stats.dropped_particles, stats.dropped_ribbon_points), (0, 0), "{budget:?}");
+            assert!(stats.strips >= 2 && stats.strip_points > 40, "{budget:?}: {stats:?}");
+            assert!(!player.has_meshes() && !player.has_decals() && !player.has_distortion());
+            let strips: Vec<_> = frame.ribbon_points.split_inclusive(|point| point.ends).collect();
+            let ribbon = strips[0];
+            assert!(ribbon.len() > 30 && ribbon.iter().all(|point| point.base.distance(RIBBON_SPOT) < 1.5));
+            for arc in &strips[1..] {
+                assert_eq!((arc[0].base.distance(ARC_FROM) < 1e-3, arc[arc.len() - 1].base), (true, ARC_TO));
+            }
+            assert!(frame.sprites.iter().all(|sprite| sprite.position.distance(RIBBON_SPOT) < 1.5));
         }
     }
 

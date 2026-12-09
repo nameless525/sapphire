@@ -2132,6 +2132,29 @@
                 ],
                 settles: ["Y7"],
             ),
+            // V5: the weather's cover on the nature walk's first half in the snow (`--weather-state snow` for its look,
+            // fall and frost; `--weather` lays its shares, which the tool's blend leaves the plan's rain: wetness 0.1,
+            // snow 0.8 and ice 0.2), the cover drawn or not (`--cover off`, any build: no snow, sand or frost on
+            // surfaces, the pixel before V5). The kill line (V5's row: over its row by 1.5x on any tier) reads `gpu
+            // main`, where the environment draws, on every tier; `nature-walk`'s factor stands in for the walk's.
+            // `Q_COUNTS=1` walks read `cover frames` (1 a frame drawn through the cover pipelines), `cover glints`,
+            // `cover snow`, `cover sand` and `cover frost` (thousandths a frame), and the pipelines, none after the load.
+            // Since V5, `nature-rain`'s blizzard arm prices the frost cover too (the blizzard keys frost 0.8), so its
+            // figures aren't comparable with sittings before V5.
+            (
+                name: "weather-cover",
+                about: "the nature walk's first half in the snow, the cover on its surfaces drawn or not",
+                args: [
+                    "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
+                    "off", "--weather-state", "snow", "--weather", "0.1,0,0.8,0,0.2",
+                ],
+                tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
+                frames: Count(3800),
+                read: [Cpu, Gpu, Counts],
+                variants: [(name: "on", args: []), (name: "off", args: ["--cover", "off"])],
+                rows: ["cpu frame", "gpu frame", "gpu main", "cover frames", "cover glints", "cover snow"],
+                settles: ["V5"],
+            ),
         ],
     ),
 )

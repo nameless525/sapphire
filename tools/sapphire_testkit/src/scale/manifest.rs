@@ -1024,10 +1024,9 @@ mod tests {
 
     /// The packages whose plan row names B9 among what it waits on but that no run here settles, each with why:
     /// what it reads is its own, or another package's.
-    const LEFT_OUT: [(&str, &str); 7] = [
+    const LEFT_OUT: [(&str, &str); 6] = [
         ("X3", "the phone session"),
         ("Z1", "the exit run"),
-        ("V5", "its own probe, added in its pull request"),
         ("V14a", "its own probe, added in its pull request"),
         ("N13", "its own probe, added in its pull request"),
         ("N14", "its own probe, added in its pull request"),
@@ -1425,9 +1424,11 @@ mod tests {
         }
         let rain = manifest.run("nature-rain").unwrap();
         let states: Vec<&[String]> = rain.variants.iter().map(|variant| variant.args.as_slice()).collect();
-        for (state, args) in ["storm", "blizzard", "sandstorm"].iter().zip(states) {
-            assert_eq!(args, ["--weather-state", state], "{state}");
+        for (state, args) in ["storm", "blizzard", "sandstorm"].iter().zip(&states) {
+            assert_eq!(*args, ["--weather-state", state], "{state}");
         }
+        // The snow arm lays the snow's shares too, for the cover (M6 V5).
+        assert_eq!(states[3], ["--weather-state", "snow", "--weather", "0.1,0,0.8,0,0.2"]);
 
         let mut earlier = ScaleBench::parse(include_str!("../../../../bench/scale.ron")).unwrap();
         earlier.runs.truncate(first);

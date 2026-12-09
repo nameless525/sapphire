@@ -660,7 +660,7 @@
             ),
             (
                 name: "nature-rain",
-                about: "the nature walk's first half with the storm's, the blizzard's and the sandstorm's look laid over the plan's rain (`--weather-state`, the tool's blend: the world's state and its shares stay the plan's rain, so no arm settles snow or sand; driving the world's state per arm waits on a bench override, and cover on V5, while W6's rain and snow fall by the blend and the storm's arm strikes lightning (W8b) by it; the water isn't drawn until W3)",
+                about: "the nature walk's first half with the storm's, the blizzard's and the sandstorm's look laid over the plan's rain (`--weather-state`, the tool's blend: the world's state and its shares stay the plan's rain, so no arm settles snow or sand; driving the world's state per arm waits on a bench override, while W6's rain and snow fall by the blend and the storm's arm strikes lightning (W8b) by it; the water isn't drawn until W3). The snow arm (V5) lays the snow's shares by the tool's `--weather` too, so the cover draws its snow and frost (the `weather-cover` probe prices it with `--cover off`); the blizzard's arm keys frost (0.8) and the sandstorm's none, so since V5 the blizzard's frames are covered and its figures aren't comparable with earlier sittings'",
                 args: [
                     "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
                     "off",
@@ -671,6 +671,7 @@
                     (name: "storm", args: ["--weather-state", "storm"]),
                     (name: "blizzard", args: ["--weather-state", "blizzard"]),
                     (name: "sandstorm", args: ["--weather-state", "sandstorm"]),
+                    (name: "snow", args: ["--weather-state", "snow", "--weather", "0.1,0,0.8,0,0.2"]),
                 ],
                 rows: ["cpu frame", "gpu frame", "gpu main", "gpu post", "gpu shadows", "draw calls"],
             ),

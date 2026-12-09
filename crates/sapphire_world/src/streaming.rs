@@ -30,6 +30,19 @@
 //! other meshes and places it last, as part of the cell ([`InCell::proxy`]); off, it never asks for it, so
 //! what streams is what it was before proxies were.
 //!
+//! # Foliage's scatter (M6 G2b)
+//!
+//! A zone with foliage has a scatter set a cell its layers reach
+//! ([`ZonePresentation::foliage`](sapphire_zone::ZonePresentation::foliage)), which streams as a place of its own,
+//! its cell's square for its bounds: within the activation radius its `.sscatter` is loaded and handed to the host
+//! read in place ([`CellHost::place_scatter`]), which puts its plants in the renderer's foliage field; past the
+//! release radius it's taken out as anything placed is. A set is one of the budget's entities, whatever it holds:
+//! what the field does with its chunks a frame is the host's to budget. Past the activation radius no plant is
+//! placed: the far layer is a zone's impostors (W16), not its sets. A set's place counts as any place does in
+//! [`StreamStats`] (`places`, `active`, `loading`, `loaded`, `pending`, `unready`), so a zone with foliage reads
+//! more of them than it has cells, and a set in range holds back readiness as a cell does
+//! ([`Streamer::first_cells_in`], a hold): a zone's plants are in when its first cells are.
+//!
 //! # Presentation only
 //!
 //! **The simulation streams nothing** (m3-plan §3). Nothing here runs in a fixed step, and no simulation
@@ -61,8 +74,8 @@ use sapphire_assets::{
 use sapphire_math::{Mat4, Quat, Vec3};
 use sapphire_time::Stopwatch;
 use sapphire_zone::{
-    ArchivedCookedEffect, ArchivedCookedLight, ArchivedPlaceContents, ArchivedShelterTile,
-    ArchivedZonePresentation, Bounds, ShelterTile, Zone,
+    ArchivedCookedEffect, ArchivedCookedLight, ArchivedPlaceContents, ArchivedScatterSet,
+    ArchivedShelterTile, ArchivedZonePresentation, Bounds, ScatterSet, ShelterTile, Zone,
 };
 
 const LOG_TARGET: &str = "sapphire_world::streaming";
@@ -77,13 +90,16 @@ pub struct StreamBudget {
     /// Time in [`Streamer::update`], in microseconds. This is also what [`StreamStats`] is read against:
     /// m3-plan §3.2's row for streaming activation.
     pub micros: u32,
+    /// Grass chunks a host puts in the foliage field a frame, over every cell (M6 G2b,
+    /// [`FieldCells`](crate::field::FieldCells)): a cell's trees and cover go at once.
+    pub grass_chunks: u32,
 }
 
 impl StreamBudget {
     /// §3.2's row on Desktop-Low.
-    pub const DESKTOP: Self = Self { entities: 64, micros: 500 };
+    pub const DESKTOP: Self = Self { entities: 64, micros: 500, grass_chunks: 8 };
     /// §3.2's row on Mobile-Low.
-    pub const MOBILE: Self = Self { entities: 32, micros: 1_000 };
+    pub const MOBILE: Self = Self { entities: 32, micros: 1_000, grass_chunks: 4 };
 }
 
 /// How a zone streams: three radii in metres, in rising order (see the [module docs](self)), a budget, and
@@ -125,7 +141,12 @@ pub trait CellHost {
     /// ([`WorldEffects::place`](crate::effects::WorldEffects::place)).
     fn place_effect(&mut self, effect: &ArchivedCookedEffect) -> Self::Placed;
 
-    /// Removes what [`Self::place_mesh`], [`Self::place_light`] or [`Self::place_effect`] gave.
+    /// Places the cell `coord`'s scatter set (M6 G2b, the [module docs](self#foliages-scatter-m6-g2b)), read in
+    /// place: its plants by kind and chunk, the kinds being its zone's foliage's.
+    fn place_scatter(&mut self, coord: [i32; 2], set: &ArchivedScatterSet) -> Self::Placed;
+
+    /// Removes what [`Self::place_mesh`], [`Self::place_light`], [`Self::place_effect`] or [`Self::place_scatter`]
+    /// gave.
     fn remove(&mut self, placed: Self::Placed);
 }
 
@@ -141,7 +162,8 @@ pub struct InCell {
 /// What the streamer did and where it stands (R9), read against [`StreamBudget`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct StreamStats {
-    /// Cells, and the backdrop if there is one.
+    /// Cells, the backdrop if there is one, and each scatter set's own place (M6 G2b): the counts of places
+    /// below, and [`Self::unready`], count sets' places beside cells'.
     pub places: u32,
     /// Places with all their entities.
     pub active: u32,
@@ -178,19 +200,29 @@ pub struct StreamStats {
     /// Whether it's held ([`Streamer::hold`]), and the frames it's spent held.
     pub held: bool,
     pub held_frames: u64,
+    /// Scatter sets placed and taken out this frame, and placed now (M6 G2b): of the entities above.
+    pub scatter_placed: u32,
+    pub scatter_removed: u32,
+    pub scatter_sets: u32,
 }
 
 /// How many points [`Streamer::update_ahead`] streams for beside the focus: a timeline's next cuts.
 pub const AHEAD: usize = 4;
 
-/// How far a place's meshes have got.
+/// How far a place's meshes, and its scatter set, have got.
 enum Meshes {
     /// Not asked for, or let go of.
     None,
-    Loading(Vec<Handle<Mesh>>),
-    Loaded(Vec<Handle<Mesh>>),
+    Loading(Loads),
+    Loaded(Loads),
     /// Stays so, and takes no time, until the focus has been past [`StreamSettings::release`].
     Failed,
+}
+
+/// What a place asked the server for: its meshes, or a scatter place's set.
+struct Loads {
+    meshes: Vec<Handle<Mesh>>,
+    scatter: Option<Handle<ScatterSet>>,
 }
 
 /// What a place's distance from the focus asks of it.
@@ -208,7 +240,8 @@ enum Want {
 
 /// A cell, or the backdrop.
 struct StreamPlace<P> {
-    /// The contents' index: a cell's, or [`BACKDROP`].
+    /// The contents' index: a cell's, or [`BACKDROP`]; a scatter place's is its set's among the zone's foliage
+    /// cells, which a cell's can equal, so its warnings name `scatter` too.
     index: u32,
     /// Its bounds' least and greatest corners, in XZ.
     least: [f32; 2],
@@ -226,6 +259,8 @@ struct StreamPlace<P> {
     shelter: Option<AssetId>,
     /// The tile, while its meshes are asked for or held.
     shelter_handle: Option<Handle<ShelterTile>>,
+    /// A scatter place's set and its cell (M6 G2b), which is all it places: it has no contents.
+    scatter: Option<(AssetId, [i32; 2])>,
     /// From the nearest of the focus and the points asked ahead: what streams it.
     distance: f32,
     /// From the focus alone: what the view needs now.
@@ -287,6 +322,30 @@ impl<P> StreamPlace<P> {
             proxy,
             shelter: None,
             shelter_handle: None,
+            scatter: None,
+            distance: f32::INFINITY,
+            shown: f32::INFINITY,
+            want: Want::Nothing,
+            meshes: Meshes::None,
+            placed: Vec::new(),
+        }
+    }
+
+    /// The place of a cell's scatter set `scatter` (M6 G2b), number `index` of its zone's, its bounds the cell's
+    /// square on a grid of `cell_size`.
+    fn scatter(index: u32, coord: [i32; 2], scatter: AssetId, cell_size: f32) -> Self {
+        let least = coord.map(|value| value as f32 * cell_size);
+        Self {
+            index,
+            least,
+            most: least.map(|value| value + cell_size),
+            mesh_ids: Box::default(),
+            items: 1,
+            effects: 0..0,
+            proxy: None,
+            shelter: None,
+            shelter_handle: None,
+            scatter: Some((scatter, coord)),
             distance: f32::INFINITY,
             shown: f32::INFINITY,
             want: Want::Nothing,
@@ -451,13 +510,15 @@ impl<P> Streamer<P> {
             if place.want != Want::Active {
                 continue;
             }
-            if let Meshes::Loading(handles) = &place.meshes {
+            if let Meshes::Loading(loads) = &place.meshes {
                 let finished: Result<(), _> =
-                    handles.iter().try_for_each(|handle| server.finish(handle, &mut upload));
+                    loads.meshes.iter().try_for_each(|handle| server.finish(handle, &mut upload)).and_then(
+                        |()| loads.scatter.iter().try_for_each(|handle| server.finish(handle, &mut upload)),
+                    );
                 match finished {
                     Ok(()) => take_loaded(place),
                     Err(error) => {
-                        tracing::warn!(target: LOG_TARGET, place = place.index, %error, "a place's meshes didn't load");
+                        tracing::warn!(target: LOG_TARGET, place = place.index, scatter = ?place.scatter, %error, "a place's meshes didn't load");
                         place.meshes = Meshes::Failed;
                     }
                 }
@@ -494,7 +555,7 @@ impl<P> Streamer<P> {
             }
             if matches!(place.meshes, Meshes::None) && room && (hurried || asked < budget) {
                 ask(place, server, priority);
-                asked += place.mesh_ids.len() as u64;
+                asked += (place.mesh_ids.len() + usize::from(place.scatter.is_some())) as u64;
             }
             poll_loading(place, server);
         }
@@ -527,8 +588,8 @@ impl<P> Streamer<P> {
     ) {
         profiling::scope!("Streamer::finish_held");
         for place in &self.places {
-            if let Meshes::Loaded(handles) = &place.meshes {
-                for handle in handles {
+            if let Meshes::Loaded(loads) = &place.meshes {
+                for handle in &loads.meshes {
                     if let Err(error) = server.finish(handle, &mut upload) {
                         tracing::warn!(target: LOG_TARGET, place = place.index, %error, "a place's mesh didn't reload");
                     }
@@ -564,6 +625,8 @@ impl<P> Streamer<P> {
         self.stats.placed = 0;
         self.stats.removed = 0;
         self.stats.asked = 0;
+        self.stats.scatter_placed = 0;
+        self.stats.scatter_removed = 0;
         // A hold waits for what the focus can't do without: until an update has streamed and found nothing near
         // the focus unready, it streams as it would, as for a fight that starts while its zone is coming in.
         let held = self.held && self.caught_up;
@@ -643,6 +706,7 @@ impl<P> Streamer<P> {
         self.stats.failed = 0;
         self.stats.pending = 0;
         self.stats.entities = 0;
+        self.stats.scatter_sets = 0;
     }
 
     /// Takes everything down and gives up the zone's handle, which the caller may want to last no longer
@@ -712,6 +776,13 @@ impl<P> Streamer<P> {
             }
             self.shelter_places.sort_unstable();
         }
+        let cell_size = zone.cell_size.to_native();
+        let sets = zone.foliage.as_ref().into_iter().flat_map(|foliage| foliage.cells.iter()).enumerate();
+        let scatter = sets.map(|(index, cell)| {
+            let coord = cell.coord.each_ref().map(|value| value.to_native());
+            StreamPlace::scatter(index as u32, coord, cell.scatter, cell_size)
+        });
+        self.places.extend(scatter);
         self.pending = Vec::with_capacity(self.places.len());
         self.stats_dirty = true;
         self.built = Some(generation);
@@ -802,10 +873,23 @@ impl<P> Streamer<P> {
         }
 
         let zone = &server.get(&self.zone).expect("the zone is ready").presentation;
-        let mut count = 0;
+        let (mut count, mut scatter_placed) = (0, 0);
         'placing: for &index in &self.pending {
             let place = &mut self.places[index as usize];
             if place.want != Want::Active || !matches!(place.meshes, Meshes::Loaded(_)) {
+                continue;
+            }
+            if let (Some((_, coord)), Meshes::Loaded(loads)) = (place.scatter, &place.meshes) {
+                if place.placed.is_empty() {
+                    if count > 0 && spent(count) {
+                        break 'placing;
+                    }
+                    let set = loads.scatter.as_ref().and_then(|handle| server.get(handle));
+                    let set = set.expect("a loaded scatter place's set is ready");
+                    place.placed.push(host.place_scatter(coord, set));
+                    count += 1;
+                    scatter_placed += 1;
+                }
                 continue;
             }
             let contents = place.contents(zone);
@@ -832,8 +916,9 @@ impl<P> Streamer<P> {
         }
         self.stats.placed = count;
         self.stats.total_placed += u64::from(count);
+        self.stats.scatter_placed = scatter_placed;
 
-        let mut removed = 0;
+        let (mut removed, mut scatter_removed) = (0, 0);
         'removing: for &index in self.pending.iter().rev() {
             let place = &mut self.places[index as usize];
             if place.want != Want::Nothing {
@@ -845,11 +930,13 @@ impl<P> Streamer<P> {
                 }
                 host.remove(place.placed.pop().expect("not empty"));
                 removed += 1;
+                scatter_removed += u32::from(place.scatter.is_some());
             }
             place.meshes = Meshes::None;
             place.shelter_handle = None;
         }
         self.stats.removed = removed;
+        self.stats.scatter_removed = scatter_removed;
         self.stats.total_removed += u64::from(removed);
 
         let places = &self.places;
@@ -862,8 +949,10 @@ impl<P> Streamer<P> {
             stats.places = self.places.len() as u32;
             (stats.active, stats.loading, stats.loaded, stats.failed) = (0, 0, 0, 0);
             stats.entities = 0;
+            stats.scatter_sets = 0;
             for place in &self.places {
                 stats.entities += place.placed.len() as u32;
+                stats.scatter_sets += u32::from(place.scatter.is_some() && !place.placed.is_empty());
                 match &place.meshes {
                     Meshes::None => {}
                     Meshes::Loading(_) => stats.loading += 1,
@@ -900,12 +989,16 @@ fn ask<P>(place: &mut StreamPlace<P>, server: &mut AssetServer, priority: LoadPr
             }
         }
     }
-    let handles: Result<Vec<Handle<Mesh>>, _> =
+    let meshes: Result<Vec<Handle<Mesh>>, _> =
         place.mesh_ids.iter().map(|&id| server.load_with(id, priority)).collect();
-    place.meshes = match handles {
-        Ok(handles) => Meshes::Loading(handles),
+    let loads = meshes.and_then(|meshes| {
+        let scatter = place.scatter.map(|(id, _)| server.load_with(id, priority)).transpose()?;
+        Ok(Loads { meshes, scatter })
+    });
+    place.meshes = match loads {
+        Ok(loads) => Meshes::Loading(loads),
         Err(error) => {
-            tracing::warn!(target: LOG_TARGET, place = place.index, %error, "a place's meshes aren't in any pack");
+            tracing::warn!(target: LOG_TARGET, place = place.index, scatter = ?place.scatter, %error, "a place's meshes aren't in any pack");
             Meshes::Failed
         }
     };
@@ -913,11 +1006,12 @@ fn ask<P>(place: &mut StreamPlace<P>, server: &mut AssetServer, priority: LoadPr
 
 /// Moves a place on, if what it asked for has all landed, or some of it can't.
 fn poll_loading<P>(place: &mut StreamPlace<P>, server: &AssetServer) {
-    let Meshes::Loading(handles) = &place.meshes else { return };
+    let Meshes::Loading(loads) = &place.meshes else { return };
     let mut ready = true;
     let mut failure = None;
-    for handle in handles {
-        match server.state(handle) {
+    let meshes = loads.meshes.iter().map(|handle| server.state(handle));
+    for state in meshes.chain(loads.scatter.iter().map(|handle| server.state(handle))) {
+        match state {
             LoadState::Ready => {}
             LoadState::Failed(error) => {
                 failure = Some(error);
@@ -927,7 +1021,7 @@ fn poll_loading<P>(place: &mut StreamPlace<P>, server: &AssetServer) {
         }
     }
     if let Some(error) = failure {
-        tracing::warn!(target: LOG_TARGET, place = place.index, %error, "a place's meshes didn't load");
+        tracing::warn!(target: LOG_TARGET, place = place.index, scatter = ?place.scatter, %error, "a place's meshes didn't load");
         place.meshes = Meshes::Failed;
     } else if ready {
         take_loaded(place);
@@ -936,8 +1030,8 @@ fn poll_loading<P>(place: &mut StreamPlace<P>, server: &AssetServer) {
 
 /// Moves a place whose meshes are ready on.
 fn take_loaded<P>(place: &mut StreamPlace<P>) {
-    if let Meshes::Loading(handles) = std::mem::replace(&mut place.meshes, Meshes::None) {
-        place.meshes = Meshes::Loaded(handles);
+    if let Meshes::Loading(loads) = std::mem::replace(&mut place.meshes, Meshes::None) {
+        place.meshes = Meshes::Loaded(loads);
     }
 }
 

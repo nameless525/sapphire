@@ -48,6 +48,10 @@ impl CellHost for Residency<'_> {
         Placed::Effect(self.effects.place(effect, Mat4::from_translation(Vec3::new(0.0, 0.0, -5.0))))
     }
 
+    fn place_scatter(&mut self, _: [i32; 2], _: &sapphire_zone::ArchivedScatterSet) -> Placed {
+        Placed::Drawn { light: false }
+    }
+
     fn remove(&mut self, placed: Placed) {
         match placed {
             Placed::Drawn { light } => self.lights -= u32::from(light),
@@ -94,7 +98,7 @@ fn streamer(server: &mut AssetServer) -> Streamer<Placed> {
         activate: 64.0,
         load: 96.0,
         release: 128.0,
-        budget: StreamBudget { entities: 1_000, micros: 1_000_000 },
+        budget: StreamBudget { entities: 1_000, micros: 1_000_000, grass_chunks: 8 },
         proxies: false,
     };
     Streamer::new(zone, settings)

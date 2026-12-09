@@ -169,9 +169,12 @@ use crate::texture_levels::{
 use crate::vfx::LoadedAtlas;
 use crate::water::TwinBody;
 use sapphire_loc::StringTable;
+use sapphire_world::field::FieldCellStats;
 use sapphire_world::streaming::{StreamSettings, Streamer};
 use sapphire_zone::water::WaterShape;
-use sapphire_zone::{ArchivedZone, ArchivedZonePresentation, WaterMesh, Zone};
+use sapphire_zone::{ArchivedZone, ArchivedZonePresentation, Foliage, WaterMesh, Zone};
+
+use crate::zone_field::ZoneField;
 
 /// The pack string tables go in.
 const LOC_PACK: &str = "loc";
@@ -232,6 +235,8 @@ pub(crate) struct ZoneLookPipelines {
     pub water: bool,
     /// Its ground is terrain the renderer draws (M6 W13a): terrain's pipelines.
     pub terrain: bool,
+    /// It places plants in the foliage field (M6 G2b): the field's pipelines for its foliage meshes.
+    pub foliage_field: bool,
 }
 
 /// What warms up off the frame from [`Content::update`]: what a zone coming next draws through
@@ -1265,6 +1270,8 @@ pub struct Content {
     zone_terrain: Option<ZoneTerrain>,
     /// How a zone with terrain draws its ground (the sandbox's `--terrain`).
     ground: ZoneGround,
+    /// The zone on stage's plants in the foliage field: its foliage's kinds and its placed cells (M6 G2b).
+    zone_field: ZoneField,
     /// What [`Self::ask_for_zone_look`] asked for, held loading until [`Self::begin_zone`] takes it on.
     asked_look: Option<AskedLook>,
     /// The zone on stage's water: each body's drawn surface and the materials they name (M6 W3b), which the
@@ -1499,7 +1506,8 @@ impl Content {
     }
 
     /// What the mounted packs' meshes draw through, and the skinning that deforms theirs (M3 K1), and the zone on
-    /// stage's water and terrain (M6 W3b, W13a): for a renderer to prewarm before any of them is uploaded.
+    /// stage's water and terrain (M6 W3b, W13a) and its plants' foliage field (M6 G2b): for a renderer to prewarm
+    /// before any of them is uploaded.
     pub fn pipeline_inventory(&self) -> PipelineInventory {
         PipelineInventory {
             meshes: self.server.pipeline_keys(),
@@ -1508,6 +1516,7 @@ impl Content {
             reflection_probes: self.zone_reflections.is_some(),
             water: !self.zone_water.is_empty(),
             terrain: self.zone_terrain.is_some(),
+            foliage_field: self.zone_field.foliage().is_some(),
             ..PipelineInventory::default()
         }
     }
@@ -1819,6 +1828,7 @@ impl Content {
             #[cfg(feature = "samples")]
             probes: None,
             town: Vec::new(),
+            zone_field: ZoneField::default(),
             left_out_of_zones: None,
             zone_probes: None,
             whole_meshes: Vec::new(),
@@ -1882,6 +1892,9 @@ impl Content {
         if std::mem::take(&mut self.gpu.water_changed) {
             self.water_stamp += 1;
         }
+        let meshes = &self.gpu.meshes;
+        let mesh = |id| meshes.get(&id).map(|held| held.object.handle);
+        self.zone_field.update(&mut self.server, mesh, renderer);
         self.gpu.hold_whole(&self.whole_meshes);
         self.gpu.follow_levels(&mut self.server, renderer, false);
         self.gpu.follow_give_back(renderer);
@@ -2668,6 +2681,7 @@ impl Content {
         let water = self.water && !drawn_water(&read.view().presentation).is_empty();
         let terrain = self.draws_terrain(&read.view().presentation);
         let fog_volumes = self.fog_volumes && !read.view().presentation.fog_volumes.is_empty();
+        let foliage_field = read.view().presentation.foliage.is_some();
         let pack = sapphire_zone::pack_name(stem);
         let mut inventory = PipelineInventory {
             meshes: self.server.pipeline_keys_of(&pack),
@@ -2679,6 +2693,7 @@ impl Content {
             water,
             terrain,
             fog_volumes,
+            foliage_field,
             ..PipelineInventory::default()
         };
         if let Some(entry) = &self.left_out_of_zones {
@@ -2751,12 +2766,15 @@ impl Content {
         self.server
             .finish(&zone, |upload| assets.upload(upload, renderer, gpu))
             .map_err(|error| AppInitError::msg(format!("zone {id} didn't load: {error}")))?;
-        let (probes, sky, reflections, air) =
-            self.server.get(&zone).map_or((None, None, None, scene::WeatherReach::default()), |zone| {
+        let (probes, sky, reflections, air, foliage) =
+            self.server.get(&zone).map_or((None, None, None, scene::WeatherReach::default(), None), |zone| {
                 let presentation = &zone.presentation;
                 let reflections = presentation.reflections.as_ref().copied();
                 let air = scene::weather_reach(presentation);
-                (presentation.probes.as_ref().copied(), presentation.sky.as_ref().copied(), reflections, air)
+                let foliage = presentation.foliage.as_ref().map(|foliage| foliage.foliage);
+                let (probes, sky) =
+                    (presentation.probes.as_ref().copied(), presentation.sky.as_ref().copied());
+                (probes, sky, reflections, air, foliage)
             });
         let scene::WeatherReach { wet, falls, storms } = air;
         // Each water body's drawn surface, and how it draws (M6 W3b); and its shape, for the twin (M6 H1a).
@@ -2780,6 +2798,7 @@ impl Content {
             storms,
             water: !water.is_empty(),
             terrain,
+            foliage_field: foliage.is_some(),
         };
         self.mount_zone_pack(pack, look, renderer)?;
         // A zone with no grid leaves the renderer the one it had, as a load screen always has.
@@ -2869,6 +2888,30 @@ impl Content {
             terrain.take_stand_ins_moved();
         }
         self.follow_terrain(renderer);
+        // Its foliage's kinds, with their meshes, which the field takes at the next update (M6 G2b).
+        let foliage = foliage
+            .map(|foliage| {
+                let assets = &mut self.gpu;
+                let foliage: Handle<Foliage> =
+                    self.server.load_with(foliage, LoadPriority::Critical).map_err(AppInitError::msg)?;
+                self.server
+                    .finish(&foliage, |upload| assets.upload(upload, renderer, gpu))
+                    .map_err(failed("foliage"))?;
+                Ok::<_, AppInitError>(foliage)
+            })
+            .transpose()?;
+        self.zone_field.take(foliage, Vec::new());
+        // Its kinds' meshes, which the foliage names but doesn't depend on, on the renderer before it draws.
+        let meshes = self
+            .zone_field
+            .ask_meshes(&mut self.server, LoadPriority::Critical)
+            .map_err(AppInitError::msg)?;
+        let assets = &mut self.gpu;
+        for mesh in meshes {
+            self.server
+                .finish(mesh, |upload| assets.upload(upload, renderer, gpu))
+                .map_err(failed("foliage mesh"))?;
+        }
         // A zone without reflection probes reflects its sky alone, whatever the last one had.
         self.gpu.wanted_reflections = reflections;
         self.gpu.follow_wanted_grid(&self.server, self.zone_probes.as_ref(), renderer);
@@ -2893,7 +2936,8 @@ impl Content {
     /// come, made over frames, and the wipe waits for them whole ([`Self::reflections_whole`]). The last zone's
     /// go now, from the server and then the renderer at the next update, though a pack that stays mounted (the
     /// arrived zone's way back) would have kept them cached; until the new ones are shown the zone reflects its
-    /// sky, under the wipe.
+    /// sky, under the wipe. Its foliage's kinds, with their meshes the coming look held in, go in the foliage field
+    /// at the same update, in place of the last zone's (M6 G2b).
     pub(crate) fn arrive_in_zone(
         &mut self,
         grid: Option<Handle<ProbeGrid>>,
@@ -2901,6 +2945,7 @@ impl Content {
         reflections: Option<AssetId>,
         water: ComingWater,
         mut terrain: Option<ZoneTerrain>,
+        (foliage, meshes): (Option<Handle<Foliage>>, Vec<Handle<Mesh>>),
     ) {
         if let Some(terrain) = &mut terrain {
             // Read before the arriving zone's cells are placed: none needs placing again for them.
@@ -2915,6 +2960,7 @@ impl Content {
                 None
             }
         });
+        self.zone_field.take(foliage, meshes);
         self.gpu.wanted_grid = grid.as_ref().map(Handle::id);
         self.gpu.wanted_reflections = reflections.as_ref().map(Handle::id);
         self.gpu.covered_show = true;
@@ -3012,6 +3058,8 @@ impl Content {
             // Terrain's, for a pack holding a terrain whose ground is drawn as terrain (M6 W13a).
             terrain: self.ground == ZoneGround::Terrain
                 && !self.server.assets_of_kind(pack, AssetKind::TerrainLayers).is_empty(),
+            // Its plants' (M6 G2b): a pack with scatter sets has a zone that places them.
+            foliage_field: !self.server.assets_of_kind(pack, AssetKind::Scatter).is_empty(),
             ..PipelineInventory::default()
         };
         if let Some(entry) = &self.left_out_of_zones {
@@ -3112,7 +3160,16 @@ impl Content {
         if !self.server.is_mounted(pack) {
             self.server.mount_now(pack).map_err(AppInitError::msg)?;
         }
-        let ZoneLookPipelines { probe_grid, reflection_probes, wet, falls, storms, water, terrain } = look;
+        let ZoneLookPipelines {
+            probe_grid,
+            reflection_probes,
+            wet,
+            falls,
+            storms,
+            water,
+            terrain,
+            foliage_field,
+        } = look;
         let mut inventory = PipelineInventory {
             meshes: self.server.pipeline_keys_of(pack),
             probe_grid,
@@ -3122,6 +3179,7 @@ impl Content {
             storm_sky: storms,
             water,
             terrain,
+            foliage_field,
             ..PipelineInventory::default()
         };
         if let Some(entry) = &self.left_out_of_zones {
@@ -3170,12 +3228,51 @@ impl Content {
 
     /// [`Self::streaming_parts`] with the meshes a zone places undrawn, sorted: the stand-ins its terrain's tiles
     /// name, while it has terrain ([`ZoneGround::Terrain`]); none under [`ZoneGround::Meshes`], which asks for none.
+    /// And the zone on stage's plants on their way to the foliage field (M6 G2b), which its streamer's cells place.
     pub(crate) fn zone_streaming_parts(
         &mut self,
-    ) -> (&mut AssetServer, impl Fn(AssetId) -> Option<MeshHandle> + use<'_>, &[AssetId]) {
+    ) -> (&mut AssetServer, impl Fn(AssetId) -> Option<MeshHandle> + use<'_>, &[AssetId], &mut ZoneField)
+    {
         let meshes = &self.gpu.meshes;
         let undrawn = self.zone_terrain.as_ref().map_or(&[][..], ZoneTerrain::stand_ins);
-        (&mut self.server, move |id| meshes.get(&id).map(|held| held.object.handle), undrawn)
+        let find = move |id| meshes.get(&id).map(|held| held.object.handle);
+        (&mut self.server, find, undrawn, &mut self.zone_field)
+    }
+
+    /// Lets go of the zone on stage's foliage: the field is cleared at the next update (M6 G2b).
+    pub(crate) fn close_zone_field(&mut self) {
+        self.zone_field.take(None, Vec::new());
+    }
+
+    /// Brings the zone on stage's foliage to `renderer`, a new one, whose field takes its kinds and every cell
+    /// again at the next update (M6 G2b).
+    pub(crate) fn finish_zone_field(&mut self, renderer: &mut Renderer, gpu: &GpuContext) {
+        let assets = &mut self.gpu;
+        if let Some((foliage, meshes)) = self.zone_field.foliage() {
+            let finished =
+                std::iter::once(self.server.finish(foliage, |upload| assets.upload(upload, renderer, gpu)))
+                    .chain(
+                        meshes.iter().map(|mesh| {
+                            self.server.finish(mesh, |upload| assets.upload(upload, renderer, gpu))
+                        }),
+                    );
+            for error in finished.filter_map(Result::err) {
+                tracing::warn!(target: LOG_TARGET, %error, "a zone's foliage didn't reach the new renderer");
+            }
+        }
+        self.zone_field.renderer_changed();
+    }
+
+    /// Whether the zone on stage's foliage has its kinds in the foliage field, or has none (M6 G2b).
+    #[must_use]
+    pub fn zone_field_kinds_in(&self) -> bool {
+        self.zone_field.kinds_in()
+    }
+
+    /// What the zone on stage's cells held and handed the foliage field at the last update (M6 G2b, rule R9).
+    #[must_use]
+    pub fn zone_field_stats(&self) -> FieldCellStats {
+        self.zone_field.stats()
     }
 
     /// Loads until the look-dev town's plants and its mountains are on `renderer`, with their

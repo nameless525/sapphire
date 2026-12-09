@@ -739,7 +739,7 @@ fn small_settings() -> StreamSettings {
         activate: 32.0,
         load: 48.0,
         release: 64.0,
-        budget: StreamBudget { entities: 1_000, micros: 1_000_000 },
+        budget: StreamBudget { entities: 1_000, micros: 1_000_000, grass_chunks: 8 },
         proxies: false,
     }
 }
@@ -821,7 +821,7 @@ fn a_cell_reaches_the_packet_as_instance_deltas_and_lights_and_leaves_the_same_w
 #[test]
 #[ignore = "needs a GPU"]
 fn a_budget_of_one_shows_a_cell_a_thing_at_a_time_and_the_packet_agrees() {
-    let budget = StreamBudget { entities: 1, micros: 0 };
+    let budget = StreamBudget { entities: 1, micros: 0, grass_chunks: 8 };
     let settings = StreamSettings { budget, ..small_settings() };
     let mut walk = Walk::new(SMALL, settings, Vec3::new(16.0, 0.0, 16.0));
     // The load screen's frame places what it loaded, all at once: from there on, the budget.

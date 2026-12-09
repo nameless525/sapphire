@@ -212,6 +212,8 @@ pub(crate) struct Counted {
     pub replaced_draws: u32,
     /// The foliage field's (M6 G2a, `RenderStats::foliage_field`): its cull, levels and draws.
     pub foliage_field: FieldStats,
+    /// The zone's cells on their way to the field (M6 G2b, `Content::zone_field_stats`): held, sent, and grass queued.
+    pub zone_field: sapphire_world::field::FieldCellStats,
     /// The pixels the frame's effect sprites and ribbons shade, every layer counted (M6 B5, `VfxRenderStats::pixels`):
     /// the effects' fill, estimated from their quads as they're sorted.
     pub effect_pixels: u64,
@@ -332,6 +334,7 @@ impl Counted {
         let graph = if stage.lose_frames { GraphStats::default() } else { stage.graph.stats() };
         Self {
             pipelines_by_pass: stage.renderer.pipelines_by_pass(),
+            zone_field: stage.content.zone_field_stats(),
             graph_passes: graph.passes,
             graph_culled: graph.culled,
             graph_transients: graph.transients,
@@ -700,9 +703,9 @@ const GROUPS: [&str; 23] = [
 /// characters' capsules by cluster, the character pixel's (M6 B6), the probe grid's lookups by path (M6 E3),
 /// the effects' pixels (M6 B5), stateless particles (M6 N8b), rain on surfaces (M6 W7) and wet characters (M6 W9),
 /// the storm sky's (M6 Y4), the ragdolls' (M6 A10), powered reactions' among them (M6 A12), the far world's
-/// (M6 J7), the water's (M6 W3b), the foliage field's (M6 G2a), its trees' casters (M6 G3), a zone's terrain's
-/// (M6 W13a) and the fog's volumes (M6 V2).
-pub(crate) static COUNT_ROWS: [CountRow; 246] = [
+/// (M6 J7), the water's (M6 W3b), the foliage field's (M6 G2a) with the zone's cells on their way to it (M6 G2b)
+/// and its trees' casters (M6 G3), a zone's terrain's (M6 W13a) and the fog's volumes (M6 V2).
+pub(crate) static COUNT_ROWS: [CountRow; 254] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -1081,6 +1084,19 @@ pub(crate) static COUNT_ROWS: [CountRow; 246] = [
     row(FOLIAGE_FIELD, "field caster draws over the cap", |c| {
         u64::from(c.foliage_field.caster_draws_over_cap)
     }),
+    // The zone's scatter cells on their way to the field (M6 G2b): those held, the plants in them and their bytes, the
+    // cells sent and taken out, the grass chunks sent within the tier's budget (8 a frame on the desktops, 4 on the
+    // phones) and those queued, and the kinds held resident for the whole zone (its trees, W16's far layer). Sent,
+    // taken out and grass sent are the sampled frame's flush alone: a counted walk samples one frame in seven, so
+    // they miss the flushes between and read near zero while the cells held climb.
+    row(FOLIAGE_FIELD, "zone scatter cells held", |c| u64::from(c.zone_field.cells)),
+    row(FOLIAGE_FIELD, "zone scatter plants held", |c| u64::from(c.zone_field.plants)),
+    row(FOLIAGE_FIELD, "zone scatter bytes held", |c| c.zone_field.bytes),
+    row(FOLIAGE_FIELD, "zone scatter cells sent", |c| u64::from(c.zone_field.placed)),
+    row(FOLIAGE_FIELD, "zone scatter cells taken out", |c| u64::from(c.zone_field.removed)),
+    row(FOLIAGE_FIELD, "zone grass chunks sent", |c| u64::from(c.zone_field.grass_sent)),
+    row(FOLIAGE_FIELD, "zone grass chunks queued", |c| u64::from(c.zone_field.grass_queued)),
+    row(FOLIAGE_FIELD, "zone resident kinds", |c| u64::from(c.zone_field.resident_kinds)),
     row(FOLIAGE_FIELD, "field cull microseconds", |c| c.foliage_field.cull_time.as_micros() as u64),
     // M6 G3: the cascades' plants cast through their kind's canopy proxy, and those cast with their leaf cards.
     row(FOLIAGE_FIELD, "field plants cast as proxies", |c| u64::from(c.foliage_field.proxy_casters)),

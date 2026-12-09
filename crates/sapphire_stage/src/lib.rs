@@ -120,6 +120,7 @@ mod texture_levels;
 pub mod turntable;
 pub mod vfx;
 pub mod water;
+mod zone_field;
 
 pub use content::Content;
 #[cfg(feature = "tools")]

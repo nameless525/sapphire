@@ -24,6 +24,8 @@ struct Ledger {
     cells: Vec<(AssetId, Option<InCell>)>,
     lights: Vec<u32>,
     effects: Vec<u32>,
+    /// Each scatter set placed (M6 G2b): its cell and how many plants it held.
+    scatter: Vec<(u32, [i32; 2], usize)>,
     removed: u64,
 }
 
@@ -49,11 +51,18 @@ impl CellHost for Ledger {
         self.next
     }
 
+    fn place_scatter(&mut self, coord: [i32; 2], set: &ArchivedScatterSet) -> u32 {
+        self.next += 1;
+        self.scatter.push((self.next, coord, set.len()));
+        self.next
+    }
+
     fn remove(&mut self, placed: u32) {
         let before = self.live();
         self.meshes.retain(|&(which, ..)| which != placed);
         self.lights.retain(|&which| which != placed);
         self.effects.retain(|&which| which != placed);
+        self.scatter.retain(|&(which, ..)| which != placed);
         assert_eq!(self.live() + 1, before, "{placed} was removed twice, or never placed");
         self.removed += 1;
     }
@@ -61,7 +70,7 @@ impl CellHost for Ledger {
 
 impl Ledger {
     fn live(&self) -> usize {
-        self.meshes.len() + self.lights.len() + self.effects.len()
+        self.meshes.len() + self.lights.len() + self.effects.len() + self.scatter.len()
     }
 
     fn has(&self, mesh: AssetId) -> bool {
@@ -91,7 +100,7 @@ fn settings() -> StreamSettings {
         activate: 64.0,
         load: 96.0,
         release: 128.0,
-        budget: StreamBudget { entities: 1_000, micros: 1_000_000 },
+        budget: StreamBudget { entities: 1_000, micros: 1_000_000, grass_chunks: 8 },
         proxies: false,
     }
 }
@@ -223,6 +232,51 @@ fn a_cells_proxy_is_placed_with_it_where_the_settings_ask() {
     }
 }
 
+/// A cell's scatter set (M6 G2b) is placed when the focus comes within the activation radius of the cell's
+/// square, read in place, and taken out once the focus is past the release radius, with the cell's other
+/// entities: the cells with no set place none.
+#[test]
+fn a_cells_scatter_set_is_placed_and_taken_out_with_its_activation() {
+    let source = Arc::new(MemoryPackSource::new());
+    source.insert(PACK, SMALL.scattered_pack().unwrap());
+    let mut server = AssetServer::new(source, unlimited());
+    server.mount_now(PACK).unwrap();
+    let mut host = Ledger::default();
+    let mut streamer = streamer(&mut server, settings());
+    let focus = [16.0, 0.0, 16.0];
+    settle(&mut streamer, focus, &mut server, &mut host);
+    // The sets are of the west half of the square: those within the radius are of its cells there.
+    let past = |cell: i32| {
+        (cell as f32 * SMALL.cell_size - 16.0).max(16.0 - (cell + 1) as f32 * SMALL.cell_size).max(0.0)
+    };
+    let within = (0..SMALL.side / 2)
+        .flat_map(|x| (0..SMALL.side).map(move |z| (x, z)))
+        .filter(|&(x, z)| past(x).hypot(past(z)) <= 64.0)
+        .count() as u32;
+    assert!(within > 1, "{within}");
+    let placed: BTreeSet<[i32; 2]> = host.scatter.iter().map(|&(_, coord, _)| coord).collect();
+    assert_eq!(placed.len() as u32, within, "{placed:?}");
+    assert!(placed.iter().all(|coord| coord[0] < SMALL.side / 2));
+    // Read in place: cell (x, z)'s set holds x + 1 plants.
+    assert!(host.scatter.iter().all(|&(_, [x, _], plants)| plants == x as usize + 1));
+    let stats = streamer.stats();
+    assert_eq!(stats.scatter_sets, within);
+    assert_eq!(
+        stats.entities,
+        cells_within(SMALL, (16.0, 16.0), 64.0) * (1 + SMALL.instances + SMALL.lights) + 1 + within
+    );
+    assert_eq!(host.live() as u32, stats.entities);
+
+    // Away past the release radius, then back: every set goes, and comes again.
+    settle(&mut streamer, FAR, &mut server, &mut host);
+    assert!(host.scatter.is_empty(), "{:?}", host.scatter);
+    assert_eq!(streamer.stats().scatter_sets, 0);
+    settle(&mut streamer, focus, &mut server, &mut host);
+    let again: BTreeSet<[i32; 2]> = host.scatter.iter().map(|&(_, coord, _)| coord).collect();
+    assert_eq!(again, placed);
+    assert_eq!(streamer.stats().total_placed - streamer.stats().total_removed, u64::from(host.live() as u32));
+}
+
 #[test]
 fn the_backdrop_stays_wherever_the_focus_goes() {
     let (mut server, _) = server_over(SMALL);
@@ -238,7 +292,7 @@ fn the_backdrop_stays_wherever_the_focus_goes() {
 fn no_frame_goes_past_the_entity_budget_and_the_nearest_comes_first() {
     let (mut server, _) = server_over(SMALL);
     let mut host = Ledger::default();
-    let budget = StreamBudget { entities: 5, micros: 1_000_000 };
+    let budget = StreamBudget { entities: 5, micros: 1_000_000, grass_chunks: 8 };
     let mut streamer = streamer(&mut server, StreamSettings { budget, ..settings() });
     let focus = [16.0, 0.0, 16.0];
     // Load everything first, so the order is the placing's and not the loads': the streamer places what
@@ -282,7 +336,7 @@ fn no_frame_goes_past_the_entity_budget_and_the_nearest_comes_first() {
 fn a_budget_of_one_is_slow_and_gets_there() {
     let (mut server, _) = server_over(SMALL);
     let mut host = Ledger::default();
-    let budget = StreamBudget { entities: 1, micros: 0 };
+    let budget = StreamBudget { entities: 1, micros: 0, grass_chunks: 8 };
     let mut streamer = streamer(&mut server, StreamSettings { budget, ..settings() });
     let focus = [16.0, 0.0, 16.0];
     settle(&mut streamer, focus, &mut server, &mut host);
@@ -298,7 +352,7 @@ fn a_budget_of_one_is_slow_and_gets_there() {
 fn a_walk_across_leaves_nothing_behind_and_lets_go_of_what_it_passed() {
     let (mut server, _) = server_over(SMALL);
     let mut host = Ledger::default();
-    let budget = StreamBudget { entities: 8, micros: 1_000_000 };
+    let budget = StreamBudget { entities: 8, micros: 1_000_000, grass_chunks: 8 };
     let mut streamer = streamer(&mut server, StreamSettings { budget, ..settings() });
     let width = SMALL.cell_size * SMALL.side as f32;
     let mut position = -200.0;
@@ -436,7 +490,7 @@ fn a_new_version_of_the_zone_starts_over_from_its_cells() {
 fn a_preload_makes_the_first_update_whole_whatever_the_budget() {
     let (mut server, _) = server_over(SMALL);
     let mut host = Ledger::default();
-    let budget = StreamBudget { entities: 1, micros: 0 };
+    let budget = StreamBudget { entities: 1, micros: 0, grass_chunks: 8 };
     let mut streamer = streamer(&mut server, StreamSettings { budget, ..settings() });
     let focus = [16.0, 0.0, 16.0];
     streamer.preload(focus, &mut server, accept);
@@ -564,7 +618,7 @@ fn a_cut_asked_ahead_lands_on_its_places_and_one_not_asked_misses_them() {
     for asked in [false, true] {
         let (mut server, _) = server_over(SMALL);
         let mut host = Ledger::default();
-        let budget = StreamBudget { entities: 8, micros: 1_000_000 };
+        let budget = StreamBudget { entities: 8, micros: 1_000_000, grass_chunks: 8 };
         let mut streamer = streamer(&mut server, StreamSettings { budget, ..settings() });
         settle(&mut streamer, from, &mut server, &mut host);
         assert_eq!(streamer.stats().unready, 0);

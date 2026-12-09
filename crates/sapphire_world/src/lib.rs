@@ -57,6 +57,7 @@
 pub mod cutin;
 pub mod effects;
 pub mod fade;
+pub mod field;
 pub mod fog_volumes;
 pub mod light_rig;
 pub mod screen_effects;

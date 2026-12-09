@@ -141,6 +141,46 @@ impl SyntheticZone {
         })
     }
 
+    /// The scatter set of cell `(x, z)` in [`Self::scattered_pack`] (M6 G2b).
+    #[must_use]
+    pub fn scatter_set(x: i32, z: i32) -> AssetId {
+        ROOT.sub_asset(&format!("scatter/{x}/{z}"))
+    }
+
+    /// [`Self::pack`] with no extras, its zone with foliage (M6 G2b): in each cell of its square's west half a
+    /// scatter set of `x + 1` plants of one kind along the cell's diagonal, cell `(x, z)` holding
+    /// [`Self::scatter_set`]. For a streamer's test: it names a foliage it doesn't hold.
+    ///
+    /// # Panics
+    ///
+    /// If the zone it builds isn't one a cook could make.
+    pub fn scattered_pack(self) -> Result<Vec<u8>, PackError> {
+        use sapphire_zone::foliage::{Placed, ScatterInstance, ScatterSet};
+        let mut extra = Vec::new();
+        let mut cells = Vec::new();
+        for x in 0..self.side / 2 {
+            for z in 0..self.side {
+                let plants = (0..=x).map(|plant| {
+                    let along = (plant as f32 + 0.5) / (x + 1) as f32 * self.cell_size;
+                    let at = [x as f32 * self.cell_size + along, 0.0, z as f32 * self.cell_size + along];
+                    Placed { kind: 0, id: plant as u64, instance: ScatterInstance::new(at, 0, 128, 0, 0) }
+                });
+                let set = ScatterSet::from_placed([x, z], plants.collect());
+                let bytes = set.to_cooked().expect("a synthetic set writes");
+                extra.push(asset(Self::scatter_set(x, z), AssetKind::Scatter, &bytes));
+                cells.push(sapphire_zone::CookedScatterCell {
+                    coord: [x, z],
+                    scatter: Self::scatter_set(x, z),
+                });
+            }
+        }
+        cells.sort_by_key(|cell| cell.coord);
+        self.pack_under(ROOT, Vec::new(), extra, |zone| {
+            zone.presentation.foliage =
+                Some(sapphire_zone::CookedZoneFoliage { foliage: ROOT.sub_asset("foliage"), cells });
+        })
+    }
+
     /// The zone numbered `room`, for a test of going between zones: one of a family, asset IDs of its own.
     #[must_use]
     pub fn room_id(room: u32) -> AssetId {

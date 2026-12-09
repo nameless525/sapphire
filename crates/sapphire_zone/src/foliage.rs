@@ -753,6 +753,7 @@ impl FoliageDocument {
                 id: Name::new(&kind.name).as_u64(),
                 name: kind.name.clone(),
                 model: kind.model,
+                grass: self.grass.iter().any(|grass| grass.kind == kind.name),
             })
             .collect();
         Foliage { kinds }
@@ -800,8 +801,8 @@ pub struct Foliage {
 }
 
 impl Versioned for Foliage {
-    /// 1: M6 G1a.
-    const VERSION: u32 = 1;
+    /// 1: M6 G1a. 2: a kind's `grass` (M6 G2b).
+    const VERSION: u32 = 2;
 }
 
 /// A kind, cooked: see [`FoliageKind`].
@@ -812,6 +813,8 @@ pub struct CookedFoliageKind {
     pub id: u64,
     pub name: String,
     pub model: FoliageModel,
+    /// A grass rule places it (M6 G2b): it casts no shadow, and the field places its chunks a few a frame.
+    pub grass: bool,
 }
 
 impl Foliage {

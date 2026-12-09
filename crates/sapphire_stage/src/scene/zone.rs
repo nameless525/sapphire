@@ -4,7 +4,9 @@
 //! light an ordinary [`RenderLight`], so what activation changes reaches the renderer as the frame's
 //! instance deltas and lights, and the packet doesn't know zones exist (R4). A cell's mesh and instances
 //! carry its index as a `RenderCell` (M6 J7b), all the renderer knows of a cell: which instances are one.
-//! Nothing here runs in a fixed step: a cell's activation is presentation only.
+//! Nothing here runs in a fixed step: a cell's activation is presentation only. A cell's scatter set goes to the
+//! content's zone field (M6 G2b), which hands its plants to the renderer's foliage field, a cell's grass a few
+//! chunks a frame.
 //!
 //! The zone lies moved by `-stand` in the world, as the look-dev town's other pieces do, so its focus is
 //! the camera's eye moved back. A zone arrived in lies where it is, as its simulation does.
@@ -40,6 +42,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use sapphire_assets::material::Material;
+use sapphire_assets::mesh::Mesh;
 use sapphire_assets::probes::ProbeGrid;
 use sapphire_assets::{
     AssetId, AssetServer, Handle, LoadPriority, LoadState, MountError, MountState, UnmountReport,
@@ -56,6 +59,7 @@ use sapphire_render::{
 };
 use sapphire_rhi::GpuContext;
 use sapphire_world::effects::{PlacedEffect, WorldEffects};
+use sapphire_world::field::FieldCells;
 use sapphire_world::fog_volumes::PlacedFogVolume;
 use sapphire_world::light_rig::{CharacterLightRig, LightRigLibrary, LightRigs};
 use sapphire_world::streaming::{CellHost, InCell, StreamSettings, StreamStats, Streamer};
@@ -65,8 +69,8 @@ use sapphire_world::tod::{TodError, TodGroups};
 use sapphire_world::weather::{WeatherPlan, WeatherSetup, WeatherSystem};
 use sapphire_zone::CookedZoneSounds;
 use sapphire_zone::{
-    ArchivedCookedEffect, ArchivedCookedLight, ArchivedZonePresentation, CookedAtmosphere, CookedLightShape,
-    CookedVolume, CookedWeatherPlan, WindKind, Zone, ZoneFog,
+    ArchivedCookedEffect, ArchivedCookedLight, ArchivedScatterSet, ArchivedZonePresentation,
+    CookedAtmosphere, CookedLightShape, CookedVolume, CookedWeatherPlan, Foliage, WindKind, Zone, ZoneFog,
 };
 
 use super::{Figure, LOG_TARGET, Lamp, Scene};
@@ -76,6 +80,7 @@ use crate::lookdev;
 use crate::orbit::OrbitCamera;
 use crate::terrain::{ZoneGround, ZoneTerrain};
 use crate::turntable::Turntable;
+use crate::zone_field::ask_kind_meshes;
 
 /// The zone stage's camera, as a third-person game's sits behind its character.
 const ZONE_CAMERA_HEIGHT: f32 = 1.5;
@@ -111,6 +116,8 @@ enum Placed {
     },
     /// One of its effects, which the world's effects play (M6 N9) and no entity holds.
     Effect(PlacedEffect),
+    /// A cell's plants, in the foliage field (M6 G2b), by the cell's coordinates.
+    Scatter([i32; 2]),
 }
 
 impl ZoneEntity {
@@ -118,7 +125,7 @@ impl ZoneEntity {
     pub(super) fn drawn(&self) -> Option<(Entity, AssetId)> {
         match self.0 {
             Placed::Entity { entity, mesh: Some(mesh) } => Some((entity, mesh)),
-            Placed::Entity { mesh: None, .. } | Placed::Effect(_) => None,
+            Placed::Entity { mesh: None, .. } | Placed::Effect(_) | Placed::Scatter(_) => None,
         }
     }
 }
@@ -182,7 +189,7 @@ pub(super) struct NextZone {
     hurried: bool,
     /// Where it's arrived at, once it can be read.
     focus: [f32; 3],
-    /// Its probe grid, sky, reflection probes and water, coming with it.
+    /// Its probe grid, sky, reflection probes, water and foliage, coming with it.
     look: ComingLook,
 }
 
@@ -200,50 +207,75 @@ struct ComingLook {
     water: ComingWater,
     /// Its terrain's layer table and tiles (M6 W13a), which the arrival gives the renderer.
     terrain: Option<ZoneTerrain>,
+    /// Its foliage's kinds, which the arrival sets in the foliage field (M6 G2b), and their meshes, asked for once
+    /// it reads: the zone isn't ready until they're in, so its plants are drawn as the wipe lifts.
+    foliage: Option<Handle<Foliage>>,
+    foliage_meshes: Vec<Handle<Mesh>>,
     /// Its day, rigs and air, read as the zone came in: one that doesn't read can't come.
     read: Option<ZoneLook>,
     /// All are in, or the zone names none.
     ready: bool,
 }
 
-/// The assets of a zone's look its presentation names: its probe grid, sky material and reflection probes.
-type LookNames = (Option<AssetId>, Option<AssetId>, Option<AssetId>);
+/// The assets of a zone's look its presentation names: its probe grid, sky material, reflection probes and
+/// foliage.
+type LookNames = (Option<AssetId>, Option<AssetId>, Option<AssetId>, Option<AssetId>);
 
 impl ComingLook {
-    /// Asks for the grid and sky a zone's presentation names and the water it draws, at `priority`, and names its
-    /// reflection probes.
+    /// Asks for the grid, sky and foliage a zone's presentation names and the water it draws, at `priority`, and
+    /// names its reflection probes.
     fn ask(
         server: &mut AssetServer,
-        (grid, sky, reflections): LookNames,
+        (grid, sky, reflections, foliage): LookNames,
         water: &[DrawnWater],
         twin: Vec<TwinWater>,
         priority: LoadPriority,
     ) -> Result<Self, String> {
         let grid = grid.map(|grid| server.load_with(grid, priority)).transpose();
         let sky = sky.map(|sky| server.load_with(sky, priority)).transpose();
+        let foliage = foliage.map(|foliage| server.load_with(foliage, priority)).transpose();
         Ok(Self {
             grid: grid.map_err(|error| error.to_string())?,
             sky: sky.map_err(|error| error.to_string())?,
             reflections,
             water: ComingWater::ask(server, water, twin, priority)?,
             terrain: None,
+            foliage: foliage.map_err(|error| error.to_string())?,
+            foliage_meshes: Vec::new(),
             read: None,
             ready: false,
         })
     }
 
     /// Whether it's all in yet, or why it can't come.
-    fn follow(&mut self, server: &AssetServer) -> Result<(), String> {
+    fn follow(&mut self, server: &mut AssetServer, priority: LoadPriority) -> Result<(), String> {
         let grid = self.grid.as_ref().map_or(LoadState::Ready, |grid| server.state(grid));
         let sky = self.sky.as_ref().map_or(LoadState::Ready, |sky| server.state(sky));
         if let Some(LoadState::Failed(error)) = self.terrain.as_ref().map(|terrain| terrain.state(server)) {
             return Err(format!("its terrain didn't load: {error}"));
         }
         let terrain = self.terrain.as_ref().is_none_or(|terrain| terrain.state(server) == LoadState::Ready);
-        match (grid, sky) {
-            (LoadState::Failed(error), _) => Err(format!("its probe grid didn't load: {error}")),
-            (_, LoadState::Failed(error)) => Err(format!("its sky material didn't load: {error}")),
-            (LoadState::Ready, LoadState::Ready) if terrain => {
+        let foliage = self.foliage.as_ref().map_or(LoadState::Ready, |foliage| server.state(foliage));
+        match (grid, sky, foliage) {
+            (LoadState::Failed(error), _, _) => Err(format!("its probe grid didn't load: {error}")),
+            (_, LoadState::Failed(error), _) => Err(format!("its sky material didn't load: {error}")),
+            (_, _, LoadState::Failed(error)) => Err(format!("its foliage didn't load: {error}")),
+            (LoadState::Ready, LoadState::Ready, LoadState::Ready) if terrain => {
+                if self.foliage_meshes.is_empty()
+                    && let Some(meshes) =
+                        self.foliage.as_ref().and_then(|foliage| ask_kind_meshes(server, foliage, priority))
+                {
+                    self.foliage_meshes = meshes?;
+                }
+                for mesh in &self.foliage_meshes {
+                    match server.state(mesh) {
+                        LoadState::Failed(error) => {
+                            return Err(format!("its foliage's meshes didn't load: {error}"));
+                        }
+                        LoadState::Ready => {}
+                        _ => return Ok(()),
+                    }
+                }
                 self.ready = self.water.follow(server)?;
                 Ok(())
             }
@@ -338,7 +370,8 @@ impl NextZone {
                 let (presentation, twin) = (&cooked.presentation, twin_water(cooked));
                 let reflections = presentation.reflections.as_ref().copied().filter(|_| reflects);
                 let probes = presentation.probes.as_ref().copied().filter(|_| grids);
-                let names = (probes, presentation.sky.as_ref().copied(), reflections);
+                let foliage = presentation.foliage.as_ref().map(|foliage| foliage.foliage);
+                let names = (probes, presentation.sky.as_ref().copied(), reflections, foliage);
                 let water = if draws_water { drawn_water(presentation) } else { Vec::new() };
                 // Its wet surfaces, off the frame, if it may go wet (M5 L4): the pack's prewarm
                 // couldn't say, with the zone unread.
@@ -410,7 +443,7 @@ impl NextZone {
         if let Coming::Near(streamer) = &mut self.coming {
             let (server, _) = content.streaming_parts();
             streamer.prefetch(self.focus, server, self.hurried);
-            if let Err(error) = self.look.follow(server) {
+            if let Err(error) = self.look.follow(server, self.priority()) {
                 self.coming = Coming::Failed(error);
             }
             // Its wet surfaces are part of its look: not ready until they're built.
@@ -1010,7 +1043,7 @@ impl Scene {
     /// Open the replacement successfully before calling this. An unmount failure leaves the
     /// prior scene intact.
     pub fn open_zone(&mut self, zone: ZoneStage, content: &mut Content) -> Result<(), MountError> {
-        let (server, _) = content.streaming_parts();
+        let (server, _, _, field) = content.zone_streaming_parts();
         if let Some(previous) = &self.zone
             && previous.pack != zone.pack
             && server.is_mounted(&previous.pack)
@@ -1019,9 +1052,11 @@ impl Scene {
         }
         if let Some(previous) = self.zone.take() {
             let effects = &mut self.world_effects;
+            let world = self.ecs.world_mut();
             let mut host = Host {
-                world: self.ecs.world_mut(),
+                world,
                 effects,
+                field: &mut field.cells,
                 find: &|_| None,
                 to_world: Mat4::IDENTITY,
                 undrawn: &[],
@@ -1270,7 +1305,8 @@ impl Scene {
             .filter(|exit| exit.prefetch)
             .map(|exit| exit.pack.as_str().to_owned())
             .collect();
-        content.arrive_in_zone(look.grid, look.sky, look.reflections, look.water, look.terrain);
+        let foliage = (look.foliage, look.foliage_meshes);
+        content.arrive_in_zone(look.grid, look.sky, look.reflections, look.water, look.terrain, foliage);
         let left = self.close_zone_keeping(content, &ahead);
         self.leave_town();
         for mut next in std::mem::take(&mut self.next_zones) {
@@ -1429,13 +1465,15 @@ impl Scene {
     /// Whether a trip's arrival can end, its wipe let go: the zone's first cells are in, the renderer's mesh
     /// pool has given back what the zone left held, down to its floor (M5 D9,
     /// [`Content::meshes_given_back`]), the first view's streamed textures are at their plan (M5 Z2,
-    /// [`Content::textures_at_plan`]), and its reflection probes are whole (M6 E4, [`Content::reflections_whole`]).
+    /// [`Content::textures_at_plan`]), its reflection probes are whole (M6 E4, [`Content::reflections_whole`]), and
+    /// its foliage's kinds are in the foliage field (M6 G2b, [`Content::zone_field_kinds_in`]).
     #[must_use]
     pub fn zone_arrived(&self, content: &Content) -> bool {
         self.zone_settled()
             && content.meshes_given_back()
             && content.textures_at_plan()
             && content.reflections_whole()
+            && content.zone_field_kinds_in()
     }
 
     /// The arrival's over: streaming goes by the camera's eye from here on, and the mesh pool grows as the
@@ -1498,6 +1536,8 @@ impl Scene {
         }
         // Its terrain too (M6 W13a): the next content update takes it off the renderer.
         content.leave_zone_terrain();
+        // Its plants leave the foliage field with its foliage (M6 G2b); an arrival's field takes the next zone's.
+        content.close_zone_field();
         self.close_zone_keeping(content, &[])
     }
 
@@ -1507,12 +1547,14 @@ impl Scene {
         content: &mut Content,
         kept: &[String],
     ) -> Option<Result<UnmountReport, MountError>> {
-        let ZoneStage { streamer, pack, stand: _, held_focus: _ } = self.zone.take()?;
-        let (server, _) = content.streaming_parts();
+        let ZoneStage { streamer, pack, .. } = self.zone.take()?;
+        let (server, _, _, field) = content.zone_streaming_parts();
         let effects = &mut self.world_effects;
+        let world = self.ecs.world_mut();
         let mut host = Host {
-            world: self.ecs.world_mut(),
+            world,
             effects,
+            field: &mut field.cells,
             find: &|_| None,
             to_world: Mat4::IDENTITY,
             undrawn: &[],
@@ -1595,9 +1637,11 @@ impl Scene {
             }
             let to_world = Mat4::from_translation(-zone.stand);
             let restand = content.take_zone_stand_ins_moved();
-            let (server, meshes, undrawn) = content.zone_streaming_parts();
+            let (server, meshes, undrawn, field) = content.zone_streaming_parts();
+            field.grass_chunks = zone.streamer.settings().budget.grass_chunks;
             let effects = &mut self.world_effects;
-            let mut host = Host { world: self.ecs.world_mut(), effects, find: &meshes, to_world, undrawn };
+            let world = self.ecs.world_mut();
+            let mut host = Host { world, effects, field: &mut field.cells, find: &meshes, to_world, undrawn };
             if restand {
                 // Its terrain was refused, or taken again after: every cell is placed again, its stand-ins drawn
                 // or not as they now are (M6 W13a).
@@ -1669,6 +1713,7 @@ impl Scene {
                 content.finish_zone_meshes(streamer.as_mut(), renderer, gpu);
             }
         }
+        content.finish_zone_field(renderer, gpu);
         let Some(zone) = &mut self.zone else { return };
         content.finish_zone_meshes(&mut zone.streamer, renderer, gpu);
         let (_, meshes) = content.streaming_parts();
@@ -1692,10 +1737,12 @@ pub struct ArrivedZone {
     pub left: Option<Result<UnmountReport, MountError>>,
 }
 
-/// Places what the streamer says in the scene's world, and its effects in the world's effects.
+/// Places what the streamer says in the scene's world, its effects in the world's effects, and its cells' plants
+/// on their way to the foliage field.
 struct Host<'a, F> {
     world: &'a mut World,
     effects: &'a mut WorldEffects,
+    field: &'a mut FieldCells,
     /// A mesh's handle on the renderer. A mesh the server calls ready has one.
     find: &'a F,
     to_world: Mat4,
@@ -1750,12 +1797,19 @@ impl<F: Fn(AssetId) -> Option<MeshHandle>> CellHost for Host<'_, F> {
         ZoneEntity(Placed::Effect(self.effects.place(effect, self.to_world)))
     }
 
+    fn place_scatter(&mut self, coord: [i32; 2], set: &ArchivedScatterSet) -> ZoneEntity {
+        // A zone's space moves into the world's by its stand alone.
+        self.field.place(coord, set, self.to_world.w_axis.truncate().to_array());
+        ZoneEntity(Placed::Scatter(coord))
+    }
+
     fn remove(&mut self, placed: ZoneEntity) {
         match placed.0 {
             Placed::Entity { entity, .. } => {
                 self.world.despawn(entity);
             }
             Placed::Effect(effect) => self.effects.release(effect),
+            Placed::Scatter(coord) => self.field.remove(coord),
         }
     }
 }

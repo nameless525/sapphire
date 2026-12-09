@@ -289,6 +289,16 @@ pub struct CueShow {
     /// The events the world had fired by the heavy load's last step: what a step's are counted from.
     #[cfg(any(test, feature = "dev"))]
     heavy_events: u64,
+    /// The shipped strips a dev build lays on the first fighters (M6 N6, [`Self::set_ribbons`]): `energy_ribbon` and
+    /// `arc_beam`, or none, off.
+    #[cfg(any(test, feature = "dev"))]
+    ribbons: Option<[sapphire_vfx::EffectId; 2]>,
+    /// How many fighters the strips are laid on: as many as three quarters of the tier's caps hold.
+    #[cfg(any(test, feature = "dev"))]
+    ribbon_fighters: usize,
+    /// Each fighter's ribbon and arc, as laid: held for [`FOOTED`] fighters without allocating.
+    #[cfg(any(test, feature = "dev"))]
+    ribboned: Vec<(ActorId, [Option<sapphire_vfx::EffectHandle>; 2])>,
     dispatcher: CueDispatcher,
     /// The cues no document names: a perfect dodge's window and a named phase, for their marks (M4 A5).
     marks: CueMarks,
@@ -352,6 +362,12 @@ impl CueShow {
             heavy: Vec::new(),
             #[cfg(any(test, feature = "dev"))]
             heavy_events: 0,
+            #[cfg(any(test, feature = "dev"))]
+            ribbons: None,
+            #[cfg(any(test, feature = "dev"))]
+            ribbon_fighters: 0,
+            #[cfg(any(test, feature = "dev"))]
+            ribboned: Vec::with_capacity(FOOTED),
             table,
             dispatcher,
             marks: CueMarks::default(),
@@ -513,6 +529,8 @@ impl CueShow {
         self.dispatcher.advance_effects(sim, &mut self.world);
         #[cfg(any(test, feature = "dev"))]
         self.lay_heavy(sim);
+        #[cfg(any(test, feature = "dev"))]
+        self.lay_ribbons(sim);
         self.emitters.clear();
         self.emitters.extend(sim.actors().map(|actor| {
             let emitter = actor_emitter(&actor);
@@ -666,6 +684,69 @@ impl CueShow {
             let effect = self.heavy[(turn + place) % self.heavy.len()];
             let at = sapphire_vfx::Placement::at(actor.position);
             let _ = self.world.spawn(effect, owner_of(actor.id), at);
+        }
+    }
+
+    /// Lays the shipped strips on the fight's first fighters from now on, or stops them (M6 N6, a dev build's
+    /// `--vfx-ribbons on`): `energy_ribbon` swirling at each one's middle and `arc_beam` striking from it to the next
+    /// one's (the last to the first), each on the fighter's own clock and following it, so a fight's ribbon points
+    /// stand under load beside its own effects: the `ribbons-beams` probe's on against off. As many fighters as
+    /// three quarters of the tier's particles and ribbon points hold, by the most each pair keeps alive
+    /// (`EmitterDesc::most_alive` and `strip_points`), at most [`FOOTED`]: 12, 6, 4 and 2 down the tiers, so the
+    /// fight's own sparks keep their room. `energy_ribbon` plays until stopped; `arc_beam` ends, and is laid again.
+    /// A library without either lays none.
+    #[cfg(any(test, feature = "dev"))]
+    pub(crate) fn set_ribbons(&mut self, on: bool) {
+        for (_, handles) in self.ribboned.drain(..) {
+            for handle in handles.into_iter().flatten() {
+                self.world.stop(handle);
+            }
+        }
+        let (library, budget) = (self.world.library(), self.world.budget());
+        self.ribbons = match (on, library.find("energy_ribbon"), library.find("arc_beam")) {
+            (true, Some(ribbon), Some(arc)) => Some([ribbon, arc]),
+            _ => None,
+        };
+        let (mut particles, mut points) = (0_u64, 0_u64);
+        let emitters = self.ribbons.iter().flatten().filter_map(|&id| library.effect(id));
+        for emitter in emitters.flat_map(|effect| &effect.emitters) {
+            particles = particles.saturating_add(emitter.most_alive().unwrap_or(0));
+            points = points.saturating_add(emitter.strip_points().unwrap_or(0));
+        }
+        let room = |cap: u32, each: u64| (u64::from(cap) * 3 / 4).checked_div(each).unwrap_or(u64::MAX);
+        let fighters = room(budget.max_particles, particles).min(room(budget.max_ribbon_points, points));
+        self.ribbon_fighters = usize::try_from(fighters).unwrap_or(usize::MAX).min(FOOTED);
+    }
+
+    /// One step's strips: see [`Self::set_ribbons`]. A fighter's strips follow its middle; a fighter that's gone
+    /// keeps them until they're refused or stopped, and no fighter after it takes its place, so the load never passes
+    /// its sizing. Allocates nothing.
+    #[cfg(any(test, feature = "dev"))]
+    fn lay_ribbons(&mut self, sim: &Simulation) {
+        let Some(effects) = self.ribbons else { return };
+        let middle = |actor: &ActorView| actor.position + Vec3::Y;
+        let first = sim.actors().next().map(|actor| middle(&actor));
+        let mut actors = sim.actors().take(self.ribbon_fighters).peekable();
+        while let Some(actor) = actors.next() {
+            let at = middle(&actor);
+            let Some(next) = actors.peek().map(middle).or(first) else { return };
+            let place = match self.ribboned.iter().position(|(laid, _)| *laid == actor.id) {
+                Some(place) => place,
+                None if self.ribboned.len() < self.ribbon_fighters => {
+                    self.ribboned.push((actor.id, [None; 2]));
+                    self.ribboned.len() - 1
+                }
+                None => continue,
+            };
+            let placements =
+                [sapphire_vfx::Placement::at(at), sapphire_vfx::Placement::at(at).with_target(next)];
+            let (_, handles) = &mut self.ribboned[place];
+            for ((handle, effect), placement) in handles.iter_mut().zip(effects).zip(placements) {
+                match *handle {
+                    Some(laid) if self.world.is_playing(laid) => self.world.set_placement(laid, placement),
+                    _ => *handle = self.world.spawn(effect, owner_of(actor.id), placement),
+                }
+            }
         }
     }
 
@@ -936,6 +1017,53 @@ mod tests {
             assert!(most.1 >= budget.max_particles / 2, "{most:?} of {budget:?}");
             show.set_heavy(false);
             assert!(show.heavy.is_empty());
+        }
+    }
+
+    /// The strips' load (M6 N6) alone: a ribbon and an arc on as many of the first fighters as three quarters of each
+    /// tier's caps hold (12, 6, 4 and 2), laid once each and moved with them after, the arcs drawing to the next one;
+    /// its particles and strip points stay under three quarters of their caps, on the suite's fight of 15 (every tier's
+    /// whole count laid); off, they stop and nothing more is laid.
+    #[test]
+    fn the_strips_load_lays_a_ribbon_and_an_arc_within_its_tiers_caps() {
+        use sapphire_gameplay::replay::{SCENARIOS, find_scenario};
+
+        let presets = ScreenLibrary::default_effects();
+        let scenario = find_scenario(&SCENARIOS, crate::arena::THREE_KINDS_SCENARIO).expect("listed");
+        let (sim, _) = scenario.start(scenario.config).expect("sets up");
+        assert!(sim.actors().len() >= 12, "a fight of {}", sim.actors().len());
+        let tiers = [
+            (VfxBudget::DESKTOP_HIGH, 12),
+            (VfxBudget::DESKTOP_LOW, 6),
+            (VfxBudget::MOBILE_HIGH, 4),
+            (VfxBudget::MOBILE_LOW, 2),
+        ];
+        for (budget, laid) in tiers {
+            let mut show = CueShow::new(budget, &presets).expect("resolves");
+            show.set_ribbons(true);
+            assert!(show.ribbons.is_some(), "the shipped library has both");
+            assert_eq!(show.ribbon_fighters, laid, "{budget:?}");
+            let fighters = laid as u32;
+            let mut frame = VfxFrame::default();
+            for _ in 0..240 {
+                show.lay_ribbons(&sim);
+                show.advance_held(1.0 / 60.0);
+                show.world.write_frame(&mut frame, 1.0);
+                let stats = frame.stats;
+                assert!(stats.particles <= budget.max_particles * 3 / 4, "{budget:?}: {stats:?}");
+                assert!(stats.strip_points <= budget.max_ribbon_points * 3 / 4, "{budget:?}: {stats:?}");
+                assert_eq!(stats.dropped_ribbon_points, 0, "{budget:?}");
+            }
+            assert_eq!(show.ribboned.len(), laid, "{budget:?}");
+            assert_eq!(show.world.stats().effects, 2 * fighters, "laid once each");
+            assert!(fighters < 2 || frame.stats.strips > fighters, "{:?}", frame.stats);
+            show.set_ribbons(false);
+            show.lay_ribbons(&sim);
+            assert!(show.ribbons.is_none() && show.ribboned.is_empty());
+            for _ in 0..120 {
+                show.advance_held(1.0 / 60.0);
+            }
+            assert_eq!(show.world.stats().effects, 0, "stopped, they end");
         }
     }
 

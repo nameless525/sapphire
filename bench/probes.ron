@@ -1771,6 +1771,36 @@
                 rows: ["gpu frame", "gpu main", "gpu shadows"],
                 settles: ["G3"],
             ),
+            // N6: ribbons and beams in the fight that ships (`fight-ships`, by its exact arguments). `on`
+            // (`--vfx-ribbons on`, `dev` builds alone) lays the shipped `energy_ribbon` at the middle of the fight's
+            // first fighters and `arc_beam` from each to the next one's, each following its fighter on its own clock
+            // (a stated dev load: no move plays them until N11's moves do), on as many as three quarters of the tier's
+            // particles and ribbon points hold, by the most each pair keeps alive: 12, 6, 4 and 2 fighters down the
+            // tiers, so the fight's own effects keep their room and nothing is refused; `off` is the fight as it ships.
+            // Their points share the tier's ribbon points with the trails and fall under N10's levels by distance.
+            // The rows: `gpu effects` (the ribbon stretches draw through the sprites' pass), `vfx simulation` (the
+            // strips' join and the beams' points on the CPU) and the count `vfx ribbon points`, beside `combat strips`
+            // and `combat strip points`.
+            // The kill line (N6's row): with them on, combat's effects over spec §3.3's "Particles, combat" row on any
+            // tier (0.6, 0.9, 0.7 and 2.2 ms). The strips draw through the trails' path and add no pipeline.
+            (
+                name: "ribbons-beams",
+                about: "the fight that ships with the shipped ribbon and beam on its first fighters against the fight as it ships",
+                args: [
+                    "--arena", "--replay", "{replays}/district-ultimate.sreplay", "--party", "--time-of-day", "13",
+                    "--mount", "zone_proving_hub", "--ambient", "on", "--hud", "live", "--cues", "--no-hot-reload",
+                    "--live-link", "off",
+                ],
+                tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
+                frames: Count(1600),
+                read: [Cpu, Gpu, Counts],
+                variants: [
+                    (name: "on", args: ["--vfx-ribbons", "on"]),
+                    (name: "off", args: ["--vfx-ribbons", "off"]),
+                ],
+                rows: ["gpu frame", "gpu effects", "vfx simulation", "vfx ribbon points"],
+                settles: ["N6"],
+            ),
         ],
     ),
 )

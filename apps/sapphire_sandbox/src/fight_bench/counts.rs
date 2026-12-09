@@ -271,6 +271,14 @@ pub(crate) struct Counted {
     pub world_effects_thinned: u32,
     pub world_effects_stopped_by_distance: u32,
     pub world_effect_pixels: u64,
+    /// Ribbons and beams (M6 N6): the ribbon points the renderer drew (`VfxRenderStats::ribbon_points`, trails' and
+    /// strips'), and each world's strips (its emitters' ribbons and beams, `VfxStats::strips`) and their points
+    /// written (`VfxStats::strip_points`), which share the tier's ribbon points with the trails.
+    pub vfx_ribbon_points: u32,
+    pub combat_strips: u32,
+    pub combat_strip_points: u32,
+    pub world_strips: u32,
+    pub world_strip_points: u32,
     /// Rain and snow (M6 W6, `RenderStats::precipitation`): the drops drawn a frame, every layer's, splashes
     /// counted; the passes drawn after the resolve (1, or 0 where they draw in the main pass or none fall); and the
     /// shelter map's bytes on the GPU.
@@ -377,6 +385,8 @@ impl Counted {
             world_events: world_effects.vfx.frame_events,
             world_effects_thinned: world_effects.vfx.thinned_effects,
             world_effects_stopped_by_distance: world_effects.vfx.stopped_effects,
+            world_strips: world_effects.vfx.strips,
+            world_strip_points: world_effects.vfx.strip_points,
             animated: anim.characters,
             posed: anim.evaluated,
             held: anim.held,
@@ -512,6 +522,9 @@ impl Counted {
             combat_events: render.vfx.simulation.frame_events,
             combat_effects_thinned: render.vfx.simulation.thinned_effects,
             combat_effects_stopped: render.vfx.simulation.stopped_effects,
+            combat_strips: render.vfx.simulation.strips,
+            combat_strip_points: render.vfx.simulation.strip_points,
+            vfx_ribbon_points: render.vfx.ribbon_points,
             precipitation_drops: render.precipitation.drops,
             precipitation_passes: render.precipitation.passes,
             precipitation_shelter_bytes: render.precipitation.shelter_bytes,
@@ -740,7 +753,7 @@ const GROUPS: [&str; 23] = [
 /// (M6 A12), the far world's (M6 J7), the water's (M6 W3b, its waves M6 H1a), the foliage field's (M6 G2a) with the
 /// zone's cells on their way to it (M6 G2b) and its trees' casters (M6 G3), a zone's terrain's (M6 W13a) and the
 /// fog's volumes (M6 V2).
-pub(crate) static COUNT_ROWS: [CountRow; 266] = [
+pub(crate) static COUNT_ROWS: [CountRow; 271] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -1002,6 +1015,13 @@ pub(crate) static COUNT_ROWS: [CountRow; 266] = [
     row(EFFECTS, "world effects thinned", |c| u64::from(c.world_effects_thinned)),
     row(EFFECTS, "world effects stopped by distance", |c| u64::from(c.world_effects_stopped_by_distance)),
     row(EFFECTS, "world effect pixels", |c| c.world_effect_pixels),
+    // Ribbons and beams (M6 N6): the ribbon points drawn, trails' and strips', and each world's strips and their
+    // points, which the `ribbons-beams` probe reads on against off.
+    row(EFFECTS, "vfx ribbon points", |c| u64::from(c.vfx_ribbon_points)),
+    row(EFFECTS, "combat strips", |c| u64::from(c.combat_strips)),
+    row(EFFECTS, "combat strip points", |c| u64::from(c.combat_strip_points)),
+    row(EFFECTS, "world strips", |c| u64::from(c.world_strips)),
+    row(EFFECTS, "world strip points", |c| u64::from(c.world_strip_points)),
     // Rain and snow (M6 W6): the drops drawn, their pass after the resolve, and the shelter's bytes on the GPU,
     // which the `precipitation` probes read.
     row(EFFECTS, "precipitation drops", |c| u64::from(c.precipitation_drops)),

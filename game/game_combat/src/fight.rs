@@ -1775,6 +1775,16 @@ impl FightShow {
         }
     }
 
+    /// Lays the shipped strips on the first fighters, as many as the tier holds, or stops them (M6 N6, a dev build's
+    /// `--vfx-ribbons on`): a ribbon swirling at each one's middle and an arc to the next one's, the `ribbons-beams`
+    /// probe's load. Nothing without cues.
+    #[cfg(feature = "dev")]
+    pub fn set_ribbon_effects(&mut self, on: bool) {
+        if let Some(cues) = &mut self.cues {
+            cues.set_ribbons(on);
+        }
+    }
+
     /// Shows `sheets` on the cues' effects (M6 N4b): their library's atlas as `Content::load_effect_atlas` loaded
     /// it, each painted sheet's ID and where the atlas holds it. Nothing without cues.
     pub fn set_effect_sheets(&mut self, sheets: &[(AssetId, sapphire_render::VfxSheet)]) {

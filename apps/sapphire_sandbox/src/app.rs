@@ -488,6 +488,8 @@ impl App for SandboxApp {
             show.fight.show.set_distortion(options.distortion != Some(false));
             #[cfg(feature = "dev")]
             show.fight.show.set_heavy_effects(options.effects_heavy);
+            #[cfg(feature = "dev")]
+            show.fight.show.set_ribbon_effects(options.vfx_ribbons);
         }
         if let Some(combat) = combat {
             show.fight.attach_prepared_combat(combat, &mut scene, &content)?;

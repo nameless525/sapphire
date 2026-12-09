@@ -225,7 +225,7 @@ impl WeatherPlan {
     }
 }
 
-/// Whether `state` of `document` lets rain or snow fall (M6 W6, [`WeatherState::lets_fall`]).
+/// Whether `state` of `document` lets anything fall (M6 W6 and Y5, [`WeatherState::lets_fall`]).
 pub fn falls(document: &WeatherDocument, state: Option<usize>) -> bool {
     state.and_then(|state| document.states().get(state)).is_some_and(WeatherState::lets_fall)
 }

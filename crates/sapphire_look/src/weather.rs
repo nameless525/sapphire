@@ -281,7 +281,7 @@ pub enum PrecipitationKind {
 }
 
 /// One kind of falling weather (M6 W8a): how much falls and how, relative to the kind's authored
-/// look. Drawn by a later package (W6); data until then.
+/// look. Drawn by the renderer's precipitation pass (W6; hail and dust since Y5).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Precipitation {
     pub kind: PrecipitationKind,

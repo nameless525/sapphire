@@ -336,9 +336,9 @@ fn looks_blend_between_states_never_through_to_the_day() {
     assert_eq!(out, alone);
 }
 
-/// Rain and snow above nothing fall (M6 W6); hail and dust have no draw yet, and a density of 0 is none.
+/// Rain and snow above nothing fall (M6 W6), and hail and dust (Y5); a density of 0 is none.
 #[test]
-fn a_state_lets_fall_rain_and_snow_above_nothing() {
+fn a_state_lets_fall_any_kind_above_nothing() {
     let document = document(
         r#"states: [
             (name: "clear"),
@@ -351,7 +351,7 @@ fn a_state_lets_fall_rain_and_snow_above_nothing() {
     )
     .expect("a good document");
     let falls: Vec<bool> = document.states().iter().map(WeatherState::lets_fall).collect();
-    assert_eq!(falls, [false, true, true, false, false, false]);
+    assert_eq!(falls, [false, true, true, false, true, true]);
 }
 
 /// M6 Y4: the storm deck's cover grows by the incoming storm's weight from a sky without one, its shape staying

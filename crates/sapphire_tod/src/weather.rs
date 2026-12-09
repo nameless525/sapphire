@@ -733,13 +733,11 @@ impl WeatherDocument {
 }
 
 impl WeatherState {
-    /// Whether rain or snow falls in it (M6 W6), at any density: what a zone cooks its shelter by and a stage
-    /// declares the precipitation pipeline by. Hail and dust have no draw yet.
+    /// Whether anything falls in it (M6 W6; hail and dust since Y5), at any density: what a zone cooks its shelter
+    /// by and a stage declares the precipitation pipeline by.
     #[must_use]
     pub fn lets_fall(&self) -> bool {
-        self.precipitation.is_some_and(|key| {
-            matches!(key.kind, PrecipitationKindKey::Rain | PrecipitationKindKey::Snow) && key.density > 0.0
-        })
+        self.precipitation.is_some_and(|key| key.density > 0.0)
     }
 
     /// Whether it draws a storm deck (M6 Y4), at any cover: what a stage declares the sky's storm variant by.

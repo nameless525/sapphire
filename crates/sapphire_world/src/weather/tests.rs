@@ -934,9 +934,10 @@ fn a_scrub_shows_a_slot_at_midnight_and_a_region_as_played() {
     assert_eq!(plan.played(&document, at(12.0), Vec3::ZERO), WeatherBlend::settled(rain), "outside it");
 }
 
-/// What may rain or snow, so what declares the precipitation pipeline and cooks a zone's shelter (M6 W6): a
-/// plan's state or a region's that lets rain or snow fall, drizzle and blizzard included; never hail, dust or
-/// a dry sky; a cutscene's from the shot's first resolve; an override's state; either side of the tool's blend.
+/// What may fall, so what declares the precipitation pipeline and cooks a zone's shelter (M6 W6; hail and
+/// dust since Y5): a plan's state or a region's that lets anything fall, drizzle, blizzard, hail and dust
+/// included; never a dry sky; a cutscene's from the shot's first resolve; an override's state; either side of
+/// the tool's blend.
 #[test]
 fn a_plan_may_precipitate_by_its_states_an_override_and_the_tool() {
     let document = default_weather();
@@ -947,7 +948,7 @@ fn a_plan_may_precipitate_by_its_states_an_override_and_the_tool() {
     };
     let falls = |names: &[&str]| plan_of(names).may_precipitate(&document);
     assert!(!falls(&["clear", "overcast", "mist"]), "dry skies");
-    assert!(!falls(&["hail", "sandstorm"]), "hail and dust have no draw");
+    assert!(falls(&["hail"]) && falls(&["sandstorm"]), "hail and dust fall since Y5");
     assert!(falls(&["clear", "drizzle"]) && falls(&["storm"]) && falls(&["snow"]) && falls(&["blizzard"]));
     let region = WeatherRegion {
         shape: VolumeShape::Sphere { center: Vec3::ZERO, radius: 5.0 },

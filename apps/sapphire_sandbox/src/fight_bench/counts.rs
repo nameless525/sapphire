@@ -867,7 +867,7 @@ const GROUPS: [&str; 24] = [
 /// the water's (M6 W3b, its waves M6 H1a, the sea's grid M6 H1b, running water M6 H3b), the foliage field's (M6 G2a)
 /// with the zone's cells on their way to it (M6 G2b), its trees' casters (M6 G3) and its grass ring (M6 W15a), a
 /// zone's terrain's (M6 W13a), the fog's volumes (M6 V2) and eye adaptation's (M6 V4).
-pub(crate) static COUNT_ROWS: [CountRow; 313] = [
+pub(crate) static COUNT_ROWS: [CountRow; 319] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -1338,9 +1338,20 @@ pub(crate) static COUNT_ROWS: [CountRow; 313] = [
     row(FOLIAGE_FIELD, "field repacks", |c| u64::from(c.foliage_field.repacks)),
     row(FOLIAGE_FIELD, "field plant bytes uploaded", |c| c.foliage_field.plant_bytes_uploaded),
     row(FOLIAGE_FIELD, "zone resident kinds", |c| u64::from(c.zone_field.resident_kinds)),
-    // M6 G3: the cascades' plants cast through their kind's canopy proxy, and those cast with their leaf cards.
+    // M6 G3: the plants cast through their kind's canopy proxy, and those cast with their leaf cards, in the cascades
+    // and (since G2d) the spot tiles.
     row(FOLIAGE_FIELD, "field plants cast as proxies", |c| u64::from(c.foliage_field.proxy_casters)),
     row(FOLIAGE_FIELD, "field plants cast as cards", |c| u64::from(c.foliage_field.card_casters)),
+    // M6 G2d: the spot lights' tiles drawn this frame, the field's chunks cast into them and their draws, with those
+    // the tier's cap left out (the guard's reading: plants past a distance leave the tiles if they cost too much).
+    row(FOLIAGE_FIELD, "field spot chunks", |c| u64::from(c.foliage_field.spot_chunks)),
+    row(FOLIAGE_FIELD, "field spot draws", |c| u64::from(c.foliage_field.spot_draws)),
+    row(FOLIAGE_FIELD, "field spot draws over the cap", |c| u64::from(c.foliage_field.spot_draws_over_cap)),
+    // M6 G2d: on the per-object light path (the phones), the main view's chunks whose four lights were chosen again,
+    // the distinct lists they took, and those left unlit for want of room in the list buffer.
+    row(FOLIAGE_FIELD, "field chunks lit again", |c| u64::from(c.foliage_field.lights_chosen)),
+    row(FOLIAGE_FIELD, "field light lists", |c| u64::from(c.foliage_field.light_lists)),
+    row(FOLIAGE_FIELD, "field light lists over room", |c| u64::from(c.foliage_field.light_lists_over_room)),
     // A zone's terrain (M6 W13a): the main view's patches by level (a quarter counting as a patch), the shadow
     // cascades' at their coarser levels, and its pages resident and uploaded: `bench/probes.ron`'s `terrain`. Its
     // draws are in the passes' rows (one a view, one a cascade that casts it); its quadtree's walks are the CPU

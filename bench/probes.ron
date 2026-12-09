@@ -2217,6 +2217,34 @@
                 rows: ["gpu frame", "gpu main", "render", "content", "grass wait", "main draws", "main instances"],
                 settles: ["W15"],
             ),
+            // G2d: the foliage field's plants cast into a spot light's shadow tile, on the field's stand at night under
+            // the sandbox's street lamp, a warm spot that casts a shadow (`--street-lamp`), since no zone places lamps
+            // until V10. `on` is the tiers' (every tier with spot shadows casts them); `off` (`--field-spot-casters
+            // off`, `dev` builds alone) casts the plants into the cascades alone, as before G2d. The guard reads `gpu
+            // shadows` on Desktop-High: if `on` costs over 0.1 ms more than `off`, a tile lists only the field's chunks
+            // within a distance of its light, a `FieldSettings` field still to add (no cut by default), the distance the
+            // timed run finds under 0.1 ms going in the desktop tiers in `tiers.ron`. The character stands in the
+            // lamp's cone, and a character draws its tile every frame, so both arms redraw the tile every frame: the
+            // difference is the field's draws in it alone. Where nothing else in a lamp's tile moves, the field's
+            // breeze also redraws the tile's entity casters every frame, which this stand doesn't time. The phones
+            // have no spot shadows, so the desktops alone; `field spot chunks` and `field spot draws` are count rows
+            // of a walk, which says what each arm cast.
+            (
+                name: "field-spot-lights",
+                about: "the foliage field's plants cast into a street lamp's spot shadow at night, against casting into the cascades alone",
+                args: [
+                    "--foliage", "field", "--street-lamp", "--time-of-day", "22", "--no-hot-reload", "--live-link", "off",
+                ],
+                tiers: ["desktop-high", "desktop-low"],
+                frames: Count(1600),
+                read: [Gpu],
+                variants: [
+                    (name: "on", args: []),
+                    (name: "off", args: ["--field-spot-casters", "off"]),
+                ],
+                rows: ["gpu frame", "gpu main", "gpu shadows"],
+                settles: ["G2d"],
+            ),
         ],
     ),
 )

@@ -728,6 +728,8 @@
 //! - `--tree-proxies on|off`: whether a field tree whose mesh carries a canopy proxy (M6 G3) casts it in the
 //!   cascades in its leaves' place (`on`), or casts its cards (`off`). Unset, the tier's: on. The `tree-proxies`
 //!   probe's two arms.
+//! - `--field-spot-casters on|off`: whether the foliage field's plants cast into the spot lights' shadow tiles (M6
+//!   G2d, `on`), or into the cascades alone (`off`). Unset, the tier's: on. The `field-spot-lights` probe's two arms.
 //!
 //! The character triangles by pass (`main character triangles` and the rest) are count rows in every build.
 //!

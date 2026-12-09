@@ -1773,6 +1773,7 @@ mod tests {
                                 || arg.starts_with("--darkness")
                                 || arg == "--beams"
                                 || arg == "--far-sheets"
+                                || arg.starts_with("--field-spot-casters")
                                 || arg == "--max-encoders"
                                 || arg == "--streamer-walk"
                                 || arg == "--raise-staging"

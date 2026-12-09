@@ -426,6 +426,10 @@ pub struct GraphDriver {
     kind: Option<AssetId>,
     /// Its animation level and what it remembers of it (M5 C1): full unless a crowd's frame thins it.
     level: LevelState,
+    /// What its owner's clock presented this frame, in ticks, and whether it's out of the fight, as the fight
+    /// says ([`Self::set_owner`], M6 Y7): `None` until a fight says, and never cleared after: the fight's last word
+    /// stands until it speaks again, so a flow that kept a fighter drawn but stopped posing it would leave it stale.
+    owner: Option<(f64, bool)>,
 }
 
 impl GraphDriver {
@@ -455,7 +459,20 @@ impl GraphDriver {
             posed: false,
             kind: None,
             level: LevelState::default(),
+            owner: None,
         }
+    }
+
+    /// Its owner's clock's presented time this frame, in ticks with a fraction, and whether it's out of the fight
+    /// for good (M6 Y7): what the breath reads its speed on, and whom it leaves out.
+    pub fn set_owner(&mut self, ticks: f64, defeated: bool) {
+        self.owner = Some((ticks, defeated));
+    }
+
+    /// What [`Self::set_owner`] last said.
+    #[must_use]
+    pub fn owner(&self) -> Option<(f64, bool)> {
+        self.owner
     }
 
     /// Its animation level, for the frame that decides it (M5 C1): what its springs and IK keep to.

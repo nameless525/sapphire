@@ -92,6 +92,7 @@ Common options:
   --sky-optics on|off       Whether the sky's rainbow, halo, aurora and moon phase draw (on), the plain sky with off
   --moon-phase <0..1>       The moon's phase in place of the day's: its cycle's share from full (0.5 new)
   --beams on|off            Whether lights' beams draw (on), none with off (M6 V10, dev builds)
+  --cold-characters on|off  Whether the characters breathe and frost in the cold (on), or neither (off)
   --replay <file>           Play a recorded simulation
   --record <file>           Record a simulation
   --scenario <name>         Scenario for a recording or fight
@@ -661,6 +662,11 @@ pub(crate) struct Options {
     /// `--beams on|off`: whether lights' beams draw (M6 V10, `Scene::set_beams`, `Content::without_beams`). On
     /// unless it says off: off declares and draws none, the arm the `night-lamps` probe prices them against.
     pub beams: Option<bool>,
+    /// `--cold-characters on|off`: whether the cold shows on the characters, their breath among the world's
+    /// effects and frost on their dusting in `Cold` and `Freezing` air (M6 Y7, `Scene::set_cold_characters`). On
+    /// unless it says off: off is the frame before it exactly, which older scenes whose cold air holds a character
+    /// pin, and the `cold-characters` probe prices them against. Not `dev`-gated, so a shipped golden can pin it.
+    pub cold_characters: Option<bool>,
     /// `--spring-turns <n>`: the character takes turns with `n - 1` others, as a party member off the field
     /// does, in the tier's rotation (M5 C2), to see a waiting character's chains. Needs `--clip` or `--graph`.
     pub spring_turns: Option<u32>,
@@ -2194,6 +2200,13 @@ impl Options {
                         "on" => true,
                         "off" => false,
                         other => return Err(format!("--beams expects on or off, got {other:?}")),
+                    });
+                }
+                "--cold-characters" => {
+                    options.cold_characters = Some(match value("--cold-characters")?.as_str() {
+                        "on" => true,
+                        "off" => false,
+                        other => return Err(format!("--cold-characters expects on or off, got {other:?}")),
                     });
                 }
                 "--spring-turns" => {
@@ -4817,6 +4830,13 @@ mod tests {
         assert_eq!((off.sky_optics, off.moon_phase), (Some(false), Some(0.8)));
         assert!(parse(&[&bench[..], &["--sky-optics", "dim"]].concat()).unwrap_err().contains("on or off"));
         assert!(parse(&[&bench[..], &["--moon-phase", "1.5"]].concat()).unwrap_err().contains("0 to 1"));
+        // The cold on the characters (M6 Y7): on unless it says off.
+        assert_eq!(parse(&bench).unwrap().0.cold_characters, None);
+        let off = parse(&[&bench[..], &["--cold-characters", "off"]].concat()).unwrap().0;
+        assert_eq!(off.cold_characters, Some(false));
+        assert!(
+            parse(&[&bench[..], &["--cold-characters", "icy"]].concat()).unwrap_err().contains("on or off")
+        );
         let mounts = parse(&[
             "--zone",
             "district",

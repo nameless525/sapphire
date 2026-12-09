@@ -137,7 +137,7 @@ use sapphire_world::tod::{self, TimeOfDay, tick_time_of_day};
 use sapphire_world::weather::lightning::{
     BOLT_EFFECT, Lightning, LightningStats, LightningView, Strike, Thunder,
 };
-use sapphire_world::weather::{WeatherAudio, WeatherClock, WeatherPlan, WeatherSystem};
+use sapphire_world::weather::{Temperature, WeatherAudio, WeatherClock, WeatherPlan, WeatherSystem};
 
 use crate::LOG_TARGET;
 use crate::anim_graph::{ClipTable, GraphDriver, GraphEvaluation, GraphShow};
@@ -218,6 +218,7 @@ type Characters = Query<
         Option<&'static NearFade>,
         Option<&'static AmbientPerson>,
         Option<&'static CharacterLevels>,
+        Option<&'static GraphDriver>,
     ),
     With<RenderMesh>,
 >;
@@ -817,9 +818,12 @@ pub struct Scene {
     /// Whether a frame has resolved the weather yet: before one, a step reads what falls from the state the weather
     /// heads for (a capture steps before it draws).
     life_falling_framed: bool,
-    /// Whether the cold shows on the characters (`--cold-characters`, M6 Y7): frost on their dusting in `Cold` and
-    /// `Freezing` air. Off, none, the path before it.
+    /// Whether the cold shows on the characters (`--cold-characters`, M6 Y7): their breath in `Cold` and
+    /// `Freezing` air and frost on their dusting. Off, neither, the path before them, which older scenes whose
+    /// cold air holds a character pin.
     cold_characters_on: bool,
+    /// The breath of the characters near the camera, among the world's own effects (M6 Y7).
+    breathing: breath::Breathing,
     /// What the audio hears of the weather this frame (M6 Y3, [`Self::sound`]): the states' keyed parameters
     /// and the air at the listener.
     weather_audio: WeatherAudio,
@@ -1058,6 +1062,7 @@ impl Scene {
             life_falling: [0.0; 4],
             life_falling_framed: false,
             cold_characters_on: true,
+            breathing: breath::Breathing::default(),
             weather_audio: WeatherAudio::default(),
             lightning: Box::default(),
             ambience_air: (0.0, 0.0, 0.0),
@@ -3404,6 +3409,9 @@ impl Scene {
     /// them against. Their places still come and go with their cells, so turning them on again plays what's in.
     pub fn set_world_effects(&mut self, on: bool) {
         self.world_effects_on = on;
+        if !on {
+            self.breathing.clear();
+        }
     }
 
     /// Lets the weather's precipitation fall, every kind (rain, snow, hail, a blizzard's snow and a sandstorm's
@@ -3428,14 +3436,28 @@ impl Scene {
         self.beams_on = on;
     }
 
-    /// Lets the cold show on the characters, or not (`--cold-characters off`, M6 Y7): off, the cold gathers no
-    /// frost on them (snow still dusts them, W9's), the frame before it exactly: what gathered is cleared, and
-    /// each character starts again settled in the weather as it is.
+    /// Lets the cold show on the characters, or not (`--cold-characters off`, M6 Y7): off, no character breathes
+    /// and the cold gathers no frost on them (snow still dusts them, W9's), the frame before it exactly: what
+    /// gathered is cleared, and each character starts again settled in the weather as it is.
     pub fn set_cold_characters(&mut self, on: bool) {
         self.cold_characters_on = on;
         if !on {
             self.soaking.clear();
+            self.breathing.clear();
         }
+    }
+
+    /// What the characters' breath did as of the last frame's packet (M6 Y7, rule R9): characters breathing and
+    /// their puffs playing among the world's effects.
+    pub fn breath_stats(&self) -> BreathStats {
+        self.breathing.stats()
+    }
+
+    /// Whether a character's breath may show in this scene's frames (M6 Y7): the cold characters and the world's
+    /// effects are on and the weather may show a cold state ([`WeatherSystem::may_chill`]). What it declares the
+    /// breath's pipelines by.
+    pub fn may_breathe(&self) -> bool {
+        self.cold_characters_on && self.world_effects_on && self.weather_system.may_chill()
     }
 
     /// Whether rain or snow may fall in this scene's frames (M6 W6): the weather's tool, override or plan (the
@@ -3537,6 +3559,11 @@ impl Scene {
         // The lightning's bolt (M6 W8b), while the weather may strike and the world's effects play.
         if self.world_effects_on && self.weather_system.may_strike() {
             zone::EffectPipelines::of([BOLT_EFFECT], self.world_effects.library()).declare(&mut inventory);
+        }
+        // The characters' breath (M6 Y7), while the weather may turn cold.
+        if self.may_breathe() {
+            let breaths = [breath::BREATH, breath::BREATH_FAINT];
+            zone::EffectPipelines::of(breaths, self.world_effects.library()).declare(&mut inventory);
         }
         show.declare_pipelines(&mut inventory);
         inventory
@@ -3857,6 +3884,14 @@ impl Scene {
         // rain stops at.
         let soaking = self.wet_characters_on.then_some(&mut self.soaking);
         let shelter = self.shelter.map();
+        // Their breath in the cold (M6 Y7), among the world's own effects while they play, the tier's nearest.
+        // In warmer air nobody is listed or stepped, and a breath comes back staggered as it started.
+        let breathes = self.world_effects_on && temperature.is_some_and(Temperature::is_cold);
+        if !breathes {
+            self.breathing.clear();
+        }
+        let breathing =
+            breathes.then_some((&mut self.breathing, &mut self.world_effects, breathers(self.tier)));
         #[cfg(feature = "samples")]
         let face_layout = self.face_layout;
         let (mut extract, time_of_day, rigs, characters, heads) = self
@@ -3878,7 +3913,11 @@ impl Scene {
             if let Some(soaking) = soaking.as_deref_mut() {
                 soaking.begin(packet.time_seconds);
             }
-            for (entity, character, transform, key, figure, near, ambient, levels) in &characters {
+            let mut breathing = breathing;
+            if let Some((breathing, ..)) = breathing.as_mut() {
+                breathing.begin(packet.time_seconds);
+            }
+            for (entity, character, transform, key, figure, near, ambient, levels, graph) in &characters {
                 let figure = figure.copied().unwrap_or(scene_figure);
                 let head = transform.0.transform_point3(character.head);
                 let mut lighting = frame.character_lighting(rigs.rig(character.rig), &camera, head);
@@ -3926,6 +3965,20 @@ impl Scene {
                     }
                     None => drive.weather,
                 };
+                // Its breath, from the middle of its head as its figure poses it, unless it has faded out, is
+                // something held (a blade's figure stands at its holder's head) or has fallen in a fight; its
+                // root's speed read on its own clock where a fight keeps one.
+                let owner = graph.and_then(GraphDriver::owner);
+                if let Some((breathing, ..)) = breathing.as_mut()
+                    && opacity > 0.0
+                    && !matches!(near, Some(NearFade::With(_)))
+                    && !owner.is_some_and(|(_, defeated)| defeated)
+                {
+                    let middle = transform.0.transform_point3(figure.head);
+                    let root = transform.0.w_axis.truncate();
+                    let clock = owner.map(|(ticks, _)| ticks / f64::from(TICK_HZ));
+                    breathing.list(entity, (middle, pose.forward, pose.up), (root, clock), camera.position);
+                }
                 let drive = MaterialDrive { binds: figure.binds, weather, ..drive };
                 packet.characters.push(CharacterInstance {
                     id: extract::instance_id(entity),
@@ -3939,11 +3992,14 @@ impl Scene {
             if let Some(soaking) = soaking {
                 soaking.end();
             }
+            if let Some((breathing, effects, most)) = breathing {
+                breathing.end(effects, temperature, most);
+            }
             // What fades with its holder takes the holder's opacity, once every holder's is known: the
             // query lists them in the same order again, so nothing is gathered.
             if matches!(fade, Fade::Proximity(_)) {
                 let listed = listed..packet.characters.len();
-                for (at, (.., near, _, _)) in listed.clone().zip(&characters) {
+                for (at, (.., near, _, _, _)) in listed.clone().zip(&characters) {
                     let Some(&NearFade::With(holder)) = near else { continue };
                     let holder = extract::instance_id(holder);
                     let held = packet.characters[listed.clone()].iter().find(|listed| listed.id == holder);
@@ -4239,6 +4295,9 @@ pub(crate) fn mesh_bounds(mesh: &ArchivedMesh) -> [[f32; 3]; 2] {
 mod ambient;
 pub use ambient::{AmbientCap, AmbientPerson, AmbientStats, ambient_cap};
 mod layout;
+// The characters' breath in the cold (M6 Y7).
+mod breath;
+pub use breath::{BreathStats, breathers};
 // The shelter about the camera (M6 W6).
 mod shelter;
 // The weather on the characters (M6 W9).
@@ -5556,6 +5615,33 @@ mod tests {
                 let again = frame(&mut scene, true);
                 assert_eq!((again.ragdolls, again.ragdolls_refused), (1, 0), "{tier:?}: room for the next");
             }
+        }
+
+        /// A fighter the fight says is down breathes no more in the cold (M6 Y7): it isn't listed, so it takes no
+        /// breather's slot (one character here: the slot left to the living follows from the listing, untested).
+        #[test]
+        fn a_fallen_fighter_breathes_no_more() {
+            let clip = clip().to_cooked().expect("cooked");
+            let clip = Clip::read(&clip).expect("clip");
+            let table = ClipTable::new(0, [(GRAPH_CLIP, Some(clip))].into_iter());
+            let mut scene = stage();
+            scene.play_graph(driver(&table), GraphShow::new(GraphScript::Stand));
+            let document = sapphire_world::weather::default_weather();
+            let blizzard = document.state("blizzard").expect("shipped");
+            scene.set_weather_plan(document, Some(WeatherPlan::always(blizzard)));
+            let breathing = |scene: &mut Scene| {
+                scene.frame_packet(1.0, Some((1920, 1080)), &mut ());
+                scene.end_frame();
+                scene.breath_stats().breathing
+            };
+            assert_eq!(breathing(&mut scene), 1, "before a fight says anything");
+            let character = scene.character;
+            let mut graph = scene.ecs.world_mut().get_mut::<GraphDriver>(character).expect("a graph");
+            graph.set_owner(60.0, false);
+            assert_eq!(breathing(&mut scene), 1, "standing");
+            let mut graph = scene.ecs.world_mut().get_mut::<GraphDriver>(character).expect("a graph");
+            graph.set_owner(61.0, true);
+            assert_eq!(breathing(&mut scene), 0, "fallen");
         }
 
         #[test]
@@ -6904,6 +6990,32 @@ mod tests {
         // Without a view there is no camera to resolve the rig for, and nothing draws.
         assert!(scene.frame_packet(1.0, None, &mut ()).characters.is_empty());
         scene.end_frame();
+    }
+
+    /// In a blizzard every character in reach breathes, and what one holds doesn't: a blade's figure stands at
+    /// its holder's head, and would puff beside them and take a tier's slot (M6 Y7).
+    #[test]
+    fn what_a_character_holds_never_breathes() {
+        let mut scene = Scene::with_character(MeshHandle::from_raw(0), BOUNDS, false);
+        let rig = CharacterLightRig { rig: LightRigId::DEFAULT, head: Figure::MANNEQUIN.head };
+        let character = scene.character;
+        let world = scene.ecs.world_mut();
+        let mesh = RenderMesh(MeshHandle::from_raw(1));
+        let other = world.spawn((mesh, RenderTransform(Mat4::from_translation(Vec3::X)), rig)).id();
+        world.spawn((mesh, RenderTransform::default(), rig, NearFade::With(character)));
+        world.spawn((mesh, RenderTransform(Mat4::from_translation(Vec3::X)), rig, NearFade::With(other)));
+        let breathing = |scene: &mut Scene| {
+            scene.frame_packet(1.0, Some((16, 9)), &mut ());
+            scene.end_frame();
+            scene.breath_stats().breathing
+        };
+        assert_eq!(breathing(&mut scene), 0, "nobody breathes in mild air");
+        let document = sapphire_world::weather::default_weather();
+        let blizzard = document.state("blizzard").expect("shipped");
+        scene.set_weather_plan(document, Some(WeatherPlan::always(blizzard)));
+        assert_eq!(breathing(&mut scene), 2, "the two bodies, and neither blade");
+        scene.set_cold_characters(false);
+        assert_eq!(breathing(&mut scene), 0);
     }
 
     /// A character's [`NearFade`] fades it from a wider capsule than its body, and what fades with a

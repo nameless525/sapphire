@@ -334,6 +334,10 @@ pub(crate) struct Counted {
     pub beams_drawn: u32,
     pub beam_passes: u32,
     pub moon_shafts: u32,
+    /// The characters' breath in the cold (M6 Y7, `Scene::breath_stats`): characters breathing, the tier's nearest
+    /// within 12 m, and their puffs playing among the world's effects.
+    pub characters_breathing: u32,
+    pub breath_puffs: u32,
     /// The water surface (M6 W3b, `RenderStats::water`): its draws from above and below, the main view's pixels
     /// the drawn bodies' bounds cover (an upper bound of what it shades), and its bodies' info textures' bytes.
     pub water_draws: u32,
@@ -437,6 +441,8 @@ impl Counted {
             world_effects_resident: world_effects.resident,
             world_effects_spawned: world_effects.spawned,
             world_effects_stopped: world_effects.stopped,
+            characters_breathing: scene.breath_stats().breathing,
+            breath_puffs: scene.breath_stats().puffs,
             fog_volumes_zone: u32::try_from(scene.zone_fog_volumes().len()).unwrap_or(u32::MAX),
             world_particles: world_effects.vfx.particles,
             world_stateless: world_effects.vfx.stateless,
@@ -836,7 +842,7 @@ const GROUPS: [&str; 24] = [
 /// the water's (M6 W3b, its waves M6 H1a, the sea's grid M6 H1b, running water M6 H3b), the foliage field's (M6 G2a)
 /// with the zone's cells on their way to it (M6 G2b) and its trees' casters (M6 G3), a zone's terrain's (M6 W13a),
 /// the fog's volumes (M6 V2) and eye adaptation's (M6 V4).
-pub(crate) static COUNT_ROWS: [CountRow; 300] = [
+pub(crate) static COUNT_ROWS: [CountRow; 302] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -1145,6 +1151,10 @@ pub(crate) static COUNT_ROWS: [CountRow; 300] = [
     row(EFFECTS, "beams drawn", |c| u64::from(c.beams_drawn)),
     row(EFFECTS, "beam passes", |c| u64::from(c.beam_passes)),
     row(EFFECTS, "moon shafts", |c| u64::from(c.moon_shafts)),
+    // The characters' breath in the cold (M6 Y7): those breathing and their puffs playing, which the
+    // `cold-characters` probe reads.
+    row(EFFECTS, "characters breathing", |c| u64::from(c.characters_breathing)),
+    row(EFFECTS, "breath puffs live", |c| u64::from(c.breath_puffs)),
     // The storm's sky (M6 Y4): the frames that drew its deck, the cells on its horizon and the sky's pipelines, which
     // the `storm-sky` probe reads.
     row(SKY, "storm deck", |c| u64::from(c.storm_deck)),

@@ -693,7 +693,8 @@ impl EffectLibrary {
     /// `charge_gather`; and events and sub-emitters (M6 N3), for `--vfx events`: `spark_burst` and `debris_splash`;
     /// and the weather's lightning (M6 W8b): `lightning_bolt`, which the world's effects spawn where a strike falls;
     /// and strips (M6 N6), for `--vfx ribbon-beam`: `energy_ribbon`, a swirl joined into a ribbon, and `arc_beam`, a
-    /// lightning arc to the point its owner sets.
+    /// lightning arc to the point its owner sets; and a character's breath in the cold (M6 Y7): `breath` and the
+    /// fainter `breath_faint`, which the world's effects spawn at a mouth.
     /// Their colors and curves are starting points for art direction.
     pub fn default_effects() -> Self {
         Self::from_ron(DEFAULT_EFFECTS).expect("the shipped effects are checked by this module's tests")
@@ -1387,7 +1388,9 @@ mod tests {
                 "ambient_cave_dust",
                 "ambient_diamond_dust",
                 "ambient_embers",
-                "ambient_shrine_sparks"
+                "ambient_shrine_sparks",
+                "breath",
+                "breath_faint"
             ]
         );
         let trail = library.find("sword_trail").and_then(|id| library.effect(id)).expect("its trail");

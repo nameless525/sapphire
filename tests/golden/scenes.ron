@@ -5089,7 +5089,7 @@
                 ticks: 90,
                 args: ["--zone", "proving_ground:-24,0,25,0", "--time-of-day", "13", "--tier", "desktop-high",
                        "--ao", "off", "--capture-frames", "32", "--weather-state", "snow", "--wet-characters", "off",
-                       "--precipitation-kinds", "rain-snow"],
+                       "--precipitation-kinds", "rain-snow", "--cold-characters", "off"],
                 ci_seconds: (lavapipe: 6.0, warp: 23.4),
             ),
             // The rain in the main pass, against its depth (Mobile-High's MSAA, no TAA): the same place and look,
@@ -5394,13 +5394,14 @@
                 ci_seconds: (lavapipe: 9.1, warp: 29.3),
             ),
             // `snow-shelter`'s frame with the weather on the character: snow's white settled over what faces the
-            // sky (her shoulders, her hair's crown), lit by the same split. Metal only.
+            // sky (her shoulders, her hair's crown), lit by the same split. Its snow is `Cold`, and it keeps her
+            // breath and frost off (`--cold-characters off`, M6 Y7), as W9 drew it; so does `snow-shelter`. Metal only.
             (
                 name: "snow-character-dusted",
                 ticks: 90,
                 args: ["--zone", "proving_ground:-24,0,25,0", "--time-of-day", "13", "--tier", "desktop-high",
                        "--ao", "off", "--capture-frames", "32", "--weather-state", "snow",
-                       "--precipitation-kinds", "rain-snow"],
+                       "--precipitation-kinds", "rain-snow", "--cold-characters", "off"],
                 ci_seconds: (lavapipe: 5.4, warp: 24.8),
             ),
             // Tree levels and canopy proxies (M6 G3): the field's stand with its trees cooked with levels

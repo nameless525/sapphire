@@ -330,6 +330,10 @@
 //!   a waterline, on by default (M6 W9). Off, every character dry, the frame before it exactly: older scenes whose
 //!   weather falls on a character pin it. The branch stays compiled in; `--measure-no-wet-characters` compiles it
 //!   out.
+//! - `--cold-characters on|off`: whether the cold shows on the characters, on by default (M6 Y7): in `Cold` and
+//!   `Freezing` air the nearest within 12 m breathe among the world's effects, and frost gathers on their dusting
+//!   under the open sky. Off, neither, the frame before it exactly: older scenes whose cold air holds a character
+//!   pin it, and the `cold-characters` probe's arm.
 //! - `--spring-turns <n>` (with `--clip` or `--graph`): the character takes its springs' turns among `n`, as a
 //!   party member off the field does (M5 C2), so a capture shows a waiting character's chains.
 //! - `--playable <name>` (with `--look-dev`): the character draws as the playable kind this build holds as

@@ -251,6 +251,10 @@ impl FightShow {
         }
         for fighter in gathered.drain(..) {
             let Gathered { index, mut driver, render, figure, rig, fits, cue, pace, fall, .. } = fighter;
+            // Its own clock and whether it's down, for its breath in the cold (M6 Y7).
+            if let Some((ticks, defeated)) = arena.presented(index, alpha) {
+                driver.bypass_change_detection().set_owner(ticks, defeated);
+            }
             if !fits {
                 continue;
             }

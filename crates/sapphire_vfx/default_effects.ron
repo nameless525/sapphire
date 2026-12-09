@@ -23,6 +23,8 @@
 //   effect is moved. The last three effects show them, for `--vfx forces`.
 // - A mesh layer's `fog` (M6 W8b): the share of the frame's fog that lies over it, 1 unless it says, written only
 //   where it isn't. The weather's lightning bolt (`lightning_bolt`, the `Bolt` shape) takes a sixth.
+// - `breath` and `breath_faint` (M6 Y7): a character's breath in freezing air and in the cold, which the stage
+//   spawns among the world's effects; stand-ins from the soft dot until N11's presets.
 (
     type: "sapphire::vfx::EffectLibrary",
     version: 5,
@@ -1053,6 +1055,58 @@
                         sim: Stateless,
                         wrap: Some((7.0, 2.5, 7.0)),
                         additive: 1.0,
+                    ),
+                ],
+            ),
+            (
+                // A character's breath in freezing air (M6 Y7), which the stage spawns among the world's effects at
+                // the mouth of each character near the camera, turned to the face (+Z out of the mouth), one a
+                // breath: a few soft dots blown forward that slow, swell, rise a little and thin out within two
+                // seconds, lit by the hour as the dust is, white a little blue, carried by the wind. A stand-in from
+                // the shipped soft dot until N11's breath replaces it.
+                name: "breath",
+                emitters: [
+                    (
+                        name: "puff",
+                        spawn: Burst(count: 7),
+                        source: Sphere(0.015),
+                        lifetime: (1.1, 1.7),
+                        motion: (speed: (0.35, 0.7), direction: (0.0, 0.0, 1.0), spread: 22.0, gravity: -0.06,
+                                 drag: 2.2),
+                        shape: SoftDot,
+                        facing: Camera(spin: (-0.4, 0.4)),
+                        light: Lit,
+                        additive: 0.0,
+                        soft: 0.08,
+                        size_scale: (0.8, 1.2),
+                        size: [(0.0, 0.025), (0.4, 0.09), (1.0, 0.16)],
+                        color: [(0.0, (0.92, 0.95, 1.0))],
+                        alpha: [(0.0, 0.0), (0.12, 0.5), (0.5, 0.28), (1.0, 0.0)],
+                        forces: [Wind(response: 0.5)],
+                    ),
+                ],
+            ),
+            (
+                // The same breath in the cold above freezing (M6 Y7): fewer dots, half as dense, gone sooner.
+                name: "breath_faint",
+                emitters: [
+                    (
+                        name: "puff",
+                        spawn: Burst(count: 5),
+                        source: Sphere(0.015),
+                        lifetime: (0.8, 1.2),
+                        motion: (speed: (0.3, 0.6), direction: (0.0, 0.0, 1.0), spread: 22.0, gravity: -0.05,
+                                 drag: 2.4),
+                        shape: SoftDot,
+                        facing: Camera(spin: (-0.4, 0.4)),
+                        light: Lit,
+                        additive: 0.0,
+                        soft: 0.08,
+                        size_scale: (0.8, 1.2),
+                        size: [(0.0, 0.02), (0.4, 0.07), (1.0, 0.12)],
+                        color: [(0.0, (0.92, 0.95, 1.0))],
+                        alpha: [(0.0, 0.0), (0.12, 0.25), (0.5, 0.14), (1.0, 0.0)],
+                        forces: [Wind(response: 0.5)],
                     ),
                 ],
             ),

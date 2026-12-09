@@ -1319,6 +1319,15 @@ impl ArenaActors {
         })
     }
 
+    /// `fighter`'s own clock's presented time, in ticks, `alpha` of the way from its last step to its latest, and
+    /// whether it's defeated (M6 Y7, the breath's): its clock runs at its own speed through another's slow motion.
+    pub(crate) fn presented(&self, fighter: usize, alpha: f32) -> Option<(f64, bool)> {
+        let view = self.seen.get(fighter)?.as_ref()?;
+        let alpha = if alpha >= 0.0 { f64::from(alpha.min(1.0)) } else { 0.0 };
+        let behind = (1.0 - alpha) * duration_ticks(view.clock_delta);
+        Some((time_ticks(view.clock_now) - behind, view.fighter.is_defeated()))
+    }
+
     /// The move's authored root at this render sample, independent of warp and actor collisions.
     pub(crate) fn authored_foot_motion(
         &self,

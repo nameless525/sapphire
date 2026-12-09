@@ -119,6 +119,9 @@ pub const SCATTER_EXTENSION: &str = "sscatter";
 
 /// The most kinds a document may hold.
 pub const MAX_KINDS: usize = 256;
+/// The most kinds a document may draw as impostors past their last level (M6 W16): spec §3.4's 6 impostor kinds
+/// a zone, whose atlases fill its memory row (64 MiB on the desktop cook, 16 on the phones').
+pub const MAX_IMPOSTOR_KINDS: usize = 6;
 /// The most layers, rules or grass rules a document may hold, each.
 pub const MAX_RULES: usize = 256;
 /// The most points an outline may hold.
@@ -195,6 +198,11 @@ pub struct FoliageKind {
     /// with nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trunk: Option<Trunk>,
+    /// Whether it's drawn as an impostor past its last level (M6 W16): a tree's alone, opted in, since a zone
+    /// holds at most [`MAX_IMPOSTOR_KINDS`]. The cook bakes it an atlas; a tree without one draws its coarsest
+    /// level out to the field's radius.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub impostor: bool,
 }
 
 /// A tree's trunk as the simulation meets it: an upright capsule of `radius`, reaching `height` metres over its
@@ -539,6 +547,7 @@ impl FoliageDocument {
                 ZoneError::invalid(format!("kinds[{index}].trunk.{field}"), problem)
             })?;
         }
+        self.check_impostors()?;
         check_names("layers", self.layers.iter().map(|layer| layer.name.as_str()))?;
         for (index, layer) in self.layers.iter().enumerate() {
             check_layer(layer).map_err(|(field, problem)| {
@@ -784,10 +793,12 @@ impl FoliageDocument {
         named.flatten().collect()
     }
 
-    /// Its kinds, cooked: what a renderer loads beside a zone's scatter sets, and the document itself where it
-    /// has grass, which the run time places (M6 W15a).
+    /// Its kinds, cooked as the document whose sidecar's ID is `id`: what a renderer loads beside a zone's
+    /// scatter sets, and the document itself where it has grass, which the run time places (M6 W15a). Each kind
+    /// with `impostor` names its impostor atlas ([`ImpostorAtlas::of`]), which the cook bakes beside the
+    /// document (M6 W16).
     #[must_use]
-    pub fn cook(&self) -> Foliage {
+    pub fn cook(&self, id: AssetId) -> Foliage {
         let kinds = self
             .kinds
             .iter()
@@ -796,6 +807,7 @@ impl FoliageDocument {
                 name: kind.name.clone(),
                 model: kind.model,
                 grass: self.grass.iter().any(|grass| grass.kind == kind.name),
+                impostor: kind.impostor.then(|| ImpostorAtlas::of(id, &kind.name)),
             })
             .collect();
         let grass = if self.grass.is_empty() {
@@ -804,6 +816,31 @@ impl FoliageDocument {
             sapphire_serialize::to_ron(self).expect("a foliage document writes")
         };
         Foliage { kinds, grass }
+    }
+
+    /// The names of the kinds that ask for an impostor atlas, in order (M6 W16): trees alone, at most
+    /// [`MAX_IMPOSTOR_KINDS`] once checked.
+    pub fn impostor_kinds(&self) -> impl Iterator<Item = &str> {
+        self.kinds.iter().filter(|kind| kind.impostor).map(|kind| kind.name.as_str())
+    }
+
+    /// Refuses an impostor on a kind that isn't a tree, and more than [`MAX_IMPOSTOR_KINDS`] (spec §3.4).
+    fn check_impostors(&self) -> Result<(), ZoneError> {
+        if let Some(index) =
+            self.kinds.iter().position(|kind| kind.impostor && !matches!(kind.model, FoliageModel::Tree(_)))
+        {
+            let problem = "only a tree is drawn as an impostor: ground cover never reaches the far field";
+            return Err(ZoneError::invalid(format!("kinds[{index}].impostor"), problem));
+        }
+        let count = self.impostor_kinds().count();
+        if count > MAX_IMPOSTOR_KINDS {
+            let problem = format!(
+                "{count} kinds ask for an impostor, more than the {MAX_IMPOSTOR_KINDS} a zone holds (spec §3.4): \
+                 keep it to the kinds seen most at a distance, and the rest draw their coarsest level"
+            );
+            return Err(ZoneError::invalid("kinds", problem));
+        }
+        Ok(())
     }
 }
 
@@ -851,8 +888,9 @@ pub struct Foliage {
 }
 
 impl Versioned for Foliage {
-    /// 1: M6 G1a. 2: a kind's `grass` (M6 G2b). 3: the document for its grass (M6 W15a).
-    const VERSION: u32 = 3;
+    /// 1: M6 G1a. 2: a kind's `grass` (M6 G2b). 3: the document for its grass (M6 W15a). 4: a tree kind's
+    /// `impostor` (M6 W16).
+    const VERSION: u32 = 4;
 }
 
 /// A kind, cooked: see [`FoliageKind`].
@@ -865,6 +903,46 @@ pub struct CookedFoliageKind {
     pub model: FoliageModel,
     /// A grass rule places it (M6 G2b): it casts no shadow, and the field places its chunks a few a frame.
     pub grass: bool,
+    /// A tree's impostor atlas (M6 W16), which the field draws in its coarsest level's place: every tree
+    /// kind has one, cover none.
+    pub impostor: Option<ImpostorAtlas>,
+}
+
+/// A tree kind's impostor atlas (M6 W16): two textures of 12 × 12 views of its LOD0, baked by the cook
+/// beside its foliage document (`sapphire_pipeline::bake::foliage::impostor`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+#[rkyv(derive(Debug))]
+pub struct ImpostorAtlas {
+    /// Its albedo with coverage (sRGB colour).
+    pub albedo: AssetId,
+    /// Its surface: the volume normal packed octahedrally, the occlusion and the depth (linear).
+    pub surface: AssetId,
+}
+
+impl ImpostorAtlas {
+    /// The atlas of kind `kind` of the foliage document whose sidecar's ID is `document`: its sub-assets
+    /// [`impostor_part`]`(kind, "albedo")` and `(kind, "surface")`.
+    #[must_use]
+    pub fn of(document: AssetId, kind: &str) -> Self {
+        Self {
+            albedo: document.sub_asset(&impostor_part(kind, "albedo")),
+            surface: document.sub_asset(&impostor_part(kind, "surface")),
+        }
+    }
+}
+
+impl ArchivedImpostorAtlas {
+    #[must_use]
+    pub fn to_native(&self) -> ImpostorAtlas {
+        ImpostorAtlas { albedo: self.albedo, surface: self.surface }
+    }
+}
+
+/// The part one map of a kind's impostor atlas is among its foliage document's sub-assets:
+/// `impostor/<kind>/<map>`. Never changed: its ID is derived from it.
+#[must_use]
+pub fn impostor_part(kind: &str, map: &str) -> String {
+    format!("impostor/{kind}/{map}")
 }
 
 impl Foliage {
@@ -894,6 +972,14 @@ impl ArchivedFoliage {
     #[must_use]
     pub fn meshes(&self) -> Vec<AssetId> {
         self.kinds.iter().map(|kind| kind.model.to_native().mesh()).collect()
+    }
+
+    /// Every impostor atlas's textures (M6 W16), albedo then surface, kind by kind: what ships beside them.
+    #[must_use]
+    pub fn impostor_textures(&self) -> Vec<AssetId> {
+        let atlases =
+            self.kinds.iter().filter_map(|kind| kind.impostor.as_ref().map(|atlas| atlas.to_native()));
+        atlases.flat_map(|atlas| [atlas.albedo, atlas.surface]).collect()
     }
 
     /// Checks everything a reader leans on, whatever wrote these bytes: at most [`MAX_KINDS`], each named, its

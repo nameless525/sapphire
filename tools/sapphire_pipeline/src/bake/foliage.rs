@@ -71,6 +71,7 @@ use serde::{Deserialize, Serialize};
 use super::weld;
 use crate::mesh::ImportedMesh;
 
+pub mod impostor;
 mod levels;
 
 /// The most clumps [`NormalTransfer::Clumps`] and [`NormalTransfer::Hull`] fit.

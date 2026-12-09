@@ -1,0 +1,285 @@
+//! A tree's impostor atlas (M6 W16): the far layer's picture of a tree kind, baked from its LOD0 by the
+//! cooker's ray caster (`probes::bvh`), not a rasterizer.
+//!
+//! - **Views:** [`VIEWS`] × [`VIEWS`] directions over the upper hemisphere, laid out hemi-octahedrally
+//!   (Cigolle et al., "A Survey of Efficient Representations for Independent Unit Vectors", 2014, with +Y
+//!   up): view `(i, j)` is the direction [`view_direction`] decodes at its cell's centre, and the atlas's
+//!   cell `(i, j)` (column, row) holds the tree seen from there, orthographically, along `-direction`.
+//! - **The frame:** every view looks at the sphere around the mesh's bounds ([`Frame`], the renderer's
+//!   `Sphere::around` of the same box), its cell spanning the sphere's diameter, so the field's card is
+//!   that sphere's square, whatever the view. Its screen axes are [`view_basis`]'s: right is level, up
+//!   follows.
+//! - **Two maps a view:** the albedo with coverage (the leaves' base colour × their map × the colour
+//!   gradient at the hit, alpha 1 where a ray hit and 0 where it passed), and the surface: the hit's
+//!   volume normal in object space, octahedrally packed into red and green, its occlusion (vertex AO ×
+//!   the canopy's) in blue, and its depth in alpha, 0.5 on the frame's centre plane, 1 at the sphere's
+//!   near side. A ray passes where a card is cut out, as the renderer's alpha test cuts it.
+//! - **Edges:** a texel no ray hit takes its hit neighbours' colour and surface over [`DILATE`] steps
+//!   (its coverage stays 0), so the maps' filtering and mips don't darken a crown's rim.
+//!
+//! One ray a texel, through its centre. Every step is `+ − × ÷ sqrt` in a fixed order on `f32`, and the
+//! ray caster's hits are the same on every target, so an atlas is the same bytes on every machine; rows
+//! are cast on several threads, each texel on its own.
+
+use glam::{Vec2, Vec3, Vec4};
+
+use crate::probes::bvh::{Bvh, Hit};
+
+/// Views a side: 12 × 12 over the hemisphere.
+pub const VIEWS: u32 = 12;
+
+/// Steps of dilation into the texels no ray hit.
+pub const DILATE: u32 = 4;
+
+/// One triangle of the mesh in object space, counter-clockwise from the side it faces, with its corners'
+/// volume normals, texture coordinates, vertex AO and gradient coordinate.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ImpostorTriangle {
+    pub positions: [Vec3; 3],
+    pub normals: [Vec3; 3],
+    pub uvs: [Vec2; 3],
+    /// x: vertex AO (its colour's red); y: the gradient coordinate (`FoliageVertex::gradient`).
+    pub shape: [Vec2; 3],
+    /// Index into [`ImpostorScene::materials`].
+    pub material: u32,
+}
+
+/// A foliage material as the atlas sees it: what `foliage.wgsl`'s albedo and occlusion read.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ImpostorMaterial {
+    /// Linear RGBA, as authored.
+    pub base_color: Vec4,
+    /// The colour gradient's root (rgb) and canopy occlusion (a), and its tip.
+    pub gradient_root: Vec4,
+    pub gradient_tip: Vec3,
+    /// Its base colour map, if any: linear RGB and alpha, read at the nearest texel, repeating.
+    pub map: Option<ImpostorMap>,
+    /// Coverage under this is cut out; 0 is opaque.
+    pub alpha_cutoff: f32,
+}
+
+/// A base colour map's texels: linear RGB and alpha, row by row from the top.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ImpostorMap {
+    pub width: u32,
+    pub height: u32,
+    pub texels: Vec<[f32; 4]>,
+}
+
+impl ImpostorMap {
+    /// The texel nearest `uv`, repeating.
+    fn at(&self, uv: Vec2) -> Vec4 {
+        let texel = |coordinate: f32, size: u32| {
+            (((coordinate - coordinate.floor()) * size as f32) as u32).min(size.saturating_sub(1))
+        };
+        let (x, y) = (texel(uv.x, self.width), texel(uv.y, self.height));
+        self.texels.get((y * self.width + x) as usize).map_or(Vec4::ONE, |&texel| Vec4::from(texel))
+    }
+}
+
+/// What an atlas is baked from.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ImpostorScene {
+    pub triangles: Vec<ImpostorTriangle>,
+    pub materials: Vec<ImpostorMaterial>,
+}
+
+/// The sphere every view frames: around the mesh's bounds, as the renderer's `Sphere::around` makes it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Frame {
+    pub center: Vec3,
+    pub radius: f32,
+}
+
+impl Frame {
+    /// The sphere around the box `min`..`max`.
+    pub fn around(min: Vec3, max: Vec3) -> Self {
+        let half = (max - min) * 0.5;
+        Self { center: (min + max) * 0.5, radius: half.dot(half).sqrt() }
+    }
+}
+
+/// A baked atlas: `size` × `size` texels of each map, row by row from the top, linear.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Atlas {
+    pub size: u32,
+    pub albedo: Vec<[f32; 4]>,
+    pub surface: Vec<[f32; 4]>,
+}
+
+/// Texels a view's cell spans in an atlas of `size`: the largest whole share, the atlas's last few
+/// texels unused.
+pub fn cell_size(size: u32) -> u32 {
+    size / VIEWS
+}
+
+/// The direction (toward the viewer) the hemi-octahedral point `p` in `[-1, 1]²` decodes to.
+pub fn hemi_octahedral(p: Vec2) -> Vec3 {
+    let (x, z) = ((p.x + p.y) * 0.5, (p.x - p.y) * 0.5);
+    let direction = Vec3::new(x, 1.0 - x.abs() - z.abs(), z);
+    direction / direction.dot(direction).sqrt()
+}
+
+/// View `(i, j)`'s direction: its cell's centre, decoded.
+pub fn view_direction(i: u32, j: u32) -> Vec3 {
+    let at = |index: u32| (index as f32 + 0.5) / VIEWS as f32 * 2.0 - 1.0;
+    hemi_octahedral(Vec2::new(at(i), at(j)))
+}
+
+/// A view along `-direction`'s screen axes: right, level (`+Y × direction`), and up.
+pub fn view_basis(direction: Vec3) -> (Vec3, Vec3) {
+    let level = (direction.x * direction.x + direction.z * direction.z).sqrt();
+    let right =
+        if level < 1e-4 { Vec3::X } else { Vec3::new(direction.z / level, 0.0, -direction.x / level) };
+    (right, direction.cross(right))
+}
+
+/// `n` (unit) packed octahedrally into `[0, 1]²`, folded over its −Z half.
+pub fn octahedral(n: Vec3) -> Vec2 {
+    let p = Vec2::new(n.x, n.y) / (n.x.abs() + n.y.abs() + n.z.abs());
+    let p =
+        if n.z < 0.0 { Vec2::new((1.0 - p.y.abs()) * sign(p.x), (1.0 - p.x.abs()) * sign(p.y)) } else { p };
+    p * 0.5 + Vec2::splat(0.5)
+}
+
+fn sign(value: f32) -> f32 {
+    if value < 0.0 { -1.0 } else { 1.0 }
+}
+
+/// What a ray from the viewer's side of view `direction` meets of `scene` at the cell point `(s, t)` in
+/// `[-1, 1]²` (right, up) of `frame`: `None` where it passes every covered point.
+fn cast(bvh: &Bvh, scene: &ImpostorScene, frame: Frame, direction: Vec3, s: f32, t: f32) -> Option<Texel> {
+    let (right, up) = view_basis(direction);
+    let r = frame.radius;
+    let origin = frame.center + direction * (2.0 * r) + right * (s * r) + up * (t * r);
+    let accept = |hit: &Hit| {
+        let triangle = &scene.triangles[hit.triangle as usize];
+        let material = &scene.materials[triangle.material as usize];
+        material.alpha_cutoff <= 0.0 || coverage(triangle, material, hit) >= material.alpha_cutoff
+    };
+    let hit = bvh.closest(origin, -direction, 4.0 * r, &accept)?;
+    let triangle = &scene.triangles[hit.triangle as usize];
+    let material = &scene.materials[triangle.material as usize];
+    let w = [1.0 - hit.u - hit.v, hit.u, hit.v];
+    let blend3 = |corners: [Vec3; 3]| corners[0] * w[0] + corners[1] * w[1] + corners[2] * w[2];
+    let blend2 = |corners: [Vec2; 3]| corners[0] * w[0] + corners[1] * w[1] + corners[2] * w[2];
+    let uv = blend2(triangle.uvs);
+    let shape = blend2(triangle.shape);
+    let map = material.map.as_ref().map_or(Vec4::ONE, |map| map.at(uv));
+    let gradient = shape.y.clamp(0.0, 1.0);
+    let root = material.gradient_root;
+    let tint = root.truncate() + (material.gradient_tip - root.truncate()) * gradient;
+    let albedo = material.base_color.truncate() * map.truncate() * tint;
+    let normal = blend3(triangle.normals);
+    let length = normal.dot(normal).sqrt();
+    let normal = if length > 0.0 { normal / length } else { direction };
+    // The canopy's occlusion as `foliage.wgsl` takes it: `mix(1 - root.a, 1, gradient)`, times vertex AO.
+    let occlusion = shape.x.clamp(0.0, 1.0) * (1.0 - root.w + root.w * gradient);
+    let depth = (0.5 + (2.0 * r - hit.t) / (2.0 * r)).clamp(0.0, 1.0);
+    let packed = octahedral(normal);
+    Some(Texel {
+        albedo: [albedo.x, albedo.y, albedo.z, 1.0],
+        surface: [packed.x, packed.y, occlusion, depth],
+    })
+}
+
+/// A cut-out material's coverage at `hit`.
+fn coverage(triangle: &ImpostorTriangle, material: &ImpostorMaterial, hit: &Hit) -> f32 {
+    let w0 = 1.0 - hit.u - hit.v;
+    let uv = triangle.uvs[0] * w0 + triangle.uvs[1] * hit.u + triangle.uvs[2] * hit.v;
+    let map = material.map.as_ref().map_or(1.0, |map| map.at(uv).w);
+    material.base_color.w * map
+}
+
+/// One texel of both maps.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Texel {
+    albedo: [f32; 4],
+    surface: [f32; 4],
+}
+
+/// What a texel no ray hit holds before dilation: no colour, no coverage, the normal toward +Z and the
+/// centre plane's depth.
+const MISS: Texel = Texel { albedo: [0.0; 4], surface: [0.5, 0.5, 1.0, 0.5] };
+
+/// Bakes `scene`'s atlas of `size` texels a side, framing `frame` (see the [module docs](self)).
+pub fn bake(scene: &ImpostorScene, frame: Frame, size: u32) -> Atlas {
+    let corners = scene.triangles.iter().map(|triangle| triangle.positions).collect();
+    let bvh = Bvh::new(corners);
+    let cell = cell_size(size);
+    let texels = (size * size) as usize;
+    let mut hits: Vec<Option<Texel>> = vec![None; texels];
+    let threads = std::thread::available_parallelism().map_or(1, usize::from).min(16);
+    let rows_each = (size as usize).div_ceil(threads).max(1);
+    std::thread::scope(|scope| {
+        for (band, rows) in hits.chunks_mut(rows_each * size as usize).enumerate() {
+            let bvh = &bvh;
+            scope.spawn(move || {
+                for (offset, texel) in rows.iter_mut().enumerate() {
+                    let index = band * rows_each * size as usize + offset;
+                    let (x, y) = ((index % size as usize) as u32, (index / size as usize) as u32);
+                    let (i, j) = (x / cell, y / cell);
+                    if i >= VIEWS || j >= VIEWS {
+                        continue;
+                    }
+                    let s = ((x - i * cell) as f32 + 0.5) / cell as f32 * 2.0 - 1.0;
+                    let t = 1.0 - ((y - j * cell) as f32 + 0.5) / cell as f32 * 2.0;
+                    *texel = cast(bvh, scene, frame, view_direction(i, j), s, t);
+                }
+            });
+        }
+    });
+    let filled = dilate(&hits, size, cell);
+    Atlas {
+        size,
+        albedo: filled.iter().map(|texel| texel.albedo).collect(),
+        surface: filled.iter().map(|texel| texel.surface).collect(),
+    }
+}
+
+/// The hits, each texel no ray hit taking the mean colour and surface of its hit neighbours within its
+/// cell over [`DILATE`] steps (its coverage 0), or [`MISS`].
+fn dilate(hits: &[Option<Texel>], size: u32, cell: u32) -> Vec<Texel> {
+    let mut filled: Vec<Option<Texel>> = hits.to_vec();
+    for _ in 0..DILATE {
+        let before = filled.clone();
+        for y in 0..size {
+            for x in 0..size {
+                let index = (y * size + x) as usize;
+                if before[index].is_some() || x / cell >= VIEWS || y / cell >= VIEWS {
+                    continue;
+                }
+                let (mut albedo, mut surface, mut count) = ([0.0f32; 4], [0.0f32; 4], 0u32);
+                for (dx, dy) in [(-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)] {
+                    let (nx, ny) = (x as i64 + dx, y as i64 + dy);
+                    if nx < 0 || ny < 0 || nx >= i64::from(size) || ny >= i64::from(size) {
+                        continue;
+                    }
+                    let (nx, ny) = (nx as u32, ny as u32);
+                    // Within the same view's cell, so no view bleeds into its neighbour.
+                    if nx / cell != x / cell || ny / cell != y / cell {
+                        continue;
+                    }
+                    if let Some(texel) = before[(ny * size + nx) as usize] {
+                        for c in 0..4 {
+                            albedo[c] += texel.albedo[c];
+                            surface[c] += texel.surface[c];
+                        }
+                        count += 1;
+                    }
+                }
+                if count > 0 {
+                    let n = count as f32;
+                    filled[index] = Some(Texel {
+                        albedo: [albedo[0] / n, albedo[1] / n, albedo[2] / n, 0.0],
+                        surface: [surface[0] / n, surface[1] / n, surface[2] / n, surface[3] / n],
+                    });
+                }
+            }
+        }
+    }
+    filled.into_iter().map(|texel| texel.unwrap_or(MISS)).collect()
+}
+
+#[cfg(test)]
+mod tests;

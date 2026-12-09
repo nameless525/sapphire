@@ -246,8 +246,14 @@ fn the_groves_sets_are_the_same_bytes_on_every_architecture() {
 #[test]
 fn a_document_the_cook_cant_place_is_refused_by_its_field() {
     type Break = fn(&mut FoliageDocument);
-    let cases: [(&str, Break); 25] = [
+    let cases: [(&str, Break); 27] = [
         ("kinds[1].name", |f| f.kinds[1].name = "oak".to_owned()),
+        // An impostor is a tree's alone, and a zone holds at most six (M6 W16, spec §3.4).
+        ("kinds[1].impostor", |f| f.kinds[1].impostor = true),
+        ("kinds", |f| {
+            let oak = f.kinds[0].clone();
+            f.kinds.extend((0..6).map(|index| FoliageKind { name: format!("elm{index}"), ..oak.clone() }));
+        }),
         ("kinds[1].trunk", |f| f.kinds[1].trunk = Some(Trunk { radius: 0.2, height: 1.0 })),
         ("kinds[0].trunk.radius", |f| f.kinds[0].trunk = Some(Trunk { radius: 0.01, height: 3.0 })),
         ("kinds[0].trunk.height", |f| f.kinds[0].trunk = Some(Trunk { radius: 0.5, height: 0.8 })),
@@ -434,7 +440,19 @@ fn a_rule_keeps_off_a_spline_a_placement_and_water() {
 
 #[test]
 fn cooked_kinds_read_back_and_refuse_what_the_document_would() {
-    let cooked = grove().cook();
+    let id = AssetId::from_bytes([0x30; 16]);
+    let cooked = grove().cook(id);
+    // A kind opted in (the grove's one tree) names its impostor atlas's two maps, sub-assets of the document
+    // (M6 W16); cover names none.
+    for (kind, source) in cooked.kinds.iter().zip(&grove().kinds) {
+        assert_eq!(
+            kind.impostor,
+            source.impostor.then(|| ImpostorAtlas::of(id, &kind.name)),
+            "{}",
+            kind.name
+        );
+    }
+    assert!(cooked.kinds.iter().any(|kind| kind.impostor.is_some()));
     let bytes = cooked.to_cooked().expect("writes");
     let read = Foliage::read(&bytes).expect("reads");
     assert_eq!(read.meshes(), grove().kinds.iter().map(|kind| kind.model.mesh()).collect::<Vec<_>>());

@@ -86,7 +86,14 @@ pub fn document(nature: &BenchNature, scale: NatureScale) -> FoliageDocument {
     for (index, (species, age)) in tree_kinds.iter().enumerate() {
         let name = tree_names[index].clone();
         let mesh = asset_id(trees::PART, &format!("{species}/{species}_{age}.glb"));
-        kinds.push(FoliageKind { name: name.clone(), model: FoliageModel::Tree(mesh), trunk: None });
+        let impostor =
+            nature.trees.iter().any(|kind| kind.species == *species && kind.impostors.contains(age));
+        kinds.push(FoliageKind {
+            name: name.clone(),
+            model: FoliageModel::Tree(mesh),
+            trunk: None,
+            impostor,
+        });
         rules.push(FoliageRule {
             name: name.clone(),
             kind: name,
@@ -107,7 +114,12 @@ pub fn document(nature: &BenchNature, scale: NatureScale) -> FoliageDocument {
     for (species, variant, per_100m2, spacing) in COVER {
         let name = format!("{species}_{variant}");
         let mesh = asset_id(cover::PART, &format!("{species}/{species}_{variant}.glb"));
-        kinds.push(FoliageKind { name: name.clone(), model: FoliageModel::Cover(mesh), trunk: None });
+        kinds.push(FoliageKind {
+            name: name.clone(),
+            model: FoliageModel::Cover(mesh),
+            trunk: None,
+            impostor: false,
+        });
         rules.push(FoliageRule {
             name: name.clone(),
             kind: name,
@@ -127,7 +139,12 @@ pub fn document(nature: &BenchNature, scale: NatureScale) -> FoliageDocument {
         .map(|(species, per_m2)| {
             let name = format!("{species}_clump");
             let mesh = asset_id(cover::PART, &format!("{species}/{name}.glb"));
-            kinds.push(FoliageKind { name: name.clone(), model: FoliageModel::Cover(mesh), trunk: None });
+            kinds.push(FoliageKind {
+                name: name.clone(),
+                model: FoliageModel::Cover(mesh),
+                trunk: None,
+                impostor: false,
+            });
             GrassRule {
                 name: name.clone(),
                 kind: name,

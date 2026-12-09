@@ -525,7 +525,7 @@ fn foliage_kinds(root: AssetId) -> Vec<PackAsset> {
         ));
         let model = if kind == 0 { FoliageModel::Tree(mesh_id) } else { FoliageModel::Cover(mesh_id) };
         let id = sapphire_core::Name::new(name).as_u64();
-        kinds.push(CookedFoliageKind { id, name: name.into(), model, grass: kind == 1 });
+        kinds.push(CookedFoliageKind { id, name: name.into(), model, grass: kind == 1, impostor: None });
     }
     let foliage = Foliage { kinds, grass: String::new() }.to_cooked().expect("a synthetic foliage writes");
     assets.push(asset(root.sub_asset("foliage"), AssetKind::Foliage, &foliage));

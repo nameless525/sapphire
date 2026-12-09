@@ -83,13 +83,13 @@
 //! one's sRGB, whichever class it is.
 
 pub mod bake;
-mod bvh;
+pub(crate) mod bvh;
 #[cfg(test)]
 mod tests;
 
 use std::path::{Path, PathBuf};
 
-use glam::{Quat, Vec2, Vec3};
+use glam::{Quat, Vec2, Vec3, Vec4};
 use sapphire_assets::AssetId;
 use sapphire_assets::material::{AnyMaterialDocument, FoliageMaterial, MaterialFamily};
 use sapphire_assets::mesh::{Mesh, SlotMaterial};
@@ -100,6 +100,7 @@ use sapphire_serialize::DocumentError;
 use sapphire_tod::TodTimeline;
 use serde::{Deserialize, Serialize};
 
+use crate::bake::foliage::impostor::{Frame, ImpostorMap, ImpostorMaterial, ImpostorScene, ImpostorTriangle};
 use crate::cache::{CacheKey, Dependency, Stage};
 use crate::cook::Cook;
 use crate::meta::ImportSettings;
@@ -269,6 +270,22 @@ pub fn mesh_dependencies<'a>(
     }
     dependencies.sort_by(|a, b| format!("{a:?}").cmp(&format!("{b:?}")));
     dependencies.dedup();
+    Ok(dependencies)
+}
+
+/// What a tree's impostor atlas reads (M6 W16): its mesh and every material its slots name, by their keys
+/// (a material's holds its textures'). Checks that the mesh is one of the tree's, cooked.
+pub(crate) fn impostor_dependencies<'a>(
+    mesh: AssetId,
+    input: impl Fn(AssetId) -> Option<ProbeInput<'a>>,
+) -> Result<Vec<Dependency>, ProbeCookError> {
+    let (path, key) = cooked_mesh(mesh, &input)?;
+    let mut dependencies = vec![Dependency::Asset { id: mesh, key }];
+    for id in material_ids(&read_mesh(path)?) {
+        if let Some((_, key)) = input(id).and_then(|material| material.cooked) {
+            dependencies.push(Dependency::Asset { id, key });
+        }
+    }
     Ok(dependencies)
 }
 
@@ -566,6 +583,87 @@ fn foliage_material<'a>(
     let albedo = map.mean(|texel| coverage[texel] >= material.alpha_cutoff);
     let cutout = Cutout { width: map.width, height: map.height, coverage, cutoff: material.alpha_cutoff };
     Ok(Some((lit(albedo), Some(cutout))))
+}
+
+/// A cooked mesh's LOD0 as a tree's impostor atlas sees it (M6 W16, `bake::foliage::impostor`): its triangles
+/// in object space with their volume normals, texture coordinates, vertex AO and gradient coordinates, the
+/// frame around its bounds, and each foliage material its slots name, cut out where its cards are clear.
+/// Slots of other families, or that nothing reads, draw nothing in an impostor.
+pub(crate) fn impostor_scene<'a>(
+    mesh: AssetId,
+    input: &impl Fn(AssetId) -> Option<ProbeInput<'a>>,
+) -> Result<(ImpostorScene, Frame), ProbeCookError> {
+    let (path, _) = cooked_mesh(mesh, input)?;
+    let mesh = read_mesh(path)?;
+    let mut scene = ImpostorScene::default();
+    let mut slots = Vec::with_capacity(mesh.materials.len());
+    for slot in &mesh.materials {
+        let material = match slot.material {
+            SlotMaterial::Asset(id) => impostor_material(id, input)?,
+            SlotMaterial::Embedded(_) => None,
+        };
+        slots.push(material.map(|material| {
+            scene.materials.push(material);
+            (scene.materials.len() - 1) as u32
+        }));
+    }
+    let vertices: Vec<_> = (0..mesh.streams.len())
+        .filter_map(|index| Some((mesh.streams.vertex(index)?, mesh.streams.foliage_vertex(index))))
+        .map(|(vertex, foliage)| {
+            let gradient = foliage.map_or(0.0, |foliage| foliage.gradient);
+            let ao = f32::from(vertex.color[0]) / 255.0;
+            (
+                Vec3::from(vertex.position),
+                Vec3::from(vertex.normal),
+                Vec2::from(vertex.uv),
+                Vec2::new(ao, gradient),
+            )
+        })
+        .collect();
+    for submesh in &mesh.lods[0].submeshes {
+        let Some(&Some(material)) = slots.get(submesh.material as usize) else { continue };
+        let range = submesh.first_index as usize..(submesh.first_index + submesh.index_count) as usize;
+        for triangle in mesh.indices[range].as_chunks::<3>().0 {
+            let corners = triangle.map(|corner| vertices[corner as usize]);
+            scene.triangles.push(ImpostorTriangle {
+                positions: corners.map(|(position, ..)| position),
+                normals: corners.map(|(_, normal, ..)| normal),
+                uvs: corners.map(|(_, _, uv, _)| uv),
+                shape: corners.map(|(.., shape)| shape),
+                material,
+            });
+        }
+    }
+    let bounds = mesh.streams.bounds;
+    Ok((scene, Frame::around(Vec3::from(bounds.min), Vec3::from(bounds.max))))
+}
+
+/// A foliage material as an impostor's atlas reads it (M6 W16), with its base color map's texels where it has
+/// one that is an image source; `None` for a material of another family, or one the input doesn't have.
+fn impostor_material<'a>(
+    id: AssetId,
+    input: &impl Fn(AssetId) -> Option<ProbeInput<'a>>,
+) -> Result<Option<ImpostorMaterial>, ProbeCookError> {
+    let Some(source) = input(id).map(|input| input.source) else { return Ok(None) };
+    let bytes = std::fs::read(source)
+        .map_err(|error| ProbeCookError::Read { path: source.to_owned(), source: error })?;
+    let text = String::from_utf8_lossy(&bytes);
+    let document = AnyMaterialDocument::from_ron(&text)
+        .map_err(|error| ProbeCookError::Material { path: source.to_owned(), source: Box::new(error) })?;
+    let AnyMaterialDocument::Foliage(material) = document else { return Ok(None) };
+    let map = color_map(material.base_color_map, input)?.map(|map| ImpostorMap {
+        width: map.width,
+        height: map.height,
+        texels: map.color.iter().zip(&map.alpha).map(|(&[r, g, b], &a)| [r, g, b, a]).collect(),
+    });
+    let [r, g, b] = material.gradient.root;
+    Ok(Some(ImpostorMaterial {
+        base_color: Vec4::from(material.base_color),
+        gradient_root: Vec4::new(r, g, b, material.canopy_occlusion),
+        gradient_tip: Vec3::from(material.gradient.tip),
+        map,
+        alpha_cutoff: material.alpha_cutoff,
+    }))
 }
 
 /// A color map's texels as the bake reads them: linear color, and alpha.

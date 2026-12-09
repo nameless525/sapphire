@@ -5,7 +5,7 @@
     version: 2,
     data: (
         kinds: [
-            (name: "oak", model: Tree("2b0f0d43-6d4e-4b59-9b1f-5f3c6f0b8e21")),
+            (name: "oak", model: Tree("2b0f0d43-6d4e-4b59-9b1f-5f3c6f0b8e21"), impostor: true),
             (name: "fern", model: Cover("8f5a7c1e-0c3d-4e1b-a2f6-3d9e4b7c5a10")),
             (name: "clump", model: Cover("4d2c6b8a-1e3f-4a5b-9c7d-0e1f2a3b4c5d")),
         ],

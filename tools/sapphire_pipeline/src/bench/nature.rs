@@ -231,6 +231,9 @@ pub struct Area {
 pub struct TreeKind {
     pub species: String,
     pub ages: Vec<String>,
+    /// Those of `ages` drawn as impostors past the last level (M6 W16): six at most over the zone's trees.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub impostors: Vec<String>,
 }
 
 /// The grass tuft: blades in a disc, and where tufts stand.

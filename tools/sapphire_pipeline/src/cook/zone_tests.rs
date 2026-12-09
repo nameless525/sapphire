@@ -2347,9 +2347,19 @@ fn a_zones_foliage_cooks_to_a_set_a_cell_that_ships_with_it() {
     let kinds = read_aligned(&by_id(&report, FOLIAGE).output);
     assert!(by_id(&report, FOLIAGE).output.ends_with("grove.sfoliage"));
     assert_eq!(AssetKind::Foliage.references(&kinds).unwrap(), [], "loading it loads nothing else");
-    let mut meshes = PLANTS.to_vec();
-    meshes.sort_unstable();
-    assert_eq!(AssetKind::Foliage.reach(&kinds).unwrap(), meshes, "but its meshes ship with it");
+    // Its tree, the oak, cooks an impostor atlas (M6 W16): two textures, sub-assets of the foliage.
+    let oak = sapphire_zone::foliage::ImpostorAtlas::of(FOLIAGE, "oak");
+    for (map, id) in [("albedo", oak.albedo), ("surface", oak.surface)] {
+        let output = &by_id(&report, id).output;
+        assert!(output.ends_with(format!("grove.impostor.oak.{map}.ktx2")), "{}", output.display());
+        let bytes = fs::read(output).unwrap();
+        let texture = Texture::from_ktx2(&bytes).unwrap();
+        assert_eq!((texture.desc.width, texture.desc.height), (2048, 2048), "{map}");
+    }
+    let mut reached = PLANTS.to_vec();
+    reached.extend([oak.albedo, oak.surface]);
+    reached.sort_unstable();
+    assert_eq!(AssetKind::Foliage.reach(&kinds).unwrap(), reached, "but its meshes and atlases ship with it");
 
     let zone_bytes = read_zone(&report);
     let zone = Zone::read(&zone_bytes).unwrap();
@@ -2603,9 +2613,9 @@ fn what_a_zone_gets_wrong_about_foliage_is_named() {
 
 /// The grove with trunks on its oaks (M6 G1b).
 fn trunked_grove() -> String {
-    let oak = format!(r##"(name: "oak", model: Tree("{}"))"##, PLANTS[0]);
+    let oak = format!(r##"(name: "oak", model: Tree("{}")"##, PLANTS[0]);
     let trunked =
-        format!(r##"(name: "oak", model: Tree("{}"), trunk: Some((radius: 0.3, height: 4.0)))"##, PLANTS[0]);
+        format!(r##"(name: "oak", model: Tree("{}"), trunk: Some((radius: 0.3, height: 4.0))"##, PLANTS[0]);
     assert!(grove_text().contains(&oak), "the grove's oak is written as this test expects");
     grove_text().replace(&oak, &trunked)
 }

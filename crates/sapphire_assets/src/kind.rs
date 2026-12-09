@@ -749,7 +749,7 @@ impl AssetKind {
 
     /// [`Self::references`], and what an asset names without holding: a zone's cell and instance meshes
     /// and its probe grid, an enemy's meshes and graph, a playable kind's meshes, rig, graph and motion, a
-    /// zone's ambient characters' cast meshes and graph, and a foliage's kinds' meshes, which
+    /// zone's ambient characters' cast meshes and graph, and a foliage's kinds' meshes and impostor atlases, which
     /// loading it doesn't load, so they aren't
     /// dependencies, but which must ship with it. This is what decides which pack an asset goes in.
     pub fn reach(self, bytes: &[u8]) -> Result<Vec<AssetId>, AssetError> {
@@ -762,7 +762,10 @@ impl AssetKind {
             }
             Self::Playable => reach.extend(Playable::from_cooked(bytes)?.named()),
             Self::Ambient => reach.extend(Ambient::read(bytes)?.named()),
-            Self::Foliage => reach.extend(Foliage::read(bytes)?.meshes()),
+            Self::Foliage => {
+                let foliage = Foliage::read(bytes)?;
+                reach.extend(foliage.meshes().into_iter().chain(foliage.impostor_textures()));
+            }
             _ => {}
         }
         reach.sort_unstable();

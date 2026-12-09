@@ -615,6 +615,16 @@ impl Recipe {
         }
     }
 
+    /// The recipe of a map of a tree kind's impostor atlas beside its foliage document (M6 W16).
+    fn impostor_map() -> Self {
+        Self {
+            importer: foliage::ATLAS_IMPORTER,
+            cooker: texture::COOKER,
+            format: TEXTURE_VERSION,
+            extension: TEXTURE_EXTENSION,
+        }
+    }
+
     /// The recipe of a merge group's material beside a mesh (M5 L15).
     fn merged_material() -> Self {
         Self {
@@ -1296,6 +1306,7 @@ impl TextureOf {
             }
             Part::MergedMap { kind, .. } => Some(Self { texture: id, class: *kind }),
             Part::ProxyMap(map) => Some(Self { texture: id, class: map.kind() }),
+            Part::Impostor { map, .. } => Some(Self { texture: id, class: map.kind() }),
             Part::Rig
             | Part::Skeleton
             | Part::Ragdoll
@@ -1622,6 +1633,13 @@ fn cook_dir_through(
                     let file = format!("{}.merge.{group}.{}", file_stem(&source_relative), recipe.extension);
                     source_relative.with_file_name(file)
                 }
+                // Beside the document, by its kind: `forest.impostor.oak.albedo.ktx2` (M6 W16).
+                Part::Impostor { kind, map, .. } => {
+                    let stem = foliage::output_path(&source_relative, "impostor");
+                    let stem = stem.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+                    let file = format!("{stem}.{kind}.{}.{}", map.name(), recipe.extension);
+                    source_relative.with_file_name(file)
+                }
                 Part::Own | Part::Rig | Part::Skeleton | Part::Ragdoll => {
                     recipe.output_path(&source_relative)
                 }
@@ -1668,7 +1686,8 @@ fn cook_dir_through(
     let (navigation, rest): (Vec<usize>, Vec<usize>) =
         rest.into_iter().partition(|&index| plan[index].part == Part::Navigation);
     let (probe_grids, rest): (Vec<usize>, Vec<usize>) = rest.into_iter().partition(|&index| {
-        plan[index].is_probe_grid() || matches!(plan[index].part, Part::Reflections | Part::Shelter(_))
+        plan[index].is_probe_grid()
+            || matches!(plan[index].part, Part::Reflections | Part::Shelter(_) | Part::Impostor { .. })
     });
     let (materials, rest): (Vec<usize>, Vec<usize>) =
         rest.into_iter().partition(|&index| plan[index].is_material());
@@ -2099,6 +2118,8 @@ enum Part {
     MergedMap { group: String, map: merge::AtlasMap, kind: TextureKind },
     /// A merge group's material (M5 L15).
     MergedMaterial { group: String },
+    /// One map of a tree kind's impostor atlas (M6 W16): the kind, its mesh, and the map.
+    Impostor { kind: String, mesh: AssetId, map: foliage::AtlasMap },
 }
 
 /// A part of a source, its ID and its recipe.
@@ -2309,7 +2330,6 @@ fn sub_assets(
         | ImportSettings::Mix(_)
         | ImportSettings::Effects(_)
         | ImportSettings::EffectSheet(_)
-        | ImportSettings::Foliage(_)
         | ImportSettings::Variant(_)
         | ImportSettings::Terrain(_)
         | ImportSettings::TerrainTile(_)
@@ -2325,6 +2345,9 @@ fn sub_assets(
         | ImportSettings::Dialogue(_)
         | ImportSettings::Ui(_)
         | ImportSettings::Script(_) => Ok(Vec::new()),
+        // Each tree kind's impostor atlas (M6 W16).
+        ImportSettings::Foliage(_) => impostor_parts(meta.id, &read()?, cook)
+            .map_err(|source| CookError::FoliageDocument { path: path.clone(), source: Box::new(source) }),
         ImportSettings::Zone(settings) => {
             // The zone whole, its layers' lists appended (M6 T8b): what everything after plans from.
             let whole = zone::read_whole(path, &read()?, root, cache).map_err(zone_error(path))?;
@@ -2433,6 +2456,27 @@ fn sub_assets(
             Ok(parts)
         }
     }
+}
+
+/// A foliage document's impostor atlases (M6 W16): each opted-in tree kind's two maps, beside the document, within
+/// `cook`'s budget.
+fn impostor_parts(id: AssetId, bytes: &[u8], cook: Cook) -> Result<Vec<PlannedPart>, FoliageCookError> {
+    let mut parts = Vec::new();
+    for (kind, mesh) in foliage::impostor_kinds(bytes, cook)? {
+        let atlas = sapphire_zone::foliage::ImpostorAtlas::of(id, &kind);
+        for map in foliage::AtlasMap::ALL {
+            let id = match map {
+                foliage::AtlasMap::Albedo => atlas.albedo,
+                foliage::AtlasMap::Surface => atlas.surface,
+            };
+            parts.push(PlannedPart {
+                id,
+                part: Part::Impostor { kind: kind.clone(), mesh, map },
+                recipe: Recipe::impostor_map(),
+            });
+        }
+    }
+    Ok(parts)
 }
 
 /// A mesh's merge groups' parts on `cook` (M5 L15): an atlas a map and a material for each, planned from
@@ -3459,6 +3503,10 @@ fn part_dependencies(
     if let Part::MergedMaterial { group } = part {
         dependencies.push(marker(format!("#merged {group}")));
     }
+    // A foliage document's impostor maps share its sidecar and differ by their kind and map (M6 W16).
+    if let Part::Impostor { kind, map, .. } = part {
+        dependencies.push(marker(format!("#impostor {kind} {}", map.name())));
+    }
     // A zone's proxies' palettes share its sidecar and their materials, and differ by their map (M6 J7b).
     if let Part::ProxyMap(map) = part {
         dependencies.push(marker(format!("#proxy palette {}", map.name())));
@@ -3615,6 +3663,7 @@ fn cook_source(
             let mesh = settings.mesh().expect("only meshes merge");
             return cook_merged_material(path, id, mesh, group, cook, assets);
         }
+        Part::Impostor { mesh, map, .. } => return cook_impostor_map(path, *mesh, *map, cook, assets),
     }
     match settings {
         ImportSettings::Gltf(_)
@@ -3725,7 +3774,7 @@ fn cook_source(
             let _held = assets.memory.hold(effect_sheet::cook_memory(&document));
             effect_sheet::cook(&document, &image, cook).map_err(sheet_error)
         }
-        ImportSettings::Foliage(_) => foliage::cook(bytes)
+        ImportSettings::Foliage(_) => foliage::cook(bytes, id)
             .map_err(|source| CookError::FoliageDocument { path: path.to_owned(), source: Box::new(source) }),
         ImportSettings::Colliders(_) => colliders::cook(bytes)
             .map_err(|source| CookError::Colliders { path: path.to_owned(), source: Box::new(source) }),
@@ -3843,6 +3892,23 @@ fn cook_proxy_palette(
         .map_err(|problem| proxy_error(path, plan, problem))?;
     let image = zone::proxy::image(&entries, map);
     let cooked = texture::cook(&image, &map.settings(), cook)
+        .map_err(|source| CookError::Texture { path: path.to_owned(), source: Box::new(source) })?;
+    Ok(cooked.to_ktx2())
+}
+
+/// One map of a tree kind's impostor atlas (M6 W16), as cooked bytes: its mesh's LOD0 ray-cast from each view
+/// ([`crate::bake::foliage::impostor`]) at the cook's size, cooked as the cook's other textures of its class.
+fn cook_impostor_map(
+    path: &Path,
+    mesh: AssetId,
+    map: foliage::AtlasMap,
+    cook: Cook,
+    assets: &Assets<'_>,
+) -> Result<Vec<u8>, CookError> {
+    let (scene, frame) =
+        probes::impostor_scene(mesh, &|id| assets.probe_input(id)).map_err(probe_error(path))?;
+    let atlas = bake::foliage::impostor::bake(&scene, frame, foliage::atlas_size(cook));
+    let cooked = texture::cook(&map.image(&atlas), &map.settings(), cook)
         .map_err(|source| CookError::Texture { path: path.to_owned(), source: Box::new(source) })?;
     Ok(cooked.to_ktx2())
 }
@@ -4673,7 +4739,19 @@ fn source_dependencies(
                     return Err(CookError::FoliageReference { path: path.to_owned(), field, id });
                 }
             }
-            Ok(Vec::new())
+            match part {
+                // An impostor map reads its tree's mesh and materials as cooked (M6 W16).
+                Part::Impostor { mesh, .. } => {
+                    probes::impostor_dependencies(*mesh, |id| assets.probe_input(id))
+                        .map_err(probe_error(path))
+                }
+                // Its kinds name their atlases by the document's ID.
+                _ if document.impostor_kinds().next().is_some() => Ok(vec![Dependency::File {
+                    path: format!("#impostors of {id}"),
+                    hash: blake3::hash(b""),
+                }]),
+                _ => Ok(Vec::new()),
+            }
         }
         ImportSettings::CharacterMap(settings, _) => {
             let inputs = character_maps::inputs(settings.kind(), bytes).map_err(map_error(path))?;

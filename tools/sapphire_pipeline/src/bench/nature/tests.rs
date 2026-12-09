@@ -281,6 +281,16 @@ fn the_forest_is_a_foliage_document_the_zone_names() {
             )
         );
     }
+    // The rules keep off the marker and the meadow's instances (M6 G2c); the grass, placed at run time, can't
+    // (M6 W15a), so it keeps off the walks and the water only.
+    for rule in &read.rules {
+        let off = rule.avoid.iter().any(|avoid| matches!(avoid, Avoid::Placements { .. }));
+        assert!(off, "{} keeps off the marker", rule.name);
+    }
+    for grass in &read.grass {
+        let off = grass.avoid.iter().any(|avoid| matches!(avoid, Avoid::Placements { .. }));
+        assert!(!off, "{} is placed at run time", grass.name);
+    }
     // No two trees stand inside each other, nor the cover in a tree: each keeps off the trees placed before it.
     let tree_names: Vec<&str> = read.kinds[..12].iter().map(|kind| kind.name.as_str()).collect();
     for (index, rule) in read.rules.iter().enumerate() {

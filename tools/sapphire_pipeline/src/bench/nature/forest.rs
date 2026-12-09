@@ -10,9 +10,14 @@
 //! - **The rules:** each tree kind a share of W1's forest density (one tree on a square `forest_spacing` a side,
 //!   on average), no two of a kind nearer than half that, and none within `TRUNK_CLEAR` (2 m) of an earlier
 //!   kind's tree, so no two stand inside each other; the cover under them, as clear of their trunks; and the grass
-//!   after every rule. All keep off the walks' corridors and the water as W1's scatter did. How dense the cover and
-//!   grass stand follows the preset's `grass_spacing`: the `budget` preset's 3 m is the densities below, `ci`'s 6 m
-//!   a quarter.
+//!   after every rule. All keep off the walks' corridors and the water as W1's scatter did. The rules also keep
+//!   off the zone's placements and mesh instances by a metre (M6 G2c): the forest's marker and the meadow's
+//!   trees and tufts at its edges, but not the terrain's cell meshes, which stand in for its tiles. A
+//!   footprint is a mesh's whole bounds, so each meadow tree at the forest's edge leaves a square bare of
+//!   trees and cover as wide as its crown and that metre about it, by design; the grass, placed at run time
+//!   (M6 W15a), keeps off the walks and the water only, so it grows under them. How dense the cover and grass
+//!   stand follows the preset's `grass_spacing`: the `budget` preset's 3 m is the densities below, `ci`'s 6 m a
+//!   quarter.
 //!
 //! Trees have no trunk: a species' spec names no trunk radius, and W1's trees collided with nothing, so the
 //! simulation half is the same either way.
@@ -54,6 +59,11 @@ const DENSITY_SPACING: f32 = 3.0;
 /// names a trunk radius, and 2 m clears the widest trunk the trees are drawn with.
 const TRUNK_CLEAR: f32 = 2.0;
 
+/// How far across the ground every plant keeps from the zone's placements and mesh instances (M6 G2c): the
+/// forest's marker, and the meadow's trees and tufts at its edges. The terrain's cell meshes stand in for its
+/// tiles, so they're the ground, not kept off.
+const PLACEMENT_CLEAR: f32 = 1.0;
+
 /// The forest block's foliage document at `scale`, the same on every cook.
 pub fn document(nature: &BenchNature, scale: NatureScale) -> FoliageDocument {
     let outlines = (nature.areas.iter().filter(|area| area.forest))
@@ -65,10 +75,14 @@ pub fn document(nature: &BenchNature, scale: NatureScale) -> FoliageDocument {
         .collect();
     let corridors: Vec<String> =
         nature.walks.iter().filter(|walk| walk.corridor).map(|walk| walk.name.clone()).collect();
-    let avoid = vec![
+    // The grass keeps off the walks and the water only: it is placed at run time, and the placements'
+    // footprints are the cook's alone (M6 W15a). The rules keep off the placements too (M6 G2c).
+    let grass_avoid = vec![
         Avoid::Splines { names: corridors, distance: nature.corridor },
         Avoid::Water { distance: WATER_CLEAR },
     ];
+    let avoid: Vec<Avoid> =
+        (grass_avoid.iter().cloned()).chain([Avoid::Placements { distance: PLACEMENT_CLEAR }]).collect();
     let mut kinds = Vec::new();
     let mut rules = Vec::new();
     let tree_kinds: Vec<(String, String)> = (nature.trees.iter())
@@ -153,7 +167,7 @@ pub fn document(nature: &BenchNature, scale: NatureScale) -> FoliageDocument {
                 slope_degrees: [0.0, 45.0],
                 height: None,
                 cluster,
-                avoid: avoid.clone(),
+                avoid: grass_avoid.clone(),
                 scale: [0.8, 1.3],
                 seed: 0,
             }

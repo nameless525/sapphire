@@ -63,16 +63,15 @@ hand the district's builder over, so a `dev` sandbox plays it, with the hub's pe
 `SAPPHIRE_CONTENT_DIR=<folder>/ sapphire_sandbox --arena --replay tests/replays/district-encounter.sreplay --party
 --mount zone_proving_hub --bench 1 --draw-every 50 --tier desktop-high --size 64x36`.
 
-The nature zone (M6 W1) cooks beside the district, as `zone_nature.spack`, and opens the same way: `--zone
-nature --zone-walk walk --time-of-day 19.75` walks its 790 m from the north meadow down the river's west bank, past the
-lake's west shore into the clearing, in the rain its weather plan has from 19:00 (`--weather-state
-<state>` holds another of its states); `forest`, `overlook`, `edge`, `coast`, `coast_dive` and `valley` (down into the
-valley's mist, M6 V2) are its other walks.
-Its fight is `content/scenarios/nature-encounter.scenario.ron` and `tests/replays/nature-encounter.sreplay`,
-the party of three against the clearing's six Ember Lancers, which only a `dev` build or the replay runner
-plays, as the district's. Its units in `bench/scale.ron` are the `nature-` ones, and its walks join the scale
-lane's (`cargo xtask counts`). A package that fills one of its areas re-pins it
-(`the_nature_zone_generates_the_same_bytes_on_every_machine`).
+The nature zone (M6 W1) cooks beside the district, as `zone_nature.spack`, and opens the same way: `--zone nature
+--zone-walk walk --time-of-day 19.75` walks its 790 m from the north meadow down the river's west bank, past the lake's
+west shore into the clearing, in the rain its weather plan has from 19:00 (`--weather-state <state>` holds another of
+its states); `forest`, `overlook`, `afar` (the forest from the meadow 120 m off its edge, M6 W16), `edge`, `coast`,
+`coast_dive` and `valley` (down into the valley's mist, M6 V2) are its other walks. Its fight is
+`content/scenarios/nature-encounter.scenario.ron` and `tests/replays/nature-encounter.sreplay`, the party of three
+against the clearing's six Ember Lancers, which only a `dev` build or the replay runner plays, as the district's. Its
+units in `bench/scale.ron` are the `nature-` ones, and its walks join the scale lane's (`cargo xtask counts`). A package
+that fills one of its areas re-pins it (`the_nature_zone_generates_the_same_bytes_on_every_machine`).
 
 ## The kinds (M5 C12b)
 

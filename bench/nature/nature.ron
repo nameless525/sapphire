@@ -40,12 +40,14 @@
                 ground: "snow",
             ),
         ],
-        // The trees part's four species at their three ages (`bench/trees/`), by ID.
+        // The trees part's four species at their three ages (`bench/trees/`), by ID. `impostors` are the ages drawn
+        // as impostors past the last level (M6 W16): a zone holds six (spec §3.4), the tallest crowns, so each
+        // species' old and the mature conifer and broadleaf; the rest draw their coarsest level.
         trees: [
-            (species: "broadleaf", ages: ["young", "mature", "old"]),
-            (species: "blossom", ages: ["young", "mature", "old"]),
-            (species: "conifer", ages: ["young", "mature", "old"]),
-            (species: "willow", ages: ["young", "mature", "old"]),
+            (species: "broadleaf", ages: ["young", "mature", "old"], impostors: ["mature", "old"]),
+            (species: "blossom", ages: ["young", "mature", "old"], impostors: ["old"]),
+            (species: "conifer", ages: ["young", "mature", "old"], impostors: ["mature", "old"]),
+            (species: "willow", ages: ["young", "mature", "old"], impostors: ["old"]),
         ],
         grass: (
             blades: 48,
@@ -77,6 +79,9 @@
             // Standing off the forest's east edge 30 m over the ground, above its tallest trees (18 m), looking west
             // over its canopy: a few steps, then still.
             (name: "overlook", points: [(40.0, -118.0), (24.0, -120.0)], corridor: false, lift: 30.0),
+            // On the meadow 120 m off the forest's east edge, 6 m up, looking west at it: every tree past the last
+            // level distance, so Mobile-Low's cap reaches its impostors (M6 W16).
+            (name: "afar", points: [(120.0, -118.0), (110.0, -120.0)], corridor: false, lift: 6.0),
             // North along the forest's east edge, 6 m out on the meadow, where the two grounds meet: the terrain's
             // blend up close (M6 W13b).
             (name: "edge", points: [(6.0, -40.0), (6.0, -160.0)], corridor: false),

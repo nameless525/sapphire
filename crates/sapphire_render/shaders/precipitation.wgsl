@@ -1,24 +1,36 @@
-// Falling rain and snow (M6 W6; `sapphire_render::precipitation`, whose docs have the design): one
-// instanced draw a layer of the weather's precipitation, four vertices a drop and nothing kept between
-// frames. Each drop is a hash of its index and its slot's cycle (`procedural_particles.wgsl`), in a
-// box about the camera that the world's drops wrap through, so the camera moving moves none of them;
-// it falls and drifts in the frame's wind (`wind.wgsl`) for one cycle of its slot and is born again
-// elsewhere, so a gust bends the rain without any drop leaping. Below the shelter's height it
-// collapses, a splash on the occluder's top standing in for the first moments of its fall past it.
-// The program is frame.wgsl, materials.wgsl, wind.wgsl, procedural_particles.wgsl, then this file.
+// Falling rain, snow, hail and dust (M6 W6 and Y5; `sapphire_render::precipitation`, whose docs have the
+// design): one instanced draw a layer of the weather's precipitation, four vertices a drop and nothing
+// kept between frames but the far sheets' phases, which the CPU sums. Each drop is a hash of its index
+// and its slot's cycle (`procedural_particles.wgsl`), in a box about the camera that the world's drops
+// wrap through, so the camera moving moves none of them; it falls and drifts in the frame's wind
+// (`wind.wgsl`) for one cycle of its slot and is born again elsewhere, so a gust bends the rain without
+// any drop leaping. Below the shelter's height it collapses, a splash on the occluder's top standing in
+// for the first moments of its fall past it, and a hailstone hops once off it. A layer's first instances
+// are its far sheets: large veils behind the box, facing the camera, under its drops. The program is
+// frame.wgsl, materials.wgsl, wind.wgsl, procedural_particles.wgsl, then this file.
 
 // `precipitation::AFTER_RESOLVE_CONSTANT`: this pipeline draws over temporal AA's resolved frame, at
 // the output's size, unjittered, testing depth by hand against the scene prepass's; otherwise at the
 // end of the main pass, against its depth.
 override PRECIPITATION_AFTER_RESOLVE: bool = false;
+// `precipitation::STORM_CONSTANT` (M6 Y5): hail, dust and the far sheets. Off, everything Y5 added
+// compiles out and the draw is W6's to the instruction (`--precipitation-kinds rain-snow`).
+override PRECIPITATION_STORM: bool = false;
+// `precipitation::CURL_CONSTANT` (M6 Y5, the tier's): a drop's drift takes its kind's share of the
+// stateless include's ABC flow, by the field's turbulence. Off on Mobile-Low.
+override PRECIP_CURL: bool = false;
 
-// A layer's kind (`PrecipitationKind`'s order); Y5 adds hail and dust.
+// A layer's kind (`PrecipitationKind`'s order).
 const PRECIPITATION_RAIN: u32 = 0u;
 const PRECIPITATION_SNOW: u32 = 1u;
-// What a drop draws as.
+const PRECIPITATION_HAIL: u32 = 2u;
+const PRECIPITATION_DUST: u32 = 3u;
+// What a drop draws as. A far sheet is `PRECIPITATION_SHEET` with its index above the low four bits.
 const PRECIPITATION_STREAK: u32 = 0u;
 const PRECIPITATION_FLAKE: u32 = 1u;
 const PRECIPITATION_SPLASH: u32 = 2u;
+const PRECIPITATION_PELLET: u32 = 3u;
+const PRECIPITATION_SHEET: u32 = 4u;
 // The hash's draws a drop takes: where it starts, and its slot's phase.
 const PRECIPITATION_DRAW_X: u32 = 0u;
 const PRECIPITATION_DRAW_Y: u32 = 1u;
@@ -36,8 +48,34 @@ const PRECIPITATION_SOFT: f32 = 0.1;
 // of it on, where a snowflake's ice scatters it back white, brighter than the sky behind it.
 const PRECIPITATION_RAIN_LIGHT: vec2<f32> = vec2<f32>(1.0, 0.1);
 const PRECIPITATION_SNOW_LIGHT: vec2<f32> = vec2<f32>(1.6, 0.4);
+// Hail is ice, bright as snow in the key light; dust is matte, the sky's and the sun's light alike.
+const PRECIPITATION_HAIL_LIGHT: vec2<f32> = vec2<f32>(1.5, 0.6);
+const PRECIPITATION_DUST_LIGHT: vec2<f32> = vec2<f32>(1.0, 0.35);
+// Hail's hop: the pull that brings it down, m/s², and the share of its drift it carries on across.
+const PRECIPITATION_GRAVITY: f32 = 9.81;
+const PRECIPITATION_HOP_CARRY: f32 = 0.5;
+// The most a drop's shelter test steps upwind, meters across a meter down (M6 Y5).
+const PRECIPITATION_STEP_MOST: f32 = 2.0;
+// The curl: the flow's cells a meter, and how fast the field drifts through them, cells a second.
+const PRECIPITATION_CURL_CELLS: f32 = 0.16;
+const PRECIPITATION_CURL_DRIFT: f32 = 0.12;
+// The far sheets: the nearest's and the farthest's distance from the eye, meters (a layer's sheets
+// spaced evenly in the ratio between them), their height over their distance, and how far behind a
+// surface a sheet still shows, meters of view depth.
+const PRECIPITATION_SHEET_NEAR: f32 = 30.0;
+const PRECIPITATION_SHEET_FAR: f32 = 150.0;
+const PRECIPITATION_SHEET_HEIGHT: f32 = 0.6;
+const PRECIPITATION_SHEET_SOFT: f32 = 8.0;
+// Over how many meters above the shelter's top (the ground, or a roof) a sheet fades out.
+const PRECIPITATION_SHEET_GROUND: f32 = 3.0;
+// A sheet's pattern: streaks' spacing and length for rain and hail, billows' size for snow and dust,
+// in meters, and how fast the billows churn, cells a second.
+const PRECIPITATION_SHEET_SPACING: f32 = 1.5;
+const PRECIPITATION_SHEET_LENGTH: f32 = 7.0;
+const PRECIPITATION_SHEET_BILLOW: f32 = 14.0;
+const PRECIPITATION_SHEET_CHURN: f32 = 0.04;
 
-// One layer (`precipitation::GpuLayer`, 80 bytes at a 256-byte stride): the draw's uniform.
+// One layer (`precipitation::GpuLayer`, 128 bytes at a 256-byte stride): the draw's uniform.
 struct PrecipitationLayer {
     // x: the kind; y: its drops; z: 1 with splashes; w: its seed.
     counts: vec4<u32>,
@@ -50,10 +88,21 @@ struct PrecipitationLayer {
     color: vec4<f32>,
     // The shelter map's place (frame.wgsl's `shelter_height`).
     shelter: vec4<f32>,
+    // M6 Y5. x: the curl's reach at full turbulence, m; y: its far sheets, before its drops; z: a sheet's
+    // opacity; w: hail's speed off what it lands on, m/s (0 for the other kinds).
+    storm: vec4<f32>,
+    // M6 Y5, the far sheets' phases, summed on the CPU a frame so a change of speed or wind never
+    // jumps them. x: how far the pattern has fallen, m, wrapped to whole periods; y: the first carry's
+    // weight, the second's its rest.
+    phases: vec4<f32>,
+    // M6 Y5: the wind's two carries of the sheets' pattern, m (xy the first, zw the second), each
+    // bounded and set back while its weight is nought.
+    carries: vec4<f32>,
 }
 
 @group(2) @binding(8) var<uniform> precipitation: PrecipitationLayer;
 @group(2) @binding(9) var<uniform> wind: WindUniforms;
+// Read by the drops in the vertex stage and by the far sheets' fragments.
 @group(2) @binding(10) var precipitation_shelter: texture_2d<u32>;
 // Read only after the resolve.
 @group(2) @binding(11) var precipitation_scene_depth: texture_depth_2d;
@@ -64,6 +113,7 @@ struct PrecipitationVaryings {
     @location(0) uv: vec2<f32>,
     // rgb: its light, fogged; a: its opacity.
     @location(1) color: vec4<f32>,
+    // What it draws as; a far sheet's index above the low four bits.
     @location(2) @interpolate(flat) shape: u32,
 }
 
@@ -79,8 +129,85 @@ fn precipitation_none() -> PrecipitationVaryings {
     return PrecipitationVaryings(vec4<f32>(2.0, 2.0, 2.0, 1.0), vec2<f32>(0.0), vec4<f32>(0.0), PRECIPITATION_STREAK);
 }
 
+// A far sheet's place (M6 Y5): a level quad facing the camera's level forward, `sheet` of the layer's
+// `count` spaced from PRECIPITATION_SHEET_NEAR to _FAR, wide enough to fill the view there and as tall
+// as its distance times PRECIPITATION_SHEET_HEIGHT above and below the eye. A function of the eye and
+// its heading alone, which the fragment stage takes again to find where on the sheet it is.
+struct PrecipitationSheet {
+    center: vec3<f32>,
+    across: vec3<f32>,
+    // Its half width and half height, meters.
+    half: vec2<f32>,
+    // How far it stands from the eye, meters.
+    distance: f32,
+}
+
+fn precipitation_sheet_place(sheet: u32, count: u32) -> PrecipitationSheet {
+    let share = (f32(sheet) + 0.5) / f32(max(count, 1u));
+    let distance = PRECIPITATION_SHEET_NEAR * pow(PRECIPITATION_SHEET_FAR / PRECIPITATION_SHEET_NEAR, share);
+    let v = view.view_from_world;
+    // The camera looks down its -Z: level, or along -Z where it looks straight down.
+    let level = -vec2<f32>(v[0].z, v[2].z);
+    let level_length = length(level);
+    let forward = select(vec2<f32>(0.0, -1.0), level / max(level_length, 1e-6), level_length > 1e-4);
+    var place: PrecipitationSheet;
+    place.center = view.position.xyz + vec3<f32>(forward.x, 0.0, forward.y) * distance;
+    place.across = vec3<f32>(-forward.y, 0.0, forward.x);
+    place.distance = distance;
+    place.half = vec2<f32>(1.5 * distance / view.clip_from_view[0][0] + 4.0, PRECIPITATION_SHEET_HEIGHT * distance);
+    return place;
+}
+
+// Where on its sheet a corner coordinate lies, in the world.
+fn precipitation_sheet_point(place: PrecipitationSheet, uv: vec2<f32>) -> vec3<f32> {
+    return place.center + place.across * (uv.x * place.half.x) + vec3<f32>(0.0, uv.y * place.half.y, 0.0);
+}
+
+// How much of the sky's and the key light a kind gives back.
+fn precipitation_light_shares(kind: u32) -> vec2<f32> {
+    var shares = PRECIPITATION_RAIN_LIGHT;
+    if kind == PRECIPITATION_SNOW {
+        shares = PRECIPITATION_SNOW_LIGHT;
+    } else if kind == PRECIPITATION_HAIL {
+        shares = PRECIPITATION_HAIL_LIGHT;
+    } else if kind == PRECIPITATION_DUST {
+        shares = PRECIPITATION_DUST_LIGHT;
+    }
+    return shares;
+}
+
+// Far sheet `sheet` of the layer (M6 Y5), lit as its drops are and fogged at each corner.
+fn precipitation_sheet(vertex: u32, sheet: u32) -> PrecipitationVaryings {
+    let layer = precipitation;
+    let place = precipitation_sheet_place(sheet, u32(layer.storm.y));
+    let corner = vec2<f32>(f32(vertex & 1u), f32(vertex >> 1u)) * 2.0 - 1.0;
+    let world = precipitation_sheet_point(place, corner);
+    let shares = precipitation_light_shares(layer.counts.x);
+    let light = layer.color.rgb
+        * (ambient_light(vec3<f32>(0.0, 1.0, 0.0)) * shares.x + frame.sun_radiance.rgb * shares.y);
+    var out: PrecipitationVaryings;
+    out.clip_position = precipitation_clip(world);
+    out.uv = corner;
+    out.color = vec4<f32>(fogged(light, world, 1.0), layer.storm.z);
+    out.shape = PRECIPITATION_SHEET | (sheet << 4u);
+    return out;
+}
+
 @vertex
-fn vs_precipitation(@builtin(vertex_index) vertex: u32, @builtin(instance_index) index: u32) -> PrecipitationVaryings {
+fn vs_precipitation(
+    @builtin(vertex_index) vertex: u32,
+    @builtin(instance_index) instance: u32,
+) -> PrecipitationVaryings {
+    // A layer's far sheets are its first instances, farthest first, so its drops blend over them, as the
+    // nearer over the farther (M6 Y5); its drops keep their index, and their hash, past them.
+    var index = instance;
+    if PRECIPITATION_STORM {
+        let sheets = u32(precipitation.storm.y);
+        if index < sheets {
+            return precipitation_sheet(vertex, sheets - 1u - index);
+        }
+        index -= sheets;
+    }
     let layer = precipitation;
     let kind = layer.counts.x;
     let fall = layer.motion.x;
@@ -113,6 +240,14 @@ fn vs_precipitation(@builtin(vertex_index) vertex: u32, @builtin(instance_index)
         let sway = particles_turn(fract(age * 0.35 + particles_unit(key, PRECIPITATION_DRAW_SWAY)));
         position += vec3<f32>(sway.x, 0.0, sway.y) * 0.25;
     }
+    if PRECIP_CURL {
+        // Curling (M6 Y5): its kind's share of the include's ABC flow where it falls, the flow's cells
+        // drifting with the frame's time, scaled by the field's turbulence: a displacement, not a speed,
+        // so a drop late in its fall moves no faster than one early, and calm air curls nothing.
+        let cells = still * PRECIPITATION_CURL_CELLS
+            + vec3<f32>(0.0, -1.0, 0.5) * (PRECIPITATION_CURL_DRIFT * frame.time.x);
+        position += particles_abc_flow(cells) * (layer.storm.x * wind.current.time.z);
+    }
     let offset = position - center;
     let wrapped_offset = offset - 2.0 * half * floor(offset / (2.0 * half) + 0.5);
     position = center + wrapped_offset;
@@ -123,27 +258,90 @@ fn vs_precipitation(@builtin(vertex_index) vertex: u32, @builtin(instance_index)
     // Under the shelter: collapsed, or a splash on its top for the first moments past it. A drop is
     // tested by its lowest point, so a streak whose middle is still above a roof never reaches under it.
     let slant = velocity.xz / fall;
+    // Whether it fell through the box's floor this cycle: wrapped back up above where it started.
+    let top = start.y - center.y;
+    let fell_through = wrapped_offset.y > top - 2.0 * half.y * floor(top / (2.0 * half.y) + 0.5);
     var shape = select(PRECIPITATION_STREAK, PRECIPITATION_FLAKE, kind == PRECIPITATION_SNOW);
+    // A mote of dust is soft and round as a flake is; a hailstone a short pellet along its fall.
+    let mote = PRECIPITATION_STORM && kind == PRECIPITATION_DUST;
+    let hail = PRECIPITATION_STORM && kind == PRECIPITATION_HAIL;
+    if mote {
+        shape = PRECIPITATION_FLAKE;
+    } else if hail {
+        shape = PRECIPITATION_PELLET;
+    }
     var axis = normalize(velocity);
     var half_size = vec2<f32>(layer.motion.z, 0.5 * length(velocity) * layer.motion.w);
-    let reach = select(half_size.y * abs(axis.y), half_size.x, kind == PRECIPITATION_SNOW);
-    let low = position.y - reach;
+    var reach = select(half_size.y * abs(axis.y), half_size.x, kind == PRECIPITATION_SNOW);
+    if mote {
+        reach = half_size.x;
+    }
+    // How far a drop reads the shelter upwind of it: its slant, but no farther than
+    // PRECIPITATION_STEP_MOST meters across a meter down (dust on a gale), so a mote under a roof never
+    // reads the open ground tens of meters upwind of it (M6 Y5).
+    var step = slant;
+    if PRECIPITATION_STORM {
+        step = slant * min(1.0, PRECIPITATION_STEP_MOST / max(length(slant), 1e-6));
+    }
+    var low = position.y - reach;
     let above = shelter_height(precipitation_shelter, layer.shelter, position.xz);
-    let back = position.xz - slant * max(above - low, 0.0);
-    let roof = shelter_height(precipitation_shelter, layer.shelter, back);
+    var back = position.xz - step * max(above - low, 0.0);
+    var roof = shelter_height(precipitation_shelter, layer.shelter, back);
+    if hail && fell_through && low >= roof && layer.counts.z != 0u {
+        // A hailstone that fell through the box's floor this cycle came back in at its top: while the hop
+        // it would have made, had it fallen on a box's height lower, lasts (and it landed this cycle, above
+        // the box floor's fade, so the hop shows in full), the hop draws in its place; otherwise, and on a tier with
+        // no hops, it falls (M6 Y5). Landing in the box and this cycle already implies it fell through.
+        let fallen = low - 2.0 * half.y;
+        let fallen_back = position.xz - step * max(above - fallen, 0.0);
+        let fallen_roof = shelter_height(precipitation_shelter, layer.shelter, fallen_back);
+        let fallen_past = (fallen_roof - fallen) / fall;
+        let shows = fallen_roof >= center.y - half.y * (1.0 - PRECIPITATION_EDGE_FADE);
+        let hopping = fallen_past > 0.0 && fallen_past < 2.0 * layer.storm.w / PRECIPITATION_GRAVITY;
+        if shows && hopping && fallen_past <= age {
+            low = fallen;
+            back = fallen_back;
+            roof = fallen_roof;
+        }
+    }
     if low < roof {
         let past = (roof - low) / fall;
-        let splashing = kind == PRECIPITATION_RAIN && layer.counts.z != 0u && past < layer.color.a;
-        if !splashing {
-            return precipitation_none();
+        if hail {
+            // One hop off the occluder's top, in closed form from the moment it landed: up at the
+            // layer's speed off it, down under gravity, carrying on across with half its drift, and
+            // gone when it lands again, faded by where the hop is, not where the hidden fall is.
+            // Mobile-Low, without splashes, has no hop either.
+            let hop = layer.storm.w;
+            let lasts = 2.0 * hop / PRECIPITATION_GRAVITY;
+            // A hop is of a landing this cycle: a slot born under the shelter shows none.
+            if layer.counts.z == 0u || past >= lasts || past > age {
+                return precipitation_none();
+            }
+            let rise = past * (hop - 0.5 * PRECIPITATION_GRAVITY * past);
+            let carried = back + velocity.xz * (PRECIPITATION_HOP_CARRY * past);
+            position = vec3<f32>(carried.x, roof + layer.motion.z + rise, carried.y);
+            shape = PRECIPITATION_FLAKE;
+            half_size = vec2<f32>(layer.motion.z);
+            let hopped = clamp(
+                (half - abs(position - center)) / (half * PRECIPITATION_EDGE_FADE),
+                vec3<f32>(0.0),
+                vec3<f32>(1.0),
+            );
+            opacity = layer.shape.w * min(min(hopped.x, hopped.y), hopped.z) * born
+                * saturate((lasts - past) / (0.3 * lasts));
+        } else {
+            let splashing = kind == PRECIPITATION_RAIN && layer.counts.z != 0u && past < layer.color.a;
+            if !splashing {
+                return precipitation_none();
+            }
+            let grown = past / layer.color.a;
+            position = vec3<f32>(back.x, roof + 0.02, back.y);
+            shape = PRECIPITATION_SPLASH;
+            axis = vec3<f32>(0.0, 1.0, 0.0);
+            half_size = vec2<f32>(0.05 + 0.1 * grown, 0.02 + 0.03 * grown) * (layer.motion.z / 0.006);
+            opacity *= 1.0 - grown;
         }
-        let grown = past / layer.color.a;
-        position = vec3<f32>(back.x, roof + 0.02, back.y);
-        shape = PRECIPITATION_SPLASH;
-        axis = vec3<f32>(0.0, 1.0, 0.0);
-        half_size = vec2<f32>(0.05 + 0.1 * grown, 0.02 + 0.03 * grown) * (layer.motion.z / 0.006);
-        opacity *= 1.0 - grown;
-    } else if kind == PRECIPITATION_SNOW {
+    } else if kind == PRECIPITATION_SNOW || mote {
         half_size = vec2<f32>(layer.motion.z);
     }
 
@@ -154,10 +352,14 @@ fn vs_precipitation(@builtin(vertex_index) vertex: u32, @builtin(instance_index)
     let rows = select(view.viewport.y, view.viewport.y * view.lines.x, PRECIPITATION_AFTER_RESOLVE);
     let pixel = 2.0 * distance / (view.clip_from_view[1][1] * rows);
     half_size.x = max(half_size.x, PRECIPITATION_MIN_PIXELS * pixel);
+    if PRECIPITATION_STORM && shape == PRECIPITATION_PELLET {
+        // A hailstone stays a pellet at any distance: at least as long as it is wide.
+        half_size.y = max(half_size.y, half_size.x);
+    }
     let v = view.view_from_world;
     var across = vec3<f32>(v[0].x, v[1].x, v[2].x);
     var along = vec3<f32>(v[0].y, v[1].y, v[2].y);
-    if shape == PRECIPITATION_STREAK {
+    if shape == PRECIPITATION_STREAK || (PRECIPITATION_STORM && shape == PRECIPITATION_PELLET) {
         let side = cross(axis, to_eye / max(distance, 1e-6));
         across = select(across, normalize(side), dot(side, side) > 1e-8);
         along = axis;
@@ -166,7 +368,10 @@ fn vs_precipitation(@builtin(vertex_index) vertex: u32, @builtin(instance_index)
     let world = position + across * corner.x * half_size.x + along * corner.y * half_size.y;
 
     // Lit by the sky above and a little of the key light, fogged on its way to the eye.
-    let shares = select(PRECIPITATION_RAIN_LIGHT, PRECIPITATION_SNOW_LIGHT, kind == PRECIPITATION_SNOW);
+    var shares = select(PRECIPITATION_RAIN_LIGHT, PRECIPITATION_SNOW_LIGHT, kind == PRECIPITATION_SNOW);
+    if PRECIPITATION_STORM {
+        shares = precipitation_light_shares(kind);
+    }
     let light = layer.color.rgb
         * (ambient_light(vec3<f32>(0.0, 1.0, 0.0)) * shares.x + frame.sun_radiance.rgb * shares.y);
     var out: PrecipitationVaryings;
@@ -177,6 +382,65 @@ fn vs_precipitation(@builtin(vertex_index) vertex: u32, @builtin(instance_index)
     return out;
 }
 
+// How much of far sheet `sheet` shows at its corner coordinates `uv` (M6 Y5): a pattern scrolled along
+// the fall and carried around the eye by the global wind, read by bearing, so it stands still in the
+// world as the camera turns and wraps whole around the eye; faded out toward its top and its sides, and
+// over the last meters above the shelter's top where its foot lies on the shelter map (off the map the
+// line stays hard), and showing nowhere under a roof. Its columns and cells come from the sheet's own
+// distance, the same across it, and its scroll and carry are the phases the CPU sums a frame
+// (`layer.phases`, `layer.carries`), so a change of wind or speed never jumps it. The carry is two,
+// cross-faded, each set back while it is faded out, so the pattern is never carried more than a few
+// meters and never shears however long the wind blows.
+fn precipitation_sheet_cover(sheet: u32, uv: vec2<f32>) -> f32 {
+    let layer = precipitation;
+    let place = precipitation_sheet_place(sheet, u32(layer.storm.y));
+    let world = precipitation_sheet_point(place, uv);
+    let to = world - view.position.xyz;
+    let radius = max(length(to.xz), 1.0);
+    let ring = PARTICLES_TAU * place.distance;
+    // Turns about the eye, and those each carry has moved the pattern along the ring.
+    let bearing = atan2(to.x, to.z) / PARTICLES_TAU;
+    let tangent = vec2<f32>(to.z, -to.x) / (radius * ring);
+    let falling = world.y + layer.phases.x;
+    // Read back against each carry, so the pattern moves with the wind.
+    let first = precipitation_sheet_pattern(sheet, place, fract(bearing - dot(layer.carries.xy, tangent)), falling);
+    let second = precipitation_sheet_pattern(sheet, place, fract(bearing - dot(layer.carries.zw, tangent)), falling);
+    let pattern = mix(second, first, layer.phases.y);
+    let fade = (1.0 - smoothstep(-0.2, 1.0, uv.y)) * saturate(5.0 * (1.0 - abs(uv.x)));
+    let over = world.y - shelter_height(precipitation_shelter, layer.shelter, world.xz);
+    return pattern * fade * saturate(over / PRECIPITATION_SHEET_GROUND);
+}
+
+// A far sheet's pattern at `turns` about the eye and `falling` meters down its scroll (M6 Y5).
+fn precipitation_sheet_pattern(sheet: u32, place: PrecipitationSheet, turns: f32, falling: f32) -> f32 {
+    let layer = precipitation;
+    let ring = PARTICLES_TAU * place.distance;
+    let kind = layer.counts.x;
+    var pattern: f32;
+    if kind == PRECIPITATION_RAIN || kind == PRECIPITATION_HAIL {
+        // Streaks: a whole number of columns around the ring, each a dashed line of its own.
+        let columns = max(round(ring / PRECIPITATION_SHEET_SPACING), 1.0);
+        let u = turns * columns;
+        let column = u32(min(floor(u), columns - 1.0));
+        let key = particles_hash(layer.counts.w ^ particles_hash(column ^ (sheet << 24u)));
+        let across = abs(fract(u) - 0.5 - (particles_unit(key, 0u) - 0.5) * 0.5);
+        let along = fract(falling / PRECIPITATION_SHEET_LENGTH + particles_unit(key, 1u));
+        let dash = smoothstep(0.0, 0.25, along) * (1.0 - smoothstep(0.55, 1.0, along));
+        pattern = 0.5 + 0.5 * saturate(1.0 - 6.0 * across) * dash;
+    } else {
+        // Billows: two octaves of the include's ABC flow, a whole number of cells around the ring.
+        let around = max(round(ring / PRECIPITATION_SHEET_BILLOW), 1.0);
+        let cells = vec3<f32>(
+            turns * around,
+            falling / PRECIPITATION_SHEET_BILLOW,
+            frame.time.x * PRECIPITATION_SHEET_CHURN + f32(sheet) * 0.37,
+        );
+        let flow = particles_abc_flow(cells) + 0.5 * particles_abc_flow(cells * 2.0 + STATELESS_OCTAVE_OFFSET);
+        pattern = saturate(0.6 + 0.25 * (flow.x + flow.z));
+    }
+    return pattern;
+}
+
 // How much of a drop's quad it covers, at its corner coordinates.
 fn precipitation_coverage(in: PrecipitationVaryings) -> f32 {
     let r = in.uv;
@@ -184,6 +448,9 @@ fn precipitation_coverage(in: PrecipitationVaryings) -> f32 {
     if in.shape == PRECIPITATION_STREAK {
         // Thin across, tapering to its ends.
         coverage = saturate(1.0 - abs(r.x)) * saturate(1.0 - r.y * r.y);
+    }
+    if PRECIPITATION_STORM && (in.shape & 15u) == PRECIPITATION_SHEET {
+        coverage = precipitation_sheet_cover(in.shape >> 4u, r);
     }
     return coverage;
 }
@@ -208,7 +475,16 @@ fn fs_precipitation_resolved(in: PrecipitationVaryings) -> @location(0) vec4<f32
     let near = view.clip_from_view[3][2];
     let own = near / in.clip_position.z;
     let scene = near / max(depths, vec4<f32>(1e-9));
-    let fade = dot(saturate((scene - vec4<f32>(own)) / PRECIPITATION_SOFT), vec4<f32>(0.25));
+    var soft = PRECIPITATION_SOFT;
+    if PRECIPITATION_STORM && (in.shape & 15u) == PRECIPITATION_SHEET {
+        // A far sheet fades into what it meets over meters, not a drop's centimeters.
+        soft = PRECIPITATION_SHEET_SOFT;
+    }
+    let fade = dot(saturate((scene - vec4<f32>(own)) / soft), vec4<f32>(0.25));
+    if PRECIPITATION_STORM && (in.shape & 15u) == PRECIPITATION_SHEET && fade <= 0.0 {
+        // Behind the scene: no pattern to pay for.
+        discard;
+    }
     let alpha = precipitation_coverage(in) * in.color.a * fade;
     return vec4<f32>(in.color.rgb * alpha, alpha);
 }

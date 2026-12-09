@@ -308,8 +308,8 @@ pub struct QualityTier {
     /// [`RenderSettings::wind`]). A table without it gets the desktop tiers' every volume.
     #[serde(default)]
     pub wind: WindSettings,
-    /// How much rain and snow fall (M6 W6, [`RenderSettings::precipitation`]). A table without it gets
-    /// Desktop-High's.
+    /// How much rain, snow, hail and dust fall (M6 W6 and Y5, [`RenderSettings::precipitation`]). A table
+    /// without it gets Desktop-High's.
     #[serde(default)]
     pub precipitation: PrecipitationSettings,
     /// The light beams' slots of view (M6 V10, [`RenderSettings::beams`]). A table without it gets

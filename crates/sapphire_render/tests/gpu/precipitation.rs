@@ -1,14 +1,25 @@
 //! Falling rain and snow (M6 W6): a declared pipeline means the first rainy frame builds nothing; a dry frame
 //! adds no pass and draws nothing; under temporal AA rain draws after the resolve, never into the history, so
 //! the frame after it stops is byte for byte a frame that never saw it; and a tier change in place draws it as
-//! the new tier does. Run with
+//! the new tier does. Hail and dust, the curl, the draughts and the far sheets (M6 Y5): each kind draws in the
+//! one draw and W6's arm draws neither; calm air curls nothing, so rain and snow draw as W6's arm draws them;
+//! turbulence curls and a draught pushes where the tier's GPU takes volumes; a layer's sheets are instances
+//! of its draw, under its drops, collapse under the shelter and move with the wind; hail falls over ground
+//! near and far below. Run with
 //! `cargo test -p sapphire_render --test gpu precipitation:: -- --ignored --test-threads=1`.
 //!
 //! Over [`vfx`](super::vfx)'s harness: a flat grey sky, the camera at the origin looking down -Z.
 
+use std::sync::Arc;
+
 use glam::Vec3;
-use sapphire_look::{Precipitation, PrecipitationKind};
-use sapphire_render::{FramePacket, PipelineInventory};
+use sapphire_look::{Precipitation, PrecipitationKind, Wind, WindField, WindVolume};
+use sapphire_render::precipitation::encode_height;
+use sapphire_render::quality::{TierId, TierTable};
+use sapphire_render::{
+    Fog, FogLayer, FramePacket, HeightFog, PipelineInventory, PrecipitationKinds, PrecipitationSettings,
+    RenderSettings, ShelterMap, WindSettings,
+};
 
 use super::vfx::{Harness, flat_settings, paths, temporal_settings};
 
@@ -138,4 +149,323 @@ fn a_tier_change_in_place_draws_the_rain_as_the_new_tier_does() {
     let stats = changed.renderer.stats();
     assert_eq!(stats.precipitation.passes, 1, "after the resolve again");
     assert_eq!(stats.pipelines.first_use_builds, builds, "nothing built on a frame");
+}
+
+/// A layer of `kind` at `density`, as the kind's authored look.
+fn falling(kind: PrecipitationKind, density: f32) -> Precipitation {
+    Precipitation { kind, density, size: 1.0, speed: 1.0 }
+}
+
+/// `settings` drawing `kinds`, with `far_sheets` a layer.
+fn storm(settings: RenderSettings, kinds: PrecipitationKinds, far_sheets: u32) -> RenderSettings {
+    let precipitation = PrecipitationSettings { kinds, far_sheets, ..settings.precipitation };
+    RenderSettings { precipitation, ..settings }
+}
+
+/// A frame 3 s into the weather, `layer` falling in `wind`, past `shelter`.
+fn weather(
+    layer: Precipitation,
+    wind: WindField,
+    shelter: Option<&Arc<ShelterMap>>,
+) -> impl FnOnce(&mut FramePacket) {
+    let shelter = shelter.cloned();
+    move |packet| {
+        packet.time_seconds = 3.0;
+        packet.wind = wind;
+        packet.precipitation.layers[0] = Some(layer);
+        packet.precipitation.shelter = shelter;
+    }
+}
+
+/// The air with no turbulence and no volume.
+fn calm() -> WindField {
+    WindField::new(Wind { direction: Vec3::X, strength: 1.0, gustiness: 0.0 })
+}
+
+/// The pixels two frames differ in, in the view's top two fifths: well above the horizon of the level camera.
+fn differing_above(a: &[[u8; 4]], b: &[[u8; 4]]) -> usize {
+    let top = a.len() * 2 / 5;
+    differing(&a[..top], &b[..top])
+}
+
+/// M6 Y5: hail and dust draw in the one draw, each its own look; the `RainSnow` arm, W6's draw, draws neither,
+/// and its frame is a dry frame's. Hail hops off a floor only where the tier splashes, and over the floor it
+/// still falls: with hops off the stones in the air above it draw as they do with no shelter at all, and with
+/// hops on at least half of them do, and all of them over ground below the box.
+#[test]
+#[ignore = "needs a GPU"]
+fn hail_and_dust_draw_and_the_w6_arm_draws_neither() {
+    let floor = Arc::new(floor_at(-1.0));
+    for (path, settings) in paths() {
+        let mut all = Harness::new(storm(settings, PrecipitationKinds::All, 0));
+        let mut w6 = Harness::new(storm(settings, PrecipitationKinds::RainSnow, 0));
+        let dry = w6.render(weather(falling(PrecipitationKind::Rain, 0.0), calm(), None));
+        let mut drawn = Vec::new();
+        for kind in [PrecipitationKind::Hail, PrecipitationKind::Dust] {
+            let frame = all.render(weather(falling(kind, 1.0), calm(), None));
+            let stats = all.renderer.stats().precipitation;
+            assert_eq!((stats.layers, stats.drops, stats.pipelines), (1, 8_000, 1), "{path}: {kind:?}");
+            assert!(differing(&frame.pixels, &dry.pixels) > 0, "{path}: {kind:?} shows");
+            drawn.push(frame);
+
+            let none = w6.render(weather(falling(kind, 1.0), calm(), None));
+            assert_eq!(w6.renderer.stats().precipitation.drops, 0, "{path}: {kind:?} under the W6 arm");
+            assert_eq!(differing(&none.pixels, &dry.pixels), 0, "{path}: {kind:?} draws nothing");
+        }
+        assert!(differing(&drawn[0].pixels, &drawn[1].pixels) > 0, "{path}: hail and dust look apart");
+
+        // Over a floor 1 m below the eye, hail hops where the tier splashes and only there.
+        let hail = falling(PrecipitationKind::Hail, 1.0);
+        let hopping = all.render(weather(hail, calm(), Some(&floor)));
+        let quiet = PrecipitationSettings { splashes: false, ..settings.precipitation };
+        let mut still = Harness::new(storm(
+            RenderSettings { precipitation: quiet, ..settings },
+            PrecipitationKinds::All,
+            0,
+        ));
+        let landed = still.render(weather(hail, calm(), Some(&floor)));
+        assert!(differing(&hopping.pixels, &landed.pixels) > 0, "{path}: the hops show");
+        let open = still.render(weather(hail, calm(), None));
+        let in_air = differing_above(&open.pixels, &dry.pixels);
+        assert!(in_air > 0, "{path}: hail in the air");
+        assert_eq!(differing_above(&landed.pixels, &open.pixels), 0, "{path}: hail falls over a floor");
+        assert!(differing_above(&hopping.pixels, &dry.pixels) * 2 > in_air, "{path}: and while it hops");
+
+        // Over ground 10 m down, under the box's floor, no hop would show, so none takes a stone's place: the
+        // air above the horizon is the frame with no shelter's, hops on.
+        let deep = Arc::new(floor_at(-10.0));
+        let below = all.render(weather(hail, calm(), Some(&deep)));
+        let unsheltered = all.render(weather(hail, calm(), None));
+        assert_eq!(
+            differing_above(&below.pixels, &unsheltered.pixels),
+            0,
+            "{path}: hail falls over ground far below"
+        );
+    }
+}
+
+/// M6 Y5 (S10): a far sheet's pattern moves with the wind. Snow's one sheet, alone (the frame with it less the
+/// frame without), drawn twice in a wind toward +X a second and a half apart, inside one carry's fuller half:
+/// the shift that best lines the two up is toward screen right, +X, by about the carry's 3.6 m at the sheet's
+/// 67 m.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_far_sheet_moves_with_the_wind() {
+    const SIZE: u32 = 384;
+    let snow = falling(PrecipitationKind::Snow, 1.0);
+    let mut with = Harness::sized(storm(flat_settings(), PrecipitationKinds::All, 1), (SIZE, SIZE));
+    let mut without = Harness::sized(storm(flat_settings(), PrecipitationKinds::All, 0), (SIZE, SIZE));
+    // Snow's carry is 2.5 m/s in this wind (its drift, 2.5), a saw 4.8 s: from 0.35 to 0.65 of the first carry's
+    // saw. If snow's drift moves (Y6), re-pick the two times so the first carry's shares stay about ½.
+    let mut sheet = |time: f64| -> Vec<f32> {
+        let at = |packet: &mut FramePacket| {
+            packet.time_seconds = time;
+            packet.wind = calm();
+            packet.precipitation.layers[0] = Some(snow);
+        };
+        let (a, b) = (with.render(at), without.render(at));
+        let alone: Vec<f32> = a
+            .pixels
+            .iter()
+            .zip(&b.pixels)
+            .map(|(a, b)| (0..3).map(|c| f32::from(a[c]) - f32::from(b[c])).sum::<f32>())
+            .collect();
+        // Its change across, so the sheet's fades (up it and over its whole width) don't pull the match to 0.
+        let side = SIZE as usize;
+        (0..alone.len())
+            .map(|i| if i % side == 0 || i % side == side - 1 { 0.0 } else { alone[i + 1] - alone[i - 1] })
+            .collect()
+    };
+    let (before, after) = (sheet(1.68), sheet(3.12));
+    assert!(before.iter().filter(|v| v.abs() > 0.0).count() > 1_000, "the sheet's pattern shows");
+    let side = SIZE as i32;
+    let at = |image: &[f32], x: i32, y: i32| image[(y * side + x) as usize];
+    let mut best = (f32::MIN, 0, 0);
+    for dx in -20..=20 {
+        for dy in -10..=10 {
+            let mut score = 0.0;
+            for y in 12..side - 12 {
+                for x in 24..side - 24 {
+                    score += at(&before, x, y) * at(&after, x + dx, y + dy);
+                }
+            }
+            if score > best.0 {
+                best = (score, dx, dy);
+            }
+        }
+    }
+    let (_, dx, dy) = best;
+    assert!(
+        (5..=16).contains(&dx),
+        "the pattern moved {dx} px across, {dy} down: with the wind is +10 or so"
+    );
+}
+
+/// M6 Y5 (S11): a layer's drops blend over its far sheets, as the nearer over the farther. Snow and its one
+/// sheet in a red fog, which takes all of the sky, three quarters of the sheet at 67 m and little of the near
+/// flakes' white: where a flake covers the sky, the sheet behind it changes the pixel by no more than it
+/// changes the open sky (drawn after the drops, it veiled them, and moved a flake's pixel by 31 levels to the
+/// sky's 5).
+#[test]
+#[ignore = "needs a GPU"]
+fn the_drops_blend_over_their_far_sheets() {
+    let fog = Fog {
+        near: FogLayer { color: Vec3::new(0.8, 0.05, 0.05), density: 0.02, start: 2.0 },
+        far: FogLayer::default(),
+        height: HeightFog::default(),
+        sun_inscatter: Vec3::ZERO,
+        characters: 1.0,
+    };
+    let snow = falling(PrecipitationKind::Snow, 1.0);
+    for (path, settings) in paths() {
+        let mut with = Harness::new(storm(settings, PrecipitationKinds::All, 1));
+        let mut without = Harness::new(storm(settings, PrecipitationKinds::All, 0));
+        let at = |layer: Precipitation| {
+            move |packet: &mut FramePacket| {
+                packet.time_seconds = 3.0;
+                packet.wind = calm();
+                packet.fog = fog;
+                packet.precipitation.layers[0] = Some(layer);
+            }
+        };
+        let dry = without.render(at(falling(PrecipitationKind::Snow, 0.0))).pixels;
+        let (veiled, bare) = (with.render(at(snow)).pixels, without.render(at(snow)).pixels);
+        let apart = |a: &[u8; 4], b: &[u8; 4]| (0..3).map(|c| a[c].abs_diff(b[c]) as u32).sum::<u32>();
+        // What the sheet does to the open sky, at its most, and to a pixel a flake covers well.
+        let (mut sky, mut flake, mut flakes) = (0, 0, 0);
+        for ((v, b), d) in veiled.iter().zip(&bare).zip(&dry) {
+            if b == d {
+                sky = sky.max(apart(v, b));
+            } else if apart(b, d) >= 90 {
+                flake = flake.max(apart(v, b));
+                flakes += 1;
+            }
+        }
+        assert!(sky >= 3 && flakes >= 20, "{path}: the sheet shows ({sky}) over {flakes} near flakes");
+        assert!(flake <= sky + 3, "{path}: a flake's pixel moved by {flake}, the open sky by {sky}");
+    }
+}
+
+/// M6 Y5: on Mobile-Low, which has no hops, hail over a floor still falls, and draws in the air as with no
+/// shelter at all.
+#[test]
+#[ignore = "needs a GPU"]
+fn hail_falls_over_a_floor_on_mobile_low() {
+    let low = TierTable::shipped().get(TierId::MobileLow).render_settings();
+    assert!(!low.precipitation.splashes, "Mobile-Low splashes nothing");
+    let settings = RenderSettings { precipitation: low.precipitation, wind: low.wind, ..flat_settings() };
+    let mut phone = Harness::new(storm(settings, PrecipitationKinds::All, 0));
+    let floor = Arc::new(floor_at(-1.0));
+    let hail = falling(PrecipitationKind::Hail, 1.0);
+    let dry = phone.render(weather(falling(PrecipitationKind::Hail, 0.0), calm(), None));
+    let open = phone.render(weather(hail, calm(), None));
+    let over = phone.render(weather(hail, calm(), Some(&floor)));
+    assert!(phone.renderer.stats().precipitation.drops > 0);
+    assert!(differing_above(&over.pixels, &dry.pixels) > 0, "hail in the air over a floor");
+    assert_eq!(differing_above(&over.pixels, &open.pixels), 0, "as with no shelter");
+}
+
+/// M6 Y5: in calm air (no turbulence, no volume) the curl adds nothing, so rain and snow with every kind's code
+/// in and no far sheet draw as W6's arm draws them, to the byte.
+#[test]
+#[ignore = "needs a GPU"]
+fn calm_air_curls_nothing_and_rain_and_snow_draw_as_w6s() {
+    for (path, settings) in paths() {
+        let mut all = Harness::new(storm(settings, PrecipitationKinds::All, 0));
+        let mut w6 = Harness::new(storm(settings, PrecipitationKinds::RainSnow, 0));
+        for kind in [PrecipitationKind::Rain, PrecipitationKind::Snow] {
+            let a = all.render(weather(falling(kind, 1.0), calm(), None));
+            let b = w6.render(weather(falling(kind, 1.0), calm(), None));
+            assert!(all.renderer.stats().precipitation.drops > 0, "{path}: {kind:?}");
+            assert_eq!(differing(&a.pixels, &b.pixels), 0, "{path}: {kind:?} as W6 drew it");
+        }
+    }
+}
+
+/// M6 Y5: turbulence curls snow off W6's paths, and a draught about the eye pushes it on a tier whose GPU takes
+/// volumes; a tier whose GPU takes none (Mobile-Low's `WIND_VOLUMES` 0) draws it as in still air.
+#[test]
+#[ignore = "needs a GPU"]
+fn turbulence_curls_snow_and_a_draught_pushes_it_where_the_tier_takes_volumes() {
+    let snow = falling(PrecipitationKind::Snow, 1.0);
+    let settings = storm(flat_settings(), PrecipitationKinds::All, 0);
+    let mut turbulent = calm();
+    turbulent.turbulence = 0.6;
+    let mut all = Harness::new(settings);
+    let mut w6 = Harness::new(storm(settings, PrecipitationKinds::RainSnow, 0));
+    let curled = all.render(weather(snow, turbulent, None));
+    let plain = w6.render(weather(snow, turbulent, None));
+    assert!(differing(&curled.pixels, &plain.pixels) > 0, "the curl moves flakes");
+
+    let mut draught = calm();
+    draught.push(WindVolume::directional(Vec3::ZERO, 30.0, Vec3::new(0.0, 0.0, 4.0)).with_falloff(0.25));
+    let still = all.render(weather(snow, calm(), None));
+    let pushed = all.render(weather(snow, draught, None));
+    assert!(differing(&still.pixels, &pushed.pixels) > 0, "the draught pushes flakes");
+    let none = RenderSettings { wind: WindSettings { volumes: 0, cpu_volumes: 4 }, ..settings };
+    let mut phone = Harness::new(none);
+    let (a, b) = (phone.render(weather(snow, calm(), None)), phone.render(weather(snow, draught, None)));
+    assert_eq!(differing(&a.pixels, &b.pixels), 0, "no volume on a GPU that takes none");
+}
+
+/// M6 Y5: a layer's far sheets are instances of its draw, as many as the tier draws from a density past a
+/// quarter; they show behind the box, and where the shelter stands over them they collapse with the drops.
+#[test]
+#[ignore = "needs a GPU"]
+fn far_sheets_draw_under_the_drops_and_collapse_under_the_shelter() {
+    let roof = Arc::new(floor_at(200.0));
+    for (path, settings) in paths() {
+        for kind in [PrecipitationKind::Rain, PrecipitationKind::Dust] {
+            let mut sheets = Harness::new(storm(settings, PrecipitationKinds::All, 3));
+            let mut bare = Harness::new(storm(settings, PrecipitationKinds::All, 0));
+            let layer = falling(kind, 1.0);
+            let a = sheets.render(weather(layer, calm(), None));
+            let b = bare.render(weather(layer, calm(), None));
+            let stats = sheets.renderer.stats().precipitation;
+            assert_eq!((stats.drops, stats.sheets), (8_000, 3), "{path}: {kind:?}");
+            assert_eq!(bare.renderer.stats().precipitation.sheets, 0, "{path}: {kind:?}");
+            assert!(differing(&a.pixels, &b.pixels) > 0, "{path}: {kind:?}'s sheets show");
+
+            sheets.render(weather(falling(kind, 0.25), calm(), None));
+            assert_eq!(
+                sheets.renderer.stats().precipitation.sheets,
+                0,
+                "{path}: none at a drizzle's density"
+            );
+
+            // A roof 200 m up over everything about the eye: no drop and no sheet shows.
+            let dry = bare.render(weather(falling(kind, 0.0), calm(), None));
+            let under = sheets.render(weather(layer, calm(), Some(&roof)));
+            assert_eq!(sheets.renderer.stats().precipitation.sheets, 3, "{path}: drawn, and collapsed");
+            assert_eq!(differing(&under.pixels, &dry.pixels), 0, "{path}: {kind:?} under the roof");
+        }
+    }
+}
+
+/// M6 Y5: dust on a gale reads the shelter at most two meters upwind for each meter down, so under a roof
+/// over a shelter window's size (128 m, 1 m texels) and 10 m up, just over the motes' box, no mote shows: one
+/// step at its full slant (about 30 m a meter) would read past the window's edge, open, and draw them all.
+#[test]
+#[ignore = "needs a GPU"]
+fn dust_on_a_gale_stays_out_from_under_a_roof() {
+    let mut map = ShelterMap::open([-64.0, -64.0], 1.0, 128);
+    map.heights.fill(encode_height(10.0));
+    let roof = Arc::new(map);
+    let gale = WindField::new(Wind { direction: Vec3::X, strength: 2.8, gustiness: 0.0 });
+    for (path, settings) in paths() {
+        let mut dust = Harness::new(storm(settings, PrecipitationKinds::All, 0));
+        let dry = dust.render(weather(falling(PrecipitationKind::Dust, 0.0), gale, None));
+        let open = dust.render(weather(falling(PrecipitationKind::Dust, 1.0), gale, None));
+        assert!(differing(&open.pixels, &dry.pixels) > 0, "{path}: the motes show in the open");
+        let under = dust.render(weather(falling(PrecipitationKind::Dust, 1.0), gale, Some(&roof)));
+        assert_eq!(differing(&under.pixels, &dry.pixels), 0, "{path}: none under the roof");
+    }
+}
+
+/// A shelter map 10 km a side about the origin (past where a mote blown slant under a roof 200 m up comes from),
+/// everything under an occluder at `height`.
+fn floor_at(height: f32) -> ShelterMap {
+    let mut map = ShelterMap::open([-5000.0, -5000.0], 0.01, 100);
+    map.heights.fill(encode_height(height));
+    map
 }

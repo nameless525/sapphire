@@ -5072,12 +5072,15 @@
             // in the yard 2.7 m before its open front, facing in, the camera behind her. Streaks fall about her
             // and before the shelter, splash on the paving, and none falls under the roof, which its cell's
             // shelter tile stops them at. After the resolve (Desktop-High's TAA). Metal only. These four keep the
-            // character dry (`--wet-characters off`, M6 W9), as W6 drew them.
+            // character dry (`--wet-characters off`, M6 W9), as W6 drew them. These four, `wet-shelter-rain`,
+            // `rain-character-wet` and `snow-character-dusted` pin W6's draw (`--precipitation-kinds rain-snow`,
+            // M6 Y5): no hail or dust code, far sheet or curl.
             (
                 name: "rain-shelter",
                 ticks: 90,
                 args: ["--zone", "proving_ground:-24,0,25,0", "--time-of-day", "13", "--tier", "desktop-high",
-                       "--ao", "off", "--capture-frames", "32", "--weather-state", "rain", "--wet-characters", "off"],
+                       "--ao", "off", "--capture-frames", "32", "--weather-state", "rain", "--wet-characters", "off",
+                       "--precipitation-kinds", "rain-snow"],
                 ci_seconds: (lavapipe: 6.3, warp: 28.4),
             ),
             // The same under the snow: slow flakes drifting on the wind, none under the roof.
@@ -5085,7 +5088,8 @@
                 name: "snow-shelter",
                 ticks: 90,
                 args: ["--zone", "proving_ground:-24,0,25,0", "--time-of-day", "13", "--tier", "desktop-high",
-                       "--ao", "off", "--capture-frames", "32", "--weather-state", "snow", "--wet-characters", "off"],
+                       "--ao", "off", "--capture-frames", "32", "--weather-state", "snow", "--wet-characters", "off",
+                       "--precipitation-kinds", "rain-snow"],
                 ci_seconds: (lavapipe: 6.0, warp: 23.4),
             ),
             // The rain in the main pass, against its depth (Mobile-High's MSAA, no TAA): the same place and look,
@@ -5095,7 +5099,7 @@
                 ticks: 90,
                 args: ["--zone", "proving_ground:-24,0,25,0", "--time-of-day", "13", "--tier", "mobile-high",
                        "--ao", "off", "--capture-frames", "32", "--weather-state", "rain",
-                       "--wet-characters", "off"],
+                       "--wet-characters", "off", "--precipitation-kinds", "rain-snow"],
                 ci_seconds: (lavapipe: 9.1, warp: 23.6),
             ),
             // The rain about a moving camera: the district's street at dusk, 8 m down it on the tour, as
@@ -5108,7 +5112,8 @@
                 ticks: 1600,
                 args: ["--zone", "district", "--zone-walk", "tour", "--time-of-day", "19.75",
                        "--tier", "desktop-high", "--capture-frames", "32", "--no-probe-grid",
-                       "--no-reflection-probes", "--weather-state", "rain", "--wet-characters", "off"],
+                       "--no-reflection-probes", "--weather-state", "rain", "--wet-characters", "off",
+                       "--precipitation-kinds", "rain-snow"],
                 ci_seconds: (lavapipe: 15.1, warp: 35.6),
             ),
             // Lightning (M6 W8b): the environment in a settled storm at 21:00, a strike forced 14 degrees right of
@@ -5373,7 +5378,7 @@
                 ticks: 90,
                 args: ["--zone", "proving_ground:-24,0,25,0", "--time-of-day", "13", "--tier", "desktop-high",
                        "--ao", "off", "--capture-frames", "32", "--weather-state", "rain", "--weather", "1,1",
-                       "--wet-characters", "off"],
+                       "--wet-characters", "off", "--precipitation-kinds", "rain-snow"],
                 ci_seconds: (lavapipe: 7.2, warp: 26.1),
             ),
             // Wet characters (M6 W9): `rain-shelter`'s frame with the weather on the character, who stands in the
@@ -5384,7 +5389,8 @@
                 name: "rain-character-wet",
                 ticks: 90,
                 args: ["--zone", "proving_ground:-24,0,25,0", "--time-of-day", "13", "--tier", "desktop-high",
-                       "--ao", "off", "--capture-frames", "32", "--weather-state", "rain"],
+                       "--ao", "off", "--capture-frames", "32", "--weather-state", "rain",
+                       "--precipitation-kinds", "rain-snow"],
                 ci_seconds: (lavapipe: 9.1, warp: 29.3),
             ),
             // `snow-shelter`'s frame with the weather on the character: snow's white settled over what faces the
@@ -5393,7 +5399,8 @@
                 name: "snow-character-dusted",
                 ticks: 90,
                 args: ["--zone", "proving_ground:-24,0,25,0", "--time-of-day", "13", "--tier", "desktop-high",
-                       "--ao", "off", "--capture-frames", "32", "--weather-state", "snow"],
+                       "--ao", "off", "--capture-frames", "32", "--weather-state", "snow",
+                       "--precipitation-kinds", "rain-snow"],
                 ci_seconds: (lavapipe: 5.4, warp: 24.8),
             ),
             // Tree levels and canopy proxies (M6 G3): the field's stand with its trees cooked with levels
@@ -5424,13 +5431,14 @@
             ),
             // The forest from its overlook off the block's east edge, 30 m up, looking west over the canopy at
             // dusk in the plan's rain, on Desktop-High: the field's far chunks at their coarser levels, the cap's
-            // count of draws a view. Metal only.
+            // count of draws a view. Metal only. The plan's rain pins W6's draw (`--precipitation-kinds rain-snow`,
+            // M6 Y5): no far sheet or curl.
             (
                 name: "forest-overlook-dusk",
                 ticks: 300,
                 args: ["--zone", "nature", "--zone-walk", "overlook", "--time-of-day", "19.75", "--tier",
                        "desktop-high", "--capture-frames", "32", "--ao", "off", "--no-probe-grid",
-                       "--no-reflection-probes", "--no-fog-volumes"],
+                       "--no-reflection-probes", "--no-fog-volumes", "--precipitation-kinds", "rain-snow"],
                 ci_seconds: (lavapipe: 52.0, warp: 93.9),
             ),
             // The forest walked into on Mobile-Low: the field's four pipelines, grass placed four chunks a frame,
@@ -5510,30 +5518,35 @@
             // Light beams (M6 V10): the nature zone's walk at 22:00 in its plan's rain, its lamps lit: each a light
             // hung where a lamp would stand, with no post (the bench has no lamp mesh), and a soft cone of warm light
             // under it, thickened by the fog. One beam is in view; the tiers' caps are the GPU tests'. The probe grid,
-            // reflection probes and fog volumes are pinned off, as the zone's other scenes' are. Metal only.
+            // reflection probes and fog volumes are pinned off, as the zone's other scenes' are. Metal only. The
+            // plan's rain pins W6's draw (`--precipitation-kinds rain-snow`, M6 Y5): no far sheet or curl.
             (
                 name: "night-lamps-desktop-high",
                 ticks: 90,
                 args: ["--zone", "nature", "--zone-walk", "walk", "--time-of-day", "22", "--tier", "desktop-high",
-                       "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes"],
+                       "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes",
+                       "--precipitation-kinds", "rain-snow"],
             ),
             (
                 name: "night-lamps-desktop-low",
                 ticks: 90,
                 args: ["--zone", "nature", "--zone-walk", "walk", "--time-of-day", "22", "--tier", "desktop-low",
-                       "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes"],
+                       "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes",
+                       "--precipitation-kinds", "rain-snow"],
             ),
             (
                 name: "night-lamps-mobile-high",
                 ticks: 90,
                 args: ["--zone", "nature", "--zone-walk", "walk", "--time-of-day", "22", "--tier", "mobile-high",
-                       "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes"],
+                       "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes",
+                       "--precipitation-kinds", "rain-snow"],
             ),
             (
                 name: "night-lamps-mobile-low",
                 ticks: 90,
                 args: ["--zone", "nature", "--zone-walk", "walk", "--time-of-day", "22", "--tier", "mobile-low",
-                       "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes"],
+                       "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes",
+                       "--precipitation-kinds", "rain-snow"],
             ),
             // A zone's ambient life (M6 V9): the proving ground's own fireflies (`night_fireflies.ambience.ron`, from
             // 23:00 to 3:00, which no older scene's hour plays) about the eye at the start at midnight, a world

@@ -1,4 +1,4 @@
-//! Falling rain and snow, and the shelter they fall past (M6 W6, spec §5.12 and §5.21).
+//! Falling rain, snow, hail and dust, and the shelter they fall past (M6 W6 and Y5, spec §5.12 and §5.21).
 //!
 //! # What falls
 //!
@@ -8,14 +8,27 @@
 //! draw's own uniform, so a transition from rain to snow is two draws through the one pipeline. A drop is four
 //! vertices and a hash: its slot's cycle picks where it starts in a box about the camera (N8a's
 //! `procedural_particles.wgsl`: the hash and the wrap), it falls and drifts in the frame's wind (Y1's
-//! `wind.wgsl`, sampled once a drop where it falls) for one fall through the box, and is born elsewhere, so the
-//! wind bends the rain in closed form without any drop leaping as a gust swells. The box wraps the world's
-//! drops through it: moving the camera moves none of them, and a frame is a function of its time and its eye
-//! alone, nothing kept between frames. Rain draws as streaks along its fall; snow as soft flakes that flutter.
-//! Y5 adds hail and dust to the same draw; until then a layer of either draws nothing.
+//! `wind.wgsl`, sampled once a drop where it falls: the global wind, its turbulence and the volumes the tier's
+//! GPU takes, `WindSettings::volumes`) for one fall through the box, and is born elsewhere, so the wind bends
+//! the rain in closed form without any drop leaping as a gust swells. The box wraps the world's drops through
+//! it: moving the camera moves none of them, and a drop is a function of the frame's time and its eye alone,
+//! nothing kept between frames. Rain draws as streaks along its fall; snow as soft flakes that flutter; hail as small
+//! bright pellets that fall fast and hop once off what they land on (one closed-form hop from the moment they
+//! landed); dust as a slow haze of soft motes led by the wind, its opacity building with its density.
 //!
-//! How many drops a tier draws at a layer's full density is `tiers.ron`'s ([`PrecipitationSettings`]): 8,000,
-//! 6,000, 3,000 and 1,200, Mobile-Low without splashes. A layer draws its density's share of them.
+//! **Curl (M6 Y5, `PRECIP_CURL`):** a drop is displaced by its kind's share of N8a's ABC flow at where it
+//! falls (`KindLook::curl`: snow and dust most, rain least), the flow's cells drifting with the frame's time
+//! and its reach scaled by the field's turbulence, so calm air curls nothing; a displacement, not a speed, so
+//! no drop leaps. **Far sheets (M6 Y5):** behind the box, a few large veils of the layer's kind facing the
+//! camera, from 30 to 150 m, their pattern scrolled along the fall and carried around the eye by the wind (the
+//! phases the CPU sums a frame, `SheetPhase`, which a tier change sets back), fading in with the layer's
+//! density past a quarter and out where the shelter stands over them: a layer's first instances in its one draw,
+//! farthest first and its drops over them, so a storm has depth at no draw of its own.
+//!
+//! How much a tier draws is `tiers.ron`'s ([`PrecipitationSettings`]): drops a layer at its full density
+//! (8,000, 6,000, 3,000 and 1,200, Mobile-Low without splashes or hops), of which a layer draws its density's
+//! share; far sheets a layer (3, 3, 2 and 1); and whether drops curl (all but Mobile-Low). The
+//! [`PrecipitationKinds::RainSnow`] arm is W6's draw to the instruction: no hail, dust, sheets or curl.
 //!
 //! # Where it draws
 //!
@@ -40,9 +53,9 @@
 //!
 //! # Counters (R9)
 //!
-//! [`PrecipitationStats`] in `RenderStats::precipitation`: the layers and drops drawn, whether the pass drew
-//! this frame, the shelter map's bytes resident and the pipelines built. The pass's GPU time is `precipitation`
-//! under temporal AA; in the main pass its time is the main pass's.
+//! [`PrecipitationStats`] in `RenderStats::precipitation`: the layers, drops and far sheets drawn, whether the
+//! pass drew this frame, the shelter map's bytes resident and the pipelines built. The pass's GPU time is
+//! `precipitation` under temporal AA; in the main pass its time is the main pass's.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -59,18 +72,41 @@ use crate::pipelines::SCENE_COLOR_FORMAT;
 use crate::shader_builds::Step;
 use crate::shaders::{self, Program, ShaderSources};
 use crate::vfx::AfterResolveTargets;
+use crate::wind::WindSettings;
 
 /// The pass in the frame graph, for GPU timings, under temporal AA.
 pub const PASS: &str = "precipitation";
 
 /// The pipeline constant that has it draw after temporal AA's resolve.
 const AFTER_RESOLVE_CONSTANT: &str = "PRECIPITATION_AFTER_RESOLVE";
+/// The pipeline constant that draws hail, dust and the far sheets (M6 Y5): off, W6's draw exactly.
+const STORM_CONSTANT: &str = "PRECIPITATION_STORM";
+/// The pipeline constant that curls drops in N8a's flow (M6 Y5, the tier's [`PrecipitationSettings::curl`]).
+const CURL_CONSTANT: &str = "PRECIP_CURL";
 
 /// The most layers a frame draws: the weather frame's (`WeatherFrame::precipitation`).
 pub const MAX_LAYERS: usize = 3;
 
 /// The most drops a tier may draw at a layer's full density.
 pub const MAX_DROPS: u32 = 65_536;
+
+/// The most far sheets a tier may draw a layer (M6 Y5).
+pub const MAX_FAR_SHEETS: u32 = 8;
+
+/// The density from which a layer's far sheets fade in (M6 Y5): a drizzle draws none, a storm all of theirs.
+const SHEETS_FROM: f32 = 0.25;
+
+/// Which kinds the draw draws and how (M6 Y5): the `storm-precipitation` probe's arm, `--precipitation-kinds`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Reflect)]
+#[type_path = "sapphire::render"]
+pub enum PrecipitationKinds {
+    /// Rain, snow, hail and dust, with the tier's far sheets and curl.
+    #[default]
+    All,
+    /// W6's draw to the instruction: rain and snow alone, no far sheets and no curl, Y5's code compiled out. The
+    /// golden scenes from before Y5 pin it.
+    RainSnow,
+}
 
 /// A layer's uniform's stride: what a dynamic offset steps by.
 const LAYER_STRIDE: u64 = 256;
@@ -82,21 +118,27 @@ pub const SHELTER_UNITS_PER_METER: f32 = 32.0;
 /// What a shelter texel holds where nothing stands.
 pub const SHELTER_OPEN: u16 = 0;
 
-/// How much falls on a tier (M6 W6, `tiers.ron`).
+/// How much falls on a tier (M6 W6 and Y5, `tiers.ron`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Reflect)]
 #[type_path = "sapphire::render"]
 #[serde(default, deny_unknown_fields)]
 pub struct PrecipitationSettings {
     /// Drops a layer draws at its full density, at most [`MAX_DROPS`].
     pub drops: u32,
-    /// Whether rain splashes on what it lands on.
+    /// Whether rain splashes and hail hops on what it lands on.
     pub splashes: bool,
+    /// Far sheets a layer draws behind its box, at most [`MAX_FAR_SHEETS`] (M6 Y5).
+    pub far_sheets: u32,
+    /// Whether drops curl in N8a's flow (M6 Y5): the pipeline constant `PRECIP_CURL`.
+    pub curl: bool,
+    /// Which kinds draw (M6 Y5): every one but for the probe's arm and the golden scenes from before Y5.
+    pub kinds: PrecipitationKinds,
 }
 
 impl Default for PrecipitationSettings {
     /// Desktop-High's.
     fn default() -> Self {
-        Self { drops: 8_000, splashes: true }
+        Self { drops: 8_000, splashes: true, far_sheets: 3, curl: true, kinds: PrecipitationKinds::All }
     }
 }
 
@@ -106,18 +148,57 @@ impl PrecipitationSettings {
         if self.drops > MAX_DROPS {
             return Err(("precipitation.drops", "must be within 0..=65536"));
         }
+        if self.far_sheets > MAX_FAR_SHEETS {
+            return Err(("precipitation.far_sheets", "must be within 0..=8"));
+        }
         Ok(())
     }
 
-    /// The drops `layer` draws: its density's share of the tier's, none for a kind this pass doesn't draw yet.
+    /// The drops `layer` draws: its density's share of the tier's, none for a kind these settings don't draw.
     #[must_use]
     pub fn drops(&self, layer: &Layer) -> u32 {
-        let density = if layer.density.is_finite() { layer.density.clamp(0.0, 1.0) } else { 0.0 };
-        match KindLook::of(layer.kind) {
-            Some(_) => (self.drops as f32 * density).round() as u32,
+        match self.look(layer.kind) {
+            Some(_) => (self.drops as f32 * density(layer)).round() as u32,
             None => 0,
         }
     }
+
+    /// The far sheets `layer` draws (M6 Y5): the tier's, from a density past a quarter, none under the
+    /// `RainSnow` arm.
+    #[must_use]
+    pub fn sheets(&self, layer: &Layer) -> u32 {
+        let draws = self.kinds == PrecipitationKinds::All && sheet_share(density(layer)) > 0.0;
+        if draws { self.far_sheets.min(MAX_FAR_SHEETS) } else { 0 }
+    }
+
+    /// The look of `kind`, if these settings draw it.
+    fn look(&self, kind: PrecipitationKind) -> Option<KindLook> {
+        match (kind, self.kinds) {
+            (PrecipitationKind::Hail | PrecipitationKind::Dust, PrecipitationKinds::RainSnow) => None,
+            _ => Some(KindLook::of(kind)),
+        }
+    }
+
+    /// The pipeline's constants beyond where it draws: none under `RainSnow`, so its pipeline is W6's, and
+    /// otherwise Y5's kinds and sheets, the tier's curl and the GPU's wind volumes.
+    fn constants(&self, wind: &WindSettings) -> Vec<(&'static str, f64)> {
+        match self.kinds {
+            PrecipitationKinds::RainSnow => Vec::new(),
+            PrecipitationKinds::All => {
+                vec![(STORM_CONSTANT, 1.0), (CURL_CONSTANT, f64::from(u8::from(self.curl))), wind.constant()]
+            }
+        }
+    }
+}
+
+/// A layer's density, 0 to 1, and none where it isn't finite.
+fn density(layer: &Layer) -> f32 {
+    if layer.density.is_finite() { layer.density.clamp(0.0, 1.0) } else { 0.0 }
+}
+
+/// How much of its kind's sheet opacity a layer of `density` draws: none to [`SHEETS_FROM`], all at 1.
+fn sheet_share(density: f32) -> f32 {
+    ((density - SHEETS_FROM) / (1.0 - SHEETS_FROM)).clamp(0.0, 1.0)
 }
 
 /// The shelter about the camera (see the [module docs](self#the-shelter)): a square of `size` texels a side
@@ -215,6 +296,8 @@ pub struct PrecipitationStats {
     pub layers: u32,
     /// Drops drawn, every layer's.
     pub drops: u32,
+    /// Far sheets drawn, every layer's (M6 Y5).
+    pub sheets: u32,
     /// 1 on a frame its pass after temporal AA's resolve drew, 0 where the drops draw at the end of the main pass
     /// (no pass of their own) or none fall.
     pub passes: u32,
@@ -241,8 +324,16 @@ struct KindLook {
     lift: f32,
     /// A drop's opacity at full density.
     opacity: f32,
+    /// The share of that opacity a layer keeps at no density: the rest builds with it.
+    opacity_floor: f32,
     /// How much light it gives back.
     albedo: [f32; 3],
+    /// Meters the curl's flow moves a drop at the field's full turbulence (M6 Y5).
+    curl: f32,
+    /// A far sheet's opacity at full density (M6 Y5).
+    sheet: f32,
+    /// The share of its fall speed it leaves what it lands on at: hail's hop (M6 Y5), 0 for no hop.
+    bounce: f32,
 }
 
 impl KindLook {
@@ -255,7 +346,11 @@ impl KindLook {
         half_box: [14.0, 9.0],
         lift: 3.0,
         opacity: 0.32,
+        opacity_floor: 0.5,
         albedo: [0.7, 0.76, 0.86],
+        curl: 0.15,
+        sheet: 0.14,
+        bounce: 0.0,
     };
     const SNOW: Self = Self {
         kind: 1,
@@ -266,15 +361,54 @@ impl KindLook {
         half_box: [12.0, 7.0],
         lift: 2.0,
         opacity: 0.85,
+        opacity_floor: 0.5,
         albedo: [0.95, 0.96, 1.0],
+        curl: 1.6,
+        sheet: 0.22,
+        bounce: 0.0,
+    };
+    /// Small hard pellets, bright as ice, falling fast and hopping once off what they land on (M6 Y5).
+    const HAIL: Self = Self {
+        kind: 2,
+        fall: 14.0,
+        drift: 1.2,
+        half_width: 0.011,
+        // About twice as long as wide at the preset's speed: a pellet, not a streak.
+        streak: 0.0025,
+        half_box: [12.0, 9.0],
+        lift: 3.0,
+        opacity: 0.8,
+        opacity_floor: 0.5,
+        albedo: [0.9, 0.94, 1.0],
+        curl: 0.2,
+        sheet: 0.12,
+        bounce: 0.15,
+    };
+    /// A dense, slow haze of soft motes led by the wind, its opacity and its sheets building with its density
+    /// until a sandstorm stands as a wall in the distance (M6 Y5); the state's sky and fog tint it.
+    const DUST: Self = Self {
+        kind: 3,
+        fall: 0.35,
+        drift: 4.0,
+        half_width: 0.03,
+        streak: 0.0,
+        half_box: [16.0, 6.0],
+        lift: 1.5,
+        opacity: 0.4,
+        opacity_floor: 0.15,
+        albedo: [0.8, 0.64, 0.44],
+        curl: 2.4,
+        sheet: 0.6,
+        bounce: 0.0,
     };
 
-    /// The look of `kind`, if this pass draws it: hail and dust are Y5's.
-    fn of(kind: PrecipitationKind) -> Option<Self> {
+    /// The look of `kind`.
+    fn of(kind: PrecipitationKind) -> Self {
         match kind {
-            PrecipitationKind::Rain => Some(Self::RAIN),
-            PrecipitationKind::Snow => Some(Self::SNOW),
-            PrecipitationKind::Hail | PrecipitationKind::Dust => None,
+            PrecipitationKind::Rain => Self::RAIN,
+            PrecipitationKind::Snow => Self::SNOW,
+            PrecipitationKind::Hail => Self::HAIL,
+            PrecipitationKind::Dust => Self::DUST,
         }
     }
 }
@@ -282,7 +416,7 @@ impl KindLook {
 /// How long a splash lasts, seconds past the occluder's top.
 const SPLASH_SECONDS: f32 = 0.08;
 
-/// One layer as its draw reads it (WGSL `PrecipitationLayer`, 80 bytes).
+/// One layer as its draw reads it (WGSL `PrecipitationLayer`, 128 bytes).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
 pub(crate) struct GpuLayer {
@@ -291,25 +425,46 @@ pub(crate) struct GpuLayer {
     shape: [f32; 4],
     color: [f32; 4],
     shelter: [f32; 4],
+    storm: [f32; 4],
+    /// The far sheets' phases ([`SheetPhase::at`]): the fall and the first carry's weight.
+    phases: [f32; 4],
+    /// The far sheets' two carries ([`SheetPhase::at`]).
+    carries: [f32; 4],
 }
 
 const _: () = assert!(size_of::<GpuLayer>() as u64 <= LAYER_STRIDE);
 
 impl GpuLayer {
-    /// Layer `index` of a frame, drawing `drops`, under the shelter at `place`.
-    fn new(layer: &Layer, index: usize, drops: u32, splashes: bool, place: [f32; 4]) -> Option<Self> {
-        let look = KindLook::of(layer.kind)?;
+    /// Layer `index` of a frame, drawing `drops` and `sheets` under them, under the shelter at `place`.
+    fn new(
+        layer: &Layer,
+        look: &KindLook,
+        index: usize,
+        (drops, sheets): (u32, u32),
+        splashes: bool,
+        place: [f32; 4],
+    ) -> Self {
         let positive = |value: f32| if value.is_finite() { value.clamp(0.05, 8.0) } else { 1.0 };
         let (size, speed) = (positive(layer.size), positive(layer.speed));
         let density = layer.density.clamp(0.0, 1.0);
-        Some(Self {
+        let floor = look.opacity_floor;
+        let fall = look.fall * speed;
+        Self {
             // A seed of its own a layer, so two layers of one kind don't fall as one.
             counts: [look.kind, drops, u32::from(splashes), 0x9E37_79B9_u32.wrapping_mul(index as u32 + 1)],
-            motion: [look.fall * speed, look.drift, look.half_width * size, look.streak],
-            shape: [look.half_box[0], look.half_box[1], look.lift, look.opacity * (0.5 + 0.5 * density)],
+            motion: [fall, look.drift, look.half_width * size, look.streak],
+            shape: [
+                look.half_box[0],
+                look.half_box[1],
+                look.lift,
+                look.opacity * (floor + (1.0 - floor) * density),
+            ],
             color: [look.albedo[0], look.albedo[1], look.albedo[2], SPLASH_SECONDS],
             shelter: place,
-        })
+            storm: [look.curl, sheets as f32, look.sheet * sheet_share(density), look.bounce * fall],
+            phases: [0.0; 4],
+            carries: [0.0; 4],
+        }
     }
 }
 
@@ -411,14 +566,46 @@ pub(crate) struct PrecipitationDraw {
     layout: wgpu::BindGroupLayout,
     pipeline_layout: wgpu::PipelineLayout,
     pipeline: wgpu::RenderPipeline,
-    /// The main pass's sample count and depth format, which it draws against without temporal AA.
-    target: (u32, wgpu::TextureFormat),
-    after_resolve: bool,
+    /// What its pipeline is built for, kept for a rebuild.
+    key: PipelineKey,
     uniforms: wgpu::Buffer,
-    /// The frame's draws: each layer's offset into the uniforms and its drops.
-    draws: Vec<(u32, u32)>,
+    /// The frame's draws: each layer's offset into the uniforms, its drops and its far sheets.
+    draws: Vec<LayerDraw>,
+    /// Each layer's far sheets' phases, summed from frame to frame (M6 Y5).
+    phases: [SheetPhase; MAX_LAYERS],
     /// The group its draws last read and what it was made of, made again only when one of those changes.
     bound: Mutex<Option<(BindKey, wgpu::BindGroup)>>,
+}
+
+/// One layer's draw this frame: its uniform's offset, then its drops and the far sheets under them.
+#[derive(Clone, Copy, Debug)]
+struct LayerDraw {
+    offset: u32,
+    drops: u32,
+    sheets: u32,
+}
+
+/// What the pass's one pipeline is built for (see the [module docs](self#where-it-draws)).
+#[derive(Clone, Debug)]
+pub(crate) struct PipelineKey {
+    /// The main pass's sample count and depth format, which it draws against without temporal AA.
+    pub target: (u32, wgpu::TextureFormat),
+    /// Whether it draws after temporal AA's resolve.
+    pub after_resolve: bool,
+    /// The tier's constants beyond that ([`PrecipitationSettings`]'s, with the GPU's wind volumes).
+    pub constants: Vec<(&'static str, f64)>,
+}
+
+impl PipelineKey {
+    /// For a renderer drawing `settings` with the GPU's `wind` volumes.
+    pub(crate) fn new(
+        target: (u32, wgpu::TextureFormat),
+        after_resolve: bool,
+        settings: &PrecipitationSettings,
+        wind: &WindSettings,
+    ) -> Self {
+        Self { target, after_resolve, constants: settings.constants(wind) }
+    }
 }
 
 /// What [`PrecipitationDraw::bind`]'s group is made of beside its own uniforms.
@@ -430,17 +617,17 @@ struct BindKey {
 }
 
 impl PrecipitationDraw {
-    /// Builds its pipeline from `sources` on this thread: after temporal AA's resolve if `after_resolve`, at the
-    /// end of the main pass of `target`'s samples and depth otherwise. `frame_layout` and `view_layout` are the
-    /// world's frame group's and the view's.
+    /// Builds its pipeline from `sources` on this thread, for `key`: after temporal AA's resolve if it says so, at
+    /// the end of the main pass of its target's samples and depth otherwise. `frame_layout` and `view_layout` are
+    /// the world's frame group's and the view's.
     pub(crate) fn new(
         device: &wgpu::Device,
         (frame_layout, view_layout): (&wgpu::BindGroupLayout, &wgpu::BindGroupLayout),
-        target: (u32, wgpu::TextureFormat),
-        after_resolve: bool,
+        key: PipelineKey,
         sources: &ShaderSources,
         builds: &PipelineBuilds,
     ) -> Self {
+        let after_resolve = key.after_resolve;
         let uniform = |binding, min: u64, dynamic| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
@@ -456,7 +643,8 @@ impl PrecipitationDraw {
             uniform(9, size_of::<crate::wind::WindBuffer>() as u64, false),
             wgpu::BindGroupLayoutEntry {
                 binding: 10,
-                visibility: wgpu::ShaderStages::VERTEX,
+                // The drops' in the vertex stage, the far sheets' in the fragment stage (M6 Y5).
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                 ty: wgpu::BindingType::Texture {
                     sample_type: wgpu::TextureSampleType::Uint,
                     view_dimension: wgpu::TextureViewDimension::D2,
@@ -486,7 +674,7 @@ impl PrecipitationDraw {
             bind_group_layouts: &[Some(frame_layout), Some(view_layout), Some(&layout)],
             immediate_size: 0,
         });
-        let pipeline = build_pipeline(device, &pipeline_layout, target, after_resolve, sources, builds);
+        let pipeline = build_pipeline(device, &pipeline_layout, &key, sources, builds);
         let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some(PASS),
             size: LAYER_STRIDE * MAX_LAYERS as u64,
@@ -499,10 +687,10 @@ impl PrecipitationDraw {
             layout,
             pipeline_layout,
             pipeline,
-            target,
-            after_resolve,
+            key,
             uniforms,
             draws: Vec::with_capacity(MAX_LAYERS),
+            phases: [SheetPhase::default(); MAX_LAYERS],
             bound: Mutex::new(None),
         }
     }
@@ -513,14 +701,20 @@ impl PrecipitationDraw {
         self.draws.clear();
         for (index, layer) in frame.layers.iter().enumerate() {
             let Some(layer) = layer else { continue };
+            let Some(look) = frame.settings.look(layer.kind) else { continue };
             let drops = frame.settings.drops(layer);
-            let splashes = frame.settings.splashes;
-            let gpu = GpuLayer::new(layer, index, drops, splashes, frame.place);
-            if let Some(gpu) = gpu.filter(|_| drops > 0) {
-                let offset = self.draws.len() as u64 * LAYER_STRIDE;
-                queue.write_buffer(&self.uniforms, offset, bytemuck::bytes_of(&gpu));
-                self.draws.push((offset as u32, drops));
+            if drops == 0 {
+                continue;
             }
+            let sheets = frame.settings.sheets(layer);
+            let mut gpu =
+                GpuLayer::new(layer, &look, index, (drops, sheets), frame.settings.splashes, frame.place);
+            let drift = gpu.motion[1];
+            let carry = [frame.air[0] * drift, frame.air[1] * drift];
+            (gpu.phases, gpu.carries) = self.phases[index].at(frame.time, gpu.motion[0], carry);
+            let offset = self.draws.len() as u64 * LAYER_STRIDE;
+            queue.write_buffer(&self.uniforms, offset, bytemuck::bytes_of(&gpu));
+            self.draws.push(LayerDraw { offset: offset as u32, drops, sheets });
         }
     }
 
@@ -536,15 +730,16 @@ impl PrecipitationDraw {
 
     /// Whether it draws after temporal AA's resolve.
     pub(crate) fn after_resolve(&self) -> bool {
-        self.after_resolve
+        self.key.after_resolve
     }
 
     /// The frame's counters, with `shelter_bytes` resident.
     pub(crate) fn stats(&self, shelter_bytes: u64) -> PrecipitationStats {
         PrecipitationStats {
             layers: self.draws.len() as u32,
-            drops: self.draws.iter().map(|&(_, drops)| drops).sum(),
-            passes: u32::from(self.after_resolve && self.has_drops()),
+            drops: self.draws.iter().map(|draw| draw.drops).sum(),
+            sheets: self.draws.iter().map(|draw| draw.sheets).sum(),
+            passes: u32::from(self.key.after_resolve && self.has_drops()),
             shelter_bytes,
             pipelines: 1,
         }
@@ -555,8 +750,8 @@ impl PrecipitationDraw {
     pub(crate) fn rebuild(&self) -> Step<wgpu::RenderPipeline> {
         let (device, layout, builds) =
             (self.device.clone(), self.pipeline_layout.clone(), self.builds.clone());
-        let (target, after_resolve) = (self.target, self.after_resolve);
-        Box::new(move |sources, _| build_pipeline(&device, &layout, target, after_resolve, sources, &builds))
+        let key = self.key.clone();
+        Box::new(move |sources, _| build_pipeline(&device, &layout, &key, sources, &builds))
     }
 
     pub(crate) fn set_pipeline(&mut self, pipeline: wgpu::RenderPipeline) {
@@ -606,10 +801,12 @@ impl PrecipitationDraw {
     fn draw_layers(&self, pass: &mut wgpu::RenderPass<'_>, group: &wgpu::BindGroup) -> PassCounts {
         pass.set_pipeline(&self.pipeline);
         let mut counts = PassCounts::default();
-        for &(offset, drops) in &self.draws {
-            pass.set_bind_group(2, group, &[offset]);
-            pass.draw(0..4, 0..drops);
-            counts = counts.plus(&PassCounts::call(drops, 2));
+        for draw in &self.draws {
+            // Its far sheets are its first instances, farthest first, its drops over them (M6 Y5).
+            let instances = draw.drops + draw.sheets;
+            pass.set_bind_group(2, group, &[draw.offset]);
+            pass.draw(0..4, 0..instances);
+            counts = counts.plus(&PassCounts::call(instances, 2));
         }
         counts
     }
@@ -621,7 +818,7 @@ impl PrecipitationDraw {
         frame: &wgpu::BindGroup,
         inputs: &DrawInputs<'_>,
     ) -> PassCounts {
-        if self.after_resolve || self.draws.is_empty() {
+        if self.key.after_resolve || self.draws.is_empty() {
             return PassCounts::default();
         }
         let group = self.bind(inputs, None);
@@ -661,9 +858,81 @@ impl PrecipitationDraw {
 /// What a frame's layers are drawn with ([`PrecipitationDraw::prepare`]).
 pub(crate) struct FrameLayers<'a> {
     pub layers: &'a [Option<Layer>; MAX_LAYERS],
+    /// The frame's time, seconds, unwrapped.
+    pub time: f64,
+    /// The global wind's air across the ground, m/s a unit of drift (`WindState::direction`'s xz times its w).
+    pub air: [f32; 2],
     pub settings: PrecipitationSettings,
     /// The shelter's place ([`ShelterTexture::place`]).
     pub place: [f32; 4],
+}
+
+/// How far a far sheet's pattern scrolls before it repeats, meters: `precipitation.wgsl`'s streak length (7) and
+/// billow size (14, its second octave 7) both divide it.
+const SHEET_FALL_PERIOD: f64 = 14.0;
+
+/// How far the wind carries a far sheet's pattern on one carry, meters, from one setting back to the next: the
+/// carry in full view is within a quarter of it, so at the nearest sheet (30 m) its columns stay within 10% of
+/// their spacing however long the wind blows.
+const SHEET_CARRY_SPAN: f64 = 12.0;
+
+/// A layer's far sheets' phases (M6 Y5): how far their pattern has fallen, and two carries by the wind.
+///
+/// Each phase is its rate times the frame's time plus an offset, the offset moved when the rate changes so the
+/// phase carries on from where it stood: steady weather gives the closed form at any frame rate (to rounding: a
+/// carry set back on another frame rounds differently in `f64`), and a blend of speed or wind changes how fast
+/// the pattern moves, never where it stands. The carries are flow-map-like: each
+/// runs a saw over [`SHEET_CARRY_SPAN`] meters of wind, half a saw apart, weighted by a triangle that is nought
+/// where it is set back, so the pattern is never carried more than a few meters (an unbounded carry, dotted
+/// with each pixel's own tangent around the ring, shears the pattern finer the longer the wind blows). A tier
+/// change rebuilds the draw and sets the phases back, so the sheets jump once there.
+#[derive(Clone, Copy, Debug, Default)]
+struct SheetPhase {
+    /// The fall's, the carry's and the wind's speed's rates, m/s, as they were last frame; `None` before a
+    /// first frame.
+    rates: Option<[f64; 4]>,
+    offsets: [f64; 4],
+    /// Each carry's saw, as last set back, and where the wind's whole carry stood then, less half a span.
+    bases: [Option<(f64, [f64; 2])>; 2],
+}
+
+impl SheetPhase {
+    /// The phases at `time` for a fall of `fall` m/s and a carry of `carry` m/s: the fall, wrapped to
+    /// [`SHEET_FALL_PERIOD`], and the first carry's weight; and the two carries, meters.
+    fn at(&mut self, time: f64, fall: f32, carry: [f32; 2]) -> ([f32; 4], [f32; 4]) {
+        let (x, z) = (f64::from(carry[0]), f64::from(carry[1]));
+        let speed = x.hypot(z);
+        let rates = [f64::from(fall), x, z, speed];
+        if let Some(held) = self.rates
+            && held != rates
+        {
+            for ((offset, held), rate) in self.offsets.iter_mut().zip(held).zip(rates) {
+                *offset += (held - rate) * time;
+            }
+        }
+        self.rates = Some(rates);
+        let [fall, across, along, travelled] =
+            [0, 1, 2, 3].map(|axis| rates[axis] * time + self.offsets[axis]);
+        let toward = if speed > 0.0 { [x / speed, z / speed] } else { [0.0; 2] };
+        let mut carries = [0.0; 4];
+        let mut weight = 0.0;
+        for (index, base) in self.bases.iter_mut().enumerate() {
+            let saws = travelled / SHEET_CARRY_SPAN + 0.5 * index as f64;
+            let (saw, share) = (saws.floor(), saws - saws.floor());
+            // Set back where its weight is nought: to half a span against the wind, then carried on.
+            if base.is_none_or(|(held, _)| held != saw) {
+                let back = (share - 0.5) * SHEET_CARRY_SPAN;
+                *base = Some((saw, [across - toward[0] * back, along - toward[1] * back]));
+            }
+            let start = base.map_or([0.0; 2], |(_, start)| start);
+            carries[2 * index] = (across - start[0]) as f32;
+            carries[2 * index + 1] = (along - start[1]) as f32;
+            if index == 0 {
+                weight = 1.0 - (2.0 * share - 1.0).abs();
+            }
+        }
+        ([fall.rem_euclid(SHEET_FALL_PERIOD) as f32, weight as f32, 0.0, 0.0], carries)
+    }
 }
 
 /// What the draws bind beside their own: the frame's wind and the shelter.
@@ -691,13 +960,14 @@ const BLEND: wgpu::BlendState = wgpu::BlendState {
 fn build_pipeline(
     device: &wgpu::Device,
     layout: &wgpu::PipelineLayout,
-    (samples, depth_format): (u32, wgpu::TextureFormat),
-    after_resolve: bool,
+    key: &PipelineKey,
     sources: &ShaderSources,
     builds: &PipelineBuilds,
 ) -> wgpu::RenderPipeline {
     let module = shaders::module(device, Program::Precipitation, sources);
-    let constants = [(AFTER_RESOLVE_CONSTANT, if after_resolve { 1.0 } else { 0.0 })];
+    let ((samples, depth_format), after_resolve) = (key.target, key.after_resolve);
+    let mut constants = vec![(AFTER_RESOLVE_CONSTANT, if after_resolve { 1.0 } else { 0.0 })];
+    constants.extend_from_slice(&key.constants);
     let compilation_options =
         wgpu::PipelineCompilationOptions { constants: &constants, ..Default::default() };
     let depth_stencil = (!after_resolve).then(|| wgpu::DepthStencilState {
@@ -754,16 +1024,97 @@ mod tests {
         Layer { kind, density, size: 1.0, speed: 1.0 }
     }
 
+    const KINDS: [PrecipitationKind; 4] =
+        [PrecipitationKind::Rain, PrecipitationKind::Snow, PrecipitationKind::Hail, PrecipitationKind::Dust];
+
     #[test]
-    fn a_layer_draws_its_densitys_share_of_the_tiers_drops_and_hail_none_yet() {
-        let settings = PrecipitationSettings { drops: 8_000, splashes: true };
+    fn a_layer_draws_its_densitys_share_of_the_tiers_drops_of_every_kind() {
+        let settings = PrecipitationSettings { drops: 8_000, ..PrecipitationSettings::default() };
         assert_eq!(settings.drops(&layer(PrecipitationKind::Rain, 1.0)), 8_000);
         assert_eq!(settings.drops(&layer(PrecipitationKind::Snow, 0.25)), 2_000);
         assert_eq!(settings.drops(&layer(PrecipitationKind::Rain, 4.0)), 8_000, "held to the full density");
         assert_eq!(settings.drops(&layer(PrecipitationKind::Rain, f32::NAN)), 0);
-        assert_eq!(settings.drops(&layer(PrecipitationKind::Hail, 1.0)), 0, "Y5's");
-        assert_eq!(settings.drops(&layer(PrecipitationKind::Dust, 1.0)), 0, "Y5's");
-        assert!(PrecipitationSettings { drops: MAX_DROPS + 1, splashes: false }.validate().is_err());
+        assert_eq!(settings.drops(&layer(PrecipitationKind::Hail, 0.6)), 4_800, "M6 Y5");
+        assert_eq!(settings.drops(&layer(PrecipitationKind::Dust, 0.9)), 7_200, "M6 Y5");
+        // The arm that is W6's draw: rain and snow as before, hail and dust none.
+        let w6 = PrecipitationSettings { kinds: PrecipitationKinds::RainSnow, ..settings };
+        assert_eq!(w6.drops(&layer(PrecipitationKind::Snow, 0.25)), 2_000);
+        assert_eq!(w6.drops(&layer(PrecipitationKind::Hail, 1.0)), 0);
+        assert_eq!(w6.drops(&layer(PrecipitationKind::Dust, 1.0)), 0);
+        assert!(PrecipitationSettings { drops: MAX_DROPS + 1, ..settings }.validate().is_err());
+        let too_many = PrecipitationSettings { far_sheets: MAX_FAR_SHEETS + 1, ..settings };
+        assert_eq!(too_many.validate(), Err(("precipitation.far_sheets", "must be within 0..=8")));
+    }
+
+    /// M6 Y5: 3, 3, 2 and 1 far sheets a layer by tier, curl on all but Mobile-Low; a layer draws them from a
+    /// density past a quarter, none under the `RainSnow` arm, whose pipeline takes no constant beyond W6's.
+    #[test]
+    fn the_far_sheets_and_the_curl_go_by_tier_and_density() {
+        let tiers: Vec<_> = crate::quality::TierTable::shipped()
+            .tiers()
+            .iter()
+            .map(|tier| {
+                let settings = tier.render_settings().precipitation;
+                (tier.id, settings.far_sheets, settings.curl, settings.kinds)
+            })
+            .collect();
+        use crate::quality::TierId::*;
+        let all = PrecipitationKinds::All;
+        for expected in [
+            (DesktopHigh, 3, true, all),
+            (DesktopLow, 3, true, all),
+            (MobileHigh, 2, true, all),
+            (MobileLow, 1, false, all),
+        ] {
+            assert!(tiers.contains(&expected), "{expected:?} in {tiers:?}");
+        }
+        let settings = PrecipitationSettings::default();
+        for kind in KINDS {
+            assert_eq!(settings.sheets(&layer(kind, 0.25)), 0, "{kind:?}: a drizzle has none");
+            assert_eq!(settings.sheets(&layer(kind, 0.3)), 3, "{kind:?}");
+            assert_eq!(settings.sheets(&layer(kind, f32::NAN)), 0, "{kind:?}");
+        }
+        let w6 = PrecipitationSettings { kinds: PrecipitationKinds::RainSnow, ..settings };
+        assert_eq!(w6.sheets(&layer(PrecipitationKind::Rain, 1.0)), 0);
+        let wind = WindSettings { volumes: 4, cpu_volumes: 4 };
+        assert_eq!(w6.constants(&wind), [], "W6's pipeline");
+        assert_eq!(
+            settings.constants(&wind),
+            [("PRECIPITATION_STORM", 1.0), ("PRECIP_CURL", 1.0), ("WIND_VOLUMES", 4.0)]
+        );
+        let flat = PrecipitationSettings { curl: false, ..settings };
+        assert_eq!(flat.constants(&wind)[1], ("PRECIP_CURL", 0.0));
+    }
+
+    /// M6 Y5: hail hops once, a short hop off what it lands on (its speed off it a share of its fall); no other
+    /// kind does. Snow and dust curl most, rain least; dust's sheets are the thickest, a sandstorm's wall.
+    #[test]
+    fn hail_hops_short_and_snow_and_dust_curl_most() {
+        let looks = KINDS.map(KindLook::of);
+        let hail =
+            GpuLayer::new(&layer(PrecipitationKind::Hail, 1.0), &looks[2], 0, (100, 3), true, [0.0; 4]);
+        let speed = hail.storm[3];
+        let (height, lasts) = (speed * speed / (2.0 * 9.81), 2.0 * speed / 9.81);
+        assert!((0.15..0.5).contains(&height) && (0.2..0.7).contains(&lasts), "{height} m over {lasts} s");
+        // A whole hop draws: one lasts less than a fall through the box, so the shader's image a box lower
+        // (a stone that came back in at the top) holds it to its end, at up to half again the presets' speed.
+        // And a stone is a pellet, its half length at most three half widths.
+        for speed in [1.0, 1.2, 1.5] {
+            let stones = Layer { speed, ..layer(PrecipitationKind::Hail, 1.0) };
+            let gpu = GpuLayer::new(&stones, &looks[2], 0, (100, 3), true, [0.0; 4]);
+            let (fall, hop, half_height) = (gpu.motion[0], gpu.storm[3], gpu.shape[1]);
+            let (lasts, period) = (2.0 * hop / 9.81, 2.0 * half_height / fall);
+            assert!(lasts < period, "at {speed}: a hop of {lasts} s in a fall of {period} s");
+            let half_length = 0.5 * fall * gpu.motion[3];
+            assert!(half_length <= 3.0 * gpu.motion[2], "at {speed}: {half_length} m long");
+        }
+        for (look, kind) in looks.iter().zip(KINDS) {
+            let gpu = GpuLayer::new(&layer(kind, 1.0), look, 0, (100, 3), true, [0.0; 4]);
+            assert_eq!(gpu.storm[3] > 0.0, kind == PrecipitationKind::Hail, "{kind:?} hops");
+        }
+        let [rain, snow, hail, dust] = looks;
+        assert!(rain.curl < hail.curl && hail.curl < snow.curl && snow.curl < dust.curl);
+        assert!(looks.iter().all(|look| look.sheet <= dust.sheet));
     }
 
     #[test]
@@ -793,16 +1144,114 @@ mod tests {
         assert!(!ShelterMap { texels_per_meter: 0.0, ..map }.is_valid());
     }
 
+    /// The sheets' phases (M6 Y5): steady weather is the closed form at any frame rate, to rounding, and a change
+    /// of rate moves how fast they go from where they stand, never jumping them.
+    #[test]
+    fn the_sheets_phases_carry_on_through_a_change_of_speed_or_wind() {
+        let near = |a: [f32; 4], b: [f32; 4]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-4);
+        let (mut sixty, mut thirty) = (SheetPhase::default(), SheetPhase::default());
+        for frame in 0..600 {
+            let time = f64::from(frame) / 60.0;
+            let a = sixty.at(time, 8.0, [1.5, -0.5]);
+            if frame % 2 == 0 {
+                let b = thirty.at(time, 8.0, [1.5, -0.5]);
+                assert!(near(a.0, b.0) && near(a.1, b.1), "at {time}: {a:?} and {b:?}");
+            }
+        }
+        let (steady, carries) = SheetPhase::default().at(10.0, 8.0, [1.5, -0.5]);
+        assert_eq!(steady[0], (80.0_f64.rem_euclid(SHEET_FALL_PERIOD)) as f32);
+        // 15.8 m of wind: the first carry 3.8 m past its setting back, the second 9.8 m past.
+        let travelled = 10.0 * 1.5_f32.hypot(0.5);
+        let first = travelled.rem_euclid(12.0) - 6.0;
+        assert!((carries[0].hypot(carries[1]) - first.abs()).abs() < 1e-3, "{carries:?}");
+        assert!((steady[1] - (1.0 - (2.0 * travelled.rem_euclid(12.0) / 12.0 - 1.0).abs())).abs() < 1e-5);
+
+        let mut phase = SheetPhase::default();
+        let (before, held) = phase.at(1_800.0, 8.0, [1.0, 0.0]);
+        let (after, carried) = phase.at(1_800.0 + 1.0 / 60.0, 10.4, [2.8, 0.0]);
+        let moved = |a: f32, b: f32, period: f32| (b - a).rem_euclid(period);
+        assert!(moved(before[0], after[0], 14.0) < 0.2, "{before:?} to {after:?}");
+        assert!((after[1] - before[1]).abs() < 0.01, "{before:?} to {after:?}");
+        assert!((carried[0] - held[0]).abs() < 0.05 || after[1] < 0.01, "{held:?} to {carried:?}");
+    }
+
+    /// S8 (M6 Y5): through ten minutes of a steady wind, the nearest sheet's columns are as close together as
+    /// designed within 10% in the carry in fuller view; through a turn of the wind or a reversal, at any phase of
+    /// the saws, within 2×; and within 10% again from two saws after it.
+    #[test]
+    fn the_sheets_columns_keep_their_spacing_however_long_the_wind_blows() {
+        // The fewest and the most columns a radian about the eye, against the design, when carry `carry` is
+        // dotted with each bearing's own tangent at `distance` (precipitation.wgsl's `precipitation_sheet_cover`).
+        let spacing = |carry: [f32; 2], distance: f32| {
+            let turns =
+                |bearing: f32| bearing - (carry[0] * bearing.cos() - carry[1] * bearing.sin()) / distance;
+            let (mut narrowest, mut widest) = (f32::MAX, 0.0_f32);
+            for step in 0..360 {
+                let bearing = (step as f32).to_radians();
+                let rate = (turns(bearing + 1e-3) - turns(bearing - 1e-3)) / 2e-3;
+                narrowest = narrowest.min(rate);
+                widest = widest.max(rate);
+            }
+            (narrowest, widest)
+        };
+        // The carry in fuller view's columns a radian, between `fewest` and `most` times the design.
+        let holds = |phase: &mut SheetPhase, frame: u32, wind: [f32; 2], (fewest, most): (f32, f32)| {
+            let time = f64::from(frame) / 60.0;
+            let ([_, weight, ..], carries) = phase.at(time, 8.0, wind);
+            let index = usize::from(weight < 0.5);
+            let (narrowest, widest) = spacing([carries[2 * index], carries[2 * index + 1]], 30.0);
+            assert!(
+                narrowest >= fewest - 1e-3 && widest <= most + 1e-3,
+                "at {time} s in {wind:?}: {narrowest} to {widest}, against {fewest} to {most}"
+            );
+        };
+        let (steady, tenth, twice) = ([7.5, 0.0], (0.9, 1.1), (0.5, 2.0));
+        let mut phase = SheetPhase::default();
+        for frame in 0..=36_000 {
+            holds(&mut phase, frame, steady, tenth);
+        }
+        // A saw is 96 frames at 7.5 m/s, a carry set back at frame 36,000: turn at every eighth frame of one,
+        // from the frame after that reset, so a reversal one frame after a reset, the limit, is among them.
+        for start in (36_001..36_097).step_by(8) {
+            for turned in [[-12.0, 16.0], [-7.5, 0.0]] {
+                let mut turning = phase;
+                for frame in start..start + 480 {
+                    // Two saws of the new wind take at most 3.2 s; after them the bound is 10% again.
+                    holds(&mut turning, frame, turned, if frame < start + 240 { twice } else { tenth });
+                }
+            }
+            for frame in start..start + 8 {
+                holds(&mut phase, frame, steady, tenth);
+            }
+        }
+    }
+
     #[test]
     fn a_layer_packs_as_the_shader_reads_it() {
-        assert_eq!(size_of::<GpuLayer>(), 80);
+        assert_eq!(size_of::<GpuLayer>(), 128);
         let rain = layer(PrecipitationKind::Rain, 0.5);
-        let gpu = GpuLayer::new(&rain, 1, 4_000, true, [1.0, 2.0, 2.0, 64.0]).expect("rain draws");
+        let look = KindLook::RAIN;
+        let gpu = GpuLayer::new(&rain, &look, 1, (4_000, 3), true, [1.0, 2.0, 2.0, 64.0]);
         assert_eq!(gpu.counts[..3], [0, 4_000, 1]);
         assert_eq!(gpu.motion[0], KindLook::RAIN.fall);
         assert_eq!(gpu.shelter, [1.0, 2.0, 2.0, 64.0]);
-        let other = GpuLayer::new(&rain, 2, 4_000, true, [0.0; 4]).expect("rain draws");
+        // W6's opacity, to the bit: half the kind's at no density, all of it at full.
+        assert_eq!(gpu.shape[3], look.opacity * (0.5 + 0.5 * 0.5));
+        assert_eq!(gpu.storm, [look.curl, 3.0, look.sheet * sheet_share(0.5), 0.0]);
+        let other = GpuLayer::new(&rain, &look, 2, (4_000, 0), true, [0.0; 4]);
         assert_ne!(gpu.counts[3], other.counts[3], "each layer its own seed");
-        assert!(GpuLayer::new(&layer(PrecipitationKind::Hail, 1.0), 0, 1, true, [0.0; 4]).is_none());
+        // Each kind as `precipitation.wgsl` numbers it, its fall at the layer's speed; dust builds its opacity
+        // with its density from a little of it.
+        for (index, kind) in KINDS.into_iter().enumerate() {
+            let look = KindLook::of(kind);
+            let fast = Layer { speed: 1.5, ..layer(kind, 1.0) };
+            let gpu = GpuLayer::new(&fast, &look, 0, (10, 1), false, [0.0; 4]);
+            assert_eq!((gpu.counts[0], gpu.counts[2]), (index as u32, 0), "{kind:?}");
+            assert_eq!(gpu.motion[0], look.fall * 1.5, "{kind:?}");
+            assert_eq!(gpu.shape[3], look.opacity, "{kind:?} at full density");
+        }
+        let thin =
+            GpuLayer::new(&layer(PrecipitationKind::Dust, 0.0), &KindLook::DUST, 0, (1, 0), true, [0.0; 4]);
+        assert!(thin.shape[3] < 0.2 * KindLook::DUST.opacity && thin.storm[2] == 0.0);
     }
 }

@@ -3402,8 +3402,9 @@ impl Scene {
         self.world_effects_on = on;
     }
 
-    /// Lets the weather's rain and snow fall, or none (`--precipitation off`, M6 W6): off, the frame carries no
-    /// layer and declares no pipeline, the path before them exactly.
+    /// Lets the weather's precipitation fall, every kind (rain, snow, hail, a blizzard's snow and a sandstorm's
+    /// dust), or none (`--precipitation off`, M6 W6 and Y5): off, the frame carries no layer and declares no
+    /// pipeline, the path before them exactly.
     pub fn set_precipitation(&mut self, on: bool) {
         self.precipitation_on = on;
     }

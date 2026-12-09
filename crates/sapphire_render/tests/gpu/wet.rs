@@ -664,7 +664,10 @@ fn roof(covered: impl Fn(f32, f32) -> bool) -> ShelterMap {
 
 /// `settings` drawing no drops, so a frame shows the rain on its surfaces alone.
 fn without_drops(settings: RenderSettings) -> RenderSettings {
-    RenderSettings { precipitation: PrecipitationSettings { drops: 0, splashes: false }, ..settings }
+    RenderSettings {
+        precipitation: PrecipitationSettings { drops: 0, splashes: false, ..settings.precipitation },
+        ..settings
+    }
 }
 
 #[test]

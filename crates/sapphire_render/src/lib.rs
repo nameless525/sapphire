@@ -1082,7 +1082,9 @@ pub use post::{
     ShaftSource, SpeedLines, ToneCurve, UPSCALE_PASSES, Upscaler, Vignette, adaptation_step,
     adaptation_wanted, shaft_taps,
 };
-pub use precipitation::{PrecipitationFrame, PrecipitationSettings, PrecipitationStats, ShelterMap};
+pub use precipitation::{
+    PrecipitationFrame, PrecipitationKinds, PrecipitationSettings, PrecipitationStats, ShelterMap,
+};
 pub use rain_surfaces::{RainSurfaceSettings, RainSurfaceStats};
 pub use unseen::UnseenDraws;
 pub use water::{

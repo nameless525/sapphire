@@ -78,7 +78,8 @@ use crate::post::{
     PostStats, PostVariants, SunOnScreen, Upscaler,
 };
 use crate::precipitation::{
-    DrawInputs, FrameLayers, PrecipitationDraw, PrecipitationSettings, PrecipitationStats, ShelterTexture,
+    DrawInputs, FrameLayers, PipelineKey as PrecipitationKey, PrecipitationDraw, PrecipitationSettings,
+    PrecipitationStats, ShelterTexture,
 };
 use crate::quality::{OptionalPass, OptionalPasses};
 use crate::rain_surfaces::{RainSurfaceSettings, RainSurfaceStats};
@@ -297,8 +298,9 @@ pub struct RenderSettings {
     /// How many of the wind field's volumes the tier's readers take (M6 Y1, the [`wind`](crate::wind)
     /// module): the GPU's loop is a pipeline constant every reader of the air takes.
     pub wind: WindSettings,
-    /// How much rain and snow fall (M6 W6, the [`precipitation`](crate::precipitation) module): drops a layer
-    /// draws at its full density, and whether rain splashes.
+    /// How much rain, snow, hail and dust fall (M6 W6 and Y5, the [`precipitation`](crate::precipitation)
+    /// module): drops a layer draws at its full density, whether rain splashes and hail hops, far sheets a
+    /// layer, whether drops curl, and which kinds draw.
     pub precipitation: PrecipitationSettings,
     /// The light beams' slots of view (M6 V10, the [`beams`](crate::beams) module): see [`BeamSettings::cap`].
     /// Nothing of them is built without a beam or a load that declares them.
@@ -4114,8 +4116,11 @@ impl Renderer {
             .any(|layer| self.settings.precipitation.drops(layer) > 0);
         if falls && packet.main_view().is_some() {
             self.checked_build(|renderer| renderer.make_precipitation());
+            let air = sapphire_look::WindState::new(&packet.wind.global, packet.time_seconds).direction;
             let frame = FrameLayers {
                 layers: &packet.precipitation.layers,
+                time: packet.time_seconds,
+                air: [air[0] * air[3], air[2] * air[3]],
                 settings: self.settings.precipitation,
                 place: self.shelter.place(),
             };
@@ -4249,10 +4254,14 @@ impl Renderer {
     fn precipitation_step(&self) -> Step<PrecipitationDraw> {
         let (device, builds) = (self.device.clone(), self.pipeline_builds.clone());
         let layouts = (self.layouts.frame(FrameGroup::World).clone(), self.layouts.view.clone());
-        let target = (self.settings.msaa.sample_count(), self.pipelines.depth_format());
-        let after_resolve = self.settings.temporal;
+        let key = PrecipitationKey::new(
+            (self.settings.msaa.sample_count(), self.pipelines.depth_format()),
+            self.settings.temporal,
+            &self.settings.precipitation,
+            &self.settings.wind,
+        );
         Box::new(move |sources, _| {
-            PrecipitationDraw::new(&device, (&layouts.0, &layouts.1), target, after_resolve, sources, &builds)
+            PrecipitationDraw::new(&device, (&layouts.0, &layouts.1), key.clone(), sources, &builds)
         })
     }
 

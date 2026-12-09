@@ -14,8 +14,9 @@ use sapphire_render::{
     CascadeCache, CharacterCleanups, CharacterSwitches, ColorVision, CullPose, CullingMode,
     CullingThresholds, DebugView, DrawRuns, EffectScale, FAR_PROXY_LINE, FieldSettings, FoliageSettings,
     HalfPrecision, HullShadow, InsetSettings, LevelSettings, LevelsMode, LightLatch, LightPath, LocalAir,
-    MIN_RENDER_SCALE, MainDepth, MaterialDrive, MaterialRead, Msaa, PostVariants, RainSurfaceSettings,
-    RenderSettings, ResolveOutputs, ShadowSettings, Supersample, TemporalUpscaler, Upscaler, Weather, Wind,
+    MIN_RENDER_SCALE, MainDepth, MaterialDrive, MaterialRead, Msaa, PostVariants, PrecipitationKinds,
+    PrecipitationSettings, RainSurfaceSettings, RenderSettings, ResolveOutputs, ShadowSettings, Supersample,
+    TemporalUpscaler, Upscaler, Weather, Wind,
 };
 use sapphire_ui::Insets;
 use sapphire_world::ambience::AmbienceArm;
@@ -84,7 +85,8 @@ Common options:
   --effect-library <file>   The effects library --effect names, in place of the shipped one
   --effect-place ground|hit Where --effect plays: on the paving (ground) or at a blade's hit
   --world-effects on|off    Whether the world's own effects step and draw (on), the bench's arm without them
-  --precipitation on|off    Whether the weather's rain and snow fall (on), the frame before them with off
+  --precipitation on|off    Whether the weather's precipitation falls (on), the frame before it with off
+  --precipitation-kinds all|rain-snow  Every kind with far sheets and curl (all), or W6's rain and snow alone
   --storm-sky on|off        Whether the weather's storm sky draws (on), the plain sky with off
   --wet-characters on|off   Whether the weather wets and dusts the characters (on), or every one dry (off)
   --sky-optics on|off       Whether the sky's rainbow, halo, aurora and moon phase draw (on), the plain sky with off
@@ -627,10 +629,16 @@ pub(crate) struct Options {
     /// `--world-effects on|off`: whether the world's own effects, a zone's placed ones among them, step and draw
     /// (M6 N9, `Scene::set_world_effects`). On unless it says off: the bench's arm that prices them.
     pub world_effects: Option<bool>,
-    /// `--precipitation on|off`: whether the weather's rain and snow fall (M6 W6, `Scene::set_precipitation`).
+    /// `--precipitation on|off`: whether the weather's precipitation falls, every kind (M6 W6 and Y5,
+    /// `Scene::set_precipitation`).
     /// On unless it says off: off is the frame before them exactly, which older scenes that rain pin and the
     /// `precipitation` probe prices them against.
     pub precipitation: Option<bool>,
+    /// `--precipitation-kinds all|rain-snow`: which kinds fall and how (M6 Y5, `PrecipitationSettings::kinds`).
+    /// `all`, the default, draws hail and dust, the tier's far sheets and its curl; `rain-snow` is W6's draw to the
+    /// instruction, which older scenes that rain or snow pin and the `storm-precipitation` probe prices Y5 against.
+    /// Not `dev`-gated, so a shipped golden can pin it.
+    pub precipitation_kinds: Option<PrecipitationKinds>,
     /// `--storm-sky on|off`: whether the weather's storm sky draws (M6 Y4, `Scene::set_storm_sky`). On unless it
     /// says off: off draws the sky through its plain variants, which older scenes with a storm pin and the
     /// `storm-sky` probe prices the deck and its cells against. Not `dev`-gated, so a shipped golden can pin it.
@@ -1521,6 +1529,10 @@ impl Options {
                 ripples: if self.ripples_off { 0 } else { tier.rain_surfaces.ripples },
                 ..tier.rain_surfaces
             },
+            precipitation: PrecipitationSettings {
+                kinds: self.precipitation_kinds.unwrap_or(tier.precipitation.kinds),
+                ..tier.precipitation
+            },
             shadows: tier.shadows.map(|shadows| ShadowSettings {
                 others: if self.own_shadows_only { 0 } else { shadows.others },
                 received_maps: self.received_maps.unwrap_or(shadows.received_maps),
@@ -2127,6 +2139,13 @@ impl Options {
                         "on" => true,
                         "off" => false,
                         other => return Err(format!("--precipitation expects on or off, got {other:?}")),
+                    });
+                }
+                "--precipitation-kinds" => {
+                    options.precipitation_kinds = Some(match value(name)?.as_str() {
+                        "all" => PrecipitationKinds::All,
+                        "rain-snow" => PrecipitationKinds::RainSnow,
+                        other => return Err(format!("{name} expects all or rain-snow, got {other:?}")),
                     });
                 }
                 "--storm-sky" => {
@@ -4742,6 +4761,20 @@ mod tests {
         }
         assert!(
             parse(&[&bench[..], &["--precipitation", "heavy"]].concat()).unwrap_err().contains("on or off")
+        );
+        // Which kinds fall (M6 Y5): every one unless it says rain-snow, W6's draw, in any build; the tier's sheets
+        // and curl either way.
+        let kinds = |options: &Options| {
+            options.render_settings_quietly(RenderSettings::default()).precipitation.kinds
+        };
+        assert_eq!(kinds(&parse(&bench).unwrap().0), PrecipitationKinds::All);
+        let w6 = parse(&[&bench[..], &["--precipitation-kinds", "rain-snow"]].concat()).unwrap().0;
+        assert_eq!(kinds(&w6), PrecipitationKinds::RainSnow);
+        assert_eq!(w6.render_settings_quietly(RenderSettings::default()).precipitation.far_sheets, 3);
+        assert!(
+            parse(&[&bench[..], &["--precipitation-kinds", "hail"]].concat())
+                .unwrap_err()
+                .contains("all or rain-snow")
         );
         // The storm sky (M6 Y4): on unless it says off.
         assert_eq!(parse(&bench).unwrap().0.storm_sky, None);

@@ -417,6 +417,11 @@ pub fn generate(dir: &Path, preset: Preset, _cook: Cook) -> Result<Vec<Source>, 
         document_bytes(&lake_material()),
         ImportSettings::Material(MaterialSettings::default()),
     ));
+    sources.push(Source::asset(
+        SEA_MATERIAL,
+        document_bytes(&sea_material()),
+        ImportSettings::Material(MaterialSettings::default()),
+    ));
 
     // The areas' markers: a stone block at each one's middle, merged into its cell.
     sources.push(Source::uncooked(
@@ -483,11 +488,16 @@ pub fn generate(dir: &Path, preset: Preset, _cook: Cook) -> Result<Vec<Source>, 
         encounters: vec![encounter],
         exits: Vec::new(),
         ambient: None,
+        // Each lake and river reflects its probe; the sea (M6 H1b) the sky, as a zone's sea has no probe placed.
         water: simulation::water()
             .into_iter()
             .map(|body| WaterBody {
-                probe: Some(body.name.clone()),
-                material: (body.name == "lake").then(|| asset_id(PART, LAKE_MATERIAL)),
+                probe: (body.name != simulation::SEA).then(|| body.name.clone()),
+                material: match body.name.as_str() {
+                    "lake" => Some(asset_id(PART, LAKE_MATERIAL)),
+                    simulation::SEA => Some(asset_id(PART, SEA_MATERIAL)),
+                    _ => None,
+                },
                 ..body
             })
             .collect(),
@@ -635,7 +645,7 @@ fn check(nature: &BenchNature, scale: NatureScale) -> Result<(), String> {
     {
         return Err("every spacing is 1 to 512 m".to_owned());
     }
-    for body in simulation::water() {
+    for body in simulation::water().iter().filter(|body| body.name != simulation::SEA) {
         if !nature.reflections.iter().any(|probe| probe.name == body.name) {
             return Err(format!("`reflections` has no `{}`, which the water body reflects", body.name));
         }
@@ -1068,6 +1078,36 @@ fn lake_material() -> WaterMaterial {
             wave([1.0, -0.5], 16.0, 0.06, 0.6),
         ],
         details: vec![detail([0.3, 1.0], 2.2, 0.015), detail([-1.0, 0.2], 1.4, 0.008)],
+    };
+    WaterMaterial { waves, ..WaterMaterial::default() }
+}
+
+/// The sea's water material (M6 H1b).
+pub const SEA_MATERIAL: &str = "water/sea.material.ron";
+
+/// The sea's look (M6 H1b): the renderer's own, with a storm's swell longer than the lake's (four
+/// waves 24 to 48 m, a storm's 0.3 m at most each), which the plan's rain at dusk (a sea of 0.45) shows on the coast
+/// walk; the grid holds each wave whole out to `cells / 16` of its wavelengths from the eye (4 on Desktop-High, 2 on
+/// Mobile-High), fading it out by twice that, and Mobile-Low's sea lies flat. Two detail normals carry the chop, as
+/// the lake's.
+fn sea_material() -> WaterMaterial {
+    let wave = |direction, wavelength, amplitude, steepness| GerstnerWave {
+        direction,
+        wavelength,
+        amplitude,
+        steepness,
+        speed: None,
+    };
+    let detail =
+        |direction, wavelength, amplitude| DetailNormal { direction, wavelength, amplitude, speed: None };
+    let waves = Waves {
+        gerstner: vec![
+            wave([-1.0, 0.2], 48.0, 0.3, 0.6),
+            wave([-1.0, -0.5], 36.0, 0.22, 0.6),
+            wave([-0.6, 1.0], 29.0, 0.14, 0.5),
+            wave([-1.0, 0.9], 24.0, 0.08, 0.5),
+        ],
+        details: vec![detail([-0.4, 1.0], 2.8, 0.02), detail([-1.0, -0.3], 1.7, 0.01)],
     };
     WaterMaterial { waves, ..WaterMaterial::default() }
 }

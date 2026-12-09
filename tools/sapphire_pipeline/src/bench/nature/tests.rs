@@ -94,9 +94,11 @@ fn the_waters_beds_lie_on_the_terrain() {
         let texels = &mesh.info.texels;
         (texels.iter().filter(|texel| texel[0] == u8::MAX).count(), texels.len())
     };
-    assert_eq!(bodies.len(), 3, "the lake, the river and the frozen pond");
-    for (index, body) in bodies.iter().enumerate() {
-        let sizes = sizes[index].expect("every body has its sizes");
+    assert_eq!(bodies.len(), 4, "the lake, the river, the frozen pond and the sea");
+    // The sea (M6 H1b) has no cooked mesh, so no bed: the grid draws it.
+    assert!(sizes[3].is_none());
+    for (index, body) in bodies.iter().enumerate().take(3) {
+        let sizes = sizes[index].expect("every body but the sea has its sizes");
         let (before, texels) = deep(WaterGround::NONE, index, sizes);
         let (after, _) = deep(WaterGround { colliders: None, terrain: Some(&field) }, index, sizes);
         eprintln!(
@@ -297,7 +299,8 @@ fn the_forest_is_a_foliage_document_the_zone_names() {
 }
 
 /// The look: the day and the weather plan's states ride beside the zone, the plan rains from 19:00, the probe
-/// grid sees the terrain and trees inside its box, and every water body's probe is placed.
+/// grid sees the terrain and trees inside its box, and every water body's probe is placed but the sea's, which
+/// has none (M6 H1b).
 #[test]
 fn the_zone_brings_its_day_weather_and_probes() {
     let (sources, zone) = generated(Preset::Ci);
@@ -312,16 +315,23 @@ fn the_zone_brings_its_day_weather_and_probes() {
     assert!(grid.meshes.iter().any(|mesh| mesh.mesh == asset_id(PART, "terrain/tile_21_14.glb")));
     assert!(grid.meshes.len() > 30, "{} meshes", grid.meshes.len());
     for body in &zone.water {
-        assert!(
+        let sea = body.name == simulation::SEA;
+        assert_eq!(
             zone.reflections.iter().any(|probe| Some(&probe.name) == body.probe.as_ref()),
+            !sea,
             "{}",
             body.name
         );
-        // The lake alone has waves (M6 H1a): its material, generated beside it; the river and the pond draw flat.
-        let material = (body.name == "lake").then(|| asset_id(PART, LAKE_MATERIAL));
+        // The lake and the sea have waves (M6 H1a, H1b): their materials, generated beside them; the river and the
+        // pond draw flat.
+        let material = match body.name.as_str() {
+            "lake" => Some(asset_id(PART, LAKE_MATERIAL)),
+            simulation::SEA => Some(asset_id(PART, SEA_MATERIAL)),
+            _ => None,
+        };
         assert_eq!(body.material, material, "{}", body.name);
     }
-    assert!(sources.contains_key(LAKE_MATERIAL));
+    assert!(sources.contains_key(LAKE_MATERIAL) && sources.contains_key(SEA_MATERIAL));
 }
 
 #[test]

@@ -16,7 +16,8 @@
 //!
 //! The zone is [`HALF_EXTENT`] either way of the origin, in cells of [`CELL_SIZE`]: +X is east, +Z south. The
 //! water is a lake in the meadow east of the middle, a river running into it from the north and a frozen pond
-//! in the south-west ([`water`]), every surface at [`WATER_HEIGHT`]. The clearing is a flat square of ground
+//! in the south-west, every surface at [`WATER_HEIGHT`], and since M6 H1b the sea at [`SEA_HEIGHT`], which the
+//! coast falls into at the zone's east edge, the only ground lower ([`water`]). The clearing is a flat square of ground
 //! [`FLAT_HALF`] either way of [`CLEARING`], south-west of the lake. The player starts at its south edge
 //! facing north ([`START`]); six enemies wait in it in two rows of three, facing the way the player comes;
 //! entering its volume ([`CLEARING_EVENT`]) starts the fight, all six in one wave: the party of three against
@@ -48,8 +49,11 @@ pub const HALF_EXTENT: [f32; 2] = [1024.0, 640.0];
 pub const CLEARING: [f32; 2] = [320.0, 320.0];
 /// Half the side of the square about [`CLEARING`] whose ground is flat at 0 and collided, in metres.
 pub const FLAT_HALF: f32 = 48.0;
-/// The height every water surface lies at, in metres.
+/// The height every water surface lies at, in metres, but the sea's.
 pub const WATER_HEIGHT: f32 = -0.5;
+/// The sea's height, in metres (M6 H1b): under the valley's floor and every other low, so only the coast's east
+/// falls into it.
+pub const SEA_HEIGHT: f32 = -14.0;
 /// The spawner the player starts at.
 pub const START: &str = "player_start";
 /// The event the clearing's volume raises, which starts its fight.
@@ -104,8 +108,9 @@ fn ellipse((middle, radii): ([f32; 2], [f32; 2])) -> Vec<[f32; 2]> {
     crate::DIRECTIONS.iter().map(|[c, s]| [middle[0] + c * radii[0], middle[1] + s * radii[1]]).collect()
 }
 
-/// The zone's water: the lake, the river into it, and the frozen pond, which nobody swims in.
-/// Their surfaces are presentation: the generator names each one's reflection probe, which no simulation reads.
+/// The zone's water: the lake, the river into it, the frozen pond, which nobody swims in, and the sea (M6 H1b),
+/// last, so a lake answers before it where both are. Their surfaces are presentation: the generator names each
+/// lake's and river's reflection probe and the sea's material, which no simulation reads.
 #[must_use]
 pub fn water() -> Vec<WaterBody> {
     let body = |name: &str, shape: WaterShape, surface: WaterSurface| WaterBody {
@@ -129,8 +134,12 @@ pub fn water() -> Vec<WaterBody> {
             WaterShape::Lake { outline: ellipse(POND), height: WATER_HEIGHT },
             WaterSurface::Frozen,
         ),
+        body(SEA, WaterShape::Ocean { height: SEA_HEIGHT }, WaterSurface::Liquid),
     ]
 }
+
+/// The sea's body's name.
+pub const SEA: &str = "sea";
 
 /// The zone's spawners: the player's start at the clearing's south edge, facing north, and the clearing's six
 /// enemies, spawning `kinds` in turn.
@@ -359,14 +368,15 @@ mod tests {
         assert_eq!(triggers()[0].event, fight.starts_on);
     }
 
-    /// The water is three bodies the zone check accepts, every one clear of the clearing's flat ground, inside
-    /// the zone, and the river ends in the lake.
+    /// The water is three bodies the zone check accepts and the sea, every one clear of the clearing's flat ground,
+    /// inside the zone, and the river ends in the lake.
     #[test]
-    fn the_water_is_three_bodies_clear_of_the_clearing() {
+    fn the_water_is_three_bodies_clear_of_the_clearing_and_the_sea() {
         let bodies = water();
-        assert_eq!(bodies.len(), 3);
+        assert_eq!(bodies.len(), 4);
+        assert_eq!(bodies[3].shape, WaterShape::Ocean { height: SEA_HEIGHT });
         let simulation = simulation();
-        assert_eq!(simulation.water.len(), 3);
+        assert_eq!(simulation.water.len(), 4);
         let clear = |[x, z]: [f32; 2], reach: f32| {
             (x - CLEARING[0]).abs() > FLAT_HALF + reach || (z - CLEARING[1]).abs() > FLAT_HALF + reach
         };

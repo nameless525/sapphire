@@ -42,7 +42,8 @@ pub enum AreaShape {
     Bowl(f32),
     /// Raised this many metres at its middle.
     Mound(f32),
-    /// Falling this many metres from its west edge to its east, the hills fading out toward the east.
+    /// Falling this many metres from its west edge to its east, the hills fading out toward the east; its far edges
+    /// fall with it, so a slope at the zone's edge ends there and not in a wall.
     Slope(f32),
 }
 
@@ -58,10 +59,10 @@ pub struct Area {
 }
 
 /// The named areas, in the order the generator's document lists them: the forest block, the coast, the cave's
-/// hill, the valley and the frozen pond.
+/// hill, the valley and the frozen pond. The coast falls 24 m to the east, under the sea (M6 H1b), from 6 m before.
 pub const AREAS: [Area; 5] = [
     Area { name: "forest", min: [-1024.0, -640.0], max: [0.0, 384.0], shape: AreaShape::Plain },
-    Area { name: "coast", min: [832.0, -640.0], max: [1024.0, 640.0], shape: AreaShape::Slope(6.0) },
+    Area { name: "coast", min: [832.0, -640.0], max: [1024.0, 640.0], shape: AreaShape::Slope(24.0) },
     Area { name: "cave", min: [576.0, 416.0], max: [768.0, 608.0], shape: AreaShape::Mound(16.0) },
     Area { name: "valley", min: [448.0, -608.0], max: [768.0, -288.0], shape: AreaShape::Bowl(10.0) },
     Area { name: "frozen_pond", min: [-640.0, 400.0], max: [-320.0, 624.0], shape: AreaShape::Plain },
@@ -146,7 +147,9 @@ pub fn height(at: [f32; 2]) -> f32 {
             AreaShape::Mound(rise) => rise * weight,
             AreaShape::Slope(fall) => {
                 let east = ((at[0] - area.min[0]) / (area.max[0] - area.min[0])).clamp(0.0, 1.0);
-                let inside = if area.contains(at) { 1.0 } else { 0.0 };
+                let closed = (area.min[0]..=area.max[0]).contains(&at[0])
+                    && (area.min[1]..=area.max[1]).contains(&at[1]);
+                let inside = if closed { 1.0 } else { 0.0 };
                 inside * (-fall * east - height * east)
             }
         };
@@ -306,6 +309,30 @@ mod tests {
         let [x, z] = CLEARING;
         assert_eq!(field.height_at(x, z), Some(0.0));
         assert_eq!(field.height_at(x + FLAT_HALF - 0.5, z - FLAT_HALF + 0.5), Some(0.0));
+    }
+
+    /// The sea (M6 H1b) lies a metre under every low of the land but the coast's east, where the beach runs down
+    /// into it: from 900 m east, the coast walk's line, the ground stands over it, and by the zone's edge it is
+    /// 10 m under, with no wall at the edge.
+    #[test]
+    fn only_the_coast_falls_under_the_sea() {
+        let [half_x, half_z] = HALF_EXTENT;
+        let coast = AREAS.iter().find(|area| area.name == "coast").expect("a coast");
+        let mut lowest = f32::MAX;
+        for j in 0..=(2.0 * half_z / 4.0) as i32 {
+            for i in 0..=(2.0 * half_x / 4.0) as i32 {
+                let at = [-half_x + i as f32 * 4.0, -half_z + j as f32 * 4.0];
+                if !(coast.min[0]..=coast.max[0]).contains(&at[0]) {
+                    lowest = lowest.min(height(at));
+                }
+            }
+        }
+        assert!(lowest > super::super::SEA_HEIGHT + 1.0, "the land's lowest off the coast is {lowest} m");
+        for z in [-600.0, 0.0, 600.0] {
+            assert!(height([900.0, z]) > super::super::SEA_HEIGHT + 2.0, "the coast walk at {z}");
+            assert!(height([1024.0, z]) < super::super::SEA_HEIGHT - 9.0, "the zone's edge at {z}");
+            assert!((height([1024.0, z]) - height([1020.0, z])).abs() < 1.0, "a wall at the edge at {z}");
+        }
     }
 
     /// Every area is a rectangle inside the zone, clear of the clearing, whose ground the fight's colliders hold

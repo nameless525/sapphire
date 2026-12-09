@@ -957,7 +957,7 @@ pub(crate) static COUNT_ROWS: [CountRow; 244] = [
     row(EFFECTS, "wet streaks", |c| u64::from(c.wet_streaks)),
     row(EFFECTS, "wet shelter", |c| u64::from(c.wet_shelter)),
     // The weather on the characters (M6 W9): those drawn wet, dusted or by a waterline, which the `wet-characters`
-    // probe's rain arms, `--weather-state rain` runs and the `ci` benchmark's four nature walks count (their plan
+    // probe's `rain-on` arm, `--weather-state rain` runs and the `ci` benchmark's four nature walks count (their plan
     // rains on the walk's character).
     row(EFFECTS, "wet characters", |c| u64::from(c.wet_characters)),
     // The storm's sky (M6 Y4): the frames that drew its deck, the cells on its horizon and the sky's pipelines, which

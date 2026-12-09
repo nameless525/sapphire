@@ -21,6 +21,9 @@
 //!   functions work before SDL starts. [`durable_replace`] writes a file so that a crash leaves
 //!   the old one or the new one whole (M3 V1), and [`durable_append`] grows one a reader cuts to its
 //!   known length (M4 F3).
+//! - **Pictures (M6 W18):** [`pictures_dir`] is where a player's pictures go, a folder named for the app in
+//!   the OS's pictures place on desktop and the app's own files on phones, and [`save_picture`] writes one
+//!   there, named for its time.
 //! - **Patches' side of the disk** (M4 P4): [`ContentFs::with_files_over`] reads a patch's packs and
 //!   files in place of what the app shipped, [`free_space`] says how much room a disk has left, and
 //!   [`exclude_from_backup`] keeps a directory the game can fetch again out of iCloud and the
@@ -169,6 +172,7 @@ mod ios_loop;
 mod log;
 mod memory;
 mod pacing;
+mod pictures;
 mod platform;
 mod sdl;
 mod system;
@@ -198,6 +202,7 @@ pub use io::{ContentReader, IoFile, IoPriority, IoThread, IoTicket, ReadCallback
 pub use log::{PlatformLogSink, sdl_log};
 pub use memory::{ProcessMemory, process_memory};
 pub use pacing::{PacingSource, PacingStats};
+pub use pictures::{pictures_dir, save_picture};
 pub use platform::{Platform, PlatformError};
 pub use raw_window_handle;
 pub use system::{DeviceClass, Os, SystemInfo};

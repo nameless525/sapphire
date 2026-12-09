@@ -124,6 +124,7 @@ use sapphire_time::{ScaleHandle, ScaleSource, Stopwatch, TICK_HZ};
 use sapphire_vfx::VfxBudget;
 use sapphire_world::effects::{WorldEffectStats, WorldEffects, world_budget};
 use sapphire_world::fade::ProximityFade;
+use sapphire_world::fog_volumes;
 use sapphire_world::light_rig::{
     CharacterLightRig, KeyDirection, LightRig, LightRigId, LightRigLibrary, LightRigRim, LightRigs,
     NamedLightRig, ResolveRig,
@@ -582,6 +583,8 @@ pub struct Scene {
     wind: Wind,
     /// The wind field's local volumes that may blow this frame (M6 Y1): the zone's and the app's, in one list.
     wind_volumes: WindCandidates,
+    /// How many of the zone's fog volumes a frame takes (M6 V2).
+    fog_volumes: FogVolumeCount,
     /// The arcade, with `--probes`.
     #[cfg(feature = "samples")]
     arcade: Option<Entity>,
@@ -883,6 +886,11 @@ impl Scene {
             foliage_view: None,
             wind: Wind::default(),
             wind_volumes: WindCandidates { list: Vec::new(), zone: 0, cap: usize::MAX },
+            fog_volumes: FogVolumeCount {
+                tier: sapphire_render::FOG_VOLUME_SLOTS,
+                arm: None,
+                scratch: Vec::new(),
+            },
             #[cfg(feature = "samples")]
             arcade: None,
             probe_hours: Vec::new(),
@@ -1648,6 +1656,19 @@ impl Scene {
         self.wind_volumes.cap = settings.wind.cpu_volumes as usize;
         self.stateless_particles = settings.stateless_particles;
         self.water_twin.follow(self.water_twin.share(), settings.water.wave_count());
+        self.fog_volumes.tier = settings.fog_volumes.volumes as usize;
+    }
+
+    /// Takes at most `count` of the zone's fog volumes a frame, under the tier's own count (M6 V2's measure:
+    /// `--fog-volumes 0|4|most` in a development sandbox), or the tier's count again (`None`).
+    pub fn set_fog_volume_arm(&mut self, count: Option<usize>) {
+        self.fog_volumes.arm = count;
+    }
+
+    /// The zone's fog volumes (M6 V2), in its space, by ascending ID: what each frame takes its nearest of.
+    #[must_use]
+    pub fn zone_fog_volumes(&self) -> &[fog_volumes::PlacedFogVolume] {
+        &self.zone_air.fog_volumes
     }
 
     /// Places the courtyard's arcade (`--probes`), drawing `mesh`, where its probe grid was baked
@@ -3299,6 +3320,7 @@ impl Scene {
             color_vision: COLOR_VISION.get().dichromacy().into_iter().collect(),
             wet_surfaces: self.may_be_wet(),
             precipitation: self.may_precipitate(),
+            fog_volumes: !self.zone_air.fog_volumes.is_empty(),
             ..PipelineInventory::default()
         };
         self.zone_air.effects.declare(&mut inventory);
@@ -3366,6 +3388,7 @@ impl Scene {
         let (zone_air, zone_origin) = (&self.zone_air, self.zone.as_ref().map_or(0.0, |zone| -zone.stand.y));
         let zone_stand = self.zone.as_ref().map_or(Vec3::ZERO, |zone| zone.stand);
         let (wind_volumes, wind_cap) = (&self.wind_volumes.list, self.wind_volumes.cap);
+        let (placed_fog, fog_count) = (&self.zone_air.fog_volumes, &mut self.fog_volumes);
         let vfx = &mut self.vfx;
         let effect = &self.effect;
         let world_effects = self.world_effects_on.then_some(&mut self.world_effects);
@@ -3463,6 +3486,16 @@ impl Scene {
             if plain_sky {
                 packet.sky_layers = SkyLayers::default();
             }
+            // The zone's fog volumes (M6 V2): the tier's nearest, the weather's fog density in each.
+            let taken = if fog { fog_count.count() } else { 0 };
+            let (out, scratch) = (&mut packet.fog_volumes, &mut fog_count.scratch);
+            fog_volumes::choose(
+                placed_fog,
+                probe,
+                taken,
+                weather_frame.environment.fog_density,
+                (out, scratch),
+            );
             if !fog {
                 packet.fog = Fog::default();
             }
@@ -3922,6 +3955,23 @@ impl WindCandidates {
     fn set_app(&mut self, volumes: &[WindVolume]) {
         self.list.truncate(self.zone);
         self.list.extend_from_slice(volumes);
+    }
+}
+
+/// How many of the zone's fog volumes a frame takes (M6 V2), and the choice's scratch.
+struct FogVolumeCount {
+    /// The tier's (`fog_volumes.volumes`), the renderer's every slot until a stage follows its renderer.
+    tier: usize,
+    /// A development measure's count under the tier's, which takes the fewer of the two.
+    arm: Option<usize>,
+    /// The candidates' distances, kept between frames.
+    scratch: Vec<(f32, usize)>,
+}
+
+impl FogVolumeCount {
+    /// How many a frame takes.
+    fn count(&self) -> usize {
+        self.arm.map_or(self.tier, |arm| arm.min(self.tier))
     }
 }
 

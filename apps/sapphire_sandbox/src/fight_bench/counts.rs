@@ -268,6 +268,12 @@ pub(crate) struct Counted {
     /// the stage's twin answered over a body (`Scene::water_twin_stats`), spec §3.2's "Water: the wave twin" row.
     pub water_waves: u32,
     pub water_twin_evaluations: u32,
+    /// The zone's fog volumes (M6 V2, `Scene::zone_fog_volumes`), those the frame drew (`FogStats::volumes_drawn`,
+    /// at most the tier's), and the frame's uniform bytes (`FogStats::frame_uniform_bytes`), the volumes' among
+    /// them.
+    pub fog_volumes_zone: u32,
+    pub fog_volumes_drawn: u32,
+    pub frame_uniform_bytes: u32,
     /// What the renderer's bookkeeping worked on (M6 J6), for `--bench-trace` alone, never count rows: the frame
     /// graph's passes run and culled and its transients (`GraphStats`), 0 on a frame whose graph never ran
     /// (`Stage::lose_frames`), and the draw list's builds so far, patched or whole (`RenderStats::draw_list_builds`),
@@ -331,6 +337,7 @@ impl Counted {
             world_effects_resident: world_effects.resident,
             world_effects_spawned: world_effects.spawned,
             world_effects_stopped: world_effects.stopped,
+            fog_volumes_zone: u32::try_from(scene.zone_fog_volumes().len()).unwrap_or(u32::MAX),
             animated: anim.characters,
             posed: anim.evaluated,
             held: anim.held,
@@ -485,6 +492,8 @@ impl Counted {
             stateless_draws: render.vfx.stateless_draws,
             stateless_bytes: render.vfx.stateless_bytes,
             water_waves: render.water.waves,
+            fog_volumes_drawn: render.fog.volumes_drawn,
+            frame_uniform_bytes: render.fog.frame_uniform_bytes,
             draw_list_builds: render.draw_list_builds,
             draw_list_patches: render.draw_list_patches,
             draw_records: render.draw_records_written,
@@ -633,9 +642,10 @@ const FAR_WORLD: &str = "the far world";
 const WATER: &str = "water";
 const FOLIAGE_FIELD: &str = "the foliage field";
 const TERRAIN: &str = "terrain";
+const FOG: &str = "fog";
 /// Every group, in the rows' order (a test holds `COUNT_ROWS` to it).
 #[cfg(test)]
-const GROUPS: [&str; 21] = [
+const GROUPS: [&str; 22] = [
     FRAME,
     PASSES,
     CULLING,
@@ -657,6 +667,7 @@ const GROUPS: [&str; 21] = [
     WATER,
     FOLIAGE_FIELD,
     TERRAIN,
+    FOG,
 ];
 
 /// What's logged, the frame's whole first, then pass by pass (spot lights' shadow tiles among them), the
@@ -665,9 +676,9 @@ const GROUPS: [&str; 21] = [
 /// skinning, lights, the asset server's, animation's, a zone's crowd's, the texture streamer's, the
 /// characters' capsules by cluster, the character pixel's (M6 B6), the probe grid's lookups by path (M6 E3),
 /// the effects' pixels (M6 B5) and stateless particles (M6 N8b), the ragdolls' (M6 A10), powered reactions'
-/// among them (M6 A12), the far world's (M6 J7), the water's (M6 W3b), the foliage field's (M6 G2a) and a zone's
-/// terrain's (M6 W13a).
-pub(crate) static COUNT_ROWS: [CountRow; 234] = [
+/// among them (M6 A12), the far world's (M6 J7), the water's (M6 W3b), the foliage field's (M6 G2a), a zone's
+/// terrain's (M6 W13a) and the fog's volumes (M6 V2).
+pub(crate) static COUNT_ROWS: [CountRow; 237] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -1049,6 +1060,11 @@ pub(crate) static COUNT_ROWS: [CountRow; 234] = [
     row(TERRAIN, "terrain cast patches", |c| u64::from(c.terrain.cast_patches)),
     row(TERRAIN, "terrain pages resident", |c| u64::from(c.terrain.pages_resident)),
     row(TERRAIN, "terrain pages uploaded", |c| u64::from(c.terrain.pages_uploaded)),
+    // The fog's volumes (M6 V2): the zone's, those the frame drew (its tier's nearest), and the frame's uniform
+    // bytes, the 528 of the volumes' slots among them, which V2's kill line reads beside the GPU's rows.
+    row(FOG, "fog volumes in the zone", |c| u64::from(c.fog_volumes_zone)),
+    row(FOG, "fog volumes drawn", |c| u64::from(c.fog_volumes_drawn)),
+    row(FOG, "frame uniform bytes", |c| u64::from(c.frame_uniform_bytes)),
 ];
 
 /// A frame's counts, the tick it was drawn at and the metres walked by then.

@@ -26,6 +26,8 @@
 //!   shows, and the system choosing the world's state each frame (by the schedule, a region, a story
 //!   flag's override, a cutscene's key and the tool) and blending a change over seconds of world time,
 //!   into time of day's look and the `WeatherFrame`. Presentation only: the simulation never reads it.
+//! - **Fog volumes** ([`fog_volumes`], M6 V2): a zone's local fog placed by its shape, and the frame's nearest
+//!   chosen for the frame packet, the last fading in, the weather's fog density in each.
 //! - **Streaming a zone's cells** ([`streaming`], M3 W2): by distance from a focus, within a budget of
 //!   entities or microseconds a frame, for presentation only: the simulation streams nothing.
 //! - **The world's own effects** ([`effects`], M6 N9): a second effects world beside combat's, on the world's
@@ -55,6 +57,7 @@
 pub mod cutin;
 pub mod effects;
 pub mod fade;
+pub mod fog_volumes;
 pub mod light_rig;
 pub mod screen_effects;
 pub mod streaming;

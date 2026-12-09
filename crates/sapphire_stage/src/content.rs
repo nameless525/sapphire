@@ -1285,6 +1285,9 @@ pub struct Content {
     /// The weather's rain and snow fall; off, no zone declares their pipeline or streams its shelter
     /// (`--precipitation off`, M6 W6, with `Scene::set_precipitation`).
     precipitation: bool,
+    /// Zones' fog volumes are drawn (M6 V2); off, none is taken or declared (`--no-fog-volumes`, which the
+    /// scenes captured in the nature zone before them keep).
+    fog_volumes: bool,
     /// The meshes whose textures are held whole whatever the views read ([`Self::keep_textures_whole`]).
     whole_meshes: Vec<MeshHandle>,
     /// The streamer's pool a run set, over the tier's ([`Self::set_texture_pool`]).
@@ -1588,6 +1591,17 @@ impl Content {
         self.probe_grids
     }
 
+    /// Draws no zone's fog volumes from the next zone's look on (`--no-fog-volumes`, M6 V2): its fog is the
+    /// height fog's alone, as a zone without volumes draws, and no pipeline takes their constants for it.
+    pub fn without_fog_volumes(&mut self) {
+        self.fog_volumes = false;
+    }
+
+    /// Whether zones' fog volumes are drawn ([`Self::without_fog_volumes`]).
+    pub(crate) fn draws_fog_volumes(&self) -> bool {
+        self.fog_volumes
+    }
+
     /// Lets no rain or snow fall from here on (`--precipitation off`, M6 W6, beside
     /// `Scene::set_precipitation`): no zone declares their pipeline or streams its shelter.
     pub fn without_precipitation(&mut self) {
@@ -1806,6 +1820,7 @@ impl Content {
             water: true,
             probe_grids: true,
             precipitation: true,
+            fog_volumes: true,
             zone_prewarms: Vec::new(),
             zone_prewarm_time: std::time::Duration::ZERO,
             warm_up: WarmUpProgress::default(),
@@ -2625,6 +2640,7 @@ impl Content {
         let precipitation = self.precipitation && scene::may_precipitate(&read.view().presentation);
         let water = self.water && !drawn_water(&read.view().presentation).is_empty();
         let terrain = self.draws_terrain(&read.view().presentation);
+        let fog_volumes = self.fog_volumes && !read.view().presentation.fog_volumes.is_empty();
         let pack = sapphire_zone::pack_name(stem);
         let mut inventory = PipelineInventory {
             meshes: self.server.pipeline_keys_of(&pack),
@@ -2634,6 +2650,7 @@ impl Content {
             precipitation,
             water,
             terrain,
+            fog_volumes,
             ..PipelineInventory::default()
         };
         if let Some(entry) = &self.left_out_of_zones {

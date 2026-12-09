@@ -479,6 +479,8 @@ struct RoomLook {
     water: bool,
     /// How many reflection probes it has, if any (M6 E4): one key each, at [`REFLECTION_SIZE`].
     reflections: Option<u32>,
+    /// Its fog volumes (M6 V2).
+    fog_volumes: Vec<sapphire_zone::CookedFogVolume>,
 }
 
 /// The rooms' reflection probes' size, texels a side: the least a cook makes.
@@ -591,6 +593,7 @@ impl RoomLook {
             presentation.weather_plan.clone_from(&look.weather_plan);
             presentation.atmosphere.clone_from(&look.atmosphere);
             presentation.wind_volumes.clone_from(&look.wind_volumes);
+            presentation.fog_volumes.clone_from(&look.fog_volumes);
         };
         (assets, dress)
     }
@@ -687,6 +690,25 @@ fn draughts(count: usize) -> Vec<sapphire_zone::CookedWindVolume> {
     ))
     .expect("a zone");
     document.cook(sapphire_zone::ZoneGeometry::default()).expect("cooks").presentation.wind_volumes
+}
+
+/// `count` mists, spheres of 4 m 8 m apart along +X from the room's middle, each a little denser than the last,
+/// cooked (M6 V2).
+fn mists(count: usize) -> Vec<sapphire_zone::CookedFogVolume> {
+    let volumes: Vec<String> = (0..count)
+        .map(|at| {
+            let (x, density) = (16.0 + 8.0 * at as f32, 0.01 * (1 + at) as f32);
+            format!(
+                r#"(id: "mist_{at}", name: "mist_{at}", position: ({x:?}, 0.0, 16.0), shape: Sphere(radius: 4.0), density: {density:?})"#
+            )
+        })
+        .collect();
+    let document = sapphire_zone::ZoneDocument::from_ron(&format!(
+        r#"(type: "sapphire::zone::ZoneDocument", version: 2, data: (grid: (cell_size: 32.0), fog_volumes: [{}]))"#,
+        volumes.join(", ")
+    ))
+    .expect("a zone");
+    document.cook(sapphire_zone::ZoneGeometry::default()).expect("cooks").presentation.fog_volumes
 }
 
 /// A one-brick probe grid baked under `hours`, every probe open, its light all the same.
@@ -1498,6 +1520,70 @@ fn a_trip_keeps_the_volumes_of_the_zone_it_arrives_in() {
     assert!(walk.scene.close_zone(&mut walk.content).is_some(), "a zone was open");
     assert_eq!(walk.scene.time_of_day().volumes().len(), 0, "a close takes them");
     assert!(walk.scene.wind_candidates().is_empty(), "and the wind's");
+}
+
+/// A trip brings the fog volumes of the zone it arrives in (M6 V2): each frame offers the tier's nearest of them,
+/// the nearest first, and the fogged programs took their constants as the zone came, off the frame thread, so none
+/// is a first use on its frames and none was built on one; a trip into a zone with none offers none, and a
+/// development arm holds a frame under the tier's.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_trip_brings_the_fog_volumes_of_the_zone_it_arrives_in() {
+    let settings = small_settings();
+    let looks = [RoomLook { fog_volumes: mists(10), ..RoomLook::default() }, RoomLook::default()];
+    let packet = |walk: &mut Walk| {
+        walk.frame();
+        let mut seen = None;
+        walk.frame_seeing(|packet| seen = Some(packet.clone()));
+        seen.expect("a packet")
+    };
+    let mut walk = Walk::dressed_rooms(SMALL, &looks, no_limits());
+    walk.scene.follow_render_settings(walk.renderer.settings());
+    walk.look_from(Vec3::new(16.0, 0.0, 16.0));
+    let before = walk.renderer.stats().pipelines;
+    walk.trip(0, settings);
+    let misted = packet(&mut walk);
+    assert_eq!(walk.scene.zone_fog_volumes().len(), 10, "the zone's");
+    let tier = walk.renderer.settings().fog_volumes.volumes as usize;
+    assert_eq!(misted.fog_volumes.len(), tier.min(10), "the tier's nearest");
+    assert_eq!(walk.renderer.stats().fog.volumes_offered as usize, misted.fog_volumes.len());
+    let after = walk.renderer.stats().pipelines;
+    assert_eq!(
+        after.first_use_builds, before.first_use_builds,
+        "the fog volumes' programs built as the zone came"
+    );
+    assert_eq!(
+        after.frame_thread_builds,
+        before.frame_thread_builds,
+        "and the take-in built none on the frame thread: {}",
+        walk.renderer.first_use_report()
+    );
+    walk.scene.set_fog_volume_arm(Some(4));
+    assert_eq!(packet(&mut walk).fog_volumes.len(), 4.min(tier), "the arm's");
+    walk.scene.set_fog_volume_arm(None);
+    walk.trip(1, settings);
+    assert!(packet(&mut walk).fog_volumes.is_empty(), "a zone with none offers none");
+    assert!(walk.scene.zone_fog_volumes().is_empty());
+}
+
+/// A stage that asks for no fog volumes (`--no-fog-volumes`, M6 V2) brings none on a trip: the zone's are neither
+/// offered nor declared to the trip's warm-up, so no program takes their constants.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_stage_without_fog_volumes_brings_none() {
+    let settings = small_settings();
+    let looks = [RoomLook { fog_volumes: mists(10), ..RoomLook::default() }, RoomLook::default()];
+    let mut walk = Walk::dressed_rooms(SMALL, &looks, no_limits());
+    walk.content.without_fog_volumes();
+    walk.scene.follow_render_settings(walk.renderer.settings());
+    walk.look_from(Vec3::new(16.0, 0.0, 16.0));
+    walk.trip(0, settings);
+    walk.frame();
+    let mut seen = None;
+    walk.frame_seeing(|packet| seen = Some(packet.fog_volumes.len()));
+    assert_eq!(seen, Some(0), "no volume offered");
+    assert!(walk.scene.zone_fog_volumes().is_empty(), "nor held");
+    assert_eq!(walk.renderer.stats().fog.volumes_drawn, 0);
 }
 
 /// A stage that asks for no probe grids (`--no-probe-grid`, M6 B4) brings none on a trip: the zone's grid is

@@ -114,6 +114,7 @@ Measuring the character pixel (dev builds; never a shipping look):
   --terrain draw|meshes          A zone's ground as its terrain (default) or as cell meshes
   --effect-sheets on|off         Fight's sparks and dust as N4a's placeholder sheets
   --effect-terms on|off          Those sheets on twos and the dust in banded light (needs the sheets)
+  --fog-volumes 0|4|most         A zone's fog volumes a frame: none, four, or the tier's (most)
 
 The texture streamer's CPU (dev builds; M6 J4):
   --streamer-walk all|skip       Walk every texture a frame, or skip the idle ones (skip)
@@ -669,6 +670,9 @@ pub(crate) struct Options {
     /// hemisphere's ambient, as in a zone without one: the benchmark district's grid-off arm, and what its runs
     /// from before it had a grid pin.
     pub no_probe_grid: bool,
+    /// `--no-fog-volumes`: no zone's fog volumes drawn (M6 V2), so its fog is the height fog's alone and no
+    /// pipeline takes their constants: what the nature zone's scenes from before them pin.
+    pub no_fog_volumes: bool,
     /// `--water off|on` (a development build's): whether zones' water surfaces load and draw (M6 W3b), on by
     /// default; off is the water probe's arm without them.
     pub no_water: bool,
@@ -804,6 +808,10 @@ pub(crate) struct Options {
     /// zone places none has stateless particles to draw: the `stateless` probe's on against off. `off`, the
     /// default, lays none.
     pub stateless_motes: bool,
+    /// `--fog-volumes 0|4|most` (`dev` builds): how many of a zone's fog volumes a frame takes, under the tier's
+    /// count (M6 V2's measure, on the nature zone's `valley` walk): `most` is the tier's own, as `None`, the
+    /// default, is; 0 draws none, though the fogged programs keep the constants a zone with volumes declared.
+    pub fog_volumes: Option<usize>,
     /// `--character-shadows own`: characters receive no other character's shadow (M5 L12), each
     /// casting only onto the world, for comparisons. `--character-shadows others`, the tier's, is
     /// the default.
@@ -1112,6 +1120,7 @@ impl Options {
             scene.set_wind(wind);
         }
         scene.set_wind_volumes(&foliage::wind_volumes(self.wind_volumes));
+        scene.set_fog_volume_arm(self.fog_volumes);
         scene.set_cloud_cover(self.cloud_cover);
         scene.set_plain_sky(self.plain_sky);
         scene.set_weather(self.weather);
@@ -1266,8 +1275,8 @@ impl Options {
     }
 
     /// The content these options draw from, mounted on `host`: their character and sky, zones' reflection
-    /// probes unless `--no-reflection-probes`, zones' probe grids unless `--no-probe-grid`, and `--mount`'s
-    /// packs.
+    /// probes unless `--no-reflection-probes`, zones' probe grids unless `--no-probe-grid`, zones' fog volumes unless
+    /// `--no-fog-volumes`, and `--mount`'s packs.
     pub fn mount_content(
         &self,
         host: &sapphire_platform::Host,
@@ -1278,6 +1287,9 @@ impl Options {
         }
         if self.no_probe_grid {
             content.without_probe_grids();
+        }
+        if self.no_fog_volumes {
+            content.without_fog_volumes();
         }
         if self.precipitation == Some(false) {
             content.without_precipitation();
@@ -2090,6 +2102,7 @@ impl Options {
                 "--plain-sky" => options.plain_sky = true,
                 "--no-reflection-probes" => options.no_reflection_probes = true,
                 "--no-probe-grid" => options.no_probe_grid = true,
+                "--no-fog-volumes" => options.no_fog_volumes = true,
                 #[cfg(feature = "dev")]
                 "--water" => {
                     options.no_water = match value("--water")?.as_str() {
@@ -2438,6 +2451,20 @@ impl Options {
                         "on" => true,
                         "off" => false,
                         other => return Err(format!("{name} expects on or off, got {other:?}")),
+                    };
+                }
+                "--fog-volumes" => {
+                    if cfg!(not(feature = "dev")) {
+                        return Err(format!(
+                            "{name} prices a zone's fog volumes against fewer, which only `dev` builds measure \
+                             (`--features dev`)"
+                        ));
+                    }
+                    options.fog_volumes = match value(name)?.as_str() {
+                        "0" => Some(0),
+                        "4" => Some(4),
+                        "most" => None,
+                        other => return Err(format!("{name} expects 0, 4 or most, got {other:?}")),
                     };
                 }
                 "--half-precision" => {
@@ -4498,6 +4525,8 @@ mod tests {
         assert!(probes.no_reflection_probes && !Options::default().no_reflection_probes);
         let grid = parse(&["--no-probe-grid"]).unwrap().0;
         assert!(grid.no_probe_grid && !Options::default().no_probe_grid);
+        let fogless = parse(&["--no-fog-volumes"]).unwrap().0;
+        assert!(fogless.no_fog_volumes && !Options::default().no_fog_volumes);
         assert_eq!(parse(&["--view", " -40.5 , 10 "]).unwrap().0.view, Some((-40.5, 10.0)));
         assert_eq!(parse(&[]).unwrap().0.cloud_cover, None);
         let wet = parse(&["--weather", "0.8,0.25"]).unwrap().0;
@@ -6058,11 +6087,11 @@ mod tests {
     /// M6 B6: each `--measure-*` flag (and P2's `--hull-shadow`, P3's `--character-cleanups`, F6's
     /// `--resolve-outputs`, F4's `--character-prepass`, E1's `--effects-view-test`, P7's `--half-precision`, E3's
     /// `--probe-cell-classes` and `--measure-probe-paths`, J6b's `--draw-list`, G2a's `--foliage-field`, W13a's
-    /// `--terrain` and E4's `--probe-show`) sets its one switch in a dev build, the default is the shipping pixel, and
-    /// a build without `dev` refuses them all.
+    /// `--terrain`, E4's `--probe-show`, J7b's `--far-proxies`, N4b's `--effect-sheets` and V2's `--fog-volumes`) sets
+    /// its one switch in a dev build, the default is the shipping pixel, and a build without `dev` refuses them all.
     #[test]
     fn each_measure_flag_sets_its_one_switch_in_dev_builds_alone() {
-        let flags: [&[&str]; 28] = [
+        let flags: [&[&str]; 29] = [
             &["--measure-no-rim"],
             &["--measure-no-local-lights"],
             &["--measure-light-cap", "8"],
@@ -6101,6 +6130,7 @@ mod tests {
                 "--cues",
             ],
             &["--stateless", "on"],
+            &["--fog-volumes", "4"],
         ];
         let (plain, _) = parse(&[]).expect("no flags");
         assert!(
@@ -6123,6 +6153,7 @@ mod tests {
                 && !plain.draw_list_rebuild
                 && !plain.effect_terms
                 && !plain.stateless_motes
+                && plain.fog_volumes.is_none()
         );
         assert!(
             plain.render_settings_quietly(RenderSettings::default()).probe_cell_classes,
@@ -6155,7 +6186,8 @@ mod tests {
                 + usize::from(options.effect_sheets)
                 + usize::from(options.draw_list_rebuild)
                 + usize::from(options.effect_terms)
-                + usize::from(options.stateless_motes);
+                + usize::from(options.stateless_motes)
+                + usize::from(options.fog_volumes.is_some());
             // The terms are laid on the sheets' map, which their flag needs.
             assert_eq!(on, 1 + usize::from(options.effect_terms), "{flag:?} sets one thing");
         }
@@ -6173,6 +6205,10 @@ mod tests {
             let terms = ["--effect-terms", "on", "--replay", "a.sreplay", "--cues"];
             assert!(parse(&terms).unwrap_err().contains("--effect-terms needs --effect-sheets on"));
             assert!(!parse(&["--effect-terms", "off"]).expect("off, the default").0.effect_terms);
+            // M6 V2: `most` is the tier's count, as no flag is; 0 and 4 hold a frame under it.
+            assert_eq!(parse(&["--fog-volumes", "most"]).expect("most").0.fog_volumes, None);
+            assert_eq!(parse(&["--fog-volumes", "0"]).expect("none").0.fog_volumes, Some(0));
+            assert!(parse(&["--fog-volumes", "6"]).unwrap_err().contains("0, 4 or most"));
             let (options, _) = parse(&["--effects-view-test=off"]).expect("off");
             assert!(!options.render_settings_quietly(RenderSettings::default()).effects_view_test);
             assert!(RenderSettings::default().effects_view_test, "on by default");

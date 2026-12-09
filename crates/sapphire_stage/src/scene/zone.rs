@@ -56,6 +56,7 @@ use sapphire_render::{
 };
 use sapphire_rhi::GpuContext;
 use sapphire_world::effects::{PlacedEffect, WorldEffects};
+use sapphire_world::fog_volumes::PlacedFogVolume;
 use sapphire_world::light_rig::{CharacterLightRig, LightRigLibrary, LightRigs};
 use sapphire_world::streaming::{CellHost, InCell, StreamSettings, StreamStats, Streamer};
 use sapphire_world::tod::weather::WeatherDocument;
@@ -328,6 +329,7 @@ impl NextZone {
                 let (reflects, grids) = (content.reflects_probes(), content.uses_probe_grids());
                 let falls = content.uses_precipitation();
                 let draws_water = content.draws_water();
+                let draws_fog_volumes = content.draws_fog_volumes();
                 let ground = content.zone_ground();
                 let (server, _) = content.streaming_parts();
                 self.focus = arrival(server, zone, self.target.arrive);
@@ -354,18 +356,23 @@ impl NextZone {
                 // And its placed effects' (M6 N9), as unsaid.
                 // And terrain's (M6 W13a), for a zone whose ground it draws.
                 let terrain = ground == ZoneGround::Terrain && presentation.terrain.is_some();
+                // And its fog volumes' constants (M6 V2), unless the stage draws none.
+                let fog_volumes = draws_fog_volumes && !presentation.fog_volumes.is_empty();
                 let mut look = PipelineInventory {
                     wet_surfaces: wet,
                     precipitation,
                     water: !water.is_empty(),
                     terrain,
+                    fog_volumes,
                     ..PipelineInventory::default()
                 };
                 EffectPipelines::placed(presentation, library).declare(&mut look);
                 // Its day and rigs read before it's ready, so a look that doesn't read fails the trip
                 // before the arrival switches anything (Z3 review F4).
                 let read = parsed
-                    .map(|parsed| ZoneLook::with_air(presentation, parsed))
+                    .map(|parsed| {
+                        ZoneLook::with_air(presentation, parsed).keeping_fog_volumes(draws_fog_volumes)
+                    })
                     .map_err(|error| format!("its look: {error}"));
                 let priority = self.priority();
                 let terrain = match ground {
@@ -500,6 +507,8 @@ pub struct ZoneLook {
     volumes: Vec<TodVolume>,
     /// Its wind volumes (M6 Y1b), in the zone's space, by ascending ID.
     wind_volumes: Vec<WindVolume>,
+    /// Its fog volumes (M6 V2), in the zone's space, by ascending ID.
+    fog_volumes: Vec<PlacedFogVolume>,
     /// Its ambience (M6 U7), in the zone's space.
     sounds: Arc<CookedZoneSounds>,
     /// The effects it places (M6 N9), each name once: what its pipelines are found by, in the world's library.
@@ -523,6 +532,16 @@ impl ZoneLook {
         Ok(Self::with_air(presentation, parsed))
     }
 
+    /// Itself, or without its fog volumes unless `keep` (M6 V2: a stage that draws none,
+    /// `Content::without_fog_volumes`).
+    #[must_use]
+    pub(crate) fn keeping_fog_volumes(mut self, keep: bool) -> Self {
+        if !keep {
+            self.fog_volumes.clear();
+        }
+        self
+    }
+
     /// Its day, rigs, weather plan and volumes, `parsed`, with `presentation`'s wind, weather and fog, which are
     /// plain numbers.
     fn with_air(presentation: &ArchivedZonePresentation, parsed: ParsedLook) -> Self {
@@ -542,7 +561,25 @@ impl ZoneLook {
             presentation.effects.iter().map(|placed| placed.effect.as_str().to_owned()).collect();
         effects.sort_unstable();
         effects.dedup();
-        Self { day, rigs, wind, weather, fog, rooms, weather_plan, volumes, wind_volumes, sounds, effects }
+        let fog_volumes = presentation
+            .fog_volumes
+            .iter()
+            .map(|volume| PlacedFogVolume::from_zone(&volume.to_native()))
+            .collect();
+        Self {
+            day,
+            rigs,
+            wind,
+            weather,
+            fog,
+            rooms,
+            weather_plan,
+            volumes,
+            wind_volumes,
+            fog_volumes,
+            sounds,
+            effects,
+        }
     }
 }
 
@@ -663,6 +700,7 @@ impl ZoneLook {
             weather_plan: None,
             volumes: Vec::new(),
             wind_volumes: Vec::new(),
+            fog_volumes: Vec::new(),
             sounds: Arc::default(),
             effects: Vec::new(),
         }
@@ -807,6 +845,8 @@ pub(super) struct ZoneAir {
     pub(super) sounds: Arc<CookedZoneSounds>,
     /// Its atmosphere volumes in time of day (M6 V1), which the next zone's look takes out.
     volumes: Vec<TodVolumeId>,
+    /// Its fog volumes (M6 V2), in its space, of which each frame takes the nearest.
+    pub(super) fog_volumes: Vec<PlacedFogVolume>,
     /// What its placed effects draw through (M6 N9), which the stage declares.
     pub(super) effects: EffectPipelines,
 }
@@ -1002,7 +1042,8 @@ impl Scene {
                 .ok_or_else(|| AppInitError::msg(format!("zone {stem} has no spawner {at:?}")))?,
         };
         let look = ZoneLook::read(&zone.presentation)
-            .map_err(|error| AppInitError::msg(format!("zone {stem}'s look: {error}")))?;
+            .map_err(|error| AppInitError::msg(format!("zone {stem}'s look: {error}")))?
+            .keeping_fog_volumes(content.draws_fog_volumes());
         let walk = walk
             .map(|(name, metres_per_second)| {
                 let spline = zone
@@ -1229,7 +1270,7 @@ impl Scene {
     /// states and plan again with none (M6 W8a); and its atmosphere volumes in place of the last zone's, in the
     /// zone's space, which is the world's for a zone whose look the stage takes, since a stand and an arrival
     /// lie where the zone's document says (M6 V1); and its wind volumes as the wind field's candidates in place of
-    /// the last zone's, in the same space, beside the app's (M6 Y1b).
+    /// the last zone's, in the same space, beside the app's (M6 Y1b); and its fog volumes, in the same space (M6 V2).
     /// Volumes the stage placed itself stay.
     /// Its probe grid and sky are the content's.
     pub fn take_zone_look(&mut self, look: ZoneLook) -> Result<(), String> {
@@ -1243,6 +1284,7 @@ impl Scene {
             weather_plan,
             volumes,
             wind_volumes,
+            fog_volumes,
             sounds,
             effects,
         } = look;
@@ -1276,6 +1318,7 @@ impl Scene {
         self.zone_air.sounds = sounds;
         self.weather_system.set_plan(document, plan);
         self.wind_volumes.set_zone(&wind_volumes);
+        self.zone_air.fog_volumes = fog_volumes;
         let mut time_of_day = self.ecs.world_mut().resource_mut::<TimeOfDay>();
         for id in self.zone_air.volumes.drain(..) {
             time_of_day.remove_volume(id);
@@ -1322,7 +1365,9 @@ impl Scene {
                 return;
             }
         }
-        let Some(read) = content.read(handle).map(|zone| ZoneLook::read(&zone.presentation)) else { return };
+        let keep_fog = content.draws_fog_volumes();
+        let read = content.read(handle).map(|zone| ZoneLook::read(&zone.presentation));
+        let Some(read) = read.map(|read| read.map(|look| look.keeping_fog_volumes(keep_fog))) else { return };
         self.zone_air.look_version = Some(now);
         let zone = now.0;
         match read.and_then(|look| self.take_zone_look(look)) {
@@ -1420,6 +1465,7 @@ impl Scene {
         // opening. Not in `close_zone_keeping`: an arrival's has already taken the next zone's look, its volumes with
         // it.
         self.wind_volumes.set_zone(&[]);
+        self.zone_air.fog_volumes.clear();
         let mut time_of_day = self.ecs.world_mut().resource_mut::<TimeOfDay>();
         for id in self.zone_air.volumes.drain(..) {
             time_of_day.remove_volume(id);

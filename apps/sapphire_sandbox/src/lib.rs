@@ -433,6 +433,8 @@
 //! - `--no-probe-grid`: load no zone's probe grid (M6 B4), so the environment and characters take the
 //!   hemisphere's ambient, as in a zone without one: what the benchmark district's runs and scenes from before
 //!   it had a grid pin, and its day runs' grid-off arm.
+//! - `--no-fog-volumes`: draw no zone's fog volumes (M6 V2), so its fog is the height fog's alone, as in a zone
+//!   without them, and no pipeline takes their constants: what the nature zone's scenes from before them pin.
 //! - `--zone <stem>[:<spawner>]`: the zone stage (M3 C1): the look-dev character held at a spawner of the zone
 //!   cooked from `<stem>.zone.ron` (`player_start` unless named), or at `x,y,z,yaw` in the zone's space for a
 //!   shot no spawner stands at (M5 L3), under the zone's day, light rigs, probe grid and reflection probes, the

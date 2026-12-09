@@ -215,6 +215,23 @@ fn a_bad_document_is_refused_by_its_field() {
             r#"states: [(name: "storm", sky: Some((cover: 1.0, base: 700.0, darkness: 0.5, drift: 9.0)))]"#,
             "states[0].sky.drift",
         ),
+        (r#"states: [(name: "rain", key_light: [(time: 24.0, scale: 0.5)])]"#, "states[0].key_light[0].time"),
+        (
+            r#"states: [(name: "rain", key_light: [(time: 12.0, scale: 0.5), (time: 6.0, scale: 0.5)])]"#,
+            "states[0].key_light[1].time",
+        ),
+        (
+            r#"states: [(name: "rain", key_light: [(time: 12.0, scale: 1.5)])]"#,
+            "states[0].key_light[0].scale",
+        ),
+        (
+            r#"states: [(name: "rain", character_light: [(time: 12.0, scale: 0.5), (time: 12.0, scale: 0.6)])]"#,
+            "states[0].character_light[1].time",
+        ),
+        (
+            r#"states: [(name: "rain", character_light: [(time: 12.0, scale: -0.1)])]"#,
+            "states[0].character_light[0].scale",
+        ),
     ];
     for (text, field) in cases {
         let message = document(text).expect_err(field).to_string();
@@ -389,7 +406,7 @@ fn the_storm_deck_grows_in_by_the_blend() {
     assert!(near(between.cover, 0.875) && near(between.base, 800.0), "{between:?}");
     assert!(near(between.darkness, 0.5) && near(between.drift, 1.375), "{between:?}");
     let text = document.to_ron().expect("writes");
-    assert!(text.contains("version: 3"), "{text}");
+    assert!(text.contains("version: 4"), "{text}");
     assert_eq!(WeatherDocument::from_ron(&text).expect("reads back"), document);
 }
 
@@ -416,4 +433,102 @@ fn the_halo_and_the_aurora_blend_by_the_weights() {
     assert!((across.halo - 0.6).abs() < 1e-6 && (across.aurora - 0.25).abs() < 1e-6, "{across:?}");
     let invalid = document(r#"states: [(name: "veil", environment: Some((halo: 1.5)))]"#);
     assert!(invalid.expect_err("out of range").to_string().contains("environment.halo"));
+}
+
+/// A state's share of the key light (M6 Y6) runs straight between its keys, wrapping at midnight, and a blend
+/// runs straight from one state's share to the other's, a cutscene's state over the world's by its weight.
+#[test]
+fn the_key_light_runs_between_its_keys_and_blends_by_weight() {
+    let near = |a: f32, b: f32| (a - b).abs() < 1e-5;
+    let mut lid = state("lid");
+    lid.key_light = vec![KeyLightKey { time: 0.0, scale: 0.2 }, KeyLightKey { time: 12.0, scale: 0.4 }];
+    let mut late = state("late");
+    late.key_light = vec![KeyLightKey { time: 18.0, scale: 0.5 }];
+    let document =
+        WeatherDocument::new(vec![state("clear"), lid, late], Transitions::default()).expect("checks");
+    let alone =
+        |state: usize, hours: f32| document.key_light_over(Some(WeatherBlend::settled(state)), None, hours);
+    assert_eq!(alone(0, 12.0), 1.0, "a state keying none lets it all through");
+    assert!(near(alone(1, 12.0), 0.4) && near(alone(1, 0.0), 0.2) && near(alone(1, 6.0), 0.3));
+    assert!(near(alone(1, 18.0), 0.3) && near(alone(1, 23.9), 0.2 + 0.2 * 0.1 / 12.0), "wraps at midnight");
+    assert!(near(alone(2, 3.0), 0.5) && near(alone(2, 18.0), 0.5), "one key holds all day");
+    assert_eq!(document.key_light_over(None, None, 12.0), 1.0, "no weather, the day's light");
+    let mut last = 1.0;
+    for step in 0..=10 {
+        let weight = step as f32 / 10.0;
+        let share = document.key_light_over(Some(WeatherBlend { from: Some(0), to: 1, weight }), None, 12.0);
+        assert!(near(share, 1.0 - 0.6 * weight) && share <= last, "{share} at {weight}");
+        last = share;
+    }
+    let shot = document.key_light_over(Some(WeatherBlend::settled(1)), Some((2, 0.5)), 12.0);
+    assert!(near(shot, 0.45), "the shot's state over the world's by its weight: {shot}");
+}
+
+/// The characters' share (M6 Y6) is the key light's form apart: a state keying only one leaves the other whole.
+#[test]
+fn the_characters_share_is_keyed_and_blended_apart_from_the_key_lights() {
+    let near = |a: f32, b: f32| (a - b).abs() < 1e-5;
+    let mut lid = state("lid");
+    lid.key_light = vec![KeyLightKey { time: 12.0, scale: 0.2 }];
+    lid.character_light = vec![KeyLightKey { time: 0.0, scale: 0.6 }, KeyLightKey { time: 12.0, scale: 0.7 }];
+    let document = WeatherDocument::new(vec![state("clear"), lid], Transitions::default()).expect("checks");
+    let characters = |weight: f32, hours: f32| {
+        document.character_light_over(Some(WeatherBlend { from: Some(0), to: 1, weight }), None, hours)
+    };
+    assert!(
+        near(characters(1.0, 12.0), 0.7)
+            && near(characters(1.0, 6.0), 0.65)
+            && near(characters(1.0, 18.0), 0.65)
+    );
+    assert!(near(characters(0.5, 12.0), 0.85) && characters(0.0, 12.0) == 1.0, "by the blend's weight");
+    assert!(
+        near(document.key_light_over(Some(WeatherBlend::settled(1)), None, 0.0), 0.2),
+        "the world's apart"
+    );
+    let mut only = state("only");
+    only.key_light = vec![KeyLightKey { time: 12.0, scale: 0.3 }];
+    let document = WeatherDocument::new(vec![only], Transitions::default()).expect("checks");
+    assert_eq!(document.character_light_over(Some(WeatherBlend::settled(0)), None, 12.0), 1.0);
+}
+
+/// A version 3 document (M6 Y4's `sky` and V11's halo, before Y6's lights) reads as it is, with neither light
+/// keyed, and writes back as version 4.
+#[test]
+fn a_version_3_document_reads_with_no_lights_keyed() {
+    let text = r#"(type: "sapphire::world::WeatherDocument", version: 3, data: (states: [
+        (name: "clear"),
+        (name: "storm", sky: Some((cover: 1.0, base: 700.0, darkness: 0.6, drift: 1.5))),
+        (name: "veil", environment: Some((halo: 0.8))),
+    ]))"#;
+    let document = WeatherDocument::from_ron(text).expect("a version 3 document reads");
+    let storm = &document.states()[1];
+    assert_eq!(storm.sky.map(|sky| sky.cover), Some(1.0));
+    assert!(document.states()[2].halo_or_aurora(), "its halo kept");
+    for state in document.states() {
+        assert!(state.key_light.is_empty() && state.character_light.is_empty(), "{}", state.name);
+    }
+    assert_eq!(document.key_light_over(Some(WeatherBlend::settled(1)), None, 12.0), 1.0);
+    assert!(document.to_ron().expect("writes").contains("version: 4"));
+}
+
+/// A share of 0 is refused (M6 Y6): the characters' key fades at the horizon by the share of the sun's and moon's
+/// keyed light still reaching the scene, so a key light keyed to nothing would leave nothing to fade by and a
+/// character would keep the whole of its key while the world went dark.
+#[test]
+fn a_share_of_nothing_is_refused() {
+    for (name, keys) in [("key_light", true), ("character_light", false)] {
+        let mut lid = state("lid");
+        let zero = vec![KeyLightKey { time: 0.0, scale: 0.4 }, KeyLightKey { time: 12.0, scale: 0.0 }];
+        if keys {
+            lid.key_light = zero;
+        } else {
+            lid.character_light = zero;
+        }
+        let message =
+            WeatherDocument::new(vec![lid], Transitions::default()).expect_err("refused").to_string();
+        assert!(message.contains(&format!("{name}[1].scale")), "{message}");
+    }
+    let mut dim = state("dim");
+    dim.key_light = vec![KeyLightKey { time: 12.0, scale: 0.01 }];
+    assert!(WeatherDocument::new(vec![dim], Transitions::default()).is_ok(), "a little light is enough");
 }

@@ -311,7 +311,9 @@ impl TimeOfDay {
     ///
     /// 1. the base timeline at the clock's hour;
     /// 2. the weather's states as [`Self::set_weather_blend`] blends them (M6 W8a), at the same hour,
-    ///    over it ([`WeatherDocument::apply_looks`]); with [`Self::set_weather_shares`], the keyed weather
+    ///    over it ([`WeatherDocument::apply_looks`]), the sun's and moon's light scaled by their share of the
+    ///    key light and the character key by the characters' ([`WeatherDocument::key_light_over`],
+    ///    [`WeatherDocument::character_light_over`], M6 Y6); with [`Self::set_weather_shares`], the keyed weather
     ///    of these two steps cleared, the accumulated shares standing for it (M6 Y2); then a lightning strike's
     ///    flash, by [`Self::set_lightning_flash`]'s weight (M6 W8b);
     /// 3. each zone volume's timeline at the same hour, over them, by the volume's weight at the
@@ -450,6 +452,15 @@ impl TimeOfDay {
             if let Some((to, weight)) = self.weather_shot {
                 weather.apply_looks(WeatherBlend { from: None, to, weight }, &mut look, hours);
             }
+            // The share of the key light the states let through, under a lid of cloud (M6 Y6): the sun's and
+            // the moon's light, so the frame's key light (`FramePacket::sun`) and the shadows with it; and the
+            // characters' share of their own key, which `character_key` hands both the frame's character light
+            // and each rig's resolve ([`TodFrame::write`], [`TodFrame::character_lighting`]).
+            let key_light = weather.key_light_over(self.weather_blend, self.weather_shot, hours);
+            look.sun.intensity *= key_light;
+            look.moon.intensity *= key_light;
+            look.character_light.intensity *=
+                weather.character_light_over(self.weather_blend, self.weather_shot, hours);
         }
         if self.weather_shares {
             // The shares lie over the day's keyed weather; volumes and a cutscene's keys over them.

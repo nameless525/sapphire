@@ -421,11 +421,11 @@ A probe is a row of the zone's `reflections` ("A zone's look", step 5): the cook
 
 A zone's weather is documents from end to end: its states, a plan of when and where each shows, and the story beats that bring one, with no Rust step and no replay moved, since the simulation never reads weather (its plan lies in the zone's presentation). Wet surfaces need no authoring to show it. Spec §5.21's "As built (M6 W8a)" and "As built (M6 Y6)" (the plan and its story beats) and §5.12's "As built (M6 Y6)" (the presets as tuned) are the reference; the `weather-*` goldens show the shipped states. Walked from nothing by M6 Y6, and held by `sapphire_stage`'s `the_zone_weather_recipe_walks_from_its_documents`, which reads this recipe's documents from this file, cooks the zone's plan and stands it on a stage: change a document here and the test runs the change.
 
-1. **Its states.** A plan names one weather document. The shipped ten are `content/weather/presets.weather.ron` (clear, overcast, drizzle, rain, storm, snow, blizzard, hail, sandstorm, mist); each comment there says what the state is for. Name that file to use them as they are. For a preset of its own, write a document beside the zone, `content/zones/<zone>/<zone>.weather.ron`, holding every state the plan names: start from a copy of the presets and add yours, or write only what the zone needs, as here:
+1. **Its states.** A plan names one weather document. The shipped twelve are `content/weather/presets.weather.ron` (clear, overcast, drizzle, rain, storm, snow, blizzard, hail, sandstorm, mist, and V11's veil and aurora); each comment there says what the state is for. Name that file to use them as they are. For a preset of its own, write a document beside the zone, `content/zones/<zone>/<zone>.weather.ron`, holding every state the plan names: start from a copy of the presets and add yours, or write only what the zone needs, as here:
    ```ron
    (
        type: "sapphire::world::WeatherDocument",
-       version: 2,
+       version: 4,
        data: (
            states: [
                (name: "clear"),
@@ -457,6 +457,8 @@ A zone's weather is documents from end to end: its states, a plan of when and wh
                    sea: 1.0,
                    audio: (precipitation: 1.0, wind: 1.0, thunder: 1.0),
                    sky: (cover: 1.0, base: 600.0, darkness: 0.6, drift: 1.4),
+                   key_light: [(time: 0.0, scale: 0.2), (time: 12.0, scale: 0.25)],
+                   character_light: [(time: 0.0, scale: 0.6), (time: 12.0, scale: 0.62)],
                    environment: (rings: 1.0),
                ),
            ],
@@ -464,7 +466,7 @@ A zone's weather is documents from end to end: its states, a plan of when and wh
        ),
    )
    ```
-   A state keys a partial day in `look` (the sky, ambient, fog, clouds and grade at the hours it gives), laid over the zone's day; a state without one keeps the day's light, as these do: copy a shipped state's `look` to start one. The rest is the weather frame's: what falls (`Rain`, `Snow`, `Hail` or `Dust`, its density, size and speed against the kind's own), wind over the zone's, lightning a minute, the five wet shares' targets and rises, the temperature, the sea, the audio's parameters, the environment's groups (`fog_density` scales only the zone's fog volumes, so a state that thickens the whole view keys `look`'s fog, as `blizzard` and `mist` do) and the storm deck (`sky`: its cover, base, darkness and drift). The presets file's header says what each group does. Transitions take `seconds` of world time, a pair its own. *Right:* the cook accepts it. *Wrong:* a bad value is refused by its field (`weather_plan.states`: `states[2].wind.strength`, …).
+   A state keys a partial day in `look` (the sky, ambient, fog, clouds and grade at the hours it gives), laid over the zone's day; a state without one keeps the day's light, as these do: copy a shipped state's `look` to start one. A state that closes the sky keys `stars` low, `nebula: ()` and its `discs` out at each of its hours, as `overcast` does, or the zone's night band and the sun and moon show through its lid. `key_light` is the share of the sun's or moon's light it lets through, by the hour (above 0 and at most 1), so its shadows fade toward the shade's tint and the ambient under the lid, as the gale's do here, and `character_light` the characters' share of their own key: key it about half way from the key light's to 1, so a character dims less than the world and stays readable. A state without either keeps the whole of that key. A state with a deck (`sky`) under a tier that casts its shadow (M6 V12) loses more of the key on the ground than its share says, about a seventh under the storm's: the shipped storm and hail keep their shares as tuned against it. The rest is the weather frame's: what falls (`Rain`, `Snow`, `Hail` or `Dust`, its density, size and speed against the kind's own), wind over the zone's, lightning a minute, the five wet shares' targets and rises, the temperature, the sea, the audio's parameters, the environment's groups (`fog_density` scales only the zone's fog volumes, so a state that thickens the whole view keys `look`'s fog, as `blizzard` and `mist` do) and the storm deck (`sky`: its cover, base, darkness and drift). The presets file's header says what each group does. Transitions take `seconds` of world time, a pair its own. *Right:* the cook accepts it. *Wrong:* a bad value is refused by its field (`weather_plan.states`: `states[2].wind.strength`, …).
 2. **Its plan.** In the zone's document, a schedule of slots, each from its hour to the next slot's (the last wrapping past midnight to the first), each a weighted choice of states, picked by a hash of `seed`, the day and the slot, so the same day always shows the same weather and nothing is saved:
    ```ron
    weather_plan: Some((

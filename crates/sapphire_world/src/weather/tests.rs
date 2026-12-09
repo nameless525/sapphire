@@ -42,6 +42,28 @@ fn clock(seconds: f64, day_seconds: f64) -> WeatherClock {
     }
 }
 
+/// The presets' checks (M6 Y6) on the shipped document and the nature bench's copy: both read, so every value is
+/// in its range (each share's target a share, each rise above 0); no state's sea passes a storm's, so its waves
+/// never fold (`SeaState::waves` scales a set that holds at a storm's); and the copy's states are the shipped ones,
+/// number for number, so a tuning reaches the bench.
+#[test]
+fn the_presets_and_the_benchs_copy_check_and_agree() {
+    let bench = WeatherDocument::from_ron(include_str!("../../../../bench/nature/nature.weather.ron"))
+        .expect("the bench's copy reads and checks");
+    let shipped = default_weather();
+    assert_eq!(bench, *shipped, "the bench's copy is the presets");
+    for state in shipped.states() {
+        let sea = state.sea.unwrap_or(0.0);
+        assert!((0.0..=1.0).contains(&sea), "{}: the sea at most a storm's", state.name);
+        let shares = state.accumulation.expect("every state says where surfaces go");
+        for share in
+            [shares.wetness, shares.puddles, shares.snow, shares.sand, shares.ice].into_iter().flatten()
+        {
+            assert!((0.0..=1.0).contains(&share.target) && share.rise > 0.0, "{}: {share:?}", state.name);
+        }
+    }
+}
+
 #[test]
 fn the_shipped_states_are_the_twelve_and_read_back() {
     let document = default_weather();
@@ -51,9 +73,17 @@ fn the_shipped_states_are_the_twelve_and_read_back() {
     assert!(Arc::ptr_eq(&document, &default_weather()), "parsed once");
     for state in document.states() {
         match &state.look {
-            // `veil` and `aurora` (M6 V11) are the day as it is with a halo or an aurora over it.
+            // `veil` and `aurora` (M6 V11) are the day as it is with a halo or an aurora over it; each still
+            // keys its share of the key light and the characters' (M6 Y6), and `clear` alone keys neither.
             None => {
-                assert!(DAYS_AS_THEY_ARE.contains(&state.name.as_str()), "{} is the day as it is", state.name)
+                assert!(
+                    DAYS_AS_THEY_ARE.contains(&state.name.as_str()),
+                    "{} is the day as it is",
+                    state.name
+                );
+                let keyed = state.name != "clear";
+                assert_eq!(!state.key_light.is_empty(), keyed, "{}: its share of the key light", state.name);
+                assert_eq!(!state.character_light.is_empty(), keyed, "{}: the characters' share", state.name);
             }
             Some(look) => {
                 assert!(!look.groups().contains(TodGroup::Weather), "{}: wetness accumulates", state.name);
@@ -62,6 +92,16 @@ fn the_shipped_states_are_the_twelve_and_read_back() {
                     "{}: a state never moves the sun",
                     state.name
                 );
+                // Under a lid (M6 Y6): no disc shows through, and the key light is dimmed.
+                let lid = state.name != "sandstorm" && state.name != "mist";
+                assert_eq!(
+                    look.groups().contains(TodGroup::Discs),
+                    lid,
+                    "{}: the discs under a lid",
+                    state.name
+                );
+                assert!(!state.key_light.is_empty(), "{}: its share of the key light", state.name);
+                assert!(!state.character_light.is_empty(), "{}: the characters' share", state.name);
             }
         }
         assert!(state.accumulation.is_some(), "{}: every state says where surfaces go", state.name);
@@ -71,6 +111,26 @@ fn the_shipped_states_are_the_twelve_and_read_back() {
             "{}: only the days as they are blow the zone's wind",
             state.name
         );
+    }
+    // The characters' share (M6 Y6) dims less than the world's, and in the same order: a darker key light never
+    // brings a brighter character.
+    let shipped: &WeatherDocument = &document;
+    let shares = |hours: f32| {
+        (0..shipped.states().len()).map(move |state| {
+            let settled = Some(WeatherBlend::settled(state));
+            (shipped.key_light_over(settled, None, hours), shipped.character_light_over(settled, None, hours))
+        })
+    };
+    for hours in [0.0, 6.0, 12.0, 18.0] {
+        for (key, characters) in shares(hours) {
+            assert!(characters >= key, "at {hours}: the characters' {characters} under the world's {key}");
+            for (other_key, other) in shares(hours) {
+                assert!(
+                    key > other_key || characters <= other,
+                    "at {hours}: {key} {characters}, {other_key} {other}"
+                );
+            }
+        }
     }
     let clear = document.frame(WeatherBlend::settled(index(&document, "clear")));
     assert_eq!(clear.wind_share, 0.0, "clear leaves the zone's wind bit for bit");
@@ -388,7 +448,9 @@ fn the_system_hands_time_of_day_its_states() {
     system.write(&mut tod);
     let stormy = tod.resolve(Vec3::ZERO, 1.0).look;
     assert!(stormy.sky.horizon.length() < base.sky.horizon.length());
-    assert_eq!(stormy.sun, base.sun);
+    assert_eq!((stormy.sun.direction, stormy.sun.color), (base.sun.direction, base.sun.color), "never moved");
+    let share = default_weather().key_light_over(Some(WeatherBlend::settled(storm)), None, 12.0);
+    assert!((stormy.sun.intensity - share * base.sun.intensity).abs() < 1e-6, "dimmed under the lid (M6 Y6)");
 }
 
 #[test]
@@ -1098,15 +1160,15 @@ fn a_plan_may_cover_by_its_states_an_override_the_tool_and_its_shares() {
 
 /// The storm deck (M6 Y4) follows the blend: stepped at 20 Hz through the shipped clear-to-storm change (90 s),
 /// its cover is the storm's weight at every tick, rising without a step back, its shape the storm's throughout;
-/// only the storm keys one; and it may draw by a plan's state, an override's, a cutscene's or the tool's, as the
-/// lightning may strike.
+/// the storm keys one, and hail a full lid of its own (M6 Y6); and it may draw by a plan's state, an
+/// override's, a cutscene's or the tool's, as the lightning may strike.
 #[test]
 fn the_storm_deck_follows_the_blend_through_a_transition() {
     let document = default_weather();
     let (clear, storm) = (index(&document, "clear"), index(&document, "storm"));
     let decked: Vec<&str> =
         document.states().iter().filter(|state| state.storms()).map(|state| state.name.as_str()).collect();
-    assert_eq!(decked, ["storm"]);
+    assert_eq!(decked, ["storm", "hail"]);
     let shape = document.states()[storm].sky.expect("the storm keys a deck");
     let mut system = WeatherSystem::new(Arc::clone(&document), Some(WeatherPlan::always(clear)));
     assert!(!system.may_storm() && !system.override_storms() && !system.tool_storms(), "clear skies");
@@ -1156,4 +1218,26 @@ fn the_heading_precipitation_reads_the_state_ahead_before_any_frame() {
     assert_eq!(kind(&system), None, "a story flag's clear sky");
     system.set_tool(Some(WeatherBlend { from: Some(clear), to: snow, weight: 0.5 })).expect("states");
     assert_eq!(kind(&system), Some(PrecipitationKind::Snow), "the tool's blend heads for snow");
+}
+
+/// A plan whose only decked state is a story beat's hail declares the storm deck (M6 Y6 with V12): hail keys a
+/// deck of its own, and a beat's states are among those the plan may show, so a load of such a zone builds the
+/// sky's storm variants and the receivers casting the deck's shadow before the beat brings it, never on first
+/// use. Both what a stage declares by (`WeatherSystem::may_storm`) and what a zone's air asks
+/// (`WeatherPlan::may_storm`) read it.
+#[test]
+fn a_plan_with_only_a_hail_beat_declares_the_deck() {
+    let document = default_weather();
+    let (clear, hail) = (index(&document, "clear"), index(&document, "hail"));
+    assert!(storms(&document, hail), "hail keys a deck of its own");
+    let calm = WeatherPlan::always(clear);
+    assert!(!calm.may_storm(&document), "a clear plan draws no deck");
+    let beat = FlaggedWeather {
+        flag: Name::new("hail_falls"),
+        then: WeatherOverride { state: hail, seconds: None },
+    };
+    let hailing = calm.with_overrides(vec![beat]);
+    assert!(hailing.may_storm(&document), "its hail beat may bring the deck");
+    let system = WeatherSystem::new(Arc::clone(&document), Some(hailing));
+    assert!(system.may_storm(), "and the stage declares it");
 }

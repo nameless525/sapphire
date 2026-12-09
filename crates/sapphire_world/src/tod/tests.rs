@@ -1420,6 +1420,91 @@ fn weather_states_lie_over_the_day_under_volumes_and_cutscenes() {
     assert_eq!(tod.resolve(Vec3::ZERO, 0.0).look.sky, base.look.sky, "the day's sky back");
 }
 
+/// M6 Y6's key light under a lid: each shipped state that keys `key_light` dims the frame's key light below
+/// `clear`'s at the same hour, never moving it, and a change from `clear` dims it steadily, never past the
+/// state's own.
+#[test]
+fn a_lidded_preset_dims_the_key_light_and_a_change_runs_to_it_steadily() {
+    use weather::WeatherBlend;
+    let presets = crate::weather::default_weather();
+    let state = |name: &str| presets.state(name).expect("shipped");
+    for hours in [DAY, 12.0, 16.0] {
+        let (_, mut tod) = time_of_day(hours);
+        tod.set_weather(Some(Arc::clone(&presets)));
+        tod.set_weather_blend(Some(WeatherBlend::settled(state("clear"))));
+        let clear = tod.resolve(Vec3::ZERO, 0.0).look.key_light();
+        assert!(clear.intensity > 0.0, "the sun is up at {hours}");
+        for name in ["overcast", "drizzle", "rain", "storm", "snow", "blizzard", "hail", "sandstorm", "mist"]
+        {
+            tod.set_weather_blend(Some(WeatherBlend::settled(state(name))));
+            let lid = tod.resolve(Vec3::ZERO, 0.0).look.key_light();
+            assert!(lid.intensity < 0.7 * clear.intensity, "{name} at {hours}: {lid:?} against {clear:?}");
+            assert_eq!(lid.direction, clear.direction, "{name}: a lid never moves the sun");
+        }
+        let mut last = clear.intensity;
+        for step in 0..=8 {
+            let weight = step as f32 / 8.0;
+            tod.set_weather_blend(Some(WeatherBlend {
+                from: Some(state("clear")),
+                to: state("storm"),
+                weight,
+            }));
+            let intensity = tod.resolve(Vec3::ZERO, 0.0).look.key_light().intensity;
+            assert!(
+                intensity <= last + 1e-6,
+                "{intensity} after {last}, at {weight} of the way to the storm"
+            );
+            last = intensity;
+        }
+    }
+}
+
+/// M6 Y6's characters under a lid: each shipped state but `clear` dims the characters' key that the frame and a
+/// rig's resolve receive, scaling the zone's own (its colour kept), and by less than the world's key light, so
+/// a character stays readable; and at midnight the lid dims the moon as the sun by day.
+#[test]
+fn a_lidded_preset_dims_the_characters_key_less_than_the_world_and_the_moon_too() {
+    use weather::WeatherBlend;
+    let presets = crate::weather::default_weather();
+    let state = |name: &str| presets.state(name).expect("shipped");
+    let packet = |frame: &TodFrame| {
+        let mut packet = FramePacket::default();
+        frame.write(&mut packet);
+        packet
+    };
+    for hours in [0.0, DAY, 16.0] {
+        let (_, mut tod) = time_of_day(hours);
+        tod.set_weather(Some(Arc::clone(&presets)));
+        tod.set_weather_blend(Some(WeatherBlend::settled(state("clear"))));
+        let clear = *tod.resolve(Vec3::ZERO, 0.0);
+        let (clear_packet, clear_key) = (packet(&clear), clear.look.key_light().intensity);
+        let clear_rig = character_lighting(&clear).key.intensity;
+        assert!(clear_packet.character_light.intensity > 0.0 && clear_key > 0.0, "lit at {hours}");
+        assert!(clear_rig > 0.0, "the rig lit at {hours}");
+        for name in ["overcast", "drizzle", "rain", "storm", "snow", "blizzard", "hail", "sandstorm", "mist"]
+        {
+            tod.set_weather_blend(Some(WeatherBlend::settled(state(name))));
+            let lid = *tod.resolve(Vec3::ZERO, 0.0);
+            let character = packet(&lid).character_light;
+            let share = character.intensity / clear_packet.character_light.intensity;
+            let world = lid.look.key_light().intensity / clear_key;
+            assert!(share < 0.9 && share > world, "{name} at {hours}: characters {share}, the world {world}");
+            // A rig's resolve takes the same share as the frame's character key (Y6's third review, N6).
+            let rig = character_lighting(&lid).key.intensity / clear_rig;
+            assert!((rig - share).abs() < 1e-4, "{name} at {hours}: the rig's {rig}, the frame's {share}");
+            assert_eq!(
+                character.color, clear_packet.character_light.color,
+                "{name}: the zone's own key, scaled"
+            );
+            if hours == 0.0 {
+                let moon = lid.look.moon.intensity / clear.look.moon.intensity;
+                let keyed = presets.key_light_over(Some(WeatherBlend::settled(state(name))), None, 0.0);
+                assert!((moon - keyed).abs() < 1e-5, "{name}: the moon by its share, {moon} against {keyed}");
+            }
+        }
+    }
+}
+
 /// M6 W8b's flash in time of day's order: over the weather's states, by its weight, and under the volumes, so a volume
 /// that keys the sky keeps it out; it leaves every group it doesn't key (the sun, exposure) as the states left them.
 #[test]

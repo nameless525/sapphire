@@ -71,7 +71,7 @@ fn the_ci_preset_generates_the_same_bytes_on_every_machine() {
         ("district/materials", "57aaa0fc00432b725fe541e79abfa9e0b89db350aad58b9d6045af8e407685b0"),
         ("district/prefabs", "fd7f488cd15839048f1ecd7c2dc0f05d588fed511ddaedc1270d2e4b4923476c"),
         ("district/textures", "3e8613b7430eec9bb2d03163a999abe8ff34be45744a6c7908f0b94d853005c0"),
-        ("nature", "a774421365d6bc9adde4ca9cb1cc06603d76bb25447ae60a11b9cfed1b61b5f3"),
+        ("nature", "b6bbf3a8971c375614d32ea2ddb512ce3047db112dc539e968bb341332985825"),
         ("nature/ambience", "0040b1268c3c56f5114752e01c6d40fd1d99a28ee259846e9989649ba5043924"),
         ("nature/grass", "682d33944411dc8bbc6a3a9a51066bdeb666845447e5bc9cb8a9cc0c471e915e"),
         ("nature/ground", "880e92190c677fc39a69dda3c0030a93cb25b59cbfcebf2dd4710989d19e3560"),
@@ -115,13 +115,13 @@ fn the_nature_zone_generates_the_same_bytes_on_every_machine() {
     const PINNED: &[(Preset, &str)] = &[
         (
             Preset::Ci,
-            "4eb3ef04272d3b653c2612bb38de03cad1d7ee5119341611e153e5e7b2954d57 \
-             fd4bc1c3054a6a823d7d9edf9d9003ac7d95e532bb318635a119394e55a76c54",
+            "df2b426a27957471b51eded30ee08323b8430a104eaea6d5bba55deebf04f1a9 \
+             b2dceec18ec332dbd91df8386f6643c774f4c9f2cba41b9fea18e5d0e663d43b",
         ),
         (
             Preset::Budget,
-            "048bebc8fd7e6a645c6ea1a601f1c264bceccc38a7b84e48589c8b46ea0f6a84 \
-             7883901e32bdcfa94a2c57acb37ddb46028ec8199814eb5dfbac22a01403a495",
+            "c2dcc1ba496fcb607ea5e8306ef3c75c742f8a9010bb8c381df915f846c587aa \
+             1c5dd48c80da90058e9db6a99a5a6a712873ae1a10f0259496e5a1ae41a9295d",
         ),
     ];
     let dir = TempDir::new("bench_nature");

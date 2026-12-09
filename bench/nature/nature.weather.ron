@@ -1,23 +1,28 @@
 // The benchmark nature zone's weather states (M6 W1): the shipped presets (`content/weather/presets.weather.ron`)
-// as they stood at W1, whole, since a benchmark part reads only its own folder and a zone's weather plan names a
+// whole, as M6 Y6 tuned them, since a benchmark part reads only its own folder and a zone's weather plan names a
 // document beside it. The plan (`nature.ron`) shows `clear` by day and `rain` from 19:00; the units' arms show
 // `storm`, `blizzard` and `sandstorm` by the tool (`--weather-state`), which takes only a state this document has.
-// Every number is the presets'; change them there first, then here.
+// Every number is the presets', and a test holds the two the same: change them there first, then here.
 (
     type: "sapphire::world::WeatherDocument",
-    version: 3,
+    version: 4,
     data: (
         states: [
             (
                 // The day as it is: no look or wind of its own (the zone's blows bit for bit), everything
-                // drying.
+                // drying. Read as the baseline every change leaves from: nothing falls, so every share dries at
+                // its own rate (Y2), whatever its rise says.
                 name: "clear",
                 accumulation: (wetness: (target: 0.0, rise: 600.0), puddles: (target: 0.0, rise: 1800.0), snow: (target: 0.0, rise: 3600.0), sand: (target: 0.0, rise: 1800.0), ice: (target: 0.0, rise: 1800.0)),
                 temperature: Mild,
             ),
             (
-                // A flat, bright grey: a full lid of soft cloud, the shadows' contrast down.
+                // A flat, bright grey: a full lid of soft cloud, the shadows' contrast down. Read against Y4's
+                // deck: none, the lid is its partial day's cloud, so the change to a storm is the deck closing
+                // under it (60 s). Nothing falls, so the shares dry as under `clear`.
                 name: "overcast",
+                key_light: [(time: 0.0, scale: 0.35), (time: 12.0, scale: 0.45)],
+                character_light: [(time: 0.0, scale: 0.68), (time: 12.0, scale: 0.72)],
                 look: (
                     keys: [
                         (
@@ -32,6 +37,8 @@
                             ),
                             clouds: (lit: (0.049, 0.055, 0.084), shade: (0.033, 0.039, 0.07), rim: (0.042, 0.048, 0.076), coverage: 0.95, cirrus: 0.15),
                             stars: 0.2,
+                            nebula: (),
+                            discs: (sun: (color: (1.0, 1.0, 1.0), intensity: 0.0), moon: (color: (1.0, 1.0, 1.0), intensity: 0.0)),
                             grade: (temperature: -0.05, contrast: 1.0, saturation: 0.95),
                         ),
                         (
@@ -46,6 +53,8 @@
                             ),
                             clouds: (lit: (0.478, 0.444, 0.455), shade: (0.292, 0.28, 0.31), rim: (0.408, 0.37, 0.372), coverage: 0.95, cirrus: 0.15),
                             stars: 0.0,
+                            nebula: (),
+                            discs: (sun: (color: (1.0, 1.0, 1.0), intensity: 0.0), moon: (color: (1.0, 1.0, 1.0), intensity: 0.0)),
                             grade: (temperature: -0.05, contrast: 1.0, saturation: 0.95),
                         ),
                         (
@@ -60,6 +69,8 @@
                             ),
                             clouds: (lit: (0.82, 0.84, 0.88), shade: (0.5, 0.53, 0.6), rim: (0.7, 0.7, 0.72), coverage: 0.95, cirrus: 0.15),
                             stars: 0.0,
+                            nebula: (),
+                            discs: (sun: (color: (1.0, 1.0, 1.0), intensity: 0.0), moon: (color: (1.0, 1.0, 1.0), intensity: 0.0)),
                             grade: (temperature: -0.05, contrast: 1.0, saturation: 0.95),
                         ),
                         (
@@ -74,6 +85,8 @@
                             ),
                             clouds: (lit: (0.478, 0.444, 0.455), shade: (0.292, 0.28, 0.31), rim: (0.408, 0.37, 0.372), coverage: 0.95, cirrus: 0.15),
                             stars: 0.0,
+                            nebula: (),
+                            discs: (sun: (color: (1.0, 1.0, 1.0), intensity: 0.0), moon: (color: (1.0, 1.0, 1.0), intensity: 0.0)),
                             grade: (temperature: -0.05, contrast: 1.0, saturation: 0.95),
                         ),
                     ],
@@ -84,8 +97,12 @@
                 audio: (precipitation: 0.0, wind: 0.25, thunder: 0.0),
             ),
             (
-                // Overcast with a fine, slow rain: the ground darkens, puddles barely start.
+                // Overcast with a fine, slow rain: the ground darkens, puddles barely start. Read against Y5's
+                // rain at a quarter density, the most that draws no far sheets (they fade in past it), and Y2's
+                // shares: wet to 0.6 in two minutes, puddles a fifth over a quarter hour.
                 name: "drizzle",
+                key_light: [(time: 0.0, scale: 0.3), (time: 12.0, scale: 0.4)],
+                character_light: [(time: 0.0, scale: 0.65), (time: 12.0, scale: 0.7)],
                 look: (
                     keys: [
                         (
@@ -100,6 +117,8 @@
                             ),
                             clouds: (lit: (0.043, 0.05, 0.08), shade: (0.03, 0.036, 0.068), rim: (0.038, 0.043, 0.073), coverage: 0.97, cirrus: 0.1),
                             stars: 0.1,
+                            nebula: (),
+                            discs: (sun: (color: (1.0, 1.0, 1.0), intensity: 0.0), moon: (color: (1.0, 1.0, 1.0), intensity: 0.0)),
                             grade: (temperature: -0.08, contrast: 1.0, saturation: 0.92),
                         ),
                         (
@@ -114,6 +133,8 @@
                             ),
                             clouds: (lit: (0.42, 0.396, 0.414), shade: (0.257, 0.248, 0.284), rim: (0.361, 0.327, 0.341), coverage: 0.97, cirrus: 0.1),
                             stars: 0.0,
+                            nebula: (),
+                            discs: (sun: (color: (1.0, 1.0, 1.0), intensity: 0.0), moon: (color: (1.0, 1.0, 1.0), intensity: 0.0)),
                             grade: (temperature: -0.08, contrast: 1.0, saturation: 0.92),
                         ),
                         (
@@ -128,6 +149,8 @@
                             ),
                             clouds: (lit: (0.72, 0.75, 0.8), shade: (0.44, 0.47, 0.55), rim: (0.62, 0.62, 0.66), coverage: 0.97, cirrus: 0.1),
                             stars: 0.0,
+                            nebula: (),
+                            discs: (sun: (color: (1.0, 1.0, 1.0), intensity: 0.0), moon: (color: (1.0, 1.0, 1.0), intensity: 0.0)),
                             grade: (temperature: -0.08, contrast: 1.0, saturation: 0.92),
                         ),
                         (
@@ -142,6 +165,8 @@
                             ),
                             clouds: (lit: (0.42, 0.396, 0.414), shade: (0.257, 0.248, 0.284), rim: (0.361, 0.327, 0.341), coverage: 0.97, cirrus: 0.1),
                             stars: 0.0,
+                            nebula: (),
+                            discs: (sun: (color: (1.0, 1.0, 1.0), intensity: 0.0), moon: (color: (1.0, 1.0, 1.0), intensity: 0.0)),
                             grade: (temperature: -0.08, contrast: 1.0, saturation: 0.92),
                         ),
                     ],
@@ -155,8 +180,12 @@
                 environment: (rings: 0.6),
             ),
             (
-                // Steady rain under a low, dark lid: surfaces soak, puddles fill over minutes.
+                // Steady rain under a low, dark lid: surfaces soak, puddles fill over minutes. Read against Y5's
+                // far sheets, faint veils past 30 m at this density, its curl, and Y2's shares: soaked in under a
+                // minute, puddles past half in seven, the rings on them whole (W7). The nature zone's evenings.
                 name: "rain",
+                key_light: [(time: 0.0, scale: 0.25), (time: 12.0, scale: 0.35)],
+                character_light: [(time: 0.0, scale: 0.62), (time: 12.0, scale: 0.67)],
                 look: (
                     keys: [
                         (
@@ -171,6 +200,8 @@
                             ),
                             clouds: (lit: (0.037, 0.044, 0.074), shade: (0.025, 0.031, 0.062), rim: (0.034, 0.039, 0.068), coverage: 1.0, cirrus: 0.05),
                             stars: 0.0,
+                            nebula: (),
+                            discs: (sun: (color: (1.0, 1.0, 1.0), intensity: 0.0), moon: (color: (1.0, 1.0, 1.0), intensity: 0.0)),
                             grade: (temperature: -0.1, contrast: 1.02, saturation: 0.88),
                         ),
                         (
@@ -185,6 +216,8 @@
                             ),
                             clouds: (lit: (0.35, 0.333, 0.352), shade: (0.198, 0.195, 0.227), rim: (0.303, 0.28, 0.29), coverage: 1.0, cirrus: 0.05),
                             stars: 0.0,
+                            nebula: (),
+                            discs: (sun: (color: (1.0, 1.0, 1.0), intensity: 0.0), moon: (color: (1.0, 1.0, 1.0), intensity: 0.0)),
                             grade: (temperature: -0.1, contrast: 1.02, saturation: 0.88),
                         ),
                         (
@@ -199,6 +232,8 @@
                             ),
                             clouds: (lit: (0.6, 0.63, 0.68), shade: (0.34, 0.37, 0.44), rim: (0.52, 0.53, 0.56), coverage: 1.0, cirrus: 0.05),
                             stars: 0.0,
+                            nebula: (),
+                            discs: (sun: (color: (1.0, 1.0, 1.0), intensity: 0.0), moon: (color: (1.0, 1.0, 1.0), intensity: 0.0)),
                             grade: (temperature: -0.1, contrast: 1.02, saturation: 0.88),
                         ),
                         (
@@ -213,6 +248,8 @@
                             ),
                             clouds: (lit: (0.35, 0.333, 0.352), shade: (0.198, 0.195, 0.227), rim: (0.303, 0.28, 0.29), coverage: 1.0, cirrus: 0.05),
                             stars: 0.0,
+                            nebula: (),
+                            discs: (sun: (color: (1.0, 1.0, 1.0), intensity: 0.0), moon: (color: (1.0, 1.0, 1.0), intensity: 0.0)),
                             grade: (temperature: -0.1, contrast: 1.02, saturation: 0.88),
                         ),
                     ],
@@ -226,8 +263,13 @@
                 environment: (rings: 1.0),
             ),
             (
-                // A thunderstorm: near-dusk at noon, driving rain, gusts and lightning, the sea up.
+                // A thunderstorm: near-dusk at noon, driving rain, gusts and lightning, the sea up. Read against
+                // Y4's deck (whole cover at 650 m, its belly lit from within by each strike), Y5's rain at full
+                // density with its curl and sheets, and Y2's shares: soaked in 20 s, puddles full in four
+                // minutes. Its 90 s from `clear` close the deck and build the rain together, as its weight grows.
                 name: "storm",
+                key_light: [(time: 0.0, scale: 0.2), (time: 12.0, scale: 0.25)],
+                character_light: [(time: 0.0, scale: 0.6), (time: 12.0, scale: 0.62)],
                 look: (
                     keys: [
                         (
@@ -242,6 +284,7 @@
                             ),
                             clouds: (lit: (0.029, 0.035, 0.066), shade: (0.018, 0.024, 0.055), rim: (0.033, 0.039, 0.07), coverage: 1.0, cirrus: 0.0),
                             stars: 0.0,
+                            discs: (sun: (color: (1.0, 1.0, 1.0), intensity: 0.0), moon: (color: (1.0, 1.0, 1.0), intensity: 0.0)),
                             grade: (temperature: -0.15, contrast: 1.08, saturation: 0.82),
                         ),
                         (
@@ -256,6 +299,7 @@
                             ),
                             clouds: (lit: (0.245, 0.238, 0.269), shade: (0.117, 0.116, 0.155), rim: (0.292, 0.275, 0.31), coverage: 1.0, cirrus: 0.0),
                             stars: 0.0,
+                            discs: (sun: (color: (1.0, 1.0, 1.0), intensity: 0.0), moon: (color: (1.0, 1.0, 1.0), intensity: 0.0)),
                             grade: (temperature: -0.15, contrast: 1.08, saturation: 0.82),
                         ),
                         (
@@ -270,6 +314,7 @@
                             ),
                             clouds: (lit: (0.42, 0.45, 0.52), shade: (0.2, 0.22, 0.3), rim: (0.5, 0.52, 0.6), coverage: 1.0, cirrus: 0.0),
                             stars: 0.0,
+                            discs: (sun: (color: (1.0, 1.0, 1.0), intensity: 0.0), moon: (color: (1.0, 1.0, 1.0), intensity: 0.0)),
                             grade: (temperature: -0.15, contrast: 1.08, saturation: 0.82),
                         ),
                         (
@@ -284,6 +329,7 @@
                             ),
                             clouds: (lit: (0.245, 0.238, 0.269), shade: (0.117, 0.116, 0.155), rim: (0.292, 0.275, 0.31), coverage: 1.0, cirrus: 0.0),
                             stars: 0.0,
+                            discs: (sun: (color: (1.0, 1.0, 1.0), intensity: 0.0), moon: (color: (1.0, 1.0, 1.0), intensity: 0.0)),
                             grade: (temperature: -0.15, contrast: 1.08, saturation: 0.82),
                         ),
                     ],
@@ -299,8 +345,12 @@
                 environment: (rings: 1.0),
             ),
             (
-                // Soft snowfall: a pale, cool sky, snow settling over a quarter of an hour.
+                // Soft snowfall: a pale, cool sky, snow settling over a quarter of an hour. Read against Y5's snow
+                // (its sheets faint at this density, the flakes curling a little) and Y2's snow and ice shares;
+                // `Cold` for Y7's breath and V6's ice.
                 name: "snow",
+                key_light: [(time: 0.0, scale: 0.4), (time: 12.0, scale: 0.5)],
+                character_light: [(time: 0.0, scale: 0.7), (time: 12.0, scale: 0.75)],
                 look: (
                     keys: [
                         (
@@ -315,6 +365,8 @@
                             ),
                             clouds: (lit: (0.053, 0.059, 0.088), shade: (0.038, 0.045, 0.078), rim: (0.05, 0.056, 0.085), coverage: 0.95, cirrus: 0.1),
                             stars: 0.15,
+                            nebula: (),
+                            discs: (sun: (color: (1.0, 1.0, 1.0), intensity: 0.0), moon: (color: (1.0, 1.0, 1.0), intensity: 0.0)),
                             grade: (temperature: -0.15, contrast: 0.98, saturation: 0.9),
                         ),
                         (
@@ -329,6 +381,8 @@
                             ),
                             clouds: (lit: (0.525, 0.486, 0.496), shade: (0.361, 0.348, 0.393), rim: (0.496, 0.454, 0.465), coverage: 0.95, cirrus: 0.1),
                             stars: 0.0,
+                            nebula: (),
+                            discs: (sun: (color: (1.0, 1.0, 1.0), intensity: 0.0), moon: (color: (1.0, 1.0, 1.0), intensity: 0.0)),
                             grade: (temperature: -0.15, contrast: 0.98, saturation: 0.9),
                         ),
                         (
@@ -343,6 +397,8 @@
                             ),
                             clouds: (lit: (0.9, 0.92, 0.96), shade: (0.62, 0.66, 0.76), rim: (0.85, 0.86, 0.9), coverage: 0.95, cirrus: 0.1),
                             stars: 0.0,
+                            nebula: (),
+                            discs: (sun: (color: (1.0, 1.0, 1.0), intensity: 0.0), moon: (color: (1.0, 1.0, 1.0), intensity: 0.0)),
                             grade: (temperature: -0.15, contrast: 0.98, saturation: 0.9),
                         ),
                         (
@@ -357,6 +413,8 @@
                             ),
                             clouds: (lit: (0.525, 0.486, 0.496), shade: (0.361, 0.348, 0.393), rim: (0.496, 0.454, 0.465), coverage: 0.95, cirrus: 0.1),
                             stars: 0.0,
+                            nebula: (),
+                            discs: (sun: (color: (1.0, 1.0, 1.0), intensity: 0.0), moon: (color: (1.0, 1.0, 1.0), intensity: 0.0)),
                             grade: (temperature: -0.15, contrast: 0.98, saturation: 0.9),
                         ),
                     ],
@@ -370,69 +428,86 @@
                 environment: (frost: 0.4, rings: 0.0, aurora: 0.0, fog_density: 1.2),
             ),
             (
-                // Driving snow in a white-out: thick fog, hard gusts, snow and ice building fast.
+                // Driving snow in a white-out: thick fog, hard gusts, snow and ice building fast. Tuned by M6 Y6
+                // apart from `mist`, its fog as thick: a colder, darker blue-grey at every hour against mist's
+                // pale neutral, and flakes half as large again (1.5), so the snow driving past the eye reads white
+                // against it. Read against Y5's snow at full density: its far sheets draw, but the state's own
+                // fog, dense from 8 m and thick near the ground, takes them (30 m and on) to the white-out's
+                // colour, by decision: the distance gone is the look, and the flakes near the eye carry the
+                // storm. No deck: the sky is the fog. Its fog volumes 2.5 times as dense. Read against Y2's snow
+                // (whole in five minutes) and ice; `Freezing` for Y7's breath and V6's ice.
                 name: "blizzard",
+                key_light: [(time: 0.0, scale: 0.25), (time: 12.0, scale: 0.3)],
+                character_light: [(time: 0.0, scale: 0.62), (time: 12.0, scale: 0.65)],
                 look: (
                     keys: [
                         (
                             time: 0.0,
-                            sky: (zenith: (0.038, 0.045, 0.077), horizon: (0.047, 0.053, 0.082), ground: (0.041, 0.046, 0.076)),
-                            ambient: (sky: (0.044, 0.052, 0.083), ground: (0.041, 0.046, 0.077), intensity: 0.312),
+                            sky: (zenith: (0.026, 0.034, 0.062), horizon: (0.032, 0.041, 0.07), ground: (0.028, 0.035, 0.062)),
+                            ambient: (sky: (0.03, 0.039, 0.068), ground: (0.028, 0.035, 0.062), intensity: 0.312),
                             fog: (
-                                near: (color: (0.048, 0.054, 0.085), density: 0.006),
-                                far: (color: (0.055, 0.06, 0.09), density: 0.014, start: 8.0),
-                                height: (color: (0.048, 0.054, 0.085), density: 0.04, falloff: 0.2),
+                                near: (color: (0.033, 0.042, 0.072), density: 0.006),
+                                far: (color: (0.038, 0.047, 0.08), density: 0.014, start: 8.0),
+                                height: (color: (0.033, 0.042, 0.072), density: 0.04, falloff: 0.2),
                                 characters: 0.7,
                             ),
-                            clouds: (lit: (0.05, 0.056, 0.085), shade: (0.037, 0.044, 0.075), rim: (0.048, 0.053, 0.082), coverage: 1.0, cirrus: 0.0),
+                            clouds: (lit: (0.036, 0.044, 0.074), shade: (0.026, 0.033, 0.062), rim: (0.034, 0.042, 0.07), coverage: 1.0, cirrus: 0.0),
                             stars: 0.0,
+                            nebula: (),
+                            discs: (sun: (color: (1.0, 1.0, 1.0), intensity: 0.0), moon: (color: (1.0, 1.0, 1.0), intensity: 0.0)),
                             grade: (temperature: -0.2, contrast: 0.94, saturation: 0.8),
                         ),
                         (
                             time: 6.5,
-                            sky: (zenith: (0.361, 0.348, 0.383), horizon: (0.455, 0.422, 0.434), ground: (0.385, 0.359, 0.372)),
-                            ambient: (sky: (0.431, 0.412, 0.445), ground: (0.385, 0.359, 0.383), intensity: 0.234),
+                            sky: (zenith: (0.26, 0.3, 0.38), horizon: (0.36, 0.4, 0.48), ground: (0.3, 0.33, 0.39)),
+                            ambient: (sky: (0.34, 0.38, 0.46), ground: (0.3, 0.33, 0.39), intensity: 0.234),
                             fog: (
-                                near: (color: (0.466, 0.438, 0.465), density: 0.006),
-                                far: (color: (0.554, 0.507, 0.517), density: 0.014, start: 8.0),
-                                height: (color: (0.466, 0.438, 0.465), density: 0.04, falloff: 0.2),
+                                near: (color: (0.36, 0.4, 0.48), density: 0.006),
+                                far: (color: (0.43, 0.47, 0.55), density: 0.014, start: 8.0),
+                                height: (color: (0.36, 0.4, 0.48), density: 0.04, falloff: 0.2),
                                 characters: 0.7,
                             ),
-                            clouds: (lit: (0.49, 0.454, 0.465), shade: (0.35, 0.333, 0.362), rim: (0.466, 0.422, 0.434), coverage: 1.0, cirrus: 0.0),
+                            clouds: (lit: (0.4, 0.44, 0.52), shade: (0.27, 0.3, 0.37), rim: (0.37, 0.4, 0.47), coverage: 1.0, cirrus: 0.0),
                             stars: 0.0,
+                            nebula: (),
+                            discs: (sun: (color: (1.0, 1.0, 1.0), intensity: 0.0), moon: (color: (1.0, 1.0, 1.0), intensity: 0.0)),
                             grade: (temperature: -0.2, contrast: 0.94, saturation: 0.8),
                         ),
                         (
                             time: 12.0,
-                            sky: (zenith: (0.62, 0.66, 0.74), horizon: (0.78, 0.8, 0.84), ground: (0.66, 0.68, 0.72)),
-                            ambient: (sky: (0.74, 0.78, 0.86), ground: (0.66, 0.68, 0.74), intensity: 0.26),
+                            sky: (zenith: (0.42, 0.5, 0.62), horizon: (0.62, 0.68, 0.78), ground: (0.5, 0.55, 0.62)),
+                            ambient: (sky: (0.6, 0.68, 0.8), ground: (0.5, 0.55, 0.62), intensity: 0.26),
                             fog: (
-                                near: (color: (0.8, 0.83, 0.9), density: 0.006),
-                                far: (color: (0.95, 0.96, 1), density: 0.014, start: 8.0),
-                                height: (color: (0.8, 0.83, 0.9), density: 0.04, falloff: 0.2),
+                                near: (color: (0.62, 0.69, 0.8), density: 0.006),
+                                far: (color: (0.74, 0.8, 0.9), density: 0.014, start: 8.0),
+                                height: (color: (0.62, 0.69, 0.8), density: 0.04, falloff: 0.2),
                                 characters: 0.7,
                             ),
-                            clouds: (lit: (0.84, 0.86, 0.9), shade: (0.6, 0.63, 0.7), rim: (0.8, 0.8, 0.84), coverage: 1.0, cirrus: 0.0),
+                            clouds: (lit: (0.7, 0.75, 0.84), shade: (0.46, 0.52, 0.62), rim: (0.66, 0.7, 0.78), coverage: 1.0, cirrus: 0.0),
                             stars: 0.0,
+                            nebula: (),
+                            discs: (sun: (color: (1.0, 1.0, 1.0), intensity: 0.0), moon: (color: (1.0, 1.0, 1.0), intensity: 0.0)),
                             grade: (temperature: -0.2, contrast: 0.94, saturation: 0.8),
                         ),
                         (
                             time: 18.75,
-                            sky: (zenith: (0.361, 0.348, 0.383), horizon: (0.455, 0.422, 0.434), ground: (0.385, 0.359, 0.372)),
-                            ambient: (sky: (0.431, 0.412, 0.445), ground: (0.385, 0.359, 0.383), intensity: 0.234),
+                            sky: (zenith: (0.26, 0.3, 0.38), horizon: (0.36, 0.4, 0.48), ground: (0.3, 0.33, 0.39)),
+                            ambient: (sky: (0.34, 0.38, 0.46), ground: (0.3, 0.33, 0.39), intensity: 0.234),
                             fog: (
-                                near: (color: (0.466, 0.438, 0.465), density: 0.006),
-                                far: (color: (0.554, 0.507, 0.517), density: 0.014, start: 8.0),
-                                height: (color: (0.466, 0.438, 0.465), density: 0.04, falloff: 0.2),
+                                near: (color: (0.36, 0.4, 0.48), density: 0.006),
+                                far: (color: (0.43, 0.47, 0.55), density: 0.014, start: 8.0),
+                                height: (color: (0.36, 0.4, 0.48), density: 0.04, falloff: 0.2),
                                 characters: 0.7,
                             ),
-                            clouds: (lit: (0.49, 0.454, 0.465), shade: (0.35, 0.333, 0.362), rim: (0.466, 0.422, 0.434), coverage: 1.0, cirrus: 0.0),
+                            clouds: (lit: (0.4, 0.44, 0.52), shade: (0.27, 0.3, 0.37), rim: (0.37, 0.4, 0.47), coverage: 1.0, cirrus: 0.0),
                             stars: 0.0,
+                            nebula: (),
+                            discs: (sun: (color: (1.0, 1.0, 1.0), intensity: 0.0), moon: (color: (1.0, 1.0, 1.0), intensity: 0.0)),
                             grade: (temperature: -0.2, contrast: 0.94, saturation: 0.8),
                         ),
                     ],
                 ),
-                precipitation: (kind: Snow, density: 1.0, size: 1.1, speed: 1.6),
+                precipitation: (kind: Snow, density: 1.0, size: 1.5, speed: 1.6),
                 wind: (strength: 3.0, gustiness: 0.9, turbulence: 0.6),
                 accumulation: (wetness: (target: 0.1, rise: 600.0), puddles: (target: 0.0, rise: 600.0), snow: (target: 1.0, rise: 300.0), sand: (target: 0.0, rise: 600.0), ice: (target: 0.4, rise: 600.0)),
                 temperature: Freezing,
@@ -441,8 +516,15 @@
                 environment: (frost: 0.8, rings: 0.0, aurora: 0.0, fog_density: 2.5),
             ),
             (
-                // A hail shower under a bruised, greenish lid: stones bounce, ice glazes the ground.
+                // A hail shower under a bruised, greenish lid: stones bounce, ice glazes the ground. Tuned by M6
+                // Y6: a storm deck of its own (Y4), thinner and lighter than the storm's but still a full lid (at
+                // cover 0.85 its thin parts are thin, never holes), since hail falls from a thunderhead and its
+                // strike a minute lights one; 60 s from `clear`, as the sandstorm's, so the deck and the stones
+                // come in over a minute. Read against Y5's hail (pellets hopping once off
+                // the paving and the roofs) and Y2's wetness and ice glaze.
                 name: "hail",
+                key_light: [(time: 0.0, scale: 0.3), (time: 12.0, scale: 0.35)],
+                character_light: [(time: 0.0, scale: 0.65), (time: 12.0, scale: 0.67)],
                 look: (
                     keys: [
                         (
@@ -457,6 +539,7 @@
                             ),
                             clouds: (lit: (0.036, 0.042, 0.07), shade: (0.022, 0.03, 0.058), rim: (0.033, 0.04, 0.067), coverage: 1.0, cirrus: 0.0),
                             stars: 0.0,
+                            discs: (sun: (color: (1.0, 1.0, 1.0), intensity: 0.0), moon: (color: (1.0, 1.0, 1.0), intensity: 0.0)),
                             grade: (temperature: -0.08, contrast: 1.06, saturation: 0.85),
                         ),
                         (
@@ -471,6 +554,7 @@
                             ),
                             clouds: (lit: (0.326, 0.317, 0.31), shade: (0.175, 0.18, 0.186), rim: (0.292, 0.285, 0.279), coverage: 1.0, cirrus: 0.0),
                             stars: 0.0,
+                            discs: (sun: (color: (1.0, 1.0, 1.0), intensity: 0.0), moon: (color: (1.0, 1.0, 1.0), intensity: 0.0)),
                             grade: (temperature: -0.08, contrast: 1.06, saturation: 0.85),
                         ),
                         (
@@ -485,6 +569,7 @@
                             ),
                             clouds: (lit: (0.56, 0.6, 0.6), shade: (0.3, 0.34, 0.36), rim: (0.5, 0.54, 0.54), coverage: 1.0, cirrus: 0.0),
                             stars: 0.0,
+                            discs: (sun: (color: (1.0, 1.0, 1.0), intensity: 0.0), moon: (color: (1.0, 1.0, 1.0), intensity: 0.0)),
                             grade: (temperature: -0.08, contrast: 1.06, saturation: 0.85),
                         ),
                         (
@@ -499,6 +584,7 @@
                             ),
                             clouds: (lit: (0.326, 0.317, 0.31), shade: (0.175, 0.18, 0.186), rim: (0.292, 0.285, 0.279), coverage: 1.0, cirrus: 0.0),
                             stars: 0.0,
+                            discs: (sun: (color: (1.0, 1.0, 1.0), intensity: 0.0), moon: (color: (1.0, 1.0, 1.0), intensity: 0.0)),
                             grade: (temperature: -0.08, contrast: 1.06, saturation: 0.85),
                         ),
                     ],
@@ -510,10 +596,17 @@
                 temperature: Cold,
                 sea: 0.6,
                 audio: (precipitation: 1.0, wind: 0.6, thunder: 0.4),
+                sky: (cover: 0.85, base: 900.0, darkness: 0.4, drift: 1.0),
             ),
             (
-                // Dust on a hot wind: an ochre sky, the distance gone, sand drifting into corners.
+                // Dust on a hot wind: an ochre sky, the distance gone, sand drifting into corners. Read against
+                // Y5's dust motes on the gale, and its far sheets sinking into the state's own ochre fog, by
+                // decision, as the blizzard's into its white: the haze is the look. Its fog volumes 2.5 times
+                // as dense. Read against Y2's sand share (most of the way in ten minutes); `Warm`, so nothing
+                // freezes.
                 name: "sandstorm",
+                key_light: [(time: 0.0, scale: 0.5), (time: 12.0, scale: 0.6)],
+                character_light: [(time: 0.0, scale: 0.75), (time: 12.0, scale: 0.8)],
                 look: (
                     keys: [
                         (
@@ -583,8 +676,12 @@
                 environment: (frost: 0.0, rings: 0.0, aurora: 0.0, fog_density: 2.5),
             ),
             (
-                // Still, pale mist: the near world soft, the far gone, a little damp on everything.
+                // Still, pale mist: the near world soft, the far gone, a little damp on everything. Read against
+                // Y2's shares (a light damp in ten minutes, never a puddle); nothing falls, so no sheet draws, and
+                // the state's fog is the whole look, its fog volumes twice as dense.
                 name: "mist",
+                key_light: [(time: 0.0, scale: 0.55), (time: 12.0, scale: 0.65)],
+                character_light: [(time: 0.0, scale: 0.8), (time: 12.0, scale: 0.85)],
                 look: (
                     keys: [
                         (
@@ -659,6 +756,10 @@
                 accumulation: (wetness: (target: 0.0, rise: 600.0), puddles: (target: 0.0, rise: 1800.0), snow: (target: 0.0, rise: 3600.0), sand: (target: 0.0, rise: 1800.0), ice: (target: 0.0, rise: 1800.0)),
                 temperature: Mild,
                 environment: (frost: 0.0, rings: 0.0, aurora: 0.0, halo: 0.8, fog_density: 1.0),
+                // Not a lid (M6 Y6): its discs show, since the halo rings them, and the veil takes a little
+                // of the key, less than mist's thinnest.
+                key_light: [(time: 0.0, scale: 0.85), (time: 12.0, scale: 0.9)],
+                character_light: [(time: 0.0, scale: 0.925), (time: 12.0, scale: 0.95)],
             ),
             (
                 // A clear, cold night under the aurora (M6 V11): the day as it is, its curtains hanging
@@ -667,6 +768,9 @@
                 accumulation: (wetness: (target: 0.0, rise: 600.0), puddles: (target: 0.0, rise: 1800.0), snow: (target: 0.0, rise: 3600.0), sand: (target: 0.0, rise: 1800.0), ice: (target: 0.0, rise: 1800.0)),
                 temperature: Cold,
                 environment: (frost: 0.2, rings: 0.0, aurora: 1.0, halo: 0.0, fog_density: 1.0),
+                // Not a lid (M6 Y6): a clear night, its discs and its whole key; keyed at 1 to say so.
+                key_light: [(time: 0.0, scale: 1.0)],
+                character_light: [(time: 0.0, scale: 1.0)],
             ),
         ],
         transitions: (
@@ -677,6 +781,7 @@
                 (from: "clear", to: "blizzard", seconds: 90.0),
                 (from: "snow", to: "blizzard", seconds: 60.0),
                 (from: "clear", to: "sandstorm", seconds: 60.0),
+                (from: "clear", to: "hail", seconds: 60.0),
             ],
         ),
     ),

@@ -428,11 +428,9 @@ fn the_valley_holds_its_mist() {
         assert!(home.contains([x, z]), "{} is in the {}", written.name, home.name);
         assert!(!placed.id.is_empty(), "{} has an ID", written.name);
         let least = match placed.shape {
-            sapphire_zone::ZoneShape::Sphere { radius } => radius,
-            sapphire_zone::ZoneShape::Ellipsoid { radii, .. } => radii[0].min(radii[1]).min(radii[2]),
-            sapphire_zone::ZoneShape::Box { half_extents, .. } => {
-                half_extents[0].min(half_extents[1]).min(half_extents[2])
-            }
+            ZoneShape::Sphere { radius } => radius,
+            ZoneShape::Ellipsoid { radii, .. } => radii[0].min(radii[1]).min(radii[2]),
+            ZoneShape::Box { half_extents, .. } => half_extents[0].min(half_extents[1]).min(half_extents[2]),
         };
         assert!(
             placed.edge <= least,

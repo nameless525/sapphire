@@ -71,7 +71,8 @@ fn the_ci_preset_generates_the_same_bytes_on_every_machine() {
         ("district/materials", "57aaa0fc00432b725fe541e79abfa9e0b89db350aad58b9d6045af8e407685b0"),
         ("district/prefabs", "fd7f488cd15839048f1ecd7c2dc0f05d588fed511ddaedc1270d2e4b4923476c"),
         ("district/textures", "3e8613b7430eec9bb2d03163a999abe8ff34be45744a6c7908f0b94d853005c0"),
-        ("nature", "82c02a278b7efbdd68637fda31b39e859914f3c92c9bb06f31d1c36b371265ba"),
+        ("nature", "e645c80379b8ae1bbc04c6c7bafee5b8489865148fbd903fe27fd46209d1e403"),
+        ("nature/ambience", "0040b1268c3c56f5114752e01c6d40fd1d99a28ee259846e9989649ba5043924"),
         ("nature/grass", "682d33944411dc8bbc6a3a9a51066bdeb666845447e5bc9cb8a9cc0c471e915e"),
         ("nature/ground", "c816de8e53da93f74944fa254384773d171723fac7463da520ade1bd2a3c71b1"),
         ("nature/materials", "b7f4a5ffa29354ce656185c46925c330f55c656edd6d8080d226527aa11ce777"),
@@ -107,19 +108,20 @@ fn the_ci_preset_generates_the_same_bytes_on_every_machine() {
 /// lengths and bytes, in path order, as the `ci` tree's folders are above. Its terrain, water, scatter and
 /// tufts are integer hashes, the four operations, `floor`, `ceil` and `sqrt`, so these hold on every machine. A
 /// package that fills one of its areas moves them on purpose (m6-plan, W1): pin them again then, and the
-/// orchestrator re-baselines the units the change moves. V10's lamps along the walk moved them last.
+/// orchestrator re-baselines the units the change moves. V9's ambient life moved them last, after V10's lamps
+/// along the walk.
 #[test]
 fn the_nature_zone_generates_the_same_bytes_on_every_machine() {
     const PINNED: &[(Preset, &str)] = &[
         (
             Preset::Ci,
-            "a6c8ff60e5707c1b7ba9a897155e8aca13905a678f232fae079677ae846b4512 \
-             b4afdfe5b5b03c6df8359680cad1403abda6678e3785d4a6867039ff1799add5",
+            "ef8e453bf2ebc7e858929d083b3c4be67e36f1550a38a58a487b095490fb886b \
+             f819b615e3b12da7dcd2bf12e0dfae57f2433aba11003166cfc3628414bdbc29",
         ),
         (
             Preset::Budget,
-            "3af5ac708602f9b0a9c7fbc1d8d2fae165d784d94141b54abd081bd98d56b668 \
-             e8d0b6aa970d1a6c7fe2f5e329793d677a9b002d083bd8c982741028d62a061b",
+            "ced726c95f68450065343ecc724071b093adc6844fe3e1b997d3ef79636e51b6 \
+             ed0f2245e80e2dba8f12fc3c211abf5e858cb7257f47ee8a83591bfea8cc7a2d",
         ),
     ];
     let dir = TempDir::new("bench_nature");
@@ -169,6 +171,7 @@ fn a_preset_scales_the_district_and_the_cast() {
         format!("district/{}", district::DAY),
         format!("nature/{}", nature::DAY),
         format!("nature/{}", nature::WEATHER),
+        format!("nature/{}", nature::VOLUME_LOOK),
     ];
     let files = tree(&dir.path().join("budget"));
     let mut ids = BTreeSet::new();

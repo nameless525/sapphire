@@ -51,6 +51,11 @@
 //!   clearing and the meadow, each body's named as the body is, which its surface reflects. Fog volumes
 //!   (`fog_volumes`) and lights (`lights`) are the zone's own, each standing its `position.y` over the terrain at
 //!   its `x, z`.
+//! - **Ambient life** (M6 V9, [`AMBIENCES`]): three atmosphere volumes at no strength, which tint nothing and
+//!   carry an ambience each: pollen by day over the meadow the walk crosses, the lake's fireflies by night, over
+//!   it and its shores, and dust in the cave's area, about its cave (M6 V3). No ambience of the zone's
+//!   own: the shipped pollen would play in the `terrain-nature-*` goldens at 10:00, whose eye stands by the
+//!   clearing, out of every volume's reach; CI's backends hold those goldens too.
 //! - **Walks** (`walks`): rails a zone walk follows (`--zone-walk <name>`), each point at the terrain's height:
 //!   `walk` along the river and the lake to the clearing, `forest` into the forest block, `overlook` standing
 //!   over it, `edge` along its east edge where the meadow meets its floor (W13b), `coast` along the shore,
@@ -82,6 +87,7 @@ use sapphire_assets::material::{
 use sapphire_reflect::Versioned;
 use sapphire_synthetic_zone::nature as simulation;
 use sapphire_synthetic_zone::nature::land::{self, distance, seed, segment, unit};
+use sapphire_zone::atmosphere::AtmosphereVolume;
 use sapphire_zone::document::{Instance, Light, LightShape, Placement, Spline, ZoneDocument};
 use sapphire_zone::grid::Grid;
 use sapphire_zone::terrain::tile::TILE_SUFFIX;
@@ -92,11 +98,12 @@ use sapphire_zone::terrain::{
 use sapphire_zone::water::WaterBody;
 use sapphire_zone::weather::ZoneWeatherPlan;
 use sapphire_zone::{EffectPlacement, LightBeam};
-use sapphire_zone::{ReflectionProbe, ZoneFog, ZoneFogVolume, ZoneWind};
+use sapphire_zone::{ReflectionProbe, ZoneFog, ZoneFogVolume, ZoneShape, ZoneWind};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::{BenchError, Preset, Presets, Source, asset_id, document_bytes, read_document};
+use crate::ambience::AmbienceSettings;
 use crate::bake::foliage::{FoliageSettings, NormalTransfer};
 use crate::colliders::ColliderSettings;
 use crate::cook::Cook;
@@ -492,6 +499,10 @@ pub fn generate(dir: &Path, preset: Preset, _cook: Cook) -> Result<Vec<Source>, 
     ));
     sources.push(Source::input(DAY, fs::read(dir.join(&nature.day))?));
     sources.push(Source::input(WEATHER, fs::read(dir.join(&nature.weather_plan.states))?));
+    for (path, bytes) in AMBIENCES {
+        sources.push(Source::asset(path, bytes.to_vec(), ImportSettings::Ambience(AmbienceSettings {})));
+    }
+    sources.push(Source::input(VOLUME_LOOK, VOLUME_LOOK_BYTES.to_vec()));
     let zone = ZoneDocument {
         grid: Grid { cell_size: nature.cell_size },
         placements,
@@ -538,7 +549,7 @@ pub fn generate(dir: &Path, preset: Preset, _cook: Cook) -> Result<Vec<Source>, 
         rooms: Vec::new(),
         weather_plan: Some(ZoneWeatherPlan { states: WEATHER.to_owned(), ..nature.weather_plan.clone() }),
         foliage: Some(asset_id(PART, forest::FOREST)),
-        volumes: Vec::new(),
+        volumes: ambience_volumes(),
         terrain: Some(terrain_id),
         wind_volumes: Vec::new(),
         fog_volumes: nature
@@ -1260,6 +1271,71 @@ fn cave_prefab() -> Vec<u8> {
         place.join("\n")
     )
     .into_bytes()
+}
+
+/// The ambiences the zone's volumes name (M6 V9), the shipped presets' bytes under `ambience/`: the lake's
+/// fireflies and the cave's dust.
+pub const AMBIENCES: [(&str, &[u8]); 3] = [
+    (POLLEN, include_bytes!("../../../../content/ambience/pollen.ambience.ron")),
+    (FIREFLIES, include_bytes!("../../../../content/ambience/fireflies.ambience.ron")),
+    (CAVE_DUST, include_bytes!("../../../../content/ambience/cave_dust.ambience.ron")),
+];
+const POLLEN: &str = "ambience/pollen.ambience.ron";
+const FIREFLIES: &str = "ambience/fireflies.ambience.ron";
+/// The meadow the nature walk crosses north-west of the lake (south is +z), `(x, z)` from and to: pollen's by
+/// day, about 290 m north of the clearing the zone starts by.
+const MEADOW: ([f32; 2], [f32; 2]) = ([210.0, -250.0], [370.0, 30.0]);
+const CAVE_DUST: &str = "ambience/cave_dust.ambience.ron";
+/// How far past the lake's water its fireflies' volume reaches, in metres, before the preset's own reach.
+const SHORE: f32 = 48.0;
+/// The ambience volumes' look, which they lay at no strength: the shipped forest haze, since a volume's look keys
+/// no grade (the zone's day does).
+pub const VOLUME_LOOK: &str = "ambience/volume_look.ron";
+const VOLUME_LOOK_BYTES: &[u8] = include_bytes!("../../../../content/looks/biomes/forest_haze_day.ron");
+
+/// The zone's atmosphere volumes (M6 V9): each at no strength, so it tints nothing, naming an ambience. The
+/// meadow's pollen over the [`MEADOW`] the walk crosses by day; the lake's
+/// fireflies over its water and its shores, an ellipsoid reaching [`SHORE`] past the lake, so the nature walk, which
+/// passes 40 m off its west shore, meets them; the cave area's dust over the whole area, its cave
+/// (M6 V3) and all, a box as tall as its mound.
+fn ambience_volumes() -> Vec<AtmosphereVolume> {
+    let ([x, z], [across, along]) = simulation::LAKE;
+    let cave = land::AREAS.iter().find(|area| area.name == "cave").expect("the land has a cave's area");
+    let middle = cave.middle();
+    let half = [(cave.max[0] - cave.min[0]) / 2.0, 12.0, (cave.max[1] - cave.min[1]) / 2.0];
+    let volume = |name: &str, position: [f32; 3], shape: ZoneShape, ambience: &str| AtmosphereVolume {
+        id: String::new(),
+        name: name.to_owned(),
+        position,
+        shape,
+        look: VOLUME_LOOK.to_owned(),
+        blend: 0.0,
+        strength: 0.0,
+        priority: 0,
+        ambience: Some(asset_id(PART, ambience)),
+    };
+    let ([west, south], [east, north]) = MEADOW;
+    let meadow = [(west + east) / 2.0, (south + north) / 2.0];
+    vec![
+        volume(
+            "meadow_pollen",
+            [meadow[0], land::height(meadow), meadow[1]],
+            ZoneShape::Box { half_extents: [(east - west) / 2.0, 12.0, (north - south) / 2.0], yaw: 0.0 },
+            POLLEN,
+        ),
+        volume(
+            "lake_fireflies",
+            [x, simulation::WATER_HEIGHT, z],
+            ZoneShape::Ellipsoid { radii: [across + SHORE, 12.0, along + SHORE], yaw: 0.0 },
+            FIREFLIES,
+        ),
+        volume(
+            "cave_dust",
+            [middle[0], land::height(middle), middle[1]],
+            ZoneShape::Box { half_extents: half, yaw: 0.0 },
+            CAVE_DUST,
+        ),
+    ]
 }
 
 fn marker_prefab() -> Vec<u8> {

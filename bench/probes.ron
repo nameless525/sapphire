@@ -1976,6 +1976,52 @@
                 rows: ["gpu frame", "gpu main", "gpu beams", "beams offered", "beams drawn", "moon shafts"],
                 settles: ["V10"],
             ),
+            // V9: the nature walk at night with its ambient life, down the river and past the lake, whose volume names
+            // the fireflies from 12 m off its shore; the meadow's volume names the pollen, which rests by night, and
+            // the zone names none of its own. The weather is held clear (`--weather-state clear`): the plan's rain from
+            // 19:00 is shunned by the fireflies, as by every shipped mote but the cave's dust and the shrine's sparks.
+            // `on` lays what the zone names, `off` (`--ambience off`, `dev` builds alone) none. The kill line (V9's
+            // row): motes over their row, `gpu effects` under temporal AA or `gpu main` on the phones against `off`;
+            // the tier's `ambient_motes` then halves in `tiers.ron`. The count rows `ambient kinds`, `ambient motes`
+            // and `ambient motes first kind` say what each arm laid, `stateless instances` and `stateless particles`
+            // what it drew. Two runs, since a round's three arms over the whole walk would pass a sitting:
+            // `ambient-life` (`on` against `off`) and `ambient-life-cap` (`cap`, the tier's whole `ambient_motes` of
+            // the kinds that play, against `off`). Ambient life's quarter of the world's effects (`EFFECT_SHARE`)
+            // holds for the shipped arm and not for `cap`, so the lake's fireflies lay the tier's whole motes.
+            (
+                name: "ambient-life",
+                about: "the nature walk at night: the lake's fireflies, and none",
+                args: [
+                    "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "22", "--weather-state", "clear",
+                    "--no-hot-reload", "--live-link", "off",
+                ],
+                tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
+                frames: Lap,
+                read: [Cpu, Gpu, Counts, Pipelines],
+                variants: [
+                    (name: "on", args: ["--ambience", "on"]),
+                    (name: "off", args: ["--ambience", "off"]),
+                ],
+                rows: ["render", "cpu frame", "gpu frame", "gpu main", "gpu effects"],
+                settles: ["V9"],
+            ),
+            (
+                name: "ambient-life-cap",
+                about: "the nature walk at night: the tier's whole motes of its ambient life, and none",
+                args: [
+                    "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "22", "--weather-state", "clear",
+                    "--no-hot-reload", "--live-link", "off",
+                ],
+                tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
+                frames: Lap,
+                read: [Cpu, Gpu, Counts, Pipelines],
+                variants: [
+                    (name: "cap", args: ["--ambience", "cap"]),
+                    (name: "off", args: ["--ambience", "off"]),
+                ],
+                rows: ["render", "cpu frame", "gpu frame", "gpu main", "gpu effects"],
+                settles: ["V9"],
+            ),
         ],
     ),
 )

@@ -3,7 +3,7 @@
 // with the sun's glint painted in three warm steps.
 (
     type: "sapphire::render::WaterMaterial",
-    version: 2,
+    version: 3,
     data: (
         bands: (
             bed: (0.45, 0.75, 0.62),

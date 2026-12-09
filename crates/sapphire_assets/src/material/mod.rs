@@ -10,7 +10,7 @@
 //! | Foliage | [`FoliageMaterial`] | [`FoliageParams`], 160 B | base color, mask | the foliage shader (M1 W6), on static meshes with a foliage stream |
 //! | Sky | [`SkyMaterial`] | [`SkyParams`], 96 B | moon, stars, Milky Way, clouds, cirrus, nebula | the sky (W2), which reads the block on the CPU |
 //! | Fog card | [`FogCardMaterial`] | [`FogCardParams`], 80 B | map | the fog card shader (M1 W3), on meshes |
-//! | Water | [`WaterMaterial`] | [`WaterParams`], 368 B | band map, normal map | the water shader (M6 W3b), over a body's cooked surface, which reads the block on the CPU |
+//! | Water | [`WaterMaterial`] | [`WaterParams`], 384 B | band map, normal map | the water shader (M6 W3b), over a body's cooked surface, which reads the block on the CPU |
 //!
 //! Each document is a `Versioned` type with a stable name under `sapphire::render`
 //! (`(type: "sapphire::render::AnimeCharacterMaterial", version: 2, data: (...))`), registered
@@ -121,8 +121,9 @@ pub use self::terrain::{
     TERRAIN_LAYERS, TerrainBlend, TerrainLayerLook, TerrainMaterial, TerrainParams, TerrainSlope,
 };
 pub use self::water::{
-    DepthBands, DetailNormal, FOAM_BANK, Foam, GerstnerWave, Highlight, MAX_BAND_ROW, MAX_HIGHLIGHT_STEPS,
-    Ripples, Sparkles, WaterMaterial, WaterParams, Waves, band_color, depth_alpha, foam_cover,
+    DepthBands, DetailNormal, FOAM_BANK, Flow, Foam, GerstnerWave, Highlight, MAX_BAND_ROW, MAX_FLOW_SPEED,
+    MAX_HIGHLIGHT_STEPS, Ripples, Sparkles, WaterMaterial, WaterParams, Waves, band_color, depth_alpha,
+    foam_cover,
 };
 use crate::AssetId;
 use crate::texture::Swizzle;
@@ -381,6 +382,8 @@ pub struct Material {
 }
 
 impl Versioned for Material {
+    /// 18: the water family's running water (M6 H3b, [`WaterParams::flow`]): its block grows by a vector, 16 bytes;
+    /// no block an importer generates changes, so meshes keep version 18.
     /// 17: the terrain family's look (M6 W13b): each layer's colour and height bias, the blend's sharpness
     /// and noise, the slope rule, the normal maps' strength and the light's wrap, terminator and distance;
     /// no block an importer generates changes, so meshes keep their version.
@@ -422,7 +425,7 @@ impl Versioned for Material {
     /// texture slots change: the cache key holds it, so every material recooks, and meshes, whose
     /// generated materials embed blocks, must bump `Mesh::VERSION` with it unless no block an
     /// importer generates can change (a compile-time check in `mesh` pairs the two).
-    const VERSION: u32 = 17;
+    const VERSION: u32 = 18;
 }
 
 /// What one texture slot binds.

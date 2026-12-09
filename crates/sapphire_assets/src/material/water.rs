@@ -14,6 +14,10 @@
 //! renderer scales them by the frame's sea share before the shader reads them, and the stage's twin by the same.
 //! None is flat water at any share.
 //!
+//! **Running water** (M6 H3b, [`WaterMaterial::flow`]): where a body's info texture holds a current (a river's),
+//! its ripples ride it in two phases, foam gathers where it runs fast and shallow by the shore or a rock, and its
+//! falls draw streaks down their faces and foam bands at their lips and feet; still water draws as it did.
+//!
 //! The renderer reads the block on the CPU, one body at a time, and folds it into the body's own uniforms, as
 //! the sky does its family's: the family's GPU buffer is never bound. A body naming no material draws with the
 //! renderer's own, [`WaterMaterial::default`].
@@ -33,7 +37,7 @@ use crate::texture::Swizzle;
 /// The most rows a ramp holds (`AnimeCharacterMaterial`'s ramps: 16), so the most a band row may be.
 pub const MAX_BAND_ROW: u32 = 15;
 
-/// A water material, as a document (`sapphire::render::WaterMaterial`, version 2). Colours are linear.
+/// A water material, as a document (`sapphire::render::WaterMaterial`, version 3). Colours are linear.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Reflect)]
 #[type_path = "sapphire::render"]
 #[reflect(Document)]
@@ -66,16 +70,19 @@ pub struct WaterMaterial {
     pub highlight: Highlight,
     /// The surface's waves at a storm's sea share (M6 H1a), which the weather's share scales: none is flat water.
     pub waves: Waves,
+    /// How running water draws (M6 H3b): its ripples on the current, its rapids' foam and its falls.
+    pub flow: Flow,
 }
 
 impl Versioned for WaterMaterial {
     /// 1: M6 W3b. 2: M6 H1a's [`WaterMaterial::waves`], which a version 1 document leaves out: it reads as it is,
-    /// flat, every other field as it was.
-    const VERSION: u32 = 2;
+    /// flat, every other field as it was. 3: M6 H3b's [`WaterMaterial::flow`], which a version 1 or 2 document
+    /// leaves out: it reads with the default flow.
+    const VERSION: u32 = 3;
 
     fn upgrade<D: Decoder>(version: u32, data: D) -> Result<Self, VersionError<D::Error>> {
         match version {
-            1 => data.decode::<Self>().map_err(VersionError::Decode),
+            1 | 2 => data.decode::<Self>().map_err(VersionError::Decode),
             found => Err(VersionError::TooOld { found, oldest: 1 }),
         }
     }
@@ -173,6 +180,35 @@ impl Waves {
     }
 }
 
+/// How running water draws ([`WaterMaterial::flow`], M6 H3b), where a body's info texture holds a current: a
+/// river's. Still water (a lake's, the sea's) draws none of it.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Reflect)]
+#[type_path = "sapphire::render"]
+#[serde(default)]
+pub struct Flow {
+    /// How fast the ripples ride the current, a multiple of its speed, 0 to [`MAX_FLOW_SPEED`]: 1 rides it, 0 holds
+    /// them still on running water.
+    pub speed: f32,
+    /// How long one phase of the ripples' ride lasts before it starts over, seconds, 0.25 to 16: the two phases
+    /// (one on Mobile-Low) are half of it apart, and a noise moves each point's start. The renderer rounds it to
+    /// whole phases an hour, so the shaders' clock wraps without a jump.
+    pub cycle: f32,
+    /// How much foam rapids gather, 0 to 1: where the current runs fast and shallow near the shore or a rock, by
+    /// the river cook's thresholds (`sapphire_zone::water::river`'s `RAPIDS_*`).
+    pub rapids: f32,
+    /// How strongly a fall draws, 0 to 1: the streaks down its face and the foam bands at its lip and its foot.
+    pub falls: f32,
+}
+
+/// The fastest a [`Flow::speed`] may ride the current, a multiple of its speed.
+pub const MAX_FLOW_SPEED: f32 = 4.0;
+
+impl Default for Flow {
+    fn default() -> Self {
+        Self { speed: 1.0, cycle: 2.0, rapids: 0.8, falls: 1.0 }
+    }
+}
+
 impl Default for WaterMaterial {
     /// The renderer's own look: a clear green-blue lake over a sandy bed, a thin white foam line, slow ripples and
     /// small sparkles.
@@ -193,6 +229,7 @@ impl Default for WaterMaterial {
             sparkles: Sparkles::default(),
             highlight: Highlight::default(),
             waves: Waves::default(),
+            flow: Flow::default(),
         }
     }
 }
@@ -316,7 +353,7 @@ impl Default for Sparkles {
     }
 }
 
-/// The water family's GPU block (WGSL `WaterParams`). 368 bytes.
+/// The water family's GPU block (WGSL `WaterParams`). 384 bytes.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub struct WaterParams {
@@ -345,6 +382,9 @@ pub struct WaterParams {
     /// The waves (M6 H1a): cooked at a storm's share; the renderer writes the frame's sea state over them
     /// (`sapphire_look::water::SeaState`) before the shader reads them.
     pub waves: ResolvedWaves,
+    /// Running water (M6 H3b): x: how fast the ripples ride the current, a multiple of its speed; y: the phases a
+    /// second, whole cycles an hour; z: the rapids' foam; w: the falls' strength.
+    pub flow: [f32; 4],
 }
 
 impl WaterParams {
@@ -360,7 +400,7 @@ impl GpuBlock for WaterParams {
     fn is_finite(&self) -> bool {
         let waves = &self.waves;
         let vectors = [self.bed, self.middle, self.deep, self.depths, self.foam, self.surface];
-        let more = [self.ripple_sizes, self.ripple_scroll, self.sparkles, waves.detail_slope];
+        let more = [self.ripple_sizes, self.ripple_scroll, self.sparkles, waves.detail_slope, self.flow];
         vectors
             .iter()
             .chain(&more)
@@ -411,6 +451,12 @@ impl WaterMaterial {
             swizzles: pack_swizzles(swizzles),
             // Validated before packing: a set the model refuses packs flat.
             waves: self.waves.set().map(|set| set.resolve()).unwrap_or_default(),
+            flow: [
+                self.flow.speed,
+                whole_cycles(1.0 / f64::from(self.flow.cycle), 1),
+                self.flow.rapids,
+                self.flow.falls,
+            ],
         }
     }
 }
@@ -477,6 +523,15 @@ impl MaterialDocument for WaterMaterial {
             return Err(invalid("highlight.steps", "must be 0 to 8"));
         }
         self.waves.set()?;
+        let flow = &self.flow;
+        if !(flow.speed.is_finite() && (0.0..=MAX_FLOW_SPEED).contains(&flow.speed)) {
+            return Err(invalid("flow.speed", "must be 0 to 4"));
+        }
+        if !(0.25..=16.0).contains(&flow.cycle) {
+            return Err(invalid("flow.cycle", "must be 0.25 to 16 seconds"));
+        }
+        unit("flow.rapids", flow.rapids)?;
+        unit("flow.falls", flow.falls)?;
         Ok(())
     }
 

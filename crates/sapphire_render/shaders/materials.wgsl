@@ -378,6 +378,9 @@ struct WaterParams {
     swizzles: vec4<u32>,
     // The frame's sea state of the waves (M6 H1a): the renderer writes it over the cooked storm's.
     waves: Waves,
+    // Running water (M6 H3b): x: how fast the ripples ride the current, a multiple of its speed; y: the phases a
+    // second, whole cycles an hour; z: the rapids' foam; w: the falls' strength.
+    flow: vec4<f32>,
 }
 
 // --- Every family.

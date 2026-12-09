@@ -2,7 +2,7 @@
 // bright jade body, a wide foam line along its banks and a soft glint, so it reads as water in the low light of dusk.
 (
     type: "sapphire::render::WaterMaterial",
-    version: 2,
+    version: 3,
     data: (
         bands: (
             bed: (0.5, 0.78, 0.6),

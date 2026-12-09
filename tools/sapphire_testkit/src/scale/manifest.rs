@@ -1301,6 +1301,7 @@ mod tests {
             "received-slots",
             "hull-shadow",
             "character-cleanups-district",
+            "metal-fx-spatial",
         ] {
             let probe = probes.run(run).unwrap();
             assert_eq!((&probe.args, probe.frames), (&district.args, district.frames), "{run}");

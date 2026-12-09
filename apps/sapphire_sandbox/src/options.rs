@@ -63,7 +63,7 @@ Common options:
   --max-encoders <n>        At most n command encoders a frame (1-16), in place of the tier's (dev)
   --aa off|msaa|taa         Antialiasing override
   --render-scale <0.25..1>   Render scale override
-  --upscaler bilinear|edge  Phone tiers' upscaler override
+  --upscaler <which>        Phone tiers' upscaler override: bilinear, edge, or metal-fx (dev)
   --shafts on|off           Light shafts override
   --received-maps <0..4>    Received character shadows read from maps, not the tier's
   --inset-supersample 1|2   Insets' and cut-ins' supersample override
@@ -404,10 +404,13 @@ pub(crate) struct Options {
     pub tier: Option<TierId>,
     /// `--render-scale <0.25..1>`: the player's base render scale instead of the tier's.
     pub render_scale: Option<f32>,
-    /// `--upscaler bilinear|edge` (M5 L14): `bilinear` keeps the fused pass's bilinear read of a frame below
-    /// scale 1 on a phone tier, in place of its edge upscaler and sharpen, as the goldens from before it pin;
-    /// `edge` is the tier's own. A desktop tier has no edge upscaler, so either changes nothing there.
-    pub bilinear_upscale: bool,
+    /// `--upscaler bilinear|edge|metal-fx` (M5 L14): `bilinear` keeps the fused pass's bilinear read of a frame
+    /// below scale 1 on a phone tier, in place of its edge upscaler and sharpen, as the goldens from before it pin;
+    /// `edge` is the tier's own. `metal-fx` (`dev` builds, M6 W17b) puts MetalFX's spatial scaler in the edge
+    /// upscale's place, with the tier's sharpen after it, for the timed sitting's kill line (`bench/probes.ron`'s
+    /// `metal-fx-spatial`); the edge upscaler where the device has no MetalFX. A desktop tier has no edge
+    /// upscaler, so none changes anything there.
+    pub upscaler: Option<UpscalerFlag>,
     /// `--shafts on|off` (M5 L13): light shafts on a tier that has them, or none, as the goldens from before them
     /// pin; the tier's without it. `on` can't give a tier without them any.
     pub shafts: Option<Switch>,
@@ -1124,6 +1127,15 @@ pub(crate) enum Antialiasing {
     Taa,
 }
 
+/// A phone tier's upscaler in place of its own (`--upscaler`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum UpscalerFlag {
+    /// The fused pass's bilinear read (M5 L14).
+    Bilinear,
+    /// MetalFX's spatial scaler in the edge upscale's place, with the tier's sharpen (M6 W17b, `dev` builds).
+    MetalFx,
+}
+
 impl Options {
     /// Sets `scene` up as the options ask: the hour and the day's length, the plants' framing at
     /// that hour and the wind, the cloud cover, the sky's and post's layers, sharpening, the
@@ -1395,7 +1407,11 @@ impl Options {
             levels: LevelSettings { mode: self.lods.unwrap_or(tier.levels.mode), ..tier.levels },
             draw_runs: self.draw_runs.unwrap_or(tier.draw_runs),
             main_depth: self.main_depth.unwrap_or(tier.main_depth),
-            upscaler: if self.bilinear_upscale { Upscaler::Bilinear } else { tier.upscaler },
+            upscaler: match (self.upscaler, tier.upscaler) {
+                (Some(UpscalerFlag::Bilinear), _) => Upscaler::Bilinear,
+                (Some(UpscalerFlag::MetalFx), Upscaler::Edge { sharpen }) => Upscaler::MetalFx { sharpen },
+                (_, upscaler) => upscaler,
+            },
             capsule_bins: self.capsule_bins.unwrap_or(tier.capsule_bins),
             character_switches: self.character_switches,
             measure_pixels: self.measure_pixels,
@@ -1531,10 +1547,22 @@ impl Options {
                     options.render_scale = Some(scale);
                 }
                 "--upscaler" => {
-                    options.bilinear_upscale = match value("--upscaler")?.as_str() {
-                        "bilinear" => true,
-                        "edge" => false,
-                        other => return Err(format!("--upscaler expects bilinear or edge, got {other:?}")),
+                    options.upscaler = match value("--upscaler")?.as_str() {
+                        "bilinear" => Some(UpscalerFlag::Bilinear),
+                        "edge" => None,
+                        "metal-fx" if cfg!(not(feature = "dev")) => {
+                            return Err(
+                                "--upscaler metal-fx prices MetalFX's spatial scaler against the edge \
+                                        upscaler, which only `dev` builds measure (`--features dev`)"
+                                    .to_owned(),
+                            );
+                        }
+                        "metal-fx" => Some(UpscalerFlag::MetalFx),
+                        other => {
+                            return Err(format!(
+                                "--upscaler expects bilinear, edge or metal-fx, got {other:?}"
+                            ));
+                        }
                     };
                 }
                 "--shafts" => {
@@ -5193,7 +5221,17 @@ mod tests {
         assert_eq!(settings(&bilinear, TierId::MobileLow).upscaler, Upscaler::Bilinear);
         let desktop = ["--capture", "x.png", "--upscaler", "bilinear"];
         assert_eq!(settings(&desktop, TierId::DesktopHigh).upscaler, Upscaler::Bilinear);
-        assert!(parse(&["--upscaler", "sharp"]).unwrap_err().contains("bilinear or edge"));
+        assert!(parse(&["--upscaler", "sharp"]).unwrap_err().contains("bilinear, edge or metal-fx"));
+        // M6 W17b: MetalFX's spatial scaler with the tier's sharpen, in dev builds alone; nothing on a desktop tier.
+        let metal_fx = [&phone[..], &["--upscaler", "metal-fx"]].concat();
+        if cfg!(feature = "dev") {
+            let Upscaler::Edge { sharpen } = table.get(TierId::MobileLow).upscaler else { panic!("edge") };
+            assert_eq!(settings(&metal_fx, TierId::MobileLow).upscaler, Upscaler::MetalFx { sharpen });
+            let desktop = ["--capture", "x.png", "--upscaler", "metal-fx"];
+            assert_eq!(settings(&desktop, TierId::DesktopHigh).upscaler, Upscaler::Bilinear);
+        } else {
+            assert!(parse(&metal_fx).unwrap_err().contains("dev"));
+        }
     }
 
     /// Effects' bends draw unless `--distortion off` says not, which means something with `--cues` or `--vfx`.
@@ -6178,13 +6216,14 @@ mod tests {
 
     /// M6 B6: each `--measure-*` flag (and P2's `--hull-shadow`, P3's `--character-cleanups`, F6's
     /// `--resolve-outputs`, F4's `--character-prepass`, E1's `--effects-view-test`, P7's `--half-precision`, W17a's
-    /// `--temporal-upscaler`, E3's `--probe-cell-classes` and `--measure-probe-paths`, J6b's `--draw-list`, G2a's
-    /// `--foliage-field`, W13a's `--terrain`, E4's `--probe-show`, J7b's `--far-proxies`, N4b's `--effect-sheets`,
-    /// N5's `--effect-terms`, N8b's `--stateless`, V2's `--fog-volumes` and W7's `--ripples`) sets its one switch in
-    /// a dev build, the default is the shipping pixel, and a build without `dev` refuses them all.
+    /// `--temporal-upscaler`, W17b's `--upscaler metal-fx`, E3's `--probe-cell-classes` and `--measure-probe-paths`,
+    /// J6b's `--draw-list`, G2a's `--foliage-field`, W13a's `--terrain`, E4's `--probe-show`, J7b's `--far-proxies`,
+    /// N4b's `--effect-sheets`, N5's `--effect-terms`, N8b's `--stateless`, V2's `--fog-volumes` and W7's
+    /// `--ripples`) sets its one switch in a dev build, the default is the shipping pixel, and a build without `dev`
+    /// refuses them all.
     #[test]
     fn each_measure_flag_sets_its_one_switch_in_dev_builds_alone() {
-        let flags: [&[&str]; 32] = [
+        let flags: [&[&str]; 33] = [
             &["--measure-no-rim"],
             &["--measure-no-local-lights"],
             &["--measure-light-cap", "8"],
@@ -6205,6 +6244,7 @@ mod tests {
             &["--hold-under-menus", "off"],
             &["--half-precision", "both"],
             &["--temporal-upscaler", "metal-fx"],
+            &["--upscaler", "metal-fx"],
             &["--probe-cell-classes", "off"],
             &["--probe-show", "all"],
             &["--measure-probe-paths"],
@@ -6240,6 +6280,7 @@ mod tests {
                 && !plain.hold_off
                 && plain.half_precision.is_none()
                 && plain.temporal_upscaler.is_none()
+                && plain.upscaler.is_none()
                 && !plain.probe_cell_classes_off
                 && !plain.probe_show_all
                 && !plain.measure_probe_paths
@@ -6276,6 +6317,7 @@ mod tests {
                 + usize::from(options.hold_off)
                 + usize::from(options.half_precision.is_some())
                 + usize::from(options.temporal_upscaler.is_some())
+                + usize::from(options.upscaler == Some(UpscalerFlag::MetalFx))
                 + usize::from(options.probe_cell_classes_off)
                 + usize::from(options.probe_show_all)
                 + usize::from(options.measure_probe_paths)

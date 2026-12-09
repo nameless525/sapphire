@@ -1740,6 +1740,7 @@ mod tests {
                                 || arg.starts_with("--effect-terms")
                                 || arg.starts_with("--fog-volumes")
                                 || arg.starts_with("--temporal-upscaler")
+                                || arg == "metal-fx"
                                 || arg == "--ripples"
                                 || arg == "--max-encoders"
                                 || arg == "--streamer-walk"

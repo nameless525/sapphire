@@ -1760,6 +1760,7 @@ mod tests {
                                 || arg.starts_with("--stateless")
                                 || arg.starts_with("--effects-heavy")
                                 || arg.starts_with("--vfx-ribbons")
+                                || arg == "--river-flow"
                         };
                         if cfg!(not(feature = "dev")) && args.iter().any(dev_only) {
                             continue;

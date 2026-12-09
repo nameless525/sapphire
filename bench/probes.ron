@@ -1824,6 +1824,43 @@
                 rows: ["gpu frame", "gpu main", "cpu frame"],
                 settles: ["H1b"],
             ),
+            // H3b: running water on `nature-walk` (its arguments exactly), which starts beside the river's upper reach
+            // with the fall and the rock off to its side and behind it, then walks south along the river's running
+            // reach: a river running (`--river-flow on`: the ripples riding the current in the tier's phases, the
+            // rapids' foam and the falls' terms paid on every river pixel) against every body drawn still (`off`; the
+            // sites still fire, so the pair prices the drawing alone). `river-falls-close` below stands on the bank
+            // below the fall (`--zone-walk falls`), the fall, its foam and its foot's mist and the rapids' spray on
+            // screen. A `dev` flag. The kill line: over 0.1 ms on Desktop-High, read on the water's share of
+            // `gpu main` where the frame can't separate it; `water flowing`, `water sites` and `water sites firing`
+            // are the counts' rows.
+            (
+                name: "river-falls",
+                about: "the nature walk's river stretch at dusk with its river running and drawn still",
+                args: [
+                    "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
+                    "off",
+                ],
+                tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
+                frames: Count(1800),
+                read: [Cpu, Gpu, Counts],
+                variants: [(name: "on", args: ["--river-flow", "on"]), (name: "off", args: ["--river-flow", "off"])],
+                rows: ["gpu frame", "gpu main", "cpu frame"],
+                settles: ["H3b"],
+            ),
+            (
+                name: "river-falls-close",
+                about: "the nature river's fall from the bank below it at dusk, running and drawn still",
+                args: [
+                    "--zone", "nature", "--zone-walk", "falls", "--time-of-day", "19.75", "--no-hot-reload",
+                    "--live-link", "off",
+                ],
+                tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
+                frames: Count(1800),
+                read: [Cpu, Gpu, Counts],
+                variants: [(name: "on", args: ["--river-flow", "on"]), (name: "off", args: ["--river-flow", "off"])],
+                rows: ["gpu frame", "gpu main", "cpu frame"],
+                settles: ["H3b"],
+            ),
         ],
     ),
 )

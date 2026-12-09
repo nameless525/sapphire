@@ -279,6 +279,10 @@ pub(crate) struct Counted {
     pub combat_strip_points: u32,
     pub world_strips: u32,
     pub world_strip_points: u32,
+    /// A river's sites among the world's placed effects (M6 H3b, `WorldEffectStats::water_sites`): those resident,
+    /// and those of them firing, playing and not stopped by their distance from the eye (M6 N10's levels).
+    pub water_sites: u32,
+    pub water_sites_firing: u32,
     /// Rain and snow (M6 W6, `RenderStats::precipitation`): the drops drawn a frame, every layer's, splashes
     /// counted; the passes drawn after the resolve (1, or 0 where they draw in the main pass or none fall); and the
     /// shelter map's bytes on the GPU.
@@ -318,6 +322,8 @@ pub(crate) struct Counted {
     /// The sea's grid's draws and the vertices they stand (M6 H1b).
     pub water_grid_draws: u32,
     pub water_grid_vertices: u64,
+    /// Drawn bodies whose water runs (M6 H3b, `WaterStats::flowing`): a river's.
+    pub water_flowing: u32,
     /// What the renderer's bookkeeping worked on (M6 J6), for `--bench-trace` alone, never count rows: the frame
     /// graph's passes run and culled and its transients (`GraphStats`), 0 on a frame whose graph never ran
     /// (`Stage::lose_frames`), and the draw list's builds so far, patched or whole (`RenderStats::draw_list_builds`),
@@ -390,6 +396,8 @@ impl Counted {
             world_effects_stopped_by_distance: world_effects.vfx.stopped_effects,
             world_strips: world_effects.vfx.strips,
             world_strip_points: world_effects.vfx.strip_points,
+            water_sites: world_effects.water_sites,
+            water_sites_firing: world_effects.water_sites_playing,
             animated: anim.characters,
             posed: anim.evaluated,
             held: anim.held,
@@ -566,6 +574,7 @@ impl Counted {
             frame_uniform_bytes: render.fog.frame_uniform_bytes,
             water_grid_draws: render.water.grid_draws,
             water_grid_vertices: render.water.grid_vertices,
+            water_flowing: render.water.flowing,
             draw_list_builds: render.draw_list_builds,
             draw_list_patches: render.draw_list_patches,
             draw_records: render.draw_records_written,
@@ -748,17 +757,16 @@ const GROUPS: [&str; 23] = [
     FOG,
 ];
 
-/// What's logged, the frame's whole first, then pass by pass (spot lights' shadow tiles among them), the
-/// ambient pass's dispatches, then what culled, the levels drawn (the main view's and the shadows' apart,
-/// and the main view's switches, M5 D4), the state the mesh passes changed, the instanced runs,
-/// skinning, lights, the asset server's, animation's, a zone's crowd's, the texture streamer's, the
-/// characters' capsules by cluster, the character pixel's (M6 B6), the probe grid's lookups by path (M6 E3),
-/// the effects' pixels (M6 B5), stateless particles (M6 N8b), each effects world's (M6 N10), rain on surfaces (M6
-/// W7) and wet characters (M6 W9), the storm sky's (M6 Y4), the ragdolls' (M6 A10), powered reactions' among them
-/// (M6 A12), the far world's (M6 J7), the water's (M6 W3b, its waves M6 H1a, the sea's grid M6 H1b), the foliage
-/// field's (M6 G2a) with the zone's cells on their way to it (M6 G2b) and its trees' casters (M6 G3), a zone's
-/// terrain's (M6 W13a) and the fog's volumes (M6 V2).
-pub(crate) static COUNT_ROWS: [CountRow; 273] = [
+/// What's logged, the frame's whole first, then pass by pass (spot lights' shadow tiles among them), the ambient pass's
+/// dispatches, then what culled, the levels drawn (the main view's and the shadows' apart, and the main view's
+/// switches, M5 D4), the state the mesh passes changed, the instanced runs, skinning, lights, the asset server's,
+/// animation's, a zone's crowd's, the texture streamer's, the characters' capsules by cluster, the character pixel's
+/// (M6 B6), the probe grid's lookups by path (M6 E3), the effects' pixels (M6 B5), stateless particles (M6 N8b), each
+/// effects world's (M6 N10), rain on surfaces (M6 W7) and wet characters (M6 W9), the storm sky's (M6 Y4), the
+/// ragdolls' (M6 A10), powered reactions' among them (M6 A12), the far world's (M6 J7), the water's (M6 W3b, its waves
+/// M6 H1a, the sea's grid M6 H1b, running water M6 H3b), the foliage field's (M6 G2a) with the zone's cells on their
+/// way to it (M6 G2b) and its trees' casters (M6 G3), a zone's terrain's (M6 W13a) and the fog's volumes (M6 V2).
+pub(crate) static COUNT_ROWS: [CountRow; 276] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -1027,6 +1035,9 @@ pub(crate) static COUNT_ROWS: [CountRow; 273] = [
     row(EFFECTS, "combat strip points", |c| u64::from(c.combat_strip_points)),
     row(EFFECTS, "world strips", |c| u64::from(c.world_strips)),
     row(EFFECTS, "world strip points", |c| u64::from(c.world_strip_points)),
+    // A river's sites among them (M6 H3b): those resident and those firing, under the world's cap.
+    row(EFFECTS, "water sites", |c| u64::from(c.water_sites)),
+    row(EFFECTS, "water sites firing", |c| u64::from(c.water_sites_firing)),
     // Rain and snow (M6 W6): the drops drawn, their pass after the resolve, and the shelter's bytes on the GPU,
     // which the `precipitation` probes read.
     row(EFFECTS, "precipitation drops", |c| u64::from(c.precipitation_drops)),
@@ -1149,6 +1160,8 @@ pub(crate) static COUNT_ROWS: [CountRow; 273] = [
     // The sea's grid (M6 H1b): a draw a ring and the skirt's, a side, and the vertices they stand.
     row(WATER, "water grid draws", |c| u64::from(c.water_grid_draws)),
     row(WATER, "water grid vertices", |c| c.water_grid_vertices),
+    // Running water (M6 H3b): the drawn bodies whose ripples ride a current, foam gathers and falls draw.
+    row(WATER, "water flowing", |c| u64::from(c.water_flowing)),
     // The foliage field (M6 G2a): the main view's chunks culled and drawn, its plants by level and its draws, and
     // the cascades' caster draws, each with those the tier's cap left out. Its cull's CPU (G2's kill line:
     // 0.3 ms on Desktop-Low) is the CPU table's `field cull`.

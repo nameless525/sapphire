@@ -856,6 +856,10 @@ pub(crate) struct Options {
     /// next one's, so the fight's ribbon points stand under load: the `ribbons-beams` probe's on against off.
     /// `off`, the default, lays none.
     pub vfx_ribbons: bool,
+    /// `--river-flow on|off` (`dev` builds): `off` draws every water body still (M6 H3b, `Scene::set_river_flow`):
+    /// no ripples riding a current, no rapids' foam, no falls; the `river-falls` probe's arm against `on`, the
+    /// default, a river running.
+    pub river_still: bool,
     /// `--character-shadows own`: characters receive no other character's shadow (M5 L12), each
     /// casting only onto the world, for comparisons. `--character-shadows others`, the tier's, is
     /// the default.
@@ -2503,6 +2507,19 @@ impl Options {
                         ));
                     }
                     options.hold_off = match value(name)?.as_str() {
+                        "on" => false,
+                        "off" => true,
+                        other => return Err(format!("{name} expects on or off, got {other:?}")),
+                    };
+                }
+                "--river-flow" => {
+                    if cfg!(not(feature = "dev")) {
+                        return Err(format!(
+                            "{name} draws the water still for the running water's measure, which only `dev` builds \
+                             take (`--features dev`)"
+                        ));
+                    }
+                    options.river_still = match value(name)?.as_str() {
                         "on" => false,
                         "off" => true,
                         other => return Err(format!("{name} expects on or off, got {other:?}")),
@@ -6303,11 +6320,12 @@ mod tests {
     /// `--temporal-upscaler`, W17b's `--upscaler metal-fx`, E3's `--probe-cell-classes` and `--measure-probe-paths`,
     /// J6b's `--draw-list`, G2a's `--foliage-field`, W13a's `--terrain`, E4's `--probe-show`, G3's `--tree-proxies`,
     /// J7b's `--far-proxies`, N4b's `--effect-sheets`, N5's `--effect-terms`, N8b's `--stateless`, V2's
-    /// `--fog-volumes`, W7's `--ripples`, N10's `--effects-heavy` and N6's `--vfx-ribbons`) sets its one switch in a
-    /// dev build, the default is the shipping pixel, and a build without `dev` refuses them all.
+    /// `--fog-volumes`, W7's `--ripples`, N10's `--effects-heavy`, N6's `--vfx-ribbons` and H3b's `--river-flow`)
+    /// sets its one switch in a dev build, the default is the shipping pixel, and a build without `dev` refuses them
+    /// all.
     #[test]
     fn each_measure_flag_sets_its_one_switch_in_dev_builds_alone() {
-        let flags: [&[&str]; 36] = [
+        let flags: [&[&str]; 37] = [
             &["--measure-no-rim"],
             &["--measure-no-local-lights"],
             &["--measure-light-cap", "8"],
@@ -6354,6 +6372,7 @@ mod tests {
             &["--ripples", "off"],
             &["--effects-heavy", "on", "--capture", "x.png", "--replay", "a.sreplay", "--cues"],
             &["--vfx-ribbons", "on", "--capture", "x.png", "--replay", "a.sreplay", "--cues"],
+            &["--river-flow", "off"],
         ];
         let (plain, _) = parse(&[]).expect("no flags");
         assert!(
@@ -6383,6 +6402,7 @@ mod tests {
                 && !plain.ripples_off
                 && !plain.effects_heavy
                 && !plain.vfx_ribbons
+                && !plain.river_still
         );
         assert!(
             plain.render_settings_quietly(RenderSettings::default()).probe_cell_classes,
@@ -6422,7 +6442,8 @@ mod tests {
                 + usize::from(options.fog_volumes.is_some())
                 + usize::from(options.ripples_off)
                 + usize::from(options.effects_heavy)
-                + usize::from(options.vfx_ribbons);
+                + usize::from(options.vfx_ribbons)
+                + usize::from(options.river_still);
             // The terms are laid on the sheets' map, which their flag needs.
             assert_eq!(on, 1 + usize::from(options.effect_terms), "{flag:?} sets one thing");
         }

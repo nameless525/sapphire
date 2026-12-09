@@ -5698,8 +5698,9 @@ fn check_encounter_in(
     let encounter = encounter::read(&bytes)
         .map_err(|error| CookError::Encounter { path: source.clone(), source: Box::new(error) })?;
     // The encounter reads the zone's triggers and spawners, never its ground: a zone on terrain (M6 W13a) is
-    // held with its field left out, which only its cook makes.
-    let simulation = ZoneDocument { terrain: None, ..document.clone() }.simulation();
+    // held with its field left out, which only its cook makes, and its kinds of ground with it (M6 W13c), since
+    // a `surfaces` naming the terrain's kind or its layers' is refused on a zone without terrain.
+    let simulation = ZoneDocument { terrain: None, surfaces: None, ..document.clone() }.simulation();
     let simulation = simulation.map_err(|error| zone_error(path)(error.into()))?;
     encounter.check_in(&simulation).map_err(|error| {
         let problem = format!("{}: {error}", source.display());

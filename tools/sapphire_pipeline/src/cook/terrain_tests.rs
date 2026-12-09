@@ -460,14 +460,17 @@ fn a_zones_surfaces_name_a_kind_for_a_terrain_layer_by_its_name() {
 
 /// A zone on terrain lists an encounter as any zone does (M6 W13a, the nature zone's): the cook holds the
 /// encounter to the zone's triggers and spawners with its field left out, which only the cook makes, and still
-/// refuses one that doesn't fit.
+/// refuses one that doesn't fit. Its kinds of ground, a layer's among them, are left out with the field (M6 W13c,
+/// the nature zone's): they name the terrain, which a zone without its field hasn't got.
 #[test]
 fn a_zone_on_terrain_holds_its_encounter_to_its_triggers_and_spawners() {
     const YARD: AssetId = AssetId::from_bytes([0x72; 16]);
     let zone = format!(
         r##"spawners: [(name: "gate", position: (1.0, 0.0, 1.0), yaw_degrees: 0.0, spawns: "warrior")],
             triggers: [(name: "yard", position: (0.0, 0.0, 0.0), volume: Sphere(radius: 2.0), event: "in_the_yard")],
-            encounters: ["{YARD}"],"##
+            encounters: ["{YARD}"],
+            surfaces: Some((kinds: [(name: "stone"), (name: "grass")], terrain: Some("grass"),
+                layers: [(layer: "rock", surface: "stone")])),"##
     );
     let encounter = |tree: &Tree, event: &str| {
         let text = format!(

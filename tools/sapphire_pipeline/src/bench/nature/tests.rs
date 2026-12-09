@@ -63,7 +63,9 @@ fn the_zones_simulation_is_the_codes() {
     let field = code.terrain.clone().expect("the code's zone stands on terrain");
     for preset in [Preset::Ci, Preset::Budget] {
         let (sources, zone) = generated(preset);
-        let mut document = ZoneDocument { terrain: None, ..zone.clone() }.simulation().unwrap();
+        // The terrain's field is the cook's, and the surfaces (presentation) name its layers, so both go.
+        let mut document =
+            ZoneDocument { terrain: None, surfaces: None, ..zone.clone() }.simulation().unwrap();
         let cooked = cooked_field(&sources, &zone);
         assert!(cooked == field, "{preset}: the cook's field isn't the code's");
         document.terrain = Some(cooked);
@@ -191,8 +193,23 @@ fn the_named_areas_are_reserved() {
     let (pond, _) = simulation::POND;
     assert!(nature.areas[4].contains(pond));
     let (_, zone) = generated(Preset::Ci);
-    // And the river's rock above its fall (M6 H3b), the last.
-    assert_eq!(zone.placements.len(), nature.areas.len() + 1, "a marker an area and the rock's");
+    let placed = |prefab: &str| {
+        let id = asset_id(PART, prefab);
+        zone.placements.iter().filter(move |placement| placement.prefab == id)
+    };
+    // A marker an area but the cave's, whose mound has the cave (M6 V3), and the river's rock above its fall, the
+    // same stone block (M6 H3b).
+    assert_eq!(
+        placed(MARKER_PREFAB).count(),
+        nature.areas.len(),
+        "a marker an area but the cave's, and the rock's"
+    );
+    assert_eq!(placed(CAVE_PREFAB).count(), 1);
+    // And the pit's lining under the terrain's cut (M6 W13c), in the cave's area.
+    let lining: Vec<_> = placed(PIT_PREFAB).collect();
+    assert_eq!(lining.len(), 1);
+    assert!(nature.areas[2].contains([lining[0].at[0], lining[0].at[2]]));
+    assert_eq!(zone.placements.len(), nature.areas.len() + 2, "the areas', the rock's and the lining's");
 }
 
 /// What each preset scatters: the budget's denser than `ci`'s, every tree one of the trees part's models, and
@@ -368,6 +385,8 @@ fn a_wrong_document_is_an_error() {
     assert!(check(&no_probe, scale).is_err(), "the lake reflects no probe");
     assert!(check(&nature, NatureScale { texture_size: 300, ..scale }).is_err(), "not a power of two");
     assert!(check(&nature, NatureScale { grass_spacing: 0.0, ..scale }).is_err(), "no spacing");
+    assert!(check(&nature, NatureScale { tile_quads: 16, ..scale }).is_ok());
+    assert!(check(&nature, NatureScale { tile_quads: 12, ..scale }).is_err(), "quads not whole metres");
 }
 
 /// The zone's day and weather states are copies, so a part reads only its folder: each holds its source's
@@ -464,8 +483,12 @@ fn the_cave_holds_its_dark_and_its_torches() {
     let prefabs: Vec<AssetId> = zone.placements.iter().map(|placement| placement.prefab).collect();
     let at = nature.areas.iter().position(|area| area.name == CAVE).unwrap();
     assert_eq!(prefabs[at], asset_id(PART, CAVE_PREFAB));
+    // The areas' own placements come first; the river's rock and the pit's lining (M6 W13c) follow them.
     assert!(
-        prefabs.iter().enumerate().all(|(n, &prefab)| n == at || prefab == asset_id(PART, MARKER_PREFAB))
+        prefabs[..nature.areas.len()]
+            .iter()
+            .enumerate()
+            .all(|(n, &prefab)| n == at || prefab == asset_id(PART, MARKER_PREFAB))
     );
     assert!(sources.contains_key(CAVE_PREFAB));
     let [dark] = zone.fog_volumes.iter().filter(|volume| volume.darkness > 0.0).collect::<Vec<_>>()[..]
@@ -490,4 +513,166 @@ fn the_cave_holds_its_dark_and_its_torches() {
         (last[0] - dark.position[0]).abs() < 14.0 && (last[2] - dark.position[2]).abs() < 8.0,
         "and ends in"
     );
+}
+
+/// M6 W13c: the zone names a kind of ground for every layer of its terrain, among its kinds, and each layer is
+/// the ground somewhere in its tiles, so a foot hears each kind on its own ground (`sapphire_cues`' step cue:
+/// stone and grass by name, sand and snow its default); its terrain's field has the pit's cut, and only it.
+#[test]
+fn the_zone_names_a_kind_for_each_layer_its_ground_draws() {
+    let (sources, zone) = generated(Preset::Ci);
+    let surfaces = zone.surfaces.as_ref().expect("the zone names its surfaces");
+    let by_id: BTreeMap<AssetId, &Source> =
+        sources.values().map(|source| (asset_id(PART, &source.path), source)).collect();
+    let text = std::str::from_utf8(&by_id[&zone.terrain.expect("terrain")].bytes).unwrap();
+    let document = TerrainDocument::from_ron(text).unwrap();
+    let table = TerrainLayersDocument::from_ron(std::str::from_utf8(&by_id[&document.layers].bytes).unwrap())
+        .unwrap();
+    let kinds: Vec<&str> = surfaces.kinds.iter().map(|kind| kind.name.as_str()).collect();
+    let named: BTreeMap<&str, &str> =
+        surfaces.layers.iter().map(|row| (row.layer.as_str(), row.surface.as_str())).collect();
+    let mut ground = vec![0u32; table.layers.len()];
+    for (_, id) in document.tiles_by_cell() {
+        let tile = TileFile::read(&by_id[&id].bytes).unwrap();
+        for j in 0..tile.side {
+            for i in 0..tile.side {
+                ground[usize::from(tile.control(i, j).base)] += 1;
+            }
+        }
+    }
+    for (layer, samples) in table.layers.iter().zip(&ground) {
+        let kind = named.get(layer.name.as_str()).unwrap_or_else(|| panic!("no kind for `{}`", layer.name));
+        assert!(kinds.contains(kind), "`{}`'s kind `{kind}` isn't the zone's", layer.name);
+        assert!(*samples > 0, "`{}` is nowhere the ground", layer.name);
+    }
+    assert_eq!(named.len(), table.layers.len(), "a row names a layer the table lacks");
+    assert_eq!((named["meadow"], named["rock"]), ("grass", "stone"));
+
+    let field = cooked_field(&sources, &zone);
+    let holes: u32 = field.cells.iter().flat_map(|cell| &cell.holes).map(|word| word.count_ones()).sum();
+    assert_eq!(holes, 64, "the pit's 8 m square, and nothing else");
+}
+
+/// M6 W13c: the cut quads' mix is exact at its ends, so the bit-identity check below has power: the plain
+/// `a + (b - a) * t` gives 0.099999905 for the first.
+#[test]
+fn the_cut_quads_lerp_is_exact_at_its_ends() {
+    assert_eq!(lerp(3.0, 0.1, 1.0), 0.1);
+    assert_eq!(lerp(0.1, 3.0, 0.0), 0.1);
+    assert_eq!(lerp(-2.5, 0.75, 1.0), 0.75);
+}
+
+/// M6 W13c: the pit's cell mesh, the stand-in drawn where terrain isn't, leaves out the field's cut squares and
+/// only them, on either preset's quads, so no body falls through ground it can see; and its rim is the field's
+/// own heights, the lining's ground (each block topped `PIT_LIP` over the higher of its ends), so the lining
+/// meets the stand-in's edge with no slit under it. Its rim is drawn a sample at a time, every edge along it a
+/// metre long, and the mesh has no T-junction: no sample lies inside a triangle's edge, and the tile's own edges
+/// hold only its quads' corners, which its neighbours' whole quads share; and every copy of a sample is the same
+/// position to the bit.
+#[test]
+fn the_pits_cell_mesh_leaves_the_cut_out() {
+    let middle = [608.0, 544.0];
+    for quads in [8, 16] {
+        let geometry = Land.tile_geometry(middle, 64.0, quads);
+        let mut area = 0.0;
+        for &[a, b, c] in geometry.indices.as_chunks::<3>().0 {
+            let [a, b, c] = [a, b, c].map(|at| geometry.positions[at as usize]);
+            let centroid = [middle[0] + (a[0] + b[0] + c[0]) / 3.0, middle[1] + (a[2] + b[2] + c[2]) / 3.0];
+            assert!(
+                !land::PIT.cuts(centroid.map(f32::floor)),
+                "{quads}: a triangle over the cut at {centroid:?}"
+            );
+            area += ((b[0] - a[0]) * (c[2] - a[2]) - (c[0] - a[0]) * (b[2] - a[2])).abs() * 0.5;
+        }
+        assert!((area - (64.0 * 64.0 - 64.0)).abs() < 0.01, "{quads}: {area} m² drawn");
+        let pit = land::PIT;
+        let rim = |at: [f32; 2]| {
+            (at[0] == pit.min[0] || at[0] == pit.max[0]) && (pit.min[1]..=pit.max[1]).contains(&at[1])
+                || (at[1] == pit.min[1] || at[1] == pit.max[1]) && (pit.min[0]..=pit.max[0]).contains(&at[0])
+        };
+        let mut seen = std::collections::BTreeSet::new();
+        for &at in &geometry.indices {
+            let [x, y, z] = geometry.positions[at as usize];
+            let place = [middle[0] + x, middle[1] + z];
+            if rim(place) {
+                let ground = land::Pit::ground(place);
+                assert!(
+                    (y - ground).abs() < 1e-4,
+                    "{quads}: the rim at {place:?} is {y}, the field's {ground}"
+                );
+                seen.insert(place.map(|axis| axis as i32));
+            }
+        }
+        assert_eq!(seen.len(), 32, "{quads}: every sample of the rim is drawn");
+
+        // Each edge along the rim is one sample long: no coarse edge runs beside the rim's samples.
+        let place = |at: u32| {
+            let [x, _, z] = geometry.positions[at as usize];
+            [middle[0] + x, middle[1] + z]
+        };
+        let triangles = geometry.indices.as_chunks::<3>().0;
+        let edges: Vec<[u32; 2]> = triangles.iter().flat_map(|&[a, b, c]| [[a, b], [b, c], [c, a]]).collect();
+        let mut along = 0;
+        for &[a, b] in &edges {
+            let [p, q] = [place(a), place(b)];
+            let side = |axis: usize, at: f32| p[axis] == at && q[axis] == at;
+            if rim(p)
+                && rim(q)
+                && (side(0, pit.min[0]) || side(0, pit.max[0]) || side(1, pit.min[1]) || side(1, pit.max[1]))
+            {
+                let length = (q[0] - p[0]).hypot(q[1] - p[1]);
+                assert!(
+                    (length - SPACING).abs() < 1e-4,
+                    "{quads}: an edge of {length} m along the rim at {p:?}"
+                );
+                along += 1;
+            }
+        }
+        assert!(along >= 32, "{quads}: {along} edges along the rim");
+
+        // No T-junction: no drawn sample lies inside an edge, and the tile's edges hold only its quads' corners.
+        let mut drawn: Vec<u32> = geometry.indices.clone();
+        drawn.sort_unstable();
+        drawn.dedup();
+        // Every copy of a drawn sample, a cut quad's and its neighbour's, a fan's corner and a whole quad's, is the
+        // same position to the bit: the surface is mixed exactly at its corners and edges.
+        let mut copies = BTreeMap::new();
+        for &at in &drawn {
+            let position = geometry.positions[at as usize];
+            let first = *copies.entry([position[0], position[2]].map(f32::to_bits)).or_insert(position);
+            assert_eq!(
+                first.map(f32::to_bits),
+                position.map(f32::to_bits),
+                "{quads}: two copies of the sample at {:?} differ",
+                place(at)
+            );
+        }
+        let step = 64.0 / quads as f32;
+        for &at in &drawn {
+            let [x, _, z] = geometry.positions[at as usize];
+            if x.abs() == 32.0 || z.abs() == 32.0 {
+                let corner = |axis: f32| ((axis + 32.0) / step).fract() == 0.0;
+                assert!(
+                    corner(x) && corner(z),
+                    "{quads}: a sample at {:?} inside the tile's edge",
+                    place(at)
+                );
+            }
+        }
+        for &[a, b] in &edges {
+            let [p, q] = [place(a), place(b)].map(|at| at.map(f64::from));
+            let along = [q[0] - p[0], q[1] - p[1]];
+            let length = along[0] * along[0] + along[1] * along[1];
+            for &at in &drawn {
+                let v = place(at).map(f64::from);
+                let to = [v[0] - p[0], v[1] - p[1]];
+                let cross = along[0] * to[1] - along[1] * to[0];
+                let dot = along[0] * to[0] + along[1] * to[1];
+                assert!(
+                    cross.abs() > 1e-6 || dot <= 1e-6 || dot >= length - 1e-6,
+                    "{quads}: the sample at {v:?} lies inside the edge from {p:?} to {q:?}"
+                );
+            }
+        }
+    }
 }

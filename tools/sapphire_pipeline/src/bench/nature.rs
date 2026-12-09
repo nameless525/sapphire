@@ -26,7 +26,11 @@
 //!   `ground/nature.terrainlayers.ron` blended across the areas' edges (W13b), the grounds' colour and normal
 //!   maps, its tint a broad macro tint (W13b), and its look `ground/nature.ground.material.ron` (W13b: the
 //!   family's defaults, rock over the steep slopes). The zone names it, so it collides, navigates and draws as
-//!   W12 and W13 have it, and the water's beds read it.
+//!   W12 and W13 have it, and the water's beds read it. Its one hole (W13c, `land::PIT`) is a cut at the cave
+//!   mound's west foot into a pit the simulation's colliders floor and wall, lined with rock blocks
+//!   (`prefabs/pit.assembly.ron`) merged into its cell.
+//! - **Kinds of ground** (`surfaces`, W13c): the footsteps' kinds a layer of the terrain and the clearing's
+//!   ground, presentation alone.
 //! - **Cell meshes** of the same land (`terrain/tile_<x>_<z>.glb`, an instance each, `tile_quads` a side): what
 //!   the probe grid bakes against, and the ground the terrain's drawing is measured against. Each draws the
 //!   ground of the area its middle stands in.
@@ -59,8 +63,9 @@
 //! - **Walks** (`walks`): rails a zone walk follows (`--zone-walk <name>`), each point at the terrain's height:
 //!   `walk` along the river and the lake to the clearing, `forest` into the forest block, `overlook` standing
 //!   over it, `edge` along its east edge where the meadow meets its floor (W13b), `coast` along the shore,
-//!   `coast_dive` down the beach, `valley` down into the valley's mist and out across its floor (M6 V2) and `cave` up the mound and through the tunnel into the cave's chamber
-//!   (M6 V3).
+//!   `coast_dive` down the beach, `valley` down into the valley's mist and out across its floor (M6 V2), `cave`
+//!   up the mound and through the tunnel into the cave's chamber (M6 V3) and `pit` along the cave mound's foot to
+//!   the cut (W13c).
 //!
 //! # Presets
 //!
@@ -98,7 +103,7 @@ use sapphire_zone::terrain::{
 use sapphire_zone::water::WaterBody;
 use sapphire_zone::weather::ZoneWeatherPlan;
 use sapphire_zone::{EffectPlacement, LightBeam};
-use sapphire_zone::{ReflectionProbe, ZoneFog, ZoneFogVolume, ZoneShape, ZoneWind};
+use sapphire_zone::{ReflectionProbe, ZoneFog, ZoneFogVolume, ZoneShape, ZoneSurfaces, ZoneWind};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -199,6 +204,11 @@ pub struct BenchNature {
     pub probe_grid: NatureGrid,
     /// The zone's reflection probes; every water body's (`lake`, `river`, `frozen_pond`) among them.
     pub reflections: Vec<ReflectionProbe>,
+    /// The kinds of ground its footsteps hear (M6 W13c), written into the zone as they are: each terrain layer's by
+    /// its ground's stem (the layer's name in the table), and the clearing's collided ground's. Presentation alone,
+    /// so no digest reads it; optional, so a document naming none reads as it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surfaces: Option<ZoneSurfaces>,
     pub presets: Presets<NatureScale>,
 }
 
@@ -487,6 +497,17 @@ pub fn generate(dir: &Path, preset: Preset, _cook: Cook) -> Result<Vec<Source>, 
     // The river's rock (M6 H3b), drawn as the same stone block over its collider: its foot under the surface.
     let [x, y, z] = simulation::RIVER_ROCK;
     placements.push(placed(MARKER_PREFAB, [x, y - simulation::RIVER_ROCK_HALF[1], z]));
+    // The pit under the terrain's cut at the cave mound's foot (M6 W13c), lined with rock, merged into its cell.
+    sources.push(Source::uncooked(
+        PIT_PREFAB,
+        pit_prefab(),
+        ImportSettings::Assembly(MeshSettings {
+            materials: BTreeMap::from([("stone".to_owned(), ground(SLOPE_GROUND)?)]),
+            ..MeshSettings::default()
+        }),
+    ));
+    let pit = land::PIT.middle();
+    placements.push(placed(PIT_PREFAB, [pit[0], 0.0, pit[1]]));
 
     // The simulation half, as `sapphire_synthetic_zone::nature` builds it, and the look.
     let encounter = asset_id(PART, ENCOUNTER);
@@ -563,7 +584,7 @@ pub fn generate(dir: &Path, preset: Preset, _cook: Cook) -> Result<Vec<Source>, 
                 ZoneFogVolume { position: [x, land.height([x, z]) + lift, z], ..volume.clone() }
             })
             .collect(),
-        surfaces: None,
+        surfaces: nature.surfaces.clone(),
         anchors: Vec::new(),
         sounds: None,
         effects: placed_effects(&nature, &land),
@@ -684,6 +705,10 @@ fn check(nature: &BenchNature, scale: NatureScale) -> Result<(), String> {
     if !(1..=64).contains(&tile_quads) {
         return Err("`tile_quads` is 1 to 64".to_owned());
     }
+    // A cell mesh's cut is drawn a sample at a time (M6 W13c), so its quads are whole samples.
+    if (nature.cell_size / tile_quads as f32 / SPACING).fract() != 0.0 {
+        return Err(format!("`tile_quads` divides a {} m cell into whole metres", nature.cell_size));
+    }
     if [probe_spacing.desktop, probe_spacing.mobile].iter().any(|spacing| !(1.0..=32.0).contains(spacing)) {
         return Err("`probe_spacing` is 1 to 32 m".to_owned());
     }
@@ -753,6 +778,11 @@ impl Land {
     /// The tile about `middle`, `size` metres on a side in `quads` quads each way, as a GLB in the tile's space:
     /// UVs in metres over four, so its ground tiles every 4 m across tile edges.
     fn tile(&self, middle: [f32; 2], size: f32, quads: u32) -> Vec<u8> {
+        glb("tile", &[(GROUND_SLOT, &self.tile_geometry(middle, size, quads))])
+    }
+
+    /// [`Self::tile`]'s geometry, the cut's squares left out (M6 W13c).
+    fn tile_geometry(&self, middle: [f32; 2], size: f32, quads: u32) -> Geometry {
         let step = size / quads as f32;
         let mut geometry = Geometry::default();
         for j in 0..=quads {
@@ -768,11 +798,17 @@ impl Land {
         for j in 0..quads {
             for i in 0..quads {
                 let at = j * row + i;
-                // Counter-clockwise seen from above.
-                geometry.indices.extend([at, at + row, at + 1, at + 1, at + row, at + row + 1]);
+                let corner =
+                    [middle[0] + i as f32 * step - size * 0.5, middle[1] + j as f32 * step - size * 0.5];
+                if meets_pit(corner, step) {
+                    cut_quad(&mut geometry, [at, at + 1, at + row, at + row + 1], corner, step);
+                } else {
+                    // Counter-clockwise seen from above.
+                    geometry.indices.extend([at, at + row, at + 1, at + 1, at + row, at + row + 1]);
+                }
             }
         }
-        glb("tile", &[(GROUND_SLOT, &geometry)])
+        geometry
     }
 
     /// A rail through `points`, laid every [`WALK_STEP`] metres or less, each point at the terrain's height.
@@ -844,6 +880,123 @@ fn walk_lamps(nature: &BenchNature, land: &Land) -> Vec<Light> {
         next -= length;
     }
     lamps
+}
+
+/// Whether the quad `step` metres a side from `corner` (`(x, z)`, its −X −Z) meets the terrain's cut
+/// ([`land::PIT`]), over it or along its rim, even at a corner: each quad holding a sample of the rim is cut.
+fn meets_pit(corner: [f32; 2], step: f32) -> bool {
+    let pit = land::PIT;
+    corner[0] <= pit.max[0]
+        && pit.min[0] <= corner[0] + step
+        && corner[1] <= pit.max[1]
+        && pit.min[1] <= corner[1] + step
+}
+
+/// Whether `at` is on the cut or its rim: a sample the field's cut squares share.
+fn on_pit(at: [f32; 2]) -> bool {
+    let pit = land::PIT;
+    (pit.min[0]..=pit.max[0]).contains(&at[0]) && (pit.min[1]..=pit.max[1]).contains(&at[1])
+}
+
+/// A cell mesh's quad meeting the cut (M6 W13c), whose corners are `corners` (−X −Z, +X −Z, −X +Z, +X +Z) and
+/// whose −X −Z is at `corner`, `step` metres a side, a whole number of samples ([`check`]): drawn as squares a
+/// sample apart ([`SPACING`]) on the quad's bilinear surface between its corners, with the field's cut squares
+/// left out. The rim's samples take the field's own heights ([`land::Pit::ground`]), the lining's ground, so the
+/// lining meets the stand-in's edge; a quad sharing them is cut too ([`meets_pit`]), so both sides of an edge
+/// along the rim agree, and the surface is mixed exactly at its corners and edges, so two cut quads' copies of
+/// a sample on their shared edge are the same bits. A side against a whole quad keeps no sample inside it: its
+/// strip of squares is fanned to the side's two corners ([`fan_strip`]), so the whole quad's edge has no
+/// T-junction on it.
+fn cut_quad(geometry: &mut Geometry, corners: [u32; 4], corner: [f32; 2], step: f32) {
+    let squares = (step / SPACING).round().max(1.0) as u32;
+    let row = squares + 1;
+    let first = geometry.positions.len() as u32;
+    let [a, b, c, d] = corners.map(|index| index as usize);
+    let mix = |values: [[f32; 3]; 4], u: f32, v: f32| {
+        std::array::from_fn::<f32, 3, _>(|axis| {
+            lerp(lerp(values[0][axis], values[1][axis], u), lerp(values[2][axis], values[3][axis], u), v)
+        })
+    };
+    let positions = [a, b, c, d].map(|at| geometry.positions[at]);
+    let normals = [a, b, c, d].map(|at| geometry.normals[at]);
+    let uvs = [a, b, c, d].map(|at| geometry.uvs[at]);
+    for j in 0..=squares {
+        for i in 0..=squares {
+            let (u, v) = (i as f32 / squares as f32, j as f32 / squares as f32);
+            let mut position = mix(positions, u, v);
+            let place = [corner[0] + i as f32 * SPACING, corner[1] + j as f32 * SPACING];
+            if on_pit(place) {
+                position[1] = land::Pit::ground(place);
+            }
+            geometry.positions.push(position);
+            let normal = mix(normals, u, v);
+            let length = normal.iter().map(|axis| axis * axis).sum::<f32>().sqrt().max(f32::EPSILON);
+            geometry.normals.push(normal.map(|axis| axis / length));
+            let [x, _, z] = mix(uvs.map(|[x, z]| [x, 0.0, z]), u, v);
+            geometry.uvs.push([x, z]);
+        }
+    }
+    // The sides against a whole quad, −X, +X, −Z and +Z, if they have samples inside them: never along the rim,
+    // whose quads are all cut, and with no cut square in their strip, since the cut and its rim are whole metres.
+    let whole = [[-step, 0.0], [step, 0.0], [0.0, -step], [0.0, step]]
+        .map(|[x, z]| squares > 1 && !meets_pit([corner[0] + x, corner[1] + z], step));
+    let [west, east, north, south] = whole.map(u32::from);
+    let sample = |i: u32, j: u32| first + j * row + i;
+    for j in north..squares - south {
+        for i in west..squares - east {
+            let place = [corner[0] + i as f32 * SPACING, corner[1] + j as f32 * SPACING];
+            if land::PIT.cuts(place) {
+                continue;
+            }
+            let at = sample(i, j);
+            geometry.indices.extend([at, at + row, at + 1, at + 1, at + row, at + row + 1]);
+        }
+    }
+    let last = squares;
+    if whole[0] {
+        let inner: Vec<u32> = (north..=last - south).map(|j| sample(1, j)).collect();
+        fan_strip(geometry, [sample(0, 0), sample(0, last)], &inner);
+    }
+    if whole[1] {
+        let inner: Vec<u32> = (north..=last - south).map(|j| sample(last - 1, j)).collect();
+        fan_strip(geometry, [sample(last, 0), sample(last, last)], &inner);
+    }
+    if whole[2] {
+        let inner: Vec<u32> = (west..=last - east).map(|i| sample(i, 1)).collect();
+        fan_strip(geometry, [sample(0, 0), sample(last, 0)], &inner);
+    }
+    if whole[3] {
+        let inner: Vec<u32> = (west..=last - east).map(|i| sample(i, last - 1)).collect();
+        fan_strip(geometry, [sample(0, last), sample(last, last)], &inner);
+    }
+}
+
+/// `a` to `b` by `t`, as `a * (1 - t) + b * t`: `a` at 0 and `b` at 1 to the bit, so a cut quad's corners and edges
+/// are its neighbours' samples exactly (M6 W13c). `a + (b - a) * t` isn't: `lerp(3.0, 0.1, 1.0)` comes to
+/// 0.099999905 that way.
+fn lerp(a: f32, b: f32, t: f32) -> f32 {
+    a * (1.0 - t) + b * t
+}
+
+/// A strip of a cut quad's squares along a side against a whole quad (M6 W13c), drawn from the side's two
+/// corners, `outer`, to the samples a square in, `inner`, in the same order, so the side has no sample inside
+/// it: the first half fans from the first corner, the second from the second, and one triangle joins them.
+/// Where the next side is fanned too, `inner` starts or ends a square in from it, and the two strips meet on
+/// the corner square's diagonal.
+fn fan_strip(geometry: &mut Geometry, outer: [u32; 2], inner: &[u32]) {
+    let middle = (inner.len() - 1) / 2;
+    for pair in 0..inner.len() - 1 {
+        let hub = if pair < middle { outer[0] } else { outer[1] };
+        push_triangle(geometry, [hub, inner[pair], inner[pair + 1]]);
+    }
+    push_triangle(geometry, [outer[0], outer[1], inner[middle]]);
+}
+
+/// A triangle of `geometry`'s, wound counter-clockwise seen from above as the cell mesh's squares are.
+fn push_triangle(geometry: &mut Geometry, [a, b, c]: [u32; 3]) {
+    let [p, q, r] = [a, b, c].map(|at| geometry.positions[at as usize]);
+    let turn = (q[0] - p[0]) * (r[2] - p[2]) - (q[2] - p[2]) * (r[0] - p[0]);
+    geometry.indices.extend(if turn < 0.0 { [a, b, c] } else { [a, c, b] });
 }
 
 /// The zone's probe grid: its box from the document over the walks' ground, seeing every terrain tile and tree
@@ -944,8 +1097,10 @@ fn terrain_sources(
                 let base = layer(ground);
                 let (overlay, blend) =
                     edge_blend(nature, at, ground).map_or((0, 0), |(other, blend)| (layer(other), blend));
+                // The land's holes stay (M6 W13c): they're the simulation's.
+                let land = tile.control(i, j);
                 let index = tile.index_of(i, j);
-                tile.control[index] = Control { base, overlay, blend, ..Control::default() }.pack();
+                tile.control[index] = Control { base, overlay, blend, ..land }.pack();
                 tile.tint[index] = macro_tint(at);
                 // The forest's grass grows on its block whole (M6 W15a), as its layer's outline says off the
                 // terrain: a full cover of its one layer there, bare everywhere else.
@@ -1361,6 +1516,67 @@ fn marker_prefab() -> Vec<u8> {
 "
     .as_bytes()
     .to_vec()
+}
+
+/// The pit's lining (M6 W13c): rock blocks under the terrain's cut ([`land::PIT`]), which its cell merges.
+const PIT_PREFAB: &str = "prefabs/pit.assembly.ron";
+
+/// How thick the pit's lining is, in metres: the colliders' walls' (`sapphire_synthetic_zone::nature`'s).
+const PIT_LINING: f32 = 0.5;
+
+/// How far a lining block stands over the higher of the ground at its ends, in metres: a lip of rock at the rim,
+/// so the cut's edge never shows a gap down the side of the pit.
+const PIT_LIP: f32 = 0.15;
+
+/// The pit's lining as an assembly about the pit's middle, its heights the world's: its floor, a block under the
+/// cut at the floor's height, and along each edge of the cut a block a metre, outside the cut, from under the floor
+/// to a lip over the ground at the block's higher end, each drawing the rock ground in one slot. The cut's edge in
+/// the terrain is the squares' edge, so each block's inner face is the pit's wall.
+fn pit_prefab() -> Vec<u8> {
+    let pit = land::PIT;
+    let ([x0, z0], [x1, z1], floor) = (pit.min, pit.max, pit.floor());
+    let [mx, mz] = pit.middle();
+    let mut blocks = vec![([x0, floor - PIT_LINING, z0], [x1, floor, z1])];
+    let bottom = floor - PIT_LINING;
+    let top = |a: [f32; 2], b: [f32; 2]| land::Pit::ground(a).max(land::Pit::ground(b)) + PIT_LIP;
+    for x in (x0 as i32)..(x1 as i32) {
+        let (x, next) = (x as f32, x as f32 + 1.0);
+        blocks.push(([x, bottom, z0 - PIT_LINING], [next, top([x, z0], [next, z0]), z0]));
+        blocks.push(([x, bottom, z1], [next, top([x, z1], [next, z1]), z1 + PIT_LINING]));
+    }
+    for z in (z0 as i32)..(z1 as i32) {
+        let (z, next) = (z as f32, z as f32 + 1.0);
+        blocks.push(([x0 - PIT_LINING, bottom, z], [x0, top([x0, z], [x0, next]), next]));
+        blocks.push(([x1, bottom, z], [x1 + PIT_LINING, top([x1, z], [x1, next]), next]));
+    }
+    let place: Vec<String> = blocks
+        .iter()
+        .map(|(min, max)| {
+            let scale = [0, 1, 2].map(|axis| max[axis] - min[axis]);
+            let at = [(min[0] + max[0]) * 0.5 - mx, (min[1] + max[1]) * 0.5, (min[2] + max[2]) * 0.5 - mz];
+            format!(
+                "            (piece: \"#box\", scale: ({:?}, {:?}, {:?}), at: ({:?}, {:?}, {:?}), slot: Some(\"stone\")),\n",
+                scale[0], scale[1], scale[2], at[0], at[1], at[2]
+            )
+        })
+        .collect();
+    format!(
+        "// The nature zone's pit's lining, generated by the benchmark's nature zone (`sapphire_pipeline::bench::nature`).
+(
+    type: \"sapphire::pipeline::Assembly\",
+    version: 1,
+    data: (
+        kits: {{}},
+        slots: [(name: \"stone\", tile: (2.0, 2.0))],
+        surfaces: [],
+        place: [
+{}        ],
+    ),
+)
+",
+        place.concat()
+    )
+    .into_bytes()
 }
 
 /// A GLB of one mesh, a primitive a slot.

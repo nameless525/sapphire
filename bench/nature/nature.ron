@@ -88,6 +88,9 @@
             // On the river's east bank below its fall (M6 H3b), a few steps toward it, then still: the fall, its
             // foot's foam and mist, and the rapids past the rock above it, for the falls' goldens.
             (name: "falls", points: [(247.0, -420.0), (245.1, -420.6)]),
+            // North (−Z) along the cave mound's west foot, across its slope, to 3 m south of the cut there, looking
+            // over the cut into its pit (M6 W13c); the rail ends there, and the view holds.
+            (name: "pit", points: [(584.0, 540.0), (584.0, 527.0)], corridor: false),
             // Along the coast, north to south, and down the beach to the east.
             (name: "coast", points: [(900.0, -560.0), (900.0, 560.0)]),
             (name: "coast_dive", points: [(850.0, 0.0), (1010.0, 0.0)]),
@@ -163,6 +166,19 @@
             (name: "clearing", position: (320.0, 1.6, 320.0), parallax: (min: (272.0, -1.0, 272.0), max: (368.0, 14.0, 368.0))),
             (name: "meadow", position: (340.0, 4.0, 40.0), parallax: (min: (280.0, -4.0, -40.0), max: (420.0, 16.0, 120.0))),
         ],
+        // The kinds of ground footsteps hear (M6 W13c): each terrain layer's, by its ground, and the clearing's ground's.
+        // The step cue plays stone and grass; sand and snow play its default until they have sounds of their own.
+        surfaces: Some((
+            kinds: [(name: "grass"), (name: "stone"), (name: "sand"), (name: "snow")],
+            colliders: [(collider: "clearing_ground", surface: "grass")],
+            layers: [
+                (layer: "meadow", surface: "grass"),
+                (layer: "forest_floor", surface: "grass"),
+                (layer: "sand", surface: "sand"),
+                (layer: "rock", surface: "stone"),
+                (layer: "snow", surface: "snow"),
+            ],
+        )),
         presets: (
             // Small: the route end to end, its trees and grass sparse, its tiles and probe bricks coarse.
             ci: (

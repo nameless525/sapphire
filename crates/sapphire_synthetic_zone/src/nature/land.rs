@@ -1,6 +1,10 @@
 //! The nature zone's land (M6 W13a): its height anywhere, from the hills, the named areas' shapes, the water's
 //! beds and the clearing, and the terrain a cell that stands it in the zone, which the simulation collides with.
 //!
+//! The land holds one hole (M6 W13c): [`PIT`], a cut at the foot of the cave's mound into a short pit, which the
+//! zone's colliders floor and wall ([`super::colliders`]) and the generator lines with rock, so the cut reads as a
+//! cave's mouth and never as a view into the void.
+//!
 //! The land was the generator's while it was only drawn (M6 W1). Since the zone stands on terrain, its heights
 //! are the simulation's, so they live here, compiled in with the water and the clearing: the generator writes its
 //! tiles from [`tile`], and [`terrain_field`] builds the simulation's field from the same tiles, so the cooked
@@ -14,7 +18,9 @@
 use std::sync::OnceLock;
 
 use sapphire_zone::grid::CellCoord;
-use sapphire_zone::terrain::{CellRange, Control, CookedTerrainField, HeightRange, SPACING, TileFile};
+use sapphire_zone::terrain::{
+    CellRange, Control, CookedTerrainField, HeightRange, SPACING, TileFile, metres,
+};
 use sapphire_zone::water::WaterShape;
 
 use super::{CELL_SIZE, CLEARING, FLAT_HALF, HALF_EXTENT, WATER_HEIGHT, water};
@@ -176,6 +182,70 @@ pub fn height(at: [f32; 2]) -> f32 {
     height * smoothstep(0.0, 24.0, out)
 }
 
+/// A cut in the terrain (M6 W13c): every square whose −X −Z sample lies in it, `min` to `max` `(x, z)` in whole
+/// metres, far edges left out, has no ground, and a pit [`Pit::depth`] under its lowest rim lies beneath.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pit {
+    pub min: [f32; 2],
+    pub max: [f32; 2],
+    /// From the lowest sample on its rim down to its floor, in metres.
+    pub depth: f32,
+}
+
+/// The pit at the foot of the cave's mound, on its west side where the ground starts to rise, 8 m square and 3 m
+/// under its lowest rim: inside one cell, (9, 8), clear of the mound's top half, where V3's cave can later open its
+/// chamber's floor onto it from the east.
+pub const PIT: Pit = Pit { min: [580.0, 516.0], max: [588.0, 524.0], depth: 3.0 };
+
+impl Pit {
+    /// Whether the square whose −X −Z sample is at `at` is cut.
+    #[must_use]
+    pub fn cuts(&self, at: [f32; 2]) -> bool {
+        at[0] >= self.min[0] && at[0] < self.max[0] && at[1] >= self.min[1] && at[1] < self.max[1]
+    }
+
+    /// Its middle, `(x, z)`.
+    #[must_use]
+    pub fn middle(&self) -> [f32; 2] {
+        [(self.min[0] + self.max[0]) * 0.5, (self.min[1] + self.max[1]) * 0.5]
+    }
+
+    /// The terrain's height at the sample at `at`, as its tile holds it, in metres.
+    #[must_use]
+    pub fn ground(at: [f32; 2]) -> f32 {
+        metres(quantize(height(at)), HEIGHTS.min, HEIGHTS.max)
+    }
+
+    /// The samples along each of its edges, west (−X), east, north (−Z) and south, in order along the edge: where
+    /// its walls meet the terrain.
+    #[must_use]
+    pub fn edges(&self) -> [Vec<[f32; 2]>; 4] {
+        let along = |from: f32, to: f32| {
+            let steps = ((to - from) / SPACING) as u32;
+            (0..=steps).map(move |step| from + step as f32 * SPACING)
+        };
+        let ([x0, z0], [x1, z1]) = (self.min, self.max);
+        [
+            along(z0, z1).map(|z| [x0, z]).collect(),
+            along(z0, z1).map(|z| [x1, z]).collect(),
+            along(x0, x1).map(|x| [x, z0]).collect(),
+            along(x0, x1).map(|x| [x, z1]).collect(),
+        ]
+    }
+
+    /// The lowest sample's height on its rim, in metres.
+    #[must_use]
+    pub fn rim(&self) -> f32 {
+        self.edges().iter().flatten().map(|&at| Self::ground(at)).fold(f32::MAX, f32::min)
+    }
+
+    /// Its floor's height, in metres: [`Self::depth`] under its lowest rim.
+    #[must_use]
+    pub fn floor(&self) -> f32 {
+        self.rim() - self.depth
+    }
+}
+
 /// A height in metres as a tile's 16 bits over [`HEIGHTS`], clamped to them.
 #[must_use]
 pub fn quantize(height: f32) -> u16 {
@@ -188,9 +258,9 @@ fn corner(cell: CellCoord) -> [f32; 2] {
     [cell.x as f32 * CELL_SIZE, cell.z as f32 * CELL_SIZE]
 }
 
-/// `cell`'s tile: [`height`] at each sample, quantized, and no holes. Its control map is every sample's layer 0,
-/// its tint white and its cover bare: those are the look's, which the generator writes over; the simulation
-/// reads only heights and holes. Two tiles agree on the edge they share, since each sample's height is its
+/// `cell`'s tile: [`height`] at each sample, quantized, and a hole at each square [`PIT`] cuts. Its control map is
+/// otherwise every sample's layer 0, its tint white and its cover bare: those are the look's, which the generator
+/// writes over, keeping the holes; the simulation reads only heights and holes. Two tiles agree on the edge they share, since each sample's height is its
 /// place's in the world.
 #[must_use]
 pub fn tile(cell: CellCoord) -> TileFile {
@@ -199,7 +269,12 @@ pub fn tile(cell: CellCoord) -> TileFile {
     for j in 0..TILE_SIDE {
         for i in 0..TILE_SIDE {
             let at = (j * TILE_SIDE + i) as usize;
-            tile.heights[at] = quantize(height([x + i as f32 * SPACING, z + j as f32 * SPACING]));
+            let place = [x + i as f32 * SPACING, z + j as f32 * SPACING];
+            tile.heights[at] = quantize(height(place));
+            // A square's bits are its −X −Z sample's: a tile's last row and column start none.
+            if i + 1 < TILE_SIDE && j + 1 < TILE_SIDE && PIT.cuts(place) {
+                tile.control[at] = Control { hole: true, ..Control::default() }.pack();
+            }
         }
     }
     tile
@@ -315,7 +390,7 @@ mod tests {
         }
         assert!(low > 1024 && high < u16::MAX - 1024, "{low}..{high}");
         assert_eq!(quantize(0.0), 32_768);
-        assert_eq!(sapphire_zone::terrain::metres(32_768, HEIGHTS.min, HEIGHTS.max), 0.0);
+        assert_eq!(metres(32_768, HEIGHTS.min, HEIGHTS.max), 0.0);
         let [x, z] = CLEARING;
         assert_eq!(field.height_at(x, z), Some(0.0));
         assert_eq!(field.height_at(x + FLAT_HALF - 0.5, z - FLAT_HALF + 0.5), Some(0.0));
@@ -361,6 +436,38 @@ mod tests {
             let over = min[0] < far[0] && max[0] > fight[0] && min[1] < far[1] && max[1] > fight[1];
             assert!(!over, "{name} reaches the clearing");
         }
+    }
+
+    /// The pit (M6 W13c) is the field's one cut: its 64 squares, all in one cell, at the foot of the cave's mound
+    /// clear of its top and of the clearing, its rim within a few metres' rise and its floor its depth under the
+    /// lowest of it.
+    #[test]
+    fn the_pit_is_the_fields_one_cut_at_the_mounds_foot() {
+        let field = terrain_field();
+        let mut cut = Vec::new();
+        for cell in &field.cells {
+            let [x, z] = cell.coord.map(|coord| coord as f32 * CELL_SIZE);
+            for j in 0..TILE_SIDE - 1 {
+                for i in 0..TILE_SIDE - 1 {
+                    let square = (j * (TILE_SIDE - 1) + i) as usize;
+                    if cell.holes[square / 32] >> (square % 32) & 1 == 1 {
+                        cut.push((cell.coord, [x + i as f32, z + j as f32]));
+                    }
+                }
+            }
+        }
+        assert_eq!(cut.len(), 64, "8 m square");
+        assert!(cut.iter().all(|(coord, at)| *coord == [9, 8] && PIT.cuts(*at)), "{cut:?}");
+        let cave = AREAS.iter().find(|area| area.name == "cave").expect("the cave's mound");
+        let middle = PIT.middle();
+        assert!(cave.contains(middle) && cave.weight(middle) < 0.5, "at the mound's foot");
+        let rims: Vec<f32> = PIT.edges().iter().flatten().map(|&at| Pit::ground(at)).collect();
+        let (low, high) =
+            rims.iter().fold((f32::MAX, f32::MIN), |(low, high), &rim| (low.min(rim), high.max(rim)));
+        eprintln!("the pit's rim from {low} to {high} m, its floor at {}", PIT.floor());
+        assert_eq!(PIT.rim(), low);
+        assert!(high - low < 6.0, "{low}..{high}");
+        assert_eq!(PIT.floor(), low - PIT.depth);
     }
 
     /// The field covers the zone a tile a cell, by ascending cell, and two tiles agree on their shared edge.

@@ -30,6 +30,8 @@
 //! The terrain everywhere ([`land::terrain_field`]), and over the clearing [`colliders`], the flat ground under
 //! the fight, its top at 0, where the terrain is 0 too, and the river's rock; [`navmesh`] is the clearing's
 //! square, a body's radius in from its edge. Trees and grass are presentation, and nothing collides with them.
+//! Where the terrain is cut, at the cave mound's foot ([`land::PIT`], M6 W13c), a body falls through into a pit the
+//! colliders floor and wall, which the navmesh, the clearing's alone, leaves out.
 
 pub mod land;
 
@@ -229,27 +231,56 @@ pub fn encounter() -> EncounterDocument {
     }
 }
 
-/// The zone's colliders: the clearing's flat ground, its top at 0, and the river's rock (M6 H3b).
+/// How thick the pit's floor and walls are, in metres.
+const PIT_WALL: f32 = 0.5;
+
+/// The zone's colliders: the clearing's flat ground, its top at 0, the river's rock (M6 H3b), and the pit under the
+/// terrain's cut (M6 W13c, [`land::PIT`]): its floor, a box whose top is the pit's floor, and a wall outside each
+/// edge of the cut, from under the floor up to just under the lowest ground over it, so no wall stands out of the
+/// terrain beside the cut.
 #[must_use]
 pub fn colliders() -> ColliderDocument {
-    ColliderDocument {
-        colliders: vec![
-            ColliderEntry {
-                name: "clearing_ground".to_owned(),
-                shape: ColliderShape::Box { half_extents: [FLAT_HALF, 0.5, FLAT_HALF] },
-                position: [CLEARING[0], -0.5, CLEARING[1]],
-                rotation: Rotation::None,
-                groups: vec![Group::World],
-            },
-            ColliderEntry {
-                name: "river_rock".to_owned(),
-                shape: ColliderShape::Box { half_extents: RIVER_ROCK_HALF },
-                position: RIVER_ROCK,
-                rotation: Rotation::None,
-                groups: vec![Group::World],
-            },
-        ],
-    }
+    let box_of = |name: &str, min: [f32; 3], max: [f32; 3]| ColliderEntry {
+        name: name.to_owned(),
+        shape: ColliderShape::Box { half_extents: [0, 1, 2].map(|axis| (max[axis] - min[axis]) * 0.5) },
+        position: [0, 1, 2].map(|axis| (min[axis] + max[axis]) * 0.5),
+        rotation: Rotation::None,
+        groups: vec![Group::World],
+    };
+    let pit = land::PIT;
+    let ([x0, z0], [x1, z1], floor) = (pit.min, pit.max, pit.floor());
+    let (bottom, w) = (floor - 1.0, PIT_WALL);
+    // A wall from `[x, z]` to `[x, z]`, from under the floor to a little under the lowest sample of every square
+    // over it: never out of the ground, whichever way a square's triangles fall.
+    let wall = |name: &str, [x0, z0]: [f32; 2], [x1, z1]: [f32; 2]| {
+        let mut top = f32::MAX;
+        for z in z0.floor() as i32..=z1.ceil() as i32 {
+            for x in x0.floor() as i32..=x1.ceil() as i32 {
+                top = top.min(land::Pit::ground([x as f32, z as f32]));
+            }
+        }
+        box_of(name, [x0, bottom, z0], [x1, top - 0.05, z1])
+    };
+    let colliders = vec![
+        box_of(
+            "clearing_ground",
+            [CLEARING[0] - FLAT_HALF, -1.0, CLEARING[1] - FLAT_HALF],
+            [CLEARING[0] + FLAT_HALF, 0.0, CLEARING[1] + FLAT_HALF],
+        ),
+        ColliderEntry {
+            name: "river_rock".to_owned(),
+            shape: ColliderShape::Box { half_extents: RIVER_ROCK_HALF },
+            position: RIVER_ROCK,
+            rotation: Rotation::None,
+            groups: vec![Group::World],
+        },
+        box_of("pit_floor", [x0 - w, floor - w * 2.0, z0 - w], [x1 + w, floor, z1 + w]),
+        wall("pit_wall_west", [x0 - w, z0 - w], [x0, z1 + w]),
+        wall("pit_wall_east", [x1, z0 - w], [x1 + w, z1 + w]),
+        wall("pit_wall_north", [x0, z0 - w], [x1, z0]),
+        wall("pit_wall_south", [x0, z1], [x1, z1 + w]),
+    ];
+    ColliderDocument { colliders }
 }
 
 /// The zone's navmesh: the clearing's square, a body's radius in from its edge, as one polygon.
@@ -457,6 +488,57 @@ mod tests {
         let built = built(&["warrior"]).unwrap();
         assert_eq!(built.colliders.as_slice(), cooked().as_slice());
         assert_eq!(built.navmesh.as_deref(), Some(mesh.as_slice()));
+    }
+
+    /// The pit under the terrain's cut (M6 W13c): its floor's top is the pit's floor, each wall stands outside an
+    /// edge of the cut and under the ground over it, a step out included, and the navmesh, the clearing's, leaves
+    /// the pit out. That a body falls in and stays is `sapphire_gameplay`'s controller test.
+    #[test]
+    fn the_pit_is_floored_walled_under_the_ground_and_off_the_navmesh() {
+        let pit = land::PIT;
+        let document = colliders();
+        let found = |name: &str| {
+            let entry = document.colliders.iter().find(|entry| entry.name == name).expect(name);
+            let ColliderShape::Box { half_extents } = entry.shape else { panic!("{name} is a box") };
+            let min = [0, 1, 2].map(|axis| entry.position[axis] - half_extents[axis]);
+            let max = [0, 1, 2].map(|axis| entry.position[axis] + half_extents[axis]);
+            (min, max)
+        };
+        let (_, top) = found("pit_floor");
+        assert_eq!(top[1], pit.floor());
+        let ([x0, z0], [x1, z1]) = (pit.min, pit.max);
+        for name in ["pit_wall_west", "pit_wall_east", "pit_wall_north", "pit_wall_south"] {
+            let (min, max) = found(name);
+            let outside = match name {
+                "pit_wall_west" => max[0] <= x0,
+                "pit_wall_east" => min[0] >= x1,
+                "pit_wall_north" => max[2] <= z0,
+                _ => min[2] >= z1,
+            };
+            assert!(outside, "{name} stands outside the cut");
+            assert!(
+                min[1] < pit.floor() && max[1] > pit.floor() + 2.0,
+                "{name} walls the pit: {min:?}..{max:?}"
+            );
+            // Under the ground everywhere over it: the least of each square's corners, every half metre.
+            for i in 0..=((max[0] - min[0]) * 2.0) as u32 {
+                for j in 0..=((max[2] - min[2]) * 2.0) as u32 {
+                    let (x, z) = (min[0] + i as f32 * 0.5, min[2] + j as f32 * 0.5);
+                    let corners = [
+                        [x.floor(), z.floor()],
+                        [x.ceil(), z.floor()],
+                        [x.floor(), z.ceil()],
+                        [x.ceil(), z.ceil()],
+                    ];
+                    let ground = corners.map(land::Pit::ground).into_iter().fold(f32::MAX, f32::min);
+                    assert!(max[1] < ground, "{name} stands out of the ground at ({x}, {z})");
+                }
+            }
+        }
+        let graph = NavGraph::new(NavMesh::read(&navmesh().to_cooked().unwrap()).unwrap());
+        let [x, z] = pit.middle();
+        let reach = Reach { across: 0.0, vertical: 4.0 };
+        assert!(graph.locate(Vec3::new(x, pit.floor(), z), reach).is_none(), "the pit is off the navmesh");
     }
 
     /// A scenario's kinds spawn in turn at the clearing's six, and it has to name one.

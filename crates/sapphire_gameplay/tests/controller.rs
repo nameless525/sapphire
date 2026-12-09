@@ -1834,3 +1834,46 @@ fn the_courses_pool_holds_a_body_run_at_each_side() {
         assert_eq!(rig.mode(), GroundMode::Grounded, "{side}");
     }
 }
+
+/// The nature zone's pit (M6 W13c): a body over the terrain's cut at the cave mound's foot falls through it and
+/// lands on the pit's floor, and run hard at each side for four seconds stays in on the floor, since the walls
+/// stand outside the cut from under the floor to just under the ground; a body beside the cut stands on the
+/// terrain. The terrain is the zone's own field, the pit's cell of it, beside the zone's own colliders, as
+/// `zone_statics` stands them.
+#[test]
+fn a_body_over_the_nature_zones_cut_falls_into_its_pit_and_stays_there() {
+    use sapphire_gameplay::zone::zone_statics;
+    use sapphire_serialize::rkyv::{self, rancor};
+    use sapphire_synthetic_zone::nature::{self, land};
+    use sapphire_zone::terrain::ArchivedCookedTerrainField;
+    let mut field = land::terrain_field();
+    field.cells.retain(|cell| cell.coord == [9, 8]);
+    let field = rkyv::to_bytes::<rancor::Error>(&field).expect("a field writes");
+    let field = rkyv::access::<ArchivedCookedTerrainField, rancor::Error>(&field).expect("a field reads");
+    let colliders = nature::colliders().cook().expect("cooks").to_cooked().expect("writes");
+    let set = sapphire_physics::ColliderSet::read(&colliders).expect("reads");
+    let statics = zone_statics(Some(set), Some(field)).expect("good");
+    let pit = land::PIT;
+    let ([x0, z0], [x1, z1], floor) = (pit.min, pit.max, pit.floor());
+    let [x, z] = pit.middle();
+    // Over the cut, 3 m over its lowest rim (above its highest): nothing holds it but the pit's floor.
+    let mut rig = Rig::new(statics.clone(), Vec3::new(x, pit.rim() + 3.0, z)).settled();
+    rig.sticks(Vec2::ZERO, 120);
+    near(rig.feet().y, floor, 0.02, "it fell onto the pit's floor");
+    assert_eq!(rig.mode(), GroundMode::Grounded);
+    for (side, stick) in [("east", Vec2::X), ("west", -Vec2::X), ("south", Vec2::Y), ("north", -Vec2::Y)] {
+        let mut rig = Rig::new(statics.clone(), Vec3::new(x, floor, z)).settled();
+        rig.sticks(stick, 240);
+        let feet = rig.feet();
+        assert!(
+            feet.x > x0 && feet.x < x1 && feet.z > z0 && feet.z < z1,
+            "{side}: it left the pit at {feet}"
+        );
+        near(feet.y, floor, 0.02, side);
+    }
+    // Beside the cut the terrain holds it: on the west rim, two metres out.
+    let mut beside = Rig::new(statics, Vec3::new(x0 - 2.0, pit.rim() + 3.0, z)).settled();
+    beside.sticks(Vec2::ZERO, 120);
+    assert!(beside.feet().y > pit.rim() - 1.0, "{}", beside.feet());
+    assert_eq!(beside.mode(), GroundMode::Grounded);
+}

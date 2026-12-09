@@ -71,13 +71,13 @@ fn the_ci_preset_generates_the_same_bytes_on_every_machine() {
         ("district/materials", "57aaa0fc00432b725fe541e79abfa9e0b89db350aad58b9d6045af8e407685b0"),
         ("district/prefabs", "fd7f488cd15839048f1ecd7c2dc0f05d588fed511ddaedc1270d2e4b4923476c"),
         ("district/textures", "3e8613b7430eec9bb2d03163a999abe8ff34be45744a6c7908f0b94d853005c0"),
-        ("nature", "507ed6b518bccbb4c61f46a53a3f852559180f71d7483c7baf45f1cd678c25c4"),
+        ("nature", "dfeb49bba7c0175edb0ba86a1154d7ef2273edd11b7ea4d27d2e659eda176394"),
         ("nature/ambience", "0040b1268c3c56f5114752e01c6d40fd1d99a28ee259846e9989649ba5043924"),
         ("nature/grass", "682d33944411dc8bbc6a3a9a51066bdeb666845447e5bc9cb8a9cc0c471e915e"),
-        ("nature/ground", "6cedbedc49e7ab8dcc9271c389680287f47efc4509d1d4aaedee87ae00662931"),
+        ("nature/ground", "880e92190c677fc39a69dda3c0030a93cb25b59cbfcebf2dd4710989d19e3560"),
         ("nature/materials", "b7f4a5ffa29354ce656185c46925c330f55c656edd6d8080d226527aa11ce777"),
-        ("nature/prefabs", "189bda36ee1a8c6cf7dcfbddcb2c15a32b0104907319ff477ea9fb3393c122f8"),
-        ("nature/terrain", "025cae2a61d62c017defc3c14abdf6895682b592fc5aac189579fdf321895e0b"),
+        ("nature/prefabs", "ccfd371a863dfac3059a8383b6488386ff123f6a7efbbc81dbb89f3df5158811"),
+        ("nature/terrain", "1e4789b5cc631aa1dd3c05bdb4c529cc12a3a50515f7f6c1fa194d02e31e8d06"),
         ("nature/textures", "b222255b26aa4cf6ec4249430cbe90cf8d5d8cf7307ab2c9eaa40fac4676430b"),
         ("nature/water", "094c015e88144f78bc8e2c9b9483f5217e53ce722ef51f4e8507342ce58152ac"),
         ("trees/blossom", "d65b8869cc00fde54971dc3a509c702dcc0de88c5055731d8328e6ada648ff8e"),
@@ -115,13 +115,13 @@ fn the_nature_zone_generates_the_same_bytes_on_every_machine() {
     const PINNED: &[(Preset, &str)] = &[
         (
             Preset::Ci,
-            "c64a2889601913f2ada60b2da623edb41c180d56750685829fdae80093386c4d \
-             533c9efa82cb617278ddff5e55f19dc286c8549614b0c6fadd0ca768d75f249d",
+            "3360773d6bd99111e0e608bd0d7019879692244edcb79d28e333f4c1cbdad742 \
+             5007364225c8cf7c90c4feff4bcdbe3748a029cd9b284238c6283c4138e2488f",
         ),
         (
             Preset::Budget,
-            "35a9058f7ed48537a6c82206515cf3df1f18992864daf2a4c7071aa3c1e66b23 \
-             c035cf7a22bb7d78060ec6e9ab44976d3ac25fb84136703fe697ae8b506e95c9",
+            "20f34a05cf97b193bedceb4e8970a1ce7656bd9d9a846a00e22f78cdc8e9453b \
+             1910e281d6dba7bbe67cddcaf33e647bbabb7f822fc1f3dde669cba61b65e11f",
         ),
     ];
     let dir = TempDir::new("bench_nature");

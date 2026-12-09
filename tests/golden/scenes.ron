@@ -4743,6 +4743,24 @@
                        "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes"],
                 ci_seconds: (lavapipe: 13.4, warp: 25.6),
             ),
+            // A hole in terrain (M6 W13c): north along the cave mound's west foot to the cut there, looking over it
+            // into the rock-lined pit under it, so the cut's edge shows against the lining on every path that
+            // draws terrain (the alpha-tested quarters, the prepass and the shadows). Desktop-High and Mobile-Low
+            // (its 2 m cook, whose squares the cut keeps whole). Metal only.
+            (
+                name: "terrain-hole-desktop-high",
+                ticks: 90,
+                args: ["--zone", "nature", "--zone-walk", "pit", "--time-of-day", "10", "--tier", "desktop-high",
+                       "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes",
+                       "--no-fog-volumes"],
+            ),
+            (
+                name: "terrain-hole-mobile-low",
+                ticks: 90,
+                args: ["--zone", "nature", "--zone-walk", "pit", "--time-of-day", "10", "--tier", "mobile-low",
+                       "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes",
+                       "--no-fog-volumes"],
+            ),
             // Wet surfaces (M5 L4). The proving ground's yard at night after rain: its paving darkened, glossed
             // and standing in puddles that mirror the yard's probe (its lanterns and the shelter) and the night
             // sky beyond it; the lanterns' light streaks across the wet stone.

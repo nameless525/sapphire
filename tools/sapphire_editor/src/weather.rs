@@ -281,7 +281,9 @@ impl Scrubbed {
     /// The sandbox's flags for a capture of the same at `view`: what a person runs to check the pane against
     /// `sapphire_sandbox --capture`. `None` unless the library is the presets the sandbox was built with
     /// ([`default_weather`]): `--weather-state` names those states, so an edited state or a zone's own library
-    /// would draw something else. The `--day` it names is read from its file, which the pane checks is saved.
+    /// would draw something else. The `--day` it names is read from its file, which the pane checks is saved. The
+    /// shares it lays (`--weather`, all five) carry the weather's cover too (M6 V5): snow and sand by their shares,
+    /// frost by the state's and the ice share, as the pane draws them.
     #[must_use]
     pub fn sandbox_args(&self, view: &WeatherView) -> Option<Vec<String>> {
         let shipped = default_weather();
@@ -387,6 +389,15 @@ mod tests {
                 "rain"
             ]
         );
+        // The peak's snow lays its cover (M6 V5): the pane's shares hold it, and its flags lay them, so the
+        // sandbox's capture draws the snow on the town's surfaces the pane draws.
+        let peak = at(13.0, Some("peak"));
+        assert!(peak.shares.is_covered(), "{:?}", peak.shares);
+        let args =
+            peak.sandbox_args(&WeatherView { hour: 13.0, ..WeatherView::default() }).expect("the presets");
+        let shares = &args[args.iter().position(|arg| arg == "--weather").expect("the shares") + 1];
+        let snow: f32 = shares.split(',').nth(2).expect("five shares").parse().expect("a share");
+        assert_eq!(snow, peak.shares.snow);
     }
 
     /// A plan naming a state its library hasn't doesn't read, by its field.

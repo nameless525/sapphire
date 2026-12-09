@@ -370,6 +370,13 @@ pub(crate) struct Counted {
     pub dark_volumes: u32,
     pub fog_lifts: u32,
     pub carried_lights: u32,
+    /// The weather's cover (M6 V5, `RenderStats::cover_surfaces`): whether the frame drew through the cover
+    /// pipelines and whether they glint, and its snow, sand and frost in thousandths, each 0 on a bare frame.
+    pub cover_frames: u32,
+    pub cover_glints: u32,
+    pub cover_snow: u32,
+    pub cover_sand: u32,
+    pub cover_frost: u32,
     /// What the renderer's bookkeeping worked on (M6 J6), for `--bench-trace` alone, never count rows: the frame
     /// graph's passes run and culled and its transients (`GraphStats`), 0 on a frame whose graph never ran
     /// (`Stage::lose_frames`), and the draw list's builds so far, patched or whole (`RenderStats::draw_list_builds`),
@@ -605,6 +612,11 @@ impl Counted {
             wet_ring_layers: render.rain_surfaces.rings,
             wet_streaks: render.rain_surfaces.streaks,
             wet_shelter: render.rain_surfaces.shelter,
+            cover_frames: render.cover_surfaces.covered,
+            cover_glints: render.cover_surfaces.glints,
+            cover_snow: render.cover_surfaces.snow,
+            cover_sand: render.cover_surfaces.sand,
+            cover_frost: render.cover_surfaces.frost,
             wet_characters: render.wet_characters,
             sky_optics: [render.sky.rainbow, render.sky.halo, render.sky.aurora, render.sky.moon_phase]
                 .into_iter()
@@ -842,7 +854,7 @@ const GROUPS: [&str; 24] = [
 /// the water's (M6 W3b, its waves M6 H1a, the sea's grid M6 H1b, running water M6 H3b), the foliage field's (M6 G2a)
 /// with the zone's cells on their way to it (M6 G2b) and its trees' casters (M6 G3), a zone's terrain's (M6 W13a),
 /// the fog's volumes (M6 V2) and eye adaptation's (M6 V4).
-pub(crate) static COUNT_ROWS: [CountRow; 302] = [
+pub(crate) static COUNT_ROWS: [CountRow; 307] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -1141,6 +1153,13 @@ pub(crate) static COUNT_ROWS: [CountRow; 302] = [
     row(EFFECTS, "wet ring layers", |c| u64::from(c.wet_ring_layers)),
     row(EFFECTS, "wet streaks", |c| u64::from(c.wet_streaks)),
     row(EFFECTS, "wet shelter", |c| u64::from(c.wet_shelter)),
+    // The weather's cover (M6 V5): the frames drawn through the cover pipelines, those that glint, and the cover's
+    // snow, sand and frost in thousandths, which the `weather-cover` probe reads.
+    row(EFFECTS, "cover frames", |c| u64::from(c.cover_frames)),
+    row(EFFECTS, "cover glints", |c| u64::from(c.cover_glints)),
+    row(EFFECTS, "cover snow", |c| u64::from(c.cover_snow)),
+    row(EFFECTS, "cover sand", |c| u64::from(c.cover_sand)),
+    row(EFFECTS, "cover frost", |c| u64::from(c.cover_frost)),
     // The weather on the characters (M6 W9): those drawn wet, dusted or by a waterline, which the `wet-characters`
     // probe's `rain-on` arm, `--weather-state rain` runs and the `ci` benchmark's four nature walks count (their plan
     // rains on the walk's character).

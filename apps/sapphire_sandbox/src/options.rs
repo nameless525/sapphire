@@ -11,12 +11,12 @@ use sapphire_render::quality::{
     OcclusionSetting, OptionalPass, OptionalPasses, QualitySettings, Switch, TierId,
 };
 use sapphire_render::{
-    CascadeCache, CharacterCleanups, CharacterSwitches, ColorVision, CullPose, CullingMode,
-    CullingThresholds, DebugView, DrawRuns, EffectScale, FAR_PROXY_LINE, FieldSettings, FoliageSettings,
-    HalfPrecision, HullShadow, InsetSettings, LevelSettings, LevelsMode, LightLatch, LightPath, LocalAir,
-    MIN_RENDER_SCALE, MainDepth, MaterialDrive, MaterialRead, Msaa, PostVariants, PrecipitationKinds,
-    PrecipitationSettings, RainSurfaceSettings, RenderSettings, ResolveOutputs, ShadowSettings, Supersample,
-    TemporalUpscaler, Upscaler, Weather, Wind,
+    CascadeCache, CharacterCleanups, CharacterSwitches, ColorVision, CoverSurfaceSettings, CullPose,
+    CullingMode, CullingThresholds, DebugView, DrawRuns, EffectScale, FAR_PROXY_LINE, FieldSettings,
+    FoliageSettings, HalfPrecision, HullShadow, InsetSettings, LevelSettings, LevelsMode, LightLatch,
+    LightPath, LocalAir, MIN_RENDER_SCALE, MainDepth, MaterialDrive, MaterialRead, Msaa, PostVariants,
+    PrecipitationKinds, PrecipitationSettings, RainSurfaceSettings, RenderSettings, ResolveOutputs,
+    ShadowSettings, Supersample, TemporalUpscaler, Upscaler, Weather, Wind,
 };
 use sapphire_ui::Insets;
 use sapphire_world::ambience::AmbienceArm;
@@ -93,6 +93,7 @@ Common options:
   --moon-phase <0..1>       The moon's phase in place of the day's: its cycle's share from full (0.5 new)
   --beams on|off            Whether lights' beams draw (on), none with off (M6 V10, dev builds)
   --cold-characters on|off  Whether the characters breathe and frost in the cold (on), or neither (off)
+  --cover on|off            Whether snow, sand and frost lie on the world's surfaces (on), or none (off)
   --replay <file>           Play a recorded simulation
   --record <file>           Record a simulation
   --scenario <name>         Scenario for a recording or fight
@@ -711,8 +712,11 @@ pub(crate) struct Options {
     /// `--weather <wetness>,<puddles>[,<snow>,<sand>,<ice>]` or `--weather dry`: the frame's weather in place of the
     /// zone's and its day's (M5 L4; the last three M6 Y8's, the shares the editor's weather pane shows at a scrub
     /// point), each a share from 0 to 1; `dry` is all 0, what a scene from before wet surfaces pins in a zone with
-    /// weather.
+    /// weather. `dry` clears the state's keyed frost too, so it lays no cover ([`Self::weather_dry`], M6 V5);
+    /// shares keep it.
     pub weather: Option<Weather>,
+    /// `--weather dry` as the keyword, which lays no frost either (M6 V5, `Scene::set_frost`).
+    pub weather_dry: bool,
     /// `--weather-state <state>` or `--weather-state <from>:<to>@<weight>`: the weather's states, by name, in
     /// place of the plan's, a story flag's and a cutscene's (M6 W8a): one state, or a transition `weight` of
     /// the way from one to the other.
@@ -912,6 +916,10 @@ pub(crate) struct Options {
     /// `PrecipitationSettings::far_sheets` at 0), the arm the `storm-precipitation` probe prices the tier's sheets
     /// against; `on` is the tier's, the default.
     pub far_sheets_off: bool,
+    /// `--cover on|off`: `off` lays no snow, sand or frost on the environment's surfaces (M6 V5,
+    /// `CoverSurfaceSettings::cover` off), the arm the `weather-cover` probe prices the tier's cover against and
+    /// what the captures from before the cover pin; `on`, the tier's, is the default.
+    pub cover_off: bool,
     /// `--character-shadows own`: characters receive no other character's shadow (M5 L12), each
     /// casting only onto the world, for comparisons. `--character-shadows others`, the tier's, is
     /// the default.
@@ -1241,6 +1249,7 @@ impl Options {
         scene.set_cloud_cover(self.cloud_cover);
         scene.set_plain_sky(self.plain_sky);
         scene.set_weather(self.weather);
+        scene.set_frost(self.weather_dry.then_some(0.0));
         scene.set_sea(self.sea);
         scene.set_moon_phase(self.moon_phase.map(sapphire_render::MoonPhase));
         if let Some(state) = &self.weather_state {
@@ -1544,6 +1553,10 @@ impl Options {
                 far_sheets: if self.far_sheets_off { 0 } else { tier.precipitation.far_sheets },
                 kinds: self.precipitation_kinds.unwrap_or(tier.precipitation.kinds),
                 ..tier.precipitation
+            },
+            cover_surfaces: CoverSurfaceSettings {
+                cover: tier.cover_surfaces.cover && !self.cover_off,
+                ..tier.cover_surfaces
             },
             shadows: tier.shadows.map(|shadows| ShadowSettings {
                 others: if self.own_shadows_only { 0 } else { shadows.others },
@@ -2167,6 +2180,13 @@ impl Options {
                         other => return Err(format!("--storm-sky expects on or off, got {other:?}")),
                     });
                 }
+                "--cover" => {
+                    options.cover_off = match value("--cover")?.as_str() {
+                        "on" => false,
+                        "off" => true,
+                        other => return Err(format!("--cover expects on or off, got {other:?}")),
+                    };
+                }
                 "--wet-characters" => {
                     let on = match value("--wet-characters")?.as_str() {
                         "on" => true,
@@ -2267,7 +2287,11 @@ impl Options {
                     }
                     options.cloud_cover = Some(cover);
                 }
-                "--weather" => options.weather = Some(parse_weather(&value("--weather")?)?),
+                "--weather" => {
+                    let raw = value("--weather")?;
+                    options.weather_dry = raw == "dry";
+                    options.weather = Some(parse_weather(&raw)?);
+                }
                 "--sea" => options.sea = Some(parse_sea(&value("--sea")?)?),
                 "--weather-state" => {
                     options.weather_state = Some(WeatherStateArg::parse(&value("--weather-state")?)?);
@@ -4816,6 +4840,11 @@ mod tests {
         // Weather on the characters (M6 W9): on unless it says off, which pins the characters dry and nothing
         // more (`--measure-no-wet-characters` compiles the branch out).
         assert_eq!(parse(&bench).unwrap().0.wet_characters, None);
+        // The cover (M6 V5): the tier's unless it says off, in any build.
+        assert!(!parse(&bench).unwrap().0.cover_off);
+        assert!(parse(&[&bench[..], &["--cover", "off"]].concat()).unwrap().0.cover_off);
+        assert!(!parse(&[&bench[..], &["--cover", "on"]].concat()).unwrap().0.cover_off);
+        assert!(parse(&[&bench[..], &["--cover", "deep"]].concat()).unwrap_err().contains("on or off"));
         let dry = parse(&[&bench[..], &["--wet-characters", "off"]].concat()).unwrap().0;
         assert_eq!(dry.wet_characters, Some(false));
         assert!(dry.character_switches.is_shipping());
@@ -4975,6 +5004,9 @@ mod tests {
         let wet = parse(&["--weather", "0.8,0.25"]).unwrap().0;
         assert_eq!(wet.weather, Some(Weather { wetness: 0.8, puddles: 0.25, ..Weather::DRY }));
         assert_eq!(parse(&["--weather=dry"]).unwrap().0.weather, Some(Weather::DRY));
+        // The keyword alone clears the keyed frost (M6 V5): shares of 0 keep it.
+        assert!(parse(&["--weather=dry"]).unwrap().0.weather_dry);
+        assert!(!parse(&["--weather", "0,0"]).unwrap().0.weather_dry);
         assert_eq!(parse(&[]).unwrap().0.weather, None, "the zone's and its day's");
         let all = parse(&["--weather", "0.5,0.25,0.75,0.1,0.2"]).unwrap().0;
         let shares = Weather { wetness: 0.5, puddles: 0.25, snow: 0.75, sand: 0.1, ice: 0.2 };

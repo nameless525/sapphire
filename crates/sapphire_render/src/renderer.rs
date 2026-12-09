@@ -3861,9 +3861,12 @@ impl Renderer {
         } else {
             FogVolumeSettings { volumes: 0, ..self.settings.fog_volumes }
         };
-        let volumes = fog.as_mut().map(|fog| fog.volumes(&packet.fog_volumes, &packet.fog, drawn));
+        let offered = (&packet.fog_volumes[..], &packet.fog_lifts[..]);
+        let volumes = fog.as_mut().map(|fog| fog.volumes(offered, &packet.fog, drawn));
         self.stats.fog.volumes_offered = packet.fog_volumes.len() as u32;
         self.stats.fog.volumes_drawn = volumes.map_or(0, |volumes| volumes.count());
+        self.stats.fog.dark_volumes = volumes.map_or(0, |volumes| volumes.dark());
+        self.stats.fog.lifts_drawn = volumes.map_or(0, |volumes| volumes.lifts());
         self.stats.fog.volume_constants = self.pipelines.fog_volumes();
         self.stats.fog.frame_uniform_bytes = size_of::<FrameUniforms>() as u32;
         self.pending_cut |= main_view.is_some_and(|view| view.cut);

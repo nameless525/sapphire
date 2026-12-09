@@ -59,6 +59,7 @@ impl PlacedFogVolume {
             color: cooked.color.map(Vec3::from),
             falloff: cooked.falloff,
             edge: cooked.edge,
+            darkness: 0.0,
         };
         Self { shape, volume }
     }

@@ -1,6 +1,6 @@
 //! Fog tests that need a GPU (M1 W3): the world and the sky against the CPU model (`Fog::ray`),
 //! frames without density drawing as without fog, characters' share, and fog cards' fades,
-//! facings and order; fog volumes (M6 V2) against `Fog::ray_through`, and the sea's grid (M6 H1b) drawn through
+//! facings and order; fog volumes (M6 V2) and their darkness and lifts (M6 V3) against `Fog::ray_through`, and the sea's grid (M6 H1b) drawn through
 //! them, built with their constants on their first frame, at a load that declared them, or as a load's warm-up is
 //! taken in after the sea built without them. Run with `cargo test -p sapphire_render --test gpu fog:: -- --ignored`.
 //!
@@ -22,7 +22,7 @@ use sapphire_render::fog::SKY_DISTANCE;
 use sapphire_render::graph::{FrameGraph, GraphExecutor};
 use sapphire_render::{
     AmbientLight, BloomParams, CameraData, CharacterBody, CharacterFace, CharacterInstance,
-    CharacterLighting, ColorGrade, DirectionalLight, Fog, FogLayer, FogVolume, FogVolumeSettings,
+    CharacterLighting, ColorGrade, DirectionalLight, Fog, FogLayer, FogLift, FogVolume, FogVolumeSettings,
     FogVolumeShape, FramePacketRing, HeightFog, InstanceId, MaterialDrive, MaterialHandle, MeshHandle,
     MeshInstance, Msaa, PipelineInventory, PostParams, RenderSettings, Renderer, SkyGradient, ToneCurve,
     ViewData, Vignette, WaterLook,
@@ -271,8 +271,10 @@ struct Harness {
     sky: SkyGradient,
     ambient: AmbientLight,
     fog: Fog,
-    /// The frame's fog volumes (M6 V2), as a stage's choice would offer them.
+    /// The frame's fog volumes (M6 V2), as a stage's choice would offer them, and the lights lifting their darkness
+    /// (M6 V3).
     volumes: Vec<FogVolume>,
+    lifts: Vec<FogLift>,
     exposure: f32,
     characters: Vec<CharacterInstance>,
     added: Vec<MeshInstance>,
@@ -313,6 +315,7 @@ impl Harness {
             ambient: AmbientLight { sky: Vec3::ZERO, ground: Vec3::ZERO, intensity: 0.0 },
             fog: Fog::default(),
             volumes: Vec::new(),
+            lifts: Vec::new(),
             exposure: 0.0,
             characters: Vec::new(),
             added: Vec::new(),
@@ -384,6 +387,7 @@ impl Harness {
         packet.ambient = self.ambient;
         packet.fog = self.fog;
         packet.fog_volumes.extend_from_slice(&self.volumes);
+        packet.fog_lifts.extend_from_slice(&self.lifts);
         packet.post = passthrough();
         packet.post.exposure = self.exposure;
         packet.characters.extend_from_slice(&self.characters);
@@ -1100,6 +1104,7 @@ fn volumes() -> [FogVolume; 4] {
             color: Some(Vec3::new(0.8, 0.35, 0.3)),
             falloff: 0.2,
             edge: 1.5,
+            darkness: 0.0,
         },
         FogVolume {
             center: Vec3::new(8.0, 1.5, -45.0),
@@ -1109,6 +1114,7 @@ fn volumes() -> [FogVolume; 4] {
             color: Some(Vec3::new(0.2, 0.55, 0.9)),
             falloff: 0.0,
             edge: 3.0,
+            darkness: 0.0,
         },
         FogVolume {
             center: Vec3::new(-300.0, 4.0, 60.0),
@@ -1132,7 +1138,18 @@ fn volumes() -> [FogVolume; 4] {
 #[test]
 #[ignore = "needs a GPU"]
 fn fog_volumes_take_the_model_s_depth_inside_outside_straddling_and_at_the_edge() {
-    volumes_against_the_model(FogVolumeSettings::default());
+    volumes_against_the_model(FogVolumeSettings::default(), false);
+}
+
+/// The same frame with the eye's volume and the cut box dark (M6 V3), lifted by two lights, one beside the eye and
+/// one inside the box: every pixel against `Fog::ray_through` with the same lifts, so the shader's darkness, its
+/// lifts' integrals along each path and the sun's dimming are the mirror's. Then on Mobile-Low's, two lifts
+/// drawn of the three offered.
+#[test]
+#[ignore = "needs a GPU"]
+fn dark_fog_volumes_take_the_model_s_darkness_and_lifts() {
+    volumes_against_the_model(FogVolumeSettings::default(), true);
+    volumes_against_the_model(FogVolumeSettings { volumes: 4, falloff: false, lifts: 2 }, true);
 }
 
 /// `fog_volumes_take_the_model_s_depth_inside_outside_straddling_and_at_the_edge` on Mobile-Low's volumes: four,
@@ -1141,10 +1158,20 @@ fn fog_volumes_take_the_model_s_depth_inside_outside_straddling_and_at_the_edge(
 #[test]
 #[ignore = "needs a GPU"]
 fn mobile_low_s_fog_volumes_take_the_model_s_depth_without_falloff() {
-    volumes_against_the_model(FogVolumeSettings { volumes: 4, falloff: false });
+    volumes_against_the_model(FogVolumeSettings { volumes: 4, falloff: false, lifts: 2 }, false);
 }
 
-fn volumes_against_the_model(fog_volumes: FogVolumeSettings) {
+/// The lights lifting the dark test scene (M6 V3): one beside the eye, one deep in the box, and one far off that a
+/// tier of two leaves out.
+fn lifts() -> [FogLift; 3] {
+    [
+        FogLift { position: Vec3::new(2.0, 2.5, -8.0), radius: 5.0 },
+        FogLift { position: Vec3::new(6.0, 1.0, -42.0), radius: 8.0 },
+        FogLift { position: Vec3::new(-6.0, 2.0, -30.0), radius: 6.0 },
+    ]
+}
+
+fn volumes_against_the_model(fog_volumes: FogVolumeSettings, dark: bool) {
     let mut harness =
         Harness::new(RenderSettings { msaa: Msaa::Off, fog_volumes, ..RenderSettings::default() });
     let (floor_glow, wall_glow) = (Vec3::new(0.1, 0.25, 0.05), Vec3::new(0.3, 0.15, 0.1));
@@ -1164,11 +1191,31 @@ fn volumes_against_the_model(fog_volumes: FogVolumeSettings) {
         characters: 0.25,
     };
     let without = harness.render();
-    harness.volumes = volumes().to_vec();
+    let mut volumes = volumes();
+    if dark {
+        volumes[0].darkness = 0.9;
+        volumes[1].darkness = 0.6;
+        harness.lifts = lifts().to_vec();
+    }
+    harness.volumes = volumes.to_vec();
     let frame = harness.render();
     let stats = harness.renderer.stats().fog;
     assert_eq!((stats.volumes_offered, stats.volumes_drawn, stats.volume_constants), (4, 4, true));
-    let (fog, toward_key, volumes) = (harness.fog, harness.toward_key(), volumes());
+    let lifted = if dark { fog_volumes.lifts.min(3) } else { 0 };
+    assert_eq!((stats.dark_volumes, stats.lifts_drawn), (if dark { 2 } else { 0 }, lifted));
+    let drawn_lifts = &lifts()[..lifted as usize];
+    if dark {
+        // The lifts move the picture past the tolerance, so a shader that took none would fail the comparison below.
+        let offered = std::mem::take(&mut harness.lifts);
+        let unlifted = harness.render();
+        harness.lifts = offered;
+        let moved = (0..SIDE)
+            .flat_map(|y| (0..SIDE).map(move |x| (x, y)))
+            .filter(|&(x, y)| (frame.linear(x, y) - unlifted.linear(x, y)).abs().max_element() > TOLERANCE)
+            .count();
+        assert!(moved > 500, "the lifts moved {moved} pixels past {TOLERANCE}");
+    }
+    let (fog, toward_key) = (harness.fog, harness.toward_key());
     let [inside, cut, _, behind] = volumes;
     // As the shader draws them: without falloff where the tier has none.
     let drawn = volumes.map(|volume| FogVolume {
@@ -1206,13 +1253,17 @@ fn volumes_against_the_model(fog_volumes: FogVolumeSettings) {
         if distance < SKY_DISTANCE && WALL.hit(eye, dir, margin).is_some() {
             assert_eq!(behind.depth(eye, dir, distance), 0.0, "the wall hides the last");
         }
-        Some(fog.ray_through(eye, dir, distance, 1.0, (SKY.horizon, toward_key), &drawn).apply(color))
+        let lifts = if dark { drawn_lifts } else { &[] };
+        Some(
+            fog.ray_through(eye, dir, distance, 1.0, (SKY.horizon, toward_key), (&drawn, lifts)).apply(color),
+        )
     });
     assert!(straddling > 100 && soft > 200 && moved > 4000, "{straddling} cut, {soft} soft, {moved} moved");
     assert!(worst < TOLERANCE, "{worst} off the model at {at:?} ({compared} pixels)");
     // Without volumes again, the frame is the one before them: the programs keep their constants, the loop takes
     // none.
     harness.volumes.clear();
+    harness.lifts.clear();
     assert_eq!(harness.render().pixels, without.pixels);
     assert_eq!(harness.renderer.stats().fog.volumes_drawn, 0);
 }
@@ -1229,6 +1280,7 @@ fn fog_west() -> FogVolume {
         color: Some(Vec3::new(0.9, 0.3, 0.1)),
         falloff: 0.0,
         edge: 0.0,
+        darkness: 0.0,
     }
 }
 

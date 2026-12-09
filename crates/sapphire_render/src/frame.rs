@@ -47,8 +47,8 @@ use glam::camera::rh::{proj::directx, view};
 use glam::{Affine3A, Mat4, Quat, Vec2, Vec3};
 use sapphire_core::debug_draw::DebugDrawList;
 use sapphire_look::{
-    AmbientLight, Celestial, CharacterLight, CharacterLighting, DirectionalLight, Fog, FogVolume, PostParams,
-    SkyGradient, SkyLayers, UiDrawList, VfxFrame,
+    AmbientLight, Celestial, CharacterLight, CharacterLighting, DirectionalLight, Fog, FogLift, FogVolume,
+    PostParams, SkyGradient, SkyLayers, UiDrawList, VfxFrame,
 };
 // The frame's weather is the look's plain data (M5 L4), re-exported here as it always was, and so are
 // its wind (M6 Y1) and its storm's sky (M6 Y4).
@@ -121,6 +121,11 @@ pub struct FramePacket {
     /// ([`FogVolumeSettings::volumes`](crate::fog::FogVolumeSettings::volumes)) and fades the last, and the
     /// renderer draws at most that many of them. The default has none.
     pub fog_volumes: Vec<FogVolume>,
+    /// The lit circles that lift a dark fog volume's darkness this frame (M6 V3, `sapphire_look::fog`'s
+    /// "Darkness"): the world chooses at most its tier's
+    /// ([`FogVolumeSettings::lifts`](crate::fog::FogVolumeSettings::lifts)), the carried light's first, and the
+    /// renderer takes at most that many, and none on a frame with no dark volume. The default has none.
+    pub fog_lifts: Vec<FogLift>,
     /// Linear RGB the key light keeps inside cast shadows, so shadows are colored rather than
     /// black (look pillar 4): black is a physical shadow, a dim blue-violet the anime one. Read
     /// by the environment shader (W4) on the shadow side of its terminator and in cast shadow
@@ -180,6 +185,11 @@ pub struct FramePacket {
     /// [`RenderSettings::max_lights`](crate::RenderSettings::max_lights) allows, it keeps the
     /// nearest; a cluster that more reach than it can list keeps the earliest in this order.
     pub lights: Vec<LocalLight>,
+    /// How many of [`Self::lights`], from the first, the cap keeps whatever their distance (M6 V3: the party's
+    /// carried light, which a phone's eight must never drop): they come first among those kept, nearest the
+    /// camera first where even they are more than the cap. A light the view culls is culled all the same. 0 by
+    /// default.
+    pub priority_lights: u32,
     /// This frame's characters: the instances the character light rig lights (M1 C2), each with
     /// its rig resolved for this frame. Instances not listed draw with the world's key light
     /// and unstyled GI ([`CharacterLighting::unstyled`]); an instance listed twice takes its
@@ -268,6 +278,8 @@ impl FramePacket {
             reflection_keys,
             fog,
             fog_volumes,
+            fog_lifts,
+            priority_lights,
             shadow_tint,
             weather,
             sea,
@@ -305,6 +317,8 @@ impl FramePacket {
         *reflection_keys = ProbeKeys::default();
         *fog = Fog::default();
         fog_volumes.clear();
+        fog_lifts.clear();
+        *priority_lights = 0;
         *shadow_tint = Vec3::ZERO;
         *weather = Weather::default();
         *sea = 0.0;
@@ -364,6 +378,8 @@ impl Default for FramePacket {
             reflection_keys: ProbeKeys::default(),
             fog: Fog::default(),
             fog_volumes: Vec::new(),
+            fog_lifts: Vec::new(),
+            priority_lights: 0,
             shadow_tint: Vec3::ZERO,
             weather: Weather::default(),
             sea: 0.0,

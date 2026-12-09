@@ -82,7 +82,9 @@
 //   whether each thins with height; pipeline constants every fogged pipeline takes once a frame has
 //   volumes, so a zone without them builds and draws nothing for them. 8 on the desktops, 6 on
 //   Mobile-High, 4 on Mobile-Low, whose volumes are each one density throughout (`falloff: false`
-//   drops a volume's two exponentials).
+//   drops a volume's two exponentials). `lifts` (M6 V3): the most lights that lift a dark volume's darkness
+//   a frame, the carried light among them: 4 on the first three tiers, 2 on Mobile-Low. Not a constant: a
+//   frame without a dark volume reads none.
 // - `rain_surfaces` (M6 W7): the ring layers a puddle walks while rain falls, 3 on the desktop tiers and 2 on
 //   Mobile-High, and whether walls streak; Mobile-Low, which has no puddles, neither: its wet surfaces darken
 //   by the shelter alone. The row's kill line (ripples over 0.1 ms on Desktop-Low) takes Desktop-Low's rings.
@@ -315,7 +317,7 @@
                 foliage_field: (enabled: true, level_distances: (40, 90, 160), max_draws: 150, proxies: true),
                 terrain: (patch: 16, near: 5.0, levels: 7, morph: 0.2, coarse_level: 2, pages: 512,
                           layers: 8, noise: true, normal_maps: true, slope_side: true),
-                fog_volumes: (volumes: 8, falloff: true),
+                fog_volumes: (volumes: 8, falloff: true, lifts: 4),
                 rain_surfaces: (ripples: 3, streaks: true),
                 reflections: (cube_size: 128),
                 inset: (max_side: 960, supersample: 2, cutin_side: 1920),
@@ -378,7 +380,7 @@
                 foliage_field: (enabled: true, level_distances: (40, 90, 160), max_draws: 150, proxies: true),
                 terrain: (patch: 16, near: 5.0, levels: 7, morph: 0.2, coarse_level: 2, pages: 512,
                           layers: 8, noise: true, normal_maps: true, slope_side: true),
-                fog_volumes: (volumes: 8, falloff: true),
+                fog_volumes: (volumes: 8, falloff: true, lifts: 4),
                 rain_surfaces: (ripples: 3, streaks: true),
                 reflections: (cube_size: 128),
                 inset: (max_side: 720, supersample: 2, cutin_side: 1440),
@@ -440,7 +442,7 @@
                 foliage_field: (enabled: true, level_distances: (30, 70, 120), max_draws: 60, proxies: true),
                 terrain: (patch: 16, near: 5.0, levels: 6, morph: 0.2, coarse_level: 1, pages: 256,
                           layers: 8, noise: true, normal_maps: true, slope_side: false),
-                fog_volumes: (volumes: 6, falloff: true),
+                fog_volumes: (volumes: 6, falloff: true, lifts: 4),
                 rain_surfaces: (ripples: 2, streaks: true),
                 reflections: (cube_size: 64),
                 inset: (max_side: 720, supersample: 1, cutin_side: 1280),
@@ -509,7 +511,7 @@
                 foliage_field: (enabled: true, level_distances: (25, 55, 100), max_draws: 40, proxies: true),
                 terrain: (patch: 16, near: 5.0, levels: 6, morph: 0.2, coarse_level: 1, pages: 256,
                           layers: 4, noise: false, normal_maps: false, slope_side: false),
-                fog_volumes: (volumes: 4, falloff: false),
+                fog_volumes: (volumes: 4, falloff: false, lifts: 2),
                 rain_surfaces: (ripples: 0, streaks: false),
                 reflections: (cube_size: 32),
                 inset: (max_side: 512, supersample: 1, cutin_side: 960),

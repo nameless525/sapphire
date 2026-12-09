@@ -1046,7 +1046,7 @@ pub use debug_draw::DebugDrawPassStats;
 pub use debug_view::{CullPose, DebugView, DebugViewStats, StreamedTops};
 pub use draw::{DrawRuns, RunStats};
 pub use environment::{EnvironmentSettings, EnvironmentSpecular, ProbeLookup};
-pub use fog::{FOG_VOLUME_SLOTS, FogStats, FogVolumeSettings};
+pub use fog::{FOG_LIFT_SLOTS, FOG_VOLUME_SLOTS, FogStats, FogVolumeSettings};
 pub use foliage::{FoliageSettings, LocalAir};
 pub use foliage_field::{FieldChunk, FieldError, FieldInstance, FieldKind, FieldSettings, FieldStats};
 pub use frame::{
@@ -1097,12 +1097,12 @@ pub use renderer::{
 };
 pub use sapphire_look::{
     AmbientLight, CameraRim, Celestial, CharacterGi, CharacterLight, CharacterLighting, CharacterShade,
-    CloudLight, DirectionalLight, Fog, FogLayer, FogVolume, FogVolumeShape, HeightFog, MAX_FOCUS_BLUR,
-    Nebula, SkyDisc, SkyGradient, SkyLayers, UiAtlas, UiDrawList, UiFieldFormat, UiGlyphStats, UiPageState,
-    UiPageUpload, UiQuad, UiRun, UiSource, VfxAtlasId, VfxBend, VfxBound, VfxDecal, VfxDecalBlend,
-    VfxDecalShape, VfxDistortion, VfxErosion, VfxFlipbook, VfxFrame, VfxLight, VfxMesh, VfxMeshShape,
-    VfxOwners, VfxPattern, VfxRibbonPoint, VfxShape, VfxSheet, VfxSheetFrame, VfxSheetTiming, VfxSprite,
-    VfxStatelessEmitter, VfxStats,
+    CloudLight, DirectionalLight, Fog, FogLayer, FogLift, FogVolume, FogVolumeShape, HeightFog,
+    MAX_FOCUS_BLUR, Nebula, SkyDisc, SkyGradient, SkyLayers, UiAtlas, UiDrawList, UiFieldFormat,
+    UiGlyphStats, UiPageState, UiPageUpload, UiQuad, UiRun, UiSource, VfxAtlasId, VfxBend, VfxBound,
+    VfxDecal, VfxDecalBlend, VfxDecalShape, VfxDistortion, VfxErosion, VfxFlipbook, VfxFrame, VfxLight,
+    VfxMesh, VfxMeshShape, VfxOwners, VfxPattern, VfxRibbonPoint, VfxShape, VfxSheet, VfxSheetFrame,
+    VfxSheetTiming, VfxSprite, VfxStatelessEmitter, VfxStats,
 };
 pub use scene::{DrawListChange, DrawListRebuild};
 pub use shader_builds::{ShaderBuildStats, ShaderOutcome, ShaderRequest};

@@ -99,12 +99,19 @@ struct FogUniforms {
 // The most fog volumes a frame holds (`fog::FOG_VOLUME_SLOTS`): the most any tier loops over.
 const FOG_VOLUME_SLOTS: u32 = 8u;
 
+// The most lights that lift a dark volume's darkness a frame holds (M6 V3, `fog::FOG_LIFT_SLOTS`).
+const FOG_LIFT_SLOTS: u32 = 4u;
+
 // The frame's local fog volumes (`sapphire_render::fog::GpuFogVolumes`).
 struct FogVolumes {
-    // x: how many of `volumes` the frame has, at most the tier's `FOG_VOLUMES`; yzw: 0.
+    // x: how many of `volumes` the frame has, at most the tier's `FOG_VOLUMES`; y: how many of `lifts` (M6 V3), none
+    // unless a volume is dark; zw: 0.
     count: vec4<u32>,
     // Nearest the camera first.
     volumes: array<FogVolumeUniforms, FOG_VOLUME_SLOTS>,
+    // The lit circles that lift a dark volume's darkness (M6 V3, `sapphire_look::fog::FogLift`): xyz the centre,
+    // w the radius.
+    lifts: array<vec4<f32>, FOG_LIFT_SLOTS>,
 }
 
 // One local fog volume (M6 V2, `sapphire_render::fog::GpuFogVolume`; `sapphire_look::fog::FogVolume`).
@@ -115,7 +122,7 @@ struct FogVolumeUniforms {
     extents: vec4<f32>,
     // rgb: its color; a: how fast it thins with height, per meter.
     color: vec4<f32>,
-    // x, y: its yaw's cosine and sine; z: 1 for a box, 0 for an ellipsoid; w: 0.
+    // x, y: its yaw's cosine and sine; z: 1 for a box, 0 for an ellipsoid; w: its darkness, 0 to 1 (M6 V3).
     turn: vec4<f32>,
 }
 
@@ -722,11 +729,18 @@ fn fog_on() -> bool {
     return on;
 }
 
-// `volume`'s optical depth over the ray from `eye` along the unit vector `dir` to what lies `distance` meters
-// along it (`FogVolume::depth` on the CPU): the path through its shape found in its own frame, where it is the
-// unit sphere or cube, its density thinning with height as the height layer's does, its edge softened by how
-// many meters deep the path's middle lies.
-fn fog_volume_depth(volume: FogVolumeUniforms, eye: vec3<f32>, dir: vec3<f32>, distance: f32) -> f32 {
+// A ray's path through a fog volume: where it enters and leaves, meters along it, and its optical depth over them.
+struct FogVolumePath {
+    enter: f32,
+    leave: f32,
+    depth: f32,
+}
+
+// `volume`'s path over the ray from `eye` along the unit vector `dir` to what lies `distance` meters along it
+// (`FogVolume::path` on the CPU): found through its shape in its own frame, where it is the unit sphere or cube,
+// its density thinning with height as the height layer's does, its edge softened by how many meters deep the
+// path's middle lies. Its depth is 0 where the ray misses it.
+fn fog_volume_path(volume: FogVolumeUniforms, eye: vec3<f32>, dir: vec3<f32>, distance: f32) -> FogVolumePath {
     let c = volume.turn.x;
     let s = volume.turn.y;
     let extents = volume.extents.xyz;
@@ -775,7 +789,36 @@ fn fog_volume_depth(volume: FogVolumeUniforms, eye: vec3<f32>, dir: vec3<f32>, d
         }
         thinned = start * path * ratio;
     }
-    return select(0.0, volume.center.w * soft * thinned, leave > enter);
+    return FogVolumePath(enter, leave, select(0.0, volume.center.w * soft * thinned, leave > enter));
+}
+
+// The shortest path a lifted share is measured over, meters (`sapphire_look::fog::volume`'s `MIN_PATH`).
+const FOG_MIN_PATH: f32 = 1e-6;
+
+// The share of a dark volume's scattered light its darkness takes out over the ray's path from `enter` to `leave`
+// (`FogVolume::unlit` on the CPU): its darkness less the share the frame's lifts lift, each by
+// ∫ (1 − d²/r²) over its chord through the path (`FogLift::along`), summed and held to the path's length.
+fn fog_unlit(darkness: f32, eye: vec3<f32>, dir: vec3<f32>, enter: f32, leave: f32) -> f32 {
+    var lifted = 0.0;
+    let count = min(frame.fog_volumes.count.y, FOG_LIFT_SLOTS);
+    for (var j = 0u; j < count; j += 1u) {
+        let lift = frame.fog_volumes.lifts[j];
+        let r2 = lift.w * lift.w;
+        let offset = eye - lift.xyz;
+        // The ray's nearest approach to the centre, and its distance squared there.
+        let nearest = -dot(offset, dir);
+        let across = max(dot(offset, offset) - nearest * nearest, 0.0);
+        let room = r2 - across;
+        if room > 0.0 {
+            let half = sqrt(room);
+            let low = max(enter - nearest, -half);
+            let high = min(leave - nearest, half);
+            if high > low {
+                lifted += (high - low) * (1.0 - across / r2) - (high * high * high - low * low * low) / (3.0 * r2);
+            }
+        }
+    }
+    return darkness * (1.0 - saturate(lifted / max(leave - enter, FOG_MIN_PATH)));
 }
 
 // The share of the fog an instance's surfaces take: characters' (`characters` entries other than
@@ -844,17 +887,30 @@ fn fog_ray(eye: vec3<f32>, dir: vec3<f32>, distance: f32, share: f32) -> FogRay 
         if count > 0u {
             var depth = 0.0;
             var lit = vec3<f32>(0.0);
+            // The depth darkness takes the light from (M6 V3): a dark volume's colour is taken back out of the
+            // light by its unlit share, on a uniform branch, so a frame with no dark volume adds as it did.
+            var dark = 0.0;
             for (var i = 0u; i < count; i += 1u) {
                 let volume = frame.fog_volumes.volumes[i];
-                let along = fog_volume_depth(volume, eye, dir, distance);
+                let path = fog_volume_path(volume, eye, dir, distance);
+                let along = path.depth;
                 depth += along;
                 lit += volume.color.rgb * along;
+                if volume.turn.w > 0.0 {
+                    let unlit = fog_unlit(volume.turn.w, eye, dir, path.enter, path.leave);
+                    lit -= volume.color.rgb * (along * unlit);
+                    dark += along * unlit;
+                }
             }
             let layers = frame.fog.near.rgb * mixed.x + frame.fog.far.rgb * horizon * mixed.y
                 + frame.fog.height.rgb * mixed.z + horizon * FOG_HORIZON_WEIGHT;
             let weight = mixed.x + mixed.y + mixed.z + FOG_HORIZON_WEIGHT;
             ray.transmittance = exp(-share * (total + depth));
             ray.light = (layers + lit) / (weight + depth);
+            // The key light's lobe dims by the share of the ray's depth darkness takes.
+            if dark > 0.0 {
+                ray.sun *= 1.0 - dark / (total + depth);
+            }
         }
     }
 

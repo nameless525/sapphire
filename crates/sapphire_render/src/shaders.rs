@@ -2067,7 +2067,7 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
                 }),
             ),
             ("FogUniforms", offsets!(GpuFog { near, far, height, shape, light })),
-            ("FogVolumes", offsets!(GpuFogVolumes { count, volumes })),
+            ("FogVolumes", offsets!(GpuFogVolumes { count, volumes, lifts })),
             ("FogVolumeUniforms", offsets!(GpuFogVolume { center, extents, color, turn })),
             (
                 "ViewUniforms",

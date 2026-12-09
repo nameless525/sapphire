@@ -17,7 +17,9 @@
 //! 1. **Cull:** lights that can't light anything, or whose range sphere misses the main view's
 //!    frustum, are dropped.
 //! 2. **Cap:** of the rest, the `max_lights` nearest the camera are kept (spec §3.4 budgets 64
-//!    on desktop and 8 on mobile), in packet order.
+//!    on desktop and 8 on mobile), in packet order. The packet's first
+//!    [`priority_lights`](crate::FramePacket::priority_lights) come before any other however far (M6 V3: the
+//!    party's carried light, which a phone's eight never drop).
 //! 3. **Pack** into the GPU layout (`LocalLight` in `shaders/lights.wgsl`). The light buffer is
 //!    uploaded only when that changed.
 //! 4. **List:** the cluster pass, or per-object lists chosen for the instances that changed and,
@@ -108,6 +110,8 @@ pub struct LightStats {
     pub culled: u32,
     /// Visible lights beyond `max_lights`, dropped farthest first.
     pub dropped: u32,
+    /// Of those drawn, the packet's priority lights (M6 V3, [`FramePacket::priority_lights`]).
+    pub priority: u32,
     /// Clusters the cluster pass binned the lights into: 16 × 9 × 24, or 0 if it didn't run
     /// (no lights, or the per-object path).
     pub clusters: u32,
@@ -209,6 +213,8 @@ pub(crate) struct LightUniforms {
 /// A visible light, while culling and capping.
 #[derive(Clone, Copy, Debug)]
 struct Candidate {
+    /// Among the packet's priority lights, which the cap keeps first.
+    priority: bool,
     /// From the camera to the light's range sphere.
     distance: f32,
     /// In the packet.
@@ -361,8 +367,9 @@ impl Lights {
         };
         let camera = &view.camera;
         std::mem::swap(&mut self.packed, &mut self.previous);
-        let Gathered { culled, dropped, farthest } =
-            gather(&packet.lights, camera, self.max_lights, &mut self.candidates, &mut self.packed);
+        let lights = (&packet.lights[..], packet.priority_lights);
+        let Gathered { culled, dropped, farthest, priority } =
+            gather(lights, camera, self.max_lights, &mut self.candidates, &mut self.packed);
         // Packed in the candidates' order, each one's index beside it.
         for &(index, tile) in spot_tiles {
             let at = self.candidates.iter().position(|candidate| candidate.index == index);
@@ -411,6 +418,7 @@ impl Lights {
             drawn,
             culled,
             dropped,
+            priority,
             clusters: if self.bin { clusters::CLUSTER_COUNT } else { 0 },
             list_capacity: self.capacity,
             object_lists: if mode == ListMode::Objects { self.objects.chosen() } else { 0 },
@@ -531,12 +539,14 @@ struct Gathered {
     dropped: u32,
     /// The deepest view depth a kept light reaches.
     farthest: f32,
+    /// Priority lights kept.
+    priority: u32,
 }
 
-/// Culls `lights` to `camera`'s view, keeps the `max` nearest it (ties to the lower index),
-/// and packs those into `packed`, in packet order. `candidates` is scratch.
+/// Culls `lights` to `camera`'s view, keeps the `max` nearest it (ties to the lower index), the first `priority`
+/// of them before any other, and packs those into `packed`, in packet order. `candidates` is scratch.
 fn gather(
-    lights: &[LocalLight],
+    (lights, priority): (&[LocalLight], u32),
     camera: &CameraData,
     max: u32,
     candidates: &mut Vec<Candidate>,
@@ -552,14 +562,18 @@ fn gather(
             continue;
         };
         let distance = (light.position.distance(camera.position) - light.range).max(0.0);
-        candidates.push(Candidate { distance, index: index as u32, light: gpu });
+        let index = index as u32;
+        candidates.push(Candidate { priority: index < priority, distance, index, light: gpu });
     }
     let keep = max as usize;
     let dropped = candidates.len().saturating_sub(keep);
     if dropped > 0 {
         if keep > 0 {
-            let nearest =
-                |a: &Candidate, b: &Candidate| a.distance.total_cmp(&b.distance).then(a.index.cmp(&b.index));
+            let nearest = |a: &Candidate, b: &Candidate| {
+                (b.priority.cmp(&a.priority))
+                    .then(a.distance.total_cmp(&b.distance))
+                    .then(a.index.cmp(&b.index))
+            };
             candidates.select_nth_unstable_by(keep - 1, nearest);
         }
         candidates.truncate(keep);
@@ -573,7 +587,8 @@ fn gather(
         let depth = -camera.view.transform_point3(Vec3::new(x, y, z)).z;
         farthest = farthest.max(depth + range);
     }
-    Gathered { culled, dropped: dropped as u32, farthest }
+    let priority = candidates.iter().filter(|candidate| candidate.priority).count() as u32;
+    Gathered { culled, dropped: dropped as u32, farthest, priority }
 }
 
 /// The near plane of a reverse-Z projection with an infinite far plane (crate docs,
@@ -729,7 +744,7 @@ mod tests {
 
     fn run(lights: &[LocalLight], max: u32) -> (Gathered, Vec<GpuLight>) {
         let mut packed = Vec::new();
-        let gathered = gather(lights, &camera(), max, &mut Vec::new(), &mut packed);
+        let gathered = gather((lights, 0), &camera(), max, &mut Vec::new(), &mut packed);
         (gathered, packed)
     }
 
@@ -790,6 +805,27 @@ mod tests {
             .collect();
         let (gathered, packed) = run(&many, MAX_LIGHTS);
         assert_eq!((packed.len() as u32, gathered.dropped), (MAX_LIGHTS, 10));
+    }
+
+    /// The packet's priority lights (M6 V3: the carried light) are kept past a cap that would drop them for nearer
+    /// ones, in packet order still; a culled one is culled all the same.
+    #[test]
+    fn priority_lights_outlast_the_cap() {
+        let depths = [9.0, 10.0, 1.0, 2.0, 3.0, 4.0];
+        let mut lights: Vec<LocalLight> =
+            depths.iter().map(|&depth| point(Vec3::new(depth * 0.1, 1.0, 5.0 - depth), 0.5)).collect();
+        let mut packed = Vec::new();
+        let gathered = gather((&lights, 1), &camera(), 3, &mut Vec::new(), &mut packed);
+        let x = |depth: f32| depth * 0.1;
+        assert_eq!(kept(&packed), [x(9.0), x(1.0), x(2.0)], "the far first light, then the two nearest");
+        assert_eq!((gathered.priority, gathered.dropped), (1, 3));
+        // Two priority lights over a cap of one: the nearer of them.
+        let gathered = gather((&lights, 2), &camera(), 1, &mut Vec::new(), &mut packed);
+        assert_eq!((kept(&packed), gathered.priority), (vec![x(9.0)], 1));
+        // Behind the camera, out of reach: culled, priority or not.
+        lights[0] = point(Vec3::new(0.0, 1.0, 50.0), 0.5);
+        let gathered = gather((&lights, 1), &camera(), 3, &mut Vec::new(), &mut packed);
+        assert_eq!((kept(&packed), gathered.priority, gathered.culled), (vec![x(1.0), x(2.0), x(3.0)], 0, 1));
     }
 
     #[test]

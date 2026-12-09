@@ -140,8 +140,8 @@ use glam::{Mat4, Vec3};
 use sapphire_assets::material::{CardFacing, FogCardParams};
 use sapphire_assets::mesh::PositionFormat;
 pub use sapphire_look::fog::{
-    CEILING, FogRay, FogVolume, FogVolumeShape, HORIZON_WEIGHT, MAX_EXPONENT, MIN_DENSITY, MIX_DEPTH,
-    SERIES_BELOW, SKY_DISTANCE,
+    CEILING, FogLift, FogRay, FogVolume, FogVolumeShape, HORIZON_WEIGHT, MAX_EXPONENT, MIN_DENSITY,
+    MIX_DEPTH, SERIES_BELOW, SKY_DISTANCE,
 };
 use sapphire_rhi::wgpu;
 use serde::{Deserialize, Serialize};
@@ -200,6 +200,10 @@ impl GpuFog {
 /// The most fog volumes a frame holds (`FOG_VOLUME_SLOTS` in `frame.wgsl`): the most any tier loops over.
 pub const FOG_VOLUME_SLOTS: usize = 8;
 
+/// The most lights that lift a dark fog volume's darkness a frame holds (M6 V3, `FOG_LIFT_SLOTS` in `frame.wgsl`):
+/// the most any tier takes.
+pub const FOG_LIFT_SLOTS: usize = 4;
+
 /// The most extinction per meter a fog volume's density is held to on the GPU: past any mist, and far inside
 /// the scalar shader's range over any path through a volume.
 pub const MAX_VOLUME_DENSITY: f32 = 10.0;
@@ -225,12 +229,16 @@ pub struct FogVolumeSettings {
     pub volumes: u32,
     /// Whether a volume thins with height ([`FogVolume::falloff`]); off, each is one density throughout.
     pub falloff: bool,
+    /// The most lights that lift a dark volume's darkness a frame (M6 V3, [`FogLift`]), 0..=[`FOG_LIFT_SLOTS`]:
+    /// the world chooses the nearest this many, the carried light always among them. Not a constant: a frame
+    /// with no dark volume reads none.
+    pub lifts: u32,
 }
 
 impl Default for FogVolumeSettings {
-    /// The desktop tiers': every slot, thinning with height.
+    /// The desktop tiers': every slot, thinning with height, and every lift.
     fn default() -> Self {
-        Self { volumes: FOG_VOLUME_SLOTS as u32, falloff: true }
+        Self { volumes: FOG_VOLUME_SLOTS as u32, falloff: true, lifts: FOG_LIFT_SLOTS as u32 }
     }
 }
 
@@ -239,6 +247,9 @@ impl FogVolumeSettings {
     pub fn validate(&self) -> Result<(), (&'static str, &'static str)> {
         if self.volumes as usize > FOG_VOLUME_SLOTS {
             return Err(("fog_volumes.volumes", "must be within 0..=8"));
+        }
+        if self.lifts as usize > FOG_LIFT_SLOTS {
+            return Err(("fog_volumes.lifts", "must be within 0..=4"));
         }
         Ok(())
     }
@@ -266,17 +277,20 @@ pub(crate) struct GpuFogVolume {
     pub extents: [f32; 4],
     /// rgb: its color; a: its falloff with height per meter.
     pub color: [f32; 4],
-    /// x, y: its yaw's cosine and sine; z: 1 for a box; w: 0.
+    /// x, y: its yaw's cosine and sine; z: 1 for a box; w: its darkness, 0 to 1 (M6 V3).
     pub turn: [f32; 4],
 }
 
-/// The frame's fog volumes as the shaders read them (`FrameUniforms`' last two fields), 528 bytes.
+/// The frame's fog volumes as the shaders read them (`FrameUniforms`' last field), 592 bytes: V2's 528 and the
+/// lifts' 64 (M6 V3).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
 pub(crate) struct GpuFogVolumes {
-    /// x: how many of `volumes` the frame has; yzw: 0.
+    /// x: how many of `volumes` the frame has; y: how many of `lifts` (none unless a drawn volume is dark); zw: 0.
     pub count: [u32; 4],
     pub volumes: [GpuFogVolume; FOG_VOLUME_SLOTS],
+    /// Each lift's centre in xyz and its radius in w (M6 V3, [`FogLift`]), the carried light's among them.
+    pub lifts: [[f32; 4]; FOG_LIFT_SLOTS],
 }
 
 impl GpuFogVolumes {
@@ -284,8 +298,14 @@ impl GpuFogVolumes {
     /// [`FogVolume::sanitized`] as [`Fog::ray_through`] takes it, its density held to [`MAX_VOLUME_DENSITY`], its
     /// falloff to 10 per meter, or 0 on a tier that draws none (whose shader reads none), and its colour (the
     /// height layer's of `fog`, which is sanitized, where it has none) to `light`, the room the HDR target leaves
-    /// over the sun's scatter. Volumes with no density are left out.
-    pub(crate) fn new(volumes: &[FogVolume], fog: &Fog, drawn: FogVolumeSettings, light: [f64; 3]) -> Self {
+    /// over the sun's scatter. Volumes with no density are left out. Where one it takes is dark (M6 V3), the first of
+    /// `lifts` the tier takes too, each [`FogLift::sanitized`], those with no radius left out.
+    pub(crate) fn new(
+        (volumes, lifts): (&[FogVolume], &[FogLift]),
+        fog: &Fog,
+        drawn: FogVolumeSettings,
+        light: [f64; 3],
+    ) -> Self {
         let mut gpu = Self::default();
         let mut count = 0;
         let most = if drawn.falloff { MAX_VOLUME_FALLOFF } else { 0.0 };
@@ -301,12 +321,40 @@ impl GpuFogVolumes {
                 center: volume.center.extend(volume.density.min(MAX_VOLUME_DENSITY)).to_array(),
                 extents: volume.shape.extents().extend(volume.edge).to_array(),
                 color: [held(0), held(1), held(2), volume.falloff.min(most)],
-                turn: [cos, sin, if volume.shape.is_box() { 1.0 } else { 0.0 }, 0.0],
+                turn: [cos, sin, if volume.shape.is_box() { 1.0 } else { 0.0 }, volume.darkness],
             };
             count += 1;
         }
         gpu.count[0] = count as u32;
+        if gpu.dark() > 0 {
+            let lifted = lifts.iter().map(FogLift::sanitized).filter(|lift| lift.radius > 0.0);
+            for (slot, lift) in
+                gpu.lifts.iter_mut().zip(lifted.take((drawn.lifts as usize).min(FOG_LIFT_SLOTS)))
+            {
+                *slot = lift.position.extend(lift.radius).to_array();
+                gpu.count[1] += 1;
+            }
+        }
         gpu
+    }
+
+    /// How many of those it draws are dark (M6 V3).
+    pub(crate) fn dark(&self) -> u32 {
+        self.volumes[..self.count[0] as usize].iter().filter(|volume| volume.turn[3] > 0.0).count() as u32
+    }
+
+    /// How many lifts it draws.
+    pub(crate) fn lifts(&self) -> u32 {
+        self.count[1]
+    }
+
+    /// The lifts as [`Fog::ray_through`] reads what the shaders draw: for tests.
+    #[cfg(test)]
+    pub(crate) fn drawn_lifts(&self) -> Vec<FogLift> {
+        self.lifts[..self.count[1] as usize]
+            .iter()
+            .map(|lift| FogLift { position: Vec3::from_slice(&lift[..3]), radius: lift[3] })
+            .collect()
     }
 
     /// How many the frame draws.
@@ -333,6 +381,7 @@ impl GpuFogVolumes {
                     color: Some(Vec3::from_slice(&gpu.color[..3])),
                     falloff: gpu.color[3],
                     edge: gpu.extents[3],
+                    darkness: gpu.turn[3],
                 }
             })
             .collect()
@@ -399,7 +448,7 @@ impl FogAdmission {
     /// against the light they may really take.
     pub(crate) fn volumes(
         &mut self,
-        volumes: &[FogVolume],
+        volumes: (&[FogVolume], &[FogLift]),
         fog: &Fog,
         drawn: FogVolumeSettings,
     ) -> GpuFogVolumes {
@@ -742,10 +791,13 @@ pub struct FogStats {
     /// Fog volumes the last prepared frame's packet offered (M6 V2), and those it drew: at most the tier's.
     pub volumes_offered: u32,
     pub volumes_drawn: u32,
+    /// Of those drawn, the dark ones (M6 V3), and the lights lifting their darkness: none without a dark one.
+    pub dark_volumes: u32,
+    pub lifts_drawn: u32,
     /// The fogged pipelines are built with the tier's fog-volume constants: some frame drew volumes, or a load
     /// declared them.
     pub volume_constants: bool,
-    /// The frame's uniform bytes (`FrameUniforms`, its fog volumes' 528 among them), one copy a frame group.
+    /// The frame's uniform bytes (`FrameUniforms`, its fog volumes' 592 among them), one copy a frame group.
     pub frame_uniform_bytes: u32,
 }
 
@@ -862,6 +914,7 @@ mod tests {
             color: None,
             falloff: 0.25,
             edge: 0.5,
+            darkness: 0.0,
         };
         let volumes = [
             mist(0.0),
@@ -871,8 +924,8 @@ mod tests {
             mist(4.0),
         ];
         let mut admission = FogAdmission::new(&fog, Vec3::splat(0.5), 2.0, wgpu::TextureFormat::Rgba16Float);
-        let slots = |volumes: u32| FogVolumeSettings { volumes, falloff: true };
-        let gpu = admission.volumes(&volumes, &fog, slots(4));
+        let slots = |volumes: u32| FogVolumeSettings { volumes, ..FogVolumeSettings::default() };
+        let gpu = admission.volumes((&volumes, &[]), &fog, slots(4));
         assert_eq!(gpu.count(), 3, "four slots, one with no density");
         let read = gpu.volumes();
         assert_eq!(read[0].center, volumes[0].center);
@@ -883,7 +936,8 @@ mod tests {
         assert_eq!(read[1].density, MAX_VOLUME_DENSITY);
         assert!(read[1].color.expect("given")[0] < 65_504.0, "held to the HDR target's room");
         let bright = Some(Vec3::new(0.95, 3.0, 0.9));
-        let kept = admission.volumes(&[FogVolume { color: bright, ..mist(0.0) }], &fog, slots(1)).volumes();
+        let kept =
+            admission.volumes((&[FogVolume { color: bright, ..mist(0.0) }], &[]), &fog, slots(1)).volumes();
         assert_eq!(kept[0].color, bright, "a colour brighter than the layers' is the volume's own");
         // A card the layers' light admits is refused once a drawn volume's colour could take its tint past
         // the HDR target: the cards' shader mixes the volumes in too.
@@ -894,22 +948,51 @@ mod tests {
         .gpu_params(&[sapphire_assets::texture::Swizzle::IDENTITY]);
         let mut lit = FogAdmission::new(&fog, Vec3::splat(0.5), 2.0, wgpu::TextureFormat::Rgba16Float);
         assert!(lit.allows_card(&card), "under the layers' light");
-        lit.volumes(&[FogVolume { color: Some(Vec3::splat(1000.0)), ..mist(0.0) }], &fog, slots(1));
+        lit.volumes((&[FogVolume { color: Some(Vec3::splat(1000.0)), ..mist(0.0) }], &[]), &fog, slots(1));
         assert!(!lit.allows_card(&card), "past it under a volume's");
         assert_eq!(read[2].center.x, 3.0);
-        assert_eq!(admission.volumes(&volumes, &fog, slots(0)).count(), 0);
+        assert_eq!(admission.volumes((&volumes, &[]), &fog, slots(0)).count(), 0);
         // Mobile-Low's: four, none thinning with height, as its shader draws them (`FOG_VOLUME_FALLOFF` off), so
         // the model reads what's drawn on every tier.
-        let low =
-            admission.volumes(&volumes, &fog, FogVolumeSettings { volumes: 4, falloff: false }).volumes();
+        let low = admission
+            .volumes((&volumes, &[]), &fog, FogVolumeSettings { volumes: 4, falloff: false, lifts: 2 })
+            .volumes();
         assert!(low.iter().all(|volume| volume.falloff == 0.0), "{low:?}");
         let clear = Fog { near: FogLayer { color: Vec3::ONE, density: f32::MAX, start: 0.0 }, ..fog };
         let mut refused = FogAdmission::new(&clear, Vec3::splat(0.5), 2.0, wgpu::TextureFormat::Rgba16Float);
-        assert_eq!(refused.volumes(&volumes, &clear, slots(8)).count(), 0, "none where the fog draws clear");
+        assert_eq!(
+            refused.volumes((&volumes, &[]), &clear, slots(8)).count(),
+            0,
+            "none where the fog draws clear"
+        );
         // The tiers' settings: two constants where any are drawn, none where none are, and no more than eight.
         assert_eq!(FogVolumeSettings::default().constants().len(), 2);
-        assert!(FogVolumeSettings { volumes: 0, falloff: true }.constants().is_empty());
-        assert!(FogVolumeSettings { volumes: 9, falloff: true }.validate().is_err());
-        assert_eq!(size_of::<GpuFogVolumes>(), 528);
+        assert!(FogVolumeSettings { volumes: 0, ..FogVolumeSettings::default() }.constants().is_empty());
+        assert!(FogVolumeSettings { volumes: 9, ..FogVolumeSettings::default() }.validate().is_err());
+        assert!(FogVolumeSettings { lifts: 5, ..FogVolumeSettings::default() }.validate().is_err());
+        assert_eq!(size_of::<GpuFogVolumes>(), 592);
+    }
+
+    /// Darkness (M6 V3) rides in a volume's fourth turn lane, held to 0..=1; the lifts go only with a dark volume,
+    /// the tier's first, none with no radius.
+    #[test]
+    fn dark_volumes_take_their_lifts_and_the_rest_take_none() {
+        let fog = Fog::default();
+        let mut admission = FogAdmission::new(&fog, Vec3::splat(0.5), 2.0, wgpu::TextureFormat::Rgba16Float);
+        let cave = FogVolume { density: 0.1, darkness: 2.0, ..FogVolume::default() };
+        let lift = |radius: f32| FogLift { position: Vec3::new(radius, 1.0, 0.0), radius };
+        let lifts = [lift(6.0), lift(0.0), lift(f32::NAN), lift(4.0), lift(3.0), lift(5.0)];
+        let tier = |lifts: u32| FogVolumeSettings { lifts, ..FogVolumeSettings::default() };
+        let gpu = admission.volumes((&[cave], &lifts), &fog, tier(4));
+        assert_eq!((gpu.dark(), gpu.volumes()[0].darkness), (1, 1.0));
+        assert_eq!(
+            gpu.drawn_lifts(),
+            vec![lift(6.0), lift(4.0), lift(3.0), lift(5.0)],
+            "none without a radius"
+        );
+        assert_eq!(admission.volumes((&[cave], &lifts), &fog, tier(2)).lifts(), 2, "Mobile-Low's two");
+        let plain = FogVolume { darkness: 0.0, ..cave };
+        let gpu = admission.volumes((&[plain], &lifts), &fog, tier(4));
+        assert_eq!((gpu.dark(), gpu.lifts()), (0, 0), "nothing to lift");
     }
 }

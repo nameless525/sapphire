@@ -9,7 +9,7 @@ use glam::Vec3;
 
 mod volume;
 
-pub use volume::{FogVolume, FogVolumeShape};
+pub use volume::{FogLift, FogVolume, FogVolumeShape};
 
 /// Meters above the camera the distance layers reach: a ray's path through them ends where it
 /// has risen that far, so the sky takes them as a band along the horizon and tall peaks rise out
@@ -177,8 +177,11 @@ impl Fog {
 
     /// [`Self::ray`] through `volumes` too (M6 V2, the `volume` module): each volume's optical depth along the
     /// ray adds to the layers', and its colour mixes into their light by that depth, as `fog_ray` in the
-    /// renderer's `frame.wgsl` does under its `FOG_VOLUMES` constant. Without volumes it is [`Self::ray`]; with
-    /// any it takes the scalar arithmetic alone, the shader's, whose range a renderable ray is in.
+    /// renderer's `frame.wgsl` does under its `FOG_VOLUMES` constant. A dark volume (M6 V3, the `volume` module's
+    /// "Darkness") mixes in only the share of its colour its darkness leaves, less what `lifts` lift of it, and the
+    /// key light's lobe dims by the share of the ray's whole depth that darkness takes. Without volumes it is
+    /// [`Self::ray`]; with any it takes the scalar arithmetic alone, the shader's, whose range a renderable ray is
+    /// in.
     #[allow(clippy::too_many_arguments, reason = "`Self::ray`'s, and the volumes")]
     pub fn ray_through(
         &self,
@@ -187,7 +190,7 @@ impl Fog {
         distance: f32,
         share: f32,
         (horizon, toward_key): (Vec3, Vec3),
-        volumes: &[FogVolume],
+        (volumes, lifts): (&[FogVolume], &[FogLift]),
     ) -> FogRay {
         if volumes.is_empty() {
             return self.ray(eye, direction, distance, share, horizon, toward_key);
@@ -197,15 +200,28 @@ impl Fog {
         }
         let fog = self.sanitized();
         let layers = Layers::along(&fog, eye, direction.y, distance);
-        let (mut depth, mut lit) = (0.0, Vec3::ZERO);
+        let (mut depth, mut lit, mut dark) = (0.0, Vec3::ZERO, 0.0);
         for volume in volumes {
             let volume = volume.sanitized();
-            let along = volume.depth(eye, direction, distance);
+            let Some(path) = volume.path(eye, direction, distance) else { continue };
+            let along = path.depth;
+            let color = volume.color.unwrap_or(fog.height.color);
             depth += along;
-            lit += volume.color.unwrap_or(fog.height.color) * along;
+            lit += color * along;
+            if volume.darkness > 0.0 {
+                // Taken back out of the light as the shader does, so a frame with no dark volume adds as before.
+                let unlit = volume.unlit(eye, direction, (path.from, path.to), lifts);
+                lit -= color * (along * unlit);
+                dark += along * unlit;
+            }
         }
         let light = layers.light(&fog, horizon, lit, depth);
-        fog.finish(direction, toward_key, share, layers.total + depth, light)
+        let total = layers.total + depth;
+        let mut ray = fog.finish(direction, toward_key, share, total, light);
+        if dark > 0.0 {
+            ray.sun *= 1.0 - dark / total;
+        }
+        ray
     }
 
     /// A ray's [`FogRay`] from its whole optical depth and its fog's light: the key light's lobe toward

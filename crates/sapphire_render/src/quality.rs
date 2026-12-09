@@ -318,7 +318,8 @@ pub struct QualityTier {
     #[serde(default)]
     pub terrain: TerrainSettings,
     /// How many local fog volumes a frame draws, and whether they thin with height (M6 V2,
-    /// [`RenderSettings::fog_volumes`]). A table without it gets the desktop tiers' eight.
+    /// [`RenderSettings::fog_volumes`]), and how many lights lift a dark one (M6 V3). A table without it gets the
+    /// desktop tiers' eight and four.
     #[serde(default)]
     pub fog_volumes: FogVolumeSettings,
     /// What rain does to surfaces (M6 W7, [`RenderSettings::rain_surfaces`]). A table without it gets the

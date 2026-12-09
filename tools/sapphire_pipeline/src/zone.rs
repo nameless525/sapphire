@@ -767,6 +767,8 @@ pub struct ZonePlan {
     shapes: BTreeMap<String, ShapePlan>,
     /// The foliage document the zone names, if it names one (M6 G1a).
     foliage: Option<FoliagePlan>,
+    /// Each ambience it and its volumes name, in [`ZoneDocument::named_ambience`]' order (M6 V9).
+    ambience: Vec<AmbienceFile>,
     /// The ground its water's beds lie on, made by the first body that cooks (M6 W3a).
     water_ground: scatter::SharedGround,
     /// Its terrain's field, which its water's beds lie on too (M6 W13a) and its plants stand on (M6 G2b), made by
@@ -785,6 +787,15 @@ pub struct ZonePlan {
     proxied: bool,
     /// The materials its proxies draw, ascending by ID ([`ZonePlan::proxy_palette`]), set by `with_proxies`.
     palette: Vec<AssetId>,
+}
+
+/// An ambience document a zone names, as the plan read it (M6 V9): its sidecar's ID, its file, its bytes' hash and
+/// what it says.
+struct AmbienceFile {
+    id: AssetId,
+    path: PathBuf,
+    hash: blake3::Hash,
+    ambience: sapphire_zone::Ambience,
 }
 
 /// What a zone's foliage document plans: a scatter set for each cell its layers reach ([`scatter`]).
@@ -1033,6 +1044,7 @@ impl ZonePlan {
             places,
             shapes,
             foliage: None,
+            ambience: Vec::new(),
             water_ground: scatter::SharedGround::default(),
             terrain_field: Mutex::new(None),
             terrain: None,
@@ -1043,6 +1055,9 @@ impl ZonePlan {
             palette: Vec::new(),
         };
         plan.foliage = plan.document.foliage.map(|id| FoliagePlan::read(id, &plan, sources)).transpose()?;
+        plan.ambience = (plan.document.named_ambience().into_iter())
+            .map(|(field, id)| read_ambience(&field, id, sources))
+            .collect::<Result<_, _>>()?;
         plan.terrain = plan
             .document
             .terrain
@@ -1314,6 +1329,12 @@ impl ZonePlan {
     pub fn stroke_file(&self, cell: CellCoord) -> Option<(AssetId, &Path, blake3::Hash)> {
         let file = self.foliage.as_ref()?.strokes.get(&cell)?;
         Some((file.id, file.path.as_path(), file.hash))
+    }
+
+    /// Each ambience document the zone and its volumes name, as the plan read it (M6 V9): its ID, its file and what
+    /// its bytes hashed to.
+    pub fn ambience_files(&self) -> impl Iterator<Item = (AssetId, &Path, blake3::Hash)> {
+        self.ambience.iter().map(|file| (file.id, file.path.as_path(), file.hash))
     }
 
     /// The foliage document the zone names, as the plan read it: its ID, its file and what its bytes hashed to.
@@ -2054,6 +2075,29 @@ impl Placing {
             ..*vertex
         }
     }
+}
+
+/// Reads and checks the ambience document `id` names among `sources`, which the zone names at `field` (M6 V9).
+fn read_ambience(
+    field: &str,
+    id: AssetId,
+    sources: &HashMap<AssetId, SourceAsset>,
+) -> Result<AmbienceFile, ZoneCookError> {
+    let source = sources
+        .get(&id)
+        .filter(|source| matches!(source.meta.importer, ImportSettings::Ambience(_)))
+        .ok_or_else(|| {
+            ZoneCookError::invalid(field, format!("{id} isn't an ambience document of this content tree"))
+        })?;
+    let path = source.path.clone();
+    let bytes = std::fs::read(&path).map_err(|source| ZoneCookError::Read { path: path.clone(), source })?;
+    let ambience = crate::ambience::read(&bytes).map_err(|error| match error {
+        crate::ambience::AmbienceCookError::Encoding(utf8) => ZoneCookError::Encoding(utf8),
+        crate::ambience::AmbienceCookError::Document(source) => {
+            ZoneCookError::invalid(field, format!("{}: {source}", path.display()))
+        }
+    })?;
+    Ok(AmbienceFile { id, hash: blake3::hash(&bytes), path, ambience })
 }
 
 impl FoliagePlan {
@@ -2799,6 +2843,7 @@ pub fn cook(
         reflections,
         foliage,
         volume_looks,
+        ambience: plan.ambience.iter().map(|file| file.ambience.clone()).collect(),
         joined_colliders,
         water: plan.cooked_water(),
         rivers,

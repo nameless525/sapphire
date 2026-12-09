@@ -226,7 +226,8 @@ fn uploads_are_plain_cooked_data() {
                 | AssetKind::TerrainTile
                 | AssetKind::TerrainLayers
                 | AssetKind::Ragdoll
-                | AssetKind::Shelter => {
+                | AssetKind::Shelter
+                | AssetKind::Ambience => {
                     unreachable!("music and voice never go to the uploader")
                 }
                 AssetKind::TextureLevel => unreachable!("these assets include no texture level"),

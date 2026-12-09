@@ -120,6 +120,7 @@ impl From<PresentationV20> for ZonePresentation {
             shelter: None,
             fog_volumes: Vec::new(),
             beams: Vec::new(),
+            ambience: Default::default(),
         }
     }
 }
@@ -157,6 +158,7 @@ impl From<ZonePresentation> for PresentationV20 {
             shelter: _,
             fog_volumes: _,
             beams: _,
+            ambience: _,
         } = presentation;
         Self {
             cell_size,

@@ -25,6 +25,7 @@
 
 use bevy_reflect::Reflect;
 use sapphire_core::Name;
+use sapphire_serialize::AssetId;
 use serde::{Deserialize, Serialize};
 
 use crate::cooked::{ArchivedZonePresentation, check_ids};
@@ -60,6 +61,10 @@ pub struct AtmosphereVolume {
     /// Which applies later, over the others, where volumes overlap: the highest.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub priority: u8,
+    /// An ambience, by its sidecar's ID, that plays while the eye is within its reach of the shape (M6 V9): a
+    /// cave's dust, a lake's fireflies. The [`ambience`](crate::ambience) module.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ambience: Option<AssetId>,
 }
 
 fn one() -> f32 {

@@ -31,6 +31,7 @@ fn proving_ground_zone() -> sapphire_serialize::cooked::AlignedVec {
     document.rigs = None;
     document.exits.clear();
     document.reflections.clear();
+    document.ambience = None;
     let geometry = ZoneGeometry {
         meshes: BTreeMap::new(),
         instances: Vec::new(),
@@ -49,6 +50,7 @@ fn proving_ground_zone() -> sapphire_serialize::cooked::AlignedVec {
         terrain_layers: Vec::new(),
         proxies: BTreeMap::new(),
         shelter: None,
+        ambience: Vec::new(),
     };
     document.cook(geometry).expect("it cooks").to_cooked().expect("it writes")
 }

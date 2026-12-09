@@ -198,12 +198,13 @@ use sapphire_time::Stopwatch;
 use sapphire_timeline::{TIMELINE_EXTENSION, Timeline};
 use sapphire_zone::grid::CellCoord;
 use sapphire_zone::{
-    AMBIENT_EXTENSION, Ambient, ENCOUNTER_EXTENSION, Encounter, FOLIAGE_EXTENSION, Foliage, Place,
-    SCATTER_EXTENSION, SHELTER_EXTENSION, ScatterSet, ShelterTile, TERRAIN_LAYERS_EXTENSION,
-    TERRAIN_TILE_EXTENSION, TerrainLayers, TerrainTile, WATER_MESH_EXTENSION, WaterMesh, ZONE_EXTENSION,
-    Zone, ZoneDocument, ZoneError,
+    AMBIENCE_EXTENSION, AMBIENT_EXTENSION, Ambience, Ambient, ENCOUNTER_EXTENSION, Encounter,
+    FOLIAGE_EXTENSION, Foliage, Place, SCATTER_EXTENSION, SHELTER_EXTENSION, ScatterSet, ShelterTile,
+    TERRAIN_LAYERS_EXTENSION, TERRAIN_TILE_EXTENSION, TerrainLayers, TerrainTile, WATER_MESH_EXTENSION,
+    WaterMesh, ZONE_EXTENSION, Zone, ZoneDocument, ZoneError,
 };
 
+use crate::ambience::{self, AmbienceCookError};
 use crate::anim_graph::{self, AnimGraphCookError};
 use crate::assembly::{self, AssemblyError, CheckAssembly};
 use crate::audio::{self, AudioCookError, SoundSettings};
@@ -467,6 +468,12 @@ impl Recipe {
                 cooker: effect_sheet::COOKER,
                 format: EffectSheet::VERSION,
                 extension: SHEET_EXTENSION,
+            },
+            ImportSettings::Ambience(_) => Self {
+                importer: ambience::IMPORTER,
+                cooker: ambience::COOKER,
+                format: Ambience::VERSION,
+                extension: AMBIENCE_EXTENSION,
             },
             ImportSettings::Foliage(_) => Self {
                 importer: foliage::IMPORTER,
@@ -792,6 +799,8 @@ impl Recipe {
             effect_sheet::output_path(relative, self.extension)
         } else if foliage::is_source(relative) {
             foliage::output_path(relative, self.extension)
+        } else if ambience::is_source(relative) {
+            ambience::output_path(relative, self.extension)
         } else if audio::is_cue_source(relative) {
             audio::cue_output_path(relative, self.extension)
         } else if audio::is_score_source(relative) {
@@ -1041,6 +1050,12 @@ pub enum CookError {
         path.display()
     )]
     NotASheet { path: PathBuf, emitter: String, id: AssetId },
+    #[error("failed to cook ambience document {}", path.display())]
+    Ambience {
+        path: PathBuf,
+        #[source]
+        source: Box<AmbienceCookError>,
+    },
     #[error("failed to cook foliage document {}", path.display())]
     FoliageDocument {
         path: PathBuf,
@@ -2298,6 +2313,7 @@ fn sub_assets(
         | ImportSettings::Variant(_)
         | ImportSettings::Terrain(_)
         | ImportSettings::TerrainTile(_)
+        | ImportSettings::Ambience(_)
         | ImportSettings::FoliageTile(_)
         | ImportSettings::TerrainLayers(_)
         | ImportSettings::FontChains(_)
@@ -3694,6 +3710,8 @@ fn cook_source(
         ImportSettings::Motion(_) => motion::cook(bytes)
             .map_err(|source| CookError::Motion { path: path.to_owned(), source: Box::new(source) }),
         ImportSettings::Variant(_) => cook_variant(path, bytes, assets),
+        ImportSettings::Ambience(_) => ambience::cook(bytes)
+            .map_err(|source| CookError::Ambience { path: path.to_owned(), source: Box::new(source) }),
         ImportSettings::TerrainLayers(_) => cook_terrain_layers(path, bytes, assets).map(|(bytes, _)| bytes),
         ImportSettings::Effects(_) => effects::cook(bytes)
             .map_err(|source| CookError::Effects { path: path.to_owned(), source: Box::new(source) }),
@@ -4582,6 +4600,7 @@ fn source_dependencies(
         | ImportSettings::Terrain(_)
         | ImportSettings::TerrainTile(_)
         | ImportSettings::FoliageTile(_)
+        | ImportSettings::Ambience(_)
         | ImportSettings::Timeline(_)
         | ImportSettings::Script(_) => Ok(Vec::new()),
         // A dialogue reads the registry, so a flag added to it recooks every dialogue.
@@ -5529,6 +5548,14 @@ fn zone_references(path: &Path, part: &Part, assets: &Assets<'_>) -> Result<Vec<
     for (named, hash) in plan.layers() {
         dependencies.push(Dependency::File { path: named.to_owned(), hash });
     }
+    // Each ambience it and its volumes name (M6 V9), whose terms the `.szone` holds, as the plan read it.
+    for (id, file, hash) in plan.ambience_files() {
+        let bytes = fs::read(file).map_err(|source| CookError::Read { path: file.to_owned(), source })?;
+        if blake3::hash(&bytes) != hash {
+            return Err(CookError::SourceChanged { path: file.to_owned() });
+        }
+        dependencies.push(Dependency::File { path: format!("#ambience {id}"), hash });
+    }
     // Each look its atmosphere volumes name (M6 V1), whose text the `.szone` holds.
     for (field, look) in zone::look_fields(document) {
         let bytes = zone::read_look(path, &field, look).map_err(zone_error(path))?;
@@ -5786,6 +5813,7 @@ pub(crate) fn imported_mesh(
         | ImportSettings::Variant(_)
         | ImportSettings::Terrain(_)
         | ImportSettings::TerrainTile(_)
+        | ImportSettings::Ambience(_)
         | ImportSettings::FoliageTile(_)
         | ImportSettings::TerrainLayers(_)
         | ImportSettings::Font(_)

@@ -1044,6 +1044,7 @@ fn archive(
             shelter: None,
             fog_volumes: Vec::new(),
             beams: Vec::new(),
+            ambience: Default::default(),
         },
     };
     Ok(zone.to_cooked()?)

@@ -144,6 +144,7 @@ use sapphire_reflect::Versioned;
 use sapphire_serialize::{DocumentError, from_ron, to_ron};
 use serde::{Deserialize, Serialize};
 
+use crate::ambience::{self, AmbienceSettings};
 use crate::anim_graph::{self, AnimGraphSettings};
 use crate::assembly;
 use crate::audio::{self, CueSettings, MixSettings, ScoreSettings, SoundSettings, VoiceLinesSettings};
@@ -328,6 +329,9 @@ pub enum ImportSettings {
     /// A tile of foliage strokes (`.foliagetile`): no asset of its own, read by the zone whose foliage document
     /// names it, into that cell's scatter set (M6 G7).
     FoliageTile(FoliageTileSettings),
+    /// An ambience document (`.ambience.ron`): a kind of mote and where and when it plays, which a zone and its
+    /// volumes name (M6 V9).
+    Ambience(AmbienceSettings),
 }
 
 impl ImportSettings {
@@ -380,6 +384,9 @@ impl ImportSettings {
         }
         if variant::is_source(source) {
             return Some(Self::Variant(VariantSettings::default()));
+        }
+        if ambience::is_source(source) {
+            return Some(Self::Ambience(AmbienceSettings::default()));
         }
         if effects::is_source(source) {
             return Some(Self::Effects(EffectsSettings::default()));
@@ -522,6 +529,7 @@ impl ImportSettings {
             Self::TerrainTile(_) => "terrain tile",
             Self::TerrainLayers(_) => "terrain layers",
             Self::FoliageTile(_) => "foliage tile",
+            Self::Ambience(_) => "ambience",
         }
     }
 
@@ -568,6 +576,7 @@ impl ImportSettings {
             | Self::Terrain(_)
             | Self::TerrainTile(_)
             | Self::FoliageTile(_)
+            | Self::Ambience(_)
             | Self::TerrainLayers(_) => None,
         }
     }
@@ -615,6 +624,7 @@ impl ImportSettings {
             | Self::Terrain(_)
             | Self::TerrainTile(_)
             | Self::FoliageTile(_)
+            | Self::Ambience(_)
             | Self::TerrainLayers(_) => None,
         }
     }

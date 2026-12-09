@@ -15,10 +15,10 @@ use sapphire_serialize::cooked::AlignedVec;
 use sapphire_strings::{STRINGS_EXTENSION, StringTable, StringsError};
 use sapphire_timeline::{TIMELINE_EXTENSION, Timeline, TimelineError};
 use sapphire_zone::{
-    AMBIENT_EXTENSION, Ambient, ENCOUNTER_EXTENSION, Encounter, FOLIAGE_EXTENSION, Foliage,
-    SCATTER_EXTENSION, SHELTER_EXTENSION, ScatterSet, ShelterTile, TERRAIN_LAYERS_EXTENSION,
-    TERRAIN_TILE_EXTENSION, TerrainLayers, TerrainTile, WATER_MESH_EXTENSION, WaterMesh, ZONE_EXTENSION,
-    Zone, ZoneError,
+    AMBIENCE_EXTENSION, AMBIENT_EXTENSION, Ambience, Ambient, ENCOUNTER_EXTENSION, Encounter,
+    FOLIAGE_EXTENSION, Foliage, SCATTER_EXTENSION, SHELTER_EXTENSION, ScatterSet, ShelterTile,
+    TERRAIN_LAYERS_EXTENSION, TERRAIN_TILE_EXTENSION, TerrainLayers, TerrainTile, WATER_MESH_EXTENSION,
+    WaterMesh, ZONE_EXTENSION, Zone, ZoneError,
 };
 use serde::{Deserialize, Serialize};
 
@@ -178,11 +178,16 @@ pub enum AssetKind {
     /// nothing. CPU data, never uploaded by the server: the stage lays the tiles about the camera into the
     /// renderer's shelter texture.
     Shelter = 41,
+    /// A zone's ambient life (`.sambience`, M6 V9): [`Ambience`], a kind of mote by a stateless effect's name
+    /// and where and when it plays. It depends on nothing, and a zone holds the terms of each it names, so
+    /// nothing loads it to play it: it's the checked document a tool or a pushed pack reads. CPU data, never
+    /// uploaded.
+    Ambience = 42,
 }
 
 impl AssetKind {
     /// Every kind, in a stable order.
-    pub const ALL: [Self; 41] = [
+    pub const ALL: [Self; 42] = [
         Self::Mesh,
         Self::Texture,
         Self::Material,
@@ -224,6 +229,7 @@ impl AssetKind {
         Self::TerrainLayers,
         Self::Ragdoll,
         Self::Shelter,
+        Self::Ambience,
     ];
 
     /// The kind's position in [`Self::ALL`].
@@ -276,6 +282,7 @@ impl AssetKind {
             Self::TerrainLayers => TERRAIN_LAYERS_EXTENSION,
             Self::Ragdoll => RAGDOLL_EXTENSION,
             Self::Shelter => SHELTER_EXTENSION,
+            Self::Ambience => AMBIENCE_EXTENSION,
         }
     }
 
@@ -323,6 +330,7 @@ impl AssetKind {
             Self::TerrainLayers => "terrain layers",
             Self::Ragdoll => "ragdoll profile",
             Self::Shelter => "shelter tile",
+            Self::Ambience => "ambience",
         }
     }
 
@@ -346,6 +354,7 @@ impl AssetKind {
                 | Self::TerrainLayers
                 | Self::Ragdoll
                 | Self::Shelter
+                | Self::Ambience
                 | Self::Rig
                 | Self::Skeleton
                 | Self::Clip
@@ -398,6 +407,7 @@ impl AssetKind {
                 | Self::TerrainLayers
                 | Self::Ragdoll
                 | Self::Shelter
+                | Self::Ambience
                 | Self::Material
                 | Self::ProbeGrid
                 | Self::Rig
@@ -447,7 +457,7 @@ impl AssetKind {
     /// move sets, effects libraries on sheets, character variants on meshes and materials, terrain layer tables on
     /// textures, and textures, rigs, probe grids, skeletons, collider sets, sounds, move sets, string
     /// tables, fonts, navmeshes, timelines, UI documents, encounters, scripts, dialogues, reflection
-    /// probes, playable kinds, character motions, ambient characters, sheets, foliages, scatter sets, water meshes, terrain tiles and ragdoll profiles on nothing. A zone's meshes and probes and an enemy's or a playable kind's
+    /// probes, playable kinds, character motions, ambient characters, sheets, foliages, scatter sets, water meshes, terrain tiles, ragdoll profiles and ambiences on nothing. A zone's meshes and probes and an enemy's or a playable kind's
     /// look aren't dependencies ([`Self::reach`]). The allowed pairs form no loop, so chains are at most four long (a variant's base's materials' textures) and
     /// cycles can't exist, whatever a pack claims. A new kind takes its place in this order.
     pub const fn may_depend_on(self, kind: AssetKind) -> bool {
@@ -513,6 +523,7 @@ impl AssetKind {
             39 => Some(Self::TerrainLayers),
             40 => Some(Self::Ragdoll),
             41 => Some(Self::Shelter),
+            42 => Some(Self::Ambience),
             _ => None,
         }
     }
@@ -538,7 +549,7 @@ impl AssetKind {
     /// `Dialogue::read`, `Enemy::from_cooked`, `Score::read`, `VoiceLines::read`, `TextureLevel::read`,
     /// `ReflectionProbes::read`, `Playable::from_cooked`, `Motion::read`,
     /// `Ambient::read`, `Mix::read`, `Effects::read`, `EffectSheet::read`, `Foliage::read`, `ScatterSet::read`,
-    /// `WaterMesh::read`, `Variant::read`, `TerrainTile::read`, `TerrainLayers::read`), and
+    /// `WaterMesh::read`, `Variant::read`, `TerrainTile::read`, `TerrainLayers::read`, `Ambience::read`), and
     /// returns the assets they reference, sorted and without repeats: a mesh's material slots bound to material
     /// assets and its skeleton, a material's textures, a texture level's texture, a clip's skeleton, a cue's sounds, a score's stems' sounds, voice
     /// lines' cues, a graph's clips, what the simulation reads of a zone, font chains' fonts, an enemy's move
@@ -723,6 +734,11 @@ impl AssetKind {
             // Its zone names it, and it names nothing.
             Self::Shelter => {
                 ShelterTile::read(bytes)?;
+                Vec::new()
+            }
+            // Its mote is an effect by name, and the zones naming it hold its terms.
+            Self::Ambience => {
+                Ambience::read(bytes)?;
                 Vec::new()
             }
         };

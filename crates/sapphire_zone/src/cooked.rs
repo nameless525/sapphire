@@ -21,6 +21,7 @@ use sapphire_serialize::AssetId;
 use sapphire_serialize::cooked::AlignedVec;
 use xxhash_rust::xxh3::Xxh3;
 
+use crate::ambience::CookedZoneAmbience;
 use crate::anchors::CookedAnchor;
 use crate::atmosphere::CookedAtmosphere;
 use crate::beams::CookedBeam;
@@ -64,6 +65,7 @@ mod v23;
 mod v24;
 mod v25;
 mod v26;
+mod v27;
 mod v8;
 mod v9;
 
@@ -93,8 +95,9 @@ impl Versioned for Zone {
     /// proxy, in the presentation's (M6 J7b). 23: shelter tiles, in the presentation's (M6 W6). 24: fog volumes,
     /// in the presentation's (M6 V2). 25: each terrain layer's kind of ground, in the presentation's surfaces
     /// (M6 W13b). 26: a fog volume's darkness and a light's flicker, in the presentation's (M6 V3). 27: lights'
-    /// beams, in the presentation's (M6 V10). Versions 8 to 26 are still read ([`Zone::upgrade`]).
-    const VERSION: u32 = 27;
+    /// beams, in the presentation's (M6 V10). 28: ambience, in the presentation's (M6 V9). Versions 8 to 27 are still
+    /// read ([`Zone::upgrade`]).
+    const VERSION: u32 = 28;
 }
 
 impl Versioned for ZoneSimulation {
@@ -310,6 +313,9 @@ pub struct ZonePresentation {
     pub fog_volumes: Vec<CookedFogVolume>,
     /// Its lights' beams (M6 V10), by ascending light, at most one a light: the [`beams`](crate::beams) module.
     pub beams: Vec<CookedBeam>,
+    /// Its ambient life (M6 V9): the ambiences it and its volumes name, their terms held: the
+    /// [`ambience`](crate::ambience) module.
+    pub ambience: CookedZoneAmbience,
 }
 
 /// A zone's foliage, cooked: the assets a renderer draws its plants from.
@@ -447,12 +453,12 @@ impl Zone {
     /// as one with no sounds, version 20 as one with no placed effects, version 21 as one with no cell proxies,
     /// version 22 as one with no shelter tiles, version 23 as one with no fog volumes, version 24 as one whose
     /// surfaces name no terrain layer's kind, version 25 as one whose fog volumes have no darkness and whose
-    /// lights don't flicker and version 26 as one with no beams, each with the digest it had (cooker rule 2, for
-    /// one release); an old zone's lights have no beams, an old zone reads as having no darkness and no flicker,
-    /// none before 25 surfaces that name a layer's kind, none before 24 fog volumes, none before 23 shelter
-    /// (rain and snow fall through it as through open sky), none before 22 proxies, none before 21 placed effects,
-    /// none before 20 sounds, none before 19 anchors, none before 18 surfaces, none before 17 wind volumes, none
-    /// before 16 terrain, none before 15 a river's reading,
+    /// lights don't flicker, version 26 as one with no beams and version 27 as one with no ambience, each with the
+    /// digest it had (cooker rule 2, for one release); an old zone names no ambience, none before 27 has beams,
+    /// none before 26 darkness or flicker, none before 25 surfaces that name a layer's kind, none before 24 fog
+    /// volumes, none before 23 shelter (rain and snow fall through it as through open sky), none before 22
+    /// proxies, none before 21 placed effects, none before 20 sounds, none before 19 anchors, none before 18
+    /// surfaces, none before 17 wind volumes, none before 16 terrain, none before 15 a river's reading,
     /// none before 14 a water surface's mesh, and none before 13 atmosphere volumes. Any other version is
     /// [`CookedError::Stale`](sapphire_serialize::CookedError::Stale).
     pub fn upgrade(bytes: &[u8]) -> Result<Option<AlignedVec>, ZoneError> {
@@ -480,6 +486,7 @@ impl Zone {
             v24::VERSION => v24::read(bytes)?,
             v25::VERSION => v25::read(bytes)?,
             v26::VERSION => v26::read(bytes)?,
+            v27::VERSION => v27::read(bytes)?,
             _ => return Err(sapphire_serialize::CookedError::Stale { found, current: Self::VERSION }.into()),
         };
         let cooked = zone.to_cooked()?;
@@ -1045,6 +1052,7 @@ impl ArchivedZone {
         crate::surfaces::validate(presentation)?;
         crate::sounds::validate(presentation)?;
         crate::effects::validate(presentation)?;
+        crate::ambience::validate(presentation)?;
         crate::shelter::validate(presentation)?;
         presentation.validate_beams()?;
         self.validate_foliage()?;
@@ -1459,6 +1467,7 @@ mod tests {
             reflections: Some(REFLECTIONS),
             foliage: None,
             volume_looks: Vec::new(),
+            ambience: Vec::new(),
             joined_colliders: None,
             water: std::collections::BTreeMap::new(),
             rivers: std::collections::BTreeMap::new(),
@@ -2353,6 +2362,7 @@ mod tests {
             blend: 3.0,
             strength: 0.8,
             priority,
+            ambience: None,
         };
         document.volumes = vec![
             volume("grotto", ZoneShape::Ellipsoid { radii: [8.0, 4.0, 6.0], yaw: 25.0 }, "cave_day.ron", 0),
@@ -3963,5 +3973,143 @@ mod tests {
             let message = Zone::read(&bytes).expect_err(expected).to_string();
             assert!(message.contains(expected), "{expected}: {message}");
         }
+    }
+    /// The fireflies and the cave's dust of [`ambience_zone`], by their IDs.
+    fn ambiences() -> (AssetId, AssetId, crate::Ambience, crate::Ambience) {
+        let fireflies = crate::Ambience {
+            effect: "fireflies".to_owned(),
+            motes: 300,
+            hours: Some(crate::sounds::Hours { from: 19.5, to: 5.0 }),
+            shuns: vec![crate::Falling::Rain],
+            reach: 12.0,
+        };
+        let dust = crate::Ambience {
+            effect: "cave_dust".to_owned(),
+            motes: 400,
+            hours: None,
+            shuns: Vec::new(),
+            reach: 0.0,
+        };
+        (AssetId::from_bytes([31; 16]), AssetId::from_bytes([32; 16]), fireflies, dust)
+    }
+
+    /// [`document`] whose own ambience is fireflies, with a grotto and a cellar naming the cave's dust, an inn naming
+    /// the fireflies again and a hall naming none (M6 V9).
+    fn ambience_zone() -> Zone {
+        let (fireflies_id, dust_id, fireflies, dust) = ambiences();
+        let mut document = document();
+        let volume = |name: &str, look: &str, ambience| AtmosphereVolume {
+            id: name.to_owned(),
+            name: name.to_owned(),
+            position: [4.0, 2.0, -12.0],
+            shape: ZoneShape::Sphere { radius: 3.0 },
+            look: look.to_owned(),
+            blend: 3.0,
+            strength: 1.0,
+            priority: 0,
+            ambience,
+        };
+        document.ambience = Some(fireflies_id);
+        document.volumes = vec![
+            volume("grotto", "cave_day.ron", Some(dust_id)),
+            volume("inn", "inn_day.ron", Some(fireflies_id)),
+            volume("cellar", "cave_day.ron", Some(dust_id)),
+            volume("hall", "inn_day.ron", None),
+        ];
+        let named: Vec<AssetId> = document.named_ambience().into_iter().map(|(_, id)| id).collect();
+        assert_eq!(named, [fireflies_id, dust_id], "its own first, then the volumes', each once");
+        let geometry = |ambience| ZoneGeometry {
+            volume_looks: vec!["(cave text)".to_owned(), "(inn text)".to_owned()],
+            ambience,
+            ..geometry()
+        };
+        let message = document.cook(geometry(vec![fireflies.clone()])).expect_err("one short").to_string();
+        assert!(message.contains("read 1 ambiences for the 2"), "{message}");
+        let spoiled = crate::Ambience { motes: 0, ..dust.clone() };
+        let message = document.cook(geometry(vec![fireflies.clone(), spoiled])).expect_err("bad").to_string();
+        assert!(message.contains("volumes[0].ambience") && message.contains("motes"), "{message}");
+        document.cook(geometry(vec![fireflies, dust])).expect("cooks")
+    }
+
+    /// A zone's ambience is presentation: it reads back as written, each kind once, its volumes by their places in
+    /// the cooked atmosphere, and the digest is the one the zone has without it.
+    #[test]
+    fn ambience_reads_back_and_leaves_the_digest_alone() {
+        let (fireflies_id, dust_id, fireflies, dust) = ambiences();
+        let zone = ambience_zone();
+        let bytes = zone.to_cooked().expect("write");
+        let read = Zone::read(&bytes).expect("read");
+        let ambience = read.presentation.ambience.to_native();
+        assert_eq!(ambience, zone.presentation.ambience);
+        let kinds: Vec<(AssetId, &crate::Ambience)> =
+            ambience.kinds.iter().map(|kind| (kind.id, &kind.ambience)).collect();
+        assert_eq!(kinds, [(fireflies_id, &fireflies), (dust_id, &dust)]);
+        assert_eq!(ambience.zone, Some(0));
+        let volumes = &zone.presentation.atmosphere.volumes;
+        let named: Vec<(&str, u32)> = (ambience.volumes.iter())
+            .map(|named| (volumes[named.volume as usize].name.as_str(), named.kind))
+            .collect();
+        assert_eq!(named.len(), 3, "the hall names none: {named:?}");
+        for expected in [("grotto", 1), ("inn", 0), ("cellar", 1)] {
+            assert!(named.contains(&expected), "{expected:?} in {named:?}");
+        }
+        assert!(
+            ambience.volumes.windows(2).all(|pair| pair[0].volume < pair[1].volume),
+            "by ascending place"
+        );
+        let colliders = colliders();
+        let digest = |bytes: &[u8]| {
+            Zone::read(bytes).expect("read").simulation_digest(|_| Some(&colliders[..])).expect("digests")
+        };
+        let mut without = zone.clone();
+        without.presentation.ambience = CookedZoneAmbience::default();
+        assert_eq!(digest(&bytes), digest(&without.to_cooked().expect("write")), "not the simulation's");
+    }
+
+    /// The read refuses an ambience no cook writes: a kind no one names, a volume past the zone's or out of order, a
+    /// volume's kind past the kinds, a bad kind.
+    #[test]
+    fn the_read_refuses_an_ambience_no_cook_writes() {
+        type Spoil = fn(&mut CookedZoneAmbience);
+        let cases: [(Spoil, &str); 5] = [
+            (
+                |ambience| (ambience.zone, ambience.volumes) = (None, Vec::new()),
+                "neither the zone nor a volume",
+            ),
+            (|ambience| ambience.volumes[0].volume = 9, "isn't one of the zone's 4 volumes"),
+            (|ambience| ambience.volumes.swap(0, 1), "ascending"),
+            (|ambience| ambience.volumes[0].kind = 5, "isn't one of the zone's 2"),
+            (|ambience| ambience.kinds[1].ambience.reach = -1.0, "reach"),
+        ];
+        for (spoil, expected) in cases {
+            let mut zone = ambience_zone();
+            spoil(&mut zone.presentation.ambience);
+            let bytes = zone.to_cooked().expect("write");
+            let message = Zone::read(&bytes).expect_err(expected).to_string();
+            assert!(message.contains(expected), "`{message}` must say `{expected}`");
+        }
+    }
+
+    /// Version 27 bytes, as M6 V10 cooked them, read for one release (cooker rule 2): `upgrade` makes them this
+    /// version's, a zone naming no ambience whose bytes are those it had at this version, its volumes kept, and whose
+    /// digest is the one it had.
+    #[test]
+    fn a_version_27_zone_upgrades_to_one_without_ambience() {
+        let current = shelter_zone();
+        let old = v27::write(&current);
+        let message = Zone::read(&old).expect_err("stale").to_string();
+        assert!(message.contains("schema version 27") && message.contains("recook"), "{message}");
+        let upgraded = Zone::upgrade(&old).expect("reads").expect("version 27 bytes are rewritten");
+        assert_eq!(upgraded.as_slice(), current.to_cooked().expect("write").as_slice(), "today's very bytes");
+        let named = ambience_zone();
+        let dropped = Zone::upgrade(&v27::write(&named)).expect("reads").expect("rewritten");
+        let read = Zone::read(&dropped).expect("read");
+        assert!(read.presentation.ambience.kinds.is_empty(), "no ambience");
+        assert_eq!(read.presentation.atmosphere.volumes.len(), 4, "its volumes kept");
+        let colliders = colliders();
+        let digest = |bytes: &[u8]| {
+            Zone::read(bytes).expect("read").simulation_digest(|_| Some(&colliders[..])).expect("digests")
+        };
+        assert_eq!(digest(&dropped), digest(&named.to_cooked().expect("write")), "the digest it had");
     }
 }

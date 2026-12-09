@@ -55,6 +55,9 @@
 //! - **Placed effects** ([`effects`], M6 N9): effects of the world's library a zone places, each in its cell (or
 //!   the backdrop), looped or once and in an optional window of hours, which the world plays while their place is
 //!   active, in [`ZonePresentation`] alone.
+//! - **Ambience** ([`ambience`], M6 V9): `.ambience.ron`, [`Ambience`], a kind of mote by a stateless effect's name
+//!   and where and when it plays (`.sambience`), named by a zone and by its atmosphere volumes, its terms held in
+//!   [`ZonePresentation`] alone.
 //! - **Shelter** ([`shelter`], M6 W6): a cell's heights of the highest static occluder (`.sshelter`), cooked for a
 //!   zone whose weather may let rain or snow fall, which rain and snow stop at, in [`ZonePresentation`] alone.
 //! - **Foliage** ([`foliage`], M6 G1a): `.foliage.ron`, [`FoliageDocument`], its cooked kinds (`.sfoliage`)
@@ -100,6 +103,7 @@
 //! each platform's C math library, so they stay out of the digest and may differ by a few bits.
 //! `[simulation]` in `xtask/layers.toml` holds this crate to the simulation's `clippy.toml`.
 
+pub mod ambience;
 pub mod ambient;
 pub mod anchors;
 pub mod atmosphere;
@@ -128,6 +132,10 @@ pub mod water;
 pub mod weather;
 pub mod wind_volumes;
 
+pub use ambience::{
+    AMBIENCE_EXTENSION, Ambience, ArchivedAmbience, ArchivedCookedZoneAmbience, CookedAmbienceKind,
+    CookedVolumeAmbience, CookedZoneAmbience, Falling,
+};
 pub use ambient::{
     AMBIENT_EXTENSION, AMBIENT_PART, Ambient, ArchivedAmbient, ArchivedCookedCastMember, ArchivedCookedPost,
     ArchivedCookedWalk, CastMember, CookedCastMember, CookedPost, CookedWalk, Post, Walk, ZoneAmbient,

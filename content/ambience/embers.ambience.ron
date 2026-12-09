@@ -1,0 +1,13 @@
+// Embers rising on hot air over a desert or a burnt field, day and night, put out by the rain.
+// A shipped ambience preset (M6 V9): its mote is `effect` in the effects library, and the rest is where and
+// when it plays (`sapphire_zone::ambience`).
+(
+    type: "sapphire::zone::Ambience",
+    version: 1,
+    data: (
+        effect: "ambient_embers",
+        motes: 240,
+        shuns: [Rain, Snow],
+        reach: 6.0,
+    ),
+)

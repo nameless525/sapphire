@@ -149,7 +149,8 @@ impl Gpu {
             | AssetKind::TerrainTile
             | AssetKind::TerrainLayers
             | AssetKind::Ragdoll
-            | AssetKind::Shelter => {
+            | AssetKind::Shelter
+            | AssetKind::Ambience => {
                 unreachable!("music and voice never go to the uploader")
             }
             AssetKind::TextureLevel => unreachable!("these textures stay whole"),
@@ -257,7 +258,7 @@ fn hot_reload_leaks_no_handles_or_memory() {
         resident: [
             400, 30_000, 2_000, 1_000, 1_000, 1_000, 1_000, 1_000, 1_000, 1_000, 1_000, 1_000, 1_000, 1_000,
             1_000, 1_000, 1_000, 1_000, 1_000, 1_000, 1_000, 1_000, 1_000, 1_000, 1_000, 1_000, 1_000, 1_000,
-            1_000, 1_000, 1_000, 1_000, 1_000, 1_000, 1_000, 1_000, 1_000, 1_000, 1_000, 1_000, 1_000,
+            1_000, 1_000, 1_000, 1_000, 1_000, 1_000, 1_000, 1_000, 1_000, 1_000, 1_000, 1_000, 1_000, 1_000,
         ],
     };
     let mut server = AssetServer::new(source.clone(), budgets);

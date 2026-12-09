@@ -138,6 +138,7 @@ impl TextureKind {
             | ImportSettings::Terrain(_)
             | ImportSettings::TerrainTile(_)
             | ImportSettings::FoliageTile(_)
+            | ImportSettings::Ambience(_)
             | ImportSettings::TerrainLayers(_)
             | ImportSettings::Font(_)
             | ImportSettings::FontChains(_)

@@ -20,6 +20,7 @@ use serde_json::json;
 
 use super::clip_tests::{Tree, by_id};
 use super::*;
+use crate::ambience::AmbienceSettings;
 use crate::gltf_writer::{Geometry, GltfWriter};
 use crate::material::MaterialSettings;
 use crate::meta::{AssetMeta, sidecar_path};
@@ -34,6 +35,9 @@ const STONE: AssetId = AssetId::from_bytes([0x24; 16]);
 const COLLIDERS: AssetId = AssetId::from_bytes([0x25; 16]);
 const LAMP: AssetId = AssetId::from_bytes([0x26; 16]);
 const GROUND: AssetId = AssetId::from_bytes([0x2f; 16]);
+const GLOW: AssetId = AssetId::from_bytes([0x2a; 16]);
+const DUST: AssetId = AssetId::from_bytes([0x2b; 16]);
+const BAD_AMBIENCE: AssetId = AssetId::from_bytes([0x2c; 16]);
 
 /// A square of two triangles, a unit wide.
 fn piece_glb(height: f32) -> Vec<u8> {
@@ -802,6 +806,9 @@ fn what_a_zone_gets_wrong_is_named() {
         (time: 0.0, grade: (saturation: 1.2)),
     ]))"#;
     tree.write("graded_day.ron", graded.as_bytes());
+    let bad = tree.write("bad.ambience.ron", ambience_text("ambient_pollen", 0).as_bytes());
+    // Not cooked alone, which would refuse it before the zone does.
+    uncooked(&bad, BAD_AMBIENCE, ImportSettings::Ambience(AmbienceSettings {}));
     let volume = |more: &str| {
         format!(
             r##"volumes: [(name: "grotto", position: (0.0, 1.0, 0.0), shape: Sphere(radius: 2.0), {more})],"##
@@ -847,6 +854,11 @@ fn what_a_zone_gets_wrong_is_named() {
         (volume(r#"look: "graded_day.ron", blend: 1.0"#), "`volumes[0].look`: its key at 0 keys `grade`"),
         (volume(r#"look: "day.ron", blend: -1.0"#), "`volumes[0].blend`"),
         (volume(r#"look: "day.ron", blend: 1.0"#).replace("radius: 2.0", "radius: 0.0"), "`volumes[0].shape`"),
+        // Ambiences (M6 V9): an ID that names no ambience document, the zone's own or a volume's, and one that doesn't
+        // read, refused at the field naming it.
+        (format!(r##"ambience: Some("{WOOD}"),"##), "`ambience`: "),
+        (volume(&format!(r##"look: "day.ron", blend: 1.0, ambience: Some("{WOOD}")"##)), "`volumes[0].ambience`: "),
+        (format!(r##"ambience: Some("{BAD_AMBIENCE}"),"##), "`ambience`: "),
         // Wind volumes (M6 Y1b), refused at the cook as the document's check refuses them.
         (WIND.replace("Sphere(radius: 8.0)", "Box(half_extents: (2.0, 2.0, 2.0))"), "`wind_volumes[0].shape`: wind volumes are spheres"),
         (WIND.replace("Sphere(radius: 8.0)", "Ellipsoid(radii: (2.0, 1.0, 2.0))"), "`wind_volumes[0].shape`: wind volumes are spheres"),
@@ -3500,4 +3512,57 @@ fn shelter_tiles_cook_the_same_bytes_twice_and_on_one_and_eight_threads() {
         assert_eq!(serial, cook(&format!("shelter-serial-again-{label}"), on, 1), "{label}");
         assert_eq!(serial, cook(&format!("shelter-eight-{label}"), on, 8), "{label}");
     }
+}
+
+/// An ambience document (M6 V9) laying `motes` of `effect`.
+fn ambience_text(effect: &str, motes: u32) -> String {
+    format!(
+        r##"(type: "sapphire::zone::Ambience", version: 1, data: (effect: "{effect}", motes: {motes}, reach: 4.0))"##
+    )
+}
+
+/// A zone's ambience and its volumes' (M6 V9) cook into its presentation, each kind once, the volumes by their index
+/// in the cooked atmosphere's ascending order; saving an ambience recooks only the zone, and its digest doesn't move.
+#[test]
+fn a_zones_ambience_cooks_into_it_and_recooks_on_a_save() {
+    let tree = tree("zone-ambience");
+    tree.write("day.ron", lift(1.0).as_bytes());
+    let glow = tree.write("ambience/glow.ambience.ron", ambience_text("ambient_fireflies", 300).as_bytes());
+    tree.sidecar(&glow, GLOW, ImportSettings::Ambience(AmbienceSettings {}));
+    let dust = tree.write("ambience/dust.ambience.ron", ambience_text("ambient_cave_dust", 450).as_bytes());
+    tree.sidecar(&dust, DUST, ImportSettings::Ambience(AmbienceSettings {}));
+    let volumes = format!(
+        r##"ambience: Some("{GLOW}"), volumes: [
+        (name: "pond", position: (4.0, 0.0, 4.0), shape: Sphere(radius: 3.0), look: "day.ron", blend: 0.0, strength: 0.0, ambience: Some("{GLOW}")),
+        (name: "cave", position: (-4.0, 0.0, -4.0), shape: Sphere(radius: 3.0), look: "day.ron", blend: 0.0, ambience: Some("{DUST}")),
+        (name: "plain", position: (0.0, 0.0, 9.0), shape: Sphere(radius: 3.0), look: "day.ron", blend: 0.0),
+    ],"##
+    );
+    write_zone(&tree, &format!("{} {volumes}", placements()));
+    let report = tree.cook();
+    let bytes = read_zone(&report);
+    let read = Zone::read(&bytes).unwrap();
+    let ambience = read.presentation.ambience.to_native();
+    let effects: Vec<&str> = ambience.kinds.iter().map(|kind| kind.ambience.effect.as_str()).collect();
+    assert_eq!(effects, ["ambient_fireflies", "ambient_cave_dust"], "each once, the zone's own first");
+    assert_eq!(ambience.kinds.iter().map(|kind| kind.id).collect::<Vec<_>>(), [GLOW, DUST]);
+    assert_eq!(ambience.zone, Some(0));
+    let atmosphere = read.presentation.atmosphere.to_native();
+    let named: Vec<(&str, u32)> = ambience
+        .volumes
+        .iter()
+        .map(|named| (atmosphere.volumes[named.volume as usize].name.as_str(), named.kind))
+        .collect();
+    let mut expected = vec![("pond", 0), ("cave", 1)];
+    expected.sort_by_key(|&(name, _)| atmosphere.volumes.iter().position(|volume| volume.name == name));
+    assert_eq!(named, expected, "by the cooked volumes' order");
+    let digest = read.simulation_digest(|_| None).unwrap();
+
+    tree.write("ambience/dust.ambience.ron", ambience_text("ambient_cave_dust", 150).as_bytes());
+    let report = tree.cook();
+    assert_eq!(cooked_places(&report), [None], "only the zone recooks");
+    let bytes = read_zone(&report);
+    let read = Zone::read(&bytes).unwrap();
+    assert_eq!(read.presentation.ambience.to_native().kinds[1].ambience.motes, 150);
+    assert_eq!(read.simulation_digest(|_| None).unwrap(), digest, "presentation only");
 }

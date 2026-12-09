@@ -559,6 +559,7 @@ pub fn generate(dir: &Path, preset: Preset, cook: Cook) -> Result<Vec<Source>, B
         anchors: Vec::new(),
         sounds: None,
         effects: Vec::new(),
+        ambience: None,
         shelter: false,
         layers: Vec::new(),
     }

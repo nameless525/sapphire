@@ -30,7 +30,7 @@ KINDS = {
     27: "reflection probes", 28: "playable", 29: "motion", 30: "ambient", 31: "mix", 32: "effects",
     33: "effect sheet", 34: "foliage", 35: "scatter set", 36: "water mesh",
     37: "character variant", 38: "terrain tile", 39: "terrain layers", 40: "ragdoll profile",
-    41: "shelter tile",
+    41: "shelter tile", 42: "ambience",
 }
 TEXTURE, TEXTURE_LEVEL, EFFECT_SHEET, TERRAIN_LAYERS = 2, 26, 33, 39
 

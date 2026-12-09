@@ -138,6 +138,7 @@
 // code to the bans in its non-test build.
 #![cfg_attr(test, allow(clippy::disallowed_methods, reason = "tests' own arithmetic is never cooked"))]
 
+pub mod ambience;
 pub mod anim_graph;
 pub mod assembly;
 pub mod audio;

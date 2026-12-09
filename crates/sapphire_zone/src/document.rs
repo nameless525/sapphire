@@ -264,6 +264,11 @@ pub struct ZoneDocument {
     /// the [`effects`] module. At most [`effects::MAX_EFFECTS`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub effects: Vec<EffectPlacement>,
+    /// Its own ambience (M6 V9): the motes that fill its air about the eye wherever no volume's nearer kinds crowd
+    /// them out, by an ambience document's sidecar ID, as presentation alone: the [`ambience`](crate::ambience)
+    /// module. Its atmosphere volumes may name their own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ambience: Option<AssetId>,
     /// Cooks its shelter tiles though its weather plan names no state that lets rain or snow fall (M6 W6): a zone a
     /// tool's, a cutscene's or a trip's weather may still rain on. A zone whose plan may let them fall cooks them
     /// without it; either way measured from the meshes it draws: the [`shelter`](crate::shelter) module.
@@ -672,6 +677,8 @@ pub struct ZoneGeometry {
     pub foliage: Option<CookedZoneFoliage>,
     /// The text of each look its atmosphere volumes name, in [`ZoneDocument::volume_looks`]' order.
     pub volume_looks: Vec<String>,
+    /// Each ambience it and its volumes name, in [`ZoneDocument::named_ambience`]' order (M6 V9).
+    pub ambience: Vec<crate::Ambience>,
     /// The zone's own collider set, its `colliders` with its foliage's trunks joined (M6 G1b), if it has one:
     /// what its simulation reads in place of `colliders`.
     pub joined_colliders: Option<AssetId>,
@@ -721,6 +728,13 @@ impl ZoneDocument {
     #[must_use]
     pub fn volume_looks(&self) -> Vec<&str> {
         atmosphere::looks(&self.volumes)
+    }
+
+    /// Every ambience it names, its own first and then its volumes' in their order, each once, with the field that
+    /// first names it (M6 V9): the documents a cook reads for [`ZoneGeometry::ambience`].
+    #[must_use]
+    pub fn named_ambience(&self) -> Vec<(String, AssetId)> {
+        crate::ambience::named(self.ambience, &self.volumes)
     }
 
     /// What the cook warns of without refusing it: a fixed `weather` beside a `weather_plan`, whose
@@ -841,6 +855,7 @@ impl ZoneDocument {
         }
         rooms::check(&self.rooms)?;
         atmosphere::check(&self.volumes)?;
+        crate::ambience::check(self.ambience, &self.volumes)?;
         wind_volumes::check(&self.wind_volumes)?;
         fog_volumes::check(&self.fog_volumes)?;
         if let Some(table) = &self.surfaces {
@@ -1207,6 +1222,8 @@ impl ZoneDocument {
             }
         };
 
+        let atmosphere = atmosphere::cook(&self.volumes, geometry.volume_looks)?;
+        let ambience = crate::ambience::cook(self.ambience, &self.volumes, geometry.ambience, &atmosphere)?;
         let mut presentation = ZonePresentation {
             cell_size: self.grid.cell_size,
             backdrop: None,
@@ -1233,7 +1250,7 @@ impl ZoneDocument {
             rooms: rooms::cook(&self.rooms),
             weather_plan,
             foliage: geometry.foliage,
-            atmosphere: atmosphere::cook(&self.volumes, geometry.volume_looks)?,
+            atmosphere,
             terrain,
             wind_volumes: wind_volumes::cook(&self.wind_volumes)?,
             surfaces: (self.surfaces.as_ref())
@@ -1247,6 +1264,7 @@ impl ZoneDocument {
             shelter: geometry.shelter,
             fog_volumes: fog_volumes::cook(&self.fog_volumes)?,
             beams: Vec::new(),
+            ambience,
         };
         // In `Place`'s order: the backdrop's entries, then each cell's.
         for &place in &places {

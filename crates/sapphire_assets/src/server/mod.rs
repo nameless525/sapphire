@@ -72,7 +72,8 @@ impl AssetBudgets {
     /// 256 MiB (M6 W12a: a proposal; a zone's field of heights counts in the zones') and terrain layer tables 48 MiB
     /// (M6 W13b: a table holds its layers' colour and normal maps whole, every level, which the renderer shares for
     /// a tier change: eight layers of 1024² maps at a byte a texel are 21.3 MiB, two zones' tables 43), ragdoll profiles 1 MiB (M6 A13: a profile is about
-    /// 2 KiB, one a skeleton), and shelter tiles 8 MiB (M6 W6: 256 cells' at 32 KiB).
+    /// 2 KiB, one a skeleton), shelter tiles 8 MiB (M6 W6: 256 cells' at 32 KiB), and ambiences 1 MiB (M6 V9: an
+    /// ambience is a few hundred bytes).
     pub const DESKTOP: Self = Self {
         upload_per_frame: 16 * MIB,
         admission: 256 * MIB,
@@ -136,6 +137,8 @@ impl AssetBudgets {
             MIB,
             // Shelter tiles (M6 W6): 32 KiB a 64 m cell at 0.5 m, so 256 cells, streamed with the cells' meshes.
             8 * MIB,
+            // Ambiences (M6 V9).
+            MIB,
         ]),
     };
     /// Mobile: 4 MiB of uploads a frame and 64 MiB admitted, sixteen frames of them; meshes 192 MiB,
@@ -152,7 +155,7 @@ impl AssetBudgets {
     /// water meshes 4 MiB (a zone's info textures at their 1 MiB and its meshes at their 3 MiB, as the cook holds
     /// them); character variants 1 MiB; terrain tiles 64 MiB, terrain layer tables 24 MiB (one zone's table of eight
     /// 1024² layers, its maps whole: a trip between two zones with terrain holds two for its prefetch, over the
-    /// pool), ragdoll profiles 1 MiB and shelter tiles 2 MiB.
+    /// pool), ragdoll profiles 1 MiB, shelter tiles 2 MiB and ambiences 1 MiB.
     pub const MOBILE: Self = Self {
         upload_per_frame: 4 * MIB,
         admission: 64 * MIB,
@@ -218,6 +221,8 @@ impl AssetBudgets {
             MIB,
             // Shelter tiles (M6 W6): 8 KiB a 64 m cell at 1 m.
             2 * MIB,
+            // Ambiences (M6 V9).
+            MIB,
         ]),
     };
 

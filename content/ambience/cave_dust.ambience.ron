@@ -1,0 +1,12 @@
+// Dust turning in a cave's still air, at every hour and in any weather, since a cave keeps both out:
+// a cave's volume names it, playing inside.
+// A shipped ambience preset (M6 V9): its mote is `effect` in the effects library, and the rest is where and
+// when it plays (`sapphire_zone::ambience`).
+(
+    type: "sapphire::zone::Ambience",
+    version: 1,
+    data: (
+        effect: "ambient_cave_dust",
+        motes: 450,
+    ),
+)

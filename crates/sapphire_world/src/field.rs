@@ -220,6 +220,12 @@ impl FieldCells {
         };
     }
 
+    /// Whether nothing waits to go to the field: no cell to take out, and every chunk of every cell sent.
+    #[must_use]
+    pub fn settled(&self) -> bool {
+        self.pending.is_empty() && self.removed.is_empty()
+    }
+
     /// What it held and did at the last flush.
     #[must_use]
     pub fn stats(&self) -> FieldCellStats {

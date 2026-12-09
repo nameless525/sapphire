@@ -188,7 +188,8 @@ pub fn show(scene: &mut Scene, look: TownLook, hour: f32) -> Result<(), String> 
 /// --capture-frames <frames>` draws the stage it stands: `frames - 1` frames while the history settles, then one
 /// more, read back as tightly packed sRGB RGBA8 rows. Fails if the GPU reported an error, whatever the pixels are.
 /// The sandbox's own loop (its `capture.rs`) is the same with no ticks; it also steps a fight between frames,
-/// writes sequences and loses frames, so it isn't this one, and its `look_dev` test holds the two to agree.
+/// writes sequences, loses frames and, standing in a zone, settles its streaming with no frame drawn (one pass for
+/// the look-dev town, which changes no pixel), so it isn't this one, and its `look_dev` test holds the two to agree.
 pub fn capture<S: SceneShow, H: FrameHooks<S>>(
     stage: &mut Stage<S, H>,
     (width, height): (u32, u32),

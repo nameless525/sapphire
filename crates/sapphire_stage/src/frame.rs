@@ -823,6 +823,17 @@ impl<S: SceneShow, H: FrameHooks<S>> Stage<S, H> {
         self.renderer.prepare(&self.gpu, packet);
     }
 
+    /// A pass of streaming with no frame drawn (M6 G2b): the content's update, which brings loads in and hands
+    /// the foliage field its cells, then the zone's streaming at the camera's focus. What a capture settles a
+    /// zone's streaming by, since a frame, even a lost one, turns the springs, the interface and the cascades'
+    /// turns on. A pass stands in for a frame, so it ends the load's warm-up as a frame does: what it builds is
+    /// a first use, as it would be in the first frame.
+    pub fn stream_without_frame(&mut self) {
+        self.load_warmup = None;
+        self.content.update(&mut self.renderer, &self.gpu);
+        self.scene.place_zone(&mut self.content);
+    }
+
     /// Draws every persistent history update but can discard an unused display result. The
     /// graph keeps imported TAA history/depth, shadows and other persistent writes alive;
     /// only unconsumed transient passes (bloom and the final composite) may be culled.

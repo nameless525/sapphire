@@ -570,6 +570,14 @@ impl<P> Streamer<P> {
             })
     }
 
+    /// Whether it has scanned its zone, which it does at its first update once the zone is ready, or at a preload
+    /// or a prefetch; its counts of what's in reach ([`StreamStats::unready`] among them) mean nothing before, and
+    /// a preload's or a prefetch's scan doesn't count `unready` either: only an update does.
+    #[must_use]
+    pub fn scanned(&self) -> bool {
+        self.scanned.is_some()
+    }
+
     /// Whether what stands within the activation radius has been placed, or can't be: a zone's first cells
     /// are in, and a wipe can lift. Nothing else need have landed.
     #[must_use]

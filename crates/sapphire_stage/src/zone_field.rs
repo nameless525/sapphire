@@ -102,6 +102,14 @@ impl ZoneField {
         !self.kinds_wanted
     }
 
+    /// Whether every cell held is in the field, its grass whole, and none waits to come out. A zone without
+    /// foliage, whose field this never gave kinds, has nothing to wait for, though its kinds are still to be
+    /// cleared at the next update.
+    pub(crate) fn settled(&self) -> bool {
+        let nothing = self.foliage.is_none() && !self.renderer_kinds && self.cells.settled();
+        nothing || (self.kinds_in() && (!self.kinds_set || self.cells.settled()))
+    }
+
     /// What the cells held and did at the last update (rule R9).
     pub(crate) fn stats(&self) -> FieldCellStats {
         self.cells.stats()

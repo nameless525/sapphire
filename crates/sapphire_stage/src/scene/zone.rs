@@ -140,6 +140,10 @@ pub struct ZoneStage {
     /// Where it streams from, in its own space, until the camera's had a frame there:
     /// [`Scene::arrive_in_zone`] to [`Scene::end_arrival`].
     pub(super) held_focus: Option<[f32; 3]>,
+    /// The focus its last streaming pass (a frame's, a stand's or a capture's settle) streamed from, in its own
+    /// space: a capture's steps move the camera without streaming, so the streamer's counts are of this focus
+    /// until a pass streams the new one.
+    streamed_focus: Option<[f32; 3]>,
 }
 
 /// Where a way out of a zone leads: an exit, as a show reads it.
@@ -512,7 +516,7 @@ impl ZoneStage {
         profiling::scope!("ZoneStage::open");
         let pack = sapphire_zone::pack_name(stem);
         let streamer = content.open_zone(id, &pack, focus.to_array(), settings, renderer, gpu)?;
-        Ok(Self { streamer, pack, stand: focus, held_focus: None })
+        Ok(Self { streamer, pack, stand: focus, held_focus: None, streamed_focus: None })
     }
 
     /// As [`Self::open`], with the zone lying where its document says, since its probe grid and what the
@@ -1172,7 +1176,7 @@ impl Scene {
         let ZoneStanding { zone, stem, position, settings } = standing;
         let streamer = content.preload_zone(zone, position.to_array(), settings, renderer, gpu);
         let pack = sapphire_zone::pack_name(&stem);
-        let opened = ZoneStage { streamer, pack, stand: Vec3::ZERO, held_focus: None };
+        let opened = ZoneStage { streamer, pack, stand: Vec3::ZERO, held_focus: None, streamed_focus: None };
         self.open_zone(opened, content).map_err(AppInitError::msg)
     }
 
@@ -1231,7 +1235,7 @@ impl Scene {
         let ZoneStanding { zone, stem, position, settings } = standing;
         let streamer = content.preload_zone(zone, position.to_array(), settings, renderer, gpu);
         let pack = sapphire_zone::pack_name(&stem);
-        let opened = ZoneStage { streamer, pack, stand: position, held_focus: None };
+        let opened = ZoneStage { streamer, pack, stand: position, held_focus: None, streamed_focus: None };
         self.open_zone(opened, content).map_err(AppInitError::msg)
     }
 
@@ -1322,6 +1326,7 @@ impl Scene {
             pack: target.pack,
             stand: Vec3::ZERO,
             held_focus: Some(focus),
+            streamed_focus: None,
         });
         Some(ArrivedZone { focus: Vec3::from(focus), left })
     }
@@ -1474,6 +1479,49 @@ impl Scene {
             && content.textures_at_plan()
             && content.reflections_whole()
             && content.zone_field_kinds_in()
+    }
+
+    /// Whether the zone on stage, if there is one, has nothing left to stream at its focus that a frame draws: its
+    /// last streaming pass scanned the zone and streamed from where the camera is now, and left no place in reach
+    /// with entities to come ([`StreamStats::unready`], which a streamer counts only in an update once its zone is
+    /// ready: a preload or a prefetch scans without counting it, so a pass from the focus is asked for too; the
+    /// ring loaded ahead of the focus draws nothing, so it isn't waited for), or its streaming is held (a held
+    /// streamer does nothing and its counts stand still), and every cell's plants are in the foliage field, its
+    /// grass whole (M6 G2b, [`Content::zone_field_settled`]). What a capture waits for, since loads finish on the
+    /// asset server's threads and the streamer's budget is wall-clock time. An encounter holds the streaming from a
+    /// frame's `follow_content`, which a capture's steps and its settle don't run, so the hold this sees is only
+    /// one a trip's lost frames set: mid-encounter, a capture streams the camera's focus as if nothing held it.
+    #[must_use]
+    pub fn zone_streaming_settled(&self, content: &Content) -> bool {
+        self.zone_streaming_unsettled(content).is_none()
+    }
+
+    /// Why the zone on stage's streaming hasn't settled ([`Self::zone_streaming_settled`]), the first reason
+    /// found, with its streamer's counts; `None` once it has, or with no zone.
+    #[must_use]
+    pub fn zone_streaming_unsettled(&self, content: &Content) -> Option<(&'static str, StreamStats)> {
+        let zone = self.zone.as_ref()?;
+        let stats = zone.streamer.stats();
+        if !stats.held {
+            let eye = self.ecs.world().resource::<OrbitCamera>().eye();
+            let focus = zone.held_focus.unwrap_or((eye + zone.stand).to_array());
+            if !zone.streamer.scanned() {
+                return Some(("its streamer hasn't scanned the zone", stats));
+            }
+            if zone.streamed_focus != Some(focus) {
+                return Some(("no pass has streamed from the camera's focus", stats));
+            }
+            if stats.unready > 0 {
+                return Some(("places in reach have entities to come", stats));
+            }
+        }
+        if content.zone_field_settled() {
+            None
+        } else if !content.zone_field_kinds_in() {
+            Some(("the foliage field's kinds aren't in", stats))
+        } else {
+            Some(("cells wait to go into the foliage field", stats))
+        }
     }
 
     /// The arrival's over: streaming goes by the camera's eye from here on, and the mesh pool grows as the
@@ -1630,6 +1678,7 @@ impl Scene {
         if let Some(zone) = &mut self.zone {
             let eye = self.ecs.world().resource::<OrbitCamera>().eye();
             let focus = zone.held_focus.unwrap_or((eye + zone.stand).to_array());
+            zone.streamed_focus = Some(focus);
             let (points, count) = &self.stream_ahead;
             let mut ahead = [[0.0; 3]; sapphire_world::streaming::AHEAD];
             for (slot, point) in ahead.iter_mut().zip(&points[..*count]) {

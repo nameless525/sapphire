@@ -225,6 +225,11 @@ impl Drop for Scratch {
     }
 }
 
+/// The most passes a capture waits for a zone's streaming to settle over. Each sleeps a millisecond and runs the
+/// content's update, its uploads among it, so at least ten seconds of sleeps: a bound on a capture that would
+/// never settle, not a budget a scene should come near.
+const ZONE_SETTLE_PASSES: u32 = 10_000;
+
 pub(crate) fn run(
     stage: &mut Stage,
     path: &Path,
@@ -247,6 +252,37 @@ pub(crate) fn run(
     let view = target.create_view(&wgpu::TextureViewDescriptor::default());
     for _ in 0..first {
         step(&mut Capturing { stage, view: &view }, through)?;
+    }
+    // A zone walked into settles first (M6 G2b): its places' loads finish on the asset server's threads and the
+    // streamer's budget is wall-clock time, so the frames kept would draw whatever had come by then. It streams
+    // with no frame drawn (`Stage::stream_without_frame`: a frame, even a lost one, turns the springs, the
+    // interface and the cascades' turns on) until nothing in reach is left to place and every cell's plants are in
+    // the field. The streamer's counts are of the focus it last streamed, so once the steps have moved the camera
+    // it streams once from where the camera is first, which often leaves it settled with no pass; a zone opened or
+    // arrived in with no steps hasn't streamed yet, so even one standing where its load placed everything takes one. A frame's `follow_content` sets an encounter's hold,
+    // which neither the steps nor these passes run, so mid-encounter the zone settles at the camera's focus unheld,
+    // as the frame after a hold let go would; only a hold set by a trip's lost frames stands.
+    if first > 0 {
+        stage.scene.place_zone(&mut stage.content);
+    }
+    let mut settling = 0;
+    while let Some((why, stats)) = stage.scene.zone_streaming_unsettled(&stage.content) {
+        settling += 1;
+        if settling > ZONE_SETTLE_PASSES {
+            return Err(AppInitError::msg(format!(
+                "the zone's streaming didn't settle before the capture in {ZONE_SETTLE_PASSES} passes: {why} ({} \
+                 places in reach with entities to come, {} pending, {} loading, {} grass chunks queued)",
+                stats.unready,
+                stats.pending,
+                stats.loading,
+                stage.content.zone_field_stats().grass_queued
+            )));
+        }
+        stage.stream_without_frame();
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    if settling > 0 {
+        tracing::info!(target: LOG_TARGET, passes = settling, "the zone's streaming settled before the capture");
     }
     // A capture that streams settles on the streamer's plan for the frame drawn before (M5 M5): one frame
     // here for the views' estimate, prepared and recorded but lost, never run. The renderer takes back what

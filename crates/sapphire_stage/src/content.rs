@@ -3269,6 +3269,12 @@ impl Content {
         self.zone_field.kinds_in()
     }
 
+    /// Whether every cell the zone on stage placed is in the foliage field, its grass whole (M6 G2b).
+    #[must_use]
+    pub fn zone_field_settled(&self) -> bool {
+        self.zone_field.settled()
+    }
+
     /// What the zone on stage's cells held and handed the foliage field at the last update (M6 G2b, rule R9).
     #[must_use]
     pub fn zone_field_stats(&self) -> FieldCellStats {

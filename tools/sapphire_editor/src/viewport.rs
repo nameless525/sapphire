@@ -80,8 +80,8 @@ use sapphire_platform::{AppInitError, Event, Host, Timestamp, WindowEvent};
 use sapphire_render::quality::{OcclusionSetting, QualitySettings, Switch, TierId};
 
 use sapphire_render::{
-    CameraData, Msaa, PipelineInventory, PostVariants, RenderSettings, TierBuild, TierRefused, VfxFrame,
-    VfxRenderStats, WarmUpRequest,
+    AdaptationStats, CameraData, Msaa, PipelineInventory, PostVariants, RenderSettings, TierBuild,
+    TierRefused, VfxFrame, VfxRenderStats, WarmUpRequest,
 };
 use sapphire_rhi::GpuContext;
 use sapphire_rhi::wgpu;
@@ -194,6 +194,8 @@ enum Stood {
 struct LookState {
     stage: Stage,
     shot: LookShot,
+    /// Whether it runs eye adaptation (M6 V4, the weather pane's preview): a change stands it again.
+    adaptation: bool,
     /// The playable kind standing in it: the heroine, or the one wearing the ramp or material shown (M6 T15b).
     character: AssetId,
     look: Arc<TownLook>,
@@ -704,7 +706,8 @@ pub fn stand_zone_stage(host: &Host, gpu: &Arc<GpuContext>) -> Result<Stage<View
 }
 
 /// The quality a pane's stage stands at: the device's tier with nothing turned down but eye adaptation (M6 V4), which
-/// a capture keeps off, so a pane shows what a capture does.
+/// a capture keeps off, so a pane shows what a capture does. The weather pane's preview turns it on
+/// ([`crate::look::LookView::adaptation`]).
 fn as_a_capture() -> QualitySettings {
     QualitySettings { adaptation: Switch::Off, ..QualitySettings::default() }
 }
@@ -910,6 +913,9 @@ pub struct ViewportPane {
     graph_source: GraphSource,
     /// What the renderer drew of the effect the look-dev stage shows, on its last frame drawn (M6 T14).
     effect_counts: Option<VfxRenderStats>,
+    /// Eye adaptation's reading of the look-dev stage, read back from its last frames drawn (M6 V4): none on a tier
+    /// without it.
+    adaptation: Option<AdaptationStats>,
     /// What the last frame of a zone drew of its overlay (M6 T11).
     overlay_drawn: Option<OverlayDrawn>,
     /// The pilot's view over a timeline, as the last frame drew it (M6 T16b).
@@ -1125,6 +1131,14 @@ impl ViewportPane {
     #[must_use]
     pub const fn effect_counts(&self) -> Option<VfxRenderStats> {
         self.effect_counts
+    }
+
+    /// Eye adaptation's reading of the look-dev stage (M6 V4), read back a few frames late: the scene's exposed
+    /// log-mean, the offset the eye settles at and the offset its last frame drew. `None` on a tier without it
+    /// (Mobile-Low) or before a frame is read back.
+    #[must_use]
+    pub const fn adaptation(&self) -> Option<AdaptationStats> {
+        self.adaptation
     }
 
     /// The GPU's gone, and egui's textures with it.
@@ -1876,7 +1890,9 @@ impl StageView {
         (pane.dragged, pane.scrolled, pane.back_to_game) = (egui::Vec2::ZERO, 0.0, false);
         let LookShown { view, look, note, effect, character } = shown;
         // A cook landed under the town, or another shot or character: it stands again.
-        let moved = |state: &LookState| state.shot != view.shot || state.character != character;
+        let moved = |state: &LookState| {
+            state.shot != view.shot || state.character != character || state.adaptation != view.adaptation
+        };
         if self.cooked != cooked || self.look.as_ref().is_some_and(moved) {
             self.look = None;
             self.failed &= self.cooked == cooked;
@@ -2057,12 +2073,20 @@ impl StageView {
         {
             self.settling -= 1;
             self.frames += 1;
+            // A still preview's clock never moves, so the eye would never step: it settles at once, each frame, at
+            // what the frame wants (M6 V4).
+            if state.adaptation {
+                state.stage.renderer.settle_eye();
+            }
             if let Err(error) = state.stage.render(&target.render_view, 1.0, |_, _| {}) {
                 pane.note = Some(error.to_string());
                 self.settling = 0;
             }
             state.stage.scene.end_frame();
             pane.effect_counts = state.effect.is_some().then(|| state.stage.renderer.stats().vfx);
+            let stats = state.stage.renderer.stats();
+            pane.adaptation =
+                (stats.post.adaptation && stats.adaptation.frame > 0).then_some(stats.adaptation);
         }
         if state.tier.is_none() {
             pane.look_status = note.or_else(|| state.said.clone());
@@ -2098,6 +2122,7 @@ impl StageView {
                 self.look = Some(LookState {
                     stage,
                     shot: view.shot,
+                    adaptation: view.adaptation,
                     character,
                     look: Arc::clone(look),
                     hour: view.hour,
@@ -2140,6 +2165,7 @@ impl StageView {
         pane.fixed = None;
         pane.look_status = None;
         pane.effect_counts = None;
+        pane.adaptation = None;
     }
 }
 

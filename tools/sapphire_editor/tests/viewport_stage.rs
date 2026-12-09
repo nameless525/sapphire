@@ -4405,3 +4405,61 @@ fn the_weather_pane_draws_a_look_dev_capture_at_each_point_of_a_scrub() {
     }
     println!("{apart:?}");
 }
+
+/// Eye adaptation's preview on the weather pane (M6 V4): its stage keeps adaptation off by default, as the capture
+/// whose flags the pane prints does, so the pass doesn't run and the pane reads nothing; `WeatherAdaptation(true)`
+/// stands the stage again with the pass running on Desktop-High and its reading read back; off again, none.
+#[test]
+#[ignore = "needs a GPU and a cook"]
+fn the_weather_panes_switch_turns_eye_adaptation_on() {
+    let gpu = device();
+    let (zone, library) = weather_day("weather_adaptation");
+    // The cave volume's look lifted 2 EV over its own key, so its stand reads past the dead band's bright edge and
+    // the eye has an offset to settle at: the town alone reads inside the band at every hour.
+    let cave = library.with_file_name("cave_day.ron");
+    let look = std::fs::read_to_string(&cave).expect("the cave's look");
+    assert_eq!(look.matches("exposure: 1.2,").count(), 1, "the cave's one exposure key");
+    std::fs::write(&cave, look.replace("exposure: 1.2,", "exposure: 3.2,")).expect("lifted");
+    let painter = Painter::new(&gpu, SRGB);
+    let mut harness = look_harness(&painter, &zone);
+    harness.state_mut().run(Command::Open(library)).expect("the library");
+    let mut view = StageView::default();
+    for on in [false, true, false] {
+        harness.state_mut().run(Command::WeatherAdaptation(on)).expect("the switch");
+        settle_look(&mut harness, &mut view, &gpu, &painter);
+        let stage = view.look_stage().expect("the look-dev stage");
+        assert_eq!(stage.quality.active().id, TierId::DesktopHigh);
+        assert_eq!(stage.renderer.stats().post.adaptation, on, "the pass runs only with the switch on");
+        assert_eq!(stage.renderer.settings().adaptation, on);
+        assert_eq!(harness.state_mut().viewport().adaptation().is_some(), on, "a reading only with it on");
+    }
+    // A still preview's clock never moves, so the eye settles at once at what each scrub point wants, and the stage
+    // draws that offset. The town's points read inside the dead band (-2.36 to -3.55 EV exposed, the key -3.0 and the
+    // band ±1.25), as its key was tuned to, so they draw none; the lifted cave reads past it, so without the pane's
+    // settle its held clock would leave the offset at 0 while the frame wants one.
+    harness.state_mut().run(Command::WeatherAdaptation(true)).expect("the switch");
+    let mut read = Vec::new();
+    for (name, commands) in [
+        ("noon", "WeatherStand(None), WeatherScrub(13.0)"),
+        ("night", "WeatherScrub(23.5)"),
+        ("before_dawn", "WeatherScrub(3.0)"),
+        ("storm", "WeatherScrub(17.0)"),
+        ("cave_night", r#"WeatherStand(Some("cave")), WeatherScrub(23.5)"#),
+    ] {
+        let script = format!("(version: 1, commands: [{commands}])");
+        harness.state_mut().run_script(&Script::parse(&script).expect("a script")).expect("runs");
+        settle_look(&mut harness, &mut view, &gpu, &painter);
+        let reading = harness.state_mut().viewport().adaptation().expect("a reading");
+        assert!(!reading.non_finite && reading.dropped == 0 && reading.resets == 0, "{name}: {reading:?}");
+        assert_eq!(reading.offset_milli_ev, reading.wanted_milli_ev, "{name}: settled at once: {reading:?}");
+        read.push((name, reading.exposed_milli_ev, reading.offset_milli_ev));
+    }
+    println!("{read:?}");
+    let (_, exposed, offset) = read.last().copied().expect("the cave");
+    assert!(exposed > -3_000 + 1_250 && offset < 0, "the lifted cave closes the eye: {read:?}");
+    // There the pane prints no capture, whose flags would draw the authored exposure; with the preview off, it does.
+    let why = harness.state_mut().weather_capture().expect("a scrub").expect_err("an offset drawn");
+    assert!(why.contains("Eye adaptation"), "{why}");
+    harness.state_mut().run(Command::WeatherAdaptation(false)).expect("the switch");
+    harness.state_mut().weather_capture().expect("a scrub").expect("the preview off");
+}

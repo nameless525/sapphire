@@ -48,6 +48,9 @@ pub struct WeatherView {
     pub day_seconds: f32,
     /// Where it stands: a region's or an atmosphere volume's name, or nowhere in particular.
     pub stand: Option<String>,
+    /// Eye adaptation's preview (M6 V4): the stage runs it, where the tier has it, and the pane prints its reading.
+    /// Off by default, so the stage shows what the capture command it prints does.
+    pub adaptation: bool,
 }
 
 impl Default for WeatherView {
@@ -59,6 +62,7 @@ impl Default for WeatherView {
             hour: 13.0,
             day_seconds: DAY_SECONDS,
             stand: None,
+            adaptation: false,
         }
     }
 }
@@ -67,7 +71,13 @@ impl WeatherView {
     /// The look pane's view of the stage at the scrub: what [`LookView::desc`] stands.
     #[must_use]
     pub fn look_view(&self) -> LookView {
-        LookView { shot: self.shot, tier: self.tier, hour: self.hour, side: Side::Edited }
+        LookView {
+            shot: self.shot,
+            tier: self.tier,
+            hour: self.hour,
+            side: Side::Edited,
+            adaptation: self.adaptation,
+        }
     }
 }
 

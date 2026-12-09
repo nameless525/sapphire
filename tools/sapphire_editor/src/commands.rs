@@ -305,6 +305,9 @@ pub enum Command {
     WeatherShot(LookShot),
     /// Shows the weather pane's stage at a quality tier, once its renderer is built off the frame.
     WeatherTier(TierId),
+    /// Turns eye adaptation's preview on the weather pane's stage on or off (M6 V4): off, as by default, the stage
+    /// shows what a capture does; on, it runs eye adaptation where the tier has it and the pane prints its reading.
+    WeatherAdaptation(bool),
     /// Stands the weather pane in a weather region or an atmosphere volume of the zone it follows, by name, or
     /// nowhere in particular: a region's state rules there, and a volume's look lies over the town.
     WeatherStand(Option<String>),
@@ -584,6 +587,7 @@ impl Command {
             Self::WeatherScrub(_) => "WeatherScrub",
             Self::WeatherShot(_) => "WeatherShot",
             Self::WeatherTier(_) => "WeatherTier",
+            Self::WeatherAdaptation(_) => "WeatherAdaptation",
             Self::WeatherStand(_) => "WeatherStand",
             Self::WeatherDay(_) => "WeatherDay",
             Self::AddWeatherRegion { .. } => "AddWeatherRegion",
@@ -788,6 +792,7 @@ const COMMANDS: &[Registered] = registry! {
     "WeatherScrub", "WeatherScrub(13.0)", None, "Scrubs the weather pane to an hour of its day";
     "WeatherShot", "WeatherShot(Wide)", None, "Shows the weather pane's stage from a shot";
     "WeatherTier", "WeatherTier(MobileLow)", None, "Shows the weather pane's stage at a quality tier";
+    "WeatherAdaptation", "WeatherAdaptation(true)", None, "Previews eye adaptation on the weather pane's stage";
     "WeatherStand", r#"WeatherStand(Some("drizzle"))"#, None,
         "Stands the weather pane in a weather region or atmosphere volume of the zone, or nowhere";
     "WeatherDay", "WeatherDay(1440.0)", None, "Sets the seconds of world time in the weather pane's day";

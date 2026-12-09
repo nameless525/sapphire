@@ -12,7 +12,10 @@
 //! [`Command::WeatherShot`], [`Command::WeatherTier`], [`Command::WeatherStand`] and [`Command::WeatherDay`]. Nothing
 //! cooks: the stage takes the library and the plan as they read now.
 //!
-//! V4's exposure and V5's cover add their previews here when they land.
+//! Eye adaptation's preview (M6 V4, [`Command::WeatherAdaptation`]): off by default, so the stage shows what the
+//! capture command the pane prints does; on, the stage runs it where the tier has it, and the readout prints, at the
+//! scrub, the scene's exposed log-mean, the offset the eye settles at within its band and the offset the stage drew.
+//! V5's cover adds its preview here when it lands.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -225,13 +228,15 @@ impl Editor {
     }
 
     /// The sandbox's flags for `scrubbed` at `view`, or why there are none: the library isn't the presets the sandbox
-    /// was built with, or the look of the volume it stands in has edits its file hasn't, which `--day` would miss. The
-    /// library is asked first, since saving the look wouldn't make a command of it.
+    /// was built with, eye adaptation's preview draws an offset no flag reproduces, or the look of the volume it
+    /// stands in has edits its file hasn't, which `--day` would miss. The library is asked first, since saving the
+    /// look wouldn't make a command of it.
     fn capture_of(&self, scrubbed: &Scrubbed, view: &WeatherView) -> Result<Vec<String>, String> {
         let args = scrubbed.sandbox_args(view).ok_or_else(|| {
             "--weather-state names the presets the sandbox was built with, and this library differs from them."
                 .to_owned()
         })?;
+        adapted_away(view, self.viewport.adaptation())?;
         if let Some((look, _)) = &scrubbed.over {
             let unsaved = self.documents.ids().any(|id| {
                 self.documents.path(id).is_some_and(|open| normal(open) == *look)
@@ -320,6 +325,11 @@ impl Editor {
                     asked.push(Command::WeatherTier(tier));
                 }
             }
+            ui.separator();
+            let mut adaptation = view.adaptation;
+            if ui.checkbox(&mut adaptation, "Eye adaptation").clicked() {
+                asked.push(Command::WeatherAdaptation(adaptation));
+            }
         });
         let zone_path = pair.zone.and_then(|id| self.documents.path(id)).map(Path::to_owned);
         let names = match &zone_path {
@@ -357,6 +367,9 @@ impl Editor {
         }
         if let Some(Ok(scrubbed)) = self.weather.shown.as_ref().map(|shown| &shown.scrubbed) {
             readout(ui, scrubbed, &view, self.capture_of(scrubbed, &view));
+            if view.adaptation {
+                adaptation_readout(ui, self.viewport.adaptation());
+            }
         }
         if let (Some(id), Some(zone_path)) = (pair.zone, &zone_path) {
             self.stands_ui(ui, id, zone_path, &view, &mut asked);
@@ -679,6 +692,40 @@ fn readout(ui: &mut Ui, scrubbed: &Scrubbed, view: &WeatherView, capture: Result
     ui.label(RichText::new(capture).weak());
 }
 
+/// Why the pane prints no capture while eye adaptation's preview is on and its stage drew an offset (M6 V4): a capture
+/// starts at the authored exposure and steps from there, and no flag reproduces the pane's settle at once, so its
+/// flags would draw another exposure than the stage shows. With the preview off, or at an offset of 0, nothing.
+fn adapted_away(view: &WeatherView, reading: Option<sapphire_render::AdaptationStats>) -> Result<(), String> {
+    match reading.filter(|reading| view.adaptation && reading.offset_milli_ev != 0) {
+        Some(reading) => Err(format!(
+            "Eye adaptation's preview draws {:+.2} EV here, which no capture flag reproduces: turn it off to print \
+             a command.",
+            reading.offset()
+        )),
+        None => Ok(()),
+    }
+}
+
+/// Eye adaptation at the scrub (M6 V4): where the scene's exposure stands against the key, the offset the eye
+/// settles at within its band and the one the stage drew, or that the tier keeps the authored exposure.
+fn adaptation_readout(ui: &mut Ui, stats: Option<sapphire_render::AdaptationStats>) {
+    let ev = |milli: i32| f64::from(milli) / 1000.0;
+    let line = match stats {
+        Some(stats) => format!(
+            "Eye adaptation: the scene reads {:+.2} EV exposed (key {:+.2}, dead band ±{:.2}); the eye settles at \
+             {:+.2} EV within ±{:.2}, and drew {:+.2}",
+            ev(stats.exposed_milli_ev),
+            sapphire_render::ADAPTATION_KEY,
+            sapphire_render::ADAPTATION_DEAD_BAND,
+            ev(stats.wanted_milli_ev),
+            sapphire_render::ADAPTATION_BAND,
+            ev(stats.offset_milli_ev),
+        ),
+        None => "Eye adaptation: none at this tier (Mobile-Low), or not yet read".to_owned(),
+    };
+    ui.label(RichText::new(line).weak());
+}
+
 /// The numbers of `state` the pane edits, each with its path under the state, for the groups it has.
 fn state_numbers(state: &WeatherState) -> Vec<(&'static str, &'static str, f32)> {
     let mut numbers = Vec::new();
@@ -726,4 +773,24 @@ fn state_color(state: usize) -> Color32 {
 
 fn file_name(path: &Path) -> String {
     path.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The pane prints a capture only while what it would draw is what the stage shows (M6 V4): with eye adaptation's
+    /// preview on and an offset drawn, it says why not.
+    #[test]
+    fn an_adapted_stage_prints_no_capture() {
+        let on = WeatherView { adaptation: true, ..WeatherView::default() };
+        let off = WeatherView { adaptation: false, ..on.clone() };
+        let closed = sapphire_render::AdaptationStats { offset_milli_ev: -420, ..Default::default() };
+        let why = adapted_away(&on, Some(closed)).expect_err("an offset no flag draws");
+        assert!(why.contains("-0.42 EV") && why.contains("turn it off"), "{why}");
+        assert_eq!(adapted_away(&off, Some(closed)), Ok(()), "the preview off");
+        let settled = sapphire_render::AdaptationStats { offset_milli_ev: 0, ..closed };
+        assert_eq!(adapted_away(&on, Some(settled)), Ok(()), "at the authored exposure");
+        assert_eq!(adapted_away(&on, None), Ok(()), "no reading (Mobile-Low)");
+    }
 }

@@ -20,7 +20,7 @@ use std::sync::Arc;
 use sapphire_assets::AssetId;
 use sapphire_document::DocumentSet;
 use sapphire_platform::Host;
-use sapphire_render::quality::TierId;
+use sapphire_render::quality::{QualitySettings, Switch, TierId};
 use sapphire_rhi::GpuContext;
 use sapphire_stage::lookdev::{LookDevDesc, Shot};
 use sapphire_stage::scene::TownLook;
@@ -91,12 +91,21 @@ pub struct LookView {
     /// Hours since midnight, `0 ≤ hour < 24`.
     pub hour: f32,
     pub side: Side,
+    /// Eye adaptation on, where the tier has it (M6 V4): the weather pane's preview. Off by default, as a capture
+    /// keeps it, so the pane shows what a capture does.
+    pub adaptation: bool,
 }
 
 impl Default for LookView {
-    /// The hero shot on Desktop-High at 13:00, `lookdev-town-day`'s hour, as edited.
+    /// The hero shot on Desktop-High at 13:00, `lookdev-town-day`'s hour, as edited, without eye adaptation.
     fn default() -> Self {
-        Self { shot: LookShot::Hero, tier: TierId::DesktopHigh, hour: 13.0, side: Side::Edited }
+        Self {
+            shot: LookShot::Hero,
+            tier: TierId::DesktopHigh,
+            hour: 13.0,
+            side: Side::Edited,
+            adaptation: false,
+        }
     }
 }
 
@@ -109,7 +118,13 @@ impl LookView {
     #[must_use]
     pub fn desc(&self, host: &Host, gpu: &GpuContext, look: TownLook, character: AssetId) -> LookDevDesc {
         let view = (self.shot.shot(), self.tier, self.hour);
-        LookDevDesc::new(host, gpu, view, look, character)
+        let mut desc = LookDevDesc::new(host, gpu, view, look, character);
+        if self.adaptation {
+            let settings = desc.stage.quality.settings();
+            desc.stage.quality.set_settings(QualitySettings { adaptation: Switch::Auto, ..settings });
+            desc.stage.settings = desc.stage.quality.render_settings();
+        }
+        desc
     }
 }
 

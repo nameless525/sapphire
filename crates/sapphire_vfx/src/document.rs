@@ -1198,7 +1198,8 @@ mod tests {
                 "spark_burst",
                 "debris_splash",
                 "lightning_bolt",
-                "drift_motes"
+                "drift_motes",
+                "shore_mist"
             ]
         );
         let trail = library.find("sword_trail").and_then(|id| library.effect(id)).expect("its trail");

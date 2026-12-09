@@ -772,6 +772,36 @@
                     ),
                 ],
             ),
+            (
+                // A low mist where it's placed, on the stateless path (M6 N10): large soft puffs that rise a little
+                // and drift with the wind over a bank-sized box, and wrap nowhere, so its bound stays where it's
+                // placed and it thins and stops by its distance from the eye. It plays until it's stopped; the
+                // nature zone places one beside its river, by the nature walk's second bend, a stand-in until
+                // N11's mist preset.
+                name: "shore_mist",
+                emitters: [
+                    (
+                        name: "mist",
+                        spawn: Rate(per_second: 40.0, duration: 0.0),
+                        source: Box((10.0, 0.6, 6.0)),
+                        lifetime: (5.0, 8.0),
+                        motion: (speed: (0.02, 0.1), spread: 180.0, gravity: -0.02, drag: 0.6),
+                        shape: SoftDot,
+                        light: Lit,
+                        additive: 0.0,
+                        soft: 0.5,
+                        size_scale: (0.7, 1.3),
+                        size: [(0.0, 0.6), (0.5, 1.2), (1.0, 1.6)],
+                        color: [(0.0, (0.85, 0.9, 0.95)), (1.0, (0.8, 0.86, 0.92))],
+                        alpha: [(0.0, 0.0), (0.3, 0.12), (0.7, 0.12), (1.0, 0.0)],
+                        forces: [
+                            Noise(strength: 0.2, frequency: 0.2, octaves: 1, drift: 0.1),
+                            Wind(response: 0.3),
+                        ],
+                        sim: Stateless,
+                    ),
+                ],
+            ),
         ],
     ),
 )

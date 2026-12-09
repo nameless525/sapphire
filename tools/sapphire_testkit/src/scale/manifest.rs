@@ -814,7 +814,7 @@ mod tests {
         // The district has had a probe grid and reflection probes since M6 B4: every run in it but B4's day runs and
         // B5's fight that ships pins both off, so it measures the frame M5 measured (B7's arms compare against M5's
         // district fight).
-        const DAY: [&str; 8] = [
+        const DAY: [&str; 9] = [
             "tour-day",
             "tour-day-probes",
             "district-fight-day",
@@ -823,6 +823,7 @@ mod tests {
             "fight-ships",
             "fight-ships-cutin",
             "counted-ships",
+            "fight-effects-heavy",
         ];
         let mut district = 0;
         for run in &manifest.runs {
@@ -1217,6 +1218,19 @@ mod tests {
             .map(|variant| (variant.name.as_str(), variant.args.iter().map(String::as_str).collect()))
             .collect();
         assert_eq!(arms, [("on", vec!["--stateless", "on"]), ("off", vec!["--stateless", "off"])]);
+    }
+
+    /// M6 N10's combat unit is B5's fight that ships by its exact arguments and frames with the heavy load laid on,
+    /// on every tier, read as that fight is.
+    #[test]
+    fn the_heavy_effects_unit_is_the_fight_that_ships_at_its_caps() {
+        let batch = ScaleBench::parse(include_str!("../../../../bench/scale.ron")).unwrap();
+        let (heavy, ships) = (batch.run("fight-effects-heavy").unwrap(), batch.run("fight-ships").unwrap());
+        let mut args = ships.args.clone();
+        args.extend(["--effects-heavy".to_owned(), "on".to_owned()]);
+        assert_eq!((&heavy.args, heavy.frames, heavy.trace), (&args, ships.frames, ships.trace));
+        assert!(heavy.tiers.is_empty() && heavy.variants.is_empty() && heavy.timed, "every tier, timed");
+        assert_eq!(heavy.read, ships.read);
     }
 
     /// M6 P7's probes are the batch's `party-kinds` and B5's fight that ships by their exact arguments and frames, on

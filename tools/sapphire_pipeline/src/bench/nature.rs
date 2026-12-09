@@ -77,6 +77,7 @@ use sapphire_assets::material::{
 use sapphire_reflect::Versioned;
 use sapphire_synthetic_zone::nature as simulation;
 use sapphire_synthetic_zone::nature::land::{self, distance, seed, segment, unit};
+use sapphire_zone::EffectPlacement;
 use sapphire_zone::document::{Instance, Placement, Spline, ZoneDocument};
 use sapphire_zone::grid::Grid;
 use sapphire_zone::terrain::tile::TILE_SUFFIX;
@@ -507,7 +508,7 @@ pub fn generate(dir: &Path, preset: Preset, _cook: Cook) -> Result<Vec<Source>, 
         surfaces: None,
         anchors: Vec::new(),
         sounds: None,
-        effects: Vec::new(),
+        effects: placed_effects(&nature, &land),
         shelter: false,
         layers: Vec::new(),
     }
@@ -526,6 +527,56 @@ pub fn generate(dir: &Path, preset: Preset, _cook: Cook) -> Result<Vec<Source>, 
     sources.push(Source::asset(ZONE, document_bytes(&zone), ImportSettings::Zone(ZoneSettings::default())));
     Ok(sources)
 }
+
+/// The world's effects the zone places (M6 N10, N9's placements), so `nature-storm-effects` measures placements:
+/// embers (`ember_drift`) at a camp beside each of the nature walk's inner bends, [`CAMP_SIDE`] west of the rail (east
+/// where west is water), and at each corner of the clearing's fight, [`BRAZIER_REACH`] out on its flat ground; and the
+/// river's mist on its west bank, [`MIST_SIDE`] east of the walk's second bend (west where east is water), whose
+/// stand-in is the shipped stateless `shore_mist` (wrapping nowhere) until N11's mist preset: `nature-storm-effects`'
+/// walk passes it close enough to draw it whole on every tier, and stops it behind on the three below Desktop-High,
+/// whose 140 m line lies past the unit's end. Each looped, all day, on the ground. No spray stands at a fall: H3b's
+/// sites fire it through the world's effects. Every preset places the same.
+fn placed_effects(nature: &BenchNature, land: &Land) -> Vec<EffectPlacement> {
+    let at = |effect: &str, [x, z]: [f32; 2]| EffectPlacement {
+        id: String::new(),
+        effect: effect.to_owned(),
+        position: [x, land.height([x, z]), z],
+        turn: 0.0,
+        rotation: None,
+        hours: None,
+        looped: true,
+        backdrop: false,
+    };
+    let walk =
+        nature.walks.iter().find(|walk| walk.name == WALK).expect("`check` holds the walk to be there");
+    let bends = &walk.points[1..walk.points.len().saturating_sub(1)];
+    let camps = bends.iter().map(|&[x, z]| {
+        let west = [x - CAMP_SIDE, z];
+        if land.water_reach(west) > WATER_CLEAR { west } else { [x + CAMP_SIDE, z] }
+    });
+    let [x, z] = simulation::CLEARING;
+    let braziers = [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)]
+        .map(|(east, south)| [x + east * BRAZIER_REACH, z + south * BRAZIER_REACH]);
+    let mist = bends.get(1).map(|&[x, z]| {
+        let east = [x + MIST_SIDE, z];
+        at(MIST, if land.water_reach(east) > WATER_CLEAR { east } else { [x - MIST_SIDE, z] })
+    });
+    let embers = camps.chain(braziers).map(|site| at(EMBERS, site));
+    embers.chain(mist).collect()
+}
+
+/// The embers the nature zone places (M6 N10): the world's library's.
+const EMBERS: &str = "ember_drift";
+/// The river's mist's stand-in, a stateless emitter of the world's library that wraps nowhere, so it thins and stops
+/// by its distance from the eye as any placement does.
+const MIST: &str = "shore_mist";
+/// How far a camp stands to the side of the walk's rail, in metres.
+const CAMP_SIDE: f32 = 6.0;
+/// How far out from the clearing's middle its braziers stand along X and Z, in metres: inside its flat ground.
+const BRAZIER_REACH: f32 = 30.0;
+/// How far east of the walk's second bend the river's mist stands, in metres: between the rail and the river's west
+/// bank, near enough that Mobile-Low's 30 m line draws it whole as the walk passes (all its slots at the walk's p95).
+const MIST_SIDE: f32 = 20.0;
 
 /// What a document can be wrong about that serde can't see.
 fn check(nature: &BenchNature, scale: NatureScale) -> Result<(), String> {

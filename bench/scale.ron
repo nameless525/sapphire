@@ -619,6 +619,28 @@
                 timed: false,
                 settles: ["E1"],
             ),
+            // M6 N10: the fight that ships with combat's effects at their caps, the particles' combat unit beside
+            // `nature-storm-effects`, the world's. What fills them is a dev build's `--effects-heavy on`: each step, while
+            // under three quarters of each of combat's caps is taken (effects, CPU particles, the last frame's
+            // stateless instances, the last step's events), every fighter gets the next of the shipped library's
+            // heaviest skills at its feet on its own clock (the finisher's burst, the heavy spark, the spark burst with
+            // its events, the shock ring's and ember dome's meshes, the skill arc, the scorch's decal and bend), and
+            // what it laid keeps emitting after it stops (on the phones to the particles' cap at p95, where a cue's
+            // spark can be refused): so its effects, CPU particles and events stand near the tier's caps (`combat effects`,
+            // `combat particles`, `combat events`), and its far fighters' skills thin by distance (`combat effects
+            // thinned` and `stopped by distance`). Judged against spec §3.3's "Particles, combat" row, its rows in §3.9.
+            (
+                name: "fight-effects-heavy",
+                about: "the fight that ships with combat's effects at their caps: the heaviest skills laid on every fighter each step until three quarters of any cap is taken",
+                args: [
+                    "--arena", "--replay", "{replays}/district-ultimate.sreplay", "--party", "--time-of-day", "13",
+                    "--mount", "zone_proving_hub", "--ambient", "on", "--hud", "live", "--cues", "--no-hot-reload",
+                    "--live-link", "off", "--effects-heavy", "on",
+                ],
+                frames: Count(1600),
+                read: [Cpu, Gpu, Counts, Cast, Pipelines],
+                trace: true,
+            ),
             // M6 W1: the nature zone (`bench/nature/`, `--zone nature`), the unit every world-look, foliage, water,
             // weather and environment package is priced and judged on. Terrain as cell meshes, a lake and a river, grass
             // and trees, a dusk whose weather plan rains from 19:00, a probe grid and reflection probes; its named areas
@@ -689,7 +711,7 @@
             ),
             (
                 name: "nature-storm-effects",
-                about: "the nature walk in the storm with its world effects (the rain falls since W6, its lightning's bolts since W8b; placed effects wait on N10, and N8b's motes are the `stateless` probe's dev arm)",
+                about: "the nature walk in the storm with its world effects (the rain falls since W6, its lightning's bolts since W8b, the zone's placed embers and the river's placed stateless mist since N10; N8b's motes are the `stateless` probe's dev arm)",
                 args: [
                     "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75", "--weather-state", "storm",
                     "--no-hot-reload", "--live-link", "off",
@@ -697,7 +719,9 @@
                 frames: Count(3800),
                 read: [Cpu, Gpu, Counts, Pipelines],
                 // The world's own effects on and off (M6 N9's Measure first): the same storm, whose lightning's
-                // bolts are world effects (W8b), until N10 places effects in the nature zone.
+                // bolts are world effects (W8b), and the zone's placed effects (M6 N10: embers at the walk's camps and
+                // the clearing's corners, and the river's mist by its second bend), so `on` prices the world's
+                // particles and stateless instances at their levels.
                 variants: [(name: "on", args: ["--world-effects", "on"]), (name: "off", args: ["--world-effects", "off"])],
                 rows: ["cpu frame", "gpu frame", "gpu effects", "vfx simulation", "world vfx simulation"],
             ),

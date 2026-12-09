@@ -244,7 +244,7 @@ impl App for SandboxApp {
         scene.set_stateless_motes(options.stateless_motes);
         scene.set_storm_sky(options.storm_sky != Some(false));
         scene.set_wet_characters(options.wet_characters != Some(false));
-        scene.set_ambient_tier(quality.active().id);
+        scene.set_world_tier(quality.active().id);
         scene.set_sky_material(renderer.sky);
         if let Some(rig) = &options.character_rig {
             scene.set_character_rig(rig).map_err(AppInitError::msg)?;
@@ -486,6 +486,8 @@ impl App for SandboxApp {
             }
             show.fight.show.set_decals(options.decals != Some(false));
             show.fight.show.set_distortion(options.distortion != Some(false));
+            #[cfg(feature = "dev")]
+            show.fight.show.set_heavy_effects(options.effects_heavy);
         }
         if let Some(combat) = combat {
             show.fight.attach_prepared_combat(combat, &mut scene, &content)?;

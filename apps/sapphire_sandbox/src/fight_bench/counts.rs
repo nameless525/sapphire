@@ -254,6 +254,23 @@ pub(crate) struct Counted {
     pub world_effects_resident: u32,
     pub world_effects_spawned: u32,
     pub world_effects_stopped: u32,
+    /// Each effects world's own (M6 N10): combat's (`VfxRenderStats::simulation`, the frame's first writer) and the
+    /// world's (`WorldEffectStats::vfx`): effects playing (the world's are `world_effects`), live CPU particles,
+    /// stateless instances written, events fired since the frame before, the effects thinned and stopped by their
+    /// distance from the eye, and B5's pixel estimate apart (`VfxRenderStats::world_pixels`, combat's the rest).
+    pub combat_effects: u32,
+    pub combat_particles: u32,
+    pub combat_stateless: u32,
+    pub combat_events: u32,
+    pub combat_effects_thinned: u32,
+    pub combat_effects_stopped: u32,
+    pub combat_effect_pixels: u64,
+    pub world_particles: u32,
+    pub world_stateless: u32,
+    pub world_events: u32,
+    pub world_effects_thinned: u32,
+    pub world_effects_stopped_by_distance: u32,
+    pub world_effect_pixels: u64,
     /// Rain and snow (M6 W6, `RenderStats::precipitation`): the drops drawn a frame, every layer's, splashes
     /// counted; the passes drawn after the resolve (1, or 0 where they draw in the main pass or none fall); and the
     /// shelter map's bytes on the GPU.
@@ -355,6 +372,11 @@ impl Counted {
             world_effects_spawned: world_effects.spawned,
             world_effects_stopped: world_effects.stopped,
             fog_volumes_zone: u32::try_from(scene.zone_fog_volumes().len()).unwrap_or(u32::MAX),
+            world_particles: world_effects.vfx.particles,
+            world_stateless: world_effects.vfx.stateless,
+            world_events: world_effects.vfx.frame_events,
+            world_effects_thinned: world_effects.vfx.thinned_effects,
+            world_effects_stopped_by_distance: world_effects.vfx.stopped_effects,
             animated: anim.characters,
             posed: anim.evaluated,
             held: anim.held,
@@ -482,6 +504,14 @@ impl Counted {
             replaced_draws: render.view_culling.replaced_draws,
             foliage_field: FieldStats { cull_time: Duration::ZERO, ..render.foliage_field },
             effect_pixels: render.vfx.pixels,
+            combat_effect_pixels: render.vfx.pixels.saturating_sub(render.vfx.world_pixels),
+            world_effect_pixels: render.vfx.world_pixels,
+            combat_effects: render.vfx.simulation.effects,
+            combat_particles: render.vfx.simulation.particles,
+            combat_stateless: render.vfx.simulation.stateless,
+            combat_events: render.vfx.simulation.frame_events,
+            combat_effects_thinned: render.vfx.simulation.thinned_effects,
+            combat_effects_stopped: render.vfx.simulation.stopped_effects,
             precipitation_drops: render.precipitation.drops,
             precipitation_passes: render.precipitation.passes,
             precipitation_shelter_bytes: render.precipitation.shelter_bytes,
@@ -705,11 +735,12 @@ const GROUPS: [&str; 23] = [
 /// and the main view's switches, M5 D4), the state the mesh passes changed, the instanced runs,
 /// skinning, lights, the asset server's, animation's, a zone's crowd's, the texture streamer's, the
 /// characters' capsules by cluster, the character pixel's (M6 B6), the probe grid's lookups by path (M6 E3),
-/// the effects' pixels (M6 B5), stateless particles (M6 N8b), rain on surfaces (M6 W7) and wet characters (M6 W9),
-/// the storm sky's (M6 Y4), the ragdolls' (M6 A10), powered reactions' among them (M6 A12), the far world's
-/// (M6 J7), the water's (M6 W3b), the foliage field's (M6 G2a) with the zone's cells on their way to it (M6 G2b)
-/// and its trees' casters (M6 G3), a zone's terrain's (M6 W13a) and the fog's volumes (M6 V2).
-pub(crate) static COUNT_ROWS: [CountRow; 253] = [
+/// the effects' pixels (M6 B5), stateless particles (M6 N8b), each effects world's (M6 N10), rain on surfaces (M6
+/// W7) and wet characters (M6 W9), the storm sky's (M6 Y4), the ragdolls' (M6 A10), powered reactions' among them
+/// (M6 A12), the far world's (M6 J7), the water's (M6 W3b, its waves M6 H1a), the foliage field's (M6 G2a) with the
+/// zone's cells on their way to it (M6 G2b) and its trees' casters (M6 G3), a zone's terrain's (M6 W13a) and the
+/// fog's volumes (M6 V2).
+pub(crate) static COUNT_ROWS: [CountRow; 266] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -953,6 +984,24 @@ pub(crate) static COUNT_ROWS: [CountRow; 253] = [
     row(EFFECTS, "world effects resident", |c| u64::from(c.world_effects_resident)),
     row(EFFECTS, "world effects spawned", |c| u64::from(c.world_effects_spawned)),
     row(EFFECTS, "world effects stopped", |c| u64::from(c.world_effects_stopped)),
+    // Each world's own (M6 N10): combat's and the world's effects, live CPU particles, stateless instances written,
+    // events fired a frame (each against its world's row: effects, particles, stateless instances and events a step),
+    // the effects their distance from the eye thinned and stopped (the levels' counts, the rest whole), and B5's
+    // effect pixels apart, the world's from its own sprites and ribbons: §3's half-resolution trigger reads the
+    // world's beside the frame's size on Mobile-High, and N12's gauge both.
+    row(EFFECTS, "combat effects", |c| u64::from(c.combat_effects)),
+    row(EFFECTS, "combat particles", |c| u64::from(c.combat_particles)),
+    row(EFFECTS, "combat stateless", |c| u64::from(c.combat_stateless)),
+    row(EFFECTS, "combat events", |c| u64::from(c.combat_events)),
+    row(EFFECTS, "combat effects thinned", |c| u64::from(c.combat_effects_thinned)),
+    row(EFFECTS, "combat effects stopped by distance", |c| u64::from(c.combat_effects_stopped)),
+    row(EFFECTS, "combat effect pixels", |c| c.combat_effect_pixels),
+    row(EFFECTS, "world particles", |c| u64::from(c.world_particles)),
+    row(EFFECTS, "world stateless", |c| u64::from(c.world_stateless)),
+    row(EFFECTS, "world events", |c| u64::from(c.world_events)),
+    row(EFFECTS, "world effects thinned", |c| u64::from(c.world_effects_thinned)),
+    row(EFFECTS, "world effects stopped by distance", |c| u64::from(c.world_effects_stopped_by_distance)),
+    row(EFFECTS, "world effect pixels", |c| c.world_effect_pixels),
     // Rain and snow (M6 W6): the drops drawn, their pass after the resolve, and the shelter's bytes on the GPU,
     // which the `precipitation` probes read.
     row(EFFECTS, "precipitation drops", |c| u64::from(c.precipitation_drops)),

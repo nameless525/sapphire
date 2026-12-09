@@ -744,8 +744,8 @@ pub struct Scene {
     weather_system: WeatherSystem,
     /// The world's own effects (M6 N9): a zone's placed effects while their cells are in, and what other systems
     /// start in the world, on the world's clock and the tier's world budget, appended to the frame's effects after
-    /// combat's. A field, as the weather is.
-    world_effects: WorldEffects,
+    /// combat's. A field, as the weather is, boxed so the scene stays small enough to move (M6 N10's levels grew it).
+    world_effects: Box<WorldEffects>,
     /// Whether the world's own effects step and draw (`--world-effects`, M6 N9): off, neither, the bench's arm
     /// that prices them.
     world_effects_on: bool,
@@ -978,10 +978,10 @@ impl Scene {
             water_stats: WaterTwinStats::default(),
             // No weather until a zone's plan, the tool or a cutscene names a state (M6 W8a).
             weather_system: WeatherSystem::default(),
-            world_effects: WorldEffects::new(
+            world_effects: Box::new(WorldEffects::new(
                 sapphire_vfx::EffectLibrary::default_effects(),
                 world_budget(TierId::DesktopHigh),
-            ),
+            )),
             world_effects_on: true,
             precipitation_on: true,
             storm_sky_on: true,
@@ -2385,12 +2385,23 @@ impl Scene {
     }
 
     /// Runs secondary motion and thins animation as `tier` does, from the next frame on: its springs'
-    /// quality, its animation levels (M5 C1) and how many ambient characters it draws (M5 C10).
+    /// quality, its animation levels (M5 C1), its ragdolls' cap (M6 A10), the tier its voices are capped by (M6 U3),
+    /// and, through [`Self::set_world_tier`], how many ambient characters it draws (M5 C10) and the world's
+    /// effects' row (M6 N10).
     pub fn set_motion_tier(&mut self, tier: TierId) {
         self.tier = tier;
         self.ragdoll_slots.set_cap(ragdoll_cap(tier));
         self.spring_quality = spring_quality(tier);
         self.anim_levels = anim_levels(tier);
+        self.set_world_tier(tier);
+    }
+
+    /// Plays the zone's crowd and the world's effects as `tier` does, from the next frame on: how many ambient
+    /// characters it draws and their animation levels (M5 C10), and the world's effects' row of caps and levels by
+    /// distance (M6 N10, [`world_budget`]), whose change ends what plays and starts the placed loops again. A zone
+    /// stage's setup and the editor's tier picker call it; [`Self::set_motion_tier`] calls it with the springs,
+    /// ragdolls and the stage's own animation levels.
+    pub fn set_world_tier(&mut self, tier: TierId) {
         self.set_ambient_tier(tier);
         if self.world_effects.budget() != world_budget(tier) {
             self.world_effects.set_budget(world_budget(tier));
@@ -3429,7 +3440,7 @@ impl Scene {
         let (placed_fog, fog_count) = (&self.zone_air.fog_volumes, &mut self.fog_volumes);
         let vfx = &mut self.vfx;
         let effect = &self.effect;
-        let world_effects = self.world_effects_on.then_some(&mut self.world_effects);
+        let world_effects = self.world_effects_on.then_some(&mut *self.world_effects);
         let precipitation_on = self.precipitation_on;
         let storm_sky_on = self.storm_sky_on;
         let shelter = self.shelter.map().cloned();
@@ -3449,12 +3460,13 @@ impl Scene {
                 .get_mut(self.ecs.world_mut())
                 .expect("the scene inserts what a frame starts from");
             let packet = extract.begin();
-            // A wrapping stateless emitter's box follows the eye (M6 N8b): its motes are always about the camera.
+            // A wrapping stateless emitter's box follows the eye (M6 N8b): its motes are always about the camera. And
+            // each effect's level by its distance is measured from it (M6 N10).
             let eye = camera.eye();
             if let Some(effect) = effect {
                 effect.copy_into(&mut packet.vfx);
             } else if let Some(vfx) = vfx {
-                vfx.set_wrap_center(eye);
+                vfx.set_eye(eye);
                 vfx.write(&mut packet.vfx, alpha);
             }
             show.write_effects(&mut packet.vfx, alpha);
@@ -3462,6 +3474,7 @@ impl Scene {
             // take out of both (M6 N9).
             if let Some(world_effects) = world_effects {
                 world_effects.set_wrap_center(eye);
+                world_effects.set_eye(Some(eye));
                 world_effects.append_frame(&mut packet.vfx, alpha);
             }
             show.filter_effects(&mut packet.vfx);
@@ -4096,6 +4109,19 @@ mod tests {
         assert!(!declared(&scene), "off, even under a plan that storms");
         scene.set_storm_sky(true);
         assert!(declared(&scene));
+    }
+
+    /// A zone stage set up on a tier plays the world's effects at that tier's row (M6 N10), as the sandbox's zone
+    /// walks and the look-dev stand set it, and leaves the springs to the motion tier.
+    #[test]
+    fn a_zone_stage_set_up_on_a_tier_plays_the_worlds_effects_at_its_row() {
+        for tier in [TierId::DesktopHigh, TierId::DesktopLow, TierId::MobileHigh, TierId::MobileLow] {
+            let mut scene = scene();
+            scene.set_world_tier(tier);
+            assert_eq!(scene.world_effects_mut().budget(), world_budget(tier), "{tier:?}");
+            assert_eq!(scene.spring_quality, SpringQuality::DESKTOP_HIGH, "{tier:?}");
+        }
+        assert_ne!(world_budget(TierId::MobileLow), world_budget(TierId::DesktopHigh));
     }
 
     /// The look-dev town's weather (M6 Y8): a look with weather puts its library, its blend as the tool's and its

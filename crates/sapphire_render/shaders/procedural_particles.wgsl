@@ -76,7 +76,7 @@ struct StatelessInstance {
     rotation: vec4<f32>,
     // xyz: the wind where it plays; w: the age it was stopped at, STATELESS_NEVER while it plays.
     wind: vec4<f32>,
-    // xyz: the wrap box's centre.
+    // xyz: the wrap box's centre; w: every how many of its emitter's slots the draw shows (N10), 0 or 1 each.
     wrap_center: vec4<f32>,
     // x: its seed; y: its emitter's place in the table; z and w: where its slots start in the frame's one draw and
     // how many of them it draws (N8b).

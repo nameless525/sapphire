@@ -1765,6 +1765,16 @@ impl FightShow {
         self.distortion_off = !on;
     }
 
+    /// Lays the cues' library's heaviest skills on every fighter each step until three quarters of any of combat's
+    /// caps is taken, or none (M6 N10, a dev build's `--effects-heavy on`): its effects, particles and
+    /// events near their caps, `fight-effects-heavy`'s load. Nothing without cues.
+    #[cfg(feature = "dev")]
+    pub fn set_heavy_effects(&mut self, on: bool) {
+        if let Some(cues) = &mut self.cues {
+            cues.set_heavy(on);
+        }
+    }
+
     /// Shows `sheets` on the cues' effects (M6 N4b): their library's atlas as `Content::load_effect_atlas` loaded
     /// it, each painted sheet's ID and where the atlas holds it. Nothing without cues.
     pub fn set_effect_sheets(&mut self, sheets: &[(AssetId, sapphire_render::VfxSheet)]) {
@@ -2494,6 +2504,11 @@ impl SceneShow for FightShow {
         }
         self.follow_hand(scene);
         self.follow_blades(scene, alpha);
+        // The frame's eye, once the arena has placed the camera: what combat's levels by distance measure from (M6
+        // N10).
+        if let Some(cues) = &mut self.cues {
+            cues.set_eye(scene.camera().eye());
+        }
     }
 
     fn write_effects(&mut self, frame: &mut VfxFrame, alpha: f32) {

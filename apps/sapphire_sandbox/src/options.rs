@@ -843,6 +843,11 @@ pub(crate) struct Options {
     /// `--ripples on|off` (`dev` builds): `off` rings no puddle in the rain (M6 W7, `RainSurfaceSettings::ripples`
     /// at 0), the arm the `ripples` probe prices the tier's rings against; `on` is the tier's, the default.
     pub ripples_off: bool,
+    /// `--effects-heavy on|off` (`dev` builds, with `--cues`): `on` lays the combat library's heaviest effects on
+    /// every fighter each step until three quarters of any of combat's caps is taken (M6 N10,
+    /// `FightShow::set_heavy_effects`), a stated dev load, so the fight's effects, particles and events stand near
+    /// their caps: `fight-effects-heavy`'s unit. `off`, the default, lays none.
+    pub effects_heavy: bool,
     /// `--character-shadows own`: characters receive no other character's shadow (M5 L12), each
     /// casting only onto the world, for comparisons. `--character-shadows others`, the tier's, is
     /// the default.
@@ -2496,6 +2501,19 @@ impl Options {
                         other => return Err(format!("{name} expects on or off, got {other:?}")),
                     };
                 }
+                "--effects-heavy" => {
+                    if cfg!(not(feature = "dev")) {
+                        return Err(format!(
+                            "{name} lays the heaviest skills on every fighter for the effects' caps' measure, which \
+                             only `dev` builds take (`--features dev`)"
+                        ));
+                    }
+                    options.effects_heavy = match value(name)?.as_str() {
+                        "on" => true,
+                        "off" => false,
+                        other => return Err(format!("{name} expects on or off, got {other:?}")),
+                    };
+                }
                 "--effect-sheets" => {
                     if cfg!(not(feature = "dev")) {
                         return Err(format!(
@@ -3381,6 +3399,9 @@ impl Options {
         }
         if options.decals.is_some() && !options.cues {
             return Err("--decals needs --cues: it says whether the cues' ground decals draw".to_owned());
+        }
+        if options.effects_heavy && !options.cues {
+            return Err("--effects-heavy needs --cues: it lays the cues' effects on the fighters".to_owned());
         }
         if options.effect_sheets && !options.cues {
             return Err(
@@ -6238,11 +6259,11 @@ mod tests {
     /// `--temporal-upscaler`, W17b's `--upscaler metal-fx`, E3's `--probe-cell-classes` and `--measure-probe-paths`,
     /// J6b's `--draw-list`, G2a's `--foliage-field`, W13a's `--terrain`, E4's `--probe-show`, G3's `--tree-proxies`,
     /// J7b's `--far-proxies`, N4b's `--effect-sheets`, N5's `--effect-terms`, N8b's `--stateless`, V2's
-    /// `--fog-volumes` and W7's `--ripples`) sets its one switch in a dev build, the default is the shipping pixel,
-    /// and a build without `dev` refuses them all.
+    /// `--fog-volumes`, W7's `--ripples` and N10's `--effects-heavy`) sets its one switch in a dev build, the default
+    /// is the shipping pixel, and a build without `dev` refuses them all.
     #[test]
     fn each_measure_flag_sets_its_one_switch_in_dev_builds_alone() {
-        let flags: [&[&str]; 34] = [
+        let flags: [&[&str]; 35] = [
             &["--measure-no-rim"],
             &["--measure-no-local-lights"],
             &["--measure-light-cap", "8"],
@@ -6287,6 +6308,7 @@ mod tests {
             &["--stateless", "on"],
             &["--fog-volumes", "4"],
             &["--ripples", "off"],
+            &["--effects-heavy", "on", "--capture", "x.png", "--replay", "a.sreplay", "--cues"],
         ];
         let (plain, _) = parse(&[]).expect("no flags");
         assert!(
@@ -6314,6 +6336,7 @@ mod tests {
                 && !plain.stateless_motes
                 && plain.fog_volumes.is_none()
                 && !plain.ripples_off
+                && !plain.effects_heavy
         );
         assert!(
             plain.render_settings_quietly(RenderSettings::default()).probe_cell_classes,
@@ -6351,7 +6374,8 @@ mod tests {
                 + usize::from(options.effect_terms)
                 + usize::from(options.stateless_motes)
                 + usize::from(options.fog_volumes.is_some())
-                + usize::from(options.ripples_off);
+                + usize::from(options.ripples_off)
+                + usize::from(options.effects_heavy);
             // The terms are laid on the sheets' map, which their flag needs.
             assert_eq!(on, 1 + usize::from(options.effect_terms), "{flag:?} sets one thing");
         }
@@ -6364,6 +6388,8 @@ mod tests {
             assert!(parse(&["--effects-view-test", "some"]).unwrap_err().contains("on or off"));
             // M6 N4b: the sheets are laid on the cues' effects, so the arm needs them.
             assert!(parse(&["--effect-sheets", "on"]).unwrap_err().contains("--effect-sheets needs --cues"));
+            // M6 N10: the heavy load is laid on the cues' effects, so it needs them.
+            assert!(parse(&["--effects-heavy", "on"]).unwrap_err().contains("--effects-heavy needs --cues"));
             assert!(!parse(&["--effect-sheets", "off"]).expect("off, the default").0.effect_sheets);
             // M6 N5: the terms are laid on the sheets' map, so the arm needs it.
             let terms = ["--effect-terms", "on", "--replay", "a.sreplay", "--cues"];

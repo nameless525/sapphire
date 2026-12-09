@@ -278,7 +278,8 @@ pub struct StatelessInstance {
     /// xyz: the wind where it plays, meters a second; w: the age it was stopped at, [`STATELESS_NEVER`] while
     /// it plays.
     wind: [f32; 4],
-    /// xyz: the wrap box's centre, for an emitter that wraps.
+    /// xyz: the wrap box's centre, for an emitter that wraps; w: every how many of its emitter's slots it draws
+    /// (M6 N10, [`Self::with_stride`]): 2 where its effect is thinned by its distance, 0 or 1 every slot.
     wrap_center: [f32; 4],
     /// x: its seed; y: its emitter's place in the frame's table ([`VfxFrame::stateless_emitters`](super::VfxFrame));
     /// z and w: the renderer's, where its slots start in the frame's one draw and how many of them it draws (M6
@@ -287,6 +288,9 @@ pub struct StatelessInstance {
 }
 
 const _: () = assert!(size_of::<StatelessInstance>() == 80, "WGSL StatelessInstance");
+
+/// The most a [`StatelessInstance`]'s stride may be: far past any level's, and exact as an `f32`.
+const MAX_STRIDE: u32 = 64;
 
 impl StatelessInstance {
     /// An instance at `position`, turned by `rotation`, `age` seconds into its owner's clock, seeded by
@@ -313,8 +317,29 @@ impl StatelessInstance {
     /// With the centre its emitter's wrap box follows: the camera, for ambient motes.
     #[must_use]
     pub fn with_wrap_center(mut self, center: Vec3) -> Self {
-        self.wrap_center = center.extend(0.0).to_array();
+        self.wrap_center = center.extend(self.wrap_center[3]).to_array();
         self
+    }
+
+    /// Drawing every `stride`th of its emitter's slots (M6 N10): an effect thinned by its distance from the eye
+    /// draws every second, so a rate's particles halve and stay spread over its period, since slot `k`'s births
+    /// are a period's `k`th. 0 and 1 draw every slot. The renderer gives it a slot of the draw for each it keeps.
+    #[must_use]
+    pub fn with_stride(mut self, stride: u32) -> Self {
+        self.wrap_center[3] = stride.min(MAX_STRIDE) as f32;
+        self
+    }
+
+    /// Every how many of its emitter's slots it draws: 1 or more.
+    #[must_use]
+    pub fn stride(&self) -> u32 {
+        (self.wrap_center[3] as u32).max(1)
+    }
+
+    /// The slots it draws of an emitter of `slots`: every [`Self::stride`]th, from its first.
+    #[must_use]
+    pub fn drawn_slots(&self, slots: u32) -> u32 {
+        slots.div_ceil(self.stride())
     }
 
     /// Stopped at `age` on its owner's clock: no particle is born after it, and those alive live out their lives.

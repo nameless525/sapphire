@@ -180,3 +180,52 @@ fn a_declared_load_builds_the_stateless_pipeline_ahead() {
         assert_eq!(harness.renderer.stats().vfx.stateless_draws, 1, "{path}");
     }
 }
+
+/// A thinned instance (M6 N10, `StatelessInstance::with_stride`) draws its emitter's even slots alone, through the
+/// renderer's draw: each live even slot's particle lights its pixel, a pixel only an odd slot's live particle would
+/// reach shows the sky, and the draw covers half the slots, the cap counting it so.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_thinned_instance_draws_every_second_slot() {
+    let emitter = emitter();
+    let color = Vec3::from(COLOR[0].1);
+    let camera = camera_for((SIDE, SIDE));
+    let mut harness = Harness::new(crate::vfx::flat_settings());
+    let instance = StatelessInstance::new(PLACE, Quat::IDENTITY, 0.6, 0x5EED_0002, 0).with_stride(2);
+    let frame = harness.render(|packet| packet.vfx = frame_of(emitter, &[instance]));
+    let alive = |even: bool| {
+        (0..emitter.slots())
+            .filter(move |index| (index % 2 == 0) == even)
+            .map(|index| emitter.particle(&instance, index))
+            .filter(|particle| particle.alive)
+    };
+    let reaches = |particle: &sapphire_look::vfx::stateless::StatelessParticle, (x, y): (u32, u32)| {
+        let reach = particle.half_width * SIDE as f32 / (2.0 * -particle.position.z) + 2.0;
+        let ndc = (camera.proj * camera.view).project_point3(particle.position);
+        let at = ((ndc.x + 1.0) * 0.5 * SIDE as f32, (1.0 - ndc.y) * 0.5 * SIDE as f32);
+        (at.0 - x as f32).abs().max((at.1 - y as f32).abs()) < reach
+    };
+    let mut lit = 0;
+    for particle in alive(true) {
+        let Some(pixel) = pixel_of(&camera, particle.position) else { continue };
+        let shown = frame.linear(pixel) - Vec3::splat(GREY);
+        assert!(shown.cmpge(color * 0.75).all(), "an even slot's particle shows {shown} at {pixel:?}");
+        lit += 1;
+    }
+    let mut dark = 0;
+    for particle in alive(false) {
+        let Some(pixel) = pixel_of(&camera, particle.position) else { continue };
+        if alive(true).any(|even| reaches(&even, pixel)) {
+            continue;
+        }
+        let sky = frame.linear(pixel);
+        assert!(
+            (sky - Vec3::splat(GREY)).abs().max_element() < TOLERANCE,
+            "an odd slot's particle drew {sky}"
+        );
+        dark += 1;
+    }
+    assert!(lit > 0 && dark > 0, "{lit} even particles lit, {dark} odd ones left dark");
+    let stats = harness.renderer.stats().vfx;
+    assert_eq!((stats.stateless_instances, stats.stateless_particles), (1, emitter.slots().div_ceil(2)));
+}

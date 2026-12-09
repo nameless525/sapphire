@@ -43,7 +43,10 @@ const LOG_TARGET: &str = "sapphire_world::effects";
 /// same particles, as a golden image needs.
 const WORLD_SEED: u64 = 0x776F_726C_6421;
 
-/// The world's row of a quality tier: N0's proposed world limits ([`VfxBudget::WORLD_DESKTOP_HIGH`] and the rest).
+/// The world's row of a quality tier: N0's world limits ([`VfxBudget::WORLD_DESKTOP_HIGH`] and the rest), each
+/// enforced where the world spends it (M6 N10): effects as they spawn, CPU particles as they're born, events as a
+/// step fires them and stateless instances as a frame writes them, each past its cap refused and counted in
+/// [`WorldEffectStats::vfx`]; and its levels by distance.
 #[must_use]
 pub fn world_budget(tier: TierId) -> VfxBudget {
     match tier {
@@ -162,6 +165,13 @@ impl WorldEffects {
     /// [`VfxWorld::set_wrap_center`]): the eye, which the stage sets each frame.
     pub fn set_wrap_center(&mut self, center: Vec3) {
         self.world.set_wrap_center(center);
+    }
+
+    /// Where the eye is, which each effect's level by distance is measured from (M6 N10, [`VfxWorld::set_eye`] and
+    /// its budget's [`VfxBudget::levels`]): the stage sets it each frame with the wrap centre. `None` plays every
+    /// effect whole.
+    pub fn set_eye(&mut self, eye: Option<Vec3>) {
+        self.world.set_eye(eye);
     }
 
     /// Starts `effect` at `placement` in the world, on the world's clock: for a system that plays one where

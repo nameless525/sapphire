@@ -144,7 +144,7 @@ pub fn stand_with<S: SceneShow>(
     stage.capture_textures = CaptureTextures::Whole;
     stage.content.set_texture_streaming(false);
     let tier = stage.quality.active().id;
-    stage.scene.set_ambient_tier(tier);
+    stage.scene.set_world_tier(tier);
     steps.made(&mut stage)?;
     let Stage { scene, content, renderer, gpu, .. } = &mut stage;
     let playable = content.playable_look(kind).map_err(AppInitError::msg)?;

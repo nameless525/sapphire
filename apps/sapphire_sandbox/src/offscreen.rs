@@ -500,7 +500,7 @@ impl LookDevSteps<ShownFight> for Flags<'_> {
         scene.set_anim_levels_on(options.anim_levels != Some(false));
         scene.set_anim_jobs(options.anim_jobs != Some(false));
         scene.set_ambient_on(options.ambient != Some(false));
-        scene.set_ambient_tier(quality.active().id);
+        scene.set_world_tier(quality.active().id);
         scene.set_world_effects(options.world_effects != Some(false));
         scene.set_precipitation(options.precipitation != Some(false));
         scene.set_stateless_motes(options.stateless_motes);
@@ -709,6 +709,8 @@ impl LookDevSteps<ShownFight> for Flags<'_> {
             }
             fight.set_decals(options.decals != Some(false));
             fight.set_distortion(options.distortion != Some(false));
+            #[cfg(feature = "dev")]
+            fight.set_heavy_effects(options.effects_heavy);
         }
         // The stage after the hour, which places its pillars.
         if let Some(layout) = options.stage {

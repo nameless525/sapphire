@@ -45,7 +45,9 @@
 //!   [`VfxBudget`] when it starts, and a step's events, at most [`VfxBudget::max_events`]. Past a cap it counts
 //!   what it dropped and keeps drawing, and it
 //!   allocates nothing per frame once warmed (`tests/allocations.rs`). Its random numbers are
-//!   seeded, so a golden image's particles land the same way in every run.
+//!   seeded, so a golden image's particles land the same way in every run. Once told where the eye is
+//!   ([`VfxWorld::set_eye`], M6 N10), an effect far from it thins and then stops its particles, by its budget's
+//!   [`VfxLevels`], with hysteresis; effects on the party's own clocks never do ([`VfxWorld::set_party`]).
 //! - **Clocks** (spec §4.5): every effect runs on one [`OwnerId`]'s clock, through a plain time step
 //!   per owner the caller passes ([`OwnerSteps`]). Hitstop is an owner's step of 0, which freezes
 //!   its particles, emitters and trail exactly where they are, while world effects keep running;
@@ -87,7 +89,7 @@ mod trail;
 mod wind;
 mod world;
 
-pub use budget::VfxBudget;
+pub use budget::{VfxBudget, VfxLevel, VfxLevels};
 pub use curve::{Curve, CurveValue, MAX_KEYS};
 pub use decal::{DecalBlend, DecalLayerDesc, DecalShape, MAX_DECAL_LAYERS, MAX_DECAL_SIZE, on_ground};
 pub use document::{
@@ -102,7 +104,7 @@ pub use mesh::{
     Pattern,
 };
 pub use wind::WindSample;
-pub use world::{EffectHandle, OwnerId, OwnerSteps, Placement, VfxWorld};
+pub use world::{EffectHandle, MAX_PARTY, OwnerId, OwnerSteps, Placement, VfxWorld};
 
 #[cfg(test)]
 mod tests;

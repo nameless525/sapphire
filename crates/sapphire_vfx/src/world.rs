@@ -10,7 +10,7 @@ use sapphire_look::{
 };
 use sapphire_serialize::AssetId;
 
-use crate::budget::VfxBudget;
+use crate::budget::{VfxBudget, VfxLevel};
 use crate::decal::DecalLayerDesc;
 use crate::document::{
     Effect, EffectId, EffectLibrary, EmitterDesc, Facing, MAX_EMITTERS, MAX_TRAIL_SAMPLES, Source, Spawn,
@@ -35,6 +35,12 @@ const MAX_STEP_MOVE: f32 = 3.0;
 
 /// An emitter that isn't stateless, in [`VfxWorld`]'s map of each effect's emitters into its stateless table.
 const NOT_STATELESS: u16 = u16::MAX;
+
+/// The most owners [`VfxWorld::set_party`] keeps whole: a party of four, past any the reference games field.
+pub const MAX_PARTY: usize = 4;
+
+/// Every how many of its emitter's slots a thinned effect's stateless instances draw (M6 N10).
+const THINNED_STRIDE: u32 = 2;
 
 /// Whose clock an effect runs on: a plain key, an actor's stable ID in a game. Gameplay never reads
 /// back through it (R3: effects read cues, never affect them).
@@ -144,6 +150,15 @@ struct Slot {
     noise_owed: f32,
     /// Its bound's place among the last frame's [`VfxFrame::effects`] (M6 E1), which what it draws is owned by.
     drawn: u16,
+    /// How much of its particles play by its distance from the eye (M6 N10): what its emitters fire and its
+    /// particles draw from the next step and frame.
+    level: VfxLevel,
+    /// What its particles would have drawn in the frame being written, had its level let them: a stopped effect's
+    /// bound, which its distance is still measured by.
+    unseen: VfxBound,
+    /// Its last bound with anything in it, as corners about its placement: what its distance is measured from, so
+    /// one that draws nothing for a while (a stopped one between particles) is measured where it last reached.
+    reach: [Vec3; 2],
 }
 
 impl Slot {
@@ -169,6 +184,9 @@ impl Slot {
             noise_turn: false,
             noise_owed: 0.0,
             drawn: 0,
+            level: VfxLevel::Whole,
+            unseen: VfxBound::EMPTY,
+            reach: [Vec3::ZERO; 2],
         }
     }
 }
@@ -270,6 +288,16 @@ pub struct VfxWorld {
     dropped_decals: u64,
     dropped_distortions: u64,
     dropped_stateless: u64,
+    /// The stateless instances the last frame written held (M6 N10), which [`Self::stats`] reports.
+    last_stateless: u32,
+    /// Where the eye is, which its levels by distance measure from (M6 N10, [`Self::set_eye`]): none plays every
+    /// effect whole.
+    eye: Option<Vec3>,
+    /// The owners whose effects always play whole (M6 N10, [`Self::set_party`]), the first `party_len`.
+    party: [OwnerId; MAX_PARTY],
+    party_len: usize,
+    /// The events fired before the last frame written: what a frame's events are counted from.
+    events_written: u64,
 }
 
 impl VfxWorld {
@@ -312,6 +340,11 @@ impl VfxWorld {
             dropped_decals: 0,
             dropped_distortions: 0,
             dropped_stateless: 0,
+            last_stateless: 0,
+            eye: None,
+            party: [OwnerId::WORLD; MAX_PARTY],
+            party_len: 0,
+            events_written: 0,
         }
     }
 
@@ -339,9 +372,22 @@ impl VfxWorld {
             slot.generation = first_generation;
         }
         let (spawned, marks, wind, wrap_center) = (self.spawned, self.marks, self.wind, self.wrap_center);
+        let (eye, party, party_len) = (self.eye, self.party, self.party_len);
         let (sheets, emitter_sheets) =
             (std::mem::take(&mut self.sheets), std::mem::take(&mut self.emitter_sheets));
-        *self = Self { spawned, marks, wind, wrap_center, first_generation, sheets, emitter_sheets, ..fresh };
+        *self = Self {
+            spawned,
+            marks,
+            wind,
+            wrap_center,
+            eye,
+            party,
+            party_len,
+            first_generation,
+            sheets,
+            emitter_sheets,
+            ..fresh
+        };
     }
 
     /// Shows `sheets`, each a painted sheet's ID and where its library's effects atlas holds it (M6 N4b, what the
@@ -400,6 +446,7 @@ impl VfxWorld {
         }
         self.by_age.clear();
         self.effects = 0;
+        self.last_stateless = 0;
     }
 
     /// Starts the seeded sequence over, as a fresh world with this library and budget would.
@@ -419,8 +466,10 @@ impl VfxWorld {
         self.dropped_decals = 0;
         self.dropped_distortions = 0;
         self.dropped_stateless = 0;
+        self.last_stateless = 0;
         self.queue.fired = 0;
         self.queue.dropped = 0;
+        self.events_written = 0;
     }
 
     /// Starts `effect` at `placement` on `owner`'s clock. `None` if the library has no such effect
@@ -486,6 +535,10 @@ impl VfxWorld {
 
     /// Takes a slot, and a ring for a trail, for `effect`.
     fn start(&mut self, effect: EffectId, owner: OwnerId, placement: Placement) -> Option<EffectHandle> {
+        // Its level from its first step (M6 N10): by where it's placed, until a frame has measured its bound.
+        let first_level = self
+            .leveled_eye(owner)
+            .map_or(VfxLevel::Whole, |eye| self.budget.levels.first(eye.distance(placement.position)));
         let desc = self.library.effect(effect)?;
         let Some(index) = self.free_slots.pop() else {
             self.dropped_effects += 1;
@@ -512,6 +565,7 @@ impl VfxWorld {
             trail,
             ground: placement.position.y,
             emitted_from: placement.position,
+            level: first_level,
             ..Slot::new()
         };
         for (state, emitter) in slot.emitters.iter_mut().zip(&desc.emitters) {
@@ -566,6 +620,35 @@ impl VfxWorld {
         if center.is_finite() {
             self.wrap_center = center;
         }
+    }
+
+    /// Where the eye is from now on, until it's set again: what each effect's level by distance is measured from
+    /// (M6 N10, [`VfxBudget::levels`]), at each frame written from the nearest point of its bound, and as it starts
+    /// from where it's placed. The caller sets it before writing each frame, the camera's eye; `None`, as until it's
+    /// set, plays every effect whole, and an eye that isn't finite is `None`. Presentation only: a level changes
+    /// what an effect's emitters fire and its particles draw, and no simulation reads either.
+    pub fn set_eye(&mut self, eye: Option<Vec3>) {
+        self.eye = eye.filter(|eye| eye.is_finite());
+        if self.eye.is_none() {
+            for slot in &mut self.slots {
+                slot.level = VfxLevel::Whole;
+            }
+        }
+    }
+
+    /// The owners whose effects play whole however far they are from the eye (M6 N10): a fight's party, so the
+    /// effects on its members' own clocks never thin. An effect on another's clock levels by its distance, a party
+    /// member's hit on a far enemy's (`EffectOwner::Subject`) and the world's own among them. The first
+    /// [`MAX_PARTY`] are kept; an empty list keeps none.
+    pub fn set_party(&mut self, party: &[OwnerId]) {
+        let kept = party.len().min(MAX_PARTY);
+        self.party[..kept].copy_from_slice(&party[..kept]);
+        self.party_len = kept;
+    }
+
+    /// The eye `owner`'s effects are leveled from: none where no eye is set or the owner is the party's.
+    fn leveled_eye(&self, owner: OwnerId) -> Option<Vec3> {
+        self.eye.filter(|_| !self.party[..self.party_len].contains(&owner))
     }
 
     /// Stops `handle`'s effect: no more emission or samples, and it ends when its particles and its
@@ -696,7 +779,9 @@ impl VfxWorld {
     }
 
     /// Ages and moves every particle whose owner's clock moved, ending those whose life is over, which an
-    /// attractor takes in or the ground ends, and queues the events their deaths and first landings fire.
+    /// attractor takes in or the ground ends, and queues the events their deaths and first landings fire. A stopped
+    /// effect's particles meet none (M6 N10): they would start a burst that draws nothing, and take the step's
+    /// room from an event that draws.
     fn update_particles(&mut self) {
         let Self { library, slots, particles, resolved, queue, .. } = self;
         let mut index = 0;
@@ -723,7 +808,8 @@ impl VfxWorld {
                             let meeting = ground.meet(&mut particle.position, &mut particle.velocity);
                             if meeting != Meeting::Clear && !particle.landed {
                                 particle.landed = true;
-                                if particle.fires.on(EventTrigger::Collide) {
+                                if particle.fires.on(EventTrigger::Collide) && slot.level != VfxLevel::Stopped
+                                {
                                     let events = events_of(library, slot.effect, particle.emitter);
                                     let mut on_ground = pending(particle);
                                     on_ground.position.y = ground.height;
@@ -739,7 +825,7 @@ impl VfxWorld {
                 }
             }
             if !alive {
-                if particle.fires.on(EventTrigger::Death) {
+                if particle.fires.on(EventTrigger::Death) && slot.level != VfxLevel::Stopped {
                     let events = events_of(library, slot.effect, particle.emitter);
                     queue.meet(events, EventTrigger::Death, pending(particle));
                 }
@@ -806,6 +892,11 @@ impl VfxWorld {
                 .filter(|&(place, emitter)| !emitter.is_stateless() && !links.is_sub(place))
             {
                 let count = owed_particles(emitter, &mut slot.emitters[place], slot.age, slot.step, moved);
+                // A stopped effect's births are let go, never owed (M6 N10): it comes back firing what its rate owes
+                // from then on, not a heap of what it missed.
+                if slot.level == VfxLevel::Stopped {
+                    continue;
+                }
                 // Only what fits is walked, so a step costs the budget at most, however much a long
                 // one's rate owes. A drop takes no random numbers, so what's kept doesn't move.
                 let room = (budget.max_particles as usize).saturating_sub(particles.len());
@@ -816,7 +907,13 @@ impl VfxWorld {
                         if along { from.lerp(to, (birth_index + 1) as f32 / born as f32) } else { to };
                     let state = &mut slot.emitters[place];
                     let key = root_key(place, state.born);
+                    // A thinned effect fires every second of its emitter's births (M6 N10), taking no random number
+                    // for those it lets go and counting none dropped.
+                    let let_go = slot.level == VfxLevel::Thinned && state.born % 2 == 1;
                     state.born = state.born.wrapping_add(1);
+                    if let_go {
+                        continue;
+                    }
                     let at = Born { origin, slot: index as u16, emitter: place as u8, key, age: slot.age };
                     let particle = birth(emitter, &mut slot.rng, &slot.placement, at);
                     if particle.fires.on(EventTrigger::Birth) {
@@ -841,6 +938,9 @@ impl VfxWorld {
         while let Some(event) = queue.get(index) {
             index += 1;
             let slot = &mut slots[usize::from(event.slot)];
+            // A stopped effect's particles meet no events (`update_particles`, M6 N10), and a level changes only
+            // between steps, where the queue is empty.
+            debug_assert_ne!(slot.level, VfxLevel::Stopped, "a stopped effect's event");
             let Some(effect) = library.effect(EffectId(slot.effect)) else { continue };
             let (place, number) = (usize::from(event.emitter), usize::from(event.event));
             let Some(desc) = effect.emitters.get(place).and_then(|emitter| emitter.events.get(number)) else {
@@ -933,9 +1033,51 @@ impl VfxWorld {
         profiling::scope!("VfxWorld::append_frame");
         // Nothing playing leaves the frame as it was, without passing over the first writer's bounds again.
         if self.by_age.is_empty() && self.particles.is_empty() {
-            return self.stats();
+            self.last_stateless = 0;
+            let frame_events = self.frame_events();
+            return VfxStats { frame_events, ..self.stats() };
         }
+        // The budgets keep two worlds' effects far under `u16::MAX`, as `write_after` says.
+        frame.appended_from = Some(frame.effects.len() as u16);
         self.write_after(frame, alpha)
+    }
+
+    /// The events fired since the last frame written, which it then counts from.
+    fn frame_events(&mut self) -> u32 {
+        let fired = self.queue.fired.saturating_sub(self.events_written);
+        self.events_written = self.queue.fired;
+        fired.min(u64::from(u32::MAX)) as u32
+    }
+
+    /// Each live effect's level for this frame and the steps after it (M6 N10), by the nearest point of where it last
+    /// reached to the eye, and none of what it hasn't drawn yet.
+    fn level_effects(&mut self) {
+        let levels = self.budget.levels;
+        for place in 0..self.by_age.len() {
+            let index = usize::from(self.by_age[place]);
+            let eye = self.leveled_eye(self.slots[index].owner);
+            let slot = &mut self.slots[index];
+            slot.unseen = VfxBound::EMPTY;
+            slot.level = eye.map_or(VfxLevel::Whole, |eye| {
+                let at = slot.placement.position;
+                let nearest = eye.max(at + slot.reach[0]).min(at + slot.reach[1]);
+                levels.next(slot.level, nearest.distance(eye))
+            });
+        }
+    }
+
+    /// Takes where each live effect reached in this frame (M6 N10): its bound, and what its level didn't draw.
+    fn measure_reach(&mut self, frame: &VfxFrame) {
+        for &index in &self.by_age {
+            let slot = &mut self.slots[usize::from(index)];
+            let Some(&drawn) = frame.effects.get(usize::from(slot.drawn)) else { continue };
+            let (min, max) = (drawn.min.min(slot.unseen.min), drawn.max.max(slot.unseen.max));
+            let bound = VfxBound { min, max };
+            if !bound.is_empty() && bound.is_finite() {
+                let at = slot.placement.position;
+                slot.reach = [min - at, max - at];
+            }
+        }
     }
 
     /// Writes this world's things after what `frame` holds, its bounds after the frame's, and returns its stats.
@@ -943,6 +1085,7 @@ impl VfxWorld {
         // Written so that NaN draws the previous state, as `presented_ticks` does.
         let unplayed = 1.0 - if alpha >= 0.0 { alpha.min(1.0) } else { 0.0 };
         let first = Written::of(frame);
+        self.level_effects();
         // One bound a live effect, in the order they started (M6 E1), after any the frame holds: what each draws
         // below is owned by its place. The budgets keep the places of two worlds' effects far under `u16::MAX`.
         let base = frame.effects.len();
@@ -953,16 +1096,22 @@ impl VfxWorld {
         frame.sprites.reserve(self.particles.len());
         let mut stepped = 0;
         frame.owners.sprites.reserve(self.particles.len());
-        for particle in &self.particles {
-            let slot = &self.slots[usize::from(particle.slot)];
-            let Some(effect) = self.library.effect(EffectId(slot.effect)) else { continue };
+        let Self { particles, slots, library, emitter_sheets, .. } = self;
+        for particle in particles.iter() {
+            let slot = &mut slots[usize::from(particle.slot)];
+            let Some(effect) = library.effect(EffectId(slot.effect)) else { continue };
             let Some(emitter) = effect.emitters.get(usize::from(particle.emitter)) else { continue };
             let floor = emitter.collide.map(|_| slot.ground);
-            let sheet = self
-                .emitter_sheets
+            let sheet = emitter_sheets
                 .get(usize::from(slot.effect))
                 .and_then(|sheets| sheets.get(usize::from(particle.emitter)).copied().flatten());
-            frame.sprites.push(sprite(particle, emitter, (slot.age, unplayed * slot.step), floor, sheet));
+            let sprite = sprite(particle, emitter, (slot.age, unplayed * slot.step), floor, sheet);
+            // A stopped effect's particles draw nothing (M6 N10): its distance is measured by where they'd be.
+            if slot.level == VfxLevel::Stopped {
+                slot.unseen.hold_sprite(&sprite);
+                continue;
+            }
+            frame.sprites.push(sprite);
             frame.owners.sprites.push(slot.drawn);
             stepped += u32::from(emitter.step.is_some());
         }
@@ -993,7 +1142,9 @@ impl VfxWorld {
         self.write_decals(frame, unplayed);
         self.write_distortions(frame, unplayed);
         let stateless = self.write_stateless(frame, unplayed);
+        self.last_stateless = stateless;
         frame.bound_effects();
+        self.measure_reach(frame);
         let wrote = Written::of(frame).since(first);
         VfxStats {
             ribbons,
@@ -1003,6 +1154,7 @@ impl VfxWorld {
             distortions: wrote.distortions as u32,
             stepped_sprites: stepped,
             stateless,
+            frame_events: self.frame_events(),
             ..self.stats()
         }
     }
@@ -1012,8 +1164,9 @@ impl VfxWorld {
     /// the frame's table once, after what it holds, and its instances name it there. Past
     /// [`VfxBudget::max_stateless`] the effects that started last write none, counted in `dropped_stateless`, so an
     /// instance already drawing is never evicted by a newer one. An endless one's age is wrapped
-    /// ([`StatelessEmitter::wrapped_age`]). Returns how many it wrote; allocates nothing once the frame has held as
-    /// many.
+    /// ([`StatelessEmitter::wrapped_age`]). A thinned effect's instances draw every second slot, and a stopped one's
+    /// write none and take no room under the cap, only growing what it reaches (M6 N10). Returns how many it wrote;
+    /// allocates nothing once the frame has held as many.
     fn write_stateless(&mut self, frame: &mut VfxFrame, unplayed: f32) -> u32 {
         if self.stateless.is_empty() {
             return 0;
@@ -1025,13 +1178,26 @@ impl VfxWorld {
         let Self { slots, by_age, stateless, stateless_of, stateless_written, emitter_sheets, .. } = self;
         let (mut written, mut dropped) = (0_u32, 0_u64);
         for &index in by_age.iter() {
-            let slot = &slots[usize::from(index)];
+            let slot = &mut slots[usize::from(index)];
             let Some(places) = stateless_of.get(usize::from(slot.effect)) else { continue };
             let age = slot.age - unplayed * slot.step;
             let stopped = slot.stopped.then_some(slot.stopped_at);
             for (place, &entry) in places.iter().enumerate().filter(|&(_, &entry)| entry != NOT_STATELESS) {
                 let emitter = &stateless[usize::from(entry)];
                 if age < emitter.delay() || emitter.last_age(stopped).is_some_and(|last| age >= last) {
+                    continue;
+                }
+                if slot.level == VfxLevel::Stopped {
+                    let (age, stop) = emitter.wrapped_age(f64::from(age), stopped.map(f64::from));
+                    let placement = &slot.placement;
+                    let mut unseen =
+                        StatelessInstance::new(placement.position, placement.rotation, age, 0, 0)
+                            .with_wrap_center(center)
+                            .with_wind(wind);
+                    if let Some(stop) = stop {
+                        unseen = unseen.stopped_at(stop);
+                    }
+                    slot.unseen.hold_stateless(emitter, &unseen);
                     continue;
                 }
                 if written >= cap {
@@ -1058,6 +1224,9 @@ impl VfxWorld {
                         .with_wrap_center(center);
                 if let Some(stop) = stop {
                     instance = instance.stopped_at(stop);
+                }
+                if slot.level == VfxLevel::Thinned {
+                    instance = instance.with_stride(THINNED_STRIDE);
                 }
                 frame.stateless.push(instance);
                 frame.owners.stateless.push(slot.drawn);
@@ -1129,8 +1298,8 @@ impl VfxWorld {
         *dropped_distortions = dropped_distortions.saturating_add(dropped);
     }
 
-    /// What it holds and what it has dropped. Ribbons and their points are those of the last frame
-    /// written, in [`VfxFrame::stats`].
+    /// What it holds and what it has dropped. Its stateless instances are the last frame written's; ribbons and
+    /// their points are too, in [`VfxFrame::stats`].
     pub fn stats(&self) -> VfxStats {
         VfxStats {
             effects: self.effects,
@@ -1145,8 +1314,23 @@ impl VfxWorld {
             events: self.queue.fired,
             dropped_events: self.queue.dropped,
             dropped_stateless: self.dropped_stateless,
+            stateless: self.last_stateless,
+            thinned_effects: self.with_level(VfxLevel::Thinned),
+            stopped_effects: self.with_level(VfxLevel::Stopped),
             ..VfxStats::default()
         }
+    }
+
+    /// The live effects at `level` (M6 N10).
+    fn with_level(&self, level: VfxLevel) -> u32 {
+        self.by_age.iter().filter(|&&index| self.slots[usize::from(index)].level == level).count() as u32
+    }
+
+    /// `handle`'s effect's level by its distance from the eye (M6 N10, [`Self::set_eye`]), as of the last frame
+    /// written or, before one, as it started; `None` for one that has ended.
+    #[must_use]
+    pub fn level(&self, handle: EffectHandle) -> Option<VfxLevel> {
+        self.slot(handle).map(|slot| slot.level)
     }
 
     /// Every live particle's whole state, as bits, beside its effect's slot, its emitter's place and its key: what

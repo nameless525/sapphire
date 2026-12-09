@@ -53,6 +53,7 @@ use sapphire_time::Stopwatch;
 use sapphire_tod::TodTimeline;
 use sapphire_tod::light_rig::LightRigLibrary;
 use sapphire_vfx::EffectLibrary;
+use sapphire_world::effects::world_budget;
 
 /// Moves that name no clip.
 const SLICE: &str = include_str!("../../../crates/sapphire_moves/test_content/slice.moves.ron");
@@ -3042,6 +3043,8 @@ fn stage_against(
     let status = harness.state_mut().viewport().look_status().map(str::to_owned);
     let stage = view.look_stage().expect("the look-dev stage");
     assert_eq!(stage.quality.active().id, tier, "{name}: {status:?}");
+    // The world's effects play at the tier's row, as stood and as the tier picker changes it (M6 N10).
+    assert_eq!(stage.scene.world_effects_mut().budget(), world_budget(tier), "{name}");
     assert_eq!(builds_on_frames(stage), (0, 0, 0), "{name}: {}", stage.renderer.first_use_report());
     assert_eq!(harness.state_mut().viewport().note(), None, "{name}");
     let shell = painter.paint(gpu, harness);

@@ -382,3 +382,94 @@ fn a_tier_change_starts_each_placed_effect_again_as_itself() {
     effects.release(first);
     effects.release(second);
 }
+
+const TIERS: [TierId; 4] = [TierId::DesktopHigh, TierId::DesktopLow, TierId::MobileHigh, TierId::MobileLow];
+
+/// Steps `effects` `steps` ticks, a frame after each: the stats and the frame of the last.
+fn run_frames(effects: &mut WorldEffects, steps: u32) -> (WorldEffectStats, VfxFrame) {
+    let mut frame = VfxFrame::default();
+    for _ in 0..steps {
+        effects.step(TICK);
+        frame.clear();
+        effects.append_frame(&mut frame, 1.0);
+    }
+    (effects.stats(), frame)
+}
+
+/// N0's world limits, a tier's row each (M6 N10): CPU particles, effects, events a step and stateless instances.
+#[test]
+fn each_tiers_world_row_is_n0s_limits() {
+    let rows = TIERS.map(|tier| {
+        let VfxBudget { max_particles, max_effects, max_events, max_stateless, .. } = world_budget(tier);
+        (max_particles, max_effects, max_events, max_stateless)
+    });
+    assert_eq!(rows, [(1024, 64, 64, 128), (768, 48, 48, 96), (512, 32, 32, 64), (256, 24, 16, 32)]);
+}
+
+/// On each tier the world at its cap refuses the next effect and counts it, holds its CPU particles at its cap
+/// with the rest counted, and writes no stateless instance past its cap, counted; a tier's change re-budgets it,
+/// so a world cut to Mobile-Low's row refuses what Desktop-High's took (M6 N10).
+#[test]
+fn each_tiers_world_refuses_past_its_caps_and_counts_it() {
+    let library = EffectLibrary::default_effects();
+    let embers = library.find("ember_drift").expect("a shipped effect");
+    // Four copies of the shipped motes' stateless emitter in one effect, so the effects' cap leaves the instances'
+    // within reach.
+    let motes =
+        library.effect(library.find("drift_motes").expect("a shipped effect")).expect("found").clone();
+    let emitter = motes.emitters[0].clone();
+    let copies =
+        (0..4).map(|place| sapphire_vfx::EmitterDesc { name: format!("motes{place}"), ..emitter.clone() });
+    let four = sapphire_vfx::Effect { name: "four_motes".to_owned(), emitters: copies.collect(), ..motes };
+    let four = EffectLibrary::new(vec![four]).expect("valid");
+    for tier in TIERS {
+        let budget = world_budget(tier);
+        let mut effects = WorldEffects::new(library.clone(), budget);
+        for place in 0..budget.max_effects {
+            let at = Placement::at(Vec3::new(place as f32, 0.0, 0.0));
+            assert!(effects.spawn(embers, at).is_some(), "{tier:?}");
+        }
+        assert!(effects.spawn(embers, Placement::default()).is_none(), "{tier:?}: past its cap");
+        let (stats, frame) = run_frames(&mut effects, 180);
+        assert_eq!(stats.vfx.dropped_effects, 1, "{tier:?}");
+        assert_eq!(stats.vfx.effects, budget.max_effects, "{tier:?}");
+        assert_eq!(stats.vfx.particles, budget.max_particles, "{tier:?}: its particles at their cap");
+        assert!(stats.vfx.dropped_particles > 0, "{tier:?}");
+        assert_eq!(frame.sprites.len(), budget.max_particles as usize, "{tier:?}");
+        let mut effects = WorldEffects::new(four.clone(), budget);
+        let copies = budget.max_stateless.div_ceil(4) + 1;
+        for _ in 0..copies {
+            assert!(effects.spawn(EffectId(0), Placement::default()).is_some(), "{tier:?}");
+        }
+        let (stats, frame) = run_frames(&mut effects, 1);
+        assert_eq!(frame.stateless.len(), budget.max_stateless as usize, "{tier:?}");
+        assert_eq!(stats.vfx.stateless, budget.max_stateless, "{tier:?}");
+        assert_eq!(stats.vfx.dropped_stateless, u64::from(copies * 4 - budget.max_stateless), "{tier:?}");
+    }
+    let mut effects = WorldEffects::new(library, world_budget(TierId::DesktopHigh));
+    effects.set_budget(world_budget(TierId::MobileLow));
+    assert_eq!(effects.budget(), VfxBudget::WORLD_MOBILE_LOW);
+    for _ in 0..24 {
+        assert!(effects.spawn(embers, Placement::default()).is_some());
+    }
+    assert!(effects.spawn(embers, Placement::default()).is_none(), "Mobile-Low's 24");
+    assert_eq!(run_frames(&mut effects, 1).0.vfx.dropped_effects, 1);
+}
+
+/// A placed effect far from the eye plays stopped, and counts so; the eye coming near brings it back whole, by its
+/// tier's distances (M6 N10).
+#[test]
+fn a_far_world_effect_stops_and_the_eye_coming_near_brings_it_back() {
+    let mut effects = world();
+    let embers = effects.find("ember_drift").expect("a shipped effect");
+    effects.set_eye(Some(Vec3::ZERO));
+    let handle = effects.spawn(embers, Placement::at(Vec3::new(500.0, 0.0, 0.0))).expect("room");
+    let (stats, frame) = run_frames(&mut effects, 60);
+    assert_eq!((stats.vfx.stopped_effects, stats.vfx.particles), (1, 0));
+    assert!(frame.sprites.is_empty() && effects.is_playing(handle));
+    let near = 500.0 - VfxBudget::WORLD_DESKTOP_HIGH.levels.thin / 2.0;
+    effects.set_eye(Some(Vec3::new(near, 0.0, 0.0)));
+    let (stats, frame) = run_frames(&mut effects, 60);
+    assert_eq!((stats.vfx.thinned_effects, stats.vfx.stopped_effects), (0, 0));
+    assert!(!frame.sprites.is_empty());
+}

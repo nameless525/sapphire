@@ -243,7 +243,8 @@ pub struct VfxStats {
     /// Bending meshes not drawn because the budget's cap was full, the lowest priority first, since the
     /// simulation began.
     pub dropped_distortions: u64,
-    /// Particles' events fired, each starting a sub-emitter's burst (M6 N3), since the simulation began.
+    /// Particles' events fired, each starting a sub-emitter's burst (M6 N3), since the simulation began. A stopped
+    /// effect's particles fire none (M6 N10).
     pub events: u64,
     /// Events not fired because a step's cap was full, since the simulation began: never kept for a later step.
     pub dropped_events: u64,
@@ -251,10 +252,18 @@ pub struct VfxStats {
     /// look stepped on ones, twos or threes.
     pub stepped_sprites: u32,
     /// Stateless instances written into the frame (M6 N8b): the playing copies of stateless emitters the GPU draws.
+    /// A world's own stats give its last frame's (M6 N10).
     pub stateless: u32,
     /// Stateless instances not written because the budget's cap was full, the effects that started last first,
     /// since the simulation began, once a frame each.
     pub dropped_stateless: u64,
+    /// Events fired by the steps since the frame before this one was written (M6 N10): a frame's worth of what
+    /// `VfxBudget::max_events` caps a step at, where [`Self::events`] is the total.
+    pub frame_events: u32,
+    /// Effects playing whose particles are thinned by their distance from the eye, and those whose particles stop
+    /// drawing (M6 N10, `VfxLevel`), as of the last frame written: the rest of [`Self::effects`] play whole.
+    pub thinned_effects: u32,
+    pub stopped_effects: u32,
     /// The app's measure of the last simulation step and frame write, against spec §3.2's budget
     /// (0.3 ms on Desktop-Low, 0.6 on Mobile-Low). Zero until an app measures it: the simulation
     /// can't read the clock itself (rule R2).
@@ -423,6 +432,10 @@ pub struct VfxFrame {
     pub effects: Vec<VfxBound>,
     /// Which of [`Self::effects`] each thing above belongs to (M6 E1).
     pub owners: VfxOwners,
+    /// Where a second effects world's bounds start in [`Self::effects`] (M6 N10): the world's own effects, which
+    /// `VfxWorld::append_frame` writes after combat's (M6 N9), so the renderer can count each world's pixels apart.
+    /// `None` where one world wrote the frame, or none.
+    pub appended_from: Option<u16>,
     pub stats: VfxStats,
 }
 
@@ -438,6 +451,7 @@ impl VfxFrame {
         self.stateless.clear();
         self.effects.clear();
         self.owners.clear();
+        self.appended_from = None;
         self.stats = VfxStats::default();
     }
 

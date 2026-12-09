@@ -27,6 +27,9 @@
 //!   the farthest instances' slots are left out, an instance's last slots first, counted
 //!   ([`VfxRenderStats::stateless_particles_left_out`](super::VfxRenderStats)). Nothing reallocates within a frame:
 //!   a buffer grows only between them, as the sprites' do.
+//! - **Levels by distance** (M6 N10) are the effects world's: an instance whose effect is thinned draws every second
+//!   of its emitter's slots (`StatelessInstance::stride`), taking a slot of the draw for each it keeps, so the cap
+//!   counts what it draws; one whose effect is stopped isn't written.
 //! - **Painted sheets:** an emitter whose sheet names the frame's stateless atlas (the lowest of those the frame's
 //!   emitters name that is resident and holds the sheet's frames) shows its frames through the sheet variant; with
 //!   none, the plain one draws every particle as its shape. Another atlas's sheet shows its shape.
@@ -631,7 +634,11 @@ impl VfxStateless {
             }
         }
         self.counts.rejected = (instances.len() - self.order.len()) as u32;
-        let slots = |index: u32| emitters[instances[index as usize].emitter() as usize].emitter.slots();
+        // An instance thinned by its effect's distance (M6 N10) takes a slot of the draw for each it keeps.
+        let slots = |index: u32| {
+            let instance = &instances[index as usize];
+            instance.drawn_slots(emitters[instance.emitter() as usize].emitter.slots())
+        };
         (self.counts.left_out, self.counts.particles_left_out) =
             plan_slots(&mut self.order, slots, cap, &mut self.taken);
         // Back to front: the nearest took their slots first, and draw last.

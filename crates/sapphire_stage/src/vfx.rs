@@ -444,10 +444,12 @@ impl VfxPlayer {
         self.motes.is_some()
     }
 
-    /// Where its wrapping stateless emitters' boxes are centred from the next frame written: the eye (M6 N8b,
-    /// `VfxWorld::set_wrap_center`).
-    pub(crate) fn set_wrap_center(&mut self, center: Vec3) {
-        self.world.set_wrap_center(center);
+    /// Where the eye is from the next frame written: what its wrapping stateless emitters' boxes are centred on (M6
+    /// N8b, `VfxWorld::set_wrap_center`) and its effects' levels by distance measure from (M6 N10,
+    /// `VfxWorld::set_eye`).
+    pub(crate) fn set_eye(&mut self, eye: Vec3) {
+        self.world.set_wrap_center(eye);
+        self.world.set_eye(Some(eye));
     }
 
     /// Shows `sheets`, its library's atlas as loaded (M6 N4b, `VfxWorld::set_sheets`).

@@ -1928,7 +1928,7 @@ impl StageView {
             stage.prepare_tier_change();
             if stage.take_tier_change() == Some(asked) {
                 landed = true;
-                stage.scene.set_ambient_tier(asked);
+                stage.scene.set_world_tier(asked);
                 state.said = Some(format!(
                     "{} built off the frame in {:.1} s and shows from its first frame",
                     asked.name(),

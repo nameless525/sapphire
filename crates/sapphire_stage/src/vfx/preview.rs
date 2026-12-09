@@ -246,6 +246,7 @@ impl EffectPlayer {
             stateless,
             effects,
             owners,
+            appended_from,
             stats,
         } = &self.frame;
         frame.sprites.clone_from(sprites);
@@ -257,6 +258,7 @@ impl EffectPlayer {
         frame.stateless.clone_from(stateless);
         frame.effects.clone_from(effects);
         frame.owners.clone_from(owners);
+        frame.appended_from = *appended_from;
         frame.stats = *stats;
     }
 

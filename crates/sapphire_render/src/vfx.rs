@@ -234,6 +234,9 @@ pub struct VfxRenderStats {
     /// effects' fill, with no depth test and no mask draw; 0 on a frame with none, one prepared and not recorded,
     /// or one whose sprite pipeline isn't built yet, which draws none of them.
     pub pixels: u64,
+    /// Of them, the appended world's (M6 N10, `VfxFrame::appended_from`): the world's own effects', which a stage
+    /// writes after combat's; the rest are combat's. 0 on a frame one world wrote.
+    pub world_pixels: u64,
     /// Stateless instances the frame's effects worlds wrote (M6 N8b, the `stateless` module): each a playing copy
     /// of a stateless emitter, before the view test.
     pub stateless_written: u32,
@@ -419,13 +422,23 @@ fn pack_ribbon_points(points: &[VfxRibbonPoint], packed: &mut Vec<GpuVfxRibbonPo
 
 /// Appends to `out` those of `items` whose effect the view test saw (M6 E1, [`Vfx::test_view`]), in their order:
 /// all of them where `owners` doesn't match them, and any whose owner is past the effects.
-fn keep<T: Copy>(items: &[T], owners: &[u16], seen: &[bool], out: &mut Vec<T>) {
+/// Their owners go to `out_owners` beside them (M6 N10: what each world's pixels are told apart by), and none where
+/// `owners` doesn't match them.
+fn keep<T: Copy>(
+    items: &[T],
+    owners: &[u16],
+    seen: &[bool],
+    (out, out_owners): (&mut Vec<T>, &mut Vec<u16>),
+) {
     let Some(owners) = VfxOwners::of(owners, items.len()) else {
         out.extend_from_slice(items);
         return;
     };
     let shown = |owner: u16| seen.get(usize::from(owner)).copied().unwrap_or(true);
-    out.extend(items.iter().zip(owners).filter(|&(_, &owner)| shown(owner)).map(|(item, _)| *item));
+    for (item, &owner) in items.iter().zip(owners).filter(|&(_, &owner)| shown(owner)) {
+        out.push(*item);
+        out_owners.push(owner);
+    }
 }
 
 /// What [`plan_color_draws`] works in, kept across frames so a warm frame allocates nothing.
@@ -1242,6 +1255,10 @@ pub(crate) struct Vfx {
     sprites: Vec<GpuVfxSprite>,
     order: Vec<(f32, u32)>,
     points: Vec<GpuVfxRibbonPoint>,
+    /// Whether each of [`Self::sprites`] is the appended world's (M6 N10, `VfxFrame::appended_from`), and where that
+    /// world's ribbon points start among [`Self::points`]: what its pixels are counted apart by.
+    sprite_worlds: Vec<bool>,
+    points_from: usize,
     /// The sprites' and ribbons' ranges of instances.
     plan: DrawPlan,
     /// The drawn sprites' view depths, back to front, and the color draw's steps with the meshes among them.
@@ -1251,9 +1268,10 @@ pub(crate) struct Vfx {
     emissive: f32,
     /// The frame's post reads scene color's alpha.
     mask_read: bool,
-    /// The share of the frame the prepared sprites and ribbons shade (the `pixels` module), which the record
-    /// turns into [`VfxRenderStats::pixels`] at the size they draw at.
-    screen_share: f64,
+    /// The share of the frame the prepared sprites and ribbons shade (the `pixels` module), all of them and the
+    /// appended world's, which the record turns into [`VfxRenderStats::pixels`] and `world_pixels` at the size they
+    /// draw at.
+    screen_share: [f64; 2],
     /// This frame's view test (M6 E1, [`Self::test_view`]): whether each of the frame's effects meets the main view,
     /// and the frame without those it culled, which stands for the frame when `culled` says so.
     seen: Vec<bool>,
@@ -1304,7 +1322,9 @@ impl Vfx {
             steps: Vec::new(),
             emissive: 1.0,
             mask_read: false,
-            screen_share: 0.0,
+            sprite_worlds: Vec::new(),
+            points_from: 0,
+            screen_share: [0.0; 2],
             seen: Vec::new(),
             kept: VfxFrame::default(),
             culled: false,
@@ -1404,14 +1424,23 @@ impl Vfx {
         self.culled = true;
         let (kept, owners, seen) = (&mut self.kept, &frame.owners, self.seen.as_slice());
         kept.clear();
-        keep(&frame.sprites, &owners.sprites, seen, &mut kept.sprites);
-        keep(&frame.ribbon_points, &owners.ribbon_points, seen, &mut kept.ribbon_points);
-        keep(&frame.meshes, &owners.meshes, seen, &mut kept.meshes);
-        keep(&frame.decals, &owners.decals, seen, &mut kept.decals);
-        keep(&frame.distortions, &owners.distortions, seen, &mut kept.distortions);
-        keep(&frame.stateless, &owners.stateless, seen, &mut kept.stateless);
-        // The emitters' table whole: an instance names its emitter by its place in it.
+        let to = &mut kept.owners;
+        keep(&frame.sprites, &owners.sprites, seen, (&mut kept.sprites, &mut to.sprites));
+        keep(
+            &frame.ribbon_points,
+            &owners.ribbon_points,
+            seen,
+            (&mut kept.ribbon_points, &mut to.ribbon_points),
+        );
+        keep(&frame.meshes, &owners.meshes, seen, (&mut kept.meshes, &mut to.meshes));
+        keep(&frame.decals, &owners.decals, seen, (&mut kept.decals, &mut to.decals));
+        keep(&frame.distortions, &owners.distortions, seen, (&mut kept.distortions, &mut to.distortions));
+        keep(&frame.stateless, &owners.stateless, seen, (&mut kept.stateless, &mut to.stateless));
+        // The emitters' table whole: an instance names its emitter by its place in it. And the bounds whole, so
+        // the kept owners still name their effect's place in them (M6 N10).
         kept.stateless_emitters.extend_from_slice(&frame.stateless_emitters);
+        kept.effects.extend_from_slice(&frame.effects);
+        kept.appended_from = frame.appended_from;
         kept.stats = frame.stats;
     }
 
@@ -1571,6 +1600,8 @@ impl Vfx {
     ) {
         self.sprites.clear();
         self.points.clear();
+        self.sprite_worlds.clear();
+        self.points_from = 0;
         self.order.clear();
         self.sprite_depths.clear();
         self.steps.clear();
@@ -1590,6 +1621,7 @@ impl Vfx {
         self.stats.sheets_as_shapes = 0;
         self.stats.banded_sprites = 0;
         self.stats.pixels = 0;
+        self.stats.world_pixels = 0;
         self.stats.stateless_written = frame.stateless.len() as u32;
         self.stats.stateless_culled = frame.stateless.len().saturating_sub(drawn.stateless.len()) as u32;
         self.stats.stateless_instances = 0;
@@ -1600,7 +1632,7 @@ impl Vfx {
         self.stats.stateless_bytes = 0;
         self.stateless.clear();
         self.frame_atlas = None;
-        self.screen_share = 0.0;
+        self.screen_share = [0.0; 2];
         self.stats.simulation = frame.stats;
         let Some(camera) = camera.filter(|_| !frame.is_empty()) else {
             if let Some(gpu) = &mut self.gpu {
@@ -1715,6 +1747,14 @@ impl Vfx {
         let (atlases, frame_atlas) = (&self.atlases, self.frame_atlas);
         let atlas = frame_atlas.and_then(|id| atlases.get(id));
         let (mut textured, mut as_shapes, mut banded) = (0, 0, 0);
+        // The appended world's things are those its bounds own (M6 N10); a list without owners is the first world's.
+        let world_from = frame.appended_from.map(usize::from);
+        let of_world = |owners: &[u16], len: usize, index: usize| {
+            world_from
+                .zip(VfxOwners::of(owners, len))
+                .is_some_and(|(from, owners)| usize::from(owners[index]) >= from)
+        };
+        let worlds = &mut self.sprite_worlds;
         self.sprites.extend(self.order.iter().filter_map(|&(_, index)| {
             let sprite = &sprites[index as usize];
             let (packed, painted) = GpuVfxSprite::new(sprite)?.painted(sprite.sheet, atlas);
@@ -1725,6 +1765,7 @@ impl Vfx {
                     && atlases.get(frame.atlas).is_some_and(|a| a.holds(frame.layer))
             });
             as_shapes += u32::from(elsewhere);
+            worlds.push(of_world(&frame.owners.sprites, frame.sprites.len(), index as usize));
             Some(packed)
         }));
         self.stats.textured_sprites = textured;
@@ -1739,9 +1780,20 @@ impl Vfx {
             );
         }
         let points = &frame.ribbon_points[..frame.ribbon_points.len().min(max_points)];
-        pack_ribbon_points(points, &mut self.points);
+        // The worlds' ribbons apart, the appended one's after: a world writes its points after another's.
+        let split = (0..points.len())
+            .find(|&index| of_world(&frame.owners.ribbon_points, frame.ribbon_points.len(), index))
+            .unwrap_or(points.len());
+        pack_ribbon_points(&points[..split], &mut self.points);
+        self.points_from = self.points.len();
+        pack_ribbon_points(&points[split..], &mut self.points);
         plan_color_draws(&self.sprites, &self.order, &self.points, camera, &mut self.plan);
-        self.screen_share = pixels::screen_share(&self.sprites, &self.points, camera);
+        self.screen_share = pixels::screen_share(
+            &self.sprites,
+            &self.points,
+            camera,
+            (&self.sprite_worlds, self.points_from),
+        );
         self.stats.sprites = self.sprites.len() as u32;
         self.stats.ribbon_points = self.points.len() as u32;
         let total = frame.sprites.len() + frame.ribbon_points.len();
@@ -1774,7 +1826,8 @@ impl Vfx {
         // The sprites and ribbons draw at the output's size after the resolve, else at the scene's in the main pass,
         // which is what post reads there.
         let (width, height) = if self.after_resolve { output } else { post_input };
-        let pixels = (self.screen_share * f64::from(width) * f64::from(height)).round() as u64;
+        let [pixels, world_pixels] =
+            self.screen_share.map(|share| (share * f64::from(width) * f64::from(height)).round() as u64);
         let instances = (self.sprites.len() + self.points.len()) as u32;
         // A frame with a painted sprite draws through the textured variant, with its atlas, once it's built.
         let atlas = self
@@ -1856,6 +1909,7 @@ impl Vfx {
         });
         // Counted only where they draw: a frame whose colour pipeline isn't built yet shades none.
         self.stats.pixels = if sprites.is_some() { pixels } else { 0 };
+        self.stats.world_pixels = if sprites.is_some() { world_pixels } else { 0 };
         let meshes = self.meshes.split_for_record(output, self.emissive, self.after_resolve, self.mask_read);
         let decals = self.decals.split_for_record(self.emissive);
         let distortion = self.distortions.split_for_record(post_input);

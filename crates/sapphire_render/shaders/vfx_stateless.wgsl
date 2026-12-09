@@ -88,10 +88,12 @@ fn vs_vfx_stateless(@builtin(vertex_index) vertex: u32, @builtin(instance_index)
     out.cross_section = vec3<f32>(0.0);
     out.layer = 0u;
     let instance = stateless_instances[stateless_instance_of(slot)];
-    let index = slot - instance.ids.z;
-    if index >= instance.ids.w {
+    let drawn = slot - instance.ids.z;
+    if drawn >= instance.ids.w {
         return out;
     }
+    // Every stride-th of its emitter's slots (M6 N10): 2 where its effect is thinned by its distance, else each.
+    let index = drawn * max(u32(instance.wrap_center.w), 1u);
     let emitter = stateless_emitters[instance.ids.y];
     let particle = stateless_particle(emitter, instance, index);
     if !particle.alive {

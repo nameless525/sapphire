@@ -1757,6 +1757,7 @@ mod tests {
                                 || arg == "--foliage-field"
                                 || arg == "--terrain"
                                 || arg.starts_with("--stateless")
+                                || arg.starts_with("--effects-heavy")
                         };
                         if cfg!(not(feature = "dev")) && args.iter().any(dev_only) {
                             continue;

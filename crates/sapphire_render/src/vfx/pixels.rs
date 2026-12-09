@@ -41,27 +41,33 @@ const MOST_CORNERS: usize = 3 + PLANES.len();
 const ROOM: usize = 2 * MOST_CORNERS;
 
 /// The share of the frame `sprites` and the stretches between `points` shade, every layer counted, through
-/// `camera`: what [`VfxRenderStats::pixels`](super::VfxRenderStats::pixels) is, over the target's pixels.
+/// `camera`: what [`VfxRenderStats::pixels`](super::VfxRenderStats::pixels) is, over the target's pixels. Beside it,
+/// the share of the appended world's (M6 N10): the sprites `worlds` marks, and the points from its index on.
 pub(super) fn screen_share(
     sprites: &[GpuVfxSprite],
     points: &[GpuVfxRibbonPoint],
     camera: &CameraData,
-) -> f64 {
+    (worlds, points_from): (&[bool], usize),
+) -> [f64; 2] {
     let clip_from_world = camera.proj * camera.view;
     // The camera's axes in the world, the view matrix's rows, as the vertex stage takes them.
     let right = camera.view.row(0).xyz();
     let up = camera.view.row(1).xyz();
-    let sprites = sprites.iter().map(|sprite| {
+    let sprites = sprites.iter().enumerate().map(|(index, sprite)| {
         let corners = sprite_corners(sprite, right, up, camera.position);
-        quad_share(corners.map(|corner| clip_from_world * corner.extend(1.0)))
+        let share = quad_share(corners.map(|corner| clip_from_world * corner.extend(1.0)));
+        (share, worlds.get(index).copied().unwrap_or(false))
     });
     // A point marked as its ribbon's end joins nothing, as the vertex stage has it.
-    let stretches = points.windows(2).filter(|pair| pair[0].ends == 0).map(|pair| {
-        let [from, to] = [&pair[0], &pair[1]];
-        let corners = [from.base, to.base, from.tip, to.tip].map(Vec3::from);
-        quad_share(corners.map(|corner| clip_from_world * corner.extend(1.0)))
-    });
-    sprites.chain(stretches).sum()
+    let stretches =
+        points.windows(2).enumerate().filter(|(_, pair)| pair[0].ends == 0).map(|(index, pair)| {
+            let [from, to] = [&pair[0], &pair[1]];
+            let corners = [from.base, to.base, from.tip, to.tip].map(Vec3::from);
+            (quad_share(corners.map(|corner| clip_from_world * corner.extend(1.0))), index >= points_from)
+        });
+    sprites.chain(stretches).fold([0.0; 2], |[all, world], (share, of_world)| {
+        [all + share, if of_world { world + share } else { world }]
+    })
 }
 
 /// A sprite's four corners in the world, in the strip's order ((0, 0), (1, 0), (0, 1), (1, 1)), as
@@ -164,7 +170,7 @@ mod tests {
     }
 
     fn share(sprites: &[GpuVfxSprite]) -> f64 {
-        screen_share(sprites, &[], &camera())
+        screen_share(sprites, &[], &camera(), (&[], 0))[0]
     }
 
     /// Within a hundredth of a percent, or a millionth of the frame: a quad cut at the frame's edges is measured in
@@ -235,8 +241,42 @@ mod tests {
             .expect("finite")
         };
         let ribbon = [point(-1.0, false), point(1.0, true), point(3.0, true)];
-        close(screen_share(&[], &ribbon, &camera()), 0.02);
-        close(screen_share(&[], &ribbon[..1], &camera()), 0.0);
+        close(screen_share(&[], &ribbon, &camera(), (&[], 0))[0], 0.02);
+        close(screen_share(&[], &ribbon[..1], &camera(), (&[], 0))[0], 0.0);
+    }
+
+    /// Each world's share (M6 N10): the appended world's sprites, those `worlds` marks, and its points, from where
+    /// they start, count in its share and the whole's; the first world's in the whole's alone.
+    #[test]
+    fn the_appended_worlds_share_is_its_own_things() {
+        let sprites = [sprite(Vec3::ZERO, 0.5, 1.0), sprite(Vec3::new(0.0, 0.0, -5.0), 0.5, 1.0)];
+        let [all, world] = screen_share(&sprites, &[], &camera(), (&[false, true], 0));
+        close(all, 0.025);
+        close(world, 0.005);
+        let [all, world] = screen_share(&sprites, &[], &camera(), (&[], 0));
+        close(all, 0.025);
+        close(world, 0.0);
+        let point = |x: f32, ends: bool| {
+            GpuVfxRibbonPoint::new(&VfxRibbonPoint {
+                base: Vec3::new(x, -0.5, 0.0),
+                tip: Vec3::new(x, 0.5, 0.0),
+                ends,
+                core_position: 0.5,
+                color: Vec3::ONE,
+                alpha: 1.0,
+                core: Vec3::ONE,
+                core_half_width: 0.1,
+                glow_reach: 0.5,
+                additive: 1.0,
+                soft: 0.0,
+            })
+            .expect("finite")
+        };
+        // Two 2 × 1 m bands, the first world's and then the appended one's.
+        let ribbons = [point(-1.0, false), point(1.0, true), point(1.0, false), point(3.0, true)];
+        let [all, world] = screen_share(&[], &ribbons, &camera(), (&[], 2));
+        close(all, 0.04);
+        close(world, 0.02);
     }
 
     /// Triangles thrown across the near plane and every edge, with corners exactly on `x = ±w`, `y = ±w` and

@@ -862,7 +862,7 @@ impl Scene {
     /// Draws and poses ambient characters as `tier` does, from the next frame on: its cap and its animation
     /// levels, which hold for the crowd whether or not the rest of the scene's motion follows the tier
     /// ([`Scene::set_motion_tier`]), so a zone's walk thins its people as the tier says.
-    pub fn set_ambient_tier(&mut self, tier: TierId) {
+    pub(crate) fn set_ambient_tier(&mut self, tier: TierId) {
         self.ambient.cap = ambient_cap(tier);
         self.ambient.levels = anim_levels(tier);
     }

@@ -31,7 +31,7 @@ use sapphire_camera::{CameraDirector, CameraTuning, ShakeId, ShakeStack};
 use sapphire_core::Name;
 use sapphire_cues::{
     CueDispatcher, CueMarks, CueStats, CueStep, CueTable, CueTableError, RumbleSink, ShakeSink, Stand,
-    Underfoot, actor_emitter, contacts_of,
+    Underfoot, actor_emitter, contacts_of, owner_of,
 };
 use sapphire_ecs::bevy_ecs::world::WorldId;
 use sapphire_ecs::prelude::WorldClock;
@@ -43,7 +43,7 @@ use sapphire_platform::{GamepadId, Platform};
 use sapphire_render::{PostVariants, VfxFrame};
 use sapphire_sequencer::FiredCue;
 use sapphire_time::{Stopwatch, TICK_HZ};
-use sapphire_vfx::{EffectLibrary as VfxLibrary, OwnerSteps, VfxBudget, VfxWorld};
+use sapphire_vfx::{EffectLibrary as VfxLibrary, MAX_PARTY, OwnerId, OwnerSteps, VfxBudget, VfxWorld};
 use sapphire_world::screen_effects::{EffectLibrary as ScreenLibrary, EffectStack};
 
 use crate::trails::BladeTrails;
@@ -260,6 +260,13 @@ impl RumbleSink for PadRumble<'_> {
 /// A move's cue for a foot taking the weight (M6 A6).
 const STEP: &str = "step";
 
+/// The shipped library's heaviest skills, which a dev build's heavy load lays in turn (M6 N10, `CueShow::set_heavy`):
+/// the finisher's burst (58 sparks and motes), the heavy hit's spark (37), the spark burst with its events, the
+/// shock ring's and the ember dome's meshes, the skill arc, and the scorch's decal and bend.
+#[cfg(any(test, feature = "dev"))]
+const HEAVY_EFFECTS: [&str; 7] =
+    ["finish_burst", "heavy_spark", "spark_burst", "shock_ring", "ember_dome", "skill_arc", "scorch_mark"];
+
 /// The fighters whose feet a fight's cues hold room for without allocating.
 const FOOTED: usize = 16;
 
@@ -276,6 +283,12 @@ pub struct CueShow {
     /// The sounds of the table it started with: what an app loads for it, once.
     #[cfg(any(test, feature = "dev"))]
     loaded_sounds: Vec<sapphire_assets::AssetId>,
+    /// The heaviest skills a dev build lays on every fighter each step (M6 N10, [`Self::set_heavy`]): none, off.
+    #[cfg(any(test, feature = "dev"))]
+    heavy: Vec<sapphire_vfx::EffectId>,
+    /// The events the world had fired by the heavy load's last step: what a step's are counted from.
+    #[cfg(any(test, feature = "dev"))]
+    heavy_events: u64,
     dispatcher: CueDispatcher,
     /// The cues no document names: a perfect dodge's window and a named phase, for their marks (M4 A5).
     marks: CueMarks,
@@ -335,6 +348,10 @@ impl CueShow {
         Ok(Self {
             #[cfg(any(test, feature = "dev"))]
             loaded_sounds: table.sound_cues(),
+            #[cfg(any(test, feature = "dev"))]
+            heavy: Vec::new(),
+            #[cfg(any(test, feature = "dev"))]
+            heavy_events: 0,
             table,
             dispatcher,
             marks: CueMarks::default(),
@@ -475,6 +492,11 @@ impl CueShow {
         let said_before = self.dispatcher.said().len();
         self.dispatcher.read_step(tick, cues, &mut step);
         let player = fighters.first().and_then(|player| Some(player.as_ref()?.id));
+        // Effects on the party's own clocks play whole however far the camera is (M6 N10): the player's and each party slot's.
+        let mut party = [OwnerId::WORLD; MAX_PARTY];
+        let members = player.into_iter().chain(sim.party().slots().map(|slot| slot.actor));
+        let kept = party.iter_mut().zip(members).map(|(owner, actor)| *owner = owner_of(actor)).count();
+        step.vfx.set_party(&party[..kept]);
         // Every line the step said is captioned, in order (M4 A8): on the one character every line is the
         // player's.
         for said in self.dispatcher.said().skip(said_before) {
@@ -489,6 +511,8 @@ impl CueShow {
         let blades = blades.map(|(place, view)| view.as_ref().filter(|_| place > 0 || player_blade));
         self.trails.read_step(blades, sim.move_library(), &mut self.world);
         self.dispatcher.advance_effects(sim, &mut self.world);
+        #[cfg(any(test, feature = "dev"))]
+        self.lay_heavy(sim);
         self.emitters.clear();
         self.emitters.extend(sim.actors().map(|actor| {
             let emitter = actor_emitter(&actor);
@@ -595,6 +619,60 @@ impl CueShow {
         let stopwatch = Stopwatch::start();
         self.trails.follow_frame(drawn, alpha, &mut self.world);
         self.stepping += stopwatch.elapsed();
+    }
+
+    /// Lays the library's heaviest skills on every fighter each step from now on, or none (M6 N10, a dev build's
+    /// `--effects-heavy on`): one a fighter a step, each at its feet on its own clock, in turn through
+    /// [`HEAVY_EFFECTS`]. It stops laying at three quarters of each of combat's caps (its effects, live CPU
+    /// particles, the last frame's stateless instances and the last step's events), and lays no more than three
+    /// quarters of its effects. What it has laid keeps emitting after it stops: on the phones its particles reach the
+    /// cap (at p95 in the walks), where a fight's own spark can be refused. So the fight's effects, particles and
+    /// events stand near their caps (with its meshes, decals and bends) under its own cues, `fight-effects-heavy`'s
+    /// load. Their bursts end by themselves; a library without one of them lays the rest.
+    #[cfg(any(test, feature = "dev"))]
+    pub(crate) fn set_heavy(&mut self, on: bool) {
+        self.heavy.clear();
+        self.heavy_events = self.world.stats().events;
+        if on {
+            let library = self.world.library();
+            self.heavy.extend(HEAVY_EFFECTS.iter().filter_map(|name| library.find(name)));
+        }
+    }
+
+    /// One step's heavy load: see [`Self::set_heavy`]. Allocates nothing.
+    #[cfg(any(test, feature = "dev"))]
+    fn lay_heavy(&mut self, sim: &Simulation) {
+        if self.heavy.is_empty() {
+            return;
+        }
+        // Laying stops at three quarters of each cap, so the fight's own cues start with a quarter of each free.
+        let (budget, stats) = (self.world.budget(), self.world.stats());
+        let fired = stats.events.saturating_sub(self.heavy_events);
+        self.heavy_events = stats.events;
+        let under = |used: u64, cap: u32| used < u64::from(cap) * 3 / 4;
+        let particles = under(u64::from(stats.particles), budget.max_particles);
+        if !(particles
+            && under(u64::from(stats.stateless), budget.max_stateless)
+            && under(fired, budget.max_events))
+        {
+            return;
+        }
+        let room = (budget.max_effects * 3 / 4).saturating_sub(stats.effects);
+        let turn = sim.tick() as usize;
+        for (place, actor) in sim.actors().enumerate().take(room as usize) {
+            if !self.world.has_room() {
+                return;
+            }
+            let effect = self.heavy[(turn + place) % self.heavy.len()];
+            let at = sapphire_vfx::Placement::at(actor.position);
+            let _ = self.world.spawn(effect, owner_of(actor.id), at);
+        }
+    }
+
+    /// Where the camera's eye is for the frames from now on, which each effect's level by distance is measured from
+    /// (M6 N10, `VfxWorld::set_eye`): a far enemy's skills thin, and effects on the party's own clocks never do.
+    pub(crate) fn set_eye(&mut self, eye: Vec3) {
+        self.world.set_eye(Some(eye));
     }
 
     /// Writes the effects to `frame`, `alpha` of the way from the step before the latest to the latest,
@@ -826,6 +904,69 @@ mod tests {
                 show.end_frame(1.0 / 60.0, 1.0 / 60.0, 1.0, &mut ()),
                 fresh.end_frame(1.0 / 60.0, 1.0 / 60.0, 1.0, &mut ())
             );
+        }
+    }
+
+    /// The heavy load (M6 N10) alone, no cue firing: it never takes more than three quarters of combat's effects,
+    /// stops laying once three quarters of the particles are live, and still fills most of them; off, it lays
+    /// nothing more.
+    #[test]
+    fn the_heavy_load_stops_laying_at_three_quarters_of_its_caps() {
+        use sapphire_gameplay::replay::{SCENARIOS, find_scenario};
+
+        let presets = ScreenLibrary::default_effects();
+        let scenario = find_scenario(&SCENARIOS, "arena-fight").expect("listed");
+        let (sim, _) = scenario.start(scenario.config).expect("sets up");
+        for budget in [VfxBudget::DESKTOP_HIGH, VfxBudget::MOBILE_LOW] {
+            let mut show = CueShow::new(budget, &presets).expect("resolves");
+            show.set_heavy(true);
+            assert_eq!(show.heavy.len(), HEAVY_EFFECTS.len(), "the shipped library has every one");
+            let mut most = (0, 0);
+            for _ in 0..600 {
+                let before = show.world.stats();
+                show.lay_heavy(&sim);
+                let after = show.world.stats();
+                if after.effects > before.effects {
+                    assert!(before.particles < budget.max_particles * 3 / 4, "laid past the particles' line");
+                }
+                show.advance_held(1.0 / 60.0);
+                most = (most.0.max(after.effects), most.1.max(show.world.stats().particles));
+            }
+            assert!(most.0 > 0 && most.0 <= budget.max_effects * 3 / 4, "{most:?} of {budget:?}");
+            assert!(most.1 >= budget.max_particles / 2, "{most:?} of {budget:?}");
+            show.set_heavy(false);
+            assert!(show.heavy.is_empty());
+        }
+    }
+
+    /// The heavy load's stateless line (M6 N10): with three quarters of combat's stateless instances drawing (copies
+    /// of the shipped `drift_motes`, since no heavy skill is stateless), it lays nothing; one fewer, it lays.
+    #[test]
+    fn the_heavy_load_stops_at_three_quarters_of_the_stateless_instances() {
+        use sapphire_gameplay::replay::{SCENARIOS, find_scenario};
+
+        let presets = ScreenLibrary::default_effects();
+        let scenario = find_scenario(&SCENARIOS, "arena-fight").expect("listed");
+        let (sim, _) = scenario.start(scenario.config).expect("sets up");
+        let actor = sim.actors().next().expect("a fighter").id;
+        for budget in [VfxBudget::DESKTOP_HIGH, VfxBudget::MOBILE_LOW] {
+            let line = budget.max_stateless * 3 / 4;
+            for (motes, lays) in [(line, false), (line - 1, true)] {
+                let mut show = CueShow::new(budget, &presets).expect("resolves");
+                let id = show.world.library().find("drift_motes").expect("shipped");
+                for _ in 0..motes {
+                    assert!(
+                        show.world.spawn(id, owner_of(actor), sapphire_vfx::Placement::default()).is_some()
+                    );
+                }
+                show.advance_held(1.0 / 60.0);
+                show.write(&mut VfxFrame::default(), 1.0);
+                assert_eq!(show.world.stats().stateless, motes, "{budget:?}");
+                show.set_heavy(true);
+                let before = show.world.stats().effects;
+                show.lay_heavy(&sim);
+                assert_eq!(show.world.stats().effects > before, lays, "{motes} of {budget:?}");
+            }
         }
     }
 

@@ -112,4 +112,19 @@ fn the_effects_pixels_are_counted_at_the_size_they_draw_at() {
         assert!(vfx.split_for_record((100, 100), (50, 50)).is_none());
         assert_eq!(vfx.stats().pixels, 0);
     }
+    // Two worlds' sprites (M6 N10): the second owned by the appended world's bound counts in its pixels too.
+    let mut two = VfxFrame { sprites: vec![sprite, sprite], ..VfxFrame::default() };
+    two.effects = vec![crate::VfxBound::EMPTY; 2];
+    two.owners.sprites = vec![0, 1];
+    two.appended_from = Some(1);
+    let mut vfx =
+        Vfx::new(&gpu, frame, &layouts.view, (1, DEPTH_FORMAT), true, DistortionResolution::Off, &builds);
+    vfx.prepare(&two, Some(&camera), 1.0, false, &sources, BuildOn::ThisThread);
+    assert!(vfx.split_for_record((100, 100), (50, 50)).is_some());
+    assert_eq!((vfx.stats().pixels, vfx.stats().world_pixels), (400, 200));
+    // One world's frame has none of the second's.
+    two.appended_from = None;
+    vfx.prepare(&two, Some(&camera), 1.0, false, &sources, BuildOn::ThisThread);
+    assert!(vfx.split_for_record((100, 100), (50, 50)).is_some());
+    assert_eq!((vfx.stats().pixels, vfx.stats().world_pixels), (400, 0));
 }

@@ -1240,6 +1240,16 @@ impl Sky {
         })
     }
 
+    /// Where the prepared frame's light shafts stream from (M5 L13, M6 V10): the sun's disc's direction, or the
+    /// moon's while `moon_shafts`, the sky draws the moon's disc (a dark one is skipped), the sun is down and the
+    /// moon up. `None` before the first `prepare`.
+    pub(crate) fn shaft_toward(&self, moon_shafts: bool) -> Option<crate::post::ShaftToward> {
+        let SkyUniforms { sun, moon, .. } = self.prepared.as_ref()?.uniforms;
+        let drawn = moon[3] > 0.0;
+        let (sun, moon) = (Vec3::new(sun[0], sun[1], sun[2]), Vec3::new(moon[0], moon[1], moon[2]));
+        Some(crate::post::ShaftSource::choose(sun, moon, moon_shafts && drawn))
+    }
+
     /// The sky cube, for the probes and reflections that read it (see the module docs).
     pub(crate) fn cube_view(&self) -> &wgpu::TextureView {
         &self.cube.view

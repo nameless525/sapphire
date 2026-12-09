@@ -2,7 +2,8 @@
 //! sky casts, so a wall between a pixel and the sun leaves it dark while the sky beside it is lit, and neither a
 //! glowing lantern nor a bright wall casts; the open sky's ramp steps no more than a code value; a still camera
 //! draws the same bytes twice; the shafts fade continuously as the sun leaves the frame and are gone behind the
-//! camera; the sun lands on the same pixel at any render scale; bloom's intensity neither scales nor cuts them; and
+//! camera; with the sun set they stream from the moon on a tier with moon shafts (M6 V10) and nowhere else; the
+//! sun lands on the same pixel at any render scale; bloom's intensity neither scales nor cuts them; and
 //! their three pipelines build with the renderer, so the frame a key first asks for them builds nothing. Run with
 //! `cargo test -p sapphire_render --test gpu shafts:: -- --ignored --test-threads=1 --nocapture`.
 //!
@@ -12,7 +13,7 @@
 
 use glam::{Mat4, Quat, Vec3};
 use sapphire_render::quality::{TierId, TierTable};
-use sapphire_render::{BloomParams, LightShafts, Msaa, RenderSettings, SkyGradient};
+use sapphire_render::{BloomParams, LightShafts, Msaa, RenderSettings, SkyDisc, SkyGradient};
 
 use super::vfx::{Frame, Harness, passthrough};
 
@@ -83,6 +84,20 @@ fn largest_difference(a: &Frame, b: &Frame) -> i32 {
         })
         .max()
         .unwrap_or(0)
+}
+
+/// The pixel `with` brightens most over `without`, by its largest channel; the first in reading order on a tie.
+fn brightest_gain(with: &Frame, without: &Frame) -> (u32, u32) {
+    let gain =
+        |(a, b): (&[u8; 4], &[u8; 4])| (0..3).map(|c| i32::from(a[c]) - i32::from(b[c])).max().unwrap_or(0);
+    let (index, _) = with
+        .pixels
+        .iter()
+        .zip(&without.pixels)
+        .map(gain)
+        .enumerate()
+        .fold((0, i32::MIN), |best, (index, gain)| if gain > best.1 { (index, gain) } else { best });
+    ((index % SIZE.0 as usize) as u32, (index / SIZE.0 as usize) as u32)
 }
 
 /// The pixel the sun's direction projects into.
@@ -156,6 +171,86 @@ fn a_sun_behind_the_camera_or_set_records_nothing() {
         assert!(!shafted.renderer.stats().post.shafts, "{toward}");
         assert!(drawn.pixels == expected.pixels, "{toward}");
     }
+}
+
+/// With the sun set and the moon up (M6 V10), a tier with moon shafts streams them from the moon, as the sun's would
+/// from the same place: brightest where the moon is, as the sun's are where it is put in the moon's place. One
+/// without draws none: the bytes of a frame without shafts.
+#[test]
+#[ignore = "needs a GPU"]
+fn the_moon_streams_shafts_where_the_tier_has_them() {
+    let moon = sun(10.0, 15.0);
+    let lit_by = |harness: &mut Harness, (toward_sun, toward_moon): (Vec3, Vec3), shafts: LightShafts| {
+        harness.render(|packet| {
+            let sky = Vec3::splat(SKY);
+            packet.sky = SkyGradient { zenith: sky, horizon: sky, ground: sky };
+            packet.celestial.sun.direction = -toward_sun;
+            packet.celestial.moon.direction = -toward_moon;
+            // A drawn disc, faint: the sky streams moon shafts only from a moon it draws.
+            packet.sky_layers.moon =
+                SkyDisc { color: Vec3::ONE, intensity: 0.05, glow: Vec3::ZERO, glow_radius: 0.0 };
+            packet.post = sapphire_render::PostParams {
+                bloom: BloomParams { intensity: 0.2, threshold: 8.0, knee: 0.0, ..BloomParams::default() },
+                shafts,
+                ..passthrough()
+            };
+        })
+    };
+    let night = |harness: &mut Harness, shafts: LightShafts| lit_by(harness, (sun(0.0, -20.0), moon), shafts);
+    let mut moonlit = Harness::sized(RenderSettings { moon_shafts: true, ..settings(true) }, SIZE);
+    let mut sunlit = harness(true);
+    let mut plain = harness(true);
+    let expected = night(&mut plain, LightShafts::NONE);
+    let without = night(&mut sunlit, SHAFTS);
+    let stats = sunlit.renderer.stats().post;
+    assert!(!stats.shafts && !stats.moon_shafts, "no moon shafts on the tier: {stats:?}");
+    assert!(without.pixels == expected.pixels, "and the frame without them");
+    let with = night(&mut moonlit, SHAFTS);
+    let stats = moonlit.renderer.stats().post;
+    assert!(stats.shafts && stats.moon_shafts, "from the moon: {stats:?}");
+    assert!(largest_difference(&with, &expected) > 0, "and they show");
+    // Where they stream from: the pixel they brighten most is at the moon's place, as the sun's is when it stands
+    // there (the moon set below, so it can't be theirs).
+    let moon_peak = brightest_gain(&with, &expected);
+    // A moon the sky doesn't draw streams nothing: a dark disc, the bytes of a frame without shafts.
+    let dark = moonlit.render(|packet| {
+        let sky = Vec3::splat(SKY);
+        packet.sky = SkyGradient { zenith: sky, horizon: sky, ground: sky };
+        packet.celestial.sun.direction = -sun(0.0, -20.0);
+        packet.celestial.moon.direction = -moon;
+        packet.post = sapphire_render::PostParams {
+            bloom: BloomParams { intensity: 0.2, threshold: 8.0, knee: 0.0, ..BloomParams::default() },
+            shafts: SHAFTS,
+            ..passthrough()
+        };
+    });
+    assert!(!moonlit.renderer.stats().post.shafts, "no shafts from a dark moon");
+    let dark_plain = plain.render(|packet| {
+        let sky = Vec3::splat(SKY);
+        packet.sky = SkyGradient { zenith: sky, horizon: sky, ground: sky };
+        packet.celestial.sun.direction = -sun(0.0, -20.0);
+        packet.celestial.moon.direction = -moon;
+        packet.post = sapphire_render::PostParams {
+            bloom: BloomParams { intensity: 0.2, threshold: 8.0, knee: 0.0, ..BloomParams::default() },
+            ..passthrough()
+        };
+    });
+    assert!(dark.pixels == dark_plain.pixels, "and the frame without them");
+    let put = (moon, sun(0.0, -20.0));
+    let sun_there = lit_by(&mut moonlit, put, SHAFTS);
+    let sun_there_plain = lit_by(&mut plain, put, LightShafts::NONE);
+    assert!(!moonlit.renderer.stats().post.moon_shafts, "the sun's, standing at the moon's place");
+    let sun_peak = brightest_gain(&sun_there, &sun_there_plain);
+    let (x, y) = pixel_of(moon);
+    let near = |(px, py): (u32, u32), (qx, qy): (u32, u32), within: u32| {
+        px.abs_diff(qx).max(py.abs_diff(qy)) <= within
+    };
+    assert!(near(moon_peak, (x, y), 12), "brightest at the moon's place {:?}: {moon_peak:?}", (x, y));
+    assert!(near(moon_peak, sun_peak, 6), "as the sun's from there: {moon_peak:?} and {sun_peak:?}");
+    // By day the sun is their source again, moon up or not.
+    frame(&mut moonlit, sun(0.0, 15.0), SHAFTS, 0.2);
+    let stats = moonlit.renderer.stats().post;
+    assert!(stats.shafts && !stats.moon_shafts, "the sun's by day: {stats:?}");
 }
 
 /// A wall between a pixel and the sun leaves it as it was, while open sky beside the wall is lit; and neither a

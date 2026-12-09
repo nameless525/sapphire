@@ -974,6 +974,7 @@
 //!   instead of starting again; WESL imports replace the concatenation.
 
 pub mod ambient;
+pub mod beams;
 mod bind_cache;
 mod bounds;
 mod buffer;
@@ -1038,6 +1039,7 @@ pub use ambient::{
     AmbientOcclusion, AmbientStats, GtaoSettings, MAX_PROBE_KEYS, ProbeKeys, ReflectionProbesHandle,
     ReflectionSettings,
 };
+pub use beams::{Beam, BeamSettings, BeamStats};
 pub use character_prepass::CharacterPrepassStats;
 pub use color_vision::ColorVision;
 pub use counts::{FrameCounts, MESH_LEVELS, PIPELINE_PASSES, PassCounts, StateChanges};
@@ -1077,8 +1079,8 @@ pub use post::{
     GradientShape, Halftone, Inversion, LensFlare, LightShafts, MAX_BLOOM_LEVELS, MAX_GRADIENT_LAYERS,
     MAX_RADIAL_BLUR_TAPS, MAX_SHAFT_LENGTH, MAX_SHAFT_TAPS, MIN_SHAFT_TAPS, PostEffectSettings, PostEffects,
     PostParams, PostStats, PostVariants, RadialBlur, SHAFT_MARCH_PASS, SHAFT_MASK_PASS, SHAFT_PASSES,
-    SpeedLines, ToneCurve, UPSCALE_PASSES, Upscaler, Vignette, adaptation_step, adaptation_wanted,
-    shaft_taps,
+    ShaftSource, SpeedLines, ToneCurve, UPSCALE_PASSES, Upscaler, Vignette, adaptation_step,
+    adaptation_wanted, shaft_taps,
 };
 pub use precipitation::{PrecipitationFrame, PrecipitationSettings, PrecipitationStats, ShelterMap};
 pub use rain_surfaces::{RainSurfaceSettings, RainSurfaceStats};

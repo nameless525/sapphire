@@ -59,6 +59,7 @@ pub use sapphire_look::{
 
 use sapphire_assets::rig::ExpressionBinds;
 
+use crate::beams::Beam;
 use crate::precipitation::PrecipitationFrame;
 use crate::{MaterialHandle, MeshHandle, ProbeKeys};
 
@@ -194,6 +195,10 @@ pub struct FramePacket {
     /// camera first where even they are more than the cap. A light the view culls is culled all the same. 0 by
     /// default.
     pub priority_lights: u32,
+    /// The frame's light beams (M6 V10, the [`beams`](crate::beams) module): soft cones of a lamp's or a window's
+    /// light in the air, resolved by the stage from lights that have them, lit as their lights are this frame. The
+    /// renderer draws the nearest and brightest in the tier's cap of slots of view; the default has none.
+    pub beams: Vec<Beam>,
     /// This frame's characters: the instances the character light rig lights (M1 C2), each with
     /// its rig resolved for this frame. Instances not listed draw with the world's key light
     /// and unstyled GI ([`CharacterLighting::unstyled`]); an instance listed twice takes its
@@ -298,6 +303,7 @@ impl FramePacket {
             time_seconds,
             post,
             lights,
+            beams,
             characters,
             instances,
             skinned,
@@ -338,6 +344,7 @@ impl FramePacket {
         *time_seconds = 0.0;
         *post = PostParams::default();
         lights.clear();
+        beams.clear();
         characters.clear();
         instances.changed.clear();
         instances.removed.clear();
@@ -400,6 +407,7 @@ impl Default for FramePacket {
             time_seconds: 0.0,
             post: PostParams::default(),
             lights: Vec::new(),
+            beams: Vec::new(),
             characters: Vec::new(),
             instances: InstanceDeltas::default(),
             skinned: Vec::new(),

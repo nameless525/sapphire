@@ -8,6 +8,7 @@
 
 mod adaptation;
 mod ambient;
+mod beams;
 mod capsule_bins;
 mod character;
 mod character_shading;

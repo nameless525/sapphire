@@ -271,8 +271,8 @@
 //!   clip box must then accept the grain rather than reject it. Device measurements (X1, M2)
 //!   decide the phones' taps.
 //! - **Lens assets:** per-camera or per-zone flare elements and textures, in place of the
-//!   default lens; a moon flare; the flare's visibility smoothed over frames, and light leaks
-//!   from the screen's edges keyed to the sun.
+//!   default lens; a moon flare and the flare's visibility smoothed over frames (M6 V10b), and
+//!   light leaks from the screen's edges keyed to the sun.
 //! - **Gradient layers per zone and depth range:** zones override them as any time-of-day
 //!   group; a layer applied only beyond a distance needs depth on every tier first.
 //! - **Mobile-Low:** the chain starts at ½ of the scene, and the tier's render scale (M1 R6)
@@ -351,12 +351,12 @@ pub use sapphire_look::post::{
     Inversion, LensFlare, LightShafts, MAX_GRADIENT_LAYERS, MAX_SHAFT_LENGTH, PostEffects, PostParams,
     RadialBlur, SpeedLines, ToneCurve, Vignette,
 };
-pub(crate) use shafts::ShaftUniforms;
 pub use shafts::{
     MARCH_PASS as SHAFT_MARCH_PASS, MASK_PASS as SHAFT_MASK_PASS, MAX_TAPS as MAX_SHAFT_TAPS,
-    MIN_TAPS as MIN_SHAFT_TAPS, PASSES as SHAFT_PASSES, taps as shaft_taps,
+    MIN_TAPS as MIN_SHAFT_TAPS, PASSES as SHAFT_PASSES, ShaftSource, taps as shaft_taps,
 };
 use shafts::{ShaftFrame, ShaftPass};
+pub(crate) use shafts::{ShaftToward, ShaftUniforms};
 use upscale::UpscalePass;
 pub(crate) use upscale::UpscaleUniforms;
 pub use upscale::{
@@ -571,6 +571,9 @@ pub struct PostStats {
     pub shafts: bool,
     /// Eye adaptation's pass ran (M6 V4, [`ADAPTATION_PASS`]): on every frame post draws on a tier that has it.
     pub adaptation: bool,
+    /// They drew from the moon (M6 V10, [`ShaftSource::Moon`]): the shafts' source is the sun where they drew and
+    /// this is false.
+    pub moon_shafts: bool,
     /// Post's pipelines built so far, of 16 variants and the inset's, color vision's, depth of
     /// field's (M5 L8), the distorted composites (M5 L6) and the upscaler's (M5 L14) beside them:
     /// the variants built ahead of the frames
@@ -646,7 +649,7 @@ pub(crate) struct PostProcess {
     shafts: Option<ShaftGroup>,
     /// The shafts the last prepared frame draws, where the tier has them, they aren't shed, the key asks and bloom
     /// runs: the sizes are `record`'s.
-    shaft_frame: Option<ShaftFrame>,
+    shaft_frame: Option<(ShaftFrame, ShaftSource)>,
     /// The thermal ladder sheds the shafts ([`Self::shed_shafts`]).
     shed_shafts: bool,
     /// Levels the thermal ladder sheds in place, from the widest ([`Self::shed_bloom_levels`]).
@@ -1568,9 +1571,9 @@ impl PostProcess {
     /// logged). `camera` is the main view's (the frame's aspect, which round gradients and flare
     /// elements need), `sun` where it sees the sun's disc, for the lens flare, and `bends` whether the frame's
     /// effects bend the picture (M5 L6): on a tier with bends, its fused pass reads the frame through them.
-    /// `sun_toward` is the sky's sun's direction, which light shafts stream from (M5 L13), and `time` the presentation
-    /// clock in seconds, which eye adaptation steps by (M6 V4), and `settle` whether it settles at once instead (a
-    /// cut, a still preview).
+    /// `shaft_toward` is the direction light shafts stream from (M5 L13), the sky's sun's or its moon's (M6 V10),
+    /// and `time` the presentation clock in seconds, which eye adaptation steps by (M6 V4), and `settle` whether it
+    /// settles at once instead (a cut, a still preview).
     /// Whether the upscaler (M5 L14) draws is `record`'s to say, from the sizes it is given: the render scale
     /// may change between the two.
     #[expect(clippy::too_many_arguments, reason = "the frame's inputs to post, each read once")]
@@ -1580,7 +1583,7 @@ impl PostProcess {
         params: &PostParams,
         camera: Option<&CameraData>,
         sun: Option<SunOnScreen>,
-        sun_toward: Option<Vec3>,
+        shaft_toward: Option<ShaftToward>,
         bends: bool,
         (time, settle): (f64, bool),
     ) {
@@ -1638,9 +1641,9 @@ impl PostProcess {
         // carry them (two levels or more, an intensity above 0) and the sun where they can be seen.
         let carried = self.bloom && uniforms.composite[1] > 0.0 && self.drawn_levels() >= 2;
         self.shaft_frame = camera
-            .zip(sun_toward)
+            .zip(shaft_toward)
             .filter(|_| self.shafts.is_some() && !self.shed_shafts && carried)
-            .and_then(|(camera, toward)| ShaftFrame::new(&params.shafts, camera, toward, aspect));
+            .and_then(|(camera, toward)| ShaftFrame::toward(&params.shafts, camera, toward, aspect));
         if self.shaft_frame.is_none() {
             self.bind_groups.shaft_mask = CachedBindGroup::default();
             self.bind_groups.shaft_march = CachedBindGroup::default();
@@ -1763,8 +1766,13 @@ impl PostProcess {
     /// Light shafts' constants (M5 L13) for a frame whose post input is `input` texels, and the buffer `record`'s
     /// caller uploads them to with post's own: `None` unless the frame just prepared draws them.
     pub(crate) fn shaft_uniforms(&self, input: (u32, u32)) -> Option<(ShaftUniforms, &wgpu::Buffer)> {
-        let (frame, group) = (self.shaft_frame?, self.shafts.as_ref()?);
+        let ((frame, _), group) = (self.shaft_frame?, self.shafts.as_ref()?);
         Some((frame.uniforms(input, self.uniforms.composite[1]), &group.buffer))
+    }
+
+    /// Which body the frame just prepared streams its light shafts from (M6 V10), if it has any.
+    pub(crate) fn shaft_source(&self) -> Option<ShaftSource> {
+        self.shaft_frame.map(|(_, source)| source)
     }
 
     /// Whether the frame just prepared draws light shafts (M5 L13), given whether it writes the scene prepass's
@@ -1864,6 +1872,7 @@ impl PostProcess {
         // Light shafts (M5 L13): the frame prepared them and keeps the scene prepass's depth to find the sky in.
         let shaft = self.shafts.as_ref().zip(shaft_depth).filter(|_| self.draws_shafts(true));
         self.stats.shafts = shaft.is_some();
+        self.stats.moon_shafts = shaft.is_some() && self.shaft_source() == Some(ShaftSource::Moon);
         let Self {
             ref builder,
             ref pipelines,

@@ -366,6 +366,19 @@ impl Frustum {
         Self::outside(&self.planes, sphere)
     }
 
+    /// How far `sphere` sits inside (M6 V10, a beam's place in the cap): 1 with its middle inside every plane,
+    /// falling to 0 as it leaves, where [`Frustum::excludes`] takes it; continuous, so what is weighed by it
+    /// fades out of the view rather than stepping. 0 where it isn't finite.
+    pub(crate) fn inside_share(&self, sphere: &Sphere) -> f32 {
+        let reach = (sphere.radius * (1.0 + RADIUS_SLACK)).max(1e-6);
+        let least = self
+            .planes
+            .iter()
+            .map(|plane| (plane.xyz().dot(sphere.center) + plane.w + reach) / reach)
+            .fold(f32::INFINITY, f32::min);
+        if least.is_finite() { least.clamp(0.0, 1.0) } else { 0.0 }
+    }
+
     /// Whether `sphere` lies wholly outside the four sides, whatever its depth: what a hull, which
     /// its Z offset moves along the view ray, is tested by. The sides alone exclude what is behind
     /// the camera.

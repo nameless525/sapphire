@@ -44,6 +44,8 @@ struct Held {
     /// The rain's pass (M6 W6), made or not: its pipeline draws after temporal AA's resolve on a tier with it and
     /// at the end of the main pass on one without, so a tier's own is built.
     precipitation: bool,
+    /// The beams' pass (M6 V10), made or not: after the resolve or in the main pass as the rain's.
+    beams: bool,
     /// The water's pipelines (M6 W3b): the cooked bodies' and the sea's grid's (M6 H1b).
     water: crate::water::WaterParts,
     /// Terrain's pipelines, with terrain set (M6 W13a).
@@ -189,6 +191,7 @@ impl Renderer {
             effects: self.vfx.held(),
             sky: self.sky.ready(),
             precipitation: self.precipitation.is_some(),
+            beams: self.beams.is_some(),
             water: self.water.held(),
             terrain: self.terrain.is_some(),
             fog_volumes: self.pipelines.fog_volumes(),
@@ -226,6 +229,7 @@ impl Renderer {
         swap(&mut self.insets, &mut next.insets);
         swap(&mut self.temporal, &mut next.temporal);
         swap(&mut self.precipitation, &mut next.precipitation);
+        swap(&mut self.beams, &mut next.beams);
         // A held picture was drawn on the tier just left (M6 F7): the next frame that holds takes it again.
         self.hold.retake();
         // The sky's default material was uploaded to the materials `next` made, which go with it.
@@ -288,6 +292,9 @@ fn build(
     next.sky.build_ready(held.sky, on);
     if held.precipitation {
         next.make_precipitation();
+    }
+    if held.beams {
+        next.make_beams();
     }
     next.water.build(&next.shaders, on, held.water);
     if held.terrain {

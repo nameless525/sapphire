@@ -42,6 +42,10 @@
 // - `precipitation` (M6 W6): the drops of rain or snow a layer of the weather draws at its full
 //   density, 8,000, 6,000, 3,000 and 1,200, and whether rain splashes on what it lands on, all but
 //   Mobile-Low. The row's kill line halves Mobile-Low's count, not the feature.
+// - `beams` (M6 V10, `sapphire_render::beams`): the light beams' slots of view, soft cones of a lamp's or a
+//   window's light in the air, the nearest and brightest: 8, 8, 4 and 2. Each beam claims its share inside the
+//   view of a slot, so a frame draws about this many, more while beams straddle the view's edge or stand near a
+//   tie (at most 16). One pipeline, built only where a zone has beams.
 // - `water` (M6 W3b): the water surface's look, built only where a zone has water. The desktops read the
 //   scene prepass's depth for the water's thickness (their temporal AA runs it), the body's reflection probe
 //   through its box, two scrolling ripple layers, sparkles and the bed's colour through the shallows.
@@ -165,6 +169,8 @@
 //   authored exposure, rising at 3 EV a second as the scene brightens and falling at 1 as it darkens (m6-plan §3):
 //   one compute pass of post's, its pipeline built with the renderer. Mobile-Low keeps the authored exposure and
 //   builds nothing of it. Left out, a tier keeps the authored exposure.
+// - `moon_shafts` (M6 V10): the shafts take the moon as their source while the sun is down and the moon up, the
+//   same passes from the moon's disc, where the tier has shafts.
 // - `half_precision` (M6 P7, `sapphire_render::HalfPrecision`): `Off`, `Upscaler` (the edge upscale's colour in
 //   16-bit floats), `Character` (the anime character's colour assembly) or `Both`, built only on a device with
 //   `shader_f16` (every Metal device; elsewhere a warning, and every program in 32-bit). `Upscaler` and `Both`
@@ -318,6 +324,7 @@
                 foliage: (wind_levels: 3, alpha_to_coverage: true, translucency: true, local_air: Vertex),
                 wind: (volumes: 8, cpu_volumes: 8),
                 precipitation: (drops: 8000, splashes: true),
+                beams: (cap: 8),
                 water: (scene_depth: true, reflection: ProbeBox, ripple_layers: 2, sparkles: true, bed_band: true, waves: 4,
                     flow_phases: 2, ocean: (rings: 7, cells: 64, spacing: 0.5, waves: true)),
                 foliage_field: (enabled: true, level_distances: (40, 90, 160), max_draws: 150, proxies: true),
@@ -331,6 +338,7 @@
                 distortion: Half,
                 shafts: true,
                 adaptation: true,
+                moon_shafts: true,
                 culling: (distance: 6000, least_pixels: 1.0, least_texels: 1.0),
                 ladder: [
                     Scale(0.85),
@@ -382,6 +390,7 @@
                 foliage: (wind_levels: 3, alpha_to_coverage: true, translucency: true, local_air: Vertex),
                 wind: (volumes: 8, cpu_volumes: 8),
                 precipitation: (drops: 6000, splashes: true),
+                beams: (cap: 8),
                 water: (scene_depth: true, reflection: ProbeBox, ripple_layers: 2, sparkles: true, bed_band: true, waves: 4,
                     flow_phases: 2, ocean: (rings: 6, cells: 48, spacing: 0.5, waves: true)),
                 foliage_field: (enabled: true, level_distances: (40, 90, 160), max_draws: 150, proxies: true),
@@ -395,6 +404,7 @@
                 distortion: Half,
                 shafts: true,
                 adaptation: true,
+                moon_shafts: true,
                 culling: (distance: 5000, least_pixels: 1.0, least_texels: 1.0),
                 ladder: [
                     Scale(0.85),
@@ -445,6 +455,7 @@
                 foliage: (wind_levels: 3, alpha_to_coverage: true, translucency: true, local_air: Vertex),
                 wind: (volumes: 4, cpu_volumes: 4),
                 precipitation: (drops: 3000, splashes: true),
+                beams: (cap: 4),
                 water: (scene_depth: false, reflection: Probe, ripple_layers: 2, sparkles: false, bed_band: false, waves: 4,
                     flow_phases: 2, ocean: (rings: 5, cells: 32, spacing: 1.0, waves: true)),
                 foliage_field: (enabled: true, level_distances: (30, 70, 120), max_draws: 60, proxies: true),
@@ -461,6 +472,7 @@
                 opaque_runs: true,
                 shafts: true,
                 adaptation: true,
+                moon_shafts: true,
                 ladder: [
                     Shed([SkyFaceRate, Shafts, BloomLevel, Gtao]),
                     Scale(0.85),
@@ -515,6 +527,7 @@
                 foliage: (wind_levels: 2, alpha_to_coverage: true, translucency: false, local_air: Off),
                 wind: (volumes: 0, cpu_volumes: 4),
                 precipitation: (drops: 1200, splashes: false),
+                beams: (cap: 2),
                 water: (scene_depth: false, reflection: Sky, ripple_layers: 1, sparkles: false, bed_band: false, waves: 4,
                     flow_phases: 1, ocean: (rings: 4, cells: 16, spacing: 1.0, waves: false)),
                 foliage_field: (enabled: true, level_distances: (25, 55, 100), max_draws: 40, proxies: true),

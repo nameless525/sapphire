@@ -26,6 +26,7 @@ use crate::ambient::reflection_probes::ProbeMode;
 use crate::ambient::{
     Ambient, AmbientOcclusion, AmbientStats, GtaoInputs, ReflectionProbesHandle, ReflectionSettings,
 };
+use crate::beams::{BeamDraw, BeamSettings, BeamStats};
 use crate::buffer;
 use crate::character_prepass::{CharacterPrepassStats, CharacterPrepassTargets};
 use crate::characters::Characters;
@@ -299,6 +300,9 @@ pub struct RenderSettings {
     /// How much rain and snow fall (M6 W6, the [`precipitation`](crate::precipitation) module): drops a layer
     /// draws at its full density, and whether rain splashes.
     pub precipitation: PrecipitationSettings,
+    /// The light beams' slots of view (M6 V10, the [`beams`](crate::beams) module): see [`BeamSettings::cap`].
+    /// Nothing of them is built without a beam or a load that declares them.
+    pub beams: BeamSettings,
     /// The water's surface (M6 W3b, the [`water`](crate::water) module): whether it reads the scene's depth,
     /// what it reflects, its ripple layers, sparkles and bed band. Nothing of it is built without a body.
     pub water: WaterSettings,
@@ -342,6 +346,10 @@ pub struct RenderSettings {
     /// builds with the renderer where this is on, and none otherwise. Off by default, as the goldens and most GPU
     /// tests draw: the authored exposure alone.
     pub adaptation: bool,
+    /// Whether the shafts take the moon as their source while the sun is down and the moon up (M6 V10, the
+    /// `shafts` module's "Where the light is"): no new pass or pipeline, the same march from the moon's disc.
+    /// Off by default, and with [`Self::shafts`] off it changes nothing.
+    pub moon_shafts: bool,
     /// What view culling does (review RA-O01, M5 D3, the `view_cull` module): every view culls the
     /// instances it draws by their bounds, which changes no pixel, and by the tier's distance and
     /// size ([`Self::culling`]). On by default; only tests and the bench set
@@ -548,6 +556,7 @@ impl Default for RenderSettings {
             foliage_field: FieldSettings::default(),
             wind: WindSettings::default(),
             precipitation: PrecipitationSettings::default(),
+            beams: BeamSettings::default(),
             water: WaterSettings::default(),
             terrain: TerrainSettings::default(),
             fog_volumes: FogVolumeSettings::default(),
@@ -560,6 +569,7 @@ impl Default for RenderSettings {
             upscaler: Upscaler::Bilinear,
             shafts: false,
             adaptation: false,
+            moon_shafts: false,
             view_culling: CullingMode::On,
             culling: CullingThresholds::NONE,
             levels: LevelSettings::ON,
@@ -972,6 +982,8 @@ pub struct RenderStats {
     /// Rain on the frame's surfaces (M6 W7, the [`rain_surfaces`](crate::rain_surfaces) module): its ring layers,
     /// streaks and whether the wet frame read a shelter map.
     pub rain_surfaces: RainSurfaceStats,
+    /// The frame's light beams (M6 V10, [`FramePacket::beams`]).
+    pub beams: BeamStats,
     /// The frame's effects (M2 E2), and what the simulation that made them reported.
     pub vfx: VfxRenderStats,
     /// The on-screen interface's quads and what it built (M2 I2).
@@ -1119,6 +1131,9 @@ pub struct Renderer {
     /// Falling rain and snow's pipeline and the frame's layers (M6 W6), made when a load declares them or by the
     /// first frame with drops: `None` until then, so a renderer whose weather never falls builds nothing for them.
     precipitation: Option<Box<PrecipitationDraw>>,
+    /// Light beams' pipeline and the frame's beams (M6 V10), made when a load declares them or by the first frame
+    /// with one: `None` until then, so a renderer whose zones have no beams builds nothing for them.
+    beams: Option<Box<BeamDraw>>,
     /// The shelter's exposure map, which every reader of it binds (M6 W6): 2 bytes until a stage hands it a map.
     shelter: ShelterTexture,
     labels: bool,
@@ -1638,6 +1653,7 @@ impl Renderer {
             color_vision_draw: None,
             debug_draw: None,
             precipitation: None,
+            beams: None,
             shelter,
             labels: gpu.label("").is_some(),
             layouts,
@@ -2847,6 +2863,8 @@ impl Renderer {
             precipitation: has(Program::Precipitation)
                 .then(|| self.precipitation.as_ref().map(|draw| draw.rebuild()))
                 .flatten(),
+            // None until declared or a frame had a beam.
+            beams: has(Program::Beams).then(|| self.beams.as_ref().map(|draw| draw.rebuild())).flatten(),
             // Only those built so far: none before the first effect, and the meshes' none before the first
             // effect mesh.
             vfx: self.vfx.rebuild(
@@ -2882,6 +2900,7 @@ impl Renderer {
             debug_views: self.debug_views.as_ref().map(|views| views.pipelines_built()),
             debug_draw: self.debug_draw.is_some(),
             precipitation: self.precipitation.is_some(),
+            beams: self.beams.is_some(),
             vfx: self.vfx.pipelines_built(),
             ui: self.ui.pipeline_built(),
         }
@@ -2956,6 +2975,7 @@ impl Renderer {
             debug_views,
             debug_draw,
             precipitation,
+            beams,
             vfx,
             ui,
             measure,
@@ -2996,6 +3016,9 @@ impl Renderer {
             draw.set_pipeline(pipeline);
         }
         if let (Some(pipeline), Some(draw)) = (precipitation, self.precipitation.as_mut()) {
+            draw.set_pipeline(pipeline);
+        }
+        if let (Some(pipeline), Some(draw)) = (beams, self.beams.as_mut()) {
             draw.set_pipeline(pipeline);
         }
         if let Some(vfx) = vfx {
@@ -3231,6 +3254,7 @@ impl Renderer {
         });
         let precipitation =
             (inventory.precipitation && self.precipitation.is_none()).then(|| self.precipitation_step());
+        let beams = (inventory.beams && self.beams.is_none()).then(|| self.beams_step());
         WarmUpJob {
             sources: self.shaders.clone(),
             device: device.clone(),
@@ -3272,6 +3296,7 @@ impl Renderer {
             water: self.water.warm(WaterParts::declared(inventory), self.expected_fog_volumes(inventory), on),
             debug_draw,
             precipitation,
+            beams,
             terrain: inventory
                 .terrain
                 .then(|| {
@@ -3332,6 +3357,7 @@ impl Renderer {
             water,
             debug_draw,
             precipitation,
+            beams,
             terrain,
             field,
         } = warmed;
@@ -3368,6 +3394,9 @@ impl Renderer {
         }
         if let Some(draw) = precipitation {
             self.precipitation.get_or_insert_with(|| Box::new(draw));
+        }
+        if let Some(draw) = beams {
+            self.beams.get_or_insert_with(|| Box::new(draw));
         }
         // The mesh set is taken whole, or not at all if something was built into it meanwhile.
         if let Some(pipelines) = warmed_mesh.filter(|pipelines| pipelines.fingerprint() != mesh) {
@@ -3485,6 +3514,9 @@ impl Renderer {
             }
             if inventory.precipitation {
                 renderer.make_precipitation();
+            }
+            if inventory.beams {
+                renderer.make_beams();
             }
             if inventory.terrain {
                 renderer.terrain_pipelines();
@@ -3929,7 +3961,7 @@ impl Renderer {
         // none, and post builds and draws its plain composite.
         let bends = self.vfx.bends_draw(&packet.vfx);
         self.checked_build(|renderer| {
-            let toward = renderer.sky.sun_disc().map(|disc| disc.toward);
+            let toward = renderer.sky.shaft_toward(renderer.settings.moon_shafts);
             // Eye adaptation (M6 V4) settles at once on a cut, as temporal AA starts its history again.
             let clock = (packet.time_seconds, renderer.pending_cut || renderer.pending_settle);
             renderer.post.prepare(queue, &packet.post, camera.as_ref(), sun, toward, bends, clock)
@@ -4092,6 +4124,19 @@ impl Renderer {
         } else if let Some(draw) = &mut self.precipitation {
             draw.skip();
         }
+        // Light beams (M6 V10): the nearest and brightest in the main view, in the tier's cap of slots of view.
+        let cap = self.settings.beams.cap;
+        let main = packet.main_view().map(|view| view.camera).filter(|_| cap > 0 && !packet.beams.is_empty());
+        if let Some(camera) = main {
+            self.checked_build(|renderer| renderer.make_beams());
+            let pad = view_cull::PAD_PIXELS + 1.0;
+            let frustum = view_cull::Frustum::new(camera.proj * camera.view, self.stats.scene_size, pad);
+            let draw = self.beams.as_mut().expect("made above");
+            draw.prepare(&self.queue, &packet.beams, camera.position, &frustum, cap);
+        } else if let Some(draw) = &mut self.beams {
+            draw.skip();
+        }
+        self.stats.beams = self.beams.as_ref().map_or_else(BeamStats::default, |draw| draw.stats());
         let shelter_bytes = self.shelter.bytes();
         self.stats.precipitation = self
             .precipitation
@@ -4211,6 +4256,26 @@ impl Renderer {
         })
     }
 
+    /// Makes light beams' pass state (M6 V10), with its pipeline, unless it's made.
+    fn make_beams(&mut self) {
+        if self.beams.is_none() {
+            let draw = self.beams_step()(&self.shaders, &Cancel::default());
+            self.beams = Some(Box::new(draw));
+        }
+    }
+
+    /// What builds light beams' pass state from a frame's sources: after temporal AA's resolve where the renderer
+    /// has it, at the end of the main pass otherwise, as falling weather's.
+    fn beams_step(&self) -> Step<BeamDraw> {
+        let (device, builds) = (self.device.clone(), self.pipeline_builds.clone());
+        let layouts = (self.layouts.frame(FrameGroup::World).clone(), self.layouts.view.clone());
+        let target = (self.settings.msaa.sample_count(), self.pipelines.depth_format());
+        let after_resolve = self.settings.temporal;
+        Box::new(move |sources, _| {
+            BeamDraw::new(&device, (&layouts.0, &layouts.1), target, after_resolve, sources, &builds)
+        })
+    }
+
     /// Makes the debug lines' pass state, with its pipeline, unless it's made.
     fn make_debug_draw(&mut self) {
         if self.debug_draw.is_none() {
@@ -4326,6 +4391,9 @@ impl Renderer {
         // Light shafts (M5 L13) follow the depth this frame writes: temporal AA's, or GTAO's as it was just fitted.
         let shaft_depth = self.temporal.is_some() || self.ambient.gtao_runs();
         self.stats.post.shafts = self.post.draws_shafts(shaft_depth);
+        // And from which body (M6 V10).
+        self.stats.post.moon_shafts =
+            self.stats.post.shafts && self.post.shaft_source() == Some(crate::post::ShaftSource::Moon);
         // Unjittered: velocity and reprojection compare the camera's motion alone. After a cut
         // the camera counts as unmoved.
         let clip_from_world = camera.proj * camera.view;
@@ -4442,6 +4510,7 @@ impl Renderer {
             ref mut debug_views,
             ref debug_draw,
             ref precipitation,
+            ref beams,
             ref shelter,
             ref color_vision_draw,
             ref frame_ran,
@@ -4661,13 +4730,18 @@ impl Renderer {
         let falls_after = falling.filter(|draw| draw.after_resolve());
         let falls_in_main = falling.filter(|draw| !draw.after_resolve());
         let fall_inputs = DrawInputs { wind: wind.buffer(), shelter: shelter.view() };
+        // The frame's light beams (M6 V10), if any: after the resolve under temporal AA, at the end of the main pass
+        // without it, as the rain.
+        let beaming = beams.as_deref().filter(|draw| draw.has_beams());
+        let beams_after = beaming.filter(|draw| draw.after_resolve());
+        let beams_in_main = beaming.filter(|draw| !draw.after_resolve());
         // Whether anything draws after temporal AA's resolve this frame (M6 F6): the one predicate both the
         // resolve's display frame and post's `effects` hook below go by, so a frame that draws after the resolve
-        // always has a frame other than the history to draw on. The effects and the precipitation (M6 W6) are all
-        // of it today, N8b's stateless particles among the effects (they draw in the effects' pass, so `vfx_after`
-        // holds a frame with any); whatever else draws there (N4b's particles) joins this predicate, never a test of
-        // its own (`vfx::AfterResolveTargets`).
-        let draws_after_resolve = vfx_after.is_some() || falls_after.is_some();
+        // always has a frame other than the history to draw on. The effects, the precipitation (M6 W6) and the light
+        // beams (M6 V10) are all of it today, N8b's stateless particles among the effects (they draw in the effects'
+        // pass, so `vfx_after` holds a frame with any); whatever else draws there (N4b's particles) joins this
+        // predicate, never a test of its own (`vfx::AfterResolveTargets`).
+        let draws_after_resolve = vfx_after.is_some() || falls_after.is_some() || beams_after.is_some();
         // A debug view draws through the main view without temporal AA's jitter or the fade's
         // turn, so it holds still (M1 F5), into single-sampled targets. Boxed, so the uploads'
         // pass doesn't grow by a view while none shows.
@@ -5192,6 +5266,11 @@ impl Renderer {
                 let drawn = draw.draw_main(&mut pass, groups.frame.get(FrameGroup::World), &fall_inputs);
                 view_draws.counter.add(&drawn);
             }
+            // And light beams over all of it (M6 V10), without temporal AA.
+            if let Some(draw) = beams_in_main {
+                let drawn = draw.draw_main(&mut pass, groups.frame.get(FrameGroup::World));
+                view_draws.counter.add(&drawn);
+            }
         });
         // The unseen draws' pass (M6 J7), over the depth the main pass finished with: its own, or the scene
         // prepass's it tested `Equal` against.
@@ -5381,6 +5460,17 @@ impl Renderer {
                 add.record(move |ctx| {
                     let groups = (frame_bind_groups.get(FrameGroup::World), view_bind_group);
                     let drawn = draw.record_after(ctx, pass, groups, &fall_inputs, labels);
+                    counts.get(Counted::Temporal).add(&drawn);
+                });
+            }
+            // Light beams over the rain (M6 V10), in a pass of their own.
+            if let Some(draw) = beams_after {
+                let pass = AfterResolveTargets { frame, depth: targets.depth };
+                let mut add = graph.add_pass(crate::beams::PASS);
+                add = add.read(frame).read(targets.depth).write(frame);
+                add.record(move |ctx| {
+                    let groups = (frame_bind_groups.get(FrameGroup::World), view_bind_group);
+                    let drawn = draw.record_after(ctx, pass, groups, labels);
                     counts.get(Counted::Temporal).add(&drawn);
                 });
             }

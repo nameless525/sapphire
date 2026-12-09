@@ -188,6 +188,8 @@ pub(crate) struct Built {
     pub debug_draw: bool,
     /// Precipitation's pipeline (M6 W6), once declared or a frame had drops.
     pub precipitation: bool,
+    /// The beams' pipeline (M6 V10), once declared or a frame had a beam.
+    pub beams: bool,
     pub vfx: u32,
     /// The interface's pipelines (the quads' and, where the renderer may hold the scene, the held frame's), once
     /// a frame drew quads.
@@ -214,6 +216,7 @@ pub(crate) struct Job {
     pub debug_views: Option<Step<RebuiltViews>>,
     pub debug_draw: Option<Step<wgpu::RenderPipeline>>,
     pub precipitation: Option<Step<wgpu::RenderPipeline>>,
+    pub beams: Option<Step<wgpu::RenderPipeline>>,
     pub vfx: Option<Step<VfxPipelines>>,
     pub ui: Option<Step<UiPipelines>>,
     /// The character pixel's counters (M6 B6), where a dev sandbox counts them.
@@ -236,6 +239,7 @@ pub(crate) struct Rebuilt {
     pub debug_views: Option<RebuiltViews>,
     pub debug_draw: Option<wgpu::RenderPipeline>,
     pub precipitation: Option<wgpu::RenderPipeline>,
+    pub beams: Option<wgpu::RenderPipeline>,
     pub vfx: Option<VfxPipelines>,
     pub ui: Option<UiPipelines>,
     pub measure: Option<MeasurePipelines>,
@@ -278,6 +282,7 @@ impl Job {
             debug_views,
             debug_draw,
             precipitation,
+            beams,
             vfx,
             ui,
             measure,
@@ -306,6 +311,7 @@ impl Job {
         let debug_views = run(debug_views, &sources, cancel);
         let debug_draw = run(debug_draw, &sources, cancel);
         let precipitation = run(precipitation, &sources, cancel);
+        let beams = run(beams, &sources, cancel);
         let vfx = run(vfx, &sources, cancel);
         let ui = run(ui, &sources, cancel);
         let measure = run(measure, &sources, cancel);
@@ -328,6 +334,7 @@ impl Job {
             + debug_views.as_ref().map_or(0, RebuiltViews::count)
             + u32::from(debug_draw.is_some())
             + u32::from(precipitation.is_some())
+            + u32::from(beams.is_some())
             + vfx.as_ref().map_or(0, VfxPipelines::count)
             + u32::from(ui.is_some())
             + if measure.is_some() { MeasurePipelines::COUNT } else { 0 }
@@ -345,6 +352,7 @@ impl Job {
             debug_views,
             debug_draw,
             precipitation,
+            beams,
             vfx,
             ui,
             measure,
@@ -591,6 +599,7 @@ mod tests {
                 debug_views: None,
                 debug_draw: false,
                 precipitation: false,
+                beams: false,
                 vfx: 0,
                 ui: false,
             },

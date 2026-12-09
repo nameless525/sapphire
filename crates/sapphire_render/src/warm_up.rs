@@ -58,6 +58,7 @@ use sapphire_rhi::wgpu;
 
 use crate::LOG_TARGET;
 use crate::ambient::AmbientPipelines;
+use crate::beams::BeamDraw;
 use crate::debug_draw::DebugDraw;
 use crate::foliage_field::WarmedField;
 use crate::pipeline_builds::PipelineInventory;
@@ -143,6 +144,7 @@ pub(crate) struct Warmed {
     pub water: Option<WaterPipelines>,
     pub debug_draw: Option<DebugDraw>,
     pub precipitation: Option<PrecipitationDraw>,
+    pub beams: Option<BeamDraw>,
     pub terrain: Option<WarmedTerrain>,
     pub field: Option<WarmedField>,
 }
@@ -168,6 +170,7 @@ enum Part {
     Water(Box<WaterPipelines>),
     DebugDraw(Box<DebugDraw>),
     Precipitation(Box<PrecipitationDraw>),
+    Beams(Box<BeamDraw>),
     Terrain(Box<WarmedTerrain>),
     Field(Box<WarmedField>),
 }
@@ -189,6 +192,7 @@ pub(crate) struct Job {
     pub water: Option<Step<WaterPipelines>>,
     pub debug_draw: Option<Step<DebugDraw>>,
     pub precipitation: Option<Step<PrecipitationDraw>>,
+    pub beams: Option<Step<BeamDraw>>,
     pub terrain: Option<Step<WarmedTerrain>>,
     pub field: Option<Step<WarmedField>>,
 }
@@ -216,6 +220,7 @@ impl Job {
             water,
             debug_draw,
             precipitation,
+            beams,
             terrain,
             field,
         } = self;
@@ -231,6 +236,7 @@ impl Job {
             part(water, |built| Part::Water(Box::new(built))),
             part(debug_draw, |draw| Part::DebugDraw(Box::new(draw))),
             part(precipitation, |draw| Part::Precipitation(Box::new(draw))),
+            part(beams, |draw| Part::Beams(Box::new(draw))),
             part(terrain, |built| Part::Terrain(Box::new(built))),
             part(field, |built| Part::Field(Box::new(built))),
         ];
@@ -251,6 +257,7 @@ impl Job {
             self.water.is_some(),
             self.debug_draw.is_some(),
             self.precipitation.is_some(),
+            self.beams.is_some(),
             self.terrain.is_some(),
             self.field.is_some(),
         ];
@@ -301,6 +308,7 @@ impl Job {
                 Part::Water(water) => warmed.water = Some(*water),
                 Part::DebugDraw(draw) => warmed.debug_draw = Some(*draw),
                 Part::Precipitation(draw) => warmed.precipitation = Some(*draw),
+                Part::Beams(draw) => warmed.beams = Some(*draw),
                 Part::Terrain(built) => warmed.terrain = Some(*built),
                 Part::Field(built) => warmed.field = Some(*built),
             }

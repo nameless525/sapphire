@@ -2462,6 +2462,7 @@ impl MeshModules {
             | Program::Ui
             | Program::Measure
             | Program::Precipitation
+            | Program::Beams
             | Program::Water
             | Program::Terrain
             | Program::VfxStateless => unreachable!("not a mesh program"),

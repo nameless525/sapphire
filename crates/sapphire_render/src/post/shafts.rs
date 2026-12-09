@@ -17,10 +17,14 @@
 //!   threshold, so the fused pass's `bloom × intensity` adds exactly their light into the exposed frame before the
 //!   grade. That level is half-float on a shaft frame (bloom's 11-bit floats would band a soft ramp) and bloom's
 //!   own format on every other: the fused pass and its pipelines are untouched.
-//! - **Where the sun is** ([`ShaftFrame::new`]): the sky's sun disc's direction, projected through the main view.
-//!   Shafts fade out as the sun leaves the frame, over the shafts' length beyond its edges, and as it sets, over
-//!   the degree above the horizon the sky's own light fades over; behind the camera they're gone, continuously,
-//!   as the projected place runs off to infinity first.
+//! - **Where the light is** ([`ShaftFrame::new`]): the sky's sun disc's direction, projected through the main view;
+//!   on a tier with moon shafts (M6 V10, `RenderSettings::moon_shafts`), the moon's disc's instead while the sun
+//!   is at or below the horizon and the moon's disc is drawn above it ([`ShaftSource`]), by the same key, passes
+//!   and pipelines. Shafts fade out as their body leaves the frame, over the shafts' length beyond its edges, and
+//!   as it sets, over the degree above the horizon the sky's own light fades over. The moon's come in over the
+//!   mirror of that degree, as the sun sinks through the one below the horizon ([`ShaftToward::fade`]), so the
+//!   hand from a setting sun to a moon already up is continuous; behind the camera they're gone, continuously, as
+//!   the projected place runs off to infinity first.
 //! - **Built with the renderer** on a tier that has them (Desktop-High, Desktop-Low, Mobile-High): three
 //!   pipelines and one small buffer, so the frame a key's strength first rises from zero builds nothing. None on
 //!   another tier.
@@ -72,6 +76,40 @@ pub fn taps(length: f32, mask_rows: u32) -> u32 {
     (reach.ceil() as u32).clamp(MIN_TAPS, MAX_TAPS)
 }
 
+/// Which body light shafts stream from (M6 V10).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShaftSource {
+    Sun,
+    /// The moon, while the sun is down and the moon up, on a tier with moon shafts.
+    Moon,
+}
+
+/// Where a frame's shafts stream from (M6 V10): the body's direction, which body, and its share of the shafts'
+/// light across the hand from the sun to the moon.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ShaftToward {
+    /// The body's direction, from the sky's disc.
+    pub toward: Vec3,
+    pub source: ShaftSource,
+    /// The moon's share as the sun sets: 0 with the sun on the horizon, rising to 1 as it sinks through the
+    /// degree below it ([`HORIZON_FADE`]), the mirror of the sun's own fade above it, so the sun's shafts leave
+    /// as the moon's come. Always 1 for the sun.
+    pub fade: f32,
+}
+
+impl ShaftSource {
+    /// The body shafts stream from, with its direction and share: the sun's (`sun`), or the moon's while
+    /// `moon_shafts` (the tier has them and the sky draws the moon's disc) and the sun is at or below the horizon
+    /// and the moon above it.
+    pub(crate) fn choose(sun: Vec3, moon: Vec3, moon_shafts: bool) -> ShaftToward {
+        if moon_shafts && sun.y <= 0.0 && moon.y > 0.0 {
+            ShaftToward { toward: moon, source: Self::Moon, fade: horizon_fade(-sun.y) }
+        } else {
+            ShaftToward { toward: sun, source: Self::Sun, fade: 1.0 }
+        }
+    }
+}
+
 /// The shafts a frame draws, before the sizes it records at: where the sun is, how far they reach, and their
 /// light, faded.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -106,6 +144,19 @@ impl ShaftFrame {
         let fade = margin_fade(uv, aspect, length) * horizon_fade(toward.y);
         let light = shafts.tint.max(Vec3::ZERO) * shafts.strength.max(0.0) * fade;
         (fade > 0.0 && uv.is_finite() && light.is_finite()).then_some(Self { uv, length, aspect, light })
+    }
+
+    /// The shafts streaming from `toward` (M6 V10), faded by its share, with their source: `None` where they
+    /// draw nothing, as [`ShaftFrame::new`], or the share is none.
+    pub(crate) fn toward(
+        shafts: &LightShafts,
+        camera: &CameraData,
+        toward: ShaftToward,
+        aspect: f32,
+    ) -> Option<(Self, ShaftSource)> {
+        let frame = Self::new(shafts, camera, toward.toward, aspect)?;
+        let fade = toward.fade.clamp(0.0, 1.0);
+        (fade > 0.0).then_some((Self { light: frame.light * fade, ..frame }, toward.source))
     }
 
     /// The constants of a frame whose post input is `input` texels, with bloom's `intensity` (above 0: a frame
@@ -212,6 +263,51 @@ mod tests {
 
     fn frame(yaw: f32, pitch: f32) -> Option<ShaftFrame> {
         ShaftFrame::new(&EVENING, &camera(), sun(yaw, pitch), 16.0 / 9.0)
+    }
+
+    /// The moon is the source only on a tier with moon shafts, with the sun at or below the horizon and the moon
+    /// above it (M6 V10); otherwise the sun is, as before.
+    #[test]
+    fn the_moon_streams_shafts_only_with_the_sun_down_and_itself_up() {
+        let (up, down) = (Vec3::new(0.0, 0.5, -1.0).normalize(), Vec3::new(0.0, -0.2, -1.0).normalize());
+        let picks = |sun, moon, on| {
+            let toward = ShaftSource::choose(sun, moon, on);
+            (toward.toward, toward.source)
+        };
+        assert_eq!(picks(down, up, true), (up, ShaftSource::Moon));
+        assert_eq!(picks(down, up, false), (down, ShaftSource::Sun), "a tier without them");
+        assert_eq!(picks(up, up, true), (up, ShaftSource::Sun), "the sun up");
+        assert_eq!(picks(down, down, true), (down, ShaftSource::Sun), "the moon down too");
+        let horizon = Vec3::new(0.0, 0.0, -1.0);
+        assert_eq!(picks(horizon, up, true).1, ShaftSource::Moon, "the sun on the horizon");
+        assert_eq!(ShaftSource::choose(horizon, up, true).fade, 0.0, "its share none yet");
+        assert_eq!(ShaftSource::choose(down, up, true).fade, 1.0, "the sun well down");
+        assert_eq!(ShaftSource::choose(up, up, true).fade, 1.0, "the sun's own");
+    }
+
+    /// With the moon up and in frame as the sun sets beside it, the shafts' light never jumps: the sun's fade
+    /// out above the horizon and the moon's fade in below it meet at nothing (the BLOCKER of V10's review).
+    #[test]
+    fn the_hand_from_a_setting_sun_to_a_risen_moon_is_continuous() {
+        let moon = sun(-15.0, 20.0);
+        let light = |pitch: f32| {
+            let toward = ShaftSource::choose(sun(15.0, pitch), moon, true);
+            ShaftFrame::toward(&EVENING, &camera(), toward, 16.0 / 9.0)
+                .map_or(0.0, |(frame, _)| frame.light.x)
+        };
+        let full = EVENING.tint.x * EVENING.strength;
+        assert!(
+            (light(10.0) - full).abs() < 1e-5 && (light(-10.0) - full).abs() < 1e-5,
+            "both whole away from it"
+        );
+        let mut last = light(3.0);
+        for step in 1..=600 {
+            let pitch = 3.0 - step as f32 * 0.01;
+            let now = light(pitch);
+            assert!((now - last).abs() < 0.03, "jumps at {pitch}: {last} to {now}");
+            last = now;
+        }
+        assert!(light(0.0) < 1e-6, "none with the sun on the horizon");
     }
 
     #[test]

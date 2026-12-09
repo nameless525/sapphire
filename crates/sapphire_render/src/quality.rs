@@ -127,7 +127,7 @@ use sapphire_serialize::DocumentError;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AmbientOcclusion, CharacterSwitches, CullingMode, CullingThresholds, DepthOfFieldSettings,
+    AmbientOcclusion, BeamSettings, CharacterSwitches, CullingMode, CullingThresholds, DepthOfFieldSettings,
     DistortionResolution, DrawRuns, EnvironmentSettings, FieldSettings, FogVolumeSettings, FoliageSettings,
     GtaoSettings, HalfPrecision, InsetSettings, LOG_TARGET, LevelSettings, LevelsMode, LightPath,
     MAX_BLOOM_LEVELS, MAX_LIGHTS, MIN_RENDER_SCALE, MainDepth, Msaa, PostEffectSettings, PostVariants,
@@ -307,6 +307,10 @@ pub struct QualityTier {
     /// Desktop-High's.
     #[serde(default)]
     pub precipitation: PrecipitationSettings,
+    /// The light beams' slots of view (M6 V10, [`RenderSettings::beams`]). A table without it gets
+    /// Desktop-High's.
+    #[serde(default)]
+    pub beams: BeamSettings,
     /// The water surface's tier (M6 W3b, [`RenderSettings::water`]). A table without it gets the desktops'.
     #[serde(default)]
     pub water: WaterSettings,
@@ -376,6 +380,10 @@ pub struct QualityTier {
     /// without it keeps the authored exposure alone.
     #[serde(default)]
     pub adaptation: bool,
+    /// The shafts from the moon while the sun is down (M6 V10, [`RenderSettings::moon_shafts`]). A table without it
+    /// draws them from the sun alone.
+    #[serde(default)]
+    pub moon_shafts: bool,
     /// Which programs build in half precision (M6 P7, [`RenderSettings::half_precision`]): the edge upscale, the
     /// anime character's colour assembly, both or neither, on a device with `shader_f16` (elsewhere none). A table
     /// without it builds none, as every shipped tier does until the timed sitting reads the kill lines.
@@ -626,6 +634,7 @@ impl QualityTier {
             foliage: self.foliage,
             wind: self.wind,
             precipitation: self.precipitation,
+            beams: self.beams,
             water: self.water,
             foliage_field: self.foliage_field,
             terrain: self.terrain,
@@ -639,6 +648,7 @@ impl QualityTier {
             upscaler: self.upscaler,
             shafts: self.shafts,
             adaptation: self.adaptation,
+            moon_shafts: self.moon_shafts,
             view_culling: CullingMode::On,
             culling: self.culling,
             levels: LevelSettings { mode: LevelsMode::On, bias: self.lod_bias },
@@ -752,6 +762,9 @@ impl QualityTier {
             return invalid(field, problem);
         }
         if let Err((field, problem)) = self.precipitation.validate() {
+            return invalid(field, problem);
+        }
+        if let Err((field, problem)) = self.beams.validate() {
             return invalid(field, problem);
         }
         if let Err((field, problem)) = self.water.validate() {
@@ -2153,6 +2166,7 @@ mod tests {
                 distortion: DistortionResolution::Half,
                 shafts: true,
                 adaptation: true,
+                moon_shafts: true,
                 culling: tier.culling,
                 levels: LevelSettings { mode: LevelsMode::On, bias: tier.lod_bias },
                 precipitation: tier.precipitation,
@@ -2208,6 +2222,17 @@ mod tests {
         for id in [TierId::DesktopHigh, TierId::DesktopLow] {
             let settings = table.get(id).render_settings();
             assert!(settings.shafts && settings.reads_scene_prepass(), "{id}");
+        }
+        // Light beams (M6 V10): 8, 8, 4 and 2 a frame; the moon's shafts wherever there are shafts.
+        for (id, cap) in [
+            (TierId::DesktopHigh, 8),
+            (TierId::DesktopLow, 8),
+            (TierId::MobileHigh, 4),
+            (TierId::MobileLow, 2),
+        ] {
+            let settings = table.get(id).render_settings();
+            assert_eq!(settings.beams.cap, cap, "{id}");
+            assert_eq!(settings.moon_shafts, settings.shafts, "{id}");
         }
     }
 

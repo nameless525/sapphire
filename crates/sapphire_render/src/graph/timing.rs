@@ -10,6 +10,11 @@
 //!   for its render pass's `timestamp_writes` (or `compute_timestamp_writes` for a compute
 //!   pass), and passes that never do go untimed.
 //!
+//! A raw-encoder pass ([`PassBuilder::raw_encoder`](super::PassBuilder::raw_encoder), M6 W17a: MetalFX's
+//! scaler) is never timed: wgpu 30 takes no timestamp on an encoder used through its raw escape. Its time
+//! shows only inside the frame's [`GpuTimings::span`], between the passes timed around it, as the copy of
+//! F6's measurement arm does on Apple GPUs.
+//!
 //! Timestamps are resolved and copied into one of a few mapped-on-demand readback buffers, read
 //! a frame or two later when the GPU is done, without ever waiting on it. If every readback is
 //! still in flight, a frame simply isn't timed. Each frame's begin reads every readback whose map

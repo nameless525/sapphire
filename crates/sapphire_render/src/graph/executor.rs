@@ -196,7 +196,7 @@ impl GraphExecutor {
             accesses: &shape.accesses,
             queries,
         };
-        let mut command_buffers = if encoders <= 1 {
+        let recorded = if encoders <= 1 {
             vec![recorder.record(&mut jobs)]
         } else {
             sapphire_jobs::scope(|scope| {
@@ -219,6 +219,8 @@ impl GraphExecutor {
                 }
             })
         };
+        // Each encoder's command buffers, and a raw-encoder pass's own between them, in the passes' order.
+        let mut command_buffers: Vec<wgpu::CommandBuffer> = recorded.into_iter().flatten().collect();
         let timed = recorder.queries.is_some();
         self.stats = self.frame_stats(shape.passes.len(), command_buffers.len());
         if let Some(report) = &mut self.report {
@@ -268,8 +270,8 @@ impl GraphExecutor {
             job.command_buffer = index as u32;
             let pass = job.pass.name;
             tracing::debug!(target: LOG_TARGET, frame, pass, "pass: recording and submitting");
-            let buffer = recorder.record(std::slice::from_mut(job));
-            submitted = Some(gpu.queue().submit([buffer]));
+            let buffers = recorder.record(std::slice::from_mut(job));
+            submitted = Some(gpu.queue().submit(buffers));
             if let Err(error) = gpu.device().poll(wgpu::PollType::wait_indefinitely()) {
                 tracing::warn!(target: LOG_TARGET, frame, pass, %error, "pass: waiting for the GPU failed");
             }
@@ -402,11 +404,47 @@ struct Recorder<'a> {
 }
 
 impl Recorder<'_> {
-    /// Records `jobs` in order into a new encoder.
-    fn record(&self, jobs: &mut [Job<'_, '_>]) -> wgpu::CommandBuffer {
+    /// Records `jobs` in order into a new encoder, cut around each raw-encoder pass
+    /// ([`PassBuilder::raw_encoder`](super::PassBuilder::raw_encoder)), which records alone into an encoder of
+    /// its own: the command buffers, in the passes' order. Without such a pass that is one buffer.
+    fn record(&self, jobs: &mut [Job<'_, '_>]) -> Vec<wgpu::CommandBuffer> {
+        let mut buffers = Vec::with_capacity(1);
+        let mut start = 0;
+        loop {
+            let (end, raw) = next_run(start, jobs.len(), |index| jobs[index].pass.raw_encoder);
+            let run = &mut jobs[start..end];
+            buffers.push(if raw { self.record_raw(&mut run[0]) } else { self.record_run(run) });
+            if end == jobs.len() {
+                return buffers;
+            }
+            start = end;
+        }
+    }
+
+    /// Records a raw-encoder pass alone into a new encoder, with no debug group and no timestamp (wgpu 30 panics
+    /// on either once the pass has encoded through the raw escape): it goes untimed.
+    fn record_raw(&self, job: &mut Job<'_, '_>) -> wgpu::CommandBuffer {
+        let label = self.labels.then_some(job.pass.name);
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label });
+        if let Some(record) = job.record.take() {
+            profiling::scope!("graph pass", job.pass.name);
+            record(&mut PassContext {
+                encoder: &mut encoder,
+                textures: self.textures,
+                accesses: &self.accesses[job.pass.accesses.clone()],
+                timestamps: None,
+            });
+        }
+        job.timed = false;
+        encoder.finish()
+    }
+
+    /// Records `jobs`, none of them a raw-encoder pass, in order into a new encoder.
+    fn record_run(&self, jobs: &mut [Job<'_, '_>]) -> wgpu::CommandBuffer {
         let label = self.labels.then_some("frame graph");
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label });
         for job in jobs {
+            debug_assert!(!job.pass.raw_encoder, "a raw-encoder pass records alone");
             let Some(record) = job.record.take() else { continue };
             profiling::scope!("graph pass", job.pass.name);
             if self.labels {
@@ -439,9 +477,47 @@ impl Recorder<'_> {
     }
 }
 
+/// The run of an encoder's jobs that starts at `start`, of `len`, where `raw` says which are raw-encoder passes:
+/// where it ends, and whether it is one such pass alone. Every other run reaches the next such pass or the end,
+/// so a chunk without one records into one encoder, an empty chunk too, as it did before they existed.
+fn next_run(start: usize, len: usize, raw: impl Fn(usize) -> bool) -> (usize, bool) {
+    if start < len && raw(start) {
+        return (start + 1, true);
+    }
+    let end = (start + 1..len).find(|&index| raw(index)).unwrap_or(len);
+    (end.max(start), false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A raw-encoder pass records alone (M6 W17a), the passes around it in order, each side in one encoder.
+    #[test]
+    fn a_raw_encoder_pass_is_cut_out_alone_and_the_order_kept() {
+        let runs = |raw: &[bool]| {
+            let mut runs = Vec::new();
+            let mut start = 0;
+            loop {
+                let (end, alone) = next_run(start, raw.len(), |index| raw[index]);
+                runs.push((start..end, alone));
+                if end == raw.len() {
+                    return runs;
+                }
+                start = end;
+            }
+        };
+        assert_eq!(runs(&[false, false, false]), [(0..3, false)], "one encoder without one");
+        assert_eq!(runs(&[]), [(0..0, false)], "an empty chunk still has its encoder");
+        assert_eq!(
+            runs(&[false, false, true, false]),
+            [(0..2, false), (2..3, true), (3..4, false)],
+            "the passes before, the raw pass alone, the passes after"
+        );
+        assert_eq!(runs(&[true]), [(0..1, true)]);
+        assert_eq!(runs(&[true, true, false]), [(0..1, true), (1..2, true), (2..3, false)]);
+        assert_eq!(runs(&[false, true]), [(0..1, false), (1..2, true)]);
+    }
 
     /// A frame records into one encoder for each two passes, no more than the workers and the waiting thread
     /// and no more than its tier's most (M6 J3): six on a desktop's nine workers until a tier lowers it.

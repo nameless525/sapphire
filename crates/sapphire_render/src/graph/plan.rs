@@ -30,6 +30,8 @@ pub(super) struct PassNode {
     pub side_effect: bool,
     /// What recording it costs against a pass that draws nothing ([`super::PassBuilder::weight`]).
     pub weight: u32,
+    /// It records into an encoder of its own ([`super::PassBuilder::raw_encoder`]).
+    pub raw_encoder: bool,
 }
 
 /// How many of the next passes, of `weights`, go into the next of `runs` runs in order: about a
@@ -78,7 +80,13 @@ impl Shape {
 
     pub fn add_pass(&mut self, name: &'static str) -> usize {
         let start = self.accesses.len();
-        self.passes.push(PassNode { name, accesses: start..start, side_effect: false, weight: 1 });
+        self.passes.push(PassNode {
+            name,
+            accesses: start..start,
+            side_effect: false,
+            weight: 1,
+            raw_encoder: false,
+        });
         self.passes.len() - 1
     }
 

@@ -223,6 +223,17 @@ impl<'f> PassBuilder<'_, 'f> {
         self
     }
 
+    /// Records the pass into a `wgpu::CommandEncoder` of its own, with no debug group and no timestamp on it, for
+    /// work encoded below wgpu (M6 W17a: MetalFX's scaler, through `CommandEncoder::as_hal_mut`). wgpu 30 won't
+    /// mix its own encoding with raw encoding on one encoder: once the raw escape has run on it, any later wgpu
+    /// call on it panics. The executor cuts the encoder it would have shared around the pass, so command
+    /// buffers still submit in the passes' order, and nothing else is ever recorded on the pass's encoder. Its
+    /// GPU time shows only inside the frame's span ([`GpuTimings::span`]).
+    pub fn raw_encoder(self) -> Self {
+        self.graph.shape.passes[self.pass].raw_encoder = true;
+        self
+    }
+
     /// Sets the pass's recording. It runs at most once, possibly on a worker thread, and may
     /// use only the textures the pass declared.
     pub fn record(self, record: impl FnOnce(&mut PassContext<'_>) + Send + 'f) {

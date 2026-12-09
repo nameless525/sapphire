@@ -5644,6 +5644,27 @@
                        "--wet-characters", "off", "--aa", "msaa", "--shadows", "off", "--ao", "off", "--plain-post",
                        "--capture-frames", "8", "--capture-step", "2"],
             ),
+            // Characters in the cold (M6 Y7): the look-dev hero shot at golden hour in the tool's blizzard (`Freezing`),
+            // the character close in three-quarter view, a puff of breath beside her face, blown from her mouth along
+            // it and drifting on the wind, lit warm by the low sun against the pavilion, and the blizzard's snow on
+            // her hair's crown, settled in freezing air. The puff is a world effect spawned on her breathing period,
+            // which the presented frames' clock (32 frames 3 ticks apart, from tick 57) holds at the same phase every
+            // run. Her first breath falls in that window only because her entity's index staggers it there: a change
+            // to the look-dev's spawn order moves both scenes. Frost by the cold alone isn't pictured (no shipped state
+            // is cold and dry); the crown's snow is W9's dusting. Metal only.
+            (
+                name: "weather-cold-breath",
+                ticks: 150,
+                args: ["--lods", "off", "--look-dev", "hero", "--time-of-day", "18", "--tier", "desktop-high",
+                       "--ao", "off", "--capture-frames", "32", "--capture-step", "3", "--weather-state", "blizzard"],
+            ),
+            // The same on Mobile-Low, whose two nearest characters breathe. Metal only.
+            (
+                name: "weather-cold-breath-mobile-low",
+                ticks: 150,
+                args: ["--lods", "off", "--look-dev", "hero", "--time-of-day", "18", "--tier", "mobile-low",
+                       "--ao", "off", "--capture-frames", "32", "--capture-step", "3", "--weather-state", "blizzard"],
+            ),
         ],
     ),
 )

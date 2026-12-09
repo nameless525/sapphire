@@ -427,6 +427,34 @@ impl Default for WeatherEnvironment {
     }
 }
 
+/// The storm deck under a state (M6 Y4): a low lid of cloud the sky paints overhead, and the storm cells
+/// on the horizon that come with it. Its cover blends by the states' weights, so a transition into a storm
+/// grows the deck from nothing; its base, darkness and drift by the weights of the states that key one, as
+/// the wind does.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StormDeck {
+    /// How much of the sky the deck covers, 0 (none: nothing draws) to 1 (a lid from horizon to horizon).
+    pub cover: f32,
+    /// How high its base hangs over the camera, in metres: the lower, the larger and faster its shapes.
+    pub base: f32,
+    /// How dark its thick parts are, 0 (the clouds' shade tone) to 1 (black).
+    pub darkness: f32,
+    /// How fast it drifts, times the wind's strength along the wind (metres a second for each metre a
+    /// second of wind).
+    pub drift: f32,
+}
+
+impl StormDeck {
+    /// The deck the share of a blend that keys none of it reads as its own: nothing, with a storm's shape.
+    pub const NONE: Self = Self { cover: 0.0, base: 600.0, darkness: 0.0, drift: 0.0 };
+}
+
+impl Default for StormDeck {
+    fn default() -> Self {
+        Self::NONE
+    }
+}
+
 /// The weather-only half of a frame's weather state (M6 W8a, see the [module docs](self)): at most three
 /// states blended by their weights. Each group blends as its kind does:
 ///
@@ -435,6 +463,8 @@ impl Default for WeatherEnvironment {
 ///   [`WeatherEnvironment::default`], 0 for the rest);
 /// - precipitation as a layer for each live state's kind, each's density scaled by
 ///   its state's weight, so one kind thins as the other thickens; the same kind blends into one layer;
+/// - the storm deck's cover by the weights, a state without a deck weighing in as none, and its shape (base,
+///   darkness, drift) by the weights of the states that key one ([`StormDeck`], M6 Y4);
 /// - accumulation and the temperature switch with the dominant state (the heavier, the incoming at an
 ///   even split), never blending, so the integrator moves the shares at their own rates.
 ///
@@ -463,6 +493,8 @@ pub struct WeatherFrame {
     pub sea: f32,
     pub audio: WeatherAudio,
     pub environment: WeatherEnvironment,
+    /// The storm deck (M6 Y4): its cover by the weights, the rest by the weights of the states that key one.
+    pub deck: StormDeck,
 }
 
 impl WeatherFrame {

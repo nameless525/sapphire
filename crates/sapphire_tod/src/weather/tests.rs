@@ -199,6 +199,22 @@ fn a_bad_document_is_refused_by_its_field() {
             r#"states: [(name: "rain", look: Some((keys: [(time: 12.0, weather: Some((wetness: 1.0)))])))]"#,
             "states[0].look",
         ),
+        (
+            r#"states: [(name: "storm", sky: Some((cover: 1.2, base: 700.0, darkness: 0.5)))]"#,
+            "states[0].sky.cover",
+        ),
+        (
+            r#"states: [(name: "storm", sky: Some((cover: 1.0, base: 50.0, darkness: 0.5)))]"#,
+            "states[0].sky.base",
+        ),
+        (
+            r#"states: [(name: "storm", sky: Some((cover: 1.0, base: 700.0, darkness: -0.1)))]"#,
+            "states[0].sky.darkness",
+        ),
+        (
+            r#"states: [(name: "storm", sky: Some((cover: 1.0, base: 700.0, darkness: 0.5, drift: 9.0)))]"#,
+            "states[0].sky.drift",
+        ),
     ];
     for (text, field) in cases {
         let message = document(text).expect_err(field).to_string();
@@ -336,4 +352,43 @@ fn a_state_lets_fall_rain_and_snow_above_nothing() {
     .expect("a good document");
     let falls: Vec<bool> = document.states().iter().map(WeatherState::lets_fall).collect();
     assert_eq!(falls, [false, true, true, false, false, false]);
+}
+
+/// M6 Y4: the storm deck's cover grows by the incoming storm's weight from a sky without one, its shape staying
+/// the storm's; between two decks every value blends; a version 1 document reads as it was, with no deck.
+#[test]
+fn the_storm_deck_grows_in_by_the_blend() {
+    let document = document(
+        r#"states: [
+            (name: "clear"),
+            (name: "storm", sky: Some((cover: 1.0, base: 700.0, darkness: 0.6, drift: 1.5))),
+            (name: "squall", sky: Some((cover: 0.5, base: 1100.0, darkness: 0.2))),
+        ]"#,
+    )
+    .expect("a version 1 document");
+    assert_eq!(document.states()[2].sky.expect("set").drift, 1.0, "drift defaults to the wind's");
+    let storms: Vec<bool> = document.states().iter().map(WeatherState::storms).collect();
+    assert_eq!(storms, [false, true, true]);
+    let deck = |from: usize, to: usize, weight: f32| {
+        document.frame(WeatherBlend { from: Some(from), to, weight }).deck
+    };
+    assert_eq!(deck(0, 0, 1.0), StormDeck::NONE, "no state keys a deck");
+    let near = |a: f32, b: f32| (a - b).abs() <= 1e-4 * b.abs().max(1.0);
+    let mut last = 0.0;
+    for step in 0..=10 {
+        let weight = step as f32 / 10.0;
+        let grown = deck(0, 1, weight);
+        assert!(near(grown.cover, weight) && grown.cover >= last, "{grown:?} at {weight}");
+        last = grown.cover;
+        if weight > 0.0 {
+            let shape = near(grown.base, 700.0) && near(grown.darkness, 0.6) && near(grown.drift, 1.5);
+            assert!(shape, "the storm's own shape: {grown:?}");
+        }
+    }
+    let between = deck(1, 2, 0.25);
+    assert!(near(between.cover, 0.875) && near(between.base, 800.0), "{between:?}");
+    assert!(near(between.darkness, 0.5) && near(between.drift, 1.375), "{between:?}");
+    let text = document.to_ron().expect("writes");
+    assert!(text.contains("version: 2"), "{text}");
+    assert_eq!(WeatherDocument::from_ron(&text).expect("reads back"), document);
 }

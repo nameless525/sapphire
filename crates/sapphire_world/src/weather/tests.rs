@@ -955,3 +955,45 @@ fn a_plan_may_precipitate_by_its_states_an_override_and_the_tool() {
     system.set_tool(Some(WeatherBlend::settled(clear))).expect("a state");
     assert!(!system.tool_falls() && !system.may_precipitate());
 }
+
+/// The storm deck (M6 Y4) follows the blend: stepped at 20 Hz through the shipped clear-to-storm change (90 s),
+/// its cover is the storm's weight at every tick, rising without a step back, its shape the storm's throughout;
+/// only the storm keys one; and it may draw by a plan's state, an override's, a cutscene's or the tool's, as the
+/// lightning may strike.
+#[test]
+fn the_storm_deck_follows_the_blend_through_a_transition() {
+    let document = default_weather();
+    let (clear, storm) = (index(&document, "clear"), index(&document, "storm"));
+    let decked: Vec<&str> =
+        document.states().iter().filter(|state| state.storms()).map(|state| state.name.as_str()).collect();
+    assert_eq!(decked, ["storm"]);
+    let shape = document.states()[storm].sky.expect("the storm keys a deck");
+    let mut system = WeatherSystem::new(Arc::clone(&document), Some(WeatherPlan::always(clear)));
+    assert!(!system.may_storm() && !system.override_storms() && !system.tool_storms(), "clear skies");
+    let at = |tick: u32| WeatherClock { hours: 14.0, ..clock(1_000.0 + f64::from(tick) / 20.0, 86_400.0) };
+    system.resolve(at(0), Vec3::ZERO, None);
+    assert_eq!(system.frame().deck.cover, 0.0);
+    system.set_override(Some(WeatherOverride { state: storm, seconds: None })).expect("a state");
+    assert!(system.override_storms() && system.may_storm(), "a story flag's storm");
+    let mut last = 0.0;
+    for tick in 0..=20 * 95 {
+        system.resolve(at(tick), Vec3::ZERO, None);
+        let blend = system.blend().expect("live");
+        let deck = system.frame().deck;
+        assert_eq!(deck.cover, blend.weight * shape.cover, "tick {tick}: {deck:?} under {blend:?}");
+        assert!(deck.cover >= last, "tick {tick}: the deck never thins on the way in");
+        last = deck.cover;
+        if deck.cover > 0.0 {
+            assert!((deck.base - shape.base).abs() < 1e-3 && (deck.darkness - shape.darkness).abs() < 1e-6);
+        }
+    }
+    assert_eq!(last, shape.cover, "settled: the whole lid");
+    system.set_override(None).expect("none");
+    system.resolve(at(0), Vec3::ZERO, Some(("storm", 0.5)));
+    assert!(system.may_storm(), "a stormy shot");
+    system.resolve(at(0), Vec3::ZERO, None);
+    assert!(!system.may_storm(), "the shot over");
+    system.set_tool(Some(WeatherBlend { from: Some(storm), to: clear, weight: 0.5 })).expect("states");
+    assert!(system.tool_storms() && system.may_storm(), "the blend's from side storms");
+    assert!(WeatherPlan::always(storm).may_storm(&document), "a plan's state");
+}

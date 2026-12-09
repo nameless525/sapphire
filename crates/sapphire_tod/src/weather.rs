@@ -9,8 +9,8 @@
 //!   day like any partial day, before atmosphere volumes ([`WeatherDocument::apply_looks`]). It may
 //!   not key `weather` (the wet shares): those accumulate toward the state's `accumulation`.
 //! - **The weather's own groups**, each optional: `precipitation`, `wind` (over the zone's),
-//!   `lightning` (a rate), `accumulation` (targets and rises), `temperature`, `sea`, `audio` and
-//!   `environment` (V's groups). They resolve into `sapphire_look`'s [`WeatherFrame`]
+//!   `lightning` (a rate), `accumulation` (targets and rises), `temperature`, `sea`, `audio`,
+//!   `environment` (V's groups) and `sky` (the storm deck, M6 Y4). They resolve into `sapphire_look`'s [`WeatherFrame`]
 //!   ([`WeatherDocument::frame`]).
 //!
 //! At most two states are live at once, as a [`WeatherBlend`]: the outgoing one and the incoming one
@@ -23,7 +23,7 @@
 //! ```ron
 //! (
 //!     type: "sapphire::world::WeatherDocument",
-//!     version: 1,
+//!     version: 2,
 //!     data: (
 //!         states: [
 //!             (name: "clear"),
@@ -42,10 +42,10 @@
 
 use bevy_reflect::Reflect;
 use sapphire_look::{
-    Accumulation, Precipitation, PrecipitationKind, ShareTarget, Temperature, WeatherAudio,
+    Accumulation, Precipitation, PrecipitationKind, ShareTarget, StormDeck, Temperature, WeatherAudio,
     WeatherEnvironment, WeatherFrame, WeatherWind,
 };
-use sapphire_reflect::Versioned;
+use sapphire_reflect::{Decoder, VersionError, Versioned};
 use sapphire_serialize::DocumentError;
 use serde::{Deserialize, Serialize};
 
@@ -67,6 +67,10 @@ pub const MAX_LIGHTNING: f32 = 60.0;
 pub const MAX_RISE: f32 = 86_400.0;
 /// The most a state may thicken the fog volumes.
 pub const MAX_FOG_DENSITY: f32 = 16.0;
+/// The lowest and highest a storm deck's base may hang over the camera, in metres.
+pub const DECK_BASE: (f32, f32) = (100.0, 5_000.0);
+/// The most a storm deck's drift may be, times the wind's strength.
+pub const MAX_DECK_DRIFT: f32 = 8.0;
 /// The most slots a schedule's day may hold, and choices a slot.
 pub const MAX_SLOTS: usize = 48;
 /// See [`MAX_SLOTS`].
@@ -101,7 +105,16 @@ pub struct WeatherDocument {
 }
 
 impl Versioned for WeatherDocument {
-    const VERSION: u32 = 1;
+    /// 1: M6 W8a. 2: M6 Y4's `sky` group, which a state without leaves out, so a version 1 document decodes as it
+    /// is.
+    const VERSION: u32 = 2;
+
+    fn upgrade<D: Decoder>(version: u32, data: D) -> Result<Self, VersionError<D::Error>> {
+        match version {
+            1 => data.decode().map_err(VersionError::Decode),
+            found => Err(VersionError::TooOld { found, oldest: 1 }),
+        }
+    }
 }
 
 /// A document as written, before [`WeatherDocument::new`] checks it.
@@ -148,6 +161,9 @@ pub struct WeatherState {
     pub audio: Option<WeatherAudioKey>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub environment: Option<WeatherEnvironmentKey>,
+    /// The storm deck (M6 Y4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sky: Option<SkyKey>,
 }
 
 /// What falls ([`PrecipitationKind`]), as documents spell it.
@@ -347,6 +363,28 @@ impl Default for WeatherEnvironmentKey {
 impl From<WeatherEnvironmentKey> for WeatherEnvironment {
     fn from(key: WeatherEnvironmentKey) -> Self {
         Self { frost: key.frost, rings: key.rings, aurora: key.aurora, fog_density: key.fog_density }
+    }
+}
+
+/// A state's storm deck ([`StormDeck`], M6 Y4): a low lid of cloud and the storm cells on the horizon.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Reflect)]
+#[type_path = "sapphire::world"]
+#[serde(deny_unknown_fields)]
+pub struct SkyKey {
+    /// 0 to 1: how much of the sky it covers.
+    pub cover: f32,
+    /// Metres over the camera, [`DECK_BASE`]'s range.
+    pub base: f32,
+    /// 0 to 1: how dark its thick parts are.
+    pub darkness: f32,
+    /// Times the wind's strength, up to [`MAX_DECK_DRIFT`].
+    #[serde(default = "one")]
+    pub drift: f32,
+}
+
+impl From<SkyKey> for StormDeck {
+    fn from(key: SkyKey) -> Self {
+        Self { cover: key.cover, base: key.base, darkness: key.darkness, drift: key.drift }
     }
 }
 
@@ -596,6 +634,8 @@ impl WeatherDocument {
         let mut frame = WeatherFrame::default();
         let mut wind = WeatherWind { strength: 0.0, gustiness: 0.0, turbulence: 0.0 };
         let mut environment = WeatherEnvironment { fog_density: 0.0, ..WeatherEnvironment::default() };
+        let mut deck = StormDeck { base: 0.0, ..StormDeck::NONE };
+        let mut deck_share = 0.0;
         let mut layers = 0;
         let mut total = 0.0;
         for (index, weight) in live {
@@ -619,6 +659,13 @@ impl WeatherDocument {
             environment.rings += keyed.rings * weight;
             environment.aurora += keyed.aurora * weight;
             environment.fog_density += keyed.fog_density * weight;
+            if let Some(key) = state.sky {
+                deck.cover += key.cover * weight;
+                deck.base += key.base * weight;
+                deck.darkness += key.darkness * weight;
+                deck.drift += key.drift * weight;
+                deck_share += weight;
+            }
             if let Some(key) = state.precipitation {
                 let falling = Precipitation { density: key.density * weight, ..key.into() };
                 let same = frame.precipitation[..layers]
@@ -651,6 +698,15 @@ impl WeatherDocument {
                 turbulence: wind.turbulence / share,
             };
         }
+        if deck_share > 0.0 {
+            // The cover as the weights have it, so the deck grows in; its shape from the states that key one.
+            frame.deck = StormDeck {
+                cover: deck.cover,
+                base: deck.base / deck_share,
+                darkness: deck.darkness / deck_share,
+                drift: deck.drift / deck_share,
+            };
+        }
         if frame.live > 0 {
             // What no state weighs is the day's: the environment's neutral values.
             let neutral = WeatherEnvironment::default();
@@ -673,6 +729,12 @@ impl WeatherState {
         self.precipitation.is_some_and(|key| {
             matches!(key.kind, PrecipitationKindKey::Rain | PrecipitationKindKey::Snow) && key.density > 0.0
         })
+    }
+
+    /// Whether it draws a storm deck (M6 Y4), at any cover: what a stage declares the sky's storm variant by.
+    #[must_use]
+    pub fn storms(&self) -> bool {
+        self.sky.is_some_and(|key| key.cover > 0.0)
     }
 
     /// Checks every value the state sets is in range. Returns the field and what's wrong.
@@ -729,6 +791,12 @@ impl WeatherState {
             }
             range(environment.fog_density, 0.0, MAX_FOG_DENSITY)
                 .map_err(|problem| (field("environment.fog_density"), problem))?;
+        }
+        if let Some(sky) = self.sky {
+            share(sky.cover).map_err(|problem| (field("sky.cover"), problem))?;
+            range(sky.base, DECK_BASE.0, DECK_BASE.1).map_err(|problem| (field("sky.base"), problem))?;
+            share(sky.darkness).map_err(|problem| (field("sky.darkness"), problem))?;
+            range(sky.drift, 0.0, MAX_DECK_DRIFT).map_err(|problem| (field("sky.drift"), problem))?;
         }
         Ok(())
     }

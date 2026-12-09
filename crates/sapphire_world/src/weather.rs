@@ -209,11 +209,22 @@ impl WeatherPlan {
     pub fn may_precipitate(&self, document: &WeatherDocument) -> bool {
         self.states().any(|state| falls(document, Some(state)))
     }
+
+    /// Whether any state the plan may show draws a storm deck (M6 Y4, [`WeatherState::storms`]): what a stage
+    /// declares the sky's storm variants by.
+    pub fn may_storm(&self, document: &WeatherDocument) -> bool {
+        self.states().any(|state| storms(document, state))
+    }
 }
 
 /// Whether `state` of `document` lets rain or snow fall (M6 W6, [`WeatherState::lets_fall`]).
 pub fn falls(document: &WeatherDocument, state: Option<usize>) -> bool {
     state.and_then(|state| document.states().get(state)).is_some_and(WeatherState::lets_fall)
+}
+
+/// Whether `state` of `document` draws a storm deck (M6 Y4, [`WeatherState::storms`]).
+pub fn storms(document: &WeatherDocument, state: usize) -> bool {
+    document.states().get(state).is_some_and(WeatherState::storms)
 }
 
 /// What the shares move toward under `state` of `document` (none: dry), and at what temperature.
@@ -416,6 +427,11 @@ impl WeatherSetup {
     /// Whether a state its plan may show lets rain or snow fall (M6 W6, [`WeatherPlan::may_precipitate`]).
     pub fn may_precipitate(&self) -> bool {
         self.plan.may_precipitate(&self.document)
+    }
+
+    /// Whether a state its plan may show draws a storm deck (M6 Y4, [`WeatherPlan::may_storm`]).
+    pub fn may_storm(&self) -> bool {
+        self.plan.may_storm(&self.document)
     }
 }
 
@@ -794,6 +810,29 @@ impl WeatherSystem {
                 .tool
                 .as_ref()
                 .is_some_and(|(blend, ..)| blend.from.into_iter().chain([blend.to]).any(strikes))
+    }
+
+    /// Whether a storm deck may draw here (M6 Y4): a state the plan may show, the override's, the tool's or the
+    /// last resolve's cutscene's (from the shot's first frame) keys one, as [`Self::may_strike`] asks of the
+    /// lightning. What a stage declares the sky's storm variants by.
+    pub fn may_storm(&self) -> bool {
+        let storms = |state: usize| storms(&self.document, state);
+        self.plan.as_ref().is_some_and(|plan| plan.states().any(storms))
+            || self.override_storms()
+            || self.shot.is_some_and(|(state, _)| storms(state))
+            || self.tool_storms()
+    }
+
+    /// Whether the override's state draws a storm deck (M6 Y4), as [`Self::override_falls`].
+    pub fn override_storms(&self) -> bool {
+        self.request.as_ref().is_some_and(|(request, _)| storms(&self.document, request.state))
+    }
+
+    /// Whether either state of the tool's blend draws a storm deck (M6 Y4), as [`Self::tool_falls`].
+    pub fn tool_storms(&self) -> bool {
+        self.tool().is_some_and(|blend| {
+            blend.from.is_some_and(|state| storms(&self.document, state)) || storms(&self.document, blend.to)
+        })
     }
 
     /// Whether the override's state wets (M6 Y2): a new plan keeps it by its name ([`Self::set_plan`]), so

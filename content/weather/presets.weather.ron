@@ -8,7 +8,9 @@
 // - The rest is the weather frame's: precipitation (density, size and speed against the kind's
 //   own), wind over the zone's (strength as a multiple), lightning a minute, the five wet shares'
 //   targets and the seconds each takes to rise to its target, temperature, the sea's share, the
-//   audio parameters and the environment's groups (frost, rings, aurora, fog density). The shares'
+//   audio parameters, the environment's groups (frost, rings, aurora, fog density) and the storm's
+//   sky (M6 Y4: its deck's cover, base over the camera in metres, darkness and drift with the wind,
+//   which the sky paints as a low lid of cloud with storm cells on the horizon). The shares'
 //   targets, rises and temperature drive the accumulated shares (M6 Y2); a share above its target
 //   dries at its own rate, so a target of 0's rise is never read. The rest are data only until the
 //   packages reading them land (N's precipitation, U's audio, V's environment).
@@ -16,7 +18,7 @@
 // - Every number is a starting point for art direction, not a measurement.
 (
     type: "sapphire::world::WeatherDocument",
-    version: 1,
+    version: 2,
     data: (
         states: [
             (
@@ -304,6 +306,7 @@
                 temperature: Mild,
                 sea: 1.0,
                 audio: (precipitation: 1.0, wind: 0.9, thunder: 1.0),
+                sky: (cover: 1.0, base: 650.0, darkness: 0.55, drift: 1.2),
             ),
             (
                 // Soft snowfall: a pale, cool sky, snow settling over a quarter of an hour.

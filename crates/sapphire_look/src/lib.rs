@@ -19,7 +19,9 @@
 //!   for a frame ([`CharacterLighting`], [`CharacterGi`], [`CharacterShade`], [`CameraRim`]).
 //! - **The sky** ([`sky`]): its gradient and the layers drawn over it ([`SkyGradient`],
 //!   [`SkyLayers`], [`SkyDisc`], [`Nebula`], [`CloudLight`]), and its light as the probe grid
-//!   takes it ([`sky::sky_radiance`]).
+//!   takes it ([`sky::sky_radiance`]); the storm's sky ([`storm`], M6 Y4): the weather's storm deck
+//!   resolved for the camera, the storm cells on the horizon and the flashes lighting them
+//!   ([`StormSky`]).
 //! - **Fog** ([`fog`]): its layers ([`Fog`]) and the CPU reference of the shaders' fog over a view
 //!   ray ([`Fog::ray`]), with the constants the shaders share.
 //! - **Post-processing's input** ([`post`]): exposure, bloom, the tone curve and grades, the
@@ -61,6 +63,7 @@ pub mod fog;
 pub mod light;
 pub mod post;
 pub mod sky;
+pub mod storm;
 pub mod ui;
 pub mod vfx;
 pub mod water;
@@ -80,6 +83,7 @@ pub use post::{
     MIN_FOCUS_GROWTH, PostEffects, PostParams, RadialBlur, SpeedLines, ToneCurve, Vignette,
 };
 pub use sky::{CloudLight, Nebula, SkyDisc, SkyGradient, SkyLayers};
+pub use storm::{MAX_STORM_CELLS, StormCell, StormSky};
 pub use ui::{
     UI_COVERAGE, UI_FIELD, UI_MULTI_FIELD, UI_PICTURE, UiAtlas, UiDrawList, UiFieldFormat, UiGlyphStats,
     UiInsetRun, UiMask, UiPageBands, UiPageState, UiPageUpload, UiQuad, UiRun, UiSource, UiTreeStats,
@@ -102,6 +106,6 @@ pub use vfx::{
 };
 pub use weather::{
     Accumulation, DRYING, Drying, Precipitation, PrecipitationKind, Rainbow, SNOW_COVERS, ShareTarget,
-    Temperature, Weather, WeatherAudio, WeatherEnvironment, WeatherFrame, WeatherWind,
+    StormDeck, Temperature, Weather, WeatherAudio, WeatherEnvironment, WeatherFrame, WeatherWind,
 };
 pub use wind::{ResolvedWind, Wind, WindField, WindState, WindVolume, WindVolumeState};

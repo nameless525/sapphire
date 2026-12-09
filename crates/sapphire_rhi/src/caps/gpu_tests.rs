@@ -307,3 +307,147 @@ fn metal_fx_runs_where_the_device_reports_it_and_answers_unsupported_elsewhere()
     device.poll(wgpu::PollType::wait_indefinitely()).expect("the GPU finishes");
     assert!(pollster::block_on(scope.pop()).is_none(), "{on}");
 }
+
+/// MetalFX's spatial scaler (M6 W17b): where the device reports it, it is made as the renderer makes it, from post's
+/// display-encoded frame in the target's sRGB format into a texture of the same format that the sharpen samples;
+/// it refuses an output it can't render into, and upscales a flat frame to the same flat frame to within a code,
+/// the sRGB textures read and written through plain views (Perceptual mode works on the encoded values). Anywhere
+/// else making one answers `Unsupported`. Run with `cargo test -p sapphire_rhi -- --ignored`.
+#[test]
+#[ignore = "needs a GPU"]
+fn metal_fx_spatial_upscales_a_display_frame_where_the_device_reports_it() {
+    use crate::metal_fx::{MetalFxError, ScalerTexture, SpatialScaler, SpatialScalerDesc};
+
+    let instance = GpuInstance::new(&GpuInstanceDesc::default()).expect("instance");
+    let gpu = GpuContext::new(&instance, &GpuContextDesc::default(), None).expect("device");
+    let caps = gpu.caps();
+    let on = format!("{} ({})", caps.adapter.name, caps.adapter.backend);
+    let device = gpu.device();
+    let sampled = TextureUsages::TEXTURE_BINDING | TextureUsages::RENDER_ATTACHMENT;
+    let texture = |format, usage| ScalerTexture { format, usage };
+    let desc = SpatialScalerDesc {
+        input_size: (96, 64),
+        output_size: (192, 128),
+        color: texture(TextureFormat::Rgba8UnormSrgb, sampled),
+        output: texture(TextureFormat::Rgba8UnormSrgb, sampled | TextureUsages::COPY_SRC),
+    };
+    let scaler = SpatialScaler::new(device, &desc);
+    if !caps.metal_fx.spatial {
+        assert_eq!(scaler.err(), Some(MetalFxError::Unsupported), "{on}");
+        return;
+    }
+    let mut scaler = scaler.expect("a scaler where the device reports one");
+    eprintln!("MetalFX spatial on {on}: made in {:?}, {} bytes", scaler.cost().creation, scaler.cost().bytes);
+    // MetalFX renders into its output (it asks for a render target and a shader read, no shader write): a sampled
+    // output alone is refused at creation, never a GPU fault.
+    let unrenderable = SpatialScalerDesc {
+        output: texture(TextureFormat::Rgba8UnormSrgb, TextureUsages::TEXTURE_BINDING),
+        ..desc
+    };
+    assert!(
+        matches!(
+            SpatialScaler::new(device, &unrenderable),
+            Err(MetalFxError::Usage { texture: "output", .. })
+        ),
+        "{on}"
+    );
+    // A phone's swapchain's order, and the edge upscale's own format, are made too.
+    for (color, output) in [
+        (TextureFormat::Bgra8UnormSrgb, TextureFormat::Bgra8UnormSrgb),
+        (TextureFormat::Rgba8UnormSrgb, TextureFormat::Rgb10a2Unorm),
+    ] {
+        let other =
+            SpatialScalerDesc { color: texture(color, sampled), output: texture(output, sampled), ..desc };
+        SpatialScaler::new(device, &other).unwrap_or_else(|error| panic!("{color:?} to {output:?}: {error}"));
+    }
+    let make = |given: ScalerTexture, (width, height): (u32, u32)| {
+        device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: given.format,
+            usage: given.usage,
+            view_formats: &[],
+        })
+    };
+    let color = make(desc.color, desc.input_size);
+    let output = make(desc.output, desc.output_size);
+    let (width, height) = desc.output_size;
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: u64::from(width * height * 4),
+        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let mut encoder = device.create_command_encoder(&Default::default());
+    assert_eq!(
+        scaler.encode(&mut encoder, &output, &output),
+        Err(MetalFxError::Mismatch { texture: "color" })
+    );
+    // Flat sRGB greys, dark to bright: each one's encoded value comes out, to within a code (Perceptual mode
+    // isn't exact to the code on every level: an M5 Max moves some by one).
+    let mut worst = 0.0_f64;
+    for grey in [0.002_f64, 0.05, 0.2, 0.5, 0.8, 0.97] {
+        let encoded = (255.0
+            * if grey <= 0.003_130_8 { 12.92 * grey } else { 1.055 * grey.powf(1.0 / 2.4) - 0.055 })
+        .round();
+        for (texture, value) in [(&color, grey), (&output, 0.0)] {
+            let view = texture.create_view(&Default::default());
+            encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: None,
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color { r: value, g: value, b: value, a: 1.0 }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+        }
+        gpu.queue().submit([encoder.finish()]);
+        // The scaler's own encoder, as the frame graph's raw-encoder pass gives it.
+        let mut raw = device.create_command_encoder(&Default::default());
+        scaler.encode(&mut raw, &color, &output).expect("encodes");
+        gpu.queue().submit([raw.finish()]);
+        encoder = device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            output.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(width * 4),
+                    rows_per_image: Some(height),
+                },
+            },
+            output.size(),
+        );
+        gpu.queue().submit([std::mem::replace(
+            &mut encoder,
+            device.create_command_encoder(&Default::default()),
+        )
+        .finish()]);
+        buffer.map_async(wgpu::MapMode::Read, .., |result| result.expect("map"));
+        device.poll(wgpu::PollType::wait_indefinitely()).expect("the GPU finishes");
+        let off = {
+            let bytes = buffer.get_mapped_range(..).expect("mapped");
+            bytes
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|pixel| (f64::from(pixel[0]) - encoded).abs())
+                .fold(0.0, f64::max)
+        };
+        buffer.unmap();
+        eprintln!("a flat {encoded} upscales {off} codes off at most");
+        worst = worst.max(off);
+    }
+    assert!(pollster::block_on(scope.pop()).is_none(), "{on}");
+    assert!(worst <= 1.0, "{on}: a flat frame came out {worst} codes off");
+}

@@ -1,7 +1,8 @@
-//! MetalFX, the Metal backend's own upscalers (M6 W17a; spec §5.12 "Anti-aliasing and upscaling").
+//! MetalFX, the Metal backend's own upscalers (M6 W17a and W17b; spec §5.12 "Anti-aliasing and upscaling").
 //!
-//! [`TemporalScaler`] wraps MetalFX's temporal scaler, which the renderer runs in temporal AA's resolve's
-//! place on Apple's desktops; [`SpatialScaler`] is its spatial scaler's place, which W17b's spike fills.
+//! [`TemporalScaler`] wraps MetalFX's temporal scaler, which the renderer can run in temporal AA's resolve's
+//! place on Apple's desktops; [`SpatialScaler`] its spatial scaler, which the renderer can run in the phones'
+//! edge upscale's place (W17b's spike). Both are dev arms the timed sitting prices.
 //! The types exist on every target: off Apple's devices, on another backend and on the iOS Simulator
 //! (which has no MetalFX framework) `new` answers [`MetalFxError::Unsupported`], and
 //! [`GpuCaps::metal_fx`](crate::GpuCaps::metal_fx) says so before anything asks.
@@ -46,7 +47,7 @@ pub struct MetalFxSupport {
     /// The temporal scaler, with the reactive mask the renderer needs (macOS 14.4 and iOS 17.4, above the
     /// engine's floors of 14.0 and 17.0; asked of the descriptor with `respondsToSelector:`).
     pub temporal: bool,
-    /// The spatial scaler (W17b's spike).
+    /// The spatial scaler (M6 W17b's spike).
     pub spatial: bool,
 }
 
@@ -186,13 +187,7 @@ impl TemporalScaler {
             ("output", frame.output, desc.output, desc.output_size),
         ];
         for (texture, given, expected, size) in inputs {
-            let matches = (given.width(), given.height()) == size
-                && given.format() == expected.format
-                && given.usage().contains(expected.usage)
-                && given.sample_count() == 1;
-            if !matches {
-                return Err(MetalFxError::Mismatch { texture });
-            }
+            check_frame(texture, given, expected, size)?;
         }
         if frame.exposure.format() != EXPOSURE_FORMAT
             || (frame.exposure.width(), frame.exposure.height()) != (1, 1)
@@ -216,22 +211,101 @@ impl TemporalScaler {
 /// The exposure texture's format, 1 × 1 ([`TemporalScalerFrame::exposure`]).
 pub const EXPOSURE_FORMAT: TextureFormat = TextureFormat::R16Float;
 
-/// MetalFX's spatial scaler: W17b's spike fills it. Today it is never made.
+/// What a [`SpatialScaler`] is made for: the input at its size, the output at its; a new size is a new scaler.
+///
+/// The scaler works in MetalFX's Perceptual mode, on values encoded for display ("a perceptual color space
+/// (sRGB)", says its header), which is what the engine's post writes. An sRGB format is told to MetalFX as its
+/// plain twin, and its texture handed over through a plain view of the same bytes, so the scaler works on the
+/// encoded values the mode asks for, never on the linear light an sRGB read decodes them to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SpatialScalerDesc {
+    pub input_size: (u32, u32),
+    pub output_size: (u32, u32),
+    /// The display-encoded frame to upscale.
+    pub color: ScalerTexture,
+    pub output: ScalerTexture,
+}
+
+/// MetalFX's spatial scaler (M6 W17b's spike; see the module docs). On every target; made only where
+/// [`MetalFxSupport::spatial`] is.
 #[derive(Debug)]
 pub struct SpatialScaler {
-    _private: (),
+    desc: SpatialScalerDesc,
+    cost: ScalerCost,
+    #[cfg(all(target_vendor = "apple", not(target_abi = "sim")))]
+    raw: apple::RawSpatialScaler,
 }
 
 impl SpatialScaler {
-    /// Not built yet (W17b).
+    /// A scaler for `desc` on `device`, in Perceptual mode ([`SpatialScalerDesc`]).
     ///
     /// # Errors
     ///
-    /// Always [`MetalFxError::Unsupported`] until W17b.
-    pub fn new(device: &wgpu::Device) -> Result<Self, MetalFxError> {
-        let _ = device;
-        Err(MetalFxError::Unsupported)
+    /// [`MetalFxError::Unsupported`] where MetalFX doesn't run; a format, usage or creation error where
+    /// MetalFX refuses `desc`.
+    pub fn new(device: &wgpu::Device, desc: &SpatialScalerDesc) -> Result<Self, MetalFxError> {
+        #[cfg(all(target_vendor = "apple", not(target_abi = "sim")))]
+        {
+            let (raw, cost) = apple::RawSpatialScaler::new(device, desc)?;
+            Ok(Self { desc: *desc, cost, raw })
+        }
+        #[cfg(not(all(target_vendor = "apple", not(target_abi = "sim"))))]
+        {
+            let _ = (device, desc);
+            Err(MetalFxError::Unsupported)
+        }
     }
+
+    /// What it was made for.
+    pub fn desc(&self) -> &SpatialScalerDesc {
+        &self.desc
+    }
+
+    /// What making it cost.
+    pub fn cost(&self) -> ScalerCost {
+        self.cost
+    }
+
+    /// Encodes the upscale of `color` into `output` into `encoder`, which must be a fresh encoder of its own, as
+    /// [`TemporalScaler::encode`]'s is: after this call it is raw.
+    ///
+    /// # Errors
+    ///
+    /// [`MetalFxError::Mismatch`] if a texture isn't the size, format or usage the scaler was made for;
+    /// nothing is encoded then.
+    pub fn encode(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        color: &wgpu::Texture,
+        output: &wgpu::Texture,
+    ) -> Result<(), MetalFxError> {
+        let desc = &self.desc;
+        check_frame("color", color, desc.color, desc.input_size)?;
+        check_frame("output", output, desc.output, desc.output_size)?;
+        #[cfg(all(target_vendor = "apple", not(target_abi = "sim")))]
+        {
+            self.raw.encode(encoder, color, output)
+        }
+        #[cfg(not(all(target_vendor = "apple", not(target_abi = "sim"))))]
+        {
+            let _ = encoder;
+            Err(MetalFxError::Unsupported)
+        }
+    }
+}
+
+/// Checks that a frame's texture is the one its scaler was made for: its size, format and usages, single-sampled.
+fn check_frame(
+    texture: &'static str,
+    given: &wgpu::Texture,
+    expected: ScalerTexture,
+    size: (u32, u32),
+) -> Result<(), MetalFxError> {
+    let matches = (given.width(), given.height()) == size
+        && given.format() == expected.format
+        && given.usage().contains(expected.usage)
+        && given.sample_count() == 1;
+    if matches { Ok(()) } else { Err(MetalFxError::Mismatch { texture }) }
 }
 
 /// What `adapter` runs of MetalFX.

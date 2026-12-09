@@ -92,20 +92,36 @@ impl Quadtree {
         // A root reaches `patch × 2^top` samples; the terrain's last sample must lie within the roots.
         let root = settings.patch << top;
         let roots = samples.map(|samples| (samples - 1).div_ceil(root).max(1));
+        let spans = (0..=top)
+            .map(|level| vec![EMPTY; ((roots[0] * roots[1]) as usize) << (2 * (top - level))])
+            .collect();
+        let mut tree = Self { shape, settings, roots, spans };
+        tree.refresh([0, 0], samples.map(|samples| samples - 1), tile);
+        Ok(tree)
+    }
+
+    /// Works out again the spans of every node whose samples meet samples `from` to `to` (both included, from the
+    /// terrain's corner), from the tiles as `tile` gives them now: what an edit of a tile's heights changes (M6 W14b),
+    /// its leaves read again and their parents met again, level by level.
+    pub fn refresh<'a>(&mut self, from: [u32; 2], to: [u32; 2], tile: impl Fn([u32; 2]) -> &'a [u16]) {
+        let (shape, patch, top) = (self.shape, self.settings.patch, self.top());
+        let (side, samples) = (shape.side(), shape.samples());
         let height = |sample: [u32; 2]| {
             let (cell, local) = shape.locate(sample);
             tile(cell)[(local[1] * side + local[0]) as usize]
         };
-        let leaves = roots.map(|roots| roots << top);
-        let mut finest = vec![EMPTY; (leaves[0] * leaves[1]) as usize];
-        for nz in 0..leaves[1] {
-            for nx in 0..leaves[0] {
-                // A node's samples are its closed square's: its +X and +Z edges are its neighbours' too.
-                let start = [nx, nz].map(|n| n * settings.patch);
+        let leaves = self.roots.map(|roots| roots << top);
+        // A leaf's samples are its closed square's: its +X and +Z edges are its neighbours' too, so a sample on a
+        // leaf's edge is in two of them.
+        let first = [0, 1].map(|axis| from[axis].saturating_sub(patch).div_ceil(patch));
+        let last = [0, 1].map(|axis| (to[axis] / patch).min(leaves[axis] - 1));
+        for nz in first[1]..=last[1] {
+            for nx in first[0]..=last[0] {
+                let start = [nx, nz].map(|n| n * patch);
                 if start[0] >= samples[0] || start[1] >= samples[1] {
                     continue;
                 }
-                let end = [0, 1].map(|axis| (start[axis] + settings.patch).min(samples[axis] - 1));
+                let end = [0, 1].map(|axis| (start[axis] + patch).min(samples[axis] - 1));
                 let mut span = EMPTY;
                 for j in start[1]..=end[1] {
                     for i in start[0]..=end[0] {
@@ -113,17 +129,16 @@ impl Quadtree {
                         span = [span[0].min(value), span[1].max(value)];
                     }
                 }
-                finest[(nz * leaves[0] + nx) as usize] = span;
+                self.spans[0][(nz * leaves[0] + nx) as usize] = span;
             }
         }
-        let mut spans = vec![finest];
         for level in 1..=top {
-            let below = &spans[level as usize - 1];
             let across = leaves.map(|leaves| leaves >> level);
             let below_across = across[0] * 2;
-            let mut nodes = vec![EMPTY; (across[0] * across[1]) as usize];
-            for nz in 0..across[1] {
-                for nx in 0..across[0] {
+            let (lower, upper) = self.spans.split_at_mut(level as usize);
+            let (below, nodes) = (&lower[level as usize - 1], &mut upper[0]);
+            for nz in first[1] >> level..=last[1] >> level {
+                for nx in first[0] >> level..=last[0] >> level {
                     let mut span = EMPTY;
                     for [cx, cz] in [[0, 0], [1, 0], [0, 1], [1, 1]] {
                         let child = below[((nz * 2 + cz) * below_across + nx * 2 + cx) as usize];
@@ -132,9 +147,7 @@ impl Quadtree {
                     nodes[(nz * across[0] + nx) as usize] = span;
                 }
             }
-            spans.push(nodes);
         }
-        Ok(Self { shape, settings, roots, spans })
     }
 
     #[must_use]

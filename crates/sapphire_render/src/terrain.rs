@@ -69,6 +69,15 @@
 //! heights, so an edge reads painted, not smeared. The terrain material ([`TerrainLook::params`],
 //! `sapphire_assets::material::TerrainParams`) holds every parameter. Nothing here enters the simulation.
 //!
+//! # Edits (M6 W14b)
+//!
+//! A tile edited in place ([`Renderer::edit_terrain`](crate::Renderer::edit_terrain): a brush's strokes, pushed to a
+//! running game) replaces that tile's samples on the CPU and writes only what reads them: its rectangle of the coarse
+//! map ([`TerrainFrame::coarse_rect`]: every texel standing on one of its samples or whose square meets one of its
+//! squares) and its page, if one holds it; the quadtree's spans over it and its holes' bounds are worked out again.
+//! The textures, the layers' arrays and the pipelines stay as they are, so an edit builds nothing. Every tile holding
+//! a changed shared edge comes in the same edit (W14's strokes write each), so the seams hold.
+//!
 //! **Holes.** A square is a hole where its −X −Z sample's control word has the hole bit, as the simulation's
 //! field keys it. Each view's quarters are laid out in two lists, those whose ground meets no tile's holes'
 //! bounds and those that do ([`TerrainFrame`]), and every terrain pipeline comes with an alpha-tested variant
@@ -250,6 +259,18 @@ pub struct TerrainShape {
 }
 
 impl TerrainShape {
+    /// Cell `[x, z]` counted from the first, if the terrain has it: `None` for one outside, however far (M6 W14b: a
+    /// pushed cell is anyone's number, so this never overflows).
+    #[must_use]
+    pub fn cell_of(&self, [x, z]: [i32; 2]) -> Option<[u32; 2]> {
+        let along = |at: i32, axis: usize| {
+            at.checked_sub(self.first[axis])
+                .and_then(|from| u32::try_from(from).ok())
+                .filter(|&from| from < self.cells[axis])
+        };
+        Some([along(x, 0)?, along(z, 1)?])
+    }
+
     /// A tile's samples a side.
     #[must_use]
     pub fn side(&self) -> u32 {
@@ -331,6 +352,12 @@ pub enum TerrainError {
         "the device can't hold the terrain's {slot} as an array: {layers} layers of {format:?}, {side} texels a side"
     )]
     LayerArray { slot: &'static str, format: sapphire_assets::texture::TextureFormat, side: u32, layers: u32 },
+    /// An edit for a renderer that draws no terrain (M6 W14b).
+    #[error("the renderer draws no terrain to edit")]
+    None,
+    /// An edit of a cell the terrain doesn't cover (M6 W14b).
+    #[error("cell ({x}, {z}) isn't the terrain's")]
+    Cell { x: i32, z: i32 },
     /// The tier's pages can't hold what an eye can reach on this zone's cells.
     #[error(
         "the tier's {budget} terrain pages can't hold the {needed} tiles of {cell_size} m within an eye's reach"
@@ -366,6 +393,9 @@ pub struct TerrainStats {
     pub pages_resident: u32,
     /// Pages uploaded this frame.
     pub pages_uploaded: u32,
+    /// Tiles an edit took again since the frame before (M6 W14b, `Renderer::edit_terrain`): each its rectangle of the
+    /// coarse map and its page, if resident, written alone.
+    pub tiles_edited: u32,
     /// The quadtree's walks, the main view's and the cascades', in microseconds.
     pub quadtree_us: u32,
     /// What it holds on the GPU (the page array, the coarse map, the page table, the layers' two arrays, the

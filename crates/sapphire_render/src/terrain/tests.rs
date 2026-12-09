@@ -138,6 +138,22 @@ pub(super) fn eyes() -> Vec<[f32; 3]> {
     eyes
 }
 
+/// A pushed cell's number is anyone's (M6 W14b): each in the terrain is found from the first, and each outside it,
+/// however far, is none, never an overflow.
+#[test]
+fn a_cell_is_counted_from_the_first_and_none_past_the_terrain() {
+    assert_eq!(SHAPE.cell_of([-2, -1]), Some([0, 0]));
+    assert_eq!(SHAPE.cell_of([1, 1]), Some([3, 2]));
+    for outside in
+        [[-3, 0], [2, 0], [0, -2], [0, 2], [i32::MIN, 0], [i32::MAX, 0], [0, i32::MIN], [0, i32::MAX]]
+    {
+        assert_eq!(SHAPE.cell_of(outside), None, "{outside:?}");
+    }
+    let far = TerrainShape { first: [i32::MAX - 1, i32::MIN], ..SHAPE };
+    assert_eq!(far.cell_of([i32::MIN, i32::MIN]), None);
+    assert_eq!(far.cell_of([i32::MAX, i32::MIN + 2]), Some([1, 2]));
+}
+
 #[test]
 fn the_shipped_settings_hold_and_a_near_range_too_short_to_morph_whole_is_refused() {
     TerrainSettings::default().validate().unwrap();

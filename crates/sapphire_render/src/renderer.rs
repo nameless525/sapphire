@@ -101,7 +101,8 @@ use crate::temporal::{
     UpscalerFallback,
 };
 use crate::terrain::{
-    TerrainDraw, TerrainError, TerrainFrame, TerrainGpu, TerrainSettings, TerrainStats, TerrainTiles,
+    TerrainDraw, TerrainError, TerrainFrame, TerrainGpu, TerrainSettings, TerrainShape, TerrainStats,
+    TerrainTile, TerrainTiles,
 };
 use crate::texture::{GpuTexture, TextureError};
 use crate::ui::{Ui, UiHeld, UiPicture, UiStats};
@@ -3593,6 +3594,39 @@ impl Renderer {
     #[must_use]
     pub fn has_terrain(&self) -> bool {
         self.terrain.is_some()
+    }
+
+    /// Takes new versions of some of its terrain's tiles (M6 W14b: a brush's strokes, pushed live), each by its cell
+    /// `[x, z]`, never through [`Self::set_terrain`] anew: each tile's rectangle of the coarse map and its page, if one
+    /// holds it, are written alone, from the next frame on, and its quadtree spans and holes' bounds worked out
+    /// again; nothing else is built or written. Refused whole, keeping what it had, with no terrain, for a cell
+    /// outside it or a tile not its side's. Returns how many tiles it took, which the next frame counts
+    /// ([`TerrainStats::tiles_edited`]).
+    pub fn edit_terrain(&mut self, tiles: Vec<([i32; 2], TerrainTile)>) -> Result<u32, TerrainError> {
+        let terrain = self.terrain.as_mut().ok_or(TerrainError::None)?;
+        let shape = *terrain.frame.shape();
+        let mut cells = Vec::with_capacity(tiles.len());
+        for ([x, z], tile) in tiles {
+            let cell = shape.cell_of([x, z]).ok_or(TerrainError::Cell { x, z })?;
+            cells.push((cell, tile));
+        }
+        let (taken, texels) = terrain.replace_tiles(&self.queue, cells)?;
+        tracing::debug!(target: LOG_TARGET, tiles = taken, texels, "terrain tiles taken again");
+        Ok(taken)
+    }
+
+    /// The terrain's shape, if it draws one.
+    #[must_use]
+    pub fn terrain_shape(&self) -> Option<TerrainShape> {
+        self.terrain.as_ref().map(|terrain| *terrain.frame.shape())
+    }
+
+    /// Its terrain's tile of cell `[x, z]` as it draws it now, if it draws a terrain over that cell.
+    #[must_use]
+    pub fn terrain_tile(&self, [x, z]: [i32; 2]) -> Option<&TerrainTile> {
+        let frame = &self.terrain.as_ref()?.frame;
+        let cell = frame.shape().cell_of([x, z])?;
+        Some(frame.tiles().tile(cell))
     }
 
     /// Terrain's patches for the main view as `camera` draws it, and for each cascade the frame draws (M6 W13a):

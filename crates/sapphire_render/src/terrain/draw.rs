@@ -265,8 +265,13 @@ pub struct TerrainFrame {
     /// Each cascade that casts terrain this frame, by its index, and its quarters among [`Self::instances`].
     casts: Vec<(usize, Split)>,
     /// Each tile's holes' bounds, in squares from the terrain's first sample, `[x0, z0, x1, z1)`: the tiles with
-    /// a hole only.
+    /// a hole only, gathered from [`Self::tile_holes`].
     holes: Vec<[u32; 4]>,
+    /// Each tile's holes' bounds, or `None`, a tile a cell in [`TerrainTiles::tiles`]' order: what an edit of one
+    /// tile works out again (M6 W14b).
+    tile_holes: Vec<Option<[u32; 4]>>,
+    /// Tiles taken again by edits since the last [`Self::prepare`] ([`TerrainStats::tiles_edited`]).
+    edited: u32,
     /// A view's quarters over a hole while its list is made (kept, so a frame allocates nothing).
     holed: Vec<QuarterInstance>,
     eye: [f32; 3],
@@ -294,11 +299,14 @@ impl TerrainFrame {
             + tiles.look.albedo.bytes()
             + tiles.look.normal.bytes();
         let held = (tiles.look.tiling.len() as u32).min(settings.layers);
-        let holes = hole_bounds(&tiles);
+        let tile_holes: Vec<_> = (0..tiles.tiles.len()).map(|index| hole_bounds(&tiles, index)).collect();
+        let holes = tile_holes.iter().flatten().copied().collect();
         Ok(Self {
             cpu_bytes,
             held,
             holes,
+            tile_holes,
+            edited: 0,
             holed: Vec::new(),
             tiles,
             tree,
@@ -397,12 +405,18 @@ impl TerrainFrame {
     /// from the coarse map misses a hole smaller than its square and never cuts one larger than the field's.
     #[must_use]
     pub fn coarse_texels(&self) -> Vec<Texel> {
+        self.coarse_texels_in([0, 0], self.coarse_size())
+    }
+
+    /// The coarse map's texels from texel `origin`, `size` of them along X and Z, row after row along +Z
+    /// ([`Self::coarse_texels`]' of them).
+    #[must_use]
+    pub fn coarse_texels_in(&self, origin: [u32; 2], size: [u32; 2]) -> Vec<Texel> {
         let step = 1u32 << self.tree.settings().coarse_level;
         let last = self.tiles.shape.samples().map(|samples| samples - 1);
-        let [width, depth] = self.coarse_size();
         let hole = u16::from_le_bytes([0, (HOLE_BIT >> 16) as u8]);
-        (0..depth)
-            .flat_map(|k| (0..width).map(move |i| [i, k]))
+        (origin[1]..origin[1] + size[1])
+            .flat_map(|k| (origin[0]..origin[0] + size[0]).map(move |i| [i, k]))
             .map(|[i, k]| {
                 let sample = [(i * step).min(last[0]), (k * step).min(last[1])];
                 let mut texel = self.texel(sample);
@@ -414,6 +428,69 @@ impl TerrainFrame {
                 texel
             })
             .collect()
+    }
+
+    /// The coarse map's texels a tile's samples reach, as an origin and a size in texels: each texel whose sample is
+    /// one of the tile's, or whose square (its hole bit) meets one of the tile's squares. Every other texel reads
+    /// nothing of the tile, so an edit of it writes these alone (M6 W14b).
+    #[must_use]
+    pub fn coarse_rect(&self, cell: [u32; 2]) -> ([u32; 2], [u32; 2]) {
+        let step = 1u32 << self.tree.settings().coarse_level;
+        let squares = self.tiles.shape.side() - 1;
+        let last = self.tiles.shape.samples().map(|samples| samples - 1);
+        let size = self.coarse_size();
+        let span = [0, 1].map(|axis| {
+            let (from, to) = (cell[axis] * squares, (cell[axis] + 1) * squares);
+            // The last texel stands on the last sample, wherever the step falls.
+            let end = if to >= last[axis] { size[axis] - 1 } else { to / step };
+            (from / step, end)
+        });
+        let origin = span.map(|(from, _)| from);
+        (origin, [0, 1].map(|axis| span[axis].1 - span[axis].0 + 1))
+    }
+
+    /// Takes new versions of tiles (M6 W14b), each the cell's `cell` cells from the first: the quadtree's spans
+    /// over them and their holes' bounds worked out again, the rest as they were. Refused whole, changing nothing,
+    /// for a cell outside the terrain or a tile not its side's. Returns the cells, for their uploads.
+    pub fn replace_tiles(
+        &mut self,
+        tiles: Vec<([u32; 2], TerrainTile)>,
+    ) -> Result<Vec<[u32; 2]>, TerrainError> {
+        let shape = self.tiles.shape;
+        let expected = (shape.side() * shape.side()) as usize;
+        for (cell, tile) in &tiles {
+            let [x, z] = [0, 1].map(|axis| shape.first[axis] + cell[axis] as i32);
+            if cell[0] >= shape.cells[0] || cell[1] >= shape.cells[1] {
+                return Err(TerrainError::Cell { x, z });
+            }
+            let lengths = [tile.heights.len(), tile.control.len(), tile.tint.len()];
+            if let Some(&found) = lengths.iter().find(|&&length| length != expected) {
+                return Err(TerrainError::Tile { x, z, found, expected });
+            }
+        }
+        let squares = shape.side() - 1;
+        let mut cells = Vec::with_capacity(tiles.len());
+        for (cell, tile) in tiles {
+            let index = (cell[1] * shape.cells[0] + cell[0]) as usize;
+            self.tiles.tiles[index] = tile;
+            let all = &self.tiles;
+            let (from, to) = (cell.map(|at| at * squares), cell.map(|at| (at + 1) * squares));
+            self.tree.refresh(from, to, |cell| all.tile(cell).heights.as_slice());
+            self.tile_holes[index] = hole_bounds(&self.tiles, index);
+            if !cells.contains(&cell) {
+                cells.push(cell);
+            }
+        }
+        self.holes = self.tile_holes.iter().flatten().copied().collect();
+        self.edited += cells.len() as u32;
+        Ok(cells)
+    }
+
+    /// The slot holding the cell `cell` cells from the first as a page, if one does.
+    #[must_use]
+    pub fn page_of(&self, cell: [u32; 2]) -> Option<u32> {
+        let slot = self.pages.table()[(cell[1] * self.tiles.shape.cells[0] + cell[0]) as usize];
+        (slot != super::NO_PAGE).then_some(slot)
     }
 
     /// Whether every square from sample `from` up to, not including, sample `to` is a hole in the field (none
@@ -467,6 +544,7 @@ impl TerrainFrame {
             cast_patches: 0,
             pages_resident: self.pages.resident(),
             pages_uploaded: uploads.len() as u32,
+            tiles_edited: std::mem::take(&mut self.edited),
             quadtree_us: stopwatch.elapsed().as_micros().min(u128::from(u32::MAX)) as u32,
             gpu_bytes: 0,
             cpu_bytes: self.cpu_bytes,
@@ -603,30 +681,27 @@ impl Split {
     }
 }
 
-/// Each tile's holes' bounds, in squares from the terrain's first sample, `[x0, z0, x1, z1)`, for the tiles with
-/// any: a square is a hole where its −X −Z sample's control word has the hole bit (the field's rule).
-fn hole_bounds(tiles: &TerrainTiles) -> Vec<[u32; 4]> {
+/// Tile `index`'s holes' bounds, in squares from the terrain's first sample, `[x0, z0, x1, z1)`, if it has any: a
+/// square is a hole where its −X −Z sample's control word has the hole bit (the field's rule).
+fn hole_bounds(tiles: &TerrainTiles, index: usize) -> Option<[u32; 4]> {
     let side = tiles.shape.side();
     let squares = side - 1;
-    let mut bounds = Vec::new();
-    for (index, tile) in tiles.tiles.iter().enumerate() {
-        let cell = [index as u32 % tiles.shape.cells[0], index as u32 / tiles.shape.cells[0]];
-        let mut found: Option<[u32; 4]> = None;
-        for j in 0..squares {
-            for i in 0..squares {
-                if tile.control[(j * side + i) as usize] & HOLE_BIT == 0 {
-                    continue;
-                }
-                let [x, z] = [cell[0] * squares + i, cell[1] * squares + j];
-                found = Some(match found {
-                    None => [x, z, x + 1, z + 1],
-                    Some([x0, z0, x1, z1]) => [x0.min(x), z0.min(z), x1.max(x + 1), z1.max(z + 1)],
-                });
+    let tile = &tiles.tiles[index];
+    let cell = [index as u32 % tiles.shape.cells[0], index as u32 / tiles.shape.cells[0]];
+    let mut found: Option<[u32; 4]> = None;
+    for j in 0..squares {
+        for i in 0..squares {
+            if tile.control[(j * side + i) as usize] & HOLE_BIT == 0 {
+                continue;
             }
+            let [x, z] = [cell[0] * squares + i, cell[1] * squares + j];
+            found = Some(match found {
+                None => [x, z, x + 1, z + 1],
+                Some([x0, z0, x1, z1]) => [x0.min(x), z0.min(z), x1.max(x + 1), z1.max(z + 1)],
+            });
         }
-        bounds.extend(found);
     }
-    bounds
+    found
 }
 
 /// The control word's hole bit (`sapphire_zone::terrain::Control::HOLE`).
@@ -707,6 +782,8 @@ pub(crate) struct TerrainGpu {
     bind_group: wgpu::BindGroup,
     uniforms: wgpu::Buffer,
     pages: wgpu::Texture,
+    /// The coarse map, which an edited tile writes a rectangle of (M6 W14b).
+    coarse: wgpu::Texture,
     table: wgpu::Texture,
     indices: wgpu::Buffer,
     index_count: u32,
@@ -816,12 +893,12 @@ impl TerrainGpu {
         write_texels(
             queue,
             &coarse_map,
-            0,
+            [0, 0, 0],
             coarse,
             TEXEL_BYTES,
             bytemuck::cast_slice(&frame.coarse_texels()),
         );
-        write_texels(queue, &table, 0, cells, 4, bytemuck::cast_slice(frame.table()));
+        write_texels(queue, &table, [0, 0, 0], cells, 4, bytemuck::cast_slice(frame.table()));
         let albedo = layer_array(device, queue, "terrain albedo", &look.albedo, held);
         let normal = layer_array(device, queue, "terrain normal maps", &look.normal, held);
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -917,6 +994,7 @@ impl TerrainGpu {
             bind_group,
             uniforms,
             pages,
+            coarse: coarse_map,
             table,
             indices,
             index_count: quarter.len() as u32,
@@ -941,14 +1019,15 @@ impl TerrainGpu {
             write_texels(
                 queue,
                 &self.pages,
-                slot,
+                [0, 0, slot],
                 [side, side],
                 TEXEL_BYTES,
                 bytemuck::cast_slice(&self.texels),
             );
         }
         if !uploads.is_empty() {
-            write_texels(queue, &self.table, 0, frame.shape().cells, 4, bytemuck::cast_slice(frame.table()));
+            let table = bytemuck::cast_slice(frame.table());
+            write_texels(queue, &self.table, [0, 0, 0], frame.shape().cells, 4, table);
         }
         queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&frame.uniforms()));
         let instances = frame.instances();
@@ -960,6 +1039,31 @@ impl TerrainGpu {
             queue.write_buffer(&self.instances, 0, bytemuck::cast_slice(instances));
         }
         self.main = frame.main_range();
+    }
+
+    /// Writes the tile of the cell `cell` cells from the first as `frame` holds it now (M6 W14b): its rectangle of the
+    /// coarse map ([`TerrainFrame::coarse_rect`]) and its page, if one holds it (a page made later reads the tile as
+    /// it is then). Nothing else of the terrain's is written. Returns the texels written.
+    pub(crate) fn write_tile(&mut self, queue: &wgpu::Queue, frame: &TerrainFrame, cell: [u32; 2]) -> u64 {
+        let (origin, size) = frame.coarse_rect(cell);
+        let coarse = frame.coarse_texels_in(origin, size);
+        write_texels(
+            queue,
+            &self.coarse,
+            [origin[0], origin[1], 0],
+            size,
+            TEXEL_BYTES,
+            bytemuck::cast_slice(&coarse),
+        );
+        let mut written = coarse.len() as u64;
+        if let Some(slot) = frame.page_of(cell) {
+            let side = frame.shape().side();
+            frame.page_texels_into(cell, &mut self.texels);
+            let page = bytemuck::cast_slice(&self.texels);
+            write_texels(queue, &self.pages, [0, 0, slot], [side, side], TEXEL_BYTES, page);
+            written += self.texels.len() as u64;
+        }
+        written
     }
 
     /// What it holds on the GPU, in bytes ([`TerrainStats::gpu_bytes`]).
@@ -1096,11 +1200,11 @@ fn layer_bytes(textures: &LayerTextures, held: usize) -> u64 {
     textures.layers.iter().take(held).map(|layer| layer.len() as u64).sum()
 }
 
-/// Writes `bytes`, `size` texels of `texel` bytes, into layer `layer` of `texture`.
+/// Writes `bytes`, `size` texels of `texel` bytes, into `texture` from `origin`, `[x, y, layer]`.
 fn write_texels(
     queue: &wgpu::Queue,
     texture: &wgpu::Texture,
-    layer: u32,
+    origin: [u32; 3],
     size: [u32; 2],
     texel: u32,
     bytes: &[u8],
@@ -1109,7 +1213,7 @@ fn write_texels(
         wgpu::TexelCopyTextureInfo {
             texture,
             mip_level: 0,
-            origin: wgpu::Origin3d { x: 0, y: 0, z: layer },
+            origin: wgpu::Origin3d { x: origin[0], y: origin[1], z: origin[2] },
             aspect: wgpu::TextureAspect::All,
         },
         bytes,
@@ -1153,6 +1257,19 @@ impl TerrainDraw {
         }
         self.gpu.upload(device, queue, &self.frame, &uploads);
         TerrainStats { gpu_bytes: self.gpu.bytes(), ..self.frame.stats() }
+    }
+
+    /// Takes new versions of tiles, each by its cell from the first (M6 W14b, [`TerrainFrame::replace_tiles`]), and
+    /// writes each one's coarse texels and page, if resident, alone ([`TerrainGpu::write_tile`]). Refused whole for a
+    /// cell outside the terrain or a tile not its side's. Returns the tiles written and their texels.
+    pub(crate) fn replace_tiles(
+        &mut self,
+        queue: &wgpu::Queue,
+        tiles: Vec<([u32; 2], TerrainTile)>,
+    ) -> Result<(u32, u64), TerrainError> {
+        let cells = self.frame.replace_tiles(tiles)?;
+        let texels = cells.iter().map(|&cell| self.gpu.write_tile(queue, &self.frame, cell)).sum();
+        Ok((cells.len() as u32, texels))
     }
 
     /// Draws cascade `index`'s quarters through the caster pipelines, if it casts any: what it submitted.

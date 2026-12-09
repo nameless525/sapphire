@@ -234,6 +234,83 @@ fn the_sky_shows_through_a_hole_on_every_path() {
     }
 }
 
+/// The four cells at the origin as a brush leaves them (M6 W14b): a mound 6 m high, 14 m across from (0, −8) under
+/// [`camera`]'s look, over the corner the four share, so every shared edge it crosses changes in each tile holding
+/// it; the second layer painted under it; and a hole of 2 m square at (6, −14), in cell (0, −1).
+fn mounded() -> Vec<([i32; 2], TerrainTile)> {
+    let side = SHAPE.side();
+    let corner = SHAPE.corner();
+    let whole = terrain();
+    [[-1, -1], [0, -1], [-1, 0], [0, 0]]
+        .into_iter()
+        .map(|[x, z]| {
+            let cell = [x - SHAPE.first[0], z - SHAPE.first[1]].map(|at| at as u32);
+            let mut tile = whole.tiles[(cell[1] * SHAPE.cells[0] + cell[0]) as usize].clone();
+            for j in 0..side {
+                for i in 0..side {
+                    let at = (j * side + i) as usize;
+                    let world =
+                        [0, 1].map(|axis| corner[axis] + (cell[axis] * (side - 1) + [i, j][axis]) as f32);
+                    let distance = (world[0].powi(2) + (world[1] + 8.0).powi(2)).sqrt();
+                    if distance < 14.0 {
+                        let rise = (6.0 * (1.0 - distance / 14.0) / 64.0 * 65535.0) as u16;
+                        tile.heights[at] = tile.heights[at].saturating_add(rise);
+                        tile.control[at] = 1;
+                    }
+                    if (6.0..8.0).contains(&world[0]) && (-14.0..-12.0).contains(&world[1]) {
+                        tile.control[at] |= 1 << 16;
+                    }
+                }
+            }
+            ([x, z], tile)
+        })
+        .collect()
+}
+
+/// A brush's tiles taken in place (M6 W14b, `Renderer::edit_terrain`) draw what the whole terrain given anew with
+/// them draws, pixel for pixel, its seams and its new hole too; the frame after counts them, and taking them
+/// builds nothing. A cell outside the terrain is refused whole, and a renderer with no terrain has none to edit.
+#[test]
+#[ignore = "needs a GPU"]
+fn tiles_edited_in_place_draw_as_the_terrain_given_anew_with_them() {
+    let edit = mounded();
+    let mut fresh = Harness::new(flat_settings());
+    let mut whole = terrain();
+    for ([x, z], tile) in &edit {
+        let cell = [x - SHAPE.first[0], z - SHAPE.first[1]].map(|at| at as u32);
+        whole.tiles[(cell[1] * SHAPE.cells[0] + cell[0]) as usize] = tile.clone();
+    }
+    fresh.renderer.set_terrain(Some(whole)).expect("draws");
+    fresh.render(view);
+    let expected = fresh.render(view);
+
+    let mut harness = Harness::new(flat_settings());
+    let refused = harness.renderer.edit_terrain(edit.clone()).expect_err("no terrain");
+    assert!(refused.to_string().contains("no terrain"), "{refused}");
+    harness.renderer.set_terrain(Some(terrain())).expect("draws");
+    harness.render(view);
+    let before = harness.render(view);
+    assert_eq!(harness.renderer.stats().terrain.tiles_edited, 0);
+    let built = harness.renderer.stats().pipelines.first_use_builds;
+    let mut outside = edit.clone();
+    outside.push(([2, 0], edit[0].1.clone()));
+    let refused = harness.renderer.edit_terrain(outside).expect_err("cell (2, 0) lies past the terrain");
+    assert!(refused.to_string().contains("(2, 0)"), "{refused}");
+    assert_eq!(harness.renderer.edit_terrain(edit.clone()).expect("the brush's tiles"), 4);
+    let after = harness.render(view);
+    let stats = harness.renderer.stats();
+    assert_eq!(stats.terrain.tiles_edited, 4, "{:?}", stats.terrain);
+    assert_eq!(stats.pipelines.first_use_builds, built, "an edit builds nothing");
+    let moved = before.pixels.iter().zip(&after.pixels).filter(|(a, b)| a != b).count();
+    assert!(moved > 1000, "the mound and the hole show: {moved} pixels");
+    let differ = after.pixels.iter().zip(&expected.pixels).filter(|(a, b)| a != b).count();
+    assert_eq!(differ, 0, "the frame a fresh terrain draws");
+    harness.render(view);
+    assert_eq!(harness.renderer.stats().terrain.tiles_edited, 0, "counted by one frame");
+    let tile = harness.renderer.terrain_tile([0, -1]).expect("its tile");
+    assert_eq!(tile, &edit[1].1, "the renderer's tile is the edit's");
+}
+
 /// [`terrain`] in six layers, the first column's cells naming layer 5, red, whose stand-in is layer 1, green.
 fn six_layers() -> TerrainTiles {
     let mut tiles = terrain();

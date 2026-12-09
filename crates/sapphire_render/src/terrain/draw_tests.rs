@@ -10,7 +10,7 @@ use glam::camera::rh::{proj::directx, view::look_to_mat4};
 use sapphire_math::{Mat4, Vec3};
 use sapphire_rhi::wgpu;
 
-use super::tests::{SETTINGS, SHAPE, corners, eyes, raw, tiles};
+use super::tests::{SETTINGS, SHAPE, corners, eyes, open_edges, raw, tiles};
 use super::*;
 use crate::shaders::ShaderFile;
 
@@ -247,6 +247,166 @@ fn only_the_quarters_over_a_hole_draw_alpha_tested_and_after_the_rest() {
     sorted.sort_unstable();
     before.sort_unstable();
     assert_eq!(sorted, before);
+}
+
+/// What a frame draws from `eyes`, as one built fresh would: each eye's patches and quarters (holes' lists
+/// included), the coarse map whole and every resident page's texels.
+fn drawn(frame: &mut TerrainFrame) -> Vec<(Vec<Patch>, Vec<QuarterInstance>)> {
+    eyes()
+        .into_iter()
+        .map(|eye| {
+            frame.prepare(eye, None);
+            (frame.selection().patches().to_vec(), frame.instances().to_vec())
+        })
+        .collect()
+}
+
+/// An edit of one tile (M6 W14b) changes what a frame built from the edited tiles would hold and nothing more: its
+/// coarse texels are the fresh frame's, every other texel is the one it had, its page is the edited tile's, the
+/// quadtree chooses and splits by holes as the fresh frame does, and the next frame counts the tile once.
+#[test]
+fn an_edited_tile_writes_its_own_coarse_texels_and_page_alone() {
+    let mut frame = frame();
+    frame.prepare([0.0, 20.0, 0.0], None);
+    let before = frame.coarse_texels();
+    let cell = [1, 1];
+    let side = SHAPE.side();
+    let mut edited = frame.tiles().tile(cell).clone();
+    // A mound raised over the cell, past every height the terrain had, a hole in its middle and a painted layer.
+    for j in 0..side {
+        for i in 0..side {
+            let at = (j * side + i) as usize;
+            let rise = 40_000 - 30 * (i.abs_diff(side / 2) + j.abs_diff(side / 2)) as u16;
+            edited.heights[at] = edited.heights[at].saturating_add(rise);
+            edited.control[at] = 2;
+        }
+    }
+    edited.control[(12 * side + 12) as usize] |= HOLE_BIT;
+    let mut tiles = terrain();
+    tiles.tiles[(cell[1] * SHAPE.cells[0] + cell[0]) as usize] = edited.clone();
+    let mut fresh = TerrainFrame::new(tiles, SETTINGS).expect("draws");
+
+    assert!(frame.page_of(cell).is_some(), "the eye's cell is resident");
+    assert_eq!(frame.replace_tiles(vec![(cell, edited.clone())]).expect("its side's"), [cell]);
+    assert_eq!(frame.tiles().tile(cell), &edited);
+    let after = frame.coarse_texels();
+    assert_eq!(after, fresh.coarse_texels(), "the coarse map is the edited terrain's");
+    let (origin, size) = frame.coarse_rect(cell);
+    let [width, _] = frame.coarse_size();
+    let inside = |index: usize| {
+        let [i, k] = [index as u32 % width, index as u32 / width];
+        (origin[0]..origin[0] + size[0]).contains(&i) && (origin[1]..origin[1] + size[1]).contains(&k)
+    };
+    let changed = (0..after.len()).filter(|&index| after[index] != before[index]).count();
+    assert!(changed > 50, "the mound moves the cell's texels: {changed}");
+    for index in (0..after.len()).filter(|&index| !inside(index)) {
+        assert_eq!(after[index], before[index], "texel {index} lies outside the cell's rectangle");
+    }
+    assert_eq!(frame.coarse_texels_in(origin, size).len(), (size[0] * size[1]) as usize);
+    let (mut page, mut expected) = (Vec::new(), Vec::new());
+    frame.page_texels_into(cell, &mut page);
+    fresh.page_texels_into(cell, &mut expected);
+    assert_eq!(page, expected);
+    assert!(frame.has_holes());
+
+    frame.prepare([0.0, 20.0, 0.0], None);
+    assert_eq!(frame.stats().tiles_edited, 1, "counted by the next frame");
+    frame.prepare([0.0, 20.0, 0.0], None);
+    assert_eq!(frame.stats().tiles_edited, 0, "and only that frame");
+    assert_eq!(drawn(&mut frame), drawn(&mut fresh), "the patches and quarters of a fresh frame");
+
+    // A cell outside the terrain, or a tile of another side, is refused, and nothing changes.
+    assert!(matches!(
+        frame.replace_tiles(vec![(cell, terrain().tiles[0].clone()), ([4, 0], edited.clone())]),
+        Err(TerrainError::Cell { x: 2, z: -1 })
+    ));
+    let mut short = edited.clone();
+    short.tint.pop();
+    assert!(matches!(frame.replace_tiles(vec![(cell, short)]), Err(TerrainError::Tile { x: -1, z: 0, .. })));
+    assert_eq!(frame.tiles().tile(cell), &edited);
+}
+
+/// A W14 stroke across the corner of four tiles, laid on the renderer's tiles as a running game lays a pushed one
+/// (M6 W14b), keeps the seams: every tile holding a shared sample takes it, the drawn surface has no crack from any
+/// eye, and the frame draws what a frame built fresh from the stroked tiles draws.
+#[test]
+fn a_stroke_across_four_tiles_keeps_the_seams() {
+    use sapphire_zone::grid::CellCoord;
+    use sapphire_zone::terrain::edit::{Brush, Edit, apply_writes, stroke};
+    use sapphire_zone::terrain::{HeightRange, TileFile};
+
+    let mut frame = frame();
+    let side = SHAPE.side();
+    let squares = side - 1;
+    let cell_of = |coord: CellCoord| [coord.x - SHAPE.first[0], coord.z - SHAPE.first[1]].map(|at| at as u32);
+    let file = |tile: &TerrainTile| TileFile {
+        side,
+        control: tile.control.clone(),
+        tint: tile.tint.clone(),
+        heights: tile.heights.clone(),
+        cover: vec![[0; 2]; tile.heights.len()],
+    };
+    // The corner of cells (−1, −1), (0, −1), (−1, 0) and (0, 0): the origin.
+    let tiles: std::collections::BTreeMap<CellCoord, TileFile> = [(-1, -1), (0, -1), (-1, 0), (0, 0)]
+        .into_iter()
+        .map(|(x, z)| {
+            let coord = CellCoord { x, z };
+            (coord, file(frame.tiles().tile(cell_of(coord))))
+        })
+        .collect();
+    let range = HeightRange { min: SHAPE.height_min, max: SHAPE.height_max };
+    let brush = Brush { centre: [0.0, 0.0], radius: 9.0, strength: 1.0, falloff: 0.5 };
+    let writes = stroke(&tiles, range, Edit::Raise(6.0), &brush).expect("strokes");
+    assert_eq!(writes.len(), 4, "every tile at the corner");
+    let mut stroked = Vec::new();
+    for (coord, writes) in writes {
+        let mut tile = tiles[&coord].clone();
+        apply_writes(&mut tile, &writes).expect("the stroke's writes");
+        let drawn = TerrainTile { heights: tile.heights, control: tile.control, tint: tile.tint };
+        stroked.push((cell_of(coord), drawn));
+    }
+    let mut whole = terrain();
+    for (cell, tile) in &stroked {
+        whole.tiles[(cell[1] * SHAPE.cells[0] + cell[0]) as usize] = tile.clone();
+    }
+    let mut fresh = TerrainFrame::new(whole, SETTINGS).expect("draws");
+    frame.replace_tiles(stroked).expect("the corner's tiles");
+
+    // Each shared edge's samples, read from either tile.
+    let at = |frame: &TerrainFrame, cell: [u32; 2], i: u32, j: u32| {
+        frame.tiles().tile(cell).heights[(j * side + i) as usize]
+    };
+    for k in 0..side {
+        assert_eq!(at(&frame, [1, 0], squares, k), at(&frame, [2, 0], 0, k), "the +X edge's sample {k}");
+        assert_eq!(at(&frame, [1, 0], k, squares), at(&frame, [1, 1], k, 0), "the +Z edge's sample {k}");
+    }
+    let corner = at(&frame, [2, 1], 0, 0);
+    assert!(corner > terrain().tile([2, 1]).heights[0], "the corner rose");
+    assert_eq!(
+        [
+            at(&frame, [1, 0], squares, squares),
+            at(&frame, [2, 0], 0, squares),
+            at(&frame, [1, 1], squares, 0)
+        ],
+        [corner; 3]
+    );
+    // No crack, from any eye, on the frame's own heights.
+    let shape = *frame.shape();
+    for eye in eyes() {
+        frame.prepare(eye, None);
+        let tree = frame.tree();
+        let height = |sample: [u32; 2]| {
+            let (cell, local) = shape.locate(sample);
+            tree.metres(frame.tiles().tile(cell).heights[(local[1] * side + local[0]) as usize])
+        };
+        let triangles: Vec<[[f32; 3]; 3]> = corners(tree, frame.selection())
+            .into_iter()
+            .map(|(patch, grid)| grid.map(|grid| tree.vertex(&patch, grid, [eye[0], eye[2]], height)))
+            .collect();
+        assert_eq!(open_edges(&shape, &triangles), 0, "open edges for an eye at {eye:?}");
+    }
+    assert_eq!(drawn(&mut frame), drawn(&mut fresh));
+    assert_eq!(frame.coarse_texels(), fresh.coarse_texels());
 }
 
 /// A device, as the shader tests make one.

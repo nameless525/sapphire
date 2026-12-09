@@ -16,7 +16,7 @@ use super::PLACEHOLDER_SHEETS;
 const DUST: (&str, &str) = ("dust_puff", "puff");
 
 /// Gives emitter `emitter` of effect `effect` of `library` banded light if it's lit, else its own, and `step`: whether
-/// it has one.
+/// it has one and took them (`set_look` refuses both on a stateless emitter).
 fn lay(library: &mut EffectLibrary, (effect, emitter): (&str, &str), step: Option<Stepping>) -> bool {
     let Some(id) = library.find(effect) else { return false };
     let Some((place, light)) = library.effect(id).and_then(|effect| {

@@ -5,7 +5,7 @@
 //! one draw and W6's arm draws neither; calm air curls nothing, so rain and snow draw as W6's arm draws them;
 //! turbulence curls and a draught pushes where the tier's GPU takes volumes; a layer's sheets are instances
 //! of its draw, under its drops, collapse under the shelter and move with the wind; hail falls over ground
-//! near and far below. Run with
+//! near and far below. Every layer's sheets draw under every layer's drops (M6 Y6). Run with
 //! `cargo test -p sapphire_render --test gpu precipitation:: -- --ignored --test-threads=1`.
 //!
 //! Over [`vfx`](super::vfx)'s harness: a flat grey sky, the camera at the origin looking down -Z.
@@ -347,6 +347,63 @@ fn the_drops_blend_over_their_far_sheets() {
             }
         }
         assert!(sky >= 3 && flakes >= 20, "{path}: the sheet shows ({sky}) over {flakes} near flakes");
+        assert!(flake <= sky + 3, "{path}: a flake's pixel moved by {flake}, the open sky by {sky}");
+    }
+}
+
+/// M6 Y6 (Y5's review, N26): every layer's far sheets draw before any layer's drops, so in a blend of two kinds
+/// the later layer's sheets never veil the earlier layer's drops. Blizzard into sandstorm at its midpoint (snow
+/// at half its density, size and speed, then dust at half its), Desktop-High's three sheets a layer, in the red
+/// fog of the test above: where a snow flake covers the sky and no mote covers the flake, both layers' sheets
+/// change the pixel by no more than they change the open sky. Drawn a layer at a time, dust's sheets over the
+/// snow's flakes, they moved a flake's pixel by 32 levels to the sky's 9 and took 14% of the flakes' contrast
+/// against the sky (103 levels to 89; the main pass, Apple M5 Max). Every layer's sheets first, they move it by 6
+/// and take none.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_later_layers_sheets_never_veil_an_earlier_layers_drops() {
+    let fog = Fog {
+        near: FogLayer { color: Vec3::new(0.8, 0.05, 0.05), density: 0.02, start: 2.0 },
+        far: FogLayer::default(),
+        height: HeightFog::default(),
+        sun_inscatter: Vec3::ZERO,
+        characters: 1.0,
+    };
+    // Snow (density 0.5, size 1.1, speed 1.6) and dust (0.45, 1.0, 1.4): about half the density of the presets'
+    // blizzard (1.0, its flakes 1.5 since M6 Y6, 1.6) and sandstorm (0.9, 1.0, 1.4). The order hangs on no size.
+    let snow = Precipitation { kind: PrecipitationKind::Snow, density: 0.5, size: 1.1, speed: 1.6 };
+    let dust = Precipitation { kind: PrecipitationKind::Dust, density: 0.45, size: 1.0, speed: 1.4 };
+    for (path, settings) in paths() {
+        let mut with = Harness::new(storm(settings, PrecipitationKinds::All, 3));
+        let mut without = Harness::new(storm(settings, PrecipitationKinds::All, 0));
+        let at = |layers: [Option<Precipitation>; 2]| {
+            move |packet: &mut FramePacket| {
+                packet.time_seconds = 3.0;
+                packet.wind = calm();
+                packet.fog = fog;
+                packet.precipitation.layers[..2].copy_from_slice(&layers);
+            }
+        };
+        let dry = without.render(at([None, None])).pixels;
+        let flakes_alone = without.render(at([Some(snow), None])).pixels;
+        let (veiled, bare) = (
+            with.render(at([Some(snow), Some(dust)])).pixels,
+            without.render(at([Some(snow), Some(dust)])).pixels,
+        );
+        assert_eq!(with.renderer.stats().precipitation.sheets, 6, "{path}: three sheets a layer");
+        let apart = |a: &[u8; 4], b: &[u8; 4]| (0..3).map(|c| a[c].abs_diff(b[c]) as u32).sum::<u32>();
+        // What the sheets do to the open sky, at their most, and to a pixel a snow flake covers well with no
+        // mote over it.
+        let (mut sky, mut flake, mut flakes) = (0, 0, 0);
+        for (((v, b), d), f) in veiled.iter().zip(&bare).zip(&dry).zip(&flakes_alone) {
+            if b == d {
+                sky = sky.max(apart(v, b));
+            } else if b == f && apart(f, d) >= 90 {
+                flake = flake.max(apart(v, b));
+                flakes += 1;
+            }
+        }
+        assert!(sky >= 3 && flakes >= 20, "{path}: the sheets show ({sky}) over {flakes} near flakes");
         assert!(flake <= sky + 3, "{path}: a flake's pixel moved by {flake}, the open sky by {sky}");
     }
 }

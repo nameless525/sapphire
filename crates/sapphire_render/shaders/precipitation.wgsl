@@ -198,8 +198,11 @@ fn vs_precipitation(
     @builtin(vertex_index) vertex: u32,
     @builtin(instance_index) instance: u32,
 ) -> PrecipitationVaryings {
-    // A layer's far sheets are its first instances, farthest first, so its drops blend over them, as the
-    // nearer over the farther (M6 Y5); its drops keep their index, and their hash, past them.
+    // A layer's far sheets are the first instances of its uniform's draw, farthest first (M6 Y5). A lone layer
+    // draws its sheets and drops in that one call; in a blend, its drops draw after every layer's sheets,
+    // through a copy of its uniform that names none (M6 Y6; a lone layer's copy is written but unused), so they
+    // blend over every sheet, as the nearer over the farther, and keep the index, and the hash, they had past
+    // them.
     var index = instance;
     if PRECIPITATION_STORM {
         let sheets = u32(precipitation.storm.y);

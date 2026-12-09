@@ -4,17 +4,18 @@
 //!
 //! The packet's [`PrecipitationFrame`] holds the weather frame's layers (`WeatherFrame::precipitation`, at most
 //! [`MAX_LAYERS`], each a kind, a density, a size and a speed against the kind's look), resolved by the stage
-//! (R4). Each layer the renderer can draw is **one instanced draw** of `precipitation.wgsl`, its kind by the
-//! draw's own uniform, so a transition from rain to snow is two draws through the one pipeline. A drop is four
-//! vertices and a hash: its slot's cycle picks where it starts in a box about the camera (N8a's
-//! `procedural_particles.wgsl`: the hash and the wrap), it falls and drifts in the frame's wind (Y1's
-//! `wind.wgsl`, sampled once a drop where it falls: the global wind, its turbulence and the volumes the tier's
-//! GPU takes, `WindSettings::volumes`) for one fall through the box, and is born elsewhere, so the wind bends
-//! the rain in closed form without any drop leaping as a gust swells. The box wraps the world's drops through
-//! it: moving the camera moves none of them, and a drop is a function of the frame's time and its eye alone,
-//! nothing kept between frames. Rain draws as streaks along its fall; snow as soft flakes that flutter; hail as small
-//! bright pellets that fall fast and hop once off what they land on (one closed-form hop from the moment they
-//! landed); dust as a slow haze of soft motes led by the wind, its opacity building with its density.
+//! (R4). Each layer the renderer can draw is **one instanced draw** of `precipitation.wgsl` (in a blend, two
+//! with far sheets, below), its kind by the draw's own uniform, so a transition from rain to snow is two draws
+//! through the one pipeline. A drop is four vertices and a hash: its slot's cycle picks where it starts in a box
+//! about the camera (N8a's `procedural_particles.wgsl`: the hash and the wrap), it falls and drifts in the
+//! frame's wind (Y1's `wind.wgsl`, sampled once a drop where it falls: the global wind, its turbulence and the
+//! volumes the tier's GPU takes, `WindSettings::volumes`) for one fall through the box, and is born elsewhere,
+//! so the wind bends the rain in closed form without any drop leaping as a gust swells. The box wraps the
+//! world's drops through it: moving the camera moves none of them, and a drop is a function of the frame's time
+//! and its eye alone, nothing kept between frames. Rain draws as streaks along its fall; snow as soft flakes
+//! that flutter; hail as small bright pellets that fall fast and hop once off what they land on (one
+//! closed-form hop from the moment they landed); dust as a slow haze of soft motes led by the wind, its opacity
+//! building with its density.
 //!
 //! **Curl (M6 Y5, `PRECIP_CURL`):** a drop is displaced by its kind's share of N8a's ABC flow at where it
 //! falls (`KindLook::curl`: snow and dust most, rain least), the flow's cells drifting with the frame's time
@@ -22,8 +23,13 @@
 //! no drop leaps. **Far sheets (M6 Y5):** behind the box, a few large veils of the layer's kind facing the
 //! camera, from 30 to 150 m, their pattern scrolled along the fall and carried around the eye by the wind (the
 //! phases the CPU sums a frame, `SheetPhase`, which a tier change sets back), fading in with the layer's
-//! density past a quarter and out where the shelter stands over them: a layer's first instances in its one draw,
-//! farthest first and its drops over them, so a storm has depth at no draw of its own.
+//! density past a quarter and out where the shelter stands over them: farthest first, and every layer's sheets
+//! before any layer's drops (M6 Y6), so in a blend of two kinds the later layer's sheets never veil the earlier
+//! layer's drops. The frame's only layer draws its sheets as the first instances of its one draw, under its
+//! drops, as Y5's did. In a blend, a layer with sheets draws them through its own uniform, then its drops in a
+//! draw of their own through a copy of its uniform that names no sheets, so they keep their index and their hash
+//! with no draw starting its instances past 0 (which the iOS Simulator can't, as `ui.wgsl` says): one more
+//! draw a layer with sheets, in a blend only.
 //!
 //! How much a tier draws is `tiers.ron`'s ([`PrecipitationSettings`]): drops a layer at its full density
 //! (8,000, 6,000, 3,000 and 1,200, Mobile-Low without splashes or hops), of which a layer draws its density's
@@ -292,7 +298,8 @@ impl PrecipitationFrame {
 /// The frame's precipitation (rule R9), in [`RenderStats::precipitation`](crate::RenderStats).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PrecipitationStats {
-    /// Layers drawn: each one draw.
+    /// Layers drawn: one draw when it is the frame's only layer; in a blend, one for its drops and one more for
+    /// its far sheets where it has them (M6 Y6).
     pub layers: u32,
     /// Drops drawn, every layer's.
     pub drops: u32,
@@ -435,7 +442,7 @@ pub(crate) struct GpuLayer {
 const _: () = assert!(size_of::<GpuLayer>() as u64 <= LAYER_STRIDE);
 
 impl GpuLayer {
-    /// Layer `index` of a frame, drawing `drops` and `sheets` under them, under the shelter at `place`.
+    /// Layer `index` of a frame, drawing `sheets` and `drops` over them, under the shelter at `place`.
     fn new(
         layer: &Layer,
         look: &KindLook,
@@ -569,7 +576,7 @@ pub(crate) struct PrecipitationDraw {
     /// What its pipeline is built for, kept for a rebuild.
     key: PipelineKey,
     uniforms: wgpu::Buffer,
-    /// The frame's draws: each layer's offset into the uniforms, its drops and its far sheets.
+    /// The frame's draws: each layer's offsets into the uniforms, its drops and its far sheets.
     draws: Vec<LayerDraw>,
     /// Each layer's far sheets' phases, summed from frame to frame (M6 Y5).
     phases: [SheetPhase; MAX_LAYERS],
@@ -577,10 +584,14 @@ pub(crate) struct PrecipitationDraw {
     bound: Mutex<Option<(BindKey, wgpu::BindGroup)>>,
 }
 
-/// One layer's draw this frame: its uniform's offset, then its drops and the far sheets under them.
+/// One layer's draws this frame (M6 Y6): its far sheets, the first instances through its uniform at `offset`;
+/// in a blend, then its drops, through the copy of it at `drops_offset` that names no sheets (the same uniform
+/// where it has none), so they keep the index and the hash they have past the sheets in one draw. The frame's
+/// only layer draws both in that one draw through `offset`.
 #[derive(Clone, Copy, Debug)]
 struct LayerDraw {
     offset: u32,
+    drops_offset: u32,
     drops: u32,
     sheets: u32,
 }
@@ -677,7 +688,8 @@ impl PrecipitationDraw {
         let pipeline = build_pipeline(device, &pipeline_layout, &key, sources, builds);
         let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some(PASS),
-            size: LAYER_STRIDE * MAX_LAYERS as u64,
+            // A layer's uniform, and a copy of it for its drops where it has far sheets (M6 Y6).
+            size: LAYER_STRIDE * 2 * MAX_LAYERS as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -695,10 +707,12 @@ impl PrecipitationDraw {
         }
     }
 
-    /// Takes the frame's layers: each one this pass draws, with drops, writes its uniform.
+    /// Takes the frame's layers: each one this pass draws, with drops, writes its uniform, and a copy of it for
+    /// its drops where it has far sheets, which the frame's only layer writes too and never draws through.
     pub(crate) fn prepare(&mut self, queue: &wgpu::Queue, frame: &FrameLayers<'_>) {
         profiling::scope!("PrecipitationDraw::prepare");
         self.draws.clear();
+        let mut slots = 0..2 * MAX_LAYERS as u64;
         for (index, layer) in frame.layers.iter().enumerate() {
             let Some(layer) = layer else { continue };
             let Some(look) = frame.settings.look(layer.kind) else { continue };
@@ -712,9 +726,19 @@ impl PrecipitationDraw {
             let drift = gpu.motion[1];
             let carry = [frame.air[0] * drift, frame.air[1] * drift];
             (gpu.phases, gpu.carries) = self.phases[index].at(frame.time, gpu.motion[0], carry);
-            let offset = self.draws.len() as u64 * LAYER_STRIDE;
-            queue.write_buffer(&self.uniforms, offset, bytemuck::bytes_of(&gpu));
-            self.draws.push(LayerDraw { offset: offset as u32, drops, sheets });
+            let mut write = |gpu: &GpuLayer| {
+                let offset = slots.next().expect("two slots a layer") * LAYER_STRIDE;
+                queue.write_buffer(&self.uniforms, offset, bytemuck::bytes_of(gpu));
+                offset as u32
+            };
+            let offset = write(&gpu);
+            // Its drops' copy names no sheets, so the shader takes every instance for a drop.
+            let drops_offset = if sheets > 0 {
+                write(&GpuLayer { storm: [gpu.storm[0], 0.0, gpu.storm[2], gpu.storm[3]], ..gpu })
+            } else {
+                offset
+            };
+            self.draws.push(LayerDraw { offset, drops_offset, drops, sheets });
         }
     }
 
@@ -797,16 +821,28 @@ impl PrecipitationDraw {
         group
     }
 
-    /// Draws each layer into `pass`, groups 0 and 1 bound: four vertices a drop, two triangles.
+    /// Draws each layer into `pass`, groups 0 and 1 bound: four vertices a drop or a far sheet, two triangles.
+    /// Every layer's far sheets first, farthest first (M6 Y5), then every layer's drops over them, so in a blend
+    /// of two kinds a later layer's sheets never veil an earlier layer's drops (M6 Y6).
     fn draw_layers(&self, pass: &mut wgpu::RenderPass<'_>, group: &wgpu::BindGroup) -> PassCounts {
         pass.set_pipeline(&self.pipeline);
-        let mut counts = PassCounts::default();
-        for draw in &self.draws {
-            // Its far sheets are its first instances, farthest first, its drops over them (M6 Y5).
-            let instances = draw.drops + draw.sheets;
+        // One layer draws in one call, as Y5's did: its sheets are its first instances, so they already lie under
+        // its drops, and a steady rain's frame keeps its draw count.
+        if let [draw] = self.draws.as_slice() {
             pass.set_bind_group(2, group, &[draw.offset]);
-            pass.draw(0..4, 0..instances);
-            counts = counts.plus(&PassCounts::call(instances, 2));
+            pass.draw(0..4, 0..draw.sheets + draw.drops);
+            return PassCounts::call(draw.sheets + draw.drops, 2);
+        }
+        let mut counts = PassCounts::default();
+        for draw in self.draws.iter().filter(|draw| draw.sheets > 0) {
+            pass.set_bind_group(2, group, &[draw.offset]);
+            pass.draw(0..4, 0..draw.sheets);
+            counts = counts.plus(&PassCounts::call(draw.sheets, 2));
+        }
+        for draw in &self.draws {
+            pass.set_bind_group(2, group, &[draw.drops_offset]);
+            pass.draw(0..4, 0..draw.drops);
+            counts = counts.plus(&PassCounts::call(draw.drops, 2));
         }
         counts
     }

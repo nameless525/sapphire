@@ -48,6 +48,7 @@ pub use in_game::{GAME_ANSWER, GAME_STARTUP};
 pub use sequencer::RATE;
 pub use zone::SNAP;
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -963,18 +964,27 @@ impl Editor {
         closes
     }
 
-    /// The documents with unsaved edits a step joined to what closing `id` closes that stay open, since the author
-    /// opened them (M6 T8b): an encounter a step edited with the zone keeps its edits, the step's among them.
+    /// The documents with unsaved edits that stay open though closing `id` closes what they go with: for a zone,
+    /// those a step joined to what it closes, since the author opened them (M6 T8b), so an encounter a step edited
+    /// with the zone keeps its edits, the step's among them; for a foliage document, its tiles another open foliage
+    /// document names too (M6 G7's leftovers), which close with that one.
     pub(super) fn stays_with(&self, id: AssetId) -> Vec<AssetId> {
-        if self.documents.get::<sapphire_zone::ZoneDocument>(id).is_none() {
-            return Vec::new();
-        }
         let closes = self.closes_with(id);
-        let mut stays: Vec<AssetId> = closes
-            .iter()
-            .flat_map(|member| self.documents.joined(*member))
-            .filter(|document| !closes.contains(document) && self.documents.is_dirty(*document))
+        let mut stays: Vec<AssetId> = if self.documents.get::<sapphire_zone::ZoneDocument>(id).is_some() {
+            (closes.iter())
+                .flat_map(|member| self.documents.joined(*member))
+                .filter(|document| !closes.contains(document) && self.documents.is_dirty(*document))
+                .collect()
+        } else {
+            // A stroke's step joins a foliage document's tiles, which go or stay by who names them, below.
+            Vec::new()
+        };
+        let elsewhere: BTreeSet<AssetId> = (self.documents.ids())
+            .filter(|other| !closes.contains(other))
+            .flat_map(|other| self.foliage_tiles(other))
             .collect();
+        let tiles = closes.iter().flat_map(|document| self.foliage_tiles(*document));
+        stays.extend(tiles.filter(|tile| elsewhere.contains(tile) && self.documents.is_dirty(*tile)));
         stays.sort_unstable();
         stays.dedup();
         stays
@@ -989,20 +999,30 @@ impl Editor {
         self.typed.is_some() || saves.iter().any(|document| self.documents.is_dirty(*document))
     }
 
-    /// What the close the top bar asks about says besides that there are edits unsaved (M6 T8b): each document a
-    /// step joined to the zone that stays open, with its edits, by its file's name.
+    /// What the close the top bar asks about says besides that there are edits unsaved: each document that stays
+    /// open with its edits (`stays_with`) by its file's name, a document a step joined to the zone's (M6 T8b)
+    /// or a tile another open foliage document names (M6 G7's leftovers).
     #[must_use]
     pub fn closing_note(&self) -> Option<String> {
-        let stays = self.stays_with(self.closing?);
+        let closing = self.closing?;
+        let stays = self.stays_with(closing);
         let names: Vec<String> = (stays.iter())
             .filter_map(|document| self.documents.path(*document)?.file_name())
             .map(|name| name.to_string_lossy().into_owned())
             .collect();
-        (!names.is_empty()).then(|| {
+        if names.is_empty() {
+            return None;
+        }
+        let names = names.join(", ");
+        Some(if self.documents.get::<sapphire_zone::ZoneDocument>(closing).is_some() {
             format!(
-                "{} stays open with its unsaved edits, the steps it shares with this zone's among them: Save and \
-                 close saves them with the zone, and Close without saving keeps them.",
-                names.join(", ")
+                "{names} stays open with its unsaved edits, the steps it shares with this zone's among them: Save \
+                 and close saves them with the zone, and Close without saving keeps them."
+            )
+        } else {
+            format!(
+                "{names} stays open with its unsaved strokes, since another open foliage document names it too: \
+                 Save and close saves them with this document, and Close without saving keeps them."
             )
         })
     }

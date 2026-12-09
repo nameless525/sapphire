@@ -3466,6 +3466,7 @@ mod panes {
         );
         assert!(why.contains("`birch` isn't one of the document's kinds"), "{why}");
     }
+
 }
 
 /// The look pane (M6 T15a): a day's and a light rig library's edits, each one step of undo, a partial day's, and
@@ -5403,6 +5404,37 @@ mod foliage {
         assert_eq!(fs::read(&tile).expect("written"), again, "saved as the document closed");
         assert!(editor.documents().binary(id).is_none(), "the tile went with its document");
         assert_eq!(fs::read_to_string(&grove.foliage).expect("there"), named);
+    }
+
+    /// A tile two open foliage documents name, stroked unsaved, is named by the question closing either asks, and
+    /// Close without saving keeps it open with its stroke, as the other's (M6 G7's leftovers). Closing the other,
+    /// nothing else names it: asked about, not named as staying.
+    #[test]
+    fn a_tile_two_open_documents_name_is_named_by_the_close_question() {
+        let dir = TestDir::new("foliage_shared");
+        let (mut editor, grove) = cooked(&dir);
+        run(&mut editor, &dir, &format!("{OAKS}, SaveAll"));
+        let (_, tile) = tiles_of(&text_of(&editor))[0];
+        let copse = grove.foliage.with_file_name("copse.foliage.ron");
+        fs::copy(&grove.foliage, &copse).expect("a copy");
+        let id = sapphire_assets::AssetId::from_text("0f011a9e-0000-4000-8000-000000000002");
+        let sidecar = sapphire_document::identity::sidecar_text(id, None);
+        fs::write(sapphire_document::identity::sidecar_path(&copse), sidecar).expect("its sidecar");
+        run(&mut editor, &dir, r#"Open("content/g/copse.foliage.ron"), Open("content/g/grove.foliage.ron")"#);
+        run(&mut editor, &dir, &format!("{FERNS}, Close"));
+        let note = editor.closing_note().expect("it names the tile");
+        assert!(note.starts_with("grove.0.0.foliagetile stays open"), "{note}");
+        let ferns = tile_bytes(&editor);
+        run(&mut editor, &dir, "CloseWithoutSaving");
+        assert_eq!(editor.current().map(|file| file.path()), Some(copse.as_path()), "the other's current");
+        let held = editor.documents().binary(tile).expect("still open").bytes().to_vec();
+        assert_eq!(held, ferns, "with its stroke");
+        assert!(editor.unsaved(), "the other's title says so");
+
+        run(&mut editor, &dir, "Close");
+        assert!(editor.closing_note().is_none(), "nothing else names it");
+        run(&mut editor, &dir, "CloseWithoutSaving");
+        assert!(editor.documents().binary(tile).is_none(), "it went with the last naming it");
     }
 
     /// A tile file under the cell's name that holds strokes (here one the document named until its entry was taken

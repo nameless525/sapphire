@@ -5122,6 +5122,81 @@
                        "--precipitation", "off"],
                 ci_seconds: (lavapipe: 38.2, warp: 52.3),
             ),
+            // The sky's optics (M6 V11). An aurora night: the default scene at 23:00 under the shipped `aurora`
+            // state, looking up toward +Z, where the curtains hang and the moon stands, a waxing crescent
+            // (`--moon-phase 0.62`): green feet rising into violet rays over the stars, the moon's dark side
+            // keeping a faint earthshine. Three bands of curtains on the desktops, two on Mobile-High, one on
+            // Mobile-Low. Metal only.
+            (
+                name: "sky-aurora-night",
+                ticks: 90,
+                args: ["--time-of-day", "23", "--view", "180,-30", "--tier", "desktop-high", "--ao", "off",
+                       "--capture-frames", "32", "--weather-state", "aurora", "--moon-phase", "0.62"],
+            ),
+            (
+                name: "sky-aurora-night-desktop-low",
+                ticks: 90,
+                args: ["--time-of-day", "23", "--view", "180,-30", "--tier", "desktop-low", "--ao", "off",
+                       "--capture-frames", "32", "--weather-state", "aurora", "--moon-phase", "0.62"],
+            ),
+            (
+                name: "sky-aurora-night-mobile-high",
+                ticks: 90,
+                args: ["--time-of-day", "23", "--view", "180,-30", "--tier", "mobile-high", "--ao", "off",
+                       "--capture-frames", "32", "--weather-state", "aurora", "--moon-phase", "0.62"],
+            ),
+            (
+                name: "sky-aurora-night-mobile-low",
+                ticks: 90,
+                args: ["--time-of-day", "23", "--view", "180,-30", "--tier", "mobile-low", "--ao", "off",
+                       "--capture-frames", "32", "--weather-state", "aurora", "--moon-phase", "0.62"],
+            ),
+            // A rainbow after rain: the default scene at golden hour with its streets wet (`--weather 0.8,0.3`) and
+            // the clouds thinned (`--cloud-cover 0.3`), looking toward the antisolar point: the primary bow's
+            // painted hues, red outermost, the fainter secondary reversed outside it and the darker sky between
+            // them. The same on every tier. Metal only.
+            (
+                name: "sky-rainbow",
+                ticks: 90,
+                args: ["--time-of-day", "17.5", "--view", "62,-12", "--tier", "desktop-high", "--ao", "off",
+                       "--capture-frames", "32", "--weather", "0.8,0.3", "--cloud-cover", "0.3"],
+            ),
+            (
+                name: "sky-rainbow-desktop-low",
+                ticks: 90,
+                args: ["--time-of-day", "17.5", "--view", "62,-12", "--tier", "desktop-low", "--ao", "off",
+                       "--capture-frames", "32", "--weather", "0.8,0.3", "--cloud-cover", "0.3"],
+            ),
+            (
+                name: "sky-rainbow-mobile-high",
+                ticks: 90,
+                args: ["--time-of-day", "17.5", "--view", "62,-12", "--tier", "mobile-high", "--ao", "off",
+                       "--capture-frames", "32", "--weather", "0.8,0.3", "--cloud-cover", "0.3"],
+            ),
+            (
+                name: "sky-rainbow-mobile-low",
+                ticks: 90,
+                args: ["--time-of-day", "17.5", "--view", "62,-12", "--tier", "mobile-low", "--ao", "off",
+                       "--capture-frames", "32", "--weather", "0.8,0.3", "--cloud-cover", "0.3"],
+            ),
+            // A halo: the default scene's morning sun under the shipped `veil` state's high thin cloud, a ring
+            // 22° about it, its inner edge sharp and warm. Metal only.
+            (
+                name: "sky-halo",
+                ticks: 90,
+                args: ["--time-of-day", "10", "--view", "129,-40", "--fov", "70", "--tier", "desktop-high", "--ao",
+                       "off", "--capture-frames", "32", "--weather-state", "veil"],
+            ),
+            // Y4's storm cells (M6 V11, at the orchestrator's ask): the nature zone's open terrain under a settled
+            // storm, its rain, fog and fog volumes pinned off, looking along the horizon toward a cell the zone's seed
+            // stands at that hour: anvilled towers below the deck. Metal only.
+            (
+                name: "weather-storm-cells-desktop-high",
+                ticks: 90,
+                args: ["--zone", "nature", "--time-of-day", "14.5", "--view", "-1,-6", "--tier", "desktop-high",
+                       "--fog", "off", "--ao", "off", "--capture-frames", "32", "--weather-state", "storm",
+                       "--precipitation", "off", "--no-fog-volumes"],
+            ),
             // The water surface (M6 W3b) in the water garden, the first zone with water, so no scene before these
             // draws any. The pond at noon on Desktop-High from its south shore: the bed's band over the shelf, the
             // middle and deep bands as the basin steps down, foam along the shore, the ripples, the sun's sparkles

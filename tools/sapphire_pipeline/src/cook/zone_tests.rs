@@ -2385,7 +2385,8 @@ fn a_zones_foliage_cooks_to_a_set_a_cell_that_ships_with_it() {
         }
         plants += set.len();
     }
-    assert!(plants > 1_000, "{plants} plants");
+    // Its grass is the run time's (M6 W15a): the rules' plants alone.
+    assert!(plants > 500, "{plants} plants");
 
     // The same zone with no foliage has the same digest: plants are drawn, never simulated.
     let bare = self::tree("zone-foliage-bare");

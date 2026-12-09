@@ -26,7 +26,8 @@
 //!    is spare (written 255).
 //! 3. **heights**, a `u16`: 0 is the terrain document's `heights.min` and 65,535 its `max`.
 //! 4. **cover**, two bytes: a grass density (0 none, 255 full) and the cover layer it's of, which grass and
-//!    scatter read (G1, W15); a cook carries both and checks neither.
+//!    scatter read (G1, W15); a cook carries both and checks neither. The layer is an index into the zone's
+//!    foliage document's `layers` (M6 W15a), so reordering those layers remaps every painted sample's grass.
 //!
 //! A 65-sample tile (a 64 m cell) is 64 + 65² × 12 = 50,764 bytes. Any other length, magic, version, count or
 //! channel record or body length is refused, as is a reserved byte set. So a binary document (T13a) can check a

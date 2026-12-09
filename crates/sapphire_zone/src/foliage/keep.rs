@@ -106,6 +106,28 @@ impl Surroundings {
         Self { splines: splines.collect(), footprints, water }
     }
 
+    /// A cooked zone's, as the run time places its grass among them (M6 W15a): its splines and its water, the
+    /// same as its document's. Its placements' footprints only a cook can measure, so it has none.
+    ///
+    /// # Errors
+    ///
+    /// When a water body's shape doesn't read.
+    pub fn of_cooked(zone: &crate::ArchivedZone) -> Result<Self, ZoneError> {
+        let splines = zone.presentation.splines.iter().map(|spline| {
+            let points: Vec<[f32; 3]> =
+                spline.points.iter().map(|point| point.each_ref().map(|value| value.to_native())).collect();
+            (spline.name.as_str().to_owned(), sampled(&points, spline.closed))
+        });
+        let water = (zone.simulation.water.iter())
+            .map(|body| {
+                rkyv::deserialize::<WaterShape, rkyv::rancor::Error>(&body.shape).map_err(|error| {
+                    ZoneError::invalid(format!("water `{}`", body.name.as_str()), error.to_string())
+                })
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(Self { splines: splines.collect(), footprints: Vec::new(), water })
+    }
+
     /// Whether every spline a foliage document keeps off by name is one of these: the zone's to say, so the
     /// cook's to ask.
     pub fn check(&self, foliage: &super::FoliageDocument) -> Result<(), ZoneError> {

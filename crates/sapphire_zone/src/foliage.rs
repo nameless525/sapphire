@@ -11,6 +11,7 @@
 //!         kinds: [
 //!             (name: "oak", model: Tree("2b0f0d43-6d4e-4b59-9b1f-5f3c6f0b8e21"), trunk: Some((radius: 0.3, height: 4.0))),
 //!             (name: "fern", model: Cover("8f5a7c1e-0c3d-4e1b-a2f6-3d9e4b7c5a10")),
+//!             (name: "clump", model: Cover("4c1d9e2a-7b3f-4a8e-9d6c-2e5f8a1b3c47")),
 //!         ],
 //!         // Where it may grow: named outlines on the ground, in metres in X and Z.
 //!         layers: [(name: "wood", outlines: [[(-40.0, -40.0), (40.0, -40.0), (40.0, 40.0), (-40.0, 40.0)]])],
@@ -24,8 +25,8 @@
 //!             (name: "birches", kind: "oak", on: ["wood"], per_100m2: 0.5, spacing: 3.0,
 //!              avoid: [Splines(names: ["path"], distance: 2.0), Placements(distance: 1.0), Water(distance: 3.0)]),
 //!         ],
-//!         // Grass: dense clumps by the square metre, after every rule.
-//!         grass: [(name: "floor", kind: "fern", on: ["wood"], per_m2: 2.0, avoid: [Kinds(kinds: ["oak"], distance: 0.6)])],
+//!         // Grass: dense clumps by the square metre, placed about the camera at run time, of a kind no rule places.
+//!         grass: [(name: "floor", kind: "clump", on: ["wood"], per_m2: 2.0, avoid: [Kinds(kinds: ["oak"], distance: 0.6)])],
 //!     ),
 //! )
 //! ```
@@ -58,8 +59,8 @@
 //! [`place_rules`] and [`place_grass`] are pure functions of the document, the ground and a region, on the
 //! deterministic maths ([`place`]'s docs have how): every candidate is keyed by the lattice square of world
 //! space it comes from, so a cell, a chunk, a thread or a cut of the grid at another size can't move a plant
-//! or change its ID. A cook calls them for each cell ([`scatter_set`]); an editor's preview and the run time's
-//! grass rings (W15a) can call them on any region and get the same plants there.
+//! or change its ID. A cook calls [`place_rules`] for each cell ([`scatter_set`]); grass is placed at run time,
+//! in chunks about the camera ([`ring`], M6 W15a), and never cooked, so a zone's grass is placed once.
 //!
 //! # Stable IDs
 //!
@@ -83,6 +84,9 @@
 pub mod edit;
 mod keep;
 pub mod place;
+pub mod ring;
+#[cfg(test)]
+mod ring_tests;
 #[cfg(test)]
 mod stroke_tests;
 #[cfg(test)]
@@ -99,7 +103,10 @@ use serde::{Deserialize, Serialize};
 
 pub use edit::{StrokeTile, StrokeTileEntry};
 pub use keep::{Footprint, Surroundings};
-pub use place::{Ground, GroundPoint, Placed, Region, grass_reach, place_grass, place_rules, scatter_set};
+pub use place::{
+    Cover, Ground, GroundPoint, NoCover, Placed, Region, grass_reach, place_grass, place_rules, scatter_set,
+};
+pub use ring::{MAX_CHUNK_CLUMPS, TileCover, chunk_region, place_grass_chunk, terrain_point};
 
 use crate::document::{ZoneError, check_finite, check_name, check_names, check_position};
 use crate::grid::{CellCoord, Grid, MAX_COORDINATE};
@@ -482,6 +489,23 @@ impl FoliageDocument {
         self.kinds.iter().position(|kind| kind.name == name)
     }
 
+    /// The document a cooked foliage's `grass` text holds ([`ArchivedFoliage::grass_document`]), read and
+    /// checked: `None` for no text, the foliage of a zone with no grass. A text of its own, so a stage can read
+    /// it off the frame's thread (M6 W15a).
+    ///
+    /// # Errors
+    ///
+    /// When `text` doesn't read as a foliage document, or the document fails its check.
+    pub fn of_grass(text: &str) -> Result<Option<Self>, ZoneError> {
+        if text.is_empty() {
+            return Ok(None);
+        }
+        let document: Self = sapphire_serialize::from_ron(text)
+            .map_err(|error| ZoneError::invalid("grass", error.to_string()))?;
+        document.check()?;
+        Ok(Some(document))
+    }
+
     /// Checks everything that needs nothing outside the document, naming the field. Whether each kind's mesh
     /// is a mesh is the cook's to say.
     pub fn check(&self) -> Result<(), ZoneError> {
@@ -551,6 +575,23 @@ impl FoliageDocument {
         let placed: BTreeSet<&str> = self.rules.iter().map(|rule| rule.kind.as_str()).collect();
         for (index, grass) in self.grass.iter().enumerate() {
             let field = |name: &str| format!("grass[{index}].{name}");
+            // Grass is placed about the camera at run time (M6 W15a), and fades by its ring there: a kind the
+            // rules place zone-wide would fade with it.
+            if placed.contains(grass.kind.as_str()) {
+                let problem = format!(
+                    "`{}` is a rule's kind too: grass fades at the edge of its ring about the camera, so its \
+                     kind can't also be placed zone-wide by a rule",
+                    grass.kind
+                );
+                return Err(ZoneError::invalid(field("kind"), problem));
+            }
+            // The footprints of the zone's placements are a cook's alone (M6 G1b), and grass is placed at run
+            // time, where it couldn't keep off them: refused rather than dropped.
+            if let Some(at) = grass.avoid.iter().position(|avoid| matches!(avoid, Avoid::Placements { .. })) {
+                let problem = "grass can't keep off placements yet: their footprints are the cook's alone, and \
+                               grass is placed at run time";
+                return Err(ZoneError::invalid(field(&format!("avoid[{at}]")), problem));
+            }
             self.check_rule(&grass.view(), &placed)
                 .map_err(|(name, problem)| ZoneError::invalid(field(&name), problem))?;
             check_positive_in(grass.per_m2, f32::MIN_POSITIVE, MAX_GRASS_PER_M2)
@@ -743,7 +784,8 @@ impl FoliageDocument {
         named.flatten().collect()
     }
 
-    /// Its kinds, cooked: what a renderer loads beside a zone's scatter sets.
+    /// Its kinds, cooked: what a renderer loads beside a zone's scatter sets, and the document itself where it
+    /// has grass, which the run time places (M6 W15a).
     #[must_use]
     pub fn cook(&self) -> Foliage {
         let kinds = self
@@ -756,7 +798,12 @@ impl FoliageDocument {
                 grass: self.grass.iter().any(|grass| grass.kind == kind.name),
             })
             .collect();
-        Foliage { kinds }
+        let grass = if self.grass.is_empty() {
+            String::new()
+        } else {
+            sapphire_serialize::to_ron(self).expect("a foliage document writes")
+        };
+        Foliage { kinds, grass }
     }
 }
 
@@ -798,11 +845,14 @@ fn check_layer(layer: &FoliageLayer) -> Result<(), (String, String)> {
 pub struct Foliage {
     /// In the document's order: a scatter set's kind is an index here.
     pub kinds: Vec<CookedFoliageKind>,
+    /// The foliage document, as its text, where it has grass rules: what the run time places a zone's grass
+    /// from, about the camera ([`ring`], M6 W15a). Empty where it has none.
+    pub grass: String,
 }
 
 impl Versioned for Foliage {
-    /// 1: M6 G1a. 2: a kind's `grass` (M6 G2b).
-    const VERSION: u32 = 2;
+    /// 1: M6 G1a. 2: a kind's `grass` (M6 G2b). 3: the document for its grass (M6 W15a).
+    const VERSION: u32 = 3;
 }
 
 /// A kind, cooked: see [`FoliageKind`].
@@ -831,6 +881,15 @@ impl Foliage {
 }
 
 impl ArchivedFoliage {
+    /// The document its grass is placed from, read and checked: `None` where it has no grass.
+    ///
+    /// # Errors
+    ///
+    /// When its text doesn't read as a foliage document, or the document fails its check.
+    pub fn grass_document(&self) -> Result<Option<FoliageDocument>, ZoneError> {
+        FoliageDocument::of_grass(self.grass.as_str())
+    }
+
     /// Every mesh its kinds draw, in their order: what ships in its zone's pack.
     #[must_use]
     pub fn meshes(&self) -> Vec<AssetId> {

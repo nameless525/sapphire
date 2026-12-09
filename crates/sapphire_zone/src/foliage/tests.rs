@@ -41,6 +41,30 @@ fn plants(foliage: &FoliageDocument, grid: Grid, cells: &[CellCoord]) -> BTreeSe
     all
 }
 
+/// Every clump the grove's grass places, chunk by chunk over its layers (M6 W15a: grass is never in a set),
+/// each chunk judged by what the rules placed round it.
+pub(super) fn clumps(foliage: &FoliageDocument) -> Vec<Placed> {
+    let (mut all, mut chunk) = (Vec::new(), Vec::new());
+    for z in -3..3 {
+        for x in -3..3 {
+            let region = chunk_region([x, z]);
+            let near =
+                place_rules(foliage, &ground, &Surroundings::default(), region.grown(grass_reach(foliage)));
+            place_grass_chunk(
+                foliage,
+                &ground,
+                &NoCover,
+                &Surroundings::default(),
+                [x, z],
+                &near,
+                &mut chunk,
+            );
+            all.extend_from_slice(&chunk);
+        }
+    }
+    all
+}
+
 pub(super) fn cells_of(foliage: &FoliageDocument, grid: Grid) -> Vec<CellCoord> {
     foliage.cells(grid).expect("cells")
 }
@@ -123,7 +147,7 @@ fn placement_is_the_same_at_one_and_eight_threads_and_under_any_cut() {
     let at_64 = plants(&grove, wide, &cells_of(&grove, wide));
     let fine = Grid { cell_size: 12.5 };
     let at_12 = plants(&grove, fine, &cells_of(&grove, fine));
-    assert!(at_32.len() > 1000, "{} plants", at_32.len());
+    assert!(at_32.len() > 500, "{} plants", at_32.len());
     assert_eq!(at_32, at_64, "a 64 m cut places what a 32 m one does");
     assert_eq!(at_32, at_12, "and so does a 12.5 m one");
 }
@@ -138,7 +162,9 @@ fn every_rule_holds_of_its_plants() {
     let of = |kind: u32| -> Vec<[f32; 3]> {
         all.iter().filter(|plant| plant.0 == kind).map(|plant| plant.2.map(f32::from_bits)).collect()
     };
-    let (oaks, ferns, clumps) = (of(0), of(1), of(2));
+    let (oaks, ferns) = (of(0), of(1));
+    assert!(of(2).is_empty(), "no grass in a cooked set");
+    let clumps: Vec<[f32; 3]> = clumps(&grove).iter().map(|clump| clump.instance.position).collect();
     assert!(
         oaks.len() > 20 && ferns.len() > 500 && clumps.len() > 500,
         "{} {} {}",
@@ -214,13 +240,13 @@ fn the_groves_sets_are_the_same_bytes_on_every_architecture() {
                 .as_slice(),
         );
     }
-    assert_eq!(digest.digest(), 0xa6ff_1338_f9b5_8e14, "if placement changed on purpose, pin this");
+    assert_eq!(digest.digest(), 0xc8df_6f20_923d_7fd6, "if placement changed on purpose, pin this");
 }
 
 #[test]
 fn a_document_the_cook_cant_place_is_refused_by_its_field() {
     type Break = fn(&mut FoliageDocument);
-    let cases: [(&str, Break); 23] = [
+    let cases: [(&str, Break); 25] = [
         ("kinds[1].name", |f| f.kinds[1].name = "oak".to_owned()),
         ("kinds[1].trunk", |f| f.kinds[1].trunk = Some(Trunk { radius: 0.2, height: 1.0 })),
         ("kinds[0].trunk.radius", |f| f.kinds[0].trunk = Some(Trunk { radius: 0.01, height: 3.0 })),
@@ -233,7 +259,10 @@ fn a_document_the_cook_cant_place_is_refused_by_its_field() {
             f.rules[0].avoid = vec![Avoid::Splines { names: vec![String::new()], distance: 1.0 }];
         }),
         ("rules[0].avoid[0].distance", |f| f.rules[0].avoid = vec![Avoid::Water { distance: 0.0 }]),
-        ("grass[0].avoid[1].distance", |f| f.grass[0].avoid.push(Avoid::Placements { distance: 65.0 })),
+        ("grass[0].avoid[1].distance", |f| f.grass[0].avoid.push(Avoid::Water { distance: 65.0 })),
+        // M6 W15a: grass placed at run time can't keep off placements, and a rule's kind isn't grass.
+        ("grass[0].avoid[1]", |f| f.grass[0].avoid.push(Avoid::Placements { distance: 1.0 })),
+        ("grass[0].kind", |f| f.grass[0].kind = "fern".to_owned()),
         ("layers[0].outlines[1]", |f| f.layers[0].outlines[1].truncate(2)),
         ("layers[1].outlines[0][2]", |f| f.layers[1].outlines[0][2] = [f32::NAN, 0.0]),
         ("rules[0].kind", |f| f.rules[0].kind = "elm".to_owned()),
@@ -431,7 +460,7 @@ fn a_set_another_cook_wouldnt_write_is_refused() {
     )
     .expect("places");
     assert!(
-        set.runs.len() == 3 && set.chunks.len() > 3,
+        set.runs.len() == 2 && set.chunks.len() > 2,
         "{} runs, {} chunks",
         set.runs.len(),
         set.chunks.len()
@@ -460,7 +489,8 @@ fn a_set_another_cook_wouldnt_write_is_refused() {
 }
 
 /// A 64 m cell of grass at 16 a square metre, with oaks and ferns on top: about 65,000 plants, every ID
-/// unique within the set (32-bit IDs would expect about half a match here), and the set reads.
+/// unique within the set (32-bit IDs would expect about half a match here), and the set reads. Grass isn't
+/// cooked (M6 W15a), but a cell's worth of it in one set is what an editor's preview may hold.
 #[test]
 fn a_dense_cells_ids_are_unique() {
     let dense = GROVE
@@ -472,15 +502,14 @@ fn a_dense_cells_ids_are_unique() {
         .replace("cluster: Some((scale: 6.0, contrast: 0.8)),", "");
     let dense = FoliageDocument::from_ron(&dense).expect("the dense grove reads");
     let flat = |_: f32, _: f32| Some(GroundPoint { height: 0.0, normal: [0.0, 1.0, 0.0] });
-    let set = scatter_set(
-        &dense,
-        &flat,
-        &Surroundings::default(),
-        Grid { cell_size: 64.0 },
-        CellCoord { x: 0, z: 0 },
-        None,
-    )
-    .expect("places");
+    let around = Surroundings::default();
+    let region = Region { min: [0.0, 0.0], max: [64.0, 64.0] };
+    let mut placed = place_rules(&dense, &flat, &around, region.grown(grass_reach(&dense)));
+    let mut grass = Vec::new();
+    place_grass(&dense, 0, &flat, &NoCover, &around, region, &placed, &mut grass);
+    placed.retain(|plant| region.holds(plant.instance.position[0], plant.instance.position[2]));
+    placed.append(&mut grass);
+    let set = ScatterSet::from_placed([0, 0], placed);
     assert!(set.ids.len() > 60_000, "{} plants", set.ids.len());
     let unique: BTreeSet<u64> = set.ids.iter().copied().collect();
     assert_eq!(unique.len(), set.ids.len(), "IDs repeat");

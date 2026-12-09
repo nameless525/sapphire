@@ -1,4 +1,6 @@
-//! A zone's scatter sets (M6 G1a): the plants its foliage document places in each cell, cooked with the zone.
+//! A zone's scatter sets (M6 G1a): the plants its foliage document's rules place in each cell, cooked with the
+//! zone. Its grass isn't cooked: the run time places it about the camera (`sapphire_zone::foliage::ring`, M6
+//! W15a), on the zone's terrain, from the document the `.sfoliage` carries.
 //!
 //! A zone that names `foliage` (a [`sapphire_zone::FoliageDocument`]'s sidecar ID) has a `.sscatter` for each
 //! cell the document's layers reach ([`sapphire_zone::FoliageDocument::cells`]), a sub-asset of the zone
@@ -18,7 +20,8 @@
 //! ([`TerrainGround`], M6 G2b): the field the `.szone`'s simulation holds, read by
 //! [`CookedTerrainField::height_at`], whose answer is the same on every machine, so a plant on the terrain
 //! stands where a character's feet do. Its normal is the field's heights a sample either side, by plain `f32`
-//! sums. A hole grows nothing where no collider is.
+//! sums ([`sapphire_zone::foliage::terrain_point`], which the run time's grass stands by too). A hole grows
+//! nothing where no collider is.
 //!
 //! # Keys
 //!
@@ -47,8 +50,8 @@ use crate::nav::{self, Triangle};
 
 /// The `.sscatter` writer. Bump the version whenever it changes output for the same document and ground, as a
 /// change to placement in `sapphire_zone::foliage` does. 2: keeping off the zone (M6 G1b). 3: strokes (M6 G7).
-/// 4: standing on terrain (M6 G2b).
-pub const SCATTER_COOKER: Stage = Stage { name: "sscatter", version: 4 };
+/// 4: standing on terrain (M6 G2b). 5: no grass, which the run time places about the camera (M6 W15a).
+pub const SCATTER_COOKER: Stage = Stage { name: "sscatter", version: 5 };
 
 /// A bucket's side, in metres: the ground finds a point's triangles among its bucket's.
 const BUCKET: f64 = 8.0;
@@ -343,24 +346,13 @@ pub struct TerrainGround<'a> {
 
 impl Ground for TerrainGround<'_> {
     fn at(&self, x: f32, z: f32) -> Option<GroundPoint> {
-        let terrain = field_point(self.field, x, z);
+        let terrain = self.field.at(x, z);
         match (self.colliders.at(x, z), terrain) {
             (Some(collider), Some(terrain)) if terrain.height > collider.height => Some(terrain),
             (Some(collider), _) => Some(collider),
             (None, terrain) => terrain,
         }
     }
-}
-
-/// The terrain's ground at `(x, z)`: its height there, and a normal from its heights a sample to each side, the
-/// point's own standing in for one in a hole or past the field's edge. `None` in a hole or off the field.
-pub fn field_point(field: &CookedTerrainField, x: f32, z: f32) -> Option<GroundPoint> {
-    let height = field.height_at(x, z)?;
-    let step = field.spacing;
-    let at = |x: f32, z: f32| field.height_at(x, z).unwrap_or(height);
-    let (east, west) = (at(x + step, z), at(x - step, z));
-    let (south, north) = (at(x, z + step), at(x, z - step));
-    Some(GroundPoint { height, normal: [west - east, 2.0 * step, north - south] })
 }
 
 /// The ground a zone's sets share, kept from one set's cook to the next while the colliders are the same.

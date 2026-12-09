@@ -18,7 +18,7 @@ fn foliage() -> AlignedVec {
     let mesh = AssetId::from_text("5b1f6c2e-9d0a-4f3b-8e7c-2a4d6b8c0e1f");
     let kinds =
         vec![kind("oak", FoliageModel::Tree(mesh), false), kind("tuft", FoliageModel::Cover(mesh), true)];
-    Foliage { kinds }.to_cooked().unwrap()
+    Foliage { kinds, grass: String::new() }.to_cooked().unwrap()
 }
 
 /// Cell `coord`'s set on a 64 m grid: one tree in its first chunk, and a clump of grass in each of `grass`

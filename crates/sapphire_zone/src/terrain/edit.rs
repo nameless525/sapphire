@@ -77,7 +77,8 @@ pub enum Edit {
     Navigation(bool),
     /// Toward this sRGB colour.
     Tint([u8; 3]),
-    /// Grass's density toward `density` (0 none, 255 full), and its cover layer.
+    /// Grass's density toward `density` (0 none, 255 full), and its cover layer: an index into the zone's
+    /// foliage document's `layers` (M6 W15a, the tile's module docs).
     Cover { density: u8, layer: u8 },
 }
 

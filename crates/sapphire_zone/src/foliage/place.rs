@@ -8,12 +8,19 @@
 //! the same, and a cell, a chunk or a thread can't move it.
 //!
 //! **What's kept.** A rule keeps a candidate with the chance its density gives a square (`per_100m2` of a
-//! hundred square metres; grass keeps every one), times its cluster's noise if it has one; then only if it
-//! stands inside one of its layers, on ground the [`Ground`] finds under it, within the rule's slope and
+//! hundred square metres; grass keeps every one, or as many as a terrain's cover says, below), times its
+//! cluster's noise if it has one; then only if it stands inside one of its layers, on ground the [`Ground`]
+//! finds under it, within the rule's slope and
 //! height, outside its clearings, more than its distance from every plant of the kinds it avoids that an
 //! earlier rule kept, and more than its distances from what of the zone it keeps off ([`Surroundings`]). A
 //! rule that something avoids is placed over the region grown by as far as that reaches, so a plant near a
 //! region's edge is judged by the same neighbours as anywhere else.
+//!
+//! **Grass on a terrain's cover** (M6 W15a). Where a [`Cover`] reads a terrain's cover channel under a grass
+//! candidate (a density from 0 to 255 and the index of the document's layer it's of), the cover stands in for
+//! the layers' outlines: a rule on that layer keeps the candidate with the density's share of its chance, and a
+//! rule on another layer keeps none there. Where no terrain is under it, the rule's outlines say, as for every
+//! other rule. Grass is placed at run time, about the camera ([`super::ring`]), never cooked.
 //!
 //! **The maths.** Integer hashing for every choice, a value noise of hashed corners, and `f32` and `f64`
 //! arithmetic that's correctly rounded on every architecture, with `sapphire_math::det` for the one cosine
@@ -55,6 +62,29 @@ pub trait Ground {
 impl<F: Fn(f32, f32) -> Option<GroundPoint>> Ground for F {
     fn at(&self, x: f32, z: f32) -> Option<GroundPoint> {
         self(x, z)
+    }
+}
+
+/// A terrain's grass cover under a point (M6 W15a): its density (0 none, 255 full) and the index of the
+/// document's layer it's of, or `None` where no terrain is. Must be a pure function of its inputs for placement
+/// to be.
+pub trait Cover {
+    fn at(&self, x: f32, z: f32) -> Option<[u8; 2]>;
+}
+
+impl<F: Fn(f32, f32) -> Option<[u8; 2]>> Cover for F {
+    fn at(&self, x: f32, z: f32) -> Option<[u8; 2]> {
+        self(x, z)
+    }
+}
+
+/// No terrain anywhere: grass grows by its layers' outlines alone.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NoCover;
+
+impl Cover for NoCover {
+    fn at(&self, _: f32, _: f32) -> Option<[u8; 2]> {
+        None
     }
 }
 
@@ -126,7 +156,7 @@ pub fn place_rules(
             let [u, v] = draws.jitter;
             let at =
                 [(x as f32 + 0.5 + JITTER * (u - 0.5)) * side, (z as f32 + 0.5 + JITTER * (v - 0.5)) * side];
-            if let Some(plant) = judge.plant(x, z, at, &draws, chance, ground) {
+            if let Some(plant) = judge.plant(x, z, at, &draws, chance, true, ground) {
                 kept.push(plant);
             }
         });
@@ -165,13 +195,15 @@ pub fn grass_reach(foliage: &FoliageDocument) -> f32 {
         .fold(0.0, f32::max)
 }
 
-/// Adds to `out` every clump `foliage`'s grass rule `rule` places in `region` of a zone `around` it. `near` holds
-/// what the rules placed over `region` grown by [`grass_reach`], from which it keeps its distance. See the
-/// [module docs](self).
+/// Adds to `out` every clump `foliage`'s grass rule `rule` places in `region` of a zone `around` it, on `cover`
+/// where a terrain is. `near` holds what the rules placed over `region` grown by [`grass_reach`], from which it
+/// keeps its distance. See the [module docs](self).
+#[allow(clippy::too_many_arguments)]
 pub fn place_grass(
     foliage: &FoliageDocument,
     rule: usize,
     ground: &impl Ground,
+    cover: &impl Cover,
     around: &Surroundings,
     region: Region,
     near: &[Placed],
@@ -184,17 +216,25 @@ pub fn place_grass(
         let draws = judge.draws(x, z);
         let [u, v] = draws.jitter;
         let at = [(x as f32 + u) * side, (z as f32 + v) * side];
-        if region.holds(at[0], at[1])
-            && let Some(plant) = judge.plant(x, z, at, &draws, 1.0, ground)
-        {
-            out.push(plant);
+        if !region.holds(at[0], at[1]) {
+            return;
         }
+        let plant = match cover.at(at[0], at[1]) {
+            None => judge.plant(x, z, at, &draws, 1.0, true, ground),
+            Some([density, layer]) if judge.layers_on.contains(&layer) => {
+                // 255 is exactly 1: full cover keeps every candidate, as the outlines do.
+                judge.plant(x, z, at, &draws, f32::from(density) / 255.0, false, ground)
+            }
+            Some(_) => None,
+        };
+        out.extend(plant);
     });
 }
 
-/// The cell `cell`'s scatter set: every plant `foliage` places whose root is in it on `grid` of a zone `around`
-/// it, grass included, less what `strokes`, the cell's tile if it has one, took out ([`super::edit`]). `foliage`
-/// must be [checked](FoliageDocument::check), and `strokes` [checked on](StrokeTile::check_on) the cell.
+/// The cell `cell`'s scatter set: every plant `foliage`'s rules place whose root is in it on `grid` of a zone
+/// `around` it, less what `strokes`, the cell's tile if it has one, took out ([`super::edit`]). Its grass isn't
+/// in it: grass is placed at run time ([`super::ring`], M6 W15a). `foliage` must be
+/// [checked](FoliageDocument::check), and `strokes` [checked on](StrokeTile::check_on) the cell.
 pub fn scatter_set(
     foliage: &FoliageDocument,
     ground: &impl Ground,
@@ -205,12 +245,7 @@ pub fn scatter_set(
 ) -> Result<ScatterSet, ZoneError> {
     // A metre past the square, as what's in the cell is the grid's to say, not a float's comparison.
     let region = Region::cell(grid, cell).grown(1.0);
-    let mut placed = place_rules(foliage, ground, around, region.grown(grass_reach(foliage)));
-    let mut grass = Vec::new();
-    for rule in 0..foliage.grass.len() {
-        place_grass(foliage, rule, ground, around, region, &placed, &mut grass);
-    }
-    placed.append(&mut grass);
+    let mut placed = place_rules(foliage, ground, around, region);
     placed.retain(|plant| grid.cell_of(plant.instance.position) == cell);
     if let Some(strokes) = strokes {
         let keys: Vec<u64> = foliage.kinds.iter().map(|kind| super::edit::kind_key(&kind.name)).collect();
@@ -249,6 +284,8 @@ struct Judge<'a> {
     seeded: u64,
     /// Its layers, each outline with its bounds in X and Z.
     layers: Vec<Vec<Bounded<'a>>>,
+    /// Its layers' indices in the document: the cover a terrain's samples may be of (M6 W15a).
+    layers_on: Vec<u8>,
     /// The cosines of the steepest and the flattest slope it grows on.
     steepest: f64,
     flattest: f64,
@@ -291,6 +328,10 @@ impl<'a> Judge<'a> {
             }
         }
         let keeps = rule.avoid.iter().filter_map(|avoid| Keep::new(avoid, around)).collect();
+        let layers_on = (foliage.layers.iter().enumerate())
+            .filter(|(_, layer)| rule.on.contains(&layer.name))
+            .map(|(index, _)| index as u8)
+            .collect();
         let layers = (foliage.layers.iter().filter(|layer| rule.on.contains(&layer.name)))
             .map(|layer| {
                 layer.outlines.iter().map(|outline| (&outline[..], outline_bounds(outline))).collect()
@@ -301,6 +342,7 @@ impl<'a> Judge<'a> {
             stream,
             seeded,
             layers,
+            layers_on,
             steepest: cosine(rule.slope_degrees[1]),
             flattest: cosine(rule.slope_degrees[0]),
             height: rule.height,
@@ -319,7 +361,9 @@ impl<'a> Judge<'a> {
         Draws { jitter: [unit(first), unit(first >> 32)], keep: unit(second), look: (second >> 32) as u32 }
     }
 
-    /// The plant the candidate of square `(x, z)` at `at` makes, if its draws keep it against `chance`.
+    /// The plant the candidate of square `(x, z)` at `at` makes, if its draws keep it against `chance` and, if
+    /// `outlined`, it stands inside one of its layers' outlines.
+    #[allow(clippy::too_many_arguments)]
     fn plant(
         &self,
         x: i32,
@@ -327,12 +371,13 @@ impl<'a> Judge<'a> {
         at: [f32; 2],
         draws: &Draws,
         chance: f32,
+        outlined: bool,
         ground: &impl Ground,
     ) -> Option<Placed> {
         let factor = self.cluster.map_or(1.0, |(stream, scale, contrast)| {
             1.0 - contrast + contrast * 2.0 * noise(stream, scale, at[0], at[1])
         });
-        if draws.keep >= chance * factor || !self.layers.iter().any(|layer| inside(layer, at)) {
+        if draws.keep >= chance * factor || (outlined && !self.layers.iter().any(|layer| inside(layer, at))) {
             return None;
         }
         let point = ground.at(at[0], at[1])?;

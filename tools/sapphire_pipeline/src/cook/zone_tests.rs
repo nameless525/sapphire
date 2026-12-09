@@ -518,6 +518,40 @@ fn a_weather_plan_cooks_with_its_states_and_recooks_on_a_save() {
     );
 }
 
+/// A zone's story beat (M6 Y6) names a flag the content root's registry lists, as a dialogue's does: an unlisted
+/// flag, or no registry at all, stops the cook by its field, and a registry saved since cooks the zone again.
+#[test]
+fn a_story_beats_flag_is_held_to_the_registry_and_recooks_with_it() {
+    let tree = tree("zone-beat");
+    tree.write("weather.ron", weather_states(&["clear", "storm"]).as_bytes());
+    let plan = r##"weather_plan: Some((states: "weather.ron", schedule: [(from: 0.0, states: [(state: "clear")])], overrides: [(flag: "gate_open", state: "storm")])),"##;
+    write_zone(&tree, &format!("{} {plan}", placements()));
+    let registry = |flags: &str| {
+        format!(r#"(type: "sapphire::dialogue::FlagRegistry", version: 1, data: (flags: [{flags}]))"#)
+    };
+    for listed in [None, Some(r#""met_guide""#)] {
+        if let Some(flags) = listed {
+            tree.write("flags.ron", registry(flags).as_bytes());
+        }
+        let text = chain(&tree.try_cook(false).expect_err("a flag the registry doesn't list"));
+        assert!(
+            text.contains("town.zone.ron")
+                && text.contains("`weather_plan.overrides[0].flag`")
+                && text.contains("`gate_open`")
+                && text.contains("flags.ron"),
+            "{text}"
+        );
+    }
+    tree.write("flags.ron", registry(r#""met_guide", "gate_open""#).as_bytes());
+    let bytes = read_zone(&tree.cook());
+    let read = Zone::read(&bytes).unwrap();
+    let beats = &read.presentation.weather_plan.as_ref().expect("the plan cooks").overrides;
+    assert_eq!(beats.iter().map(|beat| beat.flag.as_str()).collect::<Vec<_>>(), ["gate_open"]);
+
+    tree.write("flags.ron", registry(r#""met_guide", "gate_open", "ward_lit""#).as_bytes());
+    assert_eq!(cooked_places(&tree.cook()), [None], "the registry cooks the zone again, and only it");
+}
+
 /// A partial day keying only exposure, at `stops`.
 fn lift(stops: f32) -> String {
     format!(

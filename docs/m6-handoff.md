@@ -394,7 +394,7 @@ A zone's look is its own since M5 M6, as it opens and when a trip arrives in it:
    weather: Some((wetness: 0.7, puddles: 0.3)),
    fog: Some((density: 1.5, height_base: Some(0.0))),
    ```
-   Wind is the way it blows, which must have a horizontal part, and a strength up to 8. `gustiness` is a share and defaults to 0. A zone whose weather may turn cold but never falls (a still, freezing night) should also set `shelter: true`: the cook plans shelter only for a plan that may rain or snow or a zone that asks, and without it frost (M6 Y7) gathers on a character under a roof. Weather is two shares, `puddles` defaulting to 0, and holds all day unless the day keys its own: "A zone's weather and wet surfaces" below says how it draws. Fog's `density` scales the day's near, far and height layers (0 to 16, 1 by default). `height_base` puts the height layer's floor at that height in the zone's space. Leave it out to keep the day's.
+   Wind is the way it blows, which must have a horizontal part, and a strength up to 8. `gustiness` is a share and defaults to 0. A zone whose weather may turn cold but never falls (a still, freezing night) should also set `shelter: true`: the cook plans shelter only for a plan that may rain or snow or a zone that asks, and without it frost (M6 Y7) gathers on a character under a roof. Weather is two fixed shares, `puddles` defaulting to 0, held all day unless the day keys its own; weather that changes (a plan's schedule, regions and story beats) is "Zone weather" below, which also says how wet surfaces draw. Fog's `density` scales the day's near, far and height layers (0 to 16, 1 by default). `height_base` puts the height layer's floor at that height in the zone's space. Leave it out to keep the day's.
 5. **Its reflection probes** (M5 L2): a few, by hand, where a reflection would read wrong under the open sky alone: one in each interior or covered street, and one in each open place.
    ```ron
    reflections: [
@@ -417,18 +417,90 @@ A probe is a row of the zone's `reflections` ("A zone's look", step 5): the cook
 4. **What each tier draws:** Desktop-High and Desktop-Low reflect probes on the environment, corrected by the box, and on characters; Mobile-High on the environment without the correction, and on characters; Mobile-Low on characters only, from one cube a probe composed when the zone shows them, from the hour's heaviest key, at 32 texels.
 5. **A golden** of it is a row ("A golden"), as the `reflect-*` scenes are. A scene from before probes that shows a zone with them keeps `--no-reflection-probes`.
 
-### A zone's weather and wet surfaces (M5 L4)
+### Zone weather: a plan, a region, a preset of its own and a story beat (M6 Y6)
 
-Weather is data in three places and wet surfaces need no authoring to show it: no Rust step, no recook of materials from before it, and no replay moved, since the simulation never reads it. Spec §5.12's "Wet surfaces (M5 L4)" is the reference; the `wet-*` goldens are the worked examples.
+A zone's weather is documents from end to end: its states, a plan of when and where each shows, and the story beats that bring one, with no Rust step and no replay moved, since the simulation never reads weather (its plan lies in the zone's presentation). Wet surfaces need no authoring to show it. Spec §5.21's "As built (M6 W8a)" and "As built (M6 Y6)" (the plan and its story beats) and §5.12's "As built (M6 Y6)" (the presets as tuned) are the reference; the `weather-*` goldens show the shipped states. Walked from nothing by M6 Y6, and held by `sapphire_stage`'s `the_zone_weather_recipe_walks_from_its_documents`, which reads this recipe's documents from this file, cooks the zone's plan and stands it on a stage: change a document here and the test runs the change.
 
-1. **The zone's weather:** `weather: Some((wetness: 0.8, puddles: 0.4))` in its presentation ("A zone's look", step 4). `wetness` darkens and glosses; `puddles` is how far the ground's puddles have filled, 0 none and 1 every flat place under water. It holds all day and applies when the zone opens and when a trip arrives in it, under the trip's wipe. A zone with none draws the weather's accumulated shares (M6 Y2): dry with no weather plan and no story flag's override. A zone with a weather plan draws its plan's shares over this, which it then shadows (the cook warns): give such a zone one or the other.
-2. **A day that rains:** a `weather: Some((wetness: 1.0, puddles: 0.6))` in every key of the zone's day (an optional group: every key or none, as the post layers are). It lies over the zone's by the keys' share, so a shower at 16:00 is keys either side at the zone's weather; a time-of-day volume or a cutscene's day that keys it blends it in by its own weight. A day that keys none leaves the zone's. In a zone with a weather plan the plan's shares lie over the day's keys (M6 Y2), and only a volume's or a cutscene's keys lie over them.
-3. **A material's response,** only where the default reads wrong. Left out, a rough dielectric soaks water up and darkens (paving, plaster, wood, cloth) and a smooth one or a metal takes the gloss alone; every flat, upward face may hold a puddle. `porosity: 0.0` to `1.0` overrides the first (glazed tile 0, unsealed stone 1), and `puddles: 0.0` keeps a material free of them (a table top, a raised walk), a part holding fewer. Old cooks keep the defaults: only an authored value changes a material's bytes.
-4. **Look:** `cargo xtask content`, then the sandbox's `--weather <wetness>,<puddles>` sets the weather over the zone's and its day's for a shot (`--weather dry` takes it away, to compare). The puddles lie where the world puts them, the same for every material, so moving a prop moves it over other puddles, not its own. `--weather` also takes all five shares, `<wetness>,<puddles>,<snow>,<sand>,<ice>` (M6 Y8).
-   **A zone with a weather plan** (M6 Y8): open its `.weather.ron` library, or the zone, in the editor (`cargo run -p sapphire_editor --profile tools -- <file>`): the Weather pane shows the plan's day as a strip of slots and changes, scrubs it on the look-dev stage with the shares a day leaves at each hour, stands in a region or an atmosphere volume, and edits a state's numbers and partial day, a slot's weights and the regions with no cook. The pane prints the sandbox's flags for a capture of the scrub (`--look-dev hero --time-of-day <h> --weather-state <from>:<to>@<w> --weather <five shares>`, and `--day <the volume's look>` in a volume), which draws what the pane does. It prints them only while the library is the presets the sandbox was built with, since `--weather-state` names those, and the volume's look has no unsaved edits, since `--day` reads its file (save it first); otherwise it says why and prints none, and for an edited or a zone's own library the pane is the preview. V4's exposure and V5's cover preview there when they land.
-5. **What each tier draws:** Desktop-High and Desktop-Low darken, gloss and stand puddles reflecting the probes (box-corrected) and the sky; Mobile-High the same, its probes uncorrected; Mobile-Low darkens only. A tier change keeps the weather.
-6. **Its pipelines** are declared for you: a wet frame draws through environment pipelines of its own, swapped in for the whole frame, and the stage declares them (`PipelineInventory::wet_surfaces`, entry `wet`) when the zone's weather, its day's keys or `--weather` can be wet, and for a trip's next zone as it comes. A game that builds its own inventory sets `wet_surfaces` the same way; one that doesn't is told by the first-use counters on its first wet frame. `--inventory-without wet` proves the miss.
-7. **A golden** of it is a row ("A golden"), as the `wet-*` scenes are. A scene from before wet surfaces that shows a wet zone keeps `--weather dry`, as `zone-trip-hub`, `zone-trip-ground` and `reflect-hub-square` do.
+1. **Its states.** A plan names one weather document. The shipped ten are `content/weather/presets.weather.ron` (clear, overcast, drizzle, rain, storm, snow, blizzard, hail, sandstorm, mist); each comment there says what the state is for. Name that file to use them as they are. For a preset of its own, write a document beside the zone, `content/zones/<zone>/<zone>.weather.ron`, holding every state the plan names: start from a copy of the presets and add yours, or write only what the zone needs, as here:
+   ```ron
+   (
+       type: "sapphire::world::WeatherDocument",
+       version: 2,
+       data: (
+           states: [
+               (name: "clear"),
+               (
+                   // A fine sea rain off the water: the ground darkens, puddles barely start.
+                   name: "spray",
+                   precipitation: (kind: Rain, density: 0.3, size: 0.6, speed: 0.9),
+                   wind: (strength: 1.3, gustiness: 0.3, turbulence: 0.1),
+                   accumulation: (wetness: (target: 0.5, rise: 180.0), puddles: (target: 0.1, rise: 900.0)),
+                   temperature: Mild,
+                   environment: (rings: 0.5),
+               ),
+               (
+                   // Fog banked over the harbour: still air, the zone's fog volumes two and a half times as thick.
+                   name: "sea_fog",
+                   wind: (strength: 0.3, gustiness: 0.05),
+                   accumulation: (wetness: (target: 0.3, rise: 600.0)),
+                   temperature: Mild,
+                   environment: (fog_density: 2.5),
+               ),
+               (
+                   // The story's gale: driving rain, gusts and lightning under a low lid of cloud.
+                   name: "gale",
+                   precipitation: (kind: Rain, density: 1.0, size: 1.2, speed: 1.4),
+                   wind: (strength: 2.8, gustiness: 0.9, turbulence: 0.5),
+                   lightning: (per_minute: 3.0),
+                   accumulation: (wetness: (target: 1.0, rise: 20.0), puddles: (target: 1.0, rise: 240.0)),
+                   temperature: Mild,
+                   sea: 1.0,
+                   audio: (precipitation: 1.0, wind: 1.0, thunder: 1.0),
+                   sky: (cover: 1.0, base: 600.0, darkness: 0.6, drift: 1.4),
+                   environment: (rings: 1.0),
+               ),
+           ],
+           transitions: (seconds: 30.0, pairs: [(from: "clear", to: "gale", seconds: 90.0)]),
+       ),
+   )
+   ```
+   A state keys a partial day in `look` (the sky, ambient, fog, clouds and grade at the hours it gives), laid over the zone's day; a state without one keeps the day's light, as these do: copy a shipped state's `look` to start one. The rest is the weather frame's: what falls (`Rain`, `Snow`, `Hail` or `Dust`, its density, size and speed against the kind's own), wind over the zone's, lightning a minute, the five wet shares' targets and rises, the temperature, the sea, the audio's parameters, the environment's groups (`fog_density` scales only the zone's fog volumes, so a state that thickens the whole view keys `look`'s fog, as `blizzard` and `mist` do) and the storm deck (`sky`: its cover, base, darkness and drift). The presets file's header says what each group does. Transitions take `seconds` of world time, a pair its own. *Right:* the cook accepts it. *Wrong:* a bad value is refused by its field (`weather_plan.states`: `states[2].wind.strength`, …).
+2. **Its plan.** In the zone's document, a schedule of slots, each from its hour to the next slot's (the last wrapping past midnight to the first), each a weighted choice of states, picked by a hash of `seed`, the day and the slot, so the same day always shows the same weather and nothing is saved:
+   ```ron
+   weather_plan: Some((
+       states: "harbour.weather.ron",
+       seed: 11,
+       schedule: [
+           (from: 6.0, states: [(state: "clear", weight: 3), (state: "spray")]),
+           (from: 18.0, states: [(state: "clear"), (state: "sea_fog")]),
+       ],
+       regions: [
+           (name: "quay", position: (40.0, 0.0, -10.0), shape: Box(half_extents: (30.0, 15.0, 20.0), yaw: 0.0), state: "sea_fog"),
+       ],
+       overrides: [
+           (flag: "harbour_gale", state: "gale", seconds: Some(60.0)),
+       ],
+   )),
+   ```
+   `states` is the document, relative to the zone (the shipped ten are `../../weather/presets.weather.ron`). At most 48 slots of 64 choices each. *Right:* the cook accepts it and holds every name to the document. *Wrong:* a name the document lacks, an hour out of order or a weight of 0 is refused by its field (`weather_plan.schedule[1].from`).
+3. **A region:** a place with weather of its own, a `ZoneShape` (`Sphere`, `Box` or `Ellipsoid`, as an atmosphere volume's) about its position in the zone's space, whose state shows over the schedule's while the camera (or the player) stands inside it, coming and going by a transition like any change. Where regions overlap the highest `priority` wins, then the first by ID (its name's hash). At most 64. Step in and out of it in the editor's Weather pane (below) to see it.
+4. **A story beat:** `overrides` names story flags, each with the state it brings over the schedule and the regions while the flag is set (anything but 0), arriving in its `seconds` of world time (the document's for the pair without), and going, by the document's, once the flag clears. The first listed whose flag is set wins, so list a later beat above an earlier one; at most 32, one a flag. The flag is the story's: add its name to [content/flags.ron](../content/flags.ron) ("A dialogue, with story flags", step 1: the zone's cook refuses a beat whose flag it doesn't list, by `weather_plan.overrides[N].flag`, as a dialogue's does, and cooks the zone again when the registry changes; a bench root has no registry, so a bench zone with a beat needs a `flags.ron` beside its parts), and set it where the story turns, from a conversation's `set` (`set: [("harbour_gale", 1)]`) or a script:
+   ```luau
+   local HARBOUR_GALE = 1
+   return {
+       names = { "harbour_gale" },
+       on_beat = function(tick)
+           sapphire.set_flag(HARBOUR_GALE, 1)
+       end,
+   }
+   ```
+   A game's fight hands its flags to the stage every frame (`Scene::follow_flags`), so the gale comes on the frame after the flag is set, and goes when a later beat sets it back to 0. A save keeps the flags and no weather, so a loaded run asks again from the flags and shows the gale at once. *Right:* the cook accepts it. *Wrong:* a flag named twice, a state the document lacks or a negative `seconds` is refused by its field (`weather_plan.overrides[0].seconds`).
+5. **Cook and look:** `cargo xtask content`. Then the editor's Weather pane (`cargo run -p sapphire_editor --profile tools -- content/zones/<zone>/<zone>.zone.ron`) shows the plan's day as a strip of slots and changes, scrubs it on the look-dev stage with the shares a day leaves at each hour, stands in a region or an atmosphere volume, and edits a state's numbers and partial day, a slot's weights and the regions with no cook. The pane prints the sandbox's flags for a capture of the scrub (`--look-dev hero --time-of-day <h> --weather-state <from>:<to>@<w> --weather <five shares>`, and `--day <the volume's look>` in a volume), which draws what the pane does, only while the library is the presets the sandbox was built with, since `--weather-state` names those, and the volume's look has no unsaved edits, since `--day` reads its file; otherwise it says why, and for an edited or a zone's own library the pane is the preview. The sandbox's `--weather <wetness>,<puddles>[,<snow>,<sand>,<ice>]` sets the shares for a shot (`--weather dry` takes them away, to compare).
+6. **Wet surfaces** follow the shares the weather leaves: wetness darkens and glosses, puddles fill flat ground, snow, sand and ice lie over it, rising and drying in world seconds, so a street is wet on arrival if it rained an hour ago. The puddles lie where the world puts them, the same for every material, so a moved prop stands over other puddles, not its own. A zone with no plan can still be wet: `weather: Some((wetness: 0.8, puddles: 0.4))` in its presentation ("A zone's look", step 4) holds all day, applied when the zone opens and when a trip arrives, under the trip's wipe, or a day that keys `weather: Some((wetness: 1.0, puddles: 0.6))` in every key rains when its keys say; a plan's shares lie over both (the cook warns of a zone with a plan and fixed weather), and only a volume's or a cutscene's keys lie over the plan's.
+7. **A material's response,** only where the default reads wrong. Left out, a rough dielectric soaks water up and darkens (paving, plaster, wood, cloth) and a smooth one or a metal takes the gloss alone; every flat, upward face may hold a puddle. `porosity: 0.0` to `1.0` overrides the first (glazed tile 0, unsealed stone 1), and `puddles: 0.0` keeps a material free of them (a table top, a raised walk), a part holding fewer. Old cooks keep the defaults: only an authored value changes a material's bytes.
+8. **What each tier draws:** Desktop-High and Desktop-Low darken, gloss and stand puddles reflecting the probes (box-corrected) and the sky; Mobile-High the same, its probes uncorrected; Mobile-Low darkens only. Rain, snow, hail and dust fall on every tier, the far sheets 3, 3, 2 and 1 a layer. A tier change keeps the weather.
+9. **Its pipelines** are declared for you: the stage declares wet surfaces, the precipitation pass, the storm sky's variants and the lightning's bolt when any state the plan may show needs them, its story beats' included, and for a trip's next zone as it comes (`PipelineInventory::wet_surfaces`, `precipitation`, `storm_sky`). A game that builds its own inventory sets them the same way; one that doesn't is told by the first-use counters on its first wet frame. `--inventory-without wet` proves the miss.
+10. **A golden** of it is a row ("A golden"), as the `weather-preset-*` scenes show a state in the nature zone and the `wet-*` scenes wet surfaces (spec §5.12's "Wet surfaces (M5 L4)"). A scene from before wet surfaces that shows a wet zone keeps `--weather dry`, as `zone-trip-hub`, `zone-trip-ground` and `reflect-hub-square` do. Then `cargo xtask replay` to show no checksum moved.
 
 ### A water body (M6 W3b)
 
@@ -499,7 +571,7 @@ No step edits Rust: a character's role says whether it may draw coarser, and a t
 
 The worked example is [ward_guide.dialogue.ron](../content/dialogue/ward_guide.dialogue.ron). Spec §5.23 is the reference.
 
-1. **Flags:** add the names to [content/flags.ron](../content/flags.ron), at most 256. A flag is an `i32` that reads 0 until set. The cook refuses a flag that isn't listed.
+1. **Flags:** add the names to [content/flags.ron](../content/flags.ron), at most 256. A flag is an `i32` that reads 0 until set. The cook refuses a flag that isn't listed. A flag can also bring a zone's weather ("Zone weather", step 4).
 2. **The dialogue:** `content/dialogue/<name>.dialogue.ron` with a `Dialogue` sidecar. It holds `start`, optionally `opens_on` (an event name), and `nodes`. Each node has `say: (speaker, line, vo)` ("A voiced line" has `vo`), `set` flag writes, `next`, up to 4 `choices` (each with `line`, `to`, `when`, `set`) and `branch` arms with `otherwise`. A condition is a small language over flags: `flag.x >= 1 and not (flag.y == 2)`.
 3. **Strings:** every key starts `dialogue-`. Add them to `content/loc/en/dialogue.ftl` and `content/loc/ja/dialogue.ftl`, and new Han to `content/fonts/ui.charset.ron`.
 4. **Opening it:** the run's scenario lists it in `dialogues`, with `flags` naming the registry, as `ward-run` does. Then either a beat in [game.flow.ron](../content/game.flow.ron) opens it (`then: Dialogue("<id>")`, as the guide opens after the gate), or a zone trigger whose `event` is its `opens_on` does. The fight holds while it's open. `Game::new` refuses a flow whose beats name a dialogue its scenario doesn't load. In the shipped run, `ward_flow`'s `what_the_run_names_resolves_and_plays` cooks each dialogue `ward-run` names and walks it to its end, `plays_the_ward` counts what the scenario names, and the whole walk's recorder answers whatever the run opens (Z5e).

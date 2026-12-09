@@ -3341,6 +3341,9 @@ impl SceneShow for Fight {
         self.advance_trip(scene, content);
         if let Some(combat) = &self.combat {
             self.show.follow_volumes(scene, combat.simulation(), combat.cast());
+            // The story's weather (M6 Y6): a beat of the zone's weather plan whose flag a script, a conversation or
+            // a save set.
+            scene.follow_flags(combat.simulation().flags());
         }
     }
 

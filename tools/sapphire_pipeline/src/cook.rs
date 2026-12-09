@@ -5646,6 +5646,25 @@ fn zone_references(path: &Path, part: &Part, assets: &Assets<'_>) -> Result<Vec<
             dependencies.push(Dependency::File { path: file.clone(), hash: blake3::hash(&bytes) });
         }
     }
+    // Its story beats' flags (M6 Y6), each one the content root's registry lists, as a dialogue's are; the
+    // registry is in the key of a zone with beats, so a flag added there cooks it again.
+    if let Some(weather) = document.weather_plan.as_ref().filter(|plan| !plan.overrides.is_empty()) {
+        for (index, beat) in weather.overrides.iter().enumerate() {
+            if !assets.flags.flags.has(&beat.flag) {
+                let field = format!("weather_plan.overrides[{index}].flag");
+                let problem = format!(
+                    "names `{}`, which the content root's {} doesn't list",
+                    beat.flag,
+                    dialogue::REGISTRY
+                );
+                return Err(zone_error(path)(ZoneCookError::invalid(field, problem)));
+            }
+        }
+        if let Some(bytes) = &assets.flags.bytes {
+            dependencies
+                .push(Dependency::File { path: dialogue::REGISTRY.to_owned(), hash: blake3::hash(bytes) });
+        }
+    }
     // Each layer it names (M6 T8b), whose lists it cooks as its own.
     for (named, hash) in plan.layers() {
         dependencies.push(Dependency::File { path: named.to_owned(), hash });

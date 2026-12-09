@@ -66,6 +66,7 @@ mod v24;
 mod v25;
 mod v26;
 mod v27;
+mod v28;
 mod v8;
 mod v9;
 
@@ -95,9 +96,9 @@ impl Versioned for Zone {
     /// proxy, in the presentation's (M6 J7b). 23: shelter tiles, in the presentation's (M6 W6). 24: fog volumes,
     /// in the presentation's (M6 V2). 25: each terrain layer's kind of ground, in the presentation's surfaces
     /// (M6 W13b). 26: a fog volume's darkness and a light's flicker, in the presentation's (M6 V3). 27: lights'
-    /// beams, in the presentation's (M6 V10). 28: ambience, in the presentation's (M6 V9). Versions 8 to 27 are still
-    /// read ([`Zone::upgrade`]).
-    const VERSION: u32 = 28;
+    /// beams, in the presentation's (M6 V10). 28: ambience, in the presentation's (M6 V9). 29: a weather plan's
+    /// story flags' overrides, in the presentation's (M6 Y6). Versions 8 to 28 are still read ([`Zone::upgrade`]).
+    const VERSION: u32 = 29;
 }
 
 impl Versioned for ZoneSimulation {
@@ -453,10 +454,11 @@ impl Zone {
     /// as one with no sounds, version 20 as one with no placed effects, version 21 as one with no cell proxies,
     /// version 22 as one with no shelter tiles, version 23 as one with no fog volumes, version 24 as one whose
     /// surfaces name no terrain layer's kind, version 25 as one whose fog volumes have no darkness and whose
-    /// lights don't flicker, version 26 as one with no beams and version 27 as one with no ambience, each with the
-    /// digest it had (cooker rule 2, for one release); an old zone names no ambience, none before 27 has beams,
-    /// none before 26 darkness or flicker, none before 25 surfaces that name a layer's kind, none before 24 fog
-    /// volumes, none before 23 shelter (rain and snow fall through it as through open sky), none before 22
+    /// lights don't flicker, version 26 as one with no beams, version 27 as one with no ambience and version 28 as
+    /// one whose weather plan has no story flags' overrides, each with the digest it had (cooker rule 2, for one
+    /// release); an old zone's plan reads as having no overrides, none before 28 names ambience, none before 27
+    /// has beams, none before 26 darkness or flicker, none before 25 surfaces that name a layer's kind, none before
+    /// 24 fog volumes, none before 23 shelter (rain and snow fall through it as through open sky), none before 22
     /// proxies, none before 21 placed effects, none before 20 sounds, none before 19 anchors, none before 18
     /// surfaces, none before 17 wind volumes, none before 16 terrain, none before 15 a river's reading,
     /// none before 14 a water surface's mesh, and none before 13 atmosphere volumes. Any other version is
@@ -487,6 +489,7 @@ impl Zone {
             v25::VERSION => v25::read(bytes)?,
             v26::VERSION => v26::read(bytes)?,
             v27::VERSION => v27::read(bytes)?,
+            v28::VERSION => v28::read(bytes)?,
             _ => return Err(sapphire_serialize::CookedError::Stale { found, current: Self::VERSION }.into()),
         };
         let cooked = zone.to_cooked()?;
@@ -1333,7 +1336,9 @@ mod tests {
     use crate::shape::ZoneShape;
     use crate::surfaces::{ColliderSurface, CookedLayerSurface, Print, Refill, SurfaceKind, ZoneSurfaces};
     use crate::water::{RiverPoint, WaterBody, WaterKind, WaterVolumes};
-    use crate::weather::{ArchivedWeatherSlot, WeatherChoice, WeatherRegion, WeatherSlot, ZoneWeatherPlan};
+    use crate::weather::{
+        ArchivedWeatherSlot, WeatherChoice, WeatherOverride, WeatherRegion, WeatherSlot, ZoneWeatherPlan,
+    };
     use crate::wind_volumes::{WindKind, ZoneWindVolume};
 
     const COLLIDERS: AssetId = AssetId::from_text("0aec06e8-ef8a-4f60-8dce-1e159cc277fa");
@@ -2226,6 +2231,11 @@ mod tests {
                     priority: 0,
                 },
             ],
+            overrides: vec![WeatherOverride {
+                flag: "bridge_burned".to_owned(),
+                state: "storm".to_owned(),
+                seconds: Some(45.0),
+            }],
         });
         let geometry = |weather| ZoneGeometry { weather, ..geometry() };
         assert!(document.cook(geometry(None)).is_err(), "a plan needs its states' text");
@@ -2253,6 +2263,13 @@ mod tests {
             (summit.position(), summit.state.as_str(), summit.priority),
             ([0.0, 80.0, -120.0], "snow", 1)
         );
+        let overrides: Vec<WeatherOverride> = plan.overrides.iter().map(|beat| beat.to_native()).collect();
+        assert_eq!(
+            overrides,
+            zone.presentation.weather_plan.as_ref().expect("there").overrides,
+            "as written"
+        );
+        assert_eq!(plan.to_native(), *zone.presentation.weather_plan.as_ref().expect("there"));
         let colliders = colliders();
         let digest = read.simulation_digest(|_| Some(&colliders[..])).expect("digests");
         assert_eq!(digest, 0x15dc_b5da_8e03_1351, "digest_pins's: weather isn't the simulation's");
@@ -2261,8 +2278,10 @@ mod tests {
     #[test]
     fn a_cooked_plan_the_document_would_refuse_is_refused() {
         type Tamper = fn(&mut CookedWeatherPlan);
-        let cases: [(&str, &str, Tamper); 5] = [
+        let cases: [(&str, &str, Tamper); 7] = [
             ("an order", "out of order", |plan| plan.regions.swap(0, 1)),
+            ("a flag", "has an override already", |plan| plan.overrides.push(plan.overrides[0].clone())),
+            ("an override's seconds", "0 or more", |plan| plan.overrides[0].seconds = Some(f32::NAN)),
             ("a shape", "extents", |plan| plan.regions[0].shape = ZoneShape::Sphere { radius: -1.0 }),
             ("a slot", "hours must rise", |plan| plan.schedule[1].from = 3.0),
             ("a weight", "weighs nothing", |plan| plan.schedule[0].states[0].weight = 0),
@@ -2348,7 +2367,9 @@ mod tests {
     /// version's, a zone with no foliage whose digest and bytes are those it had at this version.
     #[test]
     fn a_version_11_zone_upgrades_to_one_without_foliage() {
-        let current = weather_zone();
+        // Version 11 had no story beats (M6 Y6): its plan comes through without them.
+        let mut current = weather_zone();
+        current.presentation.weather_plan.as_mut().expect("a plan").overrides.clear();
         let old = v11::write(&current);
         let message = Zone::read(&old).expect_err("stale").to_string();
         assert!(message.contains("schema version 11") && message.contains("recook"), "{message}");
@@ -4121,5 +4142,46 @@ mod tests {
             Zone::read(bytes).expect("read").simulation_digest(|_| Some(&colliders[..])).expect("digests")
         };
         assert_eq!(digest(&dropped), digest(&named.to_cooked().expect("write")), "the digest it had");
+    }
+
+    /// Version 28 bytes, as M6 V9 cooked them, read for one release (cooker rule 2): `upgrade` makes them this
+    /// version's, a zone whose weather plan has no story flags' overrides, its ambience and the rest of its plan
+    /// kept, and whose digest is the one it had. Versions 11 to 27 wrote the plan the same way.
+    #[test]
+    fn a_version_28_zone_upgrades_to_one_whose_plan_has_no_overrides() {
+        let current = ambience_zone();
+        let old = v28::write(&current);
+        let message = Zone::read(&old).expect_err("stale").to_string();
+        assert!(message.contains("schema version 28") && message.contains("recook"), "{message}");
+        let upgraded = Zone::upgrade(&old).expect("reads").expect("version 28 bytes are rewritten");
+        assert_eq!(
+            upgraded.as_slice(),
+            current.to_cooked().expect("write").as_slice(),
+            "today's very bytes, ambience and all"
+        );
+        let planned = weather_zone();
+        for (version, old) in [
+            (28, v28::write(&planned)),
+            (27, v27::write(&planned)),
+            (23, v23::write(&planned)),
+            (11, v11::write(&planned)),
+        ] {
+            let dropped = Zone::upgrade(&old).expect("reads").expect("rewritten");
+            let read = Zone::read(&dropped).expect("read");
+            let plan = read.presentation.weather_plan.as_ref().expect("the plan comes through").to_native();
+            let expected = planned.presentation.weather_plan.as_ref().expect("there");
+            assert!(plan.overrides.is_empty(), "version {version}: no overrides");
+            assert_eq!(
+                (plan.states.as_str(), plan.seed, &plan.schedule, &plan.regions),
+                (expected.states.as_str(), expected.seed, &expected.schedule, &expected.regions),
+                "version {version}: the rest of the plan"
+            );
+        }
+        let colliders = colliders();
+        let digest = |bytes: &[u8]| {
+            Zone::read(bytes).expect("read").simulation_digest(|_| Some(&colliders[..])).expect("digests")
+        };
+        let dropped = Zone::upgrade(&v28::write(&planned)).expect("reads").expect("rewritten");
+        assert_eq!(digest(&dropped), digest(&planned.to_cooked().expect("write")), "the digest it had");
     }
 }

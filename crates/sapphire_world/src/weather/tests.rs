@@ -2,7 +2,9 @@
 //! schedule as a pure function of the clock.
 
 use sapphire_tod::TodGroup;
-use sapphire_zone::{CookedWeatherRegion, WeatherChoice, WeatherSlot, ZoneShape};
+use sapphire_zone::{
+    CookedWeatherRegion, WeatherChoice, WeatherOverride as ZoneOverride, WeatherSlot, ZoneShape,
+};
 
 use super::*;
 
@@ -412,6 +414,10 @@ fn a_cooked_plan_reads_and_a_name_its_states_lack_is_refused() {
             state: region_state.into(),
             priority: 1,
         }],
+        overrides: vec![
+            ZoneOverride { flag: "bridge_burned".into(), state: "storm".into(), seconds: Some(45.0) },
+            ZoneOverride { flag: "thaw".into(), state: "rain".into(), seconds: None },
+        ],
     };
     let setup = WeatherSetup::read(&plan("snow")).expect("valid");
     assert_eq!(setup.document.states().len(), 12);
@@ -426,6 +432,21 @@ fn a_cooked_plan_reads_and_a_name_its_states_lack_is_refused() {
     assert_eq!(error.field, "weather_plan.regions[0].state");
     let broken = CookedWeatherPlan { states: "(".into(), ..plan("snow") };
     assert_eq!(WeatherSetup::read(&broken).expect_err("doesn't read").field, "weather_plan.states");
+    // Its story beats (M6 Y6): the first whose flag is set wins, and every state one names may show.
+    let storm = index(&setup.document, "storm");
+    let (bridge, thaw) = (Name::new("bridge_burned"), Name::new("thaw"));
+    fn flags(set: &[Name]) -> impl Fn(Name) -> i32 + '_ {
+        move |flag| i32::from(set.contains(&flag))
+    }
+    assert_eq!(setup.plan.flagged(flags(&[])), None, "no flag set");
+    let stormy = WeatherOverride { state: storm, seconds: Some(45.0) };
+    assert_eq!(setup.plan.flagged(flags(&[bridge, thaw])), Some(stormy), "the first listed");
+    let rain = WeatherOverride { state: index(&setup.document, "rain"), seconds: None };
+    assert_eq!(setup.plan.flagged(flags(&[thaw])), Some(rain));
+    assert!(setup.plan.states().any(|state| state == storm), "the beat's storm may show");
+    let mut bad = plan("snow");
+    bad.overrides[1].state = "monsoon".into();
+    assert_eq!(WeatherSetup::read(&bad).expect_err("no such state").field, "weather_plan.overrides[1].state");
 }
 
 // Accumulation (M6 Y2).
@@ -611,11 +632,13 @@ fn an_accelerated_clock_accelerates_the_shares() {
     let document = default_weather();
     let (clear, rain) = (index(&document, "clear"), index(&document, "rain"));
     let run = |frames: u32, step: f64| {
-        // Arriving dry from a clear day's last hours, under a story flag's rain.
+        // Arriving dry from a clear day's last hours, then a story flag's rain at once (one held at the
+        // arrival would warm the shares to its targets, M6 Y6).
         let mut system = WeatherSystem::new(Arc::clone(&document), Some(WeatherPlan::always(clear)));
-        system.set_override(Some(WeatherOverride { state: rain, seconds: None })).expect("a state");
         system.resolve(clock(0.0, DAY_SECONDS), Vec3::ZERO, None);
-        assert_eq!(system.shares(), Weather::DRY, "an override isn't replayed");
+        assert_eq!(system.shares(), Weather::DRY, "a clear day leaves it dry");
+        system.set_override(Some(WeatherOverride { state: rain, seconds: Some(0.0) })).expect("a state");
+        system.resolve(clock(0.0, DAY_SECONDS), Vec3::ZERO, None);
         for frame in 1..=frames {
             system.resolve(clock(f64::from(frame) * step, DAY_SECONDS), Vec3::ZERO, None);
         }
@@ -652,6 +675,36 @@ fn an_accelerated_clock_accelerates_the_shares() {
     let fast = arrive(240.0);
     let wet = 1.0 - (-5.0f64 / 45.0).exp();
     assert!((f64::from(fast.wetness) - wet).abs() < 1e-5, "{fast:?} against {wet}");
+}
+
+/// A state held over the plan when the shares re-warm (M6 Y6) lands them at its own targets, never the plan's
+/// last hours: a dry beat over a plan that rained all day arrives dry, and a freezing one arrives as its snow
+/// left the ground, covered, the puddles under it gone and the ice at its target.
+#[test]
+fn a_held_beat_warms_the_shares_to_its_own_targets() {
+    let document = default_weather();
+    let (clear, rain, blizzard) =
+        (index(&document, "clear"), index(&document, "rain"), index(&document, "blizzard"));
+    let arrive = |plan: usize, beat: usize| {
+        let mut system = WeatherSystem::new(Arc::clone(&document), Some(WeatherPlan::always(plan)));
+        system.set_override(Some(WeatherOverride { state: beat, seconds: None })).expect("a state");
+        system.resolve(clock(DAY_SECONDS / 2.0, DAY_SECONDS), Vec3::ZERO, None);
+        system.shares()
+    };
+    let unheld = {
+        let mut system = WeatherSystem::new(Arc::clone(&document), Some(WeatherPlan::always(rain)));
+        system.resolve(clock(DAY_SECONDS / 2.0, DAY_SECONDS), Vec3::ZERO, None);
+        system.shares()
+    };
+    assert!(unheld.wetness > 0.9, "the plan's own last hours of rain: {unheld:?}");
+    assert_eq!(arrive(rain, clear), Weather::DRY, "the dry beat's, not the rain's last hours");
+    let frozen = arrive(clear, blizzard);
+    let (toward, temperature) = accumulation(&document, Some(blizzard));
+    assert_eq!(frozen, Weather::DRY.settle(toward, temperature, HELD_SECONDS));
+    let targets = document.states()[blizzard].accumulation.expect("keyed");
+    let target = |key: Option<sapphire_tod::weather::ShareKey>| key.expect("keyed").target;
+    assert_eq!((frozen.snow, frozen.ice), (target(targets.snow), target(targets.ice)), "{frozen:?}");
+    assert_eq!(frozen.puddles, 0.0, "covered, so no puddle: {frozen:?}");
 }
 
 /// Time of day standing still, the weather has stood as it is: a re-warm settles the state the plan

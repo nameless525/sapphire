@@ -1695,6 +1695,7 @@ fn a_trip_brings_the_look_of_the_zone_it_arrives_in() {
                     states: vec![WeatherChoice { state: "storm".to_owned(), weight: 1 }],
                 }],
                 regions: Vec::new(),
+                overrides: Vec::new(),
             }),
             ..RoomLook::default()
         },

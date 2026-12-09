@@ -109,6 +109,7 @@ use sapphire_assets::rig::ExpressionBinds;
 use sapphire_core::debug_draw::{self, Collector};
 use sapphire_ecs::bevy_ecs::system::SystemState;
 use sapphire_ecs::prelude::*;
+use sapphire_gameplay::Flags;
 use sapphire_math::{Affine3A, Mat4, Quat, Vec2, Vec3};
 use sapphire_physics::PhysicsWorld;
 use sapphire_render::color_vision::COLOR_VISION;
@@ -137,7 +138,9 @@ use sapphire_world::tod::{self, TimeOfDay, tick_time_of_day};
 use sapphire_world::weather::lightning::{
     BOLT_EFFECT, Lightning, LightningStats, LightningView, Strike, Thunder,
 };
-use sapphire_world::weather::{Temperature, WeatherAudio, WeatherClock, WeatherPlan, WeatherSystem};
+use sapphire_world::weather::{
+    Temperature, WeatherAudio, WeatherClock, WeatherOverride, WeatherPlan, WeatherSystem,
+};
 
 use crate::LOG_TARGET;
 use crate::anim_graph::{ClipTable, GraphDriver, GraphEvaluation, GraphShow};
@@ -786,6 +789,10 @@ pub struct Scene {
     /// [`Self::new`] moved characters' and foliage's pixels in 17 Metal goldens (some order follows the
     /// world's component IDs), so the weather keeps out of the world.
     weather_system: WeatherSystem,
+    /// The override the story's flags last asked of the weather's plan (M6 Y6, [`Self::follow_flags`]).
+    flagged_weather: Option<WeatherOverride>,
+    /// Whether the weather's plan is new since the flags were last asked: its beats' states are its document's.
+    flags_unasked: bool,
     /// The world's own effects (M6 N9): a zone's placed effects while their cells are in, and what other systems
     /// start in the world, on the world's clock and the tier's world budget, appended to the frame's effects after
     /// combat's. A field, as the weather is, boxed so the scene stays small enough to move (M6 N10's levels grew it).
@@ -1060,6 +1067,8 @@ impl Scene {
             water_stats: WaterTwinStats::default(),
             // No weather until a zone's plan, the tool or a cutscene names a state (M6 W8a).
             weather_system: WeatherSystem::default(),
+            flagged_weather: None,
+            flags_unasked: false,
             world_effects: Box::new(WorldEffects::new(
                 sapphire_vfx::EffectLibrary::default_effects(),
                 world_budget(TierId::DesktopHigh),
@@ -1285,6 +1294,8 @@ impl Scene {
     pub fn set_weather_plan(&mut self, document: Arc<WeatherDocument>, plan: Option<WeatherPlan>) {
         self.zone_air.keep_weather(&document, plan.as_ref());
         self.weather_system.set_plan(document, plan);
+        // A new plan's beats name their states in its own document: the next frame's flags ask again.
+        self.flags_unasked = true;
     }
 
     /// Shows `blend`'s weather states whatever the plan, a story flag or a cutscene says (M6 W8a), or theirs
@@ -1299,9 +1310,32 @@ impl Scene {
         &self.weather_system
     }
 
-    /// The weather, to set a story flag's override.
+    /// The weather, to set an override by hand (a tool's, a test's): a story flag's comes through
+    /// [`Self::follow_flags`].
     pub fn weather_system_mut(&mut self) -> &mut WeatherSystem {
         &mut self.weather_system
+    }
+
+    /// Lays the story's weather over the weather's plan (M6 Y6): the state of the first of the plan's story beats
+    /// whose flag `flags` holds set ([`WeatherPlan::flagged`]), by a transition, and the plan's own back, by
+    /// another, once none is. Whatever keeps the story asks each frame (a game's fight, from its simulation's
+    /// flags); a load keeps no override, so the first frame after one asks again from the flags the save kept, and
+    /// the beat holds across it. A beat belongs to its zone's plan: each new plan asks again, and a trip to a zone
+    /// that names none gives the plan back. Otherwise only a change in what the flags ask moves the override, so
+    /// one set by hand holds until they do.
+    /// Presentation: nothing here reaches the simulation. Allocates only when the override changes.
+    pub fn follow_flags(&mut self, flags: &Flags) {
+        let asked = self.weather_system.plan().and_then(|plan| plan.flagged(|flag| flags.get(flag)));
+        let unasked = std::mem::take(&mut self.flags_unasked);
+        // A new plan asks again (a state's place in its document may be another's in the last), but where no beat
+        // was or is, it leaves an override set by hand.
+        if asked == self.flagged_weather && !(unasked && asked.is_some()) {
+            return;
+        }
+        self.flagged_weather = asked;
+        if let Err(error) = self.weather_system.set_override(asked) {
+            tracing::warn!(target: LOG_TARGET, %error, "a story flag's weather didn't take");
+        }
     }
 
     /// Draws post as it was before its compositing layers (M1 P2): no diffusion glow, character
@@ -4419,6 +4453,8 @@ fn look_dev_key(view: &mut SpringView, characters: u32) -> SpringKey {
 
 #[cfg(test)]
 mod spring_tests;
+#[cfg(test)]
+mod weather_tests;
 #[cfg(all(test, feature = "dev"))]
 mod zone_tests;
 

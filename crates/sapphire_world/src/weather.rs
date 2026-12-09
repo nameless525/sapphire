@@ -20,7 +20,8 @@
 //!    player), its state over the schedule's while the probe is inside; stepping in or out changes the
 //!    state by a transition like any other.
 //! 3. **An override** ([`WeatherSystem::set_override`]): a story flag's state, over both, changing in
-//!    its own seconds if it gives some.
+//!    its own seconds if it gives some. A zone's plan names its story beats ([`WeatherPlan::overrides`],
+//!    M6 Y6): the stage asks the story's flags each frame and sets the first set flag's state, or none.
 //! 4. **A cutscene's key** ([`crate::tod::TodCutscene::weather`]): the shot's state by the track's eased
 //!    weight over the world's whole blend ([`WeatherSystem::shot`]), so the shot's weather comes and goes
 //!    with the shot and the world's states fade under it, never cut: three states are live while a shot
@@ -59,7 +60,11 @@
 //! left them if they were near dry six game hours back: a fast day (six game hours of little world
 //! time) or a freezing hold (snow and ice from before) leaves a played day's elsewhere. With time of day
 //! standing still, the weather has stood as it is, six hours of world time. An override isn't
-//! replayed: a story flag that should hold across a load asks again. A jump of time of day in play neither
+//! replayed: a story flag that should hold across a load asks again, and a state held over the plan when
+//! the shares re-warm (a story beat its flag asked again, or one set by hand) warms them straight to its
+//! own targets ([`HELD_SECONDS`], M6 Y6). Beats persist, and a load is most often of a beat long held, so
+//! its streets show it whole; the rarer beat begun a minute before the save shows it early, the lesser
+//! error. A jump of time of day in play neither
 //! snaps nor re-warms the shares (still owed). The editor's weather pane (M6 Y8) doesn't jump: at each point
 //! of its scrub it takes the blend a played day shows there ([`WeatherPlan::played`]) and re-warms the shares
 //! as an arrival at that hour does ([`rewarm`]).
@@ -88,6 +93,7 @@ use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use bevy_ecs::prelude::Resource;
+use sapphire_core::Name;
 use sapphire_look::{Accumulation, Rainbow, Weather, WeatherFrame};
 use sapphire_math::{Ease, Vec3};
 use sapphire_time::Stopwatch;
@@ -131,19 +137,36 @@ pub struct WeatherRegion {
     pub state: usize,
 }
 
-/// When and where a zone's weather is which state: its schedule and regions, over one document's states.
+/// A story beat's weather, as a zone's plan names it (M6 Y6): while the story flag `flag` is set (anything but 0),
+/// `then` over the schedule and the regions, as [`WeatherSystem::set_override`] lays it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FlaggedWeather {
+    pub flag: Name,
+    pub then: WeatherOverride,
+}
+
+/// When and where a zone's weather is which state: its schedule, regions and story beats, over one document's
+/// states.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WeatherPlan {
     schedule: WeatherSchedule,
     /// Highest priority first, the plan's order kept among equals.
     regions: Vec<WeatherRegion>,
+    /// As the plan lists them: the first whose flag is set wins.
+    overrides: Vec<FlaggedWeather>,
 }
 
 impl WeatherPlan {
-    /// A plan of `schedule` and `regions`.
+    /// A plan of `schedule` and `regions`, with no story beats.
     pub fn new(schedule: WeatherSchedule, mut regions: Vec<WeatherRegion>) -> Self {
         regions.sort_by_key(|region| std::cmp::Reverse(region.priority));
-        Self { schedule, regions }
+        Self { schedule, regions, overrides: Vec::new() }
+    }
+
+    /// The plan with `overrides` as its story beats (M6 Y6), the first whose flag is set winning.
+    #[must_use]
+    pub fn with_overrides(self, overrides: Vec<FlaggedWeather>) -> Self {
+        Self { overrides, ..self }
     }
 
     /// Every hour of every day `state`, with no regions.
@@ -158,6 +181,17 @@ impl WeatherPlan {
     /// Highest priority first.
     pub fn regions(&self) -> &[WeatherRegion] {
         &self.regions
+    }
+
+    /// Its story beats (M6 Y6), as listed.
+    pub fn overrides(&self) -> &[FlaggedWeather] {
+        &self.overrides
+    }
+
+    /// The override the story's flags ask of the plan (M6 Y6): the first of its beats whose flag `flag` reads set
+    /// (anything but 0), or none. Allocates nothing.
+    pub fn flagged(&self, flag: impl Fn(Name) -> i32) -> Option<WeatherOverride> {
+        self.overrides.iter().find(|beat| flag(beat.flag) != 0).map(|beat| beat.then)
     }
 
     /// The state the plan shows at `day`, `hours`, seen from `probe`, and the region that chose it, if one
@@ -195,9 +229,10 @@ impl WeatherPlan {
         WeatherBlend { from: Some(outgoing), to: state, weight: Ease::Smooth.apply((since / seconds) as f32) }
     }
 
-    /// Every state the plan may show, anywhere at any hour, once each or more.
+    /// Every state the plan may show, anywhere at any hour or story beat, once each or more.
     pub fn states(&self) -> impl Iterator<Item = usize> + '_ {
-        self.schedule.choices().chain(self.regions.iter().map(|region| region.state))
+        let regions = self.regions.iter().map(|region| region.state);
+        self.schedule.choices().chain(regions).chain(self.overrides.iter().map(|beat| beat.then.state))
     }
 
     /// Whether any state the plan may show wets surfaces (M6 Y2, [`Accumulation::wets`]): what a stage
@@ -287,6 +322,9 @@ fn wets(document: &WeatherDocument, state: Option<usize>) -> bool {
 
 /// The game hours of weather a re-warm walks through (M6 Y2; m6-plan §3, "The frame's uniforms").
 pub const REWARM_HOURS: f32 = 6.0;
+/// The world seconds a state held over the plan at a re-warm is taken to have held (M6 Y6): 64 of the
+/// slowest rise, so every share has arrived at its target.
+pub const HELD_SECONDS: f64 = 64.0 * sapphire_tod::weather::MAX_RISE as f64;
 /// The steps it walks them in, each split where the dominant state changes inside it.
 pub const REWARM_STEPS: u32 = 120;
 
@@ -452,7 +490,16 @@ impl WeatherSetup {
                 state: state(format!("weather_plan.regions[{index}].state"), &region.state)?,
             });
         }
-        Ok(Self { document: Arc::new(document), plan: WeatherPlan::new(schedule, regions) })
+        let mut overrides = Vec::with_capacity(plan.overrides.len());
+        for (index, beat) in plan.overrides.iter().enumerate() {
+            let then = WeatherOverride {
+                state: state(format!("weather_plan.overrides[{index}].state"), &beat.state)?,
+                seconds: beat.seconds,
+            };
+            overrides.push(FlaggedWeather { flag: Name::new(&beat.flag), then });
+        }
+        let plan = WeatherPlan::new(schedule, regions).with_overrides(overrides);
+        Ok(Self { document: Arc::new(document), plan })
     }
 
     /// Whether a state its plan may show wets surfaces (M6 Y2, [`WeatherPlan::may_be_wet`]).
@@ -652,7 +699,8 @@ impl WeatherSystem {
 
     /// Takes a zone's states and plan (or the stage's own states and none), showing the plan's state at
     /// once on the next resolve, which re-warms the shares from the plan's last six game hours
-    /// ([`rewarm`]): a zone arrives in its weather, its streets as wet as its last hours left them. An
+    /// ([`rewarm`]), or to the targets of an override held then (M6 Y6): a zone arrives in its weather, its
+    /// streets as wet as its last hours left them, or as its story beat's own. An
     /// override and a tool's blend keep their states by name, found again in the new document; one naming
     /// a state it hasn't is dropped.
     pub fn set_plan(&mut self, document: Arc<WeatherDocument>, plan: Option<WeatherPlan>) {
@@ -789,8 +837,16 @@ impl WeatherSystem {
         let now = clock.seconds;
         let shares = &mut self.shares;
         if snapped {
-            let warm =
-                self.plan.as_ref().map_or(Weather::DRY, |plan| rewarm(&self.document, plan, clock, probe));
+            let warm = match &self.request {
+                // A story beat held at a load or an arrival (M6 Y6): at its own targets, as a beat long held.
+                Some((request, _)) => {
+                    let (toward, temperature) = accumulation(&self.document, Some(request.state));
+                    Weather::DRY.settle(toward, temperature, HELD_SECONDS)
+                }
+                None => {
+                    self.plan.as_ref().map_or(Weather::DRY, |plan| rewarm(&self.document, plan, clock, probe))
+                }
+            };
             *shares = Accumulated { from: warm, since: now, toward: dominant, now: warm, at: now };
             return;
         }

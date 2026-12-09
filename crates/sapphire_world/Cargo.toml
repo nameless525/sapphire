@@ -15,6 +15,9 @@ bevy_reflect.workspace = true
 profiling.workspace = true
 # What a zone's cells load through.
 sapphire_assets.workspace = true
+# The story flags' names a zone's weather plan reads (M6 Y6), as the game's flags keep them; and the counting
+# allocator, for the allocation tests.
+sapphire_core.workspace = true
 sapphire_ecs.workspace = true
 # A cut-in's panel is a quad of the interface's draw list (M5 L10).
 sapphire_look.workspace = true
@@ -41,8 +44,6 @@ tracing.workspace = true
 pollster.workspace = true
 # A placed effect archived by hand, for the world's effects' tests (M6 N9).
 rkyv.workspace = true
-# The counting allocator, for the allocation tests.
-sapphire_core.workspace = true
 # The light rig's GPU tests draw through the renderer on a device of their own.
 sapphire_rhi.workspace = true
 # A zone with no art, for streaming's tests.

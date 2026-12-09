@@ -8,6 +8,7 @@ use sapphire_serialize::AssetId;
 
 use super::v15::SimulationV15;
 use super::v25::LightV25;
+use super::v28::WeatherPlanV28;
 use super::{
     CookedInstance, CookedSpline, CookedZoneFoliage, PlaceContents, Zone, ZoneCell, ZoneError,
     ZonePresentation,
@@ -16,7 +17,6 @@ use crate::atmosphere::CookedAtmosphere;
 use crate::look::{ZoneFog, ZoneWeather, ZoneWind};
 use crate::rooms::CookedRoom;
 use crate::water::CookedWaterSurface;
-use crate::weather::CookedWeatherPlan;
 
 /// The version this reads.
 pub(super) const VERSION: u32 = 14;
@@ -52,7 +52,7 @@ pub(super) struct PresentationV14 {
     pub fog: Option<ZoneFog>,
     pub water: Vec<SurfaceV14>,
     pub rooms: Vec<CookedRoom>,
-    pub weather_plan: Option<CookedWeatherPlan>,
+    pub weather_plan: Option<WeatherPlanV28>,
     pub foliage: Option<CookedZoneFoliage>,
     pub atmosphere: CookedAtmosphere,
 }
@@ -121,7 +121,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Zone, ZoneError> {
             fog,
             water: water.into_iter().map(surface).collect(),
             rooms,
-            weather_plan,
+            weather_plan: weather_plan.map(Into::into),
             foliage,
             atmosphere,
             terrain: None,
@@ -168,7 +168,7 @@ pub(super) fn write(zone: &Zone) -> sapphire_serialize::cooked::AlignedVec {
             fog: presentation.fog,
             water: presentation.water.into_iter().map(surface).collect(),
             rooms: presentation.rooms,
-            weather_plan: presentation.weather_plan,
+            weather_plan: presentation.weather_plan.map(Into::into),
             foliage: presentation.foliage,
             atmosphere: presentation.atmosphere,
         },

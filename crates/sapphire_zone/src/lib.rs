@@ -206,8 +206,8 @@ pub use water::{
     WaterMesh, WaterSample, WaterShape, WaterSite, WaterSiteKind, WaterSurface, WaterVolume, WaterVolumes,
 };
 pub use weather::{
-    ArchivedCookedWeatherPlan, ArchivedCookedWeatherRegion, CookedWeatherPlan, CookedWeatherRegion,
-    WeatherChoice, WeatherRegion, WeatherSlot, ZoneWeatherPlan,
+    ArchivedCookedWeatherPlan, ArchivedCookedWeatherRegion, ArchivedWeatherOverride, CookedWeatherPlan,
+    CookedWeatherRegion, WeatherChoice, WeatherOverride, WeatherRegion, WeatherSlot, ZoneWeatherPlan,
 };
 pub use wind_volumes::{
     ArchivedCookedWindVolume, ArchivedWindKind, CookedWindVolume, MAX_WIND_VOLUMES, MIN_WIND_RADIUS,

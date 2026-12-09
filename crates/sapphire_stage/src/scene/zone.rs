@@ -1581,6 +1581,7 @@ impl Scene {
         self.zone_air.sounds = sounds;
         self.ambient_life.set_zone(ambience);
         self.weather_system.set_plan(document, plan);
+        self.flags_unasked = true;
         self.wind_volumes.set_zone(&wind_volumes);
         self.zone_air.fog_volumes = fog_volumes;
         let mut time_of_day = self.ecs.world_mut().resource_mut::<TimeOfDay>();

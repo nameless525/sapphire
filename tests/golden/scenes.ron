@@ -5476,6 +5476,26 @@
                        "--tier", "desktop-high", "--aa", "taa", "--capture-frames", "32", "--local-air", "off"],
                 ci_seconds: (lavapipe: 17.5, warp: 36.0),
             ),
+            // The field's plants by a lamp at night (M6 G2d): the field's stand at 22:00 under the sandbox's street
+            // lamp, a warm spot that casts a shadow, on Desktop-High. The plants in its cone cast into its tile, so
+            // their shadows fall on the courtyard in its light, and the lamp lights them as it lights entities.
+            // Metal only.
+            (
+                name: "forest-spot-night",
+                ticks: 90,
+                args: ["--plain-post", "--fog", "off", "--ao", "off", "--foliage", "field", "--street-lamp",
+                       "--time-of-day", "22", "--tier", "desktop-high", "--aa", "taa", "--capture-frames", "32",
+                       "--local-air", "off"],
+            ),
+            // The same on Mobile-High (M6 G2d): no spot shadows on the phones, but each of the field's chunks takes
+            // the per-object path's list of the four lights most influential on it, so the lamp lights the plants
+            // in its reach, which took no local light before. Metal only.
+            (
+                name: "forest-lamp-mobile-high",
+                ticks: 90,
+                args: ["--plain-post", "--fog", "off", "--ao", "off", "--foliage", "field", "--street-lamp",
+                       "--time-of-day", "22", "--tier", "mobile-high", "--local-air", "off"],
+            ),
             // The nature zone's forest (M6 G2b): its block's foliage document placed cell by cell as the streamer
             // activates them, every tree, bush, fern, flower and clump of grass one of the field's instances, stood
             // on W13a's terrain. Walked into along the `forest` rail at mid-morning on Desktop-High, the corridor

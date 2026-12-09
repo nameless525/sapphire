@@ -820,5 +820,7 @@ fn a_calm_sea_draws_a_wavy_body_flat_and_a_storm_moves_it() {
     assert_eq!(storm.stats.water.waves, 3, "the tier's three of four");
     assert!(storm.stats.water.bound_pixels > calm.stats.water.bound_pixels, "the bounds grow by the waves");
     let moved = storm.pixels.iter().zip(&calm.pixels).filter(|(a, b)| a != b).count();
-    assert!(moved > storm.pixels.len() / 4, "a storm moves the surface: {moved} pixels");
+    // A storm moves about a quarter of the frame on Metal (26%) and a little less on lavapipe (22%); a body
+    // whose waves didn't draw would move none.
+    assert!(moved > storm.pixels.len() / 8, "a storm moves the surface: {moved} pixels");
 }

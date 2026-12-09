@@ -7,7 +7,7 @@ use std::time::Duration;
 use sapphire_assets::{AssetBudgets, AssetId, AssetServer, Handle, MemoryPackSource, Upload, UploadError};
 use sapphire_synthetic_zone::SyntheticZone;
 use sapphire_zone::water::{WaterSite, WaterSiteKind};
-use sapphire_zone::{ArchivedCookedLight, CookedEffect, Zone, ZonePresentation};
+use sapphire_zone::{ArchivedCookedBeam, ArchivedCookedLight, CookedEffect, Zone, ZonePresentation};
 
 use super::*;
 use crate::streaming::{CellHost, InCell, StreamBudget, StreamSettings, Streamer};
@@ -40,7 +40,7 @@ impl CellHost for Residency<'_> {
         Placed::Drawn { light: false }
     }
 
-    fn place_light(&mut self, _: &ArchivedCookedLight) -> Placed {
+    fn place_light(&mut self, _: &ArchivedCookedLight, _: Option<&ArchivedCookedBeam>) -> Placed {
         self.lights += 1;
         Placed::Drawn { light: true }
     }

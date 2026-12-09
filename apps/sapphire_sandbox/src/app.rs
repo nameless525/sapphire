@@ -246,6 +246,7 @@ impl App for SandboxApp {
         scene.set_wet_characters(options.wet_characters != Some(false));
         scene.set_river_flow(!options.river_still);
         scene.set_sky_optics(options.sky_optics != Some(false));
+        scene.set_beams(options.beams != Some(false));
         scene.set_world_tier(quality.active().id);
         scene.set_sky_material(renderer.sky);
         if let Some(rig) = &options.character_rig {

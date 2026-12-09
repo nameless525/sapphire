@@ -86,6 +86,7 @@ Common options:
   --wet-characters on|off   Whether the weather wets and dusts the characters (on), or every one dry (off)
   --sky-optics on|off       Whether the sky's rainbow, halo, aurora and moon phase draw (on), the plain sky with off
   --moon-phase <0..1>       The moon's phase in place of the day's: its cycle's share from full (0.5 new)
+  --beams on|off            Whether lights' beams draw (on), none with off (M6 V10, dev builds)
   --replay <file>           Play a recorded simulation
   --record <file>           Record a simulation
   --scenario <name>         Scenario for a recording or fight
@@ -642,6 +643,9 @@ pub(crate) struct Options {
     /// `--moon-phase <0..1>`: the moon's phase in place of the day's (M6 V11, `Scene::set_moon_phase`), the share
     /// of its cycle from full: a quarter waning, a half new, three quarters waxing.
     pub moon_phase: Option<f32>,
+    /// `--beams on|off`: whether lights' beams draw (M6 V10, `Scene::set_beams`, `Content::without_beams`). On
+    /// unless it says off: off declares and draws none, the arm the `night-lamps` probe prices them against.
+    pub beams: Option<bool>,
     /// `--spring-turns <n>`: the character takes turns with `n - 1` others, as a party member off the field
     /// does, in the tier's rotation (M5 C2), to see a waiting character's chains. Needs `--clip` or `--graph`.
     pub spring_turns: Option<u32>,
@@ -1377,6 +1381,9 @@ impl Options {
         }
         if self.sky_optics == Some(false) {
             content.without_sky_optics();
+        }
+        if self.beams == Some(false) {
+            content.without_beams();
         }
         if self.no_water {
             content.without_water();
@@ -2129,6 +2136,19 @@ impl Options {
                     options.moon_phase = Some(phase.ok_or_else(|| {
                         format!("--moon-phase expects a share of the cycle, 0 to 1, got {raw:?}")
                     })?);
+                }
+                "--beams" => {
+                    if cfg!(not(feature = "dev")) {
+                        return Err(format!(
+                            "{name} prices lights' beams against none, which only `dev` builds measure \
+                             (`--features dev`)"
+                        ));
+                    }
+                    options.beams = Some(match value("--beams")?.as_str() {
+                        "on" => true,
+                        "off" => false,
+                        other => return Err(format!("--beams expects on or off, got {other:?}")),
+                    });
                 }
                 "--spring-turns" => {
                     let raw = value("--spring-turns")?;
@@ -4666,6 +4686,9 @@ mod tests {
         assert_eq!(parse(&bench).unwrap().0.precipitation, None);
         let off = parse(&[&bench[..], &["--precipitation", "off"]].concat()).unwrap().0;
         assert_eq!(off.precipitation, Some(false));
+        if cfg!(feature = "dev") {
+            assert!(parse(&[&bench[..], &["--beams", "some"]].concat()).unwrap_err().contains("on or off"));
+        }
         assert!(
             parse(&[&bench[..], &["--precipitation", "heavy"]].concat()).unwrap_err().contains("on or off")
         );
@@ -6418,13 +6441,13 @@ mod tests {
     /// `--temporal-upscaler`, W17b's `--upscaler metal-fx`, E3's `--probe-cell-classes` and `--measure-probe-paths`,
     /// J6b's `--draw-list`, G2a's `--foliage-field`, W13a's `--terrain`, E4's `--probe-show`, G3's `--tree-proxies`,
     /// J7b's `--far-proxies`, N4b's `--effect-sheets`, N5's `--effect-terms`, N8b's `--stateless`, V2's
-    /// `--fog-volumes`, W7's `--ripples`, N10's `--effects-heavy`, N6's `--vfx-ribbons`, H3b's `--river-flow` and
-    /// V3's `--darkness`)
+    /// `--fog-volumes`, W7's `--ripples`, N10's `--effects-heavy`, N6's `--vfx-ribbons`, H3b's `--river-flow`,
+    /// V3's `--darkness` and V10's `--beams`)
     /// sets its one switch in a dev build, the default is the shipping pixel, and a build without `dev` refuses them
     /// all.
     #[test]
     fn each_measure_flag_sets_its_one_switch_in_dev_builds_alone() {
-        let flags: [&[&str]; 38] = [
+        let flags: [&[&str]; 39] = [
             &["--measure-no-rim"],
             &["--measure-no-local-lights"],
             &["--measure-light-cap", "8"],
@@ -6473,6 +6496,7 @@ mod tests {
             &["--vfx-ribbons", "on", "--capture", "x.png", "--replay", "a.sreplay", "--cues"],
             &["--river-flow", "off"],
             &["--darkness", "off"],
+            &["--beams", "off"],
         ];
         let (plain, _) = parse(&[]).expect("no flags");
         assert!(
@@ -6504,6 +6528,7 @@ mod tests {
                 && !plain.vfx_ribbons
                 && !plain.river_still
                 && !plain.darkness_off
+                && plain.beams.is_none()
         );
         assert!(
             plain.render_settings_quietly(RenderSettings::default()).probe_cell_classes,
@@ -6545,7 +6570,8 @@ mod tests {
                 + usize::from(options.effects_heavy)
                 + usize::from(options.vfx_ribbons)
                 + usize::from(options.river_still)
-                + usize::from(options.darkness_off);
+                + usize::from(options.darkness_off)
+                + usize::from(options.beams == Some(false));
             // The terms are laid on the sheets' map, which their flag needs.
             assert_eq!(on, 1 + usize::from(options.effect_terms), "{flag:?} sets one thing");
         }

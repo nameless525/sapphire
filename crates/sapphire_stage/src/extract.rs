@@ -26,9 +26,10 @@
 //! the second `Cleanup` after them, and the renderer must see every packet's deltas.
 
 use sapphire_ecs::prelude::*;
+use sapphire_math::Vec3;
 use sapphire_math::{Affine3A, Mat4};
 use sapphire_render::{
-    CellPart, FramePacket, FramePacketRing, InstanceId, LightKind, LocalLight, MeshHandle, MeshInstance,
+    Beam, CellPart, FramePacket, FramePacketRing, InstanceId, LightKind, LocalLight, MeshHandle, MeshInstance,
 };
 
 /// The mesh an entity draws. Adding it starts drawing; removing it (or despawning the entity)
@@ -52,6 +53,23 @@ pub(crate) struct RenderLight(pub LocalLight);
 /// these first, and the packet's `priority_lights` counts them.
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct PriorityLight;
+
+/// The beam a [`RenderLight`]'s light hangs in the air (M6 V10, `sapphire_render::beams`): its cone in the entity's
+/// space, lit by the light as it is this frame (a lamp's by night) times its `strength`.
+#[derive(Component, Clone, Copy, Debug, PartialEq)]
+pub(crate) struct RenderBeam {
+    /// Along what it reaches, in the entity's space.
+    pub direction: Vec3,
+    /// Its half angle, radians.
+    pub half_angle: f32,
+    /// How wide at its light, and how far it reaches, metres.
+    pub radius: f32,
+    pub length: f32,
+    /// How far in from its edge it fades, 0 to 1.
+    pub softness: f32,
+    /// Its light over its light's.
+    pub strength: f32,
+}
 
 /// Where an entity draws this frame: object to world, interpolated between the last two fixed
 /// steps. Written before [`extract_instances`] runs, through `set_if_neq` so an entity that
@@ -156,12 +174,12 @@ pub(crate) fn extract_instances(
     }
 }
 
-/// Writes this frame's lights, the priority lights first ([`PriorityLight`]), each part in query order. Runs in
-/// `Extract`.
+/// Writes this frame's lights, the priority lights first ([`PriorityLight`]), and the beams of those that have one
+/// (M6 V10), each part in query order. Runs in `Extract`.
 pub(crate) fn extract_lights(
     mut extract: ResMut<'_, RenderExtract>,
     priority: Query<'_, '_, (&RenderLight, &RenderTransform), With<PriorityLight>>,
-    lights: Query<'_, '_, (&RenderLight, &RenderTransform), Without<PriorityLight>>,
+    lights: Query<'_, '_, (&RenderLight, &RenderTransform, Option<&RenderBeam>), Without<PriorityLight>>,
 ) {
     let packet = extract.packet_mut();
     // Only what this query adds, ahead of any light written before extraction, which the cap may drop.
@@ -170,7 +188,21 @@ pub(crate) fn extract_lights(
     let added = packet.lights.len() - before;
     packet.lights.rotate_right(added);
     packet.priority_lights = added as u32;
-    packet.lights.extend(lights.iter().map(|(light, transform)| place(light.0, transform.0)));
+    for (light, transform, beam) in &lights {
+        let light = place(light.0, transform.0);
+        packet.lights.push(light);
+        if let Some(beam) = beam {
+            packet.beams.push(Beam {
+                position: light.position,
+                direction: transform.0.transform_vector3(beam.direction),
+                half_angle: beam.half_angle,
+                radius: beam.radius,
+                length: beam.length,
+                softness: beam.softness,
+                light: light.color.max(Vec3::ZERO) * light.intensity * beam.strength,
+            });
+        }
+    }
 }
 
 /// A posed render proxy as extraction reads it.
@@ -400,6 +432,49 @@ mod tests {
         assert_eq!((packet.lights.len(), packet.priority_lights), (4, 1));
         assert_eq!((packet.lights[0], packet.lights[1]), (carried, point));
         ecs.cleanup();
+    }
+
+    /// A light's beam (M6 V10) goes into the frame placed as its light and lit as it is this frame, its strength
+    /// over the light's colour and intensity; a light without one adds none.
+    #[test]
+    fn a_beam_is_placed_and_lit_as_its_light() {
+        let mut ecs = ecs();
+        let spot = LocalLight {
+            position: Vec3::ZERO,
+            color: Vec3::new(1.0, 0.5, 0.25),
+            intensity: 4.0,
+            range: 6.0,
+            kind: LightKind::Spot {
+                direction: Vec3::NEG_Y,
+                inner_angle: 0.3,
+                outer_angle: 0.5,
+                shadow: false,
+            },
+        };
+        let beam = RenderBeam {
+            direction: Vec3::NEG_Y,
+            half_angle: 0.5,
+            radius: 0.1,
+            length: 4.0,
+            softness: 0.6,
+            strength: 0.5,
+        };
+        let turned = Mat4::from_rotation_translation(
+            sapphire_math::Quat::from_rotation_z(std::f32::consts::FRAC_PI_2),
+            Vec3::new(5.0, 3.0, 0.0),
+        );
+        let world = ecs.world_mut();
+        world.spawn((RenderLight(spot), RenderTransform(turned), beam));
+        world.spawn(RenderLight(LocalLight { kind: LightKind::Point, ..spot }));
+        ecs.world_mut().resource_mut::<RenderExtract>().begin();
+        ecs.extract();
+        let packet = ecs.world().resource::<RenderExtract>().packet();
+        assert_eq!(packet.lights.len(), 2);
+        let [drawn] = packet.beams.as_slice() else { panic!("one beam: {:?}", packet.beams) };
+        assert!((drawn.position - Vec3::new(5.0, 3.0, 0.0)).length() < 1e-5);
+        assert!((drawn.direction - Vec3::X).length() < 1e-5, "turned with its light");
+        assert_eq!(drawn.light, Vec3::new(2.0, 1.0, 0.5), "colour × intensity × strength");
+        assert_eq!((drawn.half_angle, drawn.radius, drawn.length, drawn.softness), (0.5, 0.1, 4.0, 0.6));
     }
 
     /// Runs one frame's extraction and returns its poses: instance, palette and weights.

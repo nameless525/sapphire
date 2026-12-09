@@ -779,6 +779,9 @@ pub struct Scene {
     sky_optics_on: bool,
     /// The moon's phase in place of the day's (`--moon-phase`, M6 V11), for captures and benches.
     moon_phase: Option<MoonPhase>,
+    /// Whether lights' beams draw (`--beams`, M6 V10): off, the frame carries none, the arm the beams' probe prices
+    /// them against.
+    beams_on: bool,
     /// The zone's shelter tiles about the camera, laid into the map the frame's rain and snow stop at (M6 W6).
     shelter: shelter::ShelterWindow,
     /// Whether a dev arm lays the shipped stateless motes (`drift_motes`) in the world's own effects about the
@@ -1022,6 +1025,7 @@ impl Scene {
             storm_sky_on: true,
             sky_optics_on: true,
             moon_phase: None,
+            beams_on: true,
             shelter: shelter::ShelterWindow::default(),
             stateless_motes: false,
             motes: Vec::new(),
@@ -3358,6 +3362,12 @@ impl Scene {
         }
     }
 
+    /// Draws lights' beams, or none (`--beams off`, M6 V10, beside `Content::without_beams`): off, the frame carries
+    /// no beam.
+    pub fn set_beams(&mut self, on: bool) {
+        self.beams_on = on;
+    }
+
     /// Whether rain or snow may fall in this scene's frames (M6 W6): the weather's tool, override or plan (the
     /// zone's, or the stage's) may show a state that lets them, and they're on. What it declares the
     /// precipitation pipeline by; a trip into a zone where they may fall declares it as the zone comes.
@@ -3772,6 +3782,10 @@ impl Scene {
         #[cfg(not(feature = "samples"))]
         let () = heads;
         let packet = extract.packet_mut();
+        // Lights' beams (M6 V10), none with them off.
+        if !self.beams_on {
+            packet.beams.clear();
+        }
         // The rigs are resolved for the camera; without one nothing draws.
         if let Some(camera) = packet.main_view().map(|view| view.camera) {
             let frame = time_of_day.frame();

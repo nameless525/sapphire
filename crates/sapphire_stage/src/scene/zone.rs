@@ -69,9 +69,9 @@ use sapphire_world::tod::{TodError, TodGroups};
 use sapphire_world::weather::{WeatherPlan, WeatherSetup, WeatherSystem};
 use sapphire_zone::CookedZoneSounds;
 use sapphire_zone::{
-    ArchivedCookedEffect, ArchivedCookedLight, ArchivedScatterSet, ArchivedZonePresentation,
-    CookedAtmosphere, CookedFlicker, CookedLightShape, CookedVolume, CookedWeatherPlan, Foliage, WindKind,
-    Zone, ZoneFog,
+    ArchivedCookedBeam, ArchivedCookedEffect, ArchivedCookedLight, ArchivedScatterSet,
+    ArchivedZonePresentation, CookedAtmosphere, CookedFlicker, CookedLightShape, CookedVolume,
+    CookedWeatherPlan, Foliage, WindKind, Zone, ZoneFog,
 };
 
 use super::{Figure, LOG_TARGET, Lamp, Scene};
@@ -79,7 +79,7 @@ use crate::content::{
     ComingWater, Content, DrawnWater, SeaDraw, TwinWater, ZoneSea, drawn_water, twin_water, zone_sea,
 };
 use crate::darkness::Flickering;
-use crate::extract::{RenderCell, RenderLight, RenderMesh, RenderPose, RenderTransform};
+use crate::extract::{RenderBeam, RenderCell, RenderLight, RenderMesh, RenderPose, RenderTransform};
 use crate::lookdev;
 use crate::orbit::OrbitCamera;
 use crate::terrain::{ZoneGround, ZoneTerrain};
@@ -370,6 +370,7 @@ impl NextZone {
                 let falls = content.uses_precipitation();
                 let storms_on = content.uses_storm_sky();
                 let optics_on = content.uses_sky_optics();
+                let beams = content.uses_beams();
                 let draws_water = content.draws_water();
                 let draws_fog_volumes = content.draws_fog_volumes();
                 let content_sea = content.sea_draw().filter(|_| draws_water);
@@ -415,11 +416,14 @@ impl NextZone {
                 let terrain = ground == ZoneGround::Terrain && presentation.terrain.is_some();
                 // And its fog volumes' constants (M6 V2), unless the stage draws none.
                 let fog_volumes = draws_fog_volumes && !presentation.fog_volumes.is_empty();
+                // Its lights' beams' (M6 V10), if it has one.
+                let beams = beams && !presentation.beams.is_empty();
                 let mut look = PipelineInventory {
                     wet_surfaces: wet,
                     precipitation,
                     storm_sky,
                     sky_optics,
+                    beams,
                     water: !water.is_empty() || matches!(sea, Some((_, SeaDraw::Plane))),
                     ocean: matches!(sea, Some((_, SeaDraw::Grid))),
                     terrain,
@@ -1882,7 +1886,7 @@ impl<F: Fn(AssetId) -> Option<MeshHandle>> CellHost for Host<'_, F> {
         ZoneEntity(Placed::Entity { entity: entity.id(), mesh: Some(mesh) })
     }
 
-    fn place_light(&mut self, light: &ArchivedCookedLight) -> ZoneEntity {
+    fn place_light(&mut self, light: &ArchivedCookedLight, beam: Option<&ArchivedCookedBeam>) -> ZoneEntity {
         let intensity = light.intensity.to_native();
         let render = RenderLight(LocalLight {
             position: self.to_world.transform_point3(Vec3::from(light.position())),
@@ -1897,6 +1901,21 @@ impl<F: Fn(AssetId) -> Option<MeshHandle>> CellHost for Host<'_, F> {
             },
         });
         let entity = spawn_light(self.world, render, light.at_night, light.flicker());
+        // Its beam (M6 V10): down its spot, or straight down from a point light, lit as the light is each frame.
+        if let Some(beam) = beam {
+            let direction = match light.shape() {
+                CookedLightShape::Spot { direction, .. } => Vec3::from(direction),
+                CookedLightShape::Point => Vec3::NEG_Y,
+            };
+            self.world.entity_mut(entity).insert(RenderBeam {
+                direction,
+                half_angle: light.beam_degrees().to_radians(),
+                radius: beam.radius.to_native(),
+                length: beam.length.to_native(),
+                softness: beam.softness.to_native(),
+                strength: beam.strength.to_native(),
+            });
+        }
         ZoneEntity(Placed::Entity { entity, mesh: None })
     }
 

@@ -39,7 +39,7 @@ impl CellHost for Ledger {
         self.next
     }
 
-    fn place_light(&mut self, _: &ArchivedCookedLight) -> u32 {
+    fn place_light(&mut self, _: &ArchivedCookedLight, _: Option<&ArchivedCookedBeam>) -> u32 {
         self.next += 1;
         self.lights.push(self.next);
         self.next

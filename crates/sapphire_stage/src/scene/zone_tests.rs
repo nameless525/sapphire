@@ -481,6 +481,8 @@ struct RoomLook {
     reflections: Option<u32>,
     /// Its fog volumes (M6 V2).
     fog_volumes: Vec<sapphire_zone::CookedFogVolume>,
+    /// Every light has a beam (M6 V10): half strength, 3 m long.
+    beams: bool,
 }
 
 /// The rooms' reflection probes' size, texels a side: the least a cook makes.
@@ -594,6 +596,17 @@ impl RoomLook {
             presentation.atmosphere.clone_from(&look.atmosphere);
             presentation.wind_volumes.clone_from(&look.wind_volumes);
             presentation.fog_volumes.clone_from(&look.fog_volumes);
+            if look.beams {
+                presentation.beams = (0..presentation.lights.len() as u32)
+                    .map(|light| sapphire_zone::CookedBeam {
+                        light,
+                        length: 3.0,
+                        radius: 0.1,
+                        softness: 0.6,
+                        strength: 0.5,
+                    })
+                    .collect();
+            }
         };
         (assets, dress)
     }
@@ -1520,6 +1533,44 @@ fn a_trip_declares_the_wet_surfaces_of_the_weather_it_keeps() {
     assert!(arrived.storm.deck.cover > 0.0, "the storm's deck draws");
     let built = walk.renderer.stats().pipelines.first_use_builds - first_uses;
     assert_eq!(built, 0, "the override's wet surfaces, rain or storm sky built as the zone came");
+}
+
+/// A trip into a zone whose lights have beams (M6 V10) declares their pipeline, so its first frames build nothing;
+/// and each cooked beam reaches the frame as its light's: at its place, a point light's straight down, lit as the
+/// light is times its strength (V10's review).
+#[test]
+#[ignore = "needs a GPU"]
+fn a_trip_into_a_zone_with_beams_builds_nothing_and_places_them_as_their_lights() {
+    let settings = small_settings();
+    let looks = [RoomLook { beams: true, ..RoomLook::default() }, RoomLook::default()];
+    let mut walk = Walk::dressed_rooms(SMALL, &looks, no_limits());
+    walk.look_from(Vec3::new(16.0, 0.0, 16.0));
+    let first_uses = walk.renderer.stats().pipelines.first_use_builds;
+    walk.trip(0, settings);
+    walk.frame();
+    let mut seen = None;
+    walk.frame_seeing(|packet| seen = Some(packet.clone()));
+    let packet = seen.expect("a packet");
+    assert!(!packet.beams.is_empty(), "its beams reach the frame");
+    assert_eq!(packet.beams.len(), packet.lights.len(), "one a light");
+    for beam in &packet.beams {
+        let light = packet
+            .lights
+            .iter()
+            .find(|light| light.position.distance(beam.position) < 1e-4)
+            .unwrap_or_else(|| panic!("a beam at a light: {beam:?}"));
+        assert!(beam.direction.abs_diff_eq(Vec3::NEG_Y, 1e-5), "a point light's, down: {beam:?}");
+        let cone = sapphire_zone::beams::POINT_DEGREES.to_radians();
+        assert!((beam.half_angle - cone).abs() < 1e-5, "a point light's cone: {beam:?}");
+        assert_eq!((beam.length, beam.radius, beam.softness), (3.0, 0.1, 0.6));
+        assert!(
+            beam.light.abs_diff_eq(light.color * light.intensity * 0.5, 1e-4),
+            "lit as its light: {beam:?}"
+        );
+    }
+    assert_eq!(walk.renderer.stats().beams.pipelines, 1, "their pipeline");
+    let built = walk.renderer.stats().pipelines.first_use_builds - first_uses;
+    assert_eq!(built, 0, "declared as the zone came: no first use");
 }
 
 /// A trip keeps the volumes of the zone it arrives in, atmosphere and wind (M6 Y1b). An arrival takes the next

@@ -144,6 +144,9 @@ struct GpuTimes {
     /// Rain and snow's own pass after the resolve (M6 W6, `precipitation::PASS`): none on a frame that drew none, or
     /// drew them in the main pass (the phones', without TAA), where `main` holds them.
     precipitation: Option<Duration>,
+    /// Light beams' own pass after the resolve (M6 V10, `beams::PASS`): none on a frame that drew none, or drew
+    /// them in the main pass (the phones'), where `main` holds them.
+    beams: Option<Duration>,
     ui: Option<Duration>,
     /// Eye adaptation's pass (M6 V4, `post::ADAPTATION_PASS`): none on a tier without it (Mobile-Low).
     adaptation: Option<Duration>,
@@ -200,6 +203,7 @@ impl GpuTimes {
             // a dev build's `--measure-unfolded-overlays` keeps its pass, for this row.
             ui: sum(&[UI_PASS]),
             precipitation: sum(&[sapphire_render::precipitation::PASS]),
+            beams: sum(&[sapphire_render::beams::PASS]),
             // None on a frame at scale 1 or without the edge upscaler, which runs no such pass.
             upscale: sum(&[post::UPSCALE_EDGE_PASS]),
             adaptation: sum(&[post::ADAPTATION_PASS]),
@@ -367,7 +371,7 @@ const fn low(desktop: u32, mobile: u32) -> [Option<u32>; 4] {
 const UNBUDGETED: [Option<u32>; 4] = [None; 4];
 
 /// What's logged, in the order of spec §3: the whole, §3.2's rows, what §3.2 has no row for, §3.3's.
-const ROWS: [Row; 51] = [
+const ROWS: [Row; 52] = [
     cpu_row("cpu frame", |t| Some(t.cpu), [Some(8_000), Some(12_000), Some(12_000), Some(22_000)]),
     cpu_row("game side", |t| Some(t.cpu.saturating_sub(t.laps.prepare + t.laps.record)), low(6_000, 13_600)),
     cpu_row("simulation", |t| Some(t.laps.simulation), low(1_000, 3_000)),
@@ -463,6 +467,10 @@ const ROWS: [Row; 51] = [
     // 0.25 ms, shown and judged on nothing, as a proposal is. On the phones they draw in the main pass, inside
     // `gpu main`, so their row reads nothing there.
     gpu_row("gpu precipitation", |t| t.gpu.precipitation, UNBUDGETED).proposing_all([250, 250, 300, 250]),
+    // Light beams' pass after the resolve (M6 V10): §3.3's proposed Beams row, at their cap, 0.05, 0.05, 0.04 and
+    // 0.03 ms, shown and judged on nothing, as a proposal is. On the phones they draw in the main pass, inside
+    // `gpu main`, so their row reads nothing there.
+    gpu_row("gpu beams", |t| t.gpu.beams, UNBUDGETED).proposing_all([50, 50, 40, 30]),
     // Skinning and morphs, the whole cast's compute (§3.3's new row, M5 B4): a proposal on every tier, as the spec
     // says, so shown and judged on nothing (the orchestrator's ruling, M5 Z2): 0.4, 0.5, 0.6 and 1.0 ms.
     gpu_row("gpu skinning", |t| t.gpu.skinning, UNBUDGETED).proposing_all([400, 500, 600, 1_000]),
@@ -1753,6 +1761,7 @@ mod tests {
                                 || arg == "--ripples"
                                 || arg.starts_with("--tree-proxies")
                                 || arg.starts_with("--darkness")
+                                || arg == "--beams"
                                 || arg == "--max-encoders"
                                 || arg == "--streamer-walk"
                                 || arg == "--raise-staging"

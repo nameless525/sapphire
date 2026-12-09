@@ -74,7 +74,7 @@ use sapphire_assets::{
 use sapphire_math::{Mat4, Quat, Vec3};
 use sapphire_time::Stopwatch;
 use sapphire_zone::{
-    ArchivedCookedEffect, ArchivedCookedLight, ArchivedPlaceContents, ArchivedScatterSet,
+    ArchivedCookedBeam, ArchivedCookedEffect, ArchivedCookedLight, ArchivedPlaceContents, ArchivedScatterSet,
     ArchivedShelterTile, ArchivedZonePresentation, Bounds, ScatterSet, ShelterTile, Zone,
 };
 
@@ -134,8 +134,9 @@ pub trait CellHost {
     /// backdrop for `None`: what the renderer's far line takes as one (M6 J7b).
     fn place_mesh(&mut self, mesh: AssetId, transform: Mat4, cell: Option<InCell>) -> Self::Placed;
 
-    /// Places `light`.
-    fn place_light(&mut self, light: &ArchivedCookedLight) -> Self::Placed;
+    /// Places `light`, with its `beam` if it has one (M6 V10).
+    fn place_light(&mut self, light: &ArchivedCookedLight, beam: Option<&ArchivedCookedBeam>)
+    -> Self::Placed;
 
     /// Places `effect`, one of the zone's placed effects (M6 N9): the world's effects play it while it's placed
     /// ([`WorldEffects::place`](crate::effects::WorldEffects::place)).
@@ -1073,7 +1074,8 @@ fn place_item<H: CellHost>(
     item -= instances.len();
     let lights = contents.lights();
     if item < lights.len() {
-        return host.place_light(&zone.lights[lights.start + item]);
+        let index = lights.start + item;
+        return host.place_light(&zone.lights[index], zone.beam_of(index));
     }
     host.place_effect(&zone.effects[effects.start + item - lights.len()])
 }

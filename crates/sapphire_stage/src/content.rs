@@ -233,6 +233,8 @@ pub(crate) struct ZoneLookPipelines {
     pub storms: bool,
     /// Its weather or day may show the sky's optics (M6 V11): their variants.
     pub optics: bool,
+    /// Its lights have beams (M6 V10): the beams' pipeline.
+    pub beams: bool,
     /// It has water bodies with drawn surfaces (M6 W3b): the water's pipelines.
     pub water: bool,
     /// It has a sea drawn through the grid (M6 H1b): the grid's pipelines.
@@ -1364,6 +1366,9 @@ pub struct Content {
     /// The sky's optics draw; off, no zone declares their variants (`--sky-optics off`, M6 V11, with
     /// `Scene::set_sky_optics`).
     sky_optics: bool,
+    /// Zones' light beams are declared and drawn; off, none is (`--beams off`, M6 V10, with `Scene::set_beams`: a
+    /// development build's arm for the beams' timed probe).
+    beams: bool,
     /// The meshes whose textures are held whole whatever the views read ([`Self::keep_textures_whole`]).
     whole_meshes: Vec<MeshHandle>,
     /// The streamer's pool a run set, over the tier's ([`Self::set_texture_pool`]).
@@ -1731,6 +1736,17 @@ impl Content {
         self.sky_optics
     }
 
+    /// Draws no light beam from here on (`--beams off`, M6 V10, beside `Scene::set_beams`): no zone declares their
+    /// pipeline.
+    pub fn without_beams(&mut self) {
+        self.beams = false;
+    }
+
+    /// Whether zones' light beams draw ([`Self::without_beams`]).
+    pub(crate) fn uses_beams(&self) -> bool {
+        self.beams
+    }
+
     /// What a character built from here moves by: the shipped document, unless a game said otherwise. A
     /// playable kind whose document names a motion of its own moves by that instead
     /// ([`Self::character_motion_of`]).
@@ -1943,6 +1959,7 @@ impl Content {
             fog_volumes: true,
             storm_sky: true,
             sky_optics: true,
+            beams: true,
             zone_prewarms: Vec::new(),
             zone_prewarm_time: std::time::Duration::ZERO,
             warm_up: WarmUpProgress::default(),
@@ -2780,6 +2797,7 @@ impl Content {
         let terrain = self.draws_terrain(&read.view().presentation);
         let fog_volumes = self.fog_volumes && !read.view().presentation.fog_volumes.is_empty();
         let foliage_field = read.view().presentation.foliage.is_some();
+        let beams = self.beams && !read.view().presentation.beams.is_empty();
         let pack = sapphire_zone::pack_name(stem);
         let mut inventory = PipelineInventory {
             meshes: self.server.pipeline_keys_of(&pack),
@@ -2789,6 +2807,7 @@ impl Content {
             precipitation,
             storm_sky,
             sky_optics,
+            beams,
             water,
             ocean,
             terrain,
@@ -2876,6 +2895,8 @@ impl Content {
                     (presentation.probes.as_ref().copied(), presentation.sky.as_ref().copied());
                 (probes, sky, reflections, air, foliage)
             });
+        let beams =
+            self.beams && self.server.get(&zone).is_some_and(|zone| !zone.presentation.beams.is_empty());
         let scene::WeatherReach { wet, falls, storms, optics } = air;
         // Each water body's drawn surface, and how it draws (M6 W3b); and its shape, for the twin (M6 H1a).
         let water: Vec<DrawnWater> =
@@ -2897,6 +2918,7 @@ impl Content {
             falls,
             storms,
             optics,
+            beams,
             water: !water.is_empty() || matches!(sea, Some((_, SeaDraw::Plane))),
             ocean: matches!(sea, Some((_, SeaDraw::Grid))),
             terrain,
@@ -3278,6 +3300,7 @@ impl Content {
             falls,
             storms,
             optics,
+            beams,
             water,
             ocean,
             terrain,
@@ -3291,6 +3314,7 @@ impl Content {
             precipitation: falls,
             storm_sky: storms,
             sky_optics: optics,
+            beams,
             water,
             ocean,
             terrain,

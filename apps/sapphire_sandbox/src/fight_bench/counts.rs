@@ -306,6 +306,14 @@ pub(crate) struct Counted {
     /// The sky's optics (M6 V11, `SkyStats`): how many drew on the frame, of the rainbow, the halo, the aurora and
     /// a moon in a phase other than full (the sky's pipelines grow by four for the plainest sky with them).
     pub sky_optics: u32,
+    /// Light beams (M6 V10, `RenderStats::beams`): those the frame offered and those it drew, the nearest and
+    /// brightest in the tier's cap of slots of view (about the cap, more while beams straddle the view's edge or
+    /// stand near a tie, at most 16); their pass after the resolve (1, or 0 in the main pass or with none); and
+    /// whether the shafts drew from the moon (`PostStats::moon_shafts`), which the `night-lamps` probe reads.
+    pub beams_offered: u32,
+    pub beams_drawn: u32,
+    pub beam_passes: u32,
+    pub moon_shafts: u32,
     /// The water surface (M6 W3b, `RenderStats::water`): its draws from above and below, the main view's pixels
     /// the drawn bodies' bounds cover (an upper bound of what it shades), and its bodies' info textures' bytes.
     pub water_draws: u32,
@@ -564,6 +572,10 @@ impl Counted {
                 .into_iter()
                 .map(u32::from)
                 .sum(),
+            beams_offered: render.beams.offered,
+            beams_drawn: render.beams.drawn,
+            beam_passes: render.beams.passes,
+            moon_shafts: u32::from(render.post.moon_shafts),
             effects_tested: render.vfx.effects_tested,
             effects_culled: render.vfx.effects_culled,
             effect_frames: u32::from(render.vfx.effects_tested > 0),
@@ -792,7 +804,7 @@ const GROUPS: [&str; 24] = [
 /// M6 H1a, the sea's grid M6 H1b, running water M6 H3b), the foliage field's (M6 G2a) with the zone's cells on their
 /// way to it (M6 G2b) and its trees' casters (M6 G3), a zone's terrain's (M6 W13a), the fog's volumes (M6 V2) and eye
 /// adaptation's (M6 V4).
-pub(crate) static COUNT_ROWS: [CountRow; 283] = [
+pub(crate) static COUNT_ROWS: [CountRow; 287] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -1078,6 +1090,12 @@ pub(crate) static COUNT_ROWS: [CountRow; 283] = [
     // probe's `rain-on` arm, `--weather-state rain` runs and the `ci` benchmark's four nature walks count (their plan
     // rains on the walk's character).
     row(EFFECTS, "wet characters", |c| u64::from(c.wet_characters)),
+    // Light beams (M6 V10): offered, and drawn in the tier's cap of slots of view (about the cap), their pass after
+    // the resolve, and the shafts' source, 1 where they streamed from the moon, which the `night-lamps` probe reads.
+    row(EFFECTS, "beams offered", |c| u64::from(c.beams_offered)),
+    row(EFFECTS, "beams drawn", |c| u64::from(c.beams_drawn)),
+    row(EFFECTS, "beam passes", |c| u64::from(c.beam_passes)),
+    row(EFFECTS, "moon shafts", |c| u64::from(c.moon_shafts)),
     // The storm's sky (M6 Y4): the frames that drew its deck, the cells on its horizon and the sky's pipelines, which
     // the `storm-sky` probe reads.
     row(SKY, "storm deck", |c| u64::from(c.storm_deck)),

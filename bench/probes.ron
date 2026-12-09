@@ -1600,6 +1600,28 @@
                 rows: ["gpu frame", "gpu main", "render", "fog volumes drawn", "frame uniform bytes"],
                 settles: ["V2"],
             ),
+            // Y4: the storm sky's price (`--storm-sky on|off`; off draws the sky through its plain variants, the
+            // frame before the deck exactly), on every tier: the batch's `nature-rain` storm arm by its exact
+            // arguments (the tool's storm over the plan's rain, its lightning striking). The deck draws on every
+            // tier, its cells on the desktops' (four) and Mobile-High's (two). The sky draws in the main pass, so its
+            // row is `gpu main` (the cube's face a frame is the trace's `gpu_sky_cube`, with `trace: true`). The kill
+            // line (Y4's row): the sky over +0.06 ms on Desktop-High or +0.05 on Mobile-Low, read as `gpu main` on
+            // against off.
+            // `Q_COUNTS=1` walks read `storm deck` (1 a frame it drew), `storm cells` and `sky pipelines`.
+            (
+                name: "storm-sky",
+                about: "the nature walk's first half in the storm, its deck and cells drawn or not",
+                args: [
+                    "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
+                    "off", "--weather-state", "storm",
+                ],
+                frames: Count(3800),
+                read: [Cpu, Gpu, Counts],
+                variants: [(name: "on", args: []), (name: "off", args: ["--storm-sky", "off"])],
+                trace: true,
+                rows: ["cpu frame", "gpu frame", "gpu main", "storm deck", "storm cells", "sky pipelines"],
+                settles: ["Y4"],
+            ),
         ],
     ),
 )

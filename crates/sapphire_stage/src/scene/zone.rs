@@ -328,6 +328,7 @@ impl NextZone {
                 };
                 let (reflects, grids) = (content.reflects_probes(), content.uses_probe_grids());
                 let falls = content.uses_precipitation();
+                let storms_on = content.uses_storm_sky();
                 let draws_water = content.draws_water();
                 let draws_fog_volumes = content.draws_fog_volumes();
                 let ground = content.zone_ground();
@@ -353,6 +354,10 @@ impl NextZone {
                 let plan_falls =
                     matches!(&parsed, Ok(ParsedLook { weather: Some(setup), .. }) if setup.may_precipitate());
                 let precipitation = falls && (plan_falls || carried.falls);
+                // Its storm sky (M6 Y4), as its rain.
+                let plan_storms =
+                    matches!(&parsed, Ok(ParsedLook { weather: Some(setup), .. }) if setup.may_storm());
+                let storm_sky = storms_on && (plan_storms || carried.storms);
                 // And its placed effects' (M6 N9), as unsaid.
                 // And terrain's (M6 W13a), for a zone whose ground it draws.
                 let terrain = ground == ZoneGround::Terrain && presentation.terrain.is_some();
@@ -361,6 +366,7 @@ impl NextZone {
                 let mut look = PipelineInventory {
                     wet_surfaces: wet,
                     precipitation,
+                    storm_sky,
                     water: !water.is_empty(),
                     terrain,
                     fog_volumes,
@@ -713,29 +719,49 @@ impl ZoneLook {
 pub(crate) struct Carried {
     pub wet: bool,
     pub falls: bool,
+    /// Its storm deck may draw (M6 Y4).
+    pub storms: bool,
 }
 
-/// Whether rain or snow may fall in a zone's frames (M6 W6): a state its weather plan may show lets it. What a
-/// load or a trip declares for it (`PipelineInventory::precipitation`), so its first drop builds nothing; and
-/// what its cook keeps a shelter by (the same question of the plan, `sapphire_pipeline`'s zone cook).
-pub(crate) fn may_precipitate(presentation: &ArchivedZonePresentation) -> bool {
-    presentation.weather_plan.as_ref().is_some_and(|plan| {
+/// Which of the weather's questions a trip asks of the plan it keeps (`Carried`).
+#[derive(Clone, Copy)]
+enum Air {
+    Wet,
+    Falls,
+    Storms,
+}
+
+/// What a zone's weather may bring to its frames (M6 W6, Y4), read from its plan once: what a load or a trip
+/// declares for it, so its first wet, rainy or stormy frame builds nothing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct WeatherReach {
+    /// It may draw wet (M5 L4): its own weather is, or a state its plan may show wets (M6 Y2), or its day keys
+    /// any, or an atmosphere volume's look does (M6 V1) (`PipelineInventory::wet_surfaces`).
+    pub wet: bool,
+    /// Rain or snow may fall in it (M6 W6): a state its plan may show lets it (`PipelineInventory::precipitation`);
+    /// the same question of the plan as its cook keeps a shelter by (`sapphire_pipeline`'s zone cook).
+    pub falls: bool,
+    /// Its sky may storm (M6 Y4): a state its plan may show draws a storm deck (`PipelineInventory::storm_sky`).
+    pub storms: bool,
+}
+
+/// What a zone's weather may bring ([`WeatherReach`]): a load's or a boot's, which parses its plan, day and looks on a
+/// job, the plan once.
+pub(crate) fn weather_reach(presentation: &ArchivedZonePresentation) -> WeatherReach {
+    let setup = presentation.weather_plan.as_ref().and_then(|plan| {
         sapphire_core::frame_loads::count(sapphire_core::frame_loads::LoadWork::Build);
-        WeatherSetup::read(&plan.to_native()).is_ok_and(|setup| setup.may_precipitate())
-    })
+        WeatherSetup::read(&plan.to_native()).ok()
+    });
+    let asks = |ask: fn(&WeatherSetup) -> bool| setup.as_ref().is_some_and(ask);
+    WeatherReach {
+        wet: may_be_wet(presentation, || asks(WeatherSetup::may_be_wet)),
+        falls: asks(WeatherSetup::may_precipitate),
+        storms: asks(WeatherSetup::may_storm),
+    }
 }
 
-/// Whether a zone's frames may draw wet (M5 L4): its own weather is, or a state its weather plan may show wets
-/// (M6 Y2), or its day keys any, or an atmosphere volume's look does (M6 V1). What a load or a trip declares for
-/// it (`PipelineInventory::wet_surfaces`), so its first wet frame builds nothing.
-pub(crate) fn may_be_wet(presentation: &ArchivedZonePresentation) -> bool {
-    // A load's or a boot's: a zone coming parses its day, plan and looks on a job.
-    let plan = || {
-        presentation.weather_plan.as_ref().is_some_and(|plan| {
-            sapphire_core::frame_loads::count(sapphire_core::frame_loads::LoadWork::Build);
-            WeatherSetup::read(&plan.to_native()).is_ok_and(|setup| setup.may_be_wet())
-        })
-    };
+/// Whether a zone's frames may draw wet ([`WeatherReach::wet`]), `plan` saying whether a state its plan may show wets.
+fn may_be_wet(presentation: &ArchivedZonePresentation, plan: impl FnOnce() -> bool) -> bool {
     let day = || {
         let day = presentation.day.as_ref().map(|text| {
             sapphire_core::frame_loads::count(sapphire_core::frame_loads::LoadWork::Build);
@@ -1603,10 +1629,11 @@ impl Scene {
         // What a trip keeps of the weather (M6 Y2): an override, and the stage's own plan for a zone naming none.
         let (own, system) = (&self.zone_air.own, &self.weather_system);
         let carried = |names_a_plan: bool| {
-            let own_plan = |wet: bool| {
-                let reads = |plan: &WeatherPlan, document: &WeatherDocument| match wet {
-                    true => plan.may_be_wet(document),
-                    false => plan.may_precipitate(document),
+            let own_plan = |read: Air| {
+                let reads = |plan: &WeatherPlan, document: &WeatherDocument| match read {
+                    Air::Wet => plan.may_be_wet(document),
+                    Air::Falls => plan.may_precipitate(document),
+                    Air::Storms => plan.may_storm(document),
                 };
                 !names_a_plan
                     && match own {
@@ -1615,8 +1642,9 @@ impl Scene {
                     }
             };
             Carried {
-                wet: system.override_wets() || own_plan(true),
-                falls: system.override_falls() || system.tool_falls() || own_plan(false),
+                wet: system.override_wets() || own_plan(Air::Wet),
+                falls: system.override_falls() || system.tool_falls() || own_plan(Air::Falls),
+                storms: system.override_storms() || system.tool_storms() || own_plan(Air::Storms),
             }
         };
         let library = self.world_effects.library();

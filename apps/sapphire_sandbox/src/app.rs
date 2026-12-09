@@ -241,6 +241,7 @@ impl App for SandboxApp {
         scene.set_world_effects(options.world_effects != Some(false));
         scene.set_precipitation(options.precipitation != Some(false));
         scene.set_stateless_motes(options.stateless_motes);
+        scene.set_storm_sky(options.storm_sky != Some(false));
         scene.set_ambient_tier(quality.active().id);
         scene.set_sky_material(renderer.sky);
         if let Some(rig) = &options.character_rig {

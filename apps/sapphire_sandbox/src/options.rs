@@ -81,6 +81,7 @@ Common options:
   --effect-place ground|hit Where --effect plays: on the paving (ground) or at a blade's hit
   --world-effects on|off    Whether the world's own effects step and draw (on), the bench's arm without them
   --precipitation on|off    Whether the weather's rain and snow fall (on), the frame before them with off
+  --storm-sky on|off        Whether the weather's storm sky draws (on), the plain sky with off
   --replay <file>           Play a recorded simulation
   --record <file>           Record a simulation
   --scenario <name>         Scenario for a recording or fight
@@ -607,6 +608,10 @@ pub(crate) struct Options {
     /// On unless it says off: off is the frame before them exactly, which older scenes that rain pin and the
     /// `precipitation` probe prices them against.
     pub precipitation: Option<bool>,
+    /// `--storm-sky on|off`: whether the weather's storm sky draws (M6 Y4, `Scene::set_storm_sky`). On unless it
+    /// says off: off draws the sky through its plain variants, which older scenes with a storm pin and the
+    /// `storm-sky` probe prices the deck and its cells against. Not `dev`-gated, so a shipped golden can pin it.
+    pub storm_sky: Option<bool>,
     /// `--spring-turns <n>`: the character takes turns with `n - 1` others, as a party member off the field
     /// does, in the tier's rotation (M5 C2), to see a waiting character's chains. Needs `--clip` or `--graph`.
     pub spring_turns: Option<u32>,
@@ -1294,6 +1299,9 @@ impl Options {
         if self.precipitation == Some(false) {
             content.without_precipitation();
         }
+        if self.storm_sky == Some(false) {
+            content.without_storm_sky();
+        }
         if self.no_water {
             content.without_water();
         }
@@ -1972,6 +1980,13 @@ impl Options {
                         "on" => true,
                         "off" => false,
                         other => return Err(format!("--precipitation expects on or off, got {other:?}")),
+                    });
+                }
+                "--storm-sky" => {
+                    options.storm_sky = Some(match value("--storm-sky")?.as_str() {
+                        "on" => true,
+                        "off" => false,
+                        other => return Err(format!("--storm-sky expects on or off, got {other:?}")),
                     });
                 }
                 "--spring-turns" => {
@@ -4400,6 +4415,11 @@ mod tests {
         assert!(
             parse(&[&bench[..], &["--precipitation", "heavy"]].concat()).unwrap_err().contains("on or off")
         );
+        // The storm sky (M6 Y4): on unless it says off.
+        assert_eq!(parse(&bench).unwrap().0.storm_sky, None);
+        let off = parse(&[&bench[..], &["--storm-sky", "off"]].concat()).unwrap().0;
+        assert_eq!(off.storm_sky, Some(false));
+        assert!(parse(&[&bench[..], &["--storm-sky", "low"]].concat()).unwrap_err().contains("on or off"));
         let mounts = parse(&[
             "--zone",
             "district",

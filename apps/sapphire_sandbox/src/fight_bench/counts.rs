@@ -258,6 +258,12 @@ pub(crate) struct Counted {
     pub precipitation_drops: u32,
     pub precipitation_passes: u32,
     pub precipitation_shelter_bytes: u64,
+    /// The storm's sky (M6 Y4, `SkyStats`): 1 on a frame that drew the storm deck, the storm cells standing on its
+    /// horizon, as many as the tier draws, and the sky's pipelines built so far (12 with the storm's for the plainest
+    /// sky, 6 without).
+    pub storm_deck: u32,
+    pub storm_cells: u32,
+    pub sky_pipelines: u32,
     /// The water surface (M6 W3b, `RenderStats::water`): its draws from above and below, the main view's pixels
     /// the drawn bodies' bounds cover (an upper bound of what it shades), and its bodies' info textures' bytes.
     pub water_draws: u32,
@@ -468,6 +474,9 @@ impl Counted {
             precipitation_drops: render.precipitation.drops,
             precipitation_passes: render.precipitation.passes,
             precipitation_shelter_bytes: render.precipitation.shelter_bytes,
+            storm_deck: u32::from(render.sky.storm),
+            storm_cells: render.sky.storm_cells,
+            sky_pipelines: render.sky.pipelines,
             effects_tested: render.vfx.effects_tested,
             effects_culled: render.vfx.effects_culled,
             effect_frames: u32::from(render.vfx.effects_tested > 0),
@@ -637,6 +646,7 @@ const CAPSULES: &str = "capsules by cluster";
 const CHARACTER_PIXEL: &str = "the character pixel";
 const PROBE_LOOKUPS: &str = "probe-grid lookups";
 const EFFECTS: &str = "effects";
+const SKY: &str = "the sky";
 const RAGDOLLS: &str = "ragdolls";
 const FAR_WORLD: &str = "the far world";
 const WATER: &str = "water";
@@ -645,7 +655,7 @@ const TERRAIN: &str = "terrain";
 const FOG: &str = "fog";
 /// Every group, in the rows' order (a test holds `COUNT_ROWS` to it).
 #[cfg(test)]
-const GROUPS: [&str; 22] = [
+const GROUPS: [&str; 23] = [
     FRAME,
     PASSES,
     CULLING,
@@ -662,6 +672,7 @@ const GROUPS: [&str; 22] = [
     CHARACTER_PIXEL,
     PROBE_LOOKUPS,
     EFFECTS,
+    SKY,
     RAGDOLLS,
     FAR_WORLD,
     WATER,
@@ -675,10 +686,10 @@ const GROUPS: [&str; 22] = [
 /// and the main view's switches, M5 D4), the state the mesh passes changed, the instanced runs,
 /// skinning, lights, the asset server's, animation's, a zone's crowd's, the texture streamer's, the
 /// characters' capsules by cluster, the character pixel's (M6 B6), the probe grid's lookups by path (M6 E3),
-/// the effects' pixels (M6 B5) and stateless particles (M6 N8b), the ragdolls' (M6 A10), powered reactions'
-/// among them (M6 A12), the far world's (M6 J7), the water's (M6 W3b), the foliage field's (M6 G2a), a zone's
-/// terrain's (M6 W13a) and the fog's volumes (M6 V2).
-pub(crate) static COUNT_ROWS: [CountRow; 237] = [
+/// the effects' pixels (M6 B5) and stateless particles (M6 N8b), the storm sky's (M6 Y4), the ragdolls' (M6 A10),
+/// powered reactions' among them (M6 A12), the far world's (M6 J7), the water's (M6 W3b), the foliage field's
+/// (M6 G2a), a zone's terrain's (M6 W13a) and the fog's volumes (M6 V2).
+pub(crate) static COUNT_ROWS: [CountRow; 240] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -927,6 +938,11 @@ pub(crate) static COUNT_ROWS: [CountRow; 237] = [
     row(EFFECTS, "precipitation drops", |c| u64::from(c.precipitation_drops)),
     row(EFFECTS, "precipitation passes", |c| u64::from(c.precipitation_passes)),
     row(EFFECTS, "precipitation shelter bytes", |c| c.precipitation_shelter_bytes),
+    // The storm's sky (M6 Y4): the frames that drew its deck, the cells on its horizon and the sky's pipelines, which
+    // the `storm-sky` probe reads.
+    row(SKY, "storm deck", |c| u64::from(c.storm_deck)),
+    row(SKY, "storm cells", |c| u64::from(c.storm_cells)),
+    row(SKY, "sky pipelines", |c| u64::from(c.sky_pipelines)),
     // Ragdolls (M6 A10): held against each tier's cap (spec §5.13: 4, 2, 2 and 1), refused past it, ended
     // after too long in the air, and their stepping's work.
     CountRow {

@@ -1448,8 +1448,8 @@ fn a_trip_brings_the_look_of_the_zone_it_arrives_in() {
 
 /// A trip into a zone with no weather of its own declares the wet surfaces (M6 Y2) when the weather it keeps may
 /// wet it: the stage's own plan, which a zone naming none gives back, and a story flag's override, which a trip
-/// keeps; and the rain (M6 W6) when it may fall. Either way no wet or falling pipeline is a first use on its
-/// frames.
+/// keeps; the rain (M6 W6) when it may fall, and the sky's storm variants (M6 Y4) when it may storm. Either way no
+/// wet, falling or storm pipeline is a first use on its frames.
 #[test]
 #[ignore = "needs a GPU"]
 fn a_trip_declares_the_wet_surfaces_of_the_weather_it_keeps() {
@@ -1475,9 +1475,9 @@ fn a_trip_declares_the_wet_surfaces_of_the_weather_it_keeps() {
     let built = walk.renderer.stats().pipelines.first_use_builds - first_uses;
     assert_eq!(built, 0, "the stage's plan's wet surfaces built as the zone came");
 
-    // A storm a story flag holds, with no plan at all. Its rain falls with no zone open too, on frames the app's
-    // warm of the scene owns (`Scene::prewarm`), so the walk holds it off while the zone comes: what falls on
-    // arrival is the trip's to declare.
+    // A storm a story flag holds, with no plan at all. Its rain falls and its deck draws (M6 Y4) with no zone open
+    // too, on frames the app's warm of the scene owns (`Scene::prewarm`), so the walk holds both off while the zone
+    // comes: what falls and draws on arrival is the trip's to declare.
     let mut walk = Walk::dressed_rooms(SMALL, &looks, no_limits());
     walk.look_from(Vec3::new(16.0, 0.0, 16.0));
     let storm = shipped.state("storm").expect("shipped");
@@ -1485,13 +1485,16 @@ fn a_trip_declares_the_wet_surfaces_of_the_weather_it_keeps() {
     walk.scene.weather_system_mut().set_override(Some(held)).expect("a state");
     let first_uses = walk.renderer.stats().pipelines.first_use_builds;
     walk.scene.set_precipitation(false);
+    walk.scene.set_storm_sky(false);
     walk.trip(0, settings);
     walk.scene.set_precipitation(true);
+    walk.scene.set_storm_sky(true);
     let arrived = packet(&mut walk);
     assert!(arrived.weather.wetness > 0.0, "the storm wets it: {:?}", arrived.weather);
     assert!(arrived.precipitation.layers.iter().any(Option::is_some), "the storm's rain falls");
+    assert!(arrived.storm.deck.cover > 0.0, "the storm's deck draws");
     let built = walk.renderer.stats().pipelines.first_use_builds - first_uses;
-    assert_eq!(built, 0, "the override's wet surfaces or rain built as the zone came");
+    assert_eq!(built, 0, "the override's wet surfaces, rain or storm sky built as the zone came");
 }
 
 /// A trip keeps the volumes of the zone it arrives in, atmosphere and wind (M6 Y1b). An arrival takes the next

@@ -4874,13 +4874,14 @@
             ),
             // A weather transition (M6 W8a), a third of the way from clear to the storm: the shipped states'
             // partial days over the courtyard's noon, the storm's lid of cloud closing over a greying sky, its
-            // fog thickening and the grade cooling, the sun where the day puts it.
+            // fog thickening and the grade cooling, the sun where the day puts it. It and its twin pin the storm's
+            // deck off (`--storm-sky off`, M6 Y4), as W8a drew them.
             (
                 name: "weather-transition-early",
                 ticks: 90,
                 args: ["--environment", "--time-of-day", "12", "--aa", "taa", "--capture-frames", "32",
                        "--shadows", "off", "--ao", "off", "--weather-state", "clear:storm@0.3",
-                       "--precipitation", "off"],
+                       "--precipitation", "off", "--storm-sky", "off"],
                 ci_seconds: (lavapipe: 4.5, warp: 13.2),
             ),
             // Two thirds of the way: the same courtyard nearly under the storm, the day's blue gone from the sky. Both
@@ -4890,7 +4891,7 @@
                 ticks: 90,
                 args: ["--environment", "--time-of-day", "12", "--aa", "taa", "--capture-frames", "32",
                        "--shadows", "off", "--ao", "off", "--weather-state", "clear:storm@0.7",
-                       "--precipitation", "off"],
+                       "--precipitation", "off", "--storm-sky", "off"],
                 ci_seconds: (lavapipe: 4.4, warp: 11.9),
             ),
             // A defeat that falls (M6 A11): the graph's defeat lands (about tick 24) and the body goes over
@@ -4992,13 +4993,14 @@
             // at tick 90 is 0.13 s after it, the flash's second stroke at its height: the sky and clouds lifted
             // blue-white over the storm's and the characters' key lit, and the bolt's upper reach forking over the
             // hills behind the yard, which hide its foot. The frames step a tick apart so the clock passes the
-            // strike. It pins the storm's rain off (`--precipitation off`, M6 W6), as W8b drew it. Metal only.
+            // strike. It pins the storm's rain off (`--precipitation off`, M6 W6) and its deck and cells
+            // (`--storm-sky off`, M6 Y4), as W8b drew it. Metal only.
             (
                 name: "weather-lightning",
                 ticks: 90,
                 args: ["--environment", "--time-of-day", "21", "--aa", "taa", "--capture-frames", "32",
                        "--capture-step", "1", "--shadows", "off", "--ao", "off", "--weather-state", "storm",
-                       "--strike", "1.37,0.2,400", "--precipitation", "off"],
+                       "--strike", "1.37,0.2,400", "--precipitation", "off", "--storm-sky", "off"],
                 ci_seconds: (lavapipe: 5.7, warp: 14.1),
             ),
             // The water surface (M6 W3b) in the water garden, the first zone with water, so no scene before these

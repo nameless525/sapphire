@@ -116,7 +116,7 @@ use sapphire_render::quality::TierId;
 use sapphire_render::{
     CharacterBody, CharacterDetail, CharacterFace, CharacterInstance, FaceExpression, Fog, FramePacket,
     HeadBasis, MaterialDrive, MaterialHandle, MeshHandle, PipelineInventory, PostVariants, RenderSettings,
-    Renderer, ShadowRole, SkyLayers, ViewData, Weather, Wind, WindField, WindVolume,
+    Renderer, ShadowRole, SkyLayers, StormSky, ViewData, Weather, Wind, WindField, WindVolume,
 };
 #[cfg(feature = "samples")]
 use sapphire_render::{LightKind, LocalLight};
@@ -752,6 +752,9 @@ pub struct Scene {
     /// Whether the weather's rain and snow fall (`--precipitation`, M6 W6): off, none draw and the frame is the
     /// path before them, which older scenes that rain pin and a probe prices them against.
     precipitation_on: bool,
+    /// Whether the weather's storm sky draws (`--storm-sky`, M6 Y4, dev builds): off, its deck and cells don't,
+    /// the frame drawing through the sky's plain variants, the arm a probe prices them against.
+    storm_sky_on: bool,
     /// The zone's shelter tiles about the camera, laid into the map the frame's rain and snow stop at (M6 W6).
     shelter: shelter::ShelterWindow,
     /// Whether a dev arm lays the shipped stateless motes (`drift_motes`) in the world's own effects about the
@@ -976,6 +979,7 @@ impl Scene {
             ),
             world_effects_on: true,
             precipitation_on: true,
+            storm_sky_on: true,
             shelter: shelter::ShelterWindow::default(),
             stateless_motes: false,
             motes: Vec::new(),
@@ -3290,11 +3294,24 @@ impl Scene {
         }
     }
 
+    /// Draws the weather's storm sky, or none (`--storm-sky off`, M6 Y4): off, the frame carries no deck and
+    /// declares no storm variant, the sky as it drew before it.
+    pub fn set_storm_sky(&mut self, on: bool) {
+        self.storm_sky_on = on;
+    }
+
+    /// Whether a storm deck may draw in this scene's frames (M6 Y4): the weather's tool, override, cutscene or
+    /// plan may show a state with one, and it's on. What it declares the sky's storm variants by.
+    pub fn may_storm(&self) -> bool {
+        self.storm_sky_on && self.weather_system.may_storm()
+    }
+
     /// What this scene and `show` may draw through that no pack's table can say (M3 K1): the post variants of the
     /// screen effects it may push, its effects if it plays any, its sky, its characters' fades if they fade or
     /// dissolve (M5 L11: a dissolve draws through the fades' pipelines), its debug lines if it draws any, its wet
     /// surfaces if its frames may go wet ([`Self::may_be_wet`]), its rain and snow if they may fall
-    /// ([`Self::may_precipitate`]), and what the show declares.
+    /// ([`Self::may_precipitate`]), its storm sky if it may storm ([`Self::may_storm`]), and what the show
+    /// declares.
     pub fn declared_pipelines(&self, show: &impl SceneShow) -> PipelineInventory {
         #[cfg(feature = "samples")]
         let demo = self.debug_draw_demo.is_some();
@@ -3321,6 +3338,7 @@ impl Scene {
             wet_surfaces: self.may_be_wet(),
             precipitation: self.may_precipitate(),
             fog_volumes: !self.zone_air.fog_volumes.is_empty(),
+            storm_sky: self.may_storm(),
             ..PipelineInventory::default()
         };
         self.zone_air.effects.declare(&mut inventory);
@@ -3393,6 +3411,7 @@ impl Scene {
         let effect = &self.effect;
         let world_effects = self.world_effects_on.then_some(&mut self.world_effects);
         let precipitation_on = self.precipitation_on;
+        let storm_sky_on = self.storm_sky_on;
         let shelter = self.shelter.map().cloned();
         let view_cut = &mut self.view_cut;
         let weather_system = &mut self.weather_system;
@@ -3514,6 +3533,15 @@ impl Scene {
             // field everything else reads this frame.
             *weather_audio =
                 weather_frame.audio.with_air(&packet.wind, camera.listener().position, packet.time_seconds);
+            // The storm's sky (M6 Y4): the weather's deck drifting with the wind, its cells by the zone's seed and
+            // the hour, lit by the strikes still flashing; none with it off.
+            if storm_sky_on {
+                let seed = weather_system.plan().map_or(0, |plan| u64::from(plan.schedule().seed()));
+                let wind = packet.wind.global.direction * packet.wind.global.strength;
+                let hours = time_of_day.clock().hours(alpha);
+                packet.storm = StormSky::new(weather_frame.deck, seed, hours, wind);
+                packet.storm.light(probe, lightning.flashes());
+            }
             // What falls (M6 W6): the weather's layers as resolved, none with them off.
             if precipitation_on {
                 packet.precipitation.layers = weather_frame.precipitation;
@@ -3909,7 +3937,7 @@ mod zone;
 pub use zone::{
     ArrivedZone, ZoneEntity, ZoneLoad, ZoneShow, ZoneStage, ZoneStanding, ZoneTarget, stream_settings,
 };
-pub(crate) use zone::{may_be_wet, may_precipitate};
+pub(crate) use zone::{WeatherReach, weather_reach};
 
 /// The look-dev character's place in `view`'s rotation: the lead, or the first of `characters` taking
 /// turns ([`Scene::set_spring_turns`]), the others entered as if they stood beside it.
@@ -3992,6 +4020,36 @@ mod tests {
 
     fn scene() -> Scene {
         Scene::new(BOUNDS, false)
+    }
+
+    /// The storm sky's declaration (M6 Y4): the sky's storm variants are declared while the weather may show a
+    /// storm, by the tool's blend, an override or the plan, and not with `--storm-sky off`, even under a plan that
+    /// storms; nor with weather that has no deck.
+    #[test]
+    fn the_storm_sky_is_declared_while_the_weather_may_storm_and_it_is_on() {
+        use sapphire_world::tod::weather::WeatherBlend;
+        use sapphire_world::weather::WeatherOverride;
+        let shipped = sapphire_world::weather::default_weather();
+        let (storm, rain) =
+            (shipped.state("storm").expect("shipped"), shipped.state("rain").expect("shipped"));
+        let declared = |scene: &Scene| scene.declared_pipelines(&()).storm_sky;
+        let mut scene = scene();
+        scene.set_weather_plan(Arc::clone(&shipped), Some(WeatherPlan::always(rain)));
+        assert!(!declared(&scene), "rain keys no deck");
+        scene.weather_system_mut().set_tool(Some(WeatherBlend::settled(storm))).expect("a state");
+        assert!(declared(&scene), "the tool's storm");
+        scene.weather_system_mut().set_tool(None).expect("none");
+        let held = WeatherOverride { state: storm, seconds: None };
+        scene.weather_system_mut().set_override(Some(held)).expect("a state");
+        assert!(declared(&scene), "an override's storm");
+        scene.weather_system_mut().set_override(None).expect("none");
+        assert!(!declared(&scene));
+        scene.set_weather_plan(Arc::clone(&shipped), Some(WeatherPlan::always(storm)));
+        assert!(declared(&scene), "a plan that storms");
+        scene.set_storm_sky(false);
+        assert!(!declared(&scene), "off, even under a plan that storms");
+        scene.set_storm_sky(true);
+        assert!(declared(&scene));
     }
 
     /// The look-dev town's weather (M6 Y8): a look with weather puts its library, its blend as the tool's and its

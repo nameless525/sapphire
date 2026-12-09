@@ -225,6 +225,8 @@ pub(crate) struct ZoneLookPipelines {
     pub wet: bool,
     /// Rain or snow may fall in it: the precipitation pipeline (M6 W6).
     pub falls: bool,
+    /// Its weather may storm: the sky's storm variants (M6 Y4).
+    pub storms: bool,
     /// It has water bodies with drawn surfaces (M6 W3b): the water's pipelines.
     pub water: bool,
     /// Its ground is terrain the renderer draws (M6 W13a): terrain's pipelines.
@@ -1288,6 +1290,9 @@ pub struct Content {
     /// Zones' fog volumes are drawn (M6 V2); off, none is taken or declared (`--no-fog-volumes`, which the
     /// scenes captured in the nature zone before them keep).
     fog_volumes: bool,
+    /// The weather's storm sky draws; off, no zone declares the sky's storm variants (`--storm-sky off`, M6 Y4,
+    /// with `Scene::set_storm_sky`).
+    storm_sky: bool,
     /// The meshes whose textures are held whole whatever the views read ([`Self::keep_textures_whole`]).
     whole_meshes: Vec<MeshHandle>,
     /// The streamer's pool a run set, over the tier's ([`Self::set_texture_pool`]).
@@ -1613,6 +1618,17 @@ impl Content {
         self.precipitation
     }
 
+    /// Draws no storm sky from here on (`--storm-sky off`, M6 Y4, beside `Scene::set_storm_sky`): no zone
+    /// declares the sky's storm variants.
+    pub fn without_storm_sky(&mut self) {
+        self.storm_sky = false;
+    }
+
+    /// Whether the storm sky draws ([`Self::without_storm_sky`]).
+    pub(crate) fn uses_storm_sky(&self) -> bool {
+        self.storm_sky
+    }
+
     /// What a character built from here moves by: the shipped document, unless a game said otherwise. A
     /// playable kind whose document names a motion of its own moves by that instead
     /// ([`Self::character_motion_of`]).
@@ -1821,6 +1837,7 @@ impl Content {
             probe_grids: true,
             precipitation: true,
             fog_volumes: true,
+            storm_sky: true,
             zone_prewarms: Vec::new(),
             zone_prewarm_time: std::time::Duration::ZERO,
             warm_up: WarmUpProgress::default(),
@@ -2636,8 +2653,11 @@ impl Content {
         let read = read.map_err(|error| AppInitError::msg(format!("zone {stem} didn't load: {error}")))?;
         let probe_grid = self.probe_grids && read.view().presentation.probes.is_some();
         let reflection_probes = self.reflection_probes && read.view().presentation.reflections.is_some();
-        let wet_surfaces = scene::may_be_wet(&read.view().presentation);
-        let precipitation = self.precipitation && scene::may_precipitate(&read.view().presentation);
+        // The zone's weather plan read once (M6 Y4): whether it may wet, fall and storm.
+        let air = scene::weather_reach(&read.view().presentation);
+        let wet_surfaces = air.wet;
+        let precipitation = self.precipitation && air.falls;
+        let storm_sky = self.storm_sky && air.storms;
         let water = self.water && !drawn_water(&read.view().presentation).is_empty();
         let terrain = self.draws_terrain(&read.view().presentation);
         let fog_volumes = self.fog_volumes && !read.view().presentation.fog_volumes.is_empty();
@@ -2648,6 +2668,7 @@ impl Content {
             reflection_probes,
             wet_surfaces,
             precipitation,
+            storm_sky,
             water,
             terrain,
             fog_volumes,
@@ -2723,13 +2744,14 @@ impl Content {
         self.server
             .finish(&zone, |upload| assets.upload(upload, renderer, gpu))
             .map_err(|error| AppInitError::msg(format!("zone {id} didn't load: {error}")))?;
-        let (probes, sky, reflections, (wet, falls)) =
-            self.server.get(&zone).map_or((None, None, None, (false, false)), |zone| {
+        let (probes, sky, reflections, air) =
+            self.server.get(&zone).map_or((None, None, None, scene::WeatherReach::default()), |zone| {
                 let presentation = &zone.presentation;
                 let reflections = presentation.reflections.as_ref().copied();
-                let air = (scene::may_be_wet(presentation), scene::may_precipitate(presentation));
+                let air = scene::weather_reach(presentation);
                 (presentation.probes.as_ref().copied(), presentation.sky.as_ref().copied(), reflections, air)
             });
+        let scene::WeatherReach { wet, falls, storms } = air;
         // Each water body's drawn surface, and how it draws (M6 W3b); and its shape, for the twin (M6 H1a).
         let water: Vec<DrawnWater> = self
             .server
@@ -2742,11 +2764,13 @@ impl Content {
             (probes.filter(|_| self.probe_grids), reflections.filter(|_| self.reflection_probes));
         let (probe_grid, reflection_probes) = (probes.is_some(), reflections.is_some());
         let falls = falls && self.precipitation;
+        let storms = storms && self.storm_sky;
         let look = ZoneLookPipelines {
             probe_grid,
             reflection_probes,
             wet,
             falls,
+            storms,
             water: !water.is_empty(),
             terrain,
         };
@@ -3081,13 +3105,14 @@ impl Content {
         if !self.server.is_mounted(pack) {
             self.server.mount_now(pack).map_err(AppInitError::msg)?;
         }
-        let ZoneLookPipelines { probe_grid, reflection_probes, wet, falls, water, terrain } = look;
+        let ZoneLookPipelines { probe_grid, reflection_probes, wet, falls, storms, water, terrain } = look;
         let mut inventory = PipelineInventory {
             meshes: self.server.pipeline_keys_of(pack),
             probe_grid,
             reflection_probes,
             wet_surfaces: wet,
             precipitation: falls,
+            storm_sky: storms,
             water,
             terrain,
             ..PipelineInventory::default()

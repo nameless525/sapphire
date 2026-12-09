@@ -275,8 +275,10 @@ pub struct LightningView {
 pub struct Lightning {
     /// The clock the last frame read, none before the first.
     last: Option<f64>,
-    /// The latest strikes, still flashing or done: a new one takes the oldest's place.
-    flashing: [Option<Strike>; MAX_FRAME_STRIKES],
+    /// The latest strikes, still flashing or done, with where each fell: a new one takes the oldest's place.
+    flashing: [Option<(Strike, Vec3)>; MAX_FRAME_STRIKES],
+    /// Where each strike still flashing fell, and its flash's weight this frame.
+    lit: [Option<(Vec3, f32)>; MAX_FRAME_STRIKES],
     /// Thunders on their way, with when they're due.
     waiting: [Option<(f64, Thunder)>; MAX_THUNDERS],
     /// A strike of the caller's, laid beside the weather's.
@@ -331,12 +333,15 @@ impl Lightning {
             }
         }
         self.flash = 0.0;
-        for flashing in &mut self.flashing {
-            if let Some(strike) = *flashing {
+        for (flashing, lit) in self.flashing.iter_mut().zip(&mut self.lit) {
+            *lit = None;
+            if let Some((strike, place)) = *flashing {
                 if now - strike.at >= f64::from(FLASH_SECONDS) {
                     *flashing = None;
                 } else {
-                    self.flash = self.flash.max(strike.flash(now));
+                    let weight = strike.flash(now);
+                    self.flash = self.flash.max(weight);
+                    *lit = Some((place, weight));
                 }
             }
         }
@@ -355,7 +360,9 @@ impl Lightning {
         let (Some(bolt), Some(flashing)) = (
             self.bolts.iter_mut().find(|bolt| bolt.is_none()),
             self.flashing.iter_mut().min_by(|a, b| {
-                let at = |strike: &Option<Strike>| strike.map_or(f64::NEG_INFINITY, |strike| strike.at);
+                let at = |strike: &Option<(Strike, Vec3)>| {
+                    strike.map_or(f64::NEG_INFINITY, |(strike, _)| strike.at)
+                };
                 at(a).total_cmp(&at(b))
             }),
         ) else {
@@ -366,7 +373,7 @@ impl Lightning {
         let toward = view.camera - place;
         let facing = det::quat_from_rotation_y(det::atan2(toward.x, toward.z));
         *bolt = Some(Bolt { strike, place, facing });
-        *flashing = Some(strike);
+        *flashing = Some((strike, place));
         self.stats.strikes += 1;
         let thunder = Thunder { place, distance: strike.distance };
         match self.waiting.iter_mut().find(|waiting| waiting.is_none()) {
@@ -393,6 +400,12 @@ impl Lightning {
     #[must_use]
     pub fn flash(&self) -> f32 {
         self.flash
+    }
+
+    /// Where each strike still flashing fell and its flash's weight this frame, at most [`MAX_FRAME_STRIKES`]: what
+    /// lights the storm deck from within over it and the storm cells near it (M6 Y4), read, never stepped.
+    pub fn flashes(&self) -> impl Iterator<Item = (Vec3, f32)> + '_ {
+        self.lit.iter().flatten().copied()
     }
 
     /// The bolts of the strikes that fell this frame.

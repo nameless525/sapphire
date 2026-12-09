@@ -199,13 +199,132 @@ pub fn atlas_png(species: &TreeSpecies, size: u32) -> io::Result<Vec<u8>> {
         cells(leaves.brush),
         size,
         |_| palette.shade,
-        |_, cell, rng| match leaves.brush {
-            Brush::Broad => sprig(cell, &palette, rng),
-            Brush::Petal => blossoms(cell, &palette, rng),
-            Brush::Needle => frond(cell, &palette, rng),
-            Brush::Strand => strands(cell, &palette, rng),
+        |_, cell, rng| {
+            paint_leaves(leaves.brush, cell, &palette, rng);
         },
     )
+}
+
+/// Paints one cell of a `brush`'s atlas.
+fn paint_leaves(brush: Brush, cell: &mut Cell, palette: &Palette, rng: &mut Rng) {
+    match brush {
+        Brush::Broad => sprig(cell, palette, rng),
+        Brush::Petal => blossoms(cell, palette, rng),
+        Brush::Needle => frond(cell, palette, rng),
+        Brush::Strand => strands(cell, palette, rng),
+    }
+}
+
+/// The atlas sides a cell's outline holds the coverage of ([`outlines`]): the smallest the generator writes
+/// (`bench::trees`' presets run 64 to 2048), whose soft edges reach furthest across a cell, and 512, which
+/// draws the leaves' shapes finely.
+const OUTLINE_SIDES: [u32; 2] = [64, 512];
+
+/// Each cell's outline in `species`' atlas, which its cards are cut to ([`super::mesh::cards`], M6 G2c): a
+/// convex polygon of at most eight corners in the cell's own units (0 to 1 across, 0 to 1 down), the octagon
+/// of the cell's edges and diagonals about every texel with any alpha at [`OUTLINE_SIDES`], out by a texel of
+/// the smallest so its filtered edge stays inside, and clipped to the cell. Its corners run as a card's do,
+/// the top left's way first and down the left side, so a card cut to it winds the same. A stroke's coverage
+/// doesn't depend on its colour, so the cells are painted in black.
+pub(crate) fn outlines(species: &TreeSpecies) -> Vec<Vec<Vec2>> {
+    let brush = species.leaves.brush;
+    let (columns, rows) = cells(brush);
+    let black = Palette { fill: Vec3::ZERO, light: Vec3::ZERO, shade: Vec3::ZERO, accent: Vec3::ZERO };
+    let mut slabs = vec![Slabs::EMPTY; (columns * rows) as usize];
+    for side in OUTLINE_SIDES {
+        let (width, height) = (side / columns, side / rows);
+        for (index, slabs) in (0..).zip(&mut slabs) {
+            let mut painter = |_: u32, cell: &mut Cell, rng: &mut Rng| paint_leaves(brush, cell, &black, rng);
+            let cell = painted(species.seed, index, (width, height), Vec3::ZERO, &mut painter);
+            for y in 0..height {
+                for x in 0..width {
+                    if unorm8(alpha(&cell, x, y)) == 0 {
+                        continue;
+                    }
+                    for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                        slabs.take((x + dx) as f32 / width as f32, (y + dy) as f32 / height as f32);
+                    }
+                }
+            }
+        }
+    }
+    let smallest = OUTLINE_SIDES[0] as f32;
+    let margin = Vec2::new(columns as f32 / smallest, rows as f32 / smallest);
+    slabs.iter().map(|slabs| slabs.outline(margin)).collect()
+}
+
+/// The shortest edge an outline keeps, in a cell's units.
+const MIN_EDGE: f32 = 0.02;
+
+/// The least and the most of a cell's covered points along its across, down and two diagonals (`s`, `t`,
+/// `s + t`, `s - t`).
+#[derive(Clone, Copy)]
+struct Slabs {
+    low: [f32; 4],
+    high: [f32; 4],
+}
+
+impl Slabs {
+    const EMPTY: Self = Self { low: [f32::INFINITY; 4], high: [f32::NEG_INFINITY; 4] };
+
+    fn take(&mut self, s: f32, t: f32) {
+        for (axis, value) in [s, t, s + t, s - t].into_iter().enumerate() {
+            self.low[axis] = self.low[axis].min(value);
+            self.high[axis] = self.high[axis].max(value);
+        }
+    }
+
+    /// The octagon, out by `margin` across and down (and their sum along the diagonals), clipped to the cell,
+    /// or its rectangle if the octagon's diagonals take off under a tenth of it (a willow's strand fills its
+    /// cell's length, and two triangles draw it as well as six); the whole cell if nothing is covered.
+    fn outline(&self, margin: Vec2) -> Vec<Vec2> {
+        if self.low[0] > self.high[0] {
+            return vec![Vec2::ZERO, Vec2::Y, Vec2::ONE, Vec2::X];
+        }
+        let (s0, s1) = ((self.low[0] - margin.x).max(0.0), (self.high[0] + margin.x).min(1.0));
+        let (t0, t1) = ((self.low[1] - margin.y).max(0.0), (self.high[1] + margin.y).min(1.0));
+        let rectangle = vec![Vec2::new(s0, t0), Vec2::new(s0, t1), Vec2::new(s1, t1), Vec2::new(s1, t0)];
+        let mut outline = rectangle.clone();
+        let diagonal = margin.x + margin.y;
+        for (normal, at_least) in [
+            (Vec2::new(1.0, 1.0), self.low[2] - diagonal),
+            (Vec2::new(-1.0, -1.0), -(self.high[2] + diagonal)),
+            (Vec2::new(1.0, -1.0), self.low[3] - diagonal),
+            (Vec2::new(-1.0, 1.0), -(self.high[3] + diagonal)),
+        ] {
+            // A diagonal that would leave an edge shorter than `MIN_EDGE` (one through a corner, or one
+            // taking off a sliver) is left out: the outline stays whole there, and its fan has no sliver
+            // triangles, which an exporter's normals split.
+            let clipped = clip(&outline, normal, at_least);
+            let corner = |index: usize| clipped[index % clipped.len()];
+            if (0..clipped.len()).all(|index| corner(index).distance(corner(index + 1)) >= MIN_EDGE) {
+                outline = clipped;
+            }
+        }
+        if area(&outline) >= 0.9 * area(&rectangle) { rectangle } else { outline }
+    }
+}
+
+/// The area of convex `polygon`, wound either way.
+fn area(polygon: &[Vec2]) -> f32 {
+    let corner = |index: usize| polygon[index % polygon.len()];
+    (0..polygon.len()).map(|index| corner(index).perp_dot(corner(index + 1))).sum::<f32>().abs() / 2.0
+}
+
+/// The part of convex `polygon` where `normal · p >= at_least`, its corners in the same turn.
+fn clip(polygon: &[Vec2], normal: Vec2, at_least: f32) -> Vec<Vec2> {
+    let mut clipped = Vec::with_capacity(polygon.len() + 1);
+    for (index, &from) in polygon.iter().enumerate() {
+        let to = polygon[(index + 1) % polygon.len()];
+        let (above_from, above_to) = (normal.dot(from) - at_least, normal.dot(to) - at_least);
+        if above_from >= 0.0 {
+            clipped.push(from);
+        }
+        if (above_from >= 0.0) != (above_to >= 0.0) {
+            clipped.push(from + (to - from) * (above_from / (above_from - above_to)));
+        }
+    }
+    clipped
 }
 
 /// An atlas of `columns` × `rows` cells, `size` texels a side, as a PNG: each cell painted by `painter` (its
@@ -222,24 +341,40 @@ pub(super) fn paint(
     let (cell_width, cell_height) = (size / columns, size / rows);
     let mut image = image::RgbaImage::new(size, size);
     for index in 0..columns * rows {
-        let mut cell = Cell::new(cell_width, cell_height, ground(index));
-        let mut rng = Rng(crate::samples::noise::hash(seed ^ 0xa71a5 ^ index.wrapping_mul(0x9e37_79b9)));
-        painter(index, &mut cell, &mut rng);
+        let cell = painted(seed, index, (cell_width, cell_height), ground(index), &mut painter);
         let (left, top) = ((index % columns) * cell_width, (index / columns) * cell_height);
         for y in 0..cell_height {
             for x in 0..cell_width {
                 let i = (y * cell_width + x) as usize;
-                // Clear at the cell's border, so neither a sample nor a mip reaches a neighbour's leaves.
-                let edge = x.min(y).min(cell_width - 1 - x).min(cell_height - 1 - y) as f32;
-                let alpha = cell.coverage[i] * smoothstep(0.5, 2.5, edge);
                 let [r, g, b] = cell.color[i].to_array().map(|c| unorm8(linear_to_srgb(c)));
-                image.put_pixel(left + x, top + y, image::Rgba([r, g, b, unorm8(alpha)]));
+                image.put_pixel(left + x, top + y, image::Rgba([r, g, b, unorm8(alpha(&cell, x, y))]));
             }
         }
     }
     let mut bytes = io::Cursor::new(Vec::new());
     image.write_to(&mut bytes, image::ImageFormat::Png).map_err(io::Error::other)?;
     Ok(bytes.into_inner())
+}
+
+/// Cell `index` of an atlas painted from `seed`, `width` × `height` texels over `ground`.
+fn painted(
+    seed: u32,
+    index: u32,
+    (width, height): (u32, u32),
+    ground: Vec3,
+    painter: &mut impl FnMut(u32, &mut Cell, &mut Rng),
+) -> Cell {
+    let mut cell = Cell::new(width, height, ground);
+    let mut rng = Rng(crate::samples::noise::hash(seed ^ 0xa71a5 ^ index.wrapping_mul(0x9e37_79b9)));
+    painter(index, &mut cell, &mut rng);
+    cell
+}
+
+/// A painted cell's alpha at texel `(x, y)`: its coverage, cleared at the cell's border so that neither a
+/// sample nor a mip reaches a neighbour's leaves.
+fn alpha(cell: &Cell, x: u32, y: u32) -> f32 {
+    let edge = x.min(y).min(cell.width - 1 - x).min(cell.height - 1 - y) as f32;
+    cell.coverage[(y * cell.width + x) as usize] * smoothstep(0.5, 2.5, edge)
 }
 
 /// A tone between `shade` (0) and `fill` (1), a little lighter or darker by `rng`.

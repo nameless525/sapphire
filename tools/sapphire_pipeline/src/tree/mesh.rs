@@ -4,7 +4,7 @@
 
 use std::f32::consts::TAU;
 
-use glam::Vec3;
+use glam::{Vec2, Vec3};
 use sapphire_math::det;
 use serde_json::json;
 
@@ -152,10 +152,12 @@ pub(super) fn tube(points: &[Vec3], radii: &[f32], sides: u32, height: f32) -> G
 }
 
 /// The leaf cards: the spec's `cards` on every twig tip, each showing one cell of the atlas, sized by the
-/// age's `card` and set as the brush says ([`Brush`]).
+/// age's `card` and set as the brush says ([`Brush`]), and cut to its cell's outline ([`atlas::outlines`],
+/// M6 G2c), so that it draws no more of its cell's clear texels than an octagon about its leaves must.
 pub(crate) fn cards(species: &TreeSpecies, age: usize, skeleton: &Skeleton) -> Geometry {
     let brush = species.leaves.brush;
     let (columns, rows) = atlas::cells(brush);
+    let outlines = atlas::outlines(species);
     let size = species.ages[age].card;
     let mut rng = Rng(species.age_seed(age) ^ 0x1eaf_ca2d);
     let mut geometry = Geometry::default();
@@ -191,16 +193,16 @@ pub(crate) fn cards(species: &TreeSpecies, age: usize, skeleton: &Skeleton) -> G
                 Brush::Strand => {
                     // Hanging straight down from its twig, its face turned out of the crown a little.
                     let outward = at - skeleton.center;
-                    let yaw = det::vec2_from_angle(spin)
-                        + glam::Vec2::new(outward.x, outward.z).normalize_or_zero();
-                    let yaw = if yaw.length_squared() < 1e-6 { glam::Vec2::X } else { yaw.normalize() };
+                    let yaw =
+                        det::vec2_from_angle(spin) + Vec2::new(outward.x, outward.z).normalize_or_zero();
+                    let yaw = if yaw.length_squared() < 1e-6 { Vec2::X } else { yaw.normalize() };
                     let across = Vec3::new(-yaw.y, 0.0, yaw.x);
                     let width = size / STRAND_ASPECT;
                     let center = at + jitter * (0.1 * width) - Vec3::Y * (0.5 * size);
                     quad(center, across * (0.5 * width), Vec3::Y * (0.5 * size))
                 }
             };
-            append(&mut geometry, card(corners, cell, columns, rows));
+            append(&mut geometry, cut_card(corners, &outlines[cell as usize], cell, columns, rows));
         }
     }
     geometry
@@ -250,6 +252,42 @@ pub(super) fn card(corners: [Vec3; 4], cell: u32, columns: u32, rows: u32) -> Ge
         uvs: vec![[u0, v0], [u0, v1], [u1, v1], [u1, v0]],
         colors: vec![[255; 4]; 4],
         indices: vec![0, 1, 2, 0, 2, 3],
+        ..Geometry::default()
+    }
+}
+
+/// The tangent of the angle a cut card's rim leans its normals out from its middle ([`cut_card`]): a degree.
+const LEAN: f32 = 0.017_455_065;
+
+/// As [`card`], cut to `outline`: a convex polygon in the cell's own units (0 to 1 across from the corners'
+/// first to their last, 0 to 1 down from their first to their second), wound as a card's corners are, drawn
+/// as a fan.
+///
+/// Its normals lean out from its middle, by [`LEAN`] at its farthest corner, as a leaf's surface curves. A
+/// card's normals are its own, never its triangles': Blender's glTF importer marks a triangle flat when all
+/// three of its corners' normals are its own within a dot of 0.9999999, and a fan whose float rounding made
+/// some of its triangles flat and others not came back from an export with the shared corners split, each
+/// piece of the card then baked apart (35 corners on the young broadleaf). Leaning, every triangle of the fan
+/// imports smooth.
+pub(super) fn cut_card(corners: [Vec3; 4], outline: &[Vec2], cell: u32, columns: u32, rows: u32) -> Geometry {
+    let (column, row) = (cell % columns, cell / columns);
+    let (u0, v0) = (column as f32 / columns as f32, row as f32 / rows as f32);
+    let (across, down) = (corners[3] - corners[0], corners[1] - corners[0]);
+    let normal = (corners[1] - corners[0]).cross(corners[2] - corners[1]).normalize_or_zero();
+    let count = outline.len();
+    let positions: Vec<Vec3> = outline.iter().map(|p| corners[0] + across * p.x + down * p.y).collect();
+    let middle = positions.iter().copied().sum::<Vec3>() / count as f32;
+    let reach = positions.iter().map(|p| p.distance(middle)).fold(0.0, f32::max);
+    let lean = if reach > 0.0 { LEAN / reach } else { 0.0 };
+    Geometry {
+        normals: positions
+            .iter()
+            .map(|p| (normal + (*p - middle) * lean).normalize_or_zero().to_array())
+            .collect(),
+        positions: positions.iter().map(|p| p.to_array()).collect(),
+        uvs: outline.iter().map(|p| [u0 + p.x / columns as f32, v0 + p.y / rows as f32]).collect(),
+        colors: vec![[255; 4]; count],
+        indices: (1..count as u32 - 1).flat_map(|corner| [0, corner, corner + 1]).collect(),
         ..Geometry::default()
     }
 }

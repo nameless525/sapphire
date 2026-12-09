@@ -59,7 +59,7 @@ fn the_ci_preset_generates_the_same_bytes_on_every_machine() {
         ("cast/ambient_b_00", "5278b74d328bd1372bbbf8eb057cc8bc2caa3ae1bbde85b5cc9b03a0eeec86ed"),
         ("cast/enemy_00", "ebbd68bc1694cba4cd88ed102a59daf2735ecb5926cec53629b857ac68c60b16"),
         ("cast/hero_00", "c7ac29eb798c5e3a44bf192a515c76c32d8985b7441f26d7e8a31a540b416d6d"),
-        ("cover/bush", "c0411bddf2aa7aa559ad20729a705a5f83f5d582638fc79f1cf6bc9c0b6f764f"),
+        ("cover/bush", "0a1ca5d102384f260446c0787c2dd20b43423a8a2d3d8589defb5d2551e2672e"),
         ("cover/daisy", "28fb110b5f68825576ce5d950afb63ebd1bb4469d57d48e5fdc08926dba4daa0"),
         ("cover/fern", "657ea13148b464327ae1bd91de6375900a0ce3b44e6f8c94ed4b995938b8acae"),
         ("cover/meadow_grass", "48b9b2d49e566b1cb8cc36e50b90f8d23795e1e94951c5529d77d5952e9661c2"),
@@ -80,10 +80,10 @@ fn the_ci_preset_generates_the_same_bytes_on_every_machine() {
         ("nature/terrain", "025cae2a61d62c017defc3c14abdf6895682b592fc5aac189579fdf321895e0b"),
         ("nature/textures", "b222255b26aa4cf6ec4249430cbe90cf8d5d8cf7307ab2c9eaa40fac4676430b"),
         ("nature/water", "094c015e88144f78bc8e2c9b9483f5217e53ce722ef51f4e8507342ce58152ac"),
-        ("trees/blossom", "6a5c50ec1f8c30c68b1515b55d0c2d1c179faae49013e12d79b11e505695642c"),
-        ("trees/broadleaf", "19ee94e0594a87a83b9e21bef3659bc8d3b2d8eb4aef3ba984070508b016341d"),
-        ("trees/conifer", "5fce8dbd830ce23b4f874f0d3c60fea934295b744e05519cfea9932d2cb9a5ea"),
-        ("trees/willow", "b68440518f64e0befb8522a734e284967fdd83759206751627e628101fbbf7b0"),
+        ("trees/blossom", "d65b8869cc00fde54971dc3a509c702dcc0de88c5055731d8328e6ada648ff8e"),
+        ("trees/broadleaf", "8a6794e7cd7c506da63f948a21079db30a42dbfcef698485ebb43bf3557843d9"),
+        ("trees/conifer", "9cbe1596b8fc3bba58ce4b2765d2e2fb25010dd79a1898eaf88807eabf67e88a"),
+        ("trees/willow", "a6f008acc792cbd6009b9b04b4012f1b0e907e03e0a26a31061089d6bd3f124d"),
     ];
     let dir = TempDir::new("bench_pinned");
     generate(&bench_dir(), Preset::Ci, Cook::Desktop, dir.path()).unwrap();

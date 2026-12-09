@@ -139,7 +139,8 @@ fn trees_stand_on_their_roots_at_their_heights_with_their_wood_wound_outward() {
     }
 }
 
-/// Cards sit on twig tips: every card's middle is within a card of one.
+/// Cards sit on twig tips: every card's middle is within a card of one. A card is a fan about its first
+/// corner (M6 G2c), so its corners are those from its fan's centre to the last its triangles name.
 #[test]
 fn cards_sit_on_twig_tips() {
     for species in species() {
@@ -148,9 +149,19 @@ fn cards_sit_on_twig_tips() {
             let tips: Vec<Vec3> =
                 skeleton.tips().iter().map(|&tip| skeleton.nodes[tip as usize].position).collect();
             let cards = mesh::cards(&species, index, &skeleton);
-            assert_eq!(cards.positions.len(), tips.len() * species.leaves.cards as usize * 4);
-            for corners in cards.positions.as_chunks::<4>().0 {
-                let middle = corners.iter().map(|&p| Vec3::from(p)).sum::<Vec3>() / 4.0;
+            let mut fans = std::collections::BTreeMap::<u32, u32>::new();
+            for &[centre, _, last] in cards.indices.as_chunks::<3>().0 {
+                let end = fans.entry(centre).or_insert(last);
+                *end = (*end).max(last);
+            }
+            assert_eq!(fans.len(), tips.len() * species.leaves.cards as usize);
+            assert_eq!(
+                fans.last_key_value().map(|(_, &last)| last as usize + 1),
+                Some(cards.positions.len())
+            );
+            for (&first, &last) in &fans {
+                let corners = &cards.positions[first as usize..=last as usize];
+                let middle = corners.iter().map(|&p| Vec3::from(p)).sum::<Vec3>() / corners.len() as f32;
                 let near = tips.iter().map(|tip| tip.distance(middle)).fold(f32::INFINITY, f32::min);
                 assert!(near <= age.card * 1.2, "{} {}: a card {near} m from a tip", species.name, age.name);
             }
@@ -241,5 +252,59 @@ fn every_model_bakes_its_clumps_and_binds_its_materials() {
         assert_eq!(bound, [BARK_SLOT, LEAVES_SLOT], "{}", model.path);
         let budget = model.budget.as_ref().expect("a role");
         assert_eq!(budget.role, Some(Role::Tree));
+    }
+}
+
+/// A card is cut to its cell's outline (M6 G2c): a convex polygon of at most eight corners, wound as the
+/// card, holding the centre of every texel with any alpha in the atlas at every side the generator writes,
+/// and no larger than the cell (a willow's strands fill theirs, and keep their quads). The share of the cell
+/// it keeps, which is the share of the card's pixels it still draws, is counted for each species.
+#[test]
+fn cards_cut_to_their_outlines_hold_every_covered_texel_in_less_than_their_cell() {
+    use glam::Vec2;
+    for species in species() {
+        let (columns, rows) = atlas::cells(species.leaves.brush);
+        let outlines = atlas::outlines(&species);
+        assert_eq!(outlines.len(), (columns * rows) as usize);
+        let mut kept = Vec::new();
+        for outline in &outlines {
+            assert!((3..=8).contains(&outline.len()), "{}: {outline:?}", species.name);
+            let corner = |i: usize| outline[i % outline.len()];
+            for i in 0..outline.len() {
+                let turn = (corner(i + 1) - corner(i)).perp_dot(corner(i + 2) - corner(i + 1));
+                assert!(turn <= 1e-6, "{}: convex, wound as a card: {outline:?}", species.name);
+            }
+            // Wound down the left side first: clockwise in (across, down), so the signed area is negative.
+            let share = -(0..outline.len()).map(|i| corner(i).perp_dot(corner(i + 1))).sum::<f32>() / 2.0;
+            assert!(share > 0.05 && share <= 1.0, "{}: {share}", species.name);
+            kept.push(share);
+        }
+        for side in [64, 256, 1024, 2048] {
+            let image =
+                image::load_from_memory(&atlas::atlas_png(&species, side).unwrap()).unwrap().to_rgba8();
+            let (width, height) = (side / columns, side / rows);
+            for (cell, outline) in (0..).zip(&outlines) {
+                let (left, top) = ((cell % columns) * width, (cell / columns) * height);
+                for y in 0..height {
+                    for x in 0..width {
+                        if image.get_pixel(left + x, top + y)[3] == 0 {
+                            continue;
+                        }
+                        let p = Vec2::new((x as f32 + 0.5) / width as f32, (y as f32 + 0.5) / height as f32);
+                        let inside = (0..outline.len()).all(|i| {
+                            let (a, b) = (outline[i], outline[(i + 1) % outline.len()]);
+                            (b - a).perp_dot(p - a) <= 1e-6
+                        });
+                        let name = &species.name;
+                        assert!(
+                            inside,
+                            "{name} at {side}: cell {cell}'s texel ({x}, {y}) outside {outline:?}"
+                        );
+                    }
+                }
+            }
+        }
+        let mean = kept.iter().sum::<f32>() / kept.len() as f32;
+        eprintln!("{}: cards keep {mean:.3} of their cells ({kept:.3?})", species.name);
     }
 }

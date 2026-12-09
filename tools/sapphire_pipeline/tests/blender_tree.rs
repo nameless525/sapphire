@@ -21,8 +21,9 @@
 //!
 //! The panel sets a tree's levels and canopy proxy (M6 G3) too, since M6 G2c (`--level`, `--proxy`), so the
 //! sidecar's foliage is the generator's whole. The export cooks the generator's levels triangle for triangle,
-//! and its proxy but for the hull of the clump holding the two split corners, whose spread counts them twice;
-//! LOD0's triangles and vertices are counted with the volume normals alone, before the levels' copies.
+//! and its proxy triangle for triangle: the export splits no leaf corner, since a cut card's normals lean out
+//! from its middle (M6 G2c) and Blender's importer reads every triangle of its fan as smooth. LOD0's
+//! triangles and vertices are counted with the volume normals alone, before the levels' copies.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -155,13 +156,13 @@ fn the_exports_cooked_triangles_are_the_generators() {
 
     assert_eq!(addon.streams.bounds, generator.streams.bounds, "the positions arrive bit for bit");
     let vertices = (baked(&generator).len(), baked(&addon).len());
-    assert_eq!(vertices, (2346, 2348), "two leaf corners split by their normals");
+    assert_eq!(vertices, (3154, 3154), "no leaf corner split");
     let (generator, addon) = (triangles(&generator), triangles(&addon));
-    assert_eq!(generator.values().sum::<usize>(), 2973, "the broadleaf's triangles, bark and leaves");
+    assert_eq!(generator.values().sum::<usize>(), 3781, "the broadleaf's triangles, bark and leaves");
     assert!(addon == generator, "the export's cooked triangles, with their bake, are the generator's");
 
-    // With the species' levels and canopy proxy, as the panel set them: the export cooks the generator's levels
-    // triangle for triangle, and its proxy but one hull.
+    // With the species' levels and canopy proxy, as the panel set them: the export cooks the generator's
+    // levels triangle for triangle, and its proxy but one hull.
     let full_foliage = full.foliage.as_ref().unwrap();
     assert!(full_foliage.proxy && !full_foliage.levels.is_empty(), "the species asks for levels and a proxy");
     fs::create_dir_all(&dir).unwrap();
@@ -180,9 +181,9 @@ fn the_exports_cooked_triangles_are_the_generators() {
             "level {level}'s cooked triangles, with their bake, are the generator's"
         );
     }
-    // The proxy is a hull a clump at its cards' spread, which the bake takes over the clump's vertices: the
-    // clump holding the export's two split leaf corners counts them twice, so its hull moves a little. Every
-    // other clump's hull is the generator's, triangle for triangle.
+    // The proxy is a hull a clump at its cards' spread, which the bake takes over the clump's vertices. The
+    // export splits no leaf corner (a cut card's normals lean, so Blender imports every triangle smooth), so
+    // every clump's hull is the generator's, triangle for triangle and corner for corner.
     let (addon_proxy, generator_proxy) = (addon.proxy.unwrap(), generator.proxy.unwrap());
     assert_eq!(addon_proxy, generator_proxy, "the same proxy submesh: a hull of 80 triangles a clump");
     let hull = |mesh: &Mesh, clump: u32| {
@@ -192,11 +193,7 @@ fn the_exports_cooked_triangles_are_the_generators() {
     let clumps = generator_proxy.index_count / HULL_INDICES;
     let moved: Vec<u32> =
         (0..clumps).filter(|&clump| hull(&addon, clump) != hull(&generator, clump)).collect();
-    assert_eq!(
-        (clumps, moved.len()),
-        (6, 1),
-        "one clump's hull of six moves: the one with the split corners"
-    );
+    assert_eq!((clumps, moved.len()), (6, 0), "no clump's hull of six moves");
     let range = generator_proxy.first_index as usize
         ..(generator_proxy.first_index + generator_proxy.index_count) as usize;
     let (positions, scale) = (quantized(&addon), quantum(&addon));
@@ -210,8 +207,7 @@ fn the_exports_cooked_triangles_are_the_generators() {
             farthest = farthest.max((a - g).abs());
         }
     }
-    // 1.6 cm when written.
-    assert!(farthest < 0.02, "the moved hull's corners within 2 cm of the generator's: {farthest} m");
+    assert!(farthest == 0.0, "the hulls' corners are the generator's: {farthest} m off");
 }
 
 /// The proxy's indices a clump: a geodesic hull of 80 triangles.

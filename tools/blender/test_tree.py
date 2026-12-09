@@ -10,25 +10,27 @@ committed files byte for byte, into an empty folder or over them:
     blender -b --factory-startup --python tools/blender/test_tree.py -- \\
         --out tools/sapphire_pipeline/fixtures/tree --pipeline target/tools/sapphire_pipeline
 
-The tree is the broadleaf at its young age (`bench/trees/species/broadleaf.tree.ron`, 2,973 triangles in a
+The tree is the broadleaf at its young age (`bench/trees/species/broadleaf.tree.ron`, 3,781 triangles in a
 `Bark` and a `Leaves` slot), grown by `sapphire_pipeline gen-bench --preset ci` into a temporary folder, so it is
 the project's own, made from numbers. It is imported with Blender's glTF importer at its defaults, the panel is
 set on the tree to what the species' own sidecar bakes (`TreeSpecies::foliage`: clumps over the leaves at
 the age's count, blend 0.8, the three levels of `tree::TREE_LEVELS` and a canopy proxy, M6 G2c). The
-script writes the export's sidecar without foliage first (`BASE_SIDECAR`: a tree's budget role, the cook's defaults and a fixed ID, so each run's is the same), then Export for Sapphire
-writes `broadleaf_young.glb` into `--out` and the pipeline's `set-foliage` splices the foliage into that
-sidecar, every other byte of it kept.
+script writes the export's sidecar without foliage first (`BASE_SIDECAR`: a tree's budget role, the cook's
+defaults and a fixed ID, so each run's is the same), then Export for Sapphire writes `broadleaf_young.glb`
+into `--out` and the pipeline's `set-foliage` splices the foliage into that sidecar, every other byte of it
+kept.
 
 It then says what Blender's import and export moved: each slot's triangles, positions, normals and UVs
-against the generator's file. On Blender 5.2.0 the positions and triangles arrive bit for bit and in order;
+against the generator's file. On Blender 5.2.5 the positions and triangles arrive bit for bit and in order;
 the normals come back within 0.04° (the importer keeps them as custom normals, stored per corner at a lower
-precision), two leaf corners with normals of their own, so the leaves have 810 vertices where the generator
-wrote 808, numbered otherwise; and 1,044 of the bark's UV corners move by at most 3e-8 (its V is flipped on
-the way in and out). The pipeline's test (`tools/sapphire_pipeline/tests/blender_tree.rs`) cooks the committed
-export and the generator's tree at the same settings: the sidecar's foliage is the generator's text byte for
-byte, its levels and proxy included, and the two cooks' triangles are the same multiset, each triangle its
-corners' quantized positions with the foliage bytes baked at each, in its winding, so every triangle bakes
-and faces alike wherever the export renumbered its vertices.
+precision); the leaves keep their 1,616 vertices, numbered alike, since a cut card's normals lean out from its
+middle and the importer reads every triangle of its fan as smooth (M6 G2c; a fan with some triangles flat came
+back with its shared corners split); and 1,044 of the bark's UV corners move by at most 3e-8 (its V is flipped
+on the way in and out). The pipeline's test (`tools/sapphire_pipeline/tests/blender_tree.rs`) cooks the
+committed export and the generator's tree at the same settings: the sidecar's foliage is the generator's text
+byte for byte, its levels and proxy included, and the two cooks' triangles are the same multiset, each
+triangle its corners' quantized positions with the foliage bytes baked at each, in its winding, so every
+triangle bakes and faces alike wherever the export renumbered its vertices.
 
 It enables the add-on installed in Blender if there is one (`--installed` requires it), else imports it from
 this checkout. With `--refusals`, it then confirms, writing only into a temporary folder: that the export

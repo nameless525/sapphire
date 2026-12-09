@@ -53,7 +53,9 @@ pub mod drawn;
 pub mod river;
 
 pub use drawn::{ArchivedWaterMesh, InfoTexture, WATER_MESH_EXTENSION, WaterMesh, WaterVertex, water_part};
-pub use river::{CookedFall, CookedRiver, CookedStretch, WaterSite, WaterSiteKind};
+pub use river::{
+    CookedFall, CookedRiver, CookedStretch, FALL_FOOT_EFFECT, RAPIDS_EFFECT, WaterSite, WaterSiteKind,
+};
 
 /// The most water bodies a zone may hold (spec §3.4).
 pub const MAX_BODIES: usize = 16;

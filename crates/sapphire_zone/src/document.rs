@@ -131,7 +131,9 @@ use crate::rooms::{self, ZoneRoom};
 use crate::sounds::{self, ZoneSounds};
 use crate::surfaces::{self, ZoneSurfaces};
 use crate::terrain::{CookedTerrainField, CookedZoneTerrain};
-use crate::water::{CookedRiver, CookedWaterSurface, CookedWaterVolume, MAX_BODIES, WaterBody, WaterKind};
+use crate::water::{
+    CookedRiver, CookedWaterSurface, CookedWaterVolume, MAX_BODIES, WaterBody, WaterKind, WaterSite,
+};
 use crate::weather::{self, ZoneWeatherPlan};
 use crate::wind_volumes::{self, ZoneWindVolume};
 
@@ -1125,9 +1127,30 @@ impl ZoneDocument {
             let place = self.place_of(placed.position, placed.backdrop);
             effects.entry(place).or_default().push(index);
         }
+        // Each river's sites (M6 H3b), in the document's order: each plays its kind's effect, looped, in its cell as
+        // a placed effect does, so the world's effects fire it while its cell is resident, under their caps.
+        let mut sites: BTreeMap<Place, Vec<(String, &WaterSite)>> = BTreeMap::new();
+        let mut site_count = 0;
+        for (index, body) in self.water.iter().enumerate() {
+            let Some(river) = geometry.rivers.get(&body.name) else { continue };
+            for (site_index, site) in river.sites.iter().enumerate() {
+                let field = format!("water[{index}].river.sites[{site_index}]");
+                sites.entry(self.place_of(site.position, false)).or_default().push((field, site));
+                site_count += 1;
+            }
+        }
+        if self.effects.len() + site_count > effects::MAX_EFFECTS {
+            let problem = format!(
+                "{} placed effects and {site_count} river sites are more than the {} effects a zone may place",
+                self.effects.len(),
+                effects::MAX_EFFECTS
+            );
+            return Err(ZoneError::invalid("water", problem));
+        }
         let places: BTreeSet<Place> = (geometry.meshes.keys().chain(instances.keys()))
             .chain(lights.keys())
             .chain(effects.keys())
+            .chain(sites.keys())
             .copied()
             .collect();
         let weather_plan = match (&self.weather_plan, geometry.weather) {
@@ -1177,7 +1200,7 @@ impl ZoneDocument {
                 })
                 .transpose()?,
             sounds: sounds::cook(self.sounds.as_ref())?,
-            effects: Vec::with_capacity(self.effects.len()),
+            effects: Vec::with_capacity(self.effects.len() + site_count),
             proxies: Vec::new(),
             shelter: geometry.shelter,
             fog_volumes: fog_volumes::cook(&self.fog_volumes)?,
@@ -1236,6 +1259,10 @@ impl ZoneDocument {
                 let placed = &self.effects[index];
                 grow(Bounds { min: placed.position, max: placed.position }, format!("effects[{index}]"))?;
                 presentation.effects.push(placed.cooked(cell));
+            }
+            for (field, site) in sites.get(&place).map_or(&[][..], Vec::as_slice) {
+                grow(Bounds { min: site.position, max: site.position }, field.clone())?;
+                presentation.effects.push(site.cooked(cell));
             }
             let bounds = bounds.expect("a place has a mesh, an instance, a light or an effect");
             let contents = PlaceContents {

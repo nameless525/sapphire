@@ -711,7 +711,7 @@
             ),
             (
                 name: "nature-storm-effects",
-                about: "the nature walk in the storm with its world effects (the rain falls since W6, its lightning's bolts since W8b, the zone's placed embers and the river's placed stateless mist since N10; N8b's motes are the `stateless` probe's dev arm)",
+                about: "the nature walk in the storm with its world effects (the rain falls since W6, its lightning's bolts since W8b, the zone's placed embers and the river's placed stateless mist since N10, the river's sites' spray and fall mist since H3b; N8b's motes are the `stateless` probe's dev arm)",
                 args: [
                     "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75", "--weather-state", "storm",
                     "--no-hot-reload", "--live-link", "off",
@@ -720,8 +720,9 @@
                 read: [Cpu, Gpu, Counts, Pipelines],
                 // The world's own effects on and off (M6 N9's Measure first): the same storm, whose lightning's
                 // bolts are world effects (W8b), and the zone's placed effects (M6 N10: embers at the walk's camps and
-                // the clearing's corners, and the river's mist by its second bend), so `on` prices the world's
-                // particles and stateless instances at their levels.
+                // the clearing's corners, and the river's mist by its second bend; M6 H3b: the river's sites, spray
+                // at its rapids and mist at its fall's foot), so `on` prices the world's particles and stateless
+                // instances at their levels, under the world's caps.
                 variants: [(name: "on", args: ["--world-effects", "on"]), (name: "off", args: ["--world-effects", "off"])],
                 rows: ["cpu frame", "gpu frame", "gpu effects", "vfx simulation", "world vfx simulation"],
             ),

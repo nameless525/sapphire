@@ -1379,7 +1379,9 @@ mod tests {
                 "drift_motes",
                 "shore_mist",
                 "energy_ribbon",
-                "arc_beam"
+                "arc_beam",
+                "river_spray",
+                "fall_mist"
             ]
         );
         let trail = library.find("sword_trail").and_then(|id| library.effect(id)).expect("its trail");

@@ -2499,6 +2499,61 @@ mod tests {
         }
     }
 
+    /// A river's sites cook into the zone's placed effects (M6 H3b): each in its cell after the document's own, its
+    /// kind's effect, looped, at its point and never in the backdrop, so the world's effects fire it as they do a
+    /// placed one; and the digest is the zone's without them, with sites the document's effects and the zone's cap
+    /// counted together.
+    #[test]
+    fn a_rivers_sites_cook_into_its_cells_placed_effects() {
+        use crate::water::{FALL_FOOT_EFFECT, RAPIDS_EFFECT, WaterSite, WaterSiteKind};
+        let mut document = document();
+        document.water = water_bodies();
+        let mut reading = brook_reading();
+        reading.sites.push(WaterSite {
+            kind: WaterSiteKind::FallFoot,
+            position: [41.0, 0.5, -9.0],
+            strength: 1.0,
+        });
+        let rivers: std::collections::BTreeMap<String, _> = [("brook".to_owned(), reading)].into();
+        let zone = document.cook(ZoneGeometry { rivers: rivers.clone(), ..geometry() }).expect("cooks");
+        let bytes = zone.to_cooked().expect("write");
+        let read = Zone::read(&bytes).expect("reads");
+        let presentation = &read.presentation;
+        let names = |cell: CellCoord| -> Vec<(&str, [f32; 3], bool)> {
+            let index =
+                presentation.cells.iter().position(|each| each.coord() == cell).expect("its cell") as u32;
+            presentation.effects[presentation.effects_of(Some(index))]
+                .iter()
+                .map(|effect| (effect.effect.as_str(), effect.position(), effect.looped))
+                .collect()
+        };
+        assert_eq!(names(CellCoord { x: 0, z: -1 }), [(RAPIDS_EFFECT, [22.0, 0.75, -30.0], true)]);
+        assert_eq!(names(CellCoord { x: 1, z: -1 }), [(FALL_FOOT_EFFECT, [41.0, 0.5, -9.0], true)]);
+        assert!(presentation.effects_of(None).is_empty(), "none in the backdrop");
+        let without = document.cook(geometry()).expect("cooks");
+        assert!(without.presentation.effects.is_empty());
+        let colliders = colliders();
+        let digest = |bytes: &[u8]| {
+            Zone::read(bytes).expect("read").simulation_digest(|_| Some(&colliders[..])).expect("digests")
+        };
+        assert_eq!(
+            digest(&bytes),
+            digest(&without.to_cooked().expect("write")),
+            "the digest it has without them"
+        );
+        let placed = crate::effects::EffectPlacement {
+            id: "brazier".to_owned(),
+            effect: "ember_drift".to_owned(),
+            position: [41.0, 1.0, -8.0],
+            ..crate::effects::EffectPlacement::default()
+        };
+        document.effects = (0..crate::effects::MAX_EFFECTS - 1)
+            .map(|index| crate::effects::EffectPlacement { id: format!("e{index}"), ..placed.clone() })
+            .collect();
+        let error = document.cook(ZoneGeometry { rivers, ..geometry() }).expect_err("over the cap");
+        assert!(error.to_string().contains("river sites"), "{error}");
+    }
+
     /// [`water_zone`] with the brook's reading.
     fn river_zone() -> Zone {
         let mut zone = water_zone();
@@ -2686,7 +2741,12 @@ mod tests {
         document.water = water_bodies();
         let rivers = [("brook".to_owned(), brook_reading())].into();
         let cooked = document.cook(ZoneGeometry { rivers, ..geometry() }).expect("cooks");
-        assert_eq!(cooked, read, "the cook gives the brook its reading");
+        // Its sites cook into the zone's placed effects too (M6 H3b): `a_rivers_sites_cook_into_its_cells_placed_effects`.
+        assert_eq!(
+            cooked.presentation.water, read.presentation.water,
+            "the cook gives the brook its reading"
+        );
+        assert_eq!(cooked.simulation, read.simulation);
 
         let brook = read.simulation.water.iter().position(|volume| volume.name == "brook").expect("there");
         let moat = read.simulation.water.iter().position(|volume| volume.name == "moat").expect("there");

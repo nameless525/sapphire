@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use sapphire_assets::{AssetBudgets, AssetId, AssetServer, Handle, MemoryPackSource, Upload, UploadError};
 use sapphire_synthetic_zone::SyntheticZone;
+use sapphire_zone::water::{WaterSite, WaterSiteKind};
 use sapphire_zone::{ArchivedCookedLight, CookedEffect, Zone, ZonePresentation};
 
 use super::*;
@@ -79,7 +80,28 @@ fn dress(presentation: &mut ZonePresentation) {
     }
 }
 
+/// A river's sites in each of the zone's cells (M6 H3b), as the zone's cook places them: three rapids' and a
+/// fall's foot about its middle, and no other effect.
+fn dress_sites(presentation: &mut ZonePresentation) {
+    let size = presentation.cell_size;
+    let kinds =
+        [WaterSiteKind::Rapids, WaterSiteKind::Rapids, WaterSiteKind::Rapids, WaterSiteKind::FallFoot];
+    let cells: Vec<[i32; 2]> = presentation.cells.iter().map(|cell| cell.coord).collect();
+    for (index, coord) in cells.into_iter().enumerate() {
+        for (offset, kind) in kinds.into_iter().enumerate() {
+            let position =
+                [(coord[0] as f32 + 0.5) * size + offset as f32, 0.0, (coord[1] as f32 + 0.5) * size];
+            let site = WaterSite { kind, position, strength: 0.5 };
+            presentation.effects.push(site.cooked(Some(index as u32)));
+        }
+    }
+}
+
 fn server() -> AssetServer {
+    server_dressed(dress)
+}
+
+fn server_dressed(dress: fn(&mut ZonePresentation)) -> AssetServer {
     let source = Arc::new(MemoryPackSource::new());
     source.insert(PACK, SMALL.dressed_room_pack(ROOM, Vec::new(), Vec::new(), dress).unwrap());
     let mut server = AssetServer::new(source, AssetBudgets::UNLIMITED);
@@ -122,6 +144,14 @@ impl Stage {
         let mut server = server();
         let streamer = streamer(&mut server);
         Self { server, streamer, effects: world(), lights: 0, frame: VfxFrame::default() }
+    }
+
+    /// A river's sites in every cell (M6 H3b), the world's effects within `budget`.
+    fn with_sites(budget: VfxBudget) -> Self {
+        let mut server = server_dressed(dress_sites);
+        let streamer = streamer(&mut server);
+        let effects = WorldEffects::new(EffectLibrary::default_effects(), budget);
+        Self { server, streamer, effects, lights: 0, frame: VfxFrame::default() }
     }
 
     fn frame(&mut self, focus: [f32; 3]) {
@@ -219,6 +249,74 @@ fn placed_effects_start_and_stop_with_their_cells() {
         "the zone gone, nothing plays"
     );
     assert!(stage.frame.is_empty() && stage.frame.effects.is_empty(), "a frame left as it was");
+}
+
+/// H3b's proof: a river's sites fire as the world's effects only while their cells are resident, and stop as
+/// they go; each is counted as a water site, and what plays at once is held to the world's cap on effects, the
+/// rest counted dropped, never played past it.
+#[test]
+fn a_rivers_sites_fire_while_their_cells_are_resident_under_the_worlds_cap() {
+    let budget = VfxBudget::WORLD_MOBILE_LOW;
+    let cap = budget.max_effects;
+    let mut stage = Stage::with_sites(budget);
+    stage.settle(FAR);
+    let stats = stage.effects.stats();
+    assert_eq!((stats.water_sites, stats.water_sites_playing, stats.total_spawned), (0, 0, 0), "no cell in");
+    // A corner's cells: four sites each, each playing its kind's effect, the library holding both.
+    stage.settle([16.0, 0.0, 16.0]);
+    let near = stage.effects.stats();
+    assert!(near.water_sites >= 4 && near.water_sites.is_multiple_of(4), "{near:?}");
+    assert_eq!(near.missing, 0, "the library holds the sites' effects");
+    assert_eq!(near.water_sites, near.resident, "every placed effect here is a site");
+    assert_eq!(near.water_sites_playing, near.water_sites.min(cap), "{near:?}");
+    assert!(!stage.frame.sprites.is_empty(), "their spray draws");
+    // Across the zone's middle, more sites are resident than the cap: those past it wait, counted dropped.
+    stage.settle([128.0, 0.0, 128.0]);
+    let middle = stage.effects.stats();
+    assert!(middle.water_sites > cap, "{middle:?}");
+    assert!(middle.water_sites_playing <= cap && middle.vfx.effects <= cap, "{middle:?}");
+    assert!(middle.vfx.dropped_effects > 0, "those past the cap are counted: {middle:?}");
+    // Gone again: every site stopped as its cell went, and what they put out played out (the mist lives 2.8 s).
+    stage.settle(FAR);
+    for _ in 0..PLAY_OUT {
+        stage.frame(FAR);
+    }
+    let gone = stage.effects.stats();
+    assert_eq!((gone.water_sites, gone.water_sites_playing, gone.vfx.effects), (0, 0, 0), "{gone:?}");
+    assert_eq!(gone.total_spawned, gone.total_stopped, "each started one stopped");
+}
+
+/// A site past its tier's stop line keeps its slot but fires nothing, so it counts as a site and not as firing
+/// (M6 H3b's counter under N10's levels); the eye gone, every site plays whole and fires again.
+#[test]
+fn a_site_stopped_by_its_distance_isnt_counted_firing() {
+    let mut effects = world();
+    let stop = VfxBudget::WORLD_DESKTOP_HIGH.levels.stop;
+    let site = |kind, x: f32| {
+        let cooked = WaterSite { kind, position: [x, 0.0, 0.0], strength: 0.5 }.cooked(None);
+        rkyv::to_bytes::<rkyv::rancor::Error>(&cooked).expect("writes")
+    };
+    let (near, far) = (site(WaterSiteKind::Rapids, 0.0), site(WaterSiteKind::FallFoot, 4.0 * stop));
+    effects.set_eye(Some(Vec3::ZERO));
+    let placed =
+        [effects.place(archived(&near), Mat4::IDENTITY), effects.place(archived(&far), Mat4::IDENTITY)];
+    let (stats, _) = run_frames(&mut effects, 60);
+    assert_eq!(
+        (stats.water_sites, stats.water_sites_playing, stats.vfx.effects, stats.vfx.stopped_effects),
+        (2, 1, 2, 1),
+        "both play, the far one stopped: {stats:?}"
+    );
+    effects.set_eye(None);
+    let (stats, _) = run_frames(&mut effects, 1);
+    assert_eq!(
+        (stats.water_sites, stats.water_sites_playing, stats.vfx.stopped_effects),
+        (2, 2, 0),
+        "{stats:?}"
+    );
+    for placed in placed {
+        effects.release(placed);
+    }
+    assert_eq!(run_frames(&mut effects, 1).0.water_sites, 0);
 }
 
 fn effect(name: &str, hours: Option<Hours>, looped: bool) -> rkyv::util::AlignedVec {

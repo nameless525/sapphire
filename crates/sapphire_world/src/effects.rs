@@ -11,6 +11,8 @@
 //!   capture that draws every frame after its steps shows none). A looped one starts again each time it ends while
 //!   its place is active; one that isn't plays once each time its place comes in. One with a window of hours starts
 //!   only inside it and is stopped as it closes, by the hour the caller gives ([`WorldEffects::set_hour`]).
+//!   A river's sites cook in among them (M6 H3b, `sapphire_zone::water::river`): each its kind's effect, looped,
+//!   counted apart as the water's sites ([`WorldEffectStats::water_sites`]).
 //! - **What other systems start in the world** ([`WorldEffects::spawn`]): a lightning bolt, a splash where something
 //!   meets water, spray off a fall, leaves, motes, breath. Each is an effect of the world's library by its
 //!   [`EffectId`] ([`WorldEffects::find`] looks one up by name), at a [`Placement`] in the world, on the world's
@@ -33,8 +35,10 @@ use sapphire_math::{Mat4, Quat, Vec3};
 use sapphire_render::quality::TierId;
 use sapphire_time::Stopwatch;
 use sapphire_vfx::{
-    EffectHandle, EffectId, EffectLibrary, OwnerId, OwnerSteps, Placement, VfxBudget, VfxWorld, WindSample,
+    EffectHandle, EffectId, EffectLibrary, OwnerId, OwnerSteps, Placement, VfxBudget, VfxLevel, VfxWorld,
+    WindSample,
 };
+use sapphire_zone::water::{FALL_FOOT_EFFECT, RAPIDS_EFFECT};
 use sapphire_zone::{ArchivedCookedEffect, Hours};
 
 const LOG_TARGET: &str = "sapphire_world::effects";
@@ -71,6 +75,13 @@ pub struct WorldEffectStats {
     pub total_stopped: u64,
     /// Placed effects naming an effect the world's library hasn't, which play nothing: those resident now.
     pub missing: u32,
+    /// Of the resident placed effects, a river's sites (M6 H3b: a rapids' spray, a fall's mist), and those of them
+    /// firing: playing and not stopped by their distance from the eye (M6 N10, [`VfxLevel::Stopped`]), since a site
+    /// past its tier's stop line keeps its slot and fires nothing. A site is known by its effect's name
+    /// (`RAPIDS_EFFECT`, `FALL_FOOT_EFFECT`), since a cooked effect doesn't say where it came from: a document placing
+    /// either effect by hand counts here too.
+    pub water_sites: u32,
+    pub water_sites_playing: u32,
     /// What its world holds and has dropped, and what it appended to the last frame (effects playing, placed or
     /// spawned, among them), with the time of its steps since the frame before and of the write.
     pub vfx: VfxStats,
@@ -86,6 +97,8 @@ struct Resident {
     placement: Placement,
     hours: Option<Hours>,
     looped: bool,
+    /// It's a river's site (M6 H3b).
+    site: bool,
     /// It has started since its place came in: one that isn't looped starts once a stay.
     started: bool,
     /// It found its world full when it was to start, which counted it dropped: it waits for room, and isn't
@@ -218,6 +231,7 @@ impl WorldEffects {
             placement,
             hours: effect.hours(),
             looped: effect.looped,
+            site: [RAPIDS_EFFECT, FALL_FOOT_EFFECT].contains(&name),
             started: false,
             waiting: false,
             playing: None,
@@ -299,10 +313,29 @@ impl WorldEffects {
         let mut vfx = self.world.append_frame(frame, alpha);
         vfx.simulation = std::mem::take(&mut self.stepping) + stopwatch.elapsed();
         let live = self.residents.iter().filter(|resident| resident.live);
-        let (resident, missing) =
-            live.fold((0, 0), |(all, missing), each| (all + 1, missing + u32::from(each.effect.is_none())));
+        // A site past its tier's stop line keeps its slot, stopped: it fires nothing, so it isn't counted playing.
+        let firing =
+            |handle: EffectHandle| self.world.level(handle).is_some_and(|level| level != VfxLevel::Stopped);
+        let (resident, missing, water_sites, water_sites_playing) =
+            live.fold((0, 0, 0, 0), |(all, missing, sites, playing), each| {
+                (
+                    all + 1,
+                    missing + u32::from(each.effect.is_none()),
+                    sites + u32::from(each.site),
+                    playing + u32::from(each.site && each.playing.is_some_and(firing)),
+                )
+            });
         let (spawned, stopped) = std::mem::take(&mut self.since);
-        self.stats = WorldEffectStats { resident, spawned, stopped, missing, vfx, ..self.stats };
+        self.stats = WorldEffectStats {
+            resident,
+            spawned,
+            stopped,
+            missing,
+            water_sites,
+            water_sites_playing,
+            vfx,
+            ..self.stats
+        };
     }
 
     /// What it held and did as of the last frame written.

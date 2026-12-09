@@ -52,8 +52,9 @@ use super::water::{right, stretches, xz};
 use crate::cache::Stage;
 
 /// What reads a river (M6 H3a). Bump the version whenever it changes a reading for the same points and colliders,
-/// [`ColliderGround::obstacle`] included: the `.szone`'s key holds it, with `WATER_COOKER`'s for the bed's rule.
-pub const RIVER_READING: Stage = Stage { name: "river reading", version: 1 };
+/// [`ColliderGround::obstacle`] included, or what the zone's cook makes of one: the `.szone`'s key holds it, with
+/// `WATER_COOKER`'s for the bed's rule. 2: M6 H3b, each site cooks into the zone's placed effects.
+pub const RIVER_READING: Stage = Stage { name: "river reading", version: 2 };
 
 /// How far apart along a river the cook looks for rapids, in metres.
 pub const RAPIDS_SPACING: f64 = 4.0;

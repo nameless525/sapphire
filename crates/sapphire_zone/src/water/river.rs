@@ -20,10 +20,13 @@
 //!
 //! # Sites
 //!
-//! Where a world effect stands for the water (N9 spawns them by residency): each a position on the surface, a
-//! [`WaterSiteKind`] and a strength from 0 to 1 that says how much of it: **rapids** where fast, shallow water
-//! runs past an obstacle, and each fall's **foot**, where it lands. The cook states the rules
-//! (`sapphire_pipeline::zone::river`).
+//! Where a world effect stands for the water: each a position on the surface, a [`WaterSiteKind`] and a strength
+//! from 0 to 1 that says how much of it: **rapids** where fast, shallow water runs past an obstacle, and each
+//! fall's **foot**, where it lands. The cook states the rules (`sapphire_pipeline::zone::river`). The zone's cook
+//! places each as one of its effects (M6 H3b, [`WaterSite::cooked`]): its kind's effect of the world's library
+//! ([`RAPIDS_EFFECT`], [`FALL_FOOT_EFFECT`]), looped, in the cell its position falls in, so the world's effects
+//! fire it while that cell is resident and stop it as it goes, under the world's caps, as they do any placed
+//! effect (`sapphire_world::effects`). Its strength isn't played yet: every site of a kind plays alike.
 
 use crate::document::{ZoneError, check_position};
 
@@ -157,6 +160,12 @@ pub struct CookedFall {
     pub width: [f32; 2],
 }
 
+/// The world effect a rapids site plays (M6 H3b), by its name in the world's library: spray off the broken water.
+pub const RAPIDS_EFFECT: &str = "river_spray";
+
+/// The world effect a fall's foot plays (M6 H3b): mist where the fall lands.
+pub const FALL_FOOT_EFFECT: &str = "fall_mist";
+
 /// What a site is.
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize,
@@ -178,6 +187,33 @@ pub struct WaterSite {
     pub position: [f32; 3],
     /// How much of it, over 0 and at most 1.
     pub strength: f32,
+}
+
+impl WaterSiteKind {
+    /// The world effect a site of this kind plays, by its name in the world's library (M6 H3b).
+    #[must_use]
+    pub const fn effect(self) -> &'static str {
+        match self {
+            Self::Rapids => RAPIDS_EFFECT,
+            Self::FallFoot => FALL_FOOT_EFFECT,
+        }
+    }
+}
+
+impl WaterSite {
+    /// The placed effect it cooks into, in the place whose index `cell` gives (M6 H3b): its kind's effect, looped,
+    /// all day, unturned.
+    #[must_use]
+    pub fn cooked(&self, cell: Option<u32>) -> crate::effects::CookedEffect {
+        crate::effects::CookedEffect {
+            cell,
+            effect: self.kind.effect().to_owned(),
+            position: self.position,
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            hours: None,
+            looped: true,
+        }
+    }
 }
 
 impl ArchivedCookedRiver {

@@ -124,8 +124,9 @@ impl<'a> Dressing<'a> {
         }
     }
 
-    /// How many entries each list with IDs has, in [`IdList::ALL`]'s order: a layer has no volumes.
-    fn id_lengths(self) -> [usize; 5] {
+    /// How many entries each list with IDs has, in [`IdList::ALL`]'s order: a layer has no volumes and no placed
+    /// effects.
+    fn id_lengths(self) -> [usize; 6] {
         match self {
             Self::Zone(zone) => [
                 zone.placements.len(),
@@ -133,8 +134,9 @@ impl<'a> Dressing<'a> {
                 zone.lights.len(),
                 zone.volumes.len(),
                 zone.wind_volumes.len(),
+                zone.effects.len(),
             ],
-            Self::Layer(layer) => [layer.placements.len(), layer.instances.len(), layer.lights.len(), 0, 0],
+            Self::Layer(layer) => [layer.placements.len(), layer.instances.len(), layer.lights.len(), 0, 0, 0],
         }
     }
 

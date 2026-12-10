@@ -146,6 +146,7 @@ Measuring the character pixel (dev builds; never a shipping look):
   --water-refraction on|off      The bed bent through the water from a half-sized copy, or not (the tier's)
   --rain-on-water on|off         Rain's rings and the storm's whitecaps on water, or neither (the tier's: on)
   --ssr on|off                   Screen-space reflections, or none (the desktop tiers': on)
+  --planar-reflection on|off     Characters mirrored in water, or none (Mobile-High's: on)
 
 The texture streamer's CPU (dev builds; M6 J4):
   --streamer-walk all|skip       Walk every texture a frame, or skip the idle ones (skip)
@@ -949,6 +950,10 @@ pub(crate) struct Options {
     /// `RenderSettings::screen_reflections` off), the arm the `ssr` probe prices the desktop tiers' trace against;
     /// `on` is the tier's, the default, and gives a tier without them none.
     pub ssr_off: bool,
+    /// `--planar-reflection on|off` (`dev` builds): `off` mirrors no characters in water (M6 W11,
+    /// `RenderSettings::planar_reflection` off), the arm the `planar-characters` probe prices Mobile-High's mirror
+    /// against; `on` is the tier's, the default, and gives a tier without it none.
+    pub planar_reflection_off: bool,
     /// `--effects-heavy on|off` (`dev` builds, with `--cues`): `on` lays the combat library's heaviest effects on
     /// every fighter each step until three quarters of any of combat's caps is taken (M6 N10,
     /// `FightShow::set_heavy_effects`), a stated dev load, so the fight's effects, particles and events stand near
@@ -1669,6 +1674,7 @@ impl Options {
             } else {
                 tier.screen_reflections
             },
+            planar_reflection: tier.planar_reflection && !self.planar_reflection_off,
             shadows: tier.shadows.map(|shadows| ShadowSettings {
                 others: if self.own_shadows_only { 0 } else { shadows.others },
                 received_maps: self.received_maps.unwrap_or(shadows.received_maps),
@@ -3069,6 +3075,19 @@ impl Options {
                         ));
                     }
                     options.ssr_off = match value(name)?.as_str() {
+                        "on" => false,
+                        "off" => true,
+                        other => return Err(format!("{name} expects on or off, got {other:?}")),
+                    };
+                }
+                "--planar-reflection" => {
+                    if cfg!(not(feature = "dev")) {
+                        return Err(format!(
+                            "{name} prices the characters mirrored in water against none, which only `dev` builds \
+                             measure (`--features dev`)"
+                        ));
+                    }
+                    options.planar_reflection_off = match value(name)?.as_str() {
                         "on" => false,
                         "off" => true,
                         other => return Err(format!("{name} expects on or off, got {other:?}")),
@@ -6990,11 +7009,11 @@ mod tests {
     /// V2's `--fog-volumes`, W7's `--ripples`, N10's `--effects-heavy`, N6's `--vfx-ribbons`, H3b's `--river-flow`,
     /// V3's `--darkness`, V10's `--beams`, V9's `--ambience`, Y5's `--far-sheets`, V6's `--ice`, V12's
     /// `--cloud-shadows`, W4's `--water-refraction`, H6's `--rain-on-water`, W10's `--ssr`, H5's `--floaters`, W5's
-    /// `--wakes` and H6b's `--wading`) sets its one switch in a dev build, the default is the shipping pixel, and a
-    /// build without `dev` refuses them all.
+    /// `--wakes`, H6b's `--wading` and W11's `--planar-reflection`) sets its one switch in a dev build, the default is
+    /// the shipping pixel, and a build without `dev` refuses them all.
     #[test]
     fn each_measure_flag_sets_its_one_switch_in_dev_builds_alone() {
-        let flags: [&[&str]; 55] = [
+        let flags: [&[&str]; 56] = [
             &["--measure-no-rim"],
             &["--measure-no-local-lights"],
             &["--measure-light-cap", "8"],
@@ -7060,6 +7079,7 @@ mod tests {
             &["--floaters", "off"],
             &["--wakes", "off"],
             &["--wading", "off"],
+            &["--planar-reflection", "off"],
         ];
         let (plain, _) = parse(&[]).expect("no flags");
         assert!(
@@ -7108,6 +7128,7 @@ mod tests {
                 && !plain.floaters_still
                 && !plain.wakes_off
                 && !plain.wading_off
+                && !plain.planar_reflection_off
         );
         assert!(
             plain.render_settings_quietly(RenderSettings::default()).probe_cell_classes,
@@ -7166,7 +7187,8 @@ mod tests {
                 + usize::from(options.ssr_off)
                 + usize::from(options.floaters_still)
                 + usize::from(options.wakes_off)
-                + usize::from(options.wading_off);
+                + usize::from(options.wading_off)
+                + usize::from(options.planar_reflection_off);
             // The terms are laid on the sheets' map, which their flag needs.
             assert_eq!(on, 1 + usize::from(options.effect_terms), "{flag:?} sets one thing");
         }

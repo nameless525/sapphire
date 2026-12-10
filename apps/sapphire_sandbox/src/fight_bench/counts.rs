@@ -406,6 +406,11 @@ pub(crate) struct Counted {
     pub ssr_marched: u32,
     pub ssr_hits: u32,
     pub ssr_fallbacks: u32,
+    /// The characters mirrored in water (M6 W11, `RenderStats::planar_reflection`): whether the frame mirrored them
+    /// (Mobile-High, water drawn with a character within reach of it) and the listed instances it mirrored, 0 on a
+    /// frame that didn't.
+    pub planar_frames: u32,
+    pub planar_characters: u32,
     /// The sea's grid's draws and the vertices they stand (M6 H1b).
     pub water_grid_draws: u32,
     pub water_grid_vertices: u64,
@@ -719,6 +724,8 @@ impl Counted {
             ssr_marched: render.screen_reflections.counted.marched,
             ssr_hits: render.screen_reflections.counted.hits,
             ssr_fallbacks: render.screen_reflections.counted.fallbacks,
+            planar_frames: u32::from(render.planar_reflection.mirrored),
+            planar_characters: render.planar_reflection.characters,
             wet_characters: render.wet_characters,
             sky_optics: [render.sky.rainbow, render.sky.halo, render.sky.aurora, render.sky.moon_phase]
                 .into_iter()
@@ -977,7 +984,7 @@ const GROUPS: [&str; 24] = [
 /// M6 H3b, its ice M6 V6, rain on it M6 H6), the foliage field's (M6 G2a) with the zone's cells on their way to it
 /// (M6 G2b), its trees' casters (M6 G3) and its grass ring (M6 W15a), a zone's terrain's (M6 W13a), the fog's volumes
 /// (M6 V2), eye adaptation's (M6 V4) and the footprints (M6 V7).
-pub(crate) static COUNT_ROWS: [CountRow; 361] = [
+pub(crate) static COUNT_ROWS: [CountRow; 363] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -1308,6 +1315,10 @@ pub(crate) static COUNT_ROWS: [CountRow; 361] = [
     row(EFFECTS, "ssr marched", |c| u64::from(c.ssr_marched)),
     row(EFFECTS, "ssr hits", |c| u64::from(c.ssr_hits)),
     row(EFFECTS, "ssr fallbacks", |c| u64::from(c.ssr_fallbacks)),
+    // The characters mirrored in water (M6 W11): whether the frame mirrored them and the instances it drew there,
+    // which the `planar-characters` probe reads.
+    row(EFFECTS, "planar frames", |c| u64::from(c.planar_frames)),
+    row(EFFECTS, "planar characters", |c| u64::from(c.planar_characters)),
     // The weather on the characters (M6 W9): those drawn wet, dusted or by a waterline, which the `wet-characters`
     // probe's `rain-on` arm, `--weather-state rain` runs and the `ci` benchmark's four nature walks count (their plan
     // rains on the walk's character).
@@ -1755,7 +1766,7 @@ impl DrawnCounts {
     }
 }
 
-/// `--bench-trace`'s columns from `walked`. The last eight are the pipelines each mesh pass set, in
+/// `--bench-trace`'s columns from `walked`. The last nine are the pipelines each mesh pass set, in
 /// `sapphire_render::PIPELINE_PASSES`' order (M5 X4), after every older column so a reader by position keeps
 /// its own; 0 on a frame that ran no graph ([`Counted::pipelines_by_pass`]).
 pub(super) const TRACE_COLUMNS: &str = "walked,core,draw_calls,triangles,draw_instances,considered,culled_view,\
@@ -1765,7 +1776,7 @@ given_back,mesh_pool_capacity,mesh_pool_floor,ambient_dispatches,probe_dispatche
 off_screen,animation_jobs,ambient_spawned,ambient_in_view,textures_in_debt,worst_texture_debt,levels_raised,\
 levels_lowered,streamed_bytes,streaming_us,lowers_waiting,texture_wanted,raising_us,coverage_us,\
 texture_starts,pipelines_character_prepass,pipelines_scene_prepass,pipelines_main,pipelines_cascades,\
-pipelines_character_maps,pipelines_insets,pipelines_spots,pipelines_debug";
+pipelines_character_maps,pipelines_insets,pipelines_spots,pipelines_debug,pipelines_planar_reflection";
 
 /// A frame's `--bench-trace` columns, from `walked`.
 pub(super) fn trace_into(frame: &Traced, line: &mut String) {
@@ -1872,7 +1883,7 @@ mod tests {
         let column = |pass: &&str| format!("pipelines_{}", pass.replace(' ', "_"));
         let passes: Vec<String> = PIPELINE_PASSES.iter().rev().map(column).collect();
         assert_eq!(names, passes);
-        assert!(line.ends_with(",1,2,3,4,5,6,7,8"), "{line}");
+        assert!(line.ends_with(",1,2,3,4,5,6,7,8,9"), "{line}");
         assert!(header.starts_with("frame,drawn,walked,core,draw_calls,"), "the older columns keep places");
     }
 

@@ -2704,6 +2704,31 @@
                 ],
                 settles: ["H6b"],
             ),
+            // W11: the water garden's pond at noon on Mobile-High, the character standing at its north rim facing
+            // it and the camera over the water looking back at her (the `water-lake-character-mobile-high` golden's
+            // shot, held still), her mirror image in the pond between them (`--planar-reflection on`: the
+            // characters drawn again through the pond's plane into a target half the scene's size each way) against
+            // the probe alone (`off`). A `dev` flag. The kill line: over 0.3 ms, or over 5% of the frame, read on
+            // `gpu_planar_us` (the mirror's pass) and on `gpu_frame_us` and `gpu_main_us` between the arms (the
+            // water's read); `planar_frames` says how many timed frames mirrored.
+            (
+                name: "planar-characters",
+                about: "the pond at noon with the character at its rim, mirrored in the water or not",
+                args: [
+                    "--zone", "water_garden:0,0,-1.6,180", "--time-of-day", "12", "--view", "180,6", "--zoom", "1.6",
+                    "--no-hot-reload", "--live-link", "off",
+                ],
+                tiers: ["mobile-high"],
+                frames: Count(1200),
+                phases: 1,
+                read: [Gpu],
+                variants: [
+                    (name: "on", args: ["--planar-reflection", "on"]),
+                    (name: "off", args: ["--planar-reflection", "off"]),
+                ],
+                rows: ["gpu_frame_us", "gpu_main_us", "gpu_planar_us"],
+                settles: ["W11"],
+            ),
         ],
     ),
 )

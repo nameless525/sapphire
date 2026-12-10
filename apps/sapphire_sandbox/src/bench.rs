@@ -879,6 +879,8 @@ fn gpu_times(
     let mut upscale_each = [Duration::ZERO; 2];
     let mut ui = zero;
     let mut insets = zero;
+    // The characters mirrored in water (M6 W11).
+    let mut planar = zero;
     // Depth of field's three passes on the main view, and an inset's soft backdrop (M5 L8).
     let (mut focus, mut soft_backdrop) = (zero, zero);
     // Each of the three's exclusive time, in `post::FOCUS_PASSES`' order.
@@ -934,7 +936,7 @@ fn gpu_times(
             // and with its bloom chain is §3.3's "Bloom + tonemap + LUT".
             // The ambient pass (M1 W5): the grid's work and GTAO. A debug view's replay and its pass
             // over the frame (M1 F5): what showing it costs.
-            let groups: [(&[&str], &mut Sums); 19] = [
+            let groups: [(&[&str], &mut Sums); 20] = [
                 (&["skinning"], &mut skinning),
                 (&["sky cube"], &mut sky_cube),
                 (&[MAIN_PASS], &mut main),
@@ -951,6 +953,7 @@ fn gpu_times(
                 (&post::UPSCALE_PASSES, &mut upscale),
                 (&[UI_PASS], &mut ui),
                 (&inset::PASSES, &mut insets),
+                (&[sapphire_render::planar_reflection::PASS], &mut planar),
                 (&post::FOCUS_PASSES, &mut focus),
                 (&[post::FOCUS_BACKDROP_PASS], &mut soft_backdrop),
                 (&post::SHAFT_PASSES, &mut shafts),
@@ -1053,6 +1056,10 @@ fn gpu_times(
         gpu_insets_us = format_args!("{:.1}", micros(insets.0, insets.2)),
         gpu_insets_duration_us = format_args!("{:.1}", micros(insets.1, insets.2)),
         inset_frames = insets.2,
+        gpu_planar_us = format_args!("{:.1}", micros(planar.0, planar.2)),
+        gpu_planar_duration_us = format_args!("{:.1}", micros(planar.1, planar.2)),
+        planar_frames = planar.2,
+        planar = ?stage.renderer.stats().planar_reflection,
         gpu_focus_us = format_args!("{:.1}", micros(focus.0, focus.2)),
         gpu_focus_duration_us = format_args!("{:.1}", micros(focus.1, focus.2)),
         focus_frames = focus.2,

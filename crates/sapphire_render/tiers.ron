@@ -295,6 +295,11 @@
 // on a ladder's `FrameRate(30)` rung a desktop or Mobile-High step is held a second. A cut, a
 // scrubbed hour or a cutscene's key past 8 steps is taken on its frame. A table without it latches
 // nothing.
+// `clouds` (M6 V12, the shadows module's `clouds`): every receiver takes the storm deck's shadow,
+// great soft patches under its thick parts that drift with it, on Desktop-High, Desktop-Low and
+// Mobile-High; Mobile-Low's receivers compile as they were without it. A branch on the frame's deck, so
+// no pixel moves without a storm; what it costs there is unmeasured until the `cloud-shadows-clear` probe
+// runs. A table without it casts none.
 //
 // Antialiasing (M1 R7, look pillar 6): desktop tiers resolve with temporal AA and MSAA off.
 // TAA's jittered history resolves edges inside a surface (painted shadow-bias steps, the
@@ -345,6 +350,7 @@
                     spots: 4,
                     cache: Held,
                     light_latch: (frames: 30, steps: 8),
+                    clouds: true,
                 ),
                 ambient_occlusion: (capsules: true, gtao: Some((slices: 2, steps: 4, radius: 1.0))),
                 volumetric_fog: true,
@@ -415,6 +421,7 @@
                     spots: 2,
                     cache: Held,
                     light_latch: (frames: 30, steps: 8),
+                    clouds: true,
                 ),
                 ambient_occlusion: (capsules: true, gtao: Some((slices: 2, steps: 4, radius: 1.0))),
                 volumetric_fog: true,
@@ -484,6 +491,7 @@
                     received_maps: 0,
                     cache: Held,
                     light_latch: (frames: 30, steps: 8),
+                    clouds: true,
                 ),
                 ambient_occlusion: (capsules: true, gtao: Some((slices: 1, steps: 4, radius: 0.75))),
                 volumetric_fog: false,

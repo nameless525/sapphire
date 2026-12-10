@@ -1304,6 +1304,9 @@ struct Shared {
     pipeline_builds: PipelineBuilds,
     shaders: ShaderSources,
     edited_shaders: bool,
+    /// The face pass casts the storm deck's shadow from the start (M6 V12): a tier change's renderer for one
+    /// whose receivers cast it, so it is built once.
+    clouds: bool,
 }
 
 #[derive(Debug)]
@@ -1340,6 +1343,7 @@ impl Renderer {
             pipeline_builds: PipelineBuilds::new(gpu.pipeline_cache()),
             shaders: ShaderSources::compiled_in().reading(read),
             edited_shaders: false,
+            clouds: false,
         };
         Self::create(gpu, color_format, settings, shared)
     }
@@ -1353,7 +1357,7 @@ impl Renderer {
         settings: RenderSettings,
         shared: Shared,
     ) -> Result<Self, RenderError> {
-        let Shared { layouts, pipeline_builds, shaders, edited_shaders } = shared;
+        let Shared { layouts, pipeline_builds, shaders, edited_shaders, clouds } = shared;
         if gpu.is_lost() {
             return Err(RenderError::DeviceLost);
         }
@@ -1479,7 +1483,7 @@ impl Renderer {
             },
             || {
                 sapphire_jobs::join(
-                    || Shadows::new(device_ref, layouts_ref, settings.shadows, builds, shaders_ref),
+                    || Shadows::new(device_ref, layouts_ref, settings.shadows, clouds, builds, shaders_ref),
                     || {
                         sapphire_jobs::join(
                             || {
@@ -1615,6 +1619,7 @@ impl Renderer {
                 character_prepass: &character_prepass,
                 ambient: &ambient,
                 shelter: shelter.view(),
+                inset: false,
             },
         );
         let scene = Box::new(GpuScene::new(&device));
@@ -3276,15 +3281,29 @@ impl Renderer {
         let reflection = keys.iter().any(|key| key.reflection);
         let (grid, probes) = (inventory.probe_grid, inventory.reflection_probes);
         let ambient = (grid || probes).then(|| self.ambient.constants_expecting(grid, probes));
-        // The field's, for the formats its foliage keys draw in (M6 G2b), with the constants the mesh step sets.
-        let field = (inventory.foliage_field && self.settings.foliage_field.enabled)
+        // The field's, for the formats its foliage keys draw in (M6 G2b), with the constants the mesh step sets. A
+        // load that turns the receivers' cloud shadows on (M6 V12) moves the field's generation, so it builds the
+        // formats the field holds again too, though it may declare no field of its own.
+        let clouds = self.expected_clouds(inventory);
+        let flips = clouds && !self.pipelines.casts_clouds();
+        let field = (self.settings.foliage_field.enabled && (inventory.foliage_field || flips))
             .then(|| {
                 let foliage = |format| {
-                    keys.iter().any(|key| key.format == format && key.family == MaterialFamily::Foliage)
+                    inventory.foliage_field
+                        && keys
+                            .iter()
+                            .any(|key| key.format == format && key.family == MaterialFamily::Foliage)
                 };
-                let formats: Vec<PositionFormat> =
+                let mut formats: Vec<PositionFormat> =
                     formats.iter().copied().filter(|&format| foliage(format)).collect();
-                self.field.warm(device, &self.pipelines, ambient.as_deref(), &formats)
+                if flips {
+                    for format in self.field.built_formats(&self.pipelines) {
+                        if !formats.contains(&format) {
+                            formats.push(format);
+                        }
+                    }
+                }
+                self.field.warm(device, &self.pipelines, ambient.as_deref(), clouds, &formats)
             })
             .flatten();
         let mesh = MeshWarm {
@@ -3294,6 +3313,7 @@ impl Renderer {
             wet_surfaces: inventory.wet_surfaces,
             cover_surfaces: inventory.cover_surfaces && self.settings.cover_surfaces.cover,
             fog_volumes: self.expected_fog_volumes(inventory),
+            clouds: self.expected_clouds(inventory),
             keys,
         };
         let debug_draw = (inventory.debug_draw && self.debug_draw.is_none()).then(|| {
@@ -3311,7 +3331,7 @@ impl Renderer {
             device: device.clone(),
             edited: self.edited_shaders,
             mesh: self.pipelines.warm(device, mesh, on),
-            shadows: self.shadows.warm(device, &formats),
+            shadows: self.shadows.warm(device, &formats, clouds),
             ambient: self.ambient.warm(inventory.probe_grid, reflection, inventory.reflection_probes),
             skinning: inventory.skinning.then(|| self.skinning.warm(device, &self.pipeline_builds)).flatten(),
             post: self.post.warm(
@@ -3345,30 +3365,40 @@ impl Renderer {
                 self.expected_fog_volumes(inventory),
                 on,
             ),
-            water: self.water.warm(WaterParts::declared(inventory), self.expected_fog_volumes(inventory), on),
+            water: self.water.warm(
+                WaterParts::declared(inventory),
+                self.expected_fog_volumes(inventory),
+                self.expected_clouds(inventory),
+                on,
+            ),
             debug_draw,
             precipitation,
             beams,
-            terrain: (inventory.terrain || self.terrain_uncovered(inventory))
-                .then(|| {
-                    let ambient = if grid || probes {
-                        self.ambient.constants_expecting(grid, probes)
-                    } else {
-                        self.pipelines.ambient_constants().to_vec()
-                    };
-                    let fog_volumes = self.expected_fog_volumes(inventory);
-                    let fog_volumes =
-                        fog_volumes.unwrap_or_else(|| self.pipelines.fog_volume_constants().to_vec());
-                    // With the covered pipelines where the load may draw a cover (M6 V5).
-                    let covered = (inventory.cover_surfaces && self.settings.cover_surfaces.cover)
-                        || self.terrain_covers();
-                    self.warm_terrain(ambient, fog_volumes, covered)
-                })
-                .flatten(),
+            // Live terrain too where the load turns the cloud shadows on (M6 V12), though it may declare none.
+            terrain: (inventory.terrain
+                || self.terrain_uncovered(inventory)
+                || (flips && self.terrain.is_some()))
+            .then(|| {
+                let ambient = if grid || probes {
+                    self.ambient.constants_expecting(grid, probes)
+                } else {
+                    self.pipelines.ambient_constants().to_vec()
+                };
+                let fog_volumes = self.expected_fog_volumes(inventory);
+                let fog_volumes =
+                    fog_volumes.unwrap_or_else(|| self.pipelines.fog_volume_constants().to_vec());
+                // With the covered pipelines where the load may draw a cover (M6 V5).
+                let covered =
+                    (inventory.cover_surfaces && self.settings.cover_surfaces.cover) || self.terrain_covers();
+                let clouds = self.expected_clouds(inventory) || self.pipelines.casts_clouds();
+                self.warm_terrain(ambient, fog_volumes, covered, clouds)
+            })
+            .flatten(),
             field,
             // The ice's pipelines where the load has a frozen body and the tier draws ice (M6 V6), with the
-            // constants terrain's take.
-            ice: (inventory.ice && self.settings.ice_surfaces.ice)
+            // constants terrain's take; and the ice built so far where the load turns the cloud shadows on (M6 V12),
+            // though it may declare none.
+            ice: ((inventory.ice || (flips && self.ice_built.is_some())) && self.settings.ice_surfaces.ice)
                 .then(|| {
                     let ambient = if grid || probes {
                         self.ambient.constants_expecting(grid, probes)
@@ -3380,7 +3410,9 @@ impl Renderer {
                         fog_volumes.unwrap_or_else(|| self.pipelines.fog_volume_constants().to_vec());
                     // With the scene prepass's where the load turns that pass on (debug lines) or it's on.
                     let prepass = inventory.debug_draw || self.pipelines.reads_scene_prepass();
-                    self.warm_ice(ambient, fog_volumes, prepass)
+                    // Casting the storm deck's shadow where the load may storm or the receivers cast it (M6 V12).
+                    let clouds = self.expected_clouds(inventory) || self.pipelines.casts_clouds();
+                    self.warm_ice(ambient, fog_volumes, prepass, clouds)
                 })
                 .flatten(),
         }
@@ -3391,6 +3423,13 @@ impl Renderer {
     /// terrain's with, and what taking it in finds they were built with. `None` for one that doesn't.
     fn expected_fog_volumes(&self, inventory: &PipelineInventory) -> Option<Vec<(&'static str, f64)>> {
         inventory.fog_volumes.then(|| self.settings.fog_volumes.constants())
+    }
+
+    /// Whether a load that declares `inventory` makes the receivers cast the storm deck's shadow (M6 V12): it may
+    /// storm (`PipelineInventory::storm_sky`) on a tier that casts it. What a warm-up builds the receivers with, and
+    /// what taking it in finds they were built with; they keep it from then on (`Pipelines::casts_clouds`).
+    fn expected_clouds(&self, inventory: &PipelineInventory) -> bool {
+        inventory.storm_sky && self.settings.shadows.is_some_and(|shadows| shadows.clouds)
     }
 
     /// At a frame boundary, before anything reads a pipeline: takes in a warm-up that finished. Never waits.
@@ -3435,7 +3474,9 @@ impl Renderer {
         } = warmed;
         if let Some(pipelines) = water {
             let on = BuildOn::sources(self.edited_shaders);
-            self.water.adopt(pipelines, self.expected_fog_volumes(&inventory), &self.shaders, on);
+            let (fog_volumes, clouds) =
+                (self.expected_fog_volumes(&inventory), self.expected_clouds(&inventory));
+            self.water.adopt(pipelines, fog_volumes, clouds, &self.shaders, on);
         }
         if let Some(built) = terrain {
             self.terrain_built = Some(built);
@@ -3443,8 +3484,8 @@ impl Renderer {
         if let Some(built) = ice {
             self.ice_built = Some(built);
         }
-        if let Some(casters) = shadows {
-            self.shadows.adopt_casters(casters);
+        if let Some(warmed) = shadows {
+            self.shadows.adopt(warmed);
         }
         if let Some(pipelines) = ambient {
             self.ambient.adopt(pipelines);
@@ -3521,10 +3562,14 @@ impl Renderer {
             let ambient =
                 (inventory.probe_grid || inventory.reflection_probes).then(|| renderer.ambient.constants());
             let fog_volumes = renderer.expected_fog_volumes(inventory);
+            let clouds = renderer.expected_clouds(inventory);
             let on = BuildOn::sources(renderer.edited_shaders);
-            renderer.pipelines.set_look_constants(&renderer.device, ambient, fog_volumes.clone(), on);
+            renderer.pipelines.set_look_constants(&renderer.device, ambient, fog_volumes.clone(), clouds, on);
             if let Some(constants) = fog_volumes {
                 renderer.fog_volumes_past_the_meshes(constants, on);
+            }
+            if clouds {
+                renderer.clouds_past_the_meshes(on);
             }
             for format in PositionFormat::ALL {
                 let keys: Vec<PipelineKey> =
@@ -3704,11 +3749,12 @@ impl Renderer {
             return false;
         };
         // Compared in place: the stamp is built only when it moved.
-        let (rebuilds, ambient, fog_volumes, covered) = &terrain.built;
+        let (rebuilds, ambient, fog_volumes, covered, clouds) = &terrain.built;
         if *rebuilds != self.stats.shader_rebuilds
             || ambient[..] != *self.pipelines.ambient_constants()
             || fog_volumes[..] != *self.pipelines.fog_volume_constants()
             || *covered != self.terrain_covers()
+            || *clouds != self.pipelines.casts_clouds()
         {
             (terrain.pipelines, terrain.built) = self.terrain_pipelines();
             self.stats.terrain_pipelines = terrain.pipelines.count();
@@ -3739,6 +3785,7 @@ impl Renderer {
             pipelines.ambient_constants().to_vec(),
             fog_volumes,
             self.terrain_covers(),
+            pipelines.casts_clouds(),
         )
     }
 
@@ -3816,13 +3863,18 @@ impl Renderer {
         ambient: Vec<(&'static str, f64)>,
         fog_volumes: Vec<(&'static str, f64)>,
         covered: bool,
+        clouds: bool,
     ) -> Option<Step<WarmedTerrain>> {
-        let stamp: TerrainStamp = (self.stats.shader_rebuilds, ambient, fog_volumes, covered);
+        let stamp: TerrainStamp = (self.stats.shader_rebuilds, ambient, fog_volumes, covered, clouds);
         if self.terrain_built.as_ref().is_some_and(|(_, built)| *built == stamp) {
             return None;
         }
-        let (device, layouts, pipelines) =
+        let (device, layouts, mut pipelines) =
             (self.device.clone(), self.layouts.clone(), self.pipelines.clone());
+        // Built with the receivers' constants the mesh step sets (M6 V12).
+        if clouds {
+            pipelines.cast_clouds_from_now();
+        }
         let (layout, casts, look) =
             (self.terrain_layout.clone(), self.shadows.casts(), self.settings.terrain);
         Some(Box::new(move |sources, _| {
@@ -4122,6 +4174,12 @@ impl Renderer {
             let on = BuildOn::sources(renderer.edited_shaders);
             renderer.sky.prepare(packet, &renderer.materials, on);
         });
+        // The storm deck's shadow on the world (M6 V12), its noise drifted as the sky just drew it. A deck no load
+        // declared makes the receivers cast it now, as first uses.
+        if packet.storm.deck.cover > 0.0 && !self.shadows.casts_clouds() {
+            self.checked_build(|renderer| renderer.cast_clouds(BuildOn::sources(renderer.edited_shaders)));
+        }
+        self.shadows.cover(&packet.storm, self.sky.deck_drift(), -packet.sun.direction);
         // The lens flare follows the sun's disc as the main view sees it. A variant nothing
         // built ahead builds now, from the current shader sources.
         let camera = packet.main_view().map(|view| view.camera);
@@ -4159,6 +4217,7 @@ impl Renderer {
                     character_prepass: &self.character_prepass,
                     ambient: &self.ambient,
                     shelter: self.shelter.view(),
+                    inset: false,
                 },
                 post: &self.post,
                 ui: &self.ui,
@@ -6242,11 +6301,12 @@ impl Renderer {
     /// asked every frame ice draws.
     fn ice_current(&self) -> bool {
         let pipelines = &self.pipelines;
-        self.ice_built.as_ref().is_some_and(|(_, (rebuilds, ambient, fog_volumes, prepass))| {
+        self.ice_built.as_ref().is_some_and(|(_, (rebuilds, ambient, fog_volumes, prepass, clouds))| {
             *rebuilds == self.stats.shader_rebuilds
                 && ambient[..] == *pipelines.ambient_constants()
                 && fog_volumes[..] == *pipelines.fog_volume_constants()
                 && *prepass == pipelines.reads_scene_prepass()
+                && *clouds == pipelines.casts_clouds()
         })
     }
 
@@ -6264,27 +6324,35 @@ impl Renderer {
     }
 
     /// What the ice's pipelines are built from now: the shader sources' generation, the mesh pipelines' ambient and
-    /// fog volumes' constants, and whether they read the scene prepass.
+    /// fog volumes' constants, whether they read the scene prepass, and whether the receivers cast the storm deck's
+    /// shadow (M6 V12).
     fn ice_stamp(&self) -> IceStamp {
         let pipelines = &self.pipelines;
         let (ambient, fog_volumes) = (pipelines.ambient_constants(), pipelines.fog_volume_constants());
-        (self.stats.shader_rebuilds, ambient.to_vec(), fog_volumes.to_vec(), pipelines.reads_scene_prepass())
+        let (prepass, clouds) = (pipelines.reads_scene_prepass(), pipelines.casts_clouds());
+        (self.stats.shader_rebuilds, ambient.to_vec(), fog_volumes.to_vec(), prepass, clouds)
     }
 
     /// A warm-up's step for the ice's pipelines (M6 V6), built with the ambient and fog volumes' constants the
-    /// inventory expects: `None` when they're built so already.
+    /// inventory expects, and casting the storm deck's shadow where `clouds` (M6 V12): `None` when they're built so
+    /// already.
     fn warm_ice(
         &self,
         ambient: Vec<(&'static str, f64)>,
         fog_volumes: Vec<(&'static str, f64)>,
         prepass: bool,
+        clouds: bool,
     ) -> Option<Step<WarmedIce>> {
-        let stamp: IceStamp = (self.stats.shader_rebuilds, ambient, fog_volumes, prepass);
+        let stamp: IceStamp = (self.stats.shader_rebuilds, ambient, fog_volumes, prepass, clouds);
         if self.ice_built.as_ref().is_some_and(|(_, built)| *built == stamp) {
             return None;
         }
-        let (device, layouts, pipelines, ice) =
+        let (device, layouts, mut pipelines, ice) =
             (self.device.clone(), self.layouts.clone(), self.pipelines.clone(), self.settings.ice_surfaces);
+        // Built with the receivers' constants the mesh step sets, as terrain's are.
+        if clouds {
+            pipelines.cast_clouds_from_now();
+        }
         Some(Box::new(move |sources, _| {
             let module = crate::shaders::module(&device, Program::Environment, sources);
             let built = pipelines.ice(&device, &layouts, Some(&module), (&stamp.1, &stamp.2), (ice, stamp.3));
@@ -6394,6 +6462,11 @@ impl Renderer {
     fn fog_volumes_past_the_meshes(&mut self, constants: Vec<(&'static str, f64)>, on: BuildOn) {
         self.sky.set_fog_volumes(constants.clone(), on);
         self.water.set_fog_volumes(&constants, &self.shaders, on);
+        self.terrain_again();
+    }
+
+    /// Takes terrain's pipelines again where what they're built from changed ([`Self::terrain_stamp`]).
+    fn terrain_again(&mut self) {
         if let Some(mut terrain) = self.terrain.take() {
             if terrain.built != self.terrain_stamp() {
                 (terrain.pipelines, terrain.built) = self.terrain_pipelines();
@@ -6402,10 +6475,32 @@ impl Renderer {
             self.terrain = Some(terrain);
         }
         // A load that warmed the ice before its zone's fog volumes were known takes it again here, with them, not
-        // on the first frame.
+        // on the first frame; and ice built before the first deck takes the deck's shadow here (M6 V12).
         if self.ice_built.is_some() {
             self.ice_pipeline();
         }
+    }
+
+    /// Makes every receiver cast the storm deck's shadow (M6 V12, `shadows::clouds`), on a tier that casts it, and
+    /// builds every receiver built so far again so, where `on` says: the mesh families' and their twins, then
+    /// [`Self::clouds_past_the_meshes`]. The first frame with a deck in a load that declared none (a first use), or
+    /// a tier change's renderer for one that cast it. They keep it from then on. Builds nothing on a tier without
+    /// it, or once they cast it.
+    fn cast_clouds(&mut self, on: BuildOn) {
+        if !self.settings.shadows.is_some_and(|shadows| shadows.clouds) || self.pipelines.casts_clouds() {
+            return;
+        }
+        self.pipelines.set_look_constants(&self.device, None, None, true, on);
+        self.clouds_past_the_meshes(on);
+    }
+
+    /// [`Self::cast_clouds`] past the mesh families: the water's pairs, terrain's and the ice's (each by its stamp,
+    /// which holds whether the mesh pipelines cast it, a warm-up's if it built them so) and the face pass's, where
+    /// `on` says. The foliage field builds its own again by the mesh pipelines' generation.
+    fn clouds_past_the_meshes(&mut self, on: BuildOn) {
+        self.water.cast_clouds(&self.shaders, on);
+        self.terrain_again();
+        self.shadows.cast_clouds(&self.device, &self.shaders);
     }
 
     /// Rebuilds group 0 after a buffer or texture in it was replaced.
@@ -6436,6 +6531,7 @@ impl Renderer {
             character_prepass,
             ambient,
             shelter: shelter.view(),
+            inset: false,
         };
         insets.rebind(&InsetBindings { device, layouts, world, post, ui, labels: *labels });
     }
@@ -6450,6 +6546,7 @@ impl Renderer {
             character_prepass: &self.character_prepass,
             ambient: &self.ambient,
             shelter: self.shelter.view(),
+            inset: false,
         }
     }
 
@@ -7104,6 +7201,8 @@ pub(crate) struct FrameBindings<'a> {
     pub ambient: &'a Ambient,
     /// The shelter map (M6 W6's `ShelterTexture`), which the world's wet surfaces read (M6 W7).
     pub shelter: &'a wgpu::TextureView,
+    /// Whether an inset's view binds these (M6 V12): its receivers take no storm deck's shadow.
+    pub inset: bool,
 }
 
 /// Group 0's bind groups, one per [`FrameGroup`] (M5 L1): each binds its part of the same
@@ -7130,8 +7229,9 @@ pub(crate) fn create_frame_bind_groups(
         character_prepass,
         ambient,
         shelter,
+        inset,
     } = bindings;
-    let [shadow_uniforms, cascades, atlas, sampler] = shadows.frame_entries();
+    let [shadow_uniforms, cascades, atlas, sampler] = shadows.frame_entries(inset);
     let [character_depth, character_ids, character_sampler] = character_prepass.frame_entries();
     let [
         ambient_uniforms,

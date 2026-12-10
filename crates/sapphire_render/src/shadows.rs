@@ -266,6 +266,14 @@
 //!   reads a neighbour, into that light's terminator or split. All behind `SPOT_SHADOWS`, a pipeline
 //!   constant on only where the tier casts spots.
 //!
+//! # The storm deck's shadow (M6 V12)
+//!
+//! Under a storm the ground darkens in great soft patches under the deck's thick parts, drifting with it
+//! (the `clouds` module has the design): a factor on the key light's visibility in `cascade_visibility` and
+//! `cascade_visibility_once`, so every receiver takes it, past the cascades' reach too. Its numbers ride in
+//! `ShadowUniforms::clouds`, which the face pass binds as the receivers do; [`ShadowSettings::clouds`] says
+//! which tiers take it, and the `CLOUD_SHADOWS` constant is on there from the first load that may storm.
+//!
 //! # Passes and bindings
 //!
 //! Side-effect passes before the main pass, since the maps are persistent textures outside the
@@ -300,13 +308,14 @@
 //!   with penumbra classification and screen-space contact shadows.
 //! - **Clearing only the atlas tiles drawn:** the whole character atlas clears every frame a
 //!   character draws a map (4096 × 2048 on Desktop-High, about 80 µs on an M5).
-//! - **Cloud shadows** from the card clouds' coverage (W2), and point lights' shadows (spot lights
-//!   cast since M5 L16).
+//! - **The card clouds' shadows** from their coverage (W2; the storm deck's cast since M6 V12), and point
+//!   lights' shadows (spot lights cast since M5 L16).
 //! - **GPU culling** of casters with the main view's (spec §5.12, "Culling"); then a cascade's
 //!   casters can be drawn only where the camera's motion uncovered new ground (NTE's tiles).
 //! - **A shadows cvar** (`r.shadows`) for the overlay: a change makes a new renderer, as `r.tier`
 //!   does.
 
+pub(crate) mod clouds;
 pub(crate) mod fit;
 pub(crate) mod plan;
 pub(crate) mod spots;
@@ -394,6 +403,10 @@ pub(crate) const FACE_WORKGROUP: u32 = 64;
 pub(crate) const CASTER_BIAS: wgpu::DepthBiasState =
     wgpu::DepthBiasState { constant: -2, slope_scale: -1.5, clamp: 0.0 };
 
+/// The receivers' pipeline constants ([`ShadowSettings::constants`]), which every surface, outline,
+/// the water and terrain take.
+pub(crate) type ReceiverConstants = [(&'static str, f64); 4];
+
 /// The pipeline-overridable constants of the receivers (`frame.wgsl`).
 pub(crate) mod override_constant {
     /// Shadows are on: receivers sample the maps.
@@ -402,6 +415,8 @@ pub(crate) mod override_constant {
     pub const TENT: &str = "SHADOW_TENT";
     /// Spot lights may cast shadows (M5 L16): the local lights' loops read their tiles.
     pub const SPOTS: &str = "SPOT_SHADOWS";
+    /// Every receiver takes the storm deck's shadow (M6 V12, the `clouds` module).
+    pub const CLOUDS: &str = "CLOUD_SHADOWS";
 }
 
 /// The shadows of a quality tier (`tiers.ron`, [`QualityTier`](crate::quality::QualityTier)):
@@ -460,6 +475,11 @@ pub struct ShadowSettings {
     /// A table without it latches nothing: every step is taken on its frame.
     #[serde(default)]
     pub light_latch: LightLatch,
+    /// Every receiver takes the storm deck's shadow (M6 V12, the `clouds` module): Desktop-High,
+    /// Desktop-Low and Mobile-High, from the first load that may storm (or the first frame with a deck).
+    /// Off, the receivers compile as they were without it. A table without it casts none.
+    #[serde(default)]
+    pub clouds: bool,
 }
 
 /// How the shadows latch the quantized key light (M6 S1; the module docs' "And latched"): a step
@@ -577,6 +597,7 @@ impl Default for ShadowSettings {
             spots: MAX_SPOT_SHADOWS as u32,
             cache: CascadeCache::Turns,
             light_latch: LightLatch::OFF,
+            clouds: false,
         }
     }
 }
@@ -671,13 +692,21 @@ impl ShadowSettings {
     }
 
     /// The receivers' pipeline constants for these settings (`SHADOWS`, `SHADOW_TENT`,
-    /// `SPOT_SHADOWS`): a tier that casts no spot's shadow compiles the local lights' loops as they
-    /// were before them (M5 L16).
-    pub(crate) fn constants(&self) -> [(&'static str, f64); 3] {
+    /// `SPOT_SHADOWS`, `CLOUD_SHADOWS`) before any load declares a storm deck: a tier that casts no spot's
+    /// shadow compiles the local lights' loops as they were before them (M5 L16), and every receiver is
+    /// built as it was before cloud shadows (M6 V12) until a load that may storm, on a tier that casts them,
+    /// turns `CLOUD_SHADOWS` on for good ([`Self::casting_clouds`]).
+    pub(crate) fn constants(&self) -> ReceiverConstants {
+        self.casting_clouds(false)
+    }
+
+    /// [`Self::constants`], with `CLOUD_SHADOWS` on where `clouds` and the tier casts them.
+    pub(crate) fn casting_clouds(&self, clouds: bool) -> ReceiverConstants {
         [
             (override_constant::SHADOWS, 1.0),
             (override_constant::TENT, f64::from(self.filter.texels())),
             (override_constant::SPOTS, if self.spot_count() > 0 { 1.0 } else { 0.0 }),
+            (override_constant::CLOUDS, if clouds && self.clouds { 1.0 } else { 0.0 }),
         ]
     }
 }
@@ -748,6 +777,9 @@ pub struct ShadowStats {
     pub spot_load_bytes: u64,
     /// Flagged spot lights too wide to cast (over 120° across), which cast nothing.
     pub spots_too_wide: u32,
+    /// The storm deck cast its shadow on the world this frame (M6 V12, [`ShadowSettings::clouds`]):
+    /// the tier takes it and the frame has a deck.
+    pub clouds: bool,
 }
 
 /// One cascade as receivers read it (WGSL `ShadowCascade`).
@@ -823,6 +855,10 @@ pub(crate) struct ShadowUniforms {
     pub capsules: [GpuCapsule; CAPSULE_ENTRIES],
     /// Each spot tile's (M5 L16), by tile.
     pub spots: [GpuSpotShadow; MAX_SPOT_SHADOWS],
+    /// The storm deck's shadow (M6 V12, [`clouds::uniform`]): xy where its noise lies over the world's
+    /// origin, in tiles; z its cover; w how much of the key light its thickest parts take, 0 with no
+    /// deck. Set by [`Shadows::cover`].
+    pub clouds: [f32; 4],
 }
 
 impl Default for ShadowUniforms {
@@ -884,6 +920,10 @@ pub(crate) struct Shadows {
     textures: ShadowTextures,
     sampler: wgpu::Sampler,
     uniforms: wgpu::Buffer,
+    /// What insets' receivers read (M6 V12): the world's uniforms without the storm deck's shadow, whose stands
+    /// lie where no weather of the world reaches. Its `clouds` is never anything but zero, so an inset drawn in a
+    /// frame without a view reads no stale deck either.
+    inset_uniforms: wgpu::Buffer,
     /// Built while shadows are on.
     pipelines: Option<ShadowPipelines>,
     builder: ShadowBuilder,
@@ -898,13 +938,22 @@ pub(crate) struct Shadows {
     plan: ShadowPlan,
 }
 
+/// What a warm-up's shadow step built (`Shadows::warm`): casters by format, and the face pass's pipeline casting
+/// the storm deck's shadow where the load turns it on (M6 V12).
+pub(crate) struct WarmedShadows {
+    casters: Vec<(PositionFormat, wgpu::RenderPipeline)>,
+    face: Option<wgpu::ComputePipeline>,
+}
+
 /// What the shadow pipelines are built with besides their module: the casters' layout, the face
-/// pass's, the spot tiles' clear's (where spots cast) and the pipeline cache.
+/// pass's, the spot tiles' clear's (where spots cast), whether the face pass takes the storm deck's
+/// shadow (M6 V12) and the pipeline cache.
 #[derive(Clone, Debug)]
 struct ShadowBuilder {
     caster_layout: wgpu::PipelineLayout,
     face_layout: wgpu::PipelineLayout,
     clear_layout: Option<wgpu::PipelineLayout>,
+    clouds: bool,
     builds: PipelineBuilds,
 }
 
@@ -922,14 +971,25 @@ impl ShadowBuilder {
         for &format in formats {
             casters[format_index(format)] = Some(self.build_caster(device, &module, format));
         }
-        let constants = [(override_constant::SHADOWS, 1.0)];
-        let face = self.builds.compute(
+        let face = self.build_face(device, &module);
+        let clear = self.clear_layout.as_ref().map(|layout| self.build_clear(device, &module, layout));
+        ShadowPipelines { casters, face, clear }
+    }
+
+    /// The face pass's pipeline from `module`: a head under a cloud's shadow takes it as its body does, once the
+    /// receivers cast it.
+    fn build_face(&self, device: &wgpu::Device, module: &wgpu::ShaderModule) -> wgpu::ComputePipeline {
+        let constants = [
+            (override_constant::SHADOWS, 1.0),
+            (override_constant::CLOUDS, if self.clouds { 1.0 } else { 0.0 }),
+        ];
+        self.builds.compute(
             device,
             PipelineFamily::Shadow,
             &wgpu::ComputePipelineDescriptor {
                 label: Some(FACE_PASS),
                 layout: Some(&self.face_layout),
-                module: &module,
+                module,
                 entry_point: Some("cs_face_shadow"),
                 compilation_options: wgpu::PipelineCompilationOptions {
                     constants: &constants,
@@ -937,9 +997,7 @@ impl ShadowBuilder {
                 },
                 cache: self.builds.cache(),
             },
-        );
-        let clear = self.clear_layout.as_ref().map(|layout| self.build_clear(device, &module, layout));
-        ShadowPipelines { casters, face, clear }
+        )
     }
 
     /// The spot tiles' clear (M5 L16): a triangle over the viewport at the farthest depth, written
@@ -1027,6 +1085,7 @@ impl Shadows {
         device: &wgpu::Device,
         layouts: &Layouts,
         settings: Option<ShadowSettings>,
+        clouds: bool,
         builds: &PipelineBuilds,
         sources: &ShaderSources,
     ) -> Self {
@@ -1042,6 +1101,12 @@ impl Shadows {
         // Zeroed at creation: no cascades, maps or capsules until a frame says otherwise.
         let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("shadow uniforms"),
+            size: size_of::<ShadowUniforms>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let inset_uniforms = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("inset shadow uniforms"),
             size: size_of::<ShadowUniforms>() as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
@@ -1084,8 +1149,17 @@ impl Shadows {
             textures,
             sampler,
             uniforms,
+            inset_uniforms,
             pipelines: None,
-            builder: ShadowBuilder { caster_layout, face_layout, clear_layout, builds: builds.clone() },
+            builder: ShadowBuilder {
+                caster_layout,
+                face_layout,
+                clear_layout,
+                // Until a load declares a deck (M6 V12, `Self::cast_clouds`), but for a tier change's renderer for
+                // one that cast it.
+                clouds: clouds && settings.as_ref().is_some_and(|settings| settings.clouds),
+                builds: builds.clone(),
+            },
             face_layouts,
             face_maps,
             face_entries: None,
@@ -1128,36 +1202,48 @@ impl Shadows {
         }
     }
 
-    /// A warm-up's step (`warm_up`): the casters of `formats` that aren't built, for [`Self::adopt_casters`].
-    /// `None` while shadows are off or when there are none to build.
+    /// A warm-up's step (`warm_up`): the casters of `formats` that aren't built and, where `clouds` turns the
+    /// storm deck's shadow on (M6 V12) on a tier that casts it, the face pass's pipeline casting it, for
+    /// [`Self::adopt`]. `None` while shadows are off or when there are none to build.
     pub(crate) fn warm(
         &self,
         device: &wgpu::Device,
         formats: &[PositionFormat],
-    ) -> Option<Step<Vec<(PositionFormat, wgpu::RenderPipeline)>>> {
+        clouds: bool,
+    ) -> Option<Step<WarmedShadows>> {
         let pipelines = self.pipelines.as_ref()?;
         let missing: Vec<PositionFormat> = PositionFormat::ALL
             .into_iter()
             .filter(|format| formats.contains(format) && pipelines.casters[format_index(*format)].is_none())
             .collect();
-        if missing.is_empty() {
+        let face = clouds && !self.builder.clouds && self.settings.is_some_and(|settings| settings.clouds);
+        if missing.is_empty() && !face {
             return None;
         }
-        let (builder, device) = (self.builder.clone(), device.clone());
+        let (mut builder, device) = (self.builder.clone(), device.clone());
+        builder.clouds |= face;
         Some(Box::new(move |sources, _| {
             let module = shaders::module(&device, Program::Shadows, sources);
-            missing
+            let casters = missing
                 .into_iter()
                 .map(|format| (format, builder.build_caster(&device, &module, format)))
-                .collect()
+                .collect();
+            WarmedShadows { casters, face: face.then(|| builder.build_face(&device, &module)) }
         }))
     }
 
-    /// Takes in casters a warm-up built, where none is built yet.
-    pub(crate) fn adopt_casters(&mut self, casters: Vec<(PositionFormat, wgpu::RenderPipeline)>) {
+    /// Takes in what a warm-up built: casters where none is built yet, and a face pass casting the storm deck's
+    /// shadow, which it casts from then on ([`Self::cast_clouds`] then builds nothing).
+    pub(crate) fn adopt(&mut self, warmed: WarmedShadows) {
         if let Some(pipelines) = &mut self.pipelines {
-            for (format, caster) in casters {
+            for (format, caster) in warmed.casters {
                 pipelines.casters[format_index(format)].get_or_insert(caster);
+            }
+            if let Some(face) = warmed.face
+                && !self.builder.clouds
+            {
+                pipelines.face = face;
+                self.builder.clouds = true;
             }
         }
     }
@@ -1186,10 +1272,12 @@ impl Shadows {
     }
 
     /// Group 0's shadow bindings for the scene passes: the uniforms, the cascades, the atlas and
-    /// the comparison sampler (bindings 4 to 7).
-    pub(crate) fn frame_entries(&self) -> [wgpu::BindGroupEntry<'_>; 4] {
+    /// the comparison sampler (bindings 4 to 7). An inset's (`inset`) bind the uniforms without the storm
+    /// deck's shadow (M6 V12), on a tier that casts it; on one that doesn't, the frame's, which never hold it.
+    pub(crate) fn frame_entries(&self, inset: bool) -> [wgpu::BindGroupEntry<'_>; 4] {
+        let uniforms = if inset && self.casts_on_tier() { &self.inset_uniforms } else { &self.uniforms };
         [
-            wgpu::BindGroupEntry { binding: 4, resource: self.uniforms.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 4, resource: uniforms.as_entire_binding() },
             wgpu::BindGroupEntry {
                 binding: 5,
                 resource: wgpu::BindingResource::TextureView(&self.textures.cascades),
@@ -1368,6 +1456,45 @@ impl Shadows {
         &self.plan.received
     }
 
+    /// Whether the tier casts the storm deck's shadow (M6 V12, [`ShadowSettings::clouds`]): only then do the
+    /// insets bind uniforms of their own, without it.
+    fn casts_on_tier(&self) -> bool {
+        self.settings.is_some_and(|settings| settings.clouds)
+    }
+
+    /// Whether the face pass casts the storm deck's shadow (M6 V12): from the first load that declared a deck, or
+    /// the first frame with one, on a tier that casts it (`Pipelines::casts_clouds`).
+    pub(crate) fn casts_clouds(&self) -> bool {
+        self.builder.clouds
+    }
+
+    /// The face pass casts the storm deck's shadow from now on, where the tier casts it: its pipeline is built
+    /// again with `CLOUD_SHADOWS` on. Returns the pipelines built: none on a tier without it, or once it casts.
+    pub(crate) fn cast_clouds(&mut self, device: &wgpu::Device, sources: &ShaderSources) -> u32 {
+        if self.builder.clouds || !self.settings.is_some_and(|settings| settings.clouds) {
+            return 0;
+        }
+        self.builder.clouds = true;
+        let Some(pipelines) = &mut self.pipelines else { return 0 };
+        let module = shaders::module(device, Program::Shadows, sources);
+        pipelines.face = self.builder.build_face(device, &module);
+        1
+    }
+
+    /// Lays the storm deck's shadow over the frame planned (M6 V12, the [`clouds`] module): `storm`'s deck,
+    /// its noise drifted `drift` tiles as the sky draws it ([`Sky::deck_drift`](crate::sky::Sky::deck_drift)),
+    /// along the frame's exact sun `toward` (else the plan's key light).
+    /// Nothing while shadows are off; none on a tier without cloud shadows, before the receivers cast them
+    /// ([`Self::cast_clouds`]) or in a frame without a deck, and counted only in a frame with a view.
+    pub(crate) fn cover(&mut self, storm: &crate::StormSky, drift: [f32; 2], toward: Vec3) {
+        let Some(settings) = self.settings else { return };
+        let latched = Vec3::from_slice(&self.plan.uniforms.light_z[..3]);
+        let light = toward.try_normalize().unwrap_or(latched);
+        let clouds = clouds::uniform(storm, drift, light, settings.clouds && self.builder.clouds);
+        self.plan.uniforms.clouds = clouds;
+        self.plan.stats.clouds = self.plan.active && clouds[3] > 0.0;
+    }
+
     /// Counters from the last frame with a view.
     pub(crate) fn stats(&self) -> ShadowStats {
         self.plan.stats
@@ -1401,6 +1528,10 @@ impl Shadows {
             return;
         }
         buffer::stage(belt, encoder, &self.uniforms, 0, bytemuck::bytes_of(&self.plan.uniforms));
+        if self.casts_on_tier() {
+            let inset = ShadowUniforms { clouds: [0.0; 4], ..self.plan.uniforms };
+            buffer::stage(belt, encoder, &self.inset_uniforms, 0, bytemuck::bytes_of(&inset));
+        }
         let cascades = self.plan.drawn.iter().enumerate().filter_map(|(index, fit)| Some((index, (*fit)?)));
         let maps = self.plan.maps.iter().enumerate().map(|(index, fit)| (MAX_CASCADES + index, *fit));
         for spot in self.plan.spots.iter().filter(|spot| spot.redraw) {
@@ -1904,6 +2035,18 @@ fn face_layouts(device: &wgpu::Device) -> [wgpu::BindGroupLayout; 2] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The receivers' constants hold `CLOUD_SHADOWS` off until a load may storm (M6 V12 r4), and turn it on then
+    /// only on a tier that casts it: a load that can't storm builds every receiver as before cloud shadows.
+    #[test]
+    fn cloud_shadows_wait_for_a_load_that_may_storm() {
+        let casting = ShadowSettings { clouds: true, ..ShadowSettings::default() };
+        let off = (override_constant::CLOUDS, 0.0);
+        assert_eq!(casting.constants()[3], off, "before a load declares a deck");
+        assert_eq!(casting.casting_clouds(true)[3], (override_constant::CLOUDS, 1.0));
+        assert_eq!(ShadowSettings::default().casting_clouds(true)[3], off, "a tier without them");
+        assert_eq!(casting.casting_clouds(true)[..3], casting.constants()[..3], "the rest as they were");
+    }
 
     /// What each size of map asks of each device's limit, at the sizes on either side of it.
     #[test]

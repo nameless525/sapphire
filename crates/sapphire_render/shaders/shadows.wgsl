@@ -53,11 +53,13 @@ fn cs_face_shadow(@builtin(global_invocation_id) id: vec3<u32>) {
         let y = shadows.light_y.xyz * probe.w;
         let z = l * probe.w;
         let center = probe.xyz;
-        var sum = cascade_visibility(center, l);
-        sum += cascade_visibility(center + x, l) + cascade_visibility(center - x, l);
-        sum += cascade_visibility(center + y, l) + cascade_visibility(center - y, l);
-        sum += cascade_visibility(center + z, l) + cascade_visibility(center - z, l);
-        visibility = sum / 7.0;
+        var sum = cascades_cast(center, l);
+        sum += cascades_cast(center + x, l) + cascades_cast(center - x, l);
+        sum += cascades_cast(center + y, l) + cascades_cast(center - y, l);
+        sum += cascades_cast(center + z, l) + cascades_cast(center - z, l);
+        // The storm deck's shadow (M6 V12) once, at the head's center: its shapes are hundreds of
+        // meters across.
+        visibility = sum / 7.0 * cloud_shadow(center);
     }
     character_entries[entry].shadow.visibility = vec4<f32>(visibility, 0.0, 0.0, 0.0);
 }

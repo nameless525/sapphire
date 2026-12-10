@@ -2183,7 +2183,8 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
                     cascades,
                     characters,
                     capsules,
-                    spots
+                    spots,
+                    clouds
                 }),
             ),
             ("SpotShadow", offsets!(GpuSpotShadow { clip_from_world, tile, lens })),
@@ -2448,6 +2449,8 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
                 shadows::SHADOWS,
                 shadows::TENT,
                 shadows::SPOTS,
+                // The cloud shadows' (M6 V12), after the receivers' functions.
+                shadows::CLOUDS,
                 // `ambient.wgsl`'s: the lookup through the cell classes and its counter (M6 E3).
                 ambient::CELL_CLASSES,
                 ambient::MEASURE_PATHS,
@@ -2597,6 +2600,8 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
                 shadows::SHADOWS,
                 shadows::TENT,
                 shadows::SPOTS,
+                // The cloud shadows' (M6 V12), after the receivers' functions.
+                shadows::CLOUDS,
                 // `ambient.wgsl`'s: the lookup through the cell classes and its counter (M6 E3).
                 crate::ambient::override_constant::CELL_CLASSES,
                 crate::ambient::override_constant::MEASURE_PATHS,
@@ -3369,9 +3374,9 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
             CAPSULE_ENTRIES, FACE_WORKGROUP, MAX_CAPSULES, MAX_CASCADES, MAX_CHARACTER_MAPS,
             MAX_SPOT_SHADOWS, ShadowUniforms, override_constant,
         };
-        // 3,040 bytes before M6 P1's tail, 3,296 with it: far under the 16 KiB uniform binding the
-        // phones' limits allow.
-        assert_eq!(size_of::<ShadowUniforms>(), 3296);
+        // 3,040 bytes before M6 P1's tail, 3,296 with it and 3,312 with M6 V12's clouds: far under the
+        // 16 KiB uniform binding the phones' limits allow.
+        assert_eq!(size_of::<ShadowUniforms>(), 3312);
         let character = validate(Program::AnimeCharacter);
         let shadows = validate(Program::Shadows);
         for module in [&character, &shadows] {
@@ -3381,7 +3386,13 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
             assert_eq!(wgsl_u32(module, "SHADOW_CAPSULE_ENTRIES") as usize, CAPSULE_ENTRIES);
             assert_eq!(wgsl_u32(module, "CAPSULE_BIN_WORDS") as usize, crate::lights::capsule_bins::WORDS);
             assert_eq!(wgsl_u32(module, "MAX_SPOT_SHADOWS") as usize, MAX_SPOT_SHADOWS);
-            for constant in [override_constant::SHADOWS, override_constant::TENT, override_constant::SPOTS] {
+            let constants = [
+                override_constant::SHADOWS,
+                override_constant::TENT,
+                override_constant::SPOTS,
+                override_constant::CLOUDS,
+            ];
+            for constant in constants {
                 assert!(
                     module.overrides.iter().any(|(_, o)| o.name.as_deref() == Some(constant)),
                     "{constant}"
@@ -3396,11 +3407,32 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
         .validate(&shadows)
         .expect("validated above");
         let on: naga::back::PipelineConstants =
-            [(override_constant::SHADOWS.to_owned(), 1.0)].into_iter().collect();
+            [(override_constant::SHADOWS.to_owned(), 1.0), (override_constant::CLOUDS.to_owned(), 1.0)]
+                .into_iter()
+                .collect();
         for entry_point in &shadows.entry_points {
             let stage = Some((entry_point.stage, entry_point.name.as_str()));
             naga::back::pipeline_constants::process_overrides(&shadows, &info, stage, &on)
                 .unwrap_or_else(|error| panic!("shadows.wgsl {}: {error}", entry_point.name));
+        }
+    }
+
+    /// The cloud shadows' numbers (M6 V12) as `frame.wgsl` and the `shadows::clouds` module both state them,
+    /// and the deck's tile as the sky's noise is made: the GPU twin test holds the arithmetic.
+    #[test]
+    fn wgsl_cloud_shadows_match_rust() {
+        use crate::shadows::clouds;
+        let module = validate(Program::Environment);
+        assert_eq!(wgsl_u32(&module, "CLOUD_SEED"), clouds::SEED);
+        for (name, value) in [
+            ("CLOUD_TILES_PER_METER", crate::sky::storm::TILES_PER_METRE),
+            ("CLOUD_STRETCH", clouds::STRETCH),
+            ("CLOUD_SOFTNESS", clouds::SOFTNESS),
+            ("CLOUD_THIN", clouds::THIN),
+            ("CLOUD_LEAST_HEIGHT", clouds::LEAST_HEIGHT),
+            ("CLOUD_LIFT", clouds::LIFT),
+        ] {
+            assert_eq!(wgsl_f32(&module, name), value, "{name}");
         }
     }
 

@@ -2455,6 +2455,9 @@ pub(crate) struct MeshWarm {
     pub cover_surfaces: bool,
     /// The fog volumes' constants a zone's volumes set, if it has them (M6 V2).
     pub fog_volumes: Option<Vec<(&'static str, f64)>>,
+    /// The receivers cast the storm deck's shadow, kept from then on: its frames may storm on a tier that casts
+    /// it (M6 V12, [`Pipelines::casts_clouds`]).
+    pub clouds: bool,
 }
 
 /// What a renderer's mesh pipelines have built, as pieces per [`PositionFormat::ALL`] entry
@@ -2570,10 +2573,13 @@ struct PipelineTarget {
     /// its group 3, for the alpha test.
     foliage_caster_layout: Option<wgpu::PipelineLayout>,
     builds: PipelineBuilds,
-    /// The receivers' shadow constants (`frame.wgsl`'s `SHADOWS` and `SHADOW_TENT`), which every
-    /// surface and outline takes with its permutation's; none with shadows off, which keeps the
-    /// shaders as they were without them.
-    shadows: Option<[(&'static str, f64); 3]>,
+    /// The receivers' shadow constants (`frame.wgsl`'s `SHADOWS`, `SHADOW_TENT`, `SPOT_SHADOWS` and
+    /// `CLOUD_SHADOWS`), which every surface and outline takes with its permutation's; none with
+    /// shadows off, which keeps the shaders as they were without them. `CLOUD_SHADOWS` is off until a load
+    /// declares a deck ([`Pipelines::casts_clouds`]).
+    shadows: Option<shadow::ReceiverConstants>,
+    /// The tier casts the storm deck's shadow (M6 V12, `ShadowSettings::clouds`), once a load declares a deck.
+    clouds: bool,
     /// Fog cards fade against the scene prepass's depth (`fog::FogCards`).
     card_depth_fade: bool,
     /// The scene prepass has a velocity target (`RenderSettings::writes_velocity`).
@@ -3327,6 +3333,7 @@ impl Pipelines {
             foliage_caster_layout,
             builds: builds.clone(),
             shadows: shadows.map(ShadowSettings::constants),
+            clouds: shadows.is_some_and(|shadows| shadows.clouds),
             card_depth_fade,
             velocity,
             ambient,
@@ -3393,7 +3400,7 @@ impl Pipelines {
         let (mut pipelines, device) = (self.clone(), device.clone());
         Some(Box::new(move |_, cancel| {
             // Both at once, so a surface that takes both is built once.
-            pipelines.set_look_constants(&device, warm.ambient, warm.fog_volumes, on);
+            pipelines.set_look_constants(&device, warm.ambient, warm.fog_volumes, warm.clouds, on);
             let kept = SurfaceWeather { wet: warm.wet_surfaces, covered: warm.cover_surfaces };
             if kept != SurfaceWeather::default() {
                 pipelines.keep_weathers(&device, kept, on);
@@ -3424,6 +3431,7 @@ impl Pipelines {
             || (warm.scene_prepass && !self.scene_prepass)
             || (warm.wet_surfaces && !self.other_weather.kept.wet)
             || (warm.cover_surfaces && !self.other_weather.kept.covered)
+            || (warm.clouds && self.lacks_clouds())
         {
             return true;
         }
@@ -3858,7 +3866,7 @@ impl Pipelines {
         device: &wgpu::Device,
         constants: Vec<(&'static str, f64)>,
     ) -> u32 {
-        self.set_look_constants(device, Some(constants), None, BuildOn::ThisThread)
+        self.set_look_constants(device, Some(constants), None, false, BuildOn::ThisThread)
     }
 
     /// Sets the fog volumes' constants (M6 V2: the first frame with volumes, or a load that declared them) and
@@ -3871,24 +3879,27 @@ impl Pipelines {
         constants: Vec<(&'static str, f64)>,
         on: BuildOn,
     ) -> u32 {
-        self.set_look_constants(device, None, Some(constants), on)
+        self.set_look_constants(device, None, Some(constants), false, on)
     }
 
-    /// Sets the ambient constants and the fog volumes' (each where given) and builds every pipeline built so far
-    /// that takes one that changed again, once, where `on` says ([`Self::set_ambient_constants`] and
-    /// [`Self::set_fog_volume_constants`] say which): a load that brings a probe grid and fog volumes together
-    /// builds each surface once, not once for each. Returns the pipelines built: none if neither changed.
+    /// Sets the ambient constants and the fog volumes' (each where given), and where `clouds` makes the receivers
+    /// cast the storm deck's shadow ([`Self::casts_clouds`]), and builds every pipeline built so far that takes one
+    /// that changed again, once, where `on` says ([`Self::set_ambient_constants`] and
+    /// [`Self::set_fog_volume_constants`] say which): a load that brings a probe grid, fog volumes and a storm
+    /// together builds each surface once, not once for each. Returns the pipelines built: none if none changed.
     pub(crate) fn set_look_constants(
         &mut self,
         device: &wgpu::Device,
         ambient: Option<Vec<(&'static str, f64)>>,
         fog_volumes: Option<Vec<(&'static str, f64)>>,
+        clouds: bool,
         on: BuildOn,
     ) -> u32 {
         let ambient = ambient.filter(|constants| *constants != self.target.ambient);
         let fog_volumes = fog_volumes.filter(|constants| *constants != self.target.fog_volumes);
+        let clouded = clouds && self.lacks_clouds();
         let (lit, fogged) = (ambient.is_some(), fog_volumes.is_some());
-        if !lit && !fogged {
+        if !lit && !fogged && !clouded {
             return 0;
         }
         if let Some(constants) = ambient {
@@ -3898,12 +3909,18 @@ impl Pipelines {
         if let Some(constants) = fog_volumes {
             self.target.fog_volumes = constants;
         }
+        if clouded {
+            self.cast_clouds_from_now();
+        }
         self.generation += 1;
+        // Every main-pass receiver takes the receivers' shadow constants, as every fogged one takes the volumes'.
         let takes = |piece: &Piece| match *piece {
             Piece::Surface(variant) | Piece::EqualSurface(variant) => {
-                fogged || (lit && matches!(variant.shading, Shading::Environment | Shading::Foliage))
+                fogged
+                    || clouded
+                    || (lit && matches!(variant.shading, Shading::Environment | Shading::Foliage))
             }
-            Piece::Outline(_) | Piece::EqualOutline(_) | Piece::ThroughHair(_) => fogged,
+            Piece::Outline(_) | Piece::EqualOutline(_) | Piece::ThroughHair(_) => fogged || clouded,
             _ => false,
         };
         let mut built = 0;
@@ -3925,6 +3942,37 @@ impl Pipelines {
         // others go, to be built when the weather next changes.
         self.other_weather.twins.clear();
         built + self.build_twins(device, on)
+    }
+
+    /// The receivers cast the storm deck's shadow (M6 V12, `shadows::clouds`): built with `CLOUD_SHADOWS` on, from
+    /// the first load that declared a deck (`PipelineInventory::storm_sky`) or the first frame with one, on a tier
+    /// that casts it, and kept from then on, so moving between loads doesn't build the receivers again. Until then
+    /// they are built as on a tier without it, so a load whose weather can't storm is exact by construction until then.
+    pub(crate) fn casts_clouds(&self) -> bool {
+        self.target
+            .shadows
+            .is_some_and(|constants| constants.contains(&(shadow::override_constant::CLOUDS, 1.0)))
+    }
+
+    /// Whether the receivers could cast the storm deck's shadow on this tier but don't yet.
+    fn lacks_clouds(&self) -> bool {
+        self.target.clouds && !self.casts_clouds()
+    }
+
+    /// The receivers' constants from now on cast the deck's shadow, where the tier casts it; nothing is built.
+    /// What a copy building past the mesh families (terrain's, off the frame's thread) takes.
+    pub(crate) fn cast_clouds_from_now(&mut self) {
+        if !self.target.clouds {
+            return;
+        }
+        if let Some(constants) = &mut self.target.shadows {
+            for (name, value) in constants.iter_mut() {
+                if *name == shadow::override_constant::CLOUDS {
+                    *value = 1.0;
+                }
+            }
+            self.field_generation += 1;
+        }
     }
 
     /// The fog volumes' constants the fogged pipelines take ([`Self::set_fog_volume_constants`]), which terrain's
@@ -4085,15 +4133,21 @@ impl Pipelines {
     }
 
     /// A copy to build the foliage field's pipelines from off the frame's thread (M6 G2b): with `ambient`,
-    /// if given, as its ambient constants, and the field's generation [`Self::set_ambient_constants`] would
-    /// give, building nothing else again.
-    pub(crate) fn for_field(&self, ambient: Option<&[(&'static str, f64)]>) -> Self {
+    /// if given, as its ambient constants, casting the storm deck's shadow where `clouds` (M6 V12), and the
+    /// field's generation [`Self::set_look_constants`] would give, building nothing else again.
+    pub(crate) fn for_field(&self, ambient: Option<&[(&'static str, f64)]>, clouds: bool) -> Self {
         let mut copy = self.clone();
+        let mut changed = false;
         if let Some(constants) = ambient.filter(|&constants| constants != copy.target.ambient) {
             copy.target.ambient = constants.to_vec();
-            copy.generation += 1;
             copy.field_generation += 1;
+            changed = true;
         }
+        if clouds && copy.lacks_clouds() {
+            copy.cast_clouds_from_now();
+            changed = true;
+        }
+        copy.generation += u32::from(changed);
         copy
     }
 

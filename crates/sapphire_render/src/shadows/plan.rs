@@ -1347,6 +1347,7 @@ mod tests {
         spots: 4,
         cache: CascadeCache::Turns,
         light_latch: LightLatch::OFF,
+        clouds: false,
     };
 
     /// A static unit cube (mesh 0) and a deformable one (mesh 1).

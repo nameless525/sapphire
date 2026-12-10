@@ -37,6 +37,7 @@ use sapphire_render::{
 };
 use sapphire_rhi::{GpuContext, GpuContextDesc, GpuInstance, GpuInstanceDesc, TransientDesc, wgpu};
 
+mod clouds;
 mod kept;
 mod spots;
 
@@ -330,6 +331,10 @@ struct Harness {
     next_id: u64,
     /// The next frame is a camera cut.
     cut: bool,
+    /// Copied into every packet (M6 V12's cloud shadows): no storm by default.
+    storm: sapphire_render::StormSky,
+    /// Every packet's presentation time, in seconds.
+    time: f64,
 }
 
 /// How a prepared frame is lost before its passes run (M1 review RA-001).
@@ -378,6 +383,8 @@ impl Harness {
             poses: Vec::new(),
             next_id: 0,
             cut: false,
+            storm: sapphire_render::StormSky::default(),
+            time: 0.0,
         }
     }
 
@@ -463,6 +470,8 @@ impl Harness {
         packet.ambient.intensity = 0.0;
         packet.shadow_tint = self.shadow_tint;
         packet.post = passthrough();
+        packet.storm = self.storm;
+        packet.time_seconds = self.time;
         packet.characters.extend_from_slice(&self.characters);
         packet.lights.extend_from_slice(&self.lights);
         packet.instances.changed.append(&mut self.added);

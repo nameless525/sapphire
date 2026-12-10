@@ -67,7 +67,7 @@ pub const MAX_LIGHTNING: f32 = 60.0;
 pub const MAX_RISE: f32 = 86_400.0;
 /// The most a state may thicken the fog volumes.
 pub const MAX_FOG_DENSITY: f32 = 16.0;
-/// The lowest and highest a storm deck's base may hang over the camera, in metres.
+/// The lowest and highest a storm deck's base may hang over the world's origin (y = 0), in metres.
 pub const DECK_BASE: (f32, f32) = (100.0, 5_000.0);
 /// The most a storm deck's drift may be, times the wind's strength.
 pub const MAX_DECK_DRIFT: f32 = 8.0;
@@ -382,7 +382,7 @@ impl From<WeatherEnvironmentKey> for WeatherEnvironment {
 pub struct SkyKey {
     /// 0 to 1: how much of the sky it covers.
     pub cover: f32,
-    /// Metres over the camera, [`DECK_BASE`]'s range.
+    /// Metres over the world's origin (y = 0), [`DECK_BASE`]'s range.
     pub base: f32,
     /// 0 to 1: how dark its thick parts are.
     pub darkness: f32,

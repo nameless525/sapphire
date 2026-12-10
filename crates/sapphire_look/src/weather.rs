@@ -461,7 +461,9 @@ impl Default for WeatherEnvironment {
 pub struct StormDeck {
     /// How much of the sky the deck covers, 0 (none: nothing draws) to 1 (a lid from horizon to horizon).
     pub cover: f32,
-    /// How high its base hangs over the camera, in metres: the lower, the larger and faster its shapes.
+    /// How high its base hangs over the world's origin (y = 0), in metres: the lower, the larger and faster
+    /// its shapes. The sky paints it that far over the camera less the camera's height (M6 V12), where its
+    /// cloud shadows cast it.
     pub base: f32,
     /// How dark its thick parts are, 0 (the clouds' shade tone) to 1 (black).
     pub darkness: f32,

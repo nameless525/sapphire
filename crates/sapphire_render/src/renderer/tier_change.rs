@@ -54,6 +54,8 @@ struct Held {
     ice: bool,
     /// The fogged pipelines take the fog volumes' constants (M6 V2): the next tier's take its own.
     fog_volumes: bool,
+    /// A storm deck was declared or drawn (M6 V12): the next tier's receivers cast its shadow, if it casts them.
+    clouds: bool,
     /// The shader sources' generation ([`RenderStats::shader_rebuilds`](super::RenderStats)).
     shader_rebuilds: u32,
     /// The position formats the foliage field has its pipelines for (M6 G2b).
@@ -138,6 +140,7 @@ impl Renderer {
             pipeline_builds: self.pipeline_builds.clone(),
             shaders: self.shaders.clone(),
             edited_shaders: false,
+            clouds: held.clouds,
         };
         let (sender, receiver) = mpsc::channel();
         let (gpu, format, task_settings, task_held) =
@@ -200,6 +203,7 @@ impl Renderer {
             terrain: self.terrain.is_some(),
             ice: self.ice_built.is_some(),
             fog_volumes: self.pipelines.fog_volumes(),
+            clouds: self.sky.storm_ready(),
             shader_rebuilds: self.stats.shader_rebuilds,
             field: self.field.built_formats(&self.pipelines),
             field_impostor: self.field.impostor_built(),
@@ -292,6 +296,10 @@ fn build(
     // built once, with them.
     if held.fog_volumes {
         next.draw_fog_volumes(on);
+    }
+    // And the storm deck's shadow's (M6 V12), so every receiver is built once, casting it.
+    if held.clouds {
+        next.cast_clouds(on);
     }
     next.pipelines.build_shape(&next.device, &held.mesh, on);
     for format in held.mesh.formats() {

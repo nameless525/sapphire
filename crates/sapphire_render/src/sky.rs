@@ -37,7 +37,9 @@
 //!    of cloud painted in three bands by its thickness, lit by the key light from above and by the
 //!    brightest flash from within over where it fell, thinning away over a lighter band at the
 //!    horizon. A painted layer of the dome on a plane over the camera, like the cirrus, from a
-//!    small tiling noise ([`storm::noise`]) the sky makes the first time a storm is declared.
+//!    small tiling noise ([`storm::noise`]) the sky makes the first time a storm is declared. The
+//!    deck's shadow on the world (M6 V12) is the shadows' (`shadows::clouds`): the same noise's body
+//!    computed in the receivers, drifting by [`Sky::deck_drift`].
 //! 8. **The optics** (M6 V11, the [`optics`] module), while the frame carries any
 //!    ([`FramePacket::sky_optics`], the day's moon phase): the aurora's curtains toward +Z
 //!    over the stars, a halo 22° about the sun or the moon, a rainbow at 42° and 51° about the antisolar
@@ -140,8 +142,6 @@
 //! # Later milestones
 //!
 //! - **Sparkle shapes** for the brightest stars.
-//! - **Cloud shadows** on the world from the storm deck's cover (M6 V12): the same noise and drift
-//!   on the deck's plane, read where the sun's ray through a point meets it.
 //! - **A sky filling the view** within 0.3 ms at 1080p. Above the horizon every layer is
 //!   arithmetic on every pixel: on an M5 at night, about 0.2 ms of full-screen shading for the
 //!   stars and the Milky Way, 0.15 ms for the two cloud layers and 0.07 ms for the fog. The
@@ -404,6 +404,8 @@ struct PreparedSky {
     uniforms: SkyUniforms,
     material: MaterialHandle,
     layers: Layers,
+    /// The storm deck's drift without the camera's place, in tiles, which the cloud shadows read (M6 V12).
+    deck: [f32; 2],
 }
 
 /// What a sky material can draw beyond the plainest sky, which decides the variants its frames
@@ -1091,6 +1093,12 @@ impl Sky {
         self.ready
     }
 
+    /// The storm's variants are built: a load declared a deck, or a frame drew one (M6 V12: what a tier change
+    /// tells the next renderer's receivers by, to cast its shadow).
+    pub(crate) fn storm_ready(&self) -> bool {
+        self.ready & STORM_READY != 0
+    }
+
     /// Builds every variant `ready` (another sky's [`Self::ready`]) says its materials and the storm can draw,
     /// where `on` says.
     pub(crate) fn build_ready(&mut self, ready: u8, on: BuildOn) {
@@ -1171,7 +1179,12 @@ impl Sky {
         let first = if storm { STORM_READY } else { 0 } | if optics { OPTICS_READY } else { 0 };
         self.build_for(features.bit() | first, on);
         let drift = self.deck_drift.advance(packet.time_seconds, packet.storm.drift, storm);
-        uniforms.storm_drift[..2].copy_from_slice(&drift);
+        let camera = packet.main_view().map_or(Vec3::ZERO, |view| view.camera.position);
+        uniforms.storm_drift[..2].copy_from_slice(&anchored(drift, camera));
+        // The deck's base is the world's (M6 V12 r2): painted that far over the camera less its height.
+        if storm {
+            uniforms.storm[2] = storm::over_camera(uniforms.storm[2], camera.y);
+        }
         let layers = Layers::of(&uniforms, features);
         self.stats.stars = uniforms.stars[0] > 0.0;
         self.stats.nebula = layers.nebula;
@@ -1185,7 +1198,7 @@ impl Sky {
         self.stats.halo = uniforms.halo[3] > 0.0;
         self.stats.aurora = uniforms.aurora[0] > 0.0;
         self.stats.moon_phase = uniforms.moon_phase[3] > 0.0;
-        self.prepared = Some(PreparedSky { uniforms, material, layers });
+        self.prepared = Some(PreparedSky { uniforms, material, layers, deck: drift });
     }
 
     /// The prepared frame's uniforms, the main pass's draw, and the cube faces this frame
@@ -1227,6 +1240,12 @@ impl Sky {
         let (schedule, cube_faces, last_face) = self.cube.before;
         self.cube.schedule.restore(schedule);
         (self.stats.cube_faces, self.stats.last_face) = (cube_faces, last_face);
+    }
+
+    /// The storm deck's drift as the prepared frame draws it, in noise tiles (0 to 1), for the cloud
+    /// shadows under it (M6 V12, `shadows::clouds`): none before the first `prepare`.
+    pub(crate) fn deck_drift(&self) -> [f32; 2] {
+        self.prepared.as_ref().map_or([0.0; 2], |prepared| prepared.deck)
     }
 
     /// The sun's disc as the prepared frame draws it, for post's lens flare: `None` before the
@@ -1465,6 +1484,17 @@ impl SkyUniforms {
 
 #[cfg(test)]
 mod gpu_tests;
+
+/// The storm deck's noise anchored to the world (M6 V12 r2): its drift `drift` (tiles) plus where a camera at
+/// `camera` stands over the noise, folded in f64 so a far camera keeps its fraction. The sky paints its deck
+/// about the camera, so this lays the painted noise where the cloud shadows cast it.
+pub(crate) fn anchored(drift: [f32; 2], camera: Vec3) -> [f32; 2] {
+    let tiles = f64::from(storm::TILES_PER_METRE);
+    let fold = |drift: f32, metres: f32| {
+        ((f64::from(drift) + f64::from(metres) * tiles).rem_euclid(1.0) as f32) % 1.0
+    };
+    [fold(drift[0], camera.x), fold(drift[1], camera.z)]
+}
 
 #[cfg(test)]
 mod tests {

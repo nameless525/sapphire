@@ -53,7 +53,6 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, mpsc};
 
-use sapphire_assets::mesh::PositionFormat;
 use sapphire_rhi::wgpu;
 
 use crate::LOG_TARGET;
@@ -67,6 +66,7 @@ use crate::post::WarmedPost;
 use crate::precipitation::PrecipitationDraw;
 use crate::shader_builds::{Cancel, Step, scope_error};
 use crate::shaders::ShaderSources;
+use crate::shadows::WarmedShadows;
 use crate::skinning::SkinningPass;
 use crate::sky::SkyPipelines;
 use crate::ui::WarmedUi;
@@ -134,7 +134,7 @@ pub struct WarmUpStats {
 #[derive(Default)]
 pub(crate) struct Warmed {
     pub mesh: Option<Pipelines>,
-    pub shadows: Option<Vec<(PositionFormat, wgpu::RenderPipeline)>>,
+    pub shadows: Option<WarmedShadows>,
     pub ambient: Option<AmbientPipelines>,
     pub skinning: Option<SkinningPass>,
     pub post: Option<WarmedPost>,
@@ -154,22 +154,23 @@ pub(crate) struct Warmed {
 /// generation, the ambient constants and the fog volumes' (M6 V2).
 pub(crate) type WarmedTerrain = (crate::pipelines::TerrainPipelines, TerrainStamp);
 
-/// What terrain's pipelines were built from: the shader sources' generation and the mesh pipelines' ambient
-/// constants and fog volumes' constants (M6 V2).
-pub(crate) type TerrainStamp = (u32, Vec<(&'static str, f64)>, Vec<(&'static str, f64)>, bool);
+/// What terrain's pipelines were built from: the shader sources' generation, the mesh pipelines' ambient
+/// constants and fog volumes' constants (M6 V2), whether they hold the covered ones (M6 V5), and whether the
+/// receivers cast the storm deck's shadow (M6 V12).
+pub(crate) type TerrainStamp = (u32, Vec<(&'static str, f64)>, Vec<(&'static str, f64)>, bool, bool);
 
 /// The ice's pipelines as a warm-up built them (M6 V6), and what they were built from.
 pub(crate) type WarmedIce = (crate::ice_surfaces::IcePipelines, IceStamp);
 
 /// What the ice's pipelines were built from: the shader sources' generation, the mesh pipelines' ambient and fog
-/// volumes' constants, as terrain's, and whether the scene prepass's was (debug lines turn that pass on later on
-/// a tier that doesn't read it).
-pub(crate) type IceStamp = (u32, Vec<(&'static str, f64)>, Vec<(&'static str, f64)>, bool);
+/// volumes' constants, as terrain's, whether the scene prepass's was (debug lines turn that pass on later on a
+/// tier that doesn't read it), and whether the receivers cast the storm deck's shadow (M6 V12), as terrain's.
+pub(crate) type IceStamp = (u32, Vec<(&'static str, f64)>, Vec<(&'static str, f64)>, bool, bool);
 
 /// One owner's built pipelines, as a step returns them: boxed, as their sizes differ by a kilobyte.
 enum Part {
     Mesh(Box<Pipelines>),
-    Shadows(Vec<(PositionFormat, wgpu::RenderPipeline)>),
+    Shadows(WarmedShadows),
     Ambient(Box<AmbientPipelines>),
     Skinning(Box<SkinningPass>),
     Post(Box<WarmedPost>),
@@ -192,7 +193,7 @@ pub(crate) struct Job {
     /// The sources are edited: build one after another, inside this task's error scopes.
     pub edited: bool,
     pub mesh: Option<Step<Pipelines>>,
-    pub shadows: Option<Step<Vec<(PositionFormat, wgpu::RenderPipeline)>>>,
+    pub shadows: Option<Step<WarmedShadows>>,
     pub ambient: Option<Step<AmbientPipelines>>,
     pub skinning: Option<Step<SkinningPass>>,
     pub post: Option<Step<WarmedPost>>,

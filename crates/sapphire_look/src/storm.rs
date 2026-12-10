@@ -52,8 +52,8 @@ pub struct StormSky {
     pub deck: StormDeck,
     /// Its drift over the ground, metres a second along X and Z.
     pub drift: Vec2,
-    /// Toward the brightest flash under the deck, from the camera to the deck over where it fell (unit, or
-    /// zero with none).
+    /// Toward the brightest flash under the deck, from the camera to the deck over where it fell, its base
+    /// over the world's origin (unit, or zero with none).
     pub flash_toward: Vec3,
     /// That flash's weight, 0 to the lightning's peak (0.7): 0 with none.
     pub flash: f32,
@@ -92,7 +92,11 @@ impl StormSky {
                 continue;
             }
             if weight > self.flash {
-                let toward = Vec3::new(offset.x, self.deck.base.max(1.0), offset.z).normalize_or_zero();
+                // The deck's base is over the world's origin, so over the camera less its height (M6 V12),
+                // and at least 100 m over it as the sky paints it (render's `storm::over_camera`; the 100 m is
+                // its `BASE.0` and tod's `DECK_BASE.0`, which look can't reach).
+                let over = (self.deck.base - camera.y).max(100.0);
+                let toward = Vec3::new(offset.x, over, offset.z).normalize_or_zero();
                 (self.flash, self.flash_toward) = (weight, toward);
             }
             let bearing = azimuth(offset);
@@ -222,6 +226,13 @@ mod tests {
             toward.y > 0.0 && (toward.x * cos + toward.z * sin).abs() < 1e-3,
             "over the strike: {toward}"
         );
+        // Aimed at the deck's base over the world's origin, 650 m, so 645 m over the camera 900 m out (M6 V12).
+        let elevation = toward.y.atan2(Vec2::new(toward.x, toward.z).length());
+        assert!((elevation - 645.0f32.atan2(900.0)).abs() < 1e-4, "the aim's height: {elevation}");
+        // A camera within 100 m of the base sees the deck held 100 m over it, as the sky paints it.
+        let mut high = StormSky::new(storm(), 7, 12.5, Vec3::ZERO);
+        high.light(Vec3::new(0.0, 600.0, 0.0), [(Vec3::new(900.0, 0.0, 0.0), 0.5)].into_iter());
+        assert!((high.flash_toward.y.atan2(high.flash_toward.x) - 100.0f32.atan2(900.0)).abs() < 1e-4);
         assert!((sky.cells[1].glow - before[1].glow - 0.5).abs() < 1e-3, "the cell it fell under");
         let lit = sky.cells.iter().zip(&before).filter(|(now, was)| now.glow > was.glow).count();
         assert!(lit <= 2, "only the cells by the strikes' bearings: {:?}", sky.cells);

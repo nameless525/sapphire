@@ -581,6 +581,37 @@ impl WaterBuilder {
         fog_volumes.iter().all(|constant| self.constants.contains(constant))
     }
 
+    /// Itself casting the storm deck's shadow (M6 V12, `CLOUD_SHADOWS` on in the receivers' constants), if it
+    /// holds them and doesn't yet: `None` otherwise.
+    fn with_clouds(&self) -> Option<Self> {
+        let clouds = crate::shadows::override_constant::CLOUDS;
+        if !self.constants.contains(&(clouds, 0.0)) {
+            return None;
+        }
+        let mut builder = self.clone();
+        for constants in [&mut builder.constants, &mut builder.grid_constants] {
+            for (name, value) in constants.iter_mut() {
+                if *name == clouds {
+                    *value = 1.0;
+                }
+            }
+        }
+        Some(builder)
+    }
+
+    /// The builder a load expects: with `fog_volumes` where given and it lacks them, casting the deck's shadow
+    /// where `clouds` and it can; `None` if that's itself.
+    fn expecting(&self, fog_volumes: Option<&[(&'static str, f64)]>, clouds: bool) -> Option<Self> {
+        let fogged = fog_volumes
+            .filter(|constants| !self.takes(constants))
+            .map(|constants| self.with_fog_volumes(constants));
+        let base = fogged.as_ref().unwrap_or(self);
+        match clouds.then(|| base.with_clouds()).flatten() {
+            Some(clouded) => Some(clouded),
+            None => fogged,
+        }
+    }
+
     /// Itself with `fog_volumes` in its constants, the bodies' and the sea's grid's (M6 H1b), in place of any they
     /// held.
     fn with_fog_volumes(&self, fog_volumes: &[(&'static str, f64)]) -> Self {
@@ -676,7 +707,7 @@ pub(crate) struct WaterMaker<'a> {
     /// The renderer runs the scene prepass every frame (temporal AA's), whose depth the water may read.
     pub prepass: bool,
     /// The receivers' shadow constants, as every world surface takes them.
-    pub shadows: Option<[(&'static str, f64); 3]>,
+    pub shadows: Option<crate::shadows::ReceiverConstants>,
 }
 
 /// The water: its bodies, its pipelines once built, and the frame's draws.
@@ -869,13 +900,14 @@ impl Water {
         &self,
         parts: WaterParts,
         fog_volumes: Option<Vec<(&'static str, f64)>>,
+        clouds: bool,
         on: BuildOn,
     ) -> Option<Step<WaterPipelines>> {
-        let (builder, wanted) = match fog_volumes.filter(|constants| !self.builder.takes(constants)) {
-            Some(constants) => {
+        let (builder, wanted) = match self.builder.expecting(fog_volumes.as_deref(), clouds) {
+            Some(builder) => {
                 let held = self.pipelines.parts();
                 let wanted = WaterParts { bodies: held.bodies || parts.bodies, sea: held.sea || parts.sea };
-                (self.builder.with_fog_volumes(&constants), wanted)
+                (builder, wanted)
             }
             None => (self.builder.clone(), self.pipelines.missing(parts)),
         };
@@ -894,12 +926,13 @@ impl Water {
         &mut self,
         built: WaterPipelines,
         fog_volumes: Option<Vec<(&'static str, f64)>>,
+        clouds: bool,
         sources: &ShaderSources,
         on: BuildOn,
     ) {
-        match fog_volumes.filter(|constants| !self.builder.takes(constants)) {
-            Some(constants) => {
-                self.builder = self.builder.with_fog_volumes(&constants);
+        match self.builder.expecting(fog_volumes.as_deref(), clouds) {
+            Some(builder) => {
+                self.builder = builder;
                 let held = self.pipelines.parts();
                 let lacking = WaterParts {
                     bodies: held.bodies && built.bodies.is_none(),
@@ -927,6 +960,17 @@ impl Water {
             return;
         }
         self.builder = self.builder.with_fog_volumes(fog_volumes);
+        let parts = self.pipelines.parts();
+        if parts.any() {
+            self.pipelines = WaterPipelines::build(&self.builder, sources, on, parts);
+        }
+    }
+
+    /// Casts the storm deck's shadow (M6 V12: the first frame with a deck, or a load that declared one, on a tier
+    /// that casts it), and builds the pairs it holds again so where `on` says.
+    pub(crate) fn cast_clouds(&mut self, sources: &ShaderSources, on: BuildOn) {
+        let Some(builder) = self.builder.with_clouds() else { return };
+        self.builder = builder;
         let parts = self.pipelines.parts();
         if parts.any() {
             self.pipelines = WaterPipelines::build(&self.builder, sources, on, parts);

@@ -930,7 +930,13 @@ impl CharacterList {
                             .then_some(slot.material.slot)
                     };
                     match inset_ambient(packet, character.id) {
-                        Some(inset) => self.push(index, character, inset, None, &material),
+                        Some(inset) => {
+                            // And no head for the face pass (M6 V12): an inset stands where no shadow of the
+                            // world reaches, the storm deck's included, so its faces stay lit.
+                            let entry = self.push(index, character, inset, None, &material);
+                            self.entries[entry as usize].shadow.probe = [0.0; 4];
+                            entry
+                        }
                         None => self.push(index, character, ambient, probes, &material),
                     }
                 }
@@ -1382,6 +1388,26 @@ mod tests {
         for lighting in broken {
             assert!(!lighting.is_valid(), "{lighting:?}");
         }
+    }
+
+    /// An inset's character keeps no head for the face pass (M6 V12): it stands where no shadow of the world
+    /// reaches, the storm deck's included. The same character in the world keeps its head's probe.
+    #[test]
+    fn an_inset_character_has_no_head_for_the_face_pass() {
+        let mut slots = slots(0..2);
+        let mut world = packet(&[(1, 1.0)]);
+        world.characters[0].lighting.gi.head = Some(Vec3::new(0.0, 1.6, 0.0));
+        let probe = |list: &CharacterList, slots: &InstanceSlots| {
+            list.entries[slots.character(slots.slot(InstanceId(1)).expect("live")) as usize].shadow.probe
+        };
+        let mut list = CharacterList::default();
+        list.update(&world, (&mut slots, &[], &anime_family), false, None);
+        assert_eq!(probe(&list, &slots), [0.0, 1.6, 0.0, HEAD_PROBE_RADIUS], "the world's keeps its head");
+        let mut inset = world.clone();
+        let camera = inset.views[0].camera;
+        inset.push_inset(InsetView::new(1, camera, (64, 64), AmbientLight::default()), [InstanceId(1)]);
+        list.update(&inset, (&mut slots, &[], &anime_family), false, None);
+        assert_eq!(probe(&list, &slots), [0.0; 4], "an inset's has none");
     }
 
     #[test]

@@ -548,6 +548,7 @@ impl InsetTarget {
             FrameBindings {
                 uniforms: &frame_uniforms,
                 character_prepass: &character_prepass,
+                inset: true,
                 ..bindings.world
             },
         );
@@ -582,6 +583,7 @@ impl InsetTarget {
         let target = FrameBindings {
             uniforms: &self.frame_uniforms,
             character_prepass: &self.character_prepass,
+            inset: true,
             ..bindings.world
         };
         create_frame_bind_groups(bindings.device, bindings.layouts, target)

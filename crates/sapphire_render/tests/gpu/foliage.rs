@@ -251,6 +251,8 @@ struct Harness {
     next_id: u64,
     /// Copied into every packet (M6 G2d's spot and local lights).
     lights: Vec<LocalLight>,
+    /// Copied into every packet (M6 V12's cloud shadows): no storm by default.
+    storm: sapphire_render::StormSky,
 }
 
 impl Harness {
@@ -284,6 +286,7 @@ impl Harness {
             added: Vec::new(),
             next_id: 0,
             lights: Vec::new(),
+            storm: sapphire_render::StormSky::default(),
         }
     }
 
@@ -339,6 +342,7 @@ impl Harness {
         packet.sun = self.sun;
         packet.sky = self.sky;
         packet.fog = self.fog;
+        packet.storm = self.storm;
         packet.ambient = AmbientLight { sky: Vec3::ZERO, ground: Vec3::ZERO, intensity: 0.0 };
         packet.shadow_tint = self.shadow_tint;
         packet.post = passthrough();
@@ -1402,6 +1406,65 @@ fn a_field_the_inventory_declares_is_built_before_its_kinds_are_set() {
         on_frame[1], on_frame[0],
         "the field's step adopted, not dropped and built again on the thread"
     );
+}
+
+/// A load that may storm (M6 V12, `PipelineInventory::storm_sky`), declaring nothing else, after a field another
+/// load built and drew: its warm-up builds the field's pipelines it holds again casting the storm deck's shadow, with
+/// every other receiver, so the first deck builds nothing, as a first use or on the frame's thread, and the field
+/// keeps as many pipelines, drawing on.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_load_that_may_storm_after_a_field_builds_nothing_at_its_first_deck() {
+    use sapphire_assets::PipelineKey;
+    use sapphire_assets::material::{MaterialFamily, MaterialFlags};
+    use sapphire_render::{PipelineInventory, StormDeck, StormSky};
+    let key = PipelineKey {
+        family: MaterialFamily::Foliage,
+        flags: MaterialFlags::empty(),
+        format: PositionFormat::Float32,
+        reflection: false,
+    };
+    let shadows = ShadowSettings { clouds: true, ..ShadowSettings::default() };
+    let mut harness = Harness::new(RenderSettings { shadows: Some(shadows), ..RenderSettings::default() });
+    let field =
+        PipelineInventory { meshes: [key].into_iter().collect(), foliage_field: true, ..Default::default() };
+    harness.renderer.prewarm(&field);
+    harness.sun.direction = -Vec3::new(-1.0, 0.8, 0.3).normalize();
+    harness.camera =
+        CameraData::look_at(Vec3::new(0.0, 1.6, 3.2), Vec3::new(0.0, 0.4, 0.0), Vec3::Y, 0.9, 1.0, 0.05);
+    let plant = plant(&mut harness);
+    harness
+        .renderer
+        .set_field_kinds(&[FieldKind { mesh: plant, casts_shadows: true, ring_grass: false, impostor: None }])
+        .expect("kinds");
+    let roots = [Vec3::new(-0.6, 0.0, 0.0), Vec3::new(0.5, 0.0, -0.4)];
+    let plants: Vec<FieldInstance> =
+        roots.iter().map(|&root| FieldInstance::new(root, 0, 255, 0, 0)).collect();
+    let chunk = FieldChunk {
+        kind: 0,
+        roots_min: roots[0].min(roots[1]),
+        roots_max: roots[0].max(roots[1]),
+        instances: &plants,
+    };
+    harness.renderer.place_field_cell([0, 0], &[chunk]).expect("a cell");
+    harness.render();
+    harness.render();
+    let before = harness.renderer.stats();
+    assert!(before.foliage_field.chunks_drawn > 0 && before.foliage_field.pipelines > 0, "the field draws");
+    let storm_sky = PipelineInventory { storm_sky: true, ..PipelineInventory::default() };
+    assert!(harness.renderer.prewarm(&storm_sky) > 0, "the declaration builds the receivers");
+    harness.storm = StormSky {
+        deck: StormDeck { cover: 0.5, base: 650.0, darkness: 0.55, drift: 1.2 },
+        ..StormSky::default()
+    };
+    harness.render();
+    let after = harness.renderer.stats();
+    assert!(after.shadows.clouds, "the deck casts");
+    let (now, then) = (after.pipelines, before.pipelines);
+    assert_eq!(now.first_use_builds, then.first_use_builds, "no first use at the first deck");
+    assert_eq!(now.frame_thread_builds, then.frame_thread_builds, "nothing built on the frame's thread");
+    assert_eq!(after.foliage_field.pipelines, before.foliage_field.pipelines, "the field's, built again");
+    assert!(after.foliage_field.chunks_drawn > 0, "and drawn");
 }
 
 /// A tier change builds the field's pipelines inside its own build, for the formats the live field held (M6 G2b),

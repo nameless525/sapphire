@@ -1661,16 +1661,18 @@ impl FoliageField {
     }
 
     /// A warm-up's step for the field's pipelines in `formats` it lacks (M6 G2b), and its impostor pipeline
-    /// (M6 W16), off the frame's thread: built from `pipelines` with `ambient`, the constants the mesh pipelines
-    /// will have once the warm-up's own step is taken in, if they change. `None` if it has them all.
+    /// (M6 W16), off the frame's thread: built from `pipelines` with `ambient` and casting the storm deck's shadow
+    /// where `clouds` (M6 V12), the constants the mesh pipelines will have once the warm-up's own step is taken in,
+    /// if they change. `None` if it has them all.
     pub(crate) fn warm(
         &self,
         device: &wgpu::Device,
         pipelines: &Pipelines,
         ambient: Option<&[(&'static str, f64)]>,
+        clouds: bool,
         formats: &[PositionFormat],
     ) -> Option<Step<WarmedField>> {
-        let builder = pipelines.for_field(ambient);
+        let builder = pipelines.for_field(ambient, clouds);
         let held =
             if builder.field_generation() == self.gpu.generation { &self.gpu.pipelines[..] } else { &[] };
         let missing: Vec<(PositionFormat, FieldPiece)> = formats

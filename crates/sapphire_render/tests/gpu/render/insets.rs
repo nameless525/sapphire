@@ -1,16 +1,16 @@
 //! A held inset picture draws again once what drew it is replaced (M3 Z5c): a shader reload's
 //! pipelines, a material or mesh reloaded in place. Before, nothing moved a held picture but a
 //! change in the packet, so a showcase kept showing the old shader or content until it turned. An
-//! inset's soft backdrop (M5 L8) blurs only what isn't a character. And at 1.5× (M6 E2) the resolve is the box
-//! of each picture pixel's footprint.
+//! inset's soft backdrop (M5 L8) blurs only what isn't a character. At 1.5× (M6 E2) the resolve is the box
+//! of each picture pixel's footprint. And an inset takes no storm deck's shadow (M6 V12).
 
 use glam::Vec2;
 use sapphire_assets::material::Material;
 use sapphire_assets::texture::Swizzle;
 use sapphire_render::{
     CharacterBody, CharacterFace, CharacterInstance, CharacterLighting, DepthOfFieldSettings, InsetCutIn,
-    InsetSettings, InsetView, MaterialDrive, ShaderFile, ShaderSources, SpeedLines, Supersample, UiDrawList,
-    UiQuad,
+    InsetSettings, InsetView, MaterialDrive, ShaderFile, ShaderSources, ShadowSettings, SpeedLines,
+    StormDeck, StormSky, Supersample, UiDrawList, UiQuad,
 };
 
 use super::*;
@@ -132,6 +132,11 @@ fn a_held_picture_draws_again_after_a_reload() {
 /// One inset picture of a red character sphere before a blue sphere that isn't a character, on a black
 /// backdrop, from a fresh renderer with `settings`, its backdrop as soft as `soft` says (M5 L8).
 fn soft_backdrop_picture(gpu: &GpuContext, settings: RenderSettings, soft: f32) -> Vec<[u8; 4]> {
+    inset_picture(gpu, settings, soft, StormSky::default())
+}
+
+/// [`soft_backdrop_picture`]'s, the world's frame under `storm`.
+fn inset_picture(gpu: &GpuContext, settings: RenderSettings, soft: f32, storm: StormSky) -> Vec<[u8; 4]> {
     let mut frames = Frames::with_settings(gpu, FORMAT, settings).expect("renderer");
     let red = sphere_at(Vec3::ZERO, 0.6, colored([1.0, 0.0, 0.0]), PositionFormat::Float32);
     let character = upload(&mut frames.renderer, &red);
@@ -142,12 +147,15 @@ fn soft_backdrop_picture(gpu: &GpuContext, settings: RenderSettings, soft: f32) 
     let mut ui = UiDrawList { viewport: [SIZE.0 as f32, SIZE.1 as f32], ..UiDrawList::default() };
     ui.push_inset_quad(1, UiQuad::picture([0.0, 0.0], [SIZE.0 as f32, 0.0], [0.0, SIZE.1 as f32], 255));
     let camera = framing_camera(38.0, SIZE, 0.4);
+    // The world under a deck on a tier that casts it takes its shadow, so the inset's test can't pass idle.
+    let decked = settings.shadows.is_some_and(|shadows| shadows.clouds) && storm.deck.cover > 0.0;
     let packet = frames.packets.begin();
     packet.views.push(ViewData::new(camera));
     packet.sun = frames.sun;
     packet.sky = frames.sky;
     packet.ambient = frames.ambient;
     packet.post = frames.post;
+    packet.storm = storm;
     packet.instances.changed.push(instance(1, character, Mat4::IDENTITY));
     packet.instances.changed.push(instance(2, world, Mat4::IDENTITY));
     packet.characters.push(CharacterInstance {
@@ -163,6 +171,7 @@ fn soft_backdrop_picture(gpu: &GpuContext, settings: RenderSettings, soft: f32) 
     packet.ui.clone_from(&ui);
     frames.renderer.prepare(gpu, frames.packets.current());
     assert_eq!(frames.renderer.stats().insets.drawn, 1);
+    assert_eq!(frames.renderer.stats().shadows.clouds, decked, "the world takes the deck");
     let mut graph = FrameGraph::new();
     let target = graph.import_texture("target", &view);
     frames.renderer.record(&mut graph, target).expect("a view and a target");
@@ -452,4 +461,23 @@ fn filtered_stair(
     let reach = |side: usize, span: i32| span < 32 || most[side] * 8 > span;
     assert!(reach(0, middle - dark) && reach(1, bright - middle), "both sides soften: {most:?}, {sides}");
     (dark, bright)
+}
+
+/// An inset stands where no weather of the world reaches (M6 V12): on a tier that casts the storm deck's
+/// shadow, an inset's picture under the shipped storm's full deck is byte-identical to one under no deck,
+/// though its spheres stand inside the world's cascades.
+#[test]
+#[ignore = "needs a GPU"]
+fn an_inset_takes_no_storm_decks_shadow() {
+    let gpu = gpu();
+    let clouded = RenderSettings {
+        shadows: Some(ShadowSettings { clouds: true, ..ShadowSettings::default() }),
+        ..RenderSettings::default()
+    };
+    let storm = StormSky {
+        deck: StormDeck { cover: 1.0, base: 650.0, darkness: 0.55, drift: 1.2 },
+        ..StormSky::default()
+    };
+    let calm = inset_picture(&gpu, clouded, 0.0, StormSky::default());
+    assert!(calm == inset_picture(&gpu, clouded, 0.0, storm), "the storm reached the inset");
 }

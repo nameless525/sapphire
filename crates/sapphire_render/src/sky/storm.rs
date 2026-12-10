@@ -29,6 +29,10 @@ pub(crate) const TILES_PER_METRE: f32 = 1.0 / 2_400.0;
 pub(crate) const MAX_DRIFT_STEP: f64 = 1.0;
 /// The deck's base is held within these, in metres, as the weather document holds it.
 const BASE: (f32, f32) = (100.0, 5_000.0);
+/// The deck's body's seed and its contrast's stretch (the noise's R), which the cloud shadows read too
+/// (M6 V12, `shadows::clouds`).
+pub(crate) const BODY_SEED: u32 = 0x5EED_0001;
+pub(crate) const BODY_STRETCH: f32 = 2.2;
 
 /// The noise's levels, largest first, each RGBA8 rows (see the [module docs](self)). Made once a process.
 pub(crate) fn noise() -> &'static [Vec<u8>] {
@@ -42,7 +46,7 @@ fn make_noise() -> Vec<Vec<u8>> {
     for y in 0..size {
         for x in 0..size {
             let at = ((x as f32 + 0.5) / size as f32, (y as f32 + 0.5) / size as f32);
-            let body = stretch(fbm(at, 4, 4, 0x5EED_0001), 2.2);
+            let body = stretch(fbm(at, 4, 4, BODY_SEED), BODY_STRETCH);
             let detail = stretch(fbm(at, 16, 3, 0x5EED_0002), 1.8);
             let billows = stretch(fbm(at, 8, 3, 0x5EED_0003), 1.6);
             let texel = &mut top[(y * size + x) * 4..][..4];
@@ -85,7 +89,7 @@ fn fbm(at: (f32, f32), period: u32, octaves: u32, seed: u32) -> f32 {
 }
 
 /// Smoothly interpolated hashed values on a lattice of `period` cells across the tile, wrapping.
-fn value_noise((x, y): (f32, f32), period: u32, seed: u32) -> f32 {
+pub(crate) fn value_noise((x, y): (f32, f32), period: u32, seed: u32) -> f32 {
     let (fx, fy) = (x * period as f32, y * period as f32);
     let (cx, cy) = (fx.floor(), fy.floor());
     let (tx, ty) = (fx - cx, fy - cy);
@@ -235,6 +239,19 @@ fn texture(device: &wgpu::Device, queue: &wgpu::Queue, levels: u32, texels: &[u8
     texture.create_view(&wgpu::TextureViewDescriptor::default())
 }
 
+/// The deck's `base` made safe, in metres: held within what the weather document holds.
+pub(crate) fn deck_base(base: f32) -> f32 {
+    if base.is_finite() { base.clamp(BASE.0, BASE.1) } else { BASE.0 }
+}
+
+/// How far over a camera `height` metres up the sky paints a deck whose `base` is over the world's origin (M6
+/// V12 r2, where its cloud shadows cast it): at least the document's least base, so a camera at or over the
+/// deck still sees it overhead.
+pub(crate) fn over_camera(base: f32, height: f32) -> f32 {
+    let over = deck_base(base) - height;
+    if over.is_finite() { over.max(BASE.0) } else { BASE.0 }
+}
+
 /// The storm's part of the sky's uniforms for `storm` on a tier with `settings`, every other field zero: none
 /// without a cover, and every value made safe for the shader to branch on.
 pub(crate) fn uniforms(storm: &StormSky, settings: SkySettings) -> SkyUniforms {
@@ -244,7 +261,7 @@ pub(crate) fn uniforms(storm: &StormSky, settings: SkySettings) -> SkyUniforms {
     if cover <= 0.0 {
         return uniforms;
     }
-    let base = if deck.base.is_finite() { deck.base.clamp(BASE.0, BASE.1) } else { BASE.0 };
+    let base = deck_base(deck.base);
     let darkness = if deck.darkness.is_finite() { deck.darkness.clamp(0.0, 1.0) } else { 0.0 };
     uniforms.storm = [cover, darkness, base, if settings.storm_detail { 1.0 } else { 0.0 }];
     let cells = settings.storm_cells.min(MAX_STORM_CELLS as u32);

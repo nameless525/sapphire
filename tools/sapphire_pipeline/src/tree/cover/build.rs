@@ -1,5 +1,5 @@
-//! Ground cover's geometry: a fern's fronds, a flower's stalks and cards, a grass clump's blades and a rock's
-//! faces, each from its form, its size and its variant's seed. See the [cover module's docs](super).
+//! Ground cover's geometry: a fern's fronds, a flower's stalks and cards, a grass clump's blades, a rock's
+//! faces and a vine's strands, each from its form, its size and its variant's seed. See the [cover module's docs](super).
 //!
 //! As the trees' are, every number is the samples' `Rng`, the four operations, `sqrt` and
 //! `sapphire_math::det`, in a fixed order, so a model is the same on every machine.
@@ -10,8 +10,8 @@ use glam::Vec3;
 use sapphire_math::det;
 
 use super::super::mesh::{append, card, frame, quad, tube, unit};
-use super::paint::{FLOWER_CELLS, FROND_CELLS, LEAF_CELL, swatch};
-use super::{Fern, Flower, Grass, Rock};
+use super::paint::{FLOWER_CELLS, FROND_CELLS, LEAF_CELL, VINE_CELLS, swatch};
+use super::{Fern, Flower, Grass, Rock, Vine};
 use crate::color::unorm8;
 use crate::gltf_writer::Geometry;
 use crate::samples::noise::{Rng, hash, smoothstep};
@@ -88,6 +88,39 @@ pub fn fern(fern: &Fern, size: f32, seed: u32) -> Geometry {
             strip.indices.extend([left, right, right + 2, left, right + 2, left + 2]);
         }
         append(&mut geometry, strip);
+    }
+    geometry
+}
+
+/// A vine `size` long at its longest strand (M6 G10), hanging from its origin down a face in the XY plane, +Z
+/// out of it: its strands hang from points across `span` of the size, each falling a length between `shortest`
+/// and the size along a curve that wanders across the face, `cards` leaf cards along it, each turned out of
+/// the face a little and spun about its facing, `standoff` off the face. Each card is a piece of its own, so
+/// the foliage bake's levels can thin them.
+pub fn vine(vine: &Vine, size: f32, seed: u32) -> Geometry {
+    let mut rng = Rng(seed ^ 0x71_9e);
+    let (columns, rows) = VINE_CELLS;
+    let mut geometry = Geometry::default();
+    let side = vine.card * size;
+    for strand in 0..vine.strands {
+        // Every strand draws the same numbers.
+        let across = if vine.strands == 1 { 0.0 } else { strand as f32 / (vine.strands - 1) as f32 - 0.5 };
+        let x = vine.span * size * (across + rng.range(-0.1, 0.1));
+        let length = size * rng.range(vine.shortest, 1.0);
+        let (waves, phase) = (rng.range(0.6, 1.4), rng.range(0.0, 1.0));
+        let wander = vine.wander * length;
+        for leaf in 0..vine.cards {
+            let t = (leaf as f32 + rng.range(0.3, 0.7)) / vine.cards as f32;
+            // Out from the face at its top, as a strand leaves its lip, and wandering more as it falls.
+            let sideways = wander * t * det::sin((waves * t + phase) * TAU);
+            let at = Vec3::new(x + sideways, -length * t, vine.standoff);
+            let facing =
+                (Vec3::Z + Vec3::new(rng.range(-0.35, 0.35), rng.range(-0.2, 0.35), 0.0)).normalize();
+            let (u, v) = frame(facing, rng.range(0.0, TAU));
+            let half = 0.5 * side * rng.range(0.8, 1.2);
+            let cell = (rng.next() * (columns * rows) as f32) as u32 % (columns * rows);
+            append(&mut geometry, card(quad(at, u * half, v * half), cell, columns, rows));
+        }
     }
     geometry
 }

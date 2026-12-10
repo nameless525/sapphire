@@ -384,7 +384,7 @@ pub(super) fn tone(palette: &Palette, out: f32, rng: &mut Rng) -> Vec3 {
 
 /// A broadleaf's sprig: a twig, then pointed leaves around the middle, the inner ones first and in the
 /// shade, each with its lit side.
-fn sprig(cell: &mut Cell, palette: &Palette, rng: &mut Rng) {
+pub(super) fn sprig(cell: &mut Cell, palette: &Palette, rng: &mut Rng) {
     let middle = Vec2::splat(0.5);
     let twig = Stroke::new(
         Vec2::new(0.5, 0.97),

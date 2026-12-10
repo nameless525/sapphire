@@ -1,5 +1,5 @@
 //! Ground cover's atlases, painted in the trees' brush strokes ([`atlas`]): a fern's fronds, a flower's heads
-//! and leaves, and a rock's flat swatches. See the [cover module's docs](super).
+//! and leaves, a vine's sprigs, and a rock's flat swatches. See the [cover module's docs](super).
 
 use std::f32::consts::TAU;
 use std::io;
@@ -23,6 +23,9 @@ pub const FLOWER_CELLS: (u32, u32) = (2, 2);
 /// The flower atlas's cell of leaves.
 pub const LEAF_CELL: u32 = 3;
 
+/// A vine's atlas: four of the broadleaf's sprigs (M6 G10).
+pub const VINE_CELLS: (u32, u32) = (2, 2);
+
 /// A rock's swatches: four tones across (the shade, two fills, the lit bevel), the bare stone's row over the
 /// moss's.
 pub const SWATCHES: (u32, u32) = (4, 2);
@@ -30,6 +33,11 @@ pub const SWATCHES: (u32, u32) = (4, 2);
 /// A fern's atlas, `size` texels a side.
 pub fn fern(seed: u32, palette: &Palette, size: u32) -> io::Result<Vec<u8>> {
     atlas::paint(seed, FROND_CELLS, size, |_| palette.shade, |_, cell, rng| frond(cell, palette, rng))
+}
+
+/// A vine's atlas, `size` texels a side: the broadleaf's sprigs in its colours (M6 G10).
+pub fn vine(seed: u32, palette: &Palette, size: u32) -> io::Result<Vec<u8>> {
+    atlas::paint(seed, VINE_CELLS, size, |_| palette.shade, |_, cell, rng| atlas::sprig(cell, palette, rng))
 }
 
 /// A flower's atlas, `size` texels a side: its heads in `bloom`'s colours, its leaves in `leaf`'s.

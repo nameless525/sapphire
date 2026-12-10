@@ -67,6 +67,7 @@ fn the_ci_preset_generates_the_same_bytes_on_every_machine() {
         ("cover/rock", "3da5a292e0136f85e79c22f407cc24b2c6fdd44c4d246de27b986ac2df78e433"),
         ("cover/starflower", "9d0c231dda61c429bd71db8b25e9ffa30982b555058712b5a1acf30ba3bab6f5"),
         ("cover/tall_grass", "6470e832d17de4c50119599ee0fa8918f70967e9a17e09f1d5977e80049c7365"),
+        ("cover/vine", "9af8924d6085258e1834c17877de91cc5be47913f243c5c7bde39d11d5f43227"),
         ("district", "dbe244ac9a18cf2f671cb6407f11e98637cfbe4e39720ee271f52d796b1dd1d1"),
         ("district/buildings", "0575b459c177bfd94b694449ec8bc21709637d67415af940d34389e2e01b42b6"),
         ("district/materials", "57aaa0fc00432b725fe541e79abfa9e0b89db350aad58b9d6045af8e407685b0"),

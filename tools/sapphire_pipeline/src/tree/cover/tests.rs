@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use glam::Vec3;
 
-use super::paint::{FLOWER_CELLS, FROND_CELLS, SWATCHES};
+use super::paint::{FLOWER_CELLS, FROND_CELLS, SWATCHES, VINE_CELLS};
 use super::*;
 use crate::bench::cover::{self, PART};
 use crate::bench::{Preset, Source, asset_id};
@@ -44,9 +44,10 @@ fn bytes(sources: &[Source]) -> Vec<(&str, &[u8])> {
     sources.iter().map(|source| (source.path.as_str(), source.bytes.as_slice())).collect()
 }
 
-/// The row's ground cover (m6-plan, G6): a bush, a fern, two flowers, two grass clumps and rocks.
+/// The row's ground cover (m6-plan, G6): a bush, a fern, two flowers, two grass clumps and rocks; and G10's
+/// vine.
 #[test]
-fn the_species_are_a_bush_a_fern_two_flowers_two_grasses_and_rocks() {
+fn the_species_are_a_bush_a_fern_two_flowers_two_grasses_rocks_and_a_vine() {
     let forms: Vec<(String, &str, usize)> = species()
         .iter()
         .map(|species| {
@@ -56,6 +57,7 @@ fn the_species_are_a_bush_a_fern_two_flowers_two_grasses_and_rocks() {
                 Form::Flower(_) => "flower",
                 Form::Grass(_) => "grass",
                 Form::Rock(_) => "rock",
+                Form::Vine(_) => "vine",
             };
             (species.name.clone(), form, species.variants.len())
         })
@@ -68,6 +70,7 @@ fn the_species_are_a_bush_a_fern_two_flowers_two_grasses_and_rocks() {
         ("meadow_grass", "grass", 1),
         ("tall_grass", "grass", 1),
         ("rock", "rock", 3),
+        ("vine", "vine", 2),
     ];
     assert_eq!(forms, expected.map(|(name, form, variants)| (name.to_owned(), form, variants)));
 }
@@ -104,10 +107,10 @@ fn cover_is_the_same_bytes_twice_from_two_checkouts_and_on_eight_threads() {
     for sources in &eight {
         assert_eq!(bytes(sources), bytes(&again));
     }
-    // Eleven models; an atlas and its materials a species, the grass clumps' one material and no atlas each.
-    assert_eq!(again.iter().filter(|source| source.path.ends_with(".glb")).count(), 11);
-    assert_eq!(again.iter().filter(|source| source.path.ends_with(".png")).count(), 5);
-    assert_eq!(again.iter().filter(|source| source.path.ends_with(".material.ron")).count(), 10);
+    // Thirteen models; an atlas and its materials a species, the grass clumps' one material and no atlas each.
+    assert_eq!(again.iter().filter(|source| source.path.ends_with(".glb")).count(), 13);
+    assert_eq!(again.iter().filter(|source| source.path.ends_with(".png")).count(), 6);
+    assert_eq!(again.iter().filter(|source| source.path.ends_with(".material.ron")).count(), 11);
 }
 
 /// Every variant of every species meets the cover row on both cooks, as `sapphire_pipeline check` judges a
@@ -124,7 +127,7 @@ fn every_variant_passes_the_check_at_the_cover_row() {
     let report = check::check(scratch.path()).unwrap();
     assert!(report.passes(), "{report}");
     assert!(report.findings.is_empty(), "{report}");
-    assert_eq!(report.meshes.len(), 11, "{report}");
+    assert_eq!(report.meshes.len(), 13, "{report}");
     let slots: BTreeMap<String, usize> = species
         .iter()
         .flat_map(|species| {
@@ -142,12 +145,12 @@ fn every_variant_passes_the_check_at_the_cover_row() {
         let form =
             &species.iter().find(|species| source.starts_with(&format!("{}/", species.name))).unwrap().form;
         let maps = match form {
-            Form::Bush(_) | Form::Fern(_) | Form::Flower(_) => (512, 256),
+            Form::Bush(_) | Form::Fern(_) | Form::Flower(_) | Form::Vine(_) => (512, 256),
             Form::Rock(_) => (SWATCH_SIZE, SWATCH_SIZE),
             Form::Grass(_) => (0, 0),
         };
         assert_eq!((desktop.map, mobile.map), maps, "{}", mesh.source);
-        assert_eq!(desktop.triangles, mobile.triangles, "{}: no levels", mesh.source);
+        assert_eq!(desktop.triangles, mobile.triangles, "{}: one LOD0 on both cooks", mesh.source);
         eprintln!("{} {} triangles", mesh.source, desktop.triangles);
     }
 }
@@ -176,6 +179,9 @@ fn each_model_stands_on_the_ground_at_its_size() {
                 // Its lowest leaves' cards may dip a little into the ground, as a bush's do.
                 Form::Bush(_) => ((-0.08 * size, 0.01), (0.8 * size, 1.25 * size)),
                 Form::Flower(_) | Form::Grass(_) => ((-0.01, 0.01), (0.8 * size, 1.25 * size)),
+                // A vine hangs from its origin: its longest strand reaches about its size down, its top cards a
+                // little over the lip.
+                Form::Vine(vine) => ((-1.1 * size, -0.8 * size), (0.0, vine.card * size)),
             };
             if !(low.0..=low.1).contains(&lowest) {
                 wrong.push(format!("{what}: its lowest point is {lowest} m"));
@@ -222,7 +228,7 @@ fn grass_is_opaque_blades_plants_are_cards_and_rocks_are_the_worlds() {
                 assert!(foliage.is_none());
                 assert!(matches!(materials[0].2, CoverMaterial::Environment(_)), "{}", species.name);
             }
-            Form::Bush(_) | Form::Fern(_) | Form::Flower(_) => {
+            Form::Bush(_) | Form::Fern(_) | Form::Flower(_) | Form::Vine(_) => {
                 assert!(atlas.is_some_and(|atlas| atlas.name == "leaves.png"), "{}", species.name);
                 let (_, _, CoverMaterial::Foliage(leaves)) = materials.last().unwrap() else {
                     panic!("{}", species.name)
@@ -246,6 +252,7 @@ fn atlases_are_clear_at_their_cells_borders_and_swatches_flat() {
             Form::Bush(bush) => atlas::cells(bush.leaves.brush),
             Form::Fern(_) => FROND_CELLS,
             Form::Flower(_) => FLOWER_CELLS,
+            Form::Vine(_) => VINE_CELLS,
             Form::Rock(_) => {
                 let (columns, rows) = SWATCHES;
                 let (width, height) = (atlas.side / columns, atlas.side / rows);
@@ -343,7 +350,40 @@ fn a_spec_out_of_range_is_refused_by_its_field() {
     let Form::Bush(form) = &mut bush.form else { unreachable!() };
     form.growth.kill = form.growth.influence + 1.0;
     assert!(bush.validate().unwrap_err().contains("form: growth.kill"));
+    // Only what hangs has a hang, and a vine must.
+    let mut fern = by_name("fern");
+    let Form::Fern(form) = &mut fern.form else { unreachable!() };
+    form.wind.hang = 0.1;
+    assert!(fern.validate().unwrap_err().contains("form.wind.hang"));
+    let mut vine = by_name("vine");
+    let Form::Vine(form) = &mut vine.form else { unreachable!() };
+    form.wind.hang = 0.0;
+    assert!(vine.validate().unwrap_err().contains("form.wind.hang"));
     let text = std::fs::read_to_string(cover_dir().join("species/daisy.cover.ron")).unwrap();
     let unknown = text.replace("stems: 7,", "stems: 7, petal_count: 3,");
     assert!(sapphire_serialize::from_ron::<CoverSpecies>(&unknown).is_err(), "unknown fields are refused");
+}
+
+/// A vine hangs from its top (M6 G10): baked, every card rides one sway, its bend grows with its depth below
+/// the top from nothing at the lip, and it thins at the trees' levels.
+#[test]
+fn a_vine_hangs_from_its_top_and_thins_at_the_trees_levels() {
+    let vine = species().into_iter().find(|species| species.name == "vine").unwrap();
+    let settings = vine.foliage(1).unwrap();
+    assert_eq!(settings.levels, TREE_LEVELS.to_vec());
+    let hang = settings.hang.map(|hang| (hang.share, hang.from));
+    assert_eq!(hang, Some((1.0, HangFrom::Top)), "no crown bends it");
+    let mut mesh = import::gltf::import_slice(&vine.model_glb(1), None).unwrap();
+    crate::bake::foliage::bake(&mut mesh, &settings, crate::bake::DEFAULT_WELD_TOLERANCE).unwrap();
+    assert_eq!(mesh.lods.len(), 1 + TREE_LEVELS.len());
+    let lod0 = mesh.lods[0].vertex_count as usize;
+    // LOD0's own reach: the thinner levels' cards grow to keep their cover, so reach past it.
+    let top = mesh.vertices[..lod0].iter().map(|v| v.position[1]).fold(f32::NEG_INFINITY, f32::max);
+    let bottom = mesh.vertices[..lod0].iter().map(|v| v.position[1]).fold(f32::INFINITY, f32::min);
+    for (vertex, foliage) in mesh.vertices[..lod0].iter().zip(&mesh.foliage) {
+        let depth = (top - vertex.position[1]) / (top - bottom);
+        assert_eq!(foliage.sway, 1.0, "every card rides the top's sway, which a vine's material has none of");
+        assert!((foliage.bend - depth).abs() < 1e-5, "its bend is its depth: {} at {depth}", foliage.bend);
+        assert_eq!(foliage.flutter, 1.0);
+    }
 }

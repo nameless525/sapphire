@@ -15,6 +15,7 @@
 //! | [`Flower`] | stalks as thin tubes, a head card on each facing up and out, leaf cards standing at their foot | `Stems`, `Leaves` | three heads and a fan of leaves | up, as the ground |
 //! | [`Grass`] | opaque blades in a disc, each a tapering strip arching out from its root, both faces wound outward | `Blades` | none: the material's gradient | up, as the ground |
 //! | [`Rock`] | a sphere pushed out onto a few cutting planes: broad flat faces with narrow bevels between them | `Rock` | flat swatches | its own faces |
+//! | [`Vine`] | strands hanging from a span at its origin, each a run of leaf cards along a wandering curve down a face (M6 G10) | `Leaves` | the broadleaf's sprigs | its clumps |
 //!
 //! **Grass is blades, not cards.** §3 of the plan draws grass as opaque blades that cast no shadow on any
 //! tier: an alpha-tested card costs a tiler its hidden-surface removal, and a clump of blades is one mesh
@@ -28,6 +29,12 @@
 //! edges catch the light, moss on the faces turned up), darker at the foot. No scan, and no noise. So a zone
 //! places rocks as props, the large ones with authored colliders, rather than the foliage field, which draws
 //! `foliage.wgsl` kinds alone until it gains an environment-family scatter entry (G2a).
+//!
+//! **A vine hangs** (M6 G10): its origin is where it hangs from (a wall's or a cliff's face, where a wall
+//! stroke places it, its +Z out of the face), and its strands fall from there, every card hanging from the
+//! model's top ([`HangFrom::Top`]), so a strand swings as a pendulum about where it hangs, its tip most, and
+//! the face holds its top still. It thins at the trees' levels (G3's card-thinned [`TREE_LEVELS`]), casts its
+//! cards (no proxy) and has no impostor.
 
 mod build;
 mod paint;
@@ -46,10 +53,10 @@ use sapphire_reflect::Versioned;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Age, BARK_SLOT, Crown, Growth, LEAVES_SLOT, Leaves, TreeError, TreeSpecies, TreeWind, Wood, atlas,
-    card_material, color, grow, mesh, plain_name, wood_material,
+    Age, BARK_SLOT, Crown, Growth, LEAVES_SLOT, Leaves, TREE_LEVELS, TreeError, TreeSpecies, TreeWind, Wood,
+    atlas, card_material, color, grow, mesh, plain_name, wood_material,
 };
-use crate::bake::foliage::{FoliageSettings, MAX_CLUMPS, NormalTransfer};
+use crate::bake::foliage::{FoliageSettings, HangFrom, MAX_CLUMPS, NormalTransfer};
 
 /// A ground-cover spec's file name ends with this.
 pub const SPEC_EXTENSION: &str = ".cover.ron";
@@ -93,7 +100,7 @@ pub struct Variant {
     /// Lower-case ASCII: `<species>_<variant>.glb`.
     pub name: String,
     /// Its size in metres, which every share in its form is of: a bush's height, a fern's longest frond, a
-    /// flower's or a grass clump's tallest stem or blade, a rock's width.
+    /// flower's or a grass clump's tallest stem or blade, a rock's width, a vine's longest strand.
     pub size: f32,
 }
 
@@ -105,6 +112,7 @@ pub enum Form {
     Flower(Flower),
     Grass(Grass),
     Rock(Rock),
+    Vine(Vine),
 }
 
 /// A bush: a small tree grown low by the tree generator, its crown, growth, wood and leaves a tree's
@@ -217,6 +225,32 @@ pub struct Rock {
     pub mossy: f32,
 }
 
+/// A vine (M6 G10): strands hanging from a span across a face, each a run of leaf cards along a curve that
+/// wanders as it falls.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Vine {
+    pub strands: u32,
+    /// The span across the face the strands hang from, as a share of the size.
+    pub span: f32,
+    /// The shortest strand, as a share of the size (the longest is the size).
+    pub shortest: f32,
+    /// How far a strand wanders across the face as it falls, as a share of its length.
+    pub wander: f32,
+    /// Leaf cards along a strand.
+    pub cards: u32,
+    /// A card's side, as a share of the size.
+    pub card: f32,
+    /// How far the strands stand off the face, in metres.
+    pub standoff: f32,
+    /// The clumps its leaves' normals come from, and its levels thin by.
+    pub clumps: u32,
+    /// The broadleaf's sprigs in these colours.
+    pub leaves: Paint,
+    /// Its `hang` is its strands' swing; its `sway` moves the whole vine, so a vine on a face has none.
+    pub wind: TreeWind,
+}
+
 /// A painted atlas's four colours and its material's two (`"#rrggbb"`), as a tree's leaves have.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -274,14 +308,23 @@ fn colours<'a>(colours: impl IntoIterator<Item = (&'a str, &'a String)>) -> Resu
     Ok(())
 }
 
+/// Checks a form's wind; only a form that `hangs` has a `hang`, and then one above 0.
 fn wind(
     what: &str,
-    TreeWind { sway, bend, flutter, flutter_frequency, hang: _ }: TreeWind,
+    TreeWind { sway, bend, flutter, flutter_frequency, hang }: TreeWind,
+    hangs: bool,
 ) -> Result<(), String> {
     within(&format!("{what}.sway"), sway, 0.0, 1.0)?;
     within(&format!("{what}.bend"), bend, 0.0, 1.0)?;
     within(&format!("{what}.flutter"), flutter, 0.0, 1.0)?;
-    within(&format!("{what}.flutter_frequency"), flutter_frequency, 0.0, 10.0)
+    within(&format!("{what}.flutter_frequency"), flutter_frequency, 0.0, 10.0)?;
+    if hangs {
+        within(&format!("{what}.hang"), hang, 0.01, 1.0)
+    } else if hang != 0.0 {
+        Err(format!("{what}.hang is for what hangs: a vine, or a bush's Strand leaves"))
+    } else {
+        Ok(())
+    }
 }
 
 impl Paint {
@@ -348,7 +391,7 @@ impl CoverSpecies {
                 within("form.width", fern.width, 0.05, 0.6)?;
                 within("form.segments", fern.segments as f32, 1.0, 12.0)?;
                 fern.leaves.validate("form.leaves")?;
-                wind("form.wind", fern.wind)
+                wind("form.wind", fern.wind, false)
             }
             Form::Flower(flower) => {
                 within("form.stems", flower.stems as f32, 1.0, 24.0)?;
@@ -370,7 +413,7 @@ impl CoverSpecies {
                     ("form.leaf.2", shade),
                 ])?;
                 flower.bloom.validate("form.bloom")?;
-                wind("form.wind", flower.wind)
+                wind("form.wind", flower.wind, false)
             }
             Form::Grass(grass) => {
                 within("form.blades", grass.blades as f32, 1.0, 256.0)?;
@@ -380,7 +423,7 @@ impl CoverSpecies {
                 within("form.lean", grass.lean, 0.0, 1.0)?;
                 within("form.segments", grass.segments as f32, 1.0, 6.0)?;
                 colours([("form.root", &grass.root), ("form.tip", &grass.tip)])?;
-                wind("form.wind", grass.wind)
+                wind("form.wind", grass.wind, false)
             }
             Form::Rock(rock) => {
                 within("form.planes", rock.planes as f32, 6.0, 48.0)?;
@@ -394,6 +437,18 @@ impl CoverSpecies {
                     ("form.shade", &rock.shade),
                     ("form.moss", &rock.moss),
                 ])
+            }
+            Form::Vine(vine) => {
+                within("form.strands", vine.strands as f32, 1.0, 16.0)?;
+                within("form.span", vine.span, 0.0, 2.0)?;
+                within("form.shortest", vine.shortest, 0.1, 1.0)?;
+                within("form.wander", vine.wander, 0.0, 0.5)?;
+                within("form.cards", vine.cards as f32, 2.0, 64.0)?;
+                within("form.card", vine.card, 0.02, 0.5)?;
+                within("form.standoff", vine.standoff, 0.0, 0.5)?;
+                within("form.clumps", vine.clumps as f32, 1.0, MAX_CLUMPS as f32)?;
+                vine.leaves.validate("form.leaves")?;
+                wind("form.wind", vine.wind, true)
             }
         }
     }
@@ -432,6 +487,7 @@ impl CoverSpecies {
             Form::Flower(_) => &[STEMS_SLOT, LEAVES_SLOT],
             Form::Grass(_) => &[BLADES_SLOT],
             Form::Rock(_) => &[ROCK_SLOT],
+            Form::Vine(_) => &[LEAVES_SLOT],
         }
     }
 
@@ -452,6 +508,7 @@ impl CoverSpecies {
             }
             Form::Grass(grass) => mesh::slots_glb(&name, &[(BLADES_SLOT, &build::grass(grass, size, seed))]),
             Form::Rock(rock) => mesh::slots_glb(&name, &[(ROCK_SLOT, &build::rock(rock, size, seed))]),
+            Form::Vine(vine) => mesh::slots_glb(&name, &[(LEAVES_SLOT, &build::vine(vine, size, seed))]),
         }
     }
 
@@ -472,6 +529,7 @@ impl CoverSpecies {
                 let stone = atlas::Palette::read(&rock.fill, &rock.light, &rock.shade, &rock.moss)?;
                 Atlas { name: "stone.png", side: SWATCH_SIZE, png: paint::swatches(&stone, SWATCH_SIZE)? }
             }
+            Form::Vine(vine) => leaves(paint::vine(self.seed, &vine.leaves.palette()?, size)?),
         }))
     }
 
@@ -520,12 +578,18 @@ impl CoverSpecies {
             Form::Rock(_) => {
                 vec![(ROCK_SLOT, "rock.material.ron", CoverMaterial::Environment(stone_material(atlas())))]
             }
+            Form::Vine(vine) => vec![(
+                LEAVES_SLOT,
+                "leaves.material.ron",
+                CoverMaterial::Foliage(vine.leaves.material(atlas(), vine.wind)),
+            )],
         }
     }
 
     /// The foliage bake variant `variant`'s sidecar asks for: a bush's leaves' normals from its clumps, a
     /// fern's from one rounded volume, a flower's and a grass clump's straight up, so they light as the ground
-    /// they stand on; a rock is no foliage.
+    /// they stand on; a vine's from its clumps, thinning at the trees' levels and hanging from its top (M6
+    /// G10); a rock is no foliage.
     pub fn foliage(&self, variant: usize) -> Option<FoliageSettings> {
         let up = |slot: &str, blend: f32| FoliageSettings {
             normals: NormalTransfer::Up,
@@ -547,6 +611,14 @@ impl CoverSpecies {
             Form::Flower(_) => Some(up(LEAVES_SLOT, 0.8)),
             Form::Grass(_) => Some(up(BLADES_SLOT, 1.0)),
             Form::Rock(_) => None,
+            Form::Vine(vine) => Some(FoliageSettings {
+                normals: NormalTransfer::Clumps { count: vine.clumps },
+                slots: vec![LEAVES_SLOT.to_owned()],
+                blend: 0.8,
+                levels: TREE_LEVELS.to_vec(),
+                hang: vine.wind.hanging(HangFrom::Top),
+                ..FoliageSettings::default()
+            }),
         }
     }
 }

@@ -5,7 +5,8 @@
 //!
 //! All of it is in the environment's wet pipelines (`WET_SURFACES`, the `environment`
 //! module): a dry frame draws through pipelines built without it, the shader as it was, so nothing here moves
-//! a dry frame's pixels.
+//! a dry frame's pixels. Water rings in the same rain through its own tier's layers and the same shelter map
+//! (M6 H6, the [`water`](crate::water) module's "Rain on water").
 //!
 //! - **The shelter.** The exposure map W6's stage lays about the camera (the
 //!   [`precipitation`](crate::precipitation) module's [`ShelterMap`](crate::ShelterMap)) multiplies the
@@ -53,8 +54,9 @@ pub const RING_CELL: f32 = 0.5;
 /// How often a cell may hold a ring, seconds (`rings.wgsl`'s `RING_PERIOD`).
 pub const RING_PERIOD: f32 = 1.0;
 
-/// The ring include's constant (`rings.wgsl`): on in the environment's wet pipelines alone, so no other
-/// program that includes it rings in the rain (water waits on H6).
+/// The ring include's constant (`rings.wgsl`): on in the environment's wet pipelines and in water's on the tiers
+/// that ring it (M6 H6, [`WaterSettings::rain_rings`](crate::WaterSettings::rain_rings)), so no other program
+/// that includes it rings in the rain.
 pub(crate) const RAIN_RINGS: &str = "RAIN_RINGS";
 
 /// Group 0's binding of the shelter map in the world's frame group (`environment.wgsl`'s `shelter_map`).

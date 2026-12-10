@@ -10,6 +10,8 @@
 // - **A point at rest** at `rest` (world X and Z) moves across by `Σ Q A D cos θ` and up by `Σ A sin θ`.
 // - **The slope** (rise per metre along world X and Z) is the height's gradient over the rest point carried
 //   through that move's Jacobian, exactly, plus the detail normals'.
+// - **The crest** (M6 H6, `waves_crest`): how near a point is to every wave cresting at once, which the storm's
+//   whitecaps break by; drawn only, so the twin has no copy.
 
 // The most Gerstner waves and detail normals (`sapphire_look::water::MAX_WAVES`, `MAX_DETAILS`).
 const WAVES_MAX: u32 = 4u;
@@ -78,6 +80,24 @@ fn waves_slope(waves: Waves, count: u32, rest: vec2<f32>, time: f32) -> vec2<f32
         slope += travel.xy * (held.detail_slope[j] * c);
     }
     return slope;
+}
+
+// How near the point at rest at `rest` is to the waves' crests at `time` (M6 H6): each wave's steepness (its peak
+// slope, k A) times its sine, summed over the most they reach together, so 1 where every wave crests at once, the
+// surface's sharpest and most crowded point (its slope there is 0), below 0 in the troughs, and 0 with none summed.
+// It is the fold's deficit (`Σ Q k A sin θ`) over its most, weighted by k A rather than Q k A. A share, so it
+// doesn't change with the sea's: the storm's whitecaps break where it passes their threshold.
+fn waves_crest(waves: Waves, count: u32, rest: vec2<f32>, time: f32) -> f32 {
+    var held = waves;
+    var crest = 0.0;
+    var most = 0.0;
+    let live = min(min(held.live.x, count), WAVES_MAX);
+    for (var i = 0u; i < live; i++) {
+        let steepness = held.shape[i].w;
+        crest += steepness * sin(waves_phase(held.travel[i], rest, time));
+        most += steepness;
+    }
+    return select(0.0, crest / max(most, 1e-6), most > 0.0);
 }
 
 // ---------------------------------------------------------------------------------------------------------------

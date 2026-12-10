@@ -1661,8 +1661,8 @@ fn cloud_shadow(position: vec3<f32>) -> f32 {
 // camera as one `R16Uint` map, `shelter` its place: xy the world's x and z at its first texel's
 // corner, z texels per meter, w texels a side (0: no map, everywhere open). A texel holds
 // `SHELTER_ZERO + height × SHELTER_UNITS_PER_METER`, rounded up, and 0 where nothing stands. Every reader
-// of the exposure (falling weather, rain on surfaces, wet characters, foliage's and the cover's
-// snow) goes through these two, binding the map and its place as it likes.
+// of the exposure (falling weather, rain on surfaces and water, wet characters, foliage's and the cover's
+// snow) goes through these, binding the map and its place as it likes.
 const SHELTER_ZERO: f32 = 32768.0;
 const SHELTER_UNITS_PER_METER: f32 = 32.0;
 // What an open texel reads as: below anything a zone holds.
@@ -1678,6 +1678,24 @@ fn shelter_height(map: texture_2d<u32>, shelter: vec4<f32>, xz: vec2<f32>) -> f3
         height = select(SHELTER_OPEN, (f32(units) - SHELTER_ZERO) / SHELTER_UNITS_PER_METER, units != 0u);
     }
     return height;
+}
+
+// How open to the sky the point `probe` is, 1 open to 0 under an occluder, filtered across the map's four
+// texels nearest it so a roof's edge is a soft line rather than the map's steps: 1 everywhere with no map. The
+// rain's surfaces read it a little off a surface (M6 W7: the environment's along its face, water's above it).
+fn shelter_open(map: texture_2d<u32>, shelter: vec4<f32>, probe: vec3<f32>) -> f32 {
+    if shelter.w == 0.0 {
+        return 1.0;
+    }
+    let texel = (probe.xz - shelter.xy) * shelter.z - 0.5;
+    let low = floor(texel);
+    let t = texel - low;
+    var open: array<f32, 4>;
+    for (var corner = 0u; corner < 4u; corner++) {
+        let centre = shelter.xy + (low + vec2<f32>(f32(corner & 1u), f32(corner >> 1u)) + 0.5) / shelter.z;
+        open[corner] = select(1.0, 0.0, probe.y < shelter_height(map, shelter, centre));
+    }
+    return mix(mix(open[0], open[1], t.x), mix(open[2], open[3], t.x), t.y);
 }
 
 // Whether `position` is under the open sky (1) or below an occluder (0), along a fall of `slant`

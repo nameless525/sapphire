@@ -14,7 +14,11 @@
 //! pipeline, a declared sea builds nothing at its upload, and a sea draws its rings and skirt on every shipped tier,
 //! Mobile-Low's summing no wave. And running water (M6 H3b): a body whose info texture holds a fast current over a
 //! shallow bed near the shore foams there and its foam rides with the clock, a fall draws its bands only where the
-//! water runs, and the same body drawn still, or with no current, draws as still water to the byte. Run with
+//! water runs, and the same body drawn still, or with no current, draws as still water to the byte. And rain on
+//! water (M6 H6): the rain's rings bend open water and none under the shelter map's roof, which draws as a dry
+//! frame to the byte; Mobile-Low rings none; a dry frame draws as one with the rings and whitecaps off, to the byte,
+//! as does a sea's share up to half; a storm's share greys and darkens the bands as the CPU says, and breaks
+//! whitecaps on its waves' crests. Run with
 //! `cargo test -p sapphire_render --test gpu water:: -- --ignored --test-threads=1`.
 //!
 //! Post shows linear values as they are; the sky, the hemisphere and the key are set per test so a pixel holds
@@ -32,13 +36,17 @@ use sapphire_assets::mesh::{
 };
 use sapphire_assets::texture::Swizzle;
 use sapphire_look::water::{MAX_WAVES, ResolvedWaves, SeaState, ShoreMap, ShoreTrain};
+use sapphire_look::{Precipitation, PrecipitationKind};
 use sapphire_render::graph::{FrameGraph, GraphExecutor};
-use sapphire_render::quality::TierTable;
+use sapphire_render::precipitation::encode_height;
+use sapphire_render::quality::{TierId, TierTable};
+use sapphire_render::water::storm_share;
 use sapphire_render::{
     AmbientLight, BloomParams, CameraData, ColorGrade, DirectionalLight, FramePacketRing, InstanceId,
-    MainDepth, MaterialHandle, MeshInstance, Msaa, PipelineInventory, PostParams, RenderSettings,
-    RenderStats, Renderer, ShaderFile, SkyGradient, ToneCurve, Underwater, ViewData, Vignette, WaterFall,
-    WaterFalls, WaterHandle, WaterInfo, WaterLook, WaterSettings, WaterSurface,
+    MainDepth, MaterialHandle, MeshInstance, Msaa, PipelineInventory, PostParams, PrecipitationFrame,
+    PrecipitationSettings, RenderSettings, RenderStats, Renderer, ShaderFile, ShelterMap, SkyGradient,
+    ToneCurve, Underwater, ViewData, Vignette, WaterFall, WaterFalls, WaterHandle, WaterInfo, WaterLook,
+    WaterSettings, WaterSurface,
 };
 use sapphire_rhi::{GpuContext, GpuContextDesc, GpuInstance, GpuInstanceDesc, wgpu};
 
@@ -227,6 +235,8 @@ pub(super) struct Harness {
     still_water: bool,
     /// The water the camera is in (M6 W4): none unless a test puts it under.
     underwater: Option<Underwater>,
+    /// What falls and the shelter over it (M6 H6): dry unless a test rains.
+    precipitation: PrecipitationFrame,
     /// Opaque instances added with the next frame.
     added: Vec<MeshInstance>,
     /// The opaque instances added so far, the next one's ID.
@@ -265,6 +275,7 @@ impl Harness {
             sea: 0.0,
             still_water: false,
             underwater: None,
+            precipitation: PrecipitationFrame::default(),
             added: Vec::new(),
             instances: 0,
         }
@@ -309,6 +320,7 @@ impl Harness {
         packet.sea = self.sea;
         packet.still_water = self.still_water;
         packet.underwater = self.underwater;
+        packet.precipitation = self.precipitation.clone();
         packet.post = passthrough();
         packet.instances.changed.append(&mut self.added);
         self.renderer.prepare(&self.gpu, self.packets.current());
@@ -1017,8 +1029,9 @@ fn the_gpu_moves_and_slopes_the_surface_as_the_twin_does() {
     }
 }
 
-/// A calm sea draws a body with waves as the same body without them, to the byte, and sums none; a storm moves it,
-/// sums the tier's count and grows what its bounds cover.
+/// A calm sea draws a body with waves as the same body without them, to the byte, and sums none; a storm moves it
+/// against the same body without waves in the same storm (both greyed and roughened alike, M6 H6, so what moves is
+/// the waves), sums the tier's count and grows what its bounds cover.
 #[test]
 #[ignore = "needs a GPU"]
 fn a_calm_sea_draws_a_wavy_body_flat_and_a_storm_moves_it() {
@@ -1037,16 +1050,19 @@ fn a_calm_sea_draws_a_wavy_body_flat_and_a_storm_moves_it() {
         harness.lake(&lake, Some(material));
         harness.settle(2)
     };
-    let flat = draw(&flat_document, 1.0);
+    // Both calm: a storm's share greys a flat body too (M6 H6).
+    let flat = draw(&flat_document, 0.0);
     let calm = draw(&wavy_document, 0.0);
     assert_eq!(calm.stats.water.waves, 0, "a calm sea sums none");
     assert!(calm.pixels == flat.pixels, "a calm sea draws as no waves");
     let storm = draw(&wavy_document, 1.0);
     assert_eq!(storm.stats.water.waves, 3, "the tier's three of four");
     assert!(storm.stats.water.bound_pixels > calm.stats.water.bound_pixels, "the bounds grow by the waves");
-    let moved = storm.pixels.iter().zip(&calm.pixels).filter(|(a, b)| a != b).count();
-    // A storm moves about a quarter of the frame on Metal (26%) and a little less on lavapipe (22%); a body
-    // whose waves didn't draw would move none.
+    let storm_flat = draw(&flat_document, 1.0);
+    assert_eq!(storm_flat.stats.water.waves, 0, "no waves to sum");
+    let moved = storm.pixels.iter().zip(&storm_flat.pixels).filter(|(a, b)| a != b).count();
+    // The flat twin in the same storm greys and darkens alike, so what moves is the waves' alone: a body whose
+    // waves didn't draw would move none against it.
     assert!(moved > storm.pixels.len() / 8, "a storm moves the surface: {moved} pixels");
 }
 
@@ -2072,4 +2088,240 @@ fn a_tier_change_carries_the_waters_fog_and_adds_none_to_a_dry_load() {
             assert!(built > 0, "a dry load's change adds no water's fog: its first frame under builds it");
         }
     }
+}
+
+/// Rain at its heaviest, ringing every surface it falls on (M6 H6), past `shelter`.
+fn raining(shelter: Option<ShelterMap>) -> PrecipitationFrame {
+    let rain = Precipitation { kind: PrecipitationKind::Rain, density: 1.0, size: 1.0, speed: 1.0 };
+    PrecipitationFrame { layers: [Some(rain), None, None], shelter: shelter.map(Arc::new), rings: 1.0 }
+}
+
+/// A roof 3 m over the whole lake: a shelter map from -4 m to 4 m on both sides, in 0.5 m texels.
+fn roofed() -> ShelterMap {
+    let mut map = ShelterMap::open([-4.0, -4.0], 2.0, 16);
+    map.heights.fill(encode_height(3.0));
+    map
+}
+
+/// `settings` drawing no drops, so a frame shows the rain on the water alone.
+fn without_drops(settings: RenderSettings) -> RenderSettings {
+    RenderSettings {
+        precipitation: PrecipitationSettings { drops: 0, splashes: false, ..settings.precipitation },
+        ..settings
+    }
+}
+
+/// Still water that reflects a bright sky whole, so a ring's tilt of the normal shows in Fresnel's share.
+fn reflecting() -> WaterMaterial {
+    WaterMaterial { reflection: 1.0, ..still() }
+}
+
+/// The rain on the lake from close and low, the rings' waves a few pixels wide (a pixel about 5 mm across, under
+/// their fade): `settings`, at `time`, under `precipitation`.
+fn rain_on_the_lake(
+    gpu: &Arc<GpuContext>,
+    settings: RenderSettings,
+    time: f64,
+    precipitation: PrecipitationFrame,
+) -> Frame {
+    let light = Light { ambient: 0.2, sky: Vec3::ONE, key: 0.0, key_direction: Vec3::NEG_Y };
+    let mut harness = Harness::on(gpu.clone(), without_drops(settings), light);
+    harness.camera = CameraData::look_at(Vec3::new(0.0, 0.6, 1.0), Vec3::ZERO, Vec3::Y, 0.3, 1.0, 0.05);
+    harness.time = time;
+    harness.precipitation = precipitation;
+    let material = harness.material(&reflecting());
+    harness.lake(&Lake::new(OPEN, 4), Some(material));
+    harness.settle(2)
+}
+
+/// The rain rings open water (M6 H6), the tier's three layers, and none where the shelter map stands a roof over
+/// it: there the lake draws as a dry frame's, to the byte, as a floor under a roof stays dry (W7).
+#[test]
+#[ignore = "needs a GPU"]
+fn rain_rings_open_water_and_none_under_shelter() {
+    let instance = GpuInstance::new(&GpuInstanceDesc::default()).expect("instance");
+    let gpu = Arc::new(GpuContext::new(&instance, &GpuContextDesc::default(), None).expect("device"));
+    let time = 10.3;
+    let dry = rain_on_the_lake(&gpu, settings(), time, PrecipitationFrame::default());
+    assert_eq!(dry.stats.water.rain_rings, 0, "nothing falls");
+    let open = rain_on_the_lake(&gpu, settings(), time, raining(None));
+    assert_eq!(open.stats.water.rain_rings, 3, "the desktops' layers");
+    let ringing = open.pixels.iter().zip(&dry.pixels).filter(|(a, b)| a != b).count();
+    assert!(ringing > open.pixels.len() / 50, "rings bend the open water: {ringing} pixels");
+    let sheltered = rain_on_the_lake(&gpu, settings(), time, raining(Some(roofed())));
+    assert!(sheltered.pixels == dry.pixels, "under the roof, as dry");
+}
+
+/// Mobile-Low rings no water in the rain, as it rings no puddle (M6 H6); and on every tier a dry frame draws water as
+/// one with the rain's rings and whitecaps built off, to the byte, as does a sea's share up to half (the rain
+/// preset's 0.45) with waves summed, which takes no storm's look.
+#[test]
+#[ignore = "needs a GPU"]
+fn mobile_low_rings_no_water_and_dry_or_calm_water_draws_as_before() {
+    let instance = GpuInstance::new(&GpuInstanceDesc::default()).expect("instance");
+    let gpu = Arc::new(GpuContext::new(&instance, &GpuContextDesc::default(), None).expect("device"));
+    let table = TierTable::shipped();
+    let low = table.get(TierId::MobileLow).render_settings();
+    let low = RenderSettings { water: low.water, rain_surfaces: low.rain_surfaces, ..settings() };
+    let dry = rain_on_the_lake(&gpu, low, 10.3, PrecipitationFrame::default());
+    let rain = rain_on_the_lake(&gpu, low, 10.3, raining(None));
+    assert_eq!(rain.stats.water.rain_rings, 0);
+    assert!(rain.pixels == dry.pixels, "Mobile-Low's water as dry in the rain");
+
+    let lake = Lake::new([(10, 200), (20, 200), (30, 200), (40, 200)], 16);
+    let document = WaterMaterial { waves: stormy(), ..WaterMaterial::default() };
+    for tier in table.tiers() {
+        let shipped = tier.render_settings();
+        let before = RenderSettings {
+            water: WaterSettings { rain_rings: 0, whitecaps: false, ..shipped.water },
+            ..shipped
+        };
+        let draw = |settings: RenderSettings, sea: f32| {
+            let mut harness = Harness::on(gpu.clone(), settings, AMBIENT);
+            harness.camera = CameraData::look_at(
+                Vec3::new(0.0, 3.0, 4.0),
+                Vec3::new(0.0, 0.0, -0.5),
+                Vec3::Y,
+                FOV,
+                1.0,
+                0.05,
+            );
+            harness.time = 12.5;
+            harness.sea = sea;
+            let material = harness.material(&document);
+            harness.lake(&lake, Some(material));
+            harness.settle(3)
+        };
+        for sea in [0.0, 0.45, 0.5] {
+            let now = draw(shipped, sea);
+            assert!(now.pixels == draw(before, sea).pixels, "{:?} at a sea of {sea}", tier.id);
+            assert_eq!(now.stats.water.rain_rings, 0, "{:?}: a dry frame walks no ring", tier.id);
+        }
+    }
+}
+
+/// One wave 2 m long across the sea, whose crests break white in a storm (M6 H6).
+fn short_wave() -> Waves {
+    Waves {
+        gerstner: vec![GerstnerWave {
+            direction: [1.0, 0.0],
+            wavelength: 2.0,
+            amplitude: 0.05,
+            steepness: 0.5,
+            speed: None,
+        }],
+        details: Vec::new(),
+    }
+}
+
+/// A storm's share (M6 H6) greys and darkens the bands as `water_storm_band` says (still water, no waves: what's
+/// drawn is the band times its alpha), and breaks whitecaps on the sea's waves' crests where the tier draws them:
+/// a short wave's crests across the sea, white where they rise, on Desktop-High and none with whitecaps off; a
+/// lake with the same waves breaks none.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_storm_greys_the_bands_and_breaks_whitecaps_on_the_crests() {
+    let instance = GpuInstance::new(&GpuInstanceDesc::default()).expect("instance");
+    let gpu = Arc::new(GpuContext::new(&instance, &GpuContextDesc::default(), None).expect("device"));
+    let lake = Lake::new(OPEN, 32);
+    let flat = |sea: f32| {
+        let mut harness = Harness::on(gpu.clone(), settings(), AMBIENT);
+        harness.sea = sea;
+        let material = harness.material(&still());
+        harness.lake(&lake, Some(material));
+        harness.settle(2)
+    };
+    let calm = flat(0.0);
+    let point = Lake::strip(1);
+    for sea in [0.75, 1.0] {
+        let storm = storm_share(sea);
+        let band = calm.at(point);
+        let grey = Vec3::splat(band.dot(Vec3::new(0.2126, 0.7152, 0.0722)));
+        let expected = band.lerp(grey, 0.6 * storm) * (1.0 - 0.35 * storm);
+        let seen = flat(sea).at(point);
+        assert!(
+            (seen - expected).abs().max_element() <= 0.01,
+            "a sea of {sea}: drawn {seen}, {expected} expected"
+        );
+    }
+
+    // One wave 2 m long across the sea: its crests (a share of its steepness over 0.6) break white.
+    let document = WaterMaterial { waves: short_wave(), ..still() };
+    let draw = |whitecaps: bool, sea: bool| {
+        let water = WaterSettings { whitecaps, ..settings().water };
+        let mut harness = Harness::on(gpu.clone(), RenderSettings { water, ..settings() }, AMBIENT);
+        harness.sea = 1.0;
+        harness.time = 3.25;
+        let material = harness.material(&document);
+        if sea {
+            harness.camera = CameraData::look_at(
+                Vec3::new(0.0, 3.0, 0.0),
+                Vec3::new(0.0, -1.0, -6.0),
+                Vec3::Y,
+                FOV,
+                1.0,
+                0.05,
+            );
+            let look = WaterLook {
+                material: Some(material),
+                probe: None,
+                shore_margin: 0.0,
+                shown: true,
+                ..WaterLook::default()
+            };
+            let _sea = harness.renderer.upload_sea(-1.0, None, look).expect("a sea");
+            harness.settle(2)
+        } else {
+            harness.lake(&lake, Some(material));
+            harness.settle(2)
+        }
+    };
+    let lake_capped = draw(true, false);
+    assert!(lake_capped.pixels == draw(false, false).pixels, "a lake breaks no whitecaps");
+    let capped = draw(true, true);
+    let bare = draw(false, true);
+    let lighter = |(a, b): &(&[u8; 4], &[u8; 4])| a != b && (0..3).all(|c| a[c] >= b[c]);
+    let whiter = capped.pixels.iter().zip(&bare.pixels).filter(lighter).count();
+    assert!(whiter > capped.pixels.len() / 20, "whitecaps lighten the crests: {whiter} pixels");
+    assert!(capped.light() > bare.light(), "the caps' foam is brighter than the storm's grey bands");
+}
+
+/// A storm's whitecaps give way to the coast's breakers as the sea's own waves do (M6 H6 over H2): looking down on
+/// the beach's water about 9 to 11 m out, where the bed is some 1.2 m deep (under the breakers' 4 m) and the
+/// breaker's envelope whole, the sea draws as with whitecaps off, to the byte, though with no coast the same view
+/// breaks them; 44 m out, past the breakers' 30 m, they break as before.
+#[test]
+#[ignore = "needs a GPU"]
+fn whitecaps_give_way_to_the_coasts_breakers() {
+    let instance = GpuInstance::new(&GpuInstanceDesc::default()).expect("instance");
+    let gpu = Arc::new(GpuContext::new(&instance, &GpuContextDesc::default(), None).expect("device"));
+    let (origin, texel, (width, height), texels) = beach();
+    let coast = WaterInfo { origin, texel, width, height, texels: &texels, flow_scale: 0.0 };
+    let document = WaterMaterial { waves: short_wave(), ..still() };
+    let draw = |x: f32, whitecaps: bool, coast: Option<WaterInfo<'_>>| {
+        let water = WaterSettings { whitecaps, ..settings().water };
+        let mut harness = Harness::on(gpu.clone(), RenderSettings { water, ..settings() }, AMBIENT);
+        harness.sea = 1.0;
+        harness.time = 3.25;
+        harness.camera =
+            CameraData::look_at(Vec3::new(x, 2.5, 0.0), Vec3::new(x, 0.0, 0.0), Vec3::NEG_Z, FOV, 1.0, 0.05);
+        let material = harness.material(&document);
+        let look = WaterLook {
+            material: Some(material),
+            probe: None,
+            shore_margin: 1.0,
+            shown: true,
+            ..WaterLook::default()
+        };
+        let _sea = harness.renderer.upload_sea(0.0, coast, look).expect("a sea");
+        harness.settle(2)
+    };
+    let apart = |a: Frame, b: Frame| a.pixels.iter().zip(&b.pixels).filter(|(a, b)| a != b).count();
+    let threshold = (SIDE * SIDE / 20) as usize;
+    let open = apart(draw(10.0, true, None), draw(10.0, false, None));
+    assert!(open > threshold, "with no coast, whitecaps break near the waterline: {open} pixels");
+    let near = (draw(10.0, true, Some(coast)), draw(10.0, false, Some(coast)));
+    assert!(near.0.pixels == near.1.pixels, "none where the breaker is whole");
+    let far = apart(draw(44.0, true, Some(coast)), draw(44.0, false, Some(coast)));
+    assert!(far > threshold, "past the breakers, whitecaps break: {far} pixels");
 }

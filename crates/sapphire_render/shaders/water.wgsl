@@ -32,6 +32,15 @@
 // - **Ripples:** a normal map read at two sizes scrolling two ways (`WATER_RIPPLE_LAYERS`, one on Mobile-Low), or
 //   with none bound, the renderer's own gradient noise; then the waves' slope (`water_wave_slope`) and the live
 //   rings' slopes (`rings.wgsl`).
+// - **Rain on water** (M6 H6): where the pipelines ring (`RAIN_RINGS`, `WATER_RAIN_RINGS` of the frame's ring
+//   layers at most, the tier's), the rain's rings bend the slope as they do a puddle's, faded where a pixel is wider
+//   than their waves (`ring_fade`), where the rain roughens the ripples by its rate instead, and gone under shelter:
+//   the world's shelter map read a little above the surface (`shelter_open`), so a bridge or a pier's roof keeps
+//   the water under it still.
+// - **The storm sea** (M6 H6): past half the sea's share its storm's share (`probe.y`'s bits) roughens the
+//   ripples where a pixel can show them, greys and darkens the bands, and on the sea's grid where the tier draws
+//   them (`WATER_WHITECAPS`) breaks whitecaps on the waves' crests (`waves_crest`: where they reach a share of the
+//   steepest they rise together), drawn as the foam is.
 // - **Running water** (M6 H3b): where the body's info texture holds a current (its flow scale, `flow.x`, above 0:
 //   a river's), the ripples ride it along the ribbon's `v` at the current's speed (B and A's length), in
 //   `WATER_FLOW_PHASES` phases half a cycle apart, each point's start moved by a slow noise so the stretch never
@@ -80,6 +89,31 @@ const WATER_EDGE: f32 = 0.08;
 const WATER_TWINKLE: f32 = 0.5;
 // How sharp a sparkle's sun lobe is.
 const WATER_SPARKLE_LOBE: f32 = 64.0;
+// How far above the surface the shelter map is read for the rain's rings, in metres (M6 H6): past the water's own.
+const WATER_SHELTER_REACH: f32 = 0.25;
+// How much stronger the ripples are in the heaviest rain where a pixel is too wide for its rings (M6 H6).
+const WATER_RAIN_CHOP: f32 = 0.6;
+// The pixel footprints, metres, over which the storm's and the rain's roughening fade out (M6 H6), so they never
+// sharpen ripples finer than a pixel can show into grain.
+const WATER_CHOP_FADE: vec2<f32> = vec2<f32>(0.03, 0.1);
+// The foam a ring's lip draws at its steepest (M6 H6): the pale circles the rain leaves on still water in the
+// reference games, where Fresnel's share alone barely moves under the rain's even overcast.
+const WATER_RING_LIP: f32 = 0.25;
+// At a storm's whole share (M6 H6): how much stronger the ripples are, how far the bands grey toward their own
+// brightness, and how much darker they are.
+const WATER_STORM_CHOP: f32 = 1.0;
+const WATER_STORM_GREY: f32 = 0.6;
+const WATER_STORM_DARK: f32 = 0.35;
+// The whitecaps (M6 H6, the sea's grid alone): the crest's share over which they come in (`waves_crest`), the
+// noise that breaks them, its first octave's cells a third of a metre (on the rest surface, turned off the grid, so
+// the waves break into flecks rather than cresting white across a reach), how far it moves their edge, the depth
+// over which they come in from the waterline (none on the margin past the shore), and the pixel footprints,
+// metres, over which the noise fades to its mean and the whitecaps to half, so no fleck is finer than a pixel.
+const WATER_WHITECAP: vec2<f32> = vec2<f32>(0.6, 0.9);
+const WATER_WHITECAP_NOISE: f32 = 3.0;
+const WATER_WHITECAP_BREAK: f32 = 0.8;
+const WATER_WHITECAP_DEPTH: f32 = 0.3;
+const WATER_WHITECAP_FADE: vec2<f32> = vec2<f32>(0.05, 0.15);
 // Air into water's index ratio, and the critical angle's cosine past which the underside reflects whole.
 const WATER_IOR: f32 = 1.33;
 // The most falls a body draws (`water::MAX_FALLS`).
@@ -162,6 +196,10 @@ const WATER_CONTACT_HIGH: f32 = 0.5;
 // 40°: the cosines of those slopes.
 const WATER_CONTACT_STEEP: f32 = 0.643;
 const WATER_CONTACT_LEVEL: f32 = 0.766;
+// The most of the rain's ring layers the water walks, under the frame's (M6 H6; `WaterSettings::rain_rings`).
+override WATER_RAIN_RINGS: u32 = 0u;
+// Whether a storm's waves break in whitecaps (M6 H6; `WaterSettings::whitecaps`).
+override WATER_WHITECAPS: bool = false;
 
 // One body's uniforms (`water::GpuWaterBody`). 512 bytes.
 struct WaterBody {
@@ -171,7 +209,8 @@ struct WaterBody {
     // x: how far the drawn surface runs onto land, metres; y: the sea's height, metres; zw: the sea's breakers
     // (M6 H2), their amplitude offshore, metres, and their whole cycles in the hour, else 0.
     shape: vec4<f32>,
-    // x: the body's reflection probe, its place among the probes shown, or `NO_WATER_PROBE`; yzw: 0.
+    // x: the body's reflection probe, its place among the probes shown, or `NO_WATER_PROBE`; y: the storm's share,
+    // 0 to 1, past half the sea's (M6 H6), its `f32` bits (`water_storm`; `shape.zw` is H2's); zw: 0.
     probe: vec4<u32>,
     // Running water (M6 H3b): x the info texture's flow scale, metres a second (0 for still water, which draws
     // none of it); y its falls, as a float; z, w where its current comes to rest along it (the ribbon's `v`), w 0
@@ -181,6 +220,10 @@ struct WaterBody {
     // the river's width at each.
     falls: array<vec4<f32>, 4>,
 }
+
+// The shelter map about the camera (M6 W6, `rain_surfaces::SHELTER_BINDING`), which the rain's rings read (M6 H6):
+// the renderer's 1 x 1 open map while none is laid.
+@group(0) @binding(23) var shelter_map: texture_2d<u32>;
 
 @group(2) @binding(0) var<uniform> water_body: WaterBody;
 // The body's info texture: R the bed's depth, G the signed shore distance, B and A the flow.
@@ -328,23 +371,27 @@ fn water_foam(params: WaterParams, shore: f32) -> f32 {
 // The foam the sea's coast adds at a pixel `shore` metres from the shore whose rest point is `rest` (M6 H2): its
 // foam line widened as the swash rises, on every tier that draws the coast; where the sea moves (`OCEAN_SHORE` 2),
 // its breakers' crests where they've broken, and over the sand, where the swash lifts the sea, a sheet of foam.
-fn water_shore_foam(params: WaterParams, shore: f32, rest: vec2<f32>, time: f32) -> f32 {
+// x the foam; y the share of the sea's own waves that give way to the breaker there (its envelope; 0 on a flat
+// sea), which the storm's whitecaps give way by too (M6 H6).
+fn water_shore_foam(params: WaterParams, shore: f32, rest: vec2<f32>, time: f32) -> vec2<f32> {
     let train = water_body.shape.zw;
     let swell = saturate(train.x / WATER_SHORE_SWELL);
     let width = params.foam.a * (1.0 + WATER_SHORE_BREATH * shore_rise(train, time) * swell);
     let soft = clamp(params.surface.x, 1e-4, max(width, 1e-4));
     let bank = water_step(-WATER_FOAM_BANK, 0.0, shore);
     var foam = select(0.0, (1.0 - water_step(width - soft, width, max(shore, 0.0))) * bank, width > 0.0);
+    var envelope = 0.0;
     if OCEAN_SHORE == 2u {
         let info = shore_info(water_info, water_body.info, rest);
         let breaker = shore_breaker(train, info, time);
+        envelope = breaker.envelope;
         let keep = ocean_shore_keep(info, train, length(rest - view.position.xz), f32(OCEAN_CELLS) / 16.0);
         let broken = saturate((breaker.reach / max(breaker.amplitude, 1e-4) - 0.9) * 10.0);
         let crest = water_step(0.2, 0.9, sin(breaker.phase)) * broken * breaker.envelope * keep;
         let sheet = WATER_SHORE_SHEET * f32(shore < 0.0) * (1.0 - water_step(0.0, SHORE_SWASH_LANDWARD, -shore));
         foam = max(foam, max(WATER_SHORE_CREST * crest, sheet) * swell);
     }
-    return foam;
+    return vec2<f32>(foam, envelope);
 }
 
 // An integer hash of a lattice point, 0 to 1, the same on every backend.
@@ -634,8 +681,17 @@ fn water_running(info: WaterInfo, uv: vec2<f32>) -> vec3<f32> {
 }
 
 // The surface's slope at a pixel: the ripples (riding the current on running water, `running` from
-// `water_running`), the waves and the live rings.
-fn water_slope(in: WaterVaryings, uv_dx: vec2<f32>, uv_dy: vec2<f32>, running: vec3<f32>) -> vec2<f32> {
+// `water_running`), roughened by the storm's share; the waves; and the rain's rings, faded where the pixel,
+// `footprint` metres wide, is wider than they show, the ripples roughened by the rain there instead, and none of
+// either under shelter (M6 H6). `lip` takes the rings' lips' foam, 0 where no ring shows.
+fn water_slope(
+    in: WaterVaryings,
+    uv_dx: vec2<f32>,
+    uv_dy: vec2<f32>,
+    running: vec3<f32>,
+    footprint: f32,
+    lip: ptr<function, f32>,
+) -> vec2<f32> {
     let params = water_body.params;
     var slope: vec2<f32>;
     if water_body.flow.x > 0.0 {
@@ -646,12 +702,59 @@ fn water_slope(in: WaterVaryings, uv_dx: vec2<f32>, uv_dy: vec2<f32>, running: v
             slope += water_ripple(in.uv, params.ripple_sizes.y, params.ripple_scroll.zw, 1u, uv_dx, uv_dy);
         }
     }
-    slope *= params.surface.y;
-    slope += water_wave_slope(in.rest, frame.time.x);
-    for (var ring = 0u; ring < ring_events(); ring++) {
-        slope += ring_slope(ring, in.world_position.xz, frame.time.x);
+    // The storm's and the rain's roughening, none where the pixel is too wide for the ripples it would sharpen.
+    let near = 1.0 - smoothstep(WATER_CHOP_FADE.x, WATER_CHOP_FADE.y, footprint);
+    var strength = params.surface.y * (1.0 + WATER_STORM_CHOP * water_storm() * near);
+    var rings = vec2<f32>(0.0);
+    let layers = min(ring_events(), WATER_RAIN_RINGS);
+    if layers > 0u {
+        let probe = in.world_position + vec3<f32>(0.0, WATER_SHELTER_REACH, 0.0);
+        let open = shelter_open(shelter_map, frame.shelter, probe);
+        let fade = ring_fade(footprint);
+        // Where a pixel is too wide for the rings, the rain roughens the ripples by its rate instead.
+        strength *= 1.0 + WATER_RAIN_CHOP * frame.rain.y * open * (1.0 - fade) * near;
+        let shown = fade * open;
+        if shown > 0.0 {
+            for (var ring = 0u; ring < layers; ring++) {
+                rings += ring_slope(ring, in.world_position.xz, frame.time.x);
+            }
+            rings *= shown;
+            // The lip's strength repeats every half wavelength, so it fades at twice the footprint the slope does.
+            *lip = WATER_RING_LIP * saturate(length(rings) / RING_TILT) * ring_fade(2.0 * footprint);
+        }
     }
-    return slope;
+    slope *= strength;
+    slope += water_wave_slope(in.rest, frame.time.x);
+    return slope + rings;
+}
+
+// The storm's share of this body, 0 to 1 (M6 H6): `probe.y`'s bits, since `shape.zw` is H2's breakers.
+fn water_storm() -> f32 {
+    return bitcast<f32>(water_body.probe.y);
+}
+
+// The bands at a storm's share `storm` (M6 H6): greyed toward their own brightness and darkened, so the storm sea
+// reads in colour as well as height.
+fn water_storm_band(band: vec3<f32>, storm: f32) -> vec3<f32> {
+    let grey = vec3<f32>(dot(band, vec3<f32>(0.2126, 0.7152, 0.0722)));
+    return mix(band, grey, WATER_STORM_GREY * storm) * (1.0 - WATER_STORM_DARK * storm);
+}
+
+// The whitecaps on a storm's waves at the point at rest at `rest`, `depth` metres deep, its pixel `footprint`
+// metres wide, 0 to 1 (M6 H6): where the waves' crest (`waves_crest`) passes its threshold, its edge broken by two
+// octaves of noise riding the rest surface, which fade where the pixel is wider than their cells; by the storm's
+// share, and faded in from the waterline.
+fn water_whitecap(rest: vec2<f32>, depth: f32, footprint: f32, storm: f32) -> f32 {
+    let crest = waves_crest(water_body.params.waves, WATER_WAVES, rest, frame.time.x);
+    let p = mat2x2<f32>(0.8, -0.6, 0.6, 0.8) * rest * WATER_WHITECAP_NOISE;
+    let far = smoothstep(WATER_WHITECAP_FADE.x, WATER_WHITECAP_FADE.y, footprint);
+    let fine = 1.0 - smoothstep(WATER_WHITECAP_FADE.x, WATER_WHITECAP_FADE.y, footprint * 2.3);
+    var broken = 0.65 * (water_value_noise(p, 23u) - 0.5) * (1.0 - far);
+    if fine > 0.0 {
+        broken += 0.35 * (water_value_noise(p * 2.3, 29u) - 0.5) * fine;
+    }
+    let open = water_step(0.0, WATER_WHITECAP_DEPTH, depth) * (1.0 - 0.5 * far);
+    return storm * open * water_step(WATER_WHITECAP.x, WATER_WHITECAP.y, crest + WATER_WHITECAP_BREAK * broken);
 }
 
 @fragment
@@ -693,7 +796,8 @@ fn fs_water(in: WaterVaryings) -> @location(0) vec4<f32> {
     if water_body.flow.x > 0.0 {
         running = water_running(info, in.uv);
     }
-    let slope = water_slope(in, uv_dx, uv_dy, running);
+    var lip = 0.0;
+    let slope = water_slope(in, uv_dx, uv_dy, running, footprint, &lip);
     let n = normalize(vec3<f32>(-slope.x, 1.0, -slope.y));
     let v = -dir;
     let n_dot_v = saturate(dot(n, v));
@@ -717,16 +821,28 @@ fn fs_water(in: WaterVaryings) -> @location(0) vec4<f32> {
     } else {
         band = water_band(params, depth, WATER_BED_BAND);
     }
+    let storm = water_storm();
+    if storm > 0.0 {
+        band = water_storm_band(band, storm);
+    }
     var foam = water_foam(params, info.shore);
     if water_body.flow.x > 0.0 {
         foam = max(foam, water_running_foam(info, in.uv, running.x, running.y, running.z));
     }
+    // Where the sea gives way to its breakers (M6 H2), so do its whitecaps (M6 H6): the coast's read, once.
+    var give_way = 1.0;
     if OCEAN_SHORE > 0u {
-        foam = max(foam, water_shore_foam(params, info.shore, in.rest, frame.time.x));
+        let shore = water_shore_foam(params, info.shore, in.rest, frame.time.x);
+        foam = max(foam, shore.x);
+        give_way = 1.0 - shore.y;
     }
     if WATER_SCENE_DEPTH {
         foam = max(foam, contact);
     }
+    if WATER_WHITECAPS && storm > 0.0 {
+        foam = max(foam, give_way * water_whitecap(in.rest, depth, footprint, storm));
+    }
+    foam = max(foam, lip);
     let diffuse_light = sun * saturate(dot(up, l)) + ambient_light(up);
     let body = mix(band, params.foam.rgb, foam) * diffuse_light;
     let cover = max(water_alpha(params, depth), foam);
@@ -824,6 +940,7 @@ fn fs_water_underside(in: WaterVaryings) -> @location(0) vec4<f32> {
     let params = water_body.params;
     let uv_dx = dpdx(in.uv);
     let uv_dy = dpdy(in.uv);
+    let footprint = max(length(dpdx(in.world_position)), length(dpdy(in.world_position)));
     let offset = in.world_position - view.position.xyz;
     let distance = max(length(offset), 1e-6);
     let dir = offset / distance;
@@ -831,7 +948,8 @@ fn fs_water_underside(in: WaterVaryings) -> @location(0) vec4<f32> {
     if water_body.flow.x > 0.0 {
         running = water_running(water_info_at(in.world_position.xz), in.uv);
     }
-    let slope = water_slope(in, uv_dx, uv_dy, running);
+    var lip = 0.0;
+    let slope = water_slope(in, uv_dx, uv_dy, running, footprint, &lip);
     // Seen from below, the surface's normal looks down.
     let n = normalize(vec3<f32>(slope.x, -1.0, slope.y));
     let cos_in = saturate(dot(-dir, n));

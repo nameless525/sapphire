@@ -63,10 +63,25 @@
 //!   Mobile-Low's flat sea draws its foam line alone, breathing with the swash's period. [`OceanSettings::shore`]
 //!   switches it, by an override constant (`OCEAN_SHORE`) on the sea's pipelines alone; off, the sea draws as H1b's
 //!   did, and its coast's texture isn't uploaded: `Renderer::upload_sea` drops it for one texel of open sea.
+//! - **Rain on water** (M6 H6): the rain's rings (`rings.wgsl`, W7's include, [`crate::rain_surfaces`]) bend
+//!   every drawn body's surface, lakes, rivers and the sea, on the tiers that ring it ([`WaterSettings::rain_rings`]:
+//!   three layers on the desktops, one on Mobile-High, none on Mobile-Low, as its surfaces), walking at most the
+//!   frame's layers, so `rain_surfaces.ripples` 0 rings no water either. They fade where a pixel is wider than their
+//!   waves, as a puddle's do, the rain roughening the ripples there instead, and stop under shelter: the water reads
+//!   the world's shelter map (group 0's binding 23, which its frame group already bound) a quarter metre above its
+//!   surface, so a bridge or a pier's roof keeps the water under it still. No pipeline is added: the ring include's
+//!   `RAIN_RINGS` and `WATER_RAIN_RINGS` are constants on the existing ones, and a dry frame walks no ring.
+//! - **The storm sea** (M6 H6): past half the frame's sea share, the storm's share ([`storm_share`], 0 at half to 1
+//!   at a storm's) roughens each body's ripples where a pixel can show them, greys and darkens its bands and, on
+//!   the sea's grid where the tier draws them ([`WaterSettings::whitecaps`]: all but Mobile-Low), breaks
+//!   whitecaps where the waves' crests reach a share of the steepest they rise together, drawn as foam: no
+//!   texture, the waves' own. At the coast they give way to its breakers as the sea's own waves do, by the
+//!   breaker's envelope, from the coast's read its foam already makes. Every body takes the rest at the frame's share, a lake's too; at a share of 0.5 or
+//!   under (the rain preset's 0.45) the storm's share is 0 and the constants the same, so it draws as with them off.
 //! - **Counters** ([`WaterStats`], rule R9): bodies, draws, triangles, the screen pixels the drawn bodies'
 //!   bounds cover (an upper bound of what the water shades), the bytes of the info textures and meshes, the
 //!   info textures' also a row of the memory ledger, the waves the drawn bodies sum, the sea's rings and
-//!   vertices drawn, and the drawn bodies that flow.
+//!   vertices drawn, the drawn bodies that flow, and the rain's ring layers the drawn water walked.
 //! - **A frozen body** ([`WaterLook::frozen`], M6 V6) is held here as every body is, but draws as ice: never in
 //!   the water's draws, but through the [`ice_surfaces`](crate::ice_surfaces) pipelines with the ice material the
 //!   renderer made from its water material (`Water::stale_ice`), its uniforms unwritten, in the scene prepass
@@ -97,6 +112,7 @@ use crate::ice_surfaces::{IceSurfaceStats, ice_material};
 use crate::materials::{MaterialHandle, MaterialRecord, Materials};
 use crate::pipeline_builds::{PipelineBuilds, PipelineFamily};
 use crate::pipelines::SCENE_COLOR_FORMAT;
+use crate::rain_surfaces::MAX_RING_LAYERS;
 use crate::shader_builds::Step;
 use crate::shaders::{self, BuildOn, Program, ShaderSources};
 use crate::{RenderError, buffer};
@@ -126,6 +142,8 @@ mod override_constant {
     pub const FLOW_PHASES: &str = "WATER_FLOW_PHASES";
     pub const OCEAN_SHORE: &str = "OCEAN_SHORE";
     pub const REFRACTION: &str = "WATER_REFRACTION";
+    pub const RAIN_RINGS: &str = "WATER_RAIN_RINGS";
+    pub const WHITECAPS: &str = "WATER_WHITECAPS";
 }
 
 /// How many metres of the water's depth the refraction bends the bed by at the most (M6 W4; `water.wgsl`'s
@@ -144,10 +162,11 @@ pub(crate) fn refraction_size((width, height): (u32, u32)) -> (u32, u32) {
     (width.div_ceil(2).max(1), height.div_ceil(2).max(1))
 }
 
-/// How many override constants the surface's pipelines take (`WaterSettings::constants`), each named once in
-/// `override_constant`. The grid's and the tests' reads go by name (`constant_of`), never by place, so a new
-/// override grows this count and its list, and a list that drops one fails to build.
-const SURFACE_CONSTANTS: usize = 8;
+/// How many override constants the surface's pipelines take (`WaterSettings::constants`): [`WaterSettings`]'s and
+/// the ring include's (M6 H6), each named once in `override_constant`. The grid's and the tests' reads go by name
+/// (`constant_of`), never by place, so a new override grows this count and its list, and a list that drops one
+/// fails to build.
+const SURFACE_CONSTANTS: usize = 11;
 
 /// How many the sea's grid takes: the surface's, then its own, the rings' squares a side (`OCEAN_CELLS`, M6 H1b)
 /// and its coast (`OCEAN_SHORE`, M6 H2).
@@ -159,10 +178,26 @@ fn set_constant(constants: &mut [(&'static str, f64)], name: &str, value: f64) {
     slot.expect("every override set by name is in the list").1 = value;
 }
 
-/// The override constant `name`'s value in `constants`, if it is there.
+/// The override constant `name`'s value in `constants`, if it is there; a name set twice fails, since a pipeline
+/// takes only one of them.
 #[cfg(test)]
 fn constant_of(constants: &[(&'static str, f64)], name: &str) -> Option<f64> {
-    constants.iter().find(|(each, _)| *each == name).map(|(_, value)| *value)
+    let mut set = constants.iter().filter(|(each, _)| *each == name).map(|(_, value)| *value);
+    let value = set.next();
+    assert_eq!(set.count(), 0, "{name} set more than once");
+    value
+}
+
+/// The sea's share past which it draws a storm's look (M6 H6): the rain preset's 0.45 and anything calmer draw as
+/// before.
+pub const STORM_FROM: f32 = 0.5;
+
+/// The storm's share of the sea's `share` (M6 H6): 0 up to [`STORM_FROM`], rising to 1 at a storm's, 0 where it
+/// isn't finite.
+#[must_use]
+pub fn storm_share(share: f32) -> f32 {
+    let storm = (share - STORM_FROM) / (1.0 - STORM_FROM);
+    if storm.is_finite() { storm.clamp(0.0, 1.0) } else { 0.0 }
 }
 
 /// The open sea's info texel (`sapphire_zone::water::drawn`'s layout): as deep as the texture says (25.5 m), as far
@@ -221,6 +256,12 @@ pub struct WaterSettings {
     /// where the frame reads the scene's depth ([`Self::scene_depth`] and the prepass), which keeps what stands in
     /// front out of it.
     pub refraction: bool,
+    /// The most of the rain's ring layers the water walks, 0 to [`MAX_RING_LAYERS`] (M6 H6), and never more
+    /// than the frame's (`rain_surfaces.ripples`): 0 rings no water.
+    pub rain_rings: u8,
+    /// Whether a storm's waves break in whitecaps on the sea's grid (M6 H6); off, the storm sea greys and roughens
+    /// alone.
+    pub whitecaps: bool,
 }
 
 impl Eq for WaterSettings {}
@@ -281,6 +322,8 @@ impl Default for WaterSettings {
             ocean: OceanSettings::default(),
             flow_phases: 2,
             refraction: false,
+            rain_rings: 3,
+            whitecaps: true,
         }
     }
 }
@@ -313,6 +356,9 @@ impl WaterSettings {
         if !(1..=Self::MAX_FLOW_PHASES).contains(&self.flow_phases) {
             return Err(("water.flow_phases", "must be 1 or 2"));
         }
+        if u32::from(self.rain_rings) > MAX_RING_LAYERS {
+            return Err(("water.rain_rings", "must be within 0..=4"));
+        }
         Ok(())
     }
 
@@ -325,6 +371,11 @@ impl WaterSettings {
     /// the scene's depth is read.
     pub fn refracts(&self, prepass: bool) -> bool {
         self.refraction && self.scene_depth && prepass
+    }
+
+    /// The rain's ring layers the water walks on a frame whose puddles walk `frame` (M6 H6).
+    pub fn ring_layers(&self, frame: u32) -> u32 {
+        u32::from(self.rain_rings).min(MAX_RING_LAYERS).min(frame)
     }
 
     /// The surface pipeline's constants, for a renderer that runs the scene prepass if `prepass`.
@@ -342,13 +393,18 @@ impl WaterSettings {
             (override_constant::WAVES, self.wave_count() as f64),
             (override_constant::FLOW_PHASES, f64::from(self.flow_phases.clamp(1, Self::MAX_FLOW_PHASES))),
             (override_constant::REFRACTION, flag(self.refracts(prepass))),
+            (override_constant::RAIN_RINGS, f64::from(self.ring_layers(MAX_RING_LAYERS))),
+            // The sea's grid alone breaks whitecaps (`grid_constants`).
+            (override_constant::WHITECAPS, 0.0),
+            (crate::rain_surfaces::RAIN_RINGS, flag(self.ring_layers(MAX_RING_LAYERS) > 0)),
         ]
     }
 
-    /// The sea's grid pipelines' constants: the surface's, its waves none where the tier's sea lies flat, then the
-    /// sea's own: the rings' squares a side, and its coast (M6 H2): none, its foam line alone where it lies flat,
-    /// or breakers and swash.
+    /// The sea's grid pipelines' constants: the surface's, its waves none where the tier's sea lies flat and its
+    /// whitecaps where the tier breaks them (M6 H6), then the sea's own: the rings' squares a side, and its coast
+    /// (M6 H2): none, its foam line alone where it lies flat, or breakers and swash.
     fn grid_constants(self, prepass: bool) -> [(&'static str, f64); GRID_CONSTANTS] {
+        let flag = |on: bool| if on { 1.0 } else { 0.0 };
         let ocean: [(&'static str, f64); GRID_CONSTANTS - SURFACE_CONSTANTS] = [
             (override_constant::OCEAN_CELLS, f64::from(self.ocean.cells)),
             (override_constant::OCEAN_SHORE, f64::from(self.ocean.shore_code())),
@@ -359,6 +415,7 @@ impl WaterSettings {
         if !self.ocean.waves {
             set_constant(&mut constants, override_constant::WAVES, 0.0);
         }
+        set_constant(&mut constants, override_constant::WHITECAPS, flag(self.whitecaps));
         constants
     }
 }
@@ -400,6 +457,9 @@ pub struct WaterStats {
     pub refraction_copies: u32,
     /// Bytes of that copy: a half-sized `Rgba16Float`.
     pub refraction_bytes: u64,
+    /// The rain's ring layers the drawn water walked this frame (M6 H6): the tier's, at most the frame's, while
+    /// rain rings and a body draws; 0 otherwise.
+    pub rain_rings: u32,
 }
 
 /// One body's uniforms (`water.wgsl`'s `WaterBody`).
@@ -412,7 +472,8 @@ pub(crate) struct GpuWaterBody {
     /// x: how far the drawn surface runs onto land, metres; y: the sea's height (M6 H1b); zw: the sea's breakers
     /// (M6 H2, [`ShoreTrain`]), their amplitude and whole cycles in the hour.
     shape: [f32; 4],
-    /// x: its probe among those shown, or [`NO_PROBE`].
+    /// x: its probe among those shown, or [`NO_PROBE`]; y: the storm's share ([`storm_share`], M6 H6), its
+    /// `f32` bits (`shape.zw` is H2's breakers); zw: 0.
     probe: [u32; 4],
     /// Running water (M6 H3b): x its info texture's flow scale, metres a second (0 for still water, which draws
     /// none of it); y its falls, as a float; z, w where its current comes to rest along it, metres
@@ -897,6 +958,10 @@ pub(crate) struct Water {
     still: bool,
     /// The Gerstner waves a body sums on this tier ([`WaterSettings::waves`]).
     wave_limit: usize,
+    /// The rain's ring layers the water walks this frame ([`Self::set_rain`], M6 H6).
+    rain_rings: u32,
+    /// The tier's most ([`WaterSettings::rain_rings`]).
+    settings: WaterSettings,
     stats: WaterStats,
 }
 
@@ -1062,6 +1127,8 @@ impl Water {
             sea: 0.0,
             still: false,
             wave_limit: settings.wave_count(),
+            rain_rings: 0,
+            settings,
             stats: WaterStats::default(),
         }
     }
@@ -1071,6 +1138,12 @@ impl Water {
     /// [`FramePacket::sea`]: crate::FramePacket::sea
     pub(crate) fn set_sea(&mut self, share: f32) {
         self.sea = share;
+    }
+
+    /// Sets the ring layers the rain's rings walk on the next prepared frame's puddles (the frame's `rain.x`, M6 H6),
+    /// which the water walks the tier's of at most.
+    pub(crate) fn set_rain(&mut self, layers: u32) {
+        self.rain_rings = self.settings.ring_layers(layers);
     }
 
     /// Draws every body as still water from the next prepared frame, or a river running again
@@ -1618,6 +1691,7 @@ impl Water {
         self.stats.flowing = 0;
         self.stats.refraction_copies = 0;
         self.stats.refraction_bytes = 0;
+        self.stats.rain_rings = 0;
         self.stats.shown = self.bodies.iter().flatten().filter(|body| body.look.shown).count() as u32;
         self.ice_stats = IceSurfaceStats::default();
         let Some((eye, clip_from_world, size)) = camera else { return };
@@ -1737,7 +1811,7 @@ impl Water {
                 params,
                 info: body.placement,
                 shape: [margin, height, train.amplitude, train.cycles],
-                probe: [body.look.probe.unwrap_or(NO_PROBE), 0, 0, 0],
+                probe: [body.look.probe.unwrap_or(NO_PROBE), storm_share(self.sea).to_bits(), 0, 0],
                 flow,
                 falls: falls.gpu(),
             };
@@ -1748,6 +1822,9 @@ impl Water {
             let texel = REFRACTION_FORMAT.block_copy_size(None).unwrap_or(8);
             self.stats.refraction_copies = 1;
             self.stats.refraction_bytes = u64::from(width) * u64::from(height) * u64::from(texel);
+        }
+        if !self.drawn.is_empty() {
+            self.stats.rain_rings = self.rain_rings;
         }
     }
 
@@ -2188,9 +2265,14 @@ mod tests {
                 let names: std::collections::HashSet<_> = constants.iter().map(|(name, _)| *name).collect();
                 assert_eq!(names.len(), constants.len(), "each override once: {:?}", tier.id);
                 assert!(!names.contains(""), "{:?}", tier.id);
-                // The grid's own after the surface's, every one of the surface's but its waves as the surface has it.
+                // The grid's own after the surface's, every one of the surface's but its waves and whitecaps as the
+                // surface has it.
                 for (name, value) in water.constants(true) {
-                    let expected = if name == "WATER_WAVES" && !water.ocean.waves { 0.0 } else { value };
+                    let expected = match name {
+                        "WATER_WAVES" if !water.ocean.waves => 0.0,
+                        "WATER_WHITECAPS" => f64::from(u8::from(water.whitecaps)),
+                        _ => value,
+                    };
                     assert_eq!(constant_of(&constants, name), Some(expected), "{name} {:?}", tier.id);
                 }
                 let of = |name| constant_of(&constants, name).expect(name);
@@ -2219,6 +2301,15 @@ mod tests {
         assert_eq!(OceanSettings::default().reach(), 1024.0);
     }
 
+    /// The tests' reader refuses a list that sets an override twice (M6 H6): a pipeline would take one of them.
+    #[test]
+    #[should_panic(expected = "WATER_WAVES set more than once")]
+    fn a_constant_set_twice_is_refused() {
+        let mut constants = WaterSettings::default().constants(true).to_vec();
+        constants.push(("WATER_WAVES", 0.0));
+        constant_of(&constants, "WATER_WAVES");
+    }
+
     /// Running water rides in two phases on every tier but Mobile-Low, which rides in one (M6 H3b); none or three
     /// is refused, and the count is the pipeline's `WATER_FLOW_PHASES`.
     #[test]
@@ -2234,6 +2325,48 @@ mod tests {
             let expected = if tier.id == crate::quality::TierId::MobileLow { 1 } else { 2 };
             assert_eq!(phases, expected, "{:?}", tier.id);
         }
+    }
+
+    /// The rain rings water on every tier but Mobile-Low (M6 H6): three layers on the desktops, one on Mobile-High,
+    /// each at most the frame's puddles' (so `--ripples off` rings no water either), the pipelines' `RAIN_RINGS` on
+    /// with a layer; whitecaps on all but Mobile-Low; five layers refused.
+    #[test]
+    fn the_tiers_ring_water_in_the_rain_and_break_whitecaps_but_mobile_low() {
+        let five = WaterSettings { rain_rings: 5, ..WaterSettings::default() };
+        assert_eq!(five.validate().unwrap_err().0, "water.rain_rings");
+        let shipped: Vec<(u8, bool, u32)> = crate::quality::TierTable::shipped()
+            .tiers()
+            .iter()
+            .map(|tier| {
+                let settings = tier.render_settings();
+                let water = settings.water;
+                let frame = settings.rain_surfaces.ripples;
+                assert!(u32::from(water.rain_rings) <= frame, "{:?}: no more than its puddles'", tier.id);
+                let constants = water.constants(true);
+                let flag = |on: bool| f64::from(u8::from(on));
+                let grid = water.grid_constants(true);
+                for (constants, whitecaps) in [(&constants[..], false), (&grid[..], water.whitecaps)] {
+                    let read = |name| constant_of(constants, name).expect(name);
+                    assert_eq!(read("WATER_RAIN_RINGS"), f64::from(water.rain_rings), "{:?}", tier.id);
+                    assert_eq!(read("WATER_WHITECAPS"), flag(whitecaps), "{:?}: the sea's alone", tier.id);
+                    assert_eq!(read("RAIN_RINGS"), flag(water.rain_rings > 0), "{:?}", tier.id);
+                }
+                (water.rain_rings, water.whitecaps, water.ring_layers(frame))
+            })
+            .collect();
+        assert_eq!(shipped, [(3, true, 3), (3, true, 3), (1, true, 1), (0, false, 0)]);
+        // The frame's layers bound the water's: a frame whose puddles walk none rings no water.
+        assert_eq!(WaterSettings::default().ring_layers(0), 0);
+        assert_eq!(WaterSettings::default().ring_layers(2), 2);
+    }
+
+    /// The storm's look comes in past half the sea's share (M6 H6): the rain preset's 0.45 draws as calm water does.
+    #[test]
+    fn the_storm_comes_in_past_half_the_seas_share() {
+        for (share, storm) in [(0.0, 0.0), (0.45, 0.0), (0.5, 0.0), (0.75, 0.5), (1.0, 1.0), (2.0, 1.0)] {
+            assert_eq!(storm_share(share), storm, "{share}");
+        }
+        assert_eq!(storm_share(f32::NAN), 0.0);
     }
 
     /// Running water's ride (M6 H3b) is a function of the shaders' clock alone, which a walk of 90 frames at 30 a

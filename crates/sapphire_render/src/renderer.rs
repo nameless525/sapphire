@@ -4186,6 +4186,8 @@ impl Renderer {
         let cover = self.settings.cover_surfaces.uniform(packet.frost);
         let covered = self.pipelines.weather().covered;
         self.stats.cover_surfaces = CoverSurfaceStats::of(covered, &packet.weather.clamped(), cover);
+        // And on water, which walks the tier's of the frame's ring layers (M6 H6).
+        self.water.set_rain(rain[0] as u32);
         self.prepared =
             main_view.zip(fog.as_ref()).zip(volumes).map(|((view, fog), volumes)| PreparedFrame {
                 camera: view.camera,

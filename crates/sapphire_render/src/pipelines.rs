@@ -5206,6 +5206,8 @@ mod tests {
                     Program::VfxDecal,
                     Program::VfxStateless,
                     Program::DebugView,
+                    // The water's (M6 W3b), which reads the shelter map for the rain's rings (M6 H6).
+                    Program::Water,
                 ],
             ),
         ];

@@ -123,7 +123,7 @@
 //   surface along its face and filtered across its four nearest texels (`surface_exposure`): a floor under a
 //   roof stays dry under full wetness, a wall under an eave too, a roof's own top doesn't.
 // - **Rings** in puddles while rain falls: the ring include's (rings.wgsl, which water shares) slopes tilt
-//   the puddle's normal, fading where a pixel is wider than their waves (`ripple_fade`).
+//   the puddle's normal, fading where a pixel is wider than their waves (`ring_fade`).
 // - **Streaks** down walls while rain falls: wet tracks in columns along the wall with drips running down
 //   them, by the wall's facing, world position and time (`wall_streak`), raising the film where they run.
 // All of it is in the pipelines built for a wet frame (`WET_SURFACES`), which the renderer swaps in
@@ -187,8 +187,6 @@ const PUDDLE_FACING: vec2<f32> = vec2<f32>(0.95, 0.99);
 // How far off the surface, along its face, the shelter is read, meters: past a roof's own top and a wall's
 // face, so neither shelters itself.
 const SHELTER_REACH: f32 = 0.25;
-// The pixel footprints, meters, over which the rings fade out: their waves are RING_WAVELENGTH long.
-const RIPPLE_FADE: vec2<f32> = vec2<f32>(0.008, 0.02);
 // Wall streaks: their columns' spacing along the wall, a track's half width, the drips' spacing down it and
 // their speed, meters (a second), and the upward facing (the geometric normal's |y|) over which they fade.
 const STREAK_SPACING: f32 = 0.11;
@@ -566,28 +564,9 @@ struct WetSurface {
 }
 
 // How open to the sky a surface at `position` facing `facing` (its geometric normal) is (M6 W7): 1 open, 0
-// under an occluder, read SHELTER_REACH off its face and filtered across the shelter map's four nearest
-// texels, so a roof's edge is a soft line. 1 everywhere with no map.
+// under an occluder, read SHELTER_REACH off its face (frame.wgsl's `shelter_open`).
 fn surface_exposure(position: vec3<f32>, facing: vec3<f32>) -> f32 {
-    let place = frame.shelter;
-    if place.w == 0.0 {
-        return 1.0;
-    }
-    let probe = position + facing * SHELTER_REACH;
-    let texel = (probe.xz - place.xy) * place.z - 0.5;
-    let low = floor(texel);
-    let t = texel - low;
-    var open: array<f32, 4>;
-    for (var corner = 0u; corner < 4u; corner++) {
-        let centre = place.xy + (low + vec2<f32>(f32(corner & 1u), f32(corner >> 1u)) + 0.5) / place.z;
-        open[corner] = select(1.0, 0.0, probe.y < shelter_height(shelter_map, place, centre));
-    }
-    return mix(mix(open[0], open[1], t.x), mix(open[2], open[3], t.x), t.y);
-}
-
-// How far the rings show at a pixel covering `footprint` meters: none where it is wider than their waves.
-fn ripple_fade(footprint: f32) -> f32 {
-    return 1.0 - smoothstep(RIPPLE_FADE.x, RIPPLE_FADE.y, footprint);
+    return shelter_open(shelter_map, frame.shelter, position + facing * SHELTER_REACH);
 }
 
 // How much water runs down a wall at `position` facing `facing` (its geometric normal) at `time` (M6 W7): wet
@@ -755,7 +734,7 @@ fn fs_environment(in: EnvironmentVaryings) -> @location(0) vec4<f32> {
             // A puddle is flat whatever the normal map says, and the rain rings it.
             surface.normal = safe_normalize(mix(surface.normal, safe_normalize(in.world_normal), wet.puddle));
             // Where the pixel is wider than the rings' waves they're faded out, and not walked.
-            let ripples = ripple_fade(footprint);
+            let ripples = ring_fade(footprint);
             if wet.puddle > 0.0 && ripples > 0.0 && ring_events() > 0u {
                 var slope = vec2<f32>(0.0);
                 for (var ring = 0u; ring < ring_events(); ring++) {

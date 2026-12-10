@@ -2,7 +2,7 @@
 // time, as pure functions of world position and time. W7 writes this file (rain's ring ripples, inside
 // `WET_SURFACES`); W5 (wakes and a swimmer's rings) and H6 (rain on water) read it. It follows `frame.wgsl` in
 // the programs that include it: the environment's (`environment.wgsl`, whose wet surfaces ring their puddles)
-// and the water surface's (`water.wgsl`, M6 W3b), which loops over the live rings.
+// and the water surface's (`water.wgsl`, M6 W3b), whose lakes, rivers and sea ring in the rain (M6 H6).
 //
 // The rain's rings (M6 W7, `sapphire_render::rain_surfaces`): an event is one of the frame's ring layers
 // (`frame.rain.x` of them, 0 without rain). A layer is a lattice of RING_CELL cells, shifted from the others'
@@ -12,12 +12,12 @@
 // time. A ring spreads at RING_SPEED as a short packet of waves and fades over RING_LIFE, never reaching past
 // half a cell, so a point reads only the four cells nearest it a layer.
 //
-// The rain rings a program only where its pipelines set RAIN_RINGS: the environment's wet ones do
-// (`WET_SURFACES`), and water leaves it off until H6 gives water its own tiers and shelter. Events at points
-// (W5's wakes and a swimmer's strokes) are water's alone: water.wgsl reads them from its own buffer past the
-// rain's layers, which `ring_slope` leaves at 0, so the environment never loops or binds them. A caller fades
-// the slope where its pixels are wider than RING_WAVELENGTH, which the rings can't show (environment.wgsl's
-// `ripple_fade`).
+// The rain rings a program only where its pipelines set RAIN_RINGS: the environment's wet ones (`WET_SURFACES`)
+// and water's on the tiers that ring it (M6 H6, `WaterSettings::rain_rings`, which walks at most the frame's
+// layers), each past the shelter map. Events at points (W5's wakes and a swimmer's strokes) are water's alone:
+// water.wgsl reads them from its own buffer past the rain's layers, which `ring_slope` leaves at 0, so the
+// environment never loops or binds them. A caller fades the slope where its pixels are wider than
+// RING_WAVELENGTH, which the rings can't show (`ring_fade`).
 
 // A ring layer's cells, meters a side (`rain_surfaces::RING_CELL`).
 const RING_CELL: f32 = 0.5;
@@ -32,14 +32,21 @@ const RING_HALF_WIDTH: f32 = 0.04;
 const RING_WAVELENGTH: f32 = 0.035;
 // The steepest slope a ring raises, as it starts.
 const RING_TILT: f32 = 0.35;
+// The pixel footprints, meters, over which the rings fade out: their waves are RING_WAVELENGTH long.
+const RING_FADE: vec2<f32> = vec2<f32>(0.008, 0.02);
 
 // Whether the rain rings this program's surfaces (`rain_surfaces::RAIN_RINGS`): set by the environment's wet
-// pipelines, off in every other.
+// pipelines and water's that ring (M6 H6), off in every other.
 override RAIN_RINGS: bool = false;
 
 // How many of the rain's ring layers are live this frame: none where the program doesn't ring.
 fn ring_events() -> u32 {
     return select(0u, u32(frame.rain.x), RAIN_RINGS);
+}
+
+// How far the rings show at a pixel covering `footprint` meters: none where it is wider than their waves.
+fn ring_fade(footprint: f32) -> f32 {
+    return 1.0 - smoothstep(RING_FADE.x, RING_FADE.y, footprint);
 }
 
 // Four values from 0 to 1 for a lattice cell and a salt: an integer hash (Jarzynski and Olano's pcg4d), so every

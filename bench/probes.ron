@@ -2837,6 +2837,50 @@
                 rows: ["gpu frame", "gpu effects", "scene step", "cpu frame", "shedding chunks", "leaves live", "world effects"],
                 settles: ["G5"],
             ),
+            // W15b: grass that reacts, against grass that doesn't, on `grass-ring-forest`'s walk into the forest
+            // block (its exact arguments: the field's grass and cover about the walker's body, which keeps 3 m off
+            // them on the corridored rail) and `nature-fight`'s (its exact arguments: the clearing's tufts ring its
+            // flat 4 m past its edge, so the fighters push few, and its `on` arm prices the refill and every foliage
+            // vertex's read). `on` is the tiers' (a 256-texel
+            // trail over 32 m on the desktops, 128 on Mobile-High, and on Mobile-Low no buffer, the field pushing
+            // plants from its 4 nearest bodies); `off` (`--grass-trail off`) reads none. The kill line (W15's row:
+            // over twice the grass-with-its-trail row on Desktop-High; the rings shrink before the trail goes) reads
+            // Desktop-High's `gpu frame` and `gpu main`; `gpu shadows` is where the casters read it, `gpu grass trail`
+            // the refill alone, and the count rows `grass trail writes` and `grass trail refills` what each arm wrote.
+            (
+                name: "grass-trail",
+                about: "the forest block walked into with its grass reacting to the walker against grass that doesn't",
+                args: [
+                    "--zone", "nature", "--time-of-day", "19.75", "--no-hot-reload", "--live-link", "off", "--zone-walk",
+                    "forest",
+                ],
+                tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
+                frames: Count(3800),
+                read: [Gpu, Counts],
+                variants: [
+                    (name: "on", args: ["--grass-trail", "on"]),
+                    (name: "off", args: ["--grass-trail", "off"]),
+                ],
+                rows: ["gpu frame", "gpu main", "gpu shadows", "gpu grass trail"],
+                settles: ["W15"],
+            ),
+            (
+                name: "grass-trail-fight",
+                about: "the clearing's encounter with grass's interaction buffer kept against none",
+                args: [
+                    "--arena", "--replay", "{replays}/nature-encounter.sreplay", "--party", "--time-of-day", "19.75",
+                    "--hud", "live", "--no-hot-reload", "--live-link", "off",
+                ],
+                tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
+                frames: Count(1600),
+                read: [Gpu, Counts],
+                variants: [
+                    (name: "on", args: ["--grass-trail", "on"]),
+                    (name: "off", args: ["--grass-trail", "off"]),
+                ],
+                rows: ["gpu frame", "gpu main", "gpu shadows", "gpu grass trail"],
+                settles: ["W15"],
+            ),
         ],
     ),
 )

@@ -5899,6 +5899,34 @@
                        "mobile-low", "--capture-frames", "150", "--capture-step", "4", "--ao", "off", "--no-probe-grid",
                        "--no-reflection-probes", "--no-fog-volumes"],
             ),
+            // Grass that reacts (M6 W15b): the nature zone's meadow walked along its `tufts` rail, which keeps no
+            // corridor clear. The lane: at 4 m/s, a frame a tick (`--capture-step 1`), the walker crosses a tuft and the
+            // lane it leaves in Desktop-High's interaction buffer bends the tuft behind it (its root 1 m behind at the
+            // last frame). The stands: the walker stands still on another tuft, which lies down under it, from the
+            // buffer on Desktop-High and from its body alone on Mobile-Low, which keeps no buffer and so no lane. Each
+            // against its `--grass-trail off` twin, only the tufts at and behind the walker, and their shadows, move.
+            // Metal only.
+            (
+                name: "grass-trail-lane-desktop-high",
+                ticks: 489,
+                args: ["--zone", "nature", "--shedding", "off", "--zone-walk", "tufts:4", "--time-of-day", "10",
+                       "--tier", "desktop-high", "--capture-frames", "32", "--capture-step", "1", "--ao", "off",
+                       "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes"],
+            ),
+            (
+                name: "grass-trail-stand-desktop-high",
+                ticks: 700,
+                args: ["--zone", "nature", "--shedding", "off", "--zone-walk", "tufts:4", "--time-of-day", "10",
+                       "--tier", "desktop-high", "--capture-frames", "32", "--ao", "off", "--no-probe-grid",
+                       "--no-reflection-probes", "--no-fog-volumes"],
+            ),
+            (
+                name: "grass-trail-stand-mobile-low",
+                ticks: 700,
+                args: ["--zone", "nature", "--shedding", "off", "--zone-walk", "tufts:4", "--time-of-day", "10",
+                       "--tier", "mobile-low", "--capture-frames", "32", "--ao", "off", "--no-probe-grid",
+                       "--no-reflection-probes", "--no-fog-volumes"],
+            ),
             // The nature river's fall (M6 H3b) from its east bank below it, by day: the fall's streaks riding down its
             // face and its lip's and foot's bands, foam along the fast, shallow reach above it, and the current's
             // ripples riding on below. The sites' spray and mist play among the world's effects but hardly show at

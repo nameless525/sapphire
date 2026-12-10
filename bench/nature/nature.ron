@@ -124,6 +124,10 @@
             // ice toward the day's sun (M6 V6): the `pond` view, the ice about 30% of the frame. A walk keeps 4 m
             // from open water, but may stand beside ice.
             (name: "pond", points: [(-560.0, 512.0), (-521.0, 512.0)], corridor: false),
+            // Through the meadow's grass east of the nature walk (M6 W15b), north over the tufts as they stand,
+            // clearing nothing: over one rooted at (322.7, -32.4), then still on another at (323.5, -22.9), for
+            // the grass trail's goldens (a lane behind a walker, a body standing in grass).
+            (name: "tufts", points: [(322.5, -64.0), (322.7, -32.4), (323.5, -22.9)], corridor: false),
         ],
         day: "nature_day.ron",
         // Clear by day and rain from 19:00, so the dusk key stands in rain: the shares wet as Y2 integrates them.

@@ -248,7 +248,12 @@ def every_materials_data_color(objects, warnings):
             if not info["forced"]
         }
         for material, used in list(self.material_idxs_using_vc.items()):
-            self.material_idxs_using_vc[material] = by_key.get(used, used)
+            # One name a material before Blender 5.2.5, a list of them since: each mapped, so a color
+            # attribute's name becomes its glTF attribute's and a glTF attribute's passes through.
+            if isinstance(used, str):
+                self.material_idxs_using_vc[material] = by_key.get(used, used)
+            else:
+                self.material_idxs_using_vc[material] = [by_key.get(name, name) for name in used]
         write_colors(self)
 
     setattr(creator, name, fixed)

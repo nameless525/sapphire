@@ -1804,6 +1804,7 @@ mod tests {
                                 || arg.starts_with("--tree-impostors")
                                 || arg.starts_with("--field-crossfade")
                                 || arg == "--vines"
+                                || arg == "--foliage-weather"
                                 || arg == "--max-encoders"
                                 || arg == "--streamer-walk"
                                 || arg == "--raise-staging"

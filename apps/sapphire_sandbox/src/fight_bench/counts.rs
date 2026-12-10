@@ -480,6 +480,10 @@ pub(crate) struct Counted {
     pub under_water: u32,
     /// The rain's ring layers the drawn water walked (M6 H6).
     pub water_rain_rings: u32,
+    /// The weather on foliage (M6 G4, `RenderStats::foliage_weather`): whether the frame's foliage drew through its
+    /// weathered pipelines, and the foliage pipelines built with the weather's constant.
+    pub foliage_weather_frames: u32,
+    pub foliage_weather_pipelines: u32,
     /// What the renderer's bookkeeping worked on (M6 J6), for `--bench-trace` alone, never count rows: the frame
     /// graph's passes run and culled and its transients (`GraphStats`), 0 on a frame whose graph never ran
     /// (`Stage::lose_frames`), and the draw list's builds so far, patched or whole (`RenderStats::draw_list_builds`),
@@ -777,6 +781,8 @@ impl Counted {
             ssr_fallbacks: render.screen_reflections.counted.fallbacks,
             planar_frames: u32::from(render.planar_reflection.mirrored),
             planar_characters: render.planar_reflection.characters,
+            foliage_weather_frames: render.foliage_weather.weathered,
+            foliage_weather_pipelines: render.foliage_weather.pipelines,
             wet_characters: render.wet_characters,
             sky_optics: [render.sky.rainbow, render.sky.halo, render.sky.aurora, render.sky.moon_phase]
                 .into_iter()
@@ -1032,14 +1038,14 @@ const GROUPS: [&str; 25] = [
 /// switches, M5 D4), the state the mesh passes changed, the instanced runs, skinning, lights, the asset server's,
 /// animation's, a zone's crowd's, the texture streamer's, the characters' capsules by cluster, the character pixel's
 /// (M6 B6), the probe grid's lookups by path (M6 E3), the cascade lookups by path (M6 S3), the effects' pixels (M6 B5),
-/// stateless particles (M6 N8b), each
-/// effects world's (M6 N10), the zone's ambient life (M6 V9), rain on surfaces (M6 W7) and wet characters (M6 W9),
-/// the storm sky's (M6 Y4) with its deck's shadow (M6 V12), the ragdolls' (M6 A10), powered reactions' among them
-/// (M6 A12), the far world's (M6 J7), the water's (M6 W3b, its waves M6 H1a, the sea's grid M6 H1b, running water
-/// M6 H3b, its ice M6 V6, rain on it M6 H6), the foliage field's (M6 G2a) with the zone's cells on their way to it
-/// (M6 G2b), its trees' casters (M6 G3) and its grass ring (M6 W15a), a zone's terrain's (M6 W13a), the fog's volumes
-/// (M6 V2), eye adaptation's (M6 V4) and the footprints (M6 V7).
-pub(crate) static COUNT_ROWS: [CountRow; 395] = [
+/// stateless particles (M6 N8b), each effects world's (M6 N10), the zone's ambient life (M6 V9), rain on surfaces
+/// (M6 W7) and wet characters (M6 W9), the weather on foliage (M6 G4), the storm sky's (M6 Y4) with its deck's shadow
+/// (M6 V12), the ragdolls' (M6 A10), powered reactions' among them (M6 A12), the far world's (M6 J7), the water's
+/// (M6 W3b, its waves M6 H1a, the sea's grid M6 H1b, running water M6 H3b, its ice M6 V6, rain on it M6 H6), the
+/// foliage field's (M6 G2a) with the zone's cells on their way to it (M6 G2b), its trees' casters (M6 G3) and its grass
+/// ring (M6 W15a), a zone's terrain's (M6 W13a), the fog's volumes (M6 V2), eye adaptation's (M6 V4) and the footprints
+/// (M6 V7).
+pub(crate) static COUNT_ROWS: [CountRow; 397] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -1401,6 +1407,10 @@ pub(crate) static COUNT_ROWS: [CountRow; 395] = [
     // which the `planar-characters` probe reads.
     row(EFFECTS, "planar frames", |c| u64::from(c.planar_frames)),
     row(EFFECTS, "planar characters", |c| u64::from(c.planar_characters)),
+    // The weather on foliage (M6 G4): the frames whose foliage drew weathered and the foliage pipelines built with
+    // the weather's constant, which the `foliage-weather` probe reads.
+    row(EFFECTS, "foliage weather frames", |c| u64::from(c.foliage_weather_frames)),
+    row(EFFECTS, "foliage weather pipelines", |c| u64::from(c.foliage_weather_pipelines)),
     // The weather on the characters (M6 W9): those drawn wet, dusted or by a waterline, which the `wet-characters`
     // probe's `rain-on` arm, `--weather-state rain` runs and the `ci` benchmark's four nature walks count (their plan
     // rains on the walk's character).

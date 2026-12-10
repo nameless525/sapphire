@@ -13,11 +13,11 @@ use sapphire_render::quality::{
 use sapphire_render::{
     CascadeCache, CharacterCleanups, CharacterSwitches, ColorVision, CoverSurfaceSettings, CullPose,
     CullingMode, CullingThresholds, DebugView, DrawRuns, EffectScale, FAR_PROXY_LINE, FieldSettings,
-    FoliageSettings, GrassTrailSettings, HalfPrecision, HullShadow, IceSurfaceSettings, InsetSettings,
-    LevelSettings, LevelsMode, LightLatch, LightPath, LocalAir, MIN_RENDER_SCALE, MainDepth, MaterialDrive,
-    MaterialRead, Msaa, OceanSettings, PostVariants, PrecipitationKinds, PrecipitationSettings,
-    RainSurfaceSettings, RenderSettings, ResolveOutputs, ShadowSettings, ShadowSwitches, SnowPressSettings,
-    Supersample, TemporalUpscaler, Upscaler, WaterSettings, Weather, Wind,
+    FoliageSettings, FoliageWeather, GrassTrailSettings, HalfPrecision, HullShadow, IceSurfaceSettings,
+    InsetSettings, LevelSettings, LevelsMode, LightLatch, LightPath, LocalAir, MIN_RENDER_SCALE, MainDepth,
+    MaterialDrive, MaterialRead, Msaa, OceanSettings, PostVariants, PrecipitationKinds,
+    PrecipitationSettings, RainSurfaceSettings, RenderSettings, ResolveOutputs, ShadowSettings,
+    ShadowSwitches, SnowPressSettings, Supersample, TemporalUpscaler, Upscaler, WaterSettings, Weather, Wind,
 };
 use sapphire_ui::Insets;
 use sapphire_world::ambience::AmbienceArm;
@@ -141,6 +141,7 @@ Measuring the character pixel (dev builds; never a shipping look):
   --tree-impostors on|off        Far field trees drawn as impostors (the tier's), or at their coarsest level
   --field-crossfade on|off       Field level switches crossfade by dither (the tier's), or pop
   --vines on|off                 The vines wall strokes hang drawn (the tier's), or none
+  --foliage-weather on|off       Snow and wet on foliage in a weathered frame (the tier's), or none
   --effect-sheets on|off         Fight's sparks and dust as N4a's placeholder sheets
   --effect-terms on|off          Those sheets on twos and the dust in banded light (needs the sheets)
   --fog-volumes 0|4|most         A zone's fog volumes a frame: none, four, or the tier's (most)
@@ -948,6 +949,9 @@ pub(crate) struct Options {
     /// `--vines on|off` (`dev` builds): whether the field draws the vines a zone's wall strokes hang (M6 G10,
     /// `FieldSettings::vines`), the `hanging-plants` probe's two arms. `None`, the default, is the tier's (on).
     pub vines: Option<bool>,
+    /// `--foliage-weather on|off` (`dev` builds): whether foliage takes the frame's snow and wet (M6 G4,
+    /// `FoliageSettings::weather`), the `foliage-weather` probe's two arms. `None`, the default, is the tier's.
+    pub foliage_weather: Option<bool>,
     /// `--effect-sheets on|off` (`dev` builds): `on` lays the placeholder map
     /// (`sapphire_stage::vfx::PLACEHOLDER_SHEETS`) over the library `--cues` fires (M6 N4b), so the fight's sparks
     /// and dust show N4a's painted sheets through their atlas in place of their shapes, with nothing else changed:
@@ -1698,6 +1702,11 @@ impl Options {
             },
             foliage: FoliageSettings {
                 local_air: self.local_air.unwrap_or(tier.foliage.local_air),
+                weather: if self.foliage_weather == Some(false) {
+                    FoliageWeather::Off
+                } else {
+                    tier.foliage.weather
+                },
                 ..tier.foliage
             },
             foliage_field: FieldSettings {
@@ -3419,6 +3428,19 @@ impl Options {
                         ));
                     }
                     options.vines = Some(match value(name)?.as_str() {
+                        "on" => true,
+                        "off" => false,
+                        other => return Err(format!("{name} expects on or off, got {other:?}")),
+                    });
+                }
+                "--foliage-weather" => {
+                    if cfg!(not(feature = "dev")) {
+                        return Err(format!(
+                            "{name} prices the weather on foliage against none, which only `dev` builds measure \
+                             (`--features dev`)"
+                        ));
+                    }
+                    options.foliage_weather = Some(match value(name)?.as_str() {
                         "on" => true,
                         "off" => false,
                         other => return Err(format!("{name} expects on or off, got {other:?}")),
@@ -7300,16 +7322,16 @@ mod tests {
     /// W17b's `--upscaler metal-fx`, E3's `--probe-cell-classes` and `--measure-probe-paths`, J6b's `--draw-list`,
     /// G2a's `--foliage-field`, W13a's `--terrain`, W13c's `--terrain-broad`, E4's `--probe-show`, G3's
     /// `--tree-proxies`, W15a's `--grass`, G2d's `--field-spot-casters`, W16's `--tree-impostors`, G10's `--vines`,
-    /// G2c's `--field-crossfade`, J7b's `--far-proxies`, N4b's `--effect-sheets`, N5's `--effect-terms`, N8b's
-    /// `--stateless`, V2's `--fog-volumes`, W7's `--ripples`, N10's `--effects-heavy`, N6's `--vfx-ribbons`, H3b's
-    /// `--river-flow`, V3's `--darkness`, V10's `--beams`, V9's `--ambience`, Y5's `--far-sheets`, V6's `--ice`, V12's
-    /// `--cloud-shadows`, W4's `--water-refraction`, H6's `--rain-on-water`, W10's `--ssr`, H5's `--floaters`, W5's
-    /// `--wakes`, H6b's `--wading`, W11's `--planar-reflection`, N13's `--vfx-lights` and `--vfx-bends`, N6b's
-    /// `--strip-bands`, and S3's three shadow switches and `--shadow-classify`) sets its one switch in a dev build,
-    /// the default is the shipping pixel, and a build without `dev` refuses them all.
+    /// G2c's `--field-crossfade`, G4's `--foliage-weather`, J7b's `--far-proxies`, N4b's `--effect-sheets`, N5's
+    /// `--effect-terms`, N8b's `--stateless`, V2's `--fog-volumes`, W7's `--ripples`, N10's `--effects-heavy`, N6's
+    /// `--vfx-ribbons`, H3b's `--river-flow`, V3's `--darkness`, V10's `--beams`, V9's `--ambience`, Y5's
+    /// `--far-sheets`, V6's `--ice`, V12's `--cloud-shadows`, W4's `--water-refraction`, H6's `--rain-on-water`, W10's
+    /// `--ssr`, H5's `--floaters`, W5's `--wakes`, H6b's `--wading`, W11's `--planar-reflection`, N13's `--vfx-lights`
+    /// and `--vfx-bends`, N6b's `--strip-bands`, and S3's three shadow switches and `--shadow-classify`) sets its one
+    /// switch in a dev build, the default is the shipping pixel, and a build without `dev` refuses them all.
     #[test]
     fn each_measure_flag_sets_its_one_switch_in_dev_builds_alone() {
-        let flags: [&[&str]; 64] = [
+        let flags: [&[&str]; 65] = [
             &["--measure-no-rim"],
             &["--measure-no-local-lights"],
             &["--measure-light-cap", "8"],
@@ -7344,6 +7366,7 @@ mod tests {
             &["--tree-impostors", "off"],
             &["--field-crossfade", "off"],
             &["--vines", "off"],
+            &["--foliage-weather", "off"],
             &["--effect-sheets", "on", "--capture", "x.png", "--replay", "a.sreplay", "--cues"],
             &["--draw-list", "rebuild"],
             &[
@@ -7421,6 +7444,7 @@ mod tests {
                 && plain.tree_impostors.is_none()
                 && plain.field_crossfade.is_none()
                 && plain.vines.is_none()
+                && plain.foliage_weather.is_none()
                 && !plain.effect_sheets
                 && !plain.draw_list_rebuild
                 && !plain.effect_terms
@@ -7487,6 +7511,7 @@ mod tests {
                 + usize::from(options.tree_impostors.is_some())
                 + usize::from(options.field_crossfade.is_some())
                 + usize::from(options.vines.is_some())
+                + usize::from(options.foliage_weather.is_some())
                 + usize::from(options.effect_sheets)
                 + usize::from(options.draw_list_rebuild)
                 + usize::from(options.effect_terms)

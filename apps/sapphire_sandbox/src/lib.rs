@@ -346,6 +346,13 @@
 //!   `Freezing` air the nearest within 12 m breathe among the world's effects, and frost gathers on their dusting
 //!   under the open sky. Off, neither, the frame before it exactly: older scenes whose cold air holds a character
 //!   pin it, and the `cold-characters` probe's arm.
+//! - `--froxels on|off`: froxel fog in every zone (on) or in none (off), on a tier with it, the desktops' (M6 V14a,
+//!   `sapphire_render::froxels`); unsaid, as each zone's presentation says. On lights the goldens' `froxel-*`
+//!   scenes in zones that don't opt in, and both are the `froxel-fog` probe's arms.
+//! - `--froxel-sun-share <0..1>`: froxel fog's sun share, the share of the fog's in-scatter its grid lights by the
+//!   sun through the shadow cascades (so a caster's shadow darkens the air from every angle), in place of the
+//!   zone's (M6 V14a, `ZoneFroxels::sun_share`); unsaid, the zone's, 0 where it doesn't opt in. The
+//!   `froxel-shafts-*` goldens give it.
 //! - `--spring-turns <n>` (with `--clip` or `--graph`): the character takes its springs' turns among `n`, as a
 //!   party member off the field does (M5 C2), so a capture shows a waiting character's chains.
 //! - `--playable <name>` (with `--look-dev`): the character draws as the playable kind this build holds as

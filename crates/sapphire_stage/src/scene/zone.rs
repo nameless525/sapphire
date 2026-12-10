@@ -72,7 +72,7 @@ use sapphire_world::weather::{WeatherPlan, WeatherSetup, WeatherSystem};
 use sapphire_zone::{
     ArchivedCookedBeam, ArchivedCookedEffect, ArchivedCookedLight, ArchivedScatterSet,
     ArchivedZonePresentation, CookedAtmosphere, CookedFlicker, CookedLightShape, CookedVolume,
-    CookedWeatherPlan, Foliage, Print, SurfaceMap, WindKind, Zone, ZoneFog,
+    CookedWeatherPlan, Foliage, Print, SurfaceMap, WindKind, Zone, ZoneFog, ZoneFroxels,
 };
 use sapphire_zone::{CookedZoneSounds, Floats};
 
@@ -398,6 +398,8 @@ impl NextZone {
                 let optics_on = content.uses_sky_optics();
                 let beams = content.uses_beams();
                 let prints_on = content.uses_footprints();
+                let lights_froxels = content.lights_froxels(false);
+                let forced_froxels = content.lights_froxels(true);
                 let draws_water = content.draws_water();
                 let draws_fog_volumes = content.draws_fog_volumes();
                 let content_sea = content.sea_draw().filter(|_| draws_water);
@@ -451,6 +453,8 @@ impl NextZone {
                 let beams = beams && !presentation.beams.is_empty();
                 // And its footprints' (M6 V7), if its ground takes a print and feet leave them.
                 let footprints = prints_on && takes_prints(presentation);
+                // Its froxels' (M6 V14a), if its air is lit in them, or the stage lights them everywhere.
+                let froxels = if presentation.froxels.is_some() { forced_froxels } else { lights_froxels };
                 let mut look = PipelineInventory {
                     wet_surfaces: wet,
                     cover_surfaces,
@@ -458,6 +462,7 @@ impl NextZone {
                     storm_sky,
                     sky_optics,
                     beams,
+                    froxels,
                     water: water.iter().any(|body| !body.look.frozen)
                         || matches!(sea, Some((_, SeaDraw::Plane))),
                     ocean: matches!(sea, Some((_, SeaDraw::Grid))),
@@ -600,6 +605,8 @@ pub struct ZoneLook {
     wind: Option<Wind>,
     weather: Option<Weather>,
     fog: Option<ZoneFog>,
+    /// Its air lit in froxels, if it is (M6 V14a).
+    froxels: Option<ZoneFroxels>,
     /// Where its sound takes a reverb (M6 U5).
     rooms: Arc<[Room]>,
     /// Its weather's states and plan (M6 W8a).
@@ -678,6 +685,7 @@ impl ZoneLook {
             wind,
             weather,
             fog,
+            froxels: presentation.froxels.as_ref().map(|air| air.to_native()),
             rooms,
             weather_plan,
             volumes,
@@ -825,6 +833,7 @@ impl ZoneLook {
             wind: None,
             weather: None,
             fog: None,
+            froxels: None,
             rooms: Arc::new([]),
             weather_plan: None,
             volumes: Vec::new(),
@@ -1016,8 +1025,10 @@ fn own_weather_wets(presentation: &ArchivedZonePresentation, plan: impl FnOnce()
 /// what the stage had before a zone's look first replaced it.
 #[derive(Default)]
 pub(super) struct ZoneAir {
-    /// The stage's own day, rigs and wind, for a zone that names none of them.
-    own: Option<StageLook>,
+    /// The stage's own day, rigs and wind, for a zone that names none of them. Boxed, allocated once, when a
+    /// zone's look first applies, so a scene stays small enough to move on the main thread (since M6 V14a about
+    /// 144 bytes under its 12 KiB with `dev` and the game crates' features: box the next field too).
+    own: Option<Box<StageLook>>,
     /// Whether the day live is the zone's own, and the rigs: a save of the stage's own file then waits in
     /// [`Self::own`] rather than going live (Z3 review F5, `Scene::take_stage_day` in `dev` builds).
     zone_day: bool,
@@ -1034,6 +1045,8 @@ pub(super) struct ZoneAir {
     plan_given_back: bool,
     /// Its fog over the day's.
     fog: Option<ZoneFog>,
+    /// Its air lit in froxels, if it is (M6 V14a), which the frame's packet takes unless the stage says otherwise.
+    pub(super) froxels: Option<ZoneFroxels>,
     /// Its sky material on the renderer, once it's there (`Content::zone_sky_material`).
     pub(super) sky: Option<MaterialHandle>,
     /// Its rooms (M6 U5), which [`Scene::sound`] hands the mixer while a zone is on stage.
@@ -1661,6 +1674,7 @@ impl Scene {
             wind,
             weather,
             fog,
+            froxels,
             rooms,
             weather_plan,
             volumes,
@@ -1681,14 +1695,16 @@ impl Scene {
         let world = self.ecs.world();
         // The stage's own weather is what lies beneath the tool's plan, if one is laid (M6 Y9).
         let (system, tool_plan) = (&self.weather_system, &self.zone_air.tool_plan);
-        let own = self.zone_air.own.get_or_insert_with(|| StageLook {
-            day: world.resource::<TimeOfDay>().timeline().clone(),
-            rigs: world.resource::<LightRigs>().0.clone(),
-            wind: self.wind,
-            weather: match tool_plan.as_deref() {
-                Some((_, beneath)) => beneath.clone(),
-                None => (Arc::clone(system.document()), system.plan().cloned()),
-            },
+        let own = self.zone_air.own.get_or_insert_with(|| {
+            Box::new(StageLook {
+                day: world.resource::<TimeOfDay>().timeline().clone(),
+                rigs: world.resource::<LightRigs>().0.clone(),
+                wind: self.wind,
+                weather: match tool_plan.as_deref() {
+                    Some((_, beneath)) => beneath.clone(),
+                    None => (Arc::clone(system.document()), system.plan().cloned()),
+                },
+            })
         });
         let (day, rigs, wind) = (
             day.unwrap_or_else(|| own.day.clone()),
@@ -1705,6 +1721,7 @@ impl Scene {
         self.wind = wind;
         self.zone_air.weather = weather;
         self.zone_air.fog = fog;
+        self.zone_air.froxels = froxels;
         self.zone_air.rooms = rooms;
         self.zone_air.sounds = sounds;
         self.ambient_life.set_zone(ambience);
@@ -1903,6 +1920,7 @@ impl Scene {
         // it.
         self.wind_volumes.set_zone(&[]);
         self.zone_air.fog_volumes.clear();
+        self.zone_air.froxels = None;
         let mut time_of_day = self.ecs.world_mut().resource_mut::<TimeOfDay>();
         for id in self.zone_air.volumes.drain(..) {
             time_of_day.remove_volume(id);

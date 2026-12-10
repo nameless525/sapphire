@@ -157,6 +157,9 @@ struct GpuTimes {
     /// Grass's interaction buffer's refill (M6 W15b, `grass_trail::PASS`): none on a frame without it (no grass, or
     /// Mobile-Low, which keeps no buffer).
     grass_trail: Option<Duration>,
+    /// Froxel fog's compute passes and its composite after the resolve (M6 V14a, `froxels::PASS` and
+    /// `froxels::COMPOSITE_PASS`): none on a frame that lit none, a phone's always.
+    froxels: Option<Duration>,
     ui: Option<Duration>,
     /// Eye adaptation's pass (M6 V4, `post::ADAPTATION_PASS`): none on a tier without it (Mobile-Low).
     adaptation: Option<Duration>,
@@ -217,6 +220,7 @@ impl GpuTimes {
             ssr: sum(&[sapphire_render::screen_reflections::PASS, sapphire_render::water::REST_PASS]),
             planar: sum(&[sapphire_render::planar_reflection::PASS]),
             grass_trail: sum(&[sapphire_render::grass_trail::PASS]),
+            froxels: sum(&[sapphire_render::froxels::PASS, sapphire_render::froxels::COMPOSITE_PASS]),
             // None on a frame at scale 1 or without the edge upscaler, which runs no such pass.
             upscale: sum(&[post::UPSCALE_EDGE_PASS]),
             adaptation: sum(&[post::ADAPTATION_PASS]),
@@ -384,7 +388,7 @@ const fn low(desktop: u32, mobile: u32) -> [Option<u32>; 4] {
 const UNBUDGETED: [Option<u32>; 4] = [None; 4];
 
 /// What's logged, in the order of spec §3: the whole, §3.2's rows, what §3.2 has no row for, §3.3's.
-const ROWS: [Row; 58] = [
+const ROWS: [Row; 59] = [
     cpu_row("cpu frame", |t| Some(t.cpu), [Some(8_000), Some(12_000), Some(12_000), Some(22_000)]),
     cpu_row("game side", |t| Some(t.cpu.saturating_sub(t.laps.prepare + t.laps.record)), low(6_000, 13_600)),
     cpu_row("simulation", |t| Some(t.laps.simulation), low(1_000, 3_000)),
@@ -505,6 +509,10 @@ const ROWS: [Row; 58] = [
     // Grass's interaction buffer's refill and writes (M6 W15b): shown and judged on nothing; its probe
     // (`grass-trail`) reads it beside `gpu main` and `gpu shadows`, where the plants read it.
     gpu_row("gpu grass trail", |t| t.gpu.grass_trail, UNBUDGETED),
+    // Froxel fog's grid and composite (M6 V14a): §3.3's proposed Volumetric fog rows, 0.5 ms on Desktop-High and
+    // 0.6 on Desktop-Low, none on the phones, shown and judged on nothing, as a proposal is; its probe
+    // (`froxel-fog`) reads this row against them, its kill line.
+    gpu_row("gpu froxels", |t| t.gpu.froxels, UNBUDGETED).proposing_all([500, 600, 0, 0]),
     // Skinning and morphs, the whole cast's compute (§3.3's new row, M5 B4): a proposal on every tier, as the spec
     // says, so shown and judged on nothing (the orchestrator's ruling, M5 Z2): 0.4, 0.5, 0.6 and 1.0 ms.
     gpu_row("gpu skinning", |t| t.gpu.skinning, UNBUDGETED).proposing_all([400, 500, 600, 1_000]),

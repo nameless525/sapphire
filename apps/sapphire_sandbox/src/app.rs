@@ -257,6 +257,8 @@ impl App for SandboxApp {
         scene.set_floater_collisions(!options.floater_collisions_off);
         scene.set_wakes(!options.wakes_off);
         scene.set_wading(!options.wading_off);
+        scene.set_froxels(options.froxels);
+        scene.set_froxel_sun_share(options.froxel_sun_share);
         scene.set_world_tier(quality.active().id);
         scene.set_sky_material(renderer.sky);
         if let Some(rig) = &options.character_rig {

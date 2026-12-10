@@ -388,6 +388,14 @@ pub(crate) struct Counted {
     pub beams_drawn: u32,
     pub beam_passes: u32,
     pub moon_shafts: u32,
+    /// Froxel fog (M6 V14a, `RenderStats::froxels`): the froxels the frame lit (the grid's 589,824, or 0); the local
+    /// lights its light pass read the clusters' lists from (the frame's drawn lights, every one binned, whether or
+    /// not it reaches the grid); and of those, the lights whose drawn beams it left their air to (one glow a lamp,
+    /// `FroxelStats::left_to_beams`).
+    /// The `froxel-fog` probe reads them.
+    pub froxels_lit: u32,
+    pub froxel_lights: u32,
+    pub froxel_lights_left_to_beams: u32,
     /// The characters' breath in the cold (M6 Y7, `Scene::breath_stats`): characters breathing, the tier's nearest
     /// within 12 m, and their puffs playing among the world's effects.
     pub characters_breathing: u32,
@@ -812,6 +820,9 @@ impl Counted {
             beams_drawn: render.beams.drawn,
             beam_passes: render.beams.passes,
             moon_shafts: u32::from(render.post.moon_shafts),
+            froxels_lit: render.froxels.froxels,
+            froxel_lights: render.froxels.lights,
+            froxel_lights_left_to_beams: render.froxels.left_to_beams,
             effects_tested: render.vfx.effects_tested,
             effects_culled: render.vfx.effects_culled,
             effect_frames: u32::from(render.vfx.effects_tested > 0),
@@ -1068,8 +1079,8 @@ const GROUPS: [&str; 26] = [
 /// the far world's (M6 J7), the water's (M6 W3b, its waves M6 H1a, the sea's grid M6 H1b, running water M6 H3b, its ice
 /// M6 V6, rain on it M6 H6), the foliage field's (M6 G2a) with the zone's cells on their way to it (M6 G2b), its trees'
 /// casters (M6 G3) and its grass ring (M6 W15a), a zone's terrain's (M6 W13a) with its light lists (M6 W13d), the fog's
-/// volumes (M6 V2), eye adaptation's (M6 V4), the footprints (M6 V7) and the glare's (M6 V15).
-pub(crate) static COUNT_ROWS: [CountRow; 406] = [
+/// volumes (M6 V2), eye adaptation's (M6 V4), the footprints (M6 V7), the glare's (M6 V15) and froxel fog's (M6 V14a).
+pub(crate) static COUNT_ROWS: [CountRow; 409] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -1445,6 +1456,11 @@ pub(crate) static COUNT_ROWS: [CountRow; 406] = [
     row(EFFECTS, "beams drawn", |c| u64::from(c.beams_drawn)),
     row(EFFECTS, "beam passes", |c| u64::from(c.beam_passes)),
     row(EFFECTS, "moon shafts", |c| u64::from(c.moon_shafts)),
+    // Froxel fog (M6 V14a): the froxels lit, the frame's drawn lights its light pass bins (not a count of those
+    // within its 120 m), and of those the lights it leaves to their drawn beams, which `froxel-fog-lamps` reads.
+    row(EFFECTS, "froxels lit", |c| u64::from(c.froxels_lit)),
+    row(EFFECTS, "froxel frame lights", |c| u64::from(c.froxel_lights)),
+    row(EFFECTS, "froxel lights left to beams", |c| u64::from(c.froxel_lights_left_to_beams)),
     // The characters' breath in the cold (M6 Y7): those breathing and their puffs playing, which the
     // `cold-characters` probe reads.
     row(EFFECTS, "characters breathing", |c| u64::from(c.characters_breathing)),

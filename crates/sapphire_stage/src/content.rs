@@ -243,6 +243,8 @@ pub(crate) struct ZoneLookPipelines {
     pub optics: bool,
     /// Its lights have beams (M6 V10): the beams' pipeline.
     pub beams: bool,
+    /// Its air is lit in froxels (M6 V14a): their grid and pipelines, on a tier with them.
+    pub froxels: bool,
     /// A cover may lie in it: the environment's cover surfaces (M6 V5).
     pub covers: bool,
     /// It has water bodies with drawn surfaces (M6 W3b): the water's pipelines, for those that aren't frozen.
@@ -1434,6 +1436,9 @@ pub struct Content {
     /// Feet leave prints; off, no zone declares the footprints' pipeline or builds their atlas (`--footprints off`,
     /// M6 V7, with `Scene::set_footprints`).
     footprints: bool,
+    /// Froxel fog in every zone (`--froxels on`), in none (`off`) or as each zone says (`None`, M6 V14a, with
+    /// `Scene::set_froxels`): what a zone declares their grid and pipelines by.
+    froxels: Option<bool>,
     /// The meshes whose textures are held whole whatever the views read ([`Self::keep_textures_whole`]).
     whole_meshes: Vec<MeshHandle>,
     /// The streamer's pool a run set, over the tier's ([`Self::set_texture_pool`]).
@@ -1878,6 +1883,18 @@ impl Content {
         self.footprints
     }
 
+    /// Lights froxel fog in every zone (`Some(true)`, `--froxels on`), in none (`Some(false)`) or as each zone's
+    /// presentation says (`None`, the default), from here on (M6 V14a, beside `Scene::set_froxels`): what a zone
+    /// declares their grid and pipelines by.
+    pub fn set_froxels(&mut self, froxels: Option<bool>) {
+        self.froxels = froxels;
+    }
+
+    /// Whether a zone whose presentation says `zone` lights froxel fog ([`Self::set_froxels`]).
+    pub(crate) fn lights_froxels(&self, zone: bool) -> bool {
+        self.froxels.unwrap_or(zone)
+    }
+
     /// What a character built from here moves by: the shipped document, unless a game said otherwise. A
     /// playable kind whose document names a motion of its own moves by that instead
     /// ([`Self::character_motion_of`]).
@@ -2097,6 +2114,7 @@ impl Content {
             sky_optics: true,
             beams: true,
             footprints: true,
+            froxels: None,
             zone_prewarms: Vec::new(),
             zone_prewarm_time: std::time::Duration::ZERO,
             warm_up: WarmUpProgress::default(),
@@ -2982,6 +3000,7 @@ impl Content {
         let foliage_field = read.view().presentation.foliage.is_some();
         let beams = self.beams && !read.view().presentation.beams.is_empty();
         let footprints = self.footprints && scene::takes_prints(&read.view().presentation);
+        let froxels = self.lights_froxels(read.view().presentation.froxels.is_some());
         let pack = sapphire_zone::pack_name(stem);
         let mut inventory = PipelineInventory {
             meshes: self.server.pipeline_keys_of(&pack),
@@ -2993,6 +3012,7 @@ impl Content {
             storm_sky,
             sky_optics,
             beams,
+            froxels,
             water,
             ocean,
             ice,
@@ -3085,6 +3105,8 @@ impl Content {
             });
         let beams =
             self.beams && self.server.get(&zone).is_some_and(|zone| !zone.presentation.beams.is_empty());
+        let froxels = self
+            .lights_froxels(self.server.get(&zone).is_some_and(|zone| zone.presentation.froxels.is_some()));
         let scene::WeatherReach { wet, falls, storms, optics, covers } = air;
         // Each water body's drawn surface, and how it draws (M6 W3b); and its shape, for the twin (M6 H1a).
         let water: Vec<DrawnWater> =
@@ -3110,6 +3132,7 @@ impl Content {
             storms,
             optics,
             beams,
+            froxels,
             covers,
             water: water_pipeline,
             ocean: ocean_pipeline,
@@ -3646,6 +3669,7 @@ impl Content {
             storms,
             optics,
             beams,
+            froxels,
             covers,
             water,
             ocean,
@@ -3664,6 +3688,7 @@ impl Content {
             storm_sky: storms,
             sky_optics: optics,
             beams,
+            froxels,
             water,
             ocean,
             ice,

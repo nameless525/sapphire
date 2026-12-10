@@ -117,9 +117,9 @@ use sapphire_render::color_vision::COLOR_VISION;
 use sapphire_render::quality::TierId;
 use sapphire_render::{
     CharacterBody, CharacterDetail, CharacterFace, CharacterInstance, FaceExpression, Fog, FogLift,
-    FramePacket, HeadBasis, MaterialDrive, MaterialHandle, MeshHandle, MoonPhase, PipelineInventory,
-    PostVariants, RenderSettings, Renderer, ShadowRole, SkyLayers, SkyOptics, StormSky, Underwater, ViewData,
-    Weather, Wind, WindField, WindVolume,
+    FramePacket, FroxelAir, HeadBasis, MaterialDrive, MaterialHandle, MeshHandle, MoonPhase,
+    PipelineInventory, PostVariants, RenderSettings, Renderer, ShadowRole, SkyLayers, SkyOptics, StormSky,
+    Underwater, ViewData, Weather, Wind, WindField, WindVolume,
 };
 #[cfg(feature = "samples")]
 use sapphire_render::{LightKind, LocalLight};
@@ -838,6 +838,10 @@ pub struct Scene {
     /// Whether lights' beams draw (`--beams`, M6 V10): off, the frame carries none, the arm the beams' probe prices
     /// them against.
     beams_on: bool,
+    /// Froxel fog in every frame (`--froxels on`), in none (`off`) or as the zone on stage says (`None`, M6 V14a).
+    froxels: Option<bool>,
+    /// The froxel grid's sun share in place of the zone's (`--froxel-sun-share`, M6 V14a), or the zone's (`None`).
+    froxel_sun_share: Option<f32>,
     /// The zone's shelter tiles about the camera, laid into the map the frame's rain and snow stop at (M6 W6).
     shelter: shelter::ShelterWindow,
     /// Whether a dev arm lays the shipped stateless motes (`drift_motes`) in the world's own effects about the
@@ -1108,6 +1112,8 @@ impl Scene {
             sky_optics_on: true,
             moon_phase: None,
             beams_on: true,
+            froxels: None,
+            froxel_sun_share: None,
             shelter: shelter::ShelterWindow::default(),
             stateless_motes: false,
             motes: Vec::new(),
@@ -3797,6 +3803,34 @@ impl Scene {
         self.beams_on = on;
     }
 
+    /// Lights froxel fog in every frame (`Some(true)`, `--froxels on`), in none (`Some(false)`) or as the zone on
+    /// stage says (`None`, the default; M6 V14a, beside `Content::set_froxels`): the frame's
+    /// [`FramePacket::froxels`](sapphire_render::FramePacket::froxels), which a tier with them lights.
+    pub fn set_froxels(&mut self, froxels: Option<bool>) {
+        self.froxels = froxels;
+    }
+
+    /// Lights froxel fog with this sun share in place of the zone's (`Some`, `--froxel-sun-share`), or with the
+    /// zone's (`None`, the default; 0 in a zone that doesn't opt in), from here on (M6 V14a): the frame's
+    /// [`FroxelAir::sun_share`](sapphire_render::FroxelAir::sun_share).
+    pub fn set_froxel_sun_share(&mut self, sun_share: Option<f32>) {
+        self.froxel_sun_share = sun_share;
+    }
+
+    /// The air this scene's frames light in froxels ([`Self::set_froxels`], [`Self::set_froxel_sun_share`]), if they
+    /// light it: what the frame's packet carries.
+    fn froxel_air(&self) -> Option<FroxelAir> {
+        let zone = self.zone_air.froxels;
+        self.froxels.unwrap_or(zone.is_some()).then(|| FroxelAir {
+            sun_share: self.froxel_sun_share.or(zone.map(|air| air.sun_share)).unwrap_or(0.0),
+        })
+    }
+
+    /// Whether this scene's frames light froxel fog: what it declares their pipelines by.
+    fn lights_froxels(&self) -> bool {
+        self.froxel_air().is_some()
+    }
+
     /// Lets the cold show on the characters, or not (`--cold-characters off`, M6 Y7): off, no character breathes
     /// and the cold gathers no frost on them (snow still dusts them, W9's), the frame before it exactly: what
     /// gathered is cleared, and each character starts again settled in the weather as it is.
@@ -3920,6 +3954,7 @@ impl Scene {
             storm_sky: self.may_storm(),
             sky_optics: self.may_show_optics(),
             footprints: self.may_print(),
+            froxels: self.lights_froxels(),
             ..PipelineInventory::default()
         };
         self.zone_air.effects.declare(&mut inventory);
@@ -4310,6 +4345,7 @@ impl Scene {
         let (character_lods, scene_character) = (self.character_lods, self.character);
         // Whether the zone's ground takes prints (M6 V7), read before the frame's borrows.
         let printing = self.may_print();
+        let froxel_air = self.froxel_air();
         // The weather on the characters (M6 W9), stepped on the world's clock about the shelter the frame's
         // rain stops at.
         let soaking = self.wet_characters_on.then_some(&mut self.soaking);
@@ -4338,6 +4374,8 @@ impl Scene {
         }
         // Floaters cast into the fresh cascades alone (M6 H5), so their riding never draws a cached one again.
         self.floaters.cast_near(&mut packet.instances.reaches);
+        // Froxel fog (M6 V14a), as the zone on stage or the stage says.
+        packet.froxels = froxel_air;
         // The rigs are resolved for the camera; without one nothing draws.
         if let Some(camera) = packet.main_view().map(|view| view.camera) {
             let frame = time_of_day.frame();
@@ -5325,10 +5363,14 @@ mod tests {
 
     /// A scene moves by value through the app's startup on the main thread, which has 1 MiB on iOS,
     /// as a renderer does (`a_renderer_is_small_enough_to_move_on_the_main_thread`). What only some
-    /// runs use is boxed: box the next one rather than raise this.
+    /// runs use is boxed: box the next one rather than raise this. The limit binds only with `dev` and
+    /// the game crates' features on (the orchestrator's `dev-libs` gate, not a package's own tests):
+    /// since M6 V14a a scene there is about 12,144 bytes, so about 144 to spare. It prints its size.
     #[test]
+    #[allow(clippy::print_stdout, reason = "the size a package reads before it adds a field")]
     fn a_scene_is_small_enough_to_move_on_the_main_thread() {
         let size = size_of::<Scene>();
+        println!("a scene takes {size} of its {} bytes", 12 * 1024);
         assert!(size <= 12 * 1024, "a scene takes {size} bytes");
     }
 

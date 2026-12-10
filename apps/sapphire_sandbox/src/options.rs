@@ -97,6 +97,8 @@ Common options:
   --moon-phase <0..1>       The moon's phase in place of the day's: its cycle's share from full (0.5 new)
   --beams on|off            Whether lights' beams draw (on), none with off (M6 V10, dev builds)
   --cold-characters on|off  Whether the characters breathe and frost in the cold (on), or neither (off)
+  --froxels on|off          Froxel fog in every zone (on) or none (off), on the desktops; else as the zone says
+  --froxel-sun-share <0..1> Froxel fog's sun share (the fog's in-scatter the sun lights) in place of the zone's
   --cover on|off            Whether snow, sand and frost lie on the world's surfaces (on), or none (off)
   --footprints on|off       Whether feet leave prints on ground that takes them (on), or none (off)
   --replay <file>           Play a recorded simulation
@@ -715,6 +717,14 @@ pub(crate) struct Options {
     /// the `footprints` probe prices the full pool against and what older scenes whose characters walk such ground
     /// pin. Not `dev`-gated, so a shipped golden can pin it.
     pub footprints: Option<bool>,
+    /// `--froxels on|off`: froxel fog in every zone or in none (M6 V14a, `Scene::set_froxels`,
+    /// `Content::set_froxels`), on a tier with it (the desktops'); unsaid, as each zone's presentation says. Not
+    /// `dev`-gated, so a shipped golden can light it in a zone that doesn't opt in, and the `froxel-fog` probe's arms.
+    pub froxels: Option<bool>,
+    /// `--froxel-sun-share <0..1>`: the share of the fog's in-scatter the froxel grid lights by the sun through the
+    /// shadow cascades, in place of the zone's (M6 V14a, `Scene::set_froxel_sun_share`); unsaid, the zone's (0 in a
+    /// zone that doesn't opt in). Not `dev`-gated, so the shafts' golden can give it in a scene no zone opts in.
+    pub froxel_sun_share: Option<f32>,
     /// `--spring-turns <n>`: the character takes turns with `n - 1` others, as a party member off the field
     /// does, in the tier's rotation (M5 C2), to see a waiting character's chains. Needs `--clip` or `--graph`.
     pub spring_turns: Option<u32>,
@@ -1621,6 +1631,7 @@ impl Options {
         if self.footprints == Some(false) {
             content.without_footprints();
         }
+        content.set_froxels(self.froxels);
         if self.no_water {
             content.without_water();
         }
@@ -2509,6 +2520,20 @@ impl Options {
                         "on" => true,
                         "off" => false,
                         other => return Err(format!("--beams expects on or off, got {other:?}")),
+                    });
+                }
+                "--froxel-sun-share" => {
+                    let share: f32 = number(&value("--froxel-sun-share")?, "--froxel-sun-share")?;
+                    if !(0.0..=1.0).contains(&share) {
+                        return Err(format!("--froxel-sun-share expects a share from 0 to 1, got {share}"));
+                    }
+                    options.froxel_sun_share = Some(share);
+                }
+                "--froxels" => {
+                    options.froxels = Some(match value("--froxels")?.as_str() {
+                        "on" => true,
+                        "off" => false,
+                        other => return Err(format!("--froxels expects on or off, got {other:?}")),
                     });
                 }
                 "--cold-characters" => {
@@ -5587,6 +5612,18 @@ mod tests {
         assert_eq!(off.cold_characters, Some(false));
         assert!(
             parse(&[&bench[..], &["--cold-characters", "icy"]].concat()).unwrap_err().contains("on or off")
+        );
+        // Froxel fog (M6 V14a): as each zone says unless it says on or off.
+        assert_eq!(parse(&bench).unwrap().0.froxels, None);
+        for (word, froxels) in [("on", true), ("off", false)] {
+            assert_eq!(parse(&[&bench[..], &["--froxels", word]].concat()).unwrap().0.froxels, Some(froxels));
+        }
+        assert!(parse(&[&bench[..], &["--froxels", "thick"]].concat()).unwrap_err().contains("on or off"));
+        assert_eq!(parse(&bench).unwrap().0.froxel_sun_share, None);
+        let share = parse(&[&bench[..], &["--froxel-sun-share", "0.5"]].concat()).unwrap().0.froxel_sun_share;
+        assert_eq!(share, Some(0.5));
+        assert!(
+            parse(&[&bench[..], &["--froxel-sun-share", "1.5"]].concat()).unwrap_err().contains("0 to 1")
         );
         let mounts = parse(&[
             "--zone",

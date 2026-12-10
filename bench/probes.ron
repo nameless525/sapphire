@@ -3376,6 +3376,49 @@
                 rows: ["cpu frame", "water twin"],
                 settles: ["H5b"],
             ),
+            // V14a: froxel fog's price, on the two desktops alone (the phones have none), in two places: the
+            // look-dev town's wide shot at golden hour by `froxel-shafts-golden-hour`'s arguments (a fixed camera, the
+            // low sun over the rooftops, half the fog's in-scatter carried by the sun through the cascades), and the
+            // nature walk at night by `night-lamps`' arguments, its lamps lit and their beams drawn. `on`
+            // (`--froxels on`, any build) lights the grid where nothing opts in (no shipped zone does, and the
+            // look-dev town is no zone); `off` is the frame before V14a exactly, nothing built or dispatched. The kill
+            // line (V14a's row, spec §3.3's proposed Volumetric fog rows): `on` over `off` by more than 0.5 ms of
+            // `gpu frame` on Desktop-High or 0.6 on Desktop-Low, in either place; `gpu froxels` is the grid's compute
+            // pass (two dispatches) and its composite. A lamp whose beam draws keeps it, and the grid leaves its air
+            // alone (one glow a lamp). `Q_COUNTS=1` walks read `froxels lit` (589,824 a lit frame, 0 off), `froxel
+            // frame lights` (the frame's drawn lights, every one binned for the grid's light pass) and `froxel lights
+            // left to beams` (those whose drawn beams keep their air).
+            (
+                name: "froxel-fog",
+                about: "the look-dev town's wide shot at golden hour, its air lit in froxels (half the sun's) or not",
+                args: [
+                    "--lods", "off", "--look-dev", "wide", "--time-of-day", "18.5", "--ao", "off", "--local-air", "off",
+                    "--froxel-sun-share", "0.5", "--no-hot-reload", "--live-link", "off",
+                ],
+                tiers: ["desktop-high", "desktop-low"],
+                frames: Count(3800),
+                read: [Cpu, Gpu, Counts],
+                variants: [(name: "on", args: ["--froxels", "on"]), (name: "off", args: ["--froxels", "off"])],
+                rows: ["gpu frame", "gpu main", "gpu froxels", "froxels lit", "froxel frame lights"],
+                settles: ["V14a"],
+            ),
+            (
+                name: "froxel-fog-lamps",
+                about: "the nature walk at night with its lamps lit, its air lit in froxels or not",
+                args: [
+                    "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "22", "--no-hot-reload", "--live-link",
+                    "off",
+                ],
+                tiers: ["desktop-high", "desktop-low"],
+                frames: Lap,
+                read: [Cpu, Gpu, Counts],
+                variants: [(name: "on", args: ["--froxels", "on"]), (name: "off", args: ["--froxels", "off"])],
+                rows: [
+                    "gpu frame", "gpu main", "gpu froxels", "gpu beams", "froxels lit", "froxel frame lights",
+                    "froxel lights left to beams",
+                ],
+                settles: ["V14a"],
+            ),
         ],
     ),
 )

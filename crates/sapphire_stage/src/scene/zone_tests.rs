@@ -37,7 +37,7 @@ use sapphire_zone::terrain::{
 };
 use sapphire_zone::{
     CookedExit, CookedLayerSurface, CookedSurfaceKind, CookedSurfaces, CookedWeatherPlan, WeatherChoice,
-    WeatherSlot, Zone, ZoneFog, ZoneWeather, ZoneWind,
+    WeatherSlot, Zone, ZoneFog, ZoneFroxels, ZoneWeather, ZoneWind,
 };
 
 use super::*;
@@ -571,6 +571,8 @@ struct RoomLook {
     /// Its ground takes a print (M6 V7): one kind, `grass`, whose print is a boot's, all its ground; on its
     /// `terrain`, the second layer's kind, `stone`, takes it instead, and the terrain's own, `grass`, none.
     prints: bool,
+    /// Its air lit in froxels (M6 V14a).
+    froxels: Option<ZoneFroxels>,
 }
 
 /// The rooms' reflection probes' size, texels a side: the least a cook makes.
@@ -780,6 +782,7 @@ impl RoomLook {
             presentation.atmosphere.clone_from(&look.atmosphere);
             presentation.wind_volumes.clone_from(&look.wind_volumes);
             presentation.fog_volumes.clone_from(&look.fog_volumes);
+            presentation.froxels = look.froxels;
             if look.beams {
                 presentation.beams = (0..presentation.lights.len() as u32)
                     .map(|light| sapphire_zone::CookedBeam {
@@ -2117,6 +2120,40 @@ fn a_trip_into_a_zone_with_beams_builds_nothing_and_places_them_as_their_lights(
     assert_eq!(walk.renderer.stats().beams.pipelines, 1, "their pipeline");
     let built = walk.renderer.stats().pipelines.first_use_builds - first_uses;
     assert_eq!(built, 0, "declared as the zone came: no first use");
+}
+
+/// A zone whose air is lit in froxels has its frames ask for them with its sun share, and one that doesn't, none
+/// (M6 V14a); the stage's `Scene::set_froxels` says for every zone, and `Scene::set_froxel_sun_share` gives the
+/// share in place of the zone's.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_zone_that_opts_in_has_its_frames_light_froxels() {
+    let settings = small_settings();
+    let lit = Some(ZoneFroxels { sun_share: 0.3 });
+    let looks = [RoomLook { froxels: lit, ..RoomLook::default() }, RoomLook::default()];
+    let mut walk = Walk::dressed_rooms(SMALL, &looks, no_limits());
+    walk.look_from(Vec3::new(16.0, 0.0, 16.0));
+    let asks = |walk: &mut Walk| {
+        let mut seen = None;
+        walk.frame_seeing(|packet| seen = Some(packet.froxels));
+        seen.expect("a packet").map(|air| air.sun_share)
+    };
+    for (to, air) in [(0, Some(0.3)), (1, None), (0, Some(0.3))] {
+        walk.trip(to, settings);
+        walk.frame();
+        assert_eq!(asks(&mut walk), air, "room {to}");
+    }
+    walk.scene.set_froxel_sun_share(Some(0.7));
+    assert_eq!(asks(&mut walk), Some(0.7), "the stage's share");
+    walk.scene.set_froxel_sun_share(None);
+    walk.scene.set_froxels(Some(false));
+    assert_eq!(asks(&mut walk), None, "the stage's off");
+    walk.trip(1, settings);
+    walk.frame();
+    walk.scene.set_froxels(Some(true));
+    assert_eq!(asks(&mut walk), Some(0.0), "the stage's on, in a zone that doesn't opt in: no share");
+    walk.scene.set_froxels(None);
+    assert_eq!(asks(&mut walk), None, "the zone's again");
 }
 
 /// A trip keeps the volumes of the zone it arrives in, atmosphere and wind (M6 Y1b). An arrival takes the next

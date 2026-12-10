@@ -428,6 +428,23 @@ fn every_stroke_entry_of_a_foliage_document_undoes_to_the_same_bytes() {
     run("stroked_grove.foliage.ron", path, kinds::foliage(), true);
 }
 
+/// A foliage document's `walls` (M6 G10), on a grove of its own with two strokes: every leaf of each stroke and of
+/// each of its vines set, and each stroke and vine removed, moved and copied, undoes to the same bytes, at every
+/// stride. A copied stroke names itself twice: the parse lands it, and the document's checks show it as an issue.
+#[test]
+fn every_wall_stroke_of_a_foliage_document_undoes_to_the_same_bytes() {
+    let path = "crates/sapphire_zone/testdata/walled_grove.foliage.ron";
+    let each = every_property(open(path, kinds::foliage()), false, Some("walls"));
+    assert!(
+        each.edits >= 16,
+        "each stroke's name and kind and each vine's point and yaw set: {}",
+        each.edits
+    );
+    let lists = every_list(open(path, kinds::foliage()), false, Some("walls"));
+    assert!(lists.edits >= 7, "every list edit of the strokes and their vines: {}", lists.edits);
+    run("walled_grove.foliage.ron", path, kinds::foliage(), true);
+}
+
 /// No shipped zone stands on terrain yet (M6 W12a), so the fuzz runs on the editor's test hills. A terrain document
 /// checks its cells and tiles as it reads, so an edit that leaves a cell without a tile is refused. It is a few
 /// numbers and a tile a cell, and most edits to a cell are refused, so it is held to 50 edits rather than 200: about 70

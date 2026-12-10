@@ -4760,6 +4760,16 @@
                        "--footprints", "off"],
                 ci_seconds: (lavapipe: 45.7, warp: 38.2),
             ),
+            // Floaters (M6 H5): the nature lake from 5 m off its west shore at a sea of 0.6, its lily pads 7 to 13 m out,
+            // its crates and moored boat about 25 m, each riding the twin's waves (the boat on its footprint's mean), at a
+            // fixed tick. With `--floaters off` (all at rest) it fails.
+            (
+                name: "water-floaters",
+                ticks: 300,
+                args: ["--zone", "nature", "--zone-walk", "lake_shore:0.5", "--time-of-day", "10", "--sea", "0.6",
+                       "--tier", "desktop-high", "--capture-frames", "32", "--ao", "off", "--no-probe-grid",
+                       "--no-reflection-probes", "--no-fog-volumes"],
+            ),
             (
                 name: "ocean-coast-storm",
                 ticks: 600,

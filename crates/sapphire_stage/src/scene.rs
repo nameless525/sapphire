@@ -3423,8 +3423,11 @@ impl Scene {
     /// Keeps the motes' arm's copies of `drift_motes` playing (M6 N8b): ceil(the tier's stateless particles / a
     /// copy's slots), at least one and within the world's `max_stateless` (6, 12, 30 and 45 copies of 540 up the
     /// tiers), so the tier's particles are all drawn, under a copy's slots left out (240 on Mobile-Low). Allocates
-    /// nothing once its handles have held as many.
+    /// nothing once its handles have held as many. Each copy is laid at the eye, as a zone's ambient life is (M6 V9):
+    /// the world's levels by distance measure a new copy's first frame from where it's placed, so one laid at the
+    /// origin would draw that frame thinned or empty with the eye far from it.
     fn lay_motes(&mut self) {
+        let eye = self.ecs.world().resource::<OrbitCamera>().eye();
         let effects = &mut self.world_effects;
         let Some(id) = effects.find("drift_motes") else { return };
         let slots: u32 = effects.library().effect(id).map_or(0, |effect| {
@@ -3439,7 +3442,7 @@ impl Scene {
             self.stateless_particles.div_ceil(slots.max(1)).min(effects.budget().max_stateless).max(1);
         self.motes.retain(|&motes| effects.is_playing(motes));
         while self.motes.len() < copies as usize {
-            let Some(motes) = effects.spawn(id, sapphire_vfx::Placement::default()) else { break };
+            let Some(motes) = effects.spawn(id, sapphire_vfx::Placement::at(eye)) else { break };
             self.motes.push(motes);
         }
     }
@@ -4915,6 +4918,29 @@ mod tests {
         assert!(angle(&scene) > spun, "and it moves on after them");
         let after = scene.frame_packet(0.5, Some((1, 1)), &mut ()).vfx.clone();
         assert_ne!(after.ribbon_points, before.ribbon_points);
+    }
+
+    /// The dev motes' copies are laid at the eye (M6 N8b's `lay_motes`, as V9 lays ambient life): the world's levels
+    /// by distance measure a new copy's first frame from where it's placed, so with the eye a kilometre from the
+    /// origin, copies laid there would draw that frame stopped. Each copy draws its first frame whole.
+    #[test]
+    fn the_dev_motes_are_laid_at_the_eye_and_draw_their_first_frame() {
+        let mut scene = scene();
+        scene.ecs.world_mut().resource_mut::<OrbitCamera>().set_target(Vec3::new(1000.0, 0.0, 0.0));
+        // A frame first, which sets the world's eye where the camera now stands.
+        scene.frame_packet(1.0, Some((1, 1)), &mut ());
+        scene.end_frame();
+        scene.set_stateless_motes(true);
+        scene.step();
+        let frame = scene.frame_packet(1.0, Some((1, 1)), &mut ()).vfx.clone();
+        scene.end_frame();
+        assert!(!scene.motes.is_empty(), "copies laid");
+        assert!(
+            frame.stateless.len() >= scene.motes.len(),
+            "each copy draws its first frame: {} instances of {} copies",
+            frame.stateless.len(),
+            scene.motes.len()
+        );
     }
 
     /// A hitstop holds combat's effects and not the world's (M6 N9): a show's hit stops the character's clock, which

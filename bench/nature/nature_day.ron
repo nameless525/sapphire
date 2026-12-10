@@ -131,7 +131,8 @@
                     (shape: Linear(edge: 180.0), blend: Multiply, color: (0.55, 0.58, 0.85), opacity: 0.25, end: 0.45),
                     (shape: Radial(center: (0.5, 0.42)), blend: SoftLight, color: (0.68, 0.76, 1.0), opacity: 0.1, end: 0.9),
                 ],
-                lens_flare: (intensity: 0.0, color: (1.0, 1.0, 1.0)),
+                // The moon's flare (M6 V10b): the lens along its axis, faint; none at dusk, so the dusk units hold.
+                lens_flare: (intensity: 0.0, color: (1.0, 1.0, 1.0), moon: 0.12),
                 emission: 1.0,
                 character_shade: (hue: (0.8, 0.87, 1.0), share: 0.2),
             ),

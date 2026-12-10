@@ -58,7 +58,8 @@
 //!   wind and fog; a probe grid over the walks' ground ([`NatureGrid`]); reflection probes over the water, the
 //!   clearing and the meadow, each body's named as the body is, which its surface reflects. Fog volumes
 //!   (`fog_volumes`) and lights (`lights`) are the zone's own, each standing its `position.y` over the terrain at
-//!   its `x, z`.
+//!   its `x, z`. The walk's lamps (M6 V10) hang a warm light each, and each a small glowing head (M6 V10b,
+//!   `prefabs/lamp_head.assembly.ron`) about it.
 //! - **Ambient life** (M6 V9, [`AMBIENCES`]): three atmosphere volumes at no strength, which tint nothing and
 //!   carry an ambience each: pollen by day over the meadow the walk crosses, the lake's fireflies by night, over
 //!   it and its shores, and dust in the cave's area, about its cave (M6 V3). No ambience of the zone's
@@ -175,6 +176,18 @@ const LAMP_HEIGHT: f32 = 4.5;
 /// How far a lamp's beam reaches, short of flat ground under it by half a metre, so its far cap doesn't lie on the
 /// terrain (where the phones' main pass would draw it against the ground's depth).
 const LAMP_BEAM: f32 = 4.0;
+/// A lamp's glowing head (M6 V10b): a cube this many metres a side about its light. Glare's star (M6 V15) needs a
+/// light about 10 to 40 output pixels across at 640 × 360, and one much smaller throws none whatever its brightness
+/// (its surround's blur takes it): this is about 13 px from 16 m, the lamp ahead as the walk nears it, and 7 px from
+/// 30 m, the next one on.
+const LAMP_HEAD: f32 = 0.6;
+/// The head's emission, linear, before time of day's emission key: the lamp light's own warm colour × 3. At night
+/// (key 1, exposure +0.8) it reads about 5 exposed, well past bloom's threshold and glare's; at 13:00 (key 0.08) 0.24,
+/// and at 10:00, which blends from the night (key about 0.28, exposure about 0), 0.83, both under bloom's threshold
+/// there, so it throws no glare by day.
+const LAMP_HEAD_EMISSION: [f32; 3] = [3.0, 2.16, 1.26];
+/// The head's housing, linear base colour: a lantern's dark iron, so by day the sun on it adds little to its glow.
+const LAMP_HEAD_BASE: [f32; 4] = [0.13, 0.12, 0.11, 1.0];
 
 /// The nature zone's document, `bench/nature/nature.ron` (`sapphire::pipeline::BenchNature`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TypePath)]
@@ -473,6 +486,21 @@ pub fn generate(dir: &Path, preset: Preset, _cook: Cook) -> Result<Vec<Source>, 
         ImportSettings::Material(MaterialSettings::default()),
     ));
 
+    // The walk lamps' heads (M6 V10b): a glowing cube about each lamp's light, in its own emissive material.
+    sources.push(Source::asset(
+        LAMP_HEAD_MATERIAL,
+        document_bytes(&lamp_head_material()),
+        ImportSettings::Material(MaterialSettings::default()),
+    ));
+    sources.push(Source::uncooked(
+        LAMP_HEAD_PREFAB,
+        lamp_head_prefab(),
+        ImportSettings::Assembly(MeshSettings {
+            materials: BTreeMap::from([("glow".to_owned(), asset_id(PART, LAMP_HEAD_MATERIAL))]),
+            ..MeshSettings::default()
+        }),
+    ));
+
     // The areas' markers: a stone block at each one's middle, merged into its cell; the cave's mound has the cave
     // there instead (M6 V3).
     for (path, bytes) in [(MARKER_PREFAB, marker_prefab()), (CAVE_PREFAB, cave_prefab())] {
@@ -520,6 +548,9 @@ pub fn generate(dir: &Path, preset: Preset, _cook: Cook) -> Result<Vec<Source>, 
     ));
     let pit = land::PIT.middle();
     placements.push(placed(PIT_PREFAB, [pit[0], 0.0, pit[1]]));
+    // A head about each walk lamp's light (M6 V10b).
+    let lamps = walk_lamps(&nature, &land);
+    placements.extend(lamps.iter().map(|lamp| placed(LAMP_HEAD_PREFAB, lamp.position)));
 
     // The simulation half, as `sapphire_synthetic_zone::nature` builds it, and the look.
     let encounter = asset_id(PART, ENCOUNTER);
@@ -550,7 +581,7 @@ pub fn generate(dir: &Path, preset: Preset, _cook: Cook) -> Result<Vec<Source>, 
                 let [x, lift, z] = light.position;
                 Light { position: [x, land.height([x, z]) + lift, z], ..light.clone() }
             })
-            .chain(walk_lamps(&nature, &land))
+            .chain(lamps)
             .collect(),
         probes: Some(asset_id(PART, PROBES)),
         reflections: nature.reflections.clone(),
@@ -842,8 +873,8 @@ impl Land {
 
 /// The lamps along the nature walk (M6 V10): one every [`LAMP_SPACING`] metres of the [`WALK`] rail, to its left,
 /// a warm spot straight down that lights by night, two of every three with a beam in the air under it. Each is a
-/// light hung where a lamp would stand, with no post: the bench parts have no lamp mesh, so a post is content for
-/// later. The beam's [`LAMP_BEAM`] keeps its end above flat ground; ground sloping past about 8° rises into its
+/// light hung where a lamp would stand, in a small glowing head (M6 V10b, [`LAMP_HEAD_PREFAB`]) with no post: a post
+/// is content for later. The beam's [`LAMP_BEAM`] keeps its end above flat ground; ground sloping past about 8° rises into its
 /// far cap's footprint on the uphill side. Plain arithmetic on the rail's points, so every machine places them
 /// alike; without the walk there are none.
 fn walk_lamps(nature: &BenchNature, land: &Land) -> Vec<Light> {
@@ -1511,6 +1542,42 @@ fn ambience_volumes() -> Vec<AtmosphereVolume> {
             CAVE_DUST,
         ),
     ]
+}
+
+/// A walk lamp's head (M6 V10b): a cube [`LAMP_HEAD`] a side about the light, in the `glow` slot, which
+/// [`LAMP_HEAD_MATERIAL`] fills. The light, with no shadow, shines through it.
+const LAMP_HEAD_PREFAB: &str = "prefabs/lamp_head.assembly.ron";
+const LAMP_HEAD_MATERIAL: &str = "materials/lamp_head.material.ron";
+
+fn lamp_head_prefab() -> Vec<u8> {
+    format!(
+        "// A walk lamp's glowing head, generated by the benchmark's nature zone (`sapphire_pipeline::bench::nature`).
+(
+    type: \"sapphire::pipeline::Assembly\",
+    version: 1,
+    data: (
+        kits: {{}},
+        slots: [(name: \"glow\", tile: ({LAMP_HEAD:?}, {LAMP_HEAD:?}))],
+        surfaces: [],
+        place: [(piece: \"#box\", scale: ({LAMP_HEAD:?}, {LAMP_HEAD:?}, {LAMP_HEAD:?}), at: (0.0, 0.0, 0.0), slot: \
+         Some(\"glow\"))],
+    ),
+)
+"
+    )
+    .into_bytes()
+}
+
+/// The lamp head's material: a dark housing, a lantern's iron ([`LAMP_HEAD_BASE`]), whose glow is all time of day's
+/// emission key's ([`LAMP_HEAD_EMISSION`], `emission_steady` 0): a dark head with a dim warm glow by day, lit at dusk
+/// and night. The sun on a pale face read as a white square against the sky by day.
+fn lamp_head_material() -> EnvironmentMaterial {
+    EnvironmentMaterial {
+        base_color: LAMP_HEAD_BASE,
+        roughness: 0.6,
+        emission: LAMP_HEAD_EMISSION,
+        ..EnvironmentMaterial::default()
+    }
 }
 
 fn marker_prefab() -> Vec<u8> {

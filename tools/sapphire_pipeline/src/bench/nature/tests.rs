@@ -219,7 +219,45 @@ fn the_named_areas_are_reserved() {
     let lining: Vec<_> = placed(PIT_PREFAB).collect();
     assert_eq!(lining.len(), 1);
     assert!(nature.areas[2].contains([lining[0].at[0], lining[0].at[2]]));
-    assert_eq!(zone.placements.len(), nature.areas.len() + 2, "the areas', the rock's and the lining's");
+    // Then the walk lamps' heads (M6 V10b).
+    assert_eq!(
+        zone.placements.len() - placed(LAMP_HEAD_PREFAB).count(),
+        nature.areas.len() + 2,
+        "the areas', the rock's and the lining's"
+    );
+}
+
+/// The walk's lamps' heads (M6 V10b): one glowing cube about each walk lamp's light, its glow all the time of day's
+/// emission key's, so the day's 0.08 keeps it under bloom's threshold (1.0 at 13:00, before exposure's -0.2) and
+/// the night's 1 lifts it well past bloom's 0.75 at exposure +0.8: glare's star by night (M6 V15), none by day. Its
+/// housing is dark, so by day it reads as a dark head with a dim glow, never a white square in the sun.
+#[test]
+fn each_walk_lamp_hangs_a_glowing_head_lit_by_night_alone() {
+    let (sources, zone) = generated(Preset::Ci);
+    let head = asset_id(PART, LAMP_HEAD_PREFAB);
+    let heads: Vec<[f32; 3]> = zone
+        .placements
+        .iter()
+        .filter(|placement| placement.prefab == head)
+        .map(|placement| placement.at)
+        .collect();
+    let lamps: Vec<[f32; 3]> =
+        zone.lights.iter().filter(|light| light.at_night).map(|light| light.position).collect();
+    assert!(lamps.len() > 4, "the walk's lamps: {}", lamps.len());
+    assert_eq!(heads, lamps, "a head about each lamp's light");
+    assert!(sources.contains_key(LAMP_HEAD_PREFAB) && sources.contains_key(LAMP_HEAD_MATERIAL));
+    let material = lamp_head_material();
+    material.validate().unwrap();
+    assert_eq!(material.emission_steady, 0.0, "all of it keyed");
+    assert!(
+        material.base_color[..3].iter().all(|&channel| channel < 0.2),
+        "a dark housing: {:?}",
+        material.base_color
+    );
+    let brightest =
+        |key: f32, stops: f32| material.emission.iter().fold(0.0_f32, |a, &b| a.max(b)) * key * stops.exp2();
+    assert!(brightest(0.08, -0.2) < 0.5 * 1.0, "by day: {}", brightest(0.08, -0.2));
+    assert!(brightest(1.0, 0.8) > 4.0 * 0.75, "by night: {}", brightest(1.0, 0.8));
 }
 
 /// What each preset scatters: the budget's denser than `ci`'s, every tree one of the trees part's models, and

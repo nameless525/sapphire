@@ -3,10 +3,12 @@
 // the sun up (M6 B4: the district's daylight, which M5's units never drew), `--time-of-day 19.75` at the dusk key and
 // `--time-of-day 23` at the night key. Between two keys they blend: from 13:00 the day turns to dusk, from 19:45 the
 // dusk to night, and from 23:00 round to 13:00 the night back to day. The dusk and night keys, and the hours between
-// them, are M5's as they were, so a run between 19:45 and 23:00 draws what M5 measured. The dusk and night keys are
-// the look-dev day's blue hour and nightfall and the midday key its midday (`content/lookdev/lookdev_day.ron`),
-// whose comments say what each group is for; the night key keeps nightfall's values at 23:00. A `TodTimeline`
-// document (`sapphire_world::tod`): the zone's cook checks it and holds its text.
+// them, are M5's as they were but for the moon's flare (M6 V10b), which the night key adds and which blends in from
+// 19:45: a run between 19:45 and 23:00 with the moon in front of the camera draws its flare and its step's pass,
+// which M5 never measured. The dusk and night keys are the look-dev day's blue hour and nightfall and the midday key
+// its midday (`content/lookdev/lookdev_day.ron`), whose comments say what each group is for; the night key keeps
+// nightfall's values at 23:00 but for that flare. A `TodTimeline` document (`sapphire_world::tod`): the zone's cook
+// checks it and holds its text.
 (
     type: "sapphire::world::TodTimeline",
     version: 1,
@@ -135,7 +137,8 @@
                     (shape: Linear(edge: 180.0), blend: Multiply, color: (0.55, 0.58, 0.85), opacity: 0.25, end: 0.45),
                     (shape: Radial(center: (0.5, 0.42)), blend: SoftLight, color: (0.68, 0.76, 1.0), opacity: 0.1, end: 0.9),
                 ],
-                lens_flare: (intensity: 0.0, color: (1.0, 1.0, 1.0)),
+                // The moon's flare (M6 V10b): the lens along its axis, faint; none at dusk, so the dusk units hold.
+                lens_flare: (intensity: 0.0, color: (1.0, 1.0, 1.0), moon: 0.12),
                 emission: 1.0,
                 character_shade: (hue: (0.8, 0.87, 1.0), share: 0.2),
             ),

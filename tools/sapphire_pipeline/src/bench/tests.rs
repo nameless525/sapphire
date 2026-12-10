@@ -68,18 +68,18 @@ fn the_ci_preset_generates_the_same_bytes_on_every_machine() {
         ("cover/starflower", "9d0c231dda61c429bd71db8b25e9ffa30982b555058712b5a1acf30ba3bab6f5"),
         ("cover/tall_grass", "6470e832d17de4c50119599ee0fa8918f70967e9a17e09f1d5977e80049c7365"),
         ("cover/vine", "9af8924d6085258e1834c17877de91cc5be47913f243c5c7bde39d11d5f43227"),
-        ("district", "dbe244ac9a18cf2f671cb6407f11e98637cfbe4e39720ee271f52d796b1dd1d1"),
+        ("district", "4dd392219f7b07c70abc8a8b8be718162d0f787477b5936debf9cbebb9c3f175"),
         ("district/buildings", "0575b459c177bfd94b694449ec8bc21709637d67415af940d34389e2e01b42b6"),
         ("district/materials", "57aaa0fc00432b725fe541e79abfa9e0b89db350aad58b9d6045af8e407685b0"),
         ("district/prefabs", "fd7f488cd15839048f1ecd7c2dc0f05d588fed511ddaedc1270d2e4b4923476c"),
         ("district/textures", "3e8613b7430eec9bb2d03163a999abe8ff34be45744a6c7908f0b94d853005c0"),
-        ("nature", "7e9b080f4156d9624fdbb84874f07d82bc95270f63b375f9da9d92cc71510cc6"),
+        ("nature", "cedde525c81df750b4d7979521ff898eef2def3f53a08015b54dcf3e6b48b4cd"),
         ("nature/ambience", "0040b1268c3c56f5114752e01c6d40fd1d99a28ee259846e9989649ba5043924"),
         ("nature/floaters", "81b9247228bf46490398d95aa6227ed2d17606db3f126e4196262b0885ade7d4"),
         ("nature/grass", "682d33944411dc8bbc6a3a9a51066bdeb666845447e5bc9cb8a9cc0c471e915e"),
         ("nature/ground", "880e92190c677fc39a69dda3c0030a93cb25b59cbfcebf2dd4710989d19e3560"),
-        ("nature/materials", "b7f4a5ffa29354ce656185c46925c330f55c656edd6d8080d226527aa11ce777"),
-        ("nature/prefabs", "ccfd371a863dfac3059a8383b6488386ff123f6a7efbbc81dbb89f3df5158811"),
+        ("nature/materials", "bc217f4ec19b062a5111cc7d58554d01b722515e0dcaa49829d24320a3c55f57"),
+        ("nature/prefabs", "7669f5c0181bf906926f7c1ea2a8faa3da7486ba561db61d206ac131cdafdeae"),
         ("nature/terrain", "1e4789b5cc631aa1dd3c05bdb4c529cc12a3a50515f7f6c1fa194d02e31e8d06"),
         ("nature/textures", "b222255b26aa4cf6ec4249430cbe90cf8d5d8cf7307ab2c9eaa40fac4676430b"),
         ("nature/water", "094c015e88144f78bc8e2c9b9483f5217e53ce722ef51f4e8507342ce58152ac"),
@@ -118,13 +118,13 @@ fn the_nature_zone_generates_the_same_bytes_on_every_machine() {
     const PINNED: &[(Preset, &str)] = &[
         (
             Preset::Ci,
-            "b6b2f55ea9c7a1093698f571d4208f974a644f8c8bdef9f1b3c3e67947831ae5 \
-             b51e982221600ae9a8f42aef366471a10b6b8f35182197c739828f752acf03a1",
+            "acffb6b7de19e495222d2f0cc7cc06ced1c61bb6256d51ec24935f92ab157552 \
+             2ded3900e63dae70b56e538db29eb44059cd30eb20fb75e261cd6699224e113a",
         ),
         (
             Preset::Budget,
-            "9d7c981c41008391e7c8fc67fdb6d3ead87aabf5c99579e64ceda970accf5fe5 \
-             01e8dd4f22dbb5cad6ab82cc142e746fd4518e4c85566943b5dcfe2c34225702",
+            "7a00b90888a14cf1931c89ae89c99eebdf24ffa66080886888a664748ba87aa1 \
+             199c5b7bfdce531f9b4978212aefead1f95b4392e6acb175b96e385943cc34f5",
         ),
     ];
     let dir = TempDir::new("bench_nature");

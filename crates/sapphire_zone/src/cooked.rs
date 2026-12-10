@@ -33,7 +33,7 @@ use crate::effects::CookedEffect;
 use crate::floaters::CookedFloater;
 use crate::fog_volumes::CookedFogVolume;
 use crate::grid::{Bounds, CellCoord, Grid, MAX_COORDINATE};
-use crate::look::{ZoneFog, ZoneWeather, ZoneWind};
+use crate::look::{ZoneFog, ZoneFroxels, ZoneWeather, ZoneWind};
 use crate::reflections::MAX_PROBES;
 use crate::rooms::CookedRoom;
 use crate::shelter::CookedZoneShelter;
@@ -69,6 +69,7 @@ mod v26;
 mod v27;
 mod v28;
 mod v29;
+mod v30;
 mod v8;
 mod v9;
 
@@ -99,9 +100,10 @@ impl Versioned for Zone {
     /// in the presentation's (M6 V2). 25: each terrain layer's kind of ground, in the presentation's surfaces
     /// (M6 W13b). 26: a fog volume's darkness and a light's flicker, in the presentation's (M6 V3). 27: lights'
     /// beams, in the presentation's (M6 V10). 28: ambience, in the presentation's (M6 V9). 29: a weather plan's
-    /// story flags' overrides, in the presentation's (M6 Y6). 30: floaters, in the presentation's (M6 H5). Versions
-    /// 8 to 29 are still read ([`Zone::upgrade`]).
-    const VERSION: u32 = 30;
+    /// story flags' overrides, in the presentation's (M6 Y6). 30: floaters, in the presentation's (M6 H5). 31:
+    /// whether its air is lit in froxels, in the presentation's (M6 V14a). Versions 8 to 30 are still read
+    /// ([`Zone::upgrade`]).
+    const VERSION: u32 = 31;
 }
 
 impl Versioned for ZoneSimulation {
@@ -283,6 +285,8 @@ pub struct ZonePresentation {
     pub weather: Option<ZoneWeather>,
     /// Its fog over its day's.
     pub fog: Option<ZoneFog>,
+    /// Its air lit in froxels, if it is (M6 V14a, [`ZoneDocument::froxels`](crate::ZoneDocument::froxels)).
+    pub froxels: Option<ZoneFroxels>,
     /// Its water's surfaces, one for each of [`ZoneSimulation::water`], in its order.
     pub water: Vec<CookedWaterSurface>,
     /// Where its sound takes a reverb (M6 U5), by ascending ID: the [`rooms`](crate::rooms) module.
@@ -461,14 +465,15 @@ impl Zone {
     /// version 22 as one with no shelter tiles, version 23 as one with no fog volumes, version 24 as one whose
     /// surfaces name no terrain layer's kind, version 25 as one whose fog volumes have no darkness and whose
     /// lights don't flicker, version 26 as one with no beams, version 27 as one with no ambience, version 28 as
-    /// one whose weather plan has no story flags' overrides and version 29 as one with no floaters, each with the
-    /// digest it had (cooker rule 2, for one release); an old zone reads as having no floaters, one before 29 a
-    /// plan with no overrides, none before 28 names ambience, none before 27 has beams, none before 26 darkness or
-    /// flicker, none before 25 surfaces that name a layer's kind, none before 24 fog volumes, none before 23
-    /// shelter (rain and snow fall through it as through open sky), none before 22 proxies, none before 21 placed
-    /// effects, none before 20 sounds, none before 19 anchors, none before 18 surfaces, none before 17 wind
-    /// volumes, none before 16 terrain, none before 15 a river's reading, none before 14 a water surface's mesh,
-    /// and none before 13 atmosphere volumes. Any other version is
+    /// one whose weather plan has no story flags' overrides, version 29 as one with no floaters and version 30 as
+    /// one whose air isn't lit in froxels, each with the digest it had (cooker rule 2, for one release); an old
+    /// zone's air isn't lit in froxels, one before 30 has no floaters, one before 29 a plan with no overrides,
+    /// none before 28 names ambience, none before 27 has beams, none before 26 darkness or flicker, none before
+    /// 25 surfaces that name a layer's kind, none before 24 fog volumes, none before 23 shelter (rain and snow
+    /// fall through it as through open sky), none before 22 proxies, none before 21 placed effects, none before
+    /// 20 sounds, none before 19 anchors, none before 18 surfaces, none before 17 wind volumes, none before 16
+    /// terrain, none before 15 a river's reading, none before 14 a water surface's mesh, and none before 13
+    /// atmosphere volumes. Any other version is
     /// [`CookedError::Stale`](sapphire_serialize::CookedError::Stale).
     pub fn upgrade(bytes: &[u8]) -> Result<Option<AlignedVec>, ZoneError> {
         let found = sapphire_serialize::cooked::schema_version::<Self>(bytes)?;
@@ -498,6 +503,7 @@ impl Zone {
             v27::VERSION => v27::read(bytes)?,
             v28::VERSION => v28::read(bytes)?,
             v29::VERSION => v29::read(bytes)?,
+            v30::VERSION => v30::read(bytes)?,
             _ => return Err(sapphire_serialize::CookedError::Stale { found, current: Self::VERSION }.into()),
         };
         let cooked = zone.to_cooked()?;
@@ -1064,6 +1070,9 @@ impl ArchivedZone {
         }
         if let Some(fog) = presentation.fog.as_ref() {
             fog.to_native().check().map_err(|problem| ZoneError::invalid("fog", problem))?;
+        }
+        if let Some(froxels) = presentation.froxels.as_ref() {
+            froxels.to_native().check().map_err(|problem| ZoneError::invalid("froxels", problem))?;
         }
         crate::rooms::validate(presentation)?;
         crate::weather::validate(presentation)?;
@@ -4271,5 +4280,56 @@ mod tests {
             Zone::read(bytes).expect("read").simulation_digest(|_| Some(&colliders[..])).expect("digests")
         };
         assert_eq!(digest(&dropped), digest(&floating.to_cooked().expect("write")), "the digest it had");
+    }
+
+    /// A zone whose air is lit in froxels (M6 V14a) reads back so, with its sun share, and its digest is the one it
+    /// has without: the simulation reads none of it. A sun share past 1 is refused.
+    #[test]
+    fn froxels_read_back_and_leave_the_digest_alone() {
+        let mut document = document();
+        let air = ZoneFroxels { sun_share: 0.5 };
+        document.froxels = Some(air);
+        let lit = cook(&document);
+        assert_eq!(lit.presentation.froxels, Some(air));
+        let bytes = lit.to_cooked().expect("write");
+        assert_eq!(
+            Zone::read(&bytes).expect("read").presentation.froxels.as_ref().map(|air| air.to_native()),
+            Some(air)
+        );
+        let mut tampered = lit.clone();
+        tampered.presentation.froxels = Some(ZoneFroxels { sun_share: 1.5 });
+        let message = Zone::read(&tampered.to_cooked().expect("write")).expect_err("refused").to_string();
+        assert!(message.contains("sun_share"), "{message}");
+        let unlit = cook(&ZoneDocument { froxels: None, ..document });
+        assert!(unlit.presentation.froxels.is_none());
+        let colliders = colliders();
+        let digest = |bytes: &[u8]| {
+            Zone::read(bytes).expect("read").simulation_digest(|_| Some(&colliders[..])).expect("digests")
+        };
+        assert_eq!(digest(&bytes), digest(&unlit.to_cooked().expect("write")), "not the simulation's");
+    }
+
+    /// Version 30 bytes, as M6 H5 cooked them, read for one release (cooker rule 2): `upgrade` makes them this
+    /// version's, a zone whose air isn't lit in froxels, whose bytes are those it had at this version, its floaters
+    /// kept, and whose digest is the one it had.
+    #[test]
+    fn a_version_30_zone_upgrades_to_one_without_froxels() {
+        let current = floater_zone();
+        let old = v30::write(&current);
+        let message = Zone::read(&old).expect_err("stale").to_string();
+        assert!(message.contains("schema version 30") && message.contains("recook"), "{message}");
+        let upgraded = Zone::upgrade(&old).expect("reads").expect("version 30 bytes are rewritten");
+        assert_eq!(upgraded.as_slice(), current.to_cooked().expect("write").as_slice(), "today's very bytes");
+        let mut lit = floater_zone();
+        lit.presentation.froxels = Some(ZoneFroxels { sun_share: 0.5 });
+        let dropped = Zone::upgrade(&v30::write(&lit)).expect("reads").expect("rewritten");
+        let read = Zone::read(&dropped).expect("read");
+        assert!(read.presentation.froxels.is_none(), "not lit in froxels");
+        assert_eq!(read.presentation.floaters.len(), 1, "its floaters kept");
+        let colliders = colliders();
+        let digest = |bytes: &[u8]| {
+            Zone::read(bytes).expect("read").simulation_digest(|_| Some(&colliders[..])).expect("digests")
+        };
+        assert_eq!(digest(&dropped), digest(&lit.to_cooked().expect("write")), "the digest it had");
     }
 }

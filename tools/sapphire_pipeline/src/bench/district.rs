@@ -535,6 +535,7 @@ pub fn generate(dir: &Path, preset: Preset, cook: Cook) -> Result<Vec<Source>, B
         wind: district.wind,
         weather: None,
         fog: district.fog,
+        froxels: None,
         colliders: Some(asset_id(PART, COLLIDERS)),
         spawners: simulation::spawners(scale.cells),
         triggers: simulation::triggers(),

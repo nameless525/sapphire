@@ -369,6 +369,7 @@ fn document(cells: u32, kinds: &[&str]) -> ZoneDocument {
         wind: None,
         weather: None,
         fog: None,
+        froxels: None,
         colliders: Some(colliders_id()),
         spawners: spawners_of(cells, kinds),
         triggers: triggers(),

@@ -180,7 +180,10 @@ pub use foliage::{
 pub use grid::{Bounds, CellCoord, Grid, Place};
 pub use ids::IdList;
 pub use layers::{LAYER_SUFFIX, ZoneLayer};
-pub use look::{ArchivedZoneFog, ArchivedZoneWeather, ArchivedZoneWind, ZoneFog, ZoneWeather, ZoneWind};
+pub use look::{
+    ArchivedZoneFog, ArchivedZoneFroxels, ArchivedZoneWeather, ArchivedZoneWind, ZoneFog, ZoneFroxels,
+    ZoneWeather, ZoneWind,
+};
 pub use prefab::Assembly;
 pub use probe_grid::ProbeGridDocument;
 pub use reflections::{ParallaxBox, ReflectionProbe};

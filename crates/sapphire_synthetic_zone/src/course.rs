@@ -247,6 +247,7 @@ pub fn document() -> ZoneDocument {
         wind: None,
         weather: None,
         fog: None,
+        froxels: None,
         colliders: Some(colliders_id()),
         spawners: spawners(),
         triggers: Vec::new(),

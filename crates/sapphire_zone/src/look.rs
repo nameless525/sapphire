@@ -1,4 +1,5 @@
-//! A zone's air (M5 M6): the wind its plants sway in, how wet it is, and its fog over the day's. With its
+//! A zone's air (M5 M6): the wind its plants sway in, how wet it is, its fog over the day's, and whether that fog
+//! is lit in froxels (M6 V14a). With its
 //! day, its light rigs, its probe grid and its sky material, what a zone looks like as its own, which the
 //! stage takes when the zone opens and when a trip arrives in it.
 //!
@@ -10,6 +11,7 @@
 //! wind: Some((direction: (0.94, 0.0, 0.33), strength: 0.6, gustiness: 0.3)),
 //! weather: Some((wetness: 0.7, puddles: 0.4)),
 //! fog: Some((density: 1.6, height_base: Some(-0.5))),
+//! froxels: Some((sun_share: 0.5)),
 //! ```
 //!
 //! [`ZonePresentation`]: crate::ZonePresentation
@@ -105,6 +107,38 @@ fn one() -> f32 {
     1.0
 }
 
+/// A zone's air lit in froxels (M6 V14a): on a tier with froxel fog (the desktops'), the renderer lights the fog
+/// within 120 m of the eye through the key light's shadow cascades and by the local lights, over the distance and
+/// height fog. A zone that names none builds and dispatches nothing for them.
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Serialize,
+    Deserialize,
+    Reflect,
+    rkyv::Archive,
+    rkyv::Serialize,
+    rkyv::Deserialize,
+)]
+#[type_path = "sapphire::zone"]
+#[serde(deny_unknown_fields)]
+#[rkyv(derive(Debug))]
+pub struct ZoneFroxels {
+    /// The share of the fog's in-scatter the sun (the key light) carries, 0 to 1: the grid lights that share
+    /// through the shadow cascades, brighter toward the sun, so air in a caster's shadow darkens from every angle,
+    /// in shafts. 0, the default, keeps the fog's colour as the day gives it and lights only the shadowed lobe
+    /// about the sun and the lamps' air.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub sun_share: f32,
+}
+
+fn is_zero(value: &f32) -> bool {
+    *value == 0.0
+}
+
 impl ZoneWind {
     /// Whether it's a wind the renderer takes, or what's wrong with it.
     pub fn check(&self) -> Result<(), String> {
@@ -140,6 +174,13 @@ impl ZoneFog {
             }
             _ => Ok(()),
         }
+    }
+}
+
+impl ZoneFroxels {
+    /// Whether it's an air the renderer takes, or what's wrong with it.
+    pub fn check(&self) -> Result<(), String> {
+        check_share("sun_share", self.sun_share)
     }
 }
 
@@ -179,6 +220,13 @@ impl ArchivedZoneFog {
     }
 }
 
+impl ArchivedZoneFroxels {
+    #[must_use]
+    pub fn to_native(&self) -> ZoneFroxels {
+        ZoneFroxels { sun_share: self.sun_share.to_native() }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -205,6 +253,9 @@ mod tests {
         assert!(ZoneFog { density: -1.0, height_base: None }.check().is_err());
         assert!(ZoneFog { density: 1.0, height_base: Some(f32::NAN) }.check().is_err());
         assert!(ZoneFog { density: 1.0, height_base: Some(2.0 * MAX_COORDINATE) }.check().is_err());
+        assert_eq!(ZoneFroxels { sun_share: 1.0 }.check(), Ok(()));
+        assert!(ZoneFroxels { sun_share: 1.5 }.check().is_err());
+        assert!(ZoneFroxels { sun_share: f32::NAN }.check().is_err());
     }
 
     /// What a document leaves out is what changes nothing: no gusts, no puddles, the day's density.
@@ -217,5 +268,8 @@ mod tests {
         let fog: ZoneFog = ron::from_str("()").expect("reads");
         assert_eq!(fog, ZoneFog { density: 1.0, height_base: None });
         assert!(ron::from_str::<ZoneFog>("(density: 1.0, rain: 1.0)").is_err(), "unknown fields are refused");
+        let froxels: ZoneFroxels = ron::from_str("()").expect("reads");
+        assert_eq!(froxels.sun_share, 0.0, "no sun share");
+        assert!(ron::from_str::<ZoneFroxels>("(sun: 1.0)").is_err(), "unknown fields are refused");
     }
 }

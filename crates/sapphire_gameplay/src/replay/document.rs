@@ -1045,6 +1045,7 @@ fn archive(
             beams: Vec::new(),
             ambience: Default::default(),
             floaters: Vec::new(),
+            froxels: None,
         },
     };
     Ok(zone.to_cooked()?)

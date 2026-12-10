@@ -85,6 +85,7 @@ fn digest(stem: &str) -> u64 {
             beams: Vec::new(),
             ambience: Default::default(),
             floaters: Vec::new(),
+            froxels: None,
         },
     };
     let bytes = zone.to_cooked().expect("writes");

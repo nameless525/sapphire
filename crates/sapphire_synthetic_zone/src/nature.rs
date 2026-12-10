@@ -334,6 +334,7 @@ fn document(kinds: &[&str]) -> ZoneDocument {
         wind: None,
         weather: None,
         fog: None,
+        froxels: None,
         colliders: Some(colliders_id()),
         spawners: spawners_of(kinds),
         triggers: triggers(),

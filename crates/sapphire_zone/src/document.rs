@@ -127,7 +127,7 @@ use crate::fog_volumes::{self, ZoneFogVolume};
 use crate::grid::{Bounds, Grid, MAX_COORDINATE, Place};
 use crate::ids;
 use crate::layers;
-use crate::look::{ZoneFog, ZoneWeather, ZoneWind};
+use crate::look::{ZoneFog, ZoneFroxels, ZoneWeather, ZoneWind};
 use crate::reflections::{self, ReflectionProbe};
 use crate::rooms::{self, ZoneRoom};
 use crate::sounds::{self, ZoneSounds};
@@ -187,6 +187,12 @@ pub struct ZoneDocument {
     /// Its fog over its day's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fog: Option<ZoneFog>,
+    /// Its air lit in froxels (M6 V14a), as presentation alone: on a tier with froxel fog (the desktops'), the
+    /// renderer lights the fog through the key light's shadows and by the local lights within 120 m of the eye, over
+    /// the distance and height fog, with the share of its in-scatter the sun carries ([`ZoneFroxels`]). None, the
+    /// default, builds and dispatches nothing for them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub froxels: Option<ZoneFroxels>,
     /// Which weather states its sky shows, by the hour and by place (M6 W8a): the [`weather`] module.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub weather_plan: Option<ZoneWeatherPlan>,
@@ -814,6 +820,9 @@ impl ZoneDocument {
         if let Some(fog) = &self.fog {
             fog.check().map_err(invalid("fog".to_owned()))?;
         }
+        if let Some(froxels) = &self.froxels {
+            froxels.check().map_err(invalid("froxels".to_owned()))?;
+        }
         if let Some(plan) = &self.weather_plan {
             weather::check(plan)?;
         }
@@ -1245,6 +1254,7 @@ impl ZoneDocument {
             wind: self.wind,
             weather: self.weather,
             fog: self.fog,
+            froxels: self.froxels,
             water: (self.cooked_water_surfaces(&simulation).into_iter())
                 .zip(&simulation.water)
                 .map(|(surface, volume)| CookedWaterSurface {

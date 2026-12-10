@@ -15,6 +15,7 @@ fn foliage() -> AlignedVec {
         model,
         grass,
         impostor: None,
+        shed: None,
     };
     let mesh = AssetId::from_text("5b1f6c2e-9d0a-4f3b-8e7c-2a4d6b8c0e1f");
     let kinds =

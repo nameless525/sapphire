@@ -51,6 +51,9 @@ pub enum VfxShape {
     Chevron,
     /// A diamond's outline, crisp: a boss's phase turning (M4 A5's cue marks).
     Diamond,
+    /// A leaf along the quad's length, its stalk toward `v` = 0, broad below its middle and pointed at its tip, a
+    /// hairline down its middle: a leaf falling from a canopy (M6 G5).
+    Leaf,
 }
 
 /// The share of their outlines under which two shapes read apart (M4 A5, [`VfxShape::overlap`]): less
@@ -58,8 +61,8 @@ pub enum VfxShape {
 pub const SHAPES_APART: f32 = 0.5;
 
 impl VfxShape {
-    pub const ALL: [Self; 6] =
-        [Self::SoftDot, Self::Streak, Self::Star, Self::Ring, Self::Chevron, Self::Diamond];
+    pub const ALL: [Self; 7] =
+        [Self::SoftDot, Self::Streak, Self::Star, Self::Ring, Self::Chevron, Self::Diamond, Self::Leaf];
 
     /// Its layer of the map.
     pub const fn layer(self) -> u32 {
@@ -117,6 +120,15 @@ impl VfxShape {
                 1.0 - smoothstep(0.16, 0.22, reach)
             }
             Self::Diamond => 1.0 - smoothstep(0.08, 0.14, (x.abs() + y.abs() - 0.72).abs()),
+            Self::Leaf => {
+                // Half its width along its length: none at either end, widest a little toward the stalk.
+                let along = (1.0 - y * y).max(0.0);
+                let half = 0.46 * along.sqrt() * (1.0 - 0.3 * y);
+                let blade = 1.0 - smoothstep(half - 0.07, half, x.abs());
+                let ends = 1.0 - smoothstep(0.84, 0.93, y.abs());
+                let midrib = 1.0 - 0.3 * (1.0 - smoothstep(0.0, 0.04, x.abs())) * along;
+                blade * ends * midrib
+            }
         }
     }
 }
@@ -714,6 +726,17 @@ mod tests {
             }
             assert_eq!(a.overlap(a), 1.0);
         }
+    }
+
+    /// M6 G5: a leaf is a blade along its length, broader toward its stalk than its tip, with its midrib lighter.
+    #[test]
+    fn a_leaf_lies_along_its_length_broader_at_its_stalk() {
+        let (blade, across) = (VfxShape::Leaf.coverage(0.6, 0.5), VfxShape::Leaf.coverage(0.9, 0.5));
+        assert!(blade > 0.9 && across < 0.1, "blade {blade}, past its edge {across}");
+        let width =
+            |v: f32| (0..64).filter(|&i| VfxShape::Leaf.coverage((i as f32 + 0.5) / 64.0, v) > 0.5).count();
+        assert!(width(0.3) > width(0.7), "stalk side {} against tip side {}", width(0.3), width(0.7));
+        assert!(VfxShape::Leaf.coverage(0.5, 0.5) < VfxShape::Leaf.coverage(0.6, 0.5), "the midrib reads");
     }
 
     #[test]

@@ -201,6 +201,11 @@ struct Slot {
     /// Its emitters whose lights the last frame kept (M6 N13), a bit each: they rank [`KEPT_LIGHT_MARGIN`] higher,
     /// so two near-tied lights at the cap don't swap with each small move of the eye.
     lights_kept: u8,
+    /// The wind its particles' `Wind` forces carry them by in place of the world's, where its owner said
+    /// ([`VfxWorld::set_air`], M6 G5): a falling leaf's, in a world whose own air is calm.
+    air: Option<WindSample>,
+    /// What its particles' colours are multiplied by ([`VfxWorld::set_tint`], M6 G5): white unless said.
+    tint: Vec3,
 }
 
 impl Slot {
@@ -228,6 +233,8 @@ impl Slot {
             noise_turn: false,
             noise_owed: 0.0,
             drawn: 0,
+            air: None,
+            tint: Vec3::ONE,
             level: VfxLevel::Whole,
             mesh_room: 0,
             mesh_admission: MeshAdmission::Waiting,
@@ -798,6 +805,26 @@ impl VfxWorld {
         self.wind = wind.finite();
     }
 
+    /// The wind `handle`'s particles with a `Wind` force are carried by from the next step, in place of the world's
+    /// ([`Self::set_wind`]), until it's said again (M6 G5): what a play that asks for the air sets each step, where
+    /// the world's own stays calm for every other. A sample that isn't finite is calm.
+    pub fn set_air(&mut self, handle: EffectHandle, wind: WindSample) {
+        if let Some(slot) = self.slot_mut(handle) {
+            slot.air = Some(wind.finite());
+        }
+    }
+
+    /// Multiplies the colours `handle`'s particles draw in by `tint` from the next frame (M6 G5): a falling leaf takes
+    /// its tree's leaf colour so. Ignored unless it's finite and none of it is below 0.
+    pub fn set_tint(&mut self, handle: EffectHandle, tint: Vec3) {
+        if let Some(slot) = self.slot_mut(handle)
+            && tint.is_finite()
+            && tint.cmpge(Vec3::ZERO).all()
+        {
+            slot.tint = tint;
+        }
+    }
+
     /// Where the frames from now on are seen from, until it's set again: the centre stateless emitters that wrap
     /// keep their particles about (M6 N8b), so ambient motes fill the box round the camera wherever it goes. The
     /// caller sets it before writing each frame; the origin until then. A centre that isn't finite is ignored.
@@ -844,6 +871,22 @@ impl VfxWorld {
         {
             slot.stopped = true;
             slot.stopped_at = slot.age;
+        }
+    }
+
+    /// Ends `handle`'s effect now (M6 G5): it's stopped, its particles are gone from the next frame, and its slot is
+    /// free from the next step, whatever its level, where [`Self::stop`] lets what it put out play out, and an
+    /// effect too far to step never would. What lets go of a play it has no more use for, as a falling leaf left far
+    /// behind. Allocates nothing.
+    pub fn end(&mut self, handle: EffectHandle) {
+        let Some(slot) = self.slot_mut(handle) else { return };
+        if !slot.stopped {
+            slot.stopped = true;
+            slot.stopped_at = slot.age;
+        }
+        if slot.particles > 0 {
+            slot.particles = 0;
+            self.particles.retain(|particle| particle.slot != handle.slot);
         }
     }
 
@@ -951,7 +994,7 @@ impl VfxWorld {
                 age: slot.age,
                 step: slot.step,
                 noise_step,
-                wind: *wind,
+                wind: slot.air.unwrap_or(*wind),
             };
             for (place, emitter) in effect.emitters.iter().enumerate().take(MAX_EMITTERS) {
                 if emitter.is_moved() {
@@ -993,6 +1036,9 @@ impl VfxWorld {
                             let meeting = ground.meet(&mut particle.position, &mut particle.velocity);
                             if meeting != Meeting::Clear && !particle.landed {
                                 particle.landed = true;
+                                if ground.fade > 0.0 {
+                                    particle.lifetime = particle.lifetime.min(particle.age + ground.fade);
+                                }
                                 if particle.fires.on(EventTrigger::Collide) && slot.level != VfxLevel::Stopped
                                 {
                                     let events = events_of(library, slot.effect, particle.emitter);
@@ -1393,7 +1439,8 @@ impl VfxWorld {
             let sheet = emitter_sheets
                 .get(usize::from(slot.effect))
                 .and_then(|sheets| sheets.get(usize::from(particle.emitter)).copied().flatten());
-            let sprite = sprite(particle, emitter, (slot.age, unplayed * slot.step), floor, sheet);
+            let mut sprite = sprite(particle, emitter, (slot.age, unplayed * slot.step), floor, sheet);
+            sprite.color *= slot.tint;
             // A stopped effect's particles draw nothing (M6 N10): its distance is measured by where they'd be.
             if slot.level == VfxLevel::Stopped {
                 slot.unseen.hold_sprite(&sprite);
@@ -1614,7 +1661,7 @@ impl VfxWorld {
                     let mut unseen =
                         StatelessInstance::new(placement.position, placement.rotation, age, 0, 0)
                             .with_wrap_center(center)
-                            .with_wind(wind);
+                            .with_wind(slot.air.map_or(wind, |air| air.velocity));
                     if let Some(stop) = stop {
                         unseen = unseen.stopped_at(stop);
                     }
@@ -1641,7 +1688,7 @@ impl VfxWorld {
                 let key = stateless_seed(seed, index, slot.generation.wrapping_sub(slot.begun), place);
                 let mut instance =
                     StatelessInstance::new(placement.position, placement.rotation, age, key, at)
-                        .with_wind(wind)
+                        .with_wind(slot.air.map_or(wind, |air| air.velocity))
                         .with_wrap_center(center);
                 if let Some(stop) = stop {
                     instance = instance.stopped_at(stop);

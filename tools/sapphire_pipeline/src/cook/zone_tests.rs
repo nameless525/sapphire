@@ -2652,7 +2652,7 @@ fn what_a_zone_gets_wrong_about_foliage_is_named() {
     assert!(text.contains("rules[0].cluster.contrast"), "{text}");
 }
 
-/// The grove with trunks on its oaks (M6 G1b).
+/// The grove with trunks on its oaks (M6 G1b), their shed (M6 G5) kept after them.
 fn trunked_grove() -> String {
     let oak = format!(r##"(name: "oak", model: Tree("{}")"##, PLANTS[0]);
     let trunked =

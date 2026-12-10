@@ -71,7 +71,7 @@ impl Arm {
                     Force::Attract { point: [0.0, 1.0, 0.0], strength: 1.0, kill_radius: 0.0 },
                     Force::LimitSpeed { max: 3.0 },
                 ],
-                Some(Ground { bounce: 0.4, friction: 0.2, dies: false }),
+                Some(Ground { bounce: 0.4, friction: 0.2, dies: false, fade: 0.0 }),
             ),
         }
     }

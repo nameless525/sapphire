@@ -112,8 +112,13 @@ mod tests {
     }
 
     fn kinds() -> FoliageDocument {
-        let kind =
-            |name: &str, model, trunk| FoliageKind { name: name.to_owned(), model, trunk, impostor: false };
+        let kind = |name: &str, model, trunk| FoliageKind {
+            name: name.to_owned(),
+            model,
+            trunk,
+            impostor: false,
+            shed: None,
+        };
         let mesh = AssetId::from_bytes([7; 16]);
         FoliageDocument {
             kinds: vec![

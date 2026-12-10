@@ -155,7 +155,7 @@ fn the_alternate_step_switch_turns_noise_on_twos() {
 
 #[test]
 fn the_ground_bounces_particles_and_never_draws_them_under_it() {
-    let mut effect = mote(Vec::new(), Some(Ground { bounce: 0.6, friction: 0.0, dies: false }));
+    let mut effect = mote(Vec::new(), Some(Ground { bounce: 0.6, friction: 0.0, dies: false, fade: 0.0 }));
     effect.emitters[0].motion = Motion { gravity: 9.8, ..Motion::default() };
     let mut world = world_of(vec![effect], VfxBudget::DESKTOP_LOW);
     let handle = world.spawn(EffectId(0), OwnerId::WORLD, Placement::at(Vec3::new(0.0, 2.0, 0.0))).unwrap();
@@ -185,7 +185,7 @@ fn a_ground_that_kills_ends_particles_as_they_meet_it_and_friction_stops_a_slide
     deadly.emitters[0].motion =
         Motion { speed: (1.0, 1.0), direction: [0.0, -1.0, 0.0], ..Motion::default() };
     deadly.emitters[0].spawn = Spawn::Burst { count: 5 };
-    let mut sliding = mote(Vec::new(), Some(Ground { bounce: 0.0, friction: 0.5, dies: false }));
+    let mut sliding = mote(Vec::new(), Some(Ground { bounce: 0.0, friction: 0.5, dies: false, fade: 0.0 }));
     sliding.name = "slide".to_owned();
     sliding.emitters[0].motion =
         Motion { speed: (3.0, 3.0), direction: [1.0, -1.0, 0.0], gravity: 9.8, ..Motion::default() };
@@ -205,13 +205,64 @@ fn a_ground_that_kills_ends_particles_as_they_meet_it_and_friction_stops_a_slide
     assert_eq!(resting.y, 0.0);
 }
 
+/// M6 G5: a ground with a fade ends a particle that long after it lands, its life shortened so its curves' last
+/// stretch plays out there; with none it lives its life out where it lies.
+#[test]
+fn a_ground_with_a_fade_ends_a_particle_that_long_after_it_lands() {
+    // The tick a mote dropping half a metre at 1 m/s lands at, and the tick it ends at.
+    let landing = |fade: f32| {
+        let mut effect = mote(Vec::new(), Some(Ground { bounce: 0.0, friction: 1.0, dies: false, fade }));
+        effect.emitters[0].motion =
+            Motion { speed: (1.0, 1.0), direction: [0.0, -1.0, 0.0], ..Motion::default() };
+        let mut world = world_of(vec![effect], VfxBudget::DESKTOP_LOW);
+        let handle =
+            world.spawn(EffectId(0), OwnerId::WORLD, Placement::at(Vec3::new(0.0, 0.5, 0.0))).unwrap();
+        world.set_ground(handle, 0.0);
+        let mut landed = None;
+        for tick in 1..=900_u32 {
+            world.advance(&ALL_RUN);
+            if world.stats().particles == 0 {
+                return (landed.expect("it landed"), tick);
+            }
+            if landed.is_none() && drawn(&mut world, 1.0)[0].position.y <= 1e-4 {
+                landed = Some(tick);
+            }
+        }
+        panic!("it never ended");
+    };
+    let (landed, ended) = landing(0.5);
+    assert!((29..=31).contains(&landed), "half a metre at 1 m/s: {landed}");
+    assert!((29..=31).contains(&(ended - landed)), "half a second on the ground: {landed} to {ended}");
+    let (_, lived) = landing(0.0);
+    assert!(lived >= 599, "its ten seconds out: {lived}");
+}
+
+/// M6 G5: a play's tint multiplies the colours its particles draw in, and a tint that isn't finite or is below 0 is
+/// ignored.
+#[test]
+fn a_tint_multiplies_a_plays_colours_and_a_bad_one_is_ignored() {
+    let mut world = world_of(vec![mote(Vec::new(), None)], VfxBudget::DESKTOP_LOW);
+    let handle = world.spawn(EffectId(0), OwnerId::WORLD, Placement::default()).expect("spawned");
+    world.advance(&ALL_RUN);
+    let plain = drawn(&mut world, 1.0)[0].color;
+    assert!(plain.cmpgt(Vec3::ZERO).all(), "{plain}");
+    let tint = Vec3::new(0.5, 1.0, 0.25);
+    world.set_tint(handle, tint);
+    assert_eq!(drawn(&mut world, 1.0)[0].color, plain * tint);
+    for bad in [Vec3::new(f32::NAN, 1.0, 1.0), Vec3::new(1.0, -0.1, 1.0), Vec3::splat(f32::INFINITY)] {
+        world.set_tint(handle, bad);
+        assert_eq!(drawn(&mut world, 1.0)[0].color, plain * tint, "{bad} is ignored");
+    }
+}
+
 /// Ground friction is a rate over its owner's time: a slide on a clock at half speed, twice the steps of half
 /// the length, stops as far along as one at full speed, where a share taken each step would stop it in half
 /// the distance.
 #[test]
 fn friction_slows_a_slide_by_its_owners_time_not_its_steps() {
     let slid = |step: f32, steps: u32| {
-        let mut sliding = mote(Vec::new(), Some(Ground { bounce: 0.0, friction: 0.05, dies: false }));
+        let mut sliding =
+            mote(Vec::new(), Some(Ground { bounce: 0.0, friction: 0.05, dies: false, fade: 0.0 }));
         sliding.emitters[0].motion =
             Motion { speed: (3.0, 3.0), direction: [1.0, 0.0, 0.0], gravity: 9.8, ..Motion::default() };
         let mut world = world_of(vec![sliding], VfxBudget::DESKTOP_LOW);
@@ -312,7 +363,7 @@ fn forces_move_no_other_particle_and_no_birth() {
         if forced {
             effect.emitters[0].forces =
                 vec![Force::Noise { strength: 4.0, frequency: 2.0, octaves: 2, drift: 1.0 }];
-            effect.emitters[0].collide = Some(Ground { bounce: 0.5, friction: 0.1, dies: false });
+            effect.emitters[0].collide = Some(Ground { bounce: 0.5, friction: 0.1, dies: false, fade: 0.0 });
         }
         let later = Effect { name: "later".to_owned(), ..burst(6) };
         let mut world = world_of(vec![effect, later], VfxBudget::DESKTOP_LOW);

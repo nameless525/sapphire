@@ -191,6 +191,8 @@ pub enum Shape {
     Ring,
     Chevron,
     Diamond,
+    /// A leaf (M6 G5).
+    Leaf,
 }
 
 impl From<Shape> for VfxShape {
@@ -202,6 +204,7 @@ impl From<Shape> for VfxShape {
             Shape::Ring => Self::Ring,
             Shape::Chevron => Self::Chevron,
             Shape::Diamond => Self::Diamond,
+            Shape::Leaf => Self::Leaf,
         }
     }
 }
@@ -1686,6 +1689,8 @@ mod tests {
             "swim_splash_stroke",
             "fireball_glow",
             "heat_haze",
+            "falling_leaf",
+            "petal",
         ];
         let presets = crate::presets::PRESETS.map(|(name, _)| name);
         assert_eq!(names, [older.as_slice(), presets.as_slice()].concat());
@@ -1786,10 +1791,16 @@ mod tests {
         let wind = Force::Wind { response: 1.0 };
         assert_eq!(emitter_error(|e| e.forces = vec![wind; MAX_FORCES + 1]), "forces");
         assert!(library_of(EmitterDesc { forces: vec![wind; MAX_FORCES], ..emitter() }).is_ok());
-        let ground = |bounce, friction| Some(Ground { bounce, friction, dies: false });
+        let ground = |bounce, friction| Some(Ground { bounce, friction, dies: false, fade: 0.0 });
         assert_eq!(emitter_error(|e| e.collide = ground(1.5, 0.0)), "collide.bounce");
         assert_eq!(emitter_error(|e| e.collide = ground(0.5, -0.1)), "collide.friction");
         assert!(library_of(EmitterDesc { collide: ground(1.0, 1.0), ..emitter() }).is_ok());
+        // M6 G5: a fade on the ground is 0 or more seconds.
+        let fading = |fade| Some(Ground { bounce: 0.0, friction: 1.0, dies: false, fade });
+        for fade in [-1.0, f32::NAN, f32::INFINITY] {
+            assert_eq!(emitter_error(|e| e.collide = fading(fade)), "collide.fade", "{fade}");
+        }
+        assert!(library_of(EmitterDesc { collide: fading(0.6), ..emitter() }).is_ok());
     }
 
     /// What N2 adds is written only where an emitter has it, and reads back as it was.
@@ -1804,7 +1815,7 @@ mod tests {
                 Force::Vortex { axis: [0.0, 1.0, 0.0], strength: 3.0, pull: 1.0 },
                 Force::LimitSpeed { max: 4.0 },
             ],
-            collide: Some(Ground { bounce: 0.4, friction: 0.2, dies: false }),
+            collide: Some(Ground { bounce: 0.4, friction: 0.2, dies: false, fade: 0.0 }),
             ..emitter()
         };
         let library = library_of(moved).expect("valid");
@@ -1858,7 +1869,10 @@ mod tests {
             "forces"
         );
         assert_eq!(error(|e| e.forces = vec![Force::Wind { response: 1.0 }; 2]), "forces");
-        assert_eq!(error(|e| e.collide = Some(Ground { bounce: 0.0, friction: 0.0, dies: true })), "collide");
+        assert_eq!(
+            error(|e| e.collide = Some(Ground { bounce: 0.0, friction: 0.0, dies: true, fade: 0.0 })),
+            "collide"
+        );
         assert_eq!(error(|e| e.light = Light::Banded), "light");
         assert_eq!(error(|e| e.step = Some(Stepping::Twos)), "step");
         assert!(
@@ -2300,7 +2314,7 @@ mod tests {
             "a collision needs a ground"
         );
         let grounded = EmitterDesc {
-            collide: Some(Ground { bounce: 0.5, friction: 0.0, dies: false }),
+            collide: Some(Ground { bounce: 0.5, friction: 0.0, dies: false, fade: 0.0 }),
             ..firing("sparks", &[(Collide, "embers")])
         };
         assert!(ok(vec![grounded, sub("embers")]));

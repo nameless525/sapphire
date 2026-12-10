@@ -256,7 +256,7 @@ mod tests {
             assert!((max + 1) * atlas_bytes(cook) > atlas_budget(cook), "{cook:?}");
         }
         let text = std::str::from_utf8(GROVE).unwrap();
-        let oak = r#"(name: "oak", model: Tree("2b0f0d43-6d4e-4b59-9b1f-5f3c6f0b8e21"), impostor: true),"#;
+        let oak = r#"(name: "oak", model: Tree("2b0f0d43-6d4e-4b59-9b1f-5f3c6f0b8e21"), shed: Some((effect: "falling_leaf", per_second: 0.4, burst: 6)), impostor: true),"#;
         let seven: String = (0..7)
             .map(|index| oak.replace("\"oak\"", &format!("\"elm{index}\"")))
             .collect::<Vec<_>>()

@@ -106,6 +106,7 @@ pub fn document(nature: &BenchNature, scale: NatureScale) -> FoliageDocument {
             name: name.clone(),
             model: FoliageModel::Tree(mesh),
             trunk: None,
+            shed: None,
             impostor,
         });
         rules.push(FoliageRule {
@@ -133,6 +134,7 @@ pub fn document(nature: &BenchNature, scale: NatureScale) -> FoliageDocument {
             model: FoliageModel::Cover(mesh),
             trunk: None,
             impostor: false,
+            shed: None,
         });
         rules.push(FoliageRule {
             name: name.clone(),
@@ -158,6 +160,7 @@ pub fn document(nature: &BenchNature, scale: NatureScale) -> FoliageDocument {
                 model: FoliageModel::Cover(mesh),
                 trunk: None,
                 impostor: false,
+                shed: None,
             });
             GrassRule {
                 name: name.clone(),

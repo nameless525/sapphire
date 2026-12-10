@@ -246,8 +246,14 @@ fn the_groves_sets_are_the_same_bytes_on_every_architecture() {
 #[test]
 fn a_document_the_cook_cant_place_is_refused_by_its_field() {
     type Break = fn(&mut FoliageDocument);
-    let cases: [(&str, Break); 27] = [
+    let cases: [(&str, Break); 31] = [
         ("kinds[1].name", |f| f.kinds[1].name = "oak".to_owned()),
+        ("kinds[1].shed", |f| f.kinds[1].shed = f.kinds[0].shed.clone()),
+        ("kinds[0].shed.effect", |f| f.kinds[0].shed.as_mut().expect("the oak sheds").effect.clear()),
+        ("kinds[0].shed.per_second", |f| f.kinds[0].shed.as_mut().expect("the oak sheds").per_second = 0.0),
+        ("kinds[0].shed.burst", |f| {
+            f.kinds[0].shed.as_mut().expect("the oak sheds").burst = MAX_SHED_BURST + 1
+        }),
         // An impostor is a tree's alone, and a zone holds at most six (M6 W16, spec §3.4).
         ("kinds[1].impostor", |f| f.kinds[1].impostor = true),
         ("kinds", |f| {
@@ -479,6 +485,34 @@ fn cooked_kinds_read_back_and_refuse_what_the_document_would() {
     let mut renamed = cooked;
     renamed.kinds[0].name = "elm".to_owned();
     assert!(Foliage::read(&renamed.to_cooked().expect("writes")).is_err(), "an ID that isn't its name's");
+}
+
+/// M6 G5: a tree's shed cooks beside its kind and reads back; a version 2 document, which can't name one, reads as
+/// before with no kind shedding; and cooked kinds refuse a shed the document would.
+#[test]
+fn a_kinds_shed_cooks_and_a_document_without_one_reads_as_before() {
+    let (grove, id) = (grove(), AssetId::from_bytes([0x30; 16]));
+    let shed = Shed { effect: "falling_leaf".to_owned(), per_second: 0.4, burst: 6 };
+    assert_eq!(grove.kinds[0].shed, Some(shed.clone()), "the grove's oaks shed");
+    assert!(grove.kinds[1..].iter().all(|kind| kind.shed.is_none()));
+    let bytes = grove.cook(id).to_cooked().expect("writes");
+    let read = Foliage::read(&bytes).expect("reads");
+    assert_eq!(read.kinds[0].shed.as_ref().map(ArchivedShed::to_native), Some(shed));
+    assert!(read.kinds[1].shed.is_none());
+    let older = GROVE.replace("version: 3,", "version: 2,").replace(
+        r#"Tree("2b0f0d43-6d4e-4b59-9b1f-5f3c6f0b8e21"), shed: Some((effect: "falling_leaf", per_second: 0.4, burst: 6))"#,
+        r#"Tree("2b0f0d43-6d4e-4b59-9b1f-5f3c6f0b8e21")"#,
+    );
+    assert!(!older.contains("shed"), "the oak's shed is taken out");
+    let older = FoliageDocument::from_ron(&older).expect("a version 2 document reads");
+    assert!(older.kinds.iter().all(|kind| kind.shed.is_none()));
+    assert_eq!(older.rules, grove.rules, "and places as it did");
+    let mut cooked = grove.cook(id);
+    cooked.kinds[1].shed = cooked.kinds[0].shed.clone();
+    assert!(Foliage::read(&cooked.to_cooked().expect("writes")).is_err(), "ground cover that sheds");
+    cooked.kinds[1].shed = None;
+    cooked.kinds[0].shed.as_mut().expect("sheds").per_second = f32::NAN;
+    assert!(Foliage::read(&cooked.to_cooked().expect("writes")).is_err(), "a rate that isn't a number");
 }
 
 #[test]

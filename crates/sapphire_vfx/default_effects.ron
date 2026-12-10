@@ -1367,6 +1367,65 @@
                     ),
                 ],
             ),
+            (
+                // A leaf falling from a canopy (M6 G5), which the world plays at a point in a shedding tree's crown
+                // (`sapphire_world::shed`): one leaf, white for the world to tint its tree's leaf colour and browning a
+                // little over its first 30% of life, mostly in the air (a leaf lands from about 35% on, and its
+                // landing shortens its life, so a browning keyed past it would jump there), a little larger than life
+                // so it reads at a distance, lit, drifting down slower than it would drop, turning as it flutters
+                // through a slow swirl, carried by the air the world gives it, and fading out within a second of
+                // meeting the ground: it lives its fall, never lying there. Its shape is the generated leaf. A stand-in
+                // until N11's library.
+                name: "falling_leaf",
+                emitters: [
+                    (
+                        name: "leaf",
+                        spawn: Burst(count: 1),
+                        lifetime: (9.0, 10.0),
+                        motion: (speed: (0.0, 0.4), spread: 180.0, gravity: 3.5, drag: 2.8),
+                        shape: Leaf,
+                        facing: Camera(spin: (-2.4, 2.4)),
+                        light: Lit,
+                        additive: 0.0,
+                        size_scale: (0.8, 1.2),
+                        size: [(0.0, 0.12)],
+                        color: [(0.0, (1.0, 1.0, 1.0)), (0.3, (0.85, 0.72, 0.6))],
+                        alpha: [(0.0, 0.0), (0.04, 1.0), (0.88, 1.0), (1.0, 0.0)],
+                        forces: [
+                            Noise(strength: 5.0, frequency: 0.7, octaves: 2, drift: 0.4),
+                            Wind(response: 1.2),
+                        ],
+                        collide: Some((bounce: 0.0, friction: 1.0, fade: 0.6)),
+                    ),
+                ],
+            ),
+            (
+                // A petal falling from a blossoming canopy (M6 G5), as `falling_leaf`: the soft dot, white for the
+                // world to tint its blossom's colour, smaller, lighter on the air, so it falls slower, turns faster
+                // and swirls further. A stand-in until N11's petals.
+                name: "petal",
+                emitters: [
+                    (
+                        name: "petal",
+                        spawn: Burst(count: 1),
+                        lifetime: (9.0, 10.0),
+                        motion: (speed: (0.0, 0.4), spread: 180.0, gravity: 2.4, drag: 3.0),
+                        shape: SoftDot,
+                        facing: Camera(spin: (-3.2, 3.2)),
+                        light: Lit,
+                        additive: 0.0,
+                        size_scale: (0.8, 1.2),
+                        size: [(0.0, 0.08)],
+                        color: [(0.0, (1.0, 1.0, 1.0))],
+                        alpha: [(0.0, 0.0), (0.04, 1.0), (0.88, 1.0), (1.0, 0.0)],
+                        forces: [
+                            Noise(strength: 6.0, frequency: 0.9, octaves: 2, drift: 0.5),
+                            Wind(response: 1.6),
+                        ],
+                        collide: Some((bounce: 0.0, friction: 1.0, fade: 0.6)),
+                    ),
+                ],
+            ),
             // M6 N11, the anime preset library: three sets an artist copies from (combat, magic and the world;
             // `sapphire_vfx::presets` lists them, `--vfx library-<set>` shows them and their goldens), each drawing on
             // the systems the reference games' effects are made of. Shapes are generated; a game lays painted sheets

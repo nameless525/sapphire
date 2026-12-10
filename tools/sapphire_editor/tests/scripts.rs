@@ -6810,7 +6810,10 @@ mod effects_v5 {
         );
         let ground = |at: usize| emitter(&read[at], 0, 2).collide;
         assert_eq!(ground(0), Some(sapphire_vfx::Ground::default()));
-        assert_eq!(ground(3), Some(sapphire_vfx::Ground { bounce: 0.4, friction: 0.3, dies: true }));
+        assert_eq!(
+            ground(3),
+            Some(sapphire_vfx::Ground { bounce: 0.4, friction: 0.3, dies: true, fade: 0.0 })
+        );
         assert_eq!(ground(4), None);
         // The shipped motes are stateless: the library refuses them a ground.
         let shipped = EffectLibrary::default_effects();

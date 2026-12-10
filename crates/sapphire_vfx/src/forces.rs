@@ -73,6 +73,16 @@ pub struct Ground {
     /// Whether a particle ends where it meets the ground, as a raindrop does, rather than bouncing.
     #[serde(default)]
     pub dies: bool,
+    /// Seconds a particle lives on once it meets the ground, its life shortened to end then, so its curves' last
+    /// stretch (its fade) plays out where it lies (M6 G5, a falling leaf): 0, as by default, lives its life out.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub fade: f32,
+}
+
+/// Whether a value is 0, which its field leaves out of a document.
+#[allow(clippy::trivially_copy_pass_by_ref, reason = "serde's skip_serializing_if takes a reference")]
+fn is_zero(value: &f32) -> bool {
+    *value == 0.0
 }
 
 impl Force {
@@ -131,7 +141,8 @@ impl Force {
 impl Ground {
     pub(crate) fn problem(&self) -> Result<(), Problem> {
         require(share_ok(self.bounce), "collide.bounce", "must be 0 to 1")?;
-        require(share_ok(self.friction), "collide.friction", "must be 0 to 1")
+        require(share_ok(self.friction), "collide.friction", "must be 0 to 1")?;
+        require(self.fade.is_finite() && self.fade >= 0.0, "collide.fade", "must be 0 or more")
     }
 }
 
@@ -183,6 +194,8 @@ pub(crate) struct Landing {
     /// The share of its speed along the ground a particle keeps at a touch.
     keep: f32,
     dies: bool,
+    /// Seconds a particle lives on once it lands, if above 0 ([`Ground::fade`]).
+    pub(crate) fade: f32,
 }
 
 /// One playing emitter's forces and ground, resolved for this step: what each of its particles runs through.
@@ -260,6 +273,7 @@ impl Resolved {
             bounce: ground.bounce,
             keep: (1.0 - ground.friction).powf(here.step * FRICTION_STEPS_PER_SECOND),
             dies: ground.dies,
+            fade: ground.fade,
         });
         resolved
     }
@@ -453,7 +467,7 @@ mod tests {
 
     #[test]
     fn a_ground_bounces_by_its_share_and_slides_by_its_friction() {
-        let ground = Landing { height: 1.0, bounce: 0.5, keep: 0.75, dies: false };
+        let ground = Landing { height: 1.0, bounce: 0.5, keep: 0.75, dies: false, fade: 0.0 };
         let (mut position, mut velocity) = (Vec3::new(0.0, 0.8, 0.0), Vec3::new(2.0, -4.0, 0.0));
         assert_eq!(ground.meet(&mut position, &mut velocity), Meeting::Met);
         assert!((position.y - 1.1).abs() < 1e-6, "{position}");

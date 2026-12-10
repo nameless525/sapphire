@@ -577,7 +577,14 @@ fn foliage_kinds(root: AssetId) -> Vec<PackAsset> {
                 assets.push(asset(TextureLevel::id(texture, 0), AssetKind::TextureLevel, &level));
             }
         }
-        kinds.push(CookedFoliageKind { id, name: name.into(), model, grass: kind == 1, impostor });
+        kinds.push(CookedFoliageKind {
+            id,
+            name: name.into(),
+            model,
+            grass: kind == 1,
+            impostor,
+            shed: None,
+        });
     }
     let foliage = Foliage { kinds, grass: String::new() }.to_cooked().expect("a synthetic foliage writes");
     assets.push(asset(root.sub_asset("foliage"), AssetKind::Foliage, &foliage));

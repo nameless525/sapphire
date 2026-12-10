@@ -2,7 +2,7 @@
 // `strokes` entry undoes to these bytes. Its tiles' IDs name no file.
 (
     type: "sapphire::zone::FoliageDocument",
-    version: 2,
+    version: 3,
     data: (
         strokes: [
             (cell: (0, 0), tile: "6f0a8c21-3d4e-4b5f-8a6b-7c8d9e0f1a2b"),

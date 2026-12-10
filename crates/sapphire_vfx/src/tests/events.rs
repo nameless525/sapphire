@@ -38,12 +38,12 @@ fn fire(with_events: bool) -> Effect {
     let mut sparks = dots("sparks", Spawn::Repeat { count: 6, interval: 0.25, times: 0 });
     sparks.lifetime = (0.3, 0.6);
     sparks.motion = Motion { speed: (1.0, 3.0), spread: 50.0, gravity: 9.8, drag: 0.5, ..Motion::default() };
-    sparks.collide = Some(Ground { bounce: 0.4, friction: 0.2, dies: false });
+    sparks.collide = Some(Ground { bounce: 0.4, friction: 0.2, dies: false, fade: 0.0 });
     let mut beside = dots("beside", Spawn::Rate { per_second: 40.0, duration: 0.0 });
     beside.lifetime = (0.4, 0.9);
     beside.motion = Motion { speed: (0.5, 2.0), spread: 90.0, gravity: 4.0, ..Motion::default() };
     beside.forces = vec![Force::Noise { strength: 3.0, frequency: 1.5, octaves: 2, drift: 0.4 }];
-    beside.collide = Some(Ground { bounce: 0.2, friction: 0.5, dies: false });
+    beside.collide = Some(Ground { bounce: 0.2, friction: 0.5, dies: false, fade: 0.0 });
     let mut emitters = vec![sparks, beside];
     if with_events {
         emitters[0].events = vec![
@@ -137,7 +137,7 @@ fn events_fire_where_their_particles_are_with_their_share_of_its_speed() {
     let mut drop = dots("drop", Spawn::Burst { count: 1 });
     drop.lifetime = (2.0, 2.0);
     drop.motion = Motion { speed: (3.0, 3.0), direction: [1.0, 0.0, 0.0], gravity: 9.8, ..Motion::default() };
-    drop.collide = Some(Ground { bounce: 0.8, friction: 0.0, dies: false });
+    drop.collide = Some(Ground { bounce: 0.8, friction: 0.0, dies: false, fade: 0.0 });
     drop.events = vec![
         event(EventTrigger::Birth, "start", 1.0),
         event(EventTrigger::Collide, "splash", 0.5),
@@ -186,7 +186,7 @@ fn events_fire_where_their_particles_are_with_their_share_of_its_speed() {
 fn a_ground_that_ends_a_particle_fires_its_landing_and_its_death() {
     let mut drop = dots("drop", Spawn::Burst { count: 4 });
     drop.motion = Motion { speed: (1.0, 1.0), direction: [0.0, -1.0, 0.0], ..Motion::default() };
-    drop.collide = Some(Ground { bounce: 0.0, friction: 0.0, dies: true });
+    drop.collide = Some(Ground { bounce: 0.0, friction: 0.0, dies: true, fade: 0.0 });
     drop.events = vec![event(EventTrigger::Collide, "ring", 0.0), event(EventTrigger::Death, "puff", 1.0)];
     let emitters = vec![drop, sub("ring", 1, 1.0), sub("puff", 1, 1.0)];
     let mut world = world_of(vec![effect_of("rain", emitters)], VfxBudget::DESKTOP_LOW);
@@ -258,7 +258,7 @@ fn a_frozen_owner_fires_nothing_and_a_stop_ends_no_event() {
 fn a_sub_emitter_fires_only_at_its_events() {
     let mut quiet = dots("quiet", Spawn::Burst { count: 2 });
     quiet.events = vec![event(EventTrigger::Collide, "never", 0.0)];
-    quiet.collide = Some(Ground { bounce: 0.5, friction: 0.0, dies: false });
+    quiet.collide = Some(Ground { bounce: 0.5, friction: 0.0, dies: false, fade: 0.0 });
     quiet.motion.direction = [0.0, 1.0, 0.0];
     let emitters = vec![quiet, sub("never", 4, 1.0)];
     let mut world = world_of(vec![effect_of("quiet", emitters)], VfxBudget::DESKTOP_LOW);

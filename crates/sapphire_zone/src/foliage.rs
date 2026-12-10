@@ -4,12 +4,13 @@
 //! ```ron
 //! (
 //!     type: "sapphire::zone::FoliageDocument",
-//!     version: 1,
+//!     version: 3,
 //!     data: (
 //!         // What grows: a species the tree generator grows, at one age, or a ground-cover model, each a
 //!         // mesh by its sidecar's ID.
 //!         kinds: [
-//!             (name: "oak", model: Tree("2b0f0d43-6d4e-4b59-9b1f-5f3c6f0b8e21"), trunk: Some((radius: 0.3, height: 4.0))),
+//!             (name: "oak", model: Tree("2b0f0d43-6d4e-4b59-9b1f-5f3c6f0b8e21"), trunk: Some((radius: 0.3, height: 4.0)),
+//!              shed: Some((effect: "falling_leaf", per_second: 0.4, burst: 6))),
 //!             (name: "fern", model: Cover("8f5a7c1e-0c3d-4e1b-a2f6-3d9e4b7c5a10")),
 //!             (name: "clump", model: Cover("4c1d9e2a-7b3f-4a8e-9d6c-2e5f8a1b3c47")),
 //!         ],
@@ -54,6 +55,12 @@
 //! shore by the ground round a root). The cook gives placement these as [`Surroundings`], made from the zone
 //! ([`Surroundings::new`]), so whether a plant stands is still a pure function of the document, the ground and
 //! the zone, decided at cook time.
+//!
+//! # Shedding
+//!
+//! A tree kind may [`Shed`]: an effect of the world's library by name, falling from its canopy at a rate a second a
+//! chunk of its plants, and a burst of them when a blow lands in its crown (M6 G5). It's presentation alone, cooked
+//! beside the kind and read by `sapphire_world::shed`; no zone's digest reads it.
 //!
 //! # Placing
 //!
@@ -152,6 +159,10 @@ pub const MIN_TRUNK_RADIUS: f32 = 0.05;
 pub const MAX_TRUNK_RADIUS: f32 = 4.0;
 /// The tallest trunk, in metres, at scale 1.
 pub const MAX_TRUNK_HEIGHT: f32 = 64.0;
+/// The most a kind sheds a second from a chunk of its plants ([`Shed::per_second`]).
+pub const MAX_SHED_PER_SECOND: f32 = 16.0;
+/// The most a blow in a kind's canopy shakes loose ([`Shed::burst`]): the most leaves any tier keeps falling.
+pub const MAX_SHED_BURST: u32 = 48;
 
 /// A foliage document (see the [module docs](self)).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Reflect)]
@@ -174,13 +185,13 @@ pub struct FoliageDocument {
 }
 
 impl Versioned for FoliageDocument {
-    /// 1: M6 G1a. 2: `strokes` (M6 G7).
-    const VERSION: u32 = 2;
+    /// 1: M6 G1a. 2: `strokes` (M6 G7). 3: a kind's `shed` (M6 G5).
+    const VERSION: u32 = 3;
 
-    /// A version 1 document is one with no strokes, which it can't name.
+    /// A version 1 document is one with no strokes, which it can't name, and one of 1 or 2 has no kind that sheds.
     fn upgrade<D: Decoder>(version: u32, data: D) -> Result<Self, VersionError<D::Error>> {
         match version {
-            1 => data.decode::<Self>().map_err(VersionError::Decode),
+            1 | 2 => data.decode::<Self>().map_err(VersionError::Decode),
             found => Err(VersionError::TooOld { found, oldest: 1 }),
         }
     }
@@ -204,6 +215,64 @@ pub struct FoliageKind {
     /// level out to the field's radius.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub impostor: bool,
+    /// What falls from its canopy, a tree's alone (see the [module docs](self#shedding)): nothing by default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[reflect(default)]
+    pub shed: Option<Shed>,
+}
+
+/// What falls from a tree kind's canopy (M6 G5, see the [module docs](self#shedding)): the same plain value in the
+/// document and the cooked kinds.
+#[derive(
+    Clone,
+    Debug,
+    PartialEq,
+    Serialize,
+    Deserialize,
+    Reflect,
+    rkyv::Archive,
+    rkyv::Serialize,
+    rkyv::Deserialize,
+)]
+#[type_path = "sapphire::zone"]
+#[serde(deny_unknown_fields)]
+#[rkyv(derive(Debug))]
+pub struct Shed {
+    /// The effect of the world's library each leaf plays, by name: one whose particle is one leaf
+    /// (`falling_leaf`, `petal`).
+    pub effect: String,
+    /// Leaves a second from each chunk of its plants near the camera, in an even wind: the wind's gusts swell and
+    /// slacken it. Above 0, at most [`MAX_SHED_PER_SECOND`].
+    pub per_second: f32,
+    /// Leaves a blow landing in its canopy shakes loose at once, at most [`MAX_SHED_BURST`]: 0 for none.
+    #[serde(default)]
+    pub burst: u32,
+}
+
+impl Shed {
+    /// What's wrong with it, by field.
+    fn check(&self) -> Result<(), (String, String)> {
+        check_name(&self.effect).map_err(|problem| ("effect".to_owned(), problem))?;
+        if !(self.per_second.is_finite() && self.per_second > 0.0 && self.per_second <= MAX_SHED_PER_SECOND) {
+            let problem = format!("{} isn't above 0 and at most {MAX_SHED_PER_SECOND}", self.per_second);
+            return Err(("per_second".to_owned(), problem));
+        }
+        if self.burst > MAX_SHED_BURST {
+            return Err(("burst".to_owned(), format!("{} is more than {MAX_SHED_BURST}", self.burst)));
+        }
+        Ok(())
+    }
+}
+
+impl ArchivedShed {
+    #[must_use]
+    pub fn to_native(&self) -> Shed {
+        Shed {
+            effect: self.effect.as_str().to_owned(),
+            per_second: self.per_second.to_native(),
+            burst: self.burst.to_native(),
+        }
+    }
 }
 
 /// A tree's trunk as the simulation meets it: an upright capsule of `radius`, reaching `height` metres over its
@@ -551,6 +620,16 @@ impl FoliageDocument {
             })?;
         }
         self.check_impostors()?;
+        for (index, kind) in self.kinds.iter().enumerate() {
+            let Some(shed) = &kind.shed else { continue };
+            if !matches!(kind.model, FoliageModel::Tree(_)) {
+                let problem = "only a tree sheds: ground cover has no canopy";
+                return Err(ZoneError::invalid(format!("kinds[{index}].shed"), problem));
+            }
+            shed.check().map_err(|(field, problem)| {
+                ZoneError::invalid(format!("kinds[{index}].shed.{field}"), problem)
+            })?;
+        }
         check_names("layers", self.layers.iter().map(|layer| layer.name.as_str()))?;
         for (index, layer) in self.layers.iter().enumerate() {
             check_layer(layer).map_err(|(field, problem)| {
@@ -811,6 +890,7 @@ impl FoliageDocument {
                 model: kind.model,
                 grass: self.grass.iter().any(|grass| grass.kind == kind.name),
                 impostor: kind.impostor.then(|| ImpostorAtlas::of(id, &kind.name)),
+                shed: kind.shed.clone(),
             })
             .collect();
         let grass = if self.grass.is_empty() {
@@ -892,8 +972,8 @@ pub struct Foliage {
 
 impl Versioned for Foliage {
     /// 1: M6 G1a. 2: a kind's `grass` (M6 G2b). 3: the document for its grass (M6 W15a). 4: a tree kind's
-    /// `impostor` (M6 W16).
-    const VERSION: u32 = 4;
+    /// `impostor` (M6 W16). 5: a kind's `shed` (M6 G5).
+    const VERSION: u32 = 5;
 }
 
 /// A kind, cooked: see [`FoliageKind`].
@@ -909,6 +989,8 @@ pub struct CookedFoliageKind {
     /// A tree's impostor atlas (M6 W16), which the field draws in its coarsest level's place: every tree
     /// kind has one, cover none.
     pub impostor: Option<ImpostorAtlas>,
+    /// What falls from its canopy (M6 G5): a tree's, if it sheds.
+    pub shed: Option<Shed>,
 }
 
 /// A tree kind's impostor atlas (M6 W16): two textures of 12 × 12 views of its LOD0, baked by the cook
@@ -1003,6 +1085,14 @@ impl ArchivedFoliage {
             }
             if !seen.insert(kind.id.to_native()) {
                 return Err(invalid("another kind has its ID".to_owned()));
+            }
+            if let Some(shed) = kind.shed.as_ref() {
+                if !matches!(kind.model.to_native(), FoliageModel::Tree(_)) {
+                    return Err(invalid("it sheds, and only a tree does".to_owned()));
+                }
+                shed.to_native()
+                    .check()
+                    .map_err(|(field, problem)| invalid(format!("its shed's {field}: {problem}")))?;
             }
         }
         Ok(())

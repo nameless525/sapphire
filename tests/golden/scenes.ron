@@ -1492,6 +1492,38 @@
                 dev: true,
                 ci_seconds: (lavapipe: 60.2, warp: 147.9),
             ),
+            // The course's pool swum with its water drawn (M6 W5): `--zone-open` opens the course's zone about its
+            // blocks, ground and pool floor among them, so the pool draws its cooked water as any zone's body, and the
+            // swimmer's rings, wake and splashes mark it. `swim-pool-surface` is the surface swim west, past her entry
+            // from the glide, her strokes ringing the water about her; `water-wake` the swim north at 2.5 m/s, her wake
+            // opening behind her in a V of rings (about 19° each side), on Desktop-High and on Mobile-Low, whose eight
+            // rings that show most draw. Marks and follows are made on presented frames (each mark as old as its
+            // step), so each plays its last 66 ticks a frame each, one in four drawn (the last before the capture among
+            // them, for temporal AA's history). With `--wakes off` none is drawn. Metal only.
+            (
+                name: "swim-pool-surface",
+                ticks: 1420,
+                args: ["--lods", "off", "--arena", "--zone-blocks", "--zone-open", "--replay",
+                       "tests/replays/course-swim.sreplay", "--time-of-day", "10", "--tier", "desktop-high", "--ao", "off",
+                       "--capture-frames", "66", "--capture-step", "1", "--draw-every", "4"],
+                dev: true,
+            ),
+            (
+                name: "water-wake",
+                ticks: 2000,
+                args: ["--lods", "off", "--arena", "--zone-blocks", "--zone-open", "--replay",
+                       "tests/replays/course-swim.sreplay", "--time-of-day", "10", "--tier", "desktop-high", "--ao", "off",
+                       "--capture-frames", "66", "--capture-step", "1", "--draw-every", "4"],
+                dev: true,
+            ),
+            (
+                name: "water-wake-mobile-low",
+                ticks: 2000,
+                args: ["--lods", "off", "--arena", "--zone-blocks", "--zone-open", "--replay",
+                       "tests/replays/course-swim.sreplay", "--time-of-day", "10", "--tier", "mobile-low", "--ao", "off",
+                       "--capture-frames", "66", "--capture-step", "1", "--draw-every", "4"],
+                dev: true,
+            ),
             // Her surface stroke played in place on look-dev (M6 A19), which needs no water drawn: the 48-tick
             // `swim_surface` cycle's reach and pull, its 16 frames a tick apart from 25 to 40, one arm reaching
             // up and forward by the head while the legs kick.

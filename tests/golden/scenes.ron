@@ -2313,12 +2313,14 @@
                 ticks: 90,
                 args: ["--shadow-cache", "turns", "--lods", "off", "--look-dev", "hero", "--time-of-day", "19", "--tier", "desktop-high", "--ao", "off",
                        "--capture-frames", "16", "--capture-step", "1", "--vfx", "ribbon-beam"],
+                ci_seconds: (lavapipe: 22.1, warp: 65.0),
             ),
             (
                 name: "vfx-ribbon-beam-mobile-low",
                 ticks: 90,
                 args: ["--shadow-cache", "turns", "--lods", "off", "--look-dev", "hero", "--time-of-day", "19", "--tier", "mobile-low", "--ao", "off",
                        "--capture-frames", "16", "--capture-step", "1", "--vfx", "ribbon-beam"],
+                ci_seconds: (lavapipe: 17.2, warp: 28.8),
             ),
             // The stateless path (M6 N8b): the shipped motes drifting about the camera, each a closed form of its
             // instance's seed and age that the GPU evaluates as it draws, captured at one tick at 60 frames a second
@@ -4688,30 +4690,35 @@
                 ticks: 600,
                 args: ["--zone", "nature", "--zone-walk", "coast_dive:4", "--time-of-day", "10", "--tier", "desktop-high",
                        "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes"],
+                ci_seconds: (lavapipe: 12.5, warp: 26.4),
             ),
             (
                 name: "ocean-coast-desktop-low",
                 ticks: 600,
                 args: ["--zone", "nature", "--zone-walk", "coast_dive:4", "--time-of-day", "10", "--tier", "desktop-low",
                        "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes"],
+                ci_seconds: (lavapipe: 11.9, warp: 35.9),
             ),
             (
                 name: "ocean-coast-mobile-high",
                 ticks: 600,
                 args: ["--zone", "nature", "--zone-walk", "coast_dive:4", "--time-of-day", "10", "--tier", "mobile-high",
                        "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes"],
+                ci_seconds: (lavapipe: 76.7, warp: 40.2),
             ),
             (
                 name: "ocean-coast-mobile-low",
                 ticks: 600,
                 args: ["--zone", "nature", "--zone-walk", "coast_dive:4", "--time-of-day", "10", "--tier", "mobile-low",
                        "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes"],
+                ci_seconds: (lavapipe: 45.7, warp: 38.2),
             ),
             (
                 name: "ocean-coast-storm",
                 ticks: 600,
                 args: ["--zone", "nature", "--zone-walk", "coast_dive:4", "--time-of-day", "10", "--sea", "storm", "--tier", "desktop-high",
                        "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes"],
+                ci_seconds: (lavapipe: 13.4, warp: 25.6),
             ),
             // Wet surfaces (M5 L4). The proving ground's yard at night after rain: its paving darkened, glossed
             // and standing in puddles that mirror the yard's probe (its lanterns and the shelter) and the night
@@ -5128,7 +5135,7 @@
                 ci_seconds: (lavapipe: 9.0, warp: 28.1),
             ),
             // The brook at dusk on Desktop-Low from its south bank, looking along it: the renderer's own look (the
-            // brook names no material), its ripples scrolling and the low sun's light on it. Metal only.
+            // brook names no material), its ripples scrolling and the low sun's light on it.
             (
                 name: "water-river-dusk",
                 ticks: 90,
@@ -5324,30 +5331,34 @@
             // face and its lip's and foot's bands, foam along the fast, shallow reach above it, and the current's
             // ripples riding on below. The sites' spray and mist play among the world's effects but hardly show at
             // this distance (the world's effects test proves they draw). On four tiers: Mobile-Low rides in one phase.
-            // As `terrain-nature-*`, no grid or probes. Metal only.
+            // As `terrain-nature-*`, no grid or probes.
             (
                 name: "water-falls-desktop-high",
                 ticks: 90,
                 args: ["--zone", "nature", "--zone-walk", "falls", "--time-of-day", "10", "--tier", "desktop-high",
                        "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes"],
+                ci_seconds: (lavapipe: 40.7, warp: 115.4),
             ),
             (
                 name: "water-falls-desktop-low",
                 ticks: 90,
                 args: ["--zone", "nature", "--zone-walk", "falls", "--time-of-day", "10", "--tier", "desktop-low",
                        "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes"],
+                ci_seconds: (lavapipe: 26.2, warp: 65.8),
             ),
             (
                 name: "water-falls-mobile-high",
                 ticks: 90,
                 args: ["--zone", "nature", "--zone-walk", "falls", "--time-of-day", "10", "--tier", "mobile-high",
                        "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes"],
+                ci_seconds: (lavapipe: 54.6, warp: 41.4),
             ),
             (
                 name: "water-falls-mobile-low",
                 ticks: 90,
                 args: ["--zone", "nature", "--zone-walk", "falls", "--time-of-day", "10", "--tier", "mobile-low",
                        "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes"],
+                ci_seconds: (lavapipe: 79.0, warp: 44.1),
             ),
         ],
     ),

@@ -3,7 +3,9 @@
 //! and refuses an edit of another zone and one of another side, changing nothing. Its capture after the push differs
 //! from the one before at the edited cell's ground and nowhere else: the edit tints every sample inside the cell
 //! the player arrives on, so each pixel the push changed is that ground, redder than it was, east of the cell's
-//! west edge, on which the player stands, but for the few far-off pixels that flicker between any two frames.
+//! west edge, on which the player stands, but for the few far-off pixels that flicker between any two frames. A push
+//! of cover that grows nothing inside the cell then places its grass again (M6 W14d's clause, carried by W14c's push):
+//! the stage logs the chunks it marked to be placed again, more than none.
 //!
 //! It needs a `dev` build, a GPU and the `ci` benchmark cooked beside the content: `cargo xtask bench-content
 //! --preset ci --with-content`, then `cargo test -p sapphire_sandbox --features dev --test terrain_link --
@@ -134,7 +136,7 @@ impl App {
                 "off",
             ])
             .args(["--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes", "--plain-sky"])
-            .env("SAPPHIRE_LOG", "info")
+            .env("SAPPHIRE_LOG", "info,sapphire::stage::grass_push=debug")
             .env_remove("RUST_LOG")
             .env("SAPPHIRE_CONTENT_DIR", content)
             .stdout(file.try_clone().expect("the log"))
@@ -231,6 +233,31 @@ fn tint_inside(nature: &Nature) -> TerrainEdit {
     }
 }
 
+/// Every sample strictly inside the cell grown no cover: density 0, so the grass the cell grew is gone once the
+/// chunks it meets are placed again (M6 W14d's clause, which W14c's push carries).
+fn bare_inside(nature: &Nature) -> TerrainEdit {
+    let side = nature.side as usize;
+    let cover = channel_offsets(nature.side)[3];
+    let row: Vec<u8> = [0, 0].repeat(side - 2);
+    let writes = (1..side - 1)
+        .map(|j| TileWrite { at: (cover + (j * side + 1) * 2) as u32, bytes: row.clone() })
+        .collect();
+    TerrainEdit {
+        zone: nature.zone,
+        side: nature.side,
+        tiles: vec![TileWrites { cell: nature.cell, writes }],
+    }
+}
+
+/// The chunks each logged push marked to be placed again, in order (the `grass_push` target's debug lines).
+fn grass_placed_again(log: &str) -> Vec<u32> {
+    (log.lines().filter(|line| line.contains("a terrain push places grass again")))
+        .filter_map(|line| {
+            line.split_whitespace().find_map(|word| word.strip_prefix("chunks=")?.parse().ok())
+        })
+        .collect()
+}
+
 #[test]
 #[ignore = "needs a dev build, a GPU and the `ci` benchmark beside the cooked content (`cargo xtask bench-content --preset ci --with-content`)"]
 fn a_terrain_push_draws_its_cell_and_refusals_change_nothing() {
@@ -297,6 +324,26 @@ fn a_terrain_push_draws_its_cell_and_refusals_change_nothing() {
     assert!(west.is_empty(), "pixels west of the cell reddened: {west:?}");
     let text = app.log();
     assert!(text.contains("live link took a terrain edit"), "{text}");
+
+    // A push of cover: the cell grows no grass, so the grass ring places again each chunk the cell meets, through
+    // the whole stage (W14d's clause). Read from the stage's log, not the capture: the player arrives in the
+    // clearing, so the frame shows next to none of the cell's grass (one pixel moved on Metal).
+    let marked = grass_placed_again(&text).len();
+    let applied = client.push_terrain(bare_inside(&nature)).expect("the cover push lands");
+    assert_eq!(applied.tiles, 1, "{applied:?}");
+    let started = Stopwatch::start();
+    let again = loop {
+        let again = grass_placed_again(&app.log());
+        if again.len() > marked || started.elapsed() > Duration::from_secs(60) {
+            break again;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    assert!(
+        again.len() > marked && again[marked..].iter().all(|chunks| *chunks > 0),
+        "the cover push placed no grass again: {again:?}\n{}",
+        app.log()
+    );
     drop(app);
     let _ = fs::remove_file(log);
 }

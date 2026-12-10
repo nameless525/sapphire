@@ -91,6 +91,11 @@ pub(crate) struct ZoneTerrain {
     /// is laid on, laid again over the cook's after each re-give until a cook equal to it lands ([`Self::edit`]).
     #[cfg(feature = "dev")]
     live: std::collections::BTreeMap<[i32; 2], sapphire_zone::terrain::TileFile>,
+    /// Each cell a brush pushed live, as the last push left it, for what reads the ground besides the renderer and
+    /// the collision world (M6 W14c): the grass ring, the footsteps' layers and the zone walk's prints. Unlike
+    /// `live`, never dropped as a cook catches up, since those read the zone's first cook's tiles until it goes.
+    #[cfg(feature = "dev")]
+    pushed: PushedGround,
     /// Its zone's `surfaces` name a kind for one of its layers, so its footsteps read them (M6 W13c).
     names_layers: bool,
 }
@@ -173,6 +178,8 @@ impl ZoneTerrain {
             priority,
             #[cfg(feature = "dev")]
             live: std::collections::BTreeMap::new(),
+            #[cfg(feature = "dev")]
+            pushed: PushedGround::default(),
             names_layers,
         }))
     }
@@ -312,11 +319,14 @@ impl ZoneTerrain {
     /// world takes it (its heights and holes, `field_cell`), always laid on the copies, so a re-give of the cook's
     /// tiles in between never loses a dab from the fight. [`Self::follow`] lays the copies again after each re-give
     /// (a later version of the tiles, or a new renderer: a tier change, a lost device) until a cook equal to them
-    /// lands. Grass's cover isn't read again, nor the navmesh.
+    /// lands. A cell's first push is laid on the drawn tile with the cook's cover, which the renderer doesn't hold;
+    /// each cell's tile as it leaves is kept too for the grass ring, footsteps and prints ([`Self::pushed`], M6
+    /// W14c). The navmesh isn't built again.
     #[cfg(feature = "dev")]
     pub(crate) fn edit(
         &mut self,
         edit: &sapphire_livelink::protocol::TerrainEdit,
+        server: &AssetServer,
         renderer: &mut Renderer,
     ) -> Result<Vec<sapphire_gameplay::TerrainCellEdit>, String> {
         if edit.zone != self.zone {
@@ -327,13 +337,35 @@ impl ZoneTerrain {
         }
         let side = self.shape.side();
         let files = lay_runs(edit, side, self.tiles.len(), &self.live, |cell| {
-            renderer.terrain_tile(cell).map(|drawn| source_of(drawn, side))
+            renderer.terrain_tile(cell).map(|drawn| source_of(drawn, side, self.cooked_cover(server, cell)))
         })?;
         let drawn = files.iter().map(|(cell, file)| (*cell, drawn_of(file))).collect();
         renderer.edit_terrain(drawn).map_err(|error| error.to_string())?;
         let cells = files.iter().map(|(cell, file)| ground_of(*cell, file)).collect();
+        for (cell, file) in &files {
+            self.pushed.lay(*cell, file, &self.shape);
+        }
         self.live.extend(files);
         Ok(cells)
+    }
+
+    /// The cells brushes pushed live, as the last push left each (M6 W14c).
+    #[cfg(feature = "dev")]
+    pub(crate) fn pushed(&self) -> &PushedGround {
+        &self.pushed
+    }
+
+    /// Cell `cell`'s cover as its cooked tile holds it: `None` for a cell the terrain lacks, or a tile not in.
+    #[cfg(feature = "dev")]
+    fn cooked_cover(&self, server: &AssetServer, [x, z]: [i32; 2]) -> Option<Vec<[u8; 2]>> {
+        let [i, j] = [x.checked_sub(self.shape.first[0])?, z.checked_sub(self.shape.first[1])?];
+        let (i, j) = (usize::try_from(i).ok()?, usize::try_from(j).ok()?);
+        if i >= self.shape.cells[0] as usize {
+            return None;
+        }
+        let place = j * self.shape.cells[0] as usize + i;
+        let index = self.places.iter().position(|&at| at == place)?;
+        Some(server.get(&self.tiles[index])?.cover.to_vec())
     }
 
     /// After the renderer was given the cook's tiles again (M6 W14b): drops each live copy the cook now equals (it
@@ -395,6 +427,103 @@ impl ZoneTerrain {
             };
         }
         Ok(TerrainTiles { shape: self.shape, tiles, look })
+    }
+}
+
+/// The cells brushes pushed live onto the zone on stage's terrain (M6 W14c, a `dev` build's live link), each as
+/// the last push left it: what the grass ring places on in place of the cook's tiles and field, what footsteps'
+/// layers and the zone walk's prints read again. Shared between frames and jobs: a push makes a new one, each cell
+/// held by an `Arc`, so a copy is cheap. Empty in a build with no live link.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct PushedGround {
+    /// A cell's side in metres, as the pushes' tiles lie: their samples less one, times their spacing.
+    size: f32,
+    /// Between the pushes' samples, in metres.
+    spacing: f32,
+    cells: std::collections::BTreeMap<[i32; 2], Arc<PushedCell>>,
+}
+
+/// A cell of [`PushedGround`]: made by a push alone, so never in a build with no live link.
+#[derive(Debug)]
+#[cfg_attr(not(feature = "dev"), allow(dead_code))]
+pub(crate) struct PushedCell {
+    /// Its heights and holes as the simulation's field holds a cell, the field this one cell.
+    field: sapphire_zone::terrain::CookedTerrainField,
+    /// A sample's cover, and its control map's low 16 bits (the layers), row after row along +Z.
+    cover: Vec<[u8; 2]>,
+    control: Vec<u16>,
+}
+
+impl PushedGround {
+    /// Keeps `file` as cell `cell`'s, on a terrain of `shape`.
+    #[cfg(feature = "dev")]
+    pub(crate) fn lay(
+        &mut self,
+        cell: [i32; 2],
+        file: &sapphire_zone::terrain::TileFile,
+        shape: &TerrainShape,
+    ) {
+        let coord = sapphire_zone::CellCoord { x: cell[0], z: cell[1] };
+        let field = sapphire_zone::terrain::CookedTerrainField {
+            spacing: shape.spacing,
+            side: file.side,
+            height_min: shape.height_min,
+            height_max: shape.height_max,
+            cells: vec![sapphire_zone::terrain::field_cell(coord, file)],
+        };
+        let control = file.control.iter().map(|bits| *bits as u16).collect();
+        self.size = file.side.saturating_sub(1) as f32 * shape.spacing;
+        self.spacing = shape.spacing;
+        self.cells.insert(cell, Arc::new(PushedCell { field, cover: file.cover.clone(), control }));
+    }
+
+    /// Whether no cell was pushed.
+    #[cfg(feature = "dev")]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.cells.is_empty()
+    }
+
+    /// Between its samples, in metres: how far past a cell a point's ground reads it (a normal's neighbours).
+    pub(crate) fn spacing(&self) -> f32 {
+        self.spacing
+    }
+
+    /// The pushed cell world `(x, z)` lies in, if any.
+    fn cell_at(&self, x: f32, z: f32) -> Option<&PushedCell> {
+        if self.cells.is_empty() || !(x.is_finite() && z.is_finite()) {
+            return None;
+        }
+        let cell = [(x / self.size).floor() as i32, (z / self.size).floor() as i32];
+        self.cells.get(&cell).map(AsRef::as_ref)
+    }
+
+    /// The ground's height at world `(x, z)` where a pushed cell holds it (`Some`, itself `None` over a hole), by
+    /// the field's own arithmetic ([`CookedTerrainField::height_at`]); `None` off every pushed cell, where the
+    /// cook's field says.
+    ///
+    /// [`CookedTerrainField::height_at`]: sapphire_zone::terrain::CookedTerrainField::height_at
+    pub(crate) fn height_at(&self, x: f32, z: f32) -> Option<Option<f32>> {
+        self.cell_at(x, z).map(|cell| cell.field.height_at(x, z))
+    }
+
+    /// The cover at world `(x, z)` where a pushed cell holds it, the sample nearest it as
+    /// `sapphire_zone::foliage::TileCover` reads a cooked tile's; `None` off every pushed cell.
+    pub(crate) fn cover_at(&self, x: f32, z: f32) -> Option<[u8; 2]> {
+        let cell = self.cell_at(x, z)?;
+        let side = cell.field.side;
+        let corner = cell.field.cells[0].coord;
+        let sample = |at: f32, corner: i32| {
+            let local = (at - corner as f32 * self.size) / self.spacing;
+            (local.round().max(0.0) as u32).min(side - 1)
+        };
+        let (i, j) = (sample(x, corner[0]), sample(z, corner[1]));
+        cell.cover.get((j * side + i) as usize).copied()
+    }
+
+    /// Each pushed cell's `[x, z]` and its control map's low 16 bits, for footsteps' layers.
+    #[cfg(feature = "dev")]
+    pub(crate) fn controls(&self) -> impl Iterator<Item = ([i32; 2], &[u16])> {
+        self.cells.iter().map(|(cell, pushed)| (*cell, &pushed.control[..]))
     }
 }
 
@@ -614,15 +743,17 @@ fn still_live(
     live.iter().map(|(cell, file)| (*cell, drawn_of(file))).collect()
 }
 
-/// A drawn tile as a source file of `side` samples a side, its cover none (the renderer holds none).
+/// A drawn tile as a source file of `side` samples a side, its cover `cover` (the cook's: the renderer holds
+/// none), or none where that's missing or of another size.
 #[cfg(feature = "dev")]
-fn source_of(drawn: &DrawnTile, side: u32) -> sapphire_zone::terrain::TileFile {
+fn source_of(drawn: &DrawnTile, side: u32, cover: Option<Vec<[u8; 2]>>) -> sapphire_zone::terrain::TileFile {
+    let samples = drawn.heights.len();
     sapphire_zone::terrain::TileFile {
         side,
         control: drawn.control.clone(),
         tint: drawn.tint.clone(),
         heights: drawn.heights.clone(),
-        cover: vec![[0; 2]; drawn.heights.len()],
+        cover: cover.filter(|cover| cover.len() == samples).unwrap_or_else(|| vec![[0; 2]; samples]),
     }
 }
 
@@ -699,8 +830,12 @@ mod tests {
 
         use super::{ground_of, lay_runs, still_live};
 
-        // A drawn tile is its source file, its cover none: what a cell's first push starts from.
-        assert_eq!(super::source_of(&super::drawn_of(&cooked()), SIDE), cooked());
+        // A drawn tile is its source file with the cook's cover, which the renderer doesn't hold (M6 W14c: grass
+        // reads it), or none where there's none: what a cell's first push starts from.
+        assert_eq!(super::source_of(&super::drawn_of(&cooked()), SIDE, None), cooked());
+        let covered = sapphire_zone::terrain::TileFile { cover: vec![[200, 1]; 25], ..cooked() };
+        let kept = super::source_of(&super::drawn_of(&covered), SIDE, Some(covered.cover.clone()));
+        assert_eq!(kept, covered, "the cook's cover kept");
         let mut live = BTreeMap::new();
         let first = lay_runs(&push(vec![raise([0, 0], &[(0, 1000)])]), SIDE, 2, &live, drawn).expect("taken");
         live.extend(first);

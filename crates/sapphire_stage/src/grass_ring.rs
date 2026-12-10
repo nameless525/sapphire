@@ -8,7 +8,14 @@
 //!   its grass keeps off (its splines and water: footprints are a cook's alone, so a foliage document refuses a
 //!   grass rule that names them). It's made on a job ([`BedParts`] gathered first), since reading the document
 //!   and the zone's water is a millisecond's work. A zone without grass, or without terrain, makes none and
-//!   places nothing. It keeps the tiles' bytes it was made from: no hook re-places grass on a live tile edit.
+//!   places nothing. It keeps the tiles' bytes it was made from.
+//! - **A live terrain push** (M6 W14c, a `dev` build's live link) hands the ring the cells it laid
+//!   (`ZoneGrass::terrain_pushed`, `crate::terrain::PushedGround`): a chunk started from then on stands on the
+//!   pushed cells' heights and grows by their cover, and every chunk whose ground they changed is placed again
+//!   (`GrassRing::again`), at once if the bed is made, forgetting what one still on the pool places on the old
+//!   ground; the field keeps a placed chunk's plants until its new ones replace them. A cooked pack landing while
+//!   the game runs doesn't make the bed again: the cells it changed that no push carried keep the old heights and
+//!   cover until the zone loads again (owed to M6 W14d).
 //! - **A frame** follows the eye: the ring lets go of the chunks past it and starts its budget of those it lacks,
 //!   nearest first, each a task of the async compute pool ([`sapphire_jobs::spawn_async`]), none on the frame's
 //!   thread. A later frame's content update takes the ones done and leaves the rest running for the next
@@ -32,13 +39,18 @@ use sapphire_time::Stopwatch;
 use sapphire_world::field::ring::{GrassRing, RingStats};
 use sapphire_world::field::{FieldCellStats, FieldCells};
 use sapphire_zone::foliage::{
-    CHUNK_SIZE, FoliageDocument, Placed, Region, ScatterInstance, Surroundings, TileCover, chunk_region,
-    grass_reach, place_grass_chunk,
+    CHUNK_SIZE, Cover, FoliageDocument, Placed, Region, ScatterInstance, Surroundings, TileCover,
+    chunk_region, grass_reach, place_grass_chunk, terrain_point,
 };
 use sapphire_zone::terrain::{ArchivedTerrainTile, TerrainTile};
 use sapphire_zone::{Foliage, Zone};
 
 use crate::LOG_TARGET;
+use crate::terrain::PushedGround;
+
+/// Where a live push's re-placing of grass is logged, at debug (M6 W14c): a target of its own, so a test can turn it
+/// on (`SAPPHIRE_LOG=info,sapphire::stage::grass_push=debug`) without the stage's every debug line.
+pub(crate) const PUSH_LOG_TARGET: &str = "sapphire::stage::grass_push";
 
 /// A terrain tile the bed keeps, by the server's bytes.
 struct Tile(CpuResident<TerrainTile>);
@@ -131,11 +143,13 @@ impl GrassBed {
         Some(Self { zone, cover, foliage, around, reach, cell_size, planned })
     }
 
-    /// Chunk `chunk`'s clumps, among `near`, into `out`.
-    fn place(&self, chunk: [i32; 2], near: &[Placed], out: &mut Vec<Placed>) {
+    /// Chunk `chunk`'s clumps, among `near`, into `out`: on the cells `pushed` holds as the pushes left them.
+    fn place(&self, chunk: [i32; 2], pushed: &PushedGround, near: &[Placed], out: &mut Vec<Placed>) {
         match self.zone.view().simulation.terrain.as_ref() {
             Some(field) => {
-                place_grass_chunk(&self.foliage, field, &self.cover, &self.around, chunk, near, out)
+                let cooked = |x: f32, z: f32| field.height_at(x, z);
+                let ground = (field.spacing.to_native(), cooked, &self.cover);
+                place_on(&self.foliage, ground, pushed, &self.around, chunk, near, out);
             }
             None => out.clear(),
         }
@@ -154,6 +168,24 @@ impl GrassBed {
     }
 }
 
+/// Chunk `chunk`'s clumps of `foliage`'s grass among `near` into `out`, on the cook's ground (`spacing` metres
+/// between its field's samples, `cooked` its height at a point, `cover` its tiles' cover) where `pushed` holds no
+/// cell, and on the pushed cells' heights and cover where it does (M6 W14c), by the same arithmetic.
+fn place_on(
+    foliage: &FoliageDocument,
+    (spacing, cooked, cover): (f32, impl Fn(f32, f32) -> Option<f32>, &impl Cover),
+    pushed: &PushedGround,
+    around: &Surroundings,
+    chunk: [i32; 2],
+    near: &[Placed],
+    out: &mut Vec<Placed>,
+) {
+    let height_at = |x: f32, z: f32| pushed.height_at(x, z).unwrap_or_else(|| cooked(x, z));
+    let ground = |x: f32, z: f32| terrain_point(spacing, height_at, x, z);
+    let cover = |x: f32, z: f32| pushed.cover_at(x, z).or_else(|| cover.at(x, z));
+    place_grass_chunk(foliage, &ground, &cover, around, chunk, near, out);
+}
+
 /// A chunk placed on the pool: its clumps and the microseconds it took.
 type Done = (Vec<Placed>, u32);
 
@@ -164,6 +196,8 @@ enum Slot {
     Running,
     Done(Done),
     Taken,
+    /// Placed on ground a live push has since changed (M6 W14c): whatever it places is never handed over.
+    Forgotten,
 }
 
 /// A frame's chunks on the pool: where each one is.
@@ -182,7 +216,9 @@ impl Batch {
     /// Hands chunk `slot` its `done`, from the pool.
     fn finish(&self, slot: usize, done: Done) {
         let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
-        slots[slot] = Slot::Done(done);
+        if !matches!(slots[slot], Slot::Forgotten) {
+            slots[slot] = Slot::Done(done);
+        }
         self.finished.notify_all();
     }
 }
@@ -221,12 +257,28 @@ impl InFlight {
                     Slot::Done(placed) => take(*chunk, placed),
                     Slot::Running => (*slot, left) = (Slot::Running, true),
                     Slot::Taken => {}
+                    // Kept so its job, if still running, never hands it over later.
+                    Slot::Forgotten => *slot = Slot::Forgotten,
                 }
             }
             running += u32::from(left);
             left
         });
         running
+    }
+
+    /// Forgets each chunk `which` picks that isn't yet handed over (M6 W14c: the ground under it changed): a take
+    /// never hands its plants over, and a waiting take doesn't wait for it.
+    fn forget(&self, which: impl Fn([i32; 2]) -> bool) {
+        for batch in &self.batches {
+            let mut slots = batch.slots.lock().unwrap_or_else(PoisonError::into_inner);
+            for (chunk, slot) in batch.chunks.iter().zip(slots.iter_mut()) {
+                if which(*chunk) && matches!(slot, Slot::Running | Slot::Done(_)) {
+                    *slot = Slot::Forgotten;
+                }
+            }
+            batch.finished.notify_all();
+        }
     }
 }
 
@@ -243,6 +295,10 @@ pub(crate) struct ZoneGrass {
     waits: bool,
     /// The eye has been followed since the zone came: the ring knows what it wants.
     followed: bool,
+    /// The cells brushes pushed live (M6 W14c), which each chunk started from here on is placed on.
+    pushed: Arc<PushedGround>,
+    /// The cells a push changed since the last follow, whose chunks it places again.
+    again: Vec<[i32; 2]>,
     /// The zone's space moved into the world's.
     offset: [f32; 3],
     start: Vec<[i32; 2]>,
@@ -263,7 +319,44 @@ impl ZoneGrass {
         self.making = None;
         self.batches = InFlight::default();
         self.followed = false;
+        self.pushed = Arc::default();
+        self.again.clear();
         (self.micros, self.wait_micros, self.late) = (0, 0, 0);
+    }
+
+    /// A live push laid `cells` on the zone's terrain (M6 W14c), which `pushed` now holds with every cell pushed
+    /// before: each chunk whose ground they change, started or placed, is marked to be placed again at once if the
+    /// zone's bed is made (else at the follow that makes it), so no take hands over what a chunk still on the pool
+    /// places on the old ground; the field keeps a placed chunk's plants until its new ones come.
+    #[cfg(feature = "dev")]
+    pub(crate) fn terrain_pushed(&mut self, pushed: PushedGround, cells: &[[i32; 2]]) {
+        self.pushed = Arc::new(pushed);
+        for cell in cells {
+            if !self.again.contains(cell) {
+                self.again.push(*cell);
+            }
+        }
+        if let Some(Some(bed)) = &self.bed {
+            let bed = Arc::clone(bed);
+            self.place_again(&bed);
+        }
+    }
+
+    /// Marks the chunks whose ground the cells pushed since the last follow change to be placed again: every chunk
+    /// whose square, grown by a sample (a plant's normal reads its neighbours), meets one of them. Says how many at
+    /// debug, on [`PUSH_LOG_TARGET`].
+    fn place_again(&mut self, bed: &GrassBed) {
+        if self.again.is_empty() {
+            return;
+        }
+        let cells = std::mem::take(&mut self.again);
+        let reach = self.pushed.spacing();
+        let touched = |chunk: [i32; 2]| {
+            bed.cells_meeting(chunk_region(chunk).grown(reach)).any(|cell| cells.contains(&cell))
+        };
+        let marked = self.ring.again(touched);
+        self.batches.forget(touched);
+        tracing::debug!(target: PUSH_LOG_TARGET, cells = cells.len(), chunks = marked, "a terrain push places grass again");
     }
 
     /// Waits at each take for every chunk still on the pool (`true`), as a capture, a settle and a counted or
@@ -330,6 +423,7 @@ impl ZoneGrass {
         }
         let Some(Some(bed)) = &self.bed else { return };
         let bed = Arc::clone(bed);
+        self.place_again(&bed);
         self.offset = offset;
         self.followed = true;
         self.start.clear();
@@ -350,12 +444,13 @@ impl ZoneGrass {
         let batch = Arc::new(Batch::new(self.start.clone()));
         for (slot, &chunk) in self.start.iter().enumerate() {
             let near = if bed.reach > 0.0 { near(&bed, cells, chunk, offset) } else { Vec::new() };
-            let (bed, batch) = (Arc::clone(&bed), Arc::clone(&batch));
+            let (bed, batch, pushed) = (Arc::clone(&bed), Arc::clone(&batch), Arc::clone(&self.pushed));
             sapphire_jobs::spawn_async(move || {
                 let stopwatch = Stopwatch::start();
                 let mut out = Vec::new();
                 // A panic places nothing rather than leave the next frame waiting.
-                let placed = std::panic::catch_unwind(AssertUnwindSafe(|| bed.place(chunk, &near, &mut out)));
+                let placed =
+                    std::panic::catch_unwind(AssertUnwindSafe(|| bed.place(chunk, &pushed, &near, &mut out)));
                 if placed.is_err() {
                     out.clear();
                 }
@@ -488,6 +583,75 @@ mod tests {
         first.finish(0, (Vec::new(), 1));
         assert_eq!(took(&mut in_flight, false), (vec![1, 104, 507], 0));
         assert!(in_flight.is_empty());
+    }
+
+    /// M6 W14c: a chunk placed on ground a push has since changed is forgotten, done or still running: a take never
+    /// hands it over, even once its job finishes, and a waiting take doesn't wait for it.
+    #[test]
+    fn a_forgotten_chunk_is_never_handed_over() {
+        let mut in_flight = InFlight::default();
+        let first = batch(0..3);
+        in_flight.push(Arc::clone(&first));
+        first.finish(0, (Vec::new(), 1));
+        in_flight.forget(|chunk| chunk[0] < 2);
+        first.finish(2, (Vec::new(), 3));
+        assert_eq!(took(&mut in_flight, true), (vec![203], 0), "chunk 1 still running, but forgotten");
+        first.finish(1, (Vec::new(), 2));
+        assert!(in_flight.is_empty());
+        let second = batch(0..2);
+        in_flight.push(Arc::clone(&second));
+        in_flight.forget(|chunk| chunk[0] == 0);
+        assert_eq!(took(&mut in_flight, false), (vec![], 1), "chunk 1 still running");
+        second.finish(0, (Vec::new(), 5));
+        second.finish(1, (Vec::new(), 6));
+        assert_eq!(took(&mut in_flight, false), (vec![106], 0), "chunk 0's late plants never come");
+    }
+
+    /// M6 W14c (line 42's review): grass on a cell a live push laid stands on its heights and grows by its cover,
+    /// where the cook's tiles had it bare and flat; the cells no push laid stay the cook's.
+    #[cfg(feature = "dev")]
+    #[test]
+    fn grass_stands_on_the_pushed_cells_and_grows_by_their_cover() {
+        use sapphire_render::terrain::TerrainShape;
+        use sapphire_zone::terrain::{Control, TileFile};
+
+        let foliage = FoliageDocument::of_grass(
+            r#"(type: "sapphire::zone::FoliageDocument", version: 2, data: (
+                kinds: [(name: "clump", model: Cover("4c1d9e2a-7b3f-4a8e-9d6c-2e5f8a1b3c47"))],
+                layers: [(name: "meadow", outlines: [[(0.0, 0.0), (32.0, 0.0), (32.0, 16.0), (0.0, 16.0)]])],
+                grass: [(name: "floor", kind: "clump", on: ["meadow"], per_m2: 2.0)]))"#,
+        )
+        .expect("reads")
+        .expect("it has grass");
+        // Two 16 m cells, a chunk each: the cook's flat at 0 m and bare.
+        let shape = TerrainShape {
+            first: [0, 0],
+            cells: [2, 1],
+            cell_size: 16.0,
+            spacing: 1.0,
+            height_min: 0.0,
+            height_max: 100.0,
+        };
+        let cooked = |_: f32, _: f32| Some(0.0);
+        let bare = |_: f32, _: f32| Some([0, 0]);
+        let place = |pushed: &PushedGround, chunk: [i32; 2]| {
+            let mut out = Vec::new();
+            place_on(&foliage, (1.0, cooked, &bare), pushed, &Surroundings::default(), chunk, &[], &mut out);
+            out
+        };
+        let none = PushedGround::default();
+        assert!(place(&none, [0, 0]).is_empty() && place(&none, [1, 0]).is_empty(), "the cook's is bare");
+        // A push covers cell (1, 0) with the meadow whole, and raises it to 50 m.
+        let mut pushed = PushedGround::default();
+        let raised = TileFile::filled(17, Control::default(), [255; 4], u16::MAX / 2, [255, 0]);
+        pushed.lay([1, 0], &raised, &shape);
+        let grown = place(&pushed, [1, 0]);
+        assert!(grown.len() > 100, "{} clumps", grown.len());
+        assert!(
+            grown.iter().all(|plant| (plant.instance.position[1] - 50.0).abs() < 0.01),
+            "on the pushed heights"
+        );
+        assert!(place(&pushed, [0, 0]).is_empty(), "the cell no push laid stays bare");
     }
 
     #[test]

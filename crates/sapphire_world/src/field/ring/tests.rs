@@ -104,3 +104,53 @@ fn a_chunk_not_ready_waits_and_no_radius_holds_nothing() {
     ring.clear();
     assert!(ring.settled() && ring.stats() == RingStats::default());
 }
+
+/// M6 W14c (line 42's review): a chunk whose ground a live terrain push changed is placed again, placed or still
+/// placing, within the frame's budget, nearest first; the rest stay as they are, and the ring isn't settled until
+/// it has been.
+#[test]
+fn a_chunk_marked_again_is_placed_again_within_the_cap() {
+    let mut ring = GrassRing::default();
+    let eye = [8.0, 8.0];
+    settle(&mut ring, eye, 40.0, 8);
+    let (none, _) = follow(&mut ring, eye, 40.0, 8);
+    assert!(none.is_empty(), "settled: nothing to start");
+    let held = ring.stats().placed;
+    // The push changed the ground of the chunks with x of 1 or 2.
+    let pushed = |chunk: [i32; 2]| (1..=2).contains(&chunk[0]);
+    let marked = ring.again(pushed);
+    assert!(marked > 4, "{marked} chunks");
+    assert!(!ring.settled(), "chunks to place again");
+    let (first, dropped) = follow(&mut ring, eye, 40.0, 4);
+    assert!(dropped.is_empty());
+    assert_eq!(first.len(), 4, "the cap");
+    assert!(first.iter().all(|&chunk| pushed(chunk)), "{first:?}");
+    let near = |chunk: [i32; 2]| distance_squared(eye, chunk);
+    assert!(first.windows(2).all(|pair| near(pair[0]) <= near(pair[1])), "nearest first: {first:?}");
+    let mut again = first;
+    for chunk in &again {
+        assert!(ring.placed(*chunk));
+    }
+    loop {
+        let (start, _) = follow(&mut ring, eye, 40.0, 4);
+        if start.is_empty() {
+            break;
+        }
+        for chunk in &start {
+            assert!(ring.placed(*chunk));
+        }
+        again.extend(start);
+    }
+    assert_eq!(again.len() as u32, marked, "each placed again once");
+    assert!(again.iter().all(|&chunk| pushed(chunk)));
+    assert!(ring.settled());
+    assert_eq!(ring.stats().placed, held, "none lost, none added");
+
+    // One still placing when it's marked comes again too: its first plants are the host's to forget.
+    let far = [200.0, 8.0];
+    let (start, _) = follow(&mut ring, far, 40.0, 1);
+    let placing = start[0];
+    assert_eq!(ring.again(|chunk| chunk == placing), 1);
+    let (start, _) = follow(&mut ring, far, 40.0, 1);
+    assert_eq!(start, vec![placing], "started again, nearest first");
+}

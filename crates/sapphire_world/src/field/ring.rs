@@ -10,6 +10,10 @@
 //! come. Nothing here knows how a chunk is placed (`sapphire_zone::foliage::ring`), so it's the same for any
 //! placement.
 //!
+//! A chunk whose ground changed (a live terrain push, M6 W14c) is placed again ([`GrassRing::again`]): it waits
+//! among the chunks the ring lacks, nearest first within the budget, its old plants in the field until its new
+//! ones replace them.
+//!
 //! [`StreamBudget::grass_chunks`]: crate::streaming::StreamBudget
 
 use std::collections::BTreeMap;
@@ -26,6 +30,9 @@ enum Held {
     Placing,
     /// Handed to the field.
     Placed,
+    /// Handed to the field, or started, then marked to be placed again ([`GrassRing::again`]): what's in the field
+    /// stays until its new plants come.
+    Stale,
 }
 
 /// What the ring held and did at its last [`GrassRing::follow`] (rule R9).
@@ -84,11 +91,19 @@ impl GrassRing {
                 for x in span(eye[0]) {
                     let chunk = [x, z];
                     let distance = distance_squared(eye, chunk);
-                    if distance < radius * radius && !self.held.contains_key(&chunk) {
+                    let lacks = self.held.get(&chunk).is_none_or(|held| *held == Held::Stale);
+                    if distance < radius * radius && lacks {
                         // The bits of a non-negative `f32` order as it does.
                         self.lacking.push((distance.to_bits(), chunk));
                     }
                 }
+            }
+        }
+        // A chunk to place again past the radius, still held inside its margin, is placed again too.
+        for (&chunk, held) in &self.held {
+            let distance = distance_squared(eye, chunk);
+            if *held == Held::Stale && distance >= radius * radius {
+                self.lacking.push((distance.to_bits(), chunk));
             }
         }
         self.lacking.sort_unstable();
@@ -125,6 +140,21 @@ impl GrassRing {
         }
     }
 
+    /// Marks every chunk it holds that `which` picks to be placed again (M6 W14c: the ground under it changed),
+    /// started or placed, and returns how many. The host forgets the plants of any still being placed, which are
+    /// the old ground's; a later [`Self::follow`] starts them again among the chunks it lacks, and the field keeps
+    /// a placed one's plants until the new ones come.
+    pub fn again(&mut self, which: impl Fn([i32; 2]) -> bool) -> u32 {
+        let mut marked = 0;
+        for (&chunk, held) in &mut self.held {
+            if which(chunk) {
+                *held = Held::Stale;
+                marked += 1;
+            }
+        }
+        marked
+    }
+
     /// Lets go of every chunk, as a zone leaving does: whatever is still being placed is forgotten when it comes.
     pub fn clear(&mut self) {
         self.held.clear();
@@ -133,10 +163,10 @@ impl GrassRing {
     }
 
     /// Whether every chunk inside the radius at the last follow is placed: none started whose plants are still to
-    /// come, and none waiting to start.
+    /// come, none waiting to start, and none to place again.
     #[must_use]
     pub fn settled(&self) -> bool {
-        self.stats.waiting == 0 && !self.held.values().any(|held| *held == Held::Placing)
+        self.stats.waiting == 0 && !self.held.values().any(|held| matches!(held, Held::Placing | Held::Stale))
     }
 
     /// What it held and did at the last follow.

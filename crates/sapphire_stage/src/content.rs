@@ -3285,7 +3285,9 @@ impl Content {
     /// which only a `dev` build has): on the tiles as the pushes left them, which the stage holds and lays again over
     /// each re-give of the cook's until a cook equal to them lands; the renderer writes each edited tile alone from
     /// the next frame on. All or none. Returns each edited cell's ground for the collision world
-    /// ([`sapphire_gameplay::Simulation::edit_terrain`]).
+    /// ([`sapphire_gameplay::Simulation::edit_terrain`]). The zone's grass ring places again the chunks the push
+    /// changed, on its heights and cover (M6 W14c); footsteps' layers and the zone walk's prints follow it through
+    /// [`crate::scene::Scene::follow_terrain_push`].
     #[cfg(feature = "dev")]
     pub fn edit_terrain(
         &mut self,
@@ -3293,7 +3295,17 @@ impl Content {
         renderer: &mut Renderer,
     ) -> Result<Vec<sapphire_gameplay::TerrainCellEdit>, String> {
         let terrain = self.zone_terrain.as_mut().ok_or("no zone with terrain is on stage")?;
-        terrain.edit(edit, renderer)
+        let cells = terrain.edit(edit, &self.server, renderer)?;
+        let laid: Vec<[i32; 2]> = cells.iter().map(|cell| cell.cell).collect();
+        self.zone_field.terrain_pushed(terrain.pushed().clone(), &laid);
+        Ok(cells)
+    }
+
+    /// The cells brushes pushed live onto the zone on stage's terrain, as the last push left each (M6 W14c):
+    /// `None` with no zone with terrain on stage.
+    #[cfg(feature = "dev")]
+    pub(crate) fn pushed_ground(&self) -> Option<&crate::terrain::PushedGround> {
+        self.zone_terrain.as_ref().map(ZoneTerrain::pushed)
     }
 
     /// Lets go of the zone on stage's terrain: the next update takes it off the renderer (M6 W13a). A zone's

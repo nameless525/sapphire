@@ -125,9 +125,10 @@ fn the_swim_glides_in_dives_to_the_floor_comes_up_climbs_out_and_runs_back_in() 
     );
     // The two presses of dodge dived and surfaced, and started no move: the top-out and the climb out are all.
     assert_eq!(stats.moves_started, 2, "{stats:?}");
-    // Casts: the floor's ray only while the feet are over the pool, at most one a tick.
+    // Casts: a ray down for the floor and one up for ground over the surface (M6 W2b), only while the feet are in
+    // the pool, at most two a tick.
     assert!(
-        stats.swim_casts > u64::from(seen.swimming + seen.diving) && stats.swim_casts <= stats.steps,
+        stats.swim_casts > 2 * u64::from(seen.swimming + seen.diving) && stats.swim_casts <= 2 * stats.steps,
         "{stats:?}"
     );
 

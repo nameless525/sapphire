@@ -10,8 +10,8 @@
 use sapphire_colliders::ColliderSet;
 use sapphire_gameplay::zone::{has_ice, ice_colliders, outline_triangles, zone_statics};
 use sapphire_gameplay::{
-    ActorActions, ActorId, ActorSpawn, Buttons, GroundMode, SimConfig, Simulation, Stick, TickActions,
-    TraversalMode, ZoneCast, replay,
+    ActorActions, ActorId, ActorSpawn, Buttons, GroundMode, SceneryFloor, SimConfig, Simulation, Stick,
+    TickActions, TraversalMode, ZoneCast, replay,
 };
 use sapphire_math::Vec3;
 use sapphire_physics::{ColliderId, Group, PhysicsWorld, StaticShape};
@@ -380,6 +380,16 @@ fn the_query_still_reports_the_water_under_the_ice() {
         (WaterSurface::Frozen, SURFACE, Some(SURFACE - BED))
     );
     assert!(water.at(0.0, SURFACE + 1e-3, -32.0).is_none(), "over the ice is out of the water");
+    // The fixed step's floor (M6 W2b) answers the same: its ray up from the surface passes the ice, as the floor's
+    // ray down does, so the ice is no ground over its own water.
+    let rays = std::cell::Cell::new(0);
+    let scenery = WaterVolumes::over(sim.zone().unwrap().water(), SceneryFloor::new(physics, &rays));
+    let under = scenery.at(0.0, SURFACE - 1.0, -32.0).expect("in the water");
+    assert_eq!(
+        (under.surface, under.surface_y, under.depth),
+        (WaterSurface::Frozen, SURFACE, Some(SURFACE - BED))
+    );
+    assert!(scenery.at(0.0, SURFACE + 1e-3, -32.0).is_none(), "over the ice is out of the water");
     // A ray as anything else casts it meets the ice, at its height.
     let filter = sapphire_physics::QueryFilter::new(Group::World.mask());
     let hit = physics.cast_ray(Vec3::new(0.0, 2.0, -32.0), Vec3::NEG_Y, 10.0, &filter).expect("the ice");

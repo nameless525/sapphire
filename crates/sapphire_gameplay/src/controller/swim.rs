@@ -40,9 +40,12 @@
 //! Nobody jumps in water: a press of jump at the surface is a climb out over the edge in front, by A15's ledge
 //! probe from where it floats ([`crate::traversal`]), and does nothing else.
 
+use std::cell::Cell;
+
 use sapphire_math::{Vec2, Vec3};
+use sapphire_physics::PhysicsWorld;
 use sapphire_time::SimDuration;
-use sapphire_zone::{WaterSample, WaterSurface};
+use sapphire_zone::{Floor, WaterSample, WaterSurface};
 
 use super::profile::ResolvedProfile;
 use super::{ControllerState, GroundMode, TraversalMode};
@@ -62,6 +65,35 @@ pub const PLUNGE_SPEED: f32 = 4.0;
 pub const FLOOR_CLEARANCE: f32 = 0.3;
 /// The deepest a diver's feet go under the surface where the floor is further, in metres.
 pub const DEEPEST: f32 = 8.0;
+/// The water query's floor in the simulation: the zone's static scenery, a ray down from a body's surface for
+/// its floor (`PhysicsWorld::floor_below`, M6 W2) and one up from it for ground standing over it
+/// (`PhysicsWorld::ground_over`, M6 W2b), so the sea under a raised lake on open mesh ground holds nobody inside
+/// that ground. Each ray is counted in `rays`.
+#[derive(Clone, Copy)]
+pub struct SceneryFloor<'a> {
+    physics: &'a PhysicsWorld,
+    rays: &'a Cell<u32>,
+}
+
+impl<'a> SceneryFloor<'a> {
+    #[must_use]
+    pub fn new(physics: &'a PhysicsWorld, rays: &'a Cell<u32>) -> Self {
+        Self { physics, rays }
+    }
+}
+
+impl Floor for SceneryFloor<'_> {
+    fn below(&self, x: f32, from_y: f32, z: f32, reach: f32) -> Option<f32> {
+        self.rays.set(self.rays.get() + 1);
+        self.physics.floor_below(Vec3::new(x, from_y, z), reach)
+    }
+
+    fn ground_over(&self, x: f32, y: f32, z: f32, reach: f32) -> bool {
+        self.rays.set(self.rays.get() + 1);
+        self.physics.ground_over(Vec3::new(x, y, z), reach)
+    }
+}
+
 /// How far under a swimmer's feet, at its line, the floor must be for it to swim, in metres. Shallower, it stands:
 /// a swim up a sloping bed leaves the water this far over the bed and comes down onto it, rather than its capsule
 /// meeting the slope first, which holds a swimmer (nothing in the air rises by what it meets) a hair short of

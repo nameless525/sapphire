@@ -138,8 +138,8 @@ pub use sapphire_moves::{ControllerProfile, ProfileError, TraversalMode};
 pub use step::step_controller;
 pub use swim::{
     DEEPEST as DIVE_DEEPEST, DIVE_SPEED, FLOOR_CLEARANCE as DIVE_FLOOR_CLEARANCE,
-    FLOOR_ROOM as SWIM_FLOOR_ROOM, PLUNGE_BRAKE, PLUNGE_SPEED, SURFACING_SPEED, enters as enters_water,
-    in_water, stays as stays_in_water, swim_line,
+    FLOOR_ROOM as SWIM_FLOOR_ROOM, PLUNGE_BRAKE, PLUNGE_SPEED, SURFACING_SPEED, SceneryFloor,
+    enters as enters_water, in_water, stays as stays_in_water, swim_line,
 };
 
 use crate::actions::{Buttons, Controls};
@@ -615,7 +615,7 @@ pub struct CharacterWorld {
     pub(crate) refused: u64,
     /// The casts climbers' ticks have made so far: see [`crate::SimStats::climb_casts`].
     pub(crate) climb_casts: u64,
-    /// The rays the water's samples have cast for the floor so far: see [`crate::SimStats::swim_casts`].
+    /// The rays the water's samples have cast so far: see [`crate::SimStats::swim_casts`].
     pub(crate) swim_casts: u64,
     /// Characters that went into the water so far: see [`crate::SimStats::swims_started`].
     pub(crate) swims_started: u64,
@@ -804,18 +804,13 @@ pub(crate) fn move_characters(
         let controller = &mut *controller;
         let drive = std::mem::take(&mut controller.drive);
         let pressed_jump = drive.locomotion && controls.pressed().contains(Buttons::JUMP);
-        // The water at the feet (M6 A19): a body's column, and at most one ray for the floor under its surface.
-        // The defeated have none: a defeat ends a swim, and the body sinks.
+        // The water at the feet (M6 A19): a body's column, and under its surface a ray down for its floor and one
+        // up for ground over it (M6 W2b). The defeated have none: a defeat ends a swim, and the body sinks.
         let rays = Cell::new(0_u32);
         let water = (!water.is_empty() && !fighter.is_some_and(Fighter::is_defeated))
             .then(|| {
-                let physics = &characters.physics;
-                let floor = |x, from_y, z, reach| {
-                    rays.set(rays.get() + 1);
-                    physics.floor_below(Vec3::new(x, from_y, z), reach)
-                };
                 let Vec3 { x, y, z } = transform.position;
-                WaterVolumes::over(water, floor).at(x, y, z)
+                WaterVolumes::over(water, SceneryFloor::new(&characters.physics, &rays)).at(x, y, z)
             })
             .flatten();
         characters.swim_casts += u64::from(rays.get());

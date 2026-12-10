@@ -3,18 +3,21 @@
 //! the stick swims her at the surface at her `swim_speed`; a dive takes her down to the floor and a press back up;
 //! a glide into the water ends there; a swim up a sloping bed stands her on it; a jump at the side climbs out by
 //! the ledge probe; a party won't swap in the water; stamina ends a dive; nobody attacks in the water, and a swing
-//! she jumps in with ends as she enters; a defeat ends the swim. Each case says what the water's sample cast: one
-//! ray a tick while the feet are under a surface, none anywhere else.
+//! she jumps in with ends as she enters; a defeat ends the swim; and inside open mesh ground under a raised tarn is in
+//! no sea (M6 W2b). Each case says what the water's sample cast: two rays a tick while the feet are under a surface
+//! (down for the floor, up for ground over the surface), none anywhere else.
 
 use sapphire_gameplay::{
     ActorActions, ActorId, ActorSpawn, Buttons, DIVE_FLOOR_CLEARANCE, DIVE_SPEED, GroundMode, PartyTuning,
-    SURFACING_SPEED, SimConfig, Simulation, Stick, TickActions, TraversalMode, ZoneCast, replay,
+    SURFACING_SPEED, SceneryFloor, SimConfig, Simulation, Stick, TickActions, TraversalMode, ZoneCast,
+    replay,
 };
 use sapphire_math::Vec3;
 use sapphire_moves::MoveSet;
 use sapphire_physics::{ColliderId, Group, PhysicsWorld, Pose, Shape, StaticCollider, StaticShape};
-use sapphire_zone::{Zone, ZoneDocument, ZoneGeometry};
+use sapphire_zone::{WaterKind, WaterVolumes, Zone, ZoneDocument, ZoneGeometry};
 
+use std::cell::Cell;
 use std::f32::consts::FRAC_PI_2;
 
 /// The pool's surface, its bed, and where the heroine's feet hold under the surface: her `swim_depth` (0.75) of
@@ -160,7 +163,8 @@ fn swimming_at(x: f32) -> (Simulation, ActorId) {
 }
 
 /// A fall into deep water swims: a plunge, in from the tick her feet meet the surface, braked well above the bed,
-/// then up to her line, held there. One ray a tick while her feet are under the surface, none
+/// then up to her line, held there. Two rays a tick while her feet are under the surface (down for the floor, up
+/// for ground over the surface), none
 /// while they're over it.
 #[test]
 fn a_fall_into_deep_water_swims() {
@@ -173,8 +177,8 @@ fn a_fall_into_deep_water_swims() {
         sim.step(&TickActions::NEUTRAL);
         assert_eq!(
             sim.stats().swim_casts - before,
-            u64::from(under),
-            "tick {tick}: a ray only under the surface"
+            2 * u64::from(under),
+            "tick {tick}: rays only under the surface"
         );
         lowest = lowest.min(feet(&sim, actor).y);
         if entered.is_none() && mode(&sim, actor) == TraversalMode::Swimming {
@@ -189,7 +193,8 @@ fn a_fall_into_deep_water_swims() {
     assert_eq!(sim.stats().swims_started, 1);
 }
 
-/// Water shallower than her line over the bed wades: she stands and walks in it, and only the sample's ray is cast.
+/// Water shallower than her line over the bed wades: she stands and walks in it, and only the sample's two rays are
+/// cast.
 #[test]
 fn shallow_water_wades() {
     let (mut sim, actor) = heroine(Vec3::new(30.0, SHALLOWS + 0.1, 0.0));
@@ -200,8 +205,110 @@ fn shallow_water_wades() {
     assert_eq!((state.traversal, state.mode), (TraversalMode::None, GroundMode::Grounded));
     assert!((feet(&sim, actor).y - SHALLOWS).abs() < 1e-4, "on the shallows' bed: {}", feet(&sim, actor));
     assert!(feet(&sim, actor).z > 3.0, "walking: {}", feet(&sim, actor));
-    assert_eq!(sim.stats().swim_casts, 60, "a ray a tick");
+    assert_eq!(sim.stats().swim_casts, 120, "a ray each way a tick");
     assert_eq!(sim.stats().swims_started, 0);
+}
+
+/// A horizontal square of one-sided mesh ground at height `y`, from −`half` to `half` across, facing up.
+fn mesh_square(id: u32, y: f32, half: f32) -> StaticCollider {
+    let corner = |x: f32, z: f32| Vec3::new(x * half, y, z * half);
+    StaticCollider {
+        id: ColliderId(id),
+        shape: StaticShape::Mesh {
+            vertices: vec![corner(-1.0, -1.0), corner(1.0, -1.0), corner(1.0, 1.0), corner(-1.0, 1.0)],
+            indices: vec![[0, 3, 2], [0, 2, 1]],
+        },
+        pose: Pose::IDENTITY,
+        memberships: Group::World.mask(),
+    }
+}
+
+/// The simulation's floor on open mesh ground (M6 W2b): a tarn raised on a plateau whose top is one-sided mesh at
+/// 18 m, over the sea at 0 m and its bed at −5 m, which runs on under the plateau. Inside the plateau's ground under
+/// the tarn, under the sea's height, nobody is in the sea, since `PhysicsWorld::ground_over` meets the plateau's
+/// underside over the sea's surface there; with a floor answering only the ray down, the sea's ray meets the bed
+/// and reads the point as 5 m deep in it. In the tarn and in the open sea, a ray each way.
+#[test]
+fn inside_open_mesh_ground_under_a_raised_tarn_is_in_no_sea() {
+    let physics = PhysicsWorld::new(vec![mesh_square(1, 18.0, 20.0), mesh_square(2, -5.0, 100.0)], 0)
+        .expect("the ground builds");
+    let document = ZoneDocument::from_ron(
+        r#"(type: "sapphire::zone::ZoneDocument", version: 2, data: (grid: (cell_size: 32.0), water: [
+            (name: "tarn", shape: Lake(outline: [(-10.0, -10.0), (10.0, -10.0), (10.0, 10.0), (-10.0, 10.0)], height: 20.0)),
+            (name: "sea", shape: Ocean(height: 0.0)),
+        ]))"#,
+    )
+    .expect("a good zone");
+    let reflections = Some(sapphire_serialize::AssetId::from_bytes([0x77; 16]));
+    let cooked = document
+        .cook(ZoneGeometry { reflections, ..ZoneGeometry::default() })
+        .expect("cooks")
+        .to_cooked()
+        .expect("archives");
+    let zone = Zone::read(&cooked).expect("reads");
+    let rays = Cell::new(0);
+    let volumes = WaterVolumes::new(&zone.simulation, SceneryFloor::new(&physics, &rays));
+    let at = |x: f32, y: f32, z: f32| {
+        rays.set(0);
+        let found = volumes.at(x, y, z).map(|sample| (sample.kind, sample.depth));
+        (found, rays.get())
+    };
+    assert_eq!(at(0.0, 19.0, 0.0), (Some((WaterKind::Lake, Some(2.0))), 2), "in the tarn");
+    assert_eq!(at(0.0, -3.0, 0.0), (None, 3), "inside the ground under the tarn, under the sea's height");
+    assert_eq!(at(15.0, -3.0, 0.0), (None, 2), "inside the ground beside the tarn");
+    assert_eq!(at(50.0, -3.0, 0.0), (Some((WaterKind::Ocean, Some(5.0))), 2), "in the open sea");
+
+    let only_down =
+        |x: f32, from_y: f32, z: f32, reach: f32| physics.floor_below(Vec3::new(x, from_y, z), reach);
+    let wrong = WaterVolumes::new(&zone.simulation, only_down).at(0.0, -3.0, 0.0).expect("the sea");
+    assert_eq!((wrong.kind, wrong.depth), (WaterKind::Ocean, Some(5.0)), "what a ray down alone reads");
+}
+
+/// A dock flush with the sea (M6 W2b's review): a solid box whose underside lies at the sea's 0 m, over its bed at
+/// −5 m. Under the dock the sea is as deep as beside it, since neither ray takes the dock's underside, which the
+/// rays start on, for ground or floor; so too at heights that don't subtract exactly in f32, flush within 0.1 mm.
+#[test]
+fn a_dock_flush_with_the_sea_leaves_the_sea_under_it() {
+    let dock = StaticCollider {
+        id: ColliderId(1),
+        shape: StaticShape::Convex(Shape::Box { half_extents: Vec3::new(4.0, 0.5, 2.0) }),
+        pose: Pose::at(Vec3::new(0.0, 0.5, 0.0)),
+        memberships: Group::World.mask(),
+    };
+    let physics = PhysicsWorld::new(vec![dock, mesh_square(2, -5.0, 100.0)], 0).expect("the ground builds");
+    let document = ZoneDocument::from_ron(
+        r#"(type: "sapphire::zone::ZoneDocument", version: 2, data: (grid: (cell_size: 32.0), water: [
+            (name: "sea", shape: Ocean(height: 0.0)),
+        ]))"#,
+    )
+    .expect("a good zone");
+    let cooked = document.cook(ZoneGeometry::default()).expect("cooks").to_cooked().expect("archives");
+    let zone = Zone::read(&cooked).expect("reads");
+    let rays = Cell::new(0);
+    let volumes = WaterVolumes::new(&zone.simulation, SceneryFloor::new(&physics, &rays));
+    let at = |x: f32, y: f32| volumes.at(x, y, 0.0).map(|sample| (sample.kind, sample.depth));
+    assert_eq!(at(0.0, -3.0), Some((WaterKind::Ocean, Some(5.0))), "under the dock");
+    assert_eq!(at(10.0, -3.0), Some((WaterKind::Ocean, Some(5.0))), "beside it");
+
+    // Heights that don't subtract exactly in f32: a sea at 0.5 under a dock centred at 0.7, 0.2 high each way.
+    let dock = StaticCollider {
+        id: ColliderId(1),
+        shape: StaticShape::Convex(Shape::Box { half_extents: Vec3::new(4.0, 0.2, 2.0) }),
+        pose: Pose::at(Vec3::new(0.0, 0.7, 0.0)),
+        memberships: Group::World.mask(),
+    };
+    let physics = PhysicsWorld::new(vec![dock, mesh_square(2, -5.0, 100.0)], 0).expect("the ground builds");
+    let document = ZoneDocument::from_ron(
+        r#"(type: "sapphire::zone::ZoneDocument", version: 2, data: (grid: (cell_size: 32.0), water: [
+            (name: "sea", shape: Ocean(height: 0.5)),
+        ]))"#,
+    )
+    .expect("a good zone");
+    let cooked = document.cook(ZoneGeometry::default()).expect("cooks").to_cooked().expect("archives");
+    let zone = Zone::read(&cooked).expect("reads");
+    let volumes = WaterVolumes::new(&zone.simulation, SceneryFloor::new(&physics, &rays));
+    let sample = volumes.at(0.0, -3.0, 0.0).map(|sample| (sample.kind, sample.depth));
+    assert_eq!(sample, Some((WaterKind::Ocean, Some(5.5))), "under the dock at 0.5");
 }
 
 /// The stick swims her along the surface at her swim's speed, turning her to it, her feet held on her line.

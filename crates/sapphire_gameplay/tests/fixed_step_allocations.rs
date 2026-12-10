@@ -5,6 +5,7 @@
 mod support;
 
 use std::alloc::System;
+use std::cell::Cell;
 
 use sapphire_core::Name;
 use sapphire_core::alloc::{self, CountingAllocator, PER_THREAD_COUNTS};
@@ -17,7 +18,8 @@ use sapphire_gameplay::zone::zone_statics;
 use sapphire_gameplay::{
     ActorActions, ActorId, ActorSpawn, ActorTransform, Buttons, CharacterController, CharacterWorld,
     CombatSet, ControllerProfile, Faction, HitQuery, HurtboxId, INTENT_RING_LEN, MAX_HIT_RECORDS, OwnerStep,
-    SimConfig, Simulation, TickActions, TraversalMode, VolumeSweep, WarpTarget, ZoneCast, remove_hurtboxes,
+    SceneryFloor, SimConfig, Simulation, TickActions, TraversalMode, VolumeSweep, WarpTarget, ZoneCast,
+    remove_hurtboxes,
 };
 use sapphire_math::{Vec3, det};
 use sapphire_moves::{BakedPath, MoveSet, MoveSetDocument, PathSample};
@@ -222,17 +224,18 @@ struct Wading {
     zone: &'static ArchivedZoneSimulation,
     samples: u32,
     deepest: f32,
+    rays: u32,
 }
 
-/// Asks the water at every actor's feet, the floor's depth with it, as a system reading a zone's water would.
+/// Asks the water at every actor's feet, the floor's depth with it, as a system reading a zone's water would, on
+/// the simulation's floor: a ray down for the floor and one up for ground over the surface (M6 W2b).
 fn wade(
     mut wading: ResMut<'_, Wading>,
     world: Res<'_, CharacterWorld>,
     actors: Query<'_, '_, &ActorTransform>,
 ) {
-    let physics = world.physics();
-    let floor = |x, from_y, z, reach| physics.floor_below(Vec3::new(x, from_y, z), reach);
-    let volumes = WaterVolumes::new(wading.zone, floor);
+    let rays = Cell::new(0);
+    let volumes = WaterVolumes::new(wading.zone, SceneryFloor::new(world.physics(), &rays));
     let (mut samples, mut deepest) = (0, wading.deepest);
     for transform in &actors {
         let Vec3 { x, y, z } = transform.position;
@@ -243,10 +246,12 @@ fn wade(
     }
     wading.samples += samples;
     wading.deepest = deepest;
+    wading.rays += rays.get();
 }
 
 /// Characters walking on the mesh arena through a lake and a river (M6 W2), every one's feet asked of the
-/// water each step with a ray for the floor's depth: nothing of that allocates, from the first step.
+/// water each step with a ray for the floor's depth and one up for ground over its surface (M6 W2b): nothing of
+/// that allocates, from the first step.
 #[test]
 fn asking_where_the_water_is_does_not_allocate_from_the_first_tick() {
     if !PER_THREAD_COUNTS {
@@ -272,7 +277,7 @@ fn asking_where_the_water_is_does_not_allocate_from_the_first_tick() {
     let zone = &Zone::read(cooked).expect("reads").simulation;
 
     let (mut sim, actors) = characters(6);
-    sim.insert_resource(Wading { zone, samples: 0, deepest: 0.0 });
+    sim.insert_resource(Wading { zone, samples: 0, deepest: 0.0, rays: 0 });
     sim.add_combat_system(CombatSet::Movement, wade);
     let ticks: Vec<TickActions> = (0..1200).map(|tick| mesh_arena::tick_actions(tick, &actors)).collect();
 
@@ -286,6 +291,11 @@ fn asking_where_the_water_is_does_not_allocate_from_the_first_tick() {
     assert_eq!(sim.stats().allocations, 0, "and the stat agrees");
     let wading = sim.world().resource::<Wading>();
     assert!(wading.samples > 1200, "they waded: {}", wading.samples);
+    // Open mesh ground stands over no surface here: every sample is answered by its two rays, down and up, and the
+    // rest are the rays down of the few feet a hair under the ground there (1 in 15,634 samples, measured), which
+    // cast none up.
+    let (rays, samples) = (wading.rays, wading.samples);
+    assert!((2 * samples..=2 * samples + samples / 1000).contains(&rays), "{rays} rays, {samples} samples");
     // The arena's ground is bumped by up to 12 cm, under a pond at 0.6 m.
     assert!(wading.deepest > 0.4 && wading.deepest <= 0.6, "{}", wading.deepest);
 }
@@ -794,9 +804,10 @@ fn swimming_and_its_rays_in_the_step_do_not_allocate_from_the_first_tick() {
     assert_eq!((stats.swims_started, stats.dives_started), (2, 1), "{stats:?}");
     assert!(stats.mantles_started >= 1, "a climb out: {stats:?}");
     assert!(swum > 1000 && dived > 60, "{swum} ticks swimming, {dived} diving");
-    // A ray a tick for each pair of feet in the water, swimming or not yet: from the fall's first tick under
+    // Two rays a tick (down for the floor, up for ground over the surface) for each pair of feet in the water,
+    // swimming or not yet: from the fall's first tick under
     // the surface to the climb out.
-    assert!(stats.swim_casts >= u64::from(swum + dived) && stats.swim_casts <= 1800, "{stats:?}");
+    assert!(stats.swim_casts >= 2 * u64::from(swum + dived) && stats.swim_casts <= 3600, "{stats:?}");
     let out = sim.actor(heroines[0]).expect("alive");
     assert!(out.position.x < -6.0 && out.position.y.abs() < 1e-3, "out on the deck: {}", out.position);
     assert_eq!(sim.actor(heroines[1]).expect("alive").controller.state.traversal, TraversalMode::Swimming);

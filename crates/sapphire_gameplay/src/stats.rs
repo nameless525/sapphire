@@ -96,9 +96,10 @@ pub struct SimStats {
     /// Presses in the air, for a set that grapples in a zone with anchors, that grappled nothing, so far: none in
     /// reach, or the one in reach out of sight. They went on to a glide's press.
     pub grapples_refused: u64,
-    /// Rays the water's samples cast so far (M6 A19, the controller's `swim`): one down from a body's surface for
-    /// its floor, on a tick a character's feet are under the surface of a zone's water, and none anywhere else, nor
-    /// in a zone without water.
+    /// Rays the water's samples cast so far (M6 A19, the controller's `swim`): on a tick a character's feet are
+    /// under the surface of a zone's water, one down from a body's surface for its floor and, where that floor
+    /// doesn't stand over the feet, one up from it for ground standing over the surface (M6 W2b); none anywhere
+    /// else, nor in a zone without water.
     pub swim_casts: u64,
     /// Characters that went into the water to swim so far.
     pub swims_started: u64,

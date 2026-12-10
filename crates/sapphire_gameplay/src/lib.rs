@@ -177,7 +177,7 @@ pub use controller::{
 /// Swimming's numbers and rules (M6 A19): the controller's module `swim`.
 pub use controller::{
     DIVE_DEEPEST, DIVE_FLOOR_CLEARANCE, DIVE_SPEED, PLUNGE_BRAKE, PLUNGE_SPEED, SURFACING_SPEED,
-    SWIM_FLOOR_ROOM, enters_water, in_water, stays_in_water, swim_line,
+    SWIM_FLOOR_ROOM, SceneryFloor, enters_water, in_water, stays_in_water, swim_line,
 };
 pub use cues::{
     CUE_QUEUE_LEN, CueEvent, CueQueue, DEFEATED, HitCue, OUTCOME_CUES, PARTY_DEFEATED, PARTY_SWAP,

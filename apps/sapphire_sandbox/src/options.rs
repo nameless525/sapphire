@@ -16,8 +16,8 @@ use sapphire_render::{
     FoliageSettings, GrassTrailSettings, HalfPrecision, HullShadow, IceSurfaceSettings, InsetSettings,
     LevelSettings, LevelsMode, LightLatch, LightPath, LocalAir, MIN_RENDER_SCALE, MainDepth, MaterialDrive,
     MaterialRead, Msaa, OceanSettings, PostVariants, PrecipitationKinds, PrecipitationSettings,
-    RainSurfaceSettings, RenderSettings, ResolveOutputs, ShadowSettings, Supersample, TemporalUpscaler,
-    Upscaler, WaterSettings, Weather, Wind,
+    RainSurfaceSettings, RenderSettings, ResolveOutputs, ShadowSettings, SnowPressSettings, Supersample,
+    TemporalUpscaler, Upscaler, WaterSettings, Weather, Wind,
 };
 use sapphire_ui::Insets;
 use sapphire_world::ambience::AmbienceArm;
@@ -527,6 +527,10 @@ pub(crate) struct Options {
     /// the `grass-trail` probe's two arms; any build, so a golden from before it can pin it off. `None`, the
     /// default, is the tier's (on).
     pub grass_trail: Option<bool>,
+    /// `--snow-press on|off`: whether bodies press deep snow (M6 V8a, `RenderSettings::snow_press`, made only where
+    /// the load may lay a cover), the `snow-press` probe's two arms; any build. `None`, the default, is the tier's
+    /// (on but on Mobile-Low).
+    pub snow_press: Option<bool>,
     /// `--probes`: the courtyard with its arcade, lit by the ambient probe grid baked for both
     /// (M1 W5). Implies `--environment`.
     pub probes: bool,
@@ -1668,6 +1672,7 @@ impl Options {
             } else {
                 tier.grass_trail
             },
+            snow_press: if self.snow_press == Some(false) { SnowPressSettings::OFF } else { tier.snow_press },
             rain_surfaces: RainSurfaceSettings {
                 ripples: if self.ripples_off { 0 } else { tier.rain_surfaces.ripples },
                 ..tier.rain_surfaces
@@ -2038,6 +2043,13 @@ impl Options {
                         "on" => true,
                         "off" => false,
                         other => return Err(format!("--grass-trail expects on or off, got {other:?}")),
+                    });
+                }
+                "--snow-press" => {
+                    options.snow_press = Some(match value("--snow-press")?.as_str() {
+                        "on" => true,
+                        "off" => false,
+                        other => return Err(format!("--snow-press expects on or off, got {other:?}")),
                     });
                 }
                 "--probes" => (options.probes, options.environment) = (true, true),
@@ -5421,6 +5433,13 @@ mod tests {
         assert_eq!(trail(&["--grass-trail", "on"]), RenderSettings::default().grass_trail);
         assert_eq!(trail(&["--grass-trail", "off"]), GrassTrailSettings::OFF);
         assert!(parse(&["--grass-trail", "half"]).is_err());
+        // M6 V8a: the tier's press, or none, in any build.
+        let press =
+            |args: &[&str]| parse(args).unwrap().0.render_settings(RenderSettings::default()).snow_press;
+        assert_eq!(press(&[]), RenderSettings::default().snow_press, "the tier's");
+        assert_eq!(press(&["--snow-press", "on"]), RenderSettings::default().snow_press);
+        assert_eq!(press(&["--snow-press", "off"]), SnowPressSettings::OFF);
+        assert!(parse(&["--snow-press", "deep"]).is_err());
     }
 
     #[test]

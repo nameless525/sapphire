@@ -1018,7 +1018,7 @@ const GROUPS: [&str; 24] = [
 /// M6 H3b, its ice M6 V6, rain on it M6 H6), the foliage field's (M6 G2a) with the zone's cells on their way to it
 /// (M6 G2b), its trees' casters (M6 G3) and its grass ring (M6 W15a), a zone's terrain's (M6 W13a), the fog's volumes
 /// (M6 V2), eye adaptation's (M6 V4) and the footprints (M6 V7).
-pub(crate) static COUNT_ROWS: [CountRow; 381] = [
+pub(crate) static COUNT_ROWS: [CountRow; 385] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -1600,6 +1600,13 @@ pub(crate) static COUNT_ROWS: [CountRow; 381] = [
     row(FOLIAGE_FIELD, "grass trail blasts", |c| u64::from(c.grass_trail.blast_writes)),
     row(FOLIAGE_FIELD, "grass trail refills", |c| u64::from(c.grass_trail.refills)),
     row(FOLIAGE_FIELD, "grass trail texels brought in", |c| u64::from(c.grass_trail.texels_brought_in)),
+    // M6 V8a: deep snow's press in that buffer: the bodies pressing, the texels its draw wrote (none a frame with no
+    // body, no snowfall and nothing brought in), its refills and its two textures' bytes (none where the load lays no
+    // cover).
+    row(FOLIAGE_FIELD, "snow press bodies", |c| u64::from(c.grass_trail.press.bodies)),
+    row(FOLIAGE_FIELD, "snow press texels", |c| u64::from(c.grass_trail.press.texels)),
+    row(FOLIAGE_FIELD, "snow press refills", |c| u64::from(c.grass_trail.press.refills)),
+    row(FOLIAGE_FIELD, "snow press bytes", |c| c.grass_trail.press.bytes),
     // A zone's terrain (M6 W13a): the main view's patches by level (a quarter counting as a patch), the shadow
     // cascades' at their coarser levels, and its pages resident and uploaded: `bench/probes.ron`'s `terrain`. Its
     // draws are in the passes' rows (one a view, one a cascade that casts it); its quadtree's walks are the CPU

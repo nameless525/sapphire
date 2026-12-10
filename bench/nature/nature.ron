@@ -128,6 +128,10 @@
             // clearing nothing: over one rooted at (322.7, -32.4), then still on another at (323.5, -22.9), for
             // the grass trail's goldens (a lane behind a walker, a body standing in grass).
             (name: "tufts", points: [(322.5, -64.0), (322.7, -32.4), (323.5, -22.9)], corridor: false),
+            // Up to the forest's marker stone from the east (M6 G10), a few steps west, then still 7 m off its east
+            // face: the vines two wall strokes hang down its east (+X) and −Z faces, and the forest's willows about it,
+            // for `forest-hanging-wind`.
+            (name: "vines", points: [(-498.0, -126.0), (-504.0, -127.0)]),
         ],
         day: "nature_day.ron",
         // Clear by day and rain from 19:00, so the dusk key stands in rain: the shares wet as Y2 integrates them.

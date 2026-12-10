@@ -287,7 +287,12 @@ fn the_forest_is_a_foliage_document_the_zone_names() {
     read.check().unwrap();
     let trees = read.kinds.iter().filter(|kind| matches!(kind.model, FoliageModel::Tree(_))).count();
     assert_eq!(trees, 12, "four species at three ages");
-    assert_eq!(read.kinds.len(), 12 + 6 + 2);
+    assert_eq!(read.kinds.len(), 12 + 6 + 2 + 2, "and G10's two vines");
+    // G10's vines, hung by two wall strokes on the forest's marker stone: none on the ground.
+    let walls: Vec<(&str, &str, usize)> =
+        read.walls.iter().map(|wall| (wall.name.as_str(), wall.kind.as_str(), wall.vines.len())).collect();
+    assert_eq!(walls, [("forest_vine_long", "vine_long", 3), ("forest_vine_short", "vine_short", 3)]);
+    assert!(read.rules.iter().all(|rule| !rule.kind.starts_with("vine")), "a vine hangs, never stands");
     assert_eq!(read.rules.len(), 18);
     let grass: Vec<&str> = read.grass.iter().map(|rule| rule.kind.as_str()).collect();
     assert_eq!(grass, ["meadow_grass_clump", "tall_grass_clump"]);

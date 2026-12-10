@@ -22,11 +22,19 @@
 //! The broadleaf's ages shed leaves and the blossom's petals (M6 G5, a kind's `shed`); the conifer and the willow shed
 //! nothing.
 //!
+//! - **The walls** (M6 G10): G10's vine, hung by two wall strokes on the forest's marker stone (the stone block at
+//!   its middle, beside the `forest` walk): its long variant across the east face the walk comes from, its short
+//!   one across its −Z face, toward the walk, each stroke along the stone's top edge so the vines drape its
+//!   faces. The strokes are painted here as the editor paints them (`sapphire_zone::foliage::wall::paint`), on the
+//!   stone's box, so the document holds the vines' points, never a hand-edited file.
+//!
 //! Trees have no trunk: a species' spec names no trunk radius, and W1's trees collided with nothing, so the
 //! simulation half is the same either way.
 
+use sapphire_zone::foliage::wall::{self, FacePoint, WallBrush};
 use sapphire_zone::foliage::{
     Avoid, Cluster, FoliageDocument, FoliageKind, FoliageLayer, FoliageModel, FoliageRule, GrassRule, Shed,
+    WallStroke,
 };
 
 use super::{BenchNature, NatureScale, WATER_CLEAR};
@@ -54,6 +62,13 @@ const COVER: [(&str, &str, f32, f32); 6] = [
 
 /// G6b's grass clumps, by species: clumps a square metre at the `budget` preset's density.
 const GRASS: [(&str, f32); 2] = [("meadow_grass", 0.25), ("tall_grass", 0.05)];
+
+/// G10's vine hung on the forest's marker stone, by variant: the face's outward normal in X and Z, and the metres
+/// between two vines along the stroke.
+const WALLS: [(&str, [f32; 2], f32); 2] = [("long", [1.0, 0.0], 0.6), ("short", [0.0, -1.0], 0.9)];
+
+/// The marker stone's half extents (`marker_prefab`'s box: 2 m wide, 3 m tall, its foot on the ground).
+const MARKER_HALF: [f32; 3] = [1.0, 1.5, 1.0];
 
 /// The `grass_spacing` the densities above are for.
 const DENSITY_SPACING: f32 = 3.0;
@@ -197,12 +212,71 @@ pub fn document(nature: &BenchNature, scale: NatureScale) -> FoliageDocument {
             }
         })
         .collect();
+    let mut walls = Vec::new();
+    for area in nature.areas.iter().filter(|area| area.forest) {
+        let middle = area.middle();
+        let foot = [middle[0], sapphire_synthetic_zone::nature::land::height(middle), middle[1]];
+        for (variant, [x, z], spacing) in WALLS {
+            let name = format!("vine_{variant}");
+            if kinds.iter().all(|kind| kind.name != name) {
+                let mesh = asset_id(cover::PART, &format!("vine/{name}.glb"));
+                kinds.push(FoliageKind {
+                    name: name.clone(),
+                    model: FoliageModel::Cover(mesh),
+                    trunk: None,
+                    impostor: false,
+                    shed: None,
+                });
+            }
+            // Along the face's top edge, a hand's width in front of it, looking at it.
+            let top = foot[1] + 2.0 * MARKER_HALF[1] - 0.05;
+            let out = [foot[0] + x * (MARKER_HALF[0] + 0.5), foot[2] + z * (MARKER_HALF[2] + 0.5)];
+            let along = [z * (MARKER_HALF[0] - 0.1), x * (MARKER_HALF[2] - 0.1)];
+            let brush = WallBrush {
+                from: [out[0] - along[0], top, out[1] - along[1]],
+                to: [out[0] + along[0], top, out[1] + along[1]],
+                toward: [-x, 0.0, -z],
+                spacing,
+            };
+            let face = |from: [f32; 3], toward: [f32; 3], reach: f32| marker_face(foot, from, toward, reach);
+            let vines =
+                wall::paint(&face, &brush).expect("the marker's strokes are within a stroke's bounds");
+            walls.push(WallStroke { name: format!("{}_{name}", area.name), kind: name, vines });
+        }
+    }
     FoliageDocument {
         kinds,
         layers: vec![FoliageLayer { name: LAYER.to_owned(), outlines }],
         rules,
         grass,
         strokes: Vec::new(),
-        walls: Vec::new(),
+        walls,
     }
+}
+
+/// Where a cast from `from` along `along` within `reach` first meets the marker stone standing on `foot`: the box's
+/// face it enters by, and that face's outward normal. The slab test, on the four operations alone.
+fn marker_face(foot: [f32; 3], from: [f32; 3], along: [f32; 3], reach: f32) -> Option<FacePoint> {
+    let center = [foot[0], foot[1] + MARKER_HALF[1], foot[2]];
+    let (mut enter, mut leave, mut axis) = (0.0f32, reach, None);
+    for i in 0..3 {
+        let (low, high) = (center[i] - MARKER_HALF[i], center[i] + MARKER_HALF[i]);
+        if along[i] == 0.0 {
+            if !(low..=high).contains(&from[i]) {
+                return None;
+            }
+            continue;
+        }
+        let (a, b) = ((low - from[i]) / along[i], (high - from[i]) / along[i]);
+        let (near, far) = if a < b { (a, b) } else { (b, a) };
+        if near > enter {
+            enter = near;
+            axis = Some(i);
+        }
+        leave = leave.min(far);
+    }
+    let axis = axis.filter(|_| enter <= leave)?;
+    let mut normal = [0.0; 3];
+    normal[axis] = if along[axis] > 0.0 { -1.0 } else { 1.0 };
+    Some(FacePoint { position: std::array::from_fn(|i| from[i] + along[i] * enter), normal })
 }

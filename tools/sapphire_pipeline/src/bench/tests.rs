@@ -73,7 +73,7 @@ fn the_ci_preset_generates_the_same_bytes_on_every_machine() {
         ("district/materials", "57aaa0fc00432b725fe541e79abfa9e0b89db350aad58b9d6045af8e407685b0"),
         ("district/prefabs", "fd7f488cd15839048f1ecd7c2dc0f05d588fed511ddaedc1270d2e4b4923476c"),
         ("district/textures", "3e8613b7430eec9bb2d03163a999abe8ff34be45744a6c7908f0b94d853005c0"),
-        ("nature", "b02c19ea310d865ef744ac26ec06f96770887416c8e66ca98baa68b7d03d6c2b"),
+        ("nature", "7e9b080f4156d9624fdbb84874f07d82bc95270f63b375f9da9d92cc71510cc6"),
         ("nature/ambience", "0040b1268c3c56f5114752e01c6d40fd1d99a28ee259846e9989649ba5043924"),
         ("nature/floaters", "81b9247228bf46490398d95aa6227ed2d17606db3f126e4196262b0885ade7d4"),
         ("nature/grass", "682d33944411dc8bbc6a3a9a51066bdeb666845447e5bc9cb8a9cc0c471e915e"),
@@ -118,13 +118,13 @@ fn the_nature_zone_generates_the_same_bytes_on_every_machine() {
     const PINNED: &[(Preset, &str)] = &[
         (
             Preset::Ci,
-            "3964349e20b2d0990be8290fe135331f961ac093b95d10100a0a8f774d4d2585 \
-             3810078d200b594326ce6c1044bc90eef1595122bfdc10b3168345762b5aef68",
+            "b6b2f55ea9c7a1093698f571d4208f974a644f8c8bdef9f1b3c3e67947831ae5 \
+             b51e982221600ae9a8f42aef366471a10b6b8f35182197c739828f752acf03a1",
         ),
         (
             Preset::Budget,
-            "8e15c9c631e2578aba5daf0a0ffd556726e944daa0b4e29f99e352c30c2d469a \
-             99f154e51f95abe1da00dd11c972ce62fc6f82d9b4b1688e81bb6dcae4feb388",
+            "9d7c981c41008391e7c8fc67fdb6d3ead87aabf5c99579e64ceda970accf5fe5 \
+             01e8dd4f22dbb5cad6ab82cc142e746fd4518e4c85566943b5dcfe2c34225702",
         ),
     ];
     let dir = TempDir::new("bench_nature");
@@ -162,11 +162,12 @@ fn a_preset_scales_the_district_and_the_cast() {
     // The district's sets, and the nature zone's five grounds (M6 W1) at every preset.
     assert_eq!(count(Preset::Ci, ".ptex.ron"), 4 * 3 + 5 * 3);
     assert_eq!(count(Preset::Budget, ".ptex.ron"), 160 * 3 + 5 * 3);
-    // The cast's models, the trees' four species at three ages, the ground cover's eleven variants (M6 G6b), and
-    // the nature zone's 32 × 20 terrain cells, its grass tuft and its floaters' four meshes (M6 H5) at every preset.
+    // The cast's models, the trees' four species at three ages, the ground cover's thirteen variants (M6 G6b, and
+    // G10's two vines), and the nature zone's 32 × 20 terrain cells, its grass tuft and its floaters' four meshes
+    // (M6 H5) at every preset.
     let nature = 32 * 20 + 1 + 4;
-    assert_eq!((count(Preset::Ci, ".vrm"), count(Preset::Ci, ".glb")), (1, 3 + 12 + 11 + nature));
-    assert_eq!((count(Preset::Budget, ".vrm"), count(Preset::Budget, ".glb")), (3, 3 + 6 + 12 + 11 + nature));
+    assert_eq!((count(Preset::Ci, ".vrm"), count(Preset::Ci, ".glb")), (1, 3 + 12 + 13 + nature));
+    assert_eq!((count(Preset::Budget, ".vrm"), count(Preset::Budget, ".glb")), (3, 3 + 6 + 12 + 13 + nature));
 
     // Every source but the control maps, the face's threshold masks, the district's day and the nature zone's
     // day and weather states has a sidecar, every sidecar's ID is its own, and the zone reaches every material.

@@ -495,11 +495,13 @@ impl Editor {
         if terrain.is_none() && foliage.is_none() {
             return;
         }
-        let kinds: Vec<String> = foliage
+        let read = foliage
             .and_then(|foliage| self.documents.get::<FoliageDocument>(foliage))
-            .and_then(Document::value)
+            .and_then(Document::value);
+        let kinds: Vec<String> = read
             .map(|foliage| foliage.kinds.iter().map(|kind| kind.name.clone()).collect())
             .unwrap_or_default();
+        let layers = CoverLayers::of(read);
         let up = self.brush.settings.is_some();
         let mut settings = self.brush.settings.clone().unwrap_or_else(|| self.brush.shown.clone());
         let before = settings.clone();
@@ -522,7 +524,7 @@ impl Editor {
                         }
                     }
                 });
-            amount_ui(ui, &mut settings.paints, &kinds);
+            amount_ui(ui, &mut settings.paints, &kinds, &layers);
             ui.add(egui::DragValue::new(&mut settings.radius).range(0.5..=64.0).speed(0.1).prefix("radius "));
             if !matches!(settings.paints, Paints::Foliage { .. }) {
                 // A hole or navigation brush under half strength would set no bit: the slider can't go there.
@@ -542,6 +544,11 @@ impl Editor {
                 );
             }
         });
+        if let Paints::Terrain(Edit::Cover { layer, .. }) = &settings.paints
+            && let Some(note) = layers.note(*layer)
+        {
+            ui.label(RichText::new(note).small().color(ui.visuals().warn_fg_color));
+        }
         if toggled {
             self.act(Command::Brush((!up).then_some(settings)));
         } else if settings != before {
@@ -553,6 +560,49 @@ impl Editor {
         }
         if up && self.brush.disc.is_none() {
             ui.label(RichText::new("The brush paints where the pointer meets the ground.").small().weak());
+        }
+    }
+}
+
+/// What a grass cover brush may paint (M6 W14c, from line 42's review): the zone's foliage document's layers, by
+/// name, since a tile's cover names its layer by its index in the document's `layers` (M6 W15a), and whether a
+/// grass rule grows on each. `None` for a zone with no foliage document, or one that doesn't read.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct CoverLayers(Option<Vec<(String, bool)>>);
+
+impl CoverLayers {
+    fn of(foliage: Option<&FoliageDocument>) -> Self {
+        Self(foliage.map(|foliage| {
+            let grows = |name: &str| foliage.grass.iter().any(|rule| rule.on.iter().any(|on| on == name));
+            (foliage.layers.iter().take(usize::from(u8::MAX) + 1))
+                .map(|layer| (layer.name.clone(), grows(&layer.name)))
+                .collect()
+        }))
+    }
+
+    /// What the brush row calls layer `layer`.
+    fn name(&self, layer: u8) -> String {
+        match self.0.as_ref().and_then(|layers| layers.get(usize::from(layer))) {
+            Some((name, _)) => name.clone(),
+            None => format!("layer {layer}"),
+        }
+    }
+
+    /// Why a cover of layer `layer` places no grass, if it doesn't: the zone has no foliage document that reads, the
+    /// document has no such layer, or no grass rule grows on it.
+    fn note(&self, layer: u8) -> Option<String> {
+        let Some(layers) = &self.0 else {
+            return Some("The zone has no foliage document that reads: a cover grows no grass.".to_owned());
+        };
+        match layers.get(usize::from(layer)) {
+            None => Some(format!(
+                "The foliage document has {} layers, so layer {layer} is none of them: its cover grows no grass.",
+                layers.len()
+            )),
+            Some((name, false)) => {
+                Some(format!("No grass rule grows on `{name}`: its cover grows no grass."))
+            }
+            Some((_, true)) => None,
         }
     }
 }
@@ -603,7 +653,7 @@ fn paints_name(paints: &Paints) -> &'static str {
 }
 
 /// The numbers of what a brush paints, as the brush row edits them.
-fn amount_ui(ui: &mut Ui, paints: &mut Paints, kinds: &[String]) {
+fn amount_ui(ui: &mut Ui, paints: &mut Paints, kinds: &[String], layers: &CoverLayers) {
     match paints {
         Paints::Terrain(Edit::Raise(metres) | Edit::Lower(metres)) => {
             ui.add(egui::DragValue::new(metres).range(0.0..=16.0).speed(0.01).suffix(" m"));
@@ -625,7 +675,18 @@ fn amount_ui(ui: &mut Ui, paints: &mut Paints, kinds: &[String]) {
         }
         Paints::Terrain(Edit::Cover { density, layer }) => {
             ui.add(egui::DragValue::new(density).prefix("density "));
-            ui.add(egui::DragValue::new(layer).range(0..=7).prefix("layer "));
+            egui::ComboBox::from_id_salt("brush cover layer").selected_text(layers.name(*layer)).show_ui(
+                ui,
+                |ui| {
+                    let named = layers.0.as_deref().unwrap_or_default();
+                    for (index, (name, grows)) in (0..=u8::MAX).zip(named) {
+                        let text = if *grows { name.clone() } else { format!("{name} (no grass rule)") };
+                        if ui.selectable_label(*layer == index, text).clicked() {
+                            *layer = index;
+                        }
+                    }
+                },
+            );
         }
         Paints::Terrain(Edit::Smooth) => {}
         Paints::Foliage { kind, density } => {
@@ -649,6 +710,33 @@ mod tests {
     use sapphire_render::CameraData;
 
     use super::*;
+
+    /// M6 W14c (line 42's review): a grass cover brush offers the zone's foliage document's layers by name, since
+    /// a cover's layer is an index into them (M6 W15a), never the terrain's own 0..=7; and says why a cover grows
+    /// nothing, for a layer no grass rule grows on, one past the document's, or a zone with no document.
+    #[test]
+    fn the_cover_brush_names_the_foliage_layers_and_says_which_grow_no_grass() {
+        let square = vec![vec![[-8.0, -8.0], [8.0, -8.0], [8.0, 8.0], [-8.0, 8.0]]];
+        let layers = ["meadow", "rock", "wood"].map(|name| sapphire_zone::foliage::FoliageLayer {
+            name: name.to_owned(),
+            outlines: square.clone(),
+        });
+        let text = r#"(kinds: [(name: "clump", model: Cover("4c1d9e2a-7b3f-4a8e-9d6c-2e5f8a1b3c47"))],
+            grass: [(name: "floor", kind: "clump", on: ["meadow", "wood"], per_m2: 2.0)])"#;
+        let mut foliage: FoliageDocument = ron::from_str(text).expect("reads");
+        foliage.layers = layers.to_vec();
+        let cover = CoverLayers::of(Some(&foliage));
+        assert_eq!([0, 1, 2, 3].map(|layer| cover.name(layer)), ["meadow", "rock", "wood", "layer 3"]);
+        assert_eq!(cover.note(0), None, "the floor grows on the meadow");
+        assert_eq!(cover.note(2), None, "and the wood");
+        let rock = cover.note(1).expect("no rule grows on rock");
+        assert!(rock.contains("`rock`") && rock.contains("No grass rule"), "{rock}");
+        let past = cover.note(3).expect("there's no layer 3");
+        assert!(past.contains("3 layers"), "{past}");
+        let none = CoverLayers::of(None);
+        assert_eq!(none.name(0), "layer 0");
+        assert!(none.note(0).expect("no document").contains("no foliage document that reads"));
+    }
 
     /// A tap whose press and release come in one pass, which egui forgets the press of, is a stroke of one dab at
     /// its own pressure, where the primary button was last pressed; a press held past its pass starts a stroke and

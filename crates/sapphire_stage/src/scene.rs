@@ -226,6 +226,7 @@ type Characters = Query<
         Option<&'static AmbientPerson>,
         Option<&'static CharacterLevels>,
         Option<&'static GraphDriver>,
+        Has<Breathless>,
     ),
     With<RenderMesh>,
 >;
@@ -349,6 +350,11 @@ pub enum CharacterLods {
     /// or a fight's would be.
     Hero,
 }
+
+/// A character of a kind that never breathes (M6 Y9, `EnemyLookDocument::breathes`): a bell guardian, a
+/// construct. No breath puffs from it in the cold, and it takes no tier's slot of the nearest breathers.
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Breathless;
 
 /// Where the character's light rig finds its head and body, in the character's own space. A
 /// component on a character whose pose moves, which follows its skeleton every frame (M2 N2), and on
@@ -4319,7 +4325,9 @@ impl Scene {
             if let Some((breathing, ..)) = breathing.as_mut() {
                 breathing.begin(packet.time_seconds);
             }
-            for (entity, character, transform, key, figure, near, ambient, levels, graph) in &characters {
+            for (entity, character, transform, key, figure, near, ambient, levels, graph, breathless) in
+                &characters
+            {
                 let figure = figure.copied().unwrap_or(scene_figure);
                 let head = transform.0.transform_point3(character.head);
                 let mut lighting = frame.character_lighting(rigs.rig(character.rig), &camera, head);
@@ -4368,10 +4376,11 @@ impl Scene {
                     None => drive.weather,
                 };
                 // Its breath, from the middle of its head as its figure poses it, unless it has faded out, is
-                // something held (a blade's figure stands at its holder's head) or has fallen in a fight; its
-                // root's speed read on its own clock where a fight keeps one.
+                // something held (a blade's figure stands at its holder's head), has fallen in a fight or is of a
+                // kind that never breathes (M6 Y9); its root's speed read on its own clock where a fight keeps one.
                 let owner = graph.and_then(GraphDriver::owner);
                 if let Some((breathing, ..)) = breathing.as_mut()
+                    && !breathless
                     && opacity > 0.0
                     && !matches!(near, Some(NearFade::With(_)))
                     && !owner.is_some_and(|(_, defeated)| defeated)
@@ -4413,7 +4422,7 @@ impl Scene {
             // query lists them in the same order again, so nothing is gathered.
             if matches!(fade, Fade::Proximity(_)) {
                 let listed = listed..packet.characters.len();
-                for (at, (.., near, _, _, _)) in listed.clone().zip(&characters) {
+                for (at, (.., near, _, _, _, _)) in listed.clone().zip(&characters) {
                     let Some(&NearFade::With(holder)) = near else { continue };
                     let holder = extract::instance_id(holder);
                     let held = packet.characters[listed.clone()].iter().find(|listed| listed.id == holder);
@@ -7631,6 +7640,11 @@ mod tests {
         let blizzard = document.state("blizzard").expect("shipped");
         scene.set_weather_plan(document, Some(WeatherPlan::always(blizzard)));
         assert_eq!(breathing(&mut scene), 2, "the two bodies, and neither blade");
+        // A kind that never breathes (M6 Y9) puffs nothing beside its neighbour, who still does.
+        scene.ecs.world_mut().entity_mut(other).insert(Breathless);
+        assert_eq!(breathing(&mut scene), 1, "the character, and not its breathless neighbour");
+        scene.ecs.world_mut().entity_mut(other).remove::<Breathless>();
+        assert_eq!(breathing(&mut scene), 2);
         scene.set_cold_characters(false);
         assert_eq!(breathing(&mut scene), 0);
     }

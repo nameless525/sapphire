@@ -20,6 +20,8 @@
 //!         look: (
 //!             mesh: "...", graph: "...",
 //!             scale: 1.0, height: 2.0, eyes_below_crown: 0.2, framed_radius: 0.45,
+//!             // Breath in the cold, unless it never breathes: a construct, a bell (M6 Y9). Unwritten, it does.
+//!             breathes: false,
 //!         ),
 //!         // If it has one, its script: a `.luau`'s ID (M3 C2).
 //!         script: "...",
@@ -151,6 +153,20 @@ pub struct EnemyLookDocument {
     pub eyes_below_crown: f32,
     /// How wide a camera frames it, in metres from its middle.
     pub framed_radius: f32,
+    /// It breathes: in the cold its breath puffs from its head (M6 Y7). A construct or a bell doesn't (M6 Y9).
+    /// Unwritten, it does, so every kind written before reads as it did.
+    #[serde(default = "breathes", skip_serializing_if = "breathes_as_default")]
+    pub breathes: bool,
+}
+
+/// What a kind that doesn't say breathes.
+const fn breathes() -> bool {
+    true
+}
+
+/// Whether `breathes` is the default, which is never written.
+const fn breathes_as_default(breathes: &bool) -> bool {
+    *breathes
 }
 
 /// A mesh held at a joint.
@@ -296,6 +312,7 @@ impl EnemyDocument {
                 height: look.height,
                 eyes_below_crown: look.eyes_below_crown,
                 framed_radius: look.framed_radius,
+                breathes: look.breathes,
             },
         })
     }
@@ -470,6 +487,7 @@ pub struct EnemyLook {
     pub height: f32,
     pub eyes_below_crown: f32,
     pub framed_radius: f32,
+    pub breathes: bool,
 }
 
 impl EnemyLook {
@@ -498,8 +516,8 @@ pub struct Enemy {
 }
 
 impl Versioned for Enemy {
-    /// 1: M3 B3.
-    const VERSION: u32 = 1;
+    /// 1: M3 B3. 2: M6 Y9, its look's `breathes`.
+    const VERSION: u32 = 2;
 }
 
 impl Enemy {
@@ -538,6 +556,14 @@ impl ArchivedEnemy {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The cooked layout, pinned (M6 Y9's review): a field more or less in an enemy changes its archive, so it
+    /// fails here first and asks for `Enemy::VERSION`'s bump.
+    #[test]
+    fn the_archived_layout_is_version_2s() {
+        assert_eq!(Enemy::VERSION, 2);
+        assert_eq!(size_of::<ArchivedEnemyLook>(), 80);
+    }
 
     const SLICE: &str = include_str!("../test_content/slice.moves.ron");
     const ENEMY: &str = include_str!("../test_content/slice.enemy.ron");
@@ -578,6 +604,45 @@ mod tests {
         assert_eq!(document().script, None);
         let cooked = |document: &EnemyDocument| document.compile(&moves()).unwrap().to_cooked().unwrap();
         assert_eq!(cooked(&with).as_slice(), cooked(&document()).as_slice());
+    }
+
+    /// A kind breathes unless it says it doesn't (M6 Y9): every shipped kind, which says nothing of it, reads
+    /// and writes back as it did, and one that doesn't breathe cooks so.
+    #[test]
+    fn a_kind_breathes_unless_it_says_it_doesnt() {
+        let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content/combat");
+        // Every shipped kind, found by its extension: code never names a boss's (`bosses_are_content`).
+        let mut kinds = Vec::new();
+        for folder in std::fs::read_dir(&repo).expect("the shipped kinds") {
+            for file in std::fs::read_dir(folder.unwrap().path()).into_iter().flatten() {
+                let path = file.unwrap().path();
+                if path.to_string_lossy().ends_with(".enemy.ron") {
+                    kinds.push(path);
+                }
+            }
+        }
+        kinds.sort();
+        let mut shipped = 0;
+        for path in &kinds {
+            let kind = path.display();
+            let text = std::fs::read_to_string(path).expect("shipped");
+            assert!(!text.contains("breathes"), "{kind}");
+            let document = EnemyDocument::parse(&text).expect("parses");
+            assert!(document.look.breathes, "{kind}");
+            let written = sapphire_serialize::to_ron(&document).expect("writes");
+            assert!(!written.contains("breathes"), "{kind} writes back as it was");
+            assert_eq!(EnemyDocument::parse(&written).expect("reads back"), document);
+            shipped += 1;
+        }
+        assert!(shipped >= 5, "the shipped kinds: {shipped}");
+        assert!(document().compile(&moves()).unwrap().look.breathes);
+        let text = ENEMY.replacen("        look: (", "        look: (\n            breathes: false,", 1);
+        assert_ne!(text, ENEMY);
+        let breathless = EnemyDocument::parse(&text).expect("parses");
+        assert!(!breathless.look.breathes);
+        assert!(sapphire_serialize::to_ron(&breathless).unwrap().contains("breathes: false"));
+        let cooked = breathless.compile(&moves()).unwrap().to_cooked().unwrap();
+        assert!(!Enemy::from_cooked(&cooked).expect("reads").look.breathes, "cooked so");
     }
 
     /// A brain presses intents by name, so a set whose intents moved is pressed as meant, and one without an

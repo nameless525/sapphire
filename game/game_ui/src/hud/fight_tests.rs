@@ -99,6 +99,7 @@ fn arena_stage(shot: ArenaShot) -> (Staged, Figure) {
         figure: Figure { head: Vec3::new(0.0, 2.2, 0.0), ..Figure::MANNEQUIN },
         grip: Some(enemy::Grip { hand: 0, at: blade_in_model }),
         sizes: enemy::Look::warrior().sizes(),
+        breathes: true,
     };
     let mut show = ShownFight::default();
     show.fight.show.spawn_arena(&mut scene, Arena { enemy, held, shot, look, ground });

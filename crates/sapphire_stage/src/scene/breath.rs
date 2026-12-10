@@ -6,7 +6,9 @@
 //!
 //! - **Who breathes:** the characters whose heads stand within [`REACH`] of the camera, the nearest first, at most
 //!   the tier's [`breathers`] (6, 6, 4 and 2 up the tiers from Mobile-Low): spec §3.3's "Particles, world" row
-//!   pays for them, and a crowd past the camera's few nearest goes unseen at a puff's size anyway.
+//!   pays for them, and a crowd past the camera's few nearest goes unseen at a puff's size anyway. A character
+//!   standing as [`Breathless`](super::Breathless) (a kind whose look says it doesn't breathe, M6 Y9) never does,
+//!   and takes no slot.
 //! - **When:** each on a breathing period of its own on the world's clock, its first breath staggered by its
 //!   entity so a party doesn't breathe as one: [`CALM`] seconds a breath at rest, falling toward [`EXERTED`] at
 //!   once when its root has moved faster than [`EXERTING_SPEED`] over the last [`WINDOW`] (read every frame, from

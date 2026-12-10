@@ -86,8 +86,8 @@ use crate::faces::DialogueFaces;
 use crate::party_looks::{self, Drawn, PartyLooks};
 use crate::timeline::{self, TimelineShow};
 use sapphire_stage::scene::{
-    CharacterLevels, DEFAULT_TIME_OF_DAY, Fade, Figure, Footfall, LookDev, NearFade, Scene, ZoneShow,
-    ZoneStanding, ZoneTarget, stream_settings,
+    Breathless, CharacterLevels, DEFAULT_TIME_OF_DAY, Fade, Figure, Footfall, LookDev, NearFade, Scene,
+    ZoneShow, ZoneStanding, ZoneTarget, stream_settings,
 };
 use sapphire_stage::turntable::Turntable;
 use sapphire_stage::{ContentChanges, SceneShow};
@@ -2489,6 +2489,10 @@ fn spawn_warrior(world: &mut World, meshes: EnemyMeshes, held: &enemy::Held, kin
             CharacterLevels(CharacterDetail::ByError),
         ))
         .id();
+    // A kind that never breathes puffs nothing in the cold (M6 Y9).
+    if !held.breathes {
+        world.entity_mut(body).insert(Breathless);
+    }
     let carried = meshes.blade.zip(held.grip).zip(enemy::blade_figure(held));
     let blade = carried.map(|((mesh, grip), figure)| {
         world

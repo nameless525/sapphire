@@ -77,6 +77,8 @@ pub struct Look {
     /// Its capsule, which a body meets, is narrower. Clearing takes everyone to draw a tenth wider, for
     /// arms and blades.
     pub framed_radius: f32,
+    /// It breathes in the cold (M6 Y9): a kind that doesn't stands [`sapphire_stage::scene::Breathless`].
+    pub breathes: bool,
 }
 
 impl Look {
@@ -91,6 +93,7 @@ impl Look {
             crown: look.crown(),
             eyes: look.eyes(),
             framed_radius: look.framed_radius,
+            breathes: look.breathes,
         }
     }
 
@@ -223,6 +226,8 @@ pub struct Held {
     pub grip: Option<Grip>,
     /// How big it draws.
     pub sizes: Sizes,
+    /// Its kind breathes in the cold ([`Look::breathes`], M6 Y9).
+    pub breathes: bool,
 }
 
 /// Where the warrior stands on the stage, at `scale`: the model's space to the world.
@@ -259,7 +264,7 @@ pub(crate) fn held(skin: &Skin, skeleton: &ArchivedSkeleton, look: &Look) -> Res
     let mut palette = vec![Affine3A::IDENTITY; pose.palette_len()];
     pose.write_palette(&mut palette);
     let pose = RenderPose { palette, morph_weights: Vec::new() };
-    Ok(Held { pose, figure, grip, sizes: look.sizes() })
+    Ok(Held { pose, figure, grip, sizes: look.sizes(), breathes: look.breathes })
 }
 
 /// A driver for the warrior on `binding`, over its rest pose: what poses it in a fight

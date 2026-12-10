@@ -336,7 +336,7 @@ pub(super) fn fighting_on(
     let set = ColliderSet::read(&cooked).expect("it reads");
     let sizes = Look::warrior().sizes();
     let grip = Some(enemy::Grip { hand: 2, at: Mat4::IDENTITY });
-    let held = enemy::Held { pose: pose.clone(), figure, grip, sizes };
+    let held = enemy::Held { pose: pose.clone(), figure, grip, sizes, breathes: true };
     scene.spawn_arena(Arena {
         enemy: EnemyMeshes { warrior: MeshHandle::from_raw(4), blade: Some(MeshHandle::from_raw(5)) },
         held,
@@ -887,6 +887,7 @@ pub(super) fn arena_stage(shot: ArenaShot) -> (Staged, Figure) {
         figure: Figure { head: Vec3::new(0.0, 2.2, 0.0), ..Figure::MANNEQUIN },
         grip: Some(enemy::Grip { hand: 0, at: blade_in_model }),
         sizes: Look::warrior().sizes(),
+        breathes: true,
     };
     scene.spawn_arena(Arena { enemy, held, shot, look, ground });
     (scene, figure)
@@ -1258,6 +1259,7 @@ fn the_enemy_stands_beside_the_character_in_a_shape_of_its_own() {
         figure: warrior_figure,
         grip: Some(enemy::Grip { hand: 0, at: Mat4::from_translation(Vec3::new(-0.8, 1.2, 0.0)) }),
         sizes: Look::warrior().sizes(),
+        breathes: true,
     };
     let meshes = EnemyMeshes { warrior: MeshHandle::from_raw(4), blade: Some(MeshHandle::from_raw(5)) };
     scene.spawn_enemy(meshes, held);
@@ -1692,6 +1694,7 @@ fn ward_stage() -> Staged {
         figure: Figure { head: Vec3::new(0.0, 2.2, 0.0), ..Figure::MANNEQUIN },
         grip: Some(enemy::Grip { hand: 0, at: Mat4::from_translation(Vec3::new(0.0, 1.0, 0.0)) }),
         sizes: Look::warrior().sizes(),
+        breathes: true,
     };
     let shot = ArenaShot::Director;
     scene.show.spawn_zone_arena(&mut scene.scene, ZoneArena { enemy, held, shot, ground });
@@ -2270,4 +2273,24 @@ fn a_run_started_over_clears_the_last_runs_prints() {
     let (again, cast) = scenario.start(scenario.config).expect("it starts");
     scene.follow_simulation(&again, &cast);
     assert_eq!(held(&mut scene), 0, "the run started over");
+}
+
+/// A kind's look says whether it breathes (M6 Y9): a warrior of a kind that doesn't stands as `Breathless`, which
+/// the stage's breathers skip, and one of a kind that does stands without it. Its blade fades with the body
+/// (`NearFade::With`) and never breathes either way, so it needs none.
+#[test]
+fn a_kind_that_doesnt_breathe_stands_breathless() {
+    let pose = RenderPose { palette: vec![Affine3A::IDENTITY; 5], morph_weights: vec![0.25, 0.0] };
+    let figure = Figure { head: Vec3::new(0.0, 1.6, 0.0), ..Figure::MANNEQUIN };
+    let sizes = Look::warrior().sizes();
+    let grip = Some(enemy::Grip { hand: 2, at: Mat4::IDENTITY });
+    let meshes = EnemyMeshes { warrior: MeshHandle::from_raw(4), blade: Some(MeshHandle::from_raw(5)) };
+    for breathes in [true, false] {
+        let mut world = World::new();
+        let held = enemy::Held { pose: pose.clone(), figure, grip, sizes, breathes };
+        let warrior = spawn_warrior(&mut world, meshes, &held, 0);
+        assert_eq!(world.get::<Breathless>(warrior.body).is_some(), !breathes, "breathes: {breathes}");
+        let blade = warrior.blade.expect("it holds one");
+        assert!(world.get::<Breathless>(blade).is_none(), "a blade needs none");
+    }
 }

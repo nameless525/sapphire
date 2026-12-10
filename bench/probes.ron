@@ -3327,6 +3327,30 @@
                 ],
                 settles: ["Y9"],
             ),
+            // V16: light shafts through the storm deck's gaps, on `cloud-shadows`' walk by its exact arguments, the
+            // evening's low sun streaming shafts by `shafts-golden-hour`'s look (no shipped day asks for them). The
+            // shafts' mask reads the deck by the tier's cloud shadows, so `--cloud-shadows off` takes V12's term and
+            // V16's mask together: the kill line (V16's) is the two over 1.5x spec §3.3's cloud-shadow row (0.045 ms)
+            // on any tier, read as `gpu frame` on against off, `gpu main` V12's share and `gpu post` V16's (the mask's
+            // deck, a read a mask texel that shows sky). `Q_COUNTS=1` walks read `cloud shafts` (1 a frame whose shafts
+            // streamed through the deck's gaps) and `cloud shaft pipelines` (1 on, 0 off).
+            (
+                name: "cloud-shafts",
+                about: "the nature walk's first half in the storm at evening, shafts through its deck's gaps or not",
+                args: [
+                    "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
+                    "off", "--weather-state", "storm", "--shafts-look", "0.35,0.7,1,0.72,0.45",
+                ],
+                tiers: ["desktop-high", "desktop-low", "mobile-high"],
+                frames: Count(3800),
+                read: [Cpu, Gpu, Counts],
+                variants: [
+                    (name: "on", args: ["--cloud-shadows", "on"]),
+                    (name: "off", args: ["--cloud-shadows", "off"]),
+                ],
+                rows: ["gpu frame", "gpu main", "gpu post", "cloud shafts", "cloud shaft pipelines"],
+                settles: ["V16"],
+            ),
         ],
     ),
 )

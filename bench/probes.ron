@@ -2546,6 +2546,41 @@
                 rows: ["gpu frame", "gpu main", "water grid draws", "water rain ring layers"],
                 settles: ["H6"],
             ),
+            // W10: screen-space reflections (`--ssr on|off`, dev builds; off traces none), traced only on a wet frame,
+            // so on the district's wet night lap as `ripples` walks it (B4's tour with the hub mounted, the tool's rain)
+            // but with the district's probes, which the trace falls back to, and on `nature-walk` by its exact
+            // arguments, whose plan rains on the lake and the river's puddles. The two desktops: the phones trace none. The kill line (W10's row): over 0.6 ms on
+            // Desktop-High, read on `gpu ssr` (the trace) and on `gpu main` against `off` (the reads), the district
+            // judged by `fight-ships`' factor and the walk by `nature-walk`'s (B10's report). `Q_COUNTS=1` walks
+            // read `ssr pixels` (pixels traced a frame) and `ssr frames` (frames that traced).
+            (
+                name: "ssr",
+                about: "the district's wet night lap in the tool's rain, its puddles tracing screen-space reflections or not",
+                args: [
+                    "--zone", "district", "--zone-walk", "tour", "--time-of-day", "23", "--mount", "zone_proving_hub",
+                    "--no-hot-reload", "--live-link", "off", "--weather", "0.8,0.4", "--weather-state", "rain",
+                ],
+                tiers: ["desktop-high", "desktop-low"],
+                frames: Count(3800),
+                read: [Cpu, Gpu, Counts],
+                variants: [(name: "on", args: []), (name: "off", args: ["--ssr", "off"])],
+                rows: ["gpu frame", "gpu ssr", "gpu main"],
+                settles: ["W10"],
+            ),
+            (
+                name: "ssr-lake",
+                about: "the nature walk at dusk in the plan's rain past the lake, tracing screen-space reflections or not",
+                args: [
+                    "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
+                    "off",
+                ],
+                tiers: ["desktop-high", "desktop-low"],
+                frames: Count(3800),
+                read: [Cpu, Gpu, Counts],
+                variants: [(name: "on", args: []), (name: "off", args: ["--ssr", "off"])],
+                rows: ["gpu frame", "gpu ssr", "gpu main"],
+                settles: ["W10"],
+            ),
         ],
     ),
 )

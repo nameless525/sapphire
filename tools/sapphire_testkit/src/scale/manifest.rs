@@ -1335,12 +1335,13 @@ mod tests {
         }
         // Every probe in the district but the fight that ships and the tour at midday (J6b's, by J6's walks) pins the
         // probe grid and the reflection probes off, and M6 E3's and E4's, which price the grid's lookup and the
-        // reflection probes' show and so read them as B4's `-probes` units' `both` arm does.
+        // reflection probes' show and so read them as B4's `-probes` units' `both` arm does, and M6 W10's `ssr`, whose
+        // trace falls back to the reflection probes, so prices it against them (B4's district with probes).
         let day = &batch.run("tour-day").unwrap().args;
         for run in probes.runs.iter().filter(|run| run.args != *day) {
             let zone = run.args.windows(2).any(|pair| pair[0] == "--zone" && pair[1].starts_with("district"));
             let fight = run.args.iter().any(|arg| arg.ends_with("/district-encounter.sreplay"));
-            let reads_the_probes = run.settles == ["E3"] || run.settles == ["E4"];
+            let reads_the_probes = run.settles == ["E3"] || run.settles == ["E4"] || run.settles == ["W10"];
             if (zone || fight) && !reads_the_probes {
                 let pinned = |flag: &str| run.args.iter().any(|arg| arg == flag);
                 assert!(pinned("--no-probe-grid") && pinned("--no-reflection-probes"), "{}", run.name);

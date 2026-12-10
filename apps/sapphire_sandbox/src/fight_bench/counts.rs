@@ -376,6 +376,10 @@ pub(crate) struct Counted {
     pub wet_ring_layers: u32,
     pub wet_streaks: u32,
     pub wet_shelter: u32,
+    /// Screen-space reflections (M6 W10, `RenderStats::screen_reflections`): whether the frame traced (a wet frame on
+    /// a desktop tier) and the pixels its pass ran over, 0 on a frame that didn't.
+    pub ssr_frames: u32,
+    pub ssr_pixels: u64,
     /// The sea's grid's draws and the vertices they stand (M6 H1b).
     pub water_grid_draws: u32,
     pub water_grid_vertices: u64,
@@ -674,6 +678,8 @@ impl Counted {
             stamps_drawn: render.vfx.stamps,
             stamp_atlas_bytes: render.vfx.stamp_atlas_bytes,
             decals_drawn: render.vfx.decals,
+            ssr_frames: u32::from(render.screen_reflections.ran),
+            ssr_pixels: render.screen_reflections.pixels,
             wet_characters: render.wet_characters,
             sky_optics: [render.sky.rainbow, render.sky.halo, render.sky.aurora, render.sky.moon_phase]
                 .into_iter()
@@ -924,7 +930,7 @@ const GROUPS: [&str; 24] = [
 /// M6 H3b, its ice M6 V6, rain on it M6 H6), the foliage field's (M6 G2a) with the zone's cells on their way to it
 /// (M6 G2b), its trees' casters (M6 G3) and its grass ring (M6 W15a), a zone's terrain's (M6 W13a), the fog's volumes
 /// (M6 V2), eye adaptation's (M6 V4) and the footprints (M6 V7).
-pub(crate) static COUNT_ROWS: [CountRow; 345] = [
+pub(crate) static COUNT_ROWS: [CountRow; 347] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -1246,6 +1252,10 @@ pub(crate) static COUNT_ROWS: [CountRow; 345] = [
     row(EFFECTS, "stamps drawn", |c| u64::from(c.stamps_drawn)),
     row(EFFECTS, "stamp atlas bytes", |c| c.stamp_atlas_bytes),
     row(EFFECTS, "decals drawn", |c| u64::from(c.decals_drawn)),
+    // Screen-space reflections (M6 W10): whether the frame traced and the pixels its pass ran over, which the `ssr`
+    // probes read.
+    row(EFFECTS, "ssr frames", |c| u64::from(c.ssr_frames)),
+    row(EFFECTS, "ssr pixels", |c| c.ssr_pixels),
     // The weather on the characters (M6 W9): those drawn wet, dusted or by a waterline, which the `wet-characters`
     // probe's `rain-on` arm, `--weather-state rain` runs and the `ci` benchmark's four nature walks count (their plan
     // rains on the walk's character).

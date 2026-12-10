@@ -147,6 +147,9 @@ struct GpuTimes {
     /// Light beams' own pass after the resolve (M6 V10, `beams::PASS`): none on a frame that drew none, or drew
     /// them in the main pass (the phones'), where `main` holds them.
     beams: Option<Duration>,
+    /// Screen-space reflections' trace (M6 W10, `screen_reflections::PASS`): none on a frame that traced none (a dry
+    /// one, or a phone's, which never does).
+    ssr: Option<Duration>,
     ui: Option<Duration>,
     /// Eye adaptation's pass (M6 V4, `post::ADAPTATION_PASS`): none on a tier without it (Mobile-Low).
     adaptation: Option<Duration>,
@@ -204,6 +207,7 @@ impl GpuTimes {
             ui: sum(&[UI_PASS]),
             precipitation: sum(&[sapphire_render::precipitation::PASS]),
             beams: sum(&[sapphire_render::beams::PASS]),
+            ssr: sum(&[sapphire_render::screen_reflections::PASS]),
             // None on a frame at scale 1 or without the edge upscaler, which runs no such pass.
             upscale: sum(&[post::UPSCALE_EDGE_PASS]),
             adaptation: sum(&[post::ADAPTATION_PASS]),
@@ -371,7 +375,7 @@ const fn low(desktop: u32, mobile: u32) -> [Option<u32>; 4] {
 const UNBUDGETED: [Option<u32>; 4] = [None; 4];
 
 /// What's logged, in the order of spec §3: the whole, §3.2's rows, what §3.2 has no row for, §3.3's.
-const ROWS: [Row; 54] = [
+const ROWS: [Row; 55] = [
     cpu_row("cpu frame", |t| Some(t.cpu), [Some(8_000), Some(12_000), Some(12_000), Some(22_000)]),
     cpu_row("game side", |t| Some(t.cpu.saturating_sub(t.laps.prepare + t.laps.record)), low(6_000, 13_600)),
     cpu_row("simulation", |t| Some(t.laps.simulation), low(1_000, 3_000)),
@@ -480,6 +484,9 @@ const ROWS: [Row; 54] = [
     // 0.03 ms, shown and judged on nothing, as a proposal is. On the phones they draw in the main pass, inside
     // `gpu main`, so their row reads nothing there.
     gpu_row("gpu beams", |t| t.gpu.beams, UNBUDGETED).proposing_all([50, 50, 40, 30]),
+    // Screen-space reflections' trace on a wet frame (M6 W10): §3.3's proposed row, 0.6 and 0.4 ms on the desktops
+    // (W10's kill line is Desktop-High's 0.6), shown and judged on nothing, as a proposal is. The phones trace none.
+    Row { proposed: [Some(600), Some(400), None, None], ..gpu_row("gpu ssr", |t| t.gpu.ssr, UNBUDGETED) },
     // Skinning and morphs, the whole cast's compute (§3.3's new row, M5 B4): a proposal on every tier, as the spec
     // says, so shown and judged on nothing (the orchestrator's ruling, M5 Z2): 0.4, 0.5, 0.6 and 1.0 ms.
     gpu_row("gpu skinning", |t| t.gpu.skinning, UNBUDGETED).proposing_all([400, 500, 600, 1_000]),
@@ -1790,6 +1797,7 @@ mod tests {
                                 || arg == "--shore-waves"
                                 || arg == "--ice"
                                 || arg == "--water-refraction"
+                                || arg == "--ssr"
                                 || arg == "--foliage-field"
                                 || arg == "--terrain"
                                 || arg == "--terrain-broad"

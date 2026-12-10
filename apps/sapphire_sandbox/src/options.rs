@@ -145,6 +145,7 @@ Measuring the character pixel (dev builds; never a shipping look):
   --cloud-shadows on|off         The storm deck's shadow on the world, or none (the tier's)
   --water-refraction on|off      The bed bent through the water from a half-sized copy, or not (the tier's)
   --rain-on-water on|off         Rain's rings and the storm's whitecaps on water, or neither (the tier's: on)
+  --ssr on|off                   Screen-space reflections, or none (the desktop tiers': on)
 
 The texture streamer's CPU (dev builds; M6 J4):
   --streamer-walk all|skip       Walk every texture a frame, or skip the idle ones (skip)
@@ -939,6 +940,10 @@ pub(crate) struct Options {
     /// (M6 H6, `WaterSettings::rain_rings` at 0 and `whitecaps` off), the arm the `rain-on-water` probe prices the
     /// tier's two override constants against; `on` is the tier's, the default.
     pub rain_on_water_off: bool,
+    /// `--ssr on|off` (`dev` builds): `off` traces no screen-space reflections (M6 W10,
+    /// `RenderSettings::screen_reflections` off), the arm the `ssr` probe prices the desktop tiers' trace against;
+    /// `on` is the tier's, the default, and gives a tier without them none.
+    pub ssr_off: bool,
     /// `--effects-heavy on|off` (`dev` builds, with `--cues`): `on` lays the combat library's heaviest effects on
     /// every fighter each step until three quarters of any of combat's caps is taken (M6 N10,
     /// `FightShow::set_heavy_effects`), a stated dev load, so the fight's effects, particles and events stand near
@@ -1642,6 +1647,11 @@ impl Options {
                 rain_rings: if self.rain_on_water_off { 0 } else { tier.water.rain_rings },
                 whitecaps: tier.water.whitecaps && !self.rain_on_water_off,
                 ..tier.water
+            },
+            screen_reflections: if self.ssr_off {
+                sapphire_render::ScreenReflections::Off
+            } else {
+                tier.screen_reflections
             },
             shadows: tier.shadows.map(|shadows| ShadowSettings {
                 others: if self.own_shadows_only { 0 } else { shadows.others },
@@ -2990,6 +3000,19 @@ impl Options {
                         ));
                     }
                     options.water_refraction_off = match value(name)?.as_str() {
+                        "on" => false,
+                        "off" => true,
+                        other => return Err(format!("{name} expects on or off, got {other:?}")),
+                    };
+                }
+                "--ssr" => {
+                    if cfg!(not(feature = "dev")) {
+                        return Err(format!(
+                            "{name} prices screen-space reflections against none, which only `dev` builds measure \
+                             (`--features dev`)"
+                        ));
+                    }
+                    options.ssr_off = match value(name)?.as_str() {
                         "on" => false,
                         "off" => true,
                         other => return Err(format!("{name} expects on or off, got {other:?}")),
@@ -6896,20 +6919,19 @@ mod tests {
         );
     }
 
-    /// M6 B6: each `--measure-*` flag (and P2's `--hull-shadow`, P3's `--character-cleanups`, F6's
-    /// `--resolve-outputs`, F4's `--character-prepass`, E1's `--effects-view-test`, P7's `--half-precision`, W17a's
-    /// `--temporal-upscaler`, W17b's `--upscaler metal-fx`, E3's `--probe-cell-classes` and `--measure-probe-paths`,
-    /// J6b's `--draw-list`, G2a's `--foliage-field`, W13a's `--terrain`, W13c's `--terrain-broad`, E4's
-    /// `--probe-show`, G3's `--tree-proxies`, W15a's `--grass`, G2d's `--field-spot-casters`, W16's
-    /// `--tree-impostors`, G2c's `--field-crossfade`, J7b's `--far-proxies`, N4b's `--effect-sheets`, N5's
-    /// `--effect-terms`, N8b's `--stateless`, V2's `--fog-volumes`, W7's `--ripples`, N10's `--effects-heavy`, N6's
-    /// `--vfx-ribbons`, H3b's `--river-flow`, V3's `--darkness`, V10's `--beams`, V9's `--ambience`, Y5's
-    /// `--far-sheets`, V6's `--ice`, V12's `--cloud-shadows`, W4's `--water-refraction` and H6's `--rain-on-water`)
-    /// sets its one switch in a dev build, the default is the shipping pixel, and a build without `dev` refuses them
-    /// all.
+    /// M6 B6: each `--measure-*` flag (and P2's `--hull-shadow`, P3's `--character-cleanups`, F6's `--resolve-outputs`,
+    /// F4's `--character-prepass`, E1's `--effects-view-test`, P7's `--half-precision`, W17a's `--temporal-upscaler`,
+    /// W17b's `--upscaler metal-fx`, E3's `--probe-cell-classes` and `--measure-probe-paths`, J6b's `--draw-list`,
+    /// G2a's `--foliage-field`, W13a's `--terrain`, W13c's `--terrain-broad`, E4's `--probe-show`, G3's
+    /// `--tree-proxies`, W15a's `--grass`, G2d's `--field-spot-casters`, W16's `--tree-impostors`, G2c's
+    /// `--field-crossfade`, J7b's `--far-proxies`, N4b's `--effect-sheets`, N5's `--effect-terms`, N8b's `--stateless`,
+    /// V2's `--fog-volumes`, W7's `--ripples`, N10's `--effects-heavy`, N6's `--vfx-ribbons`, H3b's `--river-flow`,
+    /// V3's `--darkness`, V10's `--beams`, V9's `--ambience`, Y5's `--far-sheets`, V6's `--ice`, V12's
+    /// `--cloud-shadows`, W4's `--water-refraction`, H6's `--rain-on-water` and W10's `--ssr`) sets its one switch in a
+    /// dev build, the default is the shipping pixel, and a build without `dev` refuses them all.
     #[test]
     fn each_measure_flag_sets_its_one_switch_in_dev_builds_alone() {
-        let flags: [&[&str]; 51] = [
+        let flags: [&[&str]; 52] = [
             &["--measure-no-rim"],
             &["--measure-no-local-lights"],
             &["--measure-light-cap", "8"],
@@ -6971,6 +6993,7 @@ mod tests {
             &["--vfx-mesh-particles", "on", "--capture", "x.png", "--replay", "a.sreplay", "--cues"],
             &["--water-refraction", "off"],
             &["--rain-on-water", "off"],
+            &["--ssr", "off"],
         ];
         let (plain, _) = parse(&[]).expect("no flags");
         assert!(
@@ -7015,6 +7038,7 @@ mod tests {
                 && !plain.vfx_mesh_particles
                 && !plain.water_refraction_off
                 && !plain.rain_on_water_off
+                && !plain.ssr_off
         );
         assert!(
             plain.render_settings_quietly(RenderSettings::default()).probe_cell_classes,
@@ -7069,7 +7093,8 @@ mod tests {
                 + usize::from(options.cloud_shadows.is_some())
                 + usize::from(options.vfx_mesh_particles)
                 + usize::from(options.water_refraction_off)
-                + usize::from(options.rain_on_water_off);
+                + usize::from(options.rain_on_water_off)
+                + usize::from(options.ssr_off);
             // The terms are laid on the sheets' map, which their flag needs.
             assert_eq!(on, 1 + usize::from(options.effect_terms), "{flag:?} sets one thing");
         }

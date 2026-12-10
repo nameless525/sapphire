@@ -66,6 +66,8 @@ struct Held {
     field_impostor: bool,
     /// Whether foliage reads grass's interaction buffer (M6 W15b): the next tier's reads it as that tier does.
     trail: bool,
+    /// Whether deep snow's press is made (M6 V8a): the next tier's refill is built where that tier has a press.
+    press: bool,
 }
 
 /// A renderer for another tier, building on the warm-up's threads ([`Renderer::build_tier`]).
@@ -213,6 +215,7 @@ impl Renderer {
             field: self.field.built_formats(&self.pipelines),
             field_impostor: self.field.impostor_built(),
             trail: self.trail_wanted,
+            press: self.press_wanted,
         }
     }
 
@@ -333,6 +336,9 @@ fn build(
     }
     if held.beams {
         next.make_beams();
+    }
+    if held.press {
+        next.make_press();
     }
     next.water.build(&next.shaders, on, held.water);
     if held.terrain {

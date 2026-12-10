@@ -159,10 +159,12 @@ pub enum ShaderFile {
     VfxStateless,
     /// Screen-space reflections' march (M6 W10).
     ScreenReflections,
+    /// Deep snow's press's refill (M6 V8a), which stands alone.
+    SnowPress,
 }
 
 impl ShaderFile {
-    pub const ALL: [Self; 52] = [
+    pub const ALL: [Self; 53] = [
         Self::Frame,
         Self::Materials,
         Self::Lights,
@@ -215,6 +217,7 @@ impl ShaderFile {
         Self::TerrainDraw,
         Self::VfxStateless,
         Self::ScreenReflections,
+        Self::SnowPress,
     ];
 
     /// Its name in the renderer's shader directory, which errors name it by too.
@@ -272,6 +275,7 @@ impl ShaderFile {
             Self::TerrainDraw => "terrain_draw.wgsl",
             Self::VfxStateless => "vfx_stateless.wgsl",
             Self::ScreenReflections => "screen_reflections.wgsl",
+            Self::SnowPress => "snow_press.wgsl",
         }
     }
 
@@ -335,6 +339,7 @@ impl ShaderFile {
             Self::TerrainDraw => include_str!("../shaders/terrain_draw.wgsl"),
             Self::VfxStateless => include_str!("../shaders/vfx_stateless.wgsl"),
             Self::ScreenReflections => include_str!("../shaders/screen_reflections.wgsl"),
+            Self::SnowPress => include_str!("../shaders/snow_press.wgsl"),
         }
     }
 
@@ -395,10 +400,12 @@ pub(crate) enum Program {
     VfxStateless,
     /// Screen-space reflections' march (M6 W10), built only on a renderer that traces them.
     ScreenReflections,
+    /// Deep snow's press's refill (M6 V8a), built only where a load declares a cover.
+    SnowPress,
 }
 
 impl Program {
-    pub(crate) const ALL: [Self; 27] = [
+    pub(crate) const ALL: [Self; 28] = [
         Self::Sky,
         Self::AnimeCharacter,
         Self::Environment,
@@ -426,6 +433,7 @@ impl Program {
         Self::Terrain,
         Self::VfxStateless,
         Self::ScreenReflections,
+        Self::SnowPress,
     ];
 
     /// Its files, in order.
@@ -521,6 +529,7 @@ impl Program {
             ],
             Self::VfxStateless => &[F::Frame, F::Materials, F::Vfx, F::ProceduralParticles, F::VfxStateless],
             Self::ScreenReflections => &[F::Frame, F::Materials, F::ScreenReflections],
+            Self::SnowPress => &[F::SnowPress],
         }
     }
 
@@ -608,6 +617,7 @@ impl Program {
             Self::Terrain => "terrain",
             Self::VfxStateless => "vfx stateless",
             Self::ScreenReflections => "screen reflections",
+            Self::SnowPress => "snow press",
         }
     }
 
@@ -1120,7 +1130,7 @@ mod tests {
     use crate::vfx::{GpuVfxRibbonPoint, GpuVfxSprite, GpuVfxUniforms};
     use crate::wind::{WindBuffer, WindSettings};
 
-    const PASSES: [(Program, &[&str]); 27] = [
+    const PASSES: [(Program, &[&str]); 28] = [
         (Program::Sky, &["vs_sky", "fs_sky"]),
         (
             Program::AnimeCharacter,
@@ -1263,6 +1273,7 @@ mod tests {
         ),
         (Program::VfxStateless, &["vs_vfx_stateless", "fs_vfx", "fs_vfx_sheet"]),
         (Program::ScreenReflections, &["cs_screen_reflections"]),
+        (Program::SnowPress, &["vs_snow_press", "fs_snow_press"]),
     ];
 
     /// Every mesh pass's vertex entry point and the pipeline layout it is built with.
@@ -1984,6 +1995,8 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
                 "ScreenReflectionUniforms",
                 size_of::<crate::screen_reflections::ScreenReflectionUniforms>(),
             ),
+            (Program::SnowPress, "PressBody", size_of::<crate::grass_trail::TrailBody>()),
+            (Program::SnowPress, "SnowPressUniforms", size_of::<crate::snow_press::PressUniforms>()),
         ];
         let mut layouts = std::collections::HashMap::new();
         for (program, name, rust_size) in expected {

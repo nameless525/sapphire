@@ -69,16 +69,14 @@
 //! ([`FieldKind::ring_grass`](crate::FieldKind)). The renderer keeps the read from then on: kinds without grass
 //! never turn it off, so nothing is built again within a load.
 //!
-//! # For V8a
+//! # Deep snow's press
 //!
-//! Deep snow's press (V8a) is a channel of this buffer: an `R16Unorm` square over the same extent about the same
-//! eye, allocated by V8a on the tiers that have it (spec §3.4: 512² on the desktops, 256² on Mobile-High, none on
-//! Mobile-Low), addressed by this module's [`origin`], [`cell_of`] and [`brought_in`] at its own texels, and
-//! written from the same frame's bodies ([`TrailUniforms::bodies`], already nearest first and with their speeds).
-//! Its refill is this pass's: a second colour target of the refill draw where its texels match the trail's, or a
-//! second draw in the same `grass trail` pass where they don't (512² against 256²), with its own relax (snowfall
-//! fills it back). Terrain and the field read it beside the trail; its bindings follow the trail's in the field's
-//! group 2 (bindings 6 to 8 are the trail's).
+//! A channel of this buffer (M6 V8a, the [`snow_press`](crate::snow_press) module): an `R16Unorm` square over the
+//! same extent about the same eye, made where a load declares a cover (512² on the desktops, 256² on Mobile-High,
+//! none on Mobile-Low), addressed by this module's [`origin`], [`cell_of`] and [`brought_in`] at its own texels,
+//! and written from the same frame's bodies, as [`TrailFrames`] reads them. Its refill is a second draw in this
+//! pass, after the trail's, with its own fill (snowfall fills it back); its bindings follow the trail's in the
+//! field's group 2 (the press at 9, its uniforms at 10).
 //!
 //! # Counters (R9)
 //!
@@ -93,6 +91,7 @@ use sapphire_rhi::wgpu;
 use serde::{Deserialize, Serialize};
 
 use crate::CharacterBody;
+use crate::snow_press::{PressBindings, PressInputs, SnowPress, SnowPressStats};
 
 /// The foliage shader's constant: 0 off, 1 the buffer, 2 the nearest bodies alone ([`TrailRead`]).
 pub(crate) const TRAIL_CONSTANT: &str = "FOLIAGE_TRAIL";
@@ -230,6 +229,8 @@ pub struct GrassTrailStats {
     pub bytes: u64,
     /// Pipelines built: the refill's.
     pub pipelines: u32,
+    /// Deep snow's press, this buffer's channel (M6 V8a).
+    pub press: SnowPressStats,
 }
 
 /// The buffer's first cell, in texels of the ground's grid, for an eye at `eye`: the eye's cell less half the
@@ -358,6 +359,8 @@ pub struct TrailFrame {
     pub uniforms: TrailUniforms,
     /// Texels the move brought in (every texel on a first frame).
     pub brought_in: u32,
+    /// The time of the last frame that ran, which this one relaxes from: none on a first frame.
+    pub then: Option<f64>,
 }
 
 impl TrailFrames {
@@ -480,7 +483,7 @@ impl TrailFrames {
         made.time = Some(time);
         made.origin = Some(now);
         self.pending = true;
-        TrailFrame { uniforms, brought_in }
+        TrailFrame { uniforms, brought_in, then: last_time.filter(|_| !first) }
     }
 
     /// The last frame made never ran: the next carries on from the one before it.
@@ -527,6 +530,8 @@ pub(crate) struct GrassTrail {
     frame: TrailUniforms,
     draws: bool,
     stats: GrassTrailStats,
+    /// Deep snow's press (M6 V8a), drawn in the same pass.
+    press: SnowPress,
 }
 
 impl std::fmt::Debug for GrassTrail {
@@ -547,10 +552,12 @@ pub(crate) fn refill_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
 }
 
 /// Foliage's group 2 entries for the trail (vertex stages), the field's and foliage's scene group alike: the
-/// trail (6), the uniforms (7), last frame's copy (8).
-pub(crate) fn group_entries() -> [wgpu::BindGroupLayoutEntry; 3] {
+/// trail (6), the uniforms (7), last frame's copy (8); then deep snow's press (M6 V8a,
+/// [`snow_press::group_entries`](crate::snow_press::group_entries)): the press (9) and its uniforms (10).
+pub(crate) fn group_entries() -> [wgpu::BindGroupLayoutEntry; 5] {
     let vertex = wgpu::ShaderStages::VERTEX;
-    [texture_entry(6, vertex), uniform_entry(vertex), texture_entry(8, vertex)]
+    let [press, press_uniforms] = crate::snow_press::group_entries();
+    [texture_entry(6, vertex), uniform_entry(vertex), texture_entry(8, vertex), press, press_uniforms]
 }
 
 fn uniform_entry(visibility: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
@@ -579,16 +586,41 @@ fn texture_entry(binding: u32, visibility: wgpu::ShaderStages) -> wgpu::BindGrou
     }
 }
 
-/// What the field's group binds of the trail.
+/// What the field's group binds of the trail, and of the press after it (M6 V8a).
 pub(crate) struct TrailBindings<'a> {
     pub current: &'a wgpu::TextureView,
     pub uniforms: &'a wgpu::Buffer,
     pub previous: &'a wgpu::TextureView,
+    pub press: PressBindings<'a>,
+    /// Turned when the trail's or the press's textures are made again.
     pub generation: u64,
 }
 
+impl TrailBindings<'_> {
+    /// Group 2's entries for the trail (6 to 8) and the press (9 and 10).
+    pub(crate) fn entries(&self) -> [wgpu::BindGroupEntry<'_>; 5] {
+        let texture = |binding, view| wgpu::BindGroupEntry {
+            binding,
+            resource: wgpu::BindingResource::TextureView(view),
+        };
+        [
+            texture(6, self.current),
+            wgpu::BindGroupEntry { binding: 7, resource: self.uniforms.as_entire_binding() },
+            texture(8, self.previous),
+            texture(9, self.press.current),
+            wgpu::BindGroupEntry { binding: 10, resource: self.press.uniforms.as_entire_binding() },
+        ]
+    }
+}
+
 impl GrassTrail {
-    pub(crate) fn new(device: &wgpu::Device, queue: &wgpu::Queue, layout: &wgpu::BindGroupLayout) -> Self {
+    /// `press_renders`: whether the device renders deep snow's press's format as a target ([`SnowPress::new`]).
+    pub(crate) fn new(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        layout: &wgpu::BindGroupLayout,
+        press_renders: bool,
+    ) -> Self {
         let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("grass trail"),
             size: size_of::<TrailUniforms>() as u64,
@@ -615,6 +647,7 @@ impl GrassTrail {
             frame: TrailUniforms::default(),
             draws: false,
             stats: GrassTrailStats::default(),
+            press: SnowPress::new(device, queue, press_renders),
         }
     }
 
@@ -624,8 +657,32 @@ impl GrassTrail {
             current: &self.current_view,
             uniforms: &self.uniforms,
             previous: &self.previous_view,
-            generation: self.generation,
+            press: self.press.bindings(),
+            // Both only turn, so their sum turns whenever either does.
+            generation: self.generation + self.press.generation(),
         }
+    }
+
+    /// Deep snow's press (M6 V8a).
+    pub(crate) fn press(&self) -> &SnowPress {
+        &self.press
+    }
+
+    pub(crate) fn press_mut(&mut self) -> &mut SnowPress {
+        &mut self.press
+    }
+
+    /// The press's frame (M6 V8a), after the trail's ([`Self::prepare`]), from the same frame's eye and bodies.
+    pub(crate) fn prepare_press<'b>(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        inputs: &PressInputs,
+        eye: Option<Vec3>,
+        bodies: impl IntoIterator<Item = &'b CharacterBody>,
+    ) {
+        self.press.prepare(device, queue, inputs, eye, bodies);
+        self.stats.press = self.press.stats();
     }
 
     /// Whether the refill's pipeline is built.
@@ -691,6 +748,7 @@ impl GrassTrail {
             texels_brought_in: if buffer { frame.brought_in } else { 0 },
             bytes: self.settings.bytes(),
             pipelines: u32::from(self.pipeline.is_some()),
+            press: self.press.stats(),
         };
     }
 
@@ -698,6 +756,7 @@ impl GrassTrail {
     /// carries on from the buffer as the last one that ran left it.
     pub(crate) fn frame_lost(&mut self) {
         self.frames.frame_lost();
+        self.press.frame_lost();
     }
 
     /// Starts over at a zone's load (its field's kinds set or cleared): the next frame clears the buffer and reads
@@ -708,7 +767,11 @@ impl GrassTrail {
     }
 
     fn stats_bytes(&self) -> GrassTrailStats {
-        GrassTrailStats { bytes: self.settings.bytes(), ..GrassTrailStats::default() }
+        GrassTrailStats {
+            bytes: self.settings.bytes(),
+            press: self.press.stats(),
+            ..GrassTrailStats::default()
+        }
     }
 
     /// Makes the textures for [`Self::settings`]: the buffer's two, or the stand-ins, every texel at rest, so a
@@ -734,13 +797,34 @@ impl GrassTrail {
         self.generation += 1;
     }
 
-    /// Whether this frame draws the buffer ([`Self::record`]).
+    /// Whether this frame draws the buffer or the press ([`Self::record`]).
     pub(crate) fn draws(&self) -> bool {
-        self.draws
+        self.draws || self.press.draws()
     }
 
-    /// The frame's pass: last frame's buffer copied aside, then the refill over the buffer.
+    /// The frame's pass: the trail's (last frame's buffer copied aside, then the refill over the buffer), then the
+    /// press's (M6 V8a). Where both draw, the two are timed as one, the start's timestamp on the first and the
+    /// end's on the second.
     pub(crate) fn record(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        labels: bool,
+        timestamps: Option<wgpu::RenderPassTimestampWrites<'_>>,
+    ) {
+        let (trail, press) = match timestamps {
+            Some(writes) if self.draws && self.press.draws() => {
+                let end =
+                    wgpu::RenderPassTimestampWrites { beginning_of_pass_write_index: None, ..writes.clone() };
+                (Some(wgpu::RenderPassTimestampWrites { end_of_pass_write_index: None, ..writes }), Some(end))
+            }
+            Some(writes) if self.draws => (Some(writes), None),
+            writes => (None, writes),
+        };
+        self.record_trail(encoder, labels, trail);
+        self.press.record(encoder, labels, press);
+    }
+
+    fn record_trail(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         labels: bool,

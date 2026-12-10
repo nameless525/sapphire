@@ -133,8 +133,8 @@ use crate::{
     InsetSettings, LOG_TARGET, LevelSettings, LevelsMode, LightPath, MAX_BLOOM_LEVELS, MAX_LIGHTS,
     MIN_RENDER_SCALE, MainDepth, Msaa, PostEffectSettings, PostVariants, PrecipitationSettings,
     RainSurfaceSettings, ReflectionSettings, RenderSettings, ResolveOutputs, ScreenReflections,
-    ShadowSettings, SkySettings, TemporalUpscaler, Upscaler, UpscalerFallback, WaterSettings, WindSettings,
-    renderer::HALF_UPSCALE_NEEDS_EDGE, scaled_size, terrain::TerrainSettings,
+    ShadowSettings, SkySettings, SnowPressSettings, TemporalUpscaler, Upscaler, UpscalerFallback,
+    WaterSettings, WindSettings, renderer::HALF_UPSCALE_NEEDS_EDGE, scaled_size, terrain::TerrainSettings,
 };
 pub use dynamic::{
     DynamicResolution, DynamicResolutionStats, FrameTiming, Pressure, ResolutionBudget, ResolutionSignal,
@@ -332,6 +332,10 @@ pub struct QualityTier {
     /// desktops'.
     #[serde(default)]
     pub grass_trail: GrassTrailSettings,
+    /// Deep snow's press in that buffer (M6 V8a, [`RenderSettings::snow_press`]). A table without it gets the
+    /// desktops'.
+    #[serde(default)]
+    pub snow_press: SnowPressSettings,
     /// How terrain draws (M6 W13a, [`RenderSettings::terrain`]). A table without it gets the desktop tiers'.
     #[serde(default)]
     pub terrain: TerrainSettings,
@@ -667,6 +671,7 @@ impl QualityTier {
             water: self.water,
             foliage_field: self.foliage_field,
             grass_trail: self.grass_trail,
+            snow_press: self.snow_press,
             terrain: self.terrain,
             fog_volumes: self.fog_volumes,
             rain_surfaces: self.rain_surfaces,
@@ -814,6 +819,9 @@ impl QualityTier {
             return invalid(field, problem);
         }
         if let Err((field, problem)) = self.grass_trail.validate() {
+            return invalid(field, problem);
+        }
+        if let Err((field, problem)) = self.snow_press.validate() {
             return invalid(field, problem);
         }
         if let Err((field, problem)) = self.terrain.validate() {
@@ -2335,6 +2343,16 @@ mod tests {
         ] {
             let trail = table.get(id).render_settings().grass_trail;
             assert_eq!((trail.texels, trail.extent, trail.near_bodies), (texels, 32, near), "{id}");
+        }
+        // Deep snow's press in it (M6 V8a, spec §3.4): 512 texels on the desktops, 256 on Mobile-High, none on
+        // Mobile-Low.
+        for (id, texels) in [
+            (TierId::DesktopHigh, 512),
+            (TierId::DesktopLow, 512),
+            (TierId::MobileHigh, 256),
+            (TierId::MobileLow, 0),
+        ] {
+            assert_eq!(table.get(id).render_settings().snow_press.texels, texels, "{id}");
         }
         // Light beams (M6 V10): 8, 8, 4 and 2 a frame; the moon's shafts wherever there are shafts.
         for (id, cap) in [

@@ -1375,7 +1375,8 @@ fn scene_entries(family: MaterialFamily) -> Vec<wgpu::BindGroupLayoutEntry> {
         MaterialFamily::Foliage => {
             let uniform = wgpu::BufferBindingType::Uniform;
             entries.push(buffer_entry(FOLIAGE_WIND_BINDING, S::VERTEX, uniform, size_of::<WindBuffer>()));
-            // Grass's interaction buffer (M6 W15b), as the field's group binds it.
+            // Grass's interaction buffer (M6 W15b) and deep snow's press in it (M6 V8a), as the field's group
+            // binds them.
             entries.extend(crate::grass_trail::group_entries());
         }
         _ => {}
@@ -2546,7 +2547,8 @@ impl MeshModules {
             | Program::Water
             | Program::Terrain
             | Program::VfxStateless
-            | Program::ScreenReflections => unreachable!("not a mesh program"),
+            | Program::ScreenReflections
+            | Program::SnowPress => unreachable!("not a mesh program"),
         }
     }
 
@@ -5300,8 +5302,9 @@ mod tests {
         // the environment's last, and the anime character's last: V8b's trail needs a group of its own or a slot
         // freed (m6-plan §5).
         assert_eq!(MESH_FAMILIES.map(|family| free(family, S::FRAGMENT)), [(0, 0), (0, 1), (3, 1), (3, 1)]);
-        // M6 W15b's interaction buffer took two of foliage's vertex textures (the trail and last frame's copy).
-        assert_eq!(MESH_FAMILIES.map(|family| free(family, S::VERTEX)), [(16, 2), (14, 2), (14, 2), (12, 2)]);
+        // M6 W15b's interaction buffer took two of foliage's vertex textures (the trail and last frame's copy), and
+        // V8a's press in it a third.
+        assert_eq!(MESH_FAMILIES.map(|family| free(family, S::VERTEX)), [(16, 2), (14, 2), (14, 2), (11, 2)]);
         // The sky binds its own frame group (the world's but for the shelter map, M6 W7), the view, its own group 2
         // (its uniforms and the storm's noise, M6 Y4) and its material's textures: every texture of the stage.
         let sky = [

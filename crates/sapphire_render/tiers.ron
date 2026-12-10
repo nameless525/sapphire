@@ -111,6 +111,11 @@
 //   field's plants read. Mobile-Low has none: its field's vertex stages push plants from the `near_bodies` (4)
 //   nearest bodies alone. Built only where a zone's field has grass. Its kill line (over twice spec §3.3's
 //   grass-with-its-trail row on Desktop-High, probe `grass-trail`) shrinks the rings before the trail goes.
+// - `snow_press` (M6 V8a, `sapphire_render::snow_press`): deep snow's press, a channel of that buffer: an R16
+//   square of `texels` a side over the trail's extent about the same eye (512 on the desktops, 6.25 cm a texel;
+//   256 on Mobile-High; none on Mobile-Low), and last frame's copy (1, 1 and 0.25 MiB), which bodies press and
+//   falling snow fills back. Made only where a load declares a cover. Its kill line (with V8b, over 0.12 ms on
+//   Desktop-High or 0.10 on Mobile-High, spec §3.3's deformation row, probe `snow-press`).
 // - `terrain` (M6 W13a, `sapphire_render::terrain`): a zone's height field as a CDLOD quadtree of
 //   `patch`-square patches over `levels` levels, the finest drawn out to `near` patches and each level
 //   twice the last's, the last `morph` of each range sliding onto the next level's grid; levels below
@@ -405,6 +410,7 @@
                     rain_rings: 3, whitecaps: true, floaters: 64, ring_events: 32),
                 foliage_field: (enabled: true, level_distances: (40, 90, 160), max_draws: 150, proxies: true, crossfade: true, impostors: true, grass_ring: 60),
                 grass_trail: (texels: 256, extent: 32, near_bodies: 0),
+                snow_press: (texels: 512),
                 terrain: (patch: 16, near: 5.0, levels: 7, morph: 0.2, coarse_level: 2, pages: 512,
                           layers: 8, noise: true, normal_maps: true, slope_side: true, broad: true),
                 fog_volumes: (volumes: 8, falloff: true, lifts: 4),
@@ -479,6 +485,7 @@
                     rain_rings: 3, whitecaps: true, floaters: 64, ring_events: 32),
                 foliage_field: (enabled: true, level_distances: (40, 90, 160), max_draws: 150, proxies: true, crossfade: true, impostors: true, grass_ring: 45),
                 grass_trail: (texels: 256, extent: 32, near_bodies: 0),
+                snow_press: (texels: 512),
                 terrain: (patch: 16, near: 5.0, levels: 7, morph: 0.2, coarse_level: 2, pages: 512,
                           layers: 8, noise: true, normal_maps: true, slope_side: true, broad: true),
                 fog_volumes: (volumes: 8, falloff: true, lifts: 4),
@@ -552,6 +559,7 @@
                     rain_rings: 1, whitecaps: true, floaters: 32, ring_events: 16),
                 foliage_field: (enabled: true, level_distances: (30, 70, 120), max_draws: 60, proxies: true, crossfade: false, impostors: true, grass_ring: 40),
                 grass_trail: (texels: 128, extent: 32, near_bodies: 0),
+                snow_press: (texels: 256),
                 terrain: (patch: 16, near: 5.0, levels: 6, morph: 0.2, coarse_level: 1, pages: 256,
                           layers: 8, noise: true, normal_maps: true, slope_side: false, broad: true),
                 fog_volumes: (volumes: 6, falloff: true, lifts: 4),
@@ -631,6 +639,7 @@
                     rain_rings: 0, whitecaps: false, floaters: 16, ring_events: 8),
                 foliage_field: (enabled: true, level_distances: (25, 55, 100), max_draws: 40, proxies: true, crossfade: false, impostors: true, grass_ring: 25),
                 grass_trail: (texels: 0, extent: 32, near_bodies: 4),
+                snow_press: (texels: 0),
                 terrain: (patch: 16, near: 5.0, levels: 6, morph: 0.2, coarse_level: 1, pages: 256,
                           layers: 4, noise: false, normal_maps: false, slope_side: false, broad: false),
                 fog_volumes: (volumes: 4, falloff: false, lifts: 2),

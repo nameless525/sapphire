@@ -148,6 +148,8 @@ pub(crate) struct Warmed {
     pub terrain: Option<WarmedTerrain>,
     pub field: Option<WarmedField>,
     pub ice: Option<WarmedIce>,
+    /// Deep snow's press's refill (M6 V8a).
+    pub snow_press: Option<wgpu::RenderPipeline>,
 }
 
 /// Terrain's pipelines as a warm-up built them (M6 W13a), and what they were built from: the shader sources'
@@ -185,6 +187,7 @@ enum Part {
     Terrain(Box<WarmedTerrain>),
     Field(Box<WarmedField>),
     Ice(Box<WarmedIce>),
+    SnowPress(Box<wgpu::RenderPipeline>),
 }
 
 /// A warm-up: each owner's step, for the sources the renderer builds from.
@@ -208,6 +211,7 @@ pub(crate) struct Job {
     pub terrain: Option<Step<WarmedTerrain>>,
     pub field: Option<Step<WarmedField>>,
     pub ice: Option<Step<WarmedIce>>,
+    pub snow_press: Option<Step<wgpu::RenderPipeline>>,
 }
 
 type PartStep = Box<dyn FnOnce(&ShaderSources, &Cancel) -> Part + Send>;
@@ -237,6 +241,7 @@ impl Job {
             terrain,
             field,
             ice,
+            snow_press,
         } = self;
         let parts = [
             part(mesh, |built| Part::Mesh(Box::new(built))),
@@ -254,6 +259,7 @@ impl Job {
             part(terrain, |built| Part::Terrain(Box::new(built))),
             part(field, |built| Part::Field(Box::new(built))),
             part(ice, |built| Part::Ice(Box::new(built))),
+            part(snow_press, |built| Part::SnowPress(Box::new(built))),
         ];
         (sources, device, edited, parts.into_iter().flatten().collect())
     }
@@ -276,6 +282,7 @@ impl Job {
             self.terrain.is_some(),
             self.field.is_some(),
             self.ice.is_some(),
+            self.snow_press.is_some(),
         ];
         has.into_iter().filter(|&has| has).count() as u32
     }
@@ -328,6 +335,7 @@ impl Job {
                 Part::Terrain(built) => warmed.terrain = Some(*built),
                 Part::Field(built) => warmed.field = Some(*built),
                 Part::Ice(built) => warmed.ice = Some(*built),
+                Part::SnowPress(built) => warmed.snow_press = Some(*built),
             }
         }
         Some(Ok(warmed))

@@ -1032,6 +1032,7 @@ mod shaders;
 pub mod shadows;
 mod skinning;
 mod sky;
+pub mod snow_press;
 pub mod temporal;
 pub mod terrain;
 pub mod texture;
@@ -1104,6 +1105,7 @@ pub use precipitation::{
 };
 pub use rain_surfaces::{RainSurfaceSettings, RainSurfaceStats};
 pub use screen_reflections::{ScreenReflectionStats, ScreenReflections};
+pub use snow_press::{SnowPressSettings, SnowPressStats};
 pub use unseen::UnseenDraws;
 pub use water::{
     MAX_FALLS, MAX_RING_EVENTS, OceanSettings, RING_EVENT_LIFE, RING_EVENT_SPEED, RingEvent, WaterFall,

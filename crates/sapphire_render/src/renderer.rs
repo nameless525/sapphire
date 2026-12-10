@@ -105,6 +105,7 @@ use crate::shadows::plan::CasterCull;
 use crate::shadows::{CasterBindings, MAX_SPOT_SHADOWS, ShadowSettings, ShadowStats, ShadowTexels, Shadows};
 use crate::skinning::{Skinning, SkinningStats};
 use crate::sky::{self, Sky, SkySettings, SkyStats, cube_face_camera};
+use crate::snow_press::{PressInputs, SnowPressSettings};
 use crate::temporal::{
     self, ResolveFrame, ResolveOutputs, Temporal, TemporalInputs, TemporalStats, TemporalUpscaler,
     UpscalerFallback,
@@ -310,6 +311,9 @@ pub struct RenderSettings {
     /// extent, or on a tier without one the nearest bodies the field's vertex stages push plants from. Nothing of
     /// it is built without a zone whose field has grass.
     pub grass_trail: GrassTrailSettings,
+    /// Deep snow's press in that buffer (M6 V8a, the [`snow_press`](crate::snow_press) module): its texels over
+    /// the trail's extent. Nothing of it is made without a load that declares a cover.
+    pub snow_press: SnowPressSettings,
     /// How many of the wind field's volumes the tier's readers take (M6 Y1, the [`wind`](crate::wind)
     /// module): the GPU's loop is a pipeline constant every reader of the air takes.
     pub wind: WindSettings,
@@ -589,6 +593,7 @@ impl Default for RenderSettings {
             foliage: FoliageSettings::default(),
             foliage_field: FieldSettings::default(),
             grass_trail: GrassTrailSettings::default(),
+            snow_press: SnowPressSettings::default(),
             wind: WindSettings::default(),
             precipitation: PrecipitationSettings::default(),
             beams: BeamSettings::default(),
@@ -654,6 +659,7 @@ impl RenderSettings {
         self.water.validate()?;
         self.foliage_field.validate()?;
         self.grass_trail.validate()?;
+        self.snow_press.validate()?;
         self.fog_volumes.validate()?;
         self.ambient_occlusion.validate()?;
         self.reflections.validate()?;
@@ -1301,6 +1307,9 @@ pub struct Renderer {
     /// Whether foliage reads grass's interaction buffer (M6 W15b, [`Self::read_trail`]): from a load that
     /// declares it or kinds of the field that hold grass on, for the renderer's life.
     trail_wanted: bool,
+    /// Whether deep snow's press is made (M6 V8a, [`Self::make_press`]): from a load that declares a cover on, for
+    /// the renderer's life.
+    press_wanted: bool,
     /// The generation of the trail's textures foliage's scene group binds (M6 W15b).
     scene_trail: u64,
     /// The character pixel's counters (M6 B6), where [`RenderSettings::measure_pixels`] asks.
@@ -1696,7 +1705,10 @@ impl Renderer {
         });
         let scene = Box::new(GpuScene::new(&device));
         let wind = GpuWind::new(&device);
-        let field = Box::new(FoliageField::new(&device, gpu.queue(), &layouts));
+        // Deep snow's press only where the device renders its format as a target (M6 V8a): the 16-bit norm feature
+        // alone promises sampling, not a render attachment (Vulkan turns it on without one).
+        let press_renders = gpu.format_support(crate::snow_press::PRESS_FORMAT).renderable;
+        let field = Box::new(FoliageField::new(&device, gpu.queue(), &layouts, press_renders));
         let scene_bind_groups =
             create_scene_bind_groups(&device, &layouts, &scene, &materials, &fog_cards, &wind, field.trail());
         let skinning = Skinning::new(&device);
@@ -1820,6 +1832,7 @@ impl Renderer {
             pending_settle: false,
             frame_ran: AtomicBool::new(false),
             trail_wanted: false,
+            press_wanted: false,
             scene_trail: 0,
             measure,
             unseen,
@@ -2222,6 +2235,14 @@ impl Renderer {
         let cascades = self.shadows.read_cascades(&self.device, &self.queue);
         let fit = |cascade: &crate::shadows::GpuCascade| bytemuck::cast([cascade.area, cascade.depth]);
         cascades.into_iter().map(|(cascade, depth)| (fit(&cascade), depth)).collect()
+    }
+
+    /// Deep snow's press as the work submitted left it (M6 V8a): its side and its texels' units, row by row, read
+    /// back once the GPU is done; none without a press. For tests that compare it with the CPU's twin
+    /// ([`snow_press::press_texel`](crate::snow_press::press_texel)).
+    #[doc(hidden)]
+    pub fn snow_press_texels(&self) -> Option<(u32, Vec<u16>)> {
+        self.field.trail().press().read(&self.device, &self.queue)
     }
 
     /// How finely the last estimated frame's views read each streamed texture (M5 M5, the `coverage`
@@ -3040,6 +3061,9 @@ impl Renderer {
                 .flatten(),
             // None until declared or a frame had a beam.
             beams: has(Program::Beams).then(|| self.beams.as_ref().map(|draw| draw.rebuild())).flatten(),
+            // None until a load declared a cover.
+            snow_press: (has(Program::SnowPress) && self.field.trail().press().has_pipeline())
+                .then(|| self.press_step()),
             // Only those built so far: none before the first effect, and the meshes' none before the first
             // effect mesh.
             vfx: self.vfx.rebuild(
@@ -3079,6 +3103,7 @@ impl Renderer {
             debug_draw: self.debug_draw.is_some(),
             precipitation: self.precipitation.is_some(),
             beams: self.beams.is_some(),
+            snow_press: self.field.trail().press().has_pipeline(),
             vfx: self.vfx.pipelines_built(),
             ui: self.ui.pipeline_built(),
         }
@@ -3154,6 +3179,7 @@ impl Renderer {
             debug_draw,
             precipitation,
             beams,
+            snow_press,
             vfx,
             ui,
             measure,
@@ -3161,6 +3187,9 @@ impl Renderer {
             screen_reflections,
             update,
         } = rebuilt;
+        if let Some(pipeline) = snow_press {
+            self.field.trail_mut().press_mut().set_pipeline(Some(pipeline));
+        }
         if let Some(water) = water {
             self.water.set_pipelines(water);
         }
@@ -3461,6 +3490,10 @@ impl Renderer {
         let precipitation =
             (inventory.precipitation && self.precipitation.is_none()).then(|| self.precipitation_step());
         let beams = (inventory.beams && self.beams.is_none()).then(|| self.beams_step());
+        // Deep snow's press (M6 V8a), where the load may lay a cover.
+        let press_lacking = !self.field.trail().press().has_pipeline();
+        let snow_press =
+            (inventory.cover_surfaces && self.makes_press() && press_lacking).then(|| self.press_step());
         WarmUpJob {
             sources: self.shaders.clone(),
             device: device.clone(),
@@ -3551,6 +3584,7 @@ impl Renderer {
                     self.warm_ice(ambient, fog_volumes, prepass, clouds)
                 })
                 .flatten(),
+            snow_press,
         }
     }
 
@@ -3622,7 +3656,11 @@ impl Renderer {
             terrain,
             field,
             ice,
+            snow_press,
         } = warmed;
+        if let Some(pipeline) = snow_press.filter(|_| !self.field.trail().press().has_pipeline()) {
+            self.field.trail_mut().press_mut().set_pipeline(Some(pipeline));
+        }
         if let Some(pipelines) = water {
             let on = BuildOn::sources(self.edited_shaders);
             let (fog_volumes, clouds) =
@@ -3797,6 +3835,10 @@ impl Renderer {
             }
             if inventory.precipitation {
                 renderer.make_precipitation();
+            }
+            // Deep snow's press (M6 V8a): built already where the warm-up was taken in.
+            if inventory.cover_surfaces {
+                renderer.make_press();
             }
             if inventory.beams {
                 renderer.make_beams();
@@ -4690,6 +4732,35 @@ impl Renderer {
         Box::new(move |sources, _| {
             PrecipitationDraw::new(&device, (&layouts.0, &layouts.1), key.clone(), sources, &builds)
         })
+    }
+
+    /// Makes deep snow's press (M6 V8a) from here on, building its refill's pipeline on this thread unless a
+    /// warm-up built it: what a load that declares a cover does on a tier with the press. The textures are made by
+    /// the next frame that draws it.
+    pub(crate) fn make_press(&mut self) {
+        if !self.makes_press() {
+            return;
+        }
+        self.press_wanted = true;
+        if !self.field.trail().press().has_pipeline() {
+            let pipeline = self.press_step()(&self.shaders, &Cancel::default());
+            self.field.trail_mut().press_mut().set_pipeline(Some(pipeline));
+        }
+    }
+
+    /// Whether a load declaring a cover makes the press (M6 V8a): the tier has texels for it, draws a cover, and the
+    /// device renders its format.
+    fn makes_press(&self) -> bool {
+        // A tier that draws no cover (`CoverSurfaceSettings::cover` off) has no deep snow to press.
+        let covers = self.settings.cover_surfaces.cover;
+        self.settings.snow_press.texels > 0 && covers && self.field.trail().press().renders()
+    }
+
+    /// What builds the press's refill (M6 V8a) from a frame's sources.
+    fn press_step(&self) -> Step<wgpu::RenderPipeline> {
+        let (device, builds) = (self.device.clone(), self.pipeline_builds.clone());
+        let layout = self.field.trail().press().pipeline_layout().clone();
+        Box::new(move |sources, _| crate::snow_press::build_pipeline(&device, &layout, sources, &builds))
     }
 
     /// Makes light beams' pass state (M6 V10), with its pipeline, unless it's made.
@@ -6553,6 +6624,14 @@ impl Renderer {
             eye: view.map(|view| view.camera.position),
             characters: &packet.characters,
             wind: &packet.wind,
+            // Deep snow's press (M6 V8a), drawn in the trail's pass where a load declared it.
+            press: PressInputs {
+                settings: self.settings.snow_press,
+                grid: self.settings.snow_press.grid(&self.settings.grass_trail),
+                declared: self.press_wanted,
+                time: packet.time_seconds,
+                snowfall: crate::snow_press::snowfall(&packet.precipitation),
+            },
         };
         let read = self.pipelines.trail();
         self.field.prepare_trail(device, queue, &trail, read);
@@ -7793,6 +7872,7 @@ fn create_scene_bind_groups(
     wind: &GpuWind,
     trail: &crate::grass_trail::GrassTrail,
 ) -> [wgpu::BindGroup; MESH_FAMILIES.len()] {
+    let trail = trail.bindings();
     std::array::from_fn(|group| {
         let family = MESH_FAMILIES[group];
         let mut entries = vec![
@@ -7807,19 +7887,9 @@ fn create_scene_bind_groups(
             MaterialFamily::Foliage => {
                 let resource = wind.buffer().as_entire_binding();
                 entries.push(wgpu::BindGroupEntry { binding: FOLIAGE_WIND_BINDING, resource });
-                // Grass's interaction buffer (M6 W15b), which entity foliage's vertex stages read.
-                let trail = trail.bindings();
-                entries.extend([
-                    wgpu::BindGroupEntry {
-                        binding: 6,
-                        resource: wgpu::BindingResource::TextureView(trail.current),
-                    },
-                    wgpu::BindGroupEntry { binding: 7, resource: trail.uniforms.as_entire_binding() },
-                    wgpu::BindGroupEntry {
-                        binding: 8,
-                        resource: wgpu::BindingResource::TextureView(trail.previous),
-                    },
-                ]);
+                // Grass's interaction buffer (M6 W15b), which entity foliage's vertex stages read, and deep
+                // snow's press in it (M6 V8a).
+                entries.extend(trail.entries());
             }
             _ => {}
         }

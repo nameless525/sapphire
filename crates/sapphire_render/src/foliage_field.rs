@@ -154,6 +154,7 @@ use crate::shadows::fit::CascadeFit;
 use crate::shadows::plan::FieldCasters;
 use crate::shadows::spots::{Signature, SpotFit};
 use crate::shadows::{MAX_CASCADES, MAX_SPOT_SHADOWS};
+use crate::snow_press::PressInputs;
 use crate::view_cull::{Frustum, PAD_PIXELS};
 use crate::wind::WindBuffer;
 use crate::{CharacterInstance, MaterialHandle, MeshHandle, WindField};
@@ -696,6 +697,8 @@ pub(crate) struct TrailFrameInputs<'a> {
     /// The frame's characters, whose bodies write the trail.
     pub characters: &'a [CharacterInstance],
     pub wind: &'a WindField,
+    /// Deep snow's press in the same buffer (M6 V8a).
+    pub press: PressInputs,
 }
 
 /// The foliage field: its CPU side's lists and its GPU side, and grass's interaction buffer (M6 W15b), which
@@ -856,7 +859,8 @@ struct CullFrame<'a> {
 /// Group 2's bindings for the field's pipelines (`foliage.wgsl`): foliage's material blocks (1) and
 /// the wind (2), as foliage's scene group binds them, then the draw block (3), the runs (4) and the
 /// plants (5), and grass's interaction buffer (M6 W15b, `grass_trail.wgsl`): the trail (6), its
-/// uniforms (7) and last frame's copy (8).
+/// uniforms (7) and last frame's copy (8), and deep snow's press in it (M6 V8a): the press (9) and its
+/// uniforms (10).
 pub(crate) fn group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     use wgpu::ShaderStages as S;
     let buffer = |binding, visibility, ty, dynamic, size: usize| wgpu::BindGroupLayoutEntry {
@@ -871,7 +875,7 @@ pub(crate) fn group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     };
     let storage = wgpu::BufferBindingType::Storage { read_only: true };
     let uniform = wgpu::BufferBindingType::Uniform;
-    let [trail, trail_uniforms, trail_previous] = grass_trail::group_entries();
+    let [trail, trail_uniforms, trail_previous, press, press_uniforms] = grass_trail::group_entries();
     let entries = [
         buffer(1, S::VERTEX_FRAGMENT, storage, false, 0),
         buffer(FOLIAGE_WIND_BINDING, S::VERTEX, uniform, false, size_of::<WindBuffer>()),
@@ -881,6 +885,8 @@ pub(crate) fn group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
         trail,
         trail_uniforms,
         trail_previous,
+        press,
+        press_uniforms,
     ];
     let label = Some("foliage field");
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label, entries: &entries })
@@ -1530,7 +1536,13 @@ impl FieldLists {
 }
 
 impl FoliageField {
-    pub(crate) fn new(device: &wgpu::Device, queue: &wgpu::Queue, layouts: &Layouts) -> Self {
+    /// `press_renders`: whether the device renders deep snow's press's format as a target (M6 V8a).
+    pub(crate) fn new(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        layouts: &Layouts,
+        press_renders: bool,
+    ) -> Self {
         let group_layout = layouts.field.clone();
         let materials = &layouts.materials[MaterialFamily::Foliage.index()];
         let pipeline_layout = |label, frame: Option<&wgpu::BindGroupLayout>| {
@@ -1594,7 +1606,7 @@ impl FoliageField {
                 atlases: Vec::new(),
                 atlases_stale: false,
             },
-            trail: GrassTrail::new(device, queue, &refill_layout),
+            trail: GrassTrail::new(device, queue, &refill_layout, press_renders),
         }
     }
 
@@ -1925,6 +1937,10 @@ impl FoliageField {
         let (ours, theirs) = (self.trail.take_pipeline(), next.trail.take_pipeline());
         self.trail.set_pipeline(theirs);
         next.trail.set_pipeline(ours);
+        // Deep snow's press (M6 V8a): its refill too, whose textures stay its own as the trail's do.
+        let (ours, theirs) = (self.trail.press_mut().take_pipeline(), next.trail.press_mut().take_pipeline());
+        self.trail.press_mut().set_pipeline(theirs);
+        next.trail.press_mut().set_pipeline(ours);
         std::mem::swap(&mut self.gpu.generation, &mut next.gpu.generation);
         self.gpu.group = None;
         self.gpu.bound = None;
@@ -1936,7 +1952,9 @@ impl FoliageField {
 
     /// The pipelines built.
     pub(crate) fn pipelines_built(&self) -> u32 {
-        let others = u32::from(self.gpu.impostor.is_some()) + u32::from(self.trail.has_pipeline());
+        let others = u32::from(self.gpu.impostor.is_some())
+            + u32::from(self.trail.has_pipeline())
+            + u32::from(self.trail.press().has_pipeline());
         self.gpu.pipelines.len() as u32 + others
     }
 
@@ -1954,13 +1972,18 @@ impl FoliageField {
         read: TrailRead,
     ) {
         let settings = &inputs.settings;
-        let bodies = inputs.characters.iter().map(|character| &character.body);
-        self.trail.prepare(device, queue, settings, read, inputs.time, inputs.eye, bodies, inputs.wind);
+        let bodies = || inputs.characters.iter().map(|character| &character.body);
+        self.trail.prepare(device, queue, settings, read, inputs.time, inputs.eye, bodies(), inputs.wind);
+        self.trail.prepare_press(device, queue, &inputs.press, inputs.eye, bodies());
     }
 
     /// Grass's interaction buffer (M6 W15b), which entity foliage reads too.
     pub(crate) fn trail(&self) -> &GrassTrail {
         &self.trail
+    }
+
+    pub(crate) fn trail_mut(&mut self) -> &mut GrassTrail {
+        &mut self.trail
     }
 
     /// The last frame prepared never ran: the trail carries on from the last that did (M6 W15b).
@@ -2111,29 +2134,28 @@ impl FoliageField {
         };
         // Made again when a buffer it binds was replaced.
         gpu.bound = Some((inputs.foliage_materials.clone(), inputs.wind.clone(), trail.generation));
-        gpu.group = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("foliage field"),
-            layout: &gpu.group_layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 1, resource: inputs.foliage_materials.as_entire_binding() },
-                wgpu::BindGroupEntry {
-                    binding: FOLIAGE_WIND_BINDING,
-                    resource: inputs.wind.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Buffer(block) },
-                wgpu::BindGroupEntry { binding: 4, resource: whole(&gpu.runs) },
-                wgpu::BindGroupEntry { binding: 5, resource: whole(&gpu.plants) },
-                wgpu::BindGroupEntry {
-                    binding: 6,
-                    resource: wgpu::BindingResource::TextureView(trail.current),
-                },
-                wgpu::BindGroupEntry { binding: 7, resource: trail.uniforms.as_entire_binding() },
-                wgpu::BindGroupEntry {
-                    binding: 8,
-                    resource: wgpu::BindingResource::TextureView(trail.previous),
-                },
-            ],
-        }));
+        gpu.group = Some(
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("foliage field"),
+                layout: &gpu.group_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: inputs.foliage_materials.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: FOLIAGE_WIND_BINDING,
+                        resource: inputs.wind.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Buffer(block) },
+                    wgpu::BindGroupEntry { binding: 4, resource: whole(&gpu.runs) },
+                    wgpu::BindGroupEntry { binding: 5, resource: whole(&gpu.plants) },
+                ]
+                .into_iter()
+                .chain(trail.entries())
+                .collect::<Vec<_>>(),
+            }),
+        );
     }
 
     /// The field's draws in the frame's `view`, for recording.

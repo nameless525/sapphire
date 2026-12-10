@@ -5283,6 +5283,37 @@
                        "--precipitation", "off", "--no-fog-volumes"],
                 ci_seconds: (lavapipe: 13.6, warp: 65.4),
             ),
+            // Cloud shadows (M6 V12): the nature zone's beach at mid-morning a quarter of the way from a clear sky
+            // into a storm (`--weather-state clear:storm@0.25`), so the deck covers part of the sky and its thick
+            // parts lay soft patches of shadow over the sand with lit gaps between them, its rain pinned off
+            // (`--precipitation off`). The character runs the coast south at 166 m/s (`--zone-walk coast:166`, about
+            // 250 m down it at the capture's tick) by a patch's edge: the sand to her left lies lit in a gap, warm,
+            // and the edge, about 50 m of ground as soft as the deck the sky paints, runs back across the view's
+            // left third into a core's cool shade, which holds the sand ahead, to her right and her. The probe
+            // grid, reflection probes and fog volumes are pinned off, as `terrain-nature-*` pin them. Desktop-High,
+            // Desktop-Low and Mobile-High cast them; Mobile-Low casts none (`weather-storm-sky-mobile-low` holds
+            // that).
+            (
+                name: "cloud-shadows-storm",
+                ticks: 90,
+                args: ["--zone", "nature", "--zone-walk", "coast:166", "--time-of-day", "10", "--tier", "desktop-high",
+                       "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes",
+                       "--no-fog-volumes", "--weather-state", "clear:storm@0.25", "--precipitation", "off"],
+            ),
+            (
+                name: "cloud-shadows-storm-desktop-low",
+                ticks: 90,
+                args: ["--zone", "nature", "--zone-walk", "coast:166", "--time-of-day", "10", "--tier", "desktop-low",
+                       "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes",
+                       "--no-fog-volumes", "--weather-state", "clear:storm@0.25", "--precipitation", "off"],
+            ),
+            (
+                name: "cloud-shadows-storm-mobile-high",
+                ticks: 90,
+                args: ["--zone", "nature", "--zone-walk", "coast:166", "--time-of-day", "10", "--tier", "mobile-high",
+                       "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes",
+                       "--no-fog-volumes", "--weather-state", "clear:storm@0.25", "--precipitation", "off"],
+            ),
             // The water surface (M6 W3b) in the water garden, the first zone with water, so no scene before these
             // draws any. The pond at noon on Desktop-High from its south shore: the bed's band over the shelf, the
             // middle and deep bands as the basin steps down, foam along the shore, the ripples, the sun's sparkles

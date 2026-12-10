@@ -80,6 +80,22 @@ Usage:
       as the runs they stand beside, and fails on counts that moved where they must be exact.
       With --reference (bench/reference.ron, M6 B10) it judges every budgeted row at its line
       times its factor on the Mac Studio too, and fails on a row over it.
+  sapphire_testkit phone run --session <file> --probes <file> --out <dir> --os ios|android
+                             --target <name> [--phone] [--quick] --replays <path on the device>
+                             --tool <program> [<argument>...]
+  sapphire_testkit phone report --session <file> --probes <file> --out <dir> --os ios|android
+                                --target <name> [--phone] [--quick]
+      The phone session (sapphire_testkit::phone, `cargo xtask phone-session`, M6 X3): each of
+      the session's readings in order on one device, B9's phone arms and X3's from --probes one
+      round each, the sittings and windows in the device's window, then <out>/report.md, each
+      reading with what it decides and what it feeds. --tool and its arguments take everything
+      after it: given `launch -- <sandbox arguments>` it runs the sandbox on the device and
+      prints its log, with its status; given `read <what>` it prints a reading of the device's
+      (surfaces, battery, thermal, brightness). --target names the device in the units' names;
+      without --phone it is a simulator or the emulator, where what needs a phone's sensors,
+      power or counters is marked so. --quick runs the arms at 200 frames at 320x180 and each
+      sitting a minute. Steps whose status says they're complete are skipped. `report` writes
+      the report from <out> alone.
   sapphire_testkit measure <with lines.png> <without lines.png> [--region <x,y,width,height>]
       Measure two captures of one shot, drawn with lines and without (the sandbox's
       --outline-distance 0), over the region or the whole image, in output pixels: the
@@ -123,10 +139,11 @@ fn run(mut args: Vec<String>) -> Result<Vec<String>, String> {
         Some("flashes") => return flashes(&args[1..]),
         Some("counts") => return counts(args.split_off(1)),
         Some("scale") => return scale(args.split_off(1)),
+        Some("phone") => return phone(args.split_off(1)),
         _ => {
             return Err(
-                "expected the `golden`, `golden-needs-dev`, `store-shots`, `counts`, `scale`, `measure`, `compare` \
-                 or `flashes` command"
+                "expected the `golden`, `golden-needs-dev`, `store-shots`, `counts`, `scale`, `phone`, `measure`, \
+                 `compare` or `flashes` command"
                     .into(),
             );
         }
@@ -256,6 +273,55 @@ fn counts(mut args: Vec<String>) -> Result<Vec<String>, String> {
     };
     let timeout = seconds("--walk-timeout", walk_timeout, counts::DEFAULT_WALK_TIMEOUT)?;
     counts::run(&paths, mode, &walks, timeout)
+}
+
+/// `phone`: the phone session on a device, or its report from what a session left (M6 X3).
+fn phone(mut args: Vec<String>) -> Result<Vec<String>, String> {
+    use sapphire_testkit::phone::{self, Os, PhoneSession, Target};
+    if args.is_empty() {
+        return Err("phone expects `run` or `report`".into());
+    }
+    let command = args.remove(0);
+    // `--tool` takes every argument after it, its program's own.
+    let tool = args.iter().position(|arg| arg == "--tool").map(|i| args.split_off(i).split_off(1));
+    let mut flag = |name: &str| args.iter().position(|arg| arg == name).map(|i| args.remove(i)).is_some();
+    let (quick, is_phone) = (flag("--quick"), flag("--phone"));
+    let mut value = |name: &str| -> Result<String, String> {
+        let i = args.iter().position(|arg| arg == name).ok_or_else(|| format!("missing {name}"))?;
+        args.remove(i);
+        (i < args.len()).then(|| args.remove(i)).ok_or_else(|| format!("{name} needs a value"))
+    };
+    let read = |path: &str| std::fs::read_to_string(path).map_err(|e| format!("failed to read {path}: {e}"));
+    let probes_path = value("--probes")?;
+    let probes =
+        ScaleBench::parse(&read(&probes_path)?).map_err(|error| format!("{probes_path}: {error}"))?;
+    let session_path = value("--session")?;
+    let session = PhoneSession::parse(&read(&session_path)?, &probes)
+        .map_err(|error| format!("{session_path}: {error}"))?;
+    let out = PathBuf::from(value("--out")?);
+    let os = match value("--os")?.as_str() {
+        "ios" => Os::Ios,
+        "android" => Os::Android,
+        other => return Err(format!("--os expects ios or android, not {other:?}")),
+    };
+    let target = Target { os, phone: is_phone, name: value("--target")? };
+    match command.as_str() {
+        "run" => {
+            let replays = value("--replays")?;
+            let tool = tool.ok_or("the session needs --tool <program> [<argument>...]")?;
+            finish(&args)?;
+            phone::run(&session, &probes, &target, &tool, &replays, &out, quick)
+        }
+        "report" => {
+            finish(&args)?;
+            let path = out.join("report.md");
+            std::fs::write(&path, phone::report(&session, &probes, &target, &out, quick))
+                .map_err(|e| format!("failed to write {}: {e}", path.display()))?;
+            eprintln!("wrote {}", path.display());
+            Ok(Vec::new())
+        }
+        other => Err(format!("phone expects `run` or `report`, not {other:?}")),
+    }
 }
 
 /// `scale`: the benches at scale's plan, a sitting of them, or their report.

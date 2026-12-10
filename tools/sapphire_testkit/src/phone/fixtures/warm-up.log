@@ -1,0 +1,3 @@
+2026-12-10T10:00:00.000000Z  INFO sapphire::sandbox: bench of a fight frames=200 startup_ms=4321.0
+2026-12-10T10:00:00.000000Z  INFO sapphire::sandbox: fight pipelines phase="first" first_use=0 frame_thread=0 frame_waits=0 rebuilt=0
+2026-12-10T10:00:00.000000Z  INFO sapphire::sandbox: frames measured by phase: first, cpu, gpu measured=[200, 200, 0]

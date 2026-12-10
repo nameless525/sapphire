@@ -1,0 +1,154 @@
+// The phone session (M6 X3): every reading M6 owes a phone, in the order `cargo xtask phone-session` takes them on
+// one device, each with what it decides and what it feeds (docs/m6-exit-run.md, "The phone session", has the
+// procedure; `sapphire_testkit::phone` runs it and writes the report).
+//
+// - `step`: what the session runs. `Probes([...])` runs `bench/probes.ron`'s runs by name, one round each on the
+//   phone tiers they name, every arm, through the device. `Sitting` runs the windowed sandbox at the device's own
+//   tier for `minutes` (a minute with `--quick`), the device read at each of `marks` (minutes in). `Window` runs it
+//   for `seconds`, the device read by `read` halfway. `ByHand` is what no command reads, and says how; `Waiting` is
+//   what no switch draws yet, and says which package adds it.
+// - `needs`: what only a phone reads for it (`GpuCounters`, `Power`, `Temperature`): on a simulator the report
+//   says "not read here: needs a device"; on a phone, read by the command where it can be (Android's battery and
+//   heat at a sitting's marks, the app's own thermal state) and by hand where it can't (GPU counters, an iPhone's
+//   draw).
+// - `only_on`: the one OS a reading is a question on.
+// - `feeds`: the plan's package IDs and exit tests its figures go to.
+//
+// A window's `{replays}`, where one names it, is the replays' folder on the device. Windows and sittings run at the
+// tier the device's own rules pick, as a player's would, and on a simulator silently (`--no-audio`, which the
+// session adds). The windowed sandbox plays no replay and stands no zone (each draws offscreen alone), so a
+// window's fight is the arena's party fight played by `fight-back`'s script, unattended, as a phone's soak runs it,
+// and the tour's sitting stands in the look-dev town.
+(
+    type: "sapphire::testkit::PhoneSession",
+    version: 1,
+    data: (
+        readings: [
+            (
+                name: "warm-up",
+                title: "A cold boot's warm-up",
+                decides: "Whether a phone's cold warm-up holds: the party fight's load from the fresh install's cold pipeline cache (the session's first launch), and no pipeline built in play after it. Exit test 7's warm-up clause, which Z1 times on the simulators, is owed a phone's.",
+                feeds: ["exit test 7", "Z1"],
+                step: Probes(["phone-warm-up"]),
+            ),
+            (
+                name: "vertex-or-pixel",
+                title: "Vertex- or pixel-bound",
+                decides: "Whether the phones' frame follows triangles or pixels, by `phone-render-half` and `-ml`: half the tier's scene scale against its own. A frame that falls by about the pixels' share is pixel-bound, which ranks the phones' pixel packages first. `pk-lods` decides nothing of triangle work here: on the mobile cook it coarsens only the hero (the cast keeps one cooked level once level 0 is dropped, and the party is pinned at level 0), so its counts are read at p95 and in total, and an arm that coarsens the whole cast is owed.",
+                feeds: ["exit test 5", "P5", "K3"],
+                step: Probes(["pk-lods", "phone-render-half", "phone-render-half-ml"]),
+            ),
+            (
+                name: "tour-sitting",
+                title: "Thirty minutes of the town",
+                decides: "Whether the world's frame holds its rate for thirty minutes at a fixed brightness, and what the heat and the draw do by 15 and 30 minutes: the thermal ladder's rungs (spec §6.3) on a phone, and J3's heat of the workers' clocks. A zone draws offscreen alone, so the window sits in the look-dev town's square at dusk; the tour's own frames are its benches'.",
+                feeds: ["J3", "exit test 5"],
+                step: Sitting(
+                    args: ["--look-dev", "wide", "--time-of-day", "19.75", "--no-hot-reload", "--live-link", "off"],
+                    minutes: 30,
+                    marks: [15, 30],
+                ),
+                needs: [Power, Temperature],
+            ),
+            (
+                name: "fight-sitting",
+                title: "Thirty minutes of the fight",
+                decides: "The same for the arena's party fight at night, its cues and HUD on, played by a script: its frames, heat and draw at 15 and 30 minutes, a fight being the phones' heaviest frame.",
+                feeds: ["J3", "exit test 5"],
+                step: Sitting(
+                    args: [
+                        "--arena", "--fight", "--party", "--script", "fight-back", "--time-of-day", "23", "--no-hot-reload",
+                        "--live-link", "off",
+                    ],
+                    minutes: 30,
+                    marks: [15, 30],
+                ),
+                needs: [Power, Temperature],
+            ),
+            (
+                name: "external-bytes",
+                title: "External bytes: the edge upscaler and F1's fold",
+                decides: "What a tiler's memory traffic says of the phones' output passes: the edge upscaler against bilinear, and F1's fold (the interface drawn in the sharpen's pass) on and off. Whether the edge upscaler's bytes, not only its time, are worth its picture, and F1's step 2's saving in bytes.",
+                feeds: ["F1", "exit test 5"],
+                step: Probes(["phone-external-bytes"]),
+                needs: [GpuCounters],
+            ),
+            (
+                name: "colour-target",
+                title: "External bytes: the colour target at 160 bits a pixel against 256",
+                decides: "Whether the slimmer phone colour target (the character mask in an `R8Unorm` target of its own, `Rg11b10Ufloat` colour beside it) saves a tiler's tile storage and bytes: the plan's §3 sizes that package by this reading.",
+                feeds: ["m6-plan §3: the slimmer phone colour target", "exit test 5"],
+                step: Waiting("no switch draws the phones' colour target at 160 bits a pixel yet. The package that builds it adds its arm to `phone-external-bytes` (the district's fight at 160 against 256), and this reading then names that run."),
+                needs: [GpuCounters],
+            ),
+            (
+                name: "pre-rotation",
+                title: "Pre-rotation (Android)",
+                decides: "Whether Android rotates the landscape frame in composition, which the GPU pays for, since wgpu hard-codes an identity pre-transform: the sandbox's layer in `dumpsys SurfaceFlinger`, its buffer transform and whether it's composed by the display's hardware or by the GPU (client composition). Rotated by the GPU, pre-rotation becomes a package, through wgpu or around it.",
+                feeds: ["m6-plan §3: device-only items", "X5"],
+                step: Window(
+                    args: [
+                        "--arena", "--fight", "--party", "--script", "fight-back", "--no-hot-reload", "--live-link", "off",
+                    ],
+                    seconds: 30,
+                    read: Some(Surfaces),
+                ),
+                only_on: Some(Android),
+            ),
+            (
+                name: "astc-allocation",
+                title: "ASTC's allocated size for a chain at 960, 1024 and 1152",
+                decides: "Whether a texture chain's allocation follows its payload or rounds to pages and sizes, at 960, 1024 and 1152 on a side: what ASTC's block size by class (m6-plan §3, every mobile class 4x4 today) would save in memory a phone actually allocates.",
+                feeds: ["m6-plan §3: ASTC block size by class"],
+                step: ByHand("with the session's `lazy-memory` walk running, a GPU capture's memory list (Xcode's Metal debugger on iOS: each texture's allocated size; AGI's memory view on Android: each image's memory requirements) for a 4x4 ASTC texture with a full chain at 960, 1024 and 1152 on a side, against its payload. No sandbox switch allocates one of each size alone, and wgpu reports no allocated size."),
+            ),
+            (
+                name: "cpu-tails",
+                title: "The CPU's tails with the shipping pool",
+                decides: "J3's done-when on a phone: whether the frames over 4 ms of CPU frame (`frames by core`) fall with the workers in their classes, at one and three workers, and what the tier's encoder cap costs against six; and the pool's shape for the phones (B7's `fight-pool`).",
+                feeds: ["J3", "B7", "exit test 4"],
+                step: Probes(["fight-pool", "worker-class-phones", "encoder-cap-phones"]),
+            ),
+            (
+                name: "hint-session",
+                title: "The hint session's threads (Android)",
+                decides: "Whether Android takes the performance hint session naming the frame thread and every compute worker (J3), or the frame thread alone after its retry: `hint_threads` in `frame stats`. Only a phone answers it, for its vendor's Android: the emulator's threads show the path runs, and decide nothing.",
+                feeds: ["J3"],
+                step: Window(
+                    args: [
+                        "--arena", "--fight", "--party", "--script", "fight-back", "--no-hot-reload", "--live-link", "off",
+                    ],
+                    seconds: 30,
+                ),
+                only_on: Some(Android),
+            ),
+            (
+                name: "interpolation-fraction",
+                title: "The interpolation fraction's log",
+                decides: "Whether the fixed step walks against the display: the interpolation fraction's mean and its walk a frame in `frame stats`. On iOS and Android the step is paced by the vsync interval, so the fraction holds by construction wherever a frame's interval is a whole number of 60 Hz steps (the Simulator's and the emulator's 0.000 is that, not evidence): it walks only where it isn't (60 fps on a 90 Hz panel, say) or where pacing falls back to the measured clock. A steady walk there is a beat between the step and the display, which presentation-time pacing (spec §6.2) would cure.",
+                feeds: ["spec §6.2: frame pacing", "exit test 5"],
+                step: Window(
+                    args: [
+                        "--arena", "--fight", "--party", "--script", "fight-back", "--no-hot-reload", "--live-link", "off",
+                    ],
+                    seconds: 60,
+                ),
+            ),
+            (
+                name: "lazy-memory",
+                title: "Lazily allocated memory at run time",
+                decides: "Whether memoryless (Metal) and lazily allocated (Vulkan) attachments take no memory on a phone: the ledger counts them as nothing and estimates them in a row of its own (`memoryless`), beside the process's footprint. A footprint that carries them changes the ledger's rule (X2) and the phones' memory figures.",
+                feeds: ["X2", "exit test 5"],
+                step: Probes(["phone-memory"]),
+            ),
+            (
+                name: "character-prepass",
+                title: "The character prepass, characters near against far",
+                decides: "Whether skipping or cropping the character prepass in play saves a tiler anything (m6-plan §3 rejected it on the Mac's figures, owing a tiler's counters): the prepass shared and separate, with the characters filling the frame and far off.",
+                feeds: ["F4", "m6-plan §3: the character prepass in play"],
+                step: Probes(["character-prepass-phones", "phone-prepass-far"]),
+                needs: [GpuCounters],
+            ),
+        ],
+    ),
+)

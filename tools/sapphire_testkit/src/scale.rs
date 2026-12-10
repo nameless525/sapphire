@@ -205,7 +205,7 @@ fn run_unit(
     let tier = &manifest.tiers[unit.tier];
     let trace = paths.out.join(format!("{}.csv", unit.name));
     let replays = paths.replays.to_string_lossy();
-    let args = manifest.args(unit, smoke, &replays, &trace.to_string_lossy());
+    let args = manifest.args(unit, smoke, &replays, Some(&trace.to_string_lossy()));
     let tier_content = match tier.cook {
         Cook::Desktop => &paths.desktop,
         Cook::Mobile => &paths.mobile,
@@ -261,7 +261,7 @@ pub fn run_on_device(
             continue;
         }
         // No trace and no replays: a device's walk is counts alone, its frames and files on the device.
-        let args = manifest.args(unit, smoke, "", "");
+        let args = manifest.args(unit, smoke, "", None);
         let mut command = Command::new(program);
         command.args(leading).arg("--").args(&args);
         let line = format!("{} -- {}", launch.join(" "), args.join(" "));
@@ -284,21 +284,34 @@ pub fn run_on_device(
 fn run_command(
     out: &Path,
     unit: &Unit,
+    command: Command,
+    line: String,
+    deadline: Duration,
+) -> Result<Option<String>, String> {
+    run_named(out, &unit.name, unit.seconds, command, line, deadline)
+}
+
+/// Runs `command`, called `name` and stated at `seconds`, into `<out>/<name>.log` by `deadline` and writes its
+/// status beside it (the phone session's steps too, M6 X3); returns why it failed, if it did.
+pub(crate) fn run_named(
+    out: &Path,
+    name: &str,
+    seconds: u32,
     mut command: Command,
     line: String,
     deadline: Duration,
 ) -> Result<Option<String>, String> {
-    let log = out.join(format!("{}.log", unit.name));
+    let log = out.join(format!("{name}.log"));
     let load = load();
     eprintln!(
         "running  {} ({} s stated, load {})",
-        unit.name,
-        unit.seconds,
+        name,
+        seconds,
         load.map_or_else(|| "unknown".to_owned(), |load| format!("{load:.1}"))
     );
     let clock = Stopwatch::start();
     let exit = run_with_deadline(&mut command, &log, deadline)
-        .map_err(|e| format!("failed to run the sandbox for {} ({}): {e}", unit.name, log.display()))?;
+        .map_err(|e| format!("failed to run the sandbox for {} ({}): {e}", name, log.display()))?;
     let status = Status {
         exit: exit.and_then(|exit| exit.code()),
         timed_out: exit.is_none(),
@@ -307,17 +320,17 @@ fn run_command(
         load_end: self::load(),
         command: line,
     };
-    status.write(out, &unit.name).map_err(|e| format!("failed to write {}'s status: {e}", unit.name))?;
+    status.write(out, name).map_err(|e| format!("failed to write {}'s status: {e}", name))?;
     eprintln!(
         "{} {} in {:.0} s",
         if status.complete() { "done    " } else { "FAILED  " },
-        unit.name,
+        name,
         status.seconds
     );
     Ok((!status.complete()).then(|| {
         format!(
             "{}: {}; its log is {}:\n{}",
-            unit.name,
+            name,
             status.describe(),
             log.display(),
             crate::scenes::log_tail(&log)

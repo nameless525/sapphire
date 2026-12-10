@@ -562,9 +562,39 @@ impl ScaleBench {
         sittings
     }
 
-    /// The sandbox's arguments for `unit`: the tier and size, the frames, the trace if the run takes one, then
-    /// the run's, its tier's and its variant's arguments, with `{replays}` filled in.
-    pub fn args(&self, unit: &Unit, smoke: Option<Smoke>, replays: &str, trace: &str) -> Vec<String> {
+    /// Each unit of the run called `run` for one round, on the tiers its runs on that `cook` draws, each variant
+    /// in its order, named for `device` (M6 X3: the phone session's arms, one round on the device it installs).
+    pub fn one_round(&self, run: &str, cook: Cook, device: &str, smoke: Option<Smoke>) -> Option<Vec<Unit>> {
+        let (run_index, run) = self.runs.iter().enumerate().find(|(_, candidate)| candidate.name == run)?;
+        let mut units = Vec::new();
+        for (tier_index, tier) in self.tiers.iter().enumerate() {
+            if tier.cook != cook || !run.on(&tier.name) {
+                continue;
+            }
+            let variants: Vec<Option<usize>> = if run.variants.is_empty() {
+                vec![None]
+            } else {
+                (0..run.variants.len()).map(Some).collect()
+            };
+            for variant in variants {
+                units.push(Unit {
+                    name: unit_name(run, tier, variant, Some(device), 1),
+                    run: run_index,
+                    tier: tier_index,
+                    variant,
+                    device: None,
+                    round: 1,
+                    seconds: self.seconds(run, tier, smoke),
+                });
+            }
+        }
+        Some(units)
+    }
+
+    /// The sandbox's arguments for `unit`: the tier and size, the frames, the trace if the run takes one and
+    /// `trace` names a file (a device's units write none), then the run's, its tier's and its variant's
+    /// arguments, with `{replays}` filled in.
+    pub fn args(&self, unit: &Unit, smoke: Option<Smoke>, replays: &str, trace: Option<&str>) -> Vec<String> {
         let (run, tier) = (&self.runs[unit.run], &self.tiers[unit.tier]);
         let size = match smoke {
             Some(smoke) => smoke.size,
@@ -573,7 +603,7 @@ impl ScaleBench {
         let frames = self.frames(run, tier, smoke).to_string();
         let mut args: Vec<String> =
             ["--bench", &frames, "--tier", &tier.name, "--size", size].map(str::to_owned).to_vec();
-        if run.trace {
+        if let Some(trace) = trace.filter(|_| run.trace) {
             args.extend(["--bench-trace".to_owned(), trace.to_owned()]);
         }
         let extra = run.tier_args.get(&tier.name).into_iter().flatten();
@@ -769,13 +799,13 @@ mod tests {
                 .unwrap();
         let unit =
             manifest.units(None).into_iter().find(|unit| unit.name == "lods.desktop-low.on.r1").unwrap();
-        let args = manifest.args(&unit, None, "/r", "/t.csv");
+        let args = manifest.args(&unit, None, "/r", Some("/t.csv"));
         assert_eq!(
             args[..8],
             ["--bench", "600", "--tier", "desktop-low", "--size", "1920x1080", "--bench-trace", "/t.csv"]
         );
         assert!(args.ends_with(&["--lods".to_owned(), "on".to_owned(), "/r/a".to_owned()]));
-        let smoke = manifest.args(&unit, Some(SMOKE), "/r", "/t.csv");
+        let smoke = manifest.args(&unit, Some(SMOKE), "/r", Some("/t.csv"));
         assert_eq!(smoke[..6], ["--bench", "200", "--tier", "desktop-low", "--size", "320x180"]);
     }
 

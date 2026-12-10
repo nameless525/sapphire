@@ -1,0 +1,9 @@
+2026-12-10T10:00:00.000000Z  INFO sapphire::sandbox: fight row phase="cpu" row="cpu frame" samples=200 p50_us=1300.0 p95_us=2264.0 p99_us=5000.0 worst_us=20330.0 worst_tick=0 budget_us=Some(12000) over_p50=false over_worst=false
+2026-12-10T10:00:00.000000Z  INFO sapphire::sandbox: fight row phase="gpu" row="gpu frame" samples=200 p50_us=4200.0 p95_us=4800.0 p99_us=5000.0 worst_us=6000.0 worst_tick=0 budget_us=Some(13000) over_p50=false over_worst=false
+2026-12-10T10:00:00.000000Z  INFO sapphire::sandbox: fight row not exercised phase="gpu" row="gpu prepasses"
+2026-12-10T10:00:00.000000Z  INFO sapphire::sandbox: fight row phase="gpu" row="gpu main" samples=200 p50_us=2100.0 p95_us=2400.0 p99_us=2500.0 worst_us=3000.0 worst_tick=0 budget_us=None over_p50=false over_worst=false
+2026-12-10T10:00:00.000000Z  INFO sapphire::sandbox: fight row phase="gpu" row="gpu skinning" samples=200 p50_us=300.0 p95_us=340.0 p99_us=360.0 worst_us=400.0 worst_tick=0 budget_us=None over_p50=false over_worst=false
+2026-12-10T10:00:00.000000Z  INFO sapphire::sandbox: count row phase="first" row="main triangles" frames=200 p50=358096 p95=399104 worst=403174 total=71619200 worst_tick=83 budget=None over_p50=false over_worst=false
+2026-12-10T10:00:00.000000Z  INFO sapphire::sandbox: count row phase="first" row="skinned vertices" frames=200 p50=166692 p95=166692 worst=166692 total=33338400 worst_tick=0 budget=None over_p50=false over_worst=false
+2026-12-10T10:00:00.000000Z  INFO sapphire::sandbox: count row phase="first" row="skinned instances above level 0" frames=200 p50=0 p95=1 worst=1 total=50 worst_tick=40 budget=None over_p50=false over_worst=false
+2026-12-10T10:00:00.000000Z  INFO sapphire::sandbox: frames measured by phase: first, cpu, gpu measured=[200, 200, 200]

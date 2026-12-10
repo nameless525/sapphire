@@ -1,0 +1,4 @@
+12-10 10:00:02.000  4242  4300 I sapphire::sandbox: frame stats fps=59.9 loop_hz=60.0 avg_ms=16.69 thermal=Nominal, hint session live hint_threads=Some(4) alpha_mean=0.250 alpha_least=0.250 alpha_most=0.250 alpha_drift=0.0000
+12-10 10:00:04.000  4242  4300 I sapphire::sandbox: frame stats fps=60.0 loop_hz=60.0 avg_ms=16.67 thermal=Nominal, hint session live hint_threads=Some(4) alpha_mean=0.250 alpha_least=0.250 alpha_most=0.250 alpha_drift=0.0000
+12-10 10:00:06.000  4242  4300 I sapphire::sandbox: frame stats fps=58.4 loop_hz=58.4 avg_ms=17.12 thermal=Fair, headroom 0.71, hint session live hint_threads=Some(4) alpha_mean=0.310 alpha_least=0.010 alpha_most=0.990 alpha_drift=0.0120
+12-10 10:00:08.000  4242  4300 I sapphire::sandbox: quit presented=360

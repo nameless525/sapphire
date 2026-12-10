@@ -14,8 +14,8 @@
 //!   pushed cells' heights and grows by their cover, and every chunk whose ground they changed is placed again
 //!   (`GrassRing::again`), at once if the bed is made, forgetting what one still on the pool places on the old
 //!   ground; the field keeps a placed chunk's plants until its new ones replace them. A cooked pack landing while
-//!   the game runs doesn't make the bed again: the cells it changed that no push carried keep the old heights and
-//!   cover until the zone loads again (owed to M6 W14d).
+//!   the game runs makes the bed again from the new tiles and places every chunk held again on it (M6 W14d,
+//!   `ZoneGrass::terrain_reloaded`).
 //! - **A frame** follows the eye: the ring lets go of the chunks past it and starts its budget of those it lacks,
 //!   nearest first, each a task of the async compute pool ([`sapphire_jobs::spawn_async`]), none on the frame's
 //!   thread. A later frame's content update takes the ones done and leaves the rest running for the next
@@ -344,6 +344,22 @@ impl ZoneGrass {
         }
     }
 
+    /// A later version of the zone's terrain landed (a cooked pack hot-reloaded as the game runs, M6 W14d): the bed,
+    /// which holds the tiles' bytes it was made from, is made again from the new ones at the next follow, the pushed
+    /// cells still laid over them, and every chunk held is placed again on it, what one still on the pool places on
+    /// the old ground forgotten; the field keeps a placed chunk's plants until its new ones come. With no bed made
+    /// or on its way, nothing changes: the bed asked for later reads the new tiles anyway.
+    pub(crate) fn terrain_reloaded(&mut self) {
+        if self.bed.is_none() && self.making.is_none() {
+            return;
+        }
+        self.bed = None;
+        self.making = None;
+        let marked = self.ring.again(|_| true);
+        self.batches.forget(|_| true);
+        tracing::debug!(target: PUSH_LOG_TARGET, chunks = marked, "a later terrain makes the grass again");
+    }
+
     /// Marks the chunks whose ground the cells pushed since the last follow change to be placed again: every chunk
     /// whose square, grown by a sample (a plant's normal reads its neighbours), meets one of them. Says how many at
     /// debug, on [`PUSH_LOG_TARGET`].
@@ -661,6 +677,28 @@ mod tests {
             "on the pushed heights"
         );
         assert!(place(&pushed, [0, 0]).is_empty(), "the cell no push laid stays bare");
+    }
+
+    /// M6 W14d: a later version of the terrain (a cooked pack hot-reloaded) makes the bed again at the next follow
+    /// and places every chunk the ring holds again; with no bed made or on its way, it changes nothing.
+    #[test]
+    fn a_later_terrain_makes_the_bed_again_and_places_every_chunk_again() {
+        let mut grass = ZoneGrass::default();
+        grass.terrain_reloaded();
+        assert!(grass.bed.is_none() && grass.making.is_none());
+        grass.bed = Some(None);
+        let (mut start, mut dropped) = (Vec::new(), Vec::new());
+        grass.ring.follow([0.0, 0.0], 40.0, 1_000, |_| true, &mut start, &mut dropped);
+        assert!(start.len() > 4, "{} chunks", start.len());
+        let mut again = Vec::new();
+        grass.ring.follow([0.0, 0.0], 40.0, 1_000, |_| true, &mut again, &mut dropped);
+        assert!(again.is_empty(), "every chunk held");
+        grass.terrain_reloaded();
+        assert!(grass.bed.is_none(), "made again at the next follow");
+        grass.ring.follow([0.0, 0.0], 40.0, 1_000, |_| true, &mut again, &mut dropped);
+        again.sort_unstable();
+        start.sort_unstable();
+        assert_eq!(again, start, "every chunk placed again");
     }
 
     #[test]

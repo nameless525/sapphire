@@ -272,6 +272,12 @@ impl ZoneField {
         self.grass.terrain_pushed(pushed, cells);
     }
 
+    /// A later version of the zone's terrain landed (M6 W14d): its grass is made again on it
+    /// ([`ZoneGrass::terrain_reloaded`]).
+    pub(crate) fn terrain_reloaded(&mut self) {
+        self.grass.terrain_reloaded();
+    }
+
     /// The grass chunks live terrain pushes marked to be placed again since the stage began (R9, M6 W14d).
     #[cfg(feature = "dev")]
     pub(crate) fn grass_placed_again(&self) -> u32 {

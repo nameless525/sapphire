@@ -262,28 +262,26 @@ impl ZoneTerrain {
 
     /// Gives `renderer` the terrain once it's all in, and again for a new version of any of it or for a renderer
     /// that has none (a new one); a refusal is logged once a version, the renderer draws none and the zone its
-    /// stand-ins.
-    pub(crate) fn follow(&mut self, server: &mut AssetServer, renderer: &mut Renderer) {
+    /// stand-ins. Says whether it took a later version of its table or tiles than it had (a cooked pack landing as
+    /// the game runs), which the zone's grass is made again for (M6 W14d).
+    pub(crate) fn follow(&mut self, server: &mut AssetServer, renderer: &mut Renderer) -> bool {
         if self.state(server) != LoadState::Ready {
-            return;
+            return false;
         }
         match self.ask_material(server) {
             Ok(true) => {}
-            Ok(false) => return,
+            Ok(false) => return false,
             Err(error) => {
                 if self.given.is_none() {
                     tracing::error!(target: LOG_TARGET, zone = %self.zone, error, "a zone's terrain can't be drawn");
                     self.stand_ins.refused();
                     self.given = Some((self.generations(server), true));
                 }
-                return;
+                return false;
             }
         }
         let generations = self.generations(server);
-        match self.given {
-            Some((given, refused)) if given == generations && (refused || renderer.has_terrain()) => return,
-            _ => {}
-        }
+        let Some(later) = give_again(self.given, generations, renderer.has_terrain()) else { return false };
         // A new version, or one taken after a refusal, reads the stand-ins again.
         let reread = self.given.is_some_and(|(given, refused)| given != generations || refused);
         let tiles = self.tiles(server);
@@ -309,6 +307,7 @@ impl ZoneTerrain {
             }
         };
         self.given = Some((generations, refused));
+        later
     }
 
     /// Lays a frame of a brush's strokes on the zone's tiles (M6 W14b, a terrain push on the live link): each cell's
@@ -792,11 +791,22 @@ fn ground_of(
     sapphire_gameplay::TerrainCellEdit { cell: cell.coord, heights: cell.heights, holes: cell.holes }
 }
 
+/// Whether a terrain last given (or refused) at `given`'s versions is given again at `generations`, a renderer
+/// holding a terrain or not: `None` when it holds these already, or they were refused; else whether they're a later
+/// version than it gave (a cooked pack landing), not the first give nor the same versions given again to a renderer
+/// that lost its terrain (a new device).
+fn give_again(given: Option<(u64, bool)>, generations: u64, has_terrain: bool) -> Option<bool> {
+    match given {
+        Some((given, refused)) if given == generations && (refused || has_terrain) => None,
+        _ => Some(given.is_some_and(|(given, _)| given != generations)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use sapphire_assets::AssetId;
 
-    use super::{StandIns, span};
+    use super::{StandIns, give_again, span};
 
     /// A push's runs (M6 W14b) for cell `cell`: each `(sample, height)` written into the heights channel.
     #[cfg(feature = "dev")]
@@ -937,5 +947,23 @@ mod tests {
         assert!(span(&[]).unwrap_err().contains("no cells"));
         assert!(span(&[[0, 0], [1, 0], [0, 0]]).unwrap_err().contains("(0, 0) twice"));
         assert!(span(&[[0, 0], [1, 1]]).unwrap_err().contains("don't fill"));
+    }
+
+    /// M6 W14d (the r1 review's R4): a terrain's follow says it took a later version once, when its versions move
+    /// (a cooked pack landing), and never for the first give, the same versions given again to a renderer that
+    /// lost its terrain (a new device), or versions it holds or refused.
+    #[test]
+    fn a_later_version_is_said_once_and_a_new_device_is_not_a_later_version() {
+        assert_eq!(give_again(None, 7, false), Some(false), "the first give");
+        assert_eq!(give_again(Some((7, false)), 7, true), None, "held already");
+        assert_eq!(give_again(Some((7, true)), 7, false), None, "refused at these versions");
+        assert_eq!(
+            give_again(Some((7, false)), 7, false),
+            Some(false),
+            "a new device: the same versions again"
+        );
+        assert_eq!(give_again(Some((7, false)), 8, true), Some(true), "a cooked pack landed");
+        assert_eq!(give_again(Some((7, true)), 8, false), Some(true), "a later version after a refusal");
+        assert_eq!(give_again(Some((8, false)), 8, true), None, "once");
     }
 }

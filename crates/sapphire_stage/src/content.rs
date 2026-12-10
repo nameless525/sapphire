@@ -3345,9 +3345,15 @@ impl Content {
 
     /// Gives the renderer the zone on stage's terrain once it's in, again for a new version or a new renderer, or
     /// takes the last zone's off (the `terrain` module).
+    /// A later version of the terrain (a cooked pack landing as the game runs) makes the zone's grass again on it
+    /// (M6 W14d).
     fn follow_terrain(&mut self, renderer: &mut Renderer) {
         match &mut self.zone_terrain {
-            Some(terrain) => terrain.follow(&mut self.server, renderer),
+            Some(terrain) => {
+                if terrain.follow(&mut self.server, renderer) {
+                    self.zone_field.terrain_reloaded();
+                }
+            }
             None if renderer.has_terrain() => {
                 if let Err(error) = renderer.set_terrain(None) {
                     tracing::error!(target: LOG_TARGET, %error, "taking a zone's terrain off the renderer failed");

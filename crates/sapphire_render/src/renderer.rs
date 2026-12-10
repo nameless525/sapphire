@@ -3286,6 +3286,10 @@ impl Renderer {
         // formats the field holds again too, though it may declare no field of its own.
         let clouds = self.expected_clouds(inventory);
         let flips = clouds && !self.pipelines.casts_clouds();
+        // So does a load that declares V5's cover over terrain built bare: a later inventory than the one that built
+        // the ground (a zone's warm-up builds terrain, and a stage's covering weather, or a tool's snow, comes after
+        // it).
+        let covers = inventory.cover_surfaces && self.settings.cover_surfaces.cover && !self.terrain_covers();
         let field = (self.settings.foliage_field.enabled && (inventory.foliage_field || flips))
             .then(|| {
                 let foliage = |format| {
@@ -3374,26 +3378,25 @@ impl Renderer {
             debug_draw,
             precipitation,
             beams,
-            // Live terrain too where the load turns the cloud shadows on (M6 V12), though it may declare none.
-            terrain: (inventory.terrain
-                || self.terrain_uncovered(inventory)
-                || (flips && self.terrain.is_some()))
-            .then(|| {
-                let ambient = if grid || probes {
-                    self.ambient.constants_expecting(grid, probes)
-                } else {
-                    self.pipelines.ambient_constants().to_vec()
-                };
-                let fog_volumes = self.expected_fog_volumes(inventory);
-                let fog_volumes =
-                    fog_volumes.unwrap_or_else(|| self.pipelines.fog_volume_constants().to_vec());
-                // With the covered pipelines where the load may draw a cover (M6 V5).
-                let covered =
-                    (inventory.cover_surfaces && self.settings.cover_surfaces.cover) || self.terrain_covers();
-                let clouds = self.expected_clouds(inventory) || self.pipelines.casts_clouds();
-                self.warm_terrain(ambient, fog_volumes, covered, clouds)
-            })
-            .flatten(),
+            // Live terrain too where the load turns the cloud shadows or a cover on (M6 V12, V5), though it may
+            // declare none.
+            terrain: (inventory.terrain || ((flips || covers) && self.terrain.is_some()))
+                .then(|| {
+                    let ambient = if grid || probes {
+                        self.ambient.constants_expecting(grid, probes)
+                    } else {
+                        self.pipelines.ambient_constants().to_vec()
+                    };
+                    let fog_volumes = self.expected_fog_volumes(inventory);
+                    let fog_volumes =
+                        fog_volumes.unwrap_or_else(|| self.pipelines.fog_volume_constants().to_vec());
+                    // With the covered pipelines where the load may draw a cover (M6 V5).
+                    let covered = (inventory.cover_surfaces && self.settings.cover_surfaces.cover)
+                        || self.terrain_covers();
+                    let clouds = self.expected_clouds(inventory) || self.pipelines.casts_clouds();
+                    self.warm_terrain(ambient, fog_volumes, covered, clouds)
+                })
+                .flatten(),
             field,
             // The ice's pipelines where the load has a frozen body and the tier draws ice (M6 V6), with the
             // constants terrain's take; and the ice built so far where the load turns the cloud shadows on (M6 V12),
@@ -3644,7 +3647,10 @@ impl Renderer {
             if inventory.beams {
                 renderer.make_beams();
             }
-            if inventory.terrain {
+            // And live terrain where the load declares a cover or the cloud shadows (M6 V5, V12): a warm-up that
+            // failed, or whose job was made before the terrain came, leaves them to the first frame that draws them.
+            // Nothing where they're built so.
+            if inventory.terrain || (renderer.terrain.is_some() && (kept.covered || clouds)) {
                 renderer.terrain_pipelines();
             }
             if inventory.ice && renderer.settings.ice_surfaces.ice {
@@ -3787,15 +3793,6 @@ impl Renderer {
             self.terrain_covers(),
             pipelines.casts_clouds(),
         )
-    }
-
-    /// Whether `inventory` declares a cover (M6 V5) while terrain's pipelines are built bare: a scene's own
-    /// declaration after its zone's load, as a tool's snow is (`--weather`), whose warm-up then builds the covered
-    /// set with the rest, so the first covered frame builds none (M6 V7's goldens on the nature zone found it).
-    fn terrain_uncovered(&self, inventory: &PipelineInventory) -> bool {
-        inventory.cover_surfaces
-            && self.settings.cover_surfaces.cover
-            && self.terrain_built.as_ref().is_some_and(|(built, _)| built.covered.is_none())
     }
 
     /// Whether terrain's pipelines hold the main pass's covered ones (M6 V5, `TerrainPipelines::covered`): from the

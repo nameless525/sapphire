@@ -954,3 +954,66 @@ fn the_wireframe_draws_terrains_edges() {
     let frame = harness.render(seen_from(camera));
     assert_eq!(every.filter(|&pixel| lined(&frame, pixel)).count(), 0, "no terrain, no edges");
 }
+
+/// A cover declared after the terrain's warm-up (M6 V5, the fix of line 42): a zone's warm-up builds terrain bare,
+/// and a later inventory that declares a cover warms the live terrain covered, so its first covered frame builds
+/// nothing. As a warm-up's step, and as the frame's thread takes one in whose job was made before the terrain came.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_cover_declared_after_the_terrain_warms_it_covered() {
+    let mut harness = Harness::new(flat_settings());
+    harness.render(view);
+    harness.renderer.set_terrain(Some(terrain())).expect("the test terrain draws");
+    let plain = harness.renderer.stats().terrain_pipelines;
+
+    // The zone's warm-up, then the stage's own declaring a cover.
+    let mut harness = Harness::new(flat_settings());
+    harness.render(view);
+    assert!(
+        harness.renderer.prewarm(&PipelineInventory { terrain: true, ..PipelineInventory::default() }) > 0
+    );
+    harness.renderer.set_terrain(Some(terrain())).expect("the test terrain draws");
+    // From here a build on the frame's thread counts, a load's take-in's too: the warm-up's step builds the
+    // covered terrain off it.
+    harness.renderer.count_hitches_from_now();
+    let hitches = harness.renderer.stats().pipelines.frame_thread_builds;
+    harness.renderer.prewarm(&PipelineInventory { cover_surfaces: true, ..PipelineInventory::default() });
+    let built = harness.renderer.stats().pipelines.first_use_builds;
+    harness.render(snowed);
+    harness.render(view);
+    assert_eq!(
+        harness.renderer.stats().pipelines.first_use_builds,
+        built,
+        "a cover declared later builds nothing"
+    );
+    assert_eq!(
+        harness.renderer.stats().pipelines.frame_thread_builds,
+        hitches,
+        "the covered terrain is built off the frame's thread, in the warm-up's step"
+    );
+    assert_eq!(harness.renderer.stats().terrain_pipelines, plain + 2);
+
+    // A warm-up whose job was made before the terrain came: taking it in builds the live terrain covered.
+    let mut harness = Harness::new(flat_settings());
+    harness.render(view);
+    let request =
+        harness.renderer.warm(&PipelineInventory { cover_surfaces: true, ..PipelineInventory::default() });
+    assert!(!harness.renderer.is_warm(request), "the cover's warm-up builds off the frame");
+    harness.renderer.set_terrain(Some(terrain())).expect("the test terrain draws");
+    for _ in 0..30_000 {
+        if harness.renderer.is_warm(request) {
+            break;
+        }
+        harness.renderer.take_in_warm_up();
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(harness.renderer.is_warm(request), "the warm-up is taken in");
+    let built = harness.renderer.stats().pipelines.first_use_builds;
+    harness.render(snowed);
+    assert_eq!(
+        harness.renderer.stats().pipelines.first_use_builds,
+        built,
+        "nor one taken in after the terrain came"
+    );
+    assert_eq!(harness.renderer.stats().terrain_pipelines, plain + 2);
+}

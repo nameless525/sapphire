@@ -5536,15 +5536,16 @@
             // and the edge, about 50 m of ground as soft as the deck the sky paints, runs back across the view's
             // left third into a core's cool shade, which holds the sand ahead, to her right and her. The probe
             // grid, reflection probes and fog volumes are pinned off, as `terrain-nature-*` pin them, and the sand's
-            // prints (M6 V7). Desktop-High, Desktop-Low and Mobile-High cast them; Mobile-Low casts none
-            // (`weather-storm-sky-mobile-low` holds that).
+            // prints (M6 V7) and the weather on foliage (M6 G4, `--foliage-weather off`, a `dev` switch). Desktop-High,
+            // Desktop-Low and Mobile-High cast them; Mobile-Low casts none (`weather-storm-sky-mobile-low` holds that).
             (
                 name: "cloud-shadows-storm",
                 ticks: 90,
                 args: ["--zone", "nature", "--shedding", "off", "--zone-walk", "coast:166", "--time-of-day", "10",
                        "--tier", "desktop-high", "--capture-frames", "32", "--ao", "off", "--no-probe-grid",
                        "--no-reflection-probes", "--no-fog-volumes", "--weather-state", "clear:storm@0.25",
-                       "--precipitation", "off", "--footprints", "off"],
+                       "--precipitation", "off", "--footprints", "off", "--foliage-weather", "off"],
+                dev: true,
                 ci_seconds: (lavapipe: 23.1, warp: 101.4),
             ),
             (
@@ -5553,7 +5554,8 @@
                 args: ["--zone", "nature", "--shedding", "off", "--zone-walk", "coast:166", "--time-of-day", "10",
                        "--tier", "desktop-low", "--capture-frames", "32", "--ao", "off", "--no-probe-grid",
                        "--no-reflection-probes", "--no-fog-volumes", "--weather-state", "clear:storm@0.25",
-                       "--precipitation", "off", "--footprints", "off"],
+                       "--precipitation", "off", "--footprints", "off", "--foliage-weather", "off"],
+                dev: true,
                 ci_seconds: (lavapipe: 20.9, warp: 74.9),
             ),
             (
@@ -5562,7 +5564,8 @@
                 args: ["--zone", "nature", "--shedding", "off", "--zone-walk", "coast:166", "--time-of-day", "10",
                        "--tier", "mobile-high", "--capture-frames", "32", "--ao", "off", "--no-probe-grid",
                        "--no-reflection-probes", "--no-fog-volumes", "--weather-state", "clear:storm@0.25",
-                       "--precipitation", "off", "--footprints", "off"],
+                       "--precipitation", "off", "--footprints", "off", "--foliage-weather", "off"],
+                dev: true,
                 ci_seconds: (lavapipe: 128.2, warp: 103.5),
             ),
             // The water surface (M6 W3b) in the water garden, the first zone with water, so no scene before these
@@ -5904,13 +5907,16 @@
             // The forest from its overlook off the block's east edge, 30 m up, looking west over the canopy at
             // dusk in the plan's rain, on Desktop-High: the field's far chunks at their coarser levels and, past 160
             // m, its trees as impostors (M6 W16), the cap's count of draws a view. The plan's rain pins W6's draw
-            // (`--precipitation-kinds rain-snow`, M6 Y5): no far sheet or curl.
+            // (`--precipitation-kinds rain-snow`, M6 Y5): no far sheet or curl; and its weather on foliage (M6 G4)
+            // off (`--foliage-weather off`, a `dev` switch), as it drew before.
             (
                 name: "forest-overlook-dusk",
                 ticks: 300,
                 args: ["--zone", "nature", "--shedding", "off", "--zone-walk", "overlook", "--time-of-day", "19.75",
                        "--tier", "desktop-high", "--capture-frames", "32", "--ao", "off", "--no-probe-grid",
-                       "--no-reflection-probes", "--no-fog-volumes", "--precipitation-kinds", "rain-snow"],
+                       "--no-reflection-probes", "--no-fog-volumes", "--precipitation-kinds", "rain-snow",
+                       "--foliage-weather", "off"],
+                dev: true,
                 ci_seconds: (lavapipe: 52.0, warp: 93.9),
             ),
             // The forest walked into on Mobile-Low: the field's four pipelines, grass placed four chunks a frame,
@@ -6100,14 +6106,18 @@
             // Light beams (M6 V10): the nature zone's walk at 22:00 in its plan's rain, its lamps lit: each a light
             // hung where a lamp would stand, with no post (the bench has no lamp mesh), and a soft cone of warm light
             // under it, thickened by the fog. One beam is in view; the tiers' caps are the GPU tests'. The probe grid,
-            // reflection probes and fog volumes are pinned off, as the zone's other scenes' are. The
-            // plan's rain pins W6's draw (`--precipitation-kinds rain-snow`, M6 Y5): no far sheet or curl.
+            // reflection probes and fog volumes are pinned off, as the zone's other scenes' are, and on the three
+            // tiers whose foliage the rain wets the weather on foliage too (M6 G4, `--foliage-weather off`, `dev`),
+            // as they drew before; Mobile-Low takes no wet on foliage. The plan's rain pins W6's draw
+            // (`--precipitation-kinds rain-snow`, M6 Y5): no far sheet or curl.
             (
                 name: "night-lamps-desktop-high",
                 ticks: 90,
                 args: ["--zone", "nature", "--shedding", "off", "--zone-walk", "walk", "--time-of-day", "22", "--tier",
                        "desktop-high", "--capture-frames", "32", "--ao", "off", "--no-probe-grid",
-                       "--no-reflection-probes", "--no-fog-volumes", "--precipitation-kinds", "rain-snow"],
+                       "--no-reflection-probes", "--no-fog-volumes", "--precipitation-kinds", "rain-snow",
+                       "--foliage-weather", "off"],
+                dev: true,
                 ci_seconds: (lavapipe: 53.2, warp: 128.8),
             ),
             (
@@ -6115,7 +6125,9 @@
                 ticks: 90,
                 args: ["--zone", "nature", "--shedding", "off", "--zone-walk", "walk", "--time-of-day", "22", "--tier",
                        "desktop-low", "--capture-frames", "32", "--ao", "off", "--no-probe-grid",
-                       "--no-reflection-probes", "--no-fog-volumes", "--precipitation-kinds", "rain-snow"],
+                       "--no-reflection-probes", "--no-fog-volumes", "--precipitation-kinds", "rain-snow",
+                       "--foliage-weather", "off"],
+                dev: true,
                 ci_seconds: (lavapipe: 33.5, warp: 124.2),
             ),
             (
@@ -6123,7 +6135,9 @@
                 ticks: 90,
                 args: ["--zone", "nature", "--shedding", "off", "--zone-walk", "walk", "--time-of-day", "22", "--tier",
                        "mobile-high", "--capture-frames", "32", "--ao", "off", "--no-probe-grid",
-                       "--no-reflection-probes", "--no-fog-volumes", "--precipitation-kinds", "rain-snow"],
+                       "--no-reflection-probes", "--no-fog-volumes", "--precipitation-kinds", "rain-snow",
+                       "--foliage-weather", "off"],
+                dev: true,
                 ci_seconds: (lavapipe: 125.8, warp: 103.5),
             ),
             (
@@ -6336,14 +6350,16 @@
             // fog volumes are pinned off, as the terrain's scenes have them; the `ocean-coast`, `coast-shore-waves`
             // and `cloud-shadows-storm` scenes, whose walks cross the beach's sand, and the `ice-sheet` scenes (M6
             // V6), whose `pond` walk crosses the shore's snow, pin the footprints off (`--footprints off`), and no
-            // other scene's walk crosses snow or sand.
+            // other scene's walk crosses snow or sand. The snow on the trail's plants (M6 G4) is pinned off
+            // (`--foliage-weather off`, a `dev` switch), as they drew before.
             (
                 name: "footprints-snow",
                 ticks: 550,
                 args: ["--zone", "nature", "--shedding", "off", "--zone-walk", "trail:3", "--time-of-day", "13",
                        "--tier", "desktop-high", "--capture-frames", "32", "--ao", "off", "--no-probe-grid",
                        "--no-reflection-probes", "--no-fog-volumes", "--weather-state", "snow", "--weather",
-                       "0.1,0,0.8,0,0.2"],
+                       "0.1,0,0.8,0,0.2", "--foliage-weather", "off"],
+                dev: true,
                 ci_seconds: (lavapipe: 19.3, warp: 91.1),
             ),
             (
@@ -6352,7 +6368,8 @@
                 args: ["--zone", "nature", "--shedding", "off", "--zone-walk", "trail:3", "--time-of-day", "13",
                        "--tier", "desktop-low", "--capture-frames", "32", "--ao", "off", "--no-probe-grid",
                        "--no-reflection-probes", "--no-fog-volumes", "--weather-state", "snow", "--weather",
-                       "0.1,0,0.8,0,0.2"],
+                       "0.1,0,0.8,0,0.2", "--foliage-weather", "off"],
+                dev: true,
                 ci_seconds: (lavapipe: 19.9, warp: 90.9),
             ),
             (
@@ -6361,7 +6378,8 @@
                 args: ["--zone", "nature", "--shedding", "off", "--zone-walk", "trail:3", "--time-of-day", "13",
                        "--tier", "mobile-high", "--capture-frames", "32", "--ao", "off", "--no-probe-grid",
                        "--no-reflection-probes", "--no-fog-volumes", "--weather-state", "snow", "--weather",
-                       "0.1,0,0.8,0,0.2"],
+                       "0.1,0,0.8,0,0.2", "--foliage-weather", "off"],
+                dev: true,
                 ci_seconds: (lavapipe: 107.7, warp: 64.8),
             ),
             (
@@ -6370,7 +6388,8 @@
                 args: ["--zone", "nature", "--shedding", "off", "--zone-walk", "trail:3", "--time-of-day", "13",
                        "--tier", "mobile-low", "--capture-frames", "32", "--ao", "off", "--no-probe-grid",
                        "--no-reflection-probes", "--no-fog-volumes", "--weather-state", "snow", "--weather",
-                       "0.1,0,0.8,0,0.2"],
+                       "0.1,0,0.8,0,0.2", "--foliage-weather", "off"],
+                dev: true,
                 ci_seconds: (lavapipe: 57.6, warp: 54.1),
             ),
             // Ice (M6 V6): the nature zone's frozen pond from its west shore at the day's key, its `pond` view, on
@@ -6418,7 +6437,8 @@
             // hour of it leaves them: its partial day, deck, fog and what falls, and the character's wetting (W9). The
             // view's terrain and grass show none of the ground's shares yet (terrain stays dry, and cover is V5's).
             // The probe grid, reflection probes and fog volumes pinned off, as `terrain-nature-*`'s, so the weather
-            // is what each shows.
+            // is what each shows; the wet and snowy ones (all but clear, overcast and sandstorm) take the weather on
+            // foliage too (M6 G4), whose Metal images were taken again with it.
             (
                 name: "weather-preset-clear",
                 ticks: 90,
@@ -6542,6 +6562,48 @@
                 args: ["--plain-post", "--environment", "--tier", "desktop-high", "--aa", "taa",
                        "--capture-frames", "32", "--fog", "off", "--ao", "off", "--shadow-classify", "on"],
                 dev: true,
+            ),
+            // Snow on foliage (M6 G4): the forest from its overlook at midday under the tool's snow, its shares laid
+            // full (`--weather`: a little wetness, snow 1, ice 0.2). Snow caps every crown and bush where its volume
+            // normals turn up, in the cover's patches, with the cover's cool shade on their shaded sides, the
+            // undersides and what a shelter covers green; past 160 m the trees' impostors take the same caps
+            // from their atlases' normals, so the switch keeps them. The ground takes V5's cover. Metal only.
+            (
+                name: "forest-snow",
+                ticks: 300,
+                args: ["--zone", "nature", "--zone-walk", "overlook", "--time-of-day", "13", "--tier",
+                       "desktop-high", "--capture-frames", "32", "--ao", "off", "--no-probe-grid",
+                       "--no-reflection-probes", "--no-fog-volumes", "--weather-state", "snow", "--weather",
+                       "0.1,0,1,0,0.2", "--cold-characters", "off", "--shedding", "off"],
+            ),
+            // Mobile-Low's: the same caps from its one weathered pipeline a piece, snow alone. Metal only.
+            (
+                name: "forest-snow-mobile-low",
+                ticks: 300,
+                args: ["--zone", "nature", "--zone-walk", "overlook", "--time-of-day", "13", "--tier",
+                       "mobile-low", "--capture-frames", "32", "--ao", "off", "--no-probe-grid",
+                       "--no-reflection-probes", "--no-fog-volumes", "--weather-state", "snow", "--weather",
+                       "0.1,0,1,0,0.2", "--cold-characters", "off", "--shedding", "off"],
+            ),
+            // Wet foliage (M6 G4): `grass-ring-desktop-high`'s walk along the forest's east edge from the meadow in
+            // the tool's rain, soaked through (`--weather`: wetness 1, puddles 0.4), its wind blowing the blades and
+            // flowers. Leaves and blades go darker and deeper in colour by the wetness; the palettes' variety (G4's
+            // other half) isn't built yet, and takes this scene again when it is. Metal only.
+            (
+                name: "meadow-flowers-wind",
+                ticks: 90,
+                args: ["--zone", "nature", "--zone-walk", "edge", "--time-of-day", "16", "--tier", "desktop-high",
+                       "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes",
+                       "--no-fog-volumes", "--weather-state", "rain", "--weather", "1,0.4", "--shedding", "off"],
+            ),
+            // Mobile-Low's, which takes no wet on foliage (its weather is snow alone): the meadow's plants as dry ones
+            // over the wet ground. Metal only.
+            (
+                name: "meadow-flowers-wind-mobile-low",
+                ticks: 90,
+                args: ["--zone", "nature", "--zone-walk", "edge", "--time-of-day", "16", "--tier", "mobile-low",
+                       "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes",
+                       "--no-fog-volumes", "--weather-state", "rain", "--weather", "1,0.4", "--shedding", "off"],
             ),
         ],
     ),

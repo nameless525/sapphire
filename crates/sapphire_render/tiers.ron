@@ -305,8 +305,10 @@
 // - `footprints` (M6 V7): the most prints the stage's footprints' pool holds, 64, 48, 32 and 16, the oldest replaced
 //   when it's full; each a quad of the main pass, so the full pool is its cost (the package's kill line: 0.05 ms on
 //   Desktop-High, 0.03 on Mobile-Low, read in a timed sitting).
-// - Read by later packages: `volumetric_fog`, `screen_space_outlines` (C4) and `max_particles`
-//   (sapphire_vfx, M2).
+// - `volumetric_fog` (M6 V14a, `sapphire_render::froxels`): froxel fog, a 128 × 72 × 64 grid to 120 m lit by the
+//   cascades and the local lights over the analytic fog, in zones that opt in: the desktops (9 MiB and three
+//   pipelines, built only where a zone opts in), never the phones. If it fails its kill line it leaves this table.
+// - Read by later packages: `screen_space_outlines` (C4) and `max_particles` (sapphire_vfx, M2).
 //
 // Shadows (M1 R4, look pillar 4; `sapphire_render::shadows`): spec §3.3 budgets 2 ms for 4
 // cascades on desktop and 3 ms for 2 on phones. The far half of the cascades is cached, drawn in

@@ -148,7 +148,8 @@ pub(crate) struct GpuLight {
     /// for point lights.
     pub spot: [f32; 4],
     /// xy: the cone as `saturate(cos θ × x + y)` before its smoothstep; z: its spot shadow's tile
-    /// plus 1 (M5 L16: `ShadowUniforms::spots`), 0 where it casts none; w: 0. x is 0 for point
+    /// plus 1 (M5 L16: `ShadowUniforms::spots`), 0 where it casts none; w: the share of its light its drawn beam
+    /// carries, which the froxel grid leaves to the beam (M6 V14a, [`Lights::leave_to_beams`]), 0 without one. x is 0 for point
     /// lights alone (a spot's is at least ½), which the per-object lists' influence tells them
     /// apart by.
     pub cone: [f32; 4],
@@ -267,6 +268,10 @@ pub(crate) struct Lights {
     /// The lists of draws with no instance slot on the per-object path, after the instances': the foliage
     /// field's (M6 G2d) and terrain's (M6 W13d).
     room: ListRoom,
+    /// Where the lights whose beams the frame draws stand, and the share of their light the beams draw (M6 V14a),
+    /// set by [`Self::leave_to_beams`]; the lights drawn there are marked with it for the froxel grid, and counted.
+    beamed: Vec<(Vec3, f32)>,
+    left_to_beams: u32,
 }
 
 /// Who takes lists in the list buffer's room after the instances' slots on the per-object path (M6 G2d, W13d):
@@ -480,7 +485,25 @@ impl Lights {
             capsule_bins: CapsuleBins::new(device, settings.capsule_bins),
             changed: false,
             room: ListRoom::default(),
+            beamed: Vec::new(),
+            left_to_beams: 0,
         }
+    }
+
+    /// The positions of the lights whose beams this frame draws and the share of their light each draws (M6 V10's
+    /// beams, `BeamDraw::drawn_lights`), for the next [`Self::prepare`]: a light standing at one is marked with its
+    /// share (`GpuLight::cone`'s w, the largest where two match) for the froxel grid to leave that share of its air
+    /// to its beam (M6 V14a, one glow a lamp). By position, since a beam stands at its light's: a light without a
+    /// beam at the very spot of one with a beam is left too. Only for a frame that can light the grid: elsewhere an
+    /// empty list, so a beam entering or leaving the cap changes no light record.
+    pub(crate) fn leave_to_beams(&mut self, positions: impl IntoIterator<Item = (Vec3, f32)>) {
+        self.beamed.clear();
+        self.beamed.extend(positions);
+    }
+
+    /// The lights drawn this frame that [`Self::leave_to_beams`] marked.
+    pub(crate) fn left_to_beams(&self) -> u32 {
+        self.left_to_beams
     }
 
     /// The cluster pass's pipelines, to build from new sources instead, if the clustered path
@@ -537,6 +560,18 @@ impl Lights {
             let at = self.candidates.iter().position(|candidate| candidate.index == index);
             if let Some(light) = at.and_then(|at| self.packed.get_mut(at)) {
                 light.cone[2] = f32::from(tile) + 1.0;
+            }
+        }
+        // The lights a drawn beam stands for, which the froxel grid leaves to it (M6 V14a).
+        self.left_to_beams = 0;
+        if !self.beamed.is_empty() {
+            for light in &mut self.packed {
+                let [x, y, z, _] = light.position;
+                let at = Vec3::new(x, y, z);
+                let matching = self.beamed.iter().filter(|(spot, _)| *spot == at);
+                let share = matching.fold(0.0f32, |most, &(_, share)| most.max(share));
+                light.cone[3] = share;
+                self.left_to_beams += u32::from(share > 0.0);
             }
         }
         let changed = self.packed != self.previous;
@@ -1362,5 +1397,58 @@ mod gpu_tests {
         );
         assert!(full > 0, "the light set should overflow some clusters");
         assert!(matching * 100 >= CLUSTER_COUNT as usize * 99, "{matching} of {CLUSTER_COUNT} match exactly");
+    }
+
+    /// A lamp's drawn beam marks its light for the froxel grid (M6 V14a) only on a tier that can light the grid and
+    /// a frame that asks: on the phones, a frame with a beam (and asking) leaves every light record as it was, so a
+    /// beam entering or leaving the cap chooses no list again there.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn only_a_frame_that_can_light_the_grid_marks_a_beams_light() {
+        use crate::beams::Beam;
+        use crate::quality::{TierId, TierTable};
+        use crate::{Fog, FroxelAir, HeightFog};
+        let instance = GpuInstance::new(&GpuInstanceDesc::default()).expect("instance");
+        let gpu = GpuContext::new(&instance, &GpuContextDesc::default(), None).expect("device");
+        let table = TierTable::shipped();
+        let lamp = LocalLight {
+            position: Vec3::new(0.0, 1.0, -6.0),
+            color: Vec3::ONE,
+            intensity: 4.0,
+            range: 4.0,
+            kind: LightKind::Point,
+        };
+        let beam = Beam {
+            position: lamp.position,
+            direction: Vec3::NEG_Y,
+            half_angle: 0.4,
+            radius: 0.1,
+            length: 3.0,
+            softness: 0.5,
+            light: Vec3::ONE,
+        };
+        let camera = CameraData::look_at(Vec3::ZERO, Vec3::NEG_Z, Vec3::Y, 1.2, 16.0 / 9.0, 0.05);
+        for (tier, marked) in
+            [(TierId::MobileHigh, 0.0), (TierId::MobileLow, 0.0), (TierId::DesktopHigh, 1.0)]
+        {
+            let mut renderer =
+                Renderer::new(&gpu, wgpu::TextureFormat::Rgba8UnormSrgb, table.get(tier).render_settings())
+                    .expect("renderer");
+            let mut packets = FramePacketRing::new();
+            let packet = packets.begin();
+            packet.views.push(ViewData::new(camera));
+            packet.fog = Fog {
+                height: HeightFog { color: Vec3::splat(0.3), density: 0.03, falloff: 0.0, base: 0.0 },
+                ..Fog::default()
+            };
+            packet.froxels = Some(FroxelAir::default());
+            packet.lights.push(lamp);
+            packet.beams.push(beam);
+            renderer.prepare(&gpu, packets.current());
+            assert_eq!(renderer.stats().beams.drawn, 1, "{tier}: the beam draws");
+            let marks: Vec<f32> = renderer.lights().packed().iter().map(|light| light.cone[3]).collect();
+            assert_eq!(marks, [marked], "{tier}");
+            assert_eq!(renderer.lights().left_to_beams(), u32::from(marked > 0.0), "{tier}");
+        }
     }
 }

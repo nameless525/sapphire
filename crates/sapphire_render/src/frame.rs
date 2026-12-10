@@ -61,6 +61,7 @@ use sapphire_assets::rig::ExpressionBinds;
 
 use crate::beams::Beam;
 use crate::fog::Underwater;
+use crate::froxels::FroxelAir;
 use crate::precipitation::PrecipitationFrame;
 use crate::water::RingEvent;
 use crate::{MaterialHandle, MeshHandle, ProbeKeys};
@@ -214,6 +215,10 @@ pub struct FramePacket {
     /// light in the air, resolved by the stage from lights that have them, lit as their lights are this frame. The
     /// renderer draws the nearest and brightest in the tier's cap of slots of view; the default has none.
     pub beams: Vec<Beam>,
+    /// Froxel fog's air, if the frame lights it (M6 V14a, the [`froxels`](crate::froxels) module): its zone opted in
+    /// (or a tool asks), with the zone's sun share. The renderer lights it on a tier with it and a frame with fog;
+    /// none by default.
+    pub froxels: Option<FroxelAir>,
     /// This frame's characters: the instances the character light rig lights (M1 C2), each with
     /// its rig resolved for this frame. Instances not listed draw with the world's key light
     /// and unstyled GI ([`CharacterLighting::unstyled`]); an instance listed twice takes its
@@ -326,6 +331,7 @@ impl FramePacket {
             post,
             lights,
             beams,
+            froxels,
             characters,
             instances,
             skinned,
@@ -371,6 +377,7 @@ impl FramePacket {
         *post = PostParams::default();
         lights.clear();
         beams.clear();
+        *froxels = None;
         characters.clear();
         instances.clear();
         skinned.clear();
@@ -436,6 +443,7 @@ impl Default for FramePacket {
             post: PostParams::default(),
             lights: Vec::new(),
             beams: Vec::new(),
+            froxels: None,
             characters: Vec::new(),
             instances: InstanceDeltas::default(),
             skinned: Vec::new(),

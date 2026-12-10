@@ -96,6 +96,7 @@ use sapphire_rhi::wgpu;
 use crate::LOG_TARGET;
 use crate::ambient::AmbientPipelines;
 use crate::debug_view::RebuiltViews;
+use crate::froxels::FroxelPipelines;
 use crate::lights::clusters::ClusterPipelines;
 use crate::measure::MeasurePipelines;
 use crate::pipeline_builds::Rebuilding;
@@ -192,6 +193,8 @@ pub(crate) struct Built {
     pub beams: bool,
     /// Deep snow's press's refill (M6 V8a), once a load declared a cover.
     pub snow_press: bool,
+    /// Froxel fog's pipelines (M6 V14a), once declared or a frame lit the grid.
+    pub froxels: bool,
     pub vfx: u32,
     /// The interface's pipelines (the quads' and, where the renderer may hold the scene, the held frame's), once
     /// a frame drew quads.
@@ -220,6 +223,7 @@ pub(crate) struct Job {
     pub precipitation: Option<Step<wgpu::RenderPipeline>>,
     pub beams: Option<Step<wgpu::RenderPipeline>>,
     pub snow_press: Option<Step<wgpu::RenderPipeline>>,
+    pub froxels: Option<Step<FroxelPipelines>>,
     pub vfx: Option<Step<VfxPipelines>>,
     pub ui: Option<Step<UiPipelines>>,
     /// The character pixel's counters (M6 B6), where a dev sandbox counts them.
@@ -246,6 +250,7 @@ pub(crate) struct Rebuilt {
     pub precipitation: Option<wgpu::RenderPipeline>,
     pub beams: Option<wgpu::RenderPipeline>,
     pub snow_press: Option<wgpu::RenderPipeline>,
+    pub froxels: Option<FroxelPipelines>,
     pub vfx: Option<VfxPipelines>,
     pub ui: Option<UiPipelines>,
     pub measure: Option<MeasurePipelines>,
@@ -291,6 +296,7 @@ impl Job {
             precipitation,
             beams,
             snow_press,
+            froxels,
             vfx,
             ui,
             measure,
@@ -322,6 +328,7 @@ impl Job {
         let precipitation = run(precipitation, &sources, cancel);
         let beams = run(beams, &sources, cancel);
         let snow_press = run(snow_press, &sources, cancel);
+        let froxels = run(froxels, &sources, cancel);
         let vfx = run(vfx, &sources, cancel);
         let ui = run(ui, &sources, cancel);
         let measure = run(measure, &sources, cancel);
@@ -347,6 +354,7 @@ impl Job {
             + u32::from(precipitation.is_some())
             + u32::from(beams.is_some())
             + u32::from(snow_press.is_some())
+            + if froxels.is_some() { FroxelPipelines::COUNT } else { 0 }
             + vfx.as_ref().map_or(0, VfxPipelines::count)
             + u32::from(ui.is_some())
             + if measure.is_some() { MeasurePipelines::COUNT } else { 0 }
@@ -367,6 +375,7 @@ impl Job {
             precipitation,
             beams,
             snow_press,
+            froxels,
             vfx,
             ui,
             measure,
@@ -616,6 +625,7 @@ mod tests {
                 precipitation: false,
                 beams: false,
                 snow_press: false,
+                froxels: false,
                 vfx: 0,
                 ui: false,
             },

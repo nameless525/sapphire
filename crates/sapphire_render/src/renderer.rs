@@ -50,6 +50,7 @@ use crate::foliage_field::{
     FieldChunk, FieldError, FieldFrameInputs, FieldImpostor, FieldKind, FieldPreview, FieldSettings,
     FieldStats, FieldView, FoliageField, TrailFrameInputs,
 };
+use crate::froxels::{FroxelConstants, FroxelDraw, FroxelStats};
 use crate::gpu_types::{FrameUniforms, ViewUniforms};
 use crate::graph::{FrameGraph, GraphExecutor, PassContext, TextureId};
 use crate::grass_trail::{GrassTrailSettings, GrassTrailStats};
@@ -324,6 +325,11 @@ pub struct RenderSettings {
     /// The light beams' slots of view (M6 V10, the [`beams`](crate::beams) module): see [`BeamSettings::cap`].
     /// Nothing of them is built without a beam or a load that declares them.
     pub beams: BeamSettings,
+    /// Froxel fog (M6 V14a, the [`froxels`](crate::froxels) module): the air lit through the shadow cascades and by
+    /// the local lights over the analytic fog, on a frame that asks ([`FramePacket::froxels`]), with fog, under
+    /// [`Self::temporal`], whose scene prepass gives its composite the depth. The tier's `volumetric_fog`: the
+    /// desktops'. Off by default; nothing of it is built until a load declares it or a frame lights it.
+    pub froxels: bool,
     /// The water's surface (M6 W3b, the [`water`](crate::water) module): whether it reads the scene's depth,
     /// what it reflects, its ripple layers, sparkles and bed band. Nothing of it is built without a body.
     pub water: WaterSettings,
@@ -615,6 +621,7 @@ impl Default for RenderSettings {
             wind: WindSettings::default(),
             precipitation: PrecipitationSettings::default(),
             beams: BeamSettings::default(),
+            froxels: false,
             water: WaterSettings::default(),
             terrain: TerrainSettings::default(),
             fog_volumes: FogVolumeSettings::default(),
@@ -1052,6 +1059,9 @@ pub struct RenderStats {
     pub rain_surfaces: RainSurfaceStats,
     /// The frame's light beams (M6 V10, [`FramePacket::beams`]).
     pub beams: BeamStats,
+    /// Froxel fog (M6 V14a, the [`froxels`](crate::froxels) module): the froxels lit, the frame's drawn lights its
+    /// light pass bins, its passes, pipelines and the grid's bytes.
+    pub froxels: FroxelStats,
     /// The weather's cover on the frame's surfaces (M6 V5, the [`cover_surfaces`](crate::cover_surfaces) module):
     /// whether the frame drew through the cover pipelines, whether they glint, and its shares.
     pub cover_surfaces: CoverSurfaceStats,
@@ -1217,6 +1227,10 @@ pub struct Renderer {
     /// Light beams' pipeline and the frame's beams (M6 V10), made when a load declares them or by the first frame
     /// with one: `None` until then, so a renderer whose zones have no beams builds nothing for them.
     beams: Option<Box<BeamDraw>>,
+    /// Froxel fog's grid, pipelines and groups (M6 V14a), made when a load declares them or by the first frame that
+    /// lights the grid, on a tier with it: `None` until then, so a renderer whose zones never opt in builds and holds
+    /// nothing for them.
+    froxels: Option<Box<FroxelDraw>>,
     /// The shelter's exposure map, which every reader of it binds (M6 W6): 2 bytes until a stage hands it a map.
     shelter: ShelterTexture,
     /// Screen-space reflections' march and target (M6 W10): made with the renderer where it traces them, `None`
@@ -1812,6 +1826,7 @@ impl Renderer {
             debug_draw: None,
             precipitation: None,
             beams: None,
+            froxels: None,
             shelter,
             screen_reflections,
             no_screen_reflections,
@@ -3122,6 +3137,10 @@ impl Renderer {
             // None until a load declared a cover.
             snow_press: (has(Program::SnowPress) && self.field.trail().press().has_pipeline())
                 .then(|| self.press_step()),
+            // None until declared or a frame lit the grid.
+            froxels: has(Program::Froxels)
+                .then(|| self.froxels.as_ref().map(|draw| draw.rebuild()))
+                .flatten(),
             // Only those built so far: none before the first effect, and the meshes' none before the first
             // effect mesh.
             vfx: self.vfx.rebuild(
@@ -3162,6 +3181,7 @@ impl Renderer {
             precipitation: self.precipitation.is_some(),
             beams: self.beams.is_some(),
             snow_press: self.field.trail().press().has_pipeline(),
+            froxels: self.froxels.is_some(),
             vfx: self.vfx.pipelines_built(),
             ui: self.ui.pipeline_built(),
         }
@@ -3238,6 +3258,7 @@ impl Renderer {
             precipitation,
             beams,
             snow_press,
+            froxels,
             vfx,
             ui,
             measure,
@@ -3286,6 +3307,9 @@ impl Renderer {
         }
         if let (Some(pipeline), Some(draw)) = (beams, self.beams.as_mut()) {
             draw.set_pipeline(pipeline);
+        }
+        if let (Some(pipelines), Some(draw)) = (froxels, self.froxels.as_mut()) {
+            draw.set_pipelines(pipelines);
         }
         if let Some(vfx) = vfx {
             self.vfx.set_pipelines(vfx);
@@ -3583,6 +3607,7 @@ impl Renderer {
         let press_lacking = !self.field.trail().press().has_pipeline();
         let snow_press =
             (inventory.cover_surfaces && self.makes_press() && press_lacking).then(|| self.press_step());
+        let froxels = (inventory.froxels && self.froxels.is_none()).then(|| self.froxels_step()).flatten();
         WarmUpJob {
             sources: self.shaders.clone(),
             device: device.clone(),
@@ -3633,6 +3658,7 @@ impl Renderer {
             debug_draw,
             precipitation,
             beams,
+            froxels,
             // Live terrain too where the load turns the cloud shadows or a cover on (M6 V12, V5), though it may
             // declare none.
             terrain: (inventory.terrain || ((flips || covers) && self.terrain.is_some()))
@@ -3741,6 +3767,7 @@ impl Renderer {
             debug_draw,
             precipitation,
             beams,
+            froxels,
             terrain,
             field,
             ice,
@@ -3790,6 +3817,9 @@ impl Renderer {
         }
         if let Some(draw) = beams {
             self.beams.get_or_insert_with(|| Box::new(draw));
+        }
+        if let Some(draw) = froxels.filter(|_| self.froxels.is_none()) {
+            self.adopt_froxels(draw);
         }
         // The mesh set is taken whole, or not at all if something was built into it meanwhile.
         if let Some(pipelines) = warmed_mesh.filter(|pipelines| pipelines.fingerprint() != mesh) {
@@ -3930,6 +3960,9 @@ impl Renderer {
             }
             if inventory.beams {
                 renderer.make_beams();
+            }
+            if inventory.froxels {
+                renderer.make_froxels();
             }
             // And live terrain where the load declares a cover or the cloud shadows (M6 V5, V12): a warm-up that
             // failed, or whose job was made before the terrain came, leaves them to the first frame that draws them.
@@ -4314,6 +4347,26 @@ impl Renderer {
         // On the per-object path, room after the instances' lists for the foliage field's (M6 G2d).
         let per_object = self.settings.light_path == LightPath::PerObject;
         let field_lists = if per_object { self.field.light_room() } else { 0 };
+        // Light beams (M6 V10): the nearest and brightest in the main view, in the tier's cap of slots of view. Chosen
+        // before the lights are packed, which marks the lights of those drawn for the froxel grid to leave to them
+        // (M6 V14a, one glow a lamp: `froxels`' "One glow a lamp").
+        let cap = self.settings.beams.cap;
+        let main = packet.main_view().map(|view| view.camera).filter(|_| cap > 0 && !packet.beams.is_empty());
+        if let Some(camera) = main {
+            self.checked_build(|renderer| renderer.make_beams());
+            let pad = view_cull::PAD_PIXELS + 1.0;
+            let frustum = view_cull::Frustum::new(camera.proj * camera.view, self.stats.scene_size, pad);
+            let draw = self.beams.as_mut().expect("made above");
+            draw.prepare(&self.queue, &packet.beams, camera.position, &frustum, cap);
+        } else if let Some(draw) = &mut self.beams {
+            draw.skip();
+        }
+        self.stats.beams = self.beams.as_ref().map_or_else(BeamStats::default, |draw| draw.stats());
+        // Only a frame that can light the froxel grid marks them: elsewhere (the phones) a beam entering or leaving
+        // the cap changes no light record, so no list is chosen again for it.
+        let leave = self.froxels_drawn() && packet.froxels.is_some() && packet.underwater.is_none();
+        let beams = self.beams.as_ref().filter(|_| leave);
+        self.lights.leave_to_beams(beams.into_iter().flat_map(|draw| draw.drawn_lights(&packet.beams)));
         let lists_replaced = self.lights.prepare(
             (device, queue),
             packet,
@@ -4705,19 +4758,20 @@ impl Renderer {
         } else if let Some(draw) = &mut self.precipitation {
             draw.skip();
         }
-        // Light beams (M6 V10): the nearest and brightest in the main view, in the tier's cap of slots of view.
-        let cap = self.settings.beams.cap;
-        let main = packet.main_view().map(|view| view.camera).filter(|_| cap > 0 && !packet.beams.is_empty());
-        if let Some(camera) = main {
-            self.checked_build(|renderer| renderer.make_beams());
-            let pad = view_cull::PAD_PIXELS + 1.0;
-            let frustum = view_cull::Frustum::new(camera.proj * camera.view, self.stats.scene_size, pad);
-            let draw = self.beams.as_mut().expect("made above");
-            draw.prepare(&self.queue, &packet.beams, camera.position, &frustum, cap);
-        } else if let Some(draw) = &mut self.beams {
+        // Froxel fog (M6 V14a): on a tier with it, a frame that asks with fog to light, through its main view; never
+        // under water, whose fog the grid's medium doesn't take (M6 W4: `froxels`' "Not under water").
+        let fogged = packet.fog.is_visible() || self.stats.fog.volumes_drawn > 0;
+        let air = packet.froxels.filter(|_| self.froxels_drawn() && fogged && packet.underwater.is_none());
+        let lit = packet.main_view().map(|view| view.camera).zip(air);
+        if let Some((camera, air)) = lit {
+            self.checked_build(|renderer| renderer.make_froxels());
+            let lights = (self.stats.lights.drawn, self.lights.left_to_beams());
+            let draw = self.froxels.as_mut().expect("made above");
+            draw.prepare(&self.queue, camera.proj.w_axis.z, air, lights);
+        } else if let Some(draw) = &mut self.froxels {
             draw.skip();
         }
-        self.stats.beams = self.beams.as_ref().map_or_else(BeamStats::default, |draw| draw.stats());
+        self.stats.froxels = self.froxels.as_ref().map_or_else(FroxelStats::default, |draw| draw.stats());
         let shelter_bytes = self.shelter.bytes();
         self.stats.precipitation = self
             .precipitation
@@ -4884,6 +4938,52 @@ impl Renderer {
             let draw = self.beams_step()(&self.shaders, &Cancel::default());
             self.beams = Some(Box::new(draw));
         }
+    }
+
+    /// Whether this renderer draws froxel fog: its tier has it, under temporal AA (M6 V14a).
+    fn froxels_drawn(&self) -> bool {
+        self.settings.froxels && self.settings.temporal
+    }
+
+    /// Makes froxel fog's grid and pipelines (M6 V14a), unless they're made or the renderer doesn't draw them.
+    fn make_froxels(&mut self) {
+        if self.froxels.is_none()
+            && let Some(step) = self.froxels_step()
+        {
+            let draw = step(&self.shaders, &Cancel::default());
+            self.adopt_froxels(draw);
+        }
+    }
+
+    /// Takes froxel fog's grid in, its compute passes bound to the frame's resources.
+    fn adopt_froxels(&mut self, mut draw: FroxelDraw) {
+        draw.bind_frame(
+            &self.frame_uniforms,
+            (self.lights.light_buffer(), self.lights.list_buffer()),
+            &self.shadows,
+        );
+        self.froxels = Some(Box::new(draw));
+    }
+
+    /// What builds froxel fog's grid and pipelines from a frame's sources, with the tier's fog volumes' and shadows'
+    /// constants: none where the renderer doesn't draw them.
+    fn froxels_step(&self) -> Option<Step<FroxelDraw>> {
+        if !self.froxels_drawn() {
+            return None;
+        }
+        let (device, builds) = (self.device.clone(), self.pipeline_builds.clone());
+        let layouts = (self.layouts.frame(FrameGroup::World).clone(), self.layouts.view.clone());
+        let constants = FroxelConstants {
+            fog_volumes: self.settings.fog_volumes.constants(),
+            // The tier's receiving, never the measurement's switches (M6 S3): the grid isn't a receiver they
+            // measure.
+            shadows: (self.settings.shadows)
+                .map(|shadows| shadows.constants(&ShadowSwitches::SHIPPING))
+                .unwrap_or_default(),
+        };
+        Some(Box::new(move |sources, _| {
+            FroxelDraw::new(&device, (&layouts.0, &layouts.1), constants.clone(), sources, &builds)
+        }))
     }
 
     /// What builds light beams' pass state from a frame's sources: after temporal AA's resolve where the renderer
@@ -5203,6 +5303,7 @@ impl Renderer {
             ref debug_draw,
             ref precipitation,
             ref beams,
+            ref froxels,
             ref shelter,
             ref mut screen_reflections,
             ref planar_reflection,
@@ -5452,7 +5553,11 @@ impl Renderer {
         // beams (M6 V10) are all of it today, N8b's stateless particles among the effects (they draw in the effects'
         // pass, so `vfx_after` holds a frame with any); whatever else draws there (N4b's particles) joins this
         // predicate, never a test of its own (`vfx::AfterResolveTargets`).
-        let draws_after_resolve = vfx_after.is_some() || falls_after.is_some() || beams_after.is_some();
+        // Froxel fog's grid (M6 V14a), on a frame that lights it: its composite draws there too. A grid held from
+        // an earlier frame that this one doesn't light draws nothing, so it takes no display frame.
+        let froxels = froxels.as_deref().filter(|draw| draw.runs());
+        let draws_after_resolve =
+            froxels.is_some() || vfx_after.is_some() || falls_after.is_some() || beams_after.is_some();
         // A debug view draws through the main view without temporal AA's jitter or the fade's
         // turn, so it holds still (M1 F5), into single-sampled targets. Boxed, so the uploads'
         // pass doesn't grow by a view while none shows.
@@ -5570,6 +5675,13 @@ impl Renderer {
         // A cascade's levels come from its plan; a character map's are 0.
         let shadow_draws = MeshDraws { view: None, ..mesh_draws };
         shadows.record(graph, shadow_draws, counts, view_bind_group, casters, first, stride, labels);
+        // Froxel fog's grid (M6 V14a), lit through the cascades just drawn and the light clusters' lists: a side
+        // effect too, its textures persistent; its composite draws after temporal AA's resolve.
+        if let Some(draw) = froxels {
+            graph.add_pass(crate::froxels::PASS).side_effect().record(move |ctx| {
+                draw.record(ctx, view_bind_group, labels);
+            });
+        }
         // Every view's passes skip what its culling left out (review RA-O01, M5 D3): the scene
         // prepass, the main pass, the debug views' replays of it, the character prepass and each
         // inset's passes, so all agree.
@@ -6334,6 +6446,19 @@ impl Renderer {
             // What draws here is never in the history: the display frame or the focus composite stands in for
             // it, or the arm's copy does (in the arm, `input` is the history itself without depth of field).
             debug_assert_ne!(Some(frame), history, "a pass after the resolve would draw into the history");
+            // Froxel fog's composite (M6 V14a) under everything else that draws here: it lights the air in front of
+            // the opaque surfaces, which the effects, the rain and the beams draw over.
+            if let Some(draw) = froxels {
+                let pass = AfterResolveTargets { frame, depth: targets.depth };
+                let characters = targets.character_depth;
+                let mut add = graph.add_pass(crate::froxels::COMPOSITE_PASS);
+                add = add.read(frame).read(targets.depth).read(characters).write(frame);
+                add.record(move |ctx| {
+                    let groups = (frame_bind_groups.get(FrameGroup::World), view_bind_group);
+                    let drawn = draw.record_composite(ctx, (pass, characters), groups, labels);
+                    counts.get(Counted::Temporal).add(&drawn);
+                });
+            }
             if let Some(after) = vfx_after {
                 let pass = AfterResolveTargets { frame, depth: targets.depth };
                 graph.add_pass(vfx::PASS).read(frame).read(targets.depth).write(frame).record(move |ctx| {
@@ -7203,6 +7328,11 @@ impl Renderer {
     /// Rebuilds group 0 after a buffer or texture in it was replaced.
     fn rebuild_frame_bind_groups(&mut self) {
         self.frame_bind_groups = create_frame_bind_groups(&self.device, &self.layouts, self.frame_bindings());
+        // Froxel fog's compute passes bind the same resources on a group of their own (M6 V14a).
+        if let Some(draw) = self.froxels.as_deref_mut() {
+            let lights = (self.lights.light_buffer(), self.lights.list_buffer());
+            draw.bind_frame(&self.frame_uniforms, lights, &self.shadows);
+        }
         // The insets' groups bind the same resources but their own constants and character targets.
         let Self {
             insets,

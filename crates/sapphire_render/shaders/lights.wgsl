@@ -26,7 +26,8 @@ struct LocalLight {
     spot: vec4<f32>,
     // xy: the cone as saturate(cos θ × x + y) before the smoothstep (0 and 1 for point lights);
     // z: its spot shadow's tile + 1 (M5 L16: `spot_visibility` in frame.wgsl), 0 where it casts
-    // none; w: unused.
+    // none; w: the share of its light its drawn beam carries, which the froxel grid leaves to the beam
+    // (M6 V14a), 0 without one.
     cone: vec4<f32>,
 }
 

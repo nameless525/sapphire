@@ -2564,6 +2564,7 @@ impl MeshModules {
             | Program::Measure
             | Program::Precipitation
             | Program::Beams
+            | Program::Froxels
             | Program::Water
             | Program::Terrain
             | Program::VfxStateless

@@ -60,6 +60,7 @@ use crate::ambient::AmbientPipelines;
 use crate::beams::BeamDraw;
 use crate::debug_draw::DebugDraw;
 use crate::foliage_field::WarmedField;
+use crate::froxels::FroxelDraw;
 use crate::pipeline_builds::PipelineInventory;
 use crate::pipelines::Pipelines;
 use crate::post::WarmedPost;
@@ -145,6 +146,7 @@ pub(crate) struct Warmed {
     pub debug_draw: Option<DebugDraw>,
     pub precipitation: Option<PrecipitationDraw>,
     pub beams: Option<BeamDraw>,
+    pub froxels: Option<FroxelDraw>,
     pub terrain: Option<WarmedTerrain>,
     pub field: Option<WarmedField>,
     pub ice: Option<WarmedIce>,
@@ -184,6 +186,7 @@ enum Part {
     DebugDraw(Box<DebugDraw>),
     Precipitation(Box<PrecipitationDraw>),
     Beams(Box<BeamDraw>),
+    Froxels(Box<FroxelDraw>),
     Terrain(Box<WarmedTerrain>),
     Field(Box<WarmedField>),
     Ice(Box<WarmedIce>),
@@ -208,6 +211,7 @@ pub(crate) struct Job {
     pub debug_draw: Option<Step<DebugDraw>>,
     pub precipitation: Option<Step<PrecipitationDraw>>,
     pub beams: Option<Step<BeamDraw>>,
+    pub froxels: Option<Step<FroxelDraw>>,
     pub terrain: Option<Step<WarmedTerrain>>,
     pub field: Option<Step<WarmedField>>,
     pub ice: Option<Step<WarmedIce>>,
@@ -238,6 +242,7 @@ impl Job {
             debug_draw,
             precipitation,
             beams,
+            froxels,
             terrain,
             field,
             ice,
@@ -256,6 +261,7 @@ impl Job {
             part(debug_draw, |draw| Part::DebugDraw(Box::new(draw))),
             part(precipitation, |draw| Part::Precipitation(Box::new(draw))),
             part(beams, |draw| Part::Beams(Box::new(draw))),
+            part(froxels, |draw| Part::Froxels(Box::new(draw))),
             part(terrain, |built| Part::Terrain(Box::new(built))),
             part(field, |built| Part::Field(Box::new(built))),
             part(ice, |built| Part::Ice(Box::new(built))),
@@ -279,6 +285,7 @@ impl Job {
             self.debug_draw.is_some(),
             self.precipitation.is_some(),
             self.beams.is_some(),
+            self.froxels.is_some(),
             self.terrain.is_some(),
             self.field.is_some(),
             self.ice.is_some(),
@@ -332,6 +339,7 @@ impl Job {
                 Part::DebugDraw(draw) => warmed.debug_draw = Some(*draw),
                 Part::Precipitation(draw) => warmed.precipitation = Some(*draw),
                 Part::Beams(draw) => warmed.beams = Some(*draw),
+                Part::Froxels(draw) => warmed.froxels = Some(*draw),
                 Part::Terrain(built) => warmed.terrain = Some(*built),
                 Part::Field(built) => warmed.field = Some(*built),
                 Part::Ice(built) => warmed.ice = Some(*built),

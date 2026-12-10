@@ -1416,11 +1416,11 @@ fn an_edited_shadows_wgsl_rebuilds_the_shadow_passes() {
     // The receivers live in frame.wgsl: every program with it, the shadow passes', foliage's (M1
     // W6), the ambient passes' (M1 W5), the debug views' (M1 F5), the effects' (M2 E2), the effect
     // meshes' (M5 L5), the ground decals' (M5 L7), the rain's (M6 W6), the water's (M6 W3b), terrain's (M6 W13a),
-    // the stateless particles' (M6 N8b), light beams' (M6 V10) and the screen-space reflections' march (M6 W10)
-    // included.
+    // the stateless particles' (M6 N8b), light beams' (M6 V10), the screen-space reflections' march (M6 W10) and
+    // froxel fog's (M6 V14a) included.
     let frame = comment(&shadows, ShaderFile::Frame);
     let update = harness.renderer.set_shader_sources(&frame).expect("a valid edit");
-    assert_eq!(update.programs, 20);
+    assert_eq!(update.programs, 21);
     assert_eq!(harness.render().pixels, before.pixels);
     // A renamed entry point validates but no pipeline can build from it: refused, and the
     // shadows go on drawing with what the renderer has.

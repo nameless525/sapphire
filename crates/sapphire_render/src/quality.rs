@@ -253,8 +253,8 @@ pub struct QualityTier {
     pub shadows: ShadowSettings,
     /// Capsule AO and GTAO (M1 W5, [`RenderSettings::ambient_occlusion`]).
     pub ambient_occlusion: AmbientOcclusion,
-    /// Volumetric fog, on top of the distance and height fog every tier has (W3; volumetric fog
-    /// is desktop-only and later).
+    /// Froxel fog over the distance and height fog every tier has (M6 V14a, [`RenderSettings::froxels`]), in zones
+    /// that opt in: the desktops'. Its kill line takes it out of `tiers.ron` if it fails.
     pub volumetric_fog: bool,
     /// The screen-space edge pass for the environment, from the prepass's normals and IDs: a
     /// desktop option beside the characters' inverted-hull outlines (C4) that no M1 package builds.
@@ -671,6 +671,7 @@ impl QualityTier {
             wind: self.wind,
             precipitation: self.precipitation,
             beams: self.beams,
+            froxels: self.volumetric_fog,
             water: self.water,
             foliage_field: self.foliage_field,
             grass_trail: self.grass_trail,
@@ -1251,9 +1252,9 @@ pub struct QualitySettings {
 /// its tier draws, and nothing where the tier draws none. M4 T0 measured what each saves. Three shed
 /// in place, on a renderer that has them ([`Self::in_place`]); the other two only with a new one.
 ///
-/// The ladder's list names two more that nothing here sheds: volumetric fog, which no package
-/// builds yet (`QualityTier::volumetric_fog` is plain data), and the particle cap, which is
-/// `sapphire_vfx`'s budget row and not the renderer's.
+/// The ladder's list names two more that nothing here sheds: volumetric fog (M6 V14a's froxels, which a
+/// tier has or hasn't: no rung sheds them yet), and the particle cap, which is `sapphire_vfx`'s budget row and
+/// not the renderer's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Reflect)]
 #[type_path = "sapphire::render"]
 pub enum OptionalPass {
@@ -2278,6 +2279,8 @@ mod tests {
                     GlareSettings { arms: 4, length: 0.1 }
                 },
                 moon_shafts: true,
+                // Froxel fog (M6 V14a), in zones that opt in.
+                froxels: true,
                 culling: tier.culling,
                 levels: LevelSettings { mode: LevelsMode::On, bias: tier.lod_bias },
                 precipitation: tier.precipitation,
@@ -2318,6 +2321,8 @@ mod tests {
         for id in [TierId::MobileHigh, TierId::MobileLow] {
             let settings = table.get(id).render_settings();
             assert_eq!((settings.msaa, settings.temporal), (Msaa::X4, false), "{id}");
+            // No froxel fog (M6 V14a): a phone builds and lights none, whatever its zone.
+            assert!(!settings.froxels, "{id}");
             // The phones' main view runs the buildings too (M5 D2, `QualityTier::opaque_runs`); the
             // desktops' draws them a call a draw, as the default does (above).
             assert_eq!(settings.draw_runs, DrawRuns::EveryViewOpaque, "{id}");

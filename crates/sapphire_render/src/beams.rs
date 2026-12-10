@@ -429,6 +429,14 @@ impl BeamDraw {
         (self.drawn, self.offered) = (0, 0);
     }
 
+    /// Where the lights of the beams this frame draws stand (each beam's `position`, its light's), with the share of
+    /// its light each beam draws: the froxel grid leaves that share of those lights' air to their beams (M6 V14a,
+    /// `froxels`' "One glow a lamp"), so a beam fading at the cap hands its light to the grid's halo as it fades.
+    pub(crate) fn drawn_lights<'a>(&'a self, beams: &'a [Beam]) -> impl Iterator<Item = (Vec3, f32)> + 'a {
+        let drawn = &self.kept[..self.drawn as usize];
+        drawn.iter().filter_map(|kept| beams.get(kept.index).map(|beam| (beam.position, kept.share)))
+    }
+
     /// Whether the frame has beams to draw.
     pub(crate) fn has_beams(&self) -> bool {
         self.drawn > 0

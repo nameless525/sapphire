@@ -132,6 +132,8 @@ pub enum ShaderFile {
     Precipitation,
     /// Light beams (M6 V10), after frame.wgsl.
     Beams,
+    /// Froxel fog (M6 V14a), after lights.wgsl.
+    Froxels,
     /// Ring events on water and in puddles (M6 §5's ring include): W7 writes it, the environment's wet surfaces
     /// and the water surface loop over it.
     Rings,
@@ -170,7 +172,7 @@ pub enum ShaderFile {
 }
 
 impl ShaderFile {
-    pub const ALL: [Self; 54] = [
+    pub const ALL: [Self; 55] = [
         Self::Frame,
         Self::Materials,
         Self::Lights,
@@ -211,6 +213,7 @@ impl ShaderFile {
         Self::PrecisionHalf,
         Self::Precipitation,
         Self::Beams,
+        Self::Froxels,
         Self::Rings,
         Self::Cover,
         Self::Ice,
@@ -270,6 +273,7 @@ impl ShaderFile {
             Self::PrecisionHalf => "precision_half.wgsl",
             Self::Precipitation => "precipitation.wgsl",
             Self::Beams => "beams.wgsl",
+            Self::Froxels => "froxels.wgsl",
             Self::Rings => "rings.wgsl",
             Self::Cover => "cover.wgsl",
             Self::Ice => "ice.wgsl",
@@ -360,6 +364,7 @@ impl ShaderFile {
             Self::PrecisionHalf => include_str!("../shaders/precision_half.wgsl"),
             Self::Precipitation => include_str!("../shaders/precipitation.wgsl"),
             Self::Beams => include_str!("../shaders/beams.wgsl"),
+            Self::Froxels => include_str!("../shaders/froxels.wgsl"),
             Self::Rings => include_str!("../shaders/rings.wgsl"),
             Self::Cover => include_str!("../shaders/cover.wgsl"),
             Self::Ice => include_str!("../shaders/ice.wgsl"),
@@ -426,6 +431,8 @@ pub(crate) enum Program {
     Precipitation,
     /// Light beams (M6 V10), built only where a zone has beams.
     Beams,
+    /// Froxel fog (M6 V14a), built only where a zone opts in on a tier with it.
+    Froxels,
     /// The water surface and its underside (M6 W3b).
     Water,
     /// Terrain's patches (M6 W13a), built only where a zone has terrain.
@@ -439,7 +446,7 @@ pub(crate) enum Program {
 }
 
 impl Program {
-    pub(crate) const ALL: [Self; 28] = [
+    pub(crate) const ALL: [Self; 29] = [
         Self::Sky,
         Self::AnimeCharacter,
         Self::Environment,
@@ -463,6 +470,7 @@ impl Program {
         Self::Measure,
         Self::Precipitation,
         Self::Beams,
+        Self::Froxels,
         Self::Water,
         Self::Terrain,
         Self::VfxStateless,
@@ -540,6 +548,7 @@ impl Program {
                 &[F::Frame, F::Materials, F::Wind, F::ProceduralParticles, F::Precipitation]
             }
             Self::Beams => &[F::Frame, F::Materials, F::Beams],
+            Self::Froxels => &[F::Frame, F::Materials, F::Lights, F::Froxels],
             Self::Water => &[
                 F::Frame,
                 F::Materials,
@@ -662,6 +671,7 @@ impl Program {
             Self::Measure => "measure",
             Self::Precipitation => "precipitation",
             Self::Beams => "beams",
+            Self::Froxels => "froxels",
             Self::Water => "water",
             Self::Terrain => "terrain",
             Self::VfxStateless => "vfx stateless",
@@ -1180,7 +1190,7 @@ mod tests {
     use crate::vfx::{GpuVfxRibbonPoint, GpuVfxSprite, GpuVfxUniforms};
     use crate::wind::{WindBuffer, WindSettings};
 
-    const PASSES: [(Program, &[&str]); 28] = [
+    const PASSES: [(Program, &[&str]); 29] = [
         (Program::Sky, &["vs_sky", "fs_sky"]),
         (
             Program::AnimeCharacter,
@@ -1315,6 +1325,10 @@ mod tests {
         (Program::Measure, &["cs_measure_pixels", "cs_measure_upscale"]),
         (Program::Precipitation, &["vs_precipitation", "fs_precipitation", "fs_precipitation_resolved"]),
         (Program::Beams, &["vs_beam", "fs_beam", "fs_beam_resolved"]),
+        (
+            Program::Froxels,
+            &["cs_froxel_light", "cs_froxel_integrate", "vs_froxel_composite", "fs_froxel_composite"],
+        ),
         (Program::Water, &["vs_water", "fs_water", "fs_water_underside"]),
         (
             Program::Terrain,
@@ -2092,6 +2106,8 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
             ),
             (Program::SnowPress, "PressBody", size_of::<crate::grass_trail::TrailBody>()),
             (Program::SnowPress, "SnowPressUniforms", size_of::<crate::snow_press::PressUniforms>()),
+            (Program::Froxels, "FrameUniforms", size_of::<FrameUniforms>()),
+            (Program::Froxels, "FroxelUniforms", size_of::<crate::froxels::GpuFroxels>()),
         ];
         let mut layouts = std::collections::HashMap::new();
         for (program, name, rust_size) in expected {

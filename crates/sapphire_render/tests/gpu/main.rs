@@ -20,6 +20,7 @@ mod eyes;
 mod face;
 mod fog;
 mod foliage;
+mod froxels;
 mod graph;
 mod held;
 mod hot_reload;

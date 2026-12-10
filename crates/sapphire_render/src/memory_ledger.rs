@@ -87,6 +87,9 @@ pub struct MemoryLedger {
     /// the press and last frame's copy, 1 MiB on the desktops, 0.25 on Mobile-High and none on Mobile-Low, held
     /// while the zone on stage may lay a cover.
     pub snow_press: u64,
+    /// Froxel fog's grid (M6 V14a, [`FroxelStats::bytes`](crate::FroxelStats::bytes)): its two 3D textures, 9 MiB
+    /// against spec §3.4's 14 on the desktops, from the first frame a zone that opts in lights it; 0 elsewhere.
+    pub froxels: u64,
     /// The process, as its OS counts it (`sapphire_platform::process_memory`): 0 where it isn't read.
     pub process: u64,
 }
@@ -128,6 +131,7 @@ impl MemoryLedger {
             planar_reflection: render.planar_reflection.bytes,
             grass_trail: render.grass_trail.bytes,
             snow_press: render.grass_trail.press.bytes,
+            froxels: render.froxels.bytes,
             process,
         }
     }
@@ -150,7 +154,7 @@ pub struct LedgerRow {
 }
 
 /// Every row, in the order both readers show them.
-pub const LEDGER_ROWS: [LedgerRow; 22] = [
+pub const LEDGER_ROWS: [LedgerRow; 23] = [
     LedgerRow { field: "resident_mib", name: "Asset server, all", read: |ledger| ledger.resident },
     LedgerRow { field: "resident_meshes_mib", name: "  meshes", read: |ledger| ledger.resident_meshes },
     LedgerRow { field: "resident_textures_mib", name: "  textures", read: |ledger| ledger.resident_textures },
@@ -188,6 +192,7 @@ pub const LEDGER_ROWS: [LedgerRow; 22] = [
     },
     LedgerRow { field: "grass_trail_mib", name: "Grass trail", read: |ledger| ledger.grass_trail },
     LedgerRow { field: "snow_press_mib", name: "Snow press", read: |ledger| ledger.snow_press },
+    LedgerRow { field: "froxels_mib", name: "Froxel fog", read: |ledger| ledger.froxels },
     LedgerRow { field: "process_mib", name: "Process", read: |ledger| ledger.process },
 ];
 
@@ -226,6 +231,7 @@ mod tests {
                 press: crate::SnowPressStats { bytes: 67_000, ..Default::default() },
                 ..Default::default()
             },
+            froxels: crate::FroxelStats { bytes: 61_000, ..Default::default() },
             mip_streaming: MipStreamingStats {
                 retiring_bytes: 13_000,
                 staging_bytes: 17_000,
@@ -263,6 +269,7 @@ mod tests {
                 ("planar_reflection_mib", 61_000),
                 ("grass_trail_mib", 61_000),
                 ("snow_press_mib", 67_000),
+                ("froxels_mib", 61_000),
                 ("process_mib", 31_000),
             ]
         );

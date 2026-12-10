@@ -151,10 +151,19 @@
 //!   surface doesn't bend the line; the fog cards' admission and the particle effects take the air's fog alone,
 //!   as they take no volume. Insets never take it. A frozen body (M6 V6) is water under its ice as any is.
 //!
+//! # Froxel fog
+//!
+//! Over this analytic fog, on the desktops (the quality tiers' `volumetric_fog`) in zones that opt in, the
+//! [`froxels`](crate::froxels) module (M6 V14a) lights the air in a 128 × 72 × 64 grid to 120 m: the key light
+//! through the shadow cascades and the clustered local lights, added after the resolve as what this fog can't
+//! give (the lobe the shadows take back, the zone's sun share of the in-scatter lit through the cascades, the lamps'
+//! in-scatter), so a frame with none of them is this fog's exactly. It re-derives this fog's medium at a point
+//! (`froxel_medium`): a new term here must be added there too. Under water (above) it lights nothing, since the
+//! medium has no term for the water's fog.
+//!
 //! # Later milestones
 //!
-//! - **Volumetric fog** on desktop (froxels lit by the shadow cascades and local lights, the
-//!   quality tiers' `volumetric_fog`), with light shafts, over this analytic fog.
+//! - **Froxel lookups** in the fog cards, the effects and water (M6 V14b), and a jittered, reprojected grid.
 //! - **Cards lit by local lights and probes.** (Fog density volumes per zone came with M6 V2: "Fog
 //!   volumes" above.)
 //! - **One sort for every transparent surface**, with draw sorting (the crate docs); cards sort

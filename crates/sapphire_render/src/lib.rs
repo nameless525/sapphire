@@ -997,6 +997,7 @@ pub mod fog;
 pub mod foliage;
 pub mod foliage_field;
 mod frame;
+pub mod froxels;
 mod gpu_types;
 pub mod graph;
 pub mod grass_trail;
@@ -1075,6 +1076,7 @@ pub use frame::{
     MoonPhase, PacketRange, Rainbow, ShadowRole, SkinnedInstance, SkyOptics, StormCell, StormDeck, StormSky,
     ViewData, Weather, Wind, WindField, WindVolume,
 };
+pub use froxels::{FroxelAir, FroxelStats};
 pub use grass_trail::{GrassTrailSettings, GrassTrailStats};
 pub use held::{HELD_CLEAR_PASS, HoldStats};
 pub use ice_surfaces::{IceSurfaceSettings, IceSurfaceStats};

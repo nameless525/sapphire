@@ -46,6 +46,8 @@ struct Held {
     precipitation: bool,
     /// The beams' pass (M6 V10), made or not: after the resolve or in the main pass as the rain's.
     beams: bool,
+    /// Froxel fog's grid and pipelines (M6 V14a), made or not: made again only on a tier that has them.
+    froxels: bool,
     /// The water's pipelines (M6 W3b): the cooked bodies' and the sea's grid's (M6 H1b).
     water: crate::water::WaterParts,
     /// Terrain's pipelines, with terrain set (M6 W13a).
@@ -205,6 +207,7 @@ impl Renderer {
             sky: self.sky.ready(),
             precipitation: self.precipitation.is_some(),
             beams: self.beams.is_some(),
+            froxels: self.froxels.is_some(),
             water: self.water.held(),
             terrain: self.terrain.is_some(),
             ice: self.ice_built.is_some(),
@@ -262,6 +265,7 @@ impl Renderer {
         // Made with the tier's renderer where it mirrors characters in water (M6 W11); its target follows the next
         // frame's size, and the frame groups made below bind it.
         swap(&mut self.planar_reflection, &mut next.planar_reflection);
+        swap(&mut self.froxels, &mut next.froxels);
         // A held picture was drawn on the tier just left (M6 F7): the next frame that holds takes it again.
         self.hold.retake();
         // The sky's default material was uploaded to the materials `next` made, which go with it.
@@ -339,6 +343,9 @@ fn build(
     }
     if held.press {
         next.make_press();
+    }
+    if held.froxels {
+        next.make_froxels();
     }
     next.water.build(&next.shaders, on, held.water);
     if held.terrain {

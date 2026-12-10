@@ -85,6 +85,9 @@ pub enum PipelineFamily {
     Precipitation,
     /// Light beams (M6 V10): one pipeline, built only for a zone with beams.
     Beams,
+    /// Froxel fog (M6 V14a): two compute pipelines and a composite, built only for a zone that opts in on a tier
+    /// with it.
+    Froxels,
     /// Terrain's patches (M6 W13a): a family of its own, built only for a zone with terrain.
     Terrain,
     /// A frozen body's ice (M6 V6): its main pass's pipeline, the scene prepass's where that's read and an `Equal`
@@ -121,6 +124,7 @@ impl PipelineFamily {
             Self::Debug => "debug",
             Self::Precipitation => "precipitation",
             Self::Beams => "beams",
+            Self::Froxels => "froxels",
             Self::Terrain => "terrain",
             Self::Ice => "ice",
             Self::ScreenReflections => "screen-reflections",
@@ -306,6 +310,10 @@ pub struct PipelineInventory {
     /// [`beams`](crate::beams) pass, so the first beam builds nothing. Undeclared, the first frame with a beam
     /// builds it as a first use.
     pub beams: bool,
+    /// Its frames may light froxel fog (M6 V14a: a zone that opts in, on a tier with it): the
+    /// [`froxels`](crate::froxels) module's three pipelines, so the first frame that lights the grid builds nothing.
+    /// Undeclared, that frame builds them as first uses; on a tier without froxels it builds nothing.
+    pub froxels: bool,
     /// It draws a zone's terrain (M6 W13a, `Renderer::set_terrain`): terrain's pipelines, its main pass's, its
     /// prepass's, its `Equal` twin where the main pass may test against the prepass's depth and its caster where
     /// shadows are drawn, each with its alpha-tested variant for the quarters over a hole (M6 W13b), built with
@@ -345,9 +353,9 @@ pub struct PipelineInventory {
 impl PipelineInventory {
     /// The name of each entry: `mesh` and a key, `post`, `effects`, `effect-meshes`, `decals`, `distortion`,
     /// `effect-sheets`, `effect-bands`, `effect-mesh-bands`, `stateless-effects`, `skinning`, `ui`, `inset`,
-    /// `focus`, `sky`, `water`, `ambient`, `precipitation`, `beams`, `terrain` and `ice` as a miss names them, and
-    /// `effect-strip-bands`, `ocean`, `footprints`, `fades`, `wet`, `cover`, `fog-volumes`, `storm`, `optics`,
-    /// `foliage-field`, `grass-trail` and `debug`.
+    /// `focus`, `sky`, `water`, `ambient`, `precipitation`, `beams`, `froxels`, `terrain` and `ice` as a miss names
+    /// them, and `effect-strip-bands`, `ocean`, `footprints`, `fades`, `wet`, `cover`, `fog-volumes`, `storm`,
+    /// `optics`, `foliage-field`, `grass-trail` and `debug`.
     pub fn entries(&self) -> Vec<String> {
         let mut entries: Vec<String> = self.meshes.iter().map(|key| format!("mesh {key}")).collect();
         let others = [
@@ -383,6 +391,7 @@ impl PipelineInventory {
             (PipelineFamily::Debug.name(), self.debug_draw || !self.color_vision.is_empty()),
             (PipelineFamily::Precipitation.name(), self.precipitation),
             (PipelineFamily::Beams.name(), self.beams),
+            (PipelineFamily::Froxels.name(), self.froxels),
         ];
         entries.extend(others.into_iter().filter(|&(_, listed)| listed).map(|(name, _)| name.to_owned()));
         entries
@@ -427,6 +436,7 @@ impl PipelineInventory {
             "foliage-field" => self.foliage_field = false,
             "grass-trail" => self.grass_trail = false,
             "beams" => self.beams = false,
+            "froxels" => self.froxels = false,
             "debug" => {
                 self.debug_draw = false;
                 self.color_vision.clear();
@@ -467,6 +477,7 @@ impl PipelineInventory {
             cover_surfaces,
             precipitation,
             beams,
+            froxels,
             terrain,
             ice,
             fog_volumes,
@@ -507,6 +518,7 @@ impl PipelineInventory {
         self.cover_surfaces |= cover_surfaces;
         self.precipitation |= precipitation;
         self.beams |= beams;
+        self.froxels |= froxels;
         self.terrain |= terrain;
         self.ice |= ice;
         self.fog_volumes |= fog_volumes;

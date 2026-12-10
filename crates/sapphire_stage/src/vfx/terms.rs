@@ -1,5 +1,6 @@
 //! The look's terms on a stage (M6 N5): stepped timing and banded light laid over a copy of the shipped library,
-//! which takes neither, so the fight that ships draws as it did.
+//! whose effects the cue rows play take neither (the presets at its end, M6 N11, take both), so the fight that ships
+//! draws as it did.
 //!
 //! - **The placeholder map's terms** ([`lay_placeholder_terms`]): every emitter [`PLACEHOLDER_SHEETS`] paints, on
 //!   twos, and of those the lit ones (the dust's puffs) in banded light. A development build's `--effect-terms on`
@@ -92,15 +93,17 @@ mod tests {
         effect.emitters.iter().find(|e| e.name == emitter).expect("its emitter")
     }
 
-    /// Every row of the map lands on the shipped library, which takes neither term (but N6's `arc_beam`, on twos, which
-    /// no move plays); the lit puffs alone go banded, and nothing but the terms moves.
+    /// Every row of the map lands on the shipped library, whose effects but the presets (M6 N11, drawn in both terms
+    /// and played by no cue row) take neither term (but N6's `arc_beam`, on twos, which no move plays); the lit puffs
+    /// alone go banded, and nothing but the terms moves.
     #[test]
     fn the_terms_land_on_the_maps_emitters_and_nothing_else() {
-        let shipped = EffectLibrary::default_effects();
-        assert!(
-            !shipped.has_banded(),
-            "the shipped library takes no banded light: the fight that ships is unchanged"
-        );
+        let all = EffectLibrary::default_effects();
+        let older = all.effects().iter().filter(|effect| {
+            !sapphire_vfx::presets::PRESETS.iter().any(|(preset, _)| *preset == effect.name)
+        });
+        let shipped = EffectLibrary::new(older.cloned().collect()).expect("the older effects alone");
+        assert!(!shipped.has_banded(), "the shipped effects the cue rows play take no banded light");
         let stepped = |library: &EffectLibrary| {
             library
                 .effects()

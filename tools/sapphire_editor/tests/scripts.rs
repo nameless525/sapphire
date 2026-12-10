@@ -7020,6 +7020,14 @@ mod effects_v5 {
         assert_eq!(puff(0).step, Some(Stepping::Twos));
         assert_eq!((puff(1).light, puff(2).step), (Light::Banded, Some(Stepping::Threes)));
         assert_eq!((puff(3).step, puff(4).light), (None, Light::Lit));
-        assert!(read[1].has_banded() && !read[4].has_banded());
+        // The pick moves what the library declares: one banded emitter more, then as shipped (the presets' own
+        // banded quads, M6 N11, keep the library banded throughout).
+        let banded = |library: &EffectLibrary| {
+            let emitters = library.effects().iter().flat_map(|effect| &effect.emitters);
+            emitters.filter(|emitter| emitter.light == Light::Banded).count()
+        };
+        assert_eq!(banded(&read[1]), banded(&read[0]) + 1);
+        assert_eq!(banded(&read[4]), banded(&read[0]));
+        assert!(read[1].has_banded());
     }
 }

@@ -385,6 +385,17 @@ pub(crate) struct VfxPlayer {
     stepping: Duration,
 }
 
+/// `library` without the preset library (M6 N11): what every show plays, so what each declares and draws is what it
+/// did before the presets were shipped (they're the library's last effects, so every older ID holds).
+fn without_presets(library: &EffectLibrary) -> EffectLibrary {
+    let older = library
+        .names()
+        .filter(|name| !sapphire_vfx::presets::PRESETS.iter().any(|(preset, _)| preset == name))
+        .filter_map(|name| library.find(name).and_then(|id| library.effect(id)).cloned())
+        .collect();
+    EffectLibrary::new(older).expect("the older effects are valid alone")
+}
+
 impl VfxPlayer {
     /// A player of `show` within `budget`.
     pub(crate) fn new(show: VfxShow, budget: VfxBudget) -> Self {
@@ -395,7 +406,7 @@ impl VfxPlayer {
             VfxShow::BandedDust => VfxShow::Dust,
             show => show,
         };
-        let mut library = EffectLibrary::default_effects();
+        let mut library = without_presets(&EffectLibrary::default_effects());
         if sheets {
             lay_placeholder_sheets(&mut library);
         }

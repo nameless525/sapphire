@@ -105,6 +105,7 @@ mod document;
 mod events;
 mod forces;
 mod mesh;
+pub mod presets;
 mod rng;
 mod trail;
 mod wind;

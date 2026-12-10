@@ -11,7 +11,8 @@
 //!   print a frame no round produced), is shown as a diagnostic, never judged. Each
 //!   timed run's rounds table prints a row a round: its lock, the lock's floor for the round's slow frames, the
 //!   chance of reading it with no lock, and whether it is void. A unit read above the manifest's load bound is
-//!   marked, never dropped.
+//!   marked, never dropped. A pair's GPU pass rows print their frames with no upload in flight beside the
+//!   every-frame figure, a diagnostic (M6 Z1, B9's owed figure).
 //! - **Work, waits and frames left out** (M6 B3): beside the CPU rows, each span's wall time (the CPU frame, its
 //!   record, its wait for the GPU) beside the frame thread's CPU time over it, from one round, and that round's
 //!   frames by kind of core; then every round's frames that no row reads (restarts, untimed GPU frames, a plain
@@ -514,8 +515,12 @@ pub fn report(inputs: &Inputs<'_>) -> (String, Vec<String>) {
             out,
             "Each pair's variants alternated inside one sitting a round, the order turned each round. A time is the \
              round a verdict reads (p50 / p95, the round named), the GPU's from the valid rounds; a plain bench's \
-             field, which reads no lock, the least any round read; counts p50 / worst. Each variant's rounds and \
-             their locks follow its table.\n"
+             field, which reads no lock, the least any round read; counts p50 / worst. Beside a GPU pass row, \
+             its frames with no upload in flight (no new asset's bytes and no raised texture level from two frames \
+             before to one after; a frame's own buffer writes are still in), from the valid round with the least \
+             p95 there, a diagnostic: an upload lands in whichever passes are drawing, so arms that upload \
+             differently can differ by it. \
+             Each variant's rounds and their locks follow its table.\n"
         );
     }
     for (run_index, run) in pairs {
@@ -1742,7 +1747,11 @@ fn pair_cell(rounds: &Rounds, row: &str) -> String {
     for phase in ["gpu", "cpu"] {
         match rounds.judged(phase, row) {
             TimedCell::Round(round, timed) => {
-                return format!("{} / {} (r{round})", ms(timed.p50), ms(timed.p95));
+                let every = format!("{} / {} (r{round})", ms(timed.p50), ms(timed.p95));
+                return match pair_quiet(rounds, phase, row) {
+                    Some(quiet) => format!("{every}; {quiet}"),
+                    None => every,
+                };
             }
             TimedCell::NotExercised => return "not exercised".to_owned(),
             TimedCell::Void => return "every round void".to_owned(),
@@ -1763,6 +1772,29 @@ fn pair_cell(rounds: &Rounds, row: &str) -> String {
         Some(value) if row.contains("_us") => ms(value),
         Some(value) => trim(value),
         None => "missing".to_owned(),
+    }
+}
+
+/// A pair's GPU pass row over its frames with no upload in flight (B9's owed figure, M6 Z1), beside the figure
+/// over every frame: an upload's copies land in whichever passes are drawing, so a pair whose arms upload
+/// differently can read its spread through them. It is the reading `Rounds::quiet` takes, the least no-upload p95
+/// of the valid rounds with a tenth of their timed frames free of uploads, with that round's p50, the round and
+/// its frames named. A pair is judged on nothing, so it is a diagnostic, labelled so as the least of rounds is.
+/// `None` for the frame's own row and a CPU row, which log no such line, and for a log from before it.
+fn pair_quiet(rounds: &Rounds, phase: &str, row: &str) -> Option<String> {
+    const LABEL: &str = "no upload (diagnostic)";
+    if !rounds.rounds.iter().any(|round| round.log.no_upload(phase, row).is_some()) {
+        return None;
+    }
+    match rounds.quiet(phase, row) {
+        QuietCell::Round(round, quiet, _) => Some(format!(
+            "{LABEL} {} / {} (r{round}, {} frames)",
+            ms(quiet.p50),
+            ms(quiet.p95),
+            thousands(quiet.samples)
+        )),
+        QuietCell::Few => Some(format!("{LABEL}: under a tenth of its frames free of uploads")),
+        QuietCell::Void | QuietCell::Unread => None,
     }
 }
 
@@ -2478,12 +2510,49 @@ mod tests {
         assert!(out.contains("raised a level: every traced round void"), "{out}");
     }
 
+    /// A pair's pass row reads each variant beside the other, every frame and, as a diagnostic, its frames with
+    /// no upload in flight (B9's owed figure, M6 Z1): the fixture's `on` arm has 6,100 of its 7,600 frames free
+    /// of uploads, its `off` arm 400, under the tenth a reading needs. The frame's own row logs no such line.
     #[test]
     fn a_pair_reads_each_variant_beside_the_other() {
         let (text, _) = generate(false);
         let line = text.lines().find(|line| line.starts_with("| Desktop-Low | gpu main |")).expect(&text);
-        assert_eq!(line, "| Desktop-Low | gpu main | 2.786 / 4.905 (r1) | 3.100 / 5.200 (r1) |");
+        assert_eq!(
+            line,
+            "| Desktop-Low | gpu main | 2.786 / 4.905 (r1); no upload (diagnostic) 2.600 / 4.500 (r1, 6,100 \
+             frames) | 3.100 / 5.200 (r1); no upload (diagnostic): under a tenth of its frames free of uploads |"
+        );
         assert!(text.contains("**read at a load of 9.5,**"), "a unit above the bound is marked");
+    }
+
+    /// The no-upload figure is the valid round with the least no-upload p95, which need not be the round the
+    /// every-frame figure reads; a void round's is left out, and a log from before the line prints none.
+    #[test]
+    fn a_pairs_no_upload_figure_reads_its_own_round() {
+        let round = |every: [f64; 3], quiet: [f64; 2], lock: &str| {
+            [
+                overlapped_line("gpu main", every, Some(quiet), 4_900),
+                format!(
+                    "x INFO sapphire::sandbox: fight gpu reading phase=\"gpu\" backend=\"metal\" overlaps=true \
+                     timed_frames=1000 no_upload_frames=600 in_flight_pct=40.0 taa_slow_in_flight_pct=0.0 \
+                     taa_slow_no_upload_pct=0.0 post_slow_in_flight_pct=0.0 post_slow_no_upload_pct=0.0 \
+                     slow_frames=90 lock={lock} lock_period_us=16667.0\n"
+                ),
+            ]
+            .concat()
+        };
+        let pair = rounds(&[
+            &round([4_000.0, 5_100.0, 6_000.0], [3_900.0, 4_950.0], "0.050"),
+            &round([4_100.0, 5_300.0, 6_500.0], [3_800.0, 4_700.0], "0.050"),
+            &round([3_000.0, 4_000.0, 5_000.0], [2_000.0, 3_000.0], "0.300"),
+        ]);
+        assert_eq!(
+            pair_cell(&pair, "gpu main"),
+            "4.000 / 5.100 (r1); no upload (diagnostic) 3.800 / 4.700 (r2, 600 frames)",
+            "round 1 every frame, round 2 with no upload, the void round 3 in neither"
+        );
+        let before = fight_round(1_400.0, [3_000.0, 12_000.0, 13_000.0], Some(("0.050", 154)));
+        assert_eq!(pair_cell(&rounds(&[&before]), "gpu frame"), "3.000 / 12.00 (r1)", "no line, no figure");
     }
 
     /// An unbudgeted CPU row's line, as the sandbox writes it.

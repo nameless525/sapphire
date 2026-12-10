@@ -33,8 +33,9 @@ use super::Editor;
 use crate::commands::{Command, Picked};
 use crate::effects::{
     BENDS, Bounds, EffectsView, ForceKind, GROUND_NUMBERS, HOUR, KeyBounds, Keys, LIGHT_NUMBERS, LIGHTS,
-    Layer, Place, SOURCES, STEPS, TRIGGERS, WRAP, WRAP_NUMBERS, bend_added, budget_line, emitter_terms,
-    events_added, force_numbers, forces_added, forces_moved, light_added, light_values, sheet_name,
+    Layer, MESH_ALIGNS, MESH_SHAPES, Place, RENDERS, SOURCES, SPIN_NUMBERS, STEPS, TRIGGERS, WRAP,
+    WRAP_NUMBERS, bend_added, budget_line, emitter_terms, events_added, force_numbers, forces_added,
+    forces_moved, light_added, light_values, render_name, render_picked, render_refused, sheet_name,
     source_name, source_numbers,
 };
 use crate::game::GameTarget;
@@ -359,6 +360,66 @@ impl Editor {
         ));
     }
 
+    /// What an emitter draws as (M6 N11, N7's picker): a quad, a ribbon, a beam, a mesh particle or a bend (M6 N13),
+    /// each picked whole and one step; a mesh's shape and turning picked and its spin dragged in place. A pick the
+    /// library would refuse says why beside the picker before it's made, and is refused in the same words if it's made.
+    fn render_ui(
+        &mut self,
+        ui: &mut Ui,
+        id: AssetId,
+        (path, effect, at): (&str, &Effect, usize),
+        asked: &mut Vec<Command>,
+        whole: &mut Vec<(String, Box<dyn PartialReflect>)>,
+    ) {
+        let Some(emitter) = effect.emitters.get(at) else { return };
+        let now = render_name(&emitter.render);
+        let mut refusals = Vec::new();
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Drawn as");
+            for name in RENDERS {
+                let Some(render) = render_picked(name) else { continue };
+                if now != name
+                    && let Some(why) = render_refused(effect, at, render.clone())
+                {
+                    refusals.push((name, why));
+                }
+                if ui.selectable_label(now == name, name).clicked() && now != name {
+                    whole.push((format!("{path}.render"), Box::new(render)));
+                }
+            }
+        });
+        for (name, why) in refusals {
+            ui.label(RichText::new(format!("{name} would be refused: {why}")).weak());
+        }
+        let Render::Mesh { shape, spin, align } = emitter.render else { return };
+        let pick = |field: &str, variant: &str| Command::PickVariant {
+            path: format!("{path}.render.{field}"),
+            variant: variant.to_owned(),
+        };
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Its shape");
+            for (each, name) in MESH_SHAPES {
+                if ui.selectable_label(shape == each, name).clicked() && shape != each {
+                    asked.push(pick("shape", name));
+                }
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Turning");
+            for (each, name) in MESH_ALIGNS {
+                if ui.selectable_label(align == each, name).clicked() && align != each {
+                    asked.push(pick("align", name));
+                }
+            }
+        });
+        egui::Grid::new("effect mesh particle").num_columns(2).show(ui, |ui| {
+            let bounds = [Bounds::to(spin.1), Bounds::new(spin.0, f32::MAX)];
+            for (((name, field), was), bounds) in SPIN_NUMBERS.into_iter().zip([spin.0, spin.1]).zip(bounds) {
+                self.number_row(ui, id, (name, &format!("{path}.{field}")), was, bounds, asked);
+            }
+        });
+    }
+
     /// A layer's numbers, its curves' names, and the curve picked in the widget.
     fn layer_ui(
         &mut self,
@@ -503,6 +564,7 @@ impl Editor {
             }
         });
         self.sheet_ui(ui, path, emitter.sheet, asked, whole);
+        self.render_ui(ui, id, (path, effect, at), asked, whole);
         // The light it casts on the world round it (M6 N13): its curve over its particles' life is with the others.
         let mut casts = emitter.point_light.is_some();
         if ui.checkbox(&mut casts, "Casts a light").changed() {

@@ -3382,6 +3382,33 @@ fn stateless_picked_in_the_effects_pane_wraps_and_is_one_step() {
     assert_eq!(text_of(&harness), EFFECTS, "a step each");
 }
 
+/// What an emitter draws as, picked in the effects pane (M6 N11, N7's picker): a mesh particle, then its shape and
+/// its turning, each one step, as their commands write them.
+#[test]
+fn a_render_picked_in_the_effects_pane_is_one_step() {
+    let dir = TestDir::new("effects_render");
+    let mut harness = on_the_effects_pane(&dir);
+    press(&mut harness, "Mesh");
+    let mesh = |shape, align| sapphire_vfx::Render::Mesh { shape, spin: (0.0, 0.0), align };
+    use sapphire_vfx::{MeshAlign, MeshShape};
+    assert_eq!(
+        flash(&harness).render,
+        mesh(MeshShape::Shard, MeshAlign::Tumble),
+        "{:?}",
+        harness.state().notice()
+    );
+    press(&mut harness, "Petal");
+    assert_eq!(flash(&harness).render, mesh(MeshShape::Petal, MeshAlign::Tumble));
+    let path = "effects[0].emitters[0].render.align".to_owned();
+    press(&mut harness, "Velocity");
+    assert_eq!(flash(&harness).render, mesh(MeshShape::Petal, MeshAlign::Velocity));
+    same_as(&mut harness, Command::PickVariant { path, variant: "Velocity".to_owned() });
+    undo(&mut harness);
+    undo(&mut harness);
+    undo(&mut harness);
+    assert_eq!(text_of(&harness), EFFECTS, "a step each");
+}
+
 /// A painted sheet of the test's own, with its sidecar, beside the library: what the effects pane's sheet picker
 /// lists by its file's name (M6 N12).
 const EMBER_SHEET: &str = "5e1f0c2a-7b3d-4e8a-9c61-2d4f8a0b7e13";

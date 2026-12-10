@@ -3258,6 +3258,33 @@ mod panes {
         assert_same(&text_of(&editor), EFFECTS, "a step each");
     }
 
+    /// What the effects pane's render picker sends (M6 N11): the flash drawn as a mesh particle, written whole, then
+    /// its shape and its turning picked, a step each.
+    #[test]
+    fn a_render_picked_in_the_effects_pane_is_one_step() {
+        let dir = TestDir::new("effects_render");
+        let path = dir.write("fx/default_effects.ron", EFFECTS);
+        let mut editor = editor(&dir, Some(&path));
+        run(
+            &mut editor,
+            &dir,
+            &format!(
+                r#"SetProperty(path: "{FLASH}.render", value: "Mesh(shape: Shard)"),
+                PickVariant(path: "{FLASH}.render.shape", variant: "Petal"),
+                PickVariant(path: "{FLASH}.render.align", variant: "Velocity")"#
+            ),
+        );
+        let library = sapphire_vfx::EffectLibrary::from_ron(&text_of(&editor)).expect("it reads");
+        let render = sapphire_vfx::Render::Mesh {
+            shape: sapphire_vfx::MeshShape::Petal,
+            spin: (0.0, 0.0),
+            align: sapphire_vfx::MeshAlign::Velocity,
+        };
+        assert_eq!(library.effects()[0].emitters[0].render, render);
+        run(&mut editor, &dir, "Undo, Undo, Undo");
+        assert_same(&text_of(&editor), EFFECTS, "a step each");
+    }
+
     /// What the effects pane's sheet picker sends for a sheet of the project's: the flash's sheet by its ID, one
     /// step (M6 N12).
     #[test]

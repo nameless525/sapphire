@@ -18,6 +18,10 @@
 //!   through reflection as every value is, as a curve is; everything else is a splice of one value. What the library
 //!   refuses (a seventh force, a ground on a stateless emitter, an event naming an emitter that isn't a burst) is
 //!   refused by the document, in its own words, and the text stays.
+//! - **What an emitter draws as (M6 N11, [`RENDERS`]):** a quad, a ribbon, a beam, a mesh particle or a bend, picked
+//!   whole ([`render_picked`]); a mesh's shape, spin and turning edited in place. Each pick the library would refuse
+//!   says so beside it before it's made ([`render_refused`]): a mesh emitter, or an effect's mesh emitters together,
+//!   keeping more than N7's 48 alive among the reasons.
 
 use std::sync::Arc;
 
@@ -26,9 +30,9 @@ use sapphire_render::quality::TierId;
 use sapphire_stage::lookdev::Shot;
 use sapphire_stage::vfx::{EffectAt, EffectPlace, MAX_TICKS};
 use sapphire_vfx::{
-    Bend, Curve, Distortion, Effect, EffectLibrary, EffectLight, EmitterDesc, EventTrigger, Force, Light,
-    MAX_BEND, MAX_EFFECT_LIGHT_INTENSITY, MAX_EFFECT_LIGHT_RADIUS, MAX_KEYS, ParticleEvent, Render, Sim,
-    Source, Stepping, VfxBudget,
+    BeamEnd, Bend, Curve, Distortion, Effect, EffectLibrary, EffectLight, EmitterDesc, EventTrigger, Force,
+    Light, MAX_BEND, MAX_EFFECT_LIGHT_INTENSITY, MAX_EFFECT_LIGHT_RADIUS, MAX_KEYS, MeshAlign, MeshShape,
+    ParticleEvent, Render, RibbonUv, Sim, Source, Stepping, VfxBudget,
 };
 use serde::{Deserialize, Serialize};
 
@@ -579,6 +583,67 @@ pub fn light_values(light: &EffectLight) -> [f32; 5] {
 pub const LIGHTS: [(Light, &str); 3] =
     [(Light::Emissive, "Emissive"), (Light::Lit, "Lit"), (Light::Banded, "Banded")];
 
+/// What an emitter may draw each particle as (M6 N6, N7, N13; the pane's picker, M6 N11), by its variants' names.
+pub const RENDERS: [&str; 5] = ["Sprite", "Ribbon", "Beam", "Mesh", "Bend"];
+
+/// The shapes a mesh particle may take (M6 N7), by their variants' names: an effect mesh's, or a small solid's.
+pub const MESH_SHAPES: [(MeshShape, &str); 9] = [
+    (MeshShape::Shard, "Shard"),
+    (MeshShape::Petal, "Petal"),
+    (MeshShape::Chip, "Chip"),
+    (MeshShape::SlashArc, "SlashArc"),
+    (MeshShape::Ring, "Ring"),
+    (MeshShape::Column, "Column"),
+    (MeshShape::Dome, "Dome"),
+    (MeshShape::Card, "Card"),
+    (MeshShape::Bolt, "Bolt"),
+];
+
+/// How a mesh particle may turn (M6 N7), by their variants' names.
+pub const MESH_ALIGNS: [(MeshAlign, &str); 2] =
+    [(MeshAlign::Tumble, "Tumble"), (MeshAlign::Velocity, "Velocity")];
+
+/// A mesh particle's spin under the emitter, its least and most, radians a second.
+pub const SPIN_NUMBERS: [(&str, &str); 2] =
+    [("Spin, least", "render.spin[0]"), ("Spin, most", "render.spin[1]")];
+
+/// `render`'s name in [`RENDERS`].
+#[must_use]
+pub fn render_name(render: &Render) -> &'static str {
+    match render {
+        Render::Sprite => "Sprite",
+        Render::Ribbon { .. } => "Ribbon",
+        Render::Beam { .. } => "Beam",
+        Render::Mesh { .. } => "Mesh",
+        Render::Bend(_) => "Bend",
+    }
+}
+
+/// What an emitter draws as when the pane picks `name` from [`RENDERS`]: a quad; a ribbon its whole width along
+/// its length; a beam to its cue's target in 12 stretches, straight; shards tumbling, still; a bend as "Bends the
+/// picture" lays one ([`bend_added`]).
+#[must_use]
+pub fn render_picked(name: &str) -> Option<Render> {
+    match name {
+        "Sprite" => Some(Render::Sprite),
+        "Ribbon" => Some(Render::Ribbon { width: Curve(vec![(0.0, 1.0)]), uv: RibbonUv::default() }),
+        "Beam" => Some(Render::Beam { to: BeamEnd::Target, segments: 12, jitter: 0.0 }),
+        "Mesh" => Some(Render::Mesh { shape: MeshShape::Shard, spin: (0.0, 0.0), align: MeshAlign::Tumble }),
+        "Bend" => Some(Render::Bend(bend_added())),
+        _ => None,
+    }
+}
+
+/// Why the library would refuse `effect` with its emitter `at` drawn as `render`, in its words, if it would: what
+/// the picker warns of beside a pick before it's made (a mesh emitter keeping more than 48 alive, alone or with the
+/// effect's others; a strip or a mesh on the stateless path, with a sheet or with light it can't take).
+#[must_use]
+pub fn render_refused(effect: &Effect, at: usize, render: Render) -> Option<String> {
+    let mut picked = effect.clone();
+    picked.emitters.get_mut(at)?.render = render;
+    EffectLibrary::new(vec![picked]).err().map(|why| why.to_string())
+}
+
 /// How an emitter's look may be timed (M6 N5): every frame, or on a drawing clock's ones, twos or threes.
 pub const STEPS: [(Option<Stepping>, &str); 4] = [
     (None, "Every frame"),
@@ -1108,5 +1173,36 @@ mod tests {
         );
         assert!(line.contains("The world at most 256 particles, 32 stateless instances"), "{line}");
         assert!(line.contains("thinned past 30 m and stopped past 55 m"), "{line}");
+    }
+
+    /// The render picker (M6 N11): every shipped emitter's render is one it lists; each pick reads back as its name;
+    /// and a pick the library would refuse is named in its words: a burst of 60 drawn as meshes keeps more than N7's
+    /// 48 alive, and two shard emitters of 30 together do, though each alone doesn't.
+    #[test]
+    fn the_render_picker_names_what_the_library_would_refuse() {
+        let library = EffectLibrary::default_effects();
+        for emitter in library.effects().iter().flat_map(|effect| &effect.emitters) {
+            assert!(RENDERS.contains(&render_name(&emitter.render)), "{}", emitter.name);
+        }
+        for name in RENDERS {
+            assert_eq!(render_picked(name).map(|render| render_name(&render)), Some(name));
+        }
+        let hit = library.effect(library.find("hit_spark").expect("shipped")).expect("there").clone();
+        let mesh = render_picked("Mesh").expect("listed");
+        assert_eq!(render_refused(&hit, 0, mesh.clone()), None, "the flash, one particle, as a shard");
+        let mut many = hit.clone();
+        many.emitters[0].spawn = sapphire_vfx::Spawn::Burst { count: 60 };
+        let why = render_refused(&many, 0, mesh.clone()).expect("past 48");
+        assert!(why.contains("48"), "{why}");
+        let mut two = hit;
+        two.emitters.truncate(1);
+        two.emitters[0].spawn = sapphire_vfx::Spawn::Burst { count: 30 };
+        two.emitters[0].render = mesh.clone();
+        let mut glass = two.emitters[0].clone();
+        glass.name = "glass".to_owned();
+        glass.render = Render::Sprite;
+        two.emitters.push(glass);
+        assert_eq!(render_refused(&two, 1, Render::Sprite), None);
+        assert!(render_refused(&two, 1, mesh).is_some(), "60 together");
     }
 }

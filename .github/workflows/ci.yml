@@ -538,7 +538,10 @@ jobs:
     # Twelve shards since M6 (2026-12-01): main's five green runs from 11-28 to 11-30 took 284 to 328 minutes
     # of scenes, their shards 35 to 44.5 minutes, and a PR's run lost two shards at this limit. Their medians,
     # now the cost table, come to 320 minutes: 29 a shard in eleven, 27 in twelve. Eight since M5 X4, at 184.
-    timeout-minutes: 45
+    # 60 minutes since M6 line 40 (2026-12-10): shards split the list in order, so the third holds both
+    # game-ward-gate-*-ja (19.4 minutes of WARP together) and comes to 39 by the cost table; run 48452563872
+    # took 43.6 on its scenes and was cancelled at 45 with one left. The others took 19 to 34.
+    timeout-minutes: 60
     env:
       SAPPHIRE_GPU_BACKEND: dx12
       SAPPHIRE_GPU_DEBUG: none

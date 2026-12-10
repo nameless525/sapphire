@@ -18,6 +18,15 @@
 // water.wgsl reads them from its own buffer past the rain's layers, which `ring_slope` leaves at 0, so the
 // environment never loops or binds them. A caller fades the slope where its pixels are wider than
 // RING_WAVELENGTH, which the rings can't show (`ring_fade`).
+//
+// Ring events at points (M6 W5, `sapphire_render::water::RingEvent`): a swimmer's stroke, an entry, a dive, a leave,
+// or a point of a moving swimmer's wake, each a ring of its own from where and when it started, its age given by
+// the CPU, so nothing wraps with the clock. `event_ring_slope` is one event's slope, as `ring_in_cell` is one rain
+// cell's: a packet of longer waves than the rain's, spreading at EVENT_RING_SPEED and fading over EVENT_RING_LIFE,
+// both by the event's size. A wake is a run of such rings along the swimmer's path, one every so many metres: each
+// spreads slower than she swims, so behind her they meet in a V at the angle whose sine is their speed over hers,
+// as a boat's or a duck's does (Huygens' construction of a wake's arms); a wake's ring is weaker ahead of the way
+// she went, where she has already passed. Read by water alone, from its own buffer.
 
 // A ring layer's cells, meters a side (`rain_surfaces::RING_CELL`).
 const RING_CELL: f32 = 0.5;
@@ -40,7 +49,7 @@ const RING_FADE: vec2<f32> = vec2<f32>(0.008, 0.02);
 override RAIN_RINGS: bool = false;
 
 // How many of the rain's ring layers are live this frame: none where the program doesn't ring.
-fn ring_events() -> u32 {
+fn rain_ring_layers() -> u32 {
     return select(0u, u32(frame.rain.x), RAIN_RINGS);
 }
 
@@ -112,4 +121,58 @@ fn ring_slope(index: u32, ground: vec2<f32>, time: f32) -> vec2<f32> {
     slope += ring_in_cell(low + vec2<f32>(0.0, 1.0), index, point, time);
     slope += ring_in_cell(low + vec2<f32>(1.0, 1.0), index, point, time);
     return slope;
+}
+
+// A ring event's crest speed at size 1, metres a second (`water::RING_EVENT_SPEED`), and how long one lasts, seconds
+// (`water::RING_EVENT_LIFE`).
+const EVENT_RING_SPEED: f32 = 0.8;
+const EVENT_RING_LIFE: f32 = 2.0;
+// Half the packet's width about its crest as it starts and how much it widens a second, and its waves' length, at
+// size 1, metres: a stroke's ring, a hand's width of waves.
+const EVENT_RING_HALF_WIDTH: f32 = 0.12;
+const EVENT_RING_WIDENING: f32 = 0.08;
+const EVENT_RING_WAVELENGTH: f32 = 0.16;
+// The steepest slope a ring event raises at full strength, as it starts.
+const EVENT_RING_TILT: f32 = 0.3;
+// How much weaker a wake's ring is ahead of the way its swimmer went, at a swimmer's pace or faster.
+const EVENT_RING_AHEAD: f32 = 0.75;
+// How far above or below the event's height the surface reads it, metres: the waves' bob, never a body over another.
+const EVENT_RING_REACH: f32 = 1.0;
+// The pixel footprints, meters, over which ring events fade out: their waves are EVENT_RING_WAVELENGTH long.
+const EVENT_RING_FADE: vec2<f32> = vec2<f32>(0.03, 0.07);
+
+// How far ring events show at a pixel covering `footprint` meters: none where it is wider than their waves.
+fn event_ring_fade(footprint: f32) -> f32 {
+    return 1.0 - smoothstep(EVENT_RING_FADE.x, EVENT_RING_FADE.y, footprint);
+}
+
+// The slope (rise per metre along world X and Z) the ring event `place` (where it started, xyz, and its age, w,
+// seconds) and `motion` (its swimmer's velocity along X and Z, its strength, its size) raises on the surface at
+// `point`: 0 past its life, past its packet, or more than EVENT_RING_REACH above or below it.
+fn event_ring_slope(point: vec3<f32>, place: vec4<f32>, motion: vec4<f32>) -> vec2<f32> {
+    let age = place.w;
+    let size = motion.w;
+    if age < 0.0 || age >= EVENT_RING_LIFE || abs(point.y - place.y) > EVENT_RING_REACH {
+        return vec2<f32>(0.0);
+    }
+    let toward = point.xz - place.xz;
+    let radius = length(toward);
+    let width = size * (EVENT_RING_HALF_WIDTH + EVENT_RING_WIDENING * age);
+    let off = radius - size * EVENT_RING_SPEED * age;
+    if abs(off) >= width {
+        return vec2<f32>(0.0);
+    }
+    // The packet, as the rain's: (1 - (off / w)²)² × sin(k off) / k, its rise along the radius.
+    let k = 6.2831853 / (size * EVENT_RING_WAVELENGTH);
+    let across = off / width;
+    let bump = (1.0 - across * across) * (1.0 - across * across);
+    let bump_rise = -4.0 * across * (1.0 - across * across) / width;
+    let rise = bump_rise * sin(k * off) / k + bump * cos(k * off);
+    let out = toward / max(radius, 1e-4);
+    // A wake's ring ahead of where its swimmer went is weaker: she has passed through it.
+    let pace = length(motion.xy);
+    let ahead = saturate(dot(out, motion.xy / max(pace, 1e-4))) * saturate(pace / EVENT_RING_SPEED - 1.0);
+    let fade = 1.0 - age / EVENT_RING_LIFE;
+    let strength = EVENT_RING_TILT * motion.z * fade * fade * (1.0 - EVENT_RING_AHEAD * ahead);
+    return out * (strength * rise);
 }

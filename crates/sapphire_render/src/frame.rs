@@ -62,6 +62,7 @@ use sapphire_assets::rig::ExpressionBinds;
 use crate::beams::Beam;
 use crate::fog::Underwater;
 use crate::precipitation::PrecipitationFrame;
+use crate::water::RingEvent;
 use crate::{MaterialHandle, MeshHandle, ProbeKeys};
 
 /// Packets in a [`FramePacketRing`]: one extracting, one rendering, one spare.
@@ -152,6 +153,11 @@ pub struct FramePacket {
     /// water twin at the eye. Every fogged pass draws the water's own fog for the stretch of each ray under that
     /// surface (the fog module's "Under water"); `None`, the default, draws as before.
     pub underwater: Option<Underwater>,
+    /// Rings spreading on the water from points this frame (M6 W5, [`RingEvent`]): a swimmer's strokes, entries,
+    /// dives and leaves, and the points of a moving swimmer's wake, the stage's, those that show most first. Every
+    /// drawn body reads the tier's most of them ([`WaterSettings::ring_events`](crate::WaterSettings::ring_events))
+    /// and counts the rest dropped. The default has none.
+    pub ring_events: Vec<RingEvent>,
     /// The wind field foliage sways in (M1 W6, M6 Y1; `sapphire_look::wind`): the global wind,
     /// turbulence and the volumes alive this frame, strongest first. A tier's GPU readers take the
     /// first of them (`WindSettings::volumes`). The default is calm.
@@ -308,6 +314,7 @@ impl FramePacket {
             sea,
             still_water,
             underwater,
+            ring_events,
             wind,
             precipitation,
             storm,
@@ -352,6 +359,7 @@ impl FramePacket {
         *sea = 0.0;
         *still_water = false;
         *underwater = None;
+        ring_events.clear();
         *wind = WindField::default();
         precipitation.clear();
         *storm = StormSky::default();
@@ -416,6 +424,7 @@ impl Default for FramePacket {
             sea: 0.0,
             still_water: false,
             underwater: None,
+            ring_events: Vec::new(),
             wind: WindField::default(),
             precipitation: PrecipitationFrame::default(),
             storm: StormSky::default(),

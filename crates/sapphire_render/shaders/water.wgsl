@@ -37,6 +37,10 @@
 //   than their waves (`ring_fade`), where the rain roughens the ripples by its rate instead, and gone under shelter:
 //   the world's shelter map read a little above the surface (`shelter_open`), so a bridge or a pier's roof keeps
 //   the water under it still.
+// - **Ring events at points** (M6 W5): where the pipelines read them (`WATER_RING_EVENTS`, the tier's most), the
+//   frame's events (`water_ring_events`, the stage's that show most: a swimmer's strokes, entries, dives and
+//   leaves, and the points of her wake) each bend the slope by their own ring (`rings.wgsl`'s `event_ring_slope`),
+//   faded where a pixel is wider than their waves, their crests drawing pale foam as the rain's lips do.
 // - **The storm sea** (M6 H6): past half the sea's share its storm's share (`probe.y`'s bits) roughens the
 //   ripples where a pixel can show them, greys and darkens the bands, and on the sea's grid where the tier draws
 //   them (`WATER_WHITECAPS`) breaks whitecaps on the waves' crests (`waves_crest`: where they reach a share of the
@@ -200,10 +204,18 @@ const WATER_CONTACT_HIGH: f32 = 0.5;
 // 40°: the cosines of those slopes.
 const WATER_CONTACT_STEEP: f32 = 0.643;
 const WATER_CONTACT_LEVEL: f32 = 0.766;
+// What the water's ray meets takes no contact foam where its own face is flatter than 30° from level, and whole
+// foam where it is steeper than 45° (M6 W5): the cosines of those slopes, its normal's |y|. A swimmer's back just under
+// the surface is a top facing up; a leg, a post or a rock's side rises through it.
+const WATER_CONTACT_FLAT: vec2<f32> = vec2<f32>(0.707, 0.866);
 // The most of the rain's ring layers the water walks, under the frame's (M6 H6; `WaterSettings::rain_rings`).
 override WATER_RAIN_RINGS: u32 = 0u;
 // Whether a storm's waves break in whitecaps (M6 H6; `WaterSettings::whitecaps`).
 override WATER_WHITECAPS: bool = false;
+// The most ring events at points the water reads (M6 W5; `WaterSettings::ring_events`): 0 compiles their loop out.
+override WATER_RING_EVENTS: u32 = 0u;
+// The foam a ring event's crest draws at its steepest (M6 W5): the white rings a stroke and a wake leave.
+const WATER_EVENT_LIP: f32 = 0.4;
 // Screen-space reflections are read (M6 W10, `screen_reflections::override_constant::READ`): a renderer that
 // traces them, the desktops'.
 override SCREEN_REFLECTIONS: bool = false;
@@ -242,6 +254,20 @@ struct WaterBody {
 // The refraction copy where `WATER_REFRACTION` and a surface draws (M6 W4), a half-sized copy of the scene's colour,
 // else a 1×1 stand-in nothing reads; and in the copy's own pass, the scene's colour it copies.
 @group(2) @binding(4) var water_refraction: texture_2d<f32>;
+
+// The frame's ring events at points (M6 W5, `water::RingEvent`): `count.x` of them, those that show most first.
+// Each its start (xyz) and age (w, seconds), then its swimmer's velocity along X and Z, its strength and its size.
+struct WaterRingEvent {
+    place: vec4<f32>,
+    motion: vec4<f32>,
+}
+
+struct WaterRingEvents {
+    count: vec4<u32>,
+    events: array<WaterRingEvent, 32>,
+}
+
+@group(2) @binding(5) var<storage, read> water_ring_events: WaterRingEvents;
 
 // The water family's group 3 (`WaterMaterial::TEXTURE_SLOTS`).
 @group(3) @binding(0) var water_band_map: texture_2d<f32>;
@@ -720,7 +746,7 @@ fn water_slope(
     let near = 1.0 - smoothstep(WATER_CHOP_FADE.x, WATER_CHOP_FADE.y, footprint);
     var strength = params.surface.y * (1.0 + WATER_STORM_CHOP * water_storm() * near);
     var rings = vec2<f32>(0.0);
-    let layers = min(ring_events(), WATER_RAIN_RINGS);
+    let layers = min(rain_ring_layers(), WATER_RAIN_RINGS);
     if layers > 0u {
         let probe = in.world_position + vec3<f32>(0.0, WATER_SHELTER_REACH, 0.0);
         let open = shelter_open(shelter_map, frame.shelter, probe);
@@ -739,7 +765,29 @@ fn water_slope(
     }
     slope *= strength;
     slope += water_wave_slope(in.rest, frame.time.x);
+    if WATER_RING_EVENTS > 0u {
+        rings += water_event_rings(in.world_position, footprint, lip);
+    }
     return slope + rings;
+}
+
+// The frame's ring events' slope at `point` (M6 W5), faded where the pixel, `footprint` metres wide, is wider than
+// their waves; `lip` takes their crests' foam where it is more than the rain's.
+fn water_event_rings(point: vec3<f32>, footprint: f32, lip: ptr<function, f32>) -> vec2<f32> {
+    let count = min(water_ring_events.count.x, WATER_RING_EVENTS);
+    let fade = event_ring_fade(footprint);
+    var marks = vec2<f32>(0.0);
+    if count == 0u || fade <= 0.0 {
+        return marks;
+    }
+    for (var index = 0u; index < count; index++) {
+        let event = water_ring_events.events[index];
+        marks += event_ring_slope(point, event.place, event.motion);
+    }
+    marks *= fade;
+    // The lip's strength repeats every half wavelength, so it fades at twice the footprint the slope does.
+    *lip = max(*lip, WATER_EVENT_LIP * saturate(length(marks) / EVENT_RING_TILT) * event_ring_fade(2.0 * footprint));
+    return marks;
 }
 
 // The storm's share of this body, 0 to 1 (M6 H6): `probe.y`'s bits, since `shape.zw` is H2's breakers.
@@ -771,6 +819,48 @@ fn water_whitecap(rest: vec2<f32>, depth: f32, footprint: f32, storm: f32) -> f3
     return storm * open * water_step(WATER_WHITECAP.x, WATER_WHITECAP.y, crest + WATER_WHITECAP_BREAK * broken);
 }
 
+// How level the face is that the scene's depth holds behind the water at `pixel` (M6 W5), |y| of its normal, from the
+// prepass's depths there and at the pixels beside it: each a point along its ray, `offset` the ray to the surface at
+// `pixel` and `along_x`, `along_y` its step to the next pixels', `surface` its view depth and `surface_dx`,
+// `surface_dy` that depth's steps, the surface being flat across a pixel. Each way, the neighbour whose depth lies
+// nearer the pixel's is taken, so the edge of a thing in front of the sky or of another reads its own face; where
+// neither does (a pixel alone on the sky), 0: level enough for no foam is only what the depths agree on.
+fn water_scene_up(
+    pixel: vec2<f32>,
+    offset: vec3<f32>,
+    along_x: vec3<f32>,
+    along_y: vec3<f32>,
+    surface: f32,
+    surface_dx: f32,
+    surface_dy: f32,
+) -> f32 {
+    let at = vec2<i32>(pixel);
+    let middle = water_scene_point(at, offset, surface);
+    let right = water_scene_point(at + vec2<i32>(1, 0), offset + along_x, surface + surface_dx);
+    let left = water_scene_point(at - vec2<i32>(1, 0), offset - along_x, surface - surface_dx);
+    let down = water_scene_point(at + vec2<i32>(0, 1), offset + along_y, surface + surface_dy);
+    let up = water_scene_point(at - vec2<i32>(0, 1), offset - along_y, surface - surface_dy);
+    // w is the point's view depth, 0 where the depth holds the sky.
+    let across = select(middle.xyz - left.xyz, right.xyz - middle.xyz, abs(right.w - middle.w) <= abs(middle.w - left.w));
+    let along = select(middle.xyz - up.xyz, down.xyz - middle.xyz, abs(down.w - middle.w) <= abs(middle.w - up.w));
+    let sky = middle.w <= 0.0 || (right.w <= 0.0 && left.w <= 0.0) || (down.w <= 0.0 && up.w <= 0.0);
+    let normal = cross(across, along);
+    return select(abs(normal.y) / max(length(normal), 1e-12), 0.0, sky);
+}
+
+// The scene prepass's point at pixel `at` (held to the target) from the eye, xyz, run on from `offset`, the ray to the
+// water's surface there at view depth `surface`; and its view depth, w: 0, and a point a long way off, where the depth
+// holds the sky, which no near neighbour is taken over.
+fn water_scene_point(at: vec2<i32>, offset: vec3<f32>, surface: f32) -> vec4<f32> {
+    let last = vec2<i32>(textureDimensions(water_scene_depth)) - 1;
+    let depth = textureLoad(water_scene_depth, clamp(at, vec2<i32>(0), last), 0);
+    if depth <= 0.0 {
+        return vec4<f32>(offset * 1e6, 0.0);
+    }
+    let scene = view.clip_from_view[3][2] / depth;
+    return vec4<f32>(offset * (scene / max(surface, 1e-6)), scene);
+}
+
 @fragment
 fn fs_water(in: WaterVaryings) -> @location(0) vec4<f32> {
     let params = water_body.params;
@@ -800,10 +890,20 @@ fn fs_water(in: WaterVaryings) -> @location(0) vec4<f32> {
         // metres along the ray however low the camera looks, narrowing across the water as the look steepens, and a
         // top under the surface takes none where its run is longer than the line, as one deeper than the line is.
         // A fall's face isn't the flat water things stand in: its cliff behind it is no rock in the stream.
-        let face = cross(dpdx(in.world_position), dpdy(in.world_position));
+        let along_x = dpdx(in.world_position);
+        let along_y = dpdy(in.world_position);
+        let surface_dx = dpdx(surface);
+        let surface_dy = dpdy(surface);
+        let face = cross(along_x, along_y);
         let level = abs(face.y) / max(length(face), 1e-12);
         contact = water_foam(params, run) * water_step(WATER_CONTACT_LOW, WATER_CONTACT_HIGH, info.depth - through)
             * water_step(WATER_CONTACT_STEEP, WATER_CONTACT_LEVEL, level);
+        // What lies flat under the surface (a swimmer's back just under it, M6 W5) stands through nothing: only what
+        // rises through the surface takes foam, so a top facing up takes none, by the scene's own normal there.
+        if contact > 0.0 {
+            let scene_up = water_scene_up(in.clip_position.xy, offset, along_x, along_y, surface, surface_dx, surface_dy);
+            contact *= 1.0 - water_step(WATER_CONTACT_FLAT.x, WATER_CONTACT_FLAT.y, scene_up);
+        }
     }
 
     var running = vec3<f32>(0.0);

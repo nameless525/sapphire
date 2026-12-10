@@ -312,7 +312,7 @@ mod tests {
         let results = crate::shaders::evaluate_on_gpu(
             &wgsl,
             Some(bytemuck::cast_slice(&uniforms)),
-            "vec4<f32>(ring_slope(u32(input.w), input.xy, input.z), f32(ring_events()), 0.0)",
+            "vec4<f32>(ring_slope(u32(input.w), input.xy, input.z), f32(rain_ring_layers()), 0.0)",
             &inputs,
         );
         let (mut ringing, mut apart) = (0, 0);

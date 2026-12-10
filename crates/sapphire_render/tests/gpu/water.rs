@@ -18,7 +18,10 @@
 //! water (M6 H6): the rain's rings bend open water and none under the shelter map's roof, which draws as a dry
 //! frame to the byte; Mobile-Low rings none; a dry frame draws as one with the rings and whitecaps off, to the byte,
 //! as does a sea's share up to half; a storm's share greys and darkens the bands as the CPU says, and breaks
-//! whitecaps on its waves' crests. Run with
+//! whitecaps on its waves' crests. And ring events at points (M6 W5): a ring bends the water about where it
+//! started and nowhere past its crest, a wake's ring less ahead of its swimmer than behind, the tier's most are drawn
+//! and the rest counted, and no event draws as a renderer that compiles them out; and a swimmer's back just under
+//! the surface takes no contact foam, while what stands through the surface keeps its line. Run with
 //! `cargo test -p sapphire_render --test gpu water:: -- --ignored --test-threads=1`.
 //!
 //! Post shows linear values as they are; the sky, the hemisphere and the key are set per test so a pixel holds
@@ -44,9 +47,9 @@ use sapphire_render::water::storm_share;
 use sapphire_render::{
     AmbientLight, BloomParams, CameraData, ColorGrade, DirectionalLight, FramePacketRing, InstanceId,
     MainDepth, MaterialHandle, MeshInstance, Msaa, PipelineInventory, PostParams, PrecipitationFrame,
-    PrecipitationSettings, RenderSettings, RenderStats, Renderer, ScreenReflections, ShaderFile, ShelterMap,
-    SkyGradient, ToneCurve, Underwater, ViewData, Vignette, WaterFall, WaterFalls, WaterHandle, WaterInfo,
-    WaterLook, WaterSettings, WaterSurface, Weather,
+    PrecipitationSettings, RenderSettings, RenderStats, Renderer, RingEvent, ScreenReflections, ShaderFile,
+    ShelterMap, SkyGradient, ToneCurve, Underwater, ViewData, Vignette, WaterFall, WaterFalls, WaterHandle,
+    WaterInfo, WaterLook, WaterSettings, WaterSurface, Weather,
 };
 use sapphire_rhi::{GpuContext, GpuContextDesc, GpuInstance, GpuInstanceDesc, wgpu};
 
@@ -255,6 +258,8 @@ pub(super) struct Harness {
     precipitation: PrecipitationFrame,
     /// The weather's wetness inputs (M5 L4): dry unless a test wets the frame.
     weather: Weather,
+    /// Rings spreading from points (M6 W5): none unless a test marks the water.
+    ring_events: Vec<RingEvent>,
     /// Opaque instances added with the next frame.
     added: Vec<MeshInstance>,
     /// The opaque instances added so far, the next one's ID.
@@ -295,6 +300,7 @@ impl Harness {
             underwater: None,
             precipitation: PrecipitationFrame::default(),
             weather: Weather::DRY,
+            ring_events: Vec::new(),
             added: Vec::new(),
             instances: 0,
         }
@@ -341,6 +347,7 @@ impl Harness {
         packet.underwater = self.underwater;
         packet.precipitation = self.precipitation.clone();
         packet.weather = self.weather;
+        packet.ring_events.clone_from(&self.ring_events);
         packet.post = passthrough();
         packet.instances.changed.append(&mut self.added);
         self.renderer.prepare(&self.gpu, self.packets.current());
@@ -2471,4 +2478,118 @@ fn whitecaps_give_way_to_the_coasts_breakers() {
     assert!(near.0.pixels == near.1.pixels, "none where the breaker is whole");
     let far = apart(draw(44.0, true, Some(coast)), draw(44.0, false, Some(coast)));
     assert!(far > threshold, "past the breakers, whitecaps break: {far} pixels");
+}
+
+/// A ring event at `at`, `age` seconds old, at full strength and a stroke's size (M6 W5).
+fn ring(at: Vec3, age: f32) -> RingEvent {
+    RingEvent { at, age, velocity: [0.0; 2], strength: 1.0, size: 1.0 }
+}
+
+/// Ring events at points (M6 W5): seen from 3 m straight above a still lake, a ring half a second old changes the
+/// pixels in an annulus about where it started (its crest at 0.8 × 0.5 m, its packet 0.16 m each way) and nowhere
+/// else; the same frame with no event draws as a renderer whose tier compiles the events out, to the byte; past the
+/// tier's most the rest are counted and not drawn; and one more than a metre under the surface's height bends none.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_ring_event_bends_the_water_about_its_point_alone() {
+    let eye = Vec3::new(0.0, 3.0, 0.0);
+    let draw = |events: Vec<RingEvent>, ring_events: u8| {
+        let water = WaterSettings { ring_events, ..settings().water };
+        let mut harness = Harness::new(RenderSettings { water, ..settings() }, AMBIENT);
+        harness.camera = CameraData::look_at(eye, Vec3::ZERO, Vec3::NEG_Z, FOV, 1.0, 0.05);
+        harness.light =
+            Light { ambient: 0.4, sky: Vec3::splat(0.8), key: 2.0, key_direction: Vec3::new(0.3, -1.0, 0.2) };
+        let document = WaterMaterial { reflection: 1.0, ..still() };
+        let material = harness.material(&document);
+        harness.lake(&Lake::new(OPEN, 8), Some(material));
+        harness.ring_events = events;
+        harness.settle(2)
+    };
+    let none = draw(Vec::new(), 32);
+    let compiled_out = draw(Vec::new(), 0);
+    assert!(none.pixels == compiled_out.pixels, "no event draws as none compiled in");
+    assert_eq!((none.stats.water.ring_events, none.stats.water.ring_events_dropped), (0, 0));
+
+    let centre = Vec3::new(0.3, 0.0, -0.2);
+    let ringed = draw(vec![ring(centre, 0.5)], 32);
+    assert_eq!(ringed.stats.water.ring_events, 1);
+    let world_from_clip = (none.camera.proj * none.camera.view).inverse();
+    let (mut inside, mut stray) = (0, Vec::new());
+    for y in 0..SIDE {
+        for x in 0..SIDE {
+            let index = (y * SIDE + x) as usize;
+            if none.pixels[index] == ringed.pixels[index] {
+                continue;
+            }
+            let ndc = Vec3::new(
+                (x as f32 + 0.5) / SIDE as f32 * 2.0 - 1.0,
+                1.0 - (y as f32 + 0.5) / SIDE as f32 * 2.0,
+                0.5,
+            );
+            let dir = (world_from_clip.project_point3(ndc) - eye).normalize();
+            let on_surface = eye + dir * (-eye.y / dir.y);
+            let radius = Vec2::new(on_surface.x - centre.x, on_surface.z - centre.z).length();
+            // The crest at 0.4 m, the packet 0.16 m each way, and a pixel (2 cm here) and the jitter either side.
+            if (0.4 - 0.16 - 0.04..0.4 + 0.16 + 0.04).contains(&radius) {
+                inside += 1;
+            } else {
+                stray.push((x, y, radius));
+            }
+        }
+    }
+    eprintln!("a ring: {inside} pixels in its annulus, {} elsewhere", stray.len());
+    assert!(inside > 50, "the ring shows: {inside} pixels");
+    assert!(stray.is_empty(), "{:?}", &stray[..stray.len().min(8)]);
+
+    let many: Vec<RingEvent> =
+        (0..10).map(|index| ring(Vec3::new(-1.5 + 0.3 * index as f32, 0.0, 1.0), 0.5)).collect();
+    let capped = draw(many, 8);
+    assert_eq!((capped.stats.water.ring_events, capped.stats.water.ring_events_dropped), (8, 2));
+
+    let below = draw(vec![ring(Vec3::new(centre.x, -1.2, centre.z), 0.5)], 32);
+    assert!(below.pixels == none.pixels, "a ring more than a metre under the surface bends none of it");
+}
+
+/// A swimmer's back just under the surface takes no contact foam (M6 W5, W4's leftover): under temporal AA, seen at
+/// 60° above the horizon, a level top 0.12 m under the surface is about 0.14 m of water away along its rays, inside
+/// the 0.35 m line, so the ray's run alone would foam it; its own face, level by the prepass's neighbouring depths,
+/// takes none: no pixel changes against the same lake with no foam line, but a few at its rim, where the jitter
+/// meets the lake's open water. A block standing up through the surface still takes the line about its foot.
+#[test]
+#[ignore = "needs a GPU"]
+fn foam_leaves_a_swimmers_back_just_under_the_surface() {
+    const HALF_TOP: f32 = 0.6;
+    let elevation = 60.0_f32.to_radians();
+    let eye = Vec3::new(0.0, 3.0 * elevation.sin(), 3.0 * elevation.cos());
+    let taa = RenderSettings { temporal: true, msaa: Msaa::Off, ..RenderSettings::default() };
+    let draw = |top: f32, width: f32, front: bool| {
+        let mut harness = Harness::new(taa, AMBIENT);
+        harness.camera = CameraData::look_at(eye, Vec3::ZERO, Vec3::Y, FOV, 1.0, 0.05);
+        let document = WaterMaterial { foam: Foam { width, ..Foam::default() }, ..still() };
+        let material = harness.material(&document);
+        if front {
+            harness.wall(HALF_TOP, HALF_TOP, (-1.5, top));
+        }
+        let corners = [
+            Vec3::new(-HALF_TOP, top, HALF_TOP),
+            Vec3::new(HALF_TOP, top, HALF_TOP),
+            Vec3::new(HALF_TOP, top, -HALF_TOP),
+            Vec3::new(-HALF_TOP, top, -HALF_TOP),
+        ];
+        harness.quad(corners, Vec3::Y, &EnvironmentMaterial::default());
+        harness.lake(&Lake::new(OPEN, 4), Some(material));
+        harness.settle(16)
+    };
+    let foamed = |top: f32, front: bool| {
+        let (bare, foamed) = (draw(top, 0.0, front), draw(top, 0.35, front));
+        let back = bare.pixels.iter().zip(&foamed.pixels);
+        let changed = back.filter(|(bare, foamed)| (0..3).any(|c| bare[c].abs_diff(foamed[c]) > 2)).count();
+        let covered = bare.covered();
+        (changed, covered)
+    };
+    let ((back, covered), (through, _)) = (foamed(-0.12, false), foamed(0.3, true));
+    eprintln!("foam: {back} pixels over a back just under the surface, {through} about the block through it");
+    assert!(covered > 2000, "the back is in view: {covered} pixels");
+    assert!(back <= 16, "the back just under the surface takes no foam but at its rim: {back} pixels");
+    assert!(through > 20, "the block through the surface takes the line: {through} pixels");
 }

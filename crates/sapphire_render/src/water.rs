@@ -78,10 +78,21 @@
 //!   texture, the waves' own. At the coast they give way to its breakers as the sea's own waves do, by the
 //!   breaker's envelope, from the coast's read its foam already makes. Every body takes the rest at the frame's share, a lake's too; at a share of 0.5 or
 //!   under (the rain preset's 0.45) the storm's share is 0 and the constants the same, so it draws as with them off.
+//! - **Ring events at points** (M6 W5, [`RingEvent`], [`FramePacket::ring_events`](crate::FramePacket::ring_events)):
+//!   rings spreading from where a swimmer stroked, entered, dived, surfaced or left, and the points of a moving
+//!   swimmer's wake, which the stage keeps and sends those that show most first. The tier's most
+//!   ([`WaterSettings::ring_events`]: 32, 32, 16 and 8) go into one read-only storage buffer of [`MAX_RING_EVENTS`]
+//!   records that every body's group binds (group 2's binding 5), written only while a body draws, and the surface
+//!   walks them past the rain's layers (`rings.wgsl`'s `event_ring_slope`, under the `WATER_RING_EVENTS` override,
+//!   which 0 compiles out): each bends the slope where the surface lies within a metre of its height and draws pale
+//!   foam on its crests, faded where a pixel is wider than its waves. A wake is a run of rings: each spreads at
+//!   [`RING_EVENT_SPEED`], slower than a swimmer, so behind her they meet in a V. No pipeline, pass or texture is
+//!   added.
 //! - **Counters** ([`WaterStats`], rule R9): bodies, draws, triangles, the screen pixels the drawn bodies'
 //!   bounds cover (an upper bound of what the water shades), the bytes of the info textures and meshes, the
 //!   info textures' also a row of the memory ledger, the waves the drawn bodies sum, the sea's rings and
-//!   vertices drawn, the drawn bodies that flow, and the rain's ring layers the drawn water walked.
+//!   vertices drawn, the drawn bodies that flow, the rain's ring layers the drawn water walked, and the ring events
+//!   it read and those past the tier's.
 //! - **A frozen body** ([`WaterLook::frozen`], M6 V6) is held here as every body is, but draws as ice: never in
 //!   the water's draws, but through the [`ice_surfaces`](crate::ice_surfaces) pipelines with the ice material the
 //!   renderer made from its water material (`Water::stale_ice`), its uniforms unwritten, in the scene prepass
@@ -144,6 +155,7 @@ mod override_constant {
     pub const REFRACTION: &str = "WATER_REFRACTION";
     pub const RAIN_RINGS: &str = "WATER_RAIN_RINGS";
     pub const WHITECAPS: &str = "WATER_WHITECAPS";
+    pub const RING_EVENTS: &str = "WATER_RING_EVENTS";
 }
 
 /// How many metres of the water's depth the refraction bends the bed by at the most (M6 W4; `water.wgsl`'s
@@ -166,7 +178,7 @@ pub(crate) fn refraction_size((width, height): (u32, u32)) -> (u32, u32) {
 /// the ring include's (M6 H6), each named once in `override_constant`. The grid's and the tests' reads go by name
 /// (`constant_of`), never by place, so a new override grows this count and its list, and a list that drops one
 /// fails to build.
-const SURFACE_CONSTANTS: usize = 11;
+const SURFACE_CONSTANTS: usize = 12;
 
 /// How many the sea's grid takes: the surface's, then its own, the rings' squares a side (`OCEAN_CELLS`, M6 H1b)
 /// and its coast (`OCEAN_SHORE`, M6 H2).
@@ -265,6 +277,10 @@ pub struct WaterSettings {
     /// How many of a zone's floaters ride the water (M6 H5), the nearest the camera: 64, 64, 32 and 16. The stage's,
     /// on the CPU: the renderer draws them as any instance.
     pub floaters: u16,
+    /// The most ring events at points the water draws (M6 W5), 0 to [`MAX_RING_EVENTS`]: 32, 32, 16 and 8. The
+    /// stage keeps those that show most ([`FramePacket::ring_events`](crate::FramePacket::ring_events)); 0 draws
+    /// none and compiles their loop out.
+    pub ring_events: u8,
 }
 
 impl Eq for WaterSettings {}
@@ -328,6 +344,7 @@ impl Default for WaterSettings {
             rain_rings: 3,
             whitecaps: true,
             floaters: 64,
+            ring_events: MAX_RING_EVENTS as u8,
         }
     }
 }
@@ -363,6 +380,9 @@ impl WaterSettings {
         if u32::from(self.rain_rings) > MAX_RING_LAYERS {
             return Err(("water.rain_rings", "must be within 0..=4"));
         }
+        if usize::from(self.ring_events) > MAX_RING_EVENTS {
+            return Err(("water.ring_events", "must be within 0..=32"));
+        }
         Ok(())
     }
 
@@ -380,6 +400,11 @@ impl WaterSettings {
     /// The rain's ring layers the water walks on a frame whose puddles walk `frame` (M6 H6).
     pub fn ring_layers(&self, frame: u32) -> u32 {
         u32::from(self.rain_rings).min(MAX_RING_LAYERS).min(frame)
+    }
+
+    /// The most ring events at points a frame draws (M6 W5): the tier's, at most [`MAX_RING_EVENTS`].
+    pub fn ring_event_count(&self) -> usize {
+        usize::from(self.ring_events).min(MAX_RING_EVENTS)
     }
 
     /// The surface pipeline's constants, for a renderer that runs the scene prepass if `prepass`.
@@ -401,6 +426,7 @@ impl WaterSettings {
             // The sea's grid alone breaks whitecaps (`grid_constants`).
             (override_constant::WHITECAPS, 0.0),
             (crate::rain_surfaces::RAIN_RINGS, flag(self.ring_layers(MAX_RING_LAYERS) > 0)),
+            (override_constant::RING_EVENTS, self.ring_event_count() as f64),
         ]
     }
 
@@ -464,6 +490,12 @@ pub struct WaterStats {
     /// The rain's ring layers the drawn water walked this frame (M6 H6): the tier's, at most the frame's, while
     /// rain rings and a body draws; 0 otherwise.
     pub rain_rings: u32,
+    /// Ring events at points the water read this frame (M6 W5): the frame's, at most the tier's
+    /// ([`WaterSettings::ring_events`]), while a body draws; 0 otherwise.
+    pub ring_events: u32,
+    /// The frame's ring events past the tier's most, not drawn: those that show least, since the stage sends those
+    /// that show most first.
+    pub ring_events_dropped: u32,
 }
 
 /// One body's uniforms (`water.wgsl`'s `WaterBody`).
@@ -485,6 +517,56 @@ pub(crate) struct GpuWaterBody {
     flow: [f32; 4],
     /// Each fall's lip and foot along the river (the ribbon's `v`) and its width at each, metres.
     falls: [[f32; 4]; MAX_FALLS],
+}
+
+/// The most ring events at points a frame draws (M6 W5): Desktop-High's, the size of the water's event buffer.
+pub const MAX_RING_EVENTS: usize = 32;
+
+/// How long a ring event's ring lasts, seconds (M6 W5; `rings.wgsl`'s `EVENT_RING_LIFE`): the stage lets one go
+/// past it.
+pub const RING_EVENT_LIFE: f32 = 2.0;
+
+/// How fast a ring event's crest spreads at size 1, metres a second (M6 W5; `rings.wgsl`'s `EVENT_RING_SPEED`):
+/// slower than a swimmer, so the rings a moving one leaves behind it meet in a V, its wake: about 19° each side at a
+/// surface swim's 2.5 m/s, as a boat's Kelvin wedge.
+pub const RING_EVENT_SPEED: f32 = 0.8;
+
+/// A ring spreading on the water from a point (M6 W5, [`FramePacket::ring_events`](crate::FramePacket::ring_events)):
+/// a swimmer's stroke, an entry, a dive, a leave, or one of the points a moving swimmer's wake leaves behind it.
+/// Every drawn body's surface reads it where it lies within a metre of `at`'s height (`rings.wgsl`'s
+/// `event_ring_slope`): a packet of waves spreading at [`RING_EVENT_SPEED`] times its size and fading over
+/// [`RING_EVENT_LIFE`], pale foam on its steepest crests.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RingEvent {
+    /// Where it started, on the water's surface, in the world.
+    pub at: Vec3,
+    /// How long ago it started, seconds on the frame's presented clock (`FramePacket::time_seconds`'s).
+    pub age: f32,
+    /// How fast what made it moved across the water, metres a second along world X and Z: a wake's point spreads
+    /// its ring to the sides and behind, less ahead; zero for a ring alone.
+    pub velocity: [f32; 2],
+    /// How steep its ring rises, 0 to 1 of the events' steepest.
+    pub strength: f32,
+    /// Its scale, at least a share of a stroke's ring (1): its waves' length, its packet's width and its spread.
+    pub size: f32,
+}
+
+impl RingEvent {
+    /// Its two `vec4`s as `water.wgsl`'s `WaterRingEvent` reads them: where and how old, then how it moved, its
+    /// strength and its size. A size under a tenth is read as a tenth.
+    fn gpu(&self) -> [f32; 8] {
+        let [vx, vz] = self.velocity;
+        [self.at.x, self.at.y, self.at.z, self.age, vx, vz, self.strength.clamp(0.0, 1.0), self.size.max(0.1)]
+    }
+}
+
+/// The frame's ring events (`water.wgsl`'s `WaterRingEvents`, group 2's binding 5, a read-only storage buffer):
+/// how many, then each.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
+struct GpuRingEvents {
+    count: [u32; 4],
+    events: [[f32; 8]; MAX_RING_EVENTS],
 }
 
 /// A body's surface as the renderer takes it: a cooked `.swater`'s mesh and info texture
@@ -1038,6 +1120,12 @@ pub(crate) struct Water {
     rain_rings: u32,
     /// The tier's most ([`WaterSettings::rain_rings`]).
     settings: WaterSettings,
+    /// The frame's ring events at points (M6 W5): the buffer every body's group binds, what goes into it next, and
+    /// how many it held when last written.
+    ring_buffer: wgpu::Buffer,
+    ring_events: GpuRingEvents,
+    ring_events_dropped: u32,
+    ring_events_written: u32,
     stats: WaterStats,
 }
 
@@ -1058,6 +1146,61 @@ struct Grid {
     bytes: u64,
 }
 
+/// A water body's group 2 entries (its uniforms, the info texture, the scene's depth, the refraction copy's sampler
+/// and colour, and the frame's ring events at points, M6 W5): what its layout binds, and what the pipelines' test
+/// of the binding slots each family leaves free counts.
+pub(crate) fn group_entries() -> [wgpu::BindGroupLayoutEntry; 6] {
+    let entry = |binding, visibility, ty| wgpu::BindGroupLayoutEntry { binding, visibility, ty, count: None };
+    use wgpu::ShaderStages as S;
+    let colour_texture = wgpu::BindingType::Texture {
+        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+        view_dimension: wgpu::TextureViewDimension::D2,
+        multisampled: false,
+    };
+    [
+        entry(
+            0,
+            S::VERTEX_FRAGMENT,
+            wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: NonZeroU64::new(size_of::<GpuWaterBody>() as u64),
+            },
+        ),
+        // The info texture: the sea's grid reads its coast's in the vertex stage too (M6 H2).
+        entry(
+            1,
+            S::VERTEX_FRAGMENT,
+            wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+        ),
+        entry(
+            2,
+            S::FRAGMENT,
+            wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Depth,
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+        ),
+        entry(3, S::FRAGMENT, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
+        entry(4, S::FRAGMENT, colour_texture),
+        // The frame's ring events at points (M6 W5).
+        entry(
+            5,
+            S::FRAGMENT,
+            wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: NonZeroU64::new(size_of::<GpuRingEvents>() as u64),
+            },
+        ),
+    ]
+}
+
 impl Water {
     pub(crate) fn new(maker: WaterMaker<'_>) -> Self {
         let device = maker.device;
@@ -1072,40 +1215,10 @@ impl Water {
             view_dimension: wgpu::TextureViewDimension::D2,
             multisampled: false,
         };
+        let group_entries = group_entries();
         let group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("water body"),
-            entries: &[
-                entry(
-                    0,
-                    S::VERTEX_FRAGMENT,
-                    wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: NonZeroU64::new(size_of::<GpuWaterBody>() as u64),
-                    },
-                ),
-                // The info texture: the sea's grid reads its coast's in the vertex stage too (M6 H2).
-                entry(
-                    1,
-                    S::VERTEX_FRAGMENT,
-                    wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                ),
-                entry(
-                    2,
-                    S::FRAGMENT,
-                    wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Depth,
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                ),
-                entry(3, S::FRAGMENT, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
-                entry(4, S::FRAGMENT, colour_texture),
-            ],
+            entries: &group_entries,
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("water"),
@@ -1183,6 +1296,12 @@ impl Water {
                 view_formats: &[],
             })
             .create_view(&Default::default());
+        let ring_buffer = buffer::filled(
+            device,
+            Some("water ring events"),
+            bytemuck::bytes_of(&GpuRingEvents::zeroed()),
+            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        );
         Self {
             builder: WaterBuilder {
                 device: device.clone(),
@@ -1217,6 +1336,10 @@ impl Water {
             wave_limit: settings.wave_count(),
             rain_rings: 0,
             settings,
+            ring_buffer,
+            ring_events: GpuRingEvents::zeroed(),
+            ring_events_dropped: 0,
+            ring_events_written: 0,
             stats: WaterStats::default(),
         }
     }
@@ -1232,6 +1355,19 @@ impl Water {
     /// which the water walks the tier's of at most.
     pub(crate) fn set_rain(&mut self, layers: u32) {
         self.rain_rings = self.settings.ring_layers(layers);
+    }
+
+    /// Takes the next prepared frame's ring events at points (M6 W5, [`FramePacket::ring_events`]), those that
+    /// show most first: the tier's most of them, the rest counted dropped.
+    ///
+    /// [`FramePacket::ring_events`]: crate::FramePacket::ring_events
+    pub(crate) fn set_ring_events(&mut self, events: &[RingEvent]) {
+        let kept = events.len().min(self.settings.ring_event_count());
+        for (slot, event) in self.ring_events.events.iter_mut().zip(&events[..kept]) {
+            *slot = event.gpu();
+        }
+        self.ring_events.count[0] = kept as u32;
+        self.ring_events_dropped = (events.len() - kept) as u32;
     }
 
     /// Draws every body as still water from the next prepared frame, or a river running again
@@ -1780,6 +1916,8 @@ impl Water {
         self.stats.refraction_copies = 0;
         self.stats.refraction_bytes = 0;
         self.stats.rain_rings = 0;
+        self.stats.ring_events = 0;
+        self.stats.ring_events_dropped = 0;
         self.stats.shown = self.bodies.iter().flatten().filter(|body| body.look.shown).count() as u32;
         self.ice_stats = IceSurfaceStats::default();
         let Some((eye, clip_from_world, size)) = camera else { return };
@@ -1913,6 +2051,15 @@ impl Water {
         }
         if !self.drawn.is_empty() {
             self.stats.rain_rings = self.rain_rings;
+            // The ring events go up only while something reads them, and once more as they run out.
+            let count = self.ring_events.count[0];
+            if count > 0 || self.ring_events_written > 0 {
+                let bytes = size_of::<[u32; 4]>() + count as usize * size_of::<[f32; 8]>();
+                queue.write_buffer(&self.ring_buffer, 0, &bytemuck::bytes_of(&self.ring_events)[..bytes]);
+                self.ring_events_written = count;
+            }
+            self.stats.ring_events = count;
+            self.stats.ring_events_dropped = self.ring_events_dropped;
         }
     }
 
@@ -1994,6 +2141,7 @@ impl Water {
                             binding: 4,
                             resource: wgpu::BindingResource::TextureView(refraction),
                         },
+                        wgpu::BindGroupEntry { binding: 5, resource: self.ring_buffer.as_entire_binding() },
                     ],
                 });
                 body.groups[index] = Some(((depth.clone(), refraction.clone()), group));
@@ -2711,6 +2859,33 @@ mod tests {
         ] {
             assert!(source.contains(&constant), "{constant}");
         }
+    }
+
+    #[test]
+    fn the_ring_includes_event_constants_are_the_renderers() {
+        let source = shaders::ShaderFile::Rings.compiled_in();
+        for constant in [
+            format!("const EVENT_RING_SPEED: f32 = {RING_EVENT_SPEED:?};"),
+            format!("const EVENT_RING_LIFE: f32 = {RING_EVENT_LIFE:?};"),
+        ] {
+            assert!(source.contains(&constant), "{constant}");
+        }
+        let water = shaders::ShaderFile::Water.compiled_in();
+        assert!(water.contains(&format!("events: array<WaterRingEvent, {MAX_RING_EVENTS}>,")));
+        assert_eq!(size_of::<GpuRingEvents>(), 16 + 32 * MAX_RING_EVENTS);
+    }
+
+    #[test]
+    fn the_tiers_draw_32_32_16_and_8_ring_events() {
+        let table = crate::quality::TierTable::shipped();
+        let counts: Vec<usize> =
+            table.tiers().iter().map(|tier| tier.render_settings().water.ring_event_count()).collect();
+        assert_eq!(counts, [32, 32, 16, 8]);
+        let constants = WaterSettings { ring_events: 8, ..WaterSettings::default() }.constants(true);
+        assert_eq!(constant_of(&constants, override_constant::RING_EVENTS), Some(8.0));
+        let off = WaterSettings { ring_events: 0, ..WaterSettings::default() };
+        assert_eq!(constant_of(&off.constants(true), override_constant::RING_EVENTS), Some(0.0));
+        assert!(WaterSettings { ring_events: 33, ..WaterSettings::default() }.validate().is_err());
     }
 
     #[test]

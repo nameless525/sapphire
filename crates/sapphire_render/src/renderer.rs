@@ -4026,6 +4026,8 @@ impl Renderer {
         self.water.set_sea(packet.sea);
         // And whether a river runs (M6 H3b).
         self.water.set_still(packet.still_water);
+        // And the rings spreading from points on it (M6 W5).
+        self.water.set_ring_events(&packet.ring_events);
 
         if self.scene.prepare(device, queue, packet.frame, &packet.instances) {
             self.scene_bind_groups = create_scene_bind_groups(

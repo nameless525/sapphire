@@ -760,9 +760,9 @@ fn fs_environment(in: EnvironmentVaryings) -> @location(0) vec4<f32> {
             surface.normal = safe_normalize(mix(surface.normal, safe_normalize(in.world_normal), wet.puddle));
             // Where the pixel is wider than the rings' waves they're faded out, and not walked.
             let ripples = ring_fade(footprint);
-            if wet.puddle > 0.0 && ripples > 0.0 && ring_events() > 0u {
+            if wet.puddle > 0.0 && ripples > 0.0 && rain_ring_layers() > 0u {
                 var slope = vec2<f32>(0.0);
-                for (var ring = 0u; ring < ring_events(); ring++) {
+                for (var ring = 0u; ring < rain_ring_layers(); ring++) {
                     slope += ring_slope(ring, in.world_position.xz, frame.time.x);
                 }
                 slope *= wet.puddle * ripples;

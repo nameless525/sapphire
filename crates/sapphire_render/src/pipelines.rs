@@ -5207,6 +5207,24 @@ mod tests {
             (0, 2),
             "the sky's fragment stage"
         );
+        // Water binds the world's frame group, the view, its body's group 2 (the ring events at points its storage
+        // buffer, M6 W5) and its material's: every texture of the stage and three of the four storage buffers. H6b
+        // and H4 build on that group.
+        let water = [
+            frame_entries(FrameGroup::World, ProbeRead::Faces),
+            vec![view_entry()],
+            crate::water::group_entries().to_vec(),
+            material_entries(MaterialFamily::Water),
+        ];
+        let (textures, buffers) = bound(&water, S::FRAGMENT);
+        assert_eq!(
+            (
+                limits.max_sampled_textures_per_shader_stage - textures,
+                limits.max_storage_buffers_per_shader_stage - buffers
+            ),
+            (0, 1),
+            "water's fragment stage"
+        );
     }
 
     /// The group 0 bindings `program`'s render entry points read, by entry point, as wgpu checks a

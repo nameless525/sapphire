@@ -1668,6 +1668,52 @@ fn a_frozen_pond_draws_as_ice() {
     }
 }
 
+/// A camera going under a pond's surface (M6 W4): the packet holds the pond's surface over the eye and its look
+/// while the eye is under it or within reach over it, as the twin answers there, and none above; the renderer draws
+/// the water's fog on those frames alone, its underside too from below; and going in and out builds no pipeline.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_camera_going_under_a_ponds_surface_draws_the_water_and_builds_nothing() {
+    let settings = small_settings();
+    let looks = [RoomLook { water: true, ..RoomLook::default() }, RoomLook::default()];
+    let mut walk = Walk::dressed_rooms(SMALL, &looks, no_limits());
+    walk.look_from(Vec3::new(8.0, 2.0, 8.0));
+    walk.trip(0, settings);
+    walk.holds();
+    walk.frame();
+    walk.frame();
+    let first_uses = walk.renderer.stats().pipelines.first_use_builds;
+    let stand = walk.scene.zone.as_ref().expect("a zone").stand;
+    // The pond is 8 m across at the room's corner, its surface half a metre up (`pond`).
+    for (y, under) in [(2.5, false), (0.54, true), (0.3, true), (0.05, true), (0.54, true), (3.0, false)] {
+        let eye = Vec3::new(8.0, y, 8.0) - stand;
+        walk.scene.camera_mut().set_view(eye, Vec3::new(1.0, 0.0, 0.2), 0.75);
+        let mut seen = None;
+        walk.frame_seeing(|packet| seen = Some(packet.clone()));
+        let packet = seen.expect("a packet");
+        let camera = packet.main_view().expect("a view").camera;
+        assert!(camera.position.abs_diff_eq(eye, 1e-4), "at {y}: {:?}", camera.position);
+        let seconds = sapphire_assets::material::shader_time(packet.time_seconds);
+        let twin = walk.scene.water_twin().under(camera.position + stand, seconds);
+        assert_eq!(twin.is_some(), under, "at {y}");
+        let wanted = twin.map(|twin| Underwater {
+            surface_y: twin.surface_y - stand.y,
+            tint: twin.look.tint,
+            density: twin.look.density,
+        });
+        assert_eq!(packet.underwater, wanted, "at {y}");
+        if let Some(water) = packet.underwater {
+            assert_eq!(water.surface_y + stand.y, 0.5, "a still pond's surface");
+            assert_eq!(water.tint, crate::water::UnderLook::default().tint, "the renderer's own water");
+        }
+        let stats = walk.renderer.stats();
+        assert_eq!(stats.fog.underwater, under, "at {y}: the water's fog");
+        assert_eq!(stats.water.underside_draws, u32::from(y <= 0.5), "at {y}: the underside from below");
+    }
+    let built = walk.renderer.stats().pipelines.first_use_builds - first_uses;
+    assert_eq!(built, 0, "in and out of the water, building nothing");
+}
+
 /// A trip brings the look of the zone it arrives in (M5 M6): its probe grid on the renderer in place of the
 /// last one's, or none, its day, its sky material and its air; and a zone that names none of them gives the
 /// stage its own back. A zone coming next leaves the grid on the renderer the one on stage's until it's arrived

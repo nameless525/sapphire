@@ -44,7 +44,7 @@ use crate::draw::{
     DrawRef, DrawRuns, DrawSet, MeshDraws, Pick, RunRecords, RunStats, Source, ViewLists, ViewTests, Walk,
 };
 use crate::environment::EnvironmentSettings;
-use crate::fog::{FogAdmission, FogCards, FogStats, FogVolumeSettings, GpuFog};
+use crate::fog::{FogAdmission, FogCards, FogStats, FogVolumeSettings, GpuFog, GpuUnderwater};
 use crate::foliage::{self, FoliageSettings, WindPush};
 use crate::foliage_field::{
     FieldChunk, FieldError, FieldFrameInputs, FieldKind, FieldPreview, FieldSettings, FieldStats, FieldView,
@@ -3422,11 +3422,26 @@ impl Renderer {
         }
     }
 
-    /// The fog volumes' constants a load that declares them (`PipelineInventory::fog_volumes`, M6 V2) builds its
-    /// fogged pipelines with, the tier's: what a warm-up builds the mesh families', the sky's, the water's and
-    /// terrain's with, and what taking it in finds they were built with. `None` for one that doesn't.
+    /// The fog's constants a load that declares fog volumes (`PipelineInventory::fog_volumes`, M6 V2) or water
+    /// (`water` or `ocean`, M6 W4: the water's fog under a surface) builds its fogged pipelines with, with any they
+    /// already take: what a warm-up builds the mesh families', the sky's, the water's and terrain's with, and what
+    /// taking it in finds they were built with. `None` for one that declares neither.
     fn expected_fog_volumes(&self, inventory: &PipelineInventory) -> Option<Vec<(&'static str, f64)>> {
-        inventory.fog_volumes.then(|| self.settings.fog_volumes.constants())
+        let under_water = inventory.water || inventory.ocean;
+        (inventory.fog_volumes || under_water).then(|| self.fog_constants(inventory.fog_volumes, under_water))
+    }
+
+    /// The fogged pipelines' fog constants with the fog volumes' (the tier's) where `volumes` and the water's fog
+    /// compiled in where `under_water`, each also where they already take it: they keep both from then on.
+    fn fog_constants(&self, volumes: bool, under_water: bool) -> Vec<(&'static str, f64)> {
+        let mut constants = Vec::new();
+        if volumes || self.pipelines.fog_volumes() {
+            constants = self.settings.fog_volumes.constants();
+        }
+        if under_water || self.pipelines.under_water() {
+            constants.push((crate::fog::override_constant::UNDER_WATER, 1.0));
+        }
+        constants
     }
 
     /// Whether a load that declares `inventory` makes the receivers cast the storm deck's shadow (M6 V12): it may
@@ -4128,7 +4143,7 @@ impl Renderer {
         // The first frame with fog volumes builds the fogged pipelines with their constants, unless a load did.
         if main_view.is_some() && !packet.fog_volumes.is_empty() && !self.pipelines.fog_volumes() {
             self.checked_build(|renderer| {
-                renderer.draw_fog_volumes(BuildOn::sources(renderer.edited_shaders))
+                renderer.draw_fog_constants(BuildOn::sources(renderer.edited_shaders), true, false)
             });
         }
         // None where the programs don't take them (a tier that draws none).
@@ -4145,6 +4160,18 @@ impl Renderer {
         self.stats.fog.lifts_drawn = volumes.map_or(0, |volumes| volumes.lifts());
         self.stats.fog.volume_constants = self.pipelines.fog_volumes();
         self.stats.fog.frame_uniform_bytes = size_of::<FrameUniforms>() as u32;
+        // The water the camera is in (M6 W4): its fog in front of the air's, by the frame's uniforms alone.
+        let underwater = main_view.map_or_else(GpuUnderwater::default, |view| {
+            GpuUnderwater::new(packet.underwater.as_ref(), &view.camera)
+        });
+        self.stats.fog.underwater = underwater.on();
+        // The first frame under water builds the fogged pipelines with the water's fog compiled in, unless a load
+        // that declared water did (M6 W4).
+        if underwater.on() && !self.pipelines.under_water() {
+            self.checked_build(|renderer| {
+                renderer.draw_fog_constants(BuildOn::sources(renderer.edited_shaders), false, true)
+            });
+        }
         self.pending_cut |= main_view.is_some_and(|view| view.cut);
         self.pending_settle |= std::mem::take(&mut self.settle_asked);
         // The shelter's map when the stage hands a new one (M6 W6), which the world's group 0 binds and the
@@ -4165,7 +4192,8 @@ impl Renderer {
                 constants: FrameUniforms::new(packet, lights, self.outline_distance, fog.uniforms)
                     .with_fog_volumes(volumes)
                     .with_rain(rain, place)
-                    .with_cover(cover),
+                    .with_cover(cover)
+                    .with_underwater(underwater),
                 wind: push,
             });
         // A sky material with a nebula or lit clouds builds its variants the first time it draws.
@@ -4717,6 +4745,21 @@ impl Renderer {
                 ..attachment(SCENE_COLOR_FORMAT)
             },
         );
+        // The refraction copy (M6 W4), where a body's surface draws on a tier that refracts: half the scene's size,
+        // taken in the main pass's record between its two passes.
+        let refraction = self.water.refracts().then(|| {
+            let (width, height) = crate::water::refraction_size(size);
+            graph.create_texture(
+                "water refraction",
+                TransientDesc {
+                    width,
+                    height,
+                    sample_count: 1,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                    ..attachment(SCENE_COLOR_FORMAT)
+                },
+            )
+        });
         // Single-sampled, since later passes sample them, and copyable, so tools and tests can
         // read them back.
         let prepass_target = |format| TransientDesc {
@@ -5369,6 +5412,9 @@ impl Renderer {
         if let Some(msaa_color) = msaa_color {
             main = main.write(msaa_color);
         }
+        if let Some(refraction) = refraction {
+            main = main.write(refraction);
+        }
         if let Some(sampled) = card_depth.or(water_depth).filter(|_| depth.is_some()) {
             main = main.read(sampled);
         }
@@ -5395,10 +5441,18 @@ impl Renderer {
             // sample a texture while a pass writes any aspect of it. The two are timed as one, the start's
             // timestamp on the first and the end's on the second.
             let cards_apart = card_depth.is_some() && depth.is_none() && !card_draws.is_empty();
-            // So does the water where it samples that depth, and the cards then follow it there, over it.
-            let (water_draw, ice_draw) =
-                water.split_for_record(water_depth.map(|depth| ctx.view(depth)), material_records);
-            let water_apart = water_draw.is_some() && water_depth.is_some() && depth.is_none();
+            // So does the water where it samples that depth, and the cards then follow it there, over it. And where it
+            // refracts (M6 W4), it draws there over the copy of the scene's colour taken between the two, the scene
+            // prepass's depth held read-only as its test.
+            let refraction_copy = refraction.and_then(|_| water.refraction_copy(ctx.view(scene_color)));
+            let (water_draw, ice_draw) = water.split_for_record(
+                water_depth.map(|depth| ctx.view(depth)),
+                refraction.filter(|_| refraction_copy.is_some()).map(|refraction| ctx.view(refraction)),
+                material_records,
+            );
+            let water_apart = water_draw.is_some()
+                && water_depth.is_some()
+                && (depth.is_none() || refraction_copy.is_some());
             let apart = cards_apart || water_apart;
             let timestamps = ctx.timestamp_writes().map(|writes| match apart {
                 true => {
@@ -5517,6 +5571,22 @@ impl Renderer {
             );
             if apart {
                 drop(pass);
+                if let Some((copy, refraction)) = refraction_copy.as_ref().zip(refraction) {
+                    let mut copy_pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: labels.then_some("water refraction copy"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: ctx.view(refraction),
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                                store: wgpu::StoreOp::Store,
+                            },
+                        })],
+                        ..Default::default()
+                    });
+                    view_draws.counter.add(&copy.draw(&mut copy_pass));
+                }
                 pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: labels.then_some("main pass fog cards"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -6450,17 +6520,18 @@ impl Renderer {
         self.insets.redraw();
     }
 
-    /// Builds every fogged pipeline built so far again with the tier's fog-volume constants (M6 V2), the mesh
-    /// families', the sky's, the water's (its bodies' and its sea's) and terrain's, where `on` says, and every later
-    /// one with them: the first frame with volumes, or a load that declared them (`PipelineInventory::fog_volumes`).
-    /// They keep them from then on. Builds nothing on a tier that draws no volumes, or once they have them.
-    fn draw_fog_volumes(&mut self, on: BuildOn) {
-        let constants = self.settings.fog_volumes.constants();
+    /// Builds every fogged pipeline built so far again with the tier's fog-volume constants (M6 V2) where `volumes`
+    /// and the water's fog compiled in (M6 W4) where `under_water` ([`Self::fog_constants`]), the mesh families',
+    /// the sky's, the water's (its bodies' and its sea's) and terrain's, where `on` says, and every later one with
+    /// them: the first frame with volumes or under water, or a load that declared them. They keep them from then
+    /// on. Builds nothing once they have them.
+    pub(crate) fn draw_fog_constants(&mut self, on: BuildOn, volumes: bool, under_water: bool) {
+        let constants = self.fog_constants(volumes, under_water);
         self.pipelines.set_fog_volume_constants(&self.device, constants.clone(), on);
         self.fog_volumes_past_the_meshes(constants, on);
     }
 
-    /// [`Self::draw_fog_volumes`] past the mesh families: the sky's main variants, the water's pairs (each a surface
+    /// [`Self::draw_fog_constants`] past the mesh families: the sky's main variants, the water's pairs (each a surface
     /// and an underside: the bodies' and the sea's grid's, M6 H1b), terrain's main pass and its twin, and the ice's
     /// (M6 V6), taken again by their stamp, which holds the mesh pipelines' constants (a warm-up's, if it built them
     /// so), where `on` says. Builds nothing once they have them, or a warm-up built them with them.

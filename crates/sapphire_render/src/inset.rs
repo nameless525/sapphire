@@ -667,6 +667,7 @@ impl InsetTarget {
             ambient_ground: (ambient.ground * ambient.intensity).extend(0.0).to_array(),
             fog: crate::fog::GpuFog::new(&sapphire_look::Fog::default()),
             fog_volumes: crate::fog::GpuFogVolumes::default(),
+            under_water: crate::fog::GpuUnderwater::default(),
             ..*world
         }
         .inset_capsules();

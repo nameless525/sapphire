@@ -60,6 +60,7 @@ pub use sapphire_look::{
 use sapphire_assets::rig::ExpressionBinds;
 
 use crate::beams::Beam;
+use crate::fog::Underwater;
 use crate::precipitation::PrecipitationFrame;
 use crate::{MaterialHandle, MeshHandle, ProbeKeys};
 
@@ -147,6 +148,10 @@ pub struct FramePacket {
     /// Draws every water body as still water (M6 H3b): no ripples riding a current, no rapids' foam and no falls,
     /// for the running water's probe (`--river-flow off`). The default draws a river running.
     pub still_water: bool,
+    /// The water the main view's camera is in, or within reach of under its surface (M6 W4): the stage's, from its
+    /// water twin at the eye. Every fogged pass draws the water's own fog for the stretch of each ray under that
+    /// surface (the fog module's "Under water"); `None`, the default, draws as before.
+    pub underwater: Option<Underwater>,
     /// The wind field foliage sways in (M1 W6, M6 Y1; `sapphire_look::wind`): the global wind,
     /// turbulence and the volumes alive this frame, strongest first. A tier's GPU readers take the
     /// first of them (`WindSettings::volumes`). The default is calm.
@@ -302,6 +307,7 @@ impl FramePacket {
             frost,
             sea,
             still_water,
+            underwater,
             wind,
             precipitation,
             storm,
@@ -345,6 +351,7 @@ impl FramePacket {
         *frost = 0.0;
         *sea = 0.0;
         *still_water = false;
+        *underwater = None;
         *wind = WindField::default();
         precipitation.clear();
         *storm = StormSky::default();
@@ -410,6 +417,7 @@ impl Default for FramePacket {
             frost: 0.0,
             sea: 0.0,
             still_water: false,
+            underwater: None,
             wind: WindField::default(),
             precipitation: PrecipitationFrame::default(),
             storm: StormSky::default(),

@@ -67,6 +67,9 @@
 //   `flow_phases` (M6 H3b): the phases a river's ripples ride its current in, two half a cycle apart so the
 //   ride never visibly starts over, one on Mobile-Low (each point starting over at its own time); H3b's kill line
 //   (over 0.1 ms on Desktop-High) prices the two.
+//   `refraction` (M6 W4): the bed bent through the surface from a half-sized copy of the scene's colour, taken
+//   only on a frame where a surface draws; the desktops, which read the scene's depth (left out, off). W4's kill
+//   line (probe `water-refraction`) would turn it off on the tier it prices out.
 // - `foliage_field` (M6 G2a): the foliage field's distances, in whole metres, past which a chunk
 //   of plants draws its mesh's level 1, 2 and 3 (finer again only within 90% of a switch), and the
 //   most field draws a view makes, the exit test 11 foliage row's 150 / 150 / 60 / 40, the coarsest
@@ -371,7 +374,7 @@
                 precipitation: (drops: 8000, splashes: true, far_sheets: 3, curl: true),
                 beams: (cap: 8),
                 water: (scene_depth: true, reflection: ProbeBox, ripple_layers: 2, sparkles: true, bed_band: true, waves: 4,
-                    flow_phases: 2, ocean: (rings: 7, cells: 64, spacing: 0.5, waves: true, shore: true)),
+                    flow_phases: 2, ocean: (rings: 7, cells: 64, spacing: 0.5, waves: true, shore: true), refraction: true),
                 foliage_field: (enabled: true, level_distances: (40, 90, 160), max_draws: 150, proxies: true, crossfade: true, impostors: true, grass_ring: 60),
                 terrain: (patch: 16, near: 5.0, levels: 7, morph: 0.2, coarse_level: 2, pages: 512,
                           layers: 8, noise: true, normal_maps: true, slope_side: true, broad: true),
@@ -442,7 +445,7 @@
                 precipitation: (drops: 6000, splashes: true, far_sheets: 3, curl: true),
                 beams: (cap: 8),
                 water: (scene_depth: true, reflection: ProbeBox, ripple_layers: 2, sparkles: true, bed_band: true, waves: 4,
-                    flow_phases: 2, ocean: (rings: 6, cells: 48, spacing: 0.5, waves: true, shore: true)),
+                    flow_phases: 2, ocean: (rings: 6, cells: 48, spacing: 0.5, waves: true, shore: true), refraction: true),
                 foliage_field: (enabled: true, level_distances: (40, 90, 160), max_draws: 150, proxies: true, crossfade: true, impostors: true, grass_ring: 45),
                 terrain: (patch: 16, near: 5.0, levels: 7, morph: 0.2, coarse_level: 2, pages: 512,
                           layers: 8, noise: true, normal_maps: true, slope_side: true, broad: true),

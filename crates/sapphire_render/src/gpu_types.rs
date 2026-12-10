@@ -5,7 +5,7 @@ use bytemuck::{Pod, Zeroable};
 use glam::{Mat3, Mat4, Vec2, Vec3};
 use sapphire_assets::material;
 
-use crate::fog::{GpuFog, GpuFogVolumes};
+use crate::fog::{GpuFog, GpuFogVolumes, GpuUnderwater};
 use crate::lights::LightUniforms;
 use crate::lights::capsule_bins::UNBINNED_CAPSULES;
 use crate::{CameraData, FramePacket};
@@ -74,6 +74,9 @@ pub(crate) struct FrameUniforms {
     /// The weather's cover past snow and sand (M6 V5, `CoverSurfaceSettings::uniform`): x frost, y the glints'
     /// strength, zw 0. Set by [`Self::with_cover`].
     pub cover: [f32; 4],
+    /// The water the main view's camera is in (M6 W4, `FramePacket::underwater`), WGSL's `under_water`: zeros out
+    /// of any, and in every view but the main one. Set by [`Self::with_underwater`].
+    pub under_water: GpuUnderwater,
 }
 
 impl FrameUniforms {
@@ -112,7 +115,13 @@ impl FrameUniforms {
             },
             fog,
             fog_volumes: GpuFogVolumes::default(),
+            under_water: GpuUnderwater::default(),
         }
+    }
+
+    /// These constants with the water the main view's camera is in (M6 W4).
+    pub(crate) fn with_underwater(self, under_water: GpuUnderwater) -> Self {
+        Self { under_water, ..self }
     }
 
     /// These constants with the frame's fog volumes.

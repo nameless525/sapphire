@@ -700,7 +700,7 @@
             ),
             (
                 name: "nature-coast",
-                about: "the coast walked, and walked down the beach toward the sea and under it (H1b's sea, whose underside the dive arm sees until W4's under water)",
+                about: "the coast walked, and walked down the beach toward the sea and under it (H1b's sea, its underside and, since W4, its water around the camera on the dive arm)",
                 args: ["--zone", "nature", "--time-of-day", "19.75", "--no-hot-reload", "--live-link", "off"],
                 frames: Count(3800),
                 read: [Cpu, Gpu, Counts],

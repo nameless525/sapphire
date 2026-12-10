@@ -15,8 +15,16 @@
 //!   everything standing in it covers it where it stands out. Where the frame has the scene prepass's depth to
 //!   read (the desktops, whose temporal AA runs it), its group binds that depth, which gives its alpha the
 //!   water's own thickness; where the main pass writes that depth's stencil (M6 F5, `MainDepth::FromPrepass`),
-//!   it can't be sampled there, so the water draws with the fog cards in their pass after it. No copy of the
-//!   frame's colour (W4's refraction copy comes later).
+//!   it can't be sampled there, so the water draws with the fog cards in their pass after it.
+//! - **Refraction** (M6 W4, [`WaterSettings::refraction`]: the desktops): on a frame where a body's surface draws,
+//!   the main pass ends after the transparent surfaces, a copy of the scene's colour is taken at half its size
+//!   (`fs_refraction_copy`, [`WaterStats::refraction_copies`] and its bytes), and the water and the fog cards draw
+//!   in a pass of their own after it, over the scene prepass's depth held read-only, as they do where the main pass
+//!   writes F5's stencil. The surface reads the copy at its pixel moved by its slope's lean, so many metres of it as
+//!   the water is deep (at most [`REFRACTION_REACH`]), seen at the surface's distance: the bed bends. Where the
+//!   scene's depth at the moved pixel stands in front of the surface, it reads its own pixel, so nothing in front
+//!   leaks into the water; and its share fades in over the first [`REFRACTION_FADE`] of depth, so the shore meets
+//!   the full-sized frame with no seam. A frame with no surface in view takes no copy and splits nothing.
 //! - **From above or below:** the surface pipeline culls the faces that look down, the underside's those that
 //!   look up; a body whose bounds lie wholly below the camera draws the surface alone, wholly above the underside
 //!   alone, and one the camera's height crosses both.
@@ -117,6 +125,44 @@ mod override_constant {
     pub const OCEAN_CELLS: &str = "OCEAN_CELLS";
     pub const FLOW_PHASES: &str = "WATER_FLOW_PHASES";
     pub const OCEAN_SHORE: &str = "OCEAN_SHORE";
+    pub const REFRACTION: &str = "WATER_REFRACTION";
+}
+
+/// How many metres of the water's depth the refraction bends the bed by at the most (M6 W4; `water.wgsl`'s
+/// `WATER_REFRACTION_REACH`): past it, deep water bends no further.
+pub const REFRACTION_REACH: f32 = 2.0;
+
+/// Over how many metres of depth the refraction's share fades in from the shore (M6 W4; `water.wgsl`'s
+/// `WATER_REFRACTION_FADE`).
+pub const REFRACTION_FADE: f32 = 0.3;
+
+/// The refraction copy's format: the scene's colour's.
+const REFRACTION_FORMAT: wgpu::TextureFormat = SCENE_COLOR_FORMAT;
+
+/// The refraction copy's size for a scene of `size`: half, rounded up.
+pub(crate) fn refraction_size((width, height): (u32, u32)) -> (u32, u32) {
+    (width.div_ceil(2).max(1), height.div_ceil(2).max(1))
+}
+
+/// How many override constants the surface's pipelines take (`WaterSettings::constants`), each named once in
+/// `override_constant`. The grid's and the tests' reads go by name (`constant_of`), never by place, so a new
+/// override grows this count and its list, and a list that drops one fails to build.
+const SURFACE_CONSTANTS: usize = 8;
+
+/// How many the sea's grid takes: the surface's, then its own, the rings' squares a side (`OCEAN_CELLS`, M6 H1b)
+/// and its coast (`OCEAN_SHORE`, M6 H2).
+const GRID_CONSTANTS: usize = SURFACE_CONSTANTS + 2;
+
+/// Sets the override constant `name` in `constants`.
+fn set_constant(constants: &mut [(&'static str, f64)], name: &str, value: f64) {
+    let slot = constants.iter_mut().find(|(each, _)| *each == name);
+    slot.expect("every override set by name is in the list").1 = value;
+}
+
+/// The override constant `name`'s value in `constants`, if it is there.
+#[cfg(test)]
+fn constant_of(constants: &[(&'static str, f64)], name: &str) -> Option<f64> {
+    constants.iter().find(|(each, _)| *each == name).map(|(_, value)| *value)
 }
 
 /// The open sea's info texel (`sapphire_zone::water::drawn`'s layout): as deep as the texture says (25.5 m), as far
@@ -171,6 +217,10 @@ pub struct WaterSettings {
     pub flow_phases: u8,
     /// The sea's grid (M6 H1b).
     pub ocean: OceanSettings,
+    /// The bed bent through the surface, from a half-sized copy of the scene's colour (M6 W4; the desktops): only
+    /// where the frame reads the scene's depth ([`Self::scene_depth`] and the prepass), which keeps what stands in
+    /// front out of it.
+    pub refraction: bool,
 }
 
 impl Eq for WaterSettings {}
@@ -230,6 +280,7 @@ impl Default for WaterSettings {
             waves: MAX_WAVES as u8,
             ocean: OceanSettings::default(),
             flow_phases: 2,
+            refraction: false,
         }
     }
 }
@@ -270,8 +321,14 @@ impl WaterSettings {
         usize::from(self.waves).min(MAX_WAVES)
     }
 
+    /// Whether a renderer that runs the scene prepass if `prepass` refracts (M6 W4): the bed is bent only where
+    /// the scene's depth is read.
+    pub fn refracts(&self, prepass: bool) -> bool {
+        self.refraction && self.scene_depth && prepass
+    }
+
     /// The surface pipeline's constants, for a renderer that runs the scene prepass if `prepass`.
-    fn constants(self, prepass: bool) -> [(&'static str, f64); 7] {
+    fn constants(self, prepass: bool) -> [(&'static str, f64); SURFACE_CONSTANTS] {
         let flag = |on: bool| if on { 1.0 } else { 0.0 };
         [
             (override_constant::SCENE_DEPTH, flag(self.scene_depth && prepass)),
@@ -284,21 +341,24 @@ impl WaterSettings {
             (override_constant::BED_BAND, flag(self.bed_band)),
             (override_constant::WAVES, self.wave_count() as f64),
             (override_constant::FLOW_PHASES, f64::from(self.flow_phases.clamp(1, Self::MAX_FLOW_PHASES))),
+            (override_constant::REFRACTION, flag(self.refracts(prepass))),
         ]
     }
 
-    /// The sea's grid pipelines' constants: the surface's, its waves none where the tier's sea lies flat, the
-    /// rings' squares a side, and its coast (M6 H2): none, its foam line alone where it lies flat, or breakers and
-    /// swash.
-    fn grid_constants(self, prepass: bool) -> [(&'static str, f64); 9] {
-        let mut constants = [("", 0.0); 9];
-        let surface = self.constants(prepass);
-        constants[..7].copy_from_slice(&surface);
+    /// The sea's grid pipelines' constants: the surface's, its waves none where the tier's sea lies flat, then the
+    /// sea's own: the rings' squares a side, and its coast (M6 H2): none, its foam line alone where it lies flat,
+    /// or breakers and swash.
+    fn grid_constants(self, prepass: bool) -> [(&'static str, f64); GRID_CONSTANTS] {
+        let ocean: [(&'static str, f64); GRID_CONSTANTS - SURFACE_CONSTANTS] = [
+            (override_constant::OCEAN_CELLS, f64::from(self.ocean.cells)),
+            (override_constant::OCEAN_SHORE, f64::from(self.ocean.shore_code())),
+        ];
+        let mut constants = [("", 0.0); GRID_CONSTANTS];
+        constants[..SURFACE_CONSTANTS].copy_from_slice(&self.constants(prepass));
+        constants[SURFACE_CONSTANTS..].copy_from_slice(&ocean);
         if !self.ocean.waves {
-            constants[5].1 = 0.0;
+            set_constant(&mut constants, override_constant::WAVES, 0.0);
         }
-        constants[7] = (override_constant::OCEAN_CELLS, f64::from(self.ocean.cells));
-        constants[8] = (override_constant::OCEAN_SHORE, f64::from(self.ocean.shore_code()));
         constants
     }
 }
@@ -335,6 +395,11 @@ pub struct WaterStats {
     pub grid_vertices: u64,
     /// Drawn bodies whose water runs (M6 H3b): a river's, whose info texture holds a current.
     pub flowing: u32,
+    /// Copies of the scene's colour taken for refraction this frame (M6 W4): 1 where a body's surface draws on a
+    /// tier that refracts, else 0.
+    pub refraction_copies: u32,
+    /// Bytes of that copy: a half-sized `Rgba16Float`.
+    pub refraction_bytes: u64,
 }
 
 /// One body's uniforms (`water.wgsl`'s `WaterBody`).
@@ -478,9 +543,9 @@ struct Body {
     flow_scale: f32,
     info_bytes: u64,
     mesh_bytes: u64,
-    /// Its group with the depth it reads, the two used last (the scene prepass's depth alternates frame by
-    /// frame under temporal AA), made again only when that depth changes.
-    groups: [Option<(wgpu::TextureView, wgpu::BindGroup)>; 2],
+    /// Its group with the depth and the refraction copy it reads (M6 W4), the two used last (the scene prepass's
+    /// depth alternates frame by frame under temporal AA), made again only when either changes.
+    groups: [Option<(GroupViews, wgpu::BindGroup)>; 2],
     last_group: usize,
     /// A frozen body's ice material (M6 V6) and what it was made from, once the renderer made it
     /// ([`Water::stale_ice`]).
@@ -494,12 +559,21 @@ impl Body {
     }
 }
 
+/// The views a body's group binds: the depth it reads and the refraction copy (M6 W4), or their stand-ins.
+type GroupViews = (wgpu::TextureView, wgpu::TextureView);
+
+/// One pipeline's build, for a batch.
+type Build<'a> = Box<dyn FnOnce() -> wgpu::RenderPipeline + Send + 'a>;
+
 /// What the water's pipelines are built with: fixed for a renderer's life but for the fog volumes' constants
 /// (M6 V2), which it takes once the renderer draws volumes.
 #[derive(Clone, Debug)]
 pub(crate) struct WaterBuilder {
     device: wgpu::Device,
     layout: wgpu::PipelineLayout,
+    /// The refraction copy's (M6 W4), where the tier refracts: its group 2 alone, the scene's colour and the
+    /// sampler.
+    copy_layout: Option<wgpu::PipelineLayout>,
     samples: u32,
     depth_format: wgpu::TextureFormat,
     builds: PipelineBuilds,
@@ -534,24 +608,29 @@ struct Sides {
     underside: wgpu::RenderPipeline,
 }
 
-/// The water's pipelines: each pair once something asked for it.
+/// The water's pipelines: each pair once something asked for it, and with them, where the tier refracts, the
+/// refraction copy's (M6 W4).
 #[derive(Clone, Debug, Default)]
 pub(crate) struct WaterPipelines {
     bodies: Option<Sides>,
     sea: Option<Sides>,
+    copy: Option<wgpu::RenderPipeline>,
 }
 
 impl WaterPipelines {
-    /// Each pair `parts` lists, from one module, in one batch.
+    /// Each pair `parts` lists, from one module, in one batch, and the refraction copy's with them where the
+    /// builder refracts.
     fn build(builder: &WaterBuilder, sources: &ShaderSources, on: BuildOn, parts: WaterParts) -> Self {
         let module = shaders::module(&builder.device, Program::Water, sources);
         let module = &module;
         let wanted = [(false, parts.bodies), (true, parts.sea)];
+        let copy = builder.copy_layout.as_ref().filter(|_| parts.any());
         let builds: Vec<_> = wanted
             .iter()
             .filter(|&&(_, wanted)| wanted)
             .flat_map(|&(sea, _)| [false, true].map(|underside| (sea, underside)))
-            .map(|(sea, underside)| move || builder.pipeline(module, sea, underside))
+            .map(|(sea, underside)| Box::new(move || builder.pipeline(module, sea, underside)) as Build<'_>)
+            .chain(copy.map(|layout| Box::new(move || builder.copy_pipeline(module, layout)) as Build<'_>))
             .collect();
         let mut built = on.run(builds).into_iter();
         let mut pair = |wanted: bool| {
@@ -562,7 +641,8 @@ impl WaterPipelines {
         };
         let bodies = pair(parts.bodies);
         let sea = pair(parts.sea);
-        Self { bodies, sea }
+        let copy = copy.map(|_| built.next().expect("the copy built"));
+        Self { bodies, sea, copy }
     }
 
     /// The pairs it holds.
@@ -570,9 +650,10 @@ impl WaterPipelines {
         WaterParts { bodies: self.bodies.is_some(), sea: self.sea.is_some() }
     }
 
-    /// Pipelines it holds: two a pair.
+    /// Pipelines it holds: two a pair, and the refraction copy's.
     pub(crate) fn count(&self) -> u32 {
         2 * (u32::from(self.bodies.is_some()) + u32::from(self.sea.is_some()))
+            + u32::from(self.copy.is_some())
     }
 
     /// `parts` as a [`WaterParts`] missing from these.
@@ -580,13 +661,16 @@ impl WaterPipelines {
         WaterParts { bodies: parts.bodies && self.bodies.is_none(), sea: parts.sea && self.sea.is_none() }
     }
 
-    /// Takes each pair of `built` these lack.
+    /// Takes each pair of `built` these lack, and its copy's.
     fn fill(&mut self, built: Self) {
         if self.bodies.is_none() {
             self.bodies = built.bodies;
         }
         if self.sea.is_none() {
             self.sea = built.sea;
+        }
+        if self.copy.is_none() {
+            self.copy = built.copy;
         }
     }
 }
@@ -642,12 +726,51 @@ impl WaterBuilder {
     /// held.
     fn with_fog_volumes(&self, fog_volumes: &[(&'static str, f64)]) -> Self {
         let mut builder = self.clone();
-        let names = [crate::fog::override_constant::VOLUMES, crate::fog::override_constant::VOLUME_FALLOFF];
+        use crate::fog::override_constant as fog;
+        let names = [fog::VOLUMES, fog::VOLUME_FALLOFF, fog::UNDER_WATER];
         for constants in [&mut builder.constants, &mut builder.grid_constants] {
             constants.retain(|(name, _)| !names.contains(name));
             constants.extend_from_slice(fog_volumes);
         }
         builder
+    }
+
+    /// The refraction copy's pipeline (M6 W4): a triangle over the half-sized target, each pixel the mean of the
+    /// scene's four under it by one filtered read.
+    fn copy_pipeline(
+        &self,
+        module: &wgpu::ShaderModule,
+        layout: &wgpu::PipelineLayout,
+    ) -> wgpu::RenderPipeline {
+        self.builds.render(
+            &self.device,
+            PipelineFamily::Water,
+            &wgpu::RenderPipelineDescriptor {
+                label: Some("water refraction copy"),
+                layout: Some(layout),
+                vertex: wgpu::VertexState {
+                    module,
+                    entry_point: Some("vs_refraction_copy"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module,
+                    entry_point: Some("fs_refraction_copy"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: REFRACTION_FORMAT,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: self.builds.cache(),
+            },
+        )
     }
 
     /// A water pipeline of the main pass: its samples and depth, testing and never writing it; the surface
@@ -744,7 +867,12 @@ pub(crate) struct Water {
     sampler: wgpu::Sampler,
     /// A 1×1 depth the bodies' groups bind where they read no scene depth.
     stand_in: wgpu::TextureView,
+    /// A 1×1 colour they bind where no refraction copy is taken (M6 W4).
+    colour_stand_in: wgpu::TextureView,
     reads_depth: bool,
+    /// The refraction copy (M6 W4), where the tier refracts: its group's layout, a 1×1 colour the bodies' groups bind
+    /// where no copy is taken, and its group with the scene's colour it reads, the two used last.
+    refraction: Option<Refraction>,
     pipelines: WaterPipelines,
     bodies: Vec<Option<Body>>,
     generations: Vec<u32>,
@@ -772,6 +900,14 @@ pub(crate) struct Water {
     stats: WaterStats,
 }
 
+/// What refraction keeps (M6 W4): the copy's group layout, and its groups for the scene's colour, the two used last.
+#[derive(Debug)]
+struct Refraction {
+    group_layout: wgpu::BindGroupLayout,
+    groups: [Option<(wgpu::TextureView, wgpu::BindGroup)>; 2],
+    last_group: usize,
+}
+
 /// The sea's grid on the GPU (M6 H1b): its indices and the frame's rings' records.
 #[derive(Debug)]
 struct Grid {
@@ -784,9 +920,17 @@ struct Grid {
 impl Water {
     pub(crate) fn new(maker: WaterMaker<'_>) -> Self {
         let device = maker.device;
+        // The copy is of the resolved scene, which the water's pass draws into straight only with one sample.
+        let settings =
+            WaterSettings { refraction: maker.settings.refraction && maker.samples == 1, ..maker.settings };
         let entry =
             |binding, visibility, ty| wgpu::BindGroupLayoutEntry { binding, visibility, ty, count: None };
         use wgpu::ShaderStages as S;
+        let colour_texture = wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        };
         let group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("water body"),
             entries: &[
@@ -819,6 +963,7 @@ impl Water {
                     },
                 ),
                 entry(3, S::FRAGMENT, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
+                entry(4, S::FRAGMENT, colour_texture),
             ],
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -831,10 +976,30 @@ impl Water {
             ],
             immediate_size: 0,
         });
-        let reads_depth = maker.settings.scene_depth && maker.prepass;
-        let mut constants = maker.settings.constants(maker.prepass).to_vec();
+        let reads_depth = settings.scene_depth && maker.prepass;
+        // The copy reads the scene's colour through the same group's sampler and colour binding (`water.wgsl`'s
+        // `water_info_sampler`, `water_refraction`), in a layout of its own: groups 0 and 1 left empty.
+        let refraction = settings.refracts(maker.prepass).then(|| Refraction {
+            group_layout: device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("water refraction copy"),
+                entries: &[
+                    entry(3, S::FRAGMENT, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
+                    entry(4, S::FRAGMENT, colour_texture),
+                ],
+            }),
+            groups: [None, None],
+            last_group: 0,
+        });
+        let copy_layout = refraction.as_ref().map(|refraction| {
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("water refraction copy"),
+                bind_group_layouts: &[None, None, Some(&refraction.group_layout)],
+                immediate_size: 0,
+            })
+        });
+        let mut constants = settings.constants(maker.prepass).to_vec();
         constants.extend(maker.shadows.into_iter().flatten());
-        let mut grid_constants = maker.settings.grid_constants(maker.prepass).to_vec();
+        let mut grid_constants = settings.grid_constants(maker.prepass).to_vec();
         grid_constants.extend(maker.shadows.into_iter().flatten());
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("water info"),
@@ -854,10 +1019,23 @@ impl Water {
                 view_formats: &[],
             })
             .create_view(&Default::default());
+        let colour_stand_in = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("water refraction stand-in"),
+                size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: REFRACTION_FORMAT,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&Default::default());
         Self {
             builder: WaterBuilder {
                 device: device.clone(),
                 layout,
+                copy_layout,
                 samples: maker.samples,
                 depth_format: maker.depth_format,
                 builds: maker.builds.clone(),
@@ -867,21 +1045,23 @@ impl Water {
             group_layout,
             sampler,
             stand_in,
+            colour_stand_in,
             reads_depth,
+            refraction,
             pipelines: WaterPipelines::default(),
             bodies: Vec::new(),
             generations: Vec::new(),
             default_material: None,
             drawn: Vec::new(),
             grid: None,
-            ocean: maker.settings.ocean,
+            ocean: settings.ocean,
             rings: Rings::default(),
             iced: Vec::new(),
             ice: false,
             ice_stats: IceSurfaceStats::default(),
             sea: 0.0,
             still: false,
-            wave_limit: maker.settings.wave_count(),
+            wave_limit: settings.wave_count(),
             stats: WaterStats::default(),
         }
     }
@@ -904,6 +1084,45 @@ impl Water {
     /// Whether its groups bind the scene prepass's depth.
     pub(crate) fn reads_depth(&self) -> bool {
         self.reads_depth
+    }
+
+    /// Whether this frame takes a refraction copy (M6 W4): the tier refracts, the copy's pipeline is built and a
+    /// body's surface draws.
+    pub(crate) fn refracts(&self) -> bool {
+        self.refraction.is_some()
+            && self.pipelines.copy.is_some()
+            && self.drawn.iter().any(|drawn| drawn.surface)
+    }
+
+    /// The refraction copy's draw for a frame whose scene's colour is `scene`, its group made for it where it's
+    /// new (M6 W4): `None` where the frame takes no copy.
+    pub(crate) fn refraction_copy(&mut self, scene: &wgpu::TextureView) -> Option<RefractionCopy> {
+        if !self.refracts() {
+            return None;
+        }
+        let refraction = self.refraction.as_mut()?;
+        let pipeline = self.pipelines.copy.clone()?;
+        let hit = [refraction.last_group, 1 - refraction.last_group]
+            .into_iter()
+            .find(|&index| refraction.groups[index].as_ref().is_some_and(|(view, _)| view == scene));
+        let index = hit.unwrap_or(1 - refraction.last_group);
+        if hit.is_none() {
+            let group = self.builder.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("water refraction copy"),
+                layout: &refraction.group_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    },
+                    wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(scene) },
+                ],
+            });
+            refraction.groups[index] = Some((scene.clone(), group));
+        }
+        refraction.last_group = index;
+        let (_, group) = refraction.groups[index].as_ref()?;
+        Some(RefractionCopy { pipeline, group: group.clone() })
     }
 
     /// Builds the pairs `parts` lists, unless they're built.
@@ -1018,12 +1237,15 @@ impl Water {
 
     /// Replaces the pairs it holds with a rebuild's.
     pub(crate) fn set_pipelines(&mut self, pipelines: WaterPipelines) {
-        let WaterPipelines { bodies, sea } = pipelines;
+        let WaterPipelines { bodies, sea, copy } = pipelines;
         if self.pipelines.bodies.is_some() && bodies.is_some() {
             self.pipelines.bodies = bodies;
         }
         if self.pipelines.sea.is_some() && sea.is_some() {
             self.pipelines.sea = sea;
+        }
+        if self.pipelines.copy.is_some() && copy.is_some() {
+            self.pipelines.copy = copy;
         }
     }
 
@@ -1394,6 +1616,8 @@ impl Water {
         self.stats.grid_draws = 0;
         self.stats.grid_vertices = 0;
         self.stats.flowing = 0;
+        self.stats.refraction_copies = 0;
+        self.stats.refraction_bytes = 0;
         self.stats.shown = self.bodies.iter().flatten().filter(|body| body.look.shown).count() as u32;
         self.ice_stats = IceSurfaceStats::default();
         let Some((eye, clip_from_world, size)) = camera else { return };
@@ -1519,6 +1743,12 @@ impl Water {
             };
             queue.write_buffer(&body.uniforms, 0, bytemuck::bytes_of(&uniforms));
         }
+        if self.refracts() {
+            let (width, height) = refraction_size(size);
+            let texel = REFRACTION_FORMAT.block_copy_size(None).unwrap_or(8);
+            self.stats.refraction_copies = 1;
+            self.stats.refraction_bytes = u64::from(width) * u64::from(height) * u64::from(texel);
+        }
     }
 
     /// Whether any body draws this frame.
@@ -1532,17 +1762,21 @@ impl Water {
     pub(crate) fn split_for_record<'a>(
         &'a mut self,
         depth: Option<&wgpu::TextureView>,
+        refraction: Option<&wgpu::TextureView>,
         records: &'a [MaterialRecord],
     ) -> (Option<WaterDraw<'a>>, Option<IceDraw<'a>>) {
         if self.drawn.is_empty() {
             return (None, self.ice_draw(records));
         }
         let depth = depth.filter(|_| self.reads_depth).unwrap_or(&self.stand_in);
+        let refraction = refraction.unwrap_or(&self.colour_stand_in);
         for drawn in &self.drawn {
             let Some(body) = self.bodies[drawn.slot as usize].as_mut() else { continue };
-            let hit = [body.last_group, 1 - body.last_group]
-                .into_iter()
-                .find(|&index| body.groups[index].as_ref().is_some_and(|(view, _)| view == depth));
+            let hit = [body.last_group, 1 - body.last_group].into_iter().find(|&index| {
+                body.groups[index]
+                    .as_ref()
+                    .is_some_and(|((view, copy), _)| view == depth && copy == refraction)
+            });
             let index = hit.unwrap_or(1 - body.last_group);
             if hit.is_none() {
                 let group = self.builder.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -1562,9 +1796,13 @@ impl Water {
                             binding: 3,
                             resource: wgpu::BindingResource::Sampler(&self.sampler),
                         },
+                        wgpu::BindGroupEntry {
+                            binding: 4,
+                            resource: wgpu::BindingResource::TextureView(refraction),
+                        },
                     ],
                 });
-                body.groups[index] = Some((depth.clone(), group));
+                body.groups[index] = Some(((depth.clone(), refraction.clone()), group));
             }
             body.last_group = index;
         }
@@ -1774,6 +2012,23 @@ impl IcePrepassDraw {
     }
 }
 
+/// The refraction copy's draw (M6 W4): its pipeline and its group for the frame's scene colour.
+#[derive(Debug)]
+pub(crate) struct RefractionCopy {
+    pipeline: wgpu::RenderPipeline,
+    group: wgpu::BindGroup,
+}
+
+impl RefractionCopy {
+    /// Draws the copy into the pass's half-sized target: one triangle over it.
+    pub(crate) fn draw(&self, pass: &mut wgpu::RenderPass<'_>) -> PassCounts {
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(2, &self.group, &[]);
+        pass.draw(0..3, 0..1);
+        PassCounts::fullscreen()
+    }
+}
+
 /// The frame's water draws in the main pass, or in the fog cards' pass after it (see the module docs for where).
 #[derive(Debug)]
 pub(crate) struct WaterDraw<'a> {
@@ -1900,7 +2155,7 @@ mod tests {
         let five = WaterSettings { waves: 5, ..WaterSettings::default() };
         assert_eq!(five.validate().unwrap_err().0, "water.waves");
         let two = WaterSettings { waves: 2, ..WaterSettings::default() };
-        assert_eq!(two.constants(true)[5], ("WATER_WAVES", 2.0));
+        assert_eq!(constant_of(&two.constants(true), "WATER_WAVES"), Some(2.0));
         for tier in crate::quality::TierTable::shipped().tiers() {
             assert_eq!(tier.render_settings().water.wave_count(), MAX_WAVES, "{:?}", tier.id);
         }
@@ -1930,14 +2185,21 @@ mod tests {
             .map(|tier| {
                 let water = tier.render_settings().water;
                 let constants = water.grid_constants(true);
-                assert_eq!(constants[..5], water.constants(true)[..5], "{:?}", tier.id);
-                assert_eq!(constants[6], water.constants(true)[6], "{:?}", tier.id);
-                assert_eq!(constants[7], ("OCEAN_CELLS", f64::from(water.ocean.cells)), "{:?}", tier.id);
+                let names: std::collections::HashSet<_> = constants.iter().map(|(name, _)| *name).collect();
+                assert_eq!(names.len(), constants.len(), "each override once: {:?}", tier.id);
+                assert!(!names.contains(""), "{:?}", tier.id);
+                // The grid's own after the surface's, every one of the surface's but its waves as the surface has it.
+                for (name, value) in water.constants(true) {
+                    let expected = if name == "WATER_WAVES" && !water.ocean.waves { 0.0 } else { value };
+                    assert_eq!(constant_of(&constants, name), Some(expected), "{name} {:?}", tier.id);
+                }
+                let of = |name| constant_of(&constants, name).expect(name);
+                assert_eq!(of("OCEAN_CELLS"), f64::from(water.ocean.cells), "{:?}", tier.id);
                 let summed = if water.ocean.waves { water.wave_count() } else { 0 };
-                assert_eq!(constants[5], ("WATER_WAVES", summed as f64), "{:?}", tier.id);
+                assert_eq!(of("WATER_WAVES"), summed as f64, "{:?}", tier.id);
                 let OceanSettings { rings, cells, spacing, waves, shore } = water.ocean;
                 assert!(shore, "every tier draws the coast: {:?}", tier.id);
-                (rings, cells, spacing, waves, constants[8].1)
+                (rings, cells, spacing, waves, of("OCEAN_SHORE"))
             })
             .collect();
         assert_eq!(
@@ -1951,10 +2213,8 @@ mod tests {
             "Mobile-Low's flat sea draws its foam line alone"
         );
         let off = OceanSettings { shore: false, ..OceanSettings::default() };
-        assert_eq!(
-            WaterSettings { ocean: off, ..WaterSettings::default() }.grid_constants(true)[8],
-            ("OCEAN_SHORE", 0.0)
-        );
+        let off = WaterSettings { ocean: off, ..WaterSettings::default() }.grid_constants(true);
+        assert_eq!(constant_of(&off, "OCEAN_SHORE"), Some(0.0));
         // Desktop-High's rings reach about a kilometre each way.
         assert_eq!(OceanSettings::default().reach(), 1024.0);
     }
@@ -1968,7 +2228,7 @@ mod tests {
             assert_eq!(settings.validate().unwrap_err().0, "water.flow_phases");
         }
         let one = WaterSettings { flow_phases: 1, ..WaterSettings::default() };
-        assert_eq!(one.constants(true)[6], ("WATER_FLOW_PHASES", 1.0));
+        assert_eq!(constant_of(&one.constants(true), "WATER_FLOW_PHASES"), Some(1.0));
         for tier in crate::quality::TierTable::shipped().tiers() {
             let phases = tier.render_settings().water.flow_phases;
             let expected = if tier.id == crate::quality::TierId::MobileLow { 1 } else { 2 };
@@ -2195,9 +2455,10 @@ mod tests {
 
     #[test]
     fn scene_depth_is_read_only_where_the_prepass_runs() {
-        let read = |settings: WaterSettings, prepass| settings.constants(prepass)[0].1;
-        assert_eq!(read(WaterSettings::default(), true), 1.0);
-        assert_eq!(read(WaterSettings::default(), false), 0.0);
-        assert_eq!(read(WaterSettings { scene_depth: false, ..WaterSettings::default() }, true), 0.0);
+        let read =
+            |settings: WaterSettings, prepass| constant_of(&settings.constants(prepass), "WATER_SCENE_DEPTH");
+        assert_eq!(read(WaterSettings::default(), true), Some(1.0));
+        assert_eq!(read(WaterSettings::default(), false), Some(0.0));
+        assert_eq!(read(WaterSettings { scene_depth: false, ..WaterSettings::default() }, true), Some(0.0));
     }
 }

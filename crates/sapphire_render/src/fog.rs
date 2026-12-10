@@ -123,6 +123,34 @@
 //!   colours (`FogAdmission::volumes`), so a tinted card never goes past the HDR range; densities to
 //!   [`MAX_VOLUME_DENSITY`]. A profile that draws clear draws no volumes.
 //!
+//! # Under water
+//!
+//! While the main view's camera is in a water body, or near enough under its surface that its near plane may
+//! reach under it (M6 W4), the stage hands the body's surface over the eye's column (its waves included, from the
+//! water twin) and its look in [`FramePacket::underwater`](crate::FramePacket::underwater), and the water below
+//! that surface is a medium in front of everything the camera sees: `fog_ray` in `frame.wgsl` takes the water's
+//! own fog over the stretch of each ray under the surface, in front of the air's, so every pass that ends in
+//! `fogged` (and the water's own, and the sky's) draws it, with no pipeline of its own and nothing of post's.
+//!
+//! - **Decision: compiled in by an override, `FOG_UNDER_WATER`** (`override_constant::UNDER_WATER`), in the
+//!   fogged pipelines' list beside the fog volumes' and set as theirs are: a load that declares water or a sea
+//!   (`PipelineInventory::water` or `ocean`) builds them with it, otherwise the first frame under water does. Out
+//!   of a water zone the shader is as it was: a uniform branch alone moved 37 dry Metal goldens by a code value.
+//! - **The water's fog** thickens fast with distance (its extinction per metre, [`Underwater::density`]) toward
+//!   its colour ([`Underwater::tint`], dimmed by the camera's depth under the surface, as light reaching it is),
+//!   lit by the frame's ambient light from below, as the underside's total reflection is, so the surface seen
+//!   from below past Snell's window and the water around it are one colour where they meet.
+//! - **Decision: the waterline is the near plane's, not the eye's.** A ray takes the water only where it leaves
+//!   the near plane under the surface, so a camera straddling it splits the frame along the line where the
+//!   surface cuts the near plane, the side above drawing the air's fog alone, never a frame fogged whole by one
+//!   point's test; and a band along that line ([`WATERLINE_BAND`] of the view's height, the water's colour
+//!   darkened) covers the step, as the meniscus on a lens does. A ray leaving the near plane under the surface
+//!   takes the water until it rises out through the surface's plane at the eye's column, where the underside
+//!   draws; one leaving it above takes none, so the bed seen down through the surface isn't tinted twice.
+//! - **What it can't do:** the surface is the plane at the eye's column, so a wave's crest far off along the
+//!   surface doesn't bend the line; the fog cards' admission and the particle effects take the air's fog alone,
+//!   as they take no volume. Insets never take it. A frozen body (M6 V6) is water under its ice as any is.
+//!
 //! # Later milestones
 //!
 //! - **Volumetric fog** on desktop (froxels lit by the shadow cascades and local lights, the
@@ -217,6 +245,8 @@ pub(crate) mod override_constant {
     pub const VOLUMES: &str = "FOG_VOLUMES";
     /// Whether a volume thins with height.
     pub const VOLUME_FALLOFF: &str = "FOG_VOLUME_FALLOFF";
+    /// Whether the water's fog under a surface is compiled in (M6 W4, the module docs' "Under water").
+    pub const UNDER_WATER: &str = "FOG_UNDER_WATER";
 }
 
 /// How many fog volumes a tier draws and how (M6 V2, `tiers.ron`; the module docs' "Fog volumes").
@@ -774,6 +804,114 @@ impl<'a> CardGroupCache<'a> {
     }
 }
 
+/// How much of the view's height the waterline's band covers across the near plane (M6 W4): its half on each
+/// side of the line where the surface cuts it.
+pub const WATERLINE_BAND: f32 = 0.012;
+
+/// How dark the waterline's band is, a share of the water's own light (`frame.wgsl`'s `WATERLINE_SHADE`; the CPU
+/// mirror's alone).
+#[cfg(test)]
+const WATERLINE_SHADE: f32 = 0.35;
+
+/// The most extinction per metre the water's fog is held to on the GPU (M6 W4), as a volume's is.
+pub const MAX_UNDERWATER_DENSITY: f32 = MAX_VOLUME_DENSITY;
+
+/// The water the main view's camera is in (M6 W4, [`FramePacket::underwater`](crate::FramePacket::underwater)):
+/// the stage's, from its water twin at the eye. See the module docs' "Under water".
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Underwater {
+    /// The surface's height over the eye's column this frame, its waves included, in metres in the world.
+    pub surface_y: f32,
+    /// The water's colour, linear RGB: its material's deep band.
+    pub tint: Vec3,
+    /// How fast it thickens with distance: its extinction per metre.
+    pub density: f32,
+}
+
+/// The water the main view's camera is in as the shaders read it (WGSL `UnderwaterUniforms`, `FrameUniforms`'
+/// last field, M6 W4), all zeros out of any. 48 bytes.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+pub(crate) struct GpuUnderwater {
+    /// rgb: the water's colour, dimmed by the camera's depth; a: its extinction per metre.
+    pub color: [f32; 4],
+    /// xyz: the camera's unit forward; w: its near plane's distance, metres.
+    pub forward: [f32; 4],
+    /// x: the surface's height; y: the waterline band's half width on the near plane, metres; z: 0; w: 1 while the
+    /// near plane may reach under the surface, 0 out of the water.
+    pub surface: [f32; 4],
+}
+
+impl GpuUnderwater {
+    /// `water` for `camera`, the main view's (a reverse-Z perspective with an infinite far plane): zeros where
+    /// there is none, where a value isn't finite or the water has no density, or where every corner of the near
+    /// plane and its band lie over the surface, so the frame is drawn as if out of the water.
+    pub(crate) fn new(water: Option<&Underwater>, camera: &CameraData) -> Self {
+        let Some(water) = water else { return Self::default() };
+        let eye = camera.position;
+        // The projection's own: the near plane's distance and its half sizes over it.
+        let near = camera.proj.w_axis.z;
+        let (across, up) = (1.0 / camera.proj.x_axis.x, 1.0 / camera.proj.y_axis.y);
+        let forward = -camera.view.row(2).truncate();
+        let band = WATERLINE_BAND * near * up;
+        let reach = near * (1.0 + across * across + up * up).sqrt() + band;
+        let finite = [water.surface_y, water.density, near, across, up, band]
+            .iter()
+            .chain(&water.tint.to_array())
+            .chain(&eye.to_array())
+            .chain(&forward.to_array())
+            .all(|value| value.is_finite());
+        if !finite || water.density <= 0.0 || near <= 0.0 || eye.y - water.surface_y > reach {
+            return Self::default();
+        }
+        let density = water.density.min(MAX_UNDERWATER_DENSITY);
+        let depth = (water.surface_y - eye.y).max(0.0);
+        let color = water.tint.max(Vec3::ZERO) * (-density * depth).exp();
+        Self {
+            color: color.extend(density).to_array(),
+            forward: forward.normalize_or(Vec3::NEG_Z).extend(near).to_array(),
+            surface: [water.surface_y, band, 0.0, 1.0],
+        }
+    }
+
+    /// Whether the frame draws the water's fog.
+    pub(crate) fn on(&self) -> bool {
+        self.surface[3] > 0.0
+    }
+
+    /// `ray`, the air's fog over the ray from `eye` along the unit `dir` to what lies `distance` metres along it,
+    /// with the water's in front of it, as `under_water_over` in `frame.wgsl` makes it, `ambient_down` the frame's
+    /// ambient light from below: the CPU's reference.
+    #[cfg(test)]
+    pub(crate) fn over(
+        &self,
+        ray: FogRay,
+        eye: Vec3,
+        dir: Vec3,
+        distance: f32,
+        ambient_down: Vec3,
+    ) -> FogRay {
+        if !self.on() {
+            return ray;
+        }
+        let surface = self.surface[0];
+        let forward = Vec3::from_slice(&self.forward[..3]);
+        let start = self.forward[3] / dir.dot(forward).max(1e-4);
+        let entry = eye.y + dir.y * start - surface;
+        let leave = if dir.y > 0.0 { distance.min((surface - eye.y) / dir.y) } else { distance };
+        let length = if entry < 0.0 { (leave - start).max(0.0) } else { 0.0 };
+        let through = (-self.color[3] * length).exp();
+        let t = (entry.abs() / self.surface[1]).clamp(0.0, 1.0);
+        let band = 1.0 - t * t * (3.0 - 2.0 * t);
+        let light = Vec3::from_slice(&self.color[..3]) * ambient_down;
+        let behind = (ray.light + ray.sun) * (1.0 - ray.transmittance);
+        let kept = ray.transmittance * through * (1.0 - band);
+        let fogged =
+            (behind * through + light * (1.0 - through)) * (1.0 - band) + light * WATERLINE_SHADE * band;
+        FogRay { transmittance: kept, light: fogged / (1.0 - kept).max(1e-6), sun: Vec3::ZERO }
+    }
+}
+
 /// What the fog drew in the last frame (rule R9).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FogStats {
@@ -799,6 +937,9 @@ pub struct FogStats {
     pub volume_constants: bool,
     /// The frame's uniform bytes (`FrameUniforms`, its fog volumes' 592 among them), one copy a frame group.
     pub frame_uniform_bytes: u32,
+    /// The last prepared frame drew the water's fog (M6 W4): its main view's near plane reached under a body's
+    /// surface. The counts sum it into frames under water.
+    pub underwater: bool,
 }
 
 #[cfg(test)]
@@ -994,5 +1135,88 @@ mod tests {
         let plain = FogVolume { darkness: 0.0, ..cave };
         let gpu = admission.volumes((&[plain], &lifts), &fog, tier(4));
         assert_eq!((gpu.dark(), gpu.lifts()), (0, 0), "nothing to lift");
+    }
+
+    /// A camera at `eye` looking along +X, level, as the orbit camera builds it (0.05 m near).
+    fn level_camera(eye: Vec3) -> CameraData {
+        CameraData::look_at(eye, eye + Vec3::X, Vec3::Y, 0.75, 16.0 / 9.0, 0.05)
+    }
+
+    /// The water's uniforms (M6 W4): none out of the water or past the near plane's reach over it; under it, the
+    /// body's tint dimmed by the camera's depth, its density held, the camera's forward and near plane, and the
+    /// band's width a share of the near plane's height.
+    #[test]
+    fn the_waters_uniforms_follow_the_near_planes_reach() {
+        let water = Underwater { surface_y: 2.0, tint: Vec3::new(0.1, 0.3, 0.4), density: 0.2 };
+        assert!(!GpuUnderwater::new(None, &level_camera(Vec3::ZERO)).on());
+        // The near plane's corners lie within about 0.06 m of the eye.
+        assert!(
+            !GpuUnderwater::new(Some(&water), &level_camera(Vec3::new(0.0, 2.1, 0.0))).on(),
+            "over its reach"
+        );
+        let straddling = GpuUnderwater::new(Some(&water), &level_camera(Vec3::new(0.0, 2.02, 0.0)));
+        assert!(straddling.on(), "the near plane reaches under");
+        assert_eq!(&straddling.color[..3], &water.tint.to_array(), "no depth, no dimming");
+        let under = GpuUnderwater::new(Some(&water), &level_camera(Vec3::new(0.0, -1.0, 0.0)));
+        let dimmed = water.tint * (-0.2_f32 * 3.0).exp();
+        assert!(Vec3::from_slice(&under.color[..3]).abs_diff_eq(dimmed, 1e-6), "{under:?}");
+        assert_eq!(under.color[3], 0.2);
+        assert!(Vec3::from_slice(&under.forward[..3]).abs_diff_eq(Vec3::X, 1e-6));
+        assert!((under.forward[3] - 0.05).abs() < 1e-6, "the near plane");
+        let half_height = 0.05 * (0.75_f32 / 2.0).tan();
+        assert!((under.surface[1] - WATERLINE_BAND * half_height).abs() < 1e-7, "the band");
+        let dense = Underwater { density: 1e9, ..water };
+        assert_eq!(
+            GpuUnderwater::new(Some(&dense), &level_camera(Vec3::ZERO)).color[3],
+            MAX_UNDERWATER_DENSITY
+        );
+        for broken in [Underwater { density: 0.0, ..water }, Underwater { surface_y: f32::NAN, ..water }] {
+            assert!(!GpuUnderwater::new(Some(&broken), &level_camera(Vec3::ZERO)).on(), "{broken:?}");
+        }
+    }
+
+    /// The water's fog over a ray (M6 W4, the CPU's reference of `under_water_over`): a level camera straddling the
+    /// surface sees the water's fog below the near plane's waterline and the air's alone above it, the band between;
+    /// a ray from under the surface takes the water until it rises out through it, its light toward the water's.
+    #[test]
+    fn the_water_fogs_the_rays_that_leave_the_near_plane_under_its_surface() {
+        let water = Underwater { surface_y: 0.0, tint: Vec3::new(0.1, 0.3, 0.4), density: 0.2 };
+        let down = Vec3::splat(0.5);
+        let air = FogRay { transmittance: 0.9, light: Vec3::splat(0.6), sun: Vec3::splat(0.1) };
+        let straddling = GpuUnderwater::new(Some(&water), &level_camera(Vec3::ZERO));
+        let band = straddling.surface[1];
+        // A ray leaving the near plane well over the line: the air's alone, as it was.
+        let up = Vec3::new(1.0, 0.02, 0.0).normalize();
+        let over = straddling.over(air, Vec3::ZERO, up, 30.0, down);
+        let seen = |ray: FogRay| {
+            Vec3::splat(0.2) * ray.transmittance + (ray.light + ray.sun) * (1.0 - ray.transmittance)
+        };
+        assert!((over.transmittance - air.transmittance).abs() < 1e-6, "{over:?}");
+        assert!(seen(over).abs_diff_eq(seen(air), 1e-5));
+        // Well under the line: the water's in front, its light the tint by the ambient light from below.
+        let below = Vec3::new(1.0, -0.02, 0.0).normalize();
+        let under = straddling.over(air, Vec3::ZERO, below, 30.0, down);
+        let start = 0.05 / below.x;
+        let through = (-0.2 * (30.0 - start)).exp();
+        assert!((under.transmittance - air.transmittance * through).abs() < 1e-6, "{under:?}");
+        let light = water.tint * down;
+        let wanted = Vec3::splat(0.2) * air.transmittance * through
+            + (air.light + air.sun) * (1.0 - air.transmittance) * through
+            + light * (1.0 - through);
+        assert!(seen(under).abs_diff_eq(wanted, 1e-5), "{:?} {wanted:?}", seen(under));
+        // On the line: the band, the water's light darkened, whole.
+        let level = straddling.over(air, Vec3::ZERO, Vec3::X, 30.0, down);
+        assert!(level.transmittance < 1e-6 && band > 0.0);
+        assert!(seen(level).abs_diff_eq(light * WATERLINE_SHADE, 1e-5), "{:?}", seen(level));
+        // From a metre under, looking up at 30°: the water until the surface's plane, 2 m along; nothing past it.
+        let deep = GpuUnderwater::new(Some(&water), &level_camera(Vec3::new(0.0, -1.0, 0.0)));
+        let rising = Vec3::new(30.0_f32.to_radians().cos(), 0.5, 0.0);
+        let clear = FogRay { transmittance: 1.0, light: Vec3::ZERO, sun: Vec3::ZERO };
+        let to_sky = deep.over(clear, Vec3::new(0.0, -1.0, 0.0), rising, 1.0e6, down);
+        let start = 0.05 / rising.x;
+        assert!((to_sky.transmittance - (-0.2 * (2.0 - start)).exp()).abs() < 1e-5, "{to_sky:?}");
+        // Out of the water, nothing.
+        let out = GpuUnderwater::default().over(air, Vec3::ZERO, below, 30.0, down);
+        assert_eq!(out, air);
     }
 }

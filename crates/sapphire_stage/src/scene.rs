@@ -117,8 +117,8 @@ use sapphire_render::quality::TierId;
 use sapphire_render::{
     CharacterBody, CharacterDetail, CharacterFace, CharacterInstance, FaceExpression, Fog, FogLift,
     FramePacket, HeadBasis, MaterialDrive, MaterialHandle, MeshHandle, MoonPhase, PipelineInventory,
-    PostVariants, RenderSettings, Renderer, ShadowRole, SkyLayers, SkyOptics, StormSky, ViewData, Weather,
-    Wind, WindField, WindVolume,
+    PostVariants, RenderSettings, Renderer, ShadowRole, SkyLayers, SkyOptics, StormSky, Underwater, ViewData,
+    Weather, Wind, WindField, WindVolume,
 };
 #[cfg(feature = "samples")]
 use sapphire_render::{LightKind, LocalLight};
@@ -3922,6 +3922,14 @@ impl Scene {
             packet.sea = sea.unwrap_or(weather_frame.sea);
             packet.still_water = still_water;
             water_twin.follow(packet.sea, water_twin.limit(), water_twin.sea_limit());
+            // The water the camera is in (M6 W4): the twin's surface over the eye's column at this share, on the
+            // shaders' clock, in the world.
+            let seconds = sapphire_assets::material::shader_time(packet.time_seconds);
+            packet.underwater = water_twin.under(eye + zone_stand, seconds).map(|under| Underwater {
+                surface_y: under.surface_y - zone_stand.y,
+                tint: under.look.tint,
+                density: under.look.density,
+            });
             packet.wind = WindField::new(wind);
             // The weather's wind over the zone's, before its volumes over both.
             weather_frame.wind_over(&mut packet.wind);

@@ -141,6 +141,15 @@ override WATER_FLOW_PHASES: u32 = 2u;
 // The sea's coast (M6 H2; `OceanSettings::shore`): 0 none (every lake's and river's pipelines, and the sea's with
 // shore waves off), 1 its foam line breathing with the swash (a flat sea), 2 breakers and swash.
 override OCEAN_SHORE: u32 = 0u;
+// The bed bent through the surface from the refraction copy (M6 W4; `WaterSettings::refracts`): the desktops, where
+// `WATER_SCENE_DEPTH` reads the scene prepass's depth.
+override WATER_REFRACTION: bool = false;
+// How many metres of depth bend the bed at the most (`water::REFRACTION_REACH`), how much of the slope's lean a
+// metre of it takes, and over how many metres of depth the bent picture fades in from the shore
+// (`water::REFRACTION_FADE`).
+const WATER_REFRACTION_REACH: f32 = 2.0;
+const WATER_REFRACTION_BEND: f32 = 0.5;
+const WATER_REFRACTION_FADE: f32 = 0.3;
 
 // One body's uniforms (`water::GpuWaterBody`). 512 bytes.
 struct WaterBody {
@@ -168,6 +177,9 @@ struct WaterBody {
 @group(2) @binding(2) var water_scene_depth: texture_depth_2d;
 // Linear and clamped, level 0.
 @group(2) @binding(3) var water_info_sampler: sampler;
+// The refraction copy where `WATER_REFRACTION` and a surface draws (M6 W4), a half-sized copy of the scene's colour,
+// else a 1×1 stand-in nothing reads; and in the copy's own pass, the scene's colour it copies.
+@group(2) @binding(4) var water_refraction: texture_2d<f32>;
 
 // The water family's group 3 (`WaterMaterial::TEXTURE_SLOTS`).
 @group(3) @binding(0) var water_band_map: texture_2d<f32>;
@@ -729,7 +741,57 @@ fn fs_water(in: WaterVaryings) -> @location(0) vec4<f32> {
     let water_cover = 1.0 - (1.0 - cover) * (1.0 - fresnel);
     let rgb = body * cover * (1.0 - fresnel) + env * fresnel + shine;
     let alpha = 1.0 - (1.0 - water_cover) * (1.0 - film);
-    return water_fogged(vec4<f32>(rgb * (1.0 - film), alpha), in.world_position);
+    var color = water_fogged(vec4<f32>(rgb * (1.0 - film), alpha), in.world_position);
+    if WATER_REFRACTION {
+        color = water_refracted(color, in.clip_position, in.world_position, n, depth);
+    }
+    return color;
+}
+
+// The bed seen through the surface, bent (M6 W4): of what the frame drew behind the water, the share the surface
+// lets through is read from the refraction copy at the pixel the slope's lean moves it to, so many metres of it as
+// the water is deep, at most `WATER_REFRACTION_REACH`; the rest of the frame behind is left as it is, as the blend
+// leaves it. Where the scene's depth at the moved pixel stands in front of the surface, the pixel's own is read, so
+// nothing in front leaks in; and the share fades in over the first `WATER_REFRACTION_FADE` of depth, so the shore
+// meets the unbent frame with no seam. Both are already fogged to their own distance, as the frame behind is.
+fn water_refracted(
+    color: vec4<f32>,
+    pixel: vec4<f32>,
+    position: vec3<f32>,
+    n: vec3<f32>,
+    depth: f32,
+) -> vec4<f32> {
+    let lean = n.xz * (WATER_REFRACTION_BEND * min(depth, WATER_REFRACTION_REACH));
+    let clip = view.clip_from_world * vec4<f32>(position + vec3<f32>(lean.x, 0.0, lean.y), 1.0);
+    let size = view.viewport.xy;
+    let moved = (clip.xy / max(clip.w, 1e-6) * vec2<f32>(0.5, -0.5) + 0.5) * size;
+    var at = clamp(moved, vec2<f32>(0.5), size - 0.5);
+    // Reverse-Z: a greater depth is nearer.
+    let behind = textureLoad(water_scene_depth, vec2<i32>(at), 0);
+    if behind > pixel.z {
+        at = pixel.xy;
+    }
+    let seen = textureSampleLevel(water_refraction, water_info_sampler, at * view.viewport.zw, 0.0).rgb;
+    let share = (1.0 - color.a) * water_step(0.0, WATER_REFRACTION_FADE, depth);
+    return vec4<f32>(color.rgb + seen * share, color.a + share);
+}
+
+// The refraction copy's pass (M6 W4): a triangle over its half-sized target, each pixel the mean of the scene's
+// four under it by one filtered read.
+struct RefractionCopyVaryings {
+    @builtin(position) position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+}
+
+@vertex
+fn vs_refraction_copy(@builtin(vertex_index) index: u32) -> RefractionCopyVaryings {
+    let uv = vec2<f32>(f32((index << 1u) & 2u), f32(index & 2u));
+    return RefractionCopyVaryings(vec4<f32>(uv * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0), 0.0, 1.0), uv);
+}
+
+@fragment
+fn fs_refraction_copy(in: RefractionCopyVaryings) -> @location(0) vec4<f32> {
+    return textureSampleLevel(water_refraction, water_info_sampler, in.uv, 0.0);
 }
 
 @fragment
@@ -753,7 +815,10 @@ fn fs_water_underside(in: WaterVaryings) -> @location(0) vec4<f32> {
     let window = 1.0 - water_step(0.92, 1.0, sin_out);
     let through = refract(dir, n, WATER_IOR);
     let sky = sky_color(select(vec3<f32>(0.0, 1.0, 0.0), through, dot(through, through) > 0.0));
-    let deep = params.deep.rgb * ambient_light(vec3<f32>(0.0, -1.0, 0.0));
+    // With the camera in the water (M6 W4), the deep it reflects is the water's own light, dimmed by the camera's
+    // depth as its fog is, so past the window the surface and the water around it are one colour where they meet.
+    let tint = select(params.deep.rgb, frame.under_water.color.rgb, under_water_on());
+    let deep = tint * ambient_light(vec3<f32>(0.0, -1.0, 0.0));
     let color = mix(deep, sky, window);
     return water_fogged(vec4<f32>(color, 1.0), in.world_position);
 }

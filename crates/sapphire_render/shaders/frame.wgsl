@@ -82,6 +82,19 @@ struct FrameUniforms {
     // snow and sand from `weather.zw`): x how much frost rimes surfaces, 0 to 1; y the glints' strength, the
     // tier's (1 on the desktops, 0.5 on Mobile-High, 0 on Mobile-Low); zw 0.
     cover: vec4<f32>,
+    // The water the main view's camera is in (M6 W4; see "Under water" below): zeros out of any.
+    under_water: UnderwaterUniforms,
+}
+
+// The water the main view's camera is in (M6 W4, `sapphire_render::fog::GpuUnderwater`).
+struct UnderwaterUniforms {
+    // rgb: the water's colour, dimmed by the camera's depth; a: its extinction per meter.
+    color: vec4<f32>,
+    // xyz: the camera's unit forward; w: its near plane's distance in meters.
+    forward: vec4<f32>,
+    // x: the surface's height; y: the waterline band's half width on the near plane, meters; z: 0; w: 1 while the
+    // near plane may reach under the surface, 0 out of the water.
+    surface: vec4<f32>,
 }
 
 // The frame's fog (`sapphire_render::fog::GpuFog`).
@@ -719,6 +732,10 @@ override FOG_VOLUMES: u32 = 0u;
 // Whether a volume thins with height (`fog::override_constant::VOLUME_FALLOFF`): off on Mobile-Low, whose
 // volumes are each one density throughout.
 override FOG_VOLUME_FALLOFF: bool = true;
+// Whether the pipeline draws the water's fog under a surface (M6 W4, `fog::override_constant::UNDER_WATER`): off,
+// which every pipeline is built with until a load declares water or the camera first goes under, compiles it out,
+// so a frame out of the water is as it was without it (Metal reassociates across a uniform branch).
+override FOG_UNDER_WATER: bool = false;
 // A ray's direction component under this, in a volume's frame, is this in the box's slab test
 // (`sapphire_look::fog::volume`'s `LEAST_COMPONENT`).
 const FOG_VOLUME_LEAST_COMPONENT: f32 = 1e-30;
@@ -730,7 +747,51 @@ fn fog_on() -> bool {
     if FOG_VOLUMES > 0u {
         on = on || frame.fog_volumes.count.x > 0u;
     }
+    if FOG_UNDER_WATER {
+        on = on || under_water_on();
+    }
     return on;
+}
+
+// Under water (M6 W4, `sapphire_render::fog`'s "Under water"): while the main view's near plane may reach under a
+// water body's surface, the water under that surface's plane is a medium in front of the air's fog. A ray takes it
+// only where it leaves the near plane under the surface, until it rises out through the plane, so a camera
+// straddling the surface splits the frame along the near plane's own waterline, and a band along that line covers
+// the step. Compiled in only with `FOG_UNDER_WATER`, and then a uniform branch.
+
+// How dark the waterline's band is, a share of the water's light (`fog::WATERLINE_SHADE`).
+const WATERLINE_SHADE: f32 = 0.35;
+
+// Whether the frame draws the water's fog.
+fn under_water_on() -> bool {
+    return FOG_UNDER_WATER && frame.under_water.surface.w > 0.0;
+}
+
+// `ray`, the air's fog over the ray from `eye` along the unit vector `dir` to what lies `distance` meters along
+// it, with the water's in front of it (`GpuUnderwater::over` on the CPU): the light behind the water's stretch
+// of the ray, through it, the water's own light where it isn't clear, and the waterline's band over both.
+fn under_water_over(ray: FogRay, eye: vec3<f32>, dir: vec3<f32>, distance: f32) -> FogRay {
+    var result = ray;
+    if under_water_on() {
+        let water = frame.under_water;
+        let surface = water.surface.x;
+        // Where the ray leaves the near plane, and how far over the surface it is there.
+        let start = water.forward.w / max(dot(dir, water.forward.xyz), 1e-4);
+        let entry = eye.y + dir.y * start - surface;
+        var leave = distance;
+        if dir.y > 0.0 {
+            leave = min(distance, (surface - eye.y) / dir.y);
+        }
+        let length = select(0.0, max(leave - start, 0.0), entry < 0.0);
+        let through = exp(-water.color.a * length);
+        let band = 1.0 - smoothstep(0.0, water.surface.y, abs(entry));
+        let light = water.color.rgb * ambient_light(vec3<f32>(0.0, -1.0, 0.0));
+        let behind = (ray.light + ray.sun) * (1.0 - ray.transmittance);
+        let kept = ray.transmittance * through * (1.0 - band);
+        let fogged = (behind * through + light * (1.0 - through)) * (1.0 - band) + light * WATERLINE_SHADE * band;
+        result = FogRay(kept, fogged / max(1.0 - kept, 1e-6), vec3<f32>(0.0));
+    }
+    return result;
 }
 
 // A ray's path through a fog volume: where it enters and leaves, meters along it, and its optical depth over them.
@@ -856,6 +917,9 @@ fn fog_depths(rise: f32, length: f32, start: f32) -> vec3<f32> {
 // along it, `share` of it.
 fn fog_ray(eye: vec3<f32>, dir: vec3<f32>, distance: f32, share: f32) -> FogRay {
     if share == 0.0 {
+        if FOG_UNDER_WATER {
+            return under_water_over(FogRay(1.0, vec3<f32>(0.0), vec3<f32>(0.0)), eye, dir, distance);
+        }
         return FogRay(1.0, vec3<f32>(0.0), vec3<f32>(0.0));
     }
     let rise = dir.y;
@@ -918,6 +982,9 @@ fn fog_ray(eye: vec3<f32>, dir: vec3<f32>, distance: f32, share: f32) -> FogRay 
         }
     }
 
+    if FOG_UNDER_WATER {
+        return under_water_over(ray, eye, dir, distance);
+    }
     return ray;
 }
 

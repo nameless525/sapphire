@@ -2003,7 +2003,12 @@ mod tests {
         ];
         let storm = Waves { gerstner, details: Vec::new() }.set().expect("valid").resolve();
         let shape = sapphire_zone::water::WaterShape::Ocean { height: 0.0 };
-        let twin = WaterTwin::new(vec![sapphire_stage::water::TwinBody { shape, storm, coast: None }]);
+        let twin = WaterTwin::new(vec![sapphire_stage::water::TwinBody {
+            shape,
+            storm,
+            coast: None,
+            under: sapphire_stage::water::UnderLook::default(),
+        }]);
         twin.follow(1.0, 4, 4);
         twin
     }

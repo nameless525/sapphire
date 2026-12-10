@@ -1089,7 +1089,7 @@ mod tests {
         GpuCharacter, GpuCharacterAmbient, GpuCharacterBind, GpuCharacterDrive, GpuCharacterFade,
         GpuCharacterReflection, GpuCharacterShadow, GpuCharacterStyle, GpuFace, GpuReceived, GpuRig,
     };
-    use crate::fog::{GpuFog, GpuFogVolume, GpuFogVolumes};
+    use crate::fog::{GpuFog, GpuFogVolume, GpuFogVolumes, GpuUnderwater};
     use crate::gpu_types::{FrameUniforms, InstanceData, ViewUniforms};
     use crate::lights::GpuLight;
     use crate::pipelines::{
@@ -2120,9 +2120,11 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
                     rain,
                     shelter,
                     cover,
+                    under_water,
                 }),
             ),
             ("FogUniforms", offsets!(GpuFog { near, far, height, shape, light })),
+            ("UnderwaterUniforms", offsets!(GpuUnderwater { color, forward, surface })),
             ("FogVolumes", offsets!(GpuFogVolumes { count, volumes, lifts })),
             ("FogVolumeUniforms", offsets!(GpuFogVolume { center, extents, color, turn })),
             (
@@ -2446,6 +2448,7 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
                 // The fog volumes' (M6 V2), in `frame.wgsl`'s fog.
                 crate::fog::override_constant::VOLUMES,
                 crate::fog::override_constant::VOLUME_FALLOFF,
+                crate::fog::override_constant::UNDER_WATER,
                 shadows::SHADOWS,
                 shadows::TENT,
                 shadows::SPOTS,
@@ -2597,6 +2600,7 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
                 // The fog volumes' (M6 V2), in `frame.wgsl`'s fog.
                 crate::fog::override_constant::VOLUMES,
                 crate::fog::override_constant::VOLUME_FALLOFF,
+                crate::fog::override_constant::UNDER_WATER,
                 shadows::SHADOWS,
                 shadows::TENT,
                 shadows::SPOTS,

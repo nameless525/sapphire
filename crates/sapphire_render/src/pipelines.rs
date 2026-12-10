@@ -3983,7 +3983,13 @@ impl Pipelines {
 
     /// Whether the fogged pipelines take the fog volumes' constants ([`Self::set_fog_volume_constants`]).
     pub(crate) fn fog_volumes(&self) -> bool {
-        !self.target.fog_volumes.is_empty()
+        self.target.fog_volumes.iter().any(|(name, _)| *name == fog::override_constant::VOLUMES)
+    }
+
+    /// Whether the fogged pipelines draw the water's fog under a surface (M6 W4: built with
+    /// `fog::override_constant::UNDER_WATER` on, among [`Self::fog_volume_constants`]).
+    pub(crate) fn under_water(&self) -> bool {
+        self.target.fog_volumes.iter().any(|(name, _)| *name == fog::override_constant::UNDER_WATER)
     }
 
     /// The weather the environment's surfaces are built for ([`Self::set_weather`]).

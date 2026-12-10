@@ -167,7 +167,7 @@ use crate::texture_levels::{
     StreamerWalk, TextureLevelState, TextureLevels, TextureStreaming, TextureStreamingStats,
 };
 use crate::vfx::LoadedAtlas;
-use crate::water::TwinBody;
+use crate::water::{TwinBody, UnderLook};
 use sapphire_loc::StringTable;
 use sapphire_look::water::ShoreMap;
 use sapphire_world::field::FieldCellStats;
@@ -1716,21 +1716,24 @@ impl Content {
     /// none), as the renderer then draws it; and the sea's coast once it's in (M6 H2).
     #[must_use]
     pub fn water_bodies(&self) -> Vec<TwinBody> {
-        let storm_of = |material: AssetId| {
+        let params_of = |material: AssetId| {
             let handle = self.zone_water_materials.iter().find(|handle| handle.id() == material)?;
             let material =
                 self.server.get(handle).filter(|material| material.family == MaterialFamily::Water)?;
-            Some(WaterParams::from_block(material.params())?.waves)
+            WaterParams::from_block(material.params())
         };
         self.zone_twin
             .iter()
             .map(|(shape, material, surface)| {
-                let storm = material.and_then(storm_of).unwrap_or_default();
+                let params = material.and_then(params_of);
+                let storm = params.map(|params| params.waves).unwrap_or_default();
+                // A body naming no material, or one not loaded, draws with the renderer's own (M6 W4).
+                let under = params.as_ref().map_or_else(UnderLook::default, UnderLook::of);
                 let coast = (matches!(shape, WaterShape::Ocean { .. }))
                     .then(|| surface.and_then(|id| self.gpu.coasts.get(&id)))
                     .flatten()
                     .map(|held| Arc::clone(&held.object));
-                TwinBody { shape: shape.clone(), storm, coast }
+                TwinBody { shape: shape.clone(), storm, coast, under }
             })
             .collect()
     }

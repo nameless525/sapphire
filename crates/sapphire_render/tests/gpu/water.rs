@@ -37,8 +37,8 @@ use sapphire_render::quality::TierTable;
 use sapphire_render::{
     AmbientLight, BloomParams, CameraData, ColorGrade, DirectionalLight, FramePacketRing, InstanceId,
     MainDepth, MaterialHandle, MeshInstance, Msaa, PipelineInventory, PostParams, RenderSettings,
-    RenderStats, Renderer, ShaderFile, SkyGradient, ToneCurve, ViewData, Vignette, WaterFall, WaterFalls,
-    WaterHandle, WaterInfo, WaterLook, WaterSurface,
+    RenderStats, Renderer, ShaderFile, SkyGradient, ToneCurve, Underwater, ViewData, Vignette, WaterFall,
+    WaterFalls, WaterHandle, WaterInfo, WaterLook, WaterSettings, WaterSurface,
 };
 use sapphire_rhi::{GpuContext, GpuContextDesc, GpuInstance, GpuInstanceDesc, wgpu};
 
@@ -225,8 +225,12 @@ pub(super) struct Harness {
     sea: f32,
     /// Every body drawn still (M6 H3b).
     still_water: bool,
+    /// The water the camera is in (M6 W4): none unless a test puts it under.
+    underwater: Option<Underwater>,
     /// Opaque instances added with the next frame.
     added: Vec<MeshInstance>,
+    /// The opaque instances added so far, the next one's ID.
+    instances: u64,
 }
 
 impl Harness {
@@ -260,7 +264,9 @@ impl Harness {
             time: 0.0,
             sea: 0.0,
             still_water: false,
+            underwater: None,
             added: Vec::new(),
+            instances: 0,
         }
     }
 
@@ -302,6 +308,7 @@ impl Harness {
         packet.time_seconds = self.time;
         packet.sea = self.sea;
         packet.still_water = self.still_water;
+        packet.underwater = self.underwater;
         packet.post = passthrough();
         packet.instances.changed.append(&mut self.added);
         self.renderer.prepare(&self.gpu, self.packets.current());
@@ -377,27 +384,33 @@ impl Harness {
         half_width: f32,
         (bottom, top): (f32, f32),
     ) {
-        let corner = |x: f32, y: f32| Vertex {
-            position: [x, y, z],
-            normal: [0.0, 0.0, 1.0],
-            outline_normal: [0.0, 0.0, 1.0],
+        let corners = [
+            Vec3::new(-half_width, bottom, z),
+            Vec3::new(half_width, bottom, z),
+            Vec3::new(half_width, top, z),
+            Vec3::new(-half_width, top, z),
+        ];
+        self.quad(corners, Vec3::Z, document);
+    }
+
+    /// Adds an opaque quad over `corners`, counter-clockwise seen from where `normal` points, drawn with `document`.
+    fn quad(&mut self, corners: [Vec3; 4], normal: Vec3, document: &EnvironmentMaterial) {
+        let corner = |at: Vec3| Vertex {
+            position: at.into(),
+            normal: normal.into(),
+            outline_normal: normal.into(),
             uv: [0.0, 0.0],
             color: VERTEX_COLOR_NEUTRAL,
             flags: VertexFlags::NONE,
         };
-        let vertices = [
-            corner(-half_width, bottom),
-            corner(half_width, bottom),
-            corner(half_width, top),
-            corner(-half_width, top),
-        ];
+        let vertices = corners.map(corner);
         let swizzles = vec![Swizzle::IDENTITY; document.textures().len()];
         let placeholder = Material::from_document(document, &swizzles).expect("valid");
         let mesh = Mesh::from_vertices(
             &vertices,
             vec![0, 1, 2, 0, 2, 3],
             vec![Submesh { first_index: 0, index_count: 6, material: 0 }],
-            vec![MaterialSlot::embedded("wall", placeholder)],
+            vec![MaterialSlot::embedded("quad", placeholder)],
             PositionFormat::Float32,
         );
         let material = self.material(document);
@@ -406,7 +419,20 @@ impl Harness {
             .renderer
             .upload_mesh(Mesh::read(&bytes).expect("a valid mesh"), &[material])
             .expect("upload");
-        self.added.push(MeshInstance { id: InstanceId(0), mesh, transform: Mat4::IDENTITY });
+        self.added.push(MeshInstance { id: InstanceId(self.instances), mesh, transform: Mat4::IDENTITY });
+        self.instances += 1;
+    }
+
+    /// Changes the tier in place (M4 T3), as the stage does: built on the warm-up's threads, then taken.
+    fn change_tier(&mut self, settings: RenderSettings) {
+        let mut build = self.renderer.build_tier(&self.gpu, settings).expect("builds");
+        for _ in 0..600 {
+            if build.is_ready() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        self.renderer.take_tier(build, None).expect("taken");
     }
 
     fn read_back(&self) -> Vec<[u8; 4]> {
@@ -1713,5 +1739,245 @@ fn a_sea_breaks_on_its_coast_on_every_tier() {
             "{:?}: the sea past the land's edge: {covered}",
             tier.id
         );
+    }
+}
+
+/// The desktops' refraction (M6 W4), under temporal AA with no MSAA, the main pass's depth its own or the scene
+/// prepass's: a frame with a surface in view takes one half-sized copy of the scene's colour (its bytes in the
+/// stats) and builds the copy's pipeline beside the pair; one looking at the sky, or at the underside alone from
+/// below, takes none. Over nothing but black, the bent picture is the frame it replaces, so the lake covers the same
+/// pixels, within 1%, and the same light, within 2%, as with refraction off; and none of it is a validation error.
+#[test]
+#[ignore = "needs a GPU"]
+fn refraction_copies_the_scene_only_with_a_surface_in_view() {
+    let lake = Lake::new([(2, 128), (6, 136), (14, 200), (255, 200)], 4);
+    let instance = GpuInstance::new(&GpuInstanceDesc::default()).expect("instance");
+    let gpu = Arc::new(GpuContext::new(&instance, &GpuContextDesc::default(), None).expect("device"));
+    for main_depth in [MainDepth::Own, MainDepth::FromPrepass] {
+        let taa = RenderSettings { temporal: true, msaa: Msaa::Off, main_depth, ..RenderSettings::default() };
+        let water = WaterSettings { refraction: true, ..WaterSettings::default() };
+        let mut frames = Vec::new();
+        for settings in [taa, RenderSettings { water, ..taa }] {
+            let mut harness = Harness::on(gpu.clone(), settings, AMBIENT);
+            harness.lake(&lake, None);
+            let frame = harness.settle(3);
+            let refracts = settings.water.refraction;
+            assert_eq!(frame.stats.water.draws, 1, "{main_depth:?}");
+            assert_eq!(frame.stats.water.refraction_copies, u32::from(refracts), "{main_depth:?}");
+            let half = u64::from(SIDE.div_ceil(2));
+            assert_eq!(frame.stats.water.refraction_bytes, u64::from(refracts) * half * half * 8);
+            assert_eq!(frame.stats.water.pipelines, 2 + u32::from(refracts), "the copy's beside the pair");
+            frames.push((frame.covered(), frame.light()));
+
+            // Looking up at the empty sky: no surface drawn, no copy.
+            harness.camera = CameraData::look_at(
+                Vec3::new(0.0, 6.0, 0.0),
+                Vec3::new(0.0, 12.0, 4.0),
+                Vec3::Y,
+                FOV,
+                1.0,
+                0.05,
+            );
+            let sky = harness.settle(1);
+            assert_eq!(sky.stats.water.draws + sky.stats.water.underside_draws, 0);
+            assert_eq!((sky.stats.water.refraction_copies, sky.stats.water.refraction_bytes), (0, 0));
+
+            // From below, the underside alone: no copy either.
+            harness.camera = CameraData::look_at(
+                Vec3::new(0.0, -1.0, 0.0),
+                Vec3::new(1.5, 0.0, 0.0),
+                Vec3::Y,
+                FOV,
+                1.0,
+                0.05,
+            );
+            let below = harness.settle(1);
+            assert_eq!((below.stats.water.draws, below.stats.water.underside_draws), (0, 1));
+            assert_eq!(below.stats.water.refraction_copies, 0);
+        }
+        let ((off_covered, off_light), (on_covered, on_light)) = (frames[0], frames[1]);
+        assert!(off_covered > 100, "{frames:?}");
+        assert!(off_covered.abs_diff(on_covered) * 100 <= off_covered, "{main_depth:?}: {frames:?}");
+        assert!((off_light - on_light).abs() <= off_light * 0.02, "{main_depth:?}: {frames:?}");
+    }
+}
+
+/// Refraction's front guard (M6 W4) over a lit, patterned bed: a stormy lake over a bed of white and black stripes
+/// 0.25 m wide, 1.5 m down, seen from above and in front, with a red panel standing over the water, its foot clear of
+/// the crests, every surface emissive so the light is its own. With refraction on, against the same frames with it
+/// off, the stripes seen through the water move (the bed bends), and no water pixel takes the panel's red more than
+/// two pixels from where the panel draws with it off (the half-sized copy's filter and the jitter span those): where
+/// the slope's lean lands on the panel, which stands in front of the surface, the pixel reads its own.
+#[test]
+#[ignore = "needs a GPU"]
+fn refraction_bends_the_bed_and_pulls_in_nothing_in_front_of_the_surface() {
+    const REACH: i32 = 2;
+    let instance = GpuInstance::new(&GpuInstanceDesc::default()).expect("instance");
+    let gpu = Arc::new(GpuContext::new(&instance, &GpuContextDesc::default(), None).expect("device"));
+    let glowing = |emission: [f32; 3]| EnvironmentMaterial {
+        base_color: [0.0, 0.0, 0.0, 1.0],
+        emission,
+        emission_steady: 1.0,
+        ..EnvironmentMaterial::default()
+    };
+    let water = WaterMaterial { waves: stormy(), clear_depth: 6.0, ..still() };
+    let lake = Lake::new(OPEN, 32);
+    let draw = |refraction: bool| {
+        let mut settings = RenderSettings { temporal: true, msaa: Msaa::Off, ..RenderSettings::default() };
+        settings.water.refraction = refraction;
+        let mut harness = Harness::on(gpu.clone(), settings, AMBIENT);
+        harness.camera =
+            CameraData::look_at(Vec3::new(0.0, 4.0, 3.5), Vec3::new(0.0, 0.0, -0.5), Vec3::Y, FOV, 1.0, 0.05);
+        harness.time = 12.5;
+        harness.sea = 1.0;
+        let (white, black) = (glowing([1.0; 3]), glowing([0.0; 3]));
+        for stripe in 0..20 {
+            let (x0, x1) = (-2.5 + 0.25 * stripe as f32, -2.25 + 0.25 * stripe as f32);
+            let (z0, z1, y) = (-2.5, 2.5, -1.5);
+            let corners =
+                [Vec3::new(x0, y, z0), Vec3::new(x0, y, z1), Vec3::new(x1, y, z1), Vec3::new(x1, y, z0)];
+            harness.quad(corners, Vec3::Y, if stripe % 2 == 0 { &white } else { &black });
+        }
+        let (bottom, top, z) = (1.0, 1.8, 0.5);
+        let panel = [
+            Vec3::new(-0.4, bottom, z),
+            Vec3::new(0.4, bottom, z),
+            Vec3::new(0.4, top, z),
+            Vec3::new(-0.4, top, z),
+        ];
+        harness.quad(panel, Vec3::Z, &glowing([1.0, 0.0, 0.0]));
+        let material = harness.material(&water);
+        harness.lake(&lake, Some(material));
+        harness.settle(8)
+    };
+    let (off, on) = (draw(false), draw(true));
+    assert_eq!((off.stats.water.refraction_copies, on.stats.water.refraction_copies), (0, 1));
+    let linear = |pixel: [u8; 4]| {
+        Vec3::new(srgb_to_linear(pixel[0]), srgb_to_linear(pixel[1]), srgb_to_linear(pixel[2]))
+    };
+    let red = |pixel: [u8; 4]| {
+        let color = linear(pixel);
+        color.x > 0.1 && color.x > 2.0 * color.y.max(color.z)
+    };
+    let side = SIDE as i32;
+    let panel_near = |x: i32, y: i32| {
+        (-REACH..=REACH).any(|dy| {
+            (-REACH..=REACH).any(|dx| {
+                let (u, v) = (x + dx, y + dy);
+                (0..side).contains(&u) && (0..side).contains(&v) && red(off.pixels[(v * side + u) as usize])
+            })
+        })
+    };
+    let (mut panel, mut leaked, mut water, mut bent) = (0, Vec::new(), 0, 0);
+    for y in 0..side {
+        for x in 0..side {
+            let index = (y * side + x) as usize;
+            let (was, seen) = (off.pixels[index], on.pixels[index]);
+            if red(was) {
+                panel += 1;
+            } else if panel_near(x, y) {
+                continue;
+            } else if red(seen) {
+                leaked.push((x, y));
+            } else {
+                water += 1;
+                if (linear(seen) - linear(was)).abs().max_element() > 0.05 {
+                    bent += 1;
+                }
+            }
+        }
+    }
+    eprintln!("the panel {panel} pixels; {} leaked; {bent} of {water} pixels bent", leaked.len());
+    assert!(panel > 200, "the panel draws: {panel} pixels");
+    assert!(
+        leaked.is_empty(),
+        "{} pixels took the panel's red: {:?}",
+        leaked.len(),
+        &leaked[..leaked.len().min(16)]
+    );
+    assert!(bent * 10 > water, "the bed bends: {bent} of {water} pixels moved");
+}
+
+/// Under water (M6 W4) on every shipped tier: from a metre under a lake, looking up and out, the frame with the
+/// water's fog (`FogStats::underwater`) draws a different picture from the same frame without it, and neither it
+/// nor the frames after it build a pipeline: post's, the water's and every other family's builds stand as they did
+/// above the water: a load that declares water builds the fogged pipelines with it compiled in
+/// (`FOG_UNDER_WATER`), and the fog's uniforms alone draw it.
+#[test]
+#[ignore = "needs a GPU"]
+fn going_under_water_builds_no_pipeline_on_any_tier() {
+    let instance = GpuInstance::new(&GpuInstanceDesc::default()).expect("instance");
+    let gpu = Arc::new(GpuContext::new(&instance, &GpuContextDesc::default(), None).expect("device"));
+    let lake = Lake::new(OPEN, 4);
+    let water = Underwater { surface_y: 0.0, tint: Vec3::new(0.05, 0.2, 0.25), density: 0.4 };
+    for tier in TierTable::shipped().tiers() {
+        let mut harness = Harness::on(gpu.clone(), tier.render_settings(), AMBIENT);
+        // A load that declares water builds the fogged pipelines with the water's fog compiled in.
+        harness.renderer.prewarm(&PipelineInventory { water: true, ..PipelineInventory::default() });
+        harness.lake(&lake, None);
+        let above = harness.settle(3);
+        assert!(!above.stats.fog.underwater, "{:?}", tier.id);
+        harness.camera =
+            CameraData::look_at(Vec3::new(0.0, -1.0, 0.0), Vec3::new(1.5, 0.0, 0.0), Vec3::Y, FOV, 1.0, 0.05);
+        let dry = harness.settle(2);
+        assert!(!dry.stats.fog.underwater, "{:?}", tier.id);
+        harness.underwater = Some(water);
+        let wet = harness.settle(2);
+        assert!(wet.stats.fog.underwater, "{:?}: the water's fog", tier.id);
+        assert_eq!(wet.stats.water.underside_draws, 1, "{:?}", tier.id);
+        assert!((wet.light() - dry.light()).abs() > dry.light() * 0.01, "{:?}: the fog drawn", tier.id);
+        let (before, after) = (above.stats.pipelines, wet.stats.pipelines);
+        assert_eq!(
+            after.first_use_builds, before.first_use_builds,
+            "{:?}: nothing built under water",
+            tier.id
+        );
+        assert_eq!(after.frame_thread_builds, before.frame_thread_builds, "{:?}", tier.id);
+        assert_eq!(wet.stats.water.pipelines, above.stats.water.pipelines, "{:?}", tier.id);
+        assert_eq!(wet.stats.post.pipelines, above.stats.post.pipelines, "{:?}: post's", tier.id);
+        assert_eq!(
+            wet.stats.post.first_use_builds, above.stats.post.first_use_builds,
+            "{:?}: post's",
+            tier.id
+        );
+    }
+}
+
+/// A tier change in place under water (M6 W4): from Desktop-High to Mobile-High while the camera is in a lake whose
+/// load declared water, the new tier's fogged pipelines take the water's fog with them, so its frames under water
+/// build nothing; a change on a load that declared none, the camera dry, adds none, so the first frame under water
+/// after it builds the fogged pipelines again with it, as a first use.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_tier_change_carries_the_waters_fog_and_adds_none_to_a_dry_load() {
+    let instance = GpuInstance::new(&GpuInstanceDesc::default()).expect("instance");
+    let gpu = Arc::new(GpuContext::new(&instance, &GpuContextDesc::default(), None).expect("device"));
+    let tiers = TierTable::shipped();
+    let (from, to) = (tiers.tiers()[0].render_settings(), tiers.tiers()[2].render_settings());
+    let water = Underwater { surface_y: 0.0, tint: Vec3::new(0.05, 0.2, 0.25), density: 0.4 };
+    let lake = Lake::new(OPEN, 4);
+    for declared in [true, false] {
+        let mut harness = Harness::on(gpu.clone(), from, AMBIENT);
+        if declared {
+            harness.renderer.prewarm(&PipelineInventory { water: true, ..PipelineInventory::default() });
+        }
+        harness.lake(&lake, None);
+        harness.camera =
+            CameraData::look_at(Vec3::new(0.0, -1.0, 0.0), Vec3::new(1.5, 0.0, 0.0), Vec3::Y, FOV, 1.0, 0.05);
+        harness.underwater = declared.then_some(water);
+        let before = harness.settle(3);
+        assert_eq!(before.stats.fog.underwater, declared);
+        harness.change_tier(to);
+        let builds = harness.renderer.stats().pipelines.first_use_builds;
+        harness.underwater = Some(water);
+        let after = harness.settle(2);
+        assert!(after.stats.fog.underwater, "declared {declared}");
+        let built = after.stats.pipelines.first_use_builds - builds;
+        if declared {
+            assert_eq!(built, 0, "the new tier's frames under water build nothing");
+            assert_eq!(after.stats.pipelines.frame_thread_builds, 0);
+        } else {
+            assert!(built > 0, "a dry load's change adds no water's fog: its first frame under builds it");
+        }
     }
 }

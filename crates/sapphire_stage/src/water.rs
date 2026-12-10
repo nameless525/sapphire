@@ -23,22 +23,80 @@
 //! - **Shared state:** the share, the tier's count and the evaluations live behind one `Arc`, so a copy handed
 //!   to the arena follows the scene's frame without being handed again. Its bodies change only with the zone's
 //!   water ([`WaterTwin::same_bodies`] says when to hand a new one).
+//! - **Under water** (M6 W4, [`WaterTwin::under`]): the body whose column holds the eye, and its surface there
+//!   with the frame's waves, so a crest crossing the lens counts, while the eye stands under it or within the
+//!   near plane's reach over it; the scene hands it to the renderer as `FramePacket::underwater`, whose fog draws
+//!   the water around the camera. A body's look from inside is its material's ([`UnderLook`]). Like the swim's
+//!   bob, it reads the bodies' shapes alone, never a floor: a camera in a cellar under a lake's column would
+//!   read as in the lake, and a sea covers every column, so ground lower than a zone's sea away from its coast
+//!   would read as under it. No zone has either: the nature zone's sea lies under every low but the coast's.
 //! - **Presentation only:** nothing the simulation steps reads it, so no checksum moves.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
+use sapphire_assets::material::{WaterMaterial, WaterParams};
 use sapphire_look::water::{MAX_WAVES, ResolvedWaves, SeaState, ShoreMap, ShoreTrain};
-use sapphire_math::Vec2;
+use sapphire_math::{Vec2, Vec3};
 use sapphire_zone::water::WaterShape;
 
 /// A water body as the twin reads it: its shape, W2's, which the swim reads too (the zone's own volume), its
-/// waves at a storm's share, and a sea's coast's info texture (M6 H2), none for a lake or a river.
+/// waves at a storm's share, a sea's coast's info texture (M6 H2), none for a lake or a river, and its look from
+/// inside (M6 W4).
 #[derive(Clone, Debug, PartialEq)]
 pub struct TwinBody {
     pub shape: WaterShape,
     pub storm: ResolvedWaves,
     pub coast: Option<Arc<ShoreMap>>,
+    pub under: UnderLook,
+}
+
+/// How many of a body's clear depths a camera inside it sees through before the water hides what's there (M6 W4):
+/// from above, its alpha is whole at its clear depth, down to the bed and back, painted; from inside, the reference
+/// games' swims see far further through the same water.
+pub const UNDER_CLEAR_DEPTHS: f32 = 8.0;
+
+/// The share of the light left at [`UNDER_CLEAR_DEPTHS`] clear depths: −ln of it is the optical depth there.
+const UNDER_HIDDEN: f32 = 2.995_732; // −ln 0.05
+
+/// How far over a body's surface the eye may stand and still be under water's reach (M6 W4), metres: past the
+/// farthest corner of any near plane the engine builds (the orbit camera's lies 0.07 m from the eye), so the
+/// renderer, which knows the near plane, settles each frame's waterline; past this the frame is out of the water.
+pub const UNDER_REACH: f32 = 0.5;
+
+/// A water body's look from inside (M6 W4): its material's, so no document names it twice.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct UnderLook {
+    /// Its colour, linear: the material's deep band.
+    pub tint: Vec3,
+    /// How fast it thickens with distance, extinction per metre: whole at [`UNDER_CLEAR_DEPTHS`] of its
+    /// material's clear depths, but for 5% of the light.
+    pub density: f32,
+}
+
+impl UnderLook {
+    /// The look of a body drawn with `params`, its material's block.
+    #[must_use]
+    pub fn of(params: &WaterParams) -> Self {
+        let [r, g, b, _] = params.deep;
+        let reach = UNDER_CLEAR_DEPTHS * params.depths[0].max(0.01);
+        Self { tint: Vec3::new(r, g, b), density: UNDER_HIDDEN / reach }
+    }
+}
+
+impl Default for UnderLook {
+    /// The renderer's own water's, which a body naming no material draws with.
+    fn default() -> Self {
+        Self::of(&WaterMaterial::default().gpu_params(&[]))
+    }
+}
+
+/// The water the eye is in ([`WaterTwin::under`], M6 W4).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct UnderSample {
+    /// The surface over the eye's column at the time asked, its waves included, metres in the zone.
+    pub surface_y: f32,
+    pub look: UnderLook,
 }
 
 impl TwinBody {
@@ -161,10 +219,30 @@ impl WaterTwin {
         let ground = Vec2::new(x, z);
         let Some(body) = self.bodies.iter().find(|body| body.holds(ground)) else { return 0.0 };
         self.state.evaluations.fetch_add(1, Ordering::Relaxed);
+        self.surface(body, ground, seconds)
+    }
+
+    /// `body`'s surface over its rest at `ground` at `seconds`, as this frame draws it: a sea's coast's breakers
+    /// and swash where the tier draws them (M6 H2), its waves elsewhere. Counts no evaluation: [`Self::height`]
+    /// counts its own, and [`Self::under`] is the camera's.
+    fn surface(&self, body: &TwinBody, ground: Vec2, seconds: f32) -> f32 {
         match self.coast_of(body) {
             Some(coast) => self.waves(body).height_at_coast(coast, ground, seconds),
             None => self.waves(body).height(ground, seconds),
         }
+    }
+
+    /// The water the eye at `eye` (the zone's space) is in at `seconds` on the shaders' clock (M6 W4): the first body
+    /// whose shape holds its column, as [`Self::height`] answers, while the eye stands under its surface there, waves
+    /// and all, or at most [`UNDER_REACH`] over it. The camera's own: not among [`WaterTwinStats::evaluations`],
+    /// which count what animation and presentation ask of the surface.
+    #[must_use]
+    pub fn under(&self, eye: Vec3, seconds: f32) -> Option<UnderSample> {
+        let ground = Vec2::new(eye.x, eye.z);
+        let body = self.bodies.iter().find(|body| body.holds(ground))?;
+        let (rest, _) = body.shape.column(ground.x, ground.y)?;
+        let surface_y = rest + self.surface(body, ground, seconds);
+        (eye.y <= surface_y + UNDER_REACH).then_some(UnderSample { surface_y, look: body.under })
     }
 
     /// The most any body's surface rises or falls from rest this frame, metres: a sea's coast's breakers and swash
@@ -244,7 +322,12 @@ mod tests {
     #[test]
     fn a_copy_follows_the_frames_share_and_counts_its_evaluations() {
         let outline = vec![[-10.0, -10.0], [10.0, -10.0], [10.0, 10.0], [-10.0, 10.0]];
-        let body = TwinBody { shape: WaterShape::Lake { outline, height: 0.0 }, storm: storm(), coast: None };
+        let body = TwinBody {
+            shape: WaterShape::Lake { outline, height: 0.0 },
+            storm: storm(),
+            coast: None,
+            under: UnderLook::default(),
+        };
         let twin = WaterTwin::new(vec![body.clone()]);
         let copy = twin.clone();
         assert_eq!(copy.height(1.0, 2.0, 3.0), 0.0, "calm until told");
@@ -281,9 +364,15 @@ mod tests {
             shape: WaterShape::Lake { outline, height: 0.0 },
             storm: ResolvedWaves::default(),
             coast: None,
+            under: UnderLook::default(),
         };
         let swell = storm();
-        let sea = TwinBody { shape: WaterShape::Ocean { height: -14.0 }, storm: swell, coast: None };
+        let sea = TwinBody {
+            shape: WaterShape::Ocean { height: -14.0 },
+            storm: swell,
+            coast: None,
+            under: UnderLook::default(),
+        };
         let twin = WaterTwin::new(vec![sea.clone(), lake.clone()]);
         assert_eq!(twin.bodies(), [lake.clone(), sea.clone()], "the sea last");
         assert_eq!(twin.with_bodies(vec![sea, lake]).bodies()[1].shape, WaterShape::Ocean { height: -14.0 });
@@ -308,8 +397,18 @@ mod tests {
         let (limit, sea_limit) = wave_limits(&water);
         assert_eq!((limit, sea_limit), (water.wave_count(), 0));
         let outline = vec![[-10.0, -10.0], [10.0, -10.0], [10.0, 10.0], [-10.0, 10.0]];
-        let lake = TwinBody { shape: WaterShape::Lake { outline, height: 0.0 }, storm: storm(), coast: None };
-        let sea = TwinBody { shape: WaterShape::Ocean { height: -14.0 }, storm: storm(), coast: None };
+        let lake = TwinBody {
+            shape: WaterShape::Lake { outline, height: 0.0 },
+            storm: storm(),
+            coast: None,
+            under: UnderLook::default(),
+        };
+        let sea = TwinBody {
+            shape: WaterShape::Ocean { height: -14.0 },
+            storm: storm(),
+            coast: None,
+            under: UnderLook::default(),
+        };
         let twin = WaterTwin::new(vec![lake, sea]);
         twin.follow(1.0, limit, sea_limit);
         assert_eq!(twin.height(40.0, 3.0, 3.0), 0.0, "the flat sea");
@@ -343,7 +442,8 @@ mod tests {
         let swell = storm();
         let coast = beach();
         let shape = WaterShape::Ocean { height: -14.0 };
-        let sea = TwinBody { shape, storm: swell, coast: Some(Arc::clone(&coast)) };
+        let sea =
+            TwinBody { shape, storm: swell, coast: Some(Arc::clone(&coast)), under: UnderLook::default() };
         let twin = WaterTwin::new(vec![sea]);
         twin.follow(1.0, MAX_WAVES, MAX_WAVES);
         let state = SeaState { storm: swell, share: 1.0 };
@@ -370,5 +470,108 @@ mod tests {
             twin.follow_coast(coast_drawn(&settings));
             assert_eq!(twin.height(surf.x, surf.y, 3.0), waves.height(surf, 3.0), "{ocean:?}");
         }
+    }
+
+    /// The eye across a lake's surface in a storm (M6 W4): above it by more than the reach, out of the water; under
+    /// a crest though over the rest surface, in it, the surface the twin's height there; under the rest surface in a
+    /// trough's column, in it; off the lake, in none. The look is the body's, and the sea answers past the lake.
+    #[test]
+    fn the_eye_is_under_water_by_the_surface_over_its_column_waves_and_all() {
+        let outline = vec![[-10.0, -10.0], [10.0, -10.0], [10.0, 10.0], [-10.0, 10.0]];
+        let mut params = WaterMaterial::default().gpu_params(&[]);
+        params.deep = [0.1, 0.3, 0.4, 0.0];
+        params.depths[0] = 2.0;
+        let look = UnderLook::of(&params);
+        assert_eq!(look.tint, Vec3::new(0.1, 0.3, 0.4));
+        assert!(
+            (look.density * UNDER_CLEAR_DEPTHS * 2.0 - 2.995_732).abs() < 1e-5,
+            "5% left at 16 m: {look:?}"
+        );
+        let shape = WaterShape::Lake { outline, height: 1.0 };
+        let lake = TwinBody { shape, storm: storm(), coast: None, under: look };
+        let sea = TwinBody {
+            shape: WaterShape::Ocean { height: -14.0 },
+            storm: ResolvedWaves::default(),
+            coast: None,
+            under: UnderLook::default(),
+        };
+        let twin = WaterTwin::new(vec![lake, sea]);
+        twin.follow(1.0, MAX_WAVES, MAX_WAVES);
+        let seconds = 3.0;
+        // A crest's column and a trough's, near the middle.
+        let columns: Vec<(f32, f32, f32)> = (0..64)
+            .map(|i| {
+                let (x, z) = (-6.0 + 0.2 * i as f32, 0.5);
+                (x, z, twin.height(x, z, seconds))
+            })
+            .collect();
+        let crest = columns.iter().copied().fold((0.0, 0.0, f32::MIN), |a, b| if b.2 > a.2 { b } else { a });
+        let trough = columns.iter().copied().fold((0.0, 0.0, f32::MAX), |a, b| if b.2 < a.2 { b } else { a });
+        assert!(crest.2 > 0.2 && trough.2 < -0.2, "a storm's crest and trough: {crest:?} {trough:?}");
+        twin.take_evaluations();
+
+        let at = |(x, z, _): (f32, f32, f32), y: f32| twin.under(Vec3::new(x, y, z), seconds);
+        // Above the crest by more than the reach: out of the water.
+        assert_eq!(at(crest, 1.0 + crest.2 + UNDER_REACH + 0.01), None, "over the crest's reach");
+        // Over the rest surface but under the crest: in it, its surface the crest's.
+        let under_crest = at(crest, 1.0 + 0.5 * crest.2).expect("under the crest");
+        assert_eq!(under_crest, UnderSample { surface_y: 1.0 + crest.2, look });
+        // Within the reach over it: in reach, the renderer's near plane settling where the waterline falls.
+        assert!(at(crest, 1.0 + crest.2 + 0.5 * UNDER_REACH).is_some(), "in reach over the crest");
+        // Under the rest surface but over a trough: in reach, the surface the trough's.
+        let over_trough = at(trough, 1.0 + 0.5 * trough.2).expect("in reach over the trough");
+        assert_eq!(over_trough.surface_y, 1.0 + trough.2);
+        assert!(at(trough, 1.0 + trough.2 + UNDER_REACH + 0.01).is_none(), "over the trough's reach");
+        // Deep under: in it.
+        assert_eq!(at(crest, -3.0).map(|under| under.look), Some(look));
+        // Past the lake, the sea's, flat at its height.
+        let out = twin.under(Vec3::new(30.0, -20.0, 0.0), seconds).expect("in the sea");
+        assert_eq!(out, UnderSample { surface_y: -14.0, look: UnderLook::default() });
+        assert_eq!(twin.under(Vec3::new(30.0, -13.0, 0.0), seconds), None, "over the sea");
+        assert_eq!(twin.take_evaluations(), 0, "the camera's own aren't counted");
+    }
+
+    /// Under water reads the coast's surface (M6 W4 over H2), as the twin's height does: an eye under a breaker,
+    /// though over the open swell's reach there, is in the water, its surface the twin's height; an eye over the
+    /// shallows at rest under the land, though under the swell's crest there, is out of it. With the coast off,
+    /// both read the open swell again. None of it counts an evaluation.
+    #[test]
+    fn under_water_reads_the_coasts_breakers_and_its_shallows_at_rest() {
+        let swell = storm();
+        let coast = beach();
+        let shape = WaterShape::Ocean { height: -14.0 };
+        let sea =
+            TwinBody { shape, storm: swell, coast: Some(Arc::clone(&coast)), under: UnderLook::default() };
+        let twin = WaterTwin::new(vec![sea]);
+        twin.follow(1.0, MAX_WAVES, MAX_WAVES);
+        let open = SeaState { storm: swell, share: 1.0 }.waves(MAX_WAVES);
+        let seconds = 3.0;
+        let rise = |x: f32, z: f32| twin.height(x, z, seconds) - open.height(Vec2::new(x, z), seconds);
+        // The surf's highest breaker over the swell, and a crest of the swell over the land, where the sea rests.
+        let surf = (0..120)
+            .map(|i| (0.25 * i as f32, 1.0))
+            .fold((0.0, 0.0), |a, b| if rise(b.0, b.1) > rise(a.0, a.1) { b } else { a });
+        let breaker = rise(surf.0, surf.1);
+        assert!(breaker > 0.05, "a breaker over the swell: {breaker} at {surf:?}");
+        let land = (0..120)
+            .map(|i| (-300.0 - 0.25 * i as f32, 5.0))
+            .fold((0.0, 0.0), |a, b| if -rise(b.0, b.1) > -rise(a.0, a.1) { b } else { a });
+        let crest = -rise(land.0, land.1);
+        assert!(crest > 0.05, "a crest of the swell over the land: {crest} at {land:?}");
+        twin.take_evaluations();
+
+        let swell_at = |(x, z): (f32, f32)| -14.0 + open.height(Vec2::new(x, z), seconds);
+        let eye = |(x, z): (f32, f32), y: f32| Vec3::new(x, y, z);
+        let in_breaker = eye(surf, swell_at(surf) + UNDER_REACH + 0.5 * breaker);
+        let over_shallows = eye(land, -14.0 + UNDER_REACH + 0.5 * crest);
+        let under = twin.under(in_breaker, seconds).expect("under the breaker");
+        let wanted = -14.0 + twin.height(surf.0, surf.1, seconds);
+        assert_eq!(under.surface_y, wanted);
+        assert_eq!(twin.under(over_shallows, seconds), None, "over the shallows at rest");
+        twin.take_evaluations();
+        twin.follow_coast(false);
+        assert_eq!(twin.under(in_breaker, seconds), None, "over the open swell's reach");
+        assert!(twin.under(over_shallows, seconds).is_some(), "under the open swell's crest");
+        assert_eq!(twin.take_evaluations(), 0, "the camera's own aren't counted");
     }
 }

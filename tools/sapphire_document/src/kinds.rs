@@ -21,7 +21,9 @@ use sapphire_assets::AssetId;
 use sapphire_assets::cue::Cue;
 use sapphire_assets::cue_table::CueTable;
 use sapphire_assets::graph::v2::AnimGraph;
-use sapphire_assets::material::{AnimeCharacterMaterial, EnvironmentMaterial, MaterialDocument};
+use sapphire_assets::material::{
+    AnimeCharacterMaterial, EnvironmentMaterial, MaterialDocument, WaterMaterial,
+};
 use sapphire_assets::ramp::RampMap;
 use sapphire_assets::ui::UiDocument;
 use sapphire_colliders::ColliderDocument;
@@ -245,6 +247,13 @@ pub fn environment_material() -> Schema<EnvironmentMaterial> {
     Schema { parse: read_document, check: material_rules, importer: Some(MATERIAL_IMPORTER) }
 }
 
+/// A body of water's `.material.ron` (M6 H7): its rules are the family's own, its waves' among them, which the one
+/// wave model checks (`sapphire_look::water::WaveSet::new`), so a wave past its bound is the document's problem.
+#[must_use]
+pub fn water_material() -> Schema<WaterMaterial> {
+    Schema { parse: read_document, check: material_rules, importer: Some(MATERIAL_IMPORTER) }
+}
+
 const MATERIAL_IMPORTER: &str = "Material(())";
 
 fn material_rules<T: MaterialDocument>(document: &T) -> Vec<String> {
@@ -411,6 +420,7 @@ pub enum Kind {
     ZoneLayer,
     Material,
     EnvironmentMaterial,
+    WaterMaterial,
     Ramp,
     Assembly,
     Encounter,
@@ -494,7 +504,7 @@ pub const fn binary() -> &'static [BinaryKind] {
 const MATERIAL_SUFFIX: &str = ".material.ron";
 
 impl Kind {
-    pub const ALL: [Self; 23] = [
+    pub const ALL: [Self; 24] = [
         Self::Moves,
         Self::Graph,
         Self::Cue,
@@ -505,6 +515,7 @@ impl Kind {
         Self::ZoneLayer,
         Self::Material,
         Self::EnvironmentMaterial,
+        Self::WaterMaterial,
         Self::Ramp,
         Self::Assembly,
         Self::Encounter,
@@ -601,6 +612,7 @@ impl Kind {
         [
             (Self::Material, stable_name::<AnimeCharacterMaterial>()),
             (Self::EnvironmentMaterial, stable_name::<EnvironmentMaterial>()),
+            (Self::WaterMaterial, stable_name::<WaterMaterial>()),
         ]
         .into_iter()
         .find_map(|(kind, name)| (family == name).then_some(kind))
@@ -617,7 +629,7 @@ impl Kind {
             Self::Ui => ".ui.ron",
             Self::Zone => ".zone.ron",
             Self::ZoneLayer => ".zonelayer.ron",
-            Self::Material | Self::EnvironmentMaterial | Self::Effects => return None,
+            Self::Material | Self::EnvironmentMaterial | Self::WaterMaterial | Self::Effects => return None,
             Self::Ramp => ".ramp.ron",
             Self::Assembly => ".assembly.ron",
             Self::Encounter => ".encounter.ron",
@@ -648,6 +660,7 @@ impl Kind {
             Self::ZoneLayer => "Zone layers",
             Self::Material => "Character materials",
             Self::EnvironmentMaterial => "Environment materials",
+            Self::WaterMaterial => "Water materials",
             Self::Ramp => "Ramps",
             Self::Assembly => "Prefabs",
             Self::Encounter => "Encounters",
@@ -679,6 +692,7 @@ impl Kind {
             Self::EnvironmentMaterial => {
                 set.open(path, environment_material(), Arc::new(registry_of::<EnvironmentMaterial>()))
             }
+            Self::WaterMaterial => set.open(path, water_material(), Arc::new(registry_of::<WaterMaterial>())),
             Self::Ramp => set.open(path, ramp(), Arc::new(registry_of::<RampMap>())),
             Self::Assembly => set.open(path, assembly(), Arc::new(registry_of::<Assembly>())),
             Self::Encounter => set.open(path, encounter(), Arc::new(registry_of::<EncounterDocument>())),
@@ -712,6 +726,7 @@ impl Kind {
             Self::ZoneLayer => read(zone_layer(), text),
             Self::Material => read(material(), text),
             Self::EnvironmentMaterial => read(environment_material(), text),
+            Self::WaterMaterial => read(water_material(), text),
             Self::Ramp => read(ramp(), text),
             Self::Assembly => read(assembly(), text),
             Self::Encounter => read(encounter(), text),
@@ -748,6 +763,7 @@ impl Kind {
             Self::ZoneLayer => value(zone_layer(), text),
             Self::Material => value(material(), text),
             Self::EnvironmentMaterial => value(environment_material(), text),
+            Self::WaterMaterial => value(water_material(), text),
             Self::Ramp => value(ramp(), text),
             Self::Assembly => value(assembly(), text),
             Self::Encounter => value(encounter(), text),
@@ -779,6 +795,7 @@ impl Kind {
             Self::ZoneLayer => by_path(self, zone_layer(), base, ours, theirs),
             Self::Material => by_path(self, material(), base, ours, theirs),
             Self::EnvironmentMaterial => by_path(self, environment_material(), base, ours, theirs),
+            Self::WaterMaterial => by_path(self, water_material(), base, ours, theirs),
             Self::Ramp => by_path(self, ramp(), base, ours, theirs),
             Self::Assembly => by_path(self, assembly(), base, ours, theirs),
             Self::Encounter => by_path(self, encounter(), base, ours, theirs),
@@ -811,6 +828,9 @@ impl Kind {
             }
             Self::EnvironmentMaterial => {
                 set.recover(entry, environment_material(), Arc::new(registry_of::<EnvironmentMaterial>()))
+            }
+            Self::WaterMaterial => {
+                set.recover(entry, water_material(), Arc::new(registry_of::<WaterMaterial>()))
             }
             Self::Ramp => set.recover(entry, ramp(), Arc::new(registry_of::<RampMap>())),
             Self::Assembly => set.recover(entry, assembly(), Arc::new(registry_of::<Assembly>())),
@@ -845,6 +865,7 @@ impl Kind {
             Self::ZoneLayer => blank_of::<ZoneLayer>(zone_layer(), none),
             Self::Material => blank_of::<AnimeCharacterMaterial>(material(), none),
             Self::EnvironmentMaterial => blank_of::<EnvironmentMaterial>(environment_material(), none),
+            Self::WaterMaterial => blank_of::<WaterMaterial>(water_material(), none),
             Self::Ramp => blank_of::<RampMap>(ramp(), none),
             Self::Assembly => blank_of::<Assembly>(assembly(), none),
             Self::Encounter => blank_of::<EncounterDocument>(encounter(), none),
@@ -903,6 +924,9 @@ impl Kind {
                 Arc::new(registry_of::<EnvironmentMaterial>()),
                 id,
             ),
+            Self::WaterMaterial => {
+                set.create_as(path, &text, water_material(), Arc::new(registry_of::<WaterMaterial>()), id)
+            }
             Self::Ramp => set.create_as(path, &text, ramp(), Arc::new(registry_of::<RampMap>()), id),
             Self::Assembly => set.create_as(path, &text, assembly(), Arc::new(registry_of::<Assembly>()), id),
             Self::Encounter => {

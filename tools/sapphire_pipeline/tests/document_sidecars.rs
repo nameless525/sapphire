@@ -216,7 +216,7 @@ fn the_editor_knows_a_file_by_its_name_as_the_cook_does() {
         terrain, timeline, ui, zone,
     };
     type Rule = fn(&Path) -> bool;
-    let rules: [(Kind, &str, Rule); 18] = [
+    let rules: [(Kind, &str, Rule); 19] = [
         (Kind::Moves, ".moves.ron", moves::is_source),
         (Kind::Graph, ".animgraph.ron", anim_graph::is_source),
         (Kind::Cue, ".cue.ron", audio::is_cue_source),
@@ -236,9 +236,10 @@ fn the_editor_knows_a_file_by_its_name_as_the_cook_does() {
         (Kind::Terrain, ".terrain.ron", terrain::is_document_source),
         (Kind::Effects, ".effects.ron", effects::is_source),
         (Kind::ProbeGrid, ".probes.ron", probes::is_source),
-        // Both materials share a suffix and are told apart by their envelope, read below.
+        // The materials share a suffix and are told apart by their envelope, read below.
         (Kind::Material, ".material.ron", material::is_source),
         (Kind::EnvironmentMaterial, ".material.ron", material::is_source),
+        (Kind::WaterMaterial, ".material.ron", material::is_source),
     ];
     let mixed = |suffix: &str| -> String {
         suffix
@@ -271,7 +272,7 @@ fn the_editor_knows_a_file_by_its_name_as_the_cook_does() {
             Kind::why_none(&path, || Err("no text".to_owned())).contains("a material whose envelope");
         for (kind, _, rule) in &rules {
             let editor = match kind {
-                Kind::Material | Kind::EnvironmentMaterial => material,
+                Kind::Material | Kind::EnvironmentMaterial | Kind::WaterMaterial => material,
                 _ => named == Some(*kind),
             };
             assert_eq!(editor, rule(&path), "{kind:?} of {name}: the editor says {editor}");

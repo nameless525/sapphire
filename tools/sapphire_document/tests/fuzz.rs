@@ -520,6 +520,11 @@ fn every_property_of_every_environment_material_undoes_to_the_same_bytes() {
 }
 
 #[test]
+fn every_property_of_every_water_material_undoes_to_the_same_bytes() {
+    every_shipped(Kind::WaterMaterial, &[], kinds::water_material(), false);
+}
+
+#[test]
 fn every_property_of_every_ramp_undoes_to_the_same_bytes() {
     every_shipped(Kind::Ramp, &[], kinds::ramp(), false);
 }
@@ -644,6 +649,7 @@ fn every_committed_document_opens_for_editing() {
             Kind::ZoneLayer => open(&relative, kinds::zone_layer()).failure().cloned(),
             Kind::Material => open(&relative, kinds::material()).failure().cloned(),
             Kind::EnvironmentMaterial => open(&relative, kinds::environment_material()).failure().cloned(),
+            Kind::WaterMaterial => open(&relative, kinds::water_material()).failure().cloned(),
             Kind::Ramp => open(&relative, kinds::ramp()).failure().cloned(),
             Kind::Assembly => open(&relative, kinds::assembly()).failure().cloned(),
             Kind::Encounter => open(&relative, kinds::encounter()).failure().cloned(),
@@ -728,6 +734,7 @@ fn every_field_a_cook_refusal_names_is_a_path_the_walker_finds() {
             Kind::EnvironmentMaterial => {
                 look(&open(&relative, kinds::environment_material()), &mut named, &mut found);
             }
+            Kind::WaterMaterial => look(&open(&relative, kinds::water_material()), &mut named, &mut found),
             _ => {}
         }
     }
@@ -746,7 +753,9 @@ fn a_materials_kind_is_the_family_its_envelope_names() {
         }
     }
     assert!(families[&Kind::Material] >= 50 && families[&Kind::EnvironmentMaterial] >= 30, "{families:?}");
-    assert_eq!(families.len(), 2, "{families:?}");
+    // The water garden's brook and pond (M6 H7).
+    assert!(families[&Kind::WaterMaterial] >= 2, "{families:?}");
+    assert_eq!(families.len(), 3, "{families:?}");
     let sky = support::read("content/samples/sky.material.ron");
     assert_eq!(Kind::of_material(&sky), None, "a sky's material has no kind yet");
     assert_eq!(Kind::of(std::path::Path::new("nowhere/missing.material.ron")), None);

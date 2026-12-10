@@ -493,3 +493,32 @@ fn a_height_field_replaced_in_place_is_met_at_its_new_height() {
     assert_eq!(world.statics_digest(), edited, "nor does an empty batch");
     assert_eq!(world.floor_below(at, 64.0), Some(after));
 }
+
+/// A statics-only world copied, then the copy taking a field (M6 W14d: the arena's shared world, which a push
+/// changes by a copy while others hold it): the copy digests and is met as the world taking the same field in place
+/// is, holds no body, and the world it was copied from stays as it was.
+#[test]
+fn a_world_copied_then_edited_is_the_world_edited_in_place() {
+    let source = world(false);
+    let fresh = source.statics_digest();
+    let mut held = source.statics_copy();
+    assert_eq!(held.statics_digest(), fresh, "a copy digests as its world");
+    assert_eq!((held.body_count(), held.body_capacity()), (0, 0), "a copy holds no body");
+    let (id, mut field, _) = cells().swap_remove(1);
+    let mut heights = field.heights.to_vec();
+    heights.iter_mut().for_each(|height| *height = height.saturating_add(20_000));
+    field.heights = heights.into();
+    let mut in_place = world(false);
+    in_place.replace_height_field(id, field.clone()).expect("a valid field");
+    held.replace_height_field(id, field).expect("a valid field");
+    assert_eq!(held.statics_digest(), in_place.statics_digest(), "the same edit, the same digest");
+    assert_eq!(source.statics_digest(), fresh, "the world copied from is as it was");
+    let mut moved = 0;
+    for (from, _) in places(32) {
+        let from = from + Vec3::new(0.0, 30.0, 0.0);
+        assert_eq!(held.floor_below(from, 64.0), in_place.floor_below(from, 64.0), "under {from}");
+        moved += usize::from(held.floor_below(from, 64.0) != source.floor_below(from, 64.0));
+    }
+    assert!(moved > 0, "some places stand on the edited cell");
+    assert_eq!(held.floor_below(hole_centre() + Vec3::Y * 30.0, 64.0), None, "the hole kept");
+}

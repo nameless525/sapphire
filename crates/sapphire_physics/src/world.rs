@@ -144,6 +144,7 @@ pub enum WorldError {
     CannotMove(BodyId),
 }
 
+#[derive(Clone)]
 pub(crate) enum StaticGeometry {
     Convex(Convex),
     /// Boxed: a mesh's fields are far larger than a convex shape, which most colliders are.
@@ -152,6 +153,7 @@ pub(crate) enum StaticGeometry {
     Field(Box<Field>),
 }
 
+#[derive(Clone)]
 pub(crate) struct StaticEntry {
     pub(crate) id: ColliderId,
     pub(crate) geometry: StaticGeometry,
@@ -386,6 +388,24 @@ impl PhysicsWorld {
         std::mem::swap(&mut self.statics, &mut other.statics);
         std::mem::swap(&mut self.tree, &mut other.tree);
         std::mem::swap(&mut self.statics_digest, &mut other.statics_digest);
+    }
+
+    /// A world of its static colliders alone, as they stand now, its tree and digest with them, holding no body,
+    /// with room for none and its counters at zero (M6 W14d): what a shared statics-only world (the arena's, which
+    /// the camera, IK and ragdolls read through an `Arc`) is copied to when a `dev` build's terrain push must change
+    /// it while others hold it, so the copy takes the push and the holders are handed it. A height field's samples
+    /// are shared, not copied (`HeightField` holds them in an `Arc`); its entries, its tree and any mesh's triangles
+    /// are. Allocates: never in a step.
+    #[must_use]
+    pub fn statics_copy(&self) -> Self {
+        Self {
+            statics: self.statics.clone(),
+            tree: self.tree.clone(),
+            bodies: Vec::new(),
+            counters: Counters::default(),
+            body_capacity: 0,
+            statics_digest: self.statics_digest,
+        }
     }
 
     /// Takes `field` for the height field static collider `id` is, its pose and groups kept (M6 W14b: a terrain's

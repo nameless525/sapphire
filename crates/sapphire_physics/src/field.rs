@@ -221,6 +221,7 @@ struct Square {
 }
 
 /// A static collider's height field, with what its queries read often.
+#[derive(Clone)]
 pub(crate) struct Field {
     shape: HeightField,
     min: f64,

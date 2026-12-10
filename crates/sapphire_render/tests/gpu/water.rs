@@ -768,6 +768,98 @@ fn water_meets_an_opaque_wall_where_the_scene_depth_says() {
     assert!(above > 50 && below > 50, "{above} pixels above the waterline, {below} below");
 }
 
+/// Foam against what stands in the water (M6 W4): under temporal AA, whose scene prepass the water reads, an opaque
+/// wall standing in a deep lake far from any shore takes the material's foam line where the ray runs through less
+/// water to it than the line's width, and nowhere else: against the same lake with no foam line, the pixels that
+/// change all look through less than 0.6 m of water onto the wall (the line is a 0.35 m run along the ray, about
+/// 0.2 m down the wall at this camera's slope, and the jitter spans a little more), and there are some.
+#[test]
+#[ignore = "needs a GPU"]
+fn foam_rings_what_stands_in_the_water() {
+    const WALL: f32 = -0.5;
+    let eye = Vec3::new(0.0, 2.5, 3.0);
+    let taa = RenderSettings { temporal: true, msaa: Msaa::Off, ..RenderSettings::default() };
+    let draw = |width: f32| {
+        let mut harness = Harness::new(taa, AMBIENT);
+        harness.camera = CameraData::look_at(eye, Vec3::new(0.0, 0.0, WALL), Vec3::Y, FOV, 1.0, 0.05);
+        let document = WaterMaterial { foam: Foam { width, ..Foam::default() }, ..still() };
+        let material = harness.material(&document);
+        harness.wall(WALL, 1.0, (-1.5, 1.0));
+        harness.lake(&Lake::new(OPEN, 4), Some(material));
+        harness.settle(16)
+    };
+    let (bare, foamed) = (draw(0.0), draw(0.35));
+    let world_from_clip = (bare.camera.proj * bare.camera.view).inverse();
+    let (mut ringed, mut stray) = (0, Vec::new());
+    for y in 0..SIDE {
+        for x in 0..SIDE {
+            let index = (y * SIDE + x) as usize;
+            let moved = (0..3).any(|c| bare.pixels[index][c].abs_diff(foamed.pixels[index][c]) > 2);
+            if !moved {
+                continue;
+            }
+            let ndc = Vec3::new(
+                (x as f32 + 0.5) / SIDE as f32 * 2.0 - 1.0,
+                1.0 - (y as f32 + 0.5) / SIDE as f32 * 2.0,
+                0.5,
+            );
+            let dir = (world_from_clip.project_point3(ndc) - eye).normalize();
+            let on_wall = eye + dir * ((WALL - eye.z) / dir.z);
+            if on_wall.x.abs() < 1.05 && (-0.6..0.1).contains(&on_wall.y) {
+                ringed += 1;
+            } else {
+                stray.push((x, y, on_wall));
+            }
+        }
+    }
+    eprintln!("foam along the wall's foot: {ringed} pixels; {} elsewhere", stray.len());
+    assert!(ringed > 20, "foam along the wall's foot: {ringed} pixels");
+    assert!(stray.is_empty(), "{} pixels elsewhere: {:?}", stray.len(), &stray[..stray.len().min(8)]);
+}
+
+/// Foam takes the ray's whole run through the water, not its run across (M6 W4 r3): seen at 60° above the
+/// horizon, a block whose top lies 0.4 m under the surface is at least 0.4 m of water away along every ray, more
+/// than the 0.35 m line, so no pixel changes against the same lake with no foam line (measured across, its top
+/// would be about 0.23 m away and foam). The same block standing up through the surface still takes the line
+/// along its front face's foot.
+#[test]
+#[ignore = "needs a GPU"]
+fn foam_leaves_what_stays_under_the_surface() {
+    const FRONT: f32 = 0.8;
+    let elevation = 60.0_f32.to_radians();
+    let eye = Vec3::new(0.0, 3.0 * elevation.sin(), 3.0 * elevation.cos());
+    let taa = RenderSettings { temporal: true, msaa: Msaa::Off, ..RenderSettings::default() };
+    let draw = |top: f32, width: f32| {
+        let mut harness = Harness::new(taa, AMBIENT);
+        harness.camera = CameraData::look_at(eye, Vec3::ZERO, Vec3::Y, FOV, 1.0, 0.05);
+        let document = WaterMaterial { foam: Foam { width, ..Foam::default() }, ..still() };
+        let material = harness.material(&document);
+        // The block's front face toward the camera and its top: its sides and back are hidden from here.
+        harness.wall(FRONT, FRONT, (-1.5, top));
+        let corners = [
+            Vec3::new(-FRONT, top, FRONT),
+            Vec3::new(FRONT, top, FRONT),
+            Vec3::new(FRONT, top, -FRONT),
+            Vec3::new(-FRONT, top, -FRONT),
+        ];
+        harness.quad(corners, Vec3::Y, &EnvironmentMaterial::default());
+        harness.lake(&Lake::new(OPEN, 4), Some(material));
+        harness.settle(16)
+    };
+    let foamed = |top: f32| {
+        let (bare, foamed) = (draw(top, 0.0), draw(top, 0.35));
+        bare.pixels
+            .iter()
+            .zip(&foamed.pixels)
+            .filter(|(bare, foamed)| (0..3).any(|c| bare[c].abs_diff(foamed[c]) > 2))
+            .count()
+    };
+    let (under, through) = (foamed(-0.4), foamed(0.3));
+    eprintln!("foam: {under} pixels over the block under the surface, {through} around the block through it");
+    assert_eq!(under, 0, "the block under the surface takes no foam");
+    assert!(through > 20, "the block through the surface takes the line: {through} pixels");
+}
+
 /// A storm on a small lake (M6 H1a): four waves 2.6 to 7 m long across each other, their fold sum about 0.7, and
 /// two detail normals.
 fn stormy() -> Waves {

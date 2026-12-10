@@ -45,8 +45,9 @@
 // - **Light:** the bands lit by the key light (its cascades' shadow, tinted) and the frame's ambient; the sun's
 //   highlight; **sparkles**, footprint-sized glints of the sun, one a world cell where its hash passes the
 //   threshold, their edges filtered over the pixel's footprint so a turn of the camera moves their light little
-//   (`WATER_SPARKLES`, off on the phones); a foam line by the shore distance; and on land, inside the drawn
-//   margin, a wet film darkening the bank.
+//   (`WATER_SPARKLES`, off on the phones); a foam line by the shore distance, and where the scene depth is read
+//   one around what stands in the water by the ray's run through the water to it (M6 W4); and on land, inside
+//   the drawn margin, a wet film darkening the bank.
 // - **Reflection:** Fresnel's share of the body's reflection probe, through its box (`WATER_REFLECTION` 2, the
 //   desktops), along the reflected ray as it is (1, Mobile-High), or the sky alone (0, Mobile-Low), and the sky
 //   where the body has no probe shown.
@@ -150,6 +151,17 @@ override WATER_REFRACTION: bool = false;
 const WATER_REFRACTION_REACH: f32 = 2.0;
 const WATER_REFRACTION_BEND: f32 = 0.5;
 const WATER_REFRACTION_FADE: f32 = 0.3;
+// Foam against what stands in the water (M6 W4, where `WATER_SCENE_DEPTH`): the scene's depth meets the surface
+// over the cooked bed by more than the first and whole past the second, metres, so a bank the cook and the drawn
+// ground place a little apart draws none, and a rock, a post or a wading leg draws the material's foam line
+// around it, as wide in metres of the ray's run through the water to it as the shore's is in metres from the
+// shore; what stays under the surface is at least its depth away, so it takes none under a line as wide as that.
+const WATER_CONTACT_LOW: f32 = 0.25;
+const WATER_CONTACT_HIGH: f32 = 0.5;
+// Where the surface's own face slopes past 50° (a fall's, `sapphire_zone::water::river`'s), none, and whole under
+// 40°: the cosines of those slopes.
+const WATER_CONTACT_STEEP: f32 = 0.643;
+const WATER_CONTACT_LEVEL: f32 = 0.766;
 
 // One body's uniforms (`water::GpuWaterBody`). 512 bytes.
 struct WaterBody {
@@ -655,6 +667,7 @@ fn fs_water(in: WaterVaryings) -> @location(0) vec4<f32> {
     let dir = offset / distance;
     let info = water_info_at(in.world_position.xz);
     var depth = info.depth;
+    var contact = 0.0;
     if WATER_SCENE_DEPTH {
         // Reverse-Z with an infinite far plane: view depth is near / depth, and a pixel nothing covered (depth 0)
         // is as far as the sky. The view depth between the surface and what lies behind it, along the ray and
@@ -663,8 +676,17 @@ fn fs_water(in: WaterVaryings) -> @location(0) vec4<f32> {
         let behind = textureLoad(water_scene_depth, vec2<i32>(in.clip_position.xy), 0);
         let scene = select(FOG_SKY_DISTANCE, near / behind, behind > 0.0);
         let surface = near / in.clip_position.z;
-        let through = max(scene - surface, 0.0) * (distance / max(surface, 1e-6)) * abs(dir.y);
+        let run = max(scene - surface, 0.0) * (distance / max(surface, 1e-6));
+        let through = run * abs(dir.y);
         depth = min(depth, through);
+        // The foam's distance is the ray's whole run through the water to what it meets: a ring keeps its width in
+        // metres along the ray however low the camera looks, narrowing across the water as the look steepens, and a
+        // top under the surface takes none where its run is longer than the line, as one deeper than the line is.
+        // A fall's face isn't the flat water things stand in: its cliff behind it is no rock in the stream.
+        let face = cross(dpdx(in.world_position), dpdy(in.world_position));
+        let level = abs(face.y) / max(length(face), 1e-12);
+        contact = water_foam(params, run) * water_step(WATER_CONTACT_LOW, WATER_CONTACT_HIGH, info.depth - through)
+            * water_step(WATER_CONTACT_STEEP, WATER_CONTACT_LEVEL, level);
     }
 
     var running = vec3<f32>(0.0);
@@ -701,6 +723,9 @@ fn fs_water(in: WaterVaryings) -> @location(0) vec4<f32> {
     }
     if OCEAN_SHORE > 0u {
         foam = max(foam, water_shore_foam(params, info.shore, in.rest, frame.time.x));
+    }
+    if WATER_SCENE_DEPTH {
+        foam = max(foam, contact);
     }
     let diffuse_light = sun * saturate(dot(up, l)) + ambient_light(up);
     let body = mix(band, params.foam.rgb, foam) * diffuse_light;

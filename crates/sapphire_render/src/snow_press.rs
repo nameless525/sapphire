@@ -144,6 +144,10 @@ pub struct SnowPressStats {
     pub refills: u32,
     /// Texels the camera's move brought in, started at rest.
     pub texels_brought_in: u32,
+    /// 1 on a frame that started the press over, every texel at rest: its first, and the first after a zone's
+    /// change ([`Renderer::reset_interaction_buffer`](crate::Renderer::reset_interaction_buffer)), a tier's or a
+    /// frame that couldn't draw it.
+    pub started: u32,
     /// The press's bytes, both textures; 0 without one.
     pub bytes: u64,
     /// Pipelines built: the refill's.
@@ -535,6 +539,7 @@ impl SnowPress {
             texels: draws * self.grid.texels * self.grid.texels,
             refills: draws,
             texels_brought_in: frame.brought_in,
+            started: draws * frame.uniforms.counts[2],
             bytes,
             pipelines,
         };
@@ -550,6 +555,12 @@ impl SnowPress {
             queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&uniforms));
             self.written = uniforms;
         }
+    }
+
+    /// Starts over at a zone's change: the next frame that draws sets every texel at rest, so no zone shows the
+    /// last one's trenches.
+    pub(crate) fn reset(&mut self) {
+        self.frames.reset();
     }
 
     fn bytes(&self) -> u64 {

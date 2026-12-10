@@ -30,6 +30,9 @@
 //! - **What falls** (M6 G5): the kinds that shed, each with its canopy's box (its mesh's canopy proxy's, taken as
 //!   the mesh uploads, [`canopy_bounds`]) and its mesh's, which the scene's shedding is laid with
 //!   ([`ZoneField::shed_kinds`]) beside the cells' trees.
+//! - **The interaction buffer** starts over at the first update after a zone opens, arrives or closes
+//!   ([`Renderer::reset_interaction_buffer`], M6 V8a): grass's trail and deep snow's press at rest, whatever
+//!   foliage either zone holds.
 //!
 //! [`Content::begin_zone`]: crate::content::Content::begin_zone
 //! [`Content::update`]: crate::content::Content::update
@@ -86,6 +89,12 @@ pub(crate) struct ZoneField {
     /// The renderer's field holds kinds this set, which a zone without foliage clears: one it didn't set (the
     /// sandbox's stand) is left alone.
     renderer_kinds: bool,
+    /// A zone opened, arrived or closed since the last update: the renderer's interaction buffer starts over at
+    /// the next (M6 V8a), whatever foliage either zone holds.
+    starts_over: bool,
+    /// Whether the stage may lay a cover (M6 V8a, [`Scene::may_cover`](crate::Scene::may_cover)), which the
+    /// renderer's press follows ([`Renderer::declare_cover`]).
+    covers: bool,
     pub(crate) cells: FieldCells,
     /// Grass chunks a frame, the streamer's.
     pub(crate) grass_chunks: u32,
@@ -122,6 +131,7 @@ impl ZoneField {
         self.kinds_set = false;
         self.atlas_levels.clear();
         self.atlas_levels_asked = false;
+        self.starts_over = true;
     }
 
     /// Whether each update waits for the grass chunks still on the jobs pool: [`ZoneGrass::set_waits`].
@@ -132,6 +142,11 @@ impl ZoneField {
 
     pub(crate) fn grass_waits(&self) -> bool {
         self.grass_waits
+    }
+
+    /// Whether the stage may lay a cover from the next update on (M6 V8a): see [`Self::covers`].
+    pub(crate) fn set_covers(&mut self, covers: bool) {
+        self.covers = covers;
     }
 
     /// Sets the kinds again from the next update, and every cell after them: a new renderer.
@@ -259,6 +274,13 @@ impl ZoneField {
         levels: &mut TextureLevels,
         renderer: &mut Renderer,
     ) {
+        if std::mem::take(&mut self.starts_over) {
+            // Grass's interaction buffer and deep snow's press start over with the zone (M6 V8a), though neither
+            // zone has a field whose kinds would: a trip between zones of entity foliage alone keeps nothing.
+            renderer.reset_interaction_buffer(self.covers);
+        }
+        // The press has textures and draws only while the stage may lay a cover: the zone's plan or a tool's.
+        renderer.declare_cover(self.covers);
         self.ask_atlas_levels(server);
         self.hold_atlases(levels, &texture);
         if self.kinds_wanted {

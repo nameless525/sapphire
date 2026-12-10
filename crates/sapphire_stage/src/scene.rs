@@ -2020,6 +2020,8 @@ impl Scene {
             self.shed_generation = content.zone_field_generation();
             content.lay_shedding(&mut self.shedding, &self.world_effects);
         }
+        // Whether the stage may lay a cover, for deep snow's press (M6 V8a): its plan's, or a tool's weather.
+        content.set_zone_covers(self.may_cover());
         // The water twin's bodies, read again only when the zone's water changed (M6 H1a).
         if content.water_stamp() != self.water_stamp {
             self.water_stamp = content.water_stamp();

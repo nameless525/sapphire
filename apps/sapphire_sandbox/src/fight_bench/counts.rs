@@ -1018,7 +1018,7 @@ const GROUPS: [&str; 24] = [
 /// M6 H3b, its ice M6 V6, rain on it M6 H6), the foliage field's (M6 G2a) with the zone's cells on their way to it
 /// (M6 G2b), its trees' casters (M6 G3) and its grass ring (M6 W15a), a zone's terrain's (M6 W13a), the fog's volumes
 /// (M6 V2), eye adaptation's (M6 V4) and the footprints (M6 V7).
-pub(crate) static COUNT_ROWS: [CountRow; 385] = [
+pub(crate) static COUNT_ROWS: [CountRow; 387] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -1607,6 +1607,9 @@ pub(crate) static COUNT_ROWS: [CountRow; 385] = [
     row(FOLIAGE_FIELD, "snow press texels", |c| u64::from(c.grass_trail.press.texels)),
     row(FOLIAGE_FIELD, "snow press refills", |c| u64::from(c.grass_trail.press.refills)),
     row(FOLIAGE_FIELD, "snow press bytes", |c| c.grass_trail.press.bytes),
+    // The frames each started over, every texel at rest: the first, and the first after a zone's change (M6 V8a).
+    row(FOLIAGE_FIELD, "grass trail starts", |c| u64::from(c.grass_trail.started)),
+    row(FOLIAGE_FIELD, "snow press starts", |c| u64::from(c.grass_trail.press.started)),
     // A zone's terrain (M6 W13a): the main view's patches by level (a quarter counting as a patch), the shadow
     // cascades' at their coarser levels, and its pages resident and uploaded: `bench/probes.ron`'s `terrain`. Its
     // draws are in the passes' rows (one a view, one a cascade that casts it); its quadtree's walks are the CPU

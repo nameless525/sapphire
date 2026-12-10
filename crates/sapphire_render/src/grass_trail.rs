@@ -225,6 +225,10 @@ pub struct GrassTrailStats {
     pub refills: u32,
     /// Texels the camera's move brought in, started at rest: every texel on a frame that starts the buffer over.
     pub texels_brought_in: u32,
+    /// 1 on a frame that started the buffer over, every texel at rest: its first, and the first after a zone's
+    /// change ([`Renderer::reset_interaction_buffer`](crate::Renderer::reset_interaction_buffer)), a tier's or a
+    /// frame that couldn't draw it (M6 V8a).
+    pub started: u32,
     /// The buffer's bytes, both targets; 0 without one.
     pub bytes: u64,
     /// Pipelines built: the refill's.
@@ -746,6 +750,7 @@ impl GrassTrail {
             blast_writes: frame.uniforms.counts[2],
             refills: u32::from(buffer),
             texels_brought_in: if buffer { frame.brought_in } else { 0 },
+            started: if buffer { frame.uniforms.counts[3] } else { 0 },
             bytes: self.settings.bytes(),
             pipelines: u32::from(self.pipeline.is_some()),
             press: self.press.stats(),
@@ -759,11 +764,13 @@ impl GrassTrail {
         self.press.frame_lost();
     }
 
-    /// Starts over at a zone's load (its field's kinds set or cleared): the next frame clears the buffer and reads
-    /// every body as standing, so a trip that lands near where the last zone's eye was keeps none of its lanes or
-    /// cuts.
+    /// Starts over at a zone's load (its field's kinds set or cleared, or the renderer's
+    /// [`reset_interaction_buffer`](crate::Renderer::reset_interaction_buffer) on any zone's change): the next
+    /// frame clears the buffer, deep snow's press with it, and reads every body as standing, so a trip that lands
+    /// near where the last zone's eye was keeps none of its lanes, cuts or trenches.
     pub(crate) fn reset(&mut self) {
         self.frames.reset();
+        self.press.reset();
     }
 
     fn stats_bytes(&self) -> GrassTrailStats {

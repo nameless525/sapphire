@@ -3576,6 +3576,14 @@ impl Content {
         self.zone_field.grass_waits()
     }
 
+    /// Whether the stage may lay a cover ([`Scene::may_cover`](crate::Scene::may_cover)) from the next update on:
+    /// deep snow's press has textures and draws only while it may (M6 V8a, [`Renderer::declare_cover`]). The
+    /// scene says so every frame and as a zone opens or arrives, before the update that starts the interaction
+    /// buffer over for it.
+    pub(crate) fn set_zone_covers(&mut self, covers: bool) {
+        self.zone_field.set_covers(covers);
+    }
+
     /// Lets go of the zone on stage's foliage: the field is cleared at the next update (M6 G2b).
     pub(crate) fn close_zone_field(&mut self) {
         self.zone_field.take(None, Vec::new(), None);

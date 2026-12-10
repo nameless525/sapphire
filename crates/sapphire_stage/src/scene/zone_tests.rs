@@ -2203,6 +2203,58 @@ fn a_zone_coming_copies_a_kept_mesh_off_the_frames_thread() {
     assert_eq!(copy, &Mesh::read(&bytes).expect("a mesh").to_mesh().expect("its copy"), "the same mesh");
 }
 
+/// M6 V8a: a trip between two zones without a field of their own (the synthetic rooms place entities alone, so no
+/// field's kinds are set on the way) starts grass's interaction buffer over, deep snow's press with it: the first
+/// frame after the arrival sets every texel at rest, so the next zone never shows the last one's trenches. No frame
+/// before it, the coming zone's among them, starts it over. The rooms draw no grass, so the trail itself isn't
+/// drawn here; the same reset starts both (`GrassTrail::reset`), and the renderer's GPU tests show the press's.
+/// The press is the stage's while it may lay a cover (a tool's snow here, the rooms' plans laying none): without
+/// it, the press's textures go and it draws nothing, though its pipeline stays built.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_trip_between_zones_without_a_field_starts_the_interaction_buffer_over() {
+    let settings = small_settings();
+    let mut walk = Walk::rooms(SMALL, 2, no_limits(), Vec::new());
+    // The press, as a zone whose weather may lay a cover makes it.
+    let inventory = PipelineInventory { cover_surfaces: true, ..PipelineInventory::default() };
+    walk.renderer.prewarm(&inventory);
+    let snow = Weather { snow: 0.8, ..Weather::DRY };
+    walk.scene.set_weather(Some(snow));
+    walk.look_from(Vec3::new(16.0, 0.0, 16.0));
+    walk.trip(0, settings);
+    walk.frame();
+    let starts = |walk: &Walk| {
+        let trail = walk.renderer.stats().grass_trail;
+        (trail.press.bytes > 0, trail.press.refills, trail.press.started)
+    };
+    // The character standing in the room presses it each frame.
+    assert_eq!(starts(&walk), (true, 1, 0), "{:?}", walk.renderer.stats().grass_trail);
+    // To the next room, frame by frame as `Walk::trip` goes, to read the first frame after the arrival.
+    walk.scene.prefetch_zone(room(1), settings);
+    walk.scene.hurry_zone(room(1).zone);
+    let mut frames = 0;
+    while walk.scene.zone_load(room(1).zone) != ZoneLoad::Ready {
+        walk.frame();
+        assert_eq!(starts(&walk), (true, 1, 0), "the coming zone starts nothing over");
+        frames += 1;
+        assert!(frames < 100_000, "it never came");
+        std::thread::sleep(Duration::from_micros(100));
+    }
+    walk.scene.arrive_in_zone(room(1).zone, &mut walk.content).expect("it's ready");
+    walk.frame();
+    let arrived = walk.renderer.stats().grass_trail;
+    assert_eq!(starts(&walk), (true, 1, 1), "{arrived:?}");
+    assert_eq!(arrived.press.texels_brought_in, 512 * 512, "{:?}", arrived.press);
+    walk.frame();
+    assert_eq!(starts(&walk), (true, 1, 0), "once");
+    // No cover the stage may lay, no press: its textures go, and its pipeline stays.
+    walk.scene.set_weather(None);
+    walk.frame();
+    walk.frame();
+    let gone = walk.renderer.stats().grass_trail.press;
+    assert_eq!((gone.bytes, gone.refills, gone.pipelines), (0, 0, 1), "{gone:?}");
+}
+
 /// A memory warning between a trip's exit and its swap (M6 X2): on iOS the game trims on the frame's thread
 /// between frames, whatever is under way, so a trip's zone may be coming as it does. Trimmed every frame of the
 /// zone's coming and once more when it's ready, the trip still swaps, and it ends holding what a trip without

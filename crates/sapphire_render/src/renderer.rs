@@ -1307,9 +1307,14 @@ pub struct Renderer {
     /// Whether foliage reads grass's interaction buffer (M6 W15b, [`Self::read_trail`]): from a load that
     /// declares it or kinds of the field that hold grass on, for the renderer's life.
     trail_wanted: bool,
-    /// Whether deep snow's press is made (M6 V8a, [`Self::make_press`]): from a load that declares a cover on, for
-    /// the renderer's life.
+    /// Whether deep snow's press's refill is wanted (M6 V8a, [`Self::make_press`]): from a load that declares a
+    /// cover on, for the renderer's life, on every tier, so a tier with the press builds it at a tier change and no
+    /// later zone waits on a build.
     press_wanted: bool,
+    /// Whether the zone on stage may lay a cover, so the press has textures and draws (M6 V8a): a load's
+    /// declaration ([`Self::make_press`]), then each zone's own ([`Self::reset_interaction_buffer`],
+    /// [`Self::declare_cover`]). A zone without one holds no press, though the pipeline stays built.
+    press_declared: bool,
     /// The generation of the trail's textures foliage's scene group binds (M6 W15b).
     scene_trail: u64,
     /// The character pixel's counters (M6 B6), where [`RenderSettings::measure_pixels`] asks.
@@ -1833,6 +1838,7 @@ impl Renderer {
             frame_ran: AtomicBool::new(false),
             trail_wanted: false,
             press_wanted: false,
+            press_declared: false,
             scene_trail: 0,
             measure,
             unseen,
@@ -2235,6 +2241,23 @@ impl Renderer {
         let cascades = self.shadows.read_cascades(&self.device, &self.queue);
         let fit = |cascade: &crate::shadows::GpuCascade| bytemuck::cast([cascade.area, cascade.depth]);
         cascades.into_iter().map(|(cascade, depth)| (fit(&cascade), depth)).collect()
+    }
+
+    /// Starts grass's interaction buffer over from the next frame (M6 V8a): the trail and deep snow's press at
+    /// rest, every body read as standing. A zone's change calls it, whatever foliage the zones hold, so no zone
+    /// shows the last one's lanes or trenches; setting a field's kinds ([`Self::set_field_kinds`]) does too.
+    /// `covers` is the arriving zone's [`Self::declare_cover`]: whether it may lay a cover (false on a close).
+    pub fn reset_interaction_buffer(&mut self, covers: bool) {
+        self.field.trail_mut().reset();
+        self.declare_cover(covers);
+    }
+
+    /// Whether the zone on stage may lay a cover (M6 V8a; the stage's `may_cover`, its plan's or a tool's
+    /// weather): deep snow's press has textures and draws only while it may. The refill's pipeline stays built
+    /// once a load declared a cover (`make_press`, from the load's warm-up), so a zone that may cover after one that may not never
+    /// waits on a build; its textures come with the zone's first frame and go with the zone.
+    pub fn declare_cover(&mut self, covers: bool) {
+        self.press_declared = covers;
     }
 
     /// Deep snow's press as the work submitted left it (M6 V8a): its side and its texels' units, row by row, read
@@ -4738,11 +4761,10 @@ impl Renderer {
     /// warm-up built it: what a load that declares a cover does on a tier with the press. The textures are made by
     /// the next frame that draws it.
     pub(crate) fn make_press(&mut self) {
-        if !self.makes_press() {
-            return;
-        }
+        // Wanted on every tier, so a rise from one without the press (Mobile-Low) builds it at the tier change.
         self.press_wanted = true;
-        if !self.field.trail().press().has_pipeline() {
+        self.press_declared = true;
+        if self.makes_press() && !self.field.trail().press().has_pipeline() {
             let pipeline = self.press_step()(&self.shaders, &Cancel::default());
             self.field.trail_mut().press_mut().set_pipeline(Some(pipeline));
         }
@@ -6628,7 +6650,7 @@ impl Renderer {
             press: PressInputs {
                 settings: self.settings.snow_press,
                 grid: self.settings.snow_press.grid(&self.settings.grass_trail),
-                declared: self.press_wanted,
+                declared: self.press_declared,
                 time: packet.time_seconds,
                 snowfall: crate::snow_press::snowfall(&packet.precipitation),
             },

@@ -85,7 +85,7 @@ pub struct MemoryLedger {
     pub grass_trail: u64,
     /// Deep snow's press in that buffer (M6 V8a, [`SnowPressStats::bytes`](crate::snow_press::SnowPressStats)):
     /// the press and last frame's copy, 1 MiB on the desktops, 0.25 on Mobile-High and none on Mobile-Low, held
-    /// from a load that declares a cover.
+    /// while the zone on stage may lay a cover.
     pub snow_press: u64,
     /// The process, as its OS counts it (`sapphire_platform::process_memory`): 0 where it isn't read.
     pub process: u64,

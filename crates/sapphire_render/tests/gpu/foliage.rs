@@ -256,6 +256,8 @@ struct Harness {
     storm: sapphire_render::StormSky,
     /// Characters' bodies, copied into every packet (M6 W15b's trail).
     bodies: Vec<CharacterBody>,
+    /// What falls, copied into every packet (M6 V8a's snowfall).
+    precipitation: sapphire_render::PrecipitationFrame,
 }
 
 impl Harness {
@@ -291,6 +293,7 @@ impl Harness {
             lights: Vec::new(),
             storm: sapphire_render::StormSky::default(),
             bodies: Vec::new(),
+            precipitation: sapphire_render::PrecipitationFrame::default(),
         }
     }
 
@@ -352,6 +355,7 @@ impl Harness {
         packet.post = passthrough();
         packet.instances.changed.append(&mut self.added);
         packet.lights.extend_from_slice(&self.lights);
+        packet.precipitation = self.precipitation.clone();
         for (id, &body) in self.bodies.iter().enumerate() {
             packet.characters.push(CharacterInstance {
                 id: InstanceId(1_000_000 + id as u64),
@@ -2649,16 +2653,23 @@ fn a_trees_switch_to_its_impostor_crossfades_and_both_cut() {
     assert!((0.4..=0.6).contains(&share(over_sky)), "the incoming impostor cuts: {over_sky:?}");
 }
 
+/// What [`press_walk`] gives back: the GPU's press (its side and texels), none without one; the twin's texels; the
+/// last frame drawn; and the counters.
+type PressWalk = (Option<(u32, Vec<u16>)>, Vec<u16>, Frame, sapphire_render::RenderStats);
+
 /// M6 V8a: a body walking over a floor, frame `i` at `10 + i / 30` seconds (`None`: no body that frame), with deep
 /// snow's press made where `cover` declares a load whose weather may lay one; the frame at `lose` (an index into
-/// `walk`) is prepared and lost. Beside it, the press's CPU twin (`PressFrames` and `press_texel`) runs on the same
-/// frames. The GPU's press, the twin's, the last frame drawn and the counters.
+/// `walk`) is prepared and lost, before the frame at `reset` the interaction buffer starts over, as a zone's
+/// change starts it, and from the frame at `snow`'s index on its density of snow falls. Beside it, the press's CPU twin (`PressFrames` and `press_texel`) runs on the same frames.
+/// The GPU's press, the twin's, the last frame drawn and the counters.
 fn press_walk(
     settings: RenderSettings,
     cover: bool,
     walk: &[(u32, Option<Vec3>)],
     lose: Option<usize>,
-) -> (Option<(u32, Vec<u16>)>, Vec<u16>, Frame, sapphire_render::RenderStats) {
+    reset: Option<usize>,
+    snow: Option<(usize, f32)>,
+) -> PressWalk {
     use sapphire_render::snow_press::{PressFrames, press_texel};
     let grid = settings.snow_press.grid(&settings.grass_trail);
     let mut harness = Harness::new(settings);
@@ -2680,12 +2691,28 @@ fn press_walk(
     let mut texels = vec![0u16; (grid.texels * grid.texels) as usize];
     let mut last = None;
     for (index, &(frame, place)) in walk.iter().enumerate() {
+        if Some(index) == reset {
+            harness.renderer.reset_interaction_buffer(true);
+            twin.reset();
+        }
+        if let Some((from, density)) = snow.filter(|&(from, _)| from == index) {
+            let layer = sapphire_look::Precipitation {
+                kind: sapphire_look::PrecipitationKind::Snow,
+                density,
+                size: 1.0,
+                speed: 1.0,
+            };
+            harness.precipitation.layers[0] = Some(layer);
+            assert_eq!(from, index);
+        }
+        let snowfall = sapphire_render::snow_press::snowfall(&harness.precipitation);
         harness.time_seconds = 10.0 + f64::from(frame) / 30.0;
         harness.bodies = place
             .map(|place| CharacterBody::capsule(place, place + Vec3::Y * 1.4, 0.3))
             .into_iter()
             .collect();
-        let made = twin.frame(&grid, harness.time_seconds, harness.camera.position, &harness.bodies, 0.0);
+        let made =
+            twin.frame(&grid, harness.time_seconds, harness.camera.position, &harness.bodies, snowfall);
         if Some(index) == lose {
             twin.frame_lost();
             harness.lose();
@@ -2712,9 +2739,9 @@ fn the_press_after_a_walk_matches_its_twin_and_a_still_frame_writes_nothing() {
     let settings = RenderSettings { msaa: Msaa::Off, temporal: false, ..RenderSettings::default() };
     let walk: Vec<(u32, Option<Vec3>)> =
         (0..8).map(|i| (i, Some(Vec3::new(-1.2 + 0.2 * i as f32, 0.0, 0.3)))).collect();
-    let (press, twin, walked, stats) = press_walk(settings, true, &walk, Some(3));
+    let (press, twin, walked, stats) = press_walk(settings, true, &walk, Some(3), None, None);
     let Some((side, press)) = press else {
-        // A device that doesn't render R16Unorm (no TEXTURE_FORMAT_16BIT_NORM) makes no press.
+        // A device that doesn't render R16Unorm as a target makes no press.
         eprintln!("skipped: this device renders no R16Unorm, so it makes no press");
         assert_eq!(stats.grass_trail.press.bytes, 0);
         return;
@@ -2736,14 +2763,106 @@ fn the_press_after_a_walk_matches_its_twin_and_a_still_frame_writes_nothing() {
     // One frame more, the body gone and no snow falling: nothing drawn, nothing changed.
     let mut still = walk.clone();
     still.push((8, None));
-    let (after, _, _, stats) = press_walk(settings, true, &still, Some(3));
+    let (after, _, _, stats) = press_walk(settings, true, &still, Some(3), None, None);
     assert_eq!((stats.grass_trail.press.refills, stats.grass_trail.press.texels), (0, 0));
     assert_eq!(after.expect("a press").1, press, "a still frame leaves the press as it was");
     // Nothing reads the press: the same walk without it draws the same pixels.
-    let (none, _, unpressed, stats) = press_walk(settings, false, &walk, Some(3));
+    let (none, _, unpressed, stats) = press_walk(settings, false, &walk, Some(3), None, None);
     assert!(none.is_none());
     assert_eq!((stats.grass_trail.press.bytes, stats.grass_trail.press.pipelines), (0, 0));
     assert_eq!(walked.pixels, unpressed.pixels);
+}
+
+/// M6 V8a: a zone's change starts the press over: the walk's frames after the reset press only what they press,
+/// every texel before it back at rest on the first, the GPU's press still within a unit of the twin's.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_zones_change_starts_the_press_over() {
+    let settings = RenderSettings { msaa: Msaa::Off, temporal: false, ..RenderSettings::default() };
+    let walk: Vec<(u32, Option<Vec3>)> =
+        (0..8).map(|i| (i, Some(Vec3::new(-1.2 + 0.2 * i as f32, 0.0, 0.3)))).collect();
+    let (Some((_, whole)), _, _, _) = press_walk(settings, true, &walk, None, None, None) else {
+        eprintln!("skipped: this device renders no R16Unorm, so it makes no press");
+        return;
+    };
+    let (press, twin, _, stats) = press_walk(settings, true, &walk, None, Some(6), None);
+    let (_, press) = press.expect("a press");
+    let made = stats.grass_trail.press;
+    assert_eq!((made.started, made.texels_brought_in), (0, 0), "the frame after the reset's: {made:?}");
+    let off = press.iter().zip(&twin).filter(|(gpu, cpu)| gpu.abs_diff(**cpu) > 1).count();
+    assert_eq!(off, 0, "texels more than a unit from the twin");
+    let pressed = |texels: &[u16]| texels.iter().filter(|&&texel| texel > 0).count();
+    // Two frames' footprints against the whole lane.
+    assert!(pressed(&press) * 2 < pressed(&whole), "{} of the lane's {}", pressed(&press), pressed(&whole));
+    // The reset's own frame started the press over.
+    let (_, _, _, stats) = press_walk(settings, true, &walk[..7], None, Some(6), None);
+    let made = stats.grass_trail.press;
+    assert_eq!((made.started, made.texels_brought_in), (1, 512 * 512), "{made:?}");
+}
+
+/// M6 V8a: falling snow fills the press back as its twin does. After a walk, a second of a 0.5 snow layer with no
+/// body in it (30 frames at 30 a second) leaves every texel within a unit of the twin's, the deepest of the lane
+/// shallower by a second's fill at half the heaviest snow: 65535 / 12 s × 0.5, about 2731 units.
+#[test]
+#[ignore = "needs a GPU"]
+fn falling_snow_fills_the_press_back_as_its_twin_does() {
+    let settings = RenderSettings { msaa: Msaa::Off, temporal: false, ..RenderSettings::default() };
+    let mut walk: Vec<(u32, Option<Vec3>)> =
+        (0..8).map(|i| (i, Some(Vec3::new(-1.2 + 0.2 * i as f32, 0.0, 0.3)))).collect();
+    let (Some((_, walked)), _, _, _) = press_walk(settings, true, &walk, None, None, None) else {
+        eprintln!("skipped: this device renders no R16Unorm target, so it makes no press");
+        return;
+    };
+    walk.extend((8..38).map(|i| (i, None)));
+    let (press, twin, _, stats) = press_walk(settings, true, &walk, None, None, Some((8, 0.5)));
+    let (_, press) = press.expect("a press");
+    let off = press.iter().zip(&twin).filter(|(gpu, cpu)| gpu.abs_diff(**cpu) > 1).count();
+    assert_eq!(off, 0, "texels more than a unit from the twin");
+    let made = stats.grass_trail.press;
+    assert_eq!((made.bodies, made.refills), (0, 1), "snow falling draws with no body: {made:?}");
+    let deepest = |texels: &[u16]| i32::from(*texels.iter().max().expect("texels"));
+    let filled = deepest(&walked) - deepest(&press);
+    assert!((filled - 2731).abs() <= 8, "the lane filled {filled} units in a second");
+}
+
+/// M6 V8a: a renderer that starts on Mobile-Low (no press) under a load that may lay a cover builds the press at a
+/// rise to Desktop-High, and its first frame there makes it: 512 texels, 1 MiB, its pipeline, no first use.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_rise_from_mobile_low_makes_the_press() {
+    let low = TierTable::shipped().get(sapphire_render::quality::TierId::MobileLow).render_settings();
+    let high = TierTable::shipped().get(sapphire_render::quality::TierId::DesktopHigh).render_settings();
+    let mut harness = Harness::new(low);
+    let inventory = sapphire_render::PipelineInventory {
+        cover_surfaces: true,
+        ..sapphire_render::PipelineInventory::default()
+    };
+    harness.renderer.prewarm(&inventory);
+    harness.camera =
+        CameraData::look_at(Vec3::new(0.0, 1.6, 3.2), Vec3::new(0.0, 0.4, 0.0), Vec3::Y, 0.9, 1.0, 0.05);
+    let place = Vec3::new(0.0, 0.0, 0.3);
+    harness.bodies = vec![CharacterBody::capsule(place, place + Vec3::Y * 1.4, 0.3)];
+    harness.render();
+    assert_eq!(harness.renderer.stats().grass_trail.press, sapphire_render::SnowPressStats::default());
+    let mut build = harness.renderer.build_tier(&harness.gpu, high).expect("builds");
+    for _ in 0..600 {
+        if build.is_ready() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    harness.renderer.take_tier(build, None).expect("taken");
+    let builds = harness.renderer.stats().pipelines.first_use_builds;
+    harness.time_seconds += 1.0 / 30.0;
+    harness.render();
+    let stats = harness.renderer.stats();
+    if harness.renderer.snow_press_texels().is_none() {
+        eprintln!("skipped: this device renders no R16Unorm target, so it makes no press");
+        return;
+    }
+    let made = stats.grass_trail.press;
+    assert_eq!((made.bytes, made.pipelines, made.refills), (1 << 20, 1, 1), "{made:?}");
+    assert_eq!(stats.pipelines.first_use_builds, builds, "the new tier's first frame builds nothing");
 }
 
 /// M6 V8a: a load that lays no cover makes no press and builds nothing for it; one that does with the press off,
@@ -2755,18 +2874,18 @@ fn a_load_without_snow_and_mobile_low_make_no_press() {
         (0..4).map(|i| (i, Some(Vec3::new(0.2 * i as f32, 0.0, 0.3)))).collect();
     let none = sapphire_render::SnowPressStats::default();
     let exact = RenderSettings { msaa: Msaa::Off, temporal: false, ..RenderSettings::default() };
-    let (press, _, _, stats) = press_walk(exact, false, &walk, None);
+    let (press, _, _, stats) = press_walk(exact, false, &walk, None, None, None);
     assert!(press.is_none());
     assert_eq!(stats.grass_trail.press, none);
     let off = RenderSettings { snow_press: sapphire_render::SnowPressSettings::OFF, ..exact };
-    let (press, _, _, stats) = press_walk(off, true, &walk, None);
+    let (press, _, _, stats) = press_walk(off, true, &walk, None, None, None);
     assert!(press.is_none());
     assert_eq!(stats.grass_trail.press, none);
     let low = TierTable::shipped().get(sapphire_render::quality::TierId::MobileLow).render_settings();
     assert_eq!(low.snow_press.texels, 0);
-    let (press, _, declared, stats) = press_walk(low, true, &walk, None);
+    let (press, _, declared, stats) = press_walk(low, true, &walk, None, None, None);
     assert!(press.is_none());
     assert_eq!(stats.grass_trail.press, none);
-    let (_, _, undeclared, _) = press_walk(low, false, &walk, None);
+    let (_, _, undeclared, _) = press_walk(low, false, &walk, None, None, None);
     assert_eq!(declared.pixels, undeclared.pixels, "Mobile-Low draws as before, to the byte");
 }

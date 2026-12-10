@@ -1532,6 +1532,8 @@ impl Scene {
         // Who was followed where means nothing in another zone (M6 H6b): each starts afresh.
         self.wakes.forget();
         self.wakes.zone_water = self.wakes.water_drawn && content.holds_zone_water();
+        // The arriving zone's plan is the stage's now: whether it may lay a cover, for the press (M6 V8a).
+        content.set_zone_covers(self.may_cover());
         let left = self.close_zone_keeping(content, &ahead);
         self.leave_town();
         for mut next in std::mem::take(&mut self.next_zones) {

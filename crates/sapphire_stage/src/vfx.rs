@@ -41,9 +41,15 @@
 //! the shipped particles' bend: `heat_haze` rising beside the character, shimmering the walls behind it, unless
 //! `--distortion off` says not.
 //!
+//! The `library-combat`, `library-magic` and `library-world` shows lay out each set of the shipped preset library
+//! (M6 N11, `sapphire_vfx::presets`) round the character, the `vfx-library-*` goldens (the `library` module): combat's
+//! and magic's laid again every two seconds, each at a tick that has it at its best age on the goldens' tick, the
+//! world's placed once in a breeze. Every older show plays the library without the presets, as it did before them.
+//!
 //! [`EffectAt`] is no show: one effect of any library, still at a time in front of the character (M6 T14,
 //! `preview`), what the editor's effects pane and `--effect` show on the look-dev stage.
 
+mod library;
 mod preview;
 mod sheets;
 mod terms;
@@ -54,12 +60,14 @@ use sapphire_math::{Quat, Vec3};
 use sapphire_render::VfxFrame;
 use sapphire_render::quality::TierId;
 use sapphire_time::Stopwatch;
+use sapphire_vfx::presets::PresetSet;
 use sapphire_vfx::{
     EffectHandle, EffectId, EffectLibrary, OwnerId, OwnerSteps, Placement, VfxBudget, VfxWorld, WindSample,
     on_ground,
 };
 
 use crate::ik::IkGround;
+use library::{LibraryShow, without_presets};
 
 pub(crate) use preview::EffectPlayer;
 pub use preview::{EffectAt, EffectPlace, MAX_TICKS, TICK_SECONDS};
@@ -139,10 +147,19 @@ pub enum VfxShow {
     /// Heat rising beside the character from the start (M6 N13): the shipped `heat_haze`, whose particles bend the
     /// picture behind them.
     SpriteBend,
+    /// The preset library's combat set laid round the character (M6 N11): a blow's sparks, a slash's crescent, a
+    /// dash's ribbon, a critical blow, a shield's shards, a parry, and the dust of a step and a landing.
+    LibraryCombat,
+    /// Its magic set: a charge and its release, a lance and a chain (beams), a fireball, heat shimmer, an aura and
+    /// a rune circle.
+    LibraryMagic,
+    /// Its world set, on the world's row: a campfire, a torch, a chimney's smoke, a bank of mist, a splash, petals,
+    /// breath at the character's mouth and a dust devil, in a breeze.
+    LibraryWorld,
 }
 
 impl VfxShow {
-    pub const ALL: [Self; 25] = [
+    pub const ALL: [Self; 28] = [
         Self::Arc,
         Self::Hit,
         Self::Dust,
@@ -168,6 +185,9 @@ impl VfxShow {
         Self::MeshParticles,
         Self::Light,
         Self::SpriteBend,
+        Self::LibraryCombat,
+        Self::LibraryMagic,
+        Self::LibraryWorld,
     ];
 
     pub fn name(self) -> &'static str {
@@ -197,11 +217,33 @@ impl VfxShow {
             Self::MeshParticles => "mesh-particles",
             Self::Light => "light",
             Self::SpriteBend => "sprite-bend",
+            Self::LibraryCombat => "library-combat",
+            Self::LibraryMagic => "library-magic",
+            Self::LibraryWorld => "library-world",
         }
     }
 
     pub fn from_name(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|show| show.name() == name)
+    }
+
+    /// The preset library's set it lays out, if it's a `library-*` show (M6 N11).
+    pub fn preset_set(self) -> Option<PresetSet> {
+        match self {
+            Self::LibraryCombat => Some(PresetSet::Combat),
+            Self::LibraryMagic => Some(PresetSet::Magic),
+            Self::LibraryWorld => Some(PresetSet::World),
+            _ => None,
+        }
+    }
+
+    /// Its row of `tier`: the world's for `library-world` (M6 N10's world rows, `sapphire_world::world_budget`), as
+    /// a zone plays its placed effects, the plain table's for every other.
+    pub fn budget(self, tier: TierId) -> VfxBudget {
+        match self.preset_set() {
+            Some(PresetSet::World) => sapphire_world::effects::world_budget(tier),
+            _ => budget(tier),
+        }
     }
 }
 
@@ -365,6 +407,8 @@ pub(crate) struct VfxPlayer {
     fireball: Option<EffectId>,
     /// The heat haze, for the `sprite-bend` show (M6 N13).
     haze: Option<EffectId>,
+    /// The set a `library-*` show lays out (M6 N11).
+    library: Option<LibraryShow>,
     /// Whether its bends draw (`--distortion`): when not, a frame has none.
     distortion: bool,
     /// Whether it lays the placeholder sheets over its library (the `sheets` show, which otherwise plays the duel).
@@ -385,17 +429,6 @@ pub(crate) struct VfxPlayer {
     stepping: Duration,
 }
 
-/// `library` without the preset library (M6 N11): what every show plays, so what each declares and draws is what it
-/// did before the presets were shipped (they're the library's last effects, so every older ID holds).
-fn without_presets(library: &EffectLibrary) -> EffectLibrary {
-    let older = library
-        .names()
-        .filter(|name| !sapphire_vfx::presets::PRESETS.iter().any(|(preset, _)| preset == name))
-        .filter_map(|name| library.find(name).and_then(|id| library.effect(id)).cloned())
-        .collect();
-    EffectLibrary::new(older).expect("the older effects are valid alone")
-}
-
 impl VfxPlayer {
     /// A player of `show` within `budget`.
     pub(crate) fn new(show: VfxShow, budget: VfxBudget) -> Self {
@@ -406,7 +439,8 @@ impl VfxPlayer {
             VfxShow::BandedDust => VfxShow::Dust,
             show => show,
         };
-        let mut library = without_presets(&EffectLibrary::default_effects());
+        let shipped = EffectLibrary::default_effects();
+        let mut library = if show.preset_set().is_some() { shipped } else { without_presets(&shipped) };
         if sheets {
             lay_placeholder_sheets(&mut library);
         }
@@ -441,6 +475,9 @@ impl VfxPlayer {
             | VfxShow::MeshParticles
             | VfxShow::Light
             | VfxShow::SpriteBend
+            | VfxShow::LibraryCombat
+            | VfxShow::LibraryMagic
+            | VfxShow::LibraryWorld
             // Played as the duel, with its sheets laid, and as the dust, banded.
             | VfxShow::Sheets
             | VfxShow::BandedDust => None,
@@ -462,6 +499,7 @@ impl VfxPlayer {
             (show == VfxShow::MeshParticles).then(|| [effect("ice_shards"), effect("petal_burst")]);
         let fireball = (show == VfxShow::Light).then(|| effect("fireball_glow"));
         let haze = (show == VfxShow::SpriteBend).then(|| effect("heat_haze"));
+        let library_show = show.preset_set().map(|set| LibraryShow::new(set, &library));
         let shown_count = match show {
             VfxShow::DecalOne | VfxShow::DistortOne => 1,
             VfxShow::DecalFull => (budget.max_decals as usize).min(MAX_SHOWN_DECALS),
@@ -486,6 +524,7 @@ impl VfxPlayer {
             mesh_particles,
             fireball,
             haze,
+            library: library_show,
             distortion: true,
             sheets,
             shown: [None; MAX_SHOWN_DECALS],
@@ -506,23 +545,34 @@ impl VfxPlayer {
 
     /// Whether its show plays effect meshes, or mesh particles (M6 N7): what the scene declares (M5 L5).
     pub(crate) fn has_meshes(&self) -> bool {
-        self.mesh.is_some() || self.mesh_particles.is_some()
+        self.mesh.is_some()
+            || self.mesh_particles.is_some()
+            || self.library.as_ref().is_some_and(|show| show.meshes)
     }
 
     /// Whether its mesh particles may take banded light: what the scene declares (M6 N7).
     pub(crate) fn has_banded_meshes(&self) -> bool {
-        self.world.library().has_banded_meshes()
+        match &self.library {
+            Some(show) => show.banded_meshes,
+            None => self.world.library().has_banded_meshes(),
+        }
     }
 
     /// Whether its show plays ground decals: what the scene declares (M5 L7).
     pub(crate) fn has_decals(&self) -> bool {
-        self.decals.is_some() || self.landing.is_some()
+        self.decals.is_some()
+            || self.landing.is_some()
+            || self.library.as_ref().is_some_and(|show| show.decals)
     }
 
     /// Whether its show's effects bend the picture and they draw: what the scene declares (M5 L6). The decal
     /// shows' scorches bend.
     pub(crate) fn has_distortion(&self) -> bool {
-        self.distortion && (self.landing.is_some() || self.decals.is_some() || self.haze.is_some())
+        self.distortion
+            && (self.landing.is_some()
+                || self.decals.is_some()
+                || self.haze.is_some()
+                || self.library.as_ref().is_some_and(|show| show.distortion))
     }
 
     /// Its library, whose sheets the stage loads as its atlas (M6 N4b).
@@ -537,12 +587,15 @@ impl VfxPlayer {
 
     /// Whether its quads may take banded light: what the scene declares (M6 N5).
     pub(crate) fn has_banded(&self) -> bool {
-        self.world.library().has_banded()
+        match &self.library {
+            Some(show) => show.banded,
+            None => self.world.library().has_banded(),
+        }
     }
 
     /// Whether its show plays stateless particles: what the scene declares (M6 N8b).
     pub(crate) fn has_stateless(&self) -> bool {
-        self.motes.is_some()
+        self.motes.is_some() || self.library.as_ref().is_some_and(|show| show.stateless)
     }
 
     /// Where the eye is from the next frame written: what its wrapping stateless emitters' boxes are centred on (M6
@@ -667,6 +720,10 @@ impl VfxPlayer {
                 if let Some(haze) = self.haze {
                     self.world.spawn(haze, OwnerId::WORLD, Placement::at(HAZE_SPOT));
                 }
+                None
+            }
+            VfxShow::LibraryCombat | VfxShow::LibraryMagic | VfxShow::LibraryWorld if world_step > 0.0 => {
+                self.lay_the_library();
                 None
             }
             VfxShow::Stateless if world_step > 0.0 && self.world_ticks == 0 => {
@@ -797,6 +854,17 @@ impl VfxPlayer {
         };
     }
 
+    /// This tick's presets of a `library-*` show (M6 N11, the `library` module), the world's in a breeze.
+    fn lay_the_library(&mut self) {
+        let Some(show) = &self.library else { return };
+        if show.set == PresetSet::World && self.world_ticks == 0 {
+            self.world.set_wind(library::BREEZE);
+        }
+        for (effect, placement) in show.laid_at(self.world_ticks) {
+            self.world.spawn(effect, OwnerId::WORLD, placement);
+        }
+    }
+
     /// A heavy's landing at `at` on flat ground, turned `turn` radians: its scorch, shockwave and haze.
     fn land(&mut self, at: Vec3, turn: f32) -> Option<EffectHandle> {
         let landing = self.landing?;
@@ -873,7 +941,10 @@ impl VfxPlayer {
             | VfxShow::RibbonBeam
             | VfxShow::MeshParticles
             | VfxShow::Light
-            | VfxShow::SpriteBend => {}
+            | VfxShow::SpriteBend
+            | VfxShow::LibraryCombat
+            | VfxShow::LibraryMagic
+            | VfxShow::LibraryWorld => {}
         }
     }
 
@@ -1289,10 +1360,52 @@ mod tests {
         }
     }
 
+    /// Each `library-*` show draws its set whole on every tier, at the tick the `vfx-library-*` goldens capture (M6
+    /// N11): its presets on its world's row (combat's for combat and magic, the world's for the world), nothing
+    /// refused or dropped, every one of its eight presets still playing or just played; and it declares what its set
+    /// draws, from the set alone. Every older show plays the library without the presets.
+    #[test]
+    fn the_library_shows_draw_their_sets_whole() {
+        use sapphire_render::quality::TierId;
+        for show in [VfxShow::LibraryCombat, VfxShow::LibraryMagic, VfxShow::LibraryWorld] {
+            for tier in [TierId::DesktopHigh, TierId::DesktopLow, TierId::MobileHigh, TierId::MobileLow] {
+                let budget = show.budget(tier);
+                let (player, frame) = frame_after(show, budget, 150);
+                let stats = player.world.stats();
+                let drops = [
+                    stats.dropped_particles,
+                    stats.dropped_ribbon_points,
+                    stats.dropped_effects,
+                    stats.dropped_meshes,
+                    stats.dropped_mesh_particles,
+                    stats.dropped_decals,
+                    if budget.max_distortions == 0 { 0 } else { stats.dropped_distortions },
+                    stats.dropped_events,
+                    stats.dropped_stateless,
+                ];
+                assert_eq!(drops, [0; 9], "{show:?} on {tier:?}");
+                assert!(frame.stats.effects >= 6, "{show:?} on {tier:?}: {} effects", frame.stats.effects);
+                assert!(!frame.sprites.is_empty(), "{show:?} on {tier:?}");
+            }
+            let player = VfxPlayer::new(show, show.budget(TierId::DesktopHigh));
+            let magic = show == VfxShow::LibraryMagic;
+            assert!(player.has_banded() && player.has_meshes(), "{show:?}");
+            // Magic's shapes are effect meshes, none a particle's.
+            assert_eq!(player.has_banded_meshes(), !magic, "{show:?}");
+            assert_eq!((player.has_decals(), player.has_distortion()), (magic, magic), "{show:?}");
+            assert_eq!(player.has_stateless(), show != VfxShow::LibraryCombat, "{show:?}");
+        }
+        assert_eq!(VfxShow::LibraryWorld.budget(TierId::MobileLow), VfxBudget::WORLD_MOBILE_LOW);
+        let older = VfxPlayer::new(VfxShow::Duel, VfxBudget::DESKTOP_HIGH);
+        assert!(older.library().find("impact_spark").is_none() && !older.has_banded());
+    }
+
     #[test]
     fn a_show_allocates_nothing_once_warmed() {
         for show in VfxShow::ALL {
-            let (mut player, mut frame) = frame_after(show, VfxBudget::DESKTOP_LOW, 240);
+            // The world's presets loop, their smoke living up to 9 s: warmed past their first lives' high water.
+            let warm = if show == VfxShow::LibraryWorld { 1200 } else { 240 };
+            let (mut player, mut frame) = frame_after(show, VfxBudget::DESKTOP_LOW, warm);
             let ((), counts) = sapphire_core::alloc::count_in_scope(|| {
                 for _ in 0..240 {
                     player.tick();

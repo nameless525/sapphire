@@ -690,7 +690,7 @@ impl LookDevSteps<ShownFight> for Flags<'_> {
             ..
         } = &mut *show;
         if let Some(vfx) = options.vfx {
-            scene.play_vfx(vfx, sapphire_stage::vfx::budget(quality.active().id));
+            scene.play_vfx(vfx, vfx.budget(quality.active().id));
             scene.set_vfx_distortion(options.distortion != Some(false));
             // The `sheets` show's placeholders, from the shared pack (M6 N4b).
             if let Some(library) = scene.vfx_library_with_sheets() {

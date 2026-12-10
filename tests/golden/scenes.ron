@@ -2397,6 +2397,52 @@
                 args: ["--shadow-cache", "turns", "--lods", "off", "--look-dev", "hero", "--time-of-day", "18", "--tier", "desktop-high", "--ao", "off",
                        "--capture-frames", "16", "--capture-step", "1", "--vfx", "sprite-bend", "--local-air", "off"],
             ),
+            // The preset library (M6 N11), a set a show, each on Desktop-High and Mobile-Low (the phones draw effects in
+            // the main pass under smaller caps). Combat at 17:00: a blow's star and streaks, a slash's crescent round
+            // the character, a dash's ribbon across the paving, a critical blow's shards, a shield's dome and shards,
+            // a parry's fan and the dust of a step and a landing, each laid so tick 150 has it at its best age.
+            (
+                name: "vfx-library-combat-desktop-high",
+                ticks: 150,
+                args: ["--shadow-cache", "turns", "--lods", "off", "--look-dev", "hero", "--time-of-day", "17", "--tier", "desktop-high", "--ao", "off",
+                       "--capture-frames", "16", "--capture-step", "1", "--vfx", "library-combat"],
+            ),
+            (
+                name: "vfx-library-combat-mobile-low",
+                ticks: 150,
+                args: ["--shadow-cache", "turns", "--lods", "off", "--look-dev", "hero", "--time-of-day", "17", "--tier", "mobile-low", "--ao", "off",
+                       "--capture-frames", "16", "--capture-step", "1", "--vfx", "library-combat"],
+            ),
+            // Magic at dusk: a charge gathering, its release's ring bending the paving, a lance and a chain to their
+            // targets, a fireball's embers and smoke, heat shimmer, an aura round the character and a rune circle at
+            // its feet with its stateless motes.
+            (
+                name: "vfx-library-magic-desktop-high",
+                ticks: 150,
+                args: ["--shadow-cache", "turns", "--lods", "off", "--look-dev", "hero", "--time-of-day", "19", "--tier", "desktop-high", "--ao", "off",
+                       "--capture-frames", "16", "--capture-step", "1", "--vfx", "library-magic"],
+            ),
+            (
+                name: "vfx-library-magic-mobile-low",
+                ticks: 150,
+                args: ["--shadow-cache", "turns", "--lods", "off", "--look-dev", "hero", "--time-of-day", "19", "--tier", "mobile-low", "--ao", "off",
+                       "--capture-frames", "16", "--capture-step", "1", "--vfx", "library-magic"],
+            ),
+            // The world at 17:00, in a breeze, on the world's rows, four seconds in: a campfire, a torch, a chimney's
+            // smoke, a bank of stateless mist, a splash, petals drifting, breath at the character's mouth and a dust
+            // devil.
+            (
+                name: "vfx-library-world-desktop-high",
+                ticks: 240,
+                args: ["--shadow-cache", "turns", "--lods", "off", "--look-dev", "hero", "--time-of-day", "17", "--tier", "desktop-high", "--ao", "off",
+                       "--capture-frames", "16", "--capture-step", "1", "--vfx", "library-world"],
+            ),
+            (
+                name: "vfx-library-world-mobile-low",
+                ticks: 240,
+                args: ["--shadow-cache", "turns", "--lods", "off", "--look-dev", "hero", "--time-of-day", "17", "--tier", "mobile-low", "--ao", "off",
+                       "--capture-frames", "16", "--capture-step", "1", "--vfx", "library-world"],
+            ),
             // The stateless path (M6 N8b): the shipped motes drifting about the camera, each a closed form of its
             // instance's seed and age that the GPU evaluates as it draws, captured at one tick at 60 frames a second
             // (a frame each tick) and at 30 (a frame each second tick): the two byte-identical (exit test 14, held by

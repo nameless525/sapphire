@@ -490,7 +490,7 @@ impl NextZone {
                 }) {
                     Ok(look) => {
                         self.look = look;
-                        let mut streamer = Streamer::new(zone.clone(), self.settings);
+                        let mut streamer = Streamer::new(zone.clone(), content.paced(self.settings));
                         if !falls {
                             streamer.without_shelter();
                         }

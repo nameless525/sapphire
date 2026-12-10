@@ -1482,6 +1482,23 @@ impl Options {
         }
     }
 
+    /// Whether the run is a bench under `--draw-every`, which times nothing and whose count rows CI's scale lane
+    /// holds exactly (M5 X4): a counting walk, or a fight's bench by counts.
+    pub fn counts_only(&self) -> bool {
+        let bench =
+            self.offscreen.as_ref().is_some_and(|run| matches!(run.mode, OffscreenMode::Bench { .. }));
+        self.draw_every.is_some() && bench
+    }
+
+    /// Whether what the run counts follows from its fixed steps alone (M6 fix): a bench by counts
+    /// ([`Self::counts_only`]) with its textures whole, its zone streamed by steps rather than by the clock
+    /// (`StreamPace::Steps`) and every load it asked for landed before the next frame's update. Not one whose
+    /// textures stream (`--texture-streaming on`) or whose frames are paced as a game's (`--bench-pace`): those
+    /// read a game's timing on purpose (exit test 2). Never the game, a timed bench or a capture.
+    pub fn counts_by_steps(&self) -> bool {
+        self.counts_only() && self.texture_streaming != Some(true) && self.bench_pace.is_none()
+    }
+
     /// Whether the scene is the look-dev town: `--look-dev`, or `--arena`, which fights in it.
     pub fn in_town(&self) -> bool {
         self.look_dev.is_some() || self.arena.is_some()
@@ -6867,6 +6884,41 @@ mod tests {
         } else {
             assert!(given.unwrap_err().contains("dev"));
         }
+    }
+
+    /// The lane's counting walk counts by its steps (M6 fix): its zone streams by steps and its loads land before
+    /// the next frame, as its textures are whole. A walk that streams textures or is paced as a game's, a timed
+    /// bench, a capture and the game don't.
+    #[test]
+    fn the_counting_walk_and_only_it_counts_by_steps() {
+        let walk = [
+            "--bench",
+            "3720",
+            "--draw-every",
+            "7",
+            "--tier",
+            "desktop-low",
+            "--size",
+            "320x180",
+            "--zone",
+            "nature",
+            "--zone-walk",
+            "walk",
+            "--compute-threads",
+            "3",
+        ];
+        let by_steps = |args: &[&str]| {
+            let (options, _) = parse(args).unwrap_or_else(|error| panic!("{args:?}: {error}"));
+            (options.counts_only(), options.counts_by_steps())
+        };
+        assert_eq!(by_steps(&walk), (true, true));
+        let fight = ["--bench", "1", "--replay", "x", "--draw-every", "7"];
+        assert_eq!(by_steps(&fight), (true, true), "a fight's bench by counts");
+        assert_eq!(by_steps(&[&walk[..], &["--texture-streaming", "on"]].concat()), (true, false));
+        assert_eq!(by_steps(&[&walk[..], &["--bench-pace", "60"]].concat()), (true, false));
+        assert_eq!(by_steps(&[&walk[..2], &walk[4..]].concat()), (false, false), "a timed walk");
+        assert_eq!(by_steps(&["--capture", "x.png", "--zone", "nature"]), (false, false));
+        assert_eq!(by_steps(&[]), (false, false), "the game");
     }
 
     /// A bench's pace (M5 Z2) goes with a counting walk alone, at a rate above 0.

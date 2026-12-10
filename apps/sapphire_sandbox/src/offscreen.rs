@@ -37,7 +37,7 @@ use sapphire_stage::{CaptureTextures, PlayableLook, StageDesc, headless_gpu};
 #[cfg(feature = "dev")]
 use sapphire_stage::{FRAME, FrameHooks, LoadingFrame, ToolFrame};
 use sapphire_ui::Atlas;
-use sapphire_world::streaming::StreamSettings;
+use sapphire_world::streaming::{StreamPace, StreamSettings};
 
 /// Offscreen targets are sRGB like the swapchain, so they match what the window shows.
 pub(crate) const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -474,7 +474,7 @@ impl LookDevSteps<ShownFight> for Flags<'_> {
         // when a read finishes, so it wants every texture whole unless told to stream.
         let bench =
             options.offscreen.as_ref().is_some_and(|run| matches!(run.mode, OffscreenMode::Bench { .. }));
-        let counts_only = options.draw_every.is_some() && bench;
+        let counts_only = options.counts_only();
         let streams = match self.capture {
             true => options.texture_streaming == Some(true),
             false => options.texture_streaming.unwrap_or(bench && !counts_only),
@@ -485,6 +485,12 @@ impl LookDevSteps<ShownFight> for Flags<'_> {
             (false, false) if counts_only => CaptureTextures::Whole,
             (false, _) => CaptureTextures::Stream,
         };
+        // Nor what it streams on when a read lands or how long a frame's streaming took (M6 fix): a counting walk's
+        // zone streams by steps, and what it asked for lands before the next frame's update.
+        stage.content.set_stream_pace(match options.counts_by_steps() {
+            true => StreamPace::Steps,
+            false => StreamPace::Clock,
+        });
         stage.content.set_texture_pool(options.texture_pool_mib.map(|mib| u64::from(mib) << 20));
         stage.content.set_texture_streaming(streams);
         stage.content.set_streamer_walk(options.streamer_walk.unwrap_or_default());

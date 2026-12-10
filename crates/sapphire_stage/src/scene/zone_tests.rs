@@ -18,7 +18,8 @@ use sapphire_assets::probes::{BOUNCE_COEFFICIENTS, BRICK_PROBES, ProbeData, Prob
 use sapphire_assets::reflections::{ReflectionProbe, ReflectionProbes};
 use sapphire_assets::texture::Swizzle;
 use sapphire_assets::{
-    AssetBudgets, AssetId, AssetKind, AssetServer, LoadPriority, MemoryPackSource, MountState, PipelineKey,
+    AssetBudgets, AssetId, AssetKind, AssetServer, LoadPriority, MemoryPackSource, MountState, PackFile,
+    PackSource, PipelineKey, ReadDone,
 };
 use sapphire_livelink::LivePacks;
 use sapphire_platform::Os;
@@ -27,7 +28,7 @@ use sapphire_render::{RenderSettings, Renderer};
 use sapphire_rhi::{GpuContext, GpuContextDesc, GpuInstance, GpuInstanceDesc, wgpu};
 use sapphire_synthetic_zone::SyntheticZone;
 use sapphire_time::Stopwatch;
-use sapphire_world::streaming::{StreamBudget, StreamSettings};
+use sapphire_world::streaming::{StreamBudget, StreamPace, StreamSettings};
 use sapphire_world::weather::WeatherOverride;
 use sapphire_zone::grid::CellCoord;
 use sapphire_zone::terrain::{
@@ -111,6 +112,33 @@ fn character() -> PackAsset {
     PackAsset::encode(CHARACTER, AssetKind::Mesh, Codec::Lz4, &bytes, Vec::new(), 3).expect("it encodes")
 }
 
+/// How long after it's asked a [`SlowReads`] read lands: far longer than a frame of [`Walk`] takes.
+const SLOW_READ: Duration = Duration::from_millis(30);
+
+/// Packs in memory whose reads land [`SLOW_READ`] after they're asked, each on a thread of its own, as a slow
+/// machine's do: what a frame asks for hasn't landed by the next frame unless something waits for it.
+struct SlowReads(Arc<MemoryPackSource>);
+
+impl PackSource for SlowReads {
+    fn open(&self, name: &str) -> std::io::Result<(PackFile, u64)> {
+        self.0.open(name)
+    }
+
+    fn read(&self, file: PackFile, offset: u64, len: usize, priority: LoadPriority, done: ReadDone) {
+        let late: ReadDone = Box::new(move |result| {
+            std::thread::spawn(move || {
+                std::thread::sleep(SLOW_READ);
+                done(result);
+            });
+        });
+        self.0.read(file, offset, len, priority, late);
+    }
+
+    fn close(&self, file: PackFile) {
+        self.0.close(file);
+    }
+}
+
 /// The stage over a synthetic zone in memory, run frame by frame as the app runs it.
 struct Walk {
     // Drop order: what lives on the GPU before the device.
@@ -139,7 +167,13 @@ impl Walk {
         left_out: Option<String>,
     ) -> Self {
         let budgets = AssetBudgets::UNLIMITED;
-        Self::over(zone, settings, start, budgets, keys, left_out)
+        Self::over(zone, settings, start, budgets, keys, left_out, None)
+    }
+
+    /// As [`Self::new`], on a stage that paces its zones by `pace` (M6 fix), over reads that land [`SLOW_READ`]
+    /// after they're asked.
+    fn paced(zone: SyntheticZone, settings: StreamSettings, start: Vec3, pace: StreamPace) -> Self {
+        Self::over(zone, settings, start, AssetBudgets::UNLIMITED, Vec::new(), None, Some(pace))
     }
 
     fn with_budgets(
@@ -148,7 +182,7 @@ impl Walk {
         start: Vec3,
         budgets: AssetBudgets,
     ) -> Self {
-        Self::over(zone, settings, start, budgets, Vec::new(), None)
+        Self::over(zone, settings, start, budgets, Vec::new(), None, None)
     }
 
     fn over(
@@ -158,28 +192,38 @@ impl Walk {
         budgets: AssetBudgets,
         keys: Vec<PipelineKey>,
         left_out: Option<String>,
+        paced: Option<StreamPace>,
     ) -> Self {
         let pack = zone.pack(vec![character(), listing(keys)]).expect("a pack");
-        Self::opening(pack, settings, start, budgets, left_out)
+        Self::opening(pack, settings, start, budgets, left_out, paced)
     }
 
     /// As [`Self::new`], over [`SyntheticZone::foliage_pack`]'s zone, its plants in the foliage field (M6 G2d).
     fn foliage(zone: SyntheticZone, settings: StreamSettings, start: Vec3) -> Self {
         let pack = zone.foliage_pack(vec![character(), listing(vec![FOLIAGE_KEY])]).expect("a pack");
-        Self::opening(pack, settings, start, AssetBudgets::UNLIMITED, None)
+        Self::opening(pack, settings, start, AssetBudgets::UNLIMITED, None, None)
     }
 
-    /// The stage with the zone in `pack` open, its first focus at `start`.
+    /// The stage with the zone in `pack` open, its first focus at `start`, its zones paced by `paced` over
+    /// [`SlowReads`] where it says.
     fn opening(
         pack: Vec<u8>,
         settings: StreamSettings,
         start: Vec3,
         budgets: AssetBudgets,
         left_out: Option<String>,
+        paced: Option<StreamPace>,
     ) -> Self {
         let source = Arc::new(MemoryPackSource::new());
         source.insert(PACK, pack);
-        let mut walk = Self::standing(source, PACK, budgets, left_out);
+        let mut walk = match paced {
+            None => Self::standing(source, PACK, budgets, left_out),
+            Some(pace) => {
+                let mut walk = Self::standing(SlowReads(source), PACK, budgets, left_out);
+                walk.content.set_stream_pace(pace);
+                walk
+            }
+        };
         let opened = ZoneStage::open(
             &mut walk.content,
             SyntheticZone::id(),
@@ -197,7 +241,7 @@ impl Walk {
 
     /// The stage with nothing open, its character in `pack`.
     fn standing(
-        source: Arc<MemoryPackSource>,
+        source: impl PackSource + 'static,
         pack: &str,
         budgets: AssetBudgets,
         left_out: Option<String>,
@@ -980,7 +1024,7 @@ fn small_settings() -> StreamSettings {
         activate: 32.0,
         load: 48.0,
         release: 64.0,
-        budget: StreamBudget { entities: 1_000, micros: 1_000_000, grass_chunks: 8 },
+        budget: StreamBudget { entities: 1_000, micros: 1_000_000, grass_chunks: 8, pace: StreamPace::Clock },
         proxies: false,
     }
 }
@@ -1062,7 +1106,7 @@ fn a_cell_reaches_the_packet_as_instance_deltas_and_lights_and_leaves_the_same_w
 #[test]
 #[ignore = "needs a GPU"]
 fn a_budget_of_one_shows_a_cell_a_thing_at_a_time_and_the_packet_agrees() {
-    let budget = StreamBudget { entities: 1, micros: 0, grass_chunks: 8 };
+    let budget = StreamBudget { entities: 1, micros: 0, grass_chunks: 8, pace: StreamPace::Clock };
     let settings = StreamSettings { budget, ..small_settings() };
     let mut walk = Walk::new(SMALL, settings, Vec3::new(16.0, 0.0, 16.0));
     // The load screen's frame places what it loaded, all at once: from there on, the budget.
@@ -1076,6 +1120,43 @@ fn a_budget_of_one_shows_a_cell_a_thing_at_a_time_and_the_packet_agrees() {
     let stats = walk.scene.stream_stats().expect("a zone is open");
     assert_eq!((stats.pending, stats.failed), (0, 0), "{stats:?}");
     assert!(stats.total_removed > 0);
+}
+
+/// A stage paced by steps, a counting walk's (M6 fix), opens its zone paced by steps: on a budget whose time is
+/// spent before a frame starts, a frame still places up to the entities, where the clock's places one; and what a
+/// frame's streaming asked for has landed by the next, so no place it asked for before is still loading, though
+/// each read takes many frames' time to land ([`SlowReads`]): `Content::update` waits for them.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_stage_paced_by_steps_streams_its_zone_by_steps_and_lands_what_it_asked_for() {
+    let budget = StreamBudget { entities: 4, micros: 0, grass_chunks: 8, pace: StreamPace::Clock };
+    let settings = StreamSettings { budget, ..small_settings() };
+    let most_placed = |pace| {
+        let mut walk = Walk::paced(SMALL, settings, Vec3::new(16.0, 0.0, 16.0), pace);
+        let paced = walk.scene.stream_settings().expect("a zone is open");
+        assert_eq!(paced.budget, StreamBudget { pace, ..budget });
+        // The load screen's frame places what it loaded, all at once: from there on, the budget.
+        walk.frame();
+        walk.look_from(Vec3::new(112.0, 0.0, 112.0));
+        let mut most = 0;
+        for _ in 0..2_000 {
+            walk.frame();
+            std::thread::sleep(Duration::from_millis(1));
+            let stats = walk.scene.stream_stats().expect("a zone is open");
+            most = most.max(stats.placed);
+            if pace == StreamPace::Steps {
+                assert_eq!(stats.loading, stats.asked, "only this frame's asks are on their way: {stats:?}");
+            }
+            if stats.pending == 0 {
+                break;
+            }
+        }
+        let stats = walk.scene.stream_stats().expect("a zone is open");
+        assert_eq!((stats.pending, stats.failed), (0, 0), "{stats:?}");
+        most
+    };
+    assert_eq!(most_placed(StreamPace::Clock), 1);
+    assert_eq!(most_placed(StreamPace::Steps), 4);
 }
 
 #[test]

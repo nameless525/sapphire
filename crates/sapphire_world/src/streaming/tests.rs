@@ -101,7 +101,7 @@ fn settings() -> StreamSettings {
         activate: 64.0,
         load: 96.0,
         release: 128.0,
-        budget: StreamBudget { entities: 1_000, micros: 1_000_000, grass_chunks: 8 },
+        budget: StreamBudget { entities: 1_000, micros: 1_000_000, grass_chunks: 8, pace: StreamPace::Clock },
         proxies: false,
     }
 }
@@ -293,7 +293,7 @@ fn the_backdrop_stays_wherever_the_focus_goes() {
 fn no_frame_goes_past_the_entity_budget_and_the_nearest_comes_first() {
     let (mut server, _) = server_over(SMALL);
     let mut host = Ledger::default();
-    let budget = StreamBudget { entities: 5, micros: 1_000_000, grass_chunks: 8 };
+    let budget = StreamBudget { entities: 5, micros: 1_000_000, grass_chunks: 8, pace: StreamPace::Clock };
     let mut streamer = streamer(&mut server, StreamSettings { budget, ..settings() });
     let focus = [16.0, 0.0, 16.0];
     // Load everything first, so the order is the placing's and not the loads': the streamer places what
@@ -337,7 +337,7 @@ fn no_frame_goes_past_the_entity_budget_and_the_nearest_comes_first() {
 fn a_budget_of_one_is_slow_and_gets_there() {
     let (mut server, _) = server_over(SMALL);
     let mut host = Ledger::default();
-    let budget = StreamBudget { entities: 1, micros: 0, grass_chunks: 8 };
+    let budget = StreamBudget { entities: 1, micros: 0, grass_chunks: 8, pace: StreamPace::Clock };
     let mut streamer = streamer(&mut server, StreamSettings { budget, ..settings() });
     let focus = [16.0, 0.0, 16.0];
     settle(&mut streamer, focus, &mut server, &mut host);
@@ -349,11 +349,46 @@ fn a_budget_of_one_is_slow_and_gets_there() {
     assert_eq!(streamer.stats().total_placed - streamer.stats().total_removed, 1);
 }
 
+/// A budget whose time is spent before a frame starts (M6 fix): paced by the clock, a frame places the one thing it
+/// always does and stops; paced by steps, as a counting walk streams, it places up to the entities whatever the
+/// time, and the frames it took longer than the time on are still counted.
+#[test]
+fn paced_by_steps_a_spent_clock_still_places_to_the_entity_limit() {
+    let first_frame = |pace| {
+        let (mut server, _) = server_over(SMALL);
+        let mut host = Ledger::default();
+        let budget = StreamBudget { entities: 5, micros: 0, grass_chunks: 8, pace };
+        let mut streamer = streamer(&mut server, StreamSettings { budget, ..settings() });
+        // Every mesh in first, so what a frame places is the budget's alone and not the reads'.
+        let cells =
+            (0..SMALL.side).flat_map(|x| (0..SMALL.side).map(move |z| SyntheticZone::cell_mesh(x, z)));
+        let meshes =
+            [SyntheticZone::backdrop_mesh(), SyntheticZone::instance_mesh()].into_iter().chain(cells);
+        let _loaded: Vec<Handle<Mesh>> = meshes
+            .map(|id| {
+                let mesh = server.load(id).unwrap();
+                server.finish(&mesh, accept).unwrap();
+                mesh
+            })
+            .collect();
+        frame(&mut streamer, [16.0, 0.0, 16.0], &mut server, &mut host);
+        streamer.stats()
+    };
+    let clock = first_frame(StreamPace::Clock);
+    assert_eq!(clock.placed, 1, "{clock:?}");
+    let steps = first_frame(StreamPace::Steps);
+    assert_eq!(steps.placed, 5, "{steps:?}");
+    assert_eq!(steps.over_budget_frames, 1, "reported, not acted on: {steps:?}");
+    assert!(
+        StreamBudget::DESKTOP.pace == StreamPace::Clock && StreamBudget::MOBILE.pace == StreamPace::Clock
+    );
+}
+
 #[test]
 fn a_walk_across_leaves_nothing_behind_and_lets_go_of_what_it_passed() {
     let (mut server, _) = server_over(SMALL);
     let mut host = Ledger::default();
-    let budget = StreamBudget { entities: 8, micros: 1_000_000, grass_chunks: 8 };
+    let budget = StreamBudget { entities: 8, micros: 1_000_000, grass_chunks: 8, pace: StreamPace::Clock };
     let mut streamer = streamer(&mut server, StreamSettings { budget, ..settings() });
     let width = SMALL.cell_size * SMALL.side as f32;
     let mut position = -200.0;
@@ -491,7 +526,7 @@ fn a_new_version_of_the_zone_starts_over_from_its_cells() {
 fn a_preload_makes_the_first_update_whole_whatever_the_budget() {
     let (mut server, _) = server_over(SMALL);
     let mut host = Ledger::default();
-    let budget = StreamBudget { entities: 1, micros: 0, grass_chunks: 8 };
+    let budget = StreamBudget { entities: 1, micros: 0, grass_chunks: 8, pace: StreamPace::Clock };
     let mut streamer = streamer(&mut server, StreamSettings { budget, ..settings() });
     let focus = [16.0, 0.0, 16.0];
     streamer.preload(focus, &mut server, accept);
@@ -619,7 +654,8 @@ fn a_cut_asked_ahead_lands_on_its_places_and_one_not_asked_misses_them() {
     for asked in [false, true] {
         let (mut server, _) = server_over(SMALL);
         let mut host = Ledger::default();
-        let budget = StreamBudget { entities: 8, micros: 1_000_000, grass_chunks: 8 };
+        let budget =
+            StreamBudget { entities: 8, micros: 1_000_000, grass_chunks: 8, pace: StreamPace::Clock };
         let mut streamer = streamer(&mut server, StreamSettings { budget, ..settings() });
         settle(&mut streamer, from, &mut server, &mut host);
         assert_eq!(streamer.stats().unready, 0);

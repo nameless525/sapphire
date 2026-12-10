@@ -174,7 +174,7 @@ use sapphire_look::water::ShoreMap;
 use sapphire_world::effects::WorldEffects;
 use sapphire_world::field::FieldCellStats;
 use sapphire_world::shed::Shedding;
-use sapphire_world::streaming::{StreamSettings, Streamer};
+use sapphire_world::streaming::{StreamBudget, StreamPace, StreamSettings, Streamer};
 use sapphire_zone::water::{
     ArchivedWaterKind, ArchivedWaterShape, WaterShape, WaterSurface as ZoneWaterSurface,
 };
@@ -223,6 +223,8 @@ pub const SKY: AssetId = AssetId::from_text("22d0ccf1-d03c-4387-a00f-42891c86866
 /// How long [`Content::load_screens_alone`], [`Content::zone_pipelines`] and [`Content::find_zone`] wait for what
 /// they read, all told.
 const SCREENS_ALONE_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+/// The longest a counting walk's update waits for one read or decode in flight ([`Content::set_stream_pace`]).
+const LANDS_WITHIN: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// What a zone's look asks its pack's pipelines for ([`Content::mount_zone_pack`]).
 #[derive(Clone, Copy, Debug, Default)]
@@ -1411,6 +1413,9 @@ pub struct Content {
     /// The weather's rain and snow fall; off, no zone declares their pipeline or streams its shelter
     /// (`--precipitation off`, M6 W6, with `Scene::set_precipitation`).
     precipitation: bool,
+    /// How zones' streamers pace their frames, and with [`StreamPace::Steps`] every load in flight lands before an
+    /// update: a counting walk's ([`Self::set_stream_pace`]).
+    stream_pace: StreamPace,
     /// Zones' fog volumes are drawn (M6 V2); off, none is taken or declared (`--no-fog-volumes`, which the
     /// scenes captured in the nature zone before them keep).
     fog_volumes: bool,
@@ -1792,6 +1797,27 @@ impl Content {
         self.precipitation
     }
 
+    /// Paces the zones opened or coming from here on by `pace` (M6 fix): [`StreamPace::Clock`], the default, for
+    /// the game, a bench and a timed run; [`StreamPace::Steps`] for a counting walk, whose count rows CI holds
+    /// exactly on every machine. At steps a zone's streamer stops a frame only at its entities, whatever the time
+    /// (`sapphire_world::streaming`, "Paced by steps"), and each [`Self::update`] first waits, aside from play
+    /// (exit test 2's count), for every read and decode in flight: so a mesh a frame's streaming asked for is
+    /// uploaded at the next update and placed at the next streaming, however slow the machine's reads, while what a
+    /// frame lands fits the tier's `upload_per_frame` (the walks upload a few KiB a frame). A trip's coming zone
+    /// streams by steps too, but its look's parse isn't waited for: it lands when the parse finishes, so a walk
+    /// that takes a trip isn't frame-exact (none does).
+    pub fn set_stream_pace(&mut self, pace: StreamPace) {
+        if pace != self.stream_pace {
+            tracing::info!(target: LOG_TARGET, ?pace, "zones stream at this pace");
+        }
+        self.stream_pace = pace;
+    }
+
+    /// `settings` at the stage's pace ([`Self::set_stream_pace`]): what every zone's streamer is made with.
+    pub(crate) fn paced(&self, settings: StreamSettings) -> StreamSettings {
+        StreamSettings { budget: StreamBudget { pace: self.stream_pace, ..settings.budget }, ..settings }
+    }
+
     /// Draws no storm sky from here on (`--storm-sky off`, M6 Y4, beside `Scene::set_storm_sky`): no zone
     /// declares the sky's storm variants.
     pub fn without_storm_sky(&mut self) {
@@ -2061,6 +2087,7 @@ impl Content {
             sea_draw: Some(SeaDraw::Grid),
             probe_grids: true,
             precipitation: true,
+            stream_pace: StreamPace::Clock,
             fog_volumes: true,
             storm_sky: true,
             sky_optics: true,
@@ -2094,6 +2121,9 @@ impl Content {
     pub fn update(&mut self, renderer: &mut Renderer, gpu: &GpuContext) {
         // First, while the renderer holds what the frame it recorded drew.
         self.gpu.levels.estimate(renderer);
+        if self.stream_pace == StreamPace::Steps {
+            self.land_loads();
+        }
         self.server.update();
         self.prewarm_next_zones(renderer);
         for unloaded in self.server.take_unloaded() {
@@ -2125,6 +2155,21 @@ impl Content {
     fn follow_field_atlases(&mut self, renderer: &mut Renderer) {
         let textures = &self.gpu.textures;
         self.zone_field.follow_atlases(&|id| textures.get(&id).map(|held| &held.object), renderer);
+    }
+
+    /// Waits for every read and decode in flight ([`StreamPace::Steps`], a counting walk's): what the last frame asked
+    /// for, its zone's meshes above all, is then applied by this update and uploaded within its budget, on the
+    /// frame its steps say rather than when the machine's reads finish, while what lands fits the tier's
+    /// `upload_per_frame`: past it, which assets wait for the next frame follows the order the reads finished in.
+    /// Its waits are by design, as a capture's textures' are, so they're aside from play (exit test 2's count). A
+    /// wait that gives up warns, and `sapphire_testkit counts` fails the walk on it.
+    fn land_loads(&mut self) {
+        let _aside = sapphire_core::frame_loads::Aside::begin();
+        while self.server.wait(LANDS_WITHIN) {}
+        let in_flight = self.server.stats().reads_in_flight;
+        if in_flight > 0 {
+            tracing::warn!(target: LOG_TARGET, in_flight, "reads still in flight after a counting walk's wait");
+        }
     }
 
     /// Streams textures by what the views draw (`true`, M5 M5), inside the tier's zone texture pool
@@ -3333,8 +3378,8 @@ impl Content {
         renderer: &mut Renderer,
         gpu: &GpuContext,
     ) -> Streamer<P> {
+        let mut streamer = Streamer::new(zone, self.paced(settings));
         let assets = &mut self.gpu;
-        let mut streamer = Streamer::new(zone, settings);
         if !self.precipitation {
             streamer.without_shelter();
         }

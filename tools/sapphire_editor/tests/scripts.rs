@@ -5908,7 +5908,9 @@ mod foliage {
         use super::foliage_cook::ZONE;
         use sapphire_math::Mat4;
         use sapphire_world::field::FieldCells;
-        use sapphire_world::streaming::{CellHost, InCell, StreamBudget, StreamSettings, Streamer};
+        use sapphire_world::streaming::{
+            CellHost, InCell, StreamBudget, StreamPace, StreamSettings, Streamer,
+        };
         use sapphire_zone::{
             ArchivedCookedBeam, ArchivedCookedEffect, ArchivedCookedLight, ArchivedScatterSet, ScatterSet,
             Zone,
@@ -5951,7 +5953,12 @@ mod foliage {
         server.mount_now("grove").expect("mounts");
         let zone: Handle<Zone> = server.load(ZONE).expect("the zone");
         server.finish(&zone, |_| Ok(())).expect("reads");
-        let budget = StreamBudget { entities: 10_000, micros: u32::MAX, grass_chunks: u32::MAX };
+        let budget = StreamBudget {
+            entities: 10_000,
+            micros: u32::MAX,
+            grass_chunks: u32::MAX,
+            pace: StreamPace::Clock,
+        };
         let settings = StreamSettings { activate: 40.0, load: 60.0, release: 80.0, budget, proxies: false };
         let mut streamer = Streamer::new(zone, settings);
         let mut host = Host::default();

@@ -231,7 +231,11 @@ its probe grid and reflection probes; the `nature-walks:` line), and CI walks it
 district's four. The materials and vertex buffers bound
 are in each walk's counts but not held: they follow the order cells arrive in, which is timing (the table's
 header says so). Every row held is exact, so a count that goes
-down fails as surely as one that goes up. No time is read, so any machine reproduces it:
+down fails as surely as one that goes up. No time is read, so any machine reproduces it: the walk draws whole
+textures, and since the counting-stream fix (M6) its zone streams by steps, to its entities a frame whatever the
+clock, with what a frame asked for landed by the next while it fits the tier's upload budget a frame, so a cell
+lands on the same frame on lavapipe as here (so do bench-scale's `counted`, `counted-night` and `counted-fight`).
+A walk's frames whose streaming took longer than its time budget are said in a note, never held. To walk them:
 
 ```sh
 cargo xtask counts                          # every walk against the table

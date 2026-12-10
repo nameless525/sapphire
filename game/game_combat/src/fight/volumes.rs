@@ -15,7 +15,8 @@
 //! spares every other warming encounter wants, so a wave's arrival in a fixed step takes one of its kind and
 //! allocates nothing (B2). Spares
 //! stand one a frame or more, within what the zone's streaming leaves of its budget that frame
-//! ([`sapphire_world::streaming::StreamBudget`]): at least one, and more while time and entities are left.
+//! ([`sapphire_world::streaming::StreamBudget`]): at least one, and more while time and entities are left, or
+//! entities alone where the zone streams by steps ([`StreamPace::Steps`](sapphire_world::streaming::StreamPace)).
 //! Before a fight's first step, what's in reach then stands all at once, as a load screen would.
 //!
 //! What a spare needs is a warrior's: its meshes and materials are in the shared pack, whose pipelines the
@@ -258,9 +259,9 @@ impl FightShow {
                 if stood > 0
                     && let Pace::Within { budget, spent } = pace
                 {
-                    let limit = Duration::from_micros(u64::from(budget.micros)).saturating_sub(spent);
+                    // The time left of the streaming's, unless the zone streams by steps (a counting walk).
                     if stood * ENTITIES_A_WARRIOR as usize >= budget.entities as usize
-                        || stopwatch.elapsed() >= limit
+                        || budget.time_spent(spent + stopwatch.elapsed())
                     {
                         stand = false;
                     }

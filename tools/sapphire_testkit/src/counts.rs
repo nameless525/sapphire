@@ -316,6 +316,13 @@ pub fn run(paths: &Paths, mode: Mode, walks: &[String], timeout: Duration) -> Re
                     fs::read_to_string(&log).map_err(|e| format!("failed to read {}: {e}", log.display()))?;
                 let rows = read_log(&text);
                 over_budget.push((walk.name, streamed_over_budget(&text)));
+                let late = landed_late(&text);
+                if late > 0 {
+                    failures.push(failed(format!(
+                        "its updates gave up waiting for reads in flight {late} time(s), so what it counted followed \
+                         when they landed"
+                    )));
+                }
                 if rows.is_empty() {
                     failures.push(failed("logged no count rows".to_owned()));
                 }
@@ -348,19 +355,15 @@ pub fn run(paths: &Paths, mode: Mode, walks: &[String], timeout: Duration) -> Re
     );
     match mode {
         Mode::Compare => {
-            let moved = table::compare(&expected, &seen, &names);
+            // A counting walk streams by steps (M6 fix): a frame whose streaming took longer than its budget's time
+            // still placed what its steps asked, so it's said and never held.
             for (walk, frames) in over_budget.into_iter().filter(|&(_, frames)| frames > 0) {
-                let line = format!(
-                    "{walk}: the zone spent its streaming budget on {frames} frame(s), so a cell may have landed a \
-                     frame late on this machine"
+                eprintln!(
+                    "note     {walk}: the zone's streaming took longer than its budget's time on {frames} frame(s), \
+                     which a walk streaming by steps doesn't wait on"
                 );
-                if moved.iter().any(|message| message.starts_with(&format!("{walk} |"))) {
-                    failures.push(line);
-                } else {
-                    eprintln!("note     {line}; no count moved");
-                }
             }
-            failures.extend(moved);
+            failures.extend(table::compare(&expected, &seen, &names));
         }
         Mode::Update if failures.is_empty() => {
             let updated = table::update(&table, &seen, &names, header, is_ceiling, HEADROOM);
@@ -601,6 +604,15 @@ pub fn read_log(text: &str) -> BTreeMap<String, Reading> {
     rows
 }
 
+/// What `sapphire_stage`'s `Content` warns when a counting walk's update stops waiting for the reads in flight
+/// (M6 fix, `Content::set_stream_pace`): from there on its counts follow when the reads land, not its steps.
+const LANDED_LATE: &str = "reads still in flight after a counting walk's wait";
+
+/// How many times a walk's updates gave up waiting for the reads in flight ([`LANDED_LATE`]), from its log.
+fn landed_late(text: &str) -> usize {
+    text.lines().filter(|line| line.contains(LANDED_LATE)).count()
+}
+
 /// The frames a walk's zone spent its streaming budget on, from its `zone walk` line.
 fn streamed_over_budget(text: &str) -> u64 {
     text.lines()
@@ -665,6 +677,21 @@ mod tests {
         assert_eq!(rows.len(), 2 + WALK_ROWS.len());
         assert_eq!(streamed_over_budget(log), 0);
         assert_eq!(streamed_over_budget(&log.replace("over_budget_frames=0", "over_budget_frames=2")), 2);
+    }
+
+    /// A counting walk whose update stopped waiting for its reads (M6 fix) is named, by each warning in its log.
+    #[test]
+    fn a_walk_whose_update_gave_up_on_its_reads_is_named() {
+        let log = "\
+2026-12-11T03:00:00.000000Z  INFO sapphire::stage: zones stream at this pace pace=Steps
+2026-12-11T03:00:01.000000Z  WARN sapphire::stage: reads still in flight after a counting walk's wait in_flight=2
+2026-12-11T03:00:31.000000Z  WARN sapphire::stage: reads still in flight after a counting walk's wait in_flight=1
+2026-12-11T03:01:00.000000Z  INFO sapphire::sandbox: zone walk frames=3780 over_budget_frames=0
+";
+        assert_eq!(landed_late(log), 2);
+        let clean: String =
+            log.lines().filter(|line| !line.contains("WARN")).map(|line| format!("{line}\n")).collect();
+        assert_eq!(landed_late(&clean), 0);
     }
 
     #[test]

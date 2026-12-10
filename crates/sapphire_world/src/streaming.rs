@@ -50,6 +50,17 @@
 //! all: the sandbox's `replays` test runs a fight with streaming off, on, and on another budget, and the
 //! checksums hold.
 //!
+//! # Paced by steps (M6 fix)
+//!
+//! A frame's work stops at whichever of [`StreamBudget`]'s limits runs out first, and its time is the wall
+//! clock's: on a slow machine a frame can stop early and a cell land a frame later. A game, a bench and a timed
+//! run want that. A counting walk, whose rows CI holds exactly on every machine, wants what a frame does to follow
+//! from its fixed steps alone: [`StreamPace::Steps`] stops only at the entities, and a frame that went over the
+//! time still counts in [`StreamStats::over_budget_frames`], reported and not acted on. The stage sets it for a
+//! counting walk and for nothing else, and lands what a frame asked for by the next while it fits the tier's upload
+//! budget a frame (`sapphire_stage`'s `Content::set_stream_pace`); this module reads no clock but the
+//! [`Stopwatch`] it always had.
+//!
 //! # Held
 //!
 //! A fight holds its zone's streaming while an encounter runs ([`Streamer::hold`], M3 W5): no place is
@@ -93,13 +104,34 @@ pub struct StreamBudget {
     /// Grass chunks a host puts in the foliage field a frame, over every cell (M6 G2b,
     /// [`FieldCells`](crate::field::FieldCells)): a cell's trees and cover go at once.
     pub grass_chunks: u32,
+    /// Whether [`Self::micros`] stops a frame's work, or only [`Self::entities`] does (the
+    /// [module docs](self#paced-by-steps-m6-fix)).
+    pub pace: StreamPace,
 }
 
 impl StreamBudget {
     /// §3.2's row on Desktop-Low.
-    pub const DESKTOP: Self = Self { entities: 64, micros: 500, grass_chunks: 8 };
+    pub const DESKTOP: Self = Self { entities: 64, micros: 500, grass_chunks: 8, pace: StreamPace::Clock };
     /// §3.2's row on Mobile-Low.
-    pub const MOBILE: Self = Self { entities: 32, micros: 1_000, grass_chunks: 4 };
+    pub const MOBILE: Self = Self { entities: 32, micros: 1_000, grass_chunks: 4, pace: StreamPace::Clock };
+
+    /// Whether a frame's work that has taken `elapsed` has spent the budget's time: never at
+    /// [`StreamPace::Steps`].
+    #[must_use]
+    pub fn time_spent(&self, elapsed: Duration) -> bool {
+        self.pace == StreamPace::Clock && elapsed >= Duration::from_micros(u64::from(self.micros))
+    }
+}
+
+/// What stops a frame's streaming besides its entities (the [module docs](self#paced-by-steps-m6-fix)).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StreamPace {
+    /// The wall clock too, at [`StreamBudget::micros`]: a game, a bench and a timed run.
+    #[default]
+    Clock,
+    /// Nothing else: a counting walk, whose every frame does what its fixed steps ask, however long it takes.
+    /// [`StreamStats::over_budget_frames`] still counts the frames that took longer than the time.
+    Steps,
 }
 
 /// How a zone streams: three radii in metres, in rising order (see the [module docs](self)), a budget, and
@@ -872,8 +904,8 @@ impl<P> Streamer<P> {
         self.stats_dirty |= !self.pending.is_empty();
         let budget = self.settings.budget;
         let unbudgeted = std::mem::take(&mut self.unbudgeted);
-        let limit = Duration::from_micros(u64::from(budget.micros));
-        let spent = |count: u32| !unbudgeted && (count >= budget.entities || stopwatch.elapsed() >= limit);
+        let spent =
+            |count: u32| !unbudgeted && (count >= budget.entities || budget.time_spent(stopwatch.elapsed()));
 
         // Asking costs a little: a slot and a read queued, for each mesh. Always one place, as with entities.
         let mut asked = 0;
@@ -884,7 +916,7 @@ impl<P> Streamer<P> {
                     if place.want == Want::Active { LoadPriority::High } else { LoadPriority::Normal };
                 ask(place, server, priority);
                 asked += 1;
-                if !unbudgeted && asked >= 1 && stopwatch.elapsed() >= limit {
+                if !unbudgeted && asked >= 1 && budget.time_spent(stopwatch.elapsed()) {
                     break;
                 }
             }

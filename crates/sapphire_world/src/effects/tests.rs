@@ -10,7 +10,7 @@ use sapphire_zone::water::{WaterSite, WaterSiteKind};
 use sapphire_zone::{ArchivedCookedBeam, ArchivedCookedLight, CookedEffect, Zone, ZonePresentation};
 
 use super::*;
-use crate::streaming::{CellHost, InCell, StreamBudget, StreamSettings, Streamer};
+use crate::streaming::{CellHost, InCell, StreamBudget, StreamPace, StreamSettings, Streamer};
 
 const TICK: f32 = 1.0 / 60.0;
 const SMALL: SyntheticZone = SyntheticZone::SMALL;
@@ -120,7 +120,7 @@ fn streamer(server: &mut AssetServer) -> Streamer<Placed> {
         activate: 64.0,
         load: 96.0,
         release: 128.0,
-        budget: StreamBudget { entities: 1_000, micros: 1_000_000, grass_chunks: 8 },
+        budget: StreamBudget { entities: 1_000, micros: 1_000_000, grass_chunks: 8, pace: StreamPace::Clock },
         proxies: false,
     };
     Streamer::new(zone, settings)

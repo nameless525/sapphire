@@ -110,6 +110,8 @@ pub struct SandboxApp {
     steady: bool,
     presented_frames: u64,
     frame_limit: Option<u64>,
+    /// `--seconds`: the real clock's time at which the window exits.
+    time_limit: Option<Duration>,
 }
 
 impl App for SandboxApp {
@@ -532,6 +534,8 @@ impl App for SandboxApp {
             scene.spawn_studio(layout, meshes);
         }
         let audio = match (&options.cue, show.fight.show.cue_show()) {
+            // `--no-audio` (M6 X3): nothing is opened, so nothing is heard.
+            _ if options.no_audio => None,
             (Some(cue), _) => {
                 DeviceAudio::new(cue, platform, &mut content, &mut renderer.renderer, &device.gpu)?
             }
@@ -629,6 +633,7 @@ impl App for SandboxApp {
             format: device.format,
             quality,
             frame_limit: options.frame_limit,
+            time_limit: options.time_limit,
             options: Box::new(options),
             scene,
             input,
@@ -831,7 +836,7 @@ impl App for SandboxApp {
         }
 
         self.scene.end_frame();
-        self.stats.record(frame_time, steps.dropped, presented, &self.stages, &pacing, thermal);
+        self.stats.record(frame_time, steps.alpha, steps.dropped, presented, &self.stages, &pacing, thermal);
         profiling::finish_frame!();
         self.frame_limit_control().unwrap_or(AppControl::Continue)
     }
@@ -1394,8 +1399,11 @@ impl SandboxApp {
     }
 
     /// `--frames N`: exit successfully once N frames were presented, or fail once the run's
-    /// deadline passes without getting there.
+    /// deadline passes without getting there; `--seconds`: exit successfully once that long has passed.
     fn frame_limit_control(&self) -> Option<AppControl> {
+        if self.time_limit.is_some_and(|limit| self.real.elapsed() >= limit) {
+            return Some(AppControl::Exit);
+        }
         let limit = self.frame_limit?;
         if self.presented_frames >= limit {
             return Some(AppControl::Exit);

@@ -62,6 +62,53 @@ pub(crate) struct FrameStats {
     pacing_at_start: PacingStats,
     /// The frame clock's work and display waits at the start of the window.
     work_at_start: FrameWork,
+    /// The fixed step's interpolation fraction over the window.
+    fraction: Fraction,
+}
+
+/// The fixed step's interpolation fraction (its `alpha`) over a window of frames (M6 X3): where a frame draws
+/// between two ticks. Paced to the display, a 60 Hz step on a 60 or 30 Hz display draws at the same fraction
+/// every frame; a fraction that walks is a step out of phase with the display, which beats as the walk wraps.
+/// Its log, read on a phone, says whether the step needs phasing to the display (the phone session's question).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Fraction {
+    frames: u32,
+    sum: f64,
+    least: f32,
+    most: f32,
+    /// The last frame's, for the next's step.
+    last: Option<f32>,
+    /// Each frame's step from the last, the shorter way round the wrap, summed.
+    steps: f64,
+}
+
+impl Fraction {
+    fn record(&mut self, alpha: f32) {
+        let (least, most) = if self.frames == 0 { (alpha, alpha) } else { (self.least, self.most) };
+        self.least = least.min(alpha);
+        self.most = most.max(alpha);
+        self.sum += f64::from(alpha);
+        if let Some(last) = self.last {
+            let step = (alpha - last).abs();
+            self.steps += f64::from(step.min(1.0 - step));
+        }
+        self.last = Some(alpha);
+        self.frames += 1;
+    }
+
+    fn mean(&self) -> f64 {
+        self.sum / f64::from(self.frames.max(1))
+    }
+
+    /// The mean step a frame, 0 for a fraction that holds, up to 0.5.
+    fn drift(&self) -> f64 {
+        self.steps / f64::from(self.frames.saturating_sub(1).max(1))
+    }
+
+    /// The next window's: the last frame carries over, so the first step of the next window is counted.
+    fn next(&self) -> Self {
+        Self { last: self.last, ..Self::default() }
+    }
 }
 
 impl FrameStats {
@@ -76,11 +123,13 @@ impl FrameStats {
         }
     }
 
-    /// Records one frame, paced as `pacing` says, with the frame's thermal reading; logs and resets
-    /// once per [`REPORT_INTERVAL`].
+    /// Records one frame, paced as `pacing` says, drawn at the fixed step's `alpha`, with the frame's thermal
+    /// reading; logs and resets once per [`REPORT_INTERVAL`].
+    #[allow(clippy::too_many_arguments, reason = "one frame's times, fraction, stages, pacing and heat")]
     pub fn record(
         &mut self,
         frame_time: Duration,
+        alpha: f32,
         dropped: Duration,
         presented: bool,
         stages: &Stages,
@@ -97,6 +146,7 @@ impl FrameStats {
         self.worst = self.worst.max(frame_time);
         self.dropped += dropped;
         self.stages.add(stages);
+        self.fraction.record(alpha);
         if self.window < REPORT_INTERVAL {
             return;
         }
@@ -147,14 +197,50 @@ impl FrameStats {
             thermal = %thermal,
             // The threads the hint session names: the frame thread and the compute workers (M6 J3).
             hint_threads = pacing.hint.map(|hint| hint.threads),
+            // The interpolation fraction's spread and walk over the window (M6 X3).
+            alpha_mean = format_args!("{:.3}", self.fraction.mean()),
+            alpha_least = format_args!("{:.3}", self.fraction.least),
+            alpha_most = format_args!("{:.3}", self.fraction.most),
+            alpha_drift = format_args!("{:.4}", self.fraction.drift()),
             "frame stats",
         );
         *self = Self {
+            fraction: self.fraction.next(),
             allocations_at_start: sapphire_core::alloc::stats().total_allocations,
             pacing_at_start: pacing.stats,
             work_at_start: pacing.work,
             last_skip: self.last_skip,
             ..Self::default()
         };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Fraction;
+
+    fn over(alphas: &[f32]) -> Fraction {
+        let mut fraction = Fraction::default();
+        for &alpha in alphas {
+            fraction.record(alpha);
+        }
+        fraction
+    }
+
+    /// A step in phase with the display holds its fraction; one out of phase walks it, the wrap counted the
+    /// short way round, and a window's first step is from the last window's last frame.
+    #[test]
+    fn the_fraction_holds_in_phase_and_walks_out_of_it() {
+        let held = over(&[0.25; 8]);
+        assert_eq!((held.least, held.most, held.drift()), (0.25, 0.25, 0.0));
+        assert!((held.mean() - 0.25).abs() < 1e-9);
+        let walked = over(&[0.8, 0.9, 0.0, 0.1, 0.2]);
+        assert!((walked.drift() - 0.1).abs() < 1e-6, "{}", walked.drift());
+        assert_eq!((walked.least, walked.most), (0.0, 0.9));
+        let mut next = walked.next();
+        assert_eq!((next.frames, next.steps), (0, 0.0));
+        next.record(0.3);
+        assert!((next.steps - 0.1).abs() < 1e-6 && next.frames == 1);
+        assert_eq!(Fraction::default().drift(), 0.0);
     }
 }

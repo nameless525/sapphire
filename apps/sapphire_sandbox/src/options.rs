@@ -417,6 +417,9 @@ impl EffectFlags {
 pub(crate) struct Options {
     /// Exit after this many presented frames.
     pub frame_limit: Option<u64>,
+    /// `--seconds <n>`: the window exits successfully once this long has passed on the real clock, whatever its
+    /// frame rate (M6 X3: the phone session's sittings, thirty minutes at whatever rate the phone holds).
+    pub time_limit: Option<std::time::Duration>,
     /// `--aa off|msaa|taa`: the antialiasing technique instead of the quality tier's, for
     /// comparisons and golden images.
     pub aa: Option<Antialiasing>,
@@ -1223,6 +1226,10 @@ pub(crate) struct Options {
     pub debug_overlay: Option<String>,
     /// `--no-hot-reload`: watch no files. Only `dev` builds watch any.
     pub no_hot_reload: bool,
+    /// `--no-audio`: the window opens no audio device, so a zone's ambience, a fight's cues and `--cue` are heard
+    /// by nobody and mixed by nothing (M6 X3: a phone session's windowed sittings on the iOS Simulator, which
+    /// plays through this Mac's speakers). A capture, a bench and `--offscreen` never open one anyway.
+    pub no_audio: bool,
     /// `--combat-input`: the windowed app's input is combat's bindings alone.
     pub combat_input: bool,
     /// `--live-link <mode>`: how live link takes connections, instead of listening on the
@@ -1815,6 +1822,13 @@ impl Options {
             };
             match name {
                 "--frames" => options.frame_limit = Some(number(&value("--frames")?, "--frames")?),
+                "--seconds" => {
+                    let seconds: u64 = number(&value("--seconds")?, "--seconds")?;
+                    if seconds == 0 {
+                        return Err("--seconds expects a whole number of seconds above 0".to_owned());
+                    }
+                    options.time_limit = Some(std::time::Duration::from_secs(seconds));
+                }
                 "--aa" => {
                     options.aa = Some(match value("--aa")?.as_str() {
                         "off" => Antialiasing::Off,
@@ -3514,6 +3528,7 @@ impl Options {
                     })?);
                 }
                 "--no-hot-reload" => options.no_hot_reload = true,
+                "--no-audio" => options.no_audio = true,
                 "--combat-input" => options.combat_input = true,
                 "--serial-passes" => options.serial_passes = true,
                 "--bench-overlap" => options.bench_overlap = true,
@@ -3623,7 +3638,7 @@ impl Options {
                 "--capture-step" => capture_step = Some(number(&value("--capture-step")?, "--capture-step")?),
                 "--capture-through-trips" => options.capture_through_trips = true,
                 "--size" => size = Some(parse_size(&value("--size")?)?),
-                "--replay" => replay = Some(PathBuf::from(value("--replay")?)),
+                "--replay" => replay = Some(in_home(&value("--replay")?, std::env::var_os("HOME"))),
                 "--record" => record = Some(PathBuf::from(value("--record")?)),
                 "--scenario" => scenario = Some(value("--scenario")?),
                 "--script" => script = Some(value("--script")?),
@@ -3980,6 +3995,13 @@ impl Options {
         let frames = CaptureFrames { count: capture_frames.unwrap_or(1), step: capture_step.unwrap_or(0) };
         if usize::from(capture.is_some()) + usize::from(bench.is_some()) + usize::from(serve) > 1 {
             return Err(format!("{CAPTURE_FLAG}, {BENCH_FLAG} and {OFFSCREEN_FLAG} are exclusive"));
+        }
+        if options.time_limit.is_some() && (serve || sheet.is_some() || capture.is_some() || bench.is_some())
+        {
+            return Err(format!(
+                "--seconds ends a window: {CAPTURE_FLAG}, {BENCH_FLAG}, {OFFSCREEN_FLAG} and {CONTACT_SHEET_FLAG} end \
+                 by their own frames"
+            ));
         }
         let mode = match (capture, bench) {
             _ if serve => Some(OffscreenMode::Serve),
@@ -4734,6 +4756,14 @@ impl GameStart {
     }
 }
 
+/// A `--replay` path, `~/` read as the app's home (M6 X3): on an iPhone its data container, where the phone
+/// session copies its replays, a path no one outside the app knows; elsewhere as written.
+fn in_home(path: &str, home: Option<std::ffi::OsString>) -> PathBuf {
+    match (path.strip_prefix("~/"), home) {
+        (Some(rest), Some(home)) => Path::new(&home).join(rest),
+        _ => PathBuf::from(path),
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -6545,6 +6575,34 @@ mod tests {
         assert!(parse(&["--serial-passes"]).unwrap().0.serial_passes && !Options::default().serial_passes);
         let (options, unknown) = parse(&["--no-hot-reload", "--bench", "10"]).unwrap();
         assert!(options.no_hot_reload && unknown.is_empty());
+    }
+
+    /// A replay under `~/` is in the app's home: an iPhone's data container (M6 X3).
+    #[test]
+    fn a_replay_in_the_home_is_found_there() {
+        let home = Some(std::ffi::OsString::from("/container"));
+        assert_eq!(in_home("~/tmp/a.sreplay", home.clone()), Path::new("/container/tmp/a.sreplay"));
+        assert_eq!(in_home("tmp/a.sreplay", home), Path::new("tmp/a.sreplay"));
+        assert_eq!(in_home("~/tmp/a.sreplay", None), Path::new("~/tmp/a.sreplay"));
+    }
+
+    /// `--seconds` (M6 X3) ends a window by the real clock, and only a window.
+    #[test]
+    fn a_window_may_end_by_the_clock() {
+        let (options, _) = parse(&["--seconds", "1800"]).unwrap();
+        assert_eq!(options.time_limit, Some(std::time::Duration::from_secs(1800)));
+        assert!(parse(&["--seconds", "0"]).is_err() && parse(&["--seconds", "-1"]).is_err());
+        assert!(parse(&["--seconds", "5", "--bench", "10"]).unwrap_err().contains("--seconds"));
+        assert!(parse(&["--seconds", "5", "--capture", "x.png"]).unwrap_err().contains("--seconds"));
+    }
+
+    /// `--no-audio` (M6 X3) keeps a window silent, a zone's and a fight's sounds with it, and takes no value.
+    #[test]
+    fn audio_opens_unless_turned_off() {
+        assert!(!parse(&[]).unwrap().0.no_audio);
+        let (options, unknown) = parse(&["--no-audio"]).unwrap();
+        assert!(options.no_audio && unknown.is_empty());
+        assert!(parse(&["--no-audio=true"]).unwrap_err().contains("takes no value"));
     }
 
     #[test]

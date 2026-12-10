@@ -561,6 +561,9 @@
 //!   from in front of the character; a negative pitch looks up at the sky).
 //! - `--no-hot-reload` (`dev` builds): watch nothing, so files edited during the run don't
 //!   change it.
+//! - `--seconds <n>`: the window exits successfully once n seconds have passed on the real clock (M6 X3).
+//! - `--no-audio`: the window opens no audio device, so nothing it plays is heard (M6 X3: the phone
+//!   session's windowed sittings on the iOS Simulator, which plays through the Mac's speakers).
 //! - `--combat-input`: the windowed app's input is combat's bindings alone: every verb on the pad
 //!   and the keyboard, its camera on `look`, and `Esc` pausing rather than quitting.
 //! - `--live-link off|<addr>|listen=<addr>|connect=<addr>` (`dev` builds): how live link takes

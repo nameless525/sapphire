@@ -10,16 +10,17 @@
 use std::fs;
 use std::path::Path;
 
-use super::{ICON_FILE, IDENTITY_FILE, ios_store, privacy_manifest, steam, steampipe};
+use super::{ICON_FILE, IDENTITY_FILE, ios_store, notices, privacy_manifest, steam, steampipe};
 use crate::workspace;
 
 const WORKFLOW: &str = ".github/workflows/packages.yml";
 
 /// Repository files packaging reads, or that build or link the game only for a package: the package
-/// code's own constants, the templates and projects it fills, and what compiles in the build number,
+/// code's own constants, the templates and projects it fills, what the shipped notices are made from
+/// (deny.toml's licences among them), and what compiles in the build number,
 /// Windows' resources and the symbols' checker. The repository's own actions and scripts the workflow
 /// runs are found in it ([`run_by_the_workflow`]).
-const READ: [&str; 18] = [
+const READ: [&str; 22] = [
     WORKFLOW,
     IDENTITY_FILE,
     ICON_FILE,
@@ -28,6 +29,10 @@ const READ: [&str; 18] = [
     steam::MACOS_ENTITLEMENTS,
     steam::WINDOWS_MANIFEST,
     steampipe::IDS_FILE,
+    notices::CONFIG,
+    notices::DENY,
+    notices::FSR1,
+    notices::RUST_STD,
     "platform/ios/Info.plist",
     "platform/macos/Info.plist",
     "platform/android/app/build.gradle.kts",

@@ -116,6 +116,10 @@ jobs:
           cargo doc --workspace --no-deps --locked --document-private-items --features sapphire_sandbox/dev
       - name: Crate layering (R1, R8)
         run: cargo --locked xtask --locked check-layers
+      # Every target's shipped notices (M6 X6) for the game and the `dev` and `tracy` sandboxes: no build,
+      # only the crates' sources, so a dependency that needs a platform/notices/notices.toml entry fails here.
+      - name: Shipped notices
+        run: cargo --locked test -p xtask --locked every_targets_notices -- --ignored
       - name: Licenses, bans, advisories, sources
         uses: EmbarkStudios/cargo-deny-action@81891abc19297b21343b15ef67dc61e4aea74fda # v2.1.4
         with:

@@ -31,6 +31,8 @@ on:
       - '.github/scripts/setup_rust.py'
       - '.github/scripts/title_drawn.py'
       - 'rust-toolchain.toml'
+      - 'deny.toml'
+      - 'content/third_party/amd_fsr1/LICENSE'
       - 'platform/**'
       - 'game/game_app/build.rs'
       - 'game/game_app/Cargo.toml'

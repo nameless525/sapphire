@@ -4,31 +4,42 @@
 
 use std::ffi::OsString;
 use std::fs;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::Context as _;
 
+use super::notices::{self, Notices};
 use super::{App, Bundle, BundleClaim, HostExecutable, Options, Platform, macos};
 use crate::content::{self, Cook};
 use crate::workspace;
 
 use super::CONTENT_DIR_ENV;
 
-/// Builds `target/desktop/<Name>/`: the executable with the desktop cook in `content/`
-/// beside it, where the platform layer looks by default.
+/// Builds `target/desktop/<Name>/` ([`assemble`]).
 pub fn bundle(app: &App, options: &Options) -> anyhow::Result<Bundle> {
     let claim = BundleClaim::take(Platform::Desktop)?;
     let content = content::cook(Cook::Desktop)?;
     let executable = HostExecutable::for_app(app, options)?;
-    let executable = executable.path();
+    let notices = notices::for_build(app, None, &options.features)?;
     let dir = claim.staging(&app.bundle_name)?;
     workspace::remove_dir_if_exists(&dir)?;
-    fs::create_dir_all(&dir).with_context(|| format!("failed to create {}", dir.display()))?;
-    let name = executable.file_name().context("the executable path has no file name")?;
-    fs::copy(executable, dir.join(name))
-        .with_context(|| format!("failed to copy {} into the bundle", executable.display()))?;
-    workspace::copy_dir(&content.dir, &dir.join("content"))?;
+    assemble(&dir, executable.path(), &content.dir, &notices)?;
     claim.publish(&dir)
+}
+
+/// Lays a desktop's bundle out in `dir`, as players and Steam's depots get it: the executable, the cook in
+/// `content/` beside it, where the platform layer looks by default, and the notices of what it links beside
+/// both. Returns where the executable went.
+pub fn assemble(dir: &Path, executable: &Path, content: &Path, notices: &Notices) -> anyhow::Result<PathBuf> {
+    fs::create_dir_all(dir).with_context(|| format!("failed to create {}", dir.display()))?;
+    let name = executable.file_name().context("the executable path has no file name")?;
+    let shipped = dir.join(name);
+    fs::copy(executable, &shipped)
+        .with_context(|| format!("failed to copy {} into the bundle", executable.display()))?;
+    workspace::copy_dir(content, &dir.join("content"))?;
+    notices.write_into(dir)?;
+    Ok(shipped)
 }
 
 /// Cooks for desktop, builds for the host and runs the executable in the foreground
@@ -55,4 +66,32 @@ pub fn prepare(app: &App, options: &Options) -> anyhow::Result<(content::Cooked,
 /// Host-specific build environment: only macOS needs any (see [`macos::build_env`]).
 pub fn build_env() -> anyhow::Result<Vec<(&'static str, OsString)>> {
     if std::env::consts::OS == "macos" { macos::build_env() } else { Ok(Vec::new()) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A desktop's bundle has the crates' notices beside the executable and the cook, whose own notices (the
+    /// fonts') stay in `content/` as the cook wrote them (M6 X6).
+    #[test]
+    fn the_notices_lie_beside_the_executable() {
+        let scratch = std::env::temp_dir().join(format!("xtask-desktop-bundle-{}", std::process::id()));
+        workspace::remove_dir_if_exists(&scratch).unwrap();
+        let cooked = scratch.join("cooked");
+        fs::create_dir_all(&cooked).unwrap();
+        fs::write(cooked.join("shared.spack"), "pack").unwrap();
+        fs::write(cooked.join(notices::FILE), "the fonts' licences").unwrap();
+        let executable = scratch.join("game_app");
+        fs::write(&executable, "binary").unwrap();
+        let notices = Notices { text: "the crates' licences".into(), crates: 0, groups: 0 };
+
+        let dir = scratch.join("SapphireGame");
+        let shipped = assemble(&dir, &executable, &cooked, &notices).unwrap();
+        assert_eq!(shipped, dir.join("game_app"));
+        assert_eq!(fs::read_to_string(dir.join("NOTICES.txt")).unwrap(), "the crates' licences");
+        assert_eq!(fs::read_to_string(dir.join("content/NOTICES.txt")).unwrap(), "the fonts' licences");
+        assert_eq!(fs::read_to_string(dir.join("content/shared.spack")).unwrap(), "pack");
+        workspace::remove_dir_if_exists(&scratch).unwrap();
+    }
 }

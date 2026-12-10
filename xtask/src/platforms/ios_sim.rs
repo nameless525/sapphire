@@ -12,7 +12,7 @@ use anyhow::Context as _;
 use serde::Deserialize;
 
 use super::apple::{self, BundleLayout};
-use super::{App, Bundle, BundleClaim, Options, PhoneContent, Platform};
+use super::{App, Bundle, BundleClaim, Options, PhoneContent, Platform, notices};
 use crate::{version, workspace};
 
 const TARGET: &str = "aarch64-apple-ios-sim";
@@ -32,9 +32,10 @@ pub fn bundle(app: &App, options: &Options) -> anyhow::Result<Bundle> {
     apple::verify_minimum_os(&executable, &template, "MinimumOSVersion")?;
     let info_plist = apple::render_info_plist(&template, app, version::development_number())
         .map_err(|e| e.context(format!("in {}", template_path.display())))?;
+    let notices = notices::for_build(app, Some(TARGET), &options.features)?;
 
     let layout = BundleLayout::ios(claim.staging(&format!("{}.app", app.bundle_name))?);
-    apple::assemble(&layout, app, &info_plist, &executable, content.dir())?;
+    apple::assemble(&layout, app, &info_plist, &executable, content.dir(), &notices)?;
     apple::codesign_ad_hoc(&layout.root)?;
     claim.publish(&layout.root)
 }

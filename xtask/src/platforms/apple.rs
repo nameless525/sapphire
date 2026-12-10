@@ -8,6 +8,7 @@ use std::process::Command;
 use anyhow::{Context as _, ensure};
 
 use super::App;
+use super::notices::Notices;
 use crate::workspace;
 
 /// Where things go inside a `.app`. iOS bundles are flat; macOS bundles nest under
@@ -137,14 +138,15 @@ pub fn verify_minimum_os(executable: &Path, plist: &str, minimum_key: &str) -> a
     Ok(())
 }
 
-/// Assembles a fresh `.app`: Info.plist, each language's `InfoPlist.strings`, the executable and the
-/// cooked content.
+/// Assembles a fresh `.app`: Info.plist, each language's `InfoPlist.strings`, the executable, the cooked
+/// content and the notices of what the executable links, beside the content in the resources.
 pub fn assemble(
     layout: &BundleLayout,
     app: &App,
     info_plist: &str,
     executable: &Path,
     content: &Path,
+    notices: &Notices,
 ) -> anyhow::Result<()> {
     workspace::remove_dir_if_exists(&layout.root)?;
     for dir in [&layout.executable_dir, &layout.resources_dir] {
@@ -162,7 +164,8 @@ pub fn assemble(
     let bundled_exe = layout.executable_dir.join(&app.package);
     fs::copy(executable, &bundled_exe)
         .with_context(|| format!("failed to copy {} into the bundle", executable.display()))?;
-    workspace::copy_dir(content, &layout.resources_dir.join("content"))
+    workspace::copy_dir(content, &layout.resources_dir.join("content"))?;
+    notices.write_into(&layout.resources_dir)
 }
 
 /// Signs a bundle ad hoc (no identity). Enough for the simulator and for running locally
@@ -405,6 +408,8 @@ mod tests {
         assert_eq!(err.to_string(), "unterminated placeholder in Info.plist template");
     }
 
+    /// Both layouts hold what each store expects where it expects it: the content, the fonts' notices the cook
+    /// wrote in it, and the crates' notices beside it in the resources (M6 X6), the cook's left as it was.
     #[test]
     fn assembles_both_layouts() {
         let scratch = std::env::temp_dir().join(format!("xtask-bundle-{}", std::process::id()));
@@ -414,6 +419,7 @@ mod tests {
         fs::write(content.join("NOTICES.txt"), "the fonts' licenses").unwrap();
         let exe = scratch.join("exe");
         fs::write(&exe, "binary").unwrap();
+        let notices = Notices { text: "the crates' licences".into(), crates: 0, groups: 0 };
 
         let ios = BundleLayout::ios(scratch.join("ios/SapphireSandbox.app"));
         let macos = BundleLayout::macos(scratch.join("macos/SapphireSandbox.app"));
@@ -421,7 +427,7 @@ mod tests {
             // Assembling twice must not keep stale files from the first bundle.
             fs::create_dir_all(&layout.root).unwrap();
             fs::write(layout.root.join("stale"), "").unwrap();
-            assemble(layout, &test_app(), "<plist/>", &exe, &content).unwrap();
+            assemble(layout, &test_app(), "<plist/>", &exe, &content, &notices).unwrap();
             assert!(!layout.root.join("stale").exists());
         }
         let app = scratch.join("ios/SapphireSandbox.app");
@@ -430,6 +436,7 @@ mod tests {
             "sapphire_sandbox",
             "content/shared.spack",
             "content/NOTICES.txt",
+            "NOTICES.txt",
             "en.lproj/InfoPlist.strings",
             "ja.lproj/InfoPlist.strings",
         ] {
@@ -441,9 +448,17 @@ mod tests {
             "MacOS/sapphire_sandbox",
             "Resources/content/shared.spack",
             "Resources/content/NOTICES.txt",
+            "Resources/NOTICES.txt",
             "Resources/ja.lproj/InfoPlist.strings",
         ] {
             assert!(contents.join(file).is_file(), "macOS bundle is missing {file}");
+        }
+        for resources in [app, contents.join("Resources")] {
+            assert_eq!(fs::read_to_string(resources.join("NOTICES.txt")).unwrap(), "the crates' licences");
+            assert_eq!(
+                fs::read_to_string(resources.join("content/NOTICES.txt")).unwrap(),
+                "the fonts' licenses"
+            );
         }
         workspace::remove_dir_if_exists(&scratch).unwrap();
     }

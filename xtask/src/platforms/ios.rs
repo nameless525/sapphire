@@ -27,7 +27,7 @@ use std::process::{Command, Stdio};
 use anyhow::{Context as _, bail, ensure};
 
 use super::apple::{self, BundleLayout};
-use super::{App, Bundle, BundleClaim, Options, Platform};
+use super::{App, Bundle, BundleClaim, Options, Platform, notices};
 use crate::content::{self, Cook};
 use crate::{version, workspace};
 
@@ -46,9 +46,10 @@ pub fn bundle(app: &App, options: &Options) -> anyhow::Result<Bundle> {
     apple::verify_minimum_os(&executable, &template, "MinimumOSVersion")?;
     let info_plist = apple::render_info_plist(&template, app, version::development_number())
         .map_err(|e| e.context(format!("in {}", template_path.display())))?;
+    let notices = notices::for_build(app, Some(TARGET), &options.features)?;
 
     let layout = BundleLayout::ios(claim.staging(&format!("{}.app", app.bundle_name))?);
-    apple::assemble(&layout, app, &info_plist, &executable, &content.dir)?;
+    apple::assemble(&layout, app, &info_plist, &executable, &content.dir, &notices)?;
     match sign_with {
         Some((identity, profile)) => sign(&layout.root, app, identity, profile)?,
         None => {

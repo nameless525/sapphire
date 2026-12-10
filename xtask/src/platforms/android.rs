@@ -33,6 +33,7 @@ use serde::Deserialize;
 
 use sapphire_time::Stopwatch;
 
+use super::notices::{self, Notices};
 use super::{App, Bundle, BundleClaim, Options, PhoneContent, Platform, aab};
 use crate::version;
 use crate::workspace::{self, BuildProfile, CargoBuild};
@@ -80,11 +81,13 @@ pub fn bundle(app: &App, options: &Options) -> anyhow::Result<Bundle> {
     require_java()?;
     let claim = BundleClaim::take(Platform::Android)?;
     let library = build_library(app, &ndk, BuildProfile::app(options.release), &options.features, &[])?;
+    let notices = notices::for_build(app, Some(TARGET), &options.features)?;
     let content = PhoneContent::of(options)?;
     let task = if options.release { GradleTask::AssembleProfile } else { GradleTask::AssembleDebug };
     let build_dir = super::bundle_dir(Platform::Android).join("build").join(&app.bundle_name);
     let gradle = Gradle { sdk: &sdk, ndk: &ndk, build_dir: &build_dir };
-    let built = gradle.build(app, version::development_number(), &library, content.dir(), task)?;
+    let assets = Assets { content: content.dir(), notices: &notices };
+    let built = gradle.build(app, version::development_number(), &library, &assets, task)?;
     drop(content);
     let apk = claim.staging(&format!("{}.apk", app.bundle_name))?;
     fs::copy(&built, &apk).with_context(|| format!("failed to copy {}", built.display()))?;
@@ -117,8 +120,10 @@ pub fn package(
     require_java()?;
     let key = aab::Key::from_env();
     let library = build_library(app, &ndk, BuildProfile::Shipping, &[], env)?;
+    let notices = notices::for_build(app, Some(TARGET), &[])?;
     let gradle = Gradle { sdk: &sdk, ndk: &ndk, build_dir: work_dir };
-    let aab = gradle.build(app, build, &library, content, GradleTask::BundleRelease)?;
+    let assets = Assets { content, notices: &notices };
+    let aab = gradle.build(app, build, &library, &assets, GradleTask::BundleRelease)?;
     let tools = aab::Tools::locate(&sdk, &gradle.dir().join(BUNDLETOOL_CLASSPATH))?;
     let expected = aab::Expected {
         package: &app.bundle_id,
@@ -199,14 +204,14 @@ impl Gradle<'_> {
         self.build_dir.join("gradle")
     }
 
-    /// Generates the project's inputs for `app` (the activity, SDL's Java, `library`, `content`, the icon
+    /// Generates the project's inputs for `app` (the activity, SDL's Java, `library`, the `assets`, the icon
     /// and the names) and runs `task` offline, returning what it built.
     fn build(
         &self,
         app: &App,
         build: u32,
         library: &Path,
-        content: &Path,
+        assets: &Assets<'_>,
         task: GradleTask,
     ) -> anyhow::Result<PathBuf> {
         let gen_dir = self.build_dir.join("gen").join(task.variant());
@@ -219,7 +224,7 @@ impl Gradle<'_> {
         fs::create_dir_all(&abi_dir).with_context(|| format!("failed to create {}", abi_dir.display()))?;
         fs::copy(library, abi_dir.join(library_file(app)))
             .with_context(|| format!("failed to copy {}", library.display()))?;
-        workspace::copy_dir(content, &gen_dir.join("assets/content"))?;
+        assets.write_into(&gen_dir.join("assets"))?;
         write_resources(app, &self.build_dir.join("icons"), &gen_dir.join("res"))?;
 
         // Offline unless `SAPPHIRE_GRADLE_ONLINE` is set: Gradle's Maven artifacts are downloads, which a build
@@ -237,6 +242,20 @@ impl Gradle<'_> {
             .env("ANDROID_HOME", self.sdk);
         workspace::run(&mut gradle)?;
         Ok(gradle_dir.join(task.output()))
+    }
+}
+
+/// What an app's `assets/` holds: the cooked content in `content/`, and the notices of what its library
+/// links beside it (M6 X6), the cook's own (the fonts') staying in `content/`.
+struct Assets<'a> {
+    content: &'a Path,
+    notices: &'a Notices,
+}
+
+impl Assets<'_> {
+    fn write_into(&self, assets: &Path) -> anyhow::Result<()> {
+        workspace::copy_dir(self.content, &assets.join("content"))?;
+        self.notices.write_into(assets)
     }
 }
 
@@ -1300,6 +1319,32 @@ mod tests {
         assert!(gradle_offline(Some(OsStr::new(""))));
         assert!(gradle_offline(Some(OsStr::new("0"))));
         assert!(!gradle_offline(Some(OsStr::new("1"))));
+    }
+
+    /// The app's assets hold the cook in `content/` and the crates' notices beside it, at `assets/NOTICES.txt`
+    /// in the APK and the AAB's base module (the Gradle project's assets folder), the fonts' staying in
+    /// `content/` (M6 X6).
+    #[test]
+    fn the_notices_lie_beside_the_content_in_the_assets() {
+        let gradle = include_str!("../../../platform/android/app/build.gradle.kts");
+        assert!(
+            gradle.contains("assets.directories += \"$gen/assets\""),
+            "the generated assets are the app's"
+        );
+        let scratch = env::temp_dir().join(format!("xtask-android-assets-{}", std::process::id()));
+        workspace::remove_dir_if_exists(&scratch).unwrap();
+        let cooked = scratch.join("cooked");
+        fs::create_dir_all(&cooked).unwrap();
+        fs::write(cooked.join("shared.spack"), "pack").unwrap();
+        fs::write(cooked.join(notices::FILE), "the fonts' licences").unwrap();
+        let notices = Notices { text: "the crates' licences".into(), crates: 0, groups: 0 };
+
+        let assets = scratch.join("gen/debug/assets");
+        Assets { content: &cooked, notices: &notices }.write_into(&assets).unwrap();
+        assert_eq!(fs::read_to_string(assets.join("NOTICES.txt")).unwrap(), "the crates' licences");
+        assert_eq!(fs::read_to_string(assets.join("content/NOTICES.txt")).unwrap(), "the fonts' licences");
+        assert_eq!(fs::read_to_string(assets.join("content/shared.spack")).unwrap(), "pack");
+        workspace::remove_dir_if_exists(&scratch).unwrap();
     }
 
     #[test]

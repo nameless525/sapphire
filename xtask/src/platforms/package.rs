@@ -13,6 +13,7 @@
 //! | `macos` | `<Name>.app`: as iOS's, nested under `Contents/`, with the desktop cook, and actool's `AppIcon.icns` too; signed ad hoc with the hardened runtime and no entitlements, checked ([`super::steam`]) |
 //! | `android` | `<Name>.aab` from Gradle's `bundleRelease`, offline, checked ([`super::aab`]), and `icons/play_store_512.png`; in `checks/`, the APKs Play would make of it for local testing, their badging and release lint's report |
 //! | `windows`, `linux` | `<Name>/`: the executable and the desktop cook; Linux's icon and `.desktop` file beside them, and Windows' `.ico` in `icons/` too; checked for Steam ([`super::steam`]) |
+//! | every app | `NOTICES.txt` beside its `content/` (in the resources on Apple, the assets on Android): the licences of the crates the shipping build links and FSR 1's ([`super::notices`], M6 X6), the cook's `content/NOTICES.txt` keeping the fonts' |
 //! | every one | `package.json`: the app, version, build number and kind, commit, identity and files; `symbols/`, the symbols from the same link: the dSYM (in the archive for `ios`), the PDB, or the unstripped executable or Android library; and in `modules`, each shipped binary's debug file and ID, checked against them ([`super::symbols`]) |
 //!
 //! It makes what every store's package shares. What a store checks is its own package's: S2 wraps the
@@ -39,7 +40,7 @@ use serde_json::json;
 
 use super::apple::{self, BundleLayout};
 use super::privacy::PrivacyPolicy;
-use super::{App, BundleClaim, GAME, aab, android, desktop, ios_store, steam, symbols};
+use super::{App, BundleClaim, GAME, aab, android, desktop, ios_store, notices, steam, symbols};
 use crate::content::{self, Cook};
 use crate::release::{self, Release};
 use crate::version::{Build, Kind};
@@ -401,11 +402,12 @@ fn apple_app(
     apple::verify_minimum_os(&executable, &template, minimum_key)?;
     let info_plist = apple::render_info_plist(&template, app, build.number)
         .map_err(|e| e.context(format!("in {}", template_path.display())))?;
+    let notices = notices::for_build(app, rust_target, &[])?;
 
     let name = format!("{}.app", app.bundle_name);
     let root = stage.join(&name);
     let layout = if target == Target::MacOs { BundleLayout::macos(root) } else { BundleLayout::ios(root) };
-    apple::assemble(&layout, app, &info_plist, &executable, content)?;
+    apple::assemble(&layout, app, &info_plist, &executable, content, &notices)?;
     let minimum = apple::plist_string(&template, minimum_key).context("the template names its minimum")?;
     let catalog = icons.join(if target == Target::MacOs { "macos" } else { "ios" }).join("Assets.xcassets");
     compile_icon(&catalog, &layout, actool_platform, minimum, &icons.join("actool"))?;
@@ -478,11 +480,9 @@ fn desktop_app(
     stage: &Path,
 ) -> anyhow::Result<Made> {
     let (executable, split) = shipping_executable(app, None, env)?;
+    let notices = notices::for_build(app, None, &[])?;
     let dir = stage.join(&app.bundle_name);
-    let file_name = executable.file_name().context("the executable has a name")?;
-    let shipped = dir.join(file_name);
-    copy(&executable, &shipped)?;
-    workspace::copy_dir(content, &dir.join("content"))?;
+    let shipped = desktop::assemble(&dir, &executable, content, &notices)?;
     match target {
         Target::Linux => {
             copy(&icons.join("linux/icon_512.png"), &dir.join(format!("{}.png", app.bundle_id)))?

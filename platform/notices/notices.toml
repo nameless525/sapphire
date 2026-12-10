@@ -1,0 +1,203 @@
+# What a crate's own package can't tell the shipped notices (M6 X6): `NOTICES.txt`, which every bundle and
+# store package carries beside its `content/` (xtask's `platforms::notices` says how it's made). The rest
+# comes from each linked crate's licence expression and the licence files at its root, in the local registry.
+# A bundle that meets a crate this file should settle fails, naming it; settle it here, after reading the
+# crate's own files. `.txt` files beside this one are the standard texts an [[unfiled]] crate takes.
+# `rust-std.txt` is apart: the Rust standard library's notices, which its own header says how to re-derive.
+# MIT.txt is SPDX's MIT with a placeholder for the holders; Apache-2.0.txt is the Apache License 2.0 as the
+# registry's crates ship it, byte for byte.
+
+# The order a licence is taken in when a crate offers a choice: first those that ask nothing of a binary, so
+# the notices owe them no text, then the shorter notices before the longer ones. Every licence deny.toml
+# allows is here; a crate's own exception in deny.toml (MPL-2.0 for two) comes after them all.
+prefer = [
+    "0BSD", "BSL-1.0", "CC0-1.0", "MIT-0", "Unlicense", "Zlib",
+    "MIT", "ISC", "BSD-2-Clause", "BSD-3-Clause", "Unicode-3.0",
+    "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "CDLA-Permissive-2.0",
+]
+
+# Build dependencies whose sources a build script compiles into the crate that depends on them, so their code
+# ships though cargo calls them build dependencies. Each is named when the crate that builds it is linked.
+[compiled-in]
+luau0-src = "Luau, and the Lua it derives from, compiled into mlua-sys: the game's scripting"
+sdl3-src = "SDL, compiled into sdl3-sys: the platform layer"
+
+# Licence files below a crate's root, for code vendored in it. Each one there is shipped or skipped, so a new
+# one fails the bundle until someone reads it; `ship` may name any file below the root. `covers` names the
+# crate's own licences whose text is among what it ships, for a crate whose expression ANDs in a licence whose
+# text sits below its root.
+[[vendored]]
+crate = "libmimalloc-sys"
+ship = ["c_src/mimalloc/v2/LICENSE"]
+skip = ["c_src/mimalloc/v3/LICENSE"]
+why = "mimalloc's C, built from v2 (the `v3` feature is off); v3's licence is the same text"
+
+[[vendored]]
+crate = "ring"
+ship = ["third_party/fiat/LICENSE", "src/polyfill/once_cell/LICENSE-MIT"]
+skip = ["src/polyfill/once_cell/LICENSE-APACHE"]
+why = "fiat-crypto's generated C, and once_cell's code copied in, taken under MIT of its MIT or Apache-2.0"
+
+[[vendored]]
+crate = "sdl3-src"
+ship = ["SDL/src/hidapi/LICENSE-bsd.txt", "SDL/src/video/yuv2rgb/LICENSE"]
+skip = ["SDL/LICENSE.txt", "SDL/src/hidapi/LICENSE-gpl3.txt", "SDL/src/hidapi/LICENSE-orig.txt", "SDL/src/hidapi/LICENSE.txt"]
+why = """SDL itself is Zlib, which asks nothing of a binary. Its HIDAPI is taken under the BSD-style licence of \
+the three LICENSE.txt offers (not GPL-3.0, nor the original), and yuv2rgb's BSD-style licence ships."""
+
+[[vendored]]
+crate = "tracy-client-sys"
+ship = ["tracy/LICENSE", "tracy/libbacktrace/LICENSE"]
+covers = ["BSD-3-Clause"]
+why = """Tracy's C++ client, the BSD-3-Clause of the crate's `(MIT OR Apache-2.0) AND BSD-3-Clause`, and the \
+libbacktrace it builds on Linux and Android, BSD-style too. Only the `tracy` feature links it."""
+
+[[vendored]]
+crate = "tracing-core"
+skip = ["src/spin/LICENSE"]
+why = "spin's code is compiled only without the `std` feature, which every build of ours has"
+
+[[vendored]]
+crate = "zstd-sys"
+ship = ["zstd/LICENSE"]
+skip = ["zstd/COPYING"]
+why = "zstd's C, taken under BSD-3-Clause of its BSD or GPL-2.0"
+
+[[vendored]]
+crate = "epaint_default_fonts"
+ship = ["fonts/Hack-Regular.txt", "fonts/OFL.txt", "fonts/UFL.txt", "fonts/egui-icons.txt", "fonts/emoji-icon-font-mit-license.txt"]
+why = "egui's embedded fonts' licences: only the `dev` feature's debug overlay links them, and no store build has it"
+
+# Crates whose package ships no licence file at all. Each takes the licence named here, which its expression
+# must offer, with that licence's standard text beside this file, and for MIT the holders in `copyright`
+# (one line each) and where they come from in `holders`, which the notices print above the text: mostly the
+# authors the manifest names, which may miss a fork's origin (docs/m6-handoff.md, "Before a first upload").
+# Where Apache-2.0 is offered it's taken: its text names no holder.
+# Once a crate ships a licence file, its entry must go.
+
+[[unfiled]]
+crate = "accesskit"
+license = "Apache-2.0"
+why = "MIT OR Apache-2.0, and its package has no licence file"
+
+[[unfiled]]
+crate = "block2"
+license = "MIT"
+copyright = ["Mads Marquart"]
+holders = "the authors its manifest names"
+why = "MIT alone, and its package has no licence file; its manifest names its author"
+
+[[unfiled]]
+crate = "dasp_sample"
+license = "Apache-2.0"
+why = "MIT OR Apache-2.0, and its package has no licence file"
+
+[[unfiled]]
+crate = "ecolor"
+license = "Apache-2.0"
+why = "MIT OR Apache-2.0, and its package has no licence file (the `dev` overlay's)"
+
+[[unfiled]]
+crate = "egui"
+license = "Apache-2.0"
+why = "MIT OR Apache-2.0, and its package has no licence file (the `dev` overlay's)"
+
+[[unfiled]]
+crate = "egui-wgpu"
+license = "Apache-2.0"
+why = "MIT OR Apache-2.0, and its package has no licence file (the `dev` overlay's)"
+
+[[unfiled]]
+crate = "emath"
+license = "Apache-2.0"
+why = "MIT OR Apache-2.0, and its package has no licence file (the `dev` overlay's)"
+
+[[unfiled]]
+crate = "epaint"
+license = "Apache-2.0"
+why = "MIT OR Apache-2.0, and its package has no licence file (the `dev` overlay's)"
+
+[[unfiled]]
+crate = "epaint_default_fonts"
+license = "Apache-2.0 AND OFL-1.1 AND Ubuntu-font-1.0"
+why = "its own code under MIT OR Apache-2.0 with no licence file; the fonts' licences are the texts [[vendored]] ships"
+
+[[unfiled]]
+crate = "jni"
+license = "Apache-2.0"
+why = "MIT OR Apache-2.0, and its package has no licence file"
+
+[[unfiled]]
+crate = "kira"
+license = "Apache-2.0"
+why = "MIT OR Apache-2.0, and its package has no licence file"
+
+[[unfiled]]
+crate = "mlua-sys"
+license = "MIT"
+copyright = ["2019-2021 A. Orlenko", "2017 rlua"]
+holders = "those of mlua's LICENSE: mlua, from the same repository under the same MIT, ships one"
+why = "MIT alone, and its package has no licence file; its sibling mlua's names rlua's holders beside its author"
+
+[[unfiled]]
+crate = "ndk"
+license = "Apache-2.0"
+why = "MIT OR Apache-2.0, and its package has no licence file"
+
+[[unfiled]]
+crate = "ndk-context"
+license = "Apache-2.0"
+why = "MIT OR Apache-2.0, and its package has no licence file"
+
+[[unfiled]]
+crate = "ndk-sys"
+license = "Apache-2.0"
+why = "MIT OR Apache-2.0, and its package has no licence file"
+
+[[unfiled]]
+crate = "objc2"
+license = "MIT"
+copyright = ["Mads Marquart"]
+holders = "the authors its manifest names"
+why = "MIT alone, and its package has no licence file; its manifest names its author"
+
+[[unfiled]]
+crate = "objc2-encode"
+license = "MIT"
+copyright = ["Mads Marquart"]
+holders = "the authors its manifest names"
+why = "MIT alone, and its package has no licence file; its manifest names its author"
+
+[[unfiled]]
+crate = "objc2-foundation"
+license = "MIT"
+copyright = ["Mads Marquart"]
+holders = "the authors its manifest names, those of the objc2 project it is part of"
+why = "MIT alone, and its package has no licence file; its manifest names no author, so the project's is named"
+
+[[unfiled]]
+crate = "parry3d"
+license = "Apache-2.0"
+why = "Apache-2.0 alone, and its package has no licence file"
+
+[[unfiled]]
+crate = "profiling"
+license = "Apache-2.0"
+why = "MIT OR Apache-2.0, and its package has no licence file"
+
+[[unfiled]]
+crate = "rstar"
+license = "Apache-2.0"
+why = "MIT OR Apache-2.0, and its package has no licence file"
+
+[[unfiled]]
+crate = "spirv"
+license = "Apache-2.0"
+why = "Apache-2.0 alone, and its package has no licence file"
+
+[[unfiled]]
+crate = "taffy"
+license = "MIT"
+copyright = ["Alice Cecile, Johnathan Kelley, Nico Burns"]
+holders = "the authors its manifest names"
+why = "MIT alone, and its package has no licence file; its manifest names its authors"

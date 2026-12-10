@@ -1,0 +1,92 @@
+# The Rust standard library's notices, which NOTICES.txt gives after FSR 1's (M6 X6). Lines that start with
+# "#" are this note and don't ship. Every build links std, core and alloc and the crates they're built from,
+# which `cargo tree` never lists, so this file names them, for the channel rust-toolchain.toml pins; a test
+# fails until its title names that channel.
+#
+# Derived once, by hand and with no download, from the pinned toolchain's own files (`rustc --print sysroot`
+# is <sysroot>): share/doc/rust/COPYRIGHT-library.html (in the rustc component, too big to ship to phones)
+# for std's in-tree notices and its crates' licences and holders; share/doc/rust/licenses/MIT.txt and
+# Unicode-3.0.txt for the texts; and lib/rustlib/<target>/lib/lib*.rlib, for each target rust-toolchain.toml
+# names, for which crates std links. To re-derive after a toolchain bump: list those rlibs again; for each
+# crates.io crate among them, read its licence and holders in COPYRIGHT-library.html, or in its LICENSE-MIT
+# in the local registry; take each crate under the first licence in notices.toml's `prefer` it offers; and
+# rewrite the lists, the holders and the title. Leave out what only a target we don't build compiles (std's
+# Fuchsia mutex, the `unwinding` crate).
+#
+# Whose each holder line is, at 1.99.0: The Rust Project Developers are std's own code's, libc's and gimli's
+# (its LICENSE-MIT reads "2015 The Rust Project Developers"); "2014 Alex Crichton" is std's backtrace's,
+# cfg-if's and rustc-demangle's; "2016 Amanieu d'Antras" hashbrown's; "2019 The Crossbeam Project
+# Developers" std's mpmc channels'; Microsoft Corporation windows-link's. addr2line and object are in
+# neither the HTML nor the local registry, so their lines are their upstreams' LICENSE-MIT's from general
+# knowledge, unchecked here: "2015 The Gimli Developers" object's, "2016-2018 The gimli Developers"
+# addr2line's. The maintainer's check before a first upload confirms both (docs/m6-handoff.md), and
+# compiler_builtins' libm, which COPYRIGHT-library.html folds into std's own notice.
+The Rust standard library (Rust 1.99.0)
+
+Every build links Rust's standard library. Its own code (std, core, alloc, compiler_builtins, std_detect,
+panic_abort or panic_unwind, unwind) is under MIT OR Apache-2.0, taken under MIT, but for core's Unicode tables, under
+Unicode-3.0. The crates from crates.io it's built from:
+
+MIT, of MIT OR Apache-2.0
+  addr2line, gimli and object (not on Windows), cfg-if, hashbrown, libc (not on Windows), rustc-demangle,
+  windows-link (Windows only)
+
+Licences that ask for no notice in a binary
+  adler2 (0BSD, of 0BSD OR MIT OR Apache-2.0), memchr (Unlicense, of Unlicense OR MIT),
+  miniz_oxide (Zlib, of MIT OR Zlib OR Apache-2.0); all three not on Windows
+
+Copyright (c) The Rust Project Developers (see https://thanks.rust-lang.org)
+Copyright (c) 2014 Alex Crichton
+Copyright (c) 2015 The Gimli Developers
+Copyright (c) 2016-2018 The gimli Developers
+Copyright (c) 2016 Amanieu d'Antras
+Copyright (c) 2019 The Crossbeam Project Developers
+Copyright (c) Microsoft Corporation
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+Unicode-3.0, for core's Unicode tables
+
+UNICODE LICENSE V3
+
+COPYRIGHT AND PERMISSION NOTICE
+
+Copyright © 1991-2024 Unicode, Inc.
+
+NOTICE TO USER: Carefully read the following legal agreement. BY
+DOWNLOADING, INSTALLING, COPYING OR OTHERWISE USING DATA FILES, AND/OR
+SOFTWARE, YOU UNEQUIVOCALLY ACCEPT, AND AGREE TO BE BOUND BY, ALL OF THE
+TERMS AND CONDITIONS OF THIS AGREEMENT. IF YOU DO NOT AGREE, DO NOT
+DOWNLOAD, INSTALL, COPY, DISTRIBUTE OR USE THE DATA FILES OR SOFTWARE.
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of data files and any associated documentation (the "Data Files") or
+software and any associated documentation (the "Software") to deal in the
+Data Files or Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, and/or sell
+copies of the Data Files or Software, and to permit persons to whom the
+Data Files or Software are furnished to do so, provided that either (a)
+this copyright and permission notice appear with all copies of the Data
+Files or Software, or (b) this copyright and permission notice appear in
+associated Documentation.
+
+THE DATA FILES AND SOFTWARE ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY
+KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT OF
+THIRD PARTY RIGHTS.
+
+IN NO EVENT SHALL THE COPYRIGHT HOLDER OR HOLDERS INCLUDED IN THIS NOTICE
+BE LIABLE FOR ANY CLAIM, OR ANY SPECIAL INDIRECT OR CONSEQUENTIAL DAMAGES,
+OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS,
+WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
+ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THE DATA
+FILES OR SOFTWARE.
+
+Except as contained in this notice, the name of a copyright holder shall
+not be used in advertising or otherwise to promote the sale, use or other
+dealings in these Data Files or Software without prior written
+authorization of the copyright holder.

@@ -11,6 +11,9 @@
 //! The host's platforms and `golden` share one executable path across their builds, so each run launches
 //! or bundles a copy of its own ([`HostExecutable`]).
 //!
+//! Every bundle and package carries `NOTICES.txt` beside its `content/`, the licences of what its build links
+//! ([`notices`]), and fails if one can't be given.
+//!
 //! Store packages are `package`'s: the game in the `shipping` profile, with its build number, identity and
 //! icon, staged for what each store's package adds. Development bundles here keep what the cargo profile
 //! produces; only AGP strips the Android library.
@@ -25,6 +28,7 @@ mod ios;
 mod ios_sim;
 mod ios_store;
 mod macos;
+mod notices;
 mod package;
 #[cfg(test)]
 mod packages_workflow;
@@ -843,7 +847,8 @@ mod tests {
     fn staged(claim: &BundleClaim, scratch: &Path, executable: &str) -> anyhow::Result<PathBuf> {
         let layout = apple::BundleLayout::ios(claim.staging("Game.app")?);
         let content = scratch.join("content");
-        apple::assemble(&layout, &test_app(), "plist", &scratch.join(executable), &content)?;
+        let notices = notices::Notices { text: String::new(), crates: 0, groups: 0 };
+        apple::assemble(&layout, &test_app(), "plist", &scratch.join(executable), &content, &notices)?;
         Ok(layout.root)
     }
 
@@ -956,7 +961,8 @@ mod tests {
         fs::write(&script, "#!/bin/sh\n").unwrap();
         let claim = BundleClaim::take_in(scratch.0.join("bundles")).unwrap();
         let layout = apple::BundleLayout::macos(claim.staging("Game.app").unwrap());
-        apple::assemble(&layout, &test_app(), "", &script, &scratch.0.join("content")).unwrap();
+        let notices = notices::Notices { text: String::new(), crates: 0, groups: 0 };
+        apple::assemble(&layout, &test_app(), "", &script, &scratch.0.join("content"), &notices).unwrap();
         let plist =
             apple::render_info_plist(include_str!("../../../platform/macos/Info.plist"), &test_app(), 1);
         fs::write(&layout.info_plist, plist.unwrap()).unwrap();

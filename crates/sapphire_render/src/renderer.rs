@@ -74,9 +74,9 @@ use crate::pipeline_builds::{
 };
 use crate::pipelines::{
     Coverage, DEPTH_FORMAT, Drawn, FOG_CARD_DEPTH_BINDING, FOLIAGE_WIND_BINDING, FrameGroup, Layouts,
-    MESH_FAMILIES, MeshPass, MeshPipelines, MeshWarm, NORMALS_FORMAT, OUTLINES_FORMAT, Part, Pipelines,
-    PrepassDraws, SCENE_COLOR_FORMAT, Shading, SurfaceVariant, SurfaceWeather, TerrainPipelines,
-    VELOCITY_FORMAT, frame_binding, scene_depth_format, tie_stencil_ops,
+    MESH_FAMILIES, MeshPass, MeshPipelines, MeshWarm, NORMALS_FORMAT, Part, Pipelines, PrepassDraws,
+    SCENE_COLOR_FORMAT, Shading, SurfaceVariant, SurfaceWeather, TerrainPipelines, VELOCITY_FORMAT,
+    frame_binding, scene_depth_format, tie_stencil_ops,
 };
 use crate::post::{
     AdaptationStats, DepthOfFieldSettings, InsetResolve, PostEffectSettings, PostInputs, PostProcess,
@@ -91,6 +91,9 @@ use crate::rain_surfaces::{RainSurfaceSettings, RainSurfaceStats};
 use crate::raise_staging::{RaiseLanding, Taken};
 use crate::retire::FrameFence;
 use crate::scene::GpuScene;
+use crate::screen_reflections::{
+    ScreenReflectionPass, ScreenReflectionStats, ScreenReflections, TraceInputs,
+};
 use crate::shader_builds::{
     Built, Cancel, Job, Rebuilt, Request, ShaderBuildStats, ShaderBuilds, ShaderOutcome, ShaderRequest, Step,
     scope_error,
@@ -329,6 +332,11 @@ pub struct RenderSettings {
     /// What ice draws (M6 V6, the [`ice_surfaces`](crate::ice_surfaces) module): whether a frozen water body draws
     /// as ice, and the parallax layers under its top.
     pub ice_surfaces: IceSurfaceSettings,
+    /// Screen-space reflections (M6 W10, the [`screen_reflections`](crate::screen_reflections) module): half the
+    /// scene's size on Desktop-High, a quarter on Desktop-Low, off on the phones and by default. They trace only
+    /// under temporal AA's own resolve, whose history they read; off, nothing is built and every pipeline is as it
+    /// was without them.
+    pub screen_reflections: ScreenReflections,
     /// Ambient occlusion (M1 W5, the [`ambient`](crate::ambient) module): capsule AO from the
     /// characters' bodies, and GTAO. Off draws none: no passes, and shaders compiled as they were
     /// without it.
@@ -577,6 +585,7 @@ impl Default for RenderSettings {
             rain_surfaces: RainSurfaceSettings::default(),
             cover_surfaces: CoverSurfaceSettings::default(),
             ice_surfaces: IceSurfaceSettings::default(),
+            screen_reflections: ScreenReflections::Off,
             ambient_occlusion: AmbientOcclusion::OFF,
             reflections: ReflectionSettings::default(),
             inset: InsetSettings::default(),
@@ -1006,6 +1015,9 @@ pub struct RenderStats {
     /// Ice on the frame (M6 V6, the [`ice_surfaces`](crate::ice_surfaces) module): whether it drew any, the frozen
     /// bodies drawn, their triangles and bound pixels, and its pipeline.
     pub ice_surfaces: IceSurfaceStats,
+    /// The frame's traced reflections (M6 W10, the [`screen_reflections`](crate::screen_reflections) module):
+    /// whether the renderer traces and the pass ran, and its pixels.
+    pub screen_reflections: ScreenReflectionStats,
     /// The frame's effects (M2 E2), and what the simulation that made them reported.
     pub vfx: VfxRenderStats,
     /// The on-screen interface's quads and what it built (M2 I2).
@@ -1158,6 +1170,12 @@ pub struct Renderer {
     beams: Option<Box<BeamDraw>>,
     /// The shelter's exposure map, which every reader of it binds (M6 W6): 2 bytes until a stage hands it a map.
     shelter: ShelterTexture,
+    /// Screen-space reflections' march and target (M6 W10): made with the renderer where it traces them, `None`
+    /// elsewhere.
+    screen_reflections: Option<Box<ScreenReflectionPass>>,
+    /// What group 0 binds for the traced reflections where nothing traces: a renderer that doesn't, and every
+    /// inset, whose views the main view's trace doesn't fit.
+    no_screen_reflections: wgpu::TextureView,
     labels: bool,
     layouts: Layouts,
     pipelines: Pipelines,
@@ -1415,6 +1433,11 @@ impl Renderer {
                 "the device has no MetalFX temporal scaler with a reactive mask: temporal AA resolves with TAAU"
             );
         }
+        // Screen-space reflections (M6 W10) read temporal AA's own resolve: none without it or under MetalFX.
+        let traces = crate::screen_reflections::traces(
+            settings.screen_reflections,
+            settings.temporal && upscaler.0 == TemporalUpscaler::Taau,
+        );
         if let Some(shadows) = &settings.shadows {
             shadows.check_limit(gpu.device().limits().max_texture_dimension_2d)?;
         }
@@ -1473,6 +1496,7 @@ impl Renderer {
                                 settings.reads_scene_prepass(),
                                 equal_depth,
                                 settings.shares_characters(),
+                                traces,
                             ),
                             crate::ambient::constants(&settings.ambient_occlusion, None, None),
                             &settings.character_switches,
@@ -1608,6 +1632,7 @@ impl Renderer {
         let meshes = MeshPool::new(&device, gpu.lost_flag());
         ambient.set_character_buffer(characters.buffer());
         let shelter = ShelterTexture::new(&device, gpu.queue());
+        let no_screen_reflections = crate::screen_reflections::stand_in(&device);
         let frame_bind_groups = create_frame_bind_groups(
             &device,
             &layouts,
@@ -1620,6 +1645,7 @@ impl Renderer {
                 ambient: &ambient,
                 shelter: shelter.view(),
                 inset: false,
+                screen_reflections: &no_screen_reflections,
             },
         );
         let scene = Box::new(GpuScene::new(&device));
@@ -1658,6 +1684,16 @@ impl Renderer {
         );
         let labels = gpu.label("").is_some();
         let ui = Ui::new(&device, color_format, settings.hold_scene, pipeline_builds.clone(), labels);
+        // Screen-space reflections (M6 W10): built here, off the frame, where the renderer traces them.
+        let screen_reflections = traces.then(|| {
+            Box::new(ScreenReflectionPass::new(
+                &device,
+                &layouts,
+                &pipeline_builds,
+                &shaders,
+                settings.screen_reflections,
+            ))
+        });
         let measure = (settings.measure_pixels || settings.measure_probe_paths)
             .then(|| Box::new(PixelCounter::new(&device, &pipeline_builds, &shaders)));
         // Tested against the main pass's depth, so built for its format and samples (M6 J7): the scene's depth
@@ -1688,6 +1724,8 @@ impl Renderer {
             precipitation: None,
             beams: None,
             shelter,
+            screen_reflections,
+            no_screen_reflections,
             labels: gpu.label("").is_some(),
             layouts,
             pipelines,
@@ -2934,6 +2972,9 @@ impl Renderer {
             unseen: has(Program::Shadows)
                 .then(|| self.unseen.as_deref().map(|unseen| unseen.rebuild(device)))
                 .flatten(),
+            screen_reflections: has(Program::ScreenReflections)
+                .then(|| self.screen_reflections.as_deref().map(ScreenReflectionPass::rebuild))
+                .flatten(),
             changed,
         }
     }
@@ -3033,6 +3074,7 @@ impl Renderer {
             ui,
             measure,
             unseen,
+            screen_reflections,
             update,
         } = rebuilt;
         if let Some(water) = water {
@@ -3085,6 +3127,9 @@ impl Renderer {
         }
         if let (Some(pipelines), Some(counter)) = (unseen, self.unseen.as_mut()) {
             counter.set_pipelines(pipelines);
+        }
+        if let (Some(pipeline), Some(pass)) = (screen_reflections, self.screen_reflections.as_mut()) {
+            pass.set_pipeline(pipeline);
         }
         self.edited_shaders = !sources.is_compiled_in();
         self.shaders = sources;
@@ -4247,6 +4292,7 @@ impl Renderer {
                     ambient: &self.ambient,
                     shelter: self.shelter.view(),
                     inset: false,
+                    screen_reflections: &self.no_screen_reflections,
                 },
                 post: &self.post,
                 ui: &self.ui,
@@ -4666,7 +4712,9 @@ impl Renderer {
         // The character prepass's targets follow the scene's size, and GTAO's (new textures for a
         // new size): group 0 binds both.
         let prepass_resized = self.character_prepass.resize(&self.device, size);
-        if self.ambient.fit(size) || prepass_resized {
+        // And the traced reflections' (M6 W10).
+        let reflections_resized = self.screen_reflections.as_mut().is_some_and(|pass| pass.fit(size));
+        if self.ambient.fit(size) || prepass_resized || reflections_resized {
             self.rebuild_frame_bind_groups();
         }
         // Light shafts (M5 L13) follow the depth this frame writes: temporal AA's, or GTAO's as it was just fitted.
@@ -4699,6 +4747,13 @@ impl Renderer {
         let jitter = temporal_frame.map_or([0.0; 2], |frame| frame.jitter);
         let fade_turn = temporal_frame.map_or(0.0, |frame| frame.fade_turn);
         let temporal_reset = temporal_frame.is_some_and(|frame| frame.reset.is_some());
+        // Screen-space reflections trace on a wet frame, whose environment surfaces read them (M6 W10), from the
+        // history unless this frame dropped it.
+        let wet = self.pipelines.weather().wet;
+        let reflection_upload =
+            self.screen_reflections.as_mut().map(|pass| pass.begin(size, wet, !temporal_reset));
+        self.stats.screen_reflections =
+            self.screen_reflections.as_ref().map(|pass| pass.stats()).unwrap_or_default();
         // The wind, and the last drawn frame's for velocity, which a cut holds still as it does
         // the camera.
         let wind_uniforms = self.wind.record(cut);
@@ -4812,6 +4867,7 @@ impl Renderer {
             ref precipitation,
             ref beams,
             ref shelter,
+            ref mut screen_reflections,
             ref color_vision_draw,
             ref frame_ran,
             ref mut measure,
@@ -4854,7 +4910,10 @@ impl Renderer {
             velocity: pipelines
                 .writes_velocity()
                 .then(|| graph.create_texture("velocity", prepass_target(VELOCITY_FORMAT))),
-            outlines: graph.create_texture("outline mask", prepass_target(OUTLINES_FORMAT)),
+            outlines: graph.create_texture(
+                "outline mask",
+                prepass_target(crate::screen_reflections::mask_format(screen_reflections.is_some())),
+            ),
             responsive: (temporal.is_some() && separate_outputs)
                 .then(|| graph.create_texture("responsive mask", temporal::responsive_desc(size))),
             // Set below, once the frame knows where the main pass's depth comes from.
@@ -5082,6 +5141,9 @@ impl Renderer {
             }
             if let Some((uniforms, buffer)) = &temporal_upload {
                 upload(uploads, ctx.encoder, buffer, bytemuck::bytes_of(uniforms));
+            }
+            if let Some(reflections) = &reflection_upload {
+                upload(uploads, ctx.encoder, reflections.buffer(), reflections.bytes());
             }
             shadows.upload(uploads, ctx.encoder, view_uniforms, FIRST_SHADOW_VIEW, view_stride);
             if let Some(ambient_upload) = &ambient_upload {
@@ -5389,6 +5451,19 @@ impl Renderer {
                 normals: targets.normals,
                 outlines: targets.outlines,
                 characters: targets.character_depth,
+            };
+            pass.add(graph, view_bind_group, inputs, labels);
+        }
+        // Screen-space reflections (M6 W10) on a wet frame, before the main pass, whose wet surfaces read them:
+        // from the scene prepass's targets, which its reads make run, into the last resolved frame.
+        let tracing = screen_reflections.as_deref_mut().filter(|_| wet);
+        if let (Some(pass), Some(temporal), Some(velocity)) = (tracing, temporal_targets, targets.velocity) {
+            let inputs = TraceInputs {
+                depth: targets.depth,
+                normals: targets.normals,
+                mask: targets.outlines,
+                velocity,
+                history: temporal.last(),
             };
             pass.add(graph, view_bind_group, inputs, labels);
         }
@@ -6596,6 +6671,7 @@ impl Renderer {
             character_prepass,
             ambient,
             shelter,
+            no_screen_reflections,
             post,
             ui,
             labels,
@@ -6610,11 +6686,12 @@ impl Renderer {
             ambient,
             shelter: shelter.view(),
             inset: false,
+            screen_reflections: no_screen_reflections,
         };
         insets.rebind(&InsetBindings { device, layouts, world, post, ui, labels: *labels });
     }
 
-    /// What the world's group 0 binds.
+    /// What the world's group 0 binds: the main view's, with its traced reflections where it traces them.
     fn frame_bindings(&self) -> FrameBindings<'_> {
         FrameBindings {
             uniforms: &self.frame_uniforms,
@@ -6625,6 +6702,11 @@ impl Renderer {
             ambient: &self.ambient,
             shelter: self.shelter.view(),
             inset: false,
+            screen_reflections: self
+                .screen_reflections
+                .as_deref()
+                .and_then(ScreenReflectionPass::view)
+                .unwrap_or(&self.no_screen_reflections),
         }
     }
 
@@ -7281,6 +7363,9 @@ pub(crate) struct FrameBindings<'a> {
     pub shelter: &'a wgpu::TextureView,
     /// Whether an inset's view binds these (M6 V12): its receivers take no storm deck's shadow.
     pub inset: bool,
+    /// The traced reflections (M6 W10), which the world's wet surfaces read on a renderer that traces them: the
+    /// transparent stand-in elsewhere.
+    pub screen_reflections: &'a wgpu::TextureView,
 }
 
 /// Group 0's bind groups, one per [`FrameGroup`] (M5 L1): each binds its part of the same
@@ -7308,6 +7393,7 @@ pub(crate) fn create_frame_bind_groups(
         ambient,
         shelter,
         inset,
+        screen_reflections,
     } = bindings;
     let [shadow_uniforms, cascades, atlas, sampler] = shadows.frame_entries(inset);
     let [character_depth, character_ids, character_sampler] = character_prepass.frame_entries();
@@ -7350,6 +7436,10 @@ pub(crate) fn create_frame_bind_groups(
         wgpu::BindGroupEntry {
             binding: frame_binding::SHELTER,
             resource: wgpu::BindingResource::TextureView(shelter),
+        },
+        wgpu::BindGroupEntry {
+            binding: frame_binding::SCREEN_REFLECTIONS,
+            resource: wgpu::BindingResource::TextureView(screen_reflections),
         },
     ];
     FrameBindGroups(FrameGroup::ALL.map(|group| {

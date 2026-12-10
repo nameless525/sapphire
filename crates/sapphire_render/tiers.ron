@@ -157,6 +157,11 @@
 //   width and height on the desktop tiers, a quarter on Mobile-High, none on Mobile-Low, which ignores a
 //   bend and builds nothing for it. Its pipelines build only once an inventory declares bends or a frame
 //   draws one.
+// - `screen_reflections` (M6 W10, `sapphire_render::screen_reflections`): screen-space reflections traced into
+//   temporal AA's last resolved frame where a wet frame's surfaces face up, which the environment's wet surfaces
+//   mix over their probe's: half the scene's width and height on Desktop-High (24 steps), a quarter on Desktop-Low
+//   (16), none on the phones, which have no history to trace into. One compute pipeline on each desktop tier,
+//   built with its renderer; the row's kill line (over 0.6 ms on Desktop-High) prices Desktop-High's.
 // - `culling` (M5 D3, `sapphire_render::view_cull`): what the views leave out beyond what they
 //   can't see. `distance`, meters from the camera to an instance's nearest point, is a cap past the
 //   zones' farthest backdrops (the look-dev town's far range ends 3.2 km out), since the renderer
@@ -392,6 +397,7 @@
                 inset: (max_side: 960, supersample: Two, cutin_side: 1920, cutin_supersample: Two, cutin_filter: false),
                 depth_of_field: (view: true, insets: true),
                 distortion: Half,
+                screen_reflections: Half,
                 shafts: true,
                 adaptation: true,
                 moon_shafts: true,
@@ -464,6 +470,7 @@
                 inset: (max_side: 720, supersample: Two, cutin_side: 1440, cutin_supersample: Two, cutin_filter: false),
                 depth_of_field: (view: true, insets: true),
                 distortion: Half,
+                screen_reflections: Quarter,
                 shafts: true,
                 adaptation: true,
                 moon_shafts: true,

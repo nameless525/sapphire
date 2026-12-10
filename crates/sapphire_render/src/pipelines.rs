@@ -141,16 +141,21 @@ pub(crate) mod outline_mask {
 /// prepass's IDs and depth packed in one colour follow (`character_prepass::SHARED_FORMAT`), which only
 /// the character section's pipelines write (`characters`, with hair's IDs writing R alone); every
 /// other pipeline of the pass writes nothing there, through an empty mask and no output.
+///
+/// On a renderer that traces reflections (`reflections`, M6 W10) the outline mask's target has a G for
+/// the reflection ask (`screen_reflections::MASK_FORMAT`): every pipeline writes it, 0 but the plain
+/// scene prepass's.
 fn scene_prepass_targets(
     velocity: bool,
     shared: bool,
     characters: Option<wgpu::ColorWrites>,
+    reflections: bool,
 ) -> Vec<Option<wgpu::ColorTargetState>> {
     let target = |format, write_mask| Some(wgpu::ColorTargetState { format, blend: None, write_mask });
     let mut targets = vec![
         target(NORMALS_FORMAT, wgpu::ColorWrites::ALL),
         velocity.then(|| target(VELOCITY_FORMAT, wgpu::ColorWrites::ALL)).flatten(),
-        target(OUTLINES_FORMAT, wgpu::ColorWrites::ALL),
+        target(crate::screen_reflections::mask_format(reflections), wgpu::ColorWrites::ALL),
     ];
     if shared {
         let writes = characters.unwrap_or(wgpu::ColorWrites::empty());
@@ -1072,6 +1077,9 @@ pub(crate) mod frame_binding {
     pub const CHARACTER_IDS: u32 = 9;
     /// The shelter map (M6 W6), which the world's wet surfaces read (M6 W7): the world's group alone.
     pub const SHELTER: u32 = crate::rain_surfaces::SHELTER_BINDING;
+    /// The traced reflections (M6 W10), which the environment's wet surfaces read on a renderer that traces
+    /// them: the world's group alone.
+    pub const SCREEN_REFLECTIONS: u32 = crate::screen_reflections::FRAME_BINDING;
 }
 
 /// Which of group 0's layouts a pipeline binds (M5 L1): a frame group per family, so each
@@ -1138,6 +1146,7 @@ impl FrameGroup {
                     | ambient::frame_binding::PROBE_CELLS
                     | ambient::frame_binding::PROBE_UNIFORMS
                     | frame_binding::SHELTER
+                    | frame_binding::SCREEN_REFLECTIONS
             ),
             Self::World => !matches!(
                 binding,
@@ -1147,7 +1156,10 @@ impl FrameGroup {
                 Self::Characters.binds(binding)
                     && !matches!(binding, frame_binding::CHARACTER_DEPTH | frame_binding::CHARACTER_IDS)
             }
-            Self::Sky => Self::World.binds(binding) && binding != frame_binding::SHELTER,
+            Self::Sky => {
+                Self::World.binds(binding)
+                    && !matches!(binding, frame_binding::SHELTER | frame_binding::SCREEN_REFLECTIONS)
+            }
         }
     }
 }
@@ -1310,6 +1322,17 @@ fn frame_entries(group: FrameGroup, read: ProbeRead) -> Vec<wgpu::BindGroupLayou
             visibility: S::FRAGMENT,
             ty: wgpu::BindingType::Texture {
                 sample_type: wgpu::TextureSampleType::Uint,
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        },
+        // The traced reflections (M6 W10), which the environment's wet surfaces read.
+        wgpu::BindGroupLayoutEntry {
+            binding: frame_binding::SCREEN_REFLECTIONS,
+            visibility: S::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
                 view_dimension: wgpu::TextureViewDimension::D2,
                 multisampled: false,
             },
@@ -2518,7 +2541,8 @@ impl MeshModules {
             | Program::Beams
             | Program::Water
             | Program::Terrain
-            | Program::VfxStateless => unreachable!("not a mesh program"),
+            | Program::VfxStateless
+            | Program::ScreenReflections => unreachable!("not a mesh program"),
         }
     }
 
@@ -2597,6 +2621,10 @@ struct PipelineTarget {
     weather: SurfaceWeather,
     /// The cover pipelines glint (M6 V5, `cover_surfaces::GLINTS_CONSTANT`): the tier's glints have a strength.
     glints: bool,
+    /// The renderer traces reflections (M6 W10, `screen_reflections::traces`): the outline mask's target
+    /// takes the reflection ask, which the plain scene prepass writes, and the environment's wet surfaces
+    /// read the trace. Off, both are as they were without it.
+    screen_reflections: bool,
     /// The measurement switches' constants (M6 B6, `measure::CharacterSwitches::constants`), which the
     /// anime character family's main-pass pipelines take: none at the shipping default.
     character_switches: Vec<(&'static str, f64)>,
@@ -3236,7 +3264,8 @@ impl Pipelines {
         builds: &PipelineBuilds,
         sources: &ShaderSources,
         shadows: Option<&ShadowSettings>,
-        (card_depth_fade, velocity, scene_prepass, equal_depth, shares_characters): (
+        (card_depth_fade, velocity, scene_prepass, equal_depth, shares_characters, screen_reflections): (
+            bool,
             bool,
             bool,
             bool,
@@ -3340,6 +3369,7 @@ impl Pipelines {
             equal_depth,
             weather: SurfaceWeather::default(),
             glints: cover.glints(),
+            screen_reflections,
             character_switches: character_switches.constants(),
             fog_volumes: Vec::new(),
             half_character,
@@ -4230,6 +4260,10 @@ fn build_surface(
                 constants.push((environment::WET_CONSTANT, 1.0));
                 // And the rain rings its puddles (M6 W7).
                 constants.push((crate::rain_surfaces::RAIN_RINGS, 1.0));
+                // And reads the traced reflections where the renderer traces them (M6 W10).
+                if target.screen_reflections {
+                    constants.push((crate::screen_reflections::override_constant::READ, 1.0));
+                }
             }
             // And out of a bare frame's (M6 V5): a frame with snow, sand or frost, and its glints on a tier with them.
             if target.weather.covered {
@@ -4491,6 +4525,10 @@ fn build_scene_prepass(
     constants.push(target.velocity_constant());
     if sides == Sides::Two {
         constants.push((override_constant::TWO_SIDED, 1.0));
+    }
+    // The plain pipeline asks for traced reflections where the renderer traces them (M6 W10).
+    if target.screen_reflections && !masked {
+        constants.push((crate::screen_reflections::override_constant::ASK, 1.0));
     }
     target.build_prepass(
         device,
@@ -4854,7 +4892,7 @@ impl PipelineTarget {
         &self,
         characters: Option<wgpu::ColorWrites>,
     ) -> Vec<Option<wgpu::ColorTargetState>> {
-        scene_prepass_targets(self.velocity, self.shares_characters, characters)
+        scene_prepass_targets(self.velocity, self.shares_characters, characters, self.screen_reflections)
     }
 
     /// The proximity fade's sample count constant for anime character pipelines of `coverage`
@@ -5139,9 +5177,10 @@ mod tests {
                 MaterialFamily::Foliage
             ]
         );
-        // M6 W7's shelter map took one of the world's. The environment's last texture is wanted by both W10's
-        // screen-space reflections and V8b's trail (m6-plan §5).
-        assert_eq!(MESH_FAMILIES.map(|family| free(family, S::FRAGMENT)), [(1, 0), (1, 1), (4, 1), (4, 1)]);
+        // M6 W7's shelter map took one of the world's, and W10's traced reflections (binding 25) the world's next,
+        // the environment's last: V8b's trail needs a group of its own or a slot freed (m6-plan §5). The anime
+        // character's frame group leaves the reflections out, so it keeps its one.
+        assert_eq!(MESH_FAMILIES.map(|family| free(family, S::FRAGMENT)), [(1, 0), (0, 1), (3, 1), (3, 1)]);
         assert_eq!(MESH_FAMILIES.map(|family| free(family, S::VERTEX)), [(16, 2), (14, 2), (14, 2), (14, 2)]);
         // The sky binds its own frame group (the world's but for the shelter map, M6 W7), the view, its own group 2
         // (its uniforms and the storm's noise, M6 Y4) and its material's textures: every texture of the stage.

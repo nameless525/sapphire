@@ -391,6 +391,7 @@
 //! | 0 frame | 15: texture | fragment | GTAO's visibility and depth at half resolution (one open texel without GTAO) | the ambient pass's GTAO |
 //! | 0 frame | 16: sampler | vertex, fragment | linear clamped: the atlas and the reflection cube | — |
 //! | 0 frame | 23: `u32` texture | fragment | the shelter map (M6 W6), the roof heights about the camera the world's wet surfaces read (M6 W7); the world's frame group alone | when the camera's shelter moves |
+//! | 0 frame | 25: texture | fragment | the traced reflections (M6 W10, `screen_reflections`), colour and confidence at half or a quarter of the scene's size, the environment's wet surfaces read on a renderer that traces; the world's frame group alone; a transparent 1 × 1 stand-in where nothing traces and in every inset | the screen reflections' pass, on a wet frame |
 //! | 0 unpack | 24: `u32` texture | fragment | the scene prepass's `character values` (M6 F4), the only binding of the layout the character section's unpacking triangle binds (`Layouts::character_depth`); 24 is reserved for it, so group 0's own numbering never takes it | the scene prepass's character section |
 //! | 1 view | uniform, dynamic offset | vertex, fragment, compute | matrices (this frame's and the last drawn one's view-projection), camera, viewport | `record` |
 //! | 2 scene | 0: storage | vertex | instance transforms (current and last drawn) and character entries, by slot | `prepare`, changed instances only, and once more when they come to rest |
@@ -402,18 +403,20 @@
 //! pipeline layout's bindings by visibility, not by what its shaders read. The characters' (the
 //! anime character family's surfaces, outlines and eyes through hair, and the scene and outline
 //! prepasses) leaves out the probe atlas, the brick table, GTAO, the reflection probes' cells and
-//! uniforms and the shelter map (12, 13, 15, 18, 19, 23); the world's (the environment, foliage,
+//! uniforms, the shelter map and the traced reflections (12, 13, 15, 18, 19, 23, 25); the world's (the environment, foliage,
 //! fog cards, terrain, the effects and the debug views' passes over the frame) leaves out the
 //! characters' entries and the character prepass's depth and IDs (3, 8, 9). A renderer whose scene prepass draws the characters first (M6 F4) makes a third,
 //! `FrameGroup::Prepass`, which that pass binds: the characters' without the character prepass's
 //! depth and IDs (8, 9), which the triangle after it writes. The sky and its cube's faces bind a
-//! fourth, `FrameGroup::Sky`: the world's without the shelter map (23), which no sky reads, so the
+//! fourth, `FrameGroup::Sky`: the world's without the shelter map and the traced reflections (23, 25), which no
+//! sky reads, so the
 //! sky's own group 2 keeps its storm noise (M6 Y4) within the fragment stage's 16 textures.
 //! The frame makes a bind group of each, and the main pass binds a draw's family's as it binds
 //! its scene group. At the device's floor of 16 sampled textures and 4 storage buffers a stage,
 //! the anime character family's fragment stage has 1 texture free and no storage buffer, the
-//! environment's 1 and 1, fog cards' and foliage's 4 and 1, since both groups bind the capsules
-//! by cluster (22, M5 L18) and the world's the shelter map (23, M6 W7); the sky's, with its group
+//! environment's none and 1, fog cards' and foliage's 3 and 1, since both groups bind the capsules
+//! by cluster (22, M5 L18) and the world's the shelter map (23, M6 W7) and the traced reflections (25,
+//! M6 W10); the sky's, with its group
 //! 2, has no texture free and 2 storage buffers
 //! (`pipelines::tests::each_family_counts_the_binding_slots_it_leaves_free`).
 //!
@@ -1021,6 +1024,7 @@ pub mod rain_surfaces;
 mod renderer;
 mod retire;
 mod scene;
+pub mod screen_reflections;
 mod shader_builds;
 mod shaders;
 pub mod shadows;
@@ -1095,6 +1099,7 @@ pub use precipitation::{
     PrecipitationFrame, PrecipitationKinds, PrecipitationSettings, PrecipitationStats, ShelterMap,
 };
 pub use rain_surfaces::{RainSurfaceSettings, RainSurfaceStats};
+pub use screen_reflections::{ScreenReflectionStats, ScreenReflections};
 pub use unseen::UnseenDraws;
 pub use water::{
     MAX_FALLS, OceanSettings, WaterFall, WaterFalls, WaterHandle, WaterInfo, WaterLook, WaterReflection,

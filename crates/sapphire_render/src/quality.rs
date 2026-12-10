@@ -132,9 +132,9 @@ use crate::{
     FogVolumeSettings, FoliageSettings, GtaoSettings, HalfPrecision, IceSurfaceSettings, InsetSettings,
     LOG_TARGET, LevelSettings, LevelsMode, LightPath, MAX_BLOOM_LEVELS, MAX_LIGHTS, MIN_RENDER_SCALE,
     MainDepth, Msaa, PostEffectSettings, PostVariants, PrecipitationSettings, RainSurfaceSettings,
-    ReflectionSettings, RenderSettings, ResolveOutputs, ShadowSettings, SkySettings, TemporalUpscaler,
-    Upscaler, UpscalerFallback, WaterSettings, WindSettings, renderer::HALF_UPSCALE_NEEDS_EDGE, scaled_size,
-    terrain::TerrainSettings,
+    ReflectionSettings, RenderSettings, ResolveOutputs, ScreenReflections, ShadowSettings, SkySettings,
+    TemporalUpscaler, Upscaler, UpscalerFallback, WaterSettings, WindSettings,
+    renderer::HALF_UPSCALE_NEEDS_EDGE, scaled_size, terrain::TerrainSettings,
 };
 pub use dynamic::{
     DynamicResolution, DynamicResolutionStats, FrameTiming, Pressure, ResolutionBudget, ResolutionSignal,
@@ -362,6 +362,10 @@ pub struct QualityTier {
     /// How large its bends' offsets are (M5 L6, [`RenderSettings::distortion`]). A table without it gets none.
     #[serde(default)]
     pub distortion: DistortionResolution,
+    /// Screen-space reflections' size (M6 W10, [`RenderSettings::screen_reflections`]). A table without it gets
+    /// none.
+    #[serde(default)]
+    pub screen_reflections: ScreenReflections,
     /// Distance and size culling (M5 D3, [`RenderSettings::culling`]). A table without it culls by
     /// neither.
     #[serde(default)]
@@ -664,6 +668,7 @@ impl QualityTier {
             inset: self.inset,
             depth_of_field: self.depth_of_field,
             distortion: self.distortion,
+            screen_reflections: self.screen_reflections,
             upscaler: self.upscaler,
             shafts: self.shafts,
             adaptation: self.adaptation,
@@ -2218,6 +2223,12 @@ mod tests {
                 inset: tier.inset,
                 depth_of_field: DepthOfFieldSettings { view: true, insets: true },
                 distortion: DistortionResolution::Half,
+                // Screen-space reflections (M6 W10): half the scene's size on Desktop-High, a quarter on Desktop-Low.
+                screen_reflections: if id == TierId::DesktopHigh {
+                    ScreenReflections::Half
+                } else {
+                    ScreenReflections::Quarter
+                },
                 shafts: true,
                 adaptation: true,
                 moon_shafts: true,
@@ -2283,6 +2294,8 @@ mod tests {
             // Bends' offsets at a quarter on Mobile-High, none on Mobile-Low (M5 L6).
             let distortion = if insets { DistortionResolution::Quarter } else { DistortionResolution::Off };
             assert_eq!(settings.distortion, distortion, "{id}");
+            // No screen-space reflections (M6 W10): no temporal AA's history to trace into.
+            assert_eq!(settings.screen_reflections, ScreenReflections::Off, "{id}");
             // The edge upscaler and its sharpen (M5 L14): phones only, as no TAA upsamples their frames.
             assert!(settings.upscaler.edge(), "{id}");
             // Light shafts (M5 L13) where GTAO writes the prepass's depth: Mobile-High, not Mobile-Low.

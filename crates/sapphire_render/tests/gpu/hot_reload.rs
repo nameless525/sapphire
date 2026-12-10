@@ -330,14 +330,15 @@ fn a_shader_edit_rebuilds_the_pipelines_built_from_it() {
     // nothing before the first decal, the rain's, M6 W6, which builds nothing before the first drop, the
     // water's, M6 W3b, which builds nothing before the first body, terrain's, M6 W13a, which builds nothing
     // without terrain, the stateless particles', M6 N8b, which build nothing before the first stateless
-    // instance, and light beams', M6 V10, which build nothing before the first beam), and every
+    // instance, light beams', M6 V10, which build nothing before the first beam, and the screen-space
+    // reflections' march, M6 W10, which builds nothing where it doesn't trace), and every
     // pipeline built from them (the sky's six, surface, outline, scene prepass,
     // outline prepass, the character prepass's two (hair's writes one ID, M1 C6), and the light
     // clusters' two: view-space lights and binning).
     let mut commented = swapped.clone();
     commented.set(ShaderFile::Frame, format!("{}\n// edited\n", swapped.get(ShaderFile::Frame)));
     let update = frames.renderer.set_shader_sources(&commented).expect("a valid edit");
-    assert_eq!(update, ShaderUpdate { programs: 19, pipelines: 14 });
+    assert_eq!(update, ShaderUpdate { programs: 20, pipelines: 14 });
     assert_eq!(frames.render(&gpu), pixels, "a comment changes nothing drawn");
     assert_eq!(frames.renderer.set_shader_sources(&commented).unwrap(), ShaderUpdate::default());
 
@@ -591,10 +592,11 @@ fn every_variant_built_is_rebuilt_on_the_layouts_it_had() {
     // unbuilt before the first effect mesh, M5 L5, the ground decals', unbuilt before the first decal,
     // M5 L7, the rain's, unbuilt before the first drop, M6 W6, the water's, unbuilt before the first body, M6 W3b,
     // terrain's, unbuilt without terrain, M6 W13a, the stateless particles', unbuilt before the first stateless
-    // instance, M6 N8b, and light beams', unbuilt before the first beam, M6 V10).
+    // instance, M6 N8b, light beams', unbuilt before the first beam, M6 V10, and the screen-space reflections'
+    // march, unbuilt where it doesn't trace, M6 W10).
     let frame = comment(&outline, ShaderFile::Frame);
     let update = frames.renderer.set_shader_sources(&frame).unwrap();
-    assert_eq!(update, ShaderUpdate { programs: 19, pipelines: 22 });
+    assert_eq!(update, ShaderUpdate { programs: 20, pipelines: 22 });
     assert_eq!(frames.render(&gpu), before);
     assert_eq!(frames.renderer.stats().character_pipelines, 10, "the same set, rebuilt");
 }

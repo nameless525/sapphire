@@ -89,6 +89,8 @@ pub enum PipelineFamily {
     /// A frozen body's ice (M6 V6): its main pass's pipeline, the scene prepass's where that's read and an `Equal`
     /// twin where the main pass may take the prepass's depth, built only for a load with a frozen body.
     Ice,
+    /// Screen-space reflections' march (M6 W10): one pipeline, built only on a renderer that traces them.
+    ScreenReflections,
 }
 
 impl PipelineFamily {
@@ -120,6 +122,7 @@ impl PipelineFamily {
             Self::Beams => "beams",
             Self::Terrain => "terrain",
             Self::Ice => "ice",
+            Self::ScreenReflections => "screen-reflections",
         }
     }
 }

@@ -8,7 +8,8 @@
 //! map at full wetness and in rain draws to the byte as a dry one, and the open floor beside it wet; rain rings
 //! the puddles, which no ring layers (the sandbox's `--ripples off`) and no rain draw alike; Mobile-Low draws no
 //! ring; and a dry frame with a shelter map laid builds nothing and draws as one without. Run with
-//! `cargo test -p sapphire_render --test gpu wet:: -- --ignored --test-threads=1`.
+//! `cargo test -p sapphire_render --test gpu wet:: -- --ignored --test-threads=1`; screen-space reflections' (M6 W10)
+//! are its `ssr` module, on this harness.
 //!
 //! Post shows linear values as they are; the sky, the hemisphere and the key are each set per test so a
 //! pixel holds only the light the test reads.
@@ -37,6 +38,8 @@ use sapphire_render::{
     ToneCurve, VfxStamp, ViewData, Vignette, Weather,
 };
 use sapphire_rhi::{GpuContext, GpuContextDesc, GpuInstance, GpuInstanceDesc, wgpu};
+
+mod ssr;
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const SIDE: u32 = 96;

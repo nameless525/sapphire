@@ -223,6 +223,8 @@ pub(crate) struct Job {
     pub measure: Option<Step<MeasurePipelines>>,
     /// The unseen draws' tests (M6 J7), where a dev sandbox counts them.
     pub unseen: Option<Step<UnseenPipelines>>,
+    /// Screen-space reflections' march (M6 W10), where the renderer traces them.
+    pub screen_reflections: Option<Step<wgpu::ComputePipeline>>,
 }
 
 /// What a build built, for `Renderer::swap_pipelines`.
@@ -244,6 +246,7 @@ pub(crate) struct Rebuilt {
     pub ui: Option<UiPipelines>,
     pub measure: Option<MeasurePipelines>,
     pub unseen: Option<UnseenPipelines>,
+    pub screen_reflections: Option<wgpu::ComputePipeline>,
     pub update: ShaderUpdate,
 }
 
@@ -287,6 +290,7 @@ impl Job {
             ui,
             measure,
             unseen,
+            screen_reflections,
         } = self;
         for &program in &changed {
             if cancel.is_set() {
@@ -316,6 +320,7 @@ impl Job {
         let ui = run(ui, &sources, cancel);
         let measure = run(measure, &sources, cancel);
         let unseen = run(unseen, &sources, cancel);
+        let screen_reflections = run(screen_reflections, &sources, cancel);
         if cancel.is_set() {
             return None;
         }
@@ -338,7 +343,8 @@ impl Job {
             + vfx.as_ref().map_or(0, VfxPipelines::count)
             + u32::from(ui.is_some())
             + if measure.is_some() { MeasurePipelines::COUNT } else { 0 }
-            + if unseen.is_some() { UnseenPipelines::COUNT } else { 0 };
+            + if unseen.is_some() { UnseenPipelines::COUNT } else { 0 }
+            + u32::from(screen_reflections.is_some());
         Some(Ok(Rebuilt {
             mesh: mesh.map(|(mesh, _)| mesh),
             sky,
@@ -357,6 +363,7 @@ impl Job {
             ui,
             measure,
             unseen,
+            screen_reflections,
             update: ShaderUpdate { programs: changed.len() as u32, pipelines },
         }))
     }

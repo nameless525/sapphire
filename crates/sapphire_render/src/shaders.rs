@@ -154,10 +154,12 @@ pub enum ShaderFile {
     TerrainDraw,
     /// The frame's stateless particles' draw (M6 N8b), after the effects' file and the stateless include.
     VfxStateless,
+    /// Screen-space reflections' march (M6 W10).
+    ScreenReflections,
 }
 
 impl ShaderFile {
-    pub const ALL: [Self; 50] = [
+    pub const ALL: [Self; 51] = [
         Self::Frame,
         Self::Materials,
         Self::Lights,
@@ -208,6 +210,7 @@ impl ShaderFile {
         Self::TerrainFetch,
         Self::TerrainDraw,
         Self::VfxStateless,
+        Self::ScreenReflections,
     ];
 
     /// Its name in the renderer's shader directory, which errors name it by too.
@@ -263,6 +266,7 @@ impl ShaderFile {
             Self::TerrainFetch => "terrain_fetch.wgsl",
             Self::TerrainDraw => "terrain_draw.wgsl",
             Self::VfxStateless => "vfx_stateless.wgsl",
+            Self::ScreenReflections => "screen_reflections.wgsl",
         }
     }
 
@@ -324,6 +328,7 @@ impl ShaderFile {
             Self::TerrainFetch => include_str!("../shaders/terrain_fetch.wgsl"),
             Self::TerrainDraw => include_str!("../shaders/terrain_draw.wgsl"),
             Self::VfxStateless => include_str!("../shaders/vfx_stateless.wgsl"),
+            Self::ScreenReflections => include_str!("../shaders/screen_reflections.wgsl"),
         }
     }
 
@@ -382,10 +387,12 @@ pub(crate) enum Program {
     Terrain,
     /// The frame's stateless particles (M6 N8b), shaded by the effects' fragment stages.
     VfxStateless,
+    /// Screen-space reflections' march (M6 W10), built only on a renderer that traces them.
+    ScreenReflections,
 }
 
 impl Program {
-    pub(crate) const ALL: [Self; 26] = [
+    pub(crate) const ALL: [Self; 27] = [
         Self::Sky,
         Self::AnimeCharacter,
         Self::Environment,
@@ -412,6 +419,7 @@ impl Program {
         Self::Water,
         Self::Terrain,
         Self::VfxStateless,
+        Self::ScreenReflections,
     ];
 
     /// Its files, in order.
@@ -504,6 +512,7 @@ impl Program {
                 F::TerrainDraw,
             ],
             Self::VfxStateless => &[F::Frame, F::Materials, F::Vfx, F::ProceduralParticles, F::VfxStateless],
+            Self::ScreenReflections => &[F::Frame, F::Materials, F::ScreenReflections],
         }
     }
 
@@ -590,6 +599,7 @@ impl Program {
             Self::Water => "water",
             Self::Terrain => "terrain",
             Self::VfxStateless => "vfx stateless",
+            Self::ScreenReflections => "screen reflections",
         }
     }
 
@@ -1102,7 +1112,7 @@ mod tests {
     use crate::vfx::{GpuVfxRibbonPoint, GpuVfxSprite, GpuVfxUniforms};
     use crate::wind::{WindBuffer, WindSettings};
 
-    const PASSES: [(Program, &[&str]); 26] = [
+    const PASSES: [(Program, &[&str]); 27] = [
         (Program::Sky, &["vs_sky", "fs_sky"]),
         (
             Program::AnimeCharacter,
@@ -1242,6 +1252,7 @@ mod tests {
             ],
         ),
         (Program::VfxStateless, &["vs_vfx_stateless", "fs_vfx", "fs_vfx_sheet"]),
+        (Program::ScreenReflections, &["cs_screen_reflections"]),
     ];
 
     /// Every mesh pass's vertex entry point and the pipeline layout it is built with.
@@ -1956,6 +1967,11 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
             (Program::Beams, "FrameUniforms", size_of::<FrameUniforms>()),
             (Program::Beams, "ViewUniforms", size_of::<ViewUniforms>()),
             (Program::Beams, "GpuBeam", size_of::<crate::beams::GpuBeam>()),
+            (
+                Program::ScreenReflections,
+                "ScreenReflectionUniforms",
+                size_of::<crate::screen_reflections::ScreenReflectionUniforms>(),
+            ),
         ];
         let mut layouts = std::collections::HashMap::new();
         for (program, name, rust_size) in expected {
@@ -2475,6 +2491,8 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
                 ambient::PROBES_PER_VERTEX,
                 ambient::CAPSULE_AO,
                 ambient::GTAO,
+                // The traced reflections' read (M6 W10), in the wet surfaces.
+                crate::screen_reflections::override_constant::READ,
             ]
         );
         // Group 3: the texture slots at their own indices, then the samplers it reads; group 2
@@ -2940,6 +2958,22 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
                     });
             }
         }
+    }
+
+    /// The reflection ask's round trip through the mask (M6 W10): each roughness the scene prepass asks at survives
+    /// `Rg8Unorm`'s G as a value above 0, which the march traces, and stays at or under the glossiness the
+    /// environment's read takes whole (`SCREEN_REFLECTION_ROUGHNESS.x`, 0.2), so a puddle and a wet film read the trace
+    /// in full; the outline codes keep R as before.
+    #[test]
+    fn the_reflection_ask_survives_the_mask() {
+        assert_eq!(crate::screen_reflections::mask_format(true), wgpu::TextureFormat::Rg8Unorm);
+        let prepass = validate(Program::Prepass);
+        for name in ["REFLECTION_ASK_PUDDLE", "REFLECTION_ASK_FILM"] {
+            let asked = wgsl_f32(&prepass, name);
+            let stored = (asked * 255.0).round() / 255.0;
+            assert!(stored > 0.0 && stored <= 0.2, "{name}: {asked} stored as {stored}");
+        }
+        assert_eq!(wgsl_f32(&prepass, "REFLECTION_ASK_FACING"), 0.95);
     }
 
     /// The value of the WGSL `const` called `name`, an `f32` (const-evaluated by naga).

@@ -486,7 +486,8 @@ fn outline_prepass_varyings(packed: PackedVertex, previous_position: vec4<f32>, 
 struct OutlinePrepassTargets {
     @location(0) normal: vec2<f32>,
     @location(1) velocity: vec2<f32>,
-    @location(2) outline: f32,
+    // The outline mask, and no reflection ask (frame.wgsl's `ScenePrepassTargets`).
+    @location(2) outline: vec2<f32>,
 }
 
 // The velocity a hull pixel writes is the line's (M1 P1): the motion of the silhouette it draws,
@@ -508,7 +509,7 @@ fn outline_prepass_targets(in: OutlinePrepassVaryings) -> OutlinePrepassTargets 
     if SCENE_PREPASS_VELOCITY {
         line = line_velocity(in);
     }
-    return OutlinePrepassTargets(oct_encode(safe_normalize(in.world_normal)), line, OUTLINE_MASK_LINE);
+    return OutlinePrepassTargets(oct_encode(safe_normalize(in.world_normal)), line, vec2<f32>(OUTLINE_MASK_LINE, 0.0));
 }
 
 // The line's velocity: called under a pipeline constant's branch, so its derivatives stay in
@@ -600,5 +601,5 @@ fn fs_outline_prepass_masked(in: MaskedOutlinePrepassVaryings) -> OutlinePrepass
     if cut || dissolved || faded_out(fade, in.clip_position.xy, in.character, FADE_SAMPLES) {
         discard;
     }
-    return OutlinePrepassTargets(targets.normal, targets.velocity, outline);
+    return OutlinePrepassTargets(targets.normal, targets.velocity, vec2<f32>(outline, 0.0));
 }

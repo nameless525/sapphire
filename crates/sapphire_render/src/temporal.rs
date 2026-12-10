@@ -462,6 +462,12 @@ pub(crate) struct TemporalTargets {
 }
 
 impl TemporalTargets {
+    /// Last frame's resolved frame, which screen-space reflections read (M6 W10): stale after a reset, when they
+    /// read none of it.
+    pub(crate) fn last(&self) -> TextureId {
+        self.history
+    }
+
     /// The history this frame writes, which nothing drawn after the resolve may draw into: `None` under MetalFX,
     /// whose output is no history.
     pub(crate) fn history(&self) -> Option<TextureId> {

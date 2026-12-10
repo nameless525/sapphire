@@ -110,11 +110,38 @@ fn facing_normal(normal: vec3<f32>, front: bool) -> vec3<f32> {
     return select(normal, -normal, PERMUTATION_TWO_SIDED && !front);
 }
 
+// Whether the plain scene prepass asks for traced reflections (M6 W10,
+// `screen_reflections::override_constant::ASK`): set on a renderer that traces them, which keeps the
+// ask in the outline mask's G.
+override REFLECTION_ASK: bool = false;
+// The upward facing (the normal's y) from which a wet frame's surfaces ask: environment.wgsl's
+// `PUDDLE_FACING.x`, where puddles begin to stand.
+const REFLECTION_ASK_FACING: f32 = 0.95;
+// The roughness a wet frame asks at: environment.wgsl's `PUDDLE_ROUGHNESS` where puddles stand,
+// else its `WET_FILM_ROUGHNESS`.
+const REFLECTION_ASK_PUDDLE: f32 = 0.06;
+const REFLECTION_ASK_FILM: f32 = 0.15;
+
+// The reflection ask of a surface facing `normal` (M6 W10): on a wet frame (the weather's wetness or
+// puddles, as `Weather::is_wet`), a surface facing up asks at the roughness its film or puddle may
+// bring it to; on a dry frame nothing asks. The surfaces that read the trace fade it by their own
+// roughness, so a surface that stays dry (sheltered, or of a family that doesn't wet) only costs its
+// march.
+fn reflection_ask(normal: vec3<f32>) -> f32 {
+    let wet = frame.weather.x > 0.0 || frame.weather.y > 0.0;
+    let roughness = select(REFLECTION_ASK_FILM, REFLECTION_ASK_PUDDLE, frame.weather.y > 0.0);
+    return select(0.0, roughness, wet && normal.y >= REFLECTION_ASK_FACING);
+}
+
 @fragment
 fn fs_scene_prepass(in: ScenePrepassVaryings, @builtin(front_facing) front: bool) -> ScenePrepassTargets {
     var facing = in;
     facing.world_normal = facing_normal(in.world_normal, front);
-    return scene_prepass_targets(facing);
+    var targets = scene_prepass_targets(facing);
+    if REFLECTION_ASK {
+        targets.outline.y = reflection_ask(safe_normalize(facing.world_normal));
+    }
+    return targets;
 }
 
 // The vertex's material ID from the surface stream's vertex color, whose alpha holds the vertex
@@ -291,7 +318,8 @@ fn vs_scene_prepass_masked(
 struct MaskedScenePrepassTargets {
     @location(0) normal: vec2<f32>,
     @location(1) velocity: vec2<f32>,
-    @location(2) outline: f32,
+    // The outline mask, and no reflection ask (frame.wgsl's `ScenePrepassTargets`).
+    @location(2) outline: vec2<f32>,
 }
 
 // The targets where the main pass keeps the pixel.
@@ -310,7 +338,7 @@ fn fs_scene_prepass_masked(
     if !masked_keeps(cut, in.clip_position.xy, fade) {
         discard;
     }
-    return MaskedScenePrepassTargets(targets.normal, targets.velocity, outline);
+    return MaskedScenePrepassTargets(targets.normal, targets.velocity, vec2<f32>(outline, 0.0));
 }
 
 // The character prepass inside the scene prepass (M6 F4; `*_character_scene_prepass*`): on a renderer
@@ -338,7 +366,7 @@ struct CharacterScenePrepassVaryings {
 struct CharacterScenePrepassTargets {
     @location(0) normal: vec2<f32>,
     @location(1) velocity: vec2<f32>,
-    @location(2) outline: f32,
+    @location(2) outline: vec2<f32>,
     @location(3) character: vec4<u32>,
 }
 
@@ -447,7 +475,7 @@ fn fs_character_scene_prepass_masked(
         discard;
     }
     let character = character_values(in.id, in.clip_position.z);
-    return CharacterScenePrepassTargets(targets.normal, targets.velocity, outline, character);
+    return CharacterScenePrepassTargets(targets.normal, targets.velocity, vec2<f32>(outline, 0.0), character);
 }
 
 // The character prepass's targets from the colour the character section wrote (M6 F4): a triangle

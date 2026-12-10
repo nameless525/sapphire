@@ -527,15 +527,18 @@ struct ScenePrepassTargets {
     // Motion since the last drawn frame in texture coordinates (x right, y down): the pixel was
     // at `uv - velocity`.
     @location(1) velocity: vec2<f32>,
-    // Every nearest surface replaces the previous mask, including opaque surfaces drawn
-    // after a fading surface in another format or two-sided variant.
-    @location(2) outline: f32,
+    // x: the outline mask. Every nearest surface replaces the previous mask, including opaque
+    // surfaces drawn after a fading surface in another format or two-sided variant. y: the
+    // reflection ask (M6 W10, `screen_reflections`): 0 for none, else the roughness the surface may
+    // reach, which only the plain scene prepass writes (`reflection_ask` in prepass.wgsl), and only
+    // a renderer that traces reflections keeps (`Rg8Unorm`; elsewhere the target is `R8Unorm`).
+    @location(2) outline: vec2<f32>,
 }
 
 // The scene prepass's targets for a pixel of a surface or hull.
 fn scene_prepass_targets(in: ScenePrepassVaryings) -> ScenePrepassTargets {
     var out: ScenePrepassTargets;
-    out.outline = 0.0;
+    out.outline = vec2<f32>(0.0);
     out.normal = oct_encode(safe_normalize(in.world_normal));
     if SCENE_PREPASS_VELOCITY {
         let current = in.current.xy / in.current.w;

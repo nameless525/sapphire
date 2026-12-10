@@ -2960,20 +2960,51 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
         }
     }
 
-    /// The reflection ask's round trip through the mask (M6 W10): each roughness the scene prepass asks at survives
-    /// `Rg8Unorm`'s G as a value above 0, which the march traces, and stays at or under the glossiness the
-    /// environment's read takes whole (`SCREEN_REFLECTION_ROUGHNESS.x`, 0.2), so a puddle and a wet film read the trace
-    /// in full; the outline codes keep R as before.
+    /// The scene prepass's reflection asks agree with what reads the trace (M6 W10): the mask keeps two channels;
+    /// a puddle's and a film's ask is the roughness they take the trace at, under the read's full share; a
+    /// character asks from the reflection add's own gate (`layer_mask::REFLECTS`) and under the roughness past
+    /// which the read takes none (`screen_reflections::ROUGHNESS`, the WGSL's `SCREEN_REFLECTION_ROUGHNESS`); the
+    /// least ask is one step of the mask; and water's rest surface starts a ray from a puddle's facing. `ssr::the_masks_asks_are_the_flooded_floors_pixels_alone` reads the
+    /// mask back on a GPU.
     #[test]
-    fn the_reflection_ask_survives_the_mask() {
+    fn the_reflection_asks_agree_with_the_read() {
+        use crate::screen_reflections::ROUGHNESS;
+        use sapphire_assets::character_maps::layer_mask;
         assert_eq!(crate::screen_reflections::mask_format(true), wgpu::TextureFormat::Rg8Unorm);
         let prepass = validate(Program::Prepass);
         for name in ["REFLECTION_ASK_PUDDLE", "REFLECTION_ASK_FILM"] {
             let asked = wgsl_f32(&prepass, name);
-            let stored = (asked * 255.0).round() / 255.0;
-            assert!(stored > 0.0 && stored <= 0.2, "{name}: {asked} stored as {stored}");
+            assert!(asked > 0.0 && asked <= ROUGHNESS[0], "{name}: {asked}");
         }
         assert_eq!(wgsl_f32(&prepass, "REFLECTION_ASK_FACING"), 0.95);
+        // Water's rest surface starts a ray where a puddle would ask.
+        let march = validate(Program::ScreenReflections);
+        assert_eq!(wgsl_f32(&march, "REFLECTION_START_FACING"), wgsl_f32(&prepass, "REFLECTION_ASK_FACING"));
+        assert_eq!(wgsl_f32(&prepass, "REFLECTION_ASK_METALLIC"), layer_mask::REFLECTS);
+        assert_eq!(wgsl_f32(&prepass, "REFLECTION_ASK_ROUGHEST"), ROUGHNESS[1]);
+        assert_eq!(wgsl_f32(&prepass, "REFLECTION_ASK_LEAST"), 1.0 / 255.0);
+        let character = validate(Program::AnimeCharacter);
+        assert_eq!(wgsl_f32(&character, "REFLECTS"), layer_mask::REFLECTS);
+        assert_eq!(wgsl_vec2(&character, "SCREEN_REFLECTION_ROUGHNESS"), ROUGHNESS);
+    }
+
+    /// The value of the WGSL `const` called `name`, a `vec2<f32>` of two literals.
+    fn wgsl_vec2(module: &naga::Module, name: &str) -> [f32; 2] {
+        let (_, constant) = module
+            .constants
+            .iter()
+            .find(|(_, constant)| constant.name.as_deref() == Some(name))
+            .unwrap_or_else(|| panic!("no WGSL const {name}"));
+        let literal = |handle: naga::Handle<naga::Expression>| match module.global_expressions[handle] {
+            naga::Expression::Literal(naga::Literal::F32(value)) => value,
+            ref other => panic!("{name}'s component is {other:?}"),
+        };
+        match module.global_expressions[constant.init] {
+            naga::Expression::Compose { ref components, .. } if components.len() == 2 => {
+                [literal(components[0]), literal(components[1])]
+            }
+            ref other => panic!("{name} is {other:?}, not a vec2 of literals"),
+        }
     }
 
     /// The value of the WGSL `const` called `name`, an `f32` (const-evaluated by naga).

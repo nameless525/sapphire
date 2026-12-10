@@ -110,7 +110,7 @@ fn facing_normal(normal: vec3<f32>, front: bool) -> vec3<f32> {
     return select(normal, -normal, PERMUTATION_TWO_SIDED && !front);
 }
 
-// Whether the plain scene prepass asks for traced reflections (M6 W10,
+// Whether the plain scene prepass and the character section ask for traced reflections (M6 W10,
 // `screen_reflections::override_constant::ASK`): set on a renderer that traces them, which keeps the
 // ask in the outline mask's G.
 override REFLECTION_ASK: bool = false;
@@ -131,6 +131,34 @@ fn reflection_ask(normal: vec3<f32>) -> f32 {
     let wet = frame.weather.x > 0.0 || frame.weather.y > 0.0;
     let roughness = select(REFLECTION_ASK_FILM, REFLECTION_ASK_PUDDLE, frame.weather.y > 0.0);
     return select(0.0, roughness, wet && normal.y >= REFLECTION_ASK_FACING);
+}
+
+// The metallic from which a character's region reflects (anime_character.wgsl's `REFLECTS`), and
+// the roughness past which a surface takes none of the trace (reflections.wgsl's
+// `SCREEN_REFLECTION_ROUGHNESS.y`).
+const REFLECTION_ASK_METALLIC: f32 = 0.9;
+const REFLECTION_ASK_ROUGHEST: f32 = 0.35;
+// The least ask the mask holds above 0 (one step of `Rg8Unorm`).
+const REFLECTION_ASK_LEAST: f32 = 0.003921569;
+
+// A character material's reflection ask (M6 W10), wet or dry: the least roughness of its regions
+// whose reflection add (`CHARACTER_FLAG_REFLECTION`) reflects at their own metallic under the
+// roughness the read takes, else 0. By the material, not the pixel: the section reads neither the
+// vertex's region nor the layer mask's metallic, so the rest of a metal's material asks too and only
+// costs its march, and the reflection add's own gate keeps the trace to the metal.
+fn character_reflection_ask(material: u32) -> f32 {
+    let modes = materials[material].modes;
+    var least = 2.0;
+    if (modes.x & CHARACTER_FLAG_REFLECTION) != 0u {
+        let regions = min(max(modes.y, 1u), 8u);
+        for (var region = 0u; region < regions; region++) {
+            let reflects = materials[material].layer_regions[region].surface;
+            if reflects.x > REFLECTION_ASK_METALLIC && reflects.y < REFLECTION_ASK_ROUGHEST {
+                least = min(least, reflects.y);
+            }
+        }
+    }
+    return select(0.0, max(least, REFLECTION_ASK_LEAST), least <= 1.0);
 }
 
 @fragment
@@ -359,6 +387,8 @@ struct CharacterScenePrepassVaryings {
     @location(1) current: vec4<f32>,
     @location(2) previous: vec4<f32>,
     @location(3) @interpolate(flat) id: u32,
+    // The material's reflection ask (M6 W10, `character_reflection_ask`): 0 without `REFLECTION_ASK`.
+    @location(4) @interpolate(flat) ask: f32,
 }
 
 // The scene prepass's targets (`ScenePrepassTargets`, `MaskedScenePrepassTargets`), then the
@@ -396,6 +426,10 @@ fn vs_character_scene_prepass(
     }
     out.world_normal = instance.normal_from_object * oct_decode(normal);
     out.id = character_id(instance.character, materials[draw.material].modes.z);
+    out.ask = 0.0;
+    if REFLECTION_ASK {
+        out.ask = character_reflection_ask(draw.material);
+    }
     return out;
 }
 
@@ -409,7 +443,7 @@ fn fs_character_scene_prepass(
     return CharacterScenePrepassTargets(
         targets.normal,
         targets.velocity,
-        targets.outline,
+        vec2<f32>(targets.outline.x, in.ask),
         character_values(in.id, in.clip_position.z),
     );
 }
@@ -426,6 +460,8 @@ struct MaskedCharacterScenePrepassVaryings {
     @location(7) @interpolate(flat) dissolve: f32,
     @location(8) @interpolate(flat) vertex_region: u32,
     @location(9) @interpolate(flat) id: u32,
+    // The material's reflection ask (M6 W10, `character_reflection_ask`): 0 without `REFLECTION_ASK`.
+    @location(10) @interpolate(flat) ask: f32,
 }
 
 @vertex
@@ -455,6 +491,10 @@ fn vs_character_scene_prepass_masked(
     out.dissolve = instance.dissolve;
     out.vertex_region = vertex_material_id(color);
     out.id = character_id(instance.character, materials[draw.material].modes.z);
+    out.ask = 0.0;
+    if REFLECTION_ASK {
+        out.ask = character_reflection_ask(draw.material);
+    }
     return out;
 }
 
@@ -475,7 +515,7 @@ fn fs_character_scene_prepass_masked(
         discard;
     }
     let character = character_values(in.id, in.clip_position.z);
-    return CharacterScenePrepassTargets(targets.normal, targets.velocity, vec2<f32>(outline, 0.0), character);
+    return CharacterScenePrepassTargets(targets.normal, targets.velocity, vec2<f32>(outline, in.ask), character);
 }
 
 // The character prepass's targets from the colour the character section wrote (M6 F4): a triangle

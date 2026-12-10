@@ -1077,8 +1077,8 @@ pub(crate) mod frame_binding {
     pub const CHARACTER_IDS: u32 = 9;
     /// The shelter map (M6 W6), which the world's wet surfaces read (M6 W7): the world's group alone.
     pub const SHELTER: u32 = crate::rain_surfaces::SHELTER_BINDING;
-    /// The traced reflections (M6 W10), which the environment's wet surfaces read on a renderer that traces
-    /// them: the world's group alone.
+    /// The traced reflections (M6 W10), which the environment's wet surfaces, water and the anime character's
+    /// reflection add read on a renderer that traces them: the world's and the characters' groups, not the sky's.
     pub const SCREEN_REFLECTIONS: u32 = crate::screen_reflections::FRAME_BINDING;
 }
 
@@ -1146,7 +1146,6 @@ impl FrameGroup {
                     | ambient::frame_binding::PROBE_CELLS
                     | ambient::frame_binding::PROBE_UNIFORMS
                     | frame_binding::SHELTER
-                    | frame_binding::SCREEN_REFLECTIONS
             ),
             Self::World => !matches!(
                 binding,
@@ -1327,7 +1326,7 @@ fn frame_entries(group: FrameGroup, read: ProbeRead) -> Vec<wgpu::BindGroupLayou
             },
             count: None,
         },
-        // The traced reflections (M6 W10), which the environment's wet surfaces read.
+        // The traced reflections (M6 W10), which the environment's wet surfaces, water and the character read.
         wgpu::BindGroupLayoutEntry {
             binding: frame_binding::SCREEN_REFLECTIONS,
             visibility: S::FRAGMENT,
@@ -4250,6 +4249,11 @@ fn build_surface(
                 cull = None;
             }
             constants.extend(target.character_switches.iter().copied());
+            // The reflection add reads the traced reflections where the renderer traces them (M6 W10): only the
+            // variants with the layers' code, which holds it.
+            if target.screen_reflections && variant.layers {
+                constants.push((crate::screen_reflections::override_constant::READ, 1.0));
+            }
             "anime character"
         }
         Shading::Environment => {
@@ -4560,6 +4564,10 @@ fn build_shared_prepass(
     constants.push(target.velocity_constant());
     if sides == Sides::Two {
         constants.push((override_constant::TWO_SIDED, 1.0));
+    }
+    // A character's metals ask for traced reflections where the renderer traces them (M6 W10).
+    if target.screen_reflections {
+        constants.push((crate::screen_reflections::override_constant::ASK, 1.0));
     }
     target.build_prepass(
         device,
@@ -5178,9 +5186,9 @@ mod tests {
             ]
         );
         // M6 W7's shelter map took one of the world's, and W10's traced reflections (binding 25) the world's next,
-        // the environment's last: V8b's trail needs a group of its own or a slot freed (m6-plan §5). The anime
-        // character's frame group leaves the reflections out, so it keeps its one.
-        assert_eq!(MESH_FAMILIES.map(|family| free(family, S::FRAGMENT)), [(1, 0), (0, 1), (3, 1), (3, 1)]);
+        // the environment's last, and the anime character's last: V8b's trail needs a group of its own or a slot
+        // freed (m6-plan §5).
+        assert_eq!(MESH_FAMILIES.map(|family| free(family, S::FRAGMENT)), [(0, 0), (0, 1), (3, 1), (3, 1)]);
         assert_eq!(MESH_FAMILIES.map(|family| free(family, S::VERTEX)), [(16, 2), (14, 2), (14, 2), (14, 2)]);
         // The sky binds its own frame group (the world's but for the shelter map, M6 W7), the view, its own group 2
         // (its uniforms and the storm's noise, M6 Y4) and its material's textures: every texture of the stage.

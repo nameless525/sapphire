@@ -61,7 +61,7 @@ use crate::inset::{
 use crate::levels::{LevelSettings, LevelStats, RungBias};
 use crate::lights::capsule_bins::{self, CapsuleBinStats};
 use crate::lights::{LightPath, LightStats, Lights};
-use crate::materials::{MaterialHandle, Materials};
+use crate::materials::{MaterialHandle, MaterialRecord, Materials};
 use crate::measure::{CharacterSwitches, MeasuredPixels, PixelCounter};
 use crate::mesh_pool::{
     MeshPool, MeshPoolStats, MeshRecord, PoolMoves, SlotChoice, SubmeshMaterial, VariantSlot,
@@ -90,9 +90,9 @@ use crate::quality::{OptionalPass, OptionalPasses};
 use crate::rain_surfaces::{RainSurfaceSettings, RainSurfaceStats};
 use crate::raise_staging::{RaiseLanding, Taken};
 use crate::retire::FrameFence;
-use crate::scene::GpuScene;
+use crate::scene::{DrawList, GpuScene};
 use crate::screen_reflections::{
-    ScreenReflectionPass, ScreenReflectionStats, ScreenReflections, TraceInputs,
+    Asks, ScreenReflectionPass, ScreenReflectionStats, ScreenReflections, TraceInputs,
 };
 use crate::shader_builds::{
     Built, Cancel, Job, Rebuilt, Request, ShaderBuildStats, ShaderBuilds, ShaderOutcome, ShaderRequest, Step,
@@ -1595,6 +1595,7 @@ impl Renderer {
             settings: settings.water,
             prepass: settings.temporal,
             shadows: settings.shadows.as_ref().map(ShadowSettings::constants),
+            traces,
         });
         vfx.set_stateless_particles(settings.stateless_particles);
         // Every view at a stride of `min_uniform_buffer_offset_alignment`, each bound by offset:
@@ -1691,7 +1692,7 @@ impl Renderer {
                 &layouts,
                 &pipeline_builds,
                 &shaders,
-                settings.screen_reflections,
+                (settings.screen_reflections, settings.measure_pixels),
             ))
         });
         let measure = (settings.measure_pixels || settings.measure_probe_paths)
@@ -1847,8 +1848,10 @@ impl Renderer {
         material: &ArchivedMaterial,
         textures: impl Fn(AssetId) -> Option<&'t GpuTexture>,
     ) -> Result<(), RenderError> {
-        let before =
-            self.materials.record(handle).map(|record| (record.flags, record.layer, record.reflects));
+        let before = self
+            .materials
+            .record(handle)
+            .map(|record| (record.flags, record.layer, [record.reflects, record.traced]));
         self.materials.update(&self.device, &self.layouts.materials, handle, material, textures)?;
         self.material_changed(handle, before);
         Ok(())
@@ -1883,7 +1886,7 @@ impl Renderer {
             }
         }
         for &(existing, prepared) in replacements {
-            let before = self.materials.record(existing).map(|r| (r.flags, r.layer, r.reflects));
+            let before = self.materials.record(existing).map(|r| (r.flags, r.layer, [r.reflects, r.traced]));
             self.materials.swap_payloads(existing, prepared);
             self.material_changed(existing, before);
             self.materials.free(prepared);
@@ -1893,16 +1896,17 @@ impl Renderer {
     }
 
     /// Refreshes draw order and pipelines after changing a current material's payload.
-    fn material_changed(&mut self, handle: MaterialHandle, before: Option<(MaterialFlags, u32, bool)>) {
+    fn material_changed(&mut self, handle: MaterialHandle, before: Option<(MaterialFlags, u32, [bool; 2])>) {
         let record = self.materials.record(handle).expect("updated material is current");
-        let (family, flags, layer, reflects) = (record.family, record.flags, record.layer, record.reflects);
+        let (family, flags, layer) = (record.family, record.flags, record.layer);
+        let reflects = [record.reflects, record.traced];
         // A held inset picture showing it shows the old payload, and a spot tile its old cutout.
         self.insets.redraw();
         self.shadows.forget_maps();
         // An eye that moves to another layer keeps its pipelines, but its draws move among the
         // variant's (M1 C6). A material that starts or stops reflecting changes whether the
         // ambient pass prefilters the reflection cube, which the draw list's rebuild decides
-        // (M1 C7).
+        // (M1 C7), and one that starts or stops asking for the trace which instances trace (M6 W10).
         if before.is_some_and(|(before, old_layer, reflected)| {
             before == flags && (old_layer != layer || reflected != reflects)
         }) {
@@ -4499,6 +4503,9 @@ impl Renderer {
             unseen.settle(ran);
         }
         self.post.settle(ran);
+        if let Some(reflections) = &mut self.screen_reflections {
+            reflections.settle(ran);
+        }
         self.hold.settle(ran);
         if ran {
             self.pending_cut = false;
@@ -4747,13 +4754,6 @@ impl Renderer {
         let jitter = temporal_frame.map_or([0.0; 2], |frame| frame.jitter);
         let fade_turn = temporal_frame.map_or(0.0, |frame| frame.fade_turn);
         let temporal_reset = temporal_frame.is_some_and(|frame| frame.reset.is_some());
-        // Screen-space reflections trace on a wet frame, whose environment surfaces read them (M6 W10), from the
-        // history unless this frame dropped it.
-        let wet = self.pipelines.weather().wet;
-        let reflection_upload =
-            self.screen_reflections.as_mut().map(|pass| pass.begin(size, wet, !temporal_reset));
-        self.stats.screen_reflections =
-            self.screen_reflections.as_ref().map(|pass| pass.stats()).unwrap_or_default();
         // The wind, and the last drawn frame's for velocity, which a cut holds still as it does
         // the camera.
         let wind_uniforms = self.wind.record(cut);
@@ -4763,6 +4763,26 @@ impl Renderer {
         // A scale view's cull pose (M5 X1) culls in the camera's place; the passes draw from the camera.
         let cull_camera = self.cull_camera(&camera).unwrap_or(camera);
         self.cull_views(&cull_camera, size, output, jitter, (&wind, cut));
+        // Screen-space reflections trace on a frame where anything asks (M6 W10): a wet frame's surfaces, water
+        // drawn from above (the lakes' and rivers' rest depth drawn for the march, the sea's plane) and a character
+        // material's metal smooth enough for the read, where the main view draws it (by the cull just made); from
+        // the history unless this frame dropped it.
+        let water_rest = self.screen_reflections.is_some().then(|| self.water.rest_draw()).flatten();
+        let view_cull = &self.view_cull;
+        let asks = Asks {
+            wet: self.pipelines.weather().wet,
+            characters: self
+                .screen_reflections
+                .as_deref()
+                .is_some_and(|pass| pass.metals_in_view(|slot| view_cull.drawn_by(slot).view)),
+            water_meshes: water_rest.is_some(),
+            sea: self.water.sea_drawn(),
+        };
+        let tracing = asks.any();
+        let reflection_upload =
+            self.screen_reflections.as_mut().map(|pass| pass.begin(size, asks, !temporal_reset));
+        self.stats.screen_reflections =
+            self.screen_reflections.as_ref().map(|pass| pass.stats()).unwrap_or_default();
         // Terrain's patches as the camera draws them (M6 W13a): chosen from where it stands, culled by its frustum.
         let terrain_drawn = self.prepare_terrain(&camera);
         // The characters' capsules by cluster (M5 L18), for the main view as it is drawn.
@@ -5454,16 +5474,46 @@ impl Renderer {
             };
             pass.add(graph, view_bind_group, inputs, labels);
         }
-        // Screen-space reflections (M6 W10) on a wet frame, before the main pass, whose wet surfaces read them:
-        // from the scene prepass's targets, which its reads make run, into the last resolved frame.
-        let tracing = screen_reflections.as_deref_mut().filter(|_| wet);
+        // Screen-space reflections (M6 W10) on a frame where anything asks, before the main pass, whose surfaces
+        // read them: from the scene prepass's targets, which its reads make run, and the water's rest depth, drawn
+        // first, into the last resolved frame.
+        let tracing = screen_reflections.as_deref_mut().filter(|_| tracing);
         if let (Some(pass), Some(temporal), Some(velocity)) = (tracing, temporal_targets, targets.velocity) {
+            // At the trace's size: the march reads one texel of it a traced pixel, and its neighbours there.
+            let (width, height) = pass.size();
+            let water = water_rest.map(|rest| {
+                let depth = graph.create_texture(
+                    crate::water::REST_PASS,
+                    TransientDesc { width, height, ..prepass_target(crate::water::REST_DEPTH_FORMAT) },
+                );
+                graph.add_pass(crate::water::REST_PASS).write(depth).record(move |ctx| {
+                    let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: labels.then_some(crate::water::REST_PASS),
+                        color_attachments: &[],
+                        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                            view: ctx.attachment_view(depth),
+                            depth_ops: Some(wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(0.0),
+                                store: wgpu::StoreOp::Store,
+                            }),
+                            stencil_ops: None,
+                        }),
+                        timestamp_writes: ctx.timestamp_writes(),
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    pass.set_bind_group(1, view_bind_group, &[0]);
+                    rest.draw(&mut pass);
+                });
+                depth
+            });
             let inputs = TraceInputs {
                 depth: targets.depth,
                 normals: targets.normals,
                 mask: targets.outlines,
                 velocity,
                 history: temporal.last(),
+                water,
             };
             pass.add(graph, view_bind_group, inputs, labels);
         }
@@ -6113,6 +6163,22 @@ impl Renderer {
         }
     }
 
+    /// Tells screen-space reflections' pass, where the renderer traces (M6 W10), the slots of the instances the draw
+    /// list draws with a character material that asks for the trace (`MaterialRecord::traced`): a frame traces for
+    /// them where the main view draws one.
+    pub(super) fn find_metals(&mut self) {
+        let Some(pass) = self.screen_reflections.as_deref_mut() else { return };
+        let (list, materials) = (self.scene.draw_list(), &self.materials);
+        pass.refill_metals(|metals| {
+            character_draws(list, materials, |record, slot| {
+                if record.traced {
+                    metals.push(slot);
+                }
+                true
+            });
+        });
+    }
+
     /// Builds the pipelines the rebuilt draw list needs that no upload has (M1 C7): a fading
     /// character's opaque draws move to alpha-tested variants, with their outlines, eyes through
     /// hair and the prepasses' masked pipelines; and a reflective character material's draws
@@ -6128,16 +6194,33 @@ impl Renderer {
         // records it took out stop it, so the whole list is walked only then.
         let (fresh, took) = list.patched_characters();
         let patched = self.scene.last_build().0 == crate::DrawListChange::Patched;
-        let reflective = if patched && !(took && self.ambient.reflective()) {
-            self.ambient.reflective() || fresh.iter().any(|&material| reflects(material))
-        } else {
-            SurfaceVariant::ALL.into_iter().any(|variant| {
-                matches!(variant.shading, Shading::Character(_))
-                    && (list.commands.iter().any(|commands| {
-                        commands[variant.index()].iter().any(|command| reflects(command.material))
-                    }) || list.deformed[variant.index()].iter().any(|draw| reflects(draw.material)))
-            })
-        };
+        let walk_reflective = !patched || (took && self.ambient.reflective());
+        let mut reflective = !walk_reflective
+            && (self.ambient.reflective() || fresh.iter().any(|&material| reflects(material)));
+        // The instances whose character materials ask for a traced reflection (M6 W10), on a renderer that traces:
+        // a frame traces for them where the main view draws one. Found by the reflective list's walk, refilled where
+        // the whole list is walked or a patch's fresh records hold one.
+        let traced =
+            |material: MaterialHandle| materials.record(material).is_some_and(|record| record.traced);
+        let metals = self.screen_reflections.as_deref_mut().filter(|pass| {
+            !patched || (took && pass.has_metals()) || fresh.iter().any(|&material| traced(material))
+        });
+        match metals {
+            Some(pass) => pass.refill_metals(|metals| {
+                character_draws(list, materials, |record, slot| {
+                    reflective |= walk_reflective && record.reflects;
+                    if record.traced {
+                        metals.push(slot);
+                    }
+                    true
+                });
+            }),
+            None if walk_reflective => character_draws(list, materials, |record, _| {
+                reflective |= record.reflects;
+                !reflective
+            }),
+            None => {}
+        }
         if self.ambient.set_reflective(reflective, &self.shaders) {
             self.rebuild_frame_bind_groups();
         }
@@ -7495,6 +7578,31 @@ fn create_scene_bind_groups(
 mod tier_change;
 
 pub use tier_change::{TierBuild, TierRefused};
+
+/// Walks the draw list's character draws, its commands in every format and its deformed draws: `visit` takes each
+/// one's material record and instance slot, and ends the walk by returning false (M6 W10).
+fn character_draws(
+    list: &DrawList,
+    materials: &Materials,
+    mut visit: impl FnMut(&MaterialRecord, u32) -> bool,
+) {
+    for variant in SurfaceVariant::ALL {
+        if !matches!(variant.shading, Shading::Character(_)) {
+            continue;
+        }
+        let commands = list.commands.iter().flat_map(|commands| &commands[variant.index()]);
+        let draws = commands
+            .map(|command| (command.material, command.slot))
+            .chain(list.deformed[variant.index()].iter().map(|draw| (draw.material, draw.slot)));
+        for (material, slot) in draws {
+            if let Some(record) = materials.record(material)
+                && !visit(record, slot)
+            {
+                return;
+            }
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {

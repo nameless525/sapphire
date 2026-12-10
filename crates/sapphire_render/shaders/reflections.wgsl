@@ -113,3 +113,43 @@ fn character_reflection(probe: CharacterReflection, direction: vec3<f32>, roughn
     }
     return light;
 }
+
+// Screen-space reflections as surfaces read them (M6 W10, `sapphire_render::screen_reflections`): on the desktops,
+// the frame's trace at half or a quarter of the scene's size, its colour premultiplied by its confidence in alpha,
+// which a surface mixes over the reflection it read (its probe's, its box-corrected probe's or the sky's) by that
+// confidence and its own roughness, so a miss, a ray that left the screen and a fading hit keep the fallback.
+// The environment's wet surfaces, water and the anime character's reflection add read it, each only in pipelines
+// built with their read constant; the renderer binds a transparent 1 × 1 stand-in where nothing traces and in
+// every inset. The anime character's, the environment's, outlines' and water's programs include this file.
+@group(0) @binding(25) var screen_reflections: texture_2d<f32>;
+
+// The roughness over which a traced reflection fades out toward the surface's own: a puddle, a wet film, calm
+// water and a polished metal take it whole, a dry street none (`screen_reflections::ROUGHNESS`).
+const SCREEN_REFLECTION_ROUGHNESS: vec2<f32> = vec2<f32>(0.2, 0.35);
+// How far a surface's tilt from its mesh's normal moves where it reads the trace, a share of the frame's height a
+// unit of tilt: water's waves and ripples, the rain's rings and a wet film's normal map waver the traced
+// reflection as they waver the probe's, which the march, tracing the mesh's normal, can't.
+const SCREEN_REFLECTION_BEND: f32 = 0.12;
+
+// How much of the trace a surface of `roughness` takes where it is sure: 1 up to the first roughness, 0 past the
+// second.
+fn screen_reflection_share(roughness: f32) -> f32 {
+    return 1.0 - smoothstep(SCREEN_REFLECTION_ROUGHNESS.x, SCREEN_REFLECTION_ROUGHNESS.y, roughness);
+}
+
+// `light`, the reflection a surface read, with the frame's trace at the frame pixel `pixel` over it, for a
+// surface whose shading normal `normal` tilts from its mesh's `geometric` (both world space) and whose roughness
+// is `roughness`: premultiplied, so a texel between a hit and a miss reads half of each.
+fn screen_reflection_over(
+    light: vec3<f32>,
+    pixel: vec2<f32>,
+    normal: vec3<f32>,
+    geometric: vec3<f32>,
+    roughness: f32,
+) -> vec3<f32> {
+    let tilt = (view.view_from_world * vec4<f32>(normal - geometric, 0.0)).xy;
+    let at = pixel + vec2<f32>(tilt.x, -tilt.y) * (SCREEN_REFLECTION_BEND * view.viewport.y);
+    let traced = textureSampleLevel(screen_reflections, ambient_sampler, at * view.viewport.zw, 0.0);
+    let share = screen_reflection_share(roughness);
+    return light * (1.0 - traced.a * share) + traced.rgb * share;
+}

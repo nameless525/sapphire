@@ -44,9 +44,9 @@ use sapphire_render::water::storm_share;
 use sapphire_render::{
     AmbientLight, BloomParams, CameraData, ColorGrade, DirectionalLight, FramePacketRing, InstanceId,
     MainDepth, MaterialHandle, MeshInstance, Msaa, PipelineInventory, PostParams, PrecipitationFrame,
-    PrecipitationSettings, RenderSettings, RenderStats, Renderer, ShaderFile, ShelterMap, SkyGradient,
-    ToneCurve, Underwater, ViewData, Vignette, WaterFall, WaterFalls, WaterHandle, WaterInfo, WaterLook,
-    WaterSettings, WaterSurface,
+    PrecipitationSettings, RenderSettings, RenderStats, Renderer, ScreenReflections, ShaderFile, ShelterMap,
+    SkyGradient, ToneCurve, Underwater, ViewData, Vignette, WaterFall, WaterFalls, WaterHandle, WaterInfo,
+    WaterLook, WaterSettings, WaterSurface, Weather,
 };
 use sapphire_rhi::{GpuContext, GpuContextDesc, GpuInstance, GpuInstanceDesc, wgpu};
 
@@ -108,6 +108,8 @@ pub(super) struct Lake {
     flow_scale: f32,
     /// Its surface's height: 0 but where [`Self::at_height`] moved it.
     height: f32,
+    /// Where [`Lake::standing`] stood it up as a fall's face, its plane's z.
+    at_z: Option<f32>,
 }
 
 impl Lake {
@@ -133,7 +135,7 @@ impl Lake {
             let (depth, shore) = strips[index % side];
             [depth, shore, 128, 128]
         });
-        Self { vertices, indices, texels: texels.collect(), flow_scale: 0.0, height: 0.0 }
+        Self { vertices, indices, texels: texels.collect(), flow_scale: 0.0, height: 0.0, at_z: None }
     }
 
     /// The same water running along +z at `speed` metres a second, every texel (M6 H3b): B and A at their reach.
@@ -160,7 +162,10 @@ impl Lake {
         WaterSurface {
             vertices: &self.vertices,
             indices: &self.indices,
-            bounds: (Vec3::new(-HALF, self.height, -HALF), Vec3::new(HALF, self.height, HALF)),
+            bounds: match self.at_z {
+                Some(z) => (Vec3::new(-HALF, -HALF, z), Vec3::new(HALF, HALF, z)),
+                None => (Vec3::new(-HALF, self.height, -HALF), Vec3::new(HALF, self.height, HALF)),
+            },
             info: WaterInfo {
                 origin: [-HALF, -HALF],
                 texel: 1.0,
@@ -170,6 +175,17 @@ impl Lake {
                 flow_scale: self.flow_scale,
             },
         }
+    }
+
+    /// The same square stood up as a fall's face at `z`, facing +z (toward the viewer): turned a quarter about x, so
+    /// its −z edge is its top, `HALF` above 0, and its winding faces the viewer.
+    fn standing(mut self, z: f32) -> Self {
+        for vertex in &mut self.vertices {
+            let [x, _, depth, u, v] = *vertex;
+            *vertex = [x, -depth, z, u, v];
+        }
+        self.at_z = Some(z);
+        self
     }
 
     /// The middle of strip `index`, on the surface.
@@ -237,6 +253,8 @@ pub(super) struct Harness {
     underwater: Option<Underwater>,
     /// What falls and the shelter over it (M6 H6): dry unless a test rains.
     precipitation: PrecipitationFrame,
+    /// The weather's wetness inputs (M5 L4): dry unless a test wets the frame.
+    weather: Weather,
     /// Opaque instances added with the next frame.
     added: Vec<MeshInstance>,
     /// The opaque instances added so far, the next one's ID.
@@ -276,6 +294,7 @@ impl Harness {
             still_water: false,
             underwater: None,
             precipitation: PrecipitationFrame::default(),
+            weather: Weather::DRY,
             added: Vec::new(),
             instances: 0,
         }
@@ -321,6 +340,7 @@ impl Harness {
         packet.still_water = self.still_water;
         packet.underwater = self.underwater;
         packet.precipitation = self.precipitation.clone();
+        packet.weather = self.weather;
         packet.post = passthrough();
         packet.instances.changed.append(&mut self.added);
         self.renderer.prepare(&self.gpu, self.packets.current());
@@ -403,6 +423,18 @@ impl Harness {
             Vec3::new(-half_width, top, z),
         ];
         self.quad(corners, Vec3::Z, document);
+    }
+
+    /// Lays an opaque floor facing up at `y`, `half_width` from x = 0 each way, from `near` to `far` along z, drawn
+    /// with the default environment material.
+    fn floor(&mut self, y: f32, half_width: f32, (near, far): (f32, f32)) {
+        let corners = [
+            Vec3::new(-half_width, y, near),
+            Vec3::new(half_width, y, near),
+            Vec3::new(half_width, y, far),
+            Vec3::new(-half_width, y, far),
+        ];
+        self.quad(corners, Vec3::Y, &EnvironmentMaterial::default());
     }
 
     /// Adds an opaque quad over `corners`, counter-clockwise seen from where `normal` points, drawn with `document`.
@@ -870,6 +902,121 @@ fn foam_leaves_what_stays_under_the_surface() {
     eprintln!("foam: {under} pixels over the block under the surface, {through} around the block through it");
     assert_eq!(under, 0, "the block under the surface takes no foam");
     assert!(through > 20, "the block through the surface takes the line: {through} pixels");
+}
+
+/// Screen-space reflections on water (M6 W10): on a renderer that traces, a still lake with no probe (the sky is
+/// black) mirrors the lit wall standing in it where the ray from its rest surface meets the wall, on a dry frame:
+/// Fresnel's share of the wall's light over a renderer that doesn't trace; where the ray passes over the wall's top
+/// into the sky, it reads the sky as that renderer does; and the counted march marches the lake's pixels, hits and
+/// fallbacks both.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_lake_mirrors_the_wall_standing_in_it() {
+    const WALL: f32 = -0.5;
+    const TOP: f32 = 0.3;
+    let eye = Vec3::new(0.0, 0.8, 3.0);
+    let scene = |screen_reflections| {
+        let settings = RenderSettings {
+            temporal: true,
+            msaa: Msaa::Off,
+            screen_reflections,
+            measure_pixels: true,
+            ..RenderSettings::default()
+        };
+        let mut harness = Harness::new(settings, AMBIENT);
+        harness.camera = CameraData::look_at(eye, Vec3::new(0.0, 0.0, WALL), Vec3::Y, FOV, 1.0, 0.05);
+        let mirror = harness.material(&WaterMaterial { reflection: 1.0, ..still() });
+        harness.wall(WALL, 1.0, (-1.5, TOP));
+        harness.lake(&Lake::new(OPEN, 4), Some(mirror));
+        // The counters read back a few frames late: the read-back's poll maps the readbacks in flight; the next
+        // frame reads the newest, at worst the third counted.
+        harness.settle(14);
+        harness.settle(2)
+    };
+    let (traced, plain) = (scene(ScreenReflections::Half), scene(ScreenReflections::Off));
+    let stats = traced.stats.screen_reflections;
+    assert!(stats.ran && stats.water && !plain.stats.screen_reflections.enabled, "{stats:?}");
+    // The ray from (0, 0, z) climbs as the view ray falls: it meets the wall's plane at 0.8 (z + 0.5) / (3 − z).
+    let height = |z: f32| eye.y * (z - WALL) / (eye.z - z);
+    for z in [0.0, 0.2] {
+        assert!(height(z) < TOP - 0.05);
+        let point = Vec3::new(0.0, 0.0, z);
+        let (mirror, sky) = (traced.at(point), plain.at(point));
+        assert!(
+            mirror.element_sum() > sky.element_sum() + 0.05,
+            "the wall in the lake at z {z}: {mirror} over {sky}"
+        );
+    }
+    for z in [0.8, 1.2] {
+        assert!(height(z) > TOP + 0.1);
+        let point = Vec3::new(0.0, 0.0, z);
+        let (open, sky) = (traced.at(point), plain.at(point));
+        assert!(
+            (open - sky).abs().max_element() < 0.01,
+            "the sky over the wall at z {z}: {open} against {sky}"
+        );
+    }
+    let counted = stats.counted;
+    assert!(counted.frame >= 2 && counted.hits > 0 && counted.fallbacks > 0, "{counted:?}");
+    assert_eq!(counted.hits + counted.fallbacks, counted.marched);
+}
+
+/// Screen-space reflections on a fall (M6 W10's round-3 read): water's rays start on its rest surface only where it
+/// faces up as a puddle must to ask, by the normal the march rebuilds from the rest depth. A fall's face stood
+/// before a lit rock: a ray leaving the face as if it faced up would run on into the rock behind it and show the
+/// rock in the fall. The face starts nothing, and the water nearer than the prepass decides its pixel: on a wet
+/// frame the pool's bed behind the face asks as a puddle, and a ray from the bed would climb into the rock as well
+/// (round 3's fresh read). Dry and wet, it marches no pixel and draws as on a renderer that doesn't trace.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_ray_from_a_falls_face_never_meets_the_rock_behind_it() {
+    const ROCK: f32 = -0.3;
+    // The pool's bed behind the face, between it and the rock: on a wet frame it asks as a puddle.
+    const BED: f32 = -0.5;
+    let eye = Vec3::new(0.0, 0.5, 3.0);
+    let scene = |screen_reflections, weather| {
+        let settings = RenderSettings {
+            temporal: true,
+            msaa: Msaa::Off,
+            screen_reflections,
+            measure_pixels: true,
+            ..RenderSettings::default()
+        };
+        let mut harness = Harness::new(settings, AMBIENT);
+        harness.camera = CameraData::look_at(eye, Vec3::ZERO, Vec3::Y, FOV, 1.0, 0.05);
+        harness.weather = weather;
+        let mirror = harness.material(&WaterMaterial { reflection: 1.0, ..still() });
+        harness.wall(ROCK, 3.0, (-3.0, 3.0));
+        harness.floor(BED, 3.0, (-0.02, ROCK));
+        harness.lake(&Lake::new(OPEN, 4).standing(0.0), Some(mirror));
+        // The counters read back a few frames late: the read-back's poll maps the readbacks in flight; the next
+        // frame reads the newest, at worst the third counted.
+        harness.settle(14);
+        harness.settle(2)
+    };
+    let wet = Weather { wetness: 1.0, puddles: 1.0, ..Weather::DRY };
+    for (weather, case) in [(Weather::DRY, "dry"), (wet, "wet")] {
+        let (traced, plain) =
+            (scene(ScreenReflections::Half, weather), scene(ScreenReflections::Off, weather));
+        let stats = traced.stats.screen_reflections;
+        // The fall draws its surface, so the rest depth is drawn and the pass runs.
+        assert!(stats.ran && stats.water, "{case}: {stats:?}");
+        // The face covers the frame. Wet, the bed behind it asks in the prepass; the water nearer it decides.
+        let counted = stats.counted;
+        assert!(
+            counted.frame >= 2 && counted.marched == 0,
+            "{case}: a fall's face marches nothing: {counted:?}"
+        );
+        // Reflected about "up", the view ray to (x, y, 0) would climb on into −z and meet the rock 0.3 m behind,
+        // and so would a ray from the bed.
+        for point in [Vec3::ZERO, Vec3::new(0.5, 0.3, 0.0), Vec3::new(-0.5, -0.4, 0.0)] {
+            let (fall, plain) = (traced.at(point), plain.at(point));
+            assert!(
+                (fall - plain).abs().max_element() < 0.01,
+                "{case}: the fall's face at {point}: {fall} against {plain}"
+            );
+        }
+    }
 }
 
 /// A storm on a small lake (M6 H1a): four waves 2.6 to 7 m long across each other, their fold sum about 0.7, and

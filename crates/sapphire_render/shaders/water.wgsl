@@ -59,7 +59,11 @@
 //   the drawn margin, a wet film darkening the bank.
 // - **Reflection:** Fresnel's share of the body's reflection probe, through its box (`WATER_REFLECTION` 2, the
 //   desktops), along the reflected ray as it is (1, Mobile-High), or the sky alone (0, Mobile-Low), and the sky
-//   where the body has no probe shown.
+//   where the body has no probe shown. On the desktops (`SCREEN_REFLECTIONS`, M6 W10) the frame's traced
+//   reflection goes over that by its confidence and the water's roughness (`screen_reflection_over`): the march
+//   started the pixel's ray on the body's rest surface, facing up (`vs_water_rest`'s depth, or the sea's rest
+//   plane), and the read moves by the waves' and ripples' tilt, so the bank and whoever stands on it waver in the
+//   lake as its probe does; where the trace misses or leaves the screen, the probe, its box or the sky stays.
 // - **Out:** premultiplied, `One, OneMinusSrcAlpha`: the background keeps what neither the water's body nor the
 //   reflection covers. The fog in front covers it as it does any surface, for the share it covers. Scene
 //   colour's alpha (post's character mask) is kept.
@@ -200,6 +204,9 @@ const WATER_CONTACT_LEVEL: f32 = 0.766;
 override WATER_RAIN_RINGS: u32 = 0u;
 // Whether a storm's waves break in whitecaps (M6 H6; `WaterSettings::whitecaps`).
 override WATER_WHITECAPS: bool = false;
+// Screen-space reflections are read (M6 W10, `screen_reflections::override_constant::READ`): a renderer that
+// traces them, the desktops'.
+override SCREEN_REFLECTIONS: bool = false;
 
 // One body's uniforms (`water::GpuWaterBody`). 512 bytes.
 struct WaterBody {
@@ -284,6 +291,13 @@ fn vs_water(vertex: WaterVertex) -> WaterVaryings {
     out.uv = vertex.uv;
     out.rest = vertex.position.xz;
     return out;
+}
+
+// The cooked body's rest surface (M6 W10, `water::REST_PASS`): where screen-space reflections' march starts water's
+// rays, unmoved by the waves, into a depth of its own.
+@vertex
+fn vs_water_rest(vertex: WaterVertex) -> @builtin(position) vec4<f32> {
+    return view.clip_from_world * vec4<f32>(vertex.position, 1.0);
 }
 
 // The sea's grid (M6 H1b): vertex `index` of the ring this draw's instance names (xy its −X −Z corner, z its
@@ -853,7 +867,10 @@ fn fs_water(in: WaterVaryings) -> @location(0) vec4<f32> {
     let reflected_dir = reflect(dir, n);
     let roughness = params.surface.z;
     let fresnel = (WATER_F0 + (1.0 - WATER_F0) * pow(1.0 - n_dot_v, 5.0)) * params.surface.w * edge;
-    let env = water_reflection(in.world_position, vec3<f32>(reflected_dir.x, abs(reflected_dir.y), reflected_dir.z), roughness);
+    var env = water_reflection(in.world_position, vec3<f32>(reflected_dir.x, abs(reflected_dir.y), reflected_dir.z), roughness);
+    if SCREEN_REFLECTIONS {
+        env = screen_reflection_over(env, in.clip_position.xy, n, up, roughness);
+    }
     let h = normalize(l + v);
     // The sun's glint, painted: its size a multiple of the roughness, its peak stepped into bands where the
     // material asks, tinted and scaled (the defaults give the plain lobe).

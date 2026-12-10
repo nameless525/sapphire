@@ -641,6 +641,9 @@ pub(crate) struct WaterBuilder {
     constants: Vec<(&'static str, f64)>,
     /// The sea's grid's (M6 H1b).
     grid_constants: Vec<(&'static str, f64)>,
+    /// The cooked bodies' rest surfaces' depth pipeline's layout, the view's group alone, where the renderer traces
+    /// screen-space reflections (M6 W10), which start water's rays there.
+    rest_layout: Option<wgpu::PipelineLayout>,
 }
 
 /// What of the water's pipelines a renderer builds: the cooked bodies' pair, the sea's grid's pair (M6 H1b), or
@@ -662,11 +665,13 @@ impl WaterParts {
     }
 }
 
-/// A surface's and an underside's pipelines, built together.
+/// A surface's and an underside's pipelines, built together; the cooked bodies' with their rest surfaces' depth
+/// pipeline where the renderer traces screen-space reflections (M6 W10).
 #[derive(Clone, Debug)]
 struct Sides {
     surface: wgpu::RenderPipeline,
     underside: wgpu::RenderPipeline,
+    rest: Option<wgpu::RenderPipeline>,
 }
 
 /// The water's pipelines: each pair once something asked for it, and with them, where the tier refracts, the
@@ -686,22 +691,31 @@ impl WaterPipelines {
         let module = &module;
         let wanted = [(false, parts.bodies), (true, parts.sea)];
         let copy = builder.copy_layout.as_ref().filter(|_| parts.any());
+        // The cooked bodies' rest depth (M6 W10) after their pair, where the renderer traces; then the copy (M6 W4).
+        let rest = builder.rest_layout.is_some();
         let builds: Vec<_> = wanted
             .iter()
             .filter(|&&(_, wanted)| wanted)
-            .flat_map(|&(sea, _)| [false, true].map(|underside| (sea, underside)))
-            .map(|(sea, underside)| Box::new(move || builder.pipeline(module, sea, underside)) as Build<'_>)
+            .flat_map(|&(sea, _)| [(sea, Some(false)), (sea, Some(true)), (sea, None)])
+            .filter(|&(sea, side)| side.is_some() || (rest && !sea))
+            .map(|(sea, side)| {
+                Box::new(move || match side {
+                    Some(underside) => builder.pipeline(module, sea, underside),
+                    None => builder.rest_pipeline(module),
+                }) as Build<'_>
+            })
             .chain(copy.map(|layout| Box::new(move || builder.copy_pipeline(module, layout)) as Build<'_>))
             .collect();
         let mut built = on.run(builds).into_iter();
-        let mut pair = |wanted: bool| {
+        let mut pair = |wanted: bool, sea: bool| {
             wanted.then(|| Sides {
                 surface: built.next().expect("a surface built"),
                 underside: built.next().expect("an underside built"),
+                rest: (rest && !sea).then(|| built.next().expect("a rest depth built")),
             })
         };
-        let bodies = pair(parts.bodies);
-        let sea = pair(parts.sea);
+        let bodies = pair(parts.bodies, false);
+        let sea = pair(parts.sea, true);
         let copy = copy.map(|_| built.next().expect("the copy built"));
         Self { bodies, sea, copy }
     }
@@ -711,9 +725,14 @@ impl WaterPipelines {
         WaterParts { bodies: self.bodies.is_some(), sea: self.sea.is_some() }
     }
 
-    /// Pipelines it holds: two a pair, and the refraction copy's.
+    /// Pipelines it holds: two a pair, the cooked bodies' rest depth where the renderer traces (M6 W10), and the
+    /// refraction copy's.
     pub(crate) fn count(&self) -> u32 {
-        2 * (u32::from(self.bodies.is_some()) + u32::from(self.sea.is_some()))
+        [&self.bodies, &self.sea]
+            .into_iter()
+            .flatten()
+            .map(|sides| 2 + u32::from(sides.rest.is_some()))
+            .sum::<u32>()
             + u32::from(self.copy.is_some())
     }
 
@@ -902,7 +921,57 @@ impl WaterBuilder {
             },
         )
     }
+
+    /// The cooked bodies' rest surfaces' depth (M6 W10, `vs_water_rest`): their meshes as cooked, unmoved by the
+    /// waves, seen from above, into a depth of their own that screen-space reflections' march starts water's rays
+    /// on. No fragment stage: depth alone, the nearest kept.
+    fn rest_pipeline(&self, module: &wgpu::ShaderModule) -> wgpu::RenderPipeline {
+        let attributes = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2];
+        self.builds.render(
+            &self.device,
+            PipelineFamily::Water,
+            &wgpu::RenderPipelineDescriptor {
+                label: Some(REST_PASS),
+                layout: self.rest_layout.as_ref(),
+                vertex: wgpu::VertexState {
+                    module,
+                    entry_point: Some("vs_water_rest"),
+                    compilation_options: wgpu::PipelineCompilationOptions {
+                        constants: &self.constants,
+                        ..Default::default()
+                    },
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: VERTEX_BYTES,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &attributes,
+                    })],
+                },
+                primitive: wgpu::PrimitiveState {
+                    front_face: wgpu::FrontFace::Ccw,
+                    cull_mode: Some(wgpu::Face::Back),
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: REST_DEPTH_FORMAT,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Greater),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: wgpu::MultisampleState::default(),
+                fragment: None,
+                multiview_mask: None,
+                cache: self.builds.cache(),
+            },
+        )
+    }
 }
+
+/// The rest depth's pass's name in the frame graph and its timings (M6 W10).
+pub(crate) const REST_PASS: &str = "water rest depth";
+
+/// The rest depth's format (M6 W10): reverse-Z as the scene's, cleared to 0, the far plane.
+pub(crate) const REST_DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 /// What the water's owner is made with, from the renderer's settings.
 pub(crate) struct WaterMaker<'a> {
@@ -918,6 +987,9 @@ pub(crate) struct WaterMaker<'a> {
     pub prepass: bool,
     /// The receivers' shadow constants, as every world surface takes them.
     pub shadows: Option<crate::shadows::ReceiverConstants>,
+    /// The renderer traces screen-space reflections (M6 W10): the surface reads the trace, and the cooked bodies
+    /// draw their rest surfaces' depth for the march.
+    pub traces: bool,
 }
 
 /// The water: its bodies, its pipelines once built, and the frame's draws.
@@ -1066,6 +1138,17 @@ impl Water {
         constants.extend(maker.shadows.into_iter().flatten());
         let mut grid_constants = settings.grid_constants(maker.prepass).to_vec();
         grid_constants.extend(maker.shadows.into_iter().flatten());
+        // Screen-space reflections (M6 W10): the surface reads the trace, from the rest depth's pipeline's layout.
+        let rest_layout = maker.traces.then(|| {
+            let read = (crate::screen_reflections::override_constant::READ, 1.0);
+            constants.push(read);
+            grid_constants.push(read);
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some(REST_PASS),
+                bind_group_layouts: &[None, Some(maker.view_layout)],
+                immediate_size: 0,
+            })
+        });
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("water info"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -1106,6 +1189,7 @@ impl Water {
                 builds: maker.builds.clone(),
                 constants,
                 grid_constants,
+                rest_layout,
             },
             group_layout,
             sampler,
@@ -1833,6 +1917,35 @@ impl Water {
         !self.drawn.is_empty()
     }
 
+    /// The sea's height, metres, where it draws its surface this frame (M6 W10: screen-space reflections start its
+    /// pixels' rays on its rest plane, out to [`SEA_HORIZON`]).
+    pub(crate) fn sea_drawn(&self) -> Option<f32> {
+        self.drawn.iter().filter(|drawn| drawn.surface).find_map(|drawn| {
+            match self.bodies[drawn.slot as usize].as_ref().map(|body| &body.surface) {
+                Some(Surface::Sea { height, .. }) => Some(*height),
+                _ => None,
+            }
+        })
+    }
+
+    /// The cooked bodies' rest surfaces this frame draws from above, for screen-space reflections' march (M6 W10):
+    /// `None` where none does or the renderer doesn't trace. Handles, so the frame's main pass may borrow the
+    /// water whole.
+    pub(crate) fn rest_draw(&self) -> Option<WaterRestDraw> {
+        let pipeline = self.pipelines.bodies.as_ref()?.rest.clone()?;
+        let mut meshes: [Option<(wgpu::Buffer, wgpu::Buffer, u32)>; MAX_BODIES] = Default::default();
+        let mut any = false;
+        for (mesh, drawn) in meshes.iter_mut().zip(self.drawn.iter().filter(|drawn| drawn.surface)) {
+            if let Some(Body { surface: Surface::Mesh { vertices, indices, index_count }, .. }) =
+                self.bodies[drawn.slot as usize].as_ref()
+            {
+                *mesh = Some((vertices.clone(), indices.clone(), *index_count));
+                any = true;
+            }
+        }
+        any.then_some(WaterRestDraw { pipeline, meshes })
+    }
+
     /// This frame's draw, with each drawn body's group made for `depth` (the scene prepass's, where it's read)
     /// and its material's from `records`: `None` when nothing draws. And its frozen bodies' draws as ice (M6 V6),
     /// `None` when none draws.
@@ -2153,6 +2266,26 @@ impl WaterDraw<'_> {
             }
         }
         counts
+    }
+}
+
+/// The cooked bodies' rest surfaces' depth draws (M6 W10, [`Water::rest_draw`]).
+#[derive(Debug)]
+pub(crate) struct WaterRestDraw {
+    pipeline: wgpu::RenderPipeline,
+    meshes: [Option<(wgpu::Buffer, wgpu::Buffer, u32)>; MAX_BODIES],
+}
+
+impl WaterRestDraw {
+    /// Draws each body's mesh into the pass's depth, the view bound by the caller as group 1: a call a body, as
+    /// the surface's (`WaterStats::draws`), which the frame's pass counts leave out.
+    pub(crate) fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
+        pass.set_pipeline(&self.pipeline);
+        for (vertices, indices, index_count) in self.meshes.iter().flatten() {
+            pass.set_vertex_buffer(0, vertices.slice(..));
+            pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..*index_count, 0, 0..1);
+        }
     }
 }
 

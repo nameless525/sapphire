@@ -218,7 +218,11 @@
 //   above `layer_mask::REFLECTS`, the sky's light along the reflected view ray × the albedo:
 //   W5's reflection cube (ambient.wgsl), the sky at the ambient's scale, so it dims with the
 //   ambient at night, at the mip of the region's roughness. The ambient pass prefilters it while
-//   a reflective material draws, with a probe grid or without (`sapphire_render::ambient`).
+//   a reflective material draws, with a probe grid or without (`sapphire_render::ambient`). On
+//   the desktops (`SCREEN_REFLECTIONS`, M6 W10) the frame's traced reflection goes over it by its
+//   confidence and the region's roughness (`screen_reflection_over`, reflections.wgsl), so a metal
+//   mirrors the street and the fighters beside it where the march finds them; the scene prepass
+//   asks for the trace where the material has such a metal (`character_reflection_ask`).
 // - **Emission** (`breath`): the region's glow × the mask's B, unlit, breathing over the
 //   material's period at a phase per instance slot. Its share of the pixel's light, × the
 //   material's bloom, is written as the world's share of the pixel (post's character mask, M1
@@ -409,6 +413,9 @@ override MEASURE_CONTROL_UNBOUND: bool = false;
 // No weather on characters (M6 W9's probe): its branch compiled out, so the dry pixel's price (the
 // entry's weather read and the branch) is the difference from the shipping pipeline.
 override MEASURE_NO_WET_CHARACTERS: bool = false;
+// Screen-space reflections are read (M6 W10, `screen_reflections::override_constant::READ`): the reflection add
+// of a renderer that traces them, the desktops'.
+override SCREEN_REFLECTIONS: bool = false;
 
 // The layers (M1 C7). The reflection add's gate: from `layer_mask::REFLECTS` up, over this much
 // more metallic, so a mask's filtered edge doesn't alias.
@@ -1197,18 +1204,28 @@ fn character_specular(
 // The reflection add at a point `metallic` reflects, `roughness` blurred: the sky's light along
 // the reflected view ray from W5's reflection cube, at the ambient's scale (mip 0 is the sky cube
 // scaled as the ambient's sky, each rougher mip filtered from it), or the reflection probe the
-// character stands by (M5 L3), × the albedo and vertex AO; nothing at or below
+// character stands by (M5 L3), with the frame's trace at the frame pixel `pixel` over it where
+// `SCREEN_REFLECTIONS` (M6 W10), × the albedo and vertex AO; nothing at or below
 // `layer_mask::REFLECTS`.
-fn reflection_add(surface: CharacterSurface, metallic: f32, roughness: f32, character: u32) -> vec3<f32> {
+fn reflection_add(
+    surface: CharacterSurface,
+    metallic: f32,
+    roughness: f32,
+    character: u32,
+    pixel: vec2<f32>,
+) -> vec3<f32> {
     let gate = smoothstep(REFLECTS, REFLECTS + REFLECTS_EDGE, metallic);
     let direction = reflect(-surface.view_dir, surface.normal);
     let mip = roughness * ambient.atlas_texel.w;
-    let sky = character_reflection(
+    var sky = character_reflection(
         characters[character].reflection,
         direction,
         roughness,
         textureSampleLevel(reflection_cube, ambient_sampler, direction, mip).rgb,
     );
+    if SCREEN_REFLECTIONS {
+        sky = screen_reflection_over(sky, pixel, surface.normal, surface.normal, roughness);
+    }
     return sky * surface.albedo * (surface.occlusion * gate);
 }
 
@@ -1674,7 +1691,9 @@ fn shade_character(in: CharacterVaryings) -> ShadedCharacter {
         }
         if (layer_flags & CHARACTER_FLAG_REFLECTION) != 0u {
             let reflects = materials[material].layer_regions[region].surface;
-            layer_light += vec3<h16>(reflection_add(surface, reflects.x * layer_mask.g, reflects.y, in.character));
+            layer_light += vec3<h16>(
+                reflection_add(surface, reflects.x * layer_mask.g, reflects.y, in.character, in.clip_position.xy),
+            );
         }
         if (layer_flags & CHARACTER_FLAG_GLASS) != 0u {
             let glass = materials[material].layer_regions[region];

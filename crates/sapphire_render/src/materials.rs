@@ -32,6 +32,7 @@
 //! ([`Materials::roll_back`]), so rejected content uses up no slots.
 
 use sapphire_assets::AssetId;
+use sapphire_assets::character_maps::layer_mask;
 use sapphire_assets::material::{
     AnimeCharacterMaterial, AnimeCharacterParams, ArchivedMaterial, FogCardParams, FoliageParams,
     MaterialFamily, MaterialFlags, TextureUsage,
@@ -91,6 +92,28 @@ fn reflects(material: &ArchivedMaterial) -> bool {
     material.reads_reflection()
 }
 
+/// Whether `material` asks for a traced reflection (M6 W10, [`MaterialRecord::traced`]): an anime character
+/// material with the reflection add whose regions hold a metal the add reflects (above
+/// [`layer_mask::REFLECTS`]) under the roughness the trace's read takes any of
+/// ([`screen_reflections::ROUGHNESS`]); prepass.wgsl's `character_reflection_ask`, which asks on the GPU, by
+/// the same rule.
+///
+/// [`screen_reflections::ROUGHNESS`]: crate::screen_reflections::ROUGHNESS
+fn traced(material: &ArchivedMaterial) -> bool {
+    let Some(modes) = character_modes(material) else { return false };
+    if modes[0] & AnimeCharacterParams::FLAG_REFLECTION == 0 {
+        return false;
+    }
+    // A validated material holds a whole block.
+    let Some(params) = material.params().get(..size_of::<AnimeCharacterParams>()) else { return false };
+    let params: AnimeCharacterParams = bytemuck::pod_read_unaligned(params);
+    let regions = (modes[1] as usize).clamp(1, AnimeCharacterParams::MAX_REGIONS);
+    params.layer_regions[..regions].iter().any(|region| {
+        let [metallic, roughness, ..] = region.surface;
+        metallic > layer_mask::REFLECTS && roughness < crate::screen_reflections::ROUGHNESS[1]
+    })
+}
+
 /// Room in each family's buffer before it first grows, in slots.
 const INITIAL_SLOTS: u64 = 64;
 
@@ -142,6 +165,9 @@ pub(crate) struct MaterialRecord {
     /// An anime character material with the reflection add (M1 C7), which reads the reflection
     /// cube: the ambient pass prefilters it while one draws.
     pub reflects: bool,
+    /// An anime character material whose metals ask for a traced reflection (M6 W10, the
+    /// `screen_reflections` module): a frame that draws one in the main view traces.
+    pub traced: bool,
     /// An anime character material that binds a control map (M6 K4), whose draws count in
     /// [`PassCounts::control_draws`](crate::PassCounts::control_draws).
     pub control: bool,
@@ -254,6 +280,7 @@ impl Materials {
         std::mem::swap(&mut left.flags, &mut right.flags);
         std::mem::swap(&mut left.layer, &mut right.layer);
         std::mem::swap(&mut left.reflects, &mut right.reflects);
+        std::mem::swap(&mut left.traced, &mut right.traced);
         std::mem::swap(&mut left.group, &mut right.group);
     }
 
@@ -376,6 +403,7 @@ impl Materials {
             flags,
             layer,
             reflects,
+            traced: traced(material),
             control,
             group: Some(group),
             generation,
@@ -473,6 +501,7 @@ impl Materials {
         record.flags = material.flags();
         record.layer = layer(material);
         record.reflects = reflects(material);
+        record.traced = traced(material);
         record.control = binds_control(material);
         self.families[record.family.index()].write(record.slot, material.params());
         self.write_tops(handle.index());

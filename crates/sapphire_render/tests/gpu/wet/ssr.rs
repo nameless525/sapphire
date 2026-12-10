@@ -1,9 +1,11 @@
 //! Screen-space reflections' tests that need a GPU (M6 W10), on the wet surfaces' harness: a flooded floor
 //! mirrors a lit wall standing on it, which the probe can't; a ray that leaves the screen reads the probe as a
-//! renderer that traces nothing does; a dry frame traces nothing, dispatches no pass and draws to the byte as a
-//! renderer without the trace; the trace is one compute pipeline, and the phones' tiers (and a desktop without
-//! temporal AA's resolve) build none. Run with
-//! `cargo test -p sapphire_render --test gpu ssr:: -- --ignored --test-threads=1`.
+//! renderer that traces nothing does; the scene prepass's asks, read back through the counted march, are the
+//! flooded floor's pixels and none of the wall's, and on a dry frame none; a dry frame (nothing asking) traces
+//! nothing, adds no pass and draws to the byte as a renderer without the trace; the trace is one compute pipeline,
+//! and the phones' tiers (and a desktop without temporal AA's resolve) build none. Water's read is
+//! `water::a_lake_mirrors_the_wall_standing_in_it`, the character's `layers::a_metal_mirrors_the_floor_under_it`.
+//! Run with `cargo test -p sapphire_render --test gpu ssr:: -- --ignored --test-threads=1`.
 
 use sapphire_render::ScreenReflections;
 
@@ -102,21 +104,89 @@ fn a_ray_that_leaves_the_screen_reads_the_probe() {
     }
 }
 
+/// The scene prepass's asks read back (M6 W10): the counted march marches exactly the traced pixels whose scene
+/// pixel is the flooded floor's (its mask's G above 0), within the rasterizer's edges, none of the wall's (its
+/// normal faces the camera, not up) and none of the sky's; each march is a hit or a fallback; and a dry frame asks
+/// nothing.
+#[test]
+#[ignore = "needs a GPU"]
+fn the_masks_asks_are_the_flooded_floors_pixels_alone() {
+    let counted = RenderSettings { measure_pixels: true, ..tracing(ScreenReflections::Half) };
+    let mut harness = Harness::new(counted, &surface(0.0, 0.9, 0.0, None), 3.0, SLANT);
+    harness.show(&red_room());
+    let pale = upload_material(&mut harness.renderer, &surface(0.9, 0.9, 0.0, None));
+    let bytes = wall().to_cooked().expect("cook");
+    let mesh = harness.renderer.upload_mesh(Mesh::read(&bytes).expect("valid"), &[pale]).expect("upload");
+    harness.added.push(MeshInstance { id: InstanceId(1), mesh, transform: Mat4::IDENTITY });
+    // The counters read back a few frames late, mapped as the device is polled (each settle's read back does).
+    harness.settle(FLOODED, 8);
+    let frame = harness.settle(FLOODED, 2);
+    let counted = frame.stats.screen_reflections.counted;
+    assert!(counted.frame > 0, "a reading: {counted:?}");
+    // Each traced pixel's scene pixel, at the centre of its 2 × 2 block, cast against the floor and the wall.
+    let world_from_clip = (frame.camera.proj * frame.camera.view).inverse();
+    let eye = frame.camera.position;
+    let (mut floor, mut edges) = (0, 0);
+    let half = SIDE / 2;
+    for y in 0..half {
+        for x in 0..half {
+            let ndc = |dx: f32, dy: f32| {
+                let px = Vec3::new(
+                    ((2 * x + 1) as f32 + dx) / SIDE as f32 * 2.0 - 1.0,
+                    1.0 - ((2 * y + 1) as f32 + dy) / SIDE as f32 * 2.0,
+                    0.5,
+                );
+                let dir = (world_from_clip.project_point3(px) - eye).normalize();
+                let on_floor = eye + dir * (-eye.y / dir.y);
+                let inside = dir.y < 0.0 && on_floor.x.abs() < 3.0 && on_floor.z.abs() < 3.0;
+                // Behind the wall's plane, the wall covers it where the ray crosses the wall.
+                let on_wall = eye + dir * ((-1.5 - eye.z) / dir.z);
+                let walled = on_floor.z < -1.5 && on_wall.x.abs() < 1.0 && (0.0..1.5).contains(&on_wall.y);
+                inside && !walled
+            };
+            let corners = [ndc(0.5, 0.5), ndc(-0.5, -0.5), ndc(0.5, -0.5), ndc(-0.5, 0.5), ndc(0.0, 0.0)];
+            if corners.iter().all(|&floor| floor) {
+                floor += 1;
+            } else if corners.iter().any(|&floor| floor) {
+                edges += 1;
+            }
+        }
+    }
+    let marched = counted.marched;
+    assert!(
+        (floor..=floor + edges).contains(&marched),
+        "{marched} pixels marched; the floor holds {floor} and {edges} more along its edges"
+    );
+    assert_eq!(counted.hits + counted.fallbacks, marched, "{counted:?}");
+    assert!(counted.hits > 0 && counted.fallbacks > 0, "the wall's reflection and the probe's: {counted:?}");
+    // Dry, nothing asks: the pass doesn't run.
+    let dry = harness.settle(Weather::DRY, 2).stats.screen_reflections;
+    assert!(!dry.ran && dry.pixels == 0, "{dry:?}");
+}
+
 #[test]
 #[ignore = "needs a GPU"]
 fn a_dry_frame_traces_nothing_and_draws_as_without_the_trace() {
     let mut traced = walled(ScreenReflections::Half);
     let mut probed = walled(ScreenReflections::Off);
+    traced.graph.set_report(true);
     let dry = traced.settle(Weather::DRY, 4);
     let plain = probed.settle(Weather::DRY, 4);
     let stats = dry.stats.screen_reflections;
+    // Nothing asks (no wet surface, no water, no reflective character): no pass in the frame's graph.
     assert!(stats.enabled && !stats.ran && stats.pixels == 0, "{stats:?}");
+    let has_pass = |harness: &Harness| {
+        let report = harness.graph.report().expect("a report");
+        report.passes.iter().any(|pass| pass.name == sapphire_render::screen_reflections::PASS)
+    };
+    assert!(!has_pass(&traced), "a dry frame adds no trace");
     assert_eq!(dry.differs_from(&plain), 0, "a dry frame draws to the byte as one without the trace");
 
     // Wet, the pass runs over every traced pixel, half the scene's width and height.
     let half = SIDE / 2;
     let wet = traced.settle(FLOODED, 2).stats.screen_reflections;
     assert!(wet.ran && wet.size == (half, half) && wet.pixels == u64::from(half * half), "{wet:?}");
+    assert!(has_pass(&traced), "a wet frame traces");
     // And dry again traces nothing.
     assert!(!traced.settle(Weather::DRY, 1).stats.screen_reflections.ran);
 }

@@ -35,7 +35,7 @@ use sapphire_render::{
     AmbientLight, BloomParams, CameraData, CharacterBloom, CharacterBody, CharacterFace, CharacterInstance,
     CharacterLighting, ColorGrade, DirectionalLight, FramePacketRing, HalfPrecision, HeadBasis, InstanceId,
     MaterialDrive, MaterialHandle, MeshHandle, MeshInstance, Msaa, PostParams, RenderSettings, RenderStats,
-    Renderer, SkyGradient, ToneCurve, ViewData, Vignette,
+    Renderer, ScreenReflections, SkyGradient, ToneCurve, ViewData, Vignette,
 };
 use sapphire_rhi::{GpuContext, GpuContextDesc, GpuInstance, GpuInstanceDesc, wgpu};
 
@@ -702,6 +702,104 @@ fn the_reflection_add_shows_the_sky_at_the_ambients_strength_above_the_gate() {
     let masked = AnimeCharacterMaterial { layer_mask: Some(id(MASK)), ..metal(albedo, 1.0, 0.0) };
     harness.update(material, &masked);
     assert_near(harness.render().at(point), plain.at(point), "1 × the mask's 0.5");
+}
+
+/// A floor at `y` from x −3 to 3 and z −3 to 2.5, facing up, counter-clockwise from above.
+fn floor_part(y: f32) -> Part {
+    let corners = [(-3.0, -3.0), (3.0, -3.0), (3.0, 2.5), (-3.0, 2.5)];
+    let vertices = corners
+        .into_iter()
+        .map(|(x, z)| Vertex {
+            position: [x, y, z],
+            normal: [0.0, 1.0, 0.0],
+            outline_normal: [0.0, 1.0, 0.0],
+            uv: [(x + 3.0) / 6.0, (z + 3.0) / 5.5],
+            color: [255; 3],
+            flags: VertexFlags::with_material_id(MaterialId::new(0).expect("a material ID")),
+        })
+        .collect();
+    // a (−x, −z), b (+x, −z), c (+x, +z), d (−x, +z): a, d, c and a, c, b, as a lake's squares.
+    Part { vertices, indices: vec![0, 3, 2, 0, 2, 1] }
+}
+
+/// Screen-space reflections on a metal (M6 W10): on a renderer that traces, a metal ball's reflection add takes
+/// the trace over the black sky's where its rays meet the glowing floor it stands over, on a dry frame (its
+/// material asks: a region at metallic 1, roughness 0); the counted march marches about the ball's pixels; a ball
+/// that isn't metal asks nothing, and nor does a rough metal (metallic 1, roughness 0.5, past what the read takes
+/// any of: the CPU asks by the GPU's rule), so the frame adds no pass; and a renderer that doesn't trace shows the
+/// sky's.
+#[test]
+#[ignore = "needs a GPU adapter"]
+fn a_metal_mirrors_the_floor_under_it() {
+    let tracing = |screen_reflections| RenderSettings {
+        msaa: Msaa::Off,
+        temporal: true,
+        screen_reflections,
+        measure_pixels: true,
+        ..RenderSettings::default()
+    };
+    let scene = |settings, metallic, roughness| {
+        let mut harness = Harness::with(settings);
+        let (material, _) = ball(&mut harness, &metal([0.9; 3], metallic, roughness));
+        // No key light: the ball's own light stays dark, so its reflection is what shows.
+        harness.characters[0].lighting.key.intensity = 0.0;
+        let glow = harness.material(&with_region(flat([0.0; 3]), |region| region.emission = [0.1, 0.6, 0.2]));
+        let floor = harness.mesh(&[floor_part(-0.5)], &[glow]);
+        harness.prop(floor);
+        (harness, material)
+    };
+    let settle = |harness: &mut Harness| {
+        for _ in 0..8 {
+            harness.complete();
+        }
+        harness.render()
+    };
+    let (mut traced, _) = scene(tracing(ScreenReflections::Half), 1.0, 0.0);
+    let (mut plain, _) = scene(tracing(ScreenReflections::Off), 1.0, 0.0);
+    let (traced, plain) = (settle(&mut traced), settle(&mut plain));
+    let stats = traced.stats.screen_reflections;
+    assert!(stats.ran, "a reflective character asks on a dry frame: {stats:?}");
+    // The ball's lower half faces the floor: its rays meet it a little in front of the ball.
+    for normal in [Vec3::new(0.0, -0.5, 0.87), Vec3::new(0.25, -0.45, 0.86), Vec3::new(-0.25, -0.45, 0.86)] {
+        let point = on_sphere(0.5, normal);
+        let (mirror, sky) = (traced.at(point), plain.at(point));
+        assert!(
+            mirror[1] > sky[1] + 0.1,
+            "the floor's glow in the metal at {normal}: {mirror:?} over {sky:?}"
+        );
+    }
+    // About the ball's pixels at the trace's size: a disc of radius 0.5 seen from 3 m.
+    let counted = stats.counted;
+    // Its radius on the screen, a share of the half-height (fov 0.66), in traced pixels (half the scene's).
+    let radius = (0.5f32 / 3.0).asin().tan() / 0.33f32.tan() * (SIDE / 4) as f32;
+    let disc = std::f32::consts::PI * radius * radius;
+    assert!(
+        (0.7 * disc..1.3 * disc).contains(&(counted.marched as f32)) && counted.hits > 0,
+        "{counted:?} against a disc of {disc} pixels"
+    );
+
+    // Not metal, a metal too rough for the read, or the mirror out of view (the camera turned away from it, the
+    // view cull's half of the gate): nothing asks, no pass in the frame's graph.
+    let cases = [
+        (0.0, 0.0, false, "a dull ball"),
+        (1.0, 0.5, false, "a rough metal"),
+        (1.0, 0.0, true, "a metal out of view"),
+    ];
+    for (metallic, roughness, away, what) in cases {
+        let (mut quiet, _) = scene(tracing(ScreenReflections::Half), metallic, roughness);
+        if away {
+            let eye = quiet.camera.position;
+            quiet.camera = CameraData::look_at(eye, eye * 2.0, Vec3::Y, 0.66, 1.0, 0.05);
+        }
+        quiet.graph.set_report(true);
+        assert!(!settle(&mut quiet).stats.screen_reflections.ran, "{what} asks nothing");
+        let report = quiet.graph.report().expect("a report");
+        let passes = || report.passes.iter().map(|pass| pass.name);
+        assert!(
+            passes().all(|name| name != sapphire_render::screen_reflections::PASS),
+            "{what} adds no pass"
+        );
+    }
 }
 
 /// Skin in black stockings, opaque at the silhouette and a quarter facing the camera.

@@ -152,9 +152,12 @@
 // Screen-space reflections (M6 W10, `sapphire_render::screen_reflections`) on the desktops: in the wet pipelines
 // of a renderer that traces them (`SCREEN_REFLECTIONS`), the ambient reflection takes the frame's traced
 // reflection over the probe's, the box-corrected probe's or the sky's, by the trace's confidence (0 for a miss or
-// a ray that left the screen, faded toward the screen's edges) and by the surface's own roughness, so a puddle
-// mirrors what stands in it, characters among them, and a film shows it where it is smooth enough. Everything
-// the trace can't see keeps the reflection it had. The dry pipelines never read it: on a dry frame nothing asks.
+// a ray that left the screen, faded toward the screen's edges) and by the surface's own roughness
+// (`screen_reflection_over`, reflections.wgsl), so a puddle mirrors what stands in it, characters among them, and
+// a film shows it where it is smooth enough. The read moves by the shading normal's tilt from the mesh's, so the
+// rings and a film's normal map waver the traced reflection as they do the probe's. Everything the trace can't
+// see keeps the reflection it had. The dry pipelines never read it: only a wet frame's surfaces ask (stylized
+// metals read their probe, m6-plan W10).
 
 // The specular models, by tier (`EnvironmentSpecular`).
 const ENVIRONMENT_SPECULAR_OFF: u32 = 0u;
@@ -230,18 +233,12 @@ override GTAO: bool = false;
 // Screen-space reflections (M6 W10, `screen_reflections::override_constant::READ`): set in the wet pipelines of
 // a renderer that traces them.
 override SCREEN_REFLECTIONS: bool = false;
-// The roughness over which a traced reflection fades out, toward the probe's: a puddle's and a wet film's take it
-// whole, a dry surface none.
-const SCREEN_REFLECTION_ROUGHNESS: vec2<f32> = vec2<f32>(0.2, 0.35);
 
 // The frame's light lists: a list per cluster or per instance slot (see lights.wgsl).
 @group(0) @binding(2) var<storage, read> light_lists: array<u32>;
 // The shelter map about the camera (M6 W6, `rain_surfaces::SHELTER_BINDING`; frame.wgsl's `shelter_height`),
 // which only the wet surfaces read: the renderer's 1 x 1 open map while none is laid.
 @group(0) @binding(23) var shelter_map: texture_2d<u32>;
-// The frame's traced reflections (M6 W10, `screen_reflections::FRAME_BINDING`): colour and confidence at the
-// trace's resolution, which only `SCREEN_REFLECTIONS` pipelines read; transparent black where nothing traces.
-@group(0) @binding(25) var screen_reflections: texture_2d<f32>;
 // The environment family's blocks, by the draw record's material slot (the scene group of the
 // environment pipelines; frame.wgsl's `materials` is the anime character family's).
 @group(2) @binding(1) var<storage, read> environment_materials: array<EnvironmentParams>;
@@ -457,13 +454,15 @@ struct EnvironmentAmbient {
 // either (M5 L3, `reflections.wgsl`, read at `position`, world space), through Karis's analytic
 // fit of the split-sum environment BRDF ("Physically Based Shading on Mobile", 2014). Zero with
 // specular off.
-// With `SCREEN_REFLECTIONS`, the frame's trace at the pixel `pixel` (frame coordinates) takes the place of
-// either by its confidence and the surface's roughness (M6 W10).
+// With `SCREEN_REFLECTIONS`, the frame's trace at the pixel `pixel` (frame coordinates), moved by the shading
+// normal's tilt from the mesh's `geometric`, takes the place of either by its confidence and the surface's
+// roughness (M6 W10).
 fn ambient_specular(
     surface: EnvironmentSurface,
     sources: EnvironmentAmbient,
     position: vec3<f32>,
     pixel: vec2<f32>,
+    geometric: vec3<f32>,
 ) -> vec3<f32> {
     if ENVIRONMENT_SPECULAR == ENVIRONMENT_SPECULAR_OFF {
         return vec3<f32>(0.0);
@@ -489,9 +488,7 @@ fn ambient_specular(
         light = environment_reflection(position, reflected, surface.roughness, light);
     }
     if SCREEN_REFLECTIONS {
-        let traced = textureSampleLevel(screen_reflections, ambient_sampler, pixel * view.viewport.zw, 0.0);
-        let glossy = 1.0 - smoothstep(SCREEN_REFLECTION_ROUGHNESS.x, SCREEN_REFLECTION_ROUGHNESS.y, surface.roughness);
-        light = mix(light, traced.rgb, traced.a * glossy);
+        light = screen_reflection_over(light, pixel, surface.normal, geometric, surface.roughness);
     }
     var specular_light = light * brdf * surface.occlusion * surface.cavity;
     if CAPSULE_AO || GTAO {
@@ -883,7 +880,7 @@ fn fs_environment(in: EnvironmentVaryings) -> @location(0) vec4<f32> {
     }
     var color = surface.diffuse * (key_light + ambient_diffuse)
         + key_radiance * specular(surface, key_direction, n_dot_l) * lit
-        + ambient_specular(surface, sources, in.world_position, in.clip_position.xy);
+        + ambient_specular(surface, sources, in.world_position, in.clip_position.xy, safe_normalize(in.world_normal));
     // A uniform branch: frames without local lights skip them; and ice where lights are listed by instance (M6 V6),
     // since it has none.
     if frame.lights.y != LIGHT_LISTS_NONE && !(ice_frame && frame.lights.y == LIGHT_LISTS_OBJECTS) {

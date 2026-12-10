@@ -884,8 +884,9 @@ fn probe_grid(
 }
 
 /// The zone's terrain (M6 W13a): a tile a cell from the land's code ([`land::tile`]), its control map naming
-/// each sample's ground as a layer, the layer table of the zone's grounds (its own, then every area's, in order;
-/// a ground past the fourth stands in as the meadow's on Mobile-Low) and the terrain document naming them.
+/// each sample's ground as a layer, its cover the forest block's grass (M6 W15a), the layer table of the zone's
+/// grounds (its own, then every area's, in order; a ground past the fourth stands in as the meadow's on
+/// Mobile-Low) and the terrain document naming them.
 /// Returns the document's ID, which the zone names.
 fn terrain_sources(
     nature: &BenchNature,
@@ -943,6 +944,10 @@ fn terrain_sources(
                 let index = tile.index_of(i, j);
                 tile.control[index] = Control { base, overlay, blend, ..Control::default() }.pack();
                 tile.tint[index] = macro_tint(at);
+                // The forest's grass grows on its block whole (M6 W15a), as its layer's outline says off the
+                // terrain: a full cover of its one layer there, bare everywhere else.
+                let grassy = nature.areas.iter().any(|area| area.forest && area.land().contains(at));
+                tile.cover[index] = if grassy { [255, forest::GRASS_LAYER] } else { [0, 0] };
             }
         }
         let path = format!("{TERRAIN_DIR}/{PART}.{}.{}{TILE_SUFFIX}", cell.x, cell.z);

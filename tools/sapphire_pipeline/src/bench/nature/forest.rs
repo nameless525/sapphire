@@ -30,6 +30,9 @@ pub const FOREST: &str = "forest.foliage.ron";
 /// The layer the forest's rules place on.
 const LAYER: &str = "forest";
 
+/// Its one layer's index, which the terrain's cover names over the forest block (M6 W15a).
+pub const GRASS_LAYER: u8 = 0;
+
 /// G6b's plants the forest places, by species and variant, each a rule's: plants a hundred square metres at the
 /// `budget` preset's density, and the closest two stand.
 const COVER: [(&str, &str, f32, f32); 6] = [

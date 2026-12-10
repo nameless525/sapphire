@@ -696,11 +696,12 @@
                 ci_seconds: (lavapipe: 1.8, warp: 14.2),
             ),
             // Mobile-High's ambient: the arcade's grid with one GTAO slice, no temporal AA to average
-            // its pattern (the denoise alone smooths it), 4× MSAA and the approximate specular.
+            // its pattern (the denoise alone smooths it), 4× MSAA and the approximate specular. Since M6 F3
+            // Mobile-High's own is capsules alone, so it pins `--ao full`, the phones' GTAO, which draws as before.
             (
                 name: "ambient-mobile",
                 ticks: 90,
-                args: ["--plain-post", "--probes", "--tier", "mobile-high", "--fog", "off"],
+                args: ["--plain-post", "--probes", "--tier", "mobile-high", "--fog", "off", "--ao", "full"],
                 ci_seconds: (lavapipe: 2.0, warp: 6.6),
             ),
             // Scenes from before levels of detail for static draws (M5 D4) that draw a mesh with levels pin
@@ -917,6 +918,15 @@
                 args: ["--lods", "off", "--look-dev", "wide", "--time-of-day", "18.5", "--tier", "desktop-high", "--ao", "off",
                        "--shafts-look", "0.35,0.7,1,0.72,0.45", "--capture-frames", "32", "--local-air", "off"],
                 ci_seconds: (lavapipe: 83.2, warp: 122.8),
+            ),
+            // The same on Mobile-High (M6 F3): its ambient occlusion capsules alone, so the shafts are its scene prepass's
+            // one reader and run it on their frames, through 4× MSAA and the edge upscale with no temporal AA. AO pinned
+            // off as the desktop scene pins it; before F3 this frame drew no shafts (no GTAO, no depth).
+            (
+                name: "shafts-golden-hour-mobile-high",
+                ticks: 90,
+                args: ["--lods", "off", "--look-dev", "wide", "--time-of-day", "18.5", "--tier", "mobile-high", "--ao", "off",
+                       "--shafts-look", "0.35,0.7,1,0.72,0.45", "--capture-frames", "32", "--local-air", "off"],
             ),
             // The wide shot at the blue hour (X1 part 2): the sun gone, a cyan-blue sky and haze over
             // a blue town, the windows and lanterns coming on in amber, the character's skin warm.
@@ -5161,7 +5171,8 @@
                 args: ["--zone", "proving_hub:player_start", "--tier", "desktop-high", "--capture-frames", "32"],
                 ci_seconds: (lavapipe: 14.7, warp: 38.5),
             ),
-            // The same on Mobile-High: up to 30 of the crowd, capsules alone, its AO capsules and GTAO.
+            // The same on Mobile-High: up to 30 of the crowd, capsules alone, its AO the capsules alone (GTAO too
+            // until M6 F3).
             (
                 name: "crowd-hub-grounded-mobile-high",
                 ticks: 600,

@@ -853,6 +853,7 @@ jobs:
           tests --package sapphire_sandbox --features dev --test replays
           tests --package sapphire_sandbox --features dev --test live_tuning
           tests --package sapphire_sandbox --features dev --test flashes
+          tests --package sapphire_sandbox --features dev --test terrain_link
           tests --package sapphire_editor --test preview --test sandbox_push --test viewport_stage
           cargo build --package sapphire_sandbox --package sapphire_livelink --features sapphire_sandbox/dev --locked
       # The desktop cook (`target/content/desktop`) and the `ci` district beside it, as the golden producers
@@ -1033,6 +1034,13 @@ jobs:
       - name: Live tuning (dev sandbox, offscreen)
         if: matrix.lane == 'the-rest'
         run: python3 .github/scripts/app_tests_bundle.py run live_tuning -- --ignored --test-threads=1
+      # A terrain push end to end (M6 W14c): the dev sandbox offscreen on the `ci` nature zone takes a tint over
+      # the cell the player arrives on through live link's client, answers that it drew the tile, refuses another
+      # zone's edit and another side's, and its next frame differs from the last only at that cell's ground.
+      - name: Terrain push (dev sandbox, offscreen, the nature zone)
+        if: matrix.lane == 'the-rest'
+        timeout-minutes: 10
+        run: python3 .github/scripts/app_tests_bundle.py run terrain_link -- --ignored --test-threads=1
       # The timeline editor against what the desktop cook holds and against a real fight: its preview
       # matches the simulation's pose and volumes, and save and push reaches the fight's next attempt
       # (m2-plan T3). It finds the dev sandbox where the producer built it.

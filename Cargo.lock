@@ -4994,6 +4994,7 @@ dependencies = [
  "sapphire_ui",
  "sapphire_vfx",
  "sapphire_world",
+ "sapphire_zone",
  "tracing",
 ]
 

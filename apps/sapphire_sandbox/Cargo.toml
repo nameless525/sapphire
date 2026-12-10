@@ -89,6 +89,8 @@ sapphire_look.workspace = true
 sapphire_strings.workspace = true
 # The fight's flashes, judged by the analyser (`tests/flashes.rs`, M4 Z3c).
 sapphire_testkit.workspace = true
+# The nature zone's cooked terrain, which `tests/terrain_link.rs` edits over live link (M6 W14c).
+sapphire_zone.workspace = true
 
 [lints]
 workspace = true

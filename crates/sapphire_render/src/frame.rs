@@ -364,9 +364,7 @@ impl FramePacket {
         lights.clear();
         beams.clear();
         characters.clear();
-        instances.changed.clear();
-        instances.removed.clear();
-        instances.cells.clear();
+        instances.clear();
         skinned.clear();
         palettes.clear();
         morph_weights.clear();
@@ -607,12 +605,39 @@ pub struct InstanceDeltas {
     /// held until it is removed. IDs the renderer doesn't draw are ignored; an instance never named
     /// here is no cell's.
     pub cells: Vec<(InstanceId, CellPart)>,
+    /// How far each instance named casts among the sun's cascades (M6 H5), sent with the instance or after it
+    /// and held until it is removed or named again. IDs the renderer doesn't draw are ignored; an instance never
+    /// named here casts into every cascade.
+    pub reaches: Vec<(InstanceId, CasterReach)>,
 }
 
 impl InstanceDeltas {
     pub fn is_empty(&self) -> bool {
-        self.changed.is_empty() && self.removed.is_empty() && self.cells.is_empty()
+        self.changed.is_empty() && self.removed.is_empty() && self.cells.is_empty() && self.reaches.is_empty()
     }
+
+    /// Empties every list, keeping their capacity: a packet begun again carries none of the last frame's.
+    pub fn clear(&mut self) {
+        let Self { changed, removed, cells, reaches } = self;
+        changed.clear();
+        removed.clear();
+        cells.clear();
+        reaches.clear();
+    }
+}
+
+/// Which of the sun's cascades an instance casts into (M6 H5).
+///
+/// - [`Self::Every`]: every cascade its bounds reach, the default.
+/// - [`Self::Fresh`]: only those drawn every frame, never a cached one (M5 D8's kept cascades): for an instance
+///   that moves for its look alone, every frame, as a floater on the waves does. Its shadow ends where the
+///   cached cascades start (about 15 m on the desktops and 7 m on the phones), as foliage's flutter does, so
+///   its motion never draws a cached cascade again. With no cached cascades it casts as [`Self::Every`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum CasterReach {
+    #[default]
+    Every,
+    Fresh,
 }
 
 /// What a mesh instance is of a zone's cell (M6 J7b): what the far line takes as one. A cell is far
@@ -1185,6 +1210,19 @@ mod tests {
             assert_eq!(packet, &FramePacket { frame, ..FramePacket::default() }, "reset completely");
             fill(packet, 4);
             assert_eq!(ring.current().instances.changed.len(), 4);
+        }
+    }
+
+    /// A packet begun after one carrying casters' reaches (M6 H5) carries none: every instance list starts empty,
+    /// however many frames each slot of the ring has carried them.
+    #[test]
+    fn a_packet_begun_after_one_carrying_reaches_carries_none() {
+        let mut ring = FramePacketRing::new();
+        for frame in 1..=3 * RING_SIZE as u64 {
+            let packet = ring.begin();
+            assert_eq!(packet.instances, InstanceDeltas::default(), "frame {frame} begins empty");
+            fill(packet, 2);
+            packet.instances.reaches.extend((0..2).map(|id| (InstanceId(id), CasterReach::Fresh)));
         }
     }
 

@@ -20,7 +20,7 @@ use crate::mesh_pool::{MeshRecord, MeshStreams};
 use crate::pipelines::SurfaceVariant;
 use crate::scene::{DrawList, InstanceSlots};
 use crate::view_cull::{Culled, SIZE_RETURN, Verdict};
-use crate::{CameraData, CharacterBody, FramePacket, ShadowRole};
+use crate::{CameraData, CasterReach, CharacterBody, FramePacket, ShadowRole};
 
 /// How far a capsule's shadow reaches from it along the light, in meters (`CAPSULE_REACH` in
 /// frame.wgsl).
@@ -55,7 +55,10 @@ pub(crate) struct SlotCaster {
     /// The character map it is drawn into, if any.
     pub map: Option<u8>,
     /// Bit `i`: cascade `i` is drawn and its volume holds the instance (M5 D3): those of these not
-    /// in [`Self::cascades`] left it out by distance or by size.
+    /// in [`Self::cascades`] left it out by distance or by size. A caster reaching the fresh
+    /// cascades alone (M6 H5, `CasterReach::Fresh`) is held by no cached one, so
+    /// [`Self::left_out`] reports a cached cascade's volume as what left it out
+    /// ([`Verdict::Frustum`]).
     pub held: u8,
     /// Past the tier's distance (`view_cull`): no cascade draws it.
     pub far: bool,
@@ -857,7 +860,13 @@ impl ShadowPlan {
                     self.windy[slot as usize] = windy;
                     self.moving[slot as usize] =
                         deformed || slots.moved(slot) || self.read_changed[slot as usize];
-                    for (index, fit) in self.fits.iter().enumerate() {
+                    // One that casts into the fresh cascades alone (M6 H5) is none of a cached one's, so its
+                    // motion never draws one again.
+                    let reach = match slots.reach(slot) {
+                        CasterReach::Every => self.fits.len(),
+                        CasterReach::Fresh => (settings.cascades - settings.cached_cascades) as usize,
+                    };
+                    for (index, fit) in self.fits.iter().enumerate().take(reach) {
                         let Some(fit) = fit else { continue };
                         if !sphere.is_none_or(|sphere| fit.holds(&sphere)) {
                             continue;
@@ -2097,6 +2106,49 @@ mod tests {
         }
         assert_eq!(drawn, far, "{after:?}");
         assert_eq!(after[1..], [0; 3]);
+    }
+
+    /// A caster reaching the fresh cascades alone (M6 H5, a floater) that moves every frame counts as moving, yet
+    /// is in no cached cascade and draws none again: past the first frame the cached ones stay as they were, where
+    /// the same mover casting everywhere draws them again on their turns.
+    #[test]
+    fn a_mover_reaching_the_fresh_cascades_alone_never_draws_a_cached_one_again() {
+        let packet = packet(Vec::new());
+        let cached = |settings: &ShadowSettings| {
+            ((1u8 << settings.cascades) - 1) & !((1u8 << (settings.cascades - settings.cached_cascades)) - 1)
+        };
+        let run = |reach: CasterReach| {
+            // Big enough to fall in every cascade, as `everywhere`'s.
+            let mut slots = everywhere();
+            slots.apply(&InstanceDeltas {
+                reaches: vec![(InstanceId(1), reach)],
+                ..InstanceDeltas::default()
+            });
+            let mut plan = ShadowPlan::default();
+            masks(&mut plan, &KEPT, &packet, &mut slots, 1);
+            let (mut redrawn, mut cascades, mut moving) = (0, 0, 0);
+            for frame in 1..=8 {
+                let at = Vec3::new(0.0, 0.05 * frame as f32, 0.0);
+                slots.apply(&InstanceDeltas {
+                    changed: vec![instance(1, 1, at)],
+                    ..InstanceDeltas::default()
+                });
+                slots.set_posed(0, Some(Sphere { center: at, radius: 500.0 }));
+                update(&mut plan, &KEPT, &packet, &mut slots);
+                slots.settle_drawn();
+                redrawn += plan.stats.cached_redrawn;
+                cascades |= plan.casters[0].cascades;
+                moving += plan.stats.moving_casters;
+            }
+            (redrawn, cascades, moving)
+        };
+        let (redrawn, cascades, moving) = run(CasterReach::Fresh);
+        assert_eq!(moving, 8, "it moves every frame");
+        assert_eq!(cascades & cached(&KEPT), 0, "in no cached cascade: {cascades:#b}");
+        assert!(cascades != 0, "it still casts into the fresh ones");
+        assert_eq!(redrawn, 0, "no cached cascade drawn again");
+        let (redrawn, cascades, _) = run(CasterReach::Every);
+        assert!(cascades & cached(&KEPT) != 0 && redrawn > 0, "casting everywhere: {cascades:#b}, {redrawn}");
     }
 
     #[test]

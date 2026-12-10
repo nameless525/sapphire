@@ -87,6 +87,7 @@ pub mod environment;
 mod extract;
 #[cfg(feature = "samples")]
 pub mod faces;
+pub mod floaters;
 #[cfg(feature = "samples")]
 pub mod foliage;
 mod frame;

@@ -69,12 +69,12 @@ use sapphire_world::tod::weather::WeatherDocument;
 use sapphire_world::tod::{KeyedWeather, TimeOfDay, TodTimeline, TodVolume, TodVolumeId};
 use sapphire_world::tod::{TodError, TodGroups};
 use sapphire_world::weather::{WeatherPlan, WeatherSetup, WeatherSystem};
-use sapphire_zone::CookedZoneSounds;
 use sapphire_zone::{
     ArchivedCookedBeam, ArchivedCookedEffect, ArchivedCookedLight, ArchivedScatterSet,
     ArchivedZonePresentation, CookedAtmosphere, CookedFlicker, CookedLightShape, CookedVolume,
     CookedWeatherPlan, Foliage, Print, SurfaceMap, WindKind, Zone, ZoneFog,
 };
+use sapphire_zone::{CookedZoneSounds, Floats};
 
 use super::footprints::{self, Footfall};
 use super::{Figure, LOG_TARGET, Lamp, Scene};
@@ -83,6 +83,7 @@ use crate::content::{
 };
 use crate::darkness::Flickering;
 use crate::extract::{RenderBeam, RenderCell, RenderLight, RenderMesh, RenderPose, RenderTransform};
+use crate::floaters::Floater;
 use crate::lookdev;
 use crate::orbit::OrbitCamera;
 use crate::terrain::{GroundBuild, ZoneGround, ZoneTerrain};
@@ -2066,6 +2067,21 @@ impl<F: Fn(AssetId) -> Option<MeshHandle>> CellHost for Host<'_, F> {
             None => tracing::warn!(target: LOG_TARGET, %mesh, "a zone's mesh isn't on the renderer"),
         }
         ZoneEntity(Placed::Entity { entity: entity.id(), mesh: Some(mesh) })
+    }
+
+    /// A floater (M6 H5) is its mesh with a [`Floater`] at its rest in the world, which the scene's floaters pose.
+    fn place_floating(
+        &mut self,
+        mesh: AssetId,
+        transform: Mat4,
+        cell: Option<InCell>,
+        floats: Floats,
+    ) -> ZoneEntity {
+        let placed = self.place_mesh(mesh, transform, cell);
+        if let ZoneEntity(Placed::Entity { entity, mesh: Some(_) }) = placed {
+            self.world.entity_mut(entity).insert(Floater::new(self.to_world * transform, floats));
+        }
+        placed
     }
 
     fn place_light(&mut self, light: &ArchivedCookedLight, beam: Option<&ArchivedCookedBeam>) -> ZoneEntity {

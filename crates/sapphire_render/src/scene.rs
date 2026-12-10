@@ -62,7 +62,7 @@ use crate::materials::MaterialHandle;
 use crate::mesh_pool::{MeshRecord, MeshStreams};
 use crate::pipelines::{Coverage, Shading, SurfaceVariant, format_index, mesh_draw};
 use crate::view_cull::CullCandidate;
-use crate::{CellPart, InstanceDeltas, InstanceId, MeshHandle};
+use crate::{CasterReach, CellPart, InstanceDeltas, InstanceId, MeshHandle};
 
 mod patch;
 
@@ -615,6 +615,8 @@ struct Slot {
     posed: Option<Sphere>,
     /// The zone cell it draws as part of (M6 J7b, [`InstanceDeltas::cells`]).
     cell: Option<CellPart>,
+    /// Which of the sun's cascades it casts into (M6 H5, [`InstanceDeltas::reaches`]).
+    reach: CasterReach,
 }
 
 impl InstanceSlots {
@@ -678,7 +680,21 @@ impl InstanceSlots {
                 self.slots[slot as usize].cell = Some(*part);
             }
         }
+        for (id, reach) in &deltas.reaches {
+            if let Some(&slot) = self.ids.get(id) {
+                self.slots[slot as usize].reach = *reach;
+            }
+        }
         drawn_changed
+    }
+
+    /// Which of the sun's cascades the live instance in `slot` casts into (M6 H5); [`CasterReach::Every`] for a
+    /// free slot.
+    pub(crate) fn reach(&self, slot: u32) -> CasterReach {
+        self.slots
+            .get(slot as usize)
+            .filter(|entry| entry.id.is_some())
+            .map_or(CasterReach::Every, |entry| entry.reach)
     }
 
     /// The zone cell the live instance in `slot` draws as part of (M6 J7b), if any.
@@ -760,7 +776,14 @@ impl InstanceSlots {
 
     fn allocate(&mut self, id: InstanceId, mesh: MeshHandle) -> u32 {
         let slot = self.free.pop().unwrap_or_else(|| {
-            self.slots.push(Slot { id: None, mesh, dirty: false, posed: None, cell: None });
+            self.slots.push(Slot {
+                id: None,
+                mesh,
+                dirty: false,
+                posed: None,
+                cell: None,
+                reach: CasterReach::Every,
+            });
             self.data.push(InstanceData::zeroed());
             to_u32(self.slots.len() - 1)
         });
@@ -769,6 +792,7 @@ impl InstanceSlots {
         entry.mesh = mesh;
         entry.posed = None;
         entry.cell = None;
+        entry.reach = CasterReach::Every;
         slot
     }
 
@@ -1278,6 +1302,7 @@ mod tests {
             changed: changed.to_vec(),
             removed: removed.iter().copied().map(InstanceId).collect(),
             cells: Vec::new(),
+            reaches: Vec::new(),
         }
     }
 

@@ -262,6 +262,9 @@ pub struct WaterSettings {
     /// Whether a storm's waves break in whitecaps on the sea's grid (M6 H6); off, the storm sea greys and roughens
     /// alone.
     pub whitecaps: bool,
+    /// How many of a zone's floaters ride the water (M6 H5), the nearest the camera: 64, 64, 32 and 16. The stage's,
+    /// on the CPU: the renderer draws them as any instance.
+    pub floaters: u16,
 }
 
 impl Eq for WaterSettings {}
@@ -324,6 +327,7 @@ impl Default for WaterSettings {
             refraction: false,
             rain_rings: 3,
             whitecaps: true,
+            floaters: 64,
         }
     }
 }

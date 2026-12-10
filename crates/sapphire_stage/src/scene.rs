@@ -104,6 +104,7 @@ use std::time::Duration;
 use sapphire_anim::{
     AnimStats, ArchivedClip, DeathFall, HitTaken, RagdollReactions, RagdollWork, SpringQuality, SpringWork,
 };
+use sapphire_assets::material::shader_time;
 use sapphire_assets::mesh::ArchivedMesh;
 use sapphire_assets::rig::ExpressionBinds;
 use sapphire_core::debug_draw::{self, Collector};
@@ -169,6 +170,7 @@ use crate::extract::{
 };
 #[cfg(feature = "samples")]
 use crate::faces::{self, FaceLayout, FaceRig};
+use crate::floaters::{FloaterStats, Floaters};
 #[cfg(feature = "samples")]
 use crate::foliage::{self, FoliageMeshes, FoliageView, Plant};
 #[cfg(feature = "samples")]
@@ -784,6 +786,9 @@ pub struct Scene {
     water_twin: WaterTwin,
     water_stamp: u64,
     water_stats: WaterTwinStats,
+    /// The zone's floating instances riding the twin (M6 H5), the tier's nearest the eye. Boxed, so a scene keeps
+    /// room on the main thread.
+    floaters: Box<Floaters>,
     /// The weather's states (M6 W8a): the plan, a story flag's override, a cutscene's state and the tool's,
     /// resolved each frame before time of day. A field, not an ECS resource: one more resource type in
     /// [`Self::new`] moved characters' and foliage's pixels in 17 Metal goldens (some order follows the
@@ -1065,6 +1070,7 @@ impl Scene {
             water_twin: WaterTwin::default(),
             water_stamp: 0,
             water_stats: WaterTwinStats::default(),
+            floaters: Box::default(),
             // No weather until a zone's plan, the tool or a cutscene names a state (M6 W8a).
             weather_system: WeatherSystem::default(),
             flagged_weather: None,
@@ -1286,6 +1292,18 @@ impl Scene {
     #[must_use]
     pub fn water_twin_stats(&self) -> WaterTwinStats {
         self.water_stats
+    }
+
+    /// What the zone's floaters did over the last frame (rule R9, M6 H5).
+    #[must_use]
+    pub fn floater_stats(&self) -> FloaterStats {
+        self.floaters.stats
+    }
+
+    /// Lets the zone's floaters ride the water (`true`, the default) or holds every one at its rest pose (M6 H5): the
+    /// floaters' probe (`--floaters`, development builds).
+    pub fn set_floaters(&mut self, on: bool) {
+        self.floaters.on = on;
     }
 
     /// Takes `document`'s weather states and `plan` over them in place of the zone's (M6 W8a): the stage's own
@@ -1809,6 +1827,7 @@ impl Scene {
         self.fog_volumes.tier = settings.fog_volumes.volumes as usize;
         self.fog_volumes.lifts = settings.fog_volumes.lifts as usize;
         self.water_twin.follow_coast(crate::water::coast_drawn(&settings.water));
+        self.floaters.cap = usize::from(settings.water.floaters);
     }
 
     /// Draws fog volumes' darkness, the lights that lift it and the party's carried light (M6 V3, the
@@ -3774,6 +3793,13 @@ impl Scene {
         self.aspect = drawable_aspect(target_size).unwrap_or(self.aspect);
         self.ecs.presentation(alpha);
         show.present(self, alpha, drawable_aspect(target_size));
+        // The zone's floaters on the twin (M6 H5), on the shaders' clock (`FramePacket::time_seconds`, below), the
+        // tier's nearest the eye riding, before the twin's evaluations are taken, so this frame's count holds theirs.
+        let world = self.ecs.world();
+        let seconds =
+            shader_time(world.resource::<WorldClock>().0.presented_ticks(alpha) / f64::from(TICK_HZ));
+        let eye = world.resource::<OrbitCamera>().eye();
+        self.floaters.pose(self.ecs.world_mut(), &self.water_twin, eye, seconds);
         // What the water twin answered since the last packet: this frame's animation and presentation (M6 H1a).
         let bodies = self.water_twin.bodies().len() as u32;
         self.water_stats = WaterTwinStats { bodies, evaluations: self.water_twin.take_evaluations() };
@@ -3924,7 +3950,7 @@ impl Scene {
             water_twin.follow(packet.sea, water_twin.limit(), water_twin.sea_limit());
             // The water the camera is in (M6 W4): the twin's surface over the eye's column at this share, on the
             // shaders' clock, in the world.
-            let seconds = sapphire_assets::material::shader_time(packet.time_seconds);
+            let seconds = shader_time(packet.time_seconds);
             packet.underwater = water_twin.under(eye + zone_stand, seconds).map(|under| Underwater {
                 surface_y: under.surface_y - zone_stand.y,
                 tint: under.look.tint,
@@ -4034,6 +4060,8 @@ impl Scene {
         if !self.beams_on {
             packet.beams.clear();
         }
+        // Floaters cast into the fresh cascades alone (M6 H5), so their riding never draws a cached one again.
+        self.floaters.cast_near(&mut packet.instances.reaches);
         // The rigs are resolved for the camera; without one nothing draws.
         if let Some(camera) = packet.main_view().map(|view| view.camera) {
             let frame = time_of_day.frame();

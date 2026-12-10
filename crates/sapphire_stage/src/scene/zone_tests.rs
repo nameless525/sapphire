@@ -1693,7 +1693,7 @@ fn a_camera_going_under_a_ponds_surface_draws_the_water_and_builds_nothing() {
         let packet = seen.expect("a packet");
         let camera = packet.main_view().expect("a view").camera;
         assert!(camera.position.abs_diff_eq(eye, 1e-4), "at {y}: {:?}", camera.position);
-        let seconds = sapphire_assets::material::shader_time(packet.time_seconds);
+        let seconds = shader_time(packet.time_seconds);
         let twin = walk.scene.water_twin().under(camera.position + stand, seconds);
         assert_eq!(twin.is_some(), under, "at {y}");
         let wanted = twin.map(|twin| Underwater {

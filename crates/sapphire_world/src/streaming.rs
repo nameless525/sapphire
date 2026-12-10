@@ -75,7 +75,7 @@ use sapphire_math::Mat4;
 use sapphire_time::Stopwatch;
 use sapphire_zone::{
     ArchivedCookedBeam, ArchivedCookedEffect, ArchivedCookedLight, ArchivedPlaceContents, ArchivedScatterSet,
-    ArchivedShelterTile, ArchivedZonePresentation, Bounds, ScatterSet, ShelterTile, Zone,
+    ArchivedShelterTile, ArchivedZonePresentation, Bounds, Floats, ScatterSet, ShelterTile, Zone,
 };
 
 const LOG_TARGET: &str = "sapphire_world::streaming";
@@ -133,6 +133,20 @@ pub trait CellHost {
     /// Places `mesh`, which is ready in the asset server, at `transform`, as part of a zone's cell, or of the
     /// backdrop for `None`: what the renderer's far line takes as one (M6 J7b).
     fn place_mesh(&mut self, mesh: AssetId, transform: Mat4, cell: Option<InCell>) -> Self::Placed;
+
+    /// Places `mesh` as [`Self::place_mesh`] does, an instance that rides the water as `floats` says (M6 H5,
+    /// `sapphire_zone::floaters`): what draws it moves it each frame from `transform`, its rest. A host that moves
+    /// nothing places it at rest.
+    fn place_floating(
+        &mut self,
+        mesh: AssetId,
+        transform: Mat4,
+        cell: Option<InCell>,
+        floats: Floats,
+    ) -> Self::Placed {
+        let _ = floats;
+        self.place_mesh(mesh, transform, cell)
+    }
 
     /// Places `light`, with its `beam` if it has one (M6 V10).
     fn place_light(&mut self, light: &ArchivedCookedLight, beam: Option<&ArchivedCookedBeam>)
@@ -1064,7 +1078,10 @@ fn place_item<H: CellHost>(
     let instances = contents.instances();
     if item < instances.len() {
         let instance = &zone.instances[instances.start + item];
-        return host.place_mesh(instance.mesh, instance.transform(), cell);
+        return match zone.floats(instances.start + item) {
+            Some(floats) => host.place_floating(instance.mesh, instance.transform(), cell, floats),
+            None => host.place_mesh(instance.mesh, instance.transform(), cell),
+        };
     }
     item -= instances.len();
     let lights = contents.lights();

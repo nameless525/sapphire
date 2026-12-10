@@ -89,7 +89,9 @@
 //!   view's as its square does), inside the eighth it already trailed by before an early refit: a walk
 //!   redraws the far cascades every few metres instead of every other frame, and a sampled view
 //!   shows no receiver the view's fits cover left uncovered by the held ones. `Turns` draws as before, for comparisons and the
-//!   golden scenes from before it that move (the sandbox's `--shadow-cache`).
+//!   golden scenes from before it that move (the sandbox's `--shadow-cache`). An instance the packet
+//!   names as casting into the fresh cascades alone (M6 H5, [`CasterReach::Fresh`](crate::CasterReach::Fresh), a floater riding
+//!   the waves) is none of a cached cascade's casters, so its motion never draws a cached one again.
 //! - **Casters** are the depth-writing surfaces of environment instances (opaque and
 //!   alpha-tested, drawn solid but for the anime character family's, below; transparent ones cast
 //!   nothing, as in the prepasses), culled per

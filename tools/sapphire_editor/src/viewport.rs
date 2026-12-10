@@ -1992,6 +1992,12 @@ impl StageView {
         {
             self.settling = self.settling.saturating_sub(1);
             self.frames += 1;
+            // With no run playing the stage steps no tick, so its clock stands through a drag, a settle or the
+            // timeline's scrub: a still preview, whose lens flares (M6 V10b) settle at once on what each frame draws
+            // rather than holding the first frame's visibility. Eye adaptation is off in this pane.
+            if playing.is_none() {
+                stage.renderer.settle_eye();
+            }
             if let Err(error) = stage.render(&target.render_view, playing.unwrap_or(1.0), |_, _| {}) {
                 pane.note = Some(error.to_string());
                 self.settling = 0;
@@ -2221,11 +2227,10 @@ impl StageView {
         {
             self.settling -= 1;
             self.frames += 1;
-            // A still preview's clock never moves, so the eye would never step: it settles at once, each frame, at
-            // what the frame wants (M6 V4).
-            if state.adaptation {
-                state.stage.renderer.settle_eye();
-            }
+            // A still preview's clock never moves, so the eye (M6 V4) and the lens flares' eased visibility (M6 V10b)
+            // would never step: they settle at once, each frame, at what the frame wants. The flares draw on every
+            // tier, with eye adaptation's preview or without.
+            state.stage.renderer.settle_eye();
             if let Err(error) = state.stage.render(&target.render_view, 1.0, |_, _| {}) {
                 pane.note = Some(error.to_string());
                 self.settling = 0;

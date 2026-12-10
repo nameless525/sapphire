@@ -222,8 +222,9 @@ fn a_request_draws_the_old_shaders_until_its_build_swaps_in() {
     gate.open();
     let outcome = harness.until_answered(&before, &after);
     assert_eq!(outcome.request, request);
-    // The sky's six (four layer variants and the cube's two) and post's eight.
-    assert_eq!(outcome.result.expect("built"), ShaderUpdate { programs: 2, pipelines: 14 });
+    // The sky's six (four layer variants and the cube's two) and post's nine: its eight and the flares' step
+    // (M6 V10b).
+    assert_eq!(outcome.result.expect("built"), ShaderUpdate { programs: 2, pipelines: 15 });
     assert!(outcome.frames > 3, "{} frames drew while it built", outcome.frames);
     assert!(harness.render() == after);
     assert_eq!(harness.renderer.shader_sources(), &sources);
@@ -325,7 +326,7 @@ fn pipelines_built_during_a_build_are_built_again_from_its_sources() {
     let after = reference(&mut harness, &sources, &before);
 
     // Every screen effect's variant prewarmed while the build runs, from the shaders in use: the
-    // build lacks them, so it starts again, and lands with all sixteen of post's.
+    // build lacks them, so it starts again, and lands with all seventeen of post's.
     let gate = harness.hold();
     let request = harness.renderer.request_shader_sources(sources);
     assert!(harness.render() == before);
@@ -333,7 +334,7 @@ fn pipelines_built_during_a_build_are_built_again_from_its_sources() {
     gate.open();
     let outcome = harness.until_answered(&before, &after);
     assert_eq!(outcome.request, request);
-    assert_eq!(outcome.result.expect("built"), ShaderUpdate { programs: 1, pipelines: 16 });
+    assert_eq!(outcome.result.expect("built"), ShaderUpdate { programs: 1, pipelines: 17 });
     let stats = harness.renderer.stats();
     assert_eq!((stats.shader_builds.started, stats.shader_builds.restarted), (2, 1));
     // The inversion draws through the edited post without building anything on the frame.

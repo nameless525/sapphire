@@ -1,11 +1,16 @@
-// Eye adaptation (M6 V4; `sapphire_render::post`'s `adaptation` module). Appended to post.wgsl, whose code is
-// unchanged: no other entry point reads these, so a tier without adaptation builds no pipeline from it (the code
-// is in every tier's post module, unused there).
+// Post's steps across frames, appended to post.wgsl, whose code is unchanged: no other entry point reads these, so
+// a post pass builds a pipeline from neither unless it can run (the code is in every tier's post module). Each
+// keeps a buffer across frames and writes into post's own constants, which every later pass of the frame reads as
+// it always did.
 //
-// One compute pass, before the bloom chain: a fixed grid of the frame post reads, before exposure, reduced to one
-// log-mean luminance; the offset from the authored exposure steps toward what that asks for, within the band, at
-// the rates the module gives; and the exposure multiplier and the flare's threshold are written into post's own
-// constants, which every later pass of the frame reads as it always did.
+// Eye adaptation (M6 V4; `sapphire_render::post`'s `adaptation` module), on the tiers that have it: one compute
+// pass, before the bloom chain: a fixed grid of the frame post reads, before exposure, reduced to one log-mean
+// luminance; the offset from the authored exposure steps toward what that asks for, within the band, at the rates
+// the module gives; and the exposure multiplier is written into post's constants.
+//
+// The lens flare's step (M6 V10b; the `flare` module), on every tier, on frames with a flare, after eye
+// adaptation: how much of the sun's and the moon's discs the frame shows, eased over frames, written where the
+// fused pass reads it (below).
 
 // Mirrors `post::adaptation::AdaptationUniforms`.
 struct AdaptationUniforms {
@@ -14,11 +19,11 @@ struct AdaptationUniforms {
     // preview).
     exposure: vec4<f32>,
     // x: the band, EV either side of the authored exposure; y: how fast the offset falls as the scene brightens and
-    // z: how fast it rises as the scene darkens, EV a second; w: the flare's threshold at the authored exposure.
+    // z: how fast it rises as the scene darkens, EV a second.
     rates: vec4<f32>,
     // x: the key, the exposed log-mean luminance the eye holds a frame at, in EV; y: the dead band about it.
     key: vec4<f32>,
-    // x: the word of post's constants holding the exposure multiplier; y: the flare threshold's.
+    // x: the word of post's constants holding the exposure multiplier.
     words: vec4<u32>,
 }
 
@@ -135,5 +140,79 @@ fn cs_eye_adaptation(@builtin(local_invocation_id) id: vec3<u32>, @builtin(local
     // Exactly the authored constants at no offset.
     let scale = select(exp2(offset), 1.0, offset == 0.0);
     post_words[adaptation.words.x] = adaptation.exposure.y * scale;
-    post_words[adaptation.words.y] = adaptation.rates.w * scale;
+}
+
+// Mirrors `post::flare::FlareUniforms`.
+struct FlareUniforms {
+    // x: the share of the way from the eased visibility to the frame's measured one this frame moves (1: at once,
+    // a start or a cut; 0: held, a still clock).
+    step: vec4<f32>,
+    // Words of post's constants it reads: x the frame's aspect, y the sun's disc (`flare_sun`, four words), z the
+    // moon's (`flare_moon`).
+    reads: vec4<u32>,
+    // Words it writes: x the sun's eased visibility (`flare`'s w), y the moon's (`flare_moon_light`'s w).
+    writes: vec4<u32>,
+}
+
+// Mirrors `post::flare::FlareState`: what lives across frames.
+struct FlareState {
+    // The eased visibilities, sun then moon.
+    sun: f32,
+    moon: f32,
+    // What the last frame measured, sun then moon.
+    sun_measured: f32,
+    moon_measured: f32,
+}
+
+@group(0) @binding(8) var<uniform> flare_step: FlareUniforms;
+@group(0) @binding(9) var<storage, read_write> flare_state: FlareState;
+
+// Four words of post's constants from `at`.
+fn post_vec4(at: u32) -> vec4<f32> {
+    return vec4<f32>(post_words[at], post_words[at + 1u], post_words[at + 2u], post_words[at + 3u]);
+}
+
+// How visible a point of a body's disc is: the frame's brightness there over what a fully visible disc shows
+// (`full`), 0 off screen. Both before exposure, which the ratio doesn't depend on, so eye adaptation leaves it be.
+fn flare_tap(uv: vec2<f32>, full: f32) -> f32 {
+    if any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0)) {
+        return 0.0;
+    }
+    let light = dot(textureSampleLevel(texture0, linear_clamp, uv, 0.0).rgb, LUMA);
+    return saturate(light / full);
+}
+
+// How much of `disc` (as `flare_sun`: its center, its radius in frame heights, and the luminance at which a point
+// of it counts as fully visible) the frame shows: five taps within half its radius, so whatever stands in
+// front of it (a character, the world, a cloud) dims its flare by how much of the disc it covers, and a disc off
+// screen shows none.
+fn flare_measured(disc: vec4<f32>, aspect: f32) -> f32 {
+    if disc.z <= 0.0 || disc.w <= 0.0 {
+        return 0.0;
+    }
+    let reach = vec2<f32>(disc.z * 0.5 / aspect, disc.z * 0.5);
+    let taps = flare_tap(disc.xy, disc.w) + flare_tap(disc.xy + vec2<f32>(reach.x, 0.0), disc.w)
+        + flare_tap(disc.xy - vec2<f32>(reach.x, 0.0), disc.w) + flare_tap(disc.xy + vec2<f32>(0.0, reach.y), disc.w)
+        + flare_tap(disc.xy - vec2<f32>(0.0, reach.y), disc.w);
+    return taps / 5.0;
+}
+
+// The eased visibility after this frame, from `eased` toward `measured` by the step's share: at once on a start or
+// where the kept value isn't finite, and none for a body the frame has no disc of.
+fn flare_eased(eased: f32, measured: f32, disc: vec4<f32>) -> f32 {
+    let share = flare_step.step.x;
+    let start = select(measured, eased, adaptation_finite(eased) && share < 1.0);
+    return select(0.0, start + (measured - start) * share, disc.z > 0.0 && disc.w > 0.0);
+}
+
+@compute @workgroup_size(1, 1, 1)
+fn cs_lens_flare() {
+    let aspect = post_words[flare_step.reads.x];
+    let sun = post_vec4(flare_step.reads.y);
+    let moon = post_vec4(flare_step.reads.z);
+    let measured = vec2<f32>(flare_measured(sun, aspect), flare_measured(moon, aspect));
+    let eased = vec2<f32>(flare_eased(flare_state.sun, measured.x, sun), flare_eased(flare_state.moon, measured.y, moon));
+    flare_state = FlareState(eased.x, eased.y, measured.x, measured.y);
+    post_words[flare_step.writes.x] = eased.x;
+    post_words[flare_step.writes.y] = eased.y;
 }

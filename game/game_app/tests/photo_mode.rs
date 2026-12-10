@@ -11,6 +11,8 @@
 //!   same walk without photo mode within [`LEFT`]: no look, no focus and no hour is left on it. A face can't be
 //!   told at 640 × 360: `game_combat`'s `photo_modes_face_holds_lets_go_and_ends_through_the_fight` holds the
 //!   face's release instead.
+//! - **It settles the eye and the flares:** its fight's clock stands, so every frame drawn in photo mode settles
+//!   eye adaptation and the lens flares at once on what it shows (M6 V10b, `PostStats::settled`).
 //!
 //! The platform's loop must own the process's main thread, so this test supplies its own `main`
 //! (`harness = false`). It needs a GPU and cooked content: `cargo xtask content`, then
@@ -91,7 +93,13 @@ impl Walk {
         }
         let Some(at) = self.at.as_mut() else { return };
         *at += 1;
-        match *at {
+        let at = *at;
+        // Photo mode's fight stands on a held clock, so each frame it draws settles eye adaptation and the lens
+        // flares at once on what it shows (M6 V10b), or they would stand where photo mode found them.
+        if stage.show.photo_mode().is_some() && !stage.renderer.stats().post.settled {
+            self.failed.push(format!("frame {at} in photo mode didn't settle the eye and the flares"));
+        }
+        match at {
             // The fight paused, as the pause's key pauses it, with nothing over it.
             1 => stage.show.controls.set_paused(true),
             3 => {

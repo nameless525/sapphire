@@ -5,7 +5,9 @@
 //! - **Still:** it stands over the paused fight, whose steps stop, so every clock a frame reads interpolates
 //!   at the same alpha frame after frame (stage.md's "clocks"): time of day, the weather, wind, water and the
 //!   fighters stand still. Unlike the pause it doesn't hold the drawn frame (M6 F7's hold): the camera, the
-//!   look and the light move.
+//!   look and the light move. So each frame settles eye adaptation (M6 V4) and the lens flares' eased visibility
+//!   (M6 V10b) at once on what it draws (`Renderer::settle_eye`, a still preview's), since the clock they step
+//!   by stands with the fight's.
 //! - **The camera:** a rig round the player's head within [`MIN_DISTANCE`] and [`MAX_DISTANCE`], meeting
 //!   nothing (it's presentation), turned by its row an eighth of a turn at a time and by the right stick or a
 //!   wheel ([`GameMenus::turned`](game_ui::menus::GameMenus::turned)); its distance steps through three.
@@ -466,6 +468,8 @@ pub fn follow_photo<H: FrameHooks<GameShow>>(
         }
     } else if picture && let Some((pictures, size)) = pictures {
         let scale = picture_scale(Os::CURRENT);
+        // The picture is a frame of its own, so it settles as the window's frames do.
+        stage.renderer.settle_eye();
         let taken = take_picture(stage, alpha, size, scale);
         let Some(photo) = stage.show.photo.as_deref_mut() else { return };
         match taken {
@@ -479,6 +483,10 @@ pub fn follow_photo<H: FrameHooks<GameShow>>(
             }
         }
     }
+    // A still preview: the fight's clock stands while the camera, the hour and the weather move, so eye adaptation
+    // (M6 V4) and the lens flares' eased visibility (M6 V10b) would never step. Each frame settles them at once on
+    // what it draws, as the editor's look-dev panes do.
+    stage.renderer.settle_eye();
     stage.show.show_photo_choices();
 }
 

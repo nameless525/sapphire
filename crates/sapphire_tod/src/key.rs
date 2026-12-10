@@ -604,14 +604,17 @@ impl From<GradientKey> for GradientLayer {
 pub struct LensFlareKey {
     /// Light added before the tone curve: 0 turns it off.
     pub intensity: f32,
-    /// Linear RGB tinting every element.
+    /// Linear RGB tinting every element, the moon's flare's too.
     #[serde(default = "white")]
     pub color: Rgb,
+    /// The moon's flare (M6 V10b), as `intensity` is the sun's: left out, none.
+    #[serde(default)]
+    pub moon: f32,
 }
 
 impl From<LensFlareKey> for LensFlare {
     fn from(key: LensFlareKey) -> Self {
-        Self { intensity: key.intensity, color: key.color.into() }
+        Self { intensity: key.intensity, color: key.color.into(), moon: key.moon }
     }
 }
 
@@ -989,6 +992,7 @@ impl TodKey {
         if let Some(flare) = &self.lens_flare {
             non_negative(flare.intensity, "lens_flare.intensity")?;
             color(flare.color, "lens_flare.color")?;
+            non_negative(flare.moon, "lens_flare.moon")?;
         }
         if let Some(emission) = self.emission {
             non_negative(emission, "emission")?;

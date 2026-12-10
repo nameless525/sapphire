@@ -21,10 +21,10 @@
 //!   struck entities' own clocks, never the world's, and it lasts a few ticks, too short for the eye to show it.
 //!   At most [`MAX_STEP`] a frame, so a long load doesn't jump the eye.
 //! - **Where it lives:** a 32-byte buffer kept across frames ([`AdaptationState`]): no readback on the frame's
-//!   path, no stall. The pass writes the exposure multiplier and the lens flare's threshold into post's own
-//!   constants (`PostUniforms::composite`'s x, `flare_sun`'s w), after the frame's upload: the bloom prefilter, the
-//!   fused pass and its variants and bends read the adapted exposure from where they always read the authored one,
-//!   so not one of their pipelines changes. At no offset it writes exactly what the CPU wrote, so a frame inside the
+//!   path, no stall. The pass writes the exposure multiplier into post's own constants (`PostUniforms::composite`'s
+//!   x), after the frame's upload: the bloom prefilter, the fused pass and its variants and bends read the adapted
+//!   exposure from where they always read the authored one, so not one of their pipelines changes. The lens flare's
+//!   step (M6 V10b, the `flare` module) measures its bodies before exposure, so it needs nothing from here. At no offset it writes exactly what the CPU wrote, so a frame inside the
 //!   dead band draws the bytes it drew without adaptation.
 //! - **What keeps the authored exposure:** temporal AA's resolve weights by it (a reciprocal weight whose knee a
 //!   0.75 EV shift barely moves, and the resolve runs before post measures); effects drawn after the resolve take
@@ -35,7 +35,8 @@
 //!   trip's wipe, a zone's arrival) settles the eye at once at what its frame wants, as temporal AA starts its
 //!   history again, rather than carrying the last shot's eye into it. A tier change in place is a cut (the renderer
 //!   starts its history again), so its first frame settles too, rather than starting at the authored exposure. So
-//!   does every frame of a still preview (`Renderer::settle_eye`), whose clock never moves.
+//!   does every frame of a still preview (`Renderer::settle_eye`: the editor's look-dev panes and its viewport with
+//!   no run playing, photo mode over its held fight), whose clock never moves.
 //! - **What it can't read:** a texel that isn't finite is dropped before the sum, by its bits (WGSL may assume no
 //!   NaN), and a frame with none to read holds the eye where it was, neither stepping nor settling, and keeps the
 //!   last reading: a cut or settle asked of it is owed, on the GPU, to the next frame that reads, which settles. A
@@ -85,6 +86,36 @@ pub const DEAD_BAND: f32 = 1.25;
 /// The most seconds one frame steps: a frame after a long load moves the eye no further than a slow frame's.
 pub const MAX_STEP: f32 = 0.25;
 
+/// A pass's clock across frames (eye adaptation's, and the lens flare's step, M6 V10b): the presentation clock at
+/// the last frame that ran, and at the frame prepared since, taken once that frame ran. A frame lost before it ran
+/// steps nothing, so the next steps from the last that ran, as a state on the GPU does.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct StepClock {
+    last: Option<f64>,
+    prepared: Option<f64>,
+}
+
+impl StepClock {
+    /// At the start of a prepared frame: whether the frame before ran, so its clock is the one the next steps from.
+    pub(super) fn settle(&mut self, ran: bool) {
+        let prepared = self.prepared.take();
+        if ran && prepared.is_some() {
+            self.last = prepared;
+        }
+    }
+
+    /// The seconds the frame at `time` steps from the last that ran, within 0 and [`MAX_STEP`] (none for a clock
+    /// that isn't finite or went back); `None` before any frame ran.
+    pub(super) fn step(&mut self, time: f64) -> Option<f32> {
+        let seconds = self.last.map(|last| {
+            let seconds = (time - last) as f32;
+            if seconds.is_finite() { seconds.clamp(0.0, MAX_STEP) } else { 0.0 }
+        });
+        self.prepared = time.is_finite().then_some(time);
+        seconds
+    }
+}
+
 /// The shader's own numbers, which the shader tests hold it to.
 #[cfg(test)]
 pub(crate) mod grid {
@@ -115,11 +146,11 @@ pub(crate) struct AdaptationUniforms {
     /// x: the authored exposure in EV; y: its multiplier as post's constants hold it; z: the seconds this frame steps;
     /// w: the frame's [`Mode`].
     pub exposure: [f32; 4],
-    /// x: the band; y: the closing rate; z: the opening rate; w: the lens flare's threshold at the authored exposure.
+    /// x: the band; y: the closing rate; z: the opening rate.
     pub rates: [f32; 4],
     /// x: the key; y: the dead band.
     pub key: [f32; 4],
-    /// x: the word of post's constants holding the exposure multiplier; y: the flare threshold's.
+    /// x: the word of post's constants holding the exposure multiplier.
     pub words: [u32; 4],
 }
 
@@ -259,12 +290,8 @@ pub(crate) struct EyeAdaptation {
     readbacks: Vec<Readback>,
     /// The readback this frame copies into, if one was free.
     current: Option<usize>,
-    /// The presentation clock at the last frame that ran; `None` before the first, which starts at the authored
-    /// exposure.
-    last_time: Option<f64>,
-    /// The clock at the frame prepared last, taken as [`Self::last_time`] once that frame ran: a frame lost before
-    /// it ran steps the eye no time, so the next steps from the last that ran, as the state on the GPU does.
-    prepared_time: Option<f64>,
+    /// The presentation clock: before the first frame that ran, the eye starts at the authored exposure.
+    clock: StepClock,
     frames: u64,
     latest: AdaptationStats,
 }
@@ -360,8 +387,7 @@ impl EyeAdaptation {
             scene_group: CachedBindGroup::default(),
             readbacks,
             current: None,
-            last_time: None,
-            prepared_time: None,
+            clock: StepClock::default(),
             frames: 0,
             latest: AdaptationStats::default(),
         }
@@ -379,10 +405,7 @@ impl EyeAdaptation {
     /// At the start of a prepared frame: whether the frame before ran (`ran`), so a readback it copied into is
     /// mapped, now that it was submitted, and its clock is the one the next frame steps from.
     pub(crate) fn settle(&mut self, ran: bool) {
-        let prepared = self.prepared_time.take();
-        if ran && prepared.is_some() {
-            self.last_time = prepared;
-        }
+        self.clock.settle(ran);
         for readback in &self.readbacks {
             if readback.state.load(Ordering::Acquire) != COPIED {
                 continue;
@@ -401,15 +424,15 @@ impl EyeAdaptation {
     }
 
     /// Takes the frame: reads every mapped readback, keeping the newest, takes a free one for this frame, and writes
-    /// the pass's constants: the authored exposure `exposure` (EV) and its `multiplier` and the flare's
-    /// `flare_threshold` as post's constants hold them, stepping by the presentation clock `time` (seconds), or
-    /// settling at once at what the frame wants if `settle` (a cut, a still preview).
+    /// the pass's constants: the authored exposure `exposure` (EV) and its `multiplier` as post's constants hold
+    /// it, at `word` of them, stepping by the presentation clock `time` (seconds), or settling at once at what the
+    /// frame wants if `settle` (a cut, a still preview).
     pub(crate) fn prepare(
         &mut self,
         queue: &wgpu::Queue,
-        (exposure, multiplier, flare_threshold): (f32, f32, f32),
+        (exposure, multiplier): (f32, f32),
         (time, settle): (f64, bool),
-        words: [u32; 2],
+        word: u32,
     ) {
         for readback in &mut self.readbacks {
             if readback.state.load(Ordering::Acquire) != MAPPED {
@@ -440,21 +463,17 @@ impl EyeAdaptation {
         if let Some(index) = self.current {
             self.readbacks[index].frame = self.frames;
         }
-        let mode = match (settle, self.last_time) {
+        let seconds = self.clock.step(time);
+        let mode = match (settle, seconds) {
             (true, _) => Mode::Settle,
             (false, None) => Mode::Start,
             (false, Some(_)) => Mode::Step,
         };
-        let seconds = self.last_time.map_or(0.0, |last| {
-            let seconds = (time - last) as f32;
-            if seconds.is_finite() { seconds.clamp(0.0, MAX_STEP) } else { 0.0 }
-        });
-        self.prepared_time = time.is_finite().then_some(time);
         let uniforms = AdaptationUniforms {
-            exposure: [exposure, multiplier, seconds, mode.word()],
-            rates: [BAND, CLOSING_RATE, OPENING_RATE, flare_threshold],
+            exposure: [exposure, multiplier, seconds.unwrap_or(0.0), mode.word()],
+            rates: [BAND, CLOSING_RATE, OPENING_RATE, 0.0],
             key: [KEY, DEAD_BAND, 0.0, 0.0],
-            words: [words[0], words[1], 0, 0],
+            words: [word, 0, 0, 0],
         };
         queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&uniforms));
     }

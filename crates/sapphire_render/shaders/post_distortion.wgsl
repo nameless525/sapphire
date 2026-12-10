@@ -86,13 +86,11 @@ fn fs_post_distorted(in: FullscreenVaryings) -> @location(0) vec4<f32> {
 
 // `composited`, with the bloom and the diffusion glow read at `bent`, where the scene was: the rest stays on
 // `in`'s place.
-fn composited_bent(scene: vec3<f32>, in: CompositeVaryings, bent: vec2<f32>, size: vec2<f32>) -> vec3<f32> {
+fn composited_bent(scene: vec3<f32>, in: FullscreenVaryings, bent: vec2<f32>, size: vec2<f32>) -> vec3<f32> {
     var color = scene;
     color += textureSampleLevel(texture1, linear_clamp, bent, 0.0).rgb * post.composite.y;
     if POST_LAYERS {
-        if in.flare > 0.0 {
-            color += lens_flare(in.uv, in.flare);
-        }
+        color += lens_flares(in.uv);
         color *= tinted_vignette(in.uv, size);
     } else {
         color *= vignette(in.uv, size);
@@ -121,7 +119,7 @@ fn bent_plain_scene(position: vec2<f32>, uv: vec2<f32>, bend: Bend) -> vec3<f32>
 // the colour effects at the glitched place, and the CRT on the screen. The held swing compares with the bent
 // frame without the screen effects.
 @fragment
-fn fs_composite_distorted(in: CompositeVaryings) -> @location(0) vec4<f32> {
+fn fs_composite_distorted(in: FullscreenVaryings) -> @location(0) vec4<f32> {
     let size = vec2<f32>(textureDimensions(texture0));
     var at = in;
     var split = 0.0;

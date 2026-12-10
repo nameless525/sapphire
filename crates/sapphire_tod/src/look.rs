@@ -734,6 +734,7 @@ impl Mix for LensFlare {
         Self {
             intensity: lerp(self.intensity, other.intensity, t),
             color: mix_color(self.color, other.color, t),
+            moon: lerp(self.moon, other.moon, t),
         }
     }
 }

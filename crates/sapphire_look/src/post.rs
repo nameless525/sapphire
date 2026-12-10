@@ -444,19 +444,22 @@ pub enum GradientBlend {
 /// A lens flare from the sun (M1 P2; look pillar 5): a halo, a streak and ghosts along the axis
 /// from the sun through the middle of the frame, as anime photography adds them, big and
 /// colorful. They fade with how much of the sun's disc is visible, measured on the frame itself
-/// (the post module's docs, "Lens flares"), so clouds and characters in front of the sun put it
-/// out. The flare's elements are the renderer's default lens.
+/// (the post module's docs, "Lens flares") and eased over frames (M6 V10b), so clouds and characters
+/// in front of the sun put it out without a pop. The moon throws one of its own by the same path, at
+/// its own intensity (M6 V10b). The flare's elements are the renderer's default lens.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LensFlare {
     /// Its brightness, as light added to the scene before the tone curve: 0 turns it off.
     pub intensity: f32,
-    /// Linear RGB tinting every element.
+    /// Linear RGB tinting every element, the moon's flare's too.
     pub color: Vec3,
+    /// The moon's flare's brightness, as `intensity` is the sun's: 0 (the default) draws none.
+    pub moon: f32,
 }
 
 impl LensFlare {
     /// No flare.
-    pub const NONE: Self = Self { intensity: 0.0, color: Vec3::ONE };
+    pub const NONE: Self = Self { intensity: 0.0, color: Vec3::ONE, moon: 0.0 };
 }
 
 /// The longest light shafts reach ([`LightShafts::length`]), in frame heights: past it the renderer's taps would

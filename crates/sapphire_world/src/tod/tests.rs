@@ -807,7 +807,7 @@ fn post_layers(time: f32) -> TodKey {
                 end: 0.9,
             },
         ]),
-        lens_flare: Some(LensFlareKey { intensity: 1.2, color: [1.0, 0.6, 0.4] }),
+        lens_flare: Some(LensFlareKey { intensity: 1.2, color: [1.0, 0.6, 0.4], moon: 0.3 }),
         ..key(time)
     }
 }

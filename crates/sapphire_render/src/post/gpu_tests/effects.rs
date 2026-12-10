@@ -471,12 +471,13 @@ fn effect_variants_are_built_when_prewarmed_or_on_first_use_and_draw_alike() {
     let mut first_use = scene(PostVariants::COMPOSITING);
     first_use.render(composited());
     let stats = first_use.renderer.stats().post;
-    assert_eq!((stats.pipelines, stats.first_use_builds), (8, 0));
+    // With the lens flares' step (M6 V10b).
+    assert_eq!((stats.pipelines, stats.first_use_builds), (9, 0));
     let before = render_pipelines(&first_use);
     // A blur and an inversion over the layers: one variant, built by the frame.
     let drawn = first_use.render(PostParams { effects: impact, ..composited() });
     let stats = first_use.renderer.stats().post;
-    assert_eq!((stats.pipelines, stats.first_use_builds), (9, 1));
+    assert_eq!((stats.pipelines, stats.first_use_builds), (10, 1));
     assert_eq!(render_pipelines(&first_use) - before, 1, "the stats count what was built");
     assert_eq!(first_use.render(PostParams { effects: impact, ..composited() }), drawn);
     assert_eq!(first_use.renderer.stats().post.first_use_builds, 1, "once");
@@ -490,7 +491,7 @@ fn effect_variants_are_built_when_prewarmed_or_on_first_use_and_draw_alike() {
     assert_eq!(prewarmed.renderer.prewarm_post(PostVariants::SCREEN_EFFECTS), 0, "built once");
     assert_eq!(prewarmed.render(PostParams { effects: impact, ..composited() }), drawn);
     let stats = prewarmed.renderer.stats().post;
-    assert_eq!((stats.pipelines, stats.first_use_builds), (16, 0));
+    assert_eq!((stats.pipelines, stats.first_use_builds), (17, 0));
     // The lens effects alone over plain post add their variant and nothing else.
     let lens = PostVariants { lens_effects: true, ..PostVariants::NONE };
     assert_eq!(plain.renderer.prewarm_post(lens), 1);

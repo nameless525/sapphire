@@ -19,10 +19,10 @@ const MIN_RAMP: f32 = 1e-4;
 /// the disc's own brightness: the disc's edge is soft, and the sky and the glow under it add.
 pub(crate) const FLARE_VISIBLE_SHARE: f32 = 0.5;
 
-/// What the frame shows of the sun's disc, for the lens flare: where it is on screen and how
-/// bright a fully visible disc is, from the main view and the sky's disc ([`SunDisc`]).
+/// What the frame shows of the sun's or the moon's disc, for its lens flare: where it is on screen and
+/// how bright a fully visible disc is, from the main view and the sky's disc ([`BodyDisc`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct SunOnScreen {
+pub(crate) struct DiscOnScreen {
     /// The disc's center in texture coordinates (0, 0 the top left).
     pub uv: Vec2,
     /// The disc's radius in frame heights.
@@ -31,10 +31,10 @@ pub(crate) struct SunOnScreen {
     pub luminance: f32,
 }
 
-/// The sun's disc as the sky draws it this frame.
+/// The sun's or the moon's disc as the sky draws it this frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct SunDisc {
-    /// Unit vector toward the sun.
+pub(crate) struct BodyDisc {
+    /// Unit vector toward the body.
     pub toward: Vec3,
     /// The disc's angular radius in radians; 0 for a disc the sky doesn't draw.
     pub angular_radius: f32,
@@ -42,12 +42,16 @@ pub(crate) struct SunDisc {
     pub radiance: Vec3,
 }
 
-impl SunOnScreen {
-    /// Where `disc` lands in `camera`'s unjittered view, if the sky draws it and it is in front
-    /// of the camera (it may still be off screen: the flare's visibility test finds that out).
-    pub(crate) fn new(camera: &CameraData, disc: SunDisc) -> Option<Self> {
+impl DiscOnScreen {
+    /// Where `disc` lands in `camera`'s unjittered view, if the sky draws it, some of it stands above
+    /// the horizon (the sky cuts it there, M6 V10b) and it is in front of the camera (it may still be off
+    /// screen: the flare's step finds that out).
+    pub(crate) fn new(camera: &CameraData, disc: BodyDisc) -> Option<Self> {
         let luminance = Vec3::new(0.2126, 0.7152, 0.0722).dot(disc.radiance);
         if !(disc.angular_radius > 0.0 && luminance > 0.0 && luminance.is_finite()) {
+            return None;
+        }
+        if disc.toward.y <= -disc.angular_radius.sin() {
             return None;
         }
         // A direction is a point at infinity: w = 0.
@@ -422,6 +426,8 @@ pub(crate) struct Layers {
     pub diffusion: [f32; 4],
     pub diffusion_threshold: [f32; 4],
     pub flare: [f32; 4],
+    /// The moon's flare (M6 V10b): rgb its color × the moon's intensity.
+    pub moon_flare: [f32; 4],
     pub gradient_count: u32,
     pub gradients: [GpuGradient; MAX_GRADIENT_LAYERS],
     pub flare_elements: [GpuFlareElement; FLARE_ELEMENTS],
@@ -475,11 +481,13 @@ impl Layers {
         let Diffusion { intensity, threshold, color } = params.diffusion;
         let diffusion_intensity = finite(intensity, 0.0).clamp(0.0, 64.0);
         let diffusion_threshold = finite(threshold, 0.0).clamp(0.0, 64.0);
-        let LensFlare { intensity: flare_intensity, color: flare_color } = params.lens_flare;
+        let LensFlare { intensity: flare_intensity, color: flare_color, moon } = params.lens_flare;
         // Packing is the finite conversion boundary: authored HDR colors remain unrestricted,
         // but an unrepresentable color × intensity saturates rather than uploading infinity.
-        let flare = (finite_color(flare_color) * finite(flare_intensity, 0.0).clamp(0.0, 64.0))
-            .min(Vec3::splat(f32::MAX));
+        let flare_light = |intensity: f32| {
+            (finite_color(flare_color) * finite(intensity, 0.0).clamp(0.0, 64.0)).min(Vec3::splat(f32::MAX))
+        };
+        let (flare, moon_flare) = (flare_light(flare_intensity), flare_light(moon));
         let strength = finite(params.filter_strength, 1.0).clamp(0.0, 1.0);
         let mut gradients = [GpuGradient::default(); MAX_GRADIENT_LAYERS];
         let mut gradient_count = 0;
@@ -505,12 +513,17 @@ impl Layers {
                 0.0,
             ],
             flare: flare.extend(0.0).to_array(),
+            moon_flare: moon_flare.extend(0.0).to_array(),
             gradient_count: gradient_count as u32,
             gradients,
             flare_elements: DEFAULT_LENS.map(|element| GpuFlareElement::new(&element)),
             sharpening,
             variant: Variant {
-                layers: tinted || diffusion_on || gradient_count > 0 || flare != Vec3::ZERO,
+                layers: tinted
+                    || diffusion_on
+                    || gradient_count > 0
+                    || flare != Vec3::ZERO
+                    || moon_flare != Vec3::ZERO,
                 sharpen: sharpening > 0.0,
                 characters: character.is_some(),
                 // The effects' own packing decides (`post::effects`).
@@ -525,9 +538,14 @@ impl Layers {
         self.diffusion[3] > 0.0
     }
 
-    /// Whether the lens flare draws, wherever the sun is.
+    /// Whether the sun's lens flare draws, wherever the sun is.
     pub(crate) fn lens_flare(&self) -> bool {
         self.flare[..3] != [0.0; 3]
+    }
+
+    /// Whether the moon's draws (M6 V10b), wherever the moon is.
+    pub(crate) fn moon_flare(&self) -> bool {
+        self.moon_flare[..3] != [0.0; 3]
     }
 }
 
@@ -634,12 +652,13 @@ mod tests {
     #[test]
     fn finite_derived_layer_values_are_representable_when_packed() {
         let params = PostParams {
-            lens_flare: LensFlare { color: Vec3::splat(f32::MAX), intensity: 64.0 },
+            lens_flare: LensFlare { color: Vec3::splat(f32::MAX), intensity: 64.0, moon: f32::INFINITY },
             ..PostParams::default()
         };
         let layers = Layers::new(&params, 1.0);
-        assert!(layers.flare.iter().all(|x| x.is_finite()));
+        assert!(layers.flare.iter().chain(&layers.moon_flare).all(|x| x.is_finite()));
         assert_eq!(layers.flare[0], f32::MAX);
+        assert_eq!(layers.moon_flare[0], 0.0, "an intensity that isn't finite is none");
         for at in [f32::MAX, -f32::MAX, 1e20] {
             let layer = GradientLayer { start: at, end: at, opacity: 1.0, ..GradientLayer::NONE };
             let packed = GpuGradient::new(&layer, 1.0, 1.0).expect("visible layer");
@@ -670,10 +689,16 @@ mod tests {
         // A diffusion without color, or a flare without intensity, draws nothing.
         let dark = PostParams {
             diffusion: Diffusion { intensity: 3.0, threshold: 0.0, color: Vec3::ZERO },
-            lens_flare: LensFlare { intensity: 0.0, color: Vec3::ONE },
+            lens_flare: LensFlare { intensity: 0.0, color: Vec3::ONE, moon: 0.0 },
             ..PostParams::default()
         };
         assert_eq!(Layers::new(&dark, 1.0).variant, Variant::default());
+        // The moon's flare alone draws through the layers.
+        let moonlit =
+            PostParams { lens_flare: LensFlare { moon: 0.2, ..LensFlare::NONE }, ..PostParams::default() };
+        let layers = Layers::new(&moonlit, 1.0);
+        assert!(layers.moon_flare() && !layers.lens_flare());
+        assert_eq!(layers.variant, Variant { layers: true, ..Variant::default() });
     }
 
     #[test]
@@ -761,17 +786,22 @@ mod tests {
     fn the_sun_lands_where_the_camera_sees_it() {
         let camera = CameraData::look_at(Vec3::ZERO, Vec3::NEG_Z, Vec3::Y, 1.0, 2.0, 0.1);
         let disc =
-            SunDisc { toward: Vec3::NEG_Z, angular_radius: 0.01, radiance: Vec3::new(40.0, 38.0, 35.0) };
-        let sun = SunOnScreen::new(&camera, disc).expect("in front");
+            BodyDisc { toward: Vec3::NEG_Z, angular_radius: 0.01, radiance: Vec3::new(40.0, 38.0, 35.0) };
+        let sun = DiscOnScreen::new(&camera, disc).expect("in front");
         assert!(sun.uv.abs_diff_eq(Vec2::splat(0.5), 1e-6), "{sun:?}");
         // 0.01 rad at a vertical field of view of 1 rad.
         assert!((sun.radius - 0.01_f32.tan() / (0.5_f32.tan() * 2.0)).abs() < 1e-6);
         assert!((aspect(&camera.proj) - 2.0).abs() < 1e-5);
-        let up = SunOnScreen::new(&camera, SunDisc { toward: Vec3::new(0.0, 0.2, -1.0).normalize(), ..disc })
-            .expect("in front");
+        let up =
+            DiscOnScreen::new(&camera, BodyDisc { toward: Vec3::new(0.0, 0.2, -1.0).normalize(), ..disc })
+                .expect("in front");
         assert!(up.uv.y < 0.5 && (up.uv.x - 0.5).abs() < 1e-6, "above the middle: {up:?}");
-        assert_eq!(SunOnScreen::new(&camera, SunDisc { toward: Vec3::Z, ..disc }), None, "behind");
-        assert_eq!(SunOnScreen::new(&camera, SunDisc { angular_radius: 0.0, ..disc }), None, "no disc");
-        assert_eq!(SunOnScreen::new(&camera, SunDisc { radiance: Vec3::ZERO, ..disc }), None, "dark");
+        assert_eq!(DiscOnScreen::new(&camera, BodyDisc { toward: Vec3::Z, ..disc }), None, "behind");
+        assert_eq!(DiscOnScreen::new(&camera, BodyDisc { angular_radius: 0.0, ..disc }), None, "no disc");
+        assert_eq!(DiscOnScreen::new(&camera, BodyDisc { radiance: Vec3::ZERO, ..disc }), None, "dark");
+        // A disc wholly under the horizon throws none (M6 V10b); one partly under it still does.
+        let low = |y: f32| BodyDisc { toward: Vec3::new(0.0, y, -1.0).normalize(), ..disc };
+        assert_eq!(DiscOnScreen::new(&camera, low(-0.02)), None, "under the horizon");
+        assert!(DiscOnScreen::new(&camera, low(-0.005)).is_some(), "half under it");
     }
 }

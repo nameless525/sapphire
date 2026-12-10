@@ -60,9 +60,10 @@ struct PostUniforms {
     // its resolve); w: sharpening, the RCAS lobe's scale (0: none).
     frame: vec4<f32>,
     // xy: the sun's disc's center in texture coordinates; z: its radius in frame heights (0: no
-    // flare); w: the exposed luminance at which a disc pixel counts as fully visible.
+    // flare); w: the luminance, before exposure, at which a disc pixel counts as fully visible.
     flare_sun: vec4<f32>,
-    // rgb: the lens flare's color × intensity, linear.
+    // rgb: the lens flare's color × intensity, linear; w: the sun's visibility, eased over frames, which the
+    // flare's step writes (M6 V10b, `cs_lens_flare`; 0: none).
     flare: vec4<f32>,
     // x: gradient layers in use.
     counts: vec4<u32>,
@@ -78,6 +79,10 @@ struct PostUniforms {
     focus_blur: vec4<f32>,
     // A cut-in's backdrop (M5 L10), appended: only an inset's resolve reads it.
     cutin: InsetCutIn,
+    // The moon's flare (M6 V10b), appended. As `flare_sun`, for the moon's disc.
+    flare_moon: vec4<f32>,
+    // As `flare`, for the moon: rgb its color × the moon's intensity; w its eased visibility.
+    flare_moon_light: vec4<f32>,
 }
 
 // Mirrors `post::GpuCutIn`.
@@ -632,55 +637,6 @@ fn fs_inset(in: FullscreenVaryings) -> @location(0) vec4<f32> {
     return vec4<f32>(srgb_to_linear(display), 1.0);
 }
 
-struct CompositeVaryings {
-    @builtin(position) position: vec4<f32>,
-    @location(0) uv: vec2<f32>,
-    // How much of the sun's disc the frame shows, 0 to 1: the lens flare's brightness, measured
-    // once a frame.
-    @location(1) @interpolate(flat) flare: f32,
-}
-
-// How visible a point of the sun's disc is: the frame's exposed brightness there over what a
-// fully visible disc shows, 0 off screen.
-fn disc_tap(uv: vec2<f32>) -> f32 {
-    if any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0)) {
-        return 0.0;
-    }
-    let light = dot(textureSampleLevel(texture0, linear_clamp, uv, 0.0).rgb, LUMA) * post.composite.x;
-    return saturate(light / post.flare_sun.w);
-}
-
-// How much of the sun's disc the frame shows: five taps within half its radius, so whatever
-// stands in front of the sun (a character, the world, a cloud) dims the flare by how much of the
-// disc it covers, and a sun off screen shows none.
-fn flare_visibility() -> f32 {
-    let sun = post.flare_sun;
-    if sun.z <= 0.0 || sun.w <= 0.0 {
-        return 0.0;
-    }
-    let reach = vec2<f32>(sun.z * 0.5 / post.frame.x, sun.z * 0.5);
-    let taps = disc_tap(sun.xy) + disc_tap(sun.xy + vec2<f32>(reach.x, 0.0))
-        + disc_tap(sun.xy - vec2<f32>(reach.x, 0.0)) + disc_tap(sun.xy + vec2<f32>(0.0, reach.y))
-        + disc_tap(sun.xy - vec2<f32>(0.0, reach.y));
-    return taps / 5.0;
-}
-
-// The compositing variants' vertex shader: the fullscreen triangle, and the flare's visibility,
-// measured once for the frame rather than per pixel.
-@vertex
-fn vs_composite(@builtin(vertex_index) index: u32) -> CompositeVaryings {
-    // The fullscreen triangle, as `vs_fullscreen` draws it.
-    let corner = vec2<f32>(f32((index << 1u) & 2u), f32(index & 2u));
-    var out: CompositeVaryings;
-    out.position = vec4<f32>(corner * 2.0 - 1.0, 0.0, 1.0);
-    out.uv = vec2<f32>(corner.x, 1.0 - corner.y);
-    out.flare = 0.0;
-    if POST_LAYERS {
-        out.flare = flare_visibility();
-    }
-    return out;
-}
-
 // The scene `offset` output pixels from the pixel, before exposure, clamped to the frame: a
 // neighbor for sharpening.
 fn scene_tap(position: vec2<f32>, uv: vec2<f32>, offset: vec2<f32>) -> vec3<f32> {
@@ -773,22 +729,35 @@ fn flare_element(element: FlareElement, uv: vec2<f32>, sun: vec2<f32>, axis: vec
     return element.color.rgb * amount;
 }
 
-// The lens flare's light at `uv`: the default lens's elements along the axis from the sun
-// through the middle of the frame, by the sun's `visibility`. Unrolled, as the gradient layers
-// are: under wgpu's bound on every loop, which kept Metal from unrolling it (`shaders::module`),
-// the loop cost about three times the unrolled calls (an M5 at 1080p).
-fn lens_flare(uv: vec2<f32>, visibility: f32) -> vec3<f32> {
-    let sun = post.flare_sun.xy;
-    let axis = (vec2<f32>(0.5) - sun) * 2.0;
-    let light = flare_element(post.flare_elements[0], uv, sun, axis)
-        + flare_element(post.flare_elements[1], uv, sun, axis)
-        + flare_element(post.flare_elements[2], uv, sun, axis)
-        + flare_element(post.flare_elements[3], uv, sun, axis)
-        + flare_element(post.flare_elements[4], uv, sun, axis)
-        + flare_element(post.flare_elements[5], uv, sun, axis)
-        + flare_element(post.flare_elements[6], uv, sun, axis)
-        + flare_element(post.flare_elements[7], uv, sun, axis);
-    return light * post.flare.rgb * visibility;
+// One lens flare's light at `uv`: the default lens's elements along the axis from its body at `source` (texture
+// coordinates) through the middle of the frame, times `light` (the flare's color and intensity by the body's
+// eased visibility). Unrolled, as the gradient layers are: under wgpu's bound on every loop, which kept Metal from
+// unrolling it (`shaders::module`), the loop cost about three times the unrolled calls (an M5 at 1080p).
+fn lens_flare(uv: vec2<f32>, source: vec2<f32>, light: vec3<f32>) -> vec3<f32> {
+    let axis = (vec2<f32>(0.5) - source) * 2.0;
+    let elements = flare_element(post.flare_elements[0], uv, source, axis)
+        + flare_element(post.flare_elements[1], uv, source, axis)
+        + flare_element(post.flare_elements[2], uv, source, axis)
+        + flare_element(post.flare_elements[3], uv, source, axis)
+        + flare_element(post.flare_elements[4], uv, source, axis)
+        + flare_element(post.flare_elements[5], uv, source, axis)
+        + flare_element(post.flare_elements[6], uv, source, axis)
+        + flare_element(post.flare_elements[7], uv, source, axis);
+    return elements * light;
+}
+
+// The lens flares' light at `uv` (M6 V10b): the sun's and the moon's, each by the visibility the flare's step
+// (`cs_lens_flare`, post_adaptation.wgsl) eased into post's constants this frame, and none where that is 0. Flat
+// across the frame: branches every pixel takes alike.
+fn lens_flares(uv: vec2<f32>) -> vec3<f32> {
+    var light = vec3<f32>(0.0);
+    if post.flare.w > 0.0 {
+        light += lens_flare(uv, post.flare_sun.xy, post.flare.rgb * post.flare.w);
+    }
+    if post.flare_moon_light.w > 0.0 {
+        light += lens_flare(uv, post.flare_moon.xy, post.flare_moon_light.rgb * post.flare_moon_light.w);
+    }
+    return light;
 }
 
 // The diffusion glow at `uv`, sRGB-encoded: the bloom chain's widest smooth level through its
@@ -1163,14 +1132,11 @@ fn crt(display: vec3<f32>, position: vec2<f32>, uv: vec2<f32>) -> vec3<f32> {
 // The display values the fused pass composites from `scene`, the exposed scene at the pixel: the
 // bloom and the lens flare added to the light and the vignette over it before the grade, then the
 // diffusion glow screened and the gradient layers blended over the display values.
-fn composited(scene: vec3<f32>, in: CompositeVaryings, size: vec2<f32>) -> vec3<f32> {
+fn composited(scene: vec3<f32>, in: FullscreenVaryings, size: vec2<f32>) -> vec3<f32> {
     var color = scene;
     color += textureSampleLevel(texture1, linear_clamp, in.uv, 0.0).rgb * post.composite.y;
     if POST_LAYERS {
-        // Flat across the frame: a branch every pixel takes alike.
-        if in.flare > 0.0 {
-            color += lens_flare(in.uv, in.flare);
-        }
+        color += lens_flares(in.uv);
         color *= tinted_vignette(in.uv, size);
     } else {
         color *= vignette(in.uv, size);
@@ -1210,7 +1176,7 @@ fn held_swing(light: vec3<f32>, plain: vec3<f32>, swing: f32) -> vec3<f32> {
 // `composited`, and the color effects over it. With the player's flashes reduced (M4 A3), the
 // screen effects are held to their swing against the frame without them, drawn again.
 @fragment
-fn fs_composite(in: CompositeVaryings) -> @location(0) vec4<f32> {
+fn fs_composite(in: FullscreenVaryings) -> @location(0) vec4<f32> {
     let size = vec2<f32>(textureDimensions(texture0));
     // Where the frame is read: the pixel, or with the glitch (M5 L9) its band's shift away, by whole output
     // pixels, the composite and the color effects with it. The CRT stays on the screen.

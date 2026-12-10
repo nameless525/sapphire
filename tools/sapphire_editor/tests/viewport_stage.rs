@@ -457,7 +457,8 @@ fn opening_and_resizing_build_nothing() {
 }
 
 /// A drag and a scroll over the pane aim a camera from outside the game. The stage draws what a capture does from
-/// the same view, and with nothing changing it stops drawing.
+/// the same view, its frames settling the lens flares on a clock no run moves (M6 V10b), and with nothing changing
+/// it stops drawing.
 #[test]
 #[ignore = "needs a GPU and a cook"]
 fn a_camera_from_outside_aims_it() {
@@ -481,6 +482,10 @@ fn a_camera_from_outside_aims_it() {
     let aimed: OutsideView = stage.show.outside.expect("a drag takes the view over");
     let eye = stage.scene.camera().eye();
     assert!(eye.distance(aimed.eye()) < 1e-4, "{eye} against {:?}", aimed.eye());
+    assert!(
+        stage.renderer.stats().post.settled,
+        "with no run playing, a dragged view's frames settle the flares"
+    );
     assert_eq!(view.frames(), drawn + u64::from(SETTLING_FRAMES), "one change, one settling");
 
     let after = painter.paint(&gpu, &harness);
@@ -3212,6 +3217,9 @@ fn stage_against(
     // The world's effects play at the tier's row, as stood and as the tier picker changes it (M6 N10).
     assert_eq!(stage.scene.world_effects_mut().budget(), world_budget(tier), "{name}");
     assert_eq!(builds_on_frames(stage), (0, 0, 0), "{name}: {}", stage.renderer.first_use_report());
+    // A still preview settles eye adaptation and the lens flares on each frame it draws, on every tier, with eye
+    // adaptation's preview or without (M6 V10b).
+    assert!(stage.renderer.stats().post.settled, "{name}: its last frame didn't settle");
     assert_eq!(harness.state_mut().viewport().note(), None, "{name}");
     let shell = painter.paint(gpu, harness);
     let rect = harness.state_mut().viewport().rect().expect("shown");

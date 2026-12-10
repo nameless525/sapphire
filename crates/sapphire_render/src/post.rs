@@ -79,14 +79,18 @@
 //!   ring and a streak on the sun, colored ghosts and a ring along the axis through the middle
 //!   of the frame), added to the scene's light before the vignette and the tone curve, so they
 //!   are graded with the frame; a pixel outside a box around an element skips it.
-//!   **Occlusion is measured on the frame itself,** on every tier:
-//!   the fused pass's vertex shader samples five points inside the sun's disc in the post input
-//!   and divides their brightness by half the disc's own (`layers::FLARE_VISIBLE_SHARE`), so
-//!   characters, the world and clouds in front of the sun dim the flare by how much of the disc
-//!   they cover, and a sun off screen draws none. Mobile has no depth to read (its MSAA depth
+//!   **Occlusion is measured on the frame itself,** on every tier: the flares' step (M6 V10b, the
+//!   `flare` module) samples five points inside the sun's disc in the post input and divides their
+//!   brightness by half the disc's own (`layers::FLARE_VISIBLE_SHARE`), so characters, the world
+//!   and clouds in front of the sun dim the flare by how much of the disc they cover, and a sun off
+//!   screen draws none; that visibility is eased over 0.15 s on the presentation clock, on the GPU,
+//!   and the fused pass reads it from its constants. Mobile has no depth to read (its MSAA depth
 //!   stays in tile memory and the scene prepass doesn't run), and depth would miss the clouds,
 //!   which draw at the far plane. The sun's place on screen comes from the main view and the
-//!   sky's disc (`SunOnScreen`), on the CPU.
+//!   sky's disc (`DiscOnScreen`), on the CPU; a disc wholly under the horizon, which the sky
+//!   cuts, throws none. **The moon's flare** (M6 V10b) is the same lens along the axis from the
+//!   moon, at the key's [`LensFlare::moon`] intensity in the flare's color, by the same step: so a
+//!   face map's dark seas and a crescent's unlit side read as covered.
 //! - **The vignette's tint** ([`Vignette::color`]): the corners multiply toward a color rather
 //!   than black.
 //! - **Sharpening** ([`PostParams::sharpening`], the player's): RCAS (FSR 1's robust
@@ -283,8 +287,8 @@
 //!   clip box must then accept the grain rather than reject it. Device measurements (X1, M2)
 //!   decide the phones' taps.
 //! - **Lens assets:** per-camera or per-zone flare elements and textures, in place of the
-//!   default lens; a moon flare and the flare's visibility smoothed over frames (M6 V10b), and
-//!   light leaks from the screen's edges keyed to the sun.
+//!   default lens (the moon's flare draws the sun's lens), and light leaks from the screen's
+//!   edges keyed to the sun.
 //! - **Gradient layers per zone and depth range:** zones override them as any time-of-day
 //!   group; a layer applied only beyond a distance needs depth on every tier first.
 //! - **Mobile-Low:** the chain starts at ½ of the scene, and the tier's render scale (M1 R6)
@@ -314,6 +318,7 @@
 
 mod adaptation;
 mod effects;
+mod flare;
 pub(crate) mod focus;
 mod glare;
 pub(crate) mod layers;
@@ -354,14 +359,21 @@ pub use adaptation::{
 };
 pub(crate) use effects::{COLOR_EFFECTS_CONSTANT, GpuEffects, LENS_EFFECTS_CONSTANT, RADIAL_TAPS_CONSTANT};
 pub use effects::{DrawnEffects, MAX_RADIAL_BLUR_TAPS, PostEffectSettings};
+use flare::FlareStep;
+pub use flare::{
+    EASE_LEFT as FLARE_EASE_LEFT, EASE_SECONDS as FLARE_EASE_SECONDS, PASS as FLARE_PASS,
+    eased as flare_eased, share as flare_share,
+};
+#[cfg(test)]
+pub(crate) use flare::{FlareState, FlareUniforms};
 use focus::FocusPass;
 pub use focus::{BACKDROP_PASS as FOCUS_BACKDROP_PASS, DepthOfFieldSettings, PASSES as FOCUS_PASSES};
 pub use glare::{
     GAIN as GLARE_GAIN, GlareSettings, SURROUND as GLARE_SURROUND, TAPS as GLARE_TAPS,
     THRESHOLD as GLARE_THRESHOLD,
 };
+pub(crate) use layers::{BodyDisc, DiscOnScreen};
 use layers::{FLARE_ELEMENTS, FLARE_VISIBLE_SHARE, GpuFlareElement, GpuGradient, Layers, Variant};
-pub(crate) use layers::{SunDisc, SunOnScreen};
 use lut::{LUT_SIZE, LUT_TEXELS, Lut, LutKey, LutSlots};
 pub use sapphire_look::post::{
     BloomParams, CharacterBloom, ChromaticAberration, ColorGrade, Crt, Desaturation, Diffusion, Duotone,
@@ -456,10 +468,11 @@ pub(crate) struct PostUniforms {
     /// none).
     pub frame: [f32; 4],
     /// xy: the sun's disc's center in texture coordinates; z: its radius in frame heights (0:
-    /// no flare this frame); w: the exposed luminance at which a disc pixel counts as fully
-    /// visible.
+    /// no flare this frame); w: the luminance, before exposure, at which a disc pixel counts as
+    /// fully visible.
     pub flare_sun: [f32; 4],
-    /// rgb: the lens flare's color × intensity, linear.
+    /// rgb: the lens flare's color × intensity, linear; w: the sun's eased visibility, which the flares' step
+    /// writes on the GPU (M6 V10b; 0 from the CPU).
     pub flare: [f32; 4],
     /// x: gradient layers in use.
     pub counts: [u32; 4],
@@ -475,6 +488,10 @@ pub(crate) struct PostUniforms {
     /// A cut-in's backdrop (M5 L10), which only an inset's resolve reads: zeros for the frame's and a
     /// showcase's.
     pub cutin: GpuCutIn,
+    /// The moon's flare (M6 V10b), appended: its disc, as `flare_sun`.
+    pub flare_moon: [f32; 4],
+    /// rgb: its color × the moon's intensity, linear; w: its eased visibility, as `flare`'s.
+    pub flare_moon_light: [f32; 4],
 }
 
 /// A cut-in's backdrop as its resolve reads it (M5 L10, WGSL `InsetCutIn`): a gradient over what no character
@@ -524,16 +541,26 @@ impl PostUniforms {
             focus: [0.0; 4],
             focus_blur: [0.0; 4],
             cutin: GpuCutIn::default(),
+            flare_moon: [0.0; 4],
+            flare_moon_light: layers.moon_flare,
         }
     }
 }
 
-/// The words of [`PostUniforms`] eye adaptation writes (M6 V4): the exposure multiplier, `composite`'s x, and the
-/// lens flare's threshold, `flare_sun`'s w.
-const ADAPTED_WORDS: [u32; 2] = [
-    (std::mem::offset_of!(PostUniforms, composite) / 4) as u32,
-    (std::mem::offset_of!(PostUniforms, flare_sun) / 4 + 3) as u32,
-];
+/// The word of [`PostUniforms`] eye adaptation writes (M6 V4): the exposure multiplier, `composite`'s x.
+const ADAPTED_WORD: u32 = (std::mem::offset_of!(PostUniforms, composite) / 4) as u32;
+
+/// The word of [`PostUniforms`] that starts `field`'s.
+macro_rules! word {
+    ($field:ident) => {
+        (std::mem::offset_of!(PostUniforms, $field) / 4) as u32
+    };
+}
+
+/// The words of [`PostUniforms`] the flares' step reads (M6 V10b): the frame's aspect, `frame`'s x, and the sun's
+/// and the moon's discs; and those it writes, `flare`'s w and `flare_moon_light`'s w.
+const FLARE_WORDS: ([u32; 3], [u32; 2]) =
+    ([word!(frame), word!(flare_sun), word!(flare_moon)], [word!(flare) + 3, word!(flare_moon_light) + 3]);
 
 /// Labels for the bloom passes and textures, by level (½, ¼, …).
 const DOWN_NAMES: [&str; MAX_BLOOM_LEVELS as usize] =
@@ -559,9 +586,17 @@ pub struct PostStats {
     pub character_bloom: bool,
     /// Gradient layers composited.
     pub gradient_layers: u32,
-    /// The lens flare was on with the sun in front of the camera (it may still be off screen or
-    /// hidden: the fused pass measures that).
+    /// The lens flare was on with the sun in front of the camera and above the horizon (it may still be off
+    /// screen or hidden: the flares' step measures that).
     pub lens_flare: bool,
+    /// The moon's flare was on with the moon so (M6 V10b).
+    pub moon_flare: bool,
+    /// The flares' step ran (M6 V10b, [`FLARE_PASS`]): on a frame with either flare.
+    pub flare_step: bool,
+    /// Eye adaptation and the flares' step settled at once on this frame's measure rather than stepping (M6 V10b): a
+    /// camera cut, or a still preview's [`Renderer::settle_eye`](crate::Renderer::settle_eye), which photo mode, the
+    /// editor's look-dev panes and its viewport with no run playing ask every frame they stand on a held clock.
+    pub settled: bool,
     /// The vignette tinted the corners.
     pub vignette_tint: bool,
     /// Sharpening ran.
@@ -684,6 +719,8 @@ pub(crate) struct PostProcess {
     shed_levels: u32,
     /// Eye adaptation's pass (M6 V4): only on a tier that has it. Boxed: a renderer moves whole.
     adaptation: Option<Box<EyeAdaptation>>,
+    /// The flares' step's buffers (M6 V10b), on every pass; its pipeline is [`Slot::Flare`]'s. Boxed likewise.
+    flare: Box<FlareStep>,
     bind_groups: Box<BindGroups>,
     /// What the last `prepare` decided: boxed, as it's over a kilobyte and a renderer is moved whole.
     uniforms: Box<PostUniforms>,
@@ -1029,9 +1066,6 @@ impl PostProcess {
         };
         let device = gpu.device();
         use wgpu::ShaderStages as S;
-        // The fused pass's vertex shader reads its input and the constants too: it measures the
-        // sun's visibility for the lens flare once a frame.
-        let both = S::VERTEX | S::FRAGMENT;
         let texture = |binding, visibility, dimension| wgpu::BindGroupLayoutEntry {
             binding,
             visibility,
@@ -1060,7 +1094,7 @@ impl PostProcess {
         let shared_entries = [
             wgpu::BindGroupLayoutEntry {
                 binding: 0,
-                visibility: both,
+                visibility: S::FRAGMENT,
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
                     has_dynamic_offset: false,
@@ -1070,7 +1104,7 @@ impl PostProcess {
             },
             wgpu::BindGroupLayoutEntry {
                 binding: 1,
-                visibility: both,
+                visibility: S::FRAGMENT,
                 ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                 count: None,
             },
@@ -1083,7 +1117,7 @@ impl PostProcess {
             composite: layout(
                 "post composite",
                 &[
-                    texture(0, both, flat),
+                    texture(0, fragment, flat),
                     texture(1, fragment, flat),
                     texture(2, fragment, volume),
                     texture(3, fragment, volume),
@@ -1099,7 +1133,7 @@ impl PostProcess {
             distorted: layout(
                 "post distorted",
                 &[
-                    texture(0, both, flat),
+                    texture(0, fragment, flat),
                     texture(1, fragment, flat),
                     texture(2, fragment, volume),
                     texture(3, fragment, volume),
@@ -1162,6 +1196,7 @@ impl PostProcess {
             output_format,
             effects,
             glare,
+            flare: flare::layouts(device, size_of::<PostUniforms>() as u64),
             builds: builds.clone(),
         };
         // MetalFX's spatial scaler (M6 W17b) only where the device runs it: elsewhere the edge upscaler with its
@@ -1210,12 +1245,12 @@ impl PostProcess {
             UpscaleGroup { buffer, shared }
         });
 
-        // Eye adaptation (M6 V4) writes the adapted exposure into these, as storage.
-        let written = if adaptation { wgpu::BufferUsages::STORAGE } else { wgpu::BufferUsages::empty() };
+        // Eye adaptation (M6 V4) writes the adapted exposure into these, and the flares' step (M6 V10b) their eased
+        // visibility, as storage.
         let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("post uniforms"),
             size: size_of::<PostUniforms>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST | written,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::STORAGE,
             mapped_at_creation: false,
         });
         let adaptation =
@@ -1234,6 +1269,7 @@ impl PostProcess {
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&sampler) },
             ],
         });
+        let flare = Box::new(FlareStep::new(device, &builder.flare[0], &sampler, &uniform_buffer));
         let shafts = shafts.then(|| {
             let buffer = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("light shaft uniforms"),
@@ -1316,6 +1352,7 @@ impl PostProcess {
             glaring: false,
             shed_levels: 0,
             adaptation,
+            flare,
             bind_groups: Box::default(),
             uniforms: Box::default(),
             variant: Variant::default(),
@@ -1406,7 +1443,7 @@ impl PostProcess {
     /// What these have built and are ready for: what a post pass of another tier builds before it takes this
     /// one's place (M4 T3, [`Self::build_held`]).
     pub(crate) fn held(&self) -> PostShape {
-        let built = Slot::all().chain(Slot::others()).filter(|&slot| self.pipelines.get(slot).is_some());
+        let built = Slot::all().chain(Slot::others()).filter(|&slot| self.pipelines.built(slot));
         PostShape { ready: self.ready, slots: built.collect(), bends: self.bends }
     }
 
@@ -1447,7 +1484,7 @@ impl PostProcess {
             .chain(inset)
             .chain(focus)
             .chain(color_vision.iter().map(|&dichromacy| Slot::ColorVision(dichromacy)))
-            .filter(|&slot| self.pipelines.get(slot).is_none())
+            .filter(|&slot| !self.pipelines.built(slot))
             .collect();
         if slots.is_empty() {
             return None;
@@ -1611,11 +1648,12 @@ impl PostProcess {
     /// the constants `record` uploads and builds the pipelines the frame draws with that aren't
     /// built yet (a variant nothing built ahead: the frame stalls to compile it, counted and
     /// logged). `camera` is the main view's (the frame's aspect, which round gradients and flare
-    /// elements need), `sun` where it sees the sun's disc, for the lens flare, and `bends` whether the frame's
+    /// elements need), `bodies` where it sees the sun's and the moon's discs, for their lens flares (M6 V10b), and
+    /// `bends` whether the frame's
     /// effects bend the picture (M5 L6): on a tier with bends, its fused pass reads the frame through them.
     /// `shaft_toward` is the direction light shafts stream from (M5 L13), the sky's sun's or its moon's (M6 V10),
-    /// and `time` the presentation clock in seconds, which eye adaptation steps by (M6 V4), and `settle` whether it
-    /// settles at once instead (a cut, a still preview).
+    /// and `time` the presentation clock in seconds, which eye adaptation (M6 V4) and the flares' step (M6 V10b)
+    /// step by, and `settle` whether they settle at once instead (a cut, a still preview).
     /// Whether the upscaler (M5 L14) draws is `record`'s to say, from the sizes it is given: the render scale
     /// may change between the two.
     #[expect(clippy::too_many_arguments, reason = "the frame's inputs to post, each read once")]
@@ -1624,7 +1662,7 @@ impl PostProcess {
         queue: &wgpu::Queue,
         params: &PostParams,
         camera: Option<&CameraData>,
-        sun: Option<SunOnScreen>,
+        (sun, moon): (Option<DiscOnScreen>, Option<DiscOnScreen>),
         shaft_toward: Option<ShaftToward>,
         bends: bool,
         (time, settle): (f64, bool),
@@ -1655,6 +1693,7 @@ impl PostProcess {
         }
         self.bound = assignment.slots;
         let flare_sun = sun.filter(|_| layers.lens_flare());
+        let flare_moon = moon.filter(|_| layers.moon_flare());
         uniforms.frame[0] = aspect;
         // Depth of field (M5 L8): only where the tier has it, with a camera whose depth the frame keeps.
         let near = camera.map_or(0.0, |camera| camera.proj.w_axis.z);
@@ -1667,10 +1706,12 @@ impl PostProcess {
             self.bind_groups.focus_gather = CachedBindGroup::default();
             self.bind_groups.focus_composite = CachedBindGroup::default();
         }
-        if let Some(sun) = flare_sun {
-            let visible = flare_threshold(sun.luminance, uniforms.composite[0]);
-            uniforms.flare_sun = [sun.uv.x, sun.uv.y, sun.radius, visible];
-        }
+        // The flares' discs (M6 V10b), each whole at half its own luminance: the step reads them where the fused pass
+        // finds them.
+        let disc =
+            |body: DiscOnScreen| [body.uv.x, body.uv.y, body.radius, body.luminance * FLARE_VISIBLE_SHARE];
+        uniforms.flare_sun = flare_sun.map_or([0.0; 4], disc);
+        uniforms.flare_moon = flare_moon.map_or([0.0; 4], disc);
         self.bloom = self.drawn_levels() > 0 && (uniforms.composite[1] > 0.0 || layers.diffusion());
         // The character mask changes only what blooms.
         self.variant = Variant {
@@ -1706,20 +1747,25 @@ impl PostProcess {
             character_bloom: self.variant.characters,
             gradient_layers: layers.gradient_count,
             lens_flare: flare_sun.is_some(),
+            moon_flare: flare_moon.is_some(),
             vignette_tint: layers.vignette_color[..3] != [0.0; 3],
             sharpening: self.variant.sharpen && !self.variant.lens_effects,
             effects: drawn,
             focus: self.focus,
             adaptation: self.adaptation.is_some(),
             glare: self.glaring,
+            settled: settle,
             ..PostStats::default()
         };
-        // Eye adaptation (M6 V4) from the authored exposure and flare threshold just settled.
+        // Eye adaptation (M6 V4) from the authored exposure just settled.
         if let Some(adaptation) = &mut self.adaptation {
             let multiplier = uniforms.composite[0];
-            let authored = (multiplier.log2(), multiplier, uniforms.flare_sun[3]);
-            adaptation.prepare(queue, authored, (time, settle), ADAPTED_WORDS);
+            adaptation.prepare(queue, (multiplier.log2(), multiplier), (time, settle), ADAPTED_WORD);
         }
+        // The flares' step (M6 V10b), on a frame with a flare's body in front of the camera, through the layers.
+        let stepping = self.variant.layers && (flare_sun.is_some() || flare_moon.is_some());
+        self.flare.prepare(queue, stepping, (time, settle), FLARE_WORDS);
+        self.stats.flare_step = stepping;
         // Bends (M5 L6): the fused pass of the frame's variant draws its distorted form instead.
         self.distorting = bends && self.distortion && camera.is_some();
         self.stats.distortion = self.distorting;
@@ -1869,6 +1915,13 @@ impl PostProcess {
         if let Some(adaptation) = &mut self.adaptation {
             adaptation.settle(ran);
         }
+        self.flare.settle(ran);
+    }
+
+    /// The flares' step's state on the GPU (M6 V10b), read back with a wait: tests only.
+    #[cfg(test)]
+    pub(crate) fn flare_state(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> FlareState {
+        self.flare.read(device, queue)
     }
 
     /// What eye adaptation did, read back a few frames late (M6 V4): all zero on a tier without it.
@@ -1946,6 +1999,7 @@ impl PostProcess {
             ref upscale,
             ref mut metal_fx,
             ref mut adaptation,
+            ref mut flare,
             ..
         } = *self;
         let Builder { ref device, ref layouts, bloom_format, output_format, .. } = *builder;
@@ -2041,6 +2095,12 @@ impl PostProcess {
         // any pass reads them.
         if let Some(adaptation) = adaptation {
             adaptation.add_pass(graph, input, labels);
+        }
+        // The flares' step (M6 V10b): their eased visibility written into post's constants, after the exposure and
+        // before the fused pass reads it.
+        if flare.stepping() {
+            let step = pipelines.flare().expect("prepare builds the flares' step with the layers' variants");
+            flare.add_pass(graph, input, (step, &builder.flare[1]), device, labels);
         }
 
         let chain = bloom.then(|| {
@@ -2383,18 +2443,6 @@ impl PostProcess {
 /// A pass that clears MetalFX's output where it was made for the frame (M6 W17b).
 const METAL_FX_CLEAR_PASS: &str = "upscale metal fx clear";
 
-/// Preserve ordinary packing arithmetic; recover a finite result when an intermediate
-/// overflows, saturating only a threshold that itself cannot fit the GPU uniform.
-fn flare_threshold(luminance: f32, exposure: f32) -> f32 {
-    let visible = luminance * exposure * FLARE_VISIBLE_SHARE;
-    if visible.is_finite() {
-        visible
-    } else {
-        (f64::from(luminance) * f64::from(exposure) * f64::from(FLARE_VISIBLE_SHARE)).min(f64::from(f32::MAX))
-            as f32
-    }
-}
-
 /// Adds a pass that draws one fullscreen triangle into `output`, sampling `inputs` through
 /// group 1.
 fn add_fullscreen<'f, const N: usize>(
@@ -2456,17 +2504,6 @@ fn add_fullscreen<'f, const N: usize>(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn extreme_finite_sun_thresholds_preserve_representable_results_and_saturate_at_upload() {
-        assert_eq!(flare_threshold(f32::MAX, 1.5), f32::MAX * 0.75);
-        assert_eq!(flare_threshold(f32::MAX, 4.0), f32::MAX);
-        for luminance in [0.1, 1.0, 10.0, 1e10] {
-            for exposure in [0.125, 1.0, 4.0, 16.0] {
-                assert_eq!(flare_threshold(luminance, exposure), luminance * exposure * FLARE_VISIBLE_SHARE);
-            }
-        }
-    }
 
     #[test]
     fn uniforms_clamp_every_parameter() {

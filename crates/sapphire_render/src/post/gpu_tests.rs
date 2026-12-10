@@ -22,9 +22,9 @@ use sapphire_assets::mesh::{
 use sapphire_assets::texture::Swizzle;
 use sapphire_rhi::{GpuContext, GpuContextDesc, GpuInstance, GpuInstanceDesc, wgpu};
 
-use super::PostUniforms;
 use super::effects::GpuEffects;
 use super::layers::{DEFAULT_LENS, FlareKind, Layers};
+use super::{FLARE_EASE_LEFT, FLARE_EASE_SECONDS, PostUniforms};
 use crate::graph::{FrameGraph, GraphExecutor};
 use crate::quality::{TierId, TierTable};
 use crate::shaders::{GpuEvaluator, evaluate_on_gpu};
@@ -188,6 +188,30 @@ impl Harness {
         }
     }
 
+    /// Begins the next packet with `post`, set up by `fill`, as every frame's is.
+    fn begin(&mut self, post: PostParams, fill: impl Fn(&mut FramePacket)) {
+        let packet = self.packets.begin();
+        packet.views.push(ViewData::new(self.camera));
+        packet.sun = SUN;
+        packet.sky = self.sky;
+        packet.ambient = AmbientLight { intensity: 0.0, ..AmbientLight::default() };
+        packet.post = post;
+        packet.instances.changed.append(&mut self.pending);
+        for &id in &self.characters {
+            let lighting = CharacterLighting::unstyled(SUN);
+            let face = CharacterFace::default();
+            packet.characters.push(CharacterInstance {
+                id,
+                lighting,
+                face,
+                body: CharacterBody::default(),
+                opacity: 1.0,
+                drive: MaterialDrive::NONE,
+            });
+        }
+        fill(packet);
+    }
+
     /// Renders `frames` frames with `post`, each packet set up by `fill`, and reads the last back
     /// as sRGB-encoded texels.
     fn render_frames(
@@ -197,26 +221,7 @@ impl Harness {
         fill: impl Fn(&mut FramePacket),
     ) -> Vec<[u8; 4]> {
         for _ in 0..frames {
-            let packet = self.packets.begin();
-            packet.views.push(ViewData::new(self.camera));
-            packet.sun = SUN;
-            packet.sky = self.sky;
-            packet.ambient = AmbientLight { intensity: 0.0, ..AmbientLight::default() };
-            packet.post = post;
-            packet.instances.changed.append(&mut self.pending);
-            for &id in &self.characters {
-                let lighting = CharacterLighting::unstyled(SUN);
-                let face = CharacterFace::default();
-                packet.characters.push(CharacterInstance {
-                    id,
-                    lighting,
-                    face,
-                    body: CharacterBody::default(),
-                    opacity: 1.0,
-                    drive: MaterialDrive::NONE,
-                });
-            }
-            fill(packet);
+            self.begin(post, &fill);
             let scope = self.gpu.device().push_error_scope(wgpu::ErrorFilter::Validation);
             self.renderer.prepare(&self.gpu, self.packets.current());
             let view = self.target.create_view(&wgpu::TextureViewDescriptor::default());
@@ -227,6 +232,13 @@ impl Harness {
             assert!(pollster::block_on(scope.pop()).is_none(), "no validation errors");
         }
         read_texture(&self.gpu, &self.target)
+    }
+
+    /// Prepares a frame with `post`, its packet set up by `fill`, and never records it: a frame lost before its
+    /// passes run (RC-4).
+    fn lose(&mut self, post: PostParams, fill: impl Fn(&mut FramePacket)) {
+        self.begin(post, fill);
+        self.renderer.prepare(&self.gpu, self.packets.current());
     }
 
     fn render(&mut self, post: PostParams) -> Vec<[u8; 4]> {
@@ -342,9 +354,9 @@ fn disabling_bloom_releases_only_its_dormant_bindings() {
     bind(&mut post.bind_groups.composite);
     let enabled =
         PostParams { bloom: BloomParams { intensity: 1.0, ..BloomParams::default() }, ..passthrough() };
-    post.prepare(gpu.queue(), &enabled, None, None, None, false, (0.0, false));
+    post.prepare(gpu.queue(), &enabled, None, (None, None), None, false, (0.0, false));
     assert_eq!(post.bind_groups.prefilter.get(gpu.device(), None, &layout, &[&post.no_bloom]), &prefilter);
-    post.prepare(gpu.queue(), &passthrough(), None, None, None, false, (0.0, false));
+    post.prepare(gpu.queue(), &passthrough(), None, (None, None), None, false, (0.0, false));
     assert!(post.bind_groups.prefilter.is_empty());
     assert!(post.bind_groups.down.iter().all(super::CachedBindGroup::is_empty));
     assert!(post.bind_groups.up.iter().all(super::CachedBindGroup::is_empty));
@@ -787,15 +799,204 @@ fn radial(center: Vec2) -> GradientShape {
     GradientShape::Radial { center }
 }
 
-/// The lens flare scene: a black sky with the sun's disc at `sun_uv` on the frame.
+/// The lens flare scene: a black sky with the sun's disc at `sun_uv` on the frame. Each frame is a camera cut, so
+/// its flare is its own measure, not eased from the frame before (M6 V10b).
 fn flare_frame(harness: &mut Harness, sun_uv: Vec2, flare: f32) -> Vec<[u8; 4]> {
     let toward = harness.direction(sun_uv);
-    let post = PostParams { lens_flare: LensFlare { intensity: flare, color: Vec3::ONE }, ..passthrough() };
+    let post = PostParams { lens_flare: LensFlare { intensity: flare, ..LensFlare::NONE }, ..passthrough() };
     harness.render_frames(1, post, |packet| {
+        packet.views[0].cut = true;
         packet.celestial.sun.direction = -toward;
         packet.sky_layers.sun =
             SkyDisc { color: Vec3::ONE, intensity: 40.0, glow: Vec3::ZERO, glow_radius: 0.0 };
     })
+}
+
+/// How a frame of [`the_flares_step_eases_as_its_cpu_model_over_a_scripted_occlusion`]'s script is drawn.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum FlareFrame {
+    /// With the flare on, stepping it.
+    On,
+    /// With the flare off: the step doesn't run, and the next frame with a flare starts over.
+    Off,
+    /// With the flare on, after `Renderer::settle_eye`: a still preview's, which takes the frame's measure.
+    Settled,
+    /// Prepared and never recorded (RC-4): the next frame that runs steps from the last that ran.
+    Lost,
+}
+
+/// The lens flares' step (M6 V10b) over a scripted occlusion, against its CPU model run unseeded over the whole
+/// script: the sun's disc stands clear, then behind a dark sphere, then clear again, at 60 frames a second; then a
+/// frame without the flare, after which the flare starts over at its measure; behind again with a still preview's
+/// settle mid-ease, which takes the measure at once; a frame lost mid-rise, after which the next steps both
+/// frames' seconds; and last the clock holds while the sun goes behind (the eased one holds) and comes out under
+/// `settle_eye` each frame, as photo mode's held fight does (the eased one takes each frame's measure). The model
+/// carries its own eased value from frame to frame and only the measure comes from the GPU, so it checks the
+/// trace as a whole, not each step alone.
+#[test]
+#[ignore = "needs a GPU"]
+fn the_flares_step_eases_as_its_cpu_model_over_a_scripted_occlusion() {
+    use FlareFrame::{Lost, Off, On, Settled};
+    let size = (320, 180);
+    let mut harness = Harness::new(RenderSettings::default(), size);
+    let (clear, hidden) = (Vec2::new(0.25, 0.3), Vec2::new(0.5, 0.5));
+    // The sphere hides the middle of the frame, where the sun goes behind it.
+    let toward = harness.direction(hidden);
+    let eye = harness.camera.position;
+    harness.sphere(eye + toward * 3.0, 0.3, flat([0.02; 3]), false);
+    let on = PostParams { lens_flare: LensFlare { intensity: 1.0, ..LensFlare::NONE }, ..passthrough() };
+    let off = passthrough();
+    // (where the sun is, the clock's seconds, how it's drawn) a frame.
+    let mut script: Vec<(Vec2, f64, FlareFrame)> = Vec::new();
+    let frame = |index: usize| index as f64 / 60.0;
+    script.extend((0..6).map(|index| (clear, frame(index), On)));
+    script.extend((6..26).map(|index| (hidden, frame(index), On)));
+    script.extend((26..30).map(|index| (clear, frame(index), On)));
+    script.push((clear, frame(30), Off));
+    script.extend((31..34).map(|index| (clear, frame(index), On)));
+    script.extend((34..40).map(|index| (hidden, frame(index), if index == 36 { Settled } else { On })));
+    script.extend((40..50).map(|index| (clear, frame(index), if index == 41 { Lost } else { On })));
+    script.extend((50..53).map(|_| (hidden, frame(49), On)));
+    script.extend((53..56).map(|_| (clear, frame(49), Settled)));
+    // The model's eased visibility (none before a start, or after a frame without the flare) and the clock of the
+    // last frame that ran.
+    let mut model: Option<f32> = None;
+    let mut ran: Option<f64> = None;
+    // (the frame's index, the measure, the eased one on the GPU) each frame that ran with the flare.
+    let mut trace = Vec::new();
+    for (index, &(uv, time, drawn)) in script.iter().enumerate() {
+        let toward = harness.direction(uv);
+        let fill = |packet: &mut FramePacket| {
+            packet.time_seconds = time;
+            packet.celestial.sun.direction = -toward;
+            packet.sky_layers.sun =
+                SkyDisc { color: Vec3::ONE, intensity: 40.0, glow: Vec3::ZERO, glow_radius: 0.0 };
+        };
+        match drawn {
+            Lost => {
+                harness.lose(on, fill);
+                continue;
+            }
+            Off => {
+                harness.render_frames(1, off, fill);
+                assert!(!harness.renderer.stats().post.flare_step, "a frame without a flare doesn't step it");
+                (model, ran) = (None, Some(time));
+                continue;
+            }
+            Settled => harness.renderer.settle_eye(),
+            On => {}
+        }
+        harness.render_frames(1, on, fill);
+        let stats = harness.renderer.stats().post;
+        assert!(stats.flare_step, "a frame with a flare steps it");
+        assert_eq!(stats.settled, drawn == Settled, "frame {index}: settled at once only when asked");
+        let state = harness.renderer.flare_state();
+        let share = match (model, ran) {
+            (Some(_), Some(last)) if drawn != Settled => crate::post::flare_share((time - last) as f32),
+            _ => 1.0,
+        };
+        let expected = crate::post::flare_eased(model.unwrap_or(f32::NAN), state.sun_measured, share);
+        assert!(
+            (state.sun - expected).abs() < 1e-5,
+            "frame {index} at {time}: {} on the GPU, {expected} modelled",
+            state.sun
+        );
+        (model, ran) = (Some(expected), Some(time));
+        trace.push((index, state.sun_measured, state.sun));
+    }
+    let at = |index: usize| {
+        let &(_, measure, eased) = trace.iter().find(|frame| frame.0 == index).expect("a frame that ran");
+        (measure, eased)
+    };
+    // Clear, the measure is whole; behind the sphere none; the eased one lags and comes back within its seconds.
+    let (first_measure, first) = at(0);
+    assert!(first_measure > 0.9 && first == first_measure, "a start takes the measure: {:?}", at(0));
+    let (measure, eased) = at(6);
+    assert!(measure < 0.01 && eased > 0.6, "a frame behind: measured {measure}, eased {eased}");
+    let behind = (FLARE_EASE_SECONDS * 60.0).round() as usize;
+    assert!(at(6 + behind - 1).1 < FLARE_EASE_LEFT * 1.2, "faded in its seconds: {:?}", at(6 + behind - 1));
+    let (measure, eased) = at(26);
+    assert!(measure > 0.5 && eased < 0.6 * measure, "a frame out again: measured {measure}, eased {eased}");
+    // After a frame without the flare, it starts over at the measure, though it was still rising.
+    assert!(at(29).1 < 0.95 * at(29).0, "still rising before the frame without it: {:?}", at(29));
+    let (measure, eased) = at(31);
+    assert!(measure > 0.9 && eased == measure, "the flare back starts over: {:?}", at(31));
+    // A still preview's settle mid-ease takes the measure: the frame before was still fading.
+    assert!(at(35).1 > 0.2, "fading before the settle: {:?}", at(35));
+    let (measure, eased) = at(36);
+    assert!(measure < 0.01 && eased == measure, "a settled frame takes its measure: {:?}", at(36));
+    // The frame after the lost one steps both frames' seconds, not one's.
+    let one_frame = crate::post::flare_eased(at(40).1, at(42).0, crate::post::flare_share(1.0 / 60.0));
+    assert!((at(42).1 - one_frame).abs() > 1e-3, "two frames' step: {:?} against one's {one_frame}", at(42));
+    // The held clock holds it, though the sun went behind; under a held clock with `settle_eye`, as photo mode
+    // holds its fight, each frame takes its measure.
+    let held = at(49).1;
+    assert!(
+        (50..53).map(at).all(|(measure, eased)| measure < 0.01 && eased == held),
+        "{:?}",
+        &trace[trace.len() - 6..]
+    );
+    assert!(
+        (53..56).map(at).all(|(measure, eased)| measure > 0.9 && eased == measure),
+        "{:?}",
+        &trace[trace.len() - 3..]
+    );
+}
+
+/// The moon's flare (M6 V10b): the lens along the axis from the moon's disc by the same step, at the key's moon
+/// intensity; the sun below the horizon throws none, though its intensity is on.
+#[test]
+#[ignore = "needs a GPU"]
+fn the_moon_throws_a_flare_by_the_same_step_and_a_sun_below_the_horizon_none() {
+    let size = (640, 360);
+    let mut harness = Harness::new(RenderSettings::default(), size);
+    let (moon, sun) = (Vec2::new(0.8, 0.3), Vec2::new(0.3, 0.8));
+    let (to_moon, to_sun) = (harness.direction(moon), harness.direction(sun));
+    assert!(to_moon.y > 0.1 && to_sun.y < -0.1, "the moon up and the sun down");
+    let night = |harness: &mut Harness, flare: LensFlare| {
+        let post = PostParams { lens_flare: flare, ..passthrough() };
+        harness.render_frames(1, post, |packet| {
+            packet.views[0].cut = true;
+            packet.celestial.sun.direction = -to_sun;
+            packet.sky_layers.sun =
+                SkyDisc { color: Vec3::ONE, intensity: 40.0, glow: Vec3::ZERO, glow_radius: 0.0 };
+            packet.celestial.moon.direction = -to_moon;
+            packet.sky_layers.moon = SkyDisc {
+                color: Vec3::new(0.8, 0.9, 1.0),
+                intensity: 6.0,
+                glow: Vec3::ZERO,
+                glow_radius: 0.0,
+            };
+        })
+    };
+    let plain = night(&mut harness, LensFlare::NONE);
+    let sun_only = night(&mut harness, LensFlare { intensity: 1.0, ..LensFlare::NONE });
+    let stats = harness.renderer.stats().post;
+    assert!(!stats.lens_flare && !stats.moon_flare && !stats.flare_step, "{stats:?}");
+    assert_eq!(sun_only, plain, "a sun under the horizon throws no flare");
+    let moonlit = night(&mut harness, LensFlare { intensity: 1.0, moon: 1.0, ..LensFlare::NONE });
+    let stats = harness.renderer.stats().post;
+    assert!(stats.moon_flare && stats.flare_step && !stats.lens_flare, "{stats:?}");
+    let state = harness.renderer.flare_state();
+    assert!(state.moon > 0.9 && state.sun == 0.0, "{state:?}");
+    let flare = added(&moonlit, &plain);
+    let total: f32 = flare.iter().copied().filter(|v| *v > 0.0).sum();
+    assert!(total > 100.0, "a visible moon flare: {total}");
+    // Its ghosts lie along the axis from the moon through the middle, as the sun's do.
+    let to_pixels = |uv: Vec2| uv * Vec2::new(size.0 as f32, size.1 as f32);
+    for (index, element) in DEFAULT_LENS.iter().enumerate() {
+        if !matches!(element.kind, FlareKind::Disc | FlareKind::Hexagon) || element.position < 0.5 {
+            continue;
+        }
+        let expected = to_pixels(moon + (Vec2::splat(0.5) - moon) * 2.0 * element.position);
+        let reach = element.radius * size.1 as f32;
+        if expected.x - reach < 0.0 || expected.y + reach > size.1 as f32 {
+            continue;
+        }
+        let (found, weight) = centroid(&flare, size, expected, reach * 1.2);
+        assert!(weight > 1.0, "element {index} drew: {weight}");
+        assert!(found.distance(expected) < 1.5, "element {index} at {found}, expected {expected}");
+    }
 }
 
 #[test]
@@ -951,7 +1152,7 @@ fn composited() -> PostParams {
         diffusion: Diffusion { intensity: 1.5, threshold: 0.1, color: Vec3::new(1.0, 0.8, 0.6) },
         character_bloom: CharacterBloom { threshold: 1.5, strength: 0.3 },
         gradients: [top, pool, GradientLayer::NONE, GradientLayer::NONE],
-        lens_flare: LensFlare { intensity: 1.0, color: Vec3::new(1.0, 0.8, 0.6) },
+        lens_flare: LensFlare { intensity: 1.0, color: Vec3::new(1.0, 0.8, 0.6), moon: 0.0 },
         ..passthrough()
     }
 }
@@ -1025,9 +1226,9 @@ fn editing_post_wgsl_rebuilds_the_pipelines_built_and_builds_later_ones_from_the
     };
     let mut harness = scene();
     let before = harness.render(composited());
-    // The compositing variants, built with the renderer: the bloom chain's four and the fused
-    // pass's four.
-    assert_eq!(harness.renderer.stats().post.pipelines, 8);
+    // The compositing variants, built with the renderer: the bloom chain's four, the fused
+    // pass's four and the lens flares' step (M6 V10b).
+    assert_eq!(harness.renderer.stats().post.pipelines, 9);
 
     // An inversion that paints the frame red instead: code of the color effects' variants, which
     // no pipeline built so far has.
@@ -1039,7 +1240,7 @@ fn editing_post_wgsl_rebuilds_the_pipelines_built_and_builds_later_ones_from_the
     let paints_red = "color = mix(color, vec3<f32>(1.0, 0.0, 0.0), inversion.x";
     red_inversion.set(ShaderFile::Post, text.replace(inverts, paints_red));
     let update = harness.renderer.set_shader_sources(&red_inversion).expect("a valid edit");
-    assert_eq!((update.programs, update.pipelines), (1, 8), "the pipelines built, and no others");
+    assert_eq!((update.programs, update.pipelines), (1, 9), "the pipelines built, and no others");
     assert_eq!(harness.render(composited()), before, "the edit changes none of their pixels");
 
     // The inversion's variant, built on the frame that first draws it, comes from the edit.
@@ -1049,12 +1250,12 @@ fn editing_post_wgsl_rebuilds_the_pipelines_built_and_builds_later_ones_from_the
     let red = harness.render(flash);
     assert!(red.iter().all(|&texel| texel == [255, 0, 0, 255]), "{:?}", red[0]);
     let stats = harness.renderer.stats().post;
-    assert_eq!((stats.pipelines, stats.first_use_builds), (9, 1));
+    assert_eq!((stats.pipelines, stats.first_use_builds), (10, 1));
 
     // Back to the compiled-in shaders: every pipeline built is rebuilt, the inversion's too, which
     // inverts the frame again as a renderer that never saw the edit does.
     let update = harness.renderer.set_shader_sources(&compiled_in).expect("compiled in");
-    assert_eq!((update.programs, update.pipelines), (1, 9));
+    assert_eq!((update.programs, update.pipelines), (1, 10));
     let inverted = scene().render(flash);
     assert_ne!(inverted, red);
     assert_eq!(harness.render(flash), inverted);

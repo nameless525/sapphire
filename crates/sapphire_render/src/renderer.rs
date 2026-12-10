@@ -81,8 +81,8 @@ use crate::pipelines::{
 };
 use crate::planar_reflection::{PlanarReflection, PlanarReflectionStats};
 use crate::post::{
-    AdaptationStats, DepthOfFieldSettings, GlareSettings, InsetResolve, PostEffectSettings, PostInputs,
-    PostProcess, PostStats, PostVariants, SunOnScreen, Upscaler,
+    AdaptationStats, BodyDisc, DepthOfFieldSettings, DiscOnScreen, GlareSettings, InsetResolve,
+    PostEffectSettings, PostInputs, PostProcess, PostStats, PostVariants, Upscaler,
 };
 use crate::precipitation::{
     DrawInputs, FrameLayers, PipelineKey as PrecipitationKey, PrecipitationDraw, PrecipitationSettings,
@@ -4481,10 +4481,13 @@ impl Renderer {
             self.checked_build(|renderer| renderer.cast_clouds(BuildOn::sources(renderer.edited_shaders)));
         }
         self.shadows.cover(&packet.storm, self.sky.deck_drift(), -packet.sun.direction);
-        // The lens flare follows the sun's disc as the main view sees it. A variant nothing
-        // built ahead builds now, from the current shader sources.
+        // The lens flares follow the sun's and the moon's discs as the main view sees them (M6 V10b). A variant
+        // nothing built ahead builds now, from the current shader sources.
         let camera = packet.main_view().map(|view| view.camera);
-        let sun = camera.zip(self.sky.sun_disc()).and_then(|(camera, disc)| SunOnScreen::new(&camera, disc));
+        let on_screen = |disc: Option<BodyDisc>| {
+            camera.zip(disc).and_then(|(camera, disc)| DiscOnScreen::new(&camera, disc))
+        };
+        let bodies = (on_screen(self.sky.sun_disc()), on_screen(self.sky.moon_disc()));
         // The effects' view test (M6 E1), before anything reads what they draw: each live effect's bound against
         // the main view's frustum, its sides out by the instances' pad and a pixel more for the jitter (at most
         // half) and a scene drawn smaller than the last. A frame's size is known only as it records, so the pad's
@@ -4501,7 +4504,7 @@ impl Renderer {
             let toward = renderer.sky.shaft_toward(renderer.settings.moon_shafts);
             // Eye adaptation (M6 V4) settles at once on a cut, as temporal AA starts its history again.
             let clock = (packet.time_seconds, renderer.pending_cut || renderer.pending_settle);
-            renderer.post.prepare(queue, &packet.post, camera.as_ref(), sun, toward, bends, clock)
+            renderer.post.prepare(queue, &packet.post, camera.as_ref(), bodies, toward, bends, clock)
         });
         // The insets (M3 U6), graded as post just settled: their targets, which instances stand in them,
         // and which draw. The first frame showing one builds its resolve unless an inventory declared it.
@@ -6757,7 +6760,10 @@ impl Renderer {
 
     /// Settles eye adaptation (M6 V4) at once on the next frame that runs, at the offset that frame wants, as a
     /// camera cut does but with nothing else started over: for a still preview, whose clock never moves, so the
-    /// eye would never step (the editor's weather pane). Nothing on a tier without adaptation.
+    /// eye would never step (the editor's look-dev panes and its viewport with no run playing, and photo mode over
+    /// its held fight), asked before each of its frames. Nothing to the eye on a tier without adaptation. The lens
+    /// flares' eased visibility (M6 V10b), on every tier, takes that frame's measure likewise
+    /// ([`PostStats::settled`](crate::PostStats::settled)).
     pub fn settle_eye(&mut self) {
         self.settle_asked = true;
     }
@@ -7392,6 +7398,12 @@ impl Renderer {
             bias: self.settings.levels.bias + self.rung_lod_bias.applied(),
             ..self.settings.levels
         }
+    }
+
+    /// The lens flares' step's state on the GPU (M6 V10b), read back with a wait: for tests.
+    #[cfg(test)]
+    pub(crate) fn flare_state(&self) -> crate::post::FlareState {
+        self.post.flare_state(&self.device, &self.queue)
     }
 
     /// The local lights, for tests that read their buffers back.

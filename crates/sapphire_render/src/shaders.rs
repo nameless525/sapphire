@@ -1188,12 +1188,12 @@ mod tests {
                 "fs_bloom_down",
                 "fs_bloom_up",
                 "fs_post",
-                "vs_composite",
                 "fs_composite",
                 "fs_color_vision",
                 "fs_post_distorted",
                 "fs_composite_distorted",
                 "cs_eye_adaptation",
+                "cs_lens_flare",
             ],
         ),
         (
@@ -1884,6 +1884,8 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
             (Program::Post, "UpscaleUniforms", size_of::<crate::post::UpscaleUniforms>()),
             (Program::Post, "AdaptationUniforms", size_of::<crate::post::AdaptationUniforms>()),
             (Program::Post, "AdaptationState", size_of::<crate::post::AdaptationState>()),
+            (Program::Post, "FlareUniforms", size_of::<crate::post::FlareUniforms>()),
+            (Program::Post, "FlareState", size_of::<crate::post::FlareState>()),
             (Program::AnimeCharacter, "LocalLight", size_of::<GpuLight>()),
             (Program::AnimeCharacter, "CharacterData", size_of::<GpuCharacter>()),
             (Program::AnimeCharacter, "CharacterRig", size_of::<GpuRig>()),
@@ -2868,6 +2870,8 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
             focus,
             focus_blur,
             cutin,
+            flare_moon,
+            flare_moon_light,
         });
         assert_eq!(fields("PostUniforms"), owned(uniforms), "PostUniforms: WGSL vs Rust fields");
         let effects = offsets!(GpuEffects {
@@ -2908,6 +2912,12 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
         assert_eq!(fields("AdaptationState"), owned(state), "AdaptationState: WGSL vs Rust fields");
         assert_eq!(wgsl_u32(&post, "ADAPTATION_GRID"), adaptation_grid::GRID);
         assert_eq!(wgsl_f32(&post, "ADAPTATION_FLOOR"), adaptation_grid::FLOOR);
+        // The flares' step's (M6 V10b).
+        use crate::post::{FlareState, FlareUniforms};
+        let flare_step = offsets!(FlareUniforms { step, reads, writes });
+        assert_eq!(fields("FlareUniforms"), owned(flare_step), "FlareUniforms: WGSL vs Rust fields");
+        let flare_state = offsets!(FlareState { sun, moon, sun_measured, moon_measured });
+        assert_eq!(fields("FlareState"), owned(flare_state), "FlareState: WGSL vs Rust fields");
         assert_eq!(
             fields("GradientLayer"),
             owned(offsets!(GpuGradient { color, geometry, mode, scale, offset }))

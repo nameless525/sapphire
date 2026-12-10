@@ -1250,12 +1250,23 @@ impl Sky {
 
     /// The sun's disc as the prepared frame draws it, for post's lens flare: `None` before the
     /// first `prepare`.
-    pub(crate) fn sun_disc(&self) -> Option<crate::post::SunDisc> {
+    pub(crate) fn sun_disc(&self) -> Option<crate::post::BodyDisc> {
         let SkyUniforms { sun, sun_disc, .. } = self.prepared.as_ref()?.uniforms;
-        Some(crate::post::SunDisc {
+        Some(crate::post::BodyDisc {
             toward: Vec3::new(sun[0], sun[1], sun[2]),
             angular_radius: sun[3],
             radiance: Vec3::new(sun_disc[0], sun_disc[1], sun_disc[2]),
+        })
+    }
+
+    /// The moon's disc as the prepared frame draws it, for post's moon flare (M6 V10b): its radiance before a face
+    /// map or its phase darkens it, which the flare's step finds on the frame. `None` before the first `prepare`.
+    pub(crate) fn moon_disc(&self) -> Option<crate::post::BodyDisc> {
+        let SkyUniforms { moon, moon_disc, .. } = self.prepared.as_ref()?.uniforms;
+        Some(crate::post::BodyDisc {
+            toward: Vec3::new(moon[0], moon[1], moon[2]),
+            angular_radius: moon[3],
+            radiance: Vec3::new(moon_disc[0], moon_disc[1], moon_disc[2]),
         })
     }
 

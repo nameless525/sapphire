@@ -7,6 +7,7 @@ use std::ops::{BitOr, BitOrAssign};
 use sapphire_look::Dichromacy;
 use sapphire_rhi::wgpu;
 
+use super::flare;
 use super::focus::{DepthOfFieldSettings, FocusPass};
 use super::glare::GlareSettings;
 use super::layers::Variant;
@@ -122,6 +123,9 @@ pub(super) enum Slot {
     Up,
     /// The fused pass, by [`Variant::composite_index`].
     Composite(usize),
+    /// The lens flares' step (M6 V10b, `flare`), a compute pipeline: built with the compositing layers' variants,
+    /// whose frames may draw a flare.
+    Flare,
     /// An inset's resolve (M3 U6, `inset`): its scene exposed and graded into its picture. No frame
     /// variant draws it, so it is outside [`Self::all`]: inventories declare it (`PipelineInventory::insets`).
     Inset,
@@ -148,7 +152,7 @@ pub(super) enum Slot {
 
 impl Slot {
     /// How many the frame's variants have.
-    const COUNT: usize = 4 + Variant::COMPOSITES;
+    const COUNT: usize = 5 + Variant::COMPOSITES;
     /// How many there are, the inset's resolve, the colour-vision views, depth of field's, the distorted
     /// composites and the upscaler's with them.
     const SLOTS: usize = Self::COUNT
@@ -206,6 +210,7 @@ impl Slot {
         [Self::Prefilter { characters: false }, Self::Prefilter { characters: true }, Self::Down, Self::Up]
             .into_iter()
             .chain((0..Variant::COMPOSITES).map(Self::Composite))
+            .chain([Self::Flare])
     }
 
     fn index(self) -> usize {
@@ -214,6 +219,7 @@ impl Slot {
             Self::Down => 2,
             Self::Up => 3,
             Self::Composite(index) => 4 + index,
+            Self::Flare => Self::COUNT - 1,
             Self::Inset => Self::COUNT,
             Self::ColorVision(dichromacy) => Self::COUNT + 1 + dichromacy as usize,
             Self::Focus(pass) => Self::COUNT + 1 + Dichromacy::ALL.len() + pass as usize,
@@ -247,6 +253,7 @@ impl Slot {
                 (PostVariants { character_bloom: characters, ..PostVariants::NONE }, 1)
             }
             Self::Down | Self::Up => (PostVariants::NONE, 2),
+            Self::Flare => (PostVariants { layers: true, ..PostVariants::NONE }, 0),
             Self::Composite(index) | Self::Distorted(index) => {
                 let (layers, sharpening, lens_effects, color_effects) = Variant::composite(index);
                 let switches =
@@ -271,13 +278,14 @@ impl Slot {
     }
 
     /// The pipelines a frame drawing `variant` draws with: the bloom chain's, of `bloom_levels`,
-    /// if it runs (`bloom`), and the fused pass's.
+    /// if it runs (`bloom`), and the fused pass's, with the flares' step where it has the layers.
     pub(super) fn drawn(variant: Variant, bloom: bool, bloom_levels: u32) -> impl Iterator<Item = Self> {
         let composite = variant.composite_index();
         Self::all().filter(move |&slot| match slot {
             Self::Prefilter { characters } => bloom && characters == variant.characters,
             Self::Down | Self::Up => bloom && bloom_levels >= 2,
             Self::Composite(index) => index == composite,
+            Self::Flare => variant.layers,
             Self::Inset
             | Self::ColorVision(_)
             | Self::Focus(_)
@@ -336,13 +344,25 @@ pub(super) struct Builder {
     pub effects: PostEffectSettings,
     /// The tier's glare (M6 V15): its pipeline's constants.
     pub glare: GlareSettings,
+    /// The lens flares' step's group layouts (M6 V10b, `flare::layouts`).
+    pub flare: [wgpu::BindGroupLayout; 2],
     pub builds: PipelineBuilds,
 }
 
 impl Builder {
-    /// Pipeline `slot` from `module` (`post.wgsl`): bloom passes write the bloom format, the fused
+    /// Pipeline `slot` from `module` (`post.wgsl`): the render pipelines, or the lens flares' step's compute one.
+    fn build(&self, modules: &Modules, slot: Slot) -> Built {
+        match slot {
+            Slot::Flare => {
+                Built::Compute(flare::pipeline(&self.device, &self.builds, &self.flare, modules.full()))
+            }
+            _ => Built::Render(self.render(modules, slot)),
+        }
+    }
+
+    /// Render pipeline `slot` from `module` (`post.wgsl`): bloom passes write the bloom format, the fused
     /// pass the output's, its effect variants with the tier's effect settings.
-    fn build(&self, modules: &Modules, slot: Slot) -> wgpu::RenderPipeline {
+    fn render(&self, modules: &Modules, slot: Slot) -> wgpu::RenderPipeline {
         let module = modules.of(slot);
         let switch = |on: bool| if on { 1.0 } else { 0.0 };
         let (fullscreen, two) = ("vs_fullscreen", &self.layouts.two);
@@ -368,8 +388,8 @@ impl Builder {
                 let constants = self.glare.constants();
                 self.pipeline(module, PipelineFamily::Post, names, two, self.bloom_format, &constants)
             }
-            // The plain variant is R3's fused pass; the others composite (and measure the flare's
-            // visibility once a frame, in their vertex shader).
+            Slot::Flare => unreachable!("the lens flares' step is a compute pipeline"),
+            // The plain variant is R3's fused pass; the others composite.
             Slot::Composite(index) | Slot::Distorted(index) => {
                 let distorted = matches!(slot, Slot::Distorted(_));
                 let (layers, sharpen, lens, color) = Variant::composite(index);
@@ -380,19 +400,19 @@ impl Builder {
                     (COLOR_EFFECTS_CONSTANT, switch(color)),
                     (RADIAL_TAPS_CONSTANT, f64::from(self.effects.radial_blur_taps)),
                 ];
-                let (vertex, fragment, constants) = match (index, distorted) {
-                    (0, false) => (fullscreen, "fs_post", &[][..]),
-                    (_, false) => ("vs_composite", "fs_composite", &constants[..]),
+                let (fragment, constants) = match (index, distorted) {
+                    (0, false) => ("fs_post", &[][..]),
+                    (_, false) => ("fs_composite", &constants[..]),
                     // Bends (M5 L6): each variant's own form, its layout reading the offsets too.
-                    (0, true) => (fullscreen, "fs_post_distorted", &[][..]),
-                    (_, true) => ("vs_composite", "fs_composite_distorted", &constants[..]),
+                    (0, true) => ("fs_post_distorted", &[][..]),
+                    (_, true) => ("fs_composite_distorted", &constants[..]),
                 };
                 let (layout, family) = if distorted {
                     (&self.layouts.distorted, PipelineFamily::Distortion)
                 } else {
                     (&self.layouts.composite, PipelineFamily::Post)
                 };
-                let names = (COMPOSITE_PASS, vertex, fragment);
+                let names = (COMPOSITE_PASS, fullscreen, fragment);
                 self.pipeline(module, family, names, layout, self.output_format, constants)
             }
             // The composite's layout, as an inset's group binds the frame's grading LUTs.
@@ -529,28 +549,57 @@ impl Builder {
     }
 }
 
-/// Post's pipelines built so far, by [`Slot`].
+/// A pipeline [`Builder::build`] built: every slot's is a render pipeline but the flares' step's.
+#[derive(Debug)]
+enum Built {
+    Render(wgpu::RenderPipeline),
+    Compute(wgpu::ComputePipeline),
+}
+
+/// Post's pipelines built so far, by [`Slot`]: the render pipelines by index, and the flares' step's apart.
 #[derive(Clone, Debug)]
 pub(crate) struct Pipelines {
     slots: [Option<wgpu::RenderPipeline>; Slot::SLOTS],
+    flare: Option<wgpu::ComputePipeline>,
 }
 
 // By hand: an array past 32 has no derived `Default`.
 impl Default for Pipelines {
     fn default() -> Self {
-        Self { slots: std::array::from_fn(|_| None) }
+        Self { slots: std::array::from_fn(|_| None), flare: None }
     }
 }
 
 impl Pipelines {
-    /// Pipeline `slot`, if it is built.
+    /// Render pipeline `slot`, if it is built: `None` for the flares' step ([`Self::flare`]).
     pub(super) fn get(&self, slot: Slot) -> Option<&wgpu::RenderPipeline> {
         self.slots[slot.index()].as_ref()
     }
 
+    /// The lens flares' step's pipeline (M6 V10b), if it is built.
+    pub(super) fn flare(&self) -> Option<&wgpu::ComputePipeline> {
+        self.flare.as_ref()
+    }
+
+    /// Whether `slot` is built.
+    pub(super) fn built(&self, slot: Slot) -> bool {
+        match slot {
+            Slot::Flare => self.flare.is_some(),
+            _ => self.get(slot).is_some(),
+        }
+    }
+
+    /// Takes in `built` as `slot`'s.
+    fn set(&mut self, slot: Slot, built: Built) {
+        match built {
+            Built::Render(pipeline) => self.slots[slot.index()] = Some(pipeline),
+            Built::Compute(pipeline) => self.flare = Some(pipeline),
+        }
+    }
+
     /// How many are built.
     pub(crate) fn count(&self) -> u32 {
-        self.slots.iter().flatten().count() as u32
+        (self.slots.iter().flatten().count() + usize::from(self.flare.is_some())) as u32
     }
 
     /// Builds those of `slots` that aren't built yet from `module`, and says how many it built.
@@ -562,9 +611,8 @@ impl Pipelines {
     ) -> u32 {
         let mut built = 0;
         for slot in slots {
-            let pipeline = &mut self.slots[slot.index()];
-            if pipeline.is_none() {
-                *pipeline = Some(builder.build(modules, slot));
+            if !self.built(slot) {
+                self.set(slot, builder.build(modules, slot));
                 built += 1;
             }
         }
@@ -579,10 +627,10 @@ impl Pipelines {
         slots: impl IntoIterator<Item = Slot>,
         on: BuildOn,
     ) -> u32 {
-        let missing: Vec<Slot> = slots.into_iter().filter(|&slot| self.get(slot).is_none()).collect();
+        let missing: Vec<Slot> = slots.into_iter().filter(|&slot| !self.built(slot)).collect();
         let builds = missing.iter().map(|&slot| move || builder.build(modules, slot)).collect();
-        for (slot, pipeline) in missing.iter().zip(on.run(builds)) {
-            self.slots[slot.index()] = Some(pipeline);
+        for (&slot, pipeline) in missing.iter().zip(on.run(builds)) {
+            self.set(slot, pipeline);
         }
         missing.len() as u32
     }
@@ -594,13 +642,16 @@ impl Pipelines {
                 *slot = pipeline;
             }
         }
+        if self.flare.is_none() {
+            self.flare = warmed.flare;
+        }
     }
 
     /// Every pipeline built here, built again from `modules`, unless `cancel` is set first: then
     /// what it returns is to be thrown away.
     pub(super) fn rebuilt(&self, builder: &Builder, modules: &Modules, cancel: &Cancel) -> Self {
         let mut rebuilt = Self::default();
-        let built = Slot::all().chain(Slot::others()).filter(|&slot| self.get(slot).is_some());
+        let built = Slot::all().chain(Slot::others()).filter(|&slot| self.built(slot));
         rebuilt.build(builder, modules, built.take_while(|_| !cancel.is_set()));
         rebuilt
     }
@@ -624,8 +675,8 @@ mod tests {
         // The bloom chain's three and the plain fused pass.
         assert_eq!(count(PostVariants::NONE, 5), 4);
         // P2's: the prefilter with the character mask, and the fused pass with the layers,
-        // sharpened, or both.
-        assert_eq!(count(PostVariants::COMPOSITING, 5), 8);
+        // sharpened, or both, and the flares' step with the layers (M6 V10b).
+        assert_eq!(count(PostVariants::COMPOSITING, 5), 9);
         // With the screen effects, every pipeline.
         assert_eq!(count(PostVariants::ALL, 5), Slot::COUNT);
         let all: Vec<Slot> = Slot::all().collect();
@@ -639,10 +690,10 @@ mod tests {
         assert_eq!(count(lens, 5), 3 + 2);
         // The lens effects never combine with sharpening, so P2 and the lens effects add the
         // lens variant with and without the layers.
-        assert_eq!(count(PostVariants::COMPOSITING | lens, 5), 8 + 2);
+        assert_eq!(count(PostVariants::COMPOSITING | lens, 5), 9 + 2);
         // A shorter chain: one level has no down or up pass, none no chain at all.
         assert_eq!(count(PostVariants::NONE, 1), 2);
-        assert_eq!(count(PostVariants::COMPOSITING, 0), 4);
+        assert_eq!(count(PostVariants::COMPOSITING, 0), 5);
     }
 
     #[test]
@@ -650,8 +701,11 @@ mod tests {
         let variant = Variant { layers: true, characters: true, color_effects: true, ..Variant::default() };
         let drawn: Vec<Slot> = Slot::drawn(variant, true, 5).collect();
         let composite = Slot::Composite(variant.composite_index());
-        assert_eq!(drawn, [Slot::Prefilter { characters: true }, Slot::Down, Slot::Up, composite]);
-        assert_eq!(Slot::drawn(variant, false, 5).collect::<Vec<_>>(), [composite]);
+        assert_eq!(
+            drawn,
+            [Slot::Prefilter { characters: true }, Slot::Down, Slot::Up, composite, Slot::Flare]
+        );
+        assert_eq!(Slot::drawn(variant, false, 5).collect::<Vec<_>>(), [composite, Slot::Flare]);
         // Whatever a frame draws is within the set of its switches.
         let switches =
             PostVariants { layers: true, character_bloom: true, color_effects: true, ..PostVariants::NONE };

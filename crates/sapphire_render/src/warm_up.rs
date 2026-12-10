@@ -151,7 +151,8 @@ pub(crate) struct Warmed {
 }
 
 /// Terrain's pipelines as a warm-up built them (M6 W13a), and what they were built from: the shader sources'
-/// generation, the ambient constants and the fog volumes' (M6 V2).
+/// generation, the ambient constants and the fog volumes' (M6 V2), whether they hold the covered ones (M6 V5) and
+/// whether the receivers cast the storm deck's shadow (M6 V12).
 pub(crate) type WarmedTerrain = (crate::pipelines::TerrainPipelines, TerrainStamp);
 
 /// What terrain's pipelines were built from: the shader sources' generation, the mesh pipelines' ambient

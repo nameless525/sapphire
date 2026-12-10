@@ -5,6 +5,21 @@ use sapphire_look::UiQuad;
 use super::*;
 use crate::layout::Insets;
 
+/// The shipped look's colors, by what they mean.
+const LOOK: HudLook = HudLook::shipped();
+const MINT: [u8; 4] = LOOK.player;
+const ROSE: [u8; 4] = LOOK.enemy;
+const EMBER: [u8; 4] = LOOK.loss;
+const VIOLET: [u8; 4] = LOOK.meter;
+const ELEMENT: [u8; 4] = LOOK.element;
+const LIT: [u8; 4] = LOOK.lit;
+const VIOLET_INK: [u8; 4] = LOOK.ready_fill;
+
+/// Whether `quad` fills with `color`: flat, or brightening to it along a bar.
+fn fills(quad: &UiQuad, color: [u8; 4]) -> bool {
+    quad.color == color || (quad.gradient != [0.0; 3] && quad.color_end == color)
+}
+
 fn ms(ms: u64) -> Timestamp {
     Timestamp::from_nanos(ms * 1_000_000)
 }
@@ -36,12 +51,6 @@ fn frames() -> Vec<(&'static str, UiMetrics)> {
     ]
 }
 
-/// A rectangle's own area plus how far `SLANT` leans it.
-fn leaned(rect: Rect) -> Rect {
-    let lean = Vec2::new(SLANT * rect.height() * 0.5, 0.0);
-    Rect::new(rect.min - lean, rect.max + lean)
-}
-
 fn hit_circle(button: &ButtonLayout) -> Rect {
     Rect::around(button.center, Vec2::splat(button.hit))
 }
@@ -54,21 +63,18 @@ fn problems(name: &str, layout: &HudLayout) -> String {
         let _ = writeln!(problems, "{name}: {what}");
     };
     let drawn = [
-        ("attack", leaned(layout.attack.rect())),
-        ("dodge", leaned(layout.dodge.rect())),
-        ("skill", leaned(layout.skill.rect())),
+        ("attack", layout.attack.rect()),
+        ("dodge", layout.dodge.rect()),
+        ("skill", layout.skill.rect()),
         // With its energy's ring around it.
-        (
-            "ultimate",
-            leaned(Rect::around(layout.ultimate.center, Vec2::splat(layout.ultimate.half * ULTIMATE_RING))),
-        ),
-        ("player's health", leaned(layout.player.hp)),
-        ("player's energy", leaned(layout.energy)),
-        ("player's poise", leaned(layout.player.poise)),
-        ("enemy's health", leaned(layout.enemy.hp)),
-        ("enemy's poise", leaned(layout.enemy.poise)),
+        ("ultimate", Rect::around(layout.ultimate.center, Vec2::splat(layout.ultimate.half * ULTIMATE_RING))),
+        ("player's health", layout.player.hp),
+        ("player's energy", layout.energy),
+        ("player's poise", layout.player.poise),
+        ("enemy's health", layout.enemy.hp),
+        ("enemy's poise", layout.enemy.poise),
         ("the stick at rest", Rect::around(layout.stick.rest, Vec2::splat(layout.stick.radius))),
-        ("swap", leaned(layout.swap.rect())),
+        ("swap", layout.swap.rect()),
         // A party's slots (M5 C9): each chip, and its health with room for two digits of seconds after it.
         ("the party's first slot", party_row(layout, 0)),
         ("the party's second slot", party_row(layout, 1)),
@@ -126,7 +132,7 @@ fn problems(name: &str, layout: &HudLayout) -> String {
 fn party_row(layout: &HudLayout, place: usize) -> Rect {
     let party = &layout.party;
     let row = &party.rows[place];
-    let chip = leaned(Rect::around(row.chip, Vec2::splat(party.chip_half)));
+    let chip = Rect::around(row.chip, Vec2::splat(party.chip_half));
     let digits = row.digits.x + 2.0 * 0.71 * party.digit_height * 1.5;
     Rect::new(chip.min, Vec2::new(digits, chip.max.y.max(row.hp.max.y)))
 }
@@ -331,7 +337,7 @@ fn a_pause_lays_a_veil_over_the_frame_and_a_mark_in_its_middle() {
             first.axis_x[1] < 0.0 && first.axis_x[1].abs() > first.axis_y[0].abs(),
             "{name}: it stands up"
         );
-        assert!(first.axis_x[0] > 0.0, "{name}: it leans as the rest do");
+        assert!(first.axis_x[0].abs() < 1e-6, "{name}: upright, as the rest are");
 
         hud.show_pause(false);
         assert_eq!(draw(&hud), plain, "{name}: off again");
@@ -460,7 +466,7 @@ fn a_damage_number_punches_in_floats_up_fades_and_goes() {
 
     let (_, _, shape) = snapshot(&mut hud, 1140);
     let (settled_height, settled_y, _) = shape.unwrap();
-    assert!((born_height / settled_height - 1.7).abs() < 1e-3, "punched in at 1.7×");
+    assert!((born_height / settled_height - 1.35).abs() < 1e-3, "popped in at 1.35×");
     assert!(settled_y < born_y, "rising");
 
     let (_, _, shape) = snapshot(&mut hud, 1800);
@@ -587,9 +593,12 @@ fn the_cooldown_sweep_and_its_seconds_show_until_the_skill_is_ready_then_it_flas
 
     let ready = quads(&mut hud, 16, 0.0);
     assert!(ready.iter().all(|quad| quad.sweep == 0.0));
-    assert!(ready.iter().any(|quad| quad.outline_color[..3] == AMBER[..3]), "the flash");
+    // The flash is the element's soft ring, apart from the ready skill's own rim in the same color.
+    let flash = |quad: &UiQuad| quad.outline_color[..3] == ELEMENT[..3] && quad.softness > 0.0;
+    assert!(ready.iter().any(flash), "the flash");
     let settled = quads(&mut hud, 16 + (READY_FLASH * 1000.0) as u64 + 1, 0.0);
-    assert!(settled.iter().all(|quad| quad.outline_color[..3] != AMBER[..3]), "over");
+    assert!(!settled.iter().any(flash), "over");
+    assert!(settled.iter().any(|quad| quad.outline_color == ELEMENT), "ringed in the element's color, ready");
 }
 
 #[test]
@@ -638,10 +647,14 @@ fn a_design_with_a_field_it_doesnt_know_or_a_number_it_cant_lay_out_is_refused_b
     let refused = HudDesign::from_ron(&shipped.replacen("hp_height:", "hp_hieght:", 1)).expect_err("a typo");
     assert!(refused.to_string().contains("hp_hieght"), "{refused}");
     for (from, to, named) in [
-        ("attack: (offset: (0.0, 0.0), half: 46.0", "attack: (offset: (0.0, 0.0), half: 0.0", "attack.half"),
+        (
+            "attack: (offset: (-10.0, -10.0), half: 36.0",
+            "attack: (offset: (-10.0, -10.0), half: 0.0",
+            "attack.half",
+        ),
         ("rest: (92.0, -84.0)", "rest: (NaN, -84.0)", "stick.rest.0"),
         ("poise_to: 0.86", "poise_to: 1.86", "enemy.poise_to"),
-        ("mark_width: 2.5", "mark_width: 0.0", "boss.mark_width"),
+        ("mark_width: 2.0", "mark_width: 0.0", "boss.mark_width"),
     ] {
         let refused = HudDesign::from_ron(&shipped.replacen(from, to, 1)).expect_err(from);
         assert!(refused.to_string().contains(named), "{from}: {refused}");
@@ -667,11 +680,11 @@ fn a_design_with_no_ultimate_gets_the_shipped_one() {
     assert_eq!(&HudDesign::from_ron(&older).expect("reads"), design);
     for (from, to, named) in [
         (
-            "ultimate: (offset: (-112.0, -112.0), half: 32.0",
-            "ultimate: (offset: (-112.0, -112.0), half: -1.0",
+            "ultimate: (offset: (-122.0, -122.0), half: 25.0",
+            "ultimate: (offset: (-122.0, -122.0), half: -1.0",
             "ultimate.half",
         ),
-        ("energy: (top: 52.0", "energy: (top: inf", "energy.top"),
+        ("energy: (top: 13.0", "energy: (top: inf", "energy.top"),
         ("to: 0.62", "to: 1.62", "energy.to"),
     ] {
         let refused = HudDesign::from_ron(&shipped.replacen(from, to, 1)).expect_err(from);
@@ -686,7 +699,7 @@ fn a_design_with_no_ultimate_gets_the_shipped_one() {
 fn an_ultimate_draws_its_meter_and_button_only_when_there_is_one() {
     let layout = HudLayout::new(UiMetrics::new(Vec2::new(640.0, 360.0), Insets::default()));
     let with = |ultimate| HudValues { ultimate, ..values() };
-    let violet = |quads: &[UiQuad]| quads.iter().filter(|quad| quad.color == VIOLET).count();
+    let violet = |quads: &[UiQuad]| quads.iter().filter(|quad| fills(quad, VIOLET)).count();
     let swept = |quads: &[UiQuad]| -> Vec<f32> {
         quads.iter().map(|quad| quad.sweep).filter(|&sweep| sweep > 0.0).collect()
     };
@@ -783,7 +796,8 @@ fn a_design_moves_what_it_says_and_nothing_else() {
     design.dodge.offset = [-40.0, -140.0];
     design.dodge.hit = 50.0;
     let moved = HudLayout::designed(metrics, &design);
-    assert_eq!(moved.dodge.center, shipped.attack.center + Vec2::new(-40.0, -140.0));
+    let was = Vec2::from(HudDesign::shipped().dodge.offset);
+    assert_eq!(moved.dodge.center, shipped.dodge.center + Vec2::new(-40.0, -140.0) - was);
     assert_eq!(moved.dodge.hit, 50.0);
     assert_eq!((moved.attack, moved.skill, moved.stick), (shipped.attack, shipped.skill, shipped.stick));
     assert_eq!((moved.player, moved.enemy), (shipped.player, shipped.enemy));
@@ -858,8 +872,8 @@ fn a_design_with_no_party_gets_the_shipped_one() {
     assert_eq!(&HudDesign::from_ron(&older).expect("reads"), design);
     for (from, to, named) in [
         (
-            "swap: (offset: (-6.0, -176.0), half: 26.0",
-            "swap: (offset: (-6.0, -176.0), half: 0.0",
+            "swap: (offset: (-16.0, -186.0), half: 20.0",
+            "swap: (offset: (-16.0, -186.0), half: 0.0",
             "swap.half",
         ),
         ("row_height: 24.0", "row_height: -24.0", "party.row_height"),
@@ -897,7 +911,7 @@ fn a_party_draws_its_slots_and_swap_only_when_there_is_one() {
     assert!(none.iter().all(|quad| rest.any(|other| other == quad)), "it only adds");
     // The third member's rest with the bars, then the skill's cooldown and the swap's with the controls.
     assert_eq!(swept(&some), [0.6, 0.5, 0.25]);
-    let mints = |quads: &[UiQuad]| quads.iter().filter(|quad| quad.color == MINT).count();
+    let mints = |quads: &[UiQuad]| quads.iter().filter(|quad| fills(quad, MINT)).count();
     assert_eq!(mints(&some) - mints(&none), 3 + 1, "three slots' health and the pointer");
     // Everything it adds is inside its slots or its button.
     let slots = Rect::new(
@@ -935,4 +949,104 @@ fn a_fallen_member_is_struck_through_and_nobody_to_bring_in_dims_the_swap() {
     assert!(quads.iter().all(|quad| quad.sweep == 0.0), "no rest drawn for the fallen, no swap's wait");
     let dimmed = faded(WHITE, COOLING_ICON);
     assert_eq!(quads.iter().filter(|quad| quad.color == dimmed).count(), 4, "two stems and two heads");
+}
+
+/// A design from before the look was the design's (M6 W26, version 3) draws in the shipped look: what's
+/// shipped is what a design with none gets.
+#[test]
+fn a_version_2_design_reads_with_the_shipped_look() {
+    let shipped = include_str!("../../default_hud.ron");
+    assert_eq!(HudDesign::shipped().look, HudLook::shipped());
+    let (before, rest) = shipped.split_once("        look: (").expect("the shipped look");
+    let (_, after) = rest.split_once("\n        ),\n").expect("the look's close");
+    let older = format!("{before}{after}").replacen("version: 3,", "version: 2,", 1);
+    assert!(!older.contains("look:") && older.contains("version: 2,"), "{older}");
+    assert_eq!(&HudDesign::from_ron(&older).expect("reads"), HudDesign::shipped());
+}
+
+/// A look with a field it doesn't know, a weight that isn't a size or a share that isn't one is refused by
+/// name, as the places are.
+#[test]
+fn a_look_with_a_field_it_doesnt_know_or_a_weight_it_cant_draw_is_refused_by_name() {
+    let shipped = include_str!("../../default_hud.ron");
+    let refused = HudDesign::from_ron(&shipped.replacen("element:", "elemnt:", 1)).expect_err("a typo");
+    assert!(refused.to_string().contains("elemnt"), "{refused}");
+    for (from, to, named) in [
+        ("rim_width: 0.75", "rim_width: 0.0", "look.rim_width"),
+        ("button_rim_width: 1.25", "button_rim_width: NaN", "look.button_rim_width"),
+        ("damage_height: 16.0", "damage_height: -16.0", "look.damage_height"),
+        ("heavy_scale: 1.5", "heavy_scale: 0.0", "look.heavy_scale"),
+        ("fill_from: 0.62", "fill_from: 1.62", "look.fill_from"),
+        ("glyph_outline_width: 1.25", "glyph_outline_width: 0.0", "look.glyph_outline_width"),
+    ] {
+        let refused = HudDesign::from_ron(&shipped.replacen(from, to, 1)).expect_err(from);
+        assert!(refused.to_string().contains(named), "{from}: {refused}");
+    }
+}
+
+/// The floors the thin look keeps (M6 W26): every number the HUD draws stands 13 points tall or more, above the
+/// 12 the text's default is held to on a Deck (`game_ui`'s `tests/text_size.rs`, which measures them drawn), and
+/// a cooldown's seconds over its button 20; a heavy hit's is half again a normal one's and no more; every button
+/// takes a thumb 68 points across at least and everywhere its smaller disc shows; every glyph's dark outline is
+/// a point wide or more; and a bar is never thinner than 2 points, a phone's 6 pixels.
+#[test]
+fn the_shipped_design_keeps_its_floors() {
+    let design = HudDesign::shipped();
+    let look = &design.look;
+    let numbers = [
+        ("the player's health", design.player.bars.digit_height),
+        ("the enemy's", design.enemy.bars.digit_height),
+        ("a boss's", design.boss.bars.digit_height),
+        ("a party's slot", design.party.digit_height),
+        ("a damage number", look.damage_height),
+    ];
+    for (what, height) in numbers {
+        assert!(height >= 13.0, "{what}'s digits are {height} points tall");
+    }
+    assert!(look.countdown_height >= 20.0, "a cooldown's seconds are {} points tall", look.countdown_height);
+    assert!(look.glyph_outline_width >= 1.0, "a glyph's outline is {} points wide", look.glyph_outline_width);
+    assert_eq!(look.heavy_scale, 1.5, "a heavy hit's number, against a normal one's");
+    let buttons = [
+        ("attack", design.attack),
+        ("dodge", design.dodge),
+        ("skill", design.skill),
+        ("ultimate", design.ultimate),
+        ("swap", design.swap),
+    ];
+    for (what, button) in buttons {
+        assert!(button.hit * 2.0 >= 68.0, "{what} takes a finger {} across", button.hit * 2.0);
+        assert!(button.hit >= button.half, "{what} can't be pressed everywhere it shows");
+    }
+    let bars = [
+        ("the player's health", design.player.bars.hp_height),
+        ("the enemy's", design.enemy.bars.hp_height),
+        ("a boss's", design.boss.bars.hp_height),
+        ("the player's poise", design.player.bars.poise_bottom - design.player.bars.poise_top),
+        ("the enemy's", design.enemy.bars.poise_bottom - design.enemy.bars.poise_top),
+        ("the energy", design.energy.bottom - design.energy.top),
+        ("the other foes'", design.enemy.others_bottom - design.enemy.others_top),
+        ("a party's slot's health", design.party.bar_height),
+    ];
+    for (what, height) in bars {
+        assert!(height >= 2.0, "{what} is {height} points thick");
+    }
+}
+
+/// A round button draws in two quads, its disc and its glyph, where the cut one drew three with its shadow, and
+/// the stick at rest in two where it drew three (M6 W26): the thin look costs no more quads than the heavy one.
+#[test]
+fn the_controls_draw_a_disc_and_a_glyph_each() {
+    let layout = HudLayout::new(UiMetrics::new(Vec2::new(640.0, 360.0), Insets::default()));
+    let values = HudValues { skill: SkillValues::default(), ..values() };
+    let mut hud = CombatHud::new();
+    let actions = TouchActions::default();
+    hud.update(ms(0), &values, &actions);
+    let mut shown = UiDrawList::default();
+    let with = hud.draw(&layout, &actions, &mut shown).quads;
+    hud.show_controls(false);
+    let mut hidden = UiDrawList::default();
+    let without = hud.draw(&layout, &actions, &mut hidden).quads;
+    assert_eq!(with - without, 3 * 2 + 2, "three buttons and the stick at rest");
+    let discs = shown.quads.iter().filter(|quad| quad.uv == hud.atlas.sprites.disc.uv).count();
+    assert_eq!(discs, 3 + 2, "each button's disc, and the stick's ring and knob");
 }

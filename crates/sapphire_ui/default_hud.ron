@@ -3,21 +3,24 @@
 // An offset's y below 0 is up the frame.
 (
     type: "sapphire::ui::HudDesign",
-    version: 2,
+    version: 3,
     data: (
         // Below this the whole HUD shrinks to fit: a phone's frame, wide and short.
         full_size: (470.0, 330.0),
         // Space between the safe area's edge and what sits on it.
         margin: 16.0,
-        // The right thumb's cluster: the attack in the corner, the others around it.
-        attack: (offset: (0.0, 0.0), half: 46.0, hit: 62.0),
-        dodge: (offset: (-22.0, -100.0), half: 30.0, hit: 38.0),
-        skill: (offset: (-104.0, -30.0), half: 30.0, hit: 38.0),
+        // The right thumb's cluster: the attack in the corner, the others around it. Each is drawn `half` from
+        // its middle and takes a finger within `hit`, which is larger: the discs are small, the thumb isn't. The
+        // corner's place is `margin` and the attack's `half` in from the safe area's corner, and every offset
+        // is from there, so the attack's moves it back to where its finger's circle fits.
+        attack: (offset: (-10.0, -10.0), half: 36.0, hit: 62.0),
+        dodge: (offset: (-32.0, -110.0), half: 23.0, hit: 38.0),
+        skill: (offset: (-114.0, -40.0), half: 23.0, hit: 38.0),
         // The ultimate's, at the cluster's top: drawn and pressed only while there's an ultimate to show.
-        ultimate: (offset: (-112.0, -112.0), half: 32.0, hit: 40.0),
+        ultimate: (offset: (-122.0, -122.0), half: 25.0, hit: 40.0),
         // A party's swap, over the dodge at the cluster's top: drawn and pressed only while there's a party
         // to show, and low enough to stay under the HUD's words in the top corner on a phone 375 points tall.
-        swap: (offset: (-6.0, -176.0), half: 26.0, hit: 34.0),
+        swap: (offset: (-16.0, -186.0), half: 20.0, hit: 34.0),
         // The left thumb's zone: its rest from the bottom left, and how much of the safe area it takes,
         // from under the bars' share of the height across the width's.
         stick: (radius: 52.0, rest: (92.0, -84.0), zone_top: 0.28, zone_width: 0.46),
@@ -29,62 +32,108 @@
             width: 0.27,
             max_width: 210.0,
             bars: (
-                hp_height: 13.0,
-                poise_top: 19.0,
-                poise_bottom: 25.0,
+                hp_height: 5.0,
+                poise_top: 8.0,
+                poise_bottom: 10.0,
                 poise_from: 0.0,
                 poise_to: 0.72,
-                digits_top: 40.0,
+                digits_top: 26.0,
                 digits_along: 0.0,
-                digit_height: 16.0,
+                digit_height: 13.0,
             ),
         ),
         enemy: (
             max_width: 360.0,
             bars: (
-                hp_height: 11.0,
-                poise_top: 17.0,
-                poise_bottom: 23.0,
+                hp_height: 4.0,
+                poise_top: 7.0,
+                poise_bottom: 9.0,
                 poise_from: 0.14,
                 poise_to: 0.86,
-                digits_top: 38.0,
+                digits_top: 24.0,
                 digits_along: 0.5,
-                digit_height: 15.0,
+                digit_height: 13.0,
             ),
-            others_top: 29.0,
-            others_bottom: 34.0,
+            others_top: 13.0,
+            others_bottom: 15.0,
         ),
         // The player's energy meter, for the ultimate: its top and bottom under where the player's bars hang,
         // and where it runs as shares of their width.
-        energy: (top: 52.0, bottom: 58.0, from: 0.0, to: 0.62),
-        // A boss's bars, in the enemy's place: wider and taller, with an inked mark across its health
+        energy: (top: 13.0, bottom: 15.0, from: 0.0, to: 0.62),
+        // A boss's bars, in the enemy's place: wider and a little taller, with an inked mark across its health
         // where each of its phases falls.
         boss: (
             max_width: 440.0,
             bars: (
-                hp_height: 14.0,
-                poise_top: 20.0,
-                poise_bottom: 26.0,
+                hp_height: 5.0,
+                poise_top: 8.0,
+                poise_bottom: 10.0,
                 poise_from: 0.14,
                 poise_to: 0.86,
-                digits_top: 42.0,
+                digits_top: 26.0,
                 digits_along: 0.5,
-                digit_height: 16.0,
+                digit_height: 13.0,
             ),
-            mark_width: 2.5,
+            mark_width: 2.0,
         ),
         // A party's slots, a row each down the left under the player's name: each member's chip, its health
         // after `bar_gap`, and the seconds of its rest after another; the HUD's words for who comes next and
         // who has fallen follow those (`content/ui/hud.ui.ron`'s `party`).
         party: (
-            top: 108.0,
+            top: 80.0,
             row_height: 24.0,
             row_gap: 4.0,
-            chip_half: 12.0,
+            chip_half: 11.0,
             bar_gap: 8.0,
             bar_width: 64.0,
-            bar_height: 6.0,
-            digit_height: 14.0,
+            bar_height: 3.0,
+            digit_height: 13.0,
+        ),
+        // What everything draws in (M6 W26): thin, light and round, so the world dominates. Colors are
+        // display-encoded (red, green, blue, alpha); widths and heights are points.
+        look: (
+            // What each color means: the player's health, the enemy's, poise and anything charging, health
+            // just lost, the ultimate's energy, and the player's element (the ring of the skill ready to use,
+            // and the damage numbers' tint).
+            player: (96, 243, 212, 255),
+            enemy: (255, 66, 92, 255),
+            poise: (255, 192, 56, 255),
+            loss: (255, 112, 58, 255),
+            meter: (152, 120, 255, 255),
+            element: (112, 214, 255, 255),
+            // A bar's fill starts this share of its color at its left end and brightens to all of it.
+            fill_from: 0.62,
+            // A bar's empty length, faint, and its thin rim.
+            track: (6, 9, 16, 110),
+            rim: (236, 242, 250, 150),
+            rim_width: 0.75,
+            // A button's disc: a dark fill the world shows through, under a thin white rim; the skill ready to
+            // use has a wider rim in the element's color, as does a party's member on the field, in white.
+            button_fill: (9, 12, 20, 90),
+            button_rim: (246, 250, 255, 220),
+            button_rim_width: 1.25,
+            ready_rim_width: 2.25,
+            // Damage numbers: small, a heavy hit's half again as large, with a thin outline.
+            damage_height: 16.0,
+            heavy_scale: 1.5,
+            damage_outline: 1.0,
+            // A cooldown's seconds over its button.
+            countdown_height: 20.0,
+            // A dark outline round every glyph, so it stands apart from its disc over a bright world.
+            glyph_outline: (8, 10, 18, 230),
+            glyph_outline_width: 1.25,
+            // A button under a finger, lifted toward white.
+            pressed: (200, 210, 230, 110),
+            // The ultimate ready: its energy gone nearly white, and its disc's fill deep in the meter's color.
+            lit: (236, 228, 255, 255),
+            ready_fill: (44, 26, 92, 170),
+            // The ultimate's energy ring, and a ready flash's ring as it spreads.
+            ring_width: 2.0,
+            flash_width: 2.5,
+            // The pause mark's two bars: long, wide, and apart from the middle.
+            pause_length: 56.0,
+            pause_width: 12.0,
+            pause_apart: 16.0,
         ),
     ),
 )

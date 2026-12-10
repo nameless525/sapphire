@@ -23,8 +23,8 @@ use sapphire_render::{
 };
 use sapphire_rhi::{GpuContext, GpuContextDesc, GpuInstance, GpuInstanceDesc, wgpu};
 use sapphire_ui::{
-    Atlas, Button, ButtonState, CombatHud, FighterValues, HudLayout, HudValues, Insets, Paint, Painter, Rect,
-    SkillValues, TouchActions, UiMetrics,
+    Atlas, Button, ButtonState, CombatHud, FighterValues, HudDesign, HudLayout, HudValues, Insets, Paint,
+    Painter, Rect, SkillValues, TouchActions, UiMetrics,
 };
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -429,9 +429,12 @@ fn a_cooldown_s_sweep_covers_its_share_clockwise_from_the_top() {
     assert!(!bright(40, 40), "not the top left");
 }
 
-/// The combat HUD, its fixed values, at `metrics`, with a thumb on each of the buttons `held`.
+/// The combat HUD, its fixed values, at `metrics`, with a thumb on each of the buttons `held`. Its bars' fills
+/// are flat, so the health's mint is one exact code wherever its fill ends.
 fn hud_list(metrics: UiMetrics, held: &[Button]) -> (HudLayout, UiDrawList) {
-    let layout = HudLayout::new(metrics);
+    let mut design = *HudDesign::shipped();
+    design.look.fill_from = 1.0;
+    let layout = HudLayout::designed(metrics, &design);
     let timestamp = sapphire_platform::Timestamp::from_nanos(1);
     let mut actions = TouchActions::default();
     for &button in held {
@@ -500,7 +503,7 @@ fn the_hud_s_pixels_follow_their_anchors_at_three_aspect_ratios_and_inside_inset
 
         // The health bar's fill is on the top left of the safe area, half its length.
         let bar = layout.player.hp;
-        let lean = bar.height() * 0.5 * sapphire_ui::hud::SLANT + 2.0;
+        let lean = 2.0;
         if (health.0 as f32) < bar.min.x - lean || (health.0 as f32) > bar.min.x + lean {
             failures += &format!("{name}: the health fill starts at {} where its bar is {bar:?}\n", health.0);
         }

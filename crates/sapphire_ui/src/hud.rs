@@ -1,39 +1,43 @@
 //! The combat HUD: its layout, its values and how it draws.
 //!
-//! # The look
+//! # The look (M6 W26)
 //!
-//! Nothing here is a generic mobile circle. Shapes lean: bars, digits and buttons share one slant,
-//! so the whole frame reads as moving forward. Buttons are near-square with two corners cut hard,
-//! inked nearly black with a crisp pale edge and a white glyph, so they read over a bright sky or a
-//! dark street alike. Color is rationed and always means something: mint for the player's health,
-//! rose for the enemy's, amber for poise and anything charging, ember for health just lost, violet for
-//! the ultimate's energy, which goes nearly white once it's full. Damage numbers are large, heavy and
-//! slanted with a dark outline, and they punch in and float off.
+//! Thin, light and round, so the world dominates the frame, as in the reference games' combat screens.
+//! Bars are thin strips on a faint translucent track with a thin pale rim, their fills brightening along
+//! their length. Buttons are discs, a dark translucent fill under a thin white rim with a white glyph, so
+//! the world shows through them; the skill ready to use is ringed in the player's element's colour instead.
+//! Nothing leans: bars, digits and buttons stand upright. Damage numbers are small and tinted by the
+//! element, with a thin outline, a heavy hit's half again as large, and they pop in and float off. Color is
+//! rationed and always means something: the player's health, the enemy's, poise and anything charging, health
+//! just lost, the ultimate's energy (which goes nearly white once it's full) and the element. The colors and
+//! main weights an artist would tune are the design's (`default_hud.ron`'s `look`, [`HudLook`]); the few
+//! inks, shares and small weights left are this file's constants; what a piece is and where it stands are
+//! code and [`HudDesign`]'s places.
 //!
 //! # The ultimate (M3 Q3c)
 //!
 //! A fighter with an energy meter has [`HudValues::ultimate`]. Its meter is a violet bar under the
-//! player's health digits, drawn whenever the bars are, and its button stands at the top of the right
-//! thumb's cluster: the buttons' cut shape with an eight-point burst, ringed by its energy filling
-//! clockwise from the top. Full, the ring closes and goes nearly white, the button's ink turns violet
-//! and a violet halo breathes behind it; it flashes once as it gets there. With no ultimate nothing of
-//! it draws, and `game_ui`'s zones don't take a finger there.
+//! player's health, drawn whenever the bars are, and its button stands at the top of the right thumb's
+//! cluster: a disc with an eight-point burst, ringed by its energy filling clockwise from the top. Full, the
+//! ring closes and goes nearly white, the button's fill turns violet and a violet halo breathes behind it; it
+//! flashes once as it gets there. With no ultimate nothing of it draws, and `game_ui`'s zones don't take a
+//! finger there.
 //!
 //! # A boss
 //!
-//! A foe that's a boss ([`HudValues::boss`]) draws in the boss's place, wider and taller than any other
-//! foe's, with an inked mark across its health where each of its phases falls (M3 B3). Its name, a key in
-//! the game's words that its kind of enemy holds, isn't drawn here yet: the HUD's words come with M3 U7.
+//! A foe that's a boss ([`HudValues::boss`]) draws in the boss's place, wider than any other foe's, with an
+//! inked mark across its health where each of its phases falls (M3 B3). Its name, a key in the game's words
+//! that its kind of enemy holds, is the HUD's document's (`game_ui`'s `HudModel`).
 //!
 //! # The party (M5 C9)
 //!
 //! A fight with a party ([`HudValues::party`]) has a slot for each member down the left, under the player's
-//! name: a chip with the member's place in the party (1 to 3), the member's health beside it, and, off the
-//! field, its rest. Whoever's on the field has a lit edge and a mint pointer at its chip, and its health is
-//! the player's bars'. A member still resting has its chip darkened by a wedge closing clockwise, as the
-//! skill's is, its number dimmed, and the whole seconds left beside its health. A fallen one is struck
-//! through, its number dimmed. Who a press of the swap would bring in, and who has fallen, is said in words,
-//! by the HUD's document (`game_ui`'s `HudModel::follow_fight`), on plates beside the slots.
+//! name: a round chip with the member's place in the party (1 to 3), the member's health beside it, and, off
+//! the field, its rest. Whoever's on the field has a lit rim and a pointer at its chip in the player's colour,
+//! and its health is the player's bars'. A member still resting has its chip darkened by a wedge closing
+//! clockwise, as the skill's is, its number dimmed, and the whole seconds left beside its health. A fallen one
+//! is struck through, its number dimmed. Who a press of the swap would bring in, and who has fallen, is said
+//! in words, by the HUD's document (`game_ui`'s `HudModel::follow_fight`), on plates beside the slots.
 //!
 //! Its swap button stands at the top of the right thumb's cluster, two arrows passing: the cooldown of
 //! whoever's on the field closes over it, with its seconds, as the skill's does, and with nobody to bring in
@@ -49,7 +53,7 @@
 use std::sync::OnceLock;
 
 use bevy_reflect::TypePath;
-use sapphire_reflect::Versioned;
+use sapphire_reflect::{Decoder, VersionError, Versioned};
 use sapphire_serialize::DocumentError;
 use serde::{Deserialize, Serialize};
 
@@ -65,38 +69,19 @@ use crate::layout::{Anchor, Rect, UiMetrics};
 use crate::paint::{Align, Paint, Painter, faded};
 use crate::touch::{Button, ButtonState, StickState, TouchActions};
 
-/// Every shape's lean: points to the right per point of height, going up.
-pub const SLANT: f32 = 0.3;
-
 const INK: [u8; 4] = [9, 12, 20, 235];
 const PALE: [u8; 4] = [226, 234, 240, 255];
 const WHITE: [u8; 4] = [255, 255, 255, 255];
-const MINT: [u8; 4] = [96, 243, 212, 255];
-const ROSE: [u8; 4] = [255, 66, 92, 255];
-const AMBER: [u8; 4] = [255, 192, 56, 255];
-/// The ultimate's energy, charging.
-const VIOLET: [u8; 4] = [152, 120, 255, 255];
-/// The ultimate's energy, full: violet gone nearly white.
-const LIT: [u8; 4] = [236, 228, 255, 255];
-/// The ultimate's button's ink once it's ready.
-const VIOLET_INK: [u8; 4] = [44, 26, 92, 240];
 /// The shipped layout (see [`HudDesign::shipped`]).
 const SHIPPED_DESIGN: &str = include_str!("../default_hud.ron");
 
-/// A health bar's trailing segment: what a hit just took.
-const EMBER: [u8; 4] = [255, 112, 58, 255];
 /// How wide the inked edge between a health bar's fill and its trailing segment is, in points.
-const TRAIL_EDGE: f32 = 2.5;
-const SHADOW: [u8; 4] = [0, 0, 0, 170];
+const TRAIL_EDGE: f32 = 2.0;
 const OUTLINE: [u8; 4] = [8, 10, 18, 255];
 
 /// What a pause lays over the frame. Blending is in linear light, so it takes this much to read as
 /// waiting at a glance, with what's held still there underneath.
 const VEIL: [u8; 4] = [6, 8, 14, 190];
-/// The pause mark's bars, in points: how long, how wide, and how far each stands from the middle.
-const PAUSE_BAR_LENGTH: f32 = 76.0;
-const PAUSE_BAR_WIDTH: f32 = 24.0;
-const PAUSE_BAR_APART: f32 = 24.0;
 
 /// Damage numbers alive at once: a new one past this replaces the oldest.
 pub const MAX_DAMAGE_NUMBERS: usize = 16;
@@ -105,7 +90,9 @@ const DAMAGE_LIFE: f32 = 0.95;
 /// How long its punch-in takes.
 const DAMAGE_POP: f32 = 0.14;
 /// How far it floats, in points.
-const DAMAGE_RISE: f32 = 30.0;
+const DAMAGE_RISE: f32 = 22.0;
+/// How much larger than its size it is as it's born, settling within [`DAMAGE_POP`].
+const DAMAGE_PUNCH: f32 = 0.35;
 /// The share of its life it stays whole before fading.
 const DAMAGE_WHOLE: f32 = 0.55;
 
@@ -148,7 +135,7 @@ pub struct ButtonLayout {
 }
 
 impl ButtonLayout {
-    /// The drawn shape, ignoring its slant and press.
+    /// The drawn disc's square, ignoring its press.
     pub fn rect(&self) -> Rect {
         Rect::around(self.center, Vec2::splat(self.half))
     }
@@ -225,6 +212,8 @@ pub struct HudLayout {
     pub energy: Rect,
     /// Everything scales by this: 1 unless the frame is smaller than a phone.
     pub scale: f32,
+    /// The design's colors and weights, which the drawing reads.
+    pub look: HudLook,
 }
 
 impl HudLayout {
@@ -306,6 +295,7 @@ impl HudLayout {
             others,
             energy,
             scale,
+            look: design.look,
         }
     }
 
@@ -358,6 +348,126 @@ pub struct HudDesign {
     /// The party's slots (M5 C9). A design written before it had them gets the shipped ones.
     #[serde(default = "PartyDesign::shipped")]
     pub party: PartyDesign,
+    /// The colors and weights everything draws in (M6 W26). A design written before it had them gets the
+    /// shipped ones.
+    #[serde(default = "HudLook::shipped")]
+    pub look: HudLook,
+}
+
+/// What the HUD draws in (M6 W26): its colors, display-encoded with alpha, and its weights in points. A bar's
+/// fill brightens along it from `fill_from` of its color at its left end to the whole color at its right.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HudLook {
+    /// The player's health, and whatever points at the player.
+    pub player: [u8; 4],
+    /// The enemy's health.
+    pub enemy: [u8; 4],
+    /// Poise, and anything charging.
+    pub poise: [u8; 4],
+    /// Health a hit just took: a bar's trailing segment.
+    pub loss: [u8; 4],
+    /// The ultimate's energy, its meter and its ring.
+    pub meter: [u8; 4],
+    /// The player's element: the ring of the skill ready to use, and the damage numbers' tint.
+    pub element: [u8; 4],
+    /// How deep a bar's fill starts at its left end, a share of its color: 1 is a flat fill.
+    pub fill_from: f32,
+    /// What a bar's empty length shows, and its rim.
+    pub track: [u8; 4],
+    pub rim: [u8; 4],
+    pub rim_width: f32,
+    /// A button's fill and rim: translucent, so the world shows through.
+    pub button_fill: [u8; 4],
+    pub button_rim: [u8; 4],
+    pub button_rim_width: f32,
+    /// The rim of the skill ready to use, in the element's color, and of a party's member on the field.
+    pub ready_rim_width: f32,
+    /// A damage number's height before the player's text size, how much larger a heavy hit's is, and the
+    /// width of its outline.
+    pub damage_height: f32,
+    pub heavy_scale: f32,
+    pub damage_outline: f32,
+    /// A cooldown's seconds over its button, before the player's text size.
+    pub countdown_height: f32,
+    /// The dark outline round every button's glyph, and its width: what keeps a glyph apart from its
+    /// translucent disc over a bright world.
+    pub glyph_outline: [u8; 4],
+    pub glyph_outline_width: f32,
+    /// A button's fill while a finger is down on it: lifted toward white.
+    pub pressed: [u8; 4],
+    /// The ultimate's energy, full: its meter, its ring, its glyph and its flash, the meter's color gone nearly
+    /// white.
+    pub lit: [u8; 4],
+    /// The ultimate's button's fill once it's ready: its energy's color, deep and translucent.
+    pub ready_fill: [u8; 4],
+    /// The width of the ultimate's energy ring, and of a ready flash's ring as it spreads.
+    pub ring_width: f32,
+    pub flash_width: f32,
+    /// The pause mark's two bars: how long, how wide, and how far each stands from the middle.
+    pub pause_length: f32,
+    pub pause_width: f32,
+    pub pause_apart: f32,
+}
+
+impl Default for HudLook {
+    fn default() -> Self {
+        Self::shipped()
+    }
+}
+
+impl HudLook {
+    /// The look in `default_hud.ron`: what a design with none gets.
+    pub const fn shipped() -> Self {
+        Self {
+            player: [96, 243, 212, 255],
+            enemy: [255, 66, 92, 255],
+            poise: [255, 192, 56, 255],
+            loss: [255, 112, 58, 255],
+            meter: [152, 120, 255, 255],
+            element: [112, 214, 255, 255],
+            fill_from: 0.62,
+            track: [6, 9, 16, 110],
+            rim: [236, 242, 250, 150],
+            rim_width: 0.75,
+            button_fill: [9, 12, 20, 90],
+            button_rim: [246, 250, 255, 220],
+            button_rim_width: 1.25,
+            ready_rim_width: 2.25,
+            damage_height: 16.0,
+            heavy_scale: 1.5,
+            damage_outline: 1.0,
+            countdown_height: 20.0,
+            glyph_outline: [8, 10, 18, 230],
+            glyph_outline_width: 1.25,
+            pressed: [200, 210, 230, 110],
+            lit: [236, 228, 255, 255],
+            ready_fill: [44, 26, 92, 170],
+            ring_width: 2.0,
+            flash_width: 2.5,
+            pause_length: 56.0,
+            pause_width: 12.0,
+            pause_apart: 16.0,
+        }
+    }
+
+    /// `color` as a bar's fill: from `fill_from` of it at the bar's left end to all of it at its right.
+    fn bar(&self, color: [u8; 4]) -> Paint {
+        let [r, g, b, a] = color;
+        let deep = |channel: u8| (f32::from(channel) * self.fill_from).round() as u8;
+        Paint::gradient([deep(r), deep(g), deep(b), a], color)
+    }
+
+    /// A button's glyph in `color`, faded to `share`, inside its dark outline, which stays whole so a dimmed
+    /// glyph still stands apart from its disc.
+    fn glyph(&self, color: [u8; 4], share: f32, scale: f32) -> Paint {
+        Paint::outlined(faded(color, share), self.glyph_outline, self.glyph_outline_width * scale)
+    }
+
+    /// A bar's track: its empty length, with a thin rim.
+    fn track(&self, scale: f32) -> Paint {
+        Paint::outlined(self.track, self.rim, self.rim_width * scale)
+    }
 }
 
 /// A button: where it stands from the attack's corner place, how far it's drawn and how far it takes a touch.
@@ -372,12 +482,12 @@ pub struct ButtonDesign {
 impl ButtonDesign {
     /// The ultimate's place in `default_hud.ron`: what a design with none gets.
     pub const fn shipped_ultimate() -> Self {
-        Self { offset: [-112.0, -112.0], half: 32.0, hit: 40.0 }
+        Self { offset: [-122.0, -122.0], half: 25.0, hit: 40.0 }
     }
 
     /// The swap's place in `default_hud.ron`: what a design with none gets.
     pub const fn shipped_swap() -> Self {
-        Self { offset: [-6.0, -176.0], half: 26.0, hit: 34.0 }
+        Self { offset: [-16.0, -186.0], half: 20.0, hit: 34.0 }
     }
 }
 
@@ -402,14 +512,14 @@ impl PartyDesign {
     /// The slots' place in `default_hud.ron`: what a design with none gets.
     pub const fn shipped() -> Self {
         Self {
-            top: 108.0,
+            top: 80.0,
             row_height: 24.0,
             row_gap: 4.0,
-            chip_half: 12.0,
+            chip_half: 11.0,
             bar_gap: 8.0,
             bar_width: 64.0,
-            bar_height: 6.0,
-            digit_height: 14.0,
+            bar_height: 3.0,
+            digit_height: 13.0,
         }
     }
 
@@ -446,7 +556,7 @@ pub struct MeterDesign {
 impl MeterDesign {
     /// The energy meter's place in `default_hud.ron`: what a design with none gets.
     pub const fn shipped_energy() -> Self {
-        Self { top: 52.0, bottom: 58.0, from: 0.0, to: 0.62 }
+        Self { top: 13.0, bottom: 15.0, from: 0.0, to: 0.62 }
     }
 }
 
@@ -524,8 +634,16 @@ pub struct BossBarsDesign {
 }
 
 impl Versioned for HudDesign {
-    /// 1: M3 S3. 2: M3 B3 added the boss's bars.
-    const VERSION: u32 = 2;
+    /// 1: M3 S3. 2: M3 B3 added the boss's bars. 3: M6 W26 added the look, which a version 2 document gets
+    /// the shipped one of, so it decodes as it is.
+    const VERSION: u32 = 3;
+
+    fn upgrade<D: Decoder>(version: u32, data: D) -> Result<Self, VersionError<D::Error>> {
+        match version {
+            2 => data.decode().map_err(VersionError::Decode),
+            found => Err(VersionError::TooOld { found, oldest: 2 }),
+        }
+    }
 }
 
 /// A HUD design document that can't be used.
@@ -578,6 +696,7 @@ impl HudDesign {
             energy,
             boss,
             party,
+            look,
         } = self;
         let sizes = [
             ("full_size.0", full_size[0]),
@@ -608,6 +727,19 @@ impl HudDesign {
             ("party.bar_width", party.bar_width),
             ("party.bar_height", party.bar_height),
             ("party.digit_height", party.digit_height),
+            ("look.rim_width", look.rim_width),
+            ("look.button_rim_width", look.button_rim_width),
+            ("look.ready_rim_width", look.ready_rim_width),
+            ("look.damage_height", look.damage_height),
+            ("look.heavy_scale", look.heavy_scale),
+            ("look.damage_outline", look.damage_outline),
+            ("look.countdown_height", look.countdown_height),
+            ("look.glyph_outline_width", look.glyph_outline_width),
+            ("look.ring_width", look.ring_width),
+            ("look.flash_width", look.flash_width),
+            ("look.pause_length", look.pause_length),
+            ("look.pause_width", look.pause_width),
+            ("look.pause_apart", look.pause_apart),
         ];
         for (field, value) in sizes {
             if !value.is_finite() || value <= 0.0 {
@@ -667,6 +799,7 @@ impl HudDesign {
             ("boss.poise_from", boss.bars.poise_from),
             ("boss.poise_to", boss.bars.poise_to),
             ("boss.digits_along", boss.bars.digits_along),
+            ("look.fill_from", look.fill_from),
         ];
         for (field, value) in shares {
             if !(0.0..=1.0).contains(&value) {
@@ -1065,27 +1198,23 @@ impl CombatHud {
         list.atlas = Some(Arc::clone(&self.atlas.image));
         let before = list.quads.len();
         let mut painter = Painter::new(&mut list.quads, &self.atlas.sprites);
-        self.draw_fighter(
-            &mut painter,
-            &layout.player,
-            &self.values.player,
-            &self.player_trail,
-            MINT,
-            layout.scale,
-        );
+        let look = &layout.look;
+        let player = (&self.values.player, &self.player_trail, look.player);
+        self.draw_fighter(&mut painter, &layout.player, player, look, layout.scale);
         if let Some(ultimate) = &self.values.ultimate {
-            self.draw_energy(&mut painter, layout.energy, ultimate, layout.scale);
+            self.draw_energy(&mut painter, layout.energy, ultimate, look, layout.scale);
         }
         if let Some(enemy) = &self.values.enemy {
             let bars = if self.values.boss.is_some() { &layout.boss } else { &layout.enemy };
-            self.draw_fighter(&mut painter, bars, enemy, &self.enemy_trail, ROSE, layout.scale);
+            let enemy = (enemy, &self.enemy_trail, look.enemy);
+            self.draw_fighter(&mut painter, bars, enemy, look, layout.scale);
         }
         if let (Some(_), Some(boss)) = (self.values.enemy, &self.values.boss) {
             draw_marks(&mut painter, layout, boss);
         }
         self.draw_others(&mut painter, layout);
         if let Some(party) = &self.values.party {
-            draw_party(&mut painter, &layout.party, party, self.text_scale, layout.scale);
+            draw_party(&mut painter, &layout.party, party, look, self.text_scale, layout.scale);
         }
         let scale = layout.scale;
         if self.controls_shown {
@@ -1098,66 +1227,63 @@ impl CombatHud {
             ];
             for (button, icon) in icons {
                 let press = self.press[button.index()];
-                // A skill cooling down gives its middle to the seconds.
-                let cooling = button == Button::Skill && self.values.skill.cooldown > 0.0;
+                // A skill cooling down gives its middle to the seconds; one ready to use is ringed in the
+                // element's colour.
+                let skill = button == Button::Skill;
+                let cooling = skill && self.values.skill.cooldown > 0.0;
                 let icon_share = if cooling { COOLING_ICON } else { 1.0 };
-                draw_button(
-                    &mut painter,
-                    layout.button(button),
-                    actions.button(button),
-                    press,
-                    icon,
-                    icon_share,
-                    scale,
-                );
+                let shape = ButtonShape { look, ready: skill && !cooling, scale };
+                let (place, state) = (layout.button(button), actions.button(button));
+                draw_button(&mut painter, place, state, press, icon, icon_share, shape);
             }
-            self.draw_skill_state(&mut painter, &layout.skill, scale);
+            self.draw_skill_state(&mut painter, &layout.skill, look, scale);
             if let Some(ultimate) = &self.values.ultimate {
                 let press = self.press[Button::Ultimate.index()];
                 let state = actions.button(Button::Ultimate);
-                self.draw_ultimate(&mut painter, &layout.ultimate, state, press, ultimate, scale);
+                self.draw_ultimate(&mut painter, &layout.ultimate, state, press, ultimate, look, scale);
             }
             if let Some(party) = &self.values.party {
                 let press = self.press[Button::Swap.index()];
                 let state = actions.button(Button::Swap);
-                draw_swap(&mut painter, &layout.swap, state, press, party, scale);
+                let shape = ButtonShape { look, ready: false, scale };
+                draw_swap(&mut painter, &layout.swap, state, press, party, shape);
             }
         }
         let mut numbers = 0;
         for number in self.damage.iter().flatten() {
-            numbers += u32::from(self.draw_damage(&mut painter, number, scale));
+            numbers += u32::from(self.draw_damage(&mut painter, number, look, scale));
         }
         if self.pause_shown {
-            draw_pause(&mut painter, layout);
+            draw_pause(&mut painter, layout, look);
         }
         HudStats { quads: (list.quads.len() - before) as u32, damage_numbers: numbers }
     }
 
+    /// A fighter's bars: its health over a faint track, with what a hit just took trailing it, its poise under
+    /// it, and its health in points if it has them.
     fn draw_fighter(
         &self,
         painter: &mut Painter<'_>,
         bars: &BarsLayout,
-        values: &FighterValues,
-        trail: &Trail,
-        color: [u8; 4],
+        (values, trail, color): (&FighterValues, &Trail, [u8; 4]),
+        look: &HudLook,
         scale: f32,
     ) {
-        let edge = 1.5 * scale;
-        painter.bar(bars.hp, SLANT, (0.0, 1.0), Paint::outlined(INK, PALE, edge));
-        painter.bar(bars.hp, SLANT, (values.hp, trail.trail), Paint::fill(EMBER));
-        painter.bar(bars.hp, SLANT, (0.0, values.hp), Paint::fill(color));
+        painter.bar(bars.hp, 0.0, (0.0, 1.0), look.track(scale));
+        painter.bar(bars.hp, 0.0, (values.hp, trail.trail), Paint::fill(look.loss));
+        painter.bar(bars.hp, 0.0, (0.0, values.hp), look.bar(color));
         if trail.trail > values.hp {
             // Where what's left ends and what was just lost begins, as an inked edge rather than the
-            // change from the fill's colour to ember alone (M4 A5, m4-plan §3 "Colour").
+            // change from the fill's colour to the loss's alone (M4 A5, m4-plan §3 "Colour").
             let half = 0.5 * TRAIL_EDGE * scale / bars.hp.width().max(1.0);
-            painter.bar(bars.hp, SLANT, (values.hp - half, values.hp + half), Paint::fill(INK));
+            painter.bar(bars.hp, 0.0, (values.hp - half, values.hp + half), Paint::fill(INK));
         }
-        painter.bar(bars.poise, SLANT, (0.0, 1.0), Paint::outlined(INK, faded(PALE, 0.7), scale));
-        painter.bar(bars.poise, SLANT, (0.0, values.poise), Paint::fill(AMBER));
+        painter.bar(bars.poise, 0.0, (0.0, 1.0), look.track(scale));
+        painter.bar(bars.poise, 0.0, (0.0, values.poise), look.bar(look.poise));
         if let Some(points) = values.hp_points {
-            let digits = Paint::outlined(WHITE, OUTLINE, 1.6 * scale);
+            let digits = Paint::outlined(WHITE, OUTLINE, look.damage_outline * scale);
             let height = bars.digit_height * self.text_scale;
-            painter.digits(points, bars.digits, height, bars.digits_align, SLANT, digits);
+            painter.digits(points, bars.digits, height, bars.digits_align, 0.0, digits);
         }
     }
 
@@ -1165,7 +1291,7 @@ impl CombatHud {
     /// to say how many are left and how they stand, and the big one says what a hit did.
     fn draw_others(&self, painter: &mut Painter<'_>, layout: &HudLayout) {
         let bars = self.values.others.bars();
-        let scale = layout.scale;
+        let (scale, look) = (layout.scale, &layout.look);
         let row = layout.others;
         let (pitch, gap) = (OTHER_BAR_WIDTH * scale, OTHER_BAR_GAP * scale);
         // A frame too narrow for a whole row gets thinner bars rather than bars over the player's.
@@ -1178,12 +1304,12 @@ impl CombatHud {
                 Vec2::new(left + gap * 0.5, row.min.y),
                 Vec2::new(left + pitch - gap * 0.5, row.max.y),
             );
-            painter.bar(bar, SLANT, (0.0, 1.0), Paint::outlined(INK, faded(PALE, 0.7), scale));
-            painter.bar(bar, SLANT, (0.0, *hp), Paint::fill(ROSE));
+            painter.bar(bar, 0.0, (0.0, 1.0), look.track(scale));
+            painter.bar(bar, 0.0, (0.0, *hp), look.bar(look.enemy));
         }
     }
 
-    fn draw_skill_state(&self, painter: &mut Painter<'_>, skill: &ButtonLayout, scale: f32) {
+    fn draw_skill_state(&self, painter: &mut Painter<'_>, skill: &ButtonLayout, look: &HudLook, scale: f32) {
         let sprites = painter.sprites();
         let press = 1.0 - 0.08 * self.press[2];
         let size = Vec2::splat(skill.half * 2.0 * press);
@@ -1191,38 +1317,52 @@ impl CombatHud {
         if cooldown.cooldown > 0.0 {
             // What's still to go, darkened: a wedge that closes clockwise-backward toward the top.
             let dark = Paint::fill(WAITING).swept(cooldown.cooldown);
-            painter.sprite(sprites.button, skill.center, size, SLANT, dark);
+            painter.sprite(sprites.disc, skill.center, size, 0.0, dark);
             if let Some(seconds) = cooldown.seconds {
-                let digits = Paint::outlined(WHITE, OUTLINE, 1.6 * scale);
-                painter.digits(seconds, skill.center, 26.0 * scale, Align::Center, SLANT, digits);
+                let digits = Paint::outlined(WHITE, OUTLINE, look.damage_outline * scale);
+                painter.digits(
+                    seconds,
+                    skill.center,
+                    look.countdown_height * scale,
+                    Align::Center,
+                    0.0,
+                    digits,
+                );
             }
         }
         if let Some(ready_at) = self.ready_at {
             let age = seconds_since(self.now, ready_at);
             if age < READY_FLASH {
                 let share = 1.0 - age / READY_FLASH;
-                let ring = Paint::outlined([0; 4], faded(AMBER, share), 3.0 * scale)
+                let ring = Paint::outlined([0; 4], faded(look.element, share), look.ready_rim_width * scale)
                     .soft(1.5 * scale)
                     .grown(age / READY_FLASH * 8.0 * scale);
-                painter.sprite(sprites.button, skill.center, size, SLANT, ring);
+                painter.sprite(sprites.disc, skill.center, size, 0.0, ring);
             }
         }
     }
 
     /// The player's energy meter: violet as it charges, nearly white with a violet glow once full.
-    fn draw_energy(&self, painter: &mut Painter<'_>, rect: Rect, ultimate: &UltimateValues, scale: f32) {
-        painter.bar(rect, SLANT, (0.0, 1.0), Paint::outlined(INK, faded(PALE, 0.7), scale));
+    fn draw_energy(
+        &self,
+        painter: &mut Painter<'_>,
+        rect: Rect,
+        ultimate: &UltimateValues,
+        look: &HudLook,
+        scale: f32,
+    ) {
+        painter.bar(rect, 0.0, (0.0, 1.0), look.track(scale));
         let fill = if ultimate.ready {
-            Paint::outlined(LIT, faded(VIOLET, self.breath()), 1.6 * scale).soft(0.6 * scale)
+            Paint::outlined(look.lit, faded(look.meter, self.breath()), 1.2 * scale).soft(0.6 * scale)
         } else {
-            Paint::fill(VIOLET)
+            look.bar(look.meter)
         };
-        painter.bar(rect, SLANT, (0.0, ultimate.energy), fill);
+        painter.bar(rect, 0.0, (0.0, ultimate.energy), fill);
     }
 
-    /// The ultimate's button: the buttons' shape with an eight-point burst, its energy a ring around it
-    /// filling clockwise from the top. Ready, the ring closes nearly white, the ink turns violet and a
-    /// halo breathes behind it.
+    /// The ultimate's button: a disc with an eight-point burst, its energy a ring around it filling clockwise
+    /// from the top. Ready, the ring closes nearly white, the fill turns violet and a halo breathes behind it.
+    #[expect(clippy::too_many_arguments, reason = "a button's place, state and values, and the look")]
     fn draw_ultimate(
         &self,
         painter: &mut Painter<'_>,
@@ -1230,50 +1370,55 @@ impl CombatHud {
         state: &ButtonState,
         press: f32,
         ultimate: &UltimateValues,
+        look: &HudLook,
         scale: f32,
     ) {
         let sprites = painter.sprites();
         let center = layout.center;
         let size = Vec2::splat(layout.half * 2.0 * (1.0 - 0.08 * press));
         if ultimate.ready {
-            let halo = Paint::fill(faded(VIOLET, 0.25 + 0.35 * self.breath())).soft(5.0 * scale);
-            painter.sprite(sprites.button, center, size * ULTIMATE_HALO, SLANT, halo);
+            let halo = Paint::fill(faded(look.meter, 0.2 + 0.3 * self.breath())).soft(5.0 * scale);
+            painter.sprite(sprites.disc, center, size * ULTIMATE_HALO, 0.0, halo);
         }
-        let shadow = Paint::fill(SHADOW).grown(2.0 * scale).soft(4.0 * scale);
-        painter.sprite(sprites.button, center, size, SLANT, shadow);
-        let (ink, edge) = match (state.down, ultimate.ready) {
-            (true, _) => ([38, 42, 56, 245], WHITE),
-            (false, true) => (VIOLET_INK, LIT),
-            (false, false) => (INK, PALE),
+        let (fill, rim) = match (state.down, ultimate.ready) {
+            (true, _) => (look.pressed, WHITE),
+            (false, true) => (look.ready_fill, look.lit),
+            (false, false) => (look.button_fill, look.button_rim),
         };
-        painter.sprite(sprites.button, center, size, SLANT, Paint::outlined(ink, edge, 1.8 * scale));
+        painter.sprite(
+            sprites.disc,
+            center,
+            size,
+            0.0,
+            Paint::outlined(fill, rim, look.button_rim_width * scale),
+        );
         // The burst: the skill's spark, and a smaller one turned an eighth behind its points.
-        let (glyph, share) = if ultimate.ready { (LIT, 1.0) } else { (WHITE, CHARGING_ICON) };
-        let glyph = Paint::fill(faded(glyph, share));
+        let (glyph, share) = if ultimate.ready { (look.lit, 1.0) } else { (WHITE, CHARGING_ICON) };
+        let glyph = look.glyph(glyph, share, scale);
         let diagonal = Vec2::new(std::f32::consts::FRAC_1_SQRT_2, -std::f32::consts::FRAC_1_SQRT_2);
-        painter.turned(sprites.spark, center, size * 0.44, diagonal, glyph);
-        painter.sprite(sprites.spark, center, size * 0.62, SLANT * 0.5, glyph);
+        painter.turned(sprites.spark, center, size * 0.4, diagonal, glyph);
+        painter.sprite(sprites.spark, center, size * 0.56, 0.0, glyph);
 
         // The energy: a faint track all round, and what's held over it.
         let ring = size * ULTIMATE_RING;
-        let width = 3.0 * scale;
+        let width = look.ring_width * scale;
         if ultimate.ready {
-            painter.sprite(sprites.button, center, ring, SLANT, Paint::ring(LIT, width));
+            painter.sprite(sprites.disc, center, ring, 0.0, Paint::ring(look.lit, width));
         } else {
-            painter.sprite(sprites.button, center, ring, SLANT, Paint::ring(faded(PALE, 0.3), width));
+            painter.sprite(sprites.disc, center, ring, 0.0, Paint::ring(faded(PALE, 0.3), width));
             if ultimate.energy > 0.0 {
-                let held = Paint::ring(VIOLET, width).swept(ultimate.energy);
-                painter.sprite(sprites.button, center, ring, SLANT, held);
+                let held = Paint::ring(look.meter, width).swept(ultimate.energy);
+                painter.sprite(sprites.disc, center, ring, 0.0, held);
             }
         }
         if let Some(ready_at) = self.ultimate_ready_at {
             let age = seconds_since(self.now, ready_at);
             if age < READY_FLASH {
                 let share = 1.0 - age / READY_FLASH;
-                let flash = Paint::outlined([0; 4], faded(LIT, share), 3.0 * scale)
+                let flash = Paint::outlined([0; 4], faded(look.lit, share), look.flash_width * scale)
                     .soft(1.5 * scale)
                     .grown(age / READY_FLASH * 8.0 * scale);
-                painter.sprite(sprites.button, center, ring, SLANT, flash);
+                painter.sprite(sprites.disc, center, ring, 0.0, flash);
             }
         }
     }
@@ -1287,28 +1432,43 @@ impl CombatHud {
     }
 
     /// Draws `number`, returning whether it still shows.
-    fn draw_damage(&self, painter: &mut Painter<'_>, number: &DamageNumber, scale: f32) -> bool {
+    fn draw_damage(
+        &self,
+        painter: &mut Painter<'_>,
+        number: &DamageNumber,
+        look: &HudLook,
+        scale: f32,
+    ) -> bool {
         let age = seconds_since(self.now, number.born);
         if age >= DAMAGE_LIFE {
             return false;
         }
-        // It punches in big and settles, then drifts up, easing out, and fades at the end.
+        // It pops in a little large and settles, then drifts up, easing out, and fades at the end.
         let pop = (age / DAMAGE_POP).min(1.0);
-        let punch = 1.0 + 0.7 * (1.0 - pop) * (1.0 - pop);
+        let punch = 1.0 + DAMAGE_PUNCH * (1.0 - pop) * (1.0 - pop);
         let life = age / DAMAGE_LIFE;
         let rise = DAMAGE_RISE * scale * (1.0 - (1.0 - life) * (1.0 - life));
         let fade =
             if life <= DAMAGE_WHOLE { 1.0 } else { 1.0 - (life - DAMAGE_WHOLE) / (1.0 - DAMAGE_WHOLE) };
+        // Tinted by the element: a heavy hit in its whole color and larger, any other halfway to white.
         let (height, color) = match number.kind {
-            DamageKind::Normal => (26.0, WHITE),
-            DamageKind::Heavy => (36.0, AMBER),
+            DamageKind::Normal => (look.damage_height, toward_white(look.element, 0.5)),
+            DamageKind::Heavy => (look.damage_height * look.heavy_scale, look.element),
         };
         let height = height * scale * self.text_scale * punch;
-        let paint = Paint::outlined(faded(color, fade), faded(OUTLINE, fade), 2.2 * scale * punch);
+        let outline = look.damage_outline * scale * punch;
+        let paint = Paint::outlined(faded(color, fade), faded(OUTLINE, fade), outline);
         let at = number.position - Vec2::new(0.0, rise);
-        painter.digits(number.value, at, height, Align::Center, SLANT, paint);
+        painter.digits(number.value, at, height, Align::Center, 0.0, paint);
         true
     }
+}
+
+/// `color` mixed `share` of the way toward white, as display-encoded bytes: a tint, not light.
+fn toward_white(color: [u8; 4], share: f32) -> [u8; 4] {
+    let [r, g, b, a] = color;
+    let mix = |channel: u8| (f32::from(channel) + (255.0 - f32::from(channel)) * share).round() as u8;
+    [mix(r), mix(g), mix(b), a]
 }
 
 fn sanitized(values: &HudValues) -> HudValues {
@@ -1352,19 +1512,25 @@ fn seconds_since(now: Timestamp, then: Timestamp) -> f32 {
 
 /// The veil and the pause mark. The veil is the bar shape over more than the frame, its rounded corners
 /// off it: half the frame's height all round is more than their radius, 3/16 of the shape's height.
-fn draw_pause(painter: &mut Painter<'_>, layout: &HudLayout) {
+fn draw_pause(painter: &mut Painter<'_>, layout: &HudLayout, look: &HudLook) {
     let size = layout.metrics.size;
     let margin = Vec2::splat(size.y * 0.5);
     painter.bar(Rect::new(-margin, size + margin), 0.0, (0.0, 1.0), Paint::fill(VEIL));
     let scale = layout.scale;
     let middle = layout.metrics.safe().center();
-    // Leaning as everything else does: its top to the right.
-    let along = Vec2::new(SLANT, -1.0).normalize();
-    let paint = Paint::outlined(PALE, OUTLINE, 2.0 * scale);
+    let paint = Paint::outlined(PALE, faded(OUTLINE, 0.6), scale);
     for side in [-1.0, 1.0] {
-        let center = middle + Vec2::new(side * PAUSE_BAR_APART * scale, 0.0);
-        painter.bar_along(center, along, PAUSE_BAR_LENGTH * scale, PAUSE_BAR_WIDTH * scale, paint);
+        let center = middle + Vec2::new(side * look.pause_apart * scale, 0.0);
+        painter.bar_along(center, Vec2::NEG_Y, look.pause_length * scale, look.pause_width * scale, paint);
     }
+}
+
+/// How a button's disc draws: the design's look, whether it's ringed as ready to use, and the HUD's scale.
+#[derive(Clone, Copy)]
+struct ButtonShape<'a> {
+    look: &'a HudLook,
+    ready: bool,
+    scale: f32,
 }
 
 fn draw_button(
@@ -1374,87 +1540,92 @@ fn draw_button(
     press: f32,
     icon: crate::atlas::Sprite,
     icon_share: f32,
-    scale: f32,
+    shape: ButtonShape<'_>,
 ) {
-    let (size, glyph) = draw_button_shape(painter, layout, state, press, scale);
-    painter.sprite(icon, layout.center, size * 0.62, SLANT * 0.5, Paint::fill(faded(glyph, icon_share)));
+    let (size, glyph) = draw_button_shape(painter, layout, state, press, shape);
+    let paint = shape.look.glyph(glyph, icon_share, shape.scale);
+    painter.sprite(icon, layout.center, size * 0.56, 0.0, paint);
     if state.dragging && state.drag != Vec2::ZERO {
         // Where the drag points, just outside the button. `drag` is +y up, the screen's +y down.
+        let scale = shape.scale;
         let up = Vec2::new(state.drag.x, -state.drag.y).normalize();
-        let center = layout.center + up * (layout.half * 1.32);
-        let wedge = Paint::outlined(AMBER, OUTLINE, 1.2 * scale);
-        painter.turned(painter.sprites().wedge, center, Vec2::splat(20.0 * scale), up, wedge);
+        let center = layout.center + up * (layout.half * 1.4);
+        let wedge = Paint::outlined(shape.look.poise, OUTLINE, scale);
+        painter.turned(painter.sprites().wedge, center, Vec2::splat(16.0 * scale), up, wedge);
     }
 }
 
-/// A button's shadow and its cut shape, as `state` and its eased `press` have it, returning the size it's
-/// drawn at and its glyph's colour. Pressed, the ink lifts and the edge goes white; held past its hold, the
-/// whole shape turns amber and its glyph goes dark, which still reads with a thumb over most of it.
+/// A button's disc, as `state` and its eased `press` have it, returning the size it's drawn at and its
+/// glyph's colour: a translucent fill under a thin rim, the rim wider and in the element's colour while it's
+/// ready to use. Pressed, the fill lifts toward white; held past its hold, the whole disc turns the poise's
+/// amber and its glyph goes dark, which still reads with a thumb over most of it.
 fn draw_button_shape(
     painter: &mut Painter<'_>,
     layout: &ButtonLayout,
     state: &ButtonState,
     press: f32,
-    scale: f32,
+    ButtonShape { look, ready, scale }: ButtonShape<'_>,
 ) -> (Vec2, [u8; 4]) {
     let sprites = painter.sprites();
     let shrink = 1.0 - 0.08 * press;
     let size = Vec2::splat(layout.half * 2.0 * shrink);
-    let shadow = Paint::fill(SHADOW).grown(2.0 * scale).soft(4.0 * scale);
-    painter.sprite(sprites.button, layout.center, size, SLANT, shadow);
-    let (ink, edge, glyph) = if state.held {
-        (AMBER, WHITE, OUTLINE)
+    let (rim, width) =
+        if ready { (look.element, look.ready_rim_width) } else { (look.button_rim, look.button_rim_width) };
+    let (fill, rim, glyph) = if state.held {
+        (look.poise, WHITE, OUTLINE)
     } else if state.down {
-        ([38, 42, 56, 245], WHITE, WHITE)
+        (look.pressed, WHITE, WHITE)
     } else {
-        (INK, PALE, WHITE)
+        (look.button_fill, rim, WHITE)
     };
-    painter.sprite(sprites.button, layout.center, size, SLANT, Paint::outlined(ink, edge, 1.8 * scale));
+    painter.sprite(sprites.disc, layout.center, size, 0.0, Paint::outlined(fill, rim, width * scale));
     (size, glyph)
 }
 
-/// The swap's button: the buttons' cut shape with two arrows passing, the one up on the left. Whoever's
-/// on the field still has to stay a while: the wait closes over it as the skill's cooldown does, with its
-/// seconds. With nobody to bring in, its arrows dim.
+/// The swap's button: a disc with two arrows passing, the one up on the left. Whoever's on the field still
+/// has to stay a while: the wait closes over it as the skill's cooldown does, with its seconds. With nobody
+/// to bring in, its arrows dim.
 fn draw_swap(
     painter: &mut Painter<'_>,
     layout: &ButtonLayout,
     state: &ButtonState,
     press: f32,
     party: &PartyValues,
-    scale: f32,
+    shape: ButtonShape<'_>,
 ) {
-    let (size, glyph) = draw_button_shape(painter, layout, state, press, scale);
+    let (size, glyph) = draw_button_shape(painter, layout, state, press, shape);
     let cooldown = party.swap;
     let waiting = cooldown.cooldown > 0.0;
     let share = if waiting || !party.has_next() { COOLING_ICON } else { 1.0 };
-    let glyph = Paint::fill(faded(glyph, share));
+    let glyph = shape.look.glyph(glyph, share, shape.scale);
     let side = size.x;
-    // Along the icons' lean: their tops a half slant to the right.
-    let up = Vec2::new(SLANT * 0.5, -1.0).normalize();
+    let up = Vec2::NEG_Y;
     let at = |across: f32, along: f32| layout.center + Vec2::new(across * side, 0.0) + up * (along * side);
     let sprites = painter.sprites();
-    for (across, way) in [(-0.13, 1.0), (0.13, -1.0)] {
+    for (across, way) in [(-0.12, 1.0), (0.12, -1.0)] {
         // A stem, and a head at its far end.
-        painter.bar_along(at(across, -0.11 * way), up, 0.34 * side, 0.09 * side, glyph);
-        painter.turned(sprites.wedge, at(across, 0.16 * way), Vec2::splat(0.26 * side), up * way, glyph);
+        painter.bar_along(at(across, -0.1 * way), up, 0.3 * side, 0.07 * side, glyph);
+        painter.turned(sprites.wedge, at(across, 0.14 * way), Vec2::splat(0.22 * side), up * way, glyph);
     }
     if waiting {
         let dark = Paint::fill(WAITING).swept(cooldown.cooldown);
-        painter.sprite(sprites.button, layout.center, size, SLANT, dark);
+        painter.sprite(sprites.disc, layout.center, size, 0.0, dark);
         if let Some(seconds) = cooldown.seconds {
-            let digits = Paint::outlined(WHITE, OUTLINE, 1.6 * scale);
-            painter.digits(seconds, layout.center, 26.0 * scale, Align::Center, SLANT, digits);
+            let digits = Paint::outlined(WHITE, OUTLINE, shape.look.damage_outline * shape.scale);
+            let height = shape.look.countdown_height * shape.scale;
+            painter.digits(seconds, layout.center, height, Align::Center, 0.0, digits);
         }
     }
 }
 
-/// The party's slots: for each member, a chip with its place in the party, its health beside it, and what's
-/// left of its rest. Whoever's on the field has a lit edge and a pointer; a fallen member is struck through.
+/// The party's slots: for each member, a round chip with its place in the party, its health beside it, and
+/// what's left of its rest. Whoever's on the field has a lit rim and a pointer; a fallen member is struck
+/// through.
 fn draw_party(
     painter: &mut Painter<'_>,
     layout: &PartyLayout,
     party: &PartyValues,
+    look: &HudLook,
     text_scale: f32,
     scale: f32,
 ) {
@@ -1462,72 +1633,70 @@ fn draw_party(
     let size = Vec2::splat(layout.chip_half * 2.0);
     for ((place, member), row) in party.members().iter().enumerate().zip(&layout.rows) {
         let chip = row.chip;
-        let shadow = Paint::fill(SHADOW).grown(1.5 * scale).soft(3.0 * scale);
-        painter.sprite(sprites.button, chip, size, SLANT, shadow);
-        let edge = if member.on_field {
-            Paint::outlined(INK, WHITE, 2.4 * scale)
+        let rim = if member.on_field {
+            Paint::outlined(look.button_fill, WHITE, look.ready_rim_width * scale)
         } else {
-            Paint::outlined(INK, faded(PALE, 0.8), 1.4 * scale)
+            Paint::outlined(look.button_fill, look.button_rim, look.button_rim_width * scale)
         };
-        painter.sprite(sprites.button, chip, size, SLANT, edge);
+        painter.sprite(sprites.disc, chip, size, 0.0, rim);
         let resting = member.rest > 0.0 && !member.on_field && !member.down;
         let shown = if member.down || resting { RESTING_NUMBER } else { 1.0 };
-        let number = Paint::outlined(faded(WHITE, shown), faded(OUTLINE, shown), 1.2 * scale);
-        painter.digits(place as u32 + 1, chip, layout.digit_height, Align::Center, SLANT, number);
+        let number = Paint::outlined(faded(WHITE, shown), faded(OUTLINE, shown), scale);
+        painter.digits(place as u32 + 1, chip, layout.digit_height, Align::Center, 0.0, number);
         if resting {
-            // Over its number, as the skill's wait is over its icon: on the chip's ink alone it wouldn't show.
-            painter.sprite(sprites.button, chip, size, SLANT, Paint::fill(WAITING).swept(member.rest));
+            // Over its number, as the skill's wait is over its icon: on the chip's fill alone it wouldn't show.
+            painter.sprite(sprites.disc, chip, size, 0.0, Paint::fill(WAITING).swept(member.rest));
         }
         if member.on_field {
             // Pointing at it from the margin, in the player's colour.
-            let wedge = Paint::outlined(MINT, OUTLINE, 1.0 * scale);
-            let at = chip - Vec2::new(layout.chip_half + 9.0 * scale, 0.0);
-            painter.turned(sprites.wedge, at, Vec2::splat(11.0 * scale), Vec2::X, wedge);
+            let wedge = Paint::outlined(look.player, OUTLINE, 0.75 * scale);
+            let at = chip - Vec2::new(layout.chip_half + 8.0 * scale, 0.0);
+            painter.turned(sprites.wedge, at, Vec2::splat(9.0 * scale), Vec2::X, wedge);
         }
         if member.down {
-            // Struck through, leaning as everything does, so it reads without its colour.
-            let along = Vec2::new(1.0, -1.0 + SLANT).normalize();
-            let strike = Paint::outlined(ROSE, OUTLINE, 1.2 * scale);
-            painter.bar_along(chip, along, size.x * 1.3, 3.5 * scale, strike);
+            // Struck through, corner to corner, so it reads without its colour.
+            let along = Vec2::new(1.0, -1.0).normalize();
+            let strike = Paint::outlined(look.enemy, OUTLINE, scale);
+            painter.bar_along(chip, along, size.x * 1.2, 2.5 * scale, strike);
         }
-        painter.bar(row.hp, SLANT, (0.0, 1.0), Paint::outlined(INK, faded(PALE, 0.7), scale));
-        painter.bar(row.hp, SLANT, (0.0, member.hp), Paint::fill(MINT));
+        painter.bar(row.hp, 0.0, (0.0, 1.0), look.track(scale));
+        painter.bar(row.hp, 0.0, (0.0, member.hp), look.bar(look.player));
         if let (Some(seconds), false) = (member.seconds, member.on_field || member.down) {
-            let digits = Paint::outlined(WHITE, OUTLINE, 1.4 * scale);
+            let digits = Paint::outlined(WHITE, OUTLINE, look.damage_outline * scale);
             let height = layout.digit_height * text_scale;
-            painter.digits(seconds, row.digits, height, Align::Left, SLANT, digits);
+            painter.digits(seconds, row.digits, height, Align::Left, 0.0, digits);
         }
     }
 }
 
-/// An inked mark across a boss's health where each of its phases falls, leaning as the bar does.
+/// An inked mark across a boss's health where each of its phases falls.
 fn draw_marks(painter: &mut Painter<'_>, layout: &HudLayout, boss: &BossBar) {
     let hp = layout.boss.hp;
     let half = layout.mark_width * 0.5;
     for &share in boss.marks() {
         let x = hp.min.x + hp.width() * share;
         let mark = Rect::new(Vec2::new(x - half, hp.min.y), Vec2::new(x + half, hp.max.y));
-        painter.bar(mark, SLANT, (0.0, 1.0), Paint::fill(INK));
+        painter.bar(mark, 0.0, (0.0, 1.0), Paint::fill(INK));
     }
 }
 
+/// The stick: a faint translucent ring, and a small disc for the thumb.
 fn draw_stick(painter: &mut Painter<'_>, layout: &HudLayout, stick: &StickState) {
     let sprites = painter.sprites();
     let radius = layout.stick.radius;
-    let scale = layout.scale;
+    let (scale, look) = (layout.scale, &layout.look);
     let ring_size = Vec2::splat(radius * 2.0);
+    let knob = |painter: &mut Painter<'_>, at: Vec2, shown: f32| {
+        let paint = Paint::outlined(faded(PALE, shown), faded(OUTLINE, shown * 0.5), 0.75 * scale);
+        painter.sprite(sprites.disc, at, ring_size * 0.36, 0.0, paint);
+    };
     if !stick.active {
         // At rest, a faint ring where the thumb usually lands.
         let at = layout.stick.rest;
-        painter.sprite(sprites.disc, at, ring_size, 0.0, Paint::fill(faded(INK, 0.3)));
-        painter.sprite(sprites.disc, at, ring_size, 0.0, Paint::ring(faded(PALE, 0.55), 1.5 * scale));
-        painter.sprite(
-            sprites.button,
-            at,
-            ring_size * 0.4,
-            SLANT,
-            Paint::outlined(faded(PALE, 0.5), faded(OUTLINE, 0.5), scale),
-        );
+        let rim = faded(look.button_rim, 0.5);
+        let rest = Paint::outlined(faded(look.button_fill, 0.6), rim, look.button_rim_width * scale);
+        painter.sprite(sprites.disc, at, ring_size, 0.0, rest.grown(-look.button_rim_width * scale));
+        knob(painter, at, 0.5);
         return;
     }
     // Under the thumb, kept whole on screen; the value doesn't move with it.
@@ -1538,19 +1707,17 @@ fn draw_stick(painter: &mut Painter<'_>, layout: &HudLayout, stick: &StickState)
     } else {
         stick.center
     };
-    painter.sprite(sprites.disc, center, ring_size, 0.0, Paint::fill(faded(INK, 0.55)));
-    painter.sprite(sprites.disc, center, ring_size, 0.0, Paint::ring(PALE, 2.0 * scale));
+    let ring = Paint::outlined(look.button_fill, look.button_rim, look.button_rim_width * scale);
+    painter.sprite(sprites.disc, center, ring_size, 0.0, ring.grown(-look.button_rim_width * scale));
     let screen = Vec2::new(stick.value.x, -stick.value.y);
-    let knob = center + screen * radius;
-    // The knob is the buttons' cut shape, leaning with them, so the stick reads as one family.
-    painter.sprite(sprites.button, knob, ring_size * 0.4, SLANT, Paint::outlined(MINT, OUTLINE, 1.5 * scale));
+    knob(painter, center + screen * radius, 0.9);
     if screen != Vec2::ZERO {
         let up = screen.normalize();
-        let wedge = Paint::outlined(MINT, OUTLINE, 1.2 * scale);
+        let wedge = Paint::outlined(PALE, faded(OUTLINE, 0.6), 0.75 * scale);
         painter.turned(
             sprites.wedge,
-            center + up * (radius + 13.0 * scale),
-            Vec2::splat(18.0 * scale),
+            center + up * (radius + 10.0 * scale),
+            Vec2::splat(14.0 * scale),
             up,
             wedge,
         );

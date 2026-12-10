@@ -72,7 +72,7 @@ pub mod tree;
 pub use atlas::{Atlas, Sprite, Sprites};
 pub use hud::{
     BarsDesign, BarsLayout, BossBar, BossBarsDesign, ButtonDesign, ButtonLayout, CombatHud, DamageKind,
-    EnemyBarsDesign, FighterValues, HudDesign, HudDesignError, HudLayout, HudStats, HudValues,
+    EnemyBarsDesign, FighterValues, HudDesign, HudDesignError, HudLayout, HudLook, HudStats, HudValues,
     MAX_OTHER_FOES, MAX_PARTY, MAX_PHASE_MARKS, MeterDesign, OtherFoes, PartyDesign, PartyLayout,
     PartyMember, PartyRowLayout, PartyValues, PlayerBarsDesign, SkillValues, StickDesign, StickLayout,
     UltimateValues,

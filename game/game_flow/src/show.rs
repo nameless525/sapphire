@@ -1990,6 +1990,8 @@ mod tests {
     fn a_games_design_lays_its_hud_out() {
         let mut documents = FightDocuments::shipped();
         documents.hud.dodge.offset = [-30.0, -150.0];
+        // Every offset is from the corner's place, the attack's own among them (M6 W26 moves it in).
+        let attack = Vec2::from(documents.hud.attack.offset);
         let mut show =
             GameShow::new(documents, screens(), PlayerSettings::default()).expect("the bindings parse");
         show.open_fight();
@@ -1997,6 +1999,6 @@ mod tests {
         let metrics = sapphire_ui::UiMetrics::new(Vec2::new(874.0, 402.0), sapphire_ui::Insets::default());
         let _ = hud.update(Timestamp::from_nanos(1), metrics);
         let layout = hud.layout();
-        assert_eq!(layout.dodge.center, layout.attack.center + Vec2::new(-30.0, -150.0));
+        assert_eq!(layout.dodge.center, layout.attack.center - attack + Vec2::new(-30.0, -150.0));
     }
 }

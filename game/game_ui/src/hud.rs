@@ -825,6 +825,17 @@ mod tests {
         })
     }
 
+    /// The fixed frame, the HUD `hud-*` and the sandbox's `--hud fixed` draw, in quads: 4 fewer since M6 W26's
+    /// round look, which drops each button's shadow (three buttons) and the stick's separate ring. A look that
+    /// costs more quads shows here.
+    #[test]
+    fn the_fixed_frame_draws_its_pinned_quads() {
+        let mut hud = FightHud::new(HudOptions::default());
+        let mut list = UiDrawList::default();
+        hud.draw((1280, 720), &mut list);
+        assert_eq!(hud.last_frame().0.quads, 39, "43 before M6 W26's");
+    }
+
     /// A fight's HUD has no stand-in to read, from before its first values on: a press throws no number,
     /// and its bars are what the fight says or nothing.
     #[test]

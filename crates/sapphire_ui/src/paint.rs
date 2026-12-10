@@ -25,22 +25,47 @@ pub struct Paint {
     pub grow: f32,
     /// A share of a turn clockwise from the top that draws; 0 draws it all.
     pub sweep: f32,
+    /// The fill's color at the shape's right end, mixed toward from [`Self::color`] at its left in linear
+    /// light: a bar's fill brightening along it. `None` is a plain fill.
+    pub color_end: Option<[u8; 4]>,
 }
 
 impl Paint {
     /// A plain fill.
     pub const fn fill(color: [u8; 4]) -> Self {
-        Self { color, outline_color: [0; 4], outline: 0.0, softness: 0.0, grow: 0.0, sweep: 0.0 }
+        Self {
+            color,
+            outline_color: [0; 4],
+            outline: 0.0,
+            softness: 0.0,
+            grow: 0.0,
+            sweep: 0.0,
+            color_end: None,
+        }
+    }
+
+    /// A fill from `left` at the shape's left end to `right` at its right, across the whole shape, so a bar
+    /// cut short ends on the color its length reaches.
+    pub const fn gradient(left: [u8; 4], right: [u8; 4]) -> Self {
+        Self { color_end: Some(right), ..Self::fill(left) }
     }
 
     /// A fill with an outline around it.
     pub const fn outlined(color: [u8; 4], outline_color: [u8; 4], outline: f32) -> Self {
-        Self { color, outline_color, outline, softness: 0.0, grow: 0.0, sweep: 0.0 }
+        Self { color, outline_color, outline, softness: 0.0, grow: 0.0, sweep: 0.0, color_end: None }
     }
 
     /// A ring: the band `width` wide just inside the shape's edge.
     pub const fn ring(color: [u8; 4], width: f32) -> Self {
-        Self { color: [0; 4], outline_color: color, outline: width, softness: 0.0, grow: -width, sweep: 0.0 }
+        Self {
+            color: [0; 4],
+            outline_color: color,
+            outline: width,
+            softness: 0.0,
+            grow: -width,
+            sweep: 0.0,
+            color_end: None,
+        }
     }
 
     pub const fn soft(self, softness: f32) -> Self {
@@ -67,6 +92,11 @@ impl Paint {
         quad.outline = value(self.outline).min(quad.edge - MIN_EDGE);
         quad.softness = value(self.softness).min(quad.edge - quad.outline - MIN_EDGE);
         quad.sweep = self.sweep;
+        if let Some(end) = self.color_end {
+            // Along the quad's own width: 0 at its left edge, 1 at its right, its margin included.
+            quad.color_end = end;
+            quad.gradient = [1.0, 0.0, 0.0];
+        }
     }
 }
 

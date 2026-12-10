@@ -88,6 +88,11 @@
 //! license as its authors wrote it, and since every bundler copies this directory whole, a build meets
 //! it at `content/NOTICES.txt`. It's written only when it changes, and goes with the last font.
 //!
+//! That's the fonts' half. The other half, the licences of the crates the app links and FSR 1's, is the
+//! bundle's own `NOTICES.txt` beside `content/`, which `xtask` writes for each build's target and features
+//! (M6 X6): a cook serves several platforms and can't know what each links, and the release manifest that
+//! names this directory's files stays as the cook wrote it.
+//!
 //! # Codecs
 //!
 //! Blocks are compressed by kind ([`codec`]): **zstd** at level [`ZSTD_LEVEL`] for textures and

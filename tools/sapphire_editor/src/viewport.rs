@@ -754,11 +754,11 @@ pub fn stand_zone_stage(host: &Host, gpu: &Arc<GpuContext>) -> Result<Stage<View
     Ok(with_whole_textures(stage))
 }
 
-/// The quality a pane's stage stands at: the device's tier with nothing turned down but eye adaptation (M6 V4), which
-/// a capture keeps off, so a pane shows what a capture does. The weather pane's preview turns it on
-/// ([`crate::look::LookView::adaptation`]).
+/// The quality a pane's stage stands at: the device's tier with nothing turned down but eye adaptation (M6 V4) and
+/// glare (M6 V15), which a capture keeps off, so a pane shows what a capture does. The weather pane's preview turns
+/// adaptation on ([`crate::look::LookView::adaptation`]).
 fn as_a_capture() -> QualitySettings {
-    QualitySettings { adaptation: Switch::Off, ..QualitySettings::default() }
+    QualitySettings { adaptation: Switch::Off, glare: Switch::Off, ..QualitySettings::default() }
 }
 
 /// A stage on `gpu` with `host`'s content and no fight, for a screen to draw over, with the interface's pipeline

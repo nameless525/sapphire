@@ -9,6 +9,7 @@
 //      prefilter   post's input (full size)     scene color (its alpha) —              —
 //      down        the previous, larger level   —                      —              —
 //      up          the next, smaller level      this size's down level —              —
+//                  (at the arms' level on a tier with glare, M6 V15, `fs_bloom_up_glare`: they read the down level)
 //      composite   post's input                 bloom (half size)      the two LUTs   bloom's widest
 //      inset       an inset's scene (M3 U6)     its scene again        the two LUTs   its scene again
 //
@@ -346,6 +347,75 @@ fn fs_bloom_up(in: FullscreenVaryings) -> @location(0) vec4<f32> {
         + sample0(in.uv + vec2<f32>(-0.5, 0.5) * texel) + sample0(in.uv + vec2<f32>(0.5, 0.5) * texel));
     let own = textureLoad(texture1, vec2<i32>(in.position.xy), 0).rgb;
     return vec4<f32>(mix(own, wide / 12.0, post.bloom.w), 1.0);
+}
+
+// Glare (M6 V15, the `post::glare` module): a star of arms about point-like bright lights, made in bloom's up pass at
+// the level `glare::level` picks for the input's height (the quarter up to 720 rows, the eighth at 1080 and 1440) by
+// `fs_bloom_up_glare`, a twin of `fs_bloom_up` built only on a tier with glare. Its constants are the
+// tier's, set when that pipeline is built: the arms (4, 6 or 8), an arm's reach in frame heights, the light of this
+// size's down level past which a tap throws arms, and what the arms' light is scaled by.
+override GLARE_ARMS: u32 = 4u;
+override GLARE_LENGTH: f32 = 0.1;
+override GLARE_THRESHOLD: f32 = 0.5;
+override GLARE_GAIN: f32 = 0.6;
+// The taps an arm takes from the pixel out (`glare::TAPS`).
+const GLARE_TAPS: f32 = 6.0;
+// How many times its surround a point's light must be to throw arms (`glare::SURROUND`).
+const GLARE_SURROUND: f32 = 3.0;
+
+// The point-like light of this size's down level at `uv` past the glare's threshold: its brightness less three times
+// its surround's, the next level's up result (`texture0`, a wider blur of the same light, bilinear here), so a flat
+// bright area and its edges throw next to nothing and a hot point most of it; the whole color scaled so it keeps its
+// hue.
+fn glare_tap(uv: vec2<f32>) -> vec3<f32> {
+    let light = textureSampleLevel(texture1, linear_clamp, uv, 0.0).rgb;
+    let surround = max3(textureSampleLevel(texture0, linear_clamp, uv, 0.0).rgb);
+    let brightness = max3(light);
+    let point = max(brightness - GLARE_SURROUND * surround - GLARE_THRESHOLD, 0.0);
+    return light * (point / max(brightness, 1e-4));
+}
+
+// One arm through the pixel: the light `step` back along it, then twice as far and on to six steps, each weighed
+// (1 - j / 7)², so the arm fades to nothing at its tip. Unrolled: Metal won't unroll a loop under wgpu's bound.
+fn glare_arm(uv: vec2<f32>, step: vec2<f32>) -> vec3<f32> {
+    return glare_tap(uv - step) * 0.734694 + glare_tap(uv - 2.0 * step) * 0.510204
+        + glare_tap(uv - 3.0 * step) * 0.326531 + glare_tap(uv - 4.0 * step) * 0.183673
+        + glare_tap(uv - 5.0 * step) * 0.081633 + glare_tap(uv - 6.0 * step) * 0.020408;
+}
+
+// Arm `arm`'s step in texture coordinates, of `reach` (one tap's reach, round in frame heights): the first points up
+// the frame, the rest evenly round.
+fn glare_step(arm: u32, reach: vec2<f32>) -> vec2<f32> {
+    let angle = 0.5 * PI + f32(arm) * TAU / f32(GLARE_ARMS);
+    return vec2<f32>(cos(angle), -sin(angle)) * reach;
+}
+
+// The arms' light at `uv`: four arms, then the fifth and sixth, then the seventh and eighth, as the tier has them.
+fn glare(uv: vec2<f32>) -> vec3<f32> {
+    let size = vec2<f32>(textureDimensions(texture1));
+    let reach = GLARE_LENGTH / GLARE_TAPS * vec2<f32>(size.y / size.x, 1.0);
+    var light = glare_arm(uv, glare_step(0u, reach)) + glare_arm(uv, glare_step(1u, reach))
+        + glare_arm(uv, glare_step(2u, reach)) + glare_arm(uv, glare_step(3u, reach));
+    if GLARE_ARMS >= 6u {
+        light += glare_arm(uv, glare_step(4u, reach)) + glare_arm(uv, glare_step(5u, reach));
+    }
+    if GLARE_ARMS >= 8u {
+        light += glare_arm(uv, glare_step(6u, reach)) + glare_arm(uv, glare_step(7u, reach));
+    }
+    return light * GLARE_GAIN;
+}
+
+// `fs_bloom_up` with the glare's arms added after the tent and the scatter, held to the ceiling a level stores.
+@fragment
+fn fs_bloom_up_glare(in: FullscreenVaryings) -> @location(0) vec4<f32> {
+    let texel = 1.0 / vec2<f32>(textureDimensions(texture0));
+    var wide = sample0(in.uv + vec2<f32>(-1.0, 0.0) * texel) + sample0(in.uv + vec2<f32>(1.0, 0.0) * texel)
+        + sample0(in.uv + vec2<f32>(0.0, -1.0) * texel) + sample0(in.uv + vec2<f32>(0.0, 1.0) * texel);
+    wide += 2.0 * (sample0(in.uv + vec2<f32>(-0.5, -0.5) * texel) + sample0(in.uv + vec2<f32>(0.5, -0.5) * texel)
+        + sample0(in.uv + vec2<f32>(-0.5, 0.5) * texel) + sample0(in.uv + vec2<f32>(0.5, 0.5) * texel));
+    let own = textureLoad(texture1, vec2<i32>(in.position.xy), 0).rgb;
+    let bloom = mix(own, wide / 12.0, post.bloom.w);
+    return vec4<f32>(min(bloom + glare(in.uv), vec3<f32>(BLOOM_MAX)), 1.0);
 }
 
 // Same as frame.wgsl's; post passes don't include it. WESL imports will share it (M1).

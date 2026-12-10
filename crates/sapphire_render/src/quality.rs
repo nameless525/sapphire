@@ -129,9 +129,9 @@ use serde::{Deserialize, Serialize};
 use crate::{
     AmbientOcclusion, BeamSettings, CharacterSwitches, CoverSurfaceSettings, CullingMode, CullingThresholds,
     DepthOfFieldSettings, DistortionResolution, DrawRuns, EnvironmentSettings, FieldSettings,
-    FogVolumeSettings, FoliageSettings, GrassTrailSettings, GtaoSettings, HalfPrecision, IceSurfaceSettings,
-    InsetSettings, LOG_TARGET, LevelSettings, LevelsMode, LightPath, MAX_BLOOM_LEVELS, MAX_LIGHTS,
-    MIN_RENDER_SCALE, MainDepth, Msaa, PostEffectSettings, PostVariants, PrecipitationSettings,
+    FogVolumeSettings, FoliageSettings, GlareSettings, GrassTrailSettings, GtaoSettings, HalfPrecision,
+    IceSurfaceSettings, InsetSettings, LOG_TARGET, LevelSettings, LevelsMode, LightPath, MAX_BLOOM_LEVELS,
+    MAX_LIGHTS, MIN_RENDER_SCALE, MainDepth, Msaa, PostEffectSettings, PostVariants, PrecipitationSettings,
     RainSurfaceSettings, ReflectionSettings, RenderSettings, ResolveOutputs, ScreenReflections,
     ShadowSettings, SkySettings, SnowPressSettings, TemporalUpscaler, Upscaler, UpscalerFallback,
     WaterSettings, WindSettings, renderer::HALF_UPSCALE_NEEDS_EDGE, scaled_size, terrain::TerrainSettings,
@@ -413,6 +413,9 @@ pub struct QualityTier {
     /// without it keeps the authored exposure alone.
     #[serde(default)]
     pub adaptation: bool,
+    /// Glare's star about the brightest points (M6 V15, [`RenderSettings::glare`]). A table without it draws none.
+    #[serde(default)]
+    pub glare: GlareSettings,
     /// The shafts from the moon while the sun is down (M6 V10, [`RenderSettings::moon_shafts`]). A table without it
     /// draws them from the sun alone.
     #[serde(default)]
@@ -687,6 +690,7 @@ impl QualityTier {
             upscaler: self.upscaler,
             shafts: self.shafts,
             adaptation: self.adaptation,
+            glare: self.glare,
             moon_shafts: self.moon_shafts,
             view_culling: CullingMode::On,
             culling: self.culling,
@@ -811,6 +815,9 @@ impl QualityTier {
             return invalid(field, problem);
         }
         if let Err((field, problem)) = self.beams.validate() {
+            return invalid(field, problem);
+        }
+        if let Err((field, problem)) = self.glare.validate() {
             return invalid(field, problem);
         }
         if let Err((field, problem)) = self.water.validate() {
@@ -1226,6 +1233,10 @@ pub struct QualitySettings {
     /// which builds and dispatches nothing of it. `On` adds none where the tier has none (Mobile-Low). A capture, and
     /// a tool's pane that shows what a capture does, keep it off.
     pub adaptation: Switch,
+    /// Glare (M6 V15): the tier's (`Auto`, the default, or `On`), or none (`Off`), which builds and draws nothing of
+    /// it. `On` adds none where the tier has none (the phones). A capture, and a tool's pane that shows what a
+    /// capture does, keep it off unless asked, so the pictures from before it draw as they did.
+    pub glare: Switch,
     /// Optional passes to go without, after the settings above, with the renderer: the sandbox's
     /// `--shed` for captures and benches (M4 T0). The ladder sheds in place on top of them.
     pub shed: OptionalPasses,
@@ -1796,6 +1807,7 @@ impl Quality {
             shadows: tier.shadows.filter(|_| self.settings.shadows.resolve(true)),
             ambient_occlusion: self.settings.ambient_occlusion.resolve(tier.ambient_occlusion, class),
             adaptation: tier.adaptation && self.settings.adaptation.resolve(true),
+            glare: if self.settings.glare.resolve(true) { tier.glare } else { GlareSettings::OFF },
             ..tier
         })
     }
@@ -2259,6 +2271,12 @@ mod tests {
                 },
                 shafts: true,
                 adaptation: true,
+                // Glare (M6 V15): six arms on Desktop-High, four on Desktop-Low.
+                glare: if id == TierId::DesktopHigh {
+                    GlareSettings { arms: 6, length: 0.12 }
+                } else {
+                    GlareSettings { arms: 4, length: 0.1 }
+                },
                 moon_shafts: true,
                 culling: tier.culling,
                 levels: LevelSettings { mode: LevelsMode::On, bias: tier.lod_bias },
@@ -2339,6 +2357,8 @@ mod tests {
             assert_eq!(settings.adaptation, insets, "{id}");
             // Footprints' pools (M6 V7).
             assert_eq!(table.get(id).footprints, if insets { 32 } else { 16 }, "{id}");
+            // No glare on either phone (M6 V15, spec §3.3's row): nothing built, nothing drawn.
+            assert_eq!(settings.glare, GlareSettings::OFF, "{id}");
         }
         // And on both desktops, whose temporal AA runs the prepass every frame, shafts or not.
         for id in [TierId::DesktopHigh, TierId::DesktopLow] {
@@ -2870,6 +2890,7 @@ mod tests {
             shadows: Switch::Auto,
             ambient_occlusion: OcclusionSetting::Auto,
             adaptation: Switch::Auto,
+            glare: Switch::Auto,
             ceiling: None,
             shed: OptionalPasses::NONE,
         });
@@ -2885,6 +2906,15 @@ mod tests {
             ..QualitySettings::default()
         });
         assert_eq!(unoccluded.render_settings().ambient_occlusion, AmbientOcclusion::OFF);
+        // Glare (M6 V15): the tier's unless off, and never on a tier without it.
+        let tier = |id, glare| {
+            quality(QualitySettings { tier: Some(id), glare, ..QualitySettings::default() })
+                .render_settings()
+                .glare
+        };
+        assert!(tier(TierId::DesktopHigh, Switch::Auto).on() && tier(TierId::DesktopLow, Switch::On).on());
+        assert_eq!(tier(TierId::DesktopHigh, Switch::Off), GlareSettings::OFF);
+        assert_eq!(tier(TierId::MobileHigh, Switch::On), GlareSettings::OFF);
 
         // MetalFX's fixed-size scalers (M6 W17a): a tier's MetalFX under an app's override, resolved once; the scale
         // held at its base under the renderer that runs it, light heat passing the ladder's `Scale` rung to the

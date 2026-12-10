@@ -56,8 +56,8 @@ pub struct LookDevDesc {
 impl LookDevDesc {
     /// `shot` on `tier` at `hour`, the town running on `look`, as a plain `sapphire_sandbox --look-dev <shot> --tier
     /// <tier> --time-of-day <hour> --capture` stands it on `gpu`: the tier's own quality and render settings, with
-    /// nothing turned down but eye adaptation, which a capture keeps off (M6 V4), `character` standing as its
-    /// playable kind under the town's sky, and its fog cards.
+    /// nothing turned down but eye adaptation (M6 V4) and glare (M6 V15), which a capture keeps off, `character`
+    /// standing as its playable kind under the town's sky, and its fog cards.
     pub fn new(
         host: &Host,
         gpu: &GpuContext,
@@ -65,8 +65,12 @@ impl LookDevDesc {
         look: TownLook,
         character: AssetId,
     ) -> Self {
-        let quality =
-            QualitySettings { tier: Some(tier), adaptation: Switch::Off, ..QualitySettings::default() };
+        let quality = QualitySettings {
+            tier: Some(tier),
+            adaptation: Switch::Off,
+            glare: Switch::Off,
+            ..QualitySettings::default()
+        };
         let mut stage = StageDesc::new(host, gpu, FORMAT, quality);
         stage.character = character;
         stage.sky = SKY;

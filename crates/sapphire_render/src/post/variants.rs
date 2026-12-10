@@ -8,6 +8,7 @@ use sapphire_look::Dichromacy;
 use sapphire_rhi::wgpu;
 
 use super::focus::{DepthOfFieldSettings, FocusPass};
+use super::glare::GlareSettings;
 use super::layers::Variant;
 use super::shafts::{self, ShaftPass};
 use super::upscale::{self, UpscalePass, Upscaler};
@@ -140,6 +141,9 @@ pub(super) enum Slot {
     /// Light shafts' passes (M5 L13, `shafts`): outside [`Self::all`], built with the renderer on a tier that has
     /// them, and on no other.
     Shafts(ShaftPass),
+    /// Bloom's up pass at the level of 90 to 180 rows (`glare::level`) with the glare's arms (M6 V15, `glare`):
+    /// outside [`Self::all`], built with the renderer on a tier that has glare, and on no other.
+    Glare,
 }
 
 impl Slot {
@@ -153,7 +157,8 @@ impl Slot {
         + FocusPass::ALL.len()
         + Variant::COMPOSITES
         + UpscalePass::ALL.len()
-        + ShaftPass::ALL.len();
+        + ShaftPass::ALL.len()
+        + 1;
 
     /// The pipelines outside the frame's variants, which something else asks for.
     pub(super) fn others() -> impl Iterator<Item = Self> {
@@ -164,23 +169,26 @@ impl Slot {
             .chain((0..Variant::COMPOSITES).map(Self::Distorted))
             .chain(UpscalePass::ALL.map(Self::Upscale))
             .chain(ShaftPass::ALL.map(Self::Shafts))
+            .chain([Self::Glare])
     }
 
-    /// Whether a post pass with depth of field's `settings`, bends or not (`distortion`), its `upscaler` and light
-    /// shafts or not (`shafts`) can draw with it: not depth of field's passes a tier lacks, a distorted composite
-    /// on a tier without bends, nor an upscaler's or the shafts' passes on a tier without them.
+    /// Whether a post pass with depth of field's `settings`, bends or not (`distortion`), its `upscaler`, light
+    /// shafts or not (`shafts`) and glare or not (`glare`) can draw with it: not depth of field's passes a tier
+    /// lacks, a distorted composite on a tier without bends, nor an upscaler's, the shafts' or the glare's passes on
+    /// a tier without them.
     pub(super) fn drawable_with(
         self,
         settings: DepthOfFieldSettings,
         distortion: bool,
         upscaler: Upscaler,
-        shafts: bool,
+        (shafts, glare): (bool, bool),
     ) -> bool {
         match self {
             Self::Focus(pass) => settings.has(pass),
             Self::Distorted(_) => distortion,
             Self::Upscale(pass) => upscaler.passes().contains(&pass),
             Self::Shafts(_) => shafts,
+            Self::Glare => glare,
             _ => true,
         }
     }
@@ -227,6 +235,7 @@ impl Slot {
                     + UpscalePass::ALL.len()
                     + pass as usize
             }
+            Self::Glare => Self::SLOTS - 1,
         }
     }
 
@@ -244,9 +253,12 @@ impl Slot {
                     PostVariants { layers, sharpening, lens_effects, color_effects, ..PostVariants::NONE };
                 (switches, 0)
             }
-            Self::Inset | Self::ColorVision(_) | Self::Focus(_) | Self::Upscale(_) | Self::Shafts(_) => {
-                (PostVariants::NONE, 0)
-            }
+            Self::Inset
+            | Self::ColorVision(_)
+            | Self::Focus(_)
+            | Self::Upscale(_)
+            | Self::Shafts(_)
+            | Self::Glare => (PostVariants::NONE, 0),
         }
     }
 
@@ -271,7 +283,8 @@ impl Slot {
             | Self::Focus(_)
             | Self::Distorted(_)
             | Self::Upscale(_)
-            | Self::Shafts(_) => false,
+            | Self::Shafts(_)
+            | Self::Glare => false,
         })
     }
 }
@@ -312,7 +325,7 @@ impl Modules {
 }
 
 /// What post's pipelines are built with, but `post.wgsl`'s module: their layouts (which the
-/// passes' bind groups use too), the formats they write and the tier's effect settings.
+/// passes' bind groups use too), the formats they write and the tier's effect and glare settings.
 #[derive(Clone, Debug)]
 pub(super) struct Builder {
     pub device: wgpu::Device,
@@ -321,6 +334,8 @@ pub(super) struct Builder {
     pub bloom_format: wgpu::TextureFormat,
     pub output_format: wgpu::TextureFormat,
     pub effects: PostEffectSettings,
+    /// The tier's glare (M6 V15): its pipeline's constants.
+    pub glare: GlareSettings,
     pub builds: PipelineBuilds,
 }
 
@@ -346,6 +361,12 @@ impl Builder {
             Slot::Up => {
                 let names = ("bloom up", fullscreen, "fs_bloom_up");
                 self.pipeline(module, PipelineFamily::Post, names, two, self.bloom_format, &[])
+            }
+            // The glare's (M6 V15): the up pass's twin, with the tier's star as its constants.
+            Slot::Glare => {
+                let names = ("bloom up with glare", fullscreen, "fs_bloom_up_glare");
+                let constants = self.glare.constants();
+                self.pipeline(module, PipelineFamily::Post, names, two, self.bloom_format, &constants)
             }
             // The plain variant is R3's fused pass; the others composite (and measure the flare's
             // visibility once a frame, in their vertex shader).

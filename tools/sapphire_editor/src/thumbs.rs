@@ -529,9 +529,10 @@ impl Drop for Making {
 }
 
 /// The stage's description: the zone stage's, temporal AA off and 4x MSAA, and no eye adaptation (M6 V4), whose
-/// history a still thumbnail has none of.
+/// history a still thumbnail has none of, nor glare (M6 V15), as a capture draws none.
 fn thumbnail_desc(host: &Host, gpu: &GpuContext) -> StageDesc {
-    let quality = QualitySettings { adaptation: Switch::Off, ..QualitySettings::default() };
+    let quality =
+        QualitySettings { adaptation: Switch::Off, glare: Switch::Off, ..QualitySettings::default() };
     let mut desc = StageDesc::new(host, gpu, VIEWPORT_FORMAT, quality);
     desc.settings = RenderSettings { msaa: Msaa::X4, temporal: false, ..desc.settings };
     desc

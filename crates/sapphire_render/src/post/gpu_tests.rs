@@ -7,6 +7,7 @@
 
 mod effects;
 mod focus;
+mod glare;
 
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
@@ -312,6 +313,7 @@ fn disabling_bloom_releases_only_its_dormant_bindings() {
         settings.upscaler,
         settings.shafts,
         settings.adaptation,
+        settings.glare,
         settings.post_variants,
         false,
         &crate::pipeline_builds::PipelineBuilds::new(None),

@@ -273,6 +273,10 @@ pub(crate) struct Counted {
     /// pixel's counters are.
     pub adaptation_passes: u32,
     pub adaptation_offset_milli_ev: i32,
+    /// Glare (M6 V15, `PostStats::glare` and `PostStats::glare_reads`): whether its arms drew, and the bilinear reads
+    /// they took at their level of the bloom chain, two a tap.
+    pub glare_frames: u32,
+    pub glare_reads: u64,
     /// The world's own effects (M6 N9, `Scene::world_effect_stats`): those playing, a zone's placed effects whose
     /// places are in, and those placed effects started and stopped by their residency or their hours this frame.
     pub world_effects: u32,
@@ -832,6 +836,8 @@ impl Counted {
             water_refraction_bytes: render.water.refraction_bytes,
             under_water: u32::from(render.fog.underwater),
             water_rain_rings: render.water.rain_rings,
+            glare_frames: u32::from(render.post.glare),
+            glare_reads: render.post.glare_reads,
             draw_list_builds: render.draw_list_builds,
             draw_list_patches: render.draw_list_patches,
             draw_records: render.draw_records_written,
@@ -1003,9 +1009,10 @@ const FOLIAGE_FIELD: &str = "the foliage field";
 const TERRAIN: &str = "terrain";
 const FOG: &str = "fog";
 const ADAPTATION: &str = "eye adaptation";
+const GLARE: &str = "glare";
 /// Every group, in the rows' order (a test holds `COUNT_ROWS` to it).
 #[cfg(test)]
-const GROUPS: [&str; 25] = [
+const GROUPS: [&str; 26] = [
     FRAME,
     PASSES,
     CULLING,
@@ -1031,6 +1038,7 @@ const GROUPS: [&str; 25] = [
     TERRAIN,
     FOG,
     ADAPTATION,
+    GLARE,
 ];
 
 /// What's logged, the frame's whole first, then pass by pass (spot lights' shadow tiles among them), the ambient pass's
@@ -1043,9 +1051,9 @@ const GROUPS: [&str; 25] = [
 /// (M6 V12), the ragdolls' (M6 A10), powered reactions' among them (M6 A12), the far world's (M6 J7), the water's
 /// (M6 W3b, its waves M6 H1a, the sea's grid M6 H1b, running water M6 H3b, its ice M6 V6, rain on it M6 H6), the
 /// foliage field's (M6 G2a) with the zone's cells on their way to it (M6 G2b), its trees' casters (M6 G3) and its grass
-/// ring (M6 W15a), a zone's terrain's (M6 W13a), the fog's volumes (M6 V2), eye adaptation's (M6 V4) and the footprints
-/// (M6 V7).
-pub(crate) static COUNT_ROWS: [CountRow; 397] = [
+/// ring (M6 W15a), a zone's terrain's (M6 W13a), the fog's volumes (M6 V2), eye adaptation's (M6 V4), the footprints
+/// (M6 V7) and the glare's (M6 V15).
+pub(crate) static COUNT_ROWS: [CountRow; 399] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -1693,6 +1701,10 @@ pub(crate) static COUNT_ROWS: [CountRow; 397] = [
     row(ADAPTATION, "adaptation closed milli-ev", |c| {
         c.adaptation_offset_milli_ev.min(0).unsigned_abs().into()
     }),
+    // Glare (M6 V15): the frames whose bloom up pass at the arms' level threw them, on the two desktops, and the
+    // bilinear reads they took (that level's texels times the tier's arms times six taps, two reads each).
+    row(GLARE, "glare frames", |c| u64::from(c.glare_frames)),
+    row(GLARE, "glare reads", |c| c.glare_reads),
 ];
 
 /// A frame's counts, the tick it was drawn at and the metres walked by then.

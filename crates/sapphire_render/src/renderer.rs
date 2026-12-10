@@ -81,8 +81,8 @@ use crate::pipelines::{
 };
 use crate::planar_reflection::{PlanarReflection, PlanarReflectionStats};
 use crate::post::{
-    AdaptationStats, DepthOfFieldSettings, InsetResolve, PostEffectSettings, PostInputs, PostProcess,
-    PostStats, PostVariants, SunOnScreen, Upscaler,
+    AdaptationStats, DepthOfFieldSettings, GlareSettings, InsetResolve, PostEffectSettings, PostInputs,
+    PostProcess, PostStats, PostVariants, SunOnScreen, Upscaler,
 };
 use crate::precipitation::{
     DrawInputs, FrameLayers, PipelineKey as PrecipitationKey, PrecipitationDraw, PrecipitationSettings,
@@ -384,6 +384,10 @@ pub struct RenderSettings {
     /// builds with the renderer where this is on, and none otherwise. Off by default, as the goldens and most GPU
     /// tests draw: the authored exposure alone.
     pub adaptation: bool,
+    /// Glare (M6 V15, `post`'s `glare` module): a star of the tier's arms about the frame's brightest points, made
+    /// in bloom's up pass at the level of 90 to 180 rows (`glare::level`); its one pipeline, that pass's twin,
+    /// builds with the renderer where this is on, and none otherwise. Off by default, as the goldens before it draw.
+    pub glare: GlareSettings,
     /// Whether the shafts take the moon as their source while the sun is down and the moon up (M6 V10, the
     /// `shafts` module's "Where the light is"): no new pass or pipeline, the same march from the moon's disc.
     /// Off by default, and with [`Self::shafts`] off it changes nothing.
@@ -620,6 +624,7 @@ impl Default for RenderSettings {
             upscaler: Upscaler::Bilinear,
             shafts: false,
             adaptation: false,
+            glare: GlareSettings::OFF,
             moon_shafts: false,
             view_culling: CullingMode::On,
             culling: CullingThresholds::NONE,
@@ -1527,6 +1532,7 @@ impl Renderer {
                             settings.upscaler.without_temporal(settings.temporal),
                             settings.shafts,
                             settings.adaptation,
+                            settings.glare,
                             settings.post_variants,
                             half.upscaler(),
                             builds,
@@ -4985,6 +4991,10 @@ impl Renderer {
         // And from which body (M6 V10).
         self.stats.post.moon_shafts =
             self.stats.post.shafts && self.post.shaft_source() == Some(crate::post::ShaftSource::Moon);
+        // The glare's reads (M6 V15), at their level of post's input: temporal AA's resolve at the target's size, else
+        // the scene's.
+        self.stats.post.glare_reads =
+            self.post.glare_reads(if self.temporal.is_some() { output } else { size });
         // Unjittered: velocity and reprojection compare the camera's motion alone. After a cut
         // the camera counts as unmoved.
         let clip_from_world = camera.proj * camera.view;

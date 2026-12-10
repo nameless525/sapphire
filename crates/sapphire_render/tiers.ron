@@ -247,6 +247,11 @@
 //   builds nothing of it. Left out, a tier keeps the authored exposure.
 // - `moon_shafts` (M6 V10): the shafts take the moon as their source while the sun is down and the moon up, the
 //   same passes from the moon's disc, where the tier has shafts.
+// - `glare` (M6 V15, `sapphire_render::post`'s `glare` module): a star of `arms` (4, 6 or 8) reaching `length` frame
+//   heights about the frame's brightest points, made in bloom's up pass at the level of 90 to 180 rows
+//   (`glare::level`) by that pass's twin, its one pipeline, built with the renderer: six arms on Desktop-High, four
+//   on Desktop-Low (spec §3.3's 0.10 ms on each).
+//   The phones build and draw none. Left out, a tier has none.
 // - `half_precision` (M6 P7, `sapphire_render::HalfPrecision`): `Off`, `Upscaler` (the edge upscale's colour in
 //   16-bit floats), `Character` (the anime character's colour assembly) or `Both`, built only on a device with
 //   `shader_f16` (every Metal device; elsewhere a warning, and every program in 32-bit). `Upscaler` and `Both`
@@ -437,6 +442,7 @@
                 screen_reflections: Half,
                 shafts: true,
                 adaptation: true,
+                glare: (arms: 6, length: 0.12),
                 moon_shafts: true,
                 culling: (distance: 6000, least_pixels: 1.0, least_texels: 1.0),
                 ladder: [
@@ -512,6 +518,7 @@
                 screen_reflections: Quarter,
                 shafts: true,
                 adaptation: true,
+                glare: (arms: 4, length: 0.1),
                 moon_shafts: true,
                 culling: (distance: 5000, least_pixels: 1.0, least_texels: 1.0),
                 ladder: [

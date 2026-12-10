@@ -214,6 +214,18 @@
 //!   the bend from there, then the composite, the colour effects at the glitched place and the CRT. The held
 //!   swing compares with the bent frame without the effects.
 //!
+//! # Glare (M6 V15)
+//!
+//! A soft star of streaks about the frame's point-like bright lights (the `glare` module, [`GlareSettings`]): the
+//! tier's arms (six on Desktop-High, four on Desktop-Low, none on the phones), made in the bloom chain's up pass by
+//! its twin, `fs_bloom_up_glare`, at the level of 90 to 180 rows for the input's height (the quarter up to 720 rows,
+//! the eighth at 1080 and 1440), from that size's down level, the prefiltered bright pass, so they take the adapted
+//! exposure (M6 V4) and bloom's threshold as bloom does; only its point-like light throws them (three times its
+//! surround, the next level's up result, and past [`GLARE_THRESHOLD`]), so a lamp's pool or a lantern doesn't. The
+//! chain carries them to the fused pass, which adds them with bloom before the grade. No target and no pass of its
+//! own: one pipeline, built with the renderer on a tier that has it. [`PostStats::glare`] and
+//! [`PostStats::glare_reads`] count it (rule R9).
+//!
 //! # Building the variants
 //!
 //! Every golden scene is a process of its own, and WARP and lavapipe compile each pipeline on
@@ -285,8 +297,9 @@
 //!   output's size; starting it at half the scene's would save the 4K case its biggest levels,
 //!   and keep the bloom's and the diffusion's share of the frame the same at 4K as at 1080p.
 //! - **Exposure:** keyed per time of day in `PostParams`; eye adaptation (M6 V4, the `adaptation` module) stays
-//!   within ±0.75 EV of it (m6-plan §3). Glare (V15) is next on post: it reads the adapted exposure from post's
-//!   constants as every pass after the adaptation's does, and goes before the fused pass.
+//!   within ±0.75 EV of it (m6-plan §3), and glare (M6 V15, below) reads it through the bloom chain.
+//! - **Glare's look per time of day or zone:** its threshold and gain are the renderer's, its arms and length the
+//!   tier's; a day key that dims or lengthens the star, and a star turned with the camera's roll, are later rows'.
 //! - **HDR output:** when HDR surfaces arrive (spec §5.11), a second output transform that
 //!   stays close to the SDR look, as Genshin's does.
 //! - **MSAA resolve:** the hardware resolve averages HDR samples, which can alias where very
@@ -302,6 +315,7 @@
 mod adaptation;
 mod effects;
 pub(crate) mod focus;
+mod glare;
 pub(crate) mod layers;
 mod lut;
 mod shafts;
@@ -342,6 +356,10 @@ pub(crate) use effects::{COLOR_EFFECTS_CONSTANT, GpuEffects, LENS_EFFECTS_CONSTA
 pub use effects::{DrawnEffects, MAX_RADIAL_BLUR_TAPS, PostEffectSettings};
 use focus::FocusPass;
 pub use focus::{BACKDROP_PASS as FOCUS_BACKDROP_PASS, DepthOfFieldSettings, PASSES as FOCUS_PASSES};
+pub use glare::{
+    GAIN as GLARE_GAIN, GlareSettings, SURROUND as GLARE_SURROUND, TAPS as GLARE_TAPS,
+    THRESHOLD as GLARE_THRESHOLD,
+};
 use layers::{FLARE_ELEMENTS, FLARE_VISIBLE_SHARE, GpuFlareElement, GpuGradient, Layers, Variant};
 pub(crate) use layers::{SunDisc, SunOnScreen};
 use lut::{LUT_SIZE, LUT_TEXELS, Lut, LutKey, LutSlots};
@@ -576,6 +594,11 @@ pub struct PostStats {
     /// They drew from the moon (M6 V10, [`ShaftSource::Moon`]): the shafts' source is the sun where they drew and
     /// this is false.
     pub moon_shafts: bool,
+    /// The glare's arms drew (M6 V15, [`GlareSettings`]): bloom's up pass at the arms' level was its glare twin.
+    pub glare: bool,
+    /// The bilinear reads the glare's arms took this frame, two a tap ([`GlareSettings::reads`]): none where they
+    /// didn't draw.
+    pub glare_reads: u64,
     /// Post's pipelines built so far, of 16 variants and the inset's, color vision's, depth of
     /// field's (M5 L8), the distorted composites (M5 L6) and the upscaler's (M5 L14) beside them:
     /// the variants built ahead of the frames
@@ -654,6 +677,9 @@ pub(crate) struct PostProcess {
     shaft_frame: Option<(ShaftFrame, ShaftSource)>,
     /// The thermal ladder sheds the shafts ([`Self::shed_shafts`]).
     shed_shafts: bool,
+    /// The last prepared frame draws the glare's arms (M6 V15): the tier has glare, and bloom's chain runs with an
+    /// intensity, down to the quarter that makes them.
+    glaring: bool,
     /// Levels the thermal ladder sheds in place, from the widest ([`Self::shed_bloom_levels`]).
     shed_levels: u32,
     /// Eye adaptation's pass (M6 V4): only on a tier that has it. Boxed: a renderer moves whole.
@@ -969,7 +995,8 @@ impl PostProcess {
     /// the tier's `effects`, and builds the pipelines of `variants` (the module docs' "Building
     /// the variants"). `distortion` says the tier has bends (M5 L6), and `upscaler` how a smaller frame reaches
     /// the target (M5 L14): the edge upscaler's pipelines build here, where the tier has it, and light shafts' with
-    /// `shafts` (M5 L13), and eye adaptation's with `adaptation` (M6 V4). Fails if the device
+    /// `shafts` (M5 L13), eye adaptation's with `adaptation` (M6 V4) and the glare's where `glare` is on (M6 V15).
+    /// Fails if the device
     /// can't filter the
     /// grading LUTs' format. The scene-color format is the renderer's to check: it is the main pass's
     /// attachment.
@@ -984,6 +1011,7 @@ impl PostProcess {
         upscaler: Upscaler,
         shafts: bool,
         adaptation: bool,
+        glare: GlareSettings,
         variants: PostVariants,
         half_upscale: bool,
         builds: &PipelineBuilds,
@@ -1133,6 +1161,7 @@ impl PostProcess {
             bloom_format,
             output_format,
             effects,
+            glare,
             builds: builds.clone(),
         };
         // MetalFX's spatial scaler (M6 W17b) only where the device runs it: elsewhere the edge upscaler with its
@@ -1153,7 +1182,9 @@ impl PostProcess {
         let upscaling = upscaler.passes().iter().map(|&pass| Slot::Upscale(pass));
         // Light shafts' with them (M5 L13): the frame a key's strength first rises from zero builds nothing.
         let shafting = ShaftPass::ALL.map(Slot::Shafts).into_iter().filter(|_| shafts);
-        let slots = Slot::within(variants, bloom_levels).chain(upscaling).chain(shafting);
+        // The glare's (M6 V15) likewise, where the chain reaches the quarter that makes its arms.
+        let glaring = (glare.on() && bloom_levels > 2).then_some(Slot::Glare);
+        let slots = Slot::within(variants, bloom_levels).chain(upscaling).chain(shafting).chain(glaring);
         let built = pipelines.build_all(&builder, &module, slots, BuildOn::Jobs);
         let upscale = upscaler.passes_after().then(|| {
             let buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -1282,6 +1313,7 @@ impl PostProcess {
             shafts,
             shaft_frame: None,
             shed_shafts: false,
+            glaring: false,
             shed_levels: 0,
             adaptation,
             bind_groups: Box::default(),
@@ -1385,8 +1417,8 @@ impl PostProcess {
         // Of the other's first uses, those this pass can draw: a shorter bloom chain draws fewer levels.
         let drawable: Vec<Slot> = Slot::within(PostVariants::ALL, self.bloom_levels)
             .chain(Slot::others().filter(|slot| {
-                let shafts = self.shafts.is_some();
-                slot.drawable_with(self.depth_of_field, self.distortion, self.upscaler, shafts)
+                let passes = (self.shafts.is_some(), self.pipelines.get(Slot::Glare).is_some());
+                slot.drawable_with(self.depth_of_field, self.distortion, self.upscaler, passes)
             }))
             .collect();
         let carried = held.slots.iter().copied().filter(|slot| drawable.contains(slot));
@@ -1654,6 +1686,10 @@ impl PostProcess {
             .zip(shaft_toward)
             .filter(|_| self.shafts.is_some() && !self.shed_shafts && carried)
             .and_then(|(camera, toward)| ShaftFrame::toward(&params.shafts, camera, toward, aspect));
+        // The glare (M6 V15): where its pipeline is built, on a chain with an intensity that reaches the quarter's
+        // next level.
+        let built = self.pipelines.get(Slot::Glare).is_some();
+        self.glaring = built && carried && self.drawn_levels() > 2;
         if self.shaft_frame.is_none() {
             self.bind_groups.shaft_mask = CachedBindGroup::default();
             self.bind_groups.shaft_march = CachedBindGroup::default();
@@ -1675,6 +1711,7 @@ impl PostProcess {
             effects: drawn,
             focus: self.focus,
             adaptation: self.adaptation.is_some(),
+            glare: self.glaring,
             ..PostStats::default()
         };
         // Eye adaptation (M6 V4) from the authored exposure and flare threshold just settled.
@@ -1778,6 +1815,12 @@ impl PostProcess {
     pub(crate) fn shaft_uniforms(&self, input: (u32, u32)) -> Option<(ShaftUniforms, &wgpu::Buffer)> {
         let ((frame, _), group) = (self.shaft_frame?, self.shafts.as_ref()?);
         Some((frame.uniforms(input, self.uniforms.composite[1]), &group.buffer))
+    }
+
+    /// The bilinear reads the glare's arms take in the frame just prepared (M6 V15) from a post input of `input`
+    /// texels: none unless it draws them.
+    pub(crate) fn glare_reads(&self, input: (u32, u32)) -> u64 {
+        if self.glaring { self.builder.glare.reads(input, self.drawn_levels()) } else { 0 }
     }
 
     /// Which body the frame just prepared streams its light shafts from (M6 V10), if it has any.
@@ -1899,6 +1942,7 @@ impl PostProcess {
             stats,
             focus,
             distorting,
+            glaring,
             ref upscale,
             ref mut metal_fx,
             ref mut adaptation,
@@ -2010,6 +2054,8 @@ impl PostProcess {
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             };
             let levels = bloom_levels as usize;
+            // The glare's arms (M6 V15) at the level of about the same share of the frame at any height.
+            let glare_level = glaring.then(|| glare::level(height, bloom_levels));
             let mut downs = [input; MAX_BLOOM_LEVELS as usize];
             downs[0] = graph.create_texture(DOWN_NAMES[0], level(0));
             // Only the character mask reads scene color apart from the input: otherwise the
@@ -2100,14 +2146,16 @@ impl PostProcess {
                         );
                         upsampled
                     }
+                    // At the arms' level for the input's height, the glare's twin where the frame draws them (M6 V15).
                     None => {
                         let upsampled = graph.create_texture(UP_NAMES[index], level(index));
+                        let slot = if glare_level == Some(index) { Slot::Glare } else { Slot::Up };
                         add_fullscreen(
                             graph,
                             UP_NAMES[index],
                             [Input::Graph(lower), Input::Graph(downs[index])],
                             upsampled,
-                            pass(pipeline(Slot::Up), &layouts.two, cache),
+                            pass(pipeline(slot), &layouts.two, cache),
                         );
                         upsampled
                     }

@@ -69,6 +69,7 @@ Common options:
   --upscaler <which>        Phone tiers' upscaler override: bilinear, edge, or metal-fx (dev)
   --shafts on|off           Light shafts override
   --adaptation on|off       Eye adaptation override (captures: off unless on)
+  --glare on|off            Glare override (captures: off unless on)
   --received-maps <0..4>    Received character shadows read from maps, not the tier's
   --inset-supersample 1|1.5|2 Insets' and cut-ins' supersample override
   --cutin-supersample 1|1.5|2 Cut-ins' supersample override, over --inset-supersample
@@ -455,6 +456,10 @@ pub(crate) struct Options {
     /// (`--capture`, `--contact-sheet`) keeps the authored exposure unless it says `on`, so every golden from before
     /// draws as it did; every other mode takes the tier's. `on` can't give a tier without it any.
     pub adaptation: Option<Switch>,
+    /// `--glare on|off` (M6 V15): glare's arms on a tier that has them, or none. A capture (`--capture`,
+    /// `--contact-sheet`) draws none unless it says `on`, so every golden from before draws as it did; every other
+    /// mode takes the tier's. `on` can't give a tier without it any.
+    pub glare: Option<Switch>,
     /// `--shafts-look <strength>,<length>[,<r>,<g>,<b>]`: light shafts for look-dev (M5 L13), over whatever the
     /// day's keys ask, as a day's shafts key says them; the tint is white without its three.
     pub shafts_look: Option<sapphire_render::LightShafts>,
@@ -1787,10 +1792,20 @@ impl Options {
     /// authored exposure so the goldens draw as they did, and the tier's everywhere else. It is a quality setting, as
     /// `--shadows` is, so every stage the run stands (a game capture's and a tier change's too) resolves it alike.
     fn adaptation(&self) -> Switch {
-        let picture = self.offscreen.as_ref().is_some_and(|offscreen| {
+        self.adaptation.unwrap_or(if self.pictures() { Switch::Off } else { Switch::Auto })
+    }
+
+    /// Glare's setting (M6 V15): as `--glare` says, else none in a capture's pictures, so the goldens from before it
+    /// draw as they did, and the tier's everywhere else; a quality setting, as eye adaptation's is.
+    fn glare(&self) -> Switch {
+        self.glare.unwrap_or(if self.pictures() { Switch::Off } else { Switch::Auto })
+    }
+
+    /// Whether the run takes a capture's pictures (`--capture`, `--contact-sheet`).
+    fn pictures(&self) -> bool {
+        self.offscreen.as_ref().is_some_and(|offscreen| {
             matches!(offscreen.mode, OffscreenMode::Capture { .. } | OffscreenMode::ContactSheet { .. })
-        });
-        self.adaptation.unwrap_or(if picture { Switch::Off } else { Switch::Auto })
+        })
     }
 
     /// The player's quality settings: the command line's, until a settings screen (M3).
@@ -1802,6 +1817,7 @@ impl Options {
             shadows: self.shadows.unwrap_or_default(),
             ambient_occlusion: self.ambient_occlusion.unwrap_or_default(),
             adaptation: self.adaptation(),
+            glare: self.glare(),
             shed: self.shed,
             ceiling: None,
         }
@@ -1915,6 +1931,13 @@ impl Options {
                         "on" => Switch::On,
                         "off" => Switch::Off,
                         other => return Err(format!("--adaptation expects on or off, got {other:?}")),
+                    });
+                }
+                "--glare" => {
+                    options.glare = Some(match value("--glare")?.as_str() {
+                        "on" => Switch::On,
+                        "off" => Switch::Off,
+                        other => return Err(format!("--glare expects on or off, got {other:?}")),
                     });
                 }
                 "--shafts-look" => options.shafts_look = Some(parse_shafts(&value("--shafts-look")?)?),
@@ -4980,6 +5003,7 @@ mod tests {
                 shadows: Switch::Auto,
                 ambient_occlusion: OcclusionSetting::Auto,
                 adaptation: Switch::Auto,
+                glare: Switch::Auto,
                 shed: OptionalPasses::NONE,
                 ceiling: None,
             }
@@ -5917,6 +5941,14 @@ mod tests {
             "the quality's call, not here"
         );
         assert!(parse(&["--adaptation", "maybe"]).unwrap_err().contains("on or off"));
+        // Glare (M6 V15) likewise: the tier's but in a capture, unless asked.
+        let glares = |args: &[&str]| options(args).quality_settings().glare;
+        assert_eq!(glares(&[]), Switch::Auto);
+        assert_eq!(glares(&["--bench", "4", "--glare", "off"]), Switch::Off);
+        assert_eq!(glares(&["--capture", "x.png"]), Switch::Off, "the goldens' frames");
+        assert_eq!(glares(&["--game", "title", "--capture", "x.png"]), Switch::Off, "a game capture's too");
+        assert_eq!(glares(&["--capture", "x.png", "--glare", "on"]), Switch::On);
+        assert!(parse(&["--glare", "maybe"]).unwrap_err().contains("on or off"));
         let look = options(&["--shafts-look", "0.5,0.6,1,0.7,0.4"]).shafts_look.expect("a look");
         assert_eq!(look.tint, Vec3::new(1.0, 0.7, 0.4));
         assert_eq!((look.strength, look.length), (0.5, 0.6));

@@ -253,14 +253,18 @@ impl Options {
         })
     }
 
-    /// What `--capture` draws: with the authored exposure, as every capture keeps it (M6 V4).
+    /// What `--capture` draws: with the authored exposure (M6 V4) and no glare (M6 V15), as every capture keeps them.
     pub(crate) fn capture(&self) -> GameCapture {
         GameCapture {
             choose: self.choose,
             size: self.size,
             ticks: self.ticks,
             at_tick: self.at_tick,
-            quality: QualitySettings { adaptation: Switch::Off, ..QualitySettings::default() },
+            quality: QualitySettings {
+                adaptation: Switch::Off,
+                glare: Switch::Off,
+                ..QualitySettings::default()
+            },
             forward: false,
             draw_from: 0,
             boot: true,
@@ -363,7 +367,11 @@ mod tests {
                 size: (640, 360),
                 ticks: 9,
                 at_tick: None,
-                quality: QualitySettings { adaptation: Switch::Off, ..QualitySettings::default() },
+                quality: QualitySettings {
+                    adaptation: Switch::Off,
+                    glare: Switch::Off,
+                    ..QualitySettings::default()
+                },
                 forward: false,
                 draw_from: 0,
                 boot: true,

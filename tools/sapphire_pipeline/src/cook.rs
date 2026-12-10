@@ -4057,8 +4057,8 @@ fn cooked_mesh_bounds(
     Ok(sapphire_zone::Bounds { min, max })
 }
 
-/// A zone's drawn surface of the lake or river `body` on `cook`, its bed on the zone's cooked colliders if it
-/// names any (M6 W3a).
+/// A zone's drawn surface of the lake or river `body` on `cook`, or the sea's coast (M6 H2), its bed on the zone's
+/// cooked colliders if it names any (M6 W3a).
 fn cook_water(path: &Path, body: u64, cook: Cook, assets: &Assets<'_>) -> Result<Vec<u8>, CookError> {
     let plan = &assets.zones[path];
     let colliders = plan.document().colliders.map(|_| zone_colliders(path, assets)).transpose()?;

@@ -6,8 +6,20 @@
 //!
 //! A body is one asset whatever cells it spans, as it's one draw: a lake's outline and a river's ribbon are
 //! single shapes the renderer culls by their bounds, an info texture is read across the whole of one with no
-//! seam, and a zone holds at most sixteen. The sea has none: its grid follows the camera and its info texture
-//! covers the coast (H1b).
+//! seam, and a zone holds at most sixteen. The sea has no mesh: its grid follows the camera (H1b).
+//!
+//! # The sea's coast (M6 H2)
+//!
+//! The sea's `.swater` holds its coast's info texture alone ([`cook_sea`]), a lake's channels over a band of the
+//! ground: where its bed lies under its surface shallower than [`SEA_BAND_DEPTH`], or its water meets land (a cliff's
+//! foot), found on a scan [`SEA_SCAN`] of its texels apart over the ground's extent (the colliders' and the terrain's;
+//! a point with no floor, off the ground or over a hole, is neither water nor land, so the ground's own edges are no
+//! coast), grown by [`SEA_BAND_MARGIN`] each way and a texel past that, which is land ([`INLAND`]) where the texel in
+//! from it is land and open sea ([`OPEN_SEA`]) elsewhere, so a read across its edge never reads water under the sand;
+//! outside it the grid and the twin read its nearest edge texel (the sea rests under the land past it) and the pixels
+//! read open sea on every side. Its texel is [`texel`], doubled until neither side passes [`MAX_INFO_SIDE`] and it fits
+//! the room the zone's lakes and rivers leave of [`info_budget`] ([`sea_room`]); a sea with no shallows, no ground or
+//! no room holds one texel of open sea, which the renderer reads as H1b's.
 //!
 //! Its bed is the document's `World` colliders ([`ColliderGround`]), not the set G1b joins its trunks into: a
 //! tree that a foliage rule stands in a lake, one that doesn't keep off water, reads as water, with no shore
@@ -50,7 +62,8 @@ use std::collections::BTreeMap;
 use sapphire_zone::terrain::CookedTerrainField;
 use sapphire_zone::water::check_outline_points;
 use sapphire_zone::water::drawn::{
-    DEPTH_STEP, InfoTexture, MAX_INFO_SIDE, SHORE_STEP, SIGNED_ZERO, WaterMesh, WaterVertex,
+    DEPTH_STEP, INLAND, InfoTexture, MAX_INFO_SIDE, OPEN_SEA, SEA_BAND_DEPTH, SHORE_STEP, SIGNED_ZERO,
+    WaterMesh, WaterVertex,
 };
 use sapphire_zone::{RiverPoint, WaterBody, WaterKind, WaterShape};
 use serde::Serialize;
@@ -60,7 +73,18 @@ use crate::cache::Stage;
 use crate::cook::Cook;
 
 /// The `.swater` writer. Bump the version whenever it changes output for the same body, sizes and colliders.
-pub const WATER_COOKER: Stage = Stage { name: "swater", version: 1 };
+/// 2: M6 H2, the sea's coast.
+pub const WATER_COOKER: Stage = Stage { name: "swater", version: 2 };
+
+/// How far the sea's band reaches past its shallows each way, in metres (M6 H2): past the swash's run up the
+/// sand (8 m, `sapphire_look::water::SWASH_LANDWARD`) and the foam line along it.
+pub const SEA_BAND_MARGIN: f64 = 12.0;
+
+/// How many of its cook's texels apart the sea's shallows are found (M6 H2).
+pub const SEA_SCAN: f32 = 4.0;
+
+/// The coarsest texel the sea's band may take, in metres: past it, the sea holds one texel of open sea.
+const SEA_MAX_TEXEL: f32 = 64.0;
 
 /// The most squares a body's mesh is cut into (see the [module docs](self#sizes)).
 pub const MAX_QUADS: u64 = 1 << 16;
@@ -243,6 +267,146 @@ pub fn sizes(bodies: &[WaterBody], cook: Cook) -> Vec<Option<Sizes>> {
     }
 }
 
+/// What the zone's lakes and rivers leave of [`info_budget`] on `cook` for the sea's coast (M6 H2), in bytes.
+pub fn sea_room(bodies: &[WaterBody], cook: Cook) -> u64 {
+    let used: u64 = (sizes(bodies, cook).iter().zip(bodies))
+        .map(|(sizes, body)| sizes.map_or(0, |sizes| rect(body, sizes.texel).texels() * 4))
+        .sum();
+    info_budget(cook).saturating_sub(used)
+}
+
+/// What keys the sea's coast (M6 H2) in place of the zone's document: its ID, shape and margin, its cook's
+/// texel and the `room` its lakes and rivers leave it, the band's reach, and what its bed lies on, as
+/// [`recipe`]'s.
+pub fn sea_recipe(body: &WaterBody, cook: Cook, room: u64, terrain: Option<blake3::Hash>) -> blake3::Hash {
+    let id = sapphire_core::Name::new(&body.name).as_u64();
+    let band = (texel(cook), room, SEA_BAND_DEPTH, SEA_BAND_MARGIN, SEA_SCAN, SEA_MAX_TEXEL);
+    let triangulation = crate::nav::TRIANGULATION;
+    let encoded = sapphire_serialize::postcard::to_allocvec(&(
+        id,
+        &body.shape,
+        body.shore_margin,
+        band,
+        triangulation,
+        terrain.map(|terrain| *terrain.as_bytes()),
+    ));
+    blake3::hash(&encoded.expect("a sea's recipe always encodes"))
+}
+
+/// Cooks the sea's coast on `cook` (M6 H2, see the [module docs](self#the-seas-coast)), its bed on `ground`, in
+/// `room` bytes: no mesh, and its band's info texture, bounded at its surface.
+pub fn cook_sea(body: &WaterBody, ground: WaterGround<'_>, cook: Cook, room: u64) -> WaterMesh {
+    let WaterShape::Ocean { height } = body.shape else { unreachable!("only the sea cooks a coast") };
+    let band = shallows(ground, height, texel(cook)).and_then(|(min, max)| {
+        let mut size = texel(cook);
+        loop {
+            let band = Rect::over(min, max, size);
+            if band.sides().iter().all(|&side| side <= MAX_INFO_SIDE) && band.texels() * 4 <= room {
+                return Some(band);
+            }
+            if size >= SEA_MAX_TEXEL {
+                return None;
+            }
+            size *= 2.0;
+        }
+    });
+    let info = match band {
+        Some(band) => {
+            let mut info = info_over(body, ground, band);
+            let (width, height) = (info.width as usize, info.height as usize);
+            // The ring: land beside land (a negative shore distance in from it), so the map reads dry inland past
+            // the band, and open sea elsewhere. `Rect::over`'s ring makes both sides at least three.
+            for j in 0..height {
+                for i in 0..width {
+                    if i == 0 || j == 0 || i == width - 1 || j == height - 1 {
+                        let inner = info.texels[j.clamp(1, height - 2) * width + i.clamp(1, width - 2)];
+                        info.texels[j * width + i] = if inner[1] < SIGNED_ZERO { INLAND } else { OPEN_SEA };
+                    }
+                }
+            }
+            info
+        }
+        None => InfoTexture {
+            origin: [0.0; 2],
+            texel: texel(cook),
+            width: 1,
+            height: 1,
+            flow_scale: 0.0,
+            texels: vec![OPEN_SEA],
+        },
+    };
+    let far =
+        [info.origin[0] + info.width as f32 * info.texel, info.origin[1] + info.height as f32 * info.texel];
+    WaterMesh {
+        body: sapphire_core::Name::new(&body.name).as_u64(),
+        kind: WaterKind::Ocean,
+        vertices: Vec::new(),
+        indices: Vec::new(),
+        bounds_min: [info.origin[0], height, info.origin[1]],
+        bounds_max: [far[0], height, far[1]],
+        info,
+    }
+}
+
+/// Where the sea at `height` meets its coast on `ground`, from and to, in metres, grown by [`SEA_BAND_MARGIN`]:
+/// around each point of a scan [`SEA_SCAN`] texels of `texel` apart over the ground's extent whose bed lies under
+/// the surface shallower than [`SEA_BAND_DEPTH`], or whose water meets land beside it; a point with no floor is
+/// neither. None with no ground or no such point.
+fn shallows(ground: WaterGround<'_>, height: f32, texel: f32) -> Option<([f64; 2], [f64; 2])> {
+    let colliders = ground.colliders.and_then(ColliderGround::bounds);
+    let terrain = (ground.terrain.and_then(CookedTerrainField::bounds))
+        .map(|(low, high)| (low.map(f64::from), high.map(f64::from)));
+    let (low, high) = match (colliders, terrain) {
+        (Some((a, b)), Some((c, d))) => ([a[0].min(c[0]), a[1].min(c[1])], [b[0].max(d[0]), b[1].max(d[1])]),
+        (Some(extent), None) | (None, Some(extent)) => extent,
+        (None, None) => return None,
+    };
+    let step = f64::from(texel * SEA_SCAN);
+    let (x0, x1) = span(low[0], high[0], step);
+    let (z0, z1) = span(low[1], high[1], step);
+    let (width, depth_rows) = ((x1 - x0 + 1) as usize, (z1 - z0 + 1) as usize);
+    let surface = f64::from(height);
+    // Each point's depth under the surface, `Some(None)` on land and `None` with no floor: off the ground or over
+    // a hole, where the sea is open water with no shore (the ground's own edges would be a coast all round).
+    let mut depth: Vec<Option<Option<f64>>> = Vec::with_capacity(width * depth_rows);
+    for j in 0..depth_rows {
+        for i in 0..width {
+            let [x, z] = [x0 + i as i64, z0 + j as i64].map(|at| ((at as f64 + 0.5) * step) as f32);
+            depth.push(match ground.under(x, z, height) {
+                (Some(bed), false) if bed < surface => Some(Some(surface - bed)),
+                (None, false) => None,
+                _ => Some(None),
+            });
+        }
+    }
+    let mut found: Option<([f64; 2], [f64; 2])> = None;
+    for j in 0..depth_rows {
+        for i in 0..width {
+            let Some(Some(here)) = depth[j * width + i] else { continue };
+            let land = |di: i64, dj: i64| {
+                let (i, j) = (i as i64 + di, j as i64 + dj);
+                (0..width as i64).contains(&i)
+                    && (0..depth_rows as i64).contains(&j)
+                    && depth[j as usize * width + i as usize] == Some(None)
+            };
+            let shore = land(-1, 0) || land(1, 0) || land(0, -1) || land(0, 1);
+            if here >= f64::from(SEA_BAND_DEPTH) && !shore {
+                continue;
+            }
+            let centre = [x0 + i as i64, z0 + j as i64].map(|at| (at as f64 + 0.5) * step);
+            let reach = 0.5 * step + SEA_BAND_MARGIN;
+            let (from, to) = (centre.map(|at| at - reach), centre.map(|at| at + reach));
+            found = Some(match found {
+                None => (from, to),
+                Some((low, high)) => {
+                    ([low[0].min(from[0]), low[1].min(from[1])], [high[0].max(to[0]), high[1].max(to[1])])
+                }
+            });
+        }
+    }
+    found
+}
+
 /// Cooks a body's drawn surface at `sizes`, its bed on `ground`, the zone's colliders and terrain: the mesh, or
 /// what's wrong with the body, by its field under `water[i]`.
 pub fn cook(body: &WaterBody, ground: WaterGround<'_>, sizes: Sizes) -> Result<WaterMesh, (String, String)> {
@@ -327,6 +491,14 @@ struct Rect {
 }
 
 impl Rect {
+    /// The place over the ground from `min` to `max` at `texel`, a texel past it each way.
+    fn over(min: [f64; 2], max: [f64; 2], texel: f32) -> Self {
+        let size = f64::from(texel);
+        let (x0, x1) = span(min[0], max[0], size);
+        let (z0, z1) = span(min[1], max[1], size);
+        Rect { first: [x0 - 1, z0 - 1], size: [x1 - x0 + 3, z1 - z0 + 3], texel: size }
+    }
+
     fn sides(self) -> [u32; 2] {
         self.size.map(|side| u32::try_from(side).unwrap_or(u32::MAX))
     }
@@ -345,10 +517,7 @@ impl Rect {
 /// The info texture's place over a body's drawn bounds, a texel past them each way.
 fn rect(body: &WaterBody, texel: f32) -> Rect {
     let (min, max) = drawn(body);
-    let size = f64::from(texel);
-    let (x0, x1) = span(min[0], max[0], size);
-    let (z0, z1) = span(min[1], max[1], size);
-    Rect { first: [x0 - 1, z0 - 1], size: [x1 - x0 + 3, z1 - z0 + 3], texel: size }
+    Rect::over(min, max, texel)
 }
 
 /// The distance across the ground between two of a river's points.
@@ -977,7 +1146,12 @@ fn overlap(one: &[[f64; 2]; 4], other: &[[f64; 2]; 4]) -> bool {
 /// A body's info texture at `texel` (see [`sapphire_zone::water::drawn`]): its bed on `ground`, or none
 /// anywhere with no colliders and no terrain.
 fn info(body: &WaterBody, ground: WaterGround<'_>, texel: f32) -> InfoTexture {
-    let rect = rect(body, texel);
+    info_over(body, ground, rect(body, texel))
+}
+
+/// A body's info texture over `rect`, its bed on `ground`.
+fn info_over(body: &WaterBody, ground: WaterGround<'_>, rect: Rect) -> InfoTexture {
+    let texel = rect.texel as f32;
     let [width, height] = rect.size.map(|side| side as usize);
     let mut wet = vec![false; width * height];
     let mut depth = vec![0u8; width * height];
@@ -1122,6 +1296,7 @@ fn distances(wet: &[bool], sites: bool, width: usize, height: usize) -> Vec<Opti
 #[cfg(test)]
 mod tests {
     use sapphire_zone::WaterSurface;
+    use sapphire_zone::water::ArchivedWaterKind;
     use sapphire_zone::water::drawn::ArchivedInfoTexture;
 
     use super::*;
@@ -1664,12 +1839,12 @@ mod tests {
         }
         assert_eq!(
             digest(&pond),
-            "e7f58b12568fe15518087fa2ae3f959fc1d0b4602954f75bd974734a6d01b0ef",
+            "46f0bac31e1a03bd00344c86a8b2ef8c8e75e3ac572ac0fa145b70918945c169",
             "the pond's bytes moved"
         );
         assert_eq!(
             digest(&race()),
-            "c26d2014cd3ab5985f01d9335d9d9c18c74b0e611a2480d5a9fe12c70eca0436",
+            "e2ad120e52ecf401a43196a0168cc8c18ed8b508562bf84e796dec9af0997d19",
             "the race's bytes moved"
         );
     }
@@ -1691,5 +1866,147 @@ mod tests {
         assert_ne!(key, recipe(&body, coarser, None), "so do new sizes");
         let renamed = WaterBody { name: format!("{}_2", body.name), ..body.clone() };
         assert_ne!(key, recipe(&renamed, sizes, None), "a renamed body, or a second of its outline, recooks");
+    }
+    /// A beach of colliders falling 1 in 8 to the east from its waterline at x = 0, from x = −40 to 200 and z = −30
+    /// to 30.
+    fn beach() -> ColliderGround {
+        let (west, east) = (-40.0_f32, 200.0_f32);
+        let fall = |x: f32| -x / 8.0;
+        let faces = [
+            [[west, fall(west), -30.0], [west, fall(west), 30.0], [east, fall(east), 30.0]],
+            [[west, fall(west), -30.0], [east, fall(east), 30.0], [east, fall(east), -30.0]],
+        ];
+        ColliderGround::new(&faces).expect("small")
+    }
+
+    /// The sea's coast (M6 H2): no mesh, and a band over its shallows, the beach's shore distance negative on the
+    /// sand and positive offshore, crossing zero at the waterline, out past where the bed is 8 m down, its ring
+    /// land beside the sand and open sea elsewhere; a sea with no ground, no room, or land beside nothing but a gap
+    /// with no floor (the ground's own edges, no coast), one texel of open sea; and its bytes pinned.
+    #[test]
+    fn the_seas_coast_holds_the_beachs_shore_distance() {
+        let sea = body("bay", WaterShape::Ocean { height: 0.0 }, 2.0);
+        let ground = beach();
+        let room = info_budget(Cook::Desktop);
+        let mesh = cook_sea(&sea, WaterGround::of(&ground), Cook::Desktop, room);
+        let cooked = mesh.to_cooked().expect("writes");
+        let read = WaterMesh::read(&cooked).expect("reads");
+        assert!(read.vertices.is_empty() && read.indices.is_empty() && read.kind == ArchivedWaterKind::Ocean);
+        let info = &read.info;
+        assert_eq!(info.texel.to_native(), 1.0, "the desktop cook's texel");
+        let shore = |x: f32| ArchivedInfoTexture::shore(texel(info, [x, 0.5])[1]);
+        let depth = |x: f32| ArchivedInfoTexture::depth(texel(info, [x, 0.5])[0]);
+        assert!(shore(-6.5) < -5.0 && depth(-6.5) == 0.0, "the sand: {}", shore(-6.5));
+        assert!(shore(20.5) > 19.0 && (depth(20.5) - 2.56).abs() < 0.06, "offshore: {}", shore(20.5));
+        let crossing: Vec<f32> = (-3..3).map(|x| shore(x as f32 + 0.5)).collect();
+        assert!(crossing.windows(2).all(|pair| pair[0] < pair[1]), "rising out to sea: {crossing:?}");
+        assert!(crossing[2] < 0.0 && crossing[3] > 0.0, "zero crossed at the waterline: {crossing:?}");
+        // Out past the 8 m shallows (x = 64) by the band's margin, and open sea round it.
+        let far = info.origin[0].to_native() + info.width.to_native() as f32;
+        assert!((64.0 + SEA_BAND_MARGIN as f32..64.0 + SEA_BAND_MARGIN as f32 + 8.0).contains(&far), "{far}");
+        let (width, height) = (info.width.to_native(), info.height.to_native());
+        for (i, j) in [(0, 0), (width - 1, height / 2), (width / 2, height - 1), (width / 2, 0)] {
+            assert_eq!(info.texel(i, j), OPEN_SEA, "{i}, {j}");
+        }
+        assert_eq!(info.texel(0, height / 2), INLAND, "the ring beside the sand");
+        assert_eq!(read.bounds_min[1].to_native(), 0.0, "bounded at its surface");
+
+        let plateau = |west: f32, east: f32| {
+            [
+                [[west, 2.0, -30.0], [west, 2.0, 30.0], [east, 2.0, 30.0]],
+                [[west, 2.0, -30.0], [east, 2.0, 30.0], [east, 2.0, -30.0]],
+            ]
+        };
+        let islands =
+            ColliderGround::new(&[plateau(-40.0, 0.0), plateau(40.0, 80.0)].concat()).expect("small");
+        for mesh in [
+            cook_sea(&sea, WaterGround::NONE, Cook::Desktop, room),
+            cook_sea(&sea, WaterGround::of(&ground), Cook::Mobile, 64),
+            cook_sea(&sea, WaterGround::of(&islands), Cook::Desktop, room),
+        ] {
+            assert_eq!(
+                (mesh.info.width, mesh.info.height, mesh.info.texels.as_slice()),
+                (1, 1, &[OPEN_SEA][..])
+            );
+        }
+        let mobile = cook_sea(&sea, WaterGround::of(&ground), Cook::Mobile, info_budget(Cook::Mobile));
+        assert_eq!(mobile.info.texel, 2.0, "the mobile cook's texel");
+        assert_eq!(
+            blake3::hash(&cooked).to_hex().to_string(),
+            "d9ceca4601611a74a6692c6e542f7e8c049efd9979a75c4602aba0a71edb9478",
+            "the coast's bytes moved"
+        );
+    }
+
+    /// On a beach flatter than 1 in 30 (1 in 50 here, then a shelf down to 12 m), the band's landward ring is land,
+    /// so its map, read as the grid and the twin read it, stands no breaker anywhere the floor is over the water,
+    /// and the sea's waves give way whole there, so no swell stands through the sand: out to the band's edge,
+    /// where the clamp reads the ring, and past it, where the map reads the ring's land, flat. An open-sea ring
+    /// there read a few metres deep a texel inland, so a breaker bobbed under the sand.
+    #[test]
+    fn a_flat_beachs_coast_stands_no_breaker_on_its_sand() {
+        use glam::Vec2;
+        use sapphire_look::water::{ShoreMap, ShoreTrain};
+
+        let sea = body("bay", WaterShape::Ocean { height: 0.0 }, 2.0);
+        let quad = |west: f32, east: f32, fall: &dyn Fn(f32) -> f32| {
+            [
+                [[west, fall(west), -30.0], [west, fall(west), 30.0], [east, fall(east), 30.0]],
+                [[west, fall(west), -30.0], [east, fall(east), 30.0], [east, fall(east), -30.0]],
+            ]
+        };
+        let faces = [quad(-60.0, 100.0, &|x| -x / 50.0), quad(100.0, 140.0, &|x| -2.0 - (x - 100.0) / 4.0)];
+        let ground = ColliderGround::new(&faces.concat()).expect("small");
+        let mesh = cook_sea(&sea, WaterGround::of(&ground), Cook::Desktop, info_budget(Cook::Desktop));
+        let info = &mesh.info;
+        assert!(info.origin[0] < -12.0 && info.width > 3, "a band up the sand: {:?}", info.origin);
+        let map = ShoreMap::new(info.origin, info.texel, (info.width, info.height), info.texels.clone())
+            .expect("whole");
+        let train = ShoreTrain { amplitude: 2.0, cycles: 649.0 };
+        for step in 0..160 {
+            // From well past the band's landward edge to a hair inland of the waterline at x = 0.
+            let x = info.origin[0] - 10.0 + step as f32 * (10.0 - info.origin[0]) / 160.0;
+            for z in [-20.0, -7.5, 0.0, 12.5, 20.0] {
+                let at = map.at(Vec2::new(x, z));
+                for time in [0.0, 1.3, 2.9, 4.4] {
+                    let breaker = train.breaker(&at, time);
+                    assert!(
+                        breaker.amplitude == 0.0 && breaker.reach == 0.0 && breaker.envelope == 1.0,
+                        "x {x}, z {z}: {at:?}, {breaker:?}"
+                    );
+                }
+            }
+        }
+        // Rung with open sea all round, the same band would stand one under the sand, between the ring's texel and
+        // the next in.
+        let (width, height) = (info.width as usize, info.height as usize);
+        let mut open = info.texels.clone();
+        for j in 0..height {
+            for i in 0..width {
+                if i == 0 || j == 0 || i == width - 1 || j == height - 1 {
+                    open[j * width + i] = OPEN_SEA;
+                }
+            }
+        }
+        let open = ShoreMap::new(info.origin, info.texel, (info.width, info.height), open).expect("whole");
+        let bobs = (0..100).map(|k| info.origin[0] + info.texel * (0.5 + k as f32 / 100.0)).any(|x| {
+            ground.under(x, 0.0, 0.0).1 && train.breaker(&open.at(Vec2::new(x, 0.0)), 1.3).amplitude > 0.1
+        });
+        assert!(bobs, "an open sea's ring stands a breaker under the sand");
+    }
+
+    /// The sea's room is the budget its lakes and rivers leave, and its key moves with it and its cook.
+    #[test]
+    fn the_seas_room_and_key_follow_its_lakes() {
+        let sea = body("bay", WaterShape::Ocean { height: 0.0 }, 2.0);
+        assert_eq!(sea_room(std::slice::from_ref(&sea), Cook::Desktop), info_budget(Cook::Desktop));
+        let pond = lake(&ELL, 1.5, 1.0);
+        let lakes = [sea.clone(), pond.clone()];
+        let used = rect(&pond, sizes(&lakes, Cook::Desktop)[1].expect("drawn").texel).texels() * 4;
+        assert_eq!(sea_room(&lakes, Cook::Desktop), info_budget(Cook::Desktop) - used);
+        let key = |cook, room| sea_recipe(&sea, cook, room, None);
+        assert_eq!(key(Cook::Desktop, 10), key(Cook::Desktop, 10));
+        assert_ne!(key(Cook::Desktop, 10), key(Cook::Desktop, 11));
+        assert_ne!(key(Cook::Desktop, 10), key(Cook::Mobile, 10));
     }
 }

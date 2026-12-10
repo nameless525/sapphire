@@ -294,7 +294,8 @@ pub mod water;
 pub const IMPORTER: Stage = Stage { name: "zone document", version: 1 };
 
 /// The `.szone` writer. Bump the version whenever it changes output for the same document and cells.
-pub const COOKER: Stage = Stage { name: "szone", version: 1 };
+/// 2: M6 H2, the sea names its coast's `.swater`.
+pub const COOKER: Stage = Stage { name: "szone", version: 2 };
 
 /// What merges a cell's placed prefabs into one mesh and simplifies its levels: carries the assembly
 /// importer's version, as that makes the triangles. Bump the top whenever merging or a cell's levels
@@ -1479,12 +1480,10 @@ impl ZonePlan {
         })
     }
 
-    /// The IDs of the zone's lakes and rivers, each a drawn surface of its own (M6 W3a, [`water`]), in the
-    /// document's order: the sea has none.
+    /// The IDs of the zone's water bodies, each a drawn surface of its own (M6 W3a, [`water`]) and the sea its
+    /// coast's (M6 H2), in the document's order.
     pub fn water_bodies(&self) -> impl Iterator<Item = u64> + '_ {
-        (self.document.water.iter())
-            .filter(|body| body.shape.kind() != sapphire_zone::WaterKind::Ocean)
-            .map(|body| sapphire_core::Name::new(&body.name).as_u64())
+        (self.document.water.iter()).map(|body| sapphire_core::Name::new(&body.name).as_u64())
     }
 
     /// Whether the document has a river, which its `.szone` reads along its points ([`river`]).
@@ -1535,6 +1534,10 @@ impl ZonePlan {
     pub fn water_recipe(&self, body: u64, cook: Cook) -> blake3::Hash {
         let (index, water) = self.water_body(body);
         let terrain = self.terrain.as_ref().map(terrain::TerrainPlan::bed_recipe);
+        if water.shape.kind() == sapphire_zone::WaterKind::Ocean {
+            let room = water::sea_room(&self.document.water, cook);
+            return water::sea_recipe(water, cook, room, terrain);
+        }
         water::recipe(water, water::sizes(&self.document.water, cook)[index], terrain)
     }
 
@@ -1558,21 +1561,24 @@ impl ZonePlan {
         colliders: Option<&[u8]>,
     ) -> Result<Vec<u8>, ZoneCookError> {
         let (index, water) = self.water_body(body);
-        let sizes = water::sizes(&self.document.water, cook)[index].expect("the sea isn't drawn");
         let colliders = colliders.map(|colliders| self.water_ground.of(colliders)).transpose()?;
         let terrain = self.terrain_field()?;
         let ground = water::WaterGround { colliders: colliders.as_deref(), terrain: terrain.as_deref() };
-        let mesh = water::cook(water, ground, sizes)
-            .map_err(|(field, problem)| ZoneCookError::invalid(format!("water[{index}].{field}"), problem))?;
+        let mesh = match water::sizes(&self.document.water, cook)[index] {
+            Some(sizes) => water::cook(water, ground, sizes).map_err(|(field, problem)| {
+                ZoneCookError::invalid(format!("water[{index}].{field}"), problem)
+            })?,
+            None => water::cook_sea(water, ground, cook, water::sea_room(&self.document.water, cook)),
+        };
         let cooked = mesh.to_cooked()?;
         sapphire_zone::WaterMesh::read(&cooked)?;
         Ok(cooked.into_vec())
     }
 
-    /// What the `.szone` names of its drawn water: each lake's and river's surface, by its body's name.
+    /// What the `.szone` names of its drawn water: each lake's and river's surface and the sea's coast (M6 H2),
+    /// by its body's name.
     fn cooked_water(&self) -> BTreeMap<String, AssetId> {
         (self.document.water.iter())
-            .filter(|body| body.shape.kind() != sapphire_zone::WaterKind::Ocean)
             .map(|body| (body.name.clone(), self.water_id(sapphire_core::Name::new(&body.name).as_u64())))
             .collect()
     }

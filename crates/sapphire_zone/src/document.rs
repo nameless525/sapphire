@@ -682,8 +682,8 @@ pub struct ZoneGeometry {
     /// The zone's own collider set, its `colliders` with its foliage's trunks joined (M6 G1b), if it has one:
     /// what its simulation reads in place of `colliders`.
     pub joined_colliders: Option<AssetId>,
-    /// Each lake's and river's drawn surface (`.swater`, M6 W3a), by the body's name: a body the cook drew
-    /// none for has none.
+    /// Each lake's and river's drawn surface (`.swater`, M6 W3a), and the sea's coast's info texture (M6 H2),
+    /// by the body's name: a body the cook drew none for has none.
     pub water: BTreeMap<String, AssetId>,
     /// Each river's stretches, falls and effect sites (M6 H3a, [`crate::water::river`]), by the body's name: a
     /// river the cook read none for has none.
@@ -1125,8 +1125,8 @@ impl ZoneDocument {
             return Err(ZoneError::invalid("reflections", problem));
         }
         for name in geometry.water.keys() {
-            if !self.water.iter().any(|body| body.name == *name && body.shape.kind() != WaterKind::Ocean) {
-                let problem = format!("the cook drew `{name}`, which is no lake or river of the document's");
+            if !self.water.iter().any(|body| body.name == *name) {
+                let problem = format!("the cook drew `{name}`, which is no water body of the document's");
                 return Err(ZoneError::invalid("water", problem));
             }
         }

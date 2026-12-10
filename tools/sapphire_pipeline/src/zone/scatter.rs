@@ -190,6 +190,15 @@ impl ColliderGround {
         })
     }
 
+    /// The ground its triangles cover, `(x, z)` from and to: none with none.
+    pub fn bounds(&self) -> Option<([f64; 2], [f64; 2])> {
+        let mut corners = self.triangles.iter().flatten();
+        let first = corners.next()?;
+        Some(corners.fold(([first[0], first[2]], [first[0], first[2]]), |(low, high), corner| {
+            ([low[0].min(corner[0]), low[1].min(corner[2])], [high[0].max(corner[0]), high[1].max(corner[2])])
+        }))
+    }
+
     /// Under a water surface at `surface` over `(x, z)` (M6 W3a): the highest face at or below it, if any, and
     /// whether any face stands above it there (land, where none is below). A point of the surface inside a closed
     /// solid, a rock or an island standing on the bed, has no bed and is covered: land. A river's reading reads its

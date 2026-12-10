@@ -3048,7 +3048,7 @@ fn a_zones_ids_cook_to_nothing_and_a_yaw_rotation_to_its_turn() {
 }
 
 /// A pond over the arena's ground and its table, a race along its west side, and the sea under them: the lake
-/// and the river are drawn, the sea isn't.
+/// and the river are drawn, the sea is its coast's info texture alone (M6 H2).
 const WATER_BODIES: &str = r#"water: [
     (name: "pond", shape: Lake(outline: [(-4.0, -4.0), (12.0, -4.0), (12.0, 12.0), (-4.0, 12.0)], height: 1.5)),
     (name: "race", shape: River(points: [(at: (-28.0, 1.0, -28.0), width: 4.0, speed: 2.0), (at: (-28.0, 0.8, 24.0), width: 4.0, speed: 2.0)]), swim: false),
@@ -3066,7 +3066,9 @@ fn water_id(name: &str) -> AssetId {
 
 /// A zone's lakes and rivers cook to a drawn surface each (M6 W3a), each the bytes the water cook makes alone
 /// on the zone's colliders: the `.szone` names them outside its digest, each body reflects the probe placed
-/// for it, and they ship with the zone. On one thread or eight, every byte the same.
+/// for it, and they ship with the zone; the sea's names its coast (M6 H2), the bytes its cook makes alone on
+/// the colliders in the room the lakes and rivers leave (here one texel of open sea: no ground lies under it),
+/// reflecting the sky. On one thread or eight, every byte the same.
 #[test]
 fn a_zones_lakes_and_rivers_cook_to_drawn_surfaces_that_ship_with_it() {
     let (tree, _) = water_tree("zone-water-drawn", WATER_BODIES);
@@ -3083,8 +3085,16 @@ fn a_zones_lakes_and_rivers_cook_to_drawn_surfaces_that_ship_with_it() {
         let at = zone.simulation.water.iter().position(|volume| volume.name == body.name.as_str()).unwrap();
         let surface = &zone.presentation.water[at];
         if body.name == "sea" {
-            assert_eq!(surface.mesh.as_ref().copied(), None, "the sea isn't drawn");
+            assert_eq!(surface.mesh.as_ref().copied(), Some(water_id("sea")), "the sea's coast");
             assert_eq!(surface.probe.as_ref().copied(), None, "and reflects the sky");
+            let bytes = read_aligned(&by_id(&report, water_id("sea")).output);
+            let room = zone::water::sea_room(&document.water, Cook::Desktop);
+            let ground = zone::water::WaterGround::of(&ground);
+            let alone = zone::water::cook_sea(body, ground, Cook::Desktop, room).to_cooked().unwrap();
+            assert_eq!(&bytes[..], &alone[..], "the coast is the sea's on the zone's colliders");
+            let mesh = WaterMesh::read(&bytes).unwrap();
+            let (info, open) = (&mesh.info, sapphire_zone::water::drawn::OPEN_SEA);
+            assert!(mesh.vertices.is_empty() && info.texels.len() == 1 && info.texel(0, 0) == open);
             continue;
         }
         assert_eq!(surface.mesh.as_ref().copied(), Some(water_id(&body.name)), "{}", body.name);

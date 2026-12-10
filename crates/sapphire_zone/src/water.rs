@@ -562,7 +562,8 @@ pub struct CookedWaterSurface {
     /// How far its drawn surface runs onto land, in metres.
     pub shore_margin: f32,
     /// Its surface as drawn (`.swater`, M6 W3a): its mesh and its info texture, a sub-asset of the zone
-    /// ([`drawn`]). None for the sea, whose grid isn't cooked (H1b), and in a zone cooked before version 14.
+    /// ([`drawn`]); the sea's, whose grid isn't cooked (H1b), its coast's info texture alone (M6 H2). None in a
+    /// zone cooked before version 14, and for a sea cooked before H2.
     pub mesh: Option<AssetId>,
     /// A river's stretches, falls and effect sites (M6 H3a, [`river`]): none for a lake or the sea, in a zone
     /// cooked before version 15, or where a zone's cook was given none.

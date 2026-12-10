@@ -18,6 +18,8 @@
 //!   downstream, negative) and `v` along it in metres from its first point, rising downstream, its two ends
 //!   grown by the margin too. The volume's rounded ends, half a width past its first and last points, aren't
 //!   drawn: a river ends in a lake, the sea or the zone's edge.
+//! - **The sea's** is none (M6 H2): it draws through the renderer's grid about the camera, and its `.swater`
+//!   holds only its coast's info texture (below).
 //!
 //! # The info texture
 //!
@@ -42,6 +44,18 @@
 //!   simulation's own current ([`WaterVolumes::at`](super::WaterVolumes::at)'s, downstream along a river's
 //!   stretch) in the water, and the nearest water texel's on land, so the drawn margin flows with its river;
 //!   still (128) on a lake. What H3b's two-phase flow reads beside the UV.
+//!
+//! # The sea's coast (M6 H2)
+//!
+//! The sea's info texture lies over its coast alone: a band from the land a little way past its shore out to where its
+//! bed is deeper than [`SEA_BAND_DEPTH`] (shore waves come in over no deeper), its channels as a lake's, its flow
+//! still. Its outermost ring of texels is land where the texel in from it is land (none deep, farthest inland:
+//! [`INLAND`]) and open sea elsewhere (255 deep, 255 far: [`OPEN_SEA`]), so a read across its edge stays dry inland of
+//! the coast. Outside it the sea's surface, its slope and its crest foam read its nearest edge texel, so it rests under
+//! the land past its landward side, and its pixels' depth and shore distance read open sea on every side, as the whole
+//! sea does where it has no coast (a band of one texel).
+//! The sea's surface reads it in its vertex stage as well as its pixels: shore waves and swash (the renderer's
+//! `waves.wgsl`, `sapphire_look::water`'s coast model).
 //!
 //! Everything here is plain data: a cook makes it on `det`'s maths and integer arithmetic, so it's the same
 //! bytes on every machine (the pipeline's `zone::water`).
@@ -77,6 +91,19 @@ pub const SHORE_STEP: f32 = 0.25;
 
 /// The byte a signed channel (shore distance and flow) holds its zero at.
 pub const SIGNED_ZERO: u8 = 128;
+
+/// How deep a bed the sea's coast's band reaches out over, in metres (M6 H2): shore waves come in over no deeper
+/// (`sapphire_look::water::SHORE_DEPTH`).
+pub const SEA_BAND_DEPTH: f32 = 8.0;
+
+/// A texel of open sea: deep and far from any shore, its flow still. The sea's band's outer ring, and the whole
+/// of a sea with no coast.
+pub const OPEN_SEA: [u8; 4] = [255, 255, SIGNED_ZERO, SIGNED_ZERO];
+
+/// A texel of land: no depth and as far inland as the texture says, its flow still. The sea's band's outer ring
+/// where the texel in from it is land, so a read between the two stays dry: open sea there would read a few
+/// metres deep a texel inland, and stand a breaker under a flat beach's sand.
+pub const INLAND: [u8; 4] = [0, 0, SIGNED_ZERO, SIGNED_ZERO];
 
 /// One of a body's mesh's vertices: 20 bytes, as a vertex stream reads it.
 #[derive(
@@ -123,20 +150,20 @@ pub struct InfoTexture {
 pub struct WaterMesh {
     /// Its body's ID, its name's hash, as its volume's.
     pub body: u64,
-    /// A lake or a river: the sea has no mesh.
+    /// A lake, a river, or the sea (M6 H2), whose mesh is none: it holds its coast's info texture alone.
     pub kind: WaterKind,
     pub vertices: Vec<WaterVertex>,
     /// Three a triangle, each facing up.
     pub indices: Vec<u32>,
-    /// Around its vertices, in the zone's space.
+    /// Around its vertices, in the zone's space; the sea's, around its band at its surface.
     pub bounds_min: [f32; 3],
     pub bounds_max: [f32; 3],
     pub info: InfoTexture,
 }
 
 impl Versioned for WaterMesh {
-    /// 1: M6 W3a.
-    const VERSION: u32 = 1;
+    /// 1: M6 W3a. 2: M6 H2, the sea's `.swater`: its coast's info texture and no mesh.
+    const VERSION: u32 = 2;
 }
 
 impl WaterMesh {
@@ -153,16 +180,16 @@ impl WaterMesh {
 }
 
 impl ArchivedWaterMesh {
-    /// Checks everything a reader leans on, whatever wrote these bytes: a lake or a river; a mesh of whole
-    /// triangles within its counts, each index naming a vertex, each vertex finite, within the zone's reach
-    /// and within its bounds; an info texture of a power-of-two texel, its origin on its own grid, its sides
+    /// Checks everything a reader leans on, whatever wrote these bytes: a mesh of whole triangles within its
+    /// counts, each index naming a vertex, each vertex finite, within the zone's reach and within its bounds,
+    /// and none for the sea; an info texture of a power-of-two texel, its origin on its own grid, its sides
     /// from 1 to [`MAX_INFO_SIDE`] and holding them exactly, and a flow scale that's a speed.
     pub fn validate(&self) -> Result<(), ZoneError> {
         let invalid = |problem: String| ZoneError::invalid("water mesh", problem);
-        if self.kind == super::ArchivedWaterKind::Ocean {
-            return Err(invalid("the sea has no mesh".to_owned()));
-        }
         let (vertices, indices) = (self.vertices.len(), self.indices.len());
+        if self.kind == super::ArchivedWaterKind::Ocean && (vertices, indices) != (0, 0) {
+            return Err(invalid("the sea has no mesh, only its coast's info texture".to_owned()));
+        }
         if vertices > MAX_VERTICES || indices % 3 != 0 || indices / 3 > MAX_TRIANGLES {
             return Err(invalid(format!(
                 "{vertices} vertices and {indices} indices aren't whole triangles within its counts"

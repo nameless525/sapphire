@@ -43,7 +43,7 @@ use crate::terrain::{
 };
 use crate::water::{
     ArchivedCookedWaterVolume, ArchivedWaterShape, CookedWaterSurface, CookedWaterVolume, MAX_BODIES,
-    WaterKind, WaterShape, WaterSurface, check_shore_margin,
+    WaterShape, WaterSurface, check_shore_margin,
 };
 use crate::weather::CookedWeatherPlan;
 use crate::wind_volumes::CookedWindVolume;
@@ -1118,9 +1118,6 @@ impl ArchivedZone {
                         "it reflects probe {probe}, past the {MAX_PROBES} a zone may hold"
                     )));
                 }
-            }
-            if surface.mesh.is_some() && volume.kind() == WaterKind::Ocean {
-                return Err(invalid("the sea has a mesh, which a cook never draws".to_owned()));
             }
             if let Some(river) = surface.river.as_ref() {
                 let ArchivedWaterShape::River { points } = &volume.shape else {
@@ -2535,15 +2532,18 @@ mod tests {
         let cooked =
             document.cook(ZoneGeometry { water: meshes.clone().into(), ..geometry() }).expect("cooks");
         assert_eq!(cooked, drawn, "the cook names each body's mesh");
-        let sea = ZoneGeometry { water: [("sea".to_owned(), MOAT_MESH)].into(), ..geometry() };
-        let message = document.cook(sea).expect_err("refused").to_string();
-        assert!(message.contains("sea"), "{message}");
+        let stray = ZoneGeometry { water: [("puddle".to_owned(), MOAT_MESH)].into(), ..geometry() };
+        let message = document.cook(stray).expect_err("refused").to_string();
+        assert!(message.contains("puddle"), "{message}");
 
-        let mut wet_sea = drawn.clone();
-        let index = wet_sea.simulation.water.iter().position(|volume| volume.name == "sea").expect("there");
-        wet_sea.presentation.water[index].mesh = Some(MOAT_MESH);
-        let message = Zone::read(&wet_sea.to_cooked().expect("write")).expect_err("refused").to_string();
-        assert!(message.contains("the sea has a mesh"), "{message}");
+        // The sea's names its coast's info texture (M6 H2), read as any other's.
+        let coast = ZoneGeometry { water: [("sea".to_owned(), MOAT_MESH)].into(), ..geometry() };
+        let cooked = document.cook(coast).expect("cooks");
+        let index = cooked.simulation.water.iter().position(|volume| volume.name == "sea").expect("there");
+        assert_eq!(cooked.presentation.water[index].mesh, Some(MOAT_MESH));
+        let bytes = cooked.to_cooked().expect("write");
+        let read = Zone::read(&bytes).expect("read");
+        assert!(read.presentation_references().contains(&MOAT_MESH));
     }
 
     /// Version 13 bytes, as M6 V1 cooked them, read for one release (cooker rule 2): `upgrade` makes them this

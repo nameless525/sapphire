@@ -575,6 +575,20 @@ impl CookedTerrainField {
         }
     }
 
+    /// The ground its cells cover, `(x, z)` from and to, in metres: none with no cells.
+    #[must_use]
+    pub fn bounds(&self) -> Option<([f32; 2], [f32; 2])> {
+        let size = self.side.saturating_sub(1) as f32 * self.spacing;
+        let first = self.cells.first()?;
+        let mut low = first.coord;
+        let mut high = first.coord;
+        for cell in &self.cells {
+            low = [low[0].min(cell.coord[0]), low[1].min(cell.coord[1])];
+            high = [high[0].max(cell.coord[0]), high[1].max(cell.coord[1])];
+        }
+        Some((low.map(|at| at as f32 * size), high.map(|at| (at + 1) as f32 * size)))
+    }
+
     /// The ground's height at world `(x, z)` in metres, on the triangle of its square that holds it
     /// ([`SQUARE_TRIANGLES`], a cell's −X −Z corner at its coordinate times its size, as the collision world
     /// stands it), its corners by [`metres`]; `None` over a hole or off the terrain. The cook's navmesh checks

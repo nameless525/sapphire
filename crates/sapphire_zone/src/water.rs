@@ -38,8 +38,8 @@
 //! floor, as a sea's column under a hill of solid colliders is, isn't in that water, though it may be in a
 //! lower body's, as a lake's under an aqueduct is. A ray cast from inside open mesh ground meets nothing, so
 //! there a point deep under a raised lake's floor can read as in a sea below it (owed: a physics test, the
-//! next water package's). A point that isn't a number is in no water. The query is plain arithmetic over the
-//! cooked values, with no transcendental and no allocation, so a fixed step may ask it.
+//! next water package's; W4 left it owed). A point that isn't a number is in no water. The query is plain
+//! arithmetic over the cooked values, with no transcendental and no allocation, so a fixed step may ask it.
 
 use bevy_reflect::Reflect;
 use sapphire_serialize::AssetId;

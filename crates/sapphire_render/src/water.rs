@@ -123,7 +123,7 @@ use crate::counts::PassCounts;
 use crate::ice_surfaces::{IceSurfaceStats, ice_material};
 use crate::materials::{MaterialHandle, MaterialRecord, Materials};
 use crate::pipeline_builds::{PipelineBuilds, PipelineFamily};
-use crate::pipelines::SCENE_COLOR_FORMAT;
+use crate::pipelines::{SCENE_COLOR_FORMAT, VALUES_FORMAT};
 use crate::rain_surfaces::MAX_RING_LAYERS;
 use crate::shader_builds::Step;
 use crate::shaders::{self, BuildOn, Program, ShaderSources};
@@ -700,6 +700,8 @@ struct Body {
     /// A frozen body's ice material (M6 V6) and what it was made from, once the renderer made it
     /// ([`Water::stale_ice`]).
     ice: Option<(MaterialHandle, EnvironmentMaterial)>,
+    /// Its group for the debug views (M6 H7), with the stand-in depth: made with the first frame one shows it.
+    debug_group: Option<wgpu::BindGroup>,
 }
 
 impl Body {
@@ -1062,6 +1064,64 @@ pub const REST_PASS: &str = "water rest depth";
 /// The rest depth's format (M6 W10): reverse-Z as the scene's, cleared to 0, the far plane.
 pub(crate) const REST_DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
+impl WaterBuilder {
+    /// The debug views' surface pipeline (M6 H7): the surface's vertex stage and `fs_water_debug`, single-sampled
+    /// into the replay's values ([`VALUES_FORMAT`]) and its depth and stencil in `depth_format`, testing depth as
+    /// the surface does and writing it, so the nearest body's values are kept and the view's pass shades its edges.
+    fn debug_pipeline(
+        &self,
+        module: &wgpu::ShaderModule,
+        depth_format: wgpu::TextureFormat,
+    ) -> wgpu::RenderPipeline {
+        let compilation_options =
+            wgpu::PipelineCompilationOptions { constants: &self.constants, ..Default::default() };
+        let attributes = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2];
+        self.builds.render(
+            &self.device,
+            PipelineFamily::Debug,
+            &wgpu::RenderPipelineDescriptor {
+                label: Some("water debug view"),
+                layout: Some(&self.layout),
+                vertex: wgpu::VertexState {
+                    module,
+                    entry_point: Some("vs_water"),
+                    compilation_options: compilation_options.clone(),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: VERTEX_BYTES,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &attributes,
+                    })],
+                },
+                primitive: wgpu::PrimitiveState {
+                    front_face: wgpu::FrontFace::Ccw,
+                    cull_mode: Some(wgpu::Face::Back),
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: depth_format,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: wgpu::MultisampleState::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module,
+                    entry_point: Some("fs_water_debug"),
+                    compilation_options,
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: VALUES_FORMAT,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: self.builds.cache(),
+            },
+        )
+    }
+}
+
 /// What the water's owner is made with, from the renderer's settings.
 pub(crate) struct WaterMaker<'a> {
     pub device: &'a wgpu::Device,
@@ -1132,6 +1192,9 @@ pub(crate) struct Water {
     ring_events: GpuRingEvents,
     ring_events_dropped: u32,
     ring_events_written: u32,
+    /// The debug views' surface pipeline (M6 H7), built with the first frame one shows: made again after the
+    /// pipelines it shares a builder and sources with are.
+    debug: Option<wgpu::RenderPipeline>,
     stats: WaterStats,
 }
 
@@ -1352,6 +1415,7 @@ impl Water {
             ring_events: GpuRingEvents::zeroed(),
             ring_events_dropped: 0,
             ring_events_written: 0,
+            debug: None,
             stats: WaterStats::default(),
         }
     }
@@ -1515,6 +1579,7 @@ impl Water {
             }
             None => self.pipelines.fill(built),
         }
+        self.debug = None;
         self.stats.pipelines = self.pipelines.count();
     }
 
@@ -1530,6 +1595,7 @@ impl Water {
             return;
         }
         self.builder = self.builder.with_fog_volumes(fog_volumes);
+        self.debug = None;
         let parts = self.pipelines.parts();
         if parts.any() {
             self.pipelines = WaterPipelines::build(&self.builder, sources, on, parts);
@@ -1541,6 +1607,8 @@ impl Water {
     pub(crate) fn cast_clouds(&mut self, sources: &ShaderSources, on: BuildOn) {
         let Some(builder) = self.builder.with_clouds() else { return };
         self.builder = builder;
+        // The debug views' too (M6 H7), built from the new builder by the next frame showing one.
+        self.debug = None;
         let parts = self.pipelines.parts();
         if parts.any() {
             self.pipelines = WaterPipelines::build(&self.builder, sources, on, parts);
@@ -1571,6 +1639,8 @@ impl Water {
         if self.pipelines.copy.is_some() && copy.is_some() {
             self.pipelines.copy = copy;
         }
+        // Built from the sources the next frame showing a view hands it.
+        self.debug = None;
     }
 
     /// Pipelines built.
@@ -1587,6 +1657,7 @@ impl Water {
         self.default_material = other.default_material.take();
         for body in self.bodies.iter_mut().flatten() {
             body.groups = [None, None];
+            body.debug_group = None;
         }
         if self.bodies.iter().flatten().any(|body| matches!(body.surface, Surface::Sea { .. })) {
             self.make_grid();
@@ -1659,6 +1730,7 @@ impl Water {
             groups: [None, None],
             last_group: 0,
             ice: None,
+            debug_group: None,
         });
         self.count_bodies();
         WaterHandle { slot: slot as u32, generation }
@@ -2270,6 +2342,124 @@ impl Water {
             }
         }
         Some(IcePrepassDraw { bodies })
+    }
+
+    /// What the debug views draw this prepared frame with (M6 H7), into `into`: the surface of each cooked body
+    /// whose surface the main pass draws, through the views' pipeline, built from `sources` for a replay depth in
+    /// `depth_format` with the first frame that asks. The sea's grid isn't drawn: its info texture is one texel of
+    /// open water.
+    pub(crate) fn debug_draws(
+        &mut self,
+        sources: &ShaderSources,
+        depth_format: wgpu::TextureFormat,
+        into: &mut WaterDebugDraws,
+    ) {
+        into.bodies.clear();
+        if self.drawn.iter().all(|drawn| !drawn.surface) {
+            return;
+        }
+        let builder = &self.builder;
+        let pipeline = self.debug.get_or_insert_with(|| {
+            let module = shaders::module(&builder.device, Program::Water, sources);
+            builder.debug_pipeline(&module, depth_format)
+        });
+        into.pipeline = Some(pipeline.clone());
+        for drawn in self.drawn.iter().filter(|drawn| drawn.surface) {
+            let Some(body) = self.bodies[drawn.slot as usize].as_mut() else { continue };
+            let Surface::Mesh { vertices, indices, index_count } = &body.surface else { continue };
+            let group = body.debug_group.get_or_insert_with(|| {
+                builder.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("water body debug view"),
+                    layout: &self.group_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry { binding: 0, resource: body.uniforms.as_entire_binding() },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(&body.info),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::TextureView(&self.stand_in),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 3,
+                            resource: wgpu::BindingResource::Sampler(&self.sampler),
+                        },
+                        // The refraction copy's stand-in (M6 W4) and the frame's ring events (M6 W5), which the
+                        // shared layout names and the debug views read nothing of.
+                        wgpu::BindGroupEntry {
+                            binding: 4,
+                            resource: wgpu::BindingResource::TextureView(&self.colour_stand_in),
+                        },
+                        wgpu::BindGroupEntry { binding: 5, resource: self.ring_buffer.as_entire_binding() },
+                    ],
+                })
+            });
+            into.bodies.push(DebugBody {
+                vertices: vertices.clone(),
+                indices: indices.clone(),
+                index_count: *index_count,
+                group: group.clone(),
+                material: drawn.material,
+            });
+        }
+    }
+}
+
+/// What the debug views' replay draws the water with in a frame (M6 H7, [`Water::debug_draws`]), held by the views
+/// between frames so their bodies' list isn't allocated again.
+#[derive(Debug, Default)]
+pub(crate) struct WaterDebugDraws {
+    pipeline: Option<wgpu::RenderPipeline>,
+    bodies: Vec<DebugBody>,
+}
+
+/// One body's surface in a debug view's replay.
+#[derive(Debug)]
+struct DebugBody {
+    vertices: wgpu::Buffer,
+    indices: wgpu::Buffer,
+    index_count: u32,
+    group: wgpu::BindGroup,
+    material: MaterialHandle,
+}
+
+impl WaterDebugDraws {
+    /// Draws nothing until the next [`Water::debug_draws`].
+    pub(crate) fn clear(&mut self) {
+        self.bodies.clear();
+    }
+
+    /// The pipeline it holds, if any: the views count it among theirs.
+    pub(crate) fn pipelines(&self) -> u32 {
+        u32::from(self.pipeline.is_some())
+    }
+
+    /// Draws each body's surface into a replay that bound the views' group 1, binding `frame` (the world's frame
+    /// group) as group 0, each body's group 2 and its material's (from `records`) as group 3, and its buffers. What
+    /// it drew.
+    pub(crate) fn draw(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        frame: &wgpu::BindGroup,
+        records: &[MaterialRecord],
+    ) -> PassCounts {
+        let mut counts = PassCounts::default();
+        let Some(pipeline) = self.pipeline.as_ref().filter(|_| !self.bodies.is_empty()) else {
+            return counts;
+        };
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, frame, &[]);
+        for body in &self.bodies {
+            let Some(material) = records.get(body.material.index()) else { continue };
+            pass.set_bind_group(2, &body.group, &[]);
+            pass.set_bind_group(3, material.bind_group(), &[]);
+            pass.set_vertex_buffer(0, body.vertices.slice(..));
+            pass.set_index_buffer(body.indices.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..body.index_count, 0, 0..1);
+            counts = counts.plus(&PassCounts::call(1, u64::from(body.index_count / 3)));
+        }
+        counts
     }
 }
 

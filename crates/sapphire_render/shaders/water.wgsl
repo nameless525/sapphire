@@ -74,6 +74,11 @@
 // - **The underside** (`fs_water_underside`, its own pipeline, culling the faces that look up) draws only from
 //   below: Snell's window of the sky through the surface, total reflection of the deep band past it.
 
+// - **The debug views** (M6 H7, `fs_water_debug`, a pipeline of the debug views' replay): the info texture's values
+//   where the surface draws, for `debug_view.wgsl` to colour: the bed's depth, the signed shore distance, the
+//   current's speed, and arrows along the current, one a square of `WATER_DEBUG_CELL` on the zone's grid, longer as
+//   it runs faster against the body's flow scale.
+
 // The body's reflection probe when it has none shown (`water::NO_PROBE`).
 const NO_WATER_PROBE: u32 = 0xffffffffu;
 // The band map's and the normal map's slots (`WaterMaterial::BAND_MAP`, `NORMAL_MAP`).
@@ -156,6 +161,14 @@ const WATER_PHASE_JUMP: vec2<f32> = vec2<f32>(1.37, 2.61);
 const WATER_LIP_BAND: f32 = 0.6;
 const WATER_FOOT_BAND: f32 = 2.5;
 const WATER_FOOT_SHARE: f32 = 0.3;
+// The water debug views' values (M6 H7, `fs_water_debug`; `debug_view.wgsl`'s `DEBUG_DRAWN_WATER` and
+// `DEBUG_DRAWN_WATER_ARROW`): what drew the pixel, water or one of the flow's arrows over it.
+const WATER_DEBUG_DRAWN: f32 = 4.0;
+const WATER_DEBUG_ARROW: f32 = 5.0;
+// The flow's arrows: one a square of this side, metres, on the zone's grid, each along the current at its middle.
+const WATER_DEBUG_CELL: f32 = 2.0;
+// Below what speed, metres a second, a square draws no arrow.
+const WATER_DEBUG_STILL: f32 = 0.05;
 
 // The sea's coast (M6 H2): how much wider its foam line grows at the swash's height; the breakers' amplitude
 // offshore, metres, at which their foam is whole (a calmer sea's is less); how much foam a broken crest and the
@@ -1103,4 +1116,32 @@ fn fs_water_underside(in: WaterVaryings) -> @location(0) vec4<f32> {
     let deep = tint * ambient_light(vec3<f32>(0.0, -1.0, 0.0));
     let color = mix(deep, sky, window);
     return water_fogged(vec4<f32>(color, 1.0), in.world_position);
+}
+
+// Whether the point `ground` (world X and Z) lies on the arrow of its square of the zone's grid (M6 H7): a shaft and
+// a head along the current read at the square's middle, the arrow longer the nearer that runs to the body's flow
+// scale; none where it's slower than `WATER_DEBUG_STILL`.
+fn water_debug_arrow(ground: vec2<f32>) -> bool {
+    let middle = (floor(ground / WATER_DEBUG_CELL) + 0.5) * WATER_DEBUG_CELL;
+    let flow = water_info_at(middle).flow;
+    let speed = length(flow);
+    let along = flow / max(speed, 1e-6);
+    let q = (ground - middle) / WATER_DEBUG_CELL;
+    let a = dot(q, along);
+    let b = abs(dot(q, vec2<f32>(-along.y, along.x)));
+    let reach = 0.42 * mix(0.4, 1.0, saturate(speed / max(water_body.flow.x, 1e-6)));
+    let head = 0.18;
+    let shaft = a > -reach && a < reach - head && b < 0.04;
+    let tip = a >= reach - head && a < reach && b < (reach - a) * 0.9;
+    return speed > WATER_DEBUG_STILL && (shaft || tip);
+}
+
+// The debug views' values (M6 H7), where the surface draws: x what drew it (`WATER_DEBUG_DRAWN`, or
+// `WATER_DEBUG_ARROW` on a running body's arrow), y the bed's depth and z the signed shore distance, metres, and w the
+// current's speed, metres a second: the info texture as cooked, read where the main pass reads it.
+@fragment
+fn fs_water_debug(in: WaterVaryings) -> @location(0) vec4<f32> {
+    let info = water_info_at(in.world_position.xz);
+    let arrow = water_body.flow.x > 0.0 && water_debug_arrow(in.world_position.xz);
+    return vec4<f32>(select(WATER_DEBUG_DRAWN, WATER_DEBUG_ARROW, arrow), info.depth, info.shore, length(info.flow));
 }

@@ -10,8 +10,9 @@ use sapphire_core::cvar::{AnyCvar, CvarRegistry, CvarValue};
 use sapphire_input::{DeviceKind, GamepadFamily};
 use sapphire_platform::PacingSource;
 use sapphire_render::debug_view::{
-    self, BAND_TONES, CHARACTER_TONE, NO_LIGHTS, OUTLINE_WIDTH_SCALE, OVERDRAW_SCALE, WIREFRAME_TONES, heat,
-    light_position, outline_width_color, overdraw_position, ramp_row_color, region_color,
+    self, BAND_TONES, CHARACTER_TONE, NO_LIGHTS, OUTLINE_WIDTH_SCALE, OVERDRAW_SCALE, WATER_BANK,
+    WATER_DEPTH_SCALE, WATER_FLOW_SCALE, WATER_SHORE_SCALE, WIREFRAME_TONES, heat, light_position,
+    outline_width_color, overdraw_position, ramp_row_color, region_color, water_color,
 };
 use sapphire_render::graph::{GraphReport, TextureReport};
 use sapphire_render::quality::{ResolutionSignal, TierSource};
@@ -1457,6 +1458,26 @@ fn debug_view(ui: &mut Ui, stats: &DebugViewStats) {
                         cell.name.to_owned()
                     });
                 }
+            }
+            // The water views (M6 H7): the ramp from 0 to their tops, the bank's tone first in the shore's.
+            view @ (DebugView::WaterDepth | DebugView::WaterShore | DebugView::WaterFlow) => {
+                let (unit, top) = match view {
+                    DebugView::WaterDepth => ("water depth m:", WATER_DEPTH_SCALE),
+                    DebugView::WaterShore => ("shore distance m:", WATER_SHORE_SCALE),
+                    _ => ("current m/s:", WATER_FLOW_SCALE),
+                };
+                ui.monospace(unit);
+                if view == DebugView::WaterShore {
+                    swatch(ui, WATER_BANK);
+                    ui.monospace("bank");
+                }
+                for step in 0..=4 {
+                    let value = top as f32 * step as f32 / 4.0;
+                    swatch(ui, water_color(value, top));
+                    ui.monospace(format!("{value}"));
+                }
+                swatch(ui, [1.0; 3]);
+                ui.monospace("more");
             }
         }
     });

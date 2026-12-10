@@ -143,6 +143,19 @@
 //!   levels and fits the shadow plan in the camera's place while one shows; the passes still
 //!   draw from the camera.
 //!
+//! - **The water views** (M6 H7: [`DebugView::WATER`]) draw each cooked body's info texture on its
+//!   surface ([`water`](crate::water)): the bed's depth ([`DebugView::WaterDepth`], on the heat ramp
+//!   from 0 to [`WATER_DEPTH_SCALE`] metres), the signed distance to the shore
+//!   ([`DebugView::WaterShore`], from 0 to [`WATER_SHORE_SCALE`] metres, the bank inside the drawn
+//!   margin in [`WATER_BANK`]) and the current ([`DebugView::WaterFlow`], its speed from 0 to
+//!   [`WATER_FLOW_SCALE`] metres a second, with an arrow along it on every 2 m square of the zone's
+//!   grid, longer the nearer it runs to the body's flow scale), white beyond each top. They share
+//!   the material views' replay (`Replay::Values`): what hides water writes its depth first, then
+//!   each body whose surface the main pass draws writes its values through the water's own debug
+//!   pipeline (`fs_water_debug` in `water.wgsl`, built with the first frame one shows), so a view
+//!   shows the info texture as cooked, never the frame's colour. The sea's grid isn't drawn (its
+//!   info texture is one texel of open water), and neither is a body seen from below.
+//!
 //! # Later milestones
 //!
 //! - Probe spheres (W5), a face-SDF threshold view (C3) and a bloom-mask view, as the
@@ -179,6 +192,7 @@ use crate::shaders::{self, Program, ShaderSources};
 use crate::terrain::{TerrainDraw, TerrainSettings};
 use crate::view_cull::{Verdict, ViewCull};
 use crate::warm_up::TerrainStamp;
+use crate::water::WaterDebugDraws;
 use crate::{CameraData, LOG_TARGET};
 
 /// A way to draw the frame other than as it looks (see the [module docs](self)).
@@ -212,10 +226,18 @@ pub enum DebugView {
     Culling,
     /// Each instance by the instanced runs the shadow views drew it in (M5 X1, [`RUNS_LEGEND`]).
     Runs,
+    /// The water's bed depth on each body's surface, from 0 to [`WATER_DEPTH_SCALE`] metres (M6 H7).
+    WaterDepth,
+    /// The water's signed distance to the shore, from 0 to [`WATER_SHORE_SCALE`] metres, the bank in
+    /// [`WATER_BANK`] (M6 H7).
+    WaterShore,
+    /// The water's current: its speed from 0 to [`WATER_FLOW_SCALE`] metres a second, and arrows along it
+    /// (M6 H7).
+    WaterFlow,
 }
 
 /// The views' names, as the cvar and the sandbox's `--debug-view` spell them.
-const NAMES: [&str; 11] = [
+const NAMES: [&str; 14] = [
     "off",
     "wireframe",
     "overdraw",
@@ -227,10 +249,13 @@ const NAMES: [&str; 11] = [
     "textures",
     "culling",
     "runs",
+    "water-depth",
+    "water-shore",
+    "water-flow",
 ];
 
 impl DebugView {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 14] = [
         Self::Off,
         Self::Wireframe,
         Self::Overdraw,
@@ -242,7 +267,13 @@ impl DebugView {
         Self::Textures,
         Self::Culling,
         Self::Runs,
+        Self::WaterDepth,
+        Self::WaterShore,
+        Self::WaterFlow,
     ];
+
+    /// The water views (M6 H7): each body's info texture drawn on its surface.
+    pub const WATER: [Self; 3] = [Self::WaterDepth, Self::WaterShore, Self::WaterFlow];
 
     /// The scale views (M5 X1): those that tag instances by what the frame's scale features did
     /// with them, and draw what the main view culled too. `--debug-cull-from` serves only these.
@@ -311,7 +342,8 @@ pub static DEBUG_VIEW: Cvar<DebugView> = Cvar::new(
     "Debug view (spec §5.12): wireframe, overdraw (fragments shaded per pixel), lights (the lights each pixel walks, \
      per cluster or per object), the anime characters' material-ids, ramp-rows or outline-widths, or the scale views: \
      levels (of detail drawn), textures (streamed levels against wanted), culling (which views drew) and runs (instanced \
-     shadow draws), drawn over the frame after post. Off builds and draws nothing.",
+     shadow draws), or the water's water-depth, water-shore or water-flow (each body's info texture on its surface), \
+     drawn over the frame after post. Off builds and draws nothing.",
 );
 
 /// This module's cvars, for the app's registry.
@@ -380,6 +412,34 @@ pub const BAND_TONES: [[f32; 3]; 2] = [[0.75; 3], [0.5; 3]];
 /// The outline-width view's top, in pixels on a 1080-row target (the unit materials author
 /// widths in): red; wider shows white.
 pub const OUTLINE_WIDTH_SCALE: u32 = 8;
+
+/// The water depth view's top (M6 H7), metres: red; deeper shows white. Its legend has a cell per
+/// half metre ([`WATER_CELLS`]).
+pub const WATER_DEPTH_SCALE: u32 = 4;
+
+/// The water shore view's top (M6 H7), metres from the shore: red; further shows white.
+pub const WATER_SHORE_SCALE: u32 = 8;
+
+/// The water flow view's top (M6 H7), metres a second: red; faster shows white.
+pub const WATER_FLOW_SCALE: u32 = 4;
+
+/// The cells of each water view's legend from 0 to its top (M6 H7); a last one shows past it, and the
+/// shore's legend leads with the bank's.
+pub const WATER_CELLS: u32 = 8;
+
+/// The water shore view's tone for the bank inside the drawn margin, a negative distance (display).
+pub const WATER_BANK: [f32; 3] = [0.55, 0.42, 0.25];
+
+/// A water view's color for `value` on a scale up to `top` (display): the heat ramp, white beyond.
+pub fn water_color(value: f32, top: u32) -> [f32; 3] {
+    if value > top as f32 { [1.0; 3] } else { heat(value / top as f32) }
+}
+
+/// The water shore view's color for a signed distance `shore` metres from the shore (display):
+/// [`WATER_BANK`] on land, the ramp to [`WATER_SHORE_SCALE`] in the water.
+pub fn shore_color(shore: f32) -> [f32; 3] {
+    if shore < 0.0 { WATER_BANK } else { water_color(shore, WATER_SHORE_SCALE) }
+}
 
 /// The outline-width view's anime character surfaces, which its lines draw over (display).
 pub const CHARACTER_TONE: [f32; 3] = [0.3; 3];
@@ -740,10 +800,15 @@ enum Plan {
     Textures,
     Culling,
     Runs,
+    /// The water views (M6 H7): the material views' replay, then each body's surface writing its info
+    /// texture's values, shown as its depth, its shore distance or its current.
+    WaterDepth,
+    WaterShore,
+    WaterFlow,
 }
 
 impl Plan {
-    const ALL: [Self; 11] = [
+    const ALL: [Self; 14] = [
         Self::Wireframe,
         Self::Overdraw,
         Self::ClusterLights,
@@ -755,6 +820,9 @@ impl Plan {
         Self::Textures,
         Self::Culling,
         Self::Runs,
+        Self::WaterDepth,
+        Self::WaterShore,
+        Self::WaterFlow,
     ];
 
     /// `view`'s, on `light_path`; none for `Off`.
@@ -774,13 +842,21 @@ impl Plan {
             DebugView::Textures => Some(Self::Textures),
             DebugView::Culling => Some(Self::Culling),
             DebugView::Runs => Some(Self::Runs),
+            DebugView::WaterDepth => Some(Self::WaterDepth),
+            DebugView::WaterShore => Some(Self::WaterShore),
+            DebugView::WaterFlow => Some(Self::WaterFlow),
         }
     }
 
-    /// Whether it shows the anime characters' values (`Replay::Values`), which its pass over the
-    /// frame reads with the depth.
+    /// Whether it shows values (`Replay::Values`), which its pass over the frame reads with the
+    /// depth: the anime characters' (the material views) or the water's.
     fn values(self) -> bool {
-        matches!(self, Self::MaterialIds | Self::RampRows | Self::OutlineWidths)
+        matches!(self, Self::MaterialIds | Self::RampRows | Self::OutlineWidths) || self.water()
+    }
+
+    /// Whether it is a water view's (M6 H7), whose replay draws the water's surfaces last.
+    fn water(self) -> bool {
+        matches!(self, Self::WaterDepth | Self::WaterShore | Self::WaterFlow)
     }
 
     /// Whether it is a scale view's (M5 X1), which replays the main view's draws unculled
@@ -813,6 +889,7 @@ impl Plan {
             Self::ClusterLights => &[Replay::Depth],
             Self::ObjectLights | Self::Levels | Self::Textures | Self::Culling | Self::Runs => &[Replay::Tag],
             Self::MaterialIds | Self::RampRows | Self::OutlineWidths => &[Replay::Values],
+            Self::WaterDepth | Self::WaterShore | Self::WaterFlow => &[Replay::Values],
         }
     }
 
@@ -823,7 +900,7 @@ impl Plan {
     /// after counting; the light lists and the scale views take every surface but fog cards, which
     /// walk no list and are no object's; the material views take every anime character pipeline,
     /// which writes its values, and the depth of every other surface that writes depth, which hides
-    /// them.
+    /// them; the water views take the material views' copies, whose surfaces hide the water.
     fn copies(self, replay: Replay, pipeline: MainPipeline) -> bool {
         use MainPipeline::{Outline, Surface, ThroughHair};
         let card = |variant: SurfaceVariant| variant == SurfaceVariant::FOG_CARD;
@@ -865,6 +942,7 @@ impl Plan {
             Self::ClusterLights => Replay::Depth,
             Self::ObjectLights | Self::Levels | Self::Textures | Self::Culling | Self::Runs => Replay::Tag,
             Self::MaterialIds | Self::RampRows | Self::OutlineWidths => Replay::Values,
+            Self::WaterDepth | Self::WaterShore | Self::WaterFlow => Replay::Values,
         }
     }
 
@@ -887,6 +965,9 @@ impl Plan {
             Self::Textures => "fs_debug_textures",
             Self::Culling => "fs_debug_culling",
             Self::Runs => "fs_debug_runs",
+            Self::WaterDepth => "fs_debug_water_depth",
+            Self::WaterShore => "fs_debug_water_shore",
+            Self::WaterFlow => "fs_debug_water_flow",
         }
     }
 
@@ -1386,6 +1467,9 @@ pub(crate) struct DebugViews {
     /// Per material (by its handle's index), its textures' streaming state, which the texture view
     /// tags its draws by; empty unless that view shows.
     textures: Vec<MaterialTextures>,
+    /// What a water view's replay draws the water's surfaces with this frame (M6 H7), from
+    /// [`Self::water_draws`].
+    water: WaterDebugDraws,
 }
 
 /// What the scale views read as a frame is prepared (M5 X1): the uploaded materials, by handle
@@ -1453,6 +1537,7 @@ impl DebugViews {
             list_capacity: 0,
             slots: Vec::new(),
             textures: Vec::new(),
+            water: WaterDebugDraws::default(),
         }
     }
 
@@ -1486,6 +1571,8 @@ impl DebugViews {
         self.plan = plan.filter(|_| !self.unsupported);
         self.shown = if self.plan.is_some() { view } else { DebugView::Off };
         self.list_capacity = lights.stats().list_capacity;
+        // A water view's surfaces come with the frame's record ([`Self::water_draws`]).
+        self.water.clear();
         let Some(plan) = self.plan else { return };
         let builder = ViewBuilder {
             device: &self.device,
@@ -1540,6 +1627,14 @@ impl DebugViews {
             };
             self.copies_made += self.terrain.prepare(&self.device, &target, pipelines, source);
         }
+    }
+
+    /// Where a water view shows (M6 H7), what its replay draws the water's surfaces with, for the
+    /// water to fill as the frame records ([`Water::debug_draws`](crate::water::Water::debug_draws)),
+    /// with the replay's depth and stencil format; `None` for any other view.
+    pub(crate) fn water_draws(&mut self) -> Option<(&mut WaterDebugDraws, wgpu::TextureFormat)> {
+        let format = self.depth_format;
+        self.plan.is_some_and(Plan::water).then_some((&mut self.water, format))
     }
 
     /// Whether the last prepared frame shows a scale view (M5 X1), which replays the main view's
@@ -1600,6 +1695,9 @@ impl DebugViews {
             Some(Plan::Overdraw) => OVERDRAW_SCALE,
             Some(Plan::ClusterLights | Plan::ObjectLights) => self.list_capacity,
             Some(Plan::MaterialIds) => u32::from(MATERIAL_IDS),
+            Some(Plan::WaterDepth) => WATER_DEPTH_SCALE,
+            Some(Plan::WaterShore) => WATER_SHORE_SCALE,
+            Some(Plan::WaterFlow) => WATER_FLOW_SCALE,
             Some(Plan::RampRows) => ramp::ROWS,
             Some(Plan::OutlineWidths) => OUTLINE_WIDTH_SCALE,
             Some(plan @ (Plan::Levels | Plan::Textures | Plan::Culling | Plan::Runs)) => plan.tags(),
@@ -1610,7 +1708,7 @@ impl DebugViews {
             view: self.shown,
             unsupported: self.unsupported,
             scale,
-            pipelines: self.pipelines.count() + copies as u32 + self.terrain.count(),
+            pipelines: self.pipelines.count() + copies as u32 + self.terrain.count() + self.water.pipelines(),
             copies_made: self.copies_made,
         }
     }
@@ -1727,7 +1825,9 @@ impl DebugViews {
         let (object_counts, capacity) = (&self.object_counts[..], self.list_capacity);
         let (slots, textures) = (&self.slots[..], &self.textures[..]);
         let view_bind_group = &self.view_bind_group;
-        let DebugFrame { draws, groups, index_buffer, cards, labels, main_depth, terrain, .. } = *frame;
+        let DebugFrame { draws, groups, index_buffer, cards, labels, main_depth, terrain, materials, .. } =
+            *frame;
+        let water = &self.water;
         let terrain_copies = self.terrain.copies[replay_index(plan.terrain_replay())].as_ref();
         let terrain_edges = terrain.zip(self.terrain.copies[replay_index(Replay::Edges)].as_ref());
         let terrain = terrain.zip(terrain_copies);
@@ -1873,7 +1973,12 @@ impl DebugViews {
                         draw_main_pass(&mut pass, &through, &draws, groups, None, None, tagged);
                     }
                 }
-                Plan::MaterialIds | Plan::RampRows | Plan::OutlineWidths => {
+                Plan::MaterialIds
+                | Plan::RampRows
+                | Plan::OutlineWidths
+                | Plan::WaterDepth
+                | Plan::WaterShore
+                | Plan::WaterFlow => {
                     // What hides the anime characters first, the other families' surfaces that
                     // write depth, whatever their order in the main pass; then the characters,
                     // which write their values where the main pass draws them.
@@ -1886,6 +1991,11 @@ impl DebugViews {
                             (character == characters).then(|| values(format, variant, set)).flatten()
                         };
                         draw_main_pass(&mut pass, &ours, &draws, groups, None, None, everything);
+                    }
+                    // The water's surfaces last (M6 H7), its values where the nearest surface is water.
+                    if plan.water() {
+                        let world = groups.frame.get(FrameGroup::World);
+                        draws.counter.add(&water.draw(&mut pass, world, materials));
                     }
                 }
             }
@@ -2013,6 +2123,8 @@ pub(crate) struct DebugFrame<'f> {
     /// The zone's terrain, while the main view drew some (M6 W13b): its quarters as the main pass
     /// drew them.
     pub terrain: Option<&'f TerrainDraw>,
+    /// The uploaded materials, by handle index, which the water's surfaces bind (M6 H7).
+    pub materials: &'f [MaterialRecord],
 }
 
 #[cfg(test)]
@@ -2464,6 +2576,72 @@ mod tests {
         let terrain = shaders::ShaderFile::TerrainDraw.compiled_in();
         assert!(terrain.contains("const TERRAIN_DEBUG_DRAWN: f32 = 3.0;"));
         assert!(reader.contains("const DEBUG_DRAWN_TERRAIN: f32 = 3.0;"));
+        // The water's, from `fs_water_debug` (M6 H7), past terrain's.
+        let water = shaders::ShaderFile::Water.compiled_in();
+        for (written, read) in [
+            ("const WATER_DEBUG_DRAWN: f32 = 4.0;", "const DEBUG_DRAWN_WATER: f32 = 4.0;"),
+            ("const WATER_DEBUG_ARROW: f32 = 5.0;", "const DEBUG_DRAWN_WATER_ARROW: f32 = 5.0;"),
+        ] {
+            assert!(water.contains(written) && reader.contains(read), "{read}");
+        }
+    }
+
+    #[test]
+    fn the_water_views_round_trip_through_their_names_and_plan_their_values() {
+        for (view, name, plan, scale) in [
+            (DebugView::WaterDepth, "water-depth", Plan::WaterDepth, WATER_DEPTH_SCALE),
+            (DebugView::WaterShore, "water-shore", Plan::WaterShore, WATER_SHORE_SCALE),
+            (DebugView::WaterFlow, "water-flow", Plan::WaterFlow, WATER_FLOW_SCALE),
+        ] {
+            assert_eq!(view.name(), name);
+            assert_eq!(DebugView::from_name(name), Some(view));
+            // Through the cvar, as the sandbox's `--debug-view` and the editor's view menu set it.
+            assert_eq!(DebugView::parse(&name.to_uppercase()), Some(view));
+            assert_eq!(DebugView::from_value(view.to_value()), Some(view));
+            assert!(DebugView::WATER.contains(&view) && !view.is_scale() && view.legend().is_empty());
+            for path in [LightPath::Clustered, LightPath::PerObject] {
+                assert_eq!(Plan::of(view, path), Some(plan));
+            }
+            // The material views' replay and copies, then the water's surfaces.
+            assert!(plan.values() && plan.water());
+            assert_eq!(plan.replays(), [Replay::Values]);
+            assert_eq!(plan.terrain_replay(), Replay::Values);
+            for pipeline in [
+                MainPipeline::Surface(SurfaceVariant::OPAQUE),
+                MainPipeline::Outline(Coverage::Opaque),
+                MainPipeline::Surface(SurfaceVariant::FOG_CARD),
+            ] {
+                assert_eq!(
+                    plan.copies(Replay::Values, pipeline),
+                    Plan::MaterialIds.copies(Replay::Values, pipeline),
+                    "{pipeline:?}"
+                );
+            }
+            assert!(scale > 0);
+        }
+        assert!(Plan::ALL.iter().filter(|plan| plan.water()).count() == DebugView::WATER.len());
+        let named = DEBUG_VIEW.help();
+        assert!(["water-depth", "water-shore", "water-flow"].iter().all(|name| named.contains(name)));
+    }
+
+    #[test]
+    fn the_water_views_colors_run_their_scales() {
+        assert_eq!(water_color(0.0, WATER_DEPTH_SCALE), heat(0.0));
+        assert_eq!(water_color(WATER_DEPTH_SCALE as f32, WATER_DEPTH_SCALE), heat(1.0));
+        assert_eq!(water_color(WATER_DEPTH_SCALE as f32 + 0.1, WATER_DEPTH_SCALE), [1.0; 3], "white beyond");
+        assert_eq!(shore_color(-0.01), WATER_BANK, "the bank inside the drawn margin");
+        assert_eq!(shore_color(4.0), heat(0.5));
+        let source = Program::DebugView.files().last().expect("its own file last").compiled_in();
+        let [r, g, b] = WATER_BANK;
+        for constant in [
+            format!("const DEBUG_WATER_DEPTH_SCALE: f32 = {:?};", WATER_DEPTH_SCALE as f32),
+            format!("const DEBUG_WATER_SHORE_SCALE: f32 = {:?};", WATER_SHORE_SCALE as f32),
+            format!("const DEBUG_WATER_FLOW_SCALE: f32 = {:?};", WATER_FLOW_SCALE as f32),
+            format!("const DEBUG_WATER_CELLS: u32 = {WATER_CELLS}u;"),
+            format!("const DEBUG_WATER_BANK: vec3<f32> = vec3<f32>({r:?}, {g:?}, {b:?});"),
+        ] {
+            assert!(source.contains(&constant), "{constant}");
+        }
     }
 
     #[test]

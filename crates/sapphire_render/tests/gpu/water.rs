@@ -2905,3 +2905,88 @@ fn water_off_the_mirrors_plane_reads_none_of_it() {
     assert!(on_the_water(ball).x > 0.0, "the image lies off the pond");
     assert!(on.pixels == off.pixels, "the lower body draws as without the mirror");
 }
+
+/// The water debug views (M6 H7) draw each body's info texture on its surface over the frame: each strip of a lake
+/// in its depth's colour on the depth view's ramp and its shore distance's on the shore view's (the bank's tone where
+/// it's on land), and a running lake in its speed's on the flow view's, with arrows along the current, where still
+/// water has none; off again, the frame is as it was to the byte, what the views built kept.
+#[test]
+#[ignore = "needs a GPU"]
+fn the_water_views_draw_each_bodys_info_on_its_surface() {
+    use sapphire_render::DebugView;
+    use sapphire_render::debug_view::{WATER_DEPTH_SCALE, WATER_FLOW_SCALE, shore_color, water_color};
+    // 0.5, 1, 2 and 3.5 metres deep; 2 m on land (in the drawn margin), 1, 3 and 9 m out from the shore.
+    let strips = [(5, 120), (10, 132), (20, 140), (35, 164)];
+    let (depths, shores) = ([0.5, 1.0, 2.0, 3.5], [-2.0, 1.0, 3.0, 9.0]);
+    let mut harness = Harness::new(settings(), AMBIENT);
+    let material = harness.material(&still());
+    harness.lake(&Lake::new(strips, 4), Some(material));
+    let before = harness.settle(2);
+    // The display code a pixel holds at `point`.
+    let code = |frame: &Frame, point: Vec3| {
+        let ndc = (frame.camera.proj * frame.camera.view).project_point3(point);
+        let (x, y) = ((ndc.x + 1.0) * 0.5 * SIDE as f32, (1.0 - ndc.y) * 0.5 * SIDE as f32);
+        frame.pixels[(y as u32 * SIDE + x as u32) as usize]
+    };
+    let near = |drawn: [u8; 4], color: [f32; 3]| {
+        drawn[..3].iter().zip(color).all(|(&drawn, color)| (f32::from(drawn) - color * 255.0).abs() <= 2.0)
+    };
+    for view in [DebugView::WaterDepth, DebugView::WaterShore] {
+        // The value a strip holds, `off` metres from it: a pixel's middle lies up to half a pixel (a fortieth of a
+        // texel) from the strip's middle, where the info texture's filtering blends that much of the neighbour in,
+        // up to 0.16 m of the 6 m between the shore's last two strips.
+        let color = |strip: usize, off: f32| match view {
+            DebugView::WaterDepth => water_color(depths[strip] + off, WATER_DEPTH_SCALE),
+            _ => shore_color(shores[strip] + off),
+        };
+        harness.renderer.set_debug_view(view);
+        let frame = harness.settle(1);
+        assert_eq!(frame.stats.debug_view.view, view);
+        for strip in 0..strips.len() {
+            // A quarter of the way down the lake, clear of the legend.
+            let drawn = code(&frame, Lake::strip(strip) + Vec3::new(0.0, 0.0, -1.0));
+            let expected = color(strip, 0.0);
+            let within = (-16..=16).any(|step| near(drawn, color(strip, step as f32 * 0.01)));
+            assert!(within, "{view:?}, strip {strip}: drawn {drawn:?}, the view's {expected:?}");
+        }
+    }
+    harness.renderer.set_debug_view(DebugView::Off);
+    let off = harness.settle(1);
+    assert!(off.pixels == before.pixels, "off again, the frame as it was");
+    assert!(off.stats.debug_view.pipelines > 0, "what the views built is kept");
+
+    // Running along +z at 2.5 m/s: the speed's colour, and arrows in white or black over it.
+    let flow = |lake: &Lake| {
+        let mut harness = Harness::new(settings(), AMBIENT);
+        let material = harness.material(&still());
+        harness.lake(lake, Some(material));
+        harness.renderer.set_debug_view(DebugView::WaterFlow);
+        harness.settle(2)
+    };
+    let frame = flow(&Lake::new([(10, 160); 4], 4).running(2.5));
+    let speed = water_color(2.5, WATER_FLOW_SCALE);
+    // The pixels over the lake's middle, 3 m a side, clear of its edges, the black around it and the legend.
+    let over_lake = |frame: &Frame| -> Vec<[u8; 4]> {
+        let mut pixels = Vec::new();
+        for step_z in 0..=30 {
+            for step_x in 0..=30 {
+                let at = Vec3::new(-1.5 + 0.1 * step_x as f32, 0.0, -1.5 + 0.1 * step_z as f32);
+                pixels.push(code(frame, at));
+            }
+        }
+        pixels
+    };
+    let arrow = |pixel: &&[u8; 4]| near(**pixel, [1.0; 3]) || near(**pixel, [0.0; 3]);
+    let lake = over_lake(&frame);
+    let flat = lake.iter().filter(|pixel| near(**pixel, speed)).count();
+    let arrows = lake.iter().filter(arrow).count();
+    assert!(flat > lake.len() / 2, "the current's colour over the lake: {flat} of {} points", lake.len());
+    assert!(arrows > lake.len() / 50, "arrows along the current: {arrows} of {} points", lake.len());
+    // Still water: the ramp's bottom and no arrow.
+    let frame = flow(&Lake::new([(10, 160); 4], 4));
+    let rest = water_color(0.0, WATER_FLOW_SCALE);
+    let middle = code(&frame, Vec3::new(0.5, 0.0, 0.5));
+    assert!(near(middle, rest), "still water at rest: {middle:?}");
+    let lake = over_lake(&frame);
+    assert!(lake.iter().all(|pixel| near(*pixel, rest)), "still water is the ramp's bottom, with no arrow");
+}

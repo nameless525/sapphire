@@ -43,6 +43,13 @@
 //   the level it drew at, its material's worst streamed texture, the views that drew it, or the
 //   runs a shadow drew it in; flat colors but for silhouettes and creases, what the main view
 //   didn't draw striped, and where nothing drew the frame shows, dimmed.
+// - The water views (`fs_debug_water_depth`, `fs_debug_water_shore`, `fs_debug_water_flow`, M6 H7): the values the
+//   water's debug fragment stage wrote where a body's surface draws over the depth of what hides it
+//   (`fs_water_debug` in water.wgsl, mirrored here): the bed's depth on the heat ramp from 0 to
+//   DEBUG_WATER_DEPTH_SCALE metres, the shore distance from 0 to DEBUG_WATER_SHORE_SCALE metres with the bank inside
+//   the drawn margin in its own tone, or the current's speed from 0 to DEBUG_WATER_FLOW_SCALE metres a second with
+//   its arrows in white or black, whichever reads; white beyond each top. Where no water is, the frame shows,
+//   dimmed.
 //
 // Fragment stages here have one exit each (WARP's shader compiler crashes on an early return
 // under a per-pixel condition).
@@ -73,6 +80,18 @@ const DEBUG_THREE_BANDS: f32 = -2.0;
 // Terrain's (`TERRAIN_DEBUG_DRAWN` in terrain_draw.wgsl, M6 W13b): its layer (y), its slope in degrees (z) and
 // the slope rule's share (w).
 const DEBUG_DRAWN_TERRAIN: f32 = 3.0;
+// The water views' values (`fs_water_debug` in water.wgsl, M6 H7): water drew the pixel, or one of the flow's arrows
+// over it (x); the bed's depth (y) and the signed shore distance (z), metres; the current's speed, metres a second
+// (w).
+const DEBUG_DRAWN_WATER: f32 = 4.0;
+const DEBUG_DRAWN_WATER_ARROW: f32 = 5.0;
+// The water views' tops (`debug_view::WATER_DEPTH_SCALE`, `WATER_SHORE_SCALE`, `WATER_FLOW_SCALE`), each in
+// DEBUG_WATER_CELLS cells of its legend, and the bank's tone (`debug_view::WATER_BANK`).
+const DEBUG_WATER_DEPTH_SCALE: f32 = 4.0;
+const DEBUG_WATER_SHORE_SCALE: f32 = 8.0;
+const DEBUG_WATER_FLOW_SCALE: f32 = 4.0;
+const DEBUG_WATER_CELLS: u32 = 8u;
+const DEBUG_WATER_BANK: vec3<f32> = vec3<f32>(0.55, 0.42, 0.25);
 // How dark vertical ground reads in the material IDs view: level ground keeps its layer's color, a wall this
 // share of it.
 const DEBUG_SLOPE_SHADE: f32 = 0.5;
@@ -395,6 +414,66 @@ fn fs_debug_outline_widths(in: DebugVaryings) -> @location(0) vec4<f32> {
     let tone = select(surface, debug_width_color(values.w), line);
     let cell = debug_width_color(f32(max(legend, 0)) + 0.5);
     return debug_values_color(legend, cell, debug_character_drawn(values), tone);
+}
+
+// Whether `values` are the water's (M6 H7).
+fn debug_water_drawn(values: vec4<f32>) -> bool {
+    return values.x == DEBUG_DRAWN_WATER || values.x == DEBUG_DRAWN_WATER_ARROW;
+}
+
+// `value` on the heat ramp from 0 to `top`, white beyond (`debug_view::water_color`).
+fn debug_water_ramp(value: f32, top: f32) -> vec3<f32> {
+    return select(debug_heat(value / top), vec3<f32>(1.0), value > top);
+}
+
+// The shore view's color for a signed distance `shore` (`debug_view::shore_color`): the bank's tone on land, else the
+// ramp.
+fn debug_shore_color(shore: f32) -> vec3<f32> {
+    return select(debug_water_ramp(shore, DEBUG_WATER_SHORE_SCALE), DEBUG_WATER_BANK, shore < 0.0);
+}
+
+// A water view's flat tone at `texel`, whose values are `values`: `flat` shaded along silhouettes and creases.
+fn debug_water_tone(texel: vec2<i32>, flat: vec3<f32>) -> vec3<f32> {
+    return flat * debug_edge_shade(texel, textureLoad(view_depth, texel, 0));
+}
+
+@fragment
+fn fs_debug_water_depth(in: DebugVaryings) -> @location(0) vec4<f32> {
+    // A cell per step up to the top, then one for deeper.
+    let legend = debug_legend_cell(in.uv, fwidth(in.uv), DEBUG_WATER_CELLS + 1u);
+    let texel = debug_texel(in.uv, textureDimensions(view_values));
+    let values = textureLoad(view_values, texel, 0);
+    let tone = debug_water_tone(texel, debug_water_ramp(values.y, DEBUG_WATER_DEPTH_SCALE));
+    let step = DEBUG_WATER_DEPTH_SCALE / f32(DEBUG_WATER_CELLS);
+    let cell = debug_water_ramp((f32(max(legend, 0)) + 0.5) * step, DEBUG_WATER_DEPTH_SCALE);
+    return debug_values_color(legend, cell, debug_water_drawn(values), tone);
+}
+
+@fragment
+fn fs_debug_water_shore(in: DebugVaryings) -> @location(0) vec4<f32> {
+    // The bank's cell, a cell per step up to the top, then one for further.
+    let legend = debug_legend_cell(in.uv, fwidth(in.uv), DEBUG_WATER_CELLS + 2u);
+    let texel = debug_texel(in.uv, textureDimensions(view_values));
+    let values = textureLoad(view_values, texel, 0);
+    let tone = debug_water_tone(texel, debug_shore_color(values.z));
+    let step = DEBUG_WATER_SHORE_SCALE / f32(DEBUG_WATER_CELLS);
+    let cell = debug_shore_color((f32(legend) - 0.5) * step);
+    return debug_values_color(legend, cell, debug_water_drawn(values), tone);
+}
+
+@fragment
+fn fs_debug_water_flow(in: DebugVaryings) -> @location(0) vec4<f32> {
+    let legend = debug_legend_cell(in.uv, fwidth(in.uv), DEBUG_WATER_CELLS + 1u);
+    let texel = debug_texel(in.uv, textureDimensions(view_values));
+    let values = textureLoad(view_values, texel, 0);
+    let flat = debug_water_ramp(values.w, DEBUG_WATER_FLOW_SCALE);
+    // Its arrows in white over the darker half of the ramp, black over the lighter.
+    let light = dot(flat, vec3<f32>(0.2126, 0.7152, 0.0722)) > 0.5;
+    let arrow = select(vec3<f32>(1.0), vec3<f32>(0.0), light);
+    let tone = select(debug_water_tone(texel, flat), arrow, values.x == DEBUG_DRAWN_WATER_ARROW);
+    let step = DEBUG_WATER_FLOW_SCALE / f32(DEBUG_WATER_CELLS);
+    let cell = debug_water_ramp((f32(max(legend, 0)) + 0.5) * step, DEBUG_WATER_FLOW_SCALE);
+    return debug_values_color(legend, cell, debug_water_drawn(values), tone);
 }
 
 // The scale views (M5 X1): the main view's draws replayed unculled (`Walk::Unculled`), each

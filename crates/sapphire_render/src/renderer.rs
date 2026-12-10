@@ -4933,6 +4933,11 @@ impl Renderer {
         self.follow_ice();
         // The water's bodies that draw, and their uniforms from their materials' blocks (M6 W3b).
         self.water.prepare(Some((camera.position, clip_from_world, size)), &self.materials, &self.queue);
+        // And their surfaces a water debug view draws (M6 H7).
+        if let Some((draws, depth_format)) = self.debug_views.as_deref_mut().and_then(DebugViews::water_draws)
+        {
+            self.water.debug_draws(&self.shaders, depth_format, draws);
+        }
         let before = self.previous_clip_from_world.replace(clip_from_world);
         self.recorded = Some(RecordedFrame { previous_clip_from_world: before });
         let previous_clip_from_world = match before {
@@ -6326,6 +6331,7 @@ impl Renderer {
                 labels,
                 main_depth,
                 terrain: terrain.as_deref().filter(|_| terrain_drawn),
+                materials: material_records,
             };
             views.record(graph, frame);
         }

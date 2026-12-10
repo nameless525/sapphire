@@ -4818,6 +4818,27 @@
                        "--footprints", "off"],
                 ci_seconds: (lavapipe: 36.7, warp: 44.2),
             ),
+            // The storm sea (M6 H6): the same beach in the weather's storm (`--weather-state storm`, its rain falling)
+            // at a storm's sea, its bands greyed and darkened, its ripples roughened by the storm and the rain, and
+            // whitecaps breaking on its swell's crests, on Desktop-High; then Mobile-Low, whose flat sea neither rings
+            // nor whitecaps and greys alone. The storm's fog would hide the sea from the beach, so it is pinned off.
+            // Mobile-Low's far sea speckles: that is the ripples' generated noise, which no pixel's footprint fades
+            // (`water_ripple`, older than H6, on every body and tier), made plainer by the storm's darker bands and
+            // the fog pinned off; it is the water look row's (H8a). Metal only.
+            (
+                name: "ocean-storm-rain",
+                ticks: 600,
+                args: ["--zone", "nature", "--zone-walk", "coast_dive:4", "--time-of-day", "10", "--weather-state", "storm", "--sea",
+                       "storm", "--tier", "desktop-high", "--capture-frames", "32", "--ao", "off", "--no-probe-grid",
+                       "--no-reflection-probes", "--no-fog-volumes", "--fog", "off"],
+            ),
+            (
+                name: "ocean-storm-rain-mobile-low",
+                ticks: 600,
+                args: ["--zone", "nature", "--zone-walk", "coast_dive:4", "--time-of-day", "10", "--weather-state", "storm", "--sea",
+                       "storm", "--tier", "mobile-low", "--capture-frames", "32", "--ao", "off", "--no-probe-grid",
+                       "--no-reflection-probes", "--no-fog-volumes", "--fog", "off"],
+            ),
             // Wet surfaces (M5 L4). The proving ground's yard at night after rain: its paving darkened, glossed
             // and standing in puddles that mirror the yard's probe (its lanterns and the shelter) and the night
             // sky beyond it; the lanterns' light streaks across the wet stone.
@@ -5485,6 +5506,20 @@
                 args: ["--zone", "water_garden:pond_shore", "--time-of-day", "12", "--tier", "mobile-low",
                        "--ao", "off", "--capture-frames", "32", "--sea", "storm"],
                 ci_seconds: (lavapipe: 13.7, warp: 21.5),
+            ),
+            // Rain on the pond (M6 H6): the water garden under the tool's rain (`--weather-state rain`; it has no
+            // weather plan), its sea calm, the player at the pond's shallow shelf's edge, seen from above the deeper
+            // water in front of them (`--view 180,70`) at 1920x1080, so the water's pixels near the player are a
+            // few millimetres across and the rings draw unfaded: their concentric waves and pale lips over the teal
+            // past the shelf's edge, and the drops' splashes along it. Past their reach the rain roughens the
+            // ripples instead; drawing rings farther out is the look rows' (W19, H8a). Metal only.
+            (
+                name: "water-rain-rings",
+                size: "1920x1080",
+                ticks: 90,
+                args: ["--zone", "water_garden:0,0,-5.5,180", "--time-of-day", "12", "--tier", "desktop-high",
+                       "--ao", "off", "--capture-frames", "32", "--weather-state", "rain", "--sea", "calm",
+                       "--view", "180,70", "--zoom", "0.25"],
             ),
             // Local fog volumes (M6 V2): the benchmark's nature zone (its `ci` preset, which the golden jobs cook beside
             // the content) walked from the valley's rim down into its mist, at 17:00 before the plan's rain: the

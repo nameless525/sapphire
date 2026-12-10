@@ -680,11 +680,17 @@ fn live_link(ui: &mut Ui, status: &LiveLinkStatus<'_>) {
             status.connections
         ));
         ui.end_row();
-        if status.terrain_pushes > 0 {
+        if status.terrain_pushes > 0 || status.terrain_held_taken > 0 {
             ui.label("Terrain");
             ui.monospace(format!(
-                "{} pushes, {} tiles re-uploaded, {} colliders swapped",
-                status.terrain_pushes, status.terrain_tiles, status.terrain_colliders
+                "{} pushes, {} tiles re-uploaded, {} colliders swapped ({} the arena's), {} held tiles taken, \
+                 {} grass chunks placed again",
+                status.terrain_pushes,
+                status.terrain_tiles,
+                status.terrain_colliders,
+                status.terrain_arena_colliders,
+                status.terrain_held_taken,
+                status.terrain_grass_chunks
             ));
             ui.end_row();
         }

@@ -9,6 +9,10 @@
 //! order.
 
 mod falls;
+#[cfg(feature = "dev")]
+mod live_terrain;
+#[cfg(feature = "dev")]
+pub use live_terrain::LiveTerrainStats;
 mod overhead_profile;
 mod posing;
 mod stock_arena;
@@ -174,6 +178,9 @@ pub struct FightStand {
     tier: TierId,
     /// Whether the clearance is fitted off the frame, as a boot's is: a stand in one go fits it in place.
     off_frame: bool,
+    /// The arena's world, held across the stand's parts. Nothing hands it a copy if a live terrain push copies the
+    /// arena's world between parts (M6 W14d, `FightShow::edit_arena_ground`): only a boot stands over frames, and
+    /// it follows no content, so none can land between them.
     world: Option<Arc<PhysicsWorld>>,
     fit: Option<lookdev::ClearanceFit>,
     part: StandPart,
@@ -2731,6 +2738,9 @@ pub struct Fight {
     pub dialogue: DialogueRunner,
     /// A run [`Self::end_run`] ended, still writing its file off the frame (M4 H8): says when it's done.
     ending: Option<mpsc::Receiver<()>>,
+    /// What it has taken of the stage's live terrain (M6 W14d).
+    #[cfg(feature = "dev")]
+    live_terrain: live_terrain::LiveTerrain,
 }
 
 impl Fight {
@@ -3411,6 +3421,8 @@ impl SceneShow for Fight {
     fn follow_content(&mut self, scene: &mut Scene, content: &mut Content, changes: ContentChanges) {
         self.show.follow_content(scene, content, changes);
         self.advance_trip(scene, content);
+        #[cfg(feature = "dev")]
+        self.follow_live_terrain(scene, content);
         if let Some(combat) = &self.combat {
             self.show.follow_volumes(scene, combat.simulation(), combat.cast());
             // The story's weather (M6 Y6): a beat of the zone's weather plan whose flag a script, a conversation or
@@ -3667,6 +3679,8 @@ mod clock_tests;
 mod content_tests;
 #[cfg(test)]
 mod falls_tests;
+#[cfg(all(test, feature = "dev"))]
+mod live_terrain_tests;
 #[cfg(test)]
 mod posing_tests;
 #[cfg(test)]

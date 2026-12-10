@@ -101,6 +101,12 @@ pub(crate) struct Link {
     /// Terrain pushes taken (M6 W14b), with the tiles they gave the renderer and the colliders they swapped.
     terrain: TerrainApplied,
     terrain_pushes: u32,
+    /// The colliders the arena's own world swapped, for pushes and for held tiles, the times a fight or an arena
+    /// took the stage's held tiles, and the grass chunks pushes placed again: the fight's and the stage's counts,
+    /// read each frame (M6 W14d).
+    terrain_arena: u32,
+    terrain_held: u32,
+    terrain_grass: u32,
     /// Holds the readback/encoder slot through reply enqueueing. Pending replies and socket writes
     /// retain separate live-link request permits.
     encoding: Arc<AtomicBool>,
@@ -161,6 +167,9 @@ impl Link {
             audio_pack_landed: false,
             terrain: TerrainApplied::default(),
             terrain_pushes: 0,
+            terrain_arena: 0,
+            terrain_held: 0,
+            terrain_grass: 0,
             encoding: Arc::default(),
         };
         let mode = match option {
@@ -199,6 +208,9 @@ impl Link {
     /// nothing came.
     pub fn update(&mut self, changes: &[AssetChange], frame: LinkFrame<'_>) {
         self.tracker.record(changes);
+        let stats = frame.fight.live_terrain_stats();
+        (self.terrain_arena, self.terrain_held) = (stats.arena_colliders, stats.held_taken);
+        self.terrain_grass = frame.content.grass_placed_again();
         let Some(link) = &self.link else { return };
         let LinkFrame {
             content,
@@ -334,7 +346,7 @@ impl Link {
                     reply.refuse(format!("{WAITING_CAPTURES} captures wait for a frame already"))
                 }
                 Push::Terrain { edit, reply } => match terrain(&edit, content, renderer, fight, scene) {
-                    Ok(applied) => {
+                    Ok((applied, arena)) => {
                         self.terrain_pushes += 1;
                         self.terrain.tiles += applied.tiles;
                         self.terrain.colliders += applied.colliders;
@@ -343,6 +355,7 @@ impl Link {
                             zone = %edit.zone,
                             tiles = applied.tiles,
                             colliders = applied.colliders,
+                            arena,
                             pushes = self.terrain_pushes,
                             "live link took a terrain edit"
                         );
@@ -434,6 +447,9 @@ impl Link {
             terrain_pushes: self.terrain_pushes,
             terrain_tiles: self.terrain.tiles,
             terrain_colliders: self.terrain.colliders,
+            terrain_arena_colliders: self.terrain_arena,
+            terrain_held_taken: self.terrain_held,
+            terrain_grass_chunks: self.terrain_grass,
             errors: &self.errors,
         }
     }
@@ -441,16 +457,18 @@ impl Link {
 
 /// A frame of a brush's strokes, pushed (M6 W14b): the zone on stage's tiles as the renderer draws them, each
 /// written alone from the next frame on, then the fight's collision world, between steps, so the next step meets
-/// the new ground. A replay refuses before anything changes: it plays what it recorded. A recording ends its file
-/// at the edit. The zone's grass places again where the push changed it, and footsteps' layers and a zone walk's
-/// prints read it (M6 W14c); navigation keeps the cook's ground.
+/// the new ground, and the arena's own, which feet, the camera, footsteps and falls read (M6 W14d): returns what it
+/// answers, and the colliders the arena's world swapped (the fight counts them too). A replay refuses before
+/// anything changes: it plays what it recorded. A recording ends its file at the edit. The zone's grass places
+/// again where the push changed it, and footsteps' layers and a zone walk's prints read it (M6 W14c); navigation
+/// keeps the cook's ground.
 fn terrain(
     edit: &TerrainEdit,
     content: &mut Content,
     renderer: &mut Renderer,
     fight: &mut Fight,
     scene: &mut Scene,
-) -> Result<TerrainApplied, String> {
+) -> Result<(TerrainApplied, u32), String> {
     if fight.combat.as_ref().is_some_and(Combat::is_replay) {
         return Err("a replay plays what it recorded: it takes no live edits".to_owned());
     }
@@ -462,11 +480,8 @@ fn terrain(
     if let Some(arena) = fight.show.arena_mut() {
         let _ = arena.take_ground_layers(layers);
     }
-    let colliders = match fight.combat.as_mut() {
-        Some(combat) => combat.edit_terrain(&cells)?,
-        None => 0,
-    };
-    Ok(TerrainApplied { tiles: cells.len() as u32, colliders })
+    let (colliders, arena) = fight.edit_terrain(scene, &cells)?;
+    Ok((TerrainApplied { tiles: cells.len() as u32, colliders }, arena))
 }
 
 /// What the fight's fighters are playing, for the status.

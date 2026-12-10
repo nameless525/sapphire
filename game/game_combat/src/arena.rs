@@ -94,6 +94,8 @@ use sapphire_gameplay::SimZone;
 use sapphire_gameplay::arena::{ArenaSpawns, SpawnPoint, cooked_colliders, profile, spawns};
 use sapphire_gameplay::replay::{ScenarioError, ZoneFight, find_scenario};
 use sapphire_gameplay::zone::{has_ice, is_ice, zone_statics};
+#[cfg(feature = "dev")]
+use sapphire_gameplay::zone::{has_terrain_cell, replace_terrain_cells};
 use sapphire_gameplay::{
     ActorId, ActorView, Buttons, CueEvent, Faction, HitCue, HitOutcome, MoveLibrary, MoveSetId, OUTCOME_CUES,
     PARTY_SLOTS, Simulation, TraversalMode, reaction_strength,
@@ -419,6 +421,10 @@ pub struct ArenaGround {
     surfaces: SurfaceMap,
     /// The layers its terrain's tiles paint (M6 W13b), read only where its surfaces name a layer's kind.
     layers: Option<Arc<GroundLayers>>,
+    /// It has been offered the stage's live terrain (M6 W14d): the cells brushes pushed before it was built, or a
+    /// push since. Built from the cook, it hasn't.
+    #[cfg(feature = "dev")]
+    took_live: bool,
 }
 
 /// The tiles of a zone's terrain whose layers a footstep reads (M6 W13b): every tile, if its `surfaces` name a
@@ -477,7 +483,7 @@ impl ArenaGround {
         if place.statics != world.statics_digest() {
             return Err(ArenaError::StaleCook);
         }
-        Ok(Self { world: Arc::new(world), spawns, surfaces: SurfaceMap::default(), layers: None })
+        Ok(Self::of_zone(Arc::new(world), spawns))
     }
 
     /// The ground, with its colliders' kinds of ground (M6 A6): a zone's `surfaces` resolved against the set it
@@ -513,7 +519,58 @@ impl ArenaGround {
     /// A zone's collision, as a trip arrives in it (M3 W4), with the fighters standing at `spawns`: its
     /// spawners are the zone's to check.
     pub(crate) fn of_zone(world: Arc<PhysicsWorld>, spawns: ArenaSpawns) -> Self {
-        Self { world, spawns, surfaces: SurfaceMap::default(), layers: None }
+        Self {
+            world,
+            spawns,
+            surfaces: SurfaceMap::default(),
+            layers: None,
+            #[cfg(feature = "dev")]
+            took_live: false,
+        }
+    }
+
+    /// Takes a brush's edit of the terrain under it (M6 W14d: a `dev` build's terrain push, or the cells pushed
+    /// before it was built), as the fight's simulation does ([`replace_terrain_cells`]): each cell's field, its pose
+    /// and groups kept, so the fighters' feet casts, the camera director, footsteps and the ragdoll falls meet the
+    /// new ground from their next read. Unshared, its world takes them in place; shared (the camera's director reads
+    /// it through this, but IK, the falls and the stocked drivers hold it too), a copy of its statics takes them and
+    /// becomes its world, and the world it let go of comes back, for the caller to hand every holder the new one
+    /// ([`crate::fight::FightShow`]). All or none: a refusal changes nothing. Returns the colliders it replaced; none
+    /// found (a cell past its terrain, or no terrain) changes nothing, and is found before anything is copied. The
+    /// copy's statics and its time are logged at debug.
+    #[cfg(feature = "dev")]
+    pub(crate) fn edit_terrain(
+        &mut self,
+        cells: &[sapphire_gameplay::TerrainCellEdit],
+    ) -> Result<(u32, Option<Arc<PhysicsWorld>>), String> {
+        // Offered, taken or not: a refusal isn't offered again each frame.
+        self.took_live = true;
+        if cells.is_empty() {
+            return Ok((0, None));
+        }
+        if let Some(world) = Arc::get_mut(&mut self.world) {
+            let replaced = replace_terrain_cells(world, cells).map_err(|error| error.to_string())?;
+            return Ok((replaced, None));
+        }
+        if !has_terrain_cell(&self.world, cells) {
+            return Ok((0, None));
+        }
+        let stopwatch = sapphire_time::Stopwatch::start();
+        let mut copy = self.world.statics_copy();
+        let replaced = replace_terrain_cells(&mut copy, cells).map_err(|error| error.to_string())?;
+        tracing::debug!(
+            target: crate::LOG_TARGET,
+            statics = copy.statics().count(),
+            micros = stopwatch.elapsed().as_micros() as u64,
+            "the arena's world copied to take a terrain push"
+        );
+        Ok((replaced, Some(std::mem::replace(&mut self.world, Arc::new(copy)))))
+    }
+
+    /// Whether it has been offered the stage's live terrain since it was built ([`Self::edit_terrain`]).
+    #[cfg(feature = "dev")]
+    pub(crate) fn took_live(&self) -> bool {
+        self.took_live
     }
 
     /// The world, for what else reads it: IK's casts for a character's feet ([`sapphire_stage::ik::IkDriver`]).
@@ -543,6 +600,40 @@ impl ArenaGround {
             canvas.shape(Shape::Arrow { from, to: from + facing * 0.8 }, style);
         }
     }
+}
+
+/// The square's ground with two flat cells of terrain beside it at height 0, `[20, 20]` and `[21, 20]`, each 16 m
+/// across at a metre's spacing over heights from 0 to 32 m, written as a cook writes a field (M6 W14d's tests), the
+/// player standing on the first at (328, 0, 328) and the enemy on the second.
+#[cfg(all(test, feature = "dev"))]
+pub(crate) fn flat_terrain_ground() -> ArenaGround {
+    use sapphire_serialize::rkyv::{self, rancor};
+    use sapphire_zone::terrain::{CookedFieldCell, CookedTerrainField, hole_words};
+
+    let cooked = cooked_colliders().expect("it cooks");
+    let set = ColliderSet::read(&cooked).expect("it reads");
+    let cell = |coord| CookedFieldCell { coord, heights: vec![0; 17 * 17], holes: vec![0; hole_words(17)] };
+    let field = CookedTerrainField {
+        spacing: 1.0,
+        side: 17,
+        height_min: 0.0,
+        height_max: 32.0,
+        cells: vec![cell([20, 20]), cell([21, 20])],
+    };
+    let bytes = rkyv::to_bytes::<rancor::Error>(&field).expect("a field writes");
+    let terrain = rkyv::access::<ArchivedCookedTerrainField, rancor::Error>(&bytes).expect("a field reads");
+    let point = |position| SpawnPoint { position, yaw_degrees: 0.0 };
+    let place = FightPlace {
+        zone: None,
+        spawns: ArenaSpawns {
+            player: point([328.0, 0.0, 328.0]),
+            enemy: point([340.0, 0.0, 328.0]),
+            crowd: Vec::new(),
+            patrols: Vec::new(),
+        },
+        statics: statics_digest(set, Some(terrain), &[]).expect("it stands"),
+    };
+    ArenaGround::at(set, Some(terrain), &[], &place).expect("it stands on the terrain")
 }
 
 /// What a fight's statics are called, by ID: the set's colliders by their names, then the terrain's cells by
@@ -1792,11 +1883,23 @@ impl ArenaActors {
 
     /// Takes `layers` as the layers its footsteps hear the terrain's kinds by (M6 W14c: the stage's, as a live
     /// terrain push left them, `Scene::follow_terrain_push`). The ground its footsteps' rays meet is its own world's,
-    /// which keeps the cook's (owed to M6 W14d). Gives back the layers it held, so a caller can hand them to the
-    /// stage unshared and lay a push in place.
+    /// which takes the push too (M6 W14d, [`ArenaGround::edit_terrain`]). Gives back the layers it held, so a caller
+    /// can hand them to the stage unshared and lay a push in place.
     #[cfg(feature = "dev")]
     pub fn take_ground_layers(&mut self, layers: Option<Arc<GroundLayers>>) -> Option<Arc<GroundLayers>> {
         std::mem::replace(&mut self.ground.layers, layers)
+    }
+
+    /// Its ground, for a `dev` build's terrain push to change (M6 W14d, [`ArenaGround::edit_terrain`]).
+    #[cfg(feature = "dev")]
+    pub(crate) fn ground_mut(&mut self) -> &mut ArenaGround {
+        &mut self.ground
+    }
+
+    /// Whether its ground has been offered the stage's live terrain since it was built ([`ArenaGround::took_live`]).
+    #[cfg(feature = "dev")]
+    pub(crate) fn ground_took_live(&self) -> bool {
+        self.ground.took_live()
     }
 
     /// Stands the fighters where `simulation` has them after a zone entry, on `ground`, the camera cut there

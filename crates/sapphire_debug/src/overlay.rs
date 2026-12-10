@@ -145,6 +145,11 @@ pub struct LiveLinkStatus<'a> {
     pub terrain_pushes: u32,
     pub terrain_tiles: u32,
     pub terrain_colliders: u32,
+    /// The colliders the arena's own world swapped, for pushes and for the stage's held tiles, the times a fight
+    /// or an arena took those held tiles, and the grass chunks pushes placed again (M6 W14d).
+    pub terrain_arena_colliders: u32,
+    pub terrain_held_taken: u32,
+    pub terrain_grass_chunks: u32,
     /// The last refusals; each push refused kept what it would have replaced.
     pub errors: &'a [String],
 }

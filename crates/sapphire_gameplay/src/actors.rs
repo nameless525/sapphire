@@ -406,7 +406,9 @@ fn reset_actor(
 ) {
     *clock = world_clock.new_entity_clock();
     *controls = Controls::default();
-    *transform = ActorTransform { position: spawn.position, yaw: spawn.yaw };
+    // On ground a live edit raised over the cook's (M6 W14d); unchanged in any simulation none reached.
+    let position = crate::zone::on_edited_ground(characters, spawn.position);
+    *transform = ActorTransform { position, yaw: spawn.yaw };
     *runner = MoveRunner::new(spawn.moves);
     ring.reset();
     *output = MoveOutput::default();

@@ -166,6 +166,18 @@ impl Falls {
         }
     }
 
+    /// A `dev` build's terrain push copied the ground `old` while others held it (M6 W14d): every ragdoll gathering
+    /// its ground from `old` gathers it from `ground` from its next step, a fall under way included, which goes on
+    /// where it is.
+    #[cfg(feature = "dev")]
+    pub(crate) fn ground_replaced(&mut self, old: &Arc<PhysicsWorld>, ground: &Arc<PhysicsWorld>) {
+        for fall in &mut self.pool {
+            if Arc::ptr_eq(fall.driver.world(), old) {
+                fall.driver.set_world(Arc::clone(ground));
+            }
+        }
+    }
+
     /// Asks powered heavy-hit reactions (M6 A12) from now on, or, off, none: the graph plays each as A8 had it.
     pub(crate) fn set_powered(&mut self, on: bool) {
         self.powered_off = !on;

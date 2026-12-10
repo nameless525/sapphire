@@ -49,7 +49,10 @@ use crate::actions::Controls;
 use crate::actors::{ActorId, ActorTable, Teleports};
 use crate::brain::Brain;
 use crate::checksum::StateHasher;
-use crate::controller::{CharacterController, CharacterWorld, ControllerDrive, ControllerState, actor_body};
+use crate::controller::{
+    CharacterController, CharacterWorld, ControllerDrive, ControllerState, GroundMode, ResolvedProfile,
+    TraversalMode, actor_body, drop_glide,
+};
 use crate::encounter::{SimZone, ZoneCast, ZoneStartError};
 use crate::hits::HitQuery;
 use crate::intents::IntentRing;
@@ -483,17 +486,7 @@ pub fn replace_terrain_cells(
 ) -> Result<u32, WorldError> {
     let mut found = Vec::with_capacity(cells.len());
     for edit in cells {
-        let at = |field: &HeightField| {
-            let size = (field.columns - 1) as f32 * field.spacing;
-            Vec3::new(edit.cell[0] as f32 * size, 0.0, edit.cell[1] as f32 * size)
-        };
-        let standing = physics.statics().find_map(|view| match view.geometry {
-            StaticGeometryView::HeightField(field) if view.pose == Pose::at(at(field)) => {
-                Some((view.id, field))
-            }
-            _ => None,
-        });
-        let Some((id, field)) = standing else { continue };
+        let Some((id, field, _)) = cell_field(physics, edit.cell) else { continue };
         let words = HeightField::hole_words(field.columns, field.rows);
         if edit.heights.len() != (field.columns * field.rows) as usize || edit.holes.len() != words {
             let problem = format!(
@@ -515,6 +508,186 @@ pub fn replace_terrain_cells(
     }
     let replaced = found.len() as u32;
     physics.replace_height_fields(found)?;
+    Ok(replaced)
+}
+
+/// The height field standing at cell `cell`'s −X −Z corner, as [`terrain_colliders`] posed it, with that corner.
+fn cell_field(physics: &PhysicsWorld, cell: [i32; 2]) -> Option<(ColliderId, &HeightField, Vec3)> {
+    let at = |field: &HeightField| {
+        let size = (field.columns - 1) as f32 * field.spacing;
+        Vec3::new(cell[0] as f32 * size, 0.0, cell[1] as f32 * size)
+    };
+    physics.statics().find_map(|view| match view.geometry {
+        StaticGeometryView::HeightField(field) if view.pose == Pose::at(at(field)) => {
+            Some((view.id, field, at(field)))
+        }
+        _ => None,
+    })
+}
+
+/// Whether a height field stands at any of `cells` in `physics`, as [`replace_terrain_cells`] finds them (M6 W14d):
+/// what a shared world checks before it copies itself to take them. Allocates nothing.
+#[must_use]
+pub fn has_terrain_cell(physics: &PhysicsWorld, cells: &[TerrainCellEdit]) -> bool {
+    cells.iter().any(|edit| cell_field(physics, edit.cell).is_some())
+}
+
+/// The ground of the cells `cells` name at `x`, `z`, as `physics` holds them: `None` off every one of them, over
+/// a hole, or where no field stands. Read under one point, an actor's capsule's centre: a rim within its radius
+/// beside its feet isn't read.
+fn cells_ground(physics: &PhysicsWorld, cells: &[[i32; 2]], x: f32, z: f32) -> Option<f32> {
+    cells.iter().find_map(|&cell| {
+        let (_, field, corner) = cell_field(physics, cell)?;
+        let size = (field.columns - 1) as f32 * field.spacing;
+        let (u, v) = (x - corner.x, z - corner.z);
+        let inside = (0.0..=size).contains(&u) && (0.0..=size).contains(&v);
+        inside.then(|| field.height_at(u, v)).flatten().map(|height| height + corner.y)
+    })
+}
+
+/// How far under the old ground an actor's feet may stand and still count as standing on it, and how far above
+/// its feet the new ground must stand to lift it, in metres: the controller's skin and a step's settling, with
+/// room. A raise of less is a step the controller takes itself.
+const STOOD_ON: f32 = 0.05;
+
+/// A cell live edits replaced (M6 W14d): its field as cooked, from before its first edit, and the samples the
+/// latest edit gave it, by which a world is known to hold that edit (another zone's world at the same cell, or a
+/// cook given anew, holds others).
+#[derive(Clone, Debug)]
+pub(crate) struct EditedCell {
+    cell: [i32; 2],
+    cooked: HeightField,
+    now: Arc<[u16]>,
+}
+
+/// Where an actor placed at `feet` stands (M6 W14d): on an edited cell's ground, if the world holds that cell's
+/// edit and the feet stand on the cell's cooked ground (within [`STOOD_ON`] of it, either way), or above it and
+/// more than that under its edited ground; else at `feet`. So a spawner's or a checkpoint's cooked height stands
+/// one on ground a push raised, rather than inside it, and on ground a push dug, rather than in the air over it;
+/// one under the cooked ground (a cave) or well above it (in the air) stays. Read under the feet's point. The one
+/// path every placement takes: a spawn (a wave's, a run's cast), a teleport, a checkpoint's return, a restart and
+/// a zone's entry ([`place`]). It changes nothing in a simulation no live edit reached, so in no replay. Allocates
+/// nothing.
+pub(crate) fn on_edited_ground(characters: &CharacterWorld, feet: Vec3) -> Vec3 {
+    for edited in &characters.edited {
+        // The cell's square, from its cooked field, before any search of the statics.
+        let size = (edited.cooked.columns - 1) as f32 * edited.cooked.spacing;
+        let corner = Vec3::new(edited.cell[0] as f32 * size, 0.0, edited.cell[1] as f32 * size);
+        let (u, v) = (feet.x - corner.x, feet.z - corner.z);
+        if !((0.0..=size).contains(&u) && (0.0..=size).contains(&v)) {
+            continue;
+        }
+        let Some((_, field, _)) = cell_field(characters.physics(), edited.cell) else { continue };
+        if !Arc::ptr_eq(&field.heights, &edited.now) {
+            continue;
+        }
+        let (Some(cooked), Some(now)) = (edited.cooked.height_at(u, v), field.height_at(u, v)) else {
+            return feet;
+        };
+        let (cooked, now) = (cooked + corner.y, now + corner.y);
+        let on_cooked = (feet.y - cooked).abs() <= STOOD_ON;
+        let buried = feet.y >= cooked && now > feet.y + STOOD_ON;
+        if (on_cooked && (now - feet.y).abs() > STOOD_ON) || buried {
+            return Vec3::new(feet.x, now, feet.z);
+        }
+        return feet;
+    }
+    feet
+}
+
+/// The live actors on the field with a capsule, each with where it stands.
+fn standing_actors(world: &World) -> Vec<(ActorId, Entity, ActorTransform)> {
+    let party = world.resource::<Party>();
+    let table = world.resource::<ActorTable>();
+    let on_field = |(actor, entity): &(ActorId, Entity)| {
+        !party.is_off_field(*actor)
+            && world.get::<CharacterController>(*entity).is_some_and(CharacterController::is_active)
+    };
+    let placed =
+        |(actor, entity): (ActorId, Entity)| Some((actor, entity, *world.get::<ActorTransform>(entity)?));
+    table.iter().filter(on_field).filter_map(placed).collect()
+}
+
+/// What stands `entity`'s capsule: its moves' movement, else its profile's, as [`place`] reads them.
+fn resolved_profile(world: &World, entity: Entity) -> Option<ResolvedProfile> {
+    let set = world.get::<MoveRunner>(entity).and_then(MoveRunner::set);
+    let movement = set.and_then(|set| world.resource::<MoveLibrary>().movement(set)).copied();
+    let profile = world.get::<CharacterController>(entity).and_then(CharacterController::profile);
+    movement.or_else(|| profile.and_then(|id| world.resource::<CharacterWorld>().profile(id)).copied())
+}
+
+/// Stands `actor` on ground at height `ground` under its feet (M6 W14d), with no teleport: its feet and capsule
+/// rise to it, its vertical speed goes and its controller stands grounded on level ground, and everything else
+/// stays, its move, a forced move or hit reaction, its presses, what its swings and others' remember having hit,
+/// its slide, path and a climb, so a fighter mid-swing swings on; a glide ends, as a landing ends it. Presentation sees no teleport: the lift is a
+/// step's rise, interpolated.
+fn lift(world: &mut World, actor: ActorId, entity: Entity, ground: f32) {
+    let Some(mut placed) = world.get_mut::<ActorTransform>(entity) else { return };
+    placed.position.y = ground;
+    let transform = *placed;
+    if let Some(mut controller) = world.get_mut::<CharacterController>(entity) {
+        controller.state.velocity.y = 0.0;
+        controller.state.mode = GroundMode::Grounded;
+        controller.state.ground_normal = Vec3::Y;
+        // Stood on the ground, a glide ends, as a landing ends it; a climb keeps its hold.
+        if controller.state.traversal == TraversalMode::Gliding {
+            drop_glide(&mut controller.state);
+        }
+    }
+    if let Some(resolved) = resolved_profile(world, entity) {
+        let body = resolved.body(actor_body(actor), transform.position, transform.yaw);
+        let _ = world.resource_mut::<CharacterWorld>().physics_mut().set_body_pose(body.id, body.pose);
+    }
+}
+
+/// Takes `cells` into the world characters move in, as [`replace_terrain_cells`] does, then lifts every actor on
+/// the field whose feet stood on the old ground of an edited cell (at most [`STOOD_ON`] under it, or over a hole
+/// there) and are now more than that under its new ground onto the new ground at once (M6 W14d, [`lift`]): the
+/// controller sweeps its capsule and never lifts one out of ground raised through it, so a raise past a step's
+/// height under a fighter would leave it stuck, or walking inside the hill. One in a pit under a hole the edit
+/// fills is stood on the new ground, which is better than sealing it in; one under the old ground elsewhere (a
+/// cave) stays where it is; a lowered cell lets its actors fall onto it. The ground is read under the capsule's
+/// centre alone. Each cell's cooked field is kept ([`EditedCell`]), so an actor placed later at a cooked height
+/// stands on the edit ([`on_edited_ground`]). Only a live edit calls it, which no replay takes. Allocates, between
+/// steps.
+pub(crate) fn edit_terrain(world: &mut World, cells: &[TerrainCellEdit]) -> Result<u32, WorldError> {
+    let coords: Vec<[i32; 2]> = cells.iter().map(|edit| edit.cell).collect();
+    let standing: Vec<_> = {
+        let physics = world.resource::<CharacterWorld>().physics();
+        let stood = |(_, _, placed): &(ActorId, Entity, ActorTransform)| {
+            let feet = placed.position;
+            cells_ground(physics, &coords, feet.x, feet.z).is_none_or(|old| old <= feet.y + STOOD_ON)
+        };
+        standing_actors(world).into_iter().filter(stood).collect()
+    };
+    let mut characters = world.resource_mut::<CharacterWorld>();
+    // Each cell's field as cooked, from before its first edit: a field an earlier edit made keeps its record.
+    let mut records = Vec::with_capacity(coords.len());
+    for &cell in &coords {
+        let Some((_, field, _)) = cell_field(characters.physics(), cell) else { continue };
+        let earlier = characters.edited.iter().position(|edited| Arc::ptr_eq(&edited.now, &field.heights));
+        records.push((cell, earlier, field.clone()));
+    }
+    let replaced = replace_terrain_cells(characters.physics_mut(), cells)?;
+    if replaced == 0 {
+        return Ok(0);
+    }
+    for (cell, earlier, cooked) in records {
+        let Some((_, field, _)) = cell_field(characters.physics(), cell) else { continue };
+        let now = Arc::clone(&field.heights);
+        match earlier {
+            Some(index) => characters.edited[index].now = now,
+            None => characters.edited.push(EditedCell { cell, cooked, now }),
+        }
+    }
+    for (actor, entity, placed) in standing {
+        let feet = placed.position;
+        let physics = world.resource::<CharacterWorld>().physics();
+        let Some(ground) = cells_ground(physics, &coords, feet.x, feet.z) else { continue };
+        if ground > feet.y + STOOD_ON {
+            lift(world, actor, entity, ground);
+        }
+    }
     Ok(replaced)
 }
 
@@ -920,6 +1093,8 @@ pub(crate) enum Capsule {
 /// presentation; false for one that isn't alive. See [`Simulation::teleport`](crate::Simulation::teleport).
 pub(crate) fn place(world: &mut World, actor: ActorId, position: Vec3, yaw: f32, capsule: Capsule) -> bool {
     let Some(entity) = world.resource::<ActorTable>().entity(actor) else { return false };
+    // On ground a live edit raised over the cook's (M6 W14d); unchanged in any simulation none reached.
+    let position = on_edited_ground(world.resource::<CharacterWorld>(), position);
     let on_field = !world.resource::<Party>().is_off_field(actor);
     world.resource_mut::<HitQuery>().forget_actor(actor);
     let mut entry = world.entity_mut(entity);
@@ -1073,6 +1248,138 @@ mod terrain_tests {
         });
         assert_eq!(found, 11, "every point is found at the ground's height");
         assert_eq!(counts.allocations, 0, "a walk over terrain allocated");
+    }
+
+    /// A simulation on two flat 16 m cells at 8 m, `[0, 0]` and `[1, 0]`, with a controller profile, after a step;
+    /// and an edit raising cell `[1, 0]` by `metres`, or digging it for less than none (M6 W14d).
+    fn flat_terrain_run(metres: f32) -> (crate::Simulation, crate::ProfileId, TerrainCellEdit) {
+        use crate::{SimConfig, Simulation, TickActions};
+
+        let side = 17;
+        let level = u16::MAX / 8;
+        let flat = |coord: [i32; 2]| CookedFieldCell {
+            coord,
+            heights: vec![level; (side * side) as usize],
+            holes: vec![0; hole_words(side)],
+        };
+        let field = CookedTerrainField {
+            spacing: 1.0,
+            side,
+            height_min: 0.0,
+            height_max: 64.0,
+            cells: vec![flat([0, 0]), flat([1, 0])],
+        };
+        let bytes = rkyv::to_bytes::<rkyv::rancor::Error>(&field).expect("archives");
+        let archived =
+            rkyv::access::<ArchivedCookedTerrainField, rkyv::rancor::Error>(&bytes).expect("reads");
+        let mut sim = Simulation::new(SimConfig { max_actors: 4, ..SimConfig::default() });
+        let statics = zone_statics(None, Some(archived), &[]).expect("good");
+        sim.set_physics_world(PhysicsWorld::new(statics, sim.body_capacity()).expect("builds"))
+            .expect("takes it");
+        let profile =
+            sim.add_controller_profile(&crate::ControllerProfile::default()).expect("a good profile");
+        sim.step(&TickActions::NEUTRAL);
+        let edited = (f32::from(level) + f32::from(u16::MAX) / 64.0 * metres) as u16;
+        let raised = TerrainCellEdit {
+            cell: [1, 0],
+            heights: vec![edited; (side * side) as usize],
+            holes: vec![0; hole_words(side)],
+        };
+        (sim, profile, raised)
+    }
+
+    /// Where `actor` stands.
+    fn feet(sim: &crate::Simulation, actor: ActorId) -> Vec3 {
+        sim.actor(actor).expect("alive").position
+    }
+
+    /// M6 W14d (the r3 review's findings 1 to 3): after a raise, everything placed at the cook's height on the cell
+    /// stands on the raised ground, through the one placement path: a spawn (a wave's, a restart's cast), a teleport
+    /// (a checkpoint's return) and a zone's entry all place there. A raise of 3 m, past any capsule's height, too;
+    /// a place on the other cell, which no edit reached, keeps the cook's height, and one under the cooked ground (a
+    /// cave) stays where it is.
+    #[test]
+    fn what_is_placed_on_an_edited_cell_after_the_edit_stands_on_it() {
+        use crate::{ActorSpawn, Place};
+
+        let (mut sim, profile, raised) = flat_terrain_run(3.0);
+        let ground = |sim: &crate::Simulation, x: f32| {
+            sim.physics().floor_below(Vec3::new(x, 60.0, 8.0), 64.0).expect("ground")
+        };
+        let cooked = ground(&sim, 24.0);
+        let spawn = |position| ActorSpawn { position, controller: Some(profile), ..ActorSpawn::default() };
+        let before = sim.spawn(spawn(Vec3::new(4.0, cooked, 8.0))).expect("spawns");
+        sim.edit_terrain(std::slice::from_ref(&raised)).expect("takes it");
+        let new = ground(&sim, 24.0);
+        assert!((new - cooked - 3.0).abs() < 0.01, "raised 3 m: {cooked} to {new}");
+
+        let spawned = sim.spawn(spawn(Vec3::new(24.0, cooked, 8.0))).expect("spawns");
+        assert_eq!(feet(&sim, spawned).y, new, "a spawn at the cook's height stands on the raise");
+        let place = Place { position: Vec3::new(28.0, cooked, 4.0), yaw: 0.0 };
+        sim.teleport(before, place).expect("it's alive");
+        assert_eq!(feet(&sim, before).y, new, "a teleport to the cook's height stands on the raise");
+        let other = Place { position: Vec3::new(8.0, cooked, 4.0), yaw: 0.0 };
+        sim.teleport(before, other).expect("it's alive");
+        assert_eq!(feet(&sim, before).y, cooked, "the cell no edit reached keeps the cook's height");
+        let cave = Place { position: Vec3::new(24.0, cooked - 2.0, 4.0), yaw: 0.0 };
+        sim.teleport(before, cave).expect("it's alive");
+        assert_eq!(feet(&sim, before).y, cooked - 2.0, "one under the cooked ground stays");
+        sim.step(&crate::TickActions::NEUTRAL);
+        assert!((feet(&sim, spawned).y - new).abs() < 0.01, "and it stands there: {}", feet(&sim, spawned));
+    }
+
+    /// M6 W14d (the r4 review's findings 1 and 2): a cell edited twice keeps its cooked field from before the
+    /// first edit, so a spawn at the cooked height after a 1 m raise and then a 3 m one stands on the 3 m ground;
+    /// and a cell dug 3 m stands a spawn at the cooked height on the dug ground, not in the air over it.
+    #[test]
+    fn a_second_edit_and_a_dig_stand_a_spawn_at_the_cooked_height_on_the_edit() {
+        use crate::ActorSpawn;
+
+        let ground = |sim: &crate::Simulation| {
+            sim.physics().floor_below(Vec3::new(24.0, 60.0, 8.0), 64.0).expect("ground")
+        };
+        let (mut sim, profile, once) = flat_terrain_run(1.0);
+        let (_, _, thrice) = flat_terrain_run(3.0);
+        let cooked = ground(&sim);
+        let spawn = |position| ActorSpawn { position, controller: Some(profile), ..ActorSpawn::default() };
+        sim.edit_terrain(std::slice::from_ref(&once)).expect("takes it");
+        sim.edit_terrain(std::slice::from_ref(&thrice)).expect("takes it");
+        let raised = ground(&sim);
+        assert!((raised - cooked - 3.0).abs() < 0.01, "{cooked} to {raised}");
+        let spawned = sim.spawn(spawn(Vec3::new(24.0, cooked, 8.0))).expect("spawns");
+        assert_eq!(feet(&sim, spawned).y, raised, "on the second edit's ground, from the cook's height");
+
+        let (mut sim, profile, dug) = flat_terrain_run(-3.0);
+        let spawn = |position| ActorSpawn { position, controller: Some(profile), ..ActorSpawn::default() };
+        sim.edit_terrain(std::slice::from_ref(&dug)).expect("takes it");
+        let low = ground(&sim);
+        assert!((cooked - low - 3.0).abs() < 0.01, "{cooked} to {low}");
+        let spawned = sim.spawn(spawn(Vec3::new(24.0, cooked, 8.0))).expect("spawns");
+        assert_eq!(feet(&sim, spawned).y, low, "on the dug ground, not in the air over it");
+    }
+
+    /// M6 W14d (the r3 review's finding 4): a glider the raise swallowed is lifted onto it with its glide ended, as
+    /// a landing ends it, not left gliding on the ground.
+    #[test]
+    fn a_lift_ends_a_glide() {
+        use crate::{ActorSpawn, TraversalMode};
+
+        let (mut sim, profile, raised) = flat_terrain_run(3.0);
+        let spawn = ActorSpawn {
+            position: Vec3::new(24.0, 9.0, 8.0),
+            controller: Some(profile),
+            ..ActorSpawn::default()
+        };
+        let glider = sim.spawn(spawn).expect("spawns");
+        let entity = sim.world().resource::<ActorTable>().entity(glider).expect("alive");
+        let world = sim.ecs_mut().world_mut();
+        let mut controller = world.get_mut::<CharacterController>(entity).expect("a controller");
+        controller.state.traversal = TraversalMode::Gliding;
+        controller.state.mode = GroundMode::Airborne;
+        sim.edit_terrain(std::slice::from_ref(&raised)).expect("takes it");
+        let state = sim.world().get::<CharacterController>(entity).expect("a controller").state;
+        assert!((feet(&sim, glider).y - 11.0).abs() < 0.01, "lifted: {}", feet(&sim, glider));
+        assert_eq!((state.traversal, state.mode), (TraversalMode::None, GroundMode::Grounded));
     }
 
     /// A brush's edit taken between steps (M6 W14b): the next step's world meets the cell's new ground and the

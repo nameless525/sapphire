@@ -975,14 +975,17 @@ impl Simulation {
     /// ([`zone::replace_terrain_cells`]), the next step meeting them; a cell with no collider here is passed over.
     /// It moves the statics' digest, so [`Self::tables_hash`] and every checksum after it: a recording ends its
     /// file at it and no replay matches it; one that finds no collider moves nothing. Zones on the shelf and the
-    /// navmesh's ground keep the cook's heights.
+    /// navmesh's ground keep the cook's heights. Every actor on the field that stood on an edited cell's old
+    /// ground and is now under its new ground is lifted onto it at once, its move and everything else kept
+    /// (M6 W14d): the controller never lifts a capsule out of ground raised through it. Anything placed later at
+    /// an edited cell's cooked height (a spawn, a teleport, a checkpoint's return, a restart, a zone's entry) stands
+    /// on its edited ground.
     /// Returns how many colliders it replaced.
     pub fn edit_terrain(
         &mut self,
         cells: &[zone::TerrainCellEdit],
     ) -> Result<u32, sapphire_physics::WorldError> {
-        let mut characters = self.ecs.world_mut().resource_mut::<CharacterWorld>();
-        zone::replace_terrain_cells(characters.physics_mut(), cells)
+        zone::edit_terrain(self.ecs.world_mut(), cells)
     }
 
     /// Checks and loads a character's tuning, between steps. IDs count up from the first added: a

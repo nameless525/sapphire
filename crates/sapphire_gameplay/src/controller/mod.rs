@@ -621,6 +621,10 @@ pub struct CharacterWorld {
     pub(crate) swims_started: u64,
     /// Wall time of the latest step's `move_characters`. Performance only: it never reaches state.
     pub(crate) last_time: Duration,
+    /// The cells live edits replaced in its world (M6 W14d, [`crate::zone::edit_terrain`]): what every placement
+    /// stands its actor on ([`crate::zone::on_edited_ground`]). Empty in any simulation no live edit reached, so
+    /// in every replay; no checksum reads it.
+    pub(crate) edited: Vec<crate::zone::EditedCell>,
 }
 
 impl CharacterWorld {
@@ -633,6 +637,7 @@ impl CharacterWorld {
             swim_casts: 0,
             swims_started: 0,
             last_time: Duration::ZERO,
+            edited: Vec::new(),
         }
     }
 
@@ -686,6 +691,7 @@ impl CharacterWorld {
             return Err(PhysicsWorldError::TooSmall { capacity: physics.body_capacity(), needed });
         }
         self.physics = physics;
+        self.edited.clear();
         Ok(())
     }
 

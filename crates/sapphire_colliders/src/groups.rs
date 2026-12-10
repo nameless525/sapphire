@@ -33,6 +33,11 @@ pub enum Group {
     /// it, so content says what climbs rather than every steep face. Nothing filters on it but a climb's
     /// probes (A16), so no other query or capsule meets anything differently for it.
     Climbable = 5,
+    /// A frozen water body's surface (M6 V6b): a tag on [`Self::World`] scenery, which a zone's frozen bodies make
+    /// of their ice (`sapphire_gameplay`'s `ice_colliders`) and no document names. Everything meets it as ground
+    /// but the water query's floor ray (`sapphire_physics`' `PhysicsWorld::floor_below`), which passes it, since
+    /// the floor under ice is the bed: the water under the ice reads as it did before the ice stood.
+    Ice = 6,
 }
 
 impl Group {
@@ -153,7 +158,8 @@ mod tests {
         assert_eq!(Group::CharacterBlocker.mask().bits(), 8);
         assert_eq!(Group::CameraBlocker.mask().bits(), 16);
         assert_eq!(Group::Climbable.mask().bits(), 32);
-        assert!(!Group::Climbable.mask().intersects(GroupMask::mark(0)), "clear of the marks");
+        assert_eq!(Group::Ice.mask().bits(), 64);
+        assert!(!Group::Ice.mask().intersects(GroupMask::mark(0)), "clear of the marks");
     }
 
     #[test]

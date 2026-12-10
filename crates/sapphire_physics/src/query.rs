@@ -16,7 +16,7 @@ use crate::stats::Counters;
 use crate::world::{BodyEntry, BodyId, ColliderId, HitTarget, PhysicsWorld, StaticEntry, StaticGeometry};
 
 /// What a query may hit: colliders and bodies in `groups`, except `exclude_body`, the run of IDs in
-/// `exclude_bodies` and bodies in any of `exclude_groups`.
+/// `exclude_bodies`, bodies in any of `exclude_groups` and colliders in any of `exclude_colliders`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct QueryFilter {
     pub groups: GroupMask,
@@ -28,11 +28,20 @@ pub struct QueryFilter {
     /// Bodies in any of these are left out the same way, whatever else they're in. Colliders aren't
     /// asked: this is for a mark on some of the bodies of a group, as a fight marks a faction's hurtboxes.
     pub exclude_groups: GroupMask,
+    /// Static colliders in any of these are left out, whatever else they're in: a tag on some scenery, as the
+    /// water's floor ray leaves out a frozen surface ([`Group::Ice`], M6 V6b). Bodies aren't asked.
+    pub exclude_colliders: GroupMask,
 }
 
 impl QueryFilter {
     pub const fn new(groups: GroupMask) -> Self {
-        Self { groups, exclude_body: None, exclude_bodies: None, exclude_groups: GroupMask::NONE }
+        Self {
+            groups,
+            exclude_body: None,
+            exclude_bodies: None,
+            exclude_groups: GroupMask::NONE,
+            exclude_colliders: GroupMask::NONE,
+        }
     }
 
     pub const fn excluding(self, body: BodyId) -> Self {
@@ -47,6 +56,11 @@ impl QueryFilter {
     /// Excludes every body in any of `groups`.
     pub const fn excluding_groups(self, groups: GroupMask) -> Self {
         Self { exclude_groups: groups, ..self }
+    }
+
+    /// Excludes every static collider in any of `groups`.
+    pub const fn excluding_colliders(self, groups: GroupMask) -> Self {
+        Self { exclude_colliders: groups, ..self }
     }
 
     fn excludes(&self, body: &BodyEntry) -> bool {
@@ -124,7 +138,10 @@ pub(crate) enum Selector {
 impl Selector {
     fn takes_static(self, entry: &StaticEntry) -> bool {
         match self {
-            Self::Query(filter) => filter.groups.intersects(entry.memberships),
+            Self::Query(filter) => {
+                filter.groups.intersects(entry.memberships)
+                    && !filter.exclude_colliders.intersects(entry.memberships)
+            }
             Self::Mover { groups, .. } => groups.filter.intersects(entry.memberships),
         }
     }
@@ -278,9 +295,13 @@ impl PhysicsWorld {
     /// The height of the first scenery straight down from `origin` within `reach` metres, its end included:
     /// the floor under a water body's surface, which `sapphire_zone`'s water query measures depth to (M6 W2).
     /// Only static colliders in [`Group::World`] count, never a body, so a swimmer under the surface doesn't
-    /// stand in for the bed. A ray that starts inside a solid collider meets it at `origin`.
+    /// stand in for the bed, and never a frozen surface ([`Group::Ice`], M6 V6b), which lies at the surface's
+    /// own height: the floor under ice is the bed under it. A ray that starts inside a solid collider meets it
+    /// at `origin`.
     pub fn floor_below(&self, origin: Vec3, reach: f32) -> Option<f32> {
-        let scenery = QueryFilter::new(Group::World.mask()).excluding_groups(GroupMask::ALL);
+        let scenery = QueryFilter::new(Group::World.mask())
+            .excluding_groups(GroupMask::ALL)
+            .excluding_colliders(Group::Ice.mask());
         self.cast_ray(origin, Vec3::NEG_Y, reach, &scenery).map(|hit| hit.point.y)
     }
 

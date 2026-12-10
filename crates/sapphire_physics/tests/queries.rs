@@ -191,6 +191,23 @@ fn the_floor_below_is_the_first_scenery_straight_down() {
     assert_close(world.floor_below(Vec3::new(-10.0, 0.0, 0.0), 256.0).expect("the plane"), -4.0);
 }
 
+/// A frozen surface (M6 V6b) is ground to everything but the water's floor ray, which passes it to the bed: the
+/// ice lies at the surface's own height, where the ray starts.
+#[test]
+fn the_floor_below_passes_ice() {
+    let mut ice = plane_mesh(2, -1.0);
+    ice.memberships = Group::World | Group::Ice;
+    let world = world(vec![plane_mesh(1, -4.0), ice]);
+    assert_close(world.floor_below(Vec3::new(0.0, -1.0, 0.0), 256.0).expect("the bed"), -4.0);
+    assert_close(world.floor_below(Vec3::ZERO, 256.0).expect("the bed"), -4.0);
+    // Anything else asking for the world meets the ice.
+    let down = world.cast_ray(Vec3::ZERO, Vec3::NEG_Y, 256.0, &QueryFilter::new(Group::World.mask()));
+    assert_eq!(down.map(|hit| hit.target), Some(HitTarget::Static(ColliderId(2))));
+    let past = QueryFilter::new(GroupMask::ALL).excluding_colliders(Group::Ice.mask());
+    let down = world.cast_ray(Vec3::ZERO, Vec3::NEG_Y, 256.0, &past);
+    assert_eq!(down.map(|hit| hit.target), Some(HitTarget::Static(ColliderId(1))));
+}
+
 // --- A query's range ---
 
 fn in_the_world(id: u32, shape: Shape, position: Vec3) -> BodyDesc {

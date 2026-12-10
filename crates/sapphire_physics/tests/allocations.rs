@@ -9,8 +9,8 @@ use common::{CHARACTERS, Script, world};
 use glam::Vec3;
 use sapphire_core::alloc::{self, CountingAllocator, PER_THREAD_COUNTS};
 use sapphire_physics::{
-    BodyDesc, BodyId, CollisionGroups, Group, GroupMask, MoveOptions, Pose, QueryFilter, RayTally, Shape,
-    ShapeHit,
+    BodyDesc, BodyId, ColliderId, CollisionGroups, Group, GroupMask, MoveOptions, PhysicsWorld, Pose,
+    QueryFilter, RayTally, Shape, ShapeHit, StaticCollider, StaticShape,
 };
 
 #[global_allocator]
@@ -182,4 +182,52 @@ fn a_height_field_is_walked_without_allocating() {
     let stats = world.take_stats();
     assert_eq!(stats.moves, 200);
     assert!(stats.move_hits > 100, "the capsule must walk on it: {stats:?}");
+}
+
+/// A ray up for ground over a point (M6 W2b), meeting a height field and a mesh from behind and starting inside a
+/// solid, counted from the first: the water query's second ray allocates nothing on any ground it meets.
+#[test]
+fn ground_over_a_point_allocates_nothing() {
+    assert!(alloc::is_installed());
+    if !PER_THREAD_COUNTS {
+        return;
+    }
+    let field = StaticCollider {
+        id: ColliderId(1),
+        shape: StaticShape::HeightField(common::field_cell([-16.0, -16.0], &[])),
+        pose: Pose::at(Vec3::new(-16.0, 0.0, -16.0)),
+        memberships: Group::World.mask(),
+    };
+    // A sheet of mesh ground at y = 0 from x = 40 to 60, facing up, and a solid box at x = 80.
+    let corner = |x: f32, z: f32| Vec3::new(x, 0.0, z);
+    let mesh = StaticCollider {
+        id: ColliderId(2),
+        shape: StaticShape::Mesh {
+            vertices: vec![corner(40.0, -10.0), corner(60.0, -10.0), corner(60.0, 10.0), corner(40.0, 10.0)],
+            indices: vec![[0, 3, 2], [0, 2, 1]],
+        },
+        pose: Pose::IDENTITY,
+        memberships: Group::World.mask(),
+    };
+    let solid = StaticCollider {
+        id: ColliderId(3),
+        shape: StaticShape::Convex(Shape::Box { half_extents: Vec3::splat(2.0) }),
+        pose: Pose::at(Vec3::new(80.0, 0.0, 0.0)),
+        memberships: Group::World.mask(),
+    };
+    let world = PhysicsWorld::new(vec![field, mesh, solid], 0).expect("the ground builds");
+    let mut under = 0u32;
+
+    let ((), counts) = alloc::count_in_scope(|| {
+        for k in 0..100 {
+            let (x, z) = ((k % 10) as f32 * 2.5 - 12.0, (k / 10) as f32 * 2.5 - 12.0);
+            under += u32::from(world.ground_over(Vec3::new(x, common::field_ground(x, z) - 3.0, z), 64.0));
+            under += u32::from(world.ground_over(Vec3::new(50.0 + x * 0.5, -3.0, z * 0.5), 64.0));
+            under += u32::from(world.ground_over(Vec3::new(80.0 + x * 0.1, 0.5, z * 0.1), 64.0));
+        }
+    });
+
+    assert_eq!(counts.allocations, 0, "{} bytes allocated", counts.bytes);
+    assert_eq!(under, 300, "every ray met ground from under it");
+    assert_eq!(world.take_stats().ray_casts, 300);
 }

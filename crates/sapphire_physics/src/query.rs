@@ -6,8 +6,8 @@ use glam::Vec3;
 use parry3d::bounding_volume::{Aabb, BoundingVolume};
 use parry3d::math::Pose as ParryPose;
 use parry3d::partitioning::{BvhLeafCost, BvhNode};
-use parry3d::query::{self, Ray, RayCast};
-use parry3d::shape::{Shape as ParryShape, TriMesh};
+use parry3d::query::{self, Ray, RayCast, RayIntersection};
+use parry3d::shape::{FeatureId, Shape as ParryShape, TriMesh};
 use sapphire_colliders::{CollisionGroups, Group, GroupMask};
 
 use crate::narrow::{self, Contact, Core, Sweep};
@@ -165,12 +165,94 @@ impl BvhLeafCost for LeafSweep {
     }
 }
 
-/// The same for a ray.
-struct LeafRay(f32, Vec3);
+/// The same for a ray: what the walk ranks it by, how far along the ray it lies, the normal against it, and whether
+/// it met what it hit from behind ([`facing_away`]). The rank is the distance, but for ground's ray
+/// ([`Exits::Ground`]) a hit at the start met on its front ranks a hair past it, so ground met at the start wins the
+/// tie whatever order the tree holds them in (M6 W2b: a deck flush with a water's surface on a piling whose top is
+/// at it).
+struct LeafRay {
+    rank: f32,
+    distance: f32,
+    normal: Vec3,
+    away: bool,
+}
+
+/// What a ray does with a box it starts on the face of, within [`flush`] ([`PhysicsWorld::first_static_on`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Exits {
+    /// Meets it as parry does, at its start, never asking whether the start is on a face: a plain cast's.
+    Plain,
+    /// Meets it, and tells the face the ray enters it through, which faces the start, from the one it leaves
+    /// through: ground's ray up ([`PhysicsWorld::ground_over`], M6 W2b).
+    Ground,
+    /// Passes it if the ray leaves it through that face at once: the floor's ray down
+    /// ([`PhysicsWorld::floor_below`], M6 W2b).
+    Pass,
+}
 
 impl BvhLeafCost for LeafRay {
     fn cost(&self) -> f32 {
-        self.0
+        self.rank
+    }
+}
+
+/// How near a box's face a ray's start may lie and count as on it near the origin (M6 W2b): 0.1 mm, far under
+/// anything authored and far over the error of an authored height less a box's centre in f32 (a dock centred at
+/// 0.7 with a half-height of 0.2 has its underside a hair inside 0.5 there). Farther out, past about 200 m, [`flush`]
+/// scales it with the start. The flush rule is a box's alone: a ball's or a capsule's underside is a point, and
+/// parry tells a start inside them apart in ways of its own.
+const FLUSH: f32 = 1e-4;
+
+/// How near a box's face a ray's start at `origin` may lie and count as on it (M6 W2b): [`FLUSH`], or four ulps of
+/// the start's largest coordinate where that is more, since an authored height and a box's centre each round by
+/// half an ulp there and the box's frame by about as much again (at 2048 m an ulp is 0.24 mm; at 16 km, a zone's
+/// farthest, the tolerance is 7.8 mm). Plain arithmetic on the start, so every platform agrees.
+fn flush(origin: Vec3) -> f32 {
+    FLUSH.max(origin.abs().max_element() * 4.0 * f32::EPSILON)
+}
+
+/// Where a ray's start lies on a solid box it meets at once ([`flush_on`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Flush {
+    /// Within [`flush`] of the face the ray enters the box through: the face faces the start (a dock's underside,
+    /// seen from the water's surface by the ray up).
+    Enters,
+    /// Within [`flush`] of the face the ray leaves through (the same underside, seen by the ray down).
+    Leaves,
+}
+
+/// Whether a ray meeting `convex` at once (`hit`, a solid cast) starts on one of its faces, within [`flush`]: for
+/// a box only, else none. Parry gives a start exactly on the face it enters through that face's normal, and any
+/// other start inside no normal; the hollow casts each way from there then say how far the faces lie.
+fn flush_on(convex: &Convex, pose: &ParryPose, ray: &Ray, hit: &RayIntersection) -> Option<Flush> {
+    if !matches!(convex, Convex::Box(_)) || hit.time_of_impact != 0.0 {
+        return None;
+    }
+    if hit.normal != Vec3::ZERO {
+        return Some(Flush::Enters);
+    }
+    let flush = flush(ray.origin);
+    let exit =
+        |ray: &Ray| convex.shape().cast_ray(pose, ray, f32::MAX, false).is_some_and(|toi| toi <= flush);
+    if exit(ray) {
+        Some(Flush::Leaves)
+    } else if exit(&Ray::new(ray.origin, -ray.dir)) {
+        Some(Flush::Enters)
+    } else {
+        None
+    }
+}
+
+/// Whether a ray met `geometry` from behind (M6 W2b): a triangle of a mesh or a height field facing the way the ray
+/// runs, so its front faces away from where the ray started (parry's [`FeatureId::Face`] 1 for a triangle; a
+/// field's and a mesh's triangles face up, counter-clockwise seen from above), or a solid it started in. A solid
+/// met from outside is met on its front, and so is a box whose face the ray starts on (within [`flush`]) and enters
+/// it through: met at once, but through a face that faces the start (a dock's underside flush with a water's
+/// surface, `flush` [`Flush::Enters`]).
+fn facing_away(geometry: &StaticGeometry, hit: &RayIntersection, flush: Option<Flush>) -> bool {
+    match geometry {
+        StaticGeometry::Convex(_) => hit.time_of_impact == 0.0 && flush != Some(Flush::Enters),
+        StaticGeometry::Mesh(_) | StaticGeometry::Field(_) => hit.feature == FeatureId::Face(1),
     }
 }
 
@@ -244,29 +326,8 @@ impl PhysicsWorld {
         let limit = past(max_distance);
 
         let mut best = self
-            .tree
-            .find_best(
-                limit,
-                |node: &BvhNode, best| node.cast_ray(&ray, best),
-                |leaf, best| {
-                    let entry = &self.statics[leaf as usize];
-                    if !selector.takes_static(entry) {
-                        return None;
-                    }
-                    tests.set(tests.get() + 1);
-                    let hit = match &entry.geometry {
-                        StaticGeometry::Convex(convex) => {
-                            convex.shape().cast_ray_and_get_normal(&entry.pose, &ray, best, true)
-                        }
-                        StaticGeometry::Mesh(mesh) => {
-                            mesh.cast_ray_and_get_normal(&entry.pose, &ray, best, true)
-                        }
-                        StaticGeometry::Field(field) => field.cast_ray(&entry.pose, &ray, best),
-                    }?;
-                    Some(LeafRay(hit.time_of_impact, hit.normal))
-                },
-            )
-            .map(|(leaf, hit)| (HitTarget::Static(self.statics[leaf as usize].id), hit.0, hit.1));
+            .first_static_on(&ray, limit, selector, Exits::Plain, &tests)
+            .map(|(leaf, hit)| (HitTarget::Static(self.statics[leaf as usize].id), hit.distance, hit.normal));
 
         let mut reach = best.map_or(limit, |hit| hit.1);
         for body in &self.bodies {
@@ -292,17 +353,104 @@ impl PhysicsWorld {
         })
     }
 
-    /// The height of the first scenery straight down from `origin` within `reach` metres, its end included:
-    /// the floor under a water body's surface, which `sapphire_zone`'s water query measures depth to (M6 W2).
-    /// Only static colliders in [`Group::World`] count, never a body, so a swimmer under the surface doesn't
-    /// stand in for the bed, and never a frozen surface ([`Group::Ice`], M6 V6b), which lies at the surface's
-    /// own height: the floor under ice is the bed under it. A ray that starts inside a solid collider meets it
-    /// at `origin`.
+    /// The height of the first scenery straight down from `origin` within `reach` metres, its end included: the floor
+    /// under a water body's surface, which `sapphire_zone`'s water query measures depth to (M6 W2). Only static
+    /// colliders in [`Group::World`] count, never a body, so a swimmer under the surface doesn't stand in for the bed,
+    /// and never a frozen surface ([`Group::Ice`], M6 V6b), which lies at the surface's own height: the floor under ice
+    /// is the bed under it. A ray that starts inside a solid collider meets it at `origin`; one that starts on a box's
+    /// underside, within 0.1 mm of it (more past about 200 m from the origin, where f32 rounds coarser), leaving it at
+    /// once (a dock or a raft whose bottom lies at the surface, M6 W2b), passes it, so the floor under it is the bed, as
+    /// [`ground_over`](Self::ground_over) leaves the water there alone.
+    /// It's counted in [`take_stats`](Self::take_stats) as one ray, as a [`cast_ray`](Self::cast_ray) is. Allocates
+    /// nothing.
     pub fn floor_below(&self, origin: Vec3, reach: f32) -> Option<f32> {
-        let scenery = QueryFilter::new(Group::World.mask())
-            .excluding_groups(GroupMask::ALL)
-            .excluding_colliders(Group::Ice.mask());
-        self.cast_ray(origin, Vec3::NEG_Y, reach, &scenery).map(|hit| hit.point.y)
+        profiling::scope!("PhysicsWorld::floor_below");
+        let scenery = Selector::Query(
+            QueryFilter::new(Group::World.mask())
+                .excluding_groups(GroupMask::ALL)
+                .excluding_colliders(Group::Ice.mask()),
+        );
+        let tests = Cell::new(0u32);
+        let ray = Ray::new(origin, Vec3::NEG_Y);
+        let floor = self.first_static_on(&ray, past(reach), scenery, Exits::Pass, &tests);
+        Counters::add(&self.counters.ray_casts, 1);
+        Counters::add(&self.counters.narrow_tests, tests.get());
+        floor.map(|(_, hit)| origin.y - hit.distance)
+    }
+
+    /// Whether `origin` lies under ground (M6 W2b): whether the first scenery straight up from it within `reach`
+    /// metres, its end included, faces away from it, the underside of one-sided ground: a mesh's or a height field's
+    /// triangle seen from below, or a solid collider it starts inside. The water query asks it of a body's surface,
+    /// since a ray down from inside open mesh ground meets nothing and can't say so. A solid's underside and a
+    /// downward-facing triangle (a ceiling, a closed mesh's underside) are scenery over it, not ground, a box's
+    /// underside flush with the point too, within 0.1 mm of it (more past about 200 m from the origin; a dock or a raft
+    /// whose bottom lies at the surface; the flush rule is a box's alone); so is nothing at all. A point on ground's top
+    /// (on an upward triangle, or a solid's top face) is under it, as a ray from there meets it at once, and that ground
+    /// wins over a box's underside flush with the same point (a deck on a piling whose top is at the surface). As
+    /// [`floor_below`](Self::floor_below), only static
+    /// colliders in [`Group::World`] count, never a frozen surface ([`Group::Ice`], M6 V6b), which lies at its water's
+    /// surface where the water query starts this ray: ice is no ground over its own water. It's counted in
+    /// [`take_stats`](Self::take_stats) as one ray. Allocates nothing.
+    pub fn ground_over(&self, origin: Vec3, reach: f32) -> bool {
+        profiling::scope!("PhysicsWorld::ground_over");
+        let scenery =
+            Selector::Query(QueryFilter::new(Group::World.mask()).excluding_colliders(Group::Ice.mask()));
+        let tests = Cell::new(0u32);
+        let over =
+            self.first_static_on(&Ray::new(origin, Vec3::Y), past(reach), scenery, Exits::Ground, &tests);
+        Counters::add(&self.counters.ray_casts, 1);
+        Counters::add(&self.counters.narrow_tests, tests.get());
+        over.is_some_and(|(_, hit)| hit.away)
+    }
+
+    /// A ray's first hit among the statics `selector` takes, strictly nearer than `limit`, by its leaf: the walk
+    /// every ray here shares, each shape it tests past the broadphase counted in `tests`; `exits` says what the ray
+    /// does with a box it starts on the face of ([`Exits`]).
+    fn first_static_on(
+        &self,
+        ray: &Ray,
+        limit: f32,
+        selector: Selector,
+        exits: Exits,
+        tests: &Cell<u32>,
+    ) -> Option<(u32, LeafRay)> {
+        self.tree.find_best(
+            limit,
+            |node: &BvhNode, best| node.cast_ray(ray, best),
+            |leaf, best| {
+                let entry = &self.statics[leaf as usize];
+                if !selector.takes_static(entry) {
+                    return None;
+                }
+                tests.set(tests.get() + 1);
+                let (hit, flush) = match &entry.geometry {
+                    StaticGeometry::Convex(convex) => {
+                        let hit = convex.shape().cast_ray_and_get_normal(&entry.pose, ray, best, true)?;
+                        let flush = match exits {
+                            Exits::Plain => None,
+                            Exits::Ground | Exits::Pass => flush_on(convex, &entry.pose, ray, &hit),
+                        };
+                        // A box the ray starts on the face of and leaves through at once.
+                        if exits == Exits::Pass && flush == Some(Flush::Leaves) {
+                            return None;
+                        }
+                        (hit, flush)
+                    }
+                    StaticGeometry::Mesh(mesh) => {
+                        (mesh.cast_ray_and_get_normal(&entry.pose, ray, best, true)?, None)
+                    }
+                    StaticGeometry::Field(field) => (field.cast_ray(&entry.pose, ray, best)?, None),
+                };
+                let distance = hit.time_of_impact;
+                let away = facing_away(&entry.geometry, &hit, flush);
+                let rank = if exits == Exits::Ground && distance == 0.0 && !away {
+                    f32::MIN_POSITIVE
+                } else {
+                    distance
+                };
+                Some(LeafRay { rank, distance, normal: hit.normal, away })
+            },
+        )
     }
 
     /// The first thing `shape` hits, swept from `pose` along `direction` for `max_distance`. A

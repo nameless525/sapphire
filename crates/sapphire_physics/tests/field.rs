@@ -155,6 +155,41 @@ fn rays_and_floors_meet_a_field_where_they_meet_its_mesh() {
     assert!((floor - field.height(7, 9)).abs() <= SAME, "{floor} against {}", field.height(7, 9));
 }
 
+/// Ground over a point (M6 W2b): under a field the ground's underside is over it, as under its mesh, wherever
+/// the field reaches and from far under its lowest sample; over it, or under its hole, there's none.
+#[test]
+fn ground_over_a_point_is_a_fields_underside_as_its_meshs() {
+    let (fields, meshes) = (world(false), world(true));
+    let mut rng = common::Rng(0x0b5e_4ed0);
+    let (mut under, mut over) = (0, 0);
+    for _ in 0..2_000 {
+        let x = rng.range(-18.0, 50.0);
+        let z = rng.range(-18.0, 18.0);
+        // Never within a few centimetres of the ground, which its 16-bit heights hold to a millimetre.
+        let height = rng.range(0.05, 20.0) * if rng.next().is_multiple_of(2) { 1.0 } else { -1.0 };
+        let at = Vec3::new(x, ground(x, z) + height, z);
+        let [field, mesh] = [&fields, &meshes].map(|world| world.ground_over(at, 64.0));
+        assert_eq!(field, mesh, "ground over {at}");
+        let on_the_cells = (-16.0..48.0).contains(&x) && (-16.0..16.0).contains(&z);
+        let in_the_hole = (-12.0..-9.0).contains(&x) && (-12.0..-10.0).contains(&z);
+        // The cliff's face runs across the square from x = 23 to 24, where the field's surface isn't `ground`'s.
+        let on_the_cliff = (23.0..=24.0).contains(&x);
+        if on_the_cells && !in_the_hole && !on_the_cliff {
+            assert_eq!(field, height < 0.0, "ground over {at}, {height} m off the ground");
+        } else if !on_the_cells {
+            assert!(!field, "nothing off the cells, over {at}");
+        }
+        under += u32::from(field);
+        over += u32::from(!field);
+    }
+    assert!(under > 600 && over > 600, "both sides: {under} under, {over} over");
+    // Under the hole there's no ground, though the ground stands round it.
+    let hole = hole_centre();
+    assert!(!fields.ground_over(Vec3::new(hole.x, ground(hole.x, hole.z) - 2.0, hole.z), 64.0), "the hole");
+    let beside = Vec3::new(hole.x + 2.5, ground(hole.x + 2.5, hole.z) - 2.0, hole.z);
+    assert!(fields.ground_over(beside, 64.0), "beside it");
+}
+
 #[test]
 fn shapes_cast_onto_a_field_as_onto_its_mesh_once_a_cell() {
     let (fields, meshes) = (world(false), world(true));

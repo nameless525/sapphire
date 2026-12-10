@@ -189,6 +189,63 @@ fn the_floor_below_is_the_first_scenery_straight_down() {
     blocker.memberships = Group::CameraBlocker.mask();
     let world = self::world(vec![plane_mesh(1, -4.0), blocker]);
     assert_close(world.floor_below(Vec3::new(-10.0, 0.0, 0.0), 256.0).expect("the plane"), -4.0);
+    // On a solid's top face the floor is where the ray starts. On its underside, flush with it (a dock or a raft
+    // whose bottom lies at the water's surface, M6 W2b), the ray leaves it at once and passes it to the bed.
+    let world = self::world(vec![plane_mesh(1, -4.0), collider(2, UNIT_BOX, Vec3::new(10.0, -1.0, 0.0))]);
+    assert_close(world.floor_below(Vec3::new(10.0, 0.0, 0.0), 256.0).expect("its top"), 0.0);
+    assert_close(world.floor_below(Vec3::new(10.0, -2.0, 0.0), 256.0).expect("the plane"), -4.0);
+}
+
+/// A box's underside is flush with a point within 0.1 mm of it (M6 W2b's review): authored heights that don't
+/// subtract exactly in f32, a surface at 0.5 under a dock centred at 0.7 with a half-height of 0.2, whose underside
+/// lies a hair inside 0.5 in the box's own space. Neither ray takes it: the floor under it is the bed, and it is no
+/// ground over the surface. A point 1 mm inside is inside the dock.
+#[test]
+fn a_boxs_underside_is_flush_within_a_tenth_of_a_millimetre() {
+    let dock = collider(2, Shape::Box { half_extents: Vec3::new(2.0, 0.2, 2.0) }, Vec3::new(10.0, 0.7, 0.0));
+    let world = world(vec![plane_mesh(1, -4.0), dock]);
+    let surface = Vec3::new(10.0, 0.5, 0.0);
+    assert_close(world.floor_below(surface, 256.0).expect("the bed"), -4.0);
+    assert!(!world.ground_over(surface, 256.0), "no ground over the surface");
+    let inside = Vec3::new(10.0, 0.501, 0.0);
+    assert_close(world.floor_below(inside, 256.0).expect("the dock"), 0.501);
+    assert!(world.ground_over(inside, 256.0), "inside the dock");
+}
+
+/// Far from the origin the flush tolerance grows with the start, as f32's rounding does: at 2048 m a sea at 2048.1
+/// under a dock centred at 2048.4, 0.3 high each way, starts 0.2 mm inside the dock in f32, over 0.1 mm, and is
+/// still on its underside (M6 W2b).
+#[test]
+fn a_boxs_underside_is_flush_two_kilometres_up() {
+    let dock =
+        collider(2, Shape::Box { half_extents: Vec3::new(2.0, 0.3, 2.0) }, Vec3::new(10.0, 2048.4, 0.0));
+    let world = world(vec![plane_mesh(1, 2040.0), dock]);
+    let surface = Vec3::new(10.0, 2048.1, 0.0);
+    assert_close(world.floor_below(surface, 256.0).expect("the bed"), 2040.0);
+    assert!(!world.ground_over(surface, 256.0), "no ground over the surface");
+    let inside = Vec3::new(10.0, 2048.11, 0.0);
+    assert_close(world.floor_below(inside, 256.0).expect("the dock"), 2048.11);
+    assert!(world.ground_over(inside, 256.0), "inside the dock");
+}
+
+/// Ground met at a ray's start wins over a box's underside flush with it, whichever the tree holds first: a deck
+/// whose underside lies at a water's surface, on a piling whose top is at it, leaves the surface under ground there
+/// (M6 W2b).
+#[test]
+fn a_flush_deck_on_a_piling_at_the_surface_is_ground() {
+    let deck =
+        || collider(1, Shape::Box { half_extents: Vec3::new(2.0, 0.2, 2.0) }, Vec3::new(10.0, 0.7, 0.0));
+    let piling =
+        || collider(2, Shape::Box { half_extents: Vec3::new(0.2, 1.0, 0.2) }, Vec3::new(10.0, -0.5, 0.0));
+    let surface = Vec3::new(10.0, 0.5, 0.0);
+    for statics in [vec![deck(), piling()], vec![piling(), deck()]] {
+        let world = world(statics);
+        assert!(world.ground_over(surface, 256.0), "on the piling's top, under the deck");
+        assert_close(world.floor_below(surface, 256.0).expect("the piling"), 0.5);
+    }
+    // Beside the piling, the deck alone is over the surface.
+    let world = world(vec![deck(), piling()]);
+    assert!(!world.ground_over(Vec3::new(11.0, 0.5, 0.0), 256.0), "under the deck alone");
 }
 
 /// A frozen surface (M6 V6b) is ground to everything but the water's floor ray, which passes it to the bed: the
@@ -206,6 +263,76 @@ fn the_floor_below_passes_ice() {
     let past = QueryFilter::new(GroupMask::ALL).excluding_colliders(Group::Ice.mask());
     let down = world.cast_ray(Vec3::ZERO, Vec3::NEG_Y, 256.0, &past);
     assert_eq!(down.map(|hit| hit.target), Some(HitTarget::Static(ColliderId(1))));
+}
+
+/// A frozen surface (M6 V6b) is no ground over its own water (M6 W2b): the ray up from the surface passes the ice
+/// lying there, as the floor's ray down does, and meets the ground over it.
+#[test]
+fn ground_over_passes_ice() {
+    let mut ice = plane_mesh(2, -1.0);
+    ice.memberships = Group::World | Group::Ice;
+    let world = world(vec![ice]);
+    assert!(!world.ground_over(Vec3::new(0.0, -1.0, 0.0), 256.0), "on the ice");
+    assert!(!world.ground_over(Vec3::new(0.0, -2.0, 0.0), 256.0), "under the ice");
+    // The same plane untagged is ground's top, under which a point lies.
+    let world = self::world(vec![plane_mesh(2, -1.0)]);
+    assert!(world.ground_over(Vec3::new(0.0, -2.0, 0.0), 256.0), "under ground");
+}
+
+/// The plane as [`plane_mesh`] has it, its one triangle wound the other way: facing down.
+fn ceiling_mesh(id: u32, y: f32) -> StaticCollider {
+    let mut ceiling = plane_mesh(id, y);
+    if let StaticShape::Mesh { indices, .. } = &mut ceiling.shape {
+        indices[0] = [0, 2, 1];
+    }
+    ceiling
+}
+
+#[test]
+fn ground_over_a_point_is_one_sided_grounds_underside_or_a_solid_it_is_in() {
+    // Open mesh ground at y = 0, facing up, and a unit box standing on it at x = 10, from y = 0 to 2.
+    let world = world(vec![plane_mesh(1, 0.0), collider(2, UNIT_BOX, Vec3::new(10.0, 1.0, 0.0))]);
+    let _ = world.take_stats();
+    // Under the mesh ground, its underside is over the point; over it, nothing is.
+    assert!(world.ground_over(Vec3::new(1.0, -3.0, 1.0), 256.0), "under mesh ground");
+    assert!(!world.ground_over(Vec3::new(1.0, 3.0, 1.0), 256.0), "over it");
+    // Its reach includes its end, and stops there.
+    assert!(world.ground_over(Vec3::new(1.0, -3.0, 1.0), 3.0), "at the end of its reach");
+    assert!(!world.ground_over(Vec3::new(1.0, -3.0, 1.0), 2.5), "short of it");
+    // Inside the solid box the point is under ground, and over it not; under the mesh ground under the box, the
+    // mesh's underside is met first.
+    assert!(world.ground_over(Vec3::new(10.0, 1.5, 0.0), 256.0), "inside a solid");
+    assert!(!world.ground_over(Vec3::new(10.0, 2.5, 0.0), 256.0), "over a solid");
+    assert!(world.ground_over(Vec3::new(10.0, -1.0, 0.0), 256.0), "under the ground under it");
+    // Counted as rays, as every cast is.
+    assert_eq!(world.take_stats().ray_casts, 7);
+
+    // A solid's underside, and a mesh facing down onto the point, are scenery over it, not ground: the space under
+    // a deck, a ceiling or an arch.
+    let world = self::world(vec![ceiling_mesh(1, 6.0), collider(2, UNIT_BOX, Vec3::new(10.0, 4.0, 0.0))]);
+    assert!(!world.ground_over(Vec3::new(1.0, 3.0, 1.0), 256.0), "under a ceiling");
+    assert!(!world.ground_over(Vec3::new(10.0, 1.0, 0.0), 256.0), "under a solid");
+    // Flush with its underside too: a dock or a raft whose bottom lies at the water's surface, where the water
+    // query starts its ray, leaves the water under it.
+    assert!(!world.ground_over(Vec3::new(10.0, 3.0, 0.0), 256.0), "on a solid's underside");
+    assert!(!world.ground_over(Vec3::new(1.0, 7.0, 1.0), 256.0), "over the ceiling");
+    // Inside a ball or a capsule, above its centre or at it, the point is under ground: parry gives a start inside a
+    // ball a normal toward its centre and one inside a capsule none, and the flush rule, a box's alone, reads neither.
+    let ball = collider(1, Shape::Sphere { radius: 1.0 }, Vec3::new(20.0, 1.0, 0.0));
+    let capsule = collider(2, Shape::Capsule { half_height: 1.0, radius: 0.5 }, Vec3::new(30.0, 2.0, 0.0));
+    let round = self::world(vec![ball, capsule]);
+    assert!(round.ground_over(Vec3::new(20.0, 1.5, 0.0), 256.0), "in a ball's upper half");
+    assert!(round.ground_over(Vec3::new(20.0, 1.0, 0.0), 256.0), "at a ball's centre");
+    assert!(round.ground_over(Vec3::new(20.0, 0.5, 0.0), 256.0), "in a ball's lower half");
+    assert!(round.ground_over(Vec3::new(30.0, 3.2, 0.0), 256.0), "in a capsule's upper cap");
+    assert!(round.ground_over(Vec3::new(30.0, 2.0, 0.0), 256.0), "at a capsule's centre");
+    assert!(round.ground_over(Vec3::new(30.0, 0.8, 0.0), 256.0), "in a capsule's lower cap");
+    // Only scenery counts: a camera blocker over the point isn't ground, nor is a body.
+    let mut blocker = plane_mesh(1, 0.0);
+    blocker.memberships = Group::CameraBlocker.mask();
+    let mut world = self::world(vec![blocker]);
+    world.add_body(character(5, Vec3::new(1.0, -1.0, 1.0))).expect("fits");
+    assert!(!world.ground_over(Vec3::new(1.0, -3.0, 1.0), 256.0), "a camera blocker or a body");
 }
 
 // --- A query's range ---

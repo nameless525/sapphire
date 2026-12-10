@@ -30,6 +30,7 @@ use sapphire_time::Stopwatch;
 mod audition_cook;
 mod foliage_cook;
 mod refusing_cook;
+mod water_cook;
 
 const PLAYER: &str = include_str!("../../../content/combat/player/player.moves.ron");
 const PLAYER_META: &str = include_str!("../../../content/combat/player/player.moves.ron.meta");
@@ -7115,5 +7116,200 @@ mod effects_v5 {
         assert_eq!(banded(&read[1]), banded(&read[0]) + 1);
         assert_eq!(banded(&read[4]), banded(&read[0]));
         assert!(read[1].has_banded());
+    }
+}
+
+/// The water pane's twins (M6 H7): a walk that edits a river's point, a lake's height, the lake's probe and its
+/// material's wave, each one step, undoes and redoes them all to the same bytes, saves the documents byte-identical
+/// to their hand-written twins and cooks, after which the pane marks the river as that cook read it; a wave past the
+/// bound is the material's problem, in the wave model's words; and the views go through the renderer's cvar by name.
+mod water {
+    use std::collections::BTreeMap;
+
+    use sapphire_editor::water::{RiverMark, RiverMarks};
+    use sapphire_math::Vec3;
+    use sapphire_render::DebugView;
+    use sapphire_render::debug_view::DEBUG_VIEW;
+    use sapphire_zone::{WaterShape, ZoneDocument};
+
+    use super::water_cook::{self, MATERIAL, Shore, ZONE};
+    use super::*;
+
+    /// The pond's probe as the walk places it, after the bank's: the probe the cook places for the pond at 0.5 m (at
+    /// (14, 2.5, 14), its box the pond's grown by its 1 m shore margin and the probe's 8 m reach, 4 m under it and
+    /// 16 m over) moved to (16, 3, 14), its box with it.
+    const PROBE: &str = r#", (name: "pond probe", position: (16.0, 3.0, 14.0), parallax: (min: (3.0, -3.0, 1.0), max: (29.0, 17.0, 27.0)))"#;
+    /// The end of the bank's probe, the zone's first, as written.
+    const BANK: &str = "max: (8.0, 12.0, 8.0)))";
+    /// The pond's material, which the probe's name follows.
+    const POND_MATERIAL: &str = "material: Some(\"5a7e0000-0000-4000-8000-0000000000b2\"),\n";
+
+    /// Every open document's text, by its file.
+    fn texts(editor: &Editor) -> BTreeMap<PathBuf, String> {
+        let documents = editor.documents();
+        let mut texts = BTreeMap::new();
+        for id in documents.ids() {
+            let text = documents.any(id).expect("open").text().to_owned();
+            texts.insert(documents.path(id).expect("a file").to_owned(), text);
+        }
+        texts
+    }
+
+    #[test]
+    fn a_scripted_water_edit_round_trips_saves_its_twins_and_marks_the_cooked_river() {
+        let dir = TestDir::new("water_walk");
+        let shore = Shore::new(&dir.0);
+        let mut editor = water_cook::editor(&shore);
+        run(&mut editor, &dir, "OpenPane(Water), ShowRivers(true)");
+        let unread = editor.river_marks().expect("on").expect_err("no cook yet");
+        assert!(unread.contains("no packs"), "{unread}");
+        let zone = shore.zone.display().to_string();
+        let material = shore.material.display().to_string();
+        let steps = [
+            format!(r#"Open({zone:?})"#),
+            r#"SetProperty(path: "water[\"brook\"].shape.points[1].at[1]", value: "5.5")"#.to_owned(),
+            r#"SetProperty(path: "water[\"pond\"].shape.height", value: "0.5")"#.to_owned(),
+            r#"PlaceWaterProbe(body: "pond", at: (16.0, 3.0, 14.0))"#.to_owned(),
+            format!(r#"Open({material:?})"#),
+            r#"Begin("turn a wave"), SetProperty(path: "waves.gerstner[0].direction[0]", value: "0.0"), SetProperty(path: "waves.gerstner[0].direction[1]", value: "1.0"), End"#.to_owned(),
+            r#"SetProperty(path: "waves.gerstner[0].amplitude", value: "0.25")"#.to_owned(),
+        ];
+        let mut seen = vec![texts(&editor)];
+        for step in &steps {
+            run(&mut editor, &dir, step);
+            seen.push(texts(&editor));
+        }
+        let end = seen.last().expect("the end").clone();
+        // The hand-written twins.
+        let zone_twin = ZONE
+            .replacen("(at: (-4.0, 6.0, 0.0)", "(at: (-4.0, 5.5, 0.0)", 1)
+            .replacen("height: 0.0),\n", "height: 0.5),\n", 1)
+            .replacen(BANK, &format!("{BANK}{PROBE}"), 1)
+            .replacen(
+                POND_MATERIAL,
+                &format!("{POND_MATERIAL}                probe: Some(\"pond probe\"),\n"),
+                1,
+            );
+        let material_twin = MATERIAL.replacen(
+            "direction: (1.0, 0.0), wavelength: 8.0, amplitude: 0.1",
+            "direction: (0.0, 1.0), wavelength: 8.0, amplitude: 0.25",
+            1,
+        );
+        assert_same(&end[&shore.zone], &zone_twin, "the zone");
+        assert_same(&end[&shore.material], &material_twin, "the material");
+        assert!(editor.water_problems().is_empty(), "{:?}", editor.water_problems());
+        // Undone a step at a time, each document by its own history, to every state it was in; and redone.
+        for at in (5..=6).rev() {
+            run(&mut editor, &dir, "Undo");
+            assert!(texts(&editor) == seen[at], "undone to {at}");
+        }
+        run(&mut editor, &dir, &format!(r#"Open({zone:?})"#));
+        for at in (1..=3).rev() {
+            run(&mut editor, &dir, "Undo");
+            let text = &texts(&editor)[&shore.zone];
+            assert_same(text, &seen[at][&shore.zone], &format!("the zone undone to {at}"));
+        }
+        assert_same(&texts(&editor)[&shore.zone], ZONE, "the zone as written");
+        for (at, state) in seen.iter().enumerate().take(5).skip(2) {
+            run(&mut editor, &dir, "Redo");
+            let text = &texts(&editor)[&shore.zone];
+            assert_same(text, &state[&shore.zone], &format!("the zone redone to {at}"));
+        }
+        run(&mut editor, &dir, &format!(r#"Open({material:?}), Redo, Redo"#));
+        assert!(texts(&editor) == end, "every step redone");
+
+        run(&mut editor, &dir, "SaveAll");
+        editor.finish_cooks();
+        assert_eq!(editor.cooks_landed(), 1, "{:?}", editor.notice());
+        assert_same(&file(&shore.zone), &zone_twin, "the zone saved");
+        assert_same(&file(&shore.material), &material_twin, "the material saved");
+        // The cook read the river as saved, and the pane marks what it read once the editor has looked at the new
+        // packs (a poll, every frame's) and the marks are asked for again (the viewport's, each frame it draws the
+        // zone; here the toggle's, which reads at once).
+        run(&mut editor, &dir, &format!(r#"Open({zone:?})"#));
+        editor.poll(100.0);
+        run(&mut editor, &dir, "ShowRivers(true)");
+        let marks = editor.river_marks().expect("on").unwrap_or_else(|why| panic!("{why}"));
+        let saved = ZoneDocument::from_ron(&zone_twin).expect("it reads");
+        let brook = saved.water.iter().find(|body| body.name == "brook").expect("the brook");
+        let WaterShape::River { points } = &brook.shape else { panic!("a river") };
+        let at: Vec<Vec3> = points.iter().map(|point| Vec3::from(point.at)).collect();
+        let expected = RiverMarks { rivers: vec![RiverMark::of("brook", at, &water_cook::reading(points))] };
+        assert!(*marks == expected, "{marks:?}");
+        let river = &marks.rivers[0];
+        assert_eq!((river.stretches.len(), river.falls.len(), river.sites.len()), (3, 1, 2));
+        assert_eq!(river.falls[0].lip, [-4.0, 5.5, 0.0], "the point as edited");
+        assert_eq!(river.shapes().len(), 3 * 2 + 3 + 2, "two marks a stretch, three a fall, one a site");
+        run(&mut editor, &dir, "ShowRivers(false)");
+        assert!(editor.river_marks().is_none(), "off, let go");
+    }
+
+    /// A wave past the wave model's bound is the material's problem, by its field, in the model's words; back
+    /// under it, none.
+    #[test]
+    fn a_wave_past_its_bound_is_the_materials_problem() {
+        let dir = TestDir::new("water_wave_bound");
+        let shore = Shore::new(&dir.0);
+        let mut editor = water_cook::editor(&shore);
+        run(&mut editor, &dir, &format!("Open({:?})", shore.material.display().to_string()));
+        assert!(editor.water_problems().is_empty());
+        run(&mut editor, &dir, r#"SetProperty(path: "waves.gerstner[0].amplitude", value: "0.9")"#);
+        let problems = editor.water_problems();
+        assert!(
+            problems
+                .iter()
+                .any(|problem| problem.contains("waves.gerstner[0]") && problem.contains("amplitude")),
+            "{problems:?}"
+        );
+        run(&mut editor, &dir, "Undo");
+        assert!(editor.water_problems().is_empty());
+        assert_same(&text_of(&editor), MATERIAL, "one step");
+    }
+
+    /// Sets the renderer's debug view back to off when dropped, an assertion's unwinding too: the cvar is the
+    /// process's, and every stage in it reads the view each frame.
+    struct ViewOff;
+
+    impl Drop for ViewOff {
+        fn drop(&mut self) {
+            // Off is always a view; a panic here, while unwinding, would abort the run.
+            let _ = DEBUG_VIEW.set(DebugView::Off);
+        }
+    }
+
+    /// The views by name through the renderer's cvar, which the viewport's stage reads each frame as a capture's
+    /// `--debug-view` sets it; any other view is refused.
+    #[test]
+    fn the_water_views_go_through_the_cvar_by_name() {
+        let _off = ViewOff;
+        let dir = TestDir::new("water_views");
+        let mut editor = editor(&dir, None);
+        for (name, view) in [
+            ("water-depth", DebugView::WaterDepth),
+            ("water-shore", DebugView::WaterShore),
+            ("water-flow", DebugView::WaterFlow),
+            ("off", DebugView::Off),
+        ] {
+            run(&mut editor, &dir, &format!("WaterView({name:?})"));
+            assert_eq!(DEBUG_VIEW.get(), view, "{name}");
+        }
+        let why = refused(&mut editor, r#"WaterView("wireframe")"#);
+        assert!(why.contains("no water view `wireframe`"), "{why}");
+        assert_eq!(DEBUG_VIEW.get(), DebugView::Off);
+    }
+
+    /// A body that names a probe, and one the zone hasn't, are refused one of their own, saying why.
+    #[test]
+    fn a_probe_is_placed_only_for_a_body_the_cook_places_one_for() {
+        let dir = TestDir::new("water_probe");
+        let shore = Shore::new(&dir.0);
+        let mut editor = water_cook::editor(&shore);
+        run(&mut editor, &dir, r#"PlaceWaterProbe(body: "pond", at: (14.0, 3.0, 14.0))"#);
+        let why = refused(&mut editor, r#"PlaceWaterProbe(body: "pond", at: (14.0, 3.0, 14.0))"#);
+        assert!(why.contains("already"), "{why}");
+        let why = refused(&mut editor, r#"PlaceWaterProbe(body: "lagoon", at: (14.0, 3.0, 14.0))"#);
+        assert!(why.contains("no water body `lagoon`"), "{why}");
+        run(&mut editor, &dir, "Undo");
+        assert_same(&text_of(&editor), ZONE, "one step");
     }
 }

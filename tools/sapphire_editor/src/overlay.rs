@@ -41,6 +41,7 @@ use crate::cook::CookRefusal;
 use crate::cooked::Cook;
 use crate::gizmo::ViewCamera;
 use crate::markers::Frustum;
+use crate::water::RiverMarks;
 
 /// The navmesh's outlines' color.
 pub const NAVIGATION: Color = Color::rgb(60, 200, 255);
@@ -305,6 +306,8 @@ pub struct ZoneOverlay {
     pub navigation: Option<Arc<NavOutline>>,
     pub colliders: Option<Arc<ColliderShapes>>,
     pub refused: Arc<Vec<RefusalMark>>,
+    /// The rivers' cooked readings (M6 H7, [`crate::water::RiverMarks`]), while the water pane has them on.
+    pub rivers: Option<Arc<RiverMarks>>,
 }
 
 impl PartialEq for ZoneOverlay {
@@ -312,6 +315,7 @@ impl PartialEq for ZoneOverlay {
         same(&self.navigation, &other.navigation)
             && same(&self.colliders, &other.colliders)
             && self.refused == other.refused
+            && same(&self.rivers, &other.rivers)
     }
 }
 
@@ -336,13 +340,18 @@ pub struct OverlayDrawn {
     pub marks: usize,
     /// Colliders, polygons and refusals the view didn't show, so not drawn (M6 T12).
     pub culled: usize,
+    /// The rivers' marks drawn (M6 H7), a call each.
+    pub rivers: usize,
 }
 
 impl ZoneOverlay {
     /// Whether it draws nothing.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.navigation.is_none() && self.colliders.is_none() && self.refused.is_empty()
+        self.navigation.is_none()
+            && self.colliders.is_none()
+            && self.refused.is_empty()
+            && self.rivers.is_none()
     }
 
     /// Draws the refusals' marks, over everything, those some of which `view` shows if there's one (M6 T12), and
@@ -377,6 +386,10 @@ impl ZoneOverlay {
             used += if fit { calls } else { 0 };
             fit
         };
+        // The rivers' marks first (M6 H7): a few calls a river, over what they mark.
+        if let Some(rivers) = &self.rivers {
+            drawn.rivers = rivers.draw(&mut fits);
+        }
         if let Some(colliders) = &self.colliders {
             for shapes in &colliders.colliders {
                 if !view.is_none_or(|view| shapes.iter().any(|shape| view.shows(shape))) {

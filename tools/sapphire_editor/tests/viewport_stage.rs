@@ -30,6 +30,7 @@ use sapphire_editor::cook::{CookPlan, CookRefusal, Cooked, Cooker, Pipeline, Run
 use sapphire_editor::edits::{EntryRef, Track, set_window};
 use sapphire_editor::gizmo::{Axis, Gizmo};
 use sapphire_editor::look::Side;
+use sapphire_editor::overlay::ZoneOverlay;
 use sapphire_editor::recovery::Recovery;
 use sapphire_editor::screen::{Aspect, StandIn};
 use sapphire_editor::shell::Pane;
@@ -43,8 +44,9 @@ use sapphire_gameplay::replay::{LiveMoves, SCENARIOS, find_scenario};
 use sapphire_gameplay::targeting::TargetingTuning;
 use sapphire_gameplay::{ActorId, SimConfig, Simulation};
 use sapphire_platform::{Event, Host, KeyEvent, Keycode, Modifiers, Scancode, Timestamp, WindowId};
-use sapphire_render::FieldPreview;
+use sapphire_render::debug_view::DEBUG_VIEW;
 use sapphire_render::quality::TierId;
+use sapphire_render::{DebugView, FieldPreview};
 use sapphire_rhi::{GpuContext, wgpu};
 use sapphire_stage::lookdev::{LookDevDesc, Shot};
 use sapphire_stage::scene::TownLook;
@@ -1407,22 +1409,24 @@ fn drag_arrow(harness: &mut Harness<'_, Editor>, origin: sapphire_math::Vec3, ax
     harness.step();
 }
 
-/// A stage of its own laying out the zone the editor shows, through the layouts in `rounds` in turn, each drawn as
-/// many frames as a change settles for: what a capture of the viewport's frames draws.
+/// A stage of its own laying out the zone the editor shows, the one cooked to pack `zone` (its file's stem), through
+/// the layouts in `rounds` in turn, each drawn as many frames as a change settles for: what a capture of the
+/// viewport's frames draws.
 fn capture_zone(
     gpu: &Arc<GpuContext>,
     cook: &Path,
+    zone: &str,
     size: (u32, u32),
     outside: Option<OutsideView>,
     rounds: &[ZoneRound],
 ) -> (Stage<ViewShow>, Image) {
     let mut stage = stand_zone_stage(&Host::with_content_at(cook), gpu).expect("stands");
     stage.show.outside = outside;
-    let pack = sapphire_zone::pack_name("proving_ground");
+    let pack = sapphire_zone::pack_name(zone);
     let frame = capture(&mut stage, &vec![size; rounds.len()], |stage, round| {
         let (laid, gizmo, marks) = &rounds[round];
         let Stage { scene, content, renderer, gpu, show, .. } = stage;
-        let layout = scene.lay_out_zone(content, &pack, laid, renderer, gpu).expect("laid out");
+        let layout = scene.lay_out_zone_with_water(content, &pack, laid, renderer, gpu).expect("laid out");
         assert!(layout.missing.is_empty(), "{layout:?}");
         show.gizmo = gizmo.clone();
         show.marks.clone_from(marks);
@@ -1499,7 +1503,7 @@ fn a_drag_of_the_gizmo_moves_one_number() {
     let (_, moved_from, _) = differences(&before, &shell, egui::Rect::ZERO, 1.0, 0);
     assert!(moved_from > 500, "the move shows: {moved_from} pixels differ");
     let (capture_stage, frame) =
-        capture_zone(&gpu, &editor_cook(), pixels, outside, &[opened, selected, moved]);
+        capture_zone(&gpu, &editor_cook(), "proving_ground", pixels, outside, &[opened, selected, moved]);
     is_a_picture(&frame, "zone_moved");
     let (most, count, all) = differences(&frame, &shell, rect, 1.0, 0);
     println!("after a drag: {count} of {all} pixels differ from a capture, by at most {most}");
@@ -1511,6 +1515,158 @@ fn a_drag_of_the_gizmo_moves_one_number() {
     let current = harness.state().current().expect("open");
     assert_eq!(current.text().as_bytes(), file.as_bytes(), "undo is the file's bytes");
     assert!(!current.is_dirty());
+}
+
+/// The water garden in a folder of its own, with its sidecar, as [`proving_ground`] is: its pond and its brook, each
+/// with its own water material, in the editor's cook.
+fn water_garden(name: &str) -> PathBuf {
+    let from = root().join("content/zones/water_garden");
+    let dir = std::env::temp_dir().join(format!("sapphire_editor_{name}_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("a folder");
+    for file in ["water_garden.zone.ron", "water_garden.zone.ron.meta"] {
+        std::fs::copy(from.join(file), dir.join(file)).expect("copied");
+    }
+    dir.join("water_garden.zone.ron")
+}
+
+/// Sets the renderer's debug view back to off when dropped, an assertion's unwinding too: the cvar is the process's,
+/// and every stage in it reads the view each frame.
+struct ViewOff;
+
+impl Drop for ViewOff {
+    fn drop(&mut self) {
+        // Off is always a view; a panic here, while unwinding, would abort the run.
+        let _ = DEBUG_VIEW.set(DebugView::Off);
+    }
+}
+
+/// How many pixels of `one` differ from `other` above the bottom 48 rows, where the views' legends sit.
+fn apart_above_legend(one: &Image, other: &Image) -> usize {
+    let height = one.pixels.len() as u32 / 4 / one.width;
+    (0..height.saturating_sub(48))
+        .flat_map(|y| (0..one.width).map(move |x| (x, y)))
+        .filter(|&(x, y)| one.at(x, y)[..3] != other.at(x, y)[..3])
+        .count()
+}
+
+/// What the pane draws over the zone beside its marks (the rivers' marks among it).
+fn overlay_shown(harness: &mut Harness<'_, Editor>) -> ZoneOverlay {
+    harness.state_mut().viewport_frame().zone.expect("a zone shown").overlay
+}
+
+/// A capture of the water garden as the pane shows it, `shown` with `overlay` over it, through the debug views in
+/// `views` in turn, each drawn as many frames as a change settles for: the pane's own history of views, which
+/// temporal AA carries. With `water`, laid out as the viewport lays a zone out, its water on the stage; without, as
+/// a layout of its placements alone.
+fn capture_water(
+    gpu: &Arc<GpuContext>,
+    size: (u32, u32),
+    outside: Option<OutsideView>,
+    (shown, overlay): (&ZoneRound, &ZoneOverlay),
+    views: &[DebugView],
+    water: bool,
+) -> Image {
+    let mut stage = stand_zone_stage(&Host::with_content_at(&editor_cook()), gpu).expect("stands");
+    stage.show.outside = outside;
+    let pack = sapphire_zone::pack_name("water_garden");
+    capture(&mut stage, &vec![size; views.len()], |stage, round| {
+        DEBUG_VIEW.set(views[round]).expect("a view");
+        let (laid, gizmo, marks) = shown;
+        let Stage { scene, content, renderer, gpu, show, .. } = stage;
+        let layout = if water {
+            scene.lay_out_zone_with_water(content, &pack, laid, renderer, gpu)
+        } else {
+            scene.lay_out_zone(content, &pack, laid, renderer, gpu)
+        };
+        assert!(layout.expect("laid out").missing.is_empty());
+        show.gizmo = gizmo.clone();
+        show.marks.clone_from(marks);
+        show.overlay = overlay.clone();
+    })
+}
+
+/// The water views on the pane (M6 H7): the viewport stands the water garden's pond and brook as a zone's load does
+/// (`Scene::lay_out_zone_with_water`), and each of `water-depth`, `water-shore` and `water-flow`, set as a script
+/// sets it, draws on them: over 20,000 pixels above its legend differ from the same view of the garden laid out
+/// without its water. The pane is 0 pixels from a capture of the same layout through the same views, its rivers'
+/// marks on too. A zone laid out next that mounts nothing (one never cooked) leaves none of the garden's water.
+#[test]
+#[ignore = "needs a GPU and an editor's cook"]
+fn the_water_views_on_the_pane_draw_what_a_capture_does() {
+    let _off = ViewOff;
+    let gpu = device();
+    let painter = Painter::new(&gpu, PLAIN);
+    let options = Options {
+        file: Some(water_garden("water_views")),
+        content: Some(editor_cook()),
+        link: None,
+        pipeline: None,
+        game: None,
+    };
+    let mut editor = Editor::new(options);
+    editor.shell_mut().open(Pane::Viewport);
+    let mut harness = harness_on(&painter, editor, (1200.0, 700.0), 1.0);
+    let mut view = StageView::default();
+    settle(&mut harness, &mut view, &gpu, &painter);
+    assert_eq!(harness.state_mut().viewport().note(), None, "every placement's shape is in the cook");
+    let water = view.stage().expect("stood").renderer.stats().water;
+    assert_eq!(water.shown, 2, "the pond and the brook are on the stage: {water:?}");
+    let outside = view.stage().expect("stood").show.outside;
+    let rect = harness.state_mut().viewport().rect().expect("shown");
+    let (_, pixels) = on_pixels(rect, 1.0);
+
+    let mut views = vec![DebugView::Off];
+    for (name, debug_view) in [
+        ("water-depth", DebugView::WaterDepth),
+        ("water-shore", DebugView::WaterShore),
+        ("water-flow", DebugView::WaterFlow),
+    ] {
+        harness.state_mut().run(Command::WaterView(name.to_owned())).expect("a water view");
+        settle(&mut harness, &mut view, &gpu, &painter);
+        let drawn = read_texture(&gpu, view.frame().expect("drawn"));
+        let shell = painter.paint(&gpu, &harness);
+        assert_eq!(differences(&drawn, &shell, rect, 1.0, 0).1, 0, "{name}: the pane is its frame");
+        views.push(debug_view);
+        let (shown, overlay) = (zone_as_shown(&mut harness), overlay_shown(&mut harness));
+        let dry = capture_water(&gpu, pixels, outside, (&shown, &overlay), &views, false);
+        let on_water = apart_above_legend(&dry, &drawn);
+        assert!(
+            on_water > 20_000,
+            "{name} draws on the water: {on_water} pixels differ from the view without it"
+        );
+        let frame = capture_water(&gpu, pixels, outside, (&shown, &overlay), &views, true);
+        is_a_picture(&frame, &format!("zone_{}", name.replace('-', "_")));
+        assert_zone_frames_agree(&frame, &shell, rect, name);
+        DEBUG_VIEW.set(debug_view).expect("the pane's");
+    }
+
+    // The rivers' marks: the brook's cooked stretches, drawn on the stage's frame as the zone's other marks are,
+    // and as a capture with the same marks draws them.
+    harness.state_mut().run(Command::ShowRivers(true)).expect("on");
+    settle(&mut harness, &mut view, &gpu, &painter);
+    let marks = harness.state().river_marks().expect("on").unwrap_or_else(|why| panic!("{why}"));
+    assert!(marks.rivers.iter().any(|river| !river.stretches.is_empty()), "the brook's stretches are read");
+    let (shown, overlay) = (zone_as_shown(&mut harness), overlay_shown(&mut harness));
+    assert!(overlay.rivers.is_some(), "the marks are over the zone");
+    let shell = painter.paint(&gpu, &harness);
+    views.push(DebugView::WaterFlow);
+    let frame = capture_water(&gpu, pixels, outside, (&shown, &overlay), &views, true);
+    assert_zone_frames_agree(&frame, &shell, rect, "the rivers' marks");
+    DEBUG_VIEW.set(DebugView::WaterFlow).expect("the pane's");
+
+    // Another zone on the same stage, one never cooked, so its layout mounts nothing: the garden's water goes with
+    // the garden's layout all the same.
+    let uncooked = proving_ground("water_left").with_file_name("never_cooked.zone.ron");
+    std::fs::rename(proving_ground("water_left"), &uncooked).expect("renamed");
+    let meta = uncooked.with_file_name("proving_ground.zone.ron.meta");
+    std::fs::rename(meta, uncooked.with_file_name("never_cooked.zone.ron.meta")).expect("renamed");
+    harness.state_mut().run(Command::Open(uncooked)).expect("opens");
+    settle(&mut harness, &mut view, &gpu, &painter);
+    assert!(harness.state_mut().viewport().note().is_some(), "a zone never cooked can't be laid out");
+    let stage = view.stage().expect("stood");
+    assert!(stage.content.water_bodies().is_empty(), "the garden's bodies are let go");
+    let water = stage.renderer.stats().water;
+    assert_eq!(water.shown, 0, "no water is on the stage: {water:?}");
 }
 
 /// Every object of a zone is marked through the stage's debug draws (M6 T9a): the pane is 0 pixels from a capture
@@ -1560,8 +1716,14 @@ fn every_object_is_marked_and_a_click_picks_one() {
 
     let shell = painter.paint(&gpu, &harness);
     let (_, pixels) = on_pixels(rect, 1.0);
-    let (capture_stage, frame) =
-        capture_zone(&gpu, &editor_cook(), pixels, outside, &[opened.clone(), picked.clone()]);
+    let (capture_stage, frame) = capture_zone(
+        &gpu,
+        &editor_cook(),
+        "proving_ground",
+        pixels,
+        outside,
+        &[opened.clone(), picked.clone()],
+    );
     is_a_picture(&frame, "zone_marked");
     let (most, count, all) = differences(&frame, &shell, rect, 1.0, 0);
     println!("marked, a spawner picked: {count} of {all} pixels differ from a capture, by at most {most}");
@@ -1570,7 +1732,8 @@ fn every_object_is_marked_and_a_click_picks_one() {
     // The same rounds with no marks: the marks built nothing, and show.
     let bare: Vec<ZoneRound> =
         [opened, picked].into_iter().map(|(laid, gizmo, _)| (laid, gizmo, None)).collect();
-    let (bare_stage, bare_frame) = capture_zone(&gpu, &editor_cook(), pixels, outside, &bare);
+    let (bare_stage, bare_frame) =
+        capture_zone(&gpu, &editor_cook(), "proving_ground", pixels, outside, &bare);
     let (marked, bare) = (capture_stage.renderer.stats().pipelines, bare_stage.renderer.stats().pipelines);
     println!("pipelines marked {marked:?}, bare {bare:?}");
     assert_eq!(marked.first_use_builds, 0);
@@ -1821,7 +1984,7 @@ fn a_prefab_never_cooked_draws_once_its_placement_is_saved() {
     assert!(changed > 100, "the beacon shows where the pillar stood: {changed} pixels differ");
     let outside = view.stage().expect("stood").show.outside;
     let shown = zone_as_shown(&mut harness);
-    let (_, frame) = capture_zone(&gpu, &plan.packs, pixels, outside, &[opened, shown]);
+    let (_, frame) = capture_zone(&gpu, &plan.packs, "proving_ground", pixels, outside, &[opened, shown]);
     // The zone with nothing selected has fewer colours than `is_a_picture` asks of a gizmo's frames: 1,589 here.
     let mut colours: Vec<&[u8]> = frame.pixels.chunks(4).collect();
     colours.sort_unstable();
@@ -3599,7 +3762,7 @@ fn a_scripted_placement_from_the_browser_draws_after_its_cook() {
     let outside = view.stage().expect("stood").show.outside;
     let shown = zone_as_shown(&mut harness);
     assert_eq!(shown.0.len(), opened.0.len() + 1, "one more laid out");
-    let (_, frame) = capture_zone(&gpu, &plan.packs, pixels, outside, &[opened, shown]);
+    let (_, frame) = capture_zone(&gpu, &plan.packs, "proving_ground", pixels, outside, &[opened, shown]);
     keep(&frame, "zone_placed_beacon");
     let (most, count, all) = differences(&frame, &shell, rect, 1.0, 0);
     // As the beacon's other test: the pane drew the cook's wait, the beacon missing, which temporal AA's history

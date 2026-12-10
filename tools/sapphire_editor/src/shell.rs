@@ -55,10 +55,13 @@ pub enum Pane {
     Weather,
     /// A foliage document's kinds, layers and rules, and a cell's plan as the last cook placed it (M6 G7).
     Foliage,
+    /// The current zone's water: its bodies, their materials' waves and probes, its rivers as the last cook read
+    /// them, and the water's debug views (M6 H7).
+    Water,
 }
 
 impl Pane {
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 20] = [
         Self::Browser,
         Self::Moves,
         Self::Zone,
@@ -78,6 +81,7 @@ impl Pane {
         Self::Effects,
         Self::Weather,
         Self::Foliage,
+        Self::Water,
     ];
 
     /// Its tab's title.
@@ -103,6 +107,7 @@ impl Pane {
             Self::Effects => "Effects",
             Self::Weather => "Weather",
             Self::Foliage => "Foliage",
+            Self::Water => "Water",
         }
     }
 }
@@ -153,7 +158,8 @@ impl Shell {
         let effects = tiles.insert_pane(Pane::Effects);
         let weather = tiles.insert_pane(Pane::Weather);
         let foliage = tiles.insert_pane(Pane::Foliage);
-        let lists = tiles.insert_tab_tile(vec![moves, zone, screen, look, effects, weather, foliage]);
+        let water = tiles.insert_pane(Pane::Water);
+        let lists = tiles.insert_tab_tile(vec![moves, zone, screen, look, effects, weather, foliage, water]);
         let left = tiles.insert_vertical_tile(vec![browser, lists]);
         // The preview stays in front: a viewport makes a stage when it's first shown, and no sooner.
         let preview = tiles.insert_pane(Pane::Preview);

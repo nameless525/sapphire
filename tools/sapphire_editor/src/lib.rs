@@ -64,6 +64,7 @@ pub mod thumbs;
 pub mod timeline;
 pub mod timing;
 pub mod viewport;
+pub mod water;
 pub mod weather;
 
 pub use app::{Current, Editor, Options};

@@ -90,7 +90,7 @@ use sapphire_platform::{AppInitError, Event, Host, Timestamp, WindowEvent};
 use sapphire_render::quality::{OcclusionSetting, QualitySettings, Switch, TierId};
 
 use sapphire_render::{
-    AdaptationStats, CameraData, Msaa, PipelineInventory, PostVariants, RenderSettings, TierBuild,
+    AdaptationStats, CameraData, DebugView, Msaa, PipelineInventory, PostVariants, RenderSettings, TierBuild,
     TierRefused, VfxFrame, VfxRenderStats, WarmUpRequest,
 };
 use sapphire_rhi::GpuContext;
@@ -1299,6 +1299,8 @@ pub struct StageView {
     /// The stage's frames since it last stood have had the pilot's view: when piloting stops, it stands again, so the
     /// frame the timeline's camera shows is a capture's.
     piloted: bool,
+    /// The renderer's debug view its last frames drew (`r.debug_view`, M6 H7): a new one is a change to settle.
+    debug_view: DebugView,
 }
 
 /// What a screen on the stage shows.
@@ -1419,6 +1421,13 @@ impl StageView {
             return;
         };
         pane.look_status = None;
+        // The debug view is the process's cvar, set by a command, the cvar pane or the link: a stage reads it each
+        // frame, so a new one is drawn as a change is.
+        let debug_view = sapphire_render::debug_view::DEBUG_VIEW.get();
+        if debug_view != self.debug_view {
+            self.debug_view = debug_view;
+            self.settling = SETTLING_FRAMES;
+        }
         // Drawn: until a stage is drawn, the pane shows the look-dev stage, has no cook, waits on one or failed.
         pane.graph_source = GraphSource::NoStage;
         if let Some(look) = look.filter(|_| self.run.is_none()) {
@@ -1759,7 +1768,7 @@ impl StageView {
         }
         let pack = sapphire_zone::pack_name(zone.stem);
         let Stage { scene, content, renderer, gpu, show, .. } = stage;
-        match scene.lay_out_zone(content, &pack, &laid, renderer, gpu) {
+        match scene.lay_out_zone_with_water(content, &pack, &laid, renderer, gpu) {
             Ok(layout) if layout.missing.is_empty() => pane.note = None,
             Ok(layout) if zone.document.has_split() => {
                 pane.note = Some(format!(

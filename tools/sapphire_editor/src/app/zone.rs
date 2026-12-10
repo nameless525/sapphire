@@ -707,7 +707,7 @@ impl ZonePanel {
         let refused = (self.refused.as_ref())
             .filter(|read| read.zone == zone)
             .map_or_else(|| Arc::clone(&self.no_marks), |read| Arc::clone(&read.marks));
-        ZoneOverlay { navigation, colliders, refused }
+        ZoneOverlay { navigation, colliders, refused, rivers: None }
     }
 }
 

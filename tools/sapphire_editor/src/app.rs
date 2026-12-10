@@ -42,6 +42,7 @@ mod sequencer;
 mod terrain;
 mod timeline_pane;
 mod top_bar;
+mod water;
 mod weather;
 mod zone;
 
@@ -259,6 +260,7 @@ pub struct Editor {
     effects: effects::EffectsPanel,
     /// The weather pane's scrub through a day, what it follows and what it has hold of (M6 Y8).
     weather: weather::WeatherPanel,
+    water: water::WaterPanel,
     /// The foliage pane's cell and the plan it shows (M6 G7).
     foliage: foliage::FoliagePanel,
     /// The brush on a zone's viewport, and the terrain's heights it reads (M6 T13b).
@@ -468,6 +470,7 @@ impl Editor {
             materials: materials::MaterialsPanel::default(),
             effects: effects::EffectsPanel::default(),
             weather: weather::WeatherPanel::default(),
+            water: water::WaterPanel::default(),
             foliage: foliage::FoliagePanel::default(),
             brush: brush::BrushPanel::default(),
             audio: audio::AudioPanel::default(),
@@ -711,6 +714,11 @@ impl Editor {
                 self.shell.open(Pane::Properties);
             }
             Kind::Material => self.shell.open(Pane::Properties),
+            // Its waves in the water pane, every field in Properties (M6 H7).
+            Kind::WaterMaterial => {
+                self.shell.open(Pane::Water);
+                self.shell.open(Pane::Properties);
+            }
             Kind::Graph => self.show_graph(id, path),
             Kind::Effects => self.shell.open(Pane::Effects),
             Kind::Weather => self.shell.open(Pane::Weather),
@@ -1208,12 +1216,17 @@ impl Editor {
         if let Some((asked, active)) = self.viewport.take_look_refused() {
             self.tier_refused(asked, active);
         }
+        // The rivers' marks the water pane has on (M6 H7).
+        let rivers = self.current_zone().and_then(|zone| self.rivers_shown(zone));
         let look = self.look_shown().or_else(|| self.effects_shown()).or_else(|| self.weather_shown());
         let moves = self.moves.and_then(|id| self.documents.path(id)).and_then(Path::file_name);
         let current = self.current;
         let camera = self.viewport.camera();
-        let zone = zone::zone_shown(&self.documents, &self.zone, current, &self.selection, camera)
+        let mut zone = zone::zone_shown(&self.documents, &self.zone, current, &self.selection, camera)
             .map(|shown| crate::viewport::ZoneShown { brush: self.brush.disc().cloned(), ..shown });
+        if let Some(zone) = &mut zone {
+            zone.overlay.rivers = rivers;
+        }
         let timeline = sequencer::timeline_shown(&self.documents, &mut self.sequencer, current);
         self.screen.follow(&self.documents, current);
         let screen = screen::screen_shown(&self.documents, &self.screen, current);
@@ -2303,6 +2316,12 @@ impl PaneUi for Editor {
                     .id_salt("foliage")
                     .auto_shrink([false, false])
                     .show(ui, |ui| self.foliage_panel(ui));
+            }
+            Pane::Water => {
+                egui::ScrollArea::vertical()
+                    .id_salt("water")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| self.water_panel(ui));
             }
             Pane::Cvars => self.cvars_panel(ui),
             Pane::Device => {

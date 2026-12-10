@@ -316,6 +316,17 @@ pub enum Command {
     /// Adds a weather region to the current zone's plan, a sphere of 4 m about `at`, with a state of its library:
     /// one step of undo. Refused for a name it has, and with no plan.
     AddWeatherRegion { name: String, state: String, at: [f32; 3] },
+    /// Shows the viewport in one of the water's debug views (M6 H7), by its name, or `off`: the renderer's
+    /// `r.debug_view`, as a capture's `--debug-view` sets it. Refused for any other view.
+    WaterView(String),
+    /// Marks the current zone's rivers over the viewport as the editor's last cook read them (M6 H7): their
+    /// stretches, falls and spray and mist sites, or not.
+    ShowRivers(bool),
+    /// Gives the current zone's water body `body` a reflection probe of its own at `at` (M6 H7): the one the cook
+    /// would place over it, moved there with its box, added to the zone's probes and named by the body, as one step,
+    /// then selected, so its handle moves it. Refused for a body that names one, the sea, and a name the zone's
+    /// probes have.
+    PlaceWaterProbe { body: String, at: [f32; 3] },
     /// Shows a cell's plan in the foliage pane (M6 G7), drawn from the set the last cook made of it, by its `[x, z]`
     /// on the zone's grid; or the first cell the cook has.
     FoliageCell(Option<[i32; 2]>),
@@ -622,6 +633,9 @@ impl Command {
             Self::WeatherStand(_) => "WeatherStand",
             Self::WeatherDay(_) => "WeatherDay",
             Self::AddWeatherRegion { .. } => "AddWeatherRegion",
+            Self::WaterView(_) => "WaterView",
+            Self::ShowRivers(_) => "ShowRivers",
+            Self::PlaceWaterProbe { .. } => "PlaceWaterProbe",
             Self::FoliageCell(_) => "FoliageCell",
             Self::FoliageStroke { .. } => "FoliageStroke",
             Self::AddFoliageRule { .. } => "AddFoliageRule",
@@ -835,6 +849,10 @@ const COMMANDS: &[Registered] = registry! {
     "WeatherDay", "WeatherDay(1440.0)", None, "Sets the seconds of world time in the weather pane's day";
     "AddWeatherRegion", r#"AddWeatherRegion(name: "drizzle", state: "rain", at: (0.0, 0.0, 0.0))"#, None,
         "Adds a weather region to the zone's plan";
+    "WaterView", r#"WaterView("water-depth")"#, None, "Shows the viewport in a water view: depth, shore, flow or off";
+    "ShowRivers", "ShowRivers(true)", None, "Marks the zone's rivers as the last cook read them";
+    "PlaceWaterProbe", r#"PlaceWaterProbe(body: "pond", at: (0.0, 2.0, 0.0))"#, None,
+        "Gives a water body a reflection probe of its own, to move";
     "FoliageCell", "FoliageCell(Some((0, 0)))", None, "Shows a cell's cooked plants in the foliage pane";
     "FoliageStroke",
         r#"FoliageStroke(kind: "fern", from: (0.0, 0.0), to: (8.0, 0.0), radius: 3.0, density: 0)"#, None,

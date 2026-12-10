@@ -490,6 +490,9 @@ impl Editor {
                 Err(why) => self.refuse(why),
             },
             Command::AddWeatherRegion { name, state, at } => self.add_weather_region(name, state, *at),
+            Command::WaterView(name) => self.water_view(name),
+            Command::ShowRivers(on) => self.show_rivers(*on),
+            Command::PlaceWaterProbe { body, at } => self.place_water_probe(body, *at),
             Command::FoliageCell(cell) => self.foliage_cell(*cell),
             Command::FoliageStroke { kind, from, to, radius, density } => {
                 let stroke = sapphire_zone::foliage::edit::Stroke {

@@ -21,6 +21,8 @@ struct Seen {
     down: usize,
     lost: u64,
     members_down: usize,
+    /// The nearest anyone came to the frozen pond's middle, in metres across the ground.
+    nearest_pond: f32,
 }
 
 #[test]
@@ -31,7 +33,8 @@ fn the_party_steps_into_the_clearing_and_fights_the_six() {
     let cast: Vec<_> = player.simulation().party().slots().map(|slot| slot.actor).collect();
     assert_eq!(cast.len(), 3, "a party of three");
     let party = Faction::new(1).expect("a side");
-    let mut seen = Seen::default();
+    let mut seen = Seen { nearest_pond: f32::INFINITY, ..Seen::default() };
+    let ([pond_x, pond_z], _) = sapphire_synthetic_zone::nature::POND;
     let mut tick = 0;
     while player.step() {
         tick += 1;
@@ -45,6 +48,10 @@ fn the_party_steps_into_the_clearing_and_fights_the_six() {
             .filter(|actor| actor.fighter.faction() != party && !actor.fighter.is_defeated())
             .count();
         seen.densest = seen.densest.max(standing);
+        for actor in sim.actors() {
+            let (dx, dz) = (actor.position.x - pond_x, actor.position.z - pond_z);
+            seen.nearest_pond = seen.nearest_pond.min((dx * dx + dz * dz).sqrt());
+        }
         let active = sim.party().active().expect("formed");
         let slot = cast.iter().position(|&member| member == active).expect("a member");
         seen.fighting[slot] += u64::from(standing > 0);
@@ -64,4 +71,9 @@ fn the_party_steps_into_the_clearing_and_fights_the_six() {
     assert!(seen.fighting.iter().all(|&ticks| ticks >= 420), "each kind fights the six: {seen:?}");
     assert!(seen.lost > 0, "the six are fought: {seen:?}");
     assert!(sim.party().swaps() >= 4, "{seen:?}");
+    // The fight stays in the clearing, hundreds of metres from the frozen pond, whose ice stands in the zone's
+    // statics since M6 V6b: that moved the replay's tables hash and the zone's digest in every checksum line, and
+    // nobody comes near enough the ice to meet it.
+    let ([_, _], [radius_x, radius_z]) = sapphire_synthetic_zone::nature::POND;
+    assert!(seen.nearest_pond > 10.0 * radius_x.max(radius_z), "nobody nears the pond: {seen:?}");
 }

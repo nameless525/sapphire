@@ -5568,6 +5568,35 @@
                 dev: true,
                 ci_seconds: (lavapipe: 128.2, warp: 103.5),
             ),
+            // Light shafts through the storm deck's gaps (M6 V16): `shafts-golden-hour`'s wide shot and look, the
+            // sun low over the rooftops, under a deck breaking in (`--weather-state clear:storm@0.15`, its rain pinned
+            // off), the sun in one of its gaps. The shafts stream from the gap around the sun, over the maple, and
+            // the deck holds them back elsewhere: in the sun's quarter they add about half what they add with the
+            // mask off under the same deck (mean 3.7 against 6.5 of 255 on Desktop-High, 74% of its pixels lit
+            // against 97%; shafts on less none, so V12's patches cancel). Desktop-High, Desktop-Low and Mobile-High
+            // (whose scene prepass runs on the frames that draw its shafts and writes the depth they read, M6 F3, so
+            // its AO, capsules alone, is the tier's); Mobile-Low draws no shafts.
+            (
+                name: "cloud-shafts-desktop-high",
+                ticks: 90,
+                args: ["--lods", "off", "--look-dev", "wide", "--time-of-day", "18.5", "--tier", "desktop-high", "--ao", "off",
+                       "--shafts-look", "0.35,0.7,1,0.72,0.45", "--capture-frames", "32", "--local-air", "off",
+                       "--weather-state", "clear:storm@0.15", "--precipitation", "off"],
+            ),
+            (
+                name: "cloud-shafts-desktop-low",
+                ticks: 90,
+                args: ["--lods", "off", "--look-dev", "wide", "--time-of-day", "18.5", "--tier", "desktop-low", "--ao", "off",
+                       "--shafts-look", "0.35,0.7,1,0.72,0.45", "--capture-frames", "32", "--local-air", "off",
+                       "--weather-state", "clear:storm@0.15", "--precipitation", "off"],
+            ),
+            (
+                name: "cloud-shafts-mobile-high",
+                ticks: 90,
+                args: ["--lods", "off", "--look-dev", "wide", "--time-of-day", "18.5", "--tier", "mobile-high",
+                       "--shafts-look", "0.35,0.7,1,0.72,0.45", "--capture-frames", "32", "--local-air", "off",
+                       "--weather-state", "clear:storm@0.15", "--precipitation", "off"],
+            ),
             // The water surface (M6 W3b) in the water garden, the first zone with water, so no scene before these
             // draws any. The pond at noon on Desktop-High from its south shore: the bed's band over the shelf, the
             // middle and deep bands as the basin steps down, foam along the shore, the ripples, the sun's sparkles

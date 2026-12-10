@@ -931,6 +931,13 @@ mod tests {
             } else if scene.name.starts_with("upscale-") {
                 // A phone tier's upscaler (M5 L14), on the tier as it ships, or with AO off under a screen effect.
                 assert!(scene.has("--tier") && !scene.has("--probes"), "{}", scene.name);
+            } else if scene.name.starts_with("cloud-shafts-") {
+                // Light shafts through the storm deck's gaps (M6 V16): AO pinned off on the desktops, whose temporal
+                // AA writes the depth the shafts find the sky in, and left to Mobile-High, whose scene prepass runs
+                // on the frames that draw its shafts and writes it there (M6 F3), its AO capsules alone.
+                let mobile_high = pinned("--tier", "mobile-high");
+                assert!(scene.has("--tier") && !scene.has("--probes"), "{}", scene.name);
+                assert!(pinned("--ao", "off") || (mobile_high && !scene.has("--ao")), "{}", scene.name);
             } else if scene.name.starts_with("cutin-") {
                 // A cut-in (M5 L10) on a tier as it ships, AO pinned off where the tier has it, or left to a phone
                 // tier, as the upscaler's are.

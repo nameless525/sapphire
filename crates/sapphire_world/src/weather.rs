@@ -100,6 +100,7 @@ use sapphire_time::Stopwatch;
 use sapphire_tod::DAY_HOURS;
 use sapphire_tod::weather::{WeatherBlend, WeatherDocument, WeatherError, WeatherSchedule, WeatherState};
 use sapphire_zone::CookedWeatherPlan;
+use sapphire_zone::weather::ZoneWeatherPlan;
 
 use crate::tod::{TimeOfDay, VolumeShape};
 
@@ -500,6 +501,20 @@ impl WeatherSetup {
         }
         let plan = WeatherPlan::new(schedule, regions).with_overrides(overrides);
         Ok(Self { document: Arc::new(document), plan })
+    }
+
+    /// Reads a plan written as a document of its own (M6 Y9, `ZoneWeatherPlan::from_ron`), its states' document
+    /// read by `states` from the path the plan gives it, and holds every name it gives to them, as a zone's cook
+    /// and [`Self::read`] do. Parses RON: off the frame's thread.
+    pub fn read_alone(
+        text: &str,
+        states: impl FnOnce(&str) -> Result<String, String>,
+    ) -> Result<Self, WeatherError> {
+        let plan = ZoneWeatherPlan::from_ron(text)
+            .map_err(|error| WeatherError::new("weather plan", error.to_string()))?;
+        let text =
+            states(&plan.states).map_err(|problem| WeatherError::new("weather plan.states", problem))?;
+        Self::read(&sapphire_zone::weather::cook(&plan, text))
     }
 
     /// Whether a state its plan may show wets surfaces (M6 Y2, [`WeatherPlan::may_be_wet`]).

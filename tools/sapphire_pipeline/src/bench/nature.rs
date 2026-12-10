@@ -10,6 +10,8 @@
 //! | `nature.ron` | [`BenchNature`]: the hills, the named areas, the trees, the grass, the walks, the look, the probes and each preset's scale |
 //! | `nature_day.ron` | The zone's day: the district's midday, dusk and night keys |
 //! | `nature.weather.ron` | The weather states its plan and the units' arms name: the shipped presets |
+//! | `day.weather_plan.ron`, `day_sandstorm.weather_plan.ron` | Exit test 15's day (M6 Y9) and its sandstorm arm: plans the sandbox lays over the zone's own (`--weather-plan`), walked by the `day` rail; never cooked |
+//! | `day.weather.ron` | Their states: `nature.weather.ron` with every change a fifth as long, for 600× |
 //! | `surfaces/<name>.ptex.ron` | The grounds' procedural texture specs ([`crate::procedural`]) |
 //!
 //! # The layout

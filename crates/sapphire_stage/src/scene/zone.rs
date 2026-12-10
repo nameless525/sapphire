@@ -1048,7 +1048,14 @@ pub(super) struct ZoneAir {
     pub(super) effects: EffectPipelines,
     /// Whether any kind of its ground takes a print (M6 V7), so the stage declares the footprints' pipeline.
     pub(super) prints: bool,
+    /// The tool's weather plan over any zone's and the stage's own (M6 Y9, [`Scene::set_tool_weather_plan`]), and the
+    /// states and plan it lies over, which a zone's arrival or the stage's own plan replaces beneath it and which come
+    /// back once it goes. Boxed, as only a tool lays one (`a_scene_is_small_enough_to_move_on_the_main_thread`).
+    pub(super) tool_plan: Option<Box<(WeatherSetup, Beneath)>>,
 }
+
+/// The states and plan the tool's plan lies over (M6 Y9): what comes back when it goes.
+pub(super) type Beneath = (Arc<WeatherDocument>, Option<WeatherPlan>);
 
 /// What the stage looked like before a zone's: see [`ZoneAir::own`].
 struct StageLook {
@@ -1062,9 +1069,10 @@ struct StageLook {
 impl ZoneAir {
     /// Whether the weather's accumulated shares lie over the day's keyed weather and the zone's fixed weather
     /// (M6 Y2, m6-plan §3): while a weather plan is live, the zone's own or, with no zone's look on, the
-    /// stage's. A zone that names none resolves as before: its fixed weather and day over the shares.
+    /// stage's, or the tool's over them (M6 Y9). A zone that names none resolves as before: its fixed weather and
+    /// day over the shares.
     pub(super) fn shares_lead(&self, system: &WeatherSystem) -> bool {
-        system.plan().is_some() && !self.plan_given_back
+        system.plan().is_some() && (!self.plan_given_back || self.tool_plan.is_some())
     }
 
     /// Keeps `document` and `plan` as the stage's own weather, which a zone with no plan gives back: once a
@@ -1646,11 +1654,16 @@ impl Scene {
         self.zone_air.plan_given_back = weather_plan.is_none();
         let (zone_day, zone_rigs) = (day.is_some(), rigs.is_some());
         let world = self.ecs.world();
+        // The stage's own weather is what lies beneath the tool's plan, if one is laid (M6 Y9).
+        let (system, tool_plan) = (&self.weather_system, &self.zone_air.tool_plan);
         let own = self.zone_air.own.get_or_insert_with(|| StageLook {
             day: world.resource::<TimeOfDay>().timeline().clone(),
             rigs: world.resource::<LightRigs>().0.clone(),
             wind: self.wind,
-            weather: (Arc::clone(self.weather_system.document()), self.weather_system.plan().cloned()),
+            weather: match tool_plan.as_deref() {
+                Some((_, beneath)) => beneath.clone(),
+                None => (Arc::clone(system.document()), system.plan().cloned()),
+            },
         });
         let (day, rigs, wind) = (
             day.unwrap_or_else(|| own.day.clone()),
@@ -1670,8 +1683,7 @@ impl Scene {
         self.zone_air.rooms = rooms;
         self.zone_air.sounds = sounds;
         self.ambient_life.set_zone(ambience);
-        self.weather_system.set_plan(document, plan);
-        self.flags_unasked = true;
+        self.lay_weather_plan(document, plan);
         self.wind_volumes.set_zone(&wind_volumes);
         self.zone_air.fog_volumes = fog_volumes;
         let mut time_of_day = self.ecs.world_mut().resource_mut::<TimeOfDay>();
@@ -2029,8 +2041,10 @@ impl Scene {
         let stopwatch = sapphire_time::Stopwatch::start();
         // A tool's weather is the frame's whatever a zone says (M5 L4), declared with the scene's if wet.
         let tool_weather = self.weather.is_some();
-        // What a trip keeps of the weather (M6 Y2): an override, and the stage's own plan for a zone naming none.
+        // What a trip keeps of the weather (M6 Y2): an override, the stage's own plan for a zone naming none, and the
+        // tool's plan over any zone's (M6 Y9).
         let (own, system) = (&self.zone_air.own, &self.weather_system);
+        let tool_plan = self.zone_air.tool_plan.as_deref().map(|(tool, _)| tool);
         // The tool's moon (`--moon-phase`, M6 V11) whatever the zone's day keys, as `may_show_optics` counts it.
         let tool_moon = self.moon_phase.is_some_and(|phase| !phase.is_full());
         let carried = |names_a_plan: bool| {
@@ -2042,11 +2056,12 @@ impl Scene {
                     Air::Optics => plan.may_show_halo_or_aurora(document),
                     Air::Covers => plan.may_cover(document),
                 };
-                !names_a_plan
+                let stage_plan = !names_a_plan
                     && match own {
                         Some(own) => own.weather.1.as_ref().is_some_and(|plan| reads(plan, &own.weather.0)),
                         None => system.plan().is_some_and(|plan| reads(plan, system.document())),
-                    }
+                    };
+                stage_plan || tool_plan.is_some_and(|tool| reads(&tool.plan, &tool.document))
             };
             Carried {
                 wet: system.override_wets() || own_plan(Air::Wet),

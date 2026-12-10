@@ -451,6 +451,10 @@
 //! - `--weather-state <state>` or `--weather-state <from>:<to>@<weight>`: show this weather state, or a
 //!   transition `weight` (0 to 1) of the way between two, by name (`sapphire_world::weather`'s shipped ten
 //!   unless a zone's plan names others), in place of the plan's, a story flag's and a cutscene's (M6 W8a).
+//! - `--weather-plan <file>`: lay this weather plan (a `*.weather_plan.ron`, a zone's `weather_plan` as a document of
+//!   its own, its `states` beside it) over the zone's and the stage's own (M6 Y9, `Scene::set_tool_weather_plan`):
+//!   its schedule, regions and story beats choose the weather, and a zone that arrives keeps it. The exit run's day,
+//!   `bench/nature/day.weather_plan.ron`, over the nature zone's plan, which its units and goldens stand on.
 //! - `--strike <seconds>,<bearing>,<metres>`: a lightning strike falling when the world's clock reaches `seconds`
 //!   (M6 W8b, `Scene::strike`), at `bearing` (-1 to 1, a share of the strike's spread either side of where the
 //!   camera looks, +1 to its right) and `metres` from the camera, whatever the weather's rate: its flash, bolt and

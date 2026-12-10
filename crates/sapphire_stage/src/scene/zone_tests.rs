@@ -1978,6 +1978,58 @@ fn a_trip_declares_the_optics_of_the_tools_moon() {
     assert_eq!(built, 0, "the tool's moon's optics built as the zone came");
 }
 
+/// The tool's weather plan over a zone's (M6 Y9, the sandbox's `--weather-plan`): laid before a trip, it holds
+/// across the arrival, whose own plan waits beneath it, and the trip declares what it may show beside the zone's
+/// own (the storm's wet surfaces, rain and sky), so the zone's first frames build none of it; taken off, the zone's
+/// own plan is the weather's again at once.
+#[test]
+#[ignore = "needs a GPU"]
+fn the_tools_weather_plan_holds_over_a_zones_and_gives_it_back() {
+    let settings = small_settings();
+    let looks = [RoomLook {
+        // Always the mist, from the shipped states: nothing falls, wets or storms.
+        weather_plan: Some(CookedWeatherPlan {
+            states: include_str!("../../../../content/weather/presets.weather.ron").to_owned(),
+            seed: 0,
+            schedule: vec![WeatherSlot {
+                from: 0.0,
+                states: vec![WeatherChoice { state: "mist".to_owned(), weight: 1 }],
+            }],
+            regions: Vec::new(),
+            overrides: Vec::new(),
+        }),
+        ..RoomLook::default()
+    }];
+    let mut walk = Walk::dressed_rooms(SMALL, &looks, no_limits());
+    walk.look_from(Vec3::new(16.0, 0.0, 16.0));
+    let shipped = sapphire_world::weather::default_weather();
+    let (storm, mist) = (shipped.state("storm"), shipped.state("mist"));
+    let tool =
+        WeatherSetup { document: Arc::clone(&shipped), plan: WeatherPlan::always(storm.expect("shipped")) };
+    walk.scene.set_tool_weather_plan(Some(tool.clone()));
+    assert_eq!(walk.scene.tool_weather_plan(), Some(&tool));
+    // The storm's rain and deck draw with no zone open too, on frames the app's warm of the scene owns, so the walk
+    // holds both off while the zone comes, as the override's test does: what falls and draws on arrival is the
+    // trip's to declare.
+    walk.scene.set_precipitation(false);
+    walk.scene.set_storm_sky(false);
+    let first_uses = walk.renderer.stats().pipelines.first_use_builds;
+    walk.trip(0, settings);
+    walk.scene.set_precipitation(true);
+    walk.scene.set_storm_sky(true);
+    walk.frame();
+    walk.frame();
+    let system = walk.scene.weather_system();
+    assert_eq!(system.plan(), Some(&tool.plan), "the tool's plan holds over the zone's");
+    assert_eq!(system.stats().state, storm);
+    let built = walk.renderer.stats().pipelines.first_use_builds - first_uses;
+    assert_eq!(built, 0, "the storm's surfaces, rain and sky declared as the zone came");
+    walk.scene.set_tool_weather_plan(None);
+    walk.frame();
+    assert!(walk.scene.tool_weather_plan().is_none());
+    assert_eq!(walk.scene.weather_system().stats().state, mist, "the zone's own plan, back at once");
+}
+
 /// A trip into a zone with no weather of its own declares the wet surfaces (M6 Y2) when the weather it keeps may
 /// wet it: the stage's own plan, which a zone naming none gives back, and a story flag's override, which a trip
 /// keeps; the rain (M6 W6) when it may fall, and the sky's storm variants (M6 Y4) when it may storm. Either way no

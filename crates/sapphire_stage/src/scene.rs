@@ -141,7 +141,7 @@ use sapphire_world::weather::lightning::{
     BOLT_EFFECT, Lightning, LightningStats, LightningView, Strike, Thunder,
 };
 use sapphire_world::weather::{
-    Temperature, WeatherAudio, WeatherClock, WeatherOverride, WeatherPlan, WeatherSystem,
+    Temperature, WeatherAudio, WeatherClock, WeatherOverride, WeatherPlan, WeatherSetup, WeatherSystem,
 };
 
 use crate::LOG_TARGET;
@@ -1429,12 +1429,51 @@ impl Scene {
 
     /// Takes `document`'s weather states and `plan` over them in place of the zone's (M6 W8a): the stage's own
     /// weather. The next frame shows the plan's state at once; a zone that arrives takes its own plan, and one
-    /// with none gives this one back, as it gives back the stage's own day.
+    /// with none gives this one back, as it gives back the stage's own day. Under the tool's plan
+    /// ([`Self::set_tool_weather_plan`]) it waits beneath it.
     pub fn set_weather_plan(&mut self, document: Arc<WeatherDocument>, plan: Option<WeatherPlan>) {
         self.zone_air.keep_weather(&document, plan.as_ref());
+        self.lay_weather_plan(document, plan);
+    }
+
+    /// Lays `setup`'s weather states and plan over any zone's and the stage's own (M6 Y9), or gives back the plan
+    /// beneath it with `None`, either at once, as a zone's arrival lays its own: the tool's, as the sandbox's
+    /// `--weather-plan` lays the exit run's day over the nature zone's plan, which its units and goldens stand on.
+    /// It holds across a zone's arrival, whose plan waits beneath it, and a trip declares what it may show beside
+    /// the coming zone's own. Presentation only, as every plan.
+    pub fn set_tool_weather_plan(&mut self, setup: Option<WeatherSetup>) {
+        let beneath = match self.zone_air.tool_plan.take().map(|tool| *tool) {
+            Some((_, beneath)) => beneath,
+            None => (Arc::clone(self.weather_system.document()), self.weather_system.plan().cloned()),
+        };
+        let (document, plan) = match setup {
+            Some(setup) => {
+                let laid = (Arc::clone(&setup.document), Some(setup.plan.clone()));
+                self.zone_air.tool_plan = Some(Box::new((setup, beneath)));
+                laid
+            }
+            None => beneath,
+        };
         self.weather_system.set_plan(document, plan);
-        // A new plan's beats name their states in its own document: the next frame's flags ask again.
         self.flags_unasked = true;
+    }
+
+    /// The tool's weather plan, if one is laid ([`Self::set_tool_weather_plan`], M6 Y9).
+    pub fn tool_weather_plan(&self) -> Option<&WeatherSetup> {
+        self.zone_air.tool_plan.as_deref().map(|(tool, _)| tool)
+    }
+
+    /// Lays `document`'s states and `plan` as the weather's (a zone's, or the stage's own), or keeps them beneath
+    /// the tool's plan while one is laid (M6 Y9).
+    fn lay_weather_plan(&mut self, document: Arc<WeatherDocument>, plan: Option<WeatherPlan>) {
+        match self.zone_air.tool_plan.as_deref_mut() {
+            Some((_, beneath)) => *beneath = (document, plan),
+            None => {
+                self.weather_system.set_plan(document, plan);
+                // A new plan's beats name their states in its own document: the next frame's flags ask again.
+                self.flags_unasked = true;
+            }
+        }
     }
 
     /// Shows `blend`'s weather states whatever the plan, a story flag or a cutscene says (M6 W8a), or theirs

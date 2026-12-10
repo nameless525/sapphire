@@ -24,6 +24,7 @@ use sapphire_world::ambience::AmbienceArm;
 use sapphire_world::streaming::{StreamBudget, StreamSettings};
 use sapphire_world::tod::CharacterShadeKey;
 use sapphire_world::tod::weather::{WeatherBlend, WeatherDocument};
+use sapphire_world::weather::WeatherSetup;
 use sapphire_world::weather::lightning::Strike;
 
 use crate::screen::{DialoguePreview, ScreenOptions};
@@ -771,6 +772,9 @@ pub(crate) struct Options {
     /// place of the plan's, a story flag's and a cutscene's (M6 W8a): one state, or a transition `weight` of
     /// the way from one to the other.
     pub weather_state: Option<WeatherStateArg>,
+    /// `--weather-plan <file>`: a weather plan written as a document of its own, laid over the zone's and the
+    /// stage's own (M6 Y9, `Scene::set_tool_weather_plan`); its `states` are read from its own directory.
+    pub weather_plan: Option<PathBuf>,
     /// `--strike <seconds>,<bearing>,<metres>`: a lightning strike laid beside the weather's (M6 W8b,
     /// `Scene::strike`), falling when the world's clock reaches `seconds`.
     pub strike: Option<Strike>,
@@ -1406,6 +1410,9 @@ impl Options {
         scene.set_frost(self.weather_dry.then_some(0.0));
         scene.set_sea(self.sea);
         scene.set_moon_phase(self.moon_phase.map(sapphire_render::MoonPhase));
+        if let Some(path) = &self.weather_plan {
+            scene.set_tool_weather_plan(Some(read_weather_plan(path)?));
+        }
         if let Some(state) = &self.weather_state {
             let blend = state.blend(scene.weather_system().document())?;
             scene.set_weather_state(Some(blend)).map_err(|error| format!("--weather-state: {error}"))?;
@@ -2568,6 +2575,7 @@ impl Options {
                 "--weather-state" => {
                     options.weather_state = Some(WeatherStateArg::parse(&value("--weather-state")?)?);
                 }
+                "--weather-plan" => options.weather_plan = Some(PathBuf::from(value("--weather-plan")?)),
                 "--strike" => options.strike = Some(parse_strike(&value("--strike")?)?),
                 "--view" => options.view = Some(parse_view(&value("--view")?)?),
                 "--fov" => {
@@ -4654,6 +4662,20 @@ fn parse_sea(raw: &str) -> Result<f32, String> {
     Ok(share)
 }
 
+/// `--weather-plan`'s plan (M6 Y9): the document at `path` and its states' document, from the plan's directory,
+/// read and held to each other. A file that can't be read, or a plan that isn't valid, says which and why.
+fn read_weather_plan(path: &Path) -> Result<WeatherSetup, String> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|error| format!("--weather-plan {}: {error}", path.display()))?;
+    let beside = path.parent().unwrap_or(Path::new(""));
+    let states = |name: &str| {
+        let states = beside.join(name);
+        std::fs::read_to_string(&states).map_err(|error| format!("{}: {error}", states.display()))
+    };
+    WeatherSetup::read_alone(&text, states)
+        .map_err(|error| format!("--weather-plan {}: {error}", path.display()))
+}
+
 /// `--weather`'s `<wetness>,<puddles>` (M5 L4) or all five accumulated shares, `<wetness>,<puddles>,<snow>,<sand>,<ice>`
 /// (M6 Y8), each a share from 0 to 1, or `dry`.
 fn parse_weather(raw: &str) -> Result<Weather, String> {
@@ -5712,6 +5734,17 @@ mod tests {
         for wrong in ["", "clear:storm", "clear:storm@2", ":storm@0.5", "clear:@0.5", "clear:storm@x"] {
             assert!(parse(&["--weather-state", wrong]).is_err(), "{wrong:?}");
         }
+        // The exit run's day (M6 Y9): the plan and its states beside it read, held to each other; a missing file,
+        // or states that aren't beside it, say so.
+        let bench = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bench/nature");
+        let day = parse(&["--weather-plan", "bench/nature/day.weather_plan.ron"]).unwrap().0.weather_plan;
+        assert_eq!(day, Some(PathBuf::from("bench/nature/day.weather_plan.ron")));
+        for arm in ["day.weather_plan.ron", "day_sandstorm.weather_plan.ron"] {
+            let setup = read_weather_plan(&bench.join(arm)).expect("the day reads");
+            assert_eq!(setup.document.state("aurora").map(|_| setup.plan.regions().len()), Some(1), "{arm}");
+        }
+        assert!(read_weather_plan(&bench.join("no_such.weather_plan.ron")).is_err());
+        assert!(read_weather_plan(&bench.join("nature_day.ron")).is_err(), "a day isn't a plan");
         let strike = parse(&["--strike", "1.37,0.2,400"]).unwrap().0.strike.expect("given");
         assert_eq!(strike, Strike { at: 1.37, bearing: 0.2, distance: 400.0 });
         for wrong in

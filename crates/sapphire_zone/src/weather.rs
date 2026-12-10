@@ -31,12 +31,17 @@
 //! )),
 //! ```
 //!
+//! **A plan alone** (M6 Y9): the same plan may be a document of its own (`*.weather_plan.ron`,
+//! [`ZoneWeatherPlan::from_ron`]), its `states` from its own directory, which a tool lays over a zone's: the
+//! sandbox's `--weather-plan`, as the exit run's day lies over the nature zone's own plan.
+//!
 //! **Presentation only:** the plan cooks into [`ZonePresentation::weather_plan`](crate::ZonePresentation),
 //! which no digest reads, so no replay moves. A zone's fixed `weather` (its wet shares, M5 L4) is still
 //! read as it was.
 
 use bevy_reflect::Reflect;
 use sapphire_core::Name;
+use sapphire_reflect::Versioned;
 use serde::{Deserialize, Serialize};
 
 use crate::cooked::{ArchivedZonePresentation, check_ids};
@@ -52,7 +57,9 @@ pub const MAX_REGIONS: usize = 64;
 /// The most story flags' overrides a zone's plan may hold (M6 Y6).
 pub const MAX_OVERRIDES: usize = 32;
 
-/// A zone's weather plan, as its document writes it (see the [module docs](self)).
+/// A zone's weather plan, as its document writes it (see the [module docs](self)). It is written two ways, in a
+/// zone document and as a document of its own (M6 Y9, [`Self::from_ron`]), so a field changed here bumps both
+/// [`ZoneWeatherPlan`]'s version and the zone's (`Zone::VERSION`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Reflect)]
 #[type_path = "sapphire::zone"]
 #[serde(deny_unknown_fields)]
@@ -261,7 +268,20 @@ impl ArchivedWeatherSlot {
     }
 }
 
+impl Versioned for ZoneWeatherPlan {
+    /// 1: M6 Y9, a plan as a document of its own. A zone's plan is its zone's, by the zone's version.
+    const VERSION: u32 = 1;
+}
+
 impl ZoneWeatherPlan {
+    /// Reads a plan written as a document of its own (M6 Y9) and checks it as a zone's cook would, naming the
+    /// field of what's wrong; whether its states are its document's is the reader's to check, which reads them.
+    pub fn from_ron(text: &str) -> Result<Self, ZoneError> {
+        let plan: Self = sapphire_serialize::from_ron(text).map_err(Box::new)?;
+        check(&plan)?;
+        Ok(plan)
+    }
+
     /// Every state the plan names, the schedule's, the regions' then the overrides', each once in the order
     /// first named: what a cook holds to the states' document.
     pub fn names(&self) -> Vec<&str> {
@@ -443,6 +463,28 @@ mod tests {
         plan(&format!(
             r#", regions: [(name: "summit", position: (0.0, 80.0, 0.0), shape: Sphere(radius: 40.0), state: "snow"{more})]"#
         ))
+    }
+
+    /// A plan written as a document of its own (M6 Y9) reads as a zone's would; a field out of range is refused by
+    /// its path under `weather_plan`, and a version the reader doesn't know is refused.
+    #[test]
+    fn a_plan_alone_reads_and_refuses_as_a_zones_does() {
+        use sapphire_reflect::Versioned as _;
+
+        use crate::weather::ZoneWeatherPlan;
+        let alone = |version: u32, plan: &str| {
+            ZoneWeatherPlan::from_ron(&format!(
+                r#"(type: "sapphire::zone::ZoneWeatherPlan", version: {version}, data: ({plan}))"#
+            ))
+        };
+        let read = alone(ZoneWeatherPlan::VERSION, &plan("")).expect("a good plan");
+        assert_eq!(read.names(), ["clear", "rain", "mist"]);
+        let late = plan("").replace("from: 20.0", "from: 25.0");
+        match alone(1, &late) {
+            Err(ZoneError::Invalid { field, .. }) => assert_eq!(field, "weather_plan.schedule[1].from"),
+            other => panic!("an hour past the day: {other:?}"),
+        }
+        assert!(alone(2, &plan("")).is_err(), "a version it doesn't know");
     }
 
     /// A plan's shares lie over the zone's fixed weather (M6 Y2): the cook warns of a zone that sets both.

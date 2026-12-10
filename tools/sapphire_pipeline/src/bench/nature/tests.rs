@@ -573,6 +573,101 @@ fn the_cave_holds_its_dark_and_its_torches() {
     );
 }
 
+/// The exit run's day (M6 Y9, exit test 15): the `day` rail walked at 32 m/s from 07:00 at 600× (a game hour
+/// 6 s, `--zone-walk day:32 --time-of-day 7 --day-length 144`) under `day.weather_plan.ron` goes down into the
+/// valley's mist in the clear morning, into the cave's dark under the storm's slot, into the plan's snow region
+/// once the day's clear again, beside the frozen pond's ice and past lit lamps to the lake's fireflies by night;
+/// the sandstorm arm is the day with its blizzard's slot alone changed. Every walk's water and ice rule holds it
+/// too (`the_walks_keep_to_land_and_the_nature_walk_ends_in_the_clearing`).
+#[test]
+fn the_day_walks_the_exit_runs_places_at_their_hours() {
+    const SPEED: f32 = 32.0;
+    const HOUR_SECONDS: f32 = 6.0;
+    let nature = document();
+    let (_, zone) = generated(Preset::Ci);
+    let plan_of =
+        |name: &str| ZoneWeatherPlan::from_ron(&fs::read_to_string(dir().join(name)).unwrap()).unwrap();
+    let (day, sand) = (plan_of("day.weather_plan.ron"), plan_of("day_sandstorm.weather_plan.ron"));
+    assert_eq!((day.states.as_str(), nature.weather_plan.states.as_str()), ("day.weather.ron", WEATHER));
+    assert_eq!(day.seed, nature.weather_plan.seed);
+    let named: Vec<(f32, &str)> =
+        day.schedule.iter().map(|slot| (slot.from, slot.states[0].state.as_str())).collect();
+    assert_eq!(
+        named,
+        [
+            (7.0, "clear"),
+            (8.0, "rain"),
+            (10.0, "storm"),
+            (14.0, "snow"),
+            (15.5, "blizzard"),
+            (17.5, "clear"),
+            (21.5, "aurora")
+        ]
+    );
+    let blizzard = day.schedule.iter().position(|slot| slot.states[0].state == "blizzard").unwrap();
+    let mut arm = sand.clone();
+    assert_eq!(arm.schedule[blizzard].states[0].state, "sandstorm");
+    arm.schedule[blizzard] = day.schedule[blizzard].clone();
+    assert_eq!(arm, day, "the arm differs in the blizzard's slot alone");
+    // The hour the walker reaches each of the rail's points, laid every `WALK_STEP` metres: along the legs in all
+    // three axes, over the ground's climbs, as the stage's walk steps them (`ZoneWalk::advance`).
+    let rail = &zone.splines.iter().find(|spline| spline.name == "day").unwrap().points;
+    let mut walked = 0.0;
+    let hours: Vec<f32> = rail
+        .iter()
+        .enumerate()
+        .map(|(n, point)| {
+            if n > 0 {
+                let leg = [0, 1, 2].map(|axis| point[axis] - rail[n - 1][axis]);
+                walked += leg.iter().map(|d| d * d).sum::<f32>().sqrt();
+            }
+            7.0 + walked / SPEED / HOUR_SECONDS
+        })
+        .collect();
+    let first = |inside: &dyn Fn([f32; 2]) -> bool| {
+        rail.iter()
+            .position(|point| inside([point[0], point[2]]))
+            .map(|n| hours[n])
+            .expect("the day reaches it")
+    };
+    let in_box = |middle: [f32; 3], half: [f32; 3]| {
+        move |at: [f32; 2]| (at[0] - middle[0]).abs() < half[0] && (at[1] - middle[2]).abs() < half[2]
+    };
+    // The valley's mist, from its widest layer's middle third, by 09:00.
+    let mist = nature.fog_volumes.iter().find(|volume| volume.name == "valley_mist").unwrap();
+    let ZoneShape::Ellipsoid { radii, .. } = mist.shape else { panic!("the mist is an ellipsoid") };
+    let misty = first(&in_box(mist.position, radii.map(|radius| radius / 3.0)));
+    assert!(misty < 9.0, "the mist at {misty}");
+    // The cave's dark, as the cave's own walk ends in it, under the storm: in its slot, or within the first hour of
+    // the snow's, while the change to snow (30 s, five game hours at 600×) has barely begun.
+    let dark = zone.fog_volumes.iter().find(|volume| volume.darkness > 0.0).unwrap();
+    let caved = first(&in_box(dark.position, [14.0, 0.0, 8.0]));
+    assert!((10.0..14.0).contains(&caved), "the cave at {caved}");
+    // The snow region, once the schedule is clear again.
+    let [region] = &day.regions[..] else { panic!("one region") };
+    let ZoneShape::Box { half_extents, .. } = region.shape else { panic!("the region is a box") };
+    let snowed = first(&in_box(region.position, half_extents));
+    assert!((18.0..21.0).contains(&snowed), "the snow region at {snowed}");
+    // Beside the ice, within a metre and a half of it.
+    let pond = simulation::water().into_iter().find(|body| body.surface == WaterSurface::Frozen).unwrap();
+    let iced = first(&|at| land::body_reach(at, &pond) < 1.5);
+    assert!(snowed < iced, "beside the ice at {iced}");
+    // Past a lit lamp, within its spot's reach under it, after the aurora's slot begins, and on to the lake's
+    // fireflies (their volume's ellipsoid, without the ambience's own reach), arriving before the next morning.
+    let lamped = first(&|at| {
+        zone.lights
+            .iter()
+            .any(|light| light.at_night && distance(at, [light.position[0], light.position[2]]) < 6.0)
+    });
+    assert!(lamped > 21.0, "the lamps at {lamped}");
+    let ([x, z], [across, along]) = simulation::LAKE;
+    let end = *rail.last().unwrap();
+    let (dx, dz) = ((end[0] - x) / (across + SHORE), (end[2] - z) / (along + SHORE));
+    assert!(dx * dx + dz * dz < 0.9, "the day ends among the fireflies");
+    let ended = *hours.last().unwrap();
+    assert!(ended > lamped && ended < 7.0 + 24.0, "the walk ends at {ended}, before the next morning");
+}
+
 /// M6 W13c: the zone names a kind of ground for every layer of its terrain, among its kinds, and each layer is
 /// the ground somewhere in its tiles, so a foot hears each kind on its own ground (`sapphire_cues`' step cue:
 /// stone and grass by name, sand and snow its default); its terrain's field has the pit's cut, and only it.

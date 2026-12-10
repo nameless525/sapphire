@@ -1241,3 +1241,145 @@ fn a_plan_with_only_a_hail_beat_declares_the_deck() {
     let system = WeatherSystem::new(Arc::clone(&document), Some(hailing));
     assert!(system.may_storm(), "and the stage declares it");
 }
+
+/// The exit run's day (M6 Y9, exit test 15): `bench/nature/day.weather_plan.ron` and its sandstorm arm over
+/// `day.weather.ron`, played frame by frame at 60 frames a second from 07:00 for a day and an hour at 600× (a day
+/// 144 s of world time), its probe walking the nature zone's `day` rail at 32 m/s and holding at its end, as
+/// `--zone-walk day:32 --time-of-day 7 --day-length 144` does. Its walker is a model of that walk: 2 m over the
+/// ground's plane, on the rail's points as `nature.ron` writes them (x and z), so its hours run slightly ahead of
+/// the sandbox's, whose walker climbs the ground's rises and whose camera stands behind it; the weather system
+/// alone on the walk's clock and path, not the sandbox's frames, which the walk's captures read. The day's states are the bench's (so the presets')
+/// to the last number, with only their changes a fifth as long; the shares stay within 1e-4 of the CPU reference
+/// at every frame, so at every checkpoint; each of the schedule's states takes over in its turn (the next morning's
+/// clear last), the snow region in its place; the storm's lightning is live while the walk is in the cave, and its
+/// first strike falls by 14:30, as the stage's lightning reads it about the walker. Prints each change of the
+/// dominant state, the region's entry and the first strike: the exit run's checkpoints' hours.
+#[test]
+#[allow(
+    clippy::print_stdout,
+    reason = "the turns, the region's entry and the first strike are what the exit run reads"
+)]
+fn the_exit_runs_day_follows_the_reference_and_takes_each_state_in_turn() {
+    #[derive(serde::Deserialize)]
+    struct Part {
+        data: Walks,
+    }
+    #[derive(serde::Deserialize)]
+    struct Walks {
+        walks: Vec<Rail>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Rail {
+        name: String,
+        points: Vec<[f32; 2]>,
+    }
+    const DAY_SECONDS: f64 = 144.0;
+    const FRAME: f64 = 1.0 / 60.0;
+    const SPEED: f32 = 32.0;
+    let states = include_str!("../../../../bench/nature/day.weather.ron");
+    let (day, bench) = (
+        WeatherDocument::from_ron(states).expect("the day's states read"),
+        WeatherDocument::from_ron(include_str!("../../../../bench/nature/nature.weather.ron")).expect("read"),
+    );
+    assert_eq!(day.states(), bench.states(), "the day's states are the bench's");
+    let (fast, slow) = (day.transitions(), bench.transitions());
+    assert_eq!(fast.seconds * 5.0, slow.seconds);
+    assert_eq!(fast.pairs.len(), slow.pairs.len());
+    for (fast, slow) in fast.pairs.iter().zip(&slow.pairs) {
+        assert_eq!((&fast.from, &fast.to, fast.seconds * 5.0), (&slow.from, &slow.to, slow.seconds));
+    }
+    let part: Part = sapphire_serialize::ron::from_str(include_str!("../../../../bench/nature/nature.ron"))
+        .expect("the zone reads");
+    let rail = part.data.walks.into_iter().find(|rail| rail.name == "day").expect("the day's rail").points;
+    // Where the walker is after `seconds`, on the ground's plane: along the rail at the walk's speed, then its end.
+    let walker = |seconds: f64| {
+        let mut left = seconds as f32 * SPEED;
+        for leg in rail.windows(2) {
+            let length = ((leg[1][0] - leg[0][0]).powi(2) + (leg[1][1] - leg[0][1]).powi(2)).sqrt();
+            if left <= length {
+                let t = left / length;
+                let [x, z] =
+                    [leg[0][0] + (leg[1][0] - leg[0][0]) * t, leg[0][1] + (leg[1][1] - leg[0][1]) * t];
+                return Vec3::new(x, 2.0, z);
+            }
+            left -= length;
+        }
+        let end = rail[rail.len() - 1];
+        Vec3::new(end[0], 2.0, end[1])
+    };
+    for (plan, arm) in [
+        (include_str!("../../../../bench/nature/day.weather_plan.ron"), "blizzard"),
+        (include_str!("../../../../bench/nature/day_sandstorm.weather_plan.ron"), "sandstorm"),
+    ] {
+        let setup = WeatherSetup::read_alone(plan, |name| {
+            assert_eq!(name, "day.weather.ron");
+            Ok(states.to_owned())
+        })
+        .expect("the day's plan reads");
+        let document = Arc::clone(&setup.document);
+        let mut played = WeatherSystem::new(Arc::clone(&document), Some(setup.plan.clone()));
+        let mut lightning = lightning::Lightning::default();
+        // The world's clock from 0, as the packet's, at 07:00 of day 0, 42 s into the day.
+        let start = 7.0 / 24.0 * DAY_SECONDS;
+        let frames = ((DAY_SECONDS + DAY_SECONDS / 24.0) / FRAME) as u64;
+        let mut reference = None::<Reference>;
+        let (mut worst, mut before) = (0.0f64, None);
+        let mut turns: Vec<(String, f32)> = Vec::new();
+        let (mut region_at, mut struck_in_cave, mut first_strike) = (None, false, None);
+        println!("the day with a {arm}:");
+        for frame in 0..=frames {
+            let seconds = frame as f64 * FRAME;
+            let day = clock(start + seconds, DAY_SECONDS);
+            played.resolve(WeatherClock { seconds, ..day }, walker(seconds), None);
+            // Its strikes, as the stage's lightning reads them, about the walker looking along the rail.
+            let view = lightning::LightningView {
+                seconds,
+                per_minute: played.frame().lightning,
+                seed: u64::from(setup.plan.schedule().seed()),
+                camera: walker(seconds),
+                looking: walker(seconds + 1.0) - walker(seconds),
+            };
+            lightning.update(view, None);
+            if first_strike.is_none() && lightning.stats().strikes > 0 {
+                println!("{:6.2} h (tick {frame}): the first strike", 7.0 + seconds / 6.0);
+                first_strike = Some(frame);
+            }
+            let reference = reference.get_or_insert_with(|| Reference { shares: shares_of(played.shares()) });
+            if frame > 0 {
+                reference.advance(before.and_then(|state| document.states().get(state)), FRAME);
+            }
+            for (got, want) in shares_of(played.shares()).into_iter().zip(reference.shares) {
+                worst = worst.max((got - want).abs());
+            }
+            before = played.blend().and_then(|blend| blend.dominant());
+            let name = before.map_or("none", |state| document.states()[state].name.as_str());
+            let hours = 7.0 + (seconds / 6.0) as f32;
+            if turns.last().is_none_or(|(last, _)| last != name) {
+                println!("{hours:6.2} h (tick {frame}): {name}, shares {:?}", played.shares());
+                turns.push((name.to_owned(), hours));
+            }
+            if region_at.is_none() && played.stats().region.is_some() {
+                println!("{hours:6.2} h (tick {frame}): the snow region entered");
+                region_at = Some(hours);
+            }
+            // In the cave's dark, which the rail enters at about 13:20 and leaves by 13:35.
+            if (13.35..13.55).contains(&hours) {
+                struck_in_cave |= played.frame().lightning > 0.0;
+            }
+        }
+        let names: Vec<&str> = turns.iter().map(|(name, _)| name.as_str()).collect();
+        let want = ["clear", "rain", "storm", "snow", arm, "clear", "snow", "aurora", "clear"];
+        assert_eq!(names, want, "{turns:?}");
+        let entered = region_at.expect("the walk enters the snow region");
+        assert!((19.0..20.0).contains(&entered), "the snow region at {entered}");
+        assert!(turns[6].1 > entered, "the region's snow takes over once it's entered");
+        assert!(turns[7].1 < 23.0, "the aurora before the night key");
+        assert!(struck_in_cave, "the storm may strike while the walk is in the cave");
+        let first = first_strike.expect("the storm strikes") as f64 * FRAME / 6.0 + 7.0;
+        assert!(
+            (10.0..14.5).contains(&first),
+            "the first strike at {first}, in the storm or as it turns to snow"
+        );
+        assert!(worst < 1e-4, "the shares strayed {worst} from the reference");
+    }
+}

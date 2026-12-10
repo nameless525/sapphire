@@ -4434,6 +4434,7 @@ dependencies = [
  "sapphire_math",
  "sapphire_moves",
  "sapphire_physics",
+ "sapphire_pipeline",
  "sapphire_reflect",
  "sapphire_render",
  "sapphire_script",

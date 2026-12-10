@@ -38,6 +38,8 @@ thiserror.workspace = true
 sapphire_look.workspace = true
 # A zone's cooked surfaces, archived as a cook writes them, for the footstep test (M6 A6).
 rkyv.workspace = true
+# The cook that turns a game's effects library into its pack, for the walk of "How to add an effect" (M6 N11).
+sapphire_pipeline.workspace = true
 # The scenarios the replay runner plays, scripted ones among them, and the zones code builds, so the loudness test
 # plays every committed replay, the benchmark district's fight among them, as `cargo xtask replay` does (M6 U16).
 sapphire_script.workspace = true

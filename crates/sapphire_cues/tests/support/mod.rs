@@ -96,7 +96,13 @@ impl Fight {
 
     /// `tests/replays/<name>.sreplay`, under `table` with the shipped cue documents.
     pub fn with_table(name: &str, table: &sapphire_cues::CueTable) -> Self {
-        let (effects, presets) = (VfxLibrary::default_effects(), ScreenLibrary::default_effects());
+        Self::with_library(name, table, VfxLibrary::default_effects())
+    }
+
+    /// `tests/replays/<name>.sreplay`, under `table` firing `effects` (a game's library, M6 N11), with the shipped
+    /// cue documents.
+    pub fn with_library(name: &str, table: &sapphire_cues::CueTable, effects: VfxLibrary) -> Self {
+        let presets = ScreenLibrary::default_effects();
         let tuning = CameraTuning::default_tuning();
         let cues = CueDispatcher::new(table, &effects, &presets, &tuning).expect("resolves");
         let mut audio = AudioSystem::new(MockBackend::new());

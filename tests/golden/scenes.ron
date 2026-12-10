@@ -6703,6 +6703,46 @@
                        "--tier", "desktop-high", "--capture-frames", "32", "--ao", "off", "--no-probe-grid",
                        "--no-reflection-probes", "--no-fog-volumes", "--footprints", "off"],
             ),
+            // Froxel fog's shafts (M6 V14a): `lookdev-town-golden`'s wide shot (and `shafts-golden-hour`'s, L13's screen-
+            // space shafts, which this scene leaves off), the low sun over the rooftops on the left, the air lit in
+            // froxels with half its in-scatter carried by the sun (`--froxels on --froxel-sun-share 0.5`: no shipped
+            // zone opts in, and the look-dev town is no zone): the roofs, eaves and the tree within the cascades and
+            // 120 m cast their shadows through the haze between the eye and the sun, which darkens in them. A fixed
+            // camera (no walk). Metal only.
+            (
+                name: "froxel-shafts-golden-hour",
+                ticks: 90,
+                args: ["--lods", "off", "--look-dev", "wide", "--time-of-day", "18.5", "--tier", "desktop-high", "--ao", "off",
+                       "--capture-frames", "32", "--local-air", "off", "--froxels", "on", "--froxel-sun-share", "0.5"],
+            ),
+            (
+                name: "froxel-shafts-golden-hour-desktop-low",
+                ticks: 90,
+                args: ["--lods", "off", "--look-dev", "wide", "--time-of-day", "18.5", "--tier", "desktop-low", "--ao", "off",
+                       "--capture-frames", "32", "--local-air", "off", "--froxels", "on", "--froxel-sun-share", "0.5"],
+            ),
+            // The lamp-lit night: `night-lamps-desktop-high`'s view and pins (no shedding, no weather on
+            // foliage, so a `dev` build's) with the air lit in froxels. A lamp whose V10 beam draws keeps it,
+            // and the grid leaves its air alone (one glow a lamp, the beam's); every third lamp has no beam,
+            // and its light hangs in the rain's fog about it as the grid's halo. Metal only.
+            (
+                name: "froxel-night-lamps",
+                ticks: 90,
+                args: ["--zone", "nature", "--zone-walk", "walk", "--time-of-day", "22", "--tier", "desktop-high",
+                       "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes",
+                       "--precipitation-kinds", "rain-snow", "--froxels", "on", "--shedding", "off",
+                       "--foliage-weather", "off"],
+                dev: true,
+            ),
+            (
+                name: "froxel-night-lamps-desktop-low",
+                ticks: 90,
+                args: ["--zone", "nature", "--zone-walk", "walk", "--time-of-day", "22", "--tier", "desktop-low",
+                       "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes",
+                       "--precipitation-kinds", "rain-snow", "--froxels", "on", "--shedding", "off",
+                       "--foliage-weather", "off"],
+                dev: true,
+            ),
         ],
     ),
 )

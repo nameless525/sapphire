@@ -8,8 +8,9 @@
 //! `cargo test -p sapphire_render --test gpu shafts:: -- --ignored --test-threads=1 --nocapture`.
 //!
 //! The scenes are `vfx`'s: linear values as they are, the camera at the origin looking down -Z over 90° of the
-//! frame's height, a dark sky. 4× MSAA with Mobile-High's GTAO, whose prepass depth the shafts read without
-//! temporal AA, so a single frame shows them completely; and the desktops' temporal AA where a test says.
+//! frame's height, a dark sky. 4× MSAA with Mobile-High's ambient occlusion, capsules alone since M6 F3, so the
+//! shafts are the scene prepass's one reader and run it on their frames, and a single frame shows them completely;
+//! and the desktops' temporal AA where a test says.
 
 use glam::{Mat4, Quat, Vec3};
 use sapphire_render::quality::{TierId, TierTable};
@@ -23,7 +24,7 @@ const SKY: f32 = 0.04;
 /// Soft and long, so the open sky's ramp is gentle at this size.
 const SHAFTS: LightShafts = LightShafts { strength: 0.3, tint: Vec3::new(1.0, 0.8, 0.6), length: 1.0 };
 
-/// 4× MSAA, five bloom levels and Mobile-High's GTAO, with shafts or not.
+/// 4× MSAA, five bloom levels and Mobile-High's ambient occlusion (capsules alone), with shafts or not.
 fn settings(shafts: bool) -> RenderSettings {
     let mobile_high = TierTable::shipped().get(TierId::MobileHigh).render_settings();
     RenderSettings {
@@ -115,7 +116,7 @@ fn pixel_of(toward: Vec3) -> (u32, u32) {
 #[ignore = "needs a GPU"]
 fn off_draws_nothing_and_their_pipelines_build_with_the_renderer() {
     let toward = sun(0.0, 20.0);
-    for (path, temporal) in [("MSAA with GTAO", false), ("temporal AA", true)] {
+    for (path, temporal) in [("MSAA, the prepass theirs alone", false), ("temporal AA", true)] {
         let with = |shafts| RenderSettings {
             temporal,
             msaa: if temporal { Msaa::Off } else { Msaa::X4 },

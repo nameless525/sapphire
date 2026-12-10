@@ -25,7 +25,7 @@ use sapphire_assets::material::{
 };
 use sapphire_render::quality::{TierId, TierTable};
 use sapphire_render::{
-    DebugView, DrawRuns, FrameCounts, InsetView, PassCounts, RenderStats, UiDrawList, UiQuad,
+    DebugView, DrawRuns, FrameCounts, InsetView, LightShafts, PassCounts, RenderStats, UiDrawList, UiQuad,
 };
 
 use sapphire_assets::material::FoliageMaterial;
@@ -229,6 +229,8 @@ pub(super) struct Side {
     reads: [Readback; 6],
     /// Whether the fading listed characters with a twin stand 1 cm off it ([`Self::untie_fading_twins`]).
     untied: bool,
+    /// Whether the key asks for light shafts from a sun low ahead ([`Self::ask_for_shafts`]).
+    shafts: bool,
 }
 
 impl Side {
@@ -256,7 +258,18 @@ impl Side {
             })
             .collect();
         let reads = std::array::from_fn(|_| Readback::new(gpu, SIZE));
-        Self { frames, handles, reads, untied: false }
+        Self { frames, handles, reads, untied: false, shafts: false }
+    }
+
+    /// Puts a sun 20° above the horizon straight ahead and has the key ask for light shafts through bloom,
+    /// so a tier with shafts draws them and its scene prepass runs for them (M6 F3: Mobile-High's shaft
+    /// frames, `render::one_prepass`'s).
+    pub(super) fn ask_for_shafts(mut self) -> Self {
+        self.shafts = true;
+        self.frames.post.bloom =
+            BloomParams { intensity: 0.2, threshold: 8.0, knee: 0.0, ..BloomParams::default() };
+        self.frames.post.shafts = LightShafts { strength: 0.3, tint: Vec3::new(1.0, 0.8, 0.6), length: 1.0 };
+        self
     }
 
     /// Moves each fading listed character that has an unlisted twin 1 cm along z, so the two no
@@ -288,6 +301,10 @@ impl Side {
         packet.sky = frames.sky;
         packet.ambient = frames.ambient;
         packet.post = frames.post;
+        if self.shafts {
+            let pitch = 20f32.to_radians();
+            packet.celestial.sun.direction = -Vec3::new(0.0, pitch.sin(), -pitch.cos());
+        }
         packet.time_seconds = 1000.0;
         packet.lights.push(point_light(Vec3::new(1.0, 1.0, 2.0), Vec3::ONE, 2.0, 5.0));
         // The scattered meshes, then the eyes, the tied object, the covering one and the two cards.

@@ -33,8 +33,8 @@
 //!   C6's second ID) and sampled by the main pass. Its draws are position-only, about one per
 //!   character part.
 //! - **Drawn with the scene prepass (M6 F4):** on a frame whose scene prepass runs for the
-//!   renderer's own readers (temporal AA or GTAO: the desktop tiers and Mobile-High), these draws
-//!   move into the scene prepass instead of a pass of their own: first, in this pass's order,
+//!   renderer's own readers (temporal AA, GTAO or light shafts: the desktop tiers, and Mobile-High's shaft
+//!   frames), these draws move into the scene prepass instead of a pass of their own: first, in this pass's order,
 //!   writing that pass's targets as its other surfaces do, and the IDs and the bits of the depth
 //!   into one more colour ([`SHARED_FORMAT`], hair writing its ID and depth alone,
 //!   [`shared_writes`]). A fullscreen triangle then unpacks that colour into the targets above,

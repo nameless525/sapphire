@@ -4,9 +4,9 @@
 //!
 //! - **The mask** ([`MASK_PASS`], an eighth of post's input): each texel's share of open sky, from the scene
 //!   prepass's depth at sixteen points across its footprint. Only the sky stays at the far plane, so nothing that
-//!   draws depth casts: not a lantern, not a lit wall, not a character's glow. The prepass's depth is there under
-//!   temporal AA (the desktop tiers), and elsewhere only while GTAO runs (Mobile-High): shafts never make the
-//!   prepass run, and a frame without that depth draws none.
+//!   draws depth casts: not a lantern, not a lit wall, not a character's glow. Temporal AA runs the prepass anyway
+//!   (the desktop tiers); on Mobile-High the shafts are its one reader since M6 F3, so it runs on the frames that
+//!   draw them and on no other (a renderer with shafts builds its pipelines).
 //! - **The march** ([`MARCH_PASS`], a quarter): each pixel's share of open sky along its line to the sun, weighted
 //!   from 1 at the pixel to half at the sun and normalised, so a line all open sky takes exactly 1; times a fade to
 //!   nothing at the shafts' length from the sun. One tap a mask texel along the longest line ([`taps`]), each

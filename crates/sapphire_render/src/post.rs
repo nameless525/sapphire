@@ -921,8 +921,8 @@ pub(crate) struct PostInputs {
     /// Effects' bends' offsets (M5 L6, the `vfx` module's `distortion`), which a frame with bends reads the frame
     /// through: `None` without any.
     pub distortion: Option<TextureId>,
-    /// The scene prepass's depth where the frame writes it anyway, which light shafts read the sky from (M5 L13):
-    /// under temporal AA, or while GTAO runs. `None` draws no shafts.
+    /// The scene prepass's depth, which light shafts read the sky from (M5 L13), on a frame that draws them: their
+    /// read makes the prepass run (M6 F3). `None` draws no shafts.
     pub shaft_depth: Option<TextureId>,
 }
 
@@ -1785,11 +1785,12 @@ impl PostProcess {
         self.shaft_frame.map(|(_, source)| source)
     }
 
-    /// Whether the frame just prepared draws light shafts (M5 L13), given whether it writes the scene prepass's
-    /// depth (`depth`): the tier has them, they're built, and `prepare` found the sun and bloom to carry them.
-    pub(crate) fn draws_shafts(&self, depth: bool) -> bool {
+    /// Whether the frame just prepared draws light shafts (M5 L13): the tier has them, they're built, and `prepare`
+    /// found the sun or the moon, and bloom, to carry them. Such a frame runs the scene prepass for their depth (M6
+    /// F3), whose pipelines a renderer with shafts builds.
+    pub(crate) fn draws_shafts(&self) -> bool {
         let built = ShaftPass::ALL.iter().all(|&pass| self.pipelines.get(Slot::Shafts(pass)).is_some());
-        depth && self.shafts.is_some() && self.shaft_frame.is_some() && built
+        self.shafts.is_some() && self.shaft_frame.is_some() && built
     }
 
     /// The frame's authored exposure multiplier (2^EV), which temporal AA weights its resolve by and effects drawn
@@ -1879,8 +1880,8 @@ impl PostProcess {
         let (input_size, output_size) = (graph.size(input), graph.size(output));
         let upscaling = self.upscales(input_size, output_size);
         self.stats.upscale = upscaling;
-        // Light shafts (M5 L13): the frame prepared them and keeps the scene prepass's depth to find the sky in.
-        let shaft = self.shafts.as_ref().zip(shaft_depth).filter(|_| self.draws_shafts(true));
+        // Light shafts (M5 L13): the frame prepared them, and runs the scene prepass for its depth to find the sky in.
+        let shaft = self.shafts.as_ref().zip(shaft_depth).filter(|_| self.draws_shafts());
         self.stats.shafts = shaft.is_some();
         self.stats.moon_shafts = shaft.is_some() && self.shaft_source() == Some(ShaftSource::Moon);
         let Self {

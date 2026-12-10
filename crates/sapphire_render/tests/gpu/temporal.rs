@@ -1295,12 +1295,12 @@ fn mobile_tiers_keep_msaa_in_tile_memory() {
         }
         // The character prepass runs on every tier: the main pass reads it (M1 C5).
         assert!(running.contains(&"character prepass"), "{id}: {running:?}");
-        // The scene prepass runs on a phone only for GTAO's depth and normals (Mobile-High, M1
-        // W5), single-sampled beside the main pass's tile memory. Without a grid, the ambient
-        // pass is GTAO's alone.
-        let gtao = table.get(id).ambient_occlusion.gtao.is_some();
-        assert_eq!(running.contains(&"scene prepass"), gtao, "{id}: {running:?}");
-        assert_eq!(running.contains(&"ambient"), gtao, "{id}: {running:?}");
+        // The scene prepass runs on a phone only for light shafts' depth (Mobile-High's, on their
+        // frames, M6 F3), single-sampled beside the main pass's tile memory, and this frame asks for
+        // none. Without a grid, the ambient pass is GTAO's alone, which no phone has.
+        assert!(table.get(id).ambient_occlusion.gtao.is_none(), "{id}");
+        assert!(!running.contains(&"scene prepass"), "{id}: {running:?}");
+        assert!(!running.contains(&"ambient"), "{id}: {running:?}");
         assert!(!frames.renderer.stats().temporal.enabled);
     }
 }

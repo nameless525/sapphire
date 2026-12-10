@@ -348,7 +348,11 @@
             ),
             // F3: Mobile-High's ambient occlusion from the characters' capsules alone, on the tour and then the
             // fight, with a third arm that also turns its light shafts off: shafts read the scene prepass, which
-            // capsules alone might otherwise let go, so the third prices keeping it alive for them.
+            // capsules alone might otherwise let go, so the third prices keeping it alive for them. Since F3 (built and
+            // held for this reading) `capsule` is Mobile-High's own and `full` asks for the GTAO it drew before
+            // (`--ao full` on a phone: `GtaoSettings::MOBILE`, one slice of four steps out to 0.75 m), and the
+            // prepass runs on the frames that draw shafts alone. No shipped day's key asks for shafts, so on these
+            // walks `capsule` and `capsule-no-shafts` draw the same: `mh-ao-day`, at the end, prices them.
             (
                 name: "mh-ao",
                 about: "the tour on Mobile-High with its ambient occlusion full against capsules alone, and capsules alone without light shafts",
@@ -3079,6 +3083,31 @@
                 variants: [(name: "hud", args: ["--hud", "live"]), (name: "bare", args: [])],
                 rows: ["gpu frame", "gpu main", "gpu ui", "ui quads"],
                 settles: ["W26"],
+            ),
+            // F3's day arm: the tour at midday on Mobile-High by `tour-day-probes`' exact arguments and frames, its three
+            // arms as `mh-ao`'s, each with the golden-hour look's shafts laid over the day (`--shafts-look`, as
+            // `shafts-golden-hour` takes them), since no shipped day's key asks for any. `capsule` against
+            // `capsule-no-shafts` prices the shafts with the scene prepass they keep alive (m6-plan §7 item 17: if F3's
+            // saving beats it, Mobile-High's shafts go off), `full` against `capsule` F3's saving by day. `Q_COUNTS=1`
+            // walks read the frames that drew shafts from `post draws` (two more a shaft frame) and the prepass's
+            // draws, 0 on a frame without them.
+            (
+                name: "mh-ao-day",
+                about: "the tour at midday on Mobile-High with its ambient occlusion full against capsules alone, and capsules alone without light shafts, the shafts laid over the day",
+                args: [
+                    "--zone", "district", "--zone-walk", "tour", "--time-of-day", "13", "--mount", "zone_proving_hub",
+                    "--ambient", "on", "--no-hot-reload", "--live-link", "off",
+                ],
+                tiers: ["mobile-high"],
+                frames: Count(3800),
+                read: [Cpu, Gpu],
+                variants: [
+                    (name: "full", args: ["--ao", "full", "--shafts-look", "0.35,0.7,1,0.72,0.45"]),
+                    (name: "capsule", args: ["--ao", "capsule", "--shafts-look", "0.35,0.7,1,0.72,0.45"]),
+                    (name: "capsule-no-shafts", args: ["--ao", "capsule", "--shafts", "off"]),
+                ],
+                rows: ["gpu frame", "gpu prepasses", "gpu clustering and ao", "gpu main", "gpu post"],
+                settles: ["F3"],
             ),
         ],
     ),

@@ -920,8 +920,8 @@ mod tests {
                 // tier's ambient occlusion is the picture.
                 assert!(scene.has("--zone") && scene.has("--tier") && !scene.has("--ao"), "{}", scene.name);
             } else if scene.name.starts_with("tier-") || scene.name.starts_with("lod-") {
-                // A tier as it ships (M4 T0), whose GTAO the thermal ladder's rungs shed; its levels of
-                // detail (M5 D4) too.
+                // A tier as it ships (M4 T0), whose GTAO, on the desktops, the thermal ladder's rungs
+                // shed (Mobile-High's capsules alone since M6 F3); its levels of detail (M5 D4) too.
                 assert!(scene.has("--tier") && !scene.has("--ao"), "{}", scene.name);
             } else if scene.name.starts_with("fog-volume-") || scene.name.starts_with("darkness-") {
                 // A zone's fog volumes (M6 V2) and their darkness (M6 V3) walked on a tier as it ships: each tier's

@@ -2003,7 +2003,7 @@ mod tests {
         assert_eq!(recovery.next_attempt - now, at(250));
     }
 
-    /// Mobile-High's settings: capsule AO and GTAO.
+    /// Settings with capsule AO and GTAO (the desktops' search; Mobile-High's capsules alone since M6 F3).
     fn with_gtao() -> RenderSettings {
         let ambient_occlusion =
             AmbientOcclusion { capsules: true, gtao: Some(sapphire_render::GtaoSettings::DESKTOP) };

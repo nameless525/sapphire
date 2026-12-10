@@ -1,7 +1,7 @@
 //! The scene prepass's pipelines are built only where the pass can run: a tier that reads it builds
-//! them with what's drawn, Mobile-Low, which doesn't, builds none, Mobile-High's thermal ladder sheds
-//! it with GTAO, and debug lines, which read it when
-//! they come, build what's drawn so far on their first frame. Run with
+//! them with what's drawn, Mobile-Low, which doesn't, builds none, Mobile-High runs it on its light
+//! shafts' frames alone (M6 F3) and its thermal ladder sheds it with them, and debug lines, which read
+//! it when they come, build what's drawn so far on their first frame. Run with
 //! `cargo test -p sapphire_render --test gpu scene_prepass:: -- --ignored --test-threads=1`.
 
 use std::f32::consts::{PI, TAU};
@@ -17,8 +17,8 @@ use sapphire_render::debug_view::DebugView;
 use sapphire_render::graph::{FrameGraph, GraphExecutor};
 use sapphire_render::quality::{LadderState, OptionalPass, OptionalPasses, Rung, TierId, TierTable};
 use sapphire_render::{
-    CameraData, DirectionalLight, FramePacketRing, InstanceId, MeshInstance, PipelineInventory,
-    RenderSettings, Renderer, SCENE_PREPASS, ViewData,
+    BloomParams, CameraData, DirectionalLight, FramePacketRing, InstanceId, LightShafts, MeshInstance,
+    PipelineInventory, RenderSettings, Renderer, SCENE_PREPASS, ViewData,
 };
 use sapphire_rhi::{GpuContext, GpuContextDesc, GpuInstance, GpuInstanceDesc, wgpu};
 
@@ -82,7 +82,13 @@ struct Frames {
     target: wgpu::Texture,
     added: Vec<MeshInstance>,
     next_id: u64,
+    /// The key's light shafts (M5 L13), from a sun low ahead of the camera, or none ([`Self::render`]'s
+    /// frames: no sun in the sky, no shafts asked).
+    shafts: Option<LightShafts>,
 }
+
+/// Light shafts a key asks for, soft and long.
+const SHAFTS: LightShafts = LightShafts { strength: 0.3, tint: Vec3::new(1.0, 0.8, 0.6), length: 1.0 };
 
 impl Frames {
     fn new(settings: RenderSettings) -> Self {
@@ -101,7 +107,8 @@ impl Frames {
         });
         let mut graph = GraphExecutor::new();
         graph.set_report(true);
-        Self { gpu, renderer, graph, packets: FramePacketRing::new(), target, added: Vec::new(), next_id: 0 }
+        let packets = FramePacketRing::new();
+        Self { gpu, renderer, graph, packets, target, added: Vec::new(), next_id: 0, shafts: None }
     }
 
     /// Everything the scene prepass has a pipeline of its own for, but foliage (`cutouts.rs` has that),
@@ -132,6 +139,14 @@ impl Frames {
         packet.instances.changed.append(&mut self.added);
         packet.debug.lines.extend_from_slice(lines);
         packet.debug.stats.lines = lines.len() as u32;
+        if let Some(shafts) = self.shafts {
+            // The sun 20° above the horizon straight ahead, bloom to carry the shafts, and the key's.
+            let pitch = 20f32.to_radians();
+            packet.celestial.sun.direction = -Vec3::new(0.0, pitch.sin(), -pitch.cos());
+            packet.post.bloom =
+                BloomParams { intensity: 0.2, threshold: 8.0, knee: 0.0, ..BloomParams::default() };
+            packet.post.shafts = shafts;
+        }
         let scope = self.gpu.device().push_error_scope(wgpu::ErrorFilter::Validation);
         self.renderer.prepare(&self.gpu, self.packets.current());
         let view = self.target.create_view(&Default::default());
@@ -239,7 +254,7 @@ fn mobile_low_builds_none_of_a_pass_it_never_runs() {
 }
 
 /// Every other tier reads the pass, and has all it draws through from the first frame: nothing to build
-/// by keeping it.
+/// by keeping it. The desktops' temporal AA runs it every frame; Mobile-High's light shafts on theirs alone.
 #[test]
 #[ignore = "needs a GPU"]
 fn every_tier_that_reads_the_pass_builds_it() {
@@ -247,65 +262,86 @@ fn every_tier_that_reads_the_pass_builds_it() {
         let mut frames = Frames::new(tier(id));
         frames.add_every_kind();
         frames.render(&[]);
-        assert!(frames.prepass_ran(), "{id}");
+        assert_eq!(frames.prepass_ran(), id != TierId::MobileHigh, "{id}");
         let built = frames.pipelines();
         frames.renderer.keep_scene_prepass();
+        assert_eq!(frames.pipelines(), built, "{id}");
+        frames.shafts = Some(SHAFTS);
+        frames.render(&[]);
+        assert!(frames.prepass_ran() && frames.renderer.stats().post.shafts, "{id}");
         assert_eq!(frames.pipelines(), built, "{id}");
     }
 }
 
-/// Mobile-High reads the scene prepass for GTAO alone, so the thermal ladder's rung that sheds GTAO
-/// sheds the prepass with it (M4 T7): the graph records neither, the frame draws what a Mobile-High
-/// without GTAO draws, byte for byte, and both come back when the rung is climbed.
+/// Mobile-High's ambient occlusion is capsules alone (M6 F3), so its light shafts are the scene prepass's one
+/// reader: a frame that draws them runs it, and any other culls it, drawing what a Mobile-High without shafts
+/// (m6-plan §7 item 17's other answer) draws, byte for byte; the thermal ladder's first rung, which sheds the
+/// shafts, sheds the prepass with them, and both come back when the rung is climbed. None of it builds anything.
 #[test]
 #[ignore = "needs a GPU"]
-fn mobile_high_sheds_the_scene_prepass_with_gtao() {
+fn mobile_high_runs_the_scene_prepass_on_its_shaft_frames_alone() {
     let table = TierTable::shipped();
     let tier = table.get(TierId::MobileHigh);
+    let settings = tier.render_settings();
+    assert!(settings.shafts && settings.ambient_occlusion.gtao.is_none(), "capsules alone, shafts kept");
     let depth = 1 + tier
         .ladder
         .iter()
-        .position(|rung| matches!(rung, Rung::Shed(passes) if passes.contains(&OptionalPass::Gtao)))
-        .expect("Mobile-High's ladder sheds GTAO");
+        .position(|rung| matches!(rung, Rung::Shed(passes) if passes.contains(&OptionalPass::Shafts)))
+        .expect("Mobile-High's ladder sheds its shafts");
     let rung = LadderState::of(&tier.ladder[..depth]);
     assert_eq!(rung.scale, 1.0, "the rung sheds in place, at the tier's scale");
 
-    let mut frames = Frames::new(tier.render_settings());
+    let mut frames = Frames::new(settings);
     frames.add_every_kind();
-    frames.render(&[]);
-    assert!(frames.prepass_ran() && frames.ran(AMBIENT), "GTAO reads it at the top");
+    let mut without = Frames::new(RenderSettings { shafts: false, ..settings });
+    without.add_every_kind();
+    // No shafts asked: no pass, the picture of the tier without them.
+    let plain = frames.render(&[]);
+    assert!(!frames.prepass_ran() && !frames.ran(AMBIENT), "nothing reads the prepass, and no GTAO");
+    assert!(plain == without.render(&[]), "the frame of a Mobile-High without shafts");
+    assert!(!without.prepass_ran());
     let built = frames.pipelines();
+    assert!(without.pipelines() < built, "the twin builds neither the prepass's pipelines nor the shafts'");
 
+    // Shafts asked: the prepass runs for them, and nothing builds.
+    frames.shafts = Some(SHAFTS);
+    let lit = frames.render(&[]);
+    assert!(frames.prepass_ran() && frames.renderer.stats().post.shafts, "their frame runs it");
+    assert!(lit != plain, "and they show");
+    assert_eq!(frames.pipelines(), built, "nothing built on their frame");
+
+    // The key asks none again: culled again.
+    frames.shafts = Some(LightShafts::NONE);
+    frames.render(&[]);
+    assert!(!frames.prepass_ran(), "a key asking none runs no prepass");
+
+    // Shed by the ladder, the shafts asked draw none, and the prepass goes with them.
+    frames.shafts = Some(SHAFTS);
     frames.renderer.set_shed(rung.shed).expect("sheds in place");
     let shed = frames.render(&[]);
     assert!(!frames.prepass_ran(), "rung {depth} ({}) records no scene prepass", rung.shed);
-    assert!(!frames.ran(AMBIENT), "nor GTAO's pass");
+    without.renderer.set_shed(rung.shed).expect("sheds in place");
+    without.shafts = Some(SHAFTS);
+    assert!(shed == without.render(&[]), "the shed frame is a frame without shafts");
     assert_eq!(frames.pipelines(), built, "the shed builds nothing");
-
-    // A Mobile-High that never had GTAO, at the same rung, draws the same frame: nothing else read
-    // what the prepass wrote.
-    let mut settings = tier.render_settings();
-    settings.ambient_occlusion.gtao = None;
-    let mut never = Frames::new(settings);
-    never.renderer.set_shed(rung.shed).expect("sheds in place");
-    never.add_every_kind();
-    never.render(&[]);
-    assert!(!never.prepass_ran());
-    assert!(shed == never.render(&[]), "the shed frame is a frame without GTAO");
 
     frames.renderer.set_shed(LadderState::of(&[]).shed).expect("climbs in place");
     frames.render(&[]);
-    assert!(frames.prepass_ran() && frames.ran(AMBIENT), "both come back at the top");
+    assert!(frames.prepass_ran() && frames.renderer.stats().post.shafts, "both come back at the top");
     assert_eq!(frames.pipelines(), built, "and build nothing coming back");
 }
 
-/// What Mobile-High's renderer holds ([`Frames::held`]) after four frames that share the scene prepass, and again
-/// after a stretch past the pool's eviction: shed to `shed`, or with no view at all if `shed` is `None`.
+/// What Mobile-High's renderer holds ([`Frames::held`]) after four frames that share the scene prepass, its light
+/// shafts' (M6 F3), and again after a stretch past the pool's eviction: shed to `shed`, its shafts still asked, or
+/// with no view at all if `shed` is `None`.
 fn held_across(settings: RenderSettings, shed: Option<OptionalPasses>) -> ((usize, usize), (usize, usize)) {
     let mut frames = Frames::new(settings);
     frames.add_every_kind();
+    frames.shafts = Some(SHAFTS);
     for _ in 0..4 {
         frames.render(&[]);
+        assert!(frames.prepass_ran(), "the shafts run it");
     }
     let sharing = frames.held();
     if let Some(shed) = shed {
@@ -329,9 +365,9 @@ fn mobile_high_and_twin() -> (RenderSettings, RenderSettings) {
 }
 
 /// The unpacking triangle's cached group (M6 F4) lets `character values` go with the pass. While Mobile-High's
-/// frames share the pass the renderer holds a texture and a view more than its twin; once the ladder sheds GTAO
-/// they share nothing, the pool evicts the colour, and it holds what the twin holds. A group kept past the shed
-/// would hold one texture and one view more.
+/// frames share the pass, on its light shafts' frames, the renderer holds a texture and a view more than its twin;
+/// once the ladder sheds the shafts they share nothing, the pool evicts the colour, and it holds what the twin
+/// holds. A group kept past the shed would hold one texture and one view more.
 #[test]
 #[ignore = "needs a GPU"]
 fn a_shed_lets_the_shared_colour_go() {
@@ -340,8 +376,8 @@ fn a_shed_lets_the_shared_colour_go() {
     let depth = 1 + tier
         .ladder
         .iter()
-        .position(|rung| matches!(rung, Rung::Shed(passes) if passes.contains(&OptionalPass::Gtao)))
-        .expect("Mobile-High's ladder sheds GTAO");
+        .position(|rung| matches!(rung, Rung::Shed(passes) if passes.contains(&OptionalPass::Shafts)))
+        .expect("Mobile-High's ladder sheds its shafts");
     let shed = LadderState::of(&tier.ladder[..depth]).shed;
     let (settings, twin) = mobile_high_and_twin();
     let (shared, separate) = (held_across(settings, Some(shed)), held_across(twin, Some(shed)));

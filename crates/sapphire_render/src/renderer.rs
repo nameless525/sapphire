@@ -374,9 +374,9 @@ pub struct RenderSettings {
     /// the phone tiers'. A renderer with [`Self::temporal`] ignores it, as its resolve upsamples.
     pub upscaler: Upscaler,
     /// Light shafts from a low sun (M5 L13, `post`'s `shafts` module): where a day's key asks for them, bloom's
-    /// top up level adds a screen-space march over the sky toward the sun. They read the scene prepass's depth
-    /// and never make it run, so a tier draws them under [`Self::temporal`] or while its GTAO runs: their three
-    /// pipelines build with the renderer where this is on and the frame reads the prepass, and none otherwise.
+    /// top up level adds a screen-space march over the sky toward the sun. They read the scene prepass's depth,
+    /// which runs for them on the frames that draw them where nothing else reads it (Mobile-High since M6 F3):
+    /// their three pipelines, and the prepass's, build with the renderer where this is on, and none otherwise.
     /// Off by default.
     pub shafts: bool,
     /// Eye adaptation (M6 V4, `post`'s `adaptation` module): post measures each frame it reads and steps an offset
@@ -534,7 +534,7 @@ impl RenderSettings {
     /// ([`Self::reads_scene_prepass`]: the desktop tiers and Mobile-High), the listed characters draw once, first in
     /// that pass, rather than again in a character prepass of their own, unless a measurement asks for the two
     /// ([`Self::measure_separate_prepasses`]). Mobile-Low, which draws no scene prepass, keeps its character prepass,
-    /// and so does a frame whose scene prepass nothing reads (Mobile-High's ladder shedding GTAO).
+    /// and so does a frame whose scene prepass nothing reads (Mobile-High's frames without light shafts, M6 F3).
     pub(crate) fn shares_characters(&self) -> bool {
         self.reads_scene_prepass() && !self.measure_separate_prepasses
     }
@@ -550,16 +550,17 @@ impl RenderSettings {
     }
 
     /// Whether the scene prepass writes velocity: temporal AA reads it, and nothing else in the
-    /// frame does, so Mobile-High's GTAO goes without.
+    /// frame does, so Mobile-High's light shafts go without.
     pub(crate) fn writes_velocity(&self) -> bool {
         self.temporal || self.scene_velocity
     }
 
     /// Whether the frame reads the scene prepass, so its pipelines are worth building: temporal AA and
-    /// what draws after its resolve do, and so do GTAO and whatever asked for its velocity. A pass that
+    /// what draws after its resolve do, and so do GTAO, light shafts (M6 F3: on Mobile-High, where nothing else
+    /// does, it runs on the frames that draw them alone) and whatever asked for its velocity. A pass that
     /// comes and goes has it built when it comes ([`Renderer::keep_scene_prepass`]).
     pub(crate) fn reads_scene_prepass(&self) -> bool {
-        self.writes_velocity() || self.ambient_occlusion.gtao.is_some()
+        self.writes_velocity() || self.ambient_occlusion.gtao.is_some() || self.shafts
     }
 
     /// How the environment reads a probe grid (M6 E3): through the cell classes unless the arm asks
@@ -1514,7 +1515,7 @@ impl Renderer {
                             settings.depth_of_field.with_temporal(settings.temporal),
                             settings.distortion.any(),
                             settings.upscaler.without_temporal(settings.temporal),
-                            settings.shafts && settings.reads_scene_prepass(),
+                            settings.shafts,
                             settings.adaptation,
                             settings.post_variants,
                             half.upscaler(),
@@ -4919,9 +4920,8 @@ impl Renderer {
         if self.ambient.fit(size) || prepass_resized || reflections_resized {
             self.rebuild_frame_bind_groups();
         }
-        // Light shafts (M5 L13) follow the depth this frame writes: temporal AA's, or GTAO's as it was just fitted.
-        let shaft_depth = self.temporal.is_some() || self.ambient.gtao_runs();
-        self.stats.post.shafts = self.post.draws_shafts(shaft_depth);
+        // Light shafts (M5 L13) wherever `prepare` found them: they make the scene prepass run (M6 F3).
+        self.stats.post.shafts = self.post.draws_shafts();
         // And from which body (M6 V10).
         self.stats.post.moon_shafts =
             self.stats.post.shafts && self.post.shaft_source() == Some(crate::post::ShaftSource::Moon);
@@ -5164,12 +5164,14 @@ impl Renderer {
         let (scene_uploads, draw_list, records) = scene.split_for_record();
         let (material_uploads, material_records) = materials.split_for_record();
         let (sky_uniforms, sky_buffer, sky_draw, sky_cube) = sky.record(material_records);
-        // Whether GTAO draws, so the scene prepass's depth is written without temporal AA (M5 L13's shafts).
-        let gtao_runs = ambient.gtao_runs();
+        // Whether the scene prepass runs for the renderer's own readers this frame: temporal AA, GTAO, or light
+        // shafts, which on Mobile-High are its one reader and draw on some frames alone (M6 F3).
+        let shafts = post.draws_shafts();
+        let prepass_runs = temporal_targets.is_some() || ambient.gtao_runs() || shafts;
         // Whether the listed characters draw once, first in the scene prepass, into its targets and the
         // character prepass's (M6 F4): on a renderer built for it, on a frame whose scene prepass runs for
-        // the renderer's own readers, temporal AA or GTAO. Any other frame draws the two passes apart.
-        let shared = pipelines.shares_characters() && (temporal_targets.is_some() || gtao_runs);
+        // the renderer's own readers. Any other frame draws the two passes apart.
+        let shared = pipelines.shares_characters() && prepass_runs;
         let ambient = ambient.split_for_record(sky_cube.as_ref().map_or(0..0, |cube| cube.faces()));
         let ambient_upload = ambient.upload;
         let (light_uploads, cluster_pass) = lights.split_for_record();
@@ -6280,9 +6282,9 @@ impl Renderer {
             });
             offsets
         });
-        // Light shafts (M5 L13) read the same depth where the frame writes it anyway: under temporal AA, or while
-        // GTAO runs (Mobile-High). They never make the prepass run.
-        let shaft_depth = (temporal_targets.is_some() || gtao_runs).then_some(targets.depth);
+        // Light shafts (M5 L13) read the scene prepass's depth, so a frame that draws them runs it (M6 F3): on the
+        // desktops temporal AA runs it anyway, and on Mobile-High they are its one reader.
+        let shaft_depth = shafts.then_some(targets.depth);
         // A hold's first frame (M6 F7): post writes the held picture, which the interface's pass puts back.
         let held = hold
             .picture()

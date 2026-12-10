@@ -1378,19 +1378,24 @@ pub enum OcclusionSetting {
     Off,
     /// Capsule AO alone.
     Capsules,
-    /// Capsule AO and GTAO: the tier's GTAO, or the desktop tiers' on a tier without it.
+    /// Capsule AO and GTAO: the tier's GTAO, or on a tier without it its class's ([`GtaoSettings::DESKTOP`] or
+    /// [`GtaoSettings::MOBILE`], what Mobile-High drew before M6 F3).
     Full,
 }
 
 impl OcclusionSetting {
-    /// The ambient occlusion it gives on a tier with `tier`'s.
-    pub fn resolve(self, tier: AmbientOcclusion) -> AmbientOcclusion {
+    /// The ambient occlusion it gives on a tier of `class` with `tier`'s.
+    pub fn resolve(self, tier: AmbientOcclusion, class: FormFactor) -> AmbientOcclusion {
         match self {
             Self::Auto => tier,
             Self::Off => AmbientOcclusion::OFF,
             Self::Capsules => AmbientOcclusion { capsules: true, gtao: None },
             Self::Full => {
-                AmbientOcclusion { capsules: true, gtao: Some(tier.gtao.unwrap_or(GtaoSettings::DESKTOP)) }
+                let own = match class {
+                    FormFactor::Desktop => GtaoSettings::DESKTOP,
+                    FormFactor::Mobile => GtaoSettings::MOBILE,
+                };
+                AmbientOcclusion { capsules: true, gtao: Some(tier.gtao.unwrap_or(own)) }
             }
         }
     }
@@ -1784,10 +1789,11 @@ impl Quality {
 
     /// What a renderer for `tier` is made with, under the player's settings.
     fn settings_for(&self, tier: &QualityTier) -> RenderSettings {
+        let class = tier.id.class();
         let tier = tier.render_settings_on(&self.profile);
         self.settings.shed.shed(RenderSettings {
             shadows: tier.shadows.filter(|_| self.settings.shadows.resolve(true)),
-            ambient_occlusion: self.settings.ambient_occlusion.resolve(tier.ambient_occlusion),
+            ambient_occlusion: self.settings.ambient_occlusion.resolve(tier.ambient_occlusion, class),
             adaptation: tier.adaptation && self.settings.adaptation.resolve(true),
             ..tier
         })
@@ -2319,8 +2325,13 @@ mod tests {
             assert_eq!(settings.screen_reflections, ScreenReflections::Off, "{id}");
             // The edge upscaler and its sharpen (M5 L14): phones only, as no TAA upsamples their frames.
             assert!(settings.upscaler.edge(), "{id}");
-            // Light shafts (M5 L13) where GTAO writes the prepass's depth: Mobile-High, not Mobile-Low.
-            assert_eq!(settings.shafts, insets && settings.reads_scene_prepass(), "{id}");
+            // Light shafts (M5 L13) on Mobile-High, not Mobile-Low, and since M6 F3 the phones' one reader of the
+            // scene prepass: capsule AO alone, no velocity, so the prepass runs on Mobile-High's shaft frames alone.
+            assert_eq!(settings.shafts, insets, "{id}");
+            assert_eq!(settings.reads_scene_prepass(), settings.shafts, "{id}");
+            assert_eq!(settings.ambient_occlusion.gtao, None, "{id}");
+            let unshafted = RenderSettings { shafts: false, ..settings };
+            assert!(!unshafted.reads_scene_prepass(), "{id}: shafts off, as Mobile-Low, nothing reads it");
             // Stateless particles drawn at most (M6 N8b, spec §3.3's proposed row).
             assert_eq!(settings.stateless_particles, if insets { 6_000 } else { 3_000 }, "{id}");
             // Eye adaptation (M6 V4) on Mobile-High; Mobile-Low keeps the authored exposure (m6-plan §3).
@@ -2328,10 +2339,10 @@ mod tests {
             // Footprints' pools (M6 V7).
             assert_eq!(table.get(id).footprints, if insets { 32 } else { 16 }, "{id}");
         }
-        // And on both desktops, whose temporal AA keeps it.
+        // And on both desktops, whose temporal AA runs the prepass every frame, shafts or not.
         for id in [TierId::DesktopHigh, TierId::DesktopLow] {
             let settings = table.get(id).render_settings();
-            assert!(settings.shafts && settings.reads_scene_prepass(), "{id}");
+            assert!(settings.shafts && settings.temporal, "{id}");
         }
         // Grass's interaction buffer (M6 W15b): 256 texels over 32 m on the desktops, 128 on Mobile-High, and
         // none on Mobile-Low, which pushes from its four nearest bodies.
@@ -2390,12 +2401,13 @@ mod tests {
     }
 
     #[test]
-    fn every_tier_has_capsule_ao_and_gtao_runs_on_desktop_and_mobile_high() {
+    fn every_tier_has_capsule_ao_and_gtao_runs_on_the_desktops() {
         let table = TierTable::shipped();
         for id in TierId::ALL {
             let occlusion = table.get(id).render_settings().ambient_occlusion;
             assert!(occlusion.capsules, "{id}");
-            assert_eq!(occlusion.gtao.is_some(), id != TierId::MobileLow, "{id}");
+            // Mobile-High's capsules alone since M6 F3.
+            assert_eq!(occlusion.gtao.is_some(), id.class() == FormFactor::Desktop, "{id}");
         }
         // The desktop tiers search alike, so golden images match on every desktop GPU.
         let desktop = |id| table.get(id).ambient_occlusion.gtao;
@@ -2403,12 +2415,47 @@ mod tests {
         assert_eq!(desktop(TierId::DesktopLow), Some(GtaoSettings::DESKTOP));
         // The player's setting over the tier's.
         let tier = table.get(TierId::MobileLow).ambient_occlusion;
-        assert_eq!(OcclusionSetting::Auto.resolve(tier), tier);
-        assert_eq!(OcclusionSetting::Off.resolve(tier), AmbientOcclusion::OFF);
-        assert_eq!(OcclusionSetting::Capsules.resolve(tier), AmbientOcclusion { capsules: true, gtao: None });
-        assert_eq!(OcclusionSetting::Full.resolve(tier).gtao, Some(GtaoSettings::DESKTOP));
+        let mobile = FormFactor::Mobile;
+        assert_eq!(OcclusionSetting::Auto.resolve(tier, mobile), tier);
+        assert_eq!(OcclusionSetting::Off.resolve(tier, mobile), AmbientOcclusion::OFF);
+        assert_eq!(
+            OcclusionSetting::Capsules.resolve(tier, mobile),
+            AmbientOcclusion { capsules: true, gtao: None }
+        );
+        // `Full` on a tier without GTAO takes its class's: on Mobile-High, what it drew before M6 F3, which the
+        // probes' `full` arm prices.
         let mobile_high = table.get(TierId::MobileHigh).ambient_occlusion;
-        assert_eq!(OcclusionSetting::Full.resolve(mobile_high), mobile_high, "its own GTAO");
+        let full = AmbientOcclusion { capsules: true, gtao: Some(GtaoSettings::MOBILE) };
+        assert_eq!(OcclusionSetting::Full.resolve(mobile_high, mobile), full);
+        assert_eq!(OcclusionSetting::Full.resolve(tier, mobile), full);
+        assert_eq!(GtaoSettings::MOBILE, GtaoSettings { slices: 1, steps: 4, radius: 0.75 });
+        let capsules = AmbientOcclusion { capsules: true, gtao: None };
+        let desktop = OcclusionSetting::Full.resolve(capsules, FormFactor::Desktop);
+        assert_eq!(desktop.gtao, Some(GtaoSettings::DESKTOP));
+        let desktop_low = table.get(TierId::DesktopLow).ambient_occlusion;
+        assert_eq!(
+            OcclusionSetting::Full.resolve(desktop_low, FormFactor::Desktop),
+            desktop_low,
+            "its own GTAO"
+        );
+        // Through a quality's settings, as the sandbox's `--ao full` reaches them.
+        let asked = quality(QualitySettings {
+            tier: Some(TierId::MobileHigh),
+            ambient_occlusion: OcclusionSetting::Full,
+            ..QualitySettings::default()
+        });
+        assert_eq!(asked.render_settings().ambient_occlusion, full);
+        // Mobile-High's first rung still sheds GTAO, so a player's `Full` is the first thing the heat takes, and
+        // on the tier's own capsules the step sheds nothing.
+        let Rung::Shed(first) = &table.get(TierId::MobileHigh).ladder[0] else {
+            panic!("Mobile-High's first rung sheds passes in place");
+        };
+        assert!(first.contains(&OptionalPass::Gtao));
+        let shed =
+            |settings: RenderSettings| first.iter().fold(settings, |settings, pass| pass.shed(settings));
+        assert_eq!(shed(asked.render_settings()).ambient_occlusion, capsules);
+        let shipped = table.get(TierId::MobileHigh).render_settings();
+        assert_eq!(OptionalPass::Gtao.shed(shipped), shipped, "nothing to shed on capsules alone");
     }
 
     #[test]

@@ -51,7 +51,7 @@
 // - `water` (M6 W3b): the water surface's look, built only where a zone has water. The desktops read the
 //   scene prepass's depth for the water's thickness (their temporal AA runs it), the body's reflection probe
 //   through its box, two scrolling ripple layers, sparkles and the bed's colour through the shallows.
-//   Mobile-High reads the bed's cooked depth alone (its prepass runs only with GTAO, which its ladder sheds),
+//   Mobile-High reads the bed's cooked depth alone (its prepass runs only on its shafts' frames, M6 F3),
 //   the probe along the reflected ray without the box, two layers, no sparkles and no bed band; Mobile-Low one
 //   layer and the sky alone. The row's kill line (over 1.0 ms of `gpu main` on Desktop-High, twice the row's 0.5) would drop the sparkles and the
 //   second layer by the same fields. `waves` (M6 H1a): how many of a body's Gerstner waves are summed, four on
@@ -150,8 +150,9 @@
 //   glints are the cover's.
 // - `ambient_occlusion` (M1 W5): capsule AO from the characters' bodies on every tier, a short
 //   loop per pixel; GTAO at half resolution on desktop (two slices of four steps out to 1 m, the
-//   same on both desktop tiers, as with the sky) and Mobile-High (one slice of four steps, out to
-//   0.75 m), none on Mobile-Low, whose budget row has no figure (spec §3.3).
+//   same on both desktop tiers, as with the sky), none on the phones. Mobile-High drew one slice of
+//   four steps out to 0.75 m until M6 F3 took it to capsules alone, so its scene prepass runs only
+//   for its shafts; a player's `Full` on a phone still asks for that (`GtaoSettings::MOBILE`).
 // - `reflections` (M1 W5): the sky cube prefiltered into roughness mips for a probe grid's
 //   environment specular, half the sky cube's size; Mobile-Low has no environment specular, so
 //   none is made there.
@@ -233,9 +234,11 @@
 //   upscales bilinearly in the fused pass; the desktop tiers' TAA upsamples on its own.
 // - `shafts` (M5 L13, `sapphire_render::post`'s `shafts` module): light shafts from a low sun where a day's key
 //   asks, a march over the sky at a quarter of post's input composited through bloom's top up level. They read
-//   the scene prepass's depth and never make it run: the desktops' TAA keeps it; Mobile-High's GTAO writes it,
-//   so shedding GTAO sheds them too. Mobile-Low has neither and draws none. The ladder sheds them first of its
-//   in-place rung, as an accent the look keeps without.
+//   the scene prepass's depth: the desktops' TAA keeps it, and on Mobile-High they are its one reader (M6 F3), so
+//   its prepass runs on the frames that draw them and on no other. Mobile-Low has none. The ladder sheds them
+//   first of its in-place rung, as an accent the look keeps without, and Mobile-High's prepass with them.
+//   The other answer to m6-plan §7 item 17, Mobile-High's prepass never running, is more than its
+//   `shafts: false`: that item names the edits (`moon_shafts`, the rung, the tests and a golden).
 // - `adaptation` (M6 V4, `sapphire_render::post`'s `adaptation` module): eye adaptation, within ±0.75 EV of the
 //   authored exposure, rising at 3 EV a second as the scene brightens and falling at 1 as it darkens (m6-plan §3):
 //   one compute pass of post's, its pipeline built with the renderer. Mobile-Low keeps the authored exposure and
@@ -348,7 +351,7 @@
 // single-sampled depth and velocity. 4× MSAA on top would quadruple the main pass's attachments
 // for edges TAA already resolves. Phones keep 4× MSAA in tile memory instead (transient
 // attachments, cleared and discarded on tile): no history and nothing to smear, and no prepasses
-// but the scene prepass GTAO reads on Mobile-High (M1 W5).
+// but the scene prepass Mobile-High's light shafts read on the frames that draw them (M6 F3).
 //
 // Resolution: TAA also upsamples, so the desktop tiers keep spec §3.1's internal heights:
 // Desktop-High renders at most 1440 rows (1440p native, 4K from 1440), Desktop-Low 1080. Below
@@ -541,7 +544,8 @@
                     light_latch: (frames: 30, steps: 8),
                     clouds: true,
                 ),
-                ambient_occlusion: (capsules: true, gtao: Some((slices: 1, steps: 4, radius: 0.75))),
+                // Capsules alone (M6 F3): GTAO was the scene prepass's one reader every frame.
+                ambient_occlusion: (capsules: true, gtao: None),
                 volumetric_fog: false,
                 screen_space_outlines: false,
                 texture_pool_mib: 600,

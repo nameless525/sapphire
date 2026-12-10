@@ -149,7 +149,7 @@
 //!   occlusion), faded out between three and five radii. No pass: a pixel walks the bodies its
 //!   light cluster's mask holds (M5 L18, `lights::capsule_bins`, which marks a body in every
 //!   cluster within five radii of its axis), in index order, or every body with the bins off.
-//! - **GTAO** ([`GtaoSettings`]), desktop and Mobile-High (`occlusion.wgsl`): half resolution from
+//! - **GTAO** ([`GtaoSettings`]), desktop (`occlusion.wgsl`; Mobile-High's until M6 F3): half resolution from
 //!   the scene prepass's depth and normals, which it makes run. The depth is first reduced to
 //!   view distance and `GTAO_DEPTH_MIPS` − 1 coarser mips (XeGTAO's prefilter), which samples
 //!   read by how far they reach, so a wide search stays in the texture cache (it cost the M5 about
@@ -266,7 +266,8 @@ pub struct AmbientOcclusion {
     /// Capsule AO: every character's body darkens the ambient light of the environment and of
     /// the other characters around it. Every tier.
     pub capsules: bool,
-    /// GTAO at half resolution, on the environment's ambient light: desktop and Mobile-High.
+    /// GTAO at half resolution, on the environment's ambient light: the desktop tiers (and Mobile-High's until M6
+    /// F3, which took it to capsules alone).
     pub gtao: Option<GtaoSettings>,
 }
 
@@ -310,6 +311,11 @@ impl Eq for GtaoSettings {}
 impl GtaoSettings {
     /// The desktop tiers': two slices of four steps, out to 1 m.
     pub const DESKTOP: Self = Self { slices: 2, steps: 4, radius: 1.0 };
+
+    /// The phones': one slice of four steps, out to 0.75 m. Mobile-High drew it until M6 F3; a player's
+    /// [`OcclusionSetting::Full`](crate::quality::OcclusionSetting::Full) on a phone asks for it, so the
+    /// timed probes' `full` arm prices what F3 took away.
+    pub const MOBILE: Self = Self { slices: 1, steps: 4, radius: 0.75 };
 
     /// Checks the counts and the radius, returning the field and what is wrong.
     pub fn validate(&self) -> Result<(), (&'static str, &'static str)> {
@@ -2278,9 +2284,8 @@ impl Ambient {
         }
     }
 
-    /// Whether GTAO draws this frame, and so whether the scene prepass's depth is written on a tier without temporal
-    /// AA: it has its textures, so it is neither shed nor in a scene too small for it. Light shafts (M5 L13) read
-    /// that depth only then, so they never make the prepass run.
+    /// Whether GTAO draws this frame, and so reads the scene prepass, which makes it run: it has its textures, so it
+    /// is neither shed nor in a scene too small for it.
     pub(crate) fn gtao_runs(&self) -> bool {
         self.gtao.as_ref().is_some_and(|gtao| gtao.textures.is_some())
     }

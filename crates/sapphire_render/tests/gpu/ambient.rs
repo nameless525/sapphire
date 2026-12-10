@@ -907,7 +907,7 @@ fn pixel_index(frame: &Frame, point: Vec3) -> usize {
     (y * SIDE + x) as usize
 }
 
-/// Without temporal AA nothing reads the scene prepass's velocity (OPT-021: Mobile-High's GTAO), so
+/// Without temporal AA nothing reads the scene prepass's velocity (OPT-021: Mobile-High's GTAO, until M6 F3), so
 /// the graph holds no such target, and GTAO's frame is the same to the byte as one that keeps it.
 #[test]
 #[ignore = "needs a GPU"]

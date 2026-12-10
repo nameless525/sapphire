@@ -261,18 +261,20 @@
 //!   (M1 C4), which also write the outline mask (`R8Unorm`, 1 where a hull is nearest). The anime
 //!   character family's alpha-tested surfaces and hulls are cut out of it as of the character
 //!   prepass (M1 C7), foliage's cards by foliage's own pipelines (M1 W6). Its pipelines are built
-//!   only where something reads it: temporal AA, GTAO, debug lines when they come, or a pass of
-//!   an app's ([`Renderer::keep_scene_prepass`]).
+//!   only where something reads it: temporal AA, GTAO, light shafts (M6 F3: Mobile-High's one reader,
+//!   so its prepass runs on their frames alone), debug lines when they come, or a pass of an app's
+//!   ([`Renderer::keep_scene_prepass`]).
 //!   Characters move by their skinned positions, static meshes by their instance transform, and
 //!   both by the camera's, never by temporal AA's jitter; a hull moves with its surface's
 //!   vertices, so its depth is the main pass's hull's, and its velocity is its line's, the
-//!   silhouette's motion (M1 P1). TAA (R7), GTAO and screen-space edges read it.
+//!   silhouette's motion (M1 P1). TAA (R7), GTAO, light shafts and screen-space edges read it.
 //! - **One character geometry pass (M6 F4):** on a frame whose scene prepass runs for the renderer's
-//!   own readers (temporal AA or GTAO: the desktop tiers and Mobile-High), the listed characters draw
-//!   once, first in the scene prepass and in the character prepass's order, into its targets and one
-//!   more, an `Rgba16Uint` colour holding the character prepass's IDs and the bits of the characters'
-//!   depth (one target, since a pass binds four at the device floor): drawn before anything else,
-//!   the depth they're tested against is theirs alone. The character prepass is then a triangle that
+//!   own readers (temporal AA, GTAO or light shafts: the desktop tiers, and Mobile-High's shaft
+//!   frames), the listed characters draw once, first in the scene prepass and in the character
+//!   prepass's order, into its targets and one more, an `Rgba16Uint` colour holding the character
+//!   prepass's IDs and the bits of the characters' depth (one target, since a pass binds four at
+//!   the device floor): drawn before anything else, the depth they're tested against is theirs
+//!   alone. The character prepass is then a triangle that
 //!   unpacks that colour into its IDs and depth, so every reader finds the bytes the two passes wrote
 //!   apart, but where a listed character's surface ties exactly in depth: there the character section's order
 //!   decides the scene prepass's targets (against another instance the character, drawn first;

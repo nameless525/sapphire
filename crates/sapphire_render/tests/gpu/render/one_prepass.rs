@@ -3,7 +3,9 @@
 //! targets hold what the two passes apart wrote, byte for byte. Two renderers given the same frames,
 //! one with the shared pass (the default) and one with the two passes before it
 //! (`RenderSettings::measure_separate_prepasses`, the sandbox's `--character-prepass separate`), on every
-//! shipped tier's settings, in `render::runs`'s scene: a listed party of static and skinned characters
+//! shipped tier's settings, on Mobile-High's with a key asking for light shafts (since M6 F3 the scene
+//! prepass's one reader there, so its shared frames ship as shaft frames) and on Mobile-High's with GTAO asked
+//! (`--ao full`, a reader every frame), in `render::runs`'s scene: a listed party of static and skinned characters
 //! with hulls, one in four fading (cut out of both prepasses by the dither), environment instances in
 //! front of some of them (so the characters' depth is theirs alone where an occluder hides them), an
 //! eye under a strand of hair (the IDs' hair rule), transparent surfaces, foliage, every shadow view and
@@ -24,7 +26,8 @@
 //! left 0 (the twin's), and nothing else differs. Every target compares all four bytes of a texel.
 //! Run alone with `cargo test -p sapphire_render --test gpu render::one_prepass:: -- --ignored`.
 
-use sapphire_render::quality::TierTable;
+use sapphire_core::target::FormFactor;
+use sapphire_render::quality::{OcclusionSetting, TierId, TierTable};
 
 use super::runs::{SIZE, Side, scene_meshes};
 use super::*;
@@ -52,22 +55,34 @@ struct Frame {
 fn compare(tied: bool) -> Vec<Frame> {
     let meshes = scene_meshes();
     let mut frames = Vec::new();
-    for tier in TierTable::shipped().tiers() {
+    let table = TierTable::shipped();
+    let mut tiers: Vec<_> =
+        table.tiers().iter().map(|tier| (tier.id.to_string(), tier.render_settings())).collect();
+    let mobile_high = table.get(TierId::MobileHigh).render_settings();
+    let full = OcclusionSetting::Full.resolve(mobile_high.ambient_occlusion, FormFactor::Mobile);
+    tiers.push((
+        "Mobile-High with GTAO".to_owned(),
+        RenderSettings { ambient_occlusion: full, ..mobile_high },
+    ));
+    let mut tiers: Vec<_> = tiers.into_iter().map(|(tier, settings)| (tier, settings, false)).collect();
+    tiers.push(("Mobile-High on a shaft frame".to_owned(), mobile_high, true));
+    for (tier, settings, shafts) in tiers {
         let gpu = gpu();
         let texture = target(&gpu, FORMAT, SIZE);
         let view = texture.create_view(&Default::default());
-        let settings = tier.render_settings();
-        assert!(!settings.measure_separate_prepasses, "{}: no tier measures", tier.id);
+        assert!(!settings.measure_separate_prepasses, "{tier}: no tier measures");
         let separate = RenderSettings { measure_separate_prepasses: true, ..settings };
         let side = |settings| {
             let side = Side::new(&gpu, settings, settings.draw_runs, &meshes);
+            let side = if shafts { side.ask_for_shafts() } else { side };
             if tied { side } else { side.untie_fading_twins() }
         };
         let (mut shared, mut apart) = (side(settings), side(separate));
-        // The tiers whose frames read the scene prepass, all but Mobile-Low.
-        let shares = settings.temporal || settings.ambient_occlusion.gtao.is_some();
+        // The settings whose frames here read the scene prepass: the desktops', Mobile-High's with GTAO and
+        // Mobile-High's on a shaft frame.
+        let shares = settings.temporal || settings.ambient_occlusion.gtao.is_some() || shafts;
         for frame in 0..5 {
-            let id = format!("{} frame {frame}", tier.id);
+            let id = format!("{tier} frame {frame}");
             let (images, stats) = shared.frame(&gpu, (&texture, &view), frame);
             let (old_images, old_stats) = apart.frame(&gpu, (&texture, &view), frame);
             assert_eq!(images.len(), old_images.len(), "{id}");
@@ -87,6 +102,7 @@ fn compare(tied: bool) -> Vec<Frame> {
                 .filter(|&(&new, &old)| new == FADING_CODE && old == 0)
                 .count();
             assert!(images[0].iter().any(|texel| *texel != images[0][0]), "{id} draws");
+            assert_eq!(stats.post.shafts, shafts && settings.shafts, "{id}: the shafts asked draw");
             // The characters' draws are the character prepass's either way; the scene prepass draws
             // them again only apart.
             let (new, old) = (stats.passes, old_stats.passes);

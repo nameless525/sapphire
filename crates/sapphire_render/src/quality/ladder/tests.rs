@@ -61,9 +61,10 @@ fn the_shipped_ladders_spend_what_the_look_can_spare_first() {
     assert_eq!(high.ladder[4..], [Rung::FrameRate(30), Rung::Tier(TierId::DesktopLow)]);
     assert_eq!(tier(TierId::DesktopLow).ladder[..4], desktop);
     assert_eq!(tier(TierId::DesktopLow).ladder[4..], [Rung::FrameRate(30)]);
-    // Phones: the passes first, then 0.85 and 0.75, then coarser levels. Mobile-Low has no GTAO,
-    // already runs at 30 and is the floor, and its dynamic resolution stops at 0.85, leaving 0.75
-    // to the ladder.
+    // Phones: the passes first, then 0.85 and 0.75, then coarser levels. Neither ships GTAO (Mobile-High's
+    // capsules alone since M6 F3), but Mobile-High's first rung still sheds it, so a player's `Full` goes
+    // first; Mobile-Low already runs at 30 and is the floor, and its dynamic resolution stops at 0.85,
+    // leaving 0.75 to the ladder.
     let mobile_high = tier(TierId::MobileHigh);
     assert_eq!(
         mobile_high.ladder,

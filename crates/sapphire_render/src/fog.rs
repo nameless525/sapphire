@@ -159,8 +159,8 @@
 //!   volumes" above.)
 //! - **One sort for every transparent surface**, with draw sorting (the crate docs); cards sort
 //!   among themselves today.
-//! - **Soft cards on Mobile-High,** from the scene prepass GTAO already runs there, with the
-//!   lens fade alone while the ladder has shed it.
+//! - **Soft cards on Mobile-High,** which wait on m6-plan §7 item 17: since M6 F3 its scene
+//!   prepass runs only on the frames that draw light shafts, so it is no depth to fade against.
 
 use bevy_reflect::Reflect;
 use bytemuck::{Pod, Zeroable};

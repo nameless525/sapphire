@@ -1354,10 +1354,12 @@ mod tests {
             assert_eq!(probe.tiers, ["desktop-high"]);
         }
         // M6 E3's pairs are B4's daylight units by their exact arguments and frames, so their `before` arm prices
-        // the lookup those units' `both` read.
-        for (probe, of) in
-            [("probe-lookup", "district-fight-day-probes"), ("probe-lookup-tour", "tour-day-probes")]
-        {
+        // the lookup those units' `both` read; and F3's day arm is the tour at midday by them too.
+        for (probe, of) in [
+            ("probe-lookup", "district-fight-day-probes"),
+            ("probe-lookup-tour", "tour-day-probes"),
+            ("mh-ao-day", "tour-day-probes"),
+        ] {
             let (probe, of) = (probes.run(probe).unwrap(), batch.run(of).unwrap());
             assert_eq!((&probe.args, probe.frames), (&of.args, of.frames), "{}", probe.name);
         }

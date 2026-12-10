@@ -39,5 +39,10 @@
             // On the brook's south bank, looking along it to the east.
             (name: "brook_bank", position: (-10.0, 0.0, 11.0), yaw_degrees: 120.0, spawns: "player"),
         ],
+        splines: [
+            // Off the paving at the pond's south-west corner down onto its shelf, then east along the shelf knee-deep
+            // (0.3 m), at the character's feet: the wading character's walk (M6 H6b).
+            (name: "shelf_wade", points: [(-6.5, 0.0, -1.2), (-5.5, -0.3, -2.9), (6.5, -0.3, -2.9)]),
+        ],
     ),
 )

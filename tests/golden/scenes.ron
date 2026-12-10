@@ -5549,6 +5549,32 @@
                        "--ao", "off", "--capture-frames", "32", "--sea", "storm"],
                 ci_seconds: (lavapipe: 13.7, warp: 21.5),
             ),
+            // A character wading (M6 H6b): the water garden's pond at noon, the character walking east along its shelf
+            // knee-deep (`shelf_wade` at 2 m/s, 0.3 m of water over its feet), the camera behind it: its legs ringing
+            // the water a leg a step either side of its way and its wake spreading behind it toward the camera, on
+            // Desktop-High and Mobile-Low, where the shelf's clear water shows the rings as the paving under it bent,
+            // and pale lips at the legs, Mobile-Low's within its eight. Both at 1280x720, a phone's frame: at 640x360 a
+            // pixel of the shelf at the zone camera's distance is wider than the rings' waves, which fade there (W5's
+            // footprint fade), and the zone walk's camera is its own (behind, at 10°; `--view` doesn't move it), so a
+            // closer `--zoom` only crops the legs (at 0.5 the feet sit on the frame's bottom edge, one curl at an ankle
+            // and the wake out of frame). Marks and follows are made on presented frames, so each presents its last 150
+            // ticks, a frame each, one in four drawn. With `--wading off` none is drawn. Metal only.
+            (
+                name: "water-wading",
+                size: "1280x720",
+                ticks: 300,
+                args: ["--zone", "water_garden", "--zone-walk", "shelf_wade:2", "--time-of-day", "12", "--tier",
+                       "desktop-high", "--ao", "off", "--capture-frames", "150", "--capture-step", "1", "--draw-every",
+                       "4"],
+            ),
+            (
+                name: "water-wading-mobile-low",
+                size: "1280x720",
+                ticks: 300,
+                args: ["--zone", "water_garden", "--zone-walk", "shelf_wade:2", "--time-of-day", "12", "--tier",
+                       "mobile-low", "--ao", "off", "--capture-frames", "150", "--capture-step", "1", "--draw-every",
+                       "4"],
+            ),
             // Rain on the pond (M6 H6): the water garden under the tool's rain (`--weather-state rain`; it has no
             // weather plan), its sea calm, the player at the pond's shallow shelf's edge, seen from above the deeper
             // water in front of them (`--view 180,70`) at 1920x1080, so the water's pixels near the player are a

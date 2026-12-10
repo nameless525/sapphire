@@ -488,6 +488,7 @@ pub fn generate(dir: &Path, preset: Preset, cook: Cook) -> Result<Vec<Source>, B
             scale: [1.0; 3],
             backdrop: false,
             colliders: Vec::new(),
+            floats: None,
         })
         .collect();
     let light = district.lanterns.light;

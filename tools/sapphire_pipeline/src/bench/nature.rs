@@ -370,6 +370,7 @@ pub fn generate(dir: &Path, preset: Preset, _cook: Cook) -> Result<Vec<Source>, 
                 scale: [1.0; 3],
                 backdrop: false,
                 colliders: Vec::new(),
+                floats: None,
             };
             terrain.push((middle, instance.mesh));
             instances.push(instance);
@@ -440,6 +441,7 @@ pub fn generate(dir: &Path, preset: Preset, _cook: Cook) -> Result<Vec<Source>, 
         scale: [1.0; 3],
         backdrop: false,
         colliders: Vec::new(),
+        floats: None,
     };
     let tree_instances: Vec<Instance> = trees
         .iter()

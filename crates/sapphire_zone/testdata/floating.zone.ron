@@ -1,0 +1,25 @@
+// A pond's floaters (M6 H5), for the document fuzz: no shipped zone marks an instance `floats` yet, so the fuzz
+// walks these instances' `floats`, a crate on no tether and a buoy on one, beside one that doesn't float.
+(
+    type: "sapphire::zone::ZoneDocument",
+    version: 2,
+    data: (
+        grid: (cell_size: 16.0),
+        instances: [
+            (id: "pier", mesh: "6e3f1c0a-2b7d-4c55-9a8e-1f2d3c4b5a60", at: (0.0, 0.0, 0.0)),
+            (
+                id: "crate",
+                mesh: "6e3f1c0a-2b7d-4c55-9a8e-1f2d3c4b5a61",
+                at: (4.0, -0.35, 2.0),
+                turn: 30.0,
+                floats: (size: 1.0),
+            ),
+            (
+                id: "buoy",
+                mesh: "6e3f1c0a-2b7d-4c55-9a8e-1f2d3c4b5a62",
+                at: (9.0, -0.4, -3.0),
+                floats: (size: 0.8, tether: 2.5),
+            ),
+        ],
+    ),
+)

@@ -30,6 +30,7 @@ use crate::document::{
     check_positive, check_scale, check_spot,
 };
 use crate::effects::CookedEffect;
+use crate::floaters::CookedFloater;
 use crate::fog_volumes::CookedFogVolume;
 use crate::grid::{Bounds, CellCoord, Grid, MAX_COORDINATE};
 use crate::look::{ZoneFog, ZoneWeather, ZoneWind};
@@ -67,6 +68,7 @@ mod v25;
 mod v26;
 mod v27;
 mod v28;
+mod v29;
 mod v8;
 mod v9;
 
@@ -97,8 +99,9 @@ impl Versioned for Zone {
     /// in the presentation's (M6 V2). 25: each terrain layer's kind of ground, in the presentation's surfaces
     /// (M6 W13b). 26: a fog volume's darkness and a light's flicker, in the presentation's (M6 V3). 27: lights'
     /// beams, in the presentation's (M6 V10). 28: ambience, in the presentation's (M6 V9). 29: a weather plan's
-    /// story flags' overrides, in the presentation's (M6 Y6). Versions 8 to 28 are still read ([`Zone::upgrade`]).
-    const VERSION: u32 = 29;
+    /// story flags' overrides, in the presentation's (M6 Y6). 30: floaters, in the presentation's (M6 H5). Versions
+    /// 8 to 29 are still read ([`Zone::upgrade`]).
+    const VERSION: u32 = 30;
 }
 
 impl Versioned for ZoneSimulation {
@@ -317,6 +320,9 @@ pub struct ZonePresentation {
     /// Its ambient life (M6 V9): the ambiences it and its volumes name, their terms held: the
     /// [`ambience`](crate::ambience) module.
     pub ambience: CookedZoneAmbience,
+    /// Which of [`Self::instances`] ride the water (M6 H5), by ascending instance: the [`floaters`](crate::floaters)
+    /// module.
+    pub floaters: Vec<CookedFloater>,
 }
 
 /// A zone's foliage, cooked: the assets a renderer draws its plants from.
@@ -454,14 +460,15 @@ impl Zone {
     /// as one with no sounds, version 20 as one with no placed effects, version 21 as one with no cell proxies,
     /// version 22 as one with no shelter tiles, version 23 as one with no fog volumes, version 24 as one whose
     /// surfaces name no terrain layer's kind, version 25 as one whose fog volumes have no darkness and whose
-    /// lights don't flicker, version 26 as one with no beams, version 27 as one with no ambience and version 28 as
-    /// one whose weather plan has no story flags' overrides, each with the digest it had (cooker rule 2, for one
-    /// release); an old zone's plan reads as having no overrides, none before 28 names ambience, none before 27
-    /// has beams, none before 26 darkness or flicker, none before 25 surfaces that name a layer's kind, none before
-    /// 24 fog volumes, none before 23 shelter (rain and snow fall through it as through open sky), none before 22
-    /// proxies, none before 21 placed effects, none before 20 sounds, none before 19 anchors, none before 18
-    /// surfaces, none before 17 wind volumes, none before 16 terrain, none before 15 a river's reading,
-    /// none before 14 a water surface's mesh, and none before 13 atmosphere volumes. Any other version is
+    /// lights don't flicker, version 26 as one with no beams, version 27 as one with no ambience, version 28 as
+    /// one whose weather plan has no story flags' overrides and version 29 as one with no floaters, each with the
+    /// digest it had (cooker rule 2, for one release); an old zone reads as having no floaters, one before 29 a
+    /// plan with no overrides, none before 28 names ambience, none before 27 has beams, none before 26 darkness or
+    /// flicker, none before 25 surfaces that name a layer's kind, none before 24 fog volumes, none before 23
+    /// shelter (rain and snow fall through it as through open sky), none before 22 proxies, none before 21 placed
+    /// effects, none before 20 sounds, none before 19 anchors, none before 18 surfaces, none before 17 wind
+    /// volumes, none before 16 terrain, none before 15 a river's reading, none before 14 a water surface's mesh,
+    /// and none before 13 atmosphere volumes. Any other version is
     /// [`CookedError::Stale`](sapphire_serialize::CookedError::Stale).
     pub fn upgrade(bytes: &[u8]) -> Result<Option<AlignedVec>, ZoneError> {
         let found = sapphire_serialize::cooked::schema_version::<Self>(bytes)?;
@@ -490,6 +497,7 @@ impl Zone {
             v26::VERSION => v26::read(bytes)?,
             v27::VERSION => v27::read(bytes)?,
             v28::VERSION => v28::read(bytes)?,
+            v29::VERSION => v29::read(bytes)?,
             _ => return Err(sapphire_serialize::CookedError::Stale { found, current: Self::VERSION }.into()),
         };
         let cooked = zone.to_cooked()?;
@@ -1062,6 +1070,7 @@ impl ArchivedZone {
         crate::atmosphere::validate(presentation)?;
         crate::wind_volumes::validate(presentation)?;
         crate::fog_volumes::validate(presentation)?;
+        crate::floaters::validate(presentation)?;
         crate::surfaces::validate(presentation)?;
         crate::sounds::validate(presentation)?;
         crate::effects::validate(presentation)?;
@@ -4183,5 +4192,84 @@ mod tests {
         };
         let dropped = Zone::upgrade(&v28::write(&planned)).expect("reads").expect("rewritten");
         assert_eq!(digest(&dropped), digest(&planned.to_cooked().expect("write")), "the digest it had");
+    }
+
+    /// The test zone with its second instance floating (M6 H5), a 2 m crate on a 3 m tether.
+    fn floater_zone() -> Zone {
+        let mut document = document();
+        document.instances[1].floats = Some(crate::Floats { size: 2.0, tether: 3.0 });
+        cook(&document)
+    }
+
+    /// Floaters are presentation: they read back by their instance's index, grow its place's bounds by their reach,
+    /// name no asset, and leave the digest [`digest_pins`]'s for the same zone without them.
+    #[test]
+    fn floaters_read_back_grow_their_place_and_leave_the_digest_alone() {
+        let zone = floater_zone();
+        let bytes = zone.to_cooked().expect("write");
+        let read = Zone::read(&bytes).expect("read");
+        let plain_bytes = zone_bytes();
+        let plain = Zone::read(&plain_bytes).expect("read");
+        assert!(plain.presentation.floaters.is_empty(), "a zone floating nothing cooks none");
+        let floaters: Vec<CookedFloater> = read.presentation.floaters.iter().map(|f| f.to_native()).collect();
+        let index = floaters[0].instance as usize;
+        assert_eq!(floaters, [CookedFloater { instance: index as u32, size: 2.0, tether: 3.0 }]);
+        assert_eq!(read.presentation.instances[index].position(), [-3.0, 0.0, 70.0], "the second instance");
+        assert_eq!(read.presentation.floats(index), Some(crate::Floats { size: 2.0, tether: 3.0 }));
+        assert_eq!(read.presentation.floats(index + 1), None);
+        let cell = |zone: &ArchivedZone| {
+            let mut contents = zone.presentation.cells.iter().map(|cell| &cell.contents);
+            contents.find(|contents| contents.instances().contains(&index)).expect("its cell").bounds()
+        };
+        let (grown, held) = (cell(read), cell(plain));
+        assert!(grown.min[0] < held.min[0] - 3.0 && grown.max[1] > held.max[1] + crate::floaters::MAX_RISE);
+        let colliders = colliders();
+        let digest = read.simulation_digest(|_| Some(&colliders[..])).expect("digests");
+        assert_eq!(digest, 0x15dc_b5da_8e03_1351, "digest_pins's: floating isn't the simulation's");
+        assert_eq!(read.presentation_references(), plain.presentation_references(), "floaters name no asset");
+        assert_eq!(read.references(), plain.references());
+    }
+
+    #[test]
+    fn cooked_floaters_the_document_would_refuse_are_refused() {
+        type Tamper = fn(&mut Vec<CookedFloater>);
+        let cases: [(&str, &str, Tamper); 4] = [
+            ("an instance", "instances", |floaters| floaters[0].instance = 99),
+            ("an order", "out of order", |floaters| floaters.push(floaters[0])),
+            ("a size", "`size`", |floaters| floaters[0].size = 0.0),
+            ("a tether", "`tether`", |floaters| floaters[0].tether = f32::NAN),
+        ];
+        for (what, expected, tamper) in cases {
+            let mut tampered = floater_zone();
+            tamper(&mut tampered.presentation.floaters);
+            let bytes = tampered.to_cooked().expect("write");
+            let message = Zone::read(&bytes).expect_err(what).to_string();
+            assert!(message.contains("floater") && message.contains(expected), "{what}: {message}");
+        }
+    }
+
+    /// Version 29 bytes, as M6 Y6 cooked them, read for one release (cooker rule 2): `upgrade` makes them this
+    /// version's, a zone with no floaters whose bytes are those it had at this version, its weather plan's story
+    /// flags' overrides kept, with the digest it had.
+    #[test]
+    fn a_version_29_zone_upgrades_to_one_without_floaters() {
+        let current = weather_zone();
+        assert!(
+            !current.presentation.weather_plan.as_ref().expect("a plan").overrides.is_empty(),
+            "it has beats"
+        );
+        let old = v29::write(&current);
+        let message = Zone::read(&old).expect_err("stale").to_string();
+        assert!(message.contains("schema version 29") && message.contains("recook"), "{message}");
+        let upgraded = Zone::upgrade(&old).expect("reads").expect("version 29 bytes are rewritten");
+        assert_eq!(upgraded.as_slice(), current.to_cooked().expect("write").as_slice(), "today's very bytes");
+        let floating = floater_zone();
+        let dropped = Zone::upgrade(&v29::write(&floating)).expect("reads").expect("rewritten");
+        assert!(Zone::read(&dropped).expect("read").presentation.floaters.is_empty(), "no floaters");
+        let colliders = colliders();
+        let digest = |bytes: &[u8]| {
+            Zone::read(bytes).expect("read").simulation_digest(|_| Some(&colliders[..])).expect("digests")
+        };
+        assert_eq!(digest(&dropped), digest(&floating.to_cooked().expect("write")), "the digest it had");
     }
 }

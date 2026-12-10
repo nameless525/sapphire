@@ -122,6 +122,7 @@ use crate::cooked::{
     ZoneCell, ZonePresentation, ZoneSimulation,
 };
 use crate::effects::{self, EffectPlacement};
+use crate::floaters::{CookedFloater, Floats};
 use crate::fog_volumes::{self, ZoneFogVolume};
 use crate::grid::{Bounds, Grid, MAX_COORDINATE, Place};
 use crate::ids;
@@ -369,6 +370,10 @@ pub struct Instance {
     /// the other is refused (M4 X1). With none, nothing holds it to the colliders.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub colliders: Vec<String>,
+    /// It rides the water (M6 H5), placed at its waterline: its footprint and its tether, as presentation alone
+    /// (the [`floaters`](crate::floaters) module). Its colliders stay where they are.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub floats: Option<Floats>,
 }
 
 /// A local light, as the renderer's `LocalLight` takes one.
@@ -607,6 +612,7 @@ impl Default for Instance {
             scale: unit_scale(),
             backdrop: false,
             colliders: Vec::new(),
+            floats: None,
         }
     }
 }
@@ -1265,6 +1271,7 @@ impl ZoneDocument {
             fog_volumes: fog_volumes::cook(&self.fog_volumes)?,
             beams: Vec::new(),
             ambience,
+            floaters: Vec::new(),
         };
         // In `Place`'s order: the backdrop's entries, then each cell's.
         for &place in &places {
@@ -1296,8 +1303,19 @@ impl ZoneDocument {
             }
             let first_instance = presentation.instances.len() as u32;
             for &index in instances.get(&place).map_or(&[][..], Vec::as_slice) {
-                grow(geometry.instances[index], format!("instances[{index}]"))?;
-                presentation.instances.push(self.instances[index].cooked());
+                let instance = &self.instances[index];
+                let bounds = geometry.instances[index];
+                // A floater's place holds it wherever the waves and the current take it (M6 H5).
+                grow(
+                    instance.floats.map_or(bounds, |floats| floats.reach(bounds)),
+                    format!("instances[{index}]"),
+                )?;
+                if let Some(floats) = instance.floats {
+                    let at = presentation.instances.len() as u32;
+                    let Floats { size, tether } = floats;
+                    presentation.floaters.push(CookedFloater { instance: at, size, tether });
+                }
+                presentation.instances.push(instance.cooked());
             }
             let first_light = presentation.lights.len() as u32;
             for &index in lights.get(&place).map_or(&[][..], Vec::as_slice) {
@@ -1640,6 +1658,11 @@ pub(crate) fn check_dressing(
         check_rotation(instance.turn, instance.rotation).map_err(invalid(field("rotation")))?;
         check_scale(instance.scale).map_err(invalid(field("scale")))?;
         check_claims(&instance.colliders, &field("colliders"), colliders)?;
+        if let Some(floats) = instance.floats {
+            floats
+                .check()
+                .map_err(|(name, problem)| ZoneError::invalid(field(&format!("floats.{name}")), problem))?;
+        }
     }
     for (index, light) in lights.iter().enumerate() {
         let field = |name: &str| format!("lights[{index}].{name}");
@@ -1851,7 +1874,7 @@ mod tests {
     #[test]
     fn every_check_names_the_field() {
         type Tamper = fn(&mut ZoneDocument);
-        let cases: [(&str, Tamper); 37] = [
+        let cases: [(&str, Tamper); 39] = [
             ("grid.cell_size", |d| d.grid.cell_size = 1.0),
             ("placements[1].id", |d| d.placements[1].id = d.placements[0].id.clone()),
             ("lights[1].id", |d| d.lights[1].id = d.placements[2].id.clone()),
@@ -1872,6 +1895,10 @@ mod tests {
             ("instances[0].colliders[0]", |d| d.instances[0].colliders = vec![String::new()]),
             ("instances[0].at", |d| d.instances[0].at[1] = f32::NAN),
             ("instances[0].scale", |d| d.instances[0].scale = [0.0; 3]),
+            ("instances[0].floats.size", |d| d.instances[0].floats = Some(Floats { size: 0.0, tether: 0.0 })),
+            ("instances[0].floats.tether", |d| {
+                d.instances[0].floats = Some(Floats { size: 1.0, tether: 99.0 })
+            }),
             ("lights[0].color", |d| d.lights[0].color = [0.0; 3]),
             ("lights[0].range", |d| d.lights[0].range = 0.0),
             ("lights[1].shape", |d| {

@@ -379,6 +379,22 @@ fn every_property_of_a_zone_undoes_or_is_refused() {
     );
 }
 
+/// No shipped zone marks an instance `floats` yet (M6 H5), so the fuzz walks the zone crate's test pond's
+/// instances, two of which float: each of their properties, `floats`' size and tether among them, at every stride,
+/// lands and undoes to the same bytes or is refused (a size or tether out of its range) with the text as it was.
+#[test]
+fn every_floater_of_a_zone_undoes_or_is_refused() {
+    let path = "crates/sapphire_zone/testdata/floating.zone.ron";
+    let each = every_property(open(path, kinds::zone()), true, Some("instances"));
+    assert!(
+        each.edits >= 6,
+        "each instance's properties, the floaters' size and tether among them: {}",
+        each.edits
+    );
+    // A small file: some 160 edits land on the whole of it.
+    run_at_least("floating.zone.ron", path, kinds::zone(), true, 100);
+}
+
 /// No shipped zone names foliage yet (M6 G1a), so the fuzz runs on the placement tests' grove. Its checks run beside
 /// its reading, so no edit is refused.
 #[test]

@@ -42,6 +42,8 @@
 //! - **Wind volumes** ([`wind_volumes`], M6 Y1b): spheres of local air, each a draught, a vortex or a burst that
 //!   maps one to one onto the wind field's own kinds (`sapphire_look::wind::WindVolume`), at most
 //!   [`wind_volumes::MAX_WIND_VOLUMES`], in [`ZonePresentation`] alone.
+//! - **Floaters** ([`floaters`], M6 H5): which of a zone's instances ride the water, and how (a footprint and a
+//!   tether), in [`ZonePresentation`] alone.
 //! - **Fog volumes** ([`fog_volumes`], M6 V2): local fog, each a density inside a [`ZoneShape`] with a colour, a
 //!   falloff with height and a soft edge, which the frame's fog takes along every view ray through it, at most
 //!   [`fog_volumes::MAX_FOG_VOLUMES`], in [`ZonePresentation`] alone.
@@ -113,6 +115,7 @@ pub mod cooked;
 pub mod document;
 pub mod effects;
 pub mod encounter;
+pub mod floaters;
 pub mod fog_volumes;
 pub mod foliage;
 pub mod grid;
@@ -165,6 +168,7 @@ pub use encounter::{
     ArchivedCookedWave, ArchivedEncounter, ArchivedWaveStart, CookedWave, ENCOUNTER_EXTENSION, Encounter,
     EncounterDocument, MAX_FACTION, MAX_TOKENS, MAX_WAVE_SPAWNS, MAX_WAVES, Wave, WaveStart,
 };
+pub use floaters::{ArchivedCookedFloater, CookedFloater, Floats};
 pub use fog_volumes::{
     ArchivedCookedFogVolume, CARRIED_DARKNESS, CookedFogVolume, MAX_FOG_COLOR, MAX_FOG_DENSITY,
     MAX_FOG_FALLOFF, MAX_FOG_VOLUMES, ZoneFogVolume,

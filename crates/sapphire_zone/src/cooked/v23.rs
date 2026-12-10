@@ -129,6 +129,7 @@ impl From<PresentationV23> for ZonePresentation {
             fog_volumes: Vec::new(),
             beams: Vec::new(),
             ambience: Default::default(),
+            floaters: Vec::new(),
         }
     }
 }
@@ -167,6 +168,7 @@ impl From<ZonePresentation> for PresentationV23 {
             fog_volumes: _,
             beams: _,
             ambience: _,
+            floaters: _,
         } = presentation;
         Self {
             cell_size,

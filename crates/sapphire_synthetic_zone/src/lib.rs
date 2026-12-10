@@ -430,6 +430,7 @@ impl SyntheticZone {
                 fog_volumes: Vec::new(),
                 beams: Vec::new(),
                 ambience: Default::default(),
+                floaters: Vec::new(),
             },
         };
         dress(&mut zone);

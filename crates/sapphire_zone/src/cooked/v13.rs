@@ -150,6 +150,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Zone, ZoneError> {
             fog_volumes: Vec::new(),
             beams: Vec::new(),
             ambience: Default::default(),
+            floaters: Vec::new(),
         },
     })
 }

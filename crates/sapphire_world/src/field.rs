@@ -111,6 +111,9 @@ pub struct FieldCells {
     grass_sent: u32,
     /// A cell's chunks and plants as sent, kept to allocate nothing once they've grown.
     sending: Part,
+    /// Counts each change to the kinds or the cells' sets held (not their grass), so a reader of [`Self::chunks`]
+    /// knows when to read again.
+    generation: u64,
     stats: FieldCellStats,
 }
 
@@ -118,6 +121,7 @@ impl FieldCells {
     /// Takes the kinds of the zone's foliage (`None` for a zone without), as the field was just given them,
     /// which took out every cell it held: which stay resident. Every cell held is sent again at the next flush.
     pub fn set_kinds(&mut self, foliage: Option<&ArchivedFoliage>) {
+        self.generation += 1;
         let kinds = foliage.map(|foliage| foliage.kinds.as_slice()).unwrap_or_default();
         let tree =
             |kind: &&ArchivedCookedFoliageKind| matches!(kind.model.to_native(), FoliageModel::Tree(_));
@@ -156,6 +160,7 @@ impl FieldCells {
             }
         }
         self.cells.entry(coord).or_default().set = Some(part);
+        self.generation += 1;
         self.changed(coord);
     }
 
@@ -165,6 +170,7 @@ impl FieldCells {
         if let Some(cell) = self.cells.get_mut(&coord)
             && cell.set.take().is_some()
         {
+            self.generation += 1;
             self.changed(coord);
         }
     }
@@ -217,6 +223,7 @@ impl FieldCells {
     /// Lets go of every cell and every grass chunk, as a zone leaving does: each leaves the field at the next
     /// flush.
     pub fn clear(&mut self) {
+        self.generation += 1;
         for coord in std::mem::take(&mut self.cells).into_keys() {
             if !self.removed.contains(&coord) {
                 self.removed.push(coord);
@@ -307,6 +314,20 @@ impl FieldCells {
     #[must_use]
     pub fn stats(&self) -> FieldCellStats {
         self.stats
+    }
+
+    /// Every chunk of the cells' sets held, sent or not, each with its set's plants it ranges over: the trees and the
+    /// cover the zone has in, never the ring's grass, which falling leaves are shed from (M6 G5, `crate::shed`).
+    pub fn chunks(&self) -> impl Iterator<Item = (&CellChunk, &[ScatterInstance])> {
+        let sets = self.cells.values().filter_map(|cell| cell.set.as_ref());
+        sets.flat_map(|set| set.chunks.iter().map(|chunk| (chunk, &set.plants[..])))
+    }
+
+    /// A count that changes whenever the kinds or the cells' sets held do (never the grass), and only then: what a
+    /// reader of [`Self::chunks`] compares to know when to read them again.
+    #[must_use]
+    pub fn generation(&self) -> u64 {
+        self.generation
     }
 }
 

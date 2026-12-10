@@ -324,6 +324,9 @@
 //! - `--wading on|off` (`dev` builds): whether a character on its feet in water rings it about its legs, leaves a
 //!   wake behind it and splashes stepping or landing in, on by default (M6 H6b). Off, the frame before it exactly:
 //!   the `water-interaction` probes' arm, for their measure only.
+//! - `--shedding on|off`: whether the zone's trees shed their leaves and petals near the camera, in the wind and at a
+//!   blow, on by default (M6 G5). Off, the frame before them: the older scenes of the nature zone pin it, and it's
+//!   the `falling-leaves` probe's arm.
 //! - `--precipitation on|off`: whether the weather's precipitation (every kind) falls, on by default (M6 W6).
 //!   Off, the frame before it exactly: older scenes whose weather rains pin it, and the `precipitation` probe's arm.
 //! - `--precipitation-kinds all|rain-snow`: which kinds fall and how (M6 Y5). `all`, the default, draws hail and

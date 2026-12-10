@@ -204,6 +204,30 @@ impl WorldEffects {
         self.world.set_placement(handle, placement);
     }
 
+    /// Says the height of the level ground `handle`'s particles meet from the next step ([`VfxWorld::set_ground`]):
+    /// where a falling leaf comes to rest (M6 G5).
+    pub fn set_ground(&mut self, handle: EffectHandle, height: f32) {
+        self.world.set_ground(handle, height);
+    }
+
+    /// Ends `handle`'s effect now, its particles gone and its slot free from the next step ([`VfxWorld::end`]): a
+    /// falling leaf left behind (M6 G5).
+    pub fn end(&mut self, handle: EffectHandle) {
+        self.world.end(handle);
+    }
+
+    /// The wind `handle`'s particles are carried by from the next step ([`VfxWorld::set_air`]): a falling leaf's, the
+    /// only plays the world's effects carry in the air (M6 G5), every other's staying calm.
+    pub fn set_air(&mut self, handle: EffectHandle, wind: WindSample) {
+        self.world.set_air(handle, wind);
+    }
+
+    /// Multiplies the colours `handle`'s particles draw in by `tint` ([`VfxWorld::set_tint`]): a falling leaf's tree's
+    /// leaf colour (M6 G5).
+    pub fn set_tint(&mut self, handle: EffectHandle, tint: Vec3) {
+        self.world.set_tint(handle, tint);
+    }
+
     /// Whether `handle`'s effect still plays.
     #[must_use]
     pub fn is_playing(&self, handle: EffectHandle) -> bool {

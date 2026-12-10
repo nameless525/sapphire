@@ -326,6 +326,12 @@ pub(crate) struct Counted {
     pub combat_mesh_particles_dropped: u64,
     pub world_mesh_particles: u32,
     pub world_mesh_particles_dropped: u64,
+    /// Falling leaves and petals (M6 G5, `Scene::shed_stats`): the chunks of trees shedding near the eye at the last
+    /// step, the leaves falling (against the tier's cap: 48, 32, 24 and 12, under the world's effects), and the blows
+    /// that burst a canopy, since the stage began.
+    pub shedding_chunks: u32,
+    pub leaves_live: u32,
+    pub leaf_bursts: u64,
     /// Rain and snow (M6 W6, `RenderStats::precipitation`): the drops drawn a frame, every layer's, splashes
     /// counted; the passes drawn after the resolve (1, or 0 where they draw in the main pass or none fall); and the
     /// shelter map's bytes on the GPU.
@@ -566,6 +572,9 @@ impl Counted {
             stamps_refilled: footprints.refilled,
             world_mesh_particles: world_effects.vfx.mesh_particles,
             world_mesh_particles_dropped: world_effects.vfx.dropped_mesh_particles,
+            shedding_chunks: scene.shed_stats().chunks,
+            leaves_live: scene.shed_stats().leaves,
+            leaf_bursts: scene.shed_stats().bursts,
             animated: anim.characters,
             posed: anim.evaluated,
             held: anim.held,
@@ -1006,7 +1015,7 @@ const GROUPS: [&str; 24] = [
 /// M6 H3b, its ice M6 V6, rain on it M6 H6), the foliage field's (M6 G2a) with the zone's cells on their way to it
 /// (M6 G2b), its trees' casters (M6 G3) and its grass ring (M6 W15a), a zone's terrain's (M6 W13a), the fog's volumes
 /// (M6 V2), eye adaptation's (M6 V4) and the footprints (M6 V7).
-pub(crate) static COUNT_ROWS: [CountRow; 374] = [
+pub(crate) static COUNT_ROWS: [CountRow; 377] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -1309,6 +1318,11 @@ pub(crate) static COUNT_ROWS: [CountRow; 374] = [
     row(EFFECTS, "combat mesh particles dropped", |c| c.combat_mesh_particles_dropped),
     row(EFFECTS, "world mesh particles", |c| u64::from(c.world_mesh_particles)),
     row(EFFECTS, "world mesh particles dropped", |c| c.world_mesh_particles_dropped),
+    // Falling leaves and petals (M6 G5): the chunks shedding near the eye, the leaves falling against the tier's cap,
+    // and the blows that burst a canopy, which the `falling-leaves` probe reads on against off.
+    row(EFFECTS, "shedding chunks", |c| u64::from(c.shedding_chunks)),
+    row(EFFECTS, "leaves live", |c| u64::from(c.leaves_live)),
+    row(EFFECTS, "leaf bursts", |c| c.leaf_bursts),
     // Rain and snow (M6 W6): the drops drawn, their pass after the resolve, and the shelter's bytes on the GPU,
     // which the `precipitation` probes read.
     row(EFFECTS, "precipitation drops", |c| u64::from(c.precipitation_drops)),

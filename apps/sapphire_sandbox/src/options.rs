@@ -86,6 +86,7 @@ Common options:
   --effect-library <file>   The effects library --effect names, in place of the shipped one
   --effect-place ground|hit Where --effect plays: on the paving (ground) or at a blade's hit
   --world-effects on|off    Whether the world's own effects step and draw (on), the bench's arm without them
+  --shedding on|off         Whether the zone's trees shed leaves and petals (on), the frame before them with off
   --precipitation on|off    Whether the weather's precipitation falls (on), the frame before it with off
   --precipitation-kinds all|rain-snow  Every kind with far sheets and curl (all), or W6's rain and snow alone
   --storm-sky on|off        Whether the weather's storm sky draws (on), the plain sky with off
@@ -645,6 +646,10 @@ pub(crate) struct Options {
     /// `--world-effects on|off`: whether the world's own effects, a zone's placed ones among them, step and draw
     /// (M6 N9, `Scene::set_world_effects`). On unless it says off: the bench's arm that prices them.
     pub world_effects: Option<bool>,
+    /// `--shedding on|off`: whether the zone's trees shed their leaves and petals (M6 G5, `Scene::set_shedding`).
+    /// On unless it says off: off is the frame before them, which older scenes of a zone whose trees shed pin and
+    /// the `falling-leaves` probe prices them against.
+    pub shedding: Option<bool>,
     /// `--precipitation on|off`: whether the weather's precipitation falls, every kind (M6 W6 and Y5,
     /// `Scene::set_precipitation`).
     /// On unless it says off: off is the frame before them exactly, which older scenes that rain pin and the
@@ -2292,6 +2297,13 @@ impl Options {
                         "on" => true,
                         "off" => false,
                         other => return Err(format!("--world-effects expects on or off, got {other:?}")),
+                    });
+                }
+                "--shedding" => {
+                    options.shedding = Some(match value("--shedding")?.as_str() {
+                        "on" => true,
+                        "off" => false,
+                        other => return Err(format!("--shedding expects on or off, got {other:?}")),
                     });
                 }
                 "--precipitation" => {
@@ -5234,6 +5246,11 @@ mod tests {
         assert!(
             parse(&[&bench[..], &["--world-effects", "few"]].concat()).unwrap_err().contains("on or off")
         );
+        // Falling leaves (M6 G5): on unless it says off.
+        assert_eq!(parse(&bench).unwrap().0.shedding, None);
+        assert_eq!(parse(&[&bench[..], &["--shedding", "off"]].concat()).unwrap().0.shedding, Some(false));
+        assert_eq!(parse(&[&bench[..], &["--shedding", "on"]].concat()).unwrap().0.shedding, Some(true));
+        assert!(parse(&[&bench[..], &["--shedding", "some"]].concat()).unwrap_err().contains("on or off"));
         // Rain and snow (M6 W6): on unless it says off.
         assert_eq!(parse(&bench).unwrap().0.precipitation, None);
         let off = parse(&[&bench[..], &["--precipitation", "off"]].concat()).unwrap().0;

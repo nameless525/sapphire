@@ -171,7 +171,9 @@ use crate::vfx::LoadedAtlas;
 use crate::water::{TwinBody, UnderLook};
 use sapphire_loc::StringTable;
 use sapphire_look::water::ShoreMap;
+use sapphire_world::effects::WorldEffects;
 use sapphire_world::field::FieldCellStats;
+use sapphire_world::shed::Shedding;
 use sapphire_world::streaming::{StreamSettings, Streamer};
 use sapphire_zone::water::{
     ArchivedWaterKind, ArchivedWaterShape, WaterShape, WaterSurface as ZoneWaterSurface,
@@ -316,11 +318,12 @@ pub(crate) struct Held<T> {
 /// Which version of a sea's coast the renderer took (M6 H2): its slot and generation, as the coast is held.
 type CoastVersion = (AssetSlot, u32);
 
-/// A mesh on the renderer, with its bounds.
+/// A mesh on the renderer, with its bounds, and its canopy proxy's (M6 G5) if it has one.
 #[derive(Clone, Copy)]
 struct GpuMesh {
     handle: MeshHandle,
     bounds: [[f32; 3]; 2],
+    canopy: Option<[[f32; 3]; 2]>,
 }
 
 /// What the renderer holds of loaded assets, by asset ID.
@@ -764,6 +767,7 @@ impl GpuAssets {
             let materials = &self.materials;
             let resolve = |material| materials.get(&material).map(|held| held.object);
             let bounds = scene::mesh_bounds(mesh);
+            let canopy = crate::zone_field::canopy_bounds(mesh);
             let old = self.meshes.get(&id).filter(|held| held.slot == slot).map(|held| held.object.handle);
             let derived =
                 copy.is_some() && (self.copies.studio.is_some() || self.copies.rim_figure.is_some());
@@ -819,7 +823,7 @@ impl GpuAssets {
                 (old.unwrap_or(prepared), copies)
             };
             if let Some(previous) =
-                self.meshes.insert(id, Held { slot, generation, object: GpuMesh { handle, bounds } })
+                self.meshes.insert(id, Held { slot, generation, object: GpuMesh { handle, bounds, canopy } })
                 && previous.object.handle != handle
             {
                 renderer.free_mesh(previous.object.handle);
@@ -2341,7 +2345,7 @@ impl Content {
             self.gpu.unload(unloaded);
         }
         loaded.map_err(|error| AppInitError::msg(format!("the character didn't load: {error}")))?;
-        let GpuMesh { handle: mesh, bounds } =
+        let GpuMesh { handle: mesh, bounds, .. } =
             self.gpu.meshes.get(&self.character_id).expect("a ready mesh was uploaded here").object;
         let stats = self.server.stats();
         tracing::info!(
@@ -3682,6 +3686,23 @@ impl Content {
     #[must_use]
     pub fn zone_field_stats(&self) -> FieldCellStats {
         self.zone_field.stats()
+    }
+
+    /// A count that changes whenever the zone on stage's foliage kinds or cells do (M6 G5): what the scene's
+    /// shedding is laid again by ([`Self::lay_shedding`]).
+    pub(crate) fn zone_field_generation(&self) -> u64 {
+        self.zone_field.cells.generation()
+    }
+
+    /// Lays `shedding` from the zone on stage's foliage (M6 G5): its kinds, each with its canopy's and its mesh's
+    /// boxes, and the trees of every cell held; nothing while its kinds aren't in the field. Allocates.
+    pub(crate) fn lay_shedding(&self, shedding: &mut Shedding, effects: &WorldEffects) {
+        let meshes = &self.gpu.meshes;
+        let boxes = |id: AssetId| meshes.get(&id).map(|held| (held.object.bounds, held.object.canopy));
+        match self.zone_field.shed_kinds(&self.server, boxes) {
+            Some(kinds) => shedding.lay(&kinds, self.zone_field.cells.chunks(), effects),
+            None => shedding.clear(),
+        }
     }
 
     /// Loads until the look-dev town's plants and its mountains are on `renderer`, with their

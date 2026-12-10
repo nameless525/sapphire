@@ -134,6 +134,7 @@ use sapphire_world::light_rig::{
     NamedLightRig, ResolveRig,
 };
 use sapphire_world::screen_effects::{EffectLibrary, EffectStack, tick_screen_effects};
+use sapphire_world::shed::{ShedStats, Shedding, leaf_budget};
 use sapphire_world::tod::weather::{WeatherBlend, WeatherDocument, WeatherError};
 use sapphire_world::tod::{self, TimeOfDay, tick_time_of_day};
 use sapphire_world::weather::lightning::{
@@ -809,6 +810,14 @@ pub struct Scene {
     /// Whether the world's own effects step and draw (`--world-effects`, M6 N9): off, neither, the bench's arm
     /// that prices them.
     world_effects_on: bool,
+    /// Falling leaves and petals (M6 G5): the zone's trees that shed near the eye, at their rate in the wind's gusts
+    /// and in a blow, into the world's own effects within the tier's cap. Boxed, as they are.
+    shedding: Box<Shedding>,
+    /// Whether the zone's trees shed (`--shedding`, M6 G5): off, nothing falls, the frame as it was before them, the
+    /// arm a probe prices them against.
+    shedding_on: bool,
+    /// The zone's foliage's count of changes the shedding was last laid at.
+    shed_generation: u64,
     /// Whether the weather's rain and snow fall (`--precipitation`, M6 W6): off, none draw and the frame is the
     /// path before them, which older scenes that rain pin and a probe prices them against.
     precipitation_on: bool,
@@ -1085,6 +1094,9 @@ impl Scene {
                 world_budget(TierId::DesktopHigh),
             )),
             world_effects_on: true,
+            shedding: Box::new(Shedding::new(leaf_budget(TierId::DesktopHigh))),
+            shedding_on: true,
+            shed_generation: 0,
             precipitation_on: true,
             storm_sky_on: true,
             sky_optics_on: true,
@@ -2003,6 +2015,11 @@ impl Scene {
     /// review F5). Allocates nothing while nothing changed.
     pub fn follow_content(&mut self, content: &mut Content, show: &mut impl SceneShow) {
         self.set_probe_hours(content.probe_hours());
+        // The zone's trees that shed (M6 G5), laid again whenever its foliage's kinds or cells change.
+        if content.zone_field_generation() != self.shed_generation {
+            self.shed_generation = content.zone_field_generation();
+            content.lay_shedding(&mut self.shedding, &self.world_effects);
+        }
         // The water twin's bodies, read again only when the zone's water changed (M6 H1a).
         if content.water_stamp() != self.water_stamp {
             self.water_stamp = content.water_stamp();
@@ -2694,6 +2711,7 @@ impl Scene {
         }
         self.ambient_life.set_motes(ambient_motes(tier));
         self.footprints.set_cap(footprint_cap(tier));
+        self.shedding.set_budget(leaf_budget(tier));
     }
 
     /// The stage's ragdolls against its tier's cap (M6 A10), for whoever poses characters that fall as
@@ -3490,14 +3508,20 @@ impl Scene {
     }
 
     /// One step of the world's own effects (M6 N9) by the world clock's last step, their windows of hours read at
-    /// the hour time of day stands at, and the zone's ambient life laid about the eye before it (M6 V9), its kinds
-    /// chosen by that hour and what fell in the last frame. Allocates nothing.
+    /// the hour time of day stands at, in calm air, and the zone's ambient life laid about the eye before it (M6
+    /// V9), its kinds chosen by that hour and what fell in the last frame; then the zone's trees shed into them
+    /// (M6 G5), after the placed effects have taken their places, in the last packet's wind field at the world
+    /// clock's presented time, which carries what falls and nothing else. Allocates nothing.
     fn step_world_effects(&mut self) {
         let world = self.ecs.world();
-        let seconds = world.resource::<WorldClock>().0.last_delta().as_secs_f32();
+        let clock = &world.resource::<WorldClock>().0;
+        let (seconds, tick) = (clock.last_delta().as_secs_f32(), clock.ticks());
         let hour = world.resource::<TimeOfDay>().clock().hours(1.0);
         // The zone's atmosphere volumes are in the world's space, as time of day's are (`take_zone_look`).
         let eye = world.resource::<OrbitCamera>().eye();
+        // The wind field at the world clock's presented time, scaled as the trees' sway is drawn at
+        // (`FramePacket::time_seconds`), so a gust that bends a crown is the gust that sheds from it.
+        let wind = self.packet().wind.resolve(clock.presented_ticks(1.0) / f64::from(TICK_HZ));
         self.world_effects.set_hour(hour);
         let falling = if self.life_falling_framed {
             self.life_falling
@@ -3512,6 +3536,9 @@ impl Scene {
             self.lay_motes();
         }
         self.world_effects.step(seconds);
+        if self.shedding_on {
+            self.shedding.step(&mut self.world_effects, &wind, tick, seconds);
+        }
     }
 
     /// The bolts of this frame's lightning strikes (M6 W8b), among the world's own effects where each fell, facing the
@@ -3606,6 +3633,25 @@ impl Scene {
         if !on {
             self.breathing.clear();
         }
+    }
+
+    /// Lets the zone's trees shed their leaves and petals, or none (`--shedding off`, M6 G5): off, nothing falls
+    /// and the frame is as it was before them, the arm a probe prices them against. Those falling fall on.
+    pub fn set_shedding(&mut self, on: bool) {
+        self.shedding_on = on;
+    }
+
+    /// A blow landed at `place`, in the world (M6 G5): a shedding tree it lands in, near the eye, bursts its
+    /// leaves loose at the next step. What a fight's show calls with each hit's place.
+    pub fn blow_canopy(&mut self, place: Vec3) {
+        if self.shedding_on {
+            self.shedding.blow(place);
+        }
+    }
+
+    /// What the zone's trees shed as of the last step (M6 G5, rule R9).
+    pub fn shed_stats(&self) -> ShedStats {
+        self.shedding.stats()
     }
 
     /// Lets the weather's precipitation fall, every kind (rain, snow, hail, a blizzard's snow and a sandstorm's
@@ -3796,6 +3842,11 @@ impl Scene {
             zone::EffectPipelines::of(crate::wakes::SPLASHES, self.world_effects.library())
                 .declare(&mut inventory);
         }
+        // What the zone's trees shed (M6 G5), while they may.
+        if self.world_effects_on && self.shedding_on {
+            zone::EffectPipelines::of(self.shedding.effects(), self.world_effects.library())
+                .declare(&mut inventory);
+        }
         show.declare_pipelines(&mut inventory);
         inventory
     }
@@ -3944,6 +3995,7 @@ impl Scene {
         let world_effects = self.world_effects_on.then_some(&mut *self.world_effects);
         let life_falling = &mut self.life_falling;
         let life_falling_framed = &mut self.life_falling_framed;
+        let shedding = &mut *self.shedding;
         let precipitation_on = self.precipitation_on;
         let storm_sky_on = self.storm_sky_on;
         let (sky_optics_on, moon_phase) = (self.sky_optics_on && !plain_sky, self.moon_phase);
@@ -3971,6 +4023,8 @@ impl Scene {
             // A wrapping stateless emitter's box follows the eye (M6 N8b): its motes are always about the camera. And
             // each effect's level by its distance is measured from it (M6 N10).
             let eye = camera.eye();
+            // What sheds is by it too (M6 G5).
+            shedding.set_eye(Some(eye));
             if let Some(effect) = effect {
                 effect.copy_into(&mut packet.vfx);
             } else if let Some(vfx) = vfx {

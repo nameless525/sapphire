@@ -188,3 +188,57 @@ fn ambient_life_chooses_and_lays_allocating_nothing() {
     }
     assert_eq!(life.stats().kinds(), 2, "in the volume's reach at the end: {:?}", life.stats());
 }
+
+/// Shedding (M6 G5) steps allocating nothing once laid: a grove of trees about the eye shedding at their rate in a
+/// gusty wind, a blow bursting one each second, against the tier's cap.
+#[test]
+fn shedding_steps_allocating_nothing() {
+    use sapphire_look::wind::{ResolvedWind, Wind, WindState};
+    use sapphire_world::field::CellChunk;
+    use sapphire_world::shed::{ShedKind, Shedding, leaf_budget};
+    use sapphire_zone::foliage::{ScatterInstance, Shed};
+
+    let mut effects = WorldEffects::new(VfxLibrary::default_effects(), world_budget(TierId::DesktopHigh));
+    let shed = Shed { effect: "falling_leaf".to_owned(), per_second: 2.0, burst: 8 };
+    let canopy = [Vec3::new(-1.5, 3.0, -1.5), Vec3::new(1.5, 6.0, 1.5)];
+    let kinds = [ShedKind { shed: Some(shed), canopy, whole: [Vec3::new(-1.5, 0.0, -1.5), canopy[1]] }];
+    // A tree in each 16 m square of a 64 m square about the eye.
+    let plants: Vec<ScatterInstance> = (0..16)
+        .map(|square| {
+            let (x, z) = ((square % 4) as f32 * 16.0 - 24.0, (square / 4) as f32 * 16.0 - 24.0);
+            ScatterInstance::new([x, 0.0, z], (square * 37) as u8, 128, 0, 0)
+        })
+        .collect();
+    let chunks: Vec<CellChunk> = (0..16)
+        .map(|square| CellChunk {
+            kind: 0,
+            roots_min: plants[square].position,
+            roots_max: plants[square].position,
+            plants: square..square + 1,
+        })
+        .collect();
+    let mut shedding = Shedding::new(leaf_budget(TierId::DesktopHigh));
+    shedding.lay(&kinds, chunks.iter().map(|chunk| (chunk, &plants[..])), &effects);
+    shedding.set_eye(Some(Vec3::new(0.0, 1.7, 0.0)));
+    let wind = Wind { direction: Vec3::X, strength: 2.0, gustiness: 0.6 };
+    let mut frame = VfxFrame::default();
+    let mut run = |shedding: &mut Shedding, effects: &mut WorldEffects, from: u64, steps: u64| {
+        for tick in from..from + steps {
+            if tick % 60 == 0 {
+                shedding.blow(Vec3::new(-8.0, 1.0, -8.0));
+            }
+            let air = ResolvedWind { state: WindState::new(&wind, tick as f64 / 60.0), ..ResolvedWind::CALM };
+            shedding.step(effects, &air, tick, 1.0 / 60.0);
+            effects.step(1.0 / 60.0);
+            frame.clear();
+            effects.append_frame(&mut frame, 0.5);
+        }
+    };
+    run(&mut shedding, &mut effects, 0, 1200);
+    let ((), counts) = alloc::count_in_scope(|| run(&mut shedding, &mut effects, 1200, 3600));
+    if PER_THREAD_COUNTS {
+        assert_eq!(counts.allocations, 0, "rule R6");
+    }
+    let stats = shedding.stats();
+    assert!(stats.leaves > 0 && stats.bursts > 0 && stats.chunks == 12, "the 12 within 30 m: {stats:?}");
+}

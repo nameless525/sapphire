@@ -33,6 +33,8 @@
 //! - **The world's own effects** ([`effects`], M6 N9): a second effects world beside combat's, on the world's
 //!   clock and a budget of its own, playing a zone's placed effects while their cells are in and what other
 //!   systems start in the world, appended to the frame's effects after combat's.
+//! - **Falling leaves and petals** ([`shed`], M6 G5): which of a zone's trees shed near the eye, how often in the
+//!   wind's gusts and in a blow, from where in their crowns; the world's own effects draw them.
 //!
 //! The rest of spec §5.21 (zone transitions and encounter volumes) arrives with M3; time of day's
 //! volumes become zone data then.
@@ -62,6 +64,7 @@ pub mod field;
 pub mod fog_volumes;
 pub mod light_rig;
 pub mod screen_effects;
+pub mod shed;
 pub mod streaming;
 pub mod tod;
 pub mod weather;

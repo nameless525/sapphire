@@ -27,18 +27,23 @@
 //!   the tier's `foliage_field.grass_ring`, and a later update hands those done to the field with their cells
 //!   (the next, waiting for them, where [`ZoneField::set_grass_waits`]). Its kinds are the field's ring grass
 //!   ([`FieldKind::ring_grass`]).
+//! - **What falls** (M6 G5): the kinds that shed, each with its canopy's box (its mesh's canopy proxy's, taken as
+//!   the mesh uploads, [`canopy_bounds`]) and its mesh's, which the scene's shedding is laid with
+//!   ([`ZoneField::shed_kinds`]) beside the cells' trees.
 //!
 //! [`Content::begin_zone`]: crate::content::Content::begin_zone
 //! [`Content::update`]: crate::content::Content::update
 
-use sapphire_assets::mesh::Mesh;
+use sapphire_assets::mesh::{ArchivedMesh, Bounds, Mesh};
 use sapphire_assets::texture::AtlasTop;
 use sapphire_assets::texture_level::TextureLevel;
 use sapphire_assets::{AssetId, AssetServer, Handle, LoadPriority, LoadState, TextureAsset};
+use sapphire_math::Vec3;
 use sapphire_render::quality::TierId;
 use sapphire_render::texture::GpuTexture;
 use sapphire_render::{FieldChunk, FieldImpostor, FieldInstance, FieldKind, MeshHandle, Renderer};
 use sapphire_world::field::{FieldCellStats, FieldCells, FieldChange};
+use sapphire_world::shed::ShedKind;
 use sapphire_zone::foliage::ScatterInstance;
 use sapphire_zone::terrain::TerrainTile;
 use sapphire_zone::{Foliage, Zone};
@@ -219,6 +224,30 @@ impl ZoneField {
         let parts = (zone, self.foliage.as_ref(), tiles);
         let ring = (self.grass_ring, self.grass_chunks);
         self.grass.follow(server, parts, self.kinds_set, &mut self.cells, eye, offset, ring);
+    }
+
+    /// The zone's kinds as shedding reads them (M6 G5), once they're set in the field: each one's shed, and its
+    /// canopy's and its mesh's boxes by `boxes` (a mesh's bounds and its canopy proxy's, by its ID), the top half of
+    /// its mesh standing for a canopy where it has no proxy. A kind whose mesh `boxes` doesn't know sheds nothing.
+    /// `None` while the kinds aren't set.
+    pub(crate) fn shed_kinds(
+        &self,
+        server: &AssetServer,
+        boxes: impl Fn(AssetId) -> Option<([[f32; 3]; 2], Option<[[f32; 3]; 2]>)>,
+    ) -> Option<Vec<ShedKind>> {
+        let foliage = server.get(self.foliage.as_ref().filter(|_| self.kinds_set)?)?;
+        let kinds = foliage.kinds.iter().map(|kind| {
+            let found =
+                kind.shed.as_ref().and_then(|shed| Some((shed, boxes(kind.model.to_native().mesh())?)));
+            let Some((shed, ([low, high], canopy))) = found else {
+                return ShedKind { shed: None, canopy: [Vec3::ZERO; 2], whole: [Vec3::ZERO; 2] };
+            };
+            let whole = [Vec3::from(low), Vec3::from(high)];
+            let top_half = [Vec3::new(low[0], (low[1] + high[1]) * 0.5, low[2]), whole[1]];
+            let canopy = canopy.map_or(top_half, |[low, high]| [Vec3::from(low), Vec3::from(high)]);
+            ShedKind { shed: Some(shed.to_native()), canopy, whole }
+        });
+        Some(kinds.collect())
     }
 
     /// A frame of it, after the uploads: the kinds set if they're wanted and in, then the cells' changes.
@@ -520,6 +549,17 @@ pub(crate) fn ask_atlases(
         }
     });
     Some(asked.collect())
+}
+
+/// The box round `mesh`'s canopy proxy (M6 G3), in its space: what a tree's leaves fall from (M6 G5). `None` for a
+/// mesh without one.
+pub(crate) fn canopy_bounds(mesh: &ArchivedMesh) -> Option<[[f32; 3]; 2]> {
+    let proxy = mesh.proxy.as_ref()?;
+    let first = proxy.first_index.to_native() as usize;
+    let indices = mesh.indices.get(first..first + proxy.index_count.to_native() as usize)?;
+    let points = indices.iter().filter_map(|index| mesh.streams.position(index.to_native() as usize));
+    let bounds = Bounds::enclosing(points);
+    (!indices.is_empty() && bounds.is_valid()).then_some([bounds.min, bounds.max])
 }
 
 /// A cooked plant as the field draws it: the same sixteen bytes.

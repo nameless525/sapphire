@@ -144,6 +144,7 @@ Measuring the character pixel (dev builds; never a shipping look):
   --ice on|off                   Frozen water drawn as ice (the tier's: on), or not drawn
   --cloud-shadows on|off         The storm deck's shadow on the world, or none (the tier's)
   --water-refraction on|off      The bed bent through the water from a half-sized copy, or not (the tier's)
+  --rain-on-water on|off         Rain's rings and the storm's whitecaps on water, or neither (the tier's: on)
 
 The texture streamer's CPU (dev builds; M6 J4):
   --streamer-walk all|skip       Walk every texture a frame, or skip the idle ones (skip)
@@ -934,6 +935,10 @@ pub(crate) struct Options {
     /// `WaterSettings::refraction` off), the arm the `water-refraction` probe prices the desktops' copy against; `on`
     /// is the tier's, the default.
     pub water_refraction_off: bool,
+    /// `--rain-on-water on|off` (`dev` builds): `off` rings no water in the rain and breaks no whitecaps in a storm
+    /// (M6 H6, `WaterSettings::rain_rings` at 0 and `whitecaps` off), the arm the `rain-on-water` probe prices the
+    /// tier's two override constants against; `on` is the tier's, the default.
+    pub rain_on_water_off: bool,
     /// `--effects-heavy on|off` (`dev` builds, with `--cues`): `on` lays the combat library's heaviest effects on
     /// every fighter each step until three quarters of any of combat's caps is taken (M6 N10,
     /// `FightShow::set_heavy_effects`), a stated dev load, so the fight's effects, particles and events stand near
@@ -1634,6 +1639,8 @@ impl Options {
                     shore: self.shore_waves.unwrap_or(tier.water.ocean.shore),
                     ..tier.water.ocean
                 },
+                rain_rings: if self.rain_on_water_off { 0 } else { tier.water.rain_rings },
+                whitecaps: tier.water.whitecaps && !self.rain_on_water_off,
                 ..tier.water
             },
             shadows: tier.shadows.map(|shadows| ShadowSettings {
@@ -2760,6 +2767,19 @@ impl Options {
                         ));
                     }
                     options.hold_off = match value(name)?.as_str() {
+                        "on" => false,
+                        "off" => true,
+                        other => return Err(format!("{name} expects on or off, got {other:?}")),
+                    };
+                }
+                "--rain-on-water" => {
+                    if cfg!(not(feature = "dev")) {
+                        return Err(format!(
+                            "{name} prices the rain's rings and the storm's whitecaps on water against neither, \
+                             which only `dev` builds measure (`--features dev`)"
+                        ));
+                    }
+                    options.rain_on_water_off = match value(name)?.as_str() {
                         "on" => false,
                         "off" => true,
                         other => return Err(format!("{name} expects on or off, got {other:?}")),
@@ -4573,6 +4593,26 @@ mod tests {
         let (per_object, _) = parse(&["--light-path=per-object"]).unwrap();
         assert_eq!(per_object.render_settings(RenderSettings::default()).light_path, LightPath::PerObject);
         assert!(parse(&["--light-path", "deferred"]).is_err());
+    }
+
+    /// `--rain-on-water off` rings no water and breaks no whitecaps, and leaves the rest of the tier's water; `on`
+    /// is the tier's (M6 H6). The `water:` field is where H2's and W4's own water flags land too, so this is what
+    /// catches one of them dropped in a merge.
+    #[cfg(feature = "dev")]
+    #[test]
+    fn rain_on_water_off_rings_no_water_and_breaks_no_whitecaps() {
+        let tier = RenderSettings::default();
+        assert!(
+            tier.water.rain_rings > 0 && tier.water.whitecaps,
+            "the default rings and breaks: {:?}",
+            tier.water
+        );
+        let (off, _) = parse(&["--rain-on-water", "off"]).unwrap();
+        let water = off.render_settings(tier).water;
+        assert_eq!((water.rain_rings, water.whitecaps), (0, false));
+        assert_eq!(WaterSettings { rain_rings: tier.water.rain_rings, whitecaps: true, ..water }, tier.water);
+        let (on, _) = parse(&["--rain-on-water", "on"]).unwrap();
+        assert_eq!(on.render_settings(tier).water, tier.water);
     }
 
     #[test]
@@ -6864,11 +6904,12 @@ mod tests {
     /// `--tree-impostors`, G2c's `--field-crossfade`, J7b's `--far-proxies`, N4b's `--effect-sheets`, N5's
     /// `--effect-terms`, N8b's `--stateless`, V2's `--fog-volumes`, W7's `--ripples`, N10's `--effects-heavy`, N6's
     /// `--vfx-ribbons`, H3b's `--river-flow`, V3's `--darkness`, V10's `--beams`, V9's `--ambience`, Y5's
-    /// `--far-sheets`, V6's `--ice`, V12's `--cloud-shadows` and W4's `--water-refraction`) sets its one switch in a
-    /// dev build, the default is the shipping pixel, and a build without `dev` refuses them all.
+    /// `--far-sheets`, V6's `--ice`, V12's `--cloud-shadows`, W4's `--water-refraction` and H6's `--rain-on-water`)
+    /// sets its one switch in a dev build, the default is the shipping pixel, and a build without `dev` refuses them
+    /// all.
     #[test]
     fn each_measure_flag_sets_its_one_switch_in_dev_builds_alone() {
-        let flags: [&[&str]; 50] = [
+        let flags: [&[&str]; 51] = [
             &["--measure-no-rim"],
             &["--measure-no-local-lights"],
             &["--measure-light-cap", "8"],
@@ -6929,6 +6970,7 @@ mod tests {
             &["--cloud-shadows", "off"],
             &["--vfx-mesh-particles", "on", "--capture", "x.png", "--replay", "a.sreplay", "--cues"],
             &["--water-refraction", "off"],
+            &["--rain-on-water", "off"],
         ];
         let (plain, _) = parse(&[]).expect("no flags");
         assert!(
@@ -6972,6 +7014,7 @@ mod tests {
                 && plain.cloud_shadows.is_none()
                 && !plain.vfx_mesh_particles
                 && !plain.water_refraction_off
+                && !plain.rain_on_water_off
         );
         assert!(
             plain.render_settings_quietly(RenderSettings::default()).probe_cell_classes,
@@ -7025,7 +7068,8 @@ mod tests {
                 + usize::from(options.ice_off)
                 + usize::from(options.cloud_shadows.is_some())
                 + usize::from(options.vfx_mesh_particles)
-                + usize::from(options.water_refraction_off);
+                + usize::from(options.water_refraction_off)
+                + usize::from(options.rain_on_water_off);
             // The terms are laid on the sheets' map, which their flag needs.
             assert_eq!(on, 1 + usize::from(options.effect_terms), "{flag:?} sets one thing");
         }

@@ -2506,6 +2506,46 @@
                 rows: ["gpu frame", "gpu main", "cpu frame"],
                 settles: ["W4"],
             ),
+            // H6: the rain's rings on water and the sea's whitecaps (`--rain-on-water on|off`, dev builds; off rings no
+            // water and breaks no whitecaps), on the batch's `nature-rain` storm arm by its exact arguments (the tool's
+            // storm over the plan's rain, its sea 1.0, a storm share of 1), whose walk runs down the river and past the
+            // lake, both ringing; on every tier (Mobile-Low rings and breaks none, its arms the same pixels, the pair's
+            // noise). The water draws in the main pass, so its share is `gpu main`'s. The kill line
+            // (H6's row): over 0.03 ms, read `on` against `off`. `Q_COUNTS=1` walks read the layers the drawn water
+            // walked (`water rain ring layers`) and whether the sea's grid drew (`water grid draws`: it doesn't here).
+            (
+                name: "rain-on-water",
+                about: "the nature walk's first half in the storm, its river and lake ringing in the rain or not",
+                args: [
+                    "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
+                    "off", "--weather-state", "storm",
+                ],
+                tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
+                frames: Count(3800),
+                read: [Cpu, Gpu, Counts],
+                variants: [(name: "on", args: ["--rain-on-water", "on"]), (name: "off", args: ["--rain-on-water", "off"])],
+                rows: ["gpu frame", "gpu main", "water grid draws", "water rain ring layers"],
+                settles: ["H6"],
+            ),
+            // H6's sea: `rain-on-water`'s walk never reaches the sea, and the whitecaps are on the sea's grid alone, so
+            // its arms price the rings alone. This one walks the coast (`ocean-grid`'s walk, down the beach to the
+            // shore, the sea's grid drawing: `water grid draws`) in the tool's storm (its rain falling, a sea of 1.0, a
+            // storm share of 1) with the same arms: `on` rings the sea and breaks its whitecaps, `off` neither. The
+            // kill line reads both probes: over 0.03 ms of `gpu main` on either, between the arms.
+            (
+                name: "rain-on-sea",
+                about: "the coast walked at dusk in the storm, its sea ringing and breaking whitecaps or not",
+                args: [
+                    "--zone", "nature", "--zone-walk", "coast", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
+                    "off", "--weather-state", "storm",
+                ],
+                tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
+                frames: Count(3800),
+                read: [Cpu, Gpu, Counts],
+                variants: [(name: "on", args: ["--rain-on-water", "on"]), (name: "off", args: ["--rain-on-water", "off"])],
+                rows: ["gpu frame", "gpu main", "water grid draws", "water rain ring layers"],
+                settles: ["H6"],
+            ),
         ],
     ),
 )

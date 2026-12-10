@@ -409,6 +409,8 @@ pub(crate) struct Counted {
     pub water_refraction_bytes: u64,
     /// 1 on a frame the camera is under water (M6 W4, `FogStats::underwater`).
     pub under_water: u32,
+    /// The rain's ring layers the drawn water walked (M6 H6).
+    pub water_rain_rings: u32,
     /// What the renderer's bookkeeping worked on (M6 J6), for `--bench-trace` alone, never count rows: the frame
     /// graph's passes run and culled and its transients (`GraphStats`), 0 on a frame whose graph never ran
     /// (`Stage::lose_frames`), and the draw list's builds so far, patched or whole (`RenderStats::draw_list_builds`),
@@ -718,6 +720,7 @@ impl Counted {
             water_refraction_copies: render.water.refraction_copies,
             water_refraction_bytes: render.water.refraction_bytes,
             under_water: u32::from(render.fog.underwater),
+            water_rain_rings: render.water.rain_rings,
             draw_list_builds: render.draw_list_builds,
             draw_list_patches: render.draw_list_patches,
             draw_records: render.draw_records_written,
@@ -918,10 +921,10 @@ const GROUPS: [&str; 24] = [
 /// effects world's (M6 N10), the zone's ambient life (M6 V9), rain on surfaces (M6 W7) and wet characters (M6 W9),
 /// the storm sky's (M6 Y4) with its deck's shadow (M6 V12), the ragdolls' (M6 A10), powered reactions' among them
 /// (M6 A12), the far world's (M6 J7), the water's (M6 W3b, its waves M6 H1a, the sea's grid M6 H1b, running water
-/// M6 H3b, its ice M6 V6), the foliage field's (M6 G2a) with the zone's cells on their way to it (M6 G2b), its
-/// trees' casters (M6 G3) and its grass ring (M6 W15a), a zone's terrain's (M6 W13a), the fog's volumes (M6 V2),
-/// eye adaptation's (M6 V4) and the footprints (M6 V7).
-pub(crate) static COUNT_ROWS: [CountRow; 344] = [
+/// M6 H3b, its ice M6 V6, rain on it M6 H6), the foliage field's (M6 G2a) with the zone's cells on their way to it
+/// (M6 G2b), its trees' casters (M6 G3) and its grass ring (M6 W15a), a zone's terrain's (M6 W13a), the fog's volumes
+/// (M6 V2), eye adaptation's (M6 V4) and the footprints (M6 V7).
+pub(crate) static COUNT_ROWS: [CountRow; 345] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -1382,6 +1385,8 @@ pub(crate) static COUNT_ROWS: [CountRow; 344] = [
     row(WATER, "water frames under water", |c| u64::from(c.under_water)),
     row(WATER, "water refraction copies", |c| u64::from(c.water_refraction_copies)),
     row(WATER, "water refraction bytes", |c| c.water_refraction_bytes),
+    // Rain on water (M6 H6): the rain's ring layers the drawn water walked, which the `rain-on-water` probe reads.
+    row(WATER, "water rain ring layers", |c| u64::from(c.water_rain_rings)),
     // The foliage field (M6 G2a): the main view's chunks culled and drawn, its plants by level and its draws, and
     // the cascades' caster draws, each with those the tier's cap left out. Its cull's CPU (G2's kill line:
     // 0.3 ms on Desktop-Low) is the CPU table's `field cull`.

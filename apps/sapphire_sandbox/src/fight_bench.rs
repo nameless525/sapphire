@@ -1800,6 +1800,7 @@ mod tests {
                                 || arg.starts_with("--ambience")
                                 || arg == "--cutin-filter"
                                 || arg.starts_with("--vfx-mesh-particles")
+                                || arg == "--rain-on-water"
                         };
                         if cfg!(not(feature = "dev")) && args.iter().any(dev_only) {
                             continue;

@@ -3277,6 +3277,56 @@
                 rows: ["gpu frame", "gpu main", "terrain light lists", "terrain patches lit"],
                 settles: ["W13d"],
             ),
+            // Y9: exit test 15's two timed lines, each the weather's whole price against the same walk with none, on
+            // every tier, the walk's first half (`nature-rain`'s frames) with the tool's state over the plan's rain:
+            // - `day-storm`: at dusk, the storm (its rain and far sheets, lightning, the deck and its cloud shadows,
+            //   the sea's swell and the cover's wetness) against `clear`. The line: about 0.55, 0.5, 0.55 and 0.35 ms
+            //   down the tiers, the sum of the storm's rows [E], within 1.5 times, read as `gpu frame` storm against
+            //   clear through `nature-walk`'s factor (borrowed).
+            // - `day-snowy-night`: at 23:00, the lamps lit, the snow (its fall, the frost and the snow's cover and
+            //   the characters' breath) against `clear`. The line: about 0.66 ms on Desktop-High and 0.22 on
+            //   Mobile-Low [E], within 1.5 times, read as `day-storm`'s. The High tiers between are read, not judged.
+            // The day's walk itself (`--weather-plan bench/nature/day.weather_plan.ron`) is counted, not timed: a
+            // timed phase reads one state, and the day changes state every few hundred frames. `Q_COUNTS=1` walks
+            // read `world effects`, `precipitation drops`, `precipitation layers` and `cloud shadows`.
+            (
+                name: "day-storm",
+                about: "the nature walk's first half at dusk in the tool's storm against a clear sky: exit test 15's storm line",
+                args: [
+                    "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
+                    "off",
+                ],
+                frames: Count(3800),
+                read: [Cpu, Gpu, Counts],
+                variants: [
+                    (name: "storm", args: ["--weather-state", "storm"]),
+                    (name: "clear", args: ["--weather-state", "clear"]),
+                ],
+                rows: [
+                    "gpu frame", "cpu frame", "gpu main", "gpu precipitation", "gpu effects", "world effects",
+                    "precipitation drops", "precipitation layers", "cloud shadows",
+                ],
+                settles: ["Y9"],
+            ),
+            (
+                name: "day-snowy-night",
+                about: "the nature walk's first half at 23:00 in the tool's snow against a clear night: exit test 15's snowy night",
+                args: [
+                    "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "23", "--no-hot-reload", "--live-link",
+                    "off",
+                ],
+                frames: Count(3800),
+                read: [Cpu, Gpu, Counts],
+                variants: [
+                    (name: "snow", args: ["--weather-state", "snow"]),
+                    (name: "clear", args: ["--weather-state", "clear"]),
+                ],
+                rows: [
+                    "gpu frame", "cpu frame", "gpu main", "gpu precipitation", "gpu effects", "world effects",
+                    "precipitation drops", "precipitation layers", "characters breathing",
+                ],
+                settles: ["Y9"],
+            ),
         ],
     ),
 )

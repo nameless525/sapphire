@@ -6174,6 +6174,24 @@
                        "--weather-state", "mist", "--weather", "0.3,0"],
                 ci_seconds: (lavapipe: 19.0, warp: 60.9),
             ),
+            // Screen-space reflections (M6 W10): `rain-shelter`'s place flooded under a dry sky (the tool's weather,
+            // wetness full and puddles at 0.8), the character standing in the yard's puddles before the shelter. The
+            // puddles mirror her, the shelter's front and the posts, traced into the last resolved frame at half the
+            // scene's size, and the sky and the yard's probe where a ray leaves the screen. Her own lines are the line
+            // pass's; her reflection's are pixels of the frame. Metal only.
+            (
+                name: "ssr-puddle-character",
+                ticks: 90,
+                args: ["--zone", "proving_ground:-24,0,25,0", "--time-of-day", "13", "--tier", "desktop-high",
+                       "--ao", "off", "--capture-frames", "32", "--weather", "1,0.8", "--wet-characters", "off"],
+            ),
+            // The same on Desktop-Low, which traces at a quarter of the scene's size in fewer steps.
+            (
+                name: "ssr-puddle-character-desktop-low",
+                ticks: 90,
+                args: ["--zone", "proving_ground:-24,0,25,0", "--time-of-day", "13", "--tier", "desktop-low",
+                       "--ao", "off", "--capture-frames", "32", "--weather", "1,0.8", "--wet-characters", "off"],
+            ),
         ],
     ),
 )

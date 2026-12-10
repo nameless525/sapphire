@@ -2729,6 +2729,64 @@
                 rows: ["gpu_frame_us", "gpu_main_us", "gpu_planar_us"],
                 settles: ["W11"],
             ),
+            // N13: effects' lights in the fight that ships (`fight-ships`, by its exact arguments). Both arms
+            // (`--vfx-lights on|off`, `dev` builds alone) lay the shipped `fireball_glow` at the middle of one more of
+            // the fight's first fighters than the tier's cap on effects' lights holds (5, 5, 3 and 1), each following
+            // its fighter on its own clock and laid again as it burns out, so the cap stands full (4, 4, 2 and 0
+            // lights) and refuses one; `on` draws their lights, `off` takes them out of the frame, so the arms differ
+            // in the lights alone. They join the frame's local lights through the clusters on the desktops and the
+            // per-object lists on the phones, with no pipeline of their own. B9's `light-sweep` stands as the light
+            // loop's base. The kill line (N13's row): a light over 0.1 ms on Desktop-High's `gpu main`, read as the
+            // arms' difference over its four lights; `gpu clustering and ao` reads what the lights add to the clusters
+            // (a frame without lights skips them) and `cpu frame` the phones' per-object lists, chosen again each frame
+            // a light moves; `combat effect lights` and `effect lights refused` are the counts' rows.
+            (
+                name: "effect-lights",
+                about: "the fight that ships with the shipped lit fireball on its first fighters, its lights drawn and taken out",
+                args: [
+                    "--arena", "--replay", "{replays}/district-ultimate.sreplay", "--party", "--time-of-day", "13",
+                    "--mount", "zone_proving_hub", "--ambient", "on", "--hud", "live", "--cues", "--no-hot-reload",
+                    "--live-link", "off",
+                ],
+                tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
+                frames: Count(1600),
+                read: [Cpu, Gpu, Counts],
+                variants: [
+                    (name: "lights-on", args: ["--vfx-lights", "on"]),
+                    (name: "lights-off", args: ["--vfx-lights", "off"]),
+                ],
+                rows: ["gpu frame", "gpu main", "gpu clustering and ao", "cpu frame"],
+                settles: ["N13"],
+            ),
+            // N13: particles' bends in the fight that ships (`fight-ships`, by its exact arguments). Both arms
+            // (`--vfx-bends on|off`, `dev` builds alone) lay the shipped `heat_haze` at the middle of one more of the
+            // fight's first fighters than the tier's cap on particles' bends has room for (3, 3, 2 and none). Each
+            // haze holds 26 places under the cap (64, 64, 32 and 0), the most rounds it keeps alive, of which about
+            // 20 live, so the cap admits 2, 2 and 1 whole, about 40, 40 and 20 bends, and the last waits, counted;
+            // `on` draws their bends, `off` takes them out of the frame, so the arms differ in the bends alone: one
+            // instanced call in the distortion pass, and post's distorted composite where the off arm's frame has no
+            // other bend. The kill line (N13's row): bends over 0.1 ms on Desktop-High, read as the arms' difference
+            // in `gpu frame`, and the bench's `gpu_distortion_duration_us` (the pass runs beside the main pass, so its
+            // own time reads 0), scaled to the cap by `bend sprites drawn` (the difference × 64 / drawn), since the
+            // load draws about 40 of Desktop-High's 64; `bend sprites drawn` is the counts' row.
+            (
+                name: "sprite-bends",
+                about: "the fight that ships with the shipped heat haze on its first fighters, its bends drawn and taken out",
+                args: [
+                    "--arena", "--replay", "{replays}/district-ultimate.sreplay", "--party", "--time-of-day", "13",
+                    "--mount", "zone_proving_hub", "--ambient", "on", "--hud", "live", "--cues", "--no-hot-reload",
+                    "--live-link", "off",
+                ],
+                tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
+                frames: Count(1600),
+                read: [Cpu, Gpu, Counts],
+                variants: [
+                    (name: "bends-on", args: ["--vfx-bends", "on"]),
+                    (name: "bends-off", args: ["--vfx-bends", "off"]),
+                ],
+                rows: ["gpu frame", "gpu main", "gpu post"],
+                settles: ["N13"],
+            ),
         ],
     ),
 )

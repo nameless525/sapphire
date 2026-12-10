@@ -964,6 +964,16 @@ pub(crate) struct Options {
     /// next one's, so the fight's ribbon points stand under load: the `ribbons-beams` probe's on against off.
     /// `off`, the default, lays none.
     pub vfx_ribbons: bool,
+    /// `--vfx-lights on|off` (`dev` builds, with `--cues`): lays the shipped `fireball_glow` on one more of the first
+    /// fighters than the tier's cap on effects' lights holds, laid again as each burns out (M6 N13,
+    /// `FightShow::set_lit_effects`), a stated dev load, and draws their lights (`on`) or takes them out of the frame
+    /// (`off`): the `effect-lights` probe's arms, differing in the lights alone. None, the default, lays none.
+    pub vfx_lights: Option<bool>,
+    /// `--vfx-bends on|off` (`dev` builds, with `--cues`): lays the shipped `heat_haze` on one more of the first
+    /// fighters than the tier's cap on particles' bends has room for (M6 N13, `FightShow::set_bending_effects`), a
+    /// stated dev load, and draws their bends (`on`) or takes them out of the frame (`off`): the `sprite-bends`
+    /// probe's arms, differing in the bends alone. None, the default, lays none.
+    pub vfx_bends: Option<bool>,
     /// `--river-flow on|off` (`dev` builds): `off` draws every water body still (M6 H3b, `Scene::set_river_flow`):
     /// no ripples riding a current, no rapids' foam, no falls; the `river-falls` probe's arm against `on`, the
     /// default, a river running.
@@ -1043,7 +1053,8 @@ pub(crate) struct Options {
     /// 1) on the fight's screen effects (M4 A2, A3; `FightShow::set_effect_scale`). None draws them as authored.
     pub effect_scale: Option<EffectScale>,
     /// `--vfx arc|hit|dust|duel|mesh-*|decal-*|distort-*|forces|events|sheets|banded-dust|ribbon-beam|
-    /// mesh-particles`: plays effects at fixed ticks (M2 E2, M5 L5, L6, L7, M6 N2, N3, N4b, N5, N6, N7).
+    /// mesh-particles|light|sprite-bend`: plays effects at fixed ticks (M2 E2, M5 L5, L6, L7, M6 N2, N3, N4b, N5, N6,
+    /// N7, N13).
     pub vfx: Option<VfxShow>,
     /// `--view <yaw>,<pitch>`: the orbit camera's starting angles in degrees instead of the
     /// framing's (yaw orbits right from in front of the character; negative pitch looks up).
@@ -2936,6 +2947,32 @@ impl Options {
                         other => return Err(format!("{name} expects on, off or cap, got {other:?}")),
                     };
                 }
+                "--vfx-lights" => {
+                    if cfg!(not(feature = "dev")) {
+                        return Err(format!(
+                            "{name} lays the shipped lit effect on the fighters for its measure, which only `dev` \
+                             builds take (`--features dev`)"
+                        ));
+                    }
+                    options.vfx_lights = Some(match value(name)?.as_str() {
+                        "on" => true,
+                        "off" => false,
+                        other => return Err(format!("{name} expects on or off, got {other:?}")),
+                    });
+                }
+                "--vfx-bends" => {
+                    if cfg!(not(feature = "dev")) {
+                        return Err(format!(
+                            "{name} lays the shipped bending effect on the fighters for its measure, which only \
+                             `dev` builds take (`--features dev`)"
+                        ));
+                    }
+                    options.vfx_bends = Some(match value(name)?.as_str() {
+                        "on" => true,
+                        "off" => false,
+                        other => return Err(format!("{name} expects on or off, got {other:?}")),
+                    });
+                }
                 "--effect-sheets" => {
                     if cfg!(not(feature = "dev")) {
                         return Err(format!(
@@ -4012,6 +4049,14 @@ impl Options {
         if options.vfx_ribbons && !options.cues {
             return Err(
                 "--vfx-ribbons needs --cues: it lays the cues' ribbons and beams on the fighters".to_owned()
+            );
+        }
+        if options.vfx_lights.is_some() && !options.cues {
+            return Err("--vfx-lights needs --cues: it lays the cues' lit effect on the fighters".to_owned());
+        }
+        if options.vfx_bends.is_some() && !options.cues {
+            return Err(
+                "--vfx-bends needs --cues: it lays the cues' bending effect on the fighters".to_owned()
             );
         }
         if options.effect_sheets && !options.cues {
@@ -7009,11 +7054,11 @@ mod tests {
     /// V2's `--fog-volumes`, W7's `--ripples`, N10's `--effects-heavy`, N6's `--vfx-ribbons`, H3b's `--river-flow`,
     /// V3's `--darkness`, V10's `--beams`, V9's `--ambience`, Y5's `--far-sheets`, V6's `--ice`, V12's
     /// `--cloud-shadows`, W4's `--water-refraction`, H6's `--rain-on-water`, W10's `--ssr`, H5's `--floaters`, W5's
-    /// `--wakes`, H6b's `--wading` and W11's `--planar-reflection`) sets its one switch in a dev build, the default is
-    /// the shipping pixel, and a build without `dev` refuses them all.
+    /// `--wakes`, H6b's `--wading`, W11's `--planar-reflection`, and N13's `--vfx-lights` and `--vfx-bends`) sets its
+    /// one switch in a dev build, the default is the shipping pixel, and a build without `dev` refuses them all.
     #[test]
     fn each_measure_flag_sets_its_one_switch_in_dev_builds_alone() {
-        let flags: [&[&str]; 56] = [
+        let flags: [&[&str]; 58] = [
             &["--measure-no-rim"],
             &["--measure-no-local-lights"],
             &["--measure-light-cap", "8"],
@@ -7080,6 +7125,8 @@ mod tests {
             &["--wakes", "off"],
             &["--wading", "off"],
             &["--planar-reflection", "off"],
+            &["--vfx-lights", "off", "--capture", "x.png", "--replay", "a.sreplay", "--cues"],
+            &["--vfx-bends", "off", "--capture", "x.png", "--replay", "a.sreplay", "--cues"],
         ];
         let (plain, _) = parse(&[]).expect("no flags");
         assert!(
@@ -7129,6 +7176,8 @@ mod tests {
                 && !plain.wakes_off
                 && !plain.wading_off
                 && !plain.planar_reflection_off
+                && plain.vfx_lights.is_none()
+                && plain.vfx_bends.is_none()
         );
         assert!(
             plain.render_settings_quietly(RenderSettings::default()).probe_cell_classes,
@@ -7188,7 +7237,9 @@ mod tests {
                 + usize::from(options.floaters_still)
                 + usize::from(options.wakes_off)
                 + usize::from(options.wading_off)
-                + usize::from(options.planar_reflection_off);
+                + usize::from(options.planar_reflection_off)
+                + usize::from(options.vfx_lights.is_some())
+                + usize::from(options.vfx_bends.is_some());
             // The terms are laid on the sheets' map, which their flag needs.
             assert_eq!(on, 1 + usize::from(options.effect_terms), "{flag:?} sets one thing");
         }
@@ -7208,6 +7259,9 @@ mod tests {
             // M6 N7: the mesh particles are laid on the cues' fighters, so they need them.
             let meshes = parse(&["--vfx-mesh-particles", "on"]).unwrap_err();
             assert!(meshes.contains("--vfx-mesh-particles needs --cues"));
+            // M6 N13: the lit effect is laid on the cues' fighters, so either arm needs them.
+            assert!(parse(&["--vfx-lights", "on"]).unwrap_err().contains("--vfx-lights needs --cues"));
+            assert!(parse(&["--vfx-bends", "on"]).unwrap_err().contains("--vfx-bends needs --cues"));
             assert!(!parse(&["--effect-sheets", "off"]).expect("off, the default").0.effect_sheets);
             // M6 N5: the terms are laid on the sheets' map, so the arm needs it.
             let terms = ["--effect-terms", "on", "--replay", "a.sreplay", "--cues"];

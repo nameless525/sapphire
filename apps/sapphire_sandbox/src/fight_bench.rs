@@ -1816,6 +1816,8 @@ mod tests {
                                 || arg.starts_with("--stateless")
                                 || arg.starts_with("--effects-heavy")
                                 || arg.starts_with("--vfx-ribbons")
+                                || arg.starts_with("--vfx-lights")
+                                || arg.starts_with("--vfx-bends")
                                 || arg == "--river-flow"
                                 || arg.starts_with("--ambience")
                                 || arg == "--cutin-filter"

@@ -308,6 +308,24 @@ pub struct CueShow {
     mesh_fighters: usize,
     #[cfg(any(test, feature = "dev"))]
     meshed: Vec<(ActorId, [Option<sapphire_vfx::EffectHandle>; 2])>,
+    /// The shipped lit effect a dev build lays on the first fighters (M6 N13, [`Self::set_lit`]): `fireball_glow`, or
+    /// none, off.
+    #[cfg(any(test, feature = "dev"))]
+    lit: Option<sapphire_vfx::EffectId>,
+    /// How many fighters it's laid on: one more than the tier's cap on effects' lights, so the cap binds.
+    #[cfg(any(test, feature = "dev"))]
+    lit_fighters: usize,
+    /// Each lit fighter's fireball, as laid: held for [`FOOTED`] fighters without allocating.
+    #[cfg(any(test, feature = "dev"))]
+    lit_laid: Vec<(ActorId, Option<sapphire_vfx::EffectHandle>)>,
+    /// The shipped bending effect a dev build lays on the first fighters (M6 N13, [`Self::set_hazy`]): `heat_haze`,
+    /// or none, off; on how many, and each one's, as laid.
+    #[cfg(any(test, feature = "dev"))]
+    hazy: Option<sapphire_vfx::EffectId>,
+    #[cfg(any(test, feature = "dev"))]
+    hazy_fighters: usize,
+    #[cfg(any(test, feature = "dev"))]
+    hazy_laid: Vec<(ActorId, Option<sapphire_vfx::EffectHandle>)>,
     dispatcher: CueDispatcher,
     /// The cues no document names: a perfect dodge's window and a named phase, for their marks (M4 A5).
     marks: CueMarks,
@@ -383,6 +401,18 @@ impl CueShow {
             mesh_fighters: 0,
             #[cfg(any(test, feature = "dev"))]
             meshed: Vec::with_capacity(FOOTED),
+            #[cfg(any(test, feature = "dev"))]
+            lit: None,
+            #[cfg(any(test, feature = "dev"))]
+            lit_fighters: 0,
+            #[cfg(any(test, feature = "dev"))]
+            lit_laid: Vec::with_capacity(FOOTED),
+            #[cfg(any(test, feature = "dev"))]
+            hazy: None,
+            #[cfg(any(test, feature = "dev"))]
+            hazy_fighters: 0,
+            #[cfg(any(test, feature = "dev"))]
+            hazy_laid: Vec::with_capacity(FOOTED),
             table,
             dispatcher,
             marks: CueMarks::default(),
@@ -553,6 +583,10 @@ impl CueShow {
         self.lay_ribbons(sim);
         #[cfg(any(test, feature = "dev"))]
         self.lay_mesh_particles(sim);
+        #[cfg(any(test, feature = "dev"))]
+        self.lay_lit(sim);
+        #[cfg(any(test, feature = "dev"))]
+        self.lay_hazy(sim);
         self.emitters.clear();
         self.emitters.extend(sim.actors().map(|actor| {
             let emitter = actor_emitter(&actor);
@@ -829,6 +863,57 @@ impl CueShow {
         }
     }
 
+    /// Lays the shipped lit effect on the fight's first fighters from now on, or stops it (M6 N13, a dev build's
+    /// `--vfx-lights on|off`): `fireball_glow` at each one's middle on its own clock, following it and laid again as
+    /// each burns out, on one more fighter than the tier's cap on effects' lights (5, 5, 3 and 1), so the cap stands
+    /// full and refuses one each frame a fireball burns: the `effect-lights` probe's load. A library without it lays
+    /// none.
+    #[cfg(any(test, feature = "dev"))]
+    pub(crate) fn set_lit(&mut self, on: bool) {
+        for (_, handle) in self.lit_laid.drain(..) {
+            if let Some(handle) = handle {
+                self.world.stop(handle);
+            }
+        }
+        self.lit = on.then(|| self.world.library().find("fireball_glow")).flatten();
+        self.lit_fighters = (self.world.budget().max_lights as usize + 1).min(FOOTED);
+    }
+
+    /// One step's lit load: see [`Self::set_lit`]. Allocates nothing.
+    #[cfg(any(test, feature = "dev"))]
+    fn lay_lit(&mut self, sim: &Simulation) {
+        let Some(fireball) = self.lit else { return };
+        lay_on(&mut self.world, sim, (fireball, self.lit_fighters), &mut self.lit_laid);
+    }
+
+    /// Lays the shipped bending effect on the fight's first fighters from now on, or stops it (M6 N13, a dev build's
+    /// `--vfx-bends on|off`): `heat_haze` at each one's middle on its own clock, following it, on one more fighter
+    /// than the tier's cap on particles' bends has room for. Each haze holds 26 places under the cap, the most
+    /// rounds it keeps alive (`Effect::most_bending`), of which about 20 live at once, so the cap admits 2, 2, 1 and
+    /// none of 3, 3, 2 and none (64, 64, 32 and 0): about 40, 40 and 20 bends drawn, and one haze waiting, counted.
+    /// The `sprite-bends` probe's load. A library without it lays none.
+    #[cfg(any(test, feature = "dev"))]
+    pub(crate) fn set_hazy(&mut self, on: bool) {
+        for (_, handle) in self.hazy_laid.drain(..) {
+            if let Some(handle) = handle {
+                self.world.stop(handle);
+            }
+        }
+        let library = self.world.library();
+        self.hazy = on.then(|| library.find("heat_haze")).flatten();
+        let places = self.hazy.and_then(|haze| library.effect(haze)).map_or(0, |haze| haze.most_bending());
+        let cap = u64::from(self.world.budget().max_sprite_bends);
+        self.hazy_fighters =
+            if cap == 0 || places == 0 { 0 } else { (cap / places + 1).min(FOOTED as u64) as usize };
+    }
+
+    /// One step's bending load: see [`Self::set_hazy`]. Allocates nothing.
+    #[cfg(any(test, feature = "dev"))]
+    fn lay_hazy(&mut self, sim: &Simulation) {
+        let Some(haze) = self.hazy else { return };
+        lay_on(&mut self.world, sim, (haze, self.hazy_fighters), &mut self.hazy_laid);
+    }
+
     /// Where the camera's eye is for the frames from now on, which each effect's level by distance is measured from
     /// (M6 N10, `VfxWorld::set_eye`): a far enemy's skills thin, and effects on the party's own clocks never do.
     pub(crate) fn set_eye(&mut self, eye: Vec3) {
@@ -1009,6 +1094,34 @@ fn on_stage(event: CueEvent, sim: &Simulation, stand: Vec3) -> CueEvent {
     CueEvent { hit: Some(hit), ..event }
 }
 
+/// Lays `effect` at the middle of each of the fight's first `fighters` on its own clock (a dev build's loads, M6
+/// N13): following each as it moves, and laid again as it ends. `laid` holds each fighter's, at most `fighters`.
+/// Allocates nothing once `laid` holds as many.
+#[cfg(any(test, feature = "dev"))]
+fn lay_on(
+    world: &mut VfxWorld,
+    sim: &Simulation,
+    (effect, fighters): (sapphire_vfx::EffectId, usize),
+    laid: &mut Vec<(ActorId, Option<sapphire_vfx::EffectHandle>)>,
+) {
+    for actor in sim.actors().take(fighters) {
+        let placement = sapphire_vfx::Placement::at(actor.position + Vec3::Y);
+        let place = match laid.iter().position(|(on, _)| *on == actor.id) {
+            Some(place) => place,
+            None if laid.len() < fighters => {
+                laid.push((actor.id, None));
+                laid.len() - 1
+            }
+            None => continue,
+        };
+        let (_, handle) = &mut laid[place];
+        match *handle {
+            Some(playing) if world.is_playing(playing) => world.set_placement(playing, placement),
+            _ => *handle = world.spawn(effect, owner_of(actor.id), placement),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use sapphire_gameplay::{ActorId, HitCue, HitOutcome};
@@ -1186,6 +1299,101 @@ mod tests {
                 show.advance_held(1.0 / 60.0);
             }
             assert_eq!(show.world.stats().effects, 0, "stopped, they end");
+        }
+    }
+
+    /// The bending load (M6 N13): the haze on one more fighter than each tier's cap on particles' bends has room for,
+    /// each holding its most alive (25 rounds) as its places, so the cap admits all but the last whole and draws
+    /// no more than their places; Mobile-Low lays none; off, they stop.
+    #[test]
+    fn the_hazy_load_holds_each_tiers_cap_on_particles_bends() {
+        use sapphire_gameplay::replay::{SCENARIOS, find_scenario};
+
+        let presets = ScreenLibrary::default_effects();
+        let scenario = find_scenario(&SCENARIOS, crate::arena::THREE_KINDS_SCENARIO).expect("listed");
+        let (sim, _) = scenario.start(scenario.config).expect("sets up");
+        for budget in
+            [VfxBudget::DESKTOP_HIGH, VfxBudget::DESKTOP_LOW, VfxBudget::MOBILE_HIGH, VfxBudget::MOBILE_LOW]
+        {
+            let mut show = CueShow::new(budget, &presets).expect("resolves");
+            show.set_hazy(true);
+            assert!(show.hazy.is_some(), "the shipped library has it");
+            let mut frame = VfxFrame::default();
+            for _ in 0..150 {
+                show.lay_hazy(&sim);
+                show.advance_held(1.0 / 60.0);
+            }
+            show.world.write_frame(&mut frame, 1.0);
+            let library = show.world.library();
+            let places =
+                library.effect(show.hazy.expect("laid")).expect("its effect").most_bending() as usize;
+            assert_eq!(places, 26, "12 rounds a second, living at most 2 s and a step, and one more");
+            let cap = budget.max_sprite_bends as usize;
+            let admitted = cap / places;
+            let laid = if cap == 0 { 0 } else { admitted + 1 };
+            assert_eq!(show.hazy_laid.len(), laid, "{budget:?}");
+            let stats = frame.stats;
+            assert_eq!(stats.reserved_sprite_bends as usize, admitted * places, "{budget:?}");
+            assert!(frame.sprite_bends.len() <= admitted * places, "{budget:?}: {stats:?}");
+            // Every admitted haze draws, and the one waiting is counted as it plays.
+            let mut owners = frame.owners.sprite_bends.clone();
+            owners.sort_unstable();
+            owners.dedup();
+            assert_eq!(owners.len(), admitted, "{budget:?}");
+            assert_eq!(stats.dropped_sprite_bends > 0, cap > 0, "{budget:?}: {stats:?}");
+            show.set_hazy(false);
+            assert!(show.hazy.is_none() && show.hazy_laid.is_empty());
+            for _ in 0..150 {
+                show.advance_held(1.0 / 60.0);
+            }
+            show.world.write_frame(&mut frame, 1.0);
+            assert!(frame.sprite_bends.is_empty(), "stopped, they fade");
+        }
+    }
+
+    /// The lit load (M6 N13): a fireball on one more fighter than each tier's cap on effects' lights, laid again as
+    /// each burns out, so the cap stands full and refuses the rest, Mobile-Low's every one; off, they stop.
+    #[test]
+    fn the_lit_load_holds_each_tiers_cap_on_effects_lights_full() {
+        use sapphire_gameplay::replay::{SCENARIOS, find_scenario};
+
+        let presets = ScreenLibrary::default_effects();
+        let scenario = find_scenario(&SCENARIOS, crate::arena::THREE_KINDS_SCENARIO).expect("listed");
+        let (sim, _) = scenario.start(scenario.config).expect("sets up");
+        for budget in
+            [VfxBudget::DESKTOP_HIGH, VfxBudget::DESKTOP_LOW, VfxBudget::MOBILE_HIGH, VfxBudget::MOBILE_LOW]
+        {
+            let mut show = CueShow::new(budget, &presets).expect("resolves");
+            show.set_lit(true);
+            assert!(show.lit.is_some(), "the shipped library has it");
+            let laid = budget.max_lights + 1;
+            let mut frame = VfxFrame::default();
+            // Past a fireball's life, so each has been laid again. A fireball laid again lights from the step after
+            // the last one's flame died, so for a step or two of each life the cap may stand a light short: it
+            // stands full on nearly every step, refusing the rest.
+            let mut full = 0;
+            for _ in 0..120 {
+                show.lay_lit(&sim);
+                show.advance_held(1.0 / 60.0);
+                show.world.write_frame(&mut frame, 1.0);
+                let stats = frame.stats;
+                assert!(
+                    stats.lights <= budget.max_lights && stats.refused_lights <= 1,
+                    "{budget:?}: {stats:?}"
+                );
+                assert_eq!(frame.lights.len(), stats.lights as usize, "{budget:?}");
+                full += u32::from(stats.lights == budget.max_lights && stats.refused_lights == 1);
+            }
+            assert!(full >= 100, "{budget:?}: the cap stood full on {full} of 120 steps");
+            assert_eq!(show.lit_laid.len(), laid as usize, "{budget:?}");
+            show.set_lit(false);
+            show.lay_lit(&sim);
+            assert!(show.lit.is_none() && show.lit_laid.is_empty());
+            for _ in 0..90 {
+                show.advance_held(1.0 / 60.0);
+            }
+            show.world.write_frame(&mut frame, 1.0);
+            assert!(frame.lights.is_empty(), "stopped, they burn out");
         }
     }
 

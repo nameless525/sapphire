@@ -288,6 +288,14 @@ pub(crate) struct Counted {
     pub combat_strip_points: u32,
     pub world_strips: u32,
     pub world_strip_points: u32,
+    /// Effects' lights (M6 N13): each world's lights cast this frame (`VfxStats::lights`), under the tier's cap on
+    /// both together, and those the cap refused, both worlds'.
+    pub combat_effect_lights: u32,
+    pub world_effect_lights: u32,
+    pub effect_lights_refused: u32,
+    /// Particles' bends the renderer drew into the offsets (M6 N13, `VfxStats::sprite_bends`), both worlds', in the
+    /// distortion pass ("Particles, distortion"): 0 on a tier without bends.
+    pub bend_sprites: u32,
     /// A river's sites among the world's placed effects (M6 H3b, `WorldEffectStats::water_sites`): those resident,
     /// and those of them firing, playing and not stopped by their distance from the eye (M6 N10's levels).
     pub water_sites: u32,
@@ -542,6 +550,9 @@ impl Counted {
             world_effects_stopped_by_distance: world_effects.vfx.stopped_effects,
             world_strips: world_effects.vfx.strips,
             world_strip_points: world_effects.vfx.strip_points,
+            world_effect_lights: world_effects.vfx.lights,
+            // The world's refused beside combat's, which the renderer's stats gave.
+            effect_lights_refused: self.effect_lights_refused + world_effects.vfx.refused_lights,
             water_sites: world_effects.water_sites,
             water_sites_firing: world_effects.water_sites_playing,
             stamps_live: footprints.live,
@@ -693,6 +704,9 @@ impl Counted {
             vfx_mesh_runs: render.vfx.mesh_runs,
             combat_mesh_particles: render.vfx.simulation.mesh_particles,
             combat_mesh_particles_dropped: render.vfx.simulation.dropped_mesh_particles,
+            combat_effect_lights: render.vfx.simulation.lights,
+            effect_lights_refused: render.vfx.simulation.refused_lights,
+            bend_sprites: render.vfx.sprite_bends,
             precipitation_drops: render.precipitation.drops,
             precipitation_passes: render.precipitation.passes,
             precipitation_shelter_bytes: render.precipitation.shelter_bytes,
@@ -984,7 +998,7 @@ const GROUPS: [&str; 24] = [
 /// M6 H3b, its ice M6 V6, rain on it M6 H6), the foliage field's (M6 G2a) with the zone's cells on their way to it
 /// (M6 G2b), its trees' casters (M6 G3) and its grass ring (M6 W15a), a zone's terrain's (M6 W13a), the fog's volumes
 /// (M6 V2), eye adaptation's (M6 V4) and the footprints (M6 V7).
-pub(crate) static COUNT_ROWS: [CountRow; 363] = [
+pub(crate) static COUNT_ROWS: [CountRow; 367] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -1255,6 +1269,12 @@ pub(crate) static COUNT_ROWS: [CountRow; 363] = [
     row(EFFECTS, "combat strip points", |c| u64::from(c.combat_strip_points)),
     row(EFFECTS, "world strips", |c| u64::from(c.world_strips)),
     row(EFFECTS, "world strip points", |c| u64::from(c.world_strip_points)),
+    // Effects' lights (M6 N13): each world's cast, and those the tier's cap refused, which the `effect-lights` probe
+    // reads beside its frame.
+    row(EFFECTS, "combat effect lights", |c| u64::from(c.combat_effect_lights)),
+    row(EFFECTS, "world effect lights", |c| u64::from(c.world_effect_lights)),
+    row(EFFECTS, "effect lights refused", |c| u64::from(c.effect_lights_refused)),
+    row(EFFECTS, "bend sprites drawn", |c| u64::from(c.bend_sprites)),
     // A river's sites among them (M6 H3b): those resident and those firing, under the world's cap.
     row(EFFECTS, "water sites", |c| u64::from(c.water_sites)),
     row(EFFECTS, "water sites firing", |c| u64::from(c.water_sites_firing)),

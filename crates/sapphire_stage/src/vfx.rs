@@ -36,6 +36,11 @@
 //! its shards tumbling in banded light, closed solids each face of which takes its band, and `petal_burst` rising on
 //! the other side, its petals in banded light too ([`lay_banded_petals`]: the shipped petals are unlit).
 //!
+//! The `light` show plays the shipped lit effect (M6 N13): `fireball_glow` flaring beside the character every
+//! [`FIREBALL_TICKS`], its light on the character, the paving and the walls round it. The `sprite-bend` show plays
+//! the shipped particles' bend: `heat_haze` rising beside the character, shimmering the walls behind it, unless
+//! `--distortion off` says not.
+//!
 //! [`EffectAt`] is no show: one effect of any library, still at a time in front of the character (M6 T14,
 //! `preview`), what the editor's effects pane and `--effect` show on the look-dev stage.
 
@@ -128,10 +133,16 @@ pub enum VfxShow {
     /// Particles drawn as shapes (M6 N7): the shipped `ice_shards` bursting beside the character, its shards
     /// tumbling in banded light, and `petal_burst` rising on its other side, its petals banded too.
     MeshParticles,
+    /// A fireball flaring beside the character every second and a quarter (M6 N13): the shipped `fireball_glow`,
+    /// its light thrown on the character's side and the paving round it.
+    Light,
+    /// Heat rising beside the character from the start (M6 N13): the shipped `heat_haze`, whose particles bend the
+    /// picture behind them.
+    SpriteBend,
 }
 
 impl VfxShow {
-    pub const ALL: [Self; 23] = [
+    pub const ALL: [Self; 25] = [
         Self::Arc,
         Self::Hit,
         Self::Dust,
@@ -155,6 +166,8 @@ impl VfxShow {
         Self::Stateless,
         Self::RibbonBeam,
         Self::MeshParticles,
+        Self::Light,
+        Self::SpriteBend,
     ];
 
     pub fn name(self) -> &'static str {
@@ -182,6 +195,8 @@ impl VfxShow {
             Self::Stateless => "stateless",
             Self::RibbonBeam => "ribbon-beam",
             Self::MeshParticles => "mesh-particles",
+            Self::Light => "light",
+            Self::SpriteBend => "sprite-bend",
         }
     }
 
@@ -247,6 +262,18 @@ const ARC_TICKS: u32 = 36;
 const ICE_SPOT: Vec3 = Vec3::new(-0.85, 1.0, -1.3);
 const PETAL_SPOT: Vec3 = Vec3::new(0.8, 0.2, -0.9);
 const MESH_PARTICLE_TICKS: u32 = 120;
+
+/// Where the `light` show's fireball flares (M6 N13): a metre and a half from the character on the camera's right,
+/// at its waist, as far behind it as beside it, so its light falls on the character's side and the paving without
+/// blowing either out, and the whole flame stands in the frame.
+const FIREBALL_SPOT: Vec3 = Vec3::new(1.05, 0.9, -1.05);
+
+/// The ticks between the `light` show's fireballs: each burns about a second and a quarter, so one always does.
+pub const FIREBALL_TICKS: u32 = 75;
+
+/// Where the `sprite-bend` show's haze rises (M6 N13): beside the character on the camera's left, from the paving,
+/// with the walls behind it.
+const HAZE_SPOT: Vec3 = Vec3::new(-0.9, 0.1, -0.6);
 
 /// The ticks a swing takes: a sixth of a second, as a light attack's strike.
 const SWING_TICKS: f32 = 10.0;
@@ -334,6 +361,10 @@ pub(crate) struct VfxPlayer {
     strips: Option<[EffectId; 2]>,
     /// The ice and the petals, for the `mesh-particles` show (M6 N7).
     mesh_particles: Option<[EffectId; 2]>,
+    /// The lit fireball, for the `light` show (M6 N13).
+    fireball: Option<EffectId>,
+    /// The heat haze, for the `sprite-bend` show (M6 N13).
+    haze: Option<EffectId>,
     /// Whether its bends draw (`--distortion`): when not, a frame has none.
     distortion: bool,
     /// Whether it lays the placeholder sheets over its library (the `sheets` show, which otherwise plays the duel).
@@ -397,6 +428,8 @@ impl VfxPlayer {
             | VfxShow::Stateless
             | VfxShow::RibbonBeam
             | VfxShow::MeshParticles
+            | VfxShow::Light
+            | VfxShow::SpriteBend
             // Played as the duel, with its sheets laid, and as the dust, banded.
             | VfxShow::Sheets
             | VfxShow::BandedDust => None,
@@ -416,6 +449,8 @@ impl VfxPlayer {
         let strips = (show == VfxShow::RibbonBeam).then(|| [effect("energy_ribbon"), effect("arc_beam")]);
         let mesh_particles =
             (show == VfxShow::MeshParticles).then(|| [effect("ice_shards"), effect("petal_burst")]);
+        let fireball = (show == VfxShow::Light).then(|| effect("fireball_glow"));
+        let haze = (show == VfxShow::SpriteBend).then(|| effect("heat_haze"));
         let shown_count = match show {
             VfxShow::DecalOne | VfxShow::DistortOne => 1,
             VfxShow::DecalFull => (budget.max_decals as usize).min(MAX_SHOWN_DECALS),
@@ -438,6 +473,8 @@ impl VfxPlayer {
             motes,
             strips,
             mesh_particles,
+            fireball,
+            haze,
             distortion: true,
             sheets,
             shown: [None; MAX_SHOWN_DECALS],
@@ -474,7 +511,7 @@ impl VfxPlayer {
     /// Whether its show's effects bend the picture and they draw: what the scene declares (M5 L6). The decal
     /// shows' scorches bend.
     pub(crate) fn has_distortion(&self) -> bool {
-        self.distortion && (self.landing.is_some() || self.decals.is_some())
+        self.distortion && (self.landing.is_some() || self.decals.is_some() || self.haze.is_some())
     }
 
     /// Its library, whose sheets the stage loads as its atlas (M6 N4b).
@@ -607,6 +644,18 @@ impl VfxPlayer {
             }
             VfxShow::MeshParticles if world_step > 0.0 => {
                 self.start_the_mesh_particles();
+                None
+            }
+            VfxShow::Light if world_step > 0.0 && self.world_ticks.is_multiple_of(FIREBALL_TICKS) => {
+                if let Some(fireball) = self.fireball {
+                    self.world.spawn(fireball, OwnerId::WORLD, Placement::at(FIREBALL_SPOT));
+                }
+                None
+            }
+            VfxShow::SpriteBend if world_step > 0.0 && self.world_ticks == 0 => {
+                if let Some(haze) = self.haze {
+                    self.world.spawn(haze, OwnerId::WORLD, Placement::at(HAZE_SPOT));
+                }
                 None
             }
             VfxShow::Stateless if world_step > 0.0 && self.world_ticks == 0 => {
@@ -811,7 +860,9 @@ impl VfxPlayer {
             | VfxShow::BandedDust
             | VfxShow::Stateless
             | VfxShow::RibbonBeam
-            | VfxShow::MeshParticles => {}
+            | VfxShow::MeshParticles
+            | VfxShow::Light
+            | VfxShow::SpriteBend => {}
         }
     }
 
@@ -831,6 +882,7 @@ impl VfxPlayer {
         self.world.write_frame(frame, alpha);
         if !self.distortion {
             frame.distortions.clear();
+            frame.sprite_bends.clear();
         }
         frame.stats.simulation = self.stepping + stopwatch.elapsed();
         self.stepping = Duration::ZERO;
@@ -1167,6 +1219,62 @@ mod tests {
             assert!(shards.iter().all(|shard| shard.banded && shard.position.distance(ICE_SPOT) < 2.5));
             assert!(petals.iter().all(|petal| petal.banded && petal.shape == VfxMeshShape::Petal));
             assert!(petals.iter().all(|petal| petal.position.distance(PETAL_SPOT) < 3.0));
+        }
+    }
+
+    /// The light show's fireball casts its light by the flame on the tiers whose cap holds one, at the tick the
+    /// `vfx-light` goldens capture, and none on Mobile-Low, whose cap is 0, though its flame draws (M6 N13).
+    #[test]
+    fn the_light_show_casts_its_fireballs_light_on_the_tiers_that_have_one() {
+        for budget in
+            [VfxBudget::DESKTOP_HIGH, VfxBudget::DESKTOP_LOW, VfxBudget::MOBILE_HIGH, VfxBudget::MOBILE_LOW]
+        {
+            let (player, frame) = frame_after(VfxShow::Light, budget, 90);
+            assert!(!player.has_meshes() && !player.has_decals() && !player.has_distortion());
+            assert!(!frame.sprites.is_empty(), "{budget:?}");
+            let stats = frame.stats;
+            if budget.max_lights == 0 {
+                assert!(frame.lights.is_empty(), "{budget:?}");
+                assert_eq!((stats.lights, stats.refused_lights), (0, 1), "{budget:?}");
+                continue;
+            }
+            let [light] = frame.lights[..] else { panic!("{budget:?}: {:?}", frame.lights) };
+            assert!(light.position.distance(FIREBALL_SPOT) < 0.6, "{budget:?}: {:?}", light.position);
+            assert!(light.intensity > 1.0 && light.range == 6.0, "{budget:?}: {light:?}");
+            assert_eq!((stats.lights, stats.refused_lights), (1, 0), "{budget:?}");
+        }
+    }
+
+    /// The sprite bend's show rises its haze as particles' bends, shimmering, beside the character, on every tier
+    /// with bends and none on Mobile-Low; it draws no sprite, and `--distortion off` draws no bend and declares none
+    /// (M6 N13).
+    #[test]
+    fn the_sprite_bend_show_bends_with_its_haze_on_the_tiers_that_have_bends() {
+        for budget in
+            [VfxBudget::DESKTOP_HIGH, VfxBudget::DESKTOP_LOW, VfxBudget::MOBILE_HIGH, VfxBudget::MOBILE_LOW]
+        {
+            let (mut player, mut frame) = frame_after(VfxShow::SpriteBend, budget, 90);
+            assert!(player.has_distortion(), "declared on every tier: the renderer's tier decides");
+            assert!(frame.sprites.is_empty() && frame.distortions.is_empty(), "{budget:?}");
+            if budget.max_sprite_bends == 0 {
+                assert!(frame.sprite_bends.is_empty(), "{budget:?}");
+                continue;
+            }
+            assert!(frame.sprite_bends.len() > 6, "{budget:?}: {}", frame.sprite_bends.len());
+            assert_eq!(frame.stats.sprite_bends as usize, frame.sprite_bends.len());
+            for bend in &frame.sprite_bends {
+                assert_eq!(bend.bend, VfxBend::Shimmer);
+                assert!(
+                    (bend.position - HAZE_SPOT).with_y(0.0).length() < 1.5,
+                    "{budget:?}: {:?}",
+                    bend.position
+                );
+                assert!(bend.strength > 0.0 && bend.strength <= 0.012 && bend.half_width > 0.1, "{bend:?}");
+            }
+            player.set_distortion(false);
+            player.tick();
+            player.write(&mut frame, 1.0);
+            assert!(frame.sprite_bends.is_empty() && !player.has_distortion(), "{budget:?}");
         }
     }
 

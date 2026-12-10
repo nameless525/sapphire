@@ -596,6 +596,12 @@ pub struct FightShow {
     /// The cues' bends aren't drawn (`--distortion off`, M5 L6): what keeps an older golden's frame as it was.
     /// They still play, unseen, as they take no random numbers.
     distortion_off: bool,
+    /// The lights the cues' effects cast aren't drawn (M6 N13, a dev build's `--vfx-lights off`): the
+    /// `effect-lights` probe's off arm. They still play, unseen.
+    effect_lights_off: bool,
+    /// The particles' bends the cues' effects draw aren't drawn (M6 N13, a dev build's `--vfx-bends off`): the
+    /// `sprite-bends` probe's off arm. They still play, unseen.
+    effect_bends_off: bool,
     /// The cut-ins a fight's cues ask for (M5 L10), with its cues.
     cutins: Option<Box<CutIns>>,
     /// True with `--cutins off`, which the cut-ins it plays from then on keep to.
@@ -1773,6 +1779,29 @@ impl FightShow {
         self.distortion_off = !on;
     }
 
+    /// Lays the shipped lit effect on one more of the first fighters than the tier's cap on effects' lights holds,
+    /// laid again as each burns out, and draws their lights or takes them out of the frame (M6 N13, a dev build's
+    /// `--vfx-lights on|off`): the `effect-lights` probe's load, its arms differing in the lights alone. Nothing
+    /// without cues.
+    #[cfg(feature = "dev")]
+    pub fn set_lit_effects(&mut self, lights: bool) {
+        self.effect_lights_off = !lights;
+        if let Some(cues) = &mut self.cues {
+            cues.set_lit(true);
+        }
+    }
+
+    /// Lays the shipped bending effect on one more of the first fighters than the tier's cap on particles' bends has
+    /// room for, and draws their bends or takes them out of the frame (M6 N13, a dev build's `--vfx-bends on|off`): the
+    /// `sprite-bends` probe's load, its arms differing in the bends alone. Nothing without cues.
+    #[cfg(feature = "dev")]
+    pub fn set_bending_effects(&mut self, bends: bool) {
+        self.effect_bends_off = !bends;
+        if let Some(cues) = &mut self.cues {
+            cues.set_hazy(true);
+        }
+    }
+
     /// Lays the cues' library's heaviest skills on every fighter each step until three quarters of any of combat's
     /// caps is taken, or none (M6 N10, a dev build's `--effects-heavy on`): its effects, particles and
     /// events near their caps, `fight-effects-heavy`'s load. Nothing without cues.
@@ -2595,6 +2624,12 @@ impl SceneShow for FightShow {
         if self.decals_off {
             frame.decals.clear();
         }
+        if self.effect_lights_off {
+            frame.lights.clear();
+        }
+        if self.effect_bends_off {
+            frame.sprite_bends.clear();
+        }
         shown_bends(frame, !self.distortion_off, self.effect_scale.motion);
     }
 
@@ -3407,8 +3442,13 @@ pub mod volumes;
 fn shown_bends(frame: &mut VfxFrame, on: bool, motion: f32) {
     if !on || motion.is_nan() || motion <= 0.0 {
         frame.distortions.clear();
+        frame.sprite_bends.clear();
     } else if motion < 1.0 {
         for bend in &mut frame.distortions {
+            bend.strength *= motion;
+        }
+        // Particles' bends (M6 N13) are the picture moving too.
+        for bend in &mut frame.sprite_bends {
             bend.strength *= motion;
         }
     }

@@ -976,7 +976,9 @@ impl EffectPipelines {
                 || effect.meshes.iter().any(sapphire_vfx::MeshLayerDesc::has_color)
                 || effect.emitters.iter().any(|emitter| emitter.render.is_mesh()),
             decals: all.decals || !effect.decals.is_empty(),
-            distortion: all.distortion || effect.meshes.iter().any(|layer| layer.distortion.is_some()),
+            distortion: all.distortion
+                || effect.meshes.iter().any(|layer| layer.distortion.is_some())
+                || effect.emitters.iter().any(|emitter| emitter.render.is_bend()),
             stateless: all.stateless || effect.emitters.iter().any(sapphire_vfx::EmitterDesc::is_stateless),
         })
     }

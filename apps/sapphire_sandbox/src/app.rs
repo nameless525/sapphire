@@ -501,6 +501,14 @@ impl App for SandboxApp {
             show.fight.show.set_ribbon_effects(options.vfx_ribbons);
             #[cfg(feature = "dev")]
             show.fight.show.set_mesh_particle_effects(options.vfx_mesh_particles);
+            #[cfg(feature = "dev")]
+            if let Some(lights) = options.vfx_lights {
+                show.fight.show.set_lit_effects(lights);
+            }
+            #[cfg(feature = "dev")]
+            if let Some(bends) = options.vfx_bends {
+                show.fight.show.set_bending_effects(bends);
+            }
         }
         if let Some(combat) = combat {
             show.fight.attach_prepared_combat(combat, &mut scene, &content)?;

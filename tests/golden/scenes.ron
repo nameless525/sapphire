@@ -5899,6 +5899,26 @@
                        "mobile-low", "--capture-frames", "150", "--capture-step", "4", "--ao", "off", "--no-probe-grid",
                        "--no-reflection-probes", "--no-fog-volumes"],
             ),
+            // Hanging plants in wind (M6 G10): the nature zone's forest marker stone from 7 m off its east face, at the
+            // end of the `vines` rail, at mid-morning in the zone's wind: the vines two wall strokes hang down its
+            // faces, each swinging from its top as it hangs deeper (its bend by its depth, its sway none), and the
+            // willows about it, their strands swinging from their tops as their crowns sway. On Desktop-High and on
+            // Mobile-Low, which draws the vines within 30 m at their coarsest level. As `forest-day`, no grid or
+            // probes, and a CI scene as it is: lavapipe's and WARP's images and times come from the line's first run.
+            (
+                name: "forest-hanging-wind",
+                ticks: 300,
+                args: ["--zone", "nature", "--shedding", "off", "--zone-walk", "vines", "--time-of-day", "10", "--tier",
+                       "desktop-high", "--capture-frames", "32", "--ao", "off", "--no-probe-grid",
+                       "--no-reflection-probes", "--no-fog-volumes"],
+            ),
+            (
+                name: "forest-hanging-wind-mobile-low",
+                ticks: 300,
+                args: ["--zone", "nature", "--shedding", "off", "--zone-walk", "vines", "--time-of-day", "10", "--tier",
+                       "mobile-low", "--capture-frames", "32", "--ao", "off", "--no-probe-grid",
+                       "--no-reflection-probes", "--no-fog-volumes"],
+            ),
             // Grass that reacts (M6 W15b): the nature zone's meadow walked along its `tufts` rail, which keeps no
             // corridor clear. The lane: at 4 m/s, a frame a tick (`--capture-step 1`), the walker crosses a tuft and the
             // lane it leaves in Desktop-High's interaction buffer bends the tuft behind it (its root 1 m behind at the

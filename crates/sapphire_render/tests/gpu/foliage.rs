@@ -26,11 +26,12 @@ use sapphire_render::graph::{FrameGraph, GraphExecutor, TextureId};
 use sapphire_render::quality::TierTable;
 use sapphire_render::texture::GpuTexture;
 use sapphire_render::{
-    AmbientLight, BloomParams, CameraData, ColorGrade, DirectionalLight, FieldChunk, FieldImpostor,
-    FieldInstance, FieldKind, FieldPreview, FieldSettings, Fog, FogLayer, FoliageSettings, FramePacketRing,
-    HeightFog, InstanceId, LightKind, LocalLight, MaterialHandle, MeshHandle, MeshInstance, Msaa, PostParams,
-    PrepassTargets, RenderError, RenderSettings, Renderer, ShadowSettings, SkyGradient, ToneCurve, ViewData,
-    Vignette, Wind, WindField, WindVolume,
+    AmbientLight, BloomParams, CameraData, CharacterBody, CharacterFace, CharacterInstance,
+    CharacterLighting, ColorGrade, DirectionalLight, FieldChunk, FieldImpostor, FieldInstance, FieldKind,
+    FieldPreview, FieldSettings, Fog, FogLayer, FoliageSettings, FramePacketRing, GrassTrailSettings,
+    HeightFog, InstanceId, LightKind, LocalLight, MaterialDrive, MaterialHandle, MeshHandle, MeshInstance,
+    Msaa, PostParams, PrepassTargets, RenderError, RenderSettings, Renderer, ShadowSettings, SkyGradient,
+    ToneCurve, ViewData, Vignette, Wind, WindField, WindVolume,
 };
 use sapphire_rhi::{GpuContext, GpuContextDesc, GpuInstance, GpuInstanceDesc, wgpu};
 
@@ -253,6 +254,8 @@ struct Harness {
     lights: Vec<LocalLight>,
     /// Copied into every packet (M6 V12's cloud shadows): no storm by default.
     storm: sapphire_render::StormSky,
+    /// Characters' bodies, copied into every packet (M6 W15b's trail).
+    bodies: Vec<CharacterBody>,
 }
 
 impl Harness {
@@ -287,6 +290,7 @@ impl Harness {
             next_id: 0,
             lights: Vec::new(),
             storm: sapphire_render::StormSky::default(),
+            bodies: Vec::new(),
         }
     }
 
@@ -348,7 +352,26 @@ impl Harness {
         packet.post = passthrough();
         packet.instances.changed.append(&mut self.added);
         packet.lights.extend_from_slice(&self.lights);
+        for (id, &body) in self.bodies.iter().enumerate() {
+            packet.characters.push(CharacterInstance {
+                id: InstanceId(1_000_000 + id as u64),
+                lighting: CharacterLighting::unstyled(self.sun),
+                face: CharacterFace::default(),
+                body,
+                opacity: 1.0,
+                drive: MaterialDrive::NONE,
+            });
+        }
         self.renderer.prepare(&self.gpu, self.packets.current());
+    }
+
+    /// Prepares one frame and loses it: recorded into a graph dropped unexecuted.
+    fn lose(&mut self) {
+        self.prepare();
+        let view = self.target.create_view(&Default::default());
+        let mut graph = FrameGraph::new();
+        let target = graph.import_texture("target", &view);
+        self.renderer.record(&mut graph, target).expect("a view and a target");
     }
 
     /// Draws one frame, also copying the prepass targets `reads` picks into their readbacks.
@@ -909,20 +932,43 @@ fn plants_on_ground_in_ring(
     ring: u32,
     wind: Option<WindField>,
 ) -> (Frame, sapphire_render::RenderStats) {
+    let sway = if wind.is_some() { 0.4 } else { 0.0 };
+    plants_on_ground_in(
+        field,
+        planted,
+        ring,
+        (wind.unwrap_or_default(), sway),
+        GrassTrailSettings::default(),
+        1.0,
+    )
+}
+
+/// [`plants_on_ground_in_ring`] in `air`, the plants swaying by its share, with grass's interaction buffer
+/// (M6 W15b) as `trail` says, and the eye `far` times as far from the plants, seeing them as large.
+fn plants_on_ground_in(
+    field: Option<bool>,
+    planted: bool,
+    ring: u32,
+    (wind, sway): (WindField, f32),
+    trail: GrassTrailSettings,
+    far: f32,
+) -> (Frame, sapphire_render::RenderStats) {
     let settings = RenderSettings {
         msaa: Msaa::Off,
         temporal: false,
         shadows: Some(ShadowSettings::default()),
         foliage_field: FieldSettings { grass_ring: ring, ..FieldSettings::default() },
+        grass_trail: trail,
         ..RenderSettings::default()
     };
     let mut harness = Harness::new(settings);
-    harness.wind = wind.unwrap_or_default();
+    harness.wind = wind;
     harness.sun.direction = -Vec3::new(-1.0, 0.8, 0.3).normalize();
     harness.shadow_tint = Vec3::splat(0.2);
-    harness.camera =
-        CameraData::look_at(Vec3::new(0.0, 1.6, 3.2), Vec3::new(0.0, 0.4, 0.0), Vec3::Y, 0.9, 1.0, 0.05);
-    let plant = plant_swaying(&mut harness, if wind.is_some() { 0.4 } else { 0.0 });
+    let (target, eye) = (Vec3::new(0.0, 0.4, 0.0), Vec3::new(0.0, 1.6, 3.2));
+    let fov = 2.0 * (0.45f32.tan() / far).atan();
+    harness.camera = CameraData::look_at(target + (eye - target) * far, target, Vec3::Y, fov, 1.0, 0.05);
+    let plant = plant_swaying(&mut harness, sway);
     let roots = [Vec3::new(-0.6, 0.0, 0.0), Vec3::new(0.5, 0.0, -0.4)];
     let roots = if planted { &roots[..] } else { &[] };
     match field {
@@ -1021,6 +1067,278 @@ fn grass_shrinks_into_the_ground_toward_the_rings_edge() {
     let (casting, _) = plants_on_ground_in_ring(Some(true), true, 60, calm);
     let (casting_past, _) = plants_on_ground_in_ring(Some(true), true, 2, calm);
     assert_eq!(pixels(&casting_past), pixels(&casting), "a kind not of the ring never fades");
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn grass_lies_down_in_a_blast_and_reads_rest_off_its_buffer() {
+    // M6 W15b: the ring's grass, swaying in a breeze, with a burst 2 m behind it on the ground, which writes a
+    // flatten ring into grass's interaction buffer. The same breeze and burst blow on the grass with the trail
+    // off, so what the trail adds is the difference: with nothing written the grass reads rest, exactly the
+    // pixels of no trail; inside the blast's ring it lies away from it; and seen from 32 m (ten times as far,
+    // as large), the plants and the blast lie outside the 32 m buffer about the eye and read rest.
+    let breeze = WindField::new(Wind { direction: Vec3::X, strength: 1.0, gustiness: 0.0 });
+    let mut blast = breeze;
+    blast.push(WindVolume::burst(Vec3::new(0.0, 0.0, -2.0), 4.0, 10.0));
+    let (on, off) = (GrassTrailSettings::default(), GrassTrailSettings::OFF);
+    let grass = |air: WindField, trail: GrassTrailSettings, far: f32| {
+        let (frame, stats) = plants_on_ground_in(Some(false), true, 60, (air, 0.4), trail, far);
+        (frame.pixels, stats)
+    };
+    let (rest, stats) = grass(breeze, on, 1.0);
+    assert_eq!(stats.grass_trail.bytes, 2 * 4 * 256 * 256, "{:?}", stats.grass_trail);
+    assert_eq!(
+        (stats.grass_trail.refills, stats.grass_trail.blast_writes),
+        (1, 0),
+        "{:?}",
+        stats.grass_trail
+    );
+    assert_eq!(rest, grass(breeze, off, 1.0).0, "nothing written reads rest");
+    let (blown, stats) = grass(blast, on, 1.0);
+    assert_eq!(stats.grass_trail.blast_writes, 1, "{:?}", stats.grass_trail);
+    let unblown = grass(blast, off, 1.0).0;
+    let differ = blown.iter().zip(&unblown).filter(|(a, b)| a != b).count();
+    assert!(differ > 0, "the blast's ring lays the grass down");
+    let (far, stats) = grass(blast, on, 10.0);
+    assert_eq!(
+        stats.grass_trail.blast_writes, 0,
+        "a blast off the buffer writes nothing: {:?}",
+        stats.grass_trail
+    );
+    assert_eq!(far, grass(blast, off, 10.0).0, "grass off the buffer reads rest");
+    // Where it lands: a smaller burst whose ring meets the left plant (0.78 m off) and misses the right one
+    // (1.17 m off), so the trail is read at each plant's own root. The left plant lies away from it, leftward and
+    // back; the right of the image, the right plant and the ground beyond it, stays as without the trail.
+    let mut near_left = breeze;
+    near_left.push(WindVolume::burst(Vec3::new(-0.1, 0.0, 0.6), 1.1, 10.0));
+    let (pushed, unpushed) = (grass(near_left, on, 1.0).0, grass(near_left, off, 1.0).0);
+    let differing: Vec<u32> =
+        (0..SIDE * SIDE).filter(|&i| pushed[i as usize] != unpushed[i as usize]).map(|i| i % SIDE).collect();
+    let (left, right) = (SIDE * 7 / 16, SIDE * 5 / 8);
+    assert!(differing.iter().any(|&x| x < left), "the left plant lies down");
+    assert!(differing.iter().all(|&x| x < right), "the right plant reads rest: {differing:?}");
+    // A kind not of the ring reads no trail: its pipelines are built without it.
+    let (casting, stats) = plants_on_ground_in(Some(true), true, 60, (blast, 0.4), on, 1.0);
+    let (casting_off, _) = plants_on_ground_in(Some(true), true, 60, (blast, 0.4), off, 1.0);
+    assert_eq!(stats.grass_trail.bytes, 0, "no grass, no buffer: {:?}", stats.grass_trail);
+    assert_eq!(casting.pixels, casting_off.pixels, "trees and cover never read the trail");
+}
+
+/// A key that warms foliage's pipelines in [`PositionFormat::Float32`], as a zone's plants declare them.
+fn foliage_key() -> sapphire_assets::PipelineKey {
+    sapphire_assets::PipelineKey {
+        family: sapphire_assets::material::MaterialFamily::Foliage,
+        flags: sapphire_assets::material::MaterialFlags::empty(),
+        format: PositionFormat::Float32,
+        reflection: false,
+    }
+}
+
+/// The plants of [`plants_on_ground_in`] in calm air, with velocity, as the field's grass (`field`) or as
+/// entities of a load that declared grass's interaction buffer (M6 W15b, with `declare`), a character's body at
+/// each of `walk`'s places, one a frame, frame `i` at `10 + i / 30` seconds; the frame at `lose` (an index into
+/// `walk`) is prepared and lost. The last frame drawn, its velocity and the counters.
+fn trail_walk(
+    field: bool,
+    declare: bool,
+    trail: GrassTrailSettings,
+    walk: &[(u32, Vec3)],
+    lose: Option<usize>,
+) -> (Frame, Vec<[u8; 4]>, sapphire_render::RenderStats) {
+    trail_trip(field, declare, trail, walk, lose, None)
+}
+
+/// [`trail_walk`], and with `trip` (an index into `walk`) the field's kinds set and its cell placed again before
+/// that frame, as a zone trip that lands the eye where it was does.
+fn trail_trip(
+    field: bool,
+    declare: bool,
+    trail: GrassTrailSettings,
+    walk: &[(u32, Vec3)],
+    lose: Option<usize>,
+    trip: Option<usize>,
+) -> (Frame, Vec<[u8; 4]>, sapphire_render::RenderStats) {
+    let settings = RenderSettings {
+        msaa: Msaa::Off,
+        temporal: false,
+        scene_velocity: true,
+        shadows: Some(ShadowSettings::default()),
+        grass_trail: trail,
+        ..RenderSettings::default()
+    };
+    let mut harness = Harness::new(settings);
+    harness.sun.direction = -Vec3::new(-1.0, 0.8, 0.3).normalize();
+    harness.shadow_tint = Vec3::splat(0.2);
+    harness.camera =
+        CameraData::look_at(Vec3::new(0.0, 1.6, 3.2), Vec3::new(0.0, 0.4, 0.0), Vec3::Y, 0.9, 1.0, 0.05);
+    if declare {
+        let inventory = sapphire_render::PipelineInventory {
+            meshes: [foliage_key()].into_iter().collect(),
+            foliage_field: true,
+            grass_trail: true,
+            ..sapphire_render::PipelineInventory::default()
+        };
+        harness.renderer.prewarm(&inventory);
+    }
+    let plant = plant(&mut harness);
+    let roots = [Vec3::new(-0.6, 0.0, 0.0), Vec3::new(0.5, 0.0, -0.4)];
+    let kind = FieldKind { mesh: plant, casts_shadows: false, ring_grass: true, impostor: None };
+    let plants: Vec<FieldInstance> =
+        roots.iter().map(|&root| FieldInstance::new(root, 0, 255, 0, 0)).collect();
+    let set_field = |renderer: &mut Renderer| {
+        renderer.set_field_kinds(std::slice::from_ref(&kind)).expect("kinds");
+        let chunk = FieldChunk {
+            kind: 0,
+            roots_min: roots[0].min(roots[1]),
+            roots_max: roots[0].max(roots[1]),
+            instances: &plants,
+        };
+        renderer.place_field_cell([0, 0], &[chunk]).expect("a cell");
+    };
+    if field {
+        set_field(&mut harness.renderer);
+    } else {
+        for root in roots {
+            harness.add(
+                plant,
+                Mat4::from_scale_rotation_translation(Vec3::splat(2.0), glam::Quat::IDENTITY, root),
+            );
+        }
+    }
+    let ground = EnvironmentMaterial {
+        base_color: [0.6, 0.6, 0.6, 1.0],
+        specular_clamp: 0.0,
+        wrap: 0.0,
+        terminator: Terminator { width: 0.0, growth: 0.0, band: None },
+        distance: DistanceStylization { start: 0.0, end: 0.0, desaturation: 0.0 },
+        ..EnvironmentMaterial::default()
+    };
+    let ground = harness.material(&ground, &[]);
+    let floor = harness.mesh(&mesh(vec![square(Vec3::ZERO, Vec3::Y, Vec3::X, 3.0)], None), &[ground]);
+    harness.add(floor, Mat4::IDENTITY);
+    let velocities = Readback::new(&harness.gpu, (SIDE, SIDE), 4);
+    let mut last = None;
+    for (index, &(frame, place)) in walk.iter().enumerate() {
+        harness.time_seconds = 10.0 + f64::from(frame) / 30.0;
+        harness.bodies = vec![CharacterBody::capsule(place, place + Vec3::Y * 1.4, 0.3)];
+        if field && Some(index) == trip {
+            set_field(&mut harness.renderer);
+        }
+        if Some(index) == lose {
+            harness.lose();
+            continue;
+        }
+        let reads: [Read<'_>; 1] = [(|t| t.velocity.expect("asked for"), &velocities)];
+        last = Some(harness.render_reading(&reads));
+    }
+    (last.expect("a frame drawn"), velocities.texels(&harness.gpu), harness.renderer.stats())
+}
+
+/// M6 W15b, review R2: a frame prepared and lost (a lost surface, `--draw-every`, a capture streaming textures)
+/// leaves no trace in grass's interaction buffer: a body walking through the field's grass at 6 m/s, one frame
+/// lost on the way with the body off its path by the right plant (as that frame's place, it would sweep the next
+/// frame's footprint over that plant), draws the last frame and its velocity exactly as the same walk that never
+/// prepared that frame. And the buffer's first frame gives its plants no velocity: nothing it reads is last frame's.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_lost_frame_leaves_no_trace_in_the_trail_and_its_first_frame_no_velocity() {
+    let (on, off) = (GrassTrailSettings::default(), GrassTrailSettings::OFF);
+    let mut walk: Vec<(u32, Vec3)> =
+        (0..7).map(|i| (i, Vec3::new(-1.2 + 0.2 * i as f32, 0.0, 0.3))).collect();
+    walk[3].1 = Vec3::new(0.3, 0.0, -0.2);
+    let skipped: Vec<(u32, Vec3)> = walk.iter().copied().filter(|&(i, _)| i != 3).collect();
+    let (lost, lost_velocity, stats) = trail_walk(true, false, on, &walk, Some(3));
+    assert_eq!((stats.grass_trail.refills, stats.grass_trail.body_writes), (1, 1), "{:?}", stats.grass_trail);
+    let (never, never_velocity, _) = trail_walk(true, false, on, &skipped, None);
+    assert_eq!(lost.pixels, never.pixels, "the lost frame's footprint and clock left nothing");
+    assert_eq!(lost_velocity, never_velocity, "velocity compares with the last frame that ran");
+    let (unpushed, _, _) = trail_walk(true, false, off, &skipped, None);
+    assert_ne!(never.pixels, unpushed.pixels, "the walk pushes the grass");
+    // A body standing by the left plant, on the buffer's first frame: pushed, and still.
+    let stand = [(0, Vec3::new(-0.6, 0.0, 0.35))];
+    let (first, first_velocity, _) = trail_walk(true, false, on, &stand, None);
+    let (unpushed, unpushed_velocity, _) = trail_walk(true, false, off, &stand, None);
+    assert_ne!(first.pixels, unpushed.pixels, "the first frame pushes");
+    // Read as numbers: a still pixel may hold either zero's sign.
+    let read = |texels: &[[u8; 4]]| texels.iter().map(|texel| rg16f(texel)).collect::<Vec<_>>();
+    assert_eq!(read(&first_velocity), read(&unpushed_velocity), "and moves nothing");
+}
+
+/// M6 W15b, review N2: a zone trip starts grass's interaction buffer over. A body walks through the field's grass,
+/// then the field's kinds are set again (a trip whose eye lands where the last zone's was) and the body stands
+/// well away: the frame draws exactly as a renderer's first frame with the body there, none of the walk's lane
+/// left; without the trip, the lane still bends the grass.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_zone_trip_starts_the_trail_clean() {
+    let on = GrassTrailSettings::default();
+    let away = Vec3::new(2.5, 0.0, 2.5);
+    let mut walk: Vec<(u32, Vec3)> =
+        (0..5).map(|i| (i, Vec3::new(-1.0 + 0.2 * i as f32, 0.0, 0.1))).collect();
+    walk.push((5, away));
+    let (tripped, _, _) = trail_trip(true, false, on, &walk, None, Some(5));
+    let (fresh, _, _) = trail_walk(true, false, on, &[(5, away)], None);
+    assert_eq!(tripped.pixels, fresh.pixels, "the trip left no lane");
+    let (stayed, _, _) = trail_walk(true, false, on, &walk, None);
+    assert_ne!(stayed.pixels, fresh.pixels, "without a trip the lane stays");
+}
+
+/// M6 W15b, review R3: entity foliage (the nature zone's meadow and clearing tufts) reads grass's interaction
+/// buffer where a load declares it: a body in front of the right plant bends it, and its shadow, which falls to
+/// the right, and leaves the left one as without the trail; undeclared, entities read nothing, and draw the
+/// pixels of no trail.
+#[test]
+#[ignore = "needs a GPU"]
+fn entity_foliage_bends_in_the_trail_a_load_declares() {
+    let (on, off) = (GrassTrailSettings::default(), GrassTrailSettings::OFF);
+    let stand = [(0, Vec3::new(0.5, 0.0, -0.05)), (1, Vec3::new(0.5, 0.0, -0.05))];
+    let (pushed, _, stats) = trail_walk(false, true, on, &stand, None);
+    assert_eq!((stats.grass_trail.refills, stats.grass_trail.body_writes), (1, 1), "{:?}", stats.grass_trail);
+    let (unpushed, _, _) = trail_walk(false, true, off, &stand, None);
+    let differing: Vec<u32> = (0..SIDE * SIDE)
+        .filter(|&i| pushed.pixels[i as usize] != unpushed.pixels[i as usize])
+        .map(|i| i % SIDE)
+        .collect();
+    assert!(differing.iter().any(|&x| x >= SIDE / 2), "the right plant bends");
+    assert!(
+        differing.iter().all(|&x| x >= SIDE * 7 / 16),
+        "the left plant reads rest: {:?}",
+        differing.iter().filter(|&&x| x < SIDE * 7 / 16).collect::<Vec<_>>()
+    );
+    let (undeclared, _, stats) = trail_walk(false, false, on, &stand, None);
+    assert_eq!(stats.grass_trail.refills, 0, "{:?}", stats.grass_trail);
+    assert_eq!(undeclared.pixels, unpushed.pixels, "undeclared, entities read no trail");
+}
+
+/// M6 W15b, review R5: a load that declares grass's interaction buffer builds foliage's pipelines reading it,
+/// and kinds without grass set after it (trees and cover alone) leave it so: nothing is built again, on the
+/// load's thread or the frame's, and the trail goes on drawing for the entities that read it.
+#[test]
+#[ignore = "needs a GPU"]
+fn kinds_without_grass_leave_a_declared_trail_as_it_is() {
+    let mut harness = Harness::new(RenderSettings::default());
+    let inventory = sapphire_render::PipelineInventory {
+        meshes: [foliage_key()].into_iter().collect(),
+        foliage_field: true,
+        grass_trail: true,
+        ..sapphire_render::PipelineInventory::default()
+    };
+    harness.renderer.prewarm(&inventory);
+    let plant = plant(&mut harness);
+    let builds = |harness: &Harness| harness.renderer.stats().pipelines.first_use_builds;
+    let before = builds(&harness);
+    let kind = FieldKind { mesh: plant, casts_shadows: true, ring_grass: false, impostor: None };
+    harness.renderer.set_field_kinds(&[kind]).expect("kinds");
+    assert_eq!(builds(&harness), before, "kinds without grass build nothing again");
+    harness.camera =
+        CameraData::look_at(Vec3::new(0.0, 1.6, 3.2), Vec3::new(0.0, 0.4, 0.0), Vec3::Y, 0.9, 1.0, 0.05);
+    harness.add(plant, Mat4::IDENTITY);
+    harness.bodies = vec![CharacterBody::capsule(Vec3::ZERO, Vec3::Y * 1.4, 0.3)];
+    harness.render();
+    harness.render();
+    let stats = harness.renderer.stats();
+    assert_eq!(stats.pipelines.first_use_builds, before, "nor does a frame: {:?}", stats.pipelines);
+    assert_eq!((stats.grass_trail.refills, stats.grass_trail.body_writes), (1, 1), "{:?}", stats.grass_trail);
 }
 
 #[test]

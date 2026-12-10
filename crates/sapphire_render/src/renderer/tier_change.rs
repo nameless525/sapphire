@@ -64,6 +64,8 @@ struct Held {
     field: Vec<sapphire_assets::mesh::PositionFormat>,
     /// Whether it has its impostor pipeline (M6 W16).
     field_impostor: bool,
+    /// Whether foliage reads grass's interaction buffer (M6 W15b): the next tier's reads it as that tier does.
+    trail: bool,
 }
 
 /// A renderer for another tier, building on the warm-up's threads ([`Renderer::build_tier`]).
@@ -210,6 +212,7 @@ impl Renderer {
             shader_rebuilds: self.stats.shader_rebuilds,
             field: self.field.built_formats(&self.pipelines),
             field_impostor: self.field.impostor_built(),
+            trail: self.trail_wanted,
         }
     }
 
@@ -274,6 +277,7 @@ impl Renderer {
             &self.materials,
             &self.fog_cards,
             &self.wind,
+            self.field.trail(),
         );
         self.rebuild_frame_bind_groups();
         self.insets.redraw();
@@ -310,6 +314,10 @@ fn build(
     // And the storm deck's shadow's (M6 V12), so every receiver is built once, casting it.
     if held.clouds {
         next.cast_clouds(on);
+    }
+    // And foliage's read of grass's interaction buffer (M6 W15b), before any foliage pipeline is built.
+    if held.trail {
+        next.read_trail(on);
     }
     next.pipelines.build_shape(&next.device, &held.mesh, on);
     for format in held.mesh.formats() {

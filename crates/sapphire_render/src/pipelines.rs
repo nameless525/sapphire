@@ -23,6 +23,7 @@ use crate::environment::{self, EnvironmentSettings};
 use crate::fog;
 use crate::foliage::{self, FoliageSettings};
 use crate::gpu_types::{Dequantize, DrawData, FrameUniforms, InstanceData, ViewUniforms};
+use crate::grass_trail::TrailRead;
 use crate::lights::{GpuLight, capsule_bins};
 use crate::measure::CharacterSwitches;
 use crate::pipeline_builds::{PipelineBuilds, PipelineFamily};
@@ -1374,6 +1375,8 @@ fn scene_entries(family: MaterialFamily) -> Vec<wgpu::BindGroupLayoutEntry> {
         MaterialFamily::Foliage => {
             let uniform = wgpu::BufferBindingType::Uniform;
             entries.push(buffer_entry(FOLIAGE_WIND_BINDING, S::VERTEX, uniform, size_of::<WindBuffer>()));
+            // Grass's interaction buffer (M6 W15b), as the field's group binds it.
+            entries.extend(crate::grass_trail::group_entries());
         }
         _ => {}
     }
@@ -2480,6 +2483,8 @@ pub(crate) struct MeshWarm {
     /// The receivers cast the storm deck's shadow, kept from then on: its frames may storm on a tier that casts
     /// it (M6 V12, [`Pipelines::casts_clouds`]).
     pub clouds: bool,
+    /// Foliage's read of grass's interaction buffer a zone with grass declares (M6 W15b).
+    pub trail: Option<TrailRead>,
 }
 
 /// What a renderer's mesh pipelines have built, as pieces per [`PositionFormat::ALL`] entry
@@ -2634,6 +2639,10 @@ struct PipelineTarget {
     /// The anime character's program is built in half precision (M6 P7, `RenderSettings::half_precision`, on a
     /// device with `shader_f16`): every pipeline of its, the debug views' copies among them, is built from it.
     half_character: bool,
+    /// What foliage's vertex stages, an entity's and the field's, read of grass's interaction buffer (M6 W15b,
+    /// `grass_trail`): off until a load declares the trail or the field's kinds hold grass
+    /// ([`Pipelines::set_trail`]), which keeps foliage's pipelines the shader as it was without it.
+    trail: TrailRead,
     /// A debug view's copy ([`Pipelines::build_replay`]): what it is built for. `None` for the
     /// renderer's own pipelines.
     replay: Option<ReplayTarget>,
@@ -3372,6 +3381,7 @@ impl Pipelines {
             character_switches: character_switches.constants(),
             fog_volumes: Vec::new(),
             half_character,
+            trail: TrailRead::Off,
             replay: None,
         };
         let programs = [
@@ -3430,6 +3440,9 @@ impl Pipelines {
         Some(Box::new(move |_, cancel| {
             // Both at once, so a surface that takes both is built once.
             pipelines.set_look_constants(&device, warm.ambient, warm.fog_volumes, warm.clouds, on);
+            if let Some(read) = warm.trail {
+                pipelines.set_trail(&device, read, on);
+            }
             let kept = SurfaceWeather { wet: warm.wet_surfaces, covered: warm.cover_surfaces };
             if kept != SurfaceWeather::default() {
                 pipelines.keep_weathers(&device, kept, on);
@@ -3457,6 +3470,7 @@ impl Pipelines {
     fn lacks(&self, warm: &MeshWarm) -> bool {
         if warm.ambient.as_ref().is_some_and(|constants| *constants != self.target.ambient)
             || warm.fog_volumes.as_ref().is_some_and(|constants| *constants != self.target.fog_volumes)
+            || warm.trail.is_some_and(|read| read != self.target.trail)
             || (warm.scene_prepass && !self.scene_prepass)
             || (warm.wet_surfaces && !self.other_weather.kept.wet)
             || (warm.cover_surfaces && !self.other_weather.kept.covered)
@@ -4167,14 +4181,105 @@ impl Pipelines {
         self.field_generation
     }
 
+    /// Sets what foliage's vertex stages read of grass's interaction buffer (M6 W15b) and builds every foliage
+    /// pipeline built so far again with it, where `on` says (the entities' surfaces, prepasses and casters), and
+    /// turns the field's generation, so the field builds its own again. Returns the pipelines built: none if it
+    /// didn't change.
+    pub(crate) fn set_trail(&mut self, device: &wgpu::Device, read: TrailRead, on: BuildOn) -> u32 {
+        if self.target.trail == read {
+            return 0;
+        }
+        self.target.trail = read;
+        self.field_generation += 1;
+        // Copies of the old ones (a debug view's) are stale.
+        self.generation += 1;
+        let takes = |piece: &Piece| match *piece {
+            Piece::Surface(variant) | Piece::EqualSurface(variant) => variant.shading == Shading::Foliage,
+            Piece::FoliagePrepass(_) | Piece::FoliageCaster(_) => true,
+            _ => false,
+        };
+        let mut built = 0;
+        for format in PositionFormat::ALL {
+            let slot = format_index(format);
+            let Some(mesh) = self.mesh[slot].as_ref() else { continue };
+            let pieces: Vec<Piece> = mesh.built_pieces().into_iter().filter(takes).collect();
+            let (target, modules) = (&self.target, &self.modules);
+            let builds =
+                pieces.iter().map(|&piece| move || piece.build(device, target, modules, format)).collect();
+            let pipelines = on.run(builds);
+            let mesh = self.mesh[slot].as_mut().expect("checked above");
+            for (&piece, pipeline) in pieces.iter().zip(pipelines) {
+                mesh.store(piece, pipeline);
+            }
+            built += pieces.len() as u32;
+        }
+        built
+    }
+
+    /// What foliage's vertex stages read of the trail ([`Self::set_trail`]).
+    pub(crate) fn trail(&self) -> TrailRead {
+        self.target.trail
+    }
+
+    /// The trail's refill (M6 W15b, `grass_trail.wgsl`): one full-screen draw into the buffer, on `layout` (the
+    /// refill's group 2 alone), from foliage's program.
+    pub(crate) fn build_trail_refill(
+        &self,
+        device: &wgpu::Device,
+        layout: &wgpu::PipelineLayout,
+    ) -> wgpu::RenderPipeline {
+        let module = &self.modules.foliage;
+        tracing::debug!(target: LOG_TARGET, pipeline = "grass trail", "building a mesh pipeline");
+        self.target.builds.render(
+            device,
+            PipelineFamily::Mesh,
+            &wgpu::RenderPipelineDescriptor {
+                label: Some("grass trail"),
+                layout: Some(layout),
+                vertex: wgpu::VertexState {
+                    module,
+                    entry_point: Some("vs_grass_trail"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module,
+                    entry_point: Some("fs_grass_trail"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: crate::grass_trail::TRAIL_FORMAT,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: self.target.builds.cache(),
+            },
+        )
+    }
+
     /// A copy to build the foliage field's pipelines from off the frame's thread (M6 G2b): with `ambient`,
-    /// if given, as its ambient constants, casting the storm deck's shadow where `clouds` (M6 V12), and the
-    /// field's generation [`Self::set_look_constants`] would give, building nothing else again.
-    pub(crate) fn for_field(&self, ambient: Option<&[(&'static str, f64)]>, clouds: bool) -> Self {
+    /// if given, as its ambient constants, casting the storm deck's shadow where `clouds` (M6 V12), and `trail`,
+    /// if given, as its read of grass's interaction buffer (M6 W15b), and the field's generation
+    /// [`Self::set_look_constants`] and [`Self::set_trail`] would give, building nothing else again.
+    pub(crate) fn for_field(
+        &self,
+        ambient: Option<&[(&'static str, f64)]>,
+        clouds: bool,
+        trail: Option<TrailRead>,
+    ) -> Self {
         let mut copy = self.clone();
         let mut changed = false;
         if let Some(constants) = ambient.filter(|&constants| constants != copy.target.ambient) {
             copy.target.ambient = constants.to_vec();
+            copy.field_generation += 1;
+            changed = true;
+        }
+        if let Some(read) = trail.filter(|&read| read != copy.target.trail) {
+            copy.target.trail = read;
             copy.field_generation += 1;
             changed = true;
         }
@@ -4331,6 +4436,8 @@ fn foliage_surface(
     let probes = ambient::override_constant::REFLECTION_PROBES;
     constants.extend(target.ambient.iter().copied().filter(|&(name, _)| name != probes));
     constants.push((foliage::override_constant::SAMPLES, f64::from(target.sample_count)));
+    // Grass's interaction buffer (M6 W15b), where a load reads it.
+    constants.extend(target.trail.constant());
     // Alpha-to-coverage under MSAA, where the tier asks for it.
     let covers = coverage == Coverage::AlphaTest && target.foliage.covers(target.sample_count);
     // Cards and blades show both sides, lit alike by their volume normals; opaque foliage (wood,
@@ -4404,6 +4511,7 @@ impl Pipelines {
                 // The field's, so its alpha-tested variant cuts a crossfading chunk's levels as the main pass
                 // does.
                 constants.push(field);
+                constants.extend(target.trail.constant());
                 target.build_prepass_through(
                     device,
                     ("foliage field prepass", foliage::cull(coverage), target.depth_format()),
@@ -4640,6 +4748,7 @@ fn build_foliage_prepass(
     let mut constants = coverage.constants().to_vec();
     constants.extend(target.foliage.wind_constants(&target.wind));
     constants.push(target.velocity_constant());
+    constants.extend(target.trail.constant());
     target.build_prepass(
         device,
         ("foliage prepass", foliage::cull(coverage), target.depth_format()),
@@ -4678,6 +4787,8 @@ fn build_caster_of(
 ) -> wgpu::RenderPipeline {
     let mut constants = coverage.constants().to_vec();
     constants.extend(target.foliage.wind_constants(&target.wind));
+    // Grass's interaction buffer (M6 W15b), where a load reads it: bushes cast where they're pushed to.
+    constants.extend(target.trail.constant());
     let compilation_options =
         wgpu::PipelineCompilationOptions { constants: &constants, ..Default::default() };
     let cut_out = coverage == Coverage::AlphaTest;
@@ -5189,7 +5300,8 @@ mod tests {
         // the environment's last, and the anime character's last: V8b's trail needs a group of its own or a slot
         // freed (m6-plan §5).
         assert_eq!(MESH_FAMILIES.map(|family| free(family, S::FRAGMENT)), [(0, 0), (0, 1), (3, 1), (3, 1)]);
-        assert_eq!(MESH_FAMILIES.map(|family| free(family, S::VERTEX)), [(16, 2), (14, 2), (14, 2), (14, 2)]);
+        // M6 W15b's interaction buffer took two of foliage's vertex textures (the trail and last frame's copy).
+        assert_eq!(MESH_FAMILIES.map(|family| free(family, S::VERTEX)), [(16, 2), (14, 2), (14, 2), (12, 2)]);
         // The sky binds its own frame group (the world's but for the shelter map, M6 W7), the view, its own group 2
         // (its uniforms and the storm's noise, M6 Y4) and its material's textures: every texture of the stage.
         let sky = [

@@ -79,6 +79,10 @@ pub struct MemoryLedger {
     /// The characters mirrored in water (M6 W11, [`PlanarReflectionStats::bytes`](crate::PlanarReflectionStats::bytes)):
     /// its target at half the scene's size, held while the renderer mirrors (Mobile-High), else 0.
     pub planar_reflection: u64,
+    /// Grass's interaction buffer (M6 W15b, [`GrassTrailStats::bytes`](crate::GrassTrailStats::bytes)): the trail
+    /// and last frame's copy, 0.5 MiB on the desktops, 0.125 on Mobile-High and none on Mobile-Low (spec §3.4),
+    /// held while a zone's field has grass.
+    pub grass_trail: u64,
     /// The process, as its OS counts it (`sapphire_platform::process_memory`): 0 where it isn't read.
     pub process: u64,
 }
@@ -118,6 +122,7 @@ impl MemoryLedger {
             terrain_cpu: render.terrain.cpu_bytes,
             ground_layers: 0,
             planar_reflection: render.planar_reflection.bytes,
+            grass_trail: render.grass_trail.bytes,
             process,
         }
     }
@@ -140,7 +145,7 @@ pub struct LedgerRow {
 }
 
 /// Every row, in the order both readers show them.
-pub const LEDGER_ROWS: [LedgerRow; 20] = [
+pub const LEDGER_ROWS: [LedgerRow; 21] = [
     LedgerRow { field: "resident_mib", name: "Asset server, all", read: |ledger| ledger.resident },
     LedgerRow { field: "resident_meshes_mib", name: "  meshes", read: |ledger| ledger.resident_meshes },
     LedgerRow { field: "resident_textures_mib", name: "  textures", read: |ledger| ledger.resident_textures },
@@ -176,6 +181,7 @@ pub const LEDGER_ROWS: [LedgerRow; 20] = [
         name: "Planar reflection",
         read: |ledger| ledger.planar_reflection,
     },
+    LedgerRow { field: "grass_trail_mib", name: "Grass trail", read: |ledger| ledger.grass_trail },
     LedgerRow { field: "process_mib", name: "Process", read: |ledger| ledger.process },
 ];
 
@@ -209,6 +215,7 @@ mod tests {
                 ..Default::default()
             },
             planar_reflection: crate::PlanarReflectionStats { bytes: 61_000, ..Default::default() },
+            grass_trail: crate::GrassTrailStats { bytes: 61_000, ..Default::default() },
             mip_streaming: MipStreamingStats {
                 retiring_bytes: 13_000,
                 staging_bytes: 17_000,
@@ -244,6 +251,7 @@ mod tests {
                 ("terrain_gpu_mib", 53_000),
                 ("terrain_cpu_mib", 59_000),
                 ("planar_reflection_mib", 61_000),
+                ("grass_trail_mib", 61_000),
                 ("process_mib", 31_000),
             ]
         );

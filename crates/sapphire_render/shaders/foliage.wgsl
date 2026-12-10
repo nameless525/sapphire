@@ -101,6 +101,10 @@ override FOLIAGE_TRANSLUCENCY: bool = true;
 // The foliage field's pipelines (M6 G2c), its main pass's, its prepass's and its impostors': only they read a
 // draw's crossfade word (`field_fade_covers`), so the entities' variants keep no discard of it.
 override FOLIAGE_FIELD: bool = false;
+// What foliage's vertex stages, an entity's and the field's, read of grass's interaction buffer (M6 W15b,
+// `grass_trail::TrailRead`, grass_trail.wgsl): 0 nothing (compiled out), 1 the buffer, 2 the nearest bodies alone
+// (Mobile-Low).
+override FOLIAGE_TRAIL: u32 = 0u;
 // The ambient terms beyond the hemisphere, as the environment shader's (M1 W5,
 // `ambient::override_constant`): a probe grid, read per vertex on the tiers that say so, and the
 // tier's capsule AO and GTAO. Pipelines without them compile to the shader as it was without
@@ -273,7 +277,9 @@ fn vs_foliage(
     let vertex = decode_vertex(packed, draw);
     let instance = instances[draw.instance];
     let response = foliage_materials[draw.material].wind;
-    let world = foliage_position(wind.current, 0u, instance.world_from_object, vertex.position, foliage.wind, response);
+    let swayed = foliage_position(wind.current, 0u, instance.world_from_object, vertex.position, foliage.wind, response);
+    let root = instance.world_from_object[3].xyz;
+    let world = foliage_trailed(swayed, root, foliage.shape.x, foliage_trail(root, false));
     var out: FoliageVaryings;
     out.clip_position = view.clip_from_world * vec4<f32>(world, 1.0);
     out.world_position = world;
@@ -580,12 +586,14 @@ fn vs_foliage_prepass(
     let vertex = decode_vertex(packed, draw);
     let instance = instances[draw.instance];
     let response = foliage_materials[draw.material].wind;
-    let world = foliage_position(wind.current, 0u, instance.world_from_object, vertex.position, foliage.wind, response);
+    let swayed = foliage_position(wind.current, 0u, instance.world_from_object, vertex.position, foliage.wind, response);
+    let root = instance.world_from_object[3].xyz;
+    let world = foliage_trailed(swayed, root, foliage.shape.x, foliage_trail(root, false));
     var out: FoliagePrepassVaryings;
     out.clip_position = view.clip_from_world * vec4<f32>(world, 1.0);
     if SCENE_PREPASS_VELOCITY {
         let previous_object = object_position(previous_position, draw);
-        let previous = foliage_position(
+        let previous_swayed = foliage_position(
             wind.previous,
             MAX_WIND_VOLUMES,
             instance.previous_world_from_object,
@@ -593,6 +601,9 @@ fn vs_foliage_prepass(
             foliage.wind,
             response,
         );
+        let previous_root = instance.previous_world_from_object[3].xyz;
+        let previous_push = foliage_trail(previous_root, true);
+        let previous = foliage_trailed(previous_swayed, previous_root, foliage.shape.x, previous_push);
         out.current = view.unjittered_clip_from_world * vec4<f32>(world, 1.0);
         out.previous = view.previous_clip_from_world * vec4<f32>(previous, 1.0);
     }
@@ -653,7 +664,9 @@ fn vs_foliage_caster(
     let instance = instances[draw.instance];
     let response = foliage_materials[draw.material].wind;
     let object = object_position(position, draw);
-    let world = foliage_position(wind.current, 0u, instance.world_from_object, object, foliage.wind, response);
+    let swayed = foliage_position(wind.current, 0u, instance.world_from_object, object, foliage.wind, response);
+    let root = instance.world_from_object[3].xyz;
+    let world = foliage_trailed(swayed, root, foliage.shape.x, foliage_trail(root, false));
     var out: FoliageCasterVaryings;
     out.clip_position = view.clip_from_world * vec4<f32>(world, 1.0);
     out.uv = draw.uv_transform.xy + draw.uv_transform.zw * uv;
@@ -717,6 +730,34 @@ fn field_grass_shrink(world: vec3<f32>, root: vec3<f32>, share: f32) -> vec3<f32
         return world;
     }
     return root + (world - root) * share;
+}
+
+// The push of grass's interaction buffer on a plant rooted at `root` (M6 W15b, grass_trail.wgsl), an entity's or
+// the field's: this frame's, or with `previous` last frame's, at last frame's origin, for the prepass's velocity;
+// on the buffer's first frame (`trail.counts.w`) there is no last frame's, and the push is this frame's, so it
+// moves nothing. Nothing without `FOLIAGE_TRAIL`; on Mobile-Low (2) the nearest bodies' pushes alone, which have
+// no last frame.
+fn foliage_trail(root: vec3<f32>, previous: bool) -> vec4<f32> {
+    var push = vec4<f32>(0.0);
+    if FOLIAGE_TRAIL == 1u {
+        if previous && trail.counts.w == 0u {
+            push = trail_read(grass_trail_previous, trail.origin.zw, root.xz);
+        } else {
+            push = trail_read(grass_trail, trail.origin.xy, root.xz);
+        }
+    } else if FOLIAGE_TRAIL == 2u {
+        push = trail_written(root.xz);
+    }
+    return push;
+}
+
+// `world`, a plant's vertex after the wind, moved by the trail's `push` (`trail_moved`) by its gradient
+// coordinate `weight` (before the field's ring shrinks it); exact without `FOLIAGE_TRAIL`.
+fn foliage_trailed(world: vec3<f32>, root: vec3<f32>, weight: f32, push: vec4<f32>) -> vec3<f32> {
+    if FOLIAGE_TRAIL == 0u {
+        return world;
+    }
+    return trail_moved(world, root, weight, push);
 }
 
 // A plant: its root in world space, and its yaw (bits 0 to 7, `yaw · 2π / 256` about +Y), scale (8
@@ -809,7 +850,8 @@ fn vs_foliage_field(
     let root = world_from_object[3].xyz;
     let response = foliage_materials[draw.material].wind;
     let swayed = foliage_position(wind.current, 0u, world_from_object, vertex.position, foliage.wind, response);
-    let world = field_grass_shrink(swayed, root, field_grass_share(root));
+    let trailed = foliage_trailed(swayed, root, foliage.shape.x, foliage_trail(root, false));
+    let world = field_grass_shrink(trailed, root, field_grass_share(root));
     var out: FoliageVaryings;
     out.clip_position = view.clip_from_world * vec4<f32>(world, 1.0);
     out.world_position = world;
@@ -845,7 +887,8 @@ fn vs_foliage_field_prepass(
     let share = field_grass_share(root);
     let response = foliage_materials[draw.material].wind;
     let swayed = foliage_position(wind.current, 0u, world_from_object, vertex.position, foliage.wind, response);
-    let world = field_grass_shrink(swayed, root, share);
+    let trailed = foliage_trailed(swayed, root, foliage.shape.x, foliage_trail(root, false));
+    let world = field_grass_shrink(trailed, root, share);
     var out: FoliagePrepassVaryings;
     out.clip_position = view.clip_from_world * vec4<f32>(world, 1.0);
     if SCENE_PREPASS_VELOCITY {
@@ -859,7 +902,8 @@ fn vs_foliage_field_prepass(
             foliage.wind,
             response,
         );
-        let previous = field_grass_shrink(previous_swayed, root, share);
+        let previous_trailed = foliage_trailed(previous_swayed, root, foliage.shape.x, foliage_trail(root, true));
+        let previous = field_grass_shrink(previous_trailed, root, share);
         out.current = view.unjittered_clip_from_world * vec4<f32>(world, 1.0);
         out.previous = view.previous_clip_from_world * vec4<f32>(previous, 1.0);
     }
@@ -883,7 +927,10 @@ fn vs_foliage_field_caster(
     let response = foliage_materials[draw.material].wind;
     let object = object_position(position, draw);
     let weights = caster_weights(foliage.wind);
-    let world = foliage_position(wind.current, 0u, world_from_object, object, weights, response);
+    let swayed = foliage_position(wind.current, 0u, world_from_object, object, weights, response);
+    // Bushes cast where they're pushed to (blades cast nothing).
+    let root = world_from_object[3].xyz;
+    let world = foliage_trailed(swayed, root, foliage.shape.x, foliage_trail(root, false));
     var out: FoliageCasterVaryings;
     out.clip_position = view.clip_from_world * vec4<f32>(world, 1.0);
     out.uv = draw.uv_transform.xy + draw.uv_transform.zw * uv;

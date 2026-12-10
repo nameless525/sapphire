@@ -326,6 +326,10 @@ pub struct PipelineInventory {
     /// the casters' where shadows are on, each opaque and alpha-tested) and its impostors' one (M6 W16), so that
     /// setting the zone's kinds builds nothing.
     pub foliage_field: bool,
+    /// Its zone's field has grass (M6 W15b, a zone with grass rules): the field's pipelines built reading grass's
+    /// interaction buffer, and on a tier with the buffer its refill's, so that setting the kinds builds nothing.
+    /// With [`Self::foliage_field`] alone it means nothing.
+    pub grass_trail: bool,
     /// Its characters may fade (M1 C7, `--fade` or the proximity fade): the alpha-tested variants of the anime
     /// character surfaces built by then and of [`Self::meshes`]' own, with their outlines, eyes through hair and
     /// the prepasses' masked pipelines, which a fading character's opaque draws move to.
@@ -343,7 +347,7 @@ impl PipelineInventory {
     /// `effect-sheets`, `effect-bands`, `effect-mesh-bands`, `stateless-effects`, `skinning`, `ui`, `inset`,
     /// `focus`, `sky`, `water`, `ambient`, `precipitation`, `beams`, `terrain` and `ice` as a miss names them, and
     /// `effect-strip-bands`, `ocean`, `footprints`, `fades`, `wet`, `cover`, `fog-volumes`, `storm`, `optics`,
-    /// `foliage-field` and `debug`.
+    /// `foliage-field`, `grass-trail` and `debug`.
     pub fn entries(&self) -> Vec<String> {
         let mut entries: Vec<String> = self.meshes.iter().map(|key| format!("mesh {key}")).collect();
         let others = [
@@ -375,6 +379,7 @@ impl PipelineInventory {
             ("storm", self.storm_sky),
             ("optics", self.sky_optics),
             ("foliage-field", self.foliage_field),
+            ("grass-trail", self.grass_trail),
             (PipelineFamily::Debug.name(), self.debug_draw || !self.color_vision.is_empty()),
             (PipelineFamily::Precipitation.name(), self.precipitation),
             (PipelineFamily::Beams.name(), self.beams),
@@ -420,6 +425,7 @@ impl PipelineInventory {
             "precipitation" => self.precipitation = false,
             "fog-volumes" => self.fog_volumes = false,
             "foliage-field" => self.foliage_field = false,
+            "grass-trail" => self.grass_trail = false,
             "beams" => self.beams = false,
             "debug" => {
                 self.debug_draw = false;
@@ -465,6 +471,7 @@ impl PipelineInventory {
             ice,
             fog_volumes,
             foliage_field,
+            grass_trail,
             fades,
             debug_draw,
             color_vision,
@@ -504,6 +511,7 @@ impl PipelineInventory {
         self.ice |= ice;
         self.fog_volumes |= fog_volumes;
         self.foliage_field |= foliage_field;
+        self.grass_trail |= grass_trail;
         self.fades |= fades;
         self.debug_draw |= debug_draw;
         for dichromacy in color_vision {

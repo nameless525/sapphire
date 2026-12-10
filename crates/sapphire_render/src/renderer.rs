@@ -48,10 +48,11 @@ use crate::fog::{FogAdmission, FogCards, FogStats, FogVolumeSettings, GpuFog, Gp
 use crate::foliage::{self, FoliageSettings, WindPush};
 use crate::foliage_field::{
     FieldChunk, FieldError, FieldFrameInputs, FieldImpostor, FieldKind, FieldPreview, FieldSettings,
-    FieldStats, FieldView, FoliageField,
+    FieldStats, FieldView, FoliageField, TrailFrameInputs,
 };
 use crate::gpu_types::{FrameUniforms, ViewUniforms};
 use crate::graph::{FrameGraph, GraphExecutor, PassContext, TextureId};
+use crate::grass_trail::{GrassTrailSettings, GrassTrailStats};
 use crate::held::{HELD_CLEAR_PASS, Hold, HoldStats};
 use crate::ice_surfaces::{IceSurfaceSettings, IceSurfaceStats, cooked_ice};
 use crate::inset::{
@@ -305,6 +306,10 @@ pub struct RenderSettings {
     /// The foliage field's levels and draw cap, and whether it draws (M6 G2a, the
     /// [`foliage_field`](crate::foliage_field) module).
     pub foliage_field: FieldSettings,
+    /// Grass's interaction buffer (M6 W15b, the [`grass_trail`](crate::grass_trail) module): its texels and
+    /// extent, or on a tier without one the nearest bodies the field's vertex stages push plants from. Nothing of
+    /// it is built without a zone whose field has grass.
+    pub grass_trail: GrassTrailSettings,
     /// How many of the wind field's volumes the tier's readers take (M6 Y1, the [`wind`](crate::wind)
     /// module): the GPU's loop is a pipeline constant every reader of the air takes.
     pub wind: WindSettings,
@@ -583,6 +588,7 @@ impl Default for RenderSettings {
             post_variants: PostVariants::COMPOSITING,
             foliage: FoliageSettings::default(),
             foliage_field: FieldSettings::default(),
+            grass_trail: GrassTrailSettings::default(),
             wind: WindSettings::default(),
             precipitation: PrecipitationSettings::default(),
             beams: BeamSettings::default(),
@@ -647,6 +653,7 @@ impl RenderSettings {
         self.foliage.validate()?;
         self.water.validate()?;
         self.foliage_field.validate()?;
+        self.grass_trail.validate()?;
         self.fog_volumes.validate()?;
         self.ambient_occlusion.validate()?;
         self.reflections.validate()?;
@@ -870,6 +877,8 @@ pub struct RenderStats {
     pub foliage_pipelines: u32,
     /// The foliage field's (M6 G2a): what it holds, culls and draws, and its pipelines.
     pub foliage_field: FieldStats,
+    /// Grass's interaction buffer's (M6 W15b): its writes, refills and bytes.
+    pub grass_trail: GrassTrailStats,
     /// Instances in the persistent scene after the last prepared frame.
     pub instances: u32,
     /// Of [`Self::instances`], those in slots past the instance buffer's limit (a storage
@@ -1289,6 +1298,11 @@ pub struct Renderer {
     /// next [`Self::prepare`] to find (own review RC-4, after M1 review RA-001). Atomic, since
     /// graphs record their passes on several threads.
     frame_ran: AtomicBool,
+    /// Whether foliage reads grass's interaction buffer (M6 W15b, [`Self::read_trail`]): from a load that
+    /// declares it or kinds of the field that hold grass on, for the renderer's life.
+    trail_wanted: bool,
+    /// The generation of the trail's textures foliage's scene group binds (M6 W15b).
+    scene_trail: u64,
     /// The character pixel's counters (M6 B6), where [`RenderSettings::measure_pixels`] asks.
     measure: Option<Box<PixelCounter>>,
     /// The unseen draws' counter (M6 J7), where [`RenderSettings::measure_occlusion`] asks.
@@ -1682,9 +1696,9 @@ impl Renderer {
         });
         let scene = Box::new(GpuScene::new(&device));
         let wind = GpuWind::new(&device);
-        let field = Box::new(FoliageField::new(&device, &layouts));
+        let field = Box::new(FoliageField::new(&device, gpu.queue(), &layouts));
         let scene_bind_groups =
-            create_scene_bind_groups(&device, &layouts, &scene, &materials, &fog_cards, &wind);
+            create_scene_bind_groups(&device, &layouts, &scene, &materials, &fog_cards, &wind, field.trail());
         let skinning = Skinning::new(&device);
         let uploads = wgpu::util::StagingBelt::new(device.clone(), UPLOAD_CHUNK_SIZE);
         let run_records = RunRecords::new(&device);
@@ -1805,6 +1819,8 @@ impl Renderer {
             settle_asked: false,
             pending_settle: false,
             frame_ran: AtomicBool::new(false),
+            trail_wanted: false,
+            scene_trail: 0,
             measure,
             unseen,
             hold: Box::default(),
@@ -1864,6 +1880,7 @@ impl Renderer {
                 &self.materials,
                 &self.fog_cards,
                 &self.wind,
+                self.field.trail(),
             );
         }
         self.update_pool_stats();
@@ -2054,6 +2071,14 @@ impl Renderer {
     pub fn set_field_kinds(&mut self, kinds: &[FieldKind]) -> Result<(), FieldError> {
         self.field.set_kinds(kinds, &self.meshes, self.materials.records())?;
         self.shadows.forget_maps();
+        // Grass reads its interaction buffer (M6 W15b): kinds holding grass that no load declared build foliage's
+        // pipelines with it here, on the load's thread; kinds without grass leave a declared read as it is.
+        if self.field.has_grass() {
+            let on = BuildOn::sources(self.edited_shaders);
+            self.checked_build(|renderer| {
+                renderer.read_trail(on);
+            });
+        }
         if self.settings.foliage_field.enabled && self.field.has_kinds() {
             let (device, pipelines, meshes) = (&self.device, &self.pipelines, &self.meshes);
             self.field.build_pipelines(device, pipelines, meshes);
@@ -2079,6 +2104,21 @@ impl Renderer {
     /// without gets none: a kind that gains or loses one is a new kind set ([`Self::set_field_kinds`]).
     pub fn set_field_atlases(&mut self, atlases: &[Option<FieldImpostor>]) -> Result<(), FieldError> {
         self.field.set_atlases(atlases)
+    }
+
+    /// Makes foliage, an entity's and the field's, read grass's interaction buffer (M6 W15b) as the tier reads it,
+    /// building every foliage pipeline built so far again with it, where `on` says. Never turned off again: a
+    /// zone without grass after one with it keeps the read, at the refill's cost, rather than build every
+    /// foliage pipeline again at its load. Returns the pipelines built.
+    pub(crate) fn read_trail(&mut self, on: BuildOn) -> u32 {
+        self.trail_wanted = true;
+        self.pipelines.set_trail(&self.device, self.settings.grass_trail.read(), on)
+    }
+
+    /// Foliage's read of grass's interaction buffer that a load declaring it builds (M6 W15b,
+    /// [`PipelineInventory::grass_trail`]), if it changes what's built.
+    fn expected_trail(&self, inventory: &PipelineInventory) -> Option<crate::grass_trail::TrailRead> {
+        inventory.grass_trail.then(|| self.settings.grass_trail.read())
     }
 
     /// Places a cell's plants in the foliage field (M6 G2a): `chunks`, each one kind's plants in one
@@ -3396,7 +3436,8 @@ impl Renderer {
                         }
                     }
                 }
-                self.field.warm(device, &self.pipelines, ambient.as_deref(), clouds, &formats)
+                let trail = self.expected_trail(inventory);
+                self.field.warm(device, &self.pipelines, (ambient.as_deref(), trail), clouds, &formats)
             })
             .flatten();
         let mesh = MeshWarm {
@@ -3407,6 +3448,7 @@ impl Renderer {
             cover_surfaces: inventory.cover_surfaces && self.settings.cover_surfaces.cover,
             fog_volumes: self.expected_fog_volumes(inventory),
             clouds: self.expected_clouds(inventory),
+            trail: self.expected_trail(inventory),
             keys,
         };
         let debug_draw = (inventory.debug_draw && self.debug_draw.is_none()).then(|| {
@@ -3679,6 +3721,10 @@ impl Renderer {
             }
             if clouds {
                 renderer.clouds_past_the_meshes(on);
+            }
+            // Foliage's read of grass's interaction buffer (M6 W15b): built already where the warm-up was taken in.
+            if inventory.grass_trail {
+                renderer.read_trail(on);
             }
             for format in PositionFormat::ALL {
                 let keys: Vec<PipelineKey> =
@@ -4079,6 +4125,7 @@ impl Renderer {
                 &self.materials,
                 &self.fog_cards,
                 &self.wind,
+                self.field.trail(),
             );
         }
         let meshes = &self.meshes;
@@ -4565,6 +4612,8 @@ impl Renderer {
         // leaves them unmet too.
         self.shadows.frame_lost();
         self.insets.frame_lost();
+        // Grass's interaction buffer's frame is made in `prepare` too (M6 W15b).
+        self.field.trail_frame_lost();
         let Some(recorded) = recorded else { return };
         self.previous_clip_from_world = recorded.previous_clip_from_world;
         self.skinning.frame_lost();
@@ -5293,6 +5342,14 @@ impl Renderer {
                 let offset = |face: u32| view_stride * (1 + face);
                 let frame = frame_bind_groups.get(FrameGroup::Sky);
                 cube.record(ctx.encoder, frame, view_bind_group, offset, labels, timestamps);
+            });
+        }
+        // Grass's interaction buffer (M6 W15b): persistent, so a side effect before every pass that displaces the
+        // field's plants (the casters, the scene prepass and the main pass).
+        if field.trail().draws() {
+            let trail = field.trail();
+            graph.add_pass(crate::grass_trail::PASS).side_effect().record(move |ctx| {
+                trail.record(ctx.encoder, labels, ctx.timestamp_writes());
             });
         }
         // The shadow maps (M1 R4): persistent too, so side effects before the main pass. Their
@@ -6489,6 +6546,30 @@ impl Renderer {
             foliage_materials: self.materials.buffer(MaterialFamily::Foliage),
             wind: self.wind.buffer(),
         };
+        // Grass's interaction buffer first (M6 W15b): the field's group binds what it fits.
+        let trail = TrailFrameInputs {
+            settings: self.settings.grass_trail,
+            time: packet.time_seconds,
+            eye: view.map(|view| view.camera.position),
+            characters: &packet.characters,
+            wind: &packet.wind,
+        };
+        let read = self.pipelines.trail();
+        self.field.prepare_trail(device, queue, &trail, read);
+        // Entity foliage reads it through foliage's scene group, made again when the trail's textures are.
+        let generation = self.field.trail().bindings().generation;
+        if generation != self.scene_trail {
+            self.scene_trail = generation;
+            self.scene_bind_groups = create_scene_bind_groups(
+                device,
+                &self.layouts,
+                &self.scene,
+                &self.materials,
+                &self.fog_cards,
+                &self.wind,
+                self.field.trail(),
+            );
+        }
         self.field.prepare(device, queue, &inputs);
         // Its chunks' light lists on the per-object path (M6 G2d), after the instances'.
         self.lights.set_field_lists(self.field.light_lists());
@@ -6511,6 +6592,7 @@ impl Renderer {
             environment_pipelines: self.pipelines.built(MaterialFamily::Environment),
             foliage_pipelines: self.pipelines.built(MaterialFamily::Foliage),
             foliage_field: FieldStats { pipelines: self.field.pipelines_built(), ..self.field.stats() },
+            grass_trail: self.field.trail().stats(),
             sky: self.sky.stats(),
             water: self.water.stats(),
             ice_surfaces: IceSurfaceStats {
@@ -7176,6 +7258,7 @@ impl Renderer {
             &self.materials,
             &self.fog_cards,
             &self.wind,
+            self.field.trail(),
         );
         if let Some(slots) = light_lists {
             self.lights.limit_lists(&self.device, slots);
@@ -7708,6 +7791,7 @@ fn create_scene_bind_groups(
     materials: &Materials,
     fog_cards: &FogCards,
     wind: &GpuWind,
+    trail: &crate::grass_trail::GrassTrail,
 ) -> [wgpu::BindGroup; MESH_FAMILIES.len()] {
     std::array::from_fn(|group| {
         let family = MESH_FAMILIES[group];
@@ -7723,6 +7807,19 @@ fn create_scene_bind_groups(
             MaterialFamily::Foliage => {
                 let resource = wind.buffer().as_entire_binding();
                 entries.push(wgpu::BindGroupEntry { binding: FOLIAGE_WIND_BINDING, resource });
+                // Grass's interaction buffer (M6 W15b), which entity foliage's vertex stages read.
+                let trail = trail.bindings();
+                entries.extend([
+                    wgpu::BindGroupEntry {
+                        binding: 6,
+                        resource: wgpu::BindingResource::TextureView(trail.current),
+                    },
+                    wgpu::BindGroupEntry { binding: 7, resource: trail.uniforms.as_entire_binding() },
+                    wgpu::BindGroupEntry {
+                        binding: 8,
+                        resource: wgpu::BindingResource::TextureView(trail.previous),
+                    },
+                ]);
             }
             _ => {}
         }

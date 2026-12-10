@@ -105,6 +105,12 @@
 //   their cap on every frame, and the crossfade leaves out more (Mobile-High 18 / 30 / 38 over at
 //   p50 / p95 / worst against 16 / 26 / 30 popping, 10,048 draws in all against 8,978; Mobile-Low
 //   36 / 46 / 52 against 36 / 44 / 50).
+// - `grass_trail` (M6 W15b, `sapphire_render::grass_trail`): grass's interaction buffer, `texels` a side over
+//   `extent` metres about the camera (256 over 32 m on the desktops, 12.5 cm a texel; 128 on Mobile-High), an
+//   RGBA8 trail and last frame's copy (0.5, 0.5 and 0.125 MiB) that characters' bodies and blasts write and the
+//   field's plants read. Mobile-Low has none: its field's vertex stages push plants from the `near_bodies` (4)
+//   nearest bodies alone. Built only where a zone's field has grass. Its kill line (over twice spec §3.3's
+//   grass-with-its-trail row on Desktop-High, probe `grass-trail`) shrinks the rings before the trail goes.
 // - `terrain` (M6 W13a, `sapphire_render::terrain`): a zone's height field as a CDLOD quadtree of
 //   `patch`-square patches over `levels` levels, the finest drawn out to `near` patches and each level
 //   twice the last's, the last `morph` of each range sliding onto the next level's grid; levels below
@@ -398,6 +404,7 @@
                     flow_phases: 2, ocean: (rings: 7, cells: 64, spacing: 0.5, waves: true, shore: true), refraction: true,
                     rain_rings: 3, whitecaps: true, floaters: 64, ring_events: 32),
                 foliage_field: (enabled: true, level_distances: (40, 90, 160), max_draws: 150, proxies: true, crossfade: true, impostors: true, grass_ring: 60),
+                grass_trail: (texels: 256, extent: 32, near_bodies: 0),
                 terrain: (patch: 16, near: 5.0, levels: 7, morph: 0.2, coarse_level: 2, pages: 512,
                           layers: 8, noise: true, normal_maps: true, slope_side: true, broad: true),
                 fog_volumes: (volumes: 8, falloff: true, lifts: 4),
@@ -471,6 +478,7 @@
                     flow_phases: 2, ocean: (rings: 6, cells: 48, spacing: 0.5, waves: true, shore: true), refraction: true,
                     rain_rings: 3, whitecaps: true, floaters: 64, ring_events: 32),
                 foliage_field: (enabled: true, level_distances: (40, 90, 160), max_draws: 150, proxies: true, crossfade: true, impostors: true, grass_ring: 45),
+                grass_trail: (texels: 256, extent: 32, near_bodies: 0),
                 terrain: (patch: 16, near: 5.0, levels: 7, morph: 0.2, coarse_level: 2, pages: 512,
                           layers: 8, noise: true, normal_maps: true, slope_side: true, broad: true),
                 fog_volumes: (volumes: 8, falloff: true, lifts: 4),
@@ -543,6 +551,7 @@
                     flow_phases: 2, ocean: (rings: 5, cells: 32, spacing: 1.0, waves: true, shore: true),
                     rain_rings: 1, whitecaps: true, floaters: 32, ring_events: 16),
                 foliage_field: (enabled: true, level_distances: (30, 70, 120), max_draws: 60, proxies: true, crossfade: false, impostors: true, grass_ring: 40),
+                grass_trail: (texels: 128, extent: 32, near_bodies: 0),
                 terrain: (patch: 16, near: 5.0, levels: 6, morph: 0.2, coarse_level: 1, pages: 256,
                           layers: 8, noise: true, normal_maps: true, slope_side: false, broad: true),
                 fog_volumes: (volumes: 6, falloff: true, lifts: 4),
@@ -621,6 +630,7 @@
                     flow_phases: 1, ocean: (rings: 4, cells: 16, spacing: 1.0, waves: false, shore: true),
                     rain_rings: 0, whitecaps: false, floaters: 16, ring_events: 8),
                 foliage_field: (enabled: true, level_distances: (25, 55, 100), max_draws: 40, proxies: true, crossfade: false, impostors: true, grass_ring: 25),
+                grass_trail: (texels: 0, extent: 32, near_bodies: 4),
                 terrain: (patch: 16, near: 5.0, levels: 6, morph: 0.2, coarse_level: 1, pages: 256,
                           layers: 4, noise: false, normal_maps: false, slope_side: false, broad: false),
                 fog_volumes: (volumes: 4, falloff: false, lifts: 2),

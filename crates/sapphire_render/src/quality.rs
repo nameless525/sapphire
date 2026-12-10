@@ -129,11 +129,11 @@ use serde::{Deserialize, Serialize};
 use crate::{
     AmbientOcclusion, BeamSettings, CharacterSwitches, CoverSurfaceSettings, CullingMode, CullingThresholds,
     DepthOfFieldSettings, DistortionResolution, DrawRuns, EnvironmentSettings, FieldSettings,
-    FogVolumeSettings, FoliageSettings, GtaoSettings, HalfPrecision, IceSurfaceSettings, InsetSettings,
-    LOG_TARGET, LevelSettings, LevelsMode, LightPath, MAX_BLOOM_LEVELS, MAX_LIGHTS, MIN_RENDER_SCALE,
-    MainDepth, Msaa, PostEffectSettings, PostVariants, PrecipitationSettings, RainSurfaceSettings,
-    ReflectionSettings, RenderSettings, ResolveOutputs, ScreenReflections, ShadowSettings, SkySettings,
-    TemporalUpscaler, Upscaler, UpscalerFallback, WaterSettings, WindSettings,
+    FogVolumeSettings, FoliageSettings, GrassTrailSettings, GtaoSettings, HalfPrecision, IceSurfaceSettings,
+    InsetSettings, LOG_TARGET, LevelSettings, LevelsMode, LightPath, MAX_BLOOM_LEVELS, MAX_LIGHTS,
+    MIN_RENDER_SCALE, MainDepth, Msaa, PostEffectSettings, PostVariants, PrecipitationSettings,
+    RainSurfaceSettings, ReflectionSettings, RenderSettings, ResolveOutputs, ScreenReflections,
+    ShadowSettings, SkySettings, TemporalUpscaler, Upscaler, UpscalerFallback, WaterSettings, WindSettings,
     renderer::HALF_UPSCALE_NEEDS_EDGE, scaled_size, terrain::TerrainSettings,
 };
 pub use dynamic::{
@@ -328,6 +328,10 @@ pub struct QualityTier {
     /// [`RenderSettings::foliage_field`]). A table without it gets the desktops'.
     #[serde(default)]
     pub foliage_field: FieldSettings,
+    /// Grass's interaction buffer (M6 W15b, [`RenderSettings::grass_trail`]). A table without it gets the
+    /// desktops'.
+    #[serde(default)]
+    pub grass_trail: GrassTrailSettings,
     /// How terrain draws (M6 W13a, [`RenderSettings::terrain`]). A table without it gets the desktop tiers'.
     #[serde(default)]
     pub terrain: TerrainSettings,
@@ -662,6 +666,7 @@ impl QualityTier {
             beams: self.beams,
             water: self.water,
             foliage_field: self.foliage_field,
+            grass_trail: self.grass_trail,
             terrain: self.terrain,
             fog_volumes: self.fog_volumes,
             rain_surfaces: self.rain_surfaces,
@@ -806,6 +811,9 @@ impl QualityTier {
             return invalid(field, problem);
         }
         if let Err((field, problem)) = self.foliage_field.validate() {
+            return invalid(field, problem);
+        }
+        if let Err((field, problem)) = self.grass_trail.validate() {
             return invalid(field, problem);
         }
         if let Err((field, problem)) = self.terrain.validate() {
@@ -2316,6 +2324,17 @@ mod tests {
         for id in [TierId::DesktopHigh, TierId::DesktopLow] {
             let settings = table.get(id).render_settings();
             assert!(settings.shafts && settings.reads_scene_prepass(), "{id}");
+        }
+        // Grass's interaction buffer (M6 W15b): 256 texels over 32 m on the desktops, 128 on Mobile-High, and
+        // none on Mobile-Low, which pushes from its four nearest bodies.
+        for (id, texels, near) in [
+            (TierId::DesktopHigh, 256, 0),
+            (TierId::DesktopLow, 256, 0),
+            (TierId::MobileHigh, 128, 0),
+            (TierId::MobileLow, 0, 4),
+        ] {
+            let trail = table.get(id).render_settings().grass_trail;
+            assert_eq!((trail.texels, trail.extent, trail.near_bodies), (texels, 32, near), "{id}");
         }
         // Light beams (M6 V10): 8, 8, 4 and 2 a frame; the moon's shafts wherever there are shafts.
         for (id, cap) in [

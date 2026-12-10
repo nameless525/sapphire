@@ -141,6 +141,9 @@ pub enum ShaderFile {
     Ice,
     /// The waves on water (M6 H1a), the one wave model's sums, which the water surface reads after materials.wgsl.
     Waves,
+    /// Grass's interaction buffer (M6 W15b): its refill and what the foliage field's vertex stages read, in
+    /// foliage's program before foliage.wgsl.
+    GrassTrail,
     /// The sea's ring grid (M6 H1b): where a ring's vertex stands and how far the waves move it, after waves.wgsl.
     OceanGrid,
     /// The water surface (M6 W3b).
@@ -159,7 +162,7 @@ pub enum ShaderFile {
 }
 
 impl ShaderFile {
-    pub const ALL: [Self; 51] = [
+    pub const ALL: [Self; 52] = [
         Self::Frame,
         Self::Materials,
         Self::Lights,
@@ -204,6 +207,7 @@ impl ShaderFile {
         Self::Cover,
         Self::Ice,
         Self::Waves,
+        Self::GrassTrail,
         Self::OceanGrid,
         Self::Water,
         Self::Terrain,
@@ -260,6 +264,7 @@ impl ShaderFile {
             Self::Cover => "cover.wgsl",
             Self::Ice => "ice.wgsl",
             Self::Waves => "waves.wgsl",
+            Self::GrassTrail => "grass_trail.wgsl",
             Self::OceanGrid => "ocean_grid.wgsl",
             Self::Water => "water.wgsl",
             Self::Terrain => "terrain.wgsl",
@@ -322,6 +327,7 @@ impl ShaderFile {
             Self::Cover => include_str!("../shaders/cover.wgsl"),
             Self::Ice => include_str!("../shaders/ice.wgsl"),
             Self::Waves => include_str!("../shaders/waves.wgsl"),
+            Self::GrassTrail => include_str!("../shaders/grass_trail.wgsl"),
             Self::OceanGrid => include_str!("../shaders/ocean_grid.wgsl"),
             Self::Water => include_str!("../shaders/water.wgsl"),
             Self::Terrain => include_str!("../shaders/terrain.wgsl"),
@@ -475,7 +481,9 @@ impl Program {
             ],
             Self::Temporal => &[F::Temporal],
             Self::Shadows => &[F::Frame, F::Materials, F::Shadows],
-            Self::Foliage => &[F::Frame, F::Materials, F::Lights, F::Ambient, F::Wind, F::Foliage],
+            Self::Foliage => {
+                &[F::Frame, F::Materials, F::Lights, F::Ambient, F::Wind, F::GrassTrail, F::Foliage]
+            }
             Self::Ambient => &[F::Frame, F::Materials, F::Ambient, F::Probes, F::Occlusion],
             Self::DebugView => &[F::Frame, F::Materials, F::Lights, F::DebugView],
             Self::DebugDraw => &[F::DebugDraw],
@@ -1199,6 +1207,8 @@ mod tests {
                 "fs_foliage_prepass",
                 "vs_foliage_caster",
                 "fs_foliage_caster",
+                "vs_grass_trail",
+                "fs_grass_trail",
             ],
         ),
         (
@@ -1905,6 +1915,8 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
             (Program::Foliage, "WindState", size_of::<sapphire_look::WindState>()),
             (Program::Foliage, "WindVolume", size_of::<sapphire_look::WindVolumeState>()),
             (Program::Foliage, "WindUniforms", size_of::<WindBuffer>()),
+            (Program::Foliage, "TrailBody", size_of::<crate::grass_trail::TrailBody>()),
+            (Program::Foliage, "GrassTrailUniforms", size_of::<crate::grass_trail::TrailUniforms>()),
             (Program::AnimeCharacter, "CharacterAmbient", size_of::<GpuCharacterAmbient>()),
             (Program::Environment, "AmbientUniforms", size_of::<AmbientUniforms>()),
             (Program::Environment, "AmbientCapsule", size_of::<GpuAmbientCapsule>()),
@@ -2636,6 +2648,8 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
                 override_constant::TRANSLUCENCY,
                 // The foliage field's own pipelines, which alone read a draw's crossfade word (M6 G2c).
                 override_constant::FIELD,
+                // Grass's interaction buffer's read (M6 W15b): foliage's, an entity's and the field's.
+                crate::grass_trail::TRAIL_CONSTANT,
                 // The ambient terms, by the names the environment shader's take (M1 W5).
                 crate::ambient::override_constant::PROBES,
                 crate::ambient::override_constant::PROBES_PER_VERTEX,

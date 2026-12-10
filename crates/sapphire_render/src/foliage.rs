@@ -105,7 +105,9 @@
 //!   module docs).
 //! - **The GPU-driven path:** the foliage stream's own numbering needs a second base vertex (or a
 //!   per-draw offset in the draw record) when draws move to multi-draw indirect.
-//! - **Interaction:** characters pushing grass aside (a trail buffer the vertex stage reads).
+//! - **Interaction** (M6 W15b, the [`grass_trail`](crate::grass_trail) module): foliage, this module's
+//!   entities and the field's plants alike, bends in grass's interaction buffer in its vertex stages, from a
+//!   load that declares it. A `foliage_rustle` cue is still to come.
 //! - **Skinned foliage:** wind on top of the skinning pass's outputs, for vines and banners on
 //!   animated props.
 //! - **Grass density and placement** from terrain masks (with world streaming), and LODs that

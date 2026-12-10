@@ -997,6 +997,7 @@ pub mod foliage_field;
 mod frame;
 mod gpu_types;
 pub mod graph;
+pub mod grass_trail;
 mod held;
 pub mod ice_surfaces;
 pub mod inset;
@@ -1071,6 +1072,7 @@ pub use frame::{
     MoonPhase, PacketRange, Rainbow, ShadowRole, SkinnedInstance, SkyOptics, StormCell, StormDeck, StormSky,
     ViewData, Weather, Wind, WindField, WindVolume,
 };
+pub use grass_trail::{GrassTrailSettings, GrassTrailStats};
 pub use held::{HELD_CLEAR_PASS, HoldStats};
 pub use ice_surfaces::{IceSurfaceSettings, IceSurfaceStats};
 pub use inset::{InsetSettings, InsetStats, MAX_INSETS, Supersample};

@@ -18,6 +18,7 @@ use sapphire_math::Mat4;
 use sapphire_platform::AppInitError;
 use sapphire_render::Renderer;
 use sapphire_rhi::GpuContext;
+use sapphire_zone::Zone;
 
 use super::{LOG_TARGET, Scene};
 use crate::content::{Content, ZoneLookPipelines};
@@ -43,6 +44,10 @@ pub struct Layout {
 /// A zone laid out.
 pub(super) struct ZoneLayout {
     pack: String,
+    /// Whether its zone's water is on the stage ([`Scene::lay_out_zone_with_water`]), and its zone, which keeps
+    /// it loaded.
+    water: bool,
+    _zone: Option<Handle<Zone>>,
     /// Each thing's entity, if its mesh loaded, with what it was laid out as.
     placed: Vec<(Option<Entity>, LaidOut)>,
     /// What keeps each mesh loaded.
@@ -62,14 +67,52 @@ impl Scene {
         renderer: &mut Renderer,
         gpu: &GpuContext,
     ) -> Result<Layout, AppInitError> {
+        self.lay_out(content, pack, things, false, renderer, gpu)
+    }
+
+    /// [`Self::lay_out_zone`], with the pack's zone's water bodies and sea on the stage as a zone's load puts them
+    /// (M6 H7, [`Content::mount_zone_layout`]): the editor's zone view, whose water views and wave edits draw on
+    /// them. A layout's water is taken again with the pack, at its first layout and after [`Self::close_layout`].
+    pub fn lay_out_zone_with_water(
+        &mut self,
+        content: &mut Content,
+        pack: &str,
+        things: &[LaidOut],
+        renderer: &mut Renderer,
+        gpu: &GpuContext,
+    ) -> Result<Layout, AppInitError> {
+        self.lay_out(content, pack, things, true, renderer, gpu)
+    }
+
+    fn lay_out(
+        &mut self,
+        content: &mut Content,
+        pack: &str,
+        things: &[LaidOut],
+        water: bool,
+        renderer: &mut Renderer,
+        gpu: &GpuContext,
+    ) -> Result<Layout, AppInitError> {
         profiling::scope!("Scene::lay_out_zone");
-        if self.layout.as_ref().is_some_and(|layout| layout.pack != pack) {
+        if self.layout.as_ref().is_some_and(|layout| layout.pack != pack || layout.water != water) {
             self.close_layout();
         }
         if self.layout.is_none() {
-            content.mount_zone_pack(pack, ZoneLookPipelines::default(), renderer)?;
-            self.layout =
-                Some(ZoneLayout { pack: pack.to_owned(), placed: Vec::new(), held: BTreeMap::new() });
+            // The last layout's water goes first, whatever this one mounts or fails to.
+            content.leave_layout_water();
+            let zone = if water {
+                content.mount_zone_layout(pack, renderer, gpu)?
+            } else {
+                content.mount_zone_pack(pack, ZoneLookPipelines::default(), renderer)?;
+                None
+            };
+            self.layout = Some(ZoneLayout {
+                pack: pack.to_owned(),
+                water,
+                _zone: zone,
+                placed: Vec::new(),
+                held: BTreeMap::new(),
+            });
         }
         let layout = self.layout.as_mut().expect("laid out above");
         let world = self.ecs.world_mut();
@@ -124,7 +167,8 @@ impl Scene {
         Ok(report)
     }
 
-    /// Takes the laid-out zone down. Its pack stays mounted, and its meshes go as nothing holds them.
+    /// Takes the laid-out zone down. Its pack stays mounted, and its meshes go as nothing holds them; its water
+    /// ([`Self::lay_out_zone_with_water`]) stays on the stage until the next layout lets it go.
     pub fn close_layout(&mut self) {
         let Some(layout) = self.layout.take() else { return };
         let world = self.ecs.world_mut();

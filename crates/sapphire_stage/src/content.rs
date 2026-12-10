@@ -1396,6 +1396,9 @@ pub struct Content {
     /// The zone on stage's water bodies as the twin reads them (M6 H1a): each one's shape from the zone's own
     /// volumes, and the material its surface names, whether the water draws or not ([`twin_water`]).
     zone_twin: Vec<TwinWater>,
+    /// The water on stage is a layout's ([`Self::mount_zone_layout`], M6 H7), which the next layout lets go of
+    /// ([`Self::leave_layout_water`]).
+    layout_water: bool,
     /// Counts the changes to the zone on stage's water as the twin reads it ([`Self::water_bodies`], M6 H1a).
     water_stamp: u64,
     /// Zones' reflection probes are asked for; off, none is loaded and the sky alone is reflected
@@ -2081,6 +2084,7 @@ impl Content {
             zone_water: Vec::new(),
             zone_water_materials: Vec::new(),
             zone_twin: Vec::new(),
+            layout_water: false,
             water_stamp: 0,
             reflection_probes: true,
             water: true,
@@ -3085,6 +3089,7 @@ impl Content {
         let (probes, reflections) =
             (probes.filter(|_| self.probe_grids), reflections.filter(|_| self.reflection_probes));
         let (probe_grid, reflection_probes) = (probes.is_some(), reflections.is_some());
+        let (water_pipeline, ocean_pipeline, ice_pipeline) = water_pipelines(&water, sea);
         let falls = falls && self.precipitation;
         let storms = storms && self.storm_sky;
         let optics = optics && self.sky_optics;
@@ -3097,9 +3102,9 @@ impl Content {
             optics,
             beams,
             covers,
-            water: water.iter().any(|body| !body.look.frozen) || matches!(sea, Some((_, SeaDraw::Plane))),
-            ocean: matches!(sea, Some((_, SeaDraw::Grid))),
-            ice: water.iter().any(|body| body.look.frozen),
+            water: water_pipeline,
+            ocean: ocean_pipeline,
+            ice: ice_pipeline,
             terrain,
             foliage_field: foliage.is_some(),
             footprints,
@@ -3141,37 +3146,7 @@ impl Content {
                 Ok::<_, AppInitError>(probes)
             })
             .transpose()?;
-        // Its water: the materials first, so each body draws with its own from its first frame.
-        self.gpu.water_looks = water_looks(&water);
-        self.gpu.zone_sea = sea;
-        self.zone_water_materials = water
-            .iter()
-            .filter_map(|body| body.look.material)
-            .chain(sea.and_then(|(sea, _)| sea.material))
-            .map(|material| {
-                let material =
-                    self.server.load_with(material, LoadPriority::Critical).map_err(AppInitError::msg)?;
-                let assets = &mut self.gpu;
-                self.server
-                    .finish(&material, |upload| assets.upload(upload, renderer, gpu))
-                    .map_err(failed("water material"))?;
-                Ok::<_, AppInitError>(material)
-            })
-            .collect::<Result<_, _>>()?;
-        // And its sea's coast (M6 H2), in before the sea draws.
-        self.zone_water = water
-            .iter()
-            .map(|body| body.mesh)
-            .chain(sea.and_then(|(sea, _)| sea.coast))
-            .map(|mesh| {
-                let mesh = self.server.load_with(mesh, LoadPriority::Critical).map_err(AppInitError::msg)?;
-                let assets = &mut self.gpu;
-                self.server
-                    .finish(&mesh, |upload| assets.upload(upload, renderer, gpu))
-                    .map_err(failed("water surface"))?;
-                Ok::<_, AppInitError>(mesh)
-            })
-            .collect::<Result<_, _>>()?;
+        self.take_zone_water(id, &water, sea, renderer, gpu)?;
         // Its terrain (M6 W13a), every tile in before the zone draws, as its grid is.
         let terrain = (self.ground == ZoneGround::Terrain)
             .then(|| ZoneTerrain::ask(&mut self.server, &zone, LoadPriority::Critical))
@@ -3238,7 +3213,6 @@ impl Content {
         self.gpu.follow_wanted_grid(&self.server, self.zone_probes.as_ref(), renderer);
         self.gpu.follow_wanted_reflections(renderer);
         self.gpu.follow_water_looks(renderer);
-        self.gpu.water_changed = true;
         // What was asked for it is held by the zone's own handles now; another zone's goes.
         self.asked_look = None;
         Ok(zone)
@@ -3493,6 +3467,113 @@ impl Content {
     #[must_use]
     pub fn cooked_bytes(&self, id: AssetId) -> Option<&[u8]> {
         self.server.cooked_bytes(id)
+    }
+
+    /// Zone `id`'s water on `renderer` at once (M6 W3b, H1b), `water` its bodies and `sea` its sea as
+    /// [`drawn_water`] and [`Self::sea_to_draw`] read them: the materials first, so each body draws with its own
+    /// from its first frame, then each body's surface, in place of what the stage had. A zone's load and a layout of
+    /// its pack's ([`Self::mount_zone_layout`]) both stand it.
+    fn take_zone_water(
+        &mut self,
+        id: AssetId,
+        water: &[DrawnWater],
+        sea: Option<(ZoneSea, SeaDraw)>,
+        renderer: &mut Renderer,
+        gpu: &GpuContext,
+    ) -> Result<(), AppInitError> {
+        let failed = |what: &'static str| {
+            move |error: LoadError| AppInitError::msg(format!("zone {id}'s {what} didn't load: {error}"))
+        };
+        self.gpu.water_looks = water_looks(water);
+        self.gpu.zone_sea = sea;
+        self.zone_water_materials = water
+            .iter()
+            .filter_map(|body| body.look.material)
+            .chain(sea.and_then(|(sea, _)| sea.material))
+            .map(|material| {
+                let material =
+                    self.server.load_with(material, LoadPriority::Critical).map_err(AppInitError::msg)?;
+                let assets = &mut self.gpu;
+                self.server
+                    .finish(&material, |upload| assets.upload(upload, renderer, gpu))
+                    .map_err(failed("water material"))?;
+                Ok::<_, AppInitError>(material)
+            })
+            .collect::<Result<_, _>>()?;
+        // And its sea's coast (M6 H2), in before the sea draws.
+        self.zone_water = water
+            .iter()
+            .map(|body| body.mesh)
+            .chain(sea.and_then(|(sea, _)| sea.coast))
+            .map(|mesh| {
+                let mesh = self.server.load_with(mesh, LoadPriority::Critical).map_err(AppInitError::msg)?;
+                let assets = &mut self.gpu;
+                self.server
+                    .finish(&mesh, |upload| assets.upload(upload, renderer, gpu))
+                    .map_err(failed("water surface"))?;
+                Ok::<_, AppInitError>(mesh)
+            })
+            .collect::<Result<_, _>>()?;
+        self.gpu.water_changed = true;
+        Ok(())
+    }
+
+    /// Lets go of the water a layout put on the stage ([`Self::mount_zone_layout`], M6 H7): its bodies, their
+    /// materials, looks and twin, and its sea, which the next update takes off the renderer. Nothing if the water on
+    /// stage isn't a layout's: a zone's load and a trip keep theirs.
+    pub(crate) fn leave_layout_water(&mut self) {
+        if !std::mem::take(&mut self.layout_water) {
+            return;
+        }
+        self.zone_water = Vec::new();
+        self.zone_water_materials = Vec::new();
+        self.zone_twin = Vec::new();
+        self.gpu.water_looks = HashMap::new();
+        self.gpu.zone_sea = None;
+        self.gpu.water_changed = true;
+    }
+
+    /// Mounts zone pack `pack` for a layout of its placements with its zone's water (M6 H7, the editor's zone
+    /// view, [`crate::scene::Scene::lay_out_zone_with_water`]): its zone loaded, and its bodies and sea on
+    /// `renderer` as a zone's load puts them, through the same pipelines and no others. Its other looks (sky, probes,
+    /// weather, terrain, foliage) aren't a layout's. The zone's handle keeps it loaded; a pack with no zone mounts as
+    /// [`Self::mount_zone_pack`] does.
+    pub(crate) fn mount_zone_layout(
+        &mut self,
+        pack: &str,
+        renderer: &mut Renderer,
+        gpu: &GpuContext,
+    ) -> Result<Option<Handle<Zone>>, AppInitError> {
+        if !self.server.is_mounted(pack) {
+            self.server.mount_now(pack).map_err(AppInitError::msg)?;
+        }
+        let Some(id) = self.server.assets_of_kind(pack, AssetKind::Zone).first().copied() else {
+            self.mount_zone_pack(pack, ZoneLookPipelines::default(), renderer)?;
+            return Ok(None);
+        };
+        let zone: Handle<Zone> =
+            self.server.load_with(id, LoadPriority::Critical).map_err(AppInitError::msg)?;
+        let assets = &mut self.gpu;
+        self.server
+            .finish(&zone, |upload| assets.upload(upload, renderer, gpu))
+            .map_err(|error| AppInitError::msg(format!("zone {id} didn't load: {error}")))?;
+        let water: Vec<DrawnWater> =
+            self.server.get(&zone).filter(|_| self.water).map_or_else(Vec::new, drawn_water);
+        let sea = self.server.get(&zone).and_then(|zone| self.sea_to_draw(zone));
+        // The water on stage is the layout's from its first change on, so the next layout lets go of whatever a
+        // mount that fails partway (a water material or surface that doesn't load) left: its twin, looks and sea.
+        self.layout_water = true;
+        self.zone_twin = self.server.get(&zone).map_or_else(Vec::new, twin_water);
+        let (water_pipeline, ocean_pipeline, ice_pipeline) = water_pipelines(&water, sea);
+        let look = ZoneLookPipelines {
+            water: water_pipeline,
+            ocean: ocean_pipeline,
+            ice: ice_pipeline,
+            ..ZoneLookPipelines::default()
+        };
+        self.mount_zone_pack(pack, look, renderer)?;
+        self.take_zone_water(id, &water, sea, renderer, gpu)?;
+        Ok(Some(zone))
     }
 
     /// Mounts zone pack `pack` if it isn't, and builds what every mesh in it draws through on `renderer`, for
@@ -9000,6 +9081,17 @@ fn plane_surface<'a>(height: f32, vertices: &'a [[f32; 5]], indices: &'a [u32]) 
             flow_scale: 0.0,
         },
     }
+}
+
+/// Whether a zone whose bodies are `water` and whose sea is `sea` draws through the water family's pipelines (for a
+/// body that isn't frozen, or a sea drawn as a plane), through the ocean's grid and through the ice's (M6 V6): what a
+/// zone's load and a layout of its pack build for it alike.
+fn water_pipelines(water: &[DrawnWater], sea: Option<(ZoneSea, SeaDraw)>) -> (bool, bool, bool) {
+    (
+        water.iter().any(|body| !body.look.frozen) || matches!(sea, Some((_, SeaDraw::Plane))),
+        matches!(sea, Some((_, SeaDraw::Grid))),
+        water.iter().any(|body| body.look.frozen),
+    )
 }
 
 /// Each body's look, by its surface's ID, as [`GpuAssets`] holds them for the zone on stage.

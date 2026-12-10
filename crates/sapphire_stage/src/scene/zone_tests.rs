@@ -555,6 +555,9 @@ struct RoomLook {
     water: bool,
     /// Its pond is frozen (M6 V6): it draws as ice.
     frozen: bool,
+    /// Its pond names a water material its pack doesn't hold (M6 H7's review): a layout with its water fails to
+    /// mount partway.
+    lost_material: bool,
     /// How many reflection probes it has, if any (M6 E4): one key each, at [`REFLECTION_SIZE`].
     reflections: Option<u32>,
     /// Its fog volumes (M6 V2).
@@ -591,6 +594,11 @@ impl RoomLook {
     /// Room `room`'s pond's drawn surface (M6 W3b).
     fn water_id(room: u32) -> AssetId {
         SyntheticZone::room_id(room).sub_asset("water")
+    }
+
+    /// The water material room `room`'s pond names where it's [`Self::lost_material`], in no pack.
+    fn lost_material_id(room: u32) -> AssetId {
+        SyntheticZone::room_id(room).sub_asset("water material")
     }
 
     fn reflections_id(room: u32) -> AssetId {
@@ -751,7 +759,7 @@ impl RoomLook {
             if let Some((volume, _)) = pond {
                 zone.presentation.water.push(sapphire_zone::CookedWaterSurface {
                     id: volume.id,
-                    material: None,
+                    material: look.lost_material.then(|| Self::lost_material_id(room)),
                     probe: None,
                     shore_margin: 0.5,
                     mesh: Some(Self::water_id(room)),
@@ -1747,6 +1755,28 @@ fn a_frozen_pond_draws_as_ice() {
             assert_eq!((ice.draws, water.draws, ice.pipelines), (1, 0, 1), "in room {to}, the pond as ice");
         }
     }
+}
+
+/// A layout with its zone's water that fails partway (M6 H7's review), its pond's water material in no pack, leaves
+/// none of its water once the next layout, a pack with no zone, is laid out: no body for the twin, none on the
+/// renderer and none drawn.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_layout_that_fails_partway_leaves_no_water_after_the_next() {
+    let looks = [RoomLook { water: true, lost_material: true, ..RoomLook::default() }];
+    let mut walk = Walk::dressed_rooms(SMALL, &looks, no_limits());
+    let Walk { scene, content, renderer, gpu, .. } = &mut walk;
+    let failed = scene.lay_out_zone_with_water(content, &room_pack(0), &[], renderer, gpu);
+    assert!(failed.is_err(), "the pond's material is in no pack");
+    assert_eq!(content.water_bodies().len(), 1, "the mount had taken the pond's twin before it failed");
+    scene
+        .lay_out_zone_with_water(content, BASE_PACK, &[], renderer, gpu)
+        .expect("a pack with no zone mounts");
+    assert!(content.water_bodies().is_empty(), "the failed layout's pond is let go");
+    walk.frame();
+    assert!(walk.content.water_on_renderer().is_empty());
+    let water = walk.renderer.stats().water;
+    assert_eq!((water.shown, water.bodies), (0, 0), "no water is on the stage: {water:?}");
 }
 
 /// A camera going under a pond's surface (M6 W4): the packet holds the pond's surface over the eye and its look

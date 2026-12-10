@@ -2373,6 +2373,30 @@
                        "--capture-frames", "16", "--capture-step", "1", "--vfx", "mesh-particles"],
                 ci_seconds: (lavapipe: 14.1, warp: 26.6),
             ),
+            // An effect's light (M6 N13) at night: the shipped `fireball_glow` flaring beside the character on the
+            // right, a metre and a half from it, a quarter of a second into its second burst, its warm light on
+            // the character's side and the paving round it; on Desktop-High through the light clusters and on Mobile-High through
+            // the per-object lists, whose cap is 2.
+            (
+                name: "vfx-light-desktop-high",
+                ticks: 90,
+                args: ["--shadow-cache", "turns", "--lods", "off", "--look-dev", "hero", "--time-of-day", "21", "--tier", "desktop-high", "--ao", "off",
+                       "--capture-frames", "16", "--capture-step", "1", "--vfx", "light"],
+            ),
+            (
+                name: "vfx-light-mobile-high",
+                ticks: 90,
+                args: ["--shadow-cache", "turns", "--lods", "off", "--look-dev", "hero", "--time-of-day", "21", "--tier", "mobile-high", "--ao", "off",
+                       "--capture-frames", "16", "--capture-step", "1", "--vfx", "light"],
+            ),
+            // Particles' bends (M6 N13): the shipped `heat_haze` rising beside the character on the left a second and
+            // a half after it starts, its rounds shimmering the paving and walls behind them, in the distortion pass.
+            (
+                name: "vfx-sprite-bend-desktop-high",
+                ticks: 90,
+                args: ["--shadow-cache", "turns", "--lods", "off", "--look-dev", "hero", "--time-of-day", "18", "--tier", "desktop-high", "--ao", "off",
+                       "--capture-frames", "16", "--capture-step", "1", "--vfx", "sprite-bend", "--local-air", "off"],
+            ),
             // The stateless path (M6 N8b): the shipped motes drifting about the camera, each a closed form of its
             // instance's seed and age that the GPU evaluates as it draws, captured at one tick at 60 frames a second
             // (a frame each tick) and at 30 (a frame each second tick): the two byte-identical (exit test 14, held by

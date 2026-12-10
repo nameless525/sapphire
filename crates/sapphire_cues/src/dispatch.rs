@@ -721,6 +721,14 @@ impl CueDispatcher {
         self.mixer.set_setting(setting);
     }
 
+    /// Every effect its rows and its clip events' rows can play, by their IDs in the library it resolved them
+    /// against, each as often as a row names it (M6 N11): what a show declares its pipelines from, so a family the
+    /// library has and no row plays is never built. An effect's sub-emitters are its own emitters, so they're in it.
+    pub fn effects(&self) -> impl Iterator<Item = EffectId> + '_ {
+        let rows = self.rows.iter().flat_map(|row| row.effects.iter().flatten().map(|effect| effect.effect));
+        rows.chain(self.events.iter().flat_map(|event| event.effects.iter().flatten().copied()))
+    }
+
     #[must_use]
     pub fn stats(&self) -> CueStats {
         self.stats

@@ -357,6 +357,10 @@ pub struct VfxWorld {
     dropped_sprite_bends: u64,
     /// The stateless instances the last frame written held (M6 N10), which [`Self::stats`] reports.
     last_stateless: u32,
+    /// The mesh particles and ribbon points (trails' and strips') the last frame written drew (M6 N11), which
+    /// [`Self::stats`] reports, so a load laid each step can hold to a line under their caps.
+    last_mesh_particles: u32,
+    last_ribbon_points: u32,
     /// Where the eye is, which its levels by distance measure from (M6 N10, [`Self::set_eye`]): none plays every
     /// effect whole.
     eye: Option<Vec3>,
@@ -497,6 +501,8 @@ impl VfxWorld {
             mesh_writes: Vec::with_capacity(budget.max_mesh_particles as usize),
             dropped_sprite_bends: 0,
             last_stateless: 0,
+            last_mesh_particles: 0,
+            last_ribbon_points: 0,
             eye: None,
             party: [OwnerId::WORLD; MAX_PARTY],
             party_len: 0,
@@ -614,6 +620,8 @@ impl VfxWorld {
         self.last_stateless = 0;
         self.last_lights = 0;
         self.last_refused_lights = 0;
+        self.last_mesh_particles = 0;
+        self.last_ribbon_points = 0;
     }
 
     /// Starts the seeded sequence over, as a fresh world with this library and budget would.
@@ -639,6 +647,8 @@ impl VfxWorld {
         self.dropped_mesh_particles = 0;
         self.dropped_sprite_bends = 0;
         self.last_stateless = 0;
+        self.last_mesh_particles = 0;
+        self.last_ribbon_points = 0;
         self.queue.fired = 0;
         self.queue.dropped = 0;
         self.events_written = 0;
@@ -1230,6 +1240,8 @@ impl VfxWorld {
         if self.by_age.is_empty() && self.particles.is_empty() {
             self.last_stateless = 0;
             (self.last_lights, self.last_refused_lights) = (0, 0);
+            self.last_mesh_particles = 0;
+            self.last_ribbon_points = 0;
             let frame_events = self.frame_events();
             return VfxStats { frame_events, ..self.stats() };
         }
@@ -1431,6 +1443,7 @@ impl VfxWorld {
         frame.bound_effects();
         self.measure_reach(frame);
         let wrote = Written::of(frame).since(first);
+        (self.last_mesh_particles, self.last_ribbon_points) = (mesh_particles, wrote.ribbon_points as u32);
         VfxStats {
             ribbons: ribbons + strips,
             ribbon_points: wrote.ribbon_points as u32,
@@ -1786,8 +1799,8 @@ impl VfxWorld {
         *dropped_distortions = dropped_distortions.saturating_add(dropped);
     }
 
-    /// What it holds and what it has dropped. Its stateless instances are the last frame written's; ribbons and
-    /// their points are too, in [`VfxFrame::stats`].
+    /// What it holds and what it has dropped. Its stateless instances, mesh particles and ribbon points are the last
+    /// frame written's (the ribbons and strips themselves and the rest of a frame's are in [`VfxFrame::stats`]).
     pub fn stats(&self) -> VfxStats {
         VfxStats {
             effects: self.effects,
@@ -1804,6 +1817,8 @@ impl VfxWorld {
             dropped_stateless: self.dropped_stateless,
             dropped_mesh_particles: self.dropped_mesh_particles,
             stateless: self.last_stateless,
+            mesh_particles: self.last_mesh_particles,
+            ribbon_points: self.last_ribbon_points,
             thinned_effects: self.with_level(VfxLevel::Thinned),
             stopped_effects: self.with_level(VfxLevel::Stopped),
             lights: self.last_lights,

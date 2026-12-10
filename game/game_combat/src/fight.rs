@@ -1802,9 +1802,9 @@ impl FightShow {
         }
     }
 
-    /// Lays the cues' library's heaviest skills on every fighter each step until three quarters of any of combat's
-    /// caps is taken, or none (M6 N10, a dev build's `--effects-heavy on`): its effects, particles and
-    /// events near their caps, `fight-effects-heavy`'s load. Nothing without cues.
+    /// Lays the cues' library's combat and magic presets (M6 N11) on every fighter each step until three quarters
+    /// of any of combat's caps is taken, or none (M6 N10, a dev build's `--effects-heavy on`): its effects,
+    /// particles and events near their caps, `fight-effects-heavy`'s load. Nothing without cues.
     #[cfg(feature = "dev")]
     pub fn set_heavy_effects(&mut self, on: bool) {
         if let Some(cues) = &mut self.cues {
@@ -2507,14 +2507,18 @@ fn draw(world: &mut World, warrior: Warrior, meshes: EnemyMeshes) {
 impl SceneShow for FightShow {
     fn declare_pipelines(&self, inventory: &mut PipelineInventory) {
         inventory.effects |= self.cues.is_some();
-        inventory.effect_meshes |= self.cues.as_ref().is_some_and(|cues| cues.has_meshes());
-        inventory.effect_sheets |= self.cues.as_ref().is_some_and(|cues| cues.has_sheets());
-        inventory.effect_bands |= self.cues.as_ref().is_some_and(|cues| cues.has_banded());
-        inventory.effect_mesh_bands |= self.cues.as_ref().is_some_and(|cues| cues.has_banded_meshes());
-        inventory.stateless_effects |= self.cues.as_ref().is_some_and(|cues| cues.has_stateless());
-        inventory.decals |= !self.decals_off && self.cues.as_ref().is_some_and(|cues| cues.has_decals());
-        inventory.distortion |=
-            !self.distortion_off && self.cues.as_ref().is_some_and(|cues| cues.has_distortion());
+        // From the effects the cues can play, never the whole library (M6 N11): its rows', its trails' and a dev
+        // load's that's on, so a family no row plays (the presets' banded light, say) is never built, and a show that
+        // plays nothing declares none.
+        if let Some(playable) = self.cues.as_ref().and_then(CueShow::playable) {
+            inventory.effect_meshes |= playable.has_meshes();
+            inventory.effect_sheets |= playable.has_sheets();
+            inventory.effect_bands |= playable.has_banded();
+            inventory.effect_mesh_bands |= playable.has_banded_meshes();
+            inventory.stateless_effects |= playable.has_stateless();
+            inventory.decals |= !self.decals_off && playable.has_decals();
+            inventory.distortion |= !self.distortion_off && playable.has_distortion();
+        }
         // Depth of field's passes, where a timeline it may play keys focus (M5 L8).
         inventory.focus |= self.timelines.iter().any(|timeline| timeline.has_focus());
         // A cut-in draws through the inset path, so its first draws build nothing (M5 L10).

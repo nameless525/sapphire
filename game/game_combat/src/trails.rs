@@ -57,9 +57,9 @@ const MAX_CUTS: usize = 4;
 const MAX_READINGS: usize = 12;
 
 /// The player's sword, and what its trail plays.
-const PLAYER_TRAIL: &str = "blade_trail";
+pub(crate) const PLAYER_TRAIL: &str = "blade_trail";
 /// The warrior's blade, and what its trail plays.
-const WARRIOR_TRAIL: &str = "warrior_trail";
+pub(crate) const WARRIOR_TRAIL: &str = "warrior_trail";
 
 /// A blade's base and tip in its own mesh's space.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -442,6 +442,11 @@ pub(crate) struct BladeTrails {
 }
 
 impl BladeTrails {
+    /// The effects its trails play (M6 N11): what the fight declares its pipelines from, with its cues' rows.
+    pub(crate) fn effects(&self) -> impl Iterator<Item = EffectId> + '_ {
+        self.fighters.iter().filter_map(|fighter| fighter.effect).chain(self.warrior)
+    }
+
     /// The trails `effects` has for a fight's blades. A library without them, as a test's may be, plays
     /// none.
     pub(crate) fn new(effects: &EffectLibrary) -> Self {

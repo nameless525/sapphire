@@ -118,6 +118,34 @@ mod tests {
         }
     }
 
+    /// The world's stats hold the last frame's mesh particles and ribbon points (M6 N11, what the heavy fight load
+    /// stops at), each as that frame wrote it, and a start over clears both.
+    #[test]
+    fn the_stats_hold_the_last_frames_mesh_particles_and_ribbon_points() {
+        let library = EffectLibrary::default_effects();
+        let mut world = VfxWorld::new(library.clone(), VfxBudget::DESKTOP_HIGH, 11);
+        let placement = Placement::at(Vec3::ZERO).with_target(Vec3::new(3.0, 1.0, 0.0));
+        for (name, _) in PRESETS.iter().filter(|(_, set)| *set != PresetSet::World) {
+            world.spawn(library.find(name).expect("shipped"), OwnerId::WORLD, placement).expect("room");
+        }
+        let (steps, mut frame, mut drew) =
+            (OwnerSteps { world: TICK, owners: &[] }, VfxFrame::default(), (0, 0));
+        for _ in 0..60 {
+            world.advance(&steps);
+            world.write_frame(&mut frame, 1.0);
+            let stats = world.stats();
+            assert_eq!(
+                (stats.mesh_particles, stats.ribbon_points),
+                (frame.stats.mesh_particles, frame.stats.ribbon_points)
+            );
+            drew = (drew.0.max(stats.mesh_particles), drew.1.max(stats.ribbon_points));
+        }
+        assert!(drew.0 > 0 && drew.1 > 0, "the presets draw both: {drew:?}");
+        world.start_over();
+        let stats = world.stats();
+        assert_eq!((stats.mesh_particles, stats.ribbon_points), (0, 0));
+    }
+
     /// Each preset played alone, on each tier's rows for its world, draws whole: nothing it spawns, joins into a
     /// strip, admits as mesh particles, lays, bends (where the tier draws bends at all) or fires as an event is
     /// dropped, and its stateless emitters keep no more alive than Mobile-Low draws. A finite one plays to its end;

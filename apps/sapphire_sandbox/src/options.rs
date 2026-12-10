@@ -2897,7 +2897,7 @@ impl Options {
                 "--effects-heavy" => {
                     if cfg!(not(feature = "dev")) {
                         return Err(format!(
-                            "{name} lays the heaviest skills on every fighter for the effects' caps' measure, which \
+                            "{name} lays the preset library's skills on every fighter for the effects' caps' measure, which \
                              only `dev` builds take (`--features dev`)"
                         ));
                     }

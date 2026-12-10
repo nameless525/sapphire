@@ -260,12 +260,16 @@ impl RumbleSink for PadRumble<'_> {
 /// A move's cue for a foot taking the weight (M6 A6).
 const STEP: &str = "step";
 
-/// The shipped library's heaviest skills, which a dev build's heavy load lays in turn (M6 N10, `CueShow::set_heavy`):
-/// the finisher's burst (58 sparks and motes), the heavy hit's spark (37), the spark burst with its events, the
-/// shock ring's and the ember dome's meshes, the skill arc, and the scorch's decal and bend.
+/// The skills a dev build's heavy load lays in turn (M6 N10, `CueShow::set_heavy`): the shipped preset library's
+/// combat and magic sets (M6 N11, `sapphire_vfx::presets`), so `fight-effects-heavy` plays the library: sparks with
+/// sub-emitters and stars, crescents, a dash's ribbon, shards as mesh particles, dust in banded light, a charge and its
+/// release with its bend, a lance and a chain as beams to the next fighter, a fireball, heat shimmer, an aura and a
+/// rune circle's decal and stateless motes.
 #[cfg(any(test, feature = "dev"))]
-const HEAVY_EFFECTS: [&str; 7] =
-    ["finish_burst", "heavy_spark", "spark_burst", "shock_ring", "ember_dome", "skill_arc", "scorch_mark"];
+fn heavy_effects() -> impl Iterator<Item = &'static str> {
+    use sapphire_vfx::presets::{PresetSet, of};
+    of(PresetSet::Combat).chain(of(PresetSet::Magic))
+}
 
 /// The fighters whose feet a fight's cues hold room for without allocating.
 const FOOTED: usize = 16;
@@ -283,7 +287,7 @@ pub struct CueShow {
     /// The sounds of the table it started with: what an app loads for it, once.
     #[cfg(any(test, feature = "dev"))]
     loaded_sounds: Vec<sapphire_assets::AssetId>,
-    /// The heaviest skills a dev build lays on every fighter each step (M6 N10, [`Self::set_heavy`]): none, off.
+    /// The presets a dev build lays on every fighter each step (M6 N10, [`Self::set_heavy`]): none, off.
     #[cfg(any(test, feature = "dev"))]
     heavy: Vec<sapphire_vfx::EffectId>,
     /// The events the world had fired by the heavy load's last step: what a step's are counted from.
@@ -431,46 +435,35 @@ impl CueShow {
         })
     }
 
-    /// Whether its effects have mesh layers (M5 L5): what the fight declares, so the renderer builds the effect
-    /// meshes' pipelines ahead, and none of them for a library without.
-    pub(crate) fn has_meshes(&self) -> bool {
-        self.world.library().has_meshes()
-    }
-
-    /// Whether its effects show painted sheets (M6 N4b): what the fight declares, as it does meshes.
-    pub(crate) fn has_sheets(&self) -> bool {
-        self.world.library().has_sheets()
-    }
-
-    /// Whether its effects take banded light (M6 N5): what the fight declares, as it does sheets.
-    pub(crate) fn has_banded(&self) -> bool {
-        self.world.library().has_banded()
-    }
-
-    /// Whether its effects have mesh particles in banded light (M6 N7): what the fight declares, as it does sheets.
-    pub(crate) fn has_banded_meshes(&self) -> bool {
-        self.world.library().has_banded_meshes()
-    }
-
-    /// Whether its effects have stateless emitters (M6 N8b): what the fight declares, as it does meshes. The shipped
-    /// library's `drift_motes` is one, which no cue fires: the declaration is what the library could play.
-    pub(crate) fn has_stateless(&self) -> bool {
-        self.world.library().has_stateless()
+    /// The effects it can play, alone, as a library (M6 N11): its rows' and clip events' (`CueDispatcher::effects`),
+    /// its blades' trails, and a dev build's loads that are on (the heavy load's presets, the strips', the mesh
+    /// particles', and the lit and bending effects', M6 N13), so set a load before the fight declares. What the fight
+    /// declares its pipelines from: a family the library has and nothing here plays (the presets' banded light with the
+    /// load off, the shipped `drift_motes`' stateless motes, which no cue fires) is never built. Made at the
+    /// declaration, not per frame. None when it can play nothing (no row names an effect, its library has no trails, no
+    /// load is on): then it declares no family at all.
+    pub(crate) fn playable(&self) -> Option<VfxLibrary> {
+        let library = self.world.library();
+        let mut ids: Vec<sapphire_vfx::EffectId> =
+            self.dispatcher.effects().chain(self.trails.effects()).collect();
+        #[cfg(any(test, feature = "dev"))]
+        {
+            ids.extend(&self.heavy);
+            ids.extend(self.ribbons.iter().flatten());
+            ids.extend(self.meshes.iter().flatten());
+            ids.extend(self.lit.iter().chain(&self.hazy));
+        }
+        ids.sort_unstable_by_key(|id| id.0);
+        ids.dedup();
+        let effects = ids.into_iter().filter_map(|id| library.effect(id).cloned()).collect();
+        // Each effect of a valid library is valid alone, its events naming its own emitters, so the one error left is
+        // an empty library: nothing to play.
+        VfxLibrary::new(effects).ok()
     }
 
     /// Shows `sheets`, its library's atlas as loaded (M6 N4b, `VfxWorld::set_sheets`).
     pub(crate) fn set_sheets(&mut self, sheets: &[(sapphire_assets::AssetId, sapphire_render::VfxSheet)]) {
         self.world.set_sheets(sheets);
-    }
-
-    /// Whether its effects have ground decals (M5 L7): what the fight declares, as it does meshes.
-    pub(crate) fn has_decals(&self) -> bool {
-        self.world.library().has_decals()
-    }
-
-    /// Whether its effects bend the picture behind them (M5 L6): what the fight declares, as it does decals.
-    pub(crate) fn has_distortion(&self) -> bool {
-        self.world.library().has_distortion()
     }
 
     /// Plays effects within `budget` from now on: a quality tier's change, at a pause or a wipe (M4 T3). Effects
@@ -695,21 +688,22 @@ impl CueShow {
         self.stepping += stopwatch.elapsed();
     }
 
-    /// Lays the library's heaviest skills on every fighter each step from now on, or none (M6 N10, a dev build's
-    /// `--effects-heavy on`): one a fighter a step, each at its feet on its own clock, in turn through
-    /// [`HEAVY_EFFECTS`]. It stops laying at three quarters of each of combat's caps (its effects, live CPU
-    /// particles, the last frame's stateless instances and the last step's events), and lays no more than three
-    /// quarters of its effects. What it has laid keeps emitting after it stops: on the phones its particles reach the
-    /// cap (at p95 in the walks), where a fight's own spark can be refused. So the fight's effects, particles and
-    /// events stand near their caps (with its meshes, decals and bends) under its own cues, `fight-effects-heavy`'s
-    /// load. Their bursts end by themselves; a library without one of them lays the rest.
+    /// Lays the preset library's combat and magic skills on every fighter each step from now on, or none (M6 N10, a
+    /// dev build's `--effects-heavy on`; M6 N11's library): one a fighter a step, each at its feet on its own clock,
+    /// its beams reaching for the next fighter, in turn through [`heavy_effects`]. It stops laying at three quarters
+    /// of each of combat's caps (its effects, live CPU particles, the last step's events, and the last frame's
+    /// stateless instances, mesh particles and ribbon points, which the fight's blade trails share and take first),
+    /// and lays no more than three quarters of its effects. What it has laid keeps emitting after it stops, so its
+    /// particles can reach the cap on the phones, where a fight's own spark can be refused. So the fight's effects
+    /// and particles stand near their caps (with its meshes, strips, decals and bends) under its own cues,
+    /// `fight-effects-heavy`'s load. Their bursts end by themselves; a library without one of them lays the rest.
     #[cfg(any(test, feature = "dev"))]
     pub(crate) fn set_heavy(&mut self, on: bool) {
         self.heavy.clear();
         self.heavy_events = self.world.stats().events;
         if on {
             let library = self.world.library();
-            self.heavy.extend(HEAVY_EFFECTS.iter().filter_map(|name| library.find(name)));
+            self.heavy.extend(heavy_effects().filter_map(|name| library.find(name)));
         }
     }
 
@@ -727,18 +721,27 @@ impl CueShow {
         let particles = under(u64::from(stats.particles), budget.max_particles);
         if !(particles
             && under(u64::from(stats.stateless), budget.max_stateless)
-            && under(fired, budget.max_events))
+            && under(fired, budget.max_events)
+            && under(u64::from(stats.mesh_particles), budget.max_mesh_particles)
+            && under(u64::from(stats.ribbon_points), budget.max_ribbon_points))
         {
             return;
         }
         let room = (budget.max_effects * 3 / 4).saturating_sub(stats.effects);
         let turn = sim.tick() as usize;
-        for (place, actor) in sim.actors().enumerate().take(room as usize) {
+        // A beam reaches for the next fighter's middle, the last one's for the first's.
+        let middle = |actor: &ActorView| actor.position + Vec3::Y;
+        let first = sim.actors().next().map(|actor| middle(&actor));
+        let mut actors = sim.actors().take(room as usize).enumerate().peekable();
+        while let Some((place, actor)) = actors.next() {
             if !self.world.has_room() {
                 return;
             }
             let effect = self.heavy[(turn + place) % self.heavy.len()];
-            let at = sapphire_vfx::Placement::at(actor.position);
+            let mut at = sapphire_vfx::Placement::at(actor.position);
+            if let Some(target) = actors.peek().map(|(_, next)| middle(next)).or(first) {
+                at = at.with_target(target);
+            }
             let _ = self.world.spawn(effect, owner_of(actor.id), at);
         }
     }
@@ -1180,35 +1183,147 @@ mod tests {
         }
     }
 
-    /// The heavy load (M6 N10) alone, no cue firing: it never takes more than three quarters of combat's effects,
-    /// stops laying once three quarters of the particles are live, and still fills most of them; off, it lays
-    /// nothing more.
+    /// The heavy load (M6 N10; the presets since N11) alone, no cue firing, on every tier on the suite's fight of 15
+    /// (a fighter's preset a step is lighter than N10's skills, so the arena's two fill no cap): it never takes more
+    /// than three quarters of combat's effects, stops laying once three quarters of the particles are live, and still
+    /// fills at least half of them; off, it lays nothing more.
     #[test]
     fn the_heavy_load_stops_laying_at_three_quarters_of_its_caps() {
         use sapphire_gameplay::replay::{SCENARIOS, find_scenario};
 
         let presets = ScreenLibrary::default_effects();
-        let scenario = find_scenario(&SCENARIOS, "arena-fight").expect("listed");
+        let scenario = find_scenario(&SCENARIOS, crate::arena::THREE_KINDS_SCENARIO).expect("listed");
         let (sim, _) = scenario.start(scenario.config).expect("sets up");
-        for budget in [VfxBudget::DESKTOP_HIGH, VfxBudget::MOBILE_LOW] {
+        // Whether some tier's load reached its mesh particles' line, and its ribbon points': so the line is met, and
+        // laying stopped there is what held it.
+        let mut reached = (false, false);
+        for budget in
+            [VfxBudget::DESKTOP_HIGH, VfxBudget::DESKTOP_LOW, VfxBudget::MOBILE_HIGH, VfxBudget::MOBILE_LOW]
+        {
             let mut show = CueShow::new(budget, &presets).expect("resolves");
             show.set_heavy(true);
-            assert_eq!(show.heavy.len(), HEAVY_EFFECTS.len(), "the shipped library has every one");
-            let mut most = (0, 0);
+            assert_eq!(show.heavy.len(), heavy_effects().count(), "the shipped library has every one");
+            let (mut most, mut frame) = ((0, 0), VfxFrame::default());
             for _ in 0..600 {
                 let before = show.world.stats();
                 show.lay_heavy(&sim);
                 let after = show.world.stats();
                 if after.effects > before.effects {
                     assert!(before.particles < budget.max_particles * 3 / 4, "laid past the particles' line");
+                    let lines = (budget.max_mesh_particles * 3 / 4, budget.max_ribbon_points * 3 / 4);
+                    assert!(
+                        before.mesh_particles < lines.0,
+                        "laid past the mesh particles' line: {before:?}"
+                    );
+                    assert!(before.ribbon_points < lines.1, "laid past the ribbon points' line: {before:?}");
                 }
                 show.advance_held(1.0 / 60.0);
-                most = (most.0.max(after.effects), most.1.max(show.world.stats().particles));
+                show.write(&mut frame, 1.0);
+                let wrote = show.world.stats();
+                most = (most.0.max(after.effects), most.1.max(wrote.particles));
+                reached.0 |= wrote.mesh_particles >= budget.max_mesh_particles * 3 / 4;
+                reached.1 |= wrote.ribbon_points >= budget.max_ribbon_points * 3 / 4;
             }
             assert!(most.0 > 0 && most.0 <= budget.max_effects * 3 / 4, "{most:?} of {budget:?}");
             assert!(most.1 >= budget.max_particles / 2, "{most:?} of {budget:?}");
             show.set_heavy(false);
             assert!(show.heavy.is_empty());
+        }
+        assert!(reached.0 && reached.1, "some tier's load reaches each line: {reached:?}");
+    }
+
+    /// A show declares only what it can play (M6 N11): the shipped library holds the presets' banded light and
+    /// `drift_motes`' stateless motes, which no row of the shipped table plays, so the fight that ships builds neither
+    /// family; its rows' meshes, decals and bends it does. The heavy load, set before the declaration, adds the
+    /// presets' families, and set off again takes them away; the lit and bending loads (M6 N13) likewise.
+    #[test]
+    fn a_show_declares_only_what_it_can_play() {
+        let presets = ScreenLibrary::default_effects();
+        let mut show = CueShow::new(VfxBudget::DESKTOP_HIGH, &presets).expect("resolves");
+        let library = show.world.library();
+        assert!(library.has_banded() && library.has_stateless(), "the shipped library holds both");
+        let playable = show.playable().expect("the rows and trails play");
+        assert!(!playable.has_banded() && !playable.has_stateless(), "no row plays them");
+        assert!(playable.find("blade_trail").is_some(), "the trails play");
+        assert!(playable.find("impact_spark").is_none() && playable.find("drift_motes").is_none());
+        assert!(playable.has_decals() && playable.has_distortion() && playable.has_meshes(), "the rows' own");
+        show.set_heavy(true);
+        let heavy = show.playable().expect("the load plays");
+        assert!(heavy.has_banded() && heavy.has_banded_meshes() && heavy.has_stateless(), "the presets'");
+        assert!(heavy_effects().all(|name| heavy.find(name).is_some()));
+        show.set_heavy(false);
+        assert!(!show.playable().expect("the rows play").has_banded());
+        // The lit and bending loads (M6 N13): what no row plays, declared while each is on.
+        let loaded = |show: &CueShow| {
+            let playable = show.playable().expect("the rows play");
+            (playable.find("fireball_glow").is_some(), playable.find("heat_haze").is_some())
+        };
+        assert_eq!(loaded(&show), (false, false), "no row plays them");
+        show.set_lit(true);
+        show.set_hazy(true);
+        assert_eq!(loaded(&show), (true, true), "the loads' own");
+        show.set_lit(false);
+        show.set_hazy(false);
+        assert_eq!(loaded(&show), (false, false));
+    }
+
+    /// A show that can play nothing (no row names an effect, no trail in its library, no load on) declares no
+    /// effect family (M6 N11), never its whole library's.
+    #[test]
+    fn a_show_that_plays_nothing_declares_no_family() {
+        let presets = ScreenLibrary::default_effects();
+        let silent =
+            CueTable::from_ron(r#"(type: "sapphire::cues::CueTable", version: 1, data: (rows: []))"#)
+                .expect("valid with no row");
+        let trails = [crate::trails::PLAYER_TRAIL, crate::trails::WARRIOR_TRAIL];
+        let shipped = VfxLibrary::default_effects();
+        let untrailed = shipped.effects().iter().filter(|effect| !trails.contains(&effect.name.as_str()));
+        let untrailed = VfxLibrary::new(untrailed.cloned().collect()).expect("valid without its trails");
+        assert!(untrailed.has_banded() && untrailed.has_meshes(), "the library still holds families");
+        let show =
+            CueShow::with_table(silent, untrailed, VfxBudget::DESKTOP_HIGH, &presets).expect("resolves");
+        assert!(show.playable().is_none(), "nothing to play, nothing declared");
+    }
+
+    /// The heavy load (M6 N11) takes no point from the fight's blade trails: a trail drawn each frame under the load
+    /// on every tier, on the suite's fight of 15, draws every point it draws without it, the strips' points past the
+    /// cap being the load's own, which Mobile-Low's cap refuses some of.
+    #[test]
+    fn the_heavy_load_leaves_the_blade_trails_every_point() {
+        use sapphire_gameplay::replay::{SCENARIOS, find_scenario};
+
+        let presets = ScreenLibrary::default_effects();
+        let scenario = find_scenario(&SCENARIOS, crate::arena::THREE_KINDS_SCENARIO).expect("listed");
+        let (sim, _) = scenario.start(scenario.config).expect("sets up");
+        let trail_points = |budget: VfxBudget, heavy: bool| {
+            let mut show = CueShow::new(budget, &presets).expect("resolves");
+            show.set_heavy(heavy);
+            let blade = show.world.library().find("blade_trail").expect("shipped");
+            let handle =
+                show.world.spawn(blade, OwnerId(1), sapphire_vfx::Placement::default()).expect("spawned");
+            let (mut drawn, mut frame) = (Vec::new(), VfxFrame::default());
+            for step in 0..300 {
+                show.lay_heavy(&sim);
+                show.advance_held(1.0 / 60.0);
+                let x = (step as f32 * 0.1).sin();
+                show.world.sample_trail(handle, Vec3::new(x, 1.0, 0.0), Vec3::new(x, 2.0, 0.5), 0.0);
+                show.write(&mut frame, 1.0);
+                drawn.push(frame.stats.ribbon_points - frame.stats.strip_points);
+            }
+            (drawn, show.world.stats())
+        };
+        for budget in
+            [VfxBudget::DESKTOP_HIGH, VfxBudget::DESKTOP_LOW, VfxBudget::MOBILE_HIGH, VfxBudget::MOBILE_LOW]
+        {
+            let (alone, _) = trail_points(budget, false);
+            let (loaded, stats) = trail_points(budget, true);
+            assert!(alone.iter().any(|&points| points > 0), "the trail draws");
+            assert!(stats.ribbon_points > 0, "the load draws strips: {stats:?}");
+            // Mobile-Low's strips meet the cap, so the trail kept its points where points were refused.
+            if budget == VfxBudget::MOBILE_LOW {
+                assert!(stats.dropped_ribbon_points > 0, "the load's strips meet the cap: {stats:?}");
+            }
+            assert_eq!(loaded, alone, "{budget:?}");
         }
     }
 

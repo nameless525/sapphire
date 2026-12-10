@@ -286,6 +286,10 @@ pub(crate) struct Counted {
     pub vfx_ribbon_points: u32,
     pub combat_strips: u32,
     pub combat_strip_points: u32,
+    /// The combat world's ribbon points, trails' and strips', refused past the tier's cap (M6 N11,
+    /// `VfxStats::dropped_ribbon_points`): a running total since the world last started over, as `combat mesh
+    /// particles dropped` is, not a frame's; a strip's alone while the trails take theirs first.
+    pub combat_ribbon_points_dropped: u64,
     pub world_strips: u32,
     pub world_strip_points: u32,
     /// Effects' lights (M6 N13): each world's lights cast this frame (`VfxStats::lights`), under the tier's cap on
@@ -699,6 +703,7 @@ impl Counted {
             combat_effects_stopped: render.vfx.simulation.stopped_effects,
             combat_strips: render.vfx.simulation.strips,
             combat_strip_points: render.vfx.simulation.strip_points,
+            combat_ribbon_points_dropped: render.vfx.simulation.dropped_ribbon_points,
             vfx_ribbon_points: render.vfx.ribbon_points,
             vfx_mesh_particles: render.vfx.mesh_particles,
             vfx_mesh_runs: render.vfx.mesh_runs,
@@ -998,7 +1003,7 @@ const GROUPS: [&str; 24] = [
 /// M6 H3b, its ice M6 V6, rain on it M6 H6), the foliage field's (M6 G2a) with the zone's cells on their way to it
 /// (M6 G2b), its trees' casters (M6 G3) and its grass ring (M6 W15a), a zone's terrain's (M6 W13a), the fog's volumes
 /// (M6 V2), eye adaptation's (M6 V4) and the footprints (M6 V7).
-pub(crate) static COUNT_ROWS: [CountRow; 367] = [
+pub(crate) static COUNT_ROWS: [CountRow; 368] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -1267,6 +1272,9 @@ pub(crate) static COUNT_ROWS: [CountRow; 367] = [
     row(EFFECTS, "vfx ribbon points", |c| u64::from(c.vfx_ribbon_points)),
     row(EFFECTS, "combat strips", |c| u64::from(c.combat_strips)),
     row(EFFECTS, "combat strip points", |c| u64::from(c.combat_strip_points)),
+    // A running total over the walk, as the mesh particles' below: its worst is how many in all (98 in all over
+    // Mobile-Low's heavy walk at N11), its p50 how many by the walk's middle.
+    row(EFFECTS, "combat ribbon points dropped", |c| c.combat_ribbon_points_dropped),
     row(EFFECTS, "world strips", |c| u64::from(c.world_strips)),
     row(EFFECTS, "world strip points", |c| u64::from(c.world_strip_points)),
     // Effects' lights (M6 N13): each world's cast, and those the tier's cap refused, which the `effect-lights` probe

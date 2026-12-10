@@ -68,7 +68,7 @@ use sapphire_input::InputBindings;
 use sapphire_livelink::protocol::{GraphTrace, LiveDocument, MoveAttempt, TickWindow};
 use sapphire_moves::{ControllerProfile, MoveSet, MoveSetDocument, Span};
 use sapphire_reflect::stable_name;
-use sapphire_render::Renderer;
+use sapphire_render::{PipelineInventory, Renderer};
 use sapphire_rhi::GpuContext;
 pub use sapphire_script::Reloaded;
 use sapphire_script::scenarios::ALL as SCENARIOS;
@@ -82,6 +82,7 @@ use crate::LOG_TARGET;
 use crate::combat::Combat;
 pub use crate::documents::error_chain;
 use crate::fight::{ENEMY_GRAPH, Fight, FightShow};
+use sapphire_stage::SceneShow;
 use sapphire_stage::anim_graph::{GraphDriver, SHOW_MOVES_PATH};
 use sapphire_stage::content::{Content, GraphKey, newest_text};
 use sapphire_stage::scene::Scene;
@@ -255,7 +256,7 @@ impl Document {
                 Ok(self.name().to_owned())
             }
             Self::Cues => tuning.cue_document(text, &mut fight.show, scene, renderer),
-            Self::Effects => tuning.effects_document(text, &mut fight.show, scene),
+            Self::Effects => tuning.effects_document(text, &mut fight.show, scene, renderer),
             Self::Moves => {
                 let cooked = if tuning.moves.latest(document_file_name(origin)).is_none() {
                     tuning.cooked_set(origin, content)
@@ -660,8 +661,8 @@ impl LiveTuning {
         Err(format!("no fight here plays `{document}`: it takes {known:?}"))
     }
 
-    /// Takes an edited cue table, for what fires a fight's cues, and has the renderer prewarm what its
-    /// screen effects draw through. Says why not if a name it holds isn't there, keeping what fires.
+    /// Takes an edited cue table, for what fires a fight's cues, and has the renderer prewarm what its screen effects
+    /// draw through and warm what its effects do. Says why not if a name it holds isn't there, keeping what fires.
     pub(crate) fn cue_document(
         &mut self,
         text: &str,
@@ -672,20 +673,23 @@ impl LiveTuning {
         let table = CueTable::from_ron(text).map_err(|error| error_chain(&error))?;
         show.set_cue_table(scene, table)?;
         renderer.prewarm_post(scene.effect_variants());
+        warm_effects(show, renderer);
         self.count_edit(document_file_name(CUES_PATH));
         Ok(Document::Cues.name().to_owned())
     }
 
-    /// Takes edited effects, for what a fight's cues and sword trails play. Says why not if the cue table
-    /// names one that's gone, keeping what plays.
+    /// Takes edited effects, for what a fight's cues and sword trails play, and has the renderer warm what they now
+    /// draw through. Says why not if the cue table names one that's gone, keeping what plays.
     pub(crate) fn effects_document(
         &mut self,
         text: &str,
         show: &mut FightShow,
         scene: &mut Scene,
+        renderer: &mut Renderer,
     ) -> Result<String, String> {
         let effects = sapphire_vfx::EffectLibrary::from_ron(text).map_err(|error| error_chain(&error))?;
         show.set_vfx_effects(scene, effects)?;
+        warm_effects(show, renderer);
         self.count_edit(document_file_name(EFFECTS_PATH));
         Ok(Document::Effects.name().to_owned())
     }
@@ -1033,6 +1037,15 @@ pub(crate) fn kind_of_file(path: &Path) -> Option<Document> {
     } else {
         None
     }
+}
+
+/// Has the renderer warm, off the frame, what `show`'s effects now draw through (M6 N11): a fight declares only what
+/// its cues can play, so a row edited to play another effect, or effects edited to take another family, would
+/// otherwise build its pipelines at its first draw. Warming only adds what isn't built.
+fn warm_effects(show: &FightShow, renderer: &mut Renderer) {
+    let mut inventory = PipelineInventory::default();
+    show.declare_pipelines(&mut inventory);
+    let _request = renderer.warm(&inventory);
 }
 
 /// They need no GPU, but compile only in `dev` builds, which CI tests in its GPU job: run them with

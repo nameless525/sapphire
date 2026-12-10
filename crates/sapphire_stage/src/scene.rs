@@ -3295,6 +3295,30 @@ impl Scene {
         }
     }
 
+    /// Hands `ground` to whatever here casts in `old` (M6 W14d: a shared world, the arena's, that a `dev` build's
+    /// terrain push copied while others held it): the character's IK and every clip's and graph's IK standing on
+    /// `old`, from the next frame. What casts in any other world keeps it.
+    #[cfg(feature = "dev")]
+    pub fn ground_replaced(&mut self, old: &Arc<PhysicsWorld>, ground: &Arc<PhysicsWorld>) {
+        if self.ik_ground.as_ref().is_some_and(|held| Arc::ptr_eq(held, old)) {
+            self.ik_ground = Some(Arc::clone(ground));
+        }
+        let swap = |ik: Option<&mut IkDriver>| {
+            if let Some(ik) = ik
+                && Arc::ptr_eq(ik.ground(), old)
+            {
+                ik.set_ground(Arc::clone(ground));
+            }
+        };
+        let world = self.ecs.world_mut();
+        for mut player in world.query::<&mut ClipPlayer>().iter_mut(world) {
+            swap(player.ik_mut());
+        }
+        for mut driver in world.query::<&mut GraphDriver>().iter_mut(world) {
+            swap(driver.ik_mut());
+        }
+    }
+
     /// Sets the meshes the look-dev town's plants and its mountains draw again: after GPU device loss.
     pub fn set_town_mesh(&mut self, meshes: TownMeshes) {
         for &(entity, plant) in &self.town_plants {
@@ -6856,6 +6880,29 @@ mod tests {
             let ik = player.ik_mut().expect("it solves IK");
             let controls = ik.controls();
             ik.set_controls(IkControls { look_target: Some(target), ..controls });
+        }
+
+        /// A shared ground copied for a terrain push (M6 W14d): what cast in the old world casts in the new one, the
+        /// character's IK and the stage's own record of its ground, and a world nothing here casts in moves nothing.
+        #[cfg(feature = "dev")]
+        #[test]
+        fn a_replaced_ground_reaches_what_cast_in_the_old_one() {
+            let mut scene = stage();
+            scene.play_clip(looking_player(Vec3::new(3.0, 1.6, 3.0)));
+            let ground = |scene: &mut Scene| {
+                let character = scene.character;
+                let mut player = scene.ecs.world_mut().get_mut::<ClipPlayer>(character).expect("it plays");
+                Arc::clone(player.ik_mut().expect("it solves IK").ground())
+            };
+            let old = ground(&mut scene);
+            scene.stand_on(Arc::clone(&old));
+            let (new, elsewhere) = (Arc::new(IkGround::Flat.world()), Arc::new(IkGround::Flat.world()));
+            scene.ground_replaced(&elsewhere, &new);
+            assert!(Arc::ptr_eq(&ground(&mut scene), &old), "nothing here cast in that world");
+            scene.ground_replaced(&old, &new);
+            assert!(Arc::ptr_eq(&ground(&mut scene), &new), "the character's IK");
+            assert!(scene.ik_ground.as_ref().is_some_and(|held| Arc::ptr_eq(held, &new)), "the stage's own");
+            assert_eq!(Arc::strong_count(&old), 1, "nothing here holds the old world");
         }
 
         /// The character's head joint's rotation, as its pose last had it.

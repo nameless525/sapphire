@@ -299,6 +299,8 @@ pub(crate) struct ZoneGrass {
     pushed: Arc<PushedGround>,
     /// The cells a push changed since the last follow, whose chunks it places again.
     again: Vec<[i32; 2]>,
+    /// The chunks pushes marked to be placed again, over every zone it's held (R9, M6 W14d), for the dev overlay.
+    placed_again: u32,
     /// The zone's space moved into the world's.
     offset: [f32; 3],
     start: Vec<[i32; 2]>,
@@ -355,8 +357,15 @@ impl ZoneGrass {
             bed.cells_meeting(chunk_region(chunk).grown(reach)).any(|cell| cells.contains(&cell))
         };
         let marked = self.ring.again(touched);
+        self.placed_again = self.placed_again.saturating_add(marked);
         self.batches.forget(touched);
         tracing::debug!(target: PUSH_LOG_TARGET, cells = cells.len(), chunks = marked, "a terrain push places grass again");
+    }
+
+    /// The chunks live terrain pushes marked to be placed again since the stage began, over every zone (R9).
+    #[cfg(feature = "dev")]
+    pub(crate) fn placed_again(&self) -> u32 {
+        self.placed_again
     }
 
     /// Waits at each take for every chunk still on the pool (`true`), as a capture, a settle and a counted or

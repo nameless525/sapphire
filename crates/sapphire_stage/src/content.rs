@@ -3308,6 +3308,30 @@ impl Content {
         self.zone_terrain.as_ref().map(ZoneTerrain::pushed)
     }
 
+    /// The grass chunks live terrain pushes marked to be placed again since the stage began, over every zone (R9, M6
+    /// W14d): counted as a push lands, or, for a zone whose grass bed wasn't made yet, as it's made.
+    #[cfg(feature = "dev")]
+    pub fn grass_placed_again(&self) -> u32 {
+        self.zone_field.grass_placed_again()
+    }
+
+    /// The zone on stage whose terrain brushes pushed live (M6 W14d), if they pushed any cell of it: what a fight
+    /// started, restarted or entered there takes ([`Self::live_terrain_cells`]). `None` with no zone with terrain on
+    /// stage, or none pushed. Allocates nothing.
+    #[cfg(feature = "dev")]
+    pub fn live_terrain_zone(&self) -> Option<AssetId> {
+        let terrain = self.zone_terrain.as_ref()?;
+        (!terrain.pushed().is_empty()).then(|| terrain.zone())
+    }
+
+    /// Each cell brushes pushed live onto the zone on stage's terrain, as the last push left it, as the collision
+    /// world takes it (M6 W14d): the held tiles a fight that starts, restarts or enters the zone stands on, through
+    /// `Combat::edit_terrain` and the arena's own world. Empty with nothing pushed.
+    #[cfg(feature = "dev")]
+    pub fn live_terrain_cells(&self) -> Vec<sapphire_gameplay::TerrainCellEdit> {
+        self.zone_terrain.as_ref().map_or_else(Vec::new, |terrain| terrain.pushed().cell_edits())
+    }
+
     /// Lets go of the zone on stage's terrain: the next update takes it off the renderer (M6 W13a). A zone's
     /// close.
     pub(crate) fn leave_zone_terrain(&mut self) {

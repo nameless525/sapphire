@@ -355,6 +355,12 @@ impl ZoneTerrain {
         &self.pushed
     }
 
+    /// The zone it's of.
+    #[cfg(feature = "dev")]
+    pub(crate) fn zone(&self) -> AssetId {
+        self.zone
+    }
+
     /// Cell `cell`'s cover as its cooked tile holds it: `None` for a cell the terrain lacks, or a tile not in.
     #[cfg(feature = "dev")]
     fn cooked_cover(&self, server: &AssetServer, [x, z]: [i32; 2]) -> Option<Vec<[u8; 2]>> {
@@ -524,6 +530,19 @@ impl PushedGround {
     #[cfg(feature = "dev")]
     pub(crate) fn controls(&self) -> impl Iterator<Item = ([i32; 2], &[u16])> {
         self.cells.iter().map(|(cell, pushed)| (*cell, &pushed.control[..]))
+    }
+
+    /// Each pushed cell's ground as the collision world takes it (M6 W14d), in the cells' order: what a fight
+    /// started, restarted or entered over them is handed ([`sapphire_gameplay::Simulation::edit_terrain`]).
+    #[cfg(feature = "dev")]
+    pub(crate) fn cell_edits(&self) -> Vec<sapphire_gameplay::TerrainCellEdit> {
+        let edits = self.cells.values().flat_map(|pushed| &pushed.field.cells);
+        let edit = |cell: &sapphire_zone::terrain::CookedFieldCell| sapphire_gameplay::TerrainCellEdit {
+            cell: cell.coord,
+            heights: cell.heights.clone(),
+            holes: cell.holes.clone(),
+        };
+        edits.map(edit).collect()
     }
 }
 

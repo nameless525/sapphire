@@ -347,6 +347,11 @@ impl IkDriver {
         self.ground = ground;
     }
 
+    /// The world it casts in.
+    pub fn ground(&self) -> &Arc<PhysicsWorld> {
+        &self.ground
+    }
+
     /// The inputs it runs on.
     pub(crate) fn controls(&self) -> IkControls {
         self.controls

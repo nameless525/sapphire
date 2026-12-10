@@ -272,6 +272,12 @@ impl ZoneField {
         self.grass.terrain_pushed(pushed, cells);
     }
 
+    /// The grass chunks live terrain pushes marked to be placed again since the stage began (R9, M6 W14d).
+    #[cfg(feature = "dev")]
+    pub(crate) fn grass_placed_again(&self) -> u32 {
+        self.grass.placed_again()
+    }
+
     /// A frame of it, after the uploads: the kinds set if they're wanted and in, then the cells' changes.
     pub(crate) fn update<'t>(
         &mut self,

@@ -143,6 +143,7 @@ Measuring the character pixel (dev builds; never a shipping look):
   --far-sheets on|off            The weather's far sheets behind its drops (the tier's: on), or none
   --ice on|off                   Frozen water drawn as ice (the tier's: on), or not drawn
   --cloud-shadows on|off         The storm deck's shadow on the world, or none (the tier's)
+  --water-refraction on|off      The bed bent through the water from a half-sized copy, or not (the tier's)
 
 The texture streamer's CPU (dev builds; M6 J4):
   --streamer-walk all|skip       Walk every texture a frame, or skip the idle ones (skip)
@@ -929,6 +930,10 @@ pub(crate) struct Options {
     /// `--ripples on|off` (`dev` builds): `off` rings no puddle in the rain (M6 W7, `RainSurfaceSettings::ripples`
     /// at 0), the arm the `ripples` probe prices the tier's rings against; `on` is the tier's, the default.
     pub ripples_off: bool,
+    /// `--water-refraction on|off` (`dev` builds): `off` takes no refraction copy and bends no bed (M6 W4,
+    /// `WaterSettings::refraction` off), the arm the `water-refraction` probe prices the desktops' copy against; `on`
+    /// is the tier's, the default.
+    pub water_refraction_off: bool,
     /// `--effects-heavy on|off` (`dev` builds, with `--cues`): `on` lays the combat library's heaviest effects on
     /// every fighter each step until three quarters of any of combat's caps is taken (M6 N10,
     /// `FightShow::set_heavy_effects`), a stated dev load, so the fight's effects, particles and events stand near
@@ -1624,6 +1629,7 @@ impl Options {
                 ..tier.ice_surfaces
             },
             water: WaterSettings {
+                refraction: tier.water.refraction && !self.water_refraction_off,
                 ocean: OceanSettings {
                     shore: self.shore_waves.unwrap_or(tier.water.ocean.shore),
                     ..tier.water.ocean
@@ -2951,6 +2957,19 @@ impl Options {
                         ));
                     }
                     options.ice_off = match value(name)?.as_str() {
+                        "on" => false,
+                        "off" => true,
+                        other => return Err(format!("{name} expects on or off, got {other:?}")),
+                    };
+                }
+                "--water-refraction" => {
+                    if cfg!(not(feature = "dev")) {
+                        return Err(format!(
+                            "{name} prices the desktops' refraction copy against none, which only `dev` builds measure \
+                             (`--features dev`)"
+                        ));
+                    }
+                    options.water_refraction_off = match value(name)?.as_str() {
                         "on" => false,
                         "off" => true,
                         other => return Err(format!("{name} expects on or off, got {other:?}")),
@@ -5196,6 +5215,18 @@ mod tests {
             assert!(shore(&["--shore-waves", "on"]).water.ocean.shore && shore(&[]).water.ocean.shore);
             assert_eq!(Options::default().shore_waves, None);
             assert!(parse(&["--shore-waves", "big"]).is_err());
+            // Refraction's arm (M6 W4) and the shore waves' each set their own field of the one water override,
+            // keeping the other's, on a tier that refracts.
+            let mut refracting = RenderSettings::default();
+            refracting.water.refraction = true;
+            let water = |args: &[&str]| parse(args).unwrap().0.render_settings_quietly(refracting).water;
+            assert!(water(&[]).refraction && water(&[]).ocean.shore);
+            let (refraction_off, shore_off) =
+                (water(&["--water-refraction", "off"]), water(&["--shore-waves", "off"]));
+            assert!(!refraction_off.refraction && refraction_off.ocean.shore);
+            assert!(shore_off.refraction && !shore_off.ocean.shore);
+            let both = water(&["--water-refraction", "off", "--shore-waves", "off"]);
+            assert!(!both.refraction && !both.ocean.shore);
         }
         // The sea's share (M6 H1a): by name or number, from 0 to 1; the weather's without one.
         assert_eq!(parse(&["--sea", "calm"]).unwrap().0.sea, Some(0.0));
@@ -6833,11 +6864,11 @@ mod tests {
     /// `--tree-impostors`, G2c's `--field-crossfade`, J7b's `--far-proxies`, N4b's `--effect-sheets`, N5's
     /// `--effect-terms`, N8b's `--stateless`, V2's `--fog-volumes`, W7's `--ripples`, N10's `--effects-heavy`, N6's
     /// `--vfx-ribbons`, H3b's `--river-flow`, V3's `--darkness`, V10's `--beams`, V9's `--ambience`, Y5's
-    /// `--far-sheets`, V6's `--ice` and V12's `--cloud-shadows`) sets its one switch in a dev build, the default is
-    /// the shipping pixel, and a build without `dev` refuses them all.
+    /// `--far-sheets`, V6's `--ice`, V12's `--cloud-shadows` and W4's `--water-refraction`) sets its one switch in a
+    /// dev build, the default is the shipping pixel, and a build without `dev` refuses them all.
     #[test]
     fn each_measure_flag_sets_its_one_switch_in_dev_builds_alone() {
-        let flags: [&[&str]; 49] = [
+        let flags: [&[&str]; 50] = [
             &["--measure-no-rim"],
             &["--measure-no-local-lights"],
             &["--measure-light-cap", "8"],
@@ -6897,6 +6928,7 @@ mod tests {
             &["--ice", "off"],
             &["--cloud-shadows", "off"],
             &["--vfx-mesh-particles", "on", "--capture", "x.png", "--replay", "a.sreplay", "--cues"],
+            &["--water-refraction", "off"],
         ];
         let (plain, _) = parse(&[]).expect("no flags");
         assert!(
@@ -6939,6 +6971,7 @@ mod tests {
                 && !plain.ice_off
                 && plain.cloud_shadows.is_none()
                 && !plain.vfx_mesh_particles
+                && !plain.water_refraction_off
         );
         assert!(
             plain.render_settings_quietly(RenderSettings::default()).probe_cell_classes,
@@ -6991,7 +7024,8 @@ mod tests {
                 + usize::from(options.far_sheets_off)
                 + usize::from(options.ice_off)
                 + usize::from(options.cloud_shadows.is_some())
-                + usize::from(options.vfx_mesh_particles);
+                + usize::from(options.vfx_mesh_particles)
+                + usize::from(options.water_refraction_off);
             // The terms are laid on the sheets' map, which their flag needs.
             assert_eq!(on, 1 + usize::from(options.effect_terms), "{flag:?} sets one thing");
         }

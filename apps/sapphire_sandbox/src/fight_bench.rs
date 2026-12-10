@@ -1789,6 +1789,7 @@ mod tests {
                                 || arg == "--ocean"
                                 || arg == "--shore-waves"
                                 || arg == "--ice"
+                                || arg == "--water-refraction"
                                 || arg == "--foliage-field"
                                 || arg == "--terrain"
                                 || arg == "--terrain-broad"

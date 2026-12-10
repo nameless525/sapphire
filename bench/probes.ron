@@ -2481,6 +2481,31 @@
                 ],
                 settles: ["N7"],
             ),
+            // W4: the desktops' refraction on `nature-walk` (its arguments exactly), down the river's west bank and
+            // past the lake: the half-sized copy of the scene's colour taken on each frame a surface draws, the water
+            // then drawn in a pass of its own over it and bending the bed (`--water-refraction on`), against no copy
+            // and the water drawn where it was (`off`). A `dev` flag; the desktops alone, since the phones never
+            // refract. The water has no span of its own (it draws in the main pass's record), so it is read on
+            // `gpu main`. The kill line: over 0.2 ms between the arms at 1440p ships it on Desktop-High alone
+            // (Desktop-Low's `refraction` off in `tiers.ron`). `water refraction copies` and `water refraction bytes`
+            // are the counts' rows.
+            (
+                name: "water-refraction",
+                about: "the nature walk past the lake at dusk with the desktops' refraction copy and without",
+                args: [
+                    "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
+                    "off",
+                ],
+                tiers: ["desktop-high", "desktop-low"],
+                frames: Count(1800),
+                read: [Cpu, Gpu, Counts],
+                variants: [
+                    (name: "on", args: ["--water-refraction", "on"]),
+                    (name: "off", args: ["--water-refraction", "off"]),
+                ],
+                rows: ["gpu frame", "gpu main", "cpu frame"],
+                settles: ["W4"],
+            ),
         ],
     ),
 )

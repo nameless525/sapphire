@@ -403,6 +403,12 @@ pub(crate) struct Counted {
     pub stamps_drawn: u32,
     pub stamp_atlas_bytes: u64,
     pub decals_drawn: u32,
+    /// The refraction copy (M6 W4, `WaterStats::refraction_copies` and `refraction_bytes`): 1 and its bytes on a
+    /// desktop frame with a surface drawn.
+    pub water_refraction_copies: u32,
+    pub water_refraction_bytes: u64,
+    /// 1 on a frame the camera is under water (M6 W4, `FogStats::underwater`).
+    pub under_water: u32,
     /// What the renderer's bookkeeping worked on (M6 J6), for `--bench-trace` alone, never count rows: the frame
     /// graph's passes run and culled and its transients (`GraphStats`), 0 on a frame whose graph never ran
     /// (`Stage::lose_frames`), and the draw list's builds so far, patched or whole (`RenderStats::draw_list_builds`),
@@ -709,6 +715,9 @@ impl Counted {
             carried_lights: render.lights.priority,
             adaptation_passes: u32::from(render.post.adaptation),
             adaptation_offset_milli_ev: render.adaptation.offset_milli_ev,
+            water_refraction_copies: render.water.refraction_copies,
+            water_refraction_bytes: render.water.refraction_bytes,
+            under_water: u32::from(render.fog.underwater),
             draw_list_builds: render.draw_list_builds,
             draw_list_patches: render.draw_list_patches,
             draw_records: render.draw_records_written,
@@ -912,7 +921,7 @@ const GROUPS: [&str; 24] = [
 /// M6 H3b, its ice M6 V6), the foliage field's (M6 G2a) with the zone's cells on their way to it (M6 G2b), its
 /// trees' casters (M6 G3) and its grass ring (M6 W15a), a zone's terrain's (M6 W13a), the fog's volumes (M6 V2),
 /// eye adaptation's (M6 V4) and the footprints (M6 V7).
-pub(crate) static COUNT_ROWS: [CountRow; 341] = [
+pub(crate) static COUNT_ROWS: [CountRow; 344] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -1368,6 +1377,11 @@ pub(crate) static COUNT_ROWS: [CountRow; 341] = [
     row(WATER, "ice draws", |c| u64::from(c.ice_draws)),
     row(WATER, "ice bound pixels", |c| c.ice_pixels),
     row(WATER, "ice pipelines", |c| u64::from(c.ice_pipelines)),
+    // Under water and the desktops' refraction (M6 W4): a frame the camera is in a body, and the half-sized copy of
+    // the scene's colour taken on a frame a surface draws, with its bytes.
+    row(WATER, "water frames under water", |c| u64::from(c.under_water)),
+    row(WATER, "water refraction copies", |c| u64::from(c.water_refraction_copies)),
+    row(WATER, "water refraction bytes", |c| c.water_refraction_bytes),
     // The foliage field (M6 G2a): the main view's chunks culled and drawn, its plants by level and its draws, and
     // the cascades' caster draws, each with those the tier's cap left out. Its cull's CPU (G2's kill line:
     // 0.3 ms on Desktop-Low) is the CPU table's `field cull`.

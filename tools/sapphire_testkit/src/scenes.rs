@@ -1009,9 +1009,9 @@ mod tests {
         // And the Steam Deck's 16:10 (M4 S4), every screen in each language.
         assert!((size_of("game-title-deck-ja") - 16.0 / 10.0).abs() < 0.01);
         // Every screen at 16:9 has its Deck scene. The ward's gate is a fight's, A2's option variants (larger
-        // text, subtitle bands) and A3's notice at the larger text show screens the Deck already has, and the
-        // boot's update is the boot screen's layout, which the boot's scenes hold at the widest and narrowest
-        // aspects, the Deck's between them.
+        // text, subtitle bands), A3's notice at the larger text and M6 W26's pause over the held fight show
+        // screens the Deck already has, and the boot's update is the boot screen's layout, which the boot's
+        // scenes hold at the widest and narrowest aspects, the Deck's between them.
         let names: Vec<&str> = scenes.iter().map(|scene| scene.name.as_str()).collect();
         let missing: Vec<&str> = names
             .iter()
@@ -1024,6 +1024,7 @@ mod tests {
                     "game-subtitle-band-",
                     "game-notice-larger-text-",
                     "game-boot-update-",
+                    "game-pause-held-",
                 ]
                 .iter()
                 .any(|variant| name.starts_with(variant))

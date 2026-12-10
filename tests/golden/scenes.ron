@@ -3647,6 +3647,18 @@
             // Motion on a game's screen (M3 C3, in place of U5's test menu): the pause screen a tenth of a
             // second into its entrance, and the settings after a walk down their list, focus and its pulse
             // moved with it.
+            // The pause over the held fight (M6 W26): the arena at midday under the veil and the pause's
+            // translucent panel, the one golden that shows the world through a menu. Without `--hud`, which the
+            // sandbox draws over the screen where the game draws it under.
+            (
+                name: "game-pause-held-wide-en",
+                size: "1280x720",
+                ticks: 60,
+                args: ["--lods", "off", "--arena", "--arena-shot", "follow", "--time-of-day", "13", "--tier", "desktop-high",
+                       "--aa", "msaa", "--ao", "off", "--ui-game", "pause", "--ui-locale", "en",
+                       "--ui-version", "v0.1.0 (1234)"],
+                ci_seconds: (lavapipe: 60.0, warp: 180.0),
+            ),
             (
                 name: "game-pause-entering-ja",
                 size: "1280x720",

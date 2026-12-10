@@ -3060,6 +3060,26 @@
                 timed: false,
                 settles: ["X3"],
             ),
+            // W26: the HUD in the references' style (thin bars, round translucent buttons, small numbers), on B5's
+            // fight that ships by the arguments `hold-under-menus` takes, with its HUD live (`--hud live`, the state
+            // `game-hud-*` draw) or none. W26 moves no switch: the look is `default_hud.ron`'s, so the HUD's cost is
+            // `hud` less `bare`, and the kill line (W26's row: over +0.02 ms on Mobile-High) compares that difference
+            // at W26's head with the same probe at its base. `Q_COUNTS=1` walks read `ui quads` (the HUD's are
+            // fewer since W26: a button two quads, not three) and `ui draws`.
+            (
+                name: "hud-look",
+                about: "the fight that ships with its HUD live or none, the HUD's cost in the interface's pass",
+                args: [
+                    "--arena", "--replay", "{replays}/district-ultimate.sreplay", "--party", "--time-of-day", "13",
+                    "--mount", "zone_proving_hub", "--ambient", "on", "--cues", "--no-hot-reload", "--live-link", "off",
+                ],
+                tiers: ["mobile-high", "desktop-high"],
+                frames: Count(1600),
+                read: [Cpu, Gpu, Counts],
+                variants: [(name: "hud", args: ["--hud", "live"]), (name: "bare", args: [])],
+                rows: ["gpu frame", "gpu main", "gpu ui", "ui quads"],
+                settles: ["W26"],
+            ),
         ],
     ),
 )

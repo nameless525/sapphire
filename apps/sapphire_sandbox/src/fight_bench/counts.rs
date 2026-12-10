@@ -180,6 +180,8 @@ pub(crate) struct Counted {
     /// frame take, their scene's color and depth (`InsetStats`; M6 E2 prices a cut-in's supersample by them).
     pub inset_held_bytes: u64,
     pub inset_drawn_bytes: u64,
+    /// The interface's quads the frame draws, the HUD's among them (`UiStats::quads`; M6 W26's look counts by it).
+    pub ui_quads: u32,
     /// The cascades drawn this frame, the cached ones among them drawn under the fit they had
     /// since something in them changed, and the casters that change their depth without the plan
     /// seeing it (M5 D8, `ShadowStats`).
@@ -686,6 +688,7 @@ impl Counted {
             spot_load_bytes: render.shadows.spot_load_bytes,
             inset_held_bytes: render.insets.held_bytes,
             inset_drawn_bytes: render.insets.drawn_bytes,
+            ui_quads: render.ui.quads,
             cascades_drawn: render.shadows.cascades_drawn,
             cached_cascades_redrawn: render.shadows.cached_redrawn,
             moving_shadow_casters: render.shadows.moving_casters,
@@ -1018,7 +1021,7 @@ const GROUPS: [&str; 24] = [
 /// M6 H3b, its ice M6 V6, rain on it M6 H6), the foliage field's (M6 G2a) with the zone's cells on their way to it
 /// (M6 G2b), its trees' casters (M6 G3) and its grass ring (M6 W15a), a zone's terrain's (M6 W13a), the fog's volumes
 /// (M6 V2), eye adaptation's (M6 V4) and the footprints (M6 V7).
-pub(crate) static COUNT_ROWS: [CountRow; 389] = [
+pub(crate) static COUNT_ROWS: [CountRow; 390] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -1068,6 +1071,7 @@ pub(crate) static COUNT_ROWS: [CountRow; 389] = [
     row(PASSES, "post draws", |c| u64::from(c.passes.post.draws)),
     row(PASSES, "upscale draws", |c| u64::from(c.passes.upscale.draws)),
     row(PASSES, "ui draws", |c| u64::from(c.passes.ui.draws)),
+    row(PASSES, "ui quads", |c| u64::from(c.ui_quads)),
     row(PASSES, "ambient dispatches", |c| u64::from(c.ambient_dispatches)),
     row(PASSES, "probe dispatches", |c| u64::from(c.probe_dispatches)),
     // A set shown under a cover is made a bound a frame (M6 E4: four, one on Mobile-Low) and read only whole, and a

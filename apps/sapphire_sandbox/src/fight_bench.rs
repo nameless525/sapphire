@@ -376,7 +376,7 @@ const fn low(desktop: u32, mobile: u32) -> [Option<u32>; 4] {
 const UNBUDGETED: [Option<u32>; 4] = [None; 4];
 
 /// What's logged, in the order of spec §3: the whole, §3.2's rows, what §3.2 has no row for, §3.3's.
-const ROWS: [Row; 55] = [
+const ROWS: [Row; 56] = [
     cpu_row("cpu frame", |t| Some(t.cpu), [Some(8_000), Some(12_000), Some(12_000), Some(22_000)]),
     cpu_row("game side", |t| Some(t.cpu.saturating_sub(t.laps.prepare + t.laps.record)), low(6_000, 13_600)),
     cpu_row("simulation", |t| Some(t.laps.simulation), low(1_000, 3_000)),
@@ -428,6 +428,9 @@ const ROWS: [Row; 55] = [
         |t| (!t.timed.terrain_quadtree.is_zero()).then_some(t.timed.terrain_quadtree),
         UNBUDGETED,
     ),
+    // The zone's floaters on the water's twin (M6 H5), their samples among it: spec §3.2's "Water: the wave twin" row
+    // (0.05 ms a tier, proposed), outside the total; only the frames with a floater placed.
+    cpu_row("water twin", |t| t.timed.water_twin, UNBUDGETED),
     // Of `render`, the foliage field's cull and listing (M6 G2a), in `prepare`: only the frames it culled.
     cpu_row("field cull", |t| (!t.timed.field_cull.is_zero()).then_some(t.timed.field_cull), UNBUDGETED),
     // Of `content`, the zone's grass ring (M6 W15a): the jobs pool's time placing the chunks a frame took (summed,
@@ -1810,6 +1813,7 @@ mod tests {
                                 || arg == "--cutin-filter"
                                 || arg.starts_with("--vfx-mesh-particles")
                                 || arg == "--rain-on-water"
+                                || arg == "--floaters"
                         };
                         if cfg!(not(feature = "dev")) && args.iter().any(dev_only) {
                             continue;

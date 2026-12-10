@@ -250,6 +250,7 @@ impl App for SandboxApp {
         scene.set_ambient_life(options.ambience);
         scene.set_cold_characters(options.cold_characters != Some(false));
         scene.set_footprints(options.footprints != Some(false));
+        scene.set_floaters(!options.floaters_still);
         scene.set_world_tier(quality.active().id);
         scene.set_sky_material(renderer.sky);
         if let Some(rig) = &options.character_rig {

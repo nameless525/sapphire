@@ -365,6 +365,10 @@ pub(crate) struct Counted {
     pub ice_draws: u32,
     pub ice_pixels: u64,
     pub ice_pipelines: u32,
+    /// The zone's floaters (M6 H5, `Scene::floater_stats`): those placed, and those riding the twin, at most the
+    /// tier's cap.
+    pub floaters: u32,
+    pub floaters_riding: u32,
     /// The zone's fog volumes (M6 V2, `Scene::zone_fog_volumes`), those the frame drew (`FogStats::volumes_drawn`,
     /// at most the tier's), and the frame's uniform bytes (`FogStats::frame_uniform_bytes`), the volumes' among
     /// them.
@@ -495,6 +499,8 @@ impl Counted {
             ambient_motes_left_out: life.left_out,
             ambient_motes_fading: life.fading,
             water_twin_evaluations: scene.water_twin_stats().evaluations,
+            floaters: scene.floater_stats().placed,
+            floaters_riding: scene.floater_stats().riding,
             world_effects: world_effects.vfx.effects,
             world_effects_resident: world_effects.resident,
             world_effects_spawned: world_effects.spawned,
@@ -775,6 +781,9 @@ pub(crate) struct Timed {
     /// the pool, `grass wait`. Each zero on a frame with none.
     pub grass_placing: Duration,
     pub grass_wait: Duration,
+    /// The zone's floaters' poses on the water's twin (M6 H5, `FloaterStats::time`): the CPU table's `water twin`,
+    /// `None` on a frame with no floater placed.
+    pub water_twin: Option<Duration>,
 }
 
 impl Timed {
@@ -794,6 +803,10 @@ impl Timed {
             field_cull: stage.renderer.stats().foliage_field.cull_time,
             grass_placing: Duration::from_micros(u64::from(grass.grass_place_micros)),
             grass_wait: Duration::from_micros(u64::from(grass.grass_wait_micros)),
+            water_twin: {
+                let floaters = stage.scene.floater_stats();
+                (floaters.placed > 0).then_some(floaters.time)
+            },
         }
     }
 
@@ -941,7 +954,7 @@ const GROUPS: [&str; 24] = [
 /// M6 H3b, its ice M6 V6, rain on it M6 H6), the foliage field's (M6 G2a) with the zone's cells on their way to it
 /// (M6 G2b), its trees' casters (M6 G3) and its grass ring (M6 W15a), a zone's terrain's (M6 W13a), the fog's volumes
 /// (M6 V2), eye adaptation's (M6 V4) and the footprints (M6 V7).
-pub(crate) static COUNT_ROWS: [CountRow; 351] = [
+pub(crate) static COUNT_ROWS: [CountRow; 353] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -1395,6 +1408,9 @@ pub(crate) static COUNT_ROWS: [CountRow; 351] = [
     // (the swim's bob; H5's floaters later), spec §3.2's "Water: the wave twin" row.
     row(WATER, "water waves", |c| u64::from(c.water_waves)),
     row(WATER, "water twin evaluations", |c| u64::from(c.water_twin_evaluations)),
+    // The zone's floaters (M6 H5): those placed, and those riding the twin, the tier's nearest (64, 64, 32, 16).
+    row(WATER, "floaters", |c| u64::from(c.floaters)),
+    row(WATER, "floaters riding", |c| u64::from(c.floaters_riding)),
     // The sea's grid (M6 H1b): a draw a ring and the skirt's, a side, and the vertices they stand.
     row(WATER, "water grid draws", |c| u64::from(c.water_grid_draws)),
     row(WATER, "water grid vertices", |c| c.water_grid_vertices),

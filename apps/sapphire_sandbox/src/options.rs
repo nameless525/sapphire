@@ -986,6 +986,10 @@ pub(crate) struct Options {
     /// and `petal_burst` at its feet, as many as the tier's cap holds: the `mesh-particles` probe's on against off.
     /// `off`, the default, lays none.
     pub vfx_mesh_particles: bool,
+    /// `--floaters on|off` (`dev` builds): `off` holds every floater of the zone at its rest pose (M6 H5,
+    /// `Scene::set_floaters`): no twin samples, nothing moved; the `floaters` probe's arm against `on`, the default,
+    /// the tier's nearest riding the waves.
+    pub floaters_still: bool,
     /// `--character-shadows own`: characters receive no other character's shadow (M5 L12), each
     /// casting only onto the world, for comparisons. `--character-shadows others`, the tier's, is
     /// the default.
@@ -2804,6 +2808,19 @@ impl Options {
                         ));
                     }
                     options.river_still = match value(name)?.as_str() {
+                        "on" => false,
+                        "off" => true,
+                        other => return Err(format!("{name} expects on or off, got {other:?}")),
+                    };
+                }
+                "--floaters" => {
+                    if cfg!(not(feature = "dev")) {
+                        return Err(format!(
+                            "{name} holds the floaters at rest for their measure, which only `dev` builds take \
+                             (`--features dev`)"
+                        ));
+                    }
+                    options.floaters_still = match value(name)?.as_str() {
                         "on" => false,
                         "off" => true,
                         other => return Err(format!("{name} expects on or off, got {other:?}")),
@@ -6928,11 +6945,11 @@ mod tests {
     /// `--field-crossfade`, J7b's `--far-proxies`, N4b's `--effect-sheets`, N5's `--effect-terms`, N8b's `--stateless`,
     /// V2's `--fog-volumes`, W7's `--ripples`, N10's `--effects-heavy`, N6's `--vfx-ribbons`, H3b's `--river-flow`,
     /// V3's `--darkness`, V10's `--beams`, V9's `--ambience`, Y5's `--far-sheets`, V6's `--ice`, V12's
-    /// `--cloud-shadows`, W4's `--water-refraction`, H6's `--rain-on-water` and W10's `--ssr`) sets its one switch in a
-    /// dev build, the default is the shipping pixel, and a build without `dev` refuses them all.
+    /// `--cloud-shadows`, W4's `--water-refraction`, H6's `--rain-on-water`, W10's `--ssr` and H5's `--floaters`) sets
+    /// its one switch in a dev build, the default is the shipping pixel, and a build without `dev` refuses them all.
     #[test]
     fn each_measure_flag_sets_its_one_switch_in_dev_builds_alone() {
-        let flags: [&[&str]; 52] = [
+        let flags: [&[&str]; 53] = [
             &["--measure-no-rim"],
             &["--measure-no-local-lights"],
             &["--measure-light-cap", "8"],
@@ -6995,6 +7012,7 @@ mod tests {
             &["--water-refraction", "off"],
             &["--rain-on-water", "off"],
             &["--ssr", "off"],
+            &["--floaters", "off"],
         ];
         let (plain, _) = parse(&[]).expect("no flags");
         assert!(
@@ -7040,6 +7058,7 @@ mod tests {
                 && !plain.water_refraction_off
                 && !plain.rain_on_water_off
                 && !plain.ssr_off
+                && !plain.floaters_still
         );
         assert!(
             plain.render_settings_quietly(RenderSettings::default()).probe_cell_classes,
@@ -7095,7 +7114,8 @@ mod tests {
                 + usize::from(options.vfx_mesh_particles)
                 + usize::from(options.water_refraction_off)
                 + usize::from(options.rain_on_water_off)
-                + usize::from(options.ssr_off);
+                + usize::from(options.ssr_off)
+                + usize::from(options.floaters_still);
             // The terms are laid on the sheets' map, which their flag needs.
             assert_eq!(on, 1 + usize::from(options.effect_terms), "{flag:?} sets one thing");
         }

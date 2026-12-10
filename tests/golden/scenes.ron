@@ -6013,6 +6013,32 @@
                        "--no-reflection-probes", "--no-fog-volumes"],
                 ci_seconds: (lavapipe: 79.0, warp: 69.0),
             ),
+            // The water's debug views (M6 H7) on the same stand by the nature river's fall, on Desktop-High: its info
+            // texture as cooked on its surface over the frame, with each view's legend. The bed's depth from 0
+            // to 4 m (the reach above the lip shallow, the pool below the fall deeper); the shore distance from 0 to
+            // 8 m, the banks inside the drawn margin in their tone; and the current from 0 to 4 m/s, fastest down the
+            // fall's face, with an arrow along it on every 2 m square. Metal only.
+            (
+                name: "debug-water-depth",
+                ticks: 90,
+                args: ["--zone", "nature", "--shedding", "off", "--zone-walk", "falls", "--time-of-day", "10", "--tier",
+                       "desktop-high", "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes",
+                       "--no-fog-volumes", "--debug-view", "water-depth"],
+            ),
+            (
+                name: "debug-water-shore",
+                ticks: 90,
+                args: ["--zone", "nature", "--shedding", "off", "--zone-walk", "falls", "--time-of-day", "10", "--tier",
+                       "desktop-high", "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes",
+                       "--no-fog-volumes", "--debug-view", "water-shore"],
+            ),
+            (
+                name: "debug-water-flow",
+                ticks: 90,
+                args: ["--zone", "nature", "--shedding", "off", "--zone-walk", "falls", "--time-of-day", "10", "--tier",
+                       "desktop-high", "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes",
+                       "--no-fog-volumes", "--debug-view", "water-flow"],
+            ),
             // Darkness and carried light (M6 V3): the benchmark's nature zone (its `ci` preset) walked at 8 m/s up the
             // cave's mound at midday and 48 m through the tunnel into the chamber, its dark fog volume taking the light out of
             // the air but where the two flickering torches and the lead's carried light, on since the mouth, lift it. The

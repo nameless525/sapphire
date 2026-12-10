@@ -119,6 +119,9 @@ pub struct SwimEvent {
     /// The height of the water's surface over `at` at rest, in the world, where rings sit: none if `at` is in no
     /// water (a leave out over the side can be).
     pub surface: Option<f32>,
+    /// The simulation's tick it happened at (M6 W5): its reader starts its ring that long ago, so events from steps
+    /// no frame presented ring as they would have, not all at once. Presentation's alone, in no hash.
+    pub tick: u64,
 }
 
 /// The swim events kept until their reader drains them: reserved, and never grown past [`MAX_SWIM_EVENTS`].
@@ -222,6 +225,7 @@ mod tests {
             actor: ActorId::from_raw(1).expect("not zero"),
             at: Vec3::ZERO,
             surface: Some(1.2),
+            tick: 0,
         };
         for at in 0..MAX_SWIM_EVENTS + 2 {
             events.push(SwimEvent { at: Vec3::X * at as f32, ..event });

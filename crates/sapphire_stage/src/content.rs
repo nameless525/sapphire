@@ -1710,6 +1710,12 @@ impl Content {
         self.water_stamp
     }
 
+    /// Whether the zone on stage holds any water body (M6 W5): what a stage declares a swimmer's splashes for.
+    #[must_use]
+    pub(crate) fn holds_zone_water(&self) -> bool {
+        !self.zone_twin.is_empty()
+    }
+
     /// The zone on stage's water bodies as the wave twin reads them (M6 H1a): each one's shape from the zone's own
     /// volumes, W2's, and its material's storm waves, from the block the renderer uploads (`WaterParams::waves`);
     /// flat for a body whose material names none, isn't a water material or isn't loaded (`--water off` loads

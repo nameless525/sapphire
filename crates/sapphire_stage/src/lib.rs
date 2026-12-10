@@ -122,6 +122,7 @@ mod terrain;
 mod texture_levels;
 pub mod turntable;
 pub mod vfx;
+pub mod wakes;
 pub mod water;
 mod zone_field;
 

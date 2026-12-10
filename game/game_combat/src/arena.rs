@@ -114,6 +114,8 @@ use crate::swim::{self, FlatWater, SwimEvent, SwimEventKind, SwimEvents, WaveHei
 use sapphire_stage::RenderTransform;
 use sapphire_stage::anim_graph::{LocomotionSamples, combat_input, duration_ticks, time_ticks};
 use sapphire_stage::orbit::OrbitCamera;
+use sapphire_stage::scene::Scene;
+use sapphire_stage::wakes::WaterMark;
 use sapphire_stage::water::WaterTwin;
 
 /// Sample the baked root at the same fractional tick as the graph samples the pose.
@@ -1413,12 +1415,43 @@ impl ArenaActors {
         self.swim_events.drain()
     }
 
+    /// Hands the water what its swimmers did since the last presented frame (M6 W5): each swim event drained, as a
+    /// mark on the surface over where it happened (an event over no water marks none), as old as the steps since
+    /// its tick, then each fighter swimming at the surface followed for its wake, where it draws `alpha` of the way
+    /// between its steps, on the surface over it. Presentation only: what's drained is presentation's own.
+    /// Allocates nothing.
+    pub(crate) fn mark_water(&mut self, scene: &mut Scene, alpha: f32) {
+        let latest = self.followed_tick().unwrap_or(0);
+        scene.count_swim_events_dropped(self.swim_events.dropped());
+        for event in self.swim_events.drain() {
+            let Some(surface) = event.surface else { continue };
+            let mark = match event.kind {
+                SwimEventKind::Enter => WaterMark::Enter,
+                SwimEventKind::Leave => WaterMark::Leave,
+                SwimEventKind::Dive => WaterMark::Dive,
+                SwimEventKind::Surface => WaterMark::Surface,
+                SwimEventKind::Stroke => WaterMark::Stroke,
+            };
+            let age = (latest.saturating_sub(event.tick) as f64 / f64::from(TICK_HZ)) as f32;
+            scene.mark_water(mark, Vec3::new(event.at.x, surface, event.at.z), age);
+        }
+        for (fighter, seen) in self.fighters.iter().zip(&self.seen) {
+            let (Some(seen), Some(surface)) = (seen, fighter.surface) else { continue };
+            if seen.controller.state.traversal != TraversalMode::Swimming {
+                continue;
+            }
+            let at = fighter.root.transform(alpha).w_axis;
+            scene.follow_swimmer(u64::from(seen.id.raw()), Vec3::new(at.x, surface, at.z));
+        }
+    }
+
     /// Keeps a stroke `fighter`'s pose passed this frame, drawn at `at` (M6 A19), under the surface its body was
     /// last followed in.
     pub(crate) fn stroke(&mut self, fighter: usize, at: Vec3) {
         if let Some(actor) = self.actor_of(fighter) {
             let surface = self.fighters[fighter].surface;
-            self.swim_events.push(SwimEvent { kind: SwimEventKind::Stroke, actor, at, surface });
+            let tick = self.followed_tick().unwrap_or(0);
+            self.swim_events.push(SwimEvent { kind: SwimEventKind::Stroke, actor, at, surface, tick });
         }
     }
 
@@ -1639,7 +1672,13 @@ impl ArenaActors {
             if let (Some(was), Some(actor)) = (was, actor)
                 && let Some(kind) = SwimEventKind::of_change(was, actor.controller.state.traversal)
             {
-                self.swim_events.push(SwimEvent { kind, actor: actor.id, at: actor.position, surface });
+                self.swim_events.push(SwimEvent {
+                    kind,
+                    actor: actor.id,
+                    at: actor.position,
+                    surface,
+                    tick: run.2,
+                });
             }
             self.seen[place] = actor;
             let Some(actor) = actor else { continue };

@@ -258,8 +258,10 @@
         events: [
             (event: "footstep_left", sounds: ["c1d7a6f4-3b52-4e0e-9a61-7f2b8d90a1c3"]), // step
             (event: "footstep_right", sounds: ["c1d7a6f4-3b52-4e0e-9a61-7f2b8d90a1c3"]), // step
-            // A swimmer's stroke (M6 A19), silent on purpose: no water stroke's sound or splash is made yet. W5's
-            // splash on the water and a stroke's sound fill this row; its rings come from the swim events.
+            // A swimmer's stroke (M6 A19), silent on purpose: no water stroke's sound is made yet, and a row's
+            // effects play on combat's budget, so the stroke's splash and its ring on the water come from the swim
+            // events the stage drains (M6 W5, `sapphire_stage::wakes`), among the world's effects. Its sound fills
+            // this row when one is made.
             (event: "swim_stroke"),
         ],
     ),

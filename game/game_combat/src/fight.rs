@@ -2566,6 +2566,8 @@ impl SceneShow for FightShow {
                 arena.present(scene.world_mut(), alpha, aspect);
             }
             self.camera_time = started.elapsed();
+            // What the swimmers did on the water since the last presented frame: rings, a wake, splashes (M6 W5).
+            arena.mark_water(scene, alpha);
         }
         if let Some(root) = self.fixed_fighters[0].as_ref().and_then(|fixed| fixed.renderer.root()) {
             let entity = scene.character();

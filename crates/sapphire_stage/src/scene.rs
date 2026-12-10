@@ -195,6 +195,7 @@ use crate::studio::{self, Piece, StudioLayout, StudioMeshes, Subject};
 use crate::swatches::{self, SWATCHES};
 use crate::turntable::{self, Turntable};
 use crate::vfx::{EffectAt, EffectPlayer, VfxPlayer, VfxShow};
+use crate::wakes::{WakeStats, Wakes, WaterMark};
 use crate::water::{WaterTwin, WaterTwinStats};
 
 /// World slow motion while toggled, in per-mille (perfect-dodge style, spec §4.5).
@@ -789,6 +790,9 @@ pub struct Scene {
     /// The zone's floating instances riding the twin (M6 H5), the tier's nearest the eye. Boxed, so a scene keeps
     /// room on the main thread.
     floaters: Box<Floaters>,
+    /// The rings a swimmer leaves on the water, and its splashes (M6 W5), the tier's that show most. Boxed, as the
+    /// floaters are.
+    wakes: Box<Wakes>,
     /// The weather's states (M6 W8a): the plan, a story flag's override, a cutscene's state and the tool's,
     /// resolved each frame before time of day. A field, not an ECS resource: one more resource type in
     /// [`Self::new`] moved characters' and foliage's pixels in 17 Metal goldens (some order follows the
@@ -1071,6 +1075,7 @@ impl Scene {
             water_stamp: 0,
             water_stats: WaterTwinStats::default(),
             floaters: Box::default(),
+            wakes: Box::default(),
             // No weather until a zone's plan, the tool or a cutscene names a state (M6 W8a).
             weather_system: WeatherSystem::default(),
             flagged_weather: None,
@@ -1304,6 +1309,59 @@ impl Scene {
     /// floaters' probe (`--floaters`, development builds).
     pub fn set_floaters(&mut self, on: bool) {
         self.floaters.on = on;
+    }
+
+    /// Marks the water at `at`, on its surface, with `mark` this frame (M6 W5, the [`wakes`](crate::wakes) module): a
+    /// ring there, and its splash among the world's effects where it has one. A show calls it while it presents,
+    /// from what its fight drained, `age` seconds after the mark happened (from a step no frame presented): its
+    /// ring starts that long ago, and none past its life, nor a splash later than [`wakes::SPLASH_LATE`]. Only
+    /// water the stage draws is marked: over none of its bodies (a stage that draws no zone's water, as
+    /// `--zone-blocks` in the square), or under `--water off`, nothing. Allocates nothing.
+    ///
+    /// [`wakes::SPLASH_LATE`]: crate::wakes::SPLASH_LATE
+    pub fn mark_water(&mut self, mark: WaterMark, at: Vec3, age: f32) {
+        if !self.draws_water_at(at) {
+            return;
+        }
+        let effects = self.world_effects_on.then_some(&mut *self.world_effects);
+        self.wakes.mark(mark, at, age, effects);
+    }
+
+    /// Counts what the show's swim events' list has dropped over its life, `total` (M6 W5): the frame's counters
+    /// take what it dropped since it was last read. Allocates nothing.
+    pub fn count_swim_events_dropped(&mut self, total: u64) {
+        self.wakes.count_swim_events_dropped(total);
+    }
+
+    /// Follows swimmer `id` at the surface at `at` this frame, for its wake (M6 W5): a show calls it while it
+    /// presents, for each swimmer at the surface; one it doesn't call for, or one over no water the stage draws,
+    /// is forgotten. Allocates nothing.
+    pub fn follow_swimmer(&mut self, id: u64, at: Vec3) {
+        if self.draws_water_at(at) {
+            self.wakes.follow(id, at);
+        }
+    }
+
+    /// Whether one of the stage's bodies holds `at` (in the world; the zone's own place is `at` and its stand), and
+    /// the stage draws its water.
+    pub(crate) fn draws_water_at(&self, at: Vec3) -> bool {
+        if !self.wakes.water_drawn {
+            return false;
+        }
+        let place = at + self.zone.as_ref().map_or(Vec3::ZERO, |zone| zone.stand);
+        self.water_twin.column(place.x, place.z).is_some()
+    }
+
+    /// What the water's rings and splashes did over the last frame (rule R9, M6 W5).
+    #[must_use]
+    pub fn wake_stats(&self) -> WakeStats {
+        self.wakes.stats
+    }
+
+    /// Lets swimmers ring the water and splash (`true`, the default), or makes neither (M6 W5): the wakes' probe
+    /// (`--wakes`, development builds).
+    pub fn set_wakes(&mut self, on: bool) {
+        self.wakes.on = on;
     }
 
     /// Takes `document`'s weather states and `plan` over them in place of the zone's (M6 W8a): the stage's own
@@ -1828,6 +1886,7 @@ impl Scene {
         self.fog_volumes.lifts = settings.fog_volumes.lifts as usize;
         self.water_twin.follow_coast(crate::water::coast_drawn(&settings.water));
         self.floaters.cap = usize::from(settings.water.floaters);
+        self.wakes.cap = settings.water.ring_event_count();
     }
 
     /// Draws fog volumes' darkness, the lights that lift it and the party's carried light (M6 V3, the
@@ -3633,7 +3692,7 @@ impl Scene {
     /// dissolve (M5 L11: a dissolve draws through the fades' pipelines), its debug lines if it draws any, its wet
     /// surfaces if its frames may go wet ([`Self::may_be_wet`]), its rain and snow if they may fall
     /// ([`Self::may_precipitate`]), its storm sky if it may storm ([`Self::may_storm`]), its footprints if feet may
-    /// print ([`Self::may_print`]), and what the show declares.
+    /// print ([`Self::may_print`]), a swimmer's splashes where it draws water (M6 W5), and what the show declares.
     pub fn declared_pipelines(&self, show: &impl SceneShow) -> PipelineInventory {
         #[cfg(feature = "samples")]
         let demo = self.debug_draw_demo.is_some();
@@ -3677,6 +3736,12 @@ impl Scene {
         if self.may_breathe() {
             let breaths = [breath::BREATH, breath::BREATH_FAINT];
             zone::EffectPipelines::of(breaths, self.world_effects.library()).declare(&mut inventory);
+        }
+        // A swimmer's splashes (M6 W5), while the world's effects play and the stage draws water to swim in.
+        let water = self.wakes.water_drawn && (self.wakes.zone_water || !self.water_twin.bodies().is_empty());
+        if self.world_effects_on && self.wakes.on && water {
+            zone::EffectPipelines::of(crate::wakes::SPLASHES, self.world_effects.library())
+                .declare(&mut inventory);
         }
         show.declare_pipelines(&mut inventory);
         inventory
@@ -3792,6 +3857,9 @@ impl Scene {
     ) -> &FramePacket {
         self.aspect = drawable_aspect(target_size).unwrap_or(self.aspect);
         self.ecs.presentation(alpha);
+        // The water's marks this frame start at its presented clock (M6 W5), whatever the show marks as it presents.
+        let now = self.ecs.world().resource::<WorldClock>().0.presented_ticks(alpha) / f64::from(TICK_HZ);
+        self.wakes.begin(now);
         show.present(self, alpha, drawable_aspect(target_size));
         // The zone's floaters on the twin (M6 H5), on the shaders' clock (`FramePacket::time_seconds`, below), the
         // tier's nearest the eye riding, before the twin's evaluations are taken, so this frame's count holds theirs.
@@ -3807,6 +3875,7 @@ impl Scene {
         let (fog, weather, sea, still_water, frost) =
             (self.fog, self.weather, self.sea, self.still_water, self.frost);
         let water_twin = &self.water_twin;
+        let wakes = &mut self.wakes;
         let (plain_post, sharpening, wind) = (self.plain_post, self.sharpening, self.wind);
         let (focus, shafts) = (self.focus, self.shafts);
         let (probe_hours, reflection_hours) = (&self.probe_hours, &self.reflection_hours);
@@ -3956,6 +4025,8 @@ impl Scene {
                 tint: under.look.tint,
                 density: under.look.density,
             });
+            // The rings on the water (M6 W5): the live ones, the tier's that show most.
+            wakes.write(eye, &mut packet.ring_events);
             packet.wind = WindField::new(wind);
             // The weather's wind over the zone's, before its volumes over both.
             weather_frame.wind_over(&mut packet.wind);
@@ -4601,6 +4672,65 @@ mod tests {
 
     fn scene() -> Scene {
         Scene::new(BOUNDS, false)
+    }
+
+    /// A swimmer's marks (M6 W5): a stage over a body's water declares the four splashes' pipelines, none with no
+    /// water, with `--wakes off` or with its water not drawn (`--water off`); a mark over the body rings and spawns
+    /// its splash among the world's effects, counted, and one off it, or on water not drawn, makes neither; a mark
+    /// from a step long past rings no more and splashes no later than `SPLASH_LATE`.
+    #[test]
+    fn a_swims_marks_ring_and_splash_on_drawn_water_alone_and_declare_the_splashes_with_it() {
+        use crate::wakes::{SPLASH_LATE, WaterMark};
+        use crate::water::{TwinBody, UnderLook};
+        use sapphire_look::water::ResolvedWaves;
+        use sapphire_zone::WaterShape;
+        struct Marks(Vec<(WaterMark, Vec3, f32)>);
+        impl SceneShow for Marks {
+            fn present(&mut self, scene: &mut Scene, _alpha: f32, _aspect: Option<f32>) {
+                for &(mark, at, age) in &self.0 {
+                    scene.mark_water(mark, at, age);
+                }
+            }
+        }
+        let frame = |scene: &mut Scene, marks: Vec<(WaterMark, Vec3, f32)>| {
+            let mut show = Marks(marks);
+            let rings = scene.frame_packet(1.0, None, &mut show).ring_events.len();
+            scene.end_frame();
+            (rings, scene.wake_stats())
+        };
+        let mut scene = scene();
+        let dry = scene.declared_pipelines(&());
+        let on = Vec3::new(1.0, 0.0, 2.0);
+        assert_eq!(frame(&mut scene, vec![(WaterMark::Enter, on, 0.0)]).0, 0, "no water, no ring");
+        let outline = vec![[-10.0, -10.0], [10.0, -10.0], [10.0, 10.0], [-10.0, 10.0]];
+        let pool = TwinBody {
+            shape: WaterShape::Lake { outline, height: 0.0 },
+            storm: ResolvedWaves::default(),
+            coast: None,
+            under: UnderLook::default(),
+        };
+        scene.water_twin = scene.water_twin.with_bodies(vec![pool]);
+        let wet = scene.declared_pipelines(&());
+        assert!(wet.effects && wet != dry, "the splashes are declared over water");
+        scene.set_wakes(false);
+        assert_eq!(scene.declared_pipelines(&()), dry, "none with the wakes off");
+        scene.set_wakes(true);
+        scene.wakes.water_drawn = false;
+        assert_eq!(scene.declared_pipelines(&()), dry, "none with the water not drawn");
+        assert_eq!(frame(&mut scene, vec![(WaterMark::Enter, on, 0.0)]).1.marks, 0, "nor a mark");
+        scene.wakes.water_drawn = true;
+
+        let off = Vec3::new(30.0, 0.0, 2.0);
+        let (rings, stats) =
+            frame(&mut scene, vec![(WaterMark::Enter, on, 0.0), (WaterMark::Stroke, off, 0.0)]);
+        assert_eq!((rings, stats.marks, stats.splashes, stats.splashes_dropped), (1, 1, 1, 0), "{stats:?}");
+        // A mark from steps no frame presented: its ring that much older, a late one's splash let go, and one past
+        // its life neither.
+        let late = SPLASH_LATE + 0.1;
+        let marks =
+            vec![(WaterMark::Dive, on, late), (WaterMark::Leave, on, sapphire_render::RING_EVENT_LIFE)];
+        let (_, stats) = frame(&mut scene, marks);
+        assert_eq!((stats.marks, stats.splashes), (1, 0), "{stats:?}");
     }
 
     /// The storm sky's declaration (M6 Y4): the sky's storm variants are declared while the weather may show a

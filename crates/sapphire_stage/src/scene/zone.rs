@@ -1215,6 +1215,11 @@ impl Scene {
         // town arena's ground, held before its zone opens, has none.
         self.ground_layers = None;
         self.zone = Some(zone);
+        // Whether it holds water a swimmer may splash in (M6 W5), for what the stage declares before its first
+        // frame, when the twin hasn't its bodies yet; and whether its water draws at all (`--water off` draws none,
+        // though the twin holds its bodies), so nothing marks water that isn't drawn.
+        self.wakes.water_drawn = content.draws_water();
+        self.wakes.zone_water = self.wakes.water_drawn && content.holds_zone_water();
         Ok(())
     }
 
@@ -1511,6 +1516,10 @@ impl Scene {
             .collect();
         let foliage = (look.foliage, look.foliage_meshes, look.foliage_atlases);
         content.arrive_in_zone(look.grid, look.sky, look.reflections, look.water, look.terrain, foliage);
+        // The arrived zone's water (M6 W5), as `open_zone` takes it: its splashes declared while it holds water it
+        // draws.
+        self.wakes.water_drawn = content.draws_water();
+        self.wakes.zone_water = self.wakes.water_drawn && content.holds_zone_water();
         let left = self.close_zone_keeping(content, &ahead);
         self.leave_town();
         for mut next in std::mem::take(&mut self.next_zones) {
@@ -1799,6 +1808,8 @@ impl Scene {
         // And its prints, which lay on its ground (M6 V7): an arrival's look clears them as it takes the next.
         self.footprints.clear();
         self.zone_air.prints = false;
+        // And its water's splashes (M6 W5): a stage left with no zone declares none.
+        self.wakes.zone_water = false;
         self.close_zone_keeping(content, &[])
     }
 

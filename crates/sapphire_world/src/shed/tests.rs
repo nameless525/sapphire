@@ -17,7 +17,7 @@ const WHOLE: [Vec3; 2] = [Vec3::new(-1.5, 0.0, -1.5), Vec3::new(1.5, 6.0, 1.5)];
 
 /// Kind 0 sheds `falling_leaf` at `per_second`, `burst` at a blow; kind 1, a tree too, sheds nothing.
 fn kinds(per_second: f32, burst: u32) -> Vec<ShedKind> {
-    let shed = Shed { effect: "falling_leaf".to_owned(), per_second, burst };
+    let shed = Shed { effect: "falling_leaf".to_owned(), per_second, burst, color: None };
     vec![
         ShedKind { shed: Some(shed), canopy: CANOPY, whole: WHOLE },
         ShedKind { shed: None, canopy: CANOPY, whole: WHOLE },
@@ -48,6 +48,17 @@ fn stands(stands: &[(u32, Vec<[f32; 2]>)]) -> (Vec<CellChunk>, Vec<ScatterInstan
         });
     }
     (chunks, plants)
+}
+
+/// Which of `trees` each leaf falling fell from: the one whose root is nearest where it was loosed, across the ground.
+fn fallen_from(shedding: &Shedding, trees: &[(u32, f32, f32)]) -> Vec<usize> {
+    shedding
+        .fallen()
+        .map(|(at, _)| {
+            let across = |&(_, x, z): &(u32, f32, f32)| (x - at.x).powi(2) + (z - at.z).powi(2);
+            (0..trees.len()).min_by(|&a, &b| across(&trees[a]).total_cmp(&across(&trees[b]))).expect("trees")
+        })
+        .collect()
 }
 
 fn world(tier: TierId) -> WorldEffects {
@@ -89,7 +100,7 @@ fn chunks_past_thirty_metres_shed_nothing() {
     let trees = [(0, 10.0, 0.0), (0, 0.0, 33.0), (1, 5.0, -16.5)];
     let (mut shedding, mut effects) = laid(TierId::DesktopHigh, &kinds(4.0, 0), &trees);
     run(&mut shedding, &mut effects, &calm(), 0, 120);
-    let from: Vec<u32> = shedding.fallen_from().collect();
+    let from = fallen_from(&shedding, &trees);
     assert!(from.len() > 2, "the near tree sheds: {:?}", shedding.stats());
     assert!(from.iter().all(|&chunk| chunk == 0), "only the near tree: {from:?}");
     assert_eq!(shedding.stats().chunks, 1, "one chunk sheds");
@@ -110,7 +121,7 @@ fn the_tiers_cap_holds_nearest_first() {
         shedding.step(&mut effects, &calm(), 0, 4.0);
         let cap = leaf_cap(tier);
         assert_eq!(shedding.stats().leaves, cap, "{tier:?}");
-        assert!(shedding.fallen_from().all(|chunk| chunk == 1), "{tier:?}: the nearest first");
+        assert!(fallen_from(&shedding, &trees).iter().all(|&tree| tree == 1), "{tier:?}: the nearest first");
         for tick in 1..600 {
             effects.step(TICK);
             shedding.step(&mut effects, &calm(), tick, TICK);
@@ -167,7 +178,7 @@ fn a_hit_in_a_canopy_bursts_and_one_outside_doesnt() {
         assert_eq!(stats.leaves - before, bursts, "a blow at {blow}: {stats:?}");
     }
     assert_eq!(shedding.stats().bursts, 2);
-    assert!(shedding.fallen_from().all(|chunk| chunk == 0));
+    assert!(fallen_from(&shedding, &trees).iter().all(|&tree| tree == 0));
 }
 
 /// Two trees in one chunk: a blow in one bursts that tree's crown, and a blow in the gap between them, inside the
@@ -186,8 +197,99 @@ fn a_hit_bursts_the_tree_it_lands_in_not_its_chunk() {
     shedding.blow(Vec3::new(8.4, 1.2, 0.3));
     shedding.step(&mut effects, &calm(), 1, TICK);
     assert_eq!(shedding.stats().leaves, 6, "{:?}", shedding.stats());
-    // The crown about the tree at 8 m spans 6.5 to 9.5 m across.
-    assert!(shedding.fallen_at().all(|at| at.x > 6.0), "from the tree it hit");
+    let trees = [(0, 2.0, 0.0), (0, 8.0, 0.0)];
+    assert!(fallen_from(&shedding, &trees).iter().all(|&tree| tree == 1), "from the tree it hit");
+}
+
+/// With the rate running as the forest's walk sees it, every tier keeps its leaves near half its cap over three
+/// minutes, the rate falling with the cap, and a blow when they are at that half sheds its whole burst, Mobile-Low's
+/// too, whose cap of 12 makes room for it by ending its oldest leaves.
+#[test]
+fn a_burst_sheds_whole_with_the_rate_running() {
+    for tier in [TierId::DesktopHigh, TierId::DesktopLow, TierId::MobileHigh, TierId::MobileLow] {
+        // Two chunks at the forest's 1.5 a second keep about 20 of Desktop-High's 48 falling, as its walk does.
+        let trees = [(0, 4.0, 0.0), (0, -8.0, 4.0)];
+        let (mut shedding, mut effects) = laid(tier, &kinds(1.5, 8), &trees);
+        // Three minutes, so the median's spread sits well inside the bounds on the phones.
+        let mut counts = Vec::with_capacity(10_800);
+        for tick in 0..10_800 {
+            shedding.step(&mut effects, &calm(), tick, TICK);
+            effects.step(TICK);
+            counts.push(shedding.stats().leaves);
+        }
+        counts.sort_unstable();
+        let (cap, p50) = (leaf_cap(tier), counts[counts.len() / 2]);
+        assert!((cap / 4..=cap / 2).contains(&p50), "{tier:?}: p50 {p50} of {cap}");
+        // On until the leaves falling are at their median, then a blow in the first tree.
+        let mut tick = 10_800;
+        while shedding.stats().leaves > p50 && tick < 12_000 {
+            run(&mut shedding, &mut effects, &calm(), tick, 1);
+            tick += 1;
+        }
+        let (before, shed) = (shedding.stats().leaves, shedding.stats().shed);
+        shedding.blow(Vec3::new(4.2, 1.0, 0.1));
+        shedding.step(&mut effects, &calm(), tick, 0.0);
+        // What the blow shed: a step of no time sheds nothing at the rate.
+        let burst = shedding.stats().shed - shed;
+        assert_eq!(burst, 8, "{tier:?}: {burst} of 8 over {before} {:?}", shedding.stats());
+    }
+}
+
+/// A blow at a full cap still sheds its whole burst: the oldest leaves falling end to make room, counted as let go.
+#[test]
+fn a_blow_at_a_full_cap_still_bursts() {
+    // Mobile-Low's cap of 12 filled by two bursts of 6, then a third.
+    let (mut shedding, mut effects) = laid(TierId::MobileLow, &kinds(1e-4, 6), &[(0, 4.0, 0.0)]);
+    for tick in 0..2 {
+        shedding.blow(Vec3::new(4.2, 1.0, 0.1));
+        run(&mut shedding, &mut effects, &calm(), tick, 1);
+    }
+    assert_eq!(shedding.stats().leaves, leaf_cap(TierId::MobileLow), "{:?}", shedding.stats());
+    let first: Vec<_> = shedding.leaves.iter().map(|leaf| leaf.handle).collect();
+    shedding.blow(Vec3::new(4.2, 1.0, 0.1));
+    run(&mut shedding, &mut effects, &calm(), 2, 1);
+    let stats = shedding.stats();
+    assert_eq!((stats.leaves, stats.shed, stats.bursts, stats.left), (12, 18, 3, 6), "{stats:?}");
+    // The six that fell first ended; the six after them fall on.
+    assert!(first[..6].iter().all(|&handle| !effects.is_playing(handle)));
+    assert!(first[6..].iter().all(|&handle| effects.is_playing(handle)));
+}
+
+/// A leaf shed at the reach's edge isn't let go as the eye steps back a little: only past [`LET_GO_REACH`].
+#[test]
+fn a_leaf_at_the_reachs_edge_falls_on_a_step_back() {
+    // The tree's crown is 28.5 m off, inside the reach; then 33.5 m, inside the 35 m a leaf is let go past; then
+    // 38.5 m, past it.
+    let (mut shedding, mut effects) = laid(TierId::DesktopHigh, &kinds(1e-4, 6), &[(0, 30.0, 0.0)]);
+    shedding.blow(Vec3::new(30.0, 1.0, 0.0));
+    run(&mut shedding, &mut effects, &calm(), 0, 2);
+    assert_eq!(shedding.stats().leaves, 6);
+    shedding.set_eye(Some(Vec3::new(-5.0, 1.7, 0.0)));
+    run(&mut shedding, &mut effects, &calm(), 2, 2);
+    assert_eq!((shedding.stats().leaves, shedding.stats().left), (6, 0), "{:?}", shedding.stats());
+    shedding.set_eye(Some(Vec3::new(-10.0, 1.7, 0.0)));
+    run(&mut shedding, &mut effects, &calm(), 4, 2);
+    assert_eq!((shedding.stats().leaves, shedding.stats().left), (0, 6), "{:?}", shedding.stats());
+}
+
+/// A leaf whose chunk leaves the reach is let go at once, its slot freed: the eye walking away from a tree leaves
+/// none of its leaves falling, long before they'd have landed.
+#[test]
+fn leaves_are_let_go_as_their_chunk_leaves_the_reach() {
+    let (mut shedding, mut effects) = laid(TierId::DesktopHigh, &kinds(1e-4, 6), &[(0, 4.0, 0.0)]);
+    shedding.blow(Vec3::new(4.0, 1.0, 0.0));
+    run(&mut shedding, &mut effects, &calm(), 0, 2);
+    assert_eq!(shedding.stats().leaves, 6);
+    let drawn = |effects: &mut WorldEffects| {
+        let mut frame = VfxFrame::default();
+        effects.append_frame(&mut frame, 1.0);
+        (frame.effects.len(), frame.sprites.len())
+    };
+    assert_eq!(drawn(&mut effects), (6, 6));
+    shedding.set_eye(Some(Vec3::new(60.0, 1.7, 0.0)));
+    run(&mut shedding, &mut effects, &calm(), 2, 2);
+    assert_eq!((shedding.stats().leaves, shedding.stats().left), (0, 6), "{:?}", shedding.stats());
+    assert_eq!(drawn(&mut effects), (0, 0), "their slots are free");
 }
 
 /// The world's other effects take no wind from a shedding: only the leaves are carried by the air.
@@ -213,17 +315,42 @@ fn only_the_leaves_take_the_wind() {
     assert!(!blown.is_empty() && mean_x(&blown) > mean_x(&still) + 1.0, "the leaf is carried");
 }
 
-/// What falls is the same every run: the same chunks at the same ticks shed the same leaves, whatever else the
-/// world's effects play.
+/// Seen looking one way, the chunk before the eye takes the cap before one as near behind it; looking the other
+/// way, the other one does.
+#[test]
+fn the_chunk_before_the_eye_goes_first() {
+    for (forward, first) in [(Vec3::X, 1), (Vec3::NEG_X, 0)] {
+        let trees = [(0, -6.0, 0.0), (0, 6.0, 0.0)];
+        let (mut shedding, mut effects) = laid(TierId::MobileLow, &kinds(16.0, 0), &trees);
+        shedding.set_view(Some(EYE), forward);
+        shedding.step(&mut effects, &calm(), 0, 4.0);
+        assert!(fallen_from(&shedding, &trees).iter().all(|&tree| tree == first), "looking along {forward}");
+    }
+}
+
+/// What falls is the same every run: the same chunks at the same ticks shed the same leaves, at the same places in
+/// the same order, whatever order the chunks were laid in and however long the shedding has run, and they draw
+/// where they drew.
 #[test]
 fn the_same_ticks_shed_the_same_leaves() {
-    let trees = [(0, 4.0, 0.0), (0, -12.0, 3.0)];
-    let leaves = || {
-        let (mut shedding, mut effects) = laid(TierId::DesktopLow, &kinds(2.0, 0), &trees);
-        run(&mut shedding, &mut effects, &calm(), 1000, 600);
-        (shedding.stats(), shedding.fallen_from().collect::<Vec<_>>())
+    let trees = [(0, 4.0, 0.0), (0, -12.0, 3.0), (0, 2.0, 20.0)];
+    let leaves = |trees: &[(u32, f32, f32)], from: u64, ticks: u64| {
+        let (mut shedding, mut effects) = laid(TierId::DesktopHigh, &kinds(1.2, 0), trees);
+        run(&mut shedding, &mut effects, &calm(), from, ticks);
+        let mut frame = VfxFrame::default();
+        effects.append_frame(&mut frame, 1.0);
+        let drawn: Vec<Vec3> = frame.sprites.iter().map(|sprite| sprite.position).collect();
+        (shedding.stats(), shedding.fallen().collect::<Vec<_>>(), drawn)
     };
-    assert_eq!(leaves(), leaves());
+    let first = leaves(&trees, 1000, 600);
+    assert!(first.1.len() > 10 && first.0.leaves < leaf_cap(TierId::DesktopHigh), "{:?}", first.0);
+    assert_eq!(first, leaves(&trees, 1000, 600), "run again");
+    let backward: Vec<_> = trees.iter().rev().copied().collect();
+    assert_eq!(first.1, leaves(&backward, 1000, 600).1, "laid in the other order");
+    // A shedding begun at tick 1540 sheds in its first second what one running since 1000 shed in its last.
+    let fresh = leaves(&trees, 1540, 60).1;
+    let late: Vec<_> = first.1.iter().copied().filter(|&(_, tick)| tick >= 1540).collect();
+    assert!(!fresh.is_empty() && fresh == late, "fresh {fresh:?} against {late:?}");
 }
 
 /// A kind whose effect the world's library hasn't sheds nothing.
@@ -235,4 +362,15 @@ fn a_kind_whose_effect_isnt_in_the_library_sheds_nothing() {
     shedding.blow(Vec3::new(4.0, 1.0, 0.0));
     run(&mut shedding, &mut effects, &calm(), 0, 60);
     assert_eq!((shedding.stats().shed, shedding.stats().chunks), (0, 0));
+}
+
+/// A leaf ends with its fall, and gives its place under the cap back: a burst's leaves are gone twenty seconds on.
+#[test]
+fn leaves_end_with_their_lives() {
+    let (mut shedding, mut effects) = laid(TierId::DesktopHigh, &kinds(1e-4, 6), &[(0, 4.0, 0.0)]);
+    shedding.blow(Vec3::new(4.0, 1.0, 0.0));
+    run(&mut shedding, &mut effects, &calm(), 0, 1);
+    assert_eq!(shedding.stats().leaves, 6);
+    run(&mut shedding, &mut effects, &calm(), 1, 1200);
+    assert_eq!(shedding.stats().leaves, 0, "{:?}", shedding.stats());
 }

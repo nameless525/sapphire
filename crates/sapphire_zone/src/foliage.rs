@@ -247,6 +247,10 @@ pub struct Shed {
     /// Leaves a blow landing in its canopy shakes loose at once, at most [`MAX_SHED_BURST`]: 0 for none.
     #[serde(default)]
     pub burst: u32,
+    /// The colour its leaves fall in, each 0 to 1, its canopy's own: the world varies each leaf's a little toward
+    /// autumn's. None falls in the world's leaf colour.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<[f32; 3]>,
 }
 
 impl Shed {
@@ -260,6 +264,11 @@ impl Shed {
         if self.burst > MAX_SHED_BURST {
             return Err(("burst".to_owned(), format!("{} is more than {MAX_SHED_BURST}", self.burst)));
         }
+        if let Some(color) = self.color
+            && !color.iter().all(|channel| (0.0..=1.0).contains(channel))
+        {
+            return Err(("color".to_owned(), format!("{color:?} isn't 0 to 1 in each channel")));
+        }
         Ok(())
     }
 }
@@ -271,6 +280,7 @@ impl ArchivedShed {
             effect: self.effect.as_str().to_owned(),
             per_second: self.per_second.to_native(),
             burst: self.burst.to_native(),
+            color: self.color.as_ref().map(|color| color.map(|channel| channel.to_native())),
         }
     }
 }

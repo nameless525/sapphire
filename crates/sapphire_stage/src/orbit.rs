@@ -223,6 +223,11 @@ impl OrbitCamera {
             Vec3::new(yaw.sin() * pitch.cos(), pitch.sin(), yaw.cos() * pitch.cos()) * self.distance.value;
         self.target + offset
     }
+
+    /// Which way the camera looks, in world space, of unit length (zero where the eye stands on its target).
+    pub fn forward(&self) -> Vec3 {
+        (self.target - self.eye()).normalize_or_zero()
+    }
 }
 
 #[cfg(test)]

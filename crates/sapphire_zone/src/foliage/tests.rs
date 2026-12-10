@@ -246,13 +246,16 @@ fn the_groves_sets_are_the_same_bytes_on_every_architecture() {
 #[test]
 fn a_document_the_cook_cant_place_is_refused_by_its_field() {
     type Break = fn(&mut FoliageDocument);
-    let cases: [(&str, Break); 31] = [
+    let cases: [(&str, Break); 32] = [
         ("kinds[1].name", |f| f.kinds[1].name = "oak".to_owned()),
         ("kinds[1].shed", |f| f.kinds[1].shed = f.kinds[0].shed.clone()),
         ("kinds[0].shed.effect", |f| f.kinds[0].shed.as_mut().expect("the oak sheds").effect.clear()),
         ("kinds[0].shed.per_second", |f| f.kinds[0].shed.as_mut().expect("the oak sheds").per_second = 0.0),
         ("kinds[0].shed.burst", |f| {
             f.kinds[0].shed.as_mut().expect("the oak sheds").burst = MAX_SHED_BURST + 1
+        }),
+        ("kinds[0].shed.color", |f| {
+            f.kinds[0].shed.as_mut().expect("the oak sheds").color = Some([1.2, 0.5, 0.2])
         }),
         // An impostor is a tree's alone, and a zone holds at most six (M6 W16, spec §3.4).
         ("kinds[1].impostor", |f| f.kinds[1].impostor = true),
@@ -492,7 +495,7 @@ fn cooked_kinds_read_back_and_refuse_what_the_document_would() {
 #[test]
 fn a_kinds_shed_cooks_and_a_document_without_one_reads_as_before() {
     let (grove, id) = (grove(), AssetId::from_bytes([0x30; 16]));
-    let shed = Shed { effect: "falling_leaf".to_owned(), per_second: 0.4, burst: 6 };
+    let shed = Shed { effect: "falling_leaf".to_owned(), per_second: 0.4, burst: 6, color: None };
     assert_eq!(grove.kinds[0].shed, Some(shed.clone()), "the grove's oaks shed");
     assert!(grove.kinds[1..].iter().all(|kind| kind.shed.is_none()));
     let bytes = grove.cook(id).to_cooked().expect("writes");
@@ -513,6 +516,9 @@ fn a_kinds_shed_cooks_and_a_document_without_one_reads_as_before() {
     cooked.kinds[1].shed = None;
     cooked.kinds[0].shed.as_mut().expect("sheds").per_second = f32::NAN;
     assert!(Foliage::read(&cooked.to_cooked().expect("writes")).is_err(), "a rate that isn't a number");
+    cooked.kinds[0].shed = grove.kinds[0].shed.clone();
+    cooked.kinds[0].shed.as_mut().expect("sheds").color = Some([0.4, f32::NAN, 0.2]);
+    assert!(Foliage::read(&cooked.to_cooked().expect("writes")).is_err(), "a colour that isn't a number");
 }
 
 #[test]

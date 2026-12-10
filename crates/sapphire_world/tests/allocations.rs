@@ -199,7 +199,7 @@ fn shedding_steps_allocating_nothing() {
     use sapphire_zone::foliage::{ScatterInstance, Shed};
 
     let mut effects = WorldEffects::new(VfxLibrary::default_effects(), world_budget(TierId::DesktopHigh));
-    let shed = Shed { effect: "falling_leaf".to_owned(), per_second: 2.0, burst: 8 };
+    let shed = Shed { effect: "falling_leaf".to_owned(), per_second: 2.0, burst: 8, color: None };
     let canopy = [Vec3::new(-1.5, 3.0, -1.5), Vec3::new(1.5, 6.0, 1.5)];
     let kinds = [ShedKind { shed: Some(shed), canopy, whole: [Vec3::new(-1.5, 0.0, -1.5), canopy[1]] }];
     // A tree in each 16 m square of a 64 m square about the eye.

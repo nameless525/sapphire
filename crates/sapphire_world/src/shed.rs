@@ -3,17 +3,24 @@
 //!
 //! - **Who sheds:** a chunk of the field's plants (`sapphire_world::field`'s [`CellChunk`]) whose kind sheds
 //!   (`sapphire_zone::foliage::Shed`, a tree's) and whose canopies come within [`SHED_REACH`] (30 m) of the eye,
-//!   nearest first.
+//!   nearest first, as near is measured from [`LOOK_AHEAD`] metres before the eye along its view
+//!   ([`Shedding::set_view`]): a chunk before the eye goes before one as near behind it, where its leaves are seen.
 //! - **How often:** each such chunk at its kind's rate a second, times the tier's share of it
 //!   ([`LeafBudget::rate_scale`]), times the gusts' share at its canopies' middle (Y1's
 //!   [`WindState::gust`](sapphire_look::wind::WindState::gust), 1 in an even wind, from 1 − gustiness to
 //!   1 + gustiness as fronts pass): a step owes the rate times its seconds, and sheds its whole leaves and one more
 //!   where a hash of the chunk and the world's tick falls under the fraction left.
-//! - **From where:** a point in one of the chunk's plants' canopies, chosen by the same hash: its kind's canopy box
-//!   ([`ShedKind::canopy`]), turned, scaled and placed as the plant stands. Each leaf is one play of its kind's
-//!   effect there, its ground the plant's root.
+//! - **From where:** a point in the lower half of one of the chunk's plants' canopies, chosen by the same hash (the
+//!   nearest of three it draws, so more fall where they're seen): its
+//!   kind's canopy box ([`ShedKind::canopy`]), turned, scaled and placed as the plant stands. A tall tree's top is
+//!   above the view, and a leaf loosed there would end before it fell into it. Each leaf is one play of its kind's
+//!   effect there, its ground the plant's root, in its kind's leaf colour ([`Shed::color`], else [`LEAF_COLOR`])
+//!   warmed a little toward autumn's by the same hash.
 //! - **In what air:** each leaf is carried by the wind field's air where it was loosed, set on its play at every step
 //!   ([`WorldEffects::set_air`]): the world's other effects stay in calm air.
+//! - **For how long:** a leaf lives its fall, fading as it meets the ground (its effect's own), and is let go at once
+//!   ([`WorldEffects::end`]) when its chunk's canopies are past [`LET_GO_REACH`] (35 m) from the eye, so the cap goes
+//!   to leaves near the eye; the 5 m past the reach keep a leaf shed at its edge from being let go at the next step.
 //! - **A blow** ([`Shedding::blow`]): a hit landing inside a shedding tree (its own whole box, trunk and crown,
 //!   [`ShedKind::whole`], as it stands) shakes its kind's burst loose from that tree's crown, at the next step, before
 //!   that step's shedding; where boxes overlap, the tree whose trunk is nearest takes it. A hit between trees bursts
@@ -21,10 +28,13 @@
 //! - **How many:** at most the tier's [`leaf_cap`] falling at once (48, 32, 24 and 12), within the world's own
 //!   budget: nearer chunks take them first, and a world with no room left sheds nothing more that step, counted. The
 //!   tier's rate falls with its cap ([`leaf_budget`]), so a phone's few leaves sit as far under its cap as a
-//!   desktop's many, and a gust or a blow shows on every tier.
+//!   desktop's many, and a gust or a blow shows on every tier. A blow at a full cap ends the oldest leaves falling,
+//!   landing or fading by then, to make room for its whole burst, so a hit shows at a gust's peak too.
 //!
-//! Presentation only: its randomness is a hash of a chunk and the world's tick, never the simulation's stream, and
-//! nothing it does is read back, so no replay's checksum moves. [`Shedding::step`] allocates nothing once laid.
+//! Presentation only: its randomness is a hash of a chunk's kind, square and lowest root and the world's tick,
+//! never the simulation's stream, so the same ticks shed the same leaves whatever order the chunks were laid in and
+//! however long it has run; and nothing it does is read back, so no replay's checksum moves. [`Shedding::step`]
+//! allocates nothing once laid.
 
 use std::ops::Range;
 
@@ -42,8 +52,24 @@ const LOG_TARGET: &str = "sapphire_world::shed";
 /// How near the eye a chunk's canopies come for it to shed, in metres.
 pub const SHED_REACH: f32 = 30.0;
 
+/// How far from the eye a leaf's chunk's canopies go before the leaf is let go, in metres: 5 m past [`SHED_REACH`],
+/// so a leaf shed at the reach's edge isn't let go as the eye steps back.
+pub const LET_GO_REACH: f32 = SHED_REACH + 5.0;
+
+/// How far before the eye, along its view, the chunks' nearness is measured from, in metres: the cap goes to the
+/// leaves the eye sees first.
+pub const LOOK_AHEAD: f32 = 10.0;
+
 /// The most blows a step shakes canopies by: more in one step are let go.
 pub const MAX_BLOWS: usize = 8;
+
+/// The colour a kind's leaves fall in where it names none ([`Shed::color`]): autumn's yellow.
+pub const LEAF_COLOR: Vec3 = Vec3::new(0.86, 0.62, 0.16);
+
+/// What a leaf's colour is warmed toward, as a factor on it, and the most of the way it goes: each leaf a share of
+/// it its hash chooses, so a canopy's leaves fall in a little range of its colour, yellower and redder.
+const AUTUMN: Vec3 = Vec3::new(1.12, 0.82, 0.5);
+const WARMTH: f32 = 0.6;
 
 /// The most leaves a tier keeps falling at once (M6 G5's row): 48, 32, 24 and 12, under the world's own budget
 /// ([`world_budget`](crate::effects::world_budget)'s 64, 48, 32 and 24 effects), so its placed effects keep room.
@@ -94,27 +120,33 @@ pub struct ShedStats {
     pub chunks: u32,
     /// Leaves falling after the last step, against the tier's [`leaf_cap`].
     pub leaves: u32,
-    /// Leaves shed, blows that burst a canopy, and leaves the world had no room for, since it began.
+    /// Leaves shed, blows that burst a canopy (shedding a leaf or more), and leaves the world had no room for,
+    /// since it began.
     pub shed: u64,
     pub bursts: u64,
     pub dropped: u64,
+    /// Leaves let go before their lives ended, their chunks out of reach or ended for a burst's room, since it began.
+    pub left: u64,
 }
 
 /// A leaf falling.
 #[derive(Clone, Copy, Debug)]
 struct Leaf {
     handle: EffectHandle,
-    /// The chunk it fell from, by its place in what was laid.
-    chunk: u32,
-    /// Where it was loosed, which its air is read at.
+    /// Its chunk's key ([`Chunk::key`]), which outlives a lay where its place in the list doesn't.
+    chunk: u64,
+    /// Where it was loosed, which its air is read at, and the world's tick it was (which only the tests read).
     at: Vec3,
+    #[cfg_attr(not(test), expect(dead_code, reason = "the determinism tests read when each leaf fell"))]
+    tick: u64,
 }
 
 /// A chunk of plants of a kind that sheds.
 #[derive(Clone, Debug)]
 struct Chunk {
     kind: u32,
-    /// What its hashes start from: its kind and its square, so it's the same wherever the cell lies in the list.
+    /// What its hashes start from: its kind, its square and its lowest root, so it's the same wherever the cell lies in
+    /// the list, and two chunks a zone's offset puts in one square differ.
     key: u64,
     /// Its plants in [`Shedding::plants`].
     plants: Range<u32>,
@@ -132,6 +164,7 @@ struct Kind {
     effect: Option<EffectId>,
     per_second: f32,
     burst: u32,
+    color: Vec3,
     canopy: [Vec3; 2],
     whole: [Vec3; 2],
 }
@@ -141,6 +174,7 @@ struct Kind {
 pub struct Shedding {
     /// By the zone's kinds' index: `None` for one that doesn't shed.
     kinds: Vec<Option<Kind>>,
+    /// By their keys, so a leaf finds its chunk and the order they were laid in changes nothing.
     chunks: Vec<Chunk>,
     plants: Vec<ScatterInstance>,
     /// Each plant's whole box as it stands, which a blow lands in: [`Self::plants`]' own.
@@ -148,6 +182,8 @@ pub struct Shedding {
     leaves: Vec<Leaf>,
     budget: LeafBudget,
     eye: Option<Vec3>,
+    /// Where nearness is measured from: [`LOOK_AHEAD`] metres before the eye along its view, or the eye.
+    ahead: Vec3,
     /// This step's chunks within reach, by their distance from the eye.
     near: Vec<(f32, u32)>,
     blows: [Vec3; MAX_BLOWS],
@@ -173,7 +209,15 @@ impl Shedding {
 
     /// Where the eye is, which chunks shed within [`SHED_REACH`] of: none sheds nothing.
     pub fn set_eye(&mut self, eye: Option<Vec3>) {
+        self.set_view(eye, Vec3::ZERO);
+    }
+
+    /// Where the eye is and which way it looks (of unit length, or zero for no way): chunks shed within
+    /// [`SHED_REACH`] of the eye, nearest first as measured from [`LOOK_AHEAD`] metres before it.
+    pub fn set_view(&mut self, eye: Option<Vec3>, forward: Vec3) {
         self.eye = eye.filter(|eye| eye.is_finite());
+        let forward = if forward.is_finite() { forward.normalize_or_zero() } else { Vec3::ZERO };
+        self.ahead = self.eye.map_or(Vec3::ZERO, |eye| eye + forward * LOOK_AHEAD);
     }
 
     /// Takes the zone's `kinds` and the field's `chunks` (each a [`CellChunk`] and the plants of its cell it
@@ -200,6 +244,7 @@ impl Shedding {
                     effect,
                     per_second: shed.per_second,
                     burst: shed.burst,
+                    color: shed.color.map_or(LEAF_COLOR, Vec3::from),
                     canopy: kind.canopy,
                     whole: kind.whole,
                 })
@@ -222,7 +267,9 @@ impl Shedding {
                 self.wholes.push(placed);
             }
             let [x, z] = chunk_of(first.position);
-            let key = mix(mix(u64::from(chunk.kind), x as u32 as u64), z as u32 as u64);
+            let [low_x, _, low_z] = chunk.roots_min.map(f32::to_bits);
+            let square = mix(mix(u64::from(chunk.kind), x as u32 as u64), z as u32 as u64);
+            let key = mix(square, u64::from(low_x) << 32 | u64::from(low_z));
             self.chunks.push(Chunk {
                 kind: chunk.kind,
                 key,
@@ -231,6 +278,7 @@ impl Shedding {
                 whole,
             });
         }
+        self.chunks.sort_by_key(|chunk| chunk.key);
         self.near = Vec::with_capacity(self.chunks.len());
     }
 
@@ -253,13 +301,23 @@ impl Shedding {
     }
 
     /// One step of `seconds` at the world's `tick`, in `wind`, the wind field at the time the trees are drawn at:
-    /// the leaves falling take the air where they were loosed, the blows since the last step burst their trees, then
-    /// each chunk within reach, nearest first, sheds at its rate in the gusts over it, into `effects`, as long as the
-    /// cap and the world have room. Allocates nothing.
+    /// leaves whose chunks have left the reach are let go and the rest take the air where they were loosed, the blows
+    /// since the last step burst their trees, then each chunk within reach, nearest first, sheds at its rate in the
+    /// gusts over it, into `effects`, as long as the cap and the world have room. Allocates nothing.
     pub fn step(&mut self, effects: &mut WorldEffects, wind: &ResolvedWind, tick: u64, seconds: f32) {
         profiling::scope!("Shedding::step");
+        let (chunks, eye, stats) = (&self.chunks, self.eye, &mut self.stats);
         self.leaves.retain(|leaf| {
             if !effects.is_playing(leaf.handle) {
+                return false;
+            }
+            // Its chunk's canopies, or where it was loosed where a lay took its chunk away.
+            let reach = chunks
+                .binary_search_by_key(&leaf.chunk, |chunk| chunk.key)
+                .map_or([leaf.at; 2], |index| chunks[index].canopies);
+            if eye.is_some_and(|eye| eye.distance(eye.clamp(reach[0], reach[1])) > LET_GO_REACH) {
+                effects.end(leaf.handle);
+                stats.left += 1;
                 return false;
             }
             effects.set_air(leaf.handle, WindSample { velocity: wind.air(leaf.at, MAX_WIND_VOLUMES) });
@@ -272,10 +330,12 @@ impl Shedding {
                 let sheds = matches!(&self.kinds[chunk.kind as usize], Some(Kind { effect: Some(_), .. }));
                 let distance = eye.distance(eye.clamp(chunk.canopies[0], chunk.canopies[1]));
                 if sheds && distance <= SHED_REACH {
-                    self.near.push((distance, index as u32));
+                    let ahead = self.ahead.distance(self.ahead.clamp(chunk.canopies[0], chunk.canopies[1]));
+                    self.near.push((ahead, index as u32));
                 }
             }
         }
+        // The chunks are in their keys' order, so a tie goes the same way however they were laid.
         self.near.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
         let seconds = if seconds.is_finite() { seconds.max(0.0) } else { 0.0 };
         let mut room = true;
@@ -286,14 +346,22 @@ impl Shedding {
             let Some(burst) = self.kinds[chunk.kind as usize].as_ref().map(|kind| kind.burst) else {
                 continue;
             };
-            self.stats.bursts += 1;
             let key = mix(mix(chunk.key ^ BLOW, tick), (plant - chunk.plants.start as usize) as u64);
+            // Room for the whole burst under the cap, so a hit shows at a gust's peak: the oldest leaves falling,
+            // landing or fading by now, end first. They are kept in the order they fell.
+            let over = (self.leaves.len() + burst as usize).saturating_sub(self.budget.cap as usize);
+            for leaf in self.leaves.drain(..over.min(self.leaves.len())) {
+                effects.end(leaf.handle);
+                self.stats.left += 1;
+            }
+            let shed = self.stats.shed;
             for leaf in 0..burst {
-                room = self.fall(effects, index, plant, mix(key, u64::from(leaf)));
+                room = self.fall(effects, index, plant, tick, mix(key, u64::from(leaf)));
                 if !room {
                     break;
                 }
             }
+            self.stats.bursts += u64::from(self.stats.shed > shed);
         }
         for near in 0..self.near.len() {
             if !room {
@@ -313,8 +381,8 @@ impl Shedding {
                 (chunk.plants.start as usize, u64::from(chunk.plants.end - chunk.plants.start));
             for leaf in 0..count {
                 let hash = mix(key, u64::from(leaf));
-                let plant = first + (hash % span.max(1)) as usize;
-                room = self.fall(effects, index, plant, mix(hash, PLACE));
+                let plant = self.pick(first, span, hash);
+                room = self.fall(effects, index, plant, tick, mix(hash, PLACE));
                 if !room {
                     break;
                 }
@@ -347,23 +415,38 @@ impl Shedding {
         struck
     }
 
-    /// Sheds a leaf of chunk `index`'s kind from plant `plant`'s canopy, at a point `hash` chooses. Whether there was
-    /// room for it: the cap's and the world's.
-    fn fall(&mut self, effects: &mut WorldEffects, index: u32, plant: usize, hash: u64) -> bool {
+    /// Which of the `span` plants from `first` a leaf `hash` names falls from: the nearer to where nearness is
+    /// measured from of [`PICKS`] the hash chooses, so a chunk's leaves fall where they're seen more often than not
+    /// and still from all its trees.
+    fn pick(&self, first: usize, span: u64, hash: u64) -> usize {
+        let across = |plant: usize| self.ahead.distance_squared(Vec3::from(self.plants[plant].position));
+        (0..PICKS)
+            .map(|pick| first + (mix(hash, pick) % span.max(1)) as usize)
+            .min_by(|&a, &b| across(a).total_cmp(&across(b)))
+            .unwrap_or(first)
+    }
+
+    /// Sheds a leaf of chunk `index`'s kind from plant `plant`'s canopy at `tick`, at a point and in a colour `hash`
+    /// chooses. Whether there was room for it: the cap's and the world's.
+    fn fall(&mut self, effects: &mut WorldEffects, index: u32, plant: usize, tick: u64, hash: u64) -> bool {
         if self.leaves.len() >= self.budget.cap as usize {
             return false;
         }
-        let kind = self.chunks[index as usize].kind as usize;
-        let Some(Kind { effect: Some(effect), canopy, .. }) = self.kinds[kind] else { return true };
+        let chunk = &self.chunks[index as usize];
+        let (kind, key) = (chunk.kind as usize, chunk.key);
+        let Some(Kind { effect: Some(effect), canopy, color, .. }) = self.kinds[kind] else { return true };
         let plant = self.plants[plant];
-        let share = Vec3::new(unit(hash), unit(mix(hash, 1)), unit(mix(hash, 2)));
+        // From the crown's lower half: a tall tree's top is above the view, and a leaf loosed there would end before
+        // it fell into it.
+        let share = Vec3::new(unit(hash), 0.5 * unit(mix(hash, 1)), unit(mix(hash, 2)));
         let local = canopy[0] + (canopy[1] - canopy[0]) * share;
         let root = Vec3::from(plant.position);
         let at = root + Quat::from_rotation_y(plant.yaw()) * (local * plant.scale());
         match effects.spawn(effect, Placement::at(at)) {
             Some(handle) => {
                 effects.set_ground(handle, root.y);
-                self.leaves.push(Leaf { handle, chunk: index, at });
+                effects.set_tint(handle, color.lerp(color * AUTUMN, WARMTH * unit(mix(hash, 3))));
+                self.leaves.push(Leaf { handle, chunk: key, at, tick });
                 self.stats.shed += 1;
                 true
             }
@@ -391,18 +474,15 @@ impl Shedding {
         self.stats
     }
 
-    /// The chunks the leaves falling fell from, by their place in what was laid (tests).
+    /// Where the leaves falling were loosed and the ticks they were, in the order they were (tests).
     #[cfg(test)]
-    fn fallen_from(&self) -> impl Iterator<Item = u32> + '_ {
-        self.leaves.iter().map(|leaf| leaf.chunk)
-    }
-
-    /// Where the leaves falling were loosed (tests).
-    #[cfg(test)]
-    fn fallen_at(&self) -> impl Iterator<Item = Vec3> + '_ {
-        self.leaves.iter().map(|leaf| leaf.at)
+    fn fallen(&self) -> impl Iterator<Item = (Vec3, u64)> + '_ {
+        self.leaves.iter().map(|leaf| (leaf.at, leaf.tick))
     }
 }
+
+/// How many of a chunk's plants a leaf's hash draws, of which the nearest sheds it ([`Shedding::pick`]).
+const PICKS: u64 = 3;
 
 /// What a blow's hashes are set apart from the rate's by, and a leaf's place from its plant.
 const BLOW: u64 = 0x626C_6F77;

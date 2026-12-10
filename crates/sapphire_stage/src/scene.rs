@@ -4023,8 +4023,8 @@ impl Scene {
             // A wrapping stateless emitter's box follows the eye (M6 N8b): its motes are always about the camera. And
             // each effect's level by its distance is measured from it (M6 N10).
             let eye = camera.eye();
-            // What sheds is by it too (M6 G5).
-            shedding.set_eye(Some(eye));
+            // What sheds is by it too, and which way it looks (M6 G5).
+            shedding.set_view(Some(eye), camera.forward());
             if let Some(effect) = effect {
                 effect.copy_into(&mut packet.vfx);
             } else if let Some(vfx) = vfx {

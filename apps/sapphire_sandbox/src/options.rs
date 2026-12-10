@@ -118,7 +118,7 @@ Measuring the character pixel (dev builds; never a shipping look):
   --probe-cell-classes on|off    Probe lookup by cell class, or as before E3
   --probe-show spread|all        Reflection probes shown under a cover: spread, or whole at once
   --reflection-reshow <frames>   Show the zone's reflection probes again every n frames (--bench)
-  --measure-pixels               Count character, hull and flat upscale pixels
+  --measure-pixels               Count character, hull, flat upscale and SSR pixels
   --measure-probe-paths          Count the probe grid's per-pixel lookups by path
   --measure-occlusion            Count the main view's draws the depth hides
   --measure-unfolded-overlays    Interface and lines in own passes when upscaled
@@ -815,7 +815,8 @@ pub(crate) struct Options {
     /// `--measure-*` flag each, in `dev` builds alone: see the crate docs' "Measuring the character pixel".
     pub character_switches: CharacterSwitches,
     /// `--measure-pixels` (`dev` builds): count the character and hull pixels and the edge upscaler's flat groups
-    /// (M6 B6, `RenderSettings::measure_pixels`), for a counted run, never a timed one.
+    /// (M6 B6, `RenderSettings::measure_pixels`), and screen-space reflections' marched pixels, hits and
+    /// fallbacks (M6 W10), for a counted run, never a timed one.
     pub measure_pixels: bool,
     /// `--measure-occlusion` (`dev` builds): count the main view's draws no sample of which survives the
     /// frame's depth (M6 J7, `RenderSettings::measure_occlusion`), for a counted run, never a timed one.

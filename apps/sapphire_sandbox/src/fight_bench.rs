@@ -147,8 +147,9 @@ struct GpuTimes {
     /// Light beams' own pass after the resolve (M6 V10, `beams::PASS`): none on a frame that drew none, or drew
     /// them in the main pass (the phones'), where `main` holds them.
     beams: Option<Duration>,
-    /// Screen-space reflections' trace (M6 W10, `screen_reflections::PASS`): none on a frame that traced none (a dry
-    /// one, or a phone's, which never does).
+    /// Screen-space reflections' trace and the water's rest depth it starts from (M6 W10, `screen_reflections::PASS`
+    /// and `water::REST_PASS`): none on a frame that traced none (one where nothing asks, or a phone's, which never
+    /// does).
     ssr: Option<Duration>,
     ui: Option<Duration>,
     /// Eye adaptation's pass (M6 V4, `post::ADAPTATION_PASS`): none on a tier without it (Mobile-Low).
@@ -207,7 +208,7 @@ impl GpuTimes {
             ui: sum(&[UI_PASS]),
             precipitation: sum(&[sapphire_render::precipitation::PASS]),
             beams: sum(&[sapphire_render::beams::PASS]),
-            ssr: sum(&[sapphire_render::screen_reflections::PASS]),
+            ssr: sum(&[sapphire_render::screen_reflections::PASS, sapphire_render::water::REST_PASS]),
             // None on a frame at scale 1 or without the edge upscaler, which runs no such pass.
             upscale: sum(&[post::UPSCALE_EDGE_PASS]),
             adaptation: sum(&[post::ADAPTATION_PASS]),

@@ -968,7 +968,7 @@ impl WaterBuilder {
 }
 
 /// The rest depth's pass's name in the frame graph and its timings (M6 W10).
-pub(crate) const REST_PASS: &str = "water rest depth";
+pub const REST_PASS: &str = "water rest depth";
 
 /// The rest depth's format (M6 W10): reverse-Z as the scene's, cleared to 0, the far plane.
 pub(crate) const REST_DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;

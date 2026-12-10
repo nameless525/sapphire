@@ -2443,6 +2443,24 @@
                 args: ["--shadow-cache", "turns", "--lods", "off", "--look-dev", "hero", "--time-of-day", "17", "--tier", "mobile-low", "--ao", "off",
                        "--capture-frames", "16", "--capture-step", "1", "--vfx", "library-world"],
             ),
+            // Banded light on strips (M6 N6b) under a low evening sun: on the camera's left a broad sword's streak
+            // swinging round low over the paving and the shipped `arc_beam`, emissive, and on its right their banded
+            // twins, the same shapes mirrored, each an albedo in the key light's three steps across its width, read
+            // as a tube facing the camera (the streak's three tones read against the darker paving; the arc is too
+            // thin for its bands to show); on Desktop-High (after the resolve) and Mobile-Low (in the main pass, the
+            // smallest cap).
+            (
+                name: "vfx-strip-banded-desktop-high",
+                ticks: 90,
+                args: ["--shadow-cache", "turns", "--lods", "off", "--look-dev", "hero", "--time-of-day", "18", "--tier", "desktop-high", "--ao", "off",
+                       "--capture-frames", "16", "--capture-step", "1", "--vfx", "strip-banded"],
+            ),
+            (
+                name: "vfx-strip-banded-mobile-low",
+                ticks: 90,
+                args: ["--shadow-cache", "turns", "--lods", "off", "--look-dev", "hero", "--time-of-day", "18", "--tier", "mobile-low", "--ao", "off",
+                       "--capture-frames", "16", "--capture-step", "1", "--vfx", "strip-banded"],
+            ),
             // The stateless path (M6 N8b): the shipped motes drifting about the camera, each a closed form of its
             // instance's seed and age that the GPU evaluates as it draws, captured at one tick at 60 frames a second
             // (a frame each tick) and at 30 (a frame each second tick): the two byte-identical (exit test 14, held by

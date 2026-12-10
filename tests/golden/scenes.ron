@@ -529,7 +529,7 @@
             // A street lamp at night (M5 L16): a warm spot high in front of the character, flagged to
             // cast, throws the character's shadow and the pillar's away from it across the floor,
             // and the pillar's onto the character, from one cached tile of the spot layer, the tent
-            // edge clean and nothing shading itself. Metal only.
+            // edge clean and nothing shading itself.
             (
                 name: "shadows-spot-lamp",
                 ticks: 90,
@@ -1468,7 +1468,7 @@
             // Mid-swing under the course's grapple beam, past the hang the pull brought her to, her hands on
             // their grips under the anchor by the move's reach (M6 A18). The grapple runs from tick 321; its 32
             // frames step a tick each, 318 to 349 (the swing's 11th tick), so the graph plays into the move and
-            // the hands' reach, which eases on over its own clock, has eased on. Metal only.
+            // the hands' reach, which eases on over its own clock, has eased on.
             (
                 name: "traverse-grapple",
                 ticks: 349,
@@ -1482,7 +1482,7 @@
             // the swim rig from behind as it lets go. `--zone-blocks` draws no water, and the town's paving stands
             // over the pool, so a swimmer at the surface shows only the top of her head: this is the swim's frame
             // that shows her. Its 32 frames step a tick each, 2287 to 2318: her last strokes against the side, the
-            // press at 2291, and the mantle's rise. Metal only.
+            // press at 2291, and the mantle's rise.
             (
                 name: "traverse-swim",
                 ticks: 2318,
@@ -1494,7 +1494,7 @@
             ),
             // Her surface stroke played in place on look-dev (M6 A19), which needs no water drawn: the 48-tick
             // `swim_surface` cycle's reach and pull, its 16 frames a tick apart from 25 to 40, one arm reaching
-            // up and forward by the head while the legs kick. Metal only.
+            // up and forward by the head while the legs kick.
             (
                 name: "lookdev-swim-surface",
                 ticks: 40,
@@ -1504,7 +1504,7 @@
                 ci_seconds: (lavapipe: 24.7, warp: 49.9),
             ),
             // Her stroke under the surface played in place (M6 A19): `swim_under`, the body level and both arms
-            // drawing back together. Metal only.
+            // drawing back together.
             (
                 name: "lookdev-swim-under",
                 ticks: 40,
@@ -1585,7 +1585,7 @@
             // The face layer (M5 C5), on `lookdev-face`'s close-up: a VRM expression preset at full, through
             // the character's face layer, in place of the soft rest face. `happy` turns the blink and the mouth
             // down by its own weight, as the VRM's overrides say; `angry` overrides nothing; `surprised` turns
-            // the mouth down. Metal only.
+            // the mouth down.
             (
                 name: "face-happy",
                 ticks: 90,
@@ -1917,7 +1917,7 @@
             // A heavy hit from behind (M6 A8, `--graph hit-behind`): the stagger forced on the hit's step, at
             // tick 20, as a hit's reaction is, playing its row's variant from behind, the chest thrown forward
             // over the rear boot's step through, and the impact's swing out of rest about ten ticks on, every
-            // frame drawn. Pinned as the other graph scenes are. Metal only.
+            // frame drawn. Pinned as the other graph scenes are.
             (
                 name: "lookdev-hit-behind",
                 ticks: 31,
@@ -1929,7 +1929,7 @@
             // The feet fitted to the controller (M6 A7, `--graph stride-warp`): a slow walk at 1 m/s, the idle's
             // share of the blend given to the walk and the stride fitted so the planted boot keeps pace, where
             // before it shuffled and slid 84 cm a step. Framed from her left side, low on the legs, every frame
-            // drawn. Pinned as the other graph scenes are. Metal only.
+            // drawn. Pinned as the other graph scenes are.
             (
                 name: "lookdev-stride-warp",
                 ticks: 90,
@@ -1943,7 +1943,7 @@
             // the hem swung back off the stride in one surface with no gap opening between two pleats, and 16
             // ticks after a turn of 160° to her right at tick 40 (`--graph turn`), the skirt flared out the way
             // she came from as the body comes round. Framed from above and further back (`--view 20,30 --zoom 1.4`)
-            // on the whole skirt, its hem and the legs under it. Metal only.
+            // on the whole skirt, its hem and the legs under it.
             (
                 name: "lookdev-cloth-stride",
                 ticks: 30,
@@ -1962,7 +1962,7 @@
             ),
             // The heroine's looks (M6 W19, `--look`): her own, and her dusk look, a costume variant over the same
             // mesh's bytes, her top in a cool blue and her back hair's shell hidden (her strands cover it). From behind her left shoulder at
-            // midday, on her top and the back of her head, pinned as the other look-dev scenes are. Metal only.
+            // midday, on her top and the back of her head, pinned as the other look-dev scenes are.
             (
                 name: "lookdev-look-own",
                 ticks: 90,
@@ -2010,7 +2010,7 @@
             ),
             // Aster (M5 C8) close up where the warrior stands, by `--model`, at rest: her skin, jacket and
             // gear one slot since M5 L15, drawn from one atlas a map in one range, her face, hair and skirt
-            // their own. At Desktop-High, then at Mobile-Low's settings. Metal only.
+            // their own. At Desktop-High, then at Mobile-Low's settings.
             (
                 name: "lookdev-merged-desktop-high",
                 ticks: 90,
@@ -4548,7 +4548,7 @@
             // drawn as herself with her own mesh, graph and bare hands, and the HUD naming each slot's member,
             // the heroine resting in the first and Aster in the second, and the player's name hers. It pins
             // `--decals off` and `--distortion off` (M5 L6): the scorch the warrior's overhead left on the paving,
-            // and its bends, aren't its subject. Metal only.
+            // and its bends, aren't its subject.
             (
                 name: "game-hud-party-kinds-en",
                 size: "1280x720",
@@ -4562,7 +4562,7 @@
             // A party of three kinds against a wave of twelve (M5 C12), over the recorded `party-three-kinds`:
             // Wren on the field, the third kind, added with no Rust, mid-swing with the staff skinned in, among
             // the Ember Lancers, and the HUD naming each slot's member, the heroine and Aster resting. It pins
-            // `--decals off` and `--distortion off` as the two kinds' scene does. Metal only.
+            // `--decals off` and `--distortion off` as the two kinds' scene does.
             (
                 name: "game-hud-party-three-en",
                 size: "1280x720",
@@ -4645,7 +4645,7 @@
             // The district's people (M5 C11): the crowd the `ci` preset stands and walks in front of its 48 block
             // sides (144 people, the proving hub's cast, mounted beside it), at dusk, 100 m along the tour, where
             // its walk sees the most of them (38 in view of the tier's 60 standing). Each draws at the level of
-            // detail its error gives (M5 D5) and is posed through the animation levels (M5 C1). Metal only. Both pin
+            // detail its error gives (M5 D5) and is posed through the animation levels (M5 C1). Both pin
             // the district's probe grid and reflection probes off (M6 B4), as M5 drew it.
             (
                 name: "zone-district-street-crowd",
@@ -4860,7 +4860,7 @@
             // its blue hour, which it keeps at every hour, so there's no day and dusk of it to show. The pair
             // talking on the square's north side, one by each of the near posts, and the lap's walkers crossing
             // beyond them, each drawn as the zone's data and seed put them at the tick. Dry, as before wet
-            // surfaces (M5 L4), which `wet-hub-dusk` shows on this square. Metal only.
+            // surfaces (M5 L4), which `wet-hub-dusk` shows on this square.
             (
                 name: "zone-hub-people",
                 ticks: 600,
@@ -4890,7 +4890,7 @@
             // player's start, its props from a pace away to the far end, each drawn at the coarsest cooked
             // level whose error covers a pixel (2^0.5 on Desktop-Low and Mobile-Low), so near props draw
             // level 0 and far ones coarser in one frame, and each cascade its own. The phones at the tiers'
-            // own scale of 1280×592. Metal only.
+            // own scale of 1280×592.
             (
                 name: "lod-desktop-high",
                 ticks: 90,
@@ -4929,7 +4929,6 @@
             // and the far ones coarser in one frame, skinned only as far as that level, its lines at its
             // level. The player's character stays whole. The phones at the tiers' own scale, through their edge
             // upscaler; their cook leaves the hub's people one level, so nothing there draws coarser.
-            // Metal only.
             (
                 name: "lod-crowd-desktop-high",
                 ticks: 600,
@@ -4964,7 +4963,7 @@
             ),
             // The proving hub's people under its own weather, with nothing pinned: every one of the crowd
             // grounded by its shadow capsule and its capsule AO on the wet square, which the capsules by
-            // cluster (M5 L18) give the whole crowd at the tier's cap rather than its nearest 16. Metal only.
+            // cluster (M5 L18) give the whole crowd at the tier's cap rather than its nearest 16.
             (
                 name: "crowd-hub-grounded",
                 ticks: 600,
@@ -5109,7 +5108,6 @@
             // hips on the graph's and its spine, head and arms reeling back from the blow as the drives pull
             // them back toward the knockdown's pose; the image is mid-return, 14 ticks after the blow. Drawn as
             // `lookdev-ragdoll-fall` is, 4 ticks apart, since a ragdoll steps only on frames the stage evaluates.
-            // Metal only.
             (
                 name: "lookdev-ragdoll-powered",
                 ticks: 34,
@@ -5145,7 +5143,7 @@
             // Rain and snow (M6 W6), under the tool's weather: the proving ground's shelter by day, the character
             // in the yard 2.7 m before its open front, facing in, the camera behind her. Streaks fall about her
             // and before the shelter, splash on the paving, and none falls under the roof, which its cell's
-            // shelter tile stops them at. After the resolve (Desktop-High's TAA). Metal only. These four keep the
+            // shelter tile stops them at. After the resolve (Desktop-High's TAA). These four keep the
             // character dry (`--wet-characters off`, M6 W9), as W6 drew them. These four, `wet-shelter-rain`,
             // `rain-character-wet` and `snow-character-dusted` pin W6's draw (`--precipitation-kinds rain-snow`,
             // M6 Y5): no hail or dust code, far sheet or curl.
@@ -5168,7 +5166,7 @@
                 ci_seconds: (lavapipe: 6.0, warp: 23.4),
             ),
             // The rain in the main pass, against its depth (Mobile-High's MSAA, no TAA): the same place and look,
-            // a phone's 3,000 drops. Metal only.
+            // a phone's 3,000 drops.
             (
                 name: "rain-shelter-mobile-high",
                 ticks: 90,
@@ -5180,7 +5178,7 @@
             // The rain about a moving camera: the district's street at dusk, 8 m down it on the tour, as
             // `zone-district-street-dusk` stands, the camera walking. Each drop is born of its slot and its fall's
             // count on the world's clock and wrapped about the eye, so the same frames draw the same drops: two
-            // captures are the same bytes. Pins the district's probes off, as that scene does. Metal only.
+            // captures are the same bytes. Pins the district's probes off, as that scene does.
             (
                 name: "zone-district-rain-walk",
                 size: "480x270",
@@ -5197,7 +5195,7 @@
             // blue-white over the storm's and the characters' key lit, and the bolt's upper reach forking over the
             // hills behind the yard, which hide its foot. The frames step a tick apart so the clock passes the
             // strike. It pins the storm's rain off (`--precipitation off`, M6 W6), as W8b drew it. Since M6 Y4 the
-            // storm's deck closes over the yard, lit from within over the strike (re-baselined with it). Metal only.
+            // storm's deck closes over the yard, lit from within over the strike (re-baselined with it).
             (
                 name: "weather-lightning",
                 ticks: 90,
@@ -5366,7 +5364,6 @@
             // draws any. The pond at noon on Desktop-High from its south shore: the bed's band over the shelf, the
             // middle and deep bands as the basin steps down, foam along the shore, the ripples, the sun's sparkles
             // and the probe the cook placed over it, with the scene prepass's depth thinning the water at the bank.
-            // Metal only.
             (
                 name: "water-lake-day",
                 ticks: 90,
@@ -5384,7 +5381,7 @@
                 ci_seconds: (lavapipe: 9.2, warp: 30.3),
             ),
             // The pond at noon on Mobile-High: the bed's cooked depth alone, the probe without its box, no sparkles
-            // and no bed band. Metal only.
+            // and no bed band.
             (
                 name: "water-lake-mobile-high",
                 ticks: 90,
@@ -5392,7 +5389,7 @@
                        "--ao", "off", "--capture-frames", "32"],
                 ci_seconds: (lavapipe: 7.9, warp: 22.4),
             ),
-            // The pond at noon on Mobile-Low: one ripple layer and the sky alone. Metal only.
+            // The pond at noon on Mobile-Low: one ripple layer and the sky alone.
             (
                 name: "water-lake-mobile-low",
                 ticks: 90,
@@ -5423,7 +5420,7 @@
             // The pond's waves (M6 H1a), its swell and the three waves across it moving the surface and bending the
             // light, with its two detail normals' chop: on Desktop-High at a light sea's share (0.2, the snow preset's
             // sea) and at a storm's, then the same on Mobile-Low (one ripple layer and the sky). The water garden has
-            // no weather plan, so `--sea` alone sets it. Metal only.
+            // no weather plan, so `--sea` alone sets it.
             (
                 name: "water-waves-calm",
                 ticks: 90,
@@ -5456,7 +5453,7 @@
             // the content) walked from the valley's rim down into its mist, at 17:00 before the plan's rain: the
             // wide low layer filling the bowl and the pockets along its floor, the tier's nearest eight of its ten
             // drawn inside the fog ray. Every other scene that opens the nature zone pins them off
-            // (`--no-fog-volumes`). Metal only.
+            // (`--no-fog-volumes`).
             (
                 name: "fog-volume-valley",
                 ticks: 240,
@@ -5491,7 +5488,7 @@
             // Rain on surfaces (M6 W7): `rain-shelter` soaked through (wetness and puddles full) in the tool's rain.
             // The yard's paving darkens and floods, the rain ringing its puddles and streaking the shelter's
             // walls, and the floor under the roof stays dry, its shelter tile keeping the water off. Its character
-            // stays dry (`--wet-characters off`, M6 W9), as W7 drew it. Metal only.
+            // stays dry (`--wet-characters off`, M6 W9), as W7 drew it.
             (
                 name: "wet-shelter-rain",
                 ticks: 90,
@@ -5503,7 +5500,7 @@
             // Wet characters (M6 W9): `rain-shelter`'s frame with the weather on the character, who stands in the
             // open rain and was listed in it, so she draws soaked to the rain's density from her first frame: her
             // clothes and hair darker and richer on both sides of the split, its edge and the ramp where they
-            // were, a wet film lifting her rim, her hair's band and a small sheen of the sun. Metal only.
+            // were, a wet film lifting her rim, her hair's band and a small sheen of the sun.
             (
                 name: "rain-character-wet",
                 ticks: 90,
@@ -5514,8 +5511,8 @@
             ),
             // `snow-shelter`'s frame with the weather on the character: snow's white settled over what faces the
             // sky (her shoulders, her hair's crown), lit by the same split. Its snow is `Cold`, and it keeps her
-            // breath and frost off (`--cold-characters off`, M6 Y7), as W9 drew it; so does `snow-shelter`. Metal only. No cover on the surfaces
-            // (`--cover off`, M6 V5), as W9 drew it.
+            // breath and frost off (`--cold-characters off`, M6 Y7), as W9 drew it; so does `snow-shelter`. No cover
+            // on the surfaces (`--cover off`, M6 V5), as W9 drew it.
             (
                 name: "snow-character-dusted",
                 ticks: 90,
@@ -5572,7 +5569,7 @@
             // held breeze. The cascades draw each crown's proxy in its cards' place, so the courtyard shows
             // soft painted blobs where `forest-field-day`'s shadows are every card's alpha test, and past
             // the first cascade the casters drop leaf flutter. Its pair with `--tree-proxies off` (`dev`
-            // builds) is where G3's FLIP bound at 30 m is read. Metal only.
+            // builds) is where G3's FLIP bound at 30 m is read.
             (
                 name: "forest-proxy-shadows",
                 ticks: 90,
@@ -5604,7 +5601,7 @@
             // activates them, every tree, bush, fern, flower and clump of grass one of the field's instances, stood
             // on W13a's terrain. Walked into along the `forest` rail at mid-morning on Desktop-High, the corridor
             // kept clear. The probe grid and reflection probes are pinned off, as the terrain's scenes have them, and
-            // the far trees at their coarsest level (`--tree-impostors off`, M6 W16), as before impostors. Metal only.
+            // the far trees at their coarsest level (`--tree-impostors off`, M6 W16), as before impostors.
             (
                 name: "forest-day",
                 ticks: 1200,
@@ -5615,9 +5612,9 @@
                 ci_seconds: (lavapipe: 43.0, warp: 89.7),
             ),
             // The forest from its overlook off the block's east edge, 30 m up, looking west over the canopy at
-            // dusk in the plan's rain, on Desktop-High: the field's far chunks at their coarser levels and, past
-            // 160 m, its trees as impostors (M6 W16), the cap's count of draws a view. Metal only. The plan's rain
-            // pins W6's draw (`--precipitation-kinds rain-snow`, M6 Y5): no far sheet or curl.
+            // dusk in the plan's rain, on Desktop-High: the field's far chunks at their coarser levels and, past 160
+            // m, its trees as impostors (M6 W16), the cap's count of draws a view. The plan's rain pins W6's draw
+            // (`--precipitation-kinds rain-snow`, M6 Y5): no far sheet or curl.
             (
                 name: "forest-overlook-dusk",
                 ticks: 300,
@@ -5627,7 +5624,7 @@
                 ci_seconds: (lavapipe: 52.0, warp: 93.9),
             ),
             // The forest walked into on Mobile-Low: the field's four pipelines, grass placed four chunks a frame,
-            // the tier's 40 draws a view. Metal only.
+            // the tier's 40 draws a view.
             (
                 name: "forest-mobile-low",
                 ticks: 1200,

@@ -240,6 +240,11 @@ impl EffectPlayer {
         self.shown.library.has_banded_meshes()
     }
 
+    /// Whether its library has a strip in banded light (M6 N6b), declared as [`Self::has_banded`] is.
+    pub(crate) fn has_banded_strips(&self) -> bool {
+        self.shown.library.has_banded_strips()
+    }
+
     fn write(&mut self) {
         self.world.write_frame(&mut self.frame, 1.0);
     }

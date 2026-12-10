@@ -713,12 +713,21 @@ impl LookDevSteps<ShownFight> for Flags<'_> {
                 if options.effect_terms {
                     sapphire_stage::vfx::lay_placeholder_terms(&mut effects);
                 }
+                // And banded light on its strips (M6 N6b).
+                if options.strip_bands {
+                    sapphire_stage::vfx::lay_banded_strips(&mut effects);
+                }
                 let top = sapphire_stage::vfx::atlas_top(quality.active().id);
                 let loaded = content.load_effect_atlas(&effects, top, renderer, gpu)?;
                 fight.play_cues_with(scene, budget, Some(effects)).map_err(AppInitError::msg)?;
                 if let Some(loaded) = loaded {
                     fight.set_effect_sheets(&loaded.sheets);
                 }
+            } else if options.strip_bands {
+                // The shipped library with its strips in banded light (M6 N6b), for `--vfx-ribbons on` to lay.
+                let mut effects = sapphire_vfx::EffectLibrary::default_effects();
+                sapphire_stage::vfx::lay_banded_strips(&mut effects);
+                fight.play_cues_with(scene, budget, Some(effects)).map_err(AppInitError::msg)?;
             } else {
                 fight.play_cues(scene, budget).map_err(AppInitError::msg)?;
             }

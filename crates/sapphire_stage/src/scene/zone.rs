@@ -940,10 +940,11 @@ fn placed_and_ambient(presentation: &ArchivedZonePresentation) -> impl Iterator<
 /// nothing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct EffectPipelines {
-    /// The sprites' banded variant, if a placed effect has an emitter of quads in banded light (M6 N5), and the
-    /// meshes' if it has one of mesh particles (M6 N7).
+    /// The sprites' banded variant, if a placed effect has an emitter of quads in banded light (M6 N5), the meshes'
+    /// if it has one of mesh particles (M6 N7), and its ribbon path if it has one of strips (M6 N6b).
     bands: bool,
     mesh_bands: bool,
+    strip_bands: bool,
     effects: bool,
     meshes: bool,
     decals: bool,
@@ -968,9 +969,13 @@ impl EffectPipelines {
         let banded = |emitter: &sapphire_vfx::EmitterDesc| emitter.light == sapphire_vfx::Light::Banded;
         named.fold(Self::default(), |all, effect| Self {
             bands: all.bands
-                || effect.emitters.iter().any(|emitter| banded(emitter) && !emitter.render.is_mesh()),
+                || effect.emitters.iter().any(|emitter| {
+                    banded(emitter) && !emitter.render.is_mesh() && !emitter.render.is_strip()
+                }),
             mesh_bands: all.mesh_bands
                 || effect.emitters.iter().any(|emitter| banded(emitter) && emitter.render.is_mesh()),
+            strip_bands: all.strip_bands
+                || effect.emitters.iter().any(|emitter| banded(emitter) && emitter.render.is_strip()),
             effects: true,
             meshes: all.meshes
                 || effect.meshes.iter().any(sapphire_vfx::MeshLayerDesc::has_color)
@@ -986,6 +991,7 @@ impl EffectPipelines {
     pub(crate) fn declare(self, inventory: &mut PipelineInventory) {
         inventory.effect_bands |= self.bands;
         inventory.effect_mesh_bands |= self.mesh_bands;
+        inventory.effect_strip_bands |= self.strip_bands;
         inventory.effects |= self.effects;
         inventory.effect_meshes |= self.meshes;
         inventory.decals |= self.decals;
@@ -2161,19 +2167,23 @@ mod tests {
     use super::*;
 
     /// A zone placing an effect in banded light declares the sprites' banded variant (M6 N5), so its first puff
-    /// builds nothing on its frame; the shipped effects, none banded, don't.
+    /// builds nothing on its frame, and one placing a banded strip the variant's ribbon path alone (M6 N6b); the
+    /// shipped effects, none banded, declare neither.
     #[test]
     fn placed_banded_effects_declare_the_banded_variant() {
-        let declared = |library: &sapphire_vfx::EffectLibrary| {
+        let declared = |library: &sapphire_vfx::EffectLibrary, effect: &str| {
             let mut inventory = PipelineInventory::default();
-            EffectPipelines::of(["dust_puff"], library).declare(&mut inventory);
-            (inventory.effects, inventory.effect_bands)
+            EffectPipelines::of([effect], library).declare(&mut inventory);
+            (inventory.effects, inventory.effect_bands, inventory.effect_strip_bands)
         };
         let shipped = sapphire_vfx::EffectLibrary::default_effects();
         let mut banded = shipped.clone();
         assert!(crate::vfx::lay_banded_dust(&mut banded));
-        assert_eq!(declared(&banded), (true, true));
-        assert_eq!(declared(&shipped), (true, false));
+        assert!(crate::vfx::lay_banded_strips(&mut banded) > 0);
+        assert_eq!(declared(&banded, "dust_puff"), (true, true, false));
+        assert_eq!(declared(&banded, "arc_beam"), (true, false, true));
+        assert_eq!(declared(&shipped, "dust_puff"), (true, false, false));
+        assert_eq!(declared(&shipped, "arc_beam"), (true, false, false));
     }
 
     /// The zone stage's walk goes the rail's length at its speed, faces along each leg, carries over a corner

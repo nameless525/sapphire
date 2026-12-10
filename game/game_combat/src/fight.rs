@@ -2515,6 +2515,7 @@ impl SceneShow for FightShow {
             inventory.effect_sheets |= playable.has_sheets();
             inventory.effect_bands |= playable.has_banded();
             inventory.effect_mesh_bands |= playable.has_banded_meshes();
+            inventory.effect_strip_bands |= playable.has_banded_strips();
             inventory.stateless_effects |= playable.has_stateless();
             inventory.decals |= !self.decals_off && playable.has_decals();
             inventory.distortion |= !self.distortion_off && playable.has_distortion();

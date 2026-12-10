@@ -114,13 +114,14 @@ pub(super) struct LibraryShow {
     pub set: PresetSet,
     pub effects: [EffectId; 8],
     /// Whether its presets play effect meshes or mesh particles, decals, bends and stateless particles, and banded
-    /// sprites and meshes.
+    /// sprites, meshes and strips (M6 N6b).
     pub meshes: bool,
     pub decals: bool,
     pub distortion: bool,
     pub stateless: bool,
     pub banded: bool,
     pub banded_meshes: bool,
+    pub banded_strips: bool,
 }
 
 impl LibraryShow {
@@ -137,6 +138,7 @@ impl LibraryShow {
             stateless: set_alone.has_stateless(),
             banded: set_alone.has_banded(),
             banded_meshes: set_alone.has_banded_meshes(),
+            banded_strips: set_alone.has_banded_strips(),
         }
     }
 

@@ -481,6 +481,9 @@ impl App for SandboxApp {
                 if options.effect_terms {
                     sapphire_stage::vfx::lay_placeholder_terms(&mut effects);
                 }
+                if options.strip_bands {
+                    sapphire_stage::vfx::lay_banded_strips(&mut effects);
+                }
                 let top = sapphire_stage::vfx::atlas_top(quality.active().id);
                 let loaded = content.load_effect_atlas(&effects, top, &mut renderer.renderer, &device.gpu)?;
                 show.fight
@@ -490,6 +493,14 @@ impl App for SandboxApp {
                 if let Some(loaded) = loaded {
                     show.fight.show.set_effect_sheets(&loaded.sheets);
                 }
+            } else if options.strip_bands {
+                // The shipped library with its strips in banded light (M6 N6b), as offscreen.rs lays it.
+                let mut effects = sapphire_vfx::EffectLibrary::default_effects();
+                sapphire_stage::vfx::lay_banded_strips(&mut effects);
+                show.fight
+                    .show
+                    .play_cues_with(&mut scene, budget, Some(effects))
+                    .map_err(AppInitError::msg)?;
             } else {
                 show.fight.show.play_cues(&mut scene, budget).map_err(AppInitError::msg)?;
             }

@@ -3761,6 +3761,8 @@ impl Scene {
                 || self.effect.as_ref().is_some_and(EffectPlayer::has_banded),
             effect_mesh_bands: self.vfx.as_deref().is_some_and(VfxPlayer::has_banded_meshes)
                 || self.effect.as_ref().is_some_and(EffectPlayer::has_banded_meshes),
+            effect_strip_bands: self.vfx.as_deref().is_some_and(VfxPlayer::has_banded_strips)
+                || self.effect.as_ref().is_some_and(EffectPlayer::has_banded_strips),
             stateless_effects: self.vfx.as_deref().is_some_and(VfxPlayer::has_stateless)
                 || effect.3
                 || self.stateless_motes,
@@ -4845,6 +4847,38 @@ mod tests {
         scene.wakes.water_drawn = true;
         assert_eq!(scene.declared_pipelines(&()), declared, "nothing more declared");
         assert_ne!(declared, dry_pool);
+    }
+
+    /// An effect's preview (the editor's pane, M6 T14) declares the banded variant's ribbon path when its library holds
+    /// banded strips (M6 N6b), whichever of its effects it shows, so the editor warms it before a banded strip's
+    /// first frame; the shipped library, none banded, declares none of it. Without the presets (M6 N11), whose own
+    /// banded quads would declare the bands' sprites, so a banded strip is seen to declare no banded quad.
+    #[test]
+    fn an_effect_preview_of_banded_strips_declares_their_ribbon_path() {
+        use crate::vfx::{EffectAt, EffectPlace};
+        let all = sapphire_vfx::EffectLibrary::default_effects();
+        let older = all.effects().iter().filter(|effect| {
+            !sapphire_vfx::presets::PRESETS.iter().any(|(preset, _)| *preset == effect.name)
+        });
+        let shipped =
+            sapphire_vfx::EffectLibrary::new(older.cloned().collect()).expect("the older effects alone");
+        let mut banded = shipped.clone();
+        assert!(crate::vfx::lay_banded_strips(&mut banded) > 0);
+        let declared = |library: &sapphire_vfx::EffectLibrary, effect: &str| {
+            let mut scene = scene();
+            let at = EffectAt {
+                library: Arc::new(library.clone()),
+                effect: effect.to_owned(),
+                place: EffectPlace::Hit,
+                ticks: 10,
+            };
+            scene.show_effect(Some(at), VfxBudget::DESKTOP_HIGH).expect("a shipped effect");
+            let inventory = scene.declared_pipelines(&());
+            (inventory.effects, inventory.effect_bands, inventory.effect_strip_bands)
+        };
+        assert_eq!(declared(&banded, "arc_beam"), (true, false, true));
+        assert_eq!(declared(&banded, "hit_spark"), (true, false, true), "the library's, whichever it shows");
+        assert_eq!(declared(&shipped, "arc_beam"), (true, false, false));
     }
 
     /// The storm sky's declaration (M6 Y4): the sky's storm variants are declared while the weather may show a

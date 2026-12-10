@@ -237,6 +237,8 @@ pub(crate) struct Counted {
     /// `VfxStats::stepped_sprites` and `VfxRenderStats::banded_sprites`).
     pub stepped_sprites: u32,
     pub banded_sprites: u32,
+    /// The strips drawn in banded light (M6 N6b, `VfxRenderStats::banded_strips`).
+    pub banded_strips: u32,
     pub effect_atlas_bytes: u64,
     pub effect_atlas_layers: u32,
     /// A zone's terrain (M6 W13a, `RenderStats::terrain`): the main view's patches by level, the shadow cascades'
@@ -762,6 +764,7 @@ impl Counted {
             textured_sprites: render.vfx.textured_sprites,
             stepped_sprites: render.vfx.simulation.stepped_sprites,
             banded_sprites: render.vfx.banded_sprites,
+            banded_strips: render.vfx.banded_strips,
             effect_atlas_bytes: render.vfx.atlas_bytes,
             effect_atlas_layers: render.vfx.atlas_layers,
             water_draws: render.water.draws,
@@ -1003,7 +1006,7 @@ const GROUPS: [&str; 24] = [
 /// M6 H3b, its ice M6 V6, rain on it M6 H6), the foliage field's (M6 G2a) with the zone's cells on their way to it
 /// (M6 G2b), its trees' casters (M6 G3) and its grass ring (M6 W15a), a zone's terrain's (M6 W13a), the fog's volumes
 /// (M6 V2), eye adaptation's (M6 V4) and the footprints (M6 V7).
-pub(crate) static COUNT_ROWS: [CountRow; 368] = [
+pub(crate) static COUNT_ROWS: [CountRow; 369] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -1232,6 +1235,8 @@ pub(crate) static COUNT_ROWS: [CountRow; 368] = [
     // `--effect-terms on` lays over the sheets' map.
     row(EFFECTS, "stepped sprites", |c| u64::from(c.stepped_sprites)),
     row(EFFECTS, "banded sprites", |c| u64::from(c.banded_sprites)),
+    // And the strips lit in bands (M6 N6b), which `--strip-bands on` lays over `--vfx-ribbons`' strips.
+    row(EFFECTS, "banded strips drawn", |c| u64::from(c.banded_strips)),
     // The stateless particles (M6 N8b): instances written, culled with their effect, drawn and left out by the
     // tier's particles; the slots the one draw covers and those the cap left out (N8's kill line reads them beside
     // the effects' pass); the draws, one a frame with any; and the bytes they upload.

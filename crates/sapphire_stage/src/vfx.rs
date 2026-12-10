@@ -36,6 +36,10 @@
 //! its shards tumbling in banded light, closed solids each face of which takes its band, and `petal_burst` rising on
 //! the other side, its petals in banded light too ([`lay_banded_petals`]: the shipped petals are unlit).
 //!
+//! The `strip-banded` show plays strips in banded light beside emissive ones (M6 N6b, the `terms` module): on the
+//! camera's left a sword's streak swinging round a circle and `arc_beam` striking, emissive; on its right their banded
+//! twins, the same.
+//!
 //! The `light` show plays the shipped lit effect (M6 N13): `fireball_glow` flaring beside the character every
 //! [`FIREBALL_TICKS`], its light on the character, the paving and the walls round it. The `sprite-bend` show plays
 //! the shipped particles' bend: `heat_haze` rising beside the character, shimmering the walls behind it, unless
@@ -72,7 +76,7 @@ use library::{LibraryShow, without_presets};
 pub(crate) use preview::EffectPlayer;
 pub use preview::{EffectAt, EffectPlace, MAX_TICKS, TICK_SECONDS};
 pub use sheets::{LoadedAtlas, PLACEHOLDER_SHEETS, atlas_top, lay_placeholder_sheets};
-pub use terms::{lay_banded_dust, lay_banded_petals, lay_placeholder_terms};
+pub use terms::{lay_banded_dust, lay_banded_petals, lay_banded_strips, lay_placeholder_terms};
 
 /// Whose clock the attacker's effects run on, and the victim's.
 const ATTACKER: OwnerId = OwnerId(1);
@@ -156,10 +160,13 @@ pub enum VfxShow {
     /// Its world set, on the world's row: a campfire, a torch, a chimney's smoke, a bank of mist, a splash, petals,
     /// breath at the character's mouth and a dust devil, in a breeze.
     LibraryWorld,
+    /// Strips in banded light beside emissive ones (M6 N6b): a sword's streak swinging round a circle and the shipped
+    /// `arc_beam` on the camera's left, and their banded twins on its right.
+    StripBanded,
 }
 
 impl VfxShow {
-    pub const ALL: [Self; 28] = [
+    pub const ALL: [Self; 29] = [
         Self::Arc,
         Self::Hit,
         Self::Dust,
@@ -188,6 +195,7 @@ impl VfxShow {
         Self::LibraryCombat,
         Self::LibraryMagic,
         Self::LibraryWorld,
+        Self::StripBanded,
     ];
 
     pub fn name(self) -> &'static str {
@@ -220,6 +228,7 @@ impl VfxShow {
             Self::LibraryCombat => "library-combat",
             Self::LibraryMagic => "library-magic",
             Self::LibraryWorld => "library-world",
+            Self::StripBanded => "strip-banded",
         }
     }
 
@@ -304,6 +313,20 @@ const ARC_TICKS: u32 = 36;
 const ICE_SPOT: Vec3 = Vec3::new(-0.85, 1.0, -1.3);
 const PETAL_SPOT: Vec3 = Vec3::new(0.8, 0.2, -0.9);
 const MESH_PARTICLE_TICKS: u32 = 120;
+
+/// Where the `strip-banded` show's streaks swing (M6 N6b): round circles of [`STREAK_REACH`] facing the camera, the
+/// emissive one's on its left of the character and the banded one's mirrored on its right, a turn every
+/// [`STREAK_TICKS`]; and where its arcs run, from the paving behind each up to a point beside the character's head.
+const STREAK_SPOT: Vec3 = Vec3::new(-1.05, 0.75, -0.8);
+const STREAK_REACH: f32 = 0.5;
+const STREAK_TICKS: u32 = 45;
+const STRIP_ARC_FROM: Vec3 = Vec3::new(-1.9, 0.05, -2.6);
+const STRIP_ARC_TO: Vec3 = Vec3::new(-0.6, 2.1, -1.6);
+
+/// `point` on the camera's other side: the `strip-banded` show's banded twins stand mirrored across the character.
+fn mirrored(point: Vec3) -> Vec3 {
+    Vec3::new(-point.x, point.y, point.z)
+}
 
 /// Where the `light` show's fireball flares (M6 N13): a metre and a half from the character on the camera's right,
 /// at its waist, as far behind it as beside it, so its light falls on the character's side and the paving without
@@ -403,6 +426,10 @@ pub(crate) struct VfxPlayer {
     strips: Option<[EffectId; 2]>,
     /// The ice and the petals, for the `mesh-particles` show (M6 N7).
     mesh_particles: Option<[EffectId; 2]>,
+    /// The streak and the arc, then their banded twins, for the `strip-banded` show (M6 N6b), and its two streaks
+    /// playing.
+    banded_strips: Option<[EffectId; 4]>,
+    streaks: [Option<EffectHandle>; 2],
     /// The lit fireball, for the `light` show (M6 N13).
     fireball: Option<EffectId>,
     /// The heat haze, for the `sprite-bend` show (M6 N13).
@@ -450,6 +477,7 @@ impl VfxPlayer {
         if show == VfxShow::MeshParticles {
             lay_banded_petals(&mut library);
         }
+        let banded_strips = if show == VfxShow::StripBanded { terms::strip_show(&mut library) } else { None };
         let effect = |name: &str| library.find(name).expect("a shipped effect");
         let (spark, sword, dust) = (effect("hit_spark"), effect("sword_trail"), effect("dust_puff"));
         let mesh = match show {
@@ -478,6 +506,7 @@ impl VfxPlayer {
             | VfxShow::LibraryCombat
             | VfxShow::LibraryMagic
             | VfxShow::LibraryWorld
+            | VfxShow::StripBanded
             // Played as the duel, with its sheets laid, and as the dust, banded.
             | VfxShow::Sheets
             | VfxShow::BandedDust => None,
@@ -522,6 +551,8 @@ impl VfxPlayer {
             motes,
             strips,
             mesh_particles,
+            banded_strips,
+            streaks: [None; 2],
             fireball,
             haze,
             library: library_show,
@@ -590,6 +621,14 @@ impl VfxPlayer {
         match &self.library {
             Some(show) => show.banded,
             None => self.world.library().has_banded(),
+        }
+    }
+
+    /// Whether its strips may take banded light: what the scene declares (M6 N6b).
+    pub(crate) fn has_banded_strips(&self) -> bool {
+        match &self.library {
+            Some(show) => show.banded_strips,
+            None => self.world.library().has_banded_strips(),
         }
     }
 
@@ -714,6 +753,10 @@ impl VfxPlayer {
                 if let Some(fireball) = self.fireball {
                     self.world.spawn(fireball, OwnerId::WORLD, Placement::at(FIREBALL_SPOT));
                 }
+                None
+            }
+            VfxShow::StripBanded if world_step > 0.0 => {
+                self.swing_the_strips();
                 None
             }
             VfxShow::SpriteBend if world_step > 0.0 && self.world_ticks == 0 => {
@@ -865,6 +908,31 @@ impl VfxPlayer {
         }
     }
 
+    /// The `strip-banded` show's tick (M6 N6b): each streak's place this far round its circle, the banded one's
+    /// mirrored, so it turns the other way, both started at the first tick; and every [`ARC_TICKS`] each arc again.
+    fn swing_the_strips(&mut self) {
+        let Some([streak, arc, banded_streak, banded_arc]) = self.banded_strips else { return };
+        let turn = self.world_ticks as f32 / STREAK_TICKS as f32 * std::f32::consts::TAU;
+        let at = STREAK_SPOT
+            + STREAK_REACH * Vec3::new(sapphire_math::det::cos(turn), sapphire_math::det::sin(turn), 0.0);
+        for (slot, (effect, at)) in self.streaks.iter_mut().zip([(streak, at), (banded_streak, mirrored(at))])
+        {
+            match *slot {
+                Some(handle) => self.world.set_placement(handle, Placement::at(at)),
+                None => *slot = self.world.spawn(effect, OwnerId::WORLD, Placement::at(at)),
+            }
+        }
+        if self.world_ticks.is_multiple_of(ARC_TICKS) {
+            let (from, to) = (STRIP_ARC_FROM, STRIP_ARC_TO);
+            self.world.spawn(arc, OwnerId::WORLD, Placement::at(from).with_target(to));
+            self.world.spawn(
+                banded_arc,
+                OwnerId::WORLD,
+                Placement::at(mirrored(from)).with_target(mirrored(to)),
+            );
+        }
+    }
+
     /// A heavy's landing at `at` on flat ground, turned `turn` radians: its scorch, shockwave and haze.
     fn land(&mut self, at: Vec3, turn: f32) -> Option<EffectHandle> {
         let landing = self.landing?;
@@ -944,7 +1012,8 @@ impl VfxPlayer {
             | VfxShow::SpriteBend
             | VfxShow::LibraryCombat
             | VfxShow::LibraryMagic
-            | VfxShow::LibraryWorld => {}
+            | VfxShow::LibraryWorld
+            | VfxShow::StripBanded => {}
         }
     }
 
@@ -1304,6 +1373,32 @@ mod tests {
         }
     }
 
+    /// The banded strips' show draws its streaks and arcs whole on every tier (M6 N6b), at the tick the
+    /// `vfx-strip-banded` goldens capture: on the camera's left emissive, on its right their banded twins, the same
+    /// shapes mirrored; it declares the banded variant's ribbon path and nothing else of the bands.
+    #[test]
+    fn the_strip_banded_show_draws_its_strips_beside_their_banded_twins() {
+        for budget in
+            [VfxBudget::DESKTOP_HIGH, VfxBudget::DESKTOP_LOW, VfxBudget::MOBILE_HIGH, VfxBudget::MOBILE_LOW]
+        {
+            let (player, frame) = frame_after(VfxShow::StripBanded, budget, 90);
+            assert!(player.has_banded_strips() && !player.has_banded(), "{budget:?}");
+            let stats = frame.stats;
+            assert_eq!((stats.dropped_particles, stats.dropped_ribbon_points), (0, 0), "{budget:?}");
+            let strips: Vec<_> = frame.ribbon_points.split_inclusive(|point| point.ends).collect();
+            assert!(strips.len() >= 4, "{budget:?}: two streaks and an arc each, {}", strips.len());
+            for strip in &strips {
+                let banded = strip[0].banded;
+                assert!(strip.iter().all(|point| point.banded == banded), "{budget:?}");
+                // The emissive ones on the camera's left, the banded on its right.
+                assert!(strip.iter().all(|point| (point.base.x > 0.0) == banded), "{budget:?}: {strip:?}");
+            }
+            let count = |banded: bool| strips.iter().filter(|strip| strip[0].banded == banded).count();
+            assert_eq!(count(true), count(false), "{budget:?}");
+            assert!(frame.sprites.is_empty(), "{budget:?}");
+        }
+    }
+
     /// The light show's fireball casts its light by the flame on the tiers whose cap holds one, at the tick the
     /// `vfx-light` goldens capture, and none on Mobile-Low, whose cap is 0, though its flame draws (M6 N13).
     #[test]
@@ -1392,6 +1487,8 @@ mod tests {
             assert!(player.has_banded() && player.has_meshes(), "{show:?}");
             // Magic's shapes are effect meshes, none a particle's.
             assert_eq!(player.has_banded_meshes(), !magic, "{show:?}");
+            // No preset strip is banded (N15 chooses which, M6 N6b).
+            assert!(!player.has_banded_strips(), "{show:?}");
             assert_eq!((player.has_decals(), player.has_distortion()), (magic, magic), "{show:?}");
             assert_eq!(player.has_stateless(), show != VfxShow::LibraryCombat, "{show:?}");
         }

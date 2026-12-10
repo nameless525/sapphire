@@ -10,8 +10,12 @@
 //!   for the `banded-dust` show and the `vfx-banded-dust` golden.
 //! - **Banded petals** ([`lay_banded_petals`], M6 N7): the shipped petals, mesh particles, in banded light, for the
 //!   `mesh-particles` show and the `vfx-mesh-particles` goldens.
+//! - **Banded strips** ([`lay_banded_strips`], M6 N6b): every ribbon and beam in banded light, its colour made an
+//!   albedo, the `banded-strips` probe's arm (a development build's `--strip-bands on`); and the `strip-banded`
+//!   show's effects ([`strip_show`]), a sword's streak and the shipped arc, each beside its banded twin, for the
+//!   `vfx-strip-banded` golden.
 
-use sapphire_vfx::{EffectLibrary, Light, Stepping};
+use sapphire_vfx::{Effect, EffectId, EffectLibrary, EmitterDesc, Light, Stepping};
 
 use super::PLACEHOLDER_SHEETS;
 
@@ -80,14 +84,95 @@ pub fn lay_banded_dust(library: &mut EffectLibrary) -> bool {
     }
 }
 
+/// How much of a banded strip is light over what's behind it (`EmitterDesc::additive`), at most: lit, a strip is a
+/// surface, so it mostly covers what's behind, and its bands read over a bright wall.
+const BANDED_STRIP_ADDITIVE: f32 = 0.25;
+
+/// Bands `emitter` if it's a strip, saying whether it did (M6 N6b): banded light, its colour an albedo (scaled so its
+/// brightest channel over its life is at most 1, its hue kept: a strip's emissive colour blooms past 1) and at most
+/// [`BANDED_STRIP_ADDITIVE`] light.
+fn band_strip(emitter: &mut EmitterDesc) -> bool {
+    if !emitter.render.is_strip() {
+        return false;
+    }
+    emitter.light = Light::Banded;
+    let brightest = emitter.color.0.iter().flat_map(|(_, color)| *color).fold(1.0, f32::max);
+    for (_, color) in &mut emitter.color.0 {
+        *color = color.map(|channel| channel / brightest);
+    }
+    emitter.additive = emitter.additive.min(BANDED_STRIP_ADDITIVE);
+    true
+}
+
+/// Lays banded light on every strip of `library` (M6 N6b), as [`band_strip`] does: how many it banded, 0 leaving it
+/// as it was. The `banded-strips` probe's arm, over the fight's library with `--vfx-ribbons on`'s strips.
+pub fn lay_banded_strips(library: &mut EffectLibrary) -> usize {
+    let mut effects = library.effects().to_vec();
+    let banded =
+        effects.iter_mut().flat_map(|effect| &mut effect.emitters).map(band_strip).filter(|&b| b).count();
+    match EffectLibrary::new(effects) {
+        Ok(laid) if banded > 0 => {
+            *library = laid;
+            banded
+        }
+        _ => 0,
+    }
+}
+
+/// The `strip-banded` show's sword streak (M6 N6b): a ribbon whose effect's place the show swings round a circle, its
+/// particles left where they're born, so it draws the path the blade's tip took over its last 0.3 s, narrowing to
+/// its tail, as a sword's trail does.
+const STREAK: &str = r#"(
+    type: "sapphire::vfx::EffectLibrary",
+    version: 5,
+    data: (
+        effects: [
+            (
+                name: "blade_streak",
+                emitters: [
+                    (
+                        name: "streak",
+                        spawn: Rate(per_second: 60.0, duration: 0.0),
+                        lifetime: (0.3, 0.3),
+                        size: [(0.0, 0.4)],
+                        color: [(0.0, (1.6, 2.2, 3.2)), (1.0, (0.9, 1.4, 3.0))],
+                        alpha: [(0.0, 1.0), (0.6, 0.9), (1.0, 0.0)],
+                        render: Ribbon(width: [(0.0, 1.0), (1.0, 0.15)], uv: Stretch),
+                    ),
+                ],
+            ),
+        ],
+    ),
+)"#;
+
+/// The effects the `strip-banded` show plays, appended to `library` (M6 N6b): the sword's streak ([`STREAK`]) and the
+/// shipped `arc_beam`, emissive, then each one's banded twin ([`band_strip`], named with `_banded`). Their IDs in that
+/// order, or `None` if `library` has no `arc_beam`.
+pub(crate) fn strip_show(library: &mut EffectLibrary) -> Option<[EffectId; 4]> {
+    let streak = EffectLibrary::from_ron(STREAK).ok()?.effects().first()?.clone();
+    let arc = library.effect(library.find("arc_beam")?)?.clone();
+    let twin = |effect: &Effect| {
+        let mut twin = effect.clone();
+        twin.name = format!("{}_banded", effect.name);
+        twin.emitters.iter_mut().for_each(|emitter| {
+            band_strip(emitter);
+        });
+        twin
+    };
+    let (banded_streak, banded_arc) = (twin(&streak), twin(&arc));
+    let mut effects = library.effects().to_vec();
+    effects.extend([streak, banded_streak, banded_arc]);
+    *library = EffectLibrary::new(effects).ok()?;
+    let id = |name: &str| library.find(name);
+    Some([id("blade_streak")?, id("arc_beam")?, id("blade_streak_banded")?, id("arc_beam_banded")?])
+}
+
 #[cfg(test)]
 mod tests {
-    use sapphire_vfx::EffectId;
-
     use super::*;
 
     /// The emitter `emitter` of `effect`, as `library` has it.
-    fn emitter<'a>(library: &'a EffectLibrary, effect: &str, emitter: &str) -> &'a sapphire_vfx::EmitterDesc {
+    fn emitter<'a>(library: &'a EffectLibrary, effect: &str, emitter: &str) -> &'a EmitterDesc {
         let id: EffectId = library.find(effect).expect("an effect");
         let effect = library.effect(id).expect("its effect");
         effect.emitters.iter().find(|e| e.name == emitter).expect("its emitter")
@@ -103,7 +188,10 @@ mod tests {
             !sapphire_vfx::presets::PRESETS.iter().any(|(preset, _)| *preset == effect.name)
         });
         let shipped = EffectLibrary::new(older.cloned().collect()).expect("the older effects alone");
-        assert!(!shipped.has_banded(), "the shipped effects the cue rows play take no banded light");
+        assert!(
+            !shipped.has_banded() && !shipped.has_banded_strips(),
+            "the shipped effects the cue rows play take no banded light"
+        );
         let stepped = |library: &EffectLibrary| {
             library
                 .effects()
@@ -149,5 +237,81 @@ mod tests {
             library.effects().iter().filter(|effect| effect.name != "dust_puff").cloned().collect::<Vec<_>>()
         };
         assert_eq!(others(&laid), others(&shipped));
+    }
+
+    /// M6 N6b: the probe's arm bands every strip of the shipped library alone (N6's `energy_ribbon` stream and
+    /// `arc_beam`'s arc and fork, and the presets' ribbons and beams, M6 N11), their colours albedos with their hues
+    /// (each key scaled by one factor, its brightest over 1 brought to 1), and moves nothing else; the show appends its
+    /// four effects, each banded twin as its emissive one but for its light, colour and share of light.
+    #[test]
+    fn banded_strips_band_the_strips_alone() {
+        let shipped = EffectLibrary::default_effects();
+        let strips: Vec<(&str, &str)> = (shipped.effects().iter())
+            .flat_map(|effect| {
+                let strips = effect.emitters.iter().filter(|emitter| emitter.render.is_strip());
+                strips.map(|emitter| (effect.name.as_str(), emitter.name.as_str()))
+            })
+            .collect();
+        for named in [("energy_ribbon", "stream"), ("arc_beam", "arc"), ("arc_beam", "fork")] {
+            assert!(strips.contains(&named), "{named:?}");
+        }
+        let mut laid = shipped.clone();
+        assert_eq!(lay_banded_strips(&mut laid), strips.len());
+        assert!(laid.has_banded_strips(), "the strips banded");
+        assert_eq!(
+            laid.has_banded(),
+            shipped.has_banded(),
+            "strips alone: the quads' banded light as shipped"
+        );
+        for &(effect, name) in &strips {
+            let (banded, plain) = (emitter(&laid, effect, name), emitter(&shipped, effect, name));
+            assert_eq!(banded.light, Light::Banded, "{effect}");
+            let brightest = |emitter: &EmitterDesc| {
+                emitter.color.0.iter().flat_map(|(_, color)| *color).fold(0.0, f32::max)
+            };
+            let scale = brightest(plain).max(1.0);
+            assert!(brightest(banded) <= 1.0 + 1e-6, "{effect}.{name}: {}", brightest(banded));
+            for ((at, banded), (was_at, plain)) in banded.color.0.iter().zip(&plain.color.0) {
+                assert_eq!(at, was_at, "{effect}.{name}");
+                for (banded, plain) in banded.iter().zip(plain) {
+                    assert!(
+                        (banded - plain / scale).abs() < 1e-6,
+                        "{effect}.{name}: {banded} against {plain}"
+                    );
+                }
+            }
+            assert_eq!(
+                EmitterDesc {
+                    light: plain.light,
+                    color: plain.color.clone(),
+                    additive: plain.additive,
+                    ..banded.clone()
+                },
+                *plain
+            );
+        }
+        // Without the presets' own banded quads (M6 N11), banding the strips bands no quad.
+        let older = shipped.effects().iter().filter(|effect| {
+            !sapphire_vfx::presets::PRESETS.iter().any(|(preset, _)| *preset == effect.name)
+        });
+        let mut older = EffectLibrary::new(older.cloned().collect()).expect("the older effects alone");
+        assert!(lay_banded_strips(&mut older) > 0);
+        assert!(older.has_banded_strips() && !older.has_banded(), "strips alone");
+        // Every other emitter as it was.
+        for (effect, before) in laid.effects().iter().zip(shipped.effects()) {
+            for (now, was) in effect.emitters.iter().zip(&before.emitters) {
+                if !was.render.is_strip() {
+                    assert_eq!(now, was, "{}.{}: quads stay as they were", before.name, was.name);
+                }
+            }
+        }
+        let mut shown = shipped.clone();
+        let [streak, arc, banded_streak, banded_arc] = strip_show(&mut shown).expect("the show's effects");
+        assert_eq!(&shown.effects()[..shipped.effects().len()], shipped.effects(), "appended");
+        for (plain, banded) in [(streak, banded_streak), (arc, banded_arc)] {
+            let (plain, banded) = (shown.effect(plain).unwrap(), shown.effect(banded).unwrap());
+            assert!(plain.emitters.iter().all(|e| e.light == Light::Emissive && e.render.is_strip()));
+            assert!(banded.emitters.iter().all(|e| e.light == Light::Banded && e.additive <= 0.25));
+        }
     }
 }

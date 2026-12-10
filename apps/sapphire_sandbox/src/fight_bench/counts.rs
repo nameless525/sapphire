@@ -1006,7 +1006,7 @@ const GROUPS: [&str; 24] = [
 /// M6 H3b, its ice M6 V6, rain on it M6 H6), the foliage field's (M6 G2a) with the zone's cells on their way to it
 /// (M6 G2b), its trees' casters (M6 G3) and its grass ring (M6 W15a), a zone's terrain's (M6 W13a), the fog's volumes
 /// (M6 V2), eye adaptation's (M6 V4) and the footprints (M6 V7).
-pub(crate) static COUNT_ROWS: [CountRow; 369] = [
+pub(crate) static COUNT_ROWS: [CountRow; 373] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -1546,10 +1546,15 @@ pub(crate) static COUNT_ROWS: [CountRow; 369] = [
     row(FOLIAGE_FIELD, "zone grass clumps held", |c| u64::from(c.zone_field.grass_plants)),
     row(FOLIAGE_FIELD, "zone grass chunks started", |c| u64::from(c.zone_field.grass_started)),
     row(FOLIAGE_FIELD, "zone grass chunks let go", |c| u64::from(c.zone_field.grass_dropped)),
-    // What an arrival costs the renderer: the field laid out whole, and its plant buffer written whole (G2b's
-    // design; a cell's own share of the buffer is owed, W15's row).
+    // What an arrival costs the renderer: since M6 G2e its chunks' plants written in ranges of their own, the field
+    // laid out and its plant buffer written whole only where a range found no room (W15a's rows); then the ranges
+    // written, the buffer's holes, the runs the draws search (more where ranges don't meet) and the field's buffers.
     row(FOLIAGE_FIELD, "field repacks", |c| u64::from(c.foliage_field.repacks)),
     row(FOLIAGE_FIELD, "field plant bytes uploaded", |c| c.foliage_field.plant_bytes_uploaded),
+    row(FOLIAGE_FIELD, "field plant writes", |c| u64::from(c.foliage_field.plant_writes)),
+    row(FOLIAGE_FIELD, "field plant hole bytes", |c| c.foliage_field.plant_hole_bytes),
+    row(FOLIAGE_FIELD, "field runs", |c| u64::from(c.foliage_field.runs)),
+    row(FOLIAGE_FIELD, "field resident bytes", |c| c.foliage_field.resident_bytes),
     row(FOLIAGE_FIELD, "zone resident kinds", |c| u64::from(c.zone_field.resident_kinds)),
     // M6 G3: the plants cast through their kind's canopy proxy, and those cast with their leaf cards, in the cascades
     // and (since G2d) the spot tiles.

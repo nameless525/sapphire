@@ -28,7 +28,7 @@ cook `content/` alone; `bench/` sits beside it, never in it.
 | `nature/` | M6 W1 | `nature.ron`: the nature zone, 2,048 × 1,280 m of terrain cells on value-noise hills, its named areas (the forest block, the coast, the cave and the pit at its mound's foot, the valley, the frozen pond: plain ground until their packages fill them; the forest block's trees, cover and grass are its foliage document's since G2b, `forest.foliage.ron`, which the scatter cook places), the meadow's trees and grass each preset scatters, its walks, its look and probes. `nature_day.ron` and `nature.weather.ron`: its keys (the district's midday, dusk and night) and the weather states its plan picks from (rain from 19:00). `surfaces/`: its five grounds. Its lake, river, frozen pond and the clearing's fight are code's, `sapphire_synthetic_zone::nature`, as the district's are |
 | `kinds.ron` | M5 C12b | The shipped kinds a preset makes again at spec §3.4's rows, from their specs in `tools/figures/`: see "The kinds", below |
 
-Each folder is a part with a generator of its own in `sapphire_pipeline::bench` (`district.rs`, `cast.rs`, `trees.rs`, `cover.rs`, `nature.rs`),
+Each folder is a part with a generator of its own in `sapphire_pipeline::bench` (`district.rs`, `cast.rs`, `trees.rs`, `cover.rs`, `nature.rs`; `course.rs` too, M6 W5, which has no folder: it writes the traversal course's code-built zone, so its pool draws its water),
 which reads only its folder, so the parts grow without touching each other's files. A part
 names the other's assets by ID (`bench::asset_id`), derived from their generated paths.
 
@@ -73,6 +73,10 @@ W13c) are its other walks. Its fight is
 against the clearing's six Ember Lancers, which only a `dev` build or the replay runner plays, as the district's. Its
 units in `bench/scale.ron` are the `nature-` ones, and its walks join the scale lane's (`cargo xtask counts`). A package
 that fills one of its areas re-pins it (`the_nature_zone_generates_the_same_bytes_on_every_machine`).
+
+The traversal course (M6 W5) cooks beside them as `zone_course.spack`: `sapphire_synthetic_zone::course`'s document,
+no meshes, its pool's water drawn. A `dev` sandbox's `--arena --zone-blocks --zone-open` on a course scenario opens it
+about the course's boxes, as `swim-pool-surface`, `water-wake` and the `swim-wakes` probe do.
 
 ## The kinds (M5 C12b)
 

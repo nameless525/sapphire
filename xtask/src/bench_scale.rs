@@ -65,14 +65,16 @@ const CROWD_SCRIPT: &str = "chase-laps";
 /// Committed replays the runs play, copied beside the crowds' so every run names `{replays}/…` whatever
 /// folder the batch runs from: a stand-in's trip, the district's fight, the party of three kinds against
 /// twelve (M5 C12b), the heroine's conversation close-up (M6 B8), the district's fight with her ultimate,
-/// the fight that ships (M6 B5), and the nature zone's fight in its clearing (M6 W1).
-const COMMITTED: [&str; 6] = [
+/// the fight that ships (M6 B5), the nature zone's fight in its clearing (M6 W1), and the course's pool swum
+/// (M6 W5).
+const COMMITTED: [&str; 7] = [
     "zone-trip",
     "district-encounter",
     "party-three-kinds",
     "dialogue-closeup",
     "district-ultimate",
     "nature-encounter",
+    "course-swim",
 ];
 
 /// The file `prepare` names its preset in, so `run` mounts what was prepared.

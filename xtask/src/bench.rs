@@ -231,8 +231,8 @@ fn clear_unmarked(dir: &Path) -> anyhow::Result<bool> {
 }
 
 /// The benchmark's zone packs in a preset's cook, each the zone a part of the generated sources is: the district
-/// (M5 B2) and the nature zone (M6 W1).
-pub const ZONE_PACKS: [&str; 2] = ["zone_district.spack", "zone_nature.spack"];
+/// (M5 B2), the nature zone (M6 W1) and the traversal course (M6 W5, whose pool draws its water).
+pub const ZONE_PACKS: [&str; 3] = ["zone_district.spack", "zone_nature.spack", "zone_course.spack"];
 
 /// Whether `preset` makes the kinds again: every preset past `ci`, whose kinds are the shipped ones
 /// (`bench/kinds.ron` gives `ci` none).
@@ -484,6 +484,7 @@ mod tests {
             "zone_district.12.spack",
             "zone_nature.spack",
             "zone_nature.2.spack",
+            "zone_course.spack",
         ] {
             assert!(is_zone_part(name), "{name}");
         }

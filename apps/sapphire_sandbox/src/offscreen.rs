@@ -346,10 +346,11 @@ impl Flags<'_> {
             let scenario = self.combat.as_ref().map_or(game_combat::arena::FIGHT_SCENARIO, Combat::scenario);
             let place = game_combat::arena::FightPlace::of(scenario).map_err(AppInitError::msg)?;
             let (pose, figure) = sapphire_stage::lookdev::hold(content, playable, renderer, gpu)?;
-            // `--zone-blocks` (M6 A16b): the zone's boxes in the town's square, on the zone's own colliders.
+            // `--zone-blocks` (M6 A16b): the zone's boxes in the town's square, on the zone's own colliders; with
+            // `--zone-open` (M6 W5), every box in the zone itself, open about them, its water drawn as any zone's.
             let ground = if options.zone_blocks {
-                let (ground, blocks) =
-                    game_combat::arena::zone_blocks(scenario, &place).map_err(AppInitError::msg)?;
+                let (ground, blocks) = game_combat::arena::zone_blocks(scenario, &place, options.zone_open)
+                    .map_err(AppInitError::msg)?;
                 scene.stand_blocks(sapphire_stage::studio::upload_block(renderer)?, blocks);
                 ground
             } else {
@@ -358,7 +359,7 @@ impl Flags<'_> {
             let world = ground.share();
             let enemy = fight.load_enemy(content, renderer, gpu)?;
             let held = fight.held_enemy(content)?;
-            let in_zone = place.zone.filter(|_| !options.zone_blocks);
+            let in_zone = place.zone.filter(|_| !options.zone_blocks || options.zone_open);
             if let Some((stem, at)) = in_zone {
                 let settings =
                     options.stream.settings(quality.active().id, renderer.settings()).ok_or_else(|| {
@@ -518,6 +519,7 @@ impl LookDevSteps<ShownFight> for Flags<'_> {
         scene.set_cold_characters(options.cold_characters != Some(false));
         scene.set_footprints(options.footprints != Some(false));
         scene.set_floaters(!options.floaters_still);
+        scene.set_wakes(!options.wakes_off);
         if let Some(rig) = &options.character_rig {
             scene.set_character_rig(rig).map_err(AppInitError::msg)?;
         }

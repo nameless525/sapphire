@@ -707,6 +707,10 @@ pub(crate) struct Options {
     /// on the zone's own colliders (M6 A16b, [`game_combat::arena::zone_blocks`]): look-dev only, for a zone code
     /// builds (the traversal course), which has no meshes. Needs `--arena` and `--replay` of a scenario in a zone.
     pub zone_blocks: bool,
+    /// `--zone-open`, with `--zone-blocks` (M6 W5): the zone itself opens about its blocks rather than the town's
+    /// square, its ground's boxes and its pool's floor drawn too, and its water, sky, light and probes as any zone's:
+    /// the course's pool draws its water, for the surface swim's golden.
+    pub zone_open: bool,
     /// `--party`: the arena's fight is a party's (M2 G7), so the player draws whoever's on the field, in
     /// that member's recolor (`game_combat::party_looks`). Needs the `party` scenario, which `--fight` then plays.
     pub party: bool,
@@ -990,6 +994,9 @@ pub(crate) struct Options {
     /// `Scene::set_floaters`): no twin samples, nothing moved; the `floaters` probe's arm against `on`, the default,
     /// the tier's nearest riding the waves.
     pub floaters_still: bool,
+    /// `--wakes on|off` (`dev` builds): `off` leaves the water unmarked by swimmers (M6 W5, `Scene::set_wakes`): no
+    /// ring events, no wake and no splash; the `swim-wakes` probe's arm against `on`, the default.
+    pub wakes_off: bool,
     /// `--character-shadows own`: characters receive no other character's shadow (M5 L12), each
     /// casting only onto the world, for comparisons. `--character-shadows others`, the tier's, is
     /// the default.
@@ -2153,6 +2160,7 @@ impl Options {
                 "--arena" => arena_flag = true,
                 "--party" => options.party = true,
                 "--zone-blocks" => options.zone_blocks = true,
+                "--zone-open" => options.zone_open = true,
                 "--timeline" => {
                     let raw = value("--timeline")?;
                     let id = raw.parse().map_err(|error| format!("--timeline expects a UUID: {error}"))?;
@@ -2821,6 +2829,19 @@ impl Options {
                         ));
                     }
                     options.floaters_still = match value(name)?.as_str() {
+                        "on" => false,
+                        "off" => true,
+                        other => return Err(format!("{name} expects on or off, got {other:?}")),
+                    };
+                }
+                "--wakes" => {
+                    if cfg!(not(feature = "dev")) {
+                        return Err(format!(
+                            "{name} turns the swimmers' rings and splashes off for their measure, which only `dev` \
+                             builds take (`--features dev`)"
+                        ));
+                    }
+                    options.wakes_off = match value(name)?.as_str() {
                         "on" => false,
                         "off" => true,
                         other => return Err(format!("{name} expects on or off, got {other:?}")),
@@ -3900,6 +3921,12 @@ impl Options {
             && !arena_colliders
         {
             return Err("--debug-draw's views of a fight need --replay or --record".to_owned());
+        }
+        if options.zone_open && !options.zone_blocks {
+            return Err(
+                "--zone-open opens a --zone-blocks stage's zone about its blocks: it needs --zone-blocks"
+                    .to_owned(),
+            );
         }
         if options.zone_blocks
             && (options.arena.is_none()
@@ -6945,11 +6972,12 @@ mod tests {
     /// `--field-crossfade`, J7b's `--far-proxies`, N4b's `--effect-sheets`, N5's `--effect-terms`, N8b's `--stateless`,
     /// V2's `--fog-volumes`, W7's `--ripples`, N10's `--effects-heavy`, N6's `--vfx-ribbons`, H3b's `--river-flow`,
     /// V3's `--darkness`, V10's `--beams`, V9's `--ambience`, Y5's `--far-sheets`, V6's `--ice`, V12's
-    /// `--cloud-shadows`, W4's `--water-refraction`, H6's `--rain-on-water`, W10's `--ssr` and H5's `--floaters`) sets
-    /// its one switch in a dev build, the default is the shipping pixel, and a build without `dev` refuses them all.
+    /// `--cloud-shadows`, W4's `--water-refraction`, H6's `--rain-on-water`, W10's `--ssr`, H5's `--floaters` and W5's
+    /// `--wakes`) sets its one switch in a dev build, the default is the shipping pixel, and a build without `dev`
+    /// refuses them all.
     #[test]
     fn each_measure_flag_sets_its_one_switch_in_dev_builds_alone() {
-        let flags: [&[&str]; 53] = [
+        let flags: [&[&str]; 54] = [
             &["--measure-no-rim"],
             &["--measure-no-local-lights"],
             &["--measure-light-cap", "8"],
@@ -7013,6 +7041,7 @@ mod tests {
             &["--rain-on-water", "off"],
             &["--ssr", "off"],
             &["--floaters", "off"],
+            &["--wakes", "off"],
         ];
         let (plain, _) = parse(&[]).expect("no flags");
         assert!(
@@ -7059,6 +7088,7 @@ mod tests {
                 && !plain.rain_on_water_off
                 && !plain.ssr_off
                 && !plain.floaters_still
+                && !plain.wakes_off
         );
         assert!(
             plain.render_settings_quietly(RenderSettings::default()).probe_cell_classes,
@@ -7115,7 +7145,8 @@ mod tests {
                 + usize::from(options.water_refraction_off)
                 + usize::from(options.rain_on_water_off)
                 + usize::from(options.ssr_off)
-                + usize::from(options.floaters_still);
+                + usize::from(options.floaters_still)
+                + usize::from(options.wakes_off);
             // The terms are laid on the sheets' map, which their flag needs.
             assert_eq!(on, 1 + usize::from(options.effect_terms), "{flag:?} sets one thing");
         }

@@ -369,6 +369,10 @@
 //!   blocks, its box colliders, for look-dev (M6 A16b). The traversal course is a zone code builds, so
 //!   its replays (`tests/replays/course-*.sreplay`) set up only in a `dev` build. The golden scenes
 //!   `traverse-climb`, `traverse-mantle` and `traverse-glide` show it, in the development sandbox.
+//! - `--zone-open` (with `--zone-blocks`): opens the zone itself about its blocks in place of the square, its
+//!   water, sky, light and probes as any zone's (M6 W5), so the course's pool draws its water; its pack is the
+//!   benchmark cook's `zone_course.spack`. The golden scenes `swim-pool-surface` and `water-wake*` show it, and
+//!   the `swim-wakes` probe plays it.
 //! - `--graph <script>` (with `--look-dev`, without `--clip`): plays the animation graph on the
 //!   character from a scripted input (M2 N3, `anim_graph.rs`): `stand`, `walk`, `run`, `strafe`, `back`,
 //!   `jump`, `cancel`, `hitstop`, `flinch` or `cut`, at fixed ticks, with a controller and a simulation

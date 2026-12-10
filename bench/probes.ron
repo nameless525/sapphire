@@ -2640,6 +2640,25 @@
                 rows: ["cpu frame", "water twin"],
                 settles: ["H5"],
             ),
+            // W5: the course's pool swum (`course-swim` on `--zone-blocks --zone-open`, whose pool draws its water), the
+            // swimmer's strokes, entry, dive and wake ringing the water and splashing (`--wakes on`: the tier's nearest
+            // ring events, 32, 32, 16 and 8, read in every water pixel, and the splashes among the world's effects)
+            // against an unmarked pool (`off`). A `dev` flag. The row has no kill line; this prices it: `gpu main` holds the
+            // water's draw, and `water ring events` and `world effects` are the counts' rows.
+            (
+                name: "swim-wakes",
+                about: "the course's pool swum, the water ringed, waked and splashed by the swimmer or left unmarked",
+                args: [
+                    "--arena", "--zone-blocks", "--zone-open", "--replay", "{replays}/course-swim.sreplay",
+                    "--time-of-day", "10", "--no-hot-reload", "--live-link", "off",
+                ],
+                tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
+                frames: Count(2300),
+                read: [Cpu, Gpu, Counts],
+                variants: [(name: "on", args: ["--wakes", "on"]), (name: "off", args: ["--wakes", "off"])],
+                rows: ["gpu frame", "gpu main", "water ring events", "world effects"],
+                settles: ["W5"],
+            ),
         ],
     ),
 )

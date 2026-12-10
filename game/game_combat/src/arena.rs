@@ -327,8 +327,14 @@ impl FightPlace {
 /// draw, each the transform of a unit box standing on its base's middle (M6 A16b): a look-dev stage for a zone
 /// code builds, which has no meshes, so its fight stands in the town's square on the zone's own colliders. Boxes
 /// whose tops are at or under the ground's level (the course's ground and its pool's floor) aren't drawn, as the
-/// square's paving stands there; nor are a zone's other shapes or its terrain.
-pub fn zone_blocks(scenario: &str, place: &FightPlace) -> Result<(ArenaGround, Vec<Mat4>), ArenaError> {
+/// square's paving stands there, unless `ground` asks for them too: a stage with the zone itself open about its
+/// blocks and no square (M6 W5, the sandbox's `--zone-open`), whose pool draws its water. A zone's other shapes and
+/// its terrain are never drawn.
+pub fn zone_blocks(
+    scenario: &str,
+    place: &FightPlace,
+    ground: bool,
+) -> Result<(ArenaGround, Vec<Mat4>), ArenaError> {
     let fight = zone_fight_of(scenario)
         .ok_or_else(|| ArenaError::Scenario(format!("{scenario} stands in no zone")))?
         .map_err(|error| ArenaError::Scenario(error.to_string()))?;
@@ -342,7 +348,7 @@ pub fn zone_blocks(scenario: &str, place: &FightPlace) -> Result<(ArenaGround, V
         )));
     }
     let set = ColliderSet::read(&fight.colliders)?;
-    let ground = ArenaGround::at(set, None, place)?;
+    let floor = ArenaGround::at(set, None, place)?;
     let blocks = set
         .colliders
         .iter()
@@ -352,10 +358,11 @@ pub fn zone_blocks(scenario: &str, place: &FightPlace) -> Result<(ArenaGround, V
             let middle = Vec3::from(collider.position.map(|value| value.to_native()));
             let turn = Quat::from_array(collider.rotation.map(|value| value.to_native()));
             let base = middle + turn * Vec3::new(0.0, -half.y, 0.0);
-            (middle.y + half.y > 0.01).then(|| Mat4::from_scale_rotation_translation(half * 2.0, turn, base))
+            (ground || middle.y + half.y > 0.01)
+                .then(|| Mat4::from_scale_rotation_translation(half * 2.0, turn, base))
         })
         .collect();
-    Ok((ground, blocks))
+    Ok((floor, blocks))
 }
 
 /// The world a fight stands on: the cooked collider `set`, and a zone's `terrain` beside it, past the set's IDs,

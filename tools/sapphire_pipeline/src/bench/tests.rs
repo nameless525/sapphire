@@ -59,6 +59,7 @@ fn the_ci_preset_generates_the_same_bytes_on_every_machine() {
         ("cast/ambient_b_00", "5278b74d328bd1372bbbf8eb057cc8bc2caa3ae1bbde85b5cc9b03a0eeec86ed"),
         ("cast/enemy_00", "ebbd68bc1694cba4cd88ed102a59daf2735ecb5926cec53629b857ac68c60b16"),
         ("cast/hero_00", "c7ac29eb798c5e3a44bf192a515c76c32d8985b7441f26d7e8a31a540b416d6d"),
+        ("course", "f7118b494967a64162033f769992748acc340b12f12b2f44469bd3c85fb6b66d"),
         ("cover/bush", "0a1ca5d102384f260446c0787c2dd20b43423a8a2d3d8589defb5d2551e2672e"),
         ("cover/daisy", "28fb110b5f68825576ce5d950afb63ebd1bb4469d57d48e5fdc08926dba4daa0"),
         ("cover/fern", "657ea13148b464327ae1bd91de6375900a0ce3b44e6f8c94ed4b995938b8acae"),

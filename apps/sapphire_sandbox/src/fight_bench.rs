@@ -1814,6 +1814,7 @@ mod tests {
                                 || arg.starts_with("--vfx-mesh-particles")
                                 || arg == "--rain-on-water"
                                 || arg == "--floaters"
+                                || arg == "--wakes"
                         };
                         if cfg!(not(feature = "dev")) && args.iter().any(dev_only) {
                             continue;

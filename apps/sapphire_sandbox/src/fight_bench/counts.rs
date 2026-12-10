@@ -369,6 +369,15 @@ pub(crate) struct Counted {
     /// tier's cap.
     pub floaters: u32,
     pub floaters_riding: u32,
+    /// The rings on the water (M6 W5): those the water read (`WaterStats::ring_events`, at most the tier's), those
+    /// it didn't (the stage's live but past the tier's this frame, ring-frames over a run, and past its most kept,
+    /// `WakeStats::dropped`), the splashes the stage spawned among the world's effects and those refused, and the
+    /// swim events their list dropped before a presented frame drained them (`Scene::wake_stats`).
+    pub water_ring_events: u32,
+    pub water_ring_events_dropped: u32,
+    pub water_splashes: u32,
+    pub water_splashes_dropped: u32,
+    pub water_swim_events_dropped: u32,
     /// The zone's fog volumes (M6 V2, `Scene::zone_fog_volumes`), those the frame drew (`FogStats::volumes_drawn`,
     /// at most the tier's), and the frame's uniform bytes (`FogStats::frame_uniform_bytes`), the volumes' among
     /// them.
@@ -501,6 +510,10 @@ impl Counted {
             water_twin_evaluations: scene.water_twin_stats().evaluations,
             floaters: scene.floater_stats().placed,
             floaters_riding: scene.floater_stats().riding,
+            water_ring_events_dropped: scene.wake_stats().dropped,
+            water_splashes: scene.wake_stats().splashes,
+            water_splashes_dropped: scene.wake_stats().splashes_dropped,
+            water_swim_events_dropped: scene.wake_stats().swim_events_dropped,
             world_effects: world_effects.vfx.effects,
             world_effects_resident: world_effects.resident,
             world_effects_spawned: world_effects.spawned,
@@ -730,6 +743,7 @@ impl Counted {
             stateless_draws: render.vfx.stateless_draws,
             stateless_bytes: render.vfx.stateless_bytes,
             water_waves: render.water.waves,
+            water_ring_events: render.water.ring_events,
             fog_volumes_drawn: render.fog.volumes_drawn,
             frame_uniform_bytes: render.fog.frame_uniform_bytes,
             water_grid_draws: render.water.grid_draws,
@@ -954,7 +968,7 @@ const GROUPS: [&str; 24] = [
 /// M6 H3b, its ice M6 V6, rain on it M6 H6), the foliage field's (M6 G2a) with the zone's cells on their way to it
 /// (M6 G2b), its trees' casters (M6 G3) and its grass ring (M6 W15a), a zone's terrain's (M6 W13a), the fog's volumes
 /// (M6 V2), eye adaptation's (M6 V4) and the footprints (M6 V7).
-pub(crate) static COUNT_ROWS: [CountRow; 353] = [
+pub(crate) static COUNT_ROWS: [CountRow; 358] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -1411,6 +1425,14 @@ pub(crate) static COUNT_ROWS: [CountRow; 353] = [
     // The zone's floaters (M6 H5): those placed, and those riding the twin, the tier's nearest (64, 64, 32, 16).
     row(WATER, "floaters", |c| u64::from(c.floaters)),
     row(WATER, "floaters riding", |c| u64::from(c.floaters_riding)),
+    // The rings on the water (M6 W5): those drawn (the tier's that show most: 32, 32, 16, 8) and those live but not
+    // drawn this frame (summed over frames, ring-frames), the swims' splashes among the world's effects, on the
+    // world's budget, and those it refused, and the swim events dropped before a presented frame drained them.
+    row(WATER, "water ring events", |c| u64::from(c.water_ring_events)),
+    row(WATER, "water ring events dropped", |c| u64::from(c.water_ring_events_dropped)),
+    row(WATER, "water splashes", |c| u64::from(c.water_splashes)),
+    row(WATER, "water splashes dropped", |c| u64::from(c.water_splashes_dropped)),
+    row(WATER, "water swim events dropped", |c| u64::from(c.water_swim_events_dropped)),
     // The sea's grid (M6 H1b): a draw a ring and the skirt's, a side, and the vertices they stand.
     row(WATER, "water grid draws", |c| u64::from(c.water_grid_draws)),
     row(WATER, "water grid vertices", |c| c.water_grid_vertices),

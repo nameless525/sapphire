@@ -2619,6 +2619,27 @@
                 rows: ["gpu frame", "gpu ssr", "gpu main"],
                 settles: ["W10"],
             ),
+            // H5: floaters on `nature-coast` by its walk's exact arguments, which pass the coast's line of buoys the
+            // whole way: the tier's cap of the zone's floaters riding the waves, the nearest the camera (`--floaters on`:
+            // 64, 64, 32 and 16, each one sample of H1a's twin) against every one held at its rest pose (`off`: no
+            // sample, nothing moved). A `dev` flag. Spec §3.2's "Water: the wave twin" row, 0.05 ms a tier, read on the
+            // CPU table's `water twin` (the floaters' poses, their samples among them) and on `cpu frame` between the
+            // arms; `floaters riding` and `water twin evaluations` are the counts' rows (64 and 64 a frame on the
+            // desktops).
+            (
+                name: "floaters",
+                about: "the coast walked at dusk with the tier's cap of its floaters riding the waves and with all at rest",
+                args: [
+                    "--zone", "nature", "--time-of-day", "19.75", "--no-hot-reload", "--live-link", "off", "--zone-walk",
+                    "coast",
+                ],
+                tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
+                frames: Count(3800),
+                read: [Cpu, Counts],
+                variants: [(name: "on", args: ["--floaters", "on"]), (name: "off", args: ["--floaters", "off"])],
+                rows: ["cpu frame", "water twin"],
+                settles: ["H5"],
+            ),
         ],
     ),
 )

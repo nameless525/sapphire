@@ -778,7 +778,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "runs with CI's dev tests, which take --ignored"]
     fn a_pushed_pack_changed_on_disk_is_told_of() {
         let packs = Arc::new(LivePacks::new(MemoryPackSource::new()));
         let mut server = AssetServer::new(packs.clone(), AssetBudgets::DESKTOP);

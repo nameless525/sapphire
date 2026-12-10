@@ -4464,7 +4464,6 @@ mod tests {
     /// `--no-hot-reload` reads no saved document.
     #[cfg(feature = "dev")]
     #[test]
-    #[ignore = "runs with CI's dev tests, which take --ignored"]
     fn a_run_tells_live_tuning_what_it_holds() {
         let run = |args: &[&str]| {
             let (options, _) = parse(args).expect("good arguments");
@@ -6082,7 +6081,6 @@ mod tests {
     /// A `dev` build takes the traversal view, which needs a fight as the combat views do.
     #[cfg(feature = "dev")]
     #[test]
-    #[ignore = "runs with CI's dev tests, which take --ignored"]
     fn a_dev_build_takes_the_traversal_view_with_a_fight() {
         let replay = ["--capture", "x", "--replay", "a", "--debug-draw", "traversal"];
         assert_eq!(parse(&replay).unwrap().0.debug_draw, Some(DebugDraw::Traversal));

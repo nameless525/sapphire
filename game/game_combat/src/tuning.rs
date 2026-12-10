@@ -1110,7 +1110,6 @@ mod tests {
 
     /// The rule the whole package is for, through the app's own path: pushed text, the next attempt.
     #[test]
-    #[ignore = "runs with CI's dev tests, which take --ignored"]
     fn a_document_reaches_the_fight_by_its_file_name_and_refuses_what_it_cant_take() {
         let scratch = Scratch::new("reach");
         let mut combat = recording(&scratch.0);
@@ -1163,7 +1162,6 @@ mod tests {
     /// first frame past that step says it did. A number past its limit keeps what's playing, naming both the
     /// section and the number, and saving what's there again says nothing of new numbers.
     #[test]
-    #[ignore = "runs with CI's dev tests, which take --ignored"]
     fn a_saved_movement_reaches_the_next_step_and_a_bad_one_is_refused_by_name() {
         let scratch = Scratch::new("movement");
         let mut combat = recording(&scratch.0);
@@ -1210,7 +1208,6 @@ mod tests {
 
     /// A replay plays what it recorded, so an edit is refused, and says why.
     #[test]
-    #[ignore = "runs with CI's dev tests, which take --ignored"]
     fn a_replay_refuses_a_live_edit() {
         let scratch = Scratch::new("replay");
         let mut recorded = recording(&scratch.0);
@@ -1233,7 +1230,6 @@ mod tests {
     /// Moves that name clips, as a real character's do: a saved window plays with no cook, on the tables
     /// the cook baked, and the reply says what it left alone. With no cook behind it, it's refused.
     #[test]
-    #[ignore = "runs with CI's dev tests, which take --ignored"]
     fn an_edit_of_moves_with_clips_reads_the_tables_a_cook_baked() {
         use sapphire_moves::{BakedTables, ClipMotionDocument, MoveDocument, RootSample, RootSource};
 
@@ -1303,7 +1299,6 @@ mod tests {
 
     /// A recording that crossed an edit says so when it's saved, and the file holds what came before.
     #[test]
-    #[ignore = "runs with CI's dev tests, which take --ignored"]
     fn a_recording_ends_its_file_at_a_live_edit_and_says_so() {
         let scratch = Scratch::new("cut");
         let mut combat = recording(&scratch.0);
@@ -1333,7 +1328,6 @@ mod tests {
 
     /// With no fight running, an edit waits for the next, whose file says what it ran on.
     #[test]
-    #[ignore = "runs with CI's dev tests, which take --ignored"]
     fn an_edit_with_no_fight_running_is_what_the_next_one_starts_from() {
         let mut scene = scene();
         let mut tuning = tuning();
@@ -1361,7 +1355,6 @@ mod tests {
     /// A fight's script takes an edit from the next step, keeping its board; a recording ends its file at it;
     /// and the next fight starts on it. One for another file, or one that doesn't cook, changes nothing.
     #[test]
-    #[ignore = "runs with CI's dev tests, which take --ignored"]
     fn a_script_reaches_the_fight_running_it_and_the_next_starts_on_it() {
         use sapphire_script::scenarios::{
             ARENA_SCRIPTED, ARENA_SCRIPTED_FILE, ARENA_SCRIPTED_PATH, SCRIPTED,
@@ -1409,7 +1402,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "runs with CI's dev tests, which take --ignored"]
     fn a_files_name_says_what_kind_of_document_it_is() {
         assert_eq!(kind_of_file(Path::new("x/fighter.moves.ron")), Some(Document::Moves));
         assert_eq!(kind_of_file(Path::new("x/character.animgraph.ron")), Some(Document::Graph));
@@ -1444,7 +1436,6 @@ mod tests {
     /// A fight with no file takes a live edit, ends no file over it, and starts over from it: revision 0,
     /// as if the build had it.
     #[test]
-    #[ignore = "runs with CI's dev tests, which take --ignored"]
     fn a_fight_takes_an_edit_and_starts_over_from_it() {
         const PLAYER: &str = "player.moves.ron";
         let mut combat = a_fight();
@@ -1466,7 +1457,6 @@ mod tests {
     /// In `arena-captain` the captain plays a copy of the warrior's moves (M3 B3b): a live edit of the
     /// document reaches both sets, and says what the first did.
     #[test]
-    #[ignore = "runs with CI's dev tests, which take --ignored"]
     fn an_edit_of_moves_two_kinds_play_reaches_both() {
         const WARRIOR: &str = "warrior.moves.ron";
         let scratch = Scratch::new("two-kinds");
@@ -1501,7 +1491,6 @@ mod tests {
     /// All of a party plays one document, so an edit of it reaches a party's fight as it does anyone's, and
     /// the next fight starts from it as a party.
     #[test]
-    #[ignore = "runs with CI's dev tests, which take --ignored"]
     fn a_partys_fight_takes_an_edit_and_starts_over_from_it() {
         const PLAYER: &str = "player.moves.ron";
         let option = CombatOption::Fight { script: Some("attempts".to_owned()), party: true };
@@ -1521,7 +1510,6 @@ mod tests {
     /// starting from it. A cook that doesn't differ, a set it doesn't play and a fight under way change
     /// nothing.
     #[test]
-    #[ignore = "runs with CI's dev tests, which take --ignored"]
     fn a_fight_starts_from_a_newer_cook_of_its_moves() {
         const PLAYER: &str = "player.moves.ron";
         let mut combat = a_fight();
@@ -1544,7 +1532,6 @@ mod tests {
 
     /// The paths this module watches are the files the build compiled in.
     #[test]
-    #[ignore = "runs with CI's dev tests, which take --ignored"]
     fn the_documents_it_watches_are_there() {
         for path in [
             GRAPH_PATH,
@@ -1585,7 +1572,6 @@ mod tests {
     /// A real fight's fighters each play a graph, so a run of one watches both and lists them for
     /// `link watch`. A graph show has no enemy, and a graph that's neither's never lands on either.
     #[test]
-    #[ignore = "runs with CI's dev tests, which take --ignored"]
     fn a_fight_takes_both_its_fighters_graphs_and_no_other() {
         let graphs = |run: TunedRun<'_>| {
             let sources = LiveTuning::sources_of(&run);
@@ -1605,7 +1591,6 @@ mod tests {
     /// The cue table has one route: a watched file and a pushed one both go through its `Document` row, and
     /// only a run that fires cues watches it, or lists it for `link watch`.
     #[test]
-    #[ignore = "runs with CI's dev tests, which take --ignored"]
     fn the_cue_table_is_a_document_of_a_run_that_fires_cues() {
         let has = |sources: &[Source], document, path: &str| {
             sources.iter().any(|source| source.document == document && source.path == path)

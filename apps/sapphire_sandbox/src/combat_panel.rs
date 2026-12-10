@@ -229,7 +229,6 @@ mod tests {
     use game_combat::combat::CombatOption;
 
     #[test]
-    #[ignore = "runs with CI's dev tests, which take --ignored"]
     fn the_panel_finds_these_cvars_by_their_prefix() {
         for cvar in game_combat::combat_views::CVARS.iter().chain(&game_combat::traversal_views::CVARS) {
             assert!(cvar.name().starts_with(sapphire_debug::COMBAT_VIEW_CVARS), "{}", cvar.name());
@@ -265,7 +264,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "runs with CI's dev tests, which take --ignored"]
     fn a_party_member_off_the_field_says_so() {
         let path =
             std::env::temp_dir().join(format!("sapphire-sandbox-panel-party-{}.sreplay", std::process::id()));
@@ -278,7 +276,6 @@ mod tests {
 
     /// A dodge 3 ticks in: `invulnerable: 1..14`, `perfect_dodge: 1..7`, its hurtbox off for the same.
     #[test]
-    #[ignore = "runs with CI's dev tests, which take --ignored"]
     fn a_dodge_reads_as_its_windows_and_its_tracks_say() {
         let combat = fight(4, pressing(Buttons::DODGE, 0));
         let snapshot = snapshot(Some(&combat), &recorder(), true);
@@ -309,7 +306,6 @@ mod tests {
 
     /// A press mid-move waits in the ring, with its age and what's left of it on the owner's clock.
     #[test]
-    #[ignore = "runs with CI's dev tests, which take --ignored"]
     fn a_buffered_press_shows_its_age_and_whats_left() {
         // Light's first hit starts on the first step, and a second press waits for its cancel window.
         let mut pressed = pressing(Buttons::LIGHT, 0);
@@ -330,7 +326,6 @@ mod tests {
 
     /// What's held is named through the set's intents, as a press is.
     #[test]
-    #[ignore = "runs with CI's dev tests, which take --ignored"]
     fn a_held_button_is_named() {
         let combat = fight(2, |_, cast: &[sapphire_gameplay::ActorId]| {
             let mut actions = TickActions::NEUTRAL;
@@ -343,7 +338,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "runs with CI's dev tests, which take --ignored"]
     fn every_track_of_the_test_content_is_listed_with_its_window() {
         let scenario = find_scenario(&SCENARIOS, "duel").expect("there");
         let (sim, cast) = scenario.start(scenario.config).expect("sets up");
@@ -364,7 +358,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "runs with CI's dev tests, which take --ignored"]
     fn the_recorder_reads_as_what_is_running() {
         let idle = snapshot(None, &recorder(), true);
         assert_eq!(idle.recorder.state, RecorderState::Idle);

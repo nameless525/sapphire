@@ -431,7 +431,6 @@ mod tests {
     /// off, and as the suite recorded where this architecture has one; so does every step's `PhysicsStats`, which
     /// its casts don't reach. And over them it draws each thing it says it does.
     #[test]
-    #[ignore = "runs with CI's dev tests, which take --ignored"]
     fn the_view_on_changes_no_checksum_or_physics_count_of_the_course_replays() {
         let text = fs::read_to_string(replays().join(checksums_file_name(ARCHITECTURE))).ok();
         let recorded = text.map(|text| ChecksumFile::parse(&text).expect("reads"));
@@ -477,7 +476,6 @@ mod tests {
     /// a carry with a ray on 37. The courses never stand a ledge a press would take beside a climbable face or a
     /// fall, and stop no clock (they hold no fight), so those rules hold there with nothing to break them.
     #[test]
-    #[ignore = "runs with CI's dev tests, which take --ignored"]
     fn each_tick_draws_a_press_in_its_precedence_and_a_carry_without_its_hold() {
         #[derive(Debug, Default, PartialEq)]
         struct Breaches {
@@ -552,7 +550,6 @@ mod tests {
     /// The whole of what a frame's view does but the facade's write, which `sapphire_core` holds to the same, over
     /// every tick of the five course replays: ledges, holds, corners, grabs, grapples and glides.
     #[test]
-    #[ignore = "runs with CI's dev tests, which take --ignored"]
     fn drawing_allocates_nothing() {
         #[derive(Default)]
         struct Counted {

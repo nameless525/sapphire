@@ -911,7 +911,6 @@ fn content_over_room(look: &RoomLook) -> Content {
 /// `--footprints off` is off (M6 V7, review r2 S2): a zone whose ground takes a print declares the footprints'
 /// pipeline (and so their atlas) as it loads, unless the stage lays none; a zone whose ground takes none never.
 #[test]
-#[ignore = "runs with CI's dev tests, which take --ignored"]
 fn a_zone_whose_ground_takes_a_print_declares_footprints_unless_they_are_off() {
     let printing = RoomLook { prints: true, ..RoomLook::default() };
     let declares = |look: &RoomLook, off: bool| {
@@ -931,7 +930,6 @@ fn a_zone_whose_ground_takes_a_print_declares_footprints_unless_they_are_off() {
 /// prints and one on the meadow doesn't; with no layers read, every step is on the terrain's one kind and prints
 /// nothing.
 #[test]
-#[ignore = "runs with CI's dev tests, which take --ignored"]
 fn the_zone_walks_prints_go_by_the_layer_under_each_step() {
     let look = RoomLook { terrain: true, prints: true, ..RoomLook::default() };
     let source = Arc::new(MemoryPackSource::new());
@@ -959,7 +957,6 @@ fn the_zone_walks_prints_go_by_the_layer_under_each_step() {
 /// A zone closed with no arrival lets its prints go (M6 V7, review r2): they lay on its ground, and nothing of
 /// them is declared after it.
 #[test]
-#[ignore = "runs with CI's dev tests, which take --ignored"]
 fn closing_a_zone_clears_its_prints() {
     let mut content = content_over_room(&RoomLook::default());
     let mut scene = Scene::new([[-0.5, 0.0, -0.5], [0.5, 2.0, 0.5]], false);

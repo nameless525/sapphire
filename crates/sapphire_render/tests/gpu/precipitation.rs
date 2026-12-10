@@ -218,14 +218,19 @@ fn hail_and_dust_draw_and_the_w6_arm_draws_neither() {
         let hail = falling(PrecipitationKind::Hail, 1.0);
         let hopping = all.render(weather(hail, calm(), Some(&floor)));
         let quiet = PrecipitationSettings { splashes: false, ..settings.precipitation };
-        let mut still = Harness::new(storm(
-            RenderSettings { precipitation: quiet, ..settings },
-            PrecipitationKinds::All,
-            0,
-        ));
-        let landed = still.render(weather(hail, calm(), Some(&floor)));
+        // The floor's frame and the open air's are each a fresh renderer's first, so they stand at the same place
+        // in temporal AA's history: on lavapipe a second frame's resolve differs from a first's below a code value,
+        // which tips 25 of the stones' pixels by one, with no floor at all (line 41's CI).
+        let still = || {
+            Harness::new(storm(
+                RenderSettings { precipitation: quiet, ..settings },
+                PrecipitationKinds::All,
+                0,
+            ))
+        };
+        let landed = still().render(weather(hail, calm(), Some(&floor)));
         assert!(differing(&hopping.pixels, &landed.pixels) > 0, "{path}: the hops show");
-        let open = still.render(weather(hail, calm(), None));
+        let open = still().render(weather(hail, calm(), None));
         let in_air = differing_above(&open.pixels, &dry.pixels);
         assert!(in_air > 0, "{path}: hail in the air");
         assert_eq!(differing_above(&landed.pixels, &open.pixels), 0, "{path}: hail falls over a floor");

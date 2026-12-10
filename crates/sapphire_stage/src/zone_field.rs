@@ -12,6 +12,12 @@
 //!   are held until the renderer's field no longer holds its kinds, which the first update after either clears
 //!   if the next kinds can't be set at once, so the field never draws a mesh that's gone, nor the last zone's
 //!   plants in the next.
+//! - **The impostor atlases** (M6 W16) come with the kinds, from the tier's top (M6 W16b, [`atlas_top`]): on a tier
+//!   that takes them whole each is held in the stage's texture levels as a material holds a texture in a slot that
+//!   never streams, so the level the desktop cook splits off above its tail loads and the texture rises to it; on
+//!   Desktop-Low none is, and the level is never read. The kinds take each atlas as it is on the renderer, a tail
+//!   until its level rises, and the field is given the kinds' atlases again whenever a texture rises or lowers (a
+//!   tier change, or a level landing: [`Renderer::set_field_atlases`]).
 //! - **The cells** are [`FieldCells`]: the streamer's `place_scatter` holds a cell's set as it activates, and
 //!   [`Content::update`] hands them on, a cell's trees and cover whole, once the kinds are set. Nothing goes
 //!   before them: a cell the field doesn't know the kinds of waits.
@@ -26,7 +32,10 @@
 //! [`Content::update`]: crate::content::Content::update
 
 use sapphire_assets::mesh::Mesh;
+use sapphire_assets::texture::AtlasTop;
+use sapphire_assets::texture_level::TextureLevel;
 use sapphire_assets::{AssetId, AssetServer, Handle, LoadPriority, LoadState, TextureAsset};
+use sapphire_render::quality::TierId;
 use sapphire_render::texture::GpuTexture;
 use sapphire_render::{FieldChunk, FieldImpostor, FieldInstance, FieldKind, MeshHandle, Renderer};
 use sapphire_world::field::{FieldCellStats, FieldCells, FieldChange};
@@ -36,6 +45,7 @@ use sapphire_zone::{Foliage, Zone};
 
 use crate::LOG_TARGET;
 use crate::grass_ring::ZoneGrass;
+use crate::texture_levels::TextureLevels;
 
 /// See the [module docs](self).
 #[derive(Default)]
@@ -44,11 +54,24 @@ pub(crate) struct ZoneField {
     foliage: Option<Handle<Foliage>>,
     /// Its kinds' meshes, in its kinds' order, once asked for.
     meshes: Vec<Handle<Mesh>>,
-    /// Its tree kinds' impostor atlases' textures (M6 W16), albedo then surface, kind by kind, once asked for:
-    /// whole textures, never split into streamed levels. One that isn't in any pack is left out, warned of once.
+    /// Its tree kinds' impostor atlases' textures (M6 W16), albedo then surface, kind by kind, once asked for: each
+    /// its tail, under the level the desktop cook splits off (M6 W16b). One that isn't in any pack is left out,
+    /// warned of once.
     atlases: Vec<Handle<TextureAsset>>,
     /// The atlases are asked for (or the coming look asked), so they're never asked for, or warned of, again.
     atlases_asked: bool,
+    /// The tier's top of the atlases (M6 W16b, [`atlas_top`]).
+    top: AtlasTop,
+    /// The atlases this holds whole in the stage's texture levels ([`Self::hold_atlases`]).
+    held_whole: Vec<AssetId>,
+    /// The levels above the atlases' tails, asked for with them where the tier takes them whole, so they're
+    /// resident when the kinds are set and the atlases rise at the first frame ([`Self::ask_atlas_levels`]).
+    atlas_levels: Vec<Handle<TextureLevel>>,
+    atlas_levels_asked: bool,
+    /// The kinds set's atlases' textures, albedo and surface, kind by kind, and the atlases the field was given for
+    /// them, which [`Self::follow_atlases`] gives again when a texture changes.
+    kind_atlases: Vec<Option<(AssetId, AssetId)>>,
+    field_atlases: Vec<Option<FieldImpostor>>,
     /// What the field was last given the kinds of, and their meshes, held until the next kinds are set.
     leaving: Option<(Handle<Foliage>, Vec<Handle<Mesh>>)>,
     /// The kinds are to be set on the renderer at the next update.
@@ -92,6 +115,8 @@ impl ZoneField {
         self.grass.clear();
         self.kinds_wanted = true;
         self.kinds_set = false;
+        self.atlas_levels.clear();
+        self.atlas_levels_asked = false;
     }
 
     /// Whether each update waits for the grass chunks still on the jobs pool: [`ZoneGrass::set_waits`].
@@ -109,6 +134,8 @@ impl ZoneField {
         self.kinds_wanted = true;
         self.kinds_set = false;
         self.renderer_kinds = false;
+        // The stage's texture levels start again with the renderer, holding nothing.
+        self.held_whole.clear();
     }
 
     /// The foliage held and its kinds' meshes, for bringing them to a new renderer.
@@ -200,8 +227,11 @@ impl ZoneField {
         server: &mut AssetServer,
         mesh: impl Fn(AssetId) -> Option<MeshHandle>,
         texture: impl Fn(AssetId) -> Option<&'t GpuTexture>,
+        levels: &mut TextureLevels,
         renderer: &mut Renderer,
     ) {
+        self.ask_atlas_levels(server);
+        self.hold_atlases(levels, &texture);
         if self.kinds_wanted {
             // A foliage still loading waits, and so do its kinds' meshes until each is on the renderer; none, or
             // one that won't read or whose meshes won't load, clears the field.
@@ -224,10 +254,10 @@ impl ZoneField {
                 self.leaving = None;
                 return;
             }
-            // Its trees' impostor atlases, on the renderer too (M6 W16); one that won't load leaves its kind
-            // drawing its coarsest level.
+            // Its trees' impostor atlases, on the renderer too (M6 W16); one that won't load leaves its kind drawing
+            // its coarsest level. They come as they are, a desktop cook's from its tail until the level above it
+            // rises where the tier takes them whole (M6 W16b), and the kinds' atlases follow it up.
             let atlases = self.ask_atlases(server, LoadPriority::High);
-            // An atlas cooks whole, never as a tail and levels, so the view the field holds is the whole texture.
             let loading = |handle: &Handle<TextureAsset>| {
                 !matches!(server.state(handle), LoadState::Failed(_)) && texture(handle.id()).is_none()
             };
@@ -239,19 +269,16 @@ impl ZoneField {
                 return;
             }
             let read = self.foliage.as_ref().and_then(|foliage| server.get(foliage)).filter(|_| !failed);
+            let mut kind_atlases = Vec::new();
             let kinds = read.map_or_else(Vec::new, |foliage| {
-                let kinds = foliage.kinds.iter().map(|kind| {
+                kind_atlases = (foliage.kinds.iter())
+                    .map(|kind| {
+                        kind.impostor.as_ref().map(|atlas| atlas.to_native()).map(|a| (a.albedo, a.surface))
+                    })
+                    .collect();
+                let kinds = foliage.kinds.iter().zip(&kind_atlases).map(|(kind, &atlas)| {
                     let id = kind.model.to_native().mesh();
-                    let impostor = kind.impostor.as_ref().and_then(|atlas| {
-                        let atlas = atlas.to_native();
-                        let (albedo, surface) = (texture(atlas.albedo)?, texture(atlas.surface)?);
-                        Some(FieldImpostor {
-                            albedo: albedo.view().clone(),
-                            surface: surface.view().clone(),
-                            size: albedo.whole().width,
-                            bytes: albedo.bytes() + surface.bytes(),
-                        })
-                    });
+                    let impostor = atlas.and_then(|maps| field_atlas(maps, &texture));
                     mesh(id).map(|mesh| FieldKind {
                         mesh,
                         casts_shadows: !kind.grass,
@@ -283,6 +310,11 @@ impl ZoneField {
             self.leaving = None;
             self.kinds_wanted = false;
             self.kinds_set = set;
+            (self.kind_atlases, self.field_atlases) = if set {
+                (kind_atlases, kinds.into_iter().map(|kind| kind.impostor).collect())
+            } else {
+                (Vec::new(), Vec::new())
+            };
         }
         if !self.kinds_set {
             return;
@@ -312,6 +344,146 @@ impl ZoneField {
             }
         });
     }
+
+    /// Asks for the levels above its atlases' tails where the tier takes the atlases whole, once the atlases are
+    /// asked for (M6 W16b): each texture's levels from 0 until one isn't in any pack (none on the phones' cook,
+    /// whose atlases are whole), so they load beside the tails rather than after them. Let go where the tier
+    /// takes them from half the cook's side, and once every atlas is held whole (or its tail failed): the stage's
+    /// texture levels ask for them with their own handles from the update that binds, and a level they give back
+    /// must be free to leave the server, or it would never arrive again (W16b's review, R2-1).
+    fn ask_atlas_levels(&mut self, server: &mut AssetServer) {
+        if self.top != AtlasTop::Whole || self.atlases.is_empty() {
+            self.atlas_levels.clear();
+            self.atlas_levels_asked = false;
+            return;
+        }
+        if !std::mem::replace(&mut self.atlas_levels_asked, true) {
+            for atlas in &self.atlases {
+                let levels = (0..).map_while(|level| {
+                    server
+                        .load_with::<TextureLevel>(TextureLevel::id(atlas.id(), level), LoadPriority::High)
+                        .ok()
+                });
+                self.atlas_levels.extend(levels);
+            }
+        }
+        let (atlases, held) = (&self.atlases, &self.held_whole);
+        let handed_over = || {
+            atlases.iter().all(|atlas| {
+                held.contains(&atlas.id()) || matches!(server.state(atlas), LoadState::Failed(_))
+            })
+        };
+        if !self.atlas_levels.is_empty() && handed_over() {
+            self.atlas_levels.clear();
+        }
+    }
+
+    /// The levels above its atlases' tails it holds for now ([`Self::ask_atlas_levels`]), for tests.
+    #[cfg(all(test, feature = "dev"))]
+    pub(crate) fn atlas_levels_held(&self) -> usize {
+        self.atlas_levels.len()
+    }
+
+    /// The bytes of the atlases the field was last given, for tests.
+    #[cfg(all(test, feature = "dev"))]
+    pub(crate) fn given_atlas_bytes(&self) -> u64 {
+        self.field_atlases.iter().flatten().map(|atlas| atlas.bytes).sum()
+    }
+
+    /// Takes its impostor atlases from `top` from the next update (M6 W16b, [`atlas_top`]): the tier's.
+    pub(crate) fn set_atlas_top(&mut self, top: AtlasTop) {
+        self.top = top;
+    }
+
+    /// Holds each atlas on the renderer whole in the stage's texture `levels` where the tier takes its atlases whole
+    /// (M6 W16b): bound as a material binds a texture in a slot that never streams, so the level above a desktop
+    /// cook's tail loads and the texture rises to it; let go where the tier takes them from half the cook's side, or
+    /// once the zone does, so the texture lowers to its tail. Nothing binds the tail's own levels: a whole texture
+    /// (the phones' cook's) is the same either way.
+    fn hold_atlases<'t>(
+        &mut self,
+        levels: &mut TextureLevels,
+        texture: &impl Fn(AssetId) -> Option<&'t GpuTexture>,
+    ) {
+        let whole = self.top == AtlasTop::Whole;
+        let (atlases, held) = (&self.atlases, &mut self.held_whole);
+        let wanted =
+            |id: AssetId| whole && texture(id).is_some() && atlases.iter().any(|atlas| atlas.id() == id);
+        held.retain(|&id| {
+            let keep = wanted(id);
+            if !keep {
+                levels.unbind(id, true);
+            }
+            keep
+        });
+        for id in atlases.iter().map(Handle::id) {
+            if wanted(id) && !held.contains(&id) {
+                levels.bind(id, true);
+                held.push(id);
+            }
+        }
+    }
+
+    /// Gives the field its kinds' atlases again where a texture under one changed (M6 W16b): raised or lowered by a
+    /// tier change, or reloaded. The kinds and their plants stay, and nothing is built
+    /// ([`Renderer::set_field_atlases`]). A kind set without its atlas stays without; one whose texture is away
+    /// for now keeps the view it has.
+    pub(crate) fn follow_atlases<'t>(
+        &mut self,
+        texture: &impl Fn(AssetId) -> Option<&'t GpuTexture>,
+        renderer: &mut Renderer,
+    ) {
+        if !self.kinds_set {
+            return;
+        }
+        let changed = self.kind_atlases.iter().zip(&self.field_atlases).any(|(maps, given)| {
+            let (Some((albedo, surface)), Some(given)) = (maps, given) else { return false };
+            texture(*albedo).zip(texture(*surface)).is_some_and(|(albedo, surface)| {
+                given.albedo != *albedo.view() || given.surface != *surface.view()
+            })
+        });
+        if !changed {
+            return;
+        }
+        let atlases: Vec<Option<FieldImpostor>> = (self.kind_atlases.iter().zip(&self.field_atlases))
+            .map(|(maps, given)| {
+                given.as_ref().map(|given| {
+                    maps.and_then(|maps| field_atlas(maps, texture)).unwrap_or_else(|| given.clone())
+                })
+            })
+            .collect();
+        if let Err(error) = renderer.set_field_atlases(&atlases) {
+            tracing::warn!(target: LOG_TARGET, %error, "the field didn't take a zone's impostor atlases again");
+        }
+        // Either way, not asked again until a texture changes once more.
+        self.field_atlases = atlases;
+    }
+}
+
+/// Which of its impostor atlases' levels a tier takes (M6 W16b, spec §3.4's tree atlases): Desktop-Low takes them
+/// from half the desktop cook's side, 16 MiB a zone where the whole chain is 64, so the level above that is never
+/// read from the pack nor allocated; the rest take every level, which on the phones' cook is that same half side.
+pub(crate) fn atlas_top(tier: TierId) -> AtlasTop {
+    match tier {
+        TierId::DesktopLow => AtlasTop::Half,
+        TierId::DesktopHigh | TierId::MobileHigh | TierId::MobileLow => AtlasTop::Whole,
+    }
+}
+
+/// A kind's impostor atlas as the field takes it, from its albedo's and its surface's textures (`maps`) as they are
+/// on the renderer: `None` while either isn't.
+fn field_atlas<'t>(
+    (albedo, surface): (AssetId, AssetId),
+    texture: &impl Fn(AssetId) -> Option<&'t GpuTexture>,
+) -> Option<FieldImpostor> {
+    let (albedo, surface) = (texture(albedo)?, texture(surface)?);
+    Some(FieldImpostor {
+        albedo: albedo.view().clone(),
+        surface: surface.view().clone(),
+        size: albedo.whole().width,
+        bytes: albedo.bytes() + surface.bytes(),
+        skipped: albedo.top() + surface.top(),
+    })
 }
 
 /// Asks for `foliage`'s kinds' meshes at `priority`, in its kinds' order: `None` while it doesn't read.
@@ -353,4 +525,19 @@ pub(crate) fn ask_atlases(
 /// A cooked plant as the field draws it: the same sixteen bytes.
 fn field_instance(plant: ScatterInstance) -> FieldInstance {
     FieldInstance { position: plant.position, packed: plant.packed }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Desktop-Low takes the impostor atlases from half the desktop cook's side (M6 W16b); the rest take every
+    /// level, the phones too, whose own cook is that half side already.
+    #[test]
+    fn desktop_low_takes_its_impostor_atlases_from_half_the_side() {
+        assert_eq!(atlas_top(TierId::DesktopLow), AtlasTop::Half);
+        for tier in [TierId::DesktopHigh, TierId::MobileHigh, TierId::MobileLow] {
+            assert_eq!(atlas_top(tier), AtlasTop::Whole, "{tier}");
+        }
+    }
 }

@@ -2337,7 +2337,7 @@ impl Vfx {
         &mut self,
         gpu: &sapphire_rhi::GpuContext,
         sheets: &[&sapphire_assets::effect_sheet::ArchivedEffectSheet],
-        top: sapphire_assets::effect_sheet::AtlasTop,
+        top: sapphire_assets::texture::AtlasTop,
     ) -> Result<atlas::EffectAtlas, atlas::EffectAtlasError> {
         let loaded = self.atlases.load(gpu, sheets, top)?;
         self.count_atlases();

@@ -2775,19 +2775,25 @@ fn a_trip_brings_the_plants_of_the_zone_it_arrives_in() {
     assert!(walk.content.zone_field_kinds_in());
     assert!(mesh(1).iter().all(|&id| walk.content.mesh_on_renderer(id).is_some()), "room 1's kinds' meshes");
     assert_eq!(walk.renderer.stats().foliage_field.kinds, 2);
-    // Its tree's impostor atlas too (M6 W16): the coming look waited for it, so the arrival draws it at once.
+    // Its tree's impostor atlas too (M6 W16): the coming look waited for it, so the arrival draws it at once, from
+    // its tail until the level above it lands (M6 W16b).
     let lifted = walk.renderer.stats().foliage_field;
-    assert_eq!(lifted.atlas_bytes, first.atlas_bytes, "room 1's atlas as the wipe lifts: {lifted:?}");
+    assert!(
+        lifted.atlas_bytes > 0 && lifted.atlas_bytes <= first.atlas_bytes,
+        "room 1's atlas as the wipe lifts: {lifted:?}"
+    );
     walk.scene.end_arrival(&mut walk.content);
     for frame in 0..400 {
         walk.frame();
         walk.field_follows_its_cells(arriving + frame);
-        if walk.content.zone_field_settled() && frame > 0 {
+        let atlas_bytes = walk.renderer.stats().foliage_field.atlas_bytes;
+        if walk.content.zone_field_settled() && atlas_bytes == first.atlas_bytes && frame > 0 {
             break;
         }
     }
     let arrived = walk.renderer.stats().foliage_field;
     assert_eq!(arrived.plants, first.plants, "room 1's plants, as many as room 0's: {arrived:?}");
+    assert_eq!(arrived.atlas_bytes, first.atlas_bytes, "room 1's atlas whole: {arrived:?}");
     // And once what the trip let go of has gone, room 0's meshes are off the renderer.
     walk.holds();
     let mounted = walk.content.streaming_parts().0.is_mounted(&room_pack(0));
@@ -2800,10 +2806,10 @@ fn a_trip_brings_the_plants_of_the_zone_it_arrives_in() {
 }
 
 /// A new renderer (a device lost, or the sandbox's new tier: M6 W16) takes the zone's foliage, its kinds' meshes
-/// and its trees' impostor atlases, so its field has the atlas from its first update and draws every plant it
-/// had. No tree here stands past a level distance's last switch (the zone is 128 m, its cells held to 32 m),
-/// so none draws as an impostor: what's proved is the atlas on the new renderer, not an impostor drawn from it
-/// (the field's GPU tests draw those).
+/// and its trees' impostor atlases, so its field has the atlas from its first update (from its tail, M6 W16b, and
+/// whole once its level rises again) and draws every plant it had. No tree here stands past a level distance's last
+/// switch (the zone is 128 m, its cells held to 32 m), so none draws as an impostor: what's proved is the atlas on
+/// the new renderer, not an impostor drawn from it (the field's GPU tests draw those).
 #[test]
 #[ignore = "needs a GPU"]
 fn a_new_renderer_draws_the_zones_plants_with_their_impostor_atlases() {
@@ -2822,15 +2828,177 @@ fn a_new_renderer_draws_the_zones_plants_with_their_impostor_atlases() {
     walk.frame();
     let after = walk.renderer.stats().foliage_field;
     assert_eq!(after.kinds, before.kinds, "the kinds, set at the first update: {after:?}");
-    assert_eq!(after.atlas_bytes, before.atlas_bytes, "the tree's atlas with them: {after:?}");
+    // The atlas comes with them, from its tail until its level rises again (M6 W16b).
+    assert!(
+        after.atlas_bytes > 0 && after.atlas_bytes <= before.atlas_bytes,
+        "the tree's atlas with them: {after:?}"
+    );
     for frame in 0..400 {
         walk.frame();
-        if walk.content.zone_field_settled() && frame > 0 {
+        let field = walk.renderer.stats().foliage_field;
+        if walk.content.zone_field_settled() && field.atlas_bytes == before.atlas_bytes && frame > 0 {
             break;
         }
     }
     walk.field_follows_its_cells(0);
-    assert_eq!(walk.renderer.stats().foliage_field.plants, before.plants, "every plant it had");
+    let settled = walk.renderer.stats().foliage_field;
+    assert_eq!(settled.plants, before.plants, "every plant it had");
+    assert_eq!(settled.atlas_bytes, before.atlas_bytes, "the atlas whole again: {settled:?}");
+}
+
+/// A tier change takes the zone's impostor atlases to its top (M6 W16b): Desktop-Low lets go of the level above each
+/// atlas's tail, off the GPU and out of the asset server, and Desktop-High loads it from the pack again and raises
+/// each texture to it. Either way the field takes the atlases again under its plants, building nothing. Mobile-High
+/// takes them whole, as Desktop-High does.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_tier_change_takes_the_impostor_atlases_to_its_top_and_builds_nothing() {
+    use sapphire_render::quality::{TierId, TierTable};
+    let mut walk = Walk::foliage(SMALL, field_settings(1_000, 2), Vec3::new(16.0, 0.0, 16.0));
+    walk.settle();
+    walk.frame();
+    // Two maps a kind, RGBA8: the tail from half the side down to 1 × 1, and the level above it.
+    let side = sapphire_synthetic_zone::IMPOSTOR_SIDE;
+    let half_side = side / 2;
+    let tail: u64 = (0..=half_side.ilog2()).map(|level| u64::from(half_side >> level).pow(2) * 4).sum();
+    let (whole, half) = (2 * (tail + u64::from(side * side * 4)), 2 * tail);
+    let levels_resident = |walk: &Walk| walk.content.stats().resident[AssetKind::TextureLevel.index()];
+    let before = walk.renderer.stats();
+    assert_eq!((before.foliage_field.atlas_bytes, before.foliage_field.atlas_levels_skipped), (whole, 0));
+    assert!(levels_resident(&walk) > 0, "the levels above the tails, loaded");
+    let tiers = TierTable::shipped();
+    for (tier, bytes, skipped) in [
+        (TierId::DesktopLow, half, 2),
+        (TierId::DesktopHigh, whole, 0),
+        (TierId::DesktopLow, half, 2),
+        (TierId::MobileHigh, whole, 0),
+    ] {
+        walk.content.set_tier(tiers.get(tier));
+        for _ in 0..100 {
+            walk.frame();
+            if walk.renderer.stats().foliage_field.atlas_bytes == bytes && walk.content.zone_field_settled() {
+                break;
+            }
+        }
+        walk.frame();
+        let stats = walk.renderer.stats();
+        let field = stats.foliage_field;
+        assert_eq!((field.atlas_bytes, field.atlas_levels_skipped), (bytes, skipped), "{tier}: {field:?}");
+        assert_eq!(field.plants, before.foliage_field.plants, "{tier}: the plants stay");
+        assert_eq!(
+            levels_resident(&walk) > 0,
+            skipped == 0,
+            "{tier}: the levels above the tails, held or let go"
+        );
+        assert_eq!(field.pipelines, before.foliage_field.pipelines, "{tier}");
+        assert_eq!(stats.pipelines.first_use_builds, before.pipelines.first_use_builds, "{tier}");
+        assert_eq!(stats.pipelines.frame_thread_builds, before.pipelines.frame_thread_builds, "{tier}");
+    }
+}
+
+/// An atlas's level that lands draws through the field in the frame it lands (M6 W16b's review, R1): the field
+/// takes the kinds' atlases again after the stage's texture levels follow, so every frame's atlas bytes are those
+/// of the textures' tops on the GPU that frame, through Desktop-Low's lowering and Desktop-High's raise.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_raised_impostor_atlas_draws_in_the_frame_its_level_lands() {
+    use sapphire_render::quality::{TierId, TierTable};
+    let mut walk = Walk::foliage(SMALL, field_settings(1_000, 2), Vec3::new(16.0, 0.0, 16.0));
+    walk.settle();
+    walk.frame();
+    let atlases = walk.content.zone_field_atlases();
+    assert_eq!(atlases.len(), 2, "the tree's two maps");
+    // RGBA8: the tail from half the side down to 1 × 1, and the level above it.
+    let side = sapphire_synthetic_zone::IMPOSTOR_SIDE;
+    let half_side = side / 2;
+    let tail: u64 = (0..=half_side.ilog2()).map(|level| u64::from(half_side >> level).pow(2) * 4).sum();
+    let on_gpu = |walk: &Walk| -> u64 {
+        let top = |id| walk.content.texture_top(id).expect("on the renderer").0;
+        atlases.iter().map(|&id| tail + if top(id) == 0 { u64::from(side * side * 4) } else { 0 }).sum()
+    };
+    let tiers = TierTable::shipped();
+    let mut raised = 0;
+    for tier in [TierId::DesktopLow, TierId::DesktopHigh] {
+        walk.content.set_tier(tiers.get(tier));
+        let wanted =
+            if tier == TierId::DesktopLow { 2 * tail } else { 2 * (tail + u64::from(side * side * 4)) };
+        for frame in 0.. {
+            let before = on_gpu(&walk);
+            walk.frame();
+            let (now, drawn) = (on_gpu(&walk), walk.renderer.stats().foliage_field.atlas_bytes);
+            assert_eq!(drawn, now, "{tier}, frame {frame}: the field draws the tops on the GPU");
+            raised += usize::from(now > before);
+            if now == wanted {
+                break;
+            }
+            assert!(frame < 200, "{tier}: never at {wanted} bytes, {now}");
+        }
+    }
+    assert!(raised > 0, "a raise was drawn");
+}
+
+/// A capture's raise reaches the field before the capture's frame (W16b's review, R2-2): from Desktop-Low, a
+/// settle's update on Desktop-High binds the atlases and asks for their levels, and the capture's
+/// `finish_texture_levels` raises them and gives the field the whole atlases, so a one-frame capture draws them.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_captures_raise_gives_the_field_the_whole_impostor_atlases() {
+    use sapphire_render::quality::{TierId, TierTable};
+    let mut walk = Walk::foliage(SMALL, field_settings(1_000, 2), Vec3::new(16.0, 0.0, 16.0));
+    let tiers = TierTable::shipped();
+    walk.content.set_tier(tiers.get(TierId::DesktopLow));
+    walk.settle();
+    walk.frame();
+    let half = walk.renderer.stats().foliage_field.atlas_bytes;
+    assert_eq!(walk.content.zone_field_atlas_state().1, half, "Desktop-Low's tails");
+    walk.content.set_tier(tiers.get(TierId::DesktopHigh));
+    walk.content.update(&mut walk.renderer, &walk.gpu);
+    assert_eq!(walk.content.zone_field_atlas_state().1, half, "the settle's update raises nothing yet");
+    walk.content.finish_texture_levels(&mut walk.renderer, &walk.gpu);
+    let given = walk.content.zone_field_atlas_state().1;
+    assert!(given > half, "the capture's raise, given to the field: {given} against the tails' {half}");
+    walk.frame();
+    assert_eq!(walk.renderer.stats().foliage_field.atlas_bytes, given, "and drawn in the next frame");
+}
+
+/// The prefetched levels above the atlases' tails are let go once the stage's texture levels hold the atlases
+/// (W16b's review, R2-1), so a level they give back leaves the server and comes again: each atlas asked down to
+/// its tail and back to the stage's choice rises whole again.
+#[test]
+#[ignore = "needs a GPU"]
+fn an_impostor_atlas_given_back_rises_again() {
+    let mut walk = Walk::foliage(SMALL, field_settings(1_000, 2), Vec3::new(16.0, 0.0, 16.0));
+    walk.settle();
+    walk.frame();
+    let atlases = walk.content.zone_field_atlases();
+    let tops = |walk: &Walk| -> Vec<u32> {
+        atlases.iter().map(|&id| walk.content.texture_top(id).expect("on the renderer").0).collect()
+    };
+    assert!(tops(&walk).iter().all(|&top| top == 0), "whole");
+    assert_eq!(walk.content.zone_field_atlas_state().0, 0, "the prefetch let go once the atlases were held");
+    let whole = walk.renderer.stats().foliage_field.atlas_bytes;
+    for &id in &atlases {
+        walk.content.want_texture_top(id, Some(1));
+    }
+    for frame in 0.. {
+        walk.frame();
+        if tops(&walk).iter().all(|&top| top == 1) {
+            break;
+        }
+        assert!(frame < 200, "never lowered");
+    }
+    for &id in &atlases {
+        walk.content.want_texture_top(id, None);
+    }
+    for frame in 0.. {
+        walk.frame();
+        if tops(&walk).iter().all(|&top| top == 0) {
+            break;
+        }
+        assert!(frame < 400, "a level given back never came again: {:?}", tops(&walk));
+    }
+    walk.frame();
+    assert_eq!(walk.renderer.stats().foliage_field.atlas_bytes, whole, "drawn whole again");
 }
 
 /// A capture's settle (M6 G2b's `Scene::zone_streaming_unsettled`, proved here for G2d): each reason the zone's

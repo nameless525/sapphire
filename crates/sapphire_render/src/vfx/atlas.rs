@@ -16,7 +16,8 @@
 //!   `atlas_layers`, and in the memory ledger's `effects_atlas_mib`, against the tier's row (32 MiB a library on
 //!   the desktops, 8 on the phones, which `check`'s `atlas-budget` holds every library to as it cooks).
 
-use sapphire_assets::effect_sheet::{ArchivedEffectSheet, AtlasTop, LAYER_LEVELS, LAYER_SIZE, SheetTiming};
+use sapphire_assets::effect_sheet::{ArchivedEffectSheet, LAYER_LEVELS, LAYER_SIZE, SheetTiming};
+use sapphire_assets::texture::AtlasTop;
 use sapphire_assets::texture::TextureFormat;
 use sapphire_look::{VfxAtlasId, VfxSheet, VfxSheetTiming};
 use sapphire_rhi::{GpuContext, wgpu};

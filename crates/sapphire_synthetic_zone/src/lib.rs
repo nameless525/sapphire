@@ -55,7 +55,8 @@ use sapphire_assets::mesh::{
     MaterialSlot, Mesh, PositionFormat, SlotMaterial, Submesh, VERTEX_COLOR_NEUTRAL, Vertex, VertexFlags,
 };
 use sapphire_assets::pack::{Codec, PackAsset, PackError, write_pack};
-use sapphire_assets::texture::{Swizzle, Texture, TextureDesc, TextureFormat};
+use sapphire_assets::texture::{Swizzle, Texture, TextureDesc, TextureFormat, TextureTail, full_mip_count};
+use sapphire_assets::texture_level::TextureLevel;
 use sapphire_assets::{AssetId, AssetKind};
 use sapphire_serialize::cooked::AlignedVec;
 use sapphire_zone::{
@@ -472,8 +473,44 @@ fn material_bytes(base_color_map: Option<AssetId>) -> Vec<u8> {
     material.to_cooked().expect("the default material cooks").into_vec()
 }
 
-/// Texels a side of [`foliage_kinds`]' tree's impostor atlas textures: a view a texel pair, 12 a side.
-const IMPOSTOR_SIDE: u32 = 24;
+/// Texels a side of the synthetic foliage's tree's impostor atlas textures (`foliage_kinds`): a view a texel pair,
+/// 12 a side. Each is split as the desktop cook splits one (M6 W16b): a tail from half the side and its level 0.
+pub const IMPOSTOR_SIDE: u32 = 24;
+
+/// An impostor atlas's map `map` of one colour, cooked as the desktop cook splits one (M6 W16b): its tail, from
+/// half [`IMPOSTOR_SIDE`] down to 1 × 1 (a texture's own asset, `texture`), and the level above it, its level 0.
+fn atlas_bytes(texture: AssetId, map: i32) -> (Vec<u8>, Vec<u8>) {
+    let format = TextureFormat::Rgba8UnormSrgb;
+    let texel = [map as u8, 0, 128, 255];
+    let half = IMPOSTOR_SIDE / 2;
+    let desc = TextureDesc {
+        format,
+        width: half,
+        height: half,
+        mip_level_count: full_mip_count(half, half),
+        swizzle: Swizzle::IDENTITY,
+    };
+    let levels: Vec<Vec<u8>> = (0..desc.mip_level_count)
+        .map(|level| {
+            let (width, height) = desc.level_extent(level);
+            texel.repeat((width * height) as usize)
+        })
+        .collect();
+    let tail = TextureTail {
+        texture: Texture { desc, levels: levels.iter().map(Vec::as_slice).collect() },
+        above: 1,
+    };
+    let level = TextureLevel {
+        texture,
+        level: 0,
+        format: format.vk_format(),
+        width: IMPOSTOR_SIDE,
+        height: IMPOSTOR_SIDE,
+        data: texel.repeat((IMPOSTOR_SIDE * IMPOSTOR_SIDE) as usize),
+    };
+    let tail = tail.to_ktx2().expect("a synthetic tail is a valid one");
+    (tail, level.to_cooked().expect("a synthetic level cooks").into_vec())
+}
 
 /// The foliage under `root` (M6 G2d), of a tree (kind 0) and a grass (kind 1), and each kind's mesh and material:
 /// an upright card a metre square (the grass's half that), standing on its root and facing +Z, with a foliage
@@ -530,11 +567,14 @@ fn foliage_kinds(root: AssetId) -> Vec<PackAsset> {
         ));
         let model = if kind == 0 { FoliageModel::Tree(mesh_id) } else { FoliageModel::Cover(mesh_id) };
         let id = sapphire_core::Name::new(name).as_u64();
-        // The tree's impostor atlas (M6 W16): two small squares of one colour, as a cook names them.
+        // The tree's impostor atlas (M6 W16): two small squares of one colour, as a cook names them, each split as
+        // the desktop cook splits one (M6 W16b): a tail of half the side, and the level above it.
         let impostor = (kind == 0).then(|| ImpostorAtlas::of(root.sub_asset("foliage"), name));
         if let Some(atlas) = impostor {
             for (map, texture) in [(0, atlas.albedo), (1, atlas.surface)] {
-                assets.push(asset(texture, AssetKind::Texture, &texture_bytes(IMPOSTOR_SIDE, map, 0)));
+                let (tail, level) = atlas_bytes(texture, map);
+                assets.push(asset(texture, AssetKind::Texture, &tail));
+                assets.push(asset(TextureLevel::id(texture, 0), AssetKind::TextureLevel, &level));
             }
         }
         kinds.push(CookedFoliageKind { id, name: name.into(), model, grass: kind == 1, impostor });

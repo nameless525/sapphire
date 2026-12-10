@@ -1742,6 +1742,7 @@ fn far_tree(atlas: bool) -> (Frame, sapphire_render::FieldStats) {
         surface: surface.view().clone(),
         size: side,
         bytes: albedo.bytes() + surface.bytes(),
+        skipped: 0,
     });
     let kinds = [FieldKind { mesh: plant, casts_shadows: true, ring_grass: false, impostor }];
     harness.renderer.set_field_kinds(&kinds).expect("kinds");
@@ -1792,6 +1793,7 @@ fn a_tier_change_carries_the_impostor_pipeline_and_draws_the_live_fields_atlases
         surface: surface.view().clone(),
         size: side,
         bytes: albedo.bytes() + surface.bytes(),
+        skipped: 0,
     });
     harness
         .renderer
@@ -1822,6 +1824,70 @@ fn a_tier_change_carries_the_impostor_pipeline_and_draws_the_live_fields_atlases
         pixel.y > 2.0 * pixel.x && pixel.y > 2.0 * pixel.z && pixel.y > 0.01
     });
     assert!(green.count() > 20, "the card is drawn with the live field's atlas");
+}
+
+/// A kind's atlas from another top (M6 W16b: a tier change raised or lowered its textures) goes in its old one's
+/// place: the plants stay, the card draws the new textures at once, the counters follow them, and nothing is built.
+/// A kind that would gain or lose its atlas is refused: that's a new kind set.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_kinds_atlas_from_another_top_draws_at_once_and_builds_nothing() {
+    let mut harness = Harness::exact();
+    harness.camera =
+        CameraData::look_at(Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, 1.0, -1.0), Vec3::Y, 0.02, 1.0, 0.05);
+    let plant = plant(&mut harness);
+    let side = 48;
+    let surface = half_texture(&harness.gpu, side, |_, _| [0.5, 0.5, 1.0, 0.5]);
+    let atlas = |albedo: &GpuTexture, surface: &GpuTexture, skipped| FieldImpostor {
+        albedo: albedo.view().clone(),
+        surface: surface.view().clone(),
+        size: side,
+        bytes: albedo.bytes() + surface.bytes(),
+        skipped,
+    };
+    let green = half_texture(&harness.gpu, side, |_, _| [0.1, 0.6, 0.1, 1.0]);
+    let impostor = Some(atlas(&green, &surface, 0));
+    harness
+        .renderer
+        .set_field_kinds(&[FieldKind { mesh: plant, casts_shadows: true, ring_grass: false, impostor }])
+        .expect("kinds");
+    let plants = [FieldInstance::new(Vec3::new(0.0, 0.0, -200.0), 0, 255, 0, 0)];
+    let at = Vec3::from(plants[0].position);
+    let chunk = FieldChunk { kind: 0, roots_min: at, roots_max: at, instances: &plants };
+    harness.renderer.place_field_cell([0, 0], &[chunk]).expect("a cell");
+    harness.render();
+    let before = harness.renderer.stats();
+    assert_eq!((before.foliage_field.impostor_draws, before.foliage_field.atlas_levels_skipped), (1, 0));
+
+    // Half the side, each view's cell still a twelfth of the cooked base's: from the base's second level.
+    let (red, half_surface) = (
+        half_texture(&harness.gpu, side / 2, |_, _| [0.6, 0.1, 0.1, 1.0]),
+        half_texture(&harness.gpu, side / 2, |_, _| [0.5, 0.5, 1.0, 0.5]),
+    );
+    let lowered = atlas(&red, &half_surface, 2);
+    for refused in [&[][..], &[None], &[Some(lowered.clone()), None]] {
+        assert!(harness.renderer.set_field_atlases(refused).is_err(), "{} atlases", refused.len());
+    }
+    harness.renderer.set_field_atlases(&[Some(lowered.clone())]).expect("the same kinds' atlases");
+    let frame = harness.render();
+    let after = harness.renderer.stats();
+    let field = after.foliage_field;
+    assert_eq!((field.plants, field.impostor_draws), (before.foliage_field.plants, 1), "{field:?}");
+    assert_eq!((field.atlas_bytes, field.atlas_levels_skipped), (lowered.bytes, 2), "{field:?}");
+    assert_eq!(field.pipelines, before.foliage_field.pipelines);
+    assert_eq!(
+        after.pipelines.first_use_builds, before.pipelines.first_use_builds,
+        "nothing built at first use"
+    );
+    assert_eq!(after.pipelines.frame_thread_builds, before.pipelines.frame_thread_builds, "nor on the frame");
+    let reddish = |i: u32| {
+        let pixel = frame.linear(i % SIDE, i / SIDE);
+        pixel.x > 2.0 * pixel.y && pixel.x > 2.0 * pixel.z && pixel.x > 0.01
+    };
+    assert!(
+        (0..SIDE * SIDE).filter(|&i| reddish(i)).count() > 20,
+        "the card draws the lowered atlas at once"
+    );
 }
 
 /// A far tree turned by `yaw` (a 256th of a turn) under a sky of linear grey 0.3, its impostor atlas's every view a
@@ -1862,6 +1928,7 @@ fn turned_tree(yaw: u8) -> Frame {
         surface: surface.view().clone(),
         size: side,
         bytes: albedo.bytes() + surface.bytes(),
+        skipped: 0,
     });
     harness
         .renderer
@@ -2193,6 +2260,7 @@ fn fading_impostor(arm: ImpostorFade, times: &[f64]) -> (Vec<Frame>, sapphire_re
         surface: surface.view().clone(),
         size: side,
         bytes: albedo.bytes() + surface.bytes(),
+        skipped: 0,
     });
     let kinds = [FieldKind { mesh: tree, casts_shadows: false, ring_grass: false, impostor }];
     harness.renderer.set_field_kinds(&kinds).expect("kinds");

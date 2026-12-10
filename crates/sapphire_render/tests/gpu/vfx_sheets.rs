@@ -6,10 +6,9 @@
 //! BC5's two channels (the desktop cook's), and ASTC's void-extent blocks (the phones') where the device takes them.
 
 use glam::Vec3;
-use sapphire_assets::effect_sheet::{
-    AtlasTop, EffectSheet, LAYER_BYTES, LAYER_LEVELS, SheetTiming, sheet_format,
-};
+use sapphire_assets::effect_sheet::{EffectSheet, LAYER_BYTES, LAYER_LEVELS, SheetTiming, sheet_format};
 use sapphire_assets::material::AlignedVec;
+use sapphire_assets::texture::AtlasTop;
 use sapphire_render::{PipelineInventory, VfxAtlasId, VfxSheetFrame, VfxSprite, effect_atlas_layers};
 use sapphire_rhi::wgpu;
 

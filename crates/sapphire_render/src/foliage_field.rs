@@ -88,7 +88,10 @@
 //! switch from the last level to the impostor crossfades as a level switch does (below) where the tier's
 //! [`FieldSettings::crossfade`] is on, the desktops, and pops on both phones, as their level switches do: the
 //! impostor's own pipeline takes the same dither, and its cut is the impostor's one discard. Its one pipeline
-//! is built with the field's when a kind set has an atlas, and never otherwise.
+//! is built with the field's when a kind set has an atlas, and never otherwise. An atlas's views start at the
+//! tier's top (M6 W16b: Desktop-Low's from half the desktop cook's side), and a tier change gives the kinds'
+//! atlases again from the new one ([`Renderer::set_field_atlases`](crate::Renderer::set_field_atlases)), keeping
+//! the plants and building nothing.
 //!
 //! # Previews and crossfades (M6 G2c)
 //!
@@ -262,17 +265,20 @@ pub struct FieldKind {
     pub impostor: Option<FieldImpostor>,
 }
 
-/// A tree kind's impostor atlas (M6 W16, `sapphire_zone::foliage::ImpostorAtlas`), whole on the GPU: 12 × 12
-/// views of its LOD0 framed by the sphere around its mesh's bounds.
+/// A tree kind's impostor atlas (M6 W16, `sapphire_zone::foliage::ImpostorAtlas`) on the GPU: 12 × 12 views of its
+/// LOD0 framed by the sphere around its mesh's bounds, from the tier's top (M6 W16b: Desktop-Low's from half the
+/// desktop cook's side, the levels above never loaded).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FieldImpostor {
-    /// The albedo with coverage, and the surface (octahedral normal, occlusion, depth).
+    /// The albedo with coverage, and the surface (octahedral normal, occlusion, depth), from their tops on the GPU.
     pub albedo: wgpu::TextureView,
     pub surface: wgpu::TextureView,
-    /// Texels a side, of the cooked atlas's base: each view spans a twelfth of it, rounded down.
+    /// Texels a side, of the cooked atlas's base: each view spans a twelfth of it, rounded down, at every level.
     pub size: u32,
     /// Both textures' bytes on the GPU.
     pub bytes: u64,
+    /// The cooked levels above the views' tops, both textures' together (M6 W16b): 0 for a whole atlas.
+    pub skipped: u32,
 }
 
 /// One chunk of a cell: one kind's plants whose roots lie in one chunk square, and the box around
@@ -299,6 +305,10 @@ pub enum FieldError {
     BadBox { chunk: usize },
     #[error("the field holds at most {max} plants")]
     TooManyPlants { max: u64 },
+    #[error(
+        "{given} atlases for {kinds} kinds, or kind {kind} gains or loses its atlas: that's a new kind set"
+    )]
+    OtherAtlases { given: usize, kinds: usize, kind: usize },
 }
 
 /// The field's tier settings (`tiers.ron`'s `foliage_field`; see the [module docs](self)).
@@ -465,8 +475,12 @@ pub struct FieldStats {
     /// The main view's plants drawn as impostors (M6 W16), and its impostor draws, within the cap.
     pub impostors: u32,
     pub impostor_draws: u32,
-    /// The kinds' impostor atlases' bytes on the GPU (M6 W16): resident while their kinds are set.
+    /// The kinds' impostor atlases' bytes on the GPU (M6 W16): resident while their kinds are set, from the tier's
+    /// top (M6 W16b). Spec §3.4's row: 64 MiB on Desktop-High, 16 on the other tiers.
     pub atlas_bytes: u64,
+    /// The cooked levels above those tops, every atlas's textures' together (M6 W16b): one a texture on Desktop-Low
+    /// with the desktop cook, none elsewhere.
+    pub atlas_levels_skipped: u32,
     /// The field's pipelines built.
     pub pipelines: u32,
     /// This frame's lay-outs of every cell's plants (0 or 1: only when an arrival's range found no room in
@@ -1572,6 +1586,28 @@ impl FoliageField {
         Ok(())
     }
 
+    /// Puts `atlases` in the kinds' atlases' places, kind by kind (M6 W16b): the same kinds' atlases from another
+    /// top, or their textures again. The plants and the pipelines stay; the atlases' groups are made again at the
+    /// next frame. Refused unless each kind with an atlas gets one and each without gets none.
+    pub(crate) fn set_atlases(&mut self, atlases: &[Option<FieldImpostor>]) -> Result<(), FieldError> {
+        let kinds = &mut self.lists.kinds;
+        let (given, count) = (atlases.len(), kinds.len());
+        let other =
+            kinds.iter().zip(atlases).position(|(kind, atlas)| kind.impostor.is_some() != atlas.is_some());
+        if given != count || other.is_some() {
+            return Err(FieldError::OtherAtlases {
+                given,
+                kinds: count,
+                kind: other.unwrap_or(given.min(count)),
+            });
+        }
+        for (kind, atlas) in kinds.iter_mut().zip(atlases) {
+            kind.impostor.clone_from(atlas);
+        }
+        self.gpu.atlases_stale = true;
+        Ok(())
+    }
+
     /// Places `chunks` as cell `cell`, replacing what it held; whether the plants of a kind that
     /// casts changed. The plants are laid out again once, at the next frame.
     pub(crate) fn place(&mut self, cell: [i32; 2], chunks: &[FieldChunk<'_>]) -> Result<bool, FieldError> {
@@ -1906,8 +1942,9 @@ impl FoliageField {
         };
         lists.cull(&frame);
         lists.stats.cull_time = stopwatch.elapsed();
-        lists.stats.atlas_bytes =
-            lists.kinds.iter().filter_map(|kind| kind.impostor.as_ref()).map(|atlas| atlas.bytes).sum();
+        let atlases = || lists.kinds.iter().filter_map(|kind| kind.impostor.as_ref());
+        lists.stats.atlas_bytes = atlases().map(|atlas| atlas.bytes).sum();
+        lists.stats.atlas_levels_skipped = atlases().map(|atlas| atlas.skipped).sum();
         self.upload(device, queue, inputs);
     }
 

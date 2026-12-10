@@ -47,8 +47,8 @@ use crate::environment::EnvironmentSettings;
 use crate::fog::{FogAdmission, FogCards, FogStats, FogVolumeSettings, GpuFog, GpuUnderwater};
 use crate::foliage::{self, FoliageSettings, WindPush};
 use crate::foliage_field::{
-    FieldChunk, FieldError, FieldFrameInputs, FieldKind, FieldPreview, FieldSettings, FieldStats, FieldView,
-    FoliageField,
+    FieldChunk, FieldError, FieldFrameInputs, FieldImpostor, FieldKind, FieldPreview, FieldSettings,
+    FieldStats, FieldView, FoliageField,
 };
 use crate::gpu_types::{FrameUniforms, ViewUniforms};
 use crate::graph::{FrameGraph, GraphExecutor, PassContext, TextureId};
@@ -2073,6 +2073,14 @@ impl Renderer {
         self.field_preview = preview;
     }
 
+    /// Puts `atlases` in the foliage field's kinds' impostor atlases' places, kind by kind (M6 W16b): the kinds
+    /// set's atlases from another top, after a tier change raised or lowered their textures, or their textures
+    /// again. Their plants stay and nothing is built. Refused unless each kind with an atlas gets one and each
+    /// without gets none: a kind that gains or loses one is a new kind set ([`Self::set_field_kinds`]).
+    pub fn set_field_atlases(&mut self, atlases: &[Option<FieldImpostor>]) -> Result<(), FieldError> {
+        self.field.set_atlases(atlases)
+    }
+
     /// Places a cell's plants in the foliage field (M6 G2a): `chunks`, each one kind's plants in one
     /// chunk square, replacing what `cell` held. What a zone's cell activation calls with its cooked
     /// scatter set's chunks (G2b's `place_scatter`). The plants are laid out and the buffer written
@@ -3240,7 +3248,7 @@ impl Renderer {
         &mut self,
         gpu: &GpuContext,
         sheets: &[&sapphire_assets::effect_sheet::ArchivedEffectSheet],
-        top: sapphire_assets::effect_sheet::AtlasTop,
+        top: sapphire_assets::texture::AtlasTop,
     ) -> Result<EffectAtlas, EffectAtlasError> {
         self.vfx.load_atlas(gpu, sheets, top)
     }

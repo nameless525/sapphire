@@ -369,6 +369,29 @@ pub fn tail_top(desc: &TextureDesc) -> u32 {
     (0..=small).take_while(|&level| can_be_top(desc, level)).last().unwrap_or(0)
 }
 
+/// A tier's top for an atlas: its whole chain, or its levels from half its side (M6 N4b, generalized by W16b).
+/// This crate only names it and prices an effects atlas's layers by it ([`AtlasTop::bytes`]); the stage applies
+/// it, to the effects atlas by the layers it builds and to the impostor atlases by holding or not holding the
+/// level their cook splits off above the tail.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AtlasTop {
+    /// Every level, from the cook's top.
+    #[default]
+    Whole,
+    /// From half the cook's top down.
+    Half,
+}
+
+impl AtlasTop {
+    /// The first level it takes.
+    pub const fn first_level(self) -> u32 {
+        match self {
+            Self::Whole => 0,
+            Self::Half => 1,
+        }
+    }
+}
+
 /// A texture's shape: everything except its texel data.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TextureDesc {

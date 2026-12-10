@@ -95,7 +95,7 @@ use sapphire_assets::AssetChange;
 #[cfg(any(feature = "dev", feature = "tools"))]
 use sapphire_assets::RemountReport;
 use sapphire_assets::cue::Cue;
-use sapphire_assets::effect_sheet::{AtlasTop, EffectSheet};
+use sapphire_assets::effect_sheet::EffectSheet;
 use sapphire_assets::effects::Effects;
 use sapphire_assets::font::{FONTS_PACK, Font, FontChains};
 #[cfg(not(feature = "dev"))]
@@ -114,6 +114,7 @@ use sapphire_assets::reflections::ReflectionProbes;
 use sapphire_assets::rig::{ArchivedCharacterRig, CharacterRig};
 use sapphire_assets::score::Score;
 use sapphire_assets::sound::{AUDIO_PACK, Sound};
+use sapphire_assets::texture::AtlasTop;
 use sapphire_assets::texture::TextureTail;
 use sapphire_assets::texture_level::TextureLevel;
 use sapphire_assets::ui::{UI_PACK, UiDocument};
@@ -1943,6 +1944,9 @@ impl Content {
         // then raises within it.
         self.texture_raise = u64::from(tier.texture_raise_kib) << 10;
         self.set_texture_streaming(self.gpu.levels.streaming().is_some());
+        // The zone's impostor atlases from the tier's top (M6 W16b): the next update holds them whole or lets their
+        // top go, and the field takes them again as they rise or lower.
+        self.zone_field.set_atlas_top(crate::zone_field::atlas_top(tier.id));
     }
 
     /// Starts the IO thread on the app's content root, mounts the shared pack and starts loading
@@ -2098,13 +2102,21 @@ impl Content {
         if std::mem::take(&mut self.gpu.water_changed) {
             self.water_stamp += 1;
         }
-        let (meshes, textures) = (&self.gpu.meshes, &self.gpu.textures);
+        let (meshes, textures, levels) = (&self.gpu.meshes, &self.gpu.textures, &mut self.gpu.levels);
         let mesh = |id| meshes.get(&id).map(|held| held.object.handle);
         let texture = |id| textures.get(&id).map(|held| &held.object);
-        self.zone_field.update(&mut self.server, mesh, texture, renderer);
+        self.zone_field.update(&mut self.server, mesh, texture, levels, renderer);
         self.gpu.hold_whole(&self.whole_meshes);
         self.gpu.follow_levels(&mut self.server, renderer, false);
+        self.follow_field_atlases(renderer);
         self.gpu.follow_give_back(renderer);
+    }
+
+    /// Gives the foliage field its kinds' impostor atlases again where a texture under one rose or lowered (M6
+    /// W16b): after the levels follow, so the frame that draws a raise draws it through the field too.
+    fn follow_field_atlases(&mut self, renderer: &mut Renderer) {
+        let textures = &self.gpu.textures;
+        self.zone_field.follow_atlases(&|id| textures.get(&id).map(|held| &held.object), renderer);
     }
 
     /// Streams textures by what the views draw (`true`, M5 M5), inside the tier's zone texture pool
@@ -2207,6 +2219,13 @@ impl Content {
     /// under it, with a warning. While the streamer is on, each texture goes to the top it plans for it,
     /// within the pool, from the coverage of the frame drawn last instead (a capture that streams, M5 M5).
     pub fn finish_texture_levels(&mut self, renderer: &mut Renderer, gpu: &GpuContext) {
+        self.raise_for_capture(renderer, gpu);
+        // The foliage field's impostor atlases from the tops they rose to (M6 W16b).
+        self.follow_field_atlases(renderer);
+    }
+
+    /// [`Self::finish_texture_levels`]' loads and raises.
+    fn raise_for_capture(&mut self, renderer: &mut Renderer, gpu: &GpuContext) {
         let stopwatch = Stopwatch::start();
         let streaming = self.gpu.levels.streaming().is_some();
         loop {
@@ -3644,6 +3663,19 @@ impl Content {
     #[must_use]
     pub fn zone_field_settled(&self) -> bool {
         self.zone_field.settled()
+    }
+
+    /// The zone on stage's impostor atlases' textures, as asked for (M6 W16b's tests).
+    #[cfg(all(test, feature = "dev"))]
+    pub(crate) fn zone_field_atlases(&self) -> Vec<AssetId> {
+        self.zone_field.atlases().iter().map(Handle::id).collect()
+    }
+
+    /// The zone field's prefetched atlas levels still held, and the bytes of the atlases it last gave the field
+    /// (M6 W16b's tests).
+    #[cfg(all(test, feature = "dev"))]
+    pub(crate) fn zone_field_atlas_state(&self) -> (usize, u64) {
+        (self.zone_field.atlas_levels_held(), self.zone_field.given_atlas_bytes())
     }
 
     /// What the zone on stage's cells held and handed the foliage field at the last update (M6 G2b, rule R9).
@@ -8229,6 +8261,26 @@ mod tests {
     #[ignore = "needs a GPU"]
     fn a_split_texture_rises_whole_and_reloads_in_place() {
         split_texture_rises_whole_and_reloads_in_place(false);
+    }
+
+    /// A tier's top is for the textures whose kind allows one (M6 W16b): Desktop-Low takes the impostor atlases
+    /// from half the desktop cook's side (`scene::zone_tests`' `a_tier_change_takes_the_impostor_atlases_…`), but a
+    /// material's texture split the same way, a tail and the level above it, keeps its top there and on every tier.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn a_tier_top_leaves_a_texture_that_isnt_an_atlas_whole() {
+        use sapphire_render::quality::{TierId, TierTable};
+        let mut stage = Stage::split_texture(&[10, 20, 30], 1);
+        stage.frames_until(|stage| stage.split_top() == (0, 1));
+        let tiers = TierTable::shipped();
+        for tier in [TierId::DesktopLow, TierId::MobileLow, TierId::DesktopHigh] {
+            stage.content.set_tier(tiers.get(tier));
+            for _ in 0..8 {
+                stage.frame();
+            }
+            assert_eq!(stage.split_top(), (0, 1), "{tier}: whole");
+            assert!(stage.content.server.is_resident(TextureLevel::id(SPLIT, 0)), "{tier}: its level held");
+        }
     }
 
     /// The same, streaming, the texture asked whole (M6 J4): the streamer's own walk (skipping idle textures) and

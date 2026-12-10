@@ -29,7 +29,7 @@ use bevy_reflect::TypePath;
 use sapphire_reflect::Versioned;
 use sapphire_serialize::cooked::{AlignedVec, CookedError};
 
-use crate::texture::{AstcBlock, TextureFormat, full_mip_count};
+use crate::texture::{AstcBlock, AtlasTop, TextureFormat, full_mip_count};
 
 /// Conventional file extension for cooked effect sheets.
 pub const SHEET_EXTENSION: &str = "ssheet";
@@ -69,24 +69,10 @@ pub const fn sheet_format(mobile: bool) -> TextureFormat {
     }
 }
 
-/// Which of a layer's levels a tier's atlas takes, from the top (see the [module docs](self)).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AtlasTop {
-    /// Every level, from [`LAYER_SIZE`]²: Desktop-High, Desktop-Low and Mobile-High.
-    Whole,
-    /// From half of [`LAYER_SIZE`] down: Mobile-Low.
-    Half,
-}
-
+/// A layer's levels at a tier's top (see the [module docs](self)): every level from [`LAYER_SIZE`]² on
+/// Desktop-High, Desktop-Low and Mobile-High ([`AtlasTop::Whole`]), from half of it on Mobile-Low
+/// ([`AtlasTop::Half`]).
 impl AtlasTop {
-    /// The first level it takes.
-    pub const fn first_level(self) -> u32 {
-        match self {
-            Self::Whole => 0,
-            Self::Half => 1,
-        }
-    }
-
     /// What `layers` layers cost at this top.
     pub const fn bytes(self, layers: u64) -> u64 {
         layers * layer_bytes(self)

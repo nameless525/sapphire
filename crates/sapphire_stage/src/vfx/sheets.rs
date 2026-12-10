@@ -9,7 +9,7 @@
 //! as shipped.
 
 use sapphire_assets::AssetId;
-use sapphire_assets::effect_sheet::AtlasTop;
+use sapphire_assets::texture::AtlasTop;
 use sapphire_render::quality::TierId;
 use sapphire_render::{EffectAtlas, VfxSheet};
 use sapphire_vfx::EffectLibrary;

@@ -60,7 +60,8 @@ fn os_pictures_root(
 }
 
 /// The pictures folder a `user-dirs.dirs` names, `$HOME` put for `home`: `None` if it names none, or only the
-/// home folder itself (xdg-user-dirs' way of turning one off).
+/// home folder itself (xdg-user-dirs' way of turning one off). A Linux path is absolute when it has a root, which
+/// `has_root` reads the same on every host (Windows' `is_absolute` also wants a drive), so the tests run anywhere.
 fn user_dirs_pictures(text: &str, home: &Path) -> Option<PathBuf> {
     let value = text.lines().find_map(|line| line.trim().strip_prefix("XDG_PICTURES_DIR="))?;
     let value = value.trim().trim_matches('"');
@@ -68,7 +69,7 @@ fn user_dirs_pictures(text: &str, home: &Path) -> Option<PathBuf> {
         Some(rest) => home.join(rest.trim_start_matches('/')),
         None => PathBuf::from(value),
     };
-    (path.is_absolute() && path != home).then_some(path)
+    (path.has_root() && path != home).then_some(path)
 }
 
 /// Writes `png`, an encoded PNG, into `dir`, made if it isn't there, as a new picture named for `seconds`, the

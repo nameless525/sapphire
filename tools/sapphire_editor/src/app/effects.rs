@@ -36,7 +36,7 @@ use crate::effects::{
     Layer, MESH_ALIGNS, MESH_SHAPES, Place, RENDERS, SOURCES, SPIN_NUMBERS, STEPS, TRIGGERS, WRAP,
     WRAP_NUMBERS, bend_added, budget_line, emitter_terms, events_added, force_numbers, forces_added,
     forces_moved, light_added, light_values, render_name, render_picked, render_refused, sheet_name,
-    source_name, source_numbers,
+    source_name, source_numbers, takes_light,
 };
 use crate::game::GameTarget;
 use crate::look::{LookShot, LookShown, LookView, Side};
@@ -546,7 +546,8 @@ impl Editor {
         ui.separator();
         ui.label(RichText::new("Look").strong());
         ui.horizontal_wrapped(|ui| {
-            for (light, name) in LIGHTS {
+            for (light, name) in LIGHTS.into_iter().filter(|&(light, _)| takes_light(&emitter.render, light))
+            {
                 if ui.selectable_label(emitter.light == light, name).clicked() && emitter.light != light {
                     asked.push(pick(format!("{path}.light"), name));
                 }

@@ -294,8 +294,8 @@ pub const MOST_ROOMED_LIFE: f32 = 240.0;
 pub const MOST_COUNTED_INTERVAL: f32 = 60.0;
 
 /// How an emitter's particles draw (M6 N6): as quads, the default, joined into strips through the ribbons' path, or
-/// as meshes (M6 N7). A strip is light, as a trail is: its emitter's `light` stays emissive, and it shows no `sheet`
-/// or `shape`.
+/// as meshes (M6 N7). A strip is light, as a trail is, or in banded light (M6 N6b): its emitter's `light` is emissive
+/// or banded, never lit, and it shows no `sheet` or `shape`.
 #[derive(Reflect, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[reflect(Serialize, Deserialize)]
 pub enum Render {
@@ -557,8 +557,7 @@ pub struct EmitterDesc {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub events: Vec<ParticleEvent>,
     /// How its particles draw (M6 N6): as quads, left out, joined into a ribbon or beams through the ribbons' path,
-    /// or as meshes (M6 N7). A strip takes no painted sheet and no light but its own; a mesh no painted sheet and no
-    /// light but its own or banded.
+    /// or as meshes (M6 N7). A strip or a mesh takes no painted sheet and no light but its own or banded (M6 N6b).
     #[serde(default, skip_serializing_if = "Render::is_sprite")]
     pub render: Render,
     /// The light it casts on the world round it while its particles live (M6 N13). Left out where it casts none,
@@ -980,8 +979,9 @@ impl EffectLibrary {
     /// Gives emitter `emitter` of effect `effect` `light` and `step` (M6 N5), saying whether it took them: as
     /// [`Self::set_sheet`], they change only how its quads look, so the library stays valid. A stateless emitter
     /// takes neither banded light nor a step (its draw has neither), so it refuses them, as a document would; a strip
-    /// (M6 N6) takes a step and no light but its own, and so does a bend (M6 N13). What a tool laying the look's
-    /// terms over a library calls (the sandbox's `--effect-terms on`, the stage's `banded-dust`).
+    /// (M6 N6) or a mesh (M6 N7) takes a step and no light but its own or banded (M6 N6b), and a bend (M6 N13) a step
+    /// and no light but its own. What a tool laying the look's terms over a library calls (the sandbox's
+    /// `--effect-terms on`, the stage's `banded-dust`).
     pub fn set_look(
         &mut self,
         effect: EffectId,
@@ -997,12 +997,11 @@ impl EffectLibrary {
         if emitter.is_stateless() && (light == Light::Banded || step.is_some()) {
             return false;
         }
-        // A strip is light (M6 N6): it takes a step, never another light; a bend (M6 N13) takes none but that. A
-        // mesh (M6 N7) is light or banded.
-        if (emitter.render.is_strip() || emitter.render.is_bend()) && light != Light::Emissive {
-            return false;
-        }
-        if emitter.render.is_mesh() && light == Light::Lit {
+        // A strip (M6 N6) or a mesh (M6 N7) is light or banded (M6 N6b), never lit; a bend (M6 N13) takes no light
+        // but its own.
+        if ((emitter.render.is_strip() || emitter.render.is_mesh()) && light == Light::Lit)
+            || (emitter.render.is_bend() && light != Light::Emissive)
+        {
             return false;
         }
         emitter.light = light;
@@ -1012,10 +1011,19 @@ impl EffectLibrary {
 
     /// Whether any of its emitters' quads take banded light (M6 N5): what a scene declares so the renderer builds the
     /// sprites' banded variant ahead, and builds none of it otherwise. A banded mesh emitter's are
-    /// [`Self::has_banded_meshes`].
+    /// [`Self::has_banded_meshes`], and a banded strip's [`Self::has_banded_strips`].
     #[must_use]
     pub fn has_banded(&self) -> bool {
-        self.emitters().any(|emitter| emitter.light == Light::Banded && !emitter.render.is_mesh())
+        self.emitters().any(|emitter| {
+            emitter.light == Light::Banded && !emitter.render.is_mesh() && !emitter.render.is_strip()
+        })
+    }
+
+    /// Whether any of its emitters draws strips in banded light (M6 N6b): what a scene declares so the renderer builds
+    /// the banded variant's ribbon path ahead, and builds none of it otherwise.
+    #[must_use]
+    pub fn has_banded_strips(&self) -> bool {
+        self.emitters().any(|emitter| emitter.light == Light::Banded && emitter.render.is_strip())
     }
 
     /// Whether any of its emitters casts a light (M6 N13): a world whose library has none passes over none of its
@@ -1318,9 +1326,9 @@ impl EmitterDesc {
         )
     }
 
-    /// What a strip can't do (M6 N6): be stateless, take light or a sheet, spawn along a move (whose points can't be
-    /// counted), live past [`MOST_ROOMED_LIFE`] or repeat past [`MOST_COUNTED_INTERVAL`] (M6 N7), or draw more points
-    /// at once than [`MAX_STRIP_POINTS`].
+    /// What a strip can't do (M6 N6): be stateless, be lit (it is light, or banded, M6 N6b), show a sheet, spawn along
+    /// a move (whose points can't be counted), live past [`MOST_ROOMED_LIFE`] or repeat past [`MOST_COUNTED_INTERVAL`]
+    /// (M6 N7), or draw more points at once than [`MAX_STRIP_POINTS`].
     fn strip_problem(&self) -> Result<(), Problem> {
         match &self.render {
             Render::Sprite | Render::Mesh { .. } | Render::Bend(_) => {}
@@ -1348,7 +1356,7 @@ impl EmitterDesc {
             }
         }
         require(!self.is_stateless(), "sim", "a stateless emitter draws quads, never strips")?;
-        require(self.light == Light::Emissive, "light", "a strip is light: it takes no other")?;
+        require(self.light != Light::Lit, "light", "a strip is light or banded, never lit")?;
         require(self.sheet.is_none(), "sheet", "a strip shows no painted sheet")?;
         require(
             !matches!(self.spawn, Spawn::PerMeter { .. }),
@@ -1511,6 +1519,7 @@ impl TrailDesc {
 mod tests {
     use super::*;
     use crate::events::{EventTrigger, MAX_EVENT_DEPTH};
+    use crate::mesh::Bend;
 
     fn emitter() -> EmitterDesc {
         EmitterDesc {
@@ -1965,8 +1974,8 @@ mod tests {
     }
 
     /// M6 N6: a ribbon and a beam take only what a strip can draw, and each refusal names its field: the render
-    /// mode's own fields, a stateless emitter, a light but its own, a sheet, a spawn along a move, and more points
-    /// at once than Mobile-Low's cap.
+    /// mode's own fields, a stateless emitter, a lit one (M6 N6b: banded light is a strip's), a sheet, a spawn along a
+    /// move, and more points at once than Mobile-Low's cap.
     #[test]
     fn a_strip_takes_only_what_it_can_draw_and_each_refusal_is_named() {
         let strip = |render| EmitterDesc { render, ..emitter() };
@@ -1974,6 +1983,8 @@ mod tests {
             [ribbon(RibbonUv::Segment), ribbon(RibbonUv::Stretch), ribbon(RibbonUv::Tile(0.5)), beam(16, 0.2)]
         {
             assert!(library_of(strip(render.clone())).is_ok(), "{render:?}");
+            let banded = EmitterDesc { light: Light::Banded, ..strip(render.clone()) };
+            assert!(library_of(banded).is_ok(), "banded {render:?}");
         }
         let local = |point| Render::Beam { to: BeamEnd::Local(point), segments: 4, jitter: 0.0 };
         assert!(library_of(strip(local([0.0, 1.0, 2.0]))).is_ok());
@@ -2082,7 +2093,8 @@ mod tests {
     }
 
     /// M6 N6: an emitter writes `render` only where it draws strips, so a library of quads writes as it did, and a
-    /// strip round-trips; a strip refuses a sheet or a light laid over it, as its document would, and takes a step.
+    /// strip round-trips; a strip refuses a sheet or lit light laid over it, as its document would, and takes a step
+    /// and banded light (M6 N6b), which it writes and reads back.
     #[test]
     fn a_render_mode_writes_only_where_an_emitter_draws_strips() {
         let plain = library_of(emitter()).expect("valid");
@@ -2094,9 +2106,28 @@ mod tests {
             assert_eq!(EffectLibrary::from_ron(&text).expect("reads"), strip);
             let before = strip.clone();
             assert!(!strip.set_sheet(EffectId(0), 0, Some(AssetId::from_bytes([3; 16]))));
-            assert!(!strip.set_look(EffectId(0), 0, Light::Banded, None));
+            assert!(!strip.set_look(EffectId(0), 0, Light::Lit, None));
             assert_eq!(strip, before, "a refused term changes nothing");
+            assert!(!strip.has_banded() && !strip.has_banded_strips());
+            assert!(strip.set_look(EffectId(0), 0, Light::Banded, Some(Stepping::Twos)));
+            assert!(strip.has_banded_strips() && !strip.has_banded(), "a banded strip's is its own variant");
+            let text = strip.to_ron().expect("written");
+            assert!(text.contains("light: Banded"), "{text}");
+            assert_eq!(EffectLibrary::from_ron(&text).expect("reads"), strip);
             assert!(strip.set_look(EffectId(0), 0, Light::Emissive, Some(Stepping::Twos)));
+        }
+        // A bend takes no light but its own, banded none either (M6 N13).
+        let bend = Render::Bend(Distortion { bend: Bend::Shimmer, strength: Curve(vec![(0.0, 0.01)]) });
+        let mut bending = library_of(EmitterDesc { render: bend.clone(), ..emitter() }).expect("valid");
+        for light in [Light::Banded, Light::Lit] {
+            assert!(!bending.set_look(EffectId(0), 0, light, None), "{light:?}");
+            assert_eq!(
+                emitter_error(|bad| {
+                    bad.render = bend.clone();
+                    bad.light = light;
+                }),
+                "light"
+            );
         }
     }
 

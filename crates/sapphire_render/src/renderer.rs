@@ -3438,6 +3438,7 @@ impl Renderer {
                     sheets: inventory.effect_sheets,
                     banded: inventory.effect_bands,
                     mesh_bands: inventory.effect_mesh_bands,
+                    strip_bands: inventory.effect_strip_bands,
                     stateless: inventory.stateless_effects,
                     stateless_sheets: inventory.stateless_effects && inventory.effect_sheets,
                 },
@@ -3693,6 +3694,7 @@ impl Renderer {
                 sheets: inventory.effect_sheets,
                 banded: inventory.effect_bands,
                 mesh_bands: inventory.effect_mesh_bands,
+                strip_bands: inventory.effect_strip_bands,
                 stateless: inventory.stateless_effects,
                 stateless_sheets: inventory.stateless_effects && inventory.effect_sheets,
             };

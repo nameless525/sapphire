@@ -2,14 +2,14 @@
 //! function of its clock and seed, and both under the ribbon points' cap.
 
 use glam::Vec3;
-use sapphire_look::VfxFrame;
+use sapphire_look::{VfxFrame, VfxRibbonPoint};
 
 use super::{ALL_RUN, TICK, dots, frame_of, trail, world_of};
 use crate::curve::Curve;
 use crate::world::strip::beam_point;
 use crate::{
-    BeamEnd, Effect, EffectId, EmitterDesc, Motion, OwnerId, OwnerSteps, Placement, Render, RibbonUv, Spawn,
-    Stepping, VfxBudget,
+    BeamEnd, Effect, EffectId, EffectLibrary, EmitterDesc, Light, Motion, OwnerId, OwnerSteps, Placement,
+    Render, RibbonUv, Spawn, Stepping, VfxBudget, VfxWorld,
 };
 
 /// An effect of one emitter drawing as `render`: a rate of 30 a second, each particle flying along +X at 1 m/s for
@@ -231,4 +231,60 @@ fn strips_share_the_ribbon_cap_and_count_what_doesnt_fit() {
     let frame = frame_of(&mut world);
     assert!(frame.ribbon_points.len() <= 10);
     assert_eq!((frame.stats.ribbons, frame.stats.strips), (1, 0), "the trail fills the cap");
+}
+
+/// M6 N6b: banded light on a strip changes how it draws, never where: a ribbon and a beam in banded light write the
+/// same points as their emissive twins to the bit over 600 steps, marked banded, and the sparks beside them the same
+/// sprites; a library written before (version 4, before strips, so it has no strip to band) plays its sprites under
+/// version 5 to the bit over the same 600 steps (each step of the first half second sampled, as its bursts live).
+#[test]
+fn a_banded_strip_moves_nothing_and_an_older_library_plays_as_before() {
+    let effects = |light: Light| {
+        let mut effects =
+            vec![strip(ribbon(RibbonUv::Stretch)), beam(BeamEnd::Local([0.0, 2.0, 0.0]), 8, 0.2)];
+        for effect in &mut effects {
+            effect.emitters[0].light = light;
+            let sparks = EmitterDesc {
+                name: "sparks".to_owned(),
+                render: Render::Sprite,
+                light: Light::Emissive,
+                ..effect.emitters[0].clone()
+            };
+            effect.emitters.push(sparks);
+        }
+        effects
+    };
+    let play = |library: EffectLibrary| {
+        let mut world = VfxWorld::new(library, VfxBudget::DESKTOP_HIGH, 7);
+        for index in 0..world.library().effects().len() {
+            world.spawn(EffectId(index as u16), OwnerId::WORLD, Placement::default());
+        }
+        let mut frames = Vec::new();
+        for step in 1..=600 {
+            world.advance(&ALL_RUN);
+            if step <= 30 || step % 60 == 0 {
+                frames.push(frame_of(&mut world));
+            }
+        }
+        frames
+    };
+    let emissive = play(EffectLibrary::new(effects(Light::Emissive)).expect("valid"));
+    let banded = play(EffectLibrary::new(effects(Light::Banded)).expect("valid"));
+    for (plain, banded) in emissive.iter().zip(&banded) {
+        assert!(plain.ribbon_points.iter().all(|point| !point.banded));
+        assert!(banded.ribbon_points.iter().all(|point| point.banded));
+        let unmarked: Vec<_> =
+            banded.ribbon_points.iter().map(|&point| VfxRibbonPoint { banded: false, ..point }).collect();
+        assert_eq!(unmarked, plain.ribbon_points);
+        assert_eq!(banded.sprites, plain.sprites);
+    }
+    assert!(
+        emissive.iter().filter(|frame| frame.ribbon_points.len() > 10).count() >= 10,
+        "its strips are compared"
+    );
+    let text = include_str!("../../testdata/v4.effects.ron");
+    let four = play(EffectLibrary::from_ron(text).expect("version 4 reads"));
+    let five = play(EffectLibrary::from_ron(&text.replacen("version: 4,", "version: 5,", 1)).expect("reads"));
+    assert!(four.iter().any(|frame| !frame.sprites.is_empty()), "its sprites are compared");
+    assert_eq!(four, five);
 }

@@ -213,8 +213,8 @@ pub struct VfxSprite {
 
 /// A point along a ribbon: two rails, and how the cross-section between them looks there. A
 /// ribbon's points are consecutive in [`VfxFrame::ribbon_points`], oldest first, its last one
-/// marked [`Self::ends`], and it draws as a strip from rail to rail, always
-/// [emissive](VfxLight::Emissive).
+/// marked [`Self::ends`], and it draws as a strip from rail to rail, [emissive](VfxLight::Emissive) unless
+/// [`Self::banded`].
 ///
 /// Across the strip (0 at `base`, 1 at `tip`) a crisp bright band, the **core**, sits at
 /// [`Self::core_position`], and a soft glow falls away from it over [`Self::glow_reach`].
@@ -247,6 +247,11 @@ pub struct VfxRibbonPoint {
     pub half_width: f32,
     /// The ribbon's last point: no strip joins it to the next.
     pub ends: bool,
+    /// In [banded](VfxLight::Banded) light (M6 N6b: an emitter's strip in it), as a banded sprite is: `color` is an
+    /// albedo the frame's ambient and key light fall on over the strip's coverage, its core and glow alike, read as a
+    /// tube facing the camera, the key light in three hard steps across its width and a rim where the light is behind
+    /// it; `core` is unread. A trail's never is.
+    pub banded: bool,
 }
 
 impl VfxRibbonPoint {
@@ -875,6 +880,7 @@ mod tests {
             soft: 0.0,
             half_width: 0.0,
             ends: true,
+            banded: false,
         });
         frame.meshes.push(mesh(Vec3::new(40.0, 0.0, 0.0), Vec3::new(2.0, 1.0, 0.5)));
         frame.decals.push(VfxDecal {
@@ -934,6 +940,7 @@ mod tests {
             soft: 0.0,
             half_width: 0.25,
             ends: false,
+            banded: false,
         };
         assert!(point.faces_camera());
         // Running along X, the eye up Z: its rails across Y.

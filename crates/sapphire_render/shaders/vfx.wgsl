@@ -22,6 +22,12 @@ override VFX_SHEETS: bool = false;
 // the other pipelines use reads anything of it.
 override VFX_BANDED: bool = false;
 
+// `vfx::STRIP_BANDS_CONSTANT` (M6 N6b): the banded variant's ribbon path, set with `VFX_BANDED`, which draws a frame with
+// banded strips in it, their stretches' light in bands across them as a tube facing the camera takes it, with a rim
+// where the light is behind them, and the rest as the banded variant without it does. Off, the vertex stage writes
+// what it always has, and no fragment entry point reads anything of it.
+override VFX_STRIP_BANDS: bool = false;
+
 // `GpuVfxSprite::flags`: the shape's layer in the low byte, then whether it's lit.
 const VFX_LAYER_MASK: u32 = 255u;
 const VFX_LIT: u32 = 256u;
@@ -49,6 +55,11 @@ const VFX_RIM_BEHIND: vec2<f32> = vec2<f32>(0.0, 0.5);
 const VFX_SHEET_BANDS: f32 = 3.0;
 // A ribbon's stretch in the varyings' `layer`, which reads no map.
 const VFX_RIBBON: u32 = 65535u;
+// `GpuVfxRibbonPoint::flags`' bit for a point in banded light (M6 N6b).
+const VFX_RIBBON_BANDED: u32 = 1u;
+// A banded strip's stretch in the varyings' `layer` (M6 N6b), which the ribbon path's vertex stage alone writes: a
+// ribbon's with the banded bit taken off, so no sprite's (whose low byte is its shape) and never a banded sprite's.
+const VFX_BANDED_RIBBON: u32 = VFX_RIBBON & ~VFX_BANDED_FLAG;
 // How much of the key light a lit quad takes: a puff of dust scatters it every way, so no N·L.
 const VFX_LIT_KEY: f32 = 0.45;
 // Past this share of the strip's width the glow has faded at its base rail.
@@ -83,7 +94,8 @@ struct VfxRibbonPoint {
     glow_reach: f32,
     additive: f32,
     soft: f32,
-    padding: f32,
+    // `VFX_RIBBON_BANDED` where it's in banded light (M6 N6b).
+    flags: u32,
 }
 
 // Mirrors `vfx::GpuVfxUniforms`.
@@ -118,7 +130,8 @@ struct VfxVaryings {
     @location(0) uv: vec2<f32>,
     // rgb: the color, its light and the fog over it, without the fog's own light. a: opacity.
     @location(1) color: vec4<f32>,
-    // rgb: a ribbon's core likewise. a: what's left of what's behind where it covers, 1 − additive.
+    // rgb: a ribbon's core likewise, or a banded strip's light's direction (M6 N6b). a: what's left of what's behind
+    // where it covers, 1 − additive.
     @location(2) core: vec4<f32>,
     // rgb: the fog's own light in front of it, where it covers what's behind. a: its soft distance.
     @location(3) air: vec4<f32>,
@@ -236,8 +249,24 @@ fn vfx_ribbon_vertex(index: u32, corner: vec2<f32>) -> VfxVaryings {
         out.air.a = point.soft;
         out.cross_section = vec3<f32>(point.core_position, point.core_half_width, point.glow_reach);
         vfx_fogged(&out, world, point.color * vfx.emissive, point.core * vfx.emissive, point.additive);
+        if VFX_STRIP_BANDS && (point.flags & VFX_RIBBON_BANDED) != 0u {
+            vfx_banded_ribbon_vertex(&out, point, world);
+        }
     }
     return out;
+}
+
+// A banded strip's stretch (M6 N6b), in place of an emissive one: its color its albedo through the fog, which the
+// fragment stage lights by the frame's ambient and key light, and its `core` (unread on such a point) the direction
+// toward the light across it (x, from its base rail to its tip) and toward the camera (y): the two axes the tube it
+// reads as curves round. Its cross-section stays its own, which is why the light goes in the core.
+fn vfx_banded_ribbon_vertex(out: ptr<function, VfxVaryings>, point: VfxRibbonPoint, world: vec3<f32>) {
+    let across = safe_normalize(point.tip - point.base);
+    let toward = safe_normalize(view.position.xyz - mix(point.base, point.tip, 0.5));
+    let light = frame.sun_direction.xyz;
+    vfx_fogged(out, world, point.color, vec3<f32>(0.0), point.additive);
+    (*out).core = vec4<f32>(dot(light, across), dot(light, toward), 0.0, (*out).core.a);
+    (*out).layer = VFX_BANDED_RIBBON;
 }
 
 @vertex
@@ -370,7 +399,37 @@ fn vfx_is_banded(in: VfxVaryings) -> bool {
 fn vfx_unbanded(in: VfxVaryings) -> VfxVaryings {
     var plain = in;
     plain.layer = select(in.layer, in.layer & ~VFX_BANDED_FLAG, vfx_is_banded(in));
+    if VFX_STRIP_BANDS {
+        plain.layer = select(plain.layer, VFX_RIBBON, vfx_is_banded_strip(in));
+    }
     return plain;
+}
+
+// Whether the ribbon path's quad is a banded strip's stretch (M6 N6b).
+fn vfx_is_banded_strip(in: VfxVaryings) -> bool {
+    return in.layer == VFX_BANDED_RIBBON;
+}
+
+// A banded strip's light at this pixel (M6 N6b), its albedo lit as a banded sprite's is: by the frame's ambient light,
+// and by its key light in `VFX_LIGHT_BANDS` hard steps of half its N·L plus a half, each edge a pixel wide, read as a
+// tube facing the camera, its normal turning across it from its base rail through the camera to its tip rail; with
+// the light behind it, the edge of its `coverage` lit as a rim, as a banded sprite's. Over its coverage, its core's
+// and its glow's alike: lit, a strip is a surface, its core no brighter. Read for every quad of the ribbon path, so
+// its derivatives stay in uniform control flow; only a banded strip's is used.
+fn vfx_strip_light(in: VfxVaryings, coverage: f32) -> vec3<f32> {
+    let across = in.uv.y * 2.0 - 1.0;
+    let normal = vec2<f32>(across, sqrt(saturate(1.0 - across * across)));
+    let facing = dot(normal, in.core.xy) * 0.5 + 0.5;
+    let aa = max(fwidth(facing), 1e-4);
+    var tone = 1.0;
+    for (var band = 1.0; band < VFX_LIGHT_BANDS; band += 1.0) {
+        tone += smoothstep(band / VFX_LIGHT_BANDS - aa, band / VFX_LIGHT_BANDS + aa, facing);
+    }
+    let behind = smoothstep(VFX_RIM_BEHIND.x, VFX_RIM_BEHIND.y, -in.core.y);
+    let edge_aa = max(fwidth(coverage), 1.0 / 255.0);
+    let edge = 1.0 - smoothstep(VFX_RIM_EDGE - edge_aa, VFX_RIM_EDGE + edge_aa, coverage);
+    let key = frame.sun_radiance.rgb * VFX_BANDED_KEY * (tone / VFX_LIGHT_BANDS + behind * edge * VFX_RIM);
+    return in.color.rgb * coverage * (ambient_light(vec3<f32>(0.0, 0.5, 0.0)) + key);
 }
 
 // A banded quad's light at this pixel (M6 N5), as shares of its key light: x where it's lit, y its rim. It reads as
@@ -404,7 +463,11 @@ fn fs_vfx_banded(in: VfxVaryings) -> @location(0) vec4<f32> {
     let bands = vfx_bands(in, shape.coverage);
     let opacity = in.color.a * vfx_scene_fade(in);
     let key = shape.glow * bands.x + shape.coverage * bands.y;
-    let light = shape.glow * in.color.rgb + shape.band * in.core.rgb + key * in.core.rgb + shape.coverage * in.air.rgb;
+    var light = shape.glow * in.color.rgb + shape.band * in.core.rgb + key * in.core.rgb;
+    if VFX_STRIP_BANDS {
+        light = select(light, vfx_strip_light(in, shape.coverage), vfx_is_banded_strip(in));
+    }
+    light += shape.coverage * in.air.rgb;
     return vec4<f32>(light * opacity, shape.coverage * opacity * in.core.a);
 }
 
@@ -415,7 +478,11 @@ fn fs_vfx_sheet_banded(in: VfxVaryings) -> @location(0) vec4<f32> {
     let drawn = vfx_sheet_or_shape(vfx_unbanded(in), vfx_scene_fade(in));
     let bands = vfx_bands(in, drawn.z);
     let key = drawn.x * bands.x + drawn.z * bands.y;
-    let light = drawn.x * in.color.rgb + drawn.y * in.core.rgb + key * in.core.rgb + drawn.z * in.air.rgb;
+    var light = drawn.x * in.color.rgb + drawn.y * in.core.rgb + key * in.core.rgb;
+    if VFX_STRIP_BANDS {
+        light = select(light, vfx_strip_light(in, drawn.z), vfx_is_banded_strip(in));
+    }
+    light += drawn.z * in.air.rgb;
     return vec4<f32>(light * drawn.w, drawn.z * drawn.w * in.core.a);
 }
 

@@ -54,6 +54,7 @@ mod vfx_mesh;
 mod vfx_sheets;
 mod vfx_stamp;
 mod vfx_stateless;
+mod vfx_strip_bands;
 mod view_culling;
 mod water;
 mod wet;

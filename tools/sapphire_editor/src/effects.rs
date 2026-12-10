@@ -644,6 +644,17 @@ pub fn render_refused(effect: &Effect, at: usize, render: Render) -> Option<Stri
     EffectLibrary::new(vec![picked]).err().map(|why| why.to_string())
 }
 
+/// Whether an emitter drawing as `render` takes `light`, as its document says: a quad any, a strip (M6 N6b) or a mesh
+/// (M6 N7) its own or banded, a bend its own (M6 N13). The pane offers these alone.
+#[must_use]
+pub fn takes_light(render: &Render, light: Light) -> bool {
+    match render {
+        Render::Sprite => true,
+        Render::Ribbon { .. } | Render::Beam { .. } | Render::Mesh { .. } => light != Light::Lit,
+        Render::Bend(_) => light == Light::Emissive,
+    }
+}
+
 /// How an emitter's look may be timed (M6 N5): every frame, or on a drawing clock's ones, twos or threes.
 pub const STEPS: [(Option<Stepping>, &str); 4] = [
     (None, "Every frame"),
@@ -900,6 +911,31 @@ pub fn budget_line(tier: TierId) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// M6 N6b: the pane offers an emitter the lights its document takes, by how it draws: a strip or a mesh (M6 N7)
+    /// its own or banded, a bend its own, a quad any.
+    #[test]
+    fn the_pane_offers_the_lights_a_document_takes() {
+        let shipped = EffectLibrary::default_effects();
+        let emitters =
+            [("hit_spark", 0), ("energy_ribbon", 0), ("arc_beam", 0), ("heat_haze", 0), ("ice_shards", 1)];
+        for (effect, emitter) in emitters {
+            let id = shipped.find(effect).expect("a shipped effect");
+            let render = &shipped.effect(id).expect("there").emitters[emitter].render;
+            assert_eq!(
+                render.is_mesh(),
+                effect == "ice_shards",
+                "{effect}: its shards are mesh particles (M6 N7)"
+            );
+            for (light, name) in LIGHTS {
+                let mut effects = shipped.effects().to_vec();
+                let desc = &mut effects[usize::from(id.0)].emitters[emitter];
+                desc.light = light;
+                let offered = takes_light(&desc.render, light);
+                assert_eq!(EffectLibrary::new(effects).is_ok(), offered, "{effect} {name}");
+            }
+        }
+    }
 
     fn size() -> Keys {
         Keys::of(&[(0.0, 0.04), (0.2, 0.24), (1.0, 0.07)])

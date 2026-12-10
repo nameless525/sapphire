@@ -2567,6 +2567,7 @@ fn write_ribbon(
             soft: desc.soft,
             half_width: 0.0,
             ends,
+            banded: false,
         }
     };
     // Where the strip ends: the last sample it reached, or partway along the stretch after it.

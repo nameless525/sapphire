@@ -3,7 +3,8 @@
 //!
 //! A strip's cross-section is a trail's: a bright core down its middle, [`CORE_HALF_WIDTH`] of its width either side,
 //! in a glow that reaches its edges, both its particle's color, so the core shows the color twice as bright. It is
-//! light, as a trail is.
+//! light, as a trail is, unless its emitter's `light` is `Banded` (M6 N6b): then its color is an albedo the frame's
+//! key light falls on in bands across its width ([`VfxRibbonPoint::banded`]), its core and glow its coverage.
 
 use glam::Vec3;
 use sapphire_look::VfxRibbonPoint;
@@ -11,7 +12,7 @@ use sapphire_look::VfxRibbonPoint;
 use super::{Particle, Seen, Slot, seen};
 use crate::budget::VfxLevel;
 use crate::curve::Curve;
-use crate::document::{BeamEnd, EmitterDesc, Render, RibbonUv};
+use crate::document::{BeamEnd, EmitterDesc, Light, Render, RibbonUv};
 use crate::forces::curl;
 
 /// Half the core's width, as a share of a strip's.
@@ -170,6 +171,7 @@ impl Strip<'_> {
             soft: emitter.soft,
             half_width,
             ends,
+            banded: emitter.light == Light::Banded,
         }
     }
 }

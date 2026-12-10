@@ -324,6 +324,7 @@ fn disabling_bloom_releases_only_its_dormant_bindings() {
         settings.distortion.any(),
         settings.upscaler,
         settings.shafts,
+        false,
         settings.adaptation,
         settings.glare,
         settings.post_variants,

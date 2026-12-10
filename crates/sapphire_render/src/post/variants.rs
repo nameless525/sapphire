@@ -346,6 +346,8 @@ pub(super) struct Builder {
     pub glare: GlareSettings,
     /// The lens flares' step's group layouts (M6 V10b, `flare::layouts`).
     pub flare: [wgpu::BindGroupLayout; 2],
+    /// Light shafts' mask reads the storm deck's gaps (M6 V16): its `CLOUD_SHADOWS`, the tier's cloud shadows.
+    pub clouds: bool,
     pub builds: PipelineBuilds,
 }
 
@@ -466,7 +468,8 @@ impl Builder {
             }
             // Light shafts' (M5 L13): their own group 0 (post's constants and sampler, and theirs), and the depth,
             // the mask or bloom's two levels and the march in. The mask and the march write their shares, the up
-            // pass bloom's top level at half floats.
+            // pass bloom's top level at half floats. The mask reads the storm deck's gaps on a tier whose world takes
+            // its shadow (M6 V16); without, it compiles as it was.
             Slot::Shafts(pass) => {
                 let (name, fragment) = pass.names();
                 let (layout, format) = match pass {
@@ -474,6 +477,8 @@ impl Builder {
                     ShaftPass::March => (&self.layouts.one, shafts::MARCH_FORMAT),
                     ShaftPass::Up => (&self.layouts.shaft_up, shafts::UP_FORMAT),
                 };
+                let clouds = [(crate::shadows::override_constant::CLOUDS, 1.0)];
+                let constants = if pass == ShaftPass::Mask && self.clouds { &clouds[..] } else { &[] };
                 let groups = [&self.layouts.shaft, layout];
                 self.pipeline_in(
                     groups,
@@ -481,7 +486,7 @@ impl Builder {
                     PipelineFamily::Post,
                     (name, fullscreen, fragment),
                     format,
-                    &[],
+                    constants,
                 )
             }
         }

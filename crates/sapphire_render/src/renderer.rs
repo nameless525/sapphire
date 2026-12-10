@@ -1538,6 +1538,7 @@ impl Renderer {
                             settings.distortion.any(),
                             settings.upscaler.without_temporal(settings.temporal),
                             settings.shafts,
+                            settings.shadows.is_some_and(|shadows| shadows.clouds),
                             settings.adaptation,
                             settings.glare,
                             settings.post_variants,
@@ -5020,6 +5021,8 @@ impl Renderer {
         // the scene's.
         self.stats.post.glare_reads =
             self.post.glare_reads(if self.temporal.is_some() { output } else { size });
+        // And through the storm deck's gaps (M6 V16).
+        self.stats.post.cloud_shafts = self.stats.post.shafts && self.post.shaft_deck();
         // Unjittered: velocity and reprojection compare the camera's motion alone. After a cut
         // the camera counts as unmoved.
         let clip_from_world = camera.proj * camera.view;

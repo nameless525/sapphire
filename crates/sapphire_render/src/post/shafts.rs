@@ -25,12 +25,25 @@
 //!   mirror of that degree, as the sun sinks through the one below the horizon ([`ShaftToward::fade`]), so the
 //!   hand from a setting sun to a moon already up is continuous; behind the camera they're gone, continuously, as
 //!   the projected place runs off to infinity first.
+//! - **Through the storm deck's gaps** (M6 V16): under a broken deck a mask texel's open sky counts only as much
+//!   as the deck the sky paints toward the texel's middle leaves open (`clouds.wgsl`'s `deck_open`, one read a
+//!   texel that shows any sky): the deck's body by the same noise, cover threshold and edge as the world's cloud
+//!   shadows (`shadows::clouds`), read where the sky paints it, along the sky's own projection of a direction
+//!   onto the deck (`deck_shadow`'s holds the light at least 15° high, and a low sun's shafts stream from
+//!   below that), and thinned toward the horizon as the painted deck is, so a low sun under its edge shines
+//!   through the open band. Wherever the deck stands it breaks the shafts, thin or thick, so a full lid lets
+//!   none through, as it keys the sun's disc out. The sky gives the deck's place, height and cover
+//!   ([`ShaftToward::deck`]); the mask's `CLOUD_SHADOWS` constant is the tier's
+//!   [`ShadowSettings::clouds`](crate::ShadowSettings::clouds), so Mobile-Low (which has no shafts either) and a
+//!   world without cloud shadows read open sky as before, and a frame without a deck takes a uniform branch
+//!   past it and writes what it did. The deck's finer octaves are at their mean, as on the ground: the shafts
+//!   follow its large gaps, not the painted edge's detail.
 //! - **Built with the renderer** on a tier that has them (Desktop-High, Desktop-Low, Mobile-High): three
-//!   pipelines and one small buffer, so the frame a key's strength first rises from zero builds nothing. None on
-//!   another tier.
+//!   pipelines and one small buffer, so the frame a key's strength first rises from zero builds nothing, nor the
+//!   first frame under a deck. None on another tier.
 
 use bytemuck::{Pod, Zeroable};
-use glam::{Vec2, Vec3};
+use glam::{Mat3, Mat4, Vec2, Vec3};
 use sapphire_look::post::{LightShafts, MAX_SHAFT_LENGTH};
 use sapphire_rhi::wgpu;
 
@@ -85,7 +98,7 @@ pub enum ShaftSource {
 }
 
 /// Where a frame's shafts stream from (M6 V10): the body's direction, which body, and its share of the shafts'
-/// light across the hand from the sun to the moon.
+/// light across the hand from the sun to the moon; and the storm deck between (M6 V16).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct ShaftToward {
     /// The body's direction, from the sky's disc.
@@ -95,17 +108,24 @@ pub(crate) struct ShaftToward {
     /// degree below it ([`HORIZON_FADE`]), the mirror of the sun's own fade above it, so the sun's shafts leave
     /// as the moon's come. Always 1 for the sun.
     pub fade: f32,
+    /// The storm deck as the sky paints it this frame (M6 V16, WGSL `ShaftUniforms::deck`): xy its noise's place
+    /// over the camera in tiles, z the tiles a unit of a direction's lifted run crosses, w its cover; [`NO_DECK`]
+    /// under a sky without one.
+    pub deck: [f32; 4],
 }
+
+/// No storm deck between the shafts and their body (M6 V16): the mask reads open sky as it did.
+pub(crate) const NO_DECK: [f32; 4] = [0.0; 4];
 
 impl ShaftSource {
     /// The body shafts stream from, with its direction and share: the sun's (`sun`), or the moon's while
     /// `moon_shafts` (the tier has them and the sky draws the moon's disc) and the sun is at or below the horizon
-    /// and the moon above it.
+    /// and the moon above it; under no deck.
     pub(crate) fn choose(sun: Vec3, moon: Vec3, moon_shafts: bool) -> ShaftToward {
         if moon_shafts && sun.y <= 0.0 && moon.y > 0.0 {
-            ShaftToward { toward: moon, source: Self::Moon, fade: horizon_fade(-sun.y) }
+            ShaftToward { toward: moon, source: Self::Moon, fade: horizon_fade(-sun.y), deck: NO_DECK }
         } else {
-            ShaftToward { toward: sun, source: Self::Sun, fade: 1.0 }
+            ShaftToward { toward: sun, source: Self::Sun, fade: 1.0, deck: NO_DECK }
         }
     }
 }
@@ -122,6 +142,12 @@ pub(crate) struct ShaftFrame {
     pub aspect: f32,
     /// Their light at the sun, exposed and display-relative as bloom's is: strength × tint × the fades.
     pub light: Vec3,
+    /// The view's rays (M6 V16): clip space at the near plane to a world direction, the camera's projection and
+    /// its view's rotation inverted.
+    pub rays: Mat4,
+    /// The storm deck the mask reads its gaps from ([`ShaftToward::deck`]): [`NO_DECK`] without one, or on a
+    /// tier whose world takes no cloud shadows.
+    pub deck: [f32; 4],
 }
 
 impl ShaftFrame {
@@ -143,20 +169,37 @@ impl ShaftFrame {
         let uv = Vec2::new(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
         let fade = margin_fade(uv, aspect, length) * horizon_fade(toward.y);
         let light = shafts.tint.max(Vec3::ZERO) * shafts.strength.max(0.0) * fade;
-        (fade > 0.0 && uv.is_finite() && light.is_finite()).then_some(Self { uv, length, aspect, light })
+        // A direction has no place: the view's rotation alone, so the rays come out as directions.
+        let rays = (camera.proj * Mat4::from_mat3(Mat3::from_mat4(camera.view))).inverse();
+        (fade > 0.0 && uv.is_finite() && light.is_finite()).then_some(Self {
+            uv,
+            length,
+            aspect,
+            light,
+            rays: if rays.is_finite() { rays } else { Mat4::IDENTITY },
+            deck: NO_DECK,
+        })
     }
 
     /// The shafts streaming from `toward` (M6 V10), faded by its share, with their source: `None` where they
-    /// draw nothing, as [`ShaftFrame::new`], or the share is none.
+    /// draw nothing, as [`ShaftFrame::new`], or the share is none. The deck between them is `toward`'s where
+    /// `clouds` (M6 V16: the tier's world takes the deck's shadow), else none.
     pub(crate) fn toward(
         shafts: &LightShafts,
         camera: &CameraData,
         toward: ShaftToward,
         aspect: f32,
+        clouds: bool,
     ) -> Option<(Self, ShaftSource)> {
         let frame = Self::new(shafts, camera, toward.toward, aspect)?;
         let fade = toward.fade.clamp(0.0, 1.0);
-        (fade > 0.0).then_some((Self { light: frame.light * fade, ..frame }, toward.source))
+        let deck = deck(toward.deck).filter(|_| clouds).unwrap_or(NO_DECK);
+        (fade > 0.0).then_some((Self { light: frame.light * fade, deck, ..frame }, toward.source))
+    }
+
+    /// Whether the mask reads the storm deck's gaps (M6 V16).
+    pub(crate) fn has_deck(&self) -> bool {
+        self.deck[3] > 0.0
     }
 
     /// The constants of a frame whose post input is `input` texels, with bloom's `intensity` (above 0: a frame
@@ -170,8 +213,16 @@ impl ShaftFrame {
             sun: [self.uv.x, self.uv.y, self.length, self.aspect],
             light: [light.x, light.y, light.z, taps as f32],
             mask: [1.0 / mask.0 as f32, 1.0 / mask.1 as f32, 0.0, 0.0],
+            rays: self.rays.to_cols_array_2d(),
+            deck: self.deck,
         }
     }
+}
+
+/// `deck` if the mask can read it (M6 V16): every value finite and a cover above 0, held to 1.
+fn deck(deck: [f32; 4]) -> Option<[f32; 4]> {
+    (deck.iter().all(|value| value.is_finite()) && deck[3] > 0.0)
+        .then(|| [deck[0], deck[1], deck[2], deck[3].min(1.0)])
 }
 
 /// The mask's size for post's input of `input` texels.
@@ -210,6 +261,10 @@ pub(crate) struct ShaftUniforms {
     pub light: [f32; 4],
     /// xy: one mask texel in texture coordinates.
     pub mask: [f32; 4],
+    /// The view's rays (M6 V16): clip space at the near plane to a world direction, by columns.
+    pub rays: [[f32; 4]; 4],
+    /// The storm deck as the sky paints it (M6 V16, [`ShaftToward::deck`]), [`NO_DECK`] without one.
+    pub deck: [f32; 4],
 }
 
 /// One of the shafts' three pipelines.
@@ -292,7 +347,7 @@ mod tests {
         let moon = sun(-15.0, 20.0);
         let light = |pitch: f32| {
             let toward = ShaftSource::choose(sun(15.0, pitch), moon, true);
-            ShaftFrame::toward(&EVENING, &camera(), toward, 16.0 / 9.0)
+            ShaftFrame::toward(&EVENING, &camera(), toward, 16.0 / 9.0, false)
                 .map_or(0.0, |(frame, _)| frame.light.x)
         };
         let full = EVENING.tint.x * EVENING.strength;
@@ -381,7 +436,7 @@ mod tests {
         let source = include_str!("../../shaders/post_shafts.wgsl");
         assert!(source.contains(&format!("const SHAFT_MIN_TAPS: u32 = {MIN_TAPS}u;")));
         assert!(source.contains(&format!("const SHAFT_MAX_TAPS: u32 = {MAX_TAPS}u;")));
-        assert_eq!(size_of::<ShaftUniforms>(), 48);
+        assert_eq!(size_of::<ShaftUniforms>(), 128);
     }
 
     #[test]
@@ -399,5 +454,141 @@ mod tests {
         assert_eq!(uniforms.light[3], 81.0);
         assert_eq!(uniforms.mask[..2], [1.0 / 240.0, 1.0 / 135.0]);
         assert_eq!(uniforms.sun[2..], [0.6, 16.0 / 9.0]);
+    }
+
+    /// The shipped storm's deck (650 m up) over a camera 2 m up, a quarter covered, its noise somewhere in a tile.
+    const DECK: [f32; 4] = [0.37, 0.81, 648.0 / 2_400.0, 0.25];
+
+    /// The view's rays take a point of the frame back to the direction it shows (M6 V16): the sun's place to the
+    /// sun, as the mask's `rays × (uv × 2 − 1, 1 − v × 2, 1, 1)` reads them.
+    #[test]
+    fn the_rays_take_the_suns_place_back_to_the_sun() {
+        let camera = CameraData {
+            view: glam::camera::rh::view::look_to_mat4(Vec3::new(30.0, 2.0, -5.0), sun(25.0, 12.0), Vec3::Y),
+            ..camera()
+        };
+        for (yaw, pitch) in [(20.0, 5.0), (40.0, 18.0), (5.0, 30.0)] {
+            let toward = sun(yaw, pitch);
+            let frame = ShaftFrame::new(&EVENING, &camera, toward, 16.0 / 9.0).expect("in frame");
+            let rays = Mat4::from_cols_array_2d(&frame.uniforms((1920, 1080), 1.0).rays);
+            let ray = rays * glam::Vec4::new(frame.uv.x * 2.0 - 1.0, 1.0 - frame.uv.y * 2.0, 1.0, 1.0);
+            let back = (ray.truncate() / ray.w).normalize();
+            assert!((back - toward).length() < 1e-4, "{yaw}, {pitch}: {back} against {toward}");
+        }
+    }
+
+    /// The deck reaches the mask only on a tier whose world takes the deck's shadow, and only a deck it can
+    /// read: finite, with some cover, held to a whole lid (M6 V16).
+    #[test]
+    fn the_mask_reads_a_deck_only_where_the_world_takes_its_shadow() {
+        let under = |deck: [f32; 4], clouds: bool| {
+            let toward = ShaftToward { deck, ..ShaftSource::choose(sun(0.0, 10.0), Vec3::NEG_Y, false) };
+            let (frame, _) =
+                ShaftFrame::toward(&EVENING, &camera(), toward, 16.0 / 9.0, clouds).expect("drawn");
+            (frame.has_deck(), frame.uniforms((1920, 1080), 1.0).deck)
+        };
+        assert_eq!(under(DECK, true), (true, DECK));
+        assert_eq!(under(DECK, false), (false, NO_DECK), "a tier without cloud shadows");
+        assert_eq!(under(NO_DECK, true), (false, NO_DECK), "no deck");
+        assert_eq!(under([0.3, 0.2, 0.27, 1.5], true).1[3], 1.0, "held to a lid");
+        assert_eq!(under([f32::NAN, 0.2, 0.27, 0.5], true), (false, NO_DECK));
+        assert_eq!(under([0.3, 0.2, f32::INFINITY, 0.5], true), (false, NO_DECK));
+        // The source's own choice carries none.
+        assert_eq!(ShaftSource::choose(sun(0.0, 10.0), Vec3::Y, true).deck, NO_DECK);
+    }
+
+    /// The share of the sky toward `dir` the deck `deck` leaves open: the CPU twin of `clouds.wgsl`'s `deck_open`.
+    fn deck_open(dir: Vec3, deck: [f32; 4]) -> f32 {
+        use crate::shadows::clouds::{self, GAP, LIFT};
+        let lift = (dir.y + LIFT).max(0.5 * LIFT);
+        let at = Vec2::new(dir.x, dir.z) / lift * deck[2] + Vec2::new(deck[0], deck[1]);
+        let at = at - at.floor();
+        let covered = clouds::covered(clouds::body((at.x, at.y)), deck[3]);
+        1.0 - covered * clouds::smoothstep(GAP.0, GAP.1, dir.y)
+    }
+
+    /// Directions over the sky: `count` of them by a fixed sequence, from the horizon to the zenith.
+    fn skyward(count: usize) -> Vec<Vec3> {
+        let mut state = 0x2545_F491_u32;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state as f32 / u32::MAX as f32
+        };
+        (0..count)
+            .map(|_| {
+                let (yaw, height) = (next() * std::f32::consts::TAU, next() * next());
+                Vec3::new(
+                    yaw.cos() * (1.0 - height * height).sqrt(),
+                    height,
+                    yaw.sin() * (1.0 - height * height).sqrt(),
+                )
+            })
+            .collect()
+    }
+
+    /// Under a broken deck the sky's gaps are open and its body closed, however thin; toward the horizon the deck
+    /// thins away as the sky paints it; more cover never opens more; and a whole lid closes all the sky above the
+    /// horizon's band (M6 V16).
+    #[test]
+    fn the_deck_opens_the_sky_only_in_its_gaps() {
+        let directions = skyward(4_096);
+        let open = |deck: [f32; 4]| directions.iter().map(|&dir| deck_open(dir, deck)).collect::<Vec<_>>();
+        let broken = open(DECK);
+        let gaps = broken.iter().filter(|&&open| open == 1.0).count();
+        let closed = broken.iter().filter(|&&open| open < 0.01).count();
+        assert!(
+            gaps > directions.len() / 5 && closed > directions.len() / 20,
+            "{gaps} open, {closed} closed"
+        );
+        let thicker = open([DECK[0], DECK[1], DECK[2], 0.5]);
+        assert!(thicker.iter().zip(&broken).all(|(thicker, broken)| thicker <= broken), "more cover");
+        let lid = open([DECK[0], DECK[1], DECK[2], 1.0]);
+        for (dir, open) in directions.iter().zip(&lid) {
+            if dir.y >= GAP_TOP {
+                assert_eq!(*open, 0.0, "a lid over {dir}");
+            }
+        }
+        // Under the deck's edge, its band open whatever the cover.
+        assert_eq!(deck_open(Vec3::new(0.0, 0.01, -1.0).normalize(), [0.0, 0.0, DECK[2], 1.0]), 1.0);
+    }
+
+    /// The top of the band the painted deck thins over toward the horizon.
+    const GAP_TOP: f32 = crate::shadows::clouds::GAP.1;
+
+    /// `clouds.wgsl`'s `deck_open`, which the mask reads (M6 V16), is its CPU twin on the GPU within 1e-4, over
+    /// the sky under decks broken, closing and whole, and nothing without a deck reaches it: the mask's branch
+    /// passes it by, which `tests/gpu/shafts.rs` holds to the byte.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn the_shaders_deck_matches_its_twin() {
+        let wgsl = format!(
+            "struct DeckTest {{ deck: vec4<f32> }}\n@group(0) @binding(0) var<uniform> test: DeckTest;\n{}",
+            crate::shaders::ShaderFile::Clouds.compiled_in()
+        );
+        let directions = skyward(2_048);
+        let inputs: Vec<[f32; 4]> = directions.iter().map(|dir| [dir.x, dir.y, dir.z, 0.0]).collect();
+        let evaluator = crate::shaders::GpuEvaluator::new(
+            &wgsl,
+            Some(size_of::<[f32; 4]>()),
+            "vec4<f32>(deck_open(input.xyz, test.deck), 0.0, 0.0, 0.0)",
+            inputs.len(),
+        );
+        let (mut open, mut closed) = (0, 0);
+        for deck in [DECK, [0.999, 0.001, 0.4, 0.6], [0.0, 0.5, 0.1, 1.0]] {
+            let results = evaluator.evaluate(Some(bytemuck::cast_slice(&deck)), &inputs);
+            for (dir, result) in directions.iter().zip(&results) {
+                let expected = deck_open(*dir, deck);
+                assert!(
+                    (result[0] - expected).abs() <= 1e-4,
+                    "{dir} {deck:?}: {} against {expected}",
+                    result[0]
+                );
+                open += usize::from(expected == 1.0);
+                closed += usize::from(expected < 0.01);
+            }
+        }
+        assert!(open > 500 && closed > 500, "{open} open, {closed} closed");
     }
 }

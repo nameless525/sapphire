@@ -385,8 +385,8 @@ pub use shafts::{
     MARCH_PASS as SHAFT_MARCH_PASS, MASK_PASS as SHAFT_MASK_PASS, MAX_TAPS as MAX_SHAFT_TAPS,
     MIN_TAPS as MIN_SHAFT_TAPS, PASSES as SHAFT_PASSES, ShaftSource, taps as shaft_taps,
 };
+pub(crate) use shafts::{NO_DECK, ShaftToward, ShaftUniforms};
 use shafts::{ShaftFrame, ShaftPass};
-pub(crate) use shafts::{ShaftToward, ShaftUniforms};
 use upscale::UpscalePass;
 pub(crate) use upscale::UpscaleUniforms;
 pub use upscale::{
@@ -634,6 +634,12 @@ pub struct PostStats {
     /// The bilinear reads the glare's arms took this frame, two a tap ([`GlareSettings::reads`]): none where they
     /// didn't draw.
     pub glare_reads: u64,
+    /// They drew through the storm deck's gaps (M6 V16): the frame had a deck and the tier's world takes its
+    /// shadow, so their mask read it.
+    pub cloud_shafts: bool,
+    /// The shafts' pipelines built reading the deck's gaps (M6 V16, their mask's `CLOUD_SHADOWS`): 1 with the
+    /// renderer on a tier with shafts and cloud shadows, 0 on any other.
+    pub cloud_shaft_pipelines: u32,
     /// Post's pipelines built so far, of 16 variants and the inset's, color vision's, depth of
     /// field's (M5 L8), the distorted composites (M5 L6) and the upscaler's (M5 L14) beside them:
     /// the variants built ahead of the frames
@@ -1032,7 +1038,8 @@ impl PostProcess {
     /// the tier's `effects`, and builds the pipelines of `variants` (the module docs' "Building
     /// the variants"). `distortion` says the tier has bends (M5 L6), and `upscaler` how a smaller frame reaches
     /// the target (M5 L14): the edge upscaler's pipelines build here, where the tier has it, and light shafts' with
-    /// `shafts` (M5 L13), eye adaptation's with `adaptation` (M6 V4) and the glare's where `glare` is on (M6 V15).
+    /// `shafts` (M5 L13), their mask reading the storm deck's gaps where `clouds` (M6 V16: the tier's world takes
+    /// the deck's shadow), eye adaptation's with `adaptation` (M6 V4) and the glare's where `glare` is on (M6 V15).
     /// Fails if the device
     /// can't filter the
     /// grading LUTs' format. The scene-color format is the renderer's to check: it is the main pass's
@@ -1047,6 +1054,7 @@ impl PostProcess {
         distortion: bool,
         upscaler: Upscaler,
         shafts: bool,
+        clouds: bool,
         adaptation: bool,
         glare: GlareSettings,
         variants: PostVariants,
@@ -1197,6 +1205,7 @@ impl PostProcess {
             effects,
             glare,
             flare: flare::layouts(device, size_of::<PostUniforms>() as u64),
+            clouds: shafts && clouds,
             builds: builds.clone(),
         };
         // MetalFX's spatial scaler (M6 W17b) only where the device runs it: elsewhere the edge upscaler with its
@@ -1726,7 +1735,9 @@ impl PostProcess {
         self.shaft_frame = camera
             .zip(shaft_toward)
             .filter(|_| self.shafts.is_some() && !self.shed_shafts && carried)
-            .and_then(|(camera, toward)| ShaftFrame::toward(&params.shafts, camera, toward, aspect));
+            .and_then(|(camera, toward)| {
+                ShaftFrame::toward(&params.shafts, camera, toward, aspect, self.builder.clouds)
+            });
         // The glare (M6 V15): where its pipeline is built, on a chain with an intensity that reaches the quarter's
         // next level.
         let built = self.pipelines.get(Slot::Glare).is_some();
@@ -1874,6 +1885,11 @@ impl PostProcess {
         self.shaft_frame.map(|(_, source)| source)
     }
 
+    /// Whether the frame just prepared streams its light shafts through the storm deck's gaps (M6 V16).
+    pub(crate) fn shaft_deck(&self) -> bool {
+        self.shaft_frame.is_some_and(|(frame, _)| frame.has_deck())
+    }
+
     /// Whether the frame just prepared draws light shafts (M5 L13): the tier has them, they're built, and `prepare`
     /// found the sun or the moon, and bloom, to carry them. Such a frame runs the scene prepass for their depth (M6
     /// F3), whose pipelines a renderer with shafts builds.
@@ -1932,8 +1948,10 @@ impl PostProcess {
     /// What the last prepared frame drew, and the pipelines built so far.
     pub(crate) fn stats(&self) -> PostStats {
         let metal_fx = self.metal_fx.as_deref();
+        let mask = self.pipelines.get(Slot::Shafts(ShaftPass::Mask)).is_some();
         PostStats {
             pipelines: self.pipelines.count(),
+            cloud_shaft_pipelines: u32::from(mask && self.builder.clouds),
             first_use_builds: self.first_use_builds,
             upscaler: self.upscaler,
             upscaler_fallback: self.upscaler_fallback,
@@ -1980,6 +1998,7 @@ impl PostProcess {
         let shaft = self.shafts.as_ref().zip(shaft_depth).filter(|_| self.draws_shafts());
         self.stats.shafts = shaft.is_some();
         self.stats.moon_shafts = shaft.is_some() && self.shaft_source() == Some(ShaftSource::Moon);
+        self.stats.cloud_shafts = shaft.is_some() && self.shaft_deck();
         let Self {
             ref builder,
             ref pipelines,

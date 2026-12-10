@@ -1642,89 +1642,9 @@ fn shadow_visibility(position: vec3<f32>, normal: vec3<f32>) -> f32 {
 
 // --- Cloud shadows (M6 V12)
 //
-// The storm deck's shadow on the world (`sapphire_render::shadows::clouds`, whose docs have the design):
-// the deck's body where the key light's ray through a point meets the deck's base, from the same hash,
-// lattice and seed the sky's noise texture is made from (`sky::storm`), its two coarsest octaves (the
-// 600 m shapes and the 300 m ones; the finer two at their mean), drifting as the sky's deck does. Its
-// cover thresholds it as the deck dissolves, softened, and its thickness says how much of the key light
-// it takes: a thin part a share, a thick core all of `shadows.clouds.w`. No texture: the world's
-// fragment stages have no slot to spare.
-
-// Every receiver takes the deck's shadow (`ShadowSettings::clouds`: Desktop-High, Desktop-Low and
-// Mobile-High). Off, `cloud_shadow` is 1 and the receivers compile as they were without it.
-override CLOUD_SHADOWS: bool = false;
-
-// Noise tiles a meter of the deck (`sky::storm::TILES_PER_METRE`): a tile is 2.4 km.
-const CLOUD_TILES_PER_METER: f32 = 1.0 / 2400.0;
-// The deck's body's seed and its contrast's stretch (`sky::storm`'s R channel).
-const CLOUD_SEED: u32 = 0x5EED0001u;
-const CLOUD_STRETCH: f32 = 2.2;
-// The body's densities its thickness runs between, as the deck paints its bands (sky.wgsl's DECK_THICK).
-const CLOUD_THICK: vec2<f32> = vec2<f32>(0.3, 0.8);
-// How far either side of the cover's threshold the shadow's edge fades, in the body's density: the edge
-// the sky paints (sky.wgsl's DECK_SOFTNESS), about 49 m of ground at the median.
-const CLOUD_SOFTNESS: f32 = 0.04;
-// The share of the key light's loss under a thin part of the deck, against its thickest.
-const CLOUD_THIN: f32 = 0.3;
-// The key light's least height the projection takes, lifted (about 15°), so the shadows hold still as the
-// light nears the horizon rather than racing across the ground.
-const CLOUD_LEAST_HEIGHT: f32 = 0.35;
-// What the projection adds to the light's height: sky.wgsl's DECK_LIFT, which its deck's directions take, so
-// the deck casts where it is painted.
-const CLOUD_LIFT: f32 = 0.1;
-
-// The noise's lattice hash (`sky::storm::hash`).
-fn cloud_hash(x: u32, y: u32, seed: u32) -> u32 {
-    var h = (x * 0x8DA6B343u) ^ (y * 0xD8163841u) ^ (seed * 0xCB1AB31Fu);
-    h ^= h >> 15u;
-    h *= 0x2C1B3C6Du;
-    h ^= h >> 12u;
-    h *= 0x297A2D39u;
-    return h ^ (h >> 15u);
-}
-
-// Value noise at `at` (0 to 1 across the tile) on a lattice of `period` cells, wrapping
-// (`sky::storm::value_noise`).
-fn cloud_value(at: vec2<f32>, period: u32, seed: u32) -> f32 {
-    let f = at * f32(period);
-    let cell = floor(f);
-    let t = f - cell;
-    let s = t * t * (3.0 - 2.0 * t);
-    let x0 = u32(cell.x) % period;
-    let y0 = u32(cell.y) % period;
-    let x1 = (x0 + 1u) % period;
-    let y1 = (y0 + 1u) % period;
-    let unit = 1.0 / 16777216.0;
-    let c00 = f32(cloud_hash(x0, y0, seed) >> 8u) * unit;
-    let c10 = f32(cloud_hash(x1, y0, seed) >> 8u) * unit;
-    let c01 = f32(cloud_hash(x0, y1, seed) >> 8u) * unit;
-    let c11 = f32(cloud_hash(x1, y1, seed) >> 8u) * unit;
-    let bottom = c00 + (c10 - c00) * s.x;
-    let top = c01 + (c11 - c01) * s.x;
-    return bottom + (top - bottom) * s.y;
-}
-
-// The deck's body at `at` (0 to 1 across the tile): its four octaves' two coarsest, the finer two at
-// their mean, stretched as the noise texture's R is.
-fn cloud_body(at: vec2<f32>) -> f32 {
-    let octaves = cloud_value(at, 4u, CLOUD_SEED) + 0.5 * cloud_value(at, 8u, CLOUD_SEED + 1u);
-    let sum = (octaves + 0.5 * (0.25 + 0.125)) / 1.875;
-    return saturate((sum - 0.5) * CLOUD_STRETCH + 0.5);
-}
-
-// The key light kept at world `position` under the deck `clouds` (`ShadowUniforms::clouds`) lit from
-// `light` (unit, toward it): 1 under none of it, down to 1 − `clouds.w` under its thickest. The point
-// moves along the light to the height of the world's origin, where `clouds.xy` holds the deck's place.
-fn deck_shadow(position: vec3<f32>, light: vec3<f32>, clouds: vec4<f32>) -> f32 {
-    let slant = light.xz / max(light.y + CLOUD_LIFT, CLOUD_LEAST_HEIGHT);
-    let at = fract((position.xz - slant * position.y) * CLOUD_TILES_PER_METER + clouds.xy);
-    let body = cloud_body(at);
-    // The deck's own threshold: at full cover even its thinnest parts cover (sky.wgsl's `storm_deck`).
-    let threshold = 1.0 - 1.3 * clouds.z;
-    let covered = smoothstep(threshold - CLOUD_SOFTNESS, threshold + CLOUD_SOFTNESS, body);
-    let thick = smoothstep(CLOUD_THICK.x, CLOUD_THICK.y, body);
-    return 1.0 - clouds.w * covered * mix(CLOUD_THIN, 1.0, thick);
-}
+// The storm deck's shadow on the world: the deck's body, its constants, `CLOUD_SHADOWS` and `deck_shadow`
+// are clouds.wgsl's, which every program built with this file includes after it (the one copy, which light
+// shafts' mask reads too, M6 V16).
 
 // The key light kept at world `position` under the storm deck: 1 where the tier takes no cloud shadows
 // or the frame has no deck. A branch on a uniform, so no pixel moves without a storm; what it costs there

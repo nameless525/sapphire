@@ -1272,12 +1272,19 @@ impl Sky {
 
     /// Where the prepared frame's light shafts stream from (M5 L13, M6 V10): the sun's disc's direction, or the
     /// moon's while `moon_shafts`, the sky draws the moon's disc (a dark one is skipped), the sun is down and the
-    /// moon up. `None` before the first `prepare`.
+    /// moon up. `None` before the first `prepare`. With the storm deck as the sky paints it (M6 V16): its noise's
+    /// place over the camera, the tiles a unit of a direction's lifted run crosses (its height over the camera, in
+    /// tiles) and its cover, so the shafts break where its painted body stands.
     pub(crate) fn shaft_toward(&self, moon_shafts: bool) -> Option<crate::post::ShaftToward> {
-        let SkyUniforms { sun, moon, .. } = self.prepared.as_ref()?.uniforms;
+        let SkyUniforms { sun, moon, storm, storm_drift, .. } = self.prepared.as_ref()?.uniforms;
         let drawn = moon[3] > 0.0;
         let (sun, moon) = (Vec3::new(sun[0], sun[1], sun[2]), Vec3::new(moon[0], moon[1], moon[2]));
-        Some(crate::post::ShaftSource::choose(sun, moon, moon_shafts && drawn))
+        let deck = [storm_drift[0], storm_drift[1], storm[2] * storm_drift[2], storm[0]];
+        let deck = if storm[0] > 0.0 { deck } else { crate::post::NO_DECK };
+        Some(crate::post::ShaftToward {
+            deck,
+            ..crate::post::ShaftSource::choose(sun, moon, moon_shafts && drawn)
+        })
     }
 
     /// The sky cube, for the probes and reflections that read it (see the module docs).

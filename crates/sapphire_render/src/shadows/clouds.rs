@@ -90,6 +90,10 @@ pub(crate) const SOFTNESS: f32 = 0.04;
 /// The body's densities its thickness runs between (WGSL `CLOUD_THICK`, sky.wgsl's `DECK_THICK`).
 #[cfg(test)]
 pub(crate) const THICK: (f32, f32) = (0.3, 0.8);
+/// The directions' heights over which the painted deck thins away toward the horizon (WGSL `CLOUD_GAP`, sky.wgsl's
+/// `DECK_GAP`), which light shafts' mask reads (M6 V16).
+#[cfg(test)]
+pub(crate) const GAP: (f32, f32) = (0.015, 0.12);
 /// The deck's body's seed and stretch (WGSL `CLOUD_SEED`, `CLOUD_STRETCH`; [`storm`]'s R channel).
 #[cfg(test)]
 pub(crate) const SEED: u32 = storm::BODY_SEED;
@@ -125,7 +129,7 @@ pub(crate) fn uniform(storm: &StormSky, drift: [f32; 2], light: Vec3, on: bool) 
     [place[0] % 1.0, place[1] % 1.0, cover, strength]
 }
 
-/// The deck's body at `at` (0 to 1 across the tile), as `frame.wgsl`'s `cloud_body`: its two coarsest
+/// The deck's body at `at` (0 to 1 across the tile), as `clouds.wgsl`'s `cloud_body`: its two coarsest
 /// octaves, the finer two at their mean, stretched.
 #[cfg(test)]
 pub(crate) fn body(at: (f32, f32)) -> f32 {
@@ -134,8 +138,16 @@ pub(crate) fn body(at: (f32, f32)) -> f32 {
     ((sum - 0.5) * STRETCH + 0.5).clamp(0.0, 1.0)
 }
 
+/// How much of the deck stands where its body is `body` under `cover`: the CPU twin of `clouds.wgsl`'s
+/// `cloud_covered`, the cover's threshold softened either side.
+#[cfg(test)]
+pub(crate) fn covered(body: f32, cover: f32) -> f32 {
+    let threshold = 1.0 - 1.3 * cover;
+    smoothstep(threshold - SOFTNESS, threshold + SOFTNESS, body)
+}
+
 /// The key light kept at world `position` under the deck `clouds` ([`uniform`]) lit from `light`: the CPU
-/// twin of `frame.wgsl`'s `deck_shadow`.
+/// twin of `clouds.wgsl`'s `deck_shadow`.
 #[cfg(test)]
 pub(crate) fn deck_shadow(position: Vec3, light: Vec3, clouds: [f32; 4]) -> f32 {
     let slant = Vec2::new(light.x, light.z) / (light.y + LIFT).max(LEAST_HEIGHT);
@@ -143,14 +155,13 @@ pub(crate) fn deck_shadow(position: Vec3, light: Vec3, clouds: [f32; 4]) -> f32 
         + Vec2::new(clouds[0], clouds[1]);
     let at = at - at.floor();
     let body = body((at.x, at.y));
-    let threshold = 1.0 - 1.3 * clouds[2];
-    let covered = smoothstep(threshold - SOFTNESS, threshold + SOFTNESS, body);
+    let covered = covered(body, clouds[2]);
     let thick = smoothstep(THICK.0, THICK.1, body);
     1.0 - clouds[3] * covered * (THIN + (1.0 - THIN) * thick)
 }
 
 /// WGSL's `smoothstep` for `low < high`.
-fn smoothstep(low: f32, high: f32, x: f32) -> f32 {
+pub(crate) fn smoothstep(low: f32, high: f32, x: f32) -> f32 {
     let t = ((x - low) / (high - low)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
@@ -230,19 +241,22 @@ mod tests {
         }
     }
 
-    /// The shadow's thickness is the sky's (`frame.wgsl`'s `CLOUD_THICK`, `sky.wgsl`'s `DECK_THICK`): a core
-    /// shades where the sky paints one.
+    /// The shadow's thickness is the sky's (`clouds.wgsl`'s `CLOUD_THICK`, `sky.wgsl`'s `DECK_THICK`): a core
+    /// shades where the sky paints one; and the deck thins toward the horizon where the sky's does, for light
+    /// shafts' mask (M6 V16).
     #[test]
     fn the_deck_is_as_thick_as_the_sky_paints_it() {
         let constant = |source: &str, name: &str| {
             let line = source.lines().find(|line| line.starts_with(&format!("const {name}:"))).expect(name);
             line.split_once('=').expect("a value").1.trim().to_owned()
         };
-        let frame = crate::shaders::ShaderFile::Frame.compiled_in();
+        let clouds = crate::shaders::ShaderFile::Clouds.compiled_in();
         let sky = crate::shaders::ShaderFile::Sky.compiled_in();
-        assert_eq!(constant(frame, "CLOUD_THICK"), constant(sky, "DECK_THICK"));
-        assert_eq!(constant(frame, "CLOUD_SOFTNESS"), constant(sky, "DECK_SOFTNESS"), "and its edge");
-        assert_eq!(constant(frame, "CLOUD_THICK"), format!("vec2<f32>({:?}, {:?});", THICK.0, THICK.1));
+        assert_eq!(constant(clouds, "CLOUD_THICK"), constant(sky, "DECK_THICK"));
+        assert_eq!(constant(clouds, "CLOUD_SOFTNESS"), constant(sky, "DECK_SOFTNESS"), "and its edge");
+        assert_eq!(constant(clouds, "CLOUD_THICK"), format!("vec2<f32>({:?}, {:?});", THICK.0, THICK.1));
+        assert_eq!(constant(clouds, "CLOUD_GAP"), constant(sky, "DECK_GAP"), "and its horizon");
+        assert_eq!(constant(clouds, "CLOUD_GAP"), format!("vec2<f32>({:?}, {:?});", GAP.0, GAP.1));
         // And it lifts the light as the sky lifts its deck's directions.
         assert_eq!(constant(sky, "DECK_LIFT"), format!("{LIFT:?};"));
     }
@@ -349,19 +363,15 @@ mod tests {
         assert!(apart <= 0.5 * 0.375 / 1.875 * STRETCH + 1.0 / 255.0, "{apart}");
     }
 
-    /// `frame.wgsl`'s `deck_shadow` is this module's twin on the GPU, at points over several tiles, under
+    /// `clouds.wgsl`'s `deck_shadow` is this module's twin on the GPU, at points over several tiles, under
     /// lights high and low, decks thin and full, and places across a tile.
     #[test]
     #[ignore = "needs a GPU"]
     fn the_shaders_deck_shadow_matches_its_twin() {
-        let frame = crate::shaders::ShaderFile::Frame.compiled_in();
-        let start = frame.find("// --- Cloud shadows (M6 V12)").expect("the section");
-        let end =
-            frame.find("// The key light kept at world `position` under the storm deck:").expect("its end");
         let wgsl = format!(
             "struct CloudTest {{ light: vec4<f32>, clouds: vec4<f32> }}\n\
              @group(0) @binding(0) var<uniform> test: CloudTest;\n{}",
-            &frame[start..end]
+            crate::shaders::ShaderFile::Clouds.compiled_in()
         );
         let mut state = 0x9E37_79B9_u32;
         let mut next = || {

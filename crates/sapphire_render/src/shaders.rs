@@ -1,5 +1,7 @@
 //! WGSL sources: the renderer's shader files, embedded at build time ([`ShaderFile`]), and the
-//! programs it builds from them (`Program`). Each scene pass's program is `frame.wgsl` and
+//! programs it builds from them (`Program`). Each scene pass's program is `frame.wgsl`, `clouds.wgsl`
+//! (the storm deck's body, M6 V12, which the assembly joins right after `frame.wgsl` wherever a program lists
+//! it, `ShaderFile::includes`, and post's program lists for light shafts' mask, M6 V16) and
 //! `materials.wgsl` (the material families' blocks, which the passes' material bindings name)
 //! followed by the files it uses, its own last, joined by newlines; WESL imports are to replace
 //! the concatenation (spec §5.12, and the crate docs' later milestones). The post passes share
@@ -161,10 +163,14 @@ pub enum ShaderFile {
     ScreenReflections,
     /// Deep snow's press's refill (M6 V8a), which stands alone.
     SnowPress,
+    /// The storm deck's body (M6 V12, V16): the one copy of its noise, its thresholds and `CLOUD_SHADOWS`, which
+    /// every program `frame.wgsl` is in includes right after it (the receivers' `cloud_shadow`) and post's before
+    /// the shafts' file (their mask's gaps).
+    Clouds,
 }
 
 impl ShaderFile {
-    pub const ALL: [Self; 53] = [
+    pub const ALL: [Self; 54] = [
         Self::Frame,
         Self::Materials,
         Self::Lights,
@@ -218,6 +224,7 @@ impl ShaderFile {
         Self::VfxStateless,
         Self::ScreenReflections,
         Self::SnowPress,
+        Self::Clouds,
     ];
 
     /// Its name in the renderer's shader directory, which errors name it by too.
@@ -276,12 +283,38 @@ impl ShaderFile {
             Self::VfxStateless => "vfx_stateless.wgsl",
             Self::ScreenReflections => "screen_reflections.wgsl",
             Self::SnowPress => "snow_press.wgsl",
+            Self::Clouds => "clouds.wgsl",
         }
     }
 
     /// The file called `name`, if it is one of the renderer's.
     pub fn from_file_name(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|file| file.file_name() == name)
+    }
+
+    /// The files a program joins right after this one, which it reads (M6 V16): `frame.wgsl`'s receivers take
+    /// the storm deck's shadow from `clouds.wgsl`.
+    pub const fn includes(self) -> &'static [ShaderFile] {
+        match self {
+            Self::Frame => &[Self::Clouds],
+            _ => &[],
+        }
+    }
+
+    /// `files` with each one's [`Self::includes`] right after it, as a program joins them.
+    pub(crate) fn included(files: &[ShaderFile]) -> Vec<ShaderFile> {
+        let mut joined = Vec::with_capacity(files.len() + 1);
+        for &file in files {
+            joined.push(file);
+            joined.extend_from_slice(file.includes());
+        }
+        joined
+    }
+
+    /// The compiled-in text of `files` joined by newlines as a program joins them, each one's
+    /// [`Self::includes`] right after it: for a shader a test builds by hand from the renderer's files.
+    pub fn join_compiled_in(files: &[ShaderFile]) -> String {
+        Self::included(files).iter().map(|file| file.compiled_in()).collect::<Vec<_>>().join("\n")
     }
 
     /// Its text as compiled into the renderer.
@@ -340,6 +373,7 @@ impl ShaderFile {
             Self::VfxStateless => include_str!("../shaders/vfx_stateless.wgsl"),
             Self::ScreenReflections => include_str!("../shaders/screen_reflections.wgsl"),
             Self::SnowPress => include_str!("../shaders/snow_press.wgsl"),
+            Self::Clouds => include_str!("../shaders/clouds.wgsl"),
         }
     }
 
@@ -436,8 +470,8 @@ impl Program {
         Self::SnowPress,
     ];
 
-    /// Its files, in order.
-    pub(crate) const fn files(self) -> &'static [ShaderFile] {
+    /// Its files as it lists them: [`Self::files_reading`] adds what `frame.wgsl` needs after it.
+    const fn listed(self) -> &'static [ShaderFile] {
         use ShaderFile as F;
         match self {
             Self::Sky => &[F::Frame, F::Materials, F::Sky],
@@ -484,6 +518,7 @@ impl Program {
                 F::Focus,
                 F::PostDistortion,
                 F::PostUpscale,
+                F::Clouds,
                 F::PostShafts,
                 F::PostAdaptation,
             ],
@@ -533,9 +568,9 @@ impl Program {
         }
     }
 
-    /// Its files, in order, when it reads reflection probes' cubes as `read` says (M5 L3): [`Self::files`]
-    /// reads them as faces, which every device can.
-    pub(crate) const fn files_reading(self, read: ProbeRead) -> &'static [ShaderFile] {
+    /// Its files as it lists them when it reads reflection probes' cubes as `read` says (M5 L3):
+    /// [`Self::listed`] reads them as faces, which every device can.
+    const fn listed_reading(self, read: ProbeRead) -> &'static [ShaderFile] {
         use ShaderFile as F;
         match (self, read) {
             (Self::AnimeCharacter, ProbeRead::CubeArray) => &[
@@ -583,8 +618,22 @@ impl Program {
                 F::AnimeCharacter,
                 F::Outline,
             ],
-            _ => self.files(),
+            _ => self.listed(),
         }
+    }
+
+    /// Its files, in order, joined as [`ShaderFile::includes`] says: `clouds.wgsl` right after `frame.wgsl`
+    /// wherever a program lists it (M6 V16), so no list can leave out the storm deck `frame.wgsl` reads. The
+    /// renderer builds from [`Self::files_reading`]; tests read this.
+    #[cfg(test)]
+    pub(crate) fn files(self) -> Vec<ShaderFile> {
+        ShaderFile::included(self.listed())
+    }
+
+    /// Its files, in order, when it reads reflection probes' cubes as `read` says (M5 L3): `Self::files`
+    /// reads them as faces, which every device can.
+    pub(crate) fn files_reading(self, read: ProbeRead) -> Vec<ShaderFile> {
+        ShaderFile::included(self.listed_reading(read))
     }
 
     /// Its module's label.
@@ -801,7 +850,8 @@ impl ShaderSources {
 
     /// The file and line (1-based) of line `line` of `program`'s source at `precision`, which joins its files.
     fn locate(&self, program: Program, precision: Precision, line: u32) -> (ShaderFile, u32) {
-        let mut files = program.files_reading(self.read).iter().map(|&file| precision.file(file));
+        let listed = program.files_reading(self.read);
+        let mut files = listed.iter().map(|&file| precision.file(file));
         let mut first = 1;
         for file in files.clone() {
             // Each file starts on a line of its own: the newline that joins it to the next adds
@@ -1385,6 +1435,8 @@ mod tests {
             "\n",
             include_str!("../shaders/frame.wgsl"),
             "\n",
+            include_str!("../shaders/clouds.wgsl"),
+            "\n",
             include_str!("../shaders/materials.wgsl"),
             "\n",
             include_str!("../shaders/lights.wgsl"),
@@ -1418,6 +1470,8 @@ mod tests {
             "\n",
             include_str!("../shaders/post_upscale.wgsl"),
             "\n",
+            include_str!("../shaders/clouds.wgsl"),
+            "\n",
             include_str!("../shaders/post_shafts.wgsl"),
             "\n",
             include_str!("../shaders/post_adaptation.wgsl")
@@ -1436,6 +1490,35 @@ mod tests {
             assert_eq!(ShaderFile::from_file_name(file.file_name()), Some(file));
         }
         assert_eq!(ShaderFile::from_file_name("missing.wgsl"), None);
+    }
+
+    /// M6 V16: every program that joins `frame.wgsl` joins `clouds.wgsl` right after it, once, whatever its list
+    /// names, so a program added with `F::Frame` alone (or a list rewritten without the deck) still builds.
+    #[test]
+    fn every_program_with_the_frame_joins_the_deck_right_after_it() {
+        for read in [ProbeRead::Faces, ProbeRead::CubeArray] {
+            for program in Program::ALL {
+                let files = program.files_reading(read);
+                let clouds = files.iter().filter(|&&file| file == ShaderFile::Clouds).count();
+                match files.iter().position(|&file| file == ShaderFile::Frame) {
+                    Some(frame) => {
+                        assert_eq!(files.get(frame + 1), Some(&ShaderFile::Clouds), "{}", program.name());
+                        assert_eq!(clouds, 1, "{} joins the deck once", program.name());
+                        let listed = program.listed_reading(read);
+                        assert!(
+                            !listed.contains(&ShaderFile::Clouds),
+                            "{} lists only the frame",
+                            program.name()
+                        );
+                    }
+                    None => assert!(clouds <= 1, "{}", program.name()),
+                }
+            }
+        }
+        let joined = ShaderFile::join_compiled_in(&[ShaderFile::Frame, ShaderFile::Materials]);
+        let expected =
+            [ShaderFile::Frame, ShaderFile::Clouds, ShaderFile::Materials].map(ShaderFile::compiled_in);
+        assert_eq!(joined, expected.join("\n"));
     }
 
     /// M6 P7: a program built in half is the program built in full with the half type's file swapped, and nothing
@@ -1882,6 +1965,7 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
             (Program::Sky, "ViewUniforms", size_of::<ViewUniforms>()),
             (Program::Post, "PostUniforms", size_of::<PostUniforms>()),
             (Program::Post, "UpscaleUniforms", size_of::<crate::post::UpscaleUniforms>()),
+            (Program::Post, "ShaftUniforms", size_of::<crate::post::ShaftUniforms>()),
             (Program::Post, "AdaptationUniforms", size_of::<crate::post::AdaptationUniforms>()),
             (Program::Post, "AdaptationState", size_of::<crate::post::AdaptationState>()),
             (Program::Post, "FlareUniforms", size_of::<crate::post::FlareUniforms>()),
@@ -2504,13 +2588,13 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
                 shadows::SHADOWS,
                 shadows::TENT,
                 shadows::SPOTS,
-                // The cloud shadows' (M6 V12), after the receivers' functions.
-                shadows::CLOUDS,
                 // The classified receiver and the shadow switches (M6 S3).
                 shadows::CLASSIFY,
                 crate::measure::shadow_constant::NO_RECEIVING,
                 crate::measure::shadow_constant::ONE_TAP,
                 crate::measure::shadow_constant::PATHS,
+                // The cloud shadows' (M6 V12), in `clouds.wgsl`, which joins right after `frame.wgsl` (M6 V16).
+                shadows::CLOUDS,
                 // `ambient.wgsl`'s: the lookup through the cell classes and its counter (M6 E3).
                 ambient::CELL_CLASSES,
                 ambient::MEASURE_PATHS,
@@ -2663,13 +2747,13 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
                 shadows::SHADOWS,
                 shadows::TENT,
                 shadows::SPOTS,
-                // The cloud shadows' (M6 V12), after the receivers' functions.
-                shadows::CLOUDS,
                 // The classified receiver and the shadow switches (M6 S3).
                 shadows::CLASSIFY,
                 crate::measure::shadow_constant::NO_RECEIVING,
                 crate::measure::shadow_constant::ONE_TAP,
                 crate::measure::shadow_constant::PATHS,
+                // The cloud shadows' (M6 V12), in `clouds.wgsl`, which joins right after `frame.wgsl` (M6 V16).
+                shadows::CLOUDS,
                 // `ambient.wgsl`'s: the lookup through the cell classes and its counter (M6 E3).
                 crate::ambient::override_constant::CELL_CLASSES,
                 crate::ambient::override_constant::MEASURE_PATHS,
@@ -2958,7 +3042,7 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
 
     /// Every set of override constants `program`'s pipelines are made with, whatever the tier: for the sky, discs
     /// on and off and each set of layers; for post, each of its five switches with every tap count the radial
-    /// blur takes. Other programs have none that vary.
+    /// blur takes, and the shafts' mask with the deck's gaps. Other programs have none that vary.
     fn variants(program: Program) -> Vec<naga::back::PipelineConstants> {
         use crate::post::{
             CHARACTERS_CONSTANT, COLOR_EFFECTS_CONSTANT, LAYERS_CONSTANT, LENS_EFFECTS_CONSTANT,
@@ -2988,6 +3072,9 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
                     LENS_EFFECTS_CONSTANT,
                     COLOR_EFFECTS_CONSTANT,
                 ];
+                // Light shafts' mask with the storm deck's gaps (M6 V16) on a tier whose world takes its shadow.
+                let clouds =
+                    [(crate::shadows::override_constant::CLOUDS.to_owned(), 1.0)].into_iter().collect();
                 (0..1u32 << names.len())
                     .flat_map(|bits| [4, 8, 12, 16].map(|taps| (bits, taps)))
                     .map(|(bits, taps)| {
@@ -2995,6 +3082,7 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
                         constants.insert(RADIAL_TAPS_CONSTANT.to_owned(), f64::from(taps));
                         constants
                     })
+                    .chain([clouds])
                     .collect()
             }
             _ => Vec::new(),

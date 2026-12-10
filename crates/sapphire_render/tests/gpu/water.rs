@@ -1177,9 +1177,10 @@ impl WaveSampler {
     fn new() -> Self {
         let instance = GpuInstance::new(&GpuInstanceDesc::default()).expect("instance");
         let gpu = GpuContext::new(&instance, &GpuContextDesc::default(), None).expect("device");
-        // The water program's order: frame.wgsl and materials.wgsl (`Waves`), then waves.wgsl.
+        // The water program's order, as it joins them: frame.wgsl (clouds.wgsl after it, M6 V16) and
+        // materials.wgsl (`Waves`), then waves.wgsl.
         let source = format!(
-            "{}\n{}\n{}
+            "{}
 @group(3) @binding(0) var<uniform> tested: Waves;
 @group(3) @binding(1) var<storage, read> points: array<vec4<f32>>;
 @group(3) @binding(2) var<storage, read_write> results: array<vec4<f32>>;
@@ -1191,9 +1192,7 @@ fn cs_waves(@builtin(global_invocation_id) id: vec3<u32>) {{
     results[2u * id.x + 1u] = vec4<f32>(waves_slope(tested, count, point.xy, point.z), 0.0, 0.0);
 }}
 ",
-            ShaderFile::Frame.compiled_in(),
-            ShaderFile::Materials.compiled_in(),
-            ShaderFile::Waves.compiled_in(),
+            ShaderFile::join_compiled_in(&[ShaderFile::Frame, ShaderFile::Materials, ShaderFile::Waves]),
         );
         let module = gpu.device().create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("wave sampler"),
@@ -1359,9 +1358,10 @@ impl GridSampler {
     fn new() -> Self {
         let instance = GpuInstance::new(&GpuInstanceDesc::default()).expect("instance");
         let gpu = GpuContext::new(&instance, &GpuContextDesc::default(), None).expect("device");
-        // The water program's order: frame.wgsl, materials.wgsl (`Waves`), waves.wgsl, then ocean_grid.wgsl.
+        // The water program's order, as it joins them: frame.wgsl (clouds.wgsl after it, M6 V16),
+        // materials.wgsl (`Waves`), waves.wgsl, then ocean_grid.wgsl.
         let source = format!(
-            "{}\n{}\n{}\n{}
+            "{}
 struct GridAsk {{
     eye: vec2<f32>,
     time: f32,
@@ -1384,10 +1384,12 @@ fn cs_grid(@builtin(global_invocation_id) id: vec3<u32>) {{
     results[2u * id.x + 1u] = vec4<f32>(point.moved, 0.0);
 }}
 ",
-            ShaderFile::Frame.compiled_in(),
-            ShaderFile::Materials.compiled_in(),
-            ShaderFile::Waves.compiled_in(),
-            ShaderFile::OceanGrid.compiled_in(),
+            ShaderFile::join_compiled_in(&[
+                ShaderFile::Frame,
+                ShaderFile::Materials,
+                ShaderFile::Waves,
+                ShaderFile::OceanGrid,
+            ]),
         );
         let module = gpu.device().create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("grid sampler"),
@@ -1832,7 +1834,7 @@ impl ShoreSampler {
         let instance = GpuInstance::new(&GpuInstanceDesc::default()).expect("instance");
         let gpu = GpuContext::new(&instance, &GpuContextDesc::default(), None).expect("device");
         let source = format!(
-            "{}\n{}\n{}
+            "{}
 @group(3) @binding(0) var<uniform> tested: Waves;
 @group(3) @binding(1) var<storage, read> points: array<vec4<f32>>;
 @group(3) @binding(2) var<storage, read_write> results: array<vec4<f32>>;
@@ -1851,9 +1853,7 @@ fn cs_shore(@builtin(global_invocation_id) id: vec3<u32>) {{
     results[2u * id.x + 1u] = vec4<f32>(shore_slope(slope, info, train, point.z, keep), info.shore, 0.0);
 }}
 ",
-            ShaderFile::Frame.compiled_in(),
-            ShaderFile::Materials.compiled_in(),
-            ShaderFile::Waves.compiled_in(),
+            ShaderFile::join_compiled_in(&[ShaderFile::Frame, ShaderFile::Materials, ShaderFile::Waves]),
         );
         let module = gpu.device().create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("shore sampler"),

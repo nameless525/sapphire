@@ -14,7 +14,9 @@
 
 use glam::{Mat4, Quat, Vec3};
 use sapphire_render::quality::{TierId, TierTable};
-use sapphire_render::{BloomParams, LightShafts, Msaa, RenderSettings, SkyDisc, SkyGradient};
+use sapphire_render::{
+    BloomParams, LightShafts, Msaa, RenderSettings, ShadowSettings, SkyDisc, SkyGradient, StormDeck, StormSky,
+};
 
 use super::vfx::{Frame, Harness, passthrough};
 
@@ -382,4 +384,111 @@ fn neither_the_render_scale_nor_bloom_moves_them() {
     let low = frame(&mut harness, toward, SHAFTS, 0.05);
     let high = frame(&mut harness, toward, SHAFTS, 0.8);
     assert!(largest_difference(&low, &high) <= 1, "{}", largest_difference(&low, &high));
+}
+
+/// [`settings`] with shadows, the world taking the storm deck's shadow where `clouds` (M6 V16 reads the tier's
+/// cloud shadows for the shafts' mask).
+fn clouded(shafts: bool, clouds: bool) -> RenderSettings {
+    RenderSettings {
+        shadows: Some(ShadowSettings { clouds, ..ShadowSettings::default() }),
+        ..settings(shafts)
+    }
+}
+
+/// The shipped storm's deck (`content/weather/presets.weather.ron`), 650 m up, `cover` of it.
+fn storm(cover: f32) -> StormSky {
+    StormSky { deck: StormDeck { cover, base: 650.0, darkness: 0.55, drift: 1.2 }, ..StormSky::default() }
+}
+
+/// [`frame`] under `storm`.
+fn frame_under(harness: &mut Harness, toward: Vec3, shafts: LightShafts, storm: StormSky) -> Frame {
+    harness.render(|packet| {
+        let sky = Vec3::splat(SKY);
+        packet.sky = SkyGradient { zenith: sky, horizon: sky, ground: sky };
+        packet.celestial.sun.direction = -toward;
+        packet.storm = storm;
+        packet.post = sapphire_render::PostParams {
+            bloom: BloomParams { intensity: 0.2, threshold: 8.0, knee: 0.0, ..BloomParams::default() },
+            shafts,
+            ..passthrough()
+        };
+    })
+}
+
+/// What the shafts add to each pixel's red, in code values: `with` against `without`.
+fn gains(with: &Frame, without: &Frame) -> Vec<i32> {
+    with.pixels.iter().zip(&without.pixels).map(|(a, b)| i32::from(a[0]) - i32::from(b[0])).collect()
+}
+
+/// Without a deck, the mask's gaps (M6 V16) change nothing: a tier whose world takes the deck's shadow builds the
+/// mask reading it and draws the bytes of one that doesn't, a wall's edge and the open sky's ramp alike; and the
+/// frame isn't counted as under a deck.
+#[test]
+#[ignore = "needs a GPU"]
+fn without_a_deck_the_mask_reads_the_sky_as_before() {
+    let toward = sun(10.0, 15.0);
+    let mut clouds = Harness::sized(clouded(true, true), SIZE);
+    let mut none = Harness::sized(clouded(true, false), SIZE);
+    for harness in [&mut clouds, &mut none] {
+        add_block(harness, (-6.0, -1.0), (4.0, 3.0), 8.0, 0.1);
+    }
+    let mut frames = Vec::new();
+    for harness in [&mut clouds, &mut none] {
+        for _ in 0..3 {
+            frame_under(harness, toward, SHAFTS, StormSky::default());
+        }
+        frames.push(frame_under(harness, toward, SHAFTS, StormSky::default()));
+    }
+    let (with, without) = (clouds.renderer.stats().post, none.renderer.stats().post);
+    assert!(with.shafts && without.shafts, "drawn");
+    assert_eq!(
+        (with.cloud_shaft_pipelines, without.cloud_shaft_pipelines),
+        (1, 0),
+        "the mask reading the deck"
+    );
+    assert!(!with.cloud_shafts && !without.cloud_shafts, "no deck: {with:?}");
+    assert!(frames[0].pixels == frames[1].pixels, "the bytes of a mask that can't read one");
+}
+
+/// Under a broken deck (M6 V16) the shafts stream only through its gaps: the sky the deck paints casts less of
+/// them than the same sky on a tier whose world takes no cloud shadows, but some; and under a whole lid the sky
+/// high over the horizon's open band casts none, where without the deck's gaps it casts plenty. Post builds nothing
+/// under a deck: the mask was built reading it.
+#[test]
+#[ignore = "needs a GPU"]
+fn the_shafts_stream_only_through_the_decks_gaps() {
+    let toward = sun(0.0, 30.0);
+    let mut clouds = Harness::sized(clouded(true, true), SIZE);
+    let mut none = Harness::sized(clouded(true, false), SIZE);
+    let gained = |harness: &mut Harness, storm: StormSky| {
+        let base = frame_under(harness, toward, LightShafts::NONE, storm);
+        let lit = frame_under(harness, toward, SHAFTS, storm);
+        (gains(&lit, &base), harness.renderer.stats())
+    };
+    let (broken, stats) = gained(&mut clouds, storm(0.3));
+    assert!(stats.post.shafts && stats.post.cloud_shafts, "drawn through the deck: {:?}", stats.post);
+    let (open, open_stats) = gained(&mut none, storm(0.3));
+    assert!(open_stats.post.shafts && !open_stats.post.cloud_shafts, "a tier without cloud shadows");
+    let total = |gains: &[i32]| gains.iter().map(|&gain| gain.max(0) as i64).sum::<i64>();
+    let (broken_total, open_total) = (total(&broken), total(&open));
+    assert!(broken_total > 0 && broken_total * 10 < open_total * 9, "{broken_total} against {open_total}");
+    // High over the band under the deck's edge (rows over 0.4 of the sky up, the sun at 0.5), a lid lets none
+    // through: every line from there to the sun crosses the lid.
+    let (lid, lid_stats) = gained(&mut clouds, storm(1.0));
+    let (lid_open, _) = gained(&mut none, storm(1.0));
+    assert!(lid_stats.post.cloud_shafts);
+    let top = (SIZE.1 / 4 * SIZE.0) as usize;
+    assert!(lid[..top].iter().all(|&gain| gain <= 1), "a lid: {}", lid[..top].iter().max().unwrap_or(&0));
+    assert!(lid_open[..top].iter().any(|&gain| gain > 20), "where the sky without its gaps casts");
+    // A sun 5° up stands in the band under the lid's edge, which the sky thins toward the horizon as it paints
+    // the deck (`CLOUD_GAP`): its shafts still stream from there, fewer than without the deck.
+    let low = sun(0.0, 5.0);
+    let low_gains = |harness: &mut Harness| {
+        let base = frame_under(harness, low, LightShafts::NONE, storm(1.0));
+        let lit = frame_under(harness, low, SHAFTS, storm(1.0));
+        total(&gains(&lit, &base))
+    };
+    let (banded, banded_open) = (low_gains(&mut clouds), low_gains(&mut none));
+    assert!(banded > 0 && banded < banded_open, "a low sun under a lid: {banded} against {banded_open}");
+    assert_eq!(clouds.renderer.stats().post.first_use_builds, 0, "post built nothing under a deck");
 }

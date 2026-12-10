@@ -1,0 +1,33 @@
+// The exit run's day (M6 Y9, exit test 15): a weather plan the sandbox lays over the nature zone's own
+// (`--weather-plan bench/nature/day.weather_plan.ron`), so the zone's plan, and every unit and golden standing on
+// it, stays. Walked by the `day` rail (`--zone-walk day:32`) from 07:00 at 600× (`--time-of-day 7 --day-length
+// 144`), each state taking over about half an hour to an hour after its slot starts: the valley's mist in the clear
+// morning, rain from 08:30, a storm with lightning from 10:30 over the way south and through the cave (13:20 to
+// 13:35), snow from 14:30 and a blizzard from 16:30 on the long way west, clear again from 19:00 by the frozen pond,
+// whose snow region the walk enters at about 19:20 and leaves by 21:00, and an aurora from 22:00 over the lamp-lit
+// night at the lake. Its states are `day.weather.ron`, the presets with the changes between them a fifth as long,
+// so each state settles at 600×; the seed is the zone plan's. `day_sandstorm.weather_plan.ron` is the same day
+// with a sandstorm for the blizzard.
+(
+    type: "sapphire::zone::ZoneWeatherPlan",
+    version: 1,
+    data: (
+        states: "day.weather.ron",
+        seed: 7,
+        schedule: [
+            (from: 7.0, states: [(state: "clear")]),
+            (from: 8.0, states: [(state: "rain")]),
+            (from: 10.0, states: [(state: "storm")]),
+            (from: 14.0, states: [(state: "snow")]),
+            (from: 15.5, states: [(state: "blizzard")]),
+            (from: 17.5, states: [(state: "clear")]),
+            (from: 21.5, states: [(state: "aurora")]),
+        ],
+        // The frozen pond's snow (the zone's `frozen_pond` area): snow over the schedule from its north-east corner
+        // in, a box standing well above and below its ground, so only where the camera stands over the ground
+        // decides.
+        regions: [
+            (name: "pond_snow", position: (-480.0, 0.0, 512.0), shape: Box(half_extents: (80.0, 100.0, 60.0)), state: "snow"),
+        ],
+    ),
+)

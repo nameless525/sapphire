@@ -1,0 +1,23 @@
+// The exit run's day's sandstorm arm (M6 Y9, exit test 15): `day.weather_plan.ron` with a sandstorm from 15:30 in
+// place of the blizzard, walked as that day is (`--weather-plan bench/nature/day_sandstorm.weather_plan.ron`).
+// Everything else is that day's; a test holds the two to differ in that slot alone.
+(
+    type: "sapphire::zone::ZoneWeatherPlan",
+    version: 1,
+    data: (
+        states: "day.weather.ron",
+        seed: 7,
+        schedule: [
+            (from: 7.0, states: [(state: "clear")]),
+            (from: 8.0, states: [(state: "rain")]),
+            (from: 10.0, states: [(state: "storm")]),
+            (from: 14.0, states: [(state: "snow")]),
+            (from: 15.5, states: [(state: "sandstorm")]),
+            (from: 17.5, states: [(state: "clear")]),
+            (from: 21.5, states: [(state: "aurora")]),
+        ],
+        regions: [
+            (name: "pond_snow", position: (-480.0, 0.0, 512.0), shape: Box(half_extents: (80.0, 100.0, 60.0)), state: "snow"),
+        ],
+    ),
+)

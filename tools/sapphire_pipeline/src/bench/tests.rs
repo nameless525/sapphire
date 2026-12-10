@@ -73,7 +73,7 @@ fn the_ci_preset_generates_the_same_bytes_on_every_machine() {
         ("district/materials", "57aaa0fc00432b725fe541e79abfa9e0b89db350aad58b9d6045af8e407685b0"),
         ("district/prefabs", "fd7f488cd15839048f1ecd7c2dc0f05d588fed511ddaedc1270d2e4b4923476c"),
         ("district/textures", "3e8613b7430eec9bb2d03163a999abe8ff34be45744a6c7908f0b94d853005c0"),
-        ("nature", "cedde525c81df750b4d7979521ff898eef2def3f53a08015b54dcf3e6b48b4cd"),
+        ("nature", "6132ddbc99ccf26c27c92e0ed42cf08d7e776d26c179a5d00f1f072538309723"),
         ("nature/ambience", "0040b1268c3c56f5114752e01c6d40fd1d99a28ee259846e9989649ba5043924"),
         ("nature/floaters", "81b9247228bf46490398d95aa6227ed2d17606db3f126e4196262b0885ade7d4"),
         ("nature/grass", "682d33944411dc8bbc6a3a9a51066bdeb666845447e5bc9cb8a9cc0c471e915e"),
@@ -111,20 +111,20 @@ fn the_ci_preset_generates_the_same_bytes_on_every_machine() {
 /// lengths and bytes, in path order, as the `ci` tree's folders are above. Its terrain, water, scatter and
 /// tufts are integer hashes, the four operations, `floor`, `ceil` and `sqrt`, so these hold on every machine. A
 /// package that fills one of its areas moves them on purpose (m6-plan, W1): pin them again then, and the
-/// orchestrator re-baselines the units the change moves. H5's floaters moved them last, after V9's ambient life
-/// and V10's lamps along the walk.
+/// orchestrator re-baselines the units the change moves. Y9's `day` rail moved them last, after H5's floaters, V9's
+/// ambient life and V10's lamps along the walk.
 #[test]
 fn the_nature_zone_generates_the_same_bytes_on_every_machine() {
     const PINNED: &[(Preset, &str)] = &[
         (
             Preset::Ci,
-            "acffb6b7de19e495222d2f0cc7cc06ced1c61bb6256d51ec24935f92ab157552 \
-             2ded3900e63dae70b56e538db29eb44059cd30eb20fb75e261cd6699224e113a",
+            "d13cb2e9c4d880074f464931c5e9164bcb59b445017edb1c3f0c6b06b34af002 \
+             12edce28b029d7e29b60f2b32c310e6f7eaab129d2b2d142f693872ef93f1b49",
         ),
         (
             Preset::Budget,
-            "7a00b90888a14cf1931c89ae89c99eebdf24ffa66080886888a664748ba87aa1 \
-             199c5b7bfdce531f9b4978212aefead1f95b4392e6acb175b96e385943cc34f5",
+            "c6896ad79f0fe537ea9c29c4909cb6f588c5ff2387fdf25a0677368200bae05f \
+             2575b2d014815a386a664947ca4b83c0585dd14a9cb27f4ba5ae3984c00b090b",
         ),
     ];
     let dir = TempDir::new("bench_nature");

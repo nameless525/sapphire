@@ -5407,6 +5407,33 @@
                        "--ao", "off", "--capture-frames", "32"],
                 ci_seconds: (lavapipe: 6.9, warp: 25.0),
             ),
+            // Under water (M6 W4): the camera 0.8 m under the pond at noon on Desktop-High, a wide lens looking up
+            // 13° toward the south shore: the water's own fog thickening toward the pond's deep colour over
+            // its walls and bed, the surface from below reflecting the deep past Snell's window and the sky bent
+            // through it toward the top of the frame. Metal only.
+            (
+                name: "water-underwater",
+                ticks: 90,
+                args: ["--zone", "water_garden:pond_shore", "--time-of-day", "12", "--tier", "desktop-high",
+                       "--ao", "off", "--view", "180,-13", "--fov", "90", "--zoom", "3.58", "--capture-frames", "32"],
+            ),
+            // The same on Mobile-Low: the same fog by the frame's uniforms, its one ripple layer. Metal only.
+            (
+                name: "water-underwater-mobile-low",
+                ticks: 90,
+                args: ["--zone", "water_garden:pond_shore", "--time-of-day", "12", "--tier", "mobile-low",
+                       "--ao", "off", "--view", "180,-13", "--fov", "90", "--zoom", "3.58", "--capture-frames", "32"],
+            ),
+            // The desktops' refraction (M6 W4): the pond at noon on Desktop-High from 4 m over its middle, looking
+            // back down across the middle band and the shelf to the character on the south shore, a light sea's waves
+            // leaning the surface, so the basin's steps read bent through it from the half-sized copy, fading to the
+            // unbent bank at the waterline. Metal only.
+            (
+                name: "water-refraction",
+                ticks: 90,
+                args: ["--zone", "water_garden:pond_shore", "--time-of-day", "12", "--tier", "desktop-high",
+                       "--ao", "off", "--view", "180,13", "--zoom", "3.94", "--sea", "0.2", "--capture-frames", "32"],
+            ),
             // The foliage field (M6 G2a) by day: the grove's two trees and three bushes and a bed of grass
             // round the character, every plant one of the field's instances, drawn one instanced call a kind,
             // level and submesh, the grass's kind casting no shadow. As `foliage-day` shows the grove as

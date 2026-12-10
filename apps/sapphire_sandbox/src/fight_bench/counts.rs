@@ -378,6 +378,12 @@ pub(crate) struct Counted {
     pub water_splashes: u32,
     pub water_splashes_dropped: u32,
     pub water_swim_events_dropped: u32,
+    /// The waders (M6 H6b, `Scene::wake_stats`): bodies on their feet followed in the water this frame
+    /// (`WakeStats::waders`), and their marks (legs' rings, steps in and landings) and wake rings made since the last
+    /// frame, on the same rings and cap as the swimmers'.
+    pub water_waders: u32,
+    pub water_wading_marks: u32,
+    pub water_wading_points: u32,
     /// The zone's fog volumes (M6 V2, `Scene::zone_fog_volumes`), those the frame drew (`FogStats::volumes_drawn`,
     /// at most the tier's), and the frame's uniform bytes (`FogStats::frame_uniform_bytes`), the volumes' among
     /// them.
@@ -514,6 +520,9 @@ impl Counted {
             water_splashes: scene.wake_stats().splashes,
             water_splashes_dropped: scene.wake_stats().splashes_dropped,
             water_swim_events_dropped: scene.wake_stats().swim_events_dropped,
+            water_waders: scene.wake_stats().waders,
+            water_wading_marks: scene.wake_stats().wading_marks,
+            water_wading_points: scene.wake_stats().wading_points,
             world_effects: world_effects.vfx.effects,
             world_effects_resident: world_effects.resident,
             world_effects_spawned: world_effects.spawned,
@@ -968,7 +977,7 @@ const GROUPS: [&str; 24] = [
 /// M6 H3b, its ice M6 V6, rain on it M6 H6), the foliage field's (M6 G2a) with the zone's cells on their way to it
 /// (M6 G2b), its trees' casters (M6 G3) and its grass ring (M6 W15a), a zone's terrain's (M6 W13a), the fog's volumes
 /// (M6 V2), eye adaptation's (M6 V4) and the footprints (M6 V7).
-pub(crate) static COUNT_ROWS: [CountRow; 358] = [
+pub(crate) static COUNT_ROWS: [CountRow; 361] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -1433,6 +1442,9 @@ pub(crate) static COUNT_ROWS: [CountRow; 358] = [
     row(WATER, "water splashes", |c| u64::from(c.water_splashes)),
     row(WATER, "water splashes dropped", |c| u64::from(c.water_splashes_dropped)),
     row(WATER, "water swim events dropped", |c| u64::from(c.water_swim_events_dropped)),
+    row(WATER, "water waders", |c| u64::from(c.water_waders)),
+    row(WATER, "water wading marks", |c| u64::from(c.water_wading_marks)),
+    row(WATER, "water wading wake points", |c| u64::from(c.water_wading_points)),
     // The sea's grid (M6 H1b): a draw a ring and the skirt's, a side, and the vertices they stand.
     row(WATER, "water grid draws", |c| u64::from(c.water_grid_draws)),
     row(WATER, "water grid vertices", |c| c.water_grid_vertices),

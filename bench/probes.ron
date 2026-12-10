@@ -2659,6 +2659,51 @@
                 rows: ["gpu frame", "gpu main", "water ring events", "world effects"],
                 settles: ["W5"],
             ),
+            // H6b: a character wading, its legs ringing the water a leg a step, its wake behind it and its splashes
+            // stepping in and at a run (`--wading on`), against the same walk leaving the water unmarked (`off`), on
+            // the same rings, cap and buffer as W5's swimmers, its splashes among the world's effects. Two walks: the
+            // water garden's pond waded along its shelf, knee-deep at a walk (`shelf_wade`, 2 m/s, then standing at its
+            // end, stirring), and `nature-coast`'s beach run down into the surf at 4 m/s (`coast_dive`, the sea's
+            // shallows, then under it, where it wades none). `--wading` is a `dev` flag, as `--wakes` is. The kill line
+            // is 0.05 ms of `gpu main` on Desktop-High, where the water draws (it has no span of its own), or over
+            // N10's caps: `water ring events`, `water ring events dropped`, `water splashes`, `water splashes dropped`
+            // and `world effects` are the counts' rows, with the waders' own `water waders`, `water wading marks` and
+            // `water wading wake points`. Both settle H6b's part A, characters in water; its part B, rain meeting
+            // water, isn't built, and its probe is owed with it.
+            (
+                name: "water-interaction",
+                about: "the pond's shelf waded at a walk, the water ringed at the legs and waked behind, or left unmarked",
+                args: [
+                    "--zone", "water_garden", "--zone-walk", "shelf_wade:2", "--time-of-day", "12", "--no-hot-reload",
+                    "--live-link", "off",
+                ],
+                tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
+                frames: Count(1200),
+                read: [Cpu, Gpu, Counts],
+                variants: [(name: "on", args: ["--wading", "on"]), (name: "off", args: ["--wading", "off"])],
+                rows: [
+                    "gpu frame", "gpu main", "water ring events", "water ring events dropped", "water splashes",
+                    "water splashes dropped", "world effects", "water wading marks",
+                ],
+                settles: ["H6b"],
+            ),
+            (
+                name: "water-interaction-coast",
+                about: "the beach run down into the surf, the water ringed at the legs, waked and splashed, or left unmarked",
+                args: [
+                    "--zone", "nature", "--zone-walk", "coast_dive:4", "--time-of-day", "10", "--no-hot-reload",
+                    "--live-link", "off",
+                ],
+                tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
+                frames: Count(2400),
+                read: [Cpu, Gpu, Counts],
+                variants: [(name: "on", args: ["--wading", "on"]), (name: "off", args: ["--wading", "off"])],
+                rows: [
+                    "gpu frame", "gpu main", "water ring events", "water ring events dropped", "water splashes",
+                    "water splashes dropped", "world effects", "water wading marks",
+                ],
+                settles: ["H6b"],
+            ),
         ],
     ),
 )

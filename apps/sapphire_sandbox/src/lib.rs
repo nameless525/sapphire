@@ -321,6 +321,9 @@
 //!   beside the scene's own: the bench district's crowd is the proving hub's cast, in `zone_proving_hub`.
 //! - `--world-effects on|off`: whether the world's own effects, a zone's placed ones among them, step and draw,
 //!   on by default (M6 N9). Off, neither: `nature-storm-effects`' arm that prices them.
+//! - `--wading on|off` (`dev` builds): whether a character on its feet in water rings it about its legs, leaves a
+//!   wake behind it and splashes stepping or landing in, on by default (M6 H6b). Off, the frame before it exactly:
+//!   the `water-interaction` probes' arm, for their measure only.
 //! - `--precipitation on|off`: whether the weather's precipitation (every kind) falls, on by default (M6 W6).
 //!   Off, the frame before it exactly: older scenes whose weather rains pin it, and the `precipitation` probe's arm.
 //! - `--precipitation-kinds all|rain-snow`: which kinds fall and how (M6 Y5). `all`, the default, draws hail and

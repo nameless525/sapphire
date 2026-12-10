@@ -520,6 +520,7 @@ impl LookDevSteps<ShownFight> for Flags<'_> {
         scene.set_footprints(options.footprints != Some(false));
         scene.set_floaters(!options.floaters_still);
         scene.set_wakes(!options.wakes_off);
+        scene.set_wading(!options.wading_off);
         if let Some(rig) = &options.character_rig {
             scene.set_character_rig(rig).map_err(AppInitError::msg)?;
         }

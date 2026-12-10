@@ -252,6 +252,7 @@ impl App for SandboxApp {
         scene.set_footprints(options.footprints != Some(false));
         scene.set_floaters(!options.floaters_still);
         scene.set_wakes(!options.wakes_off);
+        scene.set_wading(!options.wading_off);
         scene.set_world_tier(quality.active().id);
         scene.set_sky_material(renderer.sky);
         if let Some(rig) = &options.character_rig {

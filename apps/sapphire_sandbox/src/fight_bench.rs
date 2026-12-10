@@ -1815,6 +1815,7 @@ mod tests {
                                 || arg == "--rain-on-water"
                                 || arg == "--floaters"
                                 || arg == "--wakes"
+                                || arg == "--wading"
                         };
                         if cfg!(not(feature = "dev")) && args.iter().any(dev_only) {
                             continue;

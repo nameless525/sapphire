@@ -3783,8 +3783,10 @@ fn the_effects_pane_draws_a_capture_of_the_saved_library_at_every_tier() {
 /// The effects pane after a scripted edit of each of schema 5's kinds (M6 N12, exit test 14's pane clause): the
 /// dust's puff given forces, a ground, a step on twos, banded light and a painted sheet, each in turn at
 /// Desktop-High and again at Mobile-Low, then all five at the other two tiers; the hit spark's sparks given an event
-/// firing its motes, and the puff made stateless in a wrap box, each at all four. Each, settled, draws what a plain
-/// capture of the library as edited does at its effect, playhead and tier, as two captures agree; no edit or tier
+/// firing its motes, the puff made stateless in a wrap box, the sparks given a light and the flash made a bend (M6
+/// N13), each at all four. The light and the bend each move more than 24 pixels on Desktop-High and Mobile-High
+/// and none on Mobile-Low (Desktop-Low's caps are Desktop-High's). Each, settled, draws what a plain capture of the
+/// library as edited does at its effect, playhead and tier, as two captures agree; no edit or tier
 /// change builds a pipeline on a frame (banded light's and the stateless path's variants build off it). The edits
 /// show: the puff's terms and its stateless form each move more than 24 pixels of the shipped puff's capture. The
 /// stand loads no effects atlas, so a picked sheet draws its shape here as on the capture: the sheet's step proves
@@ -3885,7 +3887,42 @@ fn the_effects_pane_draws_a_capture_after_each_v5_edit_at_every_tier() {
     }
     let drawn = harness.state_mut().viewport().effect_counts().expect("counted");
     assert!(drawn.stateless_instances > 0, "the stateless path draws it: {drawn:?}");
+    // The hit spark's sparks cast a light (M6 N13), at all four: Mobile-Low's cap of effects' lights is 0.
+    let unlit = harness.state().current().expect("the library").text().to_owned();
+    edit(
+        &mut harness,
+        r#"SetProperty(path: "effects[0].emitters[2].point_light",
+            value: "Some((color: (1.0, 0.6, 0.3), intensity: 8.0, radius: 4.0))")"#,
+    );
+    let lit = harness.state().current().expect("the library").text().to_owned();
+    assert!(EffectLibrary::from_ron(&lit).expect("reads").has_lights());
+    harness.state_mut().run(Command::PickEffect("hit_spark".to_owned())).expect("an effect");
+    harness.state_mut().run(Command::EffectTime(16)).expect("a time");
+    for tier in [TierId::DesktopHigh, TierId::DesktopLow, TierId::MobileHigh, TierId::MobileLow] {
+        harness.state_mut().run(Command::EffectsTier(tier)).expect("a tier");
+        against(&mut harness, &mut view, &format!("light_{}", tier.key()));
+    }
+    // The flash's particles bend the picture instead (M6 N13), at all four: Mobile-Low draws no bend.
+    edit(
+        &mut harness,
+        r#"SetProperty(path: "effects[0].emitters[0].render",
+            value: "Bend((bend: Outward, strength: [(0.0, 0.05)]))")"#,
+    );
+    let bent = harness.state().current().expect("the library").text().to_owned();
+    harness.state_mut().run(Command::PickEffect("hit_spark".to_owned())).expect("an effect");
+    harness.state_mut().run(Command::EffectTime(4)).expect("a time");
+    for tier in [TierId::DesktopHigh, TierId::DesktopLow, TierId::MobileHigh, TierId::MobileLow] {
+        harness.state_mut().run(Command::EffectsTier(tier)).expect("a tier");
+        against(&mut harness, &mut view, &format!("bend_{}", tier.key()));
+    }
     assert_eq!(view.stands(), 1, "every edit and tier was handed to the stage it stood");
+    // The flash bending nothing: what the bend is measured against, the flash's own sprite gone from both.
+    edit(
+        &mut harness,
+        r#"SetProperty(path: "effects[0].emitters[0].render",
+            value: "Bend((bend: Outward, strength: [(0.0, 0.0)]))")"#,
+    );
+    let still = harness.state().current().expect("the library").text().to_owned();
     // The edits show, or the pane's agreeing with a capture proves nothing of them.
     let size = (480, 270);
     let at = |library: &str| effect_capture(&gpu, library, ("dust_puff", 24), TierId::DesktopHigh, size);
@@ -3894,6 +3931,29 @@ fn the_effects_pane_draws_a_capture_after_each_v5_edit_at_every_tier() {
         let (_, shows, _) = differences(&shipped, &at(library), egui::Rect::ZERO, 1.0, 0);
         println!("the puff's {name} move {shows} pixels of the shipped puff's");
         assert!(shows > 24, "{name}: {shows}");
+    }
+    // The sparks' light shows on the character and the paving where a tier casts it, and nowhere on Mobile-Low.
+    for tier in [TierId::DesktopHigh, TierId::MobileHigh, TierId::MobileLow] {
+        let at = |library: &str| effect_capture(&gpu, library, ("hit_spark", 16), tier, size);
+        let (_, shows, _) = differences(&at(&unlit), &at(&lit), egui::Rect::ZERO, 1.0, 0);
+        println!("the sparks' light moves {shows} pixels on {}", tier.name());
+        if tier == TierId::MobileLow {
+            assert_eq!(shows, 0, "no light on Mobile-Low");
+        } else {
+            assert!(shows > 24, "{}: {shows}", tier.name());
+        }
+    }
+    // The flash's bend moves the picture behind it where a tier has bends, against the same flash bending nothing,
+    // and nothing on Mobile-Low.
+    for tier in [TierId::DesktopHigh, TierId::MobileHigh, TierId::MobileLow] {
+        let at = |library: &str| effect_capture(&gpu, library, ("hit_spark", 4), tier, size);
+        let (_, shows, _) = differences(&at(&still), &at(&bent), egui::Rect::ZERO, 1.0, 0);
+        println!("the flash's bend moves {shows} pixels on {}", tier.name());
+        if tier == TierId::MobileLow {
+            assert_eq!(shows, 0, "no bend on Mobile-Low");
+        } else {
+            assert!(shows > 24, "{}: {shows}", tier.name());
+        }
     }
     println!("{apart:?}");
 }

@@ -6,14 +6,15 @@
 //! Every edit is the document's: a number by [`Command::Begin`], [`Command::SetProperty`] and [`Command::End`], a
 //! curve's key by [`Command::MoveCurveKey`] (a drag, one step of undo with its `Begin` and `End`),
 //! [`Command::AddCurveKey`] and [`Command::RemoveCurveKey`], each worked out and checked by [`crate::effects::Keys`]
-//! and written as the whole curve. An emitter's schema-5 terms (M6 N12) are the document's own commands too: a
-//! force or an event added, or forces reordered, is the whole list by [`Command::SetProperty`], spelled through
-//! reflection ([`write::canonical`]); one taken out is [`Command::RemoveEntry`]; a ground, a wrap box, a step or a
-//! sheet turned off is [`Command::SetOption`]; a light, a path, a source or a trigger picked is
-//! [`Command::PickVariant`]; each a step of undo, and what the library refuses is refused in its words. How the stage shows is the pane's: [`Command::PickEffect`],
-//! [`Command::EffectTime`], [`Command::PlayEffect`], [`Command::EffectLoop`], [`Command::EffectsShot`],
-//! [`Command::EffectsTier`] and [`Command::EffectsPlace`]. Nothing cooks: the stage takes the library as it reads.
-//! [`Command::FireInFight`] plays it in the game's fight instead (M6 T19's child).
+//! and written as the whole curve. An emitter's schema-5 terms (M6 N12) are the document's own commands too: a force or
+//! an event added, or forces reordered, is the whole list by [`Command::SetProperty`], spelled through reflection
+//! ([`write::canonical`]); one taken out is [`Command::RemoveEntry`]; a ground, a wrap box, a step or a sheet turned
+//! off is [`Command::SetOption`], and so is a cast light (M6 N13), turned on whole; a light, a path, a source or a
+//! trigger picked is [`Command::PickVariant`]; each a step of undo, and what the library refuses is refused in its
+//! words. How the stage shows is the pane's: [`Command::PickEffect`], [`Command::EffectTime`], [`Command::PlayEffect`],
+//! [`Command::EffectLoop`], [`Command::EffectsShot`], [`Command::EffectsTier`] and [`Command::EffectsPlace`]. Nothing
+//! cooks: the stage takes the library as it reads. [`Command::FireInFight`] plays it in the game's fight instead (M6
+//! T19's child).
 
 use std::sync::Arc;
 
@@ -24,14 +25,17 @@ use sapphire_document::{PropertyPath, walk, write};
 use sapphire_render::quality::TierId;
 use sapphire_stage::scene::TownLook;
 use sapphire_stage::vfx::MAX_TICKS;
-use sapphire_vfx::{Curve, Effect, EffectLibrary, EventTrigger, Force, MAX_EVENTS, MAX_FORCES, Sim};
+use sapphire_vfx::{
+    Curve, Distortion, Effect, EffectLibrary, EventTrigger, Force, MAX_EVENTS, MAX_FORCES, Render, Sim,
+};
 
 use super::Editor;
 use crate::commands::{Command, Picked};
 use crate::effects::{
-    Bounds, EffectsView, ForceKind, GROUND_NUMBERS, HOUR, KeyBounds, Keys, LIGHTS, Layer, Place, SOURCES,
-    STEPS, TRIGGERS, WRAP, WRAP_NUMBERS, budget_line, emitter_terms, events_added, force_numbers,
-    forces_added, forces_moved, sheet_name, source_name, source_numbers,
+    BENDS, Bounds, EffectsView, ForceKind, GROUND_NUMBERS, HOUR, KeyBounds, Keys, LIGHT_NUMBERS, LIGHTS,
+    Layer, Place, SOURCES, STEPS, TRIGGERS, WRAP, WRAP_NUMBERS, bend_added, budget_line, emitter_terms,
+    events_added, force_numbers, forces_added, forces_moved, light_added, light_values, sheet_name,
+    source_name, source_numbers,
 };
 use crate::game::GameTarget;
 use crate::look::{LookShot, LookShown, LookView, Side};
@@ -499,6 +503,46 @@ impl Editor {
             }
         });
         self.sheet_ui(ui, path, emitter.sheet, asked, whole);
+        // The light it casts on the world round it (M6 N13): its curve over its particles' life is with the others.
+        let mut casts = emitter.point_light.is_some();
+        if ui.checkbox(&mut casts, "Casts a light").changed() {
+            if casts {
+                whole.push((format!("{path}.point_light"), Box::new(Some(light_added()))));
+            } else {
+                asked.push(Command::SetOption { path: format!("{path}.point_light"), on: false });
+            }
+        }
+        if let Some(light) = &emitter.point_light {
+            egui::Grid::new("effect light").num_columns(2).show(ui, |ui| {
+                for ((name, field, bounds), was) in LIGHT_NUMBERS.into_iter().zip(light_values(light)) {
+                    self.number_row(ui, id, (name, &format!("{path}.{field}")), was, bounds, asked);
+                }
+            });
+        }
+        // Whether its particles bend the picture behind them rather than draw (M6 N13), and which way: the render
+        // written whole, as a list is. A strip's particles draw its points, so it offers none.
+        if !emitter.render.is_strip() {
+            let bend = match &emitter.render {
+                Render::Bend(distortion) => Some(distortion),
+                _ => None,
+            };
+            let mut bends = bend.is_some();
+            if ui.checkbox(&mut bends, "Bends the picture").changed() {
+                let render = if bends { Render::Bend(bend_added()) } else { Render::Sprite };
+                whole.push((format!("{path}.render"), Box::new(render)));
+            }
+            if let Some(distortion) = bend {
+                ui.horizontal(|ui| {
+                    for (way, name) in BENDS {
+                        let picked = distortion.bend == way;
+                        if ui.selectable_label(picked, format!("Bend {name}")).clicked() && !picked {
+                            let render = Render::Bend(Distortion { bend: way, ..distortion.clone() });
+                            whole.push((format!("{path}.render"), Box::new(render)));
+                        }
+                    }
+                });
+            }
+        }
 
         ui.separator();
         ui.label(RichText::new(format!("Forces ({} of {MAX_FORCES})", emitter.forces.len())).strong());
@@ -672,7 +716,10 @@ impl Editor {
         painter.rect_filled(rect, 2.0, Color32::from_gray(20));
         let held = self.effects.drag.as_ref().filter(|drag| drag.curve == curve).map(|drag| drag.span);
         let span = held.unwrap_or_else(|| value_span(keys));
-        let plot = rect.shrink2(vec2(8.0, 10.0));
+        // The pane's floating scroll bar is sensed over its whole width at the right edge, over the content, so the
+        // plot stops short of it: a key at the end of life stays where a press reaches it.
+        let inset = vec2(8.0 + ui.spacing().scroll.bar_width, 10.0);
+        let plot = egui::Rect::from_min_max(rect.min + vec2(8.0, 10.0), rect.max - inset);
         let x_of = |t: f32| plot.left() + plot.width() * t;
         let t_at = |x: f32| (x - plot.left()) / plot.width();
         let y_of = |value: f32| plot.bottom() - plot.height() * (value - span.0) / (span.1 - span.0);

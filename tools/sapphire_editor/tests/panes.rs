@@ -2673,10 +2673,18 @@ fn on_the_effects_pane(dir: &TestDir) -> Harness<'static, Editor> {
     harness
 }
 
-/// Where a time and value of the size curve stand on its widget as it is now: its plot is the widget less 8 points
-/// a side and 10 top and bottom, from 0 to a sixth over the curve's greatest, 0.24 (0.276).
+/// The plot of the curve widget labelled `label` as it is now: the widget less 8 points at its left, 8 and the scroll
+/// bar's width at its right, clear of where the bar is sensed, and 10 top and bottom.
+fn plot_of(harness: &Harness<'static, Editor>, label: &str) -> egui::Rect {
+    let rect = harness.get_by_label(label).rect();
+    let bar = harness.ctx.global_style().spacing.scroll.bar_width;
+    egui::Rect::from_min_max(rect.min + egui::vec2(8.0, 10.0), rect.max - egui::vec2(8.0 + bar, 10.0))
+}
+
+/// Where a time and value of the size curve stand on its widget as it is now ([`plot_of`]), from 0 to a sixth over
+/// the curve's greatest, 0.24 (0.276).
 fn on_size(harness: &Harness<'static, Editor>, t: f32, value: f32) -> egui::Pos2 {
-    let plot = harness.get_by_label("Curve Size").rect().shrink2(egui::vec2(8.0, 10.0));
+    let plot = plot_of(harness, "Curve Size");
     egui::pos2(plot.left() + plot.width() * t, plot.bottom() - plot.height() * value / 0.276)
 }
 
@@ -2757,7 +2765,7 @@ fn a_curves_key_dragged_past_its_bounds_is_held_and_comes_back() {
     bring(&mut harness, "Curve Alpha");
     // `[(0.0, 1.0), (0.45, 1.0), (1.0, 0.0)]`: its plot spans 0 to 1.15.
     let rect = harness.get_by_label("Curve Alpha").rect();
-    let plot = rect.shrink2(egui::vec2(8.0, 10.0));
+    let plot = plot_of(&harness, "Curve Alpha");
     let on = |t: f32, value: f32| {
         egui::pos2(plot.left() + plot.width() * t, plot.bottom() - plot.height() * value / 1.15)
     };
@@ -2823,7 +2831,7 @@ fn a_bends_strength_key_dragged_is_one_step_of_undo() {
     press(&mut harness, "Strength");
     bring(&mut harness, "Curve Strength");
     // Its plot spans 0 to 0.1, the least a widget spans, over the curve's greatest of 0.03.
-    let plot = harness.get_by_label("Curve Strength").rect().shrink2(egui::vec2(8.0, 10.0));
+    let plot = plot_of(&harness, "Curve Strength");
     let on = |t: f32, value: f32| {
         egui::pos2(plot.left() + plot.width() * t, plot.bottom() - plot.height() * value / 0.1)
     };
@@ -2848,6 +2856,54 @@ fn a_bends_strength_key_dragged_is_one_step_of_undo() {
     assert!((strength[1].0 - 0.3).abs() < 0.02 && (strength[1].1 - 0.06).abs() < 0.005, "{strength:?}");
     undo(&mut harness);
     assert_eq!(text_of(&harness), EFFECTS, "one step");
+}
+
+/// A particle bend's strength (M6 N13, `render[0].strength`) is a curve the pane lists and shows in its colour's
+/// place, as a mesh's bend's is: its first key and its last, at the plot's right edge beside the scroll bar, each
+/// dragged is one step of undo, as the script twin's `MoveCurveKey`.
+#[test]
+fn a_particle_bends_strength_is_a_curve_in_the_effects_pane() {
+    let shipped = sapphire_vfx::EffectLibrary::default_effects();
+    let haze = shipped.effect(shipped.find("heat_haze").expect("shipped")).expect("there");
+    let names: Vec<_> =
+        sapphire_editor::effects::Layer::Emitter(0).curves(haze).iter().map(|curve| curve.0).collect();
+    assert_eq!(names, ["Size", "Strength", "Alpha"], "a bend shows no colour");
+    let dir = TestDir::new("curve_sprite_bend");
+    let mut harness = on_the_effects_pane(&dir);
+    press(&mut harness, "heat_haze");
+    press(&mut harness, "Emitter haze");
+    press(&mut harness, "Strength");
+    bring(&mut harness, "Curve Strength");
+    assert_eq!(text_of(&harness), EFFECTS, "looking edits nothing");
+    // `[(0.0, 0.012), (1.0, 0.008)]`: its plot spans 0 to 0.1, the least a widget spans. Each move is some 45 points,
+    // well past what egui takes for a click.
+    let haze_strength = |harness: &Harness<'static, Editor>| {
+        let library = sapphire_vfx::EffectLibrary::from_ron(&text_of(harness)).expect("it reads");
+        let haze = library.effect(library.find("heat_haze").expect("there")).expect("there");
+        match &haze.emitters[0].render {
+            sapphire_vfx::Render::Bend(distortion) => distortion.strength.0.clone(),
+            other => panic!("a bend: {other:?}"),
+        }
+    };
+    for (t, from, keys) in
+        [(0.0, 0.012, [(0.0, 0.05), (1.0, 0.008)]), (1.0, 0.008, [(0.0, 0.012), (1.0, 0.05)])]
+    {
+        let plot = plot_of(&harness, "Curve Strength");
+        let on = |value: f32| {
+            egui::pos2(plot.left() + plot.width() * t, plot.bottom() - plot.height() * value / 0.1)
+        };
+        harness.hover_at(on(from));
+        harness.run_steps(1);
+        harness.drag_at(on(from));
+        harness.run_steps(1);
+        harness.hover_at(on(0.05));
+        harness.run_steps(1);
+        harness.drop_at(on(0.05));
+        harness.run_steps(2);
+        assert_eq!(haze_strength(&harness), keys, "the key at {t} moved: {:?}", harness.state().notice());
+        undo(&mut harness);
+        assert_eq!(text_of(&harness), EFFECTS, "one step");
+    }
 }
 
 /// A key is added halfway to the next with the value the curve has there, and taken out again to the bytes, each a
@@ -3255,6 +3311,54 @@ fn the_ground_turned_on_in_the_effects_pane_is_one_step() {
     undo(&mut harness);
     assert_eq!(text_of(&harness), EFFECTS, "a step each");
 }
+
+/// A light cast in the effects pane is the whole light, written through reflection as its command writes it, one
+/// step of undo; its intensity's row shows with it, and turned off it's one step more
+/// (M6 N13).
+#[test]
+fn a_light_cast_in_the_effects_pane_is_one_step() {
+    let dir = TestDir::new("effects_light");
+    let mut harness = on_the_effects_pane(&dir);
+    press(&mut harness, "Casts a light");
+    assert_eq!(flash(&harness).point_light, Some(sapphire_editor::effects::light_added()));
+    let path = "effects[0].emitters[0].point_light".to_owned();
+    let value = LIGHT_CAST.to_owned();
+    same_as(&mut harness, Command::SetProperty { path, value });
+    assert!(harness.query_by_label_contains("Light intensity").is_some(), "its numbers show");
+    press(&mut harness, "Casts a light");
+    assert_eq!(flash(&harness).point_light, None);
+    undo(&mut harness);
+    undo(&mut harness);
+    assert_eq!(text_of(&harness), EFFECTS, "a step each");
+}
+
+/// A bend turned on in the effects pane is the whole render, written through reflection as its command writes it,
+/// one step of undo; its way picked is one more, and turned off it draws again (M6 N13).
+#[test]
+fn a_bend_turned_on_in_the_effects_pane_is_one_step() {
+    let dir = TestDir::new("effects_bend");
+    let mut harness = on_the_effects_pane(&dir);
+    press(&mut harness, "Bends the picture");
+    let bend = sapphire_vfx::Render::Bend(sapphire_editor::effects::bend_added());
+    assert_eq!(flash(&harness).render, bend);
+    let path = "effects[0].emitters[0].render".to_owned();
+    same_as(&mut harness, Command::SetProperty { path, value: BEND_ADDED.to_owned() });
+    press(&mut harness, "Bend Outward");
+    let sapphire_vfx::Render::Bend(outward) = flash(&harness).render else { panic!("a bend") };
+    assert_eq!(outward.bend, sapphire_vfx::Bend::Outward);
+    press(&mut harness, "Bends the picture");
+    assert_eq!(flash(&harness).render, sapphire_vfx::Render::Sprite);
+    undo(&mut harness);
+    undo(&mut harness);
+    undo(&mut harness);
+    assert_eq!(text_of(&harness), EFFECTS, "a step each");
+}
+
+/// What the effects pane's "Bends the picture" writes (M6 N13): [`sapphire_editor::effects::bend_added`], spelled.
+const BEND_ADDED: &str = "Bend((bend: Shimmer, strength: [(0.0, 0.006), (1.0, 0.004)]))";
+
+/// What the effects pane's "Casts a light" writes (M6 N13): [`sapphire_editor::effects::light_added`], spelled.
+const LIGHT_CAST: &str = "Some((color: (1.0, 0.6, 0.3), intensity: 4.0, radius: 4.0, over_life: [(0.0, 1.0), (0.8, 1.0), (1.0, 0.0)]))";
 
 /// The stateless path picked in the effects pane, and its wrap box turned on, are a step each; banded light, which
 /// the library refuses a stateless emitter, is refused in its words with the text as it was (M6 N12).

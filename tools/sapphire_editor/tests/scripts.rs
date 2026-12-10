@@ -3075,6 +3075,35 @@ mod panes {
         assert_same(&text_of(&editor), EFFECTS, "one step");
     }
 
+    /// A particle bend's strength curve (M6 N13, `render[0].strength`, through the render's variant) takes its first
+    /// key's move and its last's, each one step of undo: the effects pane kittest's twin.
+    #[test]
+    fn a_particle_bends_strength_is_a_curve_in_the_effects_pane() {
+        let dir = TestDir::new("effects_sprite_bend");
+        let path = dir.write("fx/default_effects.ron", EFFECTS);
+        let mut editor = editor(&dir, Some(&path));
+        let shipped = sapphire_vfx::EffectLibrary::default_effects();
+        let haze = shipped.effects().iter().position(|effect| effect.name == "heat_haze").expect("shipped");
+        let moves = [
+            (0, 0.0, "strength: [(0.0, 0.05), (1.0, 0.008)]"),
+            (1, 1.0, "strength: [(0.0, 0.012), (1.0, 0.05)]"),
+        ];
+        for (key, at, moved) in moves {
+            run(
+                &mut editor,
+                &dir,
+                &format!(
+                    r#"Begin("move a curve's key"),
+                    MoveCurveKey(curve: "effects[{haze}].emitters[0].render[0].strength", key: {key}, at: {at:?}, value: [0.05]),
+                    End"#
+                ),
+            );
+            assert!(text_of(&editor).contains(moved), "moved: {moved}");
+            run(&mut editor, &dir, "Undo");
+            assert_same(&text_of(&editor), EFFECTS, "one step");
+        }
+    }
+
     /// A layer's number dragged, `Begin`, its moves and `End`, is one step of undo: T1's twin of the effects pane's
     /// drag of a number (M6 T14).
     #[test]
@@ -3162,6 +3191,47 @@ mod panes {
         let ground = sapphire_vfx::Ground { dies: true, ..sapphire_vfx::Ground::default() };
         assert_eq!(library.effects()[0].emitters[0].collide, Some(ground));
         run(&mut editor, &dir, "Undo, Undo");
+        assert_same(&text_of(&editor), EFFECTS, "a step each");
+    }
+
+    /// What the effects pane's "Casts a light" sends, on and off, a step each (M6 N13).
+    #[test]
+    fn a_light_cast_in_the_effects_pane_is_one_step() {
+        let dir = TestDir::new("effects_light");
+        let path = dir.write("fx/default_effects.ron", EFFECTS);
+        let mut editor = editor(&dir, Some(&path));
+        let light = "Some((color: (1.0, 0.6, 0.3), intensity: 4.0, radius: 4.0, over_life: [(0.0, 1.0), (0.8, \
+                     1.0), (1.0, 0.0)]))";
+        run(&mut editor, &dir, &format!(r#"SetProperty(path: "{FLASH}.point_light", value: "{light}")"#));
+        let library = sapphire_vfx::EffectLibrary::from_ron(&text_of(&editor)).expect("it reads");
+        assert_eq!(
+            library.effects()[0].emitters[0].point_light,
+            Some(sapphire_editor::effects::light_added())
+        );
+        run(&mut editor, &dir, &format!(r#"SetOption(path: "{FLASH}.point_light", on: false)"#));
+        let library = sapphire_vfx::EffectLibrary::from_ron(&text_of(&editor)).expect("it reads");
+        assert_eq!(library.effects()[0].emitters[0].point_light, None);
+        run(&mut editor, &dir, "Undo, Undo");
+        assert_same(&text_of(&editor), EFFECTS, "a step each");
+    }
+
+    /// What the effects pane's "Bends the picture" and "Bend Outward" send, a step each (M6 N13).
+    #[test]
+    fn a_bend_turned_on_in_the_effects_pane_is_one_step() {
+        let dir = TestDir::new("effects_bend");
+        let path = dir.write("fx/default_effects.ron", EFFECTS);
+        let mut editor = editor(&dir, Some(&path));
+        let bend = "Bend((bend: Shimmer, strength: [(0.0, 0.006), (1.0, 0.004)]))";
+        run(&mut editor, &dir, &format!(r#"SetProperty(path: "{FLASH}.render", value: "{bend}")"#));
+        let library = sapphire_vfx::EffectLibrary::from_ron(&text_of(&editor)).expect("it reads");
+        let added = sapphire_vfx::Render::Bend(sapphire_editor::effects::bend_added());
+        assert_eq!(library.effects()[0].emitters[0].render, added);
+        let outward = "Bend((bend: Outward, strength: [(0.0, 0.006), (1.0, 0.004)]))";
+        run(&mut editor, &dir, &format!(r#"SetProperty(path: "{FLASH}.render", value: "{outward}")"#));
+        run(&mut editor, &dir, &format!(r#"SetProperty(path: "{FLASH}.render", value: "Sprite")"#));
+        let library = sapphire_vfx::EffectLibrary::from_ron(&text_of(&editor)).expect("it reads");
+        assert_eq!(library.effects()[0].emitters[0].render, sapphire_vfx::Render::Sprite);
+        run(&mut editor, &dir, "Undo, Undo, Undo");
         assert_same(&text_of(&editor), EFFECTS, "a step each");
     }
 
@@ -6723,6 +6793,101 @@ mod effects_v5 {
             &mut editor,
             &format!(r#"SetOption(path: "effects[{motes}].emitters[0].collide", on: true)"#),
             "a stateless emitter can't meet the ground",
+        );
+    }
+
+    /// A light cast (M6 N13), its intensity dragged, its radius typed, its curve over life given a key, and turned
+    /// off; a light too bright, one reaching too far and one on a stateless emitter refused in the library's words.
+    #[test]
+    fn a_light_is_cast_edited_and_turned_off_each_one_step() {
+        let dir = TestDir::new("effects_light");
+        let mut editor = on_the_library(&dir);
+        let light = "Some((color: (1.0, 0.6, 0.3), intensity: 4.0, radius: 4.0))";
+        let read = one_step_each(
+            &mut editor,
+            &dir,
+            &[
+                &format!(r#"SetProperty(path: "{SPARKS}.point_light", value: "{light}")"#),
+                &format!(
+                    r#"Begin("edit a layer's light intensity"),
+                    SetProperty(path: "{SPARKS}.point_light?.intensity", value: "5.0"),
+                    SetProperty(path: "{SPARKS}.point_light?.intensity", value: "6.5"), End"#
+                ),
+                &format!(r#"SetProperty(path: "{SPARKS}.point_light?.radius", value: "3.0")"#),
+                &format!(
+                    r#"SetProperty(path: "{SPARKS}.point_light?.over_life", value: "[(0.0, 1.0), (1.0, 0.0)]")"#
+                ),
+                &format!(r#"SetOption(path: "{SPARKS}.point_light", on: false)"#),
+            ],
+        );
+        let light = |at: usize| emitter(&read[at], 0, 2).point_light.clone();
+        assert_eq!(light(0).map(|light| light.intensity), Some(4.0));
+        let edited = light(3).expect("cast");
+        assert_eq!((edited.intensity, edited.radius), (6.5, 3.0));
+        assert_eq!(edited.over_life.0, [(0.0, 1.0), (1.0, 0.0)]);
+        assert_eq!(light(4), None);
+        let cast = |value: &str| format!(r#"SetProperty(path: "{SPARKS}.point_light", value: "{value}")"#);
+        refused_as_was(
+            &mut editor,
+            &cast("Some((color: (1.0, 1.0, 1.0), intensity: 65.0, radius: 4.0))"),
+            "a light's intensity must be 0 to 64",
+        );
+        refused_as_was(
+            &mut editor,
+            &cast("Some((color: (1.0, 1.0, 1.0), intensity: 4.0, radius: 20.0))"),
+            "a light's radius must be above 0 and at most 16",
+        );
+        let shipped = EffectLibrary::default_effects();
+        let motes =
+            shipped.effects().iter().position(|effect| effect.name == "drift_motes").expect("shipped");
+        refused_as_was(
+            &mut editor,
+            &format!(
+                r#"SetProperty(path: "effects[{motes}].emitters[0].point_light",
+                value: "Some((color: (1.0, 1.0, 1.0), intensity: 1.0, radius: 1.0))")"#
+            ),
+            "a stateless emitter's particles cast no light",
+        );
+    }
+
+    /// A bend turned on (M6 N13), its way picked and turned off, a step each; a bend too strong and one on a
+    /// stateless emitter refused in the library's words (the lit emitter's refusal is the library's test).
+    #[test]
+    fn a_bend_is_turned_on_picked_and_off_each_one_step() {
+        let dir = TestDir::new("effects_bend");
+        let mut editor = on_the_library(&dir);
+        let render = |value: &str| format!(r#"SetProperty(path: "{SPARKS}.render", value: "{value}")"#);
+        let read = one_step_each(
+            &mut editor,
+            &dir,
+            &[
+                &render("Bend((bend: Shimmer, strength: [(0.0, 0.006)]))"),
+                &render("Bend((bend: Outward, strength: [(0.0, 0.006)]))"),
+                &render("Sprite"),
+            ],
+        );
+        let bend = |at: usize| match &emitter(&read[at], 0, 2).render {
+            sapphire_vfx::Render::Bend(distortion) => Some(distortion.bend),
+            _ => None,
+        };
+        assert_eq!(bend(0), Some(sapphire_vfx::Bend::Shimmer));
+        assert_eq!(bend(1), Some(sapphire_vfx::Bend::Outward));
+        assert_eq!(bend(2), None);
+        refused_as_was(
+            &mut editor,
+            &render("Bend((bend: Shimmer, strength: [(0.0, 0.2)]))"),
+            "a bend's `strength` must be 0 to 0.1 of the frame's height",
+        );
+        let shipped = EffectLibrary::default_effects();
+        let motes =
+            shipped.effects().iter().position(|effect| effect.name == "drift_motes").expect("shipped");
+        refused_as_was(
+            &mut editor,
+            &format!(
+                r#"SetProperty(path: "effects[{motes}].emitters[0].render",
+                value: "Bend((bend: Shimmer, strength: [(0.0, 0.006)]))")"#
+            ),
+            "a stateless emitter draws quads, never bends",
         );
     }
 

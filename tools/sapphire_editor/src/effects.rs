@@ -12,7 +12,9 @@
 //! - **What it edits is schema 5's (M6 N12):** emitters' modules and curves, the trail, mesh layers and decals, and an
 //!   emitter's forces ([`ForceKind`], [`force_numbers`]), its ground ([`GROUND_NUMBERS`]), its events and
 //!   sub-emitters ([`events_added`]), its painted sheet, its path and wrap box ([`source_numbers`],
-//!   [`WRAP_NUMBERS`]), its stepped timing and its light. A list the pane adds to or reorders is written whole,
+//!   [`WRAP_NUMBERS`]), its stepped timing and its light, and the light it casts (M6 N13, [`LIGHT_NUMBERS`],
+//!   [`light_added`]), and whether its particles bend the picture rather than draw, and which way ([`bend_added`],
+//!   [`BENDS`]). A list the pane adds to or reorders is written whole,
 //!   through reflection as every value is, as a curve is; everything else is a splice of one value. What the library
 //!   refuses (a seventh force, a ground on a stateless emitter, an event naming an emitter that isn't a burst) is
 //!   refused by the document, in its own words, and the text stays.
@@ -24,8 +26,9 @@ use sapphire_render::quality::TierId;
 use sapphire_stage::lookdev::Shot;
 use sapphire_stage::vfx::{EffectAt, EffectPlace, MAX_TICKS};
 use sapphire_vfx::{
-    Curve, Effect, EffectLibrary, EmitterDesc, EventTrigger, Force, Light, MAX_BEND, MAX_KEYS, ParticleEvent,
-    Sim, Source, Stepping, VfxBudget,
+    Bend, Curve, Distortion, Effect, EffectLibrary, EffectLight, EmitterDesc, EventTrigger, Force, Light,
+    MAX_BEND, MAX_EFFECT_LIGHT_INTENSITY, MAX_EFFECT_LIGHT_RADIUS, MAX_KEYS, ParticleEvent, Render, Sim,
+    Source, Stepping, VfxBudget,
 };
 use serde::{Deserialize, Serialize};
 
@@ -185,11 +188,20 @@ impl Layer {
         let (any, share) = (KeyBounds::all(Bounds::NOT_NEGATIVE), KeyBounds::all(Bounds::SHARE));
         match self {
             Self::Emitter(at) => effect.emitters.get(at).map_or_else(Vec::new, |emitter| {
-                vec![
-                    ("Size", "size", Keys::of(&emitter.size.0), any),
-                    ("Color", "color", Keys::of_color(&emitter.color.0), any),
-                    ("Alpha", "alpha", Keys::of(&emitter.alpha.0), share),
-                ]
+                let mut curves = vec![("Size", "size", Keys::of(&emitter.size.0), any)];
+                // A bend shows no colour (M6 N13): its strength in its place, through the render's variant.
+                if let Render::Bend(distortion) = &emitter.render {
+                    let bend = KeyBounds::all(Bounds::to(MAX_BEND));
+                    curves.push(("Strength", "render[0].strength", Keys::of(&distortion.strength.0), bend));
+                } else {
+                    curves.push(("Color", "color", Keys::of_color(&emitter.color.0), any));
+                }
+                curves.push(("Alpha", "alpha", Keys::of(&emitter.alpha.0), share));
+                // The light it casts, over its particles' life (M6 N13).
+                if let Some(light) = &emitter.point_light {
+                    curves.push(("Light", "point_light?.over_life", Keys::of(&light.over_life.0), any));
+                }
+                curves
             }),
             Self::Trail => effect.trail.as_ref().map_or_else(Vec::new, |trail| {
                 // A trail's alpha ends at 0, or its tail pops as points retire.
@@ -526,6 +538,43 @@ pub const WRAP_NUMBERS: [(&str, &str); 3] =
 /// A wrap box an emitter starts with when the pane turns it on: a room's worth about the centre.
 pub const WRAP: [f32; 3] = [2.0, 2.0, 2.0];
 
+/// The light an emitter casts (M6 N13)'s numbers under the emitter, each by its name and what it may be.
+pub const LIGHT_NUMBERS: [(&str, &str, Bounds); 5] = [
+    ("Light intensity", "point_light?.intensity", Bounds::to(MAX_EFFECT_LIGHT_INTENSITY)),
+    ("Light radius", "point_light?.radius", Bounds::new(0.001, MAX_EFFECT_LIGHT_RADIUS)),
+    ("Light red", "point_light?.color[0]", Bounds::NOT_NEGATIVE),
+    ("Light green", "point_light?.color[1]", Bounds::NOT_NEGATIVE),
+    ("Light blue", "point_light?.color[2]", Bounds::NOT_NEGATIVE),
+];
+
+/// The light an emitter casts when the pane turns it on (M6 N13): a warm glow reaching a few metres, whole over its
+/// particles' life and gone as they die.
+#[must_use]
+pub fn light_added() -> EffectLight {
+    EffectLight {
+        color: [1.0, 0.6, 0.3],
+        intensity: 4.0,
+        radius: 4.0,
+        over_life: Curve(vec![(0.0, 1.0), (0.8, 1.0), (1.0, 0.0)]),
+    }
+}
+
+/// How an emitter's particles bend the picture when the pane turns it on (M6 N13, `Render::Bend`): a heat haze's
+/// shimmer, a little less as they age. The pane picks its way among [`BENDS`].
+#[must_use]
+pub fn bend_added() -> Distortion {
+    Distortion { bend: Bend::Shimmer, strength: Curve(vec![(0.0, 0.006), (1.0, 0.004)]) }
+}
+
+/// The ways a particle's bend may go, by their variants' names (M6 N13).
+pub const BENDS: [(Bend, &str); 2] = [(Bend::Outward, "Outward"), (Bend::Shimmer, "Shimmer")];
+
+/// Its light's numbers' values, in [`LIGHT_NUMBERS`]' order.
+#[must_use]
+pub fn light_values(light: &EffectLight) -> [f32; 5] {
+    [light.intensity, light.radius, light.color[0], light.color[1], light.color[2]]
+}
+
 /// The lights an emitter may take (N5's banded among them), by their variants' names.
 pub const LIGHTS: [(Light, &str); 3] =
     [(Light::Emissive, "Emissive"), (Light::Lit, "Lit"), (Light::Banded, "Banded")];
@@ -573,6 +622,12 @@ pub fn emitter_terms(emitter: &EmitterDesc) -> Vec<String> {
     }
     if let Some(step) = emitter.step {
         has.push(format!("on {}", STEPS.iter().find(|(s, _)| *s == Some(step)).map_or("", |(_, n)| n)));
+    }
+    if emitter.point_light.is_some() {
+        has.push("a light".to_owned());
+    }
+    if emitter.render.is_bend() {
+        has.push("a bend".to_owned());
     }
     has
 }

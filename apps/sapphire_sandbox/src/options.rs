@@ -136,6 +136,7 @@ Measuring the character pixel (dev builds; never a shipping look):
   --field-spot-casters on|off    Field plants cast into spot lights' shadows (the tier's), or not
   --tree-impostors on|off        Far field trees drawn as impostors (the tier's), or at their coarsest level
   --field-crossfade on|off       Field level switches crossfade by dither (the tier's), or pop
+  --vines on|off                 The vines wall strokes hang drawn (the tier's), or none
   --effect-sheets on|off         Fight's sparks and dust as N4a's placeholder sheets
   --effect-terms on|off          Those sheets on twos and the dust in banded light (needs the sheets)
   --fog-volumes 0|4|most         A zone's fog volumes a frame: none, four, or the tier's (most)
@@ -928,6 +929,9 @@ pub(crate) struct Options {
     /// (M6 G2c, `FieldSettings::crossfade`), the `field-crossfade` probe's two arms. `None`, the default, is
     /// the tier's: on on the desktops, off on the phones.
     pub field_crossfade: Option<bool>,
+    /// `--vines on|off` (`dev` builds): whether the field draws the vines a zone's wall strokes hang (M6 G10,
+    /// `FieldSettings::vines`), the `hanging-plants` probe's two arms. `None`, the default, is the tier's (on).
+    pub vines: Option<bool>,
     /// `--effect-sheets on|off` (`dev` builds): `on` lays the placeholder map
     /// (`sapphire_stage::vfx::PLACEHOLDER_SHEETS`) over the library `--cues` fires (M6 N4b), so the fight's sparks
     /// and dust show N4a's painted sheets through their atlas in place of their shapes, with nothing else changed:
@@ -1665,6 +1669,7 @@ impl Options {
                 spot_casters: self.field_spot_casters.unwrap_or(tier.foliage_field.spot_casters),
                 impostors: self.tree_impostors.unwrap_or(tier.foliage_field.impostors),
                 crossfade: self.field_crossfade.unwrap_or(tier.foliage_field.crossfade),
+                vines: self.vines.unwrap_or(tier.foliage_field.vines),
                 ..tier.foliage_field
             },
             grass_trail: if self.grass_trail == Some(false) {
@@ -3328,6 +3333,19 @@ impl Options {
                         ));
                     }
                     options.field_crossfade = Some(match value(name)?.as_str() {
+                        "on" => true,
+                        "off" => false,
+                        other => return Err(format!("{name} expects on or off, got {other:?}")),
+                    });
+                }
+                "--vines" => {
+                    if cfg!(not(feature = "dev")) {
+                        return Err(format!(
+                            "{name} prices the vines wall strokes hang against none, which only `dev` builds \
+                             measure (`--features dev`)"
+                        ));
+                    }
+                    options.vines = Some(match value(name)?.as_str() {
                         "on" => true,
                         "off" => false,
                         other => return Err(format!("{name} expects on or off, got {other:?}")),
@@ -7129,17 +7147,17 @@ mod tests {
     /// F4's `--character-prepass`, E1's `--effects-view-test`, P7's `--half-precision`, W17a's `--temporal-upscaler`,
     /// W17b's `--upscaler metal-fx`, E3's `--probe-cell-classes` and `--measure-probe-paths`, J6b's `--draw-list`,
     /// G2a's `--foliage-field`, W13a's `--terrain`, W13c's `--terrain-broad`, E4's `--probe-show`, G3's
-    /// `--tree-proxies`, W15a's `--grass`, G2d's `--field-spot-casters`, W16's `--tree-impostors`, G2c's
-    /// `--field-crossfade`, J7b's `--far-proxies`, N4b's `--effect-sheets`, N5's `--effect-terms`, N8b's `--stateless`,
-    /// V2's `--fog-volumes`, W7's `--ripples`, N10's `--effects-heavy`, N6's `--vfx-ribbons`, H3b's `--river-flow`,
-    /// V3's `--darkness`, V10's `--beams`, V9's `--ambience`, Y5's `--far-sheets`, V6's `--ice`, V12's
+    /// `--tree-proxies`, W15a's `--grass`, G2d's `--field-spot-casters`, W16's `--tree-impostors`, G10's `--vines`,
+    /// G2c's `--field-crossfade`, J7b's `--far-proxies`, N4b's `--effect-sheets`, N5's `--effect-terms`, N8b's
+    /// `--stateless`, V2's `--fog-volumes`, W7's `--ripples`, N10's `--effects-heavy`, N6's `--vfx-ribbons`, H3b's
+    /// `--river-flow`, V3's `--darkness`, V10's `--beams`, V9's `--ambience`, Y5's `--far-sheets`, V6's `--ice`, V12's
     /// `--cloud-shadows`, W4's `--water-refraction`, H6's `--rain-on-water`, W10's `--ssr`, H5's `--floaters`, W5's
     /// `--wakes`, H6b's `--wading`, W11's `--planar-reflection`, N13's `--vfx-lights` and `--vfx-bends`, and N6b's
     /// `--strip-bands`) sets its one switch in a dev build, the default is the shipping pixel, and a build without
     /// `dev` refuses them all.
     #[test]
     fn each_measure_flag_sets_its_one_switch_in_dev_builds_alone() {
-        let flags: [&[&str]; 59] = [
+        let flags: [&[&str]; 60] = [
             &["--measure-no-rim"],
             &["--measure-no-local-lights"],
             &["--measure-light-cap", "8"],
@@ -7173,6 +7191,7 @@ mod tests {
             &["--field-spot-casters", "off"],
             &["--tree-impostors", "off"],
             &["--field-crossfade", "off"],
+            &["--vines", "off"],
             &["--effect-sheets", "on", "--capture", "x.png", "--replay", "a.sreplay", "--cues"],
             &["--draw-list", "rebuild"],
             &[
@@ -7245,6 +7264,7 @@ mod tests {
                 && plain.field_spot_casters.is_none()
                 && plain.tree_impostors.is_none()
                 && plain.field_crossfade.is_none()
+                && plain.vines.is_none()
                 && !plain.effect_sheets
                 && !plain.draw_list_rebuild
                 && !plain.effect_terms
@@ -7308,6 +7328,7 @@ mod tests {
                 + usize::from(options.field_spot_casters.is_some())
                 + usize::from(options.tree_impostors.is_some())
                 + usize::from(options.field_crossfade.is_some())
+                + usize::from(options.vines.is_some())
                 + usize::from(options.effect_sheets)
                 + usize::from(options.draw_list_rebuild)
                 + usize::from(options.effect_terms)

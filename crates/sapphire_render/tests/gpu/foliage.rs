@@ -977,11 +977,23 @@ fn plants_on_ground_in(
     let roots = if planted { &roots[..] } else { &[] };
     match field {
         Some(casts_shadows) if !planted => {
-            let kind = FieldKind { mesh: plant, casts_shadows, ring_grass: !casts_shadows, impostor: None };
+            let kind = FieldKind {
+                mesh: plant,
+                casts_shadows,
+                ring_grass: !casts_shadows,
+                impostor: None,
+                vine: false,
+            };
             harness.renderer.set_field_kinds(&[kind]).expect("kinds");
         }
         Some(casts_shadows) => {
-            let kind = FieldKind { mesh: plant, casts_shadows, ring_grass: !casts_shadows, impostor: None };
+            let kind = FieldKind {
+                mesh: plant,
+                casts_shadows,
+                ring_grass: !casts_shadows,
+                impostor: None,
+                vine: false,
+            };
             harness.renderer.set_field_kinds(&[kind]).expect("kinds");
             let plants: Vec<FieldInstance> =
                 roots.iter().map(|&root| FieldInstance::new(root, 0, 255, 0, 0)).collect();
@@ -1186,7 +1198,7 @@ fn trail_trip(
     }
     let plant = plant(&mut harness);
     let roots = [Vec3::new(-0.6, 0.0, 0.0), Vec3::new(0.5, 0.0, -0.4)];
-    let kind = FieldKind { mesh: plant, casts_shadows: false, ring_grass: true, impostor: None };
+    let kind = FieldKind { mesh: plant, casts_shadows: false, ring_grass: true, impostor: None, vine: false };
     let plants: Vec<FieldInstance> =
         roots.iter().map(|&root| FieldInstance::new(root, 0, 255, 0, 0)).collect();
     let set_field = |renderer: &mut Renderer| {
@@ -1331,7 +1343,7 @@ fn kinds_without_grass_leave_a_declared_trail_as_it_is() {
     let plant = plant(&mut harness);
     let builds = |harness: &Harness| harness.renderer.stats().pipelines.first_use_builds;
     let before = builds(&harness);
-    let kind = FieldKind { mesh: plant, casts_shadows: true, ring_grass: false, impostor: None };
+    let kind = FieldKind { mesh: plant, casts_shadows: true, ring_grass: false, impostor: None, vine: false };
     harness.renderer.set_field_kinds(&[kind]).expect("kinds");
     assert_eq!(builds(&harness), before, "kinds without grass build nothing again");
     harness.camera =
@@ -1375,7 +1387,13 @@ fn a_field_chunk_out_of_view_draws_nothing() {
     let plant = plant(&mut harness);
     harness
         .renderer
-        .set_field_kinds(&[FieldKind { mesh: plant, casts_shadows: true, ring_grass: false, impostor: None }])
+        .set_field_kinds(&[FieldKind {
+            mesh: plant,
+            casts_shadows: true,
+            ring_grass: false,
+            impostor: None,
+            vine: false,
+        }])
         .expect("kinds");
     // A chunk behind the camera at z = 2, looking down -z.
     let behind = [FieldInstance::new(Vec3::new(0.0, -0.4, 4.0), 0, 0, 0, 0)];
@@ -1434,6 +1452,7 @@ fn field_plants_in_a_breeze_draw_the_fresh_held_cascades_every_frame() {
                 casts_shadows: true,
                 ring_grass: false,
                 impostor: None,
+                vine: false,
             }])
             .expect("kinds");
         let roots = [Vec3::new(-0.6, 0.0, 0.0), Vec3::new(0.5, 0.0, -0.4)];
@@ -1507,7 +1526,13 @@ fn crown_shadows(proxies: bool) -> (Frame, sapphire_render::RenderStats) {
     let crown = crown(&mut harness, true);
     harness
         .renderer
-        .set_field_kinds(&[FieldKind { mesh: crown, casts_shadows: true, ring_grass: false, impostor: None }])
+        .set_field_kinds(&[FieldKind {
+            mesh: crown,
+            casts_shadows: true,
+            ring_grass: false,
+            impostor: None,
+            vine: false,
+        }])
         .expect("kinds");
     let roots = [Vec3::new(-0.6, 0.0, 0.0), Vec3::new(0.5, 0.0, -0.4)];
     let plants: Vec<FieldInstance> =
@@ -1612,6 +1637,7 @@ fn swaying_card_shadow(
                 casts_shadows: true,
                 ring_grass: false,
                 impostor: None,
+                vine: false,
             }])
             .expect("kinds");
         let plant = [FieldInstance::new(Vec3::ZERO, 0, 128, 0, 0)];
@@ -1711,6 +1737,7 @@ fn a_field_the_inventory_declares_is_built_before_its_kinds_are_set() {
                 casts_shadows: true,
                 ring_grass: false,
                 impostor: None,
+                vine: false,
             }])
             .expect("kinds");
         let built = harness.renderer.stats().pipelines.first_use_builds - before;
@@ -1757,7 +1784,13 @@ fn a_load_that_may_storm_after_a_field_builds_nothing_at_its_first_deck() {
     let plant = plant(&mut harness);
     harness
         .renderer
-        .set_field_kinds(&[FieldKind { mesh: plant, casts_shadows: true, ring_grass: false, impostor: None }])
+        .set_field_kinds(&[FieldKind {
+            mesh: plant,
+            casts_shadows: true,
+            ring_grass: false,
+            impostor: None,
+            vine: false,
+        }])
         .expect("kinds");
     let roots = [Vec3::new(-0.6, 0.0, 0.0), Vec3::new(0.5, 0.0, -0.4)];
     let plants: Vec<FieldInstance> =
@@ -1800,7 +1833,13 @@ fn a_tier_change_builds_the_field_in_its_own_build_and_keeps_its_plants() {
     let plant = plant(&mut harness);
     harness
         .renderer
-        .set_field_kinds(&[FieldKind { mesh: plant, casts_shadows: true, ring_grass: false, impostor: None }])
+        .set_field_kinds(&[FieldKind {
+            mesh: plant,
+            casts_shadows: true,
+            ring_grass: false,
+            impostor: None,
+            vine: false,
+        }])
         .expect("kinds");
     let plants = [FieldInstance::new(Vec3::ZERO, 0, 128, 0, 0)];
     let chunk = FieldChunk { kind: 0, roots_min: Vec3::ZERO, roots_max: Vec3::ZERO, instances: &plants };
@@ -1853,7 +1892,13 @@ fn field_under_a_lamp(roots: &[Vec3], casts_shadows: bool) -> [(Frame, sapphire_
     let plant = plant(&mut harness);
     harness
         .renderer
-        .set_field_kinds(&[FieldKind { mesh: plant, casts_shadows, ring_grass: false, impostor: None }])
+        .set_field_kinds(&[FieldKind {
+            mesh: plant,
+            casts_shadows,
+            ring_grass: false,
+            impostor: None,
+            vine: false,
+        }])
         .expect("kinds");
     for (cell, &root) in roots.iter().enumerate() {
         let plants = [FieldInstance::new(root, 0, 255, 0, 0)];
@@ -1948,6 +1993,7 @@ fn plants_by_a_lamp(field: Option<bool>, lamp: bool) -> (Frame, sapphire_render:
                 casts_shadows: true,
                 ring_grass: false,
                 impostor: None,
+                vine: false,
             }])
             .expect("kinds");
         let plants: Vec<FieldInstance> =
@@ -2022,6 +2068,7 @@ fn a_near_field_plant_asks_for_finer_levels_of_its_texture() {
                 casts_shadows: false,
                 ring_grass: false,
                 impostor: None,
+                vine: false,
             }])
             .expect("kinds");
         if let Some(root) = root {
@@ -2066,7 +2113,7 @@ fn far_tree(atlas: bool) -> (Frame, sapphire_render::FieldStats) {
         bytes: albedo.bytes() + surface.bytes(),
         skipped: 0,
     });
-    let kinds = [FieldKind { mesh: plant, casts_shadows: true, ring_grass: false, impostor }];
+    let kinds = [FieldKind { mesh: plant, casts_shadows: true, ring_grass: false, impostor, vine: false }];
     harness.renderer.set_field_kinds(&kinds).expect("kinds");
     let plants = [FieldInstance::new(Vec3::new(0.0, 0.0, -200.0), 0, 255, 0, 0)];
     let at = Vec3::from(plants[0].position);
@@ -2119,7 +2166,13 @@ fn a_tier_change_carries_the_impostor_pipeline_and_draws_the_live_fields_atlases
     });
     harness
         .renderer
-        .set_field_kinds(&[FieldKind { mesh: plant, casts_shadows: true, ring_grass: false, impostor }])
+        .set_field_kinds(&[FieldKind {
+            mesh: plant,
+            casts_shadows: true,
+            ring_grass: false,
+            impostor,
+            vine: false,
+        }])
         .expect("kinds");
     let plants = [FieldInstance::new(Vec3::new(0.0, 0.0, -200.0), 0, 255, 0, 0)];
     let at = Vec3::from(plants[0].position);
@@ -2171,7 +2224,13 @@ fn a_kinds_atlas_from_another_top_draws_at_once_and_builds_nothing() {
     let impostor = Some(atlas(&green, &surface, 0));
     harness
         .renderer
-        .set_field_kinds(&[FieldKind { mesh: plant, casts_shadows: true, ring_grass: false, impostor }])
+        .set_field_kinds(&[FieldKind {
+            mesh: plant,
+            casts_shadows: true,
+            ring_grass: false,
+            impostor,
+            vine: false,
+        }])
         .expect("kinds");
     let plants = [FieldInstance::new(Vec3::new(0.0, 0.0, -200.0), 0, 255, 0, 0)];
     let at = Vec3::from(plants[0].position);
@@ -2254,7 +2313,13 @@ fn turned_tree(yaw: u8) -> Frame {
     });
     harness
         .renderer
-        .set_field_kinds(&[FieldKind { mesh: plant, casts_shadows: true, ring_grass: false, impostor }])
+        .set_field_kinds(&[FieldKind {
+            mesh: plant,
+            casts_shadows: true,
+            ring_grass: false,
+            impostor,
+            vine: false,
+        }])
         .expect("kinds");
     let plants = [FieldInstance::new(Vec3::new(0.0, 0.0, -200.0), yaw, 255, 0, 0)];
     let at = Vec3::from(plants[0].position);
@@ -2402,7 +2467,8 @@ fn fading_square(fading: Fading, times: &[f64]) -> Faded {
         Lod { vertex_count, error: 0.01, submeshes: vec![Submesh { material: 0, ..parts[1] }] },
     ];
     let square = harness.mesh(&built, &[leaf, leaf]);
-    let kind = FieldKind { mesh: square, casts_shadows: false, ring_grass: false, impostor: None };
+    let kind =
+        FieldKind { mesh: square, casts_shadows: false, ring_grass: false, impostor: None, vine: false };
     harness.renderer.set_field_kinds(&[kind]).expect("kinds");
     let plants = [FieldInstance::new(Vec3::ZERO, 0, 127, 0, 0)];
     let chunk = FieldChunk { kind: 0, roots_min: Vec3::ZERO, roots_max: Vec3::ZERO, instances: &plants };
@@ -2584,7 +2650,7 @@ fn fading_impostor(arm: ImpostorFade, times: &[f64]) -> (Vec<Frame>, sapphire_re
         bytes: albedo.bytes() + surface.bytes(),
         skipped: 0,
     });
-    let kinds = [FieldKind { mesh: tree, casts_shadows: false, ring_grass: false, impostor }];
+    let kinds = [FieldKind { mesh: tree, casts_shadows: false, ring_grass: false, impostor, vine: false }];
     harness.renderer.set_field_kinds(&kinds).expect("kinds");
     let plants = [FieldInstance::new(Vec3::ZERO, 0, 127, 0, 0)];
     let chunk = FieldChunk { kind: 0, roots_min: Vec3::ZERO, roots_max: Vec3::ZERO, instances: &plants };

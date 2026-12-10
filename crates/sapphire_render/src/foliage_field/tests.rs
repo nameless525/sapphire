@@ -64,6 +64,7 @@ fn lists(kinds: &[bool], resolved: Vec<KindDraws>) -> FieldLists {
         casts_shadows,
         ring_grass: false,
         impostor: None,
+        vine: false,
     });
     FieldLists { kinds: kinds.collect(), resolved, ..FieldLists::default() }
 }
@@ -930,4 +931,82 @@ fn a_trees_switch_to_its_impostor_crossfades_and_a_clamped_switch_draws_on() {
     cull(&mut lists, &CullFrame { time: 40.0, ..frame(&at(last * LEVEL_RETURN - 5.0), pop) });
     cull(&mut lists, &CullFrame { time: 40.1, ..frame(&at(last + 5.0), pop) });
     assert_eq!((drawn(&lists), lists.stats.chunks_fading), (vec![impostor(0)], 0), "a pop");
+}
+
+/// A wall stroke's vines (M6 G10): counted held and drawn (within the cap); with a reach, drawn and cast only
+/// within it and at their coarsest level, on screen or off, and past it not at all, while the kind beside them
+/// draws as before.
+#[test]
+fn vines_within_a_tiers_reach_draw_at_their_coarsest_and_none_past_it() {
+    let mut lists = lists(&[true, true], vec![kind(4), kind(4)]);
+    lists.kinds[1].vine = true;
+    let near = chunk_plants(-4.0, -20.0, 6);
+    let far = chunk_plants(-4.0, -50.0, 3);
+    let bushes = chunk_plants(-4.0, -21.0, 5);
+    let chunks = [chunk(1, &near), chunk(1, &far), chunk(0, &bushes)];
+    lists.place([0, 0], &chunks).unwrap();
+    let camera = camera();
+    cull(&mut lists, &frame(&camera, FieldSettings::default()));
+    assert_eq!((lists.stats.vines, lists.stats.vines_drawn), (9, 9), "no reach: every vine, by its distance");
+    assert_eq!(lists.stats.plants_by_level, [11, 3, 0, 0]);
+    let reach = FieldSettings { vine_reach: 30, ..FieldSettings::default() };
+    assert!(reach.validate().is_ok());
+    cull(&mut lists, &frame(&camera, reach));
+    assert_eq!((lists.stats.vines, lists.stats.vines_drawn), (9, 6), "only the near vines");
+    assert_eq!(
+        lists.stats.plants_by_level,
+        [5, 0, 0, 6],
+        "the bushes as before, the vines at their coarsest"
+    );
+    assert_eq!(lists.stats.chunks_drawn, 2);
+    // At the cap, the near vines rank with the finest: the nearer group stays, here the vines.
+    let capped = FieldSettings { max_draws: 1, ..reach };
+    cull(&mut lists, &frame(&camera, capped));
+    assert_eq!(lists.stats.draws_over_cap, 1);
+    let draws = &lists.draws[lists.main.clone()];
+    assert_eq!(draws.iter().map(|draw| draw.plants).collect::<Vec<_>>(), [6], "the vines, not the bushes");
+    assert_eq!(lists.stats.vines_drawn, 6);
+    // Without a reach the cap keeps the nearest finest group, the near vines, and counts only what it kept.
+    cull(&mut lists, &frame(&camera, FieldSettings { max_draws: 1, ..FieldSettings::default() }));
+    assert_eq!((lists.stats.vines, lists.stats.vines_drawn), (9, 6), "the far vines left out by the cap");
+    // Off screen, a near vine casts at its coarsest, as it would draw; without a reach, by its distance.
+    let behind = chunk_plants(-4.0, 10.0, 2);
+    lists.place([0, 0], &[chunk(1, &behind)]).unwrap();
+    cull(&mut lists, &frame(&camera, reach));
+    assert_eq!((lists.stats.chunks_drawn, lists.stats.vines_drawn), (0, 0), "behind the eye");
+    assert_eq!(lists.cells[&[0, 0]].chunks[0].cast, Some(3));
+    cull(&mut lists, &frame(&camera, FieldSettings::default()));
+    assert_eq!(lists.cells[&[0, 0]].chunks[0].cast, Some(0));
+}
+
+/// A vine kind's chunk crossing a level switch with time running counts its vines once, at the incoming level
+/// (M6 G10): a crossfade (M6 G2c) lists both levels, and a cap that leaves out a fading draw ends every fade and
+/// lists the field a second time, which counts them afresh rather than on top.
+#[test]
+fn vines_fading_or_listed_again_count_once() {
+    let mut lists2 = lists(&[true, true], vec![kind(4), kind(4)]);
+    lists2.kinds[0].vine = true;
+    let mut lists = lists(&[true, true], vec![kind(4), kind(4)]);
+    lists.kinds[0].vine = true;
+    let settings = FieldSettings::default();
+    let first = settings.level_distances[0] as f32;
+    let vines = chunk_plants(0.0, -(first - 2.0), 3);
+    let far = chunk_plants(0.0, -(first + 30.0), 2);
+    lists.place([0, 0], &[chunk(0, &vines), chunk(1, &far)]).unwrap();
+    let at = |z: f32| {
+        CameraData::look_at(Vec3::new(0.0, 0.0, z), Vec3::new(0.0, 0.0, z - 1.0), Vec3::Y, 1.0, 1.0, 0.1)
+    };
+    let view = |z: f32, time: f64, s: FieldSettings| CullFrame { time, ..frame(&at(z), s) };
+    cull(&mut lists, &view(0.0, 10.0, settings));
+    assert_eq!(lists.stats.vines_drawn, 3);
+    cull(&mut lists, &view(4.0, 10.1, settings));
+    assert_eq!(lists.stats.chunks_fading, 1);
+    assert_eq!(lists.stats.vines_drawn, 3, "fading: once");
+    lists2.place([0, 0], &[chunk(0, &vines), chunk(1, &far)]).unwrap();
+    let capped = FieldSettings { max_draws: 1, ..settings };
+    cull(&mut lists2, &view(0.0, 10.0, capped));
+    assert_eq!(lists2.stats.vines_drawn, 3);
+    cull(&mut lists2, &view(4.0, 10.1, capped));
+    assert_eq!(lists2.stats.fades_over_cap, 1, "the second listing ran");
+    assert_eq!(lists2.stats.vines_drawn, 3, "listed again: once");
 }

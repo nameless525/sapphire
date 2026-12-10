@@ -1018,7 +1018,7 @@ const GROUPS: [&str; 24] = [
 /// M6 H3b, its ice M6 V6, rain on it M6 H6), the foliage field's (M6 G2a) with the zone's cells on their way to it
 /// (M6 G2b), its trees' casters (M6 G3) and its grass ring (M6 W15a), a zone's terrain's (M6 W13a), the fog's volumes
 /// (M6 V2), eye adaptation's (M6 V4) and the footprints (M6 V7).
-pub(crate) static COUNT_ROWS: [CountRow; 387] = [
+pub(crate) static COUNT_ROWS: [CountRow; 389] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -1594,6 +1594,10 @@ pub(crate) static COUNT_ROWS: [CountRow; 387] = [
     // M6 W16b: the cooked levels above the atlases' tops on the GPU, every atlas's textures' together (one each on
     // Desktop-Low with the desktop cook, whose atlas bytes are a quarter of Desktop-High's).
     row(FOLIAGE_FIELD, "field atlas levels skipped", |c| u64::from(c.foliage_field.atlas_levels_skipped)),
+    // M6 G10: the vines the field holds (the plants of kinds wall strokes hang) and the main view's drawn, which
+    // Mobile-Low's `vine_reach` keeps within 30 m.
+    row(FOLIAGE_FIELD, "field vines held", |c| u64::from(c.foliage_field.vines)),
+    row(FOLIAGE_FIELD, "field vines drawn", |c| u64::from(c.foliage_field.vines_drawn)),
     // M6 W15b: grass's interaction buffer's frame: the bodies and blasts written (on Mobile-Low, the bodies its vertex
     // stages push from), its refills and the texels the camera's move brought in.
     row(FOLIAGE_FIELD, "grass trail writes", |c| u64::from(c.grass_trail.body_writes)),

@@ -758,6 +758,8 @@
 //! - `--field-crossfade on|off`: whether a field chunk's level switch crossfades by dither over 0.25 s, its
 //!   two levels alpha-tested (`on`, M6 G2c), or pops (`off`). Unset, the tier's: on on the
 //!   desktops, off on the phones. The `field-crossfade` probe's two arms.
+//! - `--vines on|off`: whether the foliage field draws the vines a zone's wall strokes hang (M6 G10, `on`), or
+//!   holds them undrawn (`off`). Unset, the tier's: on. The `hanging-plants` probe's two arms.
 //!
 //! The character triangles by pass (`main character triangles` and the rest) are count rows in every build.
 //!

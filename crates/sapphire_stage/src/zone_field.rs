@@ -335,6 +335,7 @@ impl ZoneField {
                         casts_shadows: !kind.grass,
                         ring_grass: kind.grass,
                         impostor,
+                        vine: kind.vine,
                     })
                 });
                 kinds.collect::<Option<Vec<_>>>().unwrap_or_else(|| {

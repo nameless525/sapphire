@@ -105,6 +105,11 @@
 //   their cap on every frame, and the crossfade leaves out more (Mobile-High 18 / 30 / 38 over at
 //   p50 / p95 / worst against 16 / 26 / 30 popping, 10,048 draws in all against 8,978; Mobile-Low
 //   36 / 46 / 52 against 36 / 44 / 50).
+//   `vine_reach` (M6 G10): Mobile-Low draws the vines wall strokes hang only within 30 m, at their
+//   coarsest level (an eighth of their cards), and none past it; the other tiers leave it unset (0),
+//   so vines take their levels at the distances above as every card does (Mobile-High's nearer
+//   switches thin them sooner). Inside spec §3.3's "Trees near" row, which has no line of its own
+//   for them.
 // - `grass_trail` (M6 W15b, `sapphire_render::grass_trail`): grass's interaction buffer, `texels` a side over
 //   `extent` metres about the camera (256 over 32 m on the desktops, 12.5 cm a texel; 128 on Mobile-High), an
 //   RGBA8 trail and last frame's copy (0.5, 0.5 and 0.125 MiB) that characters' bodies and blasts write and the
@@ -637,7 +642,7 @@
                 water: (scene_depth: false, reflection: Sky, ripple_layers: 1, sparkles: false, bed_band: false, waves: 4,
                     flow_phases: 1, ocean: (rings: 4, cells: 16, spacing: 1.0, waves: false, shore: true),
                     rain_rings: 0, whitecaps: false, floaters: 16, ring_events: 8),
-                foliage_field: (enabled: true, level_distances: (25, 55, 100), max_draws: 40, proxies: true, crossfade: false, impostors: true, grass_ring: 25),
+                foliage_field: (enabled: true, level_distances: (25, 55, 100), max_draws: 40, proxies: true, crossfade: false, impostors: true, grass_ring: 25, vine_reach: 30),
                 grass_trail: (texels: 0, extent: 32, near_bodies: 4),
                 snow_press: (texels: 0),
                 terrain: (patch: 16, near: 5.0, levels: 6, morph: 0.2, coarse_level: 1, pages: 256,

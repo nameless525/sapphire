@@ -265,6 +265,9 @@ pub struct FieldKind {
     /// A tree's impostor atlas (M6 W16): drawn in its coarsest level's place in the main view. `None` for
     /// cover, or a tree without one: its coarsest level draws.
     pub impostor: Option<FieldImpostor>,
+    /// Hung by a wall stroke (M6 G10): its plants count as vines, and a tier with a
+    /// [`FieldSettings::vine_reach`] draws them only that near, at their coarsest level.
+    pub vine: bool,
 }
 
 /// A tree kind's impostor atlas (M6 W16, `sapphire_zone::foliage::ImpostorAtlas`) on the GPU: 12 × 12 views of its
@@ -343,11 +346,29 @@ pub struct FieldSettings {
     /// Whether a chunk's level switch crossfades by dither over [`CROSSFADE_SECONDS`] (M6 G2c, the
     /// sandbox's `--field-crossfade`); off, it pops.
     pub crossfade: bool,
+    /// How near, in whole metres from the camera to a chunk's nearest point, a vine kind's chunks draw and
+    /// cast, each at its coarsest level (M6 G10): Mobile-Low's 30. 0 (the default) draws vines as every other
+    /// kind, at the level their distance chooses, as far as the field reaches. A preview's forced level (M6 G2c,
+    /// the editor's) leaves near vines at their coarsest.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub vine_reach: u32,
+    /// Whether vine kinds draw at all (M6 G10, the sandbox's `--vines`, the `hanging-plants` probe's arms); off,
+    /// the field holds their chunks and draws and casts none. Every tier's is on.
+    #[serde(skip_serializing_if = "is_on")]
+    pub vines: bool,
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
+}
+
+fn is_on(value: &bool) -> bool {
+    *value
 }
 
 impl Default for FieldSettings {
     /// Desktop-High's: on, levels from 40, 90 and 160 m, 150 draws, proxies cast, impostors past 160 m, grass
-    /// to 60 m, the spot tiles cast into, and switches crossfaded.
+    /// to 60 m, the spot tiles cast into, switches crossfaded, and vines as far as the field reaches.
     fn default() -> Self {
         Self {
             enabled: true,
@@ -358,6 +379,8 @@ impl Default for FieldSettings {
             impostors: true,
             spot_casters: true,
             crossfade: true,
+            vine_reach: 0,
+            vines: true,
         }
     }
 }
@@ -474,6 +497,10 @@ pub struct FieldStats {
     pub lights_chosen: u32,
     pub light_lists: u32,
     pub light_lists_over_room: u32,
+    /// The vines the field holds (M6 G10: the plants of kinds a wall stroke hangs), and the main view's vines
+    /// drawn, within the cap.
+    pub vines: u32,
+    pub vines_drawn: u32,
     /// The main view's plants drawn as impostors (M6 W16), and its impostor draws, within the cap.
     pub impostors: u32,
     pub impostor_draws: u32,
@@ -762,6 +789,9 @@ struct FieldLists {
     resolved: Vec<KindDraws>,
     /// The frame's grass ring, in metres: its grass kinds' draws fade toward it (M6 W15a).
     grass_ring: f32,
+    /// Whether the frame's tier draws vines only within a reach (M6 G10): their coarsest level is then near
+    /// by construction, so the cap ranks it with the finest.
+    vines_near: bool,
     // A frame's lists, kept for their allocations.
     listed: Vec<Listed>,
     /// Whether the last [`Self::list_draws`] left out a crossfading draw (M6 G2c).
@@ -1123,6 +1153,10 @@ impl FieldLists {
             cells: self.cells.len() as u32,
             chunks: self.cells.values().map(|cell| cell.chunks.len() as u32).sum(),
             plants: self.cells.values().map(|cell| cell.plants.len() as u32).sum(),
+            vines: (self.cells.values().flat_map(|cell| cell.chunks.iter()))
+                .filter(|chunk| self.kinds[chunk.kind as usize].vine)
+                .map(|chunk| chunk.count)
+                .sum(),
             resident_bytes: self.stats.resident_bytes,
             repacks: (self.repacks - repacks) as u32,
             plant_hole_bytes: self.plants.hole_bytes(),
@@ -1163,6 +1197,7 @@ impl FieldLists {
     fn cull(&mut self, frame: &CullFrame<'_>) {
         let (eye, settings, preview) = (frame.eye, frame.settings, frame.preview);
         self.grass_ring = settings.grass_ring as f32;
+        self.vines_near = settings.vine_reach > 0;
         self.listed.clear();
         // The chunks' lights on the per-object path (M6 G2d), chosen again when the frame's change.
         if frame.lights.is_some_and(|lights| lights.changed) || frame.lights.is_some() != self.lit_last {
@@ -1178,7 +1213,11 @@ impl FieldLists {
             let kind = &self.resolved[chunk.kind as usize];
             let (min, max) = (chunk.roots.0 - kind.reach, chunk.roots.1 + kind.reach);
             let distance = eye.clamp(min, max).distance(eye);
-            let drawable = kind.format.is_some() && chunk.count > 0;
+            // A tier's vine reach (M6 G10): a vine's chunk past it neither draws nor casts.
+            let vine = self.kinds[chunk.kind as usize].vine;
+            let near_vines = vine && settings.vine_reach > 0;
+            let beyond = vine && (!settings.vines || (near_vines && distance > settings.vine_reach as f32));
+            let drawable = kind.format.is_some() && chunk.count > 0 && !beyond;
             if !drawable || frame.frustum.excludes_box(min, max) {
                 self.stats.chunks_culled += 1;
                 (chunk.held, chunk.fade) = (None, None);
@@ -1188,7 +1227,11 @@ impl FieldLists {
                 // impostor's, whatever levels its mesh has.
                 let impostor = settings.impostors && kind.impostor.is_some();
                 let levels = if impostor { LEVELS } else { kind.levels.len() };
-                let level = preview.level(&settings, distance, levels, held);
+                let level = if near_vines {
+                    kind.levels.len().clamp(1, LEVELS) as u8 - 1
+                } else {
+                    preview.level(&settings, distance, levels, held)
+                };
                 chunk.held = Some(level);
                 // What a level draws as: the impostor at the tier's last, where the kind draws them, else its
                 // mesh's level, its last where it has fewer.
@@ -1287,13 +1330,15 @@ impl FieldLists {
                 }
             }
             // The level its plants cast at in every cascade: the main view's, or by distance, of its mesh's
-            // levels (an impostor's plants cast its coarsest).
+            // levels (an impostor's plants cast its coarsest, and so does a tier's near vine, on screen or off).
             let last = kind.levels.len().max(1) as u8 - 1;
             let cast = (drawable && self.kinds[chunk.kind as usize].casts_shadows).then(|| {
-                chunk
-                    .held
-                    .unwrap_or_else(|| preview.level(&settings, distance, kind.levels.len(), None))
-                    .min(last)
+                let level = if near_vines {
+                    last
+                } else {
+                    chunk.held.unwrap_or_else(|| preview.level(&settings, distance, kind.levels.len(), None))
+                };
+                level.min(last)
             });
             self.cast_changed |= chunk.cast.is_some() && cast != chunk.cast;
             chunk.cast = cast;
@@ -1313,6 +1358,8 @@ impl FieldLists {
                 chunk.fade = None;
             }
             self.stats.fades_over_cap = std::mem::take(&mut self.stats.chunks_fading);
+            // The vines drawn (M6 G10) are the second listing's alone.
+            self.stats.vines_drawn = 0;
             over = self.list_draws(settings.max_draws, main);
         }
         self.main = start..self.draws.len();
@@ -1400,12 +1447,12 @@ impl FieldLists {
     }
 
     /// Turns [`Self::listed`] into draws, at most `cap` of them: one a kind, level and submesh, over
-    /// its chunks' plants merged into runs. Finest levels first, and within a level the groups
-    /// nearest the eye first (by their nearest chunk), so the cap leaves out the coarsest and, of
-    /// those, the farthest. With `view`'s proxies on, a kind with a canopy proxy draws its opaque
-    /// submeshes and its proxy instead of its cut-out ones; only a cascade's count as casters. A
-    /// crossfading chunk's levels group by their fade word, and draw every submesh alpha-tested.
-    /// Returns how many were left out.
+    /// its chunks' plants merged into runs. Finest levels first (a tier's near vines with them, M6
+    /// G10), and within a level the groups nearest the eye first (by their nearest chunk), so the cap
+    /// leaves out the coarsest and, of those, the farthest. With `view`'s proxies on, a kind with a
+    /// canopy proxy draws its opaque submeshes and its proxy instead of its cut-out ones; only a
+    /// cascade's count as casters. A crossfading chunk's levels group by their fade word, and draw
+    /// every submesh alpha-tested. Returns how many were left out.
     fn list_draws(&mut self, cap: u32, view: ListView) -> u32 {
         self.listed.sort_unstable();
         self.groups.clear();
@@ -1419,7 +1466,14 @@ impl FieldLists {
             self.groups.push((level, near, at..end));
             at = end;
         }
-        self.groups.sort_unstable_by_key(|(level, near, at)| (*level, *near, at.start));
+        // A tier's near vines (M6 G10) draw at their coarsest level, but only within its reach: the cap ranks
+        // them with the finest, so a view at its cap keeps them and leaves out the far coarse groups.
+        let (listed, kinds, vines_near) = (&self.listed, &self.kinds, self.vines_near);
+        let rank = |level: u8, at: usize| {
+            let vine = vines_near && level != IMPOSTOR_LEVEL && kinds[listed[at].kind as usize].vine;
+            if vine { 0 } else { level }
+        };
+        self.groups.sort_unstable_by_key(|(level, near, at)| (rank(*level, at.start), *near, at.start));
         let (mut made, mut over) = (0u32, 0u32);
         for index in 0..self.groups.len() {
             let (level, near, ref range) = self.groups[index];
@@ -1493,6 +1547,7 @@ impl FieldLists {
             }
             let kept =
                 submeshes.iter().filter(|submesh| proxy.is_none() || submesh.coverage == Coverage::Opaque);
+            let made_before = made;
             for submesh in kept.chain(proxy.as_ref()) {
                 if made == cap {
                     over += 1;
@@ -1529,6 +1584,16 @@ impl FieldLists {
                     impostor: None,
                     crossfade,
                 });
+            }
+            // The main view's vines drawn (M6 G10): a group the cap kept a draw of, a fading chunk's at its
+            // incoming level alone, so a crossfade (M6 G2c) counts its plants once.
+            let incoming = crossfade & FADE_OUT == 0;
+            if matches!(view, ListView::Main { .. })
+                && incoming
+                && made > made_before
+                && self.kinds[kind as usize].vine
+            {
+                self.stats.vines_drawn += before;
             }
         }
         over

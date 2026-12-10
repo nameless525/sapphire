@@ -2905,6 +2905,32 @@
                 ],
                 rows: ["gpu frame", "gpu main", "gpu grass trail", "snow press texels", "snow press refills"],
             ),
+            // G10: the vines two wall strokes hang on the forest's marker stone, drawn against none, on
+            // `nature-forest`'s walk past it (its exact arguments). `on` is the tiers' (every level on the desktops
+            // and Mobile-High, and on Mobile-Low within 30 m at their coarsest); `off` (`--vines off`) draws and
+            // casts none. The willow's hanging strands are bake data, the same cost either way, so a cook without
+            // them (the willow's `hang` taken out) is the weights' arm, said rather than run. The kill line (G10's
+            // row: over 1.5x spec §3.3's "Trees near" row on any tier) reads `gpu frame` and `gpu main`; `field
+            // draws` and the count rows `field vines held` and `field vines drawn` say what each arm drew. On
+            // Mobile-Low the walk passes the stone farther than its 30 m vine reach, so both arms draw no vine there
+            // (its 5 are held, none drawn): its row is the reach's cost, nothing, not the vines'.
+            (
+                name: "hanging-plants",
+                about: "the forest walked past a stone with vines hung on its faces against the vines left undrawn",
+                args: [
+                    "--zone", "nature", "--zone-walk", "forest", "--time-of-day", "19.75", "--no-hot-reload",
+                    "--live-link", "off",
+                ],
+                tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
+                frames: Lap,
+                read: [Cpu, Gpu, Counts],
+                variants: [
+                    (name: "on", args: ["--vines", "on"]),
+                    (name: "off", args: ["--vines", "off"]),
+                ],
+                rows: ["gpu frame", "gpu main", "gpu shadows", "render", "main draws", "field draws"],
+                settles: [],
+            ),
         ],
     ),
 )

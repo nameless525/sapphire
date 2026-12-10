@@ -471,7 +471,7 @@ impl Fight {
 /// What [`zone_ground`] finds: the world and its surfaces.
 type Arrived = (Arc<PhysicsWorld>, SurfaceMap);
 
-/// What the stage stands on in zone `zone`: its colliders and its terrain, as the simulation's are, or none.
+/// What the stage stands on in zone `zone`: its colliders, its terrain and its ice, as the simulation's are, or none.
 /// The zone's collision as presentation stands on it, and the kinds of ground its `surfaces` name there (M6 A6),
 /// resolved against the same collider set, so a trip's fight hears its zone's ground as a loaded one does. The layers
 /// its terrain's tiles paint, where those name a layer's kind (M6 W13b), aren't read here: the zone built them on a
@@ -495,7 +495,12 @@ fn zone_ground(content: &Content, zone: AssetId) -> Result<Arrived, String> {
         (Some(surfaces), None) => SurfaceMap::new(surfaces, std::iter::empty()),
         (None, _) => SurfaceMap::default(),
     };
-    let statics = zone_statics(set, read.simulation.terrain.as_ref()).map_err(|error| error.to_string())?;
+    let simulation = &read.simulation;
+    // Past the set and the terrain's cells, the ice reads no kind (M6 V6b).
+    let surfaces =
+        surfaces.with_terrain_cells(simulation.terrain.as_ref().map_or(0, |field| field.cells.len()));
+    let statics = zone_statics(set, simulation.terrain.as_ref(), &simulation.water)
+        .map_err(|error| error.to_string())?;
     let world = PhysicsWorld::new(statics, 0).map_err(|error| error.to_string())?;
     Ok((Arc::new(world), surfaces))
 }

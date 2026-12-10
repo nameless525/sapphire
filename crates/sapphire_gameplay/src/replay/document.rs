@@ -927,12 +927,11 @@ fn give_zone(
         bytes.iter().find(|(held, _)| *held == id).map(|(_, bytes)| bytes.as_slice())
     })?;
     // A zone that names no set stands on the scenario's, which the simulation already has; with terrain
-    // (M6 W12b), `set_zone` stands the terrain alone, so the scenario's set goes back beside it, its IDs first,
-    // as `zone_statics` stands a zone's own set with its terrain. A zone without terrain keeps the set as it was.
-    if document.colliders.is_none()
-        && let Some(terrain) = zone.simulation.terrain.as_ref()
-    {
-        let statics = crate::zone::zone_statics(Some(ColliderSet::read(colliders)?), Some(terrain))?;
+    // (M6 W12b) or ice (V6b), `set_zone` stands those alone, so the scenario's set goes back beside them, its IDs
+    // first, as `zone_statics` stands a zone's own set with them. A zone with neither keeps the set as it was.
+    let (terrain, water) = (zone.simulation.terrain.as_ref(), &zone.simulation.water);
+    if document.colliders.is_none() && (terrain.is_some() || crate::zone::has_ice(water)) {
+        let statics = crate::zone::zone_statics(Some(ColliderSet::read(colliders)?), terrain, water)?;
         sim.set_physics_world(PhysicsWorld::new(statics, sim.body_capacity())?)?;
     }
     Ok(())
@@ -1521,8 +1520,9 @@ mod tests {
         assert_eq!(stand(None).physics().statics_digest(), alone, "no terrain: the set as before");
 
         let sim = stand(Some(field));
-        let both = PhysicsWorld::new(crate::zone::zone_statics(Some(set), Some(terrain)).expect("both"), 0)
-            .expect("stands");
+        let both =
+            PhysicsWorld::new(crate::zone::zone_statics(Some(set), Some(terrain), &[]).expect("both"), 0)
+                .expect("stands");
         assert_eq!(sim.physics().statics_digest(), both.statics_digest(), "the set and the terrain");
         assert_ne!(both.statics_digest(), alone);
         // The terrain's first cell, past the set's colliders, under a ray down onto its flat ground.

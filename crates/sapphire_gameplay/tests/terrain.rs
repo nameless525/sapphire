@@ -5,7 +5,7 @@
 mod support;
 
 use sapphire_gameplay::replay::BAKED_ZONES;
-use sapphire_gameplay::zone::{terrain_colliders, zone_statics};
+use sapphire_gameplay::zone::{has_ice, terrain_colliders, zone_statics};
 use sapphire_math::Vec3;
 use sapphire_physics::{
     ColliderId, ColliderSet, Group, HeightField, HitTarget, PhysicsWorld, Pose, QueryFilter, StaticShape,
@@ -90,11 +90,11 @@ fn a_zones_terrain_is_a_collider_a_cell_after_its_sets() {
         assert!(shape.heights.iter().zip(cell.heights.iter()).all(|(a, b)| *a == b.to_native()));
         assert!(shape.holes.iter().zip(cell.holes.iter()).all(|(a, b)| *a == b.to_native()));
     }
-    assert!(zone_statics(None, None).expect("nothing to build").is_empty());
+    assert!(zone_statics(None, None, &[]).expect("nothing to build").is_empty());
 
     // Built, the ground stands where the field says, to its 16 bits and its triangles' straight lines across a
     // square, and the hole is open.
-    let world = PhysicsWorld::new(zone_statics(None, Some(field)).expect("good"), 0).expect("builds");
+    let world = PhysicsWorld::new(zone_statics(None, Some(field), &[]).expect("good"), 0).expect("builds");
     for (x, z) in [(2.3, 2.6), (20.4, 9.7), (30.2, 30.9), (13.5, 27.25)] {
         let floor = world.floor_below(Vec3::new(x, 60.0, z), 100.0).expect("the ground");
         assert!((floor - terrain::ground(x, z)).abs() < 1e-2, "at ({x}, {z}): {floor}");
@@ -123,7 +123,7 @@ fn a_set_and_terrain_stand_together_the_terrain_numbered_after_the_set() {
     let cooked = terrain::cooked();
     let field = terrain::archived(&cooked);
 
-    let statics = zone_statics(Some(set), Some(field)).expect("good");
+    let statics = zone_statics(Some(set), Some(field), &[]).expect("good");
     let alone = sapphire_physics::StaticCollider::from_cooked(set).expect("good");
     assert_eq!(statics.len(), 2 + 4);
     assert_eq!(statics[..2], alone[..], "the set's own, first");
@@ -132,7 +132,8 @@ fn a_set_and_terrain_stand_together_the_terrain_numbered_after_the_set() {
 
     let both = PhysicsWorld::new(statics, 0).expect("builds");
     let set_alone = PhysicsWorld::from_cooked(set, 0).expect("builds");
-    let terrain_alone = PhysicsWorld::new(zone_statics(None, Some(field)).expect("good"), 0).expect("builds");
+    let terrain_alone =
+        PhysicsWorld::new(zone_statics(None, Some(field), &[]).expect("good"), 0).expect("builds");
     assert_ne!(both.statics_digest(), set_alone.statics_digest());
     assert_ne!(both.statics_digest(), terrain_alone.statics_digest());
 
@@ -159,7 +160,8 @@ fn aligned(bytes: &[u8]) -> AlignedVec<16> {
     aligned
 }
 
-/// The zones this build ships have no terrain, so each builds the very statics it did before, digest and all.
+/// The zones this build ships have no terrain and no ice, so each builds the very statics it did before, digest and
+/// all.
 #[test]
 fn every_shipped_zone_builds_its_statics_as_before() {
     assert!(!BAKED_ZONES.is_empty());
@@ -167,10 +169,11 @@ fn every_shipped_zone_builds_its_statics_as_before() {
         let (zone, colliders) = (aligned(baked.zone), aligned(baked.colliders));
         let simulation = &Zone::read(&zone).expect("reads").simulation;
         assert!(simulation.terrain.is_none(), "{} has no terrain", baked.stem);
+        assert!(!has_ice(&simulation.water), "{} has no ice", baked.stem);
         let set = ColliderSet::read(&colliders).expect("reads");
         let before = PhysicsWorld::from_cooked(set, 0).expect("builds");
-        let now = PhysicsWorld::new(zone_statics(Some(set), simulation.terrain.as_ref()).expect("good"), 0)
-            .expect("builds");
+        let statics = zone_statics(Some(set), simulation.terrain.as_ref(), &simulation.water).expect("good");
+        let now = PhysicsWorld::new(statics, 0).expect("builds");
         assert_eq!(now.statics_digest(), before.statics_digest(), "{}", baked.stem);
         assert_eq!(now.statics().count(), before.statics().count());
     }

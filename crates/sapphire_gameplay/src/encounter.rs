@@ -53,7 +53,7 @@ use crate::resolve::Fighter;
 use crate::simulation::SimRng;
 use crate::targeting::SoftLock;
 use crate::traversal::Anchor;
-use crate::zone::zone_statics;
+use crate::zone::{has_ice, zone_statics};
 
 /// What a zone's spawners and encounters stand on, from whoever gives a simulation the zone.
 #[derive(Clone, Copy, Debug)]
@@ -480,7 +480,7 @@ impl SimZone {
         })
     }
 
-    /// The physics world a zone's `colliders` and terrain make ([`zone_statics`]), if it has either.
+    /// The physics world a zone's `colliders`, terrain and ice make ([`zone_statics`]), if it has any.
     pub(crate) fn physics_of<'a>(
         zone: &ArchivedZone,
         capacity: usize,
@@ -495,10 +495,10 @@ impl SimZone {
             None => None,
         };
         let terrain = simulation.terrain.as_ref();
-        if set.is_none() && terrain.is_none() {
+        if set.is_none() && terrain.is_none() && !has_ice(&simulation.water) {
             return Ok(None);
         }
-        Ok(Some(PhysicsWorld::new(zone_statics(set, terrain)?, capacity)?))
+        Ok(Some(PhysicsWorld::new(zone_statics(set, terrain, &simulation.water)?, capacity)?))
     }
 
     /// How many times the triggers whose event is `event` have fired, all told, in this run in this zone:

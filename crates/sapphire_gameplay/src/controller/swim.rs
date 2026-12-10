@@ -16,10 +16,11 @@
 //!   defeated have no water to enter. Any other move it comes in on ends as it enters (`move_characters`), a
 //!   hit's reaction excepted, since nobody fights in the water.
 //! - **Out** ([`stays`]): when the water under it is shallower than that, or it's no longer in water at all
-//!   (only a move carries it out of a pool's walls), or a move owns its height (a flight move: the mantle out), or
-//!   it's defeated (`move_characters` asks no water for the defeated). It's back in [`TraversalMode::None`] in the
-//!   air, and the ground's probe stands it on whatever it reached. Any other move (a hit's reaction) swims on: the
-//!   move's table carries it across, and the water holds it to its line with no gravity.
+//!   (only a move carries it out of a pool's walls; under a frozen body's ice is still in it, M6 V6b), or a move
+//!   owns its height (a flight move: the mantle out), or it's defeated (`move_characters` asks no water for the
+//!   defeated). It's back in [`TraversalMode::None`] in the air, and the ground's probe stands it on whatever it
+//!   reached. Any other move (a hit's reaction) swims on: the move's table carries it across, and the water holds it
+//!   to its line with no gravity.
 //!
 //! # How it swims
 //!
@@ -81,16 +82,24 @@ pub fn swim_line(profile: &ResolvedProfile) -> f32 {
 pub fn enters(water: &WaterSample, feet: f32, rising: f32, profile: &ResolvedProfile) -> bool {
     let under = water.surface_y - feet;
     let plunge = rising < -PLUNGE_SPEED && under >= 0.0;
-    (under >= swim_line(profile) || plunge) && stays(water, profile)
+    (under >= swim_line(profile) || plunge)
+        && water.surface == WaterSurface::Liquid
+        && stays(water, feet, profile)
 }
 
-/// Whether `water`, sampled at a swimmer's feet, holds it: liquid, swum in, and with its floor at least
-/// [`FLOOR_ROOM`] under where its feet hold, its line (or no floor in reach).
+/// Whether `water`, sampled at a swimmer's feet at height `feet`, holds it: swum in, with its floor at least
+/// [`FLOOR_ROOM`] under where its feet hold, its line (or no floor in reach), and liquid, or frozen with the feet
+/// at least the line under its ice (M6 V6b): under the sheet is still water, so a diver who swims under the ice
+/// from open water swims on there, the sheet's collider holding it under. Nobody comes in through the ice
+/// ([`enters`] takes liquid water only), and a swimmer at its line can't reach under the sheet, whose edge stops
+/// its head.
 #[must_use]
-pub fn stays(water: &WaterSample, profile: &ResolvedProfile) -> bool {
-    water.swim
-        && water.surface == WaterSurface::Liquid
-        && water.depth.is_none_or(|depth| depth >= swim_line(profile) + FLOOR_ROOM)
+pub fn stays(water: &WaterSample, feet: f32, profile: &ResolvedProfile) -> bool {
+    let open = match water.surface {
+        WaterSurface::Liquid => true,
+        WaterSurface::Frozen => water.surface_y - feet >= swim_line(profile),
+    };
+    water.swim && open && water.depth.is_none_or(|depth| depth >= swim_line(profile) + FLOOR_ROOM)
 }
 
 /// Whether the mode is one of the water's.

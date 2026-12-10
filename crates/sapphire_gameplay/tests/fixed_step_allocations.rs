@@ -400,7 +400,7 @@ fn characters_on_terrain_do_not_allocate_from_the_first_tick() {
         return;
     }
     let cooked = support::terrain::cooked();
-    let statics = zone_statics(None, Some(support::terrain::archived(&cooked))).expect("good");
+    let statics = zone_statics(None, Some(support::terrain::archived(&cooked)), &[]).expect("good");
     let mut sim = Simulation::new(SimConfig::default());
     sim.set_physics_world(PhysicsWorld::new(statics, sim.body_capacity()).expect("builds")).expect("room");
     let set = sapphire_gameplay::replay::player_moves().expect("the heroine's moves");

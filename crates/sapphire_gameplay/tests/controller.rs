@@ -1852,7 +1852,7 @@ fn a_body_over_the_nature_zones_cut_falls_into_its_pit_and_stays_there() {
     let field = rkyv::access::<ArchivedCookedTerrainField, rancor::Error>(&field).expect("a field reads");
     let colliders = nature::colliders().cook().expect("cooks").to_cooked().expect("writes");
     let set = sapphire_physics::ColliderSet::read(&colliders).expect("reads");
-    let statics = zone_statics(Some(set), Some(field)).expect("good");
+    let statics = zone_statics(Some(set), Some(field), &[]).expect("good");
     let pit = land::PIT;
     let ([x0, z0], [x1, z1], floor) = (pit.min, pit.max, pit.floor());
     let [x, z] = pit.middle();

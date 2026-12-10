@@ -224,8 +224,10 @@ fn in_water(
     delta: SimDuration,
 ) -> Result<Option<WaterSample>, WorldError> {
     let water = input.water.filter(|_| input.drive.gravity);
+    let pose = world.body_pose(body).ok_or(WorldError::UnknownBody(body))?;
+    let feet = pose.position.y - profile.feet_to_center().y;
     if swim::in_water(state.traversal) {
-        let Some(water) = water.filter(|water| swim::stays(water, profile)) else {
+        let Some(water) = water.filter(|water| swim::stays(water, feet, profile)) else {
             swim::leave(state);
             return Ok(None);
         };
@@ -238,8 +240,6 @@ fn in_water(
     if state.climb.is_some() || !matches!(state.traversal, TraversalMode::None | TraversalMode::Gliding) {
         return Ok(None);
     }
-    let pose = world.body_pose(body).ok_or(WorldError::UnknownBody(body))?;
-    let feet = pose.position.y - profile.feet_to_center().y;
     let rising = state.velocity.y;
     Ok(water.filter(|water| swim::enters(water, feet, rising, profile)).inspect(|_| swim::enter(state)))
 }

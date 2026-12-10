@@ -945,15 +945,22 @@ impl FightShow {
         let set = content
             .read(&handle)
             .ok_or_else(|| AppInitError::msg(format!("zone {stem}'s colliders aren't resident")))?;
-        // Its terrain, if it has one, stands beside the set, as the simulation stands it (M6 W12b).
-        let terrain = content.read(&zone).and_then(|zone| zone.simulation.terrain.as_ref());
-        let ground = ArenaGround::at(set, terrain, place).map_err(AppInitError::msg)?;
+        // Its terrain, if it has one, stands beside the set, and its ice past them, as the simulation stands them
+        // (M6 W12b, V6b).
+        let simulation = content.read(&zone).map(|zone| &zone.simulation);
+        let terrain = simulation.and_then(|simulation| simulation.terrain.as_ref());
+        let water = simulation.map_or(&[][..], |simulation| simulation.water.as_slice());
+        let ground = ArenaGround::at(set, terrain, water, place).map_err(AppInitError::msg)?;
         // The kinds of ground its colliders are (M6 A6), by name against the set the world stands, so a footstep
         // hears grass over the lawn: presentation's half of the zone, read once here.
         let surfaces = content.read(&zone).and_then(|zone| zone.presentation.surfaces.as_ref());
         let names = set.colliders.iter().map(|collider| collider.name.as_str());
+        // Past the set and the terrain's cells, the ice reads no kind (M6 V6b).
+        let cells = terrain.map_or(0, |field| field.cells.len());
         let ground = match surfaces {
-            Some(surfaces) => ground.with_surfaces(SurfaceMap::new(surfaces, names)),
+            Some(surfaces) => {
+                ground.with_surfaces(SurfaceMap::new(surfaces, names).with_terrain_cells(cells))
+            }
             None => ground,
         };
         // The layers its terrain's tiles paint, where its surfaces name a layer's kind (M6 W13b), so a foot on the

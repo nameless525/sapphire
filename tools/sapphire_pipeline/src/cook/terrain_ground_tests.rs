@@ -212,7 +212,7 @@ fn a_walk_over_the_test_terrains_fields_is_its_walk_over_the_same_meshes() {
     let mut costs = [PhysicsStats::default(); 2];
     for (name, [x, z], legs) in walks() {
         let feet = Vec3::new(x, surface(field, x, z).expect("ground") + 0.02, z);
-        let mut fields = Walker::new(zone_statics(None, Some(field)).expect("good"), &profile, feet);
+        let mut fields = Walker::new(zone_statics(None, Some(field), &[]).expect("good"), &profile, feet);
         let mut meshes = Walker::new(as_meshes(field), &profile, feet);
         let mut lowest = feet.y;
         let mut furthest_east = feet.x;

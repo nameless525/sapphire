@@ -441,8 +441,9 @@ pub struct Ground {
 
 /// A zone's surfaces resolved against the colliders its physics world stands on, once, at load: a collider's ID (its
 /// place in the set the world was built from) to its kind, and every ID past the set to the terrain's, or to the
-/// kind of the terrain layer under the foot where the zone names one (M6 W13b). What a footstep looks the ground
-/// under a foot up in, allocating nothing.
+/// kind of the terrain layer under the foot where the zone names one (M6 W13b); past the terrain's cells, where
+/// [`Self::with_terrain_cells`] says where they end, a frozen body's ice (M6 V6b), which reads no kind. What a
+/// footstep looks the ground under a foot up in, allocating nothing.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SurfaceMap {
     kinds: Vec<Ground>,
@@ -453,6 +454,8 @@ pub struct SurfaceMap {
     layers: [Option<u8>; MAX_LAYERS],
     /// Whether any row names a layer's kind, so a footstep on terrain asks which layer it's on.
     names_layers: bool,
+    /// The first ID past the terrain's cells, if [`Self::with_terrain_cells`] said: the zone's ice from there.
+    past_terrain: Option<usize>,
 }
 
 impl SurfaceMap {
@@ -483,7 +486,23 @@ impl SurfaceMap {
                 *layer = Some(row.surface);
             }
         }
-        Self { kinds, by_collider, terrain, layers, names_layers: !surfaces.layers.is_empty() }
+        Self {
+            kinds,
+            by_collider,
+            terrain,
+            layers,
+            names_layers: !surfaces.layers.is_empty(),
+            past_terrain: None,
+        }
+    }
+
+    /// As it is, for a world whose statics past the set are the terrain's `cells` and then the zone's ice (M6 V6b,
+    /// `sapphire_gameplay::zone::zone_statics`): an ID past those cells reads no kind, so a step on the ice plays
+    /// the step cue's default and lays no print, rather than the kind of the bed's layer under it. Ice with a kind of
+    /// its own is owed: a row in the surfaces naming it.
+    #[must_use]
+    pub fn with_terrain_cells(self, cells: usize) -> Self {
+        Self { past_terrain: Some(self.by_collider.len() + cells), ..self }
     }
 
     /// The kind of ground collider `id` is: a collider of the set by its row, an ID past the set the terrain's.
@@ -498,6 +517,9 @@ impl SurfaceMap {
     /// row names, or none (`None`: off the tiles, or no tiles read), takes the terrain's kind.
     #[must_use]
     pub fn ground_on(&self, id: u32, layer: impl FnOnce() -> Option<u8>) -> Option<Ground> {
+        if self.past_terrain.is_some_and(|past| id as usize >= past) {
+            return None;
+        }
         let place = match self.by_collider.get(id as usize) {
             Some(place) => *place,
             None if self.names_layers => {
@@ -678,6 +700,15 @@ mod tests {
         assert_eq!(on(1, Some(0)), Some(Name::new("grass")), "the meadow, no row's: the terrain's");
         assert_eq!(on(1, None), Some(Name::new("grass")), "off the tiles: the terrain's");
         assert_eq!(on(0, Some(2)), Some(Name::new("stone")), "a collider's own row");
+        // Past the terrain's cells, the zone's ice (M6 V6b) reads no kind, whatever layer lies under it.
+        let iced = map.clone().with_terrain_cells(4);
+        let on = |id, layer: Option<u8>| iced.ground_on(id, || layer).map(|ground| ground.name);
+        assert_eq!(
+            (on(0, None), on(4, Some(2))),
+            (Some(Name::new("stone")), Some(Name::new("stone"))),
+            "set, cell"
+        );
+        assert_eq!((on(5, Some(2)), on(5, None), iced.ground(9)), (None, None, None), "the ice");
         let plain = map.ground(1).map(|ground| ground.name);
         assert_eq!(plain, Some(Name::new("grass")), "no layer read: the terrain's");
         let short = ["meadow", "path"].map(str::to_owned);

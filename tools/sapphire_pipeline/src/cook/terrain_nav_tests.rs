@@ -213,7 +213,7 @@ fn the_test_terrains_navmesh_keeps_off_its_holes_and_no_navigation_and_walks_whe
 
     // A character sent along the way stays on the collision world's ground: a floor under every corner within a
     // climb and a row of the corner's height, and under every 10 cm between them.
-    let world = PhysicsWorld::new(zone_statics(None, Some(field)).expect("good"), 1).expect("builds");
+    let world = PhysicsWorld::new(zone_statics(None, Some(field), &[]).expect("good"), 1).expect("builds");
     let tolerance = settings.climb + settings.cell_height;
     let mut worst = 0.0f32;
     for corner in &corners {
@@ -426,7 +426,7 @@ fn a_terrain_zone_loaded_for_the_simulation_locates_a_character_at_the_fields_he
     let graph = ground.navigation().expect("it has a navmesh").navigation().graph();
     let planes = graph_of(&navmesh);
     let field = Zone::read(&zone).expect("reads").simulation.terrain.as_ref().expect("terrain");
-    let world = PhysicsWorld::new(zone_statics(None, Some(field)).expect("good"), 1).expect("builds");
+    let world = PhysicsWorld::new(zone_statics(None, Some(field), &[]).expect("good"), 1).expect("builds");
 
     // Where a polygon's plane stands farthest off the ground, every 25 cm.
     let anywhere = Reach { across: 0.0, vertical: 1000.0 };
@@ -466,7 +466,7 @@ fn the_simulations_ground_heights_are_the_cooked_fields_exactly() {
     let report = cook_on(&tree, Cook::Desktop, "out").expect("cooks");
     let zone = read_aligned(&by_id(&report, ZONE).output);
     let field = Zone::read(&zone).expect("reads").simulation.terrain.as_ref().expect("terrain");
-    let statics = zone_statics(None, Some(field)).expect("good");
+    let statics = zone_statics(None, Some(field), &[]).expect("good");
     let heights = sapphire_gameplay::TerrainHeights::new(field, &statics).expect("a field a cell");
     let size = GRID.cell_size;
     let low = CELLS.min.map(|cell| cell as f32 * size);

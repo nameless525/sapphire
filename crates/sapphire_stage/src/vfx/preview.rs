@@ -254,6 +254,8 @@ impl EffectPlayer {
             mesh_particles,
             decals,
             distortions,
+            lights,
+            sprite_bends,
             stateless_emitters,
             stateless,
             effects,
@@ -267,6 +269,8 @@ impl EffectPlayer {
         frame.mesh_particles.clone_from(mesh_particles);
         frame.decals.clone_from(decals);
         frame.distortions.clone_from(distortions);
+        frame.lights.clone_from(lights);
+        frame.sprite_bends.clone_from(sprite_bends);
         frame.stateless_emitters.clone_from(stateless_emitters);
         frame.stateless.clone_from(stateless);
         frame.effects.clone_from(effects);

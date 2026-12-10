@@ -69,6 +69,15 @@
 //!   adding one moves no other particle, and write to [`VfxFrame::mesh_particles`](sapphire_look::VfxFrame) under
 //!   [`VfxBudget::max_mesh_particles`]: an effect is admitted whole for its life by the most it keeps alive, the
 //!   effects that started first first, and a refused one's are counted.
+//! - **Effects' lights** (M6 N13, [`EffectLight`]): an emitter may cast a point light at its live particles' centre,
+//!   its brightness on a curve over their mean share of life, while any lives. A frame's are capped by
+//!   [`VfxBudget::max_lights`] on both worlds together (combat's first), the brightest and nearest to the eye kept,
+//!   the rest counted; they reach the renderer as [`VfxFrame::lights`](sapphire_look::VfxFrame), which it lights
+//!   the scene by as it does its own local lights.
+//! - **Particles' bends** (M6 N13, [`Render::Bend`]): an emitter's particles may bend the picture behind them rather
+//!   than draw, each a round quad facing the camera in [`VfxFrame::sprite_bends`](sapphire_look::VfxFrame), capped by
+//!   [`VfxBudget::max_sprite_bends`] on both worlds together (none on Mobile-Low): an effect holds its most bending
+//!   particles alive at once as its places, whole, until it ends, and one with no room waits, counted.
 //!
 //! # Does not own
 //!
@@ -105,8 +114,9 @@ pub use budget::{VfxBudget, VfxLevel, VfxLevels};
 pub use curve::{Curve, CurveValue, MAX_KEYS};
 pub use decal::{DecalBlend, DecalLayerDesc, DecalShape, MAX_DECAL_LAYERS, MAX_DECAL_SIZE, on_ground};
 pub use document::{
-    BeamEnd, DEFAULT_LIBRARY_FILE, Effect, EffectId, EffectLibrary, EffectLibraryError, EmitterDesc, Facing,
-    LIBRARY_SUFFIX, Light, MAX_BEAM_JITTER, MAX_BEAM_SEGMENTS, MAX_EMITTER_MESH_PARTICLES, MAX_EMITTERS,
+    BeamEnd, DEFAULT_LIBRARY_FILE, Effect, EffectId, EffectLibrary, EffectLibraryError, EffectLight,
+    EmitterDesc, Facing, LIBRARY_SUFFIX, Light, MAX_BEAM_JITTER, MAX_BEAM_SEGMENTS,
+    MAX_EFFECT_LIGHT_INTENSITY, MAX_EFFECT_LIGHT_RADIUS, MAX_EMITTER_MESH_PARTICLES, MAX_EMITTERS,
     MAX_STRIP_POINTS, MAX_TRAIL_SAMPLES, MOST_COUNTED_INTERVAL, MOST_ROOMED_LIFE, MeshAlign, Motion, Range,
     Render, RibbonUv, Shape, Sim, Source, Spawn, Stepping, TrailCore, TrailDesc, is_library_file,
 };

@@ -28,6 +28,12 @@
 //! A frame without lights runs neither: the anime character shader skips local lights on a
 //! uniform branch, so it costs nothing beyond the frame constants.
 //!
+//! **Effects' lights (M6 N13)** join the packet's after them, in the order the effects wrote them
+//! (`VfxFrame::lights`, already capped by the tier's effects budget): points, culled, capped and
+//! listed as the packet's are, through the same clusters or per-object lists, with no pipeline of
+//! their own. They move every frame a burst flies, so on the per-object path a frame with one
+//! chooses every instance's list again.
+//!
 //! # Shading
 //!
 //! `shaders/anime_character.wgsl` lights a pixel by each listed light the way it lights it by
@@ -77,7 +83,7 @@ use crate::pipeline_builds::PipelineBuilds;
 use crate::scene::InstanceSlots;
 use crate::shader_builds::Step;
 use crate::shaders::ShaderSources;
-use crate::{CameraData, FramePacket, LightKind, LocalLight, MeshHandle, RenderSettings};
+use crate::{CameraData, FramePacket, LightKind, LocalLight, MeshHandle, RenderSettings, VfxPointLight};
 use capsule_bins::CapsuleBins;
 use clusters::{ClusterPass, ClusterPipelines};
 use objects::{LIGHTS_PER_OBJECT, LIST_BYTES, ObjectLists};
@@ -453,7 +459,8 @@ impl Lights {
         };
         let camera = &view.camera;
         std::mem::swap(&mut self.packed, &mut self.previous);
-        let lights = (&packet.lights[..], packet.priority_lights);
+        let effects = packet.vfx.lights.iter().map(effect_light);
+        let lights = (packet.lights.iter().copied().chain(effects), packet.priority_lights);
         let Gathered { culled, dropped, farthest, priority } =
             gather(lights, camera, self.max_lights, &mut self.candidates, &mut self.packed);
         // Packed in the candidates' order, each one's index beside it.
@@ -660,10 +667,21 @@ struct Gathered {
     priority: u32,
 }
 
+/// An effect's light (M6 N13) as a local light: a point.
+fn effect_light(light: &VfxPointLight) -> LocalLight {
+    LocalLight {
+        position: light.position,
+        color: light.color,
+        intensity: light.intensity,
+        range: light.range,
+        kind: LightKind::Point,
+    }
+}
+
 /// Culls `lights` to `camera`'s view, keeps the `max` nearest it (ties to the lower index), the first `priority`
 /// of them before any other, and packs those into `packed`, in packet order. `candidates` is scratch.
 fn gather(
-    (lights, priority): (&[LocalLight], u32),
+    (lights, priority): (impl IntoIterator<Item = LocalLight>, u32),
     camera: &CameraData,
     max: u32,
     candidates: &mut Vec<Candidate>,
@@ -672,8 +690,8 @@ fn gather(
     let planes = frustum_planes(camera.proj * camera.view);
     candidates.clear();
     let mut culled = 0;
-    for (index, light) in lights.iter().enumerate() {
-        let visible = GpuLight::new(light).filter(|_| sphere_visible(&planes, light.position, light.range));
+    for (index, light) in lights.into_iter().enumerate() {
+        let visible = GpuLight::new(&light).filter(|_| sphere_visible(&planes, light.position, light.range));
         let Some(gpu) = visible else {
             culled += 1;
             continue;
@@ -910,7 +928,7 @@ mod tests {
 
     fn run(lights: &[LocalLight], max: u32) -> (Gathered, Vec<GpuLight>) {
         let mut packed = Vec::new();
-        let gathered = gather((lights, 0), &camera(), max, &mut Vec::new(), &mut packed);
+        let gathered = gather((lights.iter().copied(), 0), &camera(), max, &mut Vec::new(), &mut packed);
         (gathered, packed)
     }
 
@@ -981,16 +999,16 @@ mod tests {
         let mut lights: Vec<LocalLight> =
             depths.iter().map(|&depth| point(Vec3::new(depth * 0.1, 1.0, 5.0 - depth), 0.5)).collect();
         let mut packed = Vec::new();
-        let gathered = gather((&lights, 1), &camera(), 3, &mut Vec::new(), &mut packed);
+        let gathered = gather((lights.iter().copied(), 1), &camera(), 3, &mut Vec::new(), &mut packed);
         let x = |depth: f32| depth * 0.1;
         assert_eq!(kept(&packed), [x(9.0), x(1.0), x(2.0)], "the far first light, then the two nearest");
         assert_eq!((gathered.priority, gathered.dropped), (1, 3));
         // Two priority lights over a cap of one: the nearer of them.
-        let gathered = gather((&lights, 2), &camera(), 1, &mut Vec::new(), &mut packed);
+        let gathered = gather((lights.iter().copied(), 2), &camera(), 1, &mut Vec::new(), &mut packed);
         assert_eq!((kept(&packed), gathered.priority), (vec![x(9.0)], 1));
         // Behind the camera, out of reach: culled, priority or not.
         lights[0] = point(Vec3::new(0.0, 1.0, 50.0), 0.5);
-        let gathered = gather((&lights, 1), &camera(), 3, &mut Vec::new(), &mut packed);
+        let gathered = gather((lights.iter().copied(), 1), &camera(), 3, &mut Vec::new(), &mut packed);
         assert_eq!((kept(&packed), gathered.priority, gathered.culled), (vec![x(1.0), x(2.0), x(3.0)], 0, 1));
     }
 

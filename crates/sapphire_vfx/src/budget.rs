@@ -3,9 +3,8 @@
 //! particles, which are a later package, and far above what the CPU path should simulate.
 //!
 //! Each row also holds its tier's levels by distance ([`VfxLevels`], M6 N10): how far from the eye an effect's
-//! particles thin and then stop drawing. One cap of N0's world limits isn't here, as nothing it bounds is built yet:
-//! effect lights (4 / 4 / 2 / 0, M6 N13's), its row's to add with what it bounds. Mesh particles' (256 / 192 / 96 /
-//! 48) came with them (M6 N7).
+//! particles thin and then stop drawing. Every cap of N0's world limits is here now: mesh particles' (256 / 192 /
+//! 96 / 48) came with them (M6 N7), and effect lights' (4 / 4 / 2 / 0) with theirs (M6 N13).
 
 /// How much effects may hold at once. Everything is sized from it when a [`VfxWorld`](crate::VfxWorld)
 /// starts: past a cap the simulation counts what it dropped and keeps drawing, never growing.
@@ -52,6 +51,20 @@ pub struct VfxBudget {
     /// draws from their seeds and ages. Past it the effects that started last write none that frame, counted. The
     /// renderer caps the particles they draw by its tier (`tiers.ron`'s `stateless_particles`).
     pub max_stateless: u32,
+    /// Lights effects cast a frame (M6 N13, [`EffectLight`](crate::EffectLight)): N0's world limit, 4 / 4 / 2 / 0,
+    /// on both worlds together, combat's first. Past it the dimmest and farthest from the eye cast none that frame,
+    /// counted (`VfxStats::refused_lights`). 0 writes none: Mobile-Low's.
+    pub max_lights: u32,
+    /// Particles bending the picture a frame draws (M6 N13, [`Render::Bend`](crate::Render::Bend)), on both worlds
+    /// together, combat's first: each a quad in the bends' pass, counted against "Particles, distortion". An effect
+    /// holds its places whole, its most bending particles alive at once ([`Effect::most_bending`](crate::Effect)),
+    /// from when it's admitted until it ends, in the order effects started, so its bends never pop out mid-life,
+    /// but for one of the world's that an effect combat starts pushes out, whole, until there's room again (combat
+    /// takes its places first). One with no room bends nothing, counted, until there's room for it whole: one
+    /// holding more places than its tier's cap never bends there, and a smaller one that started later can take
+    /// the room ahead of a bigger one waiting (first fit). The shipped library's bending effects each fit
+    /// Mobile-High's 32. 0 writes none, so the renderer makes nothing of them: Mobile-Low's, as its mesh bends'.
+    pub max_sprite_bends: u32,
     /// How far from the eye an effect's particles thin, then stop drawing (M6 N10), once its world is told where
     /// the eye is ([`VfxWorld::set_eye`](crate::VfxWorld::set_eye)).
     pub levels: VfxLevels,
@@ -138,6 +151,8 @@ impl VfxBudget {
         noise_on_alternate_steps: false,
         max_events: 64,
         max_stateless: 64,
+        max_lights: 4,
+        max_sprite_bends: 64,
         levels: VfxLevels { thin: 60.0, stop: 100.0, hysteresis: 4.0 },
     };
     pub const DESKTOP_LOW: Self = Self {
@@ -155,6 +170,8 @@ impl VfxBudget {
         noise_on_alternate_steps: false,
         max_events: 48,
         max_stateless: 48,
+        max_lights: 4,
+        max_sprite_bends: 64,
         levels: VfxLevels { thin: 50.0, stop: 80.0, hysteresis: 4.0 },
     };
     pub const MOBILE_HIGH: Self = Self {
@@ -172,6 +189,8 @@ impl VfxBudget {
         noise_on_alternate_steps: false,
         max_events: 32,
         max_stateless: 32,
+        max_lights: 2,
+        max_sprite_bends: 32,
         levels: VfxLevels { thin: 40.0, stop: 65.0, hysteresis: 3.0 },
     };
     pub const MOBILE_LOW: Self = Self {
@@ -189,6 +208,8 @@ impl VfxBudget {
         noise_on_alternate_steps: false,
         max_events: 16,
         max_stateless: 16,
+        max_lights: 0,
+        max_sprite_bends: 0,
         levels: VfxLevels { thin: 30.0, stop: 50.0, hysteresis: 3.0 },
     };
 }

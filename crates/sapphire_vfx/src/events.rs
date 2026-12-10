@@ -158,10 +158,11 @@ fn place_of(effect: &Effect, name: &str) -> Option<usize> {
 
 /// What's wrong with `effect`'s events as a whole, its emitters each valid: the place of the emitter at fault, and
 /// its field. An event naming no emitter of the effect, or a stateless one; a sub-emitter that isn't a burst,
-/// waits, or draws strips; events that lead back where they started, or nest past [`MAX_EVENT_DEPTH`]; a mesh
-/// sub-emitter whose parents can keep more of its particles alive than [`MAX_EMITTER_MESH_PARTICLES`] or live past
-/// [`MOST_ROOMED_LIFE`] or repeat past [`MOST_COUNTED_INTERVAL`](crate::MOST_COUNTED_INTERVAL), up the chain, or mesh
-/// emitters that together can keep more (M6 N7), so every tier's cap can draw any one effect's mesh particles whole.
+/// waits, or draws strips or bends; events that lead back where they started, or nest past [`MAX_EVENT_DEPTH`]; a
+/// mesh sub-emitter whose parents can keep more of its particles alive than [`MAX_EMITTER_MESH_PARTICLES`] or live
+/// past [`MOST_ROOMED_LIFE`] or repeat past [`MOST_COUNTED_INTERVAL`](crate::MOST_COUNTED_INTERVAL), up the chain, or
+/// mesh emitters that together can keep more (M6 N7), so every tier's cap can draw any one effect's mesh particles
+/// whole.
 pub(crate) fn effect_problem(effect: &Effect) -> Result<(), (usize, Problem)> {
     let emitters = &effect.emitters;
     for (place, emitter) in emitters.iter().enumerate() {
@@ -186,6 +187,11 @@ pub(crate) fn effect_problem(effect: &Effect) -> Result<(), (usize, Problem)> {
             // the points a strip is counted by.
             if emitters[target].render.is_strip() {
                 return at(("render", "a sub-emitter draws quads, never strips"));
+            }
+            // M6 N13: the cap on bends holds an effect's places by its emitters' most alive, which a burst an event
+            // can't bound.
+            if emitters[target].render.is_bend() {
+                return at(("render", "a sub-emitter draws quads, never bends"));
             }
         }
     }

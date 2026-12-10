@@ -103,6 +103,7 @@ impl Arm {
             sheet: None,
             events: Vec::new(),
             render: Render::Sprite,
+            point_light: None,
         };
         let effect = Effect {
             name: "field".to_owned(),

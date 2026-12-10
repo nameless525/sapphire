@@ -30,7 +30,7 @@ use std::time::Duration;
 use glam::{Vec2, Vec3};
 
 pub use decal::VfxDecal;
-pub use mesh::{VfxDistortion, VfxMesh, VfxMeshParticle};
+pub use mesh::{VfxBend, VfxDistortion, VfxMesh, VfxMeshParticle};
 pub use sheet::{DRAWINGS_PER_SECOND, VfxAtlasId, VfxSheet, VfxSheetFrame, VfxSheetTiming, drawing_time};
 use stateless::{StatelessEmitter, StatelessInstance};
 
@@ -147,6 +147,39 @@ pub enum VfxLight {
     /// it takes the key light in three hard steps by how far each point of it faces the light, each edge a pixel
     /// wide, so its terminator reads painted; and with the key light behind it, its coverage's edge is lit as a rim.
     Banded,
+}
+
+/// A light an effect casts on the world round it for a frame (M6 N13): a point light at its emitter's particles'
+/// centre, which the renderer lights the scene by as it does the frame's own local lights, through the same
+/// clusters on the desktops and per-object lists on the phones. Effects' own quads aren't lit by it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VfxPointLight {
+    pub position: Vec3,
+    /// Linear RGB.
+    pub color: Vec3,
+    pub intensity: f32,
+    /// Meters at which it has faded to nothing.
+    pub range: f32,
+}
+
+/// A particle that bends the picture behind it rather than adding light (M6 N13): a round quad facing the camera
+/// that the renderer draws into the bends' offsets ([`VfxDistortion`]'s pass), by a soft dot's coverage, its
+/// `alpha`, and for [`VfxBend::Shimmer`] the noise pattern read at `scroll`. Characters in front of it, and the
+/// interface, never bend.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VfxSpriteBend {
+    pub position: Vec3,
+    /// Half its width in meters, and its turn about the way to the camera, radians.
+    pub half_width: f32,
+    pub rotation: f32,
+    /// Where its shimmer reads the noise pattern, in repeats across the quad: moved as its particle ages.
+    pub scroll: Vec2,
+    pub alpha: f32,
+    /// Over how many meters it fades into the surface behind it.
+    pub soft: f32,
+    pub bend: VfxBend,
+    /// How far it moves the picture at full coverage, as a share of the frame's height, as a mesh's bend's.
+    pub strength: f32,
 }
 
 /// A quad the renderer draws (rule R4).
@@ -317,6 +350,18 @@ pub struct VfxStats {
     /// drawing (M6 N10, `VfxLevel`), as of the last frame written: the rest of [`Self::effects`] play whole.
     pub thinned_effects: u32,
     pub stopped_effects: u32,
+    /// Lights its effects cast in the last frame written (M6 N13, [`VfxFrame::lights`]), and those they would have
+    /// cast that the tier's cap refused that frame, the dimmest and farthest.
+    pub lights: u32,
+    pub refused_lights: u32,
+    /// Particles bending the picture in the last frame written (M6 N13, [`VfxFrame::sprite_bends`]), and those not
+    /// drawn because the budget's cap had no room for their effect whole, since the simulation began.
+    pub sprite_bends: u32,
+    pub dropped_sprite_bends: u64,
+    /// The places under the cap on particles' bends its effects held in the last frame written (M6 N13): each
+    /// admitted effect's most bending particles alive at once, whether or not they're all alive yet. A world
+    /// appending to the frame after it takes its room from what these leave.
+    pub reserved_sprite_bends: u32,
     /// The app's measure of the last simulation step and frame write, against spec §3.2's budget
     /// (0.3 ms on Desktop-Low, 0.6 on Mobile-Low). Zero until an app measures it: the simulation
     /// can't read the clock itself (rule R2).
@@ -454,6 +499,8 @@ pub struct VfxOwners {
     pub stateless: Vec<u16>,
     /// Mesh particles' (M6 N7).
     pub mesh_particles: Vec<u16>,
+    /// Particles' bends (M6 N13).
+    pub sprite_bends: Vec<u16>,
 }
 
 impl VfxOwners {
@@ -466,6 +513,7 @@ impl VfxOwners {
         self.distortions.clear();
         self.stateless.clear();
         self.mesh_particles.clear();
+        self.sprite_bends.clear();
     }
 
     /// The owners of a list `len` long, from `owners`: `None` where they aren't as long as it.
@@ -496,6 +544,12 @@ pub struct VfxFrame {
     /// Mesh particles (M6 N7), in the order their effects started: each a live particle drawn as a generated shape.
     /// None costs the renderer nothing more than the meshes' part it already holds.
     pub mesh_particles: Vec<VfxMeshParticle>,
+    /// The lights effects cast this frame (M6 N13), within the tier's cap on both worlds together: local lights the
+    /// renderer adds after the packet's own. None costs nothing.
+    pub lights: Vec<VfxPointLight>,
+    /// Particles bending the picture behind them (M6 N13), in the order their effects play, drawn in the bends'
+    /// pass after [`Self::distortions`]. None costs nothing.
+    pub sprite_bends: Vec<VfxSpriteBend>,
     /// Each live effect's bound this frame (M6 E1), in the order the effects started: one an effect, empty where
     /// it draws nothing this frame. A frame written by hand may leave them out, and draws whole.
     pub effects: Vec<VfxBound>,
@@ -519,6 +573,8 @@ impl VfxFrame {
         self.stateless_emitters.clear();
         self.stateless.clear();
         self.mesh_particles.clear();
+        self.lights.clear();
+        self.sprite_bends.clear();
         self.effects.clear();
         self.owners.clear();
         self.appended_from = None;
@@ -535,6 +591,7 @@ impl VfxFrame {
             meshes,
             decals,
             distortions,
+            sprite_bends,
             stateless_emitters,
             stateless,
             mesh_particles,
@@ -556,6 +613,10 @@ impl VfxFrame {
         grow(effects, decals, &owners.decals, VfxBound::hold_decal);
         grow(effects, distortions, &owners.distortions, |bound, bend| bound.hold_mesh(&bend.mesh));
         grow(effects, mesh_particles, &owners.mesh_particles, VfxBound::hold_mesh_particle);
+        grow(effects, sprite_bends, &owners.sprite_bends, |bound, bend| {
+            // A quad turned any way about its middle reaches its corners.
+            bound.hold(bend.position, bend.half_width * std::f32::consts::SQRT_2);
+        });
         grow(effects, stateless, &owners.stateless, |bound, instance| {
             if let Some(emitter) = stateless_emitters.get(instance.emitter() as usize) {
                 bound.hold_stateless(&emitter.emitter, instance);
@@ -570,6 +631,7 @@ impl VfxFrame {
             && self.meshes.is_empty()
             && self.decals.is_empty()
             && self.distortions.is_empty()
+            && self.sprite_bends.is_empty()
             && self.stateless.is_empty()
             && self.mesh_particles.is_empty()
     }
@@ -829,7 +891,7 @@ mod tests {
         });
         frame.distortions.push(VfxDistortion {
             mesh: mesh(Vec3::new(80.0, 0.0, 0.0), Vec3::ONE),
-            bend: mesh::VfxBend::Outward,
+            bend: VfxBend::Outward,
             strength: 0.5,
         });
         frame.owners.sprites.push(0);

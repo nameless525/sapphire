@@ -27,10 +27,16 @@
 //!   from it has the bends' pipelines, with post's distorted composites, before its first bend.
 //! - **Counted** in post's counts (B4's `Counted::Post`): a call of one instance per bend, with its shape's
 //!   triangles, as the effect meshes' draws are.
+//! - **Particles bend too (M6 N13):** [`VfxFrame::sprite_bends`](sapphire_look::VfxFrame), each a round quad
+//!   facing the camera, draw after the meshes in the same pass, one instanced call of the second pipeline
+//!   (`vs_vfx_sprite_bend`), two triangles an instance: a soft dot's coverage, faded into the surfaces behind and
+//!   near the camera as a mesh's bend is, pushing the picture outward from its middle or shimmering it by the noise
+//!   pattern. The two pipelines are built together, so a load that declares bends declares both, and a tier
+//!   without bends builds neither. A frame without them draws the meshes' offsets exactly as before.
 
 use bevy_reflect::Reflect;
 use bytemuck::{Pod, Zeroable};
-use sapphire_look::{VfxBend, VfxDistortion, VfxMeshShape, VfxMeshVertex};
+use sapphire_look::{VfxBend, VfxDistortion, VfxMeshShape, VfxMeshVertex, VfxSpriteBend};
 use sapphire_rhi::{TransientDesc, wgpu};
 use serde::{Deserialize, Serialize};
 
@@ -65,6 +71,12 @@ pub const MAX_BEND: f32 = 0.1;
 
 /// Bends the buffer holds when first made: past every tier's cap, so it never grows in a fight.
 const INITIAL_BENDS: u64 = 16;
+
+/// Particles' bends the buffer holds when first made (M6 N13): every tier's cap (`VfxBudget::max_sprite_bends`).
+const INITIAL_SPRITE_BENDS: u64 = 64;
+
+/// `GpuVfxSpriteBend::flags`: it shimmers (M6 N13), as [`SHIMMER`] says of a mesh's.
+const SPRITE_SHIMMER: u32 = 1;
 
 /// How large the offsets are against post's input (M5 L6, [`RenderSettings::distortion`](crate::RenderSettings)).
 /// Off, the default, has none: no pipeline, target or pass, whatever a frame's effects ask.
@@ -117,6 +129,47 @@ pub(crate) struct GpuVfxDistortion {
     padding: [u32; 3],
 }
 
+/// A particle's bend (M6 N13, `VfxSpriteBend` in `vfx_distortion.wgsl`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
+pub(crate) struct GpuVfxSpriteBend {
+    position: [f32; 3],
+    half_width: f32,
+    scroll: [f32; 2],
+    rotation: f32,
+    alpha: f32,
+    soft: f32,
+    strength: f32,
+    flags: u32,
+    padding: u32,
+}
+
+impl GpuVfxSpriteBend {
+    /// `bend`, unless where it stands, its size or its turn isn't finite: its strength held to [`MAX_BEND`] and
+    /// its alpha to 0 to 1, as a mesh's.
+    fn new(bend: &VfxSpriteBend) -> Option<Self> {
+        let finite = bend.position.is_finite()
+            && bend.half_width.is_finite()
+            && bend.rotation.is_finite()
+            && bend.scroll.is_finite();
+        if !finite {
+            return None;
+        }
+        let strength = if bend.strength.is_finite() { sane(bend.strength, MAX_BEND) } else { 0.0 };
+        Some(Self {
+            position: bend.position.to_array(),
+            half_width: bend.half_width.max(0.0),
+            scroll: bend.scroll.to_array(),
+            rotation: bend.rotation,
+            alpha: if bend.alpha.is_finite() { bend.alpha.clamp(0.0, 1.0) } else { 0.0 },
+            soft: if bend.soft.is_finite() { bend.soft.max(1e-3) } else { 1e-3 },
+            strength,
+            flags: if bend.bend == VfxBend::Shimmer { SPRITE_SHIMMER } else { 0 },
+            padding: 0,
+        })
+    }
+}
+
 /// `VfxDistortionUniforms` in `vfx_distortion.wgsl`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
@@ -124,6 +177,9 @@ pub(crate) struct GpuVfxDistortionUniforms {
     clip_from_world: [[f32; 4]; 4],
     target_size: [f32; 4],
     frame: [f32; 4],
+    /// The main view's right and up in the world (M6 N13): what turns a particle's bend to face the camera. w: 0.
+    view_right: [f32; 4],
+    view_up: [f32; 4],
 }
 
 impl GpuVfxDistortion {
@@ -223,12 +279,63 @@ impl DistortionBuilder {
             },
         )
     }
+
+    /// Adds each particle's bend into the target (M6 N13): six vertices an instance, made in the shader, both
+    /// faces, no vertex buffer, the same layout and blend as the meshes'.
+    fn sprite_pipeline(&self, module: &wgpu::ShaderModule) -> wgpu::RenderPipeline {
+        let constants = [(DEPTH_CONSTANT, if self.depth { 1.0 } else { 0.0 })];
+        let compilation_options =
+            wgpu::PipelineCompilationOptions { constants: &constants, ..Default::default() };
+        let add = wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::One,
+            dst_factor: wgpu::BlendFactor::One,
+            operation: wgpu::BlendOperation::Add,
+        };
+        self.builds.render(
+            &self.device,
+            PipelineFamily::Distortion,
+            &wgpu::RenderPipelineDescriptor {
+                label: Some("vfx sprite bend"),
+                layout: Some(&self.layout),
+                vertex: wgpu::VertexState {
+                    module,
+                    entry_point: Some("vs_vfx_sprite_bend"),
+                    compilation_options: compilation_options.clone(),
+                    buffers: &[],
+                },
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    ..Default::default()
+                },
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module,
+                    entry_point: Some("fs_vfx_sprite_bend"),
+                    compilation_options,
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: FORMAT,
+                        blend: Some(wgpu::BlendState { color: add, alpha: add }),
+                        write_mask: wgpu::ColorWrites::RED | wgpu::ColorWrites::GREEN,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: self.builds.cache(),
+            },
+        )
+    }
+
+    /// Both pipelines, from one module.
+    fn pipelines(&self, module: &wgpu::ShaderModule) -> DistortionPipeline {
+        DistortionPipeline { pipeline: self.pipeline(module), sprites: self.sprite_pipeline(module) }
+    }
 }
 
-/// The pipeline.
+/// The pipelines: the meshes' and the particles' (M6 N13).
 #[derive(Clone, Debug)]
 pub(crate) struct DistortionPipeline {
     pipeline: wgpu::RenderPipeline,
+    sprites: wgpu::RenderPipeline,
 }
 
 /// Groups 0 and 1's layouts.
@@ -264,6 +371,15 @@ fn layouts(device: &wgpu::Device) -> DistortionLayouts {
             ),
             entry(2, S::FRAGMENT, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
             entry(3, S::FRAGMENT, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::NonFiltering)),
+            entry(
+                4,
+                S::VERTEX,
+                wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: wgpu::BufferSize::new(size_of::<GpuVfxSpriteBend>() as u64),
+                },
+            ),
         ],
     });
     let textures = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -319,6 +435,8 @@ pub(crate) struct DistortionGpu {
     pipeline: DistortionPipeline,
     shapes: Shapes,
     bends: GrowableBuffer,
+    /// The particles' (M6 N13).
+    sprite_bends: GrowableBuffer,
     uniforms: wgpu::Buffer,
     sampler: wgpu::Sampler,
     point: wgpu::Sampler,
@@ -336,7 +454,7 @@ fn buffers_group(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     uniforms: &wgpu::Buffer,
-    bends: &wgpu::Buffer,
+    (bends, sprite_bends): (&wgpu::Buffer, &wgpu::Buffer),
     sampler: &wgpu::Sampler,
     point: &wgpu::Sampler,
 ) -> wgpu::BindGroup {
@@ -348,6 +466,7 @@ fn buffers_group(
             wgpu::BindGroupEntry { binding: 1, resource: bends.as_entire_binding() },
             wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(sampler) },
             wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(point) },
+            wgpu::BindGroupEntry { binding: 4, resource: sprite_bends.as_entire_binding() },
         ],
     })
 }
@@ -358,11 +477,14 @@ impl DistortionGpu {
         let device = &maker.device;
         let (builder, layouts) = builder(maker);
         let module = shaders::module(device, Program::VfxDistortion, sources);
-        let pipeline = DistortionPipeline { pipeline: builder.pipeline(&module) };
+        let pipeline = builder.pipelines(&module);
         let limit = device.limits().max_storage_buffer_binding_size;
         let capacity = INITIAL_BENDS * size_of::<GpuVfxDistortion>() as u64;
         let bends =
             GrowableBuffer::new(device, "vfx distortions", wgpu::BufferUsages::STORAGE, capacity, limit);
+        let capacity = INITIAL_SPRITE_BENDS * size_of::<GpuVfxSpriteBend>() as u64;
+        let sprite_bends =
+            GrowableBuffer::new(device, "vfx sprite bends", wgpu::BufferUsages::STORAGE, capacity, limit);
         let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("vfx distortion uniforms"),
             size: size_of::<GpuVfxDistortionUniforms>() as u64,
@@ -403,13 +525,14 @@ impl DistortionGpu {
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&stand_in) },
             ],
         });
-        let buffers_group =
-            buffers_group(device, &layouts.buffers, &uniforms, bends.buffer(), &sampler, &point);
+        let buffers = (bends.buffer(), sprite_bends.buffer());
+        let buffers_group = buffers_group(device, &layouts.buffers, &uniforms, buffers, &sampler, &point);
         Self {
             builder,
             pipeline,
             shapes: Shapes::new(device),
             bends,
+            sprite_bends,
             uniforms,
             sampler,
             point,
@@ -435,10 +558,14 @@ pub(crate) struct VfxDistortions {
     /// This frame's bends, in the frame's order (they add, so order changes nothing), and their shapes.
     packed: Vec<GpuVfxDistortion>,
     shapes: Vec<VfxMeshShape>,
+    /// This frame's particles' bends (M6 N13), drawn after the meshes'.
+    packed_sprites: Vec<GpuVfxSpriteBend>,
     /// The main view's, unjittered, and its near plane.
     clip_from_world: [[f32; 4]; 4],
     near: f32,
-    /// Bends left out because they weren't finite or didn't fit the buffer's limit.
+    /// The main view's right and up in the world, for the particles' quads.
+    view_axes: [[f32; 4]; 2],
+    /// Bends left out because they weren't finite or didn't fit the buffer's limit, meshes' and particles'.
     pub(super) rejected: u32,
 }
 
@@ -452,10 +579,13 @@ impl VfxDistortions {
         self.resolution
     }
 
-    /// Whether a frame of `bends` draws any: the tier has them and one packs, by the test [`Self::prepare`]
-    /// packs them by. A frame's are within its budget's cap, far under the buffer's limit.
-    pub(super) fn draw(&self, bends: &[VfxDistortion]) -> bool {
-        self.resolution.any() && bends.iter().any(|bend| GpuVfxDistortion::new(bend).is_some())
+    /// Whether a frame of `bends` and particles' `sprites` (M6 N13) draws any: the tier has them and one packs,
+    /// by the test [`Self::prepare`] packs them by. A frame's are within its budget's cap, far under the buffer's
+    /// limit.
+    pub(super) fn draw(&self, bends: &[VfxDistortion], sprites: &[VfxSpriteBend]) -> bool {
+        self.resolution.any()
+            && (bends.iter().any(|bend| GpuVfxDistortion::new(bend).is_some())
+                || sprites.iter().any(|bend| GpuVfxSpriteBend::new(bend).is_some()))
     }
 
     /// Makes what the first bend needs and builds its pipeline, unless made, on a tier with bends.
@@ -496,15 +626,16 @@ impl VfxDistortions {
         }
     }
 
+    /// The meshes' and the particles', built together.
     pub(super) fn pipelines(&self) -> u32 {
-        u32::from(self.gpu.is_some())
+        2 * u32::from(self.gpu.is_some())
     }
 
     pub(super) fn rebuild(&self) -> Option<Step<DistortionPipeline>> {
         let builder = self.gpu.as_ref()?.builder.clone();
         Some(Box::new(move |sources, _cancel| {
             let module = shaders::module(&builder.device, Program::VfxDistortion, sources);
-            DistortionPipeline { pipeline: builder.pipeline(&module) }
+            builder.pipelines(&module)
         }))
     }
 
@@ -524,13 +655,15 @@ impl VfxDistortions {
     pub(super) fn clear(&mut self) {
         self.packed.clear();
         self.shapes.clear();
+        self.packed_sprites.clear();
         self.rejected = 0;
     }
 
-    /// Packs `bends` and sizes their buffer, through `camera`. [`Self::build`] first.
+    /// Packs `bends` and the particles' `sprites` (M6 N13) and sizes their buffers, through `camera`.
+    /// [`Self::build`] first.
     pub(super) fn prepare(
         &mut self,
-        bends: &[VfxDistortion],
+        (bends, sprites): (&[VfxDistortion], &[VfxSpriteBend]),
         camera: &CameraData,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -545,27 +678,42 @@ impl VfxDistortions {
                 self.shapes.push(bend.mesh.shape);
             }
         }
-        self.rejected = (bends.len() - self.packed.len()) as u32;
+        let sprite_size = size_of::<GpuVfxSpriteBend>() as u64;
+        let fits = &sprites[..sprites.len().min(gpu.sprite_bends.max_items(sprite_size) as usize)];
+        self.packed_sprites.extend(fits.iter().filter_map(GpuVfxSpriteBend::new));
+        self.rejected = (bends.len() - self.packed.len() + sprites.len() - self.packed_sprites.len()) as u32;
         self.clip_from_world = (camera.proj * camera.view).to_cols_array_2d();
         self.near = camera.proj.w_axis.z;
-        if gpu.bends.reserve(device, queue, self.packed.len() as u64 * size, 0) {
+        let axis = |row: glam::Vec4| [row.x, row.y, row.z, 0.0];
+        self.view_axes = [axis(camera.view.row(0)), axis(camera.view.row(1))];
+        let grew = gpu.bends.reserve(device, queue, self.packed.len() as u64 * size, 0);
+        let sprites_grew =
+            gpu.sprite_bends.reserve(device, queue, self.packed_sprites.len() as u64 * sprite_size, 0);
+        if grew || sprites_grew {
             gpu.buffers_group = buffers_group(
                 device,
                 &gpu.buffers_layout,
                 &gpu.uniforms,
-                gpu.bends.buffer(),
+                (gpu.bends.buffer(), gpu.sprite_bends.buffer()),
                 &gpu.sampler,
                 &gpu.point,
             );
         }
     }
 
+    /// The meshes' bends packed.
     pub(super) fn count(&self) -> u32 {
         self.packed.len() as u32
     }
 
+    /// The particles' bends packed (M6 N13).
+    pub(super) fn sprite_count(&self) -> u32 {
+        self.packed_sprites.len() as u32
+    }
+
     pub(super) fn bytes(&self) -> u64 {
-        (self.packed.len() * size_of::<GpuVfxDistortion>()) as u64
+        (self.packed.len() * size_of::<GpuVfxDistortion>()
+            + self.packed_sprites.len() * size_of::<GpuVfxSpriteBend>()) as u64
     }
 
     /// This frame's upload and draw for post's input of `input` (its size): `None` with no bends to draw.
@@ -573,7 +721,7 @@ impl VfxDistortions {
         &mut self,
         input: (u32, u32),
     ) -> Option<(DistortionUpload<'_>, DistortionDraw<'_>)> {
-        if self.packed.is_empty() {
+        if self.packed.is_empty() && self.packed_sprites.is_empty() {
             return None;
         }
         let size = self.resolution.size_for(input)?;
@@ -587,16 +735,22 @@ impl VfxDistortions {
                 1.0 / size.1.max(1) as f32,
             ],
             frame: [input.0 as f32 / input.1.max(1) as f32, self.near, 0.0, 0.0],
+            view_right: self.view_axes[0],
+            view_up: self.view_axes[1],
         };
         let upload = DistortionUpload {
             uniforms,
             uniforms_buffer: &gpu.uniforms,
             bends: &self.packed,
             buffer: gpu.bends.buffer(),
+            sprites: &self.packed_sprites,
+            sprite_buffer: gpu.sprite_bends.buffer(),
         };
         let draw = DistortionDraw {
             size,
             pipeline: &gpu.pipeline.pipeline,
+            sprite_pipeline: &gpu.pipeline.sprites,
+            sprites: self.packed_sprites.len() as u32,
             depth: gpu.builder.depth,
             buffers: &gpu.buffers_group,
             flat_group: &gpu.flat_group,
@@ -617,12 +771,19 @@ pub(crate) struct DistortionUpload<'a> {
     uniforms_buffer: &'a wgpu::Buffer,
     bends: &'a [GpuVfxDistortion],
     buffer: &'a wgpu::Buffer,
+    sprites: &'a [GpuVfxSpriteBend],
+    sprite_buffer: &'a wgpu::Buffer,
 }
 
 impl DistortionUpload<'_> {
     pub(super) fn write(&self, belt: &mut wgpu::util::StagingBelt, encoder: &mut wgpu::CommandEncoder) {
         buffer::stage(belt, encoder, self.uniforms_buffer, 0, bytemuck::bytes_of(&self.uniforms));
-        buffer::stage(belt, encoder, self.buffer, 0, bytemuck::cast_slice(self.bends));
+        if !self.bends.is_empty() {
+            buffer::stage(belt, encoder, self.buffer, 0, bytemuck::cast_slice(self.bends));
+        }
+        if !self.sprites.is_empty() {
+            buffer::stage(belt, encoder, self.sprite_buffer, 0, bytemuck::cast_slice(self.sprites));
+        }
     }
 }
 
@@ -631,6 +792,9 @@ impl DistortionUpload<'_> {
 pub(crate) struct DistortionDraw<'a> {
     size: (u32, u32),
     pipeline: &'a wgpu::RenderPipeline,
+    /// The particles' (M6 N13), and how many it draws.
+    sprite_pipeline: &'a wgpu::RenderPipeline,
+    sprites: u32,
     depth: bool,
     buffers: &'a wgpu::BindGroup,
     flat_group: &'a wgpu::BindGroup,
@@ -658,8 +822,9 @@ impl DistortionDraw<'_> {
         self.depth
     }
 
-    /// Clears `offsets` and adds every bend into it, `depth` the scene prepass's where it reads one. What it
-    /// drew: a call of one instance per bend.
+    /// Clears `offsets` and adds every bend into it, `depth` the scene prepass's where it reads one, then every
+    /// particle's (M6 N13). What it drew: a call of one instance per mesh's bend, and one call of an instance per
+    /// particle's, two triangles each.
     pub(crate) fn record(
         self,
         ctx: &mut PassContext<'_>,
@@ -691,17 +856,26 @@ impl DistortionDraw<'_> {
             timestamp_writes,
             ..Default::default()
         });
-        pass.set_pipeline(self.pipeline);
-        pass.set_bind_group(0, self.buffers, &[]);
-        pass.set_bind_group(1, textures, &[]);
-        pass.set_vertex_buffer(0, self.shapes.vertices.slice(..));
-        pass.set_index_buffer(self.shapes.indices.slice(..), wgpu::IndexFormat::Uint16);
         let mut counts = PassCounts::default();
-        for (index, shape) in self.drawn.iter().enumerate() {
-            let range = self.shapes.ranges[shape.index()];
-            let index = index as u32;
-            pass.draw_indexed(range.indices.0..range.indices.1, range.base_vertex, index..index + 1);
-            counts = counts.plus(&PassCounts::call(1, u64::from(range.indices.1 - range.indices.0) / 3));
+        if !self.drawn.is_empty() {
+            pass.set_pipeline(self.pipeline);
+            pass.set_bind_group(0, self.buffers, &[]);
+            pass.set_bind_group(1, textures, &[]);
+            pass.set_vertex_buffer(0, self.shapes.vertices.slice(..));
+            pass.set_index_buffer(self.shapes.indices.slice(..), wgpu::IndexFormat::Uint16);
+            for (index, shape) in self.drawn.iter().enumerate() {
+                let range = self.shapes.ranges[shape.index()];
+                let index = index as u32;
+                pass.draw_indexed(range.indices.0..range.indices.1, range.base_vertex, index..index + 1);
+                counts = counts.plus(&PassCounts::call(1, u64::from(range.indices.1 - range.indices.0) / 3));
+            }
+        }
+        if self.sprites > 0 {
+            pass.set_pipeline(self.sprite_pipeline);
+            pass.set_bind_group(0, self.buffers, &[]);
+            pass.set_bind_group(1, textures, &[]);
+            pass.draw(0..6, 0..self.sprites);
+            counts = counts.plus(&PassCounts::call(self.sprites, 2));
         }
         counts
     }

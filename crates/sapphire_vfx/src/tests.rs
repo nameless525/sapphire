@@ -13,9 +13,11 @@ use crate::{
     OwnerSteps, Placement, Render, Shape, Sim, Source, Spawn, TrailCore, TrailDesc, VfxBudget, VfxWorld,
 };
 
+mod bends;
 mod events;
 mod forces;
 mod levels;
+mod lights;
 mod meshes;
 mod strips;
 
@@ -46,6 +48,7 @@ fn dots(name: &str, spawn: Spawn) -> EmitterDesc {
         sheet: None,
         events: Vec::new(),
         render: Render::Sprite,
+        point_light: None,
     }
 }
 

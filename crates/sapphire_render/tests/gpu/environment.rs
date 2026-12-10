@@ -30,7 +30,7 @@ use sapphire_render::{
     AmbientLight, BloomParams, CameraData, ColorGrade, DirectionalLight, EnvironmentSettings,
     EnvironmentSpecular, FramePacketRing, InstanceId, LightKind, LightPath, LocalLight, MaterialHandle,
     MeshHandle, MeshInstance, Msaa, PostParams, PrepassTargets, RenderError, RenderSettings, Renderer,
-    ShaderFile, ShaderSources, SkyGradient, ToneCurve, ViewData, Vignette,
+    ShaderFile, ShaderSources, SkyGradient, ToneCurve, VfxPointLight, ViewData, Vignette,
 };
 use sapphire_rhi::{GpuContext, GpuContextDesc, GpuInstance, GpuInstanceDesc, wgpu};
 
@@ -459,6 +459,8 @@ struct Harness {
     shadow_tint: Vec3,
     emission_scale: f32,
     lights: Vec<LocalLight>,
+    /// Lights effects cast (M6 N13), after `lights`.
+    effect_lights: Vec<VfxPointLight>,
     added: Vec<MeshInstance>,
     next_id: u64,
 }
@@ -490,6 +492,7 @@ impl Harness {
             shadow_tint: Vec3::ZERO,
             emission_scale: 1.0,
             lights: Vec::new(),
+            effect_lights: Vec::new(),
             added: Vec::new(),
             next_id: 0,
         }
@@ -595,6 +598,7 @@ impl Harness {
         packet.emission_scale = self.emission_scale;
         packet.post = passthrough();
         packet.lights.extend_from_slice(&self.lights);
+        packet.vfx.lights.extend_from_slice(&self.effect_lights);
         packet.instances.changed.append(&mut self.added);
         let scope = self.gpu.device().push_error_scope(wgpu::ErrorFilter::Validation);
         self.renderer.prepare(&self.gpu, self.packets.current());
@@ -1082,6 +1086,28 @@ fn local_lights_light_the_world_through_both_list_paths() {
     }
     let differences = frames[0].pixels.iter().zip(&frames[1].pixels).filter(|(a, b)| a != b).count();
     assert!(differences < 64, "the two paths draw the same: {differences} pixels differ");
+    // Effects' lights (M6 N13) light the floor as the packet's own do, byte for byte, on both paths.
+    for (light_path, packets) in [LightPath::Clustered, LightPath::PerObject].into_iter().zip(&frames) {
+        let mut harness =
+            Harness::new(RenderSettings { msaa: Msaa::Off, light_path, ..RenderSettings::default() });
+        harness.sun.intensity = 0.0;
+        harness.effect_lights = lamps
+            .iter()
+            .map(|lamp| VfxPointLight {
+                position: lamp.position,
+                color: lamp.color,
+                intensity: lamp.intensity,
+                range: lamp.range,
+            })
+            .collect();
+        let handle = harness.environment(&material, &[]);
+        let floor = square(Vec3::ZERO, Vec3::Y, Vec3::X, 1.0);
+        let mesh = harness.mesh(&mesh(vec![floor]), &[handle]);
+        harness.camera = CameraData::look_at(Vec3::new(0.0, 3.0, 0.01), Vec3::ZERO, Vec3::Y, 0.75, 1.0, 0.05);
+        harness.add(mesh, Mat4::IDENTITY);
+        let effects = harness.render();
+        assert!(effects.pixels == packets.pixels, "{light_path:?}: effects' lights light as the packet's");
+    }
 
     // A lamp beside a sphere: its light splits at the same terminator as the key light's, a
     // colored step where wrap keeps the lit side bright to the edge, and nothing past it.

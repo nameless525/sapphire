@@ -220,6 +220,9 @@ pub struct VfxRenderStats {
     /// Bends drawn into the offsets in the last prepared frame (M5 L6, the `distortion` module), in its own pass:
     /// 0 on a tier without them, whatever the frame asked.
     pub distortions: u32,
+    /// Particles' bends drawn into the offsets in the last prepared frame (M6 N13), after the meshes', in the same
+    /// pass: 0 on a tier without bends.
+    pub sprite_bends: u32,
     /// Bytes of instance data the last prepared frame uploads.
     pub bytes: u64,
     /// The ranges of instances the last prepared frame's color draws: one but where a ribbon must draw
@@ -1484,7 +1487,8 @@ impl Vfx {
     /// prepare, so a frame whose bends were all rejected (a transform that isn't finite) draws the plain
     /// composite, the one post then builds.
     pub(crate) fn bends_draw(&self, frame: &VfxFrame) -> bool {
-        self.distortions.draw(&self.drawn(frame).distortions)
+        let drawn = self.drawn(frame);
+        self.distortions.draw(&drawn.distortions, &drawn.sprite_bends)
     }
 
     /// The view test (M6 E1): each of `frame`'s live effects whose bound (`VfxFrame::effects`) lies wholly outside
@@ -1544,6 +1548,7 @@ impl Vfx {
         );
         keep(&frame.decals, &owners.decals, seen, (&mut kept.decals, &mut to.decals));
         keep(&frame.distortions, &owners.distortions, seen, (&mut kept.distortions, &mut to.distortions));
+        keep(&frame.sprite_bends, &owners.sprite_bends, seen, (&mut kept.sprite_bends, &mut to.sprite_bends));
         keep(&frame.stateless, &owners.stateless, seen, (&mut kept.stateless, &mut to.stateless));
         // The emitters' table whole: an instance names its emitter by its place in it. And the bounds whole, so
         // the kept owners still name their effect's place in them (M6 N10).
@@ -1766,6 +1771,7 @@ impl Vfx {
         self.stats.mesh_runs = 0;
         self.stats.decals = 0;
         self.stats.distortions = 0;
+        self.stats.sprite_bends = 0;
         self.stats.rejected = 0;
         self.stats.bytes = 0;
         self.stats.color_draws = 0;
@@ -1803,7 +1809,7 @@ impl Vfx {
             meshes: !(frame.meshes.is_empty() && frame.mesh_particles.is_empty()),
             decals: !frame.decals.is_empty(),
             stamps: false,
-            distortion: !frame.distortions.is_empty() && bends,
+            distortion: !(frame.distortions.is_empty() && frame.sprite_bends.is_empty()) && bends,
             mask,
             sheets: frame_atlas(&frame.sprites, atlases).is_some(),
             banded: frame.sprites.iter().any(|sprite| sprite.light == VfxLight::Banded),
@@ -1846,8 +1852,10 @@ impl Vfx {
             self.stats.bytes += self.decals.bytes();
         }
         if parts.distortion {
-            self.distortions.prepare(&drawn.distortions, camera, &self.device, &self.queue);
+            let bends = (drawn.distortions.as_slice(), drawn.sprite_bends.as_slice());
+            self.distortions.prepare(bends, camera, &self.device, &self.queue);
             self.stats.distortions = self.distortions.count();
+            self.stats.sprite_bends = self.distortions.sprite_count();
             self.stats.rejected += self.distortions.rejected;
             self.stats.bytes += self.distortions.bytes();
         } else {

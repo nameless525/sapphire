@@ -106,8 +106,9 @@ pub use vfx::stateless::{
     StatelessSpawn,
 };
 pub use vfx::{
-    DRAWINGS_PER_SECOND, VfxAtlasId, VfxBound, VfxFrame, VfxLight, VfxOwners, VfxRibbonPoint, VfxShape,
-    VfxSheet, VfxSheetFrame, VfxSheetTiming, VfxSprite, VfxStatelessEmitter, VfxStats, drawing_time,
+    DRAWINGS_PER_SECOND, VfxAtlasId, VfxBound, VfxFrame, VfxLight, VfxOwners, VfxPointLight, VfxRibbonPoint,
+    VfxShape, VfxSheet, VfxSheetFrame, VfxSheetTiming, VfxSprite, VfxSpriteBend, VfxStatelessEmitter,
+    VfxStats, drawing_time,
 };
 pub use weather::{
     Accumulation, DRYING, Drying, Precipitation, PrecipitationKind, Rainbow, SNOW_COVERS, ShareTarget,

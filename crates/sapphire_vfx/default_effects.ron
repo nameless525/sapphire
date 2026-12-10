@@ -1305,6 +1305,68 @@
                     ),
                 ],
             ),
+            (
+                // A fireball's glow (M6 N13): a ball of flame flaring out from its point and burning down over a
+                // second, rising a little as it goes, with embers thrown off it, and a warm light at the flame's
+                // centre that throws its glow on the ground, the walls and the fighters round it and fades as the
+                // flame does. Over in about a second and a quarter, so a cue can play it. For `--vfx light`, its
+                // golden, the `effect-lights` probe's load, and N11's presets to copy.
+                name: "fireball_glow",
+                emitters: [
+                    (
+                        name: "flame",
+                        spawn: Burst(count: 12),
+                        source: Sphere(0.12),
+                        lifetime: (0.9, 1.1),
+                        motion: (speed: (0.2, 0.6), spread: 180.0, gravity: -0.8, drag: 2.5),
+                        shape: SoftDot,
+                        facing: Camera(spin: (-2.0, 2.0)),
+                        size_scale: (0.8, 1.2),
+                        size: [(0.0, 0.06), (0.3, 0.13), (1.0, 0.08)],
+                        color: [(0.0, (1.6, 1.0, 0.4)), (0.5, (1.2, 0.45, 0.12)), (1.0, (0.5, 0.12, 0.03))],
+                        alpha: [(0.0, 0.0), (0.1, 0.8), (1.0, 0.0)],
+                        point_light: Some((
+                            color: (1.0, 0.55, 0.2),
+                            intensity: 2.5,
+                            radius: 6.0,
+                            over_life: [(0.0, 0.6), (0.15, 1.0), (1.0, 0.0)],
+                        )),
+                    ),
+                    (
+                        name: "embers",
+                        spawn: Burst(count: 16),
+                        source: Sphere(0.15),
+                        lifetime: (0.5, 0.9),
+                        motion: (speed: (1.5, 3.0), spread: 180.0, gravity: 1.5, drag: 1.0),
+                        shape: Star,
+                        facing: Camera(spin: (-5.0, 5.0)),
+                        size: [(0.0, 0.03), (1.0, 0.01)],
+                        color: [(0.0, (3.0, 1.6, 0.5)), (1.0, (1.5, 0.4, 0.1))],
+                        alpha: [(0.0, 1.0), (1.0, 0.0)],
+                    ),
+                ],
+            ),
+            (
+                // Heat rising off a fire: soft rounds that bend the picture behind them rather than draw, each
+                // shimmering by the noise as it climbs and fades, as long as it plays, for `--vfx sprite-bend` (M6
+                // N13). Mobile-Low draws none.
+                name: "heat_haze",
+                emitters: [
+                    (
+                        name: "haze",
+                        spawn: Rate(per_second: 12.0, duration: 0.0),
+                        source: Disc(0.45),
+                        lifetime: (1.4, 2.0),
+                        motion: (speed: (0.5, 0.8), spread: 12.0, gravity: -0.3, drag: 0.6),
+                        size_scale: (0.8, 1.2),
+                        size: [(0.0, 0.35), (1.0, 0.6)],
+                        color: [(0.0, (0.0, 0.0, 0.0))],
+                        alpha: [(0.0, 0.0), (0.25, 1.0), (0.7, 0.8), (1.0, 0.0)],
+                        soft: 0.3,
+                        render: Bend((bend: Shimmer, strength: [(0.0, 0.012), (1.0, 0.008)])),
+                    ),
+                ],
+            ),
         ],
     ),
 )

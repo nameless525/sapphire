@@ -22,7 +22,7 @@ use crate::curve::{Curve, MAX_KEYS};
 use crate::decal::{DecalLayerDesc, MAX_DECAL_LAYERS};
 use crate::events::{MAX_EVENTS, ParticleEvent, effect_problem};
 use crate::forces::{Force, Ground, MAX_FORCES};
-use crate::mesh::{MAX_MESH_LAYERS, MeshLayerDesc, MeshShape};
+use crate::mesh::{Distortion, MAX_BEND, MAX_MESH_LAYERS, MeshLayerDesc, MeshShape};
 
 /// The shipped effects (see [`EffectLibrary::default_effects`]).
 const DEFAULT_EFFECTS: &str = include_str!("../default_effects.ron");
@@ -336,6 +336,13 @@ pub enum Render {
         #[serde(default, skip_serializing_if = "MeshAlign::is_tumble")]
         align: MeshAlign,
     },
+    /// Each particle a round quad facing the camera that bends the picture behind it rather than adding light (M6
+    /// N13): a heat haze's shimmer, a puff of pressure pushing the picture outward. How much at each point is a soft
+    /// dot's coverage, its particle's size and `alpha`, and how far and which way the bend's, its `strength` over
+    /// the particle's life (a share of the frame's height, at most [`MAX_BEND`]); a shimmer reads
+    /// the noise pattern rising through the quad as its particle ages. It shows no colour, sheet or shape, and draws
+    /// in the bends' pass, under the tier's cap on them (`VfxBudget::max_sprite_bends`), so Mobile-Low draws none.
+    Bend(Distortion),
 }
 
 /// How a mesh particle turns (M6 N7, [`Render::Mesh`]).
@@ -363,6 +370,12 @@ impl MeshAlign {
 impl Render {
     fn is_sprite(&self) -> bool {
         *self == Self::Sprite
+    }
+
+    /// Whether its particles bend the picture rather than draw (M6 N13).
+    #[must_use]
+    pub fn is_bend(&self) -> bool {
+        matches!(self, Self::Bend(_))
     }
 
     /// Whether it joins its particles into strips (M6 N6), which draw through the ribbons' path, not as quads.
@@ -402,6 +415,58 @@ pub enum BeamEnd {
     Target,
     /// A point in the effect's space, which follows it where it's placed: an arc between two fixed points.
     Local([f32; 3]),
+}
+
+/// The farthest an effect's light reaches, in meters (M6 N13, [`EffectLight::radius`]): a local light lights the
+/// clusters it reaches, so past this a light is a typo, not a glow.
+pub const MAX_EFFECT_LIGHT_RADIUS: f32 = 16.0;
+
+/// The brightest an effect's light is (M6 N13, [`EffectLight::intensity`]), as the frame's local lights count it.
+pub const MAX_EFFECT_LIGHT_INTENSITY: f32 = 64.0;
+
+/// A light an emitter casts on the world round it (M6 N13): a fireball's glow on the ground and the fighters' faces,
+/// a strike's flash on the walls. It stands at the centre of the emitter's live particles, as a frame draws them, so
+/// it follows a burst where it flies, and lives while they do: an emitter with no live particle casts none. Its
+/// brightness is `intensity` times `over_life`, read at its particles' mean share of their lives lived, so a burst's
+/// light fades as its particles do, and a steady stream's holds. It joins the frame's local lights, under the
+/// tier's cap on the lights effects cast (`VfxBudget::max_lights`, both worlds' together), which keeps the
+/// brightest and nearest. Presentation alone: nothing simulated reads it.
+#[derive(Reflect, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[reflect(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EffectLight {
+    /// Linear color.
+    pub color: [f32; 3],
+    /// As the frame's local lights take it, at most [`MAX_EFFECT_LIGHT_INTENSITY`].
+    pub intensity: f32,
+    /// Meters at which it has faded to nothing, above 0 and at most [`MAX_EFFECT_LIGHT_RADIUS`].
+    pub radius: f32,
+    /// What `intensity` is multiplied by over its particles' life: 0 is all of them just born, 1 all of them dying.
+    #[serde(default = "one")]
+    pub over_life: Curve<f32>,
+}
+
+impl EffectLight {
+    fn problem(&self) -> Result<(), Problem> {
+        let field = "point_light";
+        require(
+            self.color.iter().all(|value| value.is_finite() && *value >= 0.0),
+            field,
+            "a light's color can't be negative",
+        )?;
+        require(
+            self.intensity.is_finite() && (0.0..=MAX_EFFECT_LIGHT_INTENSITY).contains(&self.intensity),
+            field,
+            "a light's intensity must be 0 to 64",
+        )?;
+        require(
+            self.radius.is_finite() && self.radius > 0.0 && self.radius <= MAX_EFFECT_LIGHT_RADIUS,
+            field,
+            "a light's radius must be above 0 and at most 16",
+        )?;
+        curve_ok(&self.over_life, field)?;
+        require(self.over_life.never_negative(), field, "a light's `over_life` can't be negative")
+    }
 }
 
 /// Over how many meters a quad fades into the surface behind it, where nothing else says.
@@ -496,6 +561,10 @@ pub struct EmitterDesc {
     /// light but its own or banded.
     #[serde(default, skip_serializing_if = "Render::is_sprite")]
     pub render: Render,
+    /// The light it casts on the world round it while its particles live (M6 N13). Left out where it casts none,
+    /// and refused on a stateless emitter, whose particles the CPU never holds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub point_light: Option<EffectLight>,
 }
 
 fn same_size() -> Range {
@@ -591,6 +660,19 @@ impl Effect {
                 Spawn::Repeat { times, .. } => times == 0,
                 Spawn::PerMeter { .. } => true,
             })
+    }
+
+    /// The most of its particles that bend the picture at once (M6 N13): its bending emitters'
+    /// [most alive](EmitterDesc::most_alive), summed, saturating. What it holds of the cap on particles' bends
+    /// while it plays, so it never asks for more; a bend can't spawn along a move, nor be a sub-emitter, so a valid
+    /// library's count is always bounded.
+    #[must_use]
+    pub fn most_bending(&self) -> u64 {
+        self.emitters
+            .iter()
+            .filter(|emitter| emitter.render.is_bend())
+            .map(|emitter| emitter.most_alive().unwrap_or(u64::MAX))
+            .fold(0, u64::saturating_add)
     }
 }
 
@@ -770,9 +852,10 @@ impl EffectLibrary {
     /// and the weather's lightning (M6 W8b): `lightning_bolt`, which the world's effects spawn where a strike falls;
     /// and strips (M6 N6), for `--vfx ribbon-beam`: `energy_ribbon`, a swirl joined into a ribbon, and `arc_beam`, a
     /// lightning arc to the point its owner sets; a character's breath in the cold (M6 Y7): `breath` and the
-    /// fainter `breath_faint`, which the world's effects spawn at a mouth; and a swimmer's splashes (M6 W5), which
-    /// the stage spawns among the world's effects: `swim_splash_enter`, `swim_splash_dive`, `swim_splash_leave`
-    /// and `swim_splash_stroke`.
+    /// fainter `breath_faint`, which the world's effects spawn at a mouth; a swimmer's splashes (M6 W5), which the
+    /// stage spawns among the world's effects: `swim_splash_enter`, `swim_splash_dive`, `swim_splash_leave` and
+    /// `swim_splash_stroke`; and a light an emitter casts (M6 N13), for `--vfx light`: `fireball_glow`; and
+    /// particles that bend the picture, for `--vfx sprite-bend`: `heat_haze`.
     /// Their colors and curves are starting points for art direction.
     pub fn default_effects() -> Self {
         Self::from_ron(DEFAULT_EFFECTS).expect("the shipped effects are checked by this module's tests")
@@ -818,11 +901,14 @@ impl EffectLibrary {
         self.effects.iter().flat_map(|effect| &effect.emitters)
     }
 
-    /// Whether any of its effects has a mesh layer that bends the picture: what a scene declares so the renderer
-    /// builds the distortion's pipelines ahead (M5 L6), and builds none of them otherwise.
+    /// Whether any of its effects has a mesh layer or an emitter that bends the picture (M5 L6, M6 N13): what a scene
+    /// declares so the renderer builds the distortion's pipelines ahead, and builds none of them otherwise.
     #[must_use]
     pub fn has_distortion(&self) -> bool {
-        self.effects.iter().flat_map(|effect| &effect.meshes).any(|layer| layer.distortion.is_some())
+        self.effects.iter().any(|effect| {
+            effect.meshes.iter().any(|layer| layer.distortion.is_some())
+                || effect.emitters.iter().any(|emitter| emitter.render.is_bend())
+        })
     }
 
     /// Whether any of its effects has a ground decal: what a scene declares so the renderer builds the decal
@@ -872,17 +958,19 @@ impl EffectLibrary {
     }
 
     /// Names `sheet` on emitter `emitter` of effect `effect`, or none, saying whether it has one there: a sheet
-    /// changes only what its quads show, so the library stays valid. A strip (M6 N6) shows none, so it refuses one.
-    /// What a tool laying sheets over a library calls (the sandbox's `--effect-sheets on`, M6 N4b); a world playing
-    /// the library takes it again by [`VfxWorld::set_library`](crate::VfxWorld::set_library).
+    /// changes only what its quads show, so the library stays valid. A strip (M6 N6) or a bend (M6 N13) shows none,
+    /// so it refuses one. What a tool laying sheets over a library calls (the sandbox's `--effect-sheets on`, M6
+    /// N4b); a world playing the library takes it again by [`VfxWorld::set_library`](crate::VfxWorld::set_library).
     pub fn set_sheet(&mut self, effect: EffectId, emitter: usize, sheet: Option<AssetId>) -> bool {
         let Some(emitter) =
             self.effects.get_mut(usize::from(effect.0)).and_then(|effect| effect.emitters.get_mut(emitter))
         else {
             return false;
         };
-        // A strip or a mesh shows no sheet (M6 N6, N7).
-        if sheet.is_some() && (emitter.render.is_strip() || emitter.render.is_mesh()) {
+        // A strip or a mesh shows no sheet (M6 N6, N7), nor does a bend (M6 N13).
+        if sheet.is_some()
+            && (emitter.render.is_strip() || emitter.render.is_mesh() || emitter.render.is_bend())
+        {
             return false;
         }
         emitter.sheet = sheet;
@@ -892,8 +980,8 @@ impl EffectLibrary {
     /// Gives emitter `emitter` of effect `effect` `light` and `step` (M6 N5), saying whether it took them: as
     /// [`Self::set_sheet`], they change only how its quads look, so the library stays valid. A stateless emitter
     /// takes neither banded light nor a step (its draw has neither), so it refuses them, as a document would; a strip
-    /// (M6 N6) takes a step and no light but its own. What a tool laying the look's terms over a library calls (the
-    /// sandbox's `--effect-terms on`, the stage's `banded-dust`).
+    /// (M6 N6) takes a step and no light but its own, and so does a bend (M6 N13). What a tool laying the look's
+    /// terms over a library calls (the sandbox's `--effect-terms on`, the stage's `banded-dust`).
     pub fn set_look(
         &mut self,
         effect: EffectId,
@@ -909,8 +997,9 @@ impl EffectLibrary {
         if emitter.is_stateless() && (light == Light::Banded || step.is_some()) {
             return false;
         }
-        // A strip is light (M6 N6): it takes a step, never another light. A mesh (M6 N7) is light or banded.
-        if emitter.render.is_strip() && light != Light::Emissive {
+        // A strip is light (M6 N6): it takes a step, never another light; a bend (M6 N13) takes none but that. A
+        // mesh (M6 N7) is light or banded.
+        if (emitter.render.is_strip() || emitter.render.is_bend()) && light != Light::Emissive {
             return false;
         }
         if emitter.render.is_mesh() && light == Light::Lit {
@@ -927,6 +1016,13 @@ impl EffectLibrary {
     #[must_use]
     pub fn has_banded(&self) -> bool {
         self.emitters().any(|emitter| emitter.light == Light::Banded && !emitter.render.is_mesh())
+    }
+
+    /// Whether any of its emitters casts a light (M6 N13): a world whose library has none passes over none of its
+    /// particles for them.
+    #[must_use]
+    pub fn has_lights(&self) -> bool {
+        self.effects.iter().flat_map(|effect| &effect.emitters).any(|emitter| emitter.point_light.is_some())
     }
 }
 
@@ -1168,6 +1264,27 @@ impl EmitterDesc {
         if let Render::Mesh { spin, .. } = self.render {
             self.mesh_problem(spin)?;
         }
+        if let Render::Bend(distortion) = &self.render {
+            curve_ok(&distortion.strength, "render")?;
+            require(
+                distortion.strength.0.iter().all(|&(_, strength)| (0.0..=MAX_BEND).contains(&strength)),
+                "render",
+                "a bend's `strength` must be 0 to 0.1 of the frame's height",
+            )?;
+            require(!self.is_stateless(), "sim", "a stateless emitter draws quads, never bends")?;
+            require(self.light == Light::Emissive, "light", "a bend is no light: it takes none")?;
+            require(self.sheet.is_none(), "sheet", "a bend shows no painted sheet")?;
+            // The cap on bends holds an effect's places by its most alive, which a move can't bound.
+            require(
+                !matches!(self.spawn, Spawn::PerMeter { .. }),
+                "spawn",
+                "a bend's particles can't be counted along a move",
+            )?;
+        }
+        if let Some(light) = &self.point_light {
+            light.problem()?;
+            require(!self.is_stateless(), "point_light", "a stateless emitter's particles cast no light")?;
+        }
         Ok(())
     }
 
@@ -1206,7 +1323,7 @@ impl EmitterDesc {
     /// at once than [`MAX_STRIP_POINTS`].
     fn strip_problem(&self) -> Result<(), Problem> {
         match &self.render {
-            Render::Sprite | Render::Mesh { .. } => {}
+            Render::Sprite | Render::Mesh { .. } | Render::Bend(_) => {}
             Render::Ribbon { width, uv } => {
                 curve_ok(width, "render")?;
                 require(width.never_negative(), "render", "a ribbon's `width` can't be negative")?;
@@ -1308,7 +1425,7 @@ impl EmitterDesc {
     pub fn strip_points(&self) -> Option<u64> {
         let alive = self.most_alive()?;
         let each = match self.render {
-            Render::Sprite | Render::Mesh { .. } => 0,
+            Render::Sprite | Render::Mesh { .. } | Render::Bend(_) => 0,
             Render::Ribbon { .. } => 1,
             Render::Beam { segments, .. } => u64::from(segments) + 1,
         };
@@ -1420,6 +1537,7 @@ mod tests {
             sheet: None,
             events: Vec::new(),
             render: Render::Sprite,
+            point_light: None,
         }
     }
 
@@ -1557,9 +1675,28 @@ mod tests {
                 "swim_splash_enter",
                 "swim_splash_dive",
                 "swim_splash_leave",
-                "swim_splash_stroke"
+                "swim_splash_stroke",
+                "fireball_glow",
+                "heat_haze"
             ]
         );
+        let haze = library.find("heat_haze").and_then(|id| library.effect(id)).expect("its bend");
+        assert!(haze.emitters.iter().all(|emitter| emitter.render.is_bend()));
+        // Admission holds an effect's places whole, so one past a tier's cap never bends there: every shipped
+        // bending effect fits Mobile-High's, the smallest cap that draws any.
+        let cap = u64::from(crate::VfxBudget::MOBILE_HIGH.max_sprite_bends);
+        for effect in
+            library.effects().iter().filter(|effect| effect.emitters.iter().any(|e| e.render.is_bend()))
+        {
+            assert!(
+                effect.most_bending() <= cap,
+                "{} holds {} places of {cap}",
+                effect.name,
+                effect.most_bending()
+            );
+        }
+        let glow = library.find("fireball_glow").and_then(|id| library.effect(id)).expect("its light");
+        assert!(glow.emitters.iter().any(|emitter| emitter.point_light.is_some()) && library.has_lights());
         let trail = library.find("sword_trail").and_then(|id| library.effect(id)).expect("its trail");
         assert!(trail.trail.is_some());
         assert!(library.find("nothing").is_none());

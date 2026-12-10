@@ -19,7 +19,14 @@ fn stepping_spawning_and_resolving_allocate_nothing_once_warmed() {
     let spark = library.find("hit_spark").expect("an effect");
     let sword = library.find("sword_trail").expect("an effect");
     let dust = library.find("dust_puff").expect("an effect");
+    // Its light (M6 N13): the frame's lights are written, capped and sorted with nothing from the heap.
+    let fireball = library.find("fireball_glow").expect("an effect");
+    // Its bends (M6 N13): three endless hazes, two admitted and one waiting, so every frame admits them again.
+    let haze = library.find("heat_haze").expect("an effect");
     let mut world = VfxWorld::new(library, VfxBudget::DESKTOP_LOW, 7);
+    for x in [-2.0, 0.0, 2.0] {
+        world.spawn(haze, OwnerId::WORLD, Placement::at(Vec3::new(x, 0.0, -3.0))).expect("room for it");
+    }
     let mut frame = VfxFrame::default();
     let (attacker, victim) = (OwnerId(1), OwnerId(2));
     let mut blade = None;
@@ -42,6 +49,7 @@ fn stepping_spawning_and_resolving_allocate_nothing_once_warmed() {
                 for _ in 0..8 {
                     world.spawn(spark, victim, Placement::at(Vec3::Y));
                 }
+                world.spawn(fireball, victim, Placement::at(Vec3::Y));
             }
             if let Some(blade) = blade
                 && !frozen

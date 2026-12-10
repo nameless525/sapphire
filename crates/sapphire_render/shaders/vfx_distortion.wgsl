@@ -1,6 +1,7 @@
 // The frame's bends (M5 L6; `sapphire_render::vfx::distortion`, whose docs have the design): effect meshes that
 // move the picture behind them, drawn into a buffer of screen offsets at a share of post's size, which post's
-// fused pass reads the frame through. It stands alone: none of frame.wgsl's groups are bound.
+// fused pass reads the frame through. It stands alone: none of frame.wgsl's groups are bound. Particles bend too
+// (M6 N13): `vs_vfx_sprite_bend` and `fs_vfx_sprite_bend`, a second pipeline, after the meshes.
 //
 // An offset is in frame heights, x to the right and y down, and says where a pixel reads the frame from:
 // meshes add theirs. A pixel no mesh covers holds 0, the target's clear value.
@@ -53,7 +54,28 @@ struct VfxDistortionUniforms {
     target_size: vec4<f32>,
     // x: the frame's width over its height; y: the camera's near plane.
     frame: vec4<f32>,
+    // The main view's right and up in the world (M6 N13): what turns a particle's bend to face the camera.
+    view_right: vec4<f32>,
+    view_up: vec4<f32>,
 }
+
+// Mirrors `vfx::distortion::GpuVfxSpriteBend` (M6 N13).
+struct VfxSpriteBend {
+    position: vec3<f32>,
+    half_width: f32,
+    scroll: vec2<f32>,
+    rotation: f32,
+    alpha: f32,
+    soft: f32,
+    strength: f32,
+    flags: u32,
+    padding: u32,
+}
+
+// `GpuVfxSpriteBend::flags`.
+const VFX_SPRITE_BEND_SHIMMER: u32 = 1u;
+// `VfxPattern::Noise`'s layer of the patterns.
+const VFX_SPRITE_BEND_NOISE: u32 = 2u;
 
 // Group 0: the frame's bends and their constants.
 @group(0) @binding(0) var<uniform> vfx_distortion: VfxDistortionUniforms;
@@ -62,6 +84,8 @@ struct VfxDistortionUniforms {
 @group(0) @binding(2) var vfx_distortion_sampler: sampler;
 // Nearest, for the depth's gather.
 @group(0) @binding(3) var vfx_distortion_point: sampler;
+// The particles' bends (M6 N13).
+@group(0) @binding(4) var<storage, read> vfx_sprite_bends: array<VfxSpriteBend>;
 // Group 1: the effect meshes' generated patterns (`VfxPattern`), a layer each, and the scene prepass's depth
 // over temporal AA's frame, else a 1×1 stand-in nothing reads.
 @group(1) @binding(0) var vfx_distortion_patterns: texture_2d_array<f32>;
@@ -159,4 +183,77 @@ fn fs_vfx_distortion(in: VfxDistortionVaryings) -> @location(0) vec4<f32> {
     let shimmer = (vec2<f32>(now, apart) - 0.5) * 2.0;
     let shimmers = (in.layers.z & VFX_DISTORTION_SHIMMER) != 0u;
     return vec4<f32>(select(outward, shimmer, shimmers) * amount, 0.0, 0.0);
+}
+
+struct VfxSpriteBendVaryings {
+    @builtin(position) clip_position: vec4<f32>,
+    // xy: the quad's corner, -1 to 1; zw: where its shimmer reads the noise.
+    @location(0) local: vec4<f32>,
+    // xy: its middle on the offsets, in texture coordinates; z: 1 where it's in front of the camera; w: its soft
+    // distance.
+    @location(1) @interpolate(flat) middle: vec4<f32>,
+    // x: its strength × alpha; y: 1 for a shimmer.
+    @location(2) @interpolate(flat) amount: vec2<f32>,
+    // The fragment's view depth, in metres: clip space's w.
+    @location(3) depth: f32,
+}
+
+// A particle's quad (M6 N13): two triangles, its corners made from the vertex's index, facing the camera and turned
+// by its rotation, as a sprite's.
+@vertex
+fn vs_vfx_sprite_bend(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> VfxSpriteBendVaryings {
+    let bend = vfx_sprite_bends[instance];
+    var corners = array<vec2<f32>, 6>(
+        vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(-1.0, 1.0),
+        vec2<f32>(-1.0, 1.0), vec2<f32>(1.0, -1.0), vec2<f32>(1.0, 1.0),
+    );
+    let corner = corners[vertex % 6u];
+    let c = cos(bend.rotation);
+    let s = sin(bend.rotation);
+    let turned = vec2<f32>(corner.x * c - corner.y * s, corner.x * s + corner.y * c) * bend.half_width;
+    let world = bend.position + vfx_distortion.view_right.xyz * turned.x + vfx_distortion.view_up.xyz * turned.y;
+    var out: VfxSpriteBendVaryings;
+    out.clip_position = vfx_distortion.clip_from_world * vec4<f32>(world, 1.0);
+    out.depth = out.clip_position.w;
+    out.local = vec4<f32>(corner, (corner * 0.5 + 0.5) + bend.scroll);
+    let middle = vfx_distortion.clip_from_world * vec4<f32>(bend.position, 1.0);
+    let ahead = middle.w > 1e-4;
+    let ndc = middle.xy / select(1.0, middle.w, ahead);
+    out.middle = vec4<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5, select(0.0, 1.0, ahead), bend.soft);
+    let shimmers = (bend.flags & VFX_SPRITE_BEND_SHIMMER) != 0u;
+    out.amount = vec2<f32>(bend.strength * bend.alpha, select(0.0, 1.0, shimmers));
+    return out;
+}
+
+// How much of a particle's bend shows past the scene's surfaces over temporal AA's frame: the meshes' fade.
+fn vfx_sprite_bend_scene_fade(in: VfxSpriteBendVaryings) -> f32 {
+    var fade = 1.0;
+    if VFX_DISTORTION_DEPTH {
+        let uv = in.clip_position.xy * vfx_distortion.target_size.zw;
+        let depths = textureGather(vfx_distortion_depth, vfx_distortion_point, uv);
+        let near = vfx_distortion.frame.y;
+        let own = near / in.clip_position.z;
+        let scene = near / max(depths, vec4<f32>(1e-9));
+        fade = dot(saturate((scene - vec4<f32>(own)) / max(in.middle.w, 1e-4)), vec4<f32>(0.25));
+    }
+    return fade;
+}
+
+// The offset a particle's fragment adds, in frame heights (M6 N13): a soft dot's coverage, pushing outward from its
+// middle or shimmering by the noise about its mean. Every sample read before anything is decided.
+@fragment
+fn fs_vfx_sprite_bend(in: VfxSpriteBendVaryings) -> @location(0) vec4<f32> {
+    let now = textureSample(vfx_distortion_patterns, vfx_distortion_sampler, in.local.zw, VFX_SPRITE_BEND_NOISE).r;
+    let apart = textureSample(vfx_distortion_patterns, vfx_distortion_sampler, in.local.zw + VFX_DISTORTION_APART, VFX_SPRITE_BEND_NOISE).r;
+    let r2 = dot(in.local.xy, in.local.xy);
+    let falloff = max(1.0 - r2, 0.0);
+    let coverage = falloff * falloff;
+    let near = smoothstep(VFX_DISTORTION_NEAR_NONE, VFX_DISTORTION_NEAR_WHOLE, in.depth);
+    let amount = in.amount.x * coverage * vfx_sprite_bend_scene_fade(in) * near;
+    let uv = in.clip_position.xy * vfx_distortion.target_size.zw;
+    let away = (uv - in.middle.xy) * vec2<f32>(vfx_distortion.frame.x, 1.0);
+    let reach = length(away);
+    let outward = select(vec2<f32>(0.0), -away / max(reach, 1e-6) * in.middle.z, reach > 1e-6);
+    let shimmer = (vec2<f32>(now, apart) - 0.5) * 2.0;
+    return vec4<f32>(select(outward, shimmer, in.amount.y > 0.5) * amount, 0.0, 0.0);
 }

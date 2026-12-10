@@ -4,11 +4,11 @@ pub(crate) mod strip;
 
 use std::f32::consts::TAU;
 
-use glam::{Quat, Vec3};
+use glam::{Quat, Vec2, Vec3};
 use sapphire_look::vfx::stateless::particles_hash;
 use sapphire_look::{
-    StatelessEmitter, StatelessInstance, VfxBound, VfxFrame, VfxMeshParticle, VfxRibbonPoint, VfxSheet,
-    VfxSprite, VfxStatelessEmitter, VfxStats, drawing_time,
+    StatelessEmitter, StatelessInstance, VfxBend, VfxBound, VfxFrame, VfxMeshParticle, VfxPointLight,
+    VfxRibbonPoint, VfxSheet, VfxSprite, VfxSpriteBend, VfxStatelessEmitter, VfxStats, drawing_time,
 };
 use sapphire_serialize::AssetId;
 
@@ -23,7 +23,7 @@ use crate::events::{
     most_alive, root_key,
 };
 use crate::forces::{Force, Here, Meeting, Resolved, noise_offset};
-use crate::mesh::MeshLayerDesc;
+use crate::mesh::{Bend, Distortion, MAX_BEND, MeshLayerDesc};
 use crate::rng::{Rng, mix};
 use crate::trail::{Segment, TrailSample};
 use crate::wind::WindSample;
@@ -48,6 +48,10 @@ const THINNED_STRIDE: u32 = 2;
 /// What sets a mesh particle's own stream apart from its key's events' (M6 N7), and its turn's numbers from both.
 const MESH_STREAM: u64 = 0x6D65_7368_6573;
 const MESH_TURN: u64 = 0x7475_6D62_6C65;
+
+/// How fast a bending particle's shimmer rises through its quad, in repeats of the noise a second of its life (M6
+/// N13): a heat haze's slow climb.
+const SHIMMER_RISE: f32 = 0.6;
 
 /// Whose clock an effect runs on: a plain key, an actor's stable ID in a game. Gameplay never reads
 /// back through it (R3: effects read cues, never affect them).
@@ -191,6 +195,12 @@ struct Slot {
     /// Its last bound with anything in it, as corners about its placement: what its distance is measured from, so
     /// one that draws nothing for a while (a stopped one between particles) is measured where it last reached.
     reach: [Vec3; 2],
+    /// Whether the cap on particles' bends holds its places (M6 N13, [`VfxWorld::admit_bends`]): its bending
+    /// particles all draw while it does, and none while it doesn't.
+    bends_admitted: bool,
+    /// Its emitters whose lights the last frame kept (M6 N13), a bit each: they rank [`KEPT_LIGHT_MARGIN`] higher,
+    /// so two near-tied lights at the cap don't swap with each small move of the eye.
+    lights_kept: u8,
 }
 
 impl Slot {
@@ -223,6 +233,8 @@ impl Slot {
             mesh_admission: MeshAdmission::Waiting,
             unseen: VfxBound::EMPTY,
             reach: [Vec3::ZERO; 2],
+            bends_admitted: false,
+            lights_kept: 0,
         }
     }
 }
@@ -342,6 +354,7 @@ pub struct VfxWorld {
     /// The frame being written's mesh particles (M6 N7), each with its effect's place and its own in the pool, put in
     /// the order their effects started before the frame takes them. Its capacity is the budget's cap's.
     mesh_writes: Vec<(u16, u32, VfxMeshParticle)>,
+    dropped_sprite_bends: u64,
     /// The stateless instances the last frame written held (M6 N10), which [`Self::stats`] reports.
     last_stateless: u32,
     /// Where the eye is, which its levels by distance measure from (M6 N10, [`Self::set_eye`]): none plays every
@@ -365,7 +378,48 @@ pub struct VfxWorld {
     /// The strips' particles in the frame being written, sorted into their strips (M6 N6): as many as the particles'
     /// pool holds, so a frame allocates nothing.
     strip_order: Vec<StripEntry>,
+    /// Each effect's emitters that cast a light (M6 N13), a bit an emitter by its place, by the effect's place; and
+    /// whether any does, so a library without them passes over none of its particles for them.
+    lit: Vec<u8>,
+    has_lights: bool,
+    /// Each effect's places under the cap on particles' bends (M6 N13): its bending emitters' most particles alive at
+    /// once, summed, which it holds whole while it plays ([`Self::admit_bends`]); and whether any effect has one.
+    bend_places: Vec<u32>,
+    has_bends: bool,
+    /// The frame being written's lights (M6 N13): each slot's emitters' particles summed, [`MAX_EMITTERS`] a slot,
+    /// and the lights they cast before the cap, at most one an emitter a slot. Sized with the slots, so a frame
+    /// allocates nothing.
+    light_sums: Vec<LightSum>,
+    light_candidates: Vec<LightCandidate>,
+    /// The last frame written's lights and those its cap refused (M6 N13), which [`Self::stats`] reports.
+    last_lights: u32,
+    last_refused_lights: u32,
 }
+
+/// An emitter's live particles summed as a frame sees them (M6 N13): where its light stands and how far through
+/// their lives they are.
+#[derive(Clone, Copy, Debug, Default)]
+struct LightSum {
+    position: Vec3,
+    life: f32,
+    count: u32,
+}
+
+/// A light an emitter would cast this frame (M6 N13), before the cap: how much it would show at the eye, and its
+/// place among the frame's candidates, which ties keep.
+#[derive(Clone, Copy, Debug)]
+struct LightCandidate {
+    light: VfxPointLight,
+    weight: f32,
+    order: u32,
+    /// Its slot and emitter's place, whose bit in [`Slot::lights_kept`] it sets if kept.
+    slot: u16,
+    place: u8,
+}
+
+/// How much higher a light the last frame kept ranks against the others for the cap's places (M6 N13): a newcomer
+/// takes its place only by being this much brighter at the eye, so near-ties hold still.
+const KEPT_LIGHT_MARGIN: f32 = 1.25;
 
 /// A particle of a strip (M6 N6), by what sorts it into its strip and its place there: its effect's bound's place in
 /// the frame (so the strips go in the order their effects started), its emitter's place and how many of its effect's
@@ -389,8 +443,19 @@ impl VfxWorld {
         let (stateless, stateless_of) = stateless_of(&library);
         let strips = strips_of(&library);
         let meshes = meshes_of(&library);
+        let lit = lit_of(&library);
+        let bend_places = bend_places_of(&library);
+        let emitters = usize::from(effects) * MAX_EMITTERS;
         Self {
             has_strips: strips.iter().any(|&bits| bits != 0),
+            has_lights: lit.iter().any(|&bits| bits != 0),
+            lit,
+            has_bends: bend_places.iter().any(|&places| places != 0),
+            bend_places,
+            light_sums: vec![LightSum::default(); emitters],
+            light_candidates: Vec::with_capacity(emitters),
+            last_lights: 0,
+            last_refused_lights: 0,
             strips,
             has_meshes: meshes.iter().any(|&bits| bits != 0),
             meshes,
@@ -430,6 +495,7 @@ impl VfxWorld {
             dropped_stateless: 0,
             dropped_mesh_particles: 0,
             mesh_writes: Vec::with_capacity(budget.max_mesh_particles as usize),
+            dropped_sprite_bends: 0,
             last_stateless: 0,
             eye: None,
             party: [OwnerId::WORLD; MAX_PARTY],
@@ -519,6 +585,10 @@ impl VfxWorld {
         self.meshes = meshes_of(&library);
         self.has_meshes = self.meshes.iter().any(|&bits| bits != 0);
         self.mesh_bounds = mesh_bounds_of(&library);
+        self.lit = lit_of(&library);
+        self.has_lights = self.lit.iter().any(|&bits| bits != 0);
+        self.bend_places = bend_places_of(&library);
+        self.has_bends = self.bend_places.iter().any(|&places| places != 0);
         (self.stateless, self.stateless_of) = stateless_of(&library);
         self.stateless_written = vec![(0, 0); self.stateless.len()];
         self.library = library;
@@ -542,6 +612,8 @@ impl VfxWorld {
         self.by_age.clear();
         self.effects = 0;
         self.last_stateless = 0;
+        self.last_lights = 0;
+        self.last_refused_lights = 0;
     }
 
     /// Starts the seeded sequence over, as a fresh world with this library and budget would.
@@ -565,6 +637,7 @@ impl VfxWorld {
         self.dropped_distortions = 0;
         self.dropped_stateless = 0;
         self.dropped_mesh_particles = 0;
+        self.dropped_sprite_bends = 0;
         self.last_stateless = 0;
         self.queue.fired = 0;
         self.queue.dropped = 0;
@@ -1143,11 +1216,12 @@ impl VfxWorld {
         frame.stats = self.write_after(frame, alpha);
     }
 
-    /// As [`Self::write_frame`], after what another world has written to `frame` this frame, which it keeps (M6 N9:
-    /// the world's own effects after combat's): its bounds go after the frame's [`VfxFrame::effects`] and its things
-    /// after the frame's, each owned by its own bound's place, so the renderer culls both worlds' effects as it would
-    /// each alone (M6 E1). A list the first writer left without owners stays without them, drawn whole, as it was.
-    /// Its caps are its own budget's, whatever the frame held. Leaves [`VfxFrame::stats`] the first writer's, and
+    /// As [`Self::write_frame`], after what another world has written to `frame` this frame, which it keeps (M6 N9: the
+    /// world's own effects after combat's): its bounds go after the frame's [`VfxFrame::effects`] and its things after
+    /// the frame's, each owned by its own bound's place, so the renderer culls both worlds' effects as it would each
+    /// alone (M6 E1). A list the first writer left without owners stays without them, drawn whole, as it was. Its caps
+    /// are its own budget's, whatever the frame held, but for those both worlds share (M6 N13: lights and bends), where
+    /// it takes what the first writer left of its own budget's. Leaves [`VfxFrame::stats`] the first writer's, and
     /// returns its own: what it holds, and what it appended this frame. Allocates nothing once `frame` has held as
     /// much.
     pub fn append_frame(&mut self, frame: &mut VfxFrame, alpha: f32) -> VfxStats {
@@ -1155,12 +1229,54 @@ impl VfxWorld {
         // Nothing playing leaves the frame as it was, without passing over the first writer's bounds again.
         if self.by_age.is_empty() && self.particles.is_empty() {
             self.last_stateless = 0;
+            (self.last_lights, self.last_refused_lights) = (0, 0);
             let frame_events = self.frame_events();
             return VfxStats { frame_events, ..self.stats() };
         }
         // The budgets keep two worlds' effects far under `u16::MAX`, as `write_after` says.
         frame.appended_from = Some(frame.effects.len() as u16);
         self.write_after(frame, alpha)
+    }
+
+    /// Which live effects' bending particles draw this frame (M6 N13), under [`VfxBudget::max_sprite_bends`] on both
+    /// worlds together. Each effect holds its places whole, its bending emitters' most particles alive at once
+    /// ([`Effect::most_bending`]), not its live count, so an older effect's particles growing never push a younger
+    /// one out. First the effects admitted last frame keep their places, in the order they started; then those
+    /// waiting take what's left, in the same order, each that fits whole. So an admitted effect stays admitted until
+    /// it ends, and a refused one bends nothing until there's room for it whole, then joins. A stopped effect (M6
+    /// N10) draws nothing and gives its places up, asking again when it comes back. Combat writes first, and the
+    /// world takes what combat's places leave (`frame.stats`, [`VfxStats::reserved_sprite_bends`]): so only an
+    /// effect combat starts can push one of the world's out, whole, until there's room again. Returns the places
+    /// held. No allocation.
+    fn admit_bends(&mut self, frame: &VfxFrame) -> u32 {
+        let max_bends = self.budget.max_sprite_bends;
+        if !self.has_bends || max_bends == 0 {
+            return 0;
+        }
+        let before = frame.stats.reserved_sprite_bends.max(frame.sprite_bends.len() as u32);
+        let room = max_bends.saturating_sub(before);
+        let mut left = room;
+        let Self { slots, bend_places, by_age, .. } = self;
+        let places_of = |slot: &Slot| bend_places.get(usize::from(slot.effect)).copied().unwrap_or(0);
+        for &index in by_age.iter() {
+            let slot = &mut slots[usize::from(index)];
+            if slot.bends_admitted {
+                let places = places_of(slot);
+                slot.bends_admitted = slot.level != VfxLevel::Stopped && places <= left;
+                if slot.bends_admitted {
+                    left -= places;
+                }
+            }
+        }
+        for &index in by_age.iter() {
+            let slot = &mut slots[usize::from(index)];
+            let places = places_of(slot);
+            if !slot.bends_admitted && places != 0 && slot.level != VfxLevel::Stopped && places <= left {
+                slot.bends_admitted = true;
+                left -= places;
+            }
+        }
+        room - left
     }
 
     /// The events fired since the last frame written, which it then counts from.
@@ -1217,6 +1333,9 @@ impl VfxWorld {
         frame.sprites.reserve(self.particles.len());
         let mut stepped = 0;
         frame.owners.sprites.reserve(self.particles.len());
+        let reserved_bends = self.admit_bends(frame);
+        let max_bends = self.budget.max_sprite_bends as usize;
+        let (mut bends, mut dropped_bends) = (0_u32, 0_u64);
         self.make_mesh_room();
         let Self { particles, slots, library, emitter_sheets, strips, mesh_writes, .. } = self;
         for (index, particle) in particles.iter().enumerate() {
@@ -1237,6 +1356,25 @@ impl VfxWorld {
                 } else if slot.mesh_room > 0 {
                     slot.mesh_room -= 1;
                     mesh_writes.push((slot.drawn, index as u32, mesh));
+                }
+                continue;
+            }
+            // A bending particle draws into the bends' pass (M6 N13), under its own cap: none on a tier without.
+            if let Render::Bend(distortion) = &emitter.render {
+                if max_bends == 0 {
+                    continue;
+                }
+                let bend =
+                    sprite_bend(particle, emitter, distortion, (slot.age, unplayed * slot.step), floor);
+                if slot.level == VfxLevel::Stopped {
+                    slot.unseen.hold(bend.position, bend.half_width * std::f32::consts::SQRT_2);
+                // Its places bound what it keeps alive, so the cap's own check never cuts an admitted effect.
+                } else if slot.bends_admitted && frame.sprite_bends.len() < max_bends {
+                    frame.sprite_bends.push(bend);
+                    frame.owners.sprite_bends.push(slot.drawn);
+                    bends += 1;
+                } else {
+                    dropped_bends += 1;
                 }
                 continue;
             }
@@ -1282,12 +1420,14 @@ impl VfxWorld {
             frame.owners.ribbon_points.extend(std::iter::repeat_n(slot.drawn, wrote));
             ribbons += u32::from(drawn);
         }
+        self.dropped_sprite_bends = self.dropped_sprite_bends.saturating_add(dropped_bends);
         let (strips, strip_points) = self.write_strips(frame, unplayed, first.ribbon_points);
         self.write_meshes(frame, unplayed);
         self.write_decals(frame, unplayed);
         self.write_distortions(frame, unplayed);
         let stateless = self.write_stateless(frame, unplayed);
         self.last_stateless = stateless;
+        (self.last_lights, self.last_refused_lights) = self.write_lights(frame, unplayed);
         frame.bound_effects();
         self.measure_reach(frame);
         let wrote = Written::of(frame).since(first);
@@ -1302,6 +1442,8 @@ impl VfxWorld {
             distortions: wrote.distortions as u32,
             stepped_sprites: stepped,
             stateless,
+            sprite_bends: bends,
+            reserved_sprite_bends: reserved_bends,
             frame_events: self.frame_events(),
             ..self.stats()
         }
@@ -1503,6 +1645,86 @@ impl VfxWorld {
         written
     }
 
+    /// The lights the live effects' emitters cast (M6 N13, [`EffectLight`](crate::EffectLight)): each lit emitter
+    /// with a live particle casts one at its particles' centre as this frame sees them, `intensity` times its curve
+    /// at their mean share of life lived. The frame's lights take at most [`VfxBudget::max_lights`] together, so a
+    /// second world's take what the first's left (combat's, written first); past it the ones showing least at the
+    /// eye (intensity over the square of their distance, at least a meter; by intensity alone with no eye) are
+    /// refused, of equal weight those of the effects that started last. One of none, or a stopped effect's (M6 N10),
+    /// is no candidate. Returns the lights written and refused; allocates nothing.
+    fn write_lights(&mut self, frame: &mut VfxFrame, unplayed: f32) -> (u32, u32) {
+        let has = |index: &u16| {
+            self.lit.get(usize::from(self.slots[usize::from(*index)].effect)).is_some_and(|&bits| bits != 0)
+        };
+        if !self.has_lights || !self.by_age.iter().any(has) {
+            return (0, 0);
+        }
+        let Self {
+            particles, slots, library, lit, light_sums, light_candidates, by_age, budget, eye, ..
+        } = self;
+        light_sums.fill(LightSum::default());
+        for particle in particles.iter() {
+            let slot = &slots[usize::from(particle.slot)];
+            if !marked(lit, slot.effect, particle.emitter) || slot.level == VfxLevel::Stopped {
+                continue;
+            }
+            let Some(emitter) = library
+                .effect(EffectId(slot.effect))
+                .and_then(|effect| effect.emitters.get(usize::from(particle.emitter)))
+            else {
+                continue;
+            };
+            let floor = emitter.collide.map(|_| slot.ground);
+            let seen = seen(particle, emitter, (slot.age, unplayed * slot.step), floor);
+            let sum =
+                &mut light_sums[usize::from(particle.slot) * MAX_EMITTERS + usize::from(particle.emitter)];
+            sum.position += seen.position;
+            sum.life += seen.age / particle.lifetime;
+            sum.count += 1;
+        }
+        light_candidates.clear();
+        for &index in by_age.iter() {
+            let slot = &slots[usize::from(index)];
+            let Some(effect) = library.effect(EffectId(slot.effect)) else { continue };
+            for (place, emitter) in effect.emitters.iter().enumerate() {
+                let Some(light) = &emitter.point_light else { continue };
+                let sum = light_sums[usize::from(index) * MAX_EMITTERS + place];
+                if sum.count == 0 {
+                    continue;
+                }
+                let count = sum.count as f32;
+                let intensity = light.intensity * light.over_life.sample((sum.life / count).clamp(0.0, 1.0));
+                let position = sum.position / count;
+                if !(intensity > 0.0 && position.is_finite()) {
+                    continue;
+                }
+                let weight = eye.map_or(intensity, |eye| intensity / position.distance_squared(eye).max(1.0));
+                let kept = slot.lights_kept >> place & 1 == 1;
+                let weight = if kept { weight * KEPT_LIGHT_MARGIN } else { weight };
+                let light = VfxPointLight {
+                    position,
+                    color: Vec3::from(light.color),
+                    intensity,
+                    range: light.radius,
+                };
+                let order = light_candidates.len() as u32;
+                let (slot, place) = (index, place as u8);
+                light_candidates.push(LightCandidate { light, weight, order, slot, place });
+            }
+        }
+        light_candidates.sort_unstable_by(|a, b| b.weight.total_cmp(&a.weight).then(a.order.cmp(&b.order)));
+        let room = (budget.max_lights as usize).saturating_sub(frame.lights.len());
+        let kept = light_candidates.len().min(room);
+        for &index in by_age.iter() {
+            slots[usize::from(index)].lights_kept = 0;
+        }
+        for candidate in &light_candidates[..kept] {
+            frame.lights.push(candidate.light);
+            slots[usize::from(candidate.slot)].lights_kept |= 1 << candidate.place;
+        }
+        (kept as u32, (light_candidates.len() - kept) as u32)
+    }
+
     /// The live effects' mesh layers, by the budget: past [`VfxBudget::max_meshes`] the highest priority
     /// draw, and of equal priority those of the effects that started first, so what's kept doesn't flicker; the
     /// rest are counted in `dropped_meshes`, once a frame each. Two passes, no allocation.
@@ -1584,6 +1806,9 @@ impl VfxWorld {
             stateless: self.last_stateless,
             thinned_effects: self.with_level(VfxLevel::Thinned),
             stopped_effects: self.with_level(VfxLevel::Stopped),
+            lights: self.last_lights,
+            refused_lights: self.last_refused_lights,
+            dropped_sprite_bends: self.dropped_sprite_bends,
             ..VfxStats::default()
         }
     }
@@ -1933,6 +2158,25 @@ fn strips_of(library: &EffectLibrary) -> Vec<u8> {
     library.effects().iter().map(bits).collect()
 }
 
+/// Each effect's emitters that cast a light (M6 N13), a bit an emitter by its place, as [`strips_of`] maps its strips.
+fn lit_of(library: &EffectLibrary) -> Vec<u8> {
+    let bits = |effect: &Effect| {
+        effect
+            .emitters
+            .iter()
+            .take(MAX_EMITTERS)
+            .enumerate()
+            .fold(0_u8, |bits, (place, emitter)| bits | u8::from(emitter.point_light.is_some()) << place)
+    };
+    library.effects().iter().map(bits).collect()
+}
+
+/// Each effect's places under the cap on particles' bends (M6 N13, [`Effect::most_bending`]), by its place in
+/// `library`: past `u32::MAX`, more than any cap holds.
+fn bend_places_of(library: &EffectLibrary) -> Vec<u32> {
+    library.effects().iter().map(|effect| effect.most_bending().min(u64::from(u32::MAX)) as u32).collect()
+}
+
 /// The most each of `library`'s effects' mesh emitters keep alive together (M6 N7, `events::most_alive`),
 /// saturating: what admitting it holds of the cap. A document's checks keep it within Mobile-Low's cap.
 fn mesh_bounds_of(library: &EffectLibrary) -> Vec<u32> {
@@ -1959,8 +2203,8 @@ fn meshes_of(library: &EffectLibrary) -> Vec<u8> {
     library.effects().iter().map(bits).collect()
 }
 
-/// Whether the emitter at `emitter` of the effect at `effect` is marked in `table`, [`strips_of`]'s or
-/// [`meshes_of`]'s.
+/// Whether the emitter at `emitter` of the effect at `effect` is marked in `table`: [`strips_of`]'s,
+/// [`meshes_of`]'s or [`lit_of`]'s.
 fn marked(table: &[u8], effect: u16, emitter: u8) -> bool {
     table.get(usize::from(effect)).is_some_and(|bits| bits >> emitter & 1 == 1)
 }
@@ -2210,6 +2454,34 @@ fn mesh_turn(particle: &Particle, align: MeshAlign, angle: f32) -> Quat {
     };
     let turn = turn.normalize();
     if turn.is_finite() { turn } else { Quat::IDENTITY }
+}
+
+/// `particle` as a bend (M6 N13, [`Render::Bend`]), where and as big as [`sprite`] would draw it: its alpha its
+/// emitter's, its strength `distortion`'s over its life, and its shimmer's noise rising through it as it ages, from
+/// a place its own turn sets, so two side by side don't shimmer alike.
+fn sprite_bend(
+    particle: &Particle,
+    emitter: &EmitterDesc,
+    distortion: &Distortion,
+    at: (f32, f32),
+    floor: Option<f32>,
+) -> VfxSpriteBend {
+    let Seen { position, age, turned_behind } = seen(particle, emitter, at, floor);
+    let t = age / particle.lifetime;
+    let rotation = particle.rotation - particle.spin * turned_behind;
+    VfxSpriteBend {
+        position,
+        half_width: emitter.size.sample(t) * particle.size,
+        rotation,
+        scroll: Vec2::new(particle.rotation / TAU, -age * SHIMMER_RISE),
+        alpha: emitter.alpha.sample(t),
+        soft: emitter.soft,
+        bend: match distortion.bend {
+            Bend::Outward => VfxBend::Outward,
+            Bend::Shimmer => VfxBend::Shimmer,
+        },
+        strength: distortion.strength.sample(t).clamp(0.0, MAX_BEND),
+    }
 }
 
 /// Appends the strip of a trail's samples up to the effect's `age` to `points`, smoothed between them,

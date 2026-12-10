@@ -1124,8 +1124,9 @@ pub use sapphire_look::{
     MAX_FOCUS_BLUR, Nebula, SkyDisc, SkyGradient, SkyLayers, UiAtlas, UiDrawList, UiFieldFormat,
     UiGlyphStats, UiPageState, UiPageUpload, UiQuad, UiRun, UiSource, VfxAtlasId, VfxBend, VfxBound,
     VfxDecal, VfxDecalBlend, VfxDecalShape, VfxDistortion, VfxErosion, VfxFlipbook, VfxFrame, VfxLight,
-    VfxMesh, VfxMeshParticle, VfxMeshShape, VfxOwners, VfxPattern, VfxRibbonPoint, VfxShape, VfxSheet,
-    VfxSheetFrame, VfxSheetTiming, VfxSprite, VfxStamp, VfxStatelessEmitter, VfxStats,
+    VfxMesh, VfxMeshParticle, VfxMeshShape, VfxOwners, VfxPattern, VfxPointLight, VfxRibbonPoint, VfxShape,
+    VfxSheet, VfxSheetFrame, VfxSheetTiming, VfxSprite, VfxSpriteBend, VfxStamp, VfxStatelessEmitter,
+    VfxStats,
 };
 pub use scene::{DrawListChange, DrawListRebuild};
 pub use shader_builds::{ShaderBuildStats, ShaderOutcome, ShaderRequest};

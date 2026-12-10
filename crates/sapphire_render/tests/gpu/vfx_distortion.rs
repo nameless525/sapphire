@@ -5,7 +5,8 @@
 //! blurred background bends, and the glitch and the CRT keep their places; nothing of it is built, and no pass
 //! added, until a bend draws on a tier that has them, and on one without (Mobile-Low) nothing ever is; declared,
 //! nothing is built at the first bend on any tier with them, across a tier change too; and the offsets' pass
-//! counts exactly in post's counts. Run with
+//! counts exactly in post's counts. A particle's bend (M6 N13) moves the picture as a mesh's does, by its soft
+//! dot's coverage, adding to a mesh's, and Mobile-Low draws none. Run with
 //! `cargo test -p sapphire_render --test gpu vfx_distortion:: -- --ignored --test-threads=1`.
 //!
 //! The scenes are `vfx`'s: linear values as they are, over a flat grey sky, the camera at the origin looking down
@@ -20,7 +21,7 @@ use sapphire_render::{
     CharacterBody, CharacterFace, CharacterInstance, CharacterLighting, Crt, DepthOfFieldSettings,
     DirectionalLight, DistortionResolution, Focus, FrameCounts, Glitch, MaterialDrive, MeshInstance, Msaa,
     PassCounts, PipelineInventory, PostParams, PostVariants, RenderSettings, Upscaler, VfxBend,
-    VfxDistortion, VfxMesh, VfxMeshShape, VfxPattern,
+    VfxDistortion, VfxMesh, VfxMeshShape, VfxPattern, VfxSpriteBend,
 };
 
 use super::vfx::{Frame, Harness, SIDE, passthrough, wall};
@@ -184,6 +185,95 @@ fn a_bend_moves_the_picture_by_its_strength_at_every_size_and_scale() {
                 );
             }
         }
+    }
+}
+
+/// A particle's bend (M6 N13) at `CARD` metres, its middle the edge bend's, so wide its soft dot covers the edge
+/// almost whole, pushing outward by `strength`.
+fn sprite_bend(strength: f32) -> VfxSpriteBend {
+    VfxSpriteBend {
+        position: Vec3::new(-1.5, 0.0, -CARD),
+        half_width: 40.0,
+        rotation: 0.3,
+        scroll: Vec2::ZERO,
+        alpha: 1.0,
+        soft: 1e-3,
+        bend: VfxBend::Outward,
+        strength,
+    }
+}
+
+/// A particle's bend moves the edge as a mesh's does, by its strength times its soft dot's coverage there (M6
+/// N13), on both paths, in one more call of the offsets' pass, two triangles; with a mesh's bend beside it the two
+/// add; and Mobile-Low, whose tier has no bends, draws none and builds nothing for it.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_particles_bend_moves_the_picture_as_a_meshs_does() {
+    for (path, settings) in paths() {
+        let mut harness = Harness::sized(settings, (SIDE, SIDE));
+        add_edge(&mut harness, 0.0);
+        let count = frames(&settings);
+        let row = SIDE / 2;
+        let columns = SIDE / 4..SIDE * 3 / 4;
+        let plain = draw(&mut harness, count, passthrough(), &[]);
+        let before = edge_at(&plain, row, columns.clone(), (BRIGHT, DARK));
+        let bent =
+            draw_with(&mut harness, count, |packet| packet.vfx.sprite_bends.push(sprite_bend(STRENGTH)));
+        let after = edge_at(&bent, row, columns.clone(), (BRIGHT, DARK));
+        // The edge lies 1.5 m from the dot's middle, 40 m across: (1 - r²)² of it shows.
+        let r = 1.5_f32 / 40.0;
+        let expected = STRENGTH * (1.0 - r * r).powi(2) * SIDE as f32;
+        eprintln!("{path}: moved {:.3} px of {expected:.3}", after - before);
+        assert!(
+            (after - before - expected).abs() < 0.5,
+            "{path}: moved {} px, not {expected}",
+            after - before
+        );
+        let stats = harness.renderer.stats();
+        assert!(stats.post.distortion, "{path}: the distorted composite drew");
+        assert_eq!((stats.vfx.sprite_bends, stats.vfx.distortions), (1, 0), "{path}");
+        // Halfway out from the dot's middle (20 m of its 40), (1 - 0.25)² = 0.5625 of it shows: the soft dot's
+        // falloff, which a flat quad's whole strength would miss by more than two pixels.
+        let halfway = draw_with(&mut harness, count, |packet| {
+            packet
+                .vfx
+                .sprite_bends
+                .push(VfxSpriteBend { position: Vec3::new(-20.0, 0.0, -CARD), ..sprite_bend(STRENGTH) });
+        });
+        let falloff = edge_at(&halfway, row, columns.clone(), (BRIGHT, DARK)) - before;
+        let expected_halfway = STRENGTH * 0.5625 * SIDE as f32;
+        eprintln!("{path}: halfway moved {falloff:.3} px of {expected_halfway:.3}");
+        assert!(
+            (falloff - expected_halfway).abs() < 0.5,
+            "{path}: halfway moved {falloff} px, not {expected_halfway}"
+        );
+        let both = draw_with(&mut harness, count, |packet| {
+            packet.vfx.sprite_bends.push(sprite_bend(STRENGTH * 0.5));
+            packet.vfx.distortions.push(edge_bend(STRENGTH * 0.5));
+        });
+        let added = edge_at(&both, row, columns, (BRIGHT, DARK));
+        let half = STRENGTH * 0.5 * SIDE as f32;
+        assert!(
+            (added - before - half - expected * 0.5).abs() < 0.5,
+            "{path}: the two add: moved {}",
+            added - before
+        );
+    }
+    let table = TierTable::shipped();
+    let tier = table.tiers().iter().find(|tier| tier.id == TierId::MobileLow).expect("Mobile-Low ships");
+    let low = tier.render_settings();
+    let mut harness = Harness::sized(low, (SIDE, SIDE));
+    add_edge(&mut harness, 0.0);
+    harness.render(|_| {});
+    let pipelines = harness.render_pipelines();
+    let plain = harness.render(|_| {});
+    let bent = harness.render(|packet| packet.vfx.sprite_bends.push(sprite_bend(STRENGTH)));
+    assert_eq!(harness.render_pipelines(), pipelines, "Mobile-Low builds nothing for it");
+    assert_eq!(harness.renderer.stats().vfx.sprite_bends, 0);
+    assert!(!harness.renderer.stats().post.distortion);
+    let row = SIDE / 2;
+    for x in 0..SIDE {
+        assert_eq!(plain.linear((x, row)), bent.linear((x, row)), "Mobile-Low bends nothing at {x}");
     }
 }
 
@@ -530,13 +620,13 @@ fn nothing_is_built_and_no_pass_added_until_a_bend_draws() {
         harness.render(|packet| packet.vfx.distortions.push(edge_bend(STRENGTH)));
         assert_eq!(
             harness.render_pipelines(),
-            pipelines + 2,
-            "{path}: the offsets' and the distorted composite"
+            pipelines + 3,
+            "{path}: the offsets' two (the meshes' and the particles', M6 N13) and the distorted composite"
         );
         assert_eq!(harness.graph.stats().passes, passes + 1, "{path}: the offsets' pass");
         assert_eq!(harness.renderer.stats().vfx.distortions, 1, "{path}");
         harness.render(|packet| packet.vfx.distortions.push(edge_bend(STRENGTH)));
-        assert_eq!(harness.render_pipelines(), pipelines + 2, "{path}: none again");
+        assert_eq!(harness.render_pipelines(), pipelines + 3, "{path}: none again");
         harness.render(|_| {});
         assert_eq!(harness.graph.stats().passes, passes, "{path}: the pass goes with the bends");
         assert!(!harness.renderer.stats().post.distortion, "{path}: the plain composite again");
@@ -547,7 +637,7 @@ fn nothing_is_built_and_no_pass_added_until_a_bend_draws() {
         let built = declared
             .renderer
             .prewarm(&PipelineInventory { distortion: true, ..PipelineInventory::default() });
-        assert!(built >= 2, "{path}: the offsets' and the variants' distorted composites: {built}");
+        assert!(built >= 3, "{path}: the offsets' two and the variants' distorted composites: {built}");
         let first_uses = declared.renderer.stats().pipelines.first_use_builds;
         declared.render(|packet| packet.vfx.distortions.push(edge_bend(STRENGTH)));
         assert_eq!(
@@ -555,7 +645,7 @@ fn nothing_is_built_and_no_pass_added_until_a_bend_draws() {
             first_uses,
             "{path}: none at the first"
         );
-        assert!(declared.render_pipelines() >= before + 2, "{path}");
+        assert!(declared.render_pipelines() >= before + 3, "{path}");
     }
 }
 

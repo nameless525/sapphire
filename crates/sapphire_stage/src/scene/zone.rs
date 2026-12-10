@@ -1157,6 +1157,16 @@ impl ZoneWalk {
         Self { points, leg: 0, along: 0.0, metres_per_step, footfalls, next_footfall: 0 }
     }
 
+    /// Takes `fresh`, its footfalls read again (M6 W14c: a live terrain push), for those still to come: the ones
+    /// already offered stay as they were.
+    #[cfg(feature = "dev")]
+    fn take_footfalls_to_come(&mut self, fresh: Vec<(f32, Footfall)>) {
+        self.footfalls.truncate(self.next_footfall);
+        let offered = self.footfalls.last().map(|(along, _)| *along);
+        self.footfalls
+            .extend(fresh.into_iter().filter(|(along, _)| offered.is_none_or(|offered| *along > offered)));
+    }
+
     /// The footfalls it's walked past since last asked.
     fn footfalls_passed(&mut self) -> &[(f32, Footfall)] {
         let walked = self.walked();
@@ -1335,7 +1345,8 @@ impl Scene {
             let layers = content.zone_ground_layers();
             if let Some(print_at) = terrain_prints(&read.presentation, layers.as_ref()) {
                 let terrain = read.simulation.terrain.as_ref();
-                walk.footfalls = footprints::walk_footfalls(&walk.points, terrain, print_at);
+                let height_at = |x: f32, z: f32| terrain.and_then(|field| field.height_at(x, z));
+                walk.footfalls = footprints::walk_footfalls(&walk.points, height_at, print_at);
             }
         }
         Ok(ZoneStanding { zone, ..standing })
@@ -1473,6 +1484,53 @@ impl Scene {
     /// Holds `layers` as the zone on stage's ([`Self::ground_layers`]): what a fight's load built as it loaded.
     pub fn hold_ground_layers(&mut self, layers: Option<Arc<sapphire_zone::GroundLayers>>) {
         self.ground_layers = layers;
+    }
+
+    /// After a live terrain push landed on `content` (M6 W14c, [`Content::edit_terrain`]): the layers footsteps read
+    /// ([`Self::ground_layers`]) take every pushed cell's control map, and a zone walk standing on ground that takes
+    /// prints reads its steps still to come again, on the pushed cells' heights and layers. Returns the layers, for
+    /// a fight's arena to take (its footsteps read its own copy). Copies the layers whole while another holder shares
+    /// them: a fight's arena gives its copy back first (`take_ground_layers(None)`), so they're laid in place.
+    #[cfg(feature = "dev")]
+    pub fn follow_terrain_push(&mut self, content: &Content) -> Option<Arc<sapphire_zone::GroundLayers>> {
+        let pushed = content.pushed_ground().filter(|pushed| !pushed.is_empty())?;
+        if let Some(layers) = &mut self.ground_layers {
+            let layers = Arc::make_mut(layers);
+            for (cell, control) in pushed.controls() {
+                layers.lay_cell(cell, control);
+            }
+        }
+        self.reprint_walk(content, pushed);
+        self.ground_layers.clone()
+    }
+
+    /// The zone walk's steps still to come read again on `pushed` (M6 W14c), as [`Self::light_zone`] read them.
+    #[cfg(feature = "dev")]
+    fn reprint_walk(&mut self, content: &Content, pushed: &crate::terrain::PushedGround) {
+        if !self.footprints.on() {
+            return;
+        }
+        let (Some(walk), Some(zone)) = (self.zone_walk.as_mut(), self.zone.as_ref()) else { return };
+        let Some(read) = content.read(zone.streamer.zone()) else { return };
+        if !takes_prints(&read.presentation) {
+            return;
+        }
+        // The layers held, which the push laid already; else the cook's, laid here.
+        let built =
+            self.ground_layers.is_none().then(|| content.zone_ground_layers()).flatten().map(|mut layers| {
+                for (cell, control) in pushed.controls() {
+                    layers.lay_cell(cell, control);
+                }
+                layers
+            });
+        let layers = self.ground_layers.as_deref().or(built.as_ref());
+        let Some(print_at) = terrain_prints(&read.presentation, layers) else { return };
+        let field = read.simulation.terrain.as_ref();
+        let height_at = |x: f32, z: f32| {
+            pushed.height_at(x, z).unwrap_or_else(|| field.and_then(|field| field.height_at(x, z)))
+        };
+        let fresh = footprints::walk_footfalls(&walk.points, height_at, print_at);
+        walk.take_footfalls_to_come(fresh);
     }
 
     /// The bytes of every ground's layers the stage holds (M6 W13c): the zone on stage's, and those zones coming
@@ -2195,7 +2253,7 @@ mod tests {
     fn a_zone_walk_goes_round_its_corners_and_stops_at_the_end() {
         let points = vec![Vec3::ZERO, Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 1.0)];
         let print = Print { shape: 0, shade: [0.5; 3], lifetime: 60.0, refill: sapphire_zone::Refill::Snow };
-        let footfalls = footprints::walk_footfalls(&points, None, |_| Some(print));
+        let footfalls = footprints::walk_footfalls(&points, |_, _| None, |_| Some(print));
         assert_eq!(footfalls.len(), 3, "at 0, 1 and 2 m");
         let mut walk = ZoneWalk::new(points, 0.75, footfalls);
         assert_eq!(walk.walked(), 0.0);
@@ -2212,6 +2270,33 @@ mod tests {
         assert_eq!(passed, [1.0], "the corner's");
         assert!(walk.advance().is_none(), "it's walked the rail's 2 m");
         assert!(walk.advance().is_none());
+    }
+
+    /// M6 W14c (line 42's review): a live push under a zone walk's rail moves the prints still to come onto the
+    /// pushed heights and kinds, and leaves those already offered as they were.
+    #[cfg(feature = "dev")]
+    #[test]
+    fn a_push_moves_the_walks_prints_still_to_come() {
+        let points = vec![Vec3::ZERO, Vec3::new(0.0, 0.0, 4.0)];
+        let snow = Print { shape: 0, shade: [0.5; 3], lifetime: 60.0, refill: sapphire_zone::Refill::Snow };
+        let flat = footprints::walk_footfalls(&points, |_, _| Some(0.0), |_| Some(snow));
+        assert_eq!(flat.len(), 5, "at 0 to 4 m");
+        let mut walk = ZoneWalk::new(points.clone(), 1.0, flat);
+        walk.advance();
+        assert_eq!(walk.footfalls_passed().len(), 2, "at 0 and 1 m");
+        // The push raises the ground 2 m past 2.5 m along, where its prints fill with sand.
+        let sand = Print { refill: sapphire_zone::Refill::Sand, ..snow };
+        let raised = |_: f32, z: f32| Some(if z > 2.5 { 2.0 } else { 0.0 });
+        let fresh =
+            footprints::walk_footfalls(&points, raised, |at| Some(if at.z > 2.5 { sand } else { snow }));
+        walk.take_footfalls_to_come(fresh);
+        let heights: Vec<f32> = walk.footfalls.iter().map(|(_, footfall)| footfall.at.y).collect();
+        assert_eq!(heights, [0.0, 0.0, 0.0, 2.0, 2.0], "the steps at 3 and 4 m on the pushed ground");
+        assert_eq!(walk.footfalls[4].1.print.refill, sapphire_zone::Refill::Sand);
+        walk.advance();
+        walk.advance();
+        let passed: Vec<f32> = walk.footfalls_passed().iter().map(|(along, _)| *along).collect();
+        assert_eq!(passed, [2.0, 3.0], "each offered once");
     }
 
     #[test]

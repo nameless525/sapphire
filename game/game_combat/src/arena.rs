@@ -1790,6 +1790,15 @@ impl ArenaActors {
             .or_else(|| foes().next().map(|foe| foe.id))
     }
 
+    /// Takes `layers` as the layers its footsteps hear the terrain's kinds by (M6 W14c: the stage's, as a live
+    /// terrain push left them, `Scene::follow_terrain_push`). The ground its footsteps' rays meet is its own world's,
+    /// which keeps the cook's (owed to M6 W14d). Gives back the layers it held, so a caller can hand them to the
+    /// stage unshared and lay a push in place.
+    #[cfg(feature = "dev")]
+    pub fn take_ground_layers(&mut self, layers: Option<Arc<GroundLayers>>) -> Option<Arc<GroundLayers>> {
+        std::mem::replace(&mut self.ground.layers, layers)
+    }
+
     /// Stands the fighters where `simulation` has them after a zone entry, on `ground`, the camera cut there
     /// (M3 W4): as a new fight does, though the tick goes on. Whoever didn't come has left the roster first
     /// ([`Self::next_change`]), so everyone here is drawn where they stand.

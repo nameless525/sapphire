@@ -514,4 +514,15 @@ fn ground_layers_name_the_layer_that_weighs_most_under_a_point() {
     assert_eq!(layers.bytes(), 2 * (81 * 2 + place));
     assert_eq!(mobile.bytes(), 5 * 5 * 2 + place);
     assert_eq!(GroundLayers::default().bytes(), 0);
+
+    // A live push paints the meadow's cell rock whole (M6 W14c): the layers take it, and refuse a cell they lack
+    // or a map of another size.
+    let mut pushed = layers.clone();
+    let rock = [Control { base: 2, ..Control::default() }.pack() as u16; 81];
+    assert!(pushed.lay_cell([0, 0], &rock));
+    assert_eq!(pushed.layer_at(1.2, 3.0), Some(2), "rock where the meadow was");
+    assert_eq!(pushed.layer_at(-4.0, 2.0), Some(2), "the path's cell as it was");
+    assert!(!pushed.lay_cell([5, 5], &rock), "no such cell");
+    assert!(!pushed.lay_cell([-1, 0], &rock[..25]), "another size");
+    assert_eq!(pushed.layer_at(-7.5, 0.5), layers.layer_at(-7.5, 0.5));
 }

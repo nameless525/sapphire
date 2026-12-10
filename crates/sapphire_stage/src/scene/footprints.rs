@@ -25,7 +25,6 @@ use sapphire_look::{StampShape, VfxStamp};
 use sapphire_math::{Quat, Vec3};
 use sapphire_render::ShelterMap;
 use sapphire_world::weather::{Precipitation, PrecipitationKind, Temperature};
-use sapphire_zone::terrain::ArchivedCookedTerrainField;
 use sapphire_zone::{Ground, Print, Refill};
 
 /// How far from the camera a foot may land and print, in metres.
@@ -273,13 +272,15 @@ fn stamp(footfall: &Footfall, depth: f32) -> VfxStamp {
 
 /// The footfalls of a walk along `points`: a step every [`STRIDE`] from the first point, feet in turn either side of
 /// its line, each with how far along the walk it lies and the print `print_at` says the ground where it lands
-/// takes, none where it takes none (W13c's layers name a kind a layer, so a walk crosses kinds). On `terrain` where
-/// it covers the step, at the field's height there with its normal across [`NORMAL_STEP`]; else on the walk's line,
-/// facing up. Read once as a zone walk stands, so the walk's steps read no field.
+/// takes, none where it takes none (W13c's layers name a kind a layer, so a walk crosses kinds). On the ground
+/// `height_at` gives where it covers the step (a terrain's field, or pushed cells over it: M6 W14c), at its height
+/// there with its normal across [`NORMAL_STEP`]; else on the walk's line,
+/// facing up. Read once as a zone walk stands, and its steps to come again after a live push, so its steps read no
+/// field.
 #[must_use]
 pub fn walk_footfalls(
     points: &[Vec3],
-    terrain: Option<&ArchivedCookedTerrainField>,
+    height_at: impl Fn(f32, f32) -> Option<f32>,
     mut print_at: impl FnMut(Vec3) -> Option<Print>,
 ) -> Vec<(f32, Footfall)> {
     let mut footfalls = Vec::new();
@@ -296,7 +297,7 @@ pub fn walk_footfalls(
         while next <= walked + length {
             let on_line = from + direction * (next - walked);
             let foot = on_line + side * if left { STANCE } else { -STANCE };
-            let (at, normal) = on_terrain(foot, terrain).unwrap_or((foot, Vec3::Y));
+            let (at, normal) = on_terrain(foot, &height_at).unwrap_or((foot, Vec3::Y));
             if let Some(print) = print_at(at) {
                 footfalls.push((next, Footfall { at, yaw, normal, print }));
             }
@@ -308,10 +309,8 @@ pub fn walk_footfalls(
     footfalls
 }
 
-/// `foot` set on `terrain`'s field, with the field's normal there, if it covers it and the steps about it.
-fn on_terrain(foot: Vec3, terrain: Option<&ArchivedCookedTerrainField>) -> Option<(Vec3, Vec3)> {
-    let terrain = terrain?;
-    let height = |x: f32, z: f32| terrain.height_at(x, z);
+/// `foot` set on the ground `height` gives, with its normal there, if it covers it and the steps about it.
+fn on_terrain(foot: Vec3, height: impl Fn(f32, f32) -> Option<f32>) -> Option<(Vec3, Vec3)> {
     let y = height(foot.x, foot.z)?;
     let (step, (x, z)) = (NORMAL_STEP, (foot.x, foot.z));
     let across = height(x + step, z)? - height(x - step, z)?;
@@ -443,7 +442,7 @@ mod tests {
             pool.set_cap(32);
             let mut drawn = Vec::new();
             for (step, (_, footfall)) in
-                walk_footfalls(&[Vec3::ZERO, Vec3::new(0.0, 0.0, 30.0)], None, |_| Some(SNOW))
+                walk_footfalls(&[Vec3::ZERO, Vec3::new(0.0, 0.0, 30.0)], |_, _| None, |_| Some(SNOW))
                     .into_iter()
                     .enumerate()
             {
@@ -459,7 +458,7 @@ mod tests {
 
     #[test]
     fn a_walk_steps_every_stride_its_feet_in_turn() {
-        let footfalls = walk_footfalls(&[Vec3::ZERO, Vec3::new(0.0, 0.0, 3.0)], None, |_| Some(SNOW));
+        let footfalls = walk_footfalls(&[Vec3::ZERO, Vec3::new(0.0, 0.0, 3.0)], |_, _| None, |_| Some(SNOW));
         let along: Vec<f32> = footfalls.iter().map(|(along, _)| *along).collect();
         assert_eq!(along, [0.0, 1.0, 2.0, 3.0]);
         let sides: Vec<f32> = footfalls.iter().map(|(_, footfall)| footfall.at.x).collect();
@@ -484,7 +483,7 @@ mod tests {
             z if z < 4.0 => None,
             _ => Some(SAND),
         };
-        let footfalls = walk_footfalls(&[Vec3::ZERO, Vec3::new(0.0, 0.0, 6.0)], None, kind);
+        let footfalls = walk_footfalls(&[Vec3::ZERO, Vec3::new(0.0, 0.0, 6.0)], |_, _| None, kind);
         let laid: Vec<(f32, Refill, f32)> = footfalls
             .iter()
             .map(|(along, footfall)| (*along, footfall.print.refill, footfall.at.x))
@@ -499,6 +498,6 @@ mod tests {
                 (6.0, Refill::Sand, STANCE),
             ]
         );
-        assert!(walk_footfalls(&[Vec3::ZERO, Vec3::new(0.0, 0.0, 6.0)], None, |_| None).is_empty());
+        assert!(walk_footfalls(&[Vec3::ZERO, Vec3::new(0.0, 0.0, 6.0)], |_, _| None, |_| None).is_empty());
     }
 }

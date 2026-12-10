@@ -860,6 +860,19 @@ impl GroundLayers {
         self.cells.is_empty()
     }
 
+    /// Takes `control`, a control map's low 16 bits, as cell `coord`'s (M6 W14c: a live terrain push): whether it
+    /// held that cell with as many samples, and so took it. A cell it lacks, or a map of another size, changes
+    /// nothing.
+    pub fn lay_cell(&mut self, coord: [i32; 2], control: &[u16]) -> bool {
+        let Ok(found) = self.cells.binary_search_by_key(&coord, |(coord, _)| *coord) else { return false };
+        let held = &mut self.cells[found].1;
+        if held.len() != control.len() {
+            return false;
+        }
+        held.copy_from_slice(control);
+        true
+    }
+
     /// What it holds on the heap, in bytes: each tile's control bits and its place in the list (M6 W13c), what the
     /// memory ledger counts it as.
     #[must_use]

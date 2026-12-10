@@ -333,7 +333,7 @@ impl Link {
                 Push::Capture { reply } => {
                     reply.refuse(format!("{WAITING_CAPTURES} captures wait for a frame already"))
                 }
-                Push::Terrain { edit, reply } => match terrain(&edit, content, renderer, fight) {
+                Push::Terrain { edit, reply } => match terrain(&edit, content, renderer, fight, scene) {
                     Ok(applied) => {
                         self.terrain_pushes += 1;
                         self.terrain.tiles += applied.tiles;
@@ -442,17 +442,26 @@ impl Link {
 /// A frame of a brush's strokes, pushed (M6 W14b): the zone on stage's tiles as the renderer draws them, each
 /// written alone from the next frame on, then the fight's collision world, between steps, so the next step meets
 /// the new ground. A replay refuses before anything changes: it plays what it recorded. A recording ends its file
-/// at the edit. Navigation keeps the cook's ground, and grass the cook's cover.
+/// at the edit. The zone's grass places again where the push changed it, and footsteps' layers and a zone walk's
+/// prints read it (M6 W14c); navigation keeps the cook's ground.
 fn terrain(
     edit: &TerrainEdit,
     content: &mut Content,
     renderer: &mut Renderer,
     fight: &mut Fight,
+    scene: &mut Scene,
 ) -> Result<TerrainApplied, String> {
     if fight.combat.as_ref().is_some_and(Combat::is_replay) {
         return Err("a replay plays what it recorded: it takes no live edits".to_owned());
     }
     let cells = content.edit_terrain(edit, renderer)?;
+    // The arena gives its copy of the layers back first, so the scene lays the push in place rather than copying them.
+    // A stage holding no layers hands the arena back its own.
+    let held = fight.show.arena_mut().and_then(|arena| arena.take_ground_layers(None));
+    let layers = scene.follow_terrain_push(content).or(held);
+    if let Some(arena) = fight.show.arena_mut() {
+        let _ = arena.take_ground_layers(layers);
+    }
     let colliders = match fight.combat.as_mut() {
         Some(combat) => combat.edit_terrain(&cells)?,
         None => 0,

@@ -1,7 +1,7 @@
 //! The waves on water (M6 H1a; spec §5.21): the one wave model every reader of a water surface's motion takes,
 //! the renderer's water shader (`waves.wgsl`, which mirrors [`ResolvedWaves`] operation for operation) and the
-//! CPU's twin of it, which a swimmer's rendered bob reads (A19) and floaters (H5), shore waves (H2), the ocean's
-//! grid (H1b) and the water editor (H7) will.
+//! CPU's twin of it, which a swimmer's rendered bob reads (A19) and floaters (H5), the ocean's grid (H1b), its
+//! shore waves (H2) and the water editor (H7) will.
 //!
 //! - **A wave set** ([`WaveSet`]): at most [`MAX_WAVES`] Gerstner waves, each a heading, a wavelength, an
 //!   amplitude and a steepness, moving at the deep-water speed for its length (`√(g λ / 2π)`) unless it names its
@@ -24,6 +24,15 @@
 //! slope (rise per metre along world X and Z) is the height's gradient over `p` carried through that move's
 //! Jacobian, exactly, plus the detail normals' `Σ k a D cos θ`. A point of the world is reached from its rest by a
 //! few Newton steps ([`ResolvedWaves::height`]). Nothing here enters the simulation: its water is flat.
+//!
+//! **At the sea's coast** (M6 H2): shore waves and swash from the sea's info texture, a train of
+//! breakers running in along the shore distance's gradient as the bed shoals, and the waterline's band rising up
+//! the sand and back; the twin samples the same texture as the grid does ([`ShoreMap`],
+//! [`ResolvedWaves::height_at_coast`]).
+
+mod coast;
+
+pub use coast::*;
 
 use std::f32::consts::TAU;
 

@@ -737,6 +737,9 @@ pub(crate) enum Walk {
     InsetMain(usize),
     /// An inset's character prepass.
     InsetCharacters(usize),
+    /// The characters mirrored in water (M6 W11, the `planar_reflection` module): its one pass, the main view's
+    /// kind.
+    Mirror,
     /// The main view's draws with no culling verdict, at the levels the main view chose (M5 X1): what
     /// the debug views' scale views replay, so what the main view culled shows too. Compacted only
     /// on a frame that shows one.
@@ -777,6 +780,8 @@ pub(crate) struct ViewLists {
     spots_left_out: PassCounts,
     /// Per inset: its main pass's list and its character prepass's.
     insets: [[ViewList; 2]; MAX_INSETS],
+    /// The characters mirrored in water (M6 W11): compacted only on a frame that mirrors them.
+    mirror: ViewList,
     /// The main view's draws unculled ([`Walk::Unculled`]): compacted only on a frame that shows a
     /// scale view.
     unculled: ViewList,
@@ -807,6 +812,7 @@ impl Default for ViewLists {
             spots: Default::default(),
             spots_left_out: PassCounts::default(),
             insets: Default::default(),
+            mirror: ViewList::default(),
             unculled: ViewList::default(),
             cascades_drawn: [false; MAX_CASCADES],
             spots_drawn: [false; MAX_SPOT_SHADOWS],
@@ -840,16 +846,20 @@ impl ViewLists {
     /// What this frame's lists made of their draws: every list's runs, an undrawn scene prepass's
     /// too.
     pub(crate) fn run_stats(&mut self) -> RunStats {
-        let Self { main, scene, characters, cascades, maps, spots, insets, records, lengths, .. } = self;
-        let lists =
-            [&*main, &*scene, &*characters].into_iter().chain(&*cascades).chain(&*maps).chain(&*spots);
+        let Self { main, scene, characters, cascades, maps, spots, insets, mirror, records, lengths, .. } =
+            self;
+        let lists = [&*main, &*scene, &*characters, &*mirror]
+            .into_iter()
+            .chain(&*cascades)
+            .chain(&*maps)
+            .chain(&*spots);
         let runs = lists.chain(insets.iter().flatten()).flat_map(|list| list.runs.all());
         RunStats::of(runs, records.len(), lengths)
     }
 
     fn each_list_mut(&mut self, mut f: impl FnMut(&mut ViewList)) {
-        let Self { main, scene, characters, cascades, maps, spots, insets, unculled, .. } = self;
-        [main, scene, characters, unculled].into_iter().for_each(&mut f);
+        let Self { main, scene, characters, cascades, maps, spots, insets, mirror, unculled, .. } = self;
+        [main, scene, characters, mirror, unculled].into_iter().for_each(&mut f);
         cascades.iter_mut().chain(maps).chain(spots).chain(insets.iter_mut().flatten()).for_each(f);
     }
 
@@ -866,6 +876,7 @@ impl ViewLists {
             Walk::Spot(tile) => self.spots.get(tile),
             Walk::InsetMain(index) => self.insets.get(index).map(|[main, _]| main),
             Walk::InsetCharacters(index) => self.insets.get(index).map(|[_, characters]| characters),
+            Walk::Mirror => Some(&self.mirror),
             Walk::Unculled => Some(&self.unculled),
         }
     }
@@ -890,7 +901,7 @@ impl ViewLists {
         list: &DrawList,
         tests: &ViewTests<'_, I>,
     ) {
-        let Self { groups, main, scene, characters, insets, unculled, runs, records, .. } = self;
+        let Self { groups, main, scene, characters, insets, mirror, unculled, runs, records, .. } = self;
         // The scene prepass shares the main view's tests: its runs, where its groups list alike.
         let (kind, target, twin) = match walk {
             Walk::Main => (ViewKind::Main, main, None),
@@ -903,6 +914,7 @@ impl ViewLists {
             Walk::CharacterPrepass => (ViewKind::CharacterPrepass, characters, None),
             Walk::InsetMain(index) => (ViewKind::Main, &mut insets[index][0], None),
             Walk::InsetCharacters(index) => (ViewKind::CharacterPrepass, &mut insets[index][1], None),
+            Walk::Mirror => (ViewKind::Main, mirror, None),
             Walk::Cascade(_) | Walk::CharacterMaps | Walk::CharacterMap(_) | Walk::Spots | Walk::Spot(_) => {
                 unreachable!("the shadow views compact together, in `compact_casters`")
             }

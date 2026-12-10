@@ -120,7 +120,9 @@ fn character_reflection(probe: CharacterReflection, direction: vec3<f32>, roughn
 // confidence and its own roughness, so a miss, a ray that left the screen and a fading hit keep the fallback.
 // The environment's wet surfaces, water and the anime character's reflection add read it, each only in pipelines
 // built with their read constant; the renderer binds a transparent 1 × 1 stand-in where nothing traces and in
-// every inset. The anime character's, the environment's, outlines' and water's programs include this file.
+// every inset. On Mobile-High, which traces nothing, the binding holds the characters mirrored in water (M6 W11),
+// which the water alone reads (`planar_reflection_over`). The anime character's, the environment's, outlines' and
+// water's programs include this file.
 @group(0) @binding(25) var screen_reflections: texture_2d<f32>;
 
 // The roughness over which a traced reflection fades out toward the surface's own: a puddle, a wet film, calm
@@ -152,4 +154,25 @@ fn screen_reflection_over(
     let traced = textureSampleLevel(screen_reflections, ambient_sampler, at * view.viewport.zw, 0.0);
     let share = screen_reflection_share(roughness);
     return light * (1.0 - traced.a * share) + traced.rgb * share;
+}
+
+// `light`, the reflection water read, with the characters mirrored through its plane over it (M6 W11,
+// `sapphire_render::planar_reflection`): on a renderer that mirrors them, binding 25 holds the mirrored view at half
+// the scene's size, drawn flipped left for right over opaque black: the character pipelines write alpha 0 where a
+// character covers (post's mask), so 1 − alpha is the coverage and the colour is premultiplied by it. Read at the
+// frame pixel `pixel` flipped back and moved by the tilt as the trace's read is, and mixed as the trace is.
+fn planar_reflection_over(
+    light: vec3<f32>,
+    pixel: vec2<f32>,
+    normal: vec3<f32>,
+    geometric: vec3<f32>,
+    roughness: f32,
+) -> vec3<f32> {
+    let tilt = (view.view_from_world * vec4<f32>(normal - geometric, 0.0)).xy;
+    let at = pixel + vec2<f32>(tilt.x, -tilt.y) * (SCREEN_REFLECTION_BEND * view.viewport.y);
+    let uv = vec2<f32>(1.0 - at.x * view.viewport.z, at.y * view.viewport.w);
+    let mirrored = textureSampleLevel(screen_reflections, ambient_sampler, uv, 0.0);
+    let share = screen_reflection_share(roughness);
+    let coverage = 1.0 - mirrored.a;
+    return light * (1.0 - coverage * share) + mirrored.rgb * share;
 }

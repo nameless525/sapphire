@@ -76,6 +76,9 @@ pub struct MemoryLedger {
     /// `sapphire_zone::GroundLayers`), which the stage holds and no renderer sees: the zone on stage's and those of
     /// zones coming next. Not a row of its own: a bench's memory line splits it out.
     pub ground_layers: u64,
+    /// The characters mirrored in water (M6 W11, [`PlanarReflectionStats::bytes`](crate::PlanarReflectionStats::bytes)):
+    /// its target at half the scene's size, held while the renderer mirrors (Mobile-High), else 0.
+    pub planar_reflection: u64,
     /// The process, as its OS counts it (`sapphire_platform::process_memory`): 0 where it isn't read.
     pub process: u64,
 }
@@ -114,6 +117,7 @@ impl MemoryLedger {
             terrain_gpu: render.terrain.gpu_bytes,
             terrain_cpu: render.terrain.cpu_bytes,
             ground_layers: 0,
+            planar_reflection: render.planar_reflection.bytes,
             process,
         }
     }
@@ -136,7 +140,7 @@ pub struct LedgerRow {
 }
 
 /// Every row, in the order both readers show them.
-pub const LEDGER_ROWS: [LedgerRow; 19] = [
+pub const LEDGER_ROWS: [LedgerRow; 20] = [
     LedgerRow { field: "resident_mib", name: "Asset server, all", read: |ledger| ledger.resident },
     LedgerRow { field: "resident_meshes_mib", name: "  meshes", read: |ledger| ledger.resident_meshes },
     LedgerRow { field: "resident_textures_mib", name: "  textures", read: |ledger| ledger.resident_textures },
@@ -167,6 +171,11 @@ pub const LEDGER_ROWS: [LedgerRow; 19] = [
     LedgerRow { field: "water_mib", name: "Water surfaces", read: |ledger| ledger.water },
     LedgerRow { field: "terrain_gpu_mib", name: "Terrain, GPU", read: |ledger| ledger.terrain_gpu },
     LedgerRow { field: "terrain_cpu_mib", name: "Terrain, CPU", read: |ledger| ledger.terrain_cpu },
+    LedgerRow {
+        field: "planar_reflection_mib",
+        name: "Planar reflection",
+        read: |ledger| ledger.planar_reflection,
+    },
     LedgerRow { field: "process_mib", name: "Process", read: |ledger| ledger.process },
 ];
 
@@ -199,6 +208,7 @@ mod tests {
                 cpu_bytes: 59_000,
                 ..Default::default()
             },
+            planar_reflection: crate::PlanarReflectionStats { bytes: 61_000, ..Default::default() },
             mip_streaming: MipStreamingStats {
                 retiring_bytes: 13_000,
                 staging_bytes: 17_000,
@@ -233,6 +243,7 @@ mod tests {
                 ("water_mib", 49_000),
                 ("terrain_gpu_mib", 53_000),
                 ("terrain_cpu_mib", 59_000),
+                ("planar_reflection_mib", 61_000),
                 ("process_mib", 31_000),
             ]
         );

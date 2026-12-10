@@ -263,11 +263,14 @@ pub struct FrameCounts {
     /// section (M6 F4): one fullscreen triangle on a frame that draws the characters there, none on
     /// one that draws the two passes, so the character prepass's own counts are the same either way.
     pub character_unpack: PassCounts,
+    /// The characters mirrored in water (M6 W11, the `planar_reflection` module): their surfaces, outline hulls and
+    /// eyes on a frame that mirrors them, on Mobile-High; the clear of a frame after one that did, none.
+    pub planar_reflection: PassCounts,
 }
 
 impl FrameCounts {
     /// Every pass, with the name a bench's row gives it.
-    pub fn passes(&self) -> [(&'static str, &PassCounts); 11 + MAX_CASCADES + MAX_INSETS] {
+    pub fn passes(&self) -> [(&'static str, &PassCounts); 12 + MAX_CASCADES + MAX_INSETS] {
         let [c0, c1, c2, c3] = &self.cascades;
         let [i0, i1] = &self.insets;
         [
@@ -288,6 +291,7 @@ impl FrameCounts {
             ("debug", &self.debug),
             ("spot shadows", &self.spots),
             ("character unpack", &self.character_unpack),
+            ("planar reflection", &self.planar_reflection),
         ]
     }
 
@@ -322,10 +326,12 @@ pub(crate) enum Counted {
     Spots,
     /// The character section's unpacking triangle (M6 F4).
     CharacterUnpack,
+    /// The characters mirrored in water (M6 W11).
+    Mirror,
 }
 
 impl Counted {
-    const SLOTS: usize = 11 + MAX_CASCADES + MAX_INSETS;
+    const SLOTS: usize = 12 + MAX_CASCADES + MAX_INSETS;
 
     fn slot(self) -> usize {
         match self {
@@ -342,6 +348,7 @@ impl Counted {
             Self::Debug => 8 + MAX_CASCADES + MAX_INSETS,
             Self::Spots => 9 + MAX_CASCADES + MAX_INSETS,
             Self::CharacterUnpack => 10 + MAX_CASCADES + MAX_INSETS,
+            Self::Mirror => 11 + MAX_CASCADES + MAX_INSETS,
         }
     }
 }
@@ -400,8 +407,17 @@ impl ChangeCounter {
 
 /// The passes [`crate::Renderer::pipelines_by_pass`] counts the pipelines set in, in its order: each cascade's and each
 /// inset's summed (M5 X4's diagnosis of a difference in `pipelines set` between two backends).
-pub const PIPELINE_PASSES: [&str; 8] =
-    ["character prepass", "scene prepass", "main", "cascades", "character maps", "insets", "spots", "debug"];
+pub const PIPELINE_PASSES: [&str; 9] = [
+    "character prepass",
+    "scene prepass",
+    "main",
+    "cascades",
+    "character maps",
+    "insets",
+    "spots",
+    "debug",
+    "planar reflection",
+];
 
 /// One pass's counters, which only its recording adds to.
 #[derive(Debug, Default)]
@@ -566,6 +582,7 @@ impl PassCounters {
             (0..MAX_INSETS).map(|index| read(Counted::Inset(index))).sum(),
             read(Counted::Spots),
             read(Counted::Debug),
+            read(Counted::Mirror),
         ]
     }
 
@@ -592,6 +609,7 @@ impl PassCounters {
             debug: read(Counted::Debug),
             spots: read(Counted::Spots),
             character_unpack: read(Counted::CharacterUnpack),
+            planar_reflection: read(Counted::Mirror),
         }
     }
 }
@@ -622,6 +640,7 @@ mod tests {
             Counted::Debug,
             Counted::Spots,
             Counted::CharacterUnpack,
+            Counted::Mirror,
         ];
         assert_eq!(passes.len(), Counted::SLOTS);
         for (index, pass) in passes.into_iter().enumerate() {

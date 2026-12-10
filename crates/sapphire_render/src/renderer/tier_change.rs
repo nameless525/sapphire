@@ -253,6 +253,9 @@ impl Renderer {
         // learns the draw list's metals that ask for the trace.
         swap(&mut self.screen_reflections, &mut next.screen_reflections);
         self.find_metals();
+        // Made with the tier's renderer where it mirrors characters in water (M6 W11); its target follows the next
+        // frame's size, and the frame groups made below bind it.
+        swap(&mut self.planar_reflection, &mut next.planar_reflection);
         // A held picture was drawn on the tier just left (M6 F7): the next frame that holds takes it again.
         self.hold.retake();
         // The sky's default material was uploaded to the materials `next` made, which go with it.

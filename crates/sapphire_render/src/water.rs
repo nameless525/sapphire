@@ -87,7 +87,8 @@
 //!   which 0 compiles out): each bends the slope where the surface lies within a metre of its height and draws pale
 //!   foam on its crests, faded where a pixel is wider than its waves. A wake is a run of rings: each spreads at
 //!   [`RING_EVENT_SPEED`], slower than a swimmer, so behind her they meet in a V. No pipeline, pass or texture is
-//!   added.
+//!   added. The buffer's header holds the count in its first word; its second and third carry the characters'
+//!   mirror's plane height and gate width (M6 W11, f32 bits, `Water::set_mirror`), and its fourth is free.
 //! - **Counters** ([`WaterStats`], rule R9): bodies, draws, triangles, the screen pixels the drawn bodies'
 //!   bounds cover (an upper bound of what the water shades), the bytes of the info textures and meshes, the
 //!   info textures' also a row of the memory ledger, the waves the drawn bodies sum, the sea's rings and
@@ -110,7 +111,7 @@ pub(crate) mod grid;
 use std::num::NonZeroU64;
 
 use bytemuck::{Pod, Zeroable};
-use glam::{Mat4, Vec3, Vec4};
+use glam::{Mat4, Vec2, Vec3, Vec4};
 use sapphire_assets::material::{EnvironmentMaterial, Material, MaterialFamily, WaterMaterial, WaterParams};
 use sapphire_assets::texture::Swizzle;
 use sapphire_look::water::{MAX_WAVES, SWASH_LANDWARD, SeaState, ShoreTrain, info_placement};
@@ -565,6 +566,8 @@ impl RingEvent {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 struct GpuRingEvents {
+    /// The events' count; then the characters' mirror's plane height and gate width (M6 W11, f32 bits,
+    /// [`Water::set_mirror`]; width 0 reads none); the fourth word is free.
     count: [u32; 4],
     events: [[f32; 8]; MAX_RING_EVENTS],
 }
@@ -1076,6 +1079,9 @@ pub(crate) struct WaterMaker<'a> {
     /// The renderer traces screen-space reflections (M6 W10): the surface reads the trace, and the cooked bodies
     /// draw their rest surfaces' depth for the march.
     pub traces: bool,
+    /// The renderer mirrors the characters in water (M6 W11, the `planar_reflection` module): the surface reads the
+    /// mirrored picture where the desktops read the trace.
+    pub mirrors: bool,
 }
 
 /// The water: its bodies, its pipelines once built, and the frame's draws.
@@ -1256,6 +1262,12 @@ impl Water {
         let mut grid_constants = settings.grid_constants(maker.prepass).to_vec();
         grid_constants.extend(maker.shadows.into_iter().flatten());
         // Screen-space reflections (M6 W10): the surface reads the trace, from the rest depth's pipeline's layout.
+        // The characters mirrored in water (M6 W11): the surface reads the mirror, on a renderer that doesn't trace.
+        if maker.mirrors {
+            let read = (crate::planar_reflection::override_constant::READ, 1.0);
+            constants.push(read);
+            grid_constants.push(read);
+        }
         let rest_layout = maker.traces.then(|| {
             let read = (crate::screen_reflections::override_constant::READ, 1.0);
             constants.push(read);
@@ -1368,6 +1380,21 @@ impl Water {
         }
         self.ring_events.count[0] = kept as u32;
         self.ring_events_dropped = (events.len() - kept) as u32;
+    }
+
+    /// Gates the characters' mirror (M6 W11) to water on the plane at `plane`'s height, or to none: the plane's
+    /// height and [`ON_PLANE`](crate::planar_reflection::ON_PLANE) ride the ring-events header's second and third
+    /// words (words 1 and 2; 0 wide reads none; word 3 is free), written when they change. The water compares its
+    /// rest height, before the waves, against them.
+    pub(crate) fn set_mirror(&mut self, queue: &wgpu::Queue, plane: Option<f32>) {
+        let gate = match plane {
+            Some(height) => [height.to_bits(), crate::planar_reflection::ON_PLANE.to_bits()],
+            None => [0, 0],
+        };
+        if self.ring_events.count[1..3] != gate {
+            self.ring_events.count[1..3].copy_from_slice(&gate);
+            queue.write_buffer(&self.ring_buffer, size_of::<u32>() as u64, bytemuck::cast_slice(&gate));
+        }
     }
 
     /// Draws every body as still water from the next prepared frame, or a river running again
@@ -2079,6 +2106,33 @@ impl Water {
         })
     }
 
+    /// The plane the frame's characters are mirrored in (M6 W11, the `planar_reflection` module): of the bodies this
+    /// frame draws from above whose surface is flat and still (a lake, never a river) and lies under `eye`, the one
+    /// whose bounds lie nearest it, else the sea's; `None` where neither draws.
+    pub(crate) fn mirror_plane(&self, eye: Vec3) -> Option<crate::planar_reflection::MirrorPlane> {
+        use crate::planar_reflection::{FLAT, MirrorPlane};
+        let mut nearest: Option<(f32, MirrorPlane)> = None;
+        for drawn in self.drawn.iter().filter(|drawn| drawn.surface) {
+            let Some(body) = self.bodies[drawn.slot as usize].as_ref() else { continue };
+            let (min, max) = body.bounds;
+            let still = body.flow_scale == 0.0 || self.still;
+            if !matches!(body.surface, Surface::Mesh { .. })
+                || !still
+                || max.y - min.y > FLAT
+                || max.y >= eye.y
+            {
+                continue;
+            }
+            let distance = (eye - eye.clamp(min, max)).length();
+            if nearest.is_none_or(|(least, _)| distance < least) {
+                let across = Some((Vec2::new(min.x, min.z), Vec2::new(max.x, max.z)));
+                nearest = Some((distance, MirrorPlane { height: max.y, across }));
+            }
+        }
+        let sea = || self.sea_drawn().filter(|&height| height < eye.y);
+        nearest.map(|(_, plane)| plane).or_else(|| sea().map(|height| MirrorPlane { height, across: None }))
+    }
+
     /// The cooked bodies' rest surfaces this frame draws from above, for screen-space reflections' march (M6 W10):
     /// `None` where none does or the renderer doesn't trace. Handles, so the frame's main pass may borrow the
     /// water whole.
@@ -2244,16 +2298,13 @@ fn bound_pixels(clip_from_world: Mat4, min: Vec3, max: Vec3, (width, height): (u
     if corners.iter().any(|corner| corner.w <= 1e-6) {
         return u64::from(width) * u64::from(height);
     }
-    let (mut low, mut high) = (glam::Vec2::splat(1.0), glam::Vec2::splat(-1.0));
+    let (mut low, mut high) = (Vec2::splat(1.0), Vec2::splat(-1.0));
     for corner in &corners {
         let ndc = corner.truncate().truncate() / corner.w;
         low = low.min(ndc);
         high = high.max(ndc);
     }
-    let (low, high) = (
-        low.clamp(glam::Vec2::splat(-1.0), glam::Vec2::ONE),
-        high.clamp(glam::Vec2::splat(-1.0), glam::Vec2::ONE),
-    );
+    let (low, high) = (low.clamp(Vec2::splat(-1.0), Vec2::ONE), high.clamp(Vec2::splat(-1.0), Vec2::ONE));
     // At least a pixel each way: a box in view that's thinner than a pixel (a flat body seen edge on) still draws.
     let span = (high - low) * 0.5;
     let across = |share: f32, pixels: u32| (share * pixels as f32).ceil().max(1.0) as u64;

@@ -21,7 +21,10 @@
 //! whitecaps on its waves' crests. And ring events at points (M6 W5): a ring bends the water about where it
 //! started and nowhere past its crest, a wake's ring less ahead of its swimmer than behind, the tier's most are drawn
 //! and the rest counted, and no event draws as a renderer that compiles them out; and a swimmer's back just under
-//! the surface takes no contact foam, while what stands through the surface keeps its line. Run with
+//! the surface takes no contact foam, while what stands through the surface keeps its line. And the characters'
+//! planar reflection (M6 W11): on Mobile-High a character over the water shows in it where its mirror image lies
+//! and nowhere else; Desktop-High draws the same with it on or off, and with no water or no character Mobile-High's
+//! mirror makes nothing and draws as off. Run with
 //! `cargo test -p sapphire_render --test gpu water:: -- --ignored --test-threads=1`.
 //!
 //! Post shows linear values as they are; the sky, the hemisphere and the key are set per test so a pixel holds
@@ -31,8 +34,9 @@ use std::sync::Arc;
 
 use glam::{Mat4, Vec2, Vec3};
 use sapphire_assets::material::{
-    DepthBands, DetailNormal, EnvironmentMaterial, Foam, GerstnerWave, Material, MaterialDocument, Sparkles,
-    WaterMaterial, Waves, band_color, depth_alpha,
+    AnimeCharacterMaterial, CharacterRegion, DepthBands, DetailNormal, EnvironmentMaterial, Foam,
+    GerstnerWave, LightSplit, Material, MaterialDocument, Outline, Rim, Sparkles, WaterMaterial, Waves,
+    band_color, depth_alpha,
 };
 use sapphire_assets::mesh::{
     MaterialSlot, Mesh, PositionFormat, Submesh, VERTEX_COLOR_NEUTRAL, Vertex, VertexFlags,
@@ -45,8 +49,9 @@ use sapphire_render::precipitation::encode_height;
 use sapphire_render::quality::{TierId, TierTable};
 use sapphire_render::water::storm_share;
 use sapphire_render::{
-    AmbientLight, BloomParams, CameraData, ColorGrade, DirectionalLight, FramePacketRing, InstanceId,
-    MainDepth, MaterialHandle, MeshInstance, Msaa, PipelineInventory, PostParams, PrecipitationFrame,
+    AmbientLight, BloomParams, CameraData, CharacterBody, CharacterFace, CharacterInstance,
+    CharacterLighting, ColorGrade, DirectionalLight, FramePacketRing, InstanceId, MainDepth, MaterialDrive,
+    MaterialHandle, MeshInstance, Msaa, PipelineInventory, PostParams, PrecipitationFrame,
     PrecipitationSettings, RenderSettings, RenderStats, Renderer, RingEvent, ScreenReflections, ShaderFile,
     ShelterMap, SkyGradient, ToneCurve, Underwater, ViewData, Vignette, WaterFall, WaterFalls, WaterHandle,
     WaterInfo, WaterLook, WaterSettings, WaterSurface, Weather,
@@ -100,6 +105,38 @@ pub(super) fn still() -> WaterMaterial {
     }
 }
 
+/// A UV sphere of `radius` about the origin, its normals outward.
+fn ball(radius: f32) -> (Vec<Vertex>, Vec<u32>) {
+    const RINGS: u32 = 24;
+    const SEGMENTS: u32 = 32;
+    let mut vertices = Vec::new();
+    for ring in 0..=RINGS {
+        let theta = std::f32::consts::PI * ring as f32 / RINGS as f32;
+        for segment in 0..=SEGMENTS {
+            let phi = std::f32::consts::TAU * segment as f32 / SEGMENTS as f32;
+            let n = Vec3::new(theta.sin() * phi.cos(), theta.cos(), theta.sin() * phi.sin());
+            vertices.push(Vertex {
+                position: (n * radius).to_array(),
+                normal: n.to_array(),
+                outline_normal: n.to_array(),
+                uv: [segment as f32 / SEGMENTS as f32, ring as f32 / RINGS as f32],
+                color: VERTEX_COLOR_NEUTRAL,
+                flags: VertexFlags::NONE,
+            });
+        }
+    }
+    let stride = SEGMENTS + 1;
+    let mut indices = Vec::new();
+    for ring in 0..RINGS {
+        for segment in 0..SEGMENTS {
+            let a = ring * stride + segment;
+            let (b, c, d) = (a + stride, a + 1, a + stride + 1);
+            indices.extend([a, c, b, c, d, b]);
+        }
+    }
+    (vertices, indices)
+}
+
 /// The lake's mesh: a square `HALF` metres from its middle to each side at height 0, cut into `cuts` squares a
 /// side, counter-clockwise from above; and its info texture, a texel a metre, whose columns (along x) hold
 /// `strips`' depth and shore bytes.
@@ -113,6 +150,8 @@ pub(super) struct Lake {
     height: f32,
     /// Where [`Lake::standing`] stood it up as a fall's face, its plane's z.
     at_z: Option<f32>,
+    /// Where [`Lake::moved`] moved it: its middle.
+    offset: Vec3,
 }
 
 impl Lake {
@@ -138,7 +177,26 @@ impl Lake {
             let (depth, shore) = strips[index % side];
             [depth, shore, 128, 128]
         });
-        Self { vertices, indices, texels: texels.collect(), flow_scale: 0.0, height: 0.0, at_z: None }
+        Self {
+            vertices,
+            indices,
+            texels: texels.collect(),
+            flow_scale: 0.0,
+            height: 0.0,
+            at_z: None,
+            offset: Vec3::ZERO,
+        }
+    }
+
+    /// The same flat square moved by `by` (M6 W11): beside another, or at another height.
+    fn moved(mut self, by: Vec3) -> Self {
+        for vertex in &mut self.vertices {
+            vertex[0] += by.x;
+            vertex[1] += by.y;
+            vertex[2] += by.z;
+        }
+        self.offset += by;
+        self
     }
 
     /// The same water running along +z at `speed` metres a second, every texel (M6 H3b): B and A at their reach.
@@ -167,10 +225,13 @@ impl Lake {
             indices: &self.indices,
             bounds: match self.at_z {
                 Some(z) => (Vec3::new(-HALF, -HALF, z), Vec3::new(HALF, HALF, z)),
-                None => (Vec3::new(-HALF, self.height, -HALF), Vec3::new(HALF, self.height, HALF)),
+                None => (
+                    self.offset + Vec3::new(-HALF, self.height, -HALF),
+                    self.offset + Vec3::new(HALF, self.height, HALF),
+                ),
             },
             info: WaterInfo {
-                origin: [-HALF, -HALF],
+                origin: [self.offset.x - HALF, self.offset.z - HALF],
                 texel: 1.0,
                 width: side,
                 height: side,
@@ -260,6 +321,8 @@ pub(super) struct Harness {
     weather: Weather,
     /// Rings spreading from points (M6 W5): none unless a test marks the water.
     ring_events: Vec<RingEvent>,
+    /// The characters listed each frame (M6 W11): none unless a test stands one.
+    characters: Vec<CharacterInstance>,
     /// Opaque instances added with the next frame.
     added: Vec<MeshInstance>,
     /// The opaque instances added so far, the next one's ID.
@@ -301,6 +364,7 @@ impl Harness {
             precipitation: PrecipitationFrame::default(),
             weather: Weather::DRY,
             ring_events: Vec::new(),
+            characters: Vec::new(),
             added: Vec::new(),
             instances: 0,
         }
@@ -348,6 +412,7 @@ impl Harness {
         packet.precipitation = self.precipitation.clone();
         packet.weather = self.weather;
         packet.ring_events.clone_from(&self.ring_events);
+        packet.characters.extend_from_slice(&self.characters);
         packet.post = passthrough();
         packet.instances.changed.append(&mut self.added);
         self.renderer.prepare(&self.gpu, self.packets.current());
@@ -407,6 +472,57 @@ impl Harness {
         };
         buffer.unmap();
         (frame, depth)
+    }
+
+    /// Stands a character at `center`: a ball of `radius`, flat `rgb` without rim or outline, listed with a body
+    /// from its bottom to its top (M6 W11).
+    fn character(&mut self, center: Vec3, radius: f32, rgb: Vec3) {
+        let document = AnimeCharacterMaterial {
+            base_color: rgb.extend(1.0).to_array(),
+            light_split: LightSplit { threshold: 0.0, softness: 0.02 },
+            regions: vec![CharacterRegion { shade_color: [1.0; 3], ..CharacterRegion::default() }],
+            rim: Rim { strength: 0.0, ..Rim::default() },
+            outline: Outline { width: 0.0, ..Outline::default() },
+            ..AnimeCharacterMaterial::default()
+        };
+        let (vertices, indices) = ball(radius);
+        let swizzles = vec![Swizzle::IDENTITY; document.textures().len()];
+        let placeholder = Material::from_document(&document, &swizzles).expect("valid");
+        let count = indices.len() as u32;
+        let mesh = Mesh::from_vertices(
+            &vertices,
+            indices,
+            vec![Submesh { first_index: 0, index_count: count, material: 0 }],
+            vec![MaterialSlot::embedded("ball", placeholder)],
+            PositionFormat::Float32,
+        );
+        let material = self.material(&document);
+        let bytes = mesh.to_cooked().expect("cook");
+        let mesh = self
+            .renderer
+            .upload_mesh(Mesh::read(&bytes).expect("a valid mesh"), &[material])
+            .expect("upload");
+        let id = InstanceId(self.instances);
+        self.instances += 1;
+        self.added.push(MeshInstance { id, mesh, transform: Mat4::from_translation(center) });
+        let sun = DirectionalLight {
+            direction: self.light.key_direction,
+            color: Vec3::ONE,
+            intensity: self.light.key,
+        };
+        self.characters.push(CharacterInstance {
+            id,
+            lighting: CharacterLighting::unstyled(sun),
+            face: CharacterFace::default(),
+            body: CharacterBody {
+                base: center - Vec3::Y * radius,
+                top: center + Vec3::Y * radius,
+                radius,
+                ..CharacterBody::default()
+            },
+            opacity: 1.0,
+            drive: MaterialDrive::NONE,
+        });
     }
 
     /// Stands an opaque wall in the lake: a quad facing +z at `z`, `half_width` from x = 0 each way, from `bottom`
@@ -2592,4 +2708,200 @@ fn foam_leaves_a_swimmers_back_just_under_the_surface() {
     assert!(covered > 2000, "the back is in view: {covered} pixels");
     assert!(back <= 16, "the back just under the surface takes no foam but at its rim: {back} pixels");
     assert!(through > 20, "the block through the surface takes the line: {through} pixels");
+}
+
+/// Mobile-High's settings with the characters' planar reflection `on` or not (M6 W11).
+fn mobile_high(on: bool) -> RenderSettings {
+    let settings = TierTable::shipped().get(TierId::MobileHigh).render_settings();
+    assert!(settings.planar_reflection, "Mobile-High mirrors characters in water");
+    RenderSettings { planar_reflection: on, ..settings }
+}
+
+/// The ball standing over the lake's far side in the planar tests: red, 0.3 m, its bottom 0.2 m over the water.
+const BALL: Vec3 = Vec3::new(0.0, 0.5, -1.5);
+const BALL_RADIUS: f32 = 0.3;
+/// The eye looking down the lake at it: the ball's mirror image lies in the water between them.
+const PLANAR_EYE: Vec3 = Vec3::new(0.0, 0.8, 3.0);
+
+/// The planar tests' light: the hemisphere at 1 and a grey sky the water reflects, which a ball's image covers.
+const PLANAR_LIGHT: Light = Light { sky: Vec3::splat(0.6), ..AMBIENT };
+const RED: Vec3 = Vec3::new(1.0, 0.0, 0.0);
+
+/// The planar tests' frame: `settings`, the lakes `lakes` (each a full mirror, still), a ball of `ball`'s colour at
+/// `at` if any, seen from `PLANAR_EYE` looking at `toward`.
+fn planar_frame(
+    gpu: &Arc<GpuContext>,
+    settings: RenderSettings,
+    lakes: &[Lake],
+    ball: Option<(Vec3, Vec3)>,
+    toward: Vec3,
+) -> Frame {
+    let mut harness = Harness::on(gpu.clone(), settings, PLANAR_LIGHT);
+    harness.camera = CameraData::look_at(PLANAR_EYE, toward, Vec3::Y, FOV, 1.0, 0.05);
+    let mirror = harness.material(&WaterMaterial { reflection: 1.0, ..still() });
+    for lake in lakes {
+        harness.lake(lake, Some(mirror));
+    }
+    if let Some((at, rgb)) = ball {
+        harness.character(at, BALL_RADIUS, rgb);
+    }
+    harness.settle(4)
+}
+
+/// [`planar_frame`] with the lake about the origin if `lake` and a ball of `rgb` at `BALL` if any.
+fn planar_scene(gpu: &Arc<GpuContext>, settings: RenderSettings, lake: bool, ball: Option<Vec3>) -> Frame {
+    let lakes = if lake { vec![Lake::new(OPEN, 4)] } else { Vec::new() };
+    planar_frame(gpu, settings, &lakes, ball.map(|rgb| (BALL, rgb)), Vec3::new(0.0, 0.0, -1.0))
+}
+
+/// Where the ray from the eye to `point`'s image in the plane at height 0 meets the plane.
+fn on_the_water(point: Vec3) -> Vec3 {
+    at_height(point, 0.0)
+}
+
+/// Where the ray from the eye to `point`'s image under the plane y = 0 crosses the height `y`.
+fn at_height(point: Vec3, y: f32) -> Vec3 {
+    let image = Vec3::new(point.x, -point.y, point.z);
+    PLANAR_EYE + (image - PLANAR_EYE) * ((PLANAR_EYE.y - y) / (PLANAR_EYE.y - image.y))
+}
+
+fn planar_gpu() -> Arc<GpuContext> {
+    let instance = GpuInstance::new(&GpuInstanceDesc::default()).expect("instance");
+    Arc::new(GpuContext::new(&instance, &GpuContextDesc::default(), None).expect("device"))
+}
+
+/// The characters' planar reflection (M6 W11): on Mobile-High a character standing over the lake shows in the
+/// water's pixels where its mirror image lies, red over the sky's reflection, and the frame is the one without the
+/// mirror everywhere else, to the byte outside the image's bounds as seen (the ball itself, the water around the
+/// image and the ground beyond). The frame counts one mirrored frame, its one character and the target's bytes, a
+/// quarter of the scene's pixels.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_character_over_the_water_shows_in_it_on_mobile_high_and_nowhere_else() {
+    let gpu = planar_gpu();
+    let (mirrored, plain) = (
+        planar_scene(&gpu, mobile_high(true), true, Some(RED)),
+        planar_scene(&gpu, mobile_high(false), true, Some(RED)),
+    );
+    assert_eq!(
+        mirrored.stats.pipelines.first_use_builds, plain.stats.pipelines.first_use_builds,
+        "the mirror builds no pipeline of its own"
+    );
+    let stats = mirrored.stats.planar_reflection;
+    assert!(stats.enabled && stats.mirrored && stats.characters == 1, "{stats:?}");
+    let (width, height) = mirrored.stats.scene_size;
+    assert_eq!(stats.size, (width.div_ceil(2), height.div_ceil(2)));
+    assert_eq!(stats.bytes, u64::from(stats.size.0) * u64::from(stats.size.1) * 8);
+    let off = plain.stats.planar_reflection;
+    assert!(!off.enabled && !off.mirrored && off.bytes == 0, "{off:?}");
+    // The ball's image through the water: its centre's ray from the eye meets the water at z ≈ 0.23.
+    let image = Vec3::new(BALL.x, -BALL.y, BALL.z);
+    let crossing = PLANAR_EYE.y / (PLANAR_EYE.y - image.y);
+    let surface = PLANAR_EYE + (image - PLANAR_EYE) * crossing;
+    let (red, sky) = (mirrored.at(surface), plain.at(surface));
+    // The ball covers the sky's reflection: its green goes, its red stays.
+    assert!(
+        sky.y - red.y > 0.03 && red.x - red.y > sky.x - sky.y + 0.03,
+        "the ball in the water: {red} over {sky}"
+    );
+    // Every pixel that differs lies within the image's bounds as seen, two of the mirror's pixels out.
+    let view_proj = mirrored.camera.proj * mirrored.camera.view;
+    let corners = (0..8).map(|corner: u32| {
+        let pick = |bit: u32| if corner >> bit & 1 == 1 { BALL_RADIUS } else { -BALL_RADIUS };
+        let ndc = view_proj.project_point3(image + Vec3::new(pick(0), pick(1), pick(2)));
+        Vec2::new((ndc.x + 1.0) * 0.5 * SIDE as f32, (1.0 - ndc.y) * 0.5 * SIDE as f32)
+    });
+    let (low, high) = corners
+        .fold((Vec2::splat(f32::MAX), Vec2::splat(f32::MIN)), |(low, high), at| (low.min(at), high.max(at)));
+    let (low, high) = (low - 4.0, high + 4.0);
+    let mut differing = 0;
+    for (index, (a, b)) in mirrored.pixels.iter().zip(&plain.pixels).enumerate() {
+        if a != b {
+            differing += 1;
+            let at = Vec2::new((index as u32 % SIDE) as f32 + 0.5, (index as u32 / SIDE) as f32 + 0.5);
+            assert!(
+                at.cmpge(low).all() && at.cmple(high).all(),
+                "pixel {at} differs ({a:?} against {b:?}) outside the image's bounds {low} to {high}"
+            );
+        }
+    }
+    assert!(differing > 10, "the image covers pixels: {differing}");
+}
+
+/// A renderer that traces (Desktop-High) never mirrors: the setting on draws as off, to the byte, and holds
+/// nothing. And Mobile-High with the setting on but no water, or water and no character, mirrors nothing, makes no
+/// target and builds no pipeline more than with it off, drawing as off to the byte.
+#[test]
+#[ignore = "needs a GPU"]
+fn the_mirror_draws_nothing_and_holds_nothing_where_it_has_nothing_to_mirror() {
+    let gpu = planar_gpu();
+    let desktop = TierTable::shipped().get(TierId::DesktopHigh).render_settings();
+    let on = planar_scene(&gpu, RenderSettings { planar_reflection: true, ..desktop }, true, Some(RED));
+    let off = planar_scene(&gpu, RenderSettings { planar_reflection: false, ..desktop }, true, Some(RED));
+    assert!(!on.stats.planar_reflection.enabled && on.stats.planar_reflection.bytes == 0);
+    assert!(on.pixels == off.pixels, "Desktop-High draws the same with the setting on and off");
+    for (lake, character) in [(false, true), (true, false)] {
+        let (on, off) = (
+            planar_scene(&gpu, mobile_high(true), lake, character.then_some(RED)),
+            planar_scene(&gpu, mobile_high(false), lake, character.then_some(RED)),
+        );
+        let stats = on.stats.planar_reflection;
+        assert!(
+            stats.enabled
+                && !stats.mirrored
+                && stats.characters == 0
+                && stats.bytes == 0
+                && stats.size == (0, 0),
+            "water {lake}, character {character}: {stats:?}"
+        );
+        assert_eq!(
+            on.stats.pipelines.first_use_builds, off.stats.pipelines.first_use_builds,
+            "water {lake}, character {character}: no pipeline more"
+        );
+        assert!(on.pixels == off.pixels, "water {lake}, character {character}: drawn as off");
+    }
+}
+
+/// The mirror covers what the water reflects (M6 W11's review, R1): a black ball's image darkens the sky's
+/// reflection where it lies, rather than adding nothing to it.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_black_character_darkens_the_waters_reflection() {
+    let gpu = planar_gpu();
+    let mirrored = planar_scene(&gpu, mobile_high(true), true, Some(Vec3::ZERO));
+    let plain = planar_scene(&gpu, mobile_high(false), true, Some(Vec3::ZERO));
+    assert!(mirrored.stats.planar_reflection.mirrored);
+    let surface = on_the_water(BALL);
+    let (dark, sky) = (mirrored.at(surface), plain.at(surface));
+    assert!(dark.element_sum() < sky.element_sum() - 0.05, "the black ball in the water: {dark} under {sky}");
+}
+
+/// Only the mirrored body's water reads the mirror (M6 W11's review, R2): the pond nearest the eye mirrors, and a
+/// second body 0.3 m lower beside it, where the ball's image through the pond's plane lies on screen, reads none,
+/// drawing as without the mirror to the byte.
+#[test]
+#[ignore = "needs a GPU"]
+fn water_off_the_mirrors_plane_reads_none_of_it() {
+    let gpu = planar_gpu();
+    // The pond left of x = 0, the lower body right of it; the ball over the lower one, within reach of the pond,
+    // its image through the pond's plane meeting y = 0 right of the pond and y = -0.3 within the lower body.
+    let lakes = || {
+        [
+            Lake::new(OPEN, 4).moved(Vec3::new(-HALF, 0.0, 0.0)),
+            Lake::new(OPEN, 4).moved(Vec3::new(HALF, -0.3, 0.0)),
+        ]
+    };
+    let ball = Vec3::new(1.0, 0.5, -1.5);
+    let toward = Vec3::new(0.5, 0.0, -1.0);
+    let lower = at_height(ball, -0.3);
+    assert!(
+        (0.0..2.0 * HALF).contains(&lower.x) && (-HALF..HALF).contains(&lower.z),
+        "the image's ray crosses the lower body: {lower}"
+    );
+    let on = planar_frame(&gpu, mobile_high(true), &lakes(), Some((ball, RED)), toward);
+    let off = planar_frame(&gpu, mobile_high(false), &lakes(), Some((ball, RED)), toward);
+    let stats = on.stats.planar_reflection;
+    assert!(stats.mirrored && stats.characters == 1, "the pond mirrors the ball: {stats:?}");
+    assert!(on_the_water(ball).x > 0.0, "the image lies off the pond");
+    assert!(on.pixels == off.pixels, "the lower body draws as without the mirror");
 }

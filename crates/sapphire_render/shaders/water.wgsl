@@ -219,6 +219,9 @@ const WATER_EVENT_LIP: f32 = 0.4;
 // Screen-space reflections are read (M6 W10, `screen_reflections::override_constant::READ`): a renderer that
 // traces them, the desktops'.
 override SCREEN_REFLECTIONS: bool = false;
+// The characters mirrored in water are read (M6 W11, `planar_reflection::override_constant::READ`): a renderer that
+// mirrors them, Mobile-High's, which traces nothing.
+override PLANAR_REFLECTIONS: bool = false;
 
 // One body's uniforms (`water::GpuWaterBody`). 512 bytes.
 struct WaterBody {
@@ -257,6 +260,8 @@ struct WaterBody {
 
 // The frame's ring events at points (M6 W5, `water::RingEvent`): `count.x` of them, those that show most first.
 // Each its start (xyz) and age (w, seconds), then its swimmer's velocity along X and Z, its strength and its size.
+// The header's other words: `count.y` and `count.z` the characters' mirror's plane height and gate width (M6 W11,
+// f32 bits, `Water::set_mirror`; width 0 reads none); `count.w` is free.
 struct WaterRingEvent {
     place: vec4<f32>,
     motion: vec4<f32>,
@@ -288,6 +293,8 @@ struct WaterVaryings {
     @location(1) uv: vec2<f32>,
     // Where the point was at rest (world X and Z), which the waves' slope is read at.
     @location(2) rest: vec2<f32>,
+    // Its height at rest, before the waves (M6 W11): the characters' mirror's gate.
+    @location(3) rest_height: f32,
 }
 
 // The waves (M6 H1a): how far the rest surface's point `rest` moves at `time`, metres.
@@ -316,6 +323,7 @@ fn vs_water(vertex: WaterVertex) -> WaterVaryings {
     out.world_position = world;
     out.uv = vertex.uv;
     out.rest = vertex.position.xz;
+    out.rest_height = vertex.position.y;
     return out;
 }
 
@@ -345,6 +353,7 @@ fn vs_ocean(@builtin(vertex_index) index: u32, @location(0) ring: vec4<f32>) -> 
     out.world_position = world;
     out.uv = point.rest;
     out.rest = point.rest;
+    out.rest_height = water_body.shape.y;
     return out;
 }
 
@@ -970,6 +979,19 @@ fn fs_water(in: WaterVaryings) -> @location(0) vec4<f32> {
     var env = water_reflection(in.world_position, vec3<f32>(reflected_dir.x, abs(reflected_dir.y), reflected_dir.z), roughness);
     if SCREEN_REFLECTIONS {
         env = screen_reflection_over(env, in.clip_position.xy, n, up, roughness);
+    }
+    // The characters mirrored in water (M6 W11): only water whose rest height lies on the mirrored body's plane,
+    // whatever its waves do, the plane's height and the gate's width in the ring-events header's second and third
+    // words (0 wide on a frame that mirrors nothing); whole within half the width, fading out to its edge.
+    if PLANAR_REFLECTIONS {
+        let plane = bitcast<f32>(water_ring_events.count.y);
+        let width = bitcast<f32>(water_ring_events.count.z);
+        let off = abs(in.rest_height - plane);
+        if width > 0.0 && off < width {
+            let over = planar_reflection_over(env, in.clip_position.xy, n, up, roughness);
+            let share = 1.0 - smoothstep(0.5 * width, width, off);
+            env = select(mix(env, over, share), over, share >= 1.0);
+        }
     }
     let h = normalize(l + v);
     // The sun's glint, painted: its size a multiple of the roughness, its peak stepped into bands where the

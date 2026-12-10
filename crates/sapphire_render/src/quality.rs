@@ -366,6 +366,10 @@ pub struct QualityTier {
     /// none.
     #[serde(default)]
     pub screen_reflections: ScreenReflections,
+    /// The characters mirrored in water (M6 W11, [`RenderSettings::planar_reflection`]): Mobile-High's. A table
+    /// without it mirrors none.
+    #[serde(default)]
+    pub planar_reflection: bool,
     /// Distance and size culling (M5 D3, [`RenderSettings::culling`]). A table without it culls by
     /// neither.
     #[serde(default)]
@@ -669,6 +673,7 @@ impl QualityTier {
             depth_of_field: self.depth_of_field,
             distortion: self.distortion,
             screen_reflections: self.screen_reflections,
+            planar_reflection: self.planar_reflection,
             upscaler: self.upscaler,
             shafts: self.shafts,
             adaptation: self.adaptation,

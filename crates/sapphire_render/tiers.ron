@@ -168,6 +168,11 @@
 //   none on the phones, which have no history to trace into. A frame where nothing asks traces nothing. One
 //   compute pipeline on each desktop tier, built with its renderer, and the water's rest depth's where a body
 //   draws; the row's kill line (over 0.6 ms on Desktop-High) prices Desktop-High's.
+// - `planar_reflection` (M6 W11, `sapphire_render::planar_reflection`, a spike): on Mobile-High, which traces
+//   nothing, the frame's characters drawn again from the camera mirrored through the water's plane, at half the
+//   scene's width and height through the tier's own pipelines, which the water reads over its probe; only on a frame
+//   where water draws and a character stands within 4 m of it. No pipeline of its own. The desktops trace instead,
+//   and Mobile-Low has neither. The row's kill line (over 0.3 ms or 5% of the frame) prices it.
 // - `culling` (M5 D3, `sapphire_render::view_cull`): what the views leave out beyond what they
 //   can't see. `distance`, meters from the camera to an instance's nearest point, is a cap past the
 //   zones' farthest backdrops (the look-dev town's far range ends 3.2 km out), since the renderer
@@ -548,6 +553,7 @@
                 inset: (max_side: 720, supersample: One, cutin_side: 1280, cutin_supersample: One, cutin_filter: false),
                 depth_of_field: (insets: true),
                 distortion: Quarter,
+                planar_reflection: true,
                 culling: (distance: 5000, least_pixels: 1.5, least_texels: 1.0),
                 upscaler: Edge(sharpen: 50),
                 opaque_runs: true,

@@ -1863,7 +1863,7 @@ mod tests {
     #[test]
     fn a_walk_trace_line_ends_with_the_pipelines_by_pass() {
         let header = format!("{WALK_TRACE_HEADER}{TRACE_COLUMNS}");
-        let counted = Counted { pipelines_by_pass: [1, 2, 3, 4, 5, 6, 7, 8], ..Counted::default() };
+        let counted = Counted { pipelines_by_pass: [1, 2, 3, 4, 5, 6, 7, 8, 9], ..Counted::default() };
         let mut line = String::from("40,1");
         counted_into(Some(1.5), None, &counted, &Timed::default(), &mut line);
         assert_eq!(line.split(',').count(), header.split(',').count(), "{line}");

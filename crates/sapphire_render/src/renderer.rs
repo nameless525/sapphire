@@ -78,6 +78,7 @@ use crate::pipelines::{
     SCENE_COLOR_FORMAT, Shading, SurfaceVariant, SurfaceWeather, TerrainPipelines, VELOCITY_FORMAT,
     frame_binding, scene_depth_format, tie_stencil_ops,
 };
+use crate::planar_reflection::{PlanarReflection, PlanarReflectionStats};
 use crate::post::{
     AdaptationStats, DepthOfFieldSettings, InsetResolve, PostEffectSettings, PostInputs, PostProcess,
     PostStats, PostVariants, SunOnScreen, Upscaler,
@@ -337,6 +338,12 @@ pub struct RenderSettings {
     /// under temporal AA's own resolve, whose history they read; off, nothing is built and every pipeline is as it
     /// was without them.
     pub screen_reflections: ScreenReflections,
+    /// The characters mirrored in water (M6 W11, the [`planar_reflection`](crate::planar_reflection) module): on
+    /// Mobile-High, which traces no reflections, the frame's characters drawn again through the water's plane at
+    /// half the scene's size, which the water reads over its probe. A renderer that traces screen-space reflections
+    /// never mirrors, whatever this says; off, the default, nothing is allocated and the water's pipelines are as
+    /// they were.
+    pub planar_reflection: bool,
     /// Ambient occlusion (M1 W5, the [`ambient`](crate::ambient) module): capsule AO from the
     /// characters' bodies, and GTAO. Off draws none: no passes, and shaders compiled as they were
     /// without it.
@@ -586,6 +593,7 @@ impl Default for RenderSettings {
             cover_surfaces: CoverSurfaceSettings::default(),
             ice_surfaces: IceSurfaceSettings::default(),
             screen_reflections: ScreenReflections::Off,
+            planar_reflection: false,
             ambient_occlusion: AmbientOcclusion::OFF,
             reflections: ReflectionSettings::default(),
             inset: InsetSettings::default(),
@@ -1018,6 +1026,9 @@ pub struct RenderStats {
     /// The frame's traced reflections (M6 W10, the [`screen_reflections`](crate::screen_reflections) module):
     /// whether the renderer traces and the pass ran, and its pixels.
     pub screen_reflections: ScreenReflectionStats,
+    /// The frame's characters mirrored in water (M6 W11, the [`planar_reflection`](crate::planar_reflection)
+    /// module): whether the renderer mirrors and the frame did, the instances mirrored, and its target's bytes.
+    pub planar_reflection: PlanarReflectionStats,
     /// The frame's effects (M2 E2), and what the simulation that made them reported.
     pub vfx: VfxRenderStats,
     /// The on-screen interface's quads and what it built (M2 I2).
@@ -1176,6 +1187,8 @@ pub struct Renderer {
     /// What group 0 binds for the traced reflections where nothing traces: a renderer that doesn't, and every
     /// inset, whose views the main view's trace doesn't fit.
     no_screen_reflections: wgpu::TextureView,
+    /// The characters mirrored in water (M6 W11): made with the renderer where it mirrors them, `None` elsewhere.
+    planar_reflection: Option<Box<PlanarReflection>>,
     labels: bool,
     layouts: Layouts,
     pipelines: Pipelines,
@@ -1438,6 +1451,8 @@ impl Renderer {
             settings.screen_reflections,
             settings.temporal && upscaler.0 == TemporalUpscaler::Taau,
         );
+        // The characters mirrored in water (M6 W11), where nothing traces: the trace holds binding 25.
+        let mirrors = crate::planar_reflection::mirrors(settings.planar_reflection, traces);
         if let Some(shadows) = &settings.shadows {
             shadows.check_limit(gpu.device().limits().max_texture_dimension_2d)?;
         }
@@ -1596,15 +1611,17 @@ impl Renderer {
             prepass: settings.temporal,
             shadows: settings.shadows.as_ref().map(ShadowSettings::constants),
             traces,
+            mirrors,
         });
         vfx.set_stateless_particles(settings.stateless_particles);
         // Every view at a stride of `min_uniform_buffer_offset_alignment`, each bound by offset:
         // the main camera, then the sky cube's faces, then the shadow cascades and character
-        // maps (M1 R4), then the insets (M3 U6).
+        // maps (M1 R4), then the insets (M3 U6), then the characters mirrored in water where the renderer mirrors
+        // them (M6 W11).
         let view_stride = (size_of::<ViewUniforms>() as u32)
             .next_multiple_of(device.limits().min_uniform_buffer_offset_alignment);
         let first_inset_view = FIRST_SHADOW_VIEW + shadows.views();
-        let views = first_inset_view + MAX_INSETS as u32;
+        let views = first_inset_view + MAX_INSETS as u32 + u32::from(mirrors);
         let view_uniforms = uniform("view uniforms", (view_stride * views) as usize);
         for face in 0..sky::CUBE_FACES {
             let camera = cube_face_camera(face as usize);
@@ -1649,6 +1666,20 @@ impl Renderer {
                 screen_reflections: &no_screen_reflections,
             },
         );
+        let planar_reflection = mirrors.then(|| {
+            let world = FrameBindings {
+                uniforms: &frame_uniforms,
+                lights: &lights,
+                characters: &characters,
+                shadows: &shadows,
+                character_prepass: &character_prepass,
+                ambient: &ambient,
+                shelter: shelter.view(),
+                inset: false,
+                screen_reflections: &no_screen_reflections,
+            };
+            Box::new(PlanarReflection::new(&device, gpu.queue(), &layouts, world))
+        });
         let scene = Box::new(GpuScene::new(&device));
         let wind = GpuWind::new(&device);
         let field = Box::new(FoliageField::new(&device, &layouts));
@@ -1727,6 +1758,7 @@ impl Renderer {
             shelter,
             screen_reflections,
             no_screen_reflections,
+            planar_reflection,
             labels: gpu.label("").is_some(),
             layouts,
             pipelines,
@@ -4305,6 +4337,11 @@ impl Renderer {
                 labels: self.labels,
             };
             self.insets.prepare(packet, self.scene.slots(), &world, &bindings);
+            // The characters the mirror may draw (M6 W11), planned once the frame knows its water.
+            if let Some(mirror) = &mut self.planar_reflection {
+                let slots = self.scene.slots();
+                mirror.take_characters(&packet.characters, |id| slots.slot(id));
+            }
             if self.insets.any() {
                 let soft_backdrop = self.insets.any_soft_backdrop(packet);
                 self.checked_build(|renderer| {
@@ -4522,6 +4559,10 @@ impl Renderer {
         self.previous_clip_from_world = recorded.previous_clip_from_world;
         self.skinning.frame_lost();
         self.ambient.frame_lost();
+        // The mirror's picture (M6 W11) is planned as the frame records: what it drew or cleared may not be there.
+        if let Some(mirror) = &mut self.planar_reflection {
+            mirror.frame_lost();
+        }
         self.sky.frame_lost();
         self.wind.frame_lost();
         self.post.frame_lost();
@@ -4790,6 +4831,23 @@ impl Renderer {
         // The characters' capsules by cluster (M5 L18), for the main view as it is drawn.
         let masks = self.bin_capsules(&camera, size, jitter);
         constants = constants.with_capsules(masks, self.lights.capsule_bins().capacity());
+        // The characters mirrored in water (M6 W11): through the plane of the water this frame draws nearest under the
+        // eye, where a character stands within reach of it; else a picture an earlier frame left is cleared. Its
+        // target, made by the first frame that mirrors and following the scene's size, is bound in group 0.
+        let plane = self.water.mirror_plane(camera.position);
+        if self
+            .planar_reflection
+            .as_deref_mut()
+            .is_some_and(|mirror| mirror.plan(&camera, plane, &constants, size))
+        {
+            self.rebuild_frame_bind_groups();
+        }
+        self.stats.planar_reflection =
+            self.planar_reflection.as_deref().map(PlanarReflection::stats).unwrap_or_default();
+        // Only the mirrored body's water reads it: the plane, or none, in the water's ring-events header.
+        if let Some(mirror) = self.planar_reflection.as_deref() {
+            self.water.set_mirror(&self.queue, mirror.plane());
+        }
         // Skinning poses only what some view draws this frame (M5 D3).
         let view_cull = &self.view_cull;
         self.skinning.begin_record(&self.device, &self.queue, &self.meshes, |slot| view_cull.drawn(slot));
@@ -4890,6 +4948,7 @@ impl Renderer {
             ref beams,
             ref shelter,
             ref mut screen_reflections,
+            ref planar_reflection,
             ref color_vision_draw,
             ref frame_ran,
             ref mut measure,
@@ -4961,6 +5020,10 @@ impl Renderer {
         let skinning_frame = skinning.frame();
         // The insets (M3 U6): their uploads, those that draw, and those the interface shows.
         let inset_frame = insets.split_for_record(first_inset_view, view_stride);
+        // The characters mirrored in water (M6 W11), its view after the insets'.
+        let mirror_view = view_stride * (first_inset_view + MAX_INSETS as u32);
+        let mirror_frame =
+            planar_reflection.as_deref().and_then(|mirror| mirror.split_for_record(mirror_view));
         // Each view's list (M5 D1): what its passes draw, in their order, from the draw list's
         // groups, tested here once rather than by each pass as it records.
         let lists = {
@@ -4988,6 +5051,14 @@ impl Renderer {
                 let inset = ViewTests { stand: draw.stand, ..world };
                 lists.compact_view(Walk::InsetMain(index), draw_list, &inset);
                 lists.compact_view(Walk::InsetCharacters(index), draw_list, &inset.with_instance(listed));
+            }
+            // The mirror (M6 W11) draws the characters within reach of the water of those the main view draws.
+            if let Some(mirror) = planar_reflection
+                .as_deref()
+                .filter(|_| mirror_frame.as_ref().is_some_and(|frame| frame.draws))
+            {
+                let mirrored = world.with_instance(|slot| listed(slot) && mirror.mirrors_slot(slot));
+                lists.compact_view(Walk::Mirror, draw_list, &mirrored);
             }
             // A scale view (M5 X1) replays the main view's draws with what it culled.
             if debug_views.as_deref().is_some_and(DebugViews::walks_unculled) {
@@ -5186,6 +5257,9 @@ impl Renderer {
             }
             for inset in inset_uploads.iter().flatten() {
                 inset.write(uploads, ctx.encoder, view_uniforms);
+            }
+            if let Some(mirror) = &mirror_frame {
+                mirror.write(uploads, ctx.encoder, view_uniforms);
             }
             uploads.finish_and_recall_on_submit(ctx.encoder);
         });
@@ -5518,6 +5592,72 @@ impl Renderer {
                 water,
             };
             pass.add(graph, view_bind_group, inputs, labels);
+        }
+
+        // The characters mirrored in water (M6 W11), before the main pass, whose water reads them through group 0: a
+        // side effect, since its target is persistent, drawing through the main pass's pipelines from the mirrored
+        // view, its MSAA colour and depth in tile memory as the main pass's. A frame after one that mirrored that
+        // mirrors nothing only clears it.
+        if let Some(mirror) = mirror_frame {
+            let mirror_attachment = |format| TransientDesc {
+                width: mirror.size.0,
+                height: mirror.size.1,
+                format,
+                sample_count: samples,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TRANSIENT_ATTACHMENT,
+            };
+            let msaa = (mirror.draws && samples > 1).then(|| {
+                graph.create_texture("planar reflection msaa color", mirror_attachment(SCENE_COLOR_FORMAT))
+            });
+            let mirror_depth = mirror
+                .draws
+                .then(|| graph.create_texture("planar reflection depth", mirror_attachment(depth_format)));
+            let draws = MeshDraws { counter: counts.get(Counted::Mirror), walk: Walk::Mirror, ..mesh_draws };
+            let mut pass =
+                graph.add_pass(crate::planar_reflection::PASS).weight(pass_weight::CHARACTERS).side_effect();
+            for texture in msaa.into_iter().chain(mirror_depth) {
+                pass = pass.write(texture);
+            }
+            pass.record(move |ctx| {
+                let (view, resolve_target, store) = match msaa {
+                    Some(msaa) => (ctx.view(msaa), Some(mirror.target), wgpu::StoreOp::Discard),
+                    None => (mirror.target, None, wgpu::StoreOp::Store),
+                };
+                let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: labels.then_some(crate::planar_reflection::PASS),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view,
+                        depth_slice: None,
+                        resolve_target,
+                        // Opaque black where no character covers: the character pipelines write alpha 0 where
+                        // one does (post's mask), so the read takes 1 − alpha as coverage.
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store },
+                    })],
+                    depth_stencil_attachment: mirror_depth.map(|depth| {
+                        wgpu::RenderPassDepthStencilAttachment {
+                            view: ctx.view(depth),
+                            depth_ops: Some(wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(0.0),
+                                store: wgpu::StoreOp::Discard,
+                            }),
+                            stencil_ops: tie_stencil_ops(depth_format, wgpu::StoreOp::Discard),
+                        }
+                    }),
+                    timestamp_writes: ctx.timestamp_writes(),
+                    ..Default::default()
+                });
+                if !mirror.draws {
+                    return;
+                }
+                pass.set_bind_group(1, view_bind_group, &[mirror.view_offset]);
+                pass.set_index_buffer(meshes.index_buffer().slice(..), wgpu::IndexFormat::Uint32);
+                let pipeline = |format, variant, set| {
+                    main_pass_pipeline(pipelines, format, variant, set, MainDepth::Own).map(DrawThrough::One)
+                };
+                let groups = MeshGroups { frame: mirror.frame_groups, scene: scene_bind_groups };
+                draws.count_left_out();
+                draw_main_pass(&mut pass, &pipeline, &draws, groups, None, None, |_| true);
+            });
         }
 
         // Fog cards fade against the scene prepass's depth where the frame has it.
@@ -6757,6 +6897,7 @@ impl Renderer {
             ambient,
             shelter,
             no_screen_reflections,
+            planar_reflection,
             post,
             ui,
             labels,
@@ -6774,9 +6915,14 @@ impl Renderer {
             screen_reflections: no_screen_reflections,
         };
         insets.rebind(&InsetBindings { device, layouts, world, post, ui, labels: *labels });
+        // And the mirror's (M6 W11), whose view the main view's trace or mirror doesn't fit either.
+        if let Some(mirror) = planar_reflection {
+            mirror.rebind(layouts, world);
+        }
     }
 
-    /// What the world's group 0 binds: the main view's, with its traced reflections where it traces them.
+    /// What the world's group 0 binds: the main view's, with its traced reflections where it traces them, or its
+    /// characters mirrored in water where it mirrors them (M6 W11).
     fn frame_bindings(&self) -> FrameBindings<'_> {
         FrameBindings {
             uniforms: &self.frame_uniforms,
@@ -6791,6 +6937,7 @@ impl Renderer {
                 .screen_reflections
                 .as_deref()
                 .and_then(ScreenReflectionPass::view)
+                .or(self.planar_reflection.as_deref().map(PlanarReflection::view))
                 .unwrap_or(&self.no_screen_reflections),
         }
     }

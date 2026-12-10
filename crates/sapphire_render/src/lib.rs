@@ -391,7 +391,7 @@
 //! | 0 frame | 15: texture | fragment | GTAO's visibility and depth at half resolution (one open texel without GTAO) | the ambient pass's GTAO |
 //! | 0 frame | 16: sampler | vertex, fragment | linear clamped: the atlas and the reflection cube | — |
 //! | 0 frame | 23: `u32` texture | fragment | the shelter map (M6 W6), the roof heights about the camera the world's wet surfaces read (M6 W7); the world's frame group alone | when the camera's shelter moves |
-//! | 0 frame | 25: texture | fragment | the traced reflections (M6 W10, `screen_reflections`), colour × confidence and confidence at half or a quarter of the scene's size, which the environment's wet surfaces, the water and the anime characters' reflection add read on a renderer that traces; the world's and the characters' frame groups (the sky's leaves it out); a transparent 1 × 1 stand-in where nothing traces and in every inset | the screen reflections' pass, on a frame where something asks |
+//! | 0 frame | 25: texture | fragment | the traced reflections (M6 W10, `screen_reflections`), colour × confidence and confidence at half or a quarter of the scene's size, which the environment's wet surfaces, the water and the anime characters' reflection add read on a renderer that traces; the world's and the characters' frame groups (the sky's leaves it out); on Mobile-High, which traces nothing, the characters mirrored in water (M6 W11, `planar_reflection`) at half the scene's size, colour × coverage and coverage, which the water reads; a transparent 1 × 1 stand-in where neither is drawn, in every inset and in the mirror's own view | the screen reflections' pass, on a frame where something asks; the planar reflection's pass, on a frame that mirrors |
 //! | 0 unpack | 24: `u32` texture | fragment | the scene prepass's `character values` (M6 F4), the only binding of the layout the character section's unpacking triangle binds (`Layouts::character_depth`); 24 is reserved for it, so group 0's own numbering never takes it | the scene prepass's character section |
 //! | 1 view | uniform, dynamic offset | vertex, fragment, compute | matrices (this frame's and the last drawn one's view-projection), camera, viewport | `record` |
 //! | 2 scene | 0: storage | vertex | instance transforms (current and last drawn) and character entries, by slot | `prepare`, changed instances only, and once more when they come to rest |
@@ -1017,6 +1017,7 @@ mod raise_staging;
 mod panics;
 mod pipeline_builds;
 mod pipelines;
+pub mod planar_reflection;
 pub mod post;
 pub mod precipitation;
 pub mod quality;
@@ -1085,6 +1086,7 @@ pub use pipeline_builds::{
     FirstUseBuild, FirstUseReport, PipelineFamily, PipelineInventory, PipelineStats, PipelineWarmup,
     WarmUpBuilds, warm_up_builds,
 };
+pub use planar_reflection::PlanarReflectionStats;
 pub use post::{
     ADAPTATION_BAND, ADAPTATION_DEAD_BAND, ADAPTATION_KEY, ADAPTATION_PASS, AdaptationStats, BloomParams,
     CharacterBloom, ChromaticAberration, ColorGrade, Crt, DepthOfFieldSettings, Desaturation, Diffusion,

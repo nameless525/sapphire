@@ -8,7 +8,8 @@
 //! number, one identity and the project's icon, staged for each store's own package; `symbolicate` reads its
 //! crashes back with the symbols kept beside it, `symbols` writes their whole Breakpad store, and
 //! `store-shots` draws the stores' screenshots by the goldens' road. `patch` serves a release from this
-//! machine and runs Exit test 2's lane (M4 P4), and `bench-scale` runs the benches at scale (M5 Z1).
+//! machine and runs Exit test 2's lane (M4 P4), `bench-scale` runs the benches at scale (M5 Z1), and
+//! `phone-session` takes every reading M6 owes a phone on one device (M6 X3).
 
 mod bench;
 mod bench_scale;
@@ -20,6 +21,7 @@ mod golden;
 mod layers;
 mod link;
 mod patch;
+mod phone_session;
 mod platforms;
 mod playtest;
 mod release;
@@ -246,6 +248,17 @@ Commands:
       as <run>.<tier>.<device>.r<n>.log, prints the device's verdicts by counts, failing on a fail,
       and shuts the device down. Only one device may be up: run it under the device slot.
       --dry-run bundles and stops. `bench-scale launch` is its launcher, for the testkit.
+  phone-session --platform ios|ios-sim|android [--device <id>] [--out <dir>] [--quick] [--dry-run]
+                [--identity <name> --profile <file>]
+      The phone session (M6 X3, docs/m6-exit-run.md): every reading M6 owes a phone, in order, from
+      bench/phone-session.ron. Bundles the release dev sandbox with the mobile cook and the ci
+      district, installs it fresh on the phone --device names (ios: signed with --identity and
+      --profile) or on a private simulator or the headless emulator it boots, copies the committed
+      replays there, runs B9's phone arms and X3's, the thirty-minute sittings and the windows, reads
+      the device, and writes report.md: each reading with what it decides and what it feeds, those a
+      simulator can't take marked so. Into target/phone-session/<commit>/<platform>[-quick]/ unless
+      --out. --quick runs the arms at 200 frames and each sitting a minute. Run it under the device
+      slot. `phone-session tool` is its tool, for the testkit.
   store-shots [--scene-timeout <seconds>]
       Draw the stores' screenshots into target/store-shots/<store>/<size>/<language>/, which is
       never committed: golden scenes of the game in play, by the goldens' sandbox capture, at each
@@ -531,6 +544,7 @@ fn run(mut args: cli::Args) -> anyhow::Result<()> {
             })
         }
         "bench-scale" => bench_scale::run(args),
+        "phone-session" => phone_session::run(args),
         "store-shots" => {
             let scene_timeout = args.value::<u64>("--scene-timeout")?;
             args.finish(false)?;

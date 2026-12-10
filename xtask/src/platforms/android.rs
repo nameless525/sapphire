@@ -351,6 +351,108 @@ pub fn launch(serial: &str, app: &App, args: &[String]) -> anyhow::Result<()> {
     unreachable!("the second launch's result is returned")
 }
 
+/// Installs `apk`, `app`'s, on the connected device `serial`, uninstalling it first so its pipeline cache starts
+/// cold (M6 X3: the phone session's first reading is the cold warm-up).
+pub fn install_fresh(serial: &str, app: &App, apk: &Path) -> anyhow::Result<()> {
+    let adb = Adb { program: adb()?, serial: serial.to_owned() };
+    // Uninstalling fails when it isn't installed.
+    let _ = adb.command().args(["uninstall", &app.bundle_id]).output();
+    workspace::run(adb.command().arg("install").arg(apk))
+}
+
+/// Puts `files` in `folder` of `app`'s cache on the device `serial`, through `/data/local/tmp` and `run-as`
+/// (M6 X3: the phone session's replays), and returns the folder as the app reads it: its relative paths resolve
+/// under its cache.
+pub fn put_files(serial: &str, app: &App, files: &[PathBuf], folder: &str) -> anyhow::Result<String> {
+    let adb = Adb { program: adb()?, serial: serial.to_owned() };
+    let staging = format!("/data/local/tmp/{folder}");
+    workspace::output(adb.command().args(["shell", "mkdir", "-p", &staging]))?;
+    workspace::output(
+        adb.command().args(["shell", "run-as", &app.bundle_id, "mkdir", "-p"]).arg(format!("cache/{folder}")),
+    )?;
+    for file in files {
+        let name = file.file_name().context("a file to put has a name")?.to_string_lossy().into_owned();
+        workspace::output(adb.command().arg("push").arg(file).arg(format!("{staging}/{name}")))?;
+        workspace::output(
+            adb.command()
+                .args(["shell", "run-as", &app.bundle_id, "cp"])
+                .arg(format!("{staging}/{name}"))
+                .arg(format!("cache/{folder}/{name}")),
+        )?;
+    }
+    Ok(folder.to_owned())
+}
+
+/// One of the device's own readings, as text (M6 X3): `surfaces` (`dumpsys SurfaceFlinger`), `battery`
+/// (`dumpsys battery`), `thermal` (`dumpsys thermalservice`) or `brightness` (the screen's setting and mode).
+pub fn read_device(serial: &str, what: &str) -> anyhow::Result<String> {
+    let adb = Adb { program: adb()?, serial: serial.to_owned() };
+    let shell = |args: &[&str]| workspace::output(adb.command().arg("shell").args(args));
+    match what {
+        "surfaces" => shell(&["dumpsys", "SurfaceFlinger"]),
+        "battery" => shell(&["dumpsys", "battery"]),
+        "thermal" => shell(&["dumpsys", "thermalservice"]),
+        "brightness" => Ok(format!(
+            "screen_brightness={}\nscreen_brightness_mode={} (0 fixed, 1 automatic)\n",
+            shell(&["settings", "get", "system", "screen_brightness"])?.trim(),
+            shell(&["settings", "get", "system", "screen_brightness_mode"])?.trim()
+        )),
+        other => bail!("no device reading {other:?}: surfaces, battery, thermal or brightness"),
+    }
+}
+
+/// The size the phone session gives logcat's main buffer (M6 X3): a bench logs its whole result in one burst as
+/// it ends, about 250 KB for the longest arm, and logd's default buffer (256 KiB on the emulator) wraps before
+/// `adb logcat` has read it, dropping the lines the report reads. Sixty times the longest log, with room for the
+/// rest of the device's logging.
+pub const SESSION_LOG_BUFFER: &str = "16M";
+
+/// The size of the device's main log buffer, as `logcat -G` takes it (`256K`), from `logcat -b main -g`; `None`
+/// if its answer can't be read.
+pub fn log_buffer(serial: &str) -> anyhow::Result<Option<String>> {
+    let adb = Adb { program: adb()?, serial: serial.to_owned() };
+    Ok(ring_size(&workspace::output(adb.command().args(["logcat", "-b", "main", "-g"]))?))
+}
+
+/// Sets the device's main log buffer to `size` (`16M`, `256K`) and returns its answer to `logcat -g` after,
+/// which says whether logd took it.
+pub fn set_log_buffer(serial: &str, size: &str) -> anyhow::Result<String> {
+    let adb = Adb { program: adb()?, serial: serial.to_owned() };
+    workspace::output(adb.command().args(["logcat", "-b", "main", "-G", size]))
+        .with_context(|| format!("setting {serial}'s main log buffer to {size}"))?;
+    Ok(workspace::output(adb.command().args(["logcat", "-b", "main", "-g"]))?.trim().to_owned())
+}
+
+/// The ring buffer's size in `logcat -g`'s answer, as `-G` takes it: `main: ring buffer is 256 KiB (…)` (or
+/// `256Kb` on older Android) is `256K`.
+fn ring_size(answer: &str) -> Option<String> {
+    let rest = answer.split_once("ring buffer is ")?.1.trim_start();
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    let unit = rest[digits.len()..].trim_start().chars().next();
+    let suffix = match unit? {
+        'K' | 'k' => "K",
+        'M' | 'm' => "M",
+        'B' | 'b' => "",
+        _ => return None,
+    };
+    (!digits.is_empty()).then(|| format!("{digits}{suffix}"))
+}
+
+/// Whether the device `serial` is an emulator, not a phone: its serial, or `ro.kernel.qemu` or `ro.boot.qemu`
+/// (newer emulator images may set only the second), for one reached by a TCP serial.
+pub fn is_emulator(serial: &str) -> anyhow::Result<bool> {
+    if serial.starts_with("emulator-") {
+        return Ok(true);
+    }
+    let adb = Adb { program: adb()?, serial: serial.to_owned() };
+    for property in ["ro.kernel.qemu", "ro.boot.qemu"] {
+        if workspace::output(adb.command().args(["shell", "getprop", property]))?.trim() == "1" {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Starts `app`'s activity with `args` and follows its logcat to the end ([`follow_logcat`]), giving it up
 /// with [`NoSurface`] if its main function hasn't started within `surface_bound`.
 fn start_and_follow(
@@ -1311,6 +1413,19 @@ fn base64(bytes: &[u8]) -> String {
 mod tests {
     use super::*;
     use crate::platforms::{test_app, test_game};
+
+    /// `logcat -g`'s answer, in the units `-G` takes, from current Android's and older answers (M6 X3).
+    #[test]
+    fn the_log_buffers_size_reads_as_g_takes_it() {
+        let current =
+            "main: ring buffer is 256 KiB (253 KiB consumed), max entry is 5120 B, max payload is 4068 B";
+        assert_eq!(ring_size(current).as_deref(), Some("256K"));
+        let older = "main: ring buffer is 256Kb (250Kb consumed), max entry is 5120b, max payload is 4068b";
+        assert_eq!(ring_size(older).as_deref(), Some("256K"));
+        assert_eq!(ring_size("main: ring buffer is 16 MiB (1 MiB consumed)").as_deref(), Some("16M"));
+        assert_eq!(ring_size("main: ring buffer is 65536 B (0 B consumed)").as_deref(), Some("65536"));
+        assert_eq!(ring_size("logcat: unknown buffer"), None);
+    }
 
     #[test]
     fn gradle_runs_offline_unless_the_environment_says_online() {

@@ -271,7 +271,12 @@ fn prepare(folder: &Path, preset: Preset) -> anyhow::Result<()> {
 
 /// Puts the content at `preset` (the shipped cook of `content/` for `ci`, past it the shipped content with the
 /// kinds) and the preset's district for `cook` together in [`content_folder`], once for each of `cells`.
-fn put_together(folder: &Path, preset: Preset, cook: Cook, cells: &[CellLevels]) -> anyhow::Result<()> {
+pub(crate) fn put_together(
+    folder: &Path,
+    preset: Preset,
+    cook: Cook,
+    cells: &[CellLevels],
+) -> anyhow::Result<()> {
     // Held, each under its lock, while the districts are put beside it.
     let kinds = bench::has_kinds(preset).then(|| bench::cook_kinds(preset, cook)).transpose()?;
     let shipped = if kinds.is_none() { Some(content::cook(cook)?) } else { None };
@@ -295,7 +300,7 @@ fn put_together(folder: &Path, preset: Preset, cook: Cook, cells: &[CellLevels])
 }
 
 /// Builds the testkit and copies it into `bin/`, where every command but `prepare`'s cooks runs it from.
-fn build_testkit(folder: &Path) -> anyhow::Result<PathBuf> {
+pub(crate) fn build_testkit(folder: &Path) -> anyhow::Result<PathBuf> {
     let env = platforms::host_build_env()?;
     let built = workspace::build_binary(
         &CargoBuild { package: TESTKIT, target: None, profile: BuildProfile::Dev, features: &[], env: &env },
@@ -363,7 +368,7 @@ fn testkit(folder: &Path, manifest: Manifest, command: &str, smoke: bool) -> any
 
 /// `content/<preset>/<cook>[-no-cell-levels]/`: what a run on `cook`'s tiers mounts, the cells with their levels
 /// or with one. The testkit finds the second beside the first (`Variant::content`).
-fn content_folder(folder: &Path, preset: Preset, cook: Cook, cells: CellLevels) -> PathBuf {
+pub(crate) fn content_folder(folder: &Path, preset: Preset, cook: Cook, cells: CellLevels) -> PathBuf {
     folder.join("content").join(preset.name()).join(format!("{}{}", cook.name(), cells.suffix()))
 }
 
@@ -371,15 +376,18 @@ fn bin(folder: &Path, name: &str) -> PathBuf {
     folder.join("bin").join(format!("{name}{}", std::env::consts::EXE_SUFFIX))
 }
 
-/// `target/bench-scale/<commit>/`: the short hash, with `-dirty` when the tree has changes, since a batch
-/// measures exactly one tree.
+/// `target/bench-scale/<commit>/`: [`commit_key`], since a batch measures exactly one tree.
 fn commit_dir() -> anyhow::Result<PathBuf> {
+    Ok(workspace::output_dir().join("bench-scale").join(commit_key()?))
+}
+
+/// The tree's key: the short hash, with `-dirty` when the tree has changes (the phone session's too, M6 X3).
+pub(crate) fn commit_key() -> anyhow::Result<String> {
     let root = workspace::root();
     let git = |args: &[&str]| workspace::output(Command::new("git").arg("-C").arg(&root).args(args));
     let hash = git(&["rev-parse", "--short=9", "HEAD"])?;
     let dirty = !git(&["status", "--porcelain"])?.trim().is_empty();
-    let key = format!("{}{}", hash.trim(), if dirty { "-dirty" } else { "" });
-    Ok(workspace::output_dir().join("bench-scale").join(key))
+    Ok(format!("{}{}", hash.trim(), if dirty { "-dirty" } else { "" }))
 }
 
 /// The preset the manifest names, read without the testkit's parser (xtask depends on no engine crate).

@@ -123,6 +123,30 @@ pub fn launch(udid: &str, app: &App, args: &[String]) -> anyhow::Result<()> {
     workspace::run(&mut launch)
 }
 
+/// Copies `files` into `tmp/<folder>` of `app`'s data container on the booted simulator `udid` and returns that
+/// folder's path, which is the same inside the simulator as on this Mac (M6 X3: the phone session's replays).
+pub fn put_files(
+    udid: &str,
+    app: &App,
+    files: &[std::path::PathBuf],
+    folder: &str,
+) -> anyhow::Result<String> {
+    let container = workspace::output(Command::new("xcrun").args([
+        "simctl",
+        "get_app_container",
+        udid,
+        &app.bundle_id,
+        "data",
+    ]))?;
+    let into = std::path::Path::new(container.trim()).join("tmp").join(folder);
+    std::fs::create_dir_all(&into).with_context(|| format!("making {}", into.display()))?;
+    for file in files {
+        let name = file.file_name().context("a file to put has a name")?;
+        std::fs::copy(file, into.join(name)).with_context(|| format!("copying {}", file.display()))?;
+    }
+    Ok(into.to_string_lossy().into_owned())
+}
+
 #[derive(Debug, Deserialize)]
 struct DeviceList {
     /// Runtime identifier → devices.

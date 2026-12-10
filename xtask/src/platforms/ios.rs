@@ -90,6 +90,50 @@ pub fn run(app: &App, options: &Options, args: &[String]) -> anyhow::Result<()> 
     workspace::run(&mut launch)
 }
 
+/// Installs `bundle` on the device `device`, uninstalling `app` first so its pipeline cache starts cold (M6 X3).
+/// Owed a device: written to Apple's documentation of `devicectl`, and never run here.
+pub fn install_fresh(device: &str, app: &App, bundle: &Path) -> anyhow::Result<()> {
+    // Uninstalling fails when it isn't installed.
+    let _ = Command::new("xcrun")
+        .args(["devicectl", "device", "uninstall", "app", "--device", device, &app.bundle_id])
+        .output();
+    workspace::run(
+        Command::new("xcrun").args(["devicectl", "device", "install", "app", "--device", device]).arg(bundle),
+    )
+}
+
+/// Launches `app`, installed on `device`, with `args`, its console attached, and returns once it has exited
+/// (M6 X3). Owed a device, as [`install_fresh`] is.
+pub fn launch(device: &str, app: &App, args: &[String]) -> anyhow::Result<()> {
+    let mut launch = Command::new("xcrun");
+    launch.args(["devicectl", "device", "process", "launch", "--device", device, "--console"]);
+    launch.args(["--terminate-existing", &app.bundle_id, "--"]).args(args);
+    workspace::run(&mut launch)
+}
+
+/// Copies `files` into `tmp/<folder>` of `app`'s data container on `device` and returns the folder as the app
+/// reads it, under its home (`~/`, which the sandbox reads as its container). Owed a device, as
+/// [`install_fresh`] is.
+pub fn put_files(
+    device: &str,
+    app: &App,
+    files: &[std::path::PathBuf],
+    folder: &str,
+) -> anyhow::Result<String> {
+    for file in files {
+        let name = file.file_name().context("a file to put has a name")?.to_string_lossy().into_owned();
+        workspace::run(
+            Command::new("xcrun")
+                .args(["devicectl", "device", "copy", "to", "--device", device])
+                .args(["--domain-type", "appDataContainer", "--domain-identifier", &app.bundle_id])
+                .arg("--source")
+                .arg(file)
+                .args(["--destination", &format!("tmp/{folder}/{name}")]),
+        )?;
+    }
+    Ok(format!("~/tmp/{folder}"))
+}
+
 /// The identity and profile to sign with, or `None` for ad hoc.
 fn signing(options: &Options) -> anyhow::Result<Option<(&str, &Path)>> {
     match (&options.identity, &options.profile) {

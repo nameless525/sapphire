@@ -513,8 +513,74 @@ pub fn launch_on(platform: Platform, device: &str, app: &App, args: &[String]) -
     match platform {
         Platform::IosSim => ios_sim::launch(device, app, args),
         Platform::Android => android::launch(device, app, args),
-        other => bail!("`--platform {other}` has no device to launch on: ios-sim or android"),
+        Platform::Ios => ios::launch(device, app, args),
+        other => bail!("`--platform {other}` has no device to launch on: ios, ios-sim or android"),
     }
+}
+
+/// Installs `bundle`, `app`'s, on a phone already connected, `device`, fresh: `app` uninstalled first so its
+/// pipeline cache starts cold (M6 X3). A simulator or the emulator is [`boot`]'s.
+pub fn install_fresh(platform: Platform, device: &str, app: &App, bundle: &Bundle) -> anyhow::Result<()> {
+    match platform {
+        Platform::Ios => ios::install_fresh(device, app, &bundle.path),
+        Platform::Android => android::install_fresh(device, app, &bundle.path),
+        other => bail!("`--platform {other}` has no phone to install on: ios or android"),
+    }
+}
+
+/// Puts `files` in a folder of `app`'s own on `device`, and returns that folder as the app names it (M6 X3).
+pub fn put_files(
+    platform: Platform,
+    device: &str,
+    app: &App,
+    files: &[PathBuf],
+    folder: &str,
+) -> anyhow::Result<String> {
+    match platform {
+        Platform::IosSim => ios_sim::put_files(device, app, files, folder),
+        Platform::Android => android::put_files(device, app, files, folder),
+        Platform::Ios => ios::put_files(device, app, files, folder),
+        other => bail!("`--platform {other}` has no device to put files on: ios, ios-sim or android"),
+    }
+}
+
+/// One of `device`'s own readings as text (M6 X3): Android's alone, since an iPhone and the Simulator give a
+/// command line none.
+pub fn read_device(platform: Platform, device: &str, what: &str) -> anyhow::Result<String> {
+    match platform {
+        Platform::Android => android::read_device(device, what),
+        other => bail!("`--platform {other}` gives no reading of its own to a command line"),
+    }
+}
+
+/// Gives an Android device's main log buffer room for a bench's whole log (M6 X3, `SESSION_LOG_BUFFER` in
+/// `android.rs`) and says what logd answered; nothing elsewhere, whose logs don't wrap so.
+pub fn widen_log(platform: Platform, device: &str) -> anyhow::Result<Option<String>> {
+    match platform {
+        Platform::Android => android::set_log_buffer(device, android::SESSION_LOG_BUFFER).map(Some),
+        _ => Ok(None),
+    }
+}
+
+/// An Android device's main log buffer's size, as `logcat -G` takes it, to put back after a session (M6 X3).
+pub fn log_buffer(platform: Platform, device: &str) -> anyhow::Result<Option<String>> {
+    match platform {
+        Platform::Android => android::log_buffer(device),
+        _ => Ok(None),
+    }
+}
+
+/// Sets an Android device's main log buffer to `size` (M6 X3).
+pub fn set_log_buffer(platform: Platform, device: &str, size: &str) -> anyhow::Result<()> {
+    match platform {
+        Platform::Android => android::set_log_buffer(device, size).map(drop),
+        _ => Ok(()),
+    }
+}
+
+/// Whether the Android device `serial` is the emulator rather than a phone (M6 X3).
+pub fn is_emulator(serial: &str) -> anyhow::Result<bool> {
+    android::is_emulator(serial)
 }
 
 /// Whether the build hot reloads its content (the sandbox's `dev` feature, spec §5.10), so a

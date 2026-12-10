@@ -23,6 +23,11 @@ impl Args {
         (!self.args.is_empty()).then(|| self.args.remove(0))
     }
 
+    /// Whether the next argument is `name`, which [`command`](Self::command) would take.
+    pub fn next_is(&self, name: &str) -> bool {
+        self.args.first().is_some_and(|arg| arg == name)
+    }
+
     /// Takes a boolean `--flag`.
     pub fn flag(&mut self, name: &str) -> bool {
         let found = self.args.iter().position(|a| a == name);

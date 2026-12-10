@@ -1,0 +1,252 @@
+//! `cargo xtask phone-session --platform ios|ios-sim|android [--device <id>] [--out <dir>] [--quick]` (M6 X3):
+//! every reading M6 owes a phone, in one command, on the day one is connected (docs/m6-exit-run.md, "The phone
+//! session").
+//!
+//! It puts the mobile cook and the `ci` district together (as `bench-scale device` does), bundles the release
+//! `dev` sandbox with them, installs it fresh on the device (uninstalled first, so the first reading sees a cold
+//! pipeline cache), copies the committed replays into the app's own folder there, and has the testkit take
+//! `bench/phone-session.ron`'s readings in order (`sapphire_testkit phone run`), each through this command's
+//! `tool`: `phone-session tool … launch -- <sandbox arguments>` runs the sandbox on the device and prints its log
+//! until it exits, `phone-session tool … read <what>` prints one of the device's own readings (Android's
+//! compositor, battery, heat and screen). The report, every step's log and status and every reading's file go to
+//! `target/phone-session/<commit>/<platform>[-quick]/` unless `--out` names a folder; a step whose status says it
+//! is complete is skipped, so a session cut short goes on where it stopped.
+//!
+//! - **The device:** `--device` names a phone already connected (`--platform ios`, a UDID from
+//!   `xcrun devicectl list devices`, signed with `--identity` and `--profile`; `--platform android`, a serial from
+//!   `adb devices`). Without it, `ios-sim` boots a private simulator and `android` the headless emulator, each
+//!   deleted or stopped at the end, and the report says the figures are theirs: every step that runs there runs,
+//!   and every reading that needs a phone's sensors, power or GPU counters says "not read here: needs a device".
+//!   An Android serial that is the emulator counts as the emulator.
+//! - **Silent off a phone:** the arms are benches, which open no audio device (the sandbox fails one that did),
+//!   the windows take `--no-audio` there, and the emulator runs with `-no-audio`.
+//! - **`--quick`** runs the arms at 200 frames at 320x180 and each thirty-minute sitting for a minute: the
+//!   session proved end to end in under an hour, its figures nobody's.
+//!
+//! - **Android's log:** a bench logs its result in one burst as it ends, which logd's default buffer (256 KiB on
+//!   the emulator) can drop before `adb logcat` reads it. The session sets the main buffer to 16
+//!   MiB (`logcat -G`, [`platforms::widen_log`]) at its start and again before each launch, and puts
+//!   back the size it found at its end: the device is someone's phone, and a larger buffer holds memory in logd
+//!   until a reboot. A session cut short leaves the larger buffer, which costs nothing but that memory.
+//!
+//! Run it inside the device slot (`slot --device`): one simulator or emulator up on the machine at once.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use anyhow::{Context as _, bail, ensure};
+
+use crate::bench::{CellLevels, Preset};
+use crate::bench_scale;
+use crate::cli::Args;
+use crate::content::Cook;
+use crate::platforms::{self, App, Platform};
+use crate::workspace;
+
+/// The readings, relative to the workspace root.
+const SESSION: &str = "bench/phone-session.ron";
+
+/// The benchmark preset whose district the bundle carries: a phone's bundle holds the district whole, so the
+/// `budget` one's gigabytes don't go on a device (as `bench/scale.ron`'s devices).
+const PRESET: Preset = Preset::Ci;
+
+/// Where the committed replays go on the device, in the app's own folder.
+const REPLAYS: &str = "phone-session-replays";
+
+pub fn run(mut args: Args) -> anyhow::Result<()> {
+    if args.next_is("tool") {
+        args.command();
+        return tool(args);
+    }
+    let platform = args.required::<Platform>("--platform")?;
+    let device = args.value::<String>("--device")?;
+    let out = args.value::<PathBuf>("--out")?;
+    let quick = args.flag("--quick");
+    let dry_run = args.flag("--dry-run");
+    let identity = args.value::<String>("--identity")?;
+    let profile = args.value::<PathBuf>("--profile")?;
+    args.finish(false)?;
+    ensure!(
+        matches!(platform, Platform::Ios | Platform::IosSim | Platform::Android),
+        "the phone session runs on `--platform ios`, `ios-sim` or `android`, not `{platform}`"
+    );
+    ensure!(
+        platform != Platform::Ios || device.is_some(),
+        "`--platform ios` is a phone: name it with --device (`xcrun devicectl list devices`)"
+    );
+    ensure!(
+        platform != Platform::IosSim || device.is_none(),
+        "the session boots a private simulator of its own: drop --device"
+    );
+
+    let folder = commit_dir()?;
+    let out = out
+        .unwrap_or_else(|| folder.join(format!("{}{}", platform.name(), if quick { "-quick" } else { "" })));
+    let testkit = bench_scale::build_testkit(&folder)?;
+    bench_scale::put_together(&folder, PRESET, Cook::Mobile, &[CellLevels::On])?;
+    let app = App::load(platforms::SANDBOX)?;
+    let options = platforms::Options {
+        release: true,
+        features: vec!["dev".to_owned()],
+        content: Some(bench_scale::content_folder(&folder, PRESET, Cook::Mobile, CellLevels::On)),
+        identity,
+        profile,
+        device: device.clone(),
+        ..platforms::Options::default()
+    };
+    let bundle = platforms::bundle(platform, &app, &options)?;
+    if dry_run {
+        eprintln!(
+            "dry run: bundled {} with the {} district; no device touched",
+            bundle.path.display(),
+            PRESET.name()
+        );
+        return Ok(());
+    }
+
+    // A device of the session's own, dropped (deleted or stopped) at the end, or the phone named.
+    let (booted, id, phone) = match device {
+        None => {
+            let booted = platforms::boot(platform, &app, &bundle)?;
+            let id = booted.id().to_owned();
+            (Some(booted), id, false)
+        }
+        Some(id) => {
+            platforms::install_fresh(platform, &id, &app, &bundle)?;
+            let phone = platform == Platform::Ios || !platforms::is_emulator(&id)?;
+            (None, id, phone)
+        }
+    };
+    drop(bundle); // The device has its own copy now.
+    let ran = session(platform, &id, phone, &app, &testkit, &out, quick);
+    drop(booted);
+    ran?;
+    eprintln!("the phone session's report: {}", out.join("report.md").display());
+    Ok(())
+}
+
+/// Copies the replays onto the device and has the testkit take the session's readings there.
+fn session(
+    platform: Platform,
+    id: &str,
+    phone: bool,
+    app: &App,
+    testkit: &Path,
+    out: &Path,
+    quick: bool,
+) -> anyhow::Result<()> {
+    let replays = committed_replays()?;
+    let on_device = platforms::put_files(platform, id, app, &replays, REPLAYS)?;
+    let found = platforms::log_buffer(platform, id).unwrap_or_else(|error| {
+        eprintln!("warning: {id}'s log buffer's size unread, so it isn't put back: {error:#}");
+        None
+    });
+    widen_log(platform, id);
+    eprintln!("put {} replays on {id} in {on_device}", replays.len());
+    let root = workspace::root();
+    let mut session = Command::new(testkit);
+    session.args(["phone", "run", "--session"]).arg(root.join(SESSION));
+    session.arg("--probes").arg(root.join(bench_scale::PROBES)).arg("--out").arg(out);
+    session.args(["--os", if platform == Platform::Android { "android" } else { "ios" }]);
+    session.args(["--target", platform.name(), "--replays", &on_device]);
+    if phone {
+        session.arg("--phone");
+    }
+    if quick {
+        session.arg("--quick");
+    }
+    let tool = std::env::current_exe().context("finding xtask's own executable, the session's tool")?;
+    session.arg("--tool").arg(tool).args([
+        "phone-session",
+        "tool",
+        "--platform",
+        platform.name(),
+        "--device",
+        id,
+    ]);
+    let ran = workspace::run(&mut session);
+    if let Some(size) = found {
+        // Put back what the device had, whatever the session did.
+        if let Err(error) = platforms::set_log_buffer(platform, id, &size) {
+            eprintln!("warning: couldn't put {id}'s log buffer back to {size}: {error:#}");
+        }
+    }
+    ran
+}
+
+/// Every committed replay, so whichever a reading plays is there: about a megabyte in all.
+fn committed_replays() -> anyhow::Result<Vec<PathBuf>> {
+    let dir = workspace::root().join("tests/replays");
+    let mut replays: Vec<PathBuf> = fs::read_dir(&dir)
+        .with_context(|| format!("reading {}", dir.display()))?
+        .map(|entry| entry.map(|entry| entry.path()))
+        .collect::<Result<_, _>>()?;
+    replays.retain(|path| path.extension().is_some_and(|extension| extension == "sreplay"));
+    replays.sort();
+    ensure!(!replays.is_empty(), "no replay in {}", dir.display());
+    Ok(replays)
+}
+
+/// The testkit's tool: `launch -- <sandbox arguments>` runs the installed sandbox on the device and prints its log
+/// until it exits; `read <what>` prints one of the device's own readings.
+#[allow(clippy::print_stdout, reason = "a reading is the command's output, which the testkit keeps")]
+fn tool(mut args: Args) -> anyhow::Result<()> {
+    let platform = args.required::<Platform>("--platform")?;
+    let device = args.required::<String>("--device")?;
+    match args.command().as_deref() {
+        Some("launch") => {
+            let app_args = args.finish(true)?;
+            // Again before each launch, in case something set it back: the bench's last lines are the report's.
+            widen_log(platform, &device);
+            platforms::launch_on(platform, &device, &App::load(platforms::SANDBOX)?, &app_args)
+        }
+        Some("read") => {
+            let what = args.command().context("read needs what to read")?;
+            args.finish(false)?;
+            print!("{}", platforms::read_device(platform, &device, &what)?);
+            Ok(())
+        }
+        other => bail!("phone-session tool expects `launch` or `read`, not {other:?}"),
+    }
+}
+
+/// Widens an Android device's log buffer, saying what logd answered. A device that refuses is warned of and
+/// the session goes on: an arm whose log then loses its last lines stands failed in the report, never read.
+fn widen_log(platform: Platform, device: &str) {
+    match platforms::widen_log(platform, device) {
+        Ok(Some(answer)) => eprintln!("{device}'s log buffer: {answer}"),
+        Ok(None) => {}
+        Err(error) => eprintln!("warning: {device}'s log buffer stays as it was: {error:#}"),
+    }
+}
+
+/// `target/phone-session/<commit>/`: a session reads one tree.
+fn commit_dir() -> anyhow::Result<PathBuf> {
+    Ok(workspace::output_dir().join("phone-session").join(bench_scale::commit_key()?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every replay a reading or an arm names is committed, so the session's copy holds it.
+    #[test]
+    fn the_replays_the_session_plays_are_committed() {
+        let replays = committed_replays().unwrap();
+        let names: Vec<String> =
+            replays.iter().map(|path| path.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        let root = workspace::root();
+        for file in [SESSION, bench_scale::PROBES] {
+            let text = fs::read_to_string(root.join(file)).unwrap();
+            for named in text.split("{replays}/").skip(1) {
+                let name = named.split('"').next().unwrap();
+                // The crowds' replays are recorded by `bench-scale prepare`, and no phone arm plays one.
+                if name.starts_with("crowd-") {
+                    continue;
+                }
+                assert!(names.iter().any(|have| have == name), "{file} plays {name}, which isn't committed");
+            }
+        }
+    }
+}

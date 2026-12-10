@@ -2816,6 +2816,27 @@
                 rows: ["gpu frame", "gpu main", "gpu effects", "banded strips drawn", "vfx ribbon points"],
                 settles: ["N6b"],
             ),
+            // G5: falling leaves and petals on `nature-forest`'s walk (its arguments exactly), into the forest block
+            // at dusk, where its broadleaf trees shed leaves and its blossoming ones petals within 30 m of the eye at
+            // their rates times the wind's gusts (`--shedding on`, as it ships: as many as the tier's 48, 32, 24 and
+            // 12 leaves, nearest first, each one play of a one-particle effect among the world's own) against none
+            // (`off`, the frame before them). The rows: `gpu effects` (the leaves draw through the sprites' pass),
+            // `scene step` (the shedding and the world's effects step in it) and the counts `shedding chunks`,
+            // `leaves live` and `world effects`. The kill line (G5's row): over 0.1 ms on Desktop-High.
+            (
+                name: "falling-leaves",
+                about: "the forest walk at dusk with its trees shedding leaves and petals against none",
+                args: [
+                    "--zone", "nature", "--time-of-day", "19.75", "--no-hot-reload", "--live-link", "off", "--zone-walk",
+                    "forest",
+                ],
+                tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
+                frames: Count(3800),
+                read: [Cpu, Gpu, Counts],
+                variants: [(name: "on", args: ["--shedding", "on"]), (name: "off", args: ["--shedding", "off"])],
+                rows: ["gpu frame", "gpu effects", "scene step", "cpu frame", "shedding chunks", "leaves live", "world effects"],
+                settles: ["G5"],
+            ),
         ],
     ),
 )

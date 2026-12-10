@@ -19,11 +19,14 @@
 //!   stand follows the preset's `grass_spacing`: the `budget` preset's 3 m is the densities below, `ci`'s 6 m a
 //!   quarter.
 //!
+//! The broadleaf's ages shed leaves and the blossom's petals (M6 G5, a kind's `shed`); the conifer and the willow shed
+//! nothing.
+//!
 //! Trees have no trunk: a species' spec names no trunk radius, and W1's trees collided with nothing, so the
 //! simulation half is the same either way.
 
 use sapphire_zone::foliage::{
-    Avoid, Cluster, FoliageDocument, FoliageKind, FoliageLayer, FoliageModel, FoliageRule, GrassRule,
+    Avoid, Cluster, FoliageDocument, FoliageKind, FoliageLayer, FoliageModel, FoliageRule, GrassRule, Shed,
 };
 
 use super::{BenchNature, NatureScale, WATER_CLEAR};
@@ -64,6 +67,23 @@ const TRUNK_CLEAR: f32 = 2.0;
 /// tiles, so they're the ground, not kept off.
 const PLACEMENT_CLEAR: f32 = 1.0;
 
+/// What falls from a species' canopy (M6 G5), the same at each of its ages: the broadleaf's leaves and the blossom's
+/// petals, in its leaves' fill (`bench/trees/species/`), 1.5 a second from each chunk of a kind's trees near the
+/// camera on Desktop-High (a tier's rate falls with its cap, `sapphire_world::shed::leaf_budget`), so with each
+/// living its fall of a few seconds the chunks near the camera keep a little under half of each tier's cap of them
+/// falling and a gust or a blow has room to raise it, and a handful shaken loose by a blow. The conifer and the
+/// willow shed nothing.
+fn shed(species: &str) -> Option<Shed> {
+    let (effect, per_second, burst, fill) = match species {
+        "broadleaf" => ("falling_leaf", 1.5, 8, 0x6f_a8_4e),
+        "blossom" => ("petal", 1.5, 10, 0xf4_b6_c8),
+        _ => return None,
+    };
+    let channel = |shift: u32| ((fill >> shift) & 0xff) as f32 / 255.0;
+    let color = Some([channel(16), channel(8), channel(0)]);
+    Some(Shed { effect: effect.to_owned(), per_second, burst, color })
+}
+
 /// The forest block's foliage document at `scale`, the same on every cook.
 pub fn document(nature: &BenchNature, scale: NatureScale) -> FoliageDocument {
     let outlines = (nature.areas.iter().filter(|area| area.forest))
@@ -100,13 +120,14 @@ pub fn document(nature: &BenchNature, scale: NatureScale) -> FoliageDocument {
     for (index, (species, age)) in tree_kinds.iter().enumerate() {
         let name = tree_names[index].clone();
         let mesh = asset_id(trees::PART, &format!("{species}/{species}_{age}.glb"));
+        let shed = shed(species);
         let impostor =
             nature.trees.iter().any(|kind| kind.species == *species && kind.impostors.contains(age));
         kinds.push(FoliageKind {
             name: name.clone(),
             model: FoliageModel::Tree(mesh),
             trunk: None,
-            shed: None,
+            shed,
             impostor,
         });
         rules.push(FoliageRule {

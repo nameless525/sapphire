@@ -888,6 +888,13 @@ mod tests {
                 );
                 nature += 1;
             }
+            // The nature zone's trees shed in M6 G5: every scene of it but the falling leaves' own pins shedding off,
+            // as it drew before them.
+            if scene.value("--zone").is_some_and(|zone| zone == "nature" || zone.starts_with("nature:"))
+                && !scene.name.starts_with("forest-leaves-")
+            {
+                assert!(pinned("--shedding", "off"), "{} pins the nature zone's shedding off", scene.name);
+            }
             if scene.name.starts_with("ambient-") {
                 assert!(pinned("--fog", "off"), "{}", scene.name);
             } else if scene.name.starts_with("zone-trip-") {

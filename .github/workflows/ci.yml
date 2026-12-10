@@ -536,9 +536,12 @@ jobs:
         shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     runs-on: windows-2025
     # Twelve shards since M6 (2026-12-01): main's five green runs from 11-28 to 11-30 took 284 to 328 minutes
-    # of scenes, their shards 35 to 44.5 minutes, and a PR's run lost two shards at this limit. Their medians,
-    # now the cost table, come to 320 minutes: 29 a shard in eleven, 27 in twelve. Eight since M5 X4, at 184.
-    timeout-minutes: 45
+    # of scenes, their shards 35 to 44.5 minutes, and a PR's run lost two shards at this limit. Eight since
+    # M5 X4, at 184. 60 minutes since M6 line 40 (2026-12-10): the cost table comes to 377 minutes, 31.4 a
+    # shard, past two thirds of 45, and runners run up to 1.7 times the table. Run 48452563872 lost shard 3
+    # at 45 minutes: its eleven new scenes had no times yet, so each counted as the costliest, and the deal
+    # left that shard both game-ward-gate ja scenes (43.6 minutes of scenes in all).
+    timeout-minutes: 60
     env:
       SAPPHIRE_GPU_BACKEND: dx12
       SAPPHIRE_GPU_DEBUG: none

@@ -8,8 +8,9 @@
 # eye's x was a residue of -1.6e-6 on an M5 and not negative on x86-64, and the crowd took the focus's own cell by
 # `floor`, so the two machines stood different people. Since X4 the crowd reads a place to 1/256 m before taking
 # its cell and keeps its own cell until the focus is 2 m past an edge (sapphire_stage/src/scene/ambient.rs,
-# `CELL_READING` and `CELL_MARGIN`), so both stand the same people, and CI's lane on lavapipe counts the table on
-# every row of all four walks: this file holds no difference.
+# `CELL_READING` and `CELL_MARGIN`), so both stand the same people, and CI's lane on lavapipe counted the table on
+# every row of the four walks it had then. Since the nature walks came, the one difference is the nature walk's
+# effect pixels, below.
 #
 # A change that moves a row the same on both machines is written in the table alone. Refresh this file from CI's
 # artifacts (each `scale-lane-<walk>` folder holds the run's counts.txt), walking nothing, with one
@@ -20,3 +21,12 @@
 #     --refresh scale-lane-desktop-low-dusk --refresh scale-lane-desktop-low-night \
 #     --refresh scale-lane-nature-desktop-high-dusk --refresh scale-lane-nature-desktop-low-dusk
 # It keeps each line's reason, and writes a new difference under a placeholder that fails until it has one.
+
+# The pixels the effects shade (M6 B5) are each frame's projected share of the effects' sprites and ribbons rounded
+# to whole pixels (`sapphire_render::vfx::pixels::screen_share`, rounded where the frame records): a sum of glam
+# matrix products and each sprite's turn (`sin_cos`), whose last bits differ between an M5 and x86-64. With line 41's
+# new world effects along the nature walk at Desktop-High, one frame's share lies across a half pixel, and lavapipe
+# counts one pixel more. Two CI runs (48555098635 and 48568606954) counted the same, and every other row of theirs
+# is the table's, the world particles among them, so no effect came or went on another frame.
+nature-desktop-high-dusk | effect pixels | total +1
+nature-desktop-high-dusk | world effect pixels | total +1

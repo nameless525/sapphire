@@ -5470,6 +5470,16 @@
                        "--ao", "off", "--capture-frames", "32"],
                 ci_seconds: (lavapipe: 6.9, warp: 25.0),
             ),
+            // The characters' planar reflection (M6 W11): the pond at noon on Mobile-High, the character at its north
+            // rim facing it and the camera over the water looking back at her, her mirror image in the pond between
+            // them: the characters drawn again through the pond's plane at half the scene's size each way, read over
+            // the probe by the water's pixels. Her own lines are the line pass's; her reflection has none. Metal only.
+            (
+                name: "water-lake-character-mobile-high",
+                ticks: 90,
+                args: ["--zone", "water_garden:0,0,-1.6,180", "--time-of-day", "12", "--tier", "mobile-high",
+                       "--ao", "off", "--view", "180,6", "--zoom", "1.6", "--capture-frames", "32"],
+            ),
             // Under water (M6 W4): the camera 0.8 m under the pond at noon on Desktop-High, a wide lens looking up
             // 13° toward the south shore: the water's own fog thickening toward the pond's deep colour over
             // its walls and bed, the surface from below reflecting the deep past Snell's window and the sky bent

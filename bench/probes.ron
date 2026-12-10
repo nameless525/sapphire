@@ -24,7 +24,8 @@
 // them there; B7's `fight-pool` moved here, since its readings were always B9's.
 //
 // Left out, until the package that adds the switch lands:
-// - X3 and Z1 wait on B9 but read the phone session and the exit run. F4's `character-prepass` probes and J4's
+// - Z1 waits on B9 but reads the exit run. X3's phone arms (`phone-*`) joined at the end in its pull request:
+//   the arms the phone session (`cargo xtask phone-session`) runs beside B9's that no probe had. F4's `character-prepass` probes and J4's
 //   counted streaming arm, `counted-streaming-cpu`, joined at the end in their own pull requests, F5's
 //   `main-depth-stencil-fight` and `main-depth-stencil-tour` in its, and P7's `half-precision` pair in its.
 // - Each later package's own arms (W1's nature units, the G, H, Y, V and N probes) join here in that package's pull
@@ -2930,6 +2931,134 @@
                 ],
                 rows: ["gpu frame", "gpu main", "gpu shadows", "render", "main draws", "field draws"],
                 settles: [],
+            ),
+            // X3: the arms the phone session runs (`cargo xtask phone-session`, docs/m6-exit-run.md, "The phone
+            // session") that no probe above had. On this Mac they price the same arms at the phone tiers' settings;
+            // on a phone they answer what the session's report names for each. The session runs them with B9's
+            // phone arms, one round each, on the device it installs, and never through this batch's sittings.
+            //
+            // A cold boot's warm-up: the first unit after a fresh install, whose load builds every pipeline from a
+            // cold cache (the bench's first line's load time, and the pipelines its frames built after it, none).
+            (
+                name: "phone-warm-up",
+                about: "the arena's party fight's load from a cold pipeline cache, and the pipelines its frames built after it",
+                args: [
+                    "--arena", "--party", "--replay", "{replays}/party-three-kinds.sreplay", "--no-hot-reload",
+                    "--live-link", "off",
+                ],
+                tiers: ["mobile-high"],
+                frames: Count(200),
+                phases: 1,
+                rounds: Some(1),
+                read: [Pipelines],
+                timed: false,
+                settles: ["X3"],
+            ),
+            // Vertex- or pixel-bound, with `pk-lods`: the party fight at half the tier's scene scale (Mobile-High's
+            // 740 lines of 1170, 0.632, halved; Mobile-Low's 590, 0.504, halved). A frame that falls by about the
+            // pixels' share is pixel-bound, and triangle work is killed where `pk-lods`' arms move it under 10%.
+            (
+                name: "phone-render-half",
+                about: "the arena's party fight on Mobile-High at half its scene scale against the tier's",
+                args: [
+                    "--arena", "--party", "--replay", "{replays}/party-three-kinds.sreplay", "--no-hot-reload",
+                    "--live-link", "off",
+                ],
+                tiers: ["mobile-high"],
+                frames: Count(600),
+                read: [Cpu, Gpu, Counts],
+                variants: [(name: "tier", args: []), (name: "half", args: ["--render-scale", "0.316"])],
+                rows: ["gpu frame", "gpu main", "gpu prepasses", "main triangles"],
+                settles: ["X3"],
+            ),
+            (
+                name: "phone-render-half-ml",
+                about: "the arena's party fight on Mobile-Low at half its scene scale against the tier's",
+                args: [
+                    "--arena", "--party", "--replay", "{replays}/party-three-kinds.sreplay", "--no-hot-reload",
+                    "--live-link", "off",
+                ],
+                tiers: ["mobile-low"],
+                frames: Count(600),
+                read: [Cpu, Gpu, Counts],
+                variants: [(name: "tier", args: []), (name: "half", args: ["--render-scale", "0.252"])],
+                rows: ["gpu frame", "gpu main", "gpu prepasses", "main triangles"],
+                settles: ["X3"],
+            ),
+            // The external bytes' arms: the district's fight with F1's fold (the interface drawn in the sharpen's
+            // pass), unfolded (`--measure-unfolded-overlays`), and the bilinear upscale in the edge upscaler's
+            // place. On this Mac they read the GPU's times; a phone's GPU counters read the bytes each moves to
+            // and from memory, which only a tiler answers.
+            (
+                name: "phone-external-bytes",
+                about: "the district's fight on the phones with the interface folded into the upscale, unfolded, and upscaled bilinear",
+                args: [
+                    "--arena", "--replay", "{replays}/district-encounter.sreplay", "--party", "--time-of-day", "23",
+                    "--mount", "zone_proving_hub", "--ambient", "on", "--hud", "live", "--no-hot-reload", "--live-link", "off",
+                    "--no-probe-grid", "--no-reflection-probes",
+                ],
+                tiers: ["mobile-high", "mobile-low"],
+                frames: Count(1600),
+                read: [Cpu, Gpu],
+                variants: [
+                    (name: "folded", args: []),
+                    (name: "unfolded", args: ["--measure-unfolded-overlays"]),
+                    (name: "bilinear", args: ["--upscaler", "bilinear"]),
+                ],
+                rows: ["gpu frame", "gpu upscale"],
+                settles: ["X3", "F1"],
+            ),
+            // The character prepass with the characters near (the plain follow shot's framing) against far (the
+            // same shot four times as far back, clamped to the orbit's reach), each shared and separate: on a tiler a
+            // far character covers few tiles, which is what cropping the prepass would save (m6-plan.md §3). The
+            // director's camera ignores `--zoom`, so every arm takes `--arena-shot follow`. The characters draw at
+            // level 0 near or far, so their triangles stay; the clusters their capsules mark (their footprint on
+            // screen) and the triangles past 32 m show the camera moved (on the Simulator, 714 against 49 and
+            // 61,440 against 85,971 at p50).
+            (
+                name: "phone-prepass-far",
+                about: "the arena's party fight on Mobile-High, its characters near and far, each with the prepass shared and separate",
+                args: [
+                    "--arena", "--party", "--replay", "{replays}/party-three-kinds.sreplay", "--no-hot-reload",
+                    "--live-link", "off",
+                ],
+                tiers: ["mobile-high"],
+                frames: Count(600),
+                read: [Cpu, Gpu, Counts],
+                variants: [
+                    (name: "near-shared", args: ["--arena-shot", "follow"]),
+                    (name: "near-separate", args: ["--arena-shot", "follow", "--character-prepass", "separate"]),
+                    (name: "far-shared", args: ["--arena-shot", "follow", "--zoom", "4"]),
+                    (
+                        name: "far-separate",
+                        args: ["--arena-shot", "follow", "--zoom", "4", "--character-prepass", "separate"],
+                    ),
+                ],
+                rows: [
+                    "gpu frame", "gpu prepasses", "main character triangles", "capsule clusters marked",
+                    "main triangles past 32 m",
+                ],
+                settles: ["X3", "F4"],
+            ),
+            // Lazily allocated memory at run time: the tour's memory line, the ledger counting memoryless
+            // attachments as nothing where the adapter says they save memory and their estimate in a row of its
+            // own, beside the process's footprint, which on a phone says whether they took no memory. A whole
+            // lap drawn: the memory line is a measured walk's, and `--draw-every` measures nothing.
+            (
+                name: "phone-memory",
+                about: "the tour's memory on the phones: the ledger, memoryless attachments apart, beside the process",
+                args: [
+                    "--zone", "district", "--zone-walk", "tour", "--time-of-day", "19.75",
+                    "--mount", "zone_proving_hub", "--ambient", "on", "--no-hot-reload", "--live-link", "off",
+                    "--no-probe-grid", "--no-reflection-probes",
+                ],
+                tiers: ["mobile-high", "mobile-low"],
+                frames: Lap,
+                phases: 1,
+                rounds: Some(1),
+                read: [Memory],
+                timed: false,
+                settles: ["X3"],
             ),
         ],
     ),

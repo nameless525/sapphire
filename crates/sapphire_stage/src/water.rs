@@ -1,5 +1,5 @@
 //! The water's waves on the CPU (M6 H1a): the twin of what the renderer's water shader draws, for what
-//! reads the surface where it is drawn (the swim's bob today; H5's floaters later).
+//! reads the surface where it is drawn (the swim's bob, M6 H5's floaters).
 //!
 //! - **The same waves, the same sum:** each body's storm waves come from its water material's cooked block
 //!   (`WaterParams::waves`, what the renderer uploads), and every sample scales them by the frame's sea share
@@ -104,6 +104,14 @@ impl TwinBody {
     fn holds(&self, ground: Vec2) -> bool {
         self.shape.column(ground.x, ground.y).is_some()
     }
+}
+
+/// The water at a point as the twin answers it (M6 H5's floaters): the surface's height over its rest and its slope
+/// there, rise per metre along world X and Z.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TwinSurface {
+    pub height: f32,
+    pub slope: Vec2,
 }
 
 /// What a twin's copies share: the frame's sea share and the tier's count, as the renderer draws with them, and
@@ -219,13 +227,13 @@ impl WaterTwin {
         let ground = Vec2::new(x, z);
         let Some(body) = self.bodies.iter().find(|body| body.holds(ground)) else { return 0.0 };
         self.state.evaluations.fetch_add(1, Ordering::Relaxed);
-        self.surface(body, ground, seconds)
+        self.rise(body, ground, seconds)
     }
 
     /// `body`'s surface over its rest at `ground` at `seconds`, as this frame draws it: a sea's coast's breakers
     /// and swash where the tier draws them (M6 H2), its waves elsewhere. Counts no evaluation: [`Self::height`]
     /// counts its own, and [`Self::under`] is the camera's.
-    fn surface(&self, body: &TwinBody, ground: Vec2, seconds: f32) -> f32 {
+    fn rise(&self, body: &TwinBody, ground: Vec2, seconds: f32) -> f32 {
         match self.coast_of(body) {
             Some(coast) => self.waves(body).height_at_coast(coast, ground, seconds),
             None => self.waves(body).height(ground, seconds),
@@ -241,8 +249,35 @@ impl WaterTwin {
         let ground = Vec2::new(eye.x, eye.z);
         let body = self.bodies.iter().find(|body| body.holds(ground))?;
         let (rest, _) = body.shape.column(ground.x, ground.y)?;
-        let surface_y = rest + self.surface(body, ground, seconds);
+        let surface_y = rest + self.rise(body, ground, seconds);
         (eye.y <= surface_y + UNDER_REACH).then_some(UnderSample { surface_y, look: body.under })
+    }
+
+    /// The surface at `x`, `z` (metres, in the world) at `seconds` on the shaders' clock (M6 H5): its height, as
+    /// [`Self::height`] answers it, and its slope there, a sea's coast's breakers and swash where the tier draws them
+    /// as `height` reads them; `None` where no body's shape holds the point. One evaluation.
+    #[must_use]
+    pub fn surface(&self, x: f32, z: f32, seconds: f32) -> Option<TwinSurface> {
+        let ground = Vec2::new(x, z);
+        let body = self.bodies.iter().find(|body| body.holds(ground))?;
+        self.state.evaluations.fetch_add(1, Ordering::Relaxed);
+        let waves = self.waves(body);
+        let (height, slope) = match self.coast_of(body) {
+            Some(coast) => waves.surface_at_coast(coast, ground, seconds),
+            None => waves.surface(ground, seconds),
+        };
+        Some(TwinSurface { height, slope })
+    }
+
+    /// The column at `x`, `z` (M6 H5): its body's rest surface there (metres, in the world; a river's falls along
+    /// its stretches) and the current over it (metres a second along X and Z, zero over a lake or the sea); `None`
+    /// where no body's shape holds the point. No evaluation: it sums no wave.
+    #[must_use]
+    pub fn column(&self, x: f32, z: f32) -> Option<(f32, Vec2)> {
+        self.bodies.iter().find_map(|body| {
+            let (rest, flow) = body.shape.column(x, z)?;
+            Some((rest, Vec2::from(flow)))
+        })
     }
 
     /// The most any body's surface rises or falls from rest this frame, metres: a sea's coast's breakers and swash
@@ -452,6 +487,10 @@ mod tests {
         let wanted = waves.height_at_coast((&coast, train), surf, 3.0);
         assert_eq!(twin.height(surf.x, surf.y, 3.0), wanted);
         assert_ne!(wanted, waves.height(surf, 3.0), "the breakers move it");
+        // A floater's sample (M6 H5) rides the same breaker, to the bit.
+        let (height, slope) = waves.surface_at_coast((&coast, train), surf, 3.0);
+        assert_eq!(height.to_bits(), wanted.to_bits());
+        assert_eq!(twin.surface(surf.x, surf.y, 3.0), Some(TwinSurface { height, slope }));
         assert!(twin.max_amplitude() > waves.max_amplitude());
         for (x, z) in [(300.0, 40.0), (2000.0, 9000.0)] {
             let open = waves.height(Vec2::new(x, z), 3.0);
@@ -469,6 +508,8 @@ mod tests {
             assert!(!coast_drawn(&settings));
             twin.follow_coast(coast_drawn(&settings));
             assert_eq!(twin.height(surf.x, surf.y, 3.0), waves.height(surf, 3.0), "{ocean:?}");
+            let (height, slope) = waves.surface(surf, 3.0);
+            assert_eq!(twin.surface(surf.x, surf.y, 3.0), Some(TwinSurface { height, slope }), "{ocean:?}");
         }
     }
 

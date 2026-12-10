@@ -399,6 +399,23 @@ impl ResolvedWaves {
         if self.wave_count() == 0 && coast.1.amplitude == 0.0 {
             return 0.0;
         }
+        self.displacement_at_coast(coast, self.rest_under_coast(coast, ground, time), time).y
+    }
+
+    /// [`Self::surface`] at a coast (M6 H5's floaters): from one search for the rest point that moves over `ground`,
+    /// what [`Self::height_at_coast`] answers, and [`Self::slope_at_coast`] at that rest point.
+    #[must_use]
+    pub fn surface_at_coast(&self, coast: (&ShoreMap, ShoreTrain), ground: Vec2, time: f32) -> (f32, Vec2) {
+        if self.wave_count() == 0 && coast.1.amplitude == 0.0 {
+            return (0.0, self.slope_at_coast(coast, ground, time));
+        }
+        let rest = self.rest_under_coast(coast, ground, time);
+        (self.displacement_at_coast(coast, rest, time).y, self.slope_at_coast(coast, rest, time))
+    }
+
+    /// The rest point that [`Self::displacement_at_coast`] moves over `ground` at `time`, by the open sea's damped
+    /// Newton steps on the coast's Jacobian.
+    fn rest_under_coast(&self, coast: (&ShoreMap, ShoreTrain), ground: Vec2, time: f32) -> Vec2 {
         let miss_from = |rest: Vec2| {
             let moved = self.displacement_at_coast(coast, rest, time);
             rest + Vec2::new(moved.x, moved.z) - ground
@@ -417,7 +434,7 @@ impl ResolvedWaves {
             }
             (rest, miss) = next;
         }
-        self.displacement_at_coast(coast, rest, time).y
+        rest
     }
 }
 
@@ -616,6 +633,27 @@ mod tests {
             }
         }
         assert!(worst < 1e-3, "{worst} m at worst");
+    }
+
+    /// A surface sample at the coast (M6 H5) is the height's answer to the bit, and the slope at the rest point that
+    /// moved there, across the open sea, the break and the swash.
+    #[test]
+    fn a_surface_sample_at_the_coast_is_the_heights_answer_and_the_slope_there() {
+        let (waves, train) = storm(1.0);
+        let map = beach();
+        for time in [0.0, 7.3, 1801.25] {
+            for step in 0..60 {
+                let ground = Vec2::new(-30.0 + 1.1 * step as f32, 3.0 - 0.1 * step as f32);
+                let (height, slope) = waves.surface_at_coast((&map, train), ground, time);
+                assert_eq!(height.to_bits(), waves.height_at_coast((&map, train), ground, time).to_bits());
+                let rest = waves.rest_under_coast((&map, train), ground, time);
+                assert_eq!(slope, waves.slope_at_coast((&map, train), rest, time), "{ground} at {time}");
+            }
+        }
+        let calm = ResolvedWaves::default();
+        let still = ShoreTrain { amplitude: 0.0, ..train };
+        let ground = Vec2::new(10.0, 0.0);
+        assert_eq!(calm.surface_at_coast((&map, still), ground, 2.0).0, 0.0);
     }
 
     /// The slope at the coast is the moved surface's rise per metre, as its finite differences give it, out in the

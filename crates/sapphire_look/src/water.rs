@@ -383,6 +383,24 @@ impl ResolvedWaves {
         if self.wave_count() == 0 {
             return 0.0;
         }
+        self.displacement(self.rest_under(ground, time), time).y
+    }
+
+    /// The surface's height over rest and its slope (rise per metre along world X and Z, detail normals included) at
+    /// the point of the world `ground` at `time`, from one search for the rest point that moves there: what
+    /// [`Self::height`] answers, and [`Self::slope`] at that rest point (M6 H5's floaters).
+    #[must_use]
+    pub fn surface(&self, ground: Vec2, time: f32) -> (f32, Vec2) {
+        if self.wave_count() == 0 {
+            return (0.0, self.slope(ground, time));
+        }
+        let rest = self.rest_under(ground, time);
+        (self.displacement(rest, time).y, self.slope(rest, time))
+    }
+
+    /// The rest point that moves over `ground` at `time`, found by [`HEIGHT_STEPS`] Newton steps from `ground`
+    /// itself, each halved up to [`HEIGHT_HALVINGS`] times while it would miss by more than the last.
+    fn rest_under(&self, ground: Vec2, time: f32) -> Vec2 {
         let miss_from = |rest: Vec2| {
             let moved = self.displacement(rest, time);
             rest + Vec2::new(moved.x, moved.z) - ground
@@ -402,7 +420,7 @@ impl ResolvedWaves {
             }
             (rest, miss) = next;
         }
-        self.displacement(rest, time).y
+        rest
     }
 }
 
@@ -601,6 +619,30 @@ mod tests {
             }
         }
         assert!(worst < 1e-3, "{worst} m at worst");
+    }
+
+    /// A surface sample (M6 H5) is the height's answer to the bit and the slope where the rest point it found has
+    /// moved to; on water with only detail normals it reads no height and their slope where it stands.
+    #[test]
+    fn a_surface_sample_is_the_heights_answer_and_the_slope_there() {
+        let waves = storm().resolve();
+        for (ground, time) in [(Vec2::new(3.0, -2.0), 0.0), (Vec2::new(-41.5, 17.25), 1234.5)] {
+            let (height, slope) = waves.surface(ground, time);
+            assert_eq!(height, waves.height(ground, time));
+            // The slope there, against the height's own differences across a centimetre.
+            let step = 0.005;
+            let across = |offset: Vec2| waves.height(ground + offset, time);
+            let measured = Vec2::new(
+                (across(Vec2::X * step) - across(-Vec2::X * step)) / (2.0 * step),
+                (across(Vec2::Y * step) - across(-Vec2::Y * step)) / (2.0 * step),
+            );
+            let gerstner_only = ResolvedWaves { live: [waves.live[0], 0, 0, 0], ..waves };
+            assert!((gerstner_only.surface(ground, time).1 - measured).length() < 2e-3, "{slope} {measured}");
+        }
+        let details = ResolvedWaves { live: [0, waves.live[1], 0, 0], ..waves };
+        let ground = Vec2::new(2.0, 5.0);
+        assert_eq!(details.surface(ground, 3.0), (0.0, details.slope(ground, 3.0)));
+        assert_ne!(details.slope(ground, 3.0), Vec2::ZERO);
     }
 
     #[test]

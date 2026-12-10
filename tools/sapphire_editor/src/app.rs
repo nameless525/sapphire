@@ -303,6 +303,9 @@ pub struct Editor {
     /// A digest of each tile as last sent to the game playing (M6 W14b), taken as the runs were made: what a cancel,
     /// an undo or a redo is checked against. Cleared at Play and StopGame.
     live_sent: std::collections::BTreeMap<(AssetId, sapphire_zone::grid::CellCoord), u64>,
+    /// The tiles sent whole again after a push of them didn't land (M6 W14c), each until the game takes a push of
+    /// it: a push of them that doesn't land then sends nothing more. Cleared at Play and StopGame.
+    live_healed: BTreeSet<(AssetId, sapphire_zone::grid::CellCoord)>,
     /// The text the latest diagnostics were made from.
     judged: Option<String>,
     issues: Vec<sapphire_moves::Issue>,
@@ -492,6 +495,7 @@ impl Editor {
             live_terrain: None,
             live_whole: BTreeSet::new(),
             live_sent: std::collections::BTreeMap::new(),
+            live_healed: BTreeSet::new(),
             judged: None,
             issues: Vec::new(),
             preview: None,
@@ -2095,6 +2099,7 @@ impl Editor {
     /// link has reported.
     pub fn poll(&mut self, now: f64) {
         self.link.poll();
+        self.heal_live_terrain();
         self.poll_game();
         self.poll_cook(now);
         if now - self.last_poll < POLL_SECONDS {
@@ -2500,8 +2505,8 @@ mod tests {
 
     /// A Play drops a frame's brush runs still waiting for its end even when it fails (M6 W14b), so they don't go
     /// out at that frame's end. The runs are set by hand: no game plays here, so nothing is replaced and the link
-    /// isn't given back. The path through a replaced game, and StopGame's drop, wait for a stand-in game that says
-    /// where it listens (W14c's item 3).
+    /// isn't given back. The path through a replaced game, and StopGame's drop, are `play_in_game`'s, against a
+    /// stand-in game that says where it listens (M6 W14c).
     #[test]
     fn a_play_drops_a_frames_terrain_runs_even_when_it_fails() {
         #[derive(Debug)]

@@ -119,6 +119,16 @@ pub struct EarlierPush {
     pub pushed: Pushed,
 }
 
+/// What became of a terrain push on the device there is now (M6 W14c): the cells whose tiles it carried, and whether
+/// the device took all of it. One the device refused or never answered may have left those tiles part-written.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TerrainAnswer {
+    /// The terrain document's file name the push was of.
+    pub origin: String,
+    pub cells: Vec<[i32; 2]>,
+    pub took: bool,
+}
+
 /// What a push sends.
 #[derive(Debug)]
 enum Payload {
@@ -330,6 +340,8 @@ enum Report {
         id: u64,
         origin: String,
         pushed: Pushed,
+        /// The cells a terrain push carried, in order: none for any other push.
+        cells: Vec<[i32; 2]>,
     },
     /// A cvar's value as the device has it now, or why it kept the one it had.
     CvarSet {
@@ -422,6 +434,8 @@ pub struct Link {
     answers: Vec<(String, Pushed)>,
     /// Pushes from this one on went to the device there is now.
     device_from: u64,
+    /// What the terrain pushes to the device there is now came to, until [`Self::take_terrain_answers`] (M6 W14c).
+    terrain_answers: Vec<TerrainAnswer>,
     /// Last attempts actually observed by poll; idle history is bounded to IDLE_ATTEMPT_HISTORY.
     attempts: Vec<MoveAttempt>,
     /// What the device last said it has, while a panel asks.
@@ -471,6 +485,7 @@ impl Link {
             earlier_push: None,
             answers: Vec::new(),
             device_from: 0,
+            terrain_answers: Vec::new(),
             attempts: Vec::new(),
             cvars: None,
             cvar_refusal: None,
@@ -512,6 +527,7 @@ impl Link {
         self.audio_trouble = None;
         self.clear_push();
         self.answers.clear();
+        self.terrain_answers.clear();
         self.device_from = self.next_push;
         if !self.thread_runs() {
             return;
@@ -755,8 +771,12 @@ impl Link {
                     | Report::OverrideRefused { .. }
                     | Report::Audio { .. },
                 ) => {}
-                Some(Report::Pushed { id, origin, pushed }) => {
+                Some(Report::Pushed { id, origin, pushed, cells }) => {
                     self.waiting = self.waiting.saturating_sub(1);
+                    if id >= self.device_from && !cells.is_empty() {
+                        let took = matches!(pushed, Pushed::Took { .. });
+                        self.terrain_answers.push(TerrainAnswer { origin: origin.clone(), cells, took });
+                    }
                     if id >= self.device_from {
                         match self.answers.iter_mut().find(|(file, _)| *file == origin) {
                             Some((_, answer)) => answer.clone_from(&pushed),
@@ -836,6 +856,12 @@ impl Link {
         self.answers.iter().find(|(file, _)| file == origin).map(|(_, pushed)| pushed)
     }
 
+    /// What each terrain push to this device came to since the last call, in the order they were answered (M6 W14c):
+    /// the editor sends again whole the tiles of one that didn't land.
+    pub fn take_terrain_answers(&mut self) -> Vec<TerrainAnswer> {
+        std::mem::take(&mut self.terrain_answers)
+    }
+
     /// What the newest push of each file came to on this device, in the order they were first answered.
     #[must_use]
     pub fn answers(&self) -> &[(String, Pushed)] {
@@ -898,8 +924,12 @@ fn work(mut address: Option<SocketAddr>, mailbox: &Mailbox, reports: &Reports) {
                 }
             }
             Next::Push(WaitingPush { id, origin, payload }) => {
+                let cells = match &payload {
+                    Payload::Terrain(edit) => edit.tiles.iter().map(|tile| tile.cell).collect(),
+                    Payload::Document(_) | Payload::Pack(_) => Vec::new(),
+                };
                 let pushed = push(address, target, &mut client, reports, &origin, payload);
-                reports.send(Report::Pushed { id, origin, pushed });
+                reports.send(Report::Pushed { id, origin, pushed, cells });
             }
             Next::SetCvar(version, name, value) => {
                 cvar_version = version;
@@ -1213,6 +1243,7 @@ mod tests {
                     id,
                     origin: id.to_string(),
                     pushed: Pushed::Failed(id.to_string()),
+                    cells: Vec::new(),
                 });
                 reports.send(Report::CvarSet {
                     target: 0,

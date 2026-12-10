@@ -89,6 +89,12 @@ pub struct ScriptError {
 }
 
 impl Editor {
+    /// Asks for `command` as a pane's button does: it runs in the next frame drawn ([`Self::ui`]), after that frame's
+    /// panes, and before what the frame's commands left is written at its end.
+    pub fn ask(&mut self, command: Command) {
+        self.asked.push(command);
+    }
+
     /// Runs one command, as a button, a key or a script does. A refused command leaves things as they were, and
     /// says why here and in the top bar's notice.
     pub fn run(&mut self, command: Command) -> Result<(), String> {

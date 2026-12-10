@@ -226,6 +226,12 @@ struct FakeGame {
 
 impl FakeGame {
     fn start() -> Self {
+        Self::refusing_terrain(None)
+    }
+
+    /// A game that refuses its `refused`th terrain request, counted from 1, taking nothing of it (M6 W14c): a push
+    /// the link split in parts, refused at its second, leaves its first laid and the rest lost, mid-tile.
+    fn refusing_terrain(refused: Option<usize>) -> Self {
         let packs = Arc::new(LivePacks::new(MemoryPackSource::new()));
         let link =
             LiveLink::start(LinkMode::Listen(SocketAddr::from(([127, 0, 0, 1], 0))), packs).expect("a link");
@@ -236,6 +242,7 @@ impl FakeGame {
             let (seen, texts, stop) = (Arc::clone(&seen), Arc::clone(&texts), Arc::clone(&stop));
             let terrain = Arc::clone(&terrain);
             move || {
+                let mut requests = 0;
                 while !stop.load(Ordering::Relaxed) {
                     match link.poll() {
                         Some(Push::Status { reply }) => {
@@ -250,7 +257,12 @@ impl FakeGame {
                             seen.lock().expect("seen").push(pack.name().to_owned());
                             reply.reply(ReplyBody::PackApplied(PackOutcome::default()));
                         }
+                        Some(Push::Terrain { reply, .. }) if Some(requests + 1) == refused => {
+                            requests += 1;
+                            reply.refuse("refused on purpose");
+                        }
                         Some(Push::Terrain { edit, reply }) => {
+                            requests += 1;
                             let tiles = edit.tiles.len() as u32;
                             terrain.lock().expect("terrain").push(edit);
                             reply.reply(ReplyBody::TerrainApplied(TerrainApplied { tiles, colliders: 0 }));
@@ -320,17 +332,15 @@ fn tiles_held(editor: &Editor) -> std::collections::BTreeMap<[i32; 2], Vec<u8>> 
         .collect()
 }
 
-/// A brush's strokes while a game plays their zone (M6 W14b) go to it at the end of each frame that dabbed, by the
-/// terrain's file name, each frame's runs a tile at a time, a stroke's first dab on a tile sending it whole: laid in
-/// order on the tiles the game had, they make the tiles the stroke wrote, the seams at the four cells' corner
-/// included, and the game's answer is the push's. A cancel, an undo and a redo each send the tiles they moved whole,
-/// so the game's tiles are the editor's after each.
-#[test]
-fn a_stroke_reaches_a_game_playing_its_zone_a_frame_at_a_time() {
-    const ZONE: &str = "7e44a1b0-0000-4000-8000-0000000000a1";
+/// The `hills` zone's ID, in [`hills`].
+const HILLS_ZONE: &str = "7e44a1b0-0000-4000-8000-0000000000a1";
+
+/// An editor on a zone `hills` of two by two cells of `cell_size` metres in `dir`, naming a terrain of flat tiles
+/// at 2 m on one layer, written and saved by the editor: its link pointed at a port nothing listens on.
+fn hills(dir: &Path, cell_size: f32) -> Editor {
+    const ZONE: &str = HILLS_ZONE;
     const TERRAIN: &str = "7e44a1b0-0000-4000-8000-0000000000a2";
-    let dir = TestDir::new("terrain");
-    let content = dir.0.join("content/h");
+    let content = dir.join("content/h");
     fs::create_dir_all(&content).expect("its folder");
     let write = |name: &str, id: Option<&str>, text: String| {
         let path = content.join(name);
@@ -344,7 +354,7 @@ fn a_stroke_reaches_a_game_playing_its_zone_a_frame_at_a_time() {
         "hills.zone.ron",
         Some(ZONE),
         format!(
-            r#"(type: "sapphire::zone::ZoneDocument", version: 2, data: (grid: (cell_size: 4.0), terrain: Some("{TERRAIN}")))"#
+            r#"(type: "sapphire::zone::ZoneDocument", version: 2, data: (grid: (cell_size: {cell_size:?}), terrain: Some("{TERRAIN}")))"#
         ),
     );
     let layer = r#"(name: "grass", albedo: "7e44a1b0-0000-4000-8000-0000000000b1", normal: "7e44a1b0-0000-4000-8000-0000000000b2", tiling: 4.0)"#;
@@ -360,27 +370,58 @@ fn a_stroke_reaches_a_game_playing_its_zone_a_frame_at_a_time() {
     );
     let mut editor = Editor::new(Options {
         file: None,
-        content: Some(dir.0.join("no cook here")),
+        content: Some(dir.join("no cook here")),
         link: Some("127.0.0.1:9".parse().expect("an address")),
         pipeline: None,
         game: None,
     });
-    editor.documents_mut().set_roots(vec![dir.0.join("content")]);
+    editor.documents_mut().set_roots(vec![dir.join("content")]);
     editor.documents_mut().rescan().expect("a look");
     script(
         &mut editor,
-        &dir.0,
+        dir,
         r#"Open("content/h/hills.zone.ron"), Open("content/h/hills.terrain.ron"), TerrainTiles(height: 2.0, layer: 0), SaveAll"#,
     );
+    editor
+}
+
+/// Plays `hills` in a stand-in game beating in `dir`, which says `device` is where it listens.
+fn play_hills(editor: &mut Editor, dir: &Path, device: &FakeGame) {
+    editor.play_with(Box::new(StandIn(format!("runs {}", dir.display()))));
+    editor.run(Command::PlayInGame(GameTarget::Zone("hills".to_owned()))).expect("it plays");
+    first_beat(dir);
+    let folder = editor.game().expect("playing").log_path().parent().expect("its folder").to_owned();
+    fs::write(folder.join("link.address"), device.address.to_string()).expect("the address");
+}
+
+/// `edits` laid in order on `laid`, a tile at a time, as the game lays them.
+fn lay(laid: &mut std::collections::BTreeMap<[i32; 2], Vec<u8>>, edits: &[TerrainEdit]) {
+    for edit in edits {
+        for tile in &edit.tiles {
+            let bytes = laid.get_mut(&tile.cell).expect("a cell of the terrain");
+            for write in &tile.writes {
+                let at = write.at as usize;
+                bytes[at..at + write.bytes.len()].copy_from_slice(&write.bytes);
+            }
+        }
+    }
+}
+
+/// A brush's strokes while a game plays their zone (M6 W14b) go to it at the end of each frame that dabbed, by the
+/// terrain's file name, each frame's runs a tile at a time, a stroke's first dab on a tile sending it whole: laid in
+/// order on the tiles the game had, they make the tiles the stroke wrote, the seams at the four cells' corner
+/// included, and the game's answer is the push's. A cancel, an undo and a redo each send the tiles they moved whole,
+/// so the game's tiles are the editor's after each.
+#[test]
+fn a_stroke_reaches_a_game_playing_its_zone_a_frame_at_a_time() {
+    const ZONE: &str = HILLS_ZONE;
+    let dir = TestDir::new("terrain");
+    let mut editor = hills(&dir.0, 4.0);
     let before = tiles_held(&editor);
     assert_eq!(before.len(), 4);
 
     let device = FakeGame::start();
-    editor.play_with(Box::new(StandIn(format!("runs {}", dir.0.display()))));
-    editor.run(Command::PlayInGame(GameTarget::Zone("hills".to_owned()))).expect("it plays");
-    first_beat(&dir.0);
-    let folder = editor.game().expect("playing").log_path().parent().expect("its folder").to_owned();
-    fs::write(folder.join("link.address"), device.address.to_string()).expect("the address");
+    play_hills(&mut editor, &dir.0, &device);
     let down = |x: f32| format!("from: ({x:?}, 50.0, 4.0), toward: (0.0, -1.0, 0.0), pressure: 1.0");
     script(
         &mut editor,
@@ -414,17 +455,6 @@ fn a_stroke_reaches_a_game_playing_its_zone_a_frame_at_a_time() {
         assert_eq!(whole(tile), first, "cell {:?}: whole at the stroke's first dab on it alone", tile.cell);
     }
     // Laid in order on what the game had, the runs make what the stroke wrote.
-    let lay = |laid: &mut std::collections::BTreeMap<[i32; 2], Vec<u8>>, edits: &[TerrainEdit]| {
-        for edit in edits {
-            for tile in &edit.tiles {
-                let bytes = laid.get_mut(&tile.cell).expect("a cell of the terrain");
-                for write in &tile.writes {
-                    let at = write.at as usize;
-                    bytes[at..at + write.bytes.len()].copy_from_slice(&write.bytes);
-                }
-            }
-        }
-    };
     let mut laid = before.clone();
     lay(&mut laid, &pushed);
     assert!(laid == after, "the game's tiles are the editor's");
@@ -466,6 +496,146 @@ fn a_stroke_reaches_a_game_playing_its_zone_a_frame_at_a_time() {
     lay(&mut laid, &pushed[taken..]);
     assert!(laid == raised, "the game's tiles are the editor's after a redo");
     editor.run(Command::StopGame).expect("stops");
+}
+
+/// A push the game refuses mid-stroke (M6 W14c) is made good with no further stroke: its tiles go whole again from
+/// the document as it is then, so laid in order on the tiles the game had, what it took makes the editor's tiles
+/// after the frame that was refused, and after the stroke's end. The script's wait reads the heal's answer.
+#[test]
+fn a_push_refused_mid_stroke_heals_with_no_further_stroke() {
+    let dir = TestDir::new("terrain_refused");
+    let mut editor = hills(&dir.0, 4.0);
+    let before = tiles_held(&editor);
+    // The stroke's second frame, its first `BrushTo`, is refused whole.
+    let device = FakeGame::refusing_terrain(Some(2));
+    play_hills(&mut editor, &dir.0, &device);
+    let at = |x: f32| format!("from: ({x:?}, 50.0, 4.0), toward: (0.0, -1.0, 0.0), pressure: 1.0");
+    script(
+        &mut editor,
+        &dir.0,
+        &format!(
+            r#"Open("content/h/hills.zone.ron"), Brush(Some((paints: Terrain(Raise(1.0)), radius: 2.0, strength: 0.8, falloff: 0.5))), BrushDown({}), BrushTo({})"#,
+            at(3.6),
+            at(4.0)
+        ),
+    );
+    let mut laid = before.clone();
+    lay(&mut laid, &device.terrain());
+    assert!(
+        laid == tiles_held(&editor),
+        "the refused frame's tiles went whole again: the game's are the editor's"
+    );
+    assert!(
+        matches!(editor.link().answer("hills.terrain.ron"), Some(Pushed::Took { .. })),
+        "the heal's answer is the file's: {:?}",
+        editor.link().answer("hills.terrain.ron")
+    );
+    script(&mut editor, &dir.0, &format!("BrushTo({}), BrushUp", at(4.4)));
+    let mut laid = before.clone();
+    lay(&mut laid, &device.terrain());
+    assert!(
+        laid != before && laid == tiles_held(&editor),
+        "the game's tiles are the editor's at the stroke's end"
+    );
+    editor.run(Command::StopGame).expect("stops");
+}
+
+/// A push the link splits in parts, whose second part the game refuses (M6 W14c), leaves a tile part-written, its
+/// first run laid and the rest lost: the editor sends every tile of that push whole again with no further stroke,
+/// and the game's tiles end the editor's. Cells of 418 m make tiles of 419 samples a side, about 2.1 MB each, which
+/// go whole in runs of at most 1 MiB, and a part of at most 2 MiB carries one such run: a first dab on four of them
+/// sends twelve parts, the first a tile's first run alone.
+#[test]
+fn a_part_lost_mid_tile_heals_with_no_further_stroke() {
+    let dir = TestDir::new("terrain_part_lost");
+    let mut editor = hills(&dir.0, 418.0);
+    let before = tiles_held(&editor);
+    let device = FakeGame::refusing_terrain(Some(2));
+    play_hills(&mut editor, &dir.0, &device);
+    let at = |x: f32| format!("from: ({x:?}, 50.0, 418.0), toward: (0.0, -1.0, 0.0), pressure: 1.0");
+    script(
+        &mut editor,
+        &dir.0,
+        &format!(
+            r#"Open("content/h/hills.zone.ron"), Brush(Some((paints: Terrain(Raise(1.0)), radius: 2.0, strength: 0.8, falloff: 0.5))), BrushDown({})"#,
+            at(418.0)
+        ),
+    );
+    let edited = tiles_held(&editor);
+    let taken = device.terrain();
+    // The first part landed alone, a tile's first run and not the rest of it: the game's tiles aren't the editor's.
+    let [first_part] = taken[0].tiles.as_slice() else {
+        panic!("the first part is one tile's: {:?}", taken[0])
+    };
+    let body = before[&first_part.cell].len() - 64;
+    let carried: usize = first_part.writes.iter().map(|write| write.bytes.len()).sum();
+    assert!(carried > 0 && carried < body, "the push was cut mid-tile: {carried} of {body} bytes");
+    let mut first = before.clone();
+    lay(&mut first, &taken[..1]);
+    assert!(first != edited, "the refused parts held the stroke's change");
+    let mut laid = before.clone();
+    lay(&mut laid, &taken);
+    assert!(laid == edited, "the push's tiles went whole again: the game's are the editor's");
+    assert!(taken.len() > 2, "the heal went in parts too: {} pushes", taken.len());
+    script(&mut editor, &dir.0, &format!("BrushTo({}), BrushUp", at(419.0)));
+    let mut laid = before.clone();
+    lay(&mut laid, &device.terrain());
+    assert!(laid == tiles_held(&editor), "the game's tiles are the editor's at the stroke's end");
+    editor.run(Command::StopGame).expect("stops");
+}
+
+/// A frame's brush runs, still waiting for the frame's end, go nowhere when that frame stops the game (M6 W14c), nor
+/// when it plays another in its place that fails to start, giving the link back to the device it had before: the game
+/// took the stroke's earlier frames, and nothing after them, and nothing waits on the link.
+#[test]
+fn a_frames_terrain_runs_go_nowhere_after_stop_or_a_play_that_replaces_the_game() {
+    #[derive(Debug)]
+    struct Refuses;
+    impl Launcher for Refuses {
+        fn command(&self, _: &GameTarget, _: &Path, _: &Path) -> Result<Process, String> {
+            Err("no game here".to_owned())
+        }
+    }
+    let ctx = egui::Context::default();
+    let frame = |editor: &mut Editor, commands: Vec<Command>| {
+        for command in commands {
+            editor.ask(command);
+        }
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| editor.ui(ui));
+        output.textures_delta.clear();
+    };
+    let before_game: SocketAddr = "127.0.0.1:9".parse().expect("an address");
+    for (name, stop) in [("stop", true), ("replaced", false)] {
+        let dir = TestDir::new(&format!("terrain_drop_{name}"));
+        let mut editor = hills(&dir.0, 4.0);
+        let device = FakeGame::start();
+        play_hills(&mut editor, &dir.0, &device);
+        script(
+            &mut editor,
+            &dir.0,
+            r#"Open("content/h/hills.zone.ron"), Brush(Some((paints: Terrain(Raise(1.0)), radius: 2.0, strength: 0.8, falloff: 0.5))), BrushDown(from: (3.6, 50.0, 4.0), toward: (0.0, -1.0, 0.0), pressure: 1.0)"#,
+        );
+        let taken = device.terrain().len();
+        assert!(taken > 0, "{name}: the game took the stroke's first frame");
+        let ending = if stop {
+            Command::StopGame
+        } else {
+            editor.play_with(Box::new(Refuses));
+            Command::PlayInGame(GameTarget::Zone("hills".to_owned()))
+        };
+        frame(
+            &mut editor,
+            vec![
+                Command::BrushTo { from: [4.0, 50.0, 4.0], toward: [0.0, -1.0, 0.0], pressure: 1.0 },
+                ending,
+            ],
+        );
+        assert!(editor.game().is_none(), "{name}: no game plays");
+        assert_eq!(editor.link().address(), Some(before_game), "{name}: the link's back");
+        assert!(!editor.link().is_waiting(), "{name}: the frame's runs went nowhere");
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(device.terrain().len(), taken, "{name}: the game took nothing after the frame");
+    }
 }
 
 /// A whole tile of the largest side (M6 W14b), 12.6 MB: its runs, split as the link splits a merged push, go in parts

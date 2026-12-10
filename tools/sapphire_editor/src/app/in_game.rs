@@ -58,6 +58,7 @@ impl Editor {
         self.game_pushes.clear();
         self.live_sent.clear();
         self.live_whole.clear();
+        self.live_healed.clear();
         // A frame's runs were for the game this replaces: never for the device the link goes back to.
         self.live_terrain = None;
         let replaced = self.game.take().map(Game::stop).is_some();
@@ -97,6 +98,7 @@ impl Editor {
         };
         self.live_sent.clear();
         self.live_whole.clear();
+        self.live_healed.clear();
         self.live_terrain = None;
         // A scenario's recording kept goes where it's asked to, once the game has quit and written it (M6 T21).
         let keep = match game.target() {
@@ -179,9 +181,10 @@ impl Editor {
     /// A stroke's runs into the tiles of terrain `terrain` (M6 W14b), for a game playing the zone that names it
     /// (`--zone`, its stem the zone document's): kept until the frame ends, merged with the frame's other dabs a tile
     /// at a time, a later run landing over an earlier. A stroke's first dab on a tile sends the tile whole instead
-    /// (its body, in runs a frame carries: about 50 KB at 65 samples a side), so a push the game missed or refused,
-    /// or a game started on an older cook, is made good at the next stroke there. A game playing anything else takes
-    /// the terrain from the save's cook, as one still starting does.
+    /// (its body, in runs a frame carries: about 50 KB at 65 samples a side), so a game started on an older cook is
+    /// made good at the next stroke there; a push it refused or missed is made good at once
+    /// ([`Self::heal_live_terrain`]). A game playing anything else takes the terrain from the save's cook, as one
+    /// still starting does.
     pub(super) fn live_terrain(&mut self, terrain: AssetId, mut stroked: crate::terrain::Stroked) {
         use sapphire_livelink::protocol::{TerrainEdit, TileWrite, TileWrites};
 
@@ -245,6 +248,52 @@ impl Editor {
         self.link.push_terrain(name, edit);
     }
 
+    /// Heals the game's tiles a terrain push didn't land on (M6 W14c): on a refusal or a push that failed, a part of
+    /// one lost mid-tile among them, each of its tiles goes whole once more, from the document as it is now, behind
+    /// whatever of the stroke went since, so the game's copies are the editor's again with no further stroke. Once,
+    /// until the game takes a push of that tile: a heal that doesn't land either sends nothing more, so a game that
+    /// refuses every push (a replay) isn't sent the tiles over and over. Called after each look at the link's
+    /// answers; outside a frame what it sends goes at once, inside one at the frame's end.
+    pub(super) fn heal_live_terrain(&mut self) {
+        let answers = self.link.take_terrain_answers();
+        if answers.is_empty() || !matches!(self.game.as_ref().map(Game::target), Some(GameTarget::Zone(_))) {
+            return;
+        }
+        for answer in answers {
+            let Some(terrain) = self.live_terrain_named(&answer.origin) else { continue };
+            let cells =
+                (answer.cells.iter()).map(|cell| sapphire_zone::grid::CellCoord { x: cell[0], z: cell[1] });
+            if answer.took {
+                for cell in cells {
+                    self.live_healed.remove(&(terrain, cell));
+                }
+                continue;
+            }
+            let lost: Vec<_> = cells.filter(|&cell| self.live_healed.insert((terrain, cell))).collect();
+            if lost.is_empty() {
+                continue;
+            }
+            tracing::info!(
+                origin = %answer.origin,
+                tiles = lost.len(),
+                "a terrain push didn't land: its tiles go whole again"
+            );
+            let whole = crate::terrain::whole_tiles(&self.documents, terrain, lost);
+            self.live_terrain(terrain, whole);
+        }
+        if !self.in_frame {
+            self.push_live_terrain();
+        }
+    }
+
+    /// The terrain document a push to the game playing was of, by its file's name: one of those it has taken.
+    fn live_terrain_named(&self, origin: &str) -> Option<AssetId> {
+        let mut terrains = self.live_sent.keys().map(|(terrain, _)| *terrain);
+        terrains.find(|&terrain| {
+            self.documents.path(terrain).and_then(Path::file_name).is_some_and(|name| name == origin)
+        })
+    }
+
     /// After a cancel, an undo or a redo (M6 W14b): each tile a game took whose document no longer holds what it took
     /// goes to it whole, so its live copy is the editor's tile again; and the next stroke starts afresh, its first
     /// dab on each tile sending it whole.
@@ -305,6 +354,7 @@ impl Editor {
         let started = Stopwatch::start();
         loop {
             self.link.poll();
+            self.heal_live_terrain();
             self.poll_game();
             let Some(game) = &self.game else {
                 let died = self.game_died.as_ref().map_or_else(String::new, |died| {

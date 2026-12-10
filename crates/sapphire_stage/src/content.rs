@@ -1647,6 +1647,10 @@ impl Content {
             ice: self.zone_water.iter().any(frozen),
             terrain: self.zone_terrain.is_some(),
             foliage_field: self.zone_field.foliage().is_some(),
+            // Its foliage reads grass's interaction buffer (M6 W15b), declared with its plants: the field's grass
+            // and its entities' tufts and bushes alike, before its grass rules can be read. The renderer keeps the
+            // read once declared, so kinds without grass never turn it off within the load.
+            grass_trail: self.zone_field.foliage().is_some(),
             ..PipelineInventory::default()
         }
     }
@@ -2938,6 +2942,7 @@ impl Content {
             fog_volumes,
             foliage_field,
             footprints,
+            grass_trail: foliage_field,
             ..PipelineInventory::default()
         };
         if let Some(entry) = &self.left_out_of_zones {
@@ -3351,8 +3356,11 @@ impl Content {
             // Terrain's, for a pack holding a terrain whose ground is drawn as terrain (M6 W13a).
             terrain: self.ground == ZoneGround::Terrain
                 && !self.server.assets_of_kind(pack, AssetKind::TerrainLayers).is_empty(),
-            // Its plants' (M6 G2b): a pack with scatter sets has a zone that places them.
+            // Its plants' (M6 G2b): a pack with scatter sets has a zone that places them; and foliage's reading of
+            // grass's interaction buffer (M6 W15b), declared with them, since a zone's grass rules are in its
+            // foliage document, which no inventory before its load can read.
             foliage_field: !self.server.assets_of_kind(pack, AssetKind::Scatter).is_empty(),
+            grass_trail: !self.server.assets_of_kind(pack, AssetKind::Scatter).is_empty(),
             ..PipelineInventory::default()
         };
         if let Some(entry) = &self.left_out_of_zones {
@@ -3485,6 +3493,7 @@ impl Content {
             terrain,
             foliage_field,
             footprints,
+            grass_trail: foliage_field,
             ..PipelineInventory::default()
         };
         if let Some(entry) = &self.left_out_of_zones {

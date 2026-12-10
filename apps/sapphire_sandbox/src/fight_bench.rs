@@ -154,6 +154,9 @@ struct GpuTimes {
     /// The characters mirrored in water (M6 W11, `planar_reflection::PASS`): none on a frame that mirrored none (no
     /// water drawn, no character within reach of it, or a tier that doesn't mirror, all but Mobile-High).
     planar: Option<Duration>,
+    /// Grass's interaction buffer's refill (M6 W15b, `grass_trail::PASS`): none on a frame without it (no grass, or
+    /// Mobile-Low, which keeps no buffer).
+    grass_trail: Option<Duration>,
     ui: Option<Duration>,
     /// Eye adaptation's pass (M6 V4, `post::ADAPTATION_PASS`): none on a tier without it (Mobile-Low).
     adaptation: Option<Duration>,
@@ -213,6 +216,7 @@ impl GpuTimes {
             beams: sum(&[sapphire_render::beams::PASS]),
             ssr: sum(&[sapphire_render::screen_reflections::PASS, sapphire_render::water::REST_PASS]),
             planar: sum(&[sapphire_render::planar_reflection::PASS]),
+            grass_trail: sum(&[sapphire_render::grass_trail::PASS]),
             // None on a frame at scale 1 or without the edge upscaler, which runs no such pass.
             upscale: sum(&[post::UPSCALE_EDGE_PASS]),
             adaptation: sum(&[post::ADAPTATION_PASS]),
@@ -380,7 +384,7 @@ const fn low(desktop: u32, mobile: u32) -> [Option<u32>; 4] {
 const UNBUDGETED: [Option<u32>; 4] = [None; 4];
 
 /// What's logged, in the order of spec §3: the whole, §3.2's rows, what §3.2 has no row for, §3.3's.
-const ROWS: [Row; 57] = [
+const ROWS: [Row; 58] = [
     cpu_row("cpu frame", |t| Some(t.cpu), [Some(8_000), Some(12_000), Some(12_000), Some(22_000)]),
     cpu_row("game side", |t| Some(t.cpu.saturating_sub(t.laps.prepare + t.laps.record)), low(6_000, 13_600)),
     cpu_row("simulation", |t| Some(t.laps.simulation), low(1_000, 3_000)),
@@ -498,6 +502,9 @@ const ROWS: [Row; 57] = [
     // The characters mirrored in water on Mobile-High (M6 W11, a spike): its kill line, 0.3 ms, as a proposal on that
     // tier alone, shown and judged on nothing. The other tiers mirror none.
     Row { proposed: [None, None, Some(300), None], ..gpu_row("gpu planar", |t| t.gpu.planar, UNBUDGETED) },
+    // Grass's interaction buffer's refill and writes (M6 W15b): shown and judged on nothing; its probe
+    // (`grass-trail`) reads it beside `gpu main` and `gpu shadows`, where the plants read it.
+    gpu_row("gpu grass trail", |t| t.gpu.grass_trail, UNBUDGETED),
     // Skinning and morphs, the whole cast's compute (§3.3's new row, M5 B4): a proposal on every tier, as the spec
     // says, so shown and judged on nothing (the orchestrator's ruling, M5 Z2): 0.4, 0.5, 0.6 and 1.0 ms.
     gpu_row("gpu skinning", |t| t.gpu.skinning, UNBUDGETED).proposing_all([400, 500, 600, 1_000]),

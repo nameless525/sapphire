@@ -216,6 +216,8 @@ pub(crate) struct Counted {
     pub replaced_draws: u32,
     /// The foliage field's (M6 G2a, `RenderStats::foliage_field`): its cull, levels and draws.
     pub foliage_field: FieldStats,
+    /// Grass's interaction buffer's (M6 W15b, `RenderStats::grass_trail`): its writes and refills.
+    pub grass_trail: sapphire_render::GrassTrailStats,
     /// The zone's cells on their way to the field (M6 G2b, `Content::zone_field_stats`): held, sent, and grass queued.
     pub zone_field: sapphire_world::field::FieldCellStats,
     /// The pixels the frame's effect sprites and ribbons shade, every layer counted (M6 B5, `VfxRenderStats::pixels`):
@@ -703,6 +705,7 @@ impl Counted {
             replaced: render.view_culling.replaced,
             replaced_draws: render.view_culling.replaced_draws,
             foliage_field: FieldStats { cull_time: Duration::ZERO, ..render.foliage_field },
+            grass_trail: render.grass_trail,
             effect_pixels: render.vfx.pixels,
             combat_effect_pixels: render.vfx.pixels.saturating_sub(render.vfx.world_pixels),
             world_effect_pixels: render.vfx.world_pixels,
@@ -1015,7 +1018,7 @@ const GROUPS: [&str; 24] = [
 /// M6 H3b, its ice M6 V6, rain on it M6 H6), the foliage field's (M6 G2a) with the zone's cells on their way to it
 /// (M6 G2b), its trees' casters (M6 G3) and its grass ring (M6 W15a), a zone's terrain's (M6 W13a), the fog's volumes
 /// (M6 V2), eye adaptation's (M6 V4) and the footprints (M6 V7).
-pub(crate) static COUNT_ROWS: [CountRow; 377] = [
+pub(crate) static COUNT_ROWS: [CountRow; 381] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -1591,6 +1594,12 @@ pub(crate) static COUNT_ROWS: [CountRow; 377] = [
     // M6 W16b: the cooked levels above the atlases' tops on the GPU, every atlas's textures' together (one each on
     // Desktop-Low with the desktop cook, whose atlas bytes are a quarter of Desktop-High's).
     row(FOLIAGE_FIELD, "field atlas levels skipped", |c| u64::from(c.foliage_field.atlas_levels_skipped)),
+    // M6 W15b: grass's interaction buffer's frame: the bodies and blasts written (on Mobile-Low, the bodies its vertex
+    // stages push from), its refills and the texels the camera's move brought in.
+    row(FOLIAGE_FIELD, "grass trail writes", |c| u64::from(c.grass_trail.body_writes)),
+    row(FOLIAGE_FIELD, "grass trail blasts", |c| u64::from(c.grass_trail.blast_writes)),
+    row(FOLIAGE_FIELD, "grass trail refills", |c| u64::from(c.grass_trail.refills)),
+    row(FOLIAGE_FIELD, "grass trail texels brought in", |c| u64::from(c.grass_trail.texels_brought_in)),
     // A zone's terrain (M6 W13a): the main view's patches by level (a quarter counting as a patch), the shadow
     // cascades' at their coarser levels, and its pages resident and uploaded: `bench/probes.ron`'s `terrain`. Its
     // draws are in the passes' rows (one a view, one a cascade that casts it); its quadtree's walks are the CPU

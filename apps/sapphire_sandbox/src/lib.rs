@@ -197,6 +197,9 @@
 //!   (M6 Y1), instead of the tier's (at each vertex where the GPU takes volumes, off on
 //!   Mobile-Low). Golden scenes made before the field pin it off; `root` is the Y1 row's
 //!   kill-line fallback.
+//! - `--grass-trail on|off`: whether grass reacts to bodies and blasts (M6 W15b, grass's
+//!   interaction buffer; the tier's, on, by default). Golden scenes made before it whose
+//!   characters walk in grass pin it off; the `grass-trail` probe's two arms.
 //! - `--probes`: the courtyard with its arcade (a gateway through the wall and a roofed loggia
 //!   along it), lit by the ambient probe grid the cooker baked for both (M1 W5) in place of the
 //!   ambient hemisphere, seen through a longer lens turned to the arcade. Implies

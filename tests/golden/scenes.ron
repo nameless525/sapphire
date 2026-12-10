@@ -6148,6 +6148,23 @@
                        "--no-reflection-probes", "--no-fog-volumes", "--precipitation-kinds", "rain-snow"],
                 ci_seconds: (lavapipe: 68.9, warp: 83.4),
             ),
+            // Glare (M6 V15): `lookdev-enemy-night`'s frame against the blue night, on the two desktops that have
+            // glare, with its star of arms (`--glare on`, as a capture draws none unless asked): the enemy's eyes, about
+            // ten pixels across, throw a soft red star, six arms on Desktop-High and four on Desktop-Low; the lanterns,
+            // glowing areas, throw none. At 640 x 360 the arms are made at the quarter. The phones have none, so the
+            // older scenes stand for them. Metal only.
+            (
+                name: "glare-night-desktop-high",
+                ticks: 90,
+                args: ["--lods", "off", "--look-dev", "enemy", "--time-of-day", "22", "--tier", "desktop-high", "--ao", "off",
+                       "--capture-frames", "32", "--local-air", "off", "--glare", "on"],
+            ),
+            (
+                name: "glare-night-desktop-low",
+                ticks: 90,
+                args: ["--lods", "off", "--look-dev", "enemy", "--time-of-day", "22", "--tier", "desktop-low", "--ao", "off",
+                       "--capture-frames", "32", "--local-air", "off", "--glare", "on"],
+            ),
             // A zone's ambient life (M6 V9): the proving ground's own fireflies (`night_fireflies.ambience.ron`, from
             // 23:00 to 3:00, which no older scene's hour plays) about the eye at the start at midnight, a world
             // stateless effect wrapping about the camera, drawn at one tick at 60 frames a second and at 30: the two

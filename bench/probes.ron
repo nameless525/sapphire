@@ -2379,6 +2379,52 @@
                 rows: ["gpu frame", "gpu main", "ice frames", "ice bound pixels"],
                 settles: ["V6"],
             ),
+            // V12: the storm deck's shadow on the world (`--cloud-shadows on|off`, dev builds; off builds the receivers
+            // as Mobile-Low's, without it), on the batch's `nature-rain` storm arm by its exact arguments, as `storm-sky`
+            // walks it. Desktop-High, Desktop-Low and Mobile-High cast it; Mobile-Low compiles it out, so it isn't
+            // walked. The receivers draw in the main pass, so its row is `gpu main`. The kill line (V12's): cloud
+            // shadows over 0.03 ms on any tier, read as `gpu main` on against off. `Q_COUNTS=1` walks read `cloud
+            // shadows` (1 a frame whose receivers took the deck's shadow).
+            (
+                name: "cloud-shadows",
+                about: "the nature walk's first half in the storm, the world under its deck's shadow or not",
+                args: [
+                    "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
+                    "off", "--weather-state", "storm",
+                ],
+                tiers: ["desktop-high", "desktop-low", "mobile-high"],
+                frames: Count(3800),
+                read: [Cpu, Gpu, Counts],
+                variants: [
+                    (name: "on", args: ["--cloud-shadows", "on"]),
+                    (name: "off", args: ["--cloud-shadows", "off"]),
+                ],
+                rows: ["gpu frame", "gpu main", "cloud shadows"],
+                settles: ["V12"],
+            ),
+            // V12's branch without a deck: the same walk under a clear sky, the term on against off (compiled out),
+            // so what its presence costs the frames with no storm, the most of them, is priced too. The receivers
+            // take the term only in a load that may storm (r4, `PipelineInventory::storm_sky`), so the sky is a
+            // blend from clear toward the storm held at 0: `WeatherSystem::tool_storms` reads the blend's `to`, so
+            // the load declares the deck while its cover stays 0. `on` is then a not-taken branch on the deck's
+            // strength in every receiver. `cloud shadows` reads 0 on both.
+            (
+                name: "cloud-shadows-clear",
+                about: "the nature walk's first half under a clear sky, the receivers holding the deck's shadow or not",
+                args: [
+                    "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
+                    "off", "--weather-state", "clear:storm@0",
+                ],
+                tiers: ["desktop-high", "desktop-low", "mobile-high"],
+                frames: Count(3800),
+                read: [Cpu, Gpu, Counts],
+                variants: [
+                    (name: "on", args: ["--cloud-shadows", "on"]),
+                    (name: "off", args: ["--cloud-shadows", "off"]),
+                ],
+                rows: ["gpu frame", "gpu main", "cloud shadows"],
+                settles: ["V12"],
+            ),
         ],
     ),
 )

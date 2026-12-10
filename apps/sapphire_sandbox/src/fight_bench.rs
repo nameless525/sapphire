@@ -1768,6 +1768,7 @@ mod tests {
                                 || arg.starts_with("--temporal-upscaler")
                                 || arg == "metal-fx"
                                 || arg == "--ripples"
+                                || arg == "--cloud-shadows"
                                 || arg.starts_with("--tree-proxies")
                                 || arg == "--grass"
                                 || arg.starts_with("--darkness")

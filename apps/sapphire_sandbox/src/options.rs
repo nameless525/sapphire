@@ -141,6 +141,7 @@ Measuring the character pixel (dev builds; never a shipping look):
   --darkness on|off              Fog volumes' darkness, its lifting lights and the carried light (on)
   --far-sheets on|off            The weather's far sheets behind its drops (the tier's: on), or none
   --ice on|off                   Frozen water drawn as ice (the tier's: on), or not drawn
+  --cloud-shadows on|off         The storm deck's shadow on the world, or none (the tier's)
 
 The texture streamer's CPU (dev builds; M6 J4):
   --streamer-walk all|skip       Walk every texture a frame, or skip the idle ones (skip)
@@ -955,6 +956,10 @@ pub(crate) struct Options {
     /// `CoverSurfaceSettings::cover` off), the arm the `weather-cover` probe prices the tier's cover against and
     /// what the captures from before the cover pin; `on`, the tier's, is the default.
     pub cover_off: bool,
+    /// `--cloud-shadows on|off` (`dev` builds): whether every receiver takes the storm deck's shadow (M6 V12,
+    /// `ShadowSettings::clouds`), the `cloud-shadows` probe's two arms; `off` builds the receivers as Mobile-Low's
+    /// are, without it. `None`, the default, is the tier's.
+    pub cloud_shadows: Option<bool>,
     /// `--character-shadows own`: characters receive no other character's shadow (M5 L12), each
     /// casting only onto the world, for comparisons. `--character-shadows others`, the tier's, is
     /// the default.
@@ -1621,6 +1626,7 @@ impl Options {
                     Some(frames) => LightLatch { frames, ..shadows.light_latch },
                     None => shadows.light_latch,
                 },
+                clouds: self.cloud_shadows.unwrap_or(shadows.clouds),
                 ..shadows
             }),
             ..tier
@@ -2872,6 +2878,19 @@ impl Options {
                         Some(HalfPrecision::ALL.into_iter().find(|arm_| arm_.name() == arm).ok_or_else(
                             || format!("{name} expects off, upscaler, character or both, got {arm:?}"),
                         )?);
+                }
+                "--cloud-shadows" => {
+                    if cfg!(not(feature = "dev")) {
+                        return Err(format!(
+                            "{name} prices the storm deck's shadow on the world against none, which only `dev` builds \
+                             measure (`--features dev`)"
+                        ));
+                    }
+                    options.cloud_shadows = Some(match value(name)?.as_str() {
+                        "on" => true,
+                        "off" => false,
+                        other => return Err(format!("{name} expects on or off, got {other:?}")),
+                    });
                 }
                 "--ripples" => {
                     if cfg!(not(feature = "dev")) {
@@ -6761,16 +6780,15 @@ mod tests {
     /// `--resolve-outputs`, F4's `--character-prepass`, E1's `--effects-view-test`, P7's `--half-precision`, W17a's
     /// `--temporal-upscaler`, W17b's `--upscaler metal-fx`, E3's `--probe-cell-classes` and `--measure-probe-paths`,
     /// J6b's `--draw-list`, G2a's `--foliage-field`, W13a's `--terrain`, W13c's `--terrain-broad`, E4's
-    /// J6b's `--draw-list`, G2a's `--foliage-field`, W13a's `--terrain`, W13c's `--terrain-broad`, E4's
     /// `--probe-show`, G3's `--tree-proxies`, W15a's `--grass`, G2d's `--field-spot-casters`, W16's
     /// `--tree-impostors`, G2c's `--field-crossfade`, J7b's `--far-proxies`, N4b's `--effect-sheets`, N5's
     /// `--effect-terms`, N8b's `--stateless`, V2's `--fog-volumes`, W7's `--ripples`, N10's `--effects-heavy`, N6's
     /// `--vfx-ribbons`, H3b's `--river-flow`, V3's `--darkness`, V10's `--beams`, V9's `--ambience`, Y5's
-    /// `--far-sheets` and V6's `--ice`) sets its one switch in a dev build, the default is the shipping pixel, and a
-    /// build without `dev` refuses them all.
+    /// `--far-sheets`, V6's `--ice` and V12's `--cloud-shadows`) sets its one switch in a dev build, the default is
+    /// the shipping pixel, and a build without `dev` refuses them all.
     #[test]
     fn each_measure_flag_sets_its_one_switch_in_dev_builds_alone() {
-        let flags: [&[&str]; 47] = [
+        let flags: [&[&str]; 48] = [
             &["--measure-no-rim"],
             &["--measure-no-local-lights"],
             &["--measure-light-cap", "8"],
@@ -6828,6 +6846,7 @@ mod tests {
             &["--ambience", "off"],
             &["--far-sheets", "off"],
             &["--ice", "off"],
+            &["--cloud-shadows", "off"],
         ];
         let (plain, _) = parse(&[]).expect("no flags");
         assert!(
@@ -6868,6 +6887,7 @@ mod tests {
                 && plain.ambience == AmbienceArm::On
                 && !plain.far_sheets_off
                 && !plain.ice_off
+                && plain.cloud_shadows.is_none()
         );
         assert!(
             plain.render_settings_quietly(RenderSettings::default()).probe_cell_classes,
@@ -6918,7 +6938,8 @@ mod tests {
                 + usize::from(options.beams == Some(false))
                 + usize::from(options.ambience != AmbienceArm::On)
                 + usize::from(options.far_sheets_off)
-                + usize::from(options.ice_off);
+                + usize::from(options.ice_off)
+                + usize::from(options.cloud_shadows.is_some());
             // The terms are laid on the sheets' map, which their flag needs.
             assert_eq!(on, 1 + usize::from(options.effect_terms), "{flag:?} sets one thing");
         }

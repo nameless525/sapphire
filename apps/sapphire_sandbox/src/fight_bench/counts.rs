@@ -320,6 +320,8 @@ pub(crate) struct Counted {
     pub storm_deck: u32,
     pub storm_cells: u32,
     pub sky_pipelines: u32,
+    /// 1 on a frame whose receivers took the storm deck's shadow (M6 V12, `ShadowStats::clouds`).
+    pub cloud_shadows: u32,
     /// Characters drawn under weather (M6 W9, `RenderStats::wet_characters`): wet, dusted with snow or by a
     /// waterline, instances counted as the renderer lists them.
     pub wet_characters: u32,
@@ -633,6 +635,7 @@ impl Counted {
             storm_deck: u32::from(render.sky.storm),
             storm_cells: render.sky.storm_cells,
             sky_pipelines: render.sky.pipelines,
+            cloud_shadows: u32::from(render.shadows.clouds),
             wet_ring_layers: render.rain_surfaces.rings,
             wet_streaks: render.rain_surfaces.streaks,
             wet_shelter: render.rain_surfaces.shelter,
@@ -889,12 +892,12 @@ const GROUPS: [&str; 24] = [
 /// animation's, a zone's crowd's, the texture streamer's, the characters' capsules by cluster, the character pixel's
 /// (M6 B6), the probe grid's lookups by path (M6 E3), the effects' pixels (M6 B5), stateless particles (M6 N8b), each
 /// effects world's (M6 N10), the zone's ambient life (M6 V9), rain on surfaces (M6 W7) and wet characters (M6 W9),
-/// the storm sky's (M6 Y4), the ragdolls' (M6 A10), powered reactions' among them (M6 A12), the far world's (M6 J7),
-/// the water's (M6 W3b, its waves M6 H1a, the sea's grid M6 H1b, running water M6 H3b, its ice M6 V6), the foliage
-/// field's (M6 G2a) with the zone's cells on their way to it (M6 G2b), its trees' casters (M6 G3) and its grass
-/// ring (M6 W15a), a zone's terrain's (M6 W13a), the fog's volumes (M6 V2), eye adaptation's (M6 V4) and the
-/// footprints (M6 V7).
-pub(crate) static COUNT_ROWS: [CountRow; 334] = [
+/// the storm sky's (M6 Y4) with its deck's shadow (M6 V12), the ragdolls' (M6 A10), powered reactions' among them
+/// (M6 A12), the far world's (M6 J7), the water's (M6 W3b, its waves M6 H1a, the sea's grid M6 H1b, running water
+/// M6 H3b, its ice M6 V6), the foliage field's (M6 G2a) with the zone's cells on their way to it (M6 G2b), its
+/// trees' casters (M6 G3) and its grass ring (M6 W15a), a zone's terrain's (M6 W13a), the fog's volumes (M6 V2),
+/// eye adaptation's (M6 V4) and the footprints (M6 V7).
+pub(crate) static COUNT_ROWS: [CountRow; 335] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -1228,6 +1231,9 @@ pub(crate) static COUNT_ROWS: [CountRow; 334] = [
     row(SKY, "storm cells", |c| u64::from(c.storm_cells)),
     row(SKY, "sky pipelines", |c| u64::from(c.sky_pipelines)),
     row(SKY, "sky optics", |c| u64::from(c.sky_optics)),
+    // The storm deck's shadow on the world (M6 V12): the frames whose receivers took it, which the `cloud-shadows`
+    // probe reads.
+    row(SKY, "cloud shadows", |c| u64::from(c.cloud_shadows)),
     // Ragdolls (M6 A10): held against each tier's cap (spec §5.13: 4, 2, 2 and 1), refused past it, ended
     // after too long in the air, and their stepping's work.
     CountRow {

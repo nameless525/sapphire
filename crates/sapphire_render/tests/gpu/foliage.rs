@@ -2,7 +2,9 @@
 //! prepass alike, as the CPU mirror says, with velocity that follows it; alpha-to-coverage under
 //! MSAA where the tiers ask for it and a sharp alpha test elsewhere; shadow casters that cut cards
 //! out; the scene prepass cutting cards out exactly as the main pass does; the frame's fog over
-//! foliage as over the world (M1 W3); the meshes foliage refuses; and the counters. Run with
+//! foliage as over the world (M1 W3); the meshes foliage refuses; the counters; and the weather on it (M6 G4:
+//! snow on what faces up, wet darkening, nothing on a bare frame, Mobile-Low's snow alone and the weathered
+//! pipelines built where a load declares them). Run with
 //! `cargo test -p sapphire_render --test gpu foliage:: -- --ignored`.
 //!
 //! Scenes have a black sky, no ambient light and post that shows linear values as they are, so a
@@ -20,7 +22,6 @@ use sapphire_assets::mesh::{
     VERTEX_COLOR_NEUTRAL, Vertex, VertexFlags,
 };
 use sapphire_assets::texture::{Swizzle, Texture, TextureDesc, TextureFormat};
-use sapphire_render::LocalAir;
 use sapphire_render::foliage::wind_offset;
 use sapphire_render::graph::{FrameGraph, GraphExecutor, TextureId};
 use sapphire_render::quality::TierTable;
@@ -31,8 +32,9 @@ use sapphire_render::{
     FieldPreview, FieldSettings, Fog, FogLayer, FoliageSettings, FramePacketRing, GrassTrailSettings,
     HeightFog, InstanceId, LightKind, LocalLight, MaterialDrive, MaterialHandle, MeshHandle, MeshInstance,
     Msaa, PostParams, PrepassTargets, RenderError, RenderSettings, Renderer, ShadowSettings, SkyGradient,
-    ToneCurve, ViewData, Vignette, Wind, WindField, WindVolume,
+    ToneCurve, ViewData, Vignette, Weather, Wind, WindField, WindVolume,
 };
+use sapphire_render::{CoverSurfaceSettings, FoliageWeather, LocalAir};
 use sapphire_rhi::{GpuContext, GpuContextDesc, GpuInstance, GpuInstanceDesc, wgpu};
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -258,6 +260,8 @@ struct Harness {
     bodies: Vec<CharacterBody>,
     /// What falls, copied into every packet (M6 V8a's snowfall).
     precipitation: sapphire_render::PrecipitationFrame,
+    /// The frame's weather (M6 G4).
+    weather: Weather,
 }
 
 impl Harness {
@@ -294,6 +298,7 @@ impl Harness {
             storm: sapphire_render::StormSky::default(),
             bodies: Vec::new(),
             precipitation: sapphire_render::PrecipitationFrame::default(),
+            weather: Weather::DRY,
         }
     }
 
@@ -366,6 +371,7 @@ impl Harness {
                 drive: MaterialDrive::NONE,
             });
         }
+        packet.weather = self.weather;
         self.renderer.prepare(&self.gpu, self.packets.current());
     }
 
@@ -2622,11 +2628,13 @@ fn a_crossfade_covers_each_pixel_once_under_alpha_to_coverage() {
     }
 }
 
-/// How [`fading_impostor`] draws: the tier's crossfade, and whether it draws impostors at all.
+/// How [`fading_impostor`] draws: the tier's crossfade, whether it draws impostors at all, and the frames' weather
+/// (M6 G4: a wet one draws through the weathered twins).
 #[derive(Clone, Copy)]
 struct ImpostorFade {
     crossfade: bool,
     impostors: bool,
+    weather: Weather,
 }
 
 /// A field tree with an impostor atlas whose one level is a lit square before a dark one half a metre
@@ -2634,7 +2642,7 @@ struct ImpostorFade {
 /// wide, stands between the two, at the centre of the sphere around the mesh, facing the eye. The tier's
 /// levels switch at 1, 2 and 3 m, so the camera 3.5 m off it at 10 s draws the mesh, and 6 m off from
 /// 10.1 s draws the impostor, past the last switch. The frames at `times`, and the last one's field
-/// stats.
+/// stats; the frames draw weathered where `arm`'s weather is wet.
 fn fading_impostor(arm: ImpostorFade, times: &[f64]) -> (Vec<Frame>, sapphire_render::FieldStats) {
     let mut settings = RenderSettings { msaa: Msaa::Off, temporal: false, ..RenderSettings::default() };
     settings.foliage_field.level_distances = [1, 2, 3];
@@ -2674,7 +2682,7 @@ fn fading_impostor(arm: ImpostorFade, times: &[f64]) -> (Vec<Frame>, sapphire_re
     let at = |z: f32| {
         CameraData::look_at(Vec3::new(0.0, 0.5, z), Vec3::new(0.0, 0.5, 0.0), Vec3::Y, 0.5, 1.0, 0.05)
     };
-    (harness.camera, harness.time_seconds) = (at(3.5), 10.0);
+    (harness.camera, harness.time_seconds, harness.weather) = (at(3.5), 10.0, arm.weather);
     harness.render();
     harness.camera = at(6.0);
     let mut frames = Vec::new();
@@ -2682,7 +2690,14 @@ fn fading_impostor(arm: ImpostorFade, times: &[f64]) -> (Vec<Frame>, sapphire_re
         harness.time_seconds = time;
         frames.push(harness.render());
     }
-    (frames, harness.renderer.stats().foliage_field)
+    let stats = harness.renderer.stats();
+    let weathered = u32::from(arm.weather.wetness > 0.0);
+    assert_eq!(
+        stats.foliage_weather.weathered, weathered,
+        "weathered where wet: {:?}",
+        stats.foliage_weather
+    );
+    (frames, stats.foliage_field)
 }
 
 /// A tree's switch from its last level to its impostor crossfades on a tier whose crossfade is on (M6
@@ -2691,19 +2706,26 @@ fn fading_impostor(arm: ImpostorFade, times: &[f64]) -> (Vec<Frame>, sapphire_re
 /// lit square stands in front of the impostor's card, half of the square's pixels show the card: so
 /// the outgoing level cuts, and a switch that popped would show only the card there. Where the card
 /// stands over the sky, half its pixels are the sky, so the incoming impostor cuts too. Once over, the
-/// frame is the pop's.
+/// frame is the pop's. A wet frame's weathered twins of the level and the impostor (M6 G4) cut alike.
 #[test]
 #[ignore = "needs a GPU"]
 fn a_trees_switch_to_its_impostor_crossfades_and_both_cut() {
+    for weather in [Weather::DRY, Weather { wetness: 1.0, ..Weather::DRY }] {
+        impostor_switch_cuts(weather);
+    }
+}
+
+fn impostor_switch_cuts(weather: Weather) {
     let (half, over) = (10.1 + 0.125, 10.1 + 0.25);
     let times = [10.1, half, over];
-    let (cards, popped) = fading_impostor(ImpostorFade { crossfade: false, impostors: true }, &times);
+    let arm = |crossfade, impostors| ImpostorFade { crossfade, impostors, weather };
+    let (cards, popped) = fading_impostor(arm(false, true), &times);
     assert_eq!((popped.impostor_draws, popped.chunks_fading), (1, 0), "{popped:?}");
-    let (levels, steady) = fading_impostor(ImpostorFade { crossfade: false, impostors: false }, &times);
+    let (levels, steady) = fading_impostor(arm(false, false), &times);
     assert_eq!((steady.impostor_draws, steady.chunks_fading), (0, 0), "{steady:?}");
-    let (faded, ended) = fading_impostor(ImpostorFade { crossfade: true, impostors: true }, &times);
+    let (faded, ended) = fading_impostor(arm(true, true), &times);
     assert_eq!((ended.impostor_draws, ended.chunks_fading), (1, 0), "over: {ended:?}");
-    let (_, mid) = fading_impostor(ImpostorFade { crossfade: true, impostors: true }, &times[..2]);
+    let (_, mid) = fading_impostor(arm(true, true), &times[..2]);
     assert_eq!((mid.impostor_draws, mid.chunks_fading), (1, 1), "both drawn half way: {mid:?}");
     assert_eq!(faded[2].pixels, cards[2].pixels, "once over, the pop's frame");
 
@@ -2725,7 +2747,8 @@ fn a_trees_switch_to_its_impostor_crossfades_and_both_cut() {
         }
     }
     eprintln!(
-        "impostor switch: square {in_front:?} (card, level), over the sky {over_sky:?}, {neither} neither"
+        "impostor switch, wetness {}: square {in_front:?} (card, level), over the sky {over_sky:?}, {neither} neither",
+        weather.wetness
     );
     assert_eq!(neither, 0, "each pixel the level's or the impostor's, never a hole, black or a blend");
     let share = |(card, level): (u32, u32)| card as f32 / (card + level).max(1) as f32;
@@ -2970,4 +2993,282 @@ fn a_load_without_snow_and_mobile_low_make_no_press() {
     assert_eq!(stats.grass_trail.press, none);
     let (_, _, undeclared, _) = press_walk(low, false, &walk, None, None, None);
     assert_eq!(declared.pixels, undeclared.pixels, "Mobile-Low draws as before, to the byte");
+}
+
+/// The weather on foliage (M6 G4): two cards of a plain grey, one lying flat (its volume normal up, a crown's top)
+/// and one standing toward the eye, seen from above and in front under a key from the same side, as an entity or
+/// as a field plant of its kind, in each of `weathers`. Each frame, and each card's middle pixel, the flat one's
+/// first.
+fn weathered_cards(settings: RenderSettings, field: bool, weathers: &[Weather]) -> Vec<(Frame, [Vec3; 2])> {
+    let mut harness = Harness::new(RenderSettings { msaa: Msaa::Off, temporal: false, ..settings });
+    harness.camera = CameraData::look_at(Vec3::new(0.0, 2.0, 2.4), Vec3::ZERO, Vec3::Y, 0.9, 1.0, 0.05);
+    harness.sun.direction = -Vec3::new(0.0, 1.0, 1.0).normalize();
+    let map = card_map(&harness.gpu, |_, _| 1.0);
+    let grey = harness.material(&flat(0.5, 0.5, STILL), &[(CARD, &map)]);
+    let lying = square(Vec3::new(-0.125, 0.0, 0.0), Vec3::Y, Vec3::X, 0.1);
+    let standing = square(Vec3::new(0.125, 0.1, 0.0), Vec3::Z, Vec3::X, 0.1);
+    let data = stored(FoliageVertex { sway: 0.0, bend: 0.0, flutter: 0.0, phase: 0.0, gradient: 1.0 });
+    let plant = harness.mesh(&mesh(vec![lying, standing], Some(data)), &[grey, grey]);
+    if field {
+        let kind =
+            FieldKind { mesh: plant, casts_shadows: false, ring_grass: false, impostor: None, vine: false };
+        harness.renderer.set_field_kinds(&[kind]).expect("kinds");
+        // Scale 2 about its root (scale byte 255), as the entity's.
+        let plants = [FieldInstance::new(Vec3::ZERO, 0, 255, 0, 0)];
+        let chunk = FieldChunk { kind: 0, roots_min: Vec3::ZERO, roots_max: Vec3::ZERO, instances: &plants };
+        harness.renderer.place_field_cell([0, 0], &[chunk]).expect("a cell");
+    } else {
+        harness.add(plant, Mat4::from_scale(Vec3::splat(2.0)));
+    }
+    weathers
+        .iter()
+        .map(|&weather| {
+            harness.weather = weather;
+            harness.render();
+            let frame = harness.render();
+            let middle = |point: Vec3| {
+                let (x, y) = frame.pixel_of(point);
+                frame.linear(x, y)
+            };
+            let cards = [middle(Vec3::new(-0.25, 0.0, 0.0)), middle(Vec3::new(0.25, 0.2, 0.0))];
+            (frame, cards)
+        })
+        .collect()
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn snow_caps_what_faces_up_wet_darkens_and_a_bare_frame_draws_as_before() {
+    let snow = Weather { snow: 1.0, ..Weather::DRY };
+    let wet = Weather { wetness: 1.0, ..Weather::DRY };
+    for field in [false, true] {
+        let frames =
+            weathered_cards(RenderSettings::default(), field, &[Weather::DRY, snow, wet, Weather::DRY]);
+        let [top, side] = frames[0].1;
+        let [snow_top, snow_side] = frames[1].1;
+        assert!(
+            top.min_element() > 0.05 && side.min_element() > 0.05,
+            "field {field}: both lit, {top} {side}"
+        );
+        // Snow lies on the card that faces up, white and a little cool, and not on the one that stands.
+        assert!(
+            snow_top.min_element() > 1.5 * top.max_element(),
+            "field {field}: snow {snow_top} over {top}"
+        );
+        assert!(snow_top.z >= snow_top.x, "field {field}: a cool white, {snow_top}");
+        assert_eq!(snow_side, side, "field {field}: no snow on what stands");
+        // Wet darkens both: every face the sky reaches.
+        for (wet, dry) in frames[2].1.into_iter().zip([top, side]) {
+            assert!(wet.max_element() < 0.85 * dry.min_element(), "field {field}: wet {wet} under {dry}");
+        }
+        assert!(
+            frames[3].0.pixels == frames[0].0.pixels,
+            "field {field}: a bare frame after the weather draws as before"
+        );
+    }
+    // A field plant takes the weather as an entity of its mesh does.
+    let entities = weathered_cards(RenderSettings::default(), false, &[snow, wet]);
+    let field = weathered_cards(RenderSettings::default(), true, &[snow, wet]);
+    for ((entity, _), (plant, _)) in entities.iter().zip(&field) {
+        let differing =
+            (0..SIDE * SIDE).filter(|&i| entity.pixels[i as usize] != plant.pixels[i as usize]).count();
+        assert_eq!(differing, 0, "a field plant's weather is an entity's");
+    }
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn mobile_low_takes_snow_and_no_wet_and_off_takes_neither() {
+    let snow = Weather { snow: 1.0, ..Weather::DRY };
+    let wet = Weather { wetness: 1.0, ..Weather::DRY };
+    let shipped =
+        TierTable::shipped().get(sapphire_render::quality::TierId::MobileLow).render_settings().foliage;
+    assert_eq!(shipped.weather, FoliageWeather::Snow, "Mobile-Low's weather on foliage is snow alone");
+    let low = RenderSettings {
+        foliage: FoliageSettings { weather: FoliageWeather::Snow, ..FoliageSettings::default() },
+        ..RenderSettings::default()
+    };
+    let off = RenderSettings {
+        foliage: FoliageSettings { weather: FoliageWeather::Off, ..FoliageSettings::default() },
+        ..RenderSettings::default()
+    };
+    for field in [false, true] {
+        let frames = weathered_cards(low, field, &[Weather::DRY, wet, snow]);
+        assert!(frames[1].0.pixels == frames[0].0.pixels, "field {field}: no wet on Mobile-Low's foliage");
+        assert!(frames[2].1[0].min_element() > 1.5 * frames[0].1[0].max_element(), "field {field}: its snow");
+        let frames = weathered_cards(off, field, &[Weather::DRY, wet, snow]);
+        assert_eq!(frames[1].1, frames[0].1, "field {field}: off, no wet on foliage");
+        assert_eq!(frames[2].1, frames[0].1, "field {field}: off, no snow on foliage");
+    }
+}
+
+/// With the tier's cover off (`CoverSurfaceSettings::cover`, `--cover off`), foliage takes no snow, as the
+/// environment and terrain take none: a frame both wet and snowy draws its foliage as the same wetness alone does,
+/// and a snowy dry one as a bare frame (M6 G4).
+#[test]
+#[ignore = "needs a GPU"]
+fn with_the_cover_off_foliage_takes_no_snow_even_in_a_wet_frame() {
+    let snow = Weather { snow: 1.0, ..Weather::DRY };
+    let damp = Weather { wetness: 0.1, ..Weather::DRY };
+    let wet_and_snowy = Weather { wetness: 0.1, snow: 1.0, ..Weather::DRY };
+    let uncovered = RenderSettings {
+        cover_surfaces: CoverSurfaceSettings { cover: false, ..CoverSurfaceSettings::default() },
+        ..RenderSettings::default()
+    };
+    for field in [false, true] {
+        let frames = weathered_cards(uncovered, field, &[Weather::DRY, snow, damp, wet_and_snowy]);
+        assert!(frames[1].0.pixels == frames[0].0.pixels, "field {field}: no snow without the cover");
+        assert!(
+            frames[2].1[0].max_element() < frames[0].1[0].min_element(),
+            "field {field}: the damp darkens"
+        );
+        assert!(
+            frames[3].0.pixels == frames[2].0.pixels,
+            "field {field}: wet and snowy draws as the wet alone"
+        );
+    }
+}
+
+/// A load that may go wet or take a cover on a renderer with no foliage field (a zone without one, or before its
+/// kinds) builds no field pipelines: no field pieces and no impostor or its weathered twin; and on one whose field
+/// holds kinds without an atlas, only their weathered surfaces (M6 G4's review). A covering load still builds deep
+/// snow's press (M6 V8a) where the device renders its format: it serves the cover, not the field, so it is counted
+/// apart from the field's pipelines, in the press's own.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_weathered_load_with_no_field_builds_no_field_pipelines() {
+    use sapphire_render::PipelineInventory;
+    let dry = PipelineInventory::default();
+    let wet = PipelineInventory { wet_surfaces: true, ..PipelineInventory::default() };
+    let covered = PipelineInventory { cover_surfaces: true, ..PipelineInventory::default() };
+    for (name, inventory) in [("dry", &dry), ("wet", &wet), ("covered", &covered)] {
+        let mut harness =
+            Harness::new(RenderSettings { msaa: Msaa::Off, temporal: false, ..RenderSettings::default() });
+        harness.renderer.prewarm(inventory);
+        let stats = harness.renderer.stats();
+        let built = (stats.foliage_field.pipelines, stats.foliage_weather.pipelines);
+        assert_eq!(built, (0, 0), "{name}: nothing of the field's");
+        let renders = harness.gpu.format_support(sapphire_render::snow_press::PRESS_FORMAT).renderable;
+        let press = u32::from(inventory.cover_surfaces && renders);
+        assert_eq!(
+            stats.grass_trail.press.pipelines, press,
+            "{name}: a cover's press, where the device makes one"
+        );
+    }
+    // A field that holds grass alone (no kind with an atlas), then a later wet load that declares no field: the
+    // warm-up's field step builds the grass's weathered surfaces off the frame, the take-in takes them and builds
+    // nothing, and no impostor or its weathered twin is built, which nothing would draw (`FieldWarm::impostors`;
+    // `holds` alone is a cheap guard, and the rows above can't tell it from this).
+    let mut harness =
+        Harness::new(RenderSettings { msaa: Msaa::Off, temporal: false, ..RenderSettings::default() });
+    let map = card_map(&harness.gpu, |_, _| 1.0);
+    let grey = harness.material(&flat(0.5, 0.5, STILL), &[(CARD, &map)]);
+    let blade = square(Vec3::ZERO, Vec3::Y, Vec3::X, 0.1);
+    let data = stored(FoliageVertex { sway: 0.0, bend: 0.0, flutter: 0.0, phase: 0.0, gradient: 1.0 });
+    let grass = harness.mesh(&mesh(vec![blade], Some(data)), &[grey]);
+    let kind =
+        FieldKind { mesh: grass, casts_shadows: false, ring_grass: false, impostor: None, vine: false };
+    harness.renderer.set_field_kinds(&[kind]).expect("kinds");
+    // Grass that casts nothing, with no scene prepass read: its bare pieces are its surfaces, opaque and
+    // alpha-tested, and each takes one weathered twin.
+    let bare = harness.renderer.stats().foliage_field.pipelines;
+    assert!(bare > 0, "the grass's bare pieces are built with its kinds");
+    let before = harness.renderer.stats().pipelines;
+    harness.renderer.prewarm(&wet);
+    let stats = harness.renderer.stats();
+    let (built, off_frame) = (
+        stats.pipelines.prewarmed - before.prewarmed,
+        stats.pipelines.warmed_off_frame - before.warmed_off_frame,
+    );
+    assert!(built > 0 && built == off_frame, "the warm-up built all {built} off the frame, the take-in none");
+    assert_eq!(
+        stats.foliage_field.pipelines - bare,
+        bare,
+        "the field's new pipelines are its surfaces' weathered twins: no impostor, bare or weathered, without an atlas"
+    );
+}
+
+/// A load whose frames may go wet or take a cover (`PipelineInventory::wet_surfaces`, `cover_surfaces`) builds
+/// foliage's weathered pipelines beside the bare ones, the field's and the entities' alike, so the weather coming in
+/// builds nothing, a later inventory's too (a scene's tool weather, after its zone's); an undeclared one builds them
+/// as first uses; and a tier without weather on foliage builds none.
+#[test]
+#[ignore = "needs a GPU"]
+fn declared_weather_builds_foliage_s_weathered_pipelines_ahead_and_none_where_off() {
+    use sapphire_assets::PipelineKey;
+    use sapphire_assets::material::{MaterialFamily, MaterialFlags};
+    use sapphire_render::PipelineInventory;
+    let snow = Weather { snow: 1.0, ..Weather::DRY };
+    let key = PipelineKey {
+        family: MaterialFamily::Foliage,
+        flags: MaterialFlags::empty(),
+        format: PositionFormat::Float32,
+        reflection: false,
+    };
+    let declared = PipelineInventory {
+        meshes: [key].into_iter().collect(),
+        foliage_field: true,
+        wet_surfaces: true,
+        cover_surfaces: true,
+        ..PipelineInventory::default()
+    };
+    let dry = PipelineInventory { wet_surfaces: false, cover_surfaces: false, ..declared.clone() };
+    // A plant as an entity, then a zone's load: its inventory warmed, then its field's kinds set and a cell placed.
+    let scene = |settings: RenderSettings, inventory: &PipelineInventory| {
+        let mut harness = Harness::new(RenderSettings { msaa: Msaa::Off, temporal: false, ..settings });
+        harness.camera = CameraData::look_at(Vec3::new(0.0, 2.0, 2.4), Vec3::ZERO, Vec3::Y, 0.9, 1.0, 0.05);
+        let plant = plant(&mut harness);
+        harness.add(plant, Mat4::from_translation(Vec3::new(-0.4, 0.0, 0.0)));
+        harness.render();
+        harness.renderer.prewarm(inventory);
+        let kind =
+            FieldKind { mesh: plant, casts_shadows: false, ring_grass: false, impostor: None, vine: false };
+        harness.renderer.set_field_kinds(&[kind]).expect("kinds");
+        let at = Vec3::new(0.4, 0.0, 0.0);
+        let plants = [FieldInstance::new(at, 0, 0, 0, 0)];
+        let chunk = FieldChunk { kind: 0, roots_min: at, roots_max: at, instances: &plants };
+        harness.renderer.place_field_cell([0, 0], &[chunk]).expect("a cell");
+        harness.render();
+        harness
+    };
+    let mut harness = scene(RenderSettings::default(), &declared);
+    let built = harness.renderer.stats().foliage_weather.pipelines;
+    // The entity's two surfaces (bark opaque, leaves alpha-tested), the field's two and the impostor's, which the
+    // inventory's field builds for any zone with scatter (M6 W16's decision).
+    assert_eq!(built, 5, "the weathered twins, built ahead");
+    let builds = harness.renderer.stats().pipelines.first_use_builds;
+    harness.weather = snow;
+    harness.render();
+    let stats = harness.renderer.stats();
+    assert_eq!(stats.pipelines.first_use_builds, builds, "the snow coming in builds nothing");
+    assert_eq!((stats.foliage_weather.weathered, stats.foliage_weather.pipelines), (1, built));
+
+    // A scene's own inventory after its zone's (a tool's snow): the field whose kinds are set takes it too.
+    let mut later = scene(RenderSettings::default(), &dry);
+    later.renderer.prewarm(&PipelineInventory { cover_surfaces: true, ..PipelineInventory::default() });
+    assert_eq!(later.renderer.stats().foliage_weather.pipelines, built, "built with the later declaration");
+    let builds = later.renderer.stats().pipelines.first_use_builds;
+    later.weather = snow;
+    later.render();
+    assert_eq!(later.renderer.stats().pipelines.first_use_builds, builds, "the later snow builds nothing");
+
+    let mut undeclared = scene(RenderSettings::default(), &dry);
+    assert_eq!(undeclared.renderer.stats().foliage_weather.pipelines, 0, "none where no weather is declared");
+    let builds = undeclared.renderer.stats().pipelines.first_use_builds;
+    undeclared.weather = snow;
+    undeclared.render();
+    let stats = undeclared.renderer.stats();
+    assert!(stats.pipelines.first_use_builds > builds, "undeclared, the weathered pipelines are first uses");
+    // All but the impostor's: no kind has an atlas, so the frame builds none.
+    assert_eq!((stats.foliage_weather.weathered, stats.foliage_weather.pipelines), (1, built - 1));
+
+    let off = RenderSettings {
+        foliage: FoliageSettings { weather: FoliageWeather::Off, ..FoliageSettings::default() },
+        ..RenderSettings::default()
+    };
+    let mut harness = scene(off, &declared);
+    harness.weather = snow;
+    harness.render();
+    let stats = harness.renderer.stats();
+    assert_eq!((stats.foliage_weather.weathered, stats.foliage_weather.pipelines), (0, 0), "off builds none");
 }

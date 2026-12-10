@@ -45,7 +45,7 @@ use crate::draw::{
 };
 use crate::environment::EnvironmentSettings;
 use crate::fog::{FogAdmission, FogCards, FogStats, FogVolumeSettings, GpuFog, GpuUnderwater};
-use crate::foliage::{self, FoliageSettings, WindPush};
+use crate::foliage::{self, FoliageSettings, FoliageWeatherStats, WindPush};
 use crate::foliage_field::{
     FieldChunk, FieldError, FieldFrameInputs, FieldImpostor, FieldKind, FieldPreview, FieldSettings,
     FieldStats, FieldView, FoliageField, TrailFrameInputs,
@@ -74,8 +74,8 @@ use crate::pipeline_builds::{
     FirstUseReport, PipelineBuilds, PipelineInventory, PipelineStats, PipelineWarmup,
 };
 use crate::pipelines::{
-    Coverage, DEPTH_FORMAT, Drawn, FOG_CARD_DEPTH_BINDING, FOLIAGE_WIND_BINDING, FrameGroup, Layouts,
-    MESH_FAMILIES, MeshPass, MeshPipelines, MeshWarm, NORMALS_FORMAT, Part, Pipelines, PrepassDraws,
+    Coverage, DEPTH_FORMAT, Drawn, FOG_CARD_DEPTH_BINDING, FOLIAGE_WIND_BINDING, FieldWarm, FrameGroup,
+    Layouts, MESH_FAMILIES, MeshPass, MeshPipelines, MeshWarm, NORMALS_FORMAT, Part, Pipelines, PrepassDraws,
     SCENE_COLOR_FORMAT, Shading, SurfaceVariant, SurfaceWeather, TerrainPipelines, VELOCITY_FORMAT,
     frame_binding, scene_depth_format, tie_stencil_ops,
 };
@@ -105,7 +105,7 @@ use crate::shadows::plan::CasterCull;
 use crate::shadows::{CasterBindings, MAX_SPOT_SHADOWS, ShadowSettings, ShadowStats, ShadowTexels, Shadows};
 use crate::skinning::{Skinning, SkinningStats};
 use crate::sky::{self, Sky, SkySettings, SkyStats, cube_face_camera};
-use crate::snow_press::{PressInputs, SnowPressSettings};
+use crate::snow_press::{PressInputs, SnowPressSettings, SnowPressStats};
 use crate::temporal::{
     self, ResolveFrame, ResolveOutputs, Temporal, TemporalInputs, TemporalStats, TemporalUpscaler,
     UpscalerFallback,
@@ -1052,6 +1052,9 @@ pub struct RenderStats {
     /// The frame's characters mirrored in water (M6 W11, the [`planar_reflection`](crate::planar_reflection)
     /// module): whether the renderer mirrors and the frame did, the instances mirrored, and its target's bytes.
     pub planar_reflection: PlanarReflectionStats,
+    /// The weather on foliage (M6 G4, [`FoliageWeather`](crate::FoliageWeather)): whether the frame drew it
+    /// weathered, and the foliage pipelines built with the weather's constant.
+    pub foliage_weather: FoliageWeatherStats,
     /// The frame's effects (M2 E2), and what the simulation that made them reported.
     pub vfx: VfxRenderStats,
     /// The on-screen interface's quads and what it built (M2 I2).
@@ -3480,16 +3483,32 @@ impl Renderer {
         let reflection = keys.iter().any(|key| key.reflection);
         let (grid, probes) = (inventory.probe_grid, inventory.reflection_probes);
         let ambient = (grid || probes).then(|| self.ambient.constants_expecting(grid, probes));
+        // The weathers the mesh step keeps (M5 L4, M6 V5).
+        let kept = SurfaceWeather {
+            wet: inventory.wet_surfaces,
+            covered: inventory.cover_surfaces && self.settings.cover_surfaces.cover,
+        };
         // The field's, for the formats its foliage keys draw in (M6 G2b), with the constants the mesh step sets. A
         // load that turns the receivers' cloud shadows on (M6 V12) moves the field's generation, so it builds the
         // formats the field holds again too, though it may declare no field of its own.
         let clouds = self.expected_clouds(inventory);
         let flips = clouds && !self.pipelines.casts_clouds();
+        // So does one that keeps a weather foliage takes that the live pipelines don't keep (M6 G4), for the field's
+        // weathered twins: a scene's own prewarm, after its zone's, may declare a tool's snow.
+        let live = self.pipelines.kept_weather();
+        let cover = self.settings.cover_surfaces.cover;
+        let takes = |wet, covered| self.settings.foliage.weather.takes(cover, wet, covered);
+        let weathers = (kept.wet && !live.wet && takes(true, false))
+            || (kept.covered && !live.covered && takes(false, true));
+        // Either only where the field holds something: a renderer with no field builds none for a later load. Deep
+        // snow's press, which a covering load builds with no field, is not the field's (`pipelines_built`).
+        let holds = self.field.has_kinds() || self.field.pipelines_built() > 0;
+        let rewarms = (flips || weathers) && holds;
         // So does a load that declares V5's cover over terrain built bare: a later inventory than the one that built
         // the ground (a zone's warm-up builds terrain, and a stage's covering weather, or a tool's snow, comes after
         // it).
-        let covers = inventory.cover_surfaces && self.settings.cover_surfaces.cover && !self.terrain_covers();
-        let field = (self.settings.foliage_field.enabled && (inventory.foliage_field || flips))
+        let covers = kept.covered && !self.terrain_covers();
+        let field = (self.settings.foliage_field.enabled && (inventory.foliage_field || rewarms))
             .then(|| {
                 let foliage = |format| {
                     inventory.foliage_field
@@ -3499,15 +3518,30 @@ impl Renderer {
                 };
                 let mut formats: Vec<PositionFormat> =
                     formats.iter().copied().filter(|&format| foliage(format)).collect();
-                if flips {
-                    for format in self.field.built_formats(&self.pipelines) {
+                // And those it holds, with its kinds' (a load's warm-up's, before its kinds are set).
+                if rewarms {
+                    for format in self.field.held_formats(&self.pipelines, &self.meshes) {
                         if !formats.contains(&format) {
                             formats.push(format);
                         }
                     }
                 }
-                let trail = self.expected_trail(inventory);
-                self.field.warm(device, &self.pipelines, (ambient.as_deref(), trail), clouds, &formats)
+                self.field.warm(
+                    device,
+                    &self.pipelines,
+                    FieldWarm {
+                        ambient: ambient.as_deref(),
+                        clouds,
+                        trail: self.expected_trail(inventory),
+                        kept,
+                        // The impostor pair for a declared field (M6 W16's decision: the inventory can't see
+                        // atlases), else only where its impostor is built or a kind has an atlas.
+                        impostors: inventory.foliage_field
+                            || self.field.impostor_built()
+                            || self.field.has_impostors(),
+                    },
+                    &formats,
+                )
             })
             .flatten();
         let mesh = MeshWarm {
@@ -3515,7 +3549,7 @@ impl Renderer {
             fades: inventory.fades,
             scene_prepass: inventory.debug_draw,
             wet_surfaces: inventory.wet_surfaces,
-            cover_surfaces: inventory.cover_surfaces && self.settings.cover_surfaces.cover,
+            cover_surfaces: kept.covered,
             fog_volumes: self.expected_fog_volumes(inventory),
             clouds: self.expected_clouds(inventory),
             trail: self.expected_trail(inventory),
@@ -3598,8 +3632,7 @@ impl Renderer {
                     let fog_volumes =
                         fog_volumes.unwrap_or_else(|| self.pipelines.fog_volume_constants().to_vec());
                     // With the covered pipelines where the load may draw a cover (M6 V5).
-                    let covered = (inventory.cover_surfaces && self.settings.cover_surfaces.cover)
-                        || self.terrain_covers();
+                    let covered = kept.covered || self.terrain_covers();
                     let clouds = self.expected_clouds(inventory) || self.pipelines.casts_clouds();
                     self.warm_terrain(ambient, fog_volumes, covered, clouds)
                 })
@@ -3906,6 +3939,16 @@ impl Renderer {
                 // Its tree kinds' impostors' (M6 W16): one pipeline, whatever the formats, as a field's kinds
                 // with an atlas build it at their setting.
                 renderer.field.build_impostor(&renderer.device, &renderer.pipelines);
+            }
+            if renderer.settings.foliage_field.enabled
+                && renderer.field.has_kinds()
+                && (kept != SurfaceWeather::default() || clouds)
+            {
+                // And a field whose kinds are set where the load keeps a weather or the cloud shadows (M6 G4, V12),
+                // as terrain's above, declared or not: a warm-up that failed, or whose job was made before the kinds
+                // came, leaves their weathered or clouded pieces to the first frame, and a declared field's step
+                // builds only the inventory's formats. Nothing where they're built so.
+                renderer.field.build_pipelines(&renderer.device, &renderer.pipelines, &renderer.meshes);
             }
         });
         self.prewarmed_keys.extend(inventory.meshes.iter().copied());
@@ -6663,6 +6706,7 @@ impl Renderer {
             lights: self.lights.field_lights(),
             foliage_materials: self.materials.buffer(MaterialFamily::Foliage),
             wind: self.wind.buffer(),
+            weathered: self.pipelines.foliage_weathered(),
         };
         // Grass's interaction buffer first (M6 W15b): the field's group binds what it fits.
         let trail = TrailFrameInputs {
@@ -6708,6 +6752,15 @@ impl Renderer {
         self.settle_asked = true;
     }
 
+    /// Grass's interaction buffer's counters from the last [`Self::prepare`], with its refill's and deep snow's
+    /// press's pipelines as built now (M6 V8a), as the field's count is read: a warm-up builds them between frames.
+    fn trail_stats(&self) -> GrassTrailStats {
+        let trail = self.field.trail();
+        let press =
+            SnowPressStats { pipelines: u32::from(trail.press().has_pipeline()), ..trail.stats().press };
+        GrassTrailStats { pipelines: u32::from(trail.has_pipeline()), press, ..trail.stats() }
+    }
+
     /// Counters from the last [`Self::prepare`] plus pool totals, and the last recorded scene
     /// size, sky cube faces and ambient textures.
     pub fn stats(&self) -> RenderStats {
@@ -6718,7 +6771,11 @@ impl Renderer {
             environment_pipelines: self.pipelines.built(MaterialFamily::Environment),
             foliage_pipelines: self.pipelines.built(MaterialFamily::Foliage),
             foliage_field: FieldStats { pipelines: self.field.pipelines_built(), ..self.field.stats() },
-            grass_trail: self.field.trail().stats(),
+            grass_trail: self.trail_stats(),
+            foliage_weather: FoliageWeatherStats {
+                weathered: u32::from(self.pipelines.foliage_weathered()),
+                pipelines: self.pipelines.foliage_weathered_built() + self.field.weathered_pipelines(),
+            },
             sky: self.sky.stats(),
             water: self.water.stats(),
             ice_surfaces: IceSurfaceStats {

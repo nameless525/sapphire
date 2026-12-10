@@ -490,7 +490,7 @@ impl Program {
             Self::Temporal => &[F::Temporal],
             Self::Shadows => &[F::Frame, F::Materials, F::Shadows],
             Self::Foliage => {
-                &[F::Frame, F::Materials, F::Lights, F::Ambient, F::Wind, F::GrassTrail, F::Foliage]
+                &[F::Frame, F::Materials, F::Lights, F::Ambient, F::Wind, F::GrassTrail, F::Cover, F::Foliage]
             }
             Self::Ambient => &[F::Frame, F::Materials, F::Ambient, F::Probes, F::Occlusion],
             Self::DebugView => &[F::Frame, F::Materials, F::Lights, F::DebugView],
@@ -2687,6 +2687,8 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
                 crate::ambient::override_constant::PROBES_PER_VERTEX,
                 crate::ambient::override_constant::CAPSULE_AO,
                 crate::ambient::override_constant::GTAO,
+                // The weather on foliage (M6 G4).
+                override_constant::WEATHER,
             ]
         );
     }
@@ -3353,6 +3355,7 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
                     alpha_to_coverage: false,
                     translucency: false,
                     local_air: foliage::LocalAir::Off,
+                    weather: foliage::FoliageWeather::Snow,
                 },
                 WindSettings { volumes: 0, cpu_volumes: 4 },
             ),
@@ -3364,6 +3367,21 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
                     let mut constants = constants.clone();
                     constants.extend(settings.constants(wind));
                     constants.push((foliage::override_constant::SAMPLES, f64::from(samples)));
+                    // And its weathered twins (M6 G4): with the tier's cover on (masks 1 and 3), and off where the
+                    // tier takes the wet too (2, the wet alone).
+                    let covers: &[bool] = if settings.weather == foliage::FoliageWeather::SnowAndWet {
+                        &[true, false]
+                    } else {
+                        &[true]
+                    };
+                    for &cover in covers {
+                        let mut weathered = constants.clone();
+                        weathered
+                            .push((foliage::override_constant::WEATHER, settings.weather.constant(cover)));
+                        let label =
+                            format!("{name} {settings:?} {wind:?} {samples}x weathered, cover {cover}");
+                        foliage.push((label, weathered));
+                    }
                     foliage.push((format!("{name} {settings:?} {wind:?} {samples}x"), constants));
                 }
             }

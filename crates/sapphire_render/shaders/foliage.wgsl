@@ -39,6 +39,15 @@
 //   frame.wgsl): distance and height fog colored by the sky's horizon.
 // No specular: leaves are matte at the picture's scale.
 //
+// **The weather** (M6 G4, `foliage::FoliageWeather`), in the pipelines a weathered frame draws through
+// (`FOLIAGE_WEATHER`), swapped in as the environment's weather twins are, so a bare dry frame draws as foliage drew
+// before it: snow lies on what the volume normal turns up past cover.wgsl's threshold (a crown's top, a bush's cap,
+// a meadow's blades), in its world-space patches by the frame's snow share and nowhere the shelter map covers, as
+// the environment's and terrain's cover does; it takes snow's cool shade and lets no light through. With wet on (every
+// tier but Mobile-Low) the frame's wetness darkens a leaf the sky reaches and deepens its colour, less than the
+// environment's porous surfaces, under any snow. Impostors (M6 W16) take the same term from their atlas's surface
+// normal, so a snowy crown stays snowy past the switch.
+//
 // **Wind** (`wind_offset`): three levels, each a material amplitude (`FoliageParams::wind`, meters
 // at unit strength) × the vertex's cooked weight × the frame's wind (`WindUniforms`, the
 // foliage scene group's, sampled through wind.wgsl): the trunk leans downwind and sways slowly,
@@ -113,9 +122,22 @@ override AMBIENT_PROBES: bool = false;
 override AMBIENT_PROBES_PER_VERTEX: bool = false;
 override CAPSULE_AO: bool = false;
 override GTAO: bool = false;
+// The weather on foliage (M6 G4, `foliage::FoliageWeather::constant`), a mask: 0 none, compiled out (a bare dry
+// frame's pipelines, which are the shader as it was before weather); `FOLIAGE_SNOW` where the tier draws the cover
+// (`cover_surfaces`), `FOLIAGE_WET` where its foliage takes wet (every tier but Mobile-Low).
+override FOLIAGE_WEATHER: u32 = 0u;
+const FOLIAGE_SNOW: u32 = 1u;
+const FOLIAGE_WET: u32 = 2u;
+
+// How far a soaked leaf darkens and how much richer its colour grows: the environment's wet albedo's
+// (`WET_DARKENING`, `WET_SATURATION`) for a less porous surface, since a leaf's waxy face drinks less than paving.
+const FOLIAGE_WET_DARKENING: f32 = 0.3;
+const FOLIAGE_WET_SATURATION: f32 = 0.2;
 
 // The frame's light lists: a list per cluster or per instance slot (see lights.wgsl).
 @group(0) @binding(2) var<storage, read> light_lists: array<u32>;
+// The shelter map (M6 W6), which the weather reads (M6 G4): no snow and no wet under a roof.
+@group(0) @binding(23) var shelter_map: texture_2d<u32>;
 // The foliage family's blocks, by the draw record's material slot, and the wind (the foliage
 // pipelines' scene group), which wind.wgsl reads.
 @group(2) @binding(1) var<storage, read> foliage_materials: array<FoliageParams>;
@@ -392,6 +414,43 @@ fn foliage_ambient(in: FoliageVaryings, n: vec3<f32>, v: vec3<f32>, albedo: vec3
     return irradiance;
 }
 
+// The weather on a foliage point (M6 G4): its albedo under it, and how much snow lies there, 0 to 1.
+struct FoliageWeather {
+    albedo: vec3<f32>,
+    snow: f32,
+}
+
+// The weather on a foliage point at `position` whose volume normal is `n`, of `albedo` (see the top of this file):
+// with wet on, the leaf darkened and richer by the frame's wetness where the sky reaches it; then, with snow on, snow
+// over it, cover.wgsl's on what the volume normal turns up, by the frame's snow share, past the shelter map. Called
+// in uniform control flow (`FOLIAGE_WEATHER` is a pipeline constant), for the patch mask's derivative.
+fn foliage_weather(albedo: vec3<f32>, n: vec3<f32>, position: vec3<f32>) -> FoliageWeather {
+    let exposure = cover_exposure(shelter_map, frame.shelter, position, n);
+    var weather: FoliageWeather;
+    weather.albedo = albedo;
+    if (FOLIAGE_WEATHER & FOLIAGE_WET) != 0u {
+        let soak = saturate(frame.weather.x) * exposure;
+        let luminance = dot(albedo, LUMINANCE);
+        let richer = max(mix(vec3<f32>(luminance), albedo, 1.0 + FOLIAGE_WET_SATURATION * soak), vec3<f32>(0.0));
+        weather.albedo = richer * (1.0 - FOLIAGE_WET_DARKENING * soak);
+    }
+    weather.snow = 0.0;
+    if (FOLIAGE_WEATHER & FOLIAGE_SNOW) != 0u {
+        let level = cover_level(position.xz);
+        let share = saturate(frame.weather.z);
+        weather.snow = cover_patch(level, fwidth(level), share) * cover_facing(n.y, COVER_SNOW_FACING) * exposure;
+        // Snow's line of `cover_albedo` alone: leaves take no sand or frost, and mixing those in at 0 would be
+        // more work for the same colour.
+        weather.albedo = mix(weather.albedo, SNOW_ALBEDO, weather.snow);
+    }
+    return weather;
+}
+
+// The key light's share a shaded side keeps under `weather`'s snow: the cover's cool shade, `cover_shade`'s.
+fn foliage_weather_shade(keep: vec3<f32>, weather: FoliageWeather) -> vec3<f32> {
+    return cover_shade(keep, Cover(weather.snow, 0.0, 0.0));
+}
+
 // A foliage pixel: its lit color and its coverage, before the alpha test.
 struct FoliageShade {
     color: vec3<f32>,
@@ -429,7 +488,16 @@ fn shade_foliage(in: FoliageVaryings) -> FoliageShade {
     let occlusion = in.shape.x * mask.g * canopy;
     let stylization = foliage_materials[material].distance;
     let tinted = base.rgb * mix(root.rgb, tip, gradient);
-    let albedo = mix(tinted, vec3<f32>(dot(tinted, LUMINANCE)), stylization.z * distance_amount(distance, stylization));
+    var albedo = mix(tinted, vec3<f32>(dot(tinted, LUMINANCE)), stylization.z * distance_amount(distance, stylization));
+    var keep = frame.shadow_tint.rgb * foliage_materials[material].shadow_tint.rgb;
+    var thickness = mask.r * mix(0.35, 1.0, gradient);
+    // The weather (M6 G4): only in the pipelines a weathered frame draws through.
+    if FOLIAGE_WEATHER != 0u {
+        let weather = foliage_weather(albedo, n, in.world_position);
+        albedo = weather.albedo;
+        keep = foliage_weather_shade(keep, weather);
+        thickness *= 1.0 - weather.snow;
+    }
 
     // The key light through the environment's terminator, cast shadow and occlusion entering it.
     let l = frame.sun_direction.xyz;
@@ -438,7 +506,6 @@ fn shade_foliage(in: FoliageVaryings) -> FoliageShade {
     let x = occluded(n_dot_l, shadow * occlusion);
     let width = shading.z + shading.w * distance;
     let lit = light_step(0.0, max(width, 0.5 * fwidth(x)), x);
-    let keep = frame.shadow_tint.rgb * foliage_materials[material].shadow_tint.rgb;
     let key = frame.sun_radiance.rgb * mix(keep, vec3<f32>(1.0), lit * wrapped(n_dot_l, shading.y));
     var color = albedo * (key + foliage_ambient(in, n, v, albedo) * occlusion);
     if FOLIAGE_TRANSLUCENCY {
@@ -447,7 +514,6 @@ fn shade_foliage(in: FoliageVaryings) -> FoliageShade {
         let translucency = foliage_materials[material].translucency;
         let through = pow(saturate(dot(-l, v)), max(translucency.a, 1e-3));
         let away = saturate(0.5 - 0.5 * n_dot_l);
-        let thickness = mask.r * mix(0.35, 1.0, gradient);
         color += frame.sun_radiance.rgb * translucency.rgb * (through * away * thickness * shadow);
     }
     // A uniform branch: frames without local lights skip them. The normal's derivatives are taken
@@ -1106,14 +1172,22 @@ fn fs_foliage_impostor(in: ImpostorVaryings) -> @location(0) vec4<f32> {
     let material = in.material;
     let shading = foliage_materials[material].shading;
     let stylization = foliage_materials[material].distance;
-    let albedo = mix(rgb, vec3<f32>(dot(rgb, LUMINANCE)), stylization.z * distance_amount(distance, stylization));
+    var albedo = mix(rgb, vec3<f32>(dot(rgb, LUMINANCE)), stylization.z * distance_amount(distance, stylization));
+    var keep = frame.shadow_tint.rgb * foliage_materials[material].shadow_tint.rgb;
+    var thickness = 0.6;
+    // The weather (M6 G4), from the atlas's surface normal, as `shade_foliage` takes it.
+    if FOLIAGE_WEATHER != 0u {
+        let weather = foliage_weather(albedo, n, position);
+        albedo = weather.albedo;
+        keep = foliage_weather_shade(keep, weather);
+        thickness *= 1.0 - weather.snow;
+    }
     let l = frame.sun_direction.xyz;
     let n_dot_l = dot(n, l);
     let shadow = shadow_visibility(position, n);
     let x = occluded(n_dot_l, shadow * occlusion);
     let width = shading.z + shading.w * distance;
     let lit = light_step(0.0, max(width, 0.5 * fwidth(x)), x);
-    let keep = frame.shadow_tint.rgb * foliage_materials[material].shadow_tint.rgb;
     let key = frame.sun_radiance.rgb * mix(keep, vec3<f32>(1.0), lit * wrapped(n_dot_l, shading.y));
     var point: FoliageVaryings;
     point.clip_position = in.clip_position;
@@ -1124,7 +1198,7 @@ fn fs_foliage_impostor(in: ImpostorVaryings) -> @location(0) vec4<f32> {
         let translucency = foliage_materials[material].translucency;
         let through = pow(saturate(dot(-l, v)), max(translucency.a, 1e-3));
         let away = saturate(0.5 - 0.5 * n_dot_l);
-        color += frame.sun_radiance.rgb * translucency.rgb * (through * away * 0.6 * shadow);
+        color += frame.sun_radiance.rgb * translucency.rgb * (through * away * thickness * shadow);
     }
     // Cut where the atlas covers nothing, and where a crossfade leaves the pixel to the tree's last level, at
     // its one exit.

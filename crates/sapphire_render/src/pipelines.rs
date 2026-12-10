@@ -2459,9 +2459,12 @@ impl OtherWeather {
     }
 }
 
-/// The environment's surface variants: what the weather builds twice (M5 L4).
-fn environment_variants() -> impl Iterator<Item = SurfaceVariant> {
-    SurfaceVariant::ALL.into_iter().filter(|variant| variant.shading == Shading::Environment)
+/// The surface variants the weather builds twice: the environment's (M5 L4) and foliage's (M6 G4), each built for
+/// the weather [`PipelineTarget::surface_weather`] says.
+fn weathered_variants() -> impl Iterator<Item = SurfaceVariant> {
+    SurfaceVariant::ALL
+        .into_iter()
+        .filter(|variant| matches!(variant.shading, Shading::Environment | Shading::Foliage))
 }
 
 /// What a warm-up builds of the mesh pipelines ([`Pipelines::warm`]), as a prewarm on the frame's thread would.
@@ -2486,6 +2489,23 @@ pub(crate) struct MeshWarm {
     pub clouds: bool,
     /// Foliage's read of grass's interaction buffer a zone with grass declares (M6 W15b).
     pub trail: Option<TrailRead>,
+}
+
+/// What a warm-up builds the foliage field's pipelines for ([`Pipelines::for_field`]), beside the mesh step's
+/// [`MeshWarm`]: the constants and weathers the mesh pipelines will have once the warm-up is taken in.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct FieldWarm<'a> {
+    /// The ambient constants a probe grid's arrival sets, if one is expected.
+    pub ambient: Option<&'a [(&'static str, f64)]>,
+    /// The receivers cast the storm deck's shadow (M6 V12).
+    pub clouds: bool,
+    /// What foliage's vertex stages read of grass's interaction buffer (M6 W15b), if it is to change.
+    pub trail: Option<TrailRead>,
+    /// The weathers the mesh step keeps (M5 L4, M6 V5), whose weathered pieces are built too (M6 G4).
+    pub kept: SurfaceWeather,
+    /// The impostor pipeline and its weathered twin are wanted (M6 W16, G4): a declared field, or one whose
+    /// impostor is built or whose kinds have an atlas.
+    pub impostors: bool,
 }
 
 /// What a renderer's mesh pipelines have built, as pieces per [`PositionFormat::ALL`] entry
@@ -2631,6 +2651,9 @@ struct PipelineTarget {
     /// takes the reflection ask, which the plain scene prepass writes, and the environment's wet surfaces
     /// read the trace. Off, both are as they were without it.
     screen_reflections: bool,
+    /// The tier draws the weather's cover (M6 V5, `CoverSurfaceSettings::cover`): foliage's snow lies only then (M6
+    /// G4, [`foliage::FoliageWeather::constant`]).
+    cover: bool,
     /// The measurement switches' constants (M6 B6, `measure::CharacterSwitches::constants`), which the
     /// anime character family's main-pass pipelines take: none at the shipping default.
     character_switches: Vec<(&'static str, f64)>,
@@ -2655,6 +2678,25 @@ impl PipelineTarget {
     /// prepass or a main pass takes.
     fn depth_format(&self) -> wgpu::TextureFormat {
         scene_depth_format(self.equal_depth)
+    }
+
+    /// The weather a surface of `shading` (one of [`weathered_variants`]') is built for in a frame of `weather`: the
+    /// environment's, the frame's own; foliage's (M6 G4), a cover where its tier's foliage weather takes the frame's
+    /// and bare otherwise, so the weathers it doesn't tell apart share one pipeline.
+    fn surface_weather(&self, shading: Shading, weather: SurfaceWeather) -> SurfaceWeather {
+        match shading {
+            Shading::Foliage => SurfaceWeather {
+                wet: false,
+                covered: self.foliage.weather.takes(self.cover, weather.wet, weather.covered),
+            },
+            _ => weather,
+        }
+    }
+
+    /// Whether foliage's surfaces draw weathered in the frame's weather (M6 G4,
+    /// `foliage::override_constant::WEATHER`).
+    fn foliage_weathered(&self) -> bool {
+        self.foliage.weather.takes(self.cover, self.weather.wet, self.weather.covered)
     }
 
     /// The precision `program`, a mesh program, is built at (M6 P7): the anime character's in half where these
@@ -3380,6 +3422,7 @@ impl Pipelines {
             weather: SurfaceWeather::default(),
             glints: cover.glints(),
             screen_reflections,
+            cover: cover.cover,
             character_switches: character_switches.constants(),
             fog_volumes: Vec::new(),
             half_character,
@@ -3730,9 +3773,9 @@ impl Pipelines {
         // The other weathers' surfaces (M5 L4, M6 V5), from the same new module.
         let twins = self.other_weather.twins.iter().map(|(weather, format, variant, depth, old)| {
             let other = PipelineTarget { weather: *weather, ..target.clone() };
-            let pipeline = rebuild(Program::Environment, old, &|| {
-                build_surface(device, &other, &modules, *format, *variant, *depth)
-            });
+            let program = modules.surface(variant.shading).1;
+            let pipeline =
+                rebuild(program, old, &|| build_surface(device, &other, &modules, *format, *variant, *depth));
             (*weather, *format, *variant, *depth, pipeline)
         });
         let other_weather = OtherWeather { kept: self.other_weather.kept, twins: twins.collect() };
@@ -4067,13 +4110,19 @@ impl Pipelines {
         let (mut kept, mut built) = (Vec::with_capacity(twins.len()), 0);
         for format in PositionFormat::ALL {
             let Some(mesh) = self.mesh[format_index(format)].as_mut() else { continue };
-            for (variant, depth) in environment_variants()
+            for (variant, depth) in weathered_variants()
                 .flat_map(|variant| [MainDepth::Own, MainDepth::FromPrepass].map(|depth| (variant, depth)))
             {
+                // Foliage's surfaces stay where the weathers they're built for are the same (M6 G4).
+                let old_weather = self.target.surface_weather(variant.shading, from);
+                let new_weather = self.target.surface_weather(variant.shading, weather);
+                if old_weather == new_weather {
+                    continue;
+                }
                 let Some(slot) = mesh.surface_slot(variant, depth) else { continue };
                 let Some(old) = slot.take() else { continue };
                 let found = twins.iter().position(|&(as_in, of, is, at, _)| {
-                    as_in == weather && of == format && is == variant && at == depth
+                    as_in == new_weather && of == format && is == variant && at == depth
                 });
                 let twin = match found {
                     Some(at) => twins.swap_remove(at).4,
@@ -4083,7 +4132,7 @@ impl Pipelines {
                     }
                 };
                 *slot = Some(twin);
-                kept.push((from, format, variant, depth, old));
+                kept.push((old_weather, format, variant, depth, old));
             }
         }
         // The other weathers' twins stay as they were.
@@ -4106,19 +4155,22 @@ impl Pipelines {
     /// the pipelines built.
     fn build_twins(&mut self, device: &wgpu::Device, on: BuildOn) -> u32 {
         let mut wanted = Vec::new();
-        for weather in self.other_weather.reached(self.target.weather) {
+        let current = self.target.weather;
+        for reached in self.other_weather.reached(current) {
             for format in PositionFormat::ALL {
                 let Some(mesh) = self.mesh(format) else { continue };
                 for depth in [MainDepth::Own, MainDepth::FromPrepass] {
-                    let lacking = |variant: &SurfaceVariant| {
-                        mesh.surface_built(*variant, depth)
-                            && !self.other_weather.has(weather, format, *variant, depth)
-                    };
-                    wanted.extend(
-                        environment_variants()
-                            .filter(lacking)
-                            .map(|variant| (weather, format, variant, depth)),
-                    );
+                    for variant in weathered_variants() {
+                        // Foliage's twin is for the weather it is built for, once however many reach it (M6 G4).
+                        let weather = self.target.surface_weather(variant.shading, reached);
+                        let wants = weather != self.target.surface_weather(variant.shading, current)
+                            && mesh.surface_built(variant, depth)
+                            && !self.other_weather.has(weather, format, variant, depth)
+                            && !wanted.contains(&(weather, format, variant, depth));
+                        if wants {
+                            wanted.push((weather, format, variant, depth));
+                        }
+                    }
                 }
             }
         }
@@ -4264,17 +4316,16 @@ impl Pipelines {
         )
     }
 
-    /// A copy to build the foliage field's pipelines from off the frame's thread (M6 G2b): with `ambient`,
-    /// if given, as its ambient constants, casting the storm deck's shadow where `clouds` (M6 V12), and `trail`,
-    /// if given, as its read of grass's interaction buffer (M6 W15b), and the field's generation
-    /// [`Self::set_look_constants`] and [`Self::set_trail`] would give, building nothing else again.
-    pub(crate) fn for_field(
-        &self,
-        ambient: Option<&[(&'static str, f64)]>,
-        clouds: bool,
-        trail: Option<TrailRead>,
-    ) -> Self {
+    /// A copy to build the foliage field's pipelines from off the frame's thread (M6 G2b): with `warm`'s ambient
+    /// constants and read of grass's interaction buffer (M6 W15b), each if given, casting the storm deck's shadow
+    /// where it says (M6 V12), keeping the weathers it keeps, whose weathered pieces it builds too (M6 G4), and the
+    /// field's generation [`Self::set_look_constants`] and [`Self::set_trail`] would give, building nothing else
+    /// again.
+    pub(crate) fn for_field(&self, warm: FieldWarm<'_>) -> Self {
+        let FieldWarm { ambient, clouds, kept, trail, .. } = warm;
         let mut copy = self.clone();
+        copy.other_weather.kept.wet |= kept.wet;
+        copy.other_weather.kept.covered |= kept.covered;
         let mut changed = false;
         if let Some(constants) = ambient.filter(|&constants| constants != copy.target.ambient) {
             copy.target.ambient = constants.to_vec();
@@ -4393,7 +4444,8 @@ fn build_surface(
             "fog card"
         }
         Shading::Foliage => {
-            (fragment, cull) = foliage_surface(target, variant.coverage, &mut constants);
+            let weathered = target.foliage_weathered();
+            (fragment, cull) = foliage_surface(target, variant.coverage, weathered, &mut constants);
             "foliage"
         }
     };
@@ -4427,14 +4479,20 @@ fn build_surface(
 }
 
 /// Adds a foliage surface's tier constants to `constants` (its coverage's and the shadows' already
-/// there), and returns its fragment stage, if not `fs_foliage`, and the faces it culls: what an
-/// entity's surface ([`build_surface`]) and the field's (M6 G2a) share.
+/// there), and the weather's where it is `weathered` (M6 G4), and returns its fragment stage, if not
+/// `fs_foliage`, and the faces it culls: what an entity's surface ([`build_surface`]), the field's
+/// (M6 G2a) and the impostors' (M6 W16) share.
 fn foliage_surface(
     target: &PipelineTarget,
     coverage: Coverage,
+    weathered: bool,
     constants: &mut Vec<(&'static str, f64)>,
 ) -> (Option<&'static str>, Option<wgpu::Face>) {
     constants.extend(target.foliage.constants(&target.wind));
+    // Left out of a bare dry frame's, which are the shader as it was before weather on foliage.
+    if weathered {
+        constants.push((foliage::override_constant::WEATHER, target.foliage.weather.constant(target.cover)));
+    }
     // Foliage reads no reflection probes, and its module doesn't declare their constant.
     let probes = ambient::override_constant::REFLECTION_PROBES;
     constants.extend(target.ambient.iter().copied().filter(|&(name, _)| name != probes));
@@ -4454,6 +4512,8 @@ fn foliage_surface(
 pub(crate) enum FieldPiece {
     /// The main pass's, which shades as foliage's surface of the coverage does.
     Surface(Coverage),
+    /// The main pass's in a weathered frame (M6 G4), which shades as foliage's weathered surface does.
+    WeatheredSurface(Coverage),
     /// The scene prepass's.
     Prepass(Coverage),
     /// The shadow casters'.
@@ -4483,11 +4543,12 @@ impl Pipelines {
         // chunk's levels.
         let field = (foliage::override_constant::FIELD, 1.0);
         match piece {
-            FieldPiece::Surface(coverage) => {
+            FieldPiece::Surface(coverage) | FieldPiece::WeatheredSurface(coverage) => {
                 let variant = SurfaceVariant::foliage(coverage);
                 let mut constants = variant.constants();
                 constants.extend(target.shadows.iter().flatten());
-                let (fragment, cull) = foliage_surface(target, coverage, &mut constants);
+                let weathered = matches!(piece, FieldPiece::WeatheredSurface(_));
+                let (fragment, cull) = foliage_surface(target, coverage, weathered, &mut constants);
                 constants.push(field);
                 target.build_with(
                     device,
@@ -4541,17 +4602,19 @@ impl Pipelines {
         &self,
         device: &wgpu::Device,
         layout: &wgpu::PipelineLayout,
+        weathered: bool,
     ) -> wgpu::RenderPipeline {
         let target = &self.target;
         let mut constants = SurfaceVariant::foliage(Coverage::AlphaTest).constants();
         constants.extend(target.shadows.iter().flatten());
-        let _ = foliage_surface(target, Coverage::AlphaTest, &mut constants);
-        // The field's (M6 G2c): a tree's switch from its last level to its impostor crossfades.
+        let _ = foliage_surface(target, Coverage::AlphaTest, weathered, &mut constants);
+        // The field's (M6 G2c): a tree's switch from its last level to its impostor crossfades, snowy or not.
         constants.push((foliage::override_constant::FIELD, 1.0));
         target.build_with(
             device,
             layout,
             PassDesc {
+                // Its entry points' name: the weathered twin differs by its constant alone.
                 name: "foliage impostor",
                 fragment: None,
                 module: &self.modules.foliage,
@@ -4565,6 +4628,45 @@ impl Pipelines {
                 debug: None,
             },
         )
+    }
+
+    /// Whether foliage draws weathered in the frame's weather (M6 G4): its surfaces, the field's and the
+    /// impostors' are those built with the weather's constant.
+    pub(crate) fn foliage_weathered(&self) -> bool {
+        self.target.foliage_weathered()
+    }
+
+    /// Foliage's surfaces built with the weather's constant (M6 G4): those the frame draws through if it is
+    /// weathered, and the weathered twins kept beside them.
+    pub(crate) fn foliage_weathered_built(&self) -> u32 {
+        let foliage = || weathered_variants().filter(|variant| variant.shading == Shading::Foliage);
+        let current = if self.target.foliage_weathered() {
+            let built = |mesh: &MeshPipelines| {
+                foliage()
+                    .flat_map(|variant| {
+                        [MainDepth::Own, MainDepth::FromPrepass].map(|depth| (variant, depth))
+                    })
+                    .filter(|&(variant, depth)| mesh.surface_built(variant, depth))
+                    .count() as u32
+            };
+            self.mesh.iter().flatten().map(built).sum()
+        } else {
+            0
+        };
+        let twins = self.other_weather.twins.iter();
+        current
+            + twins
+                .filter(|(weather, _, variant, _, _)| variant.shading == Shading::Foliage && weather.covered)
+                .count() as u32
+    }
+
+    /// Whether foliage's weathered pipelines are wanted (M6 G4): the frame's weather takes them, or one a load
+    /// kept ([`Self::keep_weathers`]) does, so the field and the impostors build them beside their bare ones.
+    pub(crate) fn foliage_weathers(&self) -> bool {
+        let takes = |weather: SurfaceWeather| {
+            self.target.foliage.weather.takes(self.target.cover, weather.wet, weather.covered)
+        };
+        takes(self.target.weather) || self.other_weather.reached(self.target.weather).any(takes)
     }
 
     /// Whether the renderer's shadows are on, so foliage casts into them.

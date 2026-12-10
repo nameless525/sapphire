@@ -1064,7 +1064,7 @@ pub use fog::{
     FOG_LIFT_SLOTS, FOG_VOLUME_SLOTS, FogStats, FogVolumeSettings, MAX_UNDERWATER_DENSITY, Underwater,
     WATERLINE_BAND,
 };
-pub use foliage::{FoliageSettings, LocalAir};
+pub use foliage::{FoliageSettings, FoliageWeather, FoliageWeatherStats, LocalAir};
 pub use foliage_field::{
     FieldChunk, FieldError, FieldImpostor, FieldInstance, FieldKind, FieldPreview, FieldSettings, FieldStats,
 };

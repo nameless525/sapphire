@@ -156,6 +156,9 @@ pub(crate) mod override_constant {
     /// The foliage field's pipelines (M6 G2c): only they read a draw's crossfade word, so only their
     /// alpha-tested variants cut a crossfading chunk's levels.
     pub const FIELD: &str = "FOLIAGE_FIELD";
+    /// The weather on foliage (M6 G4, [`FoliageWeather::constant`](super::FoliageWeather::constant)), set only in
+    /// the pipelines a weathered frame draws through.
+    pub const WEATHER: &str = "FOLIAGE_WEATHER";
 }
 
 /// Foliage's settings for a renderer, from its quality tier (`tiers.ron`; see the
@@ -175,6 +178,60 @@ pub struct FoliageSettings {
     /// Whether and where plants sway in the wind field's local air (turbulence and volumes, M6
     /// Y1): at each vertex on every tier whose GPU takes volumes, off on Mobile-Low.
     pub local_air: LocalAir,
+    /// What of the weather lies on foliage (M6 G4): snow caps and wet darkening on the desktops and
+    /// Mobile-High, snow alone on Mobile-Low (the sandbox's `--foliage-weather`).
+    pub weather: FoliageWeather,
+}
+
+/// What of the frame's weather foliage takes (M6 G4, [`FoliageSettings::weather`]): snow lying on what its volume
+/// normals turn up (a crown's top, a bush's cap) by the frame's snow share, past the shelter map, through
+/// `cover.wgsl`'s functions, and leaves darkened by the frame's wetness. Each is in the pipelines a frame with
+/// some draws through, swapped in as the environment's weather twins are (`pipelines::SurfaceWeather`), so a
+/// bare dry frame draws as foliage drew before it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Reflect)]
+#[type_path = "sapphire::render"]
+pub enum FoliageWeather {
+    /// None: foliage draws as before weather in every frame (the golden scenes made before it pin it).
+    Off,
+    /// Snow alone (Mobile-Low, which takes no wet).
+    Snow,
+    /// Snow and wet darkening.
+    #[default]
+    SnowAndWet,
+}
+
+/// The weather on foliage in the last prepared frame (M6 G4, rule R9): `foliage weather frames` and
+/// `foliage weather pipelines` in the walks' counts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FoliageWeatherStats {
+    /// 1 on a frame whose foliage drew through its weathered pipelines, 0 otherwise.
+    pub weathered: u32,
+    /// Foliage pipelines built with the weather's constant: the entities' surfaces' weathered twins, the field's
+    /// and the impostors'.
+    pub pipelines: u32,
+}
+
+impl FoliageWeather {
+    /// The pipeline constant's value in a weathered pipeline, a mask (`foliage.wgsl`'s `FOLIAGE_WEATHER`): 1 the
+    /// snow, only where the tier draws the cover (`cover`, `CoverSurfaceSettings::cover`), as the environment's and
+    /// terrain's snow lies only there; 2 the wet.
+    pub(crate) fn constant(self, cover: bool) -> f64 {
+        let snow = self != Self::Off && cover;
+        let wet = self == Self::SnowAndWet;
+        f64::from(u8::from(snow) | (u8::from(wet) << 1))
+    }
+
+    /// Whether foliage draws weathered in a frame of `wet` and `covered` (snow, sand or frost; the environment's
+    /// [`SurfaceWeather`](crate::pipelines::SurfaceWeather)) on a tier that draws the cover where `cover`: with a
+    /// cover the tier draws, or wet where it takes wet.
+    pub(crate) fn takes(self, cover: bool, wet: bool, covered: bool) -> bool {
+        let covered = covered && cover;
+        match self {
+            Self::Off => false,
+            Self::Snow => covered,
+            Self::SnowAndWet => covered || wet,
+        }
+    }
 }
 
 /// Where foliage samples the wind field's local air ([`FoliageSettings::local_air`], the pipeline
@@ -207,13 +264,14 @@ impl LocalAir {
 
 impl Default for FoliageSettings {
     /// The desktop tiers': every wind level, translucency, alpha-to-coverage whenever MSAA is on,
-    /// and local air at each vertex.
+    /// local air at each vertex, and snow and wet.
     fn default() -> Self {
         Self {
             wind_levels: Self::MAX_WIND_LEVELS,
             alpha_to_coverage: true,
             translucency: true,
             local_air: LocalAir::Vertex,
+            weather: FoliageWeather::SnowAndWet,
         }
     }
 }
@@ -628,5 +686,33 @@ mod tests {
         assert!(settings.validate().is_ok());
         let wrong = FoliageSettings { wind_levels: 4, ..settings };
         assert_eq!(wrong.validate(), Err(("foliage.wind_levels", "must be within 0..=3")));
+    }
+
+    #[test]
+    fn the_weather_on_foliage_is_snow_and_wet_on_three_tiers_and_snow_alone_on_mobile_low() {
+        use crate::quality::{TierId, TierTable};
+        let table = TierTable::shipped();
+        for (tier, weather) in [
+            (TierId::DesktopHigh, FoliageWeather::SnowAndWet),
+            (TierId::DesktopLow, FoliageWeather::SnowAndWet),
+            (TierId::MobileHigh, FoliageWeather::SnowAndWet),
+            (TierId::MobileLow, FoliageWeather::Snow),
+        ] {
+            assert_eq!(table.get(tier).render_settings().foliage.weather, weather, "{tier:?}");
+        }
+        // Which frames each takes, (wet, covered): a frame that's neither takes none, so draws bare.
+        let frames = [(false, false), (true, false), (false, true), (true, true)];
+        let takes =
+            |weather: FoliageWeather, cover| frames.map(|(wet, covered)| weather.takes(cover, wet, covered));
+        assert_eq!(takes(FoliageWeather::Off, true), [false; 4]);
+        assert_eq!(takes(FoliageWeather::Snow, true), [false, false, true, true], "no wet on Mobile-Low");
+        assert_eq!(takes(FoliageWeather::SnowAndWet, true), [false, true, true, true]);
+        // With the cover off, no snow: only wet weathers foliage.
+        assert_eq!(takes(FoliageWeather::Snow, false), [false; 4]);
+        assert_eq!(takes(FoliageWeather::SnowAndWet, false), [false, true, false, true]);
+        // The shader's mask: 0 draws none, 1 snow, 2 wet, 3 both; snow only with the cover.
+        let weathers = [FoliageWeather::Off, FoliageWeather::Snow, FoliageWeather::SnowAndWet];
+        assert_eq!(weathers.map(|weather| weather.constant(true)), [0.0, 1.0, 3.0]);
+        assert_eq!(weathers.map(|weather| weather.constant(false)), [0.0, 0.0, 2.0]);
     }
 }

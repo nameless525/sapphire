@@ -32,7 +32,9 @@
 //   `local_air` (M6 Y1: `Off`, `Vertex` or `Root`) is whether and where plants sway in the wind
 //   field's local air: at each vertex wherever the GPU takes volumes (both desktops and
 //   Mobile-High), off on Mobile-Low, whose GPU takes none. `Root` is the Y1 row's kill-line
-//   fallback, one switch away (`--local-air root`).
+//   fallback, one switch away (`--local-air root`). Its `weather` (M6 G4: `Off`, `Snow` or
+//   `SnowAndWet`) is what of the frame's weather lies on leaves: snow caps on what faces up and
+//   wet darkening on the desktops and Mobile-High, snow alone on Mobile-Low.
 // - `wind` (M6 Y1): how many of the wind field's local volumes (draughts, vortices, bursts) its
 //   readers take: `volumes` on the GPU, a pipeline constant every reader of the air loops to
 //   (foliage's vertex stages, with `local_air` on), and `cpu_volumes` for the CPU's (springs,
@@ -412,7 +414,7 @@
                 sky: (cube_size: 256, cube_interval: 1, cirrus: true, storm_cells: 4, storm_detail: true, aurora_bands: 3),
                 environment: (specular: Full, probes: PerPixel),
                 post_effects: (radial_blur_taps: 16),
-                foliage: (wind_levels: 3, alpha_to_coverage: true, translucency: true, local_air: Vertex),
+                foliage: (wind_levels: 3, alpha_to_coverage: true, translucency: true, local_air: Vertex, weather: SnowAndWet),
                 wind: (volumes: 8, cpu_volumes: 8),
                 precipitation: (drops: 8000, splashes: true, far_sheets: 3, curl: true),
                 beams: (cap: 8),
@@ -487,7 +489,7 @@
                 sky: (cube_size: 256, cube_interval: 1, cirrus: true, storm_cells: 4, storm_detail: true, aurora_bands: 3),
                 environment: (specular: Full, probes: PerPixel),
                 post_effects: (radial_blur_taps: 12),
-                foliage: (wind_levels: 3, alpha_to_coverage: true, translucency: true, local_air: Vertex),
+                foliage: (wind_levels: 3, alpha_to_coverage: true, translucency: true, local_air: Vertex, weather: SnowAndWet),
                 wind: (volumes: 8, cpu_volumes: 8),
                 precipitation: (drops: 6000, splashes: true, far_sheets: 3, curl: true),
                 beams: (cap: 8),
@@ -562,7 +564,7 @@
                 sky: (cube_size: 128, cube_interval: 1, cirrus: true, storm_cells: 2, storm_detail: true, aurora_bands: 2),
                 environment: (specular: Approximate, probes: PerPixel),
                 post_effects: (radial_blur_taps: 8),
-                foliage: (wind_levels: 3, alpha_to_coverage: true, translucency: true, local_air: Vertex),
+                foliage: (wind_levels: 3, alpha_to_coverage: true, translucency: true, local_air: Vertex, weather: SnowAndWet),
                 wind: (volumes: 4, cpu_volumes: 4),
                 precipitation: (drops: 3000, splashes: true, far_sheets: 2, curl: true),
                 beams: (cap: 4),
@@ -642,7 +644,7 @@
                 // characters and the frame's atmosphere.
                 environment: (specular: Off, probes: PerVertex),
                 post_effects: (radial_blur_taps: 8),
-                foliage: (wind_levels: 2, alpha_to_coverage: true, translucency: false, local_air: Off),
+                foliage: (wind_levels: 2, alpha_to_coverage: true, translucency: false, local_air: Off, weather: Snow),
                 wind: (volumes: 0, cpu_volumes: 4),
                 precipitation: (drops: 1200, splashes: false, far_sheets: 1, curl: false),
                 beams: (cap: 2),

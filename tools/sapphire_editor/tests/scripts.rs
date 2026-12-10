@@ -2941,6 +2941,34 @@ mod panes {
         assert_same(&text_of(&editor), EFFECTS, "refused");
     }
 
+    /// The twin of the first key's drag, by the rule that every kittest has one: the script the drag records, the key
+    /// at its own time, 0, with only the value moved. `MoveCurveKey` writes the time it's given and never goes through
+    /// `Keys::dragged_time`, so this holds the step and its undo, not the pin; the unit test and the kittest hold that.
+    #[test]
+    fn an_effect_curves_first_key_dragged_keeps_its_time() {
+        let dir = TestDir::new("curve_first");
+        let path = dir.write("fx/default_effects.ron", EFFECTS);
+        let mut editor = editor(&dir, Some(&path));
+        run(
+            &mut editor,
+            &dir,
+            &format!(
+                r#"Begin("move a curve's key"), MoveCurveKey({SIZE}, key: 0, at: 0.0, value: [0.1]), End"#
+            ),
+        );
+        assert_same(
+            &text_of(&editor),
+            &EFFECTS.replacen(
+                "size: [(0.0, 0.04), (0.2, 0.24), (1.0, 0.07)]",
+                "size: [(0.0, 0.1), (0.2, 0.24), (1.0, 0.07)]",
+                1,
+            ),
+            "only the value moved",
+        );
+        run(&mut editor, &dir, "Undo");
+        assert_same(&text_of(&editor), EFFECTS, "one step");
+    }
+
     #[test]
     fn an_effect_curves_keys_are_added_removed_and_refused() {
         let dir = TestDir::new("curve_keys");

@@ -718,8 +718,17 @@ impl Keys {
     }
 
     /// Key `key`'s time as a drag writes it: `t` held between its neighbours' times and to 0 to 1, at a thousandth.
+    /// A first key at 0 and a last key at 1 keep their times, so a drag on either moves only its value: a first key
+    /// dragged sideways would otherwise leave t = 0, and the curve would hold its first value flat up to it. An end
+    /// key off its bound (a key added past the last, a first key a file left at 0.3) is held as any key is, so a drag
+    /// can still bring it to its bound.
     #[must_use]
     pub fn dragged_time(&self, key: usize, t: f32) -> f32 {
+        if let Some((own, _)) = self.keys.get(key)
+            && ((key == 0 && *own <= 0.0) || (key + 1 == self.keys.len() && *own >= 1.0))
+        {
+            return *own;
+        }
         let low = key.checked_sub(1).and_then(|before| self.keys.get(before)).map_or(0.0, |key| key.0);
         let high = self.keys.get(key + 1).map_or(1.0, |key| key.0);
         let t = ((t * 1000.0).round() / 1000.0).clamp(0.0, 1.0);
@@ -801,6 +810,34 @@ mod tests {
         assert_eq!(keys.dragged_time(1, 1.4), 1.0);
         assert_eq!(keys.dragged_time(1, -0.2), 0.0);
         assert_eq!(keys.dragged_time(1, 0.12345), 0.123);
+    }
+
+    /// A drag on a curve's first key at 0 or its last at 1 moves only its value: its time stays wherever the pointer
+    /// goes (a review dragged a first key to 0.3).
+    #[test]
+    fn end_keys_keep_their_times_under_a_drag() {
+        let keys = size();
+        for t in [-0.2, 0.0, 0.05, 0.3, 1.4] {
+            assert_eq!(keys.dragged_time(0, t), 0.0, "the first key, dragged to {t}");
+            assert_eq!(keys.dragged_time(2, t), 1.0, "the last key, dragged to {t}");
+        }
+        let one = Keys::of(&[(0.0, 1.0)]);
+        assert_eq!(one.dragged_time(0, 0.9), 0.0, "a lone key at 0 is both ends");
+    }
+
+    /// An end key off its bound is held as any key is, so a drag brings it to its bound: a last key added past the
+    /// last at 0.6 goes to 1, a first key a file left at 0.3 goes to 0, each kept off its neighbour.
+    #[test]
+    fn end_keys_off_their_bounds_move_to_them() {
+        let added = Keys::of(&[(0.0, 0.04), (0.6, 0.07)]);
+        assert_eq!(added.dragged_time(1, 1.4), 1.0, "the last key, out to 1");
+        assert_eq!(added.dragged_time(1, 0.8), 0.8);
+        assert_eq!(added.dragged_time(1, -0.2), 0.0, "onto the key before it, not past");
+        let late = Keys::of(&[(0.3, 0.05), (1.0, 0.008)]);
+        assert_eq!(late.dragged_time(0, -0.2), 0.0, "the first key, back to 0");
+        assert_eq!(late.dragged_time(0, 0.5), 0.5);
+        let lone = Keys::of(&[(0.4, 1.0)]);
+        assert_eq!(lone.dragged_time(0, 0.9), 0.9, "a lone key off both bounds moves");
     }
 
     /// A key added keeps the curve's shape, goes in its place, and a ninth is refused; the last key stays.

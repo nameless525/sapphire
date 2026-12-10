@@ -2724,6 +2724,28 @@ fn an_effect_curves_key_dragged_is_one_step_of_undo() {
     assert_eq!(text_of(&harness), EFFECTS, "one step");
 }
 
+/// A curve's first key dragged sideways moves only in value: it stays at 0, as a step of undo (a review dragged one
+/// to 0.3, which left t = 0). The last key keeps 1 by the same rule, which `Keys::dragged_time`'s unit test holds:
+/// in this narrow pane it stands under the floating scroll bar, which takes a press there.
+#[test]
+fn an_effect_curves_first_key_dragged_keeps_its_time() {
+    let dir = TestDir::new("curve_first");
+    let mut harness = on_the_effects_pane(&dir);
+    let (first, sideways) = (on_size(&harness, 0.0, 0.04), on_size(&harness, 0.3, 0.1));
+    harness.hover_at(first);
+    harness.run_steps(1);
+    harness.drag_at(first);
+    harness.run_steps(1);
+    harness.hover_at(sideways);
+    harness.run_steps(1);
+    harness.drop_at(sideways);
+    harness.run_steps(2);
+    let size = size_keys(&mut harness);
+    assert!(size[0].0 == 0.0 && (size[0].1 - 0.1).abs() < 0.02, "the first key: {size:?}");
+    undo(&mut harness);
+    assert_eq!(text_of(&harness), EFFECTS, "one step");
+}
+
 /// A key dragged past what the library allows, here the flash's alpha above its widget, is held to it, so the library
 /// reads throughout and the same drag brings the key back to 0.5 (M6 T14's line review: a value over 1 made the
 /// library unreadable, after which the drag's every move was refused).

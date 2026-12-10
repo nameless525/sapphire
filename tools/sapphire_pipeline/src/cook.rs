@@ -1307,6 +1307,7 @@ impl TextureOf {
             Part::MergedMap { kind, .. } => Some(Self { texture: id, class: *kind }),
             Part::ProxyMap(map) => Some(Self { texture: id, class: map.kind() }),
             Part::Impostor { map, .. } => Some(Self { texture: id, class: map.kind() }),
+            Part::ImpostorLevel { map, texture, .. } => Some(Self { texture: *texture, class: map.kind() }),
             Part::Rig
             | Part::Skeleton
             | Part::Ragdoll
@@ -1640,6 +1641,13 @@ fn cook_dir_through(
                     let file = format!("{stem}.{kind}.{}.{}", map.name(), recipe.extension);
                     source_relative.with_file_name(file)
                 }
+                // Beside its tail: `forest.impostor.oak.albedo.mip0.smip` (M6 W16b).
+                Part::ImpostorLevel { kind, map, level, .. } => {
+                    let stem = foliage::output_path(&source_relative, "impostor");
+                    let stem = stem.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+                    let file = format!("{stem}.{kind}.{}.mip{level}.{}", map.name(), recipe.extension);
+                    source_relative.with_file_name(file)
+                }
                 Part::Own | Part::Rig | Part::Skeleton | Part::Ragdoll => {
                     recipe.output_path(&source_relative)
                 }
@@ -1687,7 +1695,10 @@ fn cook_dir_through(
         rest.into_iter().partition(|&index| plan[index].part == Part::Navigation);
     let (probe_grids, rest): (Vec<usize>, Vec<usize>) = rest.into_iter().partition(|&index| {
         plan[index].is_probe_grid()
-            || matches!(plan[index].part, Part::Reflections | Part::Shelter(_) | Part::Impostor { .. })
+            || matches!(
+                plan[index].part,
+                Part::Reflections | Part::Shelter(_) | Part::Impostor { .. } | Part::ImpostorLevel { .. }
+            )
     });
     let (materials, rest): (Vec<usize>, Vec<usize>) =
         rest.into_iter().partition(|&index| plan[index].is_material());
@@ -2118,8 +2129,12 @@ enum Part {
     MergedMap { group: String, map: merge::AtlasMap, kind: TextureKind },
     /// A merge group's material (M5 L15).
     MergedMaterial { group: String },
-    /// One map of a tree kind's impostor atlas (M6 W16): the kind, its mesh, and the map.
+    /// One map of a tree kind's impostor atlas (M6 W16): the kind, its mesh, and the map. Its tail on the desktop
+    /// cook, below the level it splits off (M6 W16b).
     Impostor { kind: String, mesh: AssetId, map: foliage::AtlasMap },
+    /// A level of a tree kind's impostor atlas's map above its tail (M6 W16b, [`foliage::atlas_levels_above`]): the
+    /// kind, its mesh, the map, the map's texture, and which level, from its base.
+    ImpostorLevel { kind: String, mesh: AssetId, map: foliage::AtlasMap, texture: AssetId, level: u32 },
 }
 
 /// A part of a source, its ID and its recipe.
@@ -2459,21 +2474,27 @@ fn sub_assets(
 }
 
 /// A foliage document's impostor atlases (M6 W16): each opted-in tree kind's two maps, beside the document, within
-/// `cook`'s budget.
+/// `cook`'s budget, each a tail and the levels above it a tier may leave out (M6 W16b). A kind's parts lie one
+/// after another, so its one bake feeds them all ([`LastImpostor`]).
 fn impostor_parts(id: AssetId, bytes: &[u8], cook: Cook) -> Result<Vec<PlannedPart>, FoliageCookError> {
     let mut parts = Vec::new();
     for (kind, mesh) in foliage::impostor_kinds(bytes, cook)? {
         let atlas = sapphire_zone::foliage::ImpostorAtlas::of(id, &kind);
         for map in foliage::AtlasMap::ALL {
-            let id = match map {
+            let texture = match map {
                 foliage::AtlasMap::Albedo => atlas.albedo,
                 foliage::AtlasMap::Surface => atlas.surface,
             };
             parts.push(PlannedPart {
-                id,
+                id: texture,
                 part: Part::Impostor { kind: kind.clone(), mesh, map },
                 recipe: Recipe::impostor_map(),
             });
+            parts.extend((0..foliage::atlas_levels_above(cook)).map(|level| PlannedPart {
+                id: TextureLevel::id(texture, level),
+                part: Part::ImpostorLevel { kind: kind.clone(), mesh, map, texture, level },
+                recipe: Recipe::impostor_map().texture_level(),
+            }));
         }
     }
     Ok(parts)
@@ -2793,6 +2814,7 @@ impl<'a> PlannedTree<'a> {
             clip_sources: &remembered.clip_sources,
             last_source: &remembered.last_source,
             textures: &remembered.last_texture,
+            impostors: &remembered.last_impostor,
             memory: self.memory,
             fluent: self.fluent,
             flags: self.flags,
@@ -2823,6 +2845,7 @@ struct Remembered {
     clip_sources: ClipSources,
     last_source: LastSource,
     last_texture: LastTexture,
+    last_impostor: LastImpostor,
 }
 
 /// The content tree's assets by ID, with what has cooked so far.
@@ -2839,6 +2862,8 @@ struct Assets<'a> {
     last_source: &'a LastSource,
     /// The texture chain this thread cooked last.
     textures: &'a LastTexture,
+    /// The impostor atlas this thread baked last (M6 W16b).
+    impostors: &'a LastImpostor,
     memory: &'a CookMemory,
     fluent: &'a FluentFiles,
     flags: &'a Registry,
@@ -3507,6 +3532,9 @@ fn part_dependencies(
     if let Part::Impostor { kind, map, .. } = part {
         dependencies.push(marker(format!("#impostor {kind} {}", map.name())));
     }
+    if let Part::ImpostorLevel { kind, map, level, .. } = part {
+        dependencies.push(marker(format!("#impostor {kind} {} level {level}", map.name())));
+    }
     // A zone's proxies' palettes share its sidecar and their materials, and differ by their map (M6 J7b).
     if let Part::ProxyMap(map) = part {
         dependencies.push(marker(format!("#proxy palette {}", map.name())));
@@ -3663,7 +3691,18 @@ fn cook_source(
             let mesh = settings.mesh().expect("only meshes merge");
             return cook_merged_material(path, id, mesh, group, cook, assets);
         }
-        Part::Impostor { mesh, map, .. } => return cook_impostor_map(path, *mesh, *map, cook, assets),
+        Part::Impostor { mesh, map, .. } => {
+            let chain = assets.impostors.bake(path, *mesh, cook, assets)?;
+            return Ok(chain[map.index()].tail(foliage::atlas_levels_above(cook)));
+        }
+        Part::ImpostorLevel { mesh, map, texture, level, .. } => {
+            let chain = assets.impostors.bake(path, *mesh, cook, assets)?;
+            let level = chain[map.index()].level(*texture, *level).map_err(|source| CookError::Texture {
+                path: path.to_owned(),
+                source: Box::new(TextureError::Cooked(source)),
+            })?;
+            return Ok(level.into_vec());
+        }
     }
     match settings {
         ImportSettings::Gltf(_)
@@ -3896,21 +3935,46 @@ fn cook_proxy_palette(
     Ok(cooked.to_ktx2())
 }
 
-/// One map of a tree kind's impostor atlas (M6 W16), as cooked bytes: its mesh's LOD0 ray-cast from each view
-/// ([`crate::bake::foliage::impostor`]) at the cook's size, cooked as the cook's other textures of its class.
-fn cook_impostor_map(
-    path: &Path,
-    mesh: AssetId,
-    map: foliage::AtlasMap,
-    cook: Cook,
-    assets: &Assets<'_>,
-) -> Result<Vec<u8>, CookError> {
-    let (scene, frame) =
-        probes::impostor_scene(mesh, &|id| assets.probe_input(id)).map_err(probe_error(path))?;
-    let atlas = bake::foliage::impostor::bake(&scene, frame, foliage::atlas_size(cook));
-    let cooked = texture::cook(&map.image(&atlas), &map.settings(), cook)
-        .map_err(|source| CookError::Texture { path: path.to_owned(), source: Box::new(source) })?;
-    Ok(cooked.to_ktx2())
+/// A tree kind's impostor atlas baked last (M6 W16b): a kind's maps and their levels cook one after another
+/// ([`impostor_parts`]) from one ray cast of its mesh, rather than a cast a map. Only one kind's maps are ever
+/// held, cooked, and the cast's texels go as each map is cooked from them.
+#[derive(Default)]
+struct LastImpostor(RefCell<Option<BakedImpostor>>);
+
+/// The foliage document and the mesh whose impostor atlas [`LastImpostor`] holds, and its maps, cooked.
+type BakedImpostor = (PathBuf, AssetId, Rc<[CookedTexture; 2]>);
+
+impl LastImpostor {
+    /// The maps of the impostor atlas of the kind whose mesh is `mesh`, in a foliage document at `path`, in
+    /// [`foliage::AtlasMap::ALL`]'s order: its LOD0 ray-cast from each view ([`crate::bake::foliage::impostor`]) at
+    /// the cook's size, each cooked as the cook's other textures of its class.
+    fn bake(
+        &self,
+        path: &Path,
+        mesh: AssetId,
+        cook: Cook,
+        assets: &Assets<'_>,
+    ) -> Result<Rc<[CookedTexture; 2]>, CookError> {
+        if let Some((last, last_mesh, maps)) = &*self.0.borrow()
+            && last == path
+            && *last_mesh == mesh
+        {
+            return Ok(Rc::clone(maps));
+        }
+        // Before the cast, so two kinds' maps are never held at once.
+        *self.0.borrow_mut() = None;
+        let (scene, frame) =
+            probes::impostor_scene(mesh, &|id| assets.probe_input(id)).map_err(probe_error(path))?;
+        let mut atlas = bake::foliage::impostor::bake(&scene, frame, foliage::atlas_size(cook));
+        drop(scene);
+        let mut cook_map = |map: foliage::AtlasMap| {
+            texture::cook(&map.take_image(&mut atlas), &map.settings(), cook)
+                .map_err(|source| CookError::Texture { path: path.to_owned(), source: Box::new(source) })
+        };
+        let maps = Rc::new([cook_map(foliage::AtlasMap::Albedo)?, cook_map(foliage::AtlasMap::Surface)?]);
+        *self.0.borrow_mut() = Some((path.to_owned(), mesh, Rc::clone(&maps)));
+        Ok(maps)
+    }
 }
 
 /// A zone's proxies' material (M6 J7b, `zone::proxy`), as cooked bytes: its palette's materials' shared document
@@ -4761,7 +4825,7 @@ fn source_dependencies(
             }
             match part {
                 // An impostor map reads its tree's mesh and materials as cooked (M6 W16).
-                Part::Impostor { mesh, .. } => {
+                Part::Impostor { mesh, .. } | Part::ImpostorLevel { mesh, .. } => {
                     probes::impostor_dependencies(*mesh, |id| assets.probe_input(id))
                         .map_err(probe_error(path))
                 }

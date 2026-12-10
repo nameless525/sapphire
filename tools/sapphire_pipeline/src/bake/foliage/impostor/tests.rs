@@ -180,3 +180,43 @@ fn texels_past_the_views_cells_and_far_from_a_hit_are_clear() {
     }
     assert!(atlas.albedo.iter().all(|texel| texel[3] == 0.0 || texel[3] == 1.0));
 }
+
+/// A kind's two maps cooked from one cast (M6 W16b) are the bytes W16's cast a map made, on both cooks; and the
+/// desktop cook's tail of a map and the level above it hold those bytes split.
+#[test]
+fn one_cast_cooks_both_maps_to_the_bytes_of_a_cast_a_map() {
+    use sapphire_assets::AssetId;
+    use sapphire_assets::texture::TextureTail;
+    use sapphire_assets::texture_level::TextureLevel;
+
+    use crate::cook::Cook;
+    use crate::foliage::AtlasMap;
+    let scene = tree();
+    let frame = frame(&scene);
+    for cook in [Cook::Desktop, Cook::Mobile] {
+        let cooked = |map: AtlasMap, atlas: &mut Atlas| {
+            crate::texture::cook(&map.take_image(atlas), &map.settings(), cook).expect("an atlas cooks")
+        };
+        let mut once = bake(&scene, frame, 256);
+        let both = AtlasMap::ALL.map(|map| cooked(map, &mut once));
+        for map in AtlasMap::ALL {
+            let alone = cooked(map, &mut bake(&scene, frame, 256));
+            assert_eq!(both[map.index()], alone, "{cook:?} {}", map.name());
+        }
+        if cook != Cook::Desktop {
+            continue;
+        }
+        // Split at the level above the tail, as the desktop cook splits its 2048² atlases.
+        for whole in &both {
+            let tail = whole.tail(1);
+            let tail = TextureTail::from_ktx2(&tail).expect("a tail");
+            assert_eq!((tail.above, tail.whole()), (1, whole.desc));
+            let below: Vec<&[u8]> = whole.levels[1..].iter().map(Vec::as_slice).collect();
+            assert_eq!(tail.texture.levels, below);
+            let id = AssetId::from_text("5d1b7e1c-2f0a-4c9e-8b3d-6a7f0e2c4b91");
+            let level = whole.level(id, 0).expect("a level");
+            let level = TextureLevel::read(&level).expect("it reads");
+            assert_eq!((level.texture(), level.level(), level.data()), (id, 0, &whole.levels[0][..]));
+        }
+    }
+}

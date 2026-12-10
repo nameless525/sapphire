@@ -90,8 +90,9 @@ pub fn cook(bytes: &[u8], id: AssetId) -> Result<Vec<u8>, FoliageCookError> {
 }
 
 /// Bakes a tree kind's impostor atlas (M6 W16, [`crate::bake::foliage::impostor`]) beside its document. Bump the version whenever
-/// that changes output for the same mesh and materials.
-pub const ATLAS_IMPORTER: Stage = Stage { name: "foliage impostor", version: 1 };
+/// that changes output for the same mesh and materials: 2 since M6 W16b, whose desktop cook splits a map into a
+/// tail and the level above it.
+pub const ATLAS_IMPORTER: Stage = Stage { name: "foliage impostor", version: 2 };
 
 /// One map of a tree kind's impostor atlas: a texture of its own, a sub-asset of the kind's foliage document
 /// ([`sapphire_zone::foliage::ImpostorAtlas`]).
@@ -133,14 +134,31 @@ impl AtlasMap {
         })
     }
 
-    /// Its texels of `atlas`, as an image the texture cook reads.
-    pub fn image(self, atlas: &Atlas) -> SourceImage {
+    /// Its place in [`Self::ALL`].
+    pub fn index(self) -> usize {
+        match self {
+            Self::Albedo => 0,
+            Self::Surface => 1,
+        }
+    }
+
+    /// Its texels of `atlas`, taken out of it, as an image the texture cook reads (M6 W16b: one cast feeds both
+    /// maps, and each map's texels are held once).
+    pub fn take_image(self, atlas: &mut Atlas) -> SourceImage {
         let pixels = match self {
-            Self::Albedo => atlas.albedo.clone(),
-            Self::Surface => atlas.surface.clone(),
+            Self::Albedo => std::mem::take(&mut atlas.albedo),
+            Self::Surface => std::mem::take(&mut atlas.surface),
         };
         SourceImage::new(atlas.size, atlas.size, ChannelLayout::Rgba, pixels).expect("an atlas is whole")
     }
+}
+
+/// The levels of a map of an impostor atlas on `cook` above the phones' side (M6 W16b): 1 on the desktops' cook,
+/// 0 on the phones'. The cook splits them off above the map's tail as level assets of their own, so a tier that
+/// takes its atlases from half the cook's side ([`sapphire_assets::texture::AtlasTop::Half`]: Desktop-Low) never
+/// reads them from the pack, and the tail is the phones' atlas.
+pub fn atlas_levels_above(cook: Cook) -> u32 {
+    atlas_size(cook).ilog2() - atlas_size(Cook::Mobile).ilog2()
 }
 
 /// The texels a side of an impostor atlas on `cook`: 2048 on the desktops' (spec §3.4's tree atlases), 1024 on

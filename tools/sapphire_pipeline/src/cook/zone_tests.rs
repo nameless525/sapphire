@@ -10,7 +10,7 @@ use glam::Vec3;
 use sapphire_assets::AssetKind;
 use sapphire_assets::material::{AnimeCharacterMaterial, EnvironmentMaterial};
 use sapphire_assets::pack::PackReader;
-use sapphire_assets::texture::Texture;
+use sapphire_assets::texture::{Texture, TextureTail};
 use sapphire_colliders::{ColliderDocument, ColliderEntry, ColliderShape, Group, Rotation};
 use sapphire_core::Name;
 use sapphire_tod::TodTimeline;
@@ -2381,14 +2381,21 @@ fn a_zones_foliage_cooks_to_a_set_a_cell_that_ships_with_it() {
     let kinds = read_aligned(&by_id(&report, FOLIAGE).output);
     assert!(by_id(&report, FOLIAGE).output.ends_with("grove.sfoliage"));
     assert_eq!(AssetKind::Foliage.references(&kinds).unwrap(), [], "loading it loads nothing else");
-    // Its tree, the oak, cooks an impostor atlas (M6 W16): two textures, sub-assets of the foliage.
+    // Its tree, the oak, cooks an impostor atlas (M6 W16): two textures, sub-assets of the foliage, each its tail
+    // from 1024² and the level above it, 2048², which Desktop-Low never loads (M6 W16b).
     let oak = sapphire_zone::foliage::ImpostorAtlas::of(FOLIAGE, "oak");
     for (map, id) in [("albedo", oak.albedo), ("surface", oak.surface)] {
         let output = &by_id(&report, id).output;
         assert!(output.ends_with(format!("grove.impostor.oak.{map}.ktx2")), "{}", output.display());
         let bytes = fs::read(output).unwrap();
-        let texture = Texture::from_ktx2(&bytes).unwrap();
-        assert_eq!((texture.desc.width, texture.desc.height), (2048, 2048), "{map}");
+        let tail = TextureTail::from_ktx2(&bytes).unwrap();
+        assert_eq!((tail.texture.desc.width, tail.texture.desc.height, tail.above), (1024, 1024, 1), "{map}");
+        assert_eq!((tail.whole().width, tail.whole().height), (2048, 2048), "{map}");
+        let level = &by_id(&report, TextureLevel::id(id, 0)).output;
+        assert!(level.ends_with(format!("grove.impostor.oak.{map}.mip0.smip")), "{}", level.display());
+        let level = read_aligned(level);
+        let level = TextureLevel::read(&level).unwrap();
+        assert_eq!((level.texture(), level.level(), level.extent()), (id, 0, (2048, 2048)), "{map}");
     }
     let mut reached = PLANTS.to_vec();
     reached.extend([oak.albedo, oak.surface]);

@@ -70,8 +70,9 @@ pub enum SidecarEditError {
 /// When the foliage builds levels and the sidecar's `lods` is the default chain a cook writes, its `lods` is
 /// set to none too (M6 G2c), since a tree's levels are its bake's: a new sidecar, one a cook made and one an
 /// earlier export wrote alike. A `lods` written otherwise by hand is kept, and the bake refuses the two
-/// chains. A tree's levels and canopy proxy (M6 G3) that `foliage` leaves unset (no levels, no proxy) stay as
-/// the sidecar has them: the add-on's panel sets the volume normals, not those. So this can add levels or a
+/// chains. A tree's levels and canopy proxy (M6 G3) and its cards' hang (M6 G10) that `foliage` leaves unset
+/// (no levels, no proxy, no hang) stay as the sidecar has them: the add-on's panel sets the volume normals,
+/// not those. So this can add levels or a
 /// proxy, or replace the levels, but never drop them or turn a proxy off: `proxy: false` and empty `levels`
 /// read as unset, and only an edit of the sidecar by hand removes them.
 pub fn set_foliage(
@@ -139,10 +140,10 @@ fn set_foliage_racing(
 
 /// Sets `foliage` in `meta`, a glTF's or an FBX's sidecar, and cooks `source` with it to memory, as the cook
 /// would: what the bake refuses is refused here, whether or not the sidecar already held these settings (a
-/// renamed slot is caught at the export, not at the next cook). The levels and proxy `meta` held stay when
-/// `foliage` leaves them unset (empty `levels`, `proxy: false`), so they are never dropped here. A foliage
-/// with levels drops a default `lods` ([`set_foliage`]). Returns the foliage `meta` held before, the foliage
-/// it holds now, and whether its `lods` was dropped.
+/// renamed slot is caught at the export, not at the next cook). The levels, proxy and hang `meta` held stay
+/// when `foliage` leaves them unset (empty `levels`, `proxy: false`, no `hang`), so they are never dropped
+/// here. A foliage with levels drops a default `lods` ([`set_foliage`]). Returns the foliage `meta` held
+/// before, the foliage it holds now, and whether its `lods` was dropped.
 fn check(
     source: &Path,
     meta: &mut AssetMeta,
@@ -158,6 +159,9 @@ fn check(
             foliage.levels.clone_from(&had.levels);
         }
         foliage.proxy |= had.proxy;
+        if foliage.hang.is_none() {
+            foliage.hang = had.hang;
+        }
         foliage.validate().map_err(SidecarEditError::Invalid)?;
     }
     let lods_dropped = !foliage.levels.is_empty() && settings.lods == LodSettings::default();

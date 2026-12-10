@@ -21,7 +21,8 @@
 //!   42 vertices and 80 triangles) stretched to the ellipsoid of its cards' spread, each semi-axis
 //!   `√5 ×` their RMS offset along it (a solid ellipsoid's) times [`PROXY_FILL`], since light
 //!   passes between a clump's cards. Opaque in the leaves' material slot, it carries the wind as
-//!   the cards do, but no flutter, and the clump's phase.
+//!   the cards do, but no flutter, and the clump's phase. A hanging mesh's hull hangs from its clump's
+//!   top as the cards hang from theirs (M6 G10), so its shadow swings with them.
 //!
 //! Every step is integer hashing, sorting and `+ − × ÷ sqrt` on positions, and meshoptimizer, so
 //! the bake repeats byte for byte.
@@ -30,7 +31,7 @@ use glam::Vec3;
 use meshopt::{SimplifyOptions, VertexDataAdapter};
 use sapphire_assets::mesh::{FoliageVertex, Lod, Submesh};
 
-use super::{Clumps, FoliageError, FoliageSettings, Stance, pieces, smoothstep};
+use super::{Clumps, FoliageError, FoliageSettings, Stance, pieces};
 use crate::mesh::ImportedMesh;
 
 /// How far the wood's simplifier may stray at any level, as a share of the mesh's extent: 5 cm on
@@ -244,14 +245,17 @@ fn coarse_cards(
 fn proxy(mesh: &mut ImportedMesh, clumps: &Clumps, positions: &[Vec3], material: u32, stance: Stance) {
     let (sphere, triangles) = geodesic();
     let count = clumps.clumps.len();
-    // Per clump: its vertices' sum, squared offsets' sum (after the center is known), count and first.
+    // Per clump: its vertices' sum, squared offsets' sum (after the center is known), count and first; and
+    // its top, which a hanging clump's hull hangs from.
     let mut sums = vec![(Vec3::ZERO, 0.0f32, usize::MAX); count];
+    let mut tops = vec![f32::NEG_INFINITY; count];
     for (index, &clump) in clumps.of_vertex.iter().enumerate() {
         if clump != usize::MAX {
             let sum = &mut sums[clump];
             sum.0 += positions[index];
             sum.1 += 1.0;
             sum.2 = sum.2.min(index);
+            tops[clump] = tops[clump].max(positions[index].y);
         }
     }
     let centers: Vec<Vec3> = sums.iter().map(|&(sum, n, _)| sum / n.max(1.0)).collect();
@@ -283,14 +287,8 @@ fn proxy(mesh: &mut ImportedMesh, clumps: &Clumps, positions: &[Vec3], material:
             vertex.outline_normal = normal.to_array();
             mesh.vertices.push(vertex);
             mesh.authored_outline.push(false);
-            let height = stance.height(p);
-            mesh.foliage.push(FoliageVertex {
-                sway: height * height,
-                bend: stance.out(p) * smoothstep(height / super::BEND_RISE),
-                flutter: 0.0,
-                phase,
-                gradient: 1.0,
-            });
+            let (sway, bend) = stance.wind(p, Some(tops[clump]));
+            mesh.foliage.push(FoliageVertex { sway, bend, flutter: 0.0, phase, gradient: 1.0 });
         }
         mesh.indices.extend(triangles.iter().flatten().map(|&index| base + index));
     }

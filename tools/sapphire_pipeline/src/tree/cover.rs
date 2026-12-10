@@ -274,7 +274,10 @@ fn colours<'a>(colours: impl IntoIterator<Item = (&'a str, &'a String)>) -> Resu
     Ok(())
 }
 
-fn wind(what: &str, TreeWind { sway, bend, flutter, flutter_frequency }: TreeWind) -> Result<(), String> {
+fn wind(
+    what: &str,
+    TreeWind { sway, bend, flutter, flutter_frequency, hang: _ }: TreeWind,
+) -> Result<(), String> {
     within(&format!("{what}.sway"), sway, 0.0, 1.0)?;
     within(&format!("{what}.bend"), bend, 0.0, 1.0)?;
     within(&format!("{what}.flutter"), flutter, 0.0, 1.0)?;

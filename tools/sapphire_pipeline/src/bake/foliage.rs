@@ -59,6 +59,31 @@
 //! into its wood would tear there: model cards as pieces of their own, hanging off the wood, as
 //! card kits and the samples do. Objects are modeled with their origin at the root, as trees and
 //! grass are: the shader sways them about it.
+//!
+//! # Hanging cards
+//!
+//! The table's sway and bend are a cantilever's, so a card hanging from its twig (a willow's strand) would
+//! move least at its tip and never swing. A mesh whose settings say its cards hang ([`FoliageSettings::hang`],
+//! M6 G10) weighs them by their depth below where they hang, each card from its own top
+//! ([`HangFrom::Cards`]) or all from the mesh's ([`HangFrom::Top`], a vine):
+//!
+//! - **sway:** the crown's where it hangs (the table's at the point straight above at the hang height), so
+//!   the whole card rides the crown's sway;
+//! - **bend:** the crown's where it hangs times `1 − share`, plus `share` times its depth over the mesh's
+//!   longest drop: 0 more at the top, the whole share at the deepest tip. The shader's branch bend is a swing
+//!   about zero, so the card swings as a pendulum about its top, over the crown's own sway;
+//! - every other vertex (the wood, a card of another slot) takes the table's bend times `1 − share`, so the
+//!   card's top stays on its twig. The species raises its material's bend response by `1 / (1 − share)`,
+//!   which keeps the crown's swing in metres as it was.
+//!
+//! Flutter, phase and gradient are the table's. The canopy proxy (G3) hangs each clump's hull from its
+//! clump's top alike, so the shadows swing with the cards; the impostor (W16) holds still, as every tree's
+//! does. Nothing in the shader changes: the weights are data. Its droop (what moves sideways drops) still
+//! takes height over the root, `min(s² / (2·max(h, 0.1)), s)` for a sideways move `s` at height `h`, and a
+//! vine's vertices hang below theirs (h = 0), so they drop `min(5·s², s)`: at unit strength the long vine's
+//! foot (2.4 m) swings about 0.18 m and drops 0.16 m, where a pendulum of its length would drop 0.007 m (about
+//! 24 times less), and past a 0.2 m swing (gusts, storms) it drops as far as it swings. Droop by depth below
+//! the hang point needs the vertex stage to know the hang height: G11's, a follow-up.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::f32::consts::TAU;
@@ -137,6 +162,34 @@ pub struct FoliageSettings {
     /// [`NormalTransfer::Clumps`] or [`NormalTransfer::Hull`]. Written only when set.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub proxy: bool,
+    /// Whether the slots' cards hang (M6 G10): a willow's strands, a vine. A hanging card swings about where it
+    /// hangs, its bend growing with its depth below it (see the [module docs](self#hanging-cards)). None (the
+    /// default): every card stands, as the table says. Written only when set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hang: Option<Hang>,
+}
+
+/// How a mesh's cards hang ([`FoliageSettings::hang`], M6 G10).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Hang {
+    /// The share of the bend weight the depth below the hang point takes, in (0, 1]: the deepest hanging
+    /// vertex's bend is the crown's at its hang point times `1 − share`, plus `share`. Every other vertex's
+    /// bend is the table's times `1 − share`, so a material raising its bend response by `1 / (1 − share)`
+    /// keeps its crown's swing in metres. 1 for a mesh that is all hanging (a vine, which the crown's bend
+    /// doesn't move).
+    pub share: f32,
+    pub from: HangFrom,
+}
+
+/// Where a hanging card hangs from ([`Hang::from`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HangFrom {
+    /// Each card (a piece of the slots, welded by position) from its own top: a willow's strands, each
+    /// hanging from its twig.
+    Cards,
+    /// Every card from the mesh's top: a vine, placed where it hangs from.
+    Top,
 }
 
 /// One level the foliage bake builds ([`FoliageSettings::levels`]).
@@ -164,13 +217,14 @@ struct FoliageFields {
     canopy_from: f32,
     levels: Vec<FoliageLevel>,
     proxy: bool,
+    hang: Option<Hang>,
 }
 
 impl Default for FoliageFields {
     fn default() -> Self {
-        let FoliageSettings { normals, slots, blend, canopy_from, levels, proxy } =
+        let FoliageSettings { normals, slots, blend, canopy_from, levels, proxy, hang } =
             FoliageSettings::default();
-        Self { normals, slots, blend, canopy_from, levels, proxy }
+        Self { normals, slots, blend, canopy_from, levels, proxy, hang }
     }
 }
 
@@ -178,8 +232,8 @@ impl TryFrom<FoliageFields> for FoliageSettings {
     type Error = &'static str;
 
     fn try_from(fields: FoliageFields) -> Result<Self, Self::Error> {
-        let FoliageFields { normals, slots, blend, canopy_from, levels, proxy } = fields;
-        let settings = Self { normals, slots, blend, canopy_from, levels, proxy };
+        let FoliageFields { normals, slots, blend, canopy_from, levels, proxy, hang } = fields;
+        let settings = Self { normals, slots, blend, canopy_from, levels, proxy, hang };
         settings.validate().map(|()| settings)
     }
 }
@@ -193,6 +247,7 @@ impl Default for FoliageSettings {
             canopy_from: 0.0,
             levels: Vec::new(),
             proxy: false,
+            hang: None,
         }
     }
 }
@@ -200,8 +255,17 @@ impl Default for FoliageSettings {
 impl FoliageSettings {
     /// Checks the blend and `canopy_from` are in 0..=1, clump counts in 1..=[`MAX_CLUMPS`], the
     /// levels as [`FoliageLevel`] says, at most [`MAX_LEVELS`], their card shares falling and their
-    /// wood shares never rising, and a proxy only over clumps.
+    /// wood shares never rising, a proxy only over clumps, and a hang's share in (0, 1], never with
+    /// grass's normals ([`NormalTransfer::Up`], whose bend is the height and has no share to give).
     pub fn validate(&self) -> Result<(), &'static str> {
+        if let Some(hang) = self.hang
+            && !(hang.share > 0.0 && hang.share <= 1.0)
+        {
+            return Err("foliage hang's share must be within (0, 1]");
+        }
+        if self.hang.is_some() && self.normals == NormalTransfer::Up {
+            return Err("foliage hang needs a crown's normals, not Up: grass's bend is its height");
+        }
         if !(0.0..=1.0).contains(&self.blend) {
             return Err("foliage blend must be within 0..=1");
         }
@@ -308,18 +372,27 @@ pub fn bake(
     let phases = phases(mesh, &transferred, &volume, &welded);
     let up = settings.normals == NormalTransfer::Up;
     let reach = mesh.vertices.iter().map(|v| horizontal(Vec3::from(v.position)).length()).fold(0.0, f32::max);
-    let stance = Stance { all, reach };
+    let (tops, hanging) = match settings.hang {
+        Some(hang) => {
+            let (tops, longest) = hang_tops(mesh, &transferred, hang.from, &welded);
+            (tops, Some(Hanging { share: hang.share, longest }))
+        }
+        None => (Vec::new(), None),
+    };
+    let stance = Stance { all, reach, hanging };
     mesh.foliage = mesh
         .vertices
         .iter()
         .zip(&transferred)
         .zip(phases)
-        .map(|((vertex, &leaf), phase)| {
+        .enumerate()
+        .map(|(index, ((vertex, &leaf), phase))| {
             let p = Vec3::from(vertex.position);
-            let (height, out) = (stance.height(p), stance.out(p));
+            let height = stance.height(p);
+            let (sway, bend) = stance.wind(p, tops.get(index).copied().flatten());
             FoliageVertex {
-                sway: height * height,
-                bend: if up { height } else { out * smoothstep(height / BEND_RISE) },
+                sway,
+                bend: if up { height } else { bend },
                 flutter: match (leaf, up) {
                     (false, _) => 0.0,
                     (true, false) => 1.0,
@@ -341,14 +414,42 @@ pub fn bake(
 }
 
 /// Where a point stands in a mesh, for its trunk sway and branch bend: its height over the mesh's
-/// extent `all`, and its distance from the vertical axis over the farthest vertex's, `reach`.
+/// extent `all`, its distance from the vertical axis over the farthest vertex's, `reach`, and how the
+/// mesh's cards hang, if they do.
 #[derive(Clone, Copy, Debug)]
 struct Stance {
     all: Extent,
     reach: f32,
+    hanging: Option<Hanging>,
+}
+
+/// A hanging mesh's [`Hang::share`], and its longest hanging drop in metres, which takes the whole share.
+#[derive(Clone, Copy, Debug)]
+struct Hanging {
+    share: f32,
+    longest: f32,
 }
 
 impl Stance {
+    /// The sway and bend weights of a vertex at `p` (see the [module docs](self)), hanging from height `top`
+    /// if it hangs: a hanging vertex takes the crown's sway and bend where it hangs, straight above it, and
+    /// its bend grows with its depth below that point, as a pendulum's swing does.
+    fn wind(&self, p: Vec3, top: Option<f32>) -> (f32, f32) {
+        let standing = |p: Vec3| {
+            let height = self.height(p);
+            (height * height, self.out(p) * smoothstep(height / BEND_RISE))
+        };
+        let Some(hanging) = self.hanging else { return standing(p) };
+        let crown = 1.0 - hanging.share;
+        let Some(top) = top else {
+            let (sway, bend) = standing(p);
+            return (sway, bend * crown);
+        };
+        let (sway, bend) = standing(Vec3::new(p.x, top, p.z));
+        let depth = ((top - p.y) / hanging.longest.max(f32::EPSILON)).clamp(0.0, 1.0);
+        (sway, bend * crown + hanging.share * depth)
+    }
+
     /// Its height as a share of the mesh's, 0 at the root and 1 at the top.
     fn height(&self, p: Vec3) -> f32 {
         ((p.y - self.all.min.y) / self.all.size().y.max(f32::EPSILON)).clamp(0.0, 1.0)
@@ -358,6 +459,36 @@ impl Stance {
     fn out(&self, p: Vec3) -> f32 {
         (horizontal(p).length() / self.reach.max(f32::EPSILON)).clamp(0.0, 1.0)
     }
+}
+
+/// Where each vertex hangs from (`None` for one that stands: not of the slots), as `from` says, and the
+/// longest drop of any below its hang point.
+fn hang_tops(
+    mesh: &ImportedMesh,
+    transferred: &[bool],
+    from: HangFrom,
+    welded: &(Vec<usize>, usize),
+) -> (Vec<Option<f32>>, f32) {
+    let y = |index: usize| mesh.vertices[index].position[1];
+    let tops: Vec<Option<f32>> = match from {
+        HangFrom::Top => {
+            let top = mesh.vertices.iter().map(|v| v.position[1]).fold(f32::NEG_INFINITY, f32::max);
+            transferred.iter().map(|&leaf| leaf.then_some(top)).collect()
+        }
+        HangFrom::Cards => {
+            let (piece_of_vertex, pieces) = pieces(mesh, transferred, welded);
+            let mut piece_tops = vec![f32::NEG_INFINITY; pieces];
+            for (index, &piece) in piece_of_vertex.iter().enumerate() {
+                if piece != usize::MAX {
+                    piece_tops[piece] = piece_tops[piece].max(y(index));
+                }
+            }
+            piece_of_vertex.iter().map(|&piece| (piece != usize::MAX).then(|| piece_tops[piece])).collect()
+        }
+    };
+    let longest =
+        tops.iter().enumerate().filter_map(|(index, top)| top.map(|top| top - y(index))).fold(0.0, f32::max);
+    (tops, longest)
 }
 
 /// `3x² − 2x³` of `x` held to 0..=1.
@@ -1321,6 +1452,11 @@ mod tests {
             FoliageFields { normals: NormalTransfer::Clumps { count: 99 }, ..FoliageFields::default() };
         assert!(FoliageSettings::try_from(many).is_err());
         assert!(FoliageSettings::default().validate().is_ok());
+        // Hanging grass would take its sway at the top but its bend by its height: refused.
+        let hang = Some(Hang { share: 0.5, from: HangFrom::Cards });
+        let grass = FoliageSettings { hang, normals: NormalTransfer::Up, ..FoliageSettings::default() };
+        assert!(grass.validate().unwrap_err().contains("not Up"));
+        assert!(FoliageSettings { hang, ..FoliageSettings::default() }.validate().is_ok());
     }
 
     #[test]

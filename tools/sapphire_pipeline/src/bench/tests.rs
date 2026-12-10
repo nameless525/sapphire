@@ -85,7 +85,7 @@ fn the_ci_preset_generates_the_same_bytes_on_every_machine() {
         ("trees/blossom", "d65b8869cc00fde54971dc3a509c702dcc0de88c5055731d8328e6ada648ff8e"),
         ("trees/broadleaf", "8a6794e7cd7c506da63f948a21079db30a42dbfcef698485ebb43bf3557843d9"),
         ("trees/conifer", "9cbe1596b8fc3bba58ce4b2765d2e2fb25010dd79a1898eaf88807eabf67e88a"),
-        ("trees/willow", "a6f008acc792cbd6009b9b04b4012f1b0e907e03e0a26a31061089d6bd3f124d"),
+        ("trees/willow", "8ce0f24f71af421124bb67631e8c328b5119cd2b89d2fd8d9ae38803392be2cf"),
     ];
     let dir = TempDir::new("bench_pinned");
     generate(&bench_dir(), Preset::Ci, Cook::Desktop, dir.path()).unwrap();

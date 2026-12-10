@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use glam::Vec3;
 use sapphire_assets::mesh::{Lod, Mesh, PositionFormat, Submesh, Vertex};
 
-use super::super::{FoliageError, FoliageLevel, FoliageSettings, NormalTransfer, bake};
+use super::super::{FoliageError, FoliageLevel, FoliageSettings, Hang, HangFrom, NormalTransfer, bake};
 use super::{MAX_CARD_SHARE, PROXY_FILL, geodesic};
 use crate::bake::DEFAULT_WELD_TOLERANCE;
 use crate::cook::Cook;
@@ -279,4 +279,103 @@ fn levels_refuse_cards_too_large_to_thin() {
     }
     let proxy_alone = FoliageSettings { levels: Vec::new(), ..settings() };
     bake(&mut blobs(), &proxy_alone, DEFAULT_WELD_TOLERANCE).expect("a proxy needs no thinning");
+}
+
+/// A willow's: two clumps of 8 strands each, a strand a two-sided card 0.2 m wide hanging 1 or 1.5 m from its
+/// twig's tip on a ring round each crown 4.5 m up.
+fn willow() -> ImportedMesh {
+    tree_with(|mesh| {
+        for clump in [-1.5f32, 1.5] {
+            for index in 0..8 {
+                let a = index as f32 * 0.785 + clump;
+                let out = Vec3::new(a.cos(), 0.0, a.sin());
+                let top = Vec3::new(clump, 4.5 + (index % 3) as f32 * 0.2, 0.0) + out * 0.8;
+                let down = Vec3::Y * (1.0 + (index % 2) as f32 * 0.5);
+                let across = Vec3::Y.cross(out) * 0.1;
+                let first = mesh.vertices.len() as u32;
+                for corner in [top - across, top - across - down, top + across - down, top + across] {
+                    mesh.vertices.push(Vertex {
+                        position: corner.to_array(),
+                        normal: out.to_array(),
+                        outline_normal: out.to_array(),
+                        ..Vertex::default()
+                    });
+                }
+                mesh.indices.extend([0, 1, 2, 0, 2, 3, 0, 2, 1, 0, 3, 2].map(|i| first + i));
+            }
+        }
+    })
+}
+
+/// M6 G10: a hanging strand rides its crown's sway where it hangs and swings below it, its bend growing with
+/// its depth, from the crown's (times `1 − share`) at its top to `share` more at the longest strand's tip; the
+/// wood keeps the table's weights times `1 − share`, so a strand's top stays on its twig; and the proxy hangs
+/// from its clump's top as the strands do, so the shadows swing with them.
+#[test]
+fn hanging_strands_swing_from_their_tops_and_their_proxy_with_them() {
+    let standing = {
+        let mut mesh = willow();
+        bake(&mut mesh, &settings(), DEFAULT_WELD_TOLERANCE).expect("bakes");
+        mesh
+    };
+    let share = 0.6;
+    let hanging = FoliageSettings { hang: Some(Hang { share, from: HangFrom::Cards }), ..settings() };
+    let mut mesh = willow();
+    bake(&mut mesh, &hanging, DEFAULT_WELD_TOLERANCE).expect("bakes");
+    let lod0 = mesh.lods[0].vertex_count as usize;
+    let strands = 16 * 4;
+    let close = |a: f32, b: f32| (a - b).abs() < 1e-5;
+    for card in 0..16 {
+        let [top_left, bottom_left, bottom_right, top_right] =
+            std::array::from_fn(|k| (mesh.foliage[4 * card + k], standing.foliage[4 * card + k]));
+        for (hung, stood) in [top_left, top_right] {
+            let top = close(hung.sway, stood.sway) && close(hung.bend, stood.bend * (1.0 - share));
+            assert!(top, "card {card}'s top: {hung:?} against {stood:?}");
+        }
+        let length = mesh.vertices[4 * card].position[1] - mesh.vertices[4 * card + 1].position[1];
+        for ((hung, _), (top, _)) in [(bottom_left, top_left), (bottom_right, top_right)] {
+            assert!(close(hung.sway, top.sway), "card {card} rides its top's sway");
+            assert!(close(hung.bend - top.bend, share * length / 1.5), "card {card} swings by its depth");
+        }
+        // Flutter, phase and gradient are the table's.
+        for k in 0..4 {
+            let (hung, stood) = (mesh.foliage[4 * card + k], standing.foliage[4 * card + k]);
+            assert_eq!(
+                (hung.flutter, hung.phase, hung.gradient),
+                (stood.flutter, stood.phase, stood.gradient)
+            );
+        }
+    }
+    for (hung, stood) in mesh.foliage[strands..lod0].iter().zip(&standing.foliage[strands..lod0]) {
+        assert!(close(hung.sway, stood.sway) && close(hung.bend, stood.bend * (1.0 - share)), "the wood");
+    }
+    // The proxy: each clump's hull rides one sway, and its bend grows with depth below the clump's top as the
+    // strands' does, within the strands' bends (the hull reaches past the strands, so its foot swings as their
+    // deepest do).
+    let (least, most) = mesh.foliage[..strands]
+        .iter()
+        .fold((f32::INFINITY, f32::NEG_INFINITY), |(least, most), v| (least.min(v.bend), most.max(v.bend)));
+    let proxy = mesh.proxy.expect("a proxy");
+    let hull: Vec<usize> = triangles(&mesh, &proxy).iter().flatten().map(|&i| i as usize).collect();
+    let position = |index: usize| Vec3::from(mesh.vertices[index].position);
+    for clump in [-1.5f32, 1.5] {
+        let mine: Vec<usize> =
+            hull.iter().copied().filter(|&i| position(i).x.signum() == clump.signum()).collect();
+        let sway = mesh.foliage[mine[0]].sway;
+        assert!(mine.iter().all(|&i| close(mesh.foliage[i].sway, sway)), "one sway a clump");
+        let by_height = |a: &usize, b: &usize| position(*a).y.total_cmp(&position(*b).y);
+        let lowest = mine.iter().copied().min_by(by_height).unwrap();
+        let highest = mine.iter().copied().max_by(by_height).unwrap();
+        assert!(
+            mesh.foliage[lowest].bend > mesh.foliage[highest].bend + 0.2,
+            "the hull swings below its top"
+        );
+        for &i in &mine {
+            let bend = mesh.foliage[i].bend;
+            assert!(
+                least - 1e-3 <= bend && bend <= most + 1e-3,
+                "proxy vertex {i} bends {bend}, past the strands'"
+            );
+        }
+    }
 }

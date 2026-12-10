@@ -1,6 +1,7 @@
 // A willow (M6 G6a): branches arching up and out into a dome, and from every twig strands of narrow
 // leaves hanging straight down, the canopy a curtain. Fresh yellow-green, its strands' tops in the shade.
-// The strands sway with the leaves' flutter until G10's hanging weights.
+// The strands hang (M6 G10): each swings from its twig as a pendulum, its tip `hang` metres beyond the crown's
+// bend at unit strength.
 //
 // Heights in metres; the crown and the growth in fractions of the height and in growth steps
 // (`sapphire_pipeline::tree`). A strand's card is its length.
@@ -31,7 +32,7 @@
             inner: "#7a90a0",
             translucency: "#e0f090",
         ),
-        wind: (sway: 0.1, bend: 0.18, flutter: 0.06, flutter_frequency: 1.6),
+        wind: (sway: 0.1, bend: 0.18, flutter: 0.06, flutter_frequency: 1.6, hang: 0.3),
         ages: [
             (name: "young", height: 4.0, points: 240, card: 1.4, clumps: 6),
             (name: "mature", height: 7.5, points: 650, card: 2.4, clumps: 12),

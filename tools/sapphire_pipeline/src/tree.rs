@@ -52,7 +52,7 @@ use sapphire_reflect::Versioned;
 use sapphire_serialize::DocumentError;
 use serde::{Deserialize, Serialize};
 
-use crate::bake::foliage::{FoliageLevel, FoliageSettings, MAX_CLUMPS, NormalTransfer};
+use crate::bake::foliage::{FoliageLevel, FoliageSettings, Hang, HangFrom, MAX_CLUMPS, NormalTransfer};
 use crate::color::srgb_to_linear;
 
 /// A species spec's file name ends with this.
@@ -202,6 +202,25 @@ pub struct TreeWind {
     pub bend: f32,
     pub flutter: f32,
     pub flutter_frequency: f32,
+    /// How far, in metres at unit strength, the deepest hanging card's tip swings beyond its crown's bend (M6
+    /// G10): a willow's strands, swinging from their twigs as pendulums. Only hanging leaves (the `Strand`
+    /// brush, a vine) have it; 0, the default, hangs nothing. The material's bend response is `bend + hang`,
+    /// and the foliage bake gives the hanging cards `hang`'s share of it ([`Hang::share`]), so the crown
+    /// still bends `bend`.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub hang: f32,
+}
+
+fn is_zero(value: &f32) -> bool {
+    *value == 0.0
+}
+
+impl TreeWind {
+    /// The foliage bake's hang for cards hanging `from` (M6 G10): `hang`'s share of the bend response, or none
+    /// if nothing hangs.
+    pub fn hanging(self, from: HangFrom) -> Option<Hang> {
+        (self.hang > 0.0).then(|| Hang { share: self.hang / (self.bend + self.hang), from })
+    }
 }
 
 /// One age of a species.
@@ -299,11 +318,15 @@ impl TreeSpecies {
         ] {
             color(text).ok_or_else(|| format!("{what} is {text:?}, not \"#rrggbb\""))?;
         }
-        let TreeWind { sway, bend, flutter, flutter_frequency } = self.wind;
+        let TreeWind { sway, bend, flutter, flutter_frequency, hang } = self.wind;
         within("wind.sway", sway, 0.0, 1.0)?;
         within("wind.bend", bend, 0.0, 1.0)?;
         within("wind.flutter", flutter, 0.0, 1.0)?;
         within("wind.flutter_frequency", flutter_frequency, 0.0, 10.0)?;
+        within("wind.hang", hang, 0.0, 1.0)?;
+        if hang > 0.0 && self.leaves.brush != Brush::Strand {
+            return Err("wind.hang is for hanging leaves: brush Strand".to_owned());
+        }
         if !(1..=MAX_AGES).contains(&self.ages.len()) {
             return Err(format!("{} ages: 1 to {MAX_AGES}", self.ages.len()));
         }
@@ -326,7 +349,8 @@ impl TreeSpecies {
     }
 
     /// The foliage bake an age's model's sidecar asks for: its leaves' normals from its clumps, the
-    /// levels of [`TREE_LEVELS`] and a canopy proxy over the clumps (M6 G3).
+    /// levels of [`TREE_LEVELS`] and a canopy proxy over the clumps (M6 G3), and strands hanging each from
+    /// its twig if the wind has a `hang` (M6 G10).
     pub fn foliage(&self, age: usize) -> FoliageSettings {
         FoliageSettings {
             normals: NormalTransfer::Clumps { count: self.ages[age].clumps },
@@ -335,6 +359,7 @@ impl TreeSpecies {
             canopy_from: 0.0,
             levels: TREE_LEVELS.to_vec(),
             proxy: true,
+            hang: self.wind.hanging(HangFrom::Cards),
         }
     }
 
@@ -353,8 +378,9 @@ impl TreeSpecies {
 }
 
 impl From<TreeWind> for Wind {
-    fn from(TreeWind { sway, bend, flutter, flutter_frequency }: TreeWind) -> Self {
-        Self { sway, bend, flutter, flutter_frequency }
+    /// The bend response holds the hanging cards' swing too ([`TreeWind::hang`]).
+    fn from(TreeWind { sway, bend, flutter, flutter_frequency, hang }: TreeWind) -> Self {
+        Self { sway, bend: bend + hang, flutter, flutter_frequency }
     }
 }
 

@@ -1120,6 +1120,8 @@ fn parse(args: impl IntoIterator<Item = String>) -> anyhow::Result<Command> {
                 canopy_from: options.value("--canopy-from")?.unwrap_or(defaults.canopy_from),
                 levels,
                 proxy: options.flag("--proxy"),
+                // A sidecar's hang (M6 G10) stays as it is: the command sets none.
+                hang: None,
             };
             let [source] = options.positional()?;
             Command::SetFoliage { source: source.into(), foliage }

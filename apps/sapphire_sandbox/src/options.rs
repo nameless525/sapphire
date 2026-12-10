@@ -15,8 +15,9 @@ use sapphire_render::{
     CullingMode, CullingThresholds, DebugView, DrawRuns, EffectScale, FAR_PROXY_LINE, FieldSettings,
     FoliageSettings, HalfPrecision, HullShadow, IceSurfaceSettings, InsetSettings, LevelSettings, LevelsMode,
     LightLatch, LightPath, LocalAir, MIN_RENDER_SCALE, MainDepth, MaterialDrive, MaterialRead, Msaa,
-    PostVariants, PrecipitationKinds, PrecipitationSettings, RainSurfaceSettings, RenderSettings,
-    ResolveOutputs, ShadowSettings, Supersample, TemporalUpscaler, Upscaler, Weather, Wind,
+    OceanSettings, PostVariants, PrecipitationKinds, PrecipitationSettings, RainSurfaceSettings,
+    RenderSettings, ResolveOutputs, ShadowSettings, Supersample, TemporalUpscaler, Upscaler, WaterSettings,
+    Weather, Wind,
 };
 use sapphire_ui::Insets;
 use sapphire_world::ambience::AmbienceArm;
@@ -756,6 +757,10 @@ pub(crate) struct Options {
     /// `--ocean grid|plane|off` (a development build's): how zones' seas draw (M6 H1b), `None` as they ship (the
     /// grid); `Some(None)` draws none. The grid's timed probe's arms.
     pub ocean: Option<Option<SeaDraw>>,
+    /// `--shore-waves on|off` (a development build's): whether the sea draws its coast's shore waves and swash
+    /// (M6 H2, `OceanSettings::shore`), `None` as the tier says (on, on every tier); off, it draws as open water to
+    /// its shore, as before H2. The shore waves' timed probe's arms.
+    pub shore_waves: Option<bool>,
     /// `--stream`: how the town's zone streams.
     pub stream: StreamChoice,
     /// `--fog off`: no fog (M1 W3): time of day's fog left out of every frame, and no fog cards
@@ -1613,6 +1618,13 @@ impl Options {
                 ice: tier.ice_surfaces.ice && !self.ice_off,
                 ..tier.ice_surfaces
             },
+            water: WaterSettings {
+                ocean: OceanSettings {
+                    shore: self.shore_waves.unwrap_or(tier.water.ocean.shore),
+                    ..tier.water.ocean
+                },
+                ..tier.water
+            },
             shadows: tier.shadows.map(|shadows| ShadowSettings {
                 others: if self.own_shadows_only { 0 } else { shadows.others },
                 received_maps: self.received_maps.unwrap_or(shadows.received_maps),
@@ -2440,6 +2452,14 @@ impl Options {
                         "plane" => Some(SeaDraw::Plane),
                         "off" => None,
                         other => return Err(format!("--ocean expects grid, plane or off, got {other:?}")),
+                    });
+                }
+                #[cfg(feature = "dev")]
+                "--shore-waves" => {
+                    options.shore_waves = Some(match value("--shore-waves")?.as_str() {
+                        "on" => true,
+                        "off" => false,
+                        other => return Err(format!("--shore-waves expects on or off, got {other:?}")),
                     });
                 }
                 "--stream" => options.stream = StreamChoice::parse(&value("--stream")?)?,
@@ -5146,6 +5166,13 @@ mod tests {
             assert_eq!(parse(&["--ocean", "off"]).unwrap().0.ocean, Some(None));
             assert_eq!(Options::default().ocean, None);
             assert!(parse(&["--ocean", "lake"]).is_err());
+            // The shore waves' probe arms (M6 H2), on the tier's sea.
+            let shore =
+                |args: &[&str]| parse(args).unwrap().0.render_settings_quietly(RenderSettings::default());
+            assert!(!shore(&["--shore-waves", "off"]).water.ocean.shore);
+            assert!(shore(&["--shore-waves", "on"]).water.ocean.shore && shore(&[]).water.ocean.shore);
+            assert_eq!(Options::default().shore_waves, None);
+            assert!(parse(&["--shore-waves", "big"]).is_err());
         }
         // The sea's share (M6 H1a): by name or number, from 0 to 1; the weather's without one.
         assert_eq!(parse(&["--sea", "calm"]).unwrap().0.sea, Some(0.0));

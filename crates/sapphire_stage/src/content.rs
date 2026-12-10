@@ -169,9 +169,12 @@ use crate::texture_levels::{
 use crate::vfx::LoadedAtlas;
 use crate::water::TwinBody;
 use sapphire_loc::StringTable;
+use sapphire_look::water::ShoreMap;
 use sapphire_world::field::FieldCellStats;
 use sapphire_world::streaming::{StreamSettings, Streamer};
-use sapphire_zone::water::{ArchivedWaterShape, WaterShape, WaterSurface as ZoneWaterSurface};
+use sapphire_zone::water::{
+    ArchivedWaterKind, ArchivedWaterShape, WaterShape, WaterSurface as ZoneWaterSurface,
+};
 use sapphire_zone::{ArchivedZone, ArchivedZonePresentation, Foliage, WaterMesh, Zone};
 
 use crate::zone_field::ZoneField;
@@ -309,6 +312,9 @@ pub(crate) struct Held<T> {
     pub(crate) object: T,
 }
 
+/// Which version of a sea's coast the renderer took (M6 H2): its slot and generation, as the coast is held.
+type CoastVersion = (AssetSlot, u32);
+
 /// A mesh on the renderer, with its bounds.
 #[derive(Clone, Copy)]
 struct GpuMesh {
@@ -394,8 +400,12 @@ struct GpuAssets {
     stale_water: Vec<WaterHandle>,
     /// The zone on stage's sea and how it draws (M6 H1b), which [`Self::follow_sea`] puts on the renderer.
     zone_sea: Option<(ZoneSea, SeaDraw)>,
-    /// The sea on the renderer, and its handle unless its upload failed.
-    sea: Option<(ZoneSea, SeaDraw, Option<WaterHandle>)>,
+    /// The sea on the renderer, with which version of its coast it took (M6 H2: its slot and generation, none
+    /// without one, so a hot reload's new coast uploads it again), and its handle unless its upload failed.
+    sea: Option<(ZoneSea, SeaDraw, Option<CoastVersion>, Option<WaterHandle>)>,
+    /// Each sea's coast uploaded (its `.swater`, M6 H2), by ID: its info texture, which the sea's grid draws and
+    /// the twin reads.
+    coasts: HashMap<AssetId, Held<Arc<ShoreMap>>>,
     /// Meshes and materials of assets unloaded, for the next [`Self::free_stale`].
     stale_meshes: Vec<MeshHandle>,
     stale_materials: Vec<MaterialHandle>,
@@ -454,6 +464,7 @@ impl GpuAssets {
             stale_water: Vec::new(),
             zone_sea: None,
             sea: None,
+            coasts: HashMap::new(),
             stale_meshes: Vec::new(),
             stale_materials: Vec::new(),
             give_back: GiveBack::Idle,
@@ -536,6 +547,7 @@ impl GpuAssets {
             }
             kept
         });
+        self.coasts.retain(|&id, _| resident(id));
     }
 
     /// Frees what's been let go of, on the renderer it's held on.
@@ -564,18 +576,25 @@ impl GpuAssets {
     }
 
     /// Puts the zone on stage's sea on the renderer, or takes the last one off, and gives it its look (M6 H1b): its
-    /// material once that's uploaded, its probe and its margin. A sea whose upload fails is logged once and draws
-    /// nothing.
+    /// material once that's uploaded, its probe and its margin; again with its coast's info texture once that's in,
+    /// and once more with each new version of it (M6 H2, a hot reload). A sea whose upload fails is logged once and
+    /// draws nothing.
     fn follow_sea(&mut self, renderer: &mut Renderer) {
-        let held = self.sea.as_ref().map(|&(sea, draw, _)| (sea, draw));
-        if held != self.zone_sea {
-            if let Some((_, _, Some(handle))) = self.sea.take() {
+        let held = self.sea.as_ref().map(|&(sea, draw, coast, _)| (sea, draw, coast));
+        let coast_of = |sea: &ZoneSea| sea.coast.and_then(|id| self.coasts.get(&id));
+        let version = |coast: &Held<Arc<ShoreMap>>| (coast.slot, coast.generation);
+        let wanted = self.zone_sea.map(|(sea, draw)| (sea, draw, coast_of(&sea).map(version)));
+        if held != wanted {
+            if let Some((_, _, _, Some(handle))) = self.sea.take() {
                 renderer.free_water(handle);
             }
             self.sea = self.zone_sea.map(|(sea, draw)| {
                 let look = self.sea_look(&sea);
+                let coast = coast_of(&sea);
                 let uploaded = match draw {
-                    SeaDraw::Grid => renderer.upload_sea(sea.height, look),
+                    SeaDraw::Grid => {
+                        renderer.upload_sea(sea.height, coast.map(|held| coast_info(&held.object)), look)
+                    }
                     SeaDraw::Plane => {
                         let (vertices, indices) = sea_plane(sea.height);
                         renderer.upload_water(plane_surface(sea.height, &vertices, &indices), look)
@@ -586,10 +605,10 @@ impl GpuAssets {
                         |error| tracing::error!(target: LOG_TARGET, %error, "the zone's sea can't be drawn"),
                     )
                     .ok();
-                (sea, draw, handle)
+                (sea, draw, coast.map(version), handle)
             });
         }
-        if let Some((sea, _, Some(handle))) = &self.sea {
+        if let Some((sea, _, _, Some(handle))) = &self.sea {
             renderer.set_water_look(*handle, self.sea_look(sea));
         }
     }
@@ -876,6 +895,26 @@ impl GpuAssets {
             renderer.set_probe_grid(Some(grid))?;
             self.probe_grid = Some((id, Held { slot, generation, object: grid.key_hours().collect() }));
         } else if let Some(mesh) = upload.get::<WaterMesh>() {
+            if mesh.kind == ArchivedWaterKind::Ocean {
+                // A sea's coast (M6 H2): its info texture, held for `follow_sea` and the twin. A new version (hot
+                // reload) replaces the old.
+                if self.coasts.get(&id).is_some_and(|held| held.slot == slot && held.generation >= generation)
+                {
+                    return Ok(());
+                }
+                let info = &mesh.info;
+                let map = ShoreMap::new(
+                    info.origin.each_ref().map(|value| value.to_native()),
+                    info.texel.to_native(),
+                    (info.width.to_native(), info.height.to_native()),
+                    info.texels.to_vec(),
+                );
+                if let Some(map) = map {
+                    self.coasts.insert(id, Held { slot, generation, object: Arc::new(map) });
+                    self.water_changed = true;
+                }
+                return Ok(());
+            }
             // A body's drawn surface (M6 W3b), its look given by `follow_water_looks`. A new version (hot reload)
             // replaces the old.
             if self.water.get(&id).is_some_and(|held| held.slot == slot && held.generation >= generation) {
@@ -1079,6 +1118,10 @@ impl GpuAssets {
             && let Some(held) = self.water.remove(&id)
         {
             self.stale_water.push(held.object);
+        }
+        if self.coasts.get(&id).is_some_and(|held| held.slot == slot) {
+            self.coasts.remove(&id);
+            self.water_changed = true;
         }
     }
 }
@@ -1670,7 +1713,7 @@ impl Content {
     /// The zone on stage's water bodies as the wave twin reads them (M6 H1a): each one's shape from the zone's own
     /// volumes, W2's, and its material's storm waves, from the block the renderer uploads (`WaterParams::waves`);
     /// flat for a body whose material names none, isn't a water material or isn't loaded (`--water off` loads
-    /// none), as the renderer then draws it.
+    /// none), as the renderer then draws it; and the sea's coast once it's in (M6 H2).
     #[must_use]
     pub fn water_bodies(&self) -> Vec<TwinBody> {
         let storm_of = |material: AssetId| {
@@ -1681,9 +1724,13 @@ impl Content {
         };
         self.zone_twin
             .iter()
-            .map(|(shape, material)| {
+            .map(|(shape, material, surface)| {
                 let storm = material.and_then(storm_of).unwrap_or_default();
-                TwinBody { shape: shape.clone(), storm }
+                let coast = (matches!(shape, WaterShape::Ocean { .. }))
+                    .then(|| surface.and_then(|id| self.gpu.coasts.get(&id)))
+                    .flatten()
+                    .map(|held| Arc::clone(&held.object));
+                TwinBody { shape: shape.clone(), storm, coast }
             })
             .collect()
     }
@@ -3029,11 +3076,13 @@ impl Content {
                 Ok::<_, AppInitError>(material)
             })
             .collect::<Result<_, _>>()?;
+        // And its sea's coast (M6 H2), in before the sea draws.
         self.zone_water = water
             .iter()
-            .map(|body| {
-                let mesh =
-                    self.server.load_with(body.mesh, LoadPriority::Critical).map_err(AppInitError::msg)?;
+            .map(|body| body.mesh)
+            .chain(sea.and_then(|(sea, _)| sea.coast))
+            .map(|mesh| {
+                let mesh = self.server.load_with(mesh, LoadPriority::Critical).map_err(AppInitError::msg)?;
                 let assets = &mut self.gpu;
                 self.server
                     .finish(&mesh, |upload| assets.upload(upload, renderer, gpu))
@@ -8643,12 +8692,15 @@ pub(crate) struct BodyLook {
     pub(crate) frozen: bool,
 }
 
-/// The water bodies `zone` draws, in its presentation's order: those with a surface mesh (the sea's has none yet),
-/// each frozen as its volume in the zone's simulation is (M6 V6).
+/// The water bodies `zone` draws from their cooked meshes, in its presentation's order: those with a surface mesh
+/// but the sea, whose `.swater` is its coast's (M6 H2, [`ZoneSea::coast`]), each frozen as its volume in the zone's
+/// simulation is (M6 V6).
 pub(crate) fn drawn_water(zone: &ArchivedZone) -> Vec<DrawnWater> {
+    let sea = zone_sea(zone).map(|sea| sea.body);
     zone.presentation
         .water
         .iter()
+        .filter(|surface| Some(surface.id.to_native()) != sea)
         .filter_map(|surface| {
             let mesh = surface.mesh.as_ref().copied()?;
             let volume =
@@ -8701,8 +8753,9 @@ pub(crate) fn drawn_water(zone: &ArchivedZone) -> Vec<DrawnWater> {
         .collect()
 }
 
-/// A water body as the twin reads it (M6 H1a): its shape and the material its surface names.
-pub(crate) type TwinWater = (WaterShape, Option<AssetId>);
+/// A water body as the twin reads it (M6 H1a): its shape, the material its surface names, and its `.swater` (the
+/// sea's coast, M6 H2).
+pub(crate) type TwinWater = (WaterShape, Option<AssetId>, Option<AssetId>);
 
 /// The water bodies of `zone` the twin reads, in its presentation's order: each surface's volume's shape (the zone's
 /// simulation keeps them by ID) and its material, whether it has a mesh or not.
@@ -8714,7 +8767,11 @@ pub(crate) fn twin_water(zone: &ArchivedZone) -> Vec<TwinWater> {
         .filter_map(|surface| {
             let id = surface.id.to_native();
             let volume = volumes.iter().find(|volume| volume.id.to_native() == id)?;
-            Some((volume.to_native().shape, surface.material.as_ref().copied()))
+            Some((
+                volume.to_native().shape,
+                surface.material.as_ref().copied(),
+                surface.mesh.as_ref().copied(),
+            ))
         })
         .collect()
 }
@@ -8730,7 +8787,7 @@ pub enum SeaDraw {
 }
 
 /// A zone's sea as the stage draws it (M6 H1b): its volume's ID and height, and its surface's material, probe and
-/// margin.
+/// margin, and its coast's `.swater` (M6 H2), none in a zone cooked before it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct ZoneSea {
     pub body: u64,
@@ -8738,6 +8795,20 @@ pub(crate) struct ZoneSea {
     pub material: Option<AssetId>,
     pub probe: Option<u32>,
     pub shore_margin: f32,
+    pub coast: Option<AssetId>,
+}
+
+/// A sea's coast as the renderer takes it (M6 H2).
+fn coast_info(map: &ShoreMap) -> WaterInfo<'_> {
+    let (width, height) = map.size();
+    WaterInfo {
+        origin: map.origin(),
+        texel: map.texel(),
+        width,
+        height,
+        texels: map.texels(),
+        flow_scale: 0.0,
+    }
 }
 
 /// The sea of `zone`, if it has one: the first surface whose volume is an ocean (a zone holds one at most).
@@ -8753,6 +8824,7 @@ pub(crate) fn zone_sea(zone: &ArchivedZone) -> Option<ZoneSea> {
             material: surface.material.as_ref().copied(),
             probe: surface.probe.as_ref().map(|probe| probe.to_native()),
             shore_margin: surface.shore_margin.to_native(),
+            coast: surface.mesh.as_ref().copied(),
         })
     })
 }
@@ -8825,7 +8897,11 @@ impl ComingWater {
             .chain(sea.and_then(|(sea, _)| sea.material))
             .map(|material| server.load_with(material, priority))
             .collect::<Result<_, _>>();
-        let meshes = water.iter().map(|body| server.load_with(body.mesh, priority)).collect::<Result<_, _>>();
+        // And the sea's coast (M6 H2), uploaded as it comes.
+        let meshes = (water.iter().map(|body| body.mesh))
+            .chain(sea.and_then(|(sea, _)| sea.coast))
+            .map(|mesh| server.load_with(mesh, priority))
+            .collect::<Result<_, _>>();
         Ok(Self {
             meshes: meshes.map_err(|error| error.to_string())?,
             materials: materials.map_err(|error| error.to_string())?,

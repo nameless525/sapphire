@@ -18,6 +18,10 @@
 // - **Each wave fades out with distance** from the eye, in its own wavelengths: whole up to `cells / 16` of them,
 //   where the rings' squares are a quarter of it at most, and gone at twice that, where they reach half of it, so
 //   no ring aliases a wave it can't hold. Inside the fade the grid sums the twin's waves as they are.
+// - **At the coast** (M6 H2): the water program adds the breakers and the swash (`waves.wgsl`'s `shore_moved`) at
+//   each vertex's rest point, each breaker's own wave fading with distance in its own wavelength, shallow water's
+//   (`ocean_shore_keep`), as the sea's waves do; the sea's waves give way to it whole at any distance, so the open
+//   swell stops at the waterline however far off it lies.
 
 // How far the skirt runs from the rings' middle, metres: the sea's horizon, under a pixel below the sky's from any
 // height a camera stands at over it.
@@ -101,4 +105,12 @@ fn ocean_point(
     point.rest -= across;
     point.moved = ocean_moved(waves, count, point.rest, eye, fade, time);
     return point;
+}
+
+// How much of a breaker the grid holds `reach` metres from the eye (M6 H2), where the coast's map reads `info`: all
+// of it to `fade` of its own wavelengths there (shallow water's, `√(g d)` a period), none past twice that, as the
+// sea's waves fade.
+fn ocean_shore_keep(info: ShoreInfo, train: vec2<f32>, reach: f32, fade: f32) -> f32 {
+    let wavelength = sqrt(SHORE_GRAVITY * max(info.depth, SHORE_SHALLOWEST)) * WAVES_PERIOD / max(train.y, 1.0);
+    return 1.0 - smoothstep(fade, 2.0 * fade, reach / wavelength);
 }

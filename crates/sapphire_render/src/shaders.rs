@@ -3341,6 +3341,36 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
         }
     }
 
+    /// The sea's coast's numbers (M6 H2) as `waves.wgsl` and `sapphire_look::water` both state them, and the info
+    /// texture's steps as the zone crate's.
+    #[test]
+    fn wgsl_shore_constants_match_rust() {
+        use sapphire_look::water as look;
+        use sapphire_zone::water::drawn;
+        let water = validate(Program::Water);
+        for (name, value) in [
+            ("SHORE_DEPTH", look::SHORE_DEPTH),
+            ("SHORE_FAR", look::SHORE_FAR),
+            ("SHORE_FAR_FADE", look::SHORE_FAR_FADE),
+            ("SHORE_BREAK", look::BREAK_RATIO),
+            ("SHORE_SHALLOWEST", look::SHORE_SHALLOWEST),
+            ("SHORE_STEEPNESS", look::SHORE_STEEPNESS),
+            ("SHORE_RUN_UP", look::RUN_UP),
+            ("SHORE_SWASH_SEAWARD", look::SWASH_SEAWARD),
+            ("SHORE_SWASH_LANDWARD", look::SWASH_LANDWARD),
+            ("SHORE_SWASH_DEPTH", look::SWASH_DEPTH),
+            ("SHORE_SWASH_RISE", look::SWASH_RISE),
+            ("SHORE_GRAVITY", look::GRAVITY),
+            ("SHORE_DEPTH_STEP", drawn::DEPTH_STEP),
+            ("SHORE_DISTANCE_STEP", drawn::SHORE_STEP),
+            ("SHORE_SIGNED_ZERO", f32::from(drawn::SIGNED_ZERO)),
+        ] {
+            assert_eq!(wgsl_f32(&water, name), value, "{name}");
+        }
+        assert_eq!(look::SHORE_DEPTH, drawn::SEA_BAND_DEPTH, "the band reaches as deep as the breakers");
+        assert!(water.overrides.iter().any(|(_, o)| o.name.as_deref() == Some("OCEAN_SHORE")));
+    }
+
     /// The fog's numbers as `frame.wgsl` and the `fog` module both state them, and the fog card
     /// shader's facing codes and slot as the asset crate's.
     #[test]

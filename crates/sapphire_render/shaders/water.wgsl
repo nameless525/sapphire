@@ -7,7 +7,14 @@
 //
 // - **The sea** (M6 H1b) draws through its own pair of pipelines: `vs_ocean` stands each ring's vertex of the grid
 //   that follows the camera (`ocean_grid.wgsl`) at the sea's height (`WaterBody::shape.y`), and the same
-//   fragments shade it, its info texture one texel of open water: deep and far from any shore.
+//   fragments shade it, its info texture the coast's band (M6 H2), ringed by land on its landward side: outside
+//   it the pixels' depth, shore distance and flow read open sea on every side (`water_info_at`), while the vertex
+//   stage, the pixels' slope and their crest foam read the band's nearest edge texel (`shore_info`).
+// - **The coast** (M6 H2, `OCEAN_SHORE`): on the sea's pipelines alone, the grid's vertices take the breakers and
+//   the swash (`waves.wgsl`'s `shore_moved`, the train in `WaterBody::shape.zw`) from the info texture read at each
+//   rest point in the vertex stage, and its pixels the breakers' slope, their crests' foam where they break, and a
+//   sheet of foam over the sand where the swash lifts the sea over it, its wet film as far as the swash runs
+//   (`water_shore_foam`); a flat sea (Mobile-Low) draws its foam line alone, breathing with the swash's period.
 // - **Waves** (M6 H1a): each cooked vertex moves by the body's waves at the frame's sea state (`waves.wgsl`,
 //   `WATER_WAVES` of them at most, the tier's), and each pixel bends by their slope at its rest point, which the
 //   vertex stage passes on; the CPU's twin (`sapphire_look::water::ResolvedWaves`) sums the same. A calm body sums
@@ -107,6 +114,14 @@ const WATER_LIP_BAND: f32 = 0.6;
 const WATER_FOOT_BAND: f32 = 2.5;
 const WATER_FOOT_SHARE: f32 = 0.3;
 
+// The sea's coast (M6 H2): how much wider its foam line grows at the swash's height; the breakers' amplitude
+// offshore, metres, at which their foam is whole (a calmer sea's is less); how much foam a broken crest and the
+// swash's sheet over the sand hold.
+const WATER_SHORE_BREATH: f32 = 1.5;
+const WATER_SHORE_SWELL: f32 = 0.1;
+const WATER_SHORE_CREST: f32 = 0.85;
+const WATER_SHORE_SHEET: f32 = 0.6;
+
 // Whether the frame's scene prepass depth is read (the desktops).
 override WATER_SCENE_DEPTH: bool = false;
 // 0 the sky alone, 1 the body's probe along the reflected ray, 2 through the probe's box.
@@ -123,13 +138,17 @@ override WATER_WAVES: u32 = 4u;
 override OCEAN_CELLS: u32 = 64u;
 // The phases running water's ripples ride in, 1 or 2 (M6 H3b; `WaterSettings::flow_phases`).
 override WATER_FLOW_PHASES: u32 = 2u;
+// The sea's coast (M6 H2; `OceanSettings::shore`): 0 none (every lake's and river's pipelines, and the sea's with
+// shore waves off), 1 its foam line breathing with the swash (a flat sea), 2 breakers and swash.
+override OCEAN_SHORE: u32 = 0u;
 
 // One body's uniforms (`water::GpuWaterBody`). 512 bytes.
 struct WaterBody {
     params: WaterParams,
     // xy: the info texture's origin (x, z), metres; zw: one over its width and its height, metres.
     info: vec4<f32>,
-    // x: how far the drawn surface runs onto land, metres; y: the sea's height, metres; zw: 0.
+    // x: how far the drawn surface runs onto land, metres; y: the sea's height, metres; zw: the sea's breakers
+    // (M6 H2), their amplitude offshore, metres, and their whole cycles in the hour, else 0.
     shape: vec4<f32>,
     // x: the body's reflection probe, its place among the probes shown, or `NO_WATER_PROBE`; yzw: 0.
     probe: vec4<u32>,
@@ -177,9 +196,16 @@ fn water_displacement(rest: vec3<f32>, time: f32) -> vec3<f32> {
 }
 
 // The waves: the surface's slope (rise per metre along world X and Z) where the point at rest at `rest` has moved
-// to at `time`.
+// to at `time`; at the sea's coast, its breakers' (M6 H2).
 fn water_wave_slope(rest: vec2<f32>, time: f32) -> vec2<f32> {
-    return waves_slope(water_body.params.waves, WATER_WAVES, rest, time);
+    var slope = waves_slope(water_body.params.waves, WATER_WAVES, rest, time);
+    if OCEAN_SHORE == 2u {
+        let info = shore_info(water_info, water_body.info, rest);
+        let train = water_body.shape.zw;
+        let keep = ocean_shore_keep(info, train, length(rest - view.position.xz), f32(OCEAN_CELLS) / 16.0);
+        slope = shore_slope(slope, info, train, time, keep);
+    }
+    return slope;
 }
 
 @vertex
@@ -198,7 +224,15 @@ fn vs_water(vertex: WaterVertex) -> WaterVaryings {
 @vertex
 fn vs_ocean(@builtin(vertex_index) index: u32, @location(0) ring: vec4<f32>) -> WaterVaryings {
     let point = ocean_point(index, ring, OCEAN_CELLS, water_body.params.waves, WATER_WAVES, view.position.xz, frame.time.x);
-    let world = vec3<f32>(point.rest.x, water_body.shape.y, point.rest.y) + point.moved;
+    var moved = point.moved;
+    if OCEAN_SHORE == 2u {
+        // The coast (M6 H2): its breakers and swash at the rest point, from the sea's info texture.
+        let info = shore_info(water_info, water_body.info, point.rest);
+        let train = water_body.shape.zw;
+        let keep = ocean_shore_keep(info, train, length(point.rest - view.position.xz), f32(OCEAN_CELLS) / 16.0);
+        moved = shore_moved(moved, info, train, frame.time.x, keep);
+    }
+    let world = vec3<f32>(point.rest.x, water_body.shape.y, point.rest.y) + moved;
     var out: WaterVaryings;
     out.clip_position = view.clip_from_world * vec4<f32>(world, 1.0);
     out.world_position = world;
@@ -217,8 +251,18 @@ struct WaterInfo {
 
 fn water_info_at(ground: vec2<f32>) -> WaterInfo {
     let uv = (ground - water_body.info.xy) * water_body.info.zw;
-    let texel = textureSampleLevel(water_info, water_info_sampler, uv, 0.0);
     var info: WaterInfo;
+    // The sea's coast (M6 H2): outside its band the sea's pixels read open sea on every side, so past the land's
+    // far edge, where no ground covers it, the sea is drawn (the band's ring of land would draw it see-through).
+    // Its vertex stage, its slope and its crest foam read the land there (`shore_info`), so there it is drawn
+    // still and flat, resting as under the sand. A lake's or a river's mesh lies inside its texture, never read
+    // outside it.
+    if OCEAN_SHORE > 0u && (any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0))) {
+        info.depth = 255.0 * WATER_DEPTH_STEP;
+        info.shore = (255.0 - WATER_SIGNED_ZERO) * WATER_SHORE_STEP;
+        return info;
+    }
+    let texel = textureSampleLevel(water_info, water_info_sampler, uv, 0.0);
     info.depth = texel.r * 255.0 * WATER_DEPTH_STEP;
     info.shore = (texel.g * 255.0 - WATER_SIGNED_ZERO) * WATER_SHORE_STEP;
     info.flow = (texel.ba * 255.0 - WATER_SIGNED_ZERO) / 127.0 * water_body.flow.x;
@@ -255,6 +299,28 @@ fn water_foam(params: WaterParams, shore: f32) -> f32 {
     // None on the bank past the waterline's tenth of a metre: the drawn margin there is the wet film's.
     let bank = water_step(-WATER_FOAM_BANK, 0.0, shore);
     return select(0.0, (1.0 - water_step(width - soft, width, max(shore, 0.0))) * bank, width > 0.0);
+}
+
+// The foam the sea's coast adds at a pixel `shore` metres from the shore whose rest point is `rest` (M6 H2): its
+// foam line widened as the swash rises, on every tier that draws the coast; where the sea moves (`OCEAN_SHORE` 2),
+// its breakers' crests where they've broken, and over the sand, where the swash lifts the sea, a sheet of foam.
+fn water_shore_foam(params: WaterParams, shore: f32, rest: vec2<f32>, time: f32) -> f32 {
+    let train = water_body.shape.zw;
+    let swell = saturate(train.x / WATER_SHORE_SWELL);
+    let width = params.foam.a * (1.0 + WATER_SHORE_BREATH * shore_rise(train, time) * swell);
+    let soft = clamp(params.surface.x, 1e-4, max(width, 1e-4));
+    let bank = water_step(-WATER_FOAM_BANK, 0.0, shore);
+    var foam = select(0.0, (1.0 - water_step(width - soft, width, max(shore, 0.0))) * bank, width > 0.0);
+    if OCEAN_SHORE == 2u {
+        let info = shore_info(water_info, water_body.info, rest);
+        let breaker = shore_breaker(train, info, time);
+        let keep = ocean_shore_keep(info, train, length(rest - view.position.xz), f32(OCEAN_CELLS) / 16.0);
+        let broken = saturate((breaker.reach / max(breaker.amplitude, 1e-4) - 0.9) * 10.0);
+        let crest = water_step(0.2, 0.9, sin(breaker.phase)) * broken * breaker.envelope * keep;
+        let sheet = WATER_SHORE_SHEET * f32(shore < 0.0) * (1.0 - water_step(0.0, SHORE_SWASH_LANDWARD, -shore));
+        foam = max(foam, max(WATER_SHORE_CREST * crest, sheet) * swell);
+    }
+    return foam;
 }
 
 // An integer hash of a lattice point, 0 to 1, the same on every backend.
@@ -620,6 +686,9 @@ fn fs_water(in: WaterVaryings) -> @location(0) vec4<f32> {
     var foam = water_foam(params, info.shore);
     if water_body.flow.x > 0.0 {
         foam = max(foam, water_running_foam(info, in.uv, running.x, running.y, running.z));
+    }
+    if OCEAN_SHORE > 0u {
+        foam = max(foam, water_shore_foam(params, info.shore, in.rest, frame.time.x));
     }
     let diffuse_light = sun * saturate(dot(up, l)) + ambient_light(up);
     let body = mix(band, params.foam.rgb, foam) * diffuse_light;

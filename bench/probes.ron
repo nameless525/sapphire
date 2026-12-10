@@ -2425,6 +2425,27 @@
                 rows: ["gpu frame", "gpu main", "cloud shadows"],
                 settles: ["V12"],
             ),
+            // H2: the sea's coast on `nature-coast`'s walk at dusk (the plan's rain, a sea of 0.45), down the beach to the
+            // shore: its shore waves and swash drawn (`--shore-waves on`, as it ships: the coast's band read in the
+            // grid's vertex stage, the breakers' slope and foam and the swash's sheet in its pixels) against the sea as
+            // open water to its shore (`--shore-waves off`, H1b's), on all four tiers (dev builds: `--shore-waves` is a
+            // development build's). The kill line: over 0.05 ms of `gpu main` on Desktop-High between the arms, which
+            // decides, as H1a's and H1b's: the water draws inside the main pass, with no span of its own (`gpu frame`
+            // is read beside it).
+            (
+                name: "shore-waves",
+                about: "the coast walked at dusk with its sea's shore waves and swash on and off",
+                args: [
+                    "--zone", "nature", "--zone-walk", "coast", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
+                    "off",
+                ],
+                tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
+                frames: Count(3800),
+                read: [Cpu, Gpu, Counts],
+                variants: [(name: "on", args: ["--shore-waves", "on"]), (name: "off", args: ["--shore-waves", "off"])],
+                rows: ["gpu frame", "gpu main"],
+                settles: ["H2"],
+            ),
         ],
     ),
 )

@@ -122,7 +122,7 @@ use crate::warm_up::{
     WarmUps, Warmed as WarmedParts, WarmedIce, WarmedTerrain,
 };
 use crate::water::{
-    Water, WaterHandle, WaterLook, WaterMaker, WaterParts, WaterSettings, WaterStats, WaterSurface,
+    Water, WaterHandle, WaterInfo, WaterLook, WaterMaker, WaterParts, WaterSettings, WaterStats, WaterSurface,
 };
 use crate::wind::{GpuWind, WindSettings};
 use crate::{CameraData, FramePacket, InstanceId, LOG_TARGET, MeshHandle};
@@ -6308,15 +6308,21 @@ impl Renderer {
     }
 
     /// Uploads a zone's sea (M6 H1b, the [`water`](crate::water) module's grid) at `height` metres, drawn with
-    /// `look` from the next frame if it's shown, through the grid that follows the camera; the handle is a water
+    /// `look` from the next frame if it's shown, through the grid that follows the camera, with its coast's info
+    /// texture `coast` (M6 H2, the sea's cooked `.swater`; none for open sea to its shores); the handle is a water
     /// body's like any other. The first sea builds the grid's two pipelines, unless a load declared one
-    /// ([`PipelineInventory::ocean`](crate::PipelineInventory)). Fails if the height isn't finite or the renderer
-    /// holds [`MAX_BODIES`](crate::water::MAX_BODIES).
-    pub fn upload_sea(&mut self, height: f32, look: WaterLook) -> Result<WaterHandle, RenderError> {
+    /// ([`PipelineInventory::ocean`](crate::PipelineInventory)). Fails if the height isn't finite, the coast's
+    /// texels don't add up, or the renderer holds [`MAX_BODIES`](crate::water::MAX_BODIES).
+    pub fn upload_sea(
+        &mut self,
+        height: f32,
+        coast: Option<WaterInfo<'_>>,
+        look: WaterLook,
+    ) -> Result<WaterHandle, RenderError> {
         profiling::scope!("Renderer::upload_sea");
         self.checked_build(|renderer| {
             let materials = (&renderer.queue, &mut renderer.materials, &renderer.layouts.materials[..]);
-            renderer.water.upload_sea(height, look, materials, &renderer.shaders)
+            renderer.water.upload_sea(height, coast, look, materials, &renderer.shaders)
         })
     }
 

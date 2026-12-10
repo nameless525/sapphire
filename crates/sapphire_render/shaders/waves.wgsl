@@ -1,8 +1,8 @@
 // The waves on water (M6 H1a; `sapphire_look::water`, whose docs have the model): at most four Gerstner waves and
 // two detail normals, read from a body's `Waves` (materials.wgsl, `ResolvedWaves` byte for byte) and summed
 // operation for operation as the CPU's twin sums them, so the two differ only in the last bits of their `sin` and
-// `cos`. It follows materials.wgsl in the programs that include it: the water surface's (`water.wgsl`), and the
-// ocean's grid (H1b) when it lands.
+// `cos`. It follows materials.wgsl in the program that includes it, the water surface's (`water.wgsl`), whose
+// ocean grid (H1b) sums it too, and the sea's coast (H2) below.
 //
 // - **Time** is the shaders' clock (`frame.time.x`, wrapped to an hour). Each wave runs whole cycles in the hour,
 //   and a phase is reduced to a cycle with `fract` before the `sin`, so the wrap never jumps and an hour-old clock
@@ -76,6 +76,199 @@ fn waves_slope(waves: Waves, count: u32, rest: vec2<f32>, time: f32) -> vec2<f32
         let travel = held.detail_travel[j];
         let c = cos(waves_phase(travel, rest, time));
         slope += travel.xy * (held.detail_slope[j] * c);
+    }
+    return slope;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The sea at its coast (M6 H2; `sapphire_look::water::coast`, whose docs have the model): one train of breakers
+// running in along the shore distance's gradient as the bed shoals, the sea's own waves giving way to it, and the
+// swash lifting the waterline's band up the sand and back, from the sea's info texture read texel by texel and
+// summed as the twin sums it (never the GPU's filter, whose weights are a few bits). The train is `vec2(amplitude,
+// cycles in the hour)`, the sea's `WaterBody::shape.zw`.
+
+// The model's constants (`sapphire_look::water::coast`'s `SHORE_DEPTH` to `SWASH_RISE`).
+const SHORE_DEPTH: f32 = 8.0;
+const SHORE_FAR: f32 = 30.0;
+const SHORE_FAR_FADE: f32 = 6.0;
+const SHORE_BREAK: f32 = 0.39;
+const SHORE_SHALLOWEST: f32 = 0.05;
+const SHORE_STEEPNESS: f32 = 0.5;
+const SHORE_RUN_UP: f32 = 1.0;
+const SHORE_SWASH_SEAWARD: f32 = 8.0;
+const SHORE_SWASH_LANDWARD: f32 = 8.0;
+const SHORE_SWASH_DEPTH: f32 = 2.0;
+const SHORE_SWASH_RISE: f32 = 0.35;
+// `sapphire_look::water::GRAVITY`.
+const SHORE_GRAVITY: f32 = 9.81;
+// The info texture's steps and signed zero (`sapphire_zone::water::drawn`'s `DEPTH_STEP`, `SHORE_STEP`,
+// `SIGNED_ZERO`).
+const SHORE_DEPTH_STEP: f32 = 0.1;
+const SHORE_DISTANCE_STEP: f32 = 0.25;
+const SHORE_SIGNED_ZERO: f32 = 128.0;
+
+// What the coast's info texture says at a point: the bed's depth and the signed shore distance, metres, and each
+// one's rise per metre along world X and Z (`ShoreInfo`).
+struct ShoreInfo {
+    depth: f32,
+    shore: f32,
+    depth_gradient: vec2<f32>,
+    gradient: vec2<f32>,
+}
+
+// One breaker at a rest point (`Breaker`): its heading to the land, height, reach across, phase and share of the
+// sea; its peak slope (`A ∇θ`), its height's rise per metre (`∇A`) and its share of a fold along its heading.
+struct ShoreBreaker {
+    heading: vec2<f32>,
+    amplitude: f32,
+    reach: f32,
+    phase: f32,
+    envelope: f32,
+    peak: vec2<f32>,
+    growth: vec2<f32>,
+    fold: f32,
+}
+
+fn shore_lerp(a: f32, b: f32, t: f32) -> f32 {
+    return a + (b - a) * t;
+}
+
+// 0 below `edge0`, 1 above `edge1`, eased between.
+fn shore_ease(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = clamp((x - edge0) / (edge1 - edge0), 0.0, 1.0);
+    return t * t * (3.0 - 2.0 * t);
+}
+
+// A texel's depth and shore distance, metres, from its bytes.
+fn shore_read(map: texture_2d<f32>, at: vec2<f32>) -> vec2<f32> {
+    let bytes = round(textureLoad(map, vec2<i32>(at), 0) * 255.0);
+    return vec2<f32>(bytes.r * SHORE_DEPTH_STEP, (bytes.g - SHORE_SIGNED_ZERO) * SHORE_DISTANCE_STEP);
+}
+
+// The info texture `map` placed at `placement` (xy its origin, zw one over its width and height in metres) at
+// `ground`: four texels about it, summed bilinearly, the clamp's edge texels in the last half texel of its sides,
+// and outside them its nearest edge texel, flat (`ShoreMap::at`): land on the band's landward side, where the sea
+// rests under the sand, and open sea elsewhere.
+fn shore_info(map: texture_2d<f32>, placement: vec4<f32>, ground: vec2<f32>) -> ShoreInfo {
+    let size = vec2<f32>(textureDimensions(map));
+    let uv = (ground - placement.xy) * placement.zw;
+    if any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0)) {
+        let edge = shore_read(map, clamp(floor(uv * size), vec2<f32>(0.0), size - 1.0));
+        var outside: ShoreInfo;
+        outside.depth = edge.x;
+        outside.shore = edge.y;
+        return outside;
+    }
+    let at = uv * size - 0.5;
+    let base = floor(at);
+    let f = at - base;
+    let low = clamp(base, vec2<f32>(0.0), size - 1.0);
+    let high = clamp(base + 1.0, vec2<f32>(0.0), size - 1.0);
+    let t00 = shore_read(map, low);
+    let t10 = shore_read(map, vec2<f32>(high.x, low.y));
+    let t01 = shore_read(map, vec2<f32>(low.x, high.y));
+    let t11 = shore_read(map, high);
+    let per_metre = size * placement.zw;
+    var info: ShoreInfo;
+    info.depth = shore_lerp(shore_lerp(t00.x, t10.x, f.x), shore_lerp(t01.x, t11.x, f.x), f.y);
+    info.shore = shore_lerp(shore_lerp(t00.y, t10.y, f.x), shore_lerp(t01.y, t11.y, f.x), f.y);
+    info.depth_gradient = vec2<f32>(
+        shore_lerp(t10.x - t00.x, t11.x - t01.x, f.y) * per_metre.x,
+        shore_lerp(t01.x - t00.x, t11.x - t10.x, f.x) * per_metre.y,
+    );
+    info.gradient = vec2<f32>(
+        shore_lerp(t10.y - t00.y, t11.y - t01.y, f.y) * per_metre.x,
+        shore_lerp(t01.y - t00.y, t11.y - t10.y, f.x) * per_metre.y,
+    );
+    return info;
+}
+
+// Where in its period the train stands at the waterline at `time`, 0 to 1.
+fn shore_cycle(train: vec2<f32>, time: f32) -> f32 {
+    return fract(train.y * (time / WAVES_PERIOD));
+}
+
+// The breaker at a rest point whose map reads `info`, at `time` (`ShoreTrain::breaker`).
+fn shore_breaker(train: vec2<f32>, info: ShoreInfo, time: f32) -> ShoreBreaker {
+    let depth = info.depth;
+    let bed = max(depth, SHORE_SHALLOWEST);
+    let along = length(info.gradient);
+    var breaker: ShoreBreaker;
+    // No heading where the shore's distance doesn't change, but under the land past the swash's reach the sea's
+    // waves give way all the same: the sea rests under the sand however flat the beach.
+    let dry = shore_ease(0.5 * SHORE_SWASH_LANDWARD, SHORE_SWASH_LANDWARD, -info.shore);
+    breaker.envelope = (1.0 - shore_ease(0.5 * SHORE_DEPTH, SHORE_DEPTH, depth))
+        * (1.0 - shore_ease(SHORE_FAR - SHORE_FAR_FADE, SHORE_FAR, info.shore))
+        * max(clamp(2.0 * along, 0.0, 1.0), dry);
+    breaker.heading = -info.gradient / max(along, 1e-4);
+    let deepens = select(vec2<f32>(0.0), info.depth_gradient, depth > SHORE_SHALLOWEST);
+    let shoaled = train.x * sqrt(sqrt(SHORE_DEPTH / bed));
+    let broken = SHORE_BREAK * depth;
+    if shoaled < broken {
+        breaker.amplitude = breaker.envelope * shoaled;
+        breaker.growth = deepens * (-0.25 * breaker.envelope * shoaled / bed);
+    } else {
+        breaker.amplitude = breaker.envelope * broken;
+        breaker.growth = deepens * (breaker.envelope * SHORE_BREAK);
+    }
+    let steepness =
+        SHORE_STEEPNESS + (1.0 - SHORE_STEEPNESS) * clamp(2.0 * shoaled / max(broken, 1e-4) - 1.0, 0.0, 1.0);
+    let speed = sqrt(SHORE_GRAVITY * bed);
+    let rate = train.y / WAVES_PERIOD;
+    let out = max(info.shore, 0.0);
+    let travel = 2.0 * out / speed;
+    breaker.phase = WAVES_TAU * fract(-(shore_cycle(train, time) + travel * rate));
+    let leaves = select(vec2<f32>(0.0), info.gradient, info.shore > 0.0);
+    let travel_gradient = leaves * (2.0 / speed) - deepens * (out * SHORE_GRAVITY / (speed * speed * speed));
+    breaker.peak = travel_gradient * (-WAVES_TAU * rate * breaker.amplitude);
+    breaker.reach = steepness * breaker.amplitude;
+    breaker.fold = steepness * dot(breaker.peak, breaker.heading);
+    return breaker;
+}
+
+// How far up its run the swash stands at `time`, 0 to 1 (`ShoreTrain::rise`).
+fn shore_rise(train: vec2<f32>, time: f32) -> f32 {
+    let f = fract(shore_cycle(train, time) + 0.25);
+    return shore_ease(0.0, SHORE_SWASH_RISE, f) - shore_ease(SHORE_SWASH_RISE, 1.0, f);
+}
+
+// How far the swash lifts the sea at a rest point whose map reads `info`, at `time`, metres (`ShoreTrain::lift`).
+fn shore_lift(train: vec2<f32>, info: ShoreInfo, time: f32) -> f32 {
+    let band = (1.0 - shore_ease(0.0, SHORE_SWASH_SEAWARD, info.shore))
+        * (1.0 - shore_ease(0.5 * SHORE_SWASH_LANDWARD, SHORE_SWASH_LANDWARD, -info.shore))
+        * (1.0 - shore_ease(0.5 * SHORE_SWASH_DEPTH, SHORE_SWASH_DEPTH, info.depth));
+    return train.x * SHORE_RUN_UP * shore_rise(train, time) * band;
+}
+
+// How far the sea's point at rest moves at a coast whose map reads `info` there, its own waves having moved it by
+// `swell`, at `time` (`ResolvedWaves::displacement_at_coast`): the breaker's own wave kept by `keep` (the grid's
+// fade with distance; 1 near the eye), the sea's waves giving way to it whole at any distance, as the twin's do,
+// and the swash's lift.
+fn shore_moved(swell: vec3<f32>, info: ShoreInfo, train: vec2<f32>, time: f32, keep: f32) -> vec3<f32> {
+    let breaker = shore_breaker(train, info, time);
+    let lift = shore_lift(train, info, time);
+    var moved = swell;
+    if breaker.envelope != 0.0 || lift != 0.0 {
+        let reach = breaker.reach * keep;
+        let s = sin(breaker.phase);
+        let c = cos(breaker.phase);
+        moved = swell * (1.0 - breaker.envelope)
+            + vec3<f32>(breaker.heading.x * reach * c, breaker.amplitude * keep * s + lift, breaker.heading.y * reach * c);
+    }
+    return moved;
+}
+
+// The sea's slope at a coast whose map reads `info` at the pixel's rest point, its own waves' slope `swell`, at
+// `time` (`ResolvedWaves::slope_at_coast`), the breaker's own wave kept by `keep` and the sea's waves giving way
+// to it whole.
+fn shore_slope(swell: vec2<f32>, info: ShoreInfo, train: vec2<f32>, time: f32, keep: f32) -> vec2<f32> {
+    let breaker = shore_breaker(train, info, time);
+    var slope = swell;
+    if breaker.envelope != 0.0 {
+        let s = sin(breaker.phase);
+        let c = cos(breaker.phase);
+        let rise = (breaker.peak * c + breaker.growth * s) / max(1.0 - breaker.fold * keep * s, WAVES_FOLD_FLOOR);
+        slope = swell * (1.0 - breaker.envelope) + rise * keep;
     }
     return slope;
 }

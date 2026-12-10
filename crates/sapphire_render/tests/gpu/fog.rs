@@ -1303,7 +1303,7 @@ fn sea_under_fog(harness: &mut Harness) {
         shown: true,
         ..WaterLook::default()
     };
-    harness.renderer.upload_sea(-1.0, look).expect("a sea");
+    harness.renderer.upload_sea(-1.0, None, look).expect("a sea");
     harness.ambient = AmbientLight { sky: Vec3::ONE, ground: Vec3::ONE, intensity: 1.0 };
     harness.camera = CameraData::look_at(
         Vec3::new(20.0, 6.0, 0.0),

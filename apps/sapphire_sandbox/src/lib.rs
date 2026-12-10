@@ -447,6 +447,9 @@
 //! - `--ocean grid|plane|off` (a development build's): draw zones' seas through the ring grid that follows the
 //!   camera, the default, as one flat plane of two triangles, or not at all (M6 H1b): the arms of the grid's timed
 //!   probe (`ocean-grid`).
+//! - `--shore-waves on|off` (a development build's): draw the sea's coast, its shore waves and swash (M6 H2, on
+//!   every tier as they ship), or draw the sea as open water to its shore: the arms of the shore waves' timed probe
+//!   (`shore-waves`).
 //! - `--no-probe-grid`: load no zone's probe grid (M6 B4), so the environment and characters take the
 //!   hemisphere's ambient, as in a zone without one: what the benchmark district's runs and scenes from before
 //!   it had a grid pin, and its day runs' grid-off arm.

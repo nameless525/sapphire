@@ -1787,6 +1787,7 @@ mod tests {
                                 || arg.starts_with("--far-proxies")
                                 || arg == "--water"
                                 || arg == "--ocean"
+                                || arg == "--shore-waves"
                                 || arg == "--ice"
                                 || arg == "--foliage-field"
                                 || arg == "--terrain"

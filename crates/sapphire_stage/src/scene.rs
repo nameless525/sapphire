@@ -1808,6 +1808,7 @@ impl Scene {
         self.water_twin.follow(self.water_twin.share(), limit, sea_limit);
         self.fog_volumes.tier = settings.fog_volumes.volumes as usize;
         self.fog_volumes.lifts = settings.fog_volumes.lifts as usize;
+        self.water_twin.follow_coast(crate::water::coast_drawn(&settings.water));
     }
 
     /// Draws fog volumes' darkness, the lights that lift it and the party's carried light (M6 V3, the

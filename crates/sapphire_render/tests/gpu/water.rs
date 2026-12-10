@@ -31,7 +31,7 @@ use sapphire_assets::mesh::{
     MaterialSlot, Mesh, PositionFormat, Submesh, VERTEX_COLOR_NEUTRAL, Vertex, VertexFlags,
 };
 use sapphire_assets::texture::Swizzle;
-use sapphire_look::water::{MAX_WAVES, ResolvedWaves, SeaState};
+use sapphire_look::water::{MAX_WAVES, ResolvedWaves, SeaState, ShoreMap, ShoreTrain};
 use sapphire_render::graph::{FrameGraph, GraphExecutor};
 use sapphire_render::quality::TierTable;
 use sapphire_render::{
@@ -1224,7 +1224,7 @@ fn a_sea_draws_through_its_own_pipelines_on_every_tier() {
     harness.lake(&Lake::new(OPEN, 4), None);
     let frame = harness.settle(1);
     assert_eq!((frame.stats.water.pipelines, frame.stats.water.grid_draws), (2, 0), "no grid for a lake");
-    harness.renderer.upload_sea(-1.0, sea_look(None)).expect("a sea");
+    harness.renderer.upload_sea(-1.0, None, sea_look(None)).expect("a sea");
     let frame = harness.settle(1);
     assert_eq!(frame.stats.water.pipelines, 4, "the grid's two beside the lake's");
 
@@ -1232,7 +1232,7 @@ fn a_sea_draws_through_its_own_pipelines_on_every_tier() {
     let built = declared.renderer.prewarm(&PipelineInventory { ocean: true, ..PipelineInventory::default() });
     assert!(built >= 2, "the grid's two pipelines prewarmed: {built}");
     let before = declared.renderer.stats().pipelines;
-    declared.renderer.upload_sea(-1.0, sea_look(None)).expect("a sea");
+    declared.renderer.upload_sea(-1.0, None, sea_look(None)).expect("a sea");
     let frame = declared.settle(1);
     assert_eq!(
         frame.stats.pipelines.first_use_builds, before.first_use_builds,
@@ -1255,7 +1255,7 @@ fn a_sea_draws_through_its_own_pipelines_on_every_tier() {
         );
         harness.sea = 1.0;
         let material = harness.material(&wavy);
-        let sea = harness.renderer.upload_sea(-1.0, sea_look(Some(material))).expect("a sea");
+        let sea = harness.renderer.upload_sea(-1.0, None, sea_look(Some(material))).expect("a sea");
         let frame = harness.settle(3);
         let water = frame.stats.water;
         assert_eq!(
@@ -1306,7 +1306,7 @@ fn the_seas_rings_leave_no_pinhole_at_a_grazing_angle() {
     let mut harness = Harness::on(gpu, settings(), AMBIENT);
     let opaque = WaterMaterial { clear_depth: 0.1, waves: swell(), ..still() };
     let material = harness.material(&opaque);
-    harness.renderer.upload_sea(-1.0, look(Some(material))).expect("a sea");
+    harness.renderer.upload_sea(-1.0, None, look(Some(material))).expect("a sea");
     let (mut columns, mut holes) = (0, 0);
     for (share, eye) in [
         (0.0, Vec3::new(0.3, 1.5, -0.2)),
@@ -1385,4 +1385,333 @@ fn running_water_foams_by_its_rapids_and_rides_the_clock() {
     assert!(green(&falling) > falling.pixels.len() / 20, "a fall's bands: {} pixels", green(&falling));
     let still_fall = draw(&still_lake, &[fall], 1.0, false);
     assert!(still_fall.pixels == still.pixels, "still water draws no fall");
+}
+
+/// A plane beach falling 1 in 8 to the east from its waterline at x = 0, at 2 m texels from x = -40 to +72 and
+/// z = -32 to +32, its ring land beside the sand and open sea elsewhere, as the sea's coast cooks it (M6 H2): its
+/// origin, texel, size and texels.
+fn beach() -> ([f32; 2], f32, (u32, u32), Vec<[u8; 4]>) {
+    let (texel, width, height) = (2.0_f32, 56_u32, 32_u32);
+    let origin = [-40.0, -32.0];
+    let mut texels = Vec::new();
+    for j in 0..height {
+        for i in 0..width {
+            let x = origin[0] + (i as f32 + 0.5) * texel;
+            let ring = i == 0 || j == 0 || i == width - 1 || j == height - 1;
+            let depth = (x / 0.8).round().clamp(0.0, 255.0) as u8;
+            let shore = ((x / 0.25).round().clamp(-128.0, 127.0) + 128.0) as u8;
+            let edge = if x < 0.0 { [0, 0, 128, 128] } else { [255, 255, 128, 128] };
+            texels.push(if ring { edge } else { [depth, shore, 128, 128] });
+        }
+    }
+    (origin, texel, (width, height), texels)
+}
+
+/// The coast (M6 H2): `waves.wgsl`'s shore waves run in a compute pass over points from storage, the coast's info
+/// texture read as the sea's vertex stage reads it.
+struct ShoreSampler {
+    gpu: GpuContext,
+    pipeline: wgpu::ComputePipeline,
+}
+
+/// The coast's placement and train, and how much of each breaker's own wave the grid keeps, as a sample reads
+/// them.
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct Coast {
+    placement: [f32; 4],
+    train: [f32; 4],
+}
+
+impl ShoreSampler {
+    fn new() -> Self {
+        let instance = GpuInstance::new(&GpuInstanceDesc::default()).expect("instance");
+        let gpu = GpuContext::new(&instance, &GpuContextDesc::default(), None).expect("device");
+        let source = format!(
+            "{}\n{}\n{}
+@group(3) @binding(0) var<uniform> tested: Waves;
+@group(3) @binding(1) var<storage, read> points: array<vec4<f32>>;
+@group(3) @binding(2) var<storage, read_write> results: array<vec4<f32>>;
+@group(3) @binding(3) var coast_map: texture_2d<f32>;
+@group(3) @binding(4) var<uniform> coast: array<vec4<f32>, 2>;
+@compute @workgroup_size(1)
+fn cs_shore(@builtin(global_invocation_id) id: vec3<u32>) {{
+    let point = points[id.x];
+    let count = u32(point.w);
+    let info = shore_info(coast_map, coast[0], point.xy);
+    let train = coast[1].xy;
+    let keep = coast[1].z;
+    let swell = waves_displacement(tested, count, point.xy, point.z);
+    let slope = waves_slope(tested, count, point.xy, point.z);
+    results[2u * id.x] = vec4<f32>(shore_moved(swell, info, train, point.z, keep), info.depth);
+    results[2u * id.x + 1u] = vec4<f32>(shore_slope(slope, info, train, point.z, keep), info.shore, 0.0);
+}}
+",
+            ShaderFile::Frame.compiled_in(),
+            ShaderFile::Materials.compiled_in(),
+            ShaderFile::Waves.compiled_in(),
+        );
+        let module = gpu.device().create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("shore sampler"),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
+        });
+        let pipeline = gpu.device().create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("shore sampler"),
+            layout: None,
+            module: &module,
+            entry_point: Some("cs_shore"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        Self { gpu, pipeline }
+    }
+
+    /// The GPU's displacement and slope at the coast at each point (rest x, rest z, time, waves summed), each
+    /// breaker's own wave kept by `keep` (the grid's fade with distance), and the map's depth and shore distance
+    /// there.
+    fn sample(
+        &self,
+        waves: &ResolvedWaves,
+        coast: (&ShoreMap, ShoreTrain),
+        points: &[[f32; 4]],
+        keep: f32,
+    ) -> Vec<(Vec3, Vec2, Vec2)> {
+        use wgpu::util::DeviceExt;
+        let (device, queue) = (self.gpu.device(), self.gpu.queue());
+        let (map, train) = coast;
+        let buffer = |size: usize, usage| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: size as u64,
+                usage,
+                mapped_at_creation: false,
+            })
+        };
+        let bytes = 2 * size_of_val(points);
+        let uniforms =
+            buffer(size_of::<ResolvedWaves>(), wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
+        let inputs = buffer(size_of_val(points), wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST);
+        let results = buffer(bytes, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
+        let read = buffer(bytes, wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
+        let placed = buffer(size_of::<Coast>(), wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
+        queue.write_buffer(&uniforms, 0, bytemuck::bytes_of(waves));
+        queue.write_buffer(&inputs, 0, bytemuck::cast_slice(points));
+        let (width, height) = map.size();
+        let placement = sapphire_look::water::info_placement(map.origin(), map.texel(), width, height);
+        let coast = Coast { placement, train: [train.amplitude, train.cycles, keep, 0.0] };
+        queue.write_buffer(&placed, 0, bytemuck::bytes_of(&coast));
+        let texture = device.create_texture_with_data(
+            queue,
+            &wgpu::TextureDescriptor {
+                label: Some("coast"),
+                size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            },
+            wgpu::util::TextureDataOrder::LayerMajor,
+            bytemuck::cast_slice(map.texels()),
+        );
+        let view = texture.create_view(&Default::default());
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &self.pipeline.get_bind_group_layout(3),
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: inputs.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 2, resource: results.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&view) },
+                wgpu::BindGroupEntry { binding: 4, resource: placed.as_entire_binding() },
+            ],
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(3, &group, &[]);
+            pass.dispatch_workgroups(points.len() as u32, 1, 1);
+        }
+        encoder.copy_buffer_to_buffer(&results, 0, &read, 0, read.size());
+        queue.submit([encoder.finish()]);
+        read.map_async(wgpu::MapMode::Read, .., |result| result.expect("map"));
+        device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+        let values: Vec<[f32; 4]> = {
+            let mapped = read.get_mapped_range(..).expect("mapped");
+            bytemuck::pod_collect_to_vec(&mapped[..])
+        };
+        read.unmap();
+        values
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|[moved, slope]| {
+                (Vec3::from_slice(&moved[..3]), Vec2::new(slope[0], slope[1]), Vec2::new(moved[3], slope[2]))
+            })
+            .collect()
+    }
+}
+
+/// GPU against CPU at the coast (M6 H2): the sea's shore waves and swash, at rest points from the sand out past the
+/// shallows across the break and at five times, at a storm and half one, within 1e-3 m and 1e-3 of slope of the
+/// twin's; and the height the twin reads where the GPU moved each point is the GPU's own, within 1e-3 m, as a
+/// swimmer's bob reads it, the map read as the twin reads it. Far off, where the grid fades the breakers' own
+/// waves out, the sea's waves still give way to them whole, so the open swell never crosses the waterline at any
+/// distance; and outside the band the map reads its nearest edge texel, as the twin's does: land on its landward
+/// side, where the sea rests under the sand, and open sea elsewhere.
+#[test]
+#[ignore = "needs a GPU"]
+fn the_gpu_breaks_the_sea_on_its_coast_as_the_twin_does() {
+    const TOLERANCE: f32 = 1e-3;
+    let sampler = ShoreSampler::new();
+    let (origin, texel, size, texels) = beach();
+    let map = ShoreMap::new(origin, texel, size, texels).expect("whole");
+    let storm = swell().set().expect("valid").resolve();
+    for share in [1.0, 0.5] {
+        let state = SeaState { storm, share };
+        let (waves, train) = (state.waves(MAX_WAVES), state.shore());
+        assert!(train.amplitude > 0.0);
+        let mut points = Vec::new();
+        for time in [0.0_f32, 3.3, 7.9, 41.37, 3599.9] {
+            for index in 0..80 {
+                let at = Vec2::new(index as f32 * 0.9 - 10.0, (index % 7) as f32 * 3.1 - 9.0);
+                points.push([at.x, at.y, time, MAX_WAVES as f32]);
+            }
+        }
+        let drawn = sampler.sample(&waves, (&map, train), &points, 1.0);
+        let mut worst = (0.0_f32, 0.0_f32, 0.0_f32);
+        let mut broke = 0;
+        for (point, (moved, slope, read)) in points.iter().zip(&drawn) {
+            let rest = Vec2::new(point[0], point[1]);
+            let time = point[2];
+            let info = map.at(rest);
+            assert!(
+                read.distance(Vec2::new(info.depth, info.shore)) <= TOLERANCE,
+                "{point:?}: {read} {info:?}"
+            );
+            let twin = (
+                waves.displacement_at_coast((&map, train), rest, time),
+                waves.slope_at_coast((&map, train), rest, time),
+            );
+            let ground = rest + Vec2::new(moved.x, moved.z);
+            let height = waves.height_at_coast((&map, train), ground, time);
+            worst = (
+                worst.0.max(moved.distance(twin.0)),
+                worst.1.max(slope.distance(twin.1)),
+                worst.2.max((height - moved.y).abs()),
+            );
+            assert!(
+                moved.distance(twin.0) <= TOLERANCE && slope.distance(twin.1) <= TOLERANCE,
+                "{share} of a storm, {point:?}: the GPU's {moved} and {slope}, the twin's {twin:?}"
+            );
+            assert!(
+                (height - moved.y).abs() <= TOLERANCE,
+                "{share}, {point:?}: the twin reads {height}, the GPU {moved}"
+            );
+            broke += usize::from(moved.distance(waves.displacement(rest, time)) > 0.05);
+        }
+        assert!(broke > points.len() / 4, "the breakers move the coast: {broke} of {}", points.len());
+        let faded = sampler.sample(&waves, (&map, train), &points, 0.0);
+        let mut held = 0;
+        for (point, (moved, slope, _)) in points.iter().zip(&faded) {
+            let (rest, time) = (Vec2::new(point[0], point[1]), point[2]);
+            let info = map.at(rest);
+            let give = 1.0 - train.breaker(&info, time).envelope;
+            let swell = waves.displacement(rest, time);
+            let left = (swell * give + Vec3::Y * train.lift(&info, time), waves.slope(rest, time) * give);
+            assert!(
+                moved.distance(left.0) <= TOLERANCE && slope.distance(left.1) <= TOLERANCE,
+                "{share}, {point:?}, faded: the GPU's {moved} and {slope}, the swell's giving way {left:?}"
+            );
+            held += usize::from(give < 0.1 && swell.length() > 0.05);
+        }
+        assert!(held > points.len() / 10, "the swell gives way far off: {held} of {}", points.len());
+        // Outside the band the shader reads its nearest edge texel, as the twin does: on its landward side the
+        // land, where the sea rests under the sand however flat the beach; elsewhere open sea, whose waves are the
+        // open sea's.
+        let (land, open) = (Vec2::new(0.0, -32.0), Vec2::new(25.5, 31.75));
+        let outside = [
+            ((-45.0, 0.0), land),
+            ((-41.0, 10.0), land),
+            ((-20.0, -35.0), land),
+            ((-200.0, 5.0), land),
+            ((80.0, 0.0), open),
+            ((10.0, 40.0), open),
+            ((60.0, -50.0), open),
+        ];
+        let points: Vec<[f32; 4]> =
+            outside.iter().map(|&((x, z), _)| [x, z, 7.9, MAX_WAVES as f32]).collect();
+        for (((point, reads), (moved, slope, read)), at) in
+            outside.iter().zip(sampler.sample(&waves, (&map, train), &points, 1.0)).zip(&points)
+        {
+            assert!(read.distance(*reads) <= 1e-4, "{point:?}: {read}");
+            let rest = Vec2::from(*point);
+            let twin = waves.displacement_at_coast((&map, train), rest, at[2]);
+            assert!(moved.distance(twin) <= TOLERANCE, "{point:?}: the GPU's {moved}, the twin's {twin}");
+            let expected = if *reads == land { Vec3::ZERO } else { waves.displacement(rest, at[2]) };
+            assert!(moved.distance(expected) <= TOLERANCE, "{point:?}: {moved}");
+            if *reads == land {
+                assert!(slope.length() <= TOLERANCE, "{point:?}: {slope}");
+            }
+        }
+        eprintln!(
+            "{share} of a storm at the coast: within {} m, {} of slope and {} m of height",
+            worst.0, worst.1, worst.2
+        );
+    }
+}
+
+/// The sea with its coast through the renderer (M6 H2): on every shipped tier a storm's sea over the beach draws
+/// from above without a validation error, its coast's texture in its vertex stage, and moves near the shore as it
+/// doesn't without; looking down past the band's landward side, where no ground covers it, the sea is drawn, its
+/// pixels reading open sea there (the band's ring of land would draw it see-through); with shore waves off, its
+/// coast's texture isn't uploaded, the sea drawn to the byte as one with no coast.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_sea_breaks_on_its_coast_on_every_tier() {
+    let instance = GpuInstance::new(&GpuInstanceDesc::default()).expect("instance");
+    let gpu = Arc::new(GpuContext::new(&instance, &GpuContextDesc::default(), None).expect("device"));
+    let look = |material| WaterLook {
+        material,
+        probe: None,
+        shore_margin: 1.0,
+        shown: true,
+        ..WaterLook::default()
+    };
+    let (origin, texel, (width, height), texels) = beach();
+    let coast = WaterInfo { origin, texel, width, height, texels: &texels, flow_scale: 0.0 };
+    let wavy = WaterMaterial { waves: swell(), ..still() };
+    for tier in TierTable::shipped().tiers() {
+        let settings = tier.render_settings();
+        let seaward = (Vec3::new(-6.0, 3.0, 0.0), Vec3::new(8.0, -1.0, 0.0));
+        let draw_from =
+            |(eye, target): (Vec3, Vec3), settings: RenderSettings, coast: Option<WaterInfo<'_>>| {
+                let mut harness = Harness::on(gpu.clone(), settings, AMBIENT);
+                harness.camera = CameraData::look_at(eye, target, Vec3::Y, FOV, 1.0, 0.05);
+                harness.sea = 1.0;
+                let material = harness.material(&wavy);
+                harness.renderer.upload_sea(0.0, coast, look(Some(material))).expect("a sea");
+                harness.settle(3)
+            };
+        let draw = |settings, coast| draw_from(seaward, settings, coast);
+        let with = draw(settings, Some(coast));
+        let without = draw(settings, None);
+        let mut off = settings;
+        off.water.ocean.shore = false;
+        let (off, bare) = (draw(off, Some(coast)), draw(off, None));
+        assert_eq!(off.pixels, bare.pixels, "{:?}: shore waves off upload no coast", tier.id);
+        let moved = with.pixels.iter().zip(&without.pixels).filter(|(a, b)| a != b).count();
+        assert!(moved > 100, "{:?}: the coast draws: {moved} pixels", tier.id);
+        assert!(with.covered() > (SIDE * SIDE / 4) as usize, "{:?}: {}", tier.id, with.covered());
+        let inland =
+            draw_from((Vec3::new(-70.0, 6.0, 0.0), Vec3::new(-80.0, 0.0, 0.0)), settings, Some(coast));
+        let covered = inland.covered();
+        assert!(
+            covered > (SIDE * SIDE / 2) as usize,
+            "{:?}: the sea past the land's edge: {covered}",
+            tier.id
+        );
+    }
 }

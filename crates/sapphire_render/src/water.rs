@@ -38,14 +38,23 @@
 //!   ring, and a skirt out to the horizon. It sums the body's waves as a lake does, so the twin answers it, each
 //!   wave fading out where the rings' squares grow past a quarter of it; Mobile-Low's sea sums none and lies
 //!   flat. Its two pipelines (the grid's surface and underside, from the same fragments) are built only for a sea
-//!   ([`PipelineInventory::ocean`]), and its info texture is one texel of open water, deep and far from any shore,
-//!   so its shore fades in by the scene's depth where the tier reads it (H2 brings the coast's).
+//!   ([`PipelineInventory::ocean`]).
 //! - **Running water** (M6 H3b): a body whose info texture holds a current (a river's: its cooked flow scale
 //!   above 0) draws its ripples riding it along the ribbon's `v` at the current's speed, in two phases half a
 //!   cycle apart with a noise moving each point's start ([`WaterSettings::flow_phases`]: one on Mobile-Low),
 //!   foam where it runs fast and shallow by the shore or a rock, and each of its falls ([`WaterFall`], the river
 //!   cook's, at most [`MAX_FALLS`] a body) streaks down its face and foam bands at its lip and foot. A still
 //!   body's pixels take none of it, as they were. The material holds the terms (`WaterMaterial::flow`).
+//! - **The coast** (M6 H2, `sapphire_look::water`'s coast model): the sea's info texture is its cooked band along the
+//!   zone's coast, ringed by land on its landward side (or one texel of open sea where it has none), which its grid's
+//!   vertex stage reads too (outside the band, its nearest edge texel, so the sea rests under the land past it, as do
+//!   the pixels' slope and crest foam, while their depth and shore distance read open sea there on every side): where
+//!   the bed shoals near the shore, a train of breakers at the period and amplitude of the sea's largest wave at the
+//!   frame's share (`WaterBody::shape.zw`) runs in along the shore distance's gradient, steepening as it breaks, and
+//!   the swash runs up the sand and back on its period, a sheet of foam and wet film where it stands over the land.
+//!   Mobile-Low's flat sea draws its foam line alone, breathing with the swash's period. [`OceanSettings::shore`]
+//!   switches it, by an override constant (`OCEAN_SHORE`) on the sea's pipelines alone; off, the sea draws as H1b's
+//!   did, and its coast's texture isn't uploaded: `Renderer::upload_sea` drops it for one texel of open sea.
 //! - **Counters** ([`WaterStats`], rule R9): bodies, draws, triangles, the screen pixels the drawn bodies'
 //!   bounds cover (an upper bound of what the water shades), the bytes of the info textures and meshes, the
 //!   info textures' also a row of the memory ledger, the waves the drawn bodies sum, the sea's rings and
@@ -70,7 +79,7 @@ use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3, Vec4};
 use sapphire_assets::material::{EnvironmentMaterial, Material, MaterialFamily, WaterMaterial, WaterParams};
 use sapphire_assets::texture::Swizzle;
-use sapphire_look::water::{MAX_WAVES, SeaState};
+use sapphire_look::water::{MAX_WAVES, SWASH_LANDWARD, SeaState, ShoreTrain, info_placement};
 use sapphire_rhi::wgpu;
 use sapphire_rhi::wgpu::util::DeviceExt;
 use serde::{Deserialize, Serialize};
@@ -107,6 +116,7 @@ mod override_constant {
     pub const WAVES: &str = "WATER_WAVES";
     pub const OCEAN_CELLS: &str = "OCEAN_CELLS";
     pub const FLOW_PHASES: &str = "WATER_FLOW_PHASES";
+    pub const OCEAN_SHORE: &str = "OCEAN_SHORE";
 }
 
 /// The open sea's info texel (`sapphire_zone::water::drawn`'s layout): as deep as the texture says (25.5 m), as far
@@ -179,16 +189,29 @@ pub struct OceanSettings {
     /// Whether the sea sums the body's waves (the tier's [`WaterSettings::waves`] of them); off, it lies flat
     /// (Mobile-Low).
     pub waves: bool,
+    /// Whether the sea draws its coast (M6 H2): its cooked band's info texture, and where it sums waves, the
+    /// breakers and the swash; where it lies flat, its foam line breathing with the swash's period. Off, the sea
+    /// draws as open water to its shore, as H1b's did (the sandbox's `--shore-waves off`).
+    pub shore: bool,
 }
 
 impl Default for OceanSettings {
-    /// Desktop-High's: 7 rings of 64 from half a metre, about a kilometre each way.
+    /// Desktop-High's: 7 rings of 64 from half a metre, about a kilometre each way, with its coast.
     fn default() -> Self {
-        Self { rings: 7, cells: 64, spacing: 0.5, waves: true }
+        Self { rings: 7, cells: 64, spacing: 0.5, waves: true, shore: true }
     }
 }
 
 impl OceanSettings {
+    /// `water.wgsl`'s `OCEAN_SHORE`: 0 no coast, 1 its foam line alone (a flat sea), 2 breakers and swash.
+    fn shore_code(&self) -> u8 {
+        match (self.shore, self.waves) {
+            (false, _) => 0,
+            (true, false) => 1,
+            (true, true) => 2,
+        }
+    }
+
     /// How far the rings reach from their middle each way, metres; the skirt runs on from there to the horizon.
     pub fn reach(&self) -> f32 {
         f32::from(self.cells / 2) * self.spacing * (1u32 << self.rings.saturating_sub(1)) as f32
@@ -264,16 +287,18 @@ impl WaterSettings {
         ]
     }
 
-    /// The sea's grid pipelines' constants: the surface's, its waves none where the tier's sea lies flat, and the
-    /// rings' squares a side.
-    fn grid_constants(self, prepass: bool) -> [(&'static str, f64); 8] {
-        let mut constants = [("", 0.0); 8];
+    /// The sea's grid pipelines' constants: the surface's, its waves none where the tier's sea lies flat, the
+    /// rings' squares a side, and its coast (M6 H2): none, its foam line alone where it lies flat, or breakers and
+    /// swash.
+    fn grid_constants(self, prepass: bool) -> [(&'static str, f64); 9] {
+        let mut constants = [("", 0.0); 9];
         let surface = self.constants(prepass);
         constants[..7].copy_from_slice(&surface);
         if !self.ocean.waves {
             constants[5].1 = 0.0;
         }
         constants[7] = (override_constant::OCEAN_CELLS, f64::from(self.ocean.cells));
+        constants[8] = (override_constant::OCEAN_SHORE, f64::from(self.ocean.shore_code()));
         constants
     }
 }
@@ -319,7 +344,8 @@ pub(crate) struct GpuWaterBody {
     params: WaterParams,
     /// xy: the info texture's origin (x, z); zw: one over its width and height in metres.
     info: [f32; 4],
-    /// x: how far the drawn surface runs onto land, metres; y: the sea's height (M6 H1b); zw: 0.
+    /// x: how far the drawn surface runs onto land, metres; y: the sea's height (M6 H1b); zw: the sea's breakers
+    /// (M6 H2, [`ShoreTrain`]), their amplitude and whole cycles in the hour.
     shape: [f32; 4],
     /// x: its probe among those shown, or [`NO_PROBE`].
     probe: [u32; 4],
@@ -433,8 +459,8 @@ pub struct WaterLook {
 enum Surface {
     /// A lake's or a river's cooked mesh.
     Mesh { vertices: wgpu::Buffer, indices: wgpu::Buffer, index_count: u32 },
-    /// The sea at its height, through the grid (M6 H1b).
-    Sea { height: f32 },
+    /// The sea at its height, through the grid (M6 H1b), with its coast's info texture if `coast` (M6 H2).
+    Sea { height: f32, coast: bool },
 }
 
 #[derive(Debug)]
@@ -773,9 +799,10 @@ impl Water {
                         min_binding_size: NonZeroU64::new(size_of::<GpuWaterBody>() as u64),
                     },
                 ),
+                // The info texture: the sea's grid reads its coast's in the vertex stage too (M6 H2).
                 entry(
                     1,
-                    S::FRAGMENT,
+                    S::VERTEX_FRAGMENT,
                     wgpu::BindingType::Texture {
                         sample_type: wgpu::TextureSampleType::Float { filterable: true },
                         view_dimension: wgpu::TextureViewDimension::D2,
@@ -1158,12 +1185,7 @@ impl Water {
             wgpu::BufferUsages::INDEX,
         );
         let texture = self.info_texture(queue, info.width, info.height, info.texels);
-        let placement = [
-            info.origin[0],
-            info.origin[1],
-            1.0 / (info.width as f32 * info.texel),
-            1.0 / (info.height as f32 * info.texel),
-        ];
+        let placement = info_placement(info.origin, info.texel, info.width, info.height);
         let index_count = surface.indices.len() as u32;
         let mesh_bytes = (size_of_val(surface.vertices) + size_of_val(surface.indices)) as u64;
         Ok(self.place(
@@ -1175,12 +1197,14 @@ impl Water {
         ))
     }
 
-    /// Uploads a zone's sea at `height` metres, drawn with `look` through the grid (M6 H1b), building the grid's
+    /// Uploads a zone's sea at `height` metres, drawn with `look` through the grid (M6 H1b), its coast's info
+    /// texture `coast` (M6 H2; none, or a tier that draws no coast, one texel of open sea), building the grid's
     /// pipelines if they aren't (a load-time cost a prewarm saves) and its indices, and the renderer's own material
     /// with the first body.
     pub(crate) fn upload_sea(
         &mut self,
         height: f32,
+        coast: Option<WaterInfo<'_>>,
         look: WaterLook,
         gpu: (&wgpu::Queue, &mut Materials, &[wgpu::BindGroupLayout]),
         sources: &ShaderSources,
@@ -1188,15 +1212,33 @@ impl Water {
         if !height.is_finite() {
             return Err(RenderError::InvalidWater("the sea's height isn't finite"));
         }
+        let coast = coast.filter(|_| self.ocean.shore);
+        if let Some(info) = coast
+            && (info.width == 0
+                || info.height == 0
+                || info.texels.len() as u64 != u64::from(info.width) * u64::from(info.height)
+                || !(info.texel.is_finite() && info.texel > 0.0))
+        {
+            return Err(RenderError::InvalidWater("its coast's info texture's texels don't add up"));
+        }
         let slot = self.free_slot()?;
         let queue = gpu.0;
         self.default_material(gpu)?;
         self.build(sources, BuildOn::ThisThread, WaterParts { bodies: false, sea: true });
         self.make_grid();
-        let texture = self.info_texture(queue, 1, 1, &[OPEN_SEA]);
-        // One texel over everything: the sampler clamps.
+        // The coast's band, ringed by land on its landward side; or one texel of open sea over everything. The sea
+        // never runs: no flow scale.
+        let info = match coast {
+            Some(info) => (
+                self.info_texture(queue, info.width, info.height, info.texels),
+                info_placement(info.origin, info.texel, info.width, info.height),
+                u64::from(info.width) * u64::from(info.height) * 4,
+                0.0,
+            ),
+            None => (self.info_texture(queue, 1, 1, &[OPEN_SEA]), [0.0; 4], 4, 0.0),
+        };
         let level = Vec3::new(0.0, height, 0.0);
-        Ok(self.place(slot, Surface::Sea { height }, (texture, [0.0; 4], 4, 0.0), ((level, level), 0), look))
+        Ok(self.place(slot, Surface::Sea { height, coast: coast.is_some() }, info, ((level, level), 0), look))
     }
 
     /// The grid's indices and rings' buffer, unless they're made.
@@ -1377,7 +1419,9 @@ impl Water {
             }
             let sea = match body.surface {
                 Surface::Mesh { .. } if self.pipelines.bodies.is_some() => None,
-                Surface::Sea { height } if self.pipelines.sea.is_some() && !sea_drawn => Some(height),
+                Surface::Sea { height, coast } if self.pipelines.sea.is_some() && !sea_drawn => {
+                    Some((height, coast))
+                }
                 _ => continue,
             };
             let water = |handle: &MaterialHandle| {
@@ -1395,11 +1439,19 @@ impl Water {
             // the surface: up and down by their amplitudes, across by their reaches. The sea's run to its horizon
             // about the eye, and where its tier lies flat, it sums none.
             let limit = if sea.is_some() && !self.ocean.waves { 0 } else { self.wave_limit };
-            params.waves = SeaState { storm: params.waves, share: self.sea }.waves(limit);
-            let (rise, reach) = (params.waves.max_amplitude(), params.waves.max_reach());
+            let state = SeaState { storm: params.waves, share: self.sea };
+            params.waves = state.waves(limit);
+            // The sea's breakers at its coast (M6 H2), from every wave of its storm whatever the tier sums, where
+            // the tier draws its coast; they raise it by their shoaled height and the swash's run at most.
+            let train = match sea {
+                Some((_, true)) => state.shore(),
+                _ => ShoreTrain::default(),
+            };
+            let breaks = if self.ocean.waves { train.max_rise() } else { 0.0 };
+            let (rise, reach) = (params.waves.max_amplitude() + breaks, params.waves.max_reach() + breaks);
             let grow = Vec3::new(reach, rise, reach);
             let bounds = match sea {
-                Some(height) => {
+                Some((height, _)) => {
                     let horizon = Vec3::new(grid::HORIZON, 0.0, grid::HORIZON);
                     let level = Vec3::new(eye.x, height, eye.z);
                     (level - horizon, level + horizon)
@@ -1443,7 +1495,10 @@ impl Water {
             self.stats.triangles += triangles * sides;
             self.stats.bound_pixels += pixels;
             self.stats.waves += params.waves.wave_count() as u32;
-            let height = sea.unwrap_or(0.0);
+            let height = sea.map_or(0.0, |(height, _)| height);
+            // Where the swash runs, the sea's film reaches as far up the sand.
+            let margin = body.look.shore_margin.max(0.0);
+            let margin = if train.amplitude > 0.0 { margin.max(SWASH_LANDWARD) } else { margin };
             let flowing = body.flow_scale > 0.0 && !self.still;
             self.stats.flowing += u32::from(flowing);
             // Still water draws no fall: a fall is where a river runs.
@@ -1457,7 +1512,7 @@ impl Water {
             let uniforms = GpuWaterBody {
                 params,
                 info: body.placement,
-                shape: [body.look.shore_margin.max(0.0), height, 0.0, 0.0],
+                shape: [margin, height, train.amplitude, train.cycles],
                 probe: [body.look.probe.unwrap_or(NO_PROBE), 0, 0, 0],
                 flow,
                 falls: falls.gpu(),
@@ -1857,7 +1912,8 @@ mod tests {
     }
 
     /// The sea's grid (M6 H1b): each tier's rings, cells and spacing inside their limits, its pipelines' constants
-    /// the surface's with the cells beside them, and Mobile-Low's sea flat (`WATER_WAVES` 0 on its grid alone).
+    /// the surface's with the cells beside them, and Mobile-Low's sea flat (`WATER_WAVES` 0 on its grid alone); and
+    /// its coast (M6 H2) on every tier, Mobile-Low's its foam line alone.
     #[test]
     fn the_tiers_seas_hold_their_grids_and_mobile_lows_lies_flat() {
         for (field, ocean) in [
@@ -1868,7 +1924,7 @@ mod tests {
         ] {
             assert_eq!(WaterSettings { ocean, ..WaterSettings::default() }.validate().unwrap_err().0, field);
         }
-        let grids: Vec<(u8, u8, f32, bool)> = crate::quality::TierTable::shipped()
+        let grids: Vec<(u8, u8, f32, bool, f64)> = crate::quality::TierTable::shipped()
             .tiers()
             .iter()
             .map(|tier| {
@@ -1879,11 +1935,26 @@ mod tests {
                 assert_eq!(constants[7], ("OCEAN_CELLS", f64::from(water.ocean.cells)), "{:?}", tier.id);
                 let summed = if water.ocean.waves { water.wave_count() } else { 0 };
                 assert_eq!(constants[5], ("WATER_WAVES", summed as f64), "{:?}", tier.id);
-                let OceanSettings { rings, cells, spacing, waves } = water.ocean;
-                (rings, cells, spacing, waves)
+                let OceanSettings { rings, cells, spacing, waves, shore } = water.ocean;
+                assert!(shore, "every tier draws the coast: {:?}", tier.id);
+                (rings, cells, spacing, waves, constants[8].1)
             })
             .collect();
-        assert_eq!(grids, [(7, 64, 0.5, true), (6, 48, 0.5, true), (5, 32, 1.0, true), (4, 16, 1.0, false)]);
+        assert_eq!(
+            grids,
+            [
+                (7, 64, 0.5, true, 2.0),
+                (6, 48, 0.5, true, 2.0),
+                (5, 32, 1.0, true, 2.0),
+                (4, 16, 1.0, false, 1.0)
+            ],
+            "Mobile-Low's flat sea draws its foam line alone"
+        );
+        let off = OceanSettings { shore: false, ..OceanSettings::default() };
+        assert_eq!(
+            WaterSettings { ocean: off, ..WaterSettings::default() }.grid_constants(true)[8],
+            ("OCEAN_SHORE", 0.0)
+        );
         // Desktop-High's rings reach about a kilometre each way.
         assert_eq!(OceanSettings::default().reach(), 1024.0);
     }

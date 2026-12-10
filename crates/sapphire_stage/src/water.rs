@@ -1,5 +1,5 @@
 //! The water's waves on the CPU (M6 H1a): the twin of what the renderer's water shader draws, for what
-//! reads the surface where it is drawn (the swim's bob today; H5's floaters and H2's shore events later).
+//! reads the surface where it is drawn (the swim's bob today; H5's floaters later).
 //!
 //! - **The same waves, the same sum:** each body's storm waves come from its water material's cooked block
 //!   (`WaterParams::waves`, what the renderer uploads), and every sample scales them by the frame's sea share
@@ -14,6 +14,10 @@
 //!   tier's sea lies flat (`OceanSettings::waves`, Mobile-Low's), so a swimmer never bobs on a flat sea.
 //!   It doesn't fade the waves with distance as the grid does (whole to `cells / 16` wavelengths from the eye,
 //!   none past twice that): near the eye they agree; a far floater (H5) reads waves the drawn sea has faded.
+//! - **The sea's coast (M6 H2):** where the tier draws it (its sea moving, `OceanSettings::shore` on), a sea with
+//!   its coast's info texture adds its breakers and swash as its grid does, reading the same texels
+//!   ([`ResolvedWaves::height_at_coast`]), so a swimmer bobs on a breaker as it's drawn; open water sums as
+//!   before, byte for byte. Like the waves, it doesn't fade with distance as the grid does.
 //! - **One clock:** the caller passes the time, which is the shaders' `frame.time.x`: the scene's `WorldClock`
 //!   presented at the frame's alpha (`FramePacket::time_seconds`), wrapped by `shader_time`.
 //! - **Shared state:** the share, the tier's count and the evaluations live behind one `Arc`, so a copy handed
@@ -22,18 +26,19 @@
 //! - **Presentation only:** nothing the simulation steps reads it, so no checksum moves.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-use sapphire_look::water::{MAX_WAVES, ResolvedWaves, SeaState};
+use sapphire_look::water::{MAX_WAVES, ResolvedWaves, SeaState, ShoreMap, ShoreTrain};
 use sapphire_math::Vec2;
 use sapphire_zone::water::WaterShape;
 
-/// A water body as the twin reads it: its shape, W2's, which the swim reads too (the zone's own volume), and its
-/// waves at a storm's share.
+/// A water body as the twin reads it: its shape, W2's, which the swim reads too (the zone's own volume), its
+/// waves at a storm's share, and a sea's coast's info texture (M6 H2), none for a lake or a river.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TwinBody {
     pub shape: WaterShape,
     pub storm: ResolvedWaves,
+    pub coast: Option<Arc<ShoreMap>>,
 }
 
 impl TwinBody {
@@ -52,6 +57,8 @@ struct TwinState {
     limit: AtomicU32,
     /// The sea's count (M6 H1b): the tier's, or 0 where its sea lies flat.
     sea_limit: AtomicU32,
+    /// Whether the tier draws the sea's coast (M6 H2): its sea moving, with its coast on.
+    coast: AtomicBool,
     evaluations: AtomicU32,
 }
 
@@ -77,6 +84,7 @@ impl WaterTwin {
             share: AtomicU32::new(0.0_f32.to_bits()),
             limit: AtomicU32::new(MAX_WAVES as u32),
             sea_limit: AtomicU32::new(MAX_WAVES as u32),
+            coast: AtomicBool::new(true),
             evaluations: AtomicU32::new(0),
         };
         Self { bodies: seas_last(bodies.into()), state: Arc::new(state) }
@@ -123,6 +131,23 @@ impl WaterTwin {
         self.state.sea_limit.load(Ordering::Relaxed) as usize
     }
 
+    /// Sets whether the tier draws the sea's coast (M6 H2, [`coast_drawn`]), for every copy.
+    pub fn follow_coast(&self, drawn: bool) {
+        self.state.coast.store(drawn, Ordering::Relaxed);
+    }
+
+    /// Whether the twin reads a sea's coast (M6 H2).
+    #[must_use]
+    pub fn coast(&self) -> bool {
+        self.state.coast.load(Ordering::Relaxed)
+    }
+
+    /// `body`'s coast and breakers as this frame draws them, if it's a sea with a coast the tier draws.
+    fn coast_of<'a>(&self, body: &'a TwinBody) -> Option<(&'a ShoreMap, ShoreTrain)> {
+        let map = body.coast.as_deref().filter(|_| self.coast() && is_sea(&body.shape))?;
+        Some((map, SeaState { storm: body.storm, share: self.share() }.shore()))
+    }
+
     /// `body`'s waves as this frame draws them: a sea's at the sea's count.
     fn waves(&self, body: &TwinBody) -> ResolvedWaves {
         let limit = if is_sea(&body.shape) { self.sea_limit() } else { self.limit() };
@@ -136,13 +161,21 @@ impl WaterTwin {
         let ground = Vec2::new(x, z);
         let Some(body) = self.bodies.iter().find(|body| body.holds(ground)) else { return 0.0 };
         self.state.evaluations.fetch_add(1, Ordering::Relaxed);
-        self.waves(body).height(ground, seconds)
+        match self.coast_of(body) {
+            Some(coast) => self.waves(body).height_at_coast(coast, ground, seconds),
+            None => self.waves(body).height(ground, seconds),
+        }
     }
 
-    /// The most any body's surface rises or falls from rest this frame, metres.
+    /// The most any body's surface rises or falls from rest this frame, metres: a sea's coast's breakers and swash
+    /// too (M6 H2).
     #[must_use]
     pub fn max_amplitude(&self) -> f32 {
-        self.bodies.iter().map(|body| self.waves(body).max_amplitude()).fold(0.0, f32::max)
+        let rise = |body| {
+            let breakers = self.coast_of(body).map_or(0.0, |(_, train)| train.max_rise());
+            self.waves(body).max_amplitude() + breakers
+        };
+        self.bodies.iter().map(rise).fold(0.0, f32::max)
     }
 
     /// The evaluations since the last take, which starts the count again (the frame's stats take them).
@@ -156,6 +189,12 @@ impl WaterTwin {
 pub(crate) fn wave_limits(water: &sapphire_render::WaterSettings) -> (usize, usize) {
     let limit = water.wave_count();
     (limit, if water.ocean.waves { limit } else { 0 })
+}
+
+/// Whether the tier draws the sea's coast's breakers and swash (M6 H2): its coast on and its sea moving, as its
+/// grid's `OCEAN_SHORE` 2.
+pub(crate) fn coast_drawn(water: &sapphire_render::WaterSettings) -> bool {
+    water.ocean.shore && water.ocean.waves
 }
 
 /// Whether `shape` is a sea, which holds every column.
@@ -205,7 +244,7 @@ mod tests {
     #[test]
     fn a_copy_follows_the_frames_share_and_counts_its_evaluations() {
         let outline = vec![[-10.0, -10.0], [10.0, -10.0], [10.0, 10.0], [-10.0, 10.0]];
-        let body = TwinBody { shape: WaterShape::Lake { outline, height: 0.0 }, storm: storm() };
+        let body = TwinBody { shape: WaterShape::Lake { outline, height: 0.0 }, storm: storm(), coast: None };
         let twin = WaterTwin::new(vec![body.clone()]);
         let copy = twin.clone();
         assert_eq!(copy.height(1.0, 2.0, 3.0), 0.0, "calm until told");
@@ -238,10 +277,13 @@ mod tests {
     #[test]
     fn the_twin_holds_the_sea_everywhere_a_lake_doesnt() {
         let outline = vec![[-10.0, -10.0], [10.0, -10.0], [10.0, 10.0], [-10.0, 10.0]];
-        let lake =
-            TwinBody { shape: WaterShape::Lake { outline, height: 0.0 }, storm: ResolvedWaves::default() };
+        let lake = TwinBody {
+            shape: WaterShape::Lake { outline, height: 0.0 },
+            storm: ResolvedWaves::default(),
+            coast: None,
+        };
         let swell = storm();
-        let sea = TwinBody { shape: WaterShape::Ocean { height: -14.0 }, storm: swell };
+        let sea = TwinBody { shape: WaterShape::Ocean { height: -14.0 }, storm: swell, coast: None };
         let twin = WaterTwin::new(vec![sea.clone(), lake.clone()]);
         assert_eq!(twin.bodies(), [lake.clone(), sea.clone()], "the sea last");
         assert_eq!(twin.with_bodies(vec![sea, lake]).bodies()[1].shape, WaterShape::Ocean { height: -14.0 });
@@ -266,13 +308,67 @@ mod tests {
         let (limit, sea_limit) = wave_limits(&water);
         assert_eq!((limit, sea_limit), (water.wave_count(), 0));
         let outline = vec![[-10.0, -10.0], [10.0, -10.0], [10.0, 10.0], [-10.0, 10.0]];
-        let lake = TwinBody { shape: WaterShape::Lake { outline, height: 0.0 }, storm: storm() };
-        let sea = TwinBody { shape: WaterShape::Ocean { height: -14.0 }, storm: storm() };
+        let lake = TwinBody { shape: WaterShape::Lake { outline, height: 0.0 }, storm: storm(), coast: None };
+        let sea = TwinBody { shape: WaterShape::Ocean { height: -14.0 }, storm: storm(), coast: None };
         let twin = WaterTwin::new(vec![lake, sea]);
         twin.follow(1.0, limit, sea_limit);
         assert_eq!(twin.height(40.0, 3.0, 3.0), 0.0, "the flat sea");
         assert!(twin.height(1.0, 2.0, 3.0).abs() > 1e-3, "the lake's waves");
         let lake_only = SeaState { storm: storm(), share: 1.0 }.waves(limit).max_amplitude();
         assert_eq!(twin.max_amplitude(), lake_only);
+    }
+    /// A plane beach falling 1 in 8 to the east from x = 0, as the sea's coast cooks it: 2 m texels from x = -40 to
+    /// +72 and z = -16 to +16, its ring land beside the sand and open sea elsewhere.
+    fn beach() -> Arc<ShoreMap> {
+        let (texel, width, height) = (2.0_f32, 56_u32, 16_u32);
+        let mut texels = Vec::new();
+        for j in 0..height {
+            for i in 0..width {
+                let x = -40.0 + (i as f32 + 0.5) * texel;
+                let ring = i == 0 || j == 0 || i == width - 1 || j == height - 1;
+                let depth = (x / 0.8).round().clamp(0.0, 255.0) as u8;
+                let shore = ((x / 0.25).round().clamp(-128.0, 127.0) + 128.0) as u8;
+                let edge = if x < 0.0 { [0, 0, 128, 128] } else { [255, 255, 128, 128] };
+                texels.push(if ring { edge } else { [depth, shore, 128, 128] });
+            }
+        }
+        Arc::new(ShoreMap::new([-40.0, -16.0], texel, (width, height), texels).expect("whole"))
+    }
+
+    /// A sea with its coast (M6 H2) answers its breakers and swash near the shore as the model does, its open
+    /// water byte for byte as a sea without one, and rests under the land past its band; where the tier draws no
+    /// coast (a flat sea, or shore waves off), none.
+    #[test]
+    fn the_sea_breaks_on_its_coast_where_the_tier_draws_it() {
+        let swell = storm();
+        let coast = beach();
+        let shape = WaterShape::Ocean { height: -14.0 };
+        let sea = TwinBody { shape, storm: swell, coast: Some(Arc::clone(&coast)) };
+        let twin = WaterTwin::new(vec![sea]);
+        twin.follow(1.0, MAX_WAVES, MAX_WAVES);
+        let state = SeaState { storm: swell, share: 1.0 };
+        let (waves, train) = (state.waves(MAX_WAVES), state.shore());
+        let surf = Vec2::new(6.0, 1.0);
+        let wanted = waves.height_at_coast((&coast, train), surf, 3.0);
+        assert_eq!(twin.height(surf.x, surf.y, 3.0), wanted);
+        assert_ne!(wanted, waves.height(surf, 3.0), "the breakers move it");
+        assert!(twin.max_amplitude() > waves.max_amplitude());
+        for (x, z) in [(300.0, 40.0), (2000.0, 9000.0)] {
+            let open = waves.height(Vec2::new(x, z), 3.0);
+            assert_eq!(twin.height(x, z, 3.0).to_bits(), open.to_bits(), "open water at ({x}, {z})");
+        }
+        for (x, z) in [(-300.0, 5.0), (-2000.0, 9000.0)] {
+            assert!(twin.height(x, z, 3.0).abs() < 1e-6, "at rest under the land at ({x}, {z})");
+        }
+        let water = sapphire_render::WaterSettings::default();
+        assert!(coast_drawn(&water));
+        let flat = sapphire_render::OceanSettings { waves: false, ..water.ocean };
+        let off = sapphire_render::OceanSettings { shore: false, ..water.ocean };
+        for ocean in [flat, off] {
+            let settings = sapphire_render::WaterSettings { ocean, ..water };
+            assert!(!coast_drawn(&settings));
+            twin.follow_coast(coast_drawn(&settings));
+            assert_eq!(twin.height(surf.x, surf.y, 3.0), waves.height(surf, 3.0), "{ocean:?}");
+        }
     }
 }

@@ -299,7 +299,7 @@ fn a_sea_never_freezes() {
     harness.camera =
         CameraData::look_at(Vec3::new(0.0, 4.0, 0.0), Vec3::new(0.0, -1.0, -12.0), Vec3::Y, FOV, 1.0, 0.05);
     let liquid = WaterLook { frozen: false, ..frozen() };
-    let sea = harness.renderer.upload_sea(-1.0, liquid).expect("a sea");
+    let sea = harness.renderer.upload_sea(-1.0, None, liquid).expect("a sea");
     harness.renderer.set_water_look(sea, liquid);
     let frame = harness.settle(2);
     assert_eq!(frame.stats.water.pipelines, 2, "the grid's two alone, not the bodies' pair");

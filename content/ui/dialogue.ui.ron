@@ -43,18 +43,24 @@
                     shrink: 0,
                 ),
                 binds: [(to: Shown, path: "first.shown")],
-                look: (shape: Slice(sprite: Button, corner: 8), fill: Color((36, 44, 92, 255))),
+                look: (shape: Slice(sprite: Bar, corner: 8), fill: Color((12, 16, 34, 225))),
                 focus: (
                     focused: (
-                        shape: Slice(sprite: Button, corner: 8),
-                        fill: Gradient(from: (64, 104, 196, 255), to: (116, 68, 188, 255), angle: 0),
-                        outline: (color: (230, 240, 255, 255), width: 2),
+                        shape: Slice(sprite: Bar, corner: 8),
+                        fill: Gradient(from: (52, 64, 100, 240), to: (20, 26, 52, 230), angle: 0),
+                        outline: (color: (255, 255, 255, 190), width: 1),
                     ),
                     pressed: (
-                        shape: Slice(sprite: Button, corner: 8),
+                        shape: Slice(sprite: Bar, corner: 8),
                         fill: Color((180, 204, 250, 255)),
                     ),
                 ),
+            ),
+            (
+                name: "first-rule",
+                parent: "first",
+                layout: (anchored: (left: Points(12), right: Points(12), bottom: Points(0)), height: Points(1)),
+                look: (fill: Color((255, 255, 255, 34))),
             ),
             (
                 name: "first-text",
@@ -79,18 +85,24 @@
                     shrink: 0,
                 ),
                 binds: [(to: Shown, path: "second.shown")],
-                look: (shape: Slice(sprite: Button, corner: 8), fill: Color((36, 44, 92, 255))),
+                look: (shape: Slice(sprite: Bar, corner: 8), fill: Color((12, 16, 34, 225))),
                 focus: (
                     focused: (
-                        shape: Slice(sprite: Button, corner: 8),
-                        fill: Gradient(from: (64, 104, 196, 255), to: (116, 68, 188, 255), angle: 0),
-                        outline: (color: (230, 240, 255, 255), width: 2),
+                        shape: Slice(sprite: Bar, corner: 8),
+                        fill: Gradient(from: (52, 64, 100, 240), to: (20, 26, 52, 230), angle: 0),
+                        outline: (color: (255, 255, 255, 190), width: 1),
                     ),
                     pressed: (
-                        shape: Slice(sprite: Button, corner: 8),
+                        shape: Slice(sprite: Bar, corner: 8),
                         fill: Color((180, 204, 250, 255)),
                     ),
                 ),
+            ),
+            (
+                name: "second-rule",
+                parent: "second",
+                layout: (anchored: (left: Points(12), right: Points(12), bottom: Points(0)), height: Points(1)),
+                look: (fill: Color((255, 255, 255, 34))),
             ),
             (
                 name: "second-text",
@@ -115,18 +127,24 @@
                     shrink: 0,
                 ),
                 binds: [(to: Shown, path: "third.shown")],
-                look: (shape: Slice(sprite: Button, corner: 8), fill: Color((36, 44, 92, 255))),
+                look: (shape: Slice(sprite: Bar, corner: 8), fill: Color((12, 16, 34, 225))),
                 focus: (
                     focused: (
-                        shape: Slice(sprite: Button, corner: 8),
-                        fill: Gradient(from: (64, 104, 196, 255), to: (116, 68, 188, 255), angle: 0),
-                        outline: (color: (230, 240, 255, 255), width: 2),
+                        shape: Slice(sprite: Bar, corner: 8),
+                        fill: Gradient(from: (52, 64, 100, 240), to: (20, 26, 52, 230), angle: 0),
+                        outline: (color: (255, 255, 255, 190), width: 1),
                     ),
                     pressed: (
-                        shape: Slice(sprite: Button, corner: 8),
+                        shape: Slice(sprite: Bar, corner: 8),
                         fill: Color((180, 204, 250, 255)),
                     ),
                 ),
+            ),
+            (
+                name: "third-rule",
+                parent: "third",
+                layout: (anchored: (left: Points(12), right: Points(12), bottom: Points(0)), height: Points(1)),
+                look: (fill: Color((255, 255, 255, 34))),
             ),
             (
                 name: "third-text",
@@ -151,18 +169,24 @@
                     shrink: 0,
                 ),
                 binds: [(to: Shown, path: "fourth.shown")],
-                look: (shape: Slice(sprite: Button, corner: 8), fill: Color((36, 44, 92, 255))),
+                look: (shape: Slice(sprite: Bar, corner: 8), fill: Color((12, 16, 34, 225))),
                 focus: (
                     focused: (
-                        shape: Slice(sprite: Button, corner: 8),
-                        fill: Gradient(from: (64, 104, 196, 255), to: (116, 68, 188, 255), angle: 0),
-                        outline: (color: (230, 240, 255, 255), width: 2),
+                        shape: Slice(sprite: Bar, corner: 8),
+                        fill: Gradient(from: (52, 64, 100, 240), to: (20, 26, 52, 230), angle: 0),
+                        outline: (color: (255, 255, 255, 190), width: 1),
                     ),
                     pressed: (
-                        shape: Slice(sprite: Button, corner: 8),
+                        shape: Slice(sprite: Bar, corner: 8),
                         fill: Color((180, 204, 250, 255)),
                     ),
                 ),
+            ),
+            (
+                name: "fourth-rule",
+                parent: "fourth",
+                layout: (anchored: (left: Points(12), right: Points(12), bottom: Points(0)), height: Points(1)),
+                look: (fill: Color((255, 255, 255, 34))),
             ),
             (
                 name: "fourth-text",
@@ -178,9 +202,9 @@
                 name: "panel",
                 parent: "stack",
                 layout: (direction: Column, gap: 6, shrink: 0, margin: (left: 2, right: 2), padding: (left: 24, right: 24, top: 16, bottom: 16)),
-                look: (shape: Slice(sprite: Button, corner: 16),
-                    fill: Color((20, 26, 60, 255)),
-                    outline: (color: (120, 190, 255, 255), width: 1.5),),
+                look: (shape: Slice(sprite: Bar, corner: 16),
+                    fill: Color((12, 16, 34, 240)),
+                    outline: (color: (255, 255, 255, 64), width: 1),),
             ),
             (
                 name: "speaker",
@@ -222,19 +246,25 @@
                     shrink: 0,
                 ),
                 binds: [(to: Shown, path: "next")],
-                look: (shape: Slice(sprite: Button, corner: 8), fill: Color((36, 44, 92, 255))),
+                look: (shape: Slice(sprite: Bar, corner: 8), fill: Color((255, 255, 255, 8))),
                 focus: (
                     first: true,
                     focused: (
-                        shape: Slice(sprite: Button, corner: 8),
-                        fill: Gradient(from: (64, 104, 196, 255), to: (116, 68, 188, 255), angle: 0),
-                        outline: (color: (230, 240, 255, 255), width: 2),
+                        shape: Slice(sprite: Bar, corner: 8),
+                        fill: Gradient(from: (255, 255, 255, 24), to: (255, 255, 255, 4), angle: 0),
+                        outline: (color: (255, 255, 255, 190), width: 1),
                     ),
                     pressed: (
-                        shape: Slice(sprite: Button, corner: 8),
+                        shape: Slice(sprite: Bar, corner: 8),
                         fill: Color((180, 204, 250, 255)),
                     ),
                 ),
+            ),
+            (
+                name: "next-rule",
+                parent: "next",
+                layout: (anchored: (left: Points(12), right: Points(12), bottom: Points(0)), height: Points(1)),
+                look: (fill: Color((255, 255, 255, 34))),
             ),
             (
                 name: "next-text",

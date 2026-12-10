@@ -10,7 +10,7 @@
         styles: [
             (name: "name", role: "body", size: 16, weight: 700),
             (name: "small", role: "body", size: 14, weight: 700),
-            (name: "banner", role: "display", size: 32, weight: 700),
+            (name: "banner", role: "display", size: 24, weight: 700),
             (name: "subtitle", role: "body", size: 20, weight: 500, line_height: 1.4),
             (name: "speaker", role: "body", size: 16, weight: 700),
         ],
@@ -22,7 +22,7 @@
             (
                 name: "player",
                 parent: "root",
-                layout: (anchored: (left: Points(16), top: Points(76)), direction: Row, align: Center, gap: 8),
+                layout: (anchored: (left: Points(16), top: Points(52)), direction: Row, align: Center, gap: 8),
                 binds: [(to: Opacity, path: "fight_words")],
             ),
             (
@@ -54,7 +54,7 @@
             (
                 name: "party",
                 parent: "root",
-                layout: (anchored: (left: Points(120), top: Points(108)), direction: Column, gap: 4),
+                layout: (anchored: (left: Points(120), top: Points(80)), direction: Column, gap: 4),
                 binds: [(to: Shown, path: "has_party"), (to: Opacity, path: "fight_words")],
             ),
             (
@@ -81,7 +81,7 @@
                 name: "party-first-tag",
                 parent: "party-first",
                 layout: (direction: Row, align: Center, padding: (left: 6, right: 6)),
-                look: (shape: Slice(sprite: Button, corner: 6), fill: Color((9, 12, 20, 235))),
+                look: (shape: Slice(sprite: Bar, corner: 6), fill: Color((9, 12, 20, 230))),
                 binds: [(to: Shown, path: "has_party_first")],
             ),
             (
@@ -118,7 +118,7 @@
                 name: "party-second-tag",
                 parent: "party-second",
                 layout: (direction: Row, align: Center, padding: (left: 6, right: 6)),
-                look: (shape: Slice(sprite: Button, corner: 6), fill: Color((9, 12, 20, 235))),
+                look: (shape: Slice(sprite: Bar, corner: 6), fill: Color((9, 12, 20, 230))),
                 binds: [(to: Shown, path: "has_party_second")],
             ),
             (
@@ -155,7 +155,7 @@
                 name: "party-third-tag",
                 parent: "party-third",
                 layout: (direction: Row, align: Center, padding: (left: 6, right: 6)),
-                look: (shape: Slice(sprite: Button, corner: 6), fill: Color((9, 12, 20, 235))),
+                look: (shape: Slice(sprite: Bar, corner: 6), fill: Color((9, 12, 20, 230))),
                 binds: [(to: Shown, path: "has_party_third")],
             ),
             (
@@ -171,7 +171,7 @@
             (
                 name: "enemy",
                 parent: "root",
-                layout: (anchored: (left: Points(0), right: Points(0), top: Points(58)), direction: Column, align: Center),
+                layout: (anchored: (left: Points(0), right: Points(0), top: Points(38)), direction: Column, align: Center),
                 binds: [(to: Shown, path: "has_enemy"), (to: Opacity, path: "fight_words")],
             ),
             (
@@ -236,9 +236,9 @@
                 name: "skip",
                 parent: "corner",
                 layout: (direction: Row, align: Center, justify: Center, min_width: Points(72), height: Points(44), padding: (left: 12, right: 12)),
-                look: (shape: Slice(sprite: Button, corner: 8), fill: Color((9, 12, 20, 235)), outline: (color: (226, 234, 240, 255), width: 1.5)),
+                look: (shape: Slice(sprite: Disc, corner: 22), fill: Color((9, 12, 20, 230)), outline: (color: (246, 250, 255, 200), width: 1)),
                 binds: [(to: Shown, path: "can_skip")],
-                focus: (pressed: (shape: Slice(sprite: Button, corner: 8), fill: Color((180, 204, 250, 255)))),
+                focus: (pressed: (shape: Slice(sprite: Disc, corner: 22), fill: Color((180, 204, 250, 255)))),
             ),
             (
                 name: "skip-text",
@@ -253,9 +253,9 @@
                 name: "pause",
                 parent: "corner",
                 layout: (direction: Row, align: Center, justify: Center, min_width: Points(72), height: Points(44), padding: (left: 12, right: 12)),
-                look: (shape: Slice(sprite: Button, corner: 8), fill: Color((9, 12, 20, 235)), outline: (color: (226, 234, 240, 255), width: 1.5)),
+                look: (shape: Slice(sprite: Disc, corner: 22), fill: Color((9, 12, 20, 230)), outline: (color: (246, 250, 255, 200), width: 1)),
                 binds: [(to: Shown, path: "touch")],
-                focus: (pressed: (shape: Slice(sprite: Button, corner: 8), fill: Color((180, 204, 250, 255)))),
+                focus: (pressed: (shape: Slice(sprite: Disc, corner: 22), fill: Color((180, 204, 250, 255)))),
             ),
             (
                 name: "pause-text",
@@ -266,7 +266,8 @@
                     color: (240, 246, 255, 255),
                 ),
             ),
-            // What the flow says for a moment: a checkpoint reached, a victory, a defeat.
+            // What the flow says for a moment: a checkpoint reached, a victory, a defeat. Words over the world with
+            // a shadow, on a strip plain under the words that fades out to both ends, rather than a slab (M6 W26).
             (
                 name: "banner",
                 parent: "root",
@@ -276,8 +277,26 @@
             (
                 name: "banner-band",
                 parent: "banner",
-                layout: (direction: Row, align: Center, justify: Center, padding: (left: 32, right: 32, top: 6, bottom: 6)),
+                layout: (direction: Row, align: Center, justify: Center, padding: (left: 112, right: 112, top: 4, bottom: 4)),
+            ),
+            (
+                name: "banner-strip-left",
+                parent: "banner-band",
+                layout: (anchored: (left: Points(0), top: Points(0), bottom: Points(0)), width: Points(96)),
+                look: (fill: Gradient(from: (9, 12, 20, 0), to: (9, 12, 20, 170), angle: 0)),
+            ),
+            // Plain under the words, so every letter has the same plate.
+            (
+                name: "banner-strip-middle",
+                parent: "banner-band",
+                layout: (anchored: (left: Points(96), right: Points(96), top: Points(0), bottom: Points(0))),
                 look: (fill: Color((9, 12, 20, 170))),
+            ),
+            (
+                name: "banner-strip-right",
+                parent: "banner-band",
+                layout: (anchored: (right: Points(0), top: Points(0), bottom: Points(0)), width: Points(96)),
+                look: (fill: Gradient(from: (9, 12, 20, 170), to: (9, 12, 20, 0), angle: 0)),
             ),
             (
                 name: "banner-text",
@@ -285,9 +304,9 @@
                 text: (
                     key: "hud-banner-checkpoint",
                     style: "banner",
-                    color: (255, 224, 150, 255),
+                    color: (255, 246, 228, 255),
                     key_from: (path: "banner", prefix: "hud-banner-"),
-                    shadow: (color: (0, 0, 0, 235), offset: (2, 2)),
+                    shadow: (color: (0, 0, 0, 150), offset: (1, 2)),
                 ),
             ),
             // What a cutscene or a fight's voice says (M3 Q4, M4 A2): who speaks and the line, low and centered,
@@ -309,14 +328,14 @@
                 name: "subtitle-solid",
                 parent: "subtitle-band",
                 layout: (anchored: (left: Points(0), right: Points(0), top: Points(0), bottom: Points(0))),
-                look: (shape: Slice(sprite: Button, corner: 8), fill: Color((9, 12, 20, 255))),
+                look: (shape: Slice(sprite: Bar, corner: 8), fill: Color((9, 12, 20, 255))),
                 binds: [(to: Shown, path: "subtitle_solid")],
             ),
             (
                 name: "subtitle-box",
                 parent: "subtitle-band",
                 layout: (anchored: (left: Points(0), right: Points(0), top: Points(0), bottom: Points(0))),
-                look: (shape: Slice(sprite: Button, corner: 8), fill: Color((9, 12, 20, 150))),
+                look: (shape: Slice(sprite: Bar, corner: 8), fill: Color((9, 12, 20, 150))),
                 binds: [(to: Opacity, path: "subtitle_band")],
             ),
             // A fight's line said before the newest and still up (M4 A8), above it on the same band: lines said

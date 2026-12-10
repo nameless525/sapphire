@@ -36,76 +36,18 @@ const NORMAL: f32 = 4.5;
 const LARGE: f32 = 3.0;
 
 /// Every text short of its bar today: its screen, its node, and its worst ratio as measured (held within 0.1).
-/// Each is a look call, reported in M4 A8's hand-back: the title's tagline, every row's amber value on its
-/// focused gradient, and the HUD's texts, drawn over the world with no plate (1:1 at worst, their shadows not
-/// counting), its banner and the subtitle band at its default. A row added since in the rows' own look joins them
-/// (M6 U10's range, M6 U13a's voice language, M6 U15's audio delay): the amber is the rows' look call, not a row's.
+/// Each is a look call: the title's tagline (M4 A8's hand-back), and the HUD's texts, drawn over the world with no
+/// plate (1:1 at worst, their shadows not counting), its banner over a strip fading to both ends (M6 W26's) and the
+/// subtitle band at its default. The rows' amber values on their focused gradient were on it until M6 W26's
+/// fainter focus put every one over 4.5:1.
 const KNOWN_SHORT: &[(&str, &str, f32)] = &[
     ("title", "tagline", 3.20),
-    ("settings", "language-value", 3.78),
-    ("settings", "voice-language-value", 3.78),
-    ("settings", "voice-pack-value", 3.78),
-    ("settings", "display-value", 3.87),
-    ("settings", "graphics-value", 3.87),
-    ("settings", "sound-value", 3.87),
-    ("settings", "subtitles-value", 3.87),
-    ("settings", "controls-value", 3.87),
-    ("settings", "privacy-value", 3.87),
-    ("display", "size-value", 3.78),
-    ("display", "text-value", 3.78),
-    ("display", "shake-value", 3.80),
-    ("display", "flashes-value", 3.78),
-    ("display", "camera-value", 3.80),
-    ("display", "timing-value", 3.83),
-    ("graphics", "quality-value", 3.74),
-    ("graphics", "cap-value", 3.75),
-    ("graphics", "dynamic-value", 3.83),
-    ("graphics", "saver-value", 3.83),
-    ("sound", "volume-value", 3.80),
-    ("sound", "music-value", 3.80),
-    ("sound", "effects-value", 3.80),
-    ("sound", "voice-value", 3.80),
-    ("sound", "mono-value", 3.83),
-    ("sound", "range-value", 3.75),
-    ("sound", "delay-value", 3.82),
-    ("sound", "rumble-value", 3.84),
-    ("subtitles", "shown-value", 3.84),
-    ("subtitles", "size-value", 3.78),
-    ("subtitles", "background-value", 3.78),
-    ("subtitles", "speakers-value", 3.84),
-    ("controls", "auto-target-value", 3.78),
-    ("controls", "hold-light-value", 3.82),
-    ("controls", "hold-heavy-value", 3.82),
-    ("controls", "hold-dodge-value", 3.82),
-    ("controls", "hold-skill-value", 3.82),
-    ("controls", "hold-lock-on-value", 3.82),
-    ("controls", "remap-value", 3.87),
-    ("remap_pad", "light-value", 3.86),
-    ("remap_pad", "heavy-value", 3.86),
-    ("remap_pad", "dodge-value", 3.86),
-    ("remap_pad", "skill-value", 3.86),
-    ("remap_pad", "ultimate-value", 3.85),
-    ("remap_pad", "swap-value", 3.85),
-    ("remap_pad", "lock-on-value", 3.85),
-    ("remap_pad", "jump-value", 3.85),
-    ("remap_keys", "move-forward-value", 3.86),
-    ("remap_keys", "move-back-value", 3.86),
-    ("remap_keys", "move-left-value", 3.86),
-    ("remap_keys", "move-right-value", 3.87),
-    ("remap_keys", "light-value", 3.87),
-    ("remap_keys", "heavy-value", 3.87),
-    ("remap_keys", "dodge-value", 3.81),
-    ("remap_keys", "skill-value", 3.87),
-    ("remap_keys", "ultimate-value", 3.86),
-    ("remap_keys", "swap-value", 3.84),
-    ("remap_keys", "lock-on-value", 3.87),
-    ("remap_keys", "jump-value", 3.80),
     ("hud", "player-name", 1.00),
     ("hud", "player-level", 1.00),
     ("hud", "enemy-name", 1.00),
     ("hud", "objective-label", 1.00),
     ("hud", "objective-text", 1.00),
-    ("hud", "banner-text", 2.12),
+    ("hud", "banner-text", 2.53),
     ("hud", "subtitle-speaker", 1.38),
     ("hud", "subtitle-line", 2.08),
 ];
@@ -513,4 +455,27 @@ fn the_measure_reads_ratios_as_wcag_does() {
     assert!(
         is_large(24.0, 400.0) && is_large(18.7, 700.0) && !is_large(18.7, 500.0) && !is_large(20.0, 400.0)
     );
+}
+
+/// A HUD button's glyph against its dark outline (M6 W26), held to WCAG 1.4.11's 3:1 for what a control needs
+/// to be seen: the disc is translucent, so over a bright world it reads a light grey a glyph alone can't stand
+/// apart from, and the outline is what does it. Measured over a black world and a white one, at the glyph's
+/// whole color and at the dimmest it's drawn (a cooling button's, 0.3 of it), and for the ultimate ready.
+#[test]
+fn every_hud_glyph_stands_apart_from_its_disc_over_any_world() {
+    let look = sapphire_ui::HudLook::shipped();
+    let cases = [
+        ("a button", look.button_fill, [255; 4], 1.0),
+        ("a button cooling", look.button_fill, [255; 4], 0.3),
+        ("the ultimate ready", look.ready_fill, look.lit, 1.0),
+    ];
+    for (what, fill, glyph, share) in cases {
+        for world in [[0.0; 3], [1.0; 3]] {
+            let disc = Linear::of(fill).over(world);
+            let glyph = Linear::of(glyph).scaled(share).over(disc);
+            let outline = Linear::of(look.glyph_outline).over(disc);
+            let seen = ratio(luminance(glyph), luminance(outline));
+            assert!(seen >= 3.0, "{what}'s glyph is {seen:.2}:1 against its outline over {world:?}");
+        }
+    }
 }

@@ -668,6 +668,24 @@ fn the_day_walks_the_exit_runs_places_at_their_hours() {
     assert!(ended > lamped && ended < 7.0 + 24.0, "the walk ends at {ended}, before the next morning");
 }
 
+/// The bench days' morning (M6 Y9, V10's known defect): a lamp lights by its zone's day's `day_night` (the stage's
+/// darkness, `Scene::light_the_dark`), which the morning key at 07:00 brings to 0, so every lamp along the walk is
+/// out from 07:00 to midday, 10:00 among them, where the night once blended into midday until 13:00 (they come on
+/// toward the dusk key after it); and lit at the night key. The nature day is the district's, body for body
+/// (`the_day_and_the_weather_states_are_their_sources`), so this holds both.
+#[test]
+fn the_lamps_are_out_by_morning() {
+    let (_, zone) = generated(Preset::Ci);
+    assert!(zone.lights.iter().filter(|light| light.at_night).count() > 10, "the walk's lamps");
+    let day = sapphire_tod::TodTimeline::from_ron(&fs::read_to_string(dir().join(DAY)).unwrap()).unwrap();
+    for quarter in 28..=52 {
+        let hours = quarter as f32 / 4.0;
+        assert_eq!(day.evaluate(hours).day_night, 0.0, "the lamps glow at {hours}");
+    }
+    assert_eq!(day.evaluate(10.0).day_night, 0.0);
+    assert_eq!(day.evaluate(23.0).day_night, 1.0, "and light at night");
+}
+
 /// M6 W13c: the zone names a kind of ground for every layer of its terrain, among its kinds, and each layer is
 /// the ground somewhere in its tiles, so a foot hears each kind on its own ground (`sapphire_cues`' step cue:
 /// stone and grass by name, sand and snow its default); its terrain's field has the pit's cut, and only it.

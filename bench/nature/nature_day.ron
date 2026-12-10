@@ -1,13 +1,63 @@
-// The benchmark nature zone's day (M6 W1): the district's day (`bench/district/district_day.ron`), its midday,
-// dusk and night keys, so a nature unit and a district unit at one hour light alike. The nature units stand at the
-// dusk key, `--time-of-day 19.75`, the forest's overlook among them. The zone's weather plan lays rain
-// over the dusk (`nature.ron`), so this day keys no weather of its own. A `TodTimeline` document
+// The benchmark nature zone's day (M6 W1): the district's day (`bench/district/district_day.ron`), its morning (M6
+// Y9's, at 07:00), midday, dusk and night keys, so a nature unit and a district unit at one hour light alike. M6 W20
+// will key this day's hours of its own; whichever of W20 and Y9 lands second keeps the other's (Y9's 07:00 morning).
+// The nature units stand at the dusk key, `--time-of-day 19.75`, the forest's overlook among them. The zone's weather
+// plan lays rain over the dusk (`nature.ron`), so this day keys no weather of its own. A `TodTimeline` document
 // (`sapphire_world::tod`): the zone's cook checks it and holds its text.
 (
     type: "sapphire::world::TodTimeline",
     version: 1,
     data: (
         keys: [
+            (
+                // Morning (M6 Y9): no night left at 07:00, and the sun where the night-to-midday line had it. Every
+                // group but the night's holds that line's value at 07:00 (`TodTimeline::evaluate(7.0)` on the day
+                // without this key: the sun 7.4 degrees up, its colour, the sky, fog, light and
+                // post as they were), so from 07:00 to 13:00 they follow the line they did and the 10:00 sun stands
+                // where it stood. The night's groups are the day's: `day_night`, the moon, its disc, the stars and the
+                // nebula at 0 and the emission at midday's 0.08, so the lamps (M6 V10) are out from 07:00 to the dusk.
+                // The grade is midday's: a key holds one grade and a segment shows its two keys' grades blended, so
+                // the night's grade no longer reaches past 07:00. Until 07:00 the night turns to morning.
+                time: 7.0,
+                sun: (direction: (-0.7888, -0.1282, 0.6011), color: (1.0109, 0.7285, 0.5611), intensity: 0.6571),
+                moon: (direction: (-0.6424, 0.418, -0.6424), color: (0.62, 0.72, 1.0), intensity: 0.0),
+                sky: (zenith: (0.01007, 0.0417, 0.2355), horizon: (0.176, 0.2737, 0.47), ground: (0.1242, 0.1314, 0.1807)),
+                ambient: (sky: (0.3927, 0.5263, 0.8571), ground: (0.1941, 0.1941, 0.255), intensity: 0.1943),
+                fog: (
+                    near: (color: (0.3585, 0.4398, 0.6058), density: 0.0006714, start: 32.86),
+                    far: (color: (0.9338, 0.9564, 1.0), density: 0.0012, start: 65.71),
+                    height: (color: (0.2024, 0.2712, 0.442), density: 0.001143, falloff: 0.01286),
+                    sun_inscatter: (0.07948, 0.07576, 0.07766),
+                    characters: 0.4,
+                ),
+                shadow_tint: (0.2538, 0.3453, 0.675),
+                character: (color: (0.8629, 0.856, 0.8986), intensity: 0.8243),
+                day_night: 0.0,
+                exposure: 0.2286,
+                grade: (contrast: 1.04, saturation: 1.18, lift: (0.0, 0.012, 0.03), gain: (1.02, 1.0, 0.97)),
+                bloom: (threshold: 0.8929, knee: 0.5, intensity: 0.3314, scatter: 0.7714),
+                vignette: (intensity: 0.2314, start: 0.4286, color: (0.001574, 0.002362, 0.009446)),
+                discs: (
+                    sun: (color: (1.0092, 0.7694, 0.6189), intensity: 22.86, glow: (0.05598, 0.05038, 0.03732), glow_size: 13.71),
+                    moon: (color: (1.0, 0.96, 0.86), intensity: 0.0),
+                ),
+                stars: 0.0,
+                nebula: (),
+                clouds: (
+                    lit: (0.4896, 0.499, 0.5902), shade: (0.1762, 0.2236, 0.3683), rim: (0.5549, 0.5662, 0.6335),
+                    coverage: 0.7429, cirrus: 0.3571,
+                ),
+                diffusion: (intensity: 0.8429, threshold: 0.1071, color: (0.887, 0.8953, 0.9559)),
+                character_bloom: (threshold: 1.357, strength: 0.5429),
+                gradients: [
+                    (shape: Linear(edge: 0.0), blend: Multiply, color: (0.695, 0.7521, 0.9671), opacity: 0.2543, end: 0.55),
+                    (shape: Linear(edge: 180.0), blend: Multiply, color: (0.6954, 0.7006, 0.8799), opacity: 0.1986, end: 0.45),
+                    (shape: Radial(center: (0.5, 0.42)), blend: SoftLight, color: (0.8531, 0.8719, 0.9339), opacity: 0.1, end: 0.9),
+                ],
+                lens_flare: (intensity: 0.2857, color: (1.0, 0.9714, 0.9127)),
+                emission: 0.08,
+                character_shade: (hue: (0.8, 0.87, 1.0), share: 0.3143),
+            ),
             (
                 // Midday: a strong warm sun from the east-south-east at about 37 degrees, so the buildings on the
                 // avenue's east side shade it, clearly cool shadows, a deep blue zenith over white cumulus.

@@ -6,7 +6,7 @@
 //! | File | What |
 //! |---|---|
 //! | `district.ron` | [`BenchDistrict`]: streets, building variants, props, lanterns, dressing, the look, and each preset's scale |
-//! | `district_day.ron` | The district's day: a midday key (13:00, M6 B4), a dusk key (19:45) and a night key (23:00) |
+//! | `district_day.ron` | The district's day: a morning key (07:00, M6 Y9), a midday key (13:00, M6 B4), a dusk key (19:45) and a night key (23:00) |
 //! | `prefabs/<name>.assembly.ron` | The props, by file stem: parametric shapes and builtins only, since no kit is under `bench/` |
 //! | `surfaces/<name>.ptex.ron` | Procedural texture specs ([`crate::procedural`]), the families texture sets are varied from |
 //!

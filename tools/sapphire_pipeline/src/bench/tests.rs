@@ -68,12 +68,12 @@ fn the_ci_preset_generates_the_same_bytes_on_every_machine() {
         ("cover/starflower", "9d0c231dda61c429bd71db8b25e9ffa30982b555058712b5a1acf30ba3bab6f5"),
         ("cover/tall_grass", "6470e832d17de4c50119599ee0fa8918f70967e9a17e09f1d5977e80049c7365"),
         ("cover/vine", "9af8924d6085258e1834c17877de91cc5be47913f243c5c7bde39d11d5f43227"),
-        ("district", "4dd392219f7b07c70abc8a8b8be718162d0f787477b5936debf9cbebb9c3f175"),
+        ("district", "272bd8ca3f4680c4ecdca5915775e67b7d8fae7ff8d7a503a6ccc86f08782b71"),
         ("district/buildings", "0575b459c177bfd94b694449ec8bc21709637d67415af940d34389e2e01b42b6"),
         ("district/materials", "57aaa0fc00432b725fe541e79abfa9e0b89db350aad58b9d6045af8e407685b0"),
         ("district/prefabs", "fd7f488cd15839048f1ecd7c2dc0f05d588fed511ddaedc1270d2e4b4923476c"),
         ("district/textures", "3e8613b7430eec9bb2d03163a999abe8ff34be45744a6c7908f0b94d853005c0"),
-        ("nature", "6132ddbc99ccf26c27c92e0ed42cf08d7e776d26c179a5d00f1f072538309723"),
+        ("nature", "0decf149aa6a74720e14553494e726bd2dbe3a77263c8b2c2aa178097f4e90bb"),
         ("nature/ambience", "0040b1268c3c56f5114752e01c6d40fd1d99a28ee259846e9989649ba5043924"),
         ("nature/floaters", "81b9247228bf46490398d95aa6227ed2d17606db3f126e4196262b0885ade7d4"),
         ("nature/grass", "682d33944411dc8bbc6a3a9a51066bdeb666845447e5bc9cb8a9cc0c471e915e"),
@@ -111,20 +111,20 @@ fn the_ci_preset_generates_the_same_bytes_on_every_machine() {
 /// lengths and bytes, in path order, as the `ci` tree's folders are above. Its terrain, water, scatter and
 /// tufts are integer hashes, the four operations, `floor`, `ceil` and `sqrt`, so these hold on every machine. A
 /// package that fills one of its areas moves them on purpose (m6-plan, W1): pin them again then, and the
-/// orchestrator re-baselines the units the change moves. Y9's `day` rail moved them last, after H5's floaters, V9's
-/// ambient life and V10's lamps along the walk.
+/// orchestrator re-baselines the units the change moves. Y9's `day` rail and the bench days' morning key moved them
+/// last, after H5's floaters, V9's ambient life and V10's lamps along the walk.
 #[test]
 fn the_nature_zone_generates_the_same_bytes_on_every_machine() {
     const PINNED: &[(Preset, &str)] = &[
         (
             Preset::Ci,
-            "d13cb2e9c4d880074f464931c5e9164bcb59b445017edb1c3f0c6b06b34af002 \
-             12edce28b029d7e29b60f2b32c310e6f7eaab129d2b2d142f693872ef93f1b49",
+            "7a75a275bb9a5077fa187ad6ffa16411b5766b458844fbcdbaf532793ad881d5 \
+             0786b8aef1994a83d3c27f9f1b3a390582fd6a785ea2765768083312dcadaffd",
         ),
         (
             Preset::Budget,
-            "c6896ad79f0fe537ea9c29c4909cb6f588c5ff2387fdf25a0677368200bae05f \
-             2575b2d014815a386a664947ca4b83c0585dd14a9cb27f4ba5ae3984c00b090b",
+            "09a9546b773866617c3a76e3ae801e17978d03b41bf1e3f96ba4a79a6c0a6426 \
+             219ed52486e268efdd3dfbef1c08a6b9d1cc3de7b6158b135015ca877404e0fa",
         ),
     ];
     let dir = TempDir::new("bench_nature");

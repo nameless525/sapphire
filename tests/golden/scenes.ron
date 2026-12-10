@@ -6178,7 +6178,7 @@
             // wetness full and puddles at 0.8), the character standing in the yard's puddles before the shelter. The
             // puddles mirror her, the shelter's front and the posts, traced into the last resolved frame at half the
             // scene's size, and the sky and the yard's probe where a ray leaves the screen. Her own lines are the line
-            // pass's; her reflection's are pixels of the frame. Metal only.
+            // pass's; her reflection's are pixels of the frame. Metal first: lavapipe's and WARP's follow from CI.
             (
                 name: "ssr-puddle-character",
                 ticks: 90,
@@ -6191,6 +6191,18 @@
                 ticks: 90,
                 args: ["--zone", "proving_ground:-24,0,25,0", "--time-of-day", "13", "--tier", "desktop-low",
                        "--ao", "off", "--capture-frames", "32", "--weather", "1,0.8", "--wet-characters", "off"],
+            ),
+            // Water's trace on a dry afternoon on Desktop-High: the nature river's fall from the bank below it, the
+            // river traced from its rest surface, so the fall's face, the bank's grass and the willow stand mirrored
+            // in it, bent by its ripples, over the zone's probes where a ray leaves the screen or finds nothing; the
+            // fall's own face, facing the camera, traces nothing. The river, not the lake: nothing stands within the
+            // march's 60 m of the lake's or the pond's water but their grass and rims, so their traces read as their
+            // probes. Metal first: lavapipe's and WARP's follow from CI.
+            (
+                name: "ssr-river-falls",
+                ticks: 90,
+                args: ["--zone", "nature", "--zone-walk", "falls", "--time-of-day", "16", "--tier", "desktop-high",
+                       "--ao", "off", "--capture-frames", "32", "--no-fog-volumes"],
             ),
         ],
     ),

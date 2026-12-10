@@ -1,6 +1,6 @@
 //! Glare (M6 V15, spec §5.12 "Glare"): a soft star of streaks about the frame's point-like bright lights, over the
-//! bloom's halo, as the reference games draw them. In the shipped scenes the enemy's glowing eyes throw a star; the
-//! lanterns, glowing areas, throw none.
+//! bloom's halo, as the reference games draw them. In the shipped scenes the enemy's glowing eyes throw a star, and
+//! so do the nature walk's lamp heads (M6 V10b); the lanterns, glowing areas, throw none.
 //!
 //! - **Where the arms are made:** in bloom's up pass at the level whose height is the first from the quarter at
 //!   most [`ROWS`] rows ([`level`]: the quarter up to 720 rows of post's input, the eighth at 1080 and 1440), so the

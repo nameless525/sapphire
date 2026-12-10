@@ -3229,12 +3229,11 @@
             // desktops that have glare, its star of arms drawn or not (`--glare off`): six arms on Desktop-High, four on
             // Desktop-Low, made in bloom's up pass at the eighth at both desktops' sizes (its twin), so `gpu post` holds
             // them; there's no pass of their own. Their cost is that level's texels times the arms' reads whatever the
-            // frame holds, so this frame prices them though it shows no glare: its lamps stay under the night key's
-            // bloom threshold until V10b gives their heads a hot core. The goldens show the star on the look-dev
-            // stand's enemy, whose plain bench logs no count rows. The kill line (V15's row): `on` over `off` by more
-            // than 0.1 ms of `gpu post` on either desktop. `Q_COUNTS=1` walks read `glare frames` (1 a frame the arms
-            // drew) and `glare reads` (the level's texels times the arms' taps, two reads each), and the pipelines,
-            // none after the load.
+            // frame holds; in this frame the near lamps' glowing heads (V10b) throw arms in `on`. The goldens show the
+            // star on the look-dev stand's enemy and on those heads (`glare-night-lamps`). The kill line (V15's row):
+            // `on` over `off` by more than 0.1 ms of `gpu post` on either desktop. `Q_COUNTS=1` walks read
+            // `glare frames` (1 a frame the arms drew) and `glare reads` (the level's texels times the arms' taps, two
+            // reads each), and the pipelines, none after the load.
             (
                 name: "glare",
                 about: "the nature walk at night with its lamps lit, the glare's star of arms drawn or not",

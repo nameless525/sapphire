@@ -6165,6 +6165,30 @@
                 args: ["--lods", "off", "--look-dev", "enemy", "--time-of-day", "22", "--tier", "desktop-low", "--ao", "off",
                        "--capture-frames", "32", "--local-air", "off", "--glare", "on"],
             ),
+            // The lamp heads' star (M6 V10b): `night-lamps-desktop-high`'s walk further on (tick 180), the next lamp
+            // about 16 m ahead, with `--glare on`: its glowing head, about 13 px across, throws glare's six arms (V15);
+            // the heads further on, about 7 px, throw none. The probe grid, reflection probes and fog volumes are
+            // pinned off, as `night-lamps-*`'s are. Metal only.
+            (
+                name: "glare-night-lamps",
+                ticks: 180,
+                args: ["--zone", "nature", "--zone-walk", "walk", "--time-of-day", "22", "--tier", "desktop-high",
+                       "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes",
+                       "--precipitation-kinds", "rain-snow", "--glare", "on", "--shedding", "off"],
+            ),
+            // The moon's flare (M6 V10b): the nature zone at 23:00 under a clear sky (`--weather-state clear`, as its
+            // plan rains from 19:00), the orbit camera turned toward the moon and looking up from 12° below her middle
+            // (a steeper pitch, as −20° was, puts the eye under the clearing's ground and she floats), which the bench
+            // day's `lens_flare.moon` (0.12) lights: grass to the horizon with her shadow on it, the default lens's
+            // ring and streak on the moon and its ghosts along the axis through the middle, eased by the same step as
+            // the sun's. Metal only.
+            (
+                name: "moon-flare-night",
+                ticks: 90,
+                args: ["--zone", "nature", "--time-of-day", "23", "--view", "205,-12", "--tier", "desktop-high",
+                       "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes",
+                       "--weather-state", "clear", "--shedding", "off"],
+            ),
             // A zone's ambient life (M6 V9): the proving ground's own fireflies (`night_fireflies.ambience.ron`, from
             // 23:00 to 3:00, which no older scene's hour plays) about the eye at the start at midnight, a world
             // stateless effect wrapping about the camera, drawn at one tick at 60 frames a second and at 30: the two

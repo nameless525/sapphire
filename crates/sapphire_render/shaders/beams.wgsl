@@ -248,11 +248,13 @@ fn beam_pixel(in: BeamVaryings, scene: f32) -> vec4<f32> {
 // front one from outside the hull and the back one from inside or within twice the near plane of it.
 @fragment
 fn fs_beam(in: BeamVaryings, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    // One exit: WARP's JIT crashes at the first draw on an early return under a per-pixel condition (the face's side).
     let near = beam_near(beam_list.beams[in.beam], view.position.xyz, 2.0 * view.clip_from_view[3][2]);
-    if front == near {
-        return vec4<f32>(0.0);
+    var light = vec4<f32>(0.0);
+    if front != near {
+        light = beam_pixel(in, FOG_SKY_DISTANCE);
     }
-    return beam_pixel(in, FOG_SKY_DISTANCE);
+    return light;
 }
 
 // Over temporal AA's frame, with no depth test: the march ends at the scene's surface, by the scene

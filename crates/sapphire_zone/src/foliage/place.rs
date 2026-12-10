@@ -232,7 +232,8 @@ pub fn place_grass(
 }
 
 /// The cell `cell`'s scatter set: every plant `foliage`'s rules place whose root is in it on `grid` of a zone
-/// `around` it, less what `strokes`, the cell's tile if it has one, took out ([`super::edit`]). Its grass isn't
+/// `around` it, less what `strokes`, the cell's tile if it has one, took out ([`super::edit`]), and its wall strokes' vines
+/// hanging in it ([`super::wall`], M6 G10). Its grass isn't
 /// in it: grass is placed at run time ([`super::ring`], M6 W15a). `foliage` must be
 /// [checked](FoliageDocument::check), and `strokes` [checked on](StrokeTile::check_on) the cell.
 pub fn scatter_set(
@@ -250,6 +251,12 @@ pub fn scatter_set(
     if let Some(strokes) = strokes {
         let keys: Vec<u64> = foliage.kinds.iter().map(|kind| super::edit::kind_key(&kind.name)).collect();
         placed.retain(|plant| strokes.keeps(grid, &keys, plant));
+    }
+    // The wall strokes' vines (M6 G10), after the tiles, which never thin one.
+    for wall in &foliage.walls {
+        let kind =
+            foliage.kind_index(&wall.kind).expect("a checked document's wall hangs one of its kinds") as u32;
+        placed.extend(wall.placed(kind).filter(|vine| grid.cell_of(vine.instance.position) == cell));
     }
     if placed.len() > MAX_SET_INSTANCES {
         let problem = format!("{} plants is more than the {MAX_SET_INSTANCES} a cell may hold", placed.len());

@@ -203,5 +203,6 @@ pub fn document(nature: &BenchNature, scale: NatureScale) -> FoliageDocument {
         rules,
         grass,
         strokes: Vec::new(),
+        walls: Vec::new(),
     }
 }

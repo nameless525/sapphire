@@ -13,6 +13,7 @@
 //!              shed: Some((effect: "falling_leaf", per_second: 0.4, burst: 6))),
 //!             (name: "fern", model: Cover("8f5a7c1e-0c3d-4e1b-a2f6-3d9e4b7c5a10")),
 //!             (name: "clump", model: Cover("4c1d9e2a-7b3f-4a8e-9d6c-2e5f8a1b3c47")),
+//!             (name: "ivy", model: Cover("6e3b8d1f-2a4c-4f7e-8b9d-1c5a7e3f9b20")),
 //!         ],
 //!         // Where it may grow: named outlines on the ground, in metres in X and Z.
 //!         layers: [(name: "wood", outlines: [[(-40.0, -40.0), (40.0, -40.0), (40.0, 40.0), (-40.0, 40.0)]])],
@@ -28,9 +29,20 @@
 //!         ],
 //!         // Grass: dense clumps by the square metre, placed about the camera at run time, of a kind no rule places.
 //!         grass: [(name: "floor", kind: "clump", on: ["wood"], per_m2: 2.0, avoid: [Kinds(kinds: ["oak"], distance: 0.6)])],
+//!         // Vines a wall stroke hung on a steep face, each where it hangs and which way the face looks (M6 G10).
+//!         walls: [(name: "gate ivy", kind: "ivy", vines: [(position: (12.0, 4.0, -3.0), yaw: 64)])],
 //!     ),
 //! )
 //! ```
+//!
+//! # Walls
+//!
+//! A wall stroke (M6 G10, [`wall`]) hangs vines on a steep face, a cliff's or a wall's, where no rule places: the
+//! editor walks a brush across the face, and the vines it finds room for are written into the document's
+//! `walls` as points, each an ID of its own. The cook adds each to the set of the cell it hangs in, after the
+//! rules and the stroke tiles, which never thin a vine. A wall's kind is its own, which no rule or grass places:
+//! the cook marks a hung kind a vine, every plant of it. The vines stay where they were painted, whatever the
+//! faces do after: a face that moves is painted again.
 //!
 //! A zone names one by its `foliage` field, and its cook places it into a scatter set for each cell its layers
 //! reach, in the zone's presentation half. Plants stand on the zone's static colliders, so a zone with foliage
@@ -99,6 +111,9 @@ mod ring_tests;
 mod stroke_tests;
 #[cfg(test)]
 mod tests;
+pub mod wall;
+#[cfg(test)]
+mod wall_tests;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -115,6 +130,7 @@ pub use place::{
     Cover, Ground, GroundPoint, NoCover, Placed, Region, grass_reach, place_grass, place_rules, scatter_set,
 };
 pub use ring::{MAX_CHUNK_CLUMPS, TileCover, chunk_region, place_grass_chunk, terrain_point};
+pub use wall::{WallStroke, WallVine};
 
 use crate::document::{ZoneError, check_finite, check_name, check_names, check_position};
 use crate::grid::{CellCoord, Grid, MAX_COORDINATE};
@@ -182,16 +198,21 @@ pub struct FoliageDocument {
     /// version 1 document has none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub strokes: Vec<StrokeTileEntry>,
+    /// Its wall strokes ([`wall`], M6 G10): vines hung on steep faces, placed after everything else. A document
+    /// before version 4 has none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub walls: Vec<WallStroke>,
 }
 
 impl Versioned for FoliageDocument {
-    /// 1: M6 G1a. 2: `strokes` (M6 G7). 3: a kind's `shed` (M6 G5).
-    const VERSION: u32 = 3;
+    /// 1: M6 G1a. 2: `strokes` (M6 G7). 3: a kind's `shed` (M6 G5). 4: `walls` (M6 G10).
+    const VERSION: u32 = 4;
 
-    /// A version 1 document is one with no strokes, which it can't name, and one of 1 or 2 has no kind that sheds.
+    /// A version 1 document is one with no strokes, one of 1 or 2 has no kind that sheds, and one of 1 to 3 has no
+    /// walls, which they can't name.
     fn upgrade<D: Decoder>(version: u32, data: D) -> Result<Self, VersionError<D::Error>> {
         match version {
-            1 | 2 => data.decode::<Self>().map_err(VersionError::Decode),
+            1..=3 => data.decode::<Self>().map_err(VersionError::Decode),
             found => Err(VersionError::TooOld { found, oldest: 1 }),
         }
     }
@@ -647,6 +668,7 @@ impl FoliageDocument {
             })?;
         }
         self.check_strokes()?;
+        self.check_walls()?;
         check_names("rules", self.rules.iter().map(|rule| rule.name.as_str()))?;
         check_names("grass", self.grass.iter().map(|rule| rule.name.as_str()))?;
         // Rules and grass share one space of names, as their plants' IDs do.
@@ -701,6 +723,48 @@ impl FoliageDocument {
                 let problem = format!("`{}` has a trunk, and grass is never solid", grass.kind);
                 return Err(ZoneError::invalid(field("kind"), problem));
             }
+        }
+        Ok(())
+    }
+
+    /// Checks its wall strokes (M6 G10): at most [`MAX_RULES`], each a name of its own among the rules' and the
+    /// grass's too (their plants' IDs share one space), hanging a cover kind the document has that no rule or
+    /// grass places (the cook marks a hung kind a vine, every plant of it), and its vines as
+    /// [`WallStroke::check_vines`] says.
+    fn check_walls(&self) -> Result<(), ZoneError> {
+        if self.walls.len() > MAX_RULES {
+            let problem = format!("{} is more than the {MAX_RULES} it may hold", self.walls.len());
+            return Err(ZoneError::invalid("walls", problem));
+        }
+        check_names("walls", self.walls.iter().map(|wall| wall.name.as_str()))?;
+        for (index, wall) in self.walls.iter().enumerate() {
+            let field = |name: &str| format!("walls[{index}].{name}");
+            let taken =
+                self.rules.iter().map(|rule| &rule.name).chain(self.grass.iter().map(|grass| &grass.name));
+            if taken.into_iter().any(|name| *name == wall.name) {
+                let problem = format!("`{}` is a rule's name too, and names are identities", wall.name);
+                return Err(ZoneError::invalid(field("name"), problem));
+            }
+            match self.kind_index(&wall.kind).map(|kind| &self.kinds[kind].model) {
+                None => {
+                    let problem = format!("`{}` isn't one of the document's kinds", wall.kind);
+                    return Err(ZoneError::invalid(field("kind"), problem));
+                }
+                Some(FoliageModel::Tree(_)) => {
+                    let problem = format!("`{}` is a tree: a wall hangs ground cover, a vine", wall.kind);
+                    return Err(ZoneError::invalid(field("kind"), problem));
+                }
+                Some(FoliageModel::Cover(_)) => {}
+            }
+            let placed = (self.rules.iter().map(|rule| ("rule", &rule.name, &rule.kind)))
+                .chain(self.grass.iter().map(|grass| ("grass", &grass.name, &grass.kind)))
+                .find(|(_, _, kind)| **kind == wall.kind);
+            if let Some((what, name, _)) = placed {
+                let problem =
+                    format!("`{}` is placed by {what} `{name}`: a wall's kind is its own", wall.kind);
+                return Err(ZoneError::invalid(field("kind"), problem));
+            }
+            wall.check_vines().map_err(|(name, problem)| ZoneError::invalid(field(&name), problem))?;
         }
         Ok(())
     }
@@ -821,7 +885,7 @@ impl FoliageDocument {
     }
 
     /// The cells a zone on `grid` gives a scatter set: each whose square meets the bounds of a layer a rule or
-    /// grass places on, by ascending `[x, z]`. Some may hold no plant. The document must be [checked](Self::check).
+    /// grass places on, and each a wall stroke's vine hangs in (M6 G10), by ascending `[x, z]`. Some may hold no plant. The document must be [checked](Self::check).
     pub fn cells(&self, grid: Grid) -> Result<Vec<CellCoord>, ZoneError> {
         let used: BTreeSet<&str> = (self.rules.iter().flat_map(|rule| &rule.on))
             .chain(self.grass.iter().flat_map(|grass| &grass.on))
@@ -852,6 +916,14 @@ impl FoliageDocument {
                     return Err(ZoneError::invalid("layers", problem));
                 }
             }
+        }
+        // Each wall stroke's vine's (M6 G10), wherever it hangs.
+        cells.extend(
+            self.walls.iter().flat_map(|wall| wall.vines.iter()).map(|vine| grid.cell_of(vine.position)),
+        );
+        if cells.len() > MAX_CELLS {
+            let problem = format!("its layers and walls reach more than the {MAX_CELLS} cells foliage may");
+            return Err(ZoneError::invalid("walls", problem));
         }
         Ok(cells.into_iter().collect())
     }
@@ -888,7 +960,7 @@ impl FoliageDocument {
     /// Its kinds, cooked as the document whose sidecar's ID is `id`: what a renderer loads beside a zone's
     /// scatter sets, and the document itself where it has grass, which the run time places (M6 W15a). Each kind
     /// with `impostor` names its impostor atlas ([`ImpostorAtlas::of`]), which the cook bakes beside the
-    /// document (M6 W16).
+    /// document (M6 W16). A kind a wall stroke hangs is a vine (M6 G10).
     #[must_use]
     pub fn cook(&self, id: AssetId) -> Foliage {
         let kinds = self
@@ -899,6 +971,7 @@ impl FoliageDocument {
                 name: kind.name.clone(),
                 model: kind.model,
                 grass: self.grass.iter().any(|grass| grass.kind == kind.name),
+                vine: self.walls.iter().any(|wall| wall.kind == kind.name),
                 impostor: kind.impostor.then(|| ImpostorAtlas::of(id, &kind.name)),
                 shed: kind.shed.clone(),
             })
@@ -982,8 +1055,9 @@ pub struct Foliage {
 
 impl Versioned for Foliage {
     /// 1: M6 G1a. 2: a kind's `grass` (M6 G2b). 3: the document for its grass (M6 W15a). 4: a tree kind's
-    /// `impostor` (M6 W16). 5: a kind's `shed` (M6 G5).
-    const VERSION: u32 = 5;
+    /// `impostor` (M6 W16). 5: a kind's `shed` (M6 G5). 6: unused: a draft's number, never shipped. 7: a kind's
+    /// `vine` (M6 G10).
+    const VERSION: u32 = 7;
 }
 
 /// A kind, cooked: see [`FoliageKind`].
@@ -996,6 +1070,9 @@ pub struct CookedFoliageKind {
     pub model: FoliageModel,
     /// A grass rule places it (M6 G2b): it casts no shadow, and the field places its chunks a few a frame.
     pub grass: bool,
+    /// A wall stroke hangs it (M6 G10): the field counts its plants as vines, and a tier may draw them only
+    /// near (`FieldSettings::vine_reach`).
+    pub vine: bool,
     /// A tree's impostor atlas (M6 W16), which the field draws in its coarsest level's place: every tree
     /// kind has one, cover none.
     pub impostor: Option<ImpostorAtlas>,

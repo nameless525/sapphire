@@ -14,6 +14,7 @@ fn foliage() -> AlignedVec {
         name: name.to_owned(),
         model,
         grass,
+        vine: false,
         impostor: None,
         shed: None,
     };

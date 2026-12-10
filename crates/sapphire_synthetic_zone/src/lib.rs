@@ -582,6 +582,7 @@ fn foliage_kinds(root: AssetId) -> Vec<PackAsset> {
             name: name.into(),
             model,
             grass: kind == 1,
+            vine: false,
             impostor,
             shed: None,
         });

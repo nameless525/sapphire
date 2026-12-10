@@ -11,7 +11,7 @@ inputs:
     description: Total shards for this family.
     required: true
   artifact:
-    description: Exact-run golden input artifact; empty builds inline for the Metal singleton.
+    description: Exact-run golden input artifact; empty builds inline, as each Metal shard does.
     default: ''
 runs:
   using: composite

@@ -575,16 +575,25 @@ jobs:
           retention-days: 7
 
   golden-metal:
-    name: Golden images (metal 1/1)
+    name: Golden images (metal ${{ matrix.shard }}/2)
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     runs-on: macos-26
-    # One shard needs no artifact fanout.
+    # Each shard builds and cooks on its own: Metal has no prebuilt bundle to fan out.
     #
     # 75 minutes (2026-11-16), where 45 held while the build cache was warm: a cold build takes 13 to 15
-    # minutes and the scenes 25 to 30, and a job cancelled at its limit saves no cache, so once the cache
-    # was evicted every later run began cold and met the same limit, on main too. `xtask golden` also
-    # builds the development sandbox for the scenes that say `dev: true` (M6 A16b): an estimated 3 to 6
-    # minutes more when cold.
-    timeout-minutes: 75
+    # minutes, and a job cancelled at its limit saves no cache, so once the cache was evicted every later
+    # run began cold and met the same limit, on main too. `xtask golden` also builds the development
+    # sandbox for the scenes that say `dev: true` (M6 A16b): an estimated 3 to 6 minutes more when cold.
+    # Two shards since M6 line 40 (2026-12-10): line 39's one shard was cancelled at that limit 58 minutes
+    # into its golden step, about 31 of them building the testkit, the development sandbox and the
+    # pipeline's tools profile and cooking, then 27 of scenes (the scenes took 25 to 30 before). Sharding
+    # halves only the scenes, so a cold shard comes to about 60 to 65 minutes: hence 90. Metal has no
+    # per-scene costs (`scenes/costs.rs`), so the scenes split by count. A build job that fans a bundle
+    # out to the shards, as Linux's and Windows' do, would drop the build each shard repeats.
+    timeout-minutes: 90
     env:
       SAPPHIRE_GPU_BACKEND: metal
       SAPPHIRE_GPU_DEBUG: none
@@ -607,8 +616,8 @@ jobs:
         uses: ./.github/actions/golden-capture
         with:
           family: metal
-          shard: '1'
-          shards: '1'
+          shard: ${{ matrix.shard }}
+          shards: '2'
       - name: Gather crash diagnostics
         if: failure() || cancelled()
         timeout-minutes: 2
@@ -627,14 +636,14 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: golden-metal-1of1
+          name: golden-metal-${{ matrix.shard }}of2
           path: target/golden/
           if-no-files-found: ignore
           retention-days: 7
-      # AArch64's desktop cook and the district beside it, which the golden run made, for Cooks agree
-      # (Linux, macOS).
+      # AArch64's desktop cook and the district beside it, which every shard's golden run makes, for Cooks
+      # agree (Linux, macOS): the first shard's.
       - name: Upload the cook
-        if: always()
+        if: always() && matrix.shard == 1
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cooked-desktop-metal

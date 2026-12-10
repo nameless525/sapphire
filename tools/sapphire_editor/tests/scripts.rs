@@ -3678,6 +3678,55 @@ mod panes {
         assert!(why.contains("`birch` isn't one of the document's kinds"), "{why}");
     }
 
+    /// The twin of a wall stroke (M6 G10): vines hung along the grove's wall where the casts meet its steep face,
+    /// one step of undo back to the document's bytes; a stroke over the flat floor meets no steep face and is
+    /// refused, as is a name taken.
+    #[test]
+    fn a_wall_stroke_hangs_vines_on_a_steep_face_and_is_one_step_of_undo() {
+        let dir = TestDir::new("foliage_wall");
+        // The grove with a kind of its own for walls, `ivy`, which no rule or grass places.
+        let fern = r#"(name: "fern", model: Cover("8f5a7c1e-0c3d-4e1b-a2f6-3d9e4b7c5a10")),"#;
+        let ivy = r#"(name: "ivy", model: Cover("8f5a7c1e-0c3d-4e1b-a2f6-3d9e4b7c5a10")),"#;
+        let grove_text = foliage_cook::GROVE.replacen(fern, &format!("{fern}\n            {ivy}"), 1);
+        assert_ne!(grove_text, foliage_cook::GROVE, "the grove has its ferns' kind");
+        let grove = foliage_cook::Grove::new(&dir.0);
+        fs::write(&grove.foliage, &grove_text).expect("the grove with ivy");
+        grove.cook();
+        let mut editor = foliage_cook::editor(&grove);
+        run(&mut editor, &dir, "OpenPane(Foliage)");
+        let ferns = r#"FoliageWall(name: "ivy", kind: "fern", from: (6.0, 3.5, 6.0), to: (6.0, 3.5, 10.0),
+            toward: (1.0, 0.0, 0.0), spacing: 1.0)"#;
+        let why = refused(&mut editor, ferns);
+        assert!(why.contains("`fern` is placed by \"ferns\""), "a kind a rule places isn't a wall's: {why}");
+        let wall = r#"FoliageWall(name: "ivy", kind: "ivy", from: (6.0, 3.5, 6.0), to: (6.0, 3.5, 10.0),
+            toward: (1.0, 0.0, 0.0), spacing: 1.0)"#;
+        run(&mut editor, &dir, wall);
+        let hung = text_of(&editor);
+        let document = sapphire_zone::FoliageDocument::from_ron(&hung).expect("it reads");
+        let [stroke] = document.walls.as_slice() else { panic!("one wall stroke: {hung}") };
+        assert_eq!((stroke.name.as_str(), stroke.kind.as_str(), stroke.vines.len()), ("ivy", "ivy", 5));
+        for vine in &stroke.vines {
+            let [x, y, _] = vine.position;
+            assert!(
+                (x - foliage_cook::WALL_FACE).abs() < 1e-3 && (y - 3.5).abs() < 1e-3,
+                "on the face: {vine:?}"
+            );
+        }
+        let why = refused(&mut editor, wall);
+        assert!(why.contains("called \"ivy\" already"), "{why}");
+        let floor = r#"FoliageWall(name: "floor", kind: "ivy", from: (-6.0, 1.0, -6.0), to: (-6.0, 1.0, 6.0),
+            toward: (0.0, -1.0, 0.0), spacing: 1.0)"#;
+        let why = refused(&mut editor, floor);
+        assert!(why.contains("met no face 60°"), "{why}");
+        run(&mut editor, &dir, "Undo");
+        assert_same(&text_of(&editor), &grove_text, "one step, back to the document's bytes");
+        run(&mut editor, &dir, "Redo");
+        assert_same(&text_of(&editor), &hung, "redone");
+        // A rule can't take a wall stroke's name.
+        let why = refused(&mut editor, r#"AddFoliageRule(name: "ivy", kind: "oak")"#);
+        assert!(why.contains("wall stroke is called \"ivy\" already"), "{why}");
+    }
+
     /// The twin of a tile no stroke names on the foliage pane (M6 G7's leftovers): a stroke into a tile the
     /// document names, then the tile's entry taken out, leaves the tile the document's while its strokes are
     /// unsaved. The pane names it, the title says unsaved, undo and redo take its stroke with the document's

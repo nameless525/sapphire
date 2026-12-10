@@ -1,8 +1,9 @@
 //! The ground a zone's objects are snapped to (M6 T9b): its colliders, as the editor has their document now
 //! (edits not saved included, so what's seen is what's met), cooked as a cook would and queried by the physics'
 //! own ray. What the ray sees is every collider of the zone's authored document but those the object itself names:
-//! a placement standing in its own collider would otherwise land on its own roof. Never the cooked pack, which can
-//! be older than the document.
+//! a placement standing in its own collider would otherwise land on its own roof. A snap never reads the cooked
+//! pack, which can be older than the document. A wall stroke (M6 G10) does: [`Ground::from_cooked`] is the zone's
+//! last cook's colliders, so its faces miss unsaved collider edits.
 //!
 //! [`Ground::below`] is what [`crate::commands::Command::SnapToGround`] drops an object by; [`Ground::meet`] is
 //! where a ray first meets it, and on which face, for a drag from the browser to place at (T10).
@@ -105,6 +106,14 @@ impl Ground {
     #[must_use]
     pub fn covers(&self, x: f32, z: f32) -> bool {
         self.terrain.as_deref().is_some_and(|field| covers(field, x, z))
+    }
+
+    /// The colliders of a cooked collider set (`bytes`, a zone's as its cook holds them): what a wall stroke
+    /// (M6 G10) hangs vines on.
+    pub fn from_cooked(bytes: &[u8]) -> Result<Self, String> {
+        let archived = sapphire_physics::ColliderSet::read(bytes).map_err(|error| error.to_string())?;
+        let world = PhysicsWorld::from_cooked(archived, 0).map_err(|error| error.to_string())?;
+        Ok(Self { world: Some(world), terrain: None })
     }
 
     /// Where `ray` first meets the ground, within [`REACH`]: a ray that starts inside a collider, or under the

@@ -1,11 +1,11 @@
 //! The foliage pane's tests' content and cook (M6 G7), shared by its kittests (`panes.rs`), their script twins and
 //! the round trip (`scripts.rs`) and the journal's test of a stroke (`journal.rs`): the grove of `sapphire_zone`'s
 //! tests, with a sidecar, on flat ground and a 32 m grid. The cook is this test's own pack, written as the cooker
-//! writes one, by ID, and replaced whole through a rename: a zone naming the grove, the grove's kinds
-//! (`.sfoliage`), and each cell's set placed by `sapphire_zone`'s own `scatter_set`, through the tile the
-//! document names for it, read from beside it. The pipeline's cook of the same is its own tests'. The
-//! viewport's test of the cell drawn in 3D (`viewport_stage.rs`, M6 G2c) names the shipped foliage samples'
-//! meshes for its kinds ([`Grove::with`]).
+//! writes one, by ID, and replaced whole through a rename: a zone naming the grove, the grove's kinds (`.sfoliage`),
+//! and each cell's set placed by `sapphire_zone`'s own `scatter_set`, through the tile the document names for it, read
+//! from beside it. The pipeline's cook of the same is its own tests'. The viewport's test of the cell drawn in 3D
+//! (`viewport_stage.rs`, M6 G2c) names the shipped foliage samples' meshes for its kinds ([`Grove::with`]). The zone's
+//! colliders (M6 G10, for a wall stroke): a floor whose top is the ground, and a wall on it ([`WALL_FACE`]).
 #![allow(dead_code)]
 
 use std::collections::BTreeMap;
@@ -26,6 +26,27 @@ pub const FOLIAGE_ID: &str = "0f011a9e-0000-4000-8000-000000000001";
 /// The zone naming the grove.
 pub const ZONE: AssetId = AssetId::from_text("0f011a9e-0000-4000-8000-0000000000c1");
 pub const GRID: Grid = Grid { cell_size: 32.0 };
+/// The zone's colliders (M6 G10).
+pub const COLLIDERS: AssetId = AssetId::from_text("0f011a9e-0000-4000-8000-0000000000c2");
+/// The wall's face toward −X: the plane x = 7.5, from 0 to 4 m up, z within 4 to 12.
+pub const WALL_FACE: f32 = 7.5;
+
+/// The floor (its top at 0, 32 m a side about the origin) and the wall standing on it, 1 m thick and 4 m tall.
+fn colliders() -> Vec<u8> {
+    use sapphire_colliders::{ColliderDocument, ColliderEntry, ColliderShape, Group, Rotation};
+    let entry = |name: &str, half_extents: [f32; 3], position: [f32; 3]| ColliderEntry {
+        name: name.to_owned(),
+        shape: ColliderShape::Box { half_extents },
+        position,
+        rotation: Rotation::None,
+        groups: vec![Group::World],
+    };
+    let colliders = vec![
+        entry("floor", [16.0, 0.5, 16.0], [0.0, -0.5, 0.0]),
+        entry("wall", [0.5, 2.0, 4.0], [WALL_FACE + 0.5, 2.0, 8.0]),
+    ];
+    ColliderDocument { colliders }.cook().expect("cooks").to_cooked().expect("cooked").to_vec()
+}
 
 /// The grove's content folder and its cook's.
 #[derive(Clone, Debug)]
@@ -131,14 +152,18 @@ impl Grove {
         let mut zone = document.cook(geometry).expect("cooks");
         let foliage = AssetId::from_text(FOLIAGE_ID);
         zone.presentation.foliage = Some(CookedZoneFoliage { foliage, cells: cells.clone() });
-        let encode = |id, kind, bytes: &[u8]| {
-            PackAsset::encode(id, kind, Codec::None, bytes, Vec::new(), 1).expect("encoded")
+        zone.simulation.colliders = Some(COLLIDERS);
+        // Each asset lists what it references, as a cook's pack does: the zone its colliders (M6 G10).
+        let encode = |id, kind: AssetKind, bytes: &[u8]| {
+            let references = kind.references(bytes).expect("its references");
+            PackAsset::encode(id, kind, Codec::None, bytes, references, 1).expect("encoded")
         };
         let text = fs::read_to_string(&self.foliage).expect("the grove");
         let kinds = FoliageDocument::from_ron(&text).expect("it reads").cook(foliage);
         let mut assets = vec![
             encode(ZONE, AssetKind::Zone, &zone.to_cooked().expect("cooked")),
             encode(foliage, AssetKind::Foliage, &kinds.to_cooked().expect("cooked")),
+            encode(COLLIDERS, AssetKind::Colliders, &colliders()),
         ];
         for (cell, bytes) in &sets {
             assets.push(encode(Self::set_id(*cell), AssetKind::Scatter, bytes));

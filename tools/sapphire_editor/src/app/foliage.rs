@@ -8,7 +8,9 @@
 //! save and a close of the document take with it. A drag across the plan is a stroke from where it began to where it
 //! ended (a click, one where it landed), of the kind, radius and density the row above the plan picks. The plan shows
 //! the cook: what's saved and cooked, not what's being edited, so a stroke shows once a save's cook lands. Which cell
-//! it shows is [`Command::FoliageCell`].
+//! it shows is [`Command::FoliageCell`]. A wall stroke (M6 G10) is [`Command::FoliageWall`]: vines hung on the
+//! zone's steep faces, cast against its colliders as the cook of the zone holds them ([`crate::ground::Ground`]),
+//! written into the document's `walls`, one step of undo.
 //!
 //! The viewport draws the same cell in 3D (M6 G2c, [`Editor::foliage_preview`]): the cook's set of it in the
 //! renderer's foliage field, as a zone's streamer places a cell, on a stage laying out the zone's own meshes
@@ -18,24 +20,28 @@
 //! in the shadows drawn in their cards' place, a renderer's preview ([`sapphire_render::FieldPreview`]) that
 //! no capture or game has.
 //!
-//! Joins later: G4's palettes, W16's and G2b's impostors as previews beside the plan, and T13b's brush for a
-//! stroke drawn on the viewport.
+//! Joins later: G4's palettes, W16's and G2b's impostors as previews beside the plan, and T13b's brush for a stroke
+//! (and a wall stroke) drawn on the viewport.
 
 use std::collections::BTreeMap;
 
 use egui::{Color32, RichText, Sense, Ui, vec2};
 use sapphire_assets::AssetId;
 use sapphire_document::{Document, PropertyPath, Refused};
+use sapphire_math::Vec3;
 use sapphire_render::FieldPreview;
 use sapphire_zone::foliage::FoliageModel;
 use sapphire_zone::foliage::edit::Stroke;
+use sapphire_zone::foliage::wall::{self, FacePoint, WallBrush};
 use sapphire_zone::grid::CellCoord;
-use sapphire_zone::{FoliageDocument, ScatterSet, TerrainDocument};
+use sapphire_zone::{FoliageDocument, ScatterSet, TerrainDocument, Zone};
 
 use super::Editor;
 use crate::commands::Command;
 use crate::cooked::Cook;
 use crate::foliage::{CookedFoliage, FoliagePreview, PLAN_SIZE, Plan, kind_colour, plan, stroke};
+use crate::gizmo::Ray;
+use crate::ground::{Ground, Meeting};
 
 /// The pane's state: the cell it shows, and what it last read of the cook.
 #[derive(Default)]
@@ -301,6 +307,95 @@ impl Editor {
         stroke(&mut self.documents, id, grid, kind, painted)
     }
 
+    /// A wall stroke (M6 G10): `brush` cast against the zone's colliders, its vines written as stroke `name` of
+    /// `kind` into the current foliage document's `walls`, one step of undo.
+    pub(super) fn foliage_wall(&mut self, name: &str, kind: &str, brush: &WallBrush) {
+        let Some(id) = self.current_foliage() else {
+            return self.refuse("no foliage document to hang vines in");
+        };
+        if !self.take_typed() {
+            return;
+        }
+        let ground = match self.foliage_colliders(id) {
+            Ok(ground) => ground,
+            Err(why) => return self.refuse(format!("{why}: a wall stroke meets the zone's colliders")),
+        };
+        let face = |from: [f32; 3], along: [f32; 3], reach: f32| {
+            let origin = Vec3::from(from);
+            let direction = Vec3::from(along).normalize_or_zero();
+            match ground.meet(Ray { origin, direction }) {
+                Meeting::At { point, normal } if point.distance(origin) <= reach => {
+                    Some(FacePoint { position: point.to_array(), normal: normal.to_array() })
+                }
+                Meeting::At { .. } | Meeting::Nothing | Meeting::Inside => None,
+            }
+        };
+        let vines = match wall::paint(&face, brush) {
+            Ok(vines) if vines.is_empty() => {
+                return self.refuse(format!(
+                    "the stroke met no face {}° or more from level",
+                    wall::WALL_SLOPE_DEGREES
+                ));
+            }
+            Ok(vines) => vines,
+            Err(why) => return self.refuse(why.to_string()),
+        };
+        let list: PropertyPath = "walls".parse().expect("a path");
+        let result = self.documents.together("hang vines on a wall", |set| {
+            let document = set.edit(id).ok_or_else(|| Refused::ReadOnly("it isn't open".to_owned()))?;
+            let foliage = document.as_any_mut().downcast_mut::<Document<FoliageDocument>>();
+            let foliage =
+                foliage.ok_or_else(|| Refused::ReadOnly("it isn't a foliage document".to_owned()))?;
+            let Some(read) = foliage.value() else {
+                return Err(Refused::Document("the foliage document doesn't read now".to_owned()));
+            };
+            let taken = (read.walls.iter().map(|wall| &wall.name))
+                .chain(read.rules.iter().map(|rule| &rule.name))
+                .chain(read.grass.iter().map(|grass| &grass.name));
+            if taken.into_iter().any(|taken| taken == name) {
+                return Err(Refused::Document(format!(
+                    "a wall stroke, rule or grass is called {name:?} already"
+                )));
+            }
+            if read.kind_index(kind).is_none() {
+                return Err(Refused::Document(format!("`{kind}` isn't one of the document's kinds")));
+            }
+            // The cook marks a hung kind a vine, every plant of it: a kind a rule or grass places isn't a wall's.
+            let placed = (read.rules.iter().map(|rule| (&rule.name, &rule.kind)))
+                .chain(read.grass.iter().map(|grass| (&grass.name, &grass.kind)))
+                .find(|(_, placed)| *placed == kind);
+            if let Some((by, _)) = placed {
+                return Err(Refused::Document(format!(
+                    "`{kind}` is placed by {by:?}: a wall's kind is its own"
+                )));
+            }
+            let vines: Vec<String> = vines
+                .iter()
+                .map(|vine| {
+                    let [x, y, z] = vine.position;
+                    format!("(position: ({x:?}, {y:?}, {z:?}), yaw: {})", vine.yaw)
+                })
+                .collect();
+            let literal = format!("(name: {name:?}, kind: {kind:?}, vines: [{}])", vines.join(", "));
+            let at = read.walls.len();
+            foliage.insert_literal("hang vines on a wall", &list, at, &literal)
+        });
+        self.after_property_edit(Some(id), result.map(|_| ()).map_err(|error| error.to_string()));
+    }
+
+    /// The colliders of the zone whose cook names the foliage document `id`, as that cook holds them.
+    fn foliage_colliders(&mut self, id: AssetId) -> Result<Ground, String> {
+        let zone = self.foliage_cooked(id)?.zone;
+        let Some((_, Ok(cook))) = &self.foliage.cook else { unreachable!("opened by the find") };
+        let bytes = cook.read(zone)?.ok_or_else(|| format!("the cook has no zone {zone}"))?;
+        let read = Zone::read(&bytes).map_err(|error| format!("zone {zone}: {error}"))?;
+        let Some(colliders) = read.simulation.colliders.as_ref().copied() else {
+            return Err("the zone has no colliders".to_owned());
+        };
+        let bytes = cook.read(colliders)?.ok_or_else(|| format!("the cook has no colliders {colliders}"))?;
+        Ground::from_cooked(&bytes)
+    }
+
     pub(super) fn add_foliage_rule(&mut self, name: &str, kind: &str) {
         let Some(id) = self.current_foliage() else {
             return self.refuse("no foliage document to add a rule to");
@@ -322,9 +417,12 @@ impl Editor {
                 .iter()
                 .map(|rule| &rule.name)
                 .chain(read.grass.iter().map(|grass| &grass.name))
+                .chain(read.walls.iter().map(|wall| &wall.name))
                 .any(|taken| taken == name)
             {
-                return Err(Refused::Document(format!("a rule or grass is called {name:?} already")));
+                return Err(Refused::Document(format!(
+                    "a rule, grass or wall stroke is called {name:?} already"
+                )));
             }
             if read.kind_index(kind).is_none() {
                 return Err(Refused::Document(format!("`{kind}` isn't one of the document's kinds")));

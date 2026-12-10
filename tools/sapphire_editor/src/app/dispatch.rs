@@ -501,6 +501,15 @@ impl Editor {
                 self.foliage_stroke(kind, &stroke);
             }
             Command::AddFoliageRule { name, kind } => self.add_foliage_rule(name, kind),
+            Command::FoliageWall { name, kind, from, to, toward, spacing } => {
+                let brush = sapphire_zone::foliage::wall::WallBrush {
+                    from: *from,
+                    to: *to,
+                    toward: *toward,
+                    spacing: *spacing,
+                };
+                self.foliage_wall(name, kind, &brush);
+            }
             Command::TerrainEdit { edit, centre, radius, strength, falloff } => {
                 let brush = sapphire_zone::terrain::edit::Brush {
                     centre: *centre,

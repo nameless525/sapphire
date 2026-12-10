@@ -326,8 +326,17 @@ pub enum Command {
     /// naming the document.
     FoliageStroke { kind: String, from: [f32; 2], to: [f32; 2], radius: f32, density: u8 },
     /// Adds a rule to the current foliage document placing `kind` on its first layer, at one plant a hundred square
-    /// metres and 2 m apart: one step of undo. Refused for a name a rule or grass has, or a kind it hasn't.
+    /// metres and 2 m apart: one step of undo. Refused for a name a rule, grass or wall stroke has, or a kind it
+    /// hasn't.
     AddFoliageRule { name: String, kind: String },
+    /// Hangs vines of `kind` on a steep face (M6 G10): a brush from `from` to `to`, looking `toward` the face, a
+    /// vine every `spacing` metres where a cast meets a face at least 60° from level, written into the current
+    /// foliage document's `walls` as the stroke `name`: one step of undo. The faces are the last cook's colliders,
+    /// as the cook of the zone naming the document holds them: unsaved collider edits aren't met, nor are terrain
+    /// cliffs (the height field isn't a collider: G11's, a follow-up), and a face that moves leaves its vines where
+    /// they hung: paint again. Refused for a name a stroke, rule or grass has, a kind the document hasn't or a rule
+    /// or grass places, or a stroke that meets no steep face (a ceiling isn't one).
+    FoliageWall { name: String, kind: String, from: [f32; 3], to: [f32; 3], toward: [f32; 3], spacing: f32 },
     /// Strokes an edit over the current terrain document's tiles, or the current zone's terrain's (M6 W14, T13b):
     /// raise, lower, smooth, flatten, paint a layer, a hole, navigation, tint or cover
     /// (`sapphire_zone::terrain::edit::Edit`), over a disc about `centre` in X and Z of `radius` metres, at
@@ -616,6 +625,7 @@ impl Command {
             Self::FoliageCell(_) => "FoliageCell",
             Self::FoliageStroke { .. } => "FoliageStroke",
             Self::AddFoliageRule { .. } => "AddFoliageRule",
+            Self::FoliageWall { .. } => "FoliageWall",
             Self::TerrainEdit { .. } => "TerrainEdit",
             Self::TerrainTiles { .. } => "TerrainTiles",
             Self::Brush(_) => "Brush",
@@ -830,6 +840,9 @@ const COMMANDS: &[Registered] = registry! {
         r#"FoliageStroke(kind: "fern", from: (0.0, 0.0), to: (8.0, 0.0), radius: 3.0, density: 0)"#, None,
         "Strokes a kind of the foliage thinner or back toward what its rules place";
     "AddFoliageRule", r#"AddFoliageRule(name: "ferns", kind: "fern")"#, None, "Adds a rule to the foliage";
+    "FoliageWall",
+        r#"FoliageWall(name: "ivy", kind: "vine", from: (0.0, 3.0, -2.0), to: (0.0, 3.0, 2.0), toward: (1.0, 0.0, 0.0), spacing: 0.6)"#,
+        None, "Hangs vines on a steep face of the last cook's colliders: paint again when a face moves";
     "TerrainEdit",
         "TerrainEdit(edit: Raise(1.0), centre: (8.0, 8.0), radius: 4.0, strength: 1.0, falloff: 0.5)", None,
         "Strokes an edit over the terrain's tiles: raise, lower, smooth, flatten, paint, hole, navigation, tint or cover";

@@ -1,7 +1,9 @@
 //! A river as its cook reads it along its own polyline (M6 H3a): each stretch's current and slope, its falls
 //! and the places its water throws spray and mist, in the zone's presentation half
 //! ([`CookedWaterSurface::river`](super::CookedWaterSurface::river)), outside the digest. The pipeline's
-//! `zone::river` makes it; nothing here moves anything in the simulation, whose current is the volume's.
+//! `zone::river` makes it; nothing here moves anything in the simulation, whose current is the volume's. The one
+//! rule both read is which stretches fall ([`stretch_falls`]): the water query reads a fall from the volume's own
+//! points as a sheet (M6 W2b), never from this reading, which sits outside the digest.
 //!
 //! # Stretches
 //!
@@ -36,6 +38,16 @@ pub const FALL_DEGREES: f32 = 50.0;
 /// The tangent of [`FALL_DEGREES`], as a constant rather than a sine over a cosine, so every machine compares
 /// against the same number: a stretch falls more than this for each metre across the ground is a fall.
 pub const FALL_SLOPE: f64 = 1.191_753_592_594_209_7;
+
+/// Whether a river's stretch from the point at `from` to the one at `to` is a fall: its surface falls more than
+/// [`FALL_SLOPE`] for each metre across the ground. The cook's rule and the water query's (M6 W2b), in `f64`
+/// with a square root, which every machine rounds alike, so both read the same stretches as falls.
+#[must_use]
+pub fn stretch_falls(from: [f32; 3], to: [f32; 3]) -> bool {
+    let (dx, dz) = (f64::from(to[0]) - f64::from(from[0]), f64::from(to[2]) - f64::from(from[2]));
+    let drop = f64::from(from[1]) - f64::from(to[1]);
+    drop > (dx * dx + dz * dz).sqrt() * FALL_SLOPE
+}
 
 /// The most sites a river may hold.
 pub const MAX_SITES: usize = 512;

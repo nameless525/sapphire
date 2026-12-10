@@ -36,10 +36,18 @@
 //! from the surface meets, which the caller's [`Floor`] casts (`sapphire_physics`' `PhysicsWorld::floor_below`
 //! against the zone's statics), so the bed is the colliders' and needs no data of its own: a point under that
 //! floor, as a sea's column under a hill of solid colliders is, isn't in that water, though it may be in a
-//! lower body's, as a lake's under an aqueduct is. A ray cast from inside open mesh ground meets nothing, so
-//! there a point deep under a raised lake's floor can read as in a sea below it (owed: a physics test, the
-//! next water package's; W4 left it owed). A point that isn't a number is in no water. The query is plain
-//! arithmetic over the cooked values, with no transcendental and no allocation, so a fixed step may ask it.
+//! lower body's, as a lake's under an aqueduct is. A ray cast from inside open mesh ground meets nothing (or
+//! ground further down), so the body about to answer is asked one more ray, up from its surface
+//! ([`Floor::ground_over`], `PhysicsWorld::ground_over`, M6 W2b): a surface under ground, the underside of
+//! one-sided mesh or height-field ground or inside a solid, holds no water, so a point deep under a raised
+//! lake on open mesh ground is in no sea below it. A downward-facing triangle or a solid's underside over a
+//! surface (a ceiling, a deck, an arch) leaves it be; a one-sided mesh facing up over water (a deck authored
+//! as a single sheet) reads as ground and hides the water under it, so a deck over water is a closed mesh or a
+//! solid. A river's **fall** (a stretch steeper than [`river::FALL_DEGREES`]) is a sheet [`FALL_SHEET`] thick
+//! under its sloped surface, not the volume under it, and nobody swims in the sheet; under its foot's level the
+//! river stands at its foot, behind the curtain as past it (its plunge pool), and between the two the air behind
+//! the curtain is in no water. A point that isn't a number is in no water. The query is plain arithmetic over the
+//! cooked values, with no transcendental and no allocation, so a fixed step may ask it.
 
 use bevy_reflect::Reflect;
 use sapphire_serialize::AssetId;
@@ -79,8 +87,13 @@ pub const MAX_SHORE_MARGIN: f32 = 64.0;
 /// The margin a body's surface runs onto land when its document doesn't say.
 pub const DEFAULT_SHORE_MARGIN: f32 = 1.0;
 /// How far under a body's surface [`WaterVolumes::at`] looks for its floor, in metres. Water deeper than this
-/// reports no depth.
+/// reports no depth. It looks as far over the surface for ground standing over it.
 pub const FLOOR_REACH: f32 = 256.0;
+/// How thick a river's fall is, in metres across its sheet (M6 W2b): the water [`WaterVolumes::at`] finds over a
+/// fall, square to its surface and under it, rather than the volume under that surface, so the air behind a
+/// curtain is in no water. The same for every fall, whatever its drop or width, as thin as a curtain reads and
+/// thick enough that a character running through it at 10 m/s, 0.17 m a tick at 60 Hz, is in it on some tick.
+pub const FALL_SHEET: f32 = 0.4;
 
 /// What kind of water a body is.
 #[derive(
@@ -247,7 +260,7 @@ impl WaterShape {
         }
     }
 
-    /// The rest surface over `(x, z)` and the current there, if it covers that column: what
+    /// The rest surface over `(x, z)` and the current there, if it covers that column: the surface and current
     /// [`ArchivedCookedWaterVolume::column`] answers of the same shape cooked, by the same arithmetic.
     #[must_use]
     pub fn column(&self, x: f32, z: f32) -> Option<(f32, [f32; 2])> {
@@ -259,7 +272,8 @@ impl WaterShape {
             Self::Lake { outline, height } => {
                 inside(outline.len(), |index| outline[index], x, z).then_some((*height, [0.0; 2]))
             }
-            Self::River { points } => river_column(points.len(), |index| points[index], x, z),
+            Self::River { points } => river_column(points.len(), |index| points[index], x, z)
+                .map(|column| (column.surface_y, column.flow)),
             Self::Ocean { height } => Some((*height, [0.0; 2])),
         }
     }
@@ -581,11 +595,45 @@ pub struct WaterSample {
     pub body: u16,
     pub kind: WaterKind,
     pub surface: WaterSurface,
-    /// Whether a character swims in it.
+    /// Whether a character swims in it: its body's say, and never in a fall's sheet (M6 W2b).
     pub swim: bool,
     /// How deep the water stands over the floor under the point, in metres; `None` when the floor is further
     /// down than [`FLOOR_REACH`], or there is none.
     pub depth: Option<f32>,
+}
+
+/// What a body holds over one column of the ground: the rest surface there, the current, and, over a fall, how far
+/// down its sheet reaches.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WaterColumn {
+    /// The rest surface, in metres.
+    pub surface_y: f32,
+    /// The current, `[x, z]` in metres a second.
+    pub flow: [f32; 2],
+    /// Over a river's fall (M6 W2b), its falling sheet and its foot. `None` where the water stands on its floor.
+    pub sheet: Option<FallSheet>,
+}
+
+/// A river's fall over a column (M6 W2b): a sheet under its sloped surface, and the river standing at its foot's
+/// height under that.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FallSheet {
+    /// How far straight down from the surface the sheet reaches, in metres: [`FALL_SHEET`] across the sheet, more
+    /// measured straight down the steeper it falls.
+    pub reach: f32,
+    /// The height of the fall's foot, where the last of its run of steep stretches ends, in metres: at or under it
+    /// the river stands at that height on its floor, behind the curtain as past it (its plunge pool).
+    pub foot_y: f32,
+    /// The current at the foot, `[x, z]` in metres a second: its last steep stretch's way at the foot's speed.
+    pub foot_flow: [f32; 2],
+}
+
+impl WaterColumn {
+    /// Still water standing on its floor, its surface at `surface_y`: a lake's, the sea's.
+    #[must_use]
+    pub const fn still(surface_y: f32) -> Self {
+        Self { surface_y, flow: [0.0; 2], sheet: None }
+    }
 }
 
 /// Where the floor is under a body's surface: the height of the first thing straight down from `(x, from_y, z)`
@@ -593,6 +641,15 @@ pub struct WaterSample {
 /// the zone's static colliders (`sapphire_physics`' `PhysicsWorld::floor_below`).
 pub trait Floor {
     fn below(&self, x: f32, from_y: f32, z: f32, reach: f32) -> Option<f32>;
+
+    /// Whether a body's surface at `(x, y, z)` lies under ground (M6 W2b): whether the first thing straight up
+    /// from it within `reach` metres faces away from it, the underside of one-sided ground, or it's inside a
+    /// solid. The simulation's casts a ray up against the zone's static colliders (`sapphire_physics`'
+    /// `PhysicsWorld::ground_over`). A closure answers no, as ground with no underside would: it casts no ray.
+    fn ground_over(&self, x: f32, y: f32, z: f32, reach: f32) -> bool {
+        let _ = (x, y, z, reach);
+        false
+    }
 }
 
 impl<F: Fn(f32, f32, f32, f32) -> Option<f32>> Floor for F {
@@ -604,8 +661,8 @@ impl<F: Fn(f32, f32, f32, f32) -> Option<f32>> Floor for F {
 /// What [`WaterVolumes`] asks of a body: a cooked one as the zone holds it, archived, or as a simulation keeps it
 /// once the zone's bytes are gone ([`CookedWaterVolume`], M6 A19), each answering by the same arithmetic.
 pub trait WaterVolume {
-    /// The rest surface over `(x, z)` and the current there, if its shape covers that column.
-    fn column(&self, x: f32, z: f32) -> Option<(f32, [f32; 2])>;
+    /// What it holds over `(x, z)`, if its shape covers that column.
+    fn column(&self, x: f32, z: f32) -> Option<WaterColumn>;
     fn kind(&self) -> WaterKind;
     fn surface(&self) -> WaterSurface;
     /// Whether a character swims in it.
@@ -645,20 +702,25 @@ impl<'a, F: Floor, V: WaterVolume> WaterVolumes<'a, F, V> {
         self.bodies.get(usize::from(body))
     }
 
-    /// The water at a point, if it's in any: at or under a body's surface over its shape, and not under the
-    /// floor a ray down from that surface meets. Where bodies overlap, they're tried from the highest surface
-    /// over the point down, the first in the zone's order on a tie, and the first whose floor doesn't stand over
-    /// the point answers: a lake under an aqueduct holds a swimmer under the aqueduct's channel, whose ray stops
-    /// at its bed. One floor ray where the highest body's floor holds the point, as it does wherever bodies don't
-    /// overlap, and at most one for each height over it, so never more than [`MAX_BODIES`].
+    /// The water at a point, if it's in any: at or under a body's surface over its shape (within its sheet, over
+    /// a river's fall), not under the floor a ray down from that surface meets, and with that surface not under
+    /// ground by a ray up from it ([`Floor::ground_over`]). Where bodies overlap, they're tried from the highest
+    /// surface over the point down, the first in the zone's order on a tie, and the first whose floor doesn't
+    /// stand over the point and whose surface isn't under ground answers: a lake under an aqueduct holds a
+    /// swimmer under the aqueduct's channel, whose ray stops at its bed, and the sea under a raised lake on open
+    /// mesh ground holds nobody inside that ground. The rays down are one where the highest body's floor holds
+    /// the point, as it does wherever bodies don't overlap, and at most one for each height over it; the rays up
+    /// one where the body tried answers, and at most one for each height tried after it; so never more than
+    /// [`MAX_BODIES`] of each.
     #[must_use]
     pub fn at(&self, x: f32, y: f32, z: f32) -> Option<WaterSample> {
-        // The bodies whose surface is over the point, highest first: a zone holds at most `MAX_BODIES`, which
-        // `Zone::read` holds it to, so they fit with no allocation.
-        let mut over = [(0usize, 0.0f32, [0.0f32; 2]); MAX_BODIES];
+        // The bodies whose water holds the point's height, highest surface first, each with whether that's a
+        // fall's sheet: a zone holds at most `MAX_BODIES`, which `Zone::read` holds it to, so they fit with no
+        // allocation.
+        let mut over = [(0usize, 0.0f32, [0.0f32; 2], false); MAX_BODIES];
         let mut count = 0;
         for (index, body) in self.bodies.iter().enumerate().take(MAX_BODIES) {
-            let Some((surface_y, flow)) = body.column(x, z) else {
+            let Some(WaterColumn { surface_y, flow, sheet }) = body.column(x, z) else {
                 continue;
             };
             // Not under its surface, or not a point at all: a NaN height is in no water, as before the bodies
@@ -666,24 +728,42 @@ impl<'a, F: Floor, V: WaterVolume> WaterVolumes<'a, F, V> {
             if y.is_nan() || y > surface_y {
                 continue;
             }
+            // Over a fall, the river stands at its foot's height under that, on its floor, and over it only the
+            // sheet holds water: the air behind the curtain, between the two, isn't in the river.
+            let (surface_y, flow, falling) = match sheet {
+                Some(fall) if y <= fall.foot_y => (fall.foot_y, fall.foot_flow, false),
+                Some(fall) if y < surface_y - fall.reach => continue,
+                Some(_) => (surface_y, flow, true),
+                None => (surface_y, flow, false),
+            };
             // After every one at or over it, so a tie keeps the zone's order.
             let mut at = count;
             while at > 0 && over[at - 1].1 < surface_y {
                 over[at] = over[at - 1];
                 at -= 1;
             }
-            over[at] = (index, surface_y, flow);
+            over[at] = (index, surface_y, flow, falling);
             count += 1;
         }
-        let mut cast: Option<(f32, Option<f32>)> = None;
-        for &(index, surface_y, flow) in &over[..count] {
+        // The last ray each way: the height it started at, and what it found.
+        let mut down: Option<(f32, Option<f32>)> = None;
+        let mut up: Option<(f32, bool)> = None;
+        for &(index, surface_y, flow, falling) in &over[..count] {
             // A ray from the height the last one started at meets what it met.
-            let floor = match cast {
+            let floor = match down {
                 Some((from, floor)) if from == surface_y => floor,
                 _ => self.floor.below(x, surface_y, z, FLOOR_REACH),
             };
-            cast = Some((surface_y, floor));
+            down = Some((surface_y, floor));
             if floor.is_some_and(|floor| y < floor) {
+                continue;
+            }
+            let buried = match up {
+                Some((from, buried)) if from == surface_y => buried,
+                _ => self.floor.ground_over(x, surface_y, z, FLOOR_REACH),
+            };
+            up = Some((surface_y, buried));
+            if buried {
                 continue;
             }
             let body = &self.bodies[index];
@@ -693,7 +773,7 @@ impl<'a, F: Floor, V: WaterVolume> WaterVolumes<'a, F, V> {
                 body: index as u16,
                 kind: body.kind(),
                 surface: body.surface(),
-                swim: body.swims(),
+                swim: body.swims() && !falling,
                 depth: floor.map(|floor| surface_y - floor),
             });
         }
@@ -776,9 +856,9 @@ impl ArchivedCookedWaterVolume {
         (native(&self.bounds_min), native(&self.bounds_max))
     }
 
-    /// The rest surface over `(x, z)` and the current there, if its shape covers that column.
+    /// What it holds over `(x, z)`, if its shape covers that column.
     #[must_use]
-    pub fn column(&self, x: f32, z: f32) -> Option<(f32, [f32; 2])> {
+    pub fn column(&self, x: f32, z: f32) -> Option<WaterColumn> {
         let (min, max) = self.bounds();
         if !(min[0] <= x && x <= max[0] && min[1] <= z && z <= max[1]) {
             return None;
@@ -786,18 +866,18 @@ impl ArchivedCookedWaterVolume {
         match &self.shape {
             ArchivedWaterShape::Lake { outline, height } => {
                 let point = |index: usize| outline[index].each_ref().map(|value| value.to_native());
-                inside(outline.len(), point, x, z).then(|| (height.to_native(), [0.0; 2]))
+                inside(outline.len(), point, x, z).then(|| WaterColumn::still(height.to_native()))
             }
             ArchivedWaterShape::River { points } => {
                 river_column(points.len(), |index| points[index].to_native(), x, z)
             }
-            ArchivedWaterShape::Ocean { height } => Some((height.to_native(), [0.0; 2])),
+            ArchivedWaterShape::Ocean { height } => Some(WaterColumn::still(height.to_native())),
         }
     }
 }
 
 impl WaterVolume for ArchivedCookedWaterVolume {
-    fn column(&self, x: f32, z: f32) -> Option<(f32, [f32; 2])> {
+    fn column(&self, x: f32, z: f32) -> Option<WaterColumn> {
         Self::column(self, x, z)
     }
 
@@ -816,17 +896,17 @@ impl WaterVolume for ArchivedCookedWaterVolume {
 
 impl WaterVolume for CookedWaterVolume {
     /// As the archived body's: its cooked bounds first, then its shape.
-    fn column(&self, x: f32, z: f32) -> Option<(f32, [f32; 2])> {
+    fn column(&self, x: f32, z: f32) -> Option<WaterColumn> {
         let ([min_x, min_z], [max_x, max_z]) = (self.bounds_min, self.bounds_max);
         if !(min_x <= x && x <= max_x && min_z <= z && z <= max_z) {
             return None;
         }
         match &self.shape {
             WaterShape::Lake { outline, height } => {
-                inside(outline.len(), |index| outline[index], x, z).then_some((*height, [0.0; 2]))
+                inside(outline.len(), |index| outline[index], x, z).then_some(WaterColumn::still(*height))
             }
             WaterShape::River { points } => river_column(points.len(), |index| points[index], x, z),
-            WaterShape::Ocean { height } => Some((*height, [0.0; 2])),
+            WaterShape::Ocean { height } => Some(WaterColumn::still(*height)),
         }
     }
 
@@ -955,14 +1035,15 @@ fn inside(count: usize, point: impl Fn(usize) -> [f32; 2], x: f32, z: f32) -> bo
 }
 
 /// The surface and current over `(x, z)` from the river's stretch nearest it whose banks hold it, the first such
-/// on a tie. A stretch reaches past its ends by half its width there, so its stretches join with no gap.
-fn river_column(
-    count: usize,
-    point: impl Fn(usize) -> RiverPoint,
-    x: f32,
-    z: f32,
-) -> Option<(f32, [f32; 2])> {
-    let mut best: Option<(f32, f32, [f32; 2])> = None;
+/// on a tie. A stretch reaches past its ends by half its width there, so its stretches join with no gap. Between
+/// the ends of a steep stretch ([`river::stretch_falls`]) the column is a fall's ([`FallSheet`]): its sheet
+/// ([`FALL_SHEET`] across, measured square to its surface along the stretch) and its foot, the end of the run of
+/// steep stretches it's in. Past an end that joins another steep stretch (outside a bend in a fall) it is the fall's
+/// too; past any other end, where a stretch's surface stands level at its end's height, it stands on its floor, as
+/// along any other stretch.
+fn river_column(count: usize, point: impl Fn(usize) -> RiverPoint, x: f32, z: f32) -> Option<WaterColumn> {
+    // The nearest stretch's distance, its column, and the point it runs to.
+    let mut best: Option<(f32, WaterColumn, usize)> = None;
     let mut from = point(0);
     for index in 1..count {
         let to = point(index);
@@ -975,16 +1056,44 @@ fn river_column(
         let (ox, oz) = (x - (ax + dx * t), z - (az + dz * t));
         let off_squared = ox * ox + oz * oz;
         let half_width = (from.width + (to.width - from.width) * t) * 0.5;
-        if off_squared <= half_width * half_width && best.is_none_or(|(nearest, _, _)| off_squared < nearest)
-        {
+        if off_squared <= half_width * half_width && best.is_none_or(|(nearest, ..)| off_squared < nearest) {
             let surface_y = from.at[1] + (to.at[1] - from.at[1]) * t;
             let speed = from.speed + (to.speed - from.speed) * t;
-            let per_metre = speed / length_squared.sqrt();
-            best = Some((off_squared, surface_y, [dx * per_metre, dz * per_metre]));
+            let length = length_squared.sqrt();
+            let per_metre = speed / length;
+            // A sheet `FALL_SHEET` thick square to a surface falling `drop` over `length` reaches this far under
+            // it measured straight down. Its foot comes once the nearest stretch is known. Past an end the column is
+            // the fall's still where the stretch on that side falls too (outside a bend in the fall, where both
+            // stretches stop at their shared point).
+            let falls_before =
+                0.0 < along || index >= 2 && river::stretch_falls(point(index - 2).at, from.at);
+            let falls_after =
+                along < 1.0 || index + 1 < count && river::stretch_falls(to.at, point(index + 1).at);
+            let sheet = (falls_before && falls_after && river::stretch_falls(from.at, to.at)).then(|| {
+                let drop = from.at[1] - to.at[1];
+                let reach = FALL_SHEET * (length_squared + drop * drop).sqrt() / length;
+                FallSheet { reach, foot_y: 0.0, foot_flow: [0.0; 2] }
+            });
+            let column = WaterColumn { surface_y, flow: [dx * per_metre, dz * per_metre], sheet };
+            best = Some((off_squared, column, index));
         }
         from = to;
     }
-    best.map(|(_, surface_y, flow)| (surface_y, flow))
+    let (_, mut column, to) = best?;
+    if let Some(fall) = &mut column.sheet {
+        // The fall runs on down every steep stretch after this one, by index with no allocation: its foot is the
+        // last one's end.
+        let mut foot = to;
+        while foot + 1 < count && river::stretch_falls(point(foot).at, point(foot + 1).at) {
+            foot += 1;
+        }
+        let (above, at) = (point(foot - 1), point(foot));
+        let (dx, dz) = (at.at[0] - above.at[0], at.at[2] - above.at[2]);
+        let per_metre = at.speed / (dx * dx + dz * dz).sqrt();
+        fall.foot_y = at.at[1];
+        fall.foot_flow = [dx * per_metre, dz * per_metre];
+    }
+    Some(column)
 }
 
 #[cfg(test)]

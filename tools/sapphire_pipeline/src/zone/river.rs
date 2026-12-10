@@ -41,7 +41,7 @@
 
 use sapphire_zone::water::river::{
     FALL_SLOPE, MAX_SITES, RAPIDS_DEEP, RAPIDS_FAR, RAPIDS_FAST, RAPIDS_MIN, RAPIDS_NEAR, RAPIDS_SHALLOW,
-    RAPIDS_SLOW,
+    RAPIDS_SLOW, stretch_falls,
 };
 use sapphire_zone::water::{CookedFall, CookedStretch, MAX_RIVER_POINTS};
 use sapphire_zone::{CookedRiver, RiverPoint, WaterSite, WaterSiteKind};
@@ -130,7 +130,7 @@ pub fn cook(points: &[RiverPoint], ground: WaterGround<'_>) -> Result<CookedRive
             speed: [from.speed, to.speed],
             slope: (drop / length) as f32,
             along: [start as f32, along as f32],
-            fall: drop > length * FALL_SLOPE,
+            fall: stretch_falls(from.at, to.at),
         });
     }
 

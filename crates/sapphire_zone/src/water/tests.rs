@@ -352,21 +352,23 @@ fn a_lake_under_an_aqueduct_holds_a_swimmer_under_it() {
     assert_eq!(at([35.0, 9.0, 0.0]), in_body("aqueduct", 10.0, 2.0, 1), "in the channel past the lake");
 }
 
-/// A river running off a ledge that overhangs its pool, then falling into it: a swimmer in the pool under the
-/// ledge is in the pool, though the river's surface is the higher over them. Under the fall itself, where
-/// nothing stands between its surface and the pool's bed, the fall's surface is the higher and answers.
+/// A river running off a ledge over its pool and falling 5 m into it over 1 m across the ground, its lip at x = 0
+/// and its foot at x = 1, and the pool's bed 3 m under its surface at 0.
+const FALLS: &str = r#"water: [
+    (name: "pool", shape: Lake(outline: [(-4.0, -6.0), (12.0, -6.0), (12.0, 6.0), (-4.0, 6.0)], height: 0.0)),
+    (name: "falls", shape: River(points: [
+        (at: (-20.0, 5.0, 0.0), width: 4.0, speed: 1.0),
+        (at: (0.0, 5.0, 0.0), width: 4.0, speed: 2.0),
+        (at: (1.0, 0.0, 0.0), width: 4.0, speed: 4.0),
+    ])),
+],"#;
+
+/// A swimmer in the pool under the ledge is in the pool, though the river's surface is the higher over them.
+/// Under the fall itself, under its foot's level, the river stands at its foot as level as the pool, so the first of
+/// the two by ID answers, behind the sheet as by the foot.
 #[test]
 fn a_pool_under_a_fall_holds_a_swimmer_under_its_ledge() {
-    let bytes = cooked(
-        r#"water: [
-            (name: "pool", shape: Lake(outline: [(-4.0, -6.0), (12.0, -6.0), (12.0, 6.0), (-4.0, 6.0)], height: 0.0)),
-            (name: "falls", shape: River(points: [
-                (at: (-20.0, 5.0, 0.0), width: 4.0, speed: 1.0),
-                (at: (0.0, 5.0, 0.0), width: 4.0, speed: 2.0),
-                (at: (1.0, 0.0, 0.0), width: 4.0, speed: 4.0),
-            ])),
-        ],"#,
-    );
+    let bytes = cooked(FALLS);
     let zone = Zone::read(&bytes).expect("reads");
     let asked = Cell::new(0);
     // The cliff is solid to 4.5 m west of x = −4, and its ledge reaches over the pool to the lip at x = 0.2,
@@ -380,13 +382,246 @@ fn a_pool_under_a_fall_holds_a_swimmer_under_its_ledge() {
     };
     let volumes = WaterVolumes::new(&zone.simulation, floor);
     let at = |point| answers(&volumes, &asked, point);
+    let first = zone.simulation.water[0].name.as_str();
     assert_eq!(at([-2.0, -0.5, 0.0]), in_body("pool", 0.0, 3.0, 2), "in the pool under the ledge");
     assert_eq!(at([-2.0, 4.75, 0.0]), in_body("falls", 5.0, 0.5, 1), "in the river on the ledge");
     assert_eq!(at([-2.0, 2.0, 0.0]), (None, 1), "in the air under the ledge, over the pool");
     assert_eq!(at([6.0, -0.5, 0.0]), in_body("pool", 0.0, 3.0, 1), "in the pool past the fall");
-    let (foot, rays) = at([0.9, -0.5, 0.0]);
-    assert_eq!(foot.map(|(name, ..)| name), Some("falls".to_owned()), "under the fall's foot");
-    assert_eq!(rays, 1);
+    assert_eq!(at([0.9, -0.5, 0.0]), in_body(first, 0.0, 3.0, 1), "under the fall's foot");
+    assert_eq!(at([0.2, -0.5, 0.0]), in_body(first, 0.0, 3.0, 1), "behind the fall's sheet, under its foot");
+}
+
+/// A fall is a sheet [`FALL_SHEET`] thick under its surface (M6 W2b), not the volume under it: the air behind its
+/// curtain, over its foot's level, is in no water, and under that level the water stands at the foot, the river's
+/// as level as the pool's. In the sheet, nobody swims; before it, over its surface, is dry as over any water. The
+/// bodies a simulation keeps answer alike.
+#[test]
+fn a_falls_curtain_is_a_sheet_with_dry_air_behind_it() {
+    let bytes = cooked(FALLS);
+    let zone = Zone::read(&bytes).expect("reads");
+    let asked = Cell::new(0);
+    let floor = |x: f32, from_y: f32, z: f32, reach: f32| {
+        asked.set(asked.get() + 1);
+        // The cliff's face under the lip, and the pool's bed.
+        let cliff = [([-100.0, 0.0], [-100.0, 100.0], 4.5)];
+        ground(&cliff, -3.0, x, from_y, z, reach)
+    };
+    let volumes = WaterVolumes::new(&zone.simulation, floor);
+    let at = |point| answers(&volumes, &asked, point);
+    let first = zone.simulation.water[0].name.as_str();
+    // Halfway down, the surface is at 2.5 m, falling 5 m a metre, so square to it the sheet's 0.4 m reaches
+    // 0.4 × √26 = 2.04 m straight down, to 0.46 m.
+    let reach = FALL_SHEET * 26.0f32.sqrt();
+    assert!((reach - 2.04).abs() < 0.01, "{reach}");
+    assert_eq!(at([0.5, 2.6, 0.0]), (None, 0), "before the curtain, over its surface");
+    assert_eq!(at([0.5, 2.5, 0.0]), in_body("falls", 2.5, 5.5, 1), "on its surface");
+    assert_eq!(at([0.5, 1.5, 0.0]), in_body("falls", 2.5, 5.5, 1), "inside its sheet");
+    assert_eq!(at([0.5, 2.5 - reach + 0.01, 0.0]), in_body("falls", 2.5, 5.5, 1), "at its back");
+    assert_eq!(at([0.5, 2.5 - reach - 0.01, 0.0]), (None, 0), "behind it, in the air");
+    assert_eq!(at([0.5, 0.0, 0.0]), in_body(first, 0.0, 3.0, 1), "behind it, on the pool's surface");
+    assert_eq!(at([0.5, -2.0, 0.0]), in_body(first, 0.0, 3.0, 1), "behind it, under the pool's surface");
+    // Behind the curtain near its lip, the sheet reaches as far square to it.
+    assert_eq!(at([0.1, 2.0, 0.0]), (None, 0), "behind it under the lip");
+    assert_eq!(at([0.1, 4.0, 0.0]), in_body("falls", 4.5, 7.5, 1), "in it under the lip");
+    let curtain = volumes.at(0.5, 1.5, 0.0).expect("the sheet");
+    assert_eq!((curtain.kind, curtain.swim), (WaterKind::River, false), "nobody swims in a falling sheet");
+    assert!(curtain.flow[0] > 2.0, "it falls on downstream: {:?}", curtain.flow);
+    // Past its ends the river stands on its floor as any stretch does: on the ledge and past the foot.
+    assert!(volumes.at(-1.0, 2.0, 0.0).is_none(), "under the ledge's river, in the cliff");
+    let ledge = volumes.at(-1.0, 4.75, 0.0).expect("the river on the ledge");
+    assert_eq!((body_named(&volumes, &ledge), ledge.swim), ("falls".to_owned(), true));
+    assert_eq!(at([4.0, -2.0, 0.0]), in_body("pool", 0.0, 3.0, 1), "the pool past the foot");
+
+    let kept: Vec<CookedWaterVolume> = zone.simulation.water.iter().map(|body| body.to_native()).collect();
+    let native = WaterVolumes::over(&kept, floor);
+    for x in -12..=12 {
+        for y in -14..=12 {
+            let (x, y) = (x as f32 * 0.25, y as f32 * 0.5);
+            assert_eq!(volumes.at(x, y, 0.5), native.at(x, y, 0.5), "at ({x}, {y}, 0.5)");
+        }
+    }
+}
+
+/// A fall in the middle of one river, with no pool body under it (as the nature bench's river falls): under its
+/// foot's level, behind the curtain as past it, the water is the river's own at its foot's height, swum in; over
+/// that level the air behind the curtain is dry. A fall of two steep stretches stands at the lower one's foot, a fall
+/// that turns between them is the fall's outside the bend too, and a low step a swimmer's line runs under keeps them
+/// in.
+#[test]
+fn a_fall_mid_river_keeps_its_plunge_pool() {
+    let bytes = cooked(
+        r#"water: [
+            (name: "falls", shape: River(points: [
+                (at: (-20.0, 5.0, 0.0), width: 4.0, speed: 1.0),
+                (at: (0.0, 5.0, 0.0), width: 4.0, speed: 2.0),
+                (at: (1.0, 0.0, 0.0), width: 4.0, speed: 2.0),
+                (at: (12.0, 0.0, 0.0), width: 4.0, speed: 1.0),
+            ])),
+            (name: "cascade", shape: River(points: [
+                (at: (-20.0, 8.0, 20.0), width: 4.0, speed: 1.0),
+                (at: (0.0, 8.0, 20.0), width: 4.0, speed: 2.0),
+                (at: (1.0, 4.0, 20.0), width: 4.0, speed: 2.0),
+                (at: (2.0, 0.0, 20.0), width: 4.0, speed: 2.0),
+                (at: (12.0, 0.0, 20.0), width: 4.0, speed: 1.0),
+            ])),
+            (name: "step", shape: River(points: [
+                (at: (0.0, 2.0, 40.0), width: 4.0, speed: 1.0),
+                (at: (10.0, 2.0, 40.0), width: 4.0, speed: 1.0),
+                (at: (10.2, 1.5, 40.0), width: 4.0, speed: 1.0),
+                (at: (20.0, 1.5, 40.0), width: 4.0, speed: 1.0),
+            ])),
+            (name: "turned", shape: River(points: [
+                (at: (-20.0, 8.0, 60.0), width: 4.0, speed: 1.0),
+                (at: (0.0, 8.0, 60.0), width: 4.0, speed: 2.0),
+                (at: (1.0, 4.0, 60.0), width: 4.0, speed: 2.0),
+                (at: (1.0, 0.0, 61.0), width: 4.0, speed: 2.0),
+                (at: (1.0, 0.0, 72.0), width: 4.0, speed: 1.0),
+            ])),
+        ],"#,
+    );
+    let zone = Zone::read(&bytes).expect("reads");
+    let asked = Cell::new(0);
+    // The cliffs under each lip, and the bed 3 m under the lowest water.
+    let cliffs = [([-100.0, 0.0], [-100.0, 100.0], 4.5), ([-100.0, 10.0], [36.0, 44.0], 1.8)];
+    let floor = |x: f32, from_y: f32, z: f32, reach: f32| {
+        asked.set(asked.get() + 1);
+        ground(&cliffs, -3.0, x, from_y, z, reach)
+    };
+    let volumes = WaterVolumes::new(&zone.simulation, floor);
+    let at = |point| answers(&volumes, &asked, point);
+    let swims = |x: f32, y: f32, z: f32| volumes.at(x, y, z).map(|sample| sample.swim);
+    // Behind the curtain, under its foot's level: the river at its foot, swum in.
+    assert_eq!(at([0.5, -0.5, 0.0]), in_body("falls", 0.0, 3.0, 1), "behind the curtain, under the foot");
+    assert_eq!(at([0.9, -2.0, 0.0]), in_body("falls", 0.0, 3.0, 1), "by the foot, deep");
+    assert_eq!(at([0.5, 0.0, 0.0]), in_body("falls", 0.0, 3.0, 1), "behind it, at the foot's level");
+    assert_eq!(swims(0.5, -0.5, 0.0), Some(true), "a plunge pool is swum in");
+    assert_eq!(at([3.0, -0.5, 0.0]), in_body("falls", 0.0, 3.0, 1), "past the foot");
+    // Over the foot's level, behind the curtain, the air is dry; in the sheet, nobody swims.
+    assert_eq!(at([0.5, 0.2, 0.0]), (None, 0), "the air behind the curtain");
+    assert_eq!(swims(0.5, 1.5, 0.0), Some(false), "in the sheet");
+    // Two steep stretches are one fall: under either, it stands at the lower one's foot.
+    assert_eq!(at([0.5, 2.0, 20.0]), (None, 0), "behind the upper stretch, over the fall's foot");
+    assert_eq!(at([0.5, -0.5, 20.0]), in_body("cascade", 0.0, 3.0, 1), "behind the upper stretch, under it");
+    assert_eq!(at([1.5, -0.5, 20.0]), in_body("cascade", 0.0, 3.0, 1), "behind the lower stretch, under it");
+    // A 0.5 m step mid-river: a swimmer whose line runs under it stays in the river at its foot.
+    assert_eq!(at([10.1, 0.0, 40.0]), in_body("step", 1.5, 4.5, 1), "under a low step");
+    assert_eq!(swims(10.1, 0.0, 40.0), Some(true));
+    // A fall that turns a right angle between its two steep stretches: outside the bend, where both stretches end
+    // at the vertex, the column is still the fall's, a sheet over the foot's level and the river at its foot under it.
+    assert_eq!(at([1.5, 2.0, 59.5]), (None, 0), "the air outside the bend, behind the sheet");
+    assert_eq!(swims(1.5, 3.5, 59.5), Some(false), "in the sheet outside the bend");
+    assert_eq!(at([1.5, -0.5, 59.5]), in_body("turned", 0.0, 3.0, 1), "under the foot, outside the bend");
+    assert_eq!(at([0.5, 2.0, 60.5]), (None, 0), "the air inside the bend");
+}
+
+/// The ground under a raised lake as a one-sided mesh (M6 W2b): a plateau's top at 18 m from x = −5 to 15, the
+/// seabed at −5 m round it, and nothing under either. A ray down meets the ground only from over it, since from
+/// under the plateau there's nothing below; a ray up meets its underside from under it, which faces away.
+struct OpenMesh<'a> {
+    down: &'a Cell<u32>,
+    up: &'a Cell<u32>,
+}
+
+impl OpenMesh<'_> {
+    fn height(x: f32) -> f32 {
+        if (-5.0..=15.0).contains(&x) { 18.0 } else { -5.0 }
+    }
+}
+
+impl Floor for OpenMesh<'_> {
+    fn below(&self, x: f32, from_y: f32, _z: f32, reach: f32) -> Option<f32> {
+        self.down.set(self.down.get() + 1);
+        let ground = Self::height(x);
+        (ground <= from_y && from_y - ground <= reach).then_some(ground)
+    }
+
+    fn ground_over(&self, x: f32, y: f32, _z: f32, reach: f32) -> bool {
+        self.up.set(self.up.get() + 1);
+        let ground = Self::height(x);
+        ground > y && ground - y <= reach
+    }
+}
+
+/// A raised lake on open mesh ground over the sea (M6 W2b): a point deep inside the ground under the lake, under
+/// the sea's height, is in no water, since the sea's surface there lies under ground; with a floor that answers
+/// only the ray down (a closure's), the sea's ray starts inside the ground, meets nothing and reads the point as
+/// in the sea, bottomless. One ray down and one up where a body answers.
+#[test]
+fn on_open_mesh_ground_the_sea_under_a_raised_lake_holds_nobody() {
+    let bytes = cooked(
+        r#"water: [
+            (name: "tarn", shape: Lake(outline: [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)], height: 20.0)),
+            (name: "sea", shape: Ocean(height: 0.0)),
+        ],"#,
+    );
+    let zone = Zone::read(&bytes).expect("reads");
+    let (down, up) = (Cell::new(0), Cell::new(0));
+    let volumes = WaterVolumes::new(&zone.simulation, OpenMesh { down: &down, up: &up });
+    let at = |point: [f32; 3]| {
+        let [x, y, z] = point;
+        down.set(0);
+        up.set(0);
+        let found = volumes.at(x, y, z).map(|sample| (body_named(&volumes, &sample), sample.depth));
+        (found, down.get(), up.get())
+    };
+    assert_eq!(at([5.0, 19.0, 5.0]), (Some(("tarn".to_owned(), Some(2.0))), 1, 1), "in the tarn");
+    assert_eq!(
+        at([5.0, -3.0, 5.0]),
+        (None, 2, 1),
+        "under the tarn, inside the ground, under the sea's height"
+    );
+    assert_eq!(at([12.0, -3.0, 5.0]), (None, 1, 1), "inside the ground beside the tarn");
+    assert_eq!(at([5.0, 10.0, 5.0]), (None, 1, 0), "inside the ground over the sea's height");
+    assert_eq!(
+        at([30.0, -3.0, 5.0]),
+        (Some(("sea".to_owned(), Some(5.0))), 1, 1),
+        "in the sea off the plateau"
+    );
+    assert_eq!(at([30.0, 1.0, 5.0]), (None, 0, 0), "over the sea");
+
+    // A floor answering only the ray down casts none up, and reads the inside of the ground as the sea.
+    let only_down = |x: f32, from_y: f32, z: f32, reach: f32| {
+        OpenMesh { down: &down, up: &up }.below(x, from_y, z, reach)
+    };
+    let volumes = WaterVolumes::new(&zone.simulation, only_down);
+    up.set(0);
+    let inside = volumes.at(5.0, -3.0, 5.0).expect("the sea, wrongly");
+    assert_eq!((body_named(&volumes, &inside), inside.depth, up.get()), ("sea".to_owned(), None, 0));
+}
+
+/// The ray up is cast once for each distinct surface height tried, as the ray down is: a body under another's
+/// floor casts none, and two bodies at one height whose surface lies under ground cast one.
+#[test]
+fn ground_is_asked_once_for_each_height_tried() {
+    let square = |x: f32| format!("[({x}, 0.0), ({}, 0.0), ({}, 10.0), ({x}, 10.0)]", x + 10.0, x + 10.0);
+    let bytes = cooked(&format!(
+        r#"water: [
+            (name: "one", shape: Lake(outline: {}, height: 2.0)),
+            (name: "other", shape: Lake(outline: {}, height: 2.0)),
+            (name: "below", shape: Lake(outline: {}, height: 1.0)),
+        ],"#,
+        square(0.0),
+        square(0.0),
+        square(0.0),
+    ));
+    let zone = Zone::read(&bytes).expect("reads");
+    let (down, up) = (Cell::new(0), Cell::new(0));
+    struct Buried<'a>(&'a Cell<u32>, &'a Cell<u32>);
+    impl Floor for Buried<'_> {
+        fn below(&self, _: f32, from_y: f32, _: f32, _: f32) -> Option<f32> {
+            self.0.set(self.0.get() + 1);
+            Some(from_y - 3.0)
+        }
+        // Ground stands over 1.5 m: the two lakes at 2 m lie under it, the one at 1 m doesn't.
+        fn ground_over(&self, _: f32, y: f32, _: f32, _: f32) -> bool {
+            self.1.set(self.1.get() + 1);
+            y > 1.5
+        }
+    }
+    let volumes = WaterVolumes::new(&zone.simulation, Buried(&down, &up));
+    let sample = volumes.at(5.0, 0.5, 5.0).expect("the lower lake");
+    assert_eq!(body_named(&volumes, &sample), "below");
+    assert_eq!((down.get(), up.get()), (2, 2), "a ray each way for each of the two heights");
 }
 
 #[test]

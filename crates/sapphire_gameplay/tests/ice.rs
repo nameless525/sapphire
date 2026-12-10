@@ -125,7 +125,7 @@ fn walk_east_past(sim: &mut Simulation, actor: ActorId, x: f32, ticks: u32) {
 /// The rest surface of the zone's body `name` over her feet.
 fn surface_under(sim: &Simulation, name: &str, at: Vec3) -> f32 {
     let body = sim.zone().unwrap().water().iter().find(|body| body.name == name).expect("the body");
-    body.column(at.x, at.z).expect("over it").0
+    body.column(at.x, at.z).expect("over it").surface_y
 }
 
 /// From the shore onto a frozen lake: she walks off the deck onto the ice and stands on it at its height, its
@@ -244,11 +244,12 @@ fn survey(points: &[(f32, f32, f32, f32)]) -> (f32, usize) {
             let (x, z) = (x0 + i as f32 * 0.1 + 0.0137, z0 + k as f32 * 0.1 + 0.0071);
             let hit = world.cast_ray(Vec3::new(x, 50.0, z), Vec3::NEG_Y, 100.0, &filter);
             match (body.column(x, z), hit) {
-                (Some((surface, _)), Some(hit)) => {
+                (Some(column), Some(hit)) => {
                     columns += 1;
-                    worst = worst.max((hit.point.y - surface).abs());
+                    worst = worst.max((hit.point.y - column.surface_y).abs());
                 }
-                (Some((surface, _)), None) => {
+                (Some(column), None) => {
+                    let surface = column.surface_y;
                     assert!(slim.column(x, z).is_none(), "no ice over ({x}, {z}), the water at {surface}")
                 }
                 (None, Some(hit)) => assert!(fat.column(x, z).is_some(), "ice past the bank: {hit:?}"),

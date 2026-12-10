@@ -1342,6 +1342,57 @@ impl Scene {
         }
     }
 
+    /// Follows body `id` on its own feet at `feet` this frame, for what it stirs in the water (M6 H6b, the
+    /// [`wakes`](crate::wakes) module): `surface` is the water's height over its feet where they stand in a body,
+    /// `None` out of any. Wading in water [`wakes::WADE_LEAST`] or more over its feet, its legs ring the water, it
+    /// leaves a wake, and stepping or landing in splashes. A show calls it while it presents, for each body it
+    /// moves that isn't swimming or diving (those are [`Self::follow_afloat`]'s), by an id of its own drawn entity
+    /// ([`Entity::to_bits`]); the stage follows its own character itself where no show followed it. Water the stage
+    /// doesn't draw counts as none. Allocates nothing.
+    ///
+    /// [`wakes::WADE_LEAST`]: crate::wakes::WADE_LEAST
+    pub fn follow_wader(&mut self, id: u64, feet: Vec3, surface: Option<f32>) {
+        let surface = surface.filter(|_| self.draws_water_at(feet));
+        let effects = self.world_effects_on.then_some(&mut *self.world_effects);
+        self.wakes.wade(id, feet, surface, effects);
+    }
+
+    /// Follows body `id` (its drawn entity's bits, as [`Self::follow_wader`] takes) this frame while it swims or
+    /// dives (M6 H6b): no wader's marks (its swim's are [`Self::mark_water`]'s and [`Self::follow_swimmer`]'s), but
+    /// the stage knows a show follows it, and back on its feet it starts afresh, marking nothing. Allocates nothing.
+    pub fn follow_afloat(&mut self, id: u64) {
+        self.wakes.afloat(id);
+    }
+
+    /// Lets the stage's waders ring the water and splash (`true`, the default), or follows none (M6 H6b): the
+    /// interaction's probe and a pin for scenes older than it (`--wading`).
+    pub fn set_wading(&mut self, on: bool) {
+        self.wakes.wading = on;
+    }
+
+    /// The stage's own character as a wader (M6 H6b), where no show followed it this frame: the zone stage's,
+    /// standing or walking its rail. Its water is the rest surface of the body over its feet, up to the default
+    /// movement profile's swim line under it: a rail that goes deeper (diving under the sea) is out of the waders'.
+    fn follow_own_wader(&mut self) {
+        let id = self.character.to_bits();
+        if !self.wakes.wading || self.wakes.follows_wader(id) {
+            return;
+        }
+        let world = self.ecs.world();
+        let Some(transform) = world.get::<RenderTransform>(self.character) else { return };
+        let figure = world.get::<Figure>(self.character).copied().unwrap_or(self.figure);
+        let feet = transform.0.transform_point3(figure.feet);
+        let stand = self.zone.as_ref().map_or(Vec3::ZERO, |zone| zone.stand);
+        let place = feet + stand;
+        let profile = sapphire_moves::ControllerProfile::default();
+        let surface = self
+            .water_twin
+            .column(place.x, place.z)
+            .map(|(rest, _)| rest - stand.y)
+            .filter(|surface| surface - feet.y < profile.swim_depth * profile.height);
+        self.follow_wader(id, feet, surface);
+    }
+
     /// Whether one of the stage's bodies holds `at` (in the world; the zone's own place is `at` and its stand), and
     /// the stage draws its water.
     pub(crate) fn draws_water_at(&self, at: Vec3) -> bool {
@@ -3861,6 +3912,8 @@ impl Scene {
         let now = self.ecs.world().resource::<WorldClock>().0.presented_ticks(alpha) / f64::from(TICK_HZ);
         self.wakes.begin(now);
         show.present(self, alpha, drawable_aspect(target_size));
+        // The stage's own character wading, if the show didn't follow it (M6 H6b): the zone stage's.
+        self.follow_own_wader();
         // The zone's floaters on the twin (M6 H5), on the shaders' clock (`FramePacket::time_seconds`, below), the
         // tier's nearest the eye riding, before the twin's evaluations are taken, so this frame's count holds theirs.
         let world = self.ecs.world();
@@ -4731,6 +4784,67 @@ mod tests {
             vec![(WaterMark::Dive, on, late), (WaterMark::Leave, on, sapphire_render::RING_EVENT_LIFE)];
         let (_, stats) = frame(&mut scene, marks);
         assert_eq!((stats.marks, stats.splashes), (1, 0), "{stats:?}");
+    }
+
+    /// Waders (M6 H6b): a show's body stepping into a drawn pool rings it and splashes, counted as a wader's; the
+    /// stage follows its own character where no show did, and not twice where one did; out of the water, with
+    /// `--wading off` or over water not drawn, none wades; and the splashes declared are the swimmers' alone.
+    #[test]
+    fn a_wader_rings_and_splashes_on_drawn_water_and_the_stage_follows_its_own_character() {
+        use crate::water::{TwinBody, UnderLook};
+        use sapphire_look::water::ResolvedWaves;
+        use sapphire_zone::WaterShape;
+        struct Walker(Option<(u64, Vec3, Option<f32>)>);
+        impl SceneShow for Walker {
+            fn present(&mut self, scene: &mut Scene, _alpha: f32, _aspect: Option<f32>) {
+                if let Some((id, feet, surface)) = self.0 {
+                    scene.follow_wader(id, feet, surface);
+                }
+            }
+        }
+        let frame = |scene: &mut Scene, walker: Option<(u64, Vec3, Option<f32>)>| {
+            let rings = scene.frame_packet(1.0, None, &mut Walker(walker)).ring_events.len();
+            scene.end_frame();
+            (rings, scene.wake_stats())
+        };
+        let mut scene = scene();
+        let outline = vec![[-10.0, -10.0], [10.0, -10.0], [10.0, 10.0], [-10.0, 10.0]];
+        let pool = TwinBody {
+            shape: WaterShape::Lake { outline, height: 0.0 },
+            storm: ResolvedWaves::default(),
+            coast: None,
+            under: UnderLook::default(),
+        };
+        let dry_pool = scene.declared_pipelines(&());
+        scene.water_twin = scene.water_twin.with_bodies(vec![pool]);
+        let declared = scene.declared_pipelines(&());
+        // The stage's own character, placed nowhere yet, wades none.
+        assert_eq!(frame(&mut scene, None).1.waders, 0);
+        let id = 99;
+        assert_eq!(frame(&mut scene, Some((id, Vec3::new(12.0, 0.0, 0.0), None))).1.waders, 0, "on the bank");
+        let (rings, stats) = frame(&mut scene, Some((id, Vec3::new(9.0, -0.5, 0.0), Some(0.0))));
+        assert_eq!(
+            (rings, stats.waders, stats.wading_marks, stats.splashes, stats.marks),
+            (1, 1, 1, 1, 0),
+            "stepped in: {stats:?}"
+        );
+        // The stage's character, put in the water and followed by the stage itself (first seen there, so it marks
+        // nothing), then by a show; with the waders off, only the walker's ring is left.
+        let character = scene.character();
+        let feet = scene.figure.feet;
+        let place = Mat4::from_translation(Vec3::new(-2.0, -0.4, 0.0) - feet);
+        scene.ecs.world_mut().entity_mut(character).insert(RenderTransform(place));
+        assert_eq!(frame(&mut scene, None).1.waders, 1, "the stage follows its own");
+        let own = Some((character.to_bits(), Vec3::new(-2.0, -0.4, 0.0), Some(0.0)));
+        assert_eq!(frame(&mut scene, own).1.waders, 1, "once, by the show's call");
+        scene.set_wading(false);
+        assert_eq!(frame(&mut scene, own).1, WakeStats { live: 1, sent: 1, ..WakeStats::default() });
+        scene.set_wading(true);
+        scene.wakes.water_drawn = false;
+        assert_eq!(frame(&mut scene, own).1.waders, 0, "water not drawn");
+        scene.wakes.water_drawn = true;
+        assert_eq!(scene.declared_pipelines(&()), declared, "nothing more declared");
+        assert_ne!(declared, dry_pool);
     }
 
     /// The storm sky's declaration (M6 Y4): the sky's storm variants are declared while the weather may show a

@@ -1219,6 +1219,8 @@ impl Scene {
         // frame, when the twin hasn't its bodies yet; and whether its water draws at all (`--water off` draws none,
         // though the twin holds its bodies), so nothing marks water that isn't drawn.
         self.wakes.water_drawn = content.draws_water();
+        // Who was followed where means nothing in another zone (M6 H6b): each starts afresh.
+        self.wakes.forget();
         self.wakes.zone_water = self.wakes.water_drawn && content.holds_zone_water();
         Ok(())
     }
@@ -1519,6 +1521,8 @@ impl Scene {
         // The arrived zone's water (M6 W5), as `open_zone` takes it: its splashes declared while it holds water it
         // draws.
         self.wakes.water_drawn = content.draws_water();
+        // Who was followed where means nothing in another zone (M6 H6b): each starts afresh.
+        self.wakes.forget();
         self.wakes.zone_water = self.wakes.water_drawn && content.holds_zone_water();
         let left = self.close_zone_keeping(content, &ahead);
         self.leave_town();
@@ -1810,6 +1814,7 @@ impl Scene {
         self.zone_air.prints = false;
         // And its water's splashes (M6 W5): a stage left with no zone declares none.
         self.wakes.zone_water = false;
+        self.wakes.forget();
         self.close_zone_keeping(content, &[])
     }
 

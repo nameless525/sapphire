@@ -24,8 +24,15 @@
 //!   splashes spawned and refused, and the swim events their list dropped. `--wakes off` (development builds)
 //!   makes none of either.
 //!
-//! What H6b adds: a wading body's legs and a walker's wake are more marks and follows by the same calls, on the
-//! same buffer and cap.
+//! - **Waders** (M6 H6b, [`Scene::follow_wader`](crate::scene::Scene::follow_wader)): a body on its own feet
+//!   with water over them by [`WADE_LEAST`] or more (and short of a swim) is followed each presented frame. Its
+//!   legs ring the water where they stand, a leg a step ([`WADE_STEP`], the legs taking turns either side of its
+//!   way), and stir it about them every [`WADE_STIR`] seconds while it stands; it leaves a wake as a swimmer does,
+//!   weaker in shallower water; and stepping in or coming down into the water (faster than [`LAND_SPEED`]) marks
+//!   it with W5's splashes, a run's steps ([`WADE_RUN`]) kicking up a stroke's. All on the same rings, cap and
+//!   buffer, and the splashes on the world's budget: nothing new is drawn or declared. A body swimming or diving
+//!   is followed afloat ([`Scene::follow_afloat`](crate::scene::Scene::follow_afloat)): no wader's marks, and back
+//!   on its feet it starts afresh. `--wading off` (the sandbox) follows none.
 
 use sapphire_math::Vec3;
 use sapphire_render::{RING_EVENT_LIFE, RING_EVENT_SPEED, RingEvent};
@@ -64,6 +71,29 @@ const WAKE_JUMP: f32 = 3.0;
 /// The most swimmers followed at once.
 pub const MAX_SWIMMERS: usize = 8;
 
+/// The least water over a body's feet it wades in, metres (M6 H6b): shallower, it walks on the ground.
+pub const WADE_LEAST: f32 = 0.1;
+/// The depth under which a wader walks out of the water, metres: shallower than [`WADE_LEAST`], so a body hopping
+/// or walking a bank along the line comes in once, not at every crossing.
+pub const WADE_LEAVE: f32 = 0.07;
+/// How far a wader walks between its legs' rings, metres: a step, the legs taking turns.
+pub const WADE_STEP: f32 = 0.4;
+/// How often a wader standing still stirs the water about its legs, seconds.
+pub const WADE_STIR: f32 = 1.2;
+/// How far either side of its way a wader's legs ring, metres.
+const LEG_SPREAD: f32 = 0.1;
+/// How fast a body's feet must come down into the water for it to land in it, metres a second: slower, it steps in.
+pub const LAND_SPEED: f32 = 2.5;
+/// The speed from which a wader's steps kick up a splash, metres a second: a run's (a walk is 2).
+pub const WADE_RUN: f32 = 3.0;
+/// The depth from which a wader's wake is as strong as a swimmer's, metres: about its knees; shallower, weaker.
+const WADE_FULL_DEPTH: f32 = 0.4;
+/// The most waders followed at once: bodies in the water first ([`Wakes::wade`]).
+pub const MAX_WADERS: usize = 8;
+/// The share of the tier's cap a wader's legs and wake keep live, at most: one wader within half of it, so two fill
+/// it and no ring of a lone one is ranked out while it still shows.
+const WADER_SHARE: usize = 2;
+
 /// What happened on the water at a point (M6 W5): a swim event's kind, as a show drains them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WaterMark {
@@ -77,6 +107,16 @@ pub enum WaterMark {
     Surface,
     /// A stroke's sweep.
     Stroke,
+    /// A walker's first step into the water (M6 H6b).
+    WadeIn,
+    /// A body coming down into the water onto its feet, from a jump or a fall.
+    Land,
+    /// A wader's step, at its leg.
+    Step,
+    /// A wader's running step, kicking the water up.
+    Kick,
+    /// A wader standing still, stirring the water about its legs.
+    Stir,
 }
 
 impl WaterMark {
@@ -88,18 +128,31 @@ impl WaterMark {
             Self::Leave => (0.8, 1.4),
             Self::Surface => (0.7, 1.4),
             Self::Stroke => (0.8, 1.0),
+            Self::WadeIn => (1.0, 1.4),
+            Self::Land => (1.0, 2.0),
+            Self::Step => (1.0, 0.9),
+            Self::Kick => (1.0, 1.1),
+            Self::Stir => (0.6, 0.8),
         }
     }
 
-    /// Its splash among the world's effects, by name: none for a surfacing, which breaks the water quietly.
+    /// Whether a wader made it (M6 H6b), not a swimmer: what [`WakeStats::wading_marks`] counts.
+    #[must_use]
+    pub const fn wading(self) -> bool {
+        matches!(self, Self::WadeIn | Self::Land | Self::Step | Self::Kick | Self::Stir)
+    }
+
+    /// Its splash among the world's effects, by name: none for a surfacing, which breaks the water quietly, nor a
+    /// wader's walking step or stir. A wader's are W5's: a landing an entry's, a step in and a run's step a
+    /// stroke's few droplets.
     #[must_use]
     pub const fn splash(self) -> Option<&'static str> {
         match self {
-            Self::Enter => Some(SPLASH_ENTER),
+            Self::Enter | Self::Land => Some(SPLASH_ENTER),
             Self::Dive => Some(SPLASH_DIVE),
             Self::Leave => Some(SPLASH_LEAVE),
-            Self::Stroke => Some(SPLASH_STROKE),
-            Self::Surface => None,
+            Self::Stroke | Self::WadeIn | Self::Kick => Some(SPLASH_STROKE),
+            Self::Surface | Self::Step | Self::Stir => None,
         }
     }
 }
@@ -125,6 +178,12 @@ pub struct WakeStats {
     /// Swim events their list dropped since the last frame, before a presented frame drained them (more than
     /// `MAX_SWIM_EVENTS` between two presented frames).
     pub swim_events_dropped: u32,
+    /// Waders followed in the water this frame (M6 H6b).
+    pub waders: u32,
+    /// Waders' marks made since the last frame: steps in, landings, steps, kicks and stirs (not among `marks`).
+    pub wading_marks: u32,
+    /// Waders' wake rings started since the last frame (not among `wake_points`).
+    pub wading_points: u32,
 }
 
 /// A ring started on the water.
@@ -138,13 +197,87 @@ struct Live {
     size: f32,
 }
 
-/// A swimmer followed for its wake: where its last wake ring started, and when.
+/// Where a followed body's last wake ring started, and when.
+#[derive(Clone, Copy, Debug)]
+struct Trail {
+    last: Vec3,
+    since: f64,
+}
+
+impl Trail {
+    const fn at(at: Vec3, now: f64) -> Self {
+        Self { last: at, since: now }
+    }
+
+    /// Followed to `at` at `now`: its wake ring's velocity and speed where it has gone [`WAKE_SPACING`] since its
+    /// last, at [`WAKE_LEAST_SPEED`] or faster. A move past [`WAKE_JUMP`] starts it again from `at`.
+    fn follow(&mut self, at: Vec3, now: f64) -> Option<(Vec3, f32)> {
+        let moved = Vec3::new(at.x - self.last.x, 0.0, at.z - self.last.z);
+        let distance = moved.length();
+        if distance > WAKE_JUMP {
+            *self = Self::at(at, now);
+            return None;
+        }
+        if distance < WAKE_SPACING {
+            return None;
+        }
+        let seconds = (now - self.since) as f32;
+        let speed = if seconds > 0.0 { distance / seconds } else { 0.0 };
+        *self = Self::at(at, now);
+        (speed >= WAKE_LEAST_SPEED).then(|| (moved * (speed / distance), speed))
+    }
+}
+
+/// A swimmer followed for its wake.
 #[derive(Clone, Copy, Debug)]
 struct Swimmer {
     id: u64,
-    last: Vec3,
-    since: f64,
+    trail: Trail,
     seen: bool,
+}
+
+/// A body followed on its feet for what it stirs in the water (M6 H6b).
+#[derive(Clone, Copy, Debug)]
+struct Wader {
+    id: u64,
+    /// Its feet as last followed, and when.
+    feet: Vec3,
+    at: f64,
+    /// Whether it stood in the water then.
+    wading: bool,
+    /// Whether it swam or dove then ([`Wakes::afloat`]): back on its feet, it starts afresh.
+    afloat: bool,
+    /// How fast its feet were coming down then, metres a second, from the frame before: a step down a bank into the
+    /// water is a frame's drop, so what lands is how it was falling before it met the water.
+    sinking: f32,
+    /// Where its feet were at its last leg's ring, and when; and whether its left leg rings next.
+    step: Vec3,
+    stepped: f64,
+    left: bool,
+    trail: Trail,
+    /// When its last wake ring started.
+    waked: f64,
+    seen: bool,
+}
+
+impl Wader {
+    /// First followed at `feet`, `wading` or not, at `now`: no mark, since nothing was seen to come in.
+    const fn new(id: u64, feet: Vec3, wading: bool, now: f64) -> Self {
+        Self {
+            id,
+            feet,
+            at: now,
+            wading,
+            afloat: false,
+            sinking: 0.0,
+            step: feet,
+            stepped: now,
+            left: true,
+            trail: Trail::at(feet, now),
+            waked: f64::NEG_INFINITY,
+            seen: true,
+        }
+    }
 }
 
 /// The stage's rings on the water (see the [module docs](self)).
@@ -152,6 +285,8 @@ struct Swimmer {
 pub(crate) struct Wakes {
     /// Whether marks and swimmers make rings and splashes (`--wakes`, development builds).
     pub on: bool,
+    /// Whether waders do (M6 H6b, `--wading`): off, none is followed.
+    pub wading: bool,
     /// Whether the zone on stage holds water (its scene sets it as the zone opens), so the splashes' pipelines are
     /// declared before the water twin has its bodies.
     pub zone_water: bool,
@@ -165,6 +300,7 @@ pub(crate) struct Wakes {
     now: f64,
     live: Vec<Live>,
     swimmers: Vec<Swimmer>,
+    waders: Vec<Wader>,
     /// The live rings' negated shows ([`show`]) and places, those that show most first, rebuilt each frame.
     order: Vec<(f32, usize)>,
     /// What this frame has done so far; [`Self::stats`] the last frame's.
@@ -176,6 +312,7 @@ impl Default for Wakes {
     fn default() -> Self {
         Self {
             on: true,
+            wading: true,
             zone_water: false,
             water_drawn: true,
             cap: sapphire_render::MAX_RING_EVENTS,
@@ -183,6 +320,7 @@ impl Default for Wakes {
             now: 0.0,
             live: Vec::with_capacity(MAX_LIVE),
             swimmers: Vec::with_capacity(MAX_SWIMMERS),
+            waders: Vec::with_capacity(MAX_WADERS),
             order: Vec::with_capacity(MAX_LIVE),
             counting: WakeStats::default(),
             stats: WakeStats::default(),
@@ -198,6 +336,35 @@ impl Wakes {
         for swimmer in &mut self.swimmers {
             swimmer.seen = false;
         }
+        for wader in &mut self.waders {
+            wader.seen = false;
+        }
+    }
+
+    /// Forgets the swimmers and waders followed (M6 H6b): the zone on stage changed, so where they were means
+    /// nothing now, and each starts afresh where it is next followed. The rings already started play out.
+    pub fn forget(&mut self) {
+        self.swimmers.clear();
+        self.waders.clear();
+    }
+
+    /// The least time between a wader's legs' rings and between its wake's, seconds: what keeps one wader's live
+    /// rings within its share of the tier's cap ([`WADER_SHARE`]), half for its legs and half for its wake, each
+    /// living [`RING_EVENT_LIFE`] (a step a quarter of a second on the desktops' 32, a second on Mobile-Low's 8).
+    fn wader_gaps(&self) -> (f64, f64) {
+        let share = (self.cap / WADER_SHARE).max(2);
+        let legs = share / 2;
+        let gap = |rings: usize| f64::from(RING_EVENT_LIFE) / rings as f64 + 1e-6;
+        (gap(legs), gap(share - legs))
+    }
+
+    /// Where a body first followed takes a wader's slot: a free one, or, the table full and the body in the water,
+    /// one held by a body that is neither (M6 H6b): only bodies in water need it.
+    fn wader_slot(&self, wading: bool) -> Option<usize> {
+        if self.waders.len() < MAX_WADERS {
+            return Some(self.waders.len());
+        }
+        wading.then(|| self.waders.iter().position(|wader| !wader.wading && !wader.afloat)).flatten()
     }
 
     /// Starts a ring of `mark`'s at `at`, on the surface, `age` seconds ago, and its splash in `effects` if it has
@@ -210,7 +377,11 @@ impl Wakes {
         }
         let (strength, size) = mark.ring();
         self.start(Live { at, start: self.now - f64::from(age), velocity: [0.0; 2], strength, size });
-        self.counting.marks += 1;
+        if mark.wading() {
+            self.counting.wading_marks += 1;
+        } else {
+            self.counting.marks += 1;
+        }
         if age > SPLASH_LATE {
             return;
         }
@@ -231,30 +402,141 @@ impl Wakes {
         let now = self.now;
         let Some(swimmer) = self.swimmers.iter_mut().find(|swimmer| swimmer.id == id) else {
             if self.swimmers.len() < MAX_SWIMMERS {
-                self.swimmers.push(Swimmer { id, last: at, since: now, seen: true });
+                self.swimmers.push(Swimmer { id, trail: Trail::at(at, now), seen: true });
             }
             return;
         };
         swimmer.seen = true;
-        let moved = Vec3::new(at.x - swimmer.last.x, 0.0, at.z - swimmer.last.z);
-        let distance = moved.length();
-        if distance > WAKE_JUMP {
-            *swimmer = Swimmer { id, last: at, since: now, seen: true };
-            return;
-        }
-        if distance < WAKE_SPACING {
-            return;
-        }
-        let seconds = (now - swimmer.since) as f32;
-        let speed = if seconds > 0.0 { distance / seconds } else { 0.0 };
-        *swimmer = Swimmer { id, last: at, since: now, seen: true };
-        if speed < WAKE_LEAST_SPEED {
-            return;
-        }
-        let velocity = moved * (speed / distance);
-        let strength = WAKE_STRENGTH * (speed / WAKE_FULL_SPEED).min(1.0);
-        self.start(Live { at, start: now, velocity: [velocity.x, velocity.z], strength, size: 1.0 });
+        let Some((velocity, speed)) = swimmer.trail.follow(at, now) else { return };
+        self.wake(at, velocity, WAKE_STRENGTH * (speed / WAKE_FULL_SPEED).min(1.0));
         self.counting.wake_points += 1;
+    }
+
+    /// Follows body `id` on its feet at `feet` this frame (M6 H6b), `surface` the water's height over them where
+    /// they stand in a body (`None` out of any), and spawns its splashes in `effects`: wading where the water stands
+    /// [`WADE_LEAST`] or more over its feet. A body first followed in the water marks nothing that frame; one
+    /// followed before and dry steps in (or lands, its feet coming down at [`LAND_SPEED`] or faster over the frames
+    /// before); a wader rings
+    /// at a leg every [`WADE_STEP`] it walks, the legs taking turns, a run's step kicking up a splash, stirs the water
+    /// about its legs every [`WADE_STIR`] seconds it doesn't, and leaves a wake as a swimmer does, by its depth. The
+    /// caller follows a body here only while it isn't swimming. A body not followed in a frame is forgotten at its
+    /// [`Self::write`]. Allocates nothing.
+    pub fn wade(
+        &mut self,
+        id: u64,
+        feet: Vec3,
+        surface: Option<f32>,
+        mut effects: Option<&mut WorldEffects>,
+    ) {
+        if !self.on || !self.wading || !feet.is_finite() {
+            return;
+        }
+        let now = self.now;
+        let depth = surface.map_or(0.0, |surface| surface - feet.y);
+        // A NaN depth wades none; a body comes in at `WADE_LEAST` and walks out under `WADE_LEAVE`.
+        let entering = depth >= WADE_LEAST;
+        let Some(index) = self.waders.iter().position(|wader| wader.id == id) else {
+            if let Some(slot) = self.wader_slot(entering) {
+                let wader = Wader::new(id, feet, entering, now);
+                if slot == self.waders.len() {
+                    self.waders.push(wader);
+                } else {
+                    self.waders[slot] = wader;
+                }
+                self.counting.waders += u32::from(entering);
+            }
+            return;
+        };
+        let was = self.waders[index];
+        let across = Vec3::new(feet.x - was.feet.x, 0.0, feet.z - was.feet.z).length();
+        if was.afloat || across > WAKE_JUMP {
+            self.waders[index] = Wader::new(id, feet, entering, now);
+            self.counting.waders += u32::from(entering);
+            return;
+        }
+        let wading = if was.wading { depth >= WADE_LEAVE } else { entering };
+        let seconds = (now - was.at) as f32;
+        let sinking = if seconds > 0.0 { (was.feet.y - feet.y) / seconds } else { was.sinking };
+        let mut wader = Wader { feet, at: now, wading, sinking, seen: true, ..was };
+        if !wading {
+            wader.trail = Trail::at(feet, now);
+            self.waders[index] = wader;
+            return;
+        }
+        self.counting.waders += 1;
+        let water = Vec3::new(feet.x, feet.y + depth, feet.z);
+        if was.wading {
+            let (step_gap, wake_gap) = self.wader_gaps();
+            let way = Vec3::new(feet.x - was.step.x, 0.0, feet.z - was.step.z);
+            let walked = way.length();
+            // A step too soon after the last for the tier's cap waits: the next ring is a longer stride's.
+            if walked >= WADE_STEP && now - was.stepped >= step_gap {
+                let seconds = (now - was.stepped) as f32;
+                let speed = if seconds > 0.0 { walked / seconds } else { 0.0 };
+                let leg = if was.left { LEG_SPREAD } else { -LEG_SPREAD };
+                let side = Vec3::new(-way.z, 0.0, way.x) * (leg / walked);
+                let mark = if speed >= WADE_RUN { WaterMark::Kick } else { WaterMark::Step };
+                self.mark(mark, water + side, 0.0, effects.as_deref_mut());
+                (wader.step, wader.stepped, wader.left) = (feet, now, !was.left);
+            } else if walked < WADE_STEP && now - was.stepped >= f64::from(WADE_STIR) {
+                self.mark(WaterMark::Stir, water, 0.0, effects.as_deref_mut());
+                wader.stepped = now;
+            }
+            self.waders[index] = wader;
+            self.wade_wake(index, water, depth, wake_gap);
+            return;
+        }
+        let mark = if was.sinking >= LAND_SPEED { WaterMark::Land } else { WaterMark::WadeIn };
+        self.mark(mark, water, 0.0, effects);
+        (wader.step, wader.stepped, wader.trail) = (feet, now, Trail::at(water, now));
+        self.waders[index] = wader;
+    }
+
+    /// Follows body `id` this frame while it swims or dives (M6 H6b): out of the waders' (its swim is
+    /// [`Self::mark`]'s and [`Self::follow`]'s), but followed, so the stage doesn't take it for a wader of its own;
+    /// back on its feet it starts afresh, as a body first followed, marking nothing (its leave is the swim's).
+    /// Allocates nothing.
+    pub fn afloat(&mut self, id: u64) {
+        if !self.on || !self.wading {
+            return;
+        }
+        if let Some(index) = self.waders.iter().position(|wader| wader.id == id) {
+            (self.waders[index].afloat, self.waders[index].seen) = (true, true);
+        } else if let Some(slot) = self.wader_slot(true) {
+            let wader = Wader { afloat: true, ..Wader::new(id, Vec3::ZERO, false, self.now) };
+            if slot == self.waders.len() {
+                self.waders.push(wader);
+            } else {
+                self.waders[slot] = wader;
+            }
+        }
+    }
+
+    /// Whether body `id` was followed as a wader this frame, in the water or out of it, or afloat (M6 H6b).
+    #[must_use]
+    pub fn follows_wader(&self, id: u64) -> bool {
+        self.waders.iter().any(|wader| wader.id == id && wader.seen)
+    }
+
+    /// Wader `index`'s wake, its trail followed to `water` (its feet's surface) `depth` deep: a ring where it has
+    /// gone [`WAKE_SPACING`] since its last and `gap` seconds have passed, weaker in shallow water.
+    fn wade_wake(&mut self, index: usize, water: Vec3, depth: f32, gap: f64) {
+        let now = self.now;
+        let wader = &mut self.waders[index];
+        let Some((velocity, speed)) = wader.trail.follow(water, now) else { return };
+        if now - wader.waked < gap {
+            return;
+        }
+        wader.waked = now;
+        let deep = (depth / WADE_FULL_DEPTH).min(1.0);
+        self.wake(water, velocity, WAKE_STRENGTH * (speed / WAKE_FULL_SPEED).min(1.0) * deep);
+        self.counting.wading_points += 1;
+    }
+
+    /// Starts a wake ring at `at` now, carrying `velocity`, of `strength`.
+    fn wake(&mut self, at: Vec3, velocity: Vec3, strength: f32) {
+        let start = self.now;
+        self.start(Live { at, start, velocity: [velocity.x, velocity.z], strength, size: 1.0 });
     }
 
     /// Counts what the swim events' list has dropped over its life, `total`, since it was last read: a new list
@@ -272,6 +554,7 @@ impl Wakes {
         let now = self.now;
         self.live.retain(|live| now - live.start < f64::from(RING_EVENT_LIFE));
         self.swimmers.retain(|swimmer| swimmer.seen);
+        self.waders.retain(|wader| wader.seen);
         self.order.clear();
         self.order.extend(self.live.iter().enumerate().map(|(index, live)| {
             let age = (now - live.start) as f32;
@@ -485,6 +768,239 @@ mod tests {
         let angle = wake_half_angle(2.5).expect("faster than the rings");
         assert!((18.0..19.5).contains(&angle), "{angle}");
         assert_eq!(wake_half_angle(RING_EVENT_SPEED), None);
+    }
+
+    /// A body walking west along -X at `speed` from x = 3 on dry ground at 0 into a pond 0.3 m deep from x = 0 (its
+    /// surface at 0, its bed at -0.3: the feet step down at the edge), followed at 60 frames a second for
+    /// `seconds`, the frames' rings written from `eye`, with each frame's stats.
+    fn wade(wakes: &mut Wakes, speed: f32, seconds: f64, eye: Vec3) -> Vec<(Vec<RingEvent>, WakeStats)> {
+        let mut frames = Vec::new();
+        for frame in 0..(seconds * 60.0) as u32 {
+            let now = f64::from(frame) / 60.0;
+            wakes.begin(now);
+            let x = 3.0 - speed * now as f32;
+            let (feet, surface) =
+                if x > 0.0 { (Vec3::new(x, 0.0, 0.0), None) } else { (Vec3::new(x, -0.3, 0.0), Some(0.0)) };
+            wakes.wade(9, feet, surface, None);
+            let mut out = Vec::new();
+            wakes.write(eye, &mut out);
+            frames.push((out, wakes.stats));
+        }
+        frames
+    }
+
+    /// The marks' rings of a run of frames, by their strength and size: what tells a mark's kind.
+    fn rings_of(frames: &[(Vec<RingEvent>, WakeStats)], mark: WaterMark) -> Vec<RingEvent> {
+        let (strength, size) = mark.ring();
+        let mut rings: Vec<RingEvent> = Vec::new();
+        for (out, _) in frames {
+            for event in out.iter().filter(|event| event.strength == strength && event.size == size) {
+                if !rings.iter().any(|ring| ring.at == event.at) {
+                    rings.push(*event);
+                }
+            }
+        }
+        rings
+    }
+
+    #[test]
+    fn a_wader_steps_in_rings_at_its_legs_by_turns_and_leaves_a_wake() {
+        let frames = wade(&mut Wakes { cap: 64, ..Wakes::default() }, 1.5, 4.0, Vec3::new(-3.0, 2.0, 4.0));
+        let sum = |count: fn(&WakeStats) -> u32| frames.iter().map(|(_, stats)| count(stats)).sum::<u32>();
+        // In at x = 0 after two seconds: one step in, then 3 m walked in the water over the last two.
+        let stepped_in = rings_of(&frames, WaterMark::WadeIn);
+        assert_eq!(stepped_in.len(), 1, "one step in");
+        assert!(
+            stepped_in[0].at.x <= 0.0 && stepped_in[0].at.y == 0.0,
+            "on the surface: {:?}",
+            stepped_in[0].at
+        );
+        // A leg a step (0.4 m), the legs taking turns either side of its way, on the surface.
+        let steps = rings_of(&frames, WaterMark::Step);
+        assert!((6..=8).contains(&steps.len()), "{}", steps.len());
+        for pair in steps.windows(2) {
+            assert!(pair[0].at.z * pair[1].at.z < 0.0, "the legs take turns: {:?}", pair);
+            assert!((pair[0].at.z.abs() - LEG_SPREAD).abs() < 1e-5 && pair[0].at.y == 0.0);
+        }
+        assert!(rings_of(&frames, WaterMark::Kick).is_empty(), "a walk kicks none");
+        // Its wake, as a swimmer's, weaker for the shallower water, carrying its velocity.
+        let wake: Vec<&RingEvent> =
+            frames.iter().flat_map(|(out, _)| out).filter(|event| event.velocity != [0.0; 2]).collect();
+        assert!(!wake.is_empty());
+        let full = WAKE_STRENGTH * 1.5 / WAKE_FULL_SPEED;
+        assert!(wake.iter().all(|event| (event.strength - full * 0.3 / WADE_FULL_DEPTH).abs() < 1e-4));
+        assert!(wake.iter().all(|event| (event.velocity[0] + 1.5).abs() < 0.05 && event.velocity[1] == 0.0));
+        assert!((5..=6).contains(&sum(|stats| stats.wading_points)), "{}", sum(|stats| stats.wading_points));
+        // Counted as a wader's, never a swimmer's.
+        assert_eq!(sum(|stats| stats.wading_marks) as usize, 1 + steps.len());
+        assert_eq!((sum(|stats| stats.marks), sum(|stats| stats.wake_points)), (0, 0));
+        assert_eq!(frames.iter().filter(|(_, stats)| stats.waders == 1).count(), 120);
+    }
+
+    #[test]
+    fn a_wader_standing_still_stirs_the_water_and_a_run_kicks_it_up() {
+        let mut wakes = Wakes { cap: 64, ..Wakes::default() };
+        let mut stirs = 0;
+        for frame in 0..=600 {
+            wakes.begin(f64::from(frame) / 60.0);
+            wakes.wade(3, Vec3::new(0.0, -0.3, 0.0), Some(0.0), None);
+            wakes.write(Vec3::ZERO, &mut Vec::new());
+            stirs += wakes.stats.wading_marks;
+            assert_eq!(wakes.stats.wading_points, 0, "a stand leaves no wake");
+        }
+        // First seen in the water, it marks nothing then, and stirs every 1.2 s of the ten after.
+        assert_eq!(stirs, 8);
+        let run = wade(&mut Wakes { cap: 64, ..Wakes::default() }, 5.0, 2.0, Vec3::ZERO);
+        assert!(rings_of(&run, WaterMark::Step).is_empty() && rings_of(&run, WaterMark::Kick).len() >= 8);
+    }
+
+    #[test]
+    fn a_body_coming_down_into_the_water_lands_and_one_too_shallow_wades_none() {
+        let mut wakes = Wakes::default();
+        // Falling at 4 m/s, its feet over the surface, then under it.
+        for (frame, y) in [0.5_f32, 0.3, 0.1, -0.1, -0.3].into_iter().enumerate() {
+            wakes.begin(frame as f64 / 20.0);
+            wakes.wade(4, Vec3::new(0.0, y, 0.0), (y < 0.0).then_some(0.0), None);
+            let mut out = Vec::new();
+            wakes.write(Vec3::ZERO, &mut out);
+            let landed = out.iter().any(|event| (event.strength, event.size) == WaterMark::Land.ring());
+            assert_eq!(landed, y < 0.0, "at {y}");
+        }
+        let mut puddle = Wakes::default();
+        for frame in 0..120 {
+            puddle.begin(f64::from(frame) / 60.0);
+            puddle.wade(5, Vec3::new(-0.03 * frame as f32, -(WADE_LEAST * 0.9), 0.0), Some(0.0), None);
+            let mut out = Vec::new();
+            puddle.write(Vec3::ZERO, &mut out);
+            assert!(out.is_empty() && puddle.stats.waders == 0);
+        }
+        let off = wade(&mut Wakes { wading: false, ..Wakes::default() }, 1.5, 4.0, Vec3::ZERO);
+        assert!(off.iter().all(|(out, stats)| out.is_empty() && *stats == WakeStats::default()));
+    }
+
+    #[test]
+    fn a_body_afloat_is_followed_but_wades_none_and_stands_up_afresh() {
+        let mut wakes = Wakes { cap: 64, ..Wakes::default() };
+        for frame in 0..60 {
+            wakes.begin(f64::from(frame) / 60.0);
+            wakes.afloat(6);
+            assert!(wakes.follows_wader(6));
+            wakes.write(Vec3::ZERO, &mut Vec::new());
+            assert_eq!(wakes.stats, WakeStats::default());
+        }
+        // Standing up in the shallows, then walking on: no step in, then its legs' rings.
+        let mut frames = Vec::new();
+        for frame in 60..120 {
+            let now = f64::from(frame) / 60.0;
+            wakes.begin(now);
+            wakes.wade(6, Vec3::new(1.5 * (now as f32 - 1.0), -0.3, 0.0), Some(0.0), None);
+            let mut out = Vec::new();
+            wakes.write(Vec3::ZERO, &mut out);
+            frames.push((out, wakes.stats));
+        }
+        assert_eq!(frames[0].1.wading_marks, 0, "standing up marks nothing");
+        assert!(
+            rings_of(&frames, WaterMark::WadeIn).is_empty() && rings_of(&frames, WaterMark::Step).len() >= 3
+        );
+        let mut off = Wakes { wading: false, ..Wakes::default() };
+        off.afloat(6);
+        assert!(!off.follows_wader(6));
+    }
+
+    #[test]
+    fn the_same_presented_frames_make_the_same_rings_and_leave_the_swimmers_as_they_were() {
+        let eye = Vec3::new(1.0, 2.0, 3.0);
+        assert_eq!(wade(&mut Wakes::default(), 1.5, 4.0, eye), wade(&mut Wakes::default(), 1.5, 4.0, eye));
+        // A swimmer's rings with a wader beside it: its own, ring for ring, as without one.
+        let alone = swim(&mut Wakes { cap: 64, ..Wakes::default() }, 1.5, 3.0, eye);
+        let mut wakes = Wakes { cap: 64, ..Wakes::default() };
+        let mut beside = Vec::new();
+        for frame in 0..180 {
+            let now = f64::from(frame) / 60.0;
+            wakes.begin(now);
+            let at = Vec3::new(0.0, -0.25, -1.5 * now as f32);
+            if frame % 60 == 30 {
+                wakes.mark(WaterMark::Stroke, at, 0.0, None);
+            }
+            wakes.follow(7, at);
+            wakes.wade(7, Vec3::new(20.0 - now as f32, -0.5, 0.0), Some(0.0), None);
+            let mut out = Vec::new();
+            wakes.write(eye, &mut out);
+            out.retain(|event| event.at.x < 10.0);
+            beside.push(out);
+        }
+        assert_eq!(alone, beside);
+    }
+
+    /// One wader running in the water for `seconds` on a tier capped at `cap`: the most rings live in a frame, and
+    /// what the cap dropped.
+    fn wader_on_a_tier(cap: usize, speed: f32, seconds: f64) -> (usize, u32) {
+        let mut wakes = Wakes { cap, ..Wakes::default() };
+        let (mut most, mut dropped) = (0, 0);
+        for frame in 0..(seconds * 60.0) as u32 {
+            let now = f64::from(frame) / 60.0;
+            wakes.begin(now);
+            wakes.wade(3, Vec3::new(speed * now as f32, -0.3, 0.0), Some(0.0), None);
+            let mut out = Vec::new();
+            wakes.write(Vec3::ZERO, &mut out);
+            most = most.max(wakes.live.len());
+            dropped += wakes.stats.dropped;
+        }
+        (most, dropped)
+    }
+
+    #[test]
+    fn one_wader_keeps_within_half_the_tiers_cap_at_a_walk_and_a_run() {
+        for cap in [32, 16, 8] {
+            for speed in [1.0, 2.0, 4.0, 6.0] {
+                let (most, dropped) = wader_on_a_tier(cap, speed, 6.0);
+                assert!(most <= cap / 2 + 1, "cap {cap} at {speed} m/s: {most} live");
+                assert_eq!(dropped, 0, "cap {cap} at {speed} m/s");
+            }
+        }
+        // On a cap of 64 a walk keeps its stride: a ring every step.
+        let frames = wade(&mut Wakes { cap: 64, ..Wakes::default() }, 1.5, 4.0, Vec3::ZERO);
+        assert!(rings_of(&frames, WaterMark::Step).len() >= 6);
+    }
+
+    #[test]
+    fn a_body_bobbing_at_the_line_or_walking_a_bank_along_it_comes_in_once() {
+        // Hopping 3 cm in 0.105 m of water, and walking a bank whose depth wavers 0.08 to 0.11 m.
+        let walks: [fn(f32) -> f32; 2] =
+            [|t| -0.105 + 0.03 * (t * 9.0).sin().abs(), |t| -0.095 + 0.015 * (t * 3.0).sin()];
+        for depth_at in walks {
+            let mut wakes = Wakes { cap: 64, ..Wakes::default() };
+            let mut frames = Vec::new();
+            for frame in 0..360 {
+                let now = f64::from(frame) / 60.0;
+                wakes.begin(now);
+                // Dry first, then on the line.
+                let y = if frame < 30 { 0.0 } else { depth_at(now as f32) };
+                wakes.wade(4, Vec3::new(0.5 * now as f32, y, 0.0), Some(0.0), None);
+                let mut out = Vec::new();
+                wakes.write(Vec3::ZERO, &mut out);
+                frames.push((out, wakes.stats));
+            }
+            let came_in =
+                rings_of(&frames, WaterMark::WadeIn).len() + rings_of(&frames, WaterMark::Land).len();
+            assert_eq!(came_in, 1);
+        }
+    }
+
+    #[test]
+    fn bodies_in_the_water_take_a_full_tables_dry_slots_and_a_new_zone_forgets_them() {
+        let mut wakes = Wakes { cap: 64, ..Wakes::default() };
+        wakes.begin(0.0);
+        for id in 0..MAX_WADERS as u64 {
+            wakes.wade(id, Vec3::new(id as f32 * 10.0, 1.0, 0.0), Some(0.0), None);
+        }
+        wakes.wade(99, Vec3::new(-10.0, -0.3, 0.0), Some(0.0), None);
+        assert!(wakes.follows_wader(99), "a body in the water takes a dry one's slot");
+        wakes.wade(100, Vec3::new(-20.0, 1.0, 0.0), Some(0.0), None);
+        assert!(!wakes.follows_wader(100), "a dry one doesn't");
+        wakes.follow(5, Vec3::ZERO);
+        wakes.forget();
+        assert!(!wakes.follows_wader(99) && wakes.swimmers.is_empty());
     }
 
     #[test]

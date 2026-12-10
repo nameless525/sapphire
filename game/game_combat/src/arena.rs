@@ -1002,6 +1002,25 @@ pub(crate) enum RosterChange {
     Left { warrior: Entity },
 }
 
+/// How the water follows a fighter in a presented frame (M6 H6b), by its traversal and the surface over its feet:
+/// a swimmer at the surface for its wake, afloat (swimming under no surface, or diving), or on its feet as a wader.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum WaterFollow {
+    Swimmer(f32),
+    Afloat,
+    Wader(Option<f32>),
+}
+
+impl WaterFollow {
+    const fn of(traversal: TraversalMode, surface: Option<f32>) -> Self {
+        match (traversal, surface) {
+            (TraversalMode::Swimming, Some(surface)) => Self::Swimmer(surface),
+            (TraversalMode::Swimming | TraversalMode::Diving, _) => Self::Afloat,
+            (_, surface) => Self::Wader(surface),
+        }
+    }
+}
+
 /// Everyone on the stage and where the simulation has them: what the scene carries from the simulation
 /// to the frame (rule R4). A fighter's place is its number here: the character is 0 and the warriors
 /// follow, in the order of their actors' IDs. Each frame walks them all, with no list to make.
@@ -1425,7 +1444,8 @@ impl ArenaActors {
     /// Hands the water what its swimmers did since the last presented frame (M6 W5): each swim event drained, as a
     /// mark on the surface over where it happened (an event over no water marks none), as old as the steps since
     /// its tick, then each fighter swimming at the surface followed for its wake, where it draws `alpha` of the way
-    /// between its steps, on the surface over it. Presentation only: what's drained is presentation's own.
+    /// between its steps, on the surface over it, and each on its feet followed as a wader (M6 H6b) where its feet
+    /// draw, under the surface over them at its last step. Presentation only: what's drained is presentation's own.
     /// Allocates nothing.
     pub(crate) fn mark_water(&mut self, scene: &mut Scene, alpha: f32) {
         let latest = self.followed_tick().unwrap_or(0);
@@ -1443,12 +1463,19 @@ impl ArenaActors {
             scene.mark_water(mark, Vec3::new(event.at.x, surface, event.at.z), age);
         }
         for (fighter, seen) in self.fighters.iter().zip(&self.seen) {
-            let (Some(seen), Some(surface)) = (seen, fighter.surface) else { continue };
-            if seen.controller.state.traversal != TraversalMode::Swimming {
-                continue;
+            let Some(seen) = seen else { continue };
+            // Every fighter is followed by its drawn entity (M6 H6b): afloat while it swims or dives, otherwise on
+            // its feet, in the water or out of it (its legs' rings, its wake, its splash stepping or landing in).
+            let id = fighter.entity.to_bits();
+            match WaterFollow::of(seen.controller.state.traversal, fighter.surface) {
+                WaterFollow::Swimmer(surface) => {
+                    scene.follow_afloat(id);
+                    let at = fighter.root.transform(alpha).w_axis;
+                    scene.follow_swimmer(u64::from(seen.id.raw()), Vec3::new(at.x, surface, at.z));
+                }
+                WaterFollow::Afloat => scene.follow_afloat(id),
+                WaterFollow::Wader(surface) => scene.follow_wader(id, fighter.root.position(alpha), surface),
             }
-            let at = fighter.root.transform(alpha).w_axis;
-            scene.follow_swimmer(u64::from(seen.id.raw()), Vec3::new(at.x, surface, at.z));
         }
     }
 
@@ -2028,6 +2055,37 @@ mod tests {
         assert!(again.step());
         follow_all(&mut actors, &mut world, again.simulation(), &cast);
         assert!(actors.swim_events().events().is_empty(), "a run started over clears the last run's events");
+    }
+
+    /// The water follows a fighter over `course-swim` (M6 H6b): on its feet until it enters, at the surface or
+    /// afloat while it swims and dives, never as a wader then (the stage would take its swim for a wade), and back
+    /// on its feet as it climbs out, with no step between afloat and on its feet that a wader's step in could
+    /// mark (the stage starts a body back from afloat afresh, `wakes`' tests); and the walk to the pool is followed
+    /// as a wader out of the water.
+    #[test]
+    fn the_water_follows_a_fighter_afloat_while_it_swims_and_on_its_feet_out_of_it() {
+        let mut player = course_swim();
+        let cast = player.cast().to_vec();
+        let (mut actors, mut world) = actors_on(built(), ArenaShot::Director);
+        let mut follows = Vec::new();
+        while player.step() {
+            follow_all(&mut actors, &mut world, player.simulation(), &cast);
+            let Some(seen) = &actors.seen[0] else { continue };
+            let follow = WaterFollow::of(seen.controller.state.traversal, actors.fighters[0].surface);
+            let afloat =
+                matches!(seen.controller.state.traversal, TraversalMode::Swimming | TraversalMode::Diving);
+            assert_eq!(afloat, !matches!(follow, WaterFollow::Wader(_)), "{follow:?}");
+            follows.push(follow);
+        }
+        let wader = |follow: &WaterFollow| matches!(follow, WaterFollow::Wader(_));
+        let first = follows.iter().position(|follow| !wader(follow)).expect("it swims");
+        assert!(first > 0 && wader(&follows[first - 1]), "on its feet before it enters");
+        assert!(follows.iter().any(|follow| matches!(follow, WaterFollow::Swimmer(_))));
+        assert!(follows.contains(&WaterFollow::Afloat), "it dives");
+        // It leaves the water and enters it again (its events: enter, dive, surface, leave, enter).
+        let out =
+            follows.windows(2).position(|pair| !wader(&pair[0]) && wader(&pair[1])).expect("it climbs out");
+        assert!(out > first, "on its feet as it climbs out");
     }
 
     /// A storm's water over the whole course (M6 H1a): the stage's twin over one body, at a storm's share and every

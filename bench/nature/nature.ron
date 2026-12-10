@@ -103,6 +103,9 @@
             // Along the coast, north to south, and down the beach to the east.
             (name: "coast", points: [(900.0, -560.0), (900.0, 560.0)]),
             (name: "coast_dive", points: [(850.0, 0.0), (1010.0, 0.0)]),
+            // On the lake's west shore, a few steps east toward it, then still (M6 H5): its lily pads ahead and its
+            // moored boat and crates beyond, for the floaters' golden.
+            (name: "lake_shore", points: [(406.0, 141.0), (409.0, 141.5)], corridor: false),
             // Down from the valley's north rim into its mist and out across its floor to the south-east, about
             // 420 m (M6 V2): every tier's nearest volumes change along it. Its trees and grass stand as they did.
             (

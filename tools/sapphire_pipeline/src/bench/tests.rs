@@ -71,8 +71,9 @@ fn the_ci_preset_generates_the_same_bytes_on_every_machine() {
         ("district/materials", "57aaa0fc00432b725fe541e79abfa9e0b89db350aad58b9d6045af8e407685b0"),
         ("district/prefabs", "fd7f488cd15839048f1ecd7c2dc0f05d588fed511ddaedc1270d2e4b4923476c"),
         ("district/textures", "3e8613b7430eec9bb2d03163a999abe8ff34be45744a6c7908f0b94d853005c0"),
-        ("nature", "b6bbf3a8971c375614d32ea2ddb512ce3047db112dc539e968bb341332985825"),
+        ("nature", "794737010638920d0bb56d29bff7a51affc2a0875ad610d6ec934a190940a5c1"),
         ("nature/ambience", "0040b1268c3c56f5114752e01c6d40fd1d99a28ee259846e9989649ba5043924"),
+        ("nature/floaters", "81b9247228bf46490398d95aa6227ed2d17606db3f126e4196262b0885ade7d4"),
         ("nature/grass", "682d33944411dc8bbc6a3a9a51066bdeb666845447e5bc9cb8a9cc0c471e915e"),
         ("nature/ground", "880e92190c677fc39a69dda3c0030a93cb25b59cbfcebf2dd4710989d19e3560"),
         ("nature/materials", "b7f4a5ffa29354ce656185c46925c330f55c656edd6d8080d226527aa11ce777"),
@@ -108,20 +109,20 @@ fn the_ci_preset_generates_the_same_bytes_on_every_machine() {
 /// lengths and bytes, in path order, as the `ci` tree's folders are above. Its terrain, water, scatter and
 /// tufts are integer hashes, the four operations, `floor`, `ceil` and `sqrt`, so these hold on every machine. A
 /// package that fills one of its areas moves them on purpose (m6-plan, W1): pin them again then, and the
-/// orchestrator re-baselines the units the change moves. V9's ambient life moved them last, after V10's lamps
-/// along the walk.
+/// orchestrator re-baselines the units the change moves. H5's floaters moved them last, after V9's ambient life
+/// and V10's lamps along the walk.
 #[test]
 fn the_nature_zone_generates_the_same_bytes_on_every_machine() {
     const PINNED: &[(Preset, &str)] = &[
         (
             Preset::Ci,
-            "df2b426a27957471b51eded30ee08323b8430a104eaea6d5bba55deebf04f1a9 \
-             b2dceec18ec332dbd91df8386f6643c774f4c9f2cba41b9fea18e5d0e663d43b",
+            "dcd33b27c1d1904bab92fbbcb49475930e71454018d3c7b5598fa667d55c6ae9 \
+             e3334e7402869f6258c8446286b8632c356249acfa14fc0ad477c37c15ce40a7",
         ),
         (
             Preset::Budget,
-            "c2dcc1ba496fcb607ea5e8306ef3c75c742f8a9010bb8c381df915f846c587aa \
-             1c5dd48c80da90058e9db6a99a5a6a712873ae1a10f0259496e5a1ae41a9295d",
+            "b99d14f9e4d9a52b4e41b9d9ad902133375288450313bc939a68d362140c961a \
+             904c453968d830b08b747a77395ad99c723dbeb38c84ab4ea34c4825a49fa6ab",
         ),
     ];
     let dir = TempDir::new("bench_nature");
@@ -160,8 +161,8 @@ fn a_preset_scales_the_district_and_the_cast() {
     assert_eq!(count(Preset::Ci, ".ptex.ron"), 4 * 3 + 5 * 3);
     assert_eq!(count(Preset::Budget, ".ptex.ron"), 160 * 3 + 5 * 3);
     // The cast's models, the trees' four species at three ages, the ground cover's eleven variants (M6 G6b), and
-    // the nature zone's 32 × 20 terrain cells and its grass tuft at every preset.
-    let nature = 32 * 20 + 1;
+    // the nature zone's 32 × 20 terrain cells, its grass tuft and its floaters' four meshes (M6 H5) at every preset.
+    let nature = 32 * 20 + 1 + 4;
     assert_eq!((count(Preset::Ci, ".vrm"), count(Preset::Ci, ".glb")), (1, 3 + 12 + 11 + nature));
     assert_eq!((count(Preset::Budget, ".vrm"), count(Preset::Budget, ".glb")), (3, 3 + 6 + 12 + 11 + nature));
 

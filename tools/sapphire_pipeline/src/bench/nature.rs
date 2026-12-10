@@ -49,6 +49,8 @@
 //! - **The forest** (M6 G2b, [`forest`], `forest.foliage.ron`): the forest block's trees, G6b's cover and its
 //!   grass as a foliage document the zone names, which the scatter cook places in the block's cells and the
 //!   foliage field draws.
+//! - **Floaters** (M6 H5, [`floaters`]): lily pads, crates and a small boat on the lake, two tethered crates on the
+//!   river and a line of buoys along the coast's sea, each its own mesh, riding the water's waves.
 //! - **Grass** (`grass`): one generated tuft of blades with W6's foliage stream (blades lit as the ground, by
 //!   `NormalTransfer::Up`), instanced on a jittered grid near the walks and about the clearing. G1a's scatter cook
 //!   takes this over.
@@ -65,10 +67,10 @@
 //! - **Walks** (`walks`): rails a zone walk follows (`--zone-walk <name>`), each point at the terrain's height:
 //!   `walk` along the river and the lake to the clearing, `forest` into the forest block, `overlook` standing
 //!   over it, `edge` along its east edge where the meadow meets its floor (W13b), `coast` along the shore,
-//!   `coast_dive` down the beach, `valley` down into the valley's mist and out across its floor (M6 V2), `cave`
-//!   up the mound and through the tunnel into the cave's chamber (M6 V3), `pit` along the cave mound's foot to
-//!   the cut (W13c) and `trail` out across the frozen pond's snow and back beside its way out, then on round the
-//!   pond (V7's footprints).
+//!   `coast_dive` down the beach, `lake_shore` on the lake's west shore facing its floaters (M6 H5), `valley` down into
+//!   the valley's mist and out across its floor (M6 V2), `cave` up the mound and through the tunnel into the cave's
+//!   chamber (M6 V3), `pit` along the cave mound's foot to the cut (W13c) and `trail` out across the frozen pond's snow
+//!   and back beside its way out, then on round the pond (V7's footprints).
 //!
 //! # Presets
 //!
@@ -450,6 +452,10 @@ pub fn generate(dir: &Path, preset: Preset, _cook: Cook) -> Result<Vec<Source>, 
     instances.extend(tree_instances.iter().cloned());
     let grass_id = asset_id(PART, GRASS);
     instances.extend(grass.iter().map(|&spot| stand(grass_id, spot)));
+    // The floaters (M6 H5): on the lake, the river and the sea, each its own mesh.
+    let (floater_sources, floater_instances) = floaters::floaters(&ground)?;
+    sources.extend(floater_sources);
+    instances.extend(floater_instances);
     sources.push(grass_sources(&nature.grass)?);
     sources.push(Source::asset(
         "grass/grass.material.ron",
@@ -1637,6 +1643,7 @@ fn from_polyline(at: [f32; 2], points: &[[f32; 2]]) -> f32 {
     points.windows(2).map(|leg| segment(at, leg[0], leg[1]).1).fold(f32::MAX, f32::min)
 }
 
+pub mod floaters;
 pub mod forest;
 
 #[cfg(test)]

@@ -247,7 +247,12 @@ fn a_preset_scatters_trees_and_grass() {
         assert_eq!(tiles, 32 * 20, "{preset}");
         let tree_count = count(&zone, &|mesh| trees.contains(&mesh));
         let tuft_count = count(&zone, &|mesh| mesh == grass);
-        assert_eq!(zone.instances.len(), tiles + tree_count + tuft_count, "{preset}: nothing else");
+        let floating = zone.instances.iter().filter(|instance| instance.floats.is_some()).count();
+        assert_eq!(
+            zone.instances.len(),
+            tiles + tree_count + tuft_count + floating,
+            "{preset}: nothing else"
+        );
         for instance in zone.instances.iter().filter(|i| i.mesh == grass || trees.contains(&i.mesh)) {
             let at = [instance.at[0], instance.at[2]];
             assert!(land.water_reach(at) > WATER_CLEAR, "{preset}: {at:?}");
@@ -685,4 +690,66 @@ fn the_pits_cell_mesh_leaves_the_cut_out() {
             }
         }
     }
+}
+
+/// The floaters (M6 H5) are the same at every preset, each at its waterline over its body: the lake's lily pads,
+/// crates and boat inside its shore, the river's crates on it with their tethers, and the buoys over the sea where it
+/// is deep, more of them within the phones' and the desktops' streaming reach of the coast walk than either tier's
+/// cap, so `nature-coast` rides the cap all the way; nothing but these floats.
+#[test]
+fn the_floaters_lie_on_their_water() {
+    let bodies = simulation::water();
+    let body = |name: &str| &bodies.iter().find(|body| body.name == name).expect("a body").shape;
+    let (ci, budget) = (generated(Preset::Ci).1, generated(Preset::Budget).1);
+    let floaters = |zone: &ZoneDocument| -> Vec<Instance> {
+        // Their IDs count the instances before them, which a preset's scatter moves.
+        let floating = zone.instances.iter().filter(|instance| instance.floats.is_some());
+        floating.map(|instance| Instance { id: String::new(), ..instance.clone() }).collect()
+    };
+    assert_eq!(floaters(&ci), floaters(&budget), "every preset's");
+    let floaters = floaters(&ci);
+    let on = |shape: &WaterShape, instance: &Instance| shape.column(instance.at[0], instance.at[2]);
+    let mut counts = [0; 3];
+    for instance in &floaters {
+        let floats = instance.floats.expect("floats");
+        let at = instance.at;
+        if let Some((surface, flow)) = on(body("lake"), instance) {
+            assert!((at[1] - surface).abs() < 0.2 && flow == [0.0; 2] && floats.tether == 0.0, "{at:?}");
+            counts[0] += 1;
+        } else if let Some((surface, flow)) = on(body("river"), instance) {
+            assert!((at[1] - surface).abs() < 0.2 && flow != [0.0; 2] && floats.tether > 0.0, "{at:?}");
+            counts[1] += 1;
+        } else {
+            assert!((at[1] - simulation::SEA_HEIGHT).abs() < 0.2, "{at:?} on the sea");
+            assert!(land::height([at[0], at[2]]) < simulation::SEA_HEIGHT - 2.0, "{at:?} over deep water");
+            counts[2] += 1;
+        }
+    }
+    assert_eq!(counts[..2], [floaters::LILY_PADS + 4, 2]);
+    let near = |reach: f32| {
+        let [_, half_z] = simulation::HALF_EXTENT;
+        (0..=20)
+            .map(|step| {
+                let eye = [900.0, -half_z + 80.0 + step as f32 * (2.0 * half_z - 160.0) / 20.0];
+                let within = |instance: &&Instance| {
+                    let (dx, dz) = (instance.at[0] - eye[0], instance.at[2] - eye[1]);
+                    dx * dx + dz * dz < reach * reach
+                };
+                floaters.iter().filter(within).count()
+            })
+            .min()
+            .expect("steps")
+    };
+    assert!(near(256.0) > 64 && near(128.0) > 32, "{} and {} at the fewest", near(256.0), near(128.0));
+    assert!(counts[2] < 330, "{} buoys", counts[2]);
+    // `lake_shore`'s end, where `water-floaters` looks from: on the shore, its lily pads within 13 m and its boat
+    // within 30 m, so they're a real share of the frame.
+    let eye = [409.0, 141.5];
+    assert!(body("lake").column(eye[0], eye[1]).is_none(), "the walk stands on land");
+    let distance = |at: [f32; 3]| (at[0] - eye[0]).hypot(at[2] - eye[1]);
+    let lake: Vec<&Instance> =
+        floaters.iter().filter(|instance| on(body("lake"), instance).is_some()).collect();
+    let pads = &lake[..floaters::LILY_PADS];
+    assert!(pads.iter().all(|pad| distance(pad.at) < 13.0), "the pads near");
+    assert!(lake.iter().all(|floater| distance(floater.at) < 30.0), "the boat and crates in view");
 }

@@ -13,7 +13,11 @@
 //! [`Renderer::remove_field_cell`](crate::Renderer::remove_field_cell): what the stage calls with
 //! the cells a zone's `CellHost::place_scatter` holds at their activation (M6 G2b), and the sandbox's
 //! `--foliage field` stand and the tests). Every
-//! placed plant lies in one storage buffer, written again whole when a cell comes or goes.
+//! placed plant lies in one storage buffer, each chunk's in a range of its own (M6 G2e, the `plants` module): a
+//! cell placed again keeps the ranges of the chunks it held as they were, so a grass chunk's arrival writes its own
+//! plants alone, and a chunk taken out frees its range and writes nothing. Only when a range finds no room is
+//! every cell laid out again, one after another, and the buffer written whole. A frame's draws and the plants
+//! they draw, in order, are the same wherever the ranges lie; only how the runs part can differ.
 //!
 //! # A frame
 //!
@@ -149,6 +153,10 @@ use crate::shadows::{MAX_CASCADES, MAX_SPOT_SHADOWS};
 use crate::view_cull::{Frustum, PAD_PIXELS};
 use crate::wind::WindBuffer;
 use crate::{MaterialHandle, MeshHandle};
+
+mod plants;
+
+use plants::PlantBuffer;
 
 /// The smallest scale a plant takes: its scale byte 0 (`sapphire_zone::foliage::MIN_SCALE`).
 pub const MIN_SCALE: f32 = 0.5;
@@ -461,11 +469,20 @@ pub struct FieldStats {
     pub atlas_bytes: u64,
     /// The field's pipelines built.
     pub pipelines: u32,
-    /// This frame's lay-outs of every cell's plants (0 or 1: a cell placed or taken out lays out
-    /// the whole field), and the plant bytes it wrote to the GPU, the whole buffer's (M6 W15a: the
-    /// grass ring's chunks change cells every few frames as the eye moves).
+    /// This frame's lay-outs of every cell's plants (0 or 1: only when an arrival's range found no room in
+    /// the plant buffer, M6 G2e), and the plant bytes it wrote to the GPU (M6 W15a: the grass ring's chunks
+    /// change cells every few frames as the eye moves).
     pub repacks: u32,
     pub plant_bytes_uploaded: u64,
+    /// The ranges of the plant buffer this frame wrote (M6 G2e): one for a lay-out, else one for each run of
+    /// neighbouring plants that arrived since the last frame that drew the field.
+    pub plant_writes: u32,
+    /// The plant buffer's free bytes between the plants it holds (M6 G2e): ranges chunks taken out left, until
+    /// an arrival takes them or a lay-out closes them.
+    pub plant_hole_bytes: u64,
+    /// The runs of the plant buffer this frame's draws search, over every view (M6 G2e: a draw's chunks part
+    /// into more runs where their ranges don't meet).
+    pub runs: u32,
     /// The CPU time culling and listing took this frame.
     pub cull_time: Duration,
 }
@@ -534,7 +551,7 @@ type Run = [u32; 4];
 struct Chunk {
     kind: u32,
     roots: (Vec3, Vec3),
-    /// Its first plant in its cell's, and in the field's buffer.
+    /// Its first plant in its cell's, and in the field's buffer (its range's, M6 G2e).
     local: u32,
     first: u32,
     count: u32,
@@ -566,6 +583,13 @@ struct Cell {
     /// Which placing put it there, counted over the field's life: what a spot tile's signature knows
     /// its plants by (M6 G2d).
     placing: u64,
+}
+
+impl Cell {
+    /// `chunk`'s plants, in the cell's order.
+    fn plants_of(&self, chunk: &Chunk) -> &[FieldInstance] {
+        &self.plants[chunk.local as usize..(chunk.local + chunk.count) as usize]
+    }
 }
 
 /// A submesh a kind draws at a level.
@@ -600,13 +624,16 @@ struct KindDraws {
 }
 
 /// A chunk a view draws: its kind, level and plants, and its distance from the eye (an `f32`'s
-/// bits, which order as the distances do).
+/// bits, which order as the distances do). A kind's chunks at a level draw in `order`, the cells' order
+/// and then each cell's (M6 G2e: not by where their ranges lie, so a draw's plants keep their order
+/// whatever the buffer's ranges).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Listed {
     level: u8,
     kind: u32,
     /// 0, or a crossfading chunk's crossfade word at this level.
     crossfade: u32,
+    order: u32,
     first: u32,
     count: u32,
     near: u32,
@@ -662,19 +689,22 @@ impl std::fmt::Debug for FoliageField {
 struct FieldLists {
     kinds: Vec<FieldKind>,
     cells: BTreeMap<[i32; 2], Cell>,
-    /// Every placed plant, cell after cell, as the plant buffer holds them.
-    plants: Vec<FieldInstance>,
+    /// Every placed plant, each chunk's in a range of its own, as the plant buffer holds them (M6 G2e).
+    plants: PlantBuffer,
     /// Per kind, its plants placed.
     placed: Vec<u32>,
-    /// The cells changed since [`Self::plants`] was laid out: a frame lays it out once, however many
-    /// cells were placed or taken out before it ([`Self::settle`]).
+    /// The cells changed since [`Self::placed`] was counted: a frame counts them, and lays the plants out
+    /// if an arrival found no room, once, however many cells were placed or taken out before it
+    /// ([`Self::settle`]).
     cells_changed: bool,
-    /// The plants changed since the buffer was written.
-    plants_changed: bool,
     /// A chunk's casters changed level since the shadow plan last asked ([`FoliageField::casters`]).
     cast_changed: bool,
-    /// How many times [`Self::plants`] was laid out.
+    /// How many times [`Self::plants`] was laid out whole, and how many of those a frame's stats have counted:
+    /// a lay-out happens in whichever of [`FoliageField::casters`] and [`Self::begin`] settles first, so the
+    /// frame counts those since the last frame's (M6 G2e: counted from `begin` alone, the shadow plan's settle
+    /// came first and the row read 0).
     repacks: u64,
+    repacks_counted: u64,
     /// Cells placed over the field's life: the next one's [`Cell::placing`].
     placings: u64,
     /// Per kind, as [`FoliageField::casters`] last found it: how far a plant reaches past its root and
@@ -879,7 +909,9 @@ impl FieldLists {
         if (others + placed.plants.len()) as u64 > max {
             return Err(FieldError::TooManyPlants { max });
         }
-        let old = self.cells.insert(cell, placed);
+        let old = self.cells.remove(&cell);
+        Self::take_ranges(&mut self.plants, old.as_ref(), &mut placed);
+        self.cells.insert(cell, placed);
         self.cells_changed = true;
         let (kinds, new) = (&self.kinds, &self.cells[&cell]);
         Ok(match old {
@@ -921,9 +953,67 @@ impl FieldLists {
         (signature.0.max(1), windy)
     }
 
-    /// Takes cell `cell` out: `None` if it held none, else whether it held plants of a kind that casts.
+    /// Gives cell `new`'s chunks their ranges of the plant buffer (M6 G2e), and writes their plants: a chunk
+    /// whose plants the cell's `old` placing held byte for byte keeps that chunk's range and writes nothing;
+    /// the old chunks none kept free theirs; the rest take a range, each run of them next to each other in the
+    /// cell's list one range, so they make one run of the buffer. Where a range finds no room, the buffer is
+    /// left full and every cell is laid out at the next [`Self::settle`].
+    fn take_ranges(plants: &mut PlantBuffer, old: Option<&Cell>, new: &mut Cell) {
+        let none = Cell::default();
+        let old = old.unwrap_or(&none);
+        let mut kept = vec![false; old.chunks.len()];
+        let mut placed = vec![false; new.chunks.len()];
+        // The stage sends a cell's chunks in the order it held them, so the search starts past the last kept.
+        let mut from = 0;
+        let Cell { chunks, plants: sent, .. } = &mut *new;
+        for (chunk, placed) in chunks.iter_mut().zip(&mut placed) {
+            let count = chunk.count;
+            if count == 0 {
+                *placed = true;
+                continue;
+            }
+            let bytes: &[u8] =
+                bytemuck::cast_slice(&sent[chunk.local as usize..(chunk.local + count) as usize]);
+            let same = |at: &usize| {
+                let held = &old.chunks[*at];
+                !kept[*at]
+                    && held.count == count
+                    && bytemuck::cast_slice::<_, u8>(old.plants_of(held)) == bytes
+            };
+            if let Some(at) = (from..old.chunks.len()).chain(0..from).find(same) {
+                (kept[at], *placed, from) = (true, true, at + 1);
+                chunk.first = old.chunks[at].first;
+            }
+        }
+        for (chunk, _) in old.chunks.iter().zip(&kept).filter(|(_, kept)| !**kept) {
+            plants.free(chunk.first, chunk.count);
+        }
+        let mut index = 0;
+        while index < new.chunks.len() {
+            let start = index;
+            index +=
+                new.chunks[index..].iter().zip(&placed[index..]).take_while(|(_, placed)| !**placed).count();
+            if start == index {
+                index += 1;
+                continue;
+            }
+            let (local, count) =
+                (new.chunks[start].local, new.chunks[start..index].iter().map(|chunk| chunk.count).sum());
+            let Some(at) = plants.take(count) else { return };
+            for chunk in &mut new.chunks[start..index] {
+                chunk.first = at + chunk.local - local;
+            }
+            plants.write(at, &new.plants[local as usize..(local + count) as usize]);
+        }
+    }
+
+    /// Takes cell `cell` out: `None` if it held none, else whether it held plants of a kind that casts. Its
+    /// chunks' ranges are freed, writing nothing.
     fn remove(&mut self, cell: [i32; 2]) -> Option<bool> {
         let removed = self.cells.remove(&cell)?;
+        for chunk in &removed.chunks {
+            self.plants.free(chunk.first, chunk.count);
+        }
         self.cells_changed = true;
         Some(Self::cast_plants(&self.kinds, &removed).next().is_some())
     }
@@ -934,38 +1024,42 @@ impl FieldLists {
         cell: &'a Cell,
     ) -> impl Iterator<Item = (u32, (Vec3, Vec3), &'a [FieldInstance])> + 'a {
         let casts = |chunk: &&Chunk| chunk.count > 0 && kinds[chunk.kind as usize].casts_shadows;
-        let plants = |chunk: &Chunk| &cell.plants[chunk.local as usize..(chunk.local + chunk.count) as usize];
-        cell.chunks.iter().filter(casts).map(move |chunk| (chunk.kind, chunk.roots, plants(chunk)))
+        cell.chunks.iter().filter(casts).map(move |chunk| (chunk.kind, chunk.roots, cell.plants_of(chunk)))
     }
 
-    /// Lays the plants out again if a cell changed since they last were.
+    /// If a cell changed since the plants were last counted, counts them by kind, and lays them out if an
+    /// arrival's range found no room.
     fn settle(&mut self) {
-        if self.cells_changed {
+        if !std::mem::take(&mut self.cells_changed) {
+            return;
+        }
+        if self.plants.full() {
             self.repack();
         }
-    }
-
-    /// Lays every cell's plants out one after another, as the buffer will hold them.
-    fn repack(&mut self) {
-        self.plants.clear();
         self.placed.clear();
         self.placed.resize(self.kinds.len(), 0);
+        for chunk in self.cells.values().flat_map(|cell| &cell.chunks) {
+            self.placed[chunk.kind as usize] += chunk.count;
+        }
+    }
+
+    /// Lays every cell's plants out one after another, in the cells' order, as the buffer will hold them
+    /// (G2b's layout; since M6 G2e only where a range found no room): the buffer is written whole.
+    fn repack(&mut self) {
+        self.plants.lay_out(self.cells.values().map(|cell| cell.plants.len() as u32).sum());
         for cell in self.cells.values_mut() {
-            let offset = self.plants.len() as u32;
+            let offset = self.plants.append(&cell.plants);
             for chunk in &mut cell.chunks {
                 chunk.first = offset + chunk.local;
-                self.placed[chunk.kind as usize] += chunk.count;
             }
-            self.plants.extend_from_slice(&cell.plants);
         }
         self.repacks += 1;
-        (self.cells_changed, self.plants_changed) = (false, true);
     }
 
     /// Starts a frame: no draws, and the counts of what the field holds.
     fn begin(&mut self) {
-        let repacks = self.repacks;
         self.settle();
+        let repacks = std::mem::replace(&mut self.repacks_counted, self.repacks);
         self.draws.clear();
         self.runs.clear();
         self.blocks.clear();
@@ -979,9 +1073,10 @@ impl FieldLists {
             kinds: self.kinds.len() as u32,
             cells: self.cells.len() as u32,
             chunks: self.cells.values().map(|cell| cell.chunks.len() as u32).sum(),
-            plants: self.plants.len() as u32,
+            plants: self.cells.values().map(|cell| cell.plants.len() as u32).sum(),
             resident_bytes: self.stats.resident_bytes,
             repacks: (self.repacks - repacks) as u32,
+            plant_hole_bytes: self.plants.hole_bytes(),
             ..FieldStats::default()
         };
     }
@@ -1028,7 +1123,8 @@ impl FieldLists {
         if frame.lights.is_some_and(|lights| lights.room > 0) {
             self.light_lists.push(ObjectLightList::default());
         }
-        for chunk in self.cells.values_mut().flat_map(|cell| cell.chunks.iter_mut()) {
+        for (order, chunk) in self.cells.values_mut().flat_map(|cell| cell.chunks.iter_mut()).enumerate() {
+            let order = order as u32;
             self.stats.chunks_tested += 1;
             let kind = &self.resolved[chunk.kind as usize];
             let (min, max) = (chunk.roots.0 - kind.reach, chunk.roots.1 + kind.reach);
@@ -1112,6 +1208,7 @@ impl FieldLists {
                             level: to,
                             kind,
                             crossfade: incoming,
+                            order,
                             first,
                             count,
                             near,
@@ -1121,6 +1218,7 @@ impl FieldLists {
                             level: from,
                             kind,
                             crossfade: outgoing,
+                            order,
                             first,
                             count,
                             near,
@@ -1131,6 +1229,7 @@ impl FieldLists {
                         level: to,
                         kind,
                         crossfade: 0,
+                        order,
                         first,
                         count,
                         near,
@@ -1177,7 +1276,7 @@ impl FieldLists {
         for (index, holds) in frame.cascades.iter().enumerate() {
             let Some(holds) = holds else { continue };
             self.listed.clear();
-            for chunk in self.cells.values().flat_map(|cell| cell.chunks.iter()) {
+            for (order, chunk) in self.cells.values().flat_map(|cell| cell.chunks.iter()).enumerate() {
                 let kind = &self.resolved[chunk.kind as usize];
                 if kind.format.is_none() || chunk.count == 0 {
                     continue;
@@ -1197,6 +1296,7 @@ impl FieldLists {
                     level,
                     kind: chunk.kind,
                     crossfade: 0,
+                    order: order as u32,
                     first: chunk.first,
                     count: chunk.count,
                     near,
@@ -1215,7 +1315,7 @@ impl FieldLists {
         for (tile, fit) in frame.spots.iter().enumerate() {
             let Some(fit) = fit else { continue };
             self.listed.clear();
-            for chunk in self.cells.values().flat_map(|cell| cell.chunks.iter()) {
+            for (order, chunk) in self.cells.values().flat_map(|cell| cell.chunks.iter()).enumerate() {
                 let kind = &self.resolved[chunk.kind as usize];
                 let Some(level) = chunk.cast.filter(|_| kind.format.is_some() && chunk.count > 0) else {
                     continue;
@@ -1226,8 +1326,8 @@ impl FieldLists {
                 }
                 self.stats.spot_chunks += 1;
                 let near = fit.position.clamp(min, max).distance(fit.position).to_bits();
-                let (kind, first, count) = (chunk.kind, chunk.first, chunk.count);
-                self.listed.push(Listed { level, kind, crossfade: 0, first, count, near, list: 0 });
+                let (kind, order, first, count) = (chunk.kind, order as u32, chunk.first, chunk.count);
+                self.listed.push(Listed { level, kind, crossfade: 0, order, first, count, near, list: 0 });
             }
             let start = self.draws.len();
             let view = ListView::Cascade { proxies: settings.proxies };
@@ -1235,6 +1335,7 @@ impl FieldLists {
             self.spots[tile] = start..self.draws.len();
             self.stats.spot_draws += self.spots[tile].len() as u32;
         }
+        self.stats.runs = self.runs.len() as u32;
         let over =
             self.stats.draws_over_cap + self.stats.caster_draws_over_cap + self.stats.spot_draws_over_cap;
         if over > 0 && !std::mem::replace(&mut self.warned, true) {
@@ -1466,6 +1567,7 @@ impl FoliageField {
         self.lists.kinds = kinds.to_vec();
         self.lists.cells.clear();
         self.lists.repack();
+        self.lists.cells_changed = true;
         self.gpu.atlases_stale = true;
         Ok(())
     }
@@ -1809,7 +1911,8 @@ impl FoliageField {
         self.upload(device, queue, inputs);
     }
 
-    /// Writes the plants (when they changed), the runs and the draw blocks, and binds them.
+    /// Writes the plants that arrived (M6 G2e: their ranges, or the whole after a lay-out), the runs and the draw
+    /// blocks, and binds them.
     fn upload(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, inputs: &FieldFrameInputs<'_>) {
         let (lists, gpu) = (&mut self.lists, &mut self.gpu);
         if lists.draws.is_empty() {
@@ -1839,12 +1942,14 @@ impl FoliageField {
             gpu.atlases = lists.kinds.iter().map(|kind| kind.impostor.as_ref().map(group)).collect();
         }
         let storage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
-        let plants: &[u8] = bytemuck::cast_slice(&lists.plants);
-        let mut replaced = fit(device, &mut gpu.plants, "foliage field plants", plants.len() as u64, storage);
-        if replaced || std::mem::take(&mut lists.plants_changed) {
-            queue.write_buffer(gpu.plants.as_ref().expect("fitted"), 0, plants);
-            lists.stats.plant_bytes_uploaded = plants.len() as u64;
-        }
+        let size = lists.plants.capacity_bytes();
+        let mut replaced = fit(device, &mut gpu.plants, "foliage field plants", size, storage);
+        let (plants, stats) = (gpu.plants.as_ref().expect("fitted"), &mut lists.stats);
+        lists.plants.flush(replaced, |offset, bytes| {
+            queue.write_buffer(plants, offset, bytes);
+            stats.plant_bytes_uploaded += bytes.len() as u64;
+            stats.plant_writes += 1;
+        });
         let runs: &[u8] = bytemuck::cast_slice(&lists.runs);
         replaced |= fit(device, &mut gpu.runs, "foliage field runs", runs.len() as u64, storage);
         queue.write_buffer(gpu.runs.as_ref().expect("fitted"), 0, runs);

@@ -6,6 +6,8 @@ use glam::{Mat4, Vec3};
 use super::*;
 use crate::frame::CameraData;
 
+mod uploads;
+
 /// `foliage.wgsl`'s `field_plant`, operation for operation: the plant buffer's index of a draw's
 /// `index`th plant, halving the draw's runs.
 fn plant_of(runs: &[Run], block: &FieldDrawBlock, index: u32) -> u32 {
@@ -212,7 +214,7 @@ fn every_plant_of_a_draw_is_found_by_halving_its_runs() {
     found.dedup();
     assert_eq!(found.len() as u32, shown, "each plant once");
     assert!(found.iter().all(|&plant| !(hidden.first..hidden.first + hidden.count).contains(&plant)));
-    let plants = &lists.plants;
+    let plants = lists.plants.image();
     assert!(found.iter().all(|&plant| plants[plant as usize].position[2] < 0.0), "only those ahead");
 }
 
@@ -334,15 +336,15 @@ fn a_cell_is_refused_for_a_kind_it_lacks_or_a_box_inside_out() {
     let inside_out = FieldChunk { roots_min: Vec3::ONE, roots_max: Vec3::ZERO, ..chunk(0, &plants) };
     assert_eq!(lists.place([0, 0], &[inside_out]), Err(FieldError::BadBox { chunk: 0 }));
     assert!(lists.cells.is_empty());
-    // Replacing a cell and taking it out repacks what's left.
+    // Placing cells lays them out one after another; taking one out leaves the other's plants where they lie.
     lists.place([0, 0], &[chunk(0, &plants)]).unwrap();
     lists.place([5, 5], &[chunk(0, &chunk_plants(9.0, 0.0, 3))]).unwrap();
     lists.settle();
-    assert_eq!(lists.plants.len(), 5);
+    assert_eq!((lists.plants.image().len(), lists.cells[&[5, 5]].chunks[0].first), (5, 2));
     assert!(lists.remove([0, 0]).is_some() && lists.remove([0, 0]).is_none());
     lists.settle();
-    assert_eq!(lists.plants.len(), 3);
-    assert_eq!(lists.cells[&[5, 5]].chunks[0].first, 0);
+    assert_eq!((lists.plants.image().len(), lists.plants.hole_bytes()), (5, 2 * 16), "a hole of two plants");
+    assert_eq!(lists.cells[&[5, 5]].chunks[0].first, 2);
 }
 
 #[test]
@@ -358,7 +360,7 @@ fn a_frame_lays_the_plants_out_once_and_only_casting_plants_stale_the_cascades()
     assert_eq!(lists.repacks, 0, "nothing laid out before the frame");
     let camera = camera();
     cull(&mut lists, &frame(&camera, FieldSettings::default()));
-    assert_eq!((lists.repacks, lists.plants.len()), (1, 128), "64 cells, laid out once");
+    assert_eq!((lists.repacks, lists.stats.plants), (1, 128), "64 cells, laid out once");
     cull(&mut lists, &frame(&camera, FieldSettings::default()));
     assert_eq!(lists.repacks, 1, "nothing changed: not laid out again");
 
@@ -370,7 +372,7 @@ fn a_frame_lays_the_plants_out_once_and_only_casting_plants_stale_the_cascades()
     assert!(lists.place([9, 9], &[chunk(1, &grass)]).is_ok_and(|cast| !cast), "a cell of grass alone");
     assert_eq!(lists.remove([9, 9]), Some(false));
     cull(&mut lists, &frame(&camera, FieldSettings::default()));
-    assert_eq!((lists.repacks, lists.plants.len()), (2, 64 * 6));
+    assert_eq!((lists.repacks, lists.stats.plants), (2, 64 * 6), "the grass found no room: laid out once");
     // Trees moved, or taken out with their cell, do.
     assert!(lists.place([0, 0], &[chunk(0, &chunk_plants(-0.5, -34.0, 2))]).unwrap());
     assert!(lists.place([0, 0], &[]).unwrap());

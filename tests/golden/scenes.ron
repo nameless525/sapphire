@@ -4704,10 +4704,11 @@
                 ci_seconds: (lavapipe: 78.9, warp: 42.3),
             ),
             // The nature zone's sea (M6 H1b), from the beach walked down toward it at mid-morning, on each tier: the ring
-            // grid that follows the camera at the sea's height, out to its horizon skirt, shaded as open water (deep,
-            // far from any shore: the coast's info texture is H2's), its shore fading in by the scene's depth on the
-            // desktops. The weather's clear sea is calm; the storm's scene draws its swell (four waves 24 to 48 m),
-            // which Mobile-Low's flat sea never sums. The beach's sand takes a print (M6 V7), pinned off here.
+            // grid that follows the camera at the sea's height, out to its horizon skirt, shaded over its coast's band
+            // (M6 H2: its depth and its shore's foam line and film; open water past it), its shore fading in by the
+            // scene's depth on the desktops. The weather's clear sea is calm, so it sends no breakers; the storm's scene
+            // draws its swell (four waves 24 to 48 m) and its shore waves and swash, which Mobile-Low's flat sea never
+            // sums. The beach's sand takes a print (M6 V7), pinned off here.
             (
                 name: "ocean-coast-desktop-high",
                 ticks: 600,
@@ -4765,6 +4766,33 @@
                 args: ["--zone", "nature", "--zone-walk", "pit", "--time-of-day", "10", "--tier", "mobile-low",
                        "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes",
                        "--no-fog-volumes"],
+            ),
+            // The sea's coast (M6 H2) at a storm, from the beach walked down to about 10 m from the waterline at
+            // mid-morning: the breakers running in along the shore distance's gradient, steepening as the bed shoals and
+            // breaking white, and the swash's sheet of foam and wet film running up the sand, a pair a quarter of the
+            // breakers' period apart (the storm's largest wave, 48 m, 649 cycles in the hour: 5.55 s, so 83 ticks, over
+            // which the walk carries the camera 5.5 m nearer); and Mobile-Low's flat sea, its foam line breathing with
+            // the swash's period alone. The beach's sand takes a print (M6 V7), pinned off here.
+            (
+                name: "coast-shore-waves-a",
+                ticks: 1260,
+                args: ["--zone", "nature", "--zone-walk", "coast_dive:4", "--time-of-day", "10", "--sea", "storm", "--tier", "desktop-high",
+                       "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes",
+                       "--footprints", "off"],
+            ),
+            (
+                name: "coast-shore-waves-b",
+                ticks: 1343,
+                args: ["--zone", "nature", "--zone-walk", "coast_dive:4", "--time-of-day", "10", "--sea", "storm", "--tier", "desktop-high",
+                       "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes",
+                       "--footprints", "off"],
+            ),
+            (
+                name: "coast-shore-waves-mobile-low",
+                ticks: 1260,
+                args: ["--zone", "nature", "--zone-walk", "coast_dive:4", "--time-of-day", "10", "--sea", "storm", "--tier", "mobile-low",
+                       "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes",
+                       "--footprints", "off"],
             ),
             // Wet surfaces (M5 L4). The proving ground's yard at night after rain: its paving darkened, glossed
             // and standing in puddles that mirror the yard's probe (its lanterns and the shelter) and the night
@@ -5290,29 +5318,32 @@
             // 250 m down it at the capture's tick) by a patch's edge: the sand to her left lies lit in a gap, warm,
             // and the edge, about 50 m of ground as soft as the deck the sky paints, runs back across the view's
             // left third into a core's cool shade, which holds the sand ahead, to her right and her. The probe
-            // grid, reflection probes and fog volumes are pinned off, as `terrain-nature-*` pin them. Desktop-High,
-            // Desktop-Low and Mobile-High cast them; Mobile-Low casts none (`weather-storm-sky-mobile-low` holds
-            // that).
+            // grid, reflection probes and fog volumes are pinned off, as `terrain-nature-*` pin them, and the sand's
+            // prints (M6 V7). Desktop-High, Desktop-Low and Mobile-High cast them; Mobile-Low casts none
+            // (`weather-storm-sky-mobile-low` holds that).
             (
                 name: "cloud-shadows-storm",
                 ticks: 90,
                 args: ["--zone", "nature", "--zone-walk", "coast:166", "--time-of-day", "10", "--tier", "desktop-high",
                        "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes",
-                       "--no-fog-volumes", "--weather-state", "clear:storm@0.25", "--precipitation", "off"],
+                       "--no-fog-volumes", "--weather-state", "clear:storm@0.25", "--precipitation", "off",
+                       "--footprints", "off"],
             ),
             (
                 name: "cloud-shadows-storm-desktop-low",
                 ticks: 90,
                 args: ["--zone", "nature", "--zone-walk", "coast:166", "--time-of-day", "10", "--tier", "desktop-low",
                        "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes",
-                       "--no-fog-volumes", "--weather-state", "clear:storm@0.25", "--precipitation", "off"],
+                       "--no-fog-volumes", "--weather-state", "clear:storm@0.25", "--precipitation", "off",
+                       "--footprints", "off"],
             ),
             (
                 name: "cloud-shadows-storm-mobile-high",
                 ticks: 90,
                 args: ["--zone", "nature", "--zone-walk", "coast:166", "--time-of-day", "10", "--tier", "mobile-high",
                        "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes",
-                       "--no-fog-volumes", "--weather-state", "clear:storm@0.25", "--precipitation", "off"],
+                       "--no-fog-volumes", "--weather-state", "clear:storm@0.25", "--precipitation", "off",
+                       "--footprints", "off"],
             ),
             // The water surface (M6 W3b) in the water garden, the first zone with water, so no scene before these
             // draws any. The pond at noon on Desktop-High from its south shore: the bed's band over the shelf, the
@@ -5886,9 +5917,10 @@
             // fainter, filling in under the falling snow, the newest fresh; and its latest behind its feet. A pool
             // of 32 or more holds the whole walk's (Desktop-High's 64, Desktop-Low's 48, Mobile-High's 32);
             // Mobile-Low's 16 only the newest, the way out's far end gone. The probe grid, reflection probes and
-            // fog volumes are pinned off, as the terrain's scenes have them; the `ocean-coast` scenes, whose walk
-            // crosses the beach's sand, and the `ice-sheet` scenes (M6 V6), whose `pond` walk crosses the shore's
-            // snow, pin the footprints off (`--footprints off`), and no other scene's walk crosses snow or sand.
+            // fog volumes are pinned off, as the terrain's scenes have them; the `ocean-coast`, `coast-shore-waves`
+            // and `cloud-shadows-storm` scenes, whose walks cross the beach's sand, and the `ice-sheet` scenes (M6
+            // V6), whose `pond` walk crosses the shore's snow, pin the footprints off (`--footprints off`), and no
+            // other scene's walk crosses snow or sand.
             // Metal only.
             (
                 name: "footprints-snow",

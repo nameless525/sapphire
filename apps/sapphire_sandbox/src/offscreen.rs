@@ -437,6 +437,11 @@ impl Flags<'_> {
                 .stream
                 .settings(quality.active().id, renderer.settings())
                 .ok_or_else(|| AppInitError::msg("--zone needs a zone to open: not with --stream off"))?;
+            // A walk with a trip (M6 W1b) stands first where it trips from, and walks once it's arrived.
+            let (stem, at, walk) = match &options.trip_from {
+                Some((from, _)) => (from, "player_start", None),
+                None => (stem, at.as_str(), walk),
+            };
             scene.stand_in_zone(
                 ZoneShow { stem, at, walk, settings, pose, figure },
                 content,

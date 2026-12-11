@@ -1242,6 +1242,12 @@ pub(crate) struct Options {
     /// `--zone-walk <spline>[:<metres a second>]`: the zone stage's character walks that rail of the zone's, at
     /// the game's run speed unless told.
     pub zone_walk: Option<(String, f32)>,
+    /// `--trip-from <stem>@<frame>` (`dev` builds, M6 W1b): a counting walk stands first in the zone whose source's
+    /// stem is `<stem>`, at its `player_start`, and at the bench's frame `<frame>` (a step a frame, its warm-up's
+    /// among them) travels by the stage's own trip path (`Scene::prefetch_zone`, `arrive_in_zone`) into `--zone`'s
+    /// zone, arriving at `--zone`'s spawner, and walks `--zone-walk`'s rail there. So a trip into a zone is counted
+    /// with no zone gaining an exit. Needs `--bench` with `--draw-every`, `--zone` and `--zone-walk`.
+    pub trip_from: Option<(String, u64)>,
     /// `--mount <pack>`, repeatable: mounts that pack beside the ones the scene mounts itself (M5 C10), as the
     /// bench district's crowd, whose cast is the proving hub's, needs `zone_proving_hub`.
     pub mount: Vec<String>,
@@ -2678,6 +2684,21 @@ impl Options {
                     options.zone = Some((stem.to_owned(), at.to_owned()));
                 }
                 "--mount" => options.mount.push(value("--mount")?),
+                "--trip-from" => {
+                    if cfg!(not(feature = "dev")) {
+                        return Err(
+                            "--trip-from travels into a zone for a walk's count, which only `dev` builds take \
+                             (`--features dev`)"
+                                .to_owned(),
+                        );
+                    }
+                    let raw = value("--trip-from")?;
+                    let (stem, frame) = raw
+                        .split_once('@')
+                        .filter(|(stem, _)| !stem.is_empty())
+                        .ok_or_else(|| format!("--trip-from expects <zone>@<frame>, got {raw:?}"))?;
+                    options.trip_from = Some((stem.to_owned(), number(frame, "--trip-from")?));
+                }
                 "--zone-walk" => {
                     let raw = value("--zone-walk")?;
                     let (spline, speed) =
@@ -4359,6 +4380,16 @@ impl Options {
         if options.zone.is_some() && mode.is_none() {
             return Err("--zone draws offscreen: with --capture, --bench or --offscreen".to_owned());
         }
+        if options.trip_from.is_some()
+            && (options.zone_walk.is_none()
+                || options.draw_every.is_none()
+                || !matches!(mode, Some(OffscreenMode::Bench { .. })))
+        {
+            return Err(format!(
+                "--trip-from travels into --zone's zone in a counting walk: it needs {BENCH_FLAG} with --draw-every, \
+                 --zone and --zone-walk"
+            ));
+        }
         if let Some(effect) = &options.effect {
             if effect.name.is_empty() {
                 return Err(
@@ -5671,6 +5702,32 @@ mod tests {
         let without = ["--zone", "ward", "--inventory-without", "ambient"];
         assert!(parse(&[&bench[..], &without[..]].concat()).is_ok());
         assert!(parse(&[&["--capture", "x.png"][..], &without[..]].concat()).is_err(), "only a bench says");
+    }
+
+    /// `--trip-from` (M6 W1b) takes a zone and a frame, in a `dev` build alone, and only for a counting walk: a bench
+    /// under `--draw-every` with a zone and a rail to walk once it's there.
+    #[test]
+    fn a_trip_from_a_zone_goes_with_a_counting_walk_in_dev_builds() {
+        let walk = ["--bench", "100", "--draw-every", "7", "--zone", "nature", "--zone-walk", "all:32"];
+        let trip = ["--trip-from", "district@120"];
+        let parsed = parse(&[&walk[..], &trip[..]].concat());
+        if cfg!(not(feature = "dev")) {
+            let error = parsed.expect_err("a shipping build refuses it");
+            assert!(error.contains("--trip-from") && error.contains("dev"), "{error}");
+            return;
+        }
+        assert_eq!(parsed.unwrap().0.trip_from, Some(("district".to_owned(), 120)));
+        assert_eq!(parse(&walk).unwrap().0.trip_from, None);
+        for bad in ["district", "@120", "district@soon"] {
+            assert!(parse(&[&walk[..], &["--trip-from", bad]].concat()).is_err(), "{bad}");
+        }
+        let unwalked = ["--bench", "100", "--draw-every", "7", "--zone", "nature"];
+        assert!(parse(&[&unwalked[..], &trip[..]].concat()).is_err(), "no rail to walk");
+        let timed = ["--bench", "100", "--zone", "nature", "--zone-walk", "all:32"];
+        assert!(parse(&[&timed[..], &trip[..]].concat()).is_err(), "not a counting walk");
+        let captured =
+            ["--capture", "x.png", "--draw-every", "7", "--zone", "nature", "--zone-walk", "all:32"];
+        assert!(parse(&[&captured[..], &trip[..]].concat()).is_err(), "not a bench");
     }
 
     #[test]

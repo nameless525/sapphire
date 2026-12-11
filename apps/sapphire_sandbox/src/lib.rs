@@ -493,6 +493,12 @@
 //!   read in frames that last one (M5 Z2).
 //!   Either fails if any frame built a pipeline; `--inventory-without ambient` shows that failing, by leaving its
 //!   grid undeclared.
+//! - `--trip-from <stem>@<frame>` (`dev` builds, M6 W1b): a counting walk (`--bench` with `--draw-every`) stands
+//!   first in zone `<stem>` at its `player_start`, and at its frame `<frame>` (a step a frame from the load, the
+//!   warm-up's frames among them) travels by the stage's own trip path into `--zone`'s zone, arriving at its spawner,
+//!   and walks `--zone-walk`'s rail there; it logs `zone trip step` with the frames it took, and fails if the trip
+//!   didn't arrive. A trip into a zone counted with no zone gaining an exit: `replays.rs`'s every-feature walk
+//!   takes it from the district into the nature zone.
 //! - `--stream off|<entities>:<metres>`: how the town's zone streams (M3 W2): not at all, so the town has
 //!   no cells, or with that many entities a frame and that activation radius, instead of the tier's.
 //! - `--fog on|off`: draw time of day's fog (M1 W3), on by default. Off leaves it out of every

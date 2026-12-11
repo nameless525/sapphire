@@ -2942,6 +2942,15 @@ impl Content {
         Ok(*id)
     }
 
+    /// Where a trip into the zone whose source's stem is `stem` goes, arriving at its spawner `at` (M6 W1b, the
+    /// sandbox's `--trip-from`), as a zone's exit names it: the zone's ID, its pack, and the spawner's. Mounts its
+    /// pack to find the zone, reading nothing of it, so the trip ([`scene::Scene::prefetch_zone`]) finds it mounted.
+    pub fn zone_target(&mut self, stem: &str, at: &str) -> Result<scene::ZoneTarget, AppInitError> {
+        let zone = self.zone_id(stem)?;
+        let pack = sapphire_zone::pack_name(stem);
+        Ok(scene::ZoneTarget { zone, pack, arrive: sapphire_core::Name::new(at).as_u64() })
+    }
+
     /// What the zone whose source's stem is `stem` draws through as [`Self::open_zone`] opens it: its pack's keys,
     /// the ambient pass and the grid's constants if a probe grid comes with it, its wet surfaces if it may go
     /// wet (M5 L4), and its water and terrain if it draws them (M6 W3b, W13a). Its pack is mounted and its

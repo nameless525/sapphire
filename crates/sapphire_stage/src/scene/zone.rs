@@ -1165,6 +1165,14 @@ impl ZoneWalk {
         Self { points, leg: 0, along: 0.0, metres_per_step, footfalls, next_footfall: 0 }
     }
 
+    /// A walk along `presentation`'s spline `name` at `metres_per_second`, its prints not yet read; `None` for a
+    /// zone with no such spline.
+    fn of(presentation: &ArchivedZonePresentation, name: &str, metres_per_second: f32) -> Option<Self> {
+        let spline = presentation.splines.iter().find(|spline| spline.name.as_str() == name)?;
+        let points: Vec<Vec3> = (0..spline.points.len()).map(|at| Vec3::from(spline.point(at))).collect();
+        Some(Self::new(points, metres_per_second / sapphire_time::TICK_HZ as f32, Vec::new()))
+    }
+
     /// Takes `fresh`, its footfalls read again (M6 W14c: a live terrain push), for those still to come: the ones
     /// already offered stay as they were.
     #[cfg(feature = "dev")]
@@ -1288,19 +1296,11 @@ impl Scene {
         let look = ZoneLook::read(&zone.presentation)
             .map_err(|error| AppInitError::msg(format!("zone {stem}'s look: {error}")))?
             .keeping_fog_volumes(content.draws_fog_volumes());
+        // Its steps' prints come once its terrain's tiles are in ([`Self::light_zone`]).
         let walk = walk
             .map(|(name, metres_per_second)| {
-                let spline = zone
-                    .presentation
-                    .splines
-                    .iter()
-                    .find(|spline| spline.name.as_str() == name)
-                    .ok_or_else(|| AppInitError::msg(format!("zone {stem} has no spline {name:?}")))?;
-                let points: Vec<Vec3> =
-                    (0..spline.points.len()).map(|at| Vec3::from(spline.point(at))).collect();
-                let metres_per_step = metres_per_second / sapphire_time::TICK_HZ as f32;
-                // Its steps' prints come once its terrain's tiles are in ([`Self::light_zone`]).
-                Ok::<_, AppInitError>(ZoneWalk::new(points, metres_per_step, Vec::new()))
+                ZoneWalk::of(&zone.presentation, name, metres_per_second)
+                    .ok_or_else(|| AppInitError::msg(format!("zone {stem} has no spline {name:?}")))
             })
             .transpose()?;
         self.figure = figure;
@@ -1375,6 +1375,31 @@ impl Scene {
         let pack = sapphire_zone::pack_name(&stem);
         let opened = ZoneStage { streamer, pack, stand: Vec3::ZERO, held_focus: None, streamed_focus: None };
         self.open_zone(opened, content).map_err(AppInitError::msg)
+    }
+
+    /// Walks the zone on stage's spline `name` at `metres_per_second` from its start (M6 W1b, the sandbox's
+    /// `--trip-from`): what a zone walk does from its stand, for a zone a trip arrived in ([`Self::arrive_in_zone`]),
+    /// where nothing stood. Its steps' prints (M6 V7) are read here, once, from the layers the trip built
+    /// ([`Self::ground_layers`]), and the prints of what was walked before go. An error, changing nothing, with no
+    /// zone on stage or no such spline in it.
+    pub fn walk_zone(&mut self, name: &str, metres_per_second: f32, content: &Content) -> Result<(), String> {
+        let zone = self.zone.as_ref().ok_or("no zone is on stage")?;
+        let read = content.read(zone.streamer.zone()).ok_or("the zone on stage isn't resident")?;
+        let presentation = &read.presentation;
+        let mut walk = ZoneWalk::of(presentation, name, metres_per_second)
+            .ok_or_else(|| format!("the zone on stage has no spline {name:?}"))?;
+        if self.footprints.on() && takes_prints(presentation) {
+            let built = self.ground_layers.is_none().then(|| content.zone_ground_layers()).flatten();
+            let layers = self.ground_layers.as_deref().or(built.as_ref());
+            if let Some(print_at) = terrain_prints(presentation, layers) {
+                let terrain = read.simulation.terrain.as_ref();
+                let height_at = |x: f32, z: f32| terrain.and_then(|field| field.height_at(x, z));
+                walk.footfalls = footprints::walk_footfalls(&walk.points, height_at, print_at);
+            }
+        }
+        self.footprints.clear();
+        self.zone_walk = Some(walk);
+        Ok(())
     }
 
     /// Takes the zone stage's walk a step on.

@@ -84,6 +84,8 @@ use crate::options::Options;
 use game_combat::combat::CombatOption;
 
 pub(crate) mod overlap;
+#[cfg(feature = "dev")]
+mod trip;
 
 /// The tier whose springs `scene` runs (M6 W1b): the first whose [`spring_quality`] is the scene's, so a walk's
 /// `zone walk` line reads the motion it ran rather than the tier it was told.
@@ -524,6 +526,9 @@ pub(crate) fn run(
     if counting_walk {
         stage.content.open_textures_as_arrival();
     }
+    // `--trip-from` (M6 W1b): the walk's trip into its zone, at its frame.
+    #[cfg(feature = "dev")]
+    let mut trip = trip::TripStep::of(&mut stage, options)?;
     // `--bench-pace` (M5 Z2): each frame starts a frame's time after the last began, or late if that ran long.
     let mut pace = options.bench_pace.map(|rate| Pace::new(Duration::from_secs(1) / rate.get()));
     // For every submission, or overlapping (M6 B7) for the frame graph's two frames back.
@@ -532,6 +537,10 @@ pub(crate) fn run(
     for frame in 0..u64::from(WARMUP_FRAMES) + u64::from(frames) {
         if let Some(pace) = &mut pace {
             pace.wait();
+        }
+        #[cfg(feature = "dev")]
+        if let Some(trip) = &mut trip {
+            trip.pace();
         }
         stage.lose_frames = draw_every.is_some_and(|every| !drawn_frame(frame, every, counting_walk));
         let before = alloc::stats();
@@ -555,6 +564,10 @@ pub(crate) fn run(
             stage.content.end_texture_arrival();
         }
         zone_walk.frame(&mut stage);
+        #[cfg(feature = "dev")]
+        if let Some(trip) = &mut trip {
+            trip.frame(&mut stage, options, frame)?;
+        }
         if let Some(drawn) = &mut drawn {
             let measured = frame >= u64::from(WARMUP_FRAMES);
             if measured {
@@ -649,6 +662,10 @@ pub(crate) fn run(
         streamer.log();
         // Exit test 2's waits over the counting walk, as its one phase, `drawn` (while streaming).
         crate::fight_bench::report_texture_waits("drawn", &stage.content.texture_streaming_stats());
+    }
+    #[cfg(feature = "dev")]
+    if let Some(trip) = &trip {
+        trip.finish()?;
     }
     if options.zone.is_some() {
         check_first_uses(&stage)?;

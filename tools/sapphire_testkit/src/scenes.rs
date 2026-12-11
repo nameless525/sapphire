@@ -769,8 +769,8 @@ mod tests {
         }
     }
 
-    /// The shard counts CI runs (lavapipe 6, WARP 12, Metal 2), one, and a few more.
-    const SHARD_COUNTS: [usize; 9] = [1, 2, 3, 4, 5, 6, 7, 8, 12];
+    /// The shard counts CI runs (lavapipe 10, WARP 12, Metal 2), one, and a few more.
+    const SHARD_COUNTS: [usize; 10] = [1, 2, 3, 4, 5, 6, 7, 8, 10, 12];
     const FAMILIES: [Option<Family>; 3] = [None, Some(Family::Lavapipe), Some(Family::Warp)];
 
     /// Each shard's scenes, by name, as `select` picks them.

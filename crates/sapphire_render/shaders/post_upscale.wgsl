@@ -122,7 +122,7 @@ fn easu_weight(offset: vec2<h16>, direction: vec2<h16>, scale: vec2<h16>, lobe: 
 // frame, the guards against dividing by nothing and the flat path are ours.
 //
 // The flat path (M6 F1): where the four nearest texels are equal, their range is that one value, so the clamp
-// would return it whatever the kernel made; it is returned at once, the votes and the kernel skipped, and the
+// would return it whatever the kernel made; it is kept as it is, the votes and the kernel skipped, and the
 // result is the same to the bit. The branch is per pixel but a GPU runs a fragment shader in groups (32 pixels on
 // Apple's GPUs and most phones'), and a group pays for the whole path if any one of its pixels does: the time is
 // saved only by a group that is wholly flat, which B6's `flat upscale groups` counter counts (8 × 4 tiles
@@ -152,59 +152,60 @@ fn fs_upscale_edge(in: FullscreenVaryings) -> @location(0) vec4<f32> {
     let l = easu_texel(origin, vec2<f32>(2.0, 1.0));
     let n = easu_texel(origin, vec2<f32>(0.0, 2.0));
     let o = easu_texel(origin, vec2<f32>(1.0, 2.0));
-    if all(ff == g) && all(ff == j) && all(ff == k) {
-        return vec4<f32>(vec3<f32>(ff), 1.0);
+    // One exit, as every fragment entry point's (docs/conventions.md: WARP's JIT crashed on an early return).
+    var color = ff;
+    if !(all(ff == g) && all(ff == j) && all(ff == k)) {
+        let lb = easu_luma(b);
+        let lc = easu_luma(c);
+        let le = easu_luma(e);
+        let lf = easu_luma(ff);
+        let lg = easu_luma(g);
+        let lh = easu_luma(h);
+        let li = easu_luma(i);
+        let lj = easu_luma(j);
+        let lk = easu_luma(k);
+        let ll = easu_luma(l);
+        let ln = easu_luma(n);
+        let lo = easu_luma(o);
+        // The four nearest vote, each by its bilinear weight.
+        let votes = easu_vote((1.0 - f.x) * (1.0 - f.y), lb, le, lf, lg, lj)
+            + easu_vote(f.x * (1.0 - f.y), lc, lf, lg, lh, lk)
+            + easu_vote((1.0 - f.x) * f.y, lf, li, lj, lk, ln)
+            + easu_vote(f.x * f.y, lg, lj, lk, ll, lo);
+        let gradient = vec2<f32>(votes.xy);
+        let gradient2 = dot(gradient, gradient);
+        let flat = gradient2 < EASU_FLAT;
+        let direction = select(gradient * inverseSqrt(max(gradient2, EASU_FLAT)), vec2<f32>(1.0, 0.0), flat);
+        // Agreement, 0 to 1: each vote's two axes sum to at most 2.
+        let agreement = (votes.z * 0.5) * (votes.z * 0.5);
+        // A diagonal edge reaches √2 further along itself before it leaves the square of taps.
+        let stretch = 1.0 / max(abs(direction.x), abs(direction.y));
+        let scale = vec2<h16>(1.0 + (h16(stretch) - 1.0) * agreement, 1.0 - 0.5 * agreement);
+        // From a soft kernel on flat ground to a sharper one across an edge.
+        let lobe = 0.5 + ((1.0 / 4.0 - 0.04) - 0.5) * agreement;
+        let reach = 1.0 / lobe;
+        let along = vec2<h16>(direction);
+        let wb = easu_weight(vec2<h16>(0.0, -1.0) - f, along, scale, lobe, reach);
+        let wc = easu_weight(vec2<h16>(1.0, -1.0) - f, along, scale, lobe, reach);
+        let we = easu_weight(vec2<h16>(-1.0, 0.0) - f, along, scale, lobe, reach);
+        let wff = easu_weight(vec2<h16>(0.0, 0.0) - f, along, scale, lobe, reach);
+        let wg = easu_weight(vec2<h16>(1.0, 0.0) - f, along, scale, lobe, reach);
+        let wh = easu_weight(vec2<h16>(2.0, 0.0) - f, along, scale, lobe, reach);
+        let wi = easu_weight(vec2<h16>(-1.0, 1.0) - f, along, scale, lobe, reach);
+        let wj = easu_weight(vec2<h16>(0.0, 1.0) - f, along, scale, lobe, reach);
+        let wk = easu_weight(vec2<h16>(1.0, 1.0) - f, along, scale, lobe, reach);
+        let wl = easu_weight(vec2<h16>(2.0, 1.0) - f, along, scale, lobe, reach);
+        let wn = easu_weight(vec2<h16>(0.0, 2.0) - f, along, scale, lobe, reach);
+        let wo = easu_weight(vec2<h16>(1.0, 2.0) - f, along, scale, lobe, reach);
+        let sum = b * wb + c * wc + e * we + ff * wff + g * wg + h * wh + i * wi + j * wj + k * wk + l * wl
+            + n * wn + o * wo;
+        let weights = wb + wc + we + wff + wg + wh + wi + wj + wk + wl + wn + wo;
+        let lowest = min(min(ff, g), min(j, k));
+        let highest = max(max(ff, g), max(j, k));
+        // The kernel's weights sum well above zero wherever it is used; the guard keeps a pathological sum from
+        // dividing by nothing, which the clamp then holds in range.
+        color = clamp(sum / max(weights, 1e-4), lowest, highest);
     }
-    let lb = easu_luma(b);
-    let lc = easu_luma(c);
-    let le = easu_luma(e);
-    let lf = easu_luma(ff);
-    let lg = easu_luma(g);
-    let lh = easu_luma(h);
-    let li = easu_luma(i);
-    let lj = easu_luma(j);
-    let lk = easu_luma(k);
-    let ll = easu_luma(l);
-    let ln = easu_luma(n);
-    let lo = easu_luma(o);
-    // The four nearest vote, each by its bilinear weight.
-    let votes = easu_vote((1.0 - f.x) * (1.0 - f.y), lb, le, lf, lg, lj)
-        + easu_vote(f.x * (1.0 - f.y), lc, lf, lg, lh, lk)
-        + easu_vote((1.0 - f.x) * f.y, lf, li, lj, lk, ln)
-        + easu_vote(f.x * f.y, lg, lj, lk, ll, lo);
-    let gradient = vec2<f32>(votes.xy);
-    let gradient2 = dot(gradient, gradient);
-    let flat = gradient2 < EASU_FLAT;
-    let direction = select(gradient * inverseSqrt(max(gradient2, EASU_FLAT)), vec2<f32>(1.0, 0.0), flat);
-    // Agreement, 0 to 1: each vote's two axes sum to at most 2.
-    let agreement = (votes.z * 0.5) * (votes.z * 0.5);
-    // A diagonal edge reaches √2 further along itself before it leaves the square of taps.
-    let stretch = 1.0 / max(abs(direction.x), abs(direction.y));
-    let scale = vec2<h16>(1.0 + (h16(stretch) - 1.0) * agreement, 1.0 - 0.5 * agreement);
-    // From a soft kernel on flat ground to a sharper one across an edge.
-    let lobe = 0.5 + ((1.0 / 4.0 - 0.04) - 0.5) * agreement;
-    let reach = 1.0 / lobe;
-    let along = vec2<h16>(direction);
-    let wb = easu_weight(vec2<h16>(0.0, -1.0) - f, along, scale, lobe, reach);
-    let wc = easu_weight(vec2<h16>(1.0, -1.0) - f, along, scale, lobe, reach);
-    let we = easu_weight(vec2<h16>(-1.0, 0.0) - f, along, scale, lobe, reach);
-    let wff = easu_weight(vec2<h16>(0.0, 0.0) - f, along, scale, lobe, reach);
-    let wg = easu_weight(vec2<h16>(1.0, 0.0) - f, along, scale, lobe, reach);
-    let wh = easu_weight(vec2<h16>(2.0, 0.0) - f, along, scale, lobe, reach);
-    let wi = easu_weight(vec2<h16>(-1.0, 1.0) - f, along, scale, lobe, reach);
-    let wj = easu_weight(vec2<h16>(0.0, 1.0) - f, along, scale, lobe, reach);
-    let wk = easu_weight(vec2<h16>(1.0, 1.0) - f, along, scale, lobe, reach);
-    let wl = easu_weight(vec2<h16>(2.0, 1.0) - f, along, scale, lobe, reach);
-    let wn = easu_weight(vec2<h16>(0.0, 2.0) - f, along, scale, lobe, reach);
-    let wo = easu_weight(vec2<h16>(1.0, 2.0) - f, along, scale, lobe, reach);
-    let sum = b * wb + c * wc + e * we + ff * wff + g * wg + h * wh + i * wi + j * wj + k * wk + l * wl + n * wn
-        + o * wo;
-    let weights = wb + wc + we + wff + wg + wh + wi + wj + wk + wl + wn + wo;
-    let lowest = min(min(ff, g), min(j, k));
-    let highest = max(max(ff, g), max(j, k));
-    // The kernel's weights sum well above zero wherever it is used; the guard keeps a pathological sum from
-    // dividing by nothing, which the clamp then holds in range.
-    let color = clamp(sum / max(weights, 1e-4), lowest, highest);
     return vec4<f32>(vec3<f32>(color), 1.0);
 }
 

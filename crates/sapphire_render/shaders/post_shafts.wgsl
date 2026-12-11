@@ -62,24 +62,26 @@ fn fs_shaft_march(in: FullscreenVaryings) -> @location(0) vec4<f32> {
     let toward = shafts.sun.xy - in.uv;
     let distance = length(toward * vec2<f32>(aspect, 1.0));
     let near = saturate(1.0 - distance / shafts.sun.z);
-    // Past the shafts' length nothing reaches: no march.
-    if near <= 0.0 {
-        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    // Past the shafts' length nothing reaches: no march. One exit, as every fragment entry point's
+    // (docs/conventions.md: WARP's JIT crashed on an early return).
+    var share = 0.0;
+    if near > 0.0 {
+        // `post::shafts::taps`'s, held to its range so no constant can make the loop long or empty.
+        let taps = clamp(u32(shafts.light.w), SHAFT_MIN_TAPS, SHAFT_MAX_TAPS);
+        let step = toward / f32(taps);
+        let jitter = interleaved_noise(in.position.xy);
+        var open = 0.0;
+        var weights = 0.0;
+        for (var tap = 0u; tap < taps; tap++) {
+            let along = (f32(tap) + jitter) / f32(taps);
+            let weight = 1.0 - (1.0 - SHAFT_FAR_WEIGHT) * along;
+            let sky = textureSampleLevel(texture0, linear_clamp, in.uv + step * (f32(tap) + jitter), 0.0).r;
+            open += sky * weight;
+            weights += weight;
+        }
+        share = near * near * (open / weights);
     }
-    // `post::shafts::taps`'s, held to its range so no constant can make the loop long or empty.
-    let taps = clamp(u32(shafts.light.w), SHAFT_MIN_TAPS, SHAFT_MAX_TAPS);
-    let step = toward / f32(taps);
-    let jitter = interleaved_noise(in.position.xy);
-    var open = 0.0;
-    var weights = 0.0;
-    for (var tap = 0u; tap < taps; tap++) {
-        let along = (f32(tap) + jitter) / f32(taps);
-        let weight = 1.0 - (1.0 - SHAFT_FAR_WEIGHT) * along;
-        let sky = textureSampleLevel(texture0, linear_clamp, in.uv + step * (f32(tap) + jitter), 0.0).r;
-        open += sky * weight;
-        weights += weight;
-    }
-    return vec4<f32>(near * near * (open / weights), 0.0, 0.0, 1.0);
+    return vec4<f32>(share, 0.0, 0.0, 1.0);
 }
 
 // `fs_bloom_up` of bloom's top level, with the shafts added after its blur: the march's share, filtered at the

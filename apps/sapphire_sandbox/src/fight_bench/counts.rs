@@ -412,6 +412,12 @@ pub(crate) struct Counted {
     /// tier's cap.
     pub floaters: u32,
     pub floaters_riding: u32,
+    /// Their collisions (M6 H5b, `FloaterStats`), summed over the frame's steps: the pairs pushed apart (two
+    /// floaters, or a floater and a body in the water), the moves the water's edge or the stage's ground stopped,
+    /// and the overlap queries of that ground.
+    pub floater_contacts: u32,
+    pub floater_ground_stops: u32,
+    pub floater_ground_queries: u32,
     /// The rings on the water (M6 W5): those the water read (`WaterStats::ring_events`, at most the tier's), those
     /// it didn't (the stage's live but past the tier's this frame, ring-frames over a run, and past its most kept,
     /// `WakeStats::dropped`), the splashes the stage spawned among the world's effects and those refused, and the
@@ -568,6 +574,9 @@ impl Counted {
             water_twin_evaluations: scene.water_twin_stats().evaluations,
             floaters: scene.floater_stats().placed,
             floaters_riding: scene.floater_stats().riding,
+            floater_contacts: scene.floater_stats().contacts,
+            floater_ground_stops: scene.floater_stats().ground_stops,
+            floater_ground_queries: scene.floater_stats().ground_queries,
             water_ring_events_dropped: scene.wake_stats().dropped,
             water_splashes: scene.wake_stats().splashes,
             water_splashes_dropped: scene.wake_stats().splashes_dropped,
@@ -1060,7 +1069,7 @@ const GROUPS: [&str; 26] = [
 /// M6 V6, rain on it M6 H6), the foliage field's (M6 G2a) with the zone's cells on their way to it (M6 G2b), its trees'
 /// casters (M6 G3) and its grass ring (M6 W15a), a zone's terrain's (M6 W13a) with its light lists (M6 W13d), the fog's
 /// volumes (M6 V2), eye adaptation's (M6 V4), the footprints (M6 V7) and the glare's (M6 V15).
-pub(crate) static COUNT_ROWS: [CountRow; 403] = [
+pub(crate) static COUNT_ROWS: [CountRow; 406] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -1556,6 +1565,11 @@ pub(crate) static COUNT_ROWS: [CountRow; 403] = [
     // The zone's floaters (M6 H5): those placed, and those riding the twin, the tier's nearest (64, 64, 32, 16).
     row(WATER, "floaters", |c| u64::from(c.floaters)),
     row(WATER, "floaters riding", |c| u64::from(c.floaters_riding)),
+    // Their collisions (M6 H5b), summed over a frame's steps (at most four): pairs pushed apart, moves stopped at the
+    // water's edge or the stage's ground, and that ground's overlap queries (one a moving floater a step).
+    row(WATER, "floater contacts", |c| u64::from(c.floater_contacts)),
+    row(WATER, "floater ground stops", |c| u64::from(c.floater_ground_stops)),
+    row(WATER, "floater ground queries", |c| u64::from(c.floater_ground_queries)),
     // The rings on the water (M6 W5): those drawn (the tier's that show most: 32, 32, 16, 8) and those live but not
     // drawn this frame (summed over frames, ring-frames), the swims' splashes among the world's effects, on the
     // world's budget, and those it refused, and the swim events dropped before a presented frame drained them.

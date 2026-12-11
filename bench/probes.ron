@@ -3351,6 +3351,31 @@
                 rows: ["gpu frame", "gpu main", "gpu post", "cloud shafts", "cloud shaft pipelines"],
                 settles: ["V16"],
             ),
+            // H5b: the floaters' collisions on H5's walk by its exact arguments, the tier's cap of the coast's buoys
+            // riding (64, 64, 32, 16), colliding on fixed steps of the world clock's presented ticks, each step's drift
+            // read on the shaders' clock (`--floater-collisions on`: at most four steps a frame, each sorting the cap's
+            // places for the pairs that meet, pushing them apart and asking the stage's ground where each piece of a
+            // move reached) against riding as H5 alone (`off`). A `dev` flag. The kill line is
+            // spec §3.2's "Water: the wave twin" row, 0.05 ms a tier, read on the CPU table's `water twin` (the
+            // floaters' poses with their collisions) with collisions on; `floater contacts`, `floater ground stops` and
+            // `floater ground queries` are the counts' rows (the coast's buoys are moored, so none meet).
+            (
+                name: "floater-collisions",
+                about: "the coast walked at dusk with the tier's cap of its floaters colliding or riding through each other",
+                args: [
+                    "--zone", "nature", "--time-of-day", "19.75", "--no-hot-reload", "--live-link", "off", "--zone-walk",
+                    "coast",
+                ],
+                tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
+                frames: Count(3800),
+                read: [Cpu, Counts],
+                variants: [
+                    (name: "on", args: ["--floater-collisions", "on"]),
+                    (name: "off", args: ["--floater-collisions", "off"]),
+                ],
+                rows: ["cpu frame", "water twin"],
+                settles: ["H5b"],
+            ),
         ],
     ),
 )

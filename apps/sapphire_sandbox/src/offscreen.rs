@@ -526,6 +526,7 @@ impl LookDevSteps<ShownFight> for Flags<'_> {
         scene.set_cold_characters(options.cold_characters != Some(false));
         scene.set_footprints(options.footprints != Some(false));
         scene.set_floaters(!options.floaters_still);
+        scene.set_floater_collisions(!options.floater_collisions_off);
         scene.set_wakes(!options.wakes_off);
         scene.set_wading(!options.wading_off);
         if let Some(rig) = &options.character_rig {

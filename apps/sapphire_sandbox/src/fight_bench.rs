@@ -1836,6 +1836,7 @@ mod tests {
                                 || arg.starts_with("--vfx-mesh-particles")
                                 || arg == "--rain-on-water"
                                 || arg == "--floaters"
+                                || arg == "--floater-collisions"
                                 || arg == "--wakes"
                                 || arg == "--wading"
                         };

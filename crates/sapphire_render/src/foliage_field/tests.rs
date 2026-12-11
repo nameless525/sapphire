@@ -457,7 +457,7 @@ fn each_chunk_drawn_takes_its_lights_and_runs_part_where_their_lists_differ() {
         kind: crate::LightKind::Point,
     };
     let lamps = [crate::lights::GpuLight::new(&lamp).expect("a light")];
-    let lit = |changed: bool, room: u32| FieldLights { lights: &lamps, changed, base: 100, room };
+    let lit = |changed: bool, room: u32| RoomLights { lights: &lamps, changed, base: 100, room };
     let camera = camera();
     let runs =
         |lists: &FieldLists| -> Vec<[u32; 2]> { lists.runs.iter().map(|run| [run[1], run[2]]).collect() };
@@ -511,7 +511,7 @@ fn a_chunk_takes_the_four_lights_most_influential_on_it() {
         })
         .collect();
     let camera = camera();
-    let lit = FieldLights { lights: &lamps, changed: true, base: 0, room: 4 };
+    let lit = RoomLights { lights: &lamps, changed: true, base: 0, room: 4 };
     cull(&mut lists, &CullFrame { lights: Some(lit), ..frame(&camera, FieldSettings::default()) });
     let mut taken = lists.cells[&[0, 0]].chunks[0].lights.lights();
     taken.sort_unstable();
@@ -647,7 +647,7 @@ fn an_impostor_chooses_no_lights_and_reads_no_texture() {
         kind: crate::LightKind::Point,
     };
     let lamps = [crate::lights::GpuLight::new(&lamp).expect("a light")];
-    let lit = || FieldLights { lights: &lamps, changed: true, base: 100, room: 8 };
+    let lit = || RoomLights { lights: &lamps, changed: true, base: 100, room: 8 };
     let at = |d: f32| {
         let z = d + 1.0;
         CameraData::look_at(Vec3::new(0.0, 0.0, z), Vec3::new(0.0, 0.0, z - 1.0), Vec3::Y, 1.0, 1.0, 0.1)

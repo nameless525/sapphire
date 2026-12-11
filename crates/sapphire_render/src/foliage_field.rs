@@ -142,7 +142,7 @@ use crate::coverage::{FieldRead, FieldReads};
 use crate::draw::MeshDraws;
 use crate::frame::CameraData;
 use crate::grass_trail::{self, GrassTrail, GrassTrailSettings, TrailRead};
-use crate::lights::{FieldLights, ObjectLightList, choose_lights};
+use crate::lights::{ObjectLightList, RoomLights, choose_lights};
 use crate::materials::MaterialRecord;
 use crate::mesh_pool::{MeshPool, MeshRecord, MeshStreams};
 use crate::pipelines::{
@@ -697,7 +697,7 @@ pub(crate) struct FieldFrameInputs<'a> {
     /// The main view's camera, and its scene's size in pixels; `None` draws nothing.
     pub camera: Option<(&'a CameraData, (u32, u32))>,
     /// On the per-object light path, what the chunks' light lists are chosen by (M6 G2d).
-    pub lights: Option<FieldLights<'a>>,
+    pub lights: Option<RoomLights<'a>>,
     /// A camera cut: levels are chosen afresh.
     pub cut: bool,
     /// The frame's time in seconds, which a crossfade runs by.
@@ -890,7 +890,7 @@ struct CullFrame<'a> {
     /// The spot tiles drawn this frame, by tile (M6 G2d).
     spots: [Option<SpotFit>; MAX_SPOT_SHADOWS],
     /// On the per-object light path (M6 G2d).
-    lights: Option<FieldLights<'a>>,
+    lights: Option<RoomLights<'a>>,
 }
 
 /// Group 2's bindings for the field's pipelines (`foliage.wgsl`): foliage's material blocks (1) and

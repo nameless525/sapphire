@@ -131,6 +131,9 @@ pub struct LightStats {
     /// they are past the instance buffer's too, and don't draw
     /// ([`RenderStats::instances_over_limit`](crate::RenderStats::instances_over_limit)).
     pub lists_over_limit: u32,
+    /// Per-object path: lists the foliage field and terrain asked room for past the list buffer's limit (M6 G2d,
+    /// W13d), whose chunks and quarters take none. The same limit as `lists_over_limit`, and the same one warning.
+    pub room_over_limit: u32,
 }
 
 /// One light as the GPU reads it (WGSL `LocalLight` in `shaders/lights.wgsl`).
@@ -257,86 +260,150 @@ pub(crate) struct Lights {
     bin: bool,
     uniforms: LightUniforms,
     stats: LightStats,
-    /// Instances past the list buffer's limit were logged: once.
-    warned: bool,
     /// The characters' capsules by cluster (M5 L18), over the clusters' grid on every tier.
     capsule_bins: CapsuleBins,
     /// `packed` differs from `previous`.
     changed: bool,
-    /// The foliage field's lists on the per-object path (M6 G2d), after the instances'.
-    field: FieldListRoom,
+    /// The lists of draws with no instance slot on the per-object path, after the instances': the foliage
+    /// field's (M6 G2d) and terrain's (M6 W13d).
+    room: ListRoom,
 }
 
-/// The foliage field's lists on the per-object path (M6 G2d): its chunks have no instance slot, so the
-/// lists they take go in the list buffer after the instances', each distinct list once.
+/// Who takes lists in the list buffer's room after the instances' slots on the per-object path (M6 G2d, W13d):
+/// draws with no instance slot. Each takes its room in this order, the field first, each at its own base.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Tenant {
+    /// The foliage field's chunks (M6 G2d): each distinct list once.
+    Field = 0,
+}
+
+/// The room after the instances' slots in the list buffer on the per-object path (M6 G2d, W13d): one region,
+/// within the buffer's one limit, which the field's chunks and terrain's quarters take lists from, each at its own
+/// base, written through one upload path.
 #[derive(Debug, Default)]
-struct FieldListRoom {
-    /// The list the field's first goes at this frame, and how many lists it has room for.
+struct ListRoom {
+    /// The first list after the instances' slots this frame, and the buffer's limit, in lists.
+    start: u32,
+    limit: u32,
+    tenants: [TenantLists; 1],
+    /// What of the buffer still holds a tenant's lists, which the instances' slots take back as they grow.
+    written: std::ops::Range<u32>,
+    /// Lists the tenants asked room for this frame past the limit.
+    short: u32,
+    /// Something was past the limit (instances, or lists a tenant asked for): warned once.
+    warned: bool,
+}
+
+/// One tenant's share of the [`ListRoom`].
+#[derive(Debug, Default)]
+struct TenantLists {
+    /// The list its first goes at this frame, and how many lists it has room for.
     base: u32,
     room: u32,
-    /// Its lists, as given; the base they were last written at; and what of the buffer still holds them, which
-    /// the instances' slots take back as they grow.
+    /// Its lists, as given, and the base they were last written at.
     lists: Vec<ObjectLightList>,
     sent_at: Option<u32>,
-    written: std::ops::Range<u32>,
     /// `lists` aren't in the buffer at `base`.
     unsent: bool,
 }
 
-impl FieldListRoom {
-    /// How many lists the field has room for after `listed` instance slots, of the `asked` it may write, within
-    /// the buffer's `limit`. With no room left, its chunks name a list the buffer doesn't hold; but the
-    /// instances' own buffer is full long before this one (a list is a sixteenth of an instance's bytes).
-    fn room(asked: u32, listed: u32, limit: u32) -> u32 {
-        asked.min(limit.saturating_sub(listed))
-    }
-
-    /// Puts the field's lists after `listed` instance slots this frame, with `room` for them. Returns the slots
-    /// that grew over what the field last wrote, for the instances' own lists to be written there again: each
-    /// slot once, as what's left of the field's is only what's past them.
-    fn place(&mut self, listed: u32, room: u32) -> std::ops::Range<u32> {
+impl ListRoom {
+    /// Opens the room after `listed` instance slots this frame, within the buffer's `limit`, no tenant given any
+    /// yet. Returns the slots that grew over what a tenant last wrote, for the instances' own lists to be written
+    /// there again: each slot once, as what's left of the tenants' is only what's past them.
+    fn place(&mut self, listed: u32, limit: u32) -> std::ops::Range<u32> {
         let over = self.written.start..self.written.end.min(listed);
         if !over.is_empty() {
             self.written.start = self.written.start.max(listed);
             self.written.end = self.written.end.max(self.written.start);
         }
-        (self.base, self.room) = (listed, room);
+        (self.start, self.limit, self.short) = (listed, limit, 0);
+        self.close();
         over
     }
 
-    /// The field's lists this frame, at most its room: sent when they or their base changed.
-    fn set(&mut self, lists: &[ObjectLightList]) {
-        let lists = &lists[..lists.len().min(self.room as usize)];
+    /// Gives no tenant room this frame: a frame with nothing listed by object.
+    fn close(&mut self) {
+        for tenant in &mut self.tenants {
+            (tenant.base, tenant.room) = (self.start, 0);
+        }
+    }
+
+    /// Gives `tenant` room for the `asked` lists it may write, after every tenant before it, within the limit: as
+    /// many as fit. Past the limit its draws name a list the buffer doesn't hold, so they take none; but the
+    /// instances' own buffer is full long before this one (a list is a sixteenth of an instance's bytes).
+    fn give(&mut self, tenant: Tenant, asked: u32) -> u32 {
+        let at = tenant as usize;
+        let base =
+            self.tenants[..at].iter().fold(self.start, |end, before| end.max(before.base + before.room));
+        let room = asked.min(self.limit.saturating_sub(base));
+        self.short += asked - room;
+        self.tenants[at].base = base;
+        self.tenants[at].room = room;
+        for after in &mut self.tenants[at + 1..] {
+            (after.base, after.room) = (base + room, 0);
+        }
+        room
+    }
+
+    /// Where `tenant`'s lists go this frame, and its room.
+    fn of(&self, tenant: Tenant) -> (u32, u32) {
+        let tenant = &self.tenants[tenant as usize];
+        (tenant.base, tenant.room)
+    }
+
+    /// The end of the room given this frame: the lists the buffer must hold.
+    fn end(&self) -> u32 {
+        self.tenants.iter().fold(self.start, |end, tenant| end.max(tenant.base + tenant.room))
+    }
+
+    /// Whether to warn that the lists are full, with `instances` slots past the limit this frame: once, the first
+    /// time anything is (instances, or lists a tenant asked for).
+    fn warns(&mut self, instances: u32) -> bool {
+        (instances > 0 || self.short > 0) && !std::mem::replace(&mut self.warned, true)
+    }
+
+    /// `tenant`'s lists this frame, at most its room: sent when they or their base changed.
+    fn set(&mut self, tenant: Tenant, lists: &[ObjectLightList]) {
+        let tenant = &mut self.tenants[tenant as usize];
+        let lists = &lists[..lists.len().min(tenant.room as usize)];
         if lists.is_empty() {
             return;
         }
-        if self.sent_at != Some(self.base) || self.lists != lists {
-            self.lists.clear();
-            self.lists.extend_from_slice(lists);
-            self.unsent = true;
+        if tenant.sent_at != Some(tenant.base) || tenant.lists != lists {
+            tenant.lists.clear();
+            tenant.lists.extend_from_slice(lists);
+            tenant.unsent = true;
         }
     }
 
-    /// What to write, if anything: the byte offset of the field's lists in the list buffer, and the lists.
-    fn take_upload(&mut self) -> Option<(u64, &[ObjectLightList])> {
-        if !std::mem::take(&mut self.unsent) {
-            return None;
+    /// Writes what changed through `write`: each tenant's lists' byte offset in the list buffer, and the lists.
+    fn upload(&mut self, mut write: impl FnMut(u64, &[ObjectLightList])) {
+        for tenant in &mut self.tenants {
+            if !std::mem::take(&mut tenant.unsent) {
+                continue;
+            }
+            tenant.sent_at = Some(tenant.base);
+            // Fewer lists than last time at the same base leave the old tail in the buffer: still the tenant's, for
+            // slots that grow over it to take back. `place` keeps `written.start` at or past the room's start, which
+            // never moves down (the instances' slots only grow, and the buffer's size is fixed), and every base is
+            // at or past it, so taking the lesser start loses nothing.
+            let end = tenant.base + tenant.lists.len() as u32;
+            self.written = if self.written.is_empty() {
+                tenant.base..end
+            } else {
+                self.written.start.min(tenant.base)..self.written.end.max(end)
+            };
+            write(u64::from(tenant.base) * LIST_BYTES, &tenant.lists);
         }
-        self.sent_at = Some(self.base);
-        // Fewer lists than last time at the same base leave the old tail in the buffer: still the field's, for
-        // slots that grow over it to take back. `place` keeps `written.start` at or past the base, and the base
-        // never moves down (the instances' slots only grow, and the buffer's size is fixed), so a non-empty
-        // `written` starts at the base and dropping its old start loses nothing.
-        self.written = self.base..self.written.end.max(self.base + self.lists.len() as u32);
-        Some((u64::from(self.base) * LIST_BYTES, &self.lists))
     }
 }
 
-/// What the foliage field chooses its chunks' lists by on the per-object path (M6 G2d,
-/// [`Lights::field_lights`]): the frame's lights, whether they changed since the frame before, and
-/// where its lists go in the list buffer, the first of them at `base`, at most `room` of them.
+/// What a tenant of the list buffer's room chooses its lists by on the per-object path (M6 G2d, W13d,
+/// [`Lights::field_lights`]): the frame's lights, whether they changed since the frame
+/// before, and where its lists go in the list buffer, the first of them at `base`, at most `room` of them.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct FieldLights<'a> {
+pub(crate) struct RoomLights<'a> {
     pub lights: &'a [GpuLight],
     pub changed: bool,
     pub base: u32,
@@ -408,10 +475,9 @@ impl Lights {
             bin: false,
             uniforms: LightUniforms::default(),
             stats: LightStats::default(),
-            warned: false,
             capsule_bins: CapsuleBins::new(device, settings.capsule_bins),
             changed: false,
-            field: FieldListRoom::default(),
+            room: ListRoom::default(),
         }
     }
 
@@ -437,8 +503,9 @@ impl Lights {
     /// with its tile (`spot_tiles`: a light's index in the packet and its tile, M5 L16), and on the
     /// per-object path chooses the lists that need it (`slots` already has the packet's instance
     /// deltas applied), with the bounds of `meshes`, and makes room after them for `field_lists` of the
-    /// foliage field's (M6 G2d, [`Self::field_lights`]). Returns `true` when the list buffer was
-    /// replaced, so bind groups that use it must be rebuilt.
+    /// foliage field's (M6 G2d, [`Self::field_lights`]); terrain takes its room after the field's once its
+    /// quarters are chosen. Returns `true` when the list buffer was replaced, so bind
+    /// groups that use it must be rebuilt.
     pub(crate) fn prepare(
         &mut self,
         (device, queue): (&wgpu::Device, &wgpu::Queue),
@@ -450,7 +517,7 @@ impl Lights {
     ) -> bool {
         profiling::scope!("Lights::prepare");
         self.bin = false;
-        self.field.room = 0;
+        self.room.close();
         let Some(view) = packet.main_view() else {
             // Nothing draws, so nothing is listed; the next frame with a view lists everything.
             self.objects.invalidate();
@@ -486,25 +553,16 @@ impl Lights {
                 // Slots past the buffer's limit get no list (review RA-004).
                 let limit = u32::try_from(self.lists.max_items(LIST_BYTES)).unwrap_or(u32::MAX);
                 lists_over_limit = u32::try_from(slots.live_past(limit)).unwrap_or(u32::MAX);
-                if lists_over_limit > 0 && !std::mem::replace(&mut self.warned, true) {
-                    tracing::warn!(
-                        target: crate::LOG_TARGET,
-                        instances = lists_over_limit,
-                        limit,
-                        "the per-object light lists are full: instances past their limit get none"
-                    );
-                }
-                let listed = (slots.len() as u64).min(u64::from(limit));
-                // The foliage field's after them, as many as it may write, within the limit (M6 G2d).
-                let room = u64::from(FieldListRoom::room(field_lists, listed as u32, limit));
-                // The old buffer holds every list uploaded so far: a GPU copy keeps them.
-                let uploaded = self.lists.buffer().size();
-                replaced = self.lists.reserve(device, queue, (listed + room) * LIST_BYTES, uploaded);
+                let listed = (slots.len() as u64).min(u64::from(limit)) as u32;
+                // The room after them: the foliage field's first, as many as it may write, within the limit (M6
+                // G2d). Slots that grew over where its tenants' lists were are written again with their own.
+                let over = self.room.place(listed, limit);
+                self.room.give(Tenant::Field, field_lists);
+                self.warn_full(lists_over_limit);
+                replaced = self.reserve_room((device, queue));
                 let bounds = |mesh: MeshHandle| meshes.get(mesh.index()).map(|record| record.bounds);
                 let changed_instances = &packet.instances.changed;
                 self.objects.update(&self.packed, changed, slots, changed_instances, limit, bounds);
-                // Slots that grew over where the field's lists were are written again with their own.
-                let over = self.field.place(listed as u32, room as u32);
                 if !over.is_empty() {
                     self.objects.rewrite(over);
                 }
@@ -524,25 +582,54 @@ impl Lights {
             list_capacity: self.capacity,
             object_lists: if mode == ListMode::Objects { self.objects.chosen() } else { 0 },
             lists_over_limit,
+            room_over_limit: self.room.short,
         };
         replaced
     }
 
+    /// The list buffer grown to hold the room given so far, if it must: whether it was replaced. The old buffer
+    /// holds every list uploaded so far: a GPU copy keeps them.
+    fn reserve_room(&mut self, (device, queue): (&wgpu::Device, &wgpu::Queue)) -> bool {
+        let uploaded = self.lists.buffer().size();
+        self.lists.reserve(device, queue, u64::from(self.room.end()) * LIST_BYTES, uploaded)
+    }
+
+    /// Warns, once, that the per-object lists are full, with `instances` slots past the limit this frame or a
+    /// tenant short of the room it asked for.
+    fn warn_full(&mut self, instances: u32) {
+        if self.room.warns(instances) {
+            tracing::warn!(
+                target: crate::LOG_TARGET,
+                instances,
+                lists = self.room.short,
+                limit = self.room.limit,
+                "the per-object light lists are full: instances, field chunks and terrain quarters past their \
+                 limit get none"
+            );
+        }
+    }
+
+    /// Whether this frame lists its lights by object: on the per-object path, with lights to draw.
+    fn lists_objects(&self) -> bool {
+        self.uniforms.lights[1] == ListMode::Objects as u32
+    }
+
+    /// What `tenant` of the room chooses its lists by, if the frame lists by object.
+    fn room_lights(&self, tenant: Tenant) -> Option<RoomLights<'_>> {
+        let (base, room) = self.room.of(tenant);
+        self.lists_objects().then_some(RoomLights { lights: &self.packed, changed: self.changed, base, room })
+    }
+
     /// On the per-object path, with lights to draw, what the foliage field chooses its chunks' lists by
     /// (M6 G2d); `None` on the clustered path, whose pixels find their lights by cluster.
-    pub(crate) fn field_lights(&self) -> Option<FieldLights<'_>> {
-        (self.uniforms.lights[1] == ListMode::Objects as u32).then_some(FieldLights {
-            lights: &self.packed,
-            changed: self.changed,
-            base: self.field.base,
-            room: self.field.room,
-        })
+    pub(crate) fn field_lights(&self) -> Option<RoomLights<'_>> {
+        self.room_lights(Tenant::Field)
     }
 
     /// The foliage field's lists this frame (M6 G2d), at most the room [`Self::field_lights`] gave: written
     /// at its base with the frame's uploads when they or the base changed.
     pub(crate) fn set_field_lists(&mut self, lists: &[ObjectLightList]) {
-        self.field.set(lists);
+        self.room.set(Tenant::Field, lists);
     }
 
     /// `frame.lights` and `frame.clusters` for the last prepared frame.
@@ -614,11 +701,11 @@ impl Lights {
             ref cluster_pass,
             bin,
             ref capsule_bins,
-            ref mut field,
+            ref mut room,
             ..
         } = *self;
         let upload =
-            LightUpload { packed, unsent, light_buffer, lists: lists.buffer(), objects, capsule_bins, field };
+            LightUpload { packed, unsent, light_buffer, lists: lists.buffer(), objects, capsule_bins, room };
         let drawn = packed.len() as u32;
         (upload, cluster_pass.as_ref().filter(|_| bin).map(|pass| (pass, drawn)))
     }
@@ -632,14 +719,14 @@ pub(crate) struct LightUpload<'a> {
     lists: &'a wgpu::Buffer,
     objects: &'a mut ObjectLists,
     capsule_bins: &'a CapsuleBins,
-    field: &'a mut FieldListRoom,
+    room: &'a mut ListRoom,
 }
 
 impl LightUpload<'_> {
     /// Writes the lights if they changed, the per-object lists that did, and the capsules' masks
     /// on a frame that reads them, through `belt`.
     pub(crate) fn write(self, belt: &mut wgpu::util::StagingBelt, encoder: &mut wgpu::CommandEncoder) {
-        let Self { packed, unsent, light_buffer, lists, objects, capsule_bins, field } = self;
+        let Self { packed, unsent, light_buffer, lists, objects, capsule_bins, room } = self;
         capsule_bins.upload(belt, encoder);
         if std::mem::take(unsent) {
             buffer::stage(belt, encoder, light_buffer, 0, bytemuck::cast_slice(packed));
@@ -647,10 +734,10 @@ impl LightUpload<'_> {
         objects.flush(|first, written| {
             buffer::stage(belt, encoder, lists, u64::from(first) * LIST_BYTES, bytemuck::cast_slice(written));
         });
-        // The foliage field's, after the instances' (M6 G2d).
-        if let Some((offset, field_lists)) = field.take_upload() {
-            buffer::stage(belt, encoder, lists, offset, bytemuck::cast_slice(field_lists));
-        }
+        // The foliage field's and terrain's, after the instances' (M6 G2d, W13d).
+        room.upload(|offset, written| {
+            buffer::stage(belt, encoder, lists, offset, bytemuck::cast_slice(written));
+        });
     }
 }
 
@@ -799,53 +886,70 @@ mod tests {
         }
     }
 
+    /// What `room` writes this frame: each tenant's byte offset and its lists.
+    fn sent(room: &mut ListRoom) -> Vec<(u64, Vec<ObjectLightList>)> {
+        let mut sent = Vec::new();
+        room.upload(|offset, lists| sent.push((offset, lists.to_vec())));
+        sent
+    }
+
+    /// `room` opened after `listed` slots with the field given `asked`, as `Lights::prepare` does, its limit far.
+    fn field_at(room: &mut ListRoom, listed: u32, asked: u32) -> std::ops::Range<u32> {
+        let over = room.place(listed, 1000);
+        room.give(Tenant::Field, asked);
+        over
+    }
+
     #[test]
     fn the_fields_lists_follow_the_instances_slots_and_give_back_what_they_grow_over() {
         // M6 G2d: the field's lists go right after the instances' slots, within the buffer's limit.
-        assert_eq!(FieldListRoom::room(8, 10, 100), 8);
-        assert_eq!(FieldListRoom::room(8, 95, 100), 5, "within the limit");
-        assert_eq!(FieldListRoom::room(8, 100, 100), 0);
+        let mut room = ListRoom::default();
+        room.place(10, 100);
+        assert_eq!(room.give(Tenant::Field, 8), 8);
+        room.place(95, 100);
+        assert_eq!(room.give(Tenant::Field, 8), 5, "within the limit");
+        room.place(100, 100);
+        assert_eq!(room.give(Tenant::Field, 8), 0);
         let lists = [ObjectLightList::default(), ObjectLightList::new(&[0]), ObjectLightList::new(&[0, 1])];
-        let mut field = FieldListRoom::default();
+        let mut room = ListRoom::default();
 
         // Ten slots: the three lists at 10, at list 10's bytes.
-        assert!(field.place(10, 8).is_empty());
-        field.set(&lists);
-        let (offset, sent) = field.take_upload().expect("sent");
-        assert_eq!((offset, sent), (10 * LIST_BYTES, &lists[..]));
+        assert!(field_at(&mut room, 10, 8).is_empty());
+        room.set(Tenant::Field, &lists);
+        assert_eq!(sent(&mut room), [(10 * LIST_BYTES, lists.to_vec())]);
         // The same lists at the same base aren't sent again.
-        assert!(field.place(10, 8).is_empty());
-        field.set(&lists);
-        assert!(field.take_upload().is_none());
+        assert!(field_at(&mut room, 10, 8).is_empty());
+        room.set(Tenant::Field, &lists);
+        assert!(sent(&mut room).is_empty());
 
         // The slots grow to 12, over the field's first two: those two slots are written again with the
         // instances' own lists, once, and the field's go again, at the new base.
-        assert_eq!(field.place(12, 8), 10..12);
-        field.set(&lists);
-        assert_eq!(field.take_upload().map(|(offset, _)| offset), Some(12 * LIST_BYTES));
-        assert!(field.place(12, 8).is_empty());
+        assert_eq!(field_at(&mut room, 12, 8), 10..12);
+        room.set(Tenant::Field, &lists);
+        assert_eq!(sent(&mut room).first().map(|(offset, _)| *offset), Some(12 * LIST_BYTES));
+        assert!(field_at(&mut room, 12, 8).is_empty());
 
         // The slots grow over all of them while the field writes nothing (no chunk drawn): given back once.
-        assert_eq!(field.place(16, 8), 12..15);
-        field.set(&[]);
-        assert!(field.take_upload().is_none());
-        assert!(field.place(16, 8).is_empty(), "never asked for again");
-        assert!(field.place(20, 8).is_empty());
+        assert_eq!(field_at(&mut room, 16, 8), 12..15);
+        room.set(Tenant::Field, &[]);
+        assert!(sent(&mut room).is_empty());
+        assert!(field_at(&mut room, 16, 8).is_empty(), "never asked for again");
+        assert!(field_at(&mut room, 20, 8).is_empty());
 
         // Past its room, a frame's lists are cut to it.
-        field.place(20, 2);
-        field.set(&lists);
-        assert_eq!(field.take_upload().map(|(_, sent)| sent.len()), Some(2));
+        field_at(&mut room, 20, 2);
+        room.set(Tenant::Field, &lists);
+        assert_eq!(sent(&mut room).first().map(|(_, sent)| sent.len()), Some(2));
 
         // Three lists at 20, then one: the two left behind are still the field's, and slots growing over them
         // write their own there again.
-        field.place(20, 8);
-        field.set(&lists);
-        assert_eq!(field.take_upload().map(|(_, sent)| sent.len()), Some(3));
-        field.place(20, 8);
-        field.set(&lists[..1]);
-        assert_eq!(field.take_upload().map(|(_, sent)| sent.len()), Some(1));
-        assert_eq!(field.place(23, 8), 20..23);
+        field_at(&mut room, 20, 8);
+        room.set(Tenant::Field, &lists);
+        assert_eq!(sent(&mut room).first().map(|(_, sent)| sent.len()), Some(3));
+        field_at(&mut room, 20, 8);
+        room.set(Tenant::Field, &lists[..1]);
+        assert_eq!(sent(&mut room).first().map(|(_, sent)| sent.len()), Some(1));
+        assert_eq!(field_at(&mut room, 23, 8), 20..23);
     }
 
     #[test]

@@ -37,13 +37,13 @@ FORMAT = 3
 BINARIES = ("target/debug/sapphire_sandbox", "target/debug/sapphire_livelink")
 CONTENT = "target/content/desktop"
 TESTS = "target/debug/deps"
-# The desktop cook with the `ci` benchmark's zones beside it (M5 B5, M6 W1), and the files of it that aren't
-# the cook's: each zone's pack (`xtask::bench::ZONE_PACKS`: the district and the nature zone) and the folder's
-# own release manifest, which names them all. The cook's own manifest isn't laid out in it.
+# The desktop cook with the `ci` benchmark's zones beside it (M5 B5, M6 W1, M6 W5), and the files of it that
+# aren't the cook's: each zone's pack (`xtask::bench::ZONE_PACKS`: the district, the nature zone and the traversal
+# course) and the folder's own release manifest, which names them all. The cook's own manifest isn't laid out in it.
 DISTRICT = "target/bench/ci/with-content/desktop"
-DISTRICT_OWN = ("release.smanifest", "zone_district.spack", "zone_nature.spack")
+DISTRICT_OWN = ("release.smanifest", "zone_district.spack", "zone_nature.spack", "zone_course.spack")
 # A zone over the packer's 128 MiB cap is in parts (M6 K2): its other parts beside the first, its own too.
-DISTRICT_PART = re.compile(r"zone_(district|nature)\.[1-9][0-9]*\.spack")
+DISTRICT_PART = re.compile(r"zone_(district|nature|course)\.[1-9][0-9]*\.spack")
 COOK_MANIFEST = "release.smanifest"
 # Written by `unpack` for `run`; `target/tmp` is `CARGO_TARGET_TMPDIR`, which Cargo makes as it builds.
 MANIFEST = "target/app-tests.json"

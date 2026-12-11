@@ -45,11 +45,12 @@ class AppTestsBundleTests(unittest.TestCase):
             "target/content/desktop/shared.spack": b"shared pack bytes",
             "target/content/desktop/zones/ward.spack": b"zone pack bytes",
             "target/content/desktop/release.smanifest": b"the cook's manifest",
-            # The district's folder: the cook's files but its manifest, the benchmark's zones' packs (the district's
-            # and the nature zone's, M6 W1) and a manifest of them all.
+            # The district's folder: the cook's files but its manifest, the benchmark's zones' packs (the district's,
+            # the nature zone's, M6 W1, and the traversal course's, M6 W5) and a manifest of them all.
             "target/bench/ci/with-content/desktop/release.smanifest": b"the cook and the district's manifest",
             "target/bench/ci/with-content/desktop/zone_district.spack": b"district pack bytes",
             "target/bench/ci/with-content/desktop/zone_nature.spack": b"nature pack bytes",
+            "target/bench/ci/with-content/desktop/zone_course.spack": b"course pack bytes",
             # Neither the loose cook nor another build's output goes along.
             "target/content/loose/desktop/mesh.smesh": b"loose bytes",
             "target/debug/deps/libsapphire_core-89ab.rlib": b"library bytes",
@@ -128,7 +129,7 @@ class AppTestsBundleTests(unittest.TestCase):
         )
         self.assertEqual(
             sorted(path.relative_to(district).as_posix() for path in district.rglob("*") if path.is_file()),
-            ["release.smanifest", "shared.spack", "zone_district.spack", "zone_nature.spack", "zones/ward.spack"],
+            ["release.smanifest", "shared.spack", "zone_course.spack", "zone_district.spack", "zone_nature.spack", "zones/ward.spack"],
         )
         self.assertEqual((district / "zones/ward.spack").read_bytes(), b"zone pack bytes")
         self.assertEqual((district / "release.smanifest").read_bytes(), b"the cook and the district's manifest")
@@ -258,11 +259,24 @@ class AppTestsBundleTests(unittest.TestCase):
         for other in ("zone_nature.0.spack", "zone_natures.spack", "zone_ward.spack"):
             self.assertFalse(app_tests_bundle.is_district_member(app_tests_bundle.DISTRICT + "/" + other), other)
 
+    def test_the_course_travels_beside_the_district(self):
+        """The traversal course's pack (M6 W5, whose pool draws its water) is the folder's own too: a bundle without
+        it fails `app-replays`' `course-swim`."""
+        pack = app_tests_bundle.DISTRICT + "/zone_course.spack"
+        self.fixture()
+        expected = app_tests_bundle.create(self.workspace, self.archive, self.commit, [self.messages])
+        actual = app_tests_bundle.unpack(self.consumer, self.archive, self.commit)
+        self.assertEqual(actual, expected)
+        self.assertIn(pack, app_tests_bundle.district_members())
+        self.assertIn(pack, actual["files"])
+        self.assertEqual((self.consumer / pack).read_bytes(), b"course pack bytes")
+
     def test_a_district_folder_that_isnt_the_cook_with_the_district_beside_it_cannot_be_packaged(self):
         district = self.workspace / app_tests_bundle.DISTRICT
         cases = (
             ("no district pack", lambda: (district / "zone_district.spack").unlink(), "must hold zone_district.spack"),
             ("no nature pack", lambda: (district / "zone_nature.spack").unlink(), "must hold zone_nature.spack"),
+            ("no course pack", lambda: (district / "zone_course.spack").unlink(), "must hold zone_course.spack"),
             ("a cook file changed", lambda: self.replace(district / "shared.spack", b"other bytes"), "isn't the desktop cook's"),
             ("a file the cook lacks", lambda: (district / "extra.spack").write_bytes(b"extra"), "isn't the desktop cook's"),
             ("a cook file missing", lambda: (district / "zones/ward.spack").unlink(), "lacks the desktop cook's"),

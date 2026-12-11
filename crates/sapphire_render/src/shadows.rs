@@ -286,9 +286,10 @@
 //! takes the one value they would all have read (1 or 0), and the weights are summed as the tent sums
 //! them, so the pixels are the tent's to the bit on Metal, where it was proved (exactness is the compiled
 //! code's): a hard 1 wasn't, since a tent of agreeing taps can land an ulp off 1 under Metal's fast math.
-//! Lavapipe's compiled sum lands an ulp off too, so there the pixels are the tent's within a code (line
-//! 44's CI moved 167 of a desktop frame's); the bounds hold every texel the taps read with one to spare at
-//! any conforming subtexel precision, so no tap the tent reads is skipped on any device.
+//! Exactness is proven on Metal only: on lavapipe the classified path drew 167 pixels of a desktop frame
+//! apart from the tent's, by up to 45 codes (line 44's CI), for a cause not yet found (lavapipe's filtered
+//! compare, or a footprint or precision gap real GPUs could share). No tier may turn it on until it is
+//! shown to match the tent on lavapipe and WARP, or the gap is found.
 //!
 //! - **The bounds** are a further layer of the cascades' array (the bounds layer, after the spot layer),
 //!   so receivers read them through the binding they already have, by `textureLoad`, and no binding is

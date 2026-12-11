@@ -1499,7 +1499,7 @@
             // opening behind her in a V of rings (about 19° each side), on Desktop-High and on Mobile-Low, whose eight
             // rings that show most draw. Marks and follows are made on presented frames (each mark as old as its
             // step), so each plays its last 66 ticks a frame each, one in four drawn (the last before the capture among
-            // them, for temporal AA's history). With `--wakes off` none is drawn. Metal only.
+            // them, for temporal AA's history). With `--wakes off` none is drawn.
             (
                 name: "swim-pool-surface",
                 ticks: 1420,
@@ -4920,7 +4920,7 @@
             // A hole in terrain (M6 W13c): north along the cave mound's west foot to the cut there, looking over it
             // into the rock-lined pit under it, so the cut's edge shows against the lining on every path that
             // draws terrain (the alpha-tested quarters, the prepass and the shadows). Desktop-High and Mobile-Low
-            // (its 2 m cook, whose squares the cut keeps whole). Metal only.
+            // (its 2 m cook, whose squares the cut keeps whole).
             (
                 name: "terrain-hole-desktop-high",
                 ticks: 90,
@@ -4973,7 +4973,7 @@
             // nor whitecaps and greys alone. The storm's fog would hide the sea from the beach, so it is pinned off.
             // Mobile-Low's far sea speckles: that is the ripples' generated noise, which no pixel's footprint fades
             // (`water_ripple`, older than H6, on every body and tier), made plainer by the storm's darker bands and
-            // the fog pinned off; it is the water look row's (H8a). Metal only.
+            // the fog pinned off; it is the water look row's (H8a).
             (
                 name: "ocean-storm-rain",
                 ticks: 600,
@@ -5424,7 +5424,7 @@
             // state, looking up toward +Z, where the curtains hang and the moon stands, a waxing crescent
             // (`--moon-phase 0.62`): green feet rising into violet rays over the stars, the moon's dark side
             // keeping a faint earthshine. Three bands of curtains on the desktops, two on Mobile-High, one on
-            // Mobile-Low. Metal only.
+            // Mobile-Low.
             (
                 name: "sky-aurora-night",
                 ticks: 90,
@@ -5456,7 +5456,7 @@
             // A rainbow after rain: the default scene at golden hour with its streets wet (`--weather 0.8,0.3`) and
             // the clouds thinned (`--cloud-cover 0.3`), looking toward the antisolar point: the primary bow's
             // painted hues, red outermost, the fainter secondary reversed outside it and the darker sky between
-            // them. The same on every tier. Metal only.
+            // them. The same on every tier.
             (
                 name: "sky-rainbow",
                 ticks: 90,
@@ -5486,7 +5486,7 @@
                 ci_seconds: (lavapipe: 3.5, warp: 10.9),
             ),
             // A halo: the default scene's morning sun under the shipped `veil` state's high thin cloud, a ring
-            // 22° about it, its inner edge sharp and warm. Metal only.
+            // 22° about it, its inner edge sharp and warm.
             (
                 name: "sky-halo",
                 ticks: 90,
@@ -5496,7 +5496,7 @@
             ),
             // Y4's storm cells (M6 V11, at the orchestrator's ask): the nature zone's open terrain under a settled
             // storm, its rain, fog and fog volumes pinned off, looking along the horizon toward a cell the zone's seed
-            // stands at that hour: anvilled towers below the deck. Metal only.
+            // stands at that hour: anvilled towers below the deck.
             (
                 name: "weather-storm-cells-desktop-high",
                 ticks: 90,
@@ -5582,7 +5582,7 @@
             // The characters' planar reflection (M6 W11): the pond at noon on Mobile-High, the character at its north
             // rim facing it and the camera over the water looking back at her, her mirror image in the pond between
             // them: the characters drawn again through the pond's plane at half the scene's size each way, read over
-            // the probe by the water's pixels. Her own lines are the line pass's; her reflection has none. Metal only.
+            // the probe by the water's pixels. Her own lines are the line pass's; her reflection has none.
             (
                 name: "water-lake-character-mobile-high",
                 ticks: 90,
@@ -5593,7 +5593,7 @@
             // Under water (M6 W4): the camera 0.8 m under the pond at noon on Desktop-High, a wide lens looking up
             // 13° toward the south shore: the water's own fog thickening toward the pond's deep colour over
             // its walls and bed, the surface from below reflecting the deep past Snell's window and the sky bent
-            // through it toward the top of the frame. Metal only.
+            // through it toward the top of the frame.
             (
                 name: "water-underwater",
                 ticks: 90,
@@ -5601,7 +5601,7 @@
                        "--ao", "off", "--view", "180,-13", "--fov", "90", "--zoom", "3.58", "--capture-frames", "32"],
                 ci_seconds: (lavapipe: 6.0, warp: 48.4),
             ),
-            // The same on Mobile-Low: the same fog by the frame's uniforms, its one ripple layer. Metal only.
+            // The same on Mobile-Low: the same fog by the frame's uniforms, its one ripple layer.
             (
                 name: "water-underwater-mobile-low",
                 ticks: 90,
@@ -5612,7 +5612,7 @@
             // The desktops' refraction (M6 W4): the pond at noon on Desktop-High from 4 m over its middle, looking
             // back down across the middle band and the shelf to the character on the south shore, a light sea's waves
             // leaning the surface, so the basin's steps read bent through it from the half-sized copy, fading to the
-            // unbent bank at the waterline. Metal only.
+            // unbent bank at the waterline.
             (
                 name: "water-refraction",
                 ticks: 90,
@@ -5681,7 +5681,7 @@
             // footprint fade), and the zone walk's camera is its own (behind, at 10°; `--view` doesn't move it), so a
             // closer `--zoom` only crops the legs (at 0.5 the feet sit on the frame's bottom edge, one curl at an ankle
             // and the wake out of frame). Marks and follows are made on presented frames, so each presents its last 150
-            // ticks, a frame each, one in four drawn. With `--wading off` none is drawn. Metal only.
+            // ticks, a frame each, one in four drawn. With `--wading off` none is drawn.
             (
                 name: "water-wading",
                 size: "1280x720",
@@ -5705,7 +5705,7 @@
             // water in front of them (`--view 180,70`) at 1920x1080, so the water's pixels near the player are a
             // few millimetres across and the rings draw unfaded: their concentric waves and pale lips over the teal
             // past the shelf's edge, and the drops' splashes along it. Past their reach the rain roughens the
-            // ripples instead; drawing rings farther out is the look rows' (W19, H8a). Metal only.
+            // ripples instead; drawing rings farther out is the look rows' (W19, H8a).
             (
                 name: "water-rain-rings",
                 size: "1920x1080",
@@ -5793,7 +5793,7 @@
             // face turned up to the sky, softened by the normal maps, the state's frost over the rest; none under
             // the shelter's roof, whose edge is a soft line; the snow's cool shade in shadow and its glints in the
             // sun: Desktop-High's and Desktop-Low's in full, Mobile-High's at half strength, Mobile-Low's none.
-            // The character stays dry (`--wet-characters off`). Metal only.
+            // The character stays dry (`--wet-characters off`).
             (
                 name: "cover-snow-shelter",
                 ticks: 90,
@@ -5846,7 +5846,6 @@
             // The field's plants by a lamp at night (M6 G2d): the field's stand at 22:00 under the sandbox's street
             // lamp, a warm spot that casts a shadow, on Desktop-High. The plants in its cone cast into its tile, so
             // their shadows fall on the courtyard in its light, and the lamp lights them as it lights entities.
-            // Metal only.
             (
                 name: "forest-spot-night",
                 ticks: 90,
@@ -5857,7 +5856,7 @@
             ),
             // The same on Mobile-High (M6 G2d): no spot shadows on the phones, but each of the field's chunks takes
             // the per-object path's list of the four lights most influential on it, so the lamp lights the plants
-            // in its reach, which took no local light before. Metal only.
+            // in its reach, which took no local light before.
             (
                 name: "forest-lamp-mobile-high",
                 ticks: 90,
@@ -5908,7 +5907,7 @@
             // (`--capture-step 4`). Desktop-High walks at a stroll (`forest:2`), eight metres in, its 90 frames six
             // seconds of falling. Mobile-Low walks at half that (`forest:1`) for 150 frames (ten seconds) to tick
             // 1,120, the broadleaf still ahead of the eye, where its log reads 6 leaves falling and the picture differs
-            // from `--shedding off`'s (at the stroll's tick 480 it held one leaf, landed by the last frame). Metal only.
+            // from `--shedding off`'s (at the stroll's tick 480 it held one leaf, landed by the last frame).
             (
                 name: "forest-leaves-wind-desktop-high",
                 ticks: 480,
@@ -6017,7 +6016,7 @@
             // Darkness and carried light (M6 V3): the benchmark's nature zone (its `ci` preset) walked at 8 m/s up the
             // cave's mound at midday and 48 m through the tunnel into the chamber, its dark fog volume taking the light out of
             // the air but where the two flickering torches and the lead's carried light, on since the mouth, lift it. The
-            // presentation clock is the ticks', so the torches' flicker is the same each run. Metal only.
+            // presentation clock is the ticks', so the torches' flicker is the same each run.
             (
                 name: "darkness-lantern",
                 ticks: 360,
@@ -6052,7 +6051,7 @@
             // Light beams (M6 V10): the nature zone's walk at 22:00 in its plan's rain, its lamps lit: each a light
             // hung where a lamp would stand, with no post (the bench has no lamp mesh), and a soft cone of warm light
             // under it, thickened by the fog. One beam is in view; the tiers' caps are the GPU tests'. The probe grid,
-            // reflection probes and fog volumes are pinned off, as the zone's other scenes' are. Metal only. The
+            // reflection probes and fog volumes are pinned off, as the zone's other scenes' are. The
             // plan's rain pins W6's draw (`--precipitation-kinds rain-snow`, M6 Y5): no far sheet or curl.
             (
                 name: "night-lamps-desktop-high",
@@ -6091,7 +6090,7 @@
             // stateless effect wrapping about the camera, drawn at one tick at 60 frames a second and at 30: the two
             // byte-identical, as the stateless pair are (held by the testkit's `the_ambient_pair_is_the_same_bytes`),
             // so MSAA, plain post and sky, and no shadows, fog or occlusion, which keep histories. Tick 420 (7 s) is
-            // past a firefly's slot period, so every slot has been born again. Metal only.
+            // past a firefly's slot period, so every slot has been born again.
             (
                 name: "ambient-fireflies-sixty",
                 ticks: 420,
@@ -6115,7 +6114,7 @@
             // sheet, no curl, no hops, in the main pass). Their far sheets don't read: each state's own fog takes
             // them to its colour, which M6 Y6 kept by decision (the white-out and the haze are the look). Since Y6
             // the hail has a full-lid storm deck of its own (`weather-hail` re-captured). The character stays dry, as
-            // the shelter scenes keep her. Metal only.
+            // the shelter scenes keep her.
             (
                 name: "weather-blizzard",
                 ticks: 90,
@@ -6200,7 +6199,7 @@
             // which the presented frames' clock (32 frames 3 ticks apart, from tick 57) holds at the same phase every
             // run. Her first breath falls in that window only because her entity's index staggers it there: a change
             // to the look-dev's spawn order moves both scenes. Frost by the cold alone isn't pictured (no shipped state
-            // is cold and dry); the crown's snow is W9's dusting. Metal only.
+            // is cold and dry); the crown's snow is W9's dusting.
             (
                 name: "weather-cold-breath",
                 ticks: 150,
@@ -6208,7 +6207,7 @@
                        "--ao", "off", "--capture-frames", "32", "--capture-step", "3", "--weather-state", "blizzard"],
                 ci_seconds: (lavapipe: 24.4, warp: 84.8),
             ),
-            // The same on Mobile-Low, whose two nearest characters breathe. Metal only.
+            // The same on Mobile-Low, whose two nearest characters breathe.
             (
                 name: "weather-cold-breath-mobile-low",
                 ticks: 150,
@@ -6219,7 +6218,7 @@
             // The grass ring (M6 W15a): north along the forest's east edge from the meadow, where `terrain-blend-*`
             // stand, in the afternoon's lower light, the forest block's grass placed about the camera on the jobs
             // pool out to the tier's ring (60, 45, 40 and 25 m), its blades shrinking into the ground over the
-            // ring's last 8 m ahead along the edge. Metal only.
+            // ring's last 8 m ahead along the edge.
             (
                 name: "grass-ring-desktop-high",
                 ticks: 90,
@@ -6256,7 +6255,7 @@
             // kinds the forest opts in past the tier's last level distance (160 m) drawn as its kind's baked impostor,
             // the other kinds' far trees and every nearer one at their levels. Its pair with
             // `--tree-impostors off` (`dev` builds), each far tree at its coarsest level, is where W16's FLIP
-            // bound is read. Metal only.
+            // bound is read.
             (
                 name: "forest-impostor-switch",
                 ticks: 300,
@@ -6267,7 +6266,7 @@
             ),
             // Mobile-Low from the meadow 110 to 120 m off the forest's east edge, looking in: every tree past
             // its last level distance (100 m), so its 40 draws a view reach the six opted-in kinds' impostors, which
-            // the overlook spends nearer. Metal only.
+            // the overlook spends nearer.
             (
                 name: "forest-impostor-switch-mobile-low",
                 ticks: 300,
@@ -6289,7 +6288,6 @@
             // and `cloud-shadows-storm` scenes, whose walks cross the beach's sand, and the `ice-sheet` scenes (M6
             // V6), whose `pond` walk crosses the shore's snow, pin the footprints off (`--footprints off`), and no
             // other scene's walk crosses snow or sand.
-            // Metal only.
             (
                 name: "footprints-snow",
                 ticks: 550,
@@ -6330,7 +6328,7 @@
             // Desktop-High: the sheet's pale top in cloudy and clear patches over three layers of cracks and
             // bubbles, the key's highlight held under its clamp, and glints. The probe grid, reflection probes and
             // fog volumes are pinned off, as the terrain's scenes have them, and the footprints too (M6 V7): the
-            // `pond` walk prints the shore's snow, and the ice takes no print. Metal only.
+            // `pond` walk prints the shore's snow, and the ice takes no print.
             (
                 name: "ice-sheet",
                 ticks: 480,
@@ -6371,7 +6369,7 @@
             // hour of it leaves them: its partial day, deck, fog and what falls, and the character's wetting (W9). The
             // view's terrain and grass show none of the ground's shares yet (terrain stays dry, and cover is V5's).
             // The probe grid, reflection probes and fog volumes pinned off, as `terrain-nature-*`'s, so the weather
-            // is what each shows. Metal only.
+            // is what each shows.
             (
                 name: "weather-preset-clear",
                 ticks: 90,

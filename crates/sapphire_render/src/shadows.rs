@@ -286,6 +286,9 @@
 //! takes the one value they would all have read (1 or 0), and the weights are summed as the tent sums
 //! them, so the pixels are the tent's to the bit on Metal, where it was proved (exactness is the compiled
 //! code's): a hard 1 wasn't, since a tent of agreeing taps can land an ulp off 1 under Metal's fast math.
+//! Lavapipe's compiled sum lands an ulp off too, so there the pixels are the tent's within a code (line
+//! 44's CI moved 167 of a desktop frame's); the bounds hold every texel the taps read with one to spare at
+//! any conforming subtexel precision, so no tap the tent reads is skipped on any device.
 //!
 //! - **The bounds** are a further layer of the cascades' array (the bounds layer, after the spot layer),
 //!   so receivers read them through the binding they already have, by `textureLoad`, and no binding is

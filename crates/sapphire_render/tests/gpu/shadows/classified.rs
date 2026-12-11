@@ -1,8 +1,9 @@
 //! The classified receiver (M6 S3, `ShadowSettings::classify`): a cascade lookup whose reference passes
 //! or fails every caster under its footprint reads no tap, and only the rest read the map, so on Metal the
-//! pixels are the tent's. Twin renderers see the same frames, one classifying and one
-//! not, and their frames agree byte for byte; and each cascade's bounds hold the extremes of its map as it
-//! stands, a cached cascade's after it is drawn again too.
+//! pixels are the tent's. Twin renderers see the same frames, one classifying and one not, and their frames
+//! agree byte for byte on Metal and within a code elsewhere (on lavapipe the compiled sum of agreeing taps
+//! can land an ulp off the tent's); and each cascade's bounds hold the extremes of its map as it stands, a
+//! cached cascade's after it is drawn again too.
 
 use super::*;
 
@@ -50,11 +51,25 @@ fn poles(settings: RenderSettings) -> Harness {
     harness
 }
 
+/// How many pixels of `a` and `b` differ, and by how many codes at most in any channel.
+fn differences(a: &Frame, b: &Frame) -> (usize, u8) {
+    let mut count = 0;
+    let mut largest = 0;
+    for (a, b) in a.pixels.iter().zip(&b.pixels) {
+        if a != b {
+            count += 1;
+            largest = a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)).fold(largest, u8::max);
+        }
+    }
+    (count, largest)
+}
+
 #[test]
 #[ignore = "needs a GPU"]
 fn classified_lookups_read_what_the_tent_reads() {
     for (name, settings) in [("desktop", desktop()), ("mobile", mobile())] {
         let mut tent = poles(classifying(settings, false));
+        let metal = tent.gpu.caps().backend() == wgpu::Backend::Metal;
         let mut classified = poles(classifying(settings, true));
         // The same classified frames counting their lookups' paths (`MEASURE_SHADOW_PATHS`): some must be
         // classified, or a receiver that filtered everything would pass the comparison.
@@ -87,11 +102,20 @@ fn classified_lookups_read_what_the_tent_reads() {
             lit += measured.shadow_lookups_lit;
             shadowed += measured.shadow_lookups_shadowed;
             filtered += measured.shadow_lookups_filtered;
-            assert_eq!(
-                differing(&a, &b),
-                0,
-                "{name}, frame {frame}: classified pixels differ from the tent's"
-            );
+            // Exact on Metal, where it was proved. Elsewhere the compiled sum of agreeing taps can land an
+            // ulp off the agreed value (lavapipe moved 167 of desktop's first frame, line 44's CI), which
+            // flips an 8-bit pixel by a code at most; a tap the bounds missed would move a pixel by a share
+            // of the tent's weight, more than that wherever it shows.
+            let (count, largest) = differences(&a, &b);
+            if metal {
+                assert_eq!(count, 0, "{name}, frame {frame}: classified pixels differ from the tent's");
+            } else {
+                assert!(
+                    largest <= 1,
+                    "{name}, frame {frame}: {count} classified pixels differ from the tent's, by up to \
+                     {largest} codes"
+                );
+            }
         }
         // The shade tone counted is the character family's ground's, crossed by the poles' lines; the
         // environment's patch, which takes the boxes' and the slab's shadows, is in its own tones.

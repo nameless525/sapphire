@@ -1202,7 +1202,8 @@ override SPOT_SHADOWS: bool = false;
 // the nearest and the farthest caster under its whole footprint (`cascade_bounds`), before any tap,
 // and its taps read the map only where its reference passes some and fails others; elsewhere each
 // tap takes the value they would all have read, summed with the tent's weights as the tent sums
-// them, so it reads what the tent reads. Off, the lookup compiles as it was before.
+// them, so it reads what the tent reads: to the bit on Metal, within an ulp where a compiler builds
+// the sums apart (lavapipe). Off, the lookup compiles as it was before.
 override SHADOW_CLASSIFY: bool = false;
 // The sun's shadow receiving, measured (M6 S3, `measure::ShadowSwitches`, a dev sandbox's alone):
 // receivers read 1 while every map still draws and binds (the cascades', the characters' maps and
@@ -1318,8 +1319,9 @@ fn cascade_lookup(index: u32, p: vec3<f32>, n: vec3<f32>, slope: f32) -> vec2<f3
     // reference; elsewhere every tap takes the one value they would all have read. The weights are
     // summed as the tent sums them either way, so a lookup whose taps all pass reads what the tent
     // reads, to the bit on Metal where it was proved (a tent of agreeing taps can land an ulp off 1
-    // under fast math, which a hard 1 would move). One exit, no read behind an early return (WARP's
-    // compiler, render notes).
+    // under fast math, which a hard 1 would move); lavapipe's compiled sums land an ulp apart, a code
+    // at most in a pixel (M6 S3 fix). One exit, no read behind an early return (WARP's compiler,
+    // render notes).
     let bounds = cascade_bounds(index, uv * size, size);
     let filtered = depth < bounds.x && depth >= bounds.y;
     let agreed = select(0.0, 1.0, depth >= bounds.x);

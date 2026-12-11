@@ -13,7 +13,7 @@
 # Desktop-High, put down to the last bits of x86-64's arithmetic; it was the streamer's clock, which on CI's runners
 # ran out on a frame and spawned a world effect a frame late. Since a counting walk streams by steps (the
 # counting-stream fix, M6), lavapipe counts the table on every row of all six walks (CI run 48601191295), and no
-# difference is left.
+# difference is left but the foliage field's buffer below, which differs by design.
 #
 # A change that moves a row the same on both machines is written in the table alone. Refresh this file from CI's
 # artifacts (each `scale-lane-<walk>` folder holds the run's counts.txt), walking nothing, with one
@@ -24,3 +24,13 @@
 #     --refresh scale-lane-desktop-low-dusk --refresh scale-lane-desktop-low-night \
 #     --refresh scale-lane-nature-desktop-high-dusk --refresh scale-lane-nature-desktop-low-dusk
 # It keeps each line's reason, and writes a new difference under a placeholder that fails until it has one.
+
+# The foliage field's resident bytes (M6 G2e) count its plant, run and draw-block buffers, each sized to a power of
+# two of at least 256 bytes. A 64-byte draw block (`FieldDrawBlock`) is bound by a dynamic offset, so its slots are
+# strided to the device's `min_uniform_buffer_offset_alignment` (sapphire_render/src/foliage_field.rs, `block_stride`;
+# the alignment is the adapter's, sapphire_rhi's `required_limits`): 256 bytes on Metal on macOS, 64 on lavapipe, so
+# a block takes no padding there. The plants' 16 KiB is the same on both. At Desktop-High the walk's few draw blocks
+# take 2 KiB on Metal and 512 bytes on lavapipe (1,536 fewer); at Desktop-Low its two take 512 and 256 (256 fewer).
+# Only a 64-byte stride fits both figures. CI run 48755016932.
+nature-desktop-high-dusk | field resident bytes | total -1751040 worst -1536 p95 -1536 p50 -1536
+nature-desktop-low-dusk | field resident bytes | total -291840 worst -256 p95 -256 p50 -256

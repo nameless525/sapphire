@@ -76,8 +76,10 @@
 //!   over it, `edge` along its east edge where the meadow meets its floor (W13b), `coast` along the shore,
 //!   `coast_dive` down the beach, `lake_shore` on the lake's west shore facing its floaters (M6 H5), `valley` down into
 //!   the valley's mist and out across its floor (M6 V2), `cave` up the mound and through the tunnel into the cave's
-//!   chamber (M6 V3), `pit` along the cave mound's foot to the cut (W13c) and `trail` out across the frozen pond's snow
-//!   and back beside its way out, then on round the pond (V7's footprints).
+//!   chamber (M6 V3), `pit` along the cave mound's foot to the cut (W13c), `trail` out across the frozen pond's snow
+//!   and back beside its way out, then on round the pond (V7's footprints), `day` (exit test 15's, M6 Y9) and `all`,
+//!   the every-feature walk through the forest, the pond, the cave, the valley and the coast to under the sea (M6
+//!   W1b).
 //!
 //! # Presets
 //!

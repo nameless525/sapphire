@@ -67,8 +67,9 @@ The nature zone (M6 W1) cooks beside the district, as `zone_nature.spack`, and o
 --zone-walk walk --time-of-day 19.75` walks its 790 m from the north meadow down the river's west bank, past the lake's
 west shore into the clearing, in the rain its weather plan has from 19:00 (`--weather-state <state>` holds another of
 its states); `forest`, `overlook`, `afar` (the forest from the meadow 120 m off its edge, M6 W16), `edge`, `coast`,
-`coast_dive`, `valley` (down into the valley's mist, M6 V2) and `pit` (along the cave mound's foot to its cut, M6
-W13c) are its other walks. Its fight is
+`coast_dive`, `valley` (down into the valley's mist, M6 V2), `pit` (along the cave mound's foot to its cut, M6
+W13c) and `all` (the every-feature walk, M6 W1b: forest, pond, cave, valley, coast and under the sea, `nature-all`)
+are its other walks. Its fight is
 `content/scenarios/nature-encounter.scenario.ron` and `tests/replays/nature-encounter.sreplay`, the party of three
 against the clearing's six Ember Lancers, which only a `dev` build or the replay runner plays, as the district's. Its
 units in `bench/scale.ron` are the `nature-` ones, and its walks join the scale lane's (`cargo xtask counts`). A package

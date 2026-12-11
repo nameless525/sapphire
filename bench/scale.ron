@@ -783,6 +783,26 @@
                 frames: Lap,
                 read: [Cpu, Gpu, Counts],
             ),
+            // M6 W1b: W1's arm with every feature on, the walk Z1's cold boots on the iOS Simulator and the
+            // Android emulator take (exit test 7): the zone's `all` rail, 4.4 km at 32 m/s, from the clearing
+            // through the forest block to the frozen pond's ice, the cave's dark chamber, the valley's mist,
+            // the coast and down the beach under the sea, every W, G, H, Y, V and N feature as the tier draws
+            // it and nothing pinned off. From 18:45 at 60x (`--day-length 1440`), so the weather plan's rain
+            // starts at 19:00, fifteen seconds (900 frames) in, in the forest, and the walk ends after 21:00
+            // under it. A cold boot into it is the sandbox with these arguments and `--bench 8400 --tier
+            // <tier>` on the tier's cook, from a fresh install's empty pipeline cache. `cargo xtask counts`
+            // holds its counts on four tiers (`nature-all-<tier>-dusk`), and the sandbox's
+            // `the_every_feature_walk_plays_with_no_hitch_cold_and_warm` walks it with a trip into the zone.
+            (
+                name: "nature-all",
+                about: "the every-feature walk: the forest, the pond's ice, the cave, the valley's mist, the coast and under the sea, from 18:45 at 60x as the plan's rain starts, every feature as the tier draws it",
+                args: [
+                    "--zone", "nature", "--zone-walk", "all:32", "--time-of-day", "18.75", "--day-length", "1440",
+                    "--no-hot-reload", "--live-link", "off",
+                ],
+                frames: Count(8400),
+                read: [Cpu, Gpu, Counts, Pipelines],
+            ),
         ],
         // Where a run with `devices` walks (M5 Z2). Each device's bundle is the release `dev` sandbox with the
         // mobile cook and its preset's district beside it; its walks read counts only, never a time.

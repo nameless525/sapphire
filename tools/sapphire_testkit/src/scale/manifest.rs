@@ -1454,10 +1454,10 @@ mod tests {
     /// M6 W1's nature units are named from the start, every one in the nature zone, all after every earlier
     /// unit: each earlier sitting holds the units it held without them, in their order, at its head, so no M5,
     /// B4 or B5 unit moves among its own; and the storm, blizzard and sandstorm arms name their states. V4's cave
-    /// mouth comes last, after W1's.
+    /// mouth comes after W1's, and W1b's every-feature walk last.
     #[test]
     fn the_nature_units_come_after_every_earlier_unit() {
-        const NATURE: [&str; 10] = [
+        const NATURE: [&str; 11] = [
             "nature-walk",
             "nature-rain",
             "nature-fight",
@@ -1468,6 +1468,7 @@ mod tests {
             "nature-valley",
             "nature-cave",
             "nature-cave-mouth",
+            "nature-all",
         ];
         let manifest = ScaleBench::parse(include_str!("../../../../bench/scale.ron")).unwrap();
         let first = manifest.runs.iter().position(|run| NATURE.contains(&run.name.as_str())).unwrap();

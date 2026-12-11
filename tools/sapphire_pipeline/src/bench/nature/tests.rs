@@ -701,6 +701,41 @@ fn the_day_walks_the_exit_runs_places_at_their_hours() {
     assert!(ended > lamped && ended < 7.0 + 24.0, "the walk ends at {ended}, before the next morning");
 }
 
+/// The every-feature walk (M6 W1b), the `all` rail: through the forest block, beside the frozen pond's ice, into the
+/// cave's dark and the valley's mist, along the coast, and down the beach until the walker is 8 m under the sea, so
+/// the camera behind it and over it (about 3 m, on the slope) goes 5 m under; laid at the terrain's height and
+/// clearing nothing (`corridor: false`), so no tree or tuft moves.
+#[test]
+fn the_every_feature_walk_crosses_every_area_and_ends_under_the_sea() {
+    let nature = document();
+    let (_, zone) = generated(Preset::Ci);
+    let walk = nature.walks.iter().find(|walk| walk.name == "all").unwrap();
+    assert!(!walk.corridor);
+    let rail = &zone.splines.iter().find(|spline| spline.name == "all").unwrap().points;
+    let on_rail = || rail.iter().map(|point| [point[0], point[2]]);
+    for area in &nature.areas {
+        assert!(on_rail().any(|at| area.contains(at)), "the walk misses the {}", area.name);
+    }
+    let in_box = |middle: [f32; 3], half: [f32; 3]| {
+        move |at: [f32; 2]| (at[0] - middle[0]).abs() < half[0] && (at[1] - middle[2]).abs() < half[2]
+    };
+    let dark = zone.fog_volumes.iter().find(|volume| volume.darkness > 0.0).unwrap();
+    assert!(on_rail().any(in_box(dark.position, [14.0, 0.0, 8.0])), "into the cave's dark");
+    let mist = nature.fog_volumes.iter().find(|volume| volume.name == "valley_mist").unwrap();
+    let ZoneShape::Ellipsoid { radii, .. } = mist.shape else { panic!("the mist is an ellipsoid") };
+    assert!(on_rail().any(in_box(mist.position, radii.map(|radius| radius / 3.0))), "into the valley's mist");
+    let pond = simulation::water().into_iter().find(|body| body.surface == WaterSurface::Frozen).unwrap();
+    assert!(on_rail().any(|at| land::body_reach(at, &pond) < 1.5), "beside the ice");
+    let end = rail.last().unwrap();
+    assert!(
+        end[1] < simulation::SEA_HEIGHT - 8.0,
+        "the walk ends {} m under the sea",
+        simulation::SEA_HEIGHT - end[1]
+    );
+    let length: f32 = walk.points.windows(2).map(|leg| distance(leg[0], leg[1])).sum();
+    assert!((4_000.0..5_000.0).contains(&length), "the every-feature walk is {length} m");
+}
+
 /// The bench days' morning (M6 Y9, V10's known defect): a lamp lights by its zone's day's `day_night` (the stage's
 /// darkness, `Scene::light_the_dark`), which the morning key at 07:00 brings to 0, so every lamp along the walk is
 /// out from 07:00 to midday, 10:00 among them, where the night once blended into midday until 13:00 (they come on

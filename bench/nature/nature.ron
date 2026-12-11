@@ -150,6 +150,23 @@
                 ],
                 corridor: false,
             ),
+            // The every-feature walk (M6 W1b), about 4,430 m at 32 m/s (`--zone-walk all:32`): from the player's start
+            // in the clearing west into the forest block and through it to the frozen pond, standing beside the ice as
+            // `pond` does, then east along the pond's way past the clearing's south to the cave's mound and up `cave`'s
+            // way into the dark chamber, back out and north past the lake's east (53 m clear) into the valley's mist
+            // and down it, then east to the coast and north along it, and last down the beach and under the sea, where
+            // it ends with the camera under water. Clear of open water by `WATER_CLEAR` but beside the ice and in the
+            // sea; it clears nothing, so every tree and blade stands as it did.
+            (
+                name: "all",
+                points: [
+                    (320.0, 352.0), (0.0, 370.0), (-200.0, 150.0), (-400.0, 380.0), (-560.0, 470.0), (-560.0, 512.0),
+                    (-521.0, 512.0), (-525.0, 460.0), (560.0, 470.0), (600.0, 512.0), (632.0, 512.0), (660.0, 512.0),
+                    (684.0, 512.0), (632.0, 512.0), (610.0, 300.0), (600.0, -290.0), (560.0, -400.0), (608.0, -448.0),
+                    (680.0, -520.0), (740.0, -590.0), (880.0, -300.0), (900.0, 0.0), (1010.0, 0.0),
+                ],
+                corridor: false,
+            ),
         ],
         day: "nature_day.ron",
         // Clear by day and rain from 19:00, so the dusk key stands in rain: the shares wet as Y2 integrates them.

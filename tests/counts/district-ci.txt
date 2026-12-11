@@ -4,8 +4,8 @@
 # Rewrite it with `cargo xtask counts --update` when a count moves on purpose, and say why in the change.
 #
 # preset: ci
-# sources: ffc9faaa59fa1f28 (the generated benchmark, FNV-1a 64 over paths, lengths and bytes)
-# sources-mobile: 2c79856c4d621254 (the phones' benchmark, which the phone tiers' walks read, the same digest)
+# sources: 34f3dbbecffbb554 (the generated benchmark, FNV-1a 64 over paths, lengths and bytes)
+# sources-mobile: 2e1da93af6fd6978 (the phones' benchmark, which the phone tiers' walks read, the same digest)
 # walks: --bench 3720 --draw-every 7 --size 320x180 --zone district --zone-walk tour --compute-threads 3 --mount zone_proving_hub --ambient on --no-probe-grid --no-reflection-probes, at each tier's settings and cook
 # nature-walks: --bench 7980 --draw-every 7 --size 320x180 --zone nature --zone-walk walk --compute-threads 3, at each tier's settings and cook
 # reported in counts.txt, not held (each follows timing: the draws' order is the order cells arrive in, and a reading lands when its map does):
@@ -51,6 +51,7 @@ desktop-high-dusk | cascade 0 draws | p50 71 p95 97 worst 107 total 37907
 desktop-high-dusk | cascade 1 draws | p50 109 p95 154 worst 164 total 60280
 desktop-high-dusk | cascade 2 draws | p50 0 p95 231 worst 236 total 50062
 desktop-high-dusk | cascade 3 draws | p50 0 p95 264 worst 264 total 17838
+desktop-high-dusk | cascade bounds reduced | not exercised
 desktop-high-dusk | cascades drawn | p50 3 p95 3 worst 4 total 1399
 desktop-high-dusk | cells drawn as proxies | not exercised
 desktop-high-dusk | character map draws | p50 11 p95 11 worst 11 total 5852
@@ -64,6 +65,8 @@ desktop-high-dusk | clearance parts solved | not exercised
 desktop-high-dusk | clearance solves | not exercised
 desktop-high-dusk | clearance whole solves | not exercised
 desktop-high-dusk | cloud shadows | not exercised
+desktop-high-dusk | cloud shaft pipelines | p50 1 p95 1 worst 1 total 532
+desktop-high-dusk | cloud shafts | not exercised
 desktop-high-dusk | combat effect lights | not exercised
 desktop-high-dusk | combat effect pixels | not exercised
 desktop-high-dusk | combat effects | not exercised
@@ -143,11 +146,15 @@ desktop-high-dusk | floaters | not exercised
 desktop-high-dusk | floaters riding | not exercised
 desktop-high-dusk | fog volumes drawn | not exercised
 desktop-high-dusk | fog volumes in the zone | not exercised
+desktop-high-dusk | foliage weather frames | not exercised
+desktop-high-dusk | foliage weather pipelines | not exercised
 desktop-high-dusk | frame thread loads | not exercised
 desktop-high-dusk | frame uniform bytes | p50 992 p95 992 worst 992 total 527744
 desktop-high-dusk | frames waiting on a pipeline | not exercised
 desktop-high-dusk | frames with effects tested | not exercised
 desktop-high-dusk | frames with every effect culled | not exercised
+desktop-high-dusk | glare frames | p50 1 p95 1 worst 1 total 532
+desktop-high-dusk | glare reads | p50 259200 p95 259200 worst 259200 total 137894400
 desktop-high-dusk | grass trail blasts | not exercised
 desktop-high-dusk | grass trail refills | not exercised
 desktop-high-dusk | grass trail starts | not exercised
@@ -203,7 +210,7 @@ desktop-high-dusk | moving shadow casters | not exercised
 desktop-high-dusk | outline draws | p50 36 p95 78 worst 86 total 21428
 desktop-high-dusk | pipelines built on first use | not exercised
 desktop-high-dusk | pipelines built on the frame's thread | not exercised
-desktop-high-dusk | pipelines prewarmed | p50 84 p95 84 worst 84 total 84
+desktop-high-dusk | pipelines prewarmed | p50 86 p95 86 worst 86 total 86
 desktop-high-dusk | pipelines rebuilt | not exercised
 desktop-high-dusk | pipelines set | p50 34 p95 34 worst 36 total 17483
 desktop-high-dusk | planar characters | not exercised
@@ -261,6 +268,10 @@ desktop-high-dusk | shadow draws in cells past 64 m | p50 0 p95 169 worst 384 to
 desktop-high-dusk | shadow draws past 128 m | p50 0 p95 0 worst 30 total 60
 desktop-high-dusk | shadow draws past 32 m | p50 151 p95 489 worst 723 total 104990
 desktop-high-dusk | shadow draws past 64 m | p50 15 p95 259 worst 494 total 32100
+desktop-high-dusk | shadow lookups classified lit | not exercised
+desktop-high-dusk | shadow lookups classified shadowed | not exercised
+desktop-high-dusk | shadow lookups filtered | not exercised
+desktop-high-dusk | shadow lookups past the cascades | not exercised
 desktop-high-dusk | shadow mesh draws | p50 381 p95 748 worst 1053 total 208394
 desktop-high-dusk | shadow triangles | p50 903052 p95 1485477 worst 2225097 total 488925555
 desktop-high-dusk | shadow triangles in cells past 64 m | p50 0 p95 359325 worst 853294 total 42320173
@@ -315,6 +326,7 @@ desktop-high-dusk | streamed texture bytes | p50 49350570 p95 49350570 worst 493
 desktop-high-dusk | streamed texture pool | not exercised
 desktop-high-dusk | temporal draws | not exercised
 desktop-high-dusk | terrain cast patches | not exercised
+desktop-high-dusk | terrain light lists | not exercised
 desktop-high-dusk | terrain pages resident | not exercised
 desktop-high-dusk | terrain pages uploaded | not exercised
 desktop-high-dusk | terrain patches | not exercised
@@ -326,6 +338,7 @@ desktop-high-dusk | terrain patches at level 4 | not exercised
 desktop-high-dusk | terrain patches at level 5 | not exercised
 desktop-high-dusk | terrain patches at level 6 | not exercised
 desktop-high-dusk | terrain patches at level 7 | not exercised
+desktop-high-dusk | terrain patches lit | not exercised
 desktop-high-dusk | texture bytes raised | not exercised
 desktop-high-dusk | texture bytes wanted | not exercised
 desktop-high-dusk | texture levels lowered | not exercised
@@ -338,6 +351,7 @@ desktop-high-dusk | textures in debt | not exercised
 desktop-high-dusk | triangles | p50 1796940 p95 2514164 worst 3369681 total 959169003
 desktop-high-dusk | triangles past 64 m | p50 313652 p95 850232 worst 1496116 total 189977315
 desktop-high-dusk | ui draws | not exercised
+desktop-high-dusk | ui quads | not exercised
 desktop-high-dusk | uncovered draws | not exercised
 desktop-high-dusk | uncovered triangles | not exercised
 desktop-high-dusk | unseen draws | not exercised
@@ -445,6 +459,7 @@ desktop-high-night | cascade 0 draws | p50 50 p95 71 worst 80 total 26695
 desktop-high-night | cascade 1 draws | p50 100 p95 118 worst 123 total 51671
 desktop-high-night | cascade 2 draws | p50 0 p95 231 worst 246 total 44753
 desktop-high-night | cascade 3 draws | p50 0 p95 264 worst 264 total 15993
+desktop-high-night | cascade bounds reduced | not exercised
 desktop-high-night | cascades drawn | p50 2 p95 4 worst 4 total 1346
 desktop-high-night | cells drawn as proxies | not exercised
 desktop-high-night | character map draws | p50 11 p95 11 worst 11 total 5852
@@ -458,6 +473,8 @@ desktop-high-night | clearance parts solved | not exercised
 desktop-high-night | clearance solves | not exercised
 desktop-high-night | clearance whole solves | not exercised
 desktop-high-night | cloud shadows | not exercised
+desktop-high-night | cloud shaft pipelines | p50 1 p95 1 worst 1 total 532
+desktop-high-night | cloud shafts | not exercised
 desktop-high-night | combat effect lights | not exercised
 desktop-high-night | combat effect pixels | not exercised
 desktop-high-night | combat effects | not exercised
@@ -537,11 +554,15 @@ desktop-high-night | floaters | not exercised
 desktop-high-night | floaters riding | not exercised
 desktop-high-night | fog volumes drawn | not exercised
 desktop-high-night | fog volumes in the zone | not exercised
+desktop-high-night | foliage weather frames | not exercised
+desktop-high-night | foliage weather pipelines | not exercised
 desktop-high-night | frame thread loads | not exercised
 desktop-high-night | frame uniform bytes | p50 992 p95 992 worst 992 total 527744
 desktop-high-night | frames waiting on a pipeline | not exercised
 desktop-high-night | frames with effects tested | not exercised
 desktop-high-night | frames with every effect culled | not exercised
+desktop-high-night | glare frames | p50 1 p95 1 worst 1 total 532
+desktop-high-night | glare reads | p50 259200 p95 259200 worst 259200 total 137894400
 desktop-high-night | grass trail blasts | not exercised
 desktop-high-night | grass trail refills | not exercised
 desktop-high-night | grass trail starts | not exercised
@@ -597,7 +618,7 @@ desktop-high-night | moving shadow casters | not exercised
 desktop-high-night | outline draws | p50 36 p95 78 worst 86 total 21428
 desktop-high-night | pipelines built on first use | not exercised
 desktop-high-night | pipelines built on the frame's thread | not exercised
-desktop-high-night | pipelines prewarmed | p50 84 p95 84 worst 84 total 84
+desktop-high-night | pipelines prewarmed | p50 86 p95 86 worst 86 total 86
 desktop-high-night | pipelines rebuilt | not exercised
 desktop-high-night | pipelines set | p50 32 p95 35 worst 36 total 17349
 desktop-high-night | planar characters | not exercised
@@ -655,6 +676,10 @@ desktop-high-night | shadow draws in cells past 64 m | p50 0 p95 96 worst 277 to
 desktop-high-night | shadow draws past 128 m | p50 0 p95 0 worst 30 total 50
 desktop-high-night | shadow draws past 32 m | p50 43 p95 554 worst 761 total 71593
 desktop-high-night | shadow draws past 64 m | p50 0 p95 202 worst 393 total 17831
+desktop-high-night | shadow lookups classified lit | not exercised
+desktop-high-night | shadow lookups classified shadowed | not exercised
+desktop-high-night | shadow lookups filtered | not exercised
+desktop-high-night | shadow lookups past the cascades | not exercised
 desktop-high-night | shadow mesh draws | p50 204 p95 901 worst 1056 total 176364
 desktop-high-night | shadow triangles | p50 536031 p95 1861337 worst 2214497 total 424956516
 desktop-high-night | shadow triangles in cells past 64 m | p50 0 p95 224393 worst 508531 total 18826738
@@ -709,6 +734,7 @@ desktop-high-night | streamed texture bytes | p50 49350570 p95 49350570 worst 49
 desktop-high-night | streamed texture pool | not exercised
 desktop-high-night | temporal draws | not exercised
 desktop-high-night | terrain cast patches | not exercised
+desktop-high-night | terrain light lists | not exercised
 desktop-high-night | terrain pages resident | not exercised
 desktop-high-night | terrain pages uploaded | not exercised
 desktop-high-night | terrain patches | not exercised
@@ -720,6 +746,7 @@ desktop-high-night | terrain patches at level 4 | not exercised
 desktop-high-night | terrain patches at level 5 | not exercised
 desktop-high-night | terrain patches at level 6 | not exercised
 desktop-high-night | terrain patches at level 7 | not exercised
+desktop-high-night | terrain patches lit | not exercised
 desktop-high-night | texture bytes raised | not exercised
 desktop-high-night | texture bytes wanted | not exercised
 desktop-high-night | texture levels lowered | not exercised
@@ -732,6 +759,7 @@ desktop-high-night | textures in debt | not exercised
 desktop-high-night | triangles | p50 1651406 p95 2649618 worst 3415358 total 895199964
 desktop-high-night | triangles past 64 m | p50 213010 p95 775875 worst 1354515 total 155454240
 desktop-high-night | ui draws | not exercised
+desktop-high-night | ui quads | not exercised
 desktop-high-night | uncovered draws | not exercised
 desktop-high-night | uncovered triangles | not exercised
 desktop-high-night | unseen draws | not exercised
@@ -839,6 +867,7 @@ desktop-low-dusk | cascade 0 draws | p50 66 p95 85 worst 95 total 34463
 desktop-low-dusk | cascade 1 draws | p50 98 p95 137 worst 150 total 54333
 desktop-low-dusk | cascade 2 draws | p50 0 p95 213 worst 236 total 45845
 desktop-low-dusk | cascade 3 draws | p50 0 p95 264 worst 264 total 22028
+desktop-low-dusk | cascade bounds reduced | not exercised
 desktop-low-dusk | cascades drawn | p50 3 p95 4 worst 4 total 1418
 desktop-low-dusk | cells drawn as proxies | not exercised
 desktop-low-dusk | character map draws | p50 11 p95 11 worst 11 total 5852
@@ -852,6 +881,8 @@ desktop-low-dusk | clearance parts solved | not exercised
 desktop-low-dusk | clearance solves | not exercised
 desktop-low-dusk | clearance whole solves | not exercised
 desktop-low-dusk | cloud shadows | not exercised
+desktop-low-dusk | cloud shaft pipelines | p50 1 p95 1 worst 1 total 532
+desktop-low-dusk | cloud shafts | not exercised
 desktop-low-dusk | combat effect lights | not exercised
 desktop-low-dusk | combat effect pixels | not exercised
 desktop-low-dusk | combat effects | not exercised
@@ -931,11 +962,15 @@ desktop-low-dusk | floaters | not exercised
 desktop-low-dusk | floaters riding | not exercised
 desktop-low-dusk | fog volumes drawn | not exercised
 desktop-low-dusk | fog volumes in the zone | not exercised
+desktop-low-dusk | foliage weather frames | not exercised
+desktop-low-dusk | foliage weather pipelines | not exercised
 desktop-low-dusk | frame thread loads | not exercised
 desktop-low-dusk | frame uniform bytes | p50 992 p95 992 worst 992 total 527744
 desktop-low-dusk | frames waiting on a pipeline | not exercised
 desktop-low-dusk | frames with effects tested | not exercised
 desktop-low-dusk | frames with every effect culled | not exercised
+desktop-low-dusk | glare frames | p50 1 p95 1 worst 1 total 532
+desktop-low-dusk | glare reads | p50 172800 p95 172800 worst 172800 total 91929600
 desktop-low-dusk | grass trail blasts | not exercised
 desktop-low-dusk | grass trail refills | not exercised
 desktop-low-dusk | grass trail starts | not exercised
@@ -991,7 +1026,7 @@ desktop-low-dusk | moving shadow casters | not exercised
 desktop-low-dusk | outline draws | p50 42 p95 78 worst 86 total 22276
 desktop-low-dusk | pipelines built on first use | not exercised
 desktop-low-dusk | pipelines built on the frame's thread | not exercised
-desktop-low-dusk | pipelines prewarmed | p50 84 p95 84 worst 84 total 84
+desktop-low-dusk | pipelines prewarmed | p50 86 p95 86 worst 86 total 86
 desktop-low-dusk | pipelines rebuilt | not exercised
 desktop-low-dusk | pipelines set | p50 32 p95 36 worst 36 total 17521
 desktop-low-dusk | planar characters | not exercised
@@ -1049,6 +1084,10 @@ desktop-low-dusk | shadow draws in cells past 64 m | p50 0 p95 175 worst 359 tot
 desktop-low-dusk | shadow draws past 128 m | p50 0 p95 0 worst 30 total 70
 desktop-low-dusk | shadow draws past 32 m | p50 113 p95 553 worst 717 total 96435
 desktop-low-dusk | shadow draws past 64 m | p50 10 p95 266 worst 465 total 30249
+desktop-low-dusk | shadow lookups classified lit | not exercised
+desktop-low-dusk | shadow lookups classified shadowed | not exercised
+desktop-low-dusk | shadow lookups filtered | not exercised
+desktop-low-dusk | shadow lookups past the cascades | not exercised
 desktop-low-dusk | shadow mesh draws | p50 286 p95 897 worst 1092 total 194936
 desktop-low-dusk | shadow triangles | p50 710376 p95 1821210 worst 2159654 total 438775825
 desktop-low-dusk | shadow triangles in cells past 64 m | p50 0 p95 402354 worst 767744 total 39457542
@@ -1103,6 +1142,7 @@ desktop-low-dusk | streamed texture bytes | p50 49350570 p95 49350570 worst 4935
 desktop-low-dusk | streamed texture pool | not exercised
 desktop-low-dusk | temporal draws | not exercised
 desktop-low-dusk | terrain cast patches | not exercised
+desktop-low-dusk | terrain light lists | not exercised
 desktop-low-dusk | terrain pages resident | not exercised
 desktop-low-dusk | terrain pages uploaded | not exercised
 desktop-low-dusk | terrain patches | not exercised
@@ -1114,6 +1154,7 @@ desktop-low-dusk | terrain patches at level 4 | not exercised
 desktop-low-dusk | terrain patches at level 5 | not exercised
 desktop-low-dusk | terrain patches at level 6 | not exercised
 desktop-low-dusk | terrain patches at level 7 | not exercised
+desktop-low-dusk | terrain patches lit | not exercised
 desktop-low-dusk | texture bytes raised | not exercised
 desktop-low-dusk | texture bytes wanted | not exercised
 desktop-low-dusk | texture levels lowered | not exercised
@@ -1126,6 +1167,7 @@ desktop-low-dusk | textures in debt | not exercised
 desktop-low-dusk | triangles | p50 1640910 p95 2821349 worst 3164971 total 909522081
 desktop-low-dusk | triangles past 64 m | p50 267824 p95 881840 worst 1393294 total 183755676
 desktop-low-dusk | ui draws | not exercised
+desktop-low-dusk | ui quads | not exercised
 desktop-low-dusk | uncovered draws | not exercised
 desktop-low-dusk | uncovered triangles | not exercised
 desktop-low-dusk | unseen draws | not exercised
@@ -1233,6 +1275,7 @@ desktop-low-night | cascade 0 draws | p50 43 p95 66 worst 80 total 22850
 desktop-low-night | cascade 1 draws | p50 82 p95 104 worst 109 total 42543
 desktop-low-night | cascade 2 draws | p50 0 p95 203 worst 222 total 40357
 desktop-low-night | cascade 3 draws | p50 0 p95 264 worst 264 total 18341
+desktop-low-night | cascade bounds reduced | not exercised
 desktop-low-night | cascades drawn | p50 2 p95 4 worst 4 total 1357
 desktop-low-night | cells drawn as proxies | not exercised
 desktop-low-night | character map draws | p50 11 p95 11 worst 11 total 5852
@@ -1246,6 +1289,8 @@ desktop-low-night | clearance parts solved | not exercised
 desktop-low-night | clearance solves | not exercised
 desktop-low-night | clearance whole solves | not exercised
 desktop-low-night | cloud shadows | not exercised
+desktop-low-night | cloud shaft pipelines | p50 1 p95 1 worst 1 total 532
+desktop-low-night | cloud shafts | not exercised
 desktop-low-night | combat effect lights | not exercised
 desktop-low-night | combat effect pixels | not exercised
 desktop-low-night | combat effects | not exercised
@@ -1325,11 +1370,15 @@ desktop-low-night | floaters | not exercised
 desktop-low-night | floaters riding | not exercised
 desktop-low-night | fog volumes drawn | not exercised
 desktop-low-night | fog volumes in the zone | not exercised
+desktop-low-night | foliage weather frames | not exercised
+desktop-low-night | foliage weather pipelines | not exercised
 desktop-low-night | frame thread loads | not exercised
 desktop-low-night | frame uniform bytes | p50 992 p95 992 worst 992 total 527744
 desktop-low-night | frames waiting on a pipeline | not exercised
 desktop-low-night | frames with effects tested | not exercised
 desktop-low-night | frames with every effect culled | not exercised
+desktop-low-night | glare frames | p50 1 p95 1 worst 1 total 532
+desktop-low-night | glare reads | p50 172800 p95 172800 worst 172800 total 91929600
 desktop-low-night | grass trail blasts | not exercised
 desktop-low-night | grass trail refills | not exercised
 desktop-low-night | grass trail starts | not exercised
@@ -1385,7 +1434,7 @@ desktop-low-night | moving shadow casters | not exercised
 desktop-low-night | outline draws | p50 42 p95 78 worst 86 total 22276
 desktop-low-night | pipelines built on first use | not exercised
 desktop-low-night | pipelines built on the frame's thread | not exercised
-desktop-low-night | pipelines prewarmed | p50 84 p95 84 worst 84 total 84
+desktop-low-night | pipelines prewarmed | p50 86 p95 86 worst 86 total 86
 desktop-low-night | pipelines rebuilt | not exercised
 desktop-low-night | pipelines set | p50 32 p95 35 worst 36 total 17366
 desktop-low-night | planar characters | not exercised
@@ -1443,6 +1492,10 @@ desktop-low-night | shadow draws in cells past 64 m | p50 0 p95 93 worst 273 tot
 desktop-low-night | shadow draws past 128 m | p50 0 p95 0 worst 30 total 60
 desktop-low-night | shadow draws past 32 m | p50 29 p95 430 worst 652 total 59030
 desktop-low-night | shadow draws past 64 m | p50 0 p95 213 worst 348 total 15253
+desktop-low-night | shadow lookups classified lit | not exercised
+desktop-low-night | shadow lookups classified shadowed | not exercised
+desktop-low-night | shadow lookups filtered | not exercised
+desktop-low-night | shadow lookups past the cascades | not exercised
 desktop-low-night | shadow mesh draws | p50 190 p95 719 worst 966 total 156783
 desktop-low-night | shadow triangles | p50 496522 p95 1471952 worst 1911821 total 362255323
 desktop-low-night | shadow triangles in cells past 64 m | p50 0 p95 183889 worst 472800 total 15337026
@@ -1497,6 +1550,7 @@ desktop-low-night | streamed texture bytes | p50 49350570 p95 49350570 worst 493
 desktop-low-night | streamed texture pool | not exercised
 desktop-low-night | temporal draws | not exercised
 desktop-low-night | terrain cast patches | not exercised
+desktop-low-night | terrain light lists | not exercised
 desktop-low-night | terrain pages resident | not exercised
 desktop-low-night | terrain pages uploaded | not exercised
 desktop-low-night | terrain patches | not exercised
@@ -1508,6 +1562,7 @@ desktop-low-night | terrain patches at level 4 | not exercised
 desktop-low-night | terrain patches at level 5 | not exercised
 desktop-low-night | terrain patches at level 6 | not exercised
 desktop-low-night | terrain patches at level 7 | not exercised
+desktop-low-night | terrain patches lit | not exercised
 desktop-low-night | texture bytes raised | not exercised
 desktop-low-night | texture bytes wanted | not exercised
 desktop-low-night | texture levels lowered | not exercised
@@ -1520,6 +1575,7 @@ desktop-low-night | textures in debt | not exercised
 desktop-low-night | triangles | p50 1551203 p95 2423594 worst 3218853 total 833001579
 desktop-low-night | triangles past 64 m | p50 198860 p95 764902 worst 1284399 total 148515664
 desktop-low-night | ui draws | not exercised
+desktop-low-night | ui quads | not exercised
 desktop-low-night | uncovered draws | not exercised
 desktop-low-night | uncovered triangles | not exercised
 desktop-low-night | unseen draws | not exercised
@@ -1593,7 +1649,7 @@ desktop-low-night | zone scatter plants held | not exercised
 mobile-high-dusk | adaptation passes | p50 1 p95 1 worst 1 total 532
 mobile-high-dusk | ambient characters in view | p50 8 p95 20 worst 23 total 5105
 mobile-high-dusk | ambient characters spawned | p50 30 p95 30 worst 30 total 15960
-mobile-high-dusk | ambient dispatches | p50 3 p95 3 worst 3 total 1596
+mobile-high-dusk | ambient dispatches | not exercised
 mobile-high-dusk | ambient in the far band | p50 6 p95 17 worst 21 total 4141
 mobile-high-dusk | ambient in the middle band | p50 1 p95 4 worst 6 total 563
 mobile-high-dusk | ambient kinds | not exercised
@@ -1627,6 +1683,7 @@ mobile-high-dusk | cascade 0 draws | p50 69 p95 95 worst 105 total 36832
 mobile-high-dusk | cascade 1 draws | p50 0 p95 254 worst 259 total 31475
 mobile-high-dusk | cascade 2 draws | not exercised
 mobile-high-dusk | cascade 3 draws | not exercised
+mobile-high-dusk | cascade bounds reduced | not exercised
 mobile-high-dusk | cascades drawn | p50 1 p95 2 worst 2 total 673
 mobile-high-dusk | cells drawn as proxies | not exercised
 mobile-high-dusk | character map draws | not exercised
@@ -1640,6 +1697,8 @@ mobile-high-dusk | clearance parts solved | not exercised
 mobile-high-dusk | clearance solves | not exercised
 mobile-high-dusk | clearance whole solves | not exercised
 mobile-high-dusk | cloud shadows | not exercised
+mobile-high-dusk | cloud shaft pipelines | p50 1 p95 1 worst 1 total 532
+mobile-high-dusk | cloud shafts | not exercised
 mobile-high-dusk | combat effect lights | not exercised
 mobile-high-dusk | combat effect pixels | not exercised
 mobile-high-dusk | combat effects | not exercised
@@ -1661,13 +1720,13 @@ mobile-high-dusk | cover snow | not exercised
 mobile-high-dusk | culled by a pass | p50 508 p95 807 worst 1019 total 299963
 mobile-high-dusk | culled by distance | not exercised
 mobile-high-dusk | culled by size | not exercised
-mobile-high-dusk | culled by view | p50 776 p95 1042 worst 1150 total 408362
+mobile-high-dusk | culled by view | p50 414 p95 543 worst 604 total 216566
 mobile-high-dusk | culled past outline cutoff | not exercised
 mobile-high-dusk | dark fog volumes drawn | not exercised
 mobile-high-dusk | decals drawn | not exercised
-mobile-high-dusk | draw calls | p50 507 p95 816 worst 932 total 280869
-mobile-high-dusk | draw instances | p50 602 p95 1083 worst 1307 total 339394
-mobile-high-dusk | draws past 64 m | p50 163 p95 554 worst 719 total 105557
+mobile-high-dusk | draw calls | p50 316 p95 588 worst 650 total 188271
+mobile-high-dusk | draw instances | p50 365 p95 822 worst 918 total 226886
+mobile-high-dusk | draws past 64 m | p50 89 p95 354 worst 445 total 62124
 mobile-high-dusk | draws proxies stood in for | not exercised
 mobile-high-dusk | draws untested for unseen | not exercised
 mobile-high-dusk | effect atlas bytes | not exercised
@@ -1719,11 +1778,15 @@ mobile-high-dusk | floaters | not exercised
 mobile-high-dusk | floaters riding | not exercised
 mobile-high-dusk | fog volumes drawn | not exercised
 mobile-high-dusk | fog volumes in the zone | not exercised
+mobile-high-dusk | foliage weather frames | not exercised
+mobile-high-dusk | foliage weather pipelines | not exercised
 mobile-high-dusk | frame thread loads | not exercised
 mobile-high-dusk | frame uniform bytes | p50 992 p95 992 worst 992 total 527744
 mobile-high-dusk | frames waiting on a pipeline | not exercised
 mobile-high-dusk | frames with effects tested | not exercised
 mobile-high-dusk | frames with every effect culled | not exercised
+mobile-high-dusk | glare frames | not exercised
+mobile-high-dusk | glare reads | not exercised
 mobile-high-dusk | grass trail blasts | not exercised
 mobile-high-dusk | grass trail refills | not exercised
 mobile-high-dusk | grass trail starts | not exercised
@@ -1748,8 +1811,8 @@ mobile-high-dusk | light steps held | not exercised
 mobile-high-dusk | lights | p50 8 p95 8 worst 8 total 4256
 mobile-high-dusk | lights dropped | p50 41 p95 81 worst 95 total 21760
 mobile-high-dusk | lights lifting darkness | not exercised
-mobile-high-dusk | lod0 draws | p50 278 p95 662 worst 745 total 183560
-mobile-high-dusk | lod1+ draws | p50 292 p95 504 worst 593 total 149450
+mobile-high-dusk | lod0 draws | p50 198 p95 573 worst 625 total 141134
+mobile-high-dusk | lod1+ draws | p50 153 p95 265 worst 322 total 79900
 mobile-high-dusk | longest run | p50 3 p95 3 worst 3 total 1278
 mobile-high-dusk | main character triangles | p50 65360 p95 116736 worst 127536 total 38734544
 mobile-high-dusk | main control map draws | p50 2 p95 2 worst 2 total 1064
@@ -1771,17 +1834,17 @@ mobile-high-dusk | main triangles past 128 m | p50 0 p95 4146 worst 25724 total 
 mobile-high-dusk | main triangles past 32 m | p50 176705 p95 310268 worst 342049 total 88022756
 mobile-high-dusk | main triangles past 64 m | p50 47018 p95 231983 worst 279692 total 41241231
 mobile-high-dusk | median run | p50 2 p95 2 worst 3 total 991
-mobile-high-dusk | mesh draws considered | p50 1805 p95 2380 worst 2380 total 1041335
+mobile-high-dusk | mesh draws considered | p50 1234 p95 1809 worst 1809 total 737563
 mobile-high-dusk | mesh pool capacity | p50 48234512 p95 48234512 worst 48234512 total 25660760384
 mobile-high-dusk | mesh pool floor | p50 48234512 p95 48234512 worst 48234512 total 25660760384
 mobile-high-dusk | moon shafts | not exercised
 mobile-high-dusk | moving shadow casters | not exercised
-mobile-high-dusk | outline draws | p50 24 p95 46 worst 52 total 14598
+mobile-high-dusk | outline draws | p50 12 p95 23 worst 26 total 7299
 mobile-high-dusk | pipelines built on first use | not exercised
 mobile-high-dusk | pipelines built on the frame's thread | not exercised
-mobile-high-dusk | pipelines prewarmed | p50 80 p95 80 worst 80 total 80
+mobile-high-dusk | pipelines prewarmed | p50 78 p95 78 worst 78 total 78
 mobile-high-dusk | pipelines rebuilt | not exercised
-mobile-high-dusk | pipelines set | p50 29 p95 31 worst 31 total 15094
+mobile-high-dusk | pipelines set | p50 24 p95 26 worst 26 total 12496
 mobile-high-dusk | planar characters | not exercised
 mobile-high-dusk | planar frames | not exercised
 mobile-high-dusk | poses evaluated | p50 3 p95 8 worst 17 total 1743
@@ -1824,12 +1887,12 @@ mobile-high-dusk | received slots traded | not exercised
 mobile-high-dusk | run instances | p50 170 p95 540 worst 765 total 109600
 mobile-high-dusk | runs | p50 80 p95 240 worst 345 total 51075
 mobile-high-dusk | scene instances | p50 142 p95 142 worst 142 total 75544
-mobile-high-dusk | scene prepass character triangles | p50 30968 p95 56656 worst 62056 total 18456488
-mobile-high-dusk | scene prepass draws | p50 172 p95 271 worst 281 total 92066
-mobile-high-dusk | scene prepass draws in cells past 64 m | p50 0 p95 204 worst 257 total 24079
-mobile-high-dusk | scene prepass draws past 64 m | p50 55 p95 240 worst 279 total 43433
-mobile-high-dusk | scene prepass triangles in cells past 64 m | p50 0 p95 211542 worst 260278 total 26275846
-mobile-high-dusk | scene prepass triangles past 64 m | p50 47018 p95 231983 worst 274988 total 40914855
+mobile-high-dusk | scene prepass character triangles | not exercised
+mobile-high-dusk | scene prepass draws | not exercised
+mobile-high-dusk | scene prepass draws in cells past 64 m | not exercised
+mobile-high-dusk | scene prepass draws past 64 m | not exercised
+mobile-high-dusk | scene prepass triangles in cells past 64 m | not exercised
+mobile-high-dusk | scene prepass triangles past 64 m | not exercised
 mobile-high-dusk | shadow capsules | p50 23 p95 28 worst 29 total 11629
 mobile-high-dusk | shadow character triangles | not exercised
 mobile-high-dusk | shadow draws above level 0 | p50 11 p95 66 worst 70 total 10350
@@ -1837,6 +1900,10 @@ mobile-high-dusk | shadow draws in cells past 64 m | p50 0 p95 106 worst 154 tot
 mobile-high-dusk | shadow draws past 128 m | not exercised
 mobile-high-dusk | shadow draws past 32 m | p50 39 p95 377 worst 402 total 48919
 mobile-high-dusk | shadow draws past 64 m | p50 5 p95 180 worst 236 total 18413
+mobile-high-dusk | shadow lookups classified lit | not exercised
+mobile-high-dusk | shadow lookups classified shadowed | not exercised
+mobile-high-dusk | shadow lookups filtered | not exercised
+mobile-high-dusk | shadow lookups past the cascades | not exercised
 mobile-high-dusk | shadow mesh draws | p50 78 p95 517 worst 555 total 87012
 mobile-high-dusk | shadow triangles | p50 118700 p95 632069 worst 690435 total 115361310
 mobile-high-dusk | shadow triangles in cells past 64 m | p50 0 p95 138723 worst 198629 total 12425620
@@ -1891,6 +1958,7 @@ mobile-high-dusk | streamed texture bytes | p50 28029525 p95 28029525 worst 2802
 mobile-high-dusk | streamed texture pool | not exercised
 mobile-high-dusk | temporal draws | not exercised
 mobile-high-dusk | terrain cast patches | not exercised
+mobile-high-dusk | terrain light lists | not exercised
 mobile-high-dusk | terrain pages resident | not exercised
 mobile-high-dusk | terrain pages uploaded | not exercised
 mobile-high-dusk | terrain patches | not exercised
@@ -1902,6 +1970,7 @@ mobile-high-dusk | terrain patches at level 4 | not exercised
 mobile-high-dusk | terrain patches at level 5 | not exercised
 mobile-high-dusk | terrain patches at level 6 | not exercised
 mobile-high-dusk | terrain patches at level 7 | not exercised
+mobile-high-dusk | terrain patches lit | not exercised
 mobile-high-dusk | texture bytes raised | not exercised
 mobile-high-dusk | texture bytes wanted | not exercised
 mobile-high-dusk | texture levels lowered | not exercised
@@ -1911,9 +1980,10 @@ mobile-high-dusk | texture pool bytes | p50 28057912 p95 28057912 worst 28057912
 mobile-high-dusk | texture tail bytes | p50 2875989 p95 2875989 worst 2875989 total 1530026148
 mobile-high-dusk | textured sprites | not exercised
 mobile-high-dusk | textures in debt | not exercised
-mobile-high-dusk | triangles | p50 730023 p95 1317874 worst 1509357 total 421746444
-mobile-high-dusk | triangles past 64 m | p50 151490 p95 543563 worst 761425 total 104709551
+mobile-high-dusk | triangles | p50 467421 p95 997993 worst 1098281 total 288560081
+mobile-high-dusk | triangles past 64 m | p50 84225 p95 363522 worst 489861 total 63794696
 mobile-high-dusk | ui draws | not exercised
+mobile-high-dusk | ui quads | not exercised
 mobile-high-dusk | uncovered draws | not exercised
 mobile-high-dusk | uncovered triangles | not exercised
 mobile-high-dusk | unseen draws | not exercised
@@ -1987,7 +2057,7 @@ mobile-high-dusk | zone scatter plants held | not exercised
 mobile-high-night | adaptation passes | p50 1 p95 1 worst 1 total 532
 mobile-high-night | ambient characters in view | p50 8 p95 19 worst 21 total 4672
 mobile-high-night | ambient characters spawned | p50 30 p95 30 worst 30 total 15960
-mobile-high-night | ambient dispatches | p50 3 p95 3 worst 3 total 1596
+mobile-high-night | ambient dispatches | not exercised
 mobile-high-night | ambient in the far band | p50 5 p95 17 worst 20 total 3858
 mobile-high-night | ambient in the middle band | p50 1 p95 4 worst 6 total 506
 mobile-high-night | ambient kinds | not exercised
@@ -2021,6 +2091,7 @@ mobile-high-night | cascade 0 draws | p50 48 p95 69 worst 78 total 25629
 mobile-high-night | cascade 1 draws | p50 0 p95 259 worst 259 total 30910
 mobile-high-night | cascade 2 draws | not exercised
 mobile-high-night | cascade 3 draws | not exercised
+mobile-high-night | cascade bounds reduced | not exercised
 mobile-high-night | cascades drawn | p50 1 p95 2 worst 2 total 665
 mobile-high-night | cells drawn as proxies | not exercised
 mobile-high-night | character map draws | not exercised
@@ -2034,6 +2105,8 @@ mobile-high-night | clearance parts solved | not exercised
 mobile-high-night | clearance solves | not exercised
 mobile-high-night | clearance whole solves | not exercised
 mobile-high-night | cloud shadows | not exercised
+mobile-high-night | cloud shaft pipelines | p50 1 p95 1 worst 1 total 532
+mobile-high-night | cloud shafts | not exercised
 mobile-high-night | combat effect lights | not exercised
 mobile-high-night | combat effect pixels | not exercised
 mobile-high-night | combat effects | not exercised
@@ -2055,13 +2128,13 @@ mobile-high-night | cover snow | not exercised
 mobile-high-night | culled by a pass | p50 533 p95 840 worst 985 total 307176
 mobile-high-night | culled by distance | not exercised
 mobile-high-night | culled by size | not exercised
-mobile-high-night | culled by view | p50 776 p95 1042 worst 1150 total 408362
+mobile-high-night | culled by view | p50 414 p95 543 worst 604 total 216566
 mobile-high-night | culled past outline cutoff | not exercised
 mobile-high-night | dark fog volumes drawn | not exercised
 mobile-high-night | decals drawn | not exercised
-mobile-high-night | draw calls | p50 476 p95 803 worst 944 total 269101
-mobile-high-night | draw instances | p50 566 p95 1082 worst 1352 total 327581
-mobile-high-night | draws past 64 m | p50 148 p95 554 worst 756 total 102185
+mobile-high-night | draw calls | p50 286 p95 577 worst 663 total 176503
+mobile-high-night | draw instances | p50 335 p95 824 worst 952 total 215073
+mobile-high-night | draws past 64 m | p50 79 p95 349 worst 479 total 58752
 mobile-high-night | draws proxies stood in for | not exercised
 mobile-high-night | draws untested for unseen | not exercised
 mobile-high-night | effect atlas bytes | not exercised
@@ -2113,11 +2186,15 @@ mobile-high-night | floaters | not exercised
 mobile-high-night | floaters riding | not exercised
 mobile-high-night | fog volumes drawn | not exercised
 mobile-high-night | fog volumes in the zone | not exercised
+mobile-high-night | foliage weather frames | not exercised
+mobile-high-night | foliage weather pipelines | not exercised
 mobile-high-night | frame thread loads | not exercised
 mobile-high-night | frame uniform bytes | p50 992 p95 992 worst 992 total 527744
 mobile-high-night | frames waiting on a pipeline | not exercised
 mobile-high-night | frames with effects tested | not exercised
 mobile-high-night | frames with every effect culled | not exercised
+mobile-high-night | glare frames | not exercised
+mobile-high-night | glare reads | not exercised
 mobile-high-night | grass trail blasts | not exercised
 mobile-high-night | grass trail refills | not exercised
 mobile-high-night | grass trail starts | not exercised
@@ -2142,8 +2219,8 @@ mobile-high-night | light steps held | not exercised
 mobile-high-night | lights | p50 8 p95 8 worst 8 total 4256
 mobile-high-night | lights dropped | p50 41 p95 81 worst 95 total 21760
 mobile-high-night | lights lifting darkness | not exercised
-mobile-high-night | lod0 draws | p50 255 p95 658 worst 773 total 171479
-mobile-high-night | lod1+ draws | p50 293 p95 504 worst 597 total 149718
+mobile-high-night | lod0 draws | p50 175 p95 575 worst 641 total 129053
+mobile-high-night | lod1+ draws | p50 153 p95 261 worst 326 total 80168
 mobile-high-night | longest run | p50 2 p95 3 worst 3 total 1216
 mobile-high-night | main character triangles | p50 65360 p95 116736 worst 127536 total 38734544
 mobile-high-night | main control map draws | p50 2 p95 2 worst 2 total 1064
@@ -2165,17 +2242,17 @@ mobile-high-night | main triangles past 128 m | p50 0 p95 4146 worst 25724 total
 mobile-high-night | main triangles past 32 m | p50 176705 p95 310268 worst 342049 total 88022756
 mobile-high-night | main triangles past 64 m | p50 47018 p95 231983 worst 279692 total 41241231
 mobile-high-night | median run | p50 2 p95 2 worst 3 total 972
-mobile-high-night | mesh draws considered | p50 1805 p95 2380 worst 2380 total 1036735
+mobile-high-night | mesh draws considered | p50 1234 p95 1809 worst 1809 total 732963
 mobile-high-night | mesh pool capacity | p50 48234512 p95 48234512 worst 48234512 total 25660760384
 mobile-high-night | mesh pool floor | p50 48234512 p95 48234512 worst 48234512 total 25660760384
 mobile-high-night | moon shafts | not exercised
 mobile-high-night | moving shadow casters | not exercised
-mobile-high-night | outline draws | p50 24 p95 46 worst 52 total 14598
+mobile-high-night | outline draws | p50 12 p95 23 worst 26 total 7299
 mobile-high-night | pipelines built on first use | not exercised
 mobile-high-night | pipelines built on the frame's thread | not exercised
-mobile-high-night | pipelines prewarmed | p50 80 p95 80 worst 80 total 80
+mobile-high-night | pipelines prewarmed | p50 78 p95 78 worst 78 total 78
 mobile-high-night | pipelines rebuilt | not exercised
-mobile-high-night | pipelines set | p50 29 p95 31 worst 31 total 15050
+mobile-high-night | pipelines set | p50 24 p95 26 worst 26 total 12452
 mobile-high-night | planar characters | not exercised
 mobile-high-night | planar frames | not exercised
 mobile-high-night | poses evaluated | p50 2 p95 7 worst 17 total 1549
@@ -2218,12 +2295,12 @@ mobile-high-night | received slots traded | not exercised
 mobile-high-night | run instances | p50 165 p95 580 worst 815 total 109700
 mobile-high-night | runs | p50 80 p95 255 worst 365 total 51220
 mobile-high-night | scene instances | p50 142 p95 142 worst 142 total 75544
-mobile-high-night | scene prepass character triangles | p50 30968 p95 56656 worst 62056 total 18456488
-mobile-high-night | scene prepass draws | p50 172 p95 271 worst 281 total 92066
-mobile-high-night | scene prepass draws in cells past 64 m | p50 0 p95 204 worst 257 total 24079
-mobile-high-night | scene prepass draws past 64 m | p50 55 p95 240 worst 279 total 43433
-mobile-high-night | scene prepass triangles in cells past 64 m | p50 0 p95 211542 worst 260278 total 26275846
-mobile-high-night | scene prepass triangles past 64 m | p50 47018 p95 231983 worst 274988 total 40914855
+mobile-high-night | scene prepass character triangles | not exercised
+mobile-high-night | scene prepass draws | not exercised
+mobile-high-night | scene prepass draws in cells past 64 m | not exercised
+mobile-high-night | scene prepass draws past 64 m | not exercised
+mobile-high-night | scene prepass triangles in cells past 64 m | not exercised
+mobile-high-night | scene prepass triangles past 64 m | not exercised
 mobile-high-night | shadow capsules | p50 23 p95 28 worst 29 total 11629
 mobile-high-night | shadow character triangles | not exercised
 mobile-high-night | shadow draws above level 0 | p50 11 p95 66 worst 70 total 10618
@@ -2231,6 +2308,10 @@ mobile-high-night | shadow draws in cells past 64 m | p50 0 p95 87 worst 187 tot
 mobile-high-night | shadow draws past 128 m | not exercised
 mobile-high-night | shadow draws past 32 m | p50 4 p95 357 worst 379 total 35260
 mobile-high-night | shadow draws past 64 m | p50 0 p95 192 worst 221 total 15041
+mobile-high-night | shadow lookups classified lit | not exercised
+mobile-high-night | shadow lookups classified shadowed | not exercised
+mobile-high-night | shadow lookups filtered | not exercised
+mobile-high-night | shadow lookups past the cascades | not exercised
 mobile-high-night | shadow mesh draws | p50 55 p95 519 worst 552 total 75199
 mobile-high-night | shadow triangles | p50 93986 p95 629909 worst 681013 total 102554225
 mobile-high-night | shadow triangles in cells past 64 m | p50 0 p95 112596 worst 241329 total 8784421
@@ -2285,6 +2366,7 @@ mobile-high-night | streamed texture bytes | p50 28029525 p95 28029525 worst 280
 mobile-high-night | streamed texture pool | not exercised
 mobile-high-night | temporal draws | not exercised
 mobile-high-night | terrain cast patches | not exercised
+mobile-high-night | terrain light lists | not exercised
 mobile-high-night | terrain pages resident | not exercised
 mobile-high-night | terrain pages uploaded | not exercised
 mobile-high-night | terrain patches | not exercised
@@ -2296,6 +2378,7 @@ mobile-high-night | terrain patches at level 4 | not exercised
 mobile-high-night | terrain patches at level 5 | not exercised
 mobile-high-night | terrain patches at level 6 | not exercised
 mobile-high-night | terrain patches at level 7 | not exercised
+mobile-high-night | terrain patches lit | not exercised
 mobile-high-night | texture bytes raised | not exercised
 mobile-high-night | texture bytes wanted | not exercised
 mobile-high-night | texture levels lowered | not exercised
@@ -2305,9 +2388,10 @@ mobile-high-night | texture pool bytes | p50 28057912 p95 28057912 worst 2805791
 mobile-high-night | texture tail bytes | p50 2875989 p95 2875989 worst 2875989 total 1530026148
 mobile-high-night | textured sprites | not exercised
 mobile-high-night | textures in debt | not exercised
-mobile-high-night | triangles | p50 676553 p95 1288161 worst 1554165 total 408939359
-mobile-high-night | triangles past 64 m | p50 127875 p95 547304 worst 787099 total 99123117
+mobile-high-night | triangles | p50 427908 p95 1004489 worst 1143464 total 275752996
+mobile-high-night | triangles past 64 m | p50 74902 p95 366712 worst 522117 total 58208262
 mobile-high-night | ui draws | not exercised
+mobile-high-night | ui quads | not exercised
 mobile-high-night | uncovered draws | not exercised
 mobile-high-night | uncovered triangles | not exercised
 mobile-high-night | unseen draws | not exercised
@@ -2415,6 +2499,7 @@ mobile-low-dusk | cascade 0 draws | p50 63 p95 82 worst 92 total 33094
 mobile-low-dusk | cascade 1 draws | p50 0 p95 240 worst 250 total 36729
 mobile-low-dusk | cascade 2 draws | not exercised
 mobile-low-dusk | cascade 3 draws | not exercised
+mobile-low-dusk | cascade bounds reduced | not exercised
 mobile-low-dusk | cascades drawn | p50 1 p95 2 worst 2 total 710
 mobile-low-dusk | cells drawn as proxies | not exercised
 mobile-low-dusk | character map draws | not exercised
@@ -2428,6 +2513,8 @@ mobile-low-dusk | clearance parts solved | not exercised
 mobile-low-dusk | clearance solves | not exercised
 mobile-low-dusk | clearance whole solves | not exercised
 mobile-low-dusk | cloud shadows | not exercised
+mobile-low-dusk | cloud shaft pipelines | not exercised
+mobile-low-dusk | cloud shafts | not exercised
 mobile-low-dusk | combat effect lights | not exercised
 mobile-low-dusk | combat effect pixels | not exercised
 mobile-low-dusk | combat effects | not exercised
@@ -2507,11 +2594,15 @@ mobile-low-dusk | floaters | not exercised
 mobile-low-dusk | floaters riding | not exercised
 mobile-low-dusk | fog volumes drawn | not exercised
 mobile-low-dusk | fog volumes in the zone | not exercised
+mobile-low-dusk | foliage weather frames | not exercised
+mobile-low-dusk | foliage weather pipelines | not exercised
 mobile-low-dusk | frame thread loads | not exercised
 mobile-low-dusk | frame uniform bytes | p50 992 p95 992 worst 992 total 527744
 mobile-low-dusk | frames waiting on a pipeline | not exercised
 mobile-low-dusk | frames with effects tested | not exercised
 mobile-low-dusk | frames with every effect culled | not exercised
+mobile-low-dusk | glare frames | not exercised
+mobile-low-dusk | glare reads | not exercised
 mobile-low-dusk | grass trail blasts | not exercised
 mobile-low-dusk | grass trail refills | not exercised
 mobile-low-dusk | grass trail starts | not exercised
@@ -2567,7 +2658,7 @@ mobile-low-dusk | moving shadow casters | not exercised
 mobile-low-dusk | outline draws | p50 13 p95 23 worst 27 total 7329
 mobile-low-dusk | pipelines built on first use | not exercised
 mobile-low-dusk | pipelines built on the frame's thread | not exercised
-mobile-low-dusk | pipelines prewarmed | p50 58 p95 58 worst 58 total 58
+mobile-low-dusk | pipelines prewarmed | p50 59 p95 59 worst 59 total 59
 mobile-low-dusk | pipelines rebuilt | not exercised
 mobile-low-dusk | pipelines set | p50 24 p95 26 worst 26 total 12537
 mobile-low-dusk | planar characters | not exercised
@@ -2625,6 +2716,10 @@ mobile-low-dusk | shadow draws in cells past 64 m | p50 0 p95 63 worst 144 total
 mobile-low-dusk | shadow draws past 128 m | not exercised
 mobile-low-dusk | shadow draws past 32 m | p50 35 p95 322 worst 366 total 48026
 mobile-low-dusk | shadow draws past 64 m | p50 5 p95 118 worst 219 total 14382
+mobile-low-dusk | shadow lookups classified lit | not exercised
+mobile-low-dusk | shadow lookups classified shadowed | not exercised
+mobile-low-dusk | shadow lookups filtered | not exercised
+mobile-low-dusk | shadow lookups past the cascades | not exercised
 mobile-low-dusk | shadow mesh draws | p50 73 p95 439 worst 477 total 86938
 mobile-low-dusk | shadow triangles | p50 117024 p95 551308 worst 601446 total 116066519
 mobile-low-dusk | shadow triangles in cells past 64 m | p50 0 p95 106374 worst 187844 total 9583775
@@ -2679,6 +2774,7 @@ mobile-low-dusk | streamed texture bytes | p50 28029525 p95 28029525 worst 28029
 mobile-low-dusk | streamed texture pool | not exercised
 mobile-low-dusk | temporal draws | not exercised
 mobile-low-dusk | terrain cast patches | not exercised
+mobile-low-dusk | terrain light lists | not exercised
 mobile-low-dusk | terrain pages resident | not exercised
 mobile-low-dusk | terrain pages uploaded | not exercised
 mobile-low-dusk | terrain patches | not exercised
@@ -2690,6 +2786,7 @@ mobile-low-dusk | terrain patches at level 4 | not exercised
 mobile-low-dusk | terrain patches at level 5 | not exercised
 mobile-low-dusk | terrain patches at level 6 | not exercised
 mobile-low-dusk | terrain patches at level 7 | not exercised
+mobile-low-dusk | terrain patches lit | not exercised
 mobile-low-dusk | texture bytes raised | not exercised
 mobile-low-dusk | texture bytes wanted | not exercised
 mobile-low-dusk | texture levels lowered | not exercised
@@ -2702,6 +2799,7 @@ mobile-low-dusk | textures in debt | not exercised
 mobile-low-dusk | triangles | p50 473355 p95 918148 worst 980638 total 288864365
 mobile-low-dusk | triangles past 64 m | p50 84967 p95 310476 worst 427282 total 59051813
 mobile-low-dusk | ui draws | not exercised
+mobile-low-dusk | ui quads | not exercised
 mobile-low-dusk | uncovered draws | not exercised
 mobile-low-dusk | uncovered triangles | not exercised
 mobile-low-dusk | unseen draws | not exercised
@@ -2809,6 +2907,7 @@ mobile-low-night | cascade 0 draws | p50 41 p95 64 worst 78 total 21703
 mobile-low-night | cascade 1 draws | p50 0 p95 246 worst 251 total 34308
 mobile-low-night | cascade 2 draws | not exercised
 mobile-low-night | cascade 3 draws | not exercised
+mobile-low-night | cascade bounds reduced | not exercised
 mobile-low-night | cascades drawn | p50 1 p95 2 worst 2 total 688
 mobile-low-night | cells drawn as proxies | not exercised
 mobile-low-night | character map draws | not exercised
@@ -2822,6 +2921,8 @@ mobile-low-night | clearance parts solved | not exercised
 mobile-low-night | clearance solves | not exercised
 mobile-low-night | clearance whole solves | not exercised
 mobile-low-night | cloud shadows | not exercised
+mobile-low-night | cloud shaft pipelines | not exercised
+mobile-low-night | cloud shafts | not exercised
 mobile-low-night | combat effect lights | not exercised
 mobile-low-night | combat effect pixels | not exercised
 mobile-low-night | combat effects | not exercised
@@ -2901,11 +3002,15 @@ mobile-low-night | floaters | not exercised
 mobile-low-night | floaters riding | not exercised
 mobile-low-night | fog volumes drawn | not exercised
 mobile-low-night | fog volumes in the zone | not exercised
+mobile-low-night | foliage weather frames | not exercised
+mobile-low-night | foliage weather pipelines | not exercised
 mobile-low-night | frame thread loads | not exercised
 mobile-low-night | frame uniform bytes | p50 992 p95 992 worst 992 total 527744
 mobile-low-night | frames waiting on a pipeline | not exercised
 mobile-low-night | frames with effects tested | not exercised
 mobile-low-night | frames with every effect culled | not exercised
+mobile-low-night | glare frames | not exercised
+mobile-low-night | glare reads | not exercised
 mobile-low-night | grass trail blasts | not exercised
 mobile-low-night | grass trail refills | not exercised
 mobile-low-night | grass trail starts | not exercised
@@ -2961,7 +3066,7 @@ mobile-low-night | moving shadow casters | not exercised
 mobile-low-night | outline draws | p50 13 p95 23 worst 27 total 7329
 mobile-low-night | pipelines built on first use | not exercised
 mobile-low-night | pipelines built on the frame's thread | not exercised
-mobile-low-night | pipelines prewarmed | p50 58 p95 58 worst 58 total 58
+mobile-low-night | pipelines prewarmed | p50 59 p95 59 worst 59 total 59
 mobile-low-night | pipelines rebuilt | not exercised
 mobile-low-night | pipelines set | p50 24 p95 26 worst 26 total 12460
 mobile-low-night | planar characters | not exercised
@@ -3019,6 +3124,10 @@ mobile-low-night | shadow draws in cells past 64 m | p50 0 p95 52 worst 131 tota
 mobile-low-night | shadow draws past 128 m | not exercised
 mobile-low-night | shadow draws past 32 m | p50 4 p95 307 worst 348 total 34446
 mobile-low-night | shadow draws past 64 m | p50 0 p95 122 worst 211 total 12075
+mobile-low-night | shadow lookups classified lit | not exercised
+mobile-low-night | shadow lookups classified shadowed | not exercised
+mobile-low-night | shadow lookups filtered | not exercised
+mobile-low-night | shadow lookups past the cascades | not exercised
 mobile-low-night | shadow mesh draws | p50 48 p95 442 worst 462 total 72421
 mobile-low-night | shadow triangles | p50 86636 p95 548069 worst 585449 total 97593700
 mobile-low-night | shadow triangles in cells past 64 m | p50 0 p95 78274 worst 149726 total 6418817
@@ -3073,6 +3182,7 @@ mobile-low-night | streamed texture bytes | p50 28029525 p95 28029525 worst 2802
 mobile-low-night | streamed texture pool | not exercised
 mobile-low-night | temporal draws | not exercised
 mobile-low-night | terrain cast patches | not exercised
+mobile-low-night | terrain light lists | not exercised
 mobile-low-night | terrain pages resident | not exercised
 mobile-low-night | terrain pages uploaded | not exercised
 mobile-low-night | terrain patches | not exercised
@@ -3084,6 +3194,7 @@ mobile-low-night | terrain patches at level 4 | not exercised
 mobile-low-night | terrain patches at level 5 | not exercised
 mobile-low-night | terrain patches at level 6 | not exercised
 mobile-low-night | terrain patches at level 7 | not exercised
+mobile-low-night | terrain patches lit | not exercised
 mobile-low-night | texture bytes raised | not exercised
 mobile-low-night | texture bytes wanted | not exercised
 mobile-low-night | texture levels lowered | not exercised
@@ -3096,6 +3207,7 @@ mobile-low-night | textures in debt | not exercised
 mobile-low-night | triangles | p50 421727 p95 939578 worst 1037263 total 270391546
 mobile-low-night | triangles past 64 m | p50 74902 p95 332630 worst 394803 total 54668920
 mobile-low-night | ui draws | not exercised
+mobile-low-night | ui quads | not exercised
 mobile-low-night | uncovered draws | not exercised
 mobile-low-night | uncovered triangles | not exercised
 mobile-low-night | unseen draws | not exercised
@@ -3199,10 +3311,11 @@ nature-desktop-high-dusk | capsule bits in fullest cluster | p50 1 p95 1 worst 1
 nature-desktop-high-dusk | capsule bits set | p50 40 p95 40 worst 40 total 45600
 nature-desktop-high-dusk | capsule clusters marked | p50 40 p95 40 worst 40 total 45600
 nature-desktop-high-dusk | carried lights drawn | not exercised
-nature-desktop-high-dusk | cascade 0 draws | p50 4 p95 6 worst 8 total 4600
-nature-desktop-high-dusk | cascade 1 draws | p50 6 p95 8 worst 12 total 7412
-nature-desktop-high-dusk | cascade 2 draws | p50 0 p95 18 worst 22 total 7329
-nature-desktop-high-dusk | cascade 3 draws | p50 0 p95 26 worst 33 total 4252
+nature-desktop-high-dusk | cascade 0 draws | p50 5 p95 7 worst 9 total 5584
+nature-desktop-high-dusk | cascade 1 draws | p50 7 p95 10 worst 13 total 8765
+nature-desktop-high-dusk | cascade 2 draws | p50 0 p95 20 worst 23 total 8237
+nature-desktop-high-dusk | cascade 3 draws | p50 0 p95 30 worst 38 total 5005
+nature-desktop-high-dusk | cascade bounds reduced | not exercised
 nature-desktop-high-dusk | cascades drawn | p50 3 p95 4 worst 4 total 2924
 nature-desktop-high-dusk | cells drawn as proxies | not exercised
 nature-desktop-high-dusk | character map draws | p50 11 p95 11 worst 11 total 12540
@@ -3216,6 +3329,8 @@ nature-desktop-high-dusk | clearance parts solved | not exercised
 nature-desktop-high-dusk | clearance solves | not exercised
 nature-desktop-high-dusk | clearance whole solves | not exercised
 nature-desktop-high-dusk | cloud shadows | not exercised
+nature-desktop-high-dusk | cloud shaft pipelines | p50 1 p95 1 worst 1 total 1140
+nature-desktop-high-dusk | cloud shafts | not exercised
 nature-desktop-high-dusk | combat effect lights | not exercised
 nature-desktop-high-dusk | combat effect pixels | not exercised
 nature-desktop-high-dusk | combat effects | not exercised
@@ -3234,16 +3349,16 @@ nature-desktop-high-dusk | cover frost | not exercised
 nature-desktop-high-dusk | cover glints | not exercised
 nature-desktop-high-dusk | cover sand | not exercised
 nature-desktop-high-dusk | cover snow | not exercised
-nature-desktop-high-dusk | culled by a pass | p50 3749 p95 5029 worst 5905 total 4169535
+nature-desktop-high-dusk | culled by a pass | p50 3778 p95 5068 worst 5952 total 4199847
 nature-desktop-high-dusk | culled by distance | not exercised
-nature-desktop-high-dusk | culled by size | p50 0 p95 24 worst 24 total 3442
-nature-desktop-high-dusk | culled by view | p50 1614 p95 1818 worst 1894 total 1599902
+nature-desktop-high-dusk | culled by size | p50 0 p95 26 worst 26 total 4460
+nature-desktop-high-dusk | culled by view | p50 1626 p95 1830 worst 1908 total 1610804
 nature-desktop-high-dusk | culled past outline cutoff | not exercised
 nature-desktop-high-dusk | dark fog volumes drawn | p50 0 p95 1 worst 1 total 170
 nature-desktop-high-dusk | decals drawn | not exercised
-nature-desktop-high-dusk | draw calls | p50 896 p95 1004 worst 1074 total 912426
-nature-desktop-high-dusk | draw instances | p50 7978 p95 9090 worst 9690 total 9149879
-nature-desktop-high-dusk | draws past 64 m | p50 716 p95 1105 worst 1268 total 766267
+nature-desktop-high-dusk | draw calls | p50 906 p95 1019 worst 1092 total 923682
+nature-desktop-high-dusk | draw instances | p50 7990 p95 9106 worst 9708 total 9161134
+nature-desktop-high-dusk | draws past 64 m | p50 721 p95 1114 worst 1275 total 771188
 nature-desktop-high-dusk | draws proxies stood in for | not exercised
 nature-desktop-high-dusk | draws untested for unseen | not exercised
 nature-desktop-high-dusk | effect atlas bytes | not exercised
@@ -3253,9 +3368,9 @@ nature-desktop-high-dusk | effect pixels | p50 2 p95 41 worst 117 total 8610
 nature-desktop-high-dusk | effect sprites | p50 101 p95 327 worst 412 total 137086
 nature-desktop-high-dusk | effects culled | p50 2 p95 4 worst 5 total 2106
 nature-desktop-high-dusk | effects tested | p50 3 p95 7 worst 7 total 4290
-nature-desktop-high-dusk | entities in the zone | p50 876 p95 876 worst 876 total 876
-nature-desktop-high-dusk | entities placed | p50 1680 p95 1680 worst 1680 total 1680
-nature-desktop-high-dusk | entities removed | p50 804 p95 804 worst 804 total 804
+nature-desktop-high-dusk | entities in the zone | p50 882 p95 882 worst 882 total 882
+nature-desktop-high-dusk | entities placed | p50 1691 p95 1691 worst 1691 total 1691
+nature-desktop-high-dusk | entities removed | p50 809 p95 809 worst 809 total 809
 nature-desktop-high-dusk | face clips refused | not exercised
 nature-desktop-high-dusk | field atlas bytes | p50 67109184 p95 67109184 worst 67109184 total 76504469760
 nature-desktop-high-dusk | field atlas levels skipped | not exercised
@@ -3295,11 +3410,15 @@ nature-desktop-high-dusk | floaters | p50 18 p95 18 worst 18 total 12387
 nature-desktop-high-dusk | floaters riding | p50 18 p95 18 worst 18 total 12387
 nature-desktop-high-dusk | fog volumes drawn | p50 6 p95 7 worst 8 total 5910
 nature-desktop-high-dusk | fog volumes in the zone | p50 11 p95 11 worst 11 total 12540
+nature-desktop-high-dusk | foliage weather frames | p50 1 p95 1 worst 1 total 1140
+nature-desktop-high-dusk | foliage weather pipelines | p50 5 p95 5 worst 5 total 5700
 nature-desktop-high-dusk | frame thread loads | not exercised
 nature-desktop-high-dusk | frame uniform bytes | p50 992 p95 992 worst 992 total 1130880
 nature-desktop-high-dusk | frames waiting on a pipeline | not exercised
 nature-desktop-high-dusk | frames with effects tested | p50 1 p95 1 worst 1 total 1140
 nature-desktop-high-dusk | frames with every effect culled | not exercised
+nature-desktop-high-dusk | glare frames | p50 1 p95 1 worst 1 total 1140
+nature-desktop-high-dusk | glare reads | p50 259200 p95 259200 worst 259200 total 295488000
 nature-desktop-high-dusk | grass trail blasts | not exercised
 nature-desktop-high-dusk | grass trail refills | p50 1 p95 1 worst 1 total 1140
 nature-desktop-high-dusk | grass trail starts | not exercised
@@ -3324,40 +3443,40 @@ nature-desktop-high-dusk | light steps held | not exercised
 nature-desktop-high-dusk | lights | p50 7 p95 8 worst 9 total 7039
 nature-desktop-high-dusk | lights dropped | not exercised
 nature-desktop-high-dusk | lights lifting darkness | not exercised
-nature-desktop-high-dusk | lod0 draws | p50 1000 p95 1553 worst 1804 total 1100810
+nature-desktop-high-dusk | lod0 draws | p50 1011 p95 1571 worst 1822 total 1112065
 nature-desktop-high-dusk | lod1+ draws | p50 0 p95 0 worst 8 total 30
-nature-desktop-high-dusk | longest run | p50 50 p95 448 worst 507 total 131802
+nature-desktop-high-dusk | longest run | p50 50 p95 448 worst 507 total 131801
 nature-desktop-high-dusk | main character triangles | p50 70716 p95 70716 worst 70716 total 80616240
 nature-desktop-high-dusk | main control map draws | p50 2 p95 2 worst 2 total 2280
-nature-desktop-high-dusk | main draws | p50 437 p95 491 worst 509 total 442420
+nature-desktop-high-dusk | main draws | p50 441 p95 495 worst 513 total 446049
 nature-desktop-high-dusk | main draws above level 0 | not exercised
-nature-desktop-high-dusk | main draws in cells past 128 m | p50 205 p95 236 worst 298 total 197167
-nature-desktop-high-dusk | main draws in cells past 32 m | p50 319 p95 418 worst 424 total 345228
-nature-desktop-high-dusk | main draws in cells past 64 m | p50 311 p95 327 worst 382 total 295729
-nature-desktop-high-dusk | main draws past 128 m | p50 243 p95 301 worst 318 total 244884
-nature-desktop-high-dusk | main draws past 32 m | p50 389 p95 442 worst 466 total 392721
-nature-desktop-high-dusk | main draws past 64 m | p50 341 p95 394 worst 419 total 344862
-nature-desktop-high-dusk | main instances | p50 946 p95 1042 worst 1069 total 1054322
-nature-desktop-high-dusk | main mesh draws | p50 434 p95 490 worst 513 total 441982
-nature-desktop-high-dusk | main triangles | p50 347891 p95 385941 worst 407272 total 389682597
-nature-desktop-high-dusk | main triangles in cells past 128 m | p50 104706 p95 143804 worst 154379 total 120065365
-nature-desktop-high-dusk | main triangles in cells past 32 m | p50 142177 p95 184968 worst 197096 total 164282586
-nature-desktop-high-dusk | main triangles in cells past 64 m | p50 133462 p95 162741 worst 178097 total 152268345
-nature-desktop-high-dusk | main triangles past 128 m | p50 113681 p95 154316 worst 161159 total 133721614
-nature-desktop-high-dusk | main triangles past 32 m | p50 152667 p95 189297 worst 204890 total 173873997
-nature-desktop-high-dusk | main triangles past 64 m | p50 142776 p95 179879 worst 197096 total 163693177
+nature-desktop-high-dusk | main draws in cells past 128 m | p50 206 p95 237 worst 300 total 198266
+nature-desktop-high-dusk | main draws in cells past 32 m | p50 321 p95 421 worst 427 total 347647
+nature-desktop-high-dusk | main draws in cells past 64 m | p50 314 p95 329 worst 385 total 297655
+nature-desktop-high-dusk | main draws past 128 m | p50 244 p95 303 worst 320 total 246151
+nature-desktop-high-dusk | main draws past 32 m | p50 392 p95 445 worst 469 total 395384
+nature-desktop-high-dusk | main draws past 64 m | p50 343 p95 397 worst 422 total 347044
+nature-desktop-high-dusk | main instances | p50 950 p95 1046 worst 1073 total 1057951
+nature-desktop-high-dusk | main mesh draws | p50 438 p95 494 worst 517 total 445611
+nature-desktop-high-dusk | main triangles | p50 347975 p95 386013 worst 407356 total 389762241
+nature-desktop-high-dusk | main triangles in cells past 128 m | p50 104730 p95 143828 worst 154403 total 120091597
+nature-desktop-high-dusk | main triangles in cells past 32 m | p50 142225 p95 185028 worst 197168 total 164336238
+nature-desktop-high-dusk | main triangles in cells past 64 m | p50 133486 p95 162801 worst 178145 total 152311905
+nature-desktop-high-dusk | main triangles past 128 m | p50 113705 p95 154364 worst 161207 total 133751086
+nature-desktop-high-dusk | main triangles past 32 m | p50 152715 p95 189369 worst 204962 total 173932029
+nature-desktop-high-dusk | main triangles past 64 m | p50 142822 p95 179939 worst 197168 total 163741309
 nature-desktop-high-dusk | median run | p50 3 p95 4 worst 4 total 3189
-nature-desktop-high-dusk | mesh draws considered | p50 6128 p95 7868 worst 9302 total 6873689
-nature-desktop-high-dusk | mesh pool capacity | p50 10486784 p95 10486784 worst 10518528 total 11956267008
-nature-desktop-high-dusk | mesh pool floor | p50 10486784 p95 10486784 worst 10518528 total 11956267008
+nature-desktop-high-dusk | mesh draws considered | p50 6176 p95 7934 worst 9379 total 6927176
+nature-desktop-high-dusk | mesh pool capacity | p50 10502144 p95 10502144 worst 10534912 total 11973820416
+nature-desktop-high-dusk | mesh pool floor | p50 10502144 p95 10502144 worst 10534912 total 11973820416
 nature-desktop-high-dusk | moon shafts | not exercised
 nature-desktop-high-dusk | moving shadow casters | p50 0 p95 10 worst 13 total 796
 nature-desktop-high-dusk | outline draws | p50 14 p95 14 worst 14 total 15960
 nature-desktop-high-dusk | pipelines built on first use | not exercised
 nature-desktop-high-dusk | pipelines built on the frame's thread | not exercised
-nature-desktop-high-dusk | pipelines prewarmed | p50 211 p95 211 worst 211 total 211
+nature-desktop-high-dusk | pipelines prewarmed | p50 220 p95 220 worst 220 total 220
 nature-desktop-high-dusk | pipelines rebuilt | not exercised
-nature-desktop-high-dusk | pipelines set | p50 28 p95 30 worst 32 total 31598
+nature-desktop-high-dusk | pipelines set | p50 32 p95 36 worst 38 total 36480
 nature-desktop-high-dusk | planar characters | not exercised
 nature-desktop-high-dusk | planar frames | not exercised
 nature-desktop-high-dusk | poses evaluated | not exercised
@@ -3375,7 +3494,7 @@ nature-desktop-high-dusk | precipitation pipelines | p50 1 p95 1 worst 1 total 1
 nature-desktop-high-dusk | precipitation sheets | p50 3 p95 3 worst 3 total 3420
 nature-desktop-high-dusk | precipitation shelter bytes | p50 294912 p95 294912 worst 294912 total 336199680
 nature-desktop-high-dusk | probe dispatches | not exercised
-nature-desktop-high-dusk | probe key bytes | p50 11796480 p95 11796480 worst 11796480 total 13447987200
+nature-desktop-high-dusk | probe key bytes | p50 15728640 p95 15728640 worst 15728640 total 17930649600
 nature-desktop-high-dusk | probe lookups at an edge | not exercised
 nature-desktop-high-dusk | probe lookups by class | not exercised
 nature-desktop-high-dusk | probe lookups in open cells | not exercised
@@ -3397,28 +3516,32 @@ nature-desktop-high-dusk | reads held | not exercised
 nature-desktop-high-dusk | received capsule slots | not exercised
 nature-desktop-high-dusk | received map slots | not exercised
 nature-desktop-high-dusk | received slots traded | not exercised
-nature-desktop-high-dusk | run instances | p50 129 p95 661 worst 843 total 253477
+nature-desktop-high-dusk | run instances | p50 129 p95 661 worst 843 total 253476
 nature-desktop-high-dusk | runs | p50 20 p95 42 worst 53 total 26366
-nature-desktop-high-dusk | scene instances | p50 959 p95 1172 worst 1216 total 1066530
+nature-desktop-high-dusk | scene instances | p50 967 p95 1182 worst 1226 total 1075482
 nature-desktop-high-dusk | scene prepass character triangles | p50 33646 p95 33646 worst 33646 total 38356440
-nature-desktop-high-dusk | scene prepass draws | p50 402 p95 457 worst 478 total 405111
-nature-desktop-high-dusk | scene prepass draws in cells past 64 m | p50 311 p95 327 worst 382 total 295729
-nature-desktop-high-dusk | scene prepass draws past 64 m | p50 341 p95 394 worst 419 total 344862
-nature-desktop-high-dusk | scene prepass triangles in cells past 64 m | p50 133462 p95 162741 worst 178097 total 152268345
-nature-desktop-high-dusk | scene prepass triangles past 64 m | p50 142776 p95 179879 worst 197096 total 163693177
+nature-desktop-high-dusk | scene prepass draws | p50 406 p95 461 worst 482 total 408740
+nature-desktop-high-dusk | scene prepass draws in cells past 64 m | p50 314 p95 329 worst 385 total 297655
+nature-desktop-high-dusk | scene prepass draws past 64 m | p50 343 p95 397 worst 422 total 347044
+nature-desktop-high-dusk | scene prepass triangles in cells past 64 m | p50 133486 p95 162801 worst 178145 total 152311905
+nature-desktop-high-dusk | scene prepass triangles past 64 m | p50 142822 p95 179939 worst 197168 total 163741309
 nature-desktop-high-dusk | shadow capsules | not exercised
 nature-desktop-high-dusk | shadow character triangles | p50 36038 p95 36038 worst 36038 total 41083320
 nature-desktop-high-dusk | shadow draws above level 0 | p50 0 p95 0 worst 8 total 30
-nature-desktop-high-dusk | shadow draws in cells past 64 m | p50 7 p95 321 worst 383 total 54741
-nature-desktop-high-dusk | shadow draws past 128 m | p50 4 p95 256 worst 317 total 40763
-nature-desktop-high-dusk | shadow draws past 32 m | p50 70 p95 495 worst 627 total 135465
-nature-desktop-high-dusk | shadow draws past 64 m | p50 24 p95 377 worst 464 total 76543
-nature-desktop-high-dusk | shadow mesh draws | p50 92 p95 637 worst 814 total 223716
-nature-desktop-high-dusk | shadow triangles | p50 128433 p95 430821 worst 497484 total 174978064
-nature-desktop-high-dusk | shadow triangles in cells past 64 m | p50 14935 p95 194174 worst 244699 total 47037830
-nature-desktop-high-dusk | shadow triangles past 128 m | p50 11241 p95 157678 worst 208595 total 36773859
-nature-desktop-high-dusk | shadow triangles past 32 m | p50 28190 p95 252330 worst 304968 total 74091797
-nature-desktop-high-dusk | shadow triangles past 64 m | p50 21306 p95 218290 worst 299208 total 57358011
+nature-desktop-high-dusk | shadow draws in cells past 64 m | p50 7 p95 324 worst 388 total 55175
+nature-desktop-high-dusk | shadow draws past 128 m | p50 4 p95 258 worst 320 total 41028
+nature-desktop-high-dusk | shadow draws past 32 m | p50 70 p95 500 worst 632 total 136544
+nature-desktop-high-dusk | shadow draws past 64 m | p50 25 p95 381 worst 467 total 77100
+nature-desktop-high-dusk | shadow lookups classified lit | not exercised
+nature-desktop-high-dusk | shadow lookups classified shadowed | not exercised
+nature-desktop-high-dusk | shadow lookups filtered | not exercised
+nature-desktop-high-dusk | shadow lookups past the cascades | not exercised
+nature-desktop-high-dusk | shadow mesh draws | p50 94 p95 645 worst 824 total 227713
+nature-desktop-high-dusk | shadow triangles | p50 128505 p95 431025 worst 497664 total 175064836
+nature-desktop-high-dusk | shadow triangles in cells past 64 m | p50 14935 p95 194220 worst 244699 total 47046890
+nature-desktop-high-dusk | shadow triangles past 128 m | p50 11241 p95 157678 worst 208595 total 36779127
+nature-desktop-high-dusk | shadow triangles past 32 m | p50 28214 p95 252462 worst 304968 total 74114201
+nature-desktop-high-dusk | shadow triangles past 64 m | p50 21306 p95 218350 worst 299208 total 57369315
 nature-desktop-high-dusk | shedding chunks | not exercised
 nature-desktop-high-dusk | skinned again with the same pose | not exercised
 nature-desktop-high-dusk | skinned instances | not exercised
@@ -3467,6 +3590,7 @@ nature-desktop-high-dusk | streamed texture bytes | p50 114296986 p95 114296986 
 nature-desktop-high-dusk | streamed texture pool | not exercised
 nature-desktop-high-dusk | temporal draws | p50 3 p95 4 worst 4 total 3682
 nature-desktop-high-dusk | terrain cast patches | p50 83 p95 227 worst 241 total 88625
+nature-desktop-high-dusk | terrain light lists | not exercised
 nature-desktop-high-dusk | terrain pages resident | p50 55 p95 57 worst 58 total 62170
 nature-desktop-high-dusk | terrain pages uploaded | p50 0 p95 0 worst 1 total 16
 nature-desktop-high-dusk | terrain patches | p50 108 p95 119 worst 125 total 122514
@@ -3478,6 +3602,7 @@ nature-desktop-high-dusk | terrain patches at level 4 | p50 8 p95 18 worst 18 to
 nature-desktop-high-dusk | terrain patches at level 5 | not exercised
 nature-desktop-high-dusk | terrain patches at level 6 | not exercised
 nature-desktop-high-dusk | terrain patches at level 7 | not exercised
+nature-desktop-high-dusk | terrain patches lit | not exercised
 nature-desktop-high-dusk | texture bytes raised | not exercised
 nature-desktop-high-dusk | texture bytes wanted | not exercised
 nature-desktop-high-dusk | texture levels lowered | not exercised
@@ -3487,9 +3612,10 @@ nature-desktop-high-dusk | texture pool bytes | p50 114329384 p95 114329384 wors
 nature-desktop-high-dusk | texture tail bytes | p50 20789402 p95 20789402 worst 20789402 total 23699918280
 nature-desktop-high-dusk | textured sprites | not exercised
 nature-desktop-high-dusk | textures in debt | not exercised
-nature-desktop-high-dusk | triangles | p50 761655 p95 1060667 worst 1237555 total 895537170
-nature-desktop-high-dusk | triangles past 64 m | p50 324493 p95 523622 worst 640286 total 384744365
+nature-desktop-high-dusk | triangles | p50 761871 p95 1061051 worst 1237903 total 895783230
+nature-desktop-high-dusk | triangles past 64 m | p50 324526 p95 523778 worst 640490 total 384851933
 nature-desktop-high-dusk | ui draws | not exercised
+nature-desktop-high-dusk | ui quads | not exercised
 nature-desktop-high-dusk | uncovered draws | not exercised
 nature-desktop-high-dusk | uncovered triangles | not exercised
 nature-desktop-high-dusk | unseen draws | not exercised
@@ -3593,10 +3719,11 @@ nature-desktop-low-dusk | capsule bits in fullest cluster | p50 1 p95 1 worst 1 
 nature-desktop-low-dusk | capsule bits set | p50 40 p95 40 worst 40 total 45600
 nature-desktop-low-dusk | capsule clusters marked | p50 40 p95 40 worst 40 total 45600
 nature-desktop-low-dusk | carried lights drawn | not exercised
-nature-desktop-low-dusk | cascade 0 draws | p50 4 p95 6 worst 8 total 4378
-nature-desktop-low-dusk | cascade 1 draws | p50 6 p95 8 worst 10 total 6318
-nature-desktop-low-dusk | cascade 2 draws | p50 0 p95 16 worst 20 total 7194
-nature-desktop-low-dusk | cascade 3 draws | p50 0 p95 24 worst 29 total 4496
+nature-desktop-low-dusk | cascade 0 draws | p50 5 p95 7 worst 9 total 5310
+nature-desktop-low-dusk | cascade 1 draws | p50 7 p95 9 worst 11 total 7570
+nature-desktop-low-dusk | cascade 2 draws | p50 0 p95 18 worst 21 total 8165
+nature-desktop-low-dusk | cascade 3 draws | p50 0 p95 29 worst 34 total 5287
+nature-desktop-low-dusk | cascade bounds reduced | not exercised
 nature-desktop-low-dusk | cascades drawn | p50 3 p95 4 worst 4 total 3017
 nature-desktop-low-dusk | cells drawn as proxies | not exercised
 nature-desktop-low-dusk | character map draws | p50 11 p95 11 worst 11 total 12540
@@ -3610,6 +3737,8 @@ nature-desktop-low-dusk | clearance parts solved | not exercised
 nature-desktop-low-dusk | clearance solves | not exercised
 nature-desktop-low-dusk | clearance whole solves | not exercised
 nature-desktop-low-dusk | cloud shadows | not exercised
+nature-desktop-low-dusk | cloud shaft pipelines | p50 1 p95 1 worst 1 total 1140
+nature-desktop-low-dusk | cloud shafts | not exercised
 nature-desktop-low-dusk | combat effect lights | not exercised
 nature-desktop-low-dusk | combat effect pixels | not exercised
 nature-desktop-low-dusk | combat effects | not exercised
@@ -3628,16 +3757,16 @@ nature-desktop-low-dusk | cover frost | not exercised
 nature-desktop-low-dusk | cover glints | not exercised
 nature-desktop-low-dusk | cover sand | not exercised
 nature-desktop-low-dusk | cover snow | not exercised
-nature-desktop-low-dusk | culled by a pass | p50 3780 p95 5077 worst 6015 total 4280085
+nature-desktop-low-dusk | culled by a pass | p50 3811 p95 5117 worst 6062 total 4311172
 nature-desktop-low-dusk | culled by distance | not exercised
-nature-desktop-low-dusk | culled by size | p50 0 p95 24 worst 24 total 3442
-nature-desktop-low-dusk | culled by view | p50 1614 p95 1818 worst 1894 total 1599902
+nature-desktop-low-dusk | culled by size | p50 0 p95 26 worst 26 total 4460
+nature-desktop-low-dusk | culled by view | p50 1626 p95 1830 worst 1908 total 1610804
 nature-desktop-low-dusk | culled past outline cutoff | not exercised
 nature-desktop-low-dusk | dark fog volumes drawn | p50 0 p95 1 worst 1 total 170
 nature-desktop-low-dusk | decals drawn | not exercised
-nature-desktop-low-dusk | draw calls | p50 893 p95 1003 worst 1075 total 909824
-nature-desktop-low-dusk | draw instances | p50 6454 p95 7481 worst 8089 total 7418810
-nature-desktop-low-dusk | draws past 64 m | p50 713 p95 1052 worst 1204 total 757153
+nature-desktop-low-dusk | draw calls | p50 904 p95 1017 worst 1092 total 921028
+nature-desktop-low-dusk | draw instances | p50 6464 p95 7498 worst 8107 total 7430014
+nature-desktop-low-dusk | draws past 64 m | p50 718 p95 1059 worst 1211 total 762039
 nature-desktop-low-dusk | draws proxies stood in for | not exercised
 nature-desktop-low-dusk | draws untested for unseen | not exercised
 nature-desktop-low-dusk | effect atlas bytes | not exercised
@@ -3647,9 +3776,9 @@ nature-desktop-low-dusk | effect pixels | p50 1 p95 41 worst 107 total 8331
 nature-desktop-low-dusk | effect sprites | p50 70 p95 217 worst 339 total 99560
 nature-desktop-low-dusk | effects culled | p50 1 p95 3 worst 5 total 1734
 nature-desktop-low-dusk | effects tested | p50 3 p95 6 worst 6 total 3459
-nature-desktop-low-dusk | entities in the zone | p50 876 p95 876 worst 876 total 876
-nature-desktop-low-dusk | entities placed | p50 1680 p95 1680 worst 1680 total 1680
-nature-desktop-low-dusk | entities removed | p50 804 p95 804 worst 804 total 804
+nature-desktop-low-dusk | entities in the zone | p50 882 p95 882 worst 882 total 882
+nature-desktop-low-dusk | entities placed | p50 1691 p95 1691 worst 1691 total 1691
+nature-desktop-low-dusk | entities removed | p50 809 p95 809 worst 809 total 809
 nature-desktop-low-dusk | face clips refused | not exercised
 nature-desktop-low-dusk | field atlas bytes | p50 16777536 p95 16777536 worst 16777536 total 19126391040
 nature-desktop-low-dusk | field atlas levels skipped | p50 12 p95 12 worst 12 total 13680
@@ -3689,11 +3818,15 @@ nature-desktop-low-dusk | floaters | p50 18 p95 18 worst 18 total 12387
 nature-desktop-low-dusk | floaters riding | p50 18 p95 18 worst 18 total 12387
 nature-desktop-low-dusk | fog volumes drawn | p50 6 p95 7 worst 8 total 5910
 nature-desktop-low-dusk | fog volumes in the zone | p50 11 p95 11 worst 11 total 12540
+nature-desktop-low-dusk | foliage weather frames | p50 1 p95 1 worst 1 total 1140
+nature-desktop-low-dusk | foliage weather pipelines | p50 5 p95 5 worst 5 total 5700
 nature-desktop-low-dusk | frame thread loads | not exercised
 nature-desktop-low-dusk | frame uniform bytes | p50 992 p95 992 worst 992 total 1130880
 nature-desktop-low-dusk | frames waiting on a pipeline | not exercised
 nature-desktop-low-dusk | frames with effects tested | p50 1 p95 1 worst 1 total 1140
 nature-desktop-low-dusk | frames with every effect culled | p50 0 p95 0 worst 1 total 52
+nature-desktop-low-dusk | glare frames | p50 1 p95 1 worst 1 total 1140
+nature-desktop-low-dusk | glare reads | p50 172800 p95 172800 worst 172800 total 196992000
 nature-desktop-low-dusk | grass trail blasts | not exercised
 nature-desktop-low-dusk | grass trail refills | p50 1 p95 1 worst 1 total 1140
 nature-desktop-low-dusk | grass trail starts | not exercised
@@ -3718,40 +3851,40 @@ nature-desktop-low-dusk | light steps held | not exercised
 nature-desktop-low-dusk | lights | p50 7 p95 8 worst 9 total 7039
 nature-desktop-low-dusk | lights dropped | not exercised
 nature-desktop-low-dusk | lights lifting darkness | not exercised
-nature-desktop-low-dusk | lod0 draws | p50 994 p95 1494 worst 1699 total 1082505
+nature-desktop-low-dusk | lod0 draws | p50 1004 p95 1510 worst 1717 total 1093709
 nature-desktop-low-dusk | lod1+ draws | p50 0 p95 0 worst 2 total 8
 nature-desktop-low-dusk | longest run | p50 86 p95 406 worst 442 total 122803
 nature-desktop-low-dusk | main character triangles | p50 70716 p95 70716 worst 70716 total 80616240
 nature-desktop-low-dusk | main control map draws | p50 2 p95 2 worst 2 total 2280
-nature-desktop-low-dusk | main draws | p50 436 p95 490 worst 508 total 441171
+nature-desktop-low-dusk | main draws | p50 440 p95 494 worst 512 total 444800
 nature-desktop-low-dusk | main draws above level 0 | not exercised
-nature-desktop-low-dusk | main draws in cells past 128 m | p50 205 p95 236 worst 298 total 197167
-nature-desktop-low-dusk | main draws in cells past 32 m | p50 319 p95 418 worst 424 total 345228
-nature-desktop-low-dusk | main draws in cells past 64 m | p50 311 p95 327 worst 382 total 295729
-nature-desktop-low-dusk | main draws past 128 m | p50 243 p95 301 worst 318 total 244884
-nature-desktop-low-dusk | main draws past 32 m | p50 389 p95 442 worst 466 total 392721
-nature-desktop-low-dusk | main draws past 64 m | p50 341 p95 394 worst 419 total 344862
-nature-desktop-low-dusk | main instances | p50 914 p95 1025 worst 1066 total 1015656
-nature-desktop-low-dusk | main mesh draws | p50 434 p95 490 worst 513 total 441982
-nature-desktop-low-dusk | main triangles | p50 324555 p95 362645 worst 383978 total 363050105
-nature-desktop-low-dusk | main triangles in cells past 128 m | p50 104706 p95 143804 worst 154379 total 120065365
-nature-desktop-low-dusk | main triangles in cells past 32 m | p50 142177 p95 184968 worst 197096 total 164282586
-nature-desktop-low-dusk | main triangles in cells past 64 m | p50 133462 p95 162741 worst 178097 total 152268345
-nature-desktop-low-dusk | main triangles past 128 m | p50 113681 p95 154316 worst 161159 total 133721614
-nature-desktop-low-dusk | main triangles past 32 m | p50 152667 p95 189297 worst 204890 total 173873997
-nature-desktop-low-dusk | main triangles past 64 m | p50 142776 p95 179879 worst 197096 total 163693177
+nature-desktop-low-dusk | main draws in cells past 128 m | p50 206 p95 237 worst 300 total 198266
+nature-desktop-low-dusk | main draws in cells past 32 m | p50 321 p95 421 worst 427 total 347647
+nature-desktop-low-dusk | main draws in cells past 64 m | p50 314 p95 329 worst 385 total 297655
+nature-desktop-low-dusk | main draws past 128 m | p50 244 p95 303 worst 320 total 246151
+nature-desktop-low-dusk | main draws past 32 m | p50 392 p95 445 worst 469 total 395384
+nature-desktop-low-dusk | main draws past 64 m | p50 343 p95 397 worst 422 total 347044
+nature-desktop-low-dusk | main instances | p50 918 p95 1028 worst 1070 total 1019285
+nature-desktop-low-dusk | main mesh draws | p50 438 p95 494 worst 517 total 445611
+nature-desktop-low-dusk | main triangles | p50 324627 p95 362717 worst 384062 total 363129749
+nature-desktop-low-dusk | main triangles in cells past 128 m | p50 104730 p95 143828 worst 154403 total 120091597
+nature-desktop-low-dusk | main triangles in cells past 32 m | p50 142225 p95 185028 worst 197168 total 164336238
+nature-desktop-low-dusk | main triangles in cells past 64 m | p50 133486 p95 162801 worst 178145 total 152311905
+nature-desktop-low-dusk | main triangles past 128 m | p50 113705 p95 154364 worst 161207 total 133751086
+nature-desktop-low-dusk | main triangles past 32 m | p50 152715 p95 189369 worst 204962 total 173932029
+nature-desktop-low-dusk | main triangles past 64 m | p50 142822 p95 179939 worst 197168 total 163741309
 nature-desktop-low-dusk | median run | p50 3 p95 4 worst 4 total 3224
-nature-desktop-low-dusk | mesh draws considered | p50 6130 p95 7916 worst 9302 total 6965934
-nature-desktop-low-dusk | mesh pool capacity | p50 10486784 p95 10486784 worst 10518528 total 11956267008
-nature-desktop-low-dusk | mesh pool floor | p50 10486784 p95 10486784 worst 10518528 total 11956267008
+nature-desktop-low-dusk | mesh draws considered | p50 6180 p95 7982 worst 9379 total 7020145
+nature-desktop-low-dusk | mesh pool capacity | p50 10502144 p95 10502144 worst 10534912 total 11973820416
+nature-desktop-low-dusk | mesh pool floor | p50 10502144 p95 10502144 worst 10534912 total 11973820416
 nature-desktop-low-dusk | moon shafts | not exercised
 nature-desktop-low-dusk | moving shadow casters | not exercised
 nature-desktop-low-dusk | outline draws | p50 14 p95 14 worst 14 total 15960
 nature-desktop-low-dusk | pipelines built on first use | not exercised
 nature-desktop-low-dusk | pipelines built on the frame's thread | not exercised
-nature-desktop-low-dusk | pipelines prewarmed | p50 211 p95 211 worst 211 total 211
+nature-desktop-low-dusk | pipelines prewarmed | p50 220 p95 220 worst 220 total 220
 nature-desktop-low-dusk | pipelines rebuilt | not exercised
-nature-desktop-low-dusk | pipelines set | p50 28 p95 30 worst 32 total 31645
+nature-desktop-low-dusk | pipelines set | p50 32 p95 36 worst 38 total 36565
 nature-desktop-low-dusk | planar characters | not exercised
 nature-desktop-low-dusk | planar frames | not exercised
 nature-desktop-low-dusk | poses evaluated | not exercised
@@ -3769,7 +3902,7 @@ nature-desktop-low-dusk | precipitation pipelines | p50 1 p95 1 worst 1 total 11
 nature-desktop-low-dusk | precipitation sheets | p50 3 p95 3 worst 3 total 3420
 nature-desktop-low-dusk | precipitation shelter bytes | p50 294912 p95 294912 worst 294912 total 336199680
 nature-desktop-low-dusk | probe dispatches | not exercised
-nature-desktop-low-dusk | probe key bytes | p50 11796480 p95 11796480 worst 11796480 total 13447987200
+nature-desktop-low-dusk | probe key bytes | p50 15728640 p95 15728640 worst 15728640 total 17930649600
 nature-desktop-low-dusk | probe lookups at an edge | not exercised
 nature-desktop-low-dusk | probe lookups by class | not exercised
 nature-desktop-low-dusk | probe lookups in open cells | not exercised
@@ -3793,26 +3926,30 @@ nature-desktop-low-dusk | received map slots | not exercised
 nature-desktop-low-dusk | received slots traded | not exercised
 nature-desktop-low-dusk | run instances | p50 178 p95 614 worst 726 total 235718
 nature-desktop-low-dusk | runs | p50 20 p95 40 worst 49 total 25655
-nature-desktop-low-dusk | scene instances | p50 959 p95 1172 worst 1216 total 1066530
+nature-desktop-low-dusk | scene instances | p50 967 p95 1182 worst 1226 total 1075482
 nature-desktop-low-dusk | scene prepass character triangles | p50 33646 p95 33646 worst 33646 total 38356440
-nature-desktop-low-dusk | scene prepass draws | p50 402 p95 457 worst 478 total 405111
-nature-desktop-low-dusk | scene prepass draws in cells past 64 m | p50 311 p95 327 worst 382 total 295729
-nature-desktop-low-dusk | scene prepass draws past 64 m | p50 341 p95 394 worst 419 total 344862
-nature-desktop-low-dusk | scene prepass triangles in cells past 64 m | p50 133462 p95 162741 worst 178097 total 152268345
-nature-desktop-low-dusk | scene prepass triangles past 64 m | p50 142776 p95 179879 worst 197096 total 163693177
+nature-desktop-low-dusk | scene prepass draws | p50 406 p95 461 worst 482 total 408740
+nature-desktop-low-dusk | scene prepass draws in cells past 64 m | p50 314 p95 329 worst 385 total 297655
+nature-desktop-low-dusk | scene prepass draws past 64 m | p50 343 p95 397 worst 422 total 347044
+nature-desktop-low-dusk | scene prepass triangles in cells past 64 m | p50 133486 p95 162801 worst 178145 total 152311905
+nature-desktop-low-dusk | scene prepass triangles past 64 m | p50 142822 p95 179939 worst 197168 total 163741309
 nature-desktop-low-dusk | shadow capsules | not exercised
 nature-desktop-low-dusk | shadow character triangles | p50 36038 p95 36038 worst 36038 total 41083320
 nature-desktop-low-dusk | shadow draws above level 0 | p50 0 p95 0 worst 2 total 8
-nature-desktop-low-dusk | shadow draws in cells past 64 m | p50 6 p95 277 worst 349 total 48445
-nature-desktop-low-dusk | shadow draws past 128 m | p50 4 p95 219 worst 260 total 35948
-nature-desktop-low-dusk | shadow draws past 32 m | p50 69 p95 433 worst 524 total 120570
-nature-desktop-low-dusk | shadow draws past 64 m | p50 17 p95 331 worst 388 total 67429
-nature-desktop-low-dusk | shadow mesh draws | p50 160 p95 590 worst 693 total 205389
-nature-desktop-low-dusk | shadow triangles | p50 121565 p95 373776 worst 424804 total 161309870
-nature-desktop-low-dusk | shadow triangles in cells past 64 m | p50 13951 p95 157333 worst 211618 total 39473967
-nature-desktop-low-dusk | shadow triangles past 128 m | p50 8254 p95 126944 worst 173375 total 30175353
-nature-desktop-low-dusk | shadow triangles past 32 m | p50 33021 p95 214235 worst 262110 total 64634510
-nature-desktop-low-dusk | shadow triangles past 64 m | p50 19483 p95 184733 worst 250925 total 49248203
+nature-desktop-low-dusk | shadow draws in cells past 64 m | p50 6 p95 280 worst 353 total 48858
+nature-desktop-low-dusk | shadow draws past 128 m | p50 4 p95 221 worst 263 total 36217
+nature-desktop-low-dusk | shadow draws past 32 m | p50 69 p95 437 worst 529 total 121566
+nature-desktop-low-dusk | shadow draws past 64 m | p50 17 p95 334 worst 391 total 67951
+nature-desktop-low-dusk | shadow lookups classified lit | not exercised
+nature-desktop-low-dusk | shadow lookups classified shadowed | not exercised
+nature-desktop-low-dusk | shadow lookups filtered | not exercised
+nature-desktop-low-dusk | shadow lookups past the cascades | not exercised
+nature-desktop-low-dusk | shadow mesh draws | p50 164 p95 598 worst 703 total 209335
+nature-desktop-low-dusk | shadow triangles | p50 121649 p95 373920 worst 424996 total 161395826
+nature-desktop-low-dusk | shadow triangles in cells past 64 m | p50 13951 p95 157393 worst 211618 total 39482583
+nature-desktop-low-dusk | shadow triangles past 128 m | p50 8254 p95 126980 worst 173375 total 30180813
+nature-desktop-low-dusk | shadow triangles past 32 m | p50 33021 p95 214259 worst 262218 total 64655330
+nature-desktop-low-dusk | shadow triangles past 64 m | p50 19483 p95 184841 worst 250925 total 49258931
 nature-desktop-low-dusk | shedding chunks | not exercised
 nature-desktop-low-dusk | skinned again with the same pose | not exercised
 nature-desktop-low-dusk | skinned instances | not exercised
@@ -3861,6 +3998,7 @@ nature-desktop-low-dusk | streamed texture bytes | p50 47187802 p95 47187802 wor
 nature-desktop-low-dusk | streamed texture pool | not exercised
 nature-desktop-low-dusk | temporal draws | p50 3 p95 4 worst 4 total 3536
 nature-desktop-low-dusk | terrain cast patches | p50 72 p95 199 worst 210 total 81022
+nature-desktop-low-dusk | terrain light lists | not exercised
 nature-desktop-low-dusk | terrain pages resident | p50 55 p95 57 worst 58 total 62170
 nature-desktop-low-dusk | terrain pages uploaded | p50 0 p95 0 worst 1 total 16
 nature-desktop-low-dusk | terrain patches | p50 108 p95 119 worst 125 total 122514
@@ -3872,6 +4010,7 @@ nature-desktop-low-dusk | terrain patches at level 4 | p50 8 p95 18 worst 18 tot
 nature-desktop-low-dusk | terrain patches at level 5 | not exercised
 nature-desktop-low-dusk | terrain patches at level 6 | not exercised
 nature-desktop-low-dusk | terrain patches at level 7 | not exercised
+nature-desktop-low-dusk | terrain patches lit | not exercised
 nature-desktop-low-dusk | texture bytes raised | not exercised
 nature-desktop-low-dusk | texture bytes wanted | not exercised
 nature-desktop-low-dusk | texture levels lowered | not exercised
@@ -3881,9 +4020,10 @@ nature-desktop-low-dusk | texture pool bytes | p50 63996872 p95 63996872 worst 6
 nature-desktop-low-dusk | texture tail bytes | p50 4011866 p95 4011866 worst 4011866 total 4573527240
 nature-desktop-low-dusk | textured sprites | not exercised
 nature-desktop-low-dusk | textures in debt | not exercised
-nature-desktop-low-dusk | triangles | p50 731237 p95 988559 worst 1138061 total 851946072
-nature-desktop-low-dusk | triangles past 64 m | p50 317867 p95 487347 worst 592510 total 376634557
+nature-desktop-low-dusk | triangles | p50 731440 p95 988931 worst 1138421 total 852191316
+nature-desktop-low-dusk | triangles past 64 m | p50 317987 p95 487503 worst 592702 total 376741549
 nature-desktop-low-dusk | ui draws | not exercised
+nature-desktop-low-dusk | ui quads | not exercised
 nature-desktop-low-dusk | uncovered draws | not exercised
 nature-desktop-low-dusk | uncovered triangles | not exercised
 nature-desktop-low-dusk | unseen draws | not exercised
@@ -3957,7 +4097,7 @@ nature-desktop-low-dusk | zone scatter plants held | p50 304 p95 705 worst 804 t
 nature-mobile-high-dusk | adaptation passes | p50 1 p95 1 worst 1 total 1140
 nature-mobile-high-dusk | ambient characters in view | not exercised
 nature-mobile-high-dusk | ambient characters spawned | not exercised
-nature-mobile-high-dusk | ambient dispatches | p50 12 p95 12 worst 12 total 13680
+nature-mobile-high-dusk | ambient dispatches | p50 9 p95 9 worst 9 total 10260
 nature-mobile-high-dusk | ambient in the far band | not exercised
 nature-mobile-high-dusk | ambient in the middle band | not exercised
 nature-mobile-high-dusk | ambient kinds | not exercised
@@ -3978,7 +4118,7 @@ nature-mobile-high-dusk | beams drawn | p50 3 p95 4 worst 4 total 2897
 nature-mobile-high-dusk | beams offered | p50 3 p95 4 worst 4 total 2897
 nature-mobile-high-dusk | bend sprites drawn | not exercised
 nature-mobile-high-dusk | breath puffs live | not exercised
-nature-mobile-high-dusk | bytes admitted | p50 0 p95 0 worst 7584 total 26544
+nature-mobile-high-dusk | bytes admitted | p50 0 p95 0 worst 9564 total 30504
 nature-mobile-high-dusk | bytes decoded waiting | not exercised
 nature-mobile-high-dusk | bytes given back | not exercised
 nature-mobile-high-dusk | bytes over budget in use | not exercised
@@ -3987,10 +4127,11 @@ nature-mobile-high-dusk | capsule bits in fullest cluster | p50 2 p95 2 worst 2 
 nature-mobile-high-dusk | capsule bits set | p50 188 p95 192 worst 197 total 208018
 nature-mobile-high-dusk | capsule clusters marked | p50 158 p95 162 worst 167 total 173818
 nature-mobile-high-dusk | carried lights drawn | not exercised
-nature-mobile-high-dusk | cascade 0 draws | p50 4 p95 6 worst 8 total 4604
-nature-mobile-high-dusk | cascade 1 draws | p50 0 p95 16 worst 19 total 4333
+nature-mobile-high-dusk | cascade 0 draws | p50 5 p95 7 worst 9 total 5589
+nature-mobile-high-dusk | cascade 1 draws | p50 0 p95 19 worst 22 total 5097
 nature-mobile-high-dusk | cascade 2 draws | not exercised
 nature-mobile-high-dusk | cascade 3 draws | not exercised
+nature-mobile-high-dusk | cascade bounds reduced | not exercised
 nature-mobile-high-dusk | cascades drawn | p50 1 p95 2 worst 2 total 1430
 nature-mobile-high-dusk | cells drawn as proxies | not exercised
 nature-mobile-high-dusk | character map draws | not exercised
@@ -4004,6 +4145,8 @@ nature-mobile-high-dusk | clearance parts solved | not exercised
 nature-mobile-high-dusk | clearance solves | not exercised
 nature-mobile-high-dusk | clearance whole solves | not exercised
 nature-mobile-high-dusk | cloud shadows | not exercised
+nature-mobile-high-dusk | cloud shaft pipelines | p50 1 p95 1 worst 1 total 1140
+nature-mobile-high-dusk | cloud shafts | not exercised
 nature-mobile-high-dusk | combat effect lights | not exercised
 nature-mobile-high-dusk | combat effect pixels | not exercised
 nature-mobile-high-dusk | combat effects | not exercised
@@ -4022,16 +4165,16 @@ nature-mobile-high-dusk | cover frost | not exercised
 nature-mobile-high-dusk | cover glints | not exercised
 nature-mobile-high-dusk | cover sand | not exercised
 nature-mobile-high-dusk | cover snow | not exercised
-nature-mobile-high-dusk | culled by a pass | p50 642 p95 1232 worst 1329 total 823220
+nature-mobile-high-dusk | culled by a pass | p50 647 p95 1243 worst 1339 total 829525
 nature-mobile-high-dusk | culled by distance | not exercised
-nature-mobile-high-dusk | culled by size | p50 0 p95 0 worst 2 total 114
-nature-mobile-high-dusk | culled by view | p50 910 p95 1072 worst 1138 total 961532
+nature-mobile-high-dusk | culled by size | p50 0 p95 1 worst 2 total 334
+nature-mobile-high-dusk | culled by view | p50 459 p95 540 worst 573 total 484543
 nature-mobile-high-dusk | culled past outline cutoff | not exercised
 nature-mobile-high-dusk | dark fog volumes drawn | p50 0 p95 1 worst 1 total 170
 nature-mobile-high-dusk | decals drawn | not exercised
-nature-mobile-high-dusk | draw calls | p50 490 p95 587 worst 635 total 528420
-nature-mobile-high-dusk | draw instances | p50 3483 p95 3944 worst 4328 total 3982137
-nature-mobile-high-dusk | draws past 64 m | p50 298 p95 448 worst 525 total 337170
+nature-mobile-high-dusk | draw calls | p50 278 p95 330 worst 357 total 301139
+nature-mobile-high-dusk | draw instances | p50 2940 p95 3366 worst 3734 total 3389558
+nature-mobile-high-dusk | draws past 64 m | p50 153 p95 278 worst 326 total 183780
 nature-mobile-high-dusk | draws proxies stood in for | not exercised
 nature-mobile-high-dusk | draws untested for unseen | not exercised
 nature-mobile-high-dusk | effect atlas bytes | not exercised
@@ -4041,9 +4184,9 @@ nature-mobile-high-dusk | effect pixels | p50 1 p95 39 worst 118 total 7566
 nature-mobile-high-dusk | effect sprites | p50 51 p95 148 worst 206 total 58381
 nature-mobile-high-dusk | effects culled | p50 1 p95 3 worst 4 total 1252
 nature-mobile-high-dusk | effects tested | p50 2 p95 5 worst 6 total 2389
-nature-mobile-high-dusk | entities in the zone | p50 536 p95 536 worst 536 total 536
-nature-mobile-high-dusk | entities placed | p50 1436 p95 1436 worst 1436 total 1436
-nature-mobile-high-dusk | entities removed | p50 900 p95 900 worst 900 total 900
+nature-mobile-high-dusk | entities in the zone | p50 540 p95 540 worst 540 total 540
+nature-mobile-high-dusk | entities placed | p50 1447 p95 1447 worst 1447 total 1447
+nature-mobile-high-dusk | entities removed | p50 907 p95 907 worst 907 total 907
 nature-mobile-high-dusk | face clips refused | not exercised
 nature-mobile-high-dusk | field atlas bytes | p50 16777536 p95 16777536 worst 16777536 total 19126391040
 nature-mobile-high-dusk | field atlas levels skipped | not exercised
@@ -4083,11 +4226,15 @@ nature-mobile-high-dusk | floaters | p50 2 p95 18 worst 18 total 8854
 nature-mobile-high-dusk | floaters riding | p50 2 p95 18 worst 18 total 8854
 nature-mobile-high-dusk | fog volumes drawn | p50 6 p95 6 worst 6 total 5480
 nature-mobile-high-dusk | fog volumes in the zone | p50 11 p95 11 worst 11 total 12540
+nature-mobile-high-dusk | foliage weather frames | p50 1 p95 1 worst 1 total 1140
+nature-mobile-high-dusk | foliage weather pipelines | p50 5 p95 5 worst 5 total 5700
 nature-mobile-high-dusk | frame thread loads | not exercised
 nature-mobile-high-dusk | frame uniform bytes | p50 992 p95 992 worst 992 total 1130880
 nature-mobile-high-dusk | frames waiting on a pipeline | not exercised
 nature-mobile-high-dusk | frames with effects tested | p50 1 p95 1 worst 1 total 1140
 nature-mobile-high-dusk | frames with every effect culled | p50 0 p95 1 worst 1 total 244
+nature-mobile-high-dusk | glare frames | not exercised
+nature-mobile-high-dusk | glare reads | not exercised
 nature-mobile-high-dusk | grass trail blasts | not exercised
 nature-mobile-high-dusk | grass trail refills | p50 1 p95 1 worst 1 total 1140
 nature-mobile-high-dusk | grass trail starts | not exercised
@@ -4112,40 +4259,40 @@ nature-mobile-high-dusk | light steps held | not exercised
 nature-mobile-high-dusk | lights | p50 4 p95 5 worst 6 total 4450
 nature-mobile-high-dusk | lights dropped | not exercised
 nature-mobile-high-dusk | lights lifting darkness | not exercised
-nature-mobile-high-dusk | lod0 draws | p50 503 p95 761 worst 841 total 574844
+nature-mobile-high-dusk | lod0 draws | p50 281 p95 518 worst 558 total 346699
 nature-mobile-high-dusk | lod1+ draws | not exercised
 nature-mobile-high-dusk | longest run | p50 19 p95 201 worst 215 total 66321
 nature-mobile-high-dusk | main character triangles | p50 42208 p95 42208 worst 42208 total 48117120
 nature-mobile-high-dusk | main control map draws | p50 2 p95 2 worst 2 total 2280
-nature-mobile-high-dusk | main draws | p50 246 p95 295 worst 313 total 264164
+nature-mobile-high-dusk | main draws | p50 248 p95 298 worst 316 total 266513
 nature-mobile-high-dusk | main draws above level 0 | not exercised
-nature-mobile-high-dusk | main draws in cells past 128 m | p50 2 p95 32 worst 104 total 7495
-nature-mobile-high-dusk | main draws in cells past 32 m | p50 115 p95 214 worst 227 total 154914
-nature-mobile-high-dusk | main draws in cells past 64 m | p50 96 p95 145 worst 189 total 105427
-nature-mobile-high-dusk | main draws past 128 m | p50 47 p95 94 worst 109 total 54610
-nature-mobile-high-dusk | main draws past 32 m | p50 188 p95 241 worst 266 total 202395
-nature-mobile-high-dusk | main draws past 64 m | p50 141 p95 196 worst 218 total 154544
-nature-mobile-high-dusk | main instances | p50 2785 p95 3114 worst 3264 total 3209580
-nature-mobile-high-dusk | main mesh draws | p50 234 p95 287 worst 316 total 251623
-nature-mobile-high-dusk | main triangles | p50 159136 p95 189273 worst 208237 total 181263381
-nature-mobile-high-dusk | main triangles in cells past 128 m | p50 5085 p95 19520 worst 37943 total 7746119
-nature-mobile-high-dusk | main triangles in cells past 32 m | p50 42882 p95 78138 worst 92386 total 51716768
-nature-mobile-high-dusk | main triangles in cells past 64 m | p50 30847 p95 58690 worst 84051 total 39709933
-nature-mobile-high-dusk | main triangles past 128 m | p50 16888 p95 40850 worst 63627 total 21185139
-nature-mobile-high-dusk | main triangles past 32 m | p50 51116 p95 78972 worst 95554 total 61300117
-nature-mobile-high-dusk | main triangles past 64 m | p50 42042 p95 73596 worst 91618 total 51120065
+nature-mobile-high-dusk | main draws in cells past 128 m | p50 2 p95 32 worst 105 total 7522
+nature-mobile-high-dusk | main draws in cells past 32 m | p50 115 p95 216 worst 229 total 156053
+nature-mobile-high-dusk | main draws in cells past 64 m | p50 97 p95 146 worst 191 total 106073
+nature-mobile-high-dusk | main draws past 128 m | p50 47 p95 94 worst 110 total 54735
+nature-mobile-high-dusk | main draws past 32 m | p50 190 p95 243 worst 268 total 203778
+nature-mobile-high-dusk | main draws past 64 m | p50 141 p95 198 worst 220 total 155446
+nature-mobile-high-dusk | main instances | p50 2787 p95 3117 worst 3267 total 3211929
+nature-mobile-high-dusk | main mesh draws | p50 236 p95 290 worst 319 total 253972
+nature-mobile-high-dusk | main triangles | p50 159201 p95 189333 worst 208297 total 181314753
+nature-mobile-high-dusk | main triangles in cells past 128 m | p50 5085 p95 19544 worst 37967 total 7746695
+nature-mobile-high-dusk | main triangles in cells past 32 m | p50 42882 p95 78174 worst 92422 total 51742148
+nature-mobile-high-dusk | main triangles in cells past 64 m | p50 30871 p95 58714 worst 84075 total 39725221
+nature-mobile-high-dusk | main triangles past 128 m | p50 16888 p95 40850 worst 63651 total 21187995
+nature-mobile-high-dusk | main triangles past 32 m | p50 51121 p95 79008 worst 95590 total 61329877
+nature-mobile-high-dusk | main triangles past 64 m | p50 42066 p95 73632 worst 91654 total 51139925
 nature-mobile-high-dusk | median run | p50 2 p95 11 worst 22 total 3369
-nature-mobile-high-dusk | mesh draws considered | p50 2003 p95 2948 worst 3104 total 2359710
-nature-mobile-high-dusk | mesh pool capacity | p50 10486784 p95 10486784 worst 10486784 total 11954933760
-nature-mobile-high-dusk | mesh pool floor | p50 10486784 p95 10486784 worst 10486784 total 11954933760
+nature-mobile-high-dusk | mesh draws considered | p50 1358 p95 2241 worst 2358 total 1661101
+nature-mobile-high-dusk | mesh pool capacity | p50 10502144 p95 10502144 worst 10502144 total 11971698688
+nature-mobile-high-dusk | mesh pool floor | p50 10502144 p95 10502144 worst 10502144 total 11971698688
 nature-mobile-high-dusk | moon shafts | not exercised
 nature-mobile-high-dusk | moving shadow casters | not exercised
-nature-mobile-high-dusk | outline draws | p50 14 p95 14 worst 14 total 15960
+nature-mobile-high-dusk | outline draws | p50 7 p95 7 worst 7 total 7980
 nature-mobile-high-dusk | pipelines built on first use | not exercised
 nature-mobile-high-dusk | pipelines built on the frame's thread | not exercised
-nature-mobile-high-dusk | pipelines prewarmed | p50 203 p95 203 worst 203 total 203
+nature-mobile-high-dusk | pipelines prewarmed | p50 212 p95 212 worst 212 total 212
 nature-mobile-high-dusk | pipelines rebuilt | not exercised
-nature-mobile-high-dusk | pipelines set | p50 23 p95 25 worst 27 total 27009
+nature-mobile-high-dusk | pipelines set | p50 21 p95 24 worst 25 total 24593
 nature-mobile-high-dusk | planar characters | not exercised
 nature-mobile-high-dusk | planar frames | not exercised
 nature-mobile-high-dusk | poses evaluated | not exercised
@@ -4163,7 +4310,7 @@ nature-mobile-high-dusk | precipitation pipelines | p50 1 p95 1 worst 1 total 11
 nature-mobile-high-dusk | precipitation sheets | p50 2 p95 2 worst 2 total 2280
 nature-mobile-high-dusk | precipitation shelter bytes | p50 73728 p95 73728 worst 73728 total 84049920
 nature-mobile-high-dusk | probe dispatches | not exercised
-nature-mobile-high-dusk | probe key bytes | p50 2949120 p95 2949120 worst 2949120 total 3361996800
+nature-mobile-high-dusk | probe key bytes | p50 3932160 p95 3932160 worst 3932160 total 4482662400
 nature-mobile-high-dusk | probe lookups at an edge | not exercised
 nature-mobile-high-dusk | probe lookups by class | not exercised
 nature-mobile-high-dusk | probe lookups in open cells | not exercised
@@ -4187,26 +4334,30 @@ nature-mobile-high-dusk | received map slots | not exercised
 nature-mobile-high-dusk | received slots traded | not exercised
 nature-mobile-high-dusk | run instances | p50 30 p95 244 worst 258 total 86963
 nature-mobile-high-dusk | runs | p50 6 p95 14 worst 18 total 7627
-nature-mobile-high-dusk | scene instances | p50 590 p95 682 worst 707 total 653630
-nature-mobile-high-dusk | scene prepass character triangles | p50 19392 p95 19392 worst 19392 total 22106880
-nature-mobile-high-dusk | scene prepass draws | p50 216 p95 264 worst 284 total 230239
-nature-mobile-high-dusk | scene prepass draws in cells past 64 m | p50 96 p95 145 worst 189 total 105427
-nature-mobile-high-dusk | scene prepass draws past 64 m | p50 141 p95 196 worst 218 total 154544
-nature-mobile-high-dusk | scene prepass triangles in cells past 64 m | p50 30847 p95 58690 worst 84051 total 39709933
-nature-mobile-high-dusk | scene prepass triangles past 64 m | p50 42042 p95 73596 worst 91618 total 51120065
+nature-mobile-high-dusk | scene instances | p50 596 p95 689 worst 714 total 659634
+nature-mobile-high-dusk | scene prepass character triangles | not exercised
+nature-mobile-high-dusk | scene prepass draws | not exercised
+nature-mobile-high-dusk | scene prepass draws in cells past 64 m | not exercised
+nature-mobile-high-dusk | scene prepass draws past 64 m | not exercised
+nature-mobile-high-dusk | scene prepass triangles in cells past 64 m | not exercised
+nature-mobile-high-dusk | scene prepass triangles past 64 m | not exercised
 nature-mobile-high-dusk | shadow capsules | p50 1 p95 1 worst 1 total 1140
 nature-mobile-high-dusk | shadow character triangles | not exercised
 nature-mobile-high-dusk | shadow draws above level 0 | not exercised
-nature-mobile-high-dusk | shadow draws in cells past 64 m | p50 0 p95 74 worst 115 total 14604
-nature-mobile-high-dusk | shadow draws past 128 m | p50 0 p95 21 worst 32 total 3703
-nature-mobile-high-dusk | shadow draws past 32 m | p50 7 p95 166 worst 180 total 48149
-nature-mobile-high-dusk | shadow draws past 64 m | p50 0 p95 110 worst 120 total 28082
-nature-mobile-high-dusk | shadow mesh draws | p50 21 p95 239 worst 255 total 78438
-nature-mobile-high-dusk | shadow triangles | p50 11589 p95 99488 worst 116372 total 35412457
-nature-mobile-high-dusk | shadow triangles in cells past 64 m | p50 0 p95 32382 worst 54546 total 7621066
-nature-mobile-high-dusk | shadow triangles past 128 m | p50 0 p95 13952 worst 26370 total 2752326
-nature-mobile-high-dusk | shadow triangles past 32 m | p50 5989 p95 61326 worst 75096 total 19250898
-nature-mobile-high-dusk | shadow triangles past 64 m | p50 0 p95 45184 worst 59623 total 12686642
+nature-mobile-high-dusk | shadow draws in cells past 64 m | p50 0 p95 75 worst 117 total 14789
+nature-mobile-high-dusk | shadow draws past 128 m | p50 0 p95 21 worst 32 total 3730
+nature-mobile-high-dusk | shadow draws past 32 m | p50 8 p95 168 worst 182 total 48535
+nature-mobile-high-dusk | shadow draws past 64 m | p50 0 p95 111 worst 122 total 28334
+nature-mobile-high-dusk | shadow lookups classified lit | not exercised
+nature-mobile-high-dusk | shadow lookups classified shadowed | not exercised
+nature-mobile-high-dusk | shadow lookups filtered | not exercised
+nature-mobile-high-dusk | shadow lookups past the cascades | not exercised
+nature-mobile-high-dusk | shadow mesh draws | p50 22 p95 243 worst 260 total 80187
+nature-mobile-high-dusk | shadow triangles | p50 11613 p95 99572 worst 116456 total 35450773
+nature-mobile-high-dusk | shadow triangles in cells past 64 m | p50 0 p95 32406 worst 54546 total 7625026
+nature-mobile-high-dusk | shadow triangles past 128 m | p50 0 p95 13955 worst 26370 total 2752926
+nature-mobile-high-dusk | shadow triangles past 32 m | p50 5989 p95 61362 worst 75132 total 19258866
+nature-mobile-high-dusk | shadow triangles past 64 m | p50 0 p95 45232 worst 59647 total 12691802
 nature-mobile-high-dusk | shedding chunks | not exercised
 nature-mobile-high-dusk | skinned again with the same pose | not exercised
 nature-mobile-high-dusk | skinned instances | not exercised
@@ -4255,6 +4406,7 @@ nature-mobile-high-dusk | streamed texture bytes | p50 42644293 p95 42644293 wor
 nature-mobile-high-dusk | streamed texture pool | not exercised
 nature-mobile-high-dusk | temporal draws | not exercised
 nature-mobile-high-dusk | terrain cast patches | p50 5 p95 51 worst 55 total 18898
+nature-mobile-high-dusk | terrain light lists | p50 0 p95 0 worst 344 total 1203
 nature-mobile-high-dusk | terrain pages resident | p50 55 p95 57 worst 58 total 62170
 nature-mobile-high-dusk | terrain pages uploaded | p50 0 p95 0 worst 1 total 16
 nature-mobile-high-dusk | terrain patches | p50 85 p95 96 worst 101 total 96090
@@ -4266,6 +4418,7 @@ nature-mobile-high-dusk | terrain patches at level 4 | not exercised
 nature-mobile-high-dusk | terrain patches at level 5 | not exercised
 nature-mobile-high-dusk | terrain patches at level 6 | not exercised
 nature-mobile-high-dusk | terrain patches at level 7 | not exercised
+nature-mobile-high-dusk | terrain patches lit | p50 16 p95 21 worst 22 total 17638
 nature-mobile-high-dusk | texture bytes raised | not exercised
 nature-mobile-high-dusk | texture bytes wanted | not exercised
 nature-mobile-high-dusk | texture levels lowered | not exercised
@@ -4275,9 +4428,10 @@ nature-mobile-high-dusk | texture pool bytes | p50 42675348 p95 42675348 worst 4
 nature-mobile-high-dusk | texture tail bytes | p50 19391301 p95 19391301 worst 19391301 total 22082986308
 nature-mobile-high-dusk | textured sprites | not exercised
 nature-mobile-high-dusk | textures in debt | not exercised
-nature-mobile-high-dusk | triangles | p50 323879 p95 430847 worst 496682 total 376117763
-nature-mobile-high-dusk | triangles past 64 m | p50 94574 p95 163874 worst 232760 total 114926772
+nature-mobile-high-dusk | triangles | p50 201427 p95 296667 worst 331509 total 241610686
+nature-mobile-high-dusk | triangles past 64 m | p50 51539 p95 100345 worst 141502 total 63831727
 nature-mobile-high-dusk | ui draws | not exercised
+nature-mobile-high-dusk | ui quads | not exercised
 nature-mobile-high-dusk | uncovered draws | not exercised
 nature-mobile-high-dusk | uncovered triangles | not exercised
 nature-mobile-high-dusk | unseen draws | not exercised
@@ -4372,7 +4526,7 @@ nature-mobile-low-dusk | beams drawn | p50 2 p95 3 worst 3 total 2245
 nature-mobile-low-dusk | beams offered | p50 3 p95 4 worst 4 total 2897
 nature-mobile-low-dusk | bend sprites drawn | not exercised
 nature-mobile-low-dusk | breath puffs live | not exercised
-nature-mobile-low-dusk | bytes admitted | p50 0 p95 0 worst 7584 total 26544
+nature-mobile-low-dusk | bytes admitted | p50 0 p95 0 worst 9564 total 30504
 nature-mobile-low-dusk | bytes decoded waiting | not exercised
 nature-mobile-low-dusk | bytes given back | not exercised
 nature-mobile-low-dusk | bytes over budget in use | not exercised
@@ -4381,10 +4535,11 @@ nature-mobile-low-dusk | capsule bits in fullest cluster | p50 2 p95 2 worst 2 t
 nature-mobile-low-dusk | capsule bits set | p50 188 p95 192 worst 197 total 208018
 nature-mobile-low-dusk | capsule clusters marked | p50 158 p95 162 worst 167 total 173818
 nature-mobile-low-dusk | carried lights drawn | not exercised
-nature-mobile-low-dusk | cascade 0 draws | p50 4 p95 6 worst 8 total 4329
-nature-mobile-low-dusk | cascade 1 draws | p50 0 p95 14 worst 16 total 4731
+nature-mobile-low-dusk | cascade 0 draws | p50 5 p95 7 worst 8 total 5258
+nature-mobile-low-dusk | cascade 1 draws | p50 0 p95 17 worst 19 total 5585
 nature-mobile-low-dusk | cascade 2 draws | not exercised
 nature-mobile-low-dusk | cascade 3 draws | not exercised
+nature-mobile-low-dusk | cascade bounds reduced | not exercised
 nature-mobile-low-dusk | cascades drawn | p50 1 p95 2 worst 2 total 1508
 nature-mobile-low-dusk | cells drawn as proxies | not exercised
 nature-mobile-low-dusk | character map draws | not exercised
@@ -4398,6 +4553,8 @@ nature-mobile-low-dusk | clearance parts solved | not exercised
 nature-mobile-low-dusk | clearance solves | not exercised
 nature-mobile-low-dusk | clearance whole solves | not exercised
 nature-mobile-low-dusk | cloud shadows | not exercised
+nature-mobile-low-dusk | cloud shaft pipelines | not exercised
+nature-mobile-low-dusk | cloud shafts | not exercised
 nature-mobile-low-dusk | combat effect lights | not exercised
 nature-mobile-low-dusk | combat effect pixels | not exercised
 nature-mobile-low-dusk | combat effects | not exercised
@@ -4416,16 +4573,16 @@ nature-mobile-low-dusk | cover frost | not exercised
 nature-mobile-low-dusk | cover glints | not exercised
 nature-mobile-low-dusk | cover sand | not exercised
 nature-mobile-low-dusk | cover snow | not exercised
-nature-mobile-low-dusk | culled by a pass | p50 687 p95 1287 worst 1376 total 877213
+nature-mobile-low-dusk | culled by a pass | p50 692 p95 1297 worst 1387 total 883932
 nature-mobile-low-dusk | culled by distance | not exercised
-nature-mobile-low-dusk | culled by size | p50 0 p95 0 worst 1 total 57
-nature-mobile-low-dusk | culled by view | p50 455 p95 536 worst 569 total 480893
+nature-mobile-low-dusk | culled by size | p50 0 p95 1 worst 2 total 334
+nature-mobile-low-dusk | culled by view | p50 459 p95 540 worst 573 total 484670
 nature-mobile-low-dusk | culled past outline cutoff | not exercised
 nature-mobile-low-dusk | dark fog volumes drawn | p50 0 p95 1 worst 1 total 170
 nature-mobile-low-dusk | decals drawn | not exercised
-nature-mobile-low-dusk | draw calls | p50 271 p95 321 worst 347 total 293207
-nature-mobile-low-dusk | draw instances | p50 1636 p95 2063 worst 2369 total 1888832
-nature-mobile-low-dusk | draws past 64 m | p50 154 p95 246 worst 283 total 177463
+nature-mobile-low-dusk | draw calls | p50 275 p95 326 worst 353 total 297339
+nature-mobile-low-dusk | draw instances | p50 1639 p95 2068 worst 2375 total 1892964
+nature-mobile-low-dusk | draws past 64 m | p50 155 p95 248 worst 286 total 178593
 nature-mobile-low-dusk | draws proxies stood in for | not exercised
 nature-mobile-low-dusk | draws untested for unseen | not exercised
 nature-mobile-low-dusk | effect atlas bytes | not exercised
@@ -4435,9 +4592,9 @@ nature-mobile-low-dusk | effect pixels | p50 0 p95 38 worst 125 total 7019
 nature-mobile-low-dusk | effect sprites | p50 0 p95 105 worst 158 total 37589
 nature-mobile-low-dusk | effects culled | p50 1 p95 2 worst 4 total 959
 nature-mobile-low-dusk | effects tested | p50 1 p95 3 worst 5 total 1761
-nature-mobile-low-dusk | entities in the zone | p50 536 p95 536 worst 536 total 536
-nature-mobile-low-dusk | entities placed | p50 1436 p95 1436 worst 1436 total 1436
-nature-mobile-low-dusk | entities removed | p50 900 p95 900 worst 900 total 900
+nature-mobile-low-dusk | entities in the zone | p50 540 p95 540 worst 540 total 540
+nature-mobile-low-dusk | entities placed | p50 1447 p95 1447 worst 1447 total 1447
+nature-mobile-low-dusk | entities removed | p50 907 p95 907 worst 907 total 907
 nature-mobile-low-dusk | face clips refused | not exercised
 nature-mobile-low-dusk | field atlas bytes | p50 16777536 p95 16777536 worst 16777536 total 19126391040
 nature-mobile-low-dusk | field atlas levels skipped | not exercised
@@ -4477,11 +4634,15 @@ nature-mobile-low-dusk | floaters | p50 2 p95 18 worst 18 total 8854
 nature-mobile-low-dusk | floaters riding | p50 2 p95 16 worst 16 total 8136
 nature-mobile-low-dusk | fog volumes drawn | p50 4 p95 4 worst 4 total 4051
 nature-mobile-low-dusk | fog volumes in the zone | p50 11 p95 11 worst 11 total 12540
+nature-mobile-low-dusk | foliage weather frames | not exercised
+nature-mobile-low-dusk | foliage weather pipelines | not exercised
 nature-mobile-low-dusk | frame thread loads | not exercised
 nature-mobile-low-dusk | frame uniform bytes | p50 992 p95 992 worst 992 total 1130880
 nature-mobile-low-dusk | frames waiting on a pipeline | not exercised
 nature-mobile-low-dusk | frames with effects tested | p50 1 p95 1 worst 1 total 1102
 nature-mobile-low-dusk | frames with every effect culled | p50 0 p95 1 worst 1 total 404
+nature-mobile-low-dusk | glare frames | not exercised
+nature-mobile-low-dusk | glare reads | not exercised
 nature-mobile-low-dusk | grass trail blasts | not exercised
 nature-mobile-low-dusk | grass trail refills | not exercised
 nature-mobile-low-dusk | grass trail starts | not exercised
@@ -4506,40 +4667,40 @@ nature-mobile-low-dusk | light steps held | not exercised
 nature-mobile-low-dusk | lights | p50 4 p95 5 worst 6 total 4450
 nature-mobile-low-dusk | lights dropped | not exercised
 nature-mobile-low-dusk | lights lifting darkness | not exercised
-nature-mobile-low-dusk | lod0 draws | p50 280 p95 466 worst 499 total 337821
+nature-mobile-low-dusk | lod0 draws | p50 283 p95 473 worst 505 total 341953
 nature-mobile-low-dusk | lod1+ draws | not exercised
 nature-mobile-low-dusk | longest run | p50 15 p95 161 worst 172 total 62304
 nature-mobile-low-dusk | main character triangles | p50 42208 p95 42208 worst 42208 total 48117120
 nature-mobile-low-dusk | main control map draws | p50 2 p95 2 worst 2 total 2280
-nature-mobile-low-dusk | main draws | p50 244 p95 293 worst 312 total 262487
+nature-mobile-low-dusk | main draws | p50 246 p95 296 worst 315 total 264836
 nature-mobile-low-dusk | main draws above level 0 | not exercised
-nature-mobile-low-dusk | main draws in cells past 128 m | p50 2 p95 32 worst 104 total 7495
-nature-mobile-low-dusk | main draws in cells past 32 m | p50 115 p95 214 worst 227 total 154896
-nature-mobile-low-dusk | main draws in cells past 64 m | p50 96 p95 145 worst 189 total 105413
-nature-mobile-low-dusk | main draws past 128 m | p50 47 p95 94 worst 109 total 54606
-nature-mobile-low-dusk | main draws past 32 m | p50 188 p95 241 worst 266 total 202363
-nature-mobile-low-dusk | main draws past 64 m | p50 141 p95 196 worst 218 total 154529
-nature-mobile-low-dusk | main instances | p50 1462 p95 1803 worst 2002 total 1721657
-nature-mobile-low-dusk | main mesh draws | p50 233 p95 287 worst 316 total 251496
-nature-mobile-low-dusk | main triangles | p50 149832 p95 179743 worst 198939 total 170583480
-nature-mobile-low-dusk | main triangles in cells past 128 m | p50 5085 p95 19520 worst 37943 total 7746119
-nature-mobile-low-dusk | main triangles in cells past 32 m | p50 42882 p95 78138 worst 92386 total 51687574
-nature-mobile-low-dusk | main triangles in cells past 64 m | p50 30715 p95 58690 worst 84051 total 39687741
-nature-mobile-low-dusk | main triangles past 128 m | p50 16792 p95 40850 worst 63627 total 21179413
-nature-mobile-low-dusk | main triangles past 32 m | p50 51097 p95 78972 worst 95554 total 61264237
-nature-mobile-low-dusk | main triangles past 64 m | p50 42000 p95 73596 worst 91618 total 51097777
+nature-mobile-low-dusk | main draws in cells past 128 m | p50 2 p95 32 worst 105 total 7522
+nature-mobile-low-dusk | main draws in cells past 32 m | p50 115 p95 216 worst 229 total 156035
+nature-mobile-low-dusk | main draws in cells past 64 m | p50 97 p95 146 worst 191 total 106059
+nature-mobile-low-dusk | main draws past 128 m | p50 47 p95 94 worst 110 total 54731
+nature-mobile-low-dusk | main draws past 32 m | p50 190 p95 243 worst 268 total 203746
+nature-mobile-low-dusk | main draws past 64 m | p50 141 p95 198 worst 220 total 155431
+nature-mobile-low-dusk | main instances | p50 1464 p95 1805 worst 2005 total 1724006
+nature-mobile-low-dusk | main mesh draws | p50 236 p95 289 worst 319 total 253845
+nature-mobile-low-dusk | main triangles | p50 149868 p95 179803 worst 198999 total 170634852
+nature-mobile-low-dusk | main triangles in cells past 128 m | p50 5085 p95 19544 worst 37967 total 7746695
+nature-mobile-low-dusk | main triangles in cells past 32 m | p50 42882 p95 78174 worst 92422 total 51712954
+nature-mobile-low-dusk | main triangles in cells past 64 m | p50 30715 p95 58714 worst 84075 total 39703029
+nature-mobile-low-dusk | main triangles past 128 m | p50 16792 p95 40850 worst 63651 total 21182269
+nature-mobile-low-dusk | main triangles past 32 m | p50 51121 p95 79008 worst 95590 total 61293997
+nature-mobile-low-dusk | main triangles past 64 m | p50 42024 p95 73632 worst 91654 total 51117637
 nature-mobile-low-dusk | median run | p50 2 p95 3 worst 17 total 3045
-nature-mobile-low-dusk | mesh draws considered | p50 1436 p95 2229 worst 2337 total 1695984
-nature-mobile-low-dusk | mesh pool capacity | p50 10486784 p95 10486784 worst 10486784 total 11954933760
-nature-mobile-low-dusk | mesh pool floor | p50 10486784 p95 10486784 worst 10486784 total 11954933760
+nature-mobile-low-dusk | mesh draws considered | p50 1448 p95 2250 worst 2358 total 1710889
+nature-mobile-low-dusk | mesh pool capacity | p50 10502144 p95 10502144 worst 10502144 total 11971698688
+nature-mobile-low-dusk | mesh pool floor | p50 10502144 p95 10502144 worst 10502144 total 11971698688
 nature-mobile-low-dusk | moon shafts | not exercised
 nature-mobile-low-dusk | moving shadow casters | not exercised
 nature-mobile-low-dusk | outline draws | p50 7 p95 7 worst 7 total 7980
 nature-mobile-low-dusk | pipelines built on first use | not exercised
 nature-mobile-low-dusk | pipelines built on the frame's thread | not exercised
-nature-mobile-low-dusk | pipelines prewarmed | p50 174 p95 174 worst 174 total 174
+nature-mobile-low-dusk | pipelines prewarmed | p50 179 p95 179 worst 179 total 179
 nature-mobile-low-dusk | pipelines rebuilt | not exercised
-nature-mobile-low-dusk | pipelines set | p50 19 p95 22 worst 22 total 22345
+nature-mobile-low-dusk | pipelines set | p50 21 p95 24 worst 25 total 24733
 nature-mobile-low-dusk | planar characters | not exercised
 nature-mobile-low-dusk | planar frames | not exercised
 nature-mobile-low-dusk | poses evaluated | not exercised
@@ -4557,7 +4718,7 @@ nature-mobile-low-dusk | precipitation pipelines | p50 1 p95 1 worst 1 total 114
 nature-mobile-low-dusk | precipitation sheets | p50 1 p95 1 worst 1 total 1140
 nature-mobile-low-dusk | precipitation shelter bytes | p50 73728 p95 73728 worst 73728 total 84049920
 nature-mobile-low-dusk | probe dispatches | not exercised
-nature-mobile-low-dusk | probe key bytes | p50 737280 p95 737280 worst 737280 total 840499200
+nature-mobile-low-dusk | probe key bytes | p50 983040 p95 983040 worst 983040 total 1120665600
 nature-mobile-low-dusk | probe lookups at an edge | not exercised
 nature-mobile-low-dusk | probe lookups by class | not exercised
 nature-mobile-low-dusk | probe lookups in open cells | not exercised
@@ -4581,7 +4742,7 @@ nature-mobile-low-dusk | received map slots | not exercised
 nature-mobile-low-dusk | received slots traded | not exercised
 nature-mobile-low-dusk | run instances | p50 28 p95 197 worst 207 total 82022
 nature-mobile-low-dusk | runs | p50 6 p95 12 worst 16 total 7420
-nature-mobile-low-dusk | scene instances | p50 590 p95 682 worst 707 total 653630
+nature-mobile-low-dusk | scene instances | p50 596 p95 689 worst 714 total 659634
 nature-mobile-low-dusk | scene prepass character triangles | not exercised
 nature-mobile-low-dusk | scene prepass draws | not exercised
 nature-mobile-low-dusk | scene prepass draws in cells past 64 m | not exercised
@@ -4591,16 +4752,20 @@ nature-mobile-low-dusk | scene prepass triangles past 64 m | not exercised
 nature-mobile-low-dusk | shadow capsules | p50 1 p95 1 worst 1 total 1140
 nature-mobile-low-dusk | shadow character triangles | not exercised
 nature-mobile-low-dusk | shadow draws above level 0 | not exercised
-nature-mobile-low-dusk | shadow draws in cells past 64 m | p50 0 p95 45 worst 74 total 9149
-nature-mobile-low-dusk | shadow draws past 128 m | p50 0 p95 7 worst 12 total 1439
-nature-mobile-low-dusk | shadow draws past 32 m | p50 5 p95 126 worst 136 total 43608
-nature-mobile-low-dusk | shadow draws past 64 m | p50 2 p95 74 worst 80 total 22934
-nature-mobile-low-dusk | shadow mesh draws | p50 16 p95 190 worst 205 total 73785
-nature-mobile-low-dusk | shadow triangles | p50 10686 p95 82775 worst 98385 total 33938383
-nature-mobile-low-dusk | shadow triangles in cells past 64 m | p50 0 p95 24025 worst 39502 total 6081349
-nature-mobile-low-dusk | shadow triangles past 128 m | p50 0 p95 11729 worst 23065 total 2344348
-nature-mobile-low-dusk | shadow triangles past 32 m | p50 5797 p95 48477 worst 67212 total 17941122
-nature-mobile-low-dusk | shadow triangles past 64 m | p50 5085 p95 35140 worst 47133 total 11120480
+nature-mobile-low-dusk | shadow draws in cells past 64 m | p50 0 p95 45 worst 75 total 9290
+nature-mobile-low-dusk | shadow draws past 128 m | p50 0 p95 7 worst 12 total 1440
+nature-mobile-low-dusk | shadow draws past 32 m | p50 5 p95 128 worst 137 total 44001
+nature-mobile-low-dusk | shadow draws past 64 m | p50 2 p95 75 worst 82 total 23162
+nature-mobile-low-dusk | shadow lookups classified lit | not exercised
+nature-mobile-low-dusk | shadow lookups classified shadowed | not exercised
+nature-mobile-low-dusk | shadow lookups filtered | not exercised
+nature-mobile-low-dusk | shadow lookups past the cascades | not exercised
+nature-mobile-low-dusk | shadow mesh draws | p50 17 p95 194 worst 208 total 75568
+nature-mobile-low-dusk | shadow triangles | p50 10710 p95 82835 worst 98445 total 33977599
+nature-mobile-low-dusk | shadow triangles in cells past 64 m | p50 0 p95 24025 worst 39514 total 6084529
+nature-mobile-low-dusk | shadow triangles past 128 m | p50 0 p95 11729 worst 23065 total 2344372
+nature-mobile-low-dusk | shadow triangles past 32 m | p50 5797 p95 48477 worst 67260 total 17949270
+nature-mobile-low-dusk | shadow triangles past 64 m | p50 5085 p95 35140 worst 47133 total 11125220
 nature-mobile-low-dusk | shedding chunks | not exercised
 nature-mobile-low-dusk | skinned again with the same pose | not exercised
 nature-mobile-low-dusk | skinned instances | not exercised
@@ -4649,6 +4814,7 @@ nature-mobile-low-dusk | streamed texture bytes | p50 42644293 p95 42644293 wors
 nature-mobile-low-dusk | streamed texture pool | not exercised
 nature-mobile-low-dusk | temporal draws | not exercised
 nature-mobile-low-dusk | terrain cast patches | p50 5 p95 42 worst 45 total 18437
+nature-mobile-low-dusk | terrain light lists | p50 0 p95 0 worst 344 total 1203
 nature-mobile-low-dusk | terrain pages resident | p50 55 p95 57 worst 58 total 62170
 nature-mobile-low-dusk | terrain pages uploaded | p50 0 p95 0 worst 1 total 16
 nature-mobile-low-dusk | terrain patches | p50 85 p95 96 worst 101 total 96090
@@ -4660,6 +4826,7 @@ nature-mobile-low-dusk | terrain patches at level 4 | not exercised
 nature-mobile-low-dusk | terrain patches at level 5 | not exercised
 nature-mobile-low-dusk | terrain patches at level 6 | not exercised
 nature-mobile-low-dusk | terrain patches at level 7 | not exercised
+nature-mobile-low-dusk | terrain patches lit | p50 16 p95 21 worst 22 total 17638
 nature-mobile-low-dusk | texture bytes raised | not exercised
 nature-mobile-low-dusk | texture bytes wanted | not exercised
 nature-mobile-low-dusk | texture levels lowered | not exercised
@@ -4669,9 +4836,10 @@ nature-mobile-low-dusk | texture pool bytes | p50 42675348 p95 42675348 worst 42
 nature-mobile-low-dusk | texture tail bytes | p50 19391301 p95 19391301 worst 19391301 total 22082986308
 nature-mobile-low-dusk | textured sprites | not exercised
 nature-mobile-low-dusk | textures in debt | not exercised
-nature-mobile-low-dusk | triangles | p50 194900 p95 272469 worst 307736 total 229364743
-nature-mobile-low-dusk | triangles past 64 m | p50 51621 p95 90442 worst 127411 total 62218257
+nature-mobile-low-dusk | triangles | p50 194984 p95 272589 worst 307880 total 229455331
+nature-mobile-low-dusk | triangles past 64 m | p50 51645 p95 90490 worst 127483 total 62242857
 nature-mobile-low-dusk | ui draws | not exercised
+nature-mobile-low-dusk | ui quads | not exercised
 nature-mobile-low-dusk | uncovered draws | not exercised
 nature-mobile-low-dusk | uncovered triangles | not exercised
 nature-mobile-low-dusk | unseen draws | not exercised

@@ -14,12 +14,13 @@ use sapphire_pipeline::audit;
 use sapphire_pipeline::bake::OutlineSettings;
 use sapphire_pipeline::bake::foliage::{FoliageLevel, FoliageSettings, NormalTransfer};
 use sapphire_pipeline::bench::{self, Preset};
+use sapphire_pipeline::cache::{Cache, Size};
 use sapphire_pipeline::character_maps::{self, FaceSdfSettings, MapKind, MapSettings};
 use sapphire_pipeline::check;
 use sapphire_pipeline::code_names;
 use sapphire_pipeline::combat;
 use sapphire_pipeline::content_check;
-use sapphire_pipeline::cook::{self, Cook, CookError, CookOptions, CookReport, CookStatus};
+use sapphire_pipeline::cook::{self, Cook, CookError, CookOptions, CookReport, CookStatus, VerifyHits};
 use sapphire_pipeline::documents;
 use sapphire_pipeline::effect_sheet;
 use sapphire_pipeline::extract::{self, ExtractOptions};
@@ -147,7 +148,8 @@ Usage:
       light angle (0 to 180) and channel, the face lit from the head's right, from its left, and
       the document's mask at that angle, if any, red where the map doesn't reproduce it.
   sapphire_pipeline cook --source <DIR> --out <DIR> --cook <COOK> [--packs <DIR>]
-                         [--cache <DIR>] [--locked] [--editor] [--report] [--refusal <FILE>]
+                         [--cache <DIR> [--cache-max <SIZE>] [--verify-hits <N> [--verify-seed <S>]]]
+                         [--locked] [--editor] [--report] [--refusal <FILE>]
       Cook every source asset under --source (skipping hidden entries, and sources whose
       sidecars say `cook: false`) into mirrored paths under --out, creating missing .meta
       sidecars next to the sources, then pack the cooked
@@ -159,7 +161,10 @@ Usage:
       With --report, it then prints how long each phase took and the slowest stages and assets, which no
       file it writes holds. With --refusal, a cook that fails also writes why to FILE as RON (the source,
       the field of its document where the refusal knows one, and the message), and one that succeeds
-      takes an old FILE away: what the editor reads of a cook it ran.
+      takes an old FILE away: what the editor reads of a cook it ran. With --cache-max, the cache is
+      pruned to SIZE after the cook, least recently used first, keeping whatever the cook used; with
+      --verify-hits, N of the cook's hits, picked by S (0 unless given), are cooked again from their sources
+      and the cook fails if one isn't what the cache held: a stage whose output changed without its version.
   sapphire_pipeline graph <ASSET> --index <FILE> [--reverse]
       Print what ASSET uses, all the way down, or with --reverse what uses it, from the asset index a cook
       wrote (FILE: index.json beside its cooked files, target/content/loose/<cook>/index.json for cargo
@@ -241,6 +246,9 @@ Options:
                              leave the shared packs for one zone's.
   --cache <DIR>              Content cache: reuse the cooked output and pack encoding of
                              any asset whose inputs are unchanged, and store new ones.
+  --cache-max <SIZE>         cook: prune the cache to SIZE (bytes, or 500M, 10G) after the cook.
+  --verify-hits <N>          cook: cook N of the cache's hits again from source, and fail on a mismatch.
+  --verify-seed <S>          cook: the seed that picks --verify-hits' sample (0 unless given).
   --locked                   Fail on a source without a sidecar instead of creating one (CI).
   --editor                   Also cook what only an editor reads (each zone's shapes): never for packs
                              that ship.
@@ -344,6 +352,10 @@ enum Command {
         report: bool,
         /// Where to write why the cook failed, if it does.
         refusal: Option<PathBuf>,
+        /// What to prune the cache to after the cook.
+        cache_max: Option<Size>,
+        /// How many hits to recook from their sources, and the seed that picks them.
+        verify: Option<VerifyHits>,
     },
     /// `release-key new` (`new: true`) or `release-key public`, on a key file.
     ReleaseKey {
@@ -604,9 +616,23 @@ fn run(command: Command) -> anyhow::Result<()> {
             }
             eprintln!("{}: {} graph(s) moved to version 2", content.display(), written.len());
         }
-        Command::Cook { source, out, packs, code, cook, cache, locked, editor, report: show, refusal } => {
+        Command::Cook {
+            source,
+            out,
+            packs,
+            code,
+            cook,
+            cache,
+            locked,
+            editor,
+            report: show,
+            refusal,
+            cache_max,
+            verify,
+        } => {
             let options = CookOptions { cook, cache: cache.as_deref(), locked, editor };
-            let cooked = cook_all(&source, &out, packs.as_deref(), code.as_deref(), &options, show);
+            let hygiene = Hygiene { cache_max, verify };
+            let cooked = cook_all(&source, &out, packs.as_deref(), code.as_deref(), &options, hygiene, show);
             if let Some(file) = refusal {
                 let written = match &cooked {
                     Ok(()) => Refusal::clear(&file),
@@ -874,8 +900,18 @@ fn bake_sheet(input: &Path, output: &Path, angles: &[f32]) -> anyhow::Result<()>
     write_png(output, &png.into_inner())
 }
 
+/// What a cook does with its content cache besides using it (M6 C11).
+#[derive(Clone, Copy, Debug, Default)]
+struct Hygiene {
+    /// Prune it to this after the cook.
+    cache_max: Option<Size>,
+    /// Recook a sample of the hits from their sources ([`cook::cook_dir_verifying`]).
+    verify: Option<VerifyHits>,
+}
+
 /// Cooks `source` into `out` as `options` says, then writes its audit and index beside it and, with `packs`, packs
-/// it there, checking the names the code under `code` holds; with `show`, prints the cook's times.
+/// it there, checking the names the code under `code` holds; then tends the cache as `hygiene` says; with
+/// `show`, prints the cook's times.
 #[expect(
     clippy::print_stdout,
     reason = "what was shipped beside the packs goes to stdout, as the cook's lines always have"
@@ -886,11 +922,18 @@ fn cook_all(
     packs: Option<&Path>,
     code: Option<&Path>,
     options: &CookOptions<'_>,
+    hygiene: Hygiene,
     show: bool,
 ) -> anyhow::Result<()> {
     let cook = options.cook;
     let cache = options.cache;
-    let mut report = cook::cook_dir(source, out, options)?;
+    // Held for the whole run, so the cook, the audit, the index and the packer share one stat cache and one
+    // record of what was used, which pruning keeps.
+    let store = cache.map(Cache::new);
+    let mut report = match hygiene.verify {
+        Some(verify) => cook::cook_dir_verifying(source, out, options, verify)?,
+        None => cook::cook_dir(source, out, options)?,
+    };
     print_report(&report, cook, source, out);
     let mut watch = Stopwatch::start();
     let audited = audit::write(source, out, cook, cache, &report)?;
@@ -937,6 +980,18 @@ fn cook_all(
             println!("  wrote {}", path.display());
         }
         report.timings.ended(Phase::Ship, &mut watch);
+    }
+    if let Some(store) = &store
+        && let Some(Size(max)) = hygiene.cache_max
+    {
+        let pruned = store.prune(max)?;
+        eprintln!(
+            "{cook}: pruned {} cache entr(ies), {} MiB; it holds {} MiB, {} MiB of it what this cook used",
+            pruned.entries,
+            pruned.bytes >> 20,
+            pruned.kept >> 20,
+            pruned.used >> 20
+        );
     }
     if show {
         let count = timing::SLOWEST;
@@ -1165,18 +1220,31 @@ fn parse(args: impl IntoIterator<Item = String>) -> anyhow::Result<Command> {
                 parts,
             })
         }
-        "cook" => Command::Cook {
-            source: options.required("--source")?,
-            out: options.required("--out")?,
-            packs: options.value("--packs")?,
-            code: options.value("--code")?,
-            cook: options.required("--cook")?,
-            cache: options.value("--cache")?,
-            locked: options.flag("--locked"),
-            editor: options.flag("--editor"),
-            report: options.flag("--report"),
-            refusal: options.value("--refusal")?,
-        },
+        "cook" => {
+            let cache: Option<PathBuf> = options.value("--cache")?;
+            let cache_max: Option<Size> = options.value("--cache-max")?;
+            let count: Option<usize> = options.value("--verify-hits")?;
+            let seed: Option<u64> = options.value("--verify-seed")?;
+            ensure!(
+                cache.is_some() || (cache_max.is_none() && count.is_none()),
+                "--cache-max and --verify-hits need --cache"
+            );
+            ensure!(count.is_some() || seed.is_none(), "--verify-seed needs --verify-hits");
+            Command::Cook {
+                source: options.required("--source")?,
+                out: options.required("--out")?,
+                packs: options.value("--packs")?,
+                code: options.value("--code")?,
+                cook: options.required("--cook")?,
+                cache,
+                locked: options.flag("--locked"),
+                editor: options.flag("--editor"),
+                report: options.flag("--report"),
+                refusal: options.value("--refusal")?,
+                cache_max,
+                verify: count.map(|count| VerifyHits { count, seed: seed.unwrap_or(0) }),
+            }
+        }
         "release" => Command::Release {
             packs: options.required("--packs")?,
             out: options.required("--out")?,
@@ -1506,9 +1574,11 @@ mod tests {
                 editor: false,
                 report: false,
                 refusal: None,
+                cache_max: None,
+                verify: None,
             }
         );
-        let Command::Cook { cache, locked, packs, report, refusal, .. } = parse(&[
+        let Command::Cook { cache, locked, packs, report, refusal, cache_max, verify, .. } = parse(&[
             "cook",
             "--source=a",
             "--out=b",
@@ -1520,10 +1590,17 @@ mod tests {
             "--report",
             "--refusal",
             "why.ron",
+            "--cache-max=10G",
+            "--verify-hits",
+            "8",
+            "--verify-seed",
+            "7",
         ])
         .unwrap() else {
             panic!("expected cook");
         };
+        assert_eq!(cache_max, Some(Size(10 << 30)));
+        assert_eq!(verify, Some(VerifyHits { count: 8, seed: 7 }));
         assert_eq!((cache, locked, packs), (Some("target/cache".into()), false, Some("p".into())));
         assert!(report, "the cook's times printed");
         assert_eq!(refusal, Some("why.ron".into()), "where a failed cook says why");
@@ -1538,6 +1615,13 @@ mod tests {
         assert!(parse(&["gen-samples"]).is_err(), "missing --out");
         assert!(parse(&["gen-samples", "--out"]).is_err(), "--out without a value");
         assert!(parse(&["cook", "--source", "a", "--out", "b"]).is_err(), "missing --cook");
+        let cook = ["cook", "--source", "a", "--out", "b", "--cook", "desktop"];
+        let with = |more: &[&'static str]| parse(&[&cook[..], more].concat());
+        assert!(with(&["--cache-max", "1G"]).is_err(), "pruning without a cache");
+        assert!(with(&["--verify-hits", "3"]).is_err(), "checking hits without a cache");
+        assert!(with(&["--cache", "c", "--verify-seed", "3"]).is_err(), "a seed with nothing to pick");
+        assert!(with(&["--cache", "c", "--cache-max", "lots"]).is_err(), "not a size");
+        assert!(with(&["--cache", "c", "--cache-max", "512M", "--verify-hits", "0"]).is_ok());
         assert!(parse(&["cook", "--source", "a", "--out", "b", "--cook", "console"]).is_err());
         assert!(parse(&["cook", "--source", "a", "--out", "b", "--cook", "mobile", "--cache"]).is_err());
         assert!(

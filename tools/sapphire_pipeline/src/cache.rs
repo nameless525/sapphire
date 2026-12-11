@@ -17,8 +17,8 @@
 //! source is a hit), its asset ID (so a copied source is a hit), and the pipeline binary (so
 //! rebuilding the pipeline recooks nothing). That makes one rule binding: **a change to an
 //! importer or cooker that changes its output for the same input must bump that
-//! [`Stage`]'s version.** Nothing checks keys against the code, and deleting the cache
-//! directory is the remedy for a forgotten bump. A cooked format's version is in the key, so
+//! [`Stage`]'s version.** Only `cook --verify-hits`, on a sample, checks keys against the code
+//! (below), and deleting the cache directory is the remedy for a forgotten bump. A cooked format's version is in the key, so
 //! bumping one (`Mesh::VERSION`) recooks everything in that format without a stage bump.
 //!
 //! The packer (M1 A4) caches each asset's encoding for packs under [`CacheKey::packed`], over
@@ -39,18 +39,33 @@
 //! reading the entry's payload. Writes go through a uniquely named temporary file and a
 //! rename, so concurrent cooks (desktop and mobile, whose keys differ) share one directory.
 //!
+//! # Hygiene (M6 C11)
+//!
+//! - **Last use:** an entry read by a cook has its modification time set to the cook's start, once a cook
+//!   and only if it was last set more than [`TOUCH_AFTER`] before, so a cook of nothing new rarely writes
+//!   to the store; an entry written has its writing's time.
+//! - **Pruning** ([`Cache::prune`], `cook --cache-max`) removes the entries least recently used until the
+//!   store fits a size, never one the cook read or wrote, so what it just used is there for the next.
+//! - **Checking hits** (`cook --verify-hits`) recooks a seeded sample of a cook's hits from their sources
+//!   and fails on one whose bytes differ, naming the stages whose version should have moved: the one rule
+//!   above, caught on the local store.
+//!
+//! Every [`Cache`] of one directory in a process shares what was used, so a cook, its
+//! audit, its index and its packs are one cook to them. Deleting the directory, or `cargo clean`, is always
+//! safe.
+//!
 //! # Later milestones
 //!
-//! - A shared cache (CI and other machines) behind the same key, checked before the local one.
-//! - Pruning: entries are never removed today. Deleting the directory, or `cargo clean`, is
-//!   always safe.
-//! - A stat cache (path, size, modification time → source hash), once content is large
-//!   enough that hashing every source on every run shows up.
+//! - A shared cache (CI and other machines) behind the same key, checked after the local one (M6 C10), and
+//!   a nightly check of its hits against their sources.
 
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::fs;
 use std::io::{self, Read as _, Write as _};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::time::{Duration, UNIX_EPOCH};
 
 use sapphire_assets::pack::Codec;
 use sapphire_assets::{AssetId, AssetKind};
@@ -232,6 +247,14 @@ impl CacheKey {
         Self::derive(PACK_CONTEXT, &((packer.name, packer.version), name, assets, pipeline_keys, names))
     }
 
+    /// The key an entry's path spells: its fan-out directory's two hex digits and its file's 62.
+    fn from_hex(prefix: &str, rest: &str) -> Option<Self> {
+        if prefix.len() != 2 || rest.len() != 2 * blake3::OUT_LEN - 2 || !is_hex(prefix) || !is_hex(rest) {
+            return None;
+        }
+        blake3::Hash::from_hex(format!("{prefix}{rest}")).ok().map(|hash| Self(*hash.as_bytes()))
+    }
+
     /// blake3 in derive-key mode over `inputs` as postcard encodes them.
     fn derive(context: &str, inputs: &impl Serialize) -> Self {
         let bytes = sapphire_serialize::postcard::to_allocvec(inputs).expect("key inputs always encode");
@@ -279,11 +302,62 @@ const ENTRY_HEADER_LEN: usize = 4 + 4 + 8 + blake3::OUT_LEN;
 #[derive(Clone, Debug)]
 pub struct Cache {
     root: PathBuf,
+    store: Arc<Store>,
+}
+
+/// What every [`Cache`] of one directory in a process shares: one cook's view of it.
+#[derive(Debug)]
+struct Store {
+    /// Every key this cook read or wrote: [`Cache::prune`] never removes one.
+    used: Mutex<HashSet<CacheKey>>,
+    /// When the store was opened, in seconds since 1970: what a hit's entry is touched to.
+    opened: u64,
+}
+
+/// The stores open in this process, by their directory made canonical.
+static STORES: Mutex<Option<HashMap<PathBuf, Weak<Store>>>> = Mutex::new(None);
+
+/// How long before a cook began an entry's last use must have been set for a hit to set it again: a cook of
+/// nothing new within the hour writes nothing to the store, and least recently used is still right to the
+/// hour.
+pub const TOUCH_AFTER: Duration = Duration::from_secs(60 * 60);
+
+/// What [`Cache::prune`] did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Pruned {
+    /// Entries removed.
+    pub entries: u64,
+    /// What they held.
+    pub bytes: u64,
+    /// What the store holds after.
+    pub kept: u64,
+    /// What the cook read or wrote, which pruning keeps whatever the size.
+    pub used: u64,
 }
 
 impl Cache {
+    /// The store at `root`, sharing what was used with every other `Cache` of it alive in this process. Hold
+    /// one across a run that cooks, audits, indexes and packs, as `cook` does: each `Cache::new` while none
+    /// lives starts a new record, and pruning keeps only what the record holds.
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into() }
+        let root = root.into();
+        // Made first, so every spelling of it, `..`s and links included, is one record from the start: a
+        // store a cook can't make is an error at its first write.
+        let _ = fs::create_dir_all(&root);
+        let absolute =
+            fs::canonicalize(&root).or_else(|_| std::path::absolute(&root)).unwrap_or_else(|_| root.clone());
+        let mut stores = STORES.lock().unwrap_or_else(PoisonError::into_inner);
+        let stores = stores.get_or_insert_with(HashMap::new);
+        stores.retain(|_, store| store.strong_count() > 0);
+        let store = stores.get(&absolute).and_then(Weak::upgrade).unwrap_or_else(|| {
+            let store = Arc::new(Store {
+                used: Mutex::new(HashSet::new()),
+                opened: sapphire_time::calendar_seconds(),
+            });
+            stores.insert(absolute, Arc::downgrade(&store));
+            store
+        });
+        Self { root, store }
     }
 
     /// Where the entry for `key` lives.
@@ -297,9 +371,18 @@ impl Cache {
     pub fn output_hash(&self, key: &CacheKey) -> Result<Option<blake3::Hash>, CacheError> {
         let path = self.entry_path(key);
         let mut header = [0; ENTRY_HEADER_LEN];
-        let read = fs::File::open(&path).and_then(|mut file| file.read_exact(&mut header));
+        let read = fs::File::open(&path).and_then(|mut file| {
+            file.read_exact(&mut header)?;
+            Ok(file)
+        });
         match read {
-            Ok(()) => Ok(parse_header(&header).map(|(_, hash)| hash)),
+            Ok(file) => {
+                let hash = parse_header(&header).map(|(_, hash)| hash);
+                if hash.is_some() {
+                    self.used(key, &path, &file);
+                }
+                Ok(hash)
+            }
             Err(error) if is_absent(&error) => Ok(None),
             Err(source) => Err(CacheError { path, source }),
         }
@@ -332,7 +415,12 @@ impl Cache {
             Ok(Some(payload))
         };
         match read() {
-            Ok(output) => Ok(output),
+            Ok(output) => {
+                if output.is_some() {
+                    self.used(key, &path, &file);
+                }
+                Ok(output)
+            }
             Err(error) if is_absent(&error) => Ok(None),
             Err(source) => Err(CacheError { path, source }),
         }
@@ -349,12 +437,126 @@ impl Cache {
         header[16..].copy_from_slice(blake3::hash(output).as_bytes());
         let dir = path.parent().expect("entries live in a fan-out directory");
         fs::create_dir_all(dir).map_err(error)?;
+        self.store.used.lock().unwrap_or_else(PoisonError::into_inner).insert(*key);
         crate::meta::replace_file_with(&path, |file| {
             file.write_all(&header)?;
             file.write_all(output)
         })
         .map_err(error)
     }
+
+    /// Records that this cook used the entry for `key`, open as `file` at `path`, and the first time it does,
+    /// sets the entry's last use if that was set more than [`TOUCH_AFTER`] before the cook began. Last use is
+    /// a hint for pruning, so a store that won't take it is left as it is.
+    fn used(&self, key: &CacheKey, path: &Path, file: &fs::File) {
+        if !self.store.used.lock().unwrap_or_else(PoisonError::into_inner).insert(*key) {
+            return;
+        }
+        let opened = UNIX_EPOCH + Duration::from_secs(self.store.opened);
+        let last = file.metadata().and_then(|metadata| metadata.modified());
+        if last.is_ok_and(|last| last + TOUCH_AFTER < opened) {
+            let _ = fs::File::options().write(true).open(path).and_then(|file| file.set_modified(opened));
+        }
+    }
+
+    /// Removes the entries least recently used, by their modification times, until the store holds at most
+    /// `max` bytes, but never one this cook read or wrote: a store whose cook used more
+    /// than `max` keeps what it used. Files that aren't entries (another cook's temporary files) are left
+    /// alone and not counted.
+    pub fn prune(&self, max: u64) -> Result<Pruned, CacheError> {
+        let error = |path: &Path| {
+            let path = path.to_owned();
+            move |source| CacheError { path, source }
+        };
+        let used = self.store.used.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let mut pruned = Pruned::default();
+        let dirs = match fs::read_dir(&self.root) {
+            Ok(dirs) => dirs,
+            Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(pruned),
+            Err(source) => return Err(CacheError { path: self.root.clone(), source }),
+        };
+        let mut candidates = Vec::new();
+        for dir in dirs {
+            let dir = dir.map_err(error(&self.root))?;
+            let prefix = dir.file_name();
+            let Some(prefix) = prefix.to_str().filter(|name| name.len() == 2 && is_hex(name)) else {
+                continue;
+            };
+            if !dir.file_type().map_err(error(&dir.path()))?.is_dir() {
+                continue;
+            }
+            for entry in fs::read_dir(dir.path()).map_err(error(&dir.path()))? {
+                let entry = entry.map_err(error(&dir.path()))?;
+                let name = entry.file_name();
+                let Some(key) = name.to_str().and_then(|rest| CacheKey::from_hex(prefix, rest)) else {
+                    continue;
+                };
+                let metadata = match entry.metadata() {
+                    Ok(metadata) => metadata,
+                    // Removed meanwhile, by another cook's pruning.
+                    Err(source) if source.kind() == io::ErrorKind::NotFound => continue,
+                    Err(source) => return Err(error(&entry.path())(source)),
+                };
+                pruned.kept += metadata.len();
+                if used.contains(&key) {
+                    pruned.used += metadata.len();
+                } else {
+                    let last = metadata.modified().unwrap_or(UNIX_EPOCH);
+                    candidates.push((last, entry.path(), metadata.len()));
+                }
+            }
+        }
+        candidates.sort();
+        for (_, path, len) in candidates {
+            if pruned.kept <= max {
+                break;
+            }
+            match fs::remove_file(&path) {
+                Ok(()) => {}
+                Err(source) if source.kind() == io::ErrorKind::NotFound => {}
+                Err(source) => return Err(error(&path)(source)),
+            }
+            pruned.kept -= len;
+            pruned.entries += 1;
+            pruned.bytes += len;
+        }
+        Ok(pruned)
+    }
+}
+
+/// A size in bytes as `cook --cache-max` takes it: a whole number of bytes, or with `K`, `M`, `G` or `T` after
+/// it (binary: `10G` is 10 GiB; `KiB`, `MiB`, `GiB`, `TiB` and a trailing `B` read the same).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Size(pub u64);
+
+/// A size [`Size`] can't read.
+#[derive(Debug, thiserror::Error)]
+#[error("not a size: give bytes, or a whole number with K, M, G or T after it (10G)")]
+pub struct SizeError;
+
+impl std::str::FromStr for Size {
+    type Err = SizeError;
+
+    fn from_str(text: &str) -> Result<Self, SizeError> {
+        let upper = text.trim().to_ascii_uppercase();
+        let text = upper.strip_suffix("IB").or_else(|| upper.strip_suffix('B')).unwrap_or(&upper);
+        let digits = text.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+        let shift = match &text[digits.len()..] {
+            "" => 0,
+            "K" => 10,
+            "M" => 20,
+            "G" => 30,
+            "T" => 40,
+            _ => return Err(SizeError),
+        };
+        let count: u64 = digits.trim().parse().map_err(|_| SizeError)?;
+        count.checked_mul(1 << shift).map(Size).ok_or(SizeError)
+    }
+}
+
+/// Whether `text` is lowercase hex digits only, as an entry's path spells a key.
+fn is_hex(text: &str) -> bool {
+    text.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// An entry header's payload length and hash, or `None` if it isn't one this build wrote.
@@ -577,5 +779,102 @@ mod tests {
         entry.truncate(ENTRY_HEADER_LEN + 3);
         fs::write(&path, &entry).unwrap();
         assert_eq!(cache.get(&key).unwrap(), None, "valid header, truncated payload");
+    }
+
+    /// A key from one byte, for a store's tests.
+    fn key_of(n: u8) -> CacheKey {
+        CacheKey([n; 32])
+    }
+
+    /// Sets the entry for `key`'s last use to `seconds` after 2026-01-01.
+    fn last_used(cache: &Cache, key: &CacheKey, seconds: u64) {
+        let file = fs::File::options().write(true).open(cache.entry_path(key)).unwrap();
+        file.set_modified(UNIX_EPOCH + Duration::from_secs(1_767_225_600 + seconds)).unwrap();
+    }
+
+    #[test]
+    fn pruning_removes_the_least_recently_used_and_never_what_the_cook_used() {
+        let dir = TempDir::new("cache_prune");
+        let entry = ENTRY_HEADER_LEN as u64 + 1000;
+        {
+            let earlier = Cache::new(dir.path());
+            for n in 0..10 {
+                earlier.put(&key_of(n), &[n; 1000]).unwrap();
+                last_used(&earlier, &key_of(n), u64::from(n));
+            }
+            // Another cook's temporary file isn't an entry.
+            fs::write(dir.path().join("00/stray.tmp"), b"half written").unwrap();
+        }
+        // A later cook, which reads the two oldest and writes one more.
+        let cache = Cache::new(dir.path());
+        assert_eq!(cache.get(&key_of(0)).unwrap(), Some(vec![0; 1000]));
+        assert!(cache.output_hash(&key_of(1)).unwrap().is_some());
+        cache.put(&key_of(10), &[10; 1000]).unwrap();
+        let pruned = cache.prune(5 * entry).unwrap();
+        assert_eq!(pruned, Pruned { entries: 6, bytes: 6 * entry, kept: 5 * entry, used: 3 * entry });
+        let held = |n| cache.entry_path(&key_of(n)).exists();
+        assert!([0, 1, 10].into_iter().all(held), "what the cook used stays");
+        assert!((2..8).all(|n| !held(n)), "the least recently used go first");
+        assert!((8..10).all(held), "and only until the store is small enough");
+        assert!(dir.path().join("00/stray.tmp").exists());
+
+        // A size smaller than what the cook used keeps what it used, and nothing else.
+        let pruned = cache.prune(0).unwrap();
+        assert_eq!(pruned, Pruned { entries: 2, bytes: 2 * entry, kept: 3 * entry, used: 3 * entry });
+        assert_eq!((0..=255).filter(|&n| held(n)).collect::<Vec<u8>>(), [0, 1, 10]);
+    }
+
+    #[test]
+    fn a_hit_sets_an_old_entrys_last_use_to_when_the_cook_began_once() {
+        let dir = TempDir::new("cache_touch");
+        let (old, recent) = (key_of(1), key_of(2));
+        {
+            let earlier = Cache::new(dir.path());
+            earlier.put(&old, b"old").unwrap();
+            earlier.put(&recent, b"recent").unwrap();
+            last_used(&earlier, &old, 0);
+        }
+        let cache = Cache::new(dir.path());
+        let modified = |key| fs::metadata(cache.entry_path(key)).unwrap().modified().unwrap();
+        let recent_before = modified(&recent);
+        let began = UNIX_EPOCH + Duration::from_secs(cache.store.opened);
+        assert!(cache.get(&old).unwrap().is_some());
+        assert_eq!(modified(&old), began, "an entry last used long ago is used now");
+        assert!(cache.output_hash(&recent).unwrap().is_some());
+        assert_eq!(modified(&recent), recent_before, "one used within the hour isn't written to");
+        // Once a cook: a second hit doesn't write again.
+        last_used(&cache, &old, 5);
+        assert!(cache.get(&old).unwrap().is_some());
+        assert_ne!(modified(&old), began);
+    }
+
+    #[test]
+    fn every_cache_of_one_store_shares_its_record_while_one_lives() {
+        let dir = TempDir::new("cache_shared");
+        // Not made yet, and spelled two ways: one record.
+        let store = dir.path().join("store");
+        let first = Cache::new(&store);
+        let second = Cache::new(dir.path().join("other/../store"));
+        assert!(Arc::ptr_eq(&first.store, &second.store));
+        second.put(&key_of(1), b"put by the second").unwrap();
+        drop(second);
+        assert!(first.store.used.lock().unwrap().contains(&key_of(1)));
+        drop(first);
+        assert!(Cache::new(&store).store.used.lock().unwrap().is_empty(), "a new run starts afresh");
+    }
+
+    #[test]
+    fn sizes_read_as_bytes_or_with_a_binary_unit() {
+        let size = |text: &str| text.parse::<Size>().map(|Size(bytes)| bytes).ok();
+        assert_eq!(size("4096"), Some(4096));
+        assert_eq!(size("500M"), Some(500 << 20));
+        assert_eq!(size("10G"), Some(10 << 30));
+        assert_eq!(size("10GiB"), Some(10 << 30));
+        assert_eq!(size("2tb"), Some(2 << 40));
+        assert_eq!(size("64K"), Some(64 << 10));
+        assert_eq!(size("12B"), Some(12));
+        for bad in ["", "G", "1.5G", "-1", "10X", "99999999999T"] {
+            assert_eq!(size(bad), None, "{bad:?}");
+        }
     }
 }

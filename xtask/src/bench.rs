@@ -201,6 +201,7 @@ pub fn cook_with(preset: Preset, cook: Cook, cells: CellLevels) -> anyhow::Resul
         code: None,
         locked: true,
         report: false,
+        cache_max: None,
     };
     content::run_pipeline_cook(&pipeline, &run)?;
     lock.unlock()?;

@@ -43,7 +43,7 @@ Usage: cargo xtask [--locked] <command> [options]
 Commands:
   check-layers
       Check crate layering against xtask/layers.toml (spec §4.1, rules R1 and R8).
-  content [--cook desktop|mobile|editor] [--report] [--watch]
+  content [--cook desktop|mobile|editor] [--report] [--cache-max <size>] [--watch]
       Generate missing sample sources under content/, then cook content/ into
       target/content/loose/<cook>/ and pack it into target/content/<cook>/ (default cook:
       desktop). Only assets whose inputs changed are cooked or compressed again (cache:
@@ -51,7 +51,9 @@ Commands:
       `editor` is the desktop cook with what only an editor reads (each zone's shapes), in
       target/content/editor/, which no app ships.
       --report prints how long each phase of the pipeline's cook took, and its slowest stages and
-      assets (M6 C12), which no file it writes holds.
+      assets (M6 C12), which no file it writes holds, and what the cache answered.
+      --cache-max prunes the cache to <size> (bytes, or 500M, 10G) after the cook, least recently
+      used first, never what the cook used (M6 C11).
       --watch then cooks again each time a file in content/ changes, until interrupted (M6 C4): a
       running dev app's hot reload remounts the packs that rewrites, and `link watch` pushes them
       to a device reading the cook. A cook that fails is printed and the watch goes on.
@@ -354,12 +356,14 @@ fn run(mut args: cli::Args) -> anyhow::Result<()> {
         "content" => {
             let cook = args.value::<Cook>("--cook")?.unwrap_or(Cook::Desktop);
             let report = args.flag("--report");
+            let cache_max = args.value::<String>("--cache-max")?;
             let watch = args.flag("--watch");
             args.finish(false)?;
+            let flags = content::CookFlags { report, cache_max: cache_max.as_deref() };
             if watch {
-                return content::watch::run(cook, report);
+                return content::watch::run(cook, flags);
             }
-            let cooked = content::cook_reporting(cook, report)?;
+            let cooked = content::cook_reporting(cook, flags)?;
             eprintln!("cooked content for {cook} into {}", cooked.dir.display());
             Ok(())
         }

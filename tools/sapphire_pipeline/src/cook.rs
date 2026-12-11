@@ -854,6 +854,18 @@ pub enum CookError {
     Meta(#[from] MetaError),
     #[error("{} or a file it reads changed during the cook; cook again", path.display())]
     SourceChanged { path: PathBuf },
+    #[error(
+        "{} recooked from {} isn't what the cache holds under its key: importer `{}` (version {}) or cooker `{}` \
+         (version {}) changed what it makes without its version moving; bump the one that changed (deleting the \
+         cache serves until then)",
+        output.display(),
+        path.display(),
+        importer.name,
+        importer.version,
+        cooker.name,
+        cooker.version
+    )]
+    StaleStage { path: PathBuf, output: PathBuf, importer: Stage, cooker: Stage },
     #[error("failed to import {}", path.display())]
     Import {
         path: PathBuf,
@@ -1248,7 +1260,7 @@ pub struct CookOptions<'a> {
 }
 
 /// What a cook did with one asset.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CookStatus {
     /// Cooked from its source: a cache miss, or no cache.
     Cooked,
@@ -1356,6 +1368,8 @@ pub struct CookReport {
     /// Each river's reading, in the plan's order of zones and then each zone's cooked water's, by ID (M6 H3a):
     /// what `cook --report` gives a line each.
     pub rivers: Vec<zone::river::RiverLine>,
+    /// How many hits [`cook_dir_verifying`] recooked from their sources and found as the cache holds them.
+    pub verified: usize,
 }
 
 impl CookReport {
@@ -1460,6 +1474,27 @@ pub fn cook_dir(
     cook_dir_on(source_root, out_root, options, workers)
 }
 
+/// [`cook_dir`], then recooking a sample of its hits from their sources as `verify` asks (`cook --verify-hits`,
+/// M6 C11): a hit whose bytes differ from what its recipe makes now fails the cook with
+/// [`CookError::StaleStage`], naming the asset and its stages, one of which should have bumped its version. The
+/// sample is the same for the same seed and the same hits. [`CookReport::verified`] counts what was recooked.
+pub fn cook_dir_verifying(
+    source_root: &Path,
+    out_root: &Path,
+    options: &CookOptions<'_>,
+    verify: VerifyHits,
+) -> Result<CookReport, CookError> {
+    let workers = thread::available_parallelism().map_or(1, usize::from).min(COOK_WORKERS);
+    cook_dir_checked(source_root, out_root, options, workers, &|_| {}, Some(verify))
+}
+
+/// How many of a cook's hits [`cook_dir_verifying`] recooks, and the seed that picks them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VerifyHits {
+    pub count: usize,
+    pub seed: u64,
+}
+
 /// [`cook_dir`], on up to `workers` threads.
 fn cook_dir_on(
     source_root: &Path,
@@ -1486,6 +1521,18 @@ fn cook_dir_through(
     options: &CookOptions<'_>,
     workers: usize,
     reached: &dyn Fn(CookStage),
+) -> Result<CookReport, CookError> {
+    cook_dir_checked(source_root, out_root, options, workers, reached, None)
+}
+
+/// [`cook_dir_through`], recooking a sample of the cook's hits as `verify` asks ([`cook_dir_verifying`]).
+fn cook_dir_checked(
+    source_root: &Path,
+    out_root: &Path,
+    options: &CookOptions<'_>,
+    workers: usize,
+    reached: &dyn Fn(CookStage),
+    verify: Option<VerifyHits>,
 ) -> Result<CookReport, CookError> {
     let mut watch = Stopwatch::start();
     let mut timings = CookTimings::default();
@@ -1756,6 +1803,10 @@ fn cook_dir_through(
     timings.ended(Phase::Clips, &mut watch);
     in_turn(vec![move_sets, materials, variants, probe_grids, scatter, trunks, navigation, own_zones])?;
     timings.ended(Phase::Dependent, &mut watch);
+    let verified = verify.map_or(Ok(0), |verify| verify_hits(tree, &cooked, verify))?;
+    if verify.is_some() {
+        timings.ended(Phase::Verify, &mut watch);
+    }
     let assets: Vec<CookedAsset> =
         cooked.into_iter().map(|asset| asset.expect("every planned asset was cooked")).collect();
     let localization = check_localization(&assets)?;
@@ -1787,7 +1838,78 @@ fn cook_dir_through(
         waivers,
         timings,
         rivers,
+        verified,
     })
+}
+
+/// Recooks a sample of `cooked`'s hits, those from the cache or up to date, from their sources, bypassing the
+/// cache, and holds each to its output's hash: see [`cook_dir_verifying`]. Returns how many it recooked.
+fn verify_hits(
+    tree: PlannedTree<'_>,
+    cooked: &[Option<CookedAsset>],
+    verify: VerifyHits,
+) -> Result<usize, CookError> {
+    let hits: Vec<usize> = (cooked.iter().enumerate())
+        .filter(|(_, asset)| asset.as_ref().is_some_and(|asset| asset.status != CookStatus::Cooked))
+        .map(|(index, _)| index)
+        .collect();
+    let sample = seeded_sample(hits, verify.count, verify.seed);
+    let remembered = Remembered::default();
+    // Nothing nested comes from the store either: a navmesh's tiles, a key pose's answer and a zone's parse
+    // are made again, so a forgotten bump in them is caught too.
+    let tree = PlannedTree { cache: None, ..tree };
+    let assets = tree.assets(cooked, &remembered);
+    for &index in &sample {
+        let planned = &tree.plan[index];
+        let asset = cooked[index].as_ref().expect("a hit has cooked");
+        let Planned { asset: SourceAsset { path, meta }, part, skeleton, recipe, output, .. } = planned;
+        let recooked = guarded(path, || {
+            let source = assets.last_source.read(path)?;
+            // What it reads must be what it was keyed by, or a save meanwhile would be blamed on a stage.
+            if asset_key(planned, &source, &assets, tree.cook)? != asset.key {
+                return Err(CookError::SourceChanged { path: path.clone() });
+            }
+            let bytes = &source.bytes;
+            // A move set bakes from its clips' sources, which its key doesn't hold: a clip saved meanwhile is
+            // a save too, as `finish_asset` checks.
+            if !baked_clips_as_keyed(planned, bytes, &assets, tree.cook)? {
+                return Err(CookError::SourceChanged { path: path.clone() });
+            }
+            let mut note = None;
+            cook_source(path, meta.id, bytes, &meta.importer, part, *skeleton, tree.cook, &assets, &mut note)
+        })?;
+        if blake3::hash(&recooked) != asset.output_hash {
+            return Err(CookError::StaleStage {
+                path: path.clone(),
+                output: output.clone(),
+                importer: recipe.importer,
+                cooker: recipe.cooker,
+            });
+        }
+    }
+    Ok(sample.len())
+}
+
+/// `count` of `items`, or all of them if there are no more, picked by `seed` (SplitMix64, a partial
+/// Fisher-Yates shuffle), in their order.
+fn seeded_sample(mut items: Vec<usize>, count: usize, seed: u64) -> Vec<usize> {
+    let mut state = seed;
+    let mut next = || {
+        state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    };
+    let count = count.min(items.len());
+    for picked in 0..count {
+        let left = (items.len() - picked) as u64;
+        let other = picked + (next() % left) as usize;
+        items.swap(picked, other);
+    }
+    items.truncate(count);
+    items.sort_unstable();
+    items
 }
 
 /// Each river's line for `cook --report`, from the cooked `.szone` of each zone with a river.
@@ -4859,10 +4981,9 @@ fn source_dependencies(
                 |source: ClipCookError| CookError::Clip { path: path.to_owned(), source: Box::new(source) };
             let id = if let Part::KeyPose { rig, .. } = part { Some(*rig) } else { settings.rig };
             let rig = assets.key_pose_rig(id).map_err(|source| clip_error(source.into()))?;
-            let document = keypose::read(bytes).map_err(|source| clip_error(source.into()))?;
             let mut dependencies = rig.dependencies("key pose");
             // Only a document that names morph weights reads the mesh.
-            if document.names_morphs()
+            if key_pose_names_morphs(path, bytes, assets)?
                 && let Some(mesh) = rig.mesh
             {
                 dependencies.push(Dependency::Asset { id: mesh.id, key: mesh.key });
@@ -6133,6 +6254,29 @@ fn file_hash(path: &Path) -> Result<Option<blake3::Hash>, CookError> {
     hasher.update_reader(file).map_err(read_error)?;
     Ok(Some(hasher.finalize()))
 }
+
+/// Whether the key-pose document `bytes`, read from `path`, names morph weights: kept under
+/// [`CacheKey::parsed`] by its answer, so keying it again reads it rather than parsing it (M6 C11).
+fn key_pose_names_morphs(path: &Path, bytes: &[u8], assets: &Assets<'_>) -> Result<bool, CookError> {
+    let key = CacheKey::parsed(&blake3::hash(bytes), KEY_POSE_MORPHS);
+    if let Some(cache) = assets.cache
+        && let Some(answer) = cache.get(&key)?
+        && let [answer @ (0 | 1)] = answer[..]
+    {
+        return Ok(answer == 1);
+    }
+    let document = keypose::read(bytes)
+        .map_err(|error| CookError::Clip { path: path.to_owned(), source: Box::new(error.into()) })?;
+    let names = document.names_morphs();
+    if let Some(cache) = assets.cache {
+        cache.put(&key, &[u8::from(names)])?;
+    }
+    Ok(names)
+}
+
+/// How [`key_pose_names_morphs`] reads a document: [`keypose::IMPORTER`]'s parse, kept by its answer. A change
+/// to what `KeyPoseClip::names_morphs` answers bumps [`keypose::IMPORTER`], which this borrows its version from.
+const KEY_POSE_MORPHS: Stage = Stage { name: "keypose names morphs", version: keypose::IMPORTER.version };
 
 /// Removes files under `out_root` with one of `extensions`, or temporary ones, that `keep`
 /// doesn't keep, then any directories that leaves empty. Returns the removed files. The cook
@@ -8489,6 +8633,100 @@ mod tests {
             matches!(&error, CookError::Meta(MetaError::Missing { sources }) if *sources == [map.clone()]),
             "{error:?}"
         );
+    }
+    impl Scratch {
+        /// Cooks the desktop tree into `out` and packs it into `packs`, as `cook --packs` does, with the store at
+        /// `cache` held for the run, recooking hits as `verify` asks.
+        fn cook_and_pack(
+            &self,
+            out: &Path,
+            packs: &Path,
+            cache: Option<&Path>,
+            verify: Option<VerifyHits>,
+        ) -> Result<CookReport, CookError> {
+            let _store = cache.map(Cache::new);
+            let options = CookOptions { cook: Cook::Desktop, cache, locked: false, editor: false };
+            let report = cook_dir_checked(&self.source(), out, &options, 2, &|_| {}, verify)?;
+            crate::pack::pack_cooked(&report, packs, cache).unwrap();
+            Ok(report)
+        }
+    }
+
+    /// Pruning changes no byte a cook writes: from a store pruned to nothing, what was pruned cooks again to
+    /// the same loose files and packs.
+    #[test]
+    fn a_pruned_store_cooks_the_same_bytes() {
+        let scratch = Scratch::new("cook_pruned_store");
+        scratch.add_hair();
+        scratch.add_mannequin("mannequin.glb");
+        let root = scratch.dir.path();
+        let (cache, out, packs) = (root.join("cache"), scratch.out(), root.join("packs"));
+        let cold = scratch.cook_and_pack(&out, &packs, Some(&cache), None).unwrap();
+        assert!(cold.assets.iter().all(|asset| asset.status == CookStatus::Cooked));
+        let (loose, packed) = (files_under(&out), files_under(&packs));
+        let pruned = Cache::new(&cache).prune(0).unwrap();
+        assert!(pruned.entries > 0 && pruned.used == 0, "{pruned:?}");
+        let after = scratch.cook_and_pack(&out, &packs, Some(&cache), None).unwrap();
+        assert!(after.assets.iter().any(|asset| asset.status == CookStatus::Cooked));
+        assert_eq!(files_under(&out), loose);
+        assert_eq!(files_under(&packs), packed);
+    }
+
+    /// `cook --verify-hits` finds a stage whose output changed without its version moving, whether the hit
+    /// came from the store or was up to date.
+    #[test]
+    fn verifying_hits_finds_a_forgotten_version_bump() {
+        const LONE: &str = "a1b2c3d4-0000-4000-8000-0000000000b1";
+        let scratch = Scratch::new("cook_verify_hits");
+        scratch.add_hair();
+        let color = TextureClass::Color(ColorSettings::default());
+        let lone = scratch.add_texture("lone.png", LONE, color, 7);
+        let root = scratch.dir.path();
+        let (cache, out, packs) = (root.join("cache"), scratch.out(), root.join("packs"));
+        let cook = |verify| scratch.cook_and_pack(&out, &packs, Some(&cache), verify);
+        let cold = cook(Some(VerifyHits { count: 100, seed: 1 })).unwrap();
+        assert_eq!(cold.verified, 0, "a cold cook has no hits");
+        let all = cook(Some(VerifyHits { count: 100, seed: 1 })).unwrap();
+        assert_eq!(all.verified, all.assets.len());
+        let two = cook(Some(VerifyHits { count: 2, seed: 1 })).unwrap();
+        assert_eq!(two.verified, 2);
+
+        // The store holds what an older cooker made of the lone texture, and the cooker's version didn't move:
+        // here, another texture's bytes under its key.
+        let asset = |report: &CookReport, wanted: &str| {
+            report.assets.iter().find(|asset| asset.id == id(wanted)).cloned().unwrap()
+        };
+        let (lone_asset, albedo) = (asset(&all, LONE), asset(&all, ALBEDO));
+        let stale = fs::read(&albedo.output).unwrap();
+        Cache::new(&cache).put(&lone_asset.key, &stale).unwrap();
+        let caught = |error: CookError| match error {
+            CookError::StaleStage { path, output, importer, cooker } => {
+                assert_eq!((path, output), (lone.clone(), lone_asset.output.clone()));
+                assert_eq!((importer, cooker), (image::IMPORTER, texture::COOKER));
+            }
+            other => panic!("{other:?}"),
+        };
+        // From the store: its output is gone.
+        fs::remove_file(&lone_asset.output).unwrap();
+        caught(cook(Some(VerifyHits { count: 100, seed: 1 })).unwrap_err());
+        // Up to date: its output is what the store holds.
+        fs::write(&lone_asset.output, &stale).unwrap();
+        caught(cook(Some(VerifyHits { count: 100, seed: 1 })).unwrap_err());
+        // Without checking, the cook takes the hit.
+        let taken = cook(None).unwrap();
+        assert_eq!(asset(&taken, LONE).output_hash, blake3::hash(&stale));
+    }
+
+    #[test]
+    fn a_seeded_sample_is_the_same_for_the_same_seed() {
+        let items: Vec<usize> = (0..50).collect();
+        let sample = seeded_sample(items.clone(), 5, 7);
+        assert_eq!(sample.len(), 5);
+        assert!(sample.is_sorted());
+        assert_eq!(seeded_sample(items.clone(), 5, 7), sample);
+        assert_ne!(seeded_sample(items.clone(), 5, 8), sample, "another seed, another sample");
+        assert_eq!(seeded_sample(items.clone(), 80, 7), items, "more than there are is all of them");
+        assert!(seeded_sample(items, 0, 7).is_empty());
     }
 }
 

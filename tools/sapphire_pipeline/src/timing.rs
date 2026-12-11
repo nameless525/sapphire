@@ -46,6 +46,8 @@ pub enum Phase {
     Clips,
     /// Move sets, materials, probe grids, navmeshes and zones, one at a time.
     Dependent,
+    /// Recooking a sample of the hits from their sources (`cook --verify-hits`, M6 C11).
+    Verify,
     /// The checks across what cooked: strings, dialogues and screens.
     Checks,
     /// The cook audit (M6 K1, [`crate::audit`]).
@@ -67,6 +69,7 @@ impl Phase {
             Self::Fonts => "fonts",
             Self::Clips => "shared skeletons and clips",
             Self::Dependent => "move sets, materials, probes, navmeshes, zones",
+            Self::Verify => "recooking hits to check them",
             Self::Checks => "checks across tables and screens",
             Self::Audit => "audit",
             Self::Index => "index",
@@ -184,6 +187,16 @@ impl fmt::Display for Slowest<'_> {
         for (phase, time) in &timings.phases {
             writeln!(f, "  {}  {}", seconds(*time), phase.name())?;
         }
+        // Keying's costs and the store's answers (M6 C11).
+        let status = |wanted| report.assets.iter().filter(|asset| asset.status == wanted).count();
+        writeln!(
+            f,
+            "  content cache: {} cooked (missed), {} from the store, {} up to date; {} hit(s) recooked to check",
+            status(CookStatus::Cooked),
+            status(CookStatus::Cached),
+            status(CookStatus::UpToDate),
+            report.verified
+        )?;
 
         // By first appearance, so equal times keep the report's order.
         let mut stages: Vec<(String, Duration, usize)> = Vec::new();
@@ -342,6 +355,7 @@ desktop: 3.900 s in all, 4 asset(s)
      2.500 s  cook what reads nothing cooked
      0.030 s  move sets, materials, probes, navmeshes, zones
      1.250 s  pack
+  content cache: 2 cooked (missed), 1 from the store, 1 up to date; 0 hit(s) recooked to check
   slowest stages, their assets' time on threads:
      2.000 s  vrm -> smesh (1 asset(s))
      0.712 s  image -> ktx2 (2 asset(s))

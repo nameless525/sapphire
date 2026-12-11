@@ -39,16 +39,15 @@ const POLL: Duration = Duration::from_millis(20);
 /// How many changed sources a cook's line names before it counts the rest.
 const NAMED: usize = 4;
 
-/// Cooks `content/` for `cook`, then again on each change, until interrupted; with `report`, each cook prints
-/// its phases and slowest stages and assets.
-pub fn run(cook: Cook, report: bool) -> anyhow::Result<()> {
+/// Cooks `content/` for `cook`, then again on each change, until interrupted, each cook as `flags` say.
+pub fn run(cook: Cook, flags: super::CookFlags<'_>) -> anyhow::Result<()> {
     let pipeline = super::pipeline()?;
     super::generate(&pipeline)?;
     let root = workspace::root().join(SOURCE_DIR);
     let mut sources = Sources::new(&root)?;
     let cook_now = |changes: &Changes, folders: usize| {
         let stopwatch = Stopwatch::start();
-        match super::cook_alone(&pipeline, &root, cook, report) {
+        match super::cook_alone(&pipeline, &root, cook, flags) {
             Ok(_) => eprintln!(
                 "{cook}: cooked in {:.2} s{}; watching {folders} folders of {} (Ctrl-C stops)",
                 stopwatch.elapsed().as_secs_f64(),

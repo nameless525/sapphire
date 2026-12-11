@@ -122,18 +122,26 @@ pub struct Cooked {
 /// Generates whatever sources are missing, then cooks all of `content/` for `cook`. Keep the
 /// result alive while copying from or running against its directory.
 pub fn cook(cook: Cook) -> anyhow::Result<Cooked> {
-    cook_reporting(cook, false)
+    cook_reporting(cook, CookFlags::default())
 }
 
-/// [`cook`], and with `report` the pipeline prints how long each phase of its cook took and the slowest
-/// stages and assets (M6 C12): `cargo xtask content --report`.
-pub fn cook_reporting(cook: Cook, report: bool) -> anyhow::Result<Cooked> {
+/// What `cargo xtask content` passes on to the pipeline's cook.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CookFlags<'a> {
+    /// Print how long each phase of the cook took and the slowest stages and assets (M6 C12).
+    pub report: bool,
+    /// Prune the content cache to this size after the cook, as the pipeline's `--cache-max` reads it (M6 C11).
+    pub cache_max: Option<&'a str>,
+}
+
+/// [`cook`], passing `flags` on: `cargo xtask content --report --cache-max <size>`.
+pub fn cook_reporting(cook: Cook, flags: CookFlags<'_>) -> anyhow::Result<Cooked> {
     let pipeline = pipeline()?;
 
     let source = workspace::root().join(SOURCE_DIR);
     generate(&pipeline)?;
 
-    let (out, lock) = cook_alone(&pipeline, &source, cook, report)?;
+    let (out, lock) = cook_alone(&pipeline, &source, cook, flags)?;
     // Another run may recook in the gap before the shared lock; its output is the same.
     lock.unlock()?;
     workspace::wait_for_lock(
@@ -147,7 +155,12 @@ pub fn cook_reporting(cook: Cook, report: bool) -> anyhow::Result<Cooked> {
 
 /// Cooks `source` for `cook` into its folders under the cook's lock, held alone: returns the packs' folder and
 /// the lock, still held.
-fn cook_alone(pipeline: &Path, source: &Path, cook: Cook, report: bool) -> anyhow::Result<(PathBuf, File)> {
+fn cook_alone(
+    pipeline: &Path,
+    source: &Path,
+    cook: Cook,
+    flags: CookFlags<'_>,
+) -> anyhow::Result<(PathBuf, File)> {
     let out = cooked_dir(cook);
     let lock = workspace::lock_file(&out.with_extension("lock"))?;
     workspace::wait_for_lock(
@@ -156,7 +169,7 @@ fn cook_alone(pipeline: &Path, source: &Path, cook: Cook, report: bool) -> anyho
         File::lock,
         &format!("to finish with the {cook} content"),
     )?;
-    run_cook(pipeline, source, &loose_dir(cook), &out, cook, report)?;
+    run_cook(pipeline, source, &loose_dir(cook), &out, cook, flags)?;
     Ok((out, lock))
 }
 
@@ -182,17 +195,17 @@ pub fn generate(pipeline: &Path) -> anyhow::Result<()> {
 /// the shared cache: what `cargo xtask patch rehearse` cooks its edited release from (M4 P4). Nothing else
 /// cooks into `packs`, so it takes no lock.
 pub fn cook_copy(source: &Path, loose: &Path, packs: &Path, cook: Cook) -> anyhow::Result<()> {
-    run_cook(&pipeline()?, source, loose, packs, cook, false)
+    run_cook(&pipeline()?, source, loose, packs, cook, CookFlags::default())
 }
 
-/// Runs the pipeline's cook of `source` into `loose` and `packs`, printing its times with `report`.
+/// Runs the pipeline's cook of `source` into `loose` and `packs`, as `flags` say.
 fn run_cook(
     pipeline: &Path,
     source: &Path,
     loose: &Path,
     packs: &Path,
     cook: Cook,
-    report: bool,
+    flags: CookFlags<'_>,
 ) -> anyhow::Result<()> {
     let code = workspace::root();
     let run = CookRun {
@@ -203,7 +216,8 @@ fn run_cook(
         cache: &cache_dir(),
         code: Some(&code),
         locked: workspace::locked(),
-        report,
+        report: flags.report,
+        cache_max: flags.cache_max,
     };
     run_pipeline_cook(pipeline, &run)
 }
@@ -221,6 +235,8 @@ pub struct CookRun<'a> {
     pub locked: bool,
     /// Print how long the cook's phases, stages and slowest assets took.
     pub report: bool,
+    /// Prune the cache to this size after the cook (`--cache-max`, M6 C11).
+    pub cache_max: Option<&'a str>,
 }
 
 /// Runs the pipeline's `cook` as `run` says.
@@ -248,6 +264,9 @@ pub fn run_pipeline_cook(pipeline: &Path, run: &CookRun<'_>) -> anyhow::Result<(
     }
     if run.report {
         command.arg("--report");
+    }
+    if let Some(size) = run.cache_max {
+        command.args(["--cache-max", size]);
     }
     workspace::run(&mut command)
 }

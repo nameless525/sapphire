@@ -169,6 +169,7 @@ fn source_of(error: &CookError) -> Option<&Path> {
         E::NonFiniteUv { path, .. }
         | E::UnsupportedSource { path, .. }
         | E::SourceChanged { path, .. }
+        | E::StaleStage { path, .. }
         | E::Import { path, .. }
         | E::Fbx { path, .. }
         | E::Assembly { path, .. }

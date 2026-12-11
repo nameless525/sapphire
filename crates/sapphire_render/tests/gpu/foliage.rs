@@ -1275,9 +1275,25 @@ fn a_lost_frame_leaves_no_trace_in_the_trail_and_its_first_frame_no_velocity() {
     let (first, first_velocity, _) = trail_walk(true, false, on, &stand, None);
     let (unpushed, unpushed_velocity, _) = trail_walk(true, false, off, &stand, None);
     assert_ne!(first.pixels, unpushed.pixels, "the first frame pushes");
-    // Read as numbers: a still pixel may hold either zero's sign.
+    // Read as numbers: a still pixel may hold either zero's sign, and WARP rounds a pushed plant's still velocity
+    // to the smallest half float (2^-24) beside zero (line 43's CI). A velocity read from last frame's buffer
+    // would be a whole frame's motion, many orders of magnitude over these two steps.
+    const STILL: f32 = 2.0 / 16_777_216.0;
     let read = |texels: &[[u8; 4]]| texels.iter().map(|texel| rg16f(texel)).collect::<Vec<_>>();
-    assert_eq!(read(&first_velocity), read(&unpushed_velocity), "and moves nothing");
+    let (first, unpushed) = (read(&first_velocity), read(&unpushed_velocity));
+    let moved: Vec<(usize, [f32; 2], [f32; 2])> = first
+        .iter()
+        .zip(&unpushed)
+        .enumerate()
+        .filter(|(_, (a, b))| (a[0] - b[0]).abs() > STILL || (a[1] - b[1]).abs() > STILL)
+        .map(|(index, (a, b))| (index, *a, *b))
+        .collect();
+    assert!(
+        moved.is_empty(),
+        "and moves nothing: {} texels moved, the first {:?}",
+        moved.len(),
+        moved.first()
+    );
 }
 
 /// M6 W15b, review N2: a zone trip starts grass's interaction buffer over. A body walks through the field's grass,

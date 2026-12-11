@@ -445,6 +445,9 @@ impl Flags<'_> {
             )?;
             // Its people, all there on the first frame, as its cells are.
             scene.finish_ambient(content, renderer, gpu);
+            // The tier's motion, as a clip's and a graph's take it (M6 W1b): before, a zone walk ran Desktop-High's
+            // springs, animation levels and ragdoll cap on every tier, its setup setting only the world's tier.
+            set_motion_tier(scene, quality.active().id, options);
         }
         Ok(())
     }

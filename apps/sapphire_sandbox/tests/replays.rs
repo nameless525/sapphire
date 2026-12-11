@@ -1147,6 +1147,44 @@ fn walking_a_zone_builds_no_pipeline_and_a_grid_left_out_is_named() {
     }
 }
 
+/// A zone walk runs its tier's motion (M6 W1b): its springs, its animation levels and its ragdolls' cap, as a clip's
+/// and a graph's stages do (`Scene::set_motion_tier`). Before, a zone's setup set the world's tier alone, so a phone's
+/// walk ran Desktop-High's. Each tier's walk says on its `zone walk` line the tier it was given (`motion_tier=`) and
+/// the tier whose springs the scene runs (`springs_tier=`, read from the scene's spring quality).
+#[test]
+#[ignore = "needs a GPU and cooked content (`cargo xtask content`)"]
+fn a_zone_walk_runs_its_tiers_motion() {
+    for (tier, name) in [("mobile-low", "Mobile-Low"), ("desktop-low", "Desktop-Low")] {
+        let output = sandbox(
+            &[
+                "--bench",
+                "30",
+                "--zone",
+                "lantern_ward",
+                "--zone-walk",
+                "tour",
+                "--draw-every",
+                "30",
+                "--tier",
+                tier,
+                "--size",
+                "64x36",
+                "--no-hot-reload",
+                "--live-link",
+                "off",
+            ],
+            &content(),
+        );
+        let log = log_of(&output);
+        assert!(output.status.success(), "{tier}: {log}");
+        let row =
+            log.lines().find(|line| line.contains("zone walk")).unwrap_or_else(|| panic!("{tier}: {log}"));
+        assert!(row.contains(&format!(" motion_tier={name}")), "{tier}: {row}");
+        // The springs it ran, read from the scene, not the tier it was told: Desktop-High's before.
+        assert!(row.contains(&format!(" springs_tier={name}")), "{tier}: {row}");
+    }
+}
+
 /// A capture declares no inventory: what its load uploads builds as it goes, and none of that stalls a frame, so
 /// it counts as prewarmed and its log names no first use. What a frame builds still counts: a debug view, built
 /// on the frame that first shows it.

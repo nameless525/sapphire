@@ -895,7 +895,7 @@ Each item names the package and why it waits.
 - **Twelve Ember Lancers beat the scripted party** (B5): a member falls by about tick 1,800 and all three by about 2,500, so `district-encounter` ends at 1,600 ticks. Whether that is the encounter's balance or the script's is a question for whoever tunes a fight. `ember_lancer.enemy.ron`'s header says only `party-three-kinds` fields it; the district's encounter does too.
 - **The cast's maps flatter memory, not detail** (B3): the budget enemy's and the ambient figures' maps are 256-texel paints scaled up to 1024 and 512, so they fill the pool as budgeted with little to see.
 - **The generated hero is the row, the look-dev VRM isn't** (B3): the look-dev character has 13 material slots and 155 joints, over mobile's 140. The generated phone figures are made at 140 (Z2); a cook-time skeleton cut for an authored character is owed with one (built by M6 C8: the look-dev character and Aster cook to 140 on mobile).
-- **A zone walk keeps Desktop-High's spring quality and animation levels on every tier** unless a clip or a graph plays (C10's finding: `set_motion_tier` runs only then), so a tier's animation figures from a walk with no graph aren't that tier's.
+- **A zone walk keeps Desktop-High's spring quality and animation levels on every tier** unless a clip or a graph plays (C10's finding: `set_motion_tier` runs only then), so a tier's animation figures from a walk with no graph aren't that tier's. **Answered (M6 W1b):** the sandbox's zone stage sets its tier's motion after the stand, and its `zone walk` line says whose (`motion_tier=`).
 
 **The look** (L1–L18):
 

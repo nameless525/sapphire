@@ -65,7 +65,7 @@ What that says:
 - **No present:** the bench waits for the GPU every frame (`apps/sapphire_sandbox/src/bench.rs:413`), so pacing, latency, input and heat aren't read.
 - **No phone:** a phone's GPU is several times slower by a factor nobody has measured, so the phone ranking in §5 uses shares of the frame, not milliseconds.
 
-Smaller distortions: twelve enemies on the phone tiers where their row says six (spec §3.4); zone walks kept Desktop-High's spring quality on every tier until W1b ([m6-handoff.md](m6-handoff.md), "The benchmark and its measurement"); the shipped game never turns the texture streamer on (the handoff's "Memory, streaming and patches"); the `kept` cascade mode was never timed; and the generated content flatters every row.
+Smaller distortions: twelve enemies on the phone tiers where their row says six (spec §3.4); zone walks ran Desktop-High's springs, animation levels and ragdoll cap on every tier until W1b gave them their tier's ([m6-handoff.md](m6-handoff.md), "The benchmark and its measurement"); the shipped game never turns the texture streamer on (the handoff's "Memory, streaming and patches"); the `kept` cascade mode was never timed; and the generated content flatters every row.
 
 So **the measured fight is a lower bound.** With a probe grid's lookup on every frame and a cut-in on the frames it plays, Desktop-High's shipped fight lands near 13 to 15 ms at p95 [E], 1 to 3 ms over its line rather than 0.03, with effects, unmeasured, on top. B4 and B5 replace that estimate with a measurement.
 

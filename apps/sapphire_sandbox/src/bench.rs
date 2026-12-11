@@ -85,6 +85,18 @@ use game_combat::combat::CombatOption;
 
 pub(crate) mod overlap;
 
+/// The tier whose springs `scene` runs (M6 W1b): the first whose [`spring_quality`] is the scene's, so a walk's
+/// `zone walk` line reads the motion it ran rather than the tier it was told.
+///
+/// [`spring_quality`]: sapphire_stage::animate::spring_quality
+fn springs_tier(scene: &sapphire_stage::scene::Scene) -> &'static str {
+    let running = scene.spring_quality();
+    sapphire_render::quality::TierId::ALL
+        .into_iter()
+        .find(|&tier| sapphire_stage::animate::spring_quality(tier) == running)
+        .map_or("none", sapphire_render::quality::TierId::name)
+}
+
 /// Frames run before measuring: first-use pipeline work and buffer growth settle here.
 const WARMUP_FRAMES: u32 = 60;
 
@@ -162,6 +174,8 @@ impl ZoneWalk {
             frame_thread_reads = now.reads - then.reads,
             frame_thread_decodes = now.decodes - then.decodes,
             frame_thread_builds = now.builds - then.builds,
+            motion_tier = %stage.scene.motion_tier(),
+            springs_tier = %springs_tier(&stage.scene),
             "zone walk"
         );
     }

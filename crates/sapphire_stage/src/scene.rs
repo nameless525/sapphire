@@ -2758,6 +2758,12 @@ impl Scene {
         self.set_world_tier(tier);
     }
 
+    /// The tier whose motion the stage runs ([`Self::set_motion_tier`]): Desktop-High's until a stage sets one.
+    #[must_use]
+    pub fn motion_tier(&self) -> TierId {
+        self.tier
+    }
+
     /// Plays the zone's crowd and the world's effects as `tier` does, from the next step on: how many ambient
     /// characters it draws and their animation levels (M5 C10), the world's effects' row of caps and levels by
     /// distance (M6 N10, [`world_budget`]), whose change ends what plays and starts the placed loops again, and the

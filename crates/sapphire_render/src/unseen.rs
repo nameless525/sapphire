@@ -11,10 +11,13 @@
 //!   shadow casters' vertex stage (`shadows.wgsl`'s `vs_shadow_caster`, positions alone, so no new WGSL), bound
 //!   to the main view, testing `GreaterEqual` with a small bias toward the camera. A draw whose query passed no
 //!   sample is unseen: every one of its samples was behind what the frame kept.
-//! - **Covered at all:** before that, a pass of the same draws with no depth test asks each whether it covers a
-//!   sample at all. One that doesn't is unseen with nothing in front of it ([`UnseenDraws::uncovered`]): wholly
-//!   off screen inside the view test's padding, or small enough to fall between the samples, which no
-//!   occlusion test takes and a coarser level, an impostor or a cluster's size test does.
+//! - **Covered at all:** before that, a pass of the same draws asks the opposite, whether a sample lies behind
+//!   the finished depth (`Less`, by the same bias), so each covered sample passes exactly one of the two tests.
+//!   An unseen draw none of whose samples was behind either covers none at all ([`UnseenDraws::uncovered`]):
+//!   wholly off screen inside the view test's padding, or small enough to fall between the samples, which no
+//!   occlusion test takes and a coarser level, an impostor or a cluster's size test does. Never a pass with no
+//!   depth test: with no fragment stage and no target either, such a pipeline has no output at all, and WARP
+//!   (D3D12) reported no sample passed, so every unseen draw read as uncovered there.
 //! - **Conservative:** what it calls unseen is. The bias lets a draw's own surface pass against itself however
 //!   the two vertex stages round, and draws whose surfaces the main pass cut (alpha-tested, dissolving) are
 //!   tested whole, so a draw hidden only behind a cutout's holes counts as seen.
@@ -92,8 +95,8 @@ pub struct UnseenDraws {
     pub untested: u32,
 }
 
-/// The pass's pipelines: the casters' vertex stage for each position format and no writes, by [`Ask`]: with no
-/// depth test, and with the test against the finished depth.
+/// The pass's pipelines: the casters' vertex stage for each position format and no writes, by [`Ask`]: each
+/// testing the finished depth, the two tests each other's complement.
 #[derive(Debug)]
 pub(crate) struct UnseenPipelines {
     asks: [[wgpu::RenderPipeline; PositionFormat::ALL.len()]; Ask::ALL.len()],
@@ -107,15 +110,15 @@ impl UnseenPipelines {
 /// What a draw's query asks, each in a pass and a query set of its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Ask {
-    /// Whether it covers a sample at all: no depth test.
-    Covers,
+    /// Whether a sample lies behind the finished depth: with [`Self::Survives`], whether it covers one at all.
+    Behind,
     /// Whether a sample survives the finished depth.
     Survives,
 }
 
 impl Ask {
     /// In their passes' order, which is their results' in a readback.
-    const ALL: [Self; 2] = [Self::Covers, Self::Survives];
+    const ALL: [Self; 2] = [Self::Behind, Self::Survives];
 
     fn index(self) -> usize {
         self as usize
@@ -327,7 +330,7 @@ impl UnseenCounter {
                     }),
                     occlusion_query_set: Some(&self.queries[ask.index()]),
                     // The graph pass's one pair of timestamps goes to its first render pass: it is never timed.
-                    timestamp_writes: if ask == Ask::Covers { ctx.timestamp_writes() } else { None },
+                    timestamp_writes: if ask == Ask::Behind { ctx.timestamp_writes() } else { None },
                     ..Default::default()
                 });
                 pass.set_bind_group(1, view_group, &[0]);
@@ -369,14 +372,14 @@ fn read(readback: &Readback, bytes: &[u8]) -> UnseenDraws {
 
 /// What frame `frame`'s pass counted from the results `bytes` of its tests of `draws` (in `bands`, their
 /// distance bands), with `untested` draws it left: each [`Ask`]'s results in turn, [`ASK_BYTES`] apart, a
-/// query's 8 bytes, all zero where no sample passed (Metal's result is a boolean, Vulkan's and D3D12's a count
-/// of samples).
+/// query's 8 bytes, all zero where no sample passed (Metal's and D3D12's result is a boolean, Vulkan's nonzero
+/// where any sample passed). An unseen draw none of whose samples was behind either covered none.
 fn count(frame: u64, untested: u32, draws: &[ListedDraw], bands: &[u8], bytes: &[u8]) -> UnseenDraws {
     let mut counted = UnseenDraws { frame, untested, ..UnseenDraws::default() };
-    let (covers, survives) = bytes.split_at(bytes.len().min(ASK_BYTES as usize));
+    let (behind, survives) = bytes.split_at(bytes.len().min(ASK_BYTES as usize));
     let none = |result: &[u8; QUERY_SIZE]| result.iter().all(|&byte| byte == 0);
-    let results = covers.as_chunks::<QUERY_SIZE>().0.iter().zip(survives.as_chunks::<QUERY_SIZE>().0);
-    for ((draw, &band), (covers, survives)) in draws.iter().zip(bands).zip(results) {
+    let results = behind.as_chunks::<QUERY_SIZE>().0.iter().zip(survives.as_chunks::<QUERY_SIZE>().0);
+    for ((draw, &band), (behind, survives)) in draws.iter().zip(bands).zip(results) {
         let triangles = u64::from(draw.triangles);
         counted.tested += 1;
         counted.tested_triangles += triangles;
@@ -387,7 +390,7 @@ fn count(frame: u64, untested: u32, draws: &[ListedDraw], bands: &[u8], bytes: &
                 counted.unseen_far += 1;
                 counted.unseen_far_triangles += triangles;
             }
-            if none(covers) {
+            if none(behind) {
                 counted.uncovered += 1;
                 counted.uncovered_triangles += triangles;
             }
@@ -407,10 +410,11 @@ fn build(
 ) -> UnseenPipelines {
     let module = shaders::module(device, Program::Shadows, sources);
     let pipeline = |ask: Ask, position| {
-        // Covering asks nothing of the depth; surviving tests it, from a little nearer.
-        let (compare, bias) = match ask {
-            Ask::Covers => (wgpu::CompareFunction::Always, wgpu::DepthBiasState::default()),
-            Ask::Survives => (wgpu::CompareFunction::GreaterEqual, BIAS),
+        // Both test the depth from the same little nearer, with complementary tests: a covered sample passes
+        // exactly one of them. An `Always` test would leave the pipeline with no output, which WARP doesn't count.
+        let compare = match ask {
+            Ask::Behind => wgpu::CompareFunction::Less,
+            Ask::Survives => wgpu::CompareFunction::GreaterEqual,
         };
         builds.render(
             device,
@@ -436,7 +440,7 @@ fn build(
                     depth_write_enabled: Some(false),
                     depth_compare: Some(compare),
                     stencil: Default::default(),
-                    bias,
+                    bias: BIAS,
                 }),
                 multisample: wgpu::MultisampleState { count: samples, ..Default::default() },
                 fragment: None,
@@ -453,9 +457,9 @@ mod tests {
     use super::*;
     use crate::draw::Entry;
 
-    /// A reading counts a draw unseen where its depth-tested query's eight bytes are all zero (Metal's are a
-    /// boolean, Vulkan's a count), splits the unseen past 64 m by the bands kept beside the draws and by
-    /// whether they covered a sample at all, and carries the untested.
+    /// A reading counts a draw unseen where its surviving query's eight bytes are all zero (Metal's and
+    /// D3D12's are a boolean, Vulkan's nonzero where any sample passed), splits the unseen past 64 m by the bands kept beside the draws and by
+    /// whether any sample was behind (covered at all), and carries the untested.
     #[test]
     fn a_reading_counts_the_draws_whose_queries_passed_nothing() {
         let draw = |triangles| ListedDraw {

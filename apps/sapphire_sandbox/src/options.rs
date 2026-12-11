@@ -136,6 +136,7 @@ Measuring the character pixel (dev builds; never a shipping look):
   --foliage-field on|off         Plants placed in the foliage field drawn by it (the tier's), or not
   --terrain draw|meshes          A zone's ground as its terrain (default) or as cell meshes
   --terrain-broad on|off         Terrain's broader sample against a layer's repeat (the tier's), or none
+  --terrain-object-lights on|off Terrain's local lights on the per-object path (the tier's), or none
   --tree-proxies on|off          Field trees cast their canopy proxies (the tier's), or their cards
   --grass on|off                 A zone's grass placed about the camera (the tier's ring), or none
   --field-spot-casters on|off    Field plants cast into spot lights' shadows (the tier's), or not
@@ -931,6 +932,11 @@ pub(crate) struct Options {
     /// against its repeat (M6 W13c, `TerrainSettings::broad`), the `terrain-broad` probe's two arms. `None`, the
     /// default, is the tier's (on but on Mobile-Low).
     pub terrain_broad: Option<bool>,
+    /// `--terrain-object-lights on|off` (`dev` builds): whether, on the per-object light path (the phones'), each
+    /// quarter terrain draws takes its own light list and its pixels walk it (M6 W13d,
+    /// `TerrainSettings::object_lights`), the `terrain-object-lights` probe's two arms. `None`, the default, is the
+    /// tier's (on).
+    pub terrain_object_lights: Option<bool>,
     /// `--tree-proxies on|off` (`dev` builds): whether a field kind with a canopy proxy casts it in the cascades
     /// in its leaves' place (M6 G3, `FieldSettings::proxies`), the `tree-proxies` probe's two arms. `None`, the
     /// default, is the tier's (on).
@@ -1745,6 +1751,7 @@ impl Options {
             },
             terrain: sapphire_render::terrain::TerrainSettings {
                 broad: self.terrain_broad.unwrap_or(tier.terrain.broad),
+                object_lights: self.terrain_object_lights.unwrap_or(tier.terrain.object_lights),
                 ..tier.terrain
             },
             ice_surfaces: IceSurfaceSettings {
@@ -3386,6 +3393,19 @@ impl Options {
                         ));
                     }
                     options.terrain_broad = Some(match value(name)?.as_str() {
+                        "on" => true,
+                        "off" => false,
+                        other => return Err(format!("{name} expects on or off, got {other:?}")),
+                    });
+                }
+                "--terrain-object-lights" => {
+                    if cfg!(not(feature = "dev")) {
+                        return Err(format!(
+                            "{name} prices terrain's local lights on the per-object path, which only `dev` builds \
+                             measure (`--features dev`)"
+                        ));
+                    }
+                    options.terrain_object_lights = Some(match value(name)?.as_str() {
                         "on" => true,
                         "off" => false,
                         other => return Err(format!("{name} expects on or off, got {other:?}")),
@@ -7352,18 +7372,19 @@ mod tests {
     /// M6 B6: each `--measure-*` flag (and P2's `--hull-shadow`, P3's `--character-cleanups`, F6's `--resolve-outputs`,
     /// F4's `--character-prepass`, E1's `--effects-view-test`, P7's `--half-precision`, W17a's `--temporal-upscaler`,
     /// W17b's `--upscaler metal-fx`, E3's `--probe-cell-classes` and `--measure-probe-paths`, J6b's `--draw-list`,
-    /// G2a's `--foliage-field`, W13a's `--terrain`, W13c's `--terrain-broad`, E4's `--probe-show`, G3's
-    /// `--tree-proxies`, W15a's `--grass`, G2d's `--field-spot-casters`, W16's `--tree-impostors`, G10's `--vines`,
-    /// G2c's `--field-crossfade`, G4's `--foliage-weather`, J7b's `--far-proxies`, N4b's `--effect-sheets`, N5's
-    /// `--effect-terms`, N8b's `--stateless`, V2's `--fog-volumes`, W7's `--ripples`, N10's `--effects-heavy`, N6's
-    /// `--vfx-ribbons`, H3b's `--river-flow`, V3's `--darkness`, V10's `--beams`, V9's `--ambience`, Y5's
-    /// `--far-sheets`, V6's `--ice`, V12's `--cloud-shadows`, W4's `--water-refraction`, H6's `--rain-on-water`, W10's
-    /// `--ssr`, H5's `--floaters`, W5's `--wakes`, H6b's `--wading`, W11's `--planar-reflection`, N13's `--vfx-lights`
-    /// and `--vfx-bends`, N6b's `--strip-bands`, and S3's three shadow switches and `--shadow-classify`) sets its one
-    /// switch in a dev build, the default is the shipping pixel, and a build without `dev` refuses them all.
+    /// G2a's `--foliage-field`, W13a's `--terrain`, W13c's `--terrain-broad`, W13d's `--terrain-object-lights`, E4's
+    /// `--probe-show`, G3's `--tree-proxies`, W15a's `--grass`, G2d's `--field-spot-casters`, W16's `--tree-impostors`,
+    /// G10's `--vines`, G2c's `--field-crossfade`, G4's `--foliage-weather`, J7b's `--far-proxies`, N4b's
+    /// `--effect-sheets`, N5's `--effect-terms`, N8b's `--stateless`, V2's `--fog-volumes`, W7's `--ripples`, N10's
+    /// `--effects-heavy`, N6's `--vfx-ribbons`, H3b's `--river-flow`, V3's `--darkness`, V10's `--beams`, V9's
+    /// `--ambience`, Y5's `--far-sheets`, V6's `--ice`, V12's `--cloud-shadows`, W4's `--water-refraction`, H6's
+    /// `--rain-on-water`, W10's `--ssr`, H5's `--floaters`, W5's `--wakes`, H6b's `--wading`, W11's
+    /// `--planar-reflection`, N13's `--vfx-lights` and `--vfx-bends`, N6b's `--strip-bands`, and S3's three shadow
+    /// switches and `--shadow-classify`) sets its one switch in a dev build, the default is the shipping pixel, and a
+    /// build without `dev` refuses them all.
     #[test]
     fn each_measure_flag_sets_its_one_switch_in_dev_builds_alone() {
-        let flags: [&[&str]; 65] = [
+        let flags: [&[&str]; 66] = [
             &["--measure-no-rim"],
             &["--measure-no-local-lights"],
             &["--measure-light-cap", "8"],
@@ -7392,6 +7413,7 @@ mod tests {
             &["--foliage-field", "off"],
             &["--terrain", "meshes"],
             &["--terrain-broad", "off"],
+            &["--terrain-object-lights", "off"],
             &["--tree-proxies", "off"],
             &["--grass", "off"],
             &["--field-spot-casters", "off"],
@@ -7470,6 +7492,7 @@ mod tests {
                 && plain.foliage_field.is_none()
                 && plain.terrain == ZoneGround::Terrain
                 && plain.terrain_broad.is_none()
+                && plain.terrain_object_lights.is_none()
                 && plain.tree_proxies.is_none()
                 && plain.grass.is_none()
                 && plain.field_spot_casters.is_none()
@@ -7537,6 +7560,7 @@ mod tests {
                 + usize::from(options.foliage_field.is_some())
                 + usize::from(options.terrain != ZoneGround::Terrain)
                 + usize::from(options.terrain_broad.is_some())
+                + usize::from(options.terrain_object_lights.is_some())
                 + usize::from(options.tree_proxies.is_some())
                 + usize::from(options.grass.is_some())
                 + usize::from(options.field_spot_casters.is_some())

@@ -765,6 +765,10 @@
 //! - `--terrain-broad on|off`: whether terrain samples each layer again, broader and turned, against its repeat
 //!   (M6 W13c), faded in from 8 to 24 m at a 4 m repeat (`on`), or draws each layer's own sample alone (`off`).
 //!   Unset, the tier's: on but on Mobile-Low. The `terrain-broad` probe's two arms.
+//! - `--terrain-object-lights on|off`: whether, on the per-object light path (the phones'), each quarter terrain draws
+//!   takes a list of its most influential local lights and its pixels walk them (M6 W13d, `on`), or the ground takes
+//!   no local light there (`off`, as before W13d). Unset, the tier's: on. The `terrain-object-lights` probe's two
+//!   arms.
 //! - `--tree-proxies on|off`: whether a field tree whose mesh carries a canopy proxy (M6 G3) casts it in the
 //!   cascades in its leaves' place (`on`), or casts its cards (`off`). Unset, the tier's: on. The `tree-proxies`
 //!   probe's two arms.

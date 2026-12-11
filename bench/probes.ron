@@ -3251,6 +3251,32 @@
                 rows: ["gpu frame", "gpu post", "glare frames", "glare reads"],
                 settles: ["V15"],
             ),
+            // W13d: terrain's local lights on the phones, on V10's lamp-lit nature walk an hour later (23:00, its lamps
+            // at their night strength), on both phone tiers, which list their lights by object. `on` (the tiers'
+            // default) gives each quarter terrain draws a list of its most influential lights, chosen on the CPU when
+            // the frame's lights or the drawn quarters change, and its pixels walk it inside `gpu main`; `off`
+            // (`--terrain-object-lights off`, `dev` builds alone) leaves the ground there unlit by the lamps, as
+            // before W13d, through terrain's pipelines as they were. The count rows say how many lists each frame
+            // chose and how many quarters a lamp reaches. The kill line (W13d's row): `on` over `off` by more than
+            // 0.05 ms of `gpu main` on Mobile-High or 0.03 ms on Mobile-Low; then Mobile-Low's quarters take their
+            // nearest light alone, and if that's over too, none.
+            (
+                name: "terrain-object-lights",
+                about: "the nature walk at night with its lamps lit, the phones' terrain taking their light by quarter or none",
+                args: [
+                    "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "23", "--no-hot-reload", "--live-link",
+                    "off",
+                ],
+                tiers: ["mobile-high", "mobile-low"],
+                frames: Lap,
+                read: [Cpu, Gpu, Counts],
+                variants: [
+                    (name: "on", args: ["--terrain-object-lights", "on"]),
+                    (name: "off", args: ["--terrain-object-lights", "off"]),
+                ],
+                rows: ["gpu frame", "gpu main", "terrain light lists", "terrain patches lit"],
+                settles: ["W13d"],
+            ),
         ],
     ),
 )

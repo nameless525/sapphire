@@ -1051,9 +1051,9 @@ const GROUPS: [&str; 26] = [
 /// (M6 V12), the ragdolls' (M6 A10), powered reactions' among them (M6 A12), the far world's (M6 J7), the water's
 /// (M6 W3b, its waves M6 H1a, the sea's grid M6 H1b, running water M6 H3b, its ice M6 V6, rain on it M6 H6), the
 /// foliage field's (M6 G2a) with the zone's cells on their way to it (M6 G2b), its trees' casters (M6 G3) and its grass
-/// ring (M6 W15a), a zone's terrain's (M6 W13a), the fog's volumes (M6 V2), eye adaptation's (M6 V4), the footprints
-/// (M6 V7) and the glare's (M6 V15).
-pub(crate) static COUNT_ROWS: [CountRow; 399] = [
+/// ring (M6 W15a), a zone's terrain's (M6 W13a) with its light lists (M6 W13d), the fog's volumes (M6 V2), eye
+/// adaptation's (M6 V4), the footprints (M6 V7) and the glare's (M6 V15).
+pub(crate) static COUNT_ROWS: [CountRow; 401] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -1680,6 +1680,11 @@ pub(crate) static COUNT_ROWS: [CountRow; 399] = [
     row(TERRAIN, "terrain cast patches", |c| u64::from(c.terrain.cast_patches)),
     row(TERRAIN, "terrain pages resident", |c| u64::from(c.terrain.pages_resident)),
     row(TERRAIN, "terrain pages uploaded", |c| u64::from(c.terrain.pages_uploaded)),
+    // Terrain's local lights on the per-object path (M6 W13d, the phones'): the main view's quarters whose light lists
+    // were chosen this frame (all of them when the frame's lights change, else only those not drawn the frame before)
+    // and those whose list holds a light: `bench/probes.ron`'s `terrain-object-lights`. Zero on the clustered path.
+    row(TERRAIN, "terrain light lists", |c| u64::from(c.terrain.light_lists)),
+    row(TERRAIN, "terrain patches lit", |c| u64::from(c.terrain.patches_lit)),
     // The fog's volumes (M6 V2): the zone's, those the frame drew (its tier's nearest), and the frame's uniform
     // bytes, the 592 of the volumes' slots and their lifts among them, which V2's kill line reads beside the GPU's
     // rows.

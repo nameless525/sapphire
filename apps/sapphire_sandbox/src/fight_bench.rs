@@ -1823,6 +1823,7 @@ mod tests {
                                 || arg == "--foliage-field"
                                 || arg == "--terrain"
                                 || arg == "--terrain-broad"
+                                || arg == "--terrain-object-lights"
                                 || arg.starts_with("--stateless")
                                 || arg.starts_with("--effects-heavy")
                                 || arg.starts_with("--vfx-ribbons")

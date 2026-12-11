@@ -6691,6 +6691,18 @@
                        "--no-fog-volumes", "--weather-state", "rain", "--weather", "1,0.4", "--shedding", "off"],
                 ci_seconds: (lavapipe: 111.9, warp: 67.1),
             ),
+            // The nature zone's golden hour (M6 W20): `ocean-coast-desktop-high`'s walk down the beach toward the sea at
+            // 18:00, the day's golden-hour key, under the sky every zone draws (the look-dev town's lit cumulus): the low
+            // warm sun 21 degrees up on the left, the towers' sunward sides gold over violet-grey shade, a rose-violet sky,
+            // the sand warm, the character's long shadow running right, and the air over the far water rose. Desktop-High,
+            // Metal only.
+            (
+                name: "nature-golden-hour",
+                ticks: 600,
+                args: ["--zone", "nature", "--shedding", "off", "--zone-walk", "coast_dive:4", "--time-of-day", "18",
+                       "--tier", "desktop-high", "--capture-frames", "32", "--ao", "off", "--no-probe-grid",
+                       "--no-reflection-probes", "--no-fog-volumes", "--footprints", "off"],
+            ),
         ],
     ),
 )

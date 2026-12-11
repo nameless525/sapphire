@@ -383,7 +383,7 @@ mod tests {
         let dir = TempDir::new("stat_cache_hits");
         let (cache, source) = (dir.path().join("cache"), dir.path().join("source.bin"));
         fs::write(&source, b"first").unwrap();
-        set_time(&source, 1_000_000, 5);
+        set_time(&source, 1_000_000, 100);
         let stats = StatCache::open(&cache, LONG_AFTER);
         assert_eq!(stats.hash(&source, Role::Source).unwrap(), Some(blake3::hash(b"first")));
         assert_eq!(counted(stats.hashing().sources), Hashed { files: 1, bytes: 5, ..Hashed::default() });
@@ -400,12 +400,13 @@ mod tests {
         );
         assert_eq!(stats.hash(&dir.path().join("missing"), Role::Source).unwrap(), None);
 
-        // Another size, or another time by a nanosecond, is hashed again.
+        // Another size, or another time by 100 ns, is hashed again: NTFS keeps a file's time in steps of 100 ns,
+        // so a nanosecond apart is the same time there.
         fs::write(&source, b"second!").unwrap();
-        set_time(&source, 1_000_000, 5);
+        set_time(&source, 1_000_000, 100);
         assert_eq!(stats.hash(&source, Role::Output).unwrap(), Some(blake3::hash(b"second!")));
         fs::write(&source, b"third!!").unwrap();
-        set_time(&source, 1_000_000, 6);
+        set_time(&source, 1_000_000, 200);
         assert_eq!(stats.hash(&source, Role::Output).unwrap(), Some(blake3::hash(b"third!!")));
         assert_eq!(counted(stats.hashing().outputs), Hashed { files: 2, bytes: 14, ..Hashed::default() });
         // And what it learned stands within the cook, and is kept.

@@ -1,75 +1,181 @@
-// The benchmark nature zone's day (M6 W1): the district's day (`bench/district/district_day.ron`), its morning (M6
-// Y9's, at 07:00), midday, dusk and night keys, so a nature unit and a district unit at one hour light alike. M6 W20
-// will key this day's hours of its own; whichever of W20 and Y9 lands second keeps the other's (Y9's 07:00 morning).
-// The nature units stand at the dusk key, `--time-of-day 19.75`, the forest's overlook among them. The zone's weather
-// plan lays rain over the dusk (`nature.ron`), so this day keys no weather of its own. A `TodTimeline` document
-// (`sapphire_world::tod`): the zone's cook checks it and holds its text.
+// The benchmark nature zone's day (M6 W1, Y9, W20): eight keys, the look-dev town's day
+// (`content/lookdev/lookdev_day.ron`, whose comments say what each group is for) brought to open land. Sunrise
+// (06:00), morning (07:00, Y9's), the morning proper (09:00), midday (13:00), afternoon (16:00), golden hour (18:00),
+// the blue hour (19:45) and night (23:00). Between two keys they blend; from 23:00 round to 06:00 the night turns to
+// sunrise.
+//
+// - **The sun keeps its path** (M6 W20): every key's sun and moon point where the day before W20 had them at that
+//   hour (07:00, 13:00, 19:45 and 23:00's directions, and the lines between them at 06:00, 09:00, 16:00 and 18:00),
+//   since the look-dev's directions are posed for the town's cameras. So the sun rises at 06:00 (a degree up),
+//   stands 20 degrees up at 09:00, 38 at midday, 47 at 16:00 (higher than midday: the old day's line from 13:00 to
+//   19:45, not a choice) and 21 at golden hour, and is gone by 19:45.
+// - **Blue air by day** (M6 W20): the far fog's colour is a tint on the sky's horizon (white is the horizon itself),
+//   so each day key's far fog is a pale sky blue that leans distant land a little bluer than the horizon, never
+//   white; the near and height layers, which are colours of their own, are a clear blue by day instead of the
+//   look-dev's blue-grey, and the morning's, midday's and afternoon's skies are deeper than the look-dev's, since
+//   the sky fills most of a third-person frame's top. Sunrise and golden hour keep the look-dev's warm and violet
+//   near air, with the golden hour's top bluer.
+// - **No night by day:** no stars or nebula in a day key, the moon's light and disc at 0 from 07:00 to 18:00, and
+//   no night left at 07:00 (Y9's morning: `day_night` 0, the emission at midday's 0.08), so the walk's lamps (M6
+//   V10) are out from 07:00 to midday (`the_lamps_are_out_by_morning`). Sunrise and golden hour keep the look-dev's
+//   `day_night` (0.35, 0.05) and emission (0.3, 0.25), so the lamps glow a little then.
+// - **The units' keys:** the nature and district units stand at the dusk key (`--time-of-day 19.75`, the forest's
+//   overlook among them) and the night's (23:00), and those two keys are the district day's word for word
+//   (`bench/district/district_day.ron`, `the_units_hours_are_the_districts`), so a nature unit and a district unit
+//   at one of those hours light alike. The zone's weather plan lays rain over the dusk (`nature.ron`), so this day
+//   keys no weather of its own.
+//
+// A `TodTimeline` document (`sapphire_world::tod`): the zone's cook checks it and holds its text.
 (
     type: "sapphire::world::TodTimeline",
     version: 1,
     data: (
         keys: [
             (
-                // Morning (M6 Y9): no night left at 07:00, and the sun where the night-to-midday line had it. Every
-                // group but the night's holds that line's value at 07:00 (`TodTimeline::evaluate(7.0)` on the day
-                // without this key: the sun 7.4 degrees up, its colour, the sky, fog, light and
-                // post as they were), so from 07:00 to 13:00 they follow the line they did and the 10:00 sun stands
-                // where it stood. The night's groups are the day's: `day_night`, the moon, its disc, the stars and the
-                // nebula at 0 and the emission at midday's 0.08, so the lamps (M6 V10) are out from 07:00 to the dusk.
-                // The grade is midday's: a key holds one grade and a segment shows its two keys' grades blended, so
-                // the night's grade no longer reaches past 07:00. Until 07:00 the night turns to morning.
-                time: 7.0,
-                sun: (direction: (-0.7888, -0.1282, 0.6011), color: (1.0109, 0.7285, 0.5611), intensity: 0.6571),
-                moon: (direction: (-0.6424, 0.418, -0.6424), color: (0.62, 0.72, 1.0), intensity: 0.0),
-                sky: (zenith: (0.01007, 0.0417, 0.2355), horizon: (0.176, 0.2737, 0.47), ground: (0.1242, 0.1314, 0.1807)),
-                ambient: (sky: (0.3927, 0.5263, 0.8571), ground: (0.1941, 0.1941, 0.255), intensity: 0.1943),
+                // Sunrise: a low peach sun from the north-east, a degree up, morning mist warm against the sun and
+                // the shadows a clear blue.
+                time: 6.0,
+                sun: (direction: (-0.7032, -0.0147, 0.7109), color: (1.0, 0.62, 0.42), intensity: 0.75),
+                moon: (direction: (-0.6724, 0.3095, -0.6724), color: (0.62, 0.72, 1.0), intensity: 0.0),
+                sky: (zenith: (0.08, 0.17, 0.5), horizon: (1.0, 0.68, 0.52), ground: (0.14, 0.12, 0.2)),
+                ambient: (sky: (0.95, 0.72, 0.68), ground: (0.14, 0.12, 0.2), intensity: 0.15),
                 fog: (
-                    near: (color: (0.3585, 0.4398, 0.6058), density: 0.0006714, start: 32.86),
-                    far: (color: (0.9338, 0.9564, 1.0), density: 0.0012, start: 65.71),
-                    height: (color: (0.2024, 0.2712, 0.442), density: 0.001143, falloff: 0.01286),
-                    sun_inscatter: (0.07948, 0.07576, 0.07766),
+                    near: (color: (0.85, 0.68, 0.62), density: 0.001, start: 30.0),
+                    far: (color: (0.86, 0.9, 1.0), density: 0.0016, start: 50.0),
+                    height: (color: (0.8, 0.66, 0.7), density: 0.0022, falloff: 0.01),
+                    sun_inscatter: (0.6, 0.34, 0.18),
                     characters: 0.4,
                 ),
-                shadow_tint: (0.2538, 0.3453, 0.675),
-                character: (color: (0.8629, 0.856, 0.8986), intensity: 0.8243),
-                day_night: 0.0,
-                exposure: 0.2286,
-                grade: (contrast: 1.04, saturation: 1.18, lift: (0.0, 0.012, 0.03), gain: (1.02, 1.0, 0.97)),
-                bloom: (threshold: 0.8929, knee: 0.5, intensity: 0.3314, scatter: 0.7714),
-                vignette: (intensity: 0.2314, start: 0.4286, color: (0.001574, 0.002362, 0.009446)),
+                shadow_tint: (0.24, 0.34, 0.85),
+                character: (color: (1.0, 0.7, 0.55), intensity: 0.79),
+                day_night: 0.35,
+                exposure: 0.25,
+                grade: (temperature: 0.05, tint: 0.04, contrast: 1.04, saturation: 1.18, lift: (0.01, 0.005, 0.03), gain: (1.02, 0.99, 0.96)),
+                bloom: (threshold: 0.9, knee: 0.5, intensity: 0.33, scatter: 0.76),
+                vignette: (intensity: 0.2, start: 0.45),
                 discs: (
-                    sun: (color: (1.0092, 0.7694, 0.6189), intensity: 22.86, glow: (0.05598, 0.05038, 0.03732), glow_size: 13.71),
+                    sun: (color: (1.0, 0.68, 0.45), intensity: 24.0, glow: (0.95, 0.52, 0.28), glow_size: 50.0),
                     moon: (color: (1.0, 0.96, 0.86), intensity: 0.0),
                 ),
                 stars: 0.0,
                 nebula: (),
                 clouds: (
-                    lit: (0.4896, 0.499, 0.5902), shade: (0.1762, 0.2236, 0.3683), rim: (0.5549, 0.5662, 0.6335),
-                    coverage: 0.7429, cirrus: 0.3571,
+                    lit: (1.15, 0.75, 0.62), shade: (0.4, 0.34, 0.56), rim: (1.5, 0.9, 0.55),
+                    coverage: 0.75, cirrus: 0.7,
                 ),
-                diffusion: (intensity: 0.8429, threshold: 0.1071, color: (0.887, 0.8953, 0.9559)),
-                character_bloom: (threshold: 1.357, strength: 0.5429),
+                diffusion: (intensity: 1.2, threshold: 0.08, color: (1.0, 0.82, 0.7)),
+                character_bloom: (threshold: 1.5, strength: 0.45),
                 gradients: [
-                    (shape: Linear(edge: 0.0), blend: Multiply, color: (0.695, 0.7521, 0.9671), opacity: 0.2543, end: 0.55),
-                    (shape: Linear(edge: 180.0), blend: Multiply, color: (0.6954, 0.7006, 0.8799), opacity: 0.1986, end: 0.45),
-                    (shape: Radial(center: (0.5, 0.42)), blend: SoftLight, color: (0.8531, 0.8719, 0.9339), opacity: 0.1, end: 0.9),
+                    (shape: Linear(edge: 0.0), blend: Multiply, color: (0.74, 0.76, 0.96), opacity: 0.22, end: 0.55),
+                    (shape: Linear(edge: 180.0), blend: Multiply, color: (0.78, 0.68, 0.8), opacity: 0.2, end: 0.45),
+                    (shape: Radial(center: (0.5, 0.42)), blend: SoftLight, color: (1.0, 0.86, 0.76), opacity: 0.14, end: 0.9),
                 ],
-                lens_flare: (intensity: 0.2857, color: (1.0, 0.9714, 0.9127)),
-                emission: 0.08,
-                character_shade: (hue: (0.8, 0.87, 1.0), share: 0.3143),
+                lens_flare: (intensity: 0.8, color: (1.0, 0.75, 0.5)),
+                emission: 0.3,
+                character_shade: (hue: (0.8, 0.87, 1.0), share: 0.6),
             ),
             (
-                // Midday: a strong warm sun from the east-south-east at about 37 degrees, so the buildings on the
-                // avenue's east side shade it, clearly cool shadows, a deep blue zenith over white cumulus.
+                // Morning (M6 Y9's key, W20's values): no night left at 07:00. Every group but the night's a third of
+                // the way from sunrise to 09:00, the sun where the day before W20 had it (7.4 degrees up); the night's
+                // groups the day's: `day_night`, the moon, its disc, the stars and the nebula at 0 and the emission
+                // at midday's 0.08, so the lamps (M6 V10) are out from 07:00 to midday. One grade, as every key holds:
+                // a third of the way from sunrise's to the morning's.
+                time: 7.0,
+                sun: (direction: (-0.7888, -0.1282, 0.6011), color: (1.0, 0.7133, 0.54), intensity: 0.85),
+                moon: (direction: (-0.6424, 0.418, -0.6424), color: (0.62, 0.72, 1.0), intensity: 0.0),
+                sky: (zenith: (0.0587, 0.1417, 0.4967), horizon: (0.75, 0.6167, 0.64), ground: (0.1933, 0.18, 0.2533)),
+                ambient: (sky: (0.84, 0.73, 0.7867), ground: (0.22, 0.1967, 0.2667), intensity: 0.1533),
+                fog: (
+                    near: (color: (0.7567, 0.6867, 0.7233), density: 0.0009333, start: 31.67),
+                    far: (color: (0.8467, 0.9, 1.0), density: 0.0015, start: 55.0),
+                    height: (color: (0.7267, 0.6767, 0.78), density: 0.001767, falloff: 0.01167),
+                    sun_inscatter: (0.4533, 0.27, 0.1533),
+                    characters: 0.4,
+                ),
+                shadow_tint: (0.28, 0.3733, 0.8067),
+                character: (color: (1.0, 0.7667, 0.6267), intensity: 0.8767),
+                day_night: 0.0,
+                exposure: 0.1,
+                grade: (temperature: 0.0333, tint: 0.0267, contrast: 1.04, saturation: 1.18, lift: (0.0067, 0.0073, 0.03), gain: (1.02, 0.9933, 0.9633)),
+                bloom: (threshold: 0.9333, knee: 0.5, intensity: 0.3133, scatter: 0.7567),
+                vignette: (intensity: 0.1933, start: 0.45),
+                discs: (
+                    sun: (color: (1.0, 0.77, 0.5833), intensity: 29.33, glow: (0.74, 0.44, 0.2533), glow_size: 42.0),
+                    moon: (color: (1.0, 0.96, 0.86), intensity: 0.0),
+                ),
+                stars: 0.0,
+                nebula: (),
+                clouds: (
+                    lit: (1.1333, 0.8567, 0.7533), shade: (0.4, 0.3933, 0.6333), rim: (1.3333, 0.9233, 0.6667),
+                    coverage: 0.7667, cirrus: 0.6167,
+                ),
+                diffusion: (intensity: 1.0667, threshold: 0.1033, color: (1.0, 0.87, 0.7733)),
+                character_bloom: (threshold: 1.4667, strength: 0.4667),
+                gradients: [
+                    (shape: Linear(edge: 0.0), blend: Multiply, color: (0.7667, 0.8, 0.9733), opacity: 0.22, end: 0.55),
+                    (shape: Linear(edge: 180.0), blend: Multiply, color: (0.7933, 0.72, 0.8333), opacity: 0.1867, end: 0.45),
+                    (shape: Radial(center: (0.5, 0.42)), blend: SoftLight, color: (1.0, 0.8933, 0.8), opacity: 0.1267, end: 0.9),
+                ],
+                lens_flare: (intensity: 0.7, color: (1.0, 0.8167, 0.6167)),
+                emission: 0.08,
+                character_shade: (hue: (0.8, 0.87, 1.0), share: 0.5333),
+            ),
+            (
+                // The morning proper: the sun 20 degrees up in the east, the air cleared to a blue near midday's
+                // (deepened toward 13:00, so the morning's sky is no paler than the district day's was).
+                time: 9.0,
+                sun: (direction: (-0.8818, -0.3393, 0.3276), color: (1.0, 0.9, 0.78), intensity: 1.05),
+                moon: (direction: (-0.5568, 0.6165, -0.5568), color: (0.62, 0.72, 1.0), intensity: 0.0),
+                sky: (zenith: (0.016, 0.085, 0.49), horizon: (0.25, 0.49, 0.88), ground: (0.3, 0.3, 0.36)),
+                ambient: (sky: (0.62, 0.75, 1.0), ground: (0.38, 0.35, 0.4), intensity: 0.16),
+                fog: (
+                    near: (color: (0.57, 0.7, 0.93), density: 0.0008, start: 35.0),
+                    far: (color: (0.82, 0.9, 1.0), density: 0.0013, start: 65.0),
+                    height: (color: (0.58, 0.71, 0.94), density: 0.0009, falloff: 0.015),
+                    sun_inscatter: (0.16, 0.13, 0.1),
+                    characters: 0.4,
+                ),
+                shadow_tint: (0.36, 0.44, 0.72),
+                character: (color: (1.0, 0.9, 0.78), intensity: 1.05),
+                day_night: 0.0,
+                exposure: -0.2,
+                grade: (contrast: 1.04, saturation: 1.18, lift: (0.0, 0.012, 0.03), gain: (1.02, 1.0, 0.97)),
+                bloom: (threshold: 1.0, knee: 0.5, intensity: 0.28, scatter: 0.75),
+                vignette: (intensity: 0.18, start: 0.45),
+                discs: (
+                    sun: (color: (1.0, 0.95, 0.85), intensity: 40.0, glow: (0.32, 0.28, 0.2), glow_size: 26.0),
+                    moon: (color: (1.0, 0.96, 0.86), intensity: 0.0),
+                ),
+                stars: 0.0,
+                nebula: (),
+                clouds: (
+                    lit: (1.1, 1.07, 1.02), shade: (0.4, 0.5, 0.78), rim: (1.0, 0.97, 0.9),
+                    coverage: 0.8, cirrus: 0.45,
+                ),
+                diffusion: (intensity: 0.8, threshold: 0.15, color: (1.0, 0.97, 0.92)),
+                character_bloom: (threshold: 1.4, strength: 0.5),
+                gradients: [
+                    (shape: Linear(edge: 0.0), blend: Multiply, color: (0.82, 0.88, 1.0), opacity: 0.22, end: 0.55),
+                    (shape: Linear(edge: 180.0), blend: Multiply, color: (0.82, 0.8, 0.9), opacity: 0.16, end: 0.45),
+                    (shape: Radial(center: (0.5, 0.42)), blend: SoftLight, color: (1.0, 0.96, 0.88), opacity: 0.1, end: 0.9),
+                ],
+                lens_flare: (intensity: 0.5, color: (1.0, 0.95, 0.85)),
+                emission: 0.08,
+                character_shade: (hue: (0.8, 0.87, 1.0), share: 0.4),
+            ),
+            (
+                // Midday: a strong warm sun from the east-south-east at about 37 degrees, clearly cool shadows, a deep
+                // blue zenith over a saturated horizon (deeper than the look-dev town's, M6 W20, since open land shows
+                // more sky), white cumulus with lit tops over shaded bellies, and blue air over the distance.
                 time: 13.0,
                 sun: (direction: (-0.72, -0.6, -0.3), color: (1.0, 0.93, 0.82), intensity: 1.15),
                 moon: (direction: (-0.3, 0.9, -0.3), color: (0.62, 0.72, 1.0), intensity: 0.0),
-                sky: (zenith: (0.014, 0.085, 0.5), horizon: (0.4, 0.6, 0.86), ground: (0.3, 0.3, 0.36)),
+                sky: (zenith: (0.012, 0.07, 0.46), horizon: (0.24, 0.48, 0.88), ground: (0.3, 0.3, 0.36)),
                 ambient: (sky: (0.6, 0.75, 1.0), ground: (0.4, 0.37, 0.4), intensity: 0.16),
                 fog: (
-                    near: (color: (0.66, 0.76, 0.9), density: 0.0008, start: 35.0),
-                    far: (color: (1.0, 1.0, 1.0), density: 0.0012, start: 70.0),
-                    height: (color: (0.68, 0.77, 0.9), density: 0.0008, falloff: 0.015),
+                    near: (color: (0.56, 0.7, 0.93), density: 0.0008, start: 35.0),
+                    far: (color: (0.8, 0.9, 1.0), density: 0.0012, start: 70.0),
+                    height: (color: (0.58, 0.72, 0.94), density: 0.0008, falloff: 0.015),
                     sun_inscatter: (0.14, 0.12, 0.09),
                     characters: 0.4,
                 ),
@@ -100,6 +206,98 @@
                 lens_flare: (intensity: 0.5, color: (1.0, 0.95, 0.85)),
                 emission: 0.08,
                 character_shade: (hue: (0.8, 0.87, 1.0), share: 0.4),
+            ),
+            (
+                // Afternoon: the sun still high, 47 degrees up, higher than midday's 38: the old day's chord from 13:00
+                // to 19:45 kept where its path swings round to the north, not a choice of this key's. The sky as
+                // deep as midday's and bluer toward the frame's top (its Multiply ramp from the top edge), with the
+                // clouds' shade a clear blue: the look-dev's paler, warmer afternoon read lavender-grey over open
+                // land. The warmth is in the sun, the clouds' lit side, their rims and the inscatter. It eases into
+                // the golden hour (`In`), so 17:00 is still mostly afternoon and the warm light comes in the last
+                // hour, as a low sun's does.
+                ease: In,
+                time: 16.0,
+                sun: (direction: (-0.3006, -0.7308, 0.6128), color: (1.0, 0.88, 0.72), intensity: 1.1),
+                moon: (direction: (-0.6749, 0.5223, -0.5213), color: (0.62, 0.72, 1.0), intensity: 0.0),
+                sky: (zenith: (0.01, 0.055, 0.42), horizon: (0.2, 0.43, 0.86), ground: (0.28, 0.26, 0.32)),
+                ambient: (sky: (0.62, 0.74, 0.98), ground: (0.38, 0.33, 0.38), intensity: 0.16),
+                fog: (
+                    near: (color: (0.58, 0.7, 0.92), density: 0.0008, start: 35.0),
+                    far: (color: (0.84, 0.9, 1.0), density: 0.0013, start: 65.0),
+                    height: (color: (0.58, 0.7, 0.93), density: 0.0009, falloff: 0.015),
+                    sun_inscatter: (0.3, 0.22, 0.13),
+                    characters: 0.4,
+                ),
+                shadow_tint: (0.3, 0.42, 0.85),
+                character: (color: (1.0, 0.88, 0.72), intensity: 1.1),
+                day_night: 0.0,
+                exposure: -0.25,
+                grade: (temperature: 0.02, contrast: 1.03, saturation: 1.16, lift: (0.0, 0.01, 0.032), gain: (1.03, 1.0, 0.96)),
+                bloom: (threshold: 0.95, knee: 0.5, intensity: 0.3, scatter: 0.76),
+                vignette: (intensity: 0.2, start: 0.45),
+                discs: (
+                    sun: (color: (1.0, 0.9, 0.72), intensity: 36.0, glow: (0.5, 0.38, 0.22), glow_size: 32.0),
+                    moon: (color: (1.0, 0.96, 0.86), intensity: 0.0),
+                ),
+                stars: 0.0,
+                nebula: (),
+                clouds: (
+                    lit: (1.04, 0.97, 0.86), shade: (0.28, 0.4, 0.82), rim: (1.2, 1.0, 0.75),
+                    coverage: 0.85, cirrus: 0.55,
+                ),
+                diffusion: (intensity: 0.8, threshold: 0.15, color: (1.0, 0.92, 0.8)),
+                character_bloom: (threshold: 1.45, strength: 0.48),
+                gradients: [
+                    (shape: Linear(edge: 0.0), blend: Multiply, color: (0.64, 0.78, 1.0), opacity: 0.4, end: 0.55),
+                    (shape: Linear(edge: 180.0), blend: Multiply, color: (0.82, 0.8, 0.9), opacity: 0.16, end: 0.45),
+                    (shape: Radial(center: (0.5, 0.42)), blend: SoftLight, color: (1.0, 0.9, 0.76), opacity: 0.12, end: 0.9),
+                ],
+                lens_flare: (intensity: 0.7, color: (1.0, 0.88, 0.7)),
+                emission: 0.08,
+                character_shade: (hue: (0.8, 0.87, 1.0), share: 0.45),
+            ),
+            (
+                // Golden hour: a low golden sun in the north, 21 degrees up; a huge warm glow, warm cloud sides over
+                // purple undersides, blue-violet shadows and violet air away from the sun.
+                time: 18.0,
+                sun: (direction: (0.2115, -0.3582, 0.9094), color: (1.0, 0.72, 0.45), intensity: 1.0),
+                moon: (direction: (-0.8036, 0.1597, -0.5734), color: (0.62, 0.72, 1.0), intensity: 0.0),
+                sky: (zenith: (0.03, 0.07, 0.34), horizon: (0.95, 0.58, 0.46), ground: (0.12, 0.1, 0.16)),
+                ambient: (sky: (0.56, 0.56, 0.86), ground: (0.26, 0.19, 0.22), intensity: 0.14),
+                fog: (
+                    near: (color: (0.5, 0.5, 0.72), density: 0.0005, start: 45.0),
+                    far: (color: (0.85, 0.88, 1.0), density: 0.0014, start: 60.0),
+                    height: (color: (0.42, 0.42, 0.7), density: 0.0012, falloff: 0.012),
+                    sun_inscatter: (1.0, 0.55, 0.2),
+                    characters: 0.4,
+                ),
+                shadow_tint: (0.12, 0.2, 0.7),
+                character: (color: (1.0, 0.78, 0.55), intensity: 1.0),
+                day_night: 0.05,
+                exposure: -0.05,
+                grade: (temperature: 0.04, contrast: 1.05, saturation: 1.18, lift: (0.0, 0.005, 0.035), gain: (1.04, 0.99, 0.92)),
+                bloom: (threshold: 0.9, knee: 0.5, intensity: 0.35, scatter: 0.78),
+                vignette: (intensity: 0.22, start: 0.42, color: (0.1, 0.05, 0.12)),
+                discs: (
+                    sun: (color: (1.0, 0.8, 0.5), intensity: 30.0, glow: (3.0, 1.3, 0.35), glow_size: 70.0),
+                    moon: (color: (1.0, 0.96, 0.86), intensity: 0.0),
+                ),
+                stars: 0.0,
+                nebula: (),
+                clouds: (
+                    lit: (1.6, 0.85, 0.4), shade: (0.3, 0.22, 0.48), rim: (2.2, 1.2, 0.5),
+                    coverage: 0.85, cirrus: 0.75,
+                ),
+                diffusion: (intensity: 1.3, threshold: 0.07, color: (1.0, 0.8, 0.55)),
+                character_bloom: (threshold: 1.5, strength: 0.45),
+                gradients: [
+                    (shape: Linear(edge: 0.0), blend: Multiply, color: (0.66, 0.7, 1.0), opacity: 0.32, end: 0.55),
+                    (shape: Linear(edge: 180.0), blend: Multiply, color: (0.7, 0.66, 0.86), opacity: 0.24, end: 0.45),
+                    (shape: Radial(center: (0.5, 0.42)), blend: SoftLight, color: (1.0, 0.82, 0.6), opacity: 0.16, end: 0.9),
+                ],
+                lens_flare: (intensity: 0.0, color: (1.0, 0.8, 0.5)),
+                emission: 0.25,
+                character_shade: (hue: (0.8, 0.87, 1.0), share: 0.7),
             ),
             (
                 // Dusk: the blue hour, the sun gone and the moon low, the lanterns coming on.

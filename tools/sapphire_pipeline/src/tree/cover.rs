@@ -648,7 +648,7 @@ fn stone_material(swatches: AssetId) -> EnvironmentMaterial {
         specular_clamp: 0.25,
         wrap: 0.4,
         terminator: Terminator { width: 0.06, growth: 0.008, band: None },
-        distance: DistanceStylization { start: 30.0, end: 400.0, desaturation: 0.4 },
+        distance: DistanceStylization { start: 30.0, end: 400.0, desaturation: super::DESATURATION },
         ..EnvironmentMaterial::default()
     }
 }

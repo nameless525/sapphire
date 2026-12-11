@@ -8,7 +8,7 @@
 //! | File | What |
 //! |---|---|
 //! | `nature.ron` | [`BenchNature`]: the hills, the named areas, the trees, the grass, the walks, the look, the probes and each preset's scale |
-//! | `nature_day.ron` | The zone's day: the district's morning, midday, dusk and night keys |
+//! | `nature_day.ron` | The zone's day (M6 W20): the look-dev town's sunrise, morning, midday, afternoon and golden hour brought to open land, Y9's morning, and the district's dusk and night keys word for word |
 //! | `nature.weather.ron` | The weather states its plan and the units' arms name: the shipped presets |
 //! | `day.weather_plan.ron`, `day_sandstorm.weather_plan.ron` | Exit test 15's day (M6 Y9) and its sandstorm arm: plans the sandbox lays over the zone's own (`--weather-plan`), walked by the `day` rail; never cooked |
 //! | `day.weather.ron` | Their states: `nature.weather.ron` with every change a fifth as long, for 600× |
@@ -57,7 +57,11 @@
 //!   `NormalTransfer::Up`), instanced on a jittered grid near the walks and about the clearing. G1a's scatter cook
 //!   takes this over.
 //! - **The look:** `nature_day.ron` and a weather plan over `nature.weather.ron` (clear by day, rain from 19:00),
-//!   wind and fog; a probe grid over the walks' ground ([`NatureGrid`]); reflection probes over the water, the
+//!   wind and fog; no sky of its own, by decision (M6 W20): the sandbox draws the look-dev town's (its cumulus lit
+//!   by the key light) in every zone, so a copy named here changed no pixel and packed the town's maps a second
+//!   time (17.8 MB on disk). A game host draws the stage's `content::SKY` here until the zone names a sky, which a
+//!   sky named across packs, not copied, would close; a
+//!   probe grid over the walks' ground ([`NatureGrid`]); reflection probes over the water, the
 //!   clearing and the meadow, each body's named as the body is, which its surface reflects. Fog volumes
 //!   (`fog_volumes`) and lights (`lights`) are the zone's own, each standing its `position.y` over the terrain at
 //!   its `x, z`. The walk's lamps (M6 V10) hang a warm light each, and each a small glowing head (M6 V10b,
@@ -131,6 +135,7 @@ use crate::probes::{
 use crate::procedural::{self, ProceduralSettings, ProceduralTexture, SurfaceMap};
 use crate::samples::noise;
 use crate::texture::MaxSize;
+use crate::tree;
 use crate::zone::ZoneSettings;
 
 /// This part's folder, under `bench/` and in the output.
@@ -589,6 +594,7 @@ pub fn generate(dir: &Path, preset: Preset, _cook: Cook) -> Result<Vec<Source>, 
         reflections: nature.reflections.clone(),
         day: Some(DAY.to_owned()),
         rigs: None,
+        // The app's sky: see the module docs' "The look".
         sky: None,
         wind: nature.wind,
         weather: None,
@@ -1276,7 +1282,7 @@ fn grounds(dir: &Path, size: u32, sources: &mut Vec<Source>) -> Result<BTreeMap<
             specular_clamp: 0.25,
             wrap: 0.4,
             terminator: Terminator { width: 0.06, growth: 0.008, band: None },
-            distance: DistanceStylization { start: 30.0, end: 400.0, desaturation: 0.4 },
+            distance: DistanceStylization { start: 30.0, end: 400.0, desaturation: tree::DESATURATION },
             ..EnvironmentMaterial::default()
         };
         material
@@ -1355,7 +1361,7 @@ fn grass_material(grass: &Grass) -> FoliageMaterial {
         translucency: Translucency { strength: 0.0, ..Translucency::default() },
         gradient: FoliageGradient { root: grass.root, tip: grass.tip },
         wind: grass.wind,
-        distance: DistanceStylization { start: 15.0, end: 140.0, desaturation: 0.45 },
+        distance: DistanceStylization { start: 15.0, end: 140.0, desaturation: tree::DESATURATION },
         ..FoliageMaterial::default()
     }
 }

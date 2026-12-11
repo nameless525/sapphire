@@ -447,23 +447,56 @@ fn a_wrong_document_is_an_error() {
     assert!(check(&nature, NatureScale { tile_quads: 12, ..scale }).is_err(), "quads not whole metres");
 }
 
-/// The zone's day and weather states are copies, so a part reads only its folder: each holds its source's
-/// document word for word below its own header, `bench/district/district_day.ron` and the shipped presets,
-/// `content/weather/presets.weather.ron`. A change there fails here until it's copied (and the zone re-pinned).
+/// The zone's weather states are a copy, so a part reads only its folder: they hold the shipped presets'
+/// document (`content/weather/presets.weather.ron`) word for word below their own header. A change there fails
+/// here until it's copied (and the zone re-pinned).
 #[test]
-fn the_day_and_the_weather_states_are_their_sources() {
+fn the_weather_states_are_the_shipped_presets() {
     /// A document's text below its leading comment block.
     fn body(path: &Path) -> String {
         let text = fs::read_to_string(path).unwrap();
         text.lines().skip_while(|line| line.starts_with("//")).collect::<Vec<_>>().join("\n")
     }
-    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    for (copy, source) in [
-        (DAY, repo.join("bench/district/district_day.ron")),
-        (WEATHER, repo.join("content/weather/presets.weather.ron")),
-    ] {
-        assert_eq!(body(&dir().join(copy)), body(&source), "{copy} isn't {}", source.display());
+    let presets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content/weather/presets.weather.ron");
+    assert_eq!(body(&dir().join(WEATHER)), body(&presets), "{WEATHER} isn't the shipped presets");
+}
+
+/// The units' hours (M6 W20): the nature day keys its own day, but its dusk and night keys, where every nature and
+/// district unit stands (19:45 and 23:00), are the district day's (`bench/district/district_day.ron`) key for key,
+/// so no unit's day moved with W20's and a nature unit and a district unit at one of those hours light alike.
+#[test]
+fn the_units_hours_are_the_districts() {
+    let read = |path: &Path| sapphire_tod::TodTimeline::from_ron(&fs::read_to_string(path).unwrap()).unwrap();
+    let nature = read(&dir().join(DAY));
+    let district = read(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bench/district/district_day.ron"));
+    for hours in [19.75, 23.0] {
+        let key = |day: &sapphire_tod::TodTimeline| day.keys().iter().find(|key| key.time == hours).cloned();
+        assert!(key(&nature).is_some(), "the nature day keys {hours}");
+        assert_eq!(key(&nature), key(&district), "the key at {hours}");
     }
+}
+
+/// The nature day's air by day (M6 W20; W23's rule, checked here until W23's cook check holds every zone): from
+/// sunrise to golden hour every key's far fog is a pale sky blue (its tint on the horizon, white being the horizon
+/// itself, bluest in blue and within 0.2 of white), it shows no stars or nebula, and its shadow tint is clearly
+/// coloured (saturation 0.3 or more). Every nature material's distance desaturation is 0.15 or less, so the fog
+/// carries depth (the trees' and cover's, [`crate::tree::DESATURATION`], is the grounds' and grass's too).
+#[test]
+fn the_day_keys_blue_air_and_no_night_by_day() {
+    let day = sapphire_tod::TodTimeline::from_ron(&fs::read_to_string(dir().join(DAY)).unwrap()).unwrap();
+    let by_day: Vec<_> = day.keys().iter().filter(|key| (6.0..=18.0).contains(&key.time)).collect();
+    assert_eq!(by_day.iter().map(|key| key.time).collect::<Vec<_>>(), [6.0, 7.0, 9.0, 13.0, 16.0, 18.0]);
+    let saturation = |[r, g, b]: [f32; 3]| 1.0 - r.min(g).min(b) / r.max(g).max(b);
+    for key in by_day {
+        let hours = key.time;
+        let [r, g, b] = key.fog.as_ref().expect("fog").far.color;
+        assert!(b == 1.0 && g <= b && r <= g && (0.8..1.0).contains(&r), "{hours}: far fog ({r}, {g}, {b})");
+        assert_eq!(key.stars, Some(0.0), "{hours}: stars");
+        assert!(key.nebula.as_ref().is_none_or(|nebula| *nebula == Default::default()), "{hours}: a nebula");
+        let tint = key.shadow_tint.expect("shadow tint");
+        assert!(saturation(tint) >= 0.3, "{hours}: shadow tint {tint:?}");
+    }
+    const { assert!(tree::DESATURATION <= 0.15) };
 }
 
 /// M6 W13a: each tile names its cell's mesh as its stand-in, the mesh an instance stands in the middle of that
@@ -671,8 +704,8 @@ fn the_day_walks_the_exit_runs_places_at_their_hours() {
 /// The bench days' morning (M6 Y9, V10's known defect): a lamp lights by its zone's day's `day_night` (the stage's
 /// darkness, `Scene::light_the_dark`), which the morning key at 07:00 brings to 0, so every lamp along the walk is
 /// out from 07:00 to midday, 10:00 among them, where the night once blended into midday until 13:00 (they come on
-/// toward the dusk key after it); and lit at the night key. The nature day is the district's, body for body
-/// (`the_day_and_the_weather_states_are_their_sources`), so this holds both.
+/// from the golden hour after it); and lit at the night key. The nature day keeps that morning under W20's own
+/// keys (the sunrise before it keys a little night, the look-dev's), and the district's day holds the same.
 #[test]
 fn the_lamps_are_out_by_morning() {
     let (_, zone) = generated(Preset::Ci);

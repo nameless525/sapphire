@@ -68,6 +68,12 @@ pub const MAX_AGES: usize = 4;
 /// The most attraction points an age's crown holds.
 pub const MAX_POINTS: u32 = 4000;
 
+/// How much colour the tree and cover generators' materials give up with distance (M6 W20), which the benchmark's
+/// nature zone also gives its grounds and grass (`bench::nature`): a little, so the time of day's blue air carries
+/// depth instead of grey (the look-dev town's and the district's 0.45 to 0.55 by 140 m stay theirs). A zone that
+/// wants more takes its own value rather than this one.
+pub const DESATURATION: f32 = 0.1;
+
 /// Every species' levels (M6 G3), the foliage bake's after LOD0: half, a quarter and an eighth of the
 /// cards, grown to keep the crown's coverage, the wood simplified toward half, 30% and 15% of its
 /// triangles. The foliage field draws them past its tier's `level_distances`; W16's impostors take the
@@ -415,14 +421,14 @@ fn card_material(atlas: AssetId, inner: [f32; 3], translucency: [f32; 3], wind: 
 }
 
 /// What every tree material shares, as the foliage samples' do: a soft painted falloff, a terminator that
-/// softens far away under a lavender shade, and distant colour fading toward grey.
+/// softens far away under a lavender shade, and distant colour fading a little ([`DESATURATION`]).
 fn painted() -> FoliageMaterial {
     FoliageMaterial {
         wrap: 0.5,
         terminator_width: 0.16,
         terminator_growth: 0.006,
         shadow_tint: [0.95, 0.95, 1.08],
-        distance: DistanceStylization { start: 15.0, end: 140.0, desaturation: 0.45 },
+        distance: DistanceStylization { start: 15.0, end: 140.0, desaturation: DESATURATION },
         ..FoliageMaterial::default()
     }
 }

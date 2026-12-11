@@ -1415,6 +1415,141 @@ fn the_nature_encounter_plays_with_no_hitch_cold_and_warm() {
     }
 }
 
+/// A counting walk of the nature zone on `tier` (`args` with the run's own), as the encounter's bench is held:
+/// it ends well and its `zone walk` row reads no first use, no pipeline built on the frame's thread, no frame that
+/// waited for one and none rebuilt. Returns its log.
+#[cfg(feature = "dev")]
+fn walked_with_no_hitch(content: &Path, what: &str, tier: &str, args: &[&str]) -> String {
+    let mut all = args.to_vec();
+    all.extend(["--tier", tier, "--size", "64x36", "--no-hot-reload", "--live-link", "off"]);
+    let output = sandbox(&all, content);
+    let log = log_of(&output);
+    assert!(output.status.success(), "{what}: {log}");
+    let row = log.lines().find(|line| line.contains("zone walk")).unwrap_or_else(|| panic!("{what}: {log}"));
+    for part in [" first_use=0", " frame_thread=0", " frame_waits=0", " rebuilt=0"] {
+        assert!(row.contains(part), "{what}: {row}");
+    }
+    log
+}
+
+/// A count row's figure `field` (`p50`, `worst`, `total`) from a bench's log.
+#[cfg(feature = "dev")]
+fn count_row(log: &str, row: &str, field: &str) -> u64 {
+    let line = log
+        .lines()
+        .find(|line| line.contains("count row") && line.contains(&format!("row=\"{row}\"")))
+        .unwrap_or_else(|| panic!("no {row} row: {log}"));
+    let at =
+        line.find(&format!(" {field}=")).unwrap_or_else(|| panic!("no {field}: {line}")) + field.len() + 2;
+    line[at..].split(' ').next().and_then(|figure| figure.parse().ok()).unwrap_or_else(|| panic!("{line}"))
+}
+
+/// Exit test 7's hitches in W1's zone (M6 W1b): the every-feature walk (`bench/scale.ron`'s `nature-all`, the zone's
+/// `all` rail at 32 m/s from 18:45 at 60x), counted under `--draw-every` cold and then warm on Desktop-High and
+/// Mobile-Low as the encounter's play is, on the `ci` nature zone beside the district. Three events the ward's walk
+/// (`zero_hitches`) can't meet: **a trip into a zone with an ocean** from one with none (`--trip-from`, a `dev` step
+/// through the stage's own trip path: the walk stands in the district and at frame 120 travels into the nature zone
+/// as a game's next zone comes, then walks), **rain starting** (the zone's plan turns to rain at 19:00, frame
+/// [`RAIN_FRAME`], and the trip must have arrived before it, so the zone came dry), and **the camera going under
+/// water** at the coast (the rail's end, down the beach under the sea). Every frame steps, prepares and records,
+/// one in 25 drawn, and the run's row reads no first use, no pipeline built on the frame's thread, no frame that
+/// waited and none rebuilt; and it met each event: the trip arrived before the rain (`zone trip step`), rain fell on
+/// some drawn frames, and some drawn frames were under water, as some were in the valley's mist and the cave's
+/// dark. The bench runs 11,000 frames where the arrival and the rail take about 8,560 on Metal (a trip of 118
+/// frames, the rail's 8,306), so a cold trip on a slow GPU, which keeps 60 frames a second while it comes, still
+/// reaches the sea. Mobile-Low reads the desktop cook, as the encounter's does (lavapipe has no ASTC).
+/// The every-feature walk's frame the weather plan's rain starts at: 19:00, 15 minutes of the day after 18:45, at
+/// 60x and 60 steps a second.
+#[cfg(feature = "dev")]
+const RAIN_FRAME: u64 = 15 * 60;
+
+#[cfg(feature = "dev")]
+#[test]
+#[ignore = "needs a GPU and the `ci` benchmark beside the cooked content (`cargo xtask bench-content --preset ci --with-content`)"]
+fn the_every_feature_walk_plays_with_no_hitch_cold_and_warm() {
+    let content = district_content();
+    assert!(content.join("zone_nature.spack").is_file(), "no nature zone in {}", content.display());
+    for (tier, cache) in
+        [("desktop-high", "cold"), ("desktop-high", "warm"), ("mobile-low", "cold"), ("mobile-low", "warm")]
+    {
+        let what = format!("{tier}, {cache}");
+        let args = [
+            "--bench",
+            "11000",
+            "--draw-every",
+            "25",
+            "--zone",
+            "nature",
+            "--zone-walk",
+            "all:32",
+            "--time-of-day",
+            "18.75",
+            "--day-length",
+            "1440",
+            "--trip-from",
+            "district@120",
+        ];
+        let log = walked_with_no_hitch(&content, &what, tier, &args);
+        let trip = log.lines().find(|line| line.contains("zone trip step"));
+        let trip = trip.unwrap_or_else(|| panic!("{what}: no trip: {log}"));
+        assert!(trip.contains(" asked=120"), "{what}: {trip}");
+        let coming = trip.split(" coming_frames=").nth(1).and_then(|rest| rest.split(' ').next());
+        let coming: u64 =
+            coming.and_then(|frames| frames.parse().ok()).unwrap_or_else(|| panic!("{what}: {trip}"));
+        assert!(
+            120 + coming < RAIN_FRAME,
+            "{what}: the zone arrived at frame {}, after the rain's",
+            120 + coming
+        );
+        for row in
+            ["precipitation drops", "water frames under water", "fog volumes drawn", "dark fog volumes drawn"]
+        {
+            assert!(count_row(&log, row, "total") > 0, "{what}: no {row}");
+        }
+    }
+}
+
+/// Exit test 15's day (M6 Y9) held as the every-feature walk is (M6 W1b): the zone's `day` rail at 600x under
+/// `bench/nature/day.weather_plan.ron`, from 07:00 through a storm starting, the first strike, a cave entered, the
+/// blizzard, a snow region entered and an aurora night, counted cold and then warm on Desktop-High and Mobile-Low.
+/// Each run's row reads no first use, nothing built on the frame's thread, no wait and nothing rebuilt; and its count
+/// rows show precipitation fell, the snow covered and the cave's dark drew. The storm's first strike and the aurora
+/// have no count row: they're met by their hours falling within the walk. One in seven drawn, as Y9's walk: the
+/// shortest of them, the lightning's flash, lives 33 frames.
+#[cfg(feature = "dev")]
+#[test]
+#[ignore = "needs a GPU and the `ci` benchmark beside the cooked content (`cargo xtask bench-content --preset ci --with-content`)"]
+fn the_exit_runs_day_plays_with_no_hitch_cold_and_warm() {
+    let content = district_content();
+    assert!(content.join("zone_nature.spack").is_file(), "no nature zone in {}", content.display());
+    let plan = workspace().join("bench").join("nature").join("day.weather_plan.ron");
+    for (tier, cache) in
+        [("desktop-high", "cold"), ("desktop-high", "warm"), ("mobile-low", "cold"), ("mobile-low", "warm")]
+    {
+        let what = format!("{tier}, {cache}");
+        let args = [
+            "--bench",
+            "7000",
+            "--draw-every",
+            "7",
+            "--zone",
+            "nature",
+            "--zone-walk",
+            "day:32",
+            "--time-of-day",
+            "7",
+            "--day-length",
+            "144",
+            "--weather-plan",
+            plan.to_str().expect("UTF-8"),
+        ];
+        let log = walked_with_no_hitch(&content, &what, tier, &args);
+        for row in ["precipitation drops", "cover snow", "dark fog volumes drawn"] {
+            assert!(count_row(&log, row, "total") > 0, "{what}: no {row}");
+        }
+    }
+}
+
 /// Exit test 1's no-hitch rule on the benchmark district's fight (M5 B5), as `zero_hitches` holds the ward's walk:
 /// the party's walk up the avenue into the plaza's twelve, with the hub's people about it, played on the `ci`
 /// district by a fight's bench under `--draw-every`, on Desktop-High and Mobile-Low. Each tier plays it twice,

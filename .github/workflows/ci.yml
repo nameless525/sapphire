@@ -911,7 +911,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        lane: [walk-desktop-low, walk-mobile-low, walk-mobile-high, wave-bench, district-play, app-replays, the-rest]
+        lane: [walk-desktop-low, walk-mobile-low, walk-mobile-high, wave-bench, district-play, nature-walks, exit-day,
+               app-replays, the-rest]
     runs-on: ubuntu-24.04
     # Each lane's tests took 12 to 23 minutes on M3's last runs, and a lane adds about 2 to set up. On M4's
     # line the Desktop-Low walk began 21 minutes in and needs about 17 more.
@@ -923,6 +924,9 @@ jobs:
       WAVE_BENCH: a_wave_comes_on_in_a_bench_with_no_heap_in_its_steps
       # The district's play, a lane of its own too, by the same rule.
       DISTRICT_PLAY: the_district_encounter_plays_with_no_hitch_cold_and_warm
+      # The nature zone's two long walks (M6 W1b), a lane each by the same rule.
+      EVERY_FEATURE_WALK: the_every_feature_walk_plays_with_no_hitch_cold_and_warm
+      EXIT_RUNS_DAY: the_exit_runs_day_plays_with_no_hitch_cold_and_warm
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # No compiler: the lanes run the producer's executables. The app links ALSA's library.
@@ -1009,6 +1013,21 @@ jobs:
       - name: The district's play in the app (dev sandbox, offscreen)
         if: matrix.lane == 'district-play'
         run: python3 .github/scripts/app_tests_bundle.py run replays -- --ignored --test-threads=1 --exact "$DISTRICT_PLAY"
+      # Exit test 7's hitches in W1's zone (M6 W1b): the every-feature walk with a trip into the nature zone from the
+      # district, rain starting and the camera going under the sea, counted by the dev sandbox's zone walk bench cold
+      # and then warm on Desktop-High and Mobile-Low (the desktop cook for both, as the district's play reads it):
+      # four walks of 11,000 frames, a frame in 25 drawn at 64x36, with no first use, no pipeline built on the
+      # frame's thread and no frame waiting. Untimed here until its first run: the scale lane's nature walks (7,980
+      # frames, 1,140 drawn at 320x180) take 10 to 20 minutes of job time on lavapipe, and these draw 440 at 64x36.
+      - name: The every-feature walk in the app (dev sandbox, offscreen)
+        if: matrix.lane == 'nature-walks'
+        run: python3 .github/scripts/app_tests_bundle.py run replays -- --ignored --test-threads=1 --exact "$EVERY_FEATURE_WALK"
+      # Exit test 15's day (M6 Y9) held as the every-feature walk is (M6 W1b): its storm, strike, cave, snow and
+      # aurora, four walks of 7,000 frames, a frame in seven drawn (1,000) at 64x36, cold then warm on the same two
+      # tiers. Untimed here until its first run.
+      - name: Exit test 15's day in the app (dev sandbox, offscreen)
+        if: matrix.lane == 'exit-day'
+        run: python3 .github/scripts/app_tests_bundle.py run replays -- --ignored --test-threads=1 --exact "$EXIT_RUNS_DAY"
       # What a game or the editor does with a stage: make it, step it, and read a frame back, with
       # only its public surface (m3-plan S1).
       - name: A stage from outside its crate
@@ -1064,7 +1083,9 @@ jobs:
       # and each traversal package adds a replay.
       - name: Replays in the app (dev sandbox, offscreen)
         if: matrix.lane == 'app-replays'
-        run: python3 .github/scripts/app_tests_bundle.py run replays -- --ignored --test-threads=1 --skip "$WAVE_BENCH" --skip "$DISTRICT_PLAY"
+        run: |
+          python3 .github/scripts/app_tests_bundle.py run replays -- --ignored --test-threads=1 --skip "$WAVE_BENCH" \
+            --skip "$DISTRICT_PLAY" --skip "$EVERY_FEATURE_WALK" --skip "$EXIT_RUNS_DAY"
       # An edit of a move reaches a running fight's next attempt, over live link and through hot
       # reload, and a bad one changes nothing (m2-plan T2, exit test 2).
       - name: Live tuning (dev sandbox, offscreen)

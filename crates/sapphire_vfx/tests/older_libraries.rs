@@ -2,20 +2,19 @@
 //! "every v4 library read under v5 simulates bit-identically over 600 steps"): the fixtures each version wrote,
 //! read under schema 5, played for 600 steps on every tier's row, every value of every frame hashed to the bit.
 //!
-//! The pinned digests are one per architecture, as the simulation's checksums are (spec §9's gate 2): the frames'
-//! floats pass through the platform's math library (`exp`, `powf`, `sin`, `cos`), whose last place can differ between
-//! Apple's and glibc's or the MSVC runtime's.
+//! The pinned digests are one per platform CI tests, not one per architecture as the simulation's checksums are (spec
+//! §9's gate 2): the frames' floats pass through the platform's math library (`exp`, `powf`, `sin`, `cos`), whose last
+//! place differs between Apple's, glibc's and the MSVC runtime's. Line 43's CI showed it: Linux and Windows on x86-64
+//! differ on every version, and glibc meets Apple's on versions 2 to 4 but not 1.
 //!
-//! - **aarch64's** were taken by this file's own code against `sapphire_vfx` as it stood the commit before schema 5
-//!   (`58c5ec03f`, where version 4 was this crate's own), on an Apple M5, and reached again by this build: so a change
-//!   that moves what an older library simulates fails here, and an effect of schema 5's (forces, events, strips,
-//!   stateless, mesh particles, sheets, stepped timing, banded light) has to leave a library that names none of them
-//!   as it was.
-//! - **x86-64's** are this build's own, read from CI's Linux and Windows test runs once both print the same values
-//!   (not taken at `58c5ec03f`): they hold every later change on x86-64 to what this build drew, and the aarch64 pins
-//!   hold the bridge to version 4. Until they're pinned the test fails on x86-64, printing what it computed. Linux and
-//!   Windows printing different values is a finding (something reaches a platform's C math library in a way the
-//!   aarch64 pin can't see), never a value to pin.
+//! - **macOS on aarch64's** were taken by this file's own code against `sapphire_vfx` as it stood the commit before
+//!   schema 5 (`58c5ec03f`, where version 4 was this crate's own), on an Apple M5, and reached again by this build: so
+//!   a change that moves what an older library simulates fails here, and an effect of schema 5's (forces, events,
+//!   strips, stateless, mesh particles, sheets, stepped timing, banded light) has to leave a library that names none
+//!   of them as it was.
+//! - **Linux's and Windows' on x86-64** are this build's own, read from CI's test runs (not taken at `58c5ec03f`):
+//!   they hold every later change on those platforms to what this build drew, and the macOS pins hold the bridge to
+//!   version 4. A platform with no pin fails, printing what it computed.
 //!
 //! Only the frame's fields version 4 drew are hashed, the same in both builds; what 5 added to a frame stays at its
 //! default for such a library, which the crate's own tests hold.
@@ -24,23 +23,62 @@ use glam::Vec3;
 use sapphire_look::VfxFrame;
 use sapphire_vfx::{EffectLibrary, OwnerId, OwnerSteps, Placement, VfxBudget, VfxWorld};
 
-/// The libraries each older version wrote, read under this build, and their digests over every tier: aarch64's, then
-/// x86-64's (`None` until CI's Linux and Windows agree on it).
-const OLDER: [(u32, &str, u64, Option<u64>); 4] = [
-    (1, include_str!("../testdata/v1.effects.ron"), 0x25f5_dea2_26b7_c77b, None),
-    (2, include_str!("../testdata/v2.effects.ron"), 0xf881_e18b_8f8c_830b, None),
-    (3, include_str!("../testdata/v3.effects.ron"), 0xc547_3f1d_cf5a_2fef, None),
-    (4, include_str!("../testdata/v4.effects.ron"), 0x1a75_268a_72df_3b86, None),
+/// The libraries each older version wrote, read under this build, and their digests over every tier on each platform.
+const OLDER: [(u32, &str, Pins); 4] = [
+    (
+        1,
+        include_str!("../testdata/v1.effects.ron"),
+        Pins {
+            macos_aarch64: 0x25f5_dea2_26b7_c77b,
+            linux_x86_64: 0x81fe_3415_b370_9213,
+            windows_x86_64: 0xbe32_cdd3_353f_ce3f,
+        },
+    ),
+    (
+        2,
+        include_str!("../testdata/v2.effects.ron"),
+        Pins {
+            macos_aarch64: 0xf881_e18b_8f8c_830b,
+            linux_x86_64: 0xf881_e18b_8f8c_830b,
+            windows_x86_64: 0x745d_464e_fcdf_8c1b,
+        },
+    ),
+    (
+        3,
+        include_str!("../testdata/v3.effects.ron"),
+        Pins {
+            macos_aarch64: 0xc547_3f1d_cf5a_2fef,
+            linux_x86_64: 0xc547_3f1d_cf5a_2fef,
+            windows_x86_64: 0xef2d_dd00_e9ae_6337,
+        },
+    ),
+    (
+        4,
+        include_str!("../testdata/v4.effects.ron"),
+        Pins {
+            macos_aarch64: 0x1a75_268a_72df_3b86,
+            linux_x86_64: 0x1a75_268a_72df_3b86,
+            windows_x86_64: 0x8917_493f_cadf_ddf2,
+        },
+    ),
 ];
 
-/// The pin for this build's architecture of a row of [`OLDER`]: `None` where none is pinned yet.
-const fn pinned(aarch64: u64, x86_64: Option<u64>) -> Option<u64> {
-    if cfg!(target_arch = "aarch64") {
-        Some(aarch64)
-    } else if cfg!(target_arch = "x86_64") {
-        x86_64
-    } else {
-        None
+/// A row of [`OLDER`]'s digests, one for each platform CI tests.
+struct Pins {
+    macos_aarch64: u64,
+    linux_x86_64: u64,
+    windows_x86_64: u64,
+}
+
+impl Pins {
+    /// The pin for the platform this build runs on: `None` on one CI doesn't test.
+    fn here(&self) -> Option<u64> {
+        match (std::env::consts::OS, std::env::consts::ARCH) {
+            ("macos", "aarch64") => Some(self.macos_aarch64),
+            ("linux", "x86_64") => Some(self.linux_x86_64),
+            ("windows", "x86_64") => Some(self.windows_x86_64),
+            _ => None,
+        }
     }
 }
 
@@ -157,13 +195,13 @@ fn digest(library: &EffectLibrary) -> u64 {
 
 #[test]
 fn every_older_library_simulates_as_its_own_version_did_over_600_steps() {
-    let arch = std::env::consts::ARCH;
+    let platform = format!("{} on {}", std::env::consts::OS, std::env::consts::ARCH);
     let (mut moved, mut unpinned) = (Vec::new(), Vec::new());
-    for (version, text, aarch64, x86_64) in OLDER {
+    for (version, text, pins) in OLDER {
         let library =
             EffectLibrary::from_ron(text).unwrap_or_else(|error| panic!("version {version}: {error}"));
         let digest = digest(&library);
-        match pinned(aarch64, x86_64) {
+        match pins.here() {
             Some(pin) if pin != digest => {
                 moved.push(format!("version {version}: {digest:#018x}, pinned {pin:#018x}"));
             }
@@ -171,10 +209,10 @@ fn every_older_library_simulates_as_its_own_version_did_over_600_steps() {
             None => unpinned.push(format!("version {version}: {digest:#018x}")),
         }
     }
-    assert!(moved.is_empty(), "an older library simulates otherwise on {arch}: {moved:?}");
+    assert!(moved.is_empty(), "an older library simulates otherwise on {platform}: {moved:?}");
     assert!(
         unpinned.is_empty(),
-        "no digests are pinned for {arch}: it computed {unpinned:?}. Pin them in OLDER's x86-64 column once CI's \
-         Linux and Windows print the same values (crates/sapphire_vfx/tests/older_libraries.rs)"
+        "no digests are pinned for {platform}: it computed {unpinned:?}. Pin them in a column of OLDER's for this \
+         platform (crates/sapphire_vfx/tests/older_libraries.rs)"
     );
 }

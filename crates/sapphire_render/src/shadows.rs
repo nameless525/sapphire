@@ -297,8 +297,10 @@
 //!   `BOUND_SQUARE` (8) texels across: its nearest depths in the top half and its farthest below, each
 //!   square's taken over it and its next three, since a lookup's footprint (6 × 6 texels for the 5 × 5
 //!   tent, 4 × 4 for the 3 × 3, read within 4 texels of its center with one to spare for the filter's
-//!   rounding) always lies within 2 × 2 squares. 18 MiB on Desktop-High's 2048² cascades
-//!   ([`ShadowSettings::bounds_bytes`]: the layer's 16 MiB and the squares' 2 MiB scratch).
+//!   rounding) lies within 2 × 2 squares by design. That is proven on Metal alone: a footprint gap is
+//!   among the suspects for lavapipe's unexplained difference (above), so it is unproven there. 18 MiB on
+//!   Desktop-High's 2048² cascades ([`ShadowSettings::bounds_bytes`]: the layer's 16 MiB and the squares'
+//!   2 MiB scratch).
 //! - **Reduced after the cascades a frame draws,** in two passes (`cascade squares`, each cascade drawn
 //!   by squares into its column of an `Rg32Float` scratch target, then `cascade bounds`, each one's
 //!   column of the bounds layer through `frag_depth`), so a cached or held cascade keeps the bounds it
@@ -439,8 +441,9 @@ const SQUARES_PASS: &str = "cascade squares";
 const BOUNDS_PASS: &str = "cascade bounds";
 
 /// Texels a square of the cascades' bounds spans across (M6 S3; WGSL `SHADOW_BOUND_SQUARE`): a
-/// lookup's footprint, 8 texels across on either filter with a texel to spare each side, always lies
-/// within 2 × 2 of them, so the bounds hold per square the extremes over it and its next three.
+/// lookup's footprint, 8 texels across on either filter with a texel to spare each side, lies within 2 × 2
+/// of them by design, so the bounds hold per square the extremes over it and its next three. Proven on
+/// Metal only: a footprint gap is among the suspects for lavapipe's unexplained difference.
 pub(crate) const BOUND_SQUARE: u32 = 8;
 /// The squares' scratch target's format: each square's nearest and farthest depth.
 const SQUARES_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Float;

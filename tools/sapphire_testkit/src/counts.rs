@@ -142,6 +142,19 @@ pub const DISTRICT: Tour = Tour {
 /// probes, in the rain its weather plan has from 19:00. No crowd: the zone has none.
 pub const NATURE: Tour =
     Tour { zone: "nature", rail: "walk", frames: NATURE_FRAMES, prefix: "nature-", extra: &[] };
+/// The frames each every-feature walk runs (M6 W1b): the whole `all` rail, about 4,430 m at 32 m/s, 0.53 m a step,
+/// to under the sea at its end, and a few frames standing there.
+pub const NATURE_ALL_FRAMES: u32 = 8_400;
+/// W1's arm with every feature on (M6 W1b): the nature zone's `all` rail through the forest, the frozen pond's ice,
+/// the cave, the valley's mist and the coast to under the sea, from 18:45 at 60x, so the weather plan's rain starts
+/// fifteen seconds in, every feature as the tier draws it (`bench/scale.ron`'s `nature-all`).
+pub const NATURE_ALL: Tour = Tour {
+    zone: "nature",
+    rail: "all:32",
+    frames: NATURE_ALL_FRAMES,
+    prefix: "nature-all-",
+    extra: &["--day-length", "1440"],
+};
 /// Every how many frames a walk draws: a frame in seven, every 0.7 m of the tour at a step a frame, so a
 /// software GPU draws 531 of its frames. Seven shares no factor with the renderer's time-sliced work (its
 /// quarters, faces and cascades every second or fourth frame), so the frames drawn see every slice.
@@ -153,8 +166,9 @@ pub const DRAW_EVERY: u32 = 7;
 pub const SIZE: &str = "320x180";
 
 /// The lane's walks: the district at each tier at dusk and at night, then the nature zone (M6 W1) at each tier
-/// at dusk, in its rain.
-pub const WALKS: [Walk; 12] = [
+/// at dusk, in its rain, then its every-feature walk (M6 W1b) at each tier, as the rain starts. CI walks the
+/// desktop tiers' first two nature walks; the every-feature walks are the local gate's (`cargo xtask counts`).
+pub const WALKS: [Walk; 16] = [
     Walk { name: "desktop-high-dusk", tier: "desktop-high", time_of_day: "19.75", tour: DISTRICT },
     Walk { name: "desktop-high-night", tier: "desktop-high", time_of_day: "23", tour: DISTRICT },
     Walk { name: "desktop-low-dusk", tier: "desktop-low", time_of_day: "19.75", tour: DISTRICT },
@@ -167,6 +181,15 @@ pub const WALKS: [Walk; 12] = [
     Walk { name: "nature-desktop-low-dusk", tier: "desktop-low", time_of_day: "19.75", tour: NATURE },
     Walk { name: "nature-mobile-high-dusk", tier: "mobile-high", time_of_day: "19.75", tour: NATURE },
     Walk { name: "nature-mobile-low-dusk", tier: "mobile-low", time_of_day: "19.75", tour: NATURE },
+    Walk {
+        name: "nature-all-desktop-high-dusk",
+        tier: "desktop-high",
+        time_of_day: "18.75",
+        tour: NATURE_ALL,
+    },
+    Walk { name: "nature-all-desktop-low-dusk", tier: "desktop-low", time_of_day: "18.75", tour: NATURE_ALL },
+    Walk { name: "nature-all-mobile-high-dusk", tier: "mobile-high", time_of_day: "18.75", tour: NATURE_ALL },
+    Walk { name: "nature-all-mobile-low-dusk", tier: "mobile-low", time_of_day: "18.75", tour: NATURE_ALL },
 ];
 
 impl Walk {
@@ -475,7 +498,7 @@ fn header(digest: Option<&str>, mobile_digest: Option<&str>) -> Vec<String> {
             "{MOBILE_SOURCES}{digest} (the phones' benchmark, which the phone tiers' walks read, the same digest)"
         ));
     }
-    for tour in [DISTRICT, NATURE] {
+    for tour in [DISTRICT, NATURE, NATURE_ALL] {
         header.push(format!(
             "{}walks: --bench {} --draw-every {DRAW_EVERY} --size {SIZE} --zone {} --zone-walk {} --compute-threads {COMPUTE_THREADS}{}, at each tier's settings and cook",
             tour.prefix,
@@ -810,12 +833,18 @@ mod tests {
 
     /// The lane's district walks count the crowd as the timed walks draw it: the proving hub's crowd mounted,
     /// the ambient characters on. The district's eight walks come first and keep their arguments, so their rows
-    /// stay the ones M5 took; the nature zone's (M6 W1) follow, under its probes.
+    /// stay the ones M5 took; the nature zone's (M6 W1) follow, under its probes, then its every-feature walks (M6
+    /// W1b).
     #[test]
     fn the_lanes_walks_count_the_crowd() {
         for (at, walk) in WALKS.into_iter().enumerate() {
             let args = walk.args();
-            assert_eq!(walk.tour, if at < 8 { DISTRICT } else { NATURE }, "{}", walk.name);
+            let tour = match at {
+                0..8 => DISTRICT,
+                8..12 => NATURE,
+                _ => NATURE_ALL,
+            };
+            assert_eq!(walk.tour, tour, "{}", walk.name);
             let crowd = args.windows(2).any(|pair| pair == ["--mount", "zone_proving_hub"])
                 && args.windows(2).any(|pair| pair == ["--ambient", "on"]);
             assert_eq!(crowd, walk.tour == DISTRICT, "{}", walk.name);

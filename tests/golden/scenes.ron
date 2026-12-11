@@ -5952,13 +5952,13 @@
             // last frame). The stands: the walker stands still on another tuft, which lies down under it, from the
             // buffer on Desktop-High and from its body alone on Mobile-Low, which keeps no buffer and so no lane. Each
             // against its `--grass-trail off` twin, only the tufts at and behind the walker, and their shadows, move.
-            // Metal only.
             (
                 name: "grass-trail-lane-desktop-high",
                 ticks: 489,
                 args: ["--zone", "nature", "--shedding", "off", "--zone-walk", "tufts:4", "--time-of-day", "10",
                        "--tier", "desktop-high", "--capture-frames", "32", "--capture-step", "1", "--ao", "off",
                        "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes"],
+                ci_seconds: (lavapipe: 21.3, warp: 85.6),
             ),
             (
                 name: "grass-trail-stand-desktop-high",
@@ -6468,6 +6468,7 @@
                 ticks: 90,
                 args: ["--zone", "proving_ground:-24,0,25,0", "--time-of-day", "13", "--tier", "desktop-low",
                        "--ao", "off", "--capture-frames", "32", "--weather", "1,0.8", "--wet-characters", "off"],
+                ci_seconds: (lavapipe: 6.6, warp: 22.9),
             ),
             // Water's trace on a dry afternoon on Desktop-High: the nature river's fall from the bank below it, the
             // river traced from its rest surface, so the fall's face, the bank's grass and the willow stand mirrored
@@ -6480,6 +6481,7 @@
                 ticks: 90,
                 args: ["--zone", "nature", "--shedding", "off", "--zone-walk", "falls", "--time-of-day", "16", "--tier",
                        "desktop-high", "--ao", "off", "--capture-frames", "32", "--no-fog-volumes"],
+                ci_seconds: (lavapipe: 19.9, warp: 106.4),
             ),
         ],
     ),

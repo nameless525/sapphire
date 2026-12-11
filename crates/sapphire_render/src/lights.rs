@@ -275,6 +275,8 @@ pub(crate) struct Lights {
 pub(crate) enum Tenant {
     /// The foliage field's chunks (M6 G2d): each distinct list once.
     Field = 0,
+    /// Terrain's quarters in the main view (M6 W13d): a list each, in draw order.
+    Terrain = 1,
 }
 
 /// The room after the instances' slots in the list buffer on the per-object path (M6 G2d, W13d): one region,
@@ -285,7 +287,7 @@ struct ListRoom {
     /// The first list after the instances' slots this frame, and the buffer's limit, in lists.
     start: u32,
     limit: u32,
-    tenants: [TenantLists; 1],
+    tenants: [TenantLists; 2],
     /// What of the buffer still holds a tenant's lists, which the instances' slots take back as they grow.
     written: std::ops::Range<u32>,
     /// Lists the tenants asked room for this frame past the limit.
@@ -400,7 +402,7 @@ impl ListRoom {
 }
 
 /// What a tenant of the list buffer's room chooses its lists by on the per-object path (M6 G2d, W13d,
-/// [`Lights::field_lights`]): the frame's lights, whether they changed since the frame
+/// [`Lights::field_lights`], [`Lights::terrain_lights`]): the frame's lights, whether they changed since the frame
 /// before, and where its lists go in the list buffer, the first of them at `base`, at most `room` of them.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct RoomLights<'a> {
@@ -504,7 +506,7 @@ impl Lights {
     /// per-object path chooses the lists that need it (`slots` already has the packet's instance
     /// deltas applied), with the bounds of `meshes`, and makes room after them for `field_lists` of the
     /// foliage field's (M6 G2d, [`Self::field_lights`]); terrain takes its room after the field's once its
-    /// quarters are chosen. Returns `true` when the list buffer was replaced, so bind
+    /// quarters are chosen ([`Self::place_terrain`]). Returns `true` when the list buffer was replaced, so bind
     /// groups that use it must be rebuilt.
     pub(crate) fn prepare(
         &mut self,
@@ -630,6 +632,31 @@ impl Lights {
     /// at its base with the frame's uploads when they or the base changed.
     pub(crate) fn set_field_lists(&mut self, lists: &[ObjectLightList]) {
         self.room.set(Tenant::Field, lists);
+    }
+
+    /// On the per-object path, with lights to draw, room for `quarters` of terrain's lists after the field's (M6
+    /// W13d), as many as fit within the limit, the buffer grown to hold them: whether it was replaced, so bind
+    /// groups that use it must be rebuilt. Nothing on a frame that doesn't list by object.
+    pub(crate) fn place_terrain(&mut self, gpu: (&wgpu::Device, &wgpu::Queue), quarters: u32) -> bool {
+        if !self.lists_objects() {
+            return false;
+        }
+        self.room.give(Tenant::Terrain, quarters);
+        self.stats.room_over_limit = self.room.short;
+        self.warn_full(0);
+        self.reserve_room(gpu)
+    }
+
+    /// What terrain chooses its quarters' lists by (M6 W13d), at the room [`Self::place_terrain`] gave; `None`
+    /// on a frame that doesn't list by object.
+    pub(crate) fn terrain_lights(&self) -> Option<RoomLights<'_>> {
+        self.room_lights(Tenant::Terrain)
+    }
+
+    /// Terrain's lists this frame (M6 W13d), a quarter each in draw order, at most the room
+    /// [`Self::terrain_lights`] gave: written at its base with the frame's uploads when they or the base changed.
+    pub(crate) fn set_terrain_lists(&mut self, lists: &[ObjectLightList]) {
+        self.room.set(Tenant::Terrain, lists);
     }
 
     /// `frame.lights` and `frame.clusters` for the last prepared frame.
@@ -950,6 +977,74 @@ mod tests {
         room.set(Tenant::Field, &lists[..1]);
         assert_eq!(sent(&mut room).first().map(|(_, sent)| sent.len()), Some(1));
         assert_eq!(field_at(&mut room, 23, 8), 20..23);
+    }
+
+    #[test]
+    fn the_field_and_terrain_share_one_room_and_its_limit() {
+        // M6 W13d: terrain's quarters take their lists after the field's room, in the same region, within the
+        // same limit, written through the same upload, and anything past the limit warns once.
+        let field = [ObjectLightList::default(), ObjectLightList::new(&[1])];
+        let terrain = [ObjectLightList::new(&[0]), ObjectLightList::default(), ObjectLightList::new(&[0, 2])];
+        let mut room = ListRoom::default();
+        assert!(room.place(10, 20).is_empty());
+        assert_eq!(room.give(Tenant::Field, 4), 4);
+        assert_eq!(room.give(Tenant::Terrain, 3), 3);
+        assert_eq!((room.of(Tenant::Field), room.of(Tenant::Terrain)), ((10, 4), (14, 3)));
+        assert_eq!(room.end(), 17, "the buffer holds the instances' slots and both tenants' room");
+        assert!(!room.warns(0), "nothing past the limit");
+        room.set(Tenant::Field, &field);
+        room.set(Tenant::Terrain, &terrain);
+        assert_eq!(sent(&mut room), [(10 * LIST_BYTES, field.to_vec()), (14 * LIST_BYTES, terrain.to_vec())]);
+        // Unchanged, neither goes again; a terrain list that changes sends terrain's alone.
+        room.place(10, 20);
+        room.give(Tenant::Field, 4);
+        room.give(Tenant::Terrain, 3);
+        room.set(Tenant::Field, &field);
+        room.set(Tenant::Terrain, &terrain);
+        assert!(sent(&mut room).is_empty());
+        room.place(10, 20);
+        room.give(Tenant::Field, 4);
+        room.give(Tenant::Terrain, 3);
+        room.set(Tenant::Field, &field);
+        room.set(Tenant::Terrain, &terrain[1..]);
+        assert_eq!(sent(&mut room), [(14 * LIST_BYTES, terrain[1..].to_vec())]);
+
+        // The field's room grows: terrain's base moves after it, and its lists go again there.
+        room.place(10, 20);
+        room.give(Tenant::Field, 6);
+        room.give(Tenant::Terrain, 3);
+        assert_eq!(room.of(Tenant::Terrain), (16, 3));
+        room.set(Tenant::Field, &field);
+        room.set(Tenant::Terrain, &terrain);
+        assert_eq!(sent(&mut room), [(16 * LIST_BYTES, terrain.to_vec())]);
+
+        // Both at once past the limit: the field takes what it asks within it, terrain what's left, the rest of
+        // its quarters none; the shortfall is counted, and warns once, however many frames it lasts.
+        room.place(10, 18);
+        assert_eq!(room.give(Tenant::Field, 6), 6);
+        assert_eq!(room.give(Tenant::Terrain, 3), 2);
+        assert_eq!((room.short, room.end()), (1, 18));
+        room.set(Tenant::Terrain, &terrain);
+        assert_eq!(sent(&mut room), [(16 * LIST_BYTES, terrain[..2].to_vec())]);
+        assert!(room.warns(0));
+        room.place(10, 12);
+        assert_eq!((room.give(Tenant::Field, 6), room.give(Tenant::Terrain, 3)), (2, 0));
+        assert_eq!(room.short, 7);
+        assert!(!room.warns(5), "warned once, for instances past it too");
+        // A frame that lists nothing by object gives neither room.
+        room.close();
+        assert_eq!((room.of(Tenant::Field).1, room.of(Tenant::Terrain).1, room.end()), (0, 0, 10));
+
+        // Slots growing over both tenants' lists write their own there again, once.
+        let mut room = ListRoom::default();
+        room.place(10, 100);
+        room.give(Tenant::Field, 2);
+        room.give(Tenant::Terrain, 3);
+        room.set(Tenant::Field, &field);
+        room.set(Tenant::Terrain, &terrain);
+        assert_eq!(sent(&mut room).len(), 2);
+        assert_eq!(room.place(20, 100), 10..15);
+        assert!(room.place(20, 100).is_empty());
     }
 
     #[test]

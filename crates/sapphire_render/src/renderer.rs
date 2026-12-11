@@ -559,6 +559,13 @@ impl RenderSettings {
         self.main_depth == MainDepth::FromPrepass && self.temporal && self.msaa.sample_count() == 1
     }
 
+    /// Whether terrain's quarters take light lists (M6 W13d): on the per-object path, with the tier's
+    /// [`TerrainSettings::object_lights`]. Its main-pass pipelines are built a second time with the walk
+    /// (`terrain::override_constant::OBJECT_LIGHTS`) only then, so the clustered path's are as before.
+    pub(crate) fn terrain_object_lights(&self) -> bool {
+        self.light_path == LightPath::PerObject && self.terrain.object_lights
+    }
+
     /// Whether the scene prepass writes velocity: temporal AA reads it, and nothing else in the
     /// frame does, so Mobile-High's light shafts go without.
     pub(crate) fn writes_velocity(&self) -> bool {
@@ -1560,7 +1567,7 @@ impl Renderer {
                             ),
                             crate::ambient::constants(&settings.ambient_occlusion, None, None),
                             &settings.character_switches,
-                            half.character(),
+                            (half.character(), settings.terrain_object_lights()),
                         )
                     },
                 )
@@ -4060,8 +4067,23 @@ impl Renderer {
             (index, sapphire_math::Frustum::from_view_proj(&view_proj), terrain.frame.finest_for(texel))
         }));
         let eye = camera.position.to_array();
-        self.stats.terrain = terrain.prepare(&self.device, &self.queue, eye, &frustum, &casts);
+        // On the per-object path, its quarters' light lists in the list buffer's room after the field's (M6 W13d).
+        let object_lights = self.settings.terrain_object_lights();
+        let (lights, gpu) = (&mut self.lights, (&self.device, &self.queue));
+        let mut lists_replaced = false;
+        self.stats.terrain = terrain.prepare(gpu, (eye, &frustum), &casts, |frame| {
+            if object_lights {
+                lists_replaced = lights.place_terrain(gpu, frame.main_quarters());
+            }
+            frame.choose_lights(lights.terrain_lights().filter(|_| object_lights));
+            lights.set_terrain_lists(frame.light_lists());
+        });
         terrain.casts = casts;
+        // `prepare` published the lights' stats before terrain took its room: its shortfall counts too.
+        self.stats.lights.room_over_limit = self.lights.stats().room_over_limit;
+        if lists_replaced {
+            self.rebuild_frame_bind_groups();
+        }
         let drawn = self.stats.terrain.patches_drawn() > 0;
         self.terrain = Some(terrain);
         drawn
@@ -5058,6 +5080,8 @@ impl Renderer {
             self.screen_reflections.as_ref().map(|pass| pass.stats()).unwrap_or_default();
         // Terrain's patches as the camera draws them (M6 W13a): chosen from where it stands, culled by its frustum.
         let terrain_drawn = self.prepare_terrain(&camera);
+        // Its quarters walk their lists only on a frame where a light reaches one (M6 W13d, `TerrainMain::lit`).
+        let terrain_lit = self.stats.terrain.patches_lit > 0;
         // The characters' capsules by cluster (M5 L18), for the main view as it is drawn.
         let masks = self.bin_capsules(&camera, size, jitter);
         constants = constants.with_capsules(masks, self.lights.capsule_bins().capacity());
@@ -6038,9 +6062,10 @@ impl Renderer {
                     pass.set_bind_group(0, world, &[]);
                     // Its `Equal` twin where the main pass tests against the prepass's depth (M6 F5), which
                     // terrain's prepass drew.
-                    // And its covered ones on a frame with the weather's cover (M6 V5).
+                    // And its covered ones on a frame with the weather's cover (M6 V5), its lit ones on a frame
+                    // with a quarter a light reaches (M6 W13d).
                     let equal = main_depth == MainDepth::FromPrepass;
-                    let pipelines = terrain.pipelines.drawn(terrain_covered, equal);
+                    let pipelines = terrain.pipelines.drawn(terrain_covered, terrain_lit, equal);
                     counter.add(&terrain.draw(pass, pipelines));
                     pass.set_index_buffer(meshes.index_buffer().slice(..), wgpu::IndexFormat::Uint32);
                 }

@@ -87,6 +87,7 @@
 //! resident, as it is wherever the finest levels draw; past the pages it reads the coarse map's square.
 
 mod draw;
+mod lights;
 mod pages;
 mod quadtree;
 
@@ -144,6 +145,11 @@ pub struct TerrainSettings {
     /// doesn't read as a grid across open ground; faded in from 2 to 6 of the layer's repeats from the eye, so the
     /// ground up close keeps its own texture. Off on Mobile-Low.
     pub broad: bool,
+    /// Whether, on the per-object light path (the phones'), each quarter the main view draws takes a list of its
+    /// most influential local lights, at most four, chosen as an object's are, and its pixels walk them (M6
+    /// W13d); off, the ground there takes no local light. The clustered path lights it by cluster whatever this
+    /// says. On every tier.
+    pub object_lights: bool,
 }
 
 /// Settings compare whole (`RenderSettings` is `Eq`): `near` and `morph` are finite where they're used
@@ -153,7 +159,8 @@ impl Eq for TerrainSettings {}
 impl Default for TerrainSettings {
     /// The desktop tiers': 16-square patches, the finest level out to five patches (80 m at 1 m), seven
     /// levels, a fifth of each range to morph over, and pages for levels 0 and 1, at most 512 of them; the look
-    /// whole, eight layers with noise, normal maps, the slope rule's second sample and the broader sample.
+    /// whole, eight layers with noise, normal maps, the slope rule's second sample and the broader sample; and
+    /// local lights by quarter on the per-object path.
     fn default() -> Self {
         Self {
             patch: 16,
@@ -167,6 +174,7 @@ impl Default for TerrainSettings {
             normal_maps: true,
             slope_side: true,
             broad: true,
+            object_lights: true,
         }
     }
 }
@@ -179,6 +187,11 @@ pub(crate) mod override_constant {
     pub const BROAD: &str = "TERRAIN_BROAD";
     /// The main pass's alpha-tested variant (`TerrainPipelines`' second of each), not a tier's.
     pub const HOLES: &str = "TERRAIN_HOLES";
+    /// Each quarter walks its light list (M6 W13d): set in a second set of the main pass's pipelines, on a renderer
+    /// that lists its lights by object with [`super::TerrainSettings::object_lights`]
+    /// (`RenderSettings::terrain_object_lights`), drawn only on a frame with a quarter a light reaches; the
+    /// clustered path's pipelines and an unlit frame's are built as before.
+    pub const OBJECT_LIGHTS: &str = "TERRAIN_OBJECT_LIGHTS";
 }
 
 impl TerrainSettings {
@@ -384,7 +397,9 @@ pub(crate) struct GpuTerrain {
     pub spacing: f32,
     pub top: u32,
     pub heights: [f32; 2],
-    pub pad: [u32; 2],
+    /// The main view's quarters' light lists on the per-object path (M6 W13d): the first's index in the list
+    /// buffer and how many there are, a quarter each in draw order; none (`[0, 0]`) on a frame without them.
+    pub lists: [u32; 2],
     /// Each level's morph, `[start, end, 0, 0]` in metres; zero past the top level.
     pub ranges: [[f32; 4]; MAX_LEVELS],
 }
@@ -405,6 +420,10 @@ pub struct TerrainStats {
     pub tiles_edited: u32,
     /// The quadtree's walks, the main view's and the cascades', in microseconds.
     pub quadtree_us: u32,
+    /// On the per-object light path (M6 W13d): the main view's quarters whose light lists were chosen this frame
+    /// (the rest kept theirs: the frame's lights and the quarter unchanged), and those whose list holds a light.
+    pub light_lists: u32,
+    pub patches_lit: u32,
     /// What it holds on the GPU (the page array, the coarse map, the page table, the layers' two arrays, the
     /// instance, index and uniform buffers) and on the CPU (every tile's heights, control words and tints, and
     /// the layers' textures, [`TerrainTiles`]), in bytes: the memory ledger's terrain rows. The textures are a

@@ -205,7 +205,7 @@ impl Quadtree {
             spacing: self.shape.spacing,
             top: self.top(),
             heights: [self.shape.height_min, self.shape.height_max],
-            pad: [0; 2],
+            lists: [0; 2],
             ranges,
         }
     }
@@ -264,6 +264,13 @@ impl Quadtree {
                 walk.node(top, [nx, nz], out);
             }
         }
+    }
+
+    /// The heights, in metres, that the level-`level` node whose −X −Z sample is `base` spans, if it stands over
+    /// any ground: what its patches' vertices stand within, however they morph.
+    pub(crate) fn heights(&self, level: u32, base: [u32; 2]) -> Option<[f32; 2]> {
+        let node = base.map(|base| base / (self.settings.patch << level));
+        self.span(level, node).map(|[least, most]| [self.metres(least), self.metres(most)])
     }
 
     /// A node's height span, if it stands over any ground.

@@ -7,7 +7,8 @@
 // material's colour a layer and the tint channel over them. It's lit as the environment lights the world
 // (`environment.wgsl`, through frame.wgsl's and ambient.wgsl's helpers, none edited): the key light through the
 // terminator, wrapped, with the frame's shadow tint and cast shadows; the ambient hemisphere or the probe grid,
-// with capsule AO and GTAO where on; distance desaturation; local lights on the clustered path; the frame's fog.
+// with capsule AO and GTAO where on; distance desaturation; local lights, by cluster on the clustered path and by
+// quarter on the per-object path (M6 W13d); the frame's fog.
 // Terrain is a rough dielectric with no highlight. Every parameter is the terrain material's (`TerrainParams`).
 //
 // The tier's constants (`TerrainSettings`), each compiled out where off: the noise that moves an edge, the normal
@@ -32,6 +33,11 @@ override TERRAIN_SIDE: bool = true;
 override COVER_SURFACES: bool = false;
 override COVER_GLINTS: bool = false;
 override TERRAIN_BROAD: bool = true;
+// The per-object path's local lights (M6 W13d, `terrain::override_constant::OBJECT_LIGHTS`): each quarter walks its
+// own list, at the room's base plus its draw index (`TerrainUniforms::lists`). Set only in the main pass's second
+// set of pipelines on a renderer that lists its lights by object (`TerrainMain::lit`), drawn only on a frame with a
+// quarter a light reaches, so the clustered path's pipelines, and an unlit frame's, are the shader as it was.
+override TERRAIN_OBJECT_LIGHTS: bool = false;
 
 // How much a layer's texture height (its albedo's luminance and its bias) weighs against its share of the
 // square: up to half a sample's weight, so the heights decide only near an edge.
@@ -71,12 +77,20 @@ struct TerrainVaryings {
     @location(1) world_normal: vec3<f32>,
     // With the grid read per vertex: its irradiance along the normal (rgb) and its weight (a).
     @location(2) probe: vec4<f32>,
+    // The quarter's draw index, the main view's first quarter 0: its light list's place after the room's base on
+    // the per-object path (M6 W13d).
+    @location(3) @interpolate(flat) quarter: u32,
 }
 
 @vertex
-fn vs_terrain(@builtin(vertex_index) index: u32, instance: TerrainPatch) -> TerrainVaryings {
+fn vs_terrain(
+    @builtin(vertex_index) index: u32,
+    @builtin(instance_index) quarter: u32,
+    instance: TerrainPatch,
+) -> TerrainVaryings {
     let vertex = terrain_vertex(index, instance);
     var out: TerrainVaryings;
+    out.quarter = quarter;
     out.clip_position = view.clip_from_world * vec4<f32>(vertex.position, 1.0);
     out.world_position = vertex.position;
     out.world_normal = vertex.normal;
@@ -114,8 +128,10 @@ fn terrain_ambient(in: TerrainVaryings, n: vec3<f32>, v: vec3<f32>, albedo: vec3
     return irradiance;
 }
 
-// Every local light of the pixel's cluster: diffuse through the terminator and the wrapped falloff, as the
-// environment lights its surfaces. Terrain has no instance slot, so on the per-object path it takes none.
+// Every local light of list `list`, the pixel's cluster's or its quarter's: diffuse through the terminator and the
+// wrapped falloff, as the environment lights its surfaces. Terrain has no instance slot, so on the per-object path
+// each quarter the main view draws has a list of its own in the list buffer's room (M6 W13d), which
+// `TERRAIN_OBJECT_LIGHTS` reads.
 fn terrain_local_lights(
     n: vec3<f32>,
     position: vec3<f32>,
@@ -380,6 +396,13 @@ fn fs_terrain(in: TerrainVaryings) -> @location(0) vec4<f32> {
     // A uniform branch: frames without clustered lights skip them.
     if frame.lights.y == LIGHT_LISTS_CLUSTERS {
         let list = light_list(in.clip_position, 0u);
+        color += albedo
+            * terrain_local_lights(n, in.world_position, list, width, normal_dx, normal_dy, position_dx, position_dy);
+    }
+    // On the per-object path (M6 W13d): the quarter's own list, where the room held one. A quarter that no light
+    // reaches has an empty list, whose walk runs no step.
+    if TERRAIN_OBJECT_LIGHTS && in.quarter < terrain_draw.terrain.lists.y {
+        let list = terrain_draw.terrain.lists.x + in.quarter;
         color += albedo
             * terrain_local_lights(n, in.world_position, list, width, normal_dx, normal_dy, position_dx, position_dy);
     }

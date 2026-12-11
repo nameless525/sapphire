@@ -20,7 +20,9 @@ struct TerrainUniforms {
     top: u32,
     // What a height of 0 and of 65,535 are, in metres.
     heights: vec2<f32>,
-    pad: vec2<u32>,
+    // The main view's quarters' light lists on the per-object path (M6 W13d): the first's index in the list
+    // buffer and how many, a quarter each in draw order.
+    lists: vec2<u32>,
     // Each level's morph: x where it starts and y where it ends (the level's range), in metres.
     ranges: array<vec4<f32>, 8>,
 }

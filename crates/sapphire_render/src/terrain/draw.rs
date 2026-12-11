@@ -275,7 +275,9 @@ pub struct TerrainFrame {
     /// A view's quarters over a hole while its list is made (kept, so a frame allocates nothing).
     holed: Vec<QuarterInstance>,
     eye: [f32; 3],
-    stats: TerrainStats,
+    pub(super) stats: TerrainStats,
+    /// The main view's quarters' light lists on the per-object path (M6 W13d, [`Self::choose_lights`]).
+    pub(super) lights: super::lights::QuarterLights,
     /// Every tile's heights, control words and tints and the layers' textures, in bytes
     /// ([`TerrainStats::cpu_bytes`]): the textures a zone's cooked table's, shared ([`LayerTextures`]).
     cpu_bytes: u64,
@@ -318,6 +320,7 @@ impl TerrainFrame {
             casts: Vec::new(),
             eye: [0.0; 3],
             stats: TerrainStats::default(),
+            lights: Default::default(),
         })
     }
 
@@ -492,6 +495,8 @@ impl TerrainFrame {
         }
         self.holes = self.tile_holes.iter().flatten().copied().collect();
         self.edited += cells.len() as u32;
+        // The heights a quarter spans, which its light list was chosen over (M6 W13d), may have moved.
+        self.lights.forget();
         Ok(cells)
     }
 
@@ -555,6 +560,8 @@ impl TerrainFrame {
             pages_uploaded: uploads.len() as u32,
             tiles_edited: std::mem::take(&mut self.edited),
             quadtree_us: stopwatch.elapsed().as_micros().min(u128::from(u32::MAX)) as u32,
+            light_lists: 0,
+            patches_lit: 0,
             gpu_bytes: 0,
             cpu_bytes: self.cpu_bytes,
         };
@@ -639,7 +646,7 @@ impl TerrainFrame {
             *slot = 1.0 / metres;
         }
         GpuTerrainDraw {
-            terrain: self.tree.gpu([self.eye[0], self.eye[2]]),
+            terrain: GpuTerrain { lists: self.lights.range(), ..self.tree.gpu([self.eye[0], self.eye[2]]) },
             sizes: [self.quarter_squares(), self.tree.settings().coarse_level, shape.side(), shape.cells[0]],
             cells: [
                 shape.cells[1],
@@ -1303,19 +1310,20 @@ pub(crate) struct TerrainDraw {
 
 impl TerrainDraw {
     /// The CPU half for a frame seen from `eye` within `frustum`, and for each of `cascades`
-    /// ([`TerrainFrame::prepare_casts`]), its pages and quarters copied in.
+    /// ([`TerrainFrame::prepare_casts`]), then `lights` given the chosen frame to choose its quarters' light
+    /// lists by ([`TerrainFrame::choose_lights`], M6 W13d), and its pages, quarters and uniforms copied in.
     pub(crate) fn prepare(
         &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        eye: [f32; 3],
-        frustum: &Frustum,
+        (device, queue): (&wgpu::Device, &wgpu::Queue),
+        (eye, frustum): ([f32; 3], &Frustum),
         cascades: &[(usize, Frustum, u32)],
+        lights: impl FnOnce(&mut TerrainFrame),
     ) -> TerrainStats {
         let uploads = self.frame.prepare(eye, Some(frustum));
         if self.pipelines.caster.is_some() {
             self.frame.prepare_casts(cascades);
         }
+        lights(&mut self.frame);
         self.gpu.upload(device, queue, &self.frame, &uploads);
         TerrainStats { gpu_bytes: self.gpu.bytes(), ..self.frame.stats() }
     }

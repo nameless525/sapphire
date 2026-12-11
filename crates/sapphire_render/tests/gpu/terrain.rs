@@ -2,7 +2,7 @@
 //! the ground in the main pass in each cell's layer colour and in the scene prepass, counts its patches, pages
 //! and walk, and given none again draws none. Its look (M6 W13b): holes, the Mobile-Low remap, the blend held to
 //! a CPU model of it, the slope rule's switch, and terrain in the debug views; the broader sample and terrain's edges
-//! in the wireframe (M6 W13c). Run with
+//! in the wireframe (M6 W13c); a lamp's light on the per-object path (M6 W13d). Run with
 //! `cargo test -p sapphire_render --test gpu terrain:: -- --ignored --test-threads=1`.
 //!
 //! The scenes are `vfx`'s: linear values as they are, over a flat grey sky. The camera stands over the middle of
@@ -13,8 +13,8 @@ use sapphire_render::debug_view::{WIREFRAME_TONES, heat, overdraw_position, regi
 use sapphire_render::quality::{TierId, TierTable};
 use sapphire_render::terrain::{TerrainLook, TerrainShape, TerrainTile, TerrainTiles};
 use sapphire_render::{
-    CameraData, DebugView, DirectionalLight, FramePacket, MainDepth, Msaa, PipelineInventory, RenderSettings,
-    ViewData,
+    CameraData, DebugView, DirectionalLight, FramePacket, LightKind, LightPath, LocalLight, MainDepth, Msaa,
+    PipelineInventory, RenderSettings, RenderStats, ViewData,
 };
 
 use super::vfx::{GREY, Harness, SIDE, flat_settings, temporal_settings};
@@ -1016,4 +1016,153 @@ fn a_cover_declared_after_the_terrain_warms_it_covered() {
         "nor one taken in after the terrain came"
     );
     assert_eq!(harness.renderer.stats().terrain_pipelines, plain + 2);
+}
+
+/// The lamp of [`ground_by_a_lamp`]: warm, 8 m of range, 2 m over the ground's middle.
+const LAMP: LocalLight = LocalLight {
+    position: Vec3::new(0.0, 2.0, 0.0),
+    color: Vec3::new(1.0, 0.7, 0.4),
+    intensity: 3.0,
+    range: 8.0,
+    kind: LightKind::Point,
+};
+
+/// Flat grey ground at night (no sun), seen from 24 m straight over its middle, on `path`, with the tier's
+/// terrain lights by object `on`, by [`LAMP`] or with none: each frame and its stats, the second frame first.
+fn ground_by_a_lamp(path: LightPath, on: bool, lamp: bool) -> [(super::vfx::Frame, RenderStats); 2] {
+    ground_by(path, on, if lamp { vec![LAMP] } else { Vec::new() })
+}
+
+/// [`ground_by_a_lamp`]'s ground and view, lit by `lights`.
+fn ground_by(path: LightPath, on: bool, lights: Vec<LocalLight>) -> [(super::vfx::Frame, RenderStats); 2] {
+    let mut settings = flat_settings();
+    settings.light_path = path;
+    settings.terrain.object_lights = on;
+    let mut harness = Harness::new(settings);
+    let tiles = painted(&[[160, 160, 160]], |_| 0.0, |_| 0);
+    harness.renderer.set_terrain(Some(tiles)).expect("the test terrain draws");
+    let camera = looking_down([0.0, 0.0], 24.0);
+    let night = |packet: &mut FramePacket| {
+        seen_from(camera)(packet);
+        packet.sun.intensity = 0.0;
+        packet.lights.extend_from_slice(&lights);
+    };
+    let first = harness.render(night);
+    let first = (first, harness.renderer.stats());
+    let second = harness.render(night);
+    [(second, harness.renderer.stats()), first]
+}
+
+/// On the per-object light path (the phones') each quarter terrain draws takes a list of its own (M6 W13d): a lamp
+/// over the ground lights it as the clustered path does, its pool ending at its range, where before the ground
+/// took no local light; the quarters it reaches hold it, the rest none, and a second frame chooses none again. With
+/// the tier's switch off it takes none, as before, through the pipelines as they were.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_lamp_lights_terrain_on_the_per_object_path_and_not_past_its_range() {
+    let [(dark, _), _] = ground_by_a_lamp(LightPath::PerObject, true, false);
+    let [(lit, stats), (_, first)] = ground_by_a_lamp(LightPath::PerObject, true, true);
+    let [(clustered, _), _] = ground_by_a_lamp(LightPath::Clustered, true, true);
+    let [(off, off_stats), _] = ground_by_a_lamp(LightPath::PerObject, false, true);
+    let camera = looking_down([0.0, 0.0], 24.0);
+    let foot = pixel_from(&camera, Vec3::ZERO);
+    let red = |frame: &super::vfx::Frame, at| frame.linear(at).x;
+    assert!(
+        red(&lit, foot) > red(&dark, foot) + 0.1,
+        "lit under the lamp: {} {}",
+        red(&lit, foot),
+        red(&dark, foot)
+    );
+    let (mut inside, mut outside) = (0, 0);
+    for y in (2..SIDE - 2).step_by(3) {
+        for x in (2..SIDE - 2).step_by(3) {
+            let [gx, gz] = ground_under(&camera, (x as f32 + 0.5, y as f32 + 0.5), 0.0);
+            let reach = Vec3::new(gx, 0.0, gz).distance(LAMP.position);
+            let (here, at_night) = (lit.linear((x, y)), dark.linear((x, y)));
+            assert!(
+                here.abs_diff_eq(clustered.linear((x, y)), 0.01),
+                "({x}, {y}), {reach} m from the lamp: {here} by object, {} by cluster",
+                clustered.linear((x, y))
+            );
+            if reach > LAMP.range + 0.5 {
+                assert!(here.abs_diff_eq(at_night, 0.004), "({x}, {y}) is past its range: {here} {at_night}");
+                outside += 1;
+            } else if reach < LAMP.range - 3.0 {
+                assert!(
+                    here.x > at_night.x + 0.02,
+                    "({x}, {y}), {reach} m off, takes the lamp: {here} {at_night}"
+                );
+                inside += 1;
+            }
+        }
+    }
+    assert!(inside > 30 && outside > 1000, "{inside} inside, {outside} outside");
+
+    // Its quarters' lists: those near the lamp hold it, the rest none; kept on the second frame.
+    assert_eq!(stats.lights.drawn, 1, "{:?}", stats.lights);
+    // The first frame chooses every quarter's (a patch draws one to four of them), the second none.
+    let quarters = first.terrain.light_lists;
+    assert!(
+        quarters >= stats.terrain.patches_drawn() && stats.terrain.light_lists == 0,
+        "{:?}",
+        stats.terrain
+    );
+    assert!(stats.terrain.patches_lit > 0 && stats.terrain.patches_lit < quarters, "{:?}", stats.terrain);
+    assert_eq!(stats.lights.room_over_limit, 0);
+    // Off: the ground takes no local light, through the pipelines as they were, and no list is chosen.
+    assert_eq!(off.pixels, dark.pixels, "the switch off draws the ground as before the lamp");
+    assert_eq!((off_stats.terrain.light_lists, off_stats.terrain.patches_lit), (0, 0));
+}
+
+/// A quarter keeps its four most influential lights (M6 W13d): four bright lamps over the middle and a dim fifth
+/// among them, which reaches no quarter they don't, light the ground on the per-object path as the four alone do,
+/// while the clustered path takes the fifth too.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_quarter_keeps_its_four_most_influential_lights() {
+    let bright = [[-1.0, -1.0], [1.0, -1.0], [-1.0, 1.0], [1.0, 1.0]].map(|[x, z]| LocalLight {
+        position: Vec3::new(x, 2.0, z),
+        intensity: 0.4,
+        ..LAMP
+    });
+    let dim = LocalLight { intensity: 0.2, ..LAMP };
+    let five: Vec<_> = bright.iter().copied().chain([dim]).collect();
+    let [(four_only, _), _] = ground_by(LightPath::PerObject, true, bright.to_vec());
+    let [(by_object, stats), _] = ground_by(LightPath::PerObject, true, five.clone());
+    let [(by_cluster, _), _] = ground_by(LightPath::Clustered, true, five);
+    assert_eq!(stats.lights.drawn, 5, "{:?}", stats.lights);
+    assert_eq!(by_object.pixels, four_only.pixels, "the dim fifth lights no quarter the four reach");
+    // The clustered path takes the fifth where it reaches.
+    let mut brighter = 0;
+    for y in (2..SIDE - 2).step_by(3) {
+        for x in (2..SIDE - 2).step_by(3) {
+            brighter += u32::from(by_cluster.linear((x, y)).x > by_object.linear((x, y)).x + 0.003);
+        }
+    }
+    assert!(brighter > 30, "{brighter} pixels take the fifth by cluster");
+}
+
+/// A shadowed spot over the ground lights it on the per-object path as the clustered path does (M6 W13d).
+#[test]
+#[ignore = "needs a GPU"]
+fn a_shadowed_spot_lights_terrain_on_the_per_object_path_as_by_cluster() {
+    let spot = LocalLight {
+        position: Vec3::new(0.0, 6.0, 0.0),
+        intensity: 6.0,
+        range: 12.0,
+        kind: LightKind::Spot { direction: Vec3::NEG_Y, inner_angle: 0.4, outer_angle: 0.6, shadow: true },
+        ..LAMP
+    };
+    let [(dark, _), _] = ground_by(LightPath::PerObject, true, Vec::new());
+    let [(by_object, stats), _] = ground_by(LightPath::PerObject, true, vec![spot]);
+    let [(by_cluster, _), _] = ground_by(LightPath::Clustered, true, vec![spot]);
+    assert!(stats.terrain.patches_lit > 0, "{:?}", stats.terrain);
+    let foot = pixel_from(&looking_down([0.0, 0.0], 24.0), Vec3::ZERO);
+    assert!(by_object.linear(foot).x > dark.linear(foot).x + 0.1, "lit under the spot");
+    for y in (2..SIDE - 2).step_by(3) {
+        for x in (2..SIDE - 2).step_by(3) {
+            let (here, there) = (by_object.linear((x, y)), by_cluster.linear((x, y)));
+            assert!(here.abs_diff_eq(there, 0.01), "({x}, {y}): {here} by object, {there} by cluster");
+        }
+    }
 }

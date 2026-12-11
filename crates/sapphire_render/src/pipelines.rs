@@ -2668,6 +2668,10 @@ struct PipelineTarget {
     /// `grass_trail`): off until a load declares the trail or the field's kinds hold grass
     /// ([`Pipelines::set_trail`]), which keeps foliage's pipelines the shader as it was without it.
     trail: TrailRead,
+    /// Terrain's quarters may walk their light lists (M6 W13d, `RenderSettings::terrain_object_lights`): each set
+    /// of terrain's main-pass pipelines is built a second time with `terrain::override_constant::OBJECT_LIGHTS` on
+    /// ([`TerrainMain::lit`]). Off on the clustered path, which builds only those it built before.
+    terrain_object_lights: bool,
     /// A debug view's copy ([`Pipelines::build_replay`]): what it is built for. `None` for the
     /// renderer's own pipelines.
     replay: Option<ReplayTarget>,
@@ -2725,25 +2729,49 @@ impl PipelineTarget {
 /// the field's hole bit is set (`TerrainFrame`'s two lists).
 #[derive(Clone, Debug)]
 pub(crate) struct TerrainPipelines {
-    pub main: [wgpu::RenderPipeline; 2],
+    /// The main pass's, bare of the weather.
+    pub main: TerrainMain,
     pub prepass: [wgpu::RenderPipeline; 2],
     /// The shadow cascades' caster, where shadows are on: `None` without.
     pub caster: Option<[wgpu::RenderPipeline; 2]>,
-    /// The main pass's `Equal` twin (M6 F5), on a renderer whose main pass may take the scene prepass's depth:
-    /// the same shading, testing `Equal` against that depth with the stencil's tie bit and writing none.
-    pub twin: Option<[wgpu::RenderPipeline; 2]>,
     /// The main pass's covered pipelines (M6 V5), which a frame with the weather's cover draws through: built once
-    /// a frame is covered, or a load declared a cover. `None` until then.
-    pub covered: Option<TerrainCovered>,
+    /// a frame is covered, or a load declared a cover. `None` until then. Built as [`Self::main`] is, with
+    /// `cover_surfaces::COVER_CONSTANT` on (and `GLINTS_CONSTANT` where the tier glints).
+    pub covered: Option<TerrainMain>,
 }
 
-/// Terrain's main pass and its twin with the weather's cover (M6 V5): built as [`TerrainPipelines::main`] and
-/// [`TerrainPipelines::twin`] are, with `cover_surfaces::COVER_CONSTANT` on (and `GLINTS_CONSTANT` where the
-/// tier glints).
+/// Terrain's main pass for one weather: its shading, and on a renderer listing lights by object (M6 W13d,
+/// `RenderSettings::terrain_object_lights`) the same built with the quarters' walk of their light lists
+/// (`terrain::override_constant::OBJECT_LIGHTS`), which only a frame with a drawn quarter its lights reach draws
+/// through. A frame that lights no ground so draws through the shader as it was without the walk: Metal moves
+/// pixels by a code value or two around code even an untaken branch holds.
 #[derive(Clone, Debug)]
-pub(crate) struct TerrainCovered {
+pub(crate) struct TerrainMain {
+    pub bare: TerrainShading,
+    pub lit: Option<TerrainShading>,
+}
+
+/// One set of terrain's main-pass pipelines: the pair, and its `Equal` twin (M6 F5) on a renderer whose main pass
+/// may take the scene prepass's depth, the same shading testing `Equal` against that depth with the stencil's tie
+/// bit and writing none.
+#[derive(Clone, Debug)]
+pub(crate) struct TerrainShading {
     pub main: [wgpu::RenderPipeline; 2],
     pub twin: Option<[wgpu::RenderPipeline; 2]>,
+}
+
+impl TerrainShading {
+    /// How many it holds.
+    fn count(&self) -> u32 {
+        2 * (1 + u32::from(self.twin.is_some()))
+    }
+}
+
+impl TerrainMain {
+    /// How many it holds.
+    fn count(&self) -> u32 {
+        self.bare.count() + self.lit.as_ref().map_or(0, TerrainShading::count)
+    }
 }
 
 /// A terrain pipeline layout over terrain's `group` (its group 2) and the view's group, on the world's frame group
@@ -2769,20 +2797,20 @@ fn terrain_layout(
 impl TerrainPipelines {
     /// How many it holds.
     pub(crate) fn count(&self) -> u32 {
-        let covered = self.covered.as_ref().map_or(0, |covered| 1 + u32::from(covered.twin.is_some()));
-        2 * (2 + u32::from(self.caster.is_some()) + u32::from(self.twin.is_some()) + covered)
+        let covered = self.covered.as_ref().map_or(0, TerrainMain::count);
+        2 * (1 + u32::from(self.caster.is_some())) + self.main.count() + covered
     }
 
-    /// The main pass's pipelines for a frame `covered` or not, `Equal` against the prepass's depth with `equal`
-    /// (M6 F5): the covered ones on a covered frame, which has them ([`Self::covered`]).
-    pub(crate) fn drawn(&self, covered: bool, equal: bool) -> &[wgpu::RenderPipeline; 2] {
-        let (main, twin) = match self.covered.as_ref().filter(|_| covered) {
-            Some(covered) => (&covered.main, covered.twin.as_ref()),
-            None => (&self.main, self.twin.as_ref()),
-        };
-        match twin {
+    /// The main pass's pipelines for a frame `covered` or not, with a drawn quarter whose list holds a light or
+    /// not (`lit`, M6 W13d), `Equal` against the prepass's depth with `equal` (M6 F5): the covered ones on a
+    /// covered frame, which has them ([`Self::covered`]), and the walk's on a lit frame, where they're built
+    /// ([`TerrainMain::lit`]).
+    pub(crate) fn drawn(&self, covered: bool, lit: bool, equal: bool) -> &[wgpu::RenderPipeline; 2] {
+        let main = self.covered.as_ref().filter(|_| covered).unwrap_or(&self.main);
+        let shading = main.lit.as_ref().filter(|_| lit).unwrap_or(&main.bare);
+        match &shading.twin {
             Some(twin) if equal => twin,
-            _ => main,
+            _ => &shading.main,
         }
     }
 }
@@ -2821,26 +2849,7 @@ impl Pipelines {
         let constants = self.terrain_constants(ambient, fog_volumes, look);
         let prepass_constants = [target.velocity_constant()];
         let instances = [Some(crate::terrain::INSTANCE_LAYOUT)];
-        let color = self.terrain_color();
         let prepass_targets = target.scene_prepass_targets(None);
-        let mut holes_constants = constants.clone();
-        holes_constants.push((crate::terrain::override_constant::HOLES, 1.0));
-        let build = |label,
-                     layout: &wgpu::PipelineLayout,
-                     entry,
-                     constants: &[(&str, f64)],
-                     samples,
-                     targets,
-                     equal| {
-            self.terrain_pipeline(
-                device,
-                (layout, module),
-                (label, entry),
-                constants,
-                (samples, targets),
-                equal,
-            )
-        };
         let caster = |label, entry: &str, holes: bool| {
             tracing::debug!(target: LOG_TARGET, pipeline = label, "building a terrain pipeline");
             target.builds.render(
@@ -2880,39 +2889,28 @@ impl Pipelines {
                 },
             )
         };
-        let samples = target.sample_count;
         let caster = casts.then(|| {
             [
                 caster("terrain caster", "terrain_caster", false),
                 caster("terrain caster holes", "terrain_caster_holes", true),
             ]
         });
-        let twin = target.equal_depth.then(|| {
-            [
-                build("terrain equal", &main_layout, "terrain", &constants, samples, &color, true),
-                build(
-                    "terrain equal holes",
-                    &main_layout,
-                    "terrain",
-                    &holes_constants,
-                    samples,
-                    &color,
-                    true,
-                ),
-            ]
-        });
         let prepass = |label, entry| {
-            build(label, &prepass_layout, entry, &prepass_constants, 1, &prepass_targets, false)
+            let targets = (1, &prepass_targets[..]);
+            self.terrain_pipeline(
+                device,
+                (&prepass_layout, module),
+                (label, entry),
+                &prepass_constants,
+                targets,
+                false,
+            )
         };
-        let covered = covered.then(|| self.covered_pair(device, (&main_layout, module), &constants));
+        let covered = covered.then(|| self.covered_main(device, (&main_layout, module), &constants));
         TerrainPipelines {
             caster,
-            twin,
             covered,
-            main: [
-                build("terrain", &main_layout, "terrain", &constants, samples, &color, false),
-                build("terrain holes", &main_layout, "terrain", &holes_constants, samples, &color, false),
-            ],
+            main: self.terrain_main(device, (&main_layout, module), &constants, "terrain"),
             prepass: [
                 prepass("terrain prepass", "terrain_prepass"),
                 prepass("terrain prepass holes", "terrain_prepass_holes"),
@@ -2920,8 +2918,9 @@ impl Pipelines {
         }
     }
 
-    /// The main pass's covered terrain pipelines alone ([`TerrainCovered`], M6 V5), as [`Self::terrain`] builds
-    /// them from the same arguments: what a covered frame adds to pipelines built bare, the rest kept.
+    /// The main pass's covered terrain pipelines alone (M6 V5, [`TerrainPipelines::covered`]), as
+    /// [`Self::terrain`] builds them from the same arguments: what a covered frame adds to pipelines built bare,
+    /// the rest kept.
     pub(crate) fn terrain_covered(
         &self,
         device: &wgpu::Device,
@@ -2929,45 +2928,69 @@ impl Pipelines {
         (group, module): (&wgpu::BindGroupLayout, &wgpu::ShaderModule),
         (ambient, fog_volumes): (Overrides<'_>, Overrides<'_>),
         look: &crate::terrain::TerrainSettings,
-    ) -> TerrainCovered {
+    ) -> TerrainMain {
         let main_layout = terrain_layout(device, layouts, group, "terrain", true);
         let constants = self.terrain_constants(ambient, fog_volumes, look);
-        self.covered_pair(device, (&main_layout, module), &constants)
+        self.covered_main(device, (&main_layout, module), &constants)
     }
 
-    /// The main pass's covered pair from its bare `constants`, and their `Equal` twin where the main pass may test
-    /// it.
-    fn covered_pair(
+    /// The main pass's covered pipelines from its bare `constants`.
+    fn covered_main(
         &self,
         device: &wgpu::Device,
         (layout, module): (&wgpu::PipelineLayout, &wgpu::ShaderModule),
         constants: &[(&'static str, f64)],
-    ) -> TerrainCovered {
-        let constants = self.covered_terrain(constants);
-        let mut holes_constants = constants.clone();
+    ) -> TerrainMain {
+        self.terrain_main(device, (layout, module), &self.covered_terrain(constants), "terrain covered")
+    }
+
+    /// The main pass's pipelines from `constants` ([`TerrainMain`]): its shading, and on a renderer listing lights
+    /// by object (M6 W13d) the same with the quarters' walk on, each labelled from `label`.
+    fn terrain_main(
+        &self,
+        device: &wgpu::Device,
+        (layout, module): (&wgpu::PipelineLayout, &wgpu::ShaderModule),
+        constants: &[(&'static str, f64)],
+        label: &str,
+    ) -> TerrainMain {
+        let lit = self.target.terrain_object_lights.then(|| {
+            let mut lit = constants.to_vec();
+            lit.push((crate::terrain::override_constant::OBJECT_LIGHTS, 1.0));
+            self.terrain_shading(device, (layout, module), &lit, &format!("{label} lit"))
+        });
+        TerrainMain { bare: self.terrain_shading(device, (layout, module), constants, label), lit }
+    }
+
+    /// One set of the main pass's pipelines from `constants` ([`TerrainShading`]): the pair, plain and with
+    /// `TERRAIN_HOLES` on, and their `Equal` twin where the main pass may test it, each labelled from `label`.
+    fn terrain_shading(
+        &self,
+        device: &wgpu::Device,
+        (layout, module): (&wgpu::PipelineLayout, &wgpu::ShaderModule),
+        constants: &[(&'static str, f64)],
+        label: &str,
+    ) -> TerrainShading {
+        let mut holes_constants = constants.to_vec();
         holes_constants.push((crate::terrain::override_constant::HOLES, 1.0));
         let color = self.terrain_color();
-        let samples = self.target.sample_count;
-        let pair = |(label, holes), equal| {
-            let main = (samples, &color[..]);
+        let main = (self.target.sample_count, &color[..]);
+        let pair = |label: &str, equal| {
+            let holes = format!("{label} holes");
             [
-                self.terrain_pipeline(device, (layout, module), (label, "terrain"), &constants, main, equal),
+                self.terrain_pipeline(device, (layout, module), (label, "terrain"), constants, main, equal),
                 self.terrain_pipeline(
                     device,
                     (layout, module),
-                    (holes, "terrain"),
+                    (&holes, "terrain"),
                     &holes_constants,
                     main,
                     equal,
                 ),
             ]
         };
-        TerrainCovered {
-            main: pair(("terrain covered", "terrain covered holes"), false),
-            twin: self
-                .target
-                .equal_depth
-                .then(|| pair(("terrain covered equal", "terrain covered equal holes"), true)),
+        TerrainShading {
+            main: pair(label, false),
+            twin: self.target.equal_depth.then(|| pair(&format!("{label} equal"), true)),
         }
     }
 
@@ -3326,7 +3349,7 @@ impl Pipelines {
         ),
         ambient: Vec<(&'static str, f64)>,
         character_switches: &CharacterSwitches,
-        half_character: bool,
+        (half_character, terrain_object_lights): (bool, bool),
     ) -> Self {
         let characters = layouts.frame(FrameGroup::Characters);
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -3427,6 +3450,7 @@ impl Pipelines {
             fog_volumes: Vec::new(),
             half_character,
             trail: TrailRead::Off,
+            terrain_object_lights,
             replay: None,
         };
         let programs = [

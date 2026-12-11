@@ -1358,8 +1358,6 @@ impl FieldLists {
                 chunk.fade = None;
             }
             self.stats.fades_over_cap = std::mem::take(&mut self.stats.chunks_fading);
-            // The vines drawn (M6 G10) are the second listing's alone.
-            self.stats.vines_drawn = 0;
             over = self.list_draws(settings.max_draws, main);
         }
         self.main = start..self.draws.len();
@@ -1454,6 +1452,13 @@ impl FieldLists {
     /// cascade's count as casters. A crossfading chunk's levels group by their fade word, and draw
     /// every submesh alpha-tested. Returns how many were left out.
     fn list_draws(&mut self, cap: u32, view: ListView) -> u32 {
+        if matches!(view, ListView::Main { .. }) {
+            // The main view's counts at draw time are its last listing's: a cap that ends the fades lists the
+            // field again, and that listing counts them afresh.
+            self.stats.impostors = 0;
+            self.stats.impostor_draws = 0;
+            self.stats.vines_drawn = 0;
+        }
         self.listed.sort_unstable();
         self.groups.clear();
         self.fades_left_out = false;

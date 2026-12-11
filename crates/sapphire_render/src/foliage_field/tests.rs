@@ -1010,3 +1010,39 @@ fn vines_fading_or_listed_again_count_once() {
     assert_eq!(lists2.stats.fades_over_cap, 1, "the second listing ran");
     assert_eq!(lists2.stats.vines_drawn, 3, "listed again: once");
 }
+
+/// The main view's impostor counts are its last listing's (line 43's upkeep, on G2c and W16): a cap that leaves
+/// out a fading draw ends every fade and lists the field again, which counts the impostors afresh rather than on
+/// top of the first listing's. A tree held as impostors nearer than another crossing its last switch outward:
+/// the cap keeps the crossing tree's outgoing level and the held impostors and leaves out the crossing one's
+/// incoming impostors, so the second listing draws both trees as impostors, a plant and a draw each.
+#[test]
+fn a_second_listing_counts_the_impostors_once() {
+    let mut lists = lists(&[true, true], vec![tree(2), tree(2)]);
+    let settings = FieldSettings { max_draws: 2, ..FieldSettings::default() };
+    let last = settings.level_distances[2] as f32;
+    // Two trees a row ahead, 120 m apart across the view: the camera slides from near the second to near the first.
+    let (held, crossing) = (chunk_plants(-60.0, -150.0, 1), chunk_plants(60.0, -150.0, 1));
+    lists.place([0, 0], &[chunk(0, &held), chunk(1, &crossing)]).unwrap();
+    let at =
+        |x: f32| CameraData::look_at(Vec3::new(x, 0.0, 0.0), Vec3::new(x, 0.0, -1.0), Vec3::Y, 2.0, 1.0, 0.1);
+    let view = |x: f32, time: f64| CullFrame { time, ..frame(&at(x), settings) };
+    let distance = |x: f32, tree: f32| ((tree - x).powi(2) + 150.0_f32.powi(2)).sqrt();
+    // First the held tree is past the last switch (drawn as impostors), the crossing one short of it.
+    assert!(distance(60.0, -60.0) > last && distance(60.0, 60.0) < last);
+    cull(&mut lists, &view(60.0, 10.0));
+    assert_eq!((lists.stats.impostors, lists.stats.impostor_draws, lists.stats.chunks_fading), (1, 1, 0));
+    // Then the crossing tree passes the switch and fades to its impostors, while the held one, nearer now, stays
+    // within the switch's return share.
+    let x = -10.0;
+    assert!(distance(x, -60.0) > last * LEVEL_RETURN && distance(x, -60.0) < distance(x, 60.0));
+    assert!(distance(x, 60.0) > last + 2.0);
+    cull(&mut lists, &view(x, 10.1));
+    assert_eq!(
+        lists.stats.fades_over_cap, 1,
+        "the cap left the incoming impostors out, so the field listed again"
+    );
+    let main = &lists.draws[lists.main.clone()];
+    assert_eq!(main.iter().filter(|draw| draw.impostor.is_some()).count(), 2, "{main:?}");
+    assert_eq!((lists.stats.impostors, lists.stats.impostor_draws), (2, 2), "{:?}", lists.stats);
+}

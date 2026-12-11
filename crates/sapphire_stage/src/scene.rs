@@ -1329,6 +1329,13 @@ impl Scene {
         self.floaters.on = on;
     }
 
+    /// Lets the riding floaters push apart, stop at the water's edge and the ground the stage stands on, and give way
+    /// to bodies in the water (`true`, the default), or rides each as M6 H5 alone (M6 H5b): the collisions' measure
+    /// (`--floater-collisions`, development builds).
+    pub fn set_floater_collisions(&mut self, on: bool) {
+        self.floaters.collisions.on = on;
+    }
+
     /// Marks the water at `at`, on its surface, with `mark` this frame (M6 W5, the [`wakes`](crate::wakes) module): a
     /// ring there, and its splash among the world's effects where it has one. A show calls it while it presents,
     /// from what its fight drained, `age` seconds after the mark happened (from a step no frame presented): its
@@ -1353,8 +1360,9 @@ impl Scene {
 
     /// Follows swimmer `id` at the surface at `at` this frame, for its wake (M6 W5): a show calls it while it
     /// presents, for each swimmer at the surface; one it doesn't call for, or one over no water the stage draws,
-    /// is forgotten. Allocates nothing.
+    /// is forgotten. The swimmer pushes floaters off its place too (M6 H5b). Allocates nothing.
     pub fn follow_swimmer(&mut self, id: u64, at: Vec3) {
+        self.floaters.collisions.follow(id, Some(at));
         if self.draws_water_at(at) {
             self.wakes.follow(id, at);
         }
@@ -1366,10 +1374,13 @@ impl Scene {
     /// leaves a wake, and stepping or landing in splashes. A show calls it while it presents, for each body it
     /// moves that isn't swimming or diving (those are [`Self::follow_afloat`]'s), by an id of its own drawn entity
     /// ([`Entity::to_bits`]); the stage follows its own character itself where no show followed it. Water the stage
-    /// doesn't draw counts as none. Allocates nothing.
+    /// doesn't draw counts as none. A body with its feet under the surface pushes floaters off its place (M6 H5b),
+    /// the water drawn or not. Allocates nothing.
     ///
     /// [`wakes::WADE_LEAST`]: crate::wakes::WADE_LEAST
     pub fn follow_wader(&mut self, id: u64, feet: Vec3, surface: Option<f32>) {
+        let in_water = surface.is_some_and(|surface| surface > feet.y);
+        self.floaters.collisions.follow(id, in_water.then_some(feet));
         let surface = surface.filter(|_| self.draws_water_at(feet));
         let effects = self.world_effects_on.then_some(&mut *self.world_effects);
         self.wakes.wade(id, feet, surface, effects);
@@ -1379,6 +1390,7 @@ impl Scene {
     /// dives (M6 H6b): no wader's marks (its swim's are [`Self::mark_water`]'s and [`Self::follow_swimmer`]'s), but
     /// the stage knows a show follows it, and back on its feet it starts afresh, marking nothing. Allocates nothing.
     pub fn follow_afloat(&mut self, id: u64) {
+        self.floaters.collisions.follow(id, None);
         self.wakes.afloat(id);
     }
 
@@ -1391,9 +1403,11 @@ impl Scene {
     /// The stage's own character as a wader (M6 H6b), where no show followed it this frame: the zone stage's,
     /// standing or walking its rail. Its water is the rest surface of the body over its feet, up to the default
     /// movement profile's swim line under it: a rail that goes deeper (diving under the sea) is out of the waders'.
+    /// Followed with the waders off too, since it pushes floaters off its place (M6 H5b) and the waders' switch
+    /// isn't theirs.
     fn follow_own_wader(&mut self) {
         let id = self.character.to_bits();
-        if !self.wakes.wading || self.wakes.follows_wader(id) {
+        if self.floaters.collisions.follows(id) || self.wakes.follows_wader(id) {
             return;
         }
         let world = self.ecs.world();
@@ -3329,9 +3343,11 @@ impl Scene {
         }
     }
 
-    /// Stands the character's IK on `ground`, the zone's own, from the next frame.
+    /// Stands the character's IK on `ground`, the zone's own, from the next frame; the zone's floaters stop at it
+    /// too (M6 H5b).
     pub fn stand_on(&mut self, ground: Arc<PhysicsWorld>) {
         self.ik_ground = Some(Arc::clone(&ground));
+        self.floaters.collisions.stand_on(Some(Arc::clone(&ground)));
         let character = self.character;
         if let Some(mut driver) = self.ecs.world_mut().get_mut::<GraphDriver>(character)
             && let Some(ik) = driver.ik_mut()
@@ -3347,6 +3363,9 @@ impl Scene {
     pub fn ground_replaced(&mut self, old: &Arc<PhysicsWorld>, ground: &Arc<PhysicsWorld>) {
         if self.ik_ground.as_ref().is_some_and(|held| Arc::ptr_eq(held, old)) {
             self.ik_ground = Some(Arc::clone(ground));
+        }
+        if self.floaters.collisions.ground().is_some_and(|held| Arc::ptr_eq(held, old)) {
+            self.floaters.collisions.stand_on(Some(Arc::clone(ground)));
         }
         let swap = |ik: Option<&mut IkDriver>| {
             if let Some(ik) = ik
@@ -4040,11 +4059,11 @@ impl Scene {
         self.follow_own_wader();
         // The zone's floaters on the twin (M6 H5), on the shaders' clock (`FramePacket::time_seconds`, below), the
         // tier's nearest the eye riding, before the twin's evaluations are taken, so this frame's count holds theirs.
+        // Their collision steps count the presented ticks themselves (M6 H5b), never the hourly-wrapped seconds.
         let world = self.ecs.world();
-        let seconds =
-            shader_time(world.resource::<WorldClock>().0.presented_ticks(alpha) / f64::from(TICK_HZ));
+        let ticks = world.resource::<WorldClock>().0.presented_ticks(alpha);
         let eye = world.resource::<OrbitCamera>().eye();
-        self.floaters.pose(self.ecs.world_mut(), &self.water_twin, eye, seconds);
+        self.floaters.pose(self.ecs.world_mut(), &self.water_twin, eye, ticks);
         // What the water twin answered since the last packet: this frame's animation and presentation (M6 H1a).
         let bodies = self.water_twin.bodies().len() as u32;
         self.water_stats = WaterTwinStats { bodies, evaluations: self.water_twin.take_evaluations() };

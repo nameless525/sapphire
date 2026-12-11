@@ -168,6 +168,14 @@ impl WaterTwin {
         Arc::ptr_eq(&self.bodies, &other.bodies) && Arc::ptr_eq(&self.state, &other.state)
     }
 
+    /// Whether `other`'s bodies have this twin's shapes, in the same order: all a [`Self::column`] reads, so a twin
+    /// made anew for a water material or a coast map, its shapes kept, rests and flows the same (M6 H5b).
+    #[must_use]
+    pub fn same_shapes(&self, other: &Self) -> bool {
+        self.bodies.len() == other.bodies.len()
+            && self.bodies.iter().zip(other.bodies.iter()).all(|(a, b)| a.shape == b.shape)
+    }
+
     #[must_use]
     pub fn bodies(&self) -> &[TwinBody] {
         &self.bodies

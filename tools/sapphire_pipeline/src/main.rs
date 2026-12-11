@@ -245,7 +245,9 @@ Options:
   --code <DIR>               With --packs: fail if an asset the Rust code under DIR names would
                              leave the shared packs for one zone's.
   --cache <DIR>              Content cache: reuse the cooked output and pack encoding of
-                             any asset whose inputs are unchanged, and store new ones.
+                             any asset whose inputs are unchanged, and store new ones. Its stat-cache
+                             file keeps the files' hashes by their size and time, so a cook of nothing
+                             new reads none of them.
   --cache-max <SIZE>         cook: prune the cache to SIZE (bytes, or 500M, 10G) after the cook.
   --verify-hits <N>          cook: cook N of the cache's hits again from source, and fail on a mismatch.
   --verify-seed <S>          cook: the seed that picks --verify-hits' sample (0 unless given).
@@ -981,17 +983,19 @@ fn cook_all(
         }
         report.timings.ended(Phase::Ship, &mut watch);
     }
-    if let Some(store) = &store
-        && let Some(Size(max)) = hygiene.cache_max
-    {
-        let pruned = store.prune(max)?;
-        eprintln!(
-            "{cook}: pruned {} cache entr(ies), {} MiB; it holds {} MiB, {} MiB of it what this cook used",
-            pruned.entries,
-            pruned.bytes >> 20,
-            pruned.kept >> 20,
-            pruned.used >> 20
-        );
+    if let Some(store) = &store {
+        // What the packer learned of the packs and the cooked files.
+        store.save_stats()?;
+        if let Some(Size(max)) = hygiene.cache_max {
+            let pruned = store.prune(max)?;
+            eprintln!(
+                "{cook}: pruned {} cache entr(ies), {} MiB; it holds {} MiB, {} MiB of it what this cook used",
+                pruned.entries,
+                pruned.bytes >> 20,
+                pruned.kept >> 20,
+                pruned.used >> 20
+            );
+        }
     }
     if show {
         let count = timing::SLOWEST;

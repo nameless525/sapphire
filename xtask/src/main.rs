@@ -51,7 +51,7 @@ Commands:
       `editor` is the desktop cook with what only an editor reads (each zone's shapes), in
       target/content/editor/, which no app ships.
       --report prints how long each phase of the pipeline's cook took, and its slowest stages and
-      assets (M6 C12), which no file it writes holds, and what the cache answered.
+      assets (M6 C12), which no file it writes holds, and what keying hashed and the cache answered.
       --cache-max prunes the cache to <size> (bytes, or 500M, 10G) after the cook, least recently
       used first, never what the cook used (M6 C11).
       --watch then cooks again each time a file in content/ changes, until interrupted (M6 C4): a

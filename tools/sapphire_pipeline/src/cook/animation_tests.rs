@@ -1056,6 +1056,7 @@ fn kaykits_sidecars_ask_for_what_its_files_have() {
             &mut HashMap::new(),
             Path::new("."),
             None,
+            &StatCache::none(),
             Cook::Desktop,
             false,
         )

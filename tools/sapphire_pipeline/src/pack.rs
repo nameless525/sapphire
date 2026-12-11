@@ -141,7 +141,7 @@ use sapphire_assets::{AssetError, AssetId, AssetKind, PipelineKey, SlotMaterial}
 use sapphire_serialize::cooked::AlignedVec;
 use sapphire_serialize::postcard;
 
-use crate::cache::{Cache, CacheError, CacheKey, Stage};
+use crate::cache::{Cache, CacheError, CacheKey, Role, Stage, StatCache};
 use crate::cook::{self, CookError, CookReport, CookedAsset};
 use crate::zone;
 
@@ -876,7 +876,9 @@ fn pack_group(
         })
         .collect::<Result<Vec<_>, PackError>>()?;
     packing.sort_by_key(|packing| packing.asset.id);
-    check_unchanged(&packing, workers)?;
+    let kept_nowhere = StatCache::none();
+    let files = cache.map_or(&kept_nowhere, Cache::stats);
+    check_unchanged(&packing, workers, files)?;
     let keys: Vec<(AssetId, CacheKey)> =
         packing.iter().map(|packing| (packing.asset.id, packing.key)).collect();
     let rows: Vec<u8> = packing.iter().flat_map(|item| rows_of_keys(&item.pipeline_keys)).collect();
@@ -889,7 +891,7 @@ fn pack_group(
     let pack_key = CacheKey::pack(PACKER, &format!("{name} in parts of {cap}"), &keys, &rows, &names);
     if let Some(cache) = cache
         && let Some(recorded) = cache.get(&pack_key)?
-        && let Some(packed) = up_to_date(&recorded, path)?
+        && let Some(packed) = up_to_date(&recorded, path, files)?
     {
         return Ok(packed
             .into_iter()
@@ -967,8 +969,9 @@ fn pack_group(
         let bytes = format::write_part(assets, part, parts, stamp)
             .map_err(|source| PackError::Format { path: path.clone(), source })?;
         let hash = blake3::hash(&bytes);
-        if file_hash(&path)?.map(|(hash, _)| hash) != Some(hash) {
+        if file_hash(&path, files)?.map(|(hash, _)| hash) != Some(hash) {
             cook::write_atomically(&path, &bytes)?;
+            files.wrote(&path, hash).map_err(|source| PackError::Read { path: path.clone(), source })?;
         }
         record.extend_from_slice(hash.as_bytes());
         record.extend_from_slice(&(count as u32).to_le_bytes());
@@ -991,14 +994,18 @@ fn pack_group(
 const RECORD_LEN: usize = 36;
 
 /// Each part's asset count and file length, if `record` says what the part files `path` names hold now.
-fn up_to_date(record: &[u8], path: impl Fn(u32) -> PathBuf) -> Result<Option<Vec<(usize, u64)>>, PackError> {
+fn up_to_date(
+    record: &[u8],
+    path: impl Fn(u32) -> PathBuf,
+    files: &StatCache,
+) -> Result<Option<Vec<(usize, u64)>>, PackError> {
     let (parts, rest) = record.as_chunks::<RECORD_LEN>();
     if parts.is_empty() || !rest.is_empty() {
         return Ok(None);
     }
     let mut found = Vec::with_capacity(parts.len());
     for (part, recorded) in (0u32..).zip(parts) {
-        match file_hash(&path(part))? {
+        match file_hash(&path(part), files)? {
             Some((hash, len)) if hash.as_bytes()[..] == recorded[..32] => {
                 let assets = u32::from_le_bytes(*recorded[32..].first_chunk().expect("4 bytes"));
                 found.push((assets as usize, len));
@@ -1168,32 +1175,24 @@ fn encode_jobs_with(
     results
 }
 
-/// The blake3 hash and length of the file at `path`, streamed, or `None` if there is none.
-fn file_hash(path: &Path) -> Result<Option<(blake3::Hash, u64)>, PackError> {
+/// The blake3 hash and length of the pack file at `path`, by its stat through `files` where that stands, or
+/// `None` if there is none.
+fn file_hash(path: &Path, files: &StatCache) -> Result<Option<(blake3::Hash, u64)>, PackError> {
     let read_error = |source| PackError::Read { path: path.to_owned(), source };
-    let file = match fs::File::open(path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(read_error(error)),
-    };
-    let mut hasher = blake3::Hasher::new();
-    hasher.update_reader(file).map_err(read_error)?;
-    Ok(Some((hasher.finalize(), hasher.count())))
+    let Some(hash) = files.hash(path, Role::Output).map_err(read_error)? else { return Ok(None) };
+    let len = fs::metadata(path).map_err(read_error)?.len();
+    Ok(Some((hash, len)))
 }
 
 /// Refuses cooked files that aren't what their cook wrote, naming the first in asset order (see the
 /// [module docs](self)). On every worker, since an unchanged pack spends more time here than anywhere.
-fn check_unchanged(packing: &[Packing<'_>], workers: usize) -> Result<(), PackError> {
+fn check_unchanged(packing: &[Packing<'_>], workers: usize, files: &StatCache) -> Result<(), PackError> {
     let unchanged = |asset: &CookedAsset| {
         let path = &asset.output;
         let read_error = |source| PackError::Read { path: path.clone(), source };
-        let mut hasher = blake3::Hasher::new();
-        hasher.update_reader(fs::File::open(path).map_err(read_error)?).map_err(read_error)?;
-        if hasher.finalize() == asset.output_hash {
-            Ok(())
-        } else {
-            Err(PackError::Changed { path: path.clone() })
-        }
+        let hash = files.hash(path, Role::Output).map_err(read_error)?;
+        let hash = hash.ok_or_else(|| read_error(io::ErrorKind::NotFound.into()))?;
+        if hash == asset.output_hash { Ok(()) } else { Err(PackError::Changed { path: path.clone() }) }
     };
     let next = AtomicUsize::new(0);
     let failures: Vec<(AssetId, PackError)> = std::thread::scope(|scope| {

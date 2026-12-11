@@ -124,7 +124,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize, Serializer};
 
 use crate::audio;
-use crate::cache::{Cache, CacheError, CacheKey, Dependency, Stage};
+use crate::cache::{Cache, CacheError, CacheKey, Dependency, Stage, StatCache};
 use crate::cook::{self, Cook, CookError};
 use crate::effect_sheet::EffectSheetDocument;
 use crate::effects;
@@ -1512,7 +1512,7 @@ impl<'a> Checker<'a> {
                 continue;
             };
             let Some(id) = document.terrain else { continue };
-            let checked = zone::terrain::TerrainPlan::read(id, &document, self.by_id)
+            let checked = zone::terrain::TerrainPlan::read(id, &document, self.by_id, &StatCache::none())
                 .and_then(|plan| plan.cook_halves(asset.meta.id, Cook::Desktop).map(drop));
             if let Err(error) = checked {
                 found.push((*asset, chain(&error)));

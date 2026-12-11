@@ -268,7 +268,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::assembly::{self, Assembly, AssemblyError, Detail, matches_pattern};
 use crate::bake::OutlineSettings;
-use crate::cache::{Cache, CacheError, CacheKey, Stage};
+use crate::cache::{Cache, CacheError, CacheKey, Role, Stage, StatCache};
 use crate::character_maps;
 use crate::cook::Cook;
 use crate::foliage;
@@ -922,16 +922,17 @@ impl ZonePlan {
     /// Reads a zone document's prefabs and plans its parts, checking everything that takes no geometry and nothing
     /// that has cooked. `whole` is the zone with its layers ([`read_whole`]), a refusal of an entry a layer holds
     /// naming the layer ([`WholeZone::origin`]); `prefabs` is [`prefab_sources`]; `sources` is every source of the
-    /// tree that cooks, by ID, which its `foliage` is found among.
+    /// tree that cooks, by ID, which its `foliage` is found among. Files are read through `files` (M6 C11).
     pub fn new(
         id: AssetId,
         whole: WholeZone,
         prefabs: &HashMap<AssetId, SourceAsset>,
         sources: &HashMap<AssetId, SourceAsset>,
+        files: &StatCache,
     ) -> Result<Self, ZoneCookError> {
         let WholeZone { document, origins } = whole;
         let found = origins.clone();
-        Self::plan(id, document, origins, prefabs, sources).map_err(|error| found.origin(error))
+        Self::plan(id, document, origins, prefabs, sources, files).map_err(|error| found.origin(error))
     }
 
     fn plan(
@@ -940,6 +941,7 @@ impl ZonePlan {
         origins: Origins,
         prefabs: &HashMap<AssetId, SourceAsset>,
         sources: &HashMap<AssetId, SourceAsset>,
+        files: &StatCache,
     ) -> Result<Self, ZoneCookError> {
         let mut read = BTreeMap::new();
         let mut materials = Vec::with_capacity(document.placements.len());
@@ -950,7 +952,7 @@ impl ZonePlan {
                     let problem = format!("{} isn't an assembly of this content tree", placement.prefab);
                     ZoneCookError::invalid(format!("{field}.prefab"), problem)
                 })?;
-                entry.insert(Prefab::read(source, &field)?);
+                entry.insert(Prefab::read(source, &field, files)?);
             }
             let prefab = &read[&placement.prefab];
             let mut resolved = prefab.bindings.clone();
@@ -978,7 +980,7 @@ impl ZonePlan {
                     );
                     ZoneCookError::invalid(format!("{field}.colliders"), problem)
                 })?;
-                entry.insert(Prefab::read(source, &field)?);
+                entry.insert(Prefab::read(source, &field, files)?);
             }
         }
 
@@ -1067,15 +1069,16 @@ impl ZonePlan {
             palette: Vec::new(),
         };
         plan.ambience = (plan.document.named_ambience().into_iter())
-            .map(|(field, id)| read_ambience(&field, id, sources))
+            .map(|(field, id)| read_ambience(&field, id, sources, files))
             .collect::<Result<_, _>>()?;
         plan.terrain = plan
             .document
             .terrain
-            .map(|id| terrain::TerrainPlan::read(id, &plan.document, sources))
+            .map(|id| terrain::TerrainPlan::read(id, &plan.document, sources, files))
             .transpose()?;
         // After the terrain: its foliage keeps off mesh instances but its tiles' stand-ins.
-        plan.foliage = plan.document.foliage.map(|id| FoliagePlan::read(id, &plan, sources)).transpose()?;
+        plan.foliage =
+            plan.document.foliage.map(|id| FoliagePlan::read(id, &plan, sources, files)).transpose()?;
         Ok(plan)
     }
 
@@ -1728,6 +1731,7 @@ impl ZonePlan {
         mut self,
         settings: &ZoneSettings,
         prefabs: &HashMap<AssetId, SourceAsset>,
+        files: &StatCache,
     ) -> Result<Self, ZoneCookError> {
         if settings.proxies.is_none() {
             return Ok(self);
@@ -1738,7 +1742,7 @@ impl ZonePlan {
             else {
                 continue;
             };
-            let read = Prefab::read(source, &format!("instances[{index}]"))
+            let read = Prefab::read(source, &format!("instances[{index}]"), files)
                 .map_err(|error| self.origins.origin(error));
             entry.insert(read?);
         }
@@ -2135,6 +2139,7 @@ fn read_ambience(
     field: &str,
     id: AssetId,
     sources: &HashMap<AssetId, SourceAsset>,
+    files: &StatCache,
 ) -> Result<AmbienceFile, ZoneCookError> {
     let source = sources
         .get(&id)
@@ -2143,14 +2148,14 @@ fn read_ambience(
             ZoneCookError::invalid(field, format!("{id} isn't an ambience document of this content tree"))
         })?;
     let path = source.path.clone();
-    let bytes = std::fs::read(&path).map_err(|source| ZoneCookError::Read { path: path.clone(), source })?;
+    let (bytes, hash) = read_hashed(&path, files)?;
     let ambience = crate::ambience::read(&bytes).map_err(|error| match error {
         crate::ambience::AmbienceCookError::Encoding(utf8) => ZoneCookError::Encoding(utf8),
         crate::ambience::AmbienceCookError::Document(source) => {
             ZoneCookError::invalid(field, format!("{}: {source}", path.display()))
         }
     })?;
-    Ok(AmbienceFile { id, hash: blake3::hash(&bytes), path, ambience })
+    Ok(AmbienceFile { id, hash, path, ambience })
 }
 
 impl FoliagePlan {
@@ -2160,6 +2165,7 @@ impl FoliagePlan {
         id: AssetId,
         plan: &ZonePlan,
         sources: &HashMap<AssetId, SourceAsset>,
+        files: &StatCache,
     ) -> Result<Self, ZoneCookError> {
         let source = sources
             .get(&id)
@@ -2171,8 +2177,7 @@ impl FoliagePlan {
                 )
             })?;
         let path = source.path.clone();
-        let bytes =
-            std::fs::read(&path).map_err(|source| ZoneCookError::Read { path: path.clone(), source })?;
+        let (bytes, hash) = read_hashed(&path, files)?;
         let error = |source| ZoneCookError::Foliage { path: path.clone(), source };
         let document = foliage::read(&bytes).map_err(|cook| match cook {
             foliage::FoliageCookError::Encoding(utf8) => ZoneCookError::Encoding(utf8),
@@ -2194,13 +2199,13 @@ impl FoliagePlan {
         };
         let around =
             blake3::hash(&postcard::to_allocvec(&around).expect("a zone's surroundings always encode"));
-        let strokes = Self::read_strokes(&document, &path, zone.grid, sources)?;
+        let strokes = Self::read_strokes(&document, &path, zone.grid, sources, files)?;
         // Its value's every field, exactly (`f32`s round-trip through `Debug`), the strokes apart.
         let unstroked = FoliageDocument { strokes: Vec::new(), ..document.clone() };
         let unstroked = blake3::hash(format!("{unstroked:?}").as_bytes());
         Ok(Self {
             id,
-            hash: blake3::hash(&bytes),
+            hash,
             unstroked,
             path,
             trunks: document.has_trunks(),
@@ -2220,6 +2225,7 @@ impl FoliagePlan {
         path: &Path,
         grid: Grid,
         sources: &HashMap<AssetId, SourceAsset>,
+        files: &StatCache,
     ) -> Result<BTreeMap<CellCoord, StrokeFile>, ZoneCookError> {
         let mut strokes = BTreeMap::new();
         for (index, entry) in document.strokes.iter().enumerate() {
@@ -2232,13 +2238,11 @@ impl FoliagePlan {
                 .filter(|source| matches!(source.meta.importer, ImportSettings::FoliageTile(_)))
                 .ok_or_else(|| refuse(format!("{} isn't a foliage tile of this content tree", entry.tile)))?;
             let tile = source.path.clone();
-            let bytes =
-                std::fs::read(&tile).map_err(|source| ZoneCookError::Read { path: tile.clone(), source })?;
+            let (bytes, hash) = read_hashed(&tile, files)?;
             let cell = CellCoord { x: entry.cell[0], z: entry.cell[1] };
             StrokeTile::read(&bytes)
                 .and_then(|read| read.check_on(grid, cell))
                 .map_err(|problem| refuse(format!("{}: {problem}", tile.display())))?;
-            let hash = blake3::hash(&bytes);
             strokes.insert(cell, StrokeFile { id: entry.tile, path: tile, bytes, hash });
         }
         Ok(strokes)
@@ -2259,10 +2263,9 @@ impl FoliagePlan {
 }
 
 impl Prefab {
-    fn read(source: &SourceAsset, field: &str) -> Result<Self, ZoneCookError> {
+    fn read(source: &SourceAsset, field: &str, files: &StatCache) -> Result<Self, ZoneCookError> {
         let path = source.path.clone();
-        let bytes =
-            std::fs::read(&path).map_err(|source| ZoneCookError::Read { path: path.clone(), source })?;
+        let (bytes, hash) = read_hashed(&path, files)?;
         let assembly = assembly::read(&bytes).map_err(|source| ZoneCookError::Prefab {
             field: field.to_owned(),
             path: path.clone(),
@@ -2278,7 +2281,7 @@ impl Prefab {
             }
         }
         Ok(Self {
-            hash: blake3::hash(&bytes),
+            hash,
             document_bytes: bytes.len() as u64,
             path,
             assembly,
@@ -2315,12 +2318,16 @@ impl Prefab {
 /// document's optional fields are left out when they're empty, which only a self-describing form reads
 /// back; for the same reason a field added or taken away since reads as what a parse would give, or is
 /// refused and parsed again.
-fn parse_document(bytes: &[u8], cache: Option<&Cache>) -> Result<ZoneDocument, ZoneCookError> {
+fn parse_document(
+    bytes: &[u8],
+    hash: blake3::Hash,
+    cache: Option<&Cache>,
+) -> Result<ZoneDocument, ZoneCookError> {
     let text = std::str::from_utf8(bytes)?;
     let Some(cache) = cache else {
         return Ok(ZoneDocument::from_ron(text)?);
     };
-    let key = CacheKey::parsed(&blake3::hash(bytes), IMPORTER);
+    let key = CacheKey::parsed(&hash, IMPORTER);
     // Checked as a parse is, since a check added after this was kept bumps no stage: one it fails is parsed
     // again, which says what's wrong from the document itself.
     if let Some(parsed) = cache.get(&key)?
@@ -2447,20 +2454,32 @@ pub fn read_whole(
     root: &Path,
     cache: Option<&Cache>,
 ) -> Result<WholeZone, ZoneCookError> {
-    let document = parse_document(bytes, cache)?;
+    read_whole_as(path, bytes, blake3::hash(bytes), root, cache, &StatCache::none())
+}
+
+/// [`read_whole`] of `bytes`, which hash to `hash`, reading its layers through `files` (M6 C11).
+pub fn read_whole_as(
+    path: &Path,
+    bytes: &[u8],
+    hash: blake3::Hash,
+    root: &Path,
+    cache: Option<&Cache>,
+    files: &StatCache,
+) -> Result<WholeZone, ZoneCookError> {
+    let document = parse_document(bytes, hash, cache)?;
     if document.layers.is_empty() {
         return Ok(WholeZone::alone(document));
     }
     let own = list_counts(document.placements.len(), document.instances.len(), document.lights.len());
-    let files = layer_files(path, &document, root)?;
-    let mut origins = Origins { own, layers: Vec::with_capacity(files.len()) };
-    let mut layers = Vec::with_capacity(files.len());
-    for (at, (named, file, bytes)) in files.into_iter().enumerate() {
-        let layer = parse_layer(&format!("layers[{at}]"), named, &bytes, cache)?;
+    let layer_files = layer_files(path, &document, root, files)?;
+    let mut origins = Origins { own, layers: Vec::with_capacity(layer_files.len()) };
+    let mut layers = Vec::with_capacity(layer_files.len());
+    for (at, (named, file, bytes, hash)) in layer_files.into_iter().enumerate() {
+        let layer = parse_layer(&format!("layers[{at}]"), named, &bytes, hash, cache)?;
         origins.layers.push(LayerRead {
             named: named.to_owned(),
             path: file,
-            hash: blake3::hash(&bytes),
+            hash,
             counts: list_counts(layer.placements.len(), layer.instances.len(), layer.lights.len()),
         });
         layers.push(layer);
@@ -2475,9 +2494,10 @@ fn parse_layer(
     field: &str,
     named: &str,
     bytes: &[u8],
+    hash: blake3::Hash,
     cache: Option<&Cache>,
 ) -> Result<ZoneLayer, ZoneCookError> {
-    let key = CacheKey::parsed(&blake3::hash(bytes), LAYER_IMPORTER);
+    let key = CacheKey::parsed(&hash, LAYER_IMPORTER);
     if let Some(cache) = cache
         && let Some(parsed) = cache.get(&key)?
         && let Ok(layer) = serde_json::from_slice::<ZoneLayer>(&parsed)
@@ -2496,8 +2516,8 @@ fn parse_layer(
     Ok(layer)
 }
 
-/// A layer as [`layer_files`] finds it: as its zone names it, its file and the file's bytes.
-type LayerFile<'a> = (&'a str, PathBuf, Vec<u8>);
+/// A layer as [`layer_files`] finds it: as its zone names it, its file, the file's bytes and their hash.
+type LayerFile<'a> = (&'a str, PathBuf, Vec<u8>, blake3::Hash);
 
 /// Each layer the zone document at `path` names, as it names it, with its file and the file's bytes, in `layers`'
 /// order. `root` is the content tree's, which a layer must be in, since a cook of the tree is all that holds it to
@@ -2507,6 +2527,7 @@ fn layer_files<'a>(
     path: &Path,
     document: &'a ZoneDocument,
     root: &Path,
+    hashes: &StatCache,
 ) -> Result<Vec<LayerFile<'a>>, ZoneCookError> {
     fn inside(path: &Path) -> Vec<Component<'_>> {
         path.components().filter(|part| !matches!(part, Component::CurDir)).collect()
@@ -2523,7 +2544,7 @@ fn layer_files<'a>(
             let problem = format!("{named:?} is outside the content tree, which a zone's layers are in");
             return Err(ZoneCookError::invalid(field, problem));
         }
-        let bytes = std::fs::read(&file).map_err(|error| {
+        let (bytes, hash) = hashes.read(&file, Role::Source).map_err(|error| {
             ZoneCookError::invalid(field.clone(), format!("{named:?} can't be read: {error}"))
         })?;
         let resolved = std::fs::canonicalize(&file).unwrap_or_else(|_| file.clone());
@@ -2540,7 +2561,7 @@ fn layer_files<'a>(
             let problem = format!("{named:?} is the file `layers[{first}]` names: a zone names a layer once");
             return Err(ZoneCookError::invalid(field, problem));
         }
-        files.push((named.as_str(), file, bytes));
+        files.push((named.as_str(), file, bytes, hash));
     }
     Ok(files)
 }
@@ -2574,10 +2595,21 @@ fn miscased(zone: &Path, named: &str) -> Option<String> {
     None
 }
 
+/// The file at `path` and its hash, through the stat cache `files` (M6 C11).
+pub(crate) fn read_hashed(path: &Path, files: &StatCache) -> Result<(Vec<u8>, blake3::Hash), ZoneCookError> {
+    files.read(path, Role::Source).map_err(|source| ZoneCookError::Read { path: path.to_owned(), source })
+}
+
+/// Where the document `relative` that the zone at `zone` names in `field` is, refused by that field if it can't be
+/// a path from the zone's directory.
+pub fn document_path(zone: &Path, field: &str, relative: &str) -> Result<PathBuf, ZoneCookError> {
+    character_maps::resolve_input(zone, relative)
+        .map_err(|_| ZoneCookError::invalid(field, format!("{relative:?} isn't a path from here")))
+}
+
 /// Reads the file a zone's `day` or `rigs` names, from the document's directory.
 pub fn read_document(zone: &Path, field: &str, relative: &str) -> Result<(PathBuf, Vec<u8>), ZoneCookError> {
-    let path = character_maps::resolve_input(zone, relative)
-        .map_err(|_| ZoneCookError::invalid(field, format!("{relative:?} isn't a path from here")))?;
+    let path = document_path(zone, field, relative)?;
     let bytes = std::fs::read(&path).map_err(|source| ZoneCookError::Read { path: path.clone(), source })?;
     Ok((path, bytes))
 }
@@ -3008,16 +3040,55 @@ mod tests {
         let scratch = crate::test_util::TempDir::new("zone_parse_kept");
         let cache = Cache::new(scratch.path());
         let bytes = br#"(type: "sapphire::zone::ZoneDocument", version: 1, data: (grid: (cell_size: 32.0)))"#;
-        let document = parse_document(bytes, Some(&cache)).expect("a good document");
-        assert_eq!(parse_document(bytes, Some(&cache)).expect("from the cache"), document);
+        let document = parse_document(bytes, blake3::hash(bytes), Some(&cache)).expect("a good document");
+        assert_eq!(
+            parse_document(bytes, blake3::hash(bytes), Some(&cache)).expect("from the cache"),
+            document
+        );
 
         let mut refused = document.clone();
         refused.grid.cell_size = 0.0;
         assert!(refused.check().is_err(), "a cell of 0 m isn't a grid");
         let key = CacheKey::parsed(&blake3::hash(bytes), IMPORTER);
         cache.put(&key, &serde_json::to_vec(&refused).unwrap()).unwrap();
-        assert_eq!(parse_document(bytes, Some(&cache)).expect("parsed again"), document);
-        assert_eq!(parse_document(bytes, Some(&cache)).expect("kept again"), document);
+        assert_eq!(parse_document(bytes, blake3::hash(bytes), Some(&cache)).expect("parsed again"), document);
+        assert_eq!(parse_document(bytes, blake3::hash(bytes), Some(&cache)).expect("kept again"), document);
+    }
+
+    /// A zone document replaced by another of the same size and modification time, which its stat can't tell
+    /// apart, is parsed for what it now holds: the parse kept for the old bytes isn't served for the new ones,
+    /// nor is the new parse kept under the old bytes' hash (M6 C11's review).
+    #[test]
+    fn a_document_replaced_keeping_its_stat_is_parsed_for_what_it_holds() {
+        let scratch = crate::test_util::TempDir::new("zone_parse_same_stat");
+        let (cache, path) = (Cache::new(scratch.path().join("cache")), scratch.path().join("zone.ron"));
+        let files = StatCache::open(&scratch.path().join("stats"), u64::MAX);
+        let save = |cell: &str| {
+            let text = format!(
+                r#"(type: "sapphire::zone::ZoneDocument", version: 1, data: (grid: (cell_size: {cell})))"#
+            );
+            std::fs::write(&path, text).unwrap();
+            let long_ago = std::time::UNIX_EPOCH + std::time::Duration::new(1_000_000, 9);
+            std::fs::File::options().write(true).open(&path).unwrap().set_modified(long_ago).unwrap();
+        };
+        let parsed = |hash: &blake3::Hash| {
+            let kept = cache.get(&CacheKey::parsed(hash, IMPORTER)).unwrap().expect("a kept parse");
+            serde_json::from_slice::<ZoneDocument>(&kept).unwrap().grid.cell_size
+        };
+
+        save("32.0");
+        let (bytes, old) = read_hashed(&path, &files).unwrap();
+        assert_eq!(files.hash(&path, Role::Source).unwrap(), Some(old), "known by its stat");
+        let whole = read_whole_as(&path, &bytes, old, scratch.path(), Some(&cache), &files).unwrap();
+        assert_eq!(whole.document.grid.cell_size, 32.0);
+
+        save("64.0");
+        assert_eq!(files.hash(&path, Role::Source).unwrap(), Some(old), "which can't see the replacement");
+        let (bytes, new) = read_hashed(&path, &files).unwrap();
+        assert_eq!(new, blake3::hash(&bytes), "but a read is hashed");
+        let whole = read_whole_as(&path, &bytes, new, scratch.path(), Some(&cache), &files).unwrap();
+        assert_eq!(whole.document.grid.cell_size, 64.0);
+        assert_eq!((parsed(&old), parsed(&new)), (32.0, 64.0));
     }
 
     #[test]

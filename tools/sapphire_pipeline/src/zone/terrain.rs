@@ -45,6 +45,7 @@ use serde::Serialize;
 
 use super::ZoneCookError;
 use crate::cache::Stage;
+use crate::cache::StatCache;
 use crate::cook::Cook;
 use crate::meta::{ImportSettings, SourceAsset};
 use crate::nav::Ground;
@@ -109,6 +110,7 @@ impl TerrainPlan {
         id: AssetId,
         zone: &ZoneDocument,
         sources: &HashMap<AssetId, S>,
+        files: &StatCache,
     ) -> Result<Self, ZoneCookError> {
         let find = |id: AssetId, field: &str, what: &str, is: fn(&ImportSettings) -> bool| {
             let source = sources
@@ -121,9 +123,8 @@ impl TerrainPlan {
         };
         let read = |source: &SourceAsset| {
             let path = source.path.clone();
-            let bytes = std::fs::read(&path)
-                .map_err(|error| ZoneCookError::Read { path: path.clone(), source: error })?;
-            Ok::<_, ZoneCookError>((ReadFile { id: source.meta.id, path, hash: blake3::hash(&bytes) }, bytes))
+            let (bytes, hash) = super::read_hashed(&path, files)?;
+            Ok::<_, ZoneCookError>((ReadFile { id: source.meta.id, path, hash }, bytes))
         };
         let (document, bytes) = read(find(id, "terrain", "a terrain document", |importer| {
             matches!(importer, ImportSettings::Terrain(_))

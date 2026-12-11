@@ -197,6 +197,17 @@ impl fmt::Display for Slowest<'_> {
             status(CookStatus::UpToDate),
             report.verified
         )?;
+        writeln!(f, "  files keys read, hashed or known by their stat, time on threads:")?;
+        for (role, hashed) in [("sources", report.hashing.sources), ("outputs", report.hashing.outputs)] {
+            writeln!(
+                f,
+                "  {}  {role}: {} hashed ({:.1} MiB), {} lookup(s) by stat",
+                seconds(hashed.time),
+                hashed.files,
+                hashed.bytes as f64 / f64::from(1 << 20),
+                hashed.by_stat
+            )?;
+        }
 
         // By first appearance, so equal times keep the report's order.
         let mut stages: Vec<(String, Duration, usize)> = Vec::new();
@@ -285,7 +296,7 @@ mod tests {
     use sapphire_assets::AssetId;
 
     use super::*;
-    use crate::cache::{CacheKey, Stage};
+    use crate::cache::{CacheKey, Hashed, Stage};
     use crate::cook::CookedAsset;
 
     fn millis(ms: u64) -> Duration {
@@ -340,7 +351,9 @@ mod tests {
 
     #[test]
     fn the_report_prints_the_phases_and_the_slowest_stages_and_assets() {
-        let report = fixed_report();
+        let mut report = fixed_report();
+        report.hashing.sources = Hashed { by_stat: 1, files: 3, bytes: 3 << 19, time: millis(40) };
+        report.hashing.outputs.by_stat = 4;
         let slowest = Slowest {
             report: &report,
             cook: Cook::Desktop,
@@ -356,6 +369,9 @@ desktop: 3.900 s in all, 4 asset(s)
      0.030 s  move sets, materials, probes, navmeshes, zones
      1.250 s  pack
   content cache: 2 cooked (missed), 1 from the store, 1 up to date; 0 hit(s) recooked to check
+  files keys read, hashed or known by their stat, time on threads:
+     0.040 s  sources: 3 hashed (1.5 MiB), 1 lookup(s) by stat
+     0.000 s  outputs: 0 hashed (0.0 MiB), 4 lookup(s) by stat
   slowest stages, their assets' time on threads:
      2.000 s  vrm -> smesh (1 asset(s))
      0.712 s  image -> ktx2 (2 asset(s))

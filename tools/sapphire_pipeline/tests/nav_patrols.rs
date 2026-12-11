@@ -14,6 +14,7 @@ use sapphire_gameplay::replay::{WARRIORS, add_warrior};
 use sapphire_gameplay::{ActorSpawn, BrainState, ControllerProfile, SimConfig, Simulation, TickActions};
 use sapphire_math::Vec3;
 use sapphire_physics::PhysicsWorld;
+use sapphire_pipeline::cache::StatCache;
 use sapphire_pipeline::zone::{WholeZone, ZoneCookError, ZonePlan, cook_navigation};
 use sapphire_zone::{Zone, ZoneDocument, ZoneGeometry};
 
@@ -142,6 +143,7 @@ fn cook(points: &str) -> Result<Vec<u8>, ZoneCookError> {
         WholeZone::alone(ZoneDocument::from_ron(&text)?),
         &HashMap::new(),
         &HashMap::new(),
+        &StatCache::none(),
     )?;
     let colliders = ColliderDocument::from_ron(TWO_FLOORS).expect("it reads").cook().expect("it cooks");
     cook_navigation(&plan, Some(colliders.to_cooked().expect("it writes").as_slice()), None)
@@ -201,6 +203,7 @@ fn a_navmeshs_key_sees_what_is_patrolled_and_only_that() {
             WholeZone::alone(ZoneDocument::from_ron(&text).expect("it reads")),
             &HashMap::new(),
             &HashMap::new(),
+            &StatCache::none(),
         )
         .expect("it plans")
         .navigation_recipe()
@@ -240,6 +243,7 @@ fn one_cook_names_every_point_off_the_mesh() {
         WholeZone::alone(ZoneDocument::from_ron(text).expect("it reads")),
         &HashMap::new(),
         &HashMap::new(),
+        &StatCache::none(),
     )
     .expect("plans");
     let colliders = ColliderDocument::from_ron(TWO_FLOORS).expect("it reads").cook().expect("it cooks");

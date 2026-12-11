@@ -41,6 +41,8 @@
 //!
 //! # Hygiene (M6 C11)
 //!
+//! - **The stat cache** ([`StatCache`], one file in the store's directory) knows an unchanged file's hash by
+//!   its path, size and modification time, so a cook that changed nothing hashes no source and no output.
 //! - **Last use:** an entry read by a cook has its modification time set to the cook's start, once a cook
 //!   and only if it was last set more than [`TOUCH_AFTER`] before, so a cook of nothing new rarely writes
 //!   to the store; an entry written has its writing's time.
@@ -50,7 +52,7 @@
 //!   and fails on one whose bytes differ, naming the stages whose version should have moved: the one rule
 //!   above, caught on the local store.
 //!
-//! Every [`Cache`] of one directory in a process shares what was used, so a cook, its
+//! Every [`Cache`] of one directory in a process shares the stat cache and what was used, so a cook, its
 //! audit, its index and its packs are one cook to them. Deleting the directory, or `cargo clean`, is always
 //! safe.
 //!
@@ -73,6 +75,10 @@ use serde::Serialize;
 
 use crate::cook::{Cook, Recipe};
 use crate::meta::ImportSettings;
+
+mod stat;
+
+pub use stat::{FORMAT as STAT_FORMAT, Hashed, Hashing, RACY_SECONDS, Role, STAT_FILE, StatCache};
 
 /// Separates cache keys from every other use of blake3. Changing the key's encoding changes
 /// keys anyway, so this only changes if keys ever need to be told apart from an older scheme.
@@ -298,7 +304,7 @@ const ENTRY_FORMAT: u32 = 1;
 const ENTRY_HEADER_LEN: usize = 4 + 4 + 8 + blake3::OUT_LEN;
 
 /// The local content cache: cooked outputs stored by [`CacheKey`] under a directory, at
-/// `<root>/<first two hex digits>/<the other 62>`.
+/// `<root>/<first two hex digits>/<the other 62>`, and its [`StatCache`].
 #[derive(Clone, Debug)]
 pub struct Cache {
     root: PathBuf,
@@ -308,6 +314,7 @@ pub struct Cache {
 /// What every [`Cache`] of one directory in a process shares: one cook's view of it.
 #[derive(Debug)]
 struct Store {
+    stats: StatCache,
     /// Every key this cook read or wrote: [`Cache::prune`] never removes one.
     used: Mutex<HashSet<CacheKey>>,
     /// When the store was opened, in seconds since 1970: what a hit's entry is touched to.
@@ -329,16 +336,17 @@ pub struct Pruned {
     pub entries: u64,
     /// What they held.
     pub bytes: u64,
-    /// What the store holds after.
+    /// What the store holds after, its stat file included.
     pub kept: u64,
     /// What the cook read or wrote, which pruning keeps whatever the size.
     pub used: u64,
 }
 
 impl Cache {
-    /// The store at `root`, sharing what was used with every other `Cache` of it alive in this process. Hold
-    /// one across a run that cooks, audits, indexes and packs, as `cook` does: each `Cache::new` while none
-    /// lives starts a new record, and pruning keeps only what the record holds.
+    /// The store at `root`, sharing its stat cache and what was used with every other `Cache` of it alive in
+    /// this process. Hold one across a run that cooks, audits, indexes and packs, as `cook` does: each
+    /// `Cache::new` while none lives starts a new record and reads the stat file again, and pruning keeps only
+    /// what the record holds.
     pub fn new(root: impl Into<PathBuf>) -> Self {
         let root = root.into();
         // Made first, so every spelling of it, `..`s and links included, is one record from the start: a
@@ -350,14 +358,27 @@ impl Cache {
         let stores = stores.get_or_insert_with(HashMap::new);
         stores.retain(|_, store| store.strong_count() > 0);
         let store = stores.get(&absolute).and_then(Weak::upgrade).unwrap_or_else(|| {
+            let opened = sapphire_time::calendar_seconds();
             let store = Arc::new(Store {
+                stats: StatCache::open(&root, opened),
                 used: Mutex::new(HashSet::new()),
-                opened: sapphire_time::calendar_seconds(),
+                opened,
             });
             stores.insert(absolute, Arc::downgrade(&store));
             store
         });
         Self { root, store }
+    }
+
+    /// Its stat cache.
+    pub fn stats(&self) -> &StatCache {
+        &self.store.stats
+    }
+
+    /// Writes what its stat cache learned, if anything: after a cook, and again after whatever read more files
+    /// through it (the packer).
+    pub fn save_stats(&self) -> Result<(), CacheError> {
+        self.store.stats.save().map_err(|source| CacheError { path: self.root.join(STAT_FILE), source })
     }
 
     /// Where the entry for `key` lives.
@@ -460,7 +481,7 @@ impl Cache {
     }
 
     /// Removes the entries least recently used, by their modification times, until the store holds at most
-    /// `max` bytes, but never one this cook read or wrote: a store whose cook used more
+    /// `max` bytes, its stat file included, but never one this cook read or wrote: a store whose cook used more
     /// than `max` keeps what it used. Files that aren't entries (another cook's temporary files) are left
     /// alone and not counted.
     pub fn prune(&self, max: u64) -> Result<Pruned, CacheError> {
@@ -470,6 +491,7 @@ impl Cache {
         };
         let used = self.store.used.lock().unwrap_or_else(PoisonError::into_inner).clone();
         let mut pruned = Pruned::default();
+        pruned.kept += fs::metadata(self.root.join(STAT_FILE)).map_or(0, |metadata| metadata.len());
         let dirs = match fs::read_dir(&self.root) {
             Ok(dirs) => dirs,
             Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(pruned),

@@ -147,7 +147,7 @@
 //! worker count what they hold at once is limited (`COOK_MEMORY`). Peak resident size goes from about
 //! 680 MiB to about 1040 MiB; eight workers took it to 1328 MiB for a tenth less time.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::fs;
@@ -209,7 +209,7 @@ use crate::anim_graph::{self, AnimGraphCookError};
 use crate::assembly::{self, AssemblyError, CheckAssembly};
 use crate::audio::{self, AudioCookError, SoundSettings};
 use crate::bake::foliage::FoliageError;
-use crate::cache::{Cache, CacheError, CacheKey, Dependency, KeyInputs, Stage};
+use crate::cache::{Cache, CacheError, CacheKey, Dependency, Hashing, KeyInputs, Role, Stage, StatCache};
 use crate::character_maps::{self, MapError, MapKind};
 use crate::check::{self, Waived};
 use crate::clip::contacts::ContactSettings;
@@ -1368,6 +1368,9 @@ pub struct CookReport {
     /// Each river's reading, in the plan's order of zones and then each zone's cooked water's, by ID (M6 H3a):
     /// what `cook --report` gives a line each.
     pub rivers: Vec<zone::river::RiverLine>,
+    /// How the cook came by its files' hashes (M6 C11): by their stat ([`StatCache`]) or by reading and hashing
+    /// them, sources and what keys read apart from cooked outputs. For people, like [`Self::timings`].
+    pub hashing: Hashing,
     /// How many hits [`cook_dir_verifying`] recooked from their sources and found as the cache holds them.
     pub verified: usize,
 }
@@ -1546,6 +1549,8 @@ fn cook_dir_checked(
     let prefabs = zone::prefab_sources(cooked_assets.iter().chain(&uncooked));
     let mut zones: HashMap<PathBuf, ZonePlan> = HashMap::new();
     let cache = options.cache.map(Cache::new);
+    let kept_nowhere = StatCache::none();
+    let files = cache.as_ref().map_or(&kept_nowhere, Cache::stats);
 
     let mut outputs: HashMap<PathBuf, PathBuf> = HashMap::new();
     // Each output's path folded to lowercase, with its source and output: one file where case
@@ -1598,6 +1603,7 @@ fn cook_dir_checked(
                 &mut zones,
                 source_root,
                 cache.as_ref(),
+                files,
                 options.cook,
                 options.editor,
             )
@@ -1772,6 +1778,7 @@ fn cook_dir_checked(
         sources: &sources,
         zones: &zones,
         cache: cache.as_ref(),
+        files,
         cook: options.cook,
         memory: &memory,
         fluent: &fluent,
@@ -1814,6 +1821,9 @@ fn cook_dir_checked(
     check_dialogues(&assets)?;
     check_timelines(&assets)?;
     check_screens(&screens, &assets)?;
+    if let Some(cache) = &cache {
+        cache.save_stats()?;
+    }
     timings.ended(Phase::Checks, &mut watch);
     timings.assets = plan
         .iter()
@@ -1838,6 +1848,7 @@ fn cook_dir_checked(
         waivers,
         timings,
         rivers,
+        hashing: files.hashing(),
         verified,
     })
 }
@@ -1864,12 +1875,16 @@ fn verify_hits(
         let asset = cooked[index].as_ref().expect("a hit has cooked");
         let Planned { asset: SourceAsset { path, meta }, part, skeleton, recipe, output, .. } = planned;
         let recooked = guarded(path, || {
-            let source = assets.last_source.read(path)?;
+            let source = assets.last_source.read(path, assets.files)?;
             // What it reads must be what it was keyed by, or a save meanwhile would be blamed on a stage.
             if asset_key(planned, &source, &assets, tree.cook)? != asset.key {
                 return Err(CookError::SourceChanged { path: path.clone() });
             }
-            let bytes = &source.bytes;
+            // What it cooks must be what its key hashed: a save the stat cache can't see is refused too.
+            let bytes = source.bytes(assets.files)?;
+            if blake3::hash(bytes) != source.hash {
+                return Err(CookError::SourceChanged { path: path.clone() });
+            }
             // A move set bakes from its clips' sources, which its key doesn't hold: a clip saved meanwhile is
             // a save too, as `finish_asset` checks.
             if !baked_clips_as_keyed(planned, bytes, &assets, tree.cook)? {
@@ -2290,6 +2305,7 @@ fn sub_assets(
     zones: &mut HashMap<PathBuf, ZonePlan>,
     root: &Path,
     cache: Option<&Cache>,
+    files: &StatCache,
     cook: Cook,
     editor: bool,
 ) -> Result<Vec<PlannedPart>, CookError> {
@@ -2298,8 +2314,10 @@ fn sub_assets(
     let unsupported = |importer| clip_error(ClipCookError::ClipsUnsupported { importer });
     let import_error = |source: gltf::clips::ClipImportError| clip_error(source.into());
     let read = || {
-        let bytes = fs::read(path).map_err(|source| CookError::Read { path: path.clone(), source })?;
-        planned_from.set(Some(blake3::hash(&bytes)));
+        let (bytes, hash) = files
+            .read(path, Role::Source)
+            .map_err(|source| CookError::Read { path: path.clone(), source })?;
+        planned_from.set(Some(hash));
         Ok::<_, CookError>(bytes)
     };
     let skeleton = |recipe: Recipe| PlannedPart {
@@ -2487,9 +2505,12 @@ fn sub_assets(
             .map_err(|source| CookError::FoliageDocument { path: path.clone(), source: Box::new(source) }),
         ImportSettings::Zone(settings) => {
             // The zone whole, its layers' lists appended (M6 T8b): what everything after plans from.
-            let whole = zone::read_whole(path, &read()?, root, cache).map_err(zone_error(path))?;
-            let mut plan = ZonePlan::new(meta.id, whole, prefabs, sources)
-                .and_then(|plan| plan.with_proxies(settings, prefabs))
+            let bytes = read()?;
+            let hash = planned_from.get().expect("just read");
+            let whole =
+                zone::read_whole_as(path, &bytes, hash, root, cache, files).map_err(zone_error(path))?;
+            let mut plan = ZonePlan::new(meta.id, whole, prefabs, sources, files)
+                .and_then(|plan| plan.with_proxies(settings, prefabs, files))
                 .map_err(zone_error(path))?;
             // Its shelter, if its weather may let rain or snow fall (M6 W6): the plan reads the weather's states.
             plan.plan_shelter(path).map_err(zone_error(path))?;
@@ -2908,6 +2929,8 @@ struct PlannedTree<'a> {
     /// Zones' plans by their sources' paths.
     zones: &'a HashMap<PathBuf, ZonePlan>,
     cache: Option<&'a Cache>,
+    /// What the cache's stat cache knows of files, or one kept nowhere.
+    files: &'a StatCache,
     cook: Cook,
     memory: &'a CookMemory,
     fluent: &'a FluentFiles,
@@ -2933,6 +2956,7 @@ impl<'a> PlannedTree<'a> {
             sources: self.sources,
             zones: self.zones,
             cache: self.cache,
+            files: self.files,
             clip_sources: &remembered.clip_sources,
             last_source: &remembered.last_source,
             textures: &remembered.last_texture,
@@ -2980,6 +3004,8 @@ struct Assets<'a> {
     zones: &'a HashMap<PathBuf, ZonePlan>,
     /// What a navmesh keeps its tiles in.
     cache: Option<&'a Cache>,
+    /// Files' hashes by their stat ([`StatCache`], M6 C11).
+    files: &'a StatCache,
     clip_sources: &'a ClipSources,
     last_source: &'a LastSource,
     /// The texture chain this thread cooked last.
@@ -3291,10 +3317,29 @@ fn clip_samples(planned: &Planned, bytes: &[u8], assets: &Assets<'_>) -> Result<
     key_pose_samples(path, bytes, rig, assets)
 }
 
-/// A source's contents and their hash.
+/// A source's hash, and its contents once something asks for them: a key that reads nothing of its source
+/// but its hash, known by its stat ([`StatCache`]), never reads the file (M6 C11).
 struct SourceBytes {
-    bytes: Vec<u8>,
+    path: PathBuf,
     hash: blake3::Hash,
+    bytes: OnceCell<Vec<u8>>,
+}
+
+impl SourceBytes {
+    /// Its contents, read the first time they're asked for, which must be what its hash was made from: a key
+    /// mustn't cover what another version of its source cooks to.
+    fn bytes(&self, files: &StatCache) -> Result<&[u8], CookError> {
+        if let Some(bytes) = self.bytes.get() {
+            return Ok(bytes);
+        }
+        let (bytes, hash) = files
+            .read(&self.path, Role::Source)
+            .map_err(|source| CookError::Read { path: self.path.clone(), source })?;
+        if hash != self.hash {
+            return Err(CookError::SourceChanged { path: self.path.clone() });
+        }
+        Ok(self.bytes.get_or_init(|| bytes))
+    }
 }
 
 /// The source read last: a source's parts cook one after another, so a file of 100 clips is read and
@@ -3304,8 +3349,8 @@ struct SourceBytes {
 struct LastSource(RefCell<Option<(PathBuf, Rc<SourceBytes>)>>);
 
 impl LastSource {
-    /// The source at `path`.
-    fn read(&self, path: &Path) -> Result<Rc<SourceBytes>, CookError> {
+    /// The source at `path`, by its hash through `files`.
+    fn read(&self, path: &Path, files: &StatCache) -> Result<Rc<SourceBytes>, CookError> {
         if let Some((last, source)) = &*self.0.borrow()
             && last == path
         {
@@ -3313,16 +3358,23 @@ impl LastSource {
         }
         // Before the read, so two sources are never held at once.
         *self.0.borrow_mut() = None;
-        let bytes = fs::read(path).map_err(|source| CookError::Read { path: path.to_owned(), source })?;
-        let source = Rc::new(SourceBytes { hash: blake3::hash(&bytes), bytes });
+        let read_error = |source| CookError::Read { path: path.to_owned(), source };
+        let hash = files.hash(path, Role::Source).map_err(read_error)?;
+        let hash = hash.ok_or_else(|| read_error(io::ErrorKind::NotFound.into()))?;
+        let source = Rc::new(SourceBytes { path: path.to_owned(), hash, bytes: OnceCell::new() });
         *self.0.borrow_mut() = Some((path.to_owned(), Rc::clone(&source)));
         Ok(source)
     }
 
     /// The source at `path`, which must be what `hash` was made from: a key mustn't cover what another
     /// version of its source cooks to, for as long as the cache lasts.
-    fn read_as(&self, path: &Path, hash: blake3::Hash) -> Result<Rc<SourceBytes>, CookError> {
-        let source = self.read(path)?;
+    fn read_as(
+        &self,
+        path: &Path,
+        hash: blake3::Hash,
+        files: &StatCache,
+    ) -> Result<Rc<SourceBytes>, CookError> {
+        let source = self.read(path, files)?;
         if source.hash == hash { Ok(source) } else { Err(CookError::SourceChanged { path: path.to_owned() }) }
     }
 }
@@ -3419,11 +3471,16 @@ struct Keyed {
 fn key_asset(planned: &Planned, assets: &Assets<'_>, cook: Cook) -> Result<Keyed, CookError> {
     let path = &planned.asset.path;
     let source = match planned.planned_from {
-        Some(hash) => assets.last_source.read_as(path, hash)?,
-        None => assets.last_source.read(path)?,
+        Some(hash) => assets.last_source.read_as(path, hash, assets.files)?,
+        None => assets.last_source.read(path, assets.files)?,
     };
     let key = asset_key(planned, &source, assets, cook)?;
-    Ok(Keyed { key, source: source.hash, current: file_hash(&planned.output)? })
+    let output = &planned.output;
+    let current = assets
+        .files
+        .hash(output, Role::Output)
+        .map_err(|source| CookError::Read { path: output.clone(), source })?;
+    Ok(Keyed { key, source: source.hash, current })
 }
 
 /// The key of one asset cooked from `source`, by everything else it reads as that stands now.
@@ -3434,7 +3491,7 @@ fn asset_key(
     cook: Cook,
 ) -> Result<CacheKey, CookError> {
     let Planned { asset: SourceAsset { path, meta }, part, skeleton, recipe, .. } = planned;
-    let mut dependencies = dependencies(path, meta.id, &source.bytes, &meta.importer, part, assets)?;
+    let mut dependencies = dependencies(path, meta.id, source, &meta.importer, part, assets)?;
     dependencies.extend(part_dependencies(path, part, *skeleton, &meta.importer));
     // A cell's, a navmesh's or reflection probes' key holds what's in it, rather than the whole document (see `zone`).
     let keyed_source = match part {
@@ -3534,24 +3591,21 @@ fn finish_asset(
     let (status, cooked, note) = match cached {
         Some(cooked) => (CookStatus::Cached, cooked, None),
         None => {
-            let source = assets.last_source.read_as(path, source)?;
+            let source = assets.last_source.read_as(path, source, assets.files)?;
+            // What it cooks must be what its key hashed: a save the stat cache can't see (one keeping size and
+            // time) is refused here, never stored under the other version's key.
+            let bytes = source.bytes(assets.files)?;
+            if blake3::hash(bytes) != source.hash {
+                return Err(CookError::SourceChanged { path: path.clone() });
+            }
             let mut note = None;
-            let cooked = cook_source(
-                path,
-                meta.id,
-                &source.bytes,
-                &meta.importer,
-                part,
-                *skeleton,
-                cook,
-                assets,
-                &mut note,
-            )?;
+            let cooked =
+                cook_source(path, meta.id, bytes, &meta.importer, part, *skeleton, cook, assets, &mut note)?;
             // A cook reads its other files for itself, as long after its key as the assets ahead of it
             // take, and a key mustn't cover what other versions of them cook to. Their keys are made from
             // the files as they stand, so this sees a save from before or during the cook.
             if asset_key(planned, &source, assets, cook)? != key
-                || !baked_clips_as_keyed(planned, &source.bytes, assets, cook)?
+                || !baked_clips_as_keyed(planned, bytes, assets, cook)?
             {
                 return Err(CookError::SourceChanged { path: path.clone() });
             }
@@ -3564,6 +3618,10 @@ fn finish_asset(
     let hash = blake3::hash(&cooked);
     if current != Some(hash) {
         write_atomically(output, &cooked)?;
+        assets
+            .files
+            .wrote(output, hash)
+            .map_err(|source| CookError::Read { path: output.clone(), source })?;
     }
     let warning =
         if *part == Part::Ragdoll { ragdoll_warning(path, meta.id, &cooked, assets)? } else { None };
@@ -3601,7 +3659,7 @@ fn baked_clips_as_keyed(
     }
     for clip in clips_of_set(bytes, assets) {
         if let Some(cooked) = assets.cooked(clip.id) {
-            let source = assets.last_source.read(&clip.asset.path)?;
+            let source = assets.last_source.read(&clip.asset.path, assets.files)?;
             if asset_key(clip, &source, assets, cook)? != cooked.key {
                 return Ok(false);
             }
@@ -4742,7 +4800,7 @@ fn is_hidden(relative: &Path) -> bool {
 fn dependencies(
     path: &Path,
     id: AssetId,
-    bytes: &[u8],
+    source: &SourceBytes,
     settings: &ImportSettings,
     part: &Part,
     assets: &Assets<'_>,
@@ -4752,7 +4810,7 @@ fn dependencies(
     }
     let mut rigs = rig_dependencies(settings, part, assets)
         .map_err(|source| CookError::Clip { path: path.to_owned(), source: Box::new(source) })?;
-    rigs.extend(source_dependencies(path, id, bytes, settings, part, assets)?);
+    rigs.extend(source_dependencies(path, id, source, settings, part, assets)?);
     Ok(rigs)
 }
 
@@ -4818,11 +4876,12 @@ fn rig_dependencies(
 fn source_dependencies(
     path: &Path,
     id: AssetId,
-    bytes: &[u8],
+    source: &SourceBytes,
     settings: &ImportSettings,
     part: &Part,
     assets: &Assets<'_>,
 ) -> Result<Vec<Dependency>, CookError> {
+    let bytes = || source.bytes(assets.files);
     match settings {
         ImportSettings::Gltf(_)
         | ImportSettings::Fbx(_)
@@ -4846,17 +4905,15 @@ fn source_dependencies(
                 // An assembly never merges: planning refuses its `merge:` (`MergeError::Assembly`), so
                 // `merged` is empty and its key holds no merge's inputs.
                 debug_assert!(merged.is_empty(), "an assembly's merge is refused before its key");
-                return assembly_dependencies(path, bytes);
+                return assembly_dependencies(path, bytes()?, assets.files);
             }
-            let files = gltf::external_files(bytes)
+            let files = gltf::external_files(bytes()?)
                 .map_err(|source| CookError::Import { path: path.to_owned(), source })?;
             let dir = path.parent().unwrap_or(Path::new(""));
             let mut dependencies = files
                 .into_iter()
                 .map(|file| {
-                    let full = dir.join(&file);
-                    let bytes = fs::read(&full).map_err(|source| CookError::Read { path: full, source })?;
-                    Ok(Dependency::File { path: file, hash: blake3::hash(&bytes) })
+                    Ok(Dependency::File { hash: file_hash(&dir.join(&file), assets.files)?, path: file })
                 })
                 .collect::<Result<Vec<_>, CookError>>()?;
             dependencies.extend(merged);
@@ -4888,30 +4945,30 @@ fn source_dependencies(
         ImportSettings::Locale(_) => fluent_of(path, assets)
             .iter()
             .map(|file| {
-                let bytes = fs::read(&file.path)
-                    .map_err(|source| CookError::Read { path: file.path.clone(), source })?;
-                Ok(Dependency::File { path: file.name.clone(), hash: blake3::hash(&bytes) })
+                Ok(Dependency::File { path: file.name.clone(), hash: file_hash(&file.path, assets.files)? })
             })
             .collect(),
-        ImportSettings::MoveSet(_) => Ok(move_set_dependencies(bytes, assets)),
+        ImportSettings::MoveSet(_) => Ok(move_set_dependencies(bytes()?, assets)),
         ImportSettings::Enemy(_) => {
             // Its brains compile against the document, so its bytes are in the key, by the ID it's named by.
-            let (_, moves) = enemy_moves(path, bytes, assets)?;
-            let id = enemy::read(bytes).expect("`enemy_moves` read it").moves;
+            let (_, moves) = enemy_moves(path, bytes()?, assets)?;
+            let id = enemy::read(bytes()?).expect("`enemy_moves` read it").moves;
             Ok(vec![Dependency::File { path: format!("#moves {id}"), hash: blake3::hash(&moves) }])
         }
         // It reads nothing else, but what it names is held to its kinds on every cook.
-        ImportSettings::Playable(_) => playable_references(path, bytes, assets).map(|()| Vec::new()),
+        ImportSettings::Playable(_) => playable_references(path, bytes()?, assets).map(|()| Vec::new()),
         // It reads nothing besides itself.
         ImportSettings::Motion(_) => Ok(Vec::new()),
         // It reads its base as this cook made it, the materials it gives slots and what its attachments are.
-        ImportSettings::Variant(_) => variant_inputs(path, bytes, assets).map(|inputs| inputs.dependencies),
+        ImportSettings::Variant(_) => {
+            variant_inputs(path, bytes()?, assets).map(|inputs| inputs.dependencies)
+        }
         // Its textures as this cook made them, each slot's held to one shape (M6 W12a).
-        ImportSettings::TerrainLayers(_) => cook_terrain_layers(path, bytes, assets).map(|(_, keys)| keys),
+        ImportSettings::TerrainLayers(_) => cook_terrain_layers(path, bytes()?, assets).map(|(_, keys)| keys),
         // It names effects by name and assets not at all (M6 N1).
         // It names its sheets by their IDs, which must be sheets' (M6 N4a); it reads none of their output.
         ImportSettings::Effects(_) => {
-            let library = effects::read(bytes)
+            let library = effects::read(bytes()?)
                 .map_err(|source| CookError::Effects { path: path.to_owned(), source: Box::new(source) })?;
             for effects::NamedSheet { emitter, sheet: id, .. } in effects::named_sheets(&library) {
                 if !assets.get(id).is_some_and(Planned::is_effect_sheet) {
@@ -4922,19 +4979,17 @@ fn source_dependencies(
         }
         // A sheet reads its painting, beside it.
         ImportSettings::EffectSheet(_) => {
-            let document = EffectSheetDocument::read(bytes).map_err(|source| CookError::EffectSheet {
+            let document = EffectSheetDocument::read(bytes()?).map_err(|source| CookError::EffectSheet {
                 path: path.to_owned(),
                 source: Box::new(source),
             })?;
-            let image_path = document.image_path(path);
-            let image =
-                fs::read(&image_path).map_err(|source| CookError::Read { path: image_path, source })?;
-            Ok(vec![Dependency::File { path: document.image, hash: blake3::hash(&image) }])
+            let hash = file_hash(&document.image_path(path), assets.files)?;
+            Ok(vec![Dependency::File { path: document.image, hash }])
         }
         // It reads nothing else, but each kind's mesh is held to a static mesh of the tree on every cook (M6
         // G1a): a renderer instances it, so it has no skeleton.
         ImportSettings::Foliage(_) => {
-            let document = foliage::read(bytes).map_err(|source| CookError::FoliageDocument {
+            let document = foliage::read(bytes()?).map_err(|source| CookError::FoliageDocument {
                 path: path.to_owned(),
                 source: Box::new(source),
             })?;
@@ -4960,20 +5015,19 @@ fn source_dependencies(
             }
         }
         ImportSettings::CharacterMap(settings, _) => {
-            let inputs = character_maps::inputs(settings.kind(), bytes).map_err(map_error(path))?;
+            let inputs = character_maps::inputs(settings.kind(), bytes()?).map_err(map_error(path))?;
             inputs
                 .into_iter()
                 .map(|input| {
                     let full = character_maps::resolve_input(path, &input).map_err(map_error(path))?;
-                    let bytes = fs::read(&full).map_err(|source| CookError::Read { path: full, source })?;
-                    Ok(Dependency::File { path: input, hash: blake3::hash(&bytes) })
+                    Ok(Dependency::File { path: input, hash: file_hash(&full, assets.files)? })
                 })
                 .collect()
         }
-        ImportSettings::Material(_) => material::read(bytes)
+        ImportSettings::Material(_) => material::read(bytes()?)
             .and_then(|document| material::dependencies(&document, |id| assets.referenced(id)))
             .map_err(|source| CookError::Material { path: path.to_owned(), source: Box::new(source) }),
-        ImportSettings::ProbeGrid(_) => probes::read(bytes)
+        ImportSettings::ProbeGrid(_) => probes::read(bytes()?)
             .and_then(|document| probes::dependencies(&document, path, |id| assets.probe_input(id)))
             .map_err(probe_error(path)),
         ImportSettings::KeyPose(settings) => {
@@ -4983,7 +5037,7 @@ fn source_dependencies(
             let rig = assets.key_pose_rig(id).map_err(|source| clip_error(source.into()))?;
             let mut dependencies = rig.dependencies("key pose");
             // Only a document that names morph weights reads the mesh.
-            if key_pose_names_morphs(path, bytes, assets)?
+            if key_pose_names_morphs(path, source, assets)?
                 && let Some(mesh) = rig.mesh
             {
                 dependencies.push(Dependency::Asset { id: mesh.id, key: mesh.key });
@@ -4999,7 +5053,7 @@ fn source_dependencies(
         ImportSettings::Mix(_) => Ok(Vec::new()),
         // A cue holds only its sounds' IDs, so their contents aren't inputs.
         ImportSettings::Cue(_) => {
-            for id in audio::read_cue(bytes).map_err(audio_error(path))?.sounds() {
+            for id in audio::read_cue(bytes()?).map_err(audio_error(path))?.sounds() {
                 if !assets.get(id).is_some_and(Planned::is_sound) {
                     return Err(CookError::NotASound { path: path.to_owned(), id });
                 }
@@ -5009,7 +5063,7 @@ fn source_dependencies(
         // A score holds only its stems' and stingers' IDs, but each stem is held to its segment's loop, from its
         // source, and each stinger must be a cue (M6 U9).
         ImportSettings::Score(_) => {
-            let score = audio::read_score(bytes).map_err(audio_error(path))?;
+            let score = audio::read_score(bytes()?).map_err(audio_error(path))?;
             for segment in &score.segments {
                 for stem in &segment.stems {
                     let Some(planned) = assets.get(stem.sound).filter(|planned| planned.is_sound()) else {
@@ -5034,7 +5088,7 @@ fn source_dependencies(
         // Voice lines hold only their cues' IDs, but each cue is held to the voice bus, from its source, and
         // each of its sounds to having a mouth curve (M5 C6), from its sidecar.
         ImportSettings::VoiceLines(_) => {
-            let lines = audio::read_voice_lines(bytes).map_err(audio_error(path))?;
+            let lines = audio::read_voice_lines(bytes()?).map_err(audio_error(path))?;
             for line in &lines.lines {
                 let Some(planned) = assets.get(line.cue).filter(|planned| planned.is_cue()) else {
                     return Err(CookError::NotALine {
@@ -5064,13 +5118,13 @@ fn source_dependencies(
             Ok(Vec::new())
         }
         ImportSettings::Font(settings) => {
-            font::dependencies(path, bytes, settings, font_subset_of(part), screens_of(assets))
+            font::dependencies(path, bytes()?, settings, font_subset_of(part), screens_of(assets))
                 .map_err(font_error(path))
         }
-        ImportSettings::Ui(_) => ui::dependencies(path, bytes).map_err(ui_error(path)),
+        ImportSettings::Ui(_) => ui::dependencies(path, bytes()?).map_err(ui_error(path)),
         // Chains hold only their fonts' IDs, so their contents aren't inputs.
         ImportSettings::FontChains(_) => {
-            let chains = font::read_chains(bytes).map_err(font_error(path))?;
+            let chains = font::read_chains(bytes()?).map_err(font_error(path))?;
             for id in chains.chains.iter().flat_map(|chain| &chain.fonts) {
                 if !assets.get(*id).is_some_and(Planned::is_font) {
                     return Err(CookError::NotAFont { path: path.to_owned(), id: *id });
@@ -5080,7 +5134,7 @@ fn source_dependencies(
         }
         // A graph holds only its clips' IDs, so their contents aren't inputs.
         ImportSettings::AnimGraph(_) => {
-            let graph = anim_graph::read(bytes)
+            let graph = anim_graph::read(bytes()?)
                 .map_err(|source| CookError::AnimGraph { path: path.to_owned(), source: Box::new(source) })?;
             for clip in graph.clips {
                 if !assets.get(clip.id).is_some_and(Planned::is_clip) {
@@ -5089,13 +5143,12 @@ fn source_dependencies(
             }
             Ok(Vec::new())
         }
-        ImportSettings::GltfClips(_) | ImportSettings::Vrma(_) => gltf::external_files(bytes)
+        ImportSettings::GltfClips(_) | ImportSettings::Vrma(_) => gltf::external_files(bytes()?)
             .map_err(|source| CookError::Import { path: path.to_owned(), source })?
             .into_iter()
             .map(|file| {
                 let full = path.parent().unwrap_or(Path::new("")).join(&file);
-                let bytes = fs::read(&full).map_err(|source| CookError::Read { path: full, source })?;
-                Ok(Dependency::File { path: file, hash: blake3::hash(&bytes) })
+                Ok(Dependency::File { hash: file_hash(&full, assets.files)?, path: file })
             })
             .collect(),
         // The importer never opens the files an FBX names, and a BVH names none.
@@ -5560,10 +5613,8 @@ fn zone_references(path: &Path, part: &Part, assets: &Assets<'_>) -> Result<Vec<
                 let source = assets.sources.get(&id).ok_or_else(|| {
                     proxy_error(path, plan, format!("{id} isn't a source of this content tree"))
                 })?;
-                let bytes = fs::read(&source.path)
-                    .map_err(|error| CookError::Read { path: source.path.clone(), source: error })?;
-                dependencies
-                    .push(Dependency::File { path: format!("#palette {id}"), hash: blake3::hash(&bytes) });
+                let hash = file_hash(&source.path, assets.files)?;
+                dependencies.push(Dependency::File { path: format!("#palette {id}"), hash });
                 // How it is read: its sidecar (a map's transfer, say) as well as its bytes.
                 let meta = sapphire_serialize::to_ron(&source.meta).expect("a sidecar always writes");
                 let hash = blake3::hash(meta.as_bytes());
@@ -5593,14 +5644,10 @@ fn zone_references(path: &Path, part: &Part, assets: &Assets<'_>) -> Result<Vec<
         }
         let mut dependencies = Vec::new();
         for (id, prefab, hash) in prefabs {
-            let bytes =
-                fs::read(prefab).map_err(|source| CookError::Read { path: prefab.to_owned(), source })?;
             // What's merged is the document the plan read: a save since then cooks again from the top.
-            if blake3::hash(&bytes) != hash {
-                return Err(CookError::SourceChanged { path: prefab.to_owned() });
-            }
+            let bytes = read_as_planned(prefab, hash, assets.files)?;
             dependencies.push(Dependency::File { path: format!("#prefab {id}"), hash });
-            dependencies.extend(assembly_dependencies(prefab, &bytes)?);
+            dependencies.extend(assembly_dependencies(prefab, &bytes, assets.files)?);
         }
         return Ok(dependencies);
     }
@@ -5716,15 +5763,12 @@ fn zone_references(path: &Path, part: &Part, assets: &Assets<'_>) -> Result<Vec<
         reference("foliage".to_owned(), "a foliage document", id, |planned| {
             matches!(planned.asset.meta.importer, ImportSettings::Foliage(_))
         })?;
-        let bytes = fs::read(file).map_err(|source| CookError::Read { path: file.to_owned(), source })?;
         // What's placed is the document the plan read: a save since then cooks again from the top.
-        if blake3::hash(&bytes) != hash {
-            return Err(CookError::SourceChanged { path: file.to_owned() });
-        }
+        read_as_planned(file, hash, assets.files)?;
         // Keyed on the document less its strokes: each set holds its own cell's tile (M6 G7), and naming a new
         // cell's tile recooks that cell alone.
         let unstroked = plan.foliage_unstroked().expect("the plan read a foliage document");
-        Ok(Dependency::File { path: format!("#foliage {id}"), hash: unstroked })
+        Ok::<_, CookError>(Dependency::File { path: format!("#foliage {id}"), hash: unstroked })
     });
     let foliage = foliage.transpose()?;
     if let Part::Scatter(cell) = part {
@@ -5733,22 +5777,15 @@ fn zone_references(path: &Path, part: &Part, assets: &Assets<'_>) -> Result<Vec<
         let mut dependencies: Vec<Dependency> = [colliders].into_iter().chain(foliage).collect();
         // Its cell's strokes, as the plan read them (M6 G7): a stroke recooks only the cells it reached.
         if let Some((id, tile, hash)) = plan.stroke_file(*cell) {
-            let bytes = fs::read(tile).map_err(|source| CookError::Read { path: tile.to_owned(), source })?;
-            if blake3::hash(&bytes) != hash {
-                return Err(CookError::SourceChanged { path: tile.to_owned() });
-            }
+            read_as_planned(tile, hash, assets.files)?;
             dependencies.push(Dependency::File { path: format!("#foliage tile {id}"), hash });
         }
         // The footprints it keeps off are its prefabs' (M6 G1b).
         if plan.scatter_reads_prefabs() {
             for (id, prefab, hash) in plan.prefab_files() {
-                let bytes =
-                    fs::read(prefab).map_err(|source| CookError::Read { path: prefab.to_owned(), source })?;
-                if blake3::hash(&bytes) != hash {
-                    return Err(CookError::SourceChanged { path: prefab.to_owned() });
-                }
+                let bytes = read_as_planned(prefab, hash, assets.files)?;
                 dependencies.push(Dependency::File { path: format!("#prefab {id}"), hash });
-                dependencies.extend(assembly_dependencies(prefab, &bytes)?);
+                dependencies.extend(assembly_dependencies(prefab, &bytes, assets.files)?);
             }
             // And its mesh instances' cooked bounds (M6 G2c), by their meshes' bytes.
             for id in plan.kept_meshes() {
@@ -5827,8 +5864,14 @@ fn zone_references(path: &Path, part: &Part, assets: &Assets<'_>) -> Result<Vec<
     for (field, file) in [("day", &document.day), ("rigs", &document.rigs), ("weather_plan.states", &weather)]
     {
         if let Some(file) = file {
-            let (_, bytes) = zone::read_document(path, field, file).map_err(zone_error(path))?;
-            dependencies.push(Dependency::File { path: file.clone(), hash: blake3::hash(&bytes) });
+            let full = zone::document_path(path, field, file).map_err(zone_error(path))?;
+            let hash = assets
+                .files
+                .hash(&full, Role::Source)
+                .and_then(|hash| hash.ok_or(io::ErrorKind::NotFound.into()));
+            let hash =
+                hash.map_err(|source| zone_error(path)(ZoneCookError::Read { path: full.clone(), source }))?;
+            dependencies.push(Dependency::File { path: file.clone(), hash });
         }
     }
     // Its story beats' flags (M6 Y6), each one the content root's registry lists, as a dialogue's are; the
@@ -5856,16 +5899,16 @@ fn zone_references(path: &Path, part: &Part, assets: &Assets<'_>) -> Result<Vec<
     }
     // Each ambience it and its volumes name (M6 V9), whose terms the `.szone` holds, as the plan read it.
     for (id, file, hash) in plan.ambience_files() {
-        let bytes = fs::read(file).map_err(|source| CookError::Read { path: file.to_owned(), source })?;
-        if blake3::hash(&bytes) != hash {
-            return Err(CookError::SourceChanged { path: file.to_owned() });
-        }
+        read_as_planned(file, hash, assets.files)?;
         dependencies.push(Dependency::File { path: format!("#ambience {id}"), hash });
     }
     // Each look its atmosphere volumes name (M6 V1), whose text the `.szone` holds.
     for (field, look) in zone::look_fields(document) {
-        let bytes = zone::read_look(path, &field, look).map_err(zone_error(path))?;
-        dependencies.push(Dependency::File { path: look.to_owned(), hash: blake3::hash(&bytes) });
+        let full = zone::document_path(path, &field, look).map_err(zone_error(path))?;
+        let (_, hash) = assets.files.read(&full, Role::Source).map_err(|source| {
+            zone_error(path)(ZoneCookError::invalid(field, format!("{look:?} can't be read: {source}")))
+        })?;
+        dependencies.push(Dependency::File { path: look.to_owned(), hash });
     }
     // Its terrain's document, layer table and every tile, which its halves hold (M6 W12a); the table is held to a
     // layer table of the tree's on every cook, since its presentation names it.
@@ -5940,26 +5983,26 @@ fn exit_target<'a>(
 }
 
 /// The pieces an assembly at `path` places: files it reads, by the path it names them with.
-fn assembly_dependencies(path: &Path, bytes: &[u8]) -> Result<Vec<Dependency>, CookError> {
+fn assembly_dependencies(path: &Path, bytes: &[u8], files: &StatCache) -> Result<Vec<Dependency>, CookError> {
     let fail = |source| CookError::Assembly { path: path.to_owned(), source: Box::new(source) };
     let assembly = assembly::read(bytes).map_err(fail)?;
     let mut dependencies = Vec::new();
     for file in assembly.files().map_err(fail)? {
         let full = character_maps::resolve_input(path, &file)
             .map_err(|_| fail(AssemblyError::PiecePath(file.clone())))?;
-        let piece = fs::read(&full).map_err(|source| CookError::Read { path: full.clone(), source })?;
+        let (piece, hash) = files
+            .read(&full, Role::Source)
+            .map_err(|source| CookError::Read { path: full.clone(), source })?;
         // A piece's external buffers are read with it.
         let dir = Path::new(&file).parent().unwrap_or(Path::new(""));
         for buffer in
             gltf::external_files(&piece).map_err(|source| CookError::Import { path: full.clone(), source })?
         {
             let buffer_path = full.parent().unwrap_or(Path::new("")).join(&buffer);
-            let bytes =
-                fs::read(&buffer_path).map_err(|source| CookError::Read { path: buffer_path, source })?;
             let name = dir.join(&buffer).to_string_lossy().replace('\\', "/");
-            dependencies.push(Dependency::File { path: name, hash: blake3::hash(&bytes) });
+            dependencies.push(Dependency::File { path: name, hash: file_hash(&buffer_path, files)? });
         }
-        dependencies.push(Dependency::File { path: file, hash: blake3::hash(&piece) });
+        dependencies.push(Dependency::File { path: file, hash });
     }
     Ok(dependencies)
 }
@@ -6242,30 +6285,35 @@ pub(crate) fn resolve_tree(source_root: &Path) -> Result<meta::Resolved, CookErr
     Ok(meta::resolve(&tree, true)?)
 }
 
-/// The blake3 hash of the file at `path`, streamed, or `None` if there is none.
-fn file_hash(path: &Path) -> Result<Option<blake3::Hash>, CookError> {
+/// The blake3 hash of the file a key reads at `path`, by its stat through `files` where that stands.
+fn file_hash(path: &Path, files: &StatCache) -> Result<blake3::Hash, CookError> {
     let read_error = |source| CookError::Read { path: path.to_owned(), source };
-    let file = match fs::File::open(path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(read_error(error)),
-    };
-    let mut hasher = blake3::Hasher::new();
-    hasher.update_reader(file).map_err(read_error)?;
-    Ok(Some(hasher.finalize()))
+    files
+        .hash(path, Role::Source)
+        .map_err(read_error)?
+        .ok_or_else(|| read_error(io::ErrorKind::NotFound.into()))
 }
 
-/// Whether the key-pose document `bytes`, read from `path`, names morph weights: kept under
-/// [`CacheKey::parsed`] by its answer, so keying it again reads it rather than parsing it (M6 C11).
-fn key_pose_names_morphs(path: &Path, bytes: &[u8], assets: &Assets<'_>) -> Result<bool, CookError> {
-    let key = CacheKey::parsed(&blake3::hash(bytes), KEY_POSE_MORPHS);
+/// The file at `path`, which must be what the plan read, by `hash`: a save since fails the cook, which cooks
+/// again from the top.
+fn read_as_planned(path: &Path, hash: blake3::Hash, files: &StatCache) -> Result<Vec<u8>, CookError> {
+    let (bytes, read) =
+        files.read(path, Role::Source).map_err(|source| CookError::Read { path: path.to_owned(), source })?;
+    if read == hash { Ok(bytes) } else { Err(CookError::SourceChanged { path: path.to_owned() }) }
+}
+
+/// Whether the key-pose document `source` names morph weights, which only its key needs: its last answer
+/// kept in the cache by its bytes' hash, so a cook of nothing new parses no document (M6 C11; parsing the
+/// 105 key-pose clips was most of a warm cook, M6 C12).
+fn key_pose_names_morphs(path: &Path, source: &SourceBytes, assets: &Assets<'_>) -> Result<bool, CookError> {
+    let key = CacheKey::parsed(&source.hash, KEY_POSE_MORPHS);
     if let Some(cache) = assets.cache
         && let Some(answer) = cache.get(&key)?
         && let [answer @ (0 | 1)] = answer[..]
     {
         return Ok(answer == 1);
     }
-    let document = keypose::read(bytes)
+    let document = keypose::read(source.bytes(assets.files)?)
         .map_err(|error| CookError::Clip { path: path.to_owned(), source: Box::new(error.into()) })?;
     let names = document.names_morphs();
     if let Some(cache) = assets.cache {
@@ -6355,6 +6403,7 @@ mod tests {
     use super::*;
     use crate::audit;
     use crate::bake::OutlineSettings;
+    use crate::cache::STAT_FILE;
     use crate::gltf_writer::{Geometry, GltfWriter, InfluenceSet, MorphGeometry};
     use crate::material::MaterialSettings;
     use crate::meta::{AssetMeta, sidecar_path};
@@ -6524,19 +6573,21 @@ mod tests {
     }
 
     #[test]
-    fn a_cooked_files_hash_is_of_its_bytes_as_they_stand() {
+    fn a_files_hash_is_of_its_bytes_as_they_stand() {
         let dir = TempDir::new("cook_file_hash");
         let path = dir.path().join("cooked");
-        assert_eq!(file_hash(&path).unwrap(), None, "no file");
+        let files = StatCache::none();
+        let error = file_hash(&path, &files).unwrap_err();
+        assert!(matches!(&error, CookError::Read { path: at, .. } if *at == path), "no file: {error:?}");
         // Past a read's buffer, so more than one read goes into the hash.
         let bytes: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
         fs::write(&path, &bytes).unwrap();
-        assert_eq!(file_hash(&path).unwrap(), Some(blake3::hash(&bytes)));
+        assert_eq!(file_hash(&path, &files).unwrap(), blake3::hash(&bytes));
         fs::write(&path, &bytes[..1000]).unwrap();
-        assert_eq!(file_hash(&path).unwrap(), Some(blake3::hash(&bytes[..1000])), "cut short");
+        assert_eq!(file_hash(&path, &files).unwrap(), blake3::hash(&bytes[..1000]), "cut short");
         fs::write(&path, b"").unwrap();
-        assert_eq!(file_hash(&path).unwrap(), Some(blake3::hash(b"")), "empty");
-        let error = file_hash(dir.path()).unwrap_err();
+        assert_eq!(file_hash(&path, &files).unwrap(), blake3::hash(b""), "empty");
+        let error = file_hash(dir.path(), &files).unwrap_err();
         assert!(matches!(&error, CookError::Read { path: at, .. } if at == dir.path()), "{error:?}");
     }
 
@@ -6546,18 +6597,25 @@ mod tests {
         let (a, b) = (dir.path().join("a"), dir.path().join("b"));
         fs::write(&a, b"first").unwrap();
         fs::write(&b, b"other").unwrap();
-        let last = LastSource::default();
-        let read = last.read(&a).unwrap();
-        assert_eq!((read.bytes.as_slice(), read.hash), (&b"first"[..], blake3::hash(b"first")));
-        // One version of it serves all its parts.
-        fs::write(&a, b"saved since").unwrap();
-        assert!(Rc::ptr_eq(&read, &last.read(&a).unwrap()));
+        let (last, files) = (LastSource::default(), StatCache::none());
+        let read = last.read(&a, &files).unwrap();
+        assert_eq!(read.hash, blake3::hash(b"first"));
+        assert_eq!(files.hashing().sources.files, 1);
+        // One version of it serves all its parts: its bytes are read once, and only when asked for.
+        assert_eq!(read.bytes(&files).unwrap(), b"first");
+        assert!(Rc::ptr_eq(&read, &last.read(&a, &files).unwrap()));
+        assert_eq!(read.bytes(&files).unwrap(), b"first");
+        // A save before its bytes are read is a save between its key and its cook.
+        let unread = last.read(&b, &files).unwrap();
+        fs::write(&b, b"saved since").unwrap();
+        let error = unread.bytes(&files).expect_err("it changed");
+        assert!(matches!(&error, CookError::SourceChanged { path } if *path == b), "{error:?}");
         // The next source replaces it, so a later read of it sees the file as it stands.
-        assert_eq!(last.read(&b).unwrap().bytes, b"other");
-        assert_eq!(last.read(&a).unwrap().bytes, b"saved since");
-        fs::remove_file(&b).unwrap();
-        let error = last.read(&b).err().expect("the file is gone");
-        assert!(matches!(&error, CookError::Read { path, .. } if *path == b), "{error:?}");
+        assert_eq!(last.read(&a, &files).unwrap().hash, blake3::hash(b"first"));
+        assert_eq!(last.read(&b, &files).unwrap().bytes(&files).unwrap(), b"saved since");
+        fs::remove_file(&a).unwrap();
+        let error = last.read(&a, &files).err().expect("the file is gone");
+        assert!(matches!(&error, CookError::Read { path, .. } if *path == a), "{error:?}");
     }
 
     /// The assets of `scratch`'s tree cooked on `workers` threads: what each reports, and its file.
@@ -6664,10 +6722,14 @@ mod tests {
         let dir = TempDir::new("cook_source_changed");
         let path = dir.path().join("source");
         fs::write(&path, b"keyed").unwrap();
-        let hash = LastSource::default().read(&path).unwrap().hash;
-        assert_eq!(LastSource::default().read_as(&path, hash).unwrap().bytes, b"keyed");
+        let files = StatCache::none();
+        let hash = LastSource::default().read(&path, &files).unwrap().hash;
+        assert_eq!(
+            LastSource::default().read_as(&path, hash, &files).unwrap().bytes(&files).unwrap(),
+            b"keyed"
+        );
         fs::write(&path, b"saved since").unwrap();
-        let error = LastSource::default().read_as(&path, hash).err().expect("it changed");
+        let error = LastSource::default().read_as(&path, hash, &files).err().expect("it changed");
         assert!(matches!(&error, CookError::SourceChanged { path: at } if *at == path), "{error:?}");
     }
 
@@ -6780,6 +6842,7 @@ mod tests {
                 sources: &sources,
                 zones: &zones,
                 cache: None,
+                files: &StatCache::none(),
                 cook: Cook::Desktop,
                 memory: &memory,
                 fluent: &FluentFiles::new(),
@@ -6839,6 +6902,7 @@ mod tests {
             sources: &sources,
             zones: &zones,
             cache: Some(&cache),
+            files: cache.stats(),
             cook: Cook::Desktop,
             memory: &memory,
             fluent: &FluentFiles::new(),
@@ -8634,42 +8698,127 @@ mod tests {
             "{error:?}"
         );
     }
+    /// Moves the last change of every file under `dirs` an hour back, as for a tree saved long before its cook.
+    fn saved_long_ago(dirs: &[&Path]) {
+        for dir in dirs {
+            for path in files_under(dir).keys() {
+                let file = fs::File::options().write(true).open(dir.join(path)).unwrap();
+                let modified = file.metadata().unwrap().modified().unwrap();
+                file.set_modified(modified - std::time::Duration::from_secs(3600)).unwrap();
+            }
+        }
+    }
+
     impl Scratch {
         /// Cooks the desktop tree into `out` and packs it into `packs`, as `cook --packs` does, with the store at
-        /// `cache` held for the run, recooking hits as `verify` asks.
+        /// `cache` held for the run, recooking hits as `verify` asks: the cook's report, and the store's hashing
+        /// once the packer has had its turn.
         fn cook_and_pack(
             &self,
             out: &Path,
             packs: &Path,
             cache: Option<&Path>,
             verify: Option<VerifyHits>,
-        ) -> Result<CookReport, CookError> {
-            let _store = cache.map(Cache::new);
+        ) -> Result<(CookReport, Hashing), CookError> {
+            let store = cache.map(Cache::new);
             let options = CookOptions { cook: Cook::Desktop, cache, locked: false, editor: false };
             let report = cook_dir_checked(&self.source(), out, &options, 2, &|_| {}, verify)?;
             crate::pack::pack_cooked(&report, packs, cache).unwrap();
-            Ok(report)
+            let hashing = store.map_or_else(Hashing::default, |store| {
+                store.save_stats().unwrap();
+                store.stats().hashing()
+            });
+            Ok((report, hashing))
         }
     }
 
-    /// Pruning changes no byte a cook writes: from a store pruned to nothing, what was pruned cooks again to
-    /// the same loose files and packs.
+    /// M6 C11's promise: the stat cache and pruning change no byte a cook writes, and with the stat cache warm, a
+    /// cook of nothing new, its packing included, hashes only the sources it reads and no output: each image, for
+    /// its header as it's planned; the glTF, as it's planned and again for the files it names; the material's
+    /// document, for its key.
     #[test]
-    fn a_pruned_store_cooks_the_same_bytes() {
-        let scratch = Scratch::new("cook_pruned_store");
+    fn the_stat_cache_and_pruning_change_no_byte_and_a_warm_cook_hashes_only_what_it_reads() {
+        let scratch = Scratch::new("cook_stat_cache");
         scratch.add_hair();
         scratch.add_mannequin("mannequin.glb");
         let root = scratch.dir.path();
         let (cache, out, packs) = (root.join("cache"), scratch.out(), root.join("packs"));
-        let cold = scratch.cook_and_pack(&out, &packs, Some(&cache), None).unwrap();
-        assert!(cold.assets.iter().all(|asset| asset.status == CookStatus::Cooked));
+        let cook = |out: &Path, packs: &Path, cache| scratch.cook_and_pack(out, packs, cache, None).unwrap();
+        let statuses =
+            |report: &CookReport| report.assets.iter().map(|asset| asset.status).collect::<HashSet<_>>();
+
+        let (cold, _) = cook(&out, &packs, Some(&cache));
+        assert_eq!(statuses(&cold), HashSet::from([CookStatus::Cooked]));
+        assert!(cache.join(STAT_FILE).exists());
         let (loose, packed) = (files_under(&out), files_under(&packs));
-        let pruned = Cache::new(&cache).prune(0).unwrap();
-        assert!(pruned.entries > 0 && pruned.used == 0, "{pruned:?}");
-        let after = scratch.cook_and_pack(&out, &packs, Some(&cache), None).unwrap();
-        assert!(after.assets.iter().any(|asset| asset.status == CookStatus::Cooked));
+        // What a cook writes was written within the stat file's second, so the next cook hashes it again; one
+        // saved long ago it knows by its stat.
+        saved_long_ago(&[&scratch.source(), &out, &packs]);
+        let (relearned, _) = cook(&out, &packs, Some(&cache));
+        assert_eq!(statuses(&relearned), HashSet::from([CookStatus::UpToDate]));
+        assert!(relearned.hashing.sources.files > 0, "{:?}", relearned.hashing);
+        let (warm, hashing) = cook(&out, &packs, Some(&cache));
+        assert_eq!(statuses(&warm), HashSet::from([CookStatus::UpToDate]));
+        let size = |name: &str| fs::metadata(scratch.source().join(name)).unwrap().len();
+        let images = ["hair/albedo.png", "hair/ramp.png", "hair/mask.png"].map(size).iter().sum::<u64>();
+        let read = (6, images + 2 * size("mannequin.glb") + size("hair/hair.material.ron"), 0);
+        let counts =
+            |hashing: &Hashing| (hashing.sources.files, hashing.sources.bytes, hashing.outputs.files);
+        assert_eq!(counts(&warm.hashing), read, "{:?}", warm.hashing);
+        assert_eq!(counts(&hashing), read, "nor does packing hash more: {hashing:?}");
+        assert!(hashing.sources.by_stat > 0 && hashing.outputs.by_stat > 0, "{hashing:?}");
         assert_eq!(files_under(&out), loose);
         assert_eq!(files_under(&packs), packed);
+
+        // Without a store, so without a stat cache, the same bytes.
+        let (bare_out, bare_packs) = (root.join("bare/out"), root.join("bare/packs"));
+        cook(&bare_out, &bare_packs, None);
+        assert_eq!(files_under(&bare_out), loose);
+        assert_eq!(files_under(&bare_packs), packed);
+
+        // From a store pruned to nothing, the same bytes: what was pruned cooks again.
+        let pruned = Cache::new(&cache).prune(0).unwrap();
+        assert!(pruned.entries > 0 && pruned.used == 0, "{pruned:?}");
+        let (after, _) = cook(&out, &packs, Some(&cache));
+        assert!(statuses(&after).contains(&CookStatus::Cooked));
+        assert_eq!(files_under(&out), loose);
+        assert_eq!(files_under(&packs), packed);
+    }
+
+    /// A save that keeps a file's size and time to the nanosecond, at a time not before the stat file's own, is
+    /// seen: such an entry is racy, so the file is hashed again.
+    #[test]
+    fn a_save_within_the_stat_files_time_keeping_size_and_time_is_cooked() {
+        const OTHER_ALBEDO: &str = "a1b2c3d4-0000-4000-8000-0000000000a1";
+        let scratch = Scratch::new("cook_stat_racy");
+        scratch.add_hair();
+        let color = TextureClass::Color(ColorSettings::default());
+        scratch.add_texture("hair/other.png", OTHER_ALBEDO, color, 9);
+        let root = scratch.dir.path();
+        let (cache, out, packs) = (root.join("cache"), scratch.out(), root.join("packs"));
+        let mut other = hair_material(id(RAMP));
+        other.base_color_map = Some(id(OTHER_ALBEDO));
+        let first = sapphire_serialize::to_ron(&hair_material(id(RAMP))).unwrap();
+        let second = sapphire_serialize::to_ron(&other).unwrap();
+        assert_eq!(first.len(), second.len());
+        let material = scratch.source().join("hair/hair.material.ron");
+        let modified = fs::metadata(&material).unwrap().modified().unwrap();
+        let later = modified + std::time::Duration::from_secs(120);
+        let save = |text: &str| {
+            fs::write(&material, text).unwrap();
+            fs::File::options().write(true).open(&material).unwrap().set_modified(later).unwrap();
+        };
+        save(&first);
+        let (report, _) = scratch.cook_and_pack(&out, &packs, Some(&cache), None).unwrap();
+        let cooked =
+            |report: &CookReport| report.assets.iter().find(|asset| asset.id == id(HAIR)).cloned().unwrap();
+        let before = cooked(&report);
+        save(&second);
+        assert_eq!(fs::metadata(&material).unwrap().modified().unwrap(), later);
+        let (report, _) = scratch.cook_and_pack(&out, &packs, Some(&cache), None).unwrap();
+        let after = cooked(&report);
+        assert_eq!(after.status, CookStatus::Cooked);
+        assert_ne!(after.output_hash, before.output_hash);
     }
 
     /// `cook --verify-hits` finds a stage whose output changed without its version moving, whether the hit
@@ -8684,11 +8833,11 @@ mod tests {
         let root = scratch.dir.path();
         let (cache, out, packs) = (root.join("cache"), scratch.out(), root.join("packs"));
         let cook = |verify| scratch.cook_and_pack(&out, &packs, Some(&cache), verify);
-        let cold = cook(Some(VerifyHits { count: 100, seed: 1 })).unwrap();
+        let (cold, _) = cook(Some(VerifyHits { count: 100, seed: 1 })).unwrap();
         assert_eq!(cold.verified, 0, "a cold cook has no hits");
-        let all = cook(Some(VerifyHits { count: 100, seed: 1 })).unwrap();
+        let (all, _) = cook(Some(VerifyHits { count: 100, seed: 1 })).unwrap();
         assert_eq!(all.verified, all.assets.len());
-        let two = cook(Some(VerifyHits { count: 2, seed: 1 })).unwrap();
+        let (two, _) = cook(Some(VerifyHits { count: 2, seed: 1 })).unwrap();
         assert_eq!(two.verified, 2);
 
         // The store holds what an older cooker made of the lone texture, and the cooker's version didn't move:
@@ -8713,7 +8862,7 @@ mod tests {
         fs::write(&lone_asset.output, &stale).unwrap();
         caught(cook(Some(VerifyHits { count: 100, seed: 1 })).unwrap_err());
         // Without checking, the cook takes the hit.
-        let taken = cook(None).unwrap();
+        let (taken, _) = cook(None).unwrap();
         assert_eq!(asset(&taken, LONE).output_hash, blake3::hash(&stale));
     }
 
@@ -8727,6 +8876,40 @@ mod tests {
         assert_ne!(seeded_sample(items.clone(), 5, 8), sample, "another seed, another sample");
         assert_eq!(seeded_sample(items.clone(), 80, 7), items, "more than there are is all of them");
         assert!(seeded_sample(items, 0, 7).is_empty());
+    }
+    /// A save between a key and its cook that keeps the file's size and modification time, which the stat cache
+    /// can't see, fails the cook rather than storing the new bytes under the old key: the miss path hashes what
+    /// it cooks (M6 C11's review, finding 1b).
+    #[test]
+    fn a_save_keeping_size_and_time_between_a_key_and_its_cook_fails_rather_than_poisons_the_cache() {
+        let scratch = Scratch::new("cook_same_stat_changed");
+        fs::create_dir_all(scratch.source()).unwrap();
+        let shade = |value| ::image::RgbaImage::from_pixel(8, 8, ::image::Rgba([value, value, value, 255]));
+        let texture = scratch.source().join("flat.png");
+        // Two shades, the shorter padded after its end, which no reader reads: the same size.
+        shade(200).save(&texture).unwrap();
+        let mut other = fs::read(&texture).unwrap();
+        shade(10).save(&texture).unwrap();
+        let mut first = fs::read(&texture).unwrap();
+        let size = first.len().max(other.len());
+        first.resize(size, 0);
+        other.resize(size, 0);
+        assert_ne!(first, other);
+        fs::write(&texture, &first).unwrap();
+        // Saved long before the cook, so the stat cache records it.
+        let modified = fs::metadata(&texture).unwrap().modified().unwrap();
+        let long_ago = modified - std::time::Duration::from_secs(3600);
+        let set = |time| fs::File::options().write(true).open(&texture).unwrap().set_modified(time).unwrap();
+        set(long_ago);
+        let settings =
+            ImportSettings::Texture(TextureSettings::from(TextureClass::Color(ColorSettings::default())));
+        let (result, cached) = finish_after(&scratch, &texture, settings, || {
+            fs::write(&texture, &other).unwrap();
+            set(long_ago);
+        });
+        let error = result.unwrap_err();
+        assert!(matches!(&error, CookError::SourceChanged { path } if *path == texture), "{error:?}");
+        assert_eq!(cached, None, "nothing is stored under the key the other version made");
     }
 }
 

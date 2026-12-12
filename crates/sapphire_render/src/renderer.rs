@@ -2132,7 +2132,8 @@ impl Renderer {
         self.field.set_kinds(kinds, &self.meshes, self.materials.records())?;
         self.shadows.forget_maps();
         // Grass reads its interaction buffer (M6 W15b): kinds holding grass that no load declared build foliage's
-        // pipelines with it here, on the load's thread; kinds without grass leave a declared read as it is.
+        // pipelines with it here, on the load's thread; kinds without grass leave a declared read as it is, and
+        // the grass ring's edge with it (M6 G4b).
         if self.field.has_grass() {
             let on = BuildOn::sources(self.edited_shaders);
             self.checked_build(|renderer| {
@@ -2144,6 +2145,14 @@ impl Renderer {
             self.field.build_pipelines(device, pipelines, meshes);
         }
         Ok(())
+    }
+
+    /// Whether the field's main-pass surfaces are built with the grass ring's edge (M6 G4b,
+    /// `FOLIAGE_GRASS_EDGE`): from the first load declaring grass, or kinds holding it, where the tier draws the
+    /// edge, as the trail's read is.
+    #[must_use]
+    pub fn field_draws_grass_edge(&self) -> bool {
+        self.pipelines.grass_edge()
     }
 
     /// Sets an editor's preview of the foliage field (M6 G2c, G7's foliage pane): every chunk at a
@@ -2172,6 +2181,9 @@ impl Renderer {
     /// foliage pipeline again at its load. Returns the pipelines built.
     pub(crate) fn read_trail(&mut self, on: BuildOn) -> u32 {
         self.trail_wanted = true;
+        // And the field's surfaces draw the grass ring's edge (M6 G4b) where the tier does: the field's alone, built
+        // again when it next builds.
+        self.pipelines.set_grass_edge(self.settings.foliage_field.grass_edge);
         self.pipelines.set_trail(&self.device, self.settings.grass_trail.read(), on)
     }
 
@@ -3583,6 +3595,7 @@ impl Renderer {
                         impostors: inventory.foliage_field
                             || self.field.impostor_built()
                             || self.field.has_impostors(),
+                        grass_edge: inventory.grass_trail && self.settings.foliage_field.grass_edge,
                     },
                     &formats,
                 )
@@ -3857,8 +3870,12 @@ impl Renderer {
             }
             self.pipelines = pipelines;
         }
-        // After the mesh set, whose generation it was built for (M6 G2b).
+        // After the mesh set, whose generation it was built for (M6 G2b), and the grass ring's edge (M6 G4b), the
+        // field's alone, which that set doesn't carry: it turned the generation the field's step built for.
         if let Some(field) = field {
+            if inventory.grass_trail {
+                self.pipelines.set_grass_edge(self.settings.foliage_field.grass_edge);
+            }
             self.field.adopt(field, &self.pipelines);
         }
         self.warm_in(&inventory);
@@ -3908,6 +3925,9 @@ impl Renderer {
                 renderer.clouds_past_the_meshes(on);
             }
             // Foliage's read of grass's interaction buffer (M6 W15b): built already where the warm-up was taken in.
+            // The grass ring's edge goes with it (M6 G4b). Neither is turned off by a declaration without grass: a
+            // load declares its inventory in parts, and one without grass would clear what another set, building
+            // the field's pipelines again on their first use.
             if inventory.grass_trail {
                 renderer.read_trail(on);
             }
@@ -6945,6 +6965,8 @@ impl Renderer {
             lights: self.lights.field_lights(),
             foliage_materials: self.materials.buffer(MaterialFamily::Foliage),
             wind: self.wind.buffer(),
+            // The ground the grass ring's edge reads (M6 G4b), where the zone has terrain.
+            ground: self.terrain.as_ref().map(|terrain| terrain.gpu.ground()),
             weathered: self.pipelines.foliage_weathered(),
         };
         // Grass's interaction buffer first (M6 W15b): the field's group binds what it fits.

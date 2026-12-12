@@ -114,6 +114,11 @@ override FOLIAGE_FIELD: bool = false;
 // `grass_trail::TrailRead`, grass_trail.wgsl): 0 nothing (compiled out), 1 the buffer, 2 the nearest bodies alone
 // (Mobile-Low).
 override FOLIAGE_TRAIL: u32 = 0u;
+// The grass ring's edge (M6 G4b, `foliage_field::FieldSettings::grass_edge`): the field's main-pass surfaces in a
+// load that declares grass move a blade in the ring's last band toward the ground's colour under its root
+// (`field_edge`). Compiled out everywhere else: every entity's pipeline, the field's prepasses and casters, and a
+// load without grass.
+override FOLIAGE_GRASS_EDGE: bool = false;
 // The ambient terms beyond the hemisphere, as the environment shader's (M1 W5,
 // `ambient::override_constant`): a probe grid, read per vertex on the tiers that say so, and the
 // tier's capsule AO and GTAO. Pipelines without them compile to the shader as it was without
@@ -180,9 +185,11 @@ struct FoliageVaryings {
     // A field draw's crossfade word (M6 G2c, `field_fade_covers`): 0, as every entity's, but for a
     // crossfading chunk's levels.
     @location(8) @interpolate(flat) crossfade: u32,
-    // The plant's palette tint (M6 G4b, `foliage_tint`), multiplying its albedo: an entity's its material's first
-    // palette's first, a field plant's its kind's palette's by its tint byte.
-    @location(9) @interpolate(flat) tint: vec3<f32>,
+    // The plant's palette tint (M6 G4b, `foliage_tint`), an RGBA8 word multiplying its albedo: an entity's its
+    // material's first palette's first, a field plant's its kind's palette's by its tint byte (x). And for a blade
+    // in the grass ring's last band, the ground's colour under its root and how far the blade moves toward it
+    // (y, `field_edge`); 0 for every other plant.
+    @location(9) @interpolate(flat) tint: vec2<u32>,
 }
 
 // How far the wind `state` moves a vertex at world position `position` (before wind), of an
@@ -315,7 +322,7 @@ fn vs_foliage(
     out.instance = draw.instance;
     out.card = index;
     // An entity has no tint byte: its material's first palette's first tint.
-    out.tint = foliage_tint(draw.material, 0u, 0u);
+    out.tint = vec2<u32>(foliage_tint(draw.material, 0u, 0u), 0u);
     if AMBIENT_PROBES && AMBIENT_PROBES_PER_VERTEX {
         let normal = safe_normalize(out.world_normal);
         let grid = grid_lookup(world, normal, safe_normalize(view.position.xyz - world));
@@ -326,16 +333,16 @@ fn vs_foliage(
 
 // The tint a plant whose tint byte is `byte` takes of palette `palette` of `material` (M6 G4b,
 // `sapphire_assets::material::FoliageParams::tints`): of the palette's tints, the `byte × count / 256`th, so the
-// bytes share them evenly (`tint_index`); a palette the material lacks is its first. A material's one white tint
-// unpacks to exactly 1, which multiplies nothing.
-fn foliage_tint(material: u32, palette: u32, byte: u32) -> vec3<f32> {
+// bytes share them evenly (`tint_index`); a palette the material lacks is its first. Its RGBA8 word, linear: a
+// material's one white tint unpacks to exactly 1, which multiplies nothing.
+fn foliage_tint(material: u32, palette: u32, byte: u32) -> u32 {
     let table = foliage_materials[material].modes.z;
     var entry = (table >> (8u * min(palette, 3u))) & 255u;
     if (entry >> 4u) == 0u {
         entry = table & 255u;
     }
     let index = (entry & 15u) + byte * (entry >> 4u) / 256u;
-    return unpack4x8unorm(foliage_materials[material].tints[index / 4u][index % 4u]).rgb;
+    return foliage_materials[material].tints[index / 4u][index % 4u];
 }
 
 // Texture slot `slot` at `uv`, through the slot's swizzle.
@@ -506,7 +513,13 @@ fn shade_foliage(in: FoliageVaryings) -> FoliageShade {
     let canopy = mix(1.0 - root.w, 1.0, gradient);
     let occlusion = in.shape.x * mask.g * canopy;
     let stylization = foliage_materials[material].distance;
-    let tinted = (base.rgb * mix(root.rgb, tip, gradient)) * in.tint;
+    var tinted = (base.rgb * mix(root.rgb, tip, gradient)) * unpack4x8unorm(in.tint.x).rgb;
+    // The grass ring's edge (M6 G4b): a blade in its last band toward the ground's colour (stored as its square
+    // root, for the darks' precision).
+    if FOLIAGE_GRASS_EDGE {
+        let edge = unpack4x8unorm(in.tint.y);
+        tinted = mix(tinted, edge.rgb * edge.rgb, edge.a);
+    }
     var albedo = mix(tinted, vec3<f32>(dot(tinted, LUMINANCE)), stylization.z * distance_amount(distance, stylization));
     var keep = frame.shadow_tint.rgb * foliage_materials[material].shadow_tint.rgb;
     var thickness = mask.r * mix(0.35, 1.0, gradient);
@@ -802,8 +815,9 @@ struct FieldDraw {
 
 // The share of a grass plant standing at `root` (M6 W15a): 1 short of the ring's last band, falling
 // to 0 at its edge by the root's distance from the eye across the ground, so the blades shrink into
-// the ground's macro tint and the ring's edge, and its chunks' squares, never read as a line. Every
-// draw that isn't grass, and every blade short of the band, stands whole, its vertices exact.
+// the ground, taking its colour as they go (`field_edge`, M6 G4b), and the ring's edge, and its chunks'
+// squares, never read as a line. Every draw that isn't grass, and every blade short of the band, stands
+// whole, its vertices exact.
 fn field_grass_share(root: vec3<f32>) -> f32 {
     if field_draw.ring <= 0.0 {
         return 1.0;
@@ -865,8 +879,77 @@ struct FieldPlant {
 @group(2) @binding(5) var<storage, read> field_plants: array<FieldPlant>;
 
 // A field plant's palette tint (M6 G4b): its kind's palette's, by its tint byte (`packed`'s bits 16 to 23).
-fn field_tint(plant: FieldPlant) -> vec3<f32> {
+fn field_tint(plant: FieldPlant) -> u32 {
     return foliage_tint(field_draw.material, field_draw.palette, (plant.packed >> 16u) & 255u);
+}
+
+// The ground the grass ring stands on (M6 G4b), read only under `FOLIAGE_GRASS_EDGE`: terrain's coarse map, its
+// layers' albedos, and the front of its draw's uniforms (`terrain_fetch.wgsl`'s `TerrainDraw`, whose buffer this
+// binds: its placement, sizes, slots and layer colours, 400 bytes); or the field's stand-ins without terrain, whose
+// table has no layers.
+struct FieldGround {
+    corner: vec2<f32>,
+    eye: vec2<f32>,
+    last: vec2<u32>,
+    spacing: f32,
+    top: u32,
+    heights: vec2<f32>,
+    lists: vec2<u32>,
+    ranges: array<vec4<f32>, 8>,
+    sizes: vec4<u32>,
+    cells: vec4<u32>,
+    slots: array<vec4<u32>, 2>,
+    tiling: array<vec4<f32>, 2>,
+    layers: array<vec4<f32>, 8>,
+}
+
+@group(2) @binding(11) var field_ground_coarse: texture_2d<u32>;
+@group(2) @binding(12) var field_ground_albedo: texture_2d_array<f32>;
+@group(2) @binding(13) var<uniform> field_ground: FieldGround;
+
+// The slot the ground's layer `layer` draws as, `terrain_draw.wgsl`'s `terrain_drawn` over this group's copy of
+// its uniforms: held below the table's layers, then through the tier's slots, so a layer past the arrays a tier
+// holds (past Mobile-Low's four) reads its stand-in's albedo as the ground draws it, never past the array.
+// `shaders.rs` holds the two to one body.
+fn field_ground_drawn(layer: u32) -> u32 {
+    let held = min(layer, max(field_ground.cells.y, 1u) - 1u);
+    return field_ground.slots[held / 4u][held % 4u];
+}
+
+// Ground layer `layer`'s colour seen from afar: its slot's albedo at its last level, its texture's mean, times the
+// look's colour of the slot, as terrain draws a layer (`terrain_drawn`, `terrain_ground`).
+fn field_ground_layer(layer: u32) -> vec3<f32> {
+    let slot = field_ground_drawn(layer);
+    let level = textureNumLevels(field_ground_albedo) - 1u;
+    let texel = textureLoad(field_ground_albedo, vec2<u32>(0u), slot, level);
+    let swizzles = vec4<u32>(field_ground.cells.w, 0u, 0u, 0u);
+    return material_swizzle(texel, swizzles, 0u).rgb * field_ground.layers[slot].rgb;
+}
+
+// The ground's colour under world `xz`: the coarse map's nearest texel's base and overlay layers by its blend, and
+// its tint over them (`terrain_tint`'s decode): terrain's albedo at a glance, without its textures' detail, its
+// blend's heights or the slope rule.
+fn field_ground_color(xz: vec2<f32>) -> vec3<f32> {
+    let local = clamp((xz - field_ground.corner) / field_ground.spacing, vec2<f32>(0.0), vec2<f32>(field_ground.last));
+    let size = textureDimensions(field_ground_coarse);
+    let at = min(vec2<u32>(round(local / f32(1u << field_ground.sizes.y))), size - 1u);
+    let texel = textureLoad(field_ground_coarse, at, 0);
+    let blend = f32((texel.y >> 8u) & 255u) / 255.0;
+    let layers = mix(field_ground_layer(texel.y & 7u), field_ground_layer((texel.y >> 4u) & 7u), blend);
+    let srgb = vec3<f32>(vec3<u32>(texel.z & 0xffu, texel.z >> 8u, texel.w & 0xffu)) / 255.0;
+    let tint = select(pow((srgb + 0.055) / 1.055, vec3<f32>(2.4)), srgb / 12.92, srgb <= vec3<f32>(0.04045));
+    return layers * tint;
+}
+
+// A blade's move toward the ground (M6 G4b), `FoliageVaryings::tint`'s y: for a plant of the grass ring rooted at
+// `root` in its last band (`share` below 1, `field_grass_share`), the ground's colour under its root, as its square
+// root, and 1 − `share`, so a blade is the ground's colour where it shrinks to nothing at the ring's edge; 0 for
+// every other plant, over no terrain, and wherever `FOLIAGE_GRASS_EDGE` compiles it out.
+fn field_edge(root: vec3<f32>, share: f32) -> u32 {
+    if !FOLIAGE_GRASS_EDGE || share >= 1.0 || field_ground.cells.y == 0u {
+        return 0u;
+    }
+    return pack4x8unorm(vec4<f32>(sqrt(field_ground_color(root.xz)), 1.0 - share));
 }
 
 // The draw's record, as an entity's draw record holds it (its instance unused).
@@ -947,7 +1030,8 @@ fn vs_foliage_field(
     let response = foliage_materials[draw.material].wind;
     let swayed = foliage_position(wind.current, 0u, world_from_object, vertex.position, foliage.wind, response);
     let trailed = foliage_trailed(swayed, root, foliage.shape.x, foliage_trail(root, false));
-    let world = field_grass_shrink(trailed, root, field_grass_share(root));
+    let share = field_grass_share(root);
+    let world = field_grass_shrink(trailed, root, share);
     var out: FoliageVaryings;
     out.clip_position = view.clip_from_world * vec4<f32>(world, 1.0);
     out.world_position = world;
@@ -959,7 +1043,7 @@ fn vs_foliage_field(
     out.instance = run.z;
     out.card = index;
     out.crossfade = field_draw.crossfade;
-    out.tint = field_tint(plant);
+    out.tint = vec2<u32>(field_tint(plant), field_edge(root, share));
     if AMBIENT_PROBES && AMBIENT_PROBES_PER_VERTEX {
         let normal = safe_normalize(out.world_normal);
         let grid = grid_lookup(world, normal, safe_normalize(view.position.xyz - world));
@@ -1145,7 +1229,7 @@ fn vs_foliage_impostor(
     out.yaw = vec4<f32>(yaw, radius * scale, field_draw.position_scale.y);
     out.material = field_draw.material;
     out.crossfade = field_draw.crossfade;
-    out.tint = field_tint(plant);
+    out.tint = unpack4x8unorm(field_tint(plant)).rgb;
     return out;
 }
 

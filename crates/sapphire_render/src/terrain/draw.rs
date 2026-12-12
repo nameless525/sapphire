@@ -228,7 +228,9 @@ impl TerrainTiles {
 }
 
 /// What group 2 of every terrain pipeline holds in its uniforms (WGSL `TerrainDraw` in
-/// `shaders/terrain_fetch.wgsl`, 512 bytes).
+/// `shaders/terrain_fetch.wgsl`, 512 bytes). The foliage field binds the same buffer for the grass ring's edge
+/// (M6 G4b) and reads its front, [`GROUND_BYTES`](crate::foliage_field::GROUND_BYTES) of it (`FieldGround` in
+/// `foliage.wgsl`): its terrain, sizes, cells, slots, tiling and the look's layer colours, in this order.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub(crate) struct GpuTerrainDraw {
@@ -245,6 +247,24 @@ pub(crate) struct GpuTerrainDraw {
     pub tiling: [f32; MAX_LAYERS],
     pub look: TerrainParams,
 }
+
+// The field's `FieldGround` reads this struct's front as one (M6 G4b): its terrain first, then sizes, cells, slots
+// and tiling, then the look's layer colours, which end its bytes. `shaders.rs` holds `FieldGround`'s WGSL offsets
+// to these, field by field.
+const _: () = {
+    use std::mem::offset_of;
+    assert!(offset_of!(GpuTerrainDraw, terrain) == 0);
+    assert!(offset_of!(GpuTerrainDraw, sizes) == size_of::<GpuTerrain>());
+    assert!(offset_of!(GpuTerrainDraw, cells) == offset_of!(GpuTerrainDraw, sizes) + 16);
+    assert!(offset_of!(GpuTerrainDraw, slots) == offset_of!(GpuTerrainDraw, cells) + 16);
+    assert!(offset_of!(GpuTerrainDraw, tiling) == offset_of!(GpuTerrainDraw, slots) + 4 * MAX_LAYERS);
+    assert!(offset_of!(GpuTerrainDraw, look) == offset_of!(GpuTerrainDraw, tiling) + 4 * MAX_LAYERS);
+    assert!(
+        offset_of!(GpuTerrainDraw, look) + offset_of!(TerrainParams, layers) + 16 * MAX_LAYERS
+            == crate::foliage_field::GROUND_BYTES
+    );
+    assert!(crate::foliage_field::GROUND_BYTES <= size_of::<GpuTerrainDraw>());
+};
 
 /// One instanced draw of the quarter mesh: its node's −X −Z sample, its level and which quarter (`x + 2 z`).
 pub(crate) type QuarterInstance = [u32; 4];
@@ -800,6 +820,10 @@ pub(crate) struct TerrainGpu {
     pages: wgpu::Texture,
     /// The coarse map, which an edited tile writes a rectangle of (M6 W14b).
     coarse: wgpu::Texture,
+    /// Views of the coarse map and the layers' albedos, and the uniforms, for the foliage field's grass ring's edge
+    /// (M6 G4b, [`Self::ground`]).
+    coarse_view: wgpu::TextureView,
+    albedo_view: wgpu::TextureView,
     table: wgpu::Texture,
     indices: wgpu::Buffer,
     index_count: u32,
@@ -1018,11 +1042,15 @@ impl TerrainGpu {
                 },
             ],
         });
+        let coarse_view = view(&coarse_map, wgpu::TextureViewDimension::D2);
+        let albedo_view = view(&albedo, wgpu::TextureViewDimension::D2Array);
         Ok(Self {
             bind_group,
             uniforms,
             pages,
             coarse: coarse_map,
+            coarse_view,
+            albedo_view,
             table,
             indices,
             index_count: quarter.len() as u32,
@@ -1033,6 +1061,16 @@ impl TerrainGpu {
             texels: Vec::new(),
             fixed_bytes,
         })
+    }
+
+    /// What the foliage field's grass ring's edge reads of the ground (M6 G4b): the coarse map, the layers' albedos
+    /// and the uniforms, whose front its `FieldGround` reads.
+    pub(crate) fn ground(&self) -> crate::foliage_field::FieldGround<'_> {
+        crate::foliage_field::FieldGround {
+            coarse: &self.coarse_view,
+            albedo: &self.albedo_view,
+            uniforms: &self.uniforms,
+        }
     }
 
     /// Copies in the last [`TerrainFrame::prepare`]'s pages (`uploads`), table, uniforms and quarters.

@@ -2506,6 +2506,8 @@ pub(crate) struct FieldWarm<'a> {
     /// The impostor pipeline and its weathered twin are wanted (M6 W16, G4): a declared field, or one whose
     /// impostor is built or whose kinds have an atlas.
     pub impostors: bool,
+    /// The field's surfaces draw the grass ring's edge once the load's grass is declared (M6 G4b).
+    pub grass_edge: bool,
 }
 
 /// What a renderer's mesh pipelines have built, as pieces per [`PositionFormat::ALL`] entry
@@ -2669,6 +2671,10 @@ struct PipelineTarget {
     /// `grass_trail`): off until a load declares the trail or the field's kinds hold grass
     /// ([`Pipelines::set_trail`]), which keeps foliage's pipelines the shader as it was without it.
     trail: TrailRead,
+    /// The field's main-pass surfaces move a blade in the grass ring's last band toward the ground's colour (M6
+    /// G4b, `foliage::override_constant::GRASS_EDGE`): off until a load declares grass on a tier that draws the
+    /// edge ([`Pipelines::set_grass_edge`]), which keeps the field's pipelines the shader as it was without it.
+    grass_edge: bool,
     /// Terrain's quarters may walk their light lists (M6 W13d, `RenderSettings::terrain_object_lights`): each set
     /// of terrain's main-pass pipelines is built a second time with `terrain::override_constant::OBJECT_LIGHTS` on
     /// ([`TerrainMain::lit`]). Off on the clustered path, which builds only those it built before.
@@ -3451,6 +3457,7 @@ impl Pipelines {
             fog_volumes: Vec::new(),
             half_character,
             trail: TrailRead::Off,
+            grass_edge: false,
             terrain_object_lights,
             replay: None,
         };
@@ -4301,6 +4308,22 @@ impl Pipelines {
         self.target.trail
     }
 
+    /// Whether the field's main-pass surfaces draw the grass ring's edge (M6 G4b).
+    pub(crate) fn grass_edge(&self) -> bool {
+        self.target.grass_edge
+    }
+
+    /// Sets whether the field's main-pass surfaces draw the grass ring's edge (M6 G4b) and, if that changed, turns
+    /// the field's generation, so the field builds its own again (nothing else reads it); whether it changed.
+    pub(crate) fn set_grass_edge(&mut self, on: bool) -> bool {
+        if self.target.grass_edge == on {
+            return false;
+        }
+        self.target.grass_edge = on;
+        self.field_generation += 1;
+        true
+    }
+
     /// The trail's refill (M6 W15b, `grass_trail.wgsl`): one full-screen draw into the buffer, on `layout` (the
     /// refill's group 2 alone), from foliage's program.
     pub(crate) fn build_trail_refill(
@@ -4347,7 +4370,7 @@ impl Pipelines {
     /// field's generation [`Self::set_look_constants`] and [`Self::set_trail`] would give, building nothing else
     /// again.
     pub(crate) fn for_field(&self, warm: FieldWarm<'_>) -> Self {
-        let FieldWarm { ambient, clouds, kept, trail, .. } = warm;
+        let FieldWarm { ambient, clouds, kept, trail, grass_edge, .. } = warm;
         let mut copy = self.clone();
         copy.other_weather.kept.wet |= kept.wet;
         copy.other_weather.kept.covered |= kept.covered;
@@ -4361,6 +4384,11 @@ impl Pipelines {
             copy.target.trail = read;
             copy.field_generation += 1;
             changed = true;
+        }
+        // The grass ring's edge (M6 G4b), as [`Self::set_grass_edge`] sets it: the field's alone.
+        if grass_edge && !copy.target.grass_edge {
+            copy.target.grass_edge = true;
+            copy.field_generation += 1;
         }
         if clouds && copy.lacks_clouds() {
             copy.cast_clouds_from_now();
@@ -4575,6 +4603,10 @@ impl Pipelines {
                 let weathered = matches!(piece, FieldPiece::WeatheredSurface(_));
                 let (fragment, cull) = foliage_surface(target, coverage, weathered, &mut constants);
                 constants.push(field);
+                // The grass ring's edge (M6 G4b), where a load declared grass.
+                if target.grass_edge {
+                    constants.push((foliage::override_constant::GRASS_EDGE, 1.0));
+                }
                 target.build_with(
                     device,
                     &layouts.surfaces,

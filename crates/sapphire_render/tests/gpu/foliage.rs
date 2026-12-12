@@ -25,6 +25,7 @@ use sapphire_assets::texture::{Swizzle, Texture, TextureDesc, TextureFormat};
 use sapphire_render::foliage::wind_offset;
 use sapphire_render::graph::{FrameGraph, GraphExecutor, TextureId};
 use sapphire_render::quality::TierTable;
+use sapphire_render::terrain::{TerrainLook, TerrainSettings, TerrainShape, TerrainTile, TerrainTiles};
 use sapphire_render::texture::GpuTexture;
 use sapphire_render::{
     AmbientLight, BloomParams, CameraData, CharacterBody, CharacterFace, CharacterInstance,
@@ -1162,6 +1163,182 @@ fn grass_shrinks_into_the_ground_toward_the_rings_edge() {
     assert_eq!(pixels(&casting_past), pixels(&casting), "a kind not of the ring never fades");
 }
 
+/// Flat red ground (M6 G4b): four cells of 32 m at 1 m about the origin, at 0 m, every sample of its one layer, a
+/// red texel, under a white tint.
+fn red_ground() -> TerrainTiles {
+    painted_ground(0, TerrainLook::plain(&[[230, 60, 60]]))
+}
+
+/// [`red_ground`]'s flat cells with every sample of layer `layer` of `look`, under a white tint.
+fn painted_ground(layer: u32, look: TerrainLook) -> TerrainTiles {
+    let shape = TerrainShape {
+        first: [-1, -1],
+        cells: [2, 2],
+        cell_size: 32.0,
+        spacing: 1.0,
+        height_min: -16.0,
+        height_max: 48.0,
+    };
+    let samples = (shape.side() * shape.side()) as usize;
+    let level = (16.0 / 64.0 * 65535.0f64).round() as u16;
+    let tile = TerrainTile {
+        heights: vec![level; samples],
+        control: vec![layer; samples],
+        tint: vec![[255; 4]; samples],
+    };
+    TerrainTiles { shape, tiles: vec![tile; 4], look }
+}
+
+/// [`plants_on_ground`]'s two plants, unshadowed, standing on [`red_ground`] as field plants of the grass ring
+/// `ring` metres about the eye (`ring_grass`) or of a kind not of the ring beside a kind of the ring placing none,
+/// with the ring's edge drawn or not (M6 G4b): the second frame.
+fn plants_on_red_ground(ring_grass: bool, ring: u32, edge: bool) -> Frame {
+    plants_on(red_ground(), None, ring_grass, ring, edge)
+}
+
+/// [`plants_on_red_ground`]'s plants on `ground`, its arrays holding `held` layers (the tier's, else all).
+fn plants_on(ground: TerrainTiles, held: Option<u32>, ring_grass: bool, ring: u32, edge: bool) -> Frame {
+    let defaults = RenderSettings::default();
+    let settings = RenderSettings {
+        msaa: Msaa::Off,
+        temporal: false,
+        shadows: None,
+        foliage_field: FieldSettings { grass_ring: ring, grass_edge: edge, ..FieldSettings::default() },
+        terrain: TerrainSettings { layers: held.unwrap_or(defaults.terrain.layers), ..defaults.terrain },
+        ..defaults
+    };
+    let mut harness = Harness::new(settings);
+    harness.sun.direction = -Vec3::new(-1.0, 0.8, 0.3).normalize();
+    harness.camera =
+        CameraData::look_at(Vec3::new(0.0, 1.6, 3.2), Vec3::new(0.0, 0.4, 0.0), Vec3::Y, 0.9, 1.0, 0.05);
+    harness.renderer.set_terrain(Some(ground)).expect("the ground");
+    let plant = plant(&mut harness);
+    let kind =
+        FieldKind { mesh: plant, casts_shadows: false, ring_grass, impostor: None, vine: false, palettes: 0 };
+    // Beside a kind not of the ring, the ring's grass as a second kind placing nothing, so the field's surfaces are
+    // built with the edge all the same and the plants drawn are the other kind's.
+    let grass = FieldKind { ring_grass: true, ..kind.clone() };
+    let kinds = if ring_grass { vec![kind] } else { vec![kind, grass] };
+    harness.renderer.set_field_kinds(&kinds).expect("kinds");
+    assert_eq!(harness.renderer.field_draws_grass_edge(), edge, "the edge is built where the tier draws it");
+    let roots = [Vec3::new(-0.6, 0.0, 0.0), Vec3::new(0.5, 0.0, -0.4)];
+    let plants = roots.map(|root| FieldInstance::new(root, 0, 255, 0, 0));
+    let chunk = FieldChunk {
+        kind: 0,
+        roots_min: roots[0].min(roots[1]),
+        roots_max: roots[0].max(roots[1]),
+        instances: &plants,
+    };
+    harness.renderer.place_field_cell([0, 0], &[chunk]).expect("a cell");
+    harness.render();
+    harness.render()
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn grass_takes_the_grounds_colour_toward_the_rings_edge() {
+    // M6 G4b: the plants stand 3.3 and 3.6 m from the eye across red ground. Short of the ring's last band (a ring
+    // of 60 m), the edge moves nothing: its frames are the frames without it, to the byte. With the ring at 8 m they
+    // stand about halfway into the band (shares 0.59 and 0.55), and at 5 m most of the way to its edge (0.22 and
+    // 0.17): each pixel of theirs that moves grows redder toward the ground, the more so nearer the edge. A kind
+    // not of the ring never moves, though the edge is built beside the ring's grass.
+    assert_eq!(
+        plants_on_red_ground(true, 60, true).pixels,
+        plants_on_red_ground(true, 60, false).pixels,
+        "short of the band"
+    );
+    assert_eq!(
+        plants_on_red_ground(false, 5, true).pixels,
+        plants_on_red_ground(false, 5, false).pixels,
+        "a kind not of the ring"
+    );
+    let redness = |pixel: Vec3| pixel.x / pixel.y.max(1e-3);
+    let mut means = Vec::new();
+    for ring in [8, 5] {
+        let (kept, edged) = (plants_on_red_ground(true, ring, false), plants_on_red_ground(true, ring, true));
+        let mut moved = Vec::new();
+        for i in 0..SIDE * SIDE {
+            let (x, y) = (i % SIDE, i / SIDE);
+            if kept.pixels[i as usize] != edged.pixels[i as usize] {
+                moved.push((kept.linear(x, y), edged.linear(x, y)));
+            }
+        }
+        assert!(moved.len() > 20, "ring {ring}: {} pixels move", moved.len());
+        let redder = moved.iter().filter(|(before, after)| redness(*after) > redness(*before)).count();
+        assert!(redder * 10 >= moved.len() * 9, "ring {ring}: {redder} of {} grow redder", moved.len());
+        means.push(moved.iter().map(|(_, after)| redness(*after)).sum::<f32>() / moved.len() as f32);
+    }
+    assert!(means[1] > means[0], "redder nearer the edge: {means:?}");
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn the_field_builds_the_edge_only_once_its_kinds_hold_grass() {
+    // M6 G4b: the field's surfaces are built without the grass ring's edge until kinds holding grass (or a load
+    // declaring it) come, where the tier draws the edge; from then on it stays, as the trail's read does, so later
+    // kinds without grass build nothing again. The tier's switch off builds none. The stand-ins stay bound in the
+    // group's layout (412 bytes, made once), read by no shader built without the edge.
+    let kinds = |harness: &mut Harness, ring_grass: bool| {
+        let plant = plant(harness);
+        let kind = FieldKind {
+            mesh: plant,
+            casts_shadows: false,
+            ring_grass,
+            impostor: None,
+            vine: false,
+            palettes: 0,
+        };
+        harness.renderer.set_field_kinds(&[kind]).expect("kinds");
+        harness.render();
+        harness.renderer.field_draws_grass_edge()
+    };
+    let field = |edge: bool| RenderSettings {
+        foliage_field: FieldSettings { grass_edge: edge, ..FieldSettings::default() },
+        ..RenderSettings::default()
+    };
+    let mut harness = Harness::new(field(true));
+    assert!(!kinds(&mut harness, false), "no grass, no edge");
+    assert!(kinds(&mut harness, true), "grass, the edge");
+    let builds = |harness: &Harness| harness.renderer.stats().pipelines.first_use_builds;
+    let before = builds(&harness);
+    assert!(kinds(&mut harness, false), "kept past grass, as the trail's read is");
+    assert_eq!(builds(&harness), before, "so kinds without grass build nothing again");
+    let mut off = Harness::new(field(false));
+    assert!(!kinds(&mut off, true), "the tier's switch off builds no edge");
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn the_edge_reads_a_layer_past_the_tiers_arrays_as_its_stand_in() {
+    // M6 G4b: ground painted with the sixth of six layers, red, whose stand-in (a tier holding four, as Mobile-Low
+    // does) is the first, green. Holding all six, the ring's edge moves the blades toward red; holding four, toward
+    // green, as terrain draws that ground (`terrain_drawn`), never past the four-layer array.
+    let mut colors = [[128, 128, 128]; 6];
+    colors[0] = [60, 200, 60];
+    colors[5] = [230, 60, 60];
+    let ground = || painted_ground(5, TerrainLook::plain(&colors));
+    let redness = |pixel: Vec3| pixel.x / pixel.y.max(1e-3);
+    for (held, redder) in [(None, true), (Some(4), false)] {
+        let kept = plants_on(ground(), held, true, 5, false);
+        let edged = plants_on(ground(), held, true, 5, true);
+        let mut moved = 0;
+        let mut toward = 0;
+        for i in 0..SIDE * SIDE {
+            let (x, y) = (i % SIDE, i / SIDE);
+            if kept.pixels[i as usize] != edged.pixels[i as usize] {
+                moved += 1;
+                let (before, after) = (redness(kept.linear(x, y)), redness(edged.linear(x, y)));
+                toward += usize::from((after > before) == redder);
+            }
+        }
+        assert!(moved > 20, "holding {held:?}: {moved} pixels move");
+        assert!(
+            toward * 10 >= moved * 9,
+            "holding {held:?}: {toward} of {moved} move toward the drawn layer"
+        );
+    }
+}
+
 #[test]
 #[ignore = "needs a GPU"]
 fn grass_lies_down_in_a_blast_and_reads_rest_off_its_buffer() {
@@ -1867,6 +2044,41 @@ fn a_field_the_inventory_declares_is_built_before_its_kinds_are_set() {
         on_frame[1], on_frame[0],
         "the field's step adopted, not dropped and built again on the thread"
     );
+}
+
+/// A load that declares grass (M6 W15b, `PipelineInventory::grass_trail`) builds its field's pipelines once, on the
+/// warm-up's threads, with the grass ring's edge (M6 G4b), with the trail's read and without it: the
+/// edge is the field's alone, so the mesh set the warm-up brings doesn't carry it, and a field step not matched to
+/// it was dropped and built again on the frame's thread.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_load_declaring_grass_builds_its_field_once_off_the_frame() {
+    use sapphire_assets::PipelineKey;
+    use sapphire_assets::material::{MaterialFamily, MaterialFlags};
+    use sapphire_render::PipelineInventory;
+    let key = PipelineKey {
+        family: MaterialFamily::Foliage,
+        flags: MaterialFlags::empty(),
+        format: PositionFormat::Float32,
+        reflection: false,
+    };
+    for grass_trail in [GrassTrailSettings::default(), GrassTrailSettings::OFF] {
+        // The pipelines this thread builds: the same with the field as without it.
+        let on_frame = [false, true].map(|field| {
+            let mut harness = Harness::new(RenderSettings { grass_trail, ..RenderSettings::default() });
+            harness.renderer.prewarm(&PipelineInventory {
+                meshes: [key].into_iter().collect(),
+                foliage_field: field,
+                grass_trail: true,
+                ..PipelineInventory::default()
+            });
+            assert!(harness.renderer.field_draws_grass_edge());
+            let pipelines = harness.renderer.stats().pipelines;
+            assert!(pipelines.warmed_off_frame > 0, "the warm-up built some");
+            pipelines.prewarmed - pipelines.warmed_off_frame
+        });
+        assert_eq!(on_frame[1], on_frame[0], "{grass_trail:?}: the field's step adopted, not built again");
+    }
 }
 
 /// A load that may storm (M6 V12, `PipelineInventory::storm_sky`), declaring nothing else, after a field another

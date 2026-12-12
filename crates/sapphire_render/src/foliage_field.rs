@@ -746,8 +746,72 @@ pub(crate) struct FieldFrameInputs<'a> {
     /// Foliage's material blocks and the wind, which the field's group 2 binds.
     pub foliage_materials: &'a wgpu::Buffer,
     pub wind: &'a wgpu::Buffer,
+    /// The ground the grass ring's edge reads (M6 G4b): the zone's terrain's, else none, and the field binds its
+    /// stand-ins.
+    pub ground: Option<FieldGround<'a>>,
     /// The frame draws foliage weathered (M6 G4, [`Pipelines::foliage_weathered`]).
     pub weathered: bool,
+}
+
+/// What the grass ring's edge reads of the ground (M6 G4b, `foliage.wgsl`'s `field_edge`), bound in the field's
+/// group 2 at 11 to 13: terrain's coarse map, its layers' albedo array and its draw's uniforms
+/// ([`TerrainGpu::ground`](crate::terrain::TerrainGpu::ground)).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FieldGround<'a> {
+    pub coarse: &'a wgpu::TextureView,
+    pub albedo: &'a wgpu::TextureView,
+    pub uniforms: &'a wgpu::Buffer,
+}
+
+/// The bytes of terrain's uniforms the grass ring's edge reads (`foliage.wgsl`'s `FieldGround`, M6 G4b): its
+/// terrain's placement, its sizes and cells, its slots, its tiling and the look's layer colours.
+pub(crate) const GROUND_BYTES: usize = 400;
+
+/// The field's stand-ins for the ground where the zone has no terrain (M6 G4b): a texel of coarse map, a texel of
+/// albedo and zeroed uniforms, whose table of no layers `field_edge` reads as no ground. Made once, 412 bytes.
+struct GroundStandIn {
+    coarse: wgpu::TextureView,
+    albedo: wgpu::TextureView,
+    uniforms: wgpu::Buffer,
+}
+
+impl GroundStandIn {
+    fn new(device: &wgpu::Device) -> Self {
+        let texel = |label, format, dimension| {
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            });
+            texture.create_view(&wgpu::TextureViewDescriptor {
+                dimension: Some(dimension),
+                ..Default::default()
+            })
+        };
+        Self {
+            coarse: texel(
+                "foliage field ground",
+                wgpu::TextureFormat::Rgba16Uint,
+                wgpu::TextureViewDimension::D2,
+            ),
+            albedo: texel(
+                "foliage field ground albedo",
+                wgpu::TextureFormat::Rgba8UnormSrgb,
+                wgpu::TextureViewDimension::D2Array,
+            ),
+            uniforms: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("foliage field ground"),
+                size: GROUND_BYTES as u64,
+                usage: wgpu::BufferUsages::UNIFORM,
+                mapped_at_creation: false,
+            }),
+        }
+    }
 }
 
 /// What a frame's trail (M6 W15b) needs from the renderer's packet.
@@ -855,9 +919,12 @@ struct FieldGpu {
     /// Bytes between two draw blocks: the device's uniform offset alignment.
     block_stride: u64,
     group: Option<wgpu::BindGroup>,
-    /// The renderer's buffers the group binds (foliage's material blocks and the wind), and the trail's
-    /// generation: it is made again when one is replaced, as when one of the field's own is.
-    bound: Option<(wgpu::Buffer, wgpu::Buffer, u64)>,
+    /// The renderer's buffers the group binds (foliage's material blocks and the wind), the trail's generation and
+    /// the ground's uniforms (M6 G4b, none for the stand-ins): it is made again when one is replaced, as when one of
+    /// the field's own is.
+    bound: Option<(wgpu::Buffer, wgpu::Buffer, u64, Option<wgpu::Buffer>)>,
+    /// The ground's stand-ins (M6 G4b), bound where the zone has no terrain.
+    ground: GroundStandIn,
     /// The draw blocks' bytes, kept for their allocation.
     staging: Vec<u8>,
     /// The pipelines built, and the generation of the renderer's pipelines they were built from.
@@ -933,7 +1000,8 @@ struct CullFrame<'a> {
 /// the wind (2), as foliage's scene group binds them, then the draw block (3), the runs (4) and the
 /// plants (5), and grass's interaction buffer (M6 W15b, `grass_trail.wgsl`): the trail (6), its
 /// uniforms (7) and last frame's copy (8), and deep snow's press in it (M6 V8a): the press (9) and its
-/// uniforms (10).
+/// uniforms (10); and the ground the grass ring's edge reads (M6 G4b, [`FieldGround`]): terrain's coarse map (11),
+/// its layers' albedos (12) and its uniforms (13), all the vertex stage's.
 pub(crate) fn group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     use wgpu::ShaderStages as S;
     let buffer = |binding, visibility, ty, dynamic, size: usize| wgpu::BindGroupLayoutEntry {
@@ -949,6 +1017,13 @@ pub(crate) fn group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     let storage = wgpu::BufferBindingType::Storage { read_only: true };
     let uniform = wgpu::BufferBindingType::Uniform;
     let [trail, trail_uniforms, trail_previous, press, press_uniforms] = grass_trail::group_entries();
+    let texture = |binding, sample_type, view_dimension| wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: S::VERTEX,
+        ty: wgpu::BindingType::Texture { sample_type, view_dimension, multisampled: false },
+        count: None,
+    };
+    let filterable = wgpu::TextureSampleType::Float { filterable: true };
     let entries = [
         buffer(1, S::VERTEX_FRAGMENT, storage, false, 0),
         buffer(FOLIAGE_WIND_BINDING, S::VERTEX, uniform, false, size_of::<WindBuffer>()),
@@ -960,6 +1035,9 @@ pub(crate) fn group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
         trail_previous,
         press,
         press_uniforms,
+        texture(11, wgpu::TextureSampleType::Uint, wgpu::TextureViewDimension::D2),
+        texture(12, filterable, wgpu::TextureViewDimension::D2Array),
+        buffer(13, S::VERTEX, uniform, false, GROUND_BYTES),
     ];
     let label = Some("foliage field");
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label, entries: &entries })
@@ -1717,6 +1795,7 @@ impl FoliageField {
                 block_stride,
                 group: None,
                 bound: None,
+                ground: GroundStandIn::new(device),
                 staging: Vec::new(),
                 pipelines: Vec::new(),
                 generation: 0,
@@ -2287,8 +2366,9 @@ impl FoliageField {
             [&gpu.plants, &gpu.runs, &gpu.blocks].into_iter().flatten().map(wgpu::Buffer::size).sum();
         let trail = self.trail.bindings();
         let bound = (inputs.foliage_materials, inputs.wind);
-        let same = gpu.bound.as_ref().is_some_and(|(materials, wind, generation)| {
-            (materials, wind) == bound && *generation == trail.generation
+        let ground = inputs.ground.map(|ground| ground.uniforms);
+        let same = gpu.bound.as_ref().is_some_and(|(materials, wind, generation, bound_ground)| {
+            (materials, wind) == bound && *generation == trail.generation && bound_ground.as_ref() == ground
         });
         if gpu.group.is_some() && same && !replaced {
             return;
@@ -2303,7 +2383,18 @@ impl FoliageField {
             size: std::num::NonZeroU64::new(size_of::<FieldDrawBlock>() as u64),
         };
         // Made again when a buffer it binds was replaced.
-        gpu.bound = Some((inputs.foliage_materials.clone(), inputs.wind.clone(), trail.generation));
+        gpu.bound =
+            Some((inputs.foliage_materials.clone(), inputs.wind.clone(), trail.generation, ground.cloned()));
+        let stand_in = &gpu.ground;
+        let ground = inputs.ground.unwrap_or(FieldGround {
+            coarse: &stand_in.coarse,
+            albedo: &stand_in.albedo,
+            uniforms: &stand_in.uniforms,
+        });
+        let view = |binding, view| wgpu::BindGroupEntry {
+            binding,
+            resource: wgpu::BindingResource::TextureView(view),
+        };
         gpu.group = Some(
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("foliage field"),
@@ -2323,6 +2414,11 @@ impl FoliageField {
                 ]
                 .into_iter()
                 .chain(trail.entries())
+                .chain([
+                    view(11, ground.coarse),
+                    view(12, ground.albedo),
+                    wgpu::BindGroupEntry { binding: 13, resource: ground.uniforms.as_entire_binding() },
+                ])
                 .collect::<Vec<_>>(),
             }),
         );

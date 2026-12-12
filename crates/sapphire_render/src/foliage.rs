@@ -159,6 +159,9 @@ pub(crate) mod override_constant {
     /// The weather on foliage (M6 G4, [`FoliageWeather::constant`](super::FoliageWeather::constant)), set only in
     /// the pipelines a weathered frame draws through.
     pub const WEATHER: &str = "FOLIAGE_WEATHER";
+    /// The grass ring's edge (M6 G4b, [`FieldSettings::grass_edge`](crate::FieldSettings::grass_edge)), set only in
+    /// the field's main-pass surfaces of a load that declares grass.
+    pub const GRASS_EDGE: &str = "FOLIAGE_GRASS_EDGE";
 }
 
 /// Foliage's settings for a renderer, from its quality tier (`tiers.ron`; see the

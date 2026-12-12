@@ -2040,6 +2040,7 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
             (Program::Foliage, "InstanceData", size_of::<InstanceData>()),
             (Program::Foliage, "FoliageParams", size_of::<FoliageParams>()),
             (Program::Foliage, "FieldDraw", size_of::<crate::foliage_field::FieldDrawBlock>()),
+            (Program::Foliage, "FieldGround", crate::foliage_field::GROUND_BYTES),
             (Program::Foliage, "LocalLight", size_of::<GpuLight>()),
             (Program::Foliage, "WindState", size_of::<sapphire_look::WindState>()),
             (Program::Foliage, "WindVolume", size_of::<sapphire_look::WindVolumeState>()),
@@ -2794,6 +2795,8 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
                 override_constant::FIELD,
                 // Grass's interaction buffer's read (M6 W15b): foliage's, an entity's and the field's.
                 crate::grass_trail::TRAIL_CONSTANT,
+                // The grass ring's edge, the field's main pass's (M6 G4b).
+                override_constant::GRASS_EDGE,
                 // The ambient terms, by the names the environment shader's take (M1 W5).
                 crate::ambient::override_constant::PROBES,
                 crate::ambient::override_constant::PROBES_PER_VERTEX,
@@ -3798,6 +3801,66 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
                 }
             }
         }
+    }
+
+    /// The grass ring's edge (M6 G4b) binds terrain's draw uniforms and reads their front as `FieldGround`: every
+    /// field where terrain's `GpuTerrainDraw` (and its look's layer colours) puts it.
+    #[test]
+    fn the_grass_edges_ground_reads_terrains_uniforms_field_by_field() {
+        use crate::terrain::GpuTerrainDraw;
+        use sapphire_assets::material::TerrainParams;
+        use std::mem::offset_of;
+        let terrain =
+            offsets!(crate::terrain::GpuTerrain { corner, eye, last, spacing, top, heights, lists, ranges });
+        let mut rust = terrain;
+        rust.extend([
+            ("sizes", offset_of!(GpuTerrainDraw, sizes)),
+            ("cells", offset_of!(GpuTerrainDraw, cells)),
+            ("slots", offset_of!(GpuTerrainDraw, slots)),
+            ("tiling", offset_of!(GpuTerrainDraw, tiling)),
+            ("layers", offset_of!(GpuTerrainDraw, look) + offset_of!(TerrainParams, layers)),
+        ]);
+        let module = validate(Program::Foliage);
+        let (_, ty) = module
+            .types
+            .iter()
+            .find(|(_, ty)| ty.name.as_deref() == Some("FieldGround"))
+            .expect("foliage.wgsl's FieldGround");
+        let naga::TypeInner::Struct { members, span } = &ty.inner else { panic!("FieldGround is a struct") };
+        let wgsl: Vec<(&str, usize)> = members
+            .iter()
+            .map(|member| (member.name.as_deref().unwrap_or_default(), member.offset as usize))
+            .collect();
+        assert_eq!(wgsl, rust, "FieldGround vs GpuTerrainDraw");
+        assert_eq!(*span as usize, crate::foliage_field::GROUND_BYTES);
+    }
+
+    /// The grass ring's edge (M6 G4b) resolves a ground layer to the slot it reads as terrain draws it: held below
+    /// the table's layers, then through the tier's slots, so a layer past the arrays a tier holds reads its stand-in
+    /// and never past the array. The field can't join `terrain_fetch.wgsl` (its group 2 is the field's), so
+    /// `field_ground_drawn` is `terrain_drawn` over the field's copy of the uniforms: a change to either is a change
+    /// to both.
+    #[test]
+    fn the_grass_edge_resolves_a_ground_layer_as_terrain_draws_it() {
+        let body = |file: ShaderFile, name: &str| {
+            let source = file.compiled_in();
+            let start = source.find(&format!("fn {name}(")).unwrap_or_else(|| panic!("{name} in {file:?}"));
+            let end = start + source[start..].find("\n}\n").expect("the function ends") + 3;
+            source[start..end].to_owned()
+        };
+        assert_eq!(
+            body(ShaderFile::TerrainDraw, "terrain_drawn"),
+            "fn terrain_drawn(layer: u32) -> u32 {\n    return terrain_slot(min(layer, max(terrain_draw.cells.y, 1u) - 1u));\n}\n"
+        );
+        assert_eq!(
+            body(ShaderFile::TerrainFetch, "terrain_slot"),
+            "fn terrain_slot(layer: u32) -> u32 {\n    return terrain_draw.slots[layer / 4u][layer % 4u];\n}\n"
+        );
+        assert_eq!(
+            body(ShaderFile::Foliage, "field_ground_drawn"),
+            "fn field_ground_drawn(layer: u32) -> u32 {\n    let held = min(layer, max(field_ground.cells.y, 1u) - 1u);\n    \
+             return field_ground.slots[held / 4u][held % 4u];\n}\n"
+        );
     }
 
     #[test]

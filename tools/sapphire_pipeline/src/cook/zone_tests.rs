@@ -2883,6 +2883,40 @@ fn a_zones_plants_keep_off_its_spline_placements_and_water() {
     assert_eq!(by_id(&report, scatter_id(0, 0)).status, CookStatus::Cooked, "a moved placement it keeps off");
 }
 
+/// What a zone's sets all read, the foliage document and the prefabs they keep off with their pieces among it, is
+/// read once for every set's key (M6 C11b), and again for the key made after a set cooks, which is how a save made
+/// meanwhile is seen. A stroked cell's key still holds its own tile alone.
+#[test]
+fn a_zones_sets_read_what_they_share_once_and_again_after_each_cooks() {
+    let ferns = "avoid: [\n                    Kinds(kinds: [\"oak\"], distance: 1.5),";
+    let keeping =
+        "avoid: [Placements(distance: 3.0),\n                    Kinds(kinds: [\"oak\"], distance: 1.5),";
+    let (tree, _, foliage) = foliage_tree("zone-foliage-once", &placements());
+    let tile = tree.write("grove.0.0.foliagetile", &fern_tile(&[]));
+    tree.sidecar(&tile, STROKES, ImportSettings::FoliageTile(Default::default()));
+    tree.write_at(&foliage, stroked_grove().replace(ferns, keeping).as_bytes());
+    let readings = || ZONE_READINGS.replace(0);
+    readings();
+    let sets = grove_cells().len();
+    assert_eq!(tree.cook().count(CookStatus::UpToDate), 0);
+    assert_eq!(readings(), 1 + sets, "for the first key, and after each set cooks");
+    let again = tree.cook();
+    assert_eq!(again.count(CookStatus::UpToDate), again.assets.len());
+    assert_eq!(readings(), 1);
+
+    // The crate's piece saved: every set keeps off it. The cell's tile saved: its set alone.
+    tree.write("kit/crate.glb", &piece_glb(2.0));
+    let cooked = |report: &CookReport| -> Vec<CellCoord> {
+        let cooked =
+            |cell: &CellCoord| by_id(report, scatter_id(cell.x, cell.z)).status == CookStatus::Cooked;
+        grove_cells().into_iter().filter(cooked).collect()
+    };
+    assert_eq!(cooked(&tree.cook()), grove_cells());
+    let stroke = edit::Stroke { from: [2.0, 8.0], to: [14.0, 8.0], radius: 5.0, density: 0 };
+    tree.write_at(&tile, &fern_tile(&[stroke]));
+    assert_eq!(cooked(&tree.cook()), [CellCoord { x: 0, z: 0 }]);
+}
+
 /// A flat square `side` metres a side from the origin along +X and +Z, as a glTF: a mesh whose cooked bounds
 /// have a footprint.
 fn slab_glb(side: f32) -> Vec<u8> {

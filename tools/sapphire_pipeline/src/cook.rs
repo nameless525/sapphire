@@ -1880,7 +1880,7 @@ fn verify_hits(
         let recooked = guarded(path, || {
             let source = assets.last_source.read(path, assets.files)?;
             // What it reads must be what it was keyed by, or a save meanwhile would be blamed on a stage.
-            if asset_key(planned, &source, &assets, tree.cook)? != asset.key {
+            if asset_key_again(planned, &source, &assets, tree.cook)? != asset.key {
                 return Err(CookError::SourceChanged { path: path.clone() });
             }
             // What it cooks must be what its key hashed: a save the stat cache can't see is refused too.
@@ -2970,6 +2970,7 @@ impl<'a> PlannedTree<'a> {
             textures: &remembered.last_texture,
             impostors: &remembered.last_impostor,
             shelter: &remembered.last_shelter,
+            scatter: &remembered.last_scatter,
             memory: self.memory,
             fluent: self.fluent,
             flags: self.flags,
@@ -3002,6 +3003,7 @@ struct Remembered {
     last_texture: LastTexture,
     last_impostor: LastImpostor,
     last_shelter: LastZone,
+    last_scatter: LastZone,
 }
 
 /// The content tree's assets by ID, with what has cooked so far.
@@ -3025,6 +3027,9 @@ struct Assets<'a> {
     /// What the shelter tiles of the zone this thread keyed last read (M6 C11b). Every mesh a zone places has
     /// cooked before its first tile is keyed and a tile reads nothing else, so it stands for the whole cook.
     shelter: &'a LastZone,
+    /// What the scatter sets of the zone this thread keyed last all read (M6 C11b), their own cells' strokes aside.
+    /// It holds files as they stood, so a key made again reads it again ([`asset_key_again`]).
+    scatter: &'a LastZone,
     memory: &'a CookMemory,
     fluent: &'a FluentFiles,
     flags: &'a Registry,
@@ -3440,8 +3445,10 @@ impl LastTexture {
 }
 
 /// What one kind of part of the zone keyed last depends on (M6 C11b), the same for every part of that kind: each
-/// shelter tile measures all the zone places. It's read for the first keyed, the checks of what the zone names
-/// among it, rather than once a part; a refusal is the first part's, which ends the cook.
+/// shelter tile measures all the zone places, and each scatter set keeps off it. It's read for the first keyed, the
+/// checks of what the zone names among it, rather than once a part; a refusal is the first part's, which ends the
+/// cook. What differs between a zone's parts is added outside it, as a set's strokes are: read into it, the first
+/// part's would be every part's.
 #[derive(Default)]
 struct LastZone(RefCell<Option<(PathBuf, Vec<Dependency>)>>);
 
@@ -3468,6 +3475,11 @@ impl LastZone {
         let dependencies = read()?;
         *self.0.borrow_mut() = Some((zone.to_owned(), dependencies.clone()));
         Ok(dependencies)
+    }
+
+    /// Has the next part keyed read it again.
+    fn forget(&self) {
+        *self.0.borrow_mut() = None;
     }
 }
 
@@ -3581,6 +3593,18 @@ fn asset_key(
     }))
 }
 
+/// [`asset_key`] with every file it holds read as it stands now, none as an asset keyed before remembered it: what
+/// says whether a file was saved since the asset was keyed.
+fn asset_key_again(
+    planned: &Planned,
+    source: &SourceBytes,
+    assets: &Assets<'_>,
+    cook: Cook,
+) -> Result<CacheKey, CookError> {
+    assets.scatter.forget();
+    asset_key(planned, source, assets, cook)
+}
+
 /// See [`CookedAsset::name`].
 fn asset_name(path: &Path, part: &Part) -> String {
     if let Part::Clip { name, .. } = part {
@@ -3649,7 +3673,7 @@ fn finish_asset(
             // A cook reads its other files for itself, as long after its key as the assets ahead of it
             // take, and a key mustn't cover what other versions of them cook to. Their keys are made from
             // the files as they stand, so this sees a save from before or during the cook.
-            if asset_key(planned, &source, assets, cook)? != key
+            if asset_key_again(planned, &source, assets, cook)? != key
                 || !baked_clips_as_keyed(planned, bytes, assets, cook)?
             {
                 return Err(CookError::SourceChanged { path: path.clone() });
@@ -5666,6 +5690,15 @@ fn zone_dependencies(path: &Path, part: &Part, assets: &Assets<'_>) -> Result<Ve
     };
     match part {
         Part::Shelter(_) => assets.shelter.dependencies(path, read),
+        Part::Scatter(cell) => {
+            let mut dependencies = assets.scatter.dependencies(path, read)?;
+            // Its cell's strokes, as the plan read them (M6 G7): a stroke recooks only the cells it reached.
+            if let Some((id, tile, hash)) = plan.stroke_file(*cell) {
+                read_as_planned(tile, hash, assets.files)?;
+                dependencies.push(Dependency::File { path: format!("#foliage tile {id}"), hash });
+            }
+            Ok(dependencies)
+        }
         _ => read(),
     }
 }
@@ -5850,15 +5883,11 @@ fn zone_references(path: &Path, part: &Part, assets: &Assets<'_>) -> Result<Vec<
         Ok::<_, CookError>(Dependency::File { path: format!("#foliage {id}"), hash: unstroked })
     });
     let foliage = foliage.transpose()?;
-    if let Part::Scatter(cell) = part {
+    // What every set reads; its own cell's strokes are [`zone_dependencies`]'.
+    if let Part::Scatter(_) = part {
         let id = document.colliders.expect("a document with `foliage` names `colliders`");
         let colliders = cooked_key(id, "colliders".to_owned(), "a collider document")?;
         let mut dependencies: Vec<Dependency> = [colliders].into_iter().chain(foliage).collect();
-        // Its cell's strokes, as the plan read them (M6 G7): a stroke recooks only the cells it reached.
-        if let Some((id, tile, hash)) = plan.stroke_file(*cell) {
-            read_as_planned(tile, hash, assets.files)?;
-            dependencies.push(Dependency::File { path: format!("#foliage tile {id}"), hash });
-        }
         // The footprints it keeps off are its prefabs' (M6 G1b).
         if plan.scatter_reads_prefabs() {
             for (id, prefab, hash) in plan.prefab_files() {

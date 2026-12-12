@@ -4,7 +4,7 @@
 // hash and glints it shares, and binds nothing and reads no frame.
 //
 // - **The top.** A pale, glossy sheet: the tint taken ICE_TOP_PALE of the way to ICE_WHITE where the ice is
-//   cloudy, and toward the tint darkened by depth where it's clear, in broad world-space patches (`ice_clarity`).
+//   cloudy, and toward a deep cyan where it's clear (M6 W21), in broad world-space patches (`ice_clarity`).
 //   Flat, so its gloss mirrors the probe and the sky, and the key light's highlight is the material's, held under
 //   its specular clamp.
 // - **Depth under it.** Up to three parallax layers (`ICE_LAYERS`: 3, 3, 2 and 1 by tier) at ICE_DEPTHS under the
@@ -20,10 +20,13 @@
 
 // The white the top goes toward where it's cloudy, and how far.
 const ICE_WHITE: vec3<f32> = vec3<f32>(0.88, 0.94, 1.0);
-const ICE_TOP_PALE: f32 = 0.72;
-// What clear ice keeps of its tint, seen down into it, and how far the clearest patch goes toward that.
+const ICE_TOP_PALE: f32 = 0.6;
+// What clear ice keeps of its tint, seen down into it, and how far the clearest patch goes toward that. Its depth
+// is a deep cyan (M6 W21): the tint taken ICE_DEEP_SHARE of the way to ICE_DEEP, linear, before it darkens.
 const ICE_DEPTH_TINT: f32 = 0.45;
-const ICE_CLEAR: f32 = 0.7;
+const ICE_CLEAR: f32 = 0.85;
+const ICE_DEEP: vec3<f32> = vec3<f32>(0.02, 0.36, 0.5);
+const ICE_DEEP_SHARE: f32 = 0.6;
 // The clarity patches' cells, metres, and the levels of their noise over which ice goes from cloudy to clear.
 const ICE_CLARITY_CELL: f32 = 7.0;
 const ICE_CLARITY_LEVELS: vec2<f32> = vec2<f32>(0.4, 0.75);
@@ -34,10 +37,12 @@ const ICE_DEPTHS: vec3<f32> = vec3<f32>(0.03, 0.11, 0.26);
 // How much of each layer shows at its strongest, and how much of the tint its inclusions take.
 const ICE_SHOWN: vec3<f32> = vec3<f32>(0.85, 0.6, 0.45);
 const ICE_TINTED: vec3<f32> = vec3<f32>(0.1, 0.3, 0.5);
-// Cracks: their cells, metres, a crack's half width and its mean cover where a pixel is wider than a cell.
+// Cracks: their cells, metres, a crack's half width and its mean cover where a pixel is wider than a cell. A crack
+// thinner than a pixel fades by the square root of its share of it, not the share (M6 W21), so the cracks read
+// from mid distance, as white lines in the cyan, before they settle to their mean.
 const ICE_CRACK_CELL: f32 = 1.6;
-const ICE_CRACK_HALF_WIDTH: f32 = 0.008;
-const ICE_CRACK_MEAN: f32 = 0.02;
+const ICE_CRACK_HALF_WIDTH: f32 = 0.01;
+const ICE_CRACK_MEAN: f32 = 0.05;
 // The share of the cells' edges that crack, by a hash both cells on an edge agree on: the rest stay whole, so the
 // cracks end where they meet and never close into a net of tiles.
 const ICE_CRACK_KEPT: f32 = 0.55;
@@ -122,7 +127,7 @@ fn ice_cracks(ground: vec2<f32>, footprint: f32) -> f32 {
     let pair = fract(nearest_hash + second_hash);
     let strength = select(0.0, mix(0.35, 1.0, pair / ICE_CRACK_KEPT), pair < ICE_CRACK_KEPT);
     let blur = max(ICE_CRACK_HALF_WIDTH, footprint);
-    let line = saturate(1.0 - edge / blur) * (ICE_CRACK_HALF_WIDTH / blur) * strength;
+    let line = saturate(1.0 - edge / blur) * sqrt(ICE_CRACK_HALF_WIDTH / blur) * strength;
     return mix(line, ICE_CRACK_MEAN * ICE_CRACK_KEPT, smoothstep(0.25, 1.0, footprint / ICE_CRACK_CELL));
 }
 
@@ -168,7 +173,8 @@ fn ice_surface(tint: vec3<f32>, position: vec3<f32>, up: vec3<f32>, view_dir: ve
     if dot(up, view_dir) > 0.0 {
         let clarity = ice_clarity(position.xz);
         let cloudy = mix(tint, ICE_WHITE, ICE_TOP_PALE);
-        var albedo = mix(cloudy, tint * ICE_DEPTH_TINT, clarity * ICE_CLEAR);
+        let deep = mix(tint, ICE_DEEP, ICE_DEEP_SHARE) * ICE_DEPTH_TINT;
+        var albedo = mix(cloudy, deep, clarity * ICE_CLEAR);
         let found = ice_inclusions(position, view_dir, footprint, layers) * ICE_SHOWN * mix(0.6, 1.0, clarity);
         albedo = mix(albedo, mix(ICE_WHITE, tint, ICE_TINTED.x), found.x);
         albedo = mix(albedo, mix(ICE_WHITE, tint, ICE_TINTED.y), found.y);

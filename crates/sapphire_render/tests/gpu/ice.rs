@@ -43,7 +43,7 @@ fn mean_light(frame: &Frame) -> f32 {
 }
 
 /// A frozen body draws once a frame through the ice pipelines, opaque over the whole lake, its triangles and bound
-/// counted, and the water draws nothing; the top, lit by the hemisphere alone, is pale, and seen from under the
+/// counted, and the water draws nothing; the top, lit by the hemisphere alone, is light, and seen from under the
 /// sheet it's dark. Thawed, the same body draws as water and not as ice, the water's pipelines built then; frozen
 /// again, it's ice.
 #[test]
@@ -60,8 +60,9 @@ fn a_frozen_body_draws_once_through_ice_never_through_water() {
     assert_eq!((above.stats.water.draws, above.stats.water.underside_draws), (0, 0), "never as water");
     assert!(above.covered() > 100, "the sheet drawn from above");
     let middle = above.at(Lake::strip(1));
-    assert!(middle.min_element() > 0.2, "the top pale in the hemisphere's light: {middle}");
-    assert!(middle.z >= middle.x, "tinted as its water: {middle}");
+    // Light, and cyan where it's clear (M6 W21's deeper ice): red the least of it, every channel well lit.
+    assert!(middle.min_element() > 0.15, "the top light in the hemisphere's light: {middle}");
+    assert!(middle.z >= middle.x && middle.y >= middle.x, "tinted as its water, toward cyan: {middle}");
     let top = mean_light(&above);
 
     // A metre under, looking up and out: the underside, dark.

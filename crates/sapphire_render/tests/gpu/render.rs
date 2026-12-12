@@ -162,13 +162,13 @@ fn sphere_at(center: Vec3, radius: f32, material: AnimeCharacterMaterial, format
 }
 
 /// A unit-radius UV sphere at the origin with one material.
-fn sphere(material: AnimeCharacterMaterial) -> Mesh {
+pub(super) fn sphere(material: AnimeCharacterMaterial) -> Mesh {
     sphere_at(Vec3::ZERO, 1.0, material, PositionFormat::Unorm16)
 }
 
 /// Uploads `mesh` the way the runtime loads one: cooked to bytes, then read in place, with the
 /// materials it embeds.
-fn upload(renderer: &mut Renderer, mesh: &Mesh) -> MeshHandle {
+pub(super) fn upload(renderer: &mut Renderer, mesh: &Mesh) -> MeshHandle {
     let bytes = mesh.to_cooked().expect("cook");
     let mesh = Mesh::read(&bytes).expect("a valid mesh");
     let materials = renderer.upload_embedded_materials(mesh).expect("materials");
@@ -206,11 +206,11 @@ fn white(outline_px: f32) -> AnimeCharacterMaterial {
 }
 
 /// Fully lit in `rgb`, with no outline.
-fn colored(rgb: [f32; 3]) -> AnimeCharacterMaterial {
+pub(super) fn colored(rgb: [f32; 3]) -> AnimeCharacterMaterial {
     flat(rgb, 0.0)
 }
 
-fn instance(id: u64, mesh: MeshHandle, transform: Mat4) -> MeshInstance {
+pub(super) fn instance(id: u64, mesh: MeshHandle, transform: Mat4) -> MeshInstance {
     MeshInstance { id: InstanceId(id), mesh, transform }
 }
 
@@ -686,7 +686,7 @@ fn quantized_meshes_match_their_f32_reference() {
 
 /// A sphere skinned to two palette entries, the upper half bending with the second, and with one
 /// morph target that would move every vertex half a meter, at full default weight.
-fn skinned_sphere(material: AnimeCharacterMaterial) -> Mesh {
+pub(super) fn skinned_sphere(material: AnimeCharacterMaterial) -> Mesh {
     with_skin(sphere(material))
 }
 
@@ -726,7 +726,7 @@ fn with_skin(mut mesh: Mesh) -> Mesh {
 
 /// The second palette entry of [`skinned_sphere`] turned `angle` about Z around its joint at
 /// y = 0 and lifted by `lift`.
-fn bend(angle: f32, lift: f32) -> Vec<Affine3A> {
+pub(super) fn bend(angle: f32, lift: f32) -> Vec<Affine3A> {
     let bent = Affine3A::from_rotation_translation(Quat::from_rotation_z(angle), Vec3::new(0.0, lift, 0.0));
     vec![Affine3A::IDENTITY, bent]
 }

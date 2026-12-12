@@ -34,7 +34,8 @@
 //!   way ([`RungBias`]): taken at once, a doubled allowance would switch every instance whose next
 //!   switch lies within twice its distance on one frame, about half of those with levels, and redraw
 //!   every held cascade whose casters' levels moved. Ramped, each frame switches what a 2% step of
-//!   the camera would, through the same hysteresis. A tier change drops it at once, as a cut.
+//!   the camera would, through the same hysteresis; a frame that draws nothing, held under a menu or lost
+//!   (a device lost, a window with no surface), moves it nowhere. A tier change drops it at once, as a cut.
 //! - **Characters** (M5 D5) choose only where the stage says so
 //!   ([`CharacterDetail::ByError`](crate::CharacterDetail::ByError) on the character's body: a
 //!   fight's enemies while nothing pins them, a zone's ambient characters, the sandbox's
@@ -168,6 +169,8 @@ pub(crate) const RUNG_BIAS_STEP: f32 = 1.0 / 32.0;
 pub(crate) struct RungBias {
     target: f32,
     applied: f32,
+    /// What the frame before applied, for [`Self::frame_lost`].
+    before: f32,
 }
 
 impl RungBias {
@@ -183,12 +186,18 @@ impl RungBias {
 
     /// Starts a frame: the applied bias one step nearer the target, or on it once within a step.
     pub(crate) fn step(&mut self) {
+        self.before = self.applied;
         let left = self.target - self.applied;
         self.applied = if left.abs() <= RUNG_BIAS_STEP {
             self.target
         } else {
             self.applied + RUNG_BIAS_STEP.copysign(left)
         };
+    }
+
+    /// The frame last started drew nothing (a held one, or one lost): the next one steps from where it did.
+    pub(crate) fn frame_lost(&mut self) {
+        self.applied = self.before;
     }
 }
 

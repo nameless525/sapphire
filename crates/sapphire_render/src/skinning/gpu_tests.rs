@@ -998,3 +998,50 @@ fn a_meshs_sets_count_each_levels_prefix() {
         assert_eq!(still.vertices, prefix as u32 - morphed_below(prefix), "level {level}");
     }
 }
+
+/// An instance whose outputs didn't fit, removed while the scene is held under a modal screen (M6 F7): the frame
+/// after the hold doesn't look for the mesh of a slot that's free, nor do the outputs keep room for one that left.
+#[test]
+#[ignore = "needs a GPU"]
+fn an_unplaced_instance_removed_under_a_hold_is_forgotten() {
+    let mut rng = Rng(83);
+    let mesh = random_mesh(&mut rng, 300, 12, PositionFormat::Unorm16);
+    let mut skinner = Skinner::new(1 << 20);
+    let Skinner { gpu, renderer, .. } = &mut skinner;
+    let room = mesh.streams.len() as u64 * super::OUTPUT_VERTEX_BYTES;
+    renderer.skinning_mut().limit_outputs(gpu.device(), room + room / 2);
+    let handle = upload(renderer, &mesh);
+    let atlas = sapphire_ui::Atlas::paint();
+    let mut ui = crate::UiDrawList {
+        viewport: [64.0, 64.0],
+        atlas: Some(atlas.image.clone()),
+        ..crate::UiDrawList::default()
+    };
+    let mut painter = sapphire_ui::Painter::new(&mut ui.quads, &atlas.sprites);
+    let (disc, fill) = (painter.sprites().disc, sapphire_ui::Paint::fill([255; 4]));
+    painter.sprite(disc, glam::Vec2::splat(32.0), glam::Vec2::splat(20.0), 0.0, fill);
+    let mut frame = |hold: bool, changed: &[u64], removed: &[u64]| {
+        let packet = skinner.packets.begin();
+        packet.views.push(ViewData::new(camera(1.0)));
+        packet.ui.clone_from(&ui);
+        packet.hold_scene = hold;
+        packet.instances.removed.extend(removed.iter().copied().map(InstanceId));
+        packet.instances.changed.extend(changed.iter().map(|&id| MeshInstance {
+            id: InstanceId(id),
+            mesh: handle,
+            transform: Mat4::IDENTITY,
+        }));
+        skinner.renderer.prepare(&skinner.gpu, skinner.packets.current());
+        let mut graph = FrameGraph::new();
+        let target_id = graph.import_texture("target", &skinner.view);
+        skinner.renderer.record(&mut graph, target_id);
+        skinner.executor.execute(&skinner.gpu, graph).expect("a valid graph");
+        let stats = skinner.renderer.stats();
+        (stats.hold.held, stats.skinning.instances, stats.skinning.unplaced)
+    };
+    assert_eq!(frame(false, &[0, 1], &[]), (false, 1, 1), "room for one");
+    frame(true, &[], &[]);
+    assert!(frame(true, &[], &[1]).0, "the one waiting leaves under the hold");
+    assert!(frame(true, &[2], &[0]).0, "and the one placed, for another");
+    assert_eq!(frame(false, &[], &[]), (false, 1, 0), "which has its room");
+}

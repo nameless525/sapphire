@@ -1324,6 +1324,13 @@ impl Skinning {
         self.frame = self.frame.limited(device, 0, bytes);
         self.stale = true;
     }
+
+    /// A new output buffer that holds at most `bytes`, for tests of a full one. Before anything is skinned.
+    #[cfg(test)]
+    pub(crate) fn limit_outputs(&mut self, device: &wgpu::Device, bytes: u64) {
+        self.outputs = self.outputs.limited(device, 0, bytes);
+        self.stale = true;
+    }
 }
 
 /// Admission happens after shadow/light/outline planning, so the published bounds must hold

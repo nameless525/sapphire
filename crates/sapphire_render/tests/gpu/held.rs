@@ -5,15 +5,22 @@
 
 use std::f32::consts::PI;
 
-use glam::{Vec2, Vec3};
+use glam::{Mat4, Vec2, Vec3};
+use sapphire_assets::AssetId;
+use sapphire_assets::texture::{Texture, TextureDesc, TextureFormat, TextureTail};
+use sapphire_assets::texture_level::TextureLevel;
 use sapphire_render::graph::{FrameGraph, GraphExecutor, PassReport};
 use sapphire_render::quality::TierTable;
+use sapphire_render::texture::GpuTexture;
 use sapphire_render::{
-    CameraData, DirectionalLight, FramePacketRing, HELD_CLEAR_PASS, HELD_UPLOADS_PASS, MAIN_PASS, PREPASSES,
+    CameraData, DirectionalLight, FramePacket, FramePacketRing, HELD_CLEAR_PASS, HELD_UPLOADS_PASS,
+    HistoryReset, InstanceId, LightKind, LightPath, LocalLight, MAIN_PASS, MeshHandle, PREPASSES,
     RenderSettings, Renderer, SkyGradient, UI_PASS, UiDrawList, ViewData,
 };
 use sapphire_rhi::{GpuContext, GpuContextDesc, GpuInstance, GpuInstanceDesc, wgpu};
 use sapphire_ui::{Atlas, Paint, Painter};
+
+use super::render::{bend, colored, instance, skinned_sphere, sphere, upload};
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const SIZE: (u32, u32) = (256, 144);
@@ -84,6 +91,17 @@ impl Harness {
     /// Draws a frame whose sky is `shade` from the ground up to the zenith, with `ui` over it, holding the scene
     /// as `hold` asks; its pixels.
     fn draw(&mut self, shade: f32, ui: Option<&UiDrawList>, hold: bool) -> Vec<u8> {
+        self.draw_with(shade, ui, hold, &|_| {})
+    }
+
+    /// [`Self::draw`], its packet finished by `says`.
+    fn draw_with(
+        &mut self,
+        shade: f32,
+        ui: Option<&UiDrawList>,
+        hold: bool,
+        says: &dyn Fn(&mut FramePacket),
+    ) -> Vec<u8> {
         let packet = self.ring.begin();
         let size = (self.target.width(), self.target.height());
         let aspect = size.0 as f32 / size.1 as f32;
@@ -106,6 +124,7 @@ impl Harness {
             packet.ui.clone_from(ui);
         }
         packet.hold_scene = hold;
+        says(packet);
         if self.says_size {
             self.renderer.set_target_size(size);
         }
@@ -310,4 +329,247 @@ fn the_arm_off_holds_nothing_and_builds_no_pipeline_for_it() {
     on.draw(0.5, Some(&ui), true);
     assert!(on.renderer.stats().hold.taken);
     assert_eq!(on.renderer.stats().ui.pipelines, 2, "the held frame's beside the quads'");
+}
+
+/// The meshes the frames of [`what_packets_say_once_under_a_hold_is_drawn_after_it`] stand.
+#[derive(Clone, Copy)]
+struct Stood {
+    still: MeshHandle,
+    skinned: MeshHandle,
+}
+
+/// What a case's packets say once under the hold, a packet each.
+type Says = fn(&mut FramePacket, Stood);
+
+/// A lamp by the instances, so the per-object path's lists follow where each stands.
+fn lamp(packet: &mut FramePacket) {
+    packet.lights.push(LocalLight {
+        position: Vec3::new(1.5, 1.0, 1.5),
+        color: Vec3::new(1.0, 0.4, 0.2),
+        intensity: 6.0,
+        range: 2.5,
+        kind: LightKind::Point,
+    });
+}
+
+fn at(x: f32, y: f32) -> Mat4 {
+    Mat4::from_translation(Vec3::new(x, y, 0.0)) * Mat4::from_scale(Vec3::splat(0.6))
+}
+
+/// Another place to look from, cut to.
+fn cut(packet: &mut FramePacket) {
+    let aspect = SIZE.0 as f32 / SIZE.1 as f32;
+    let eye = Vec3::new(2.0, 2.0, 4.0);
+    let camera = CameraData::look_at(eye, Vec3::ZERO, Vec3::Y, 50.0 * PI / 180.0, aspect, 0.1);
+    packet.views[0] = ViewData { cut: true, ..ViewData::new(camera) };
+}
+
+/// What a packet says only once, said under a hold, is drawn by the frame that ends it as a renderer that never
+/// holds draws it: an instance added, given another mesh, moved or removed, a pose, a cut, and a zone's swap, which
+/// is all of them. The frames that say nothing prepare nothing of the world, before it and after.
+#[test]
+#[ignore = "needs a GPU"]
+fn what_packets_say_once_under_a_hold_is_drawn_after_it() {
+    let cases: [(&str, &[Says]); 7] = [
+        (
+            "a skinned instance added, and posed in the next packet",
+            &[
+                |packet, stood| packet.instances.changed.push(instance(3, stood.skinned, at(0.0, 1.4))),
+                |packet, _| packet.push_skinned(InstanceId(3), bend(0.9, 0.3), [0.5]),
+            ],
+        ),
+        (
+            "a still instance given a skinned mesh, posed with it",
+            &[|packet, stood| {
+                packet.instances.changed.push(instance(1, stood.skinned, at(-1.2, 0.0)));
+                packet.push_skinned(InstanceId(1), bend(-0.8, 0.2), [0.0]);
+            }],
+        ),
+        ("a pose", &[|packet, _| packet.push_skinned(InstanceId(2), bend(-1.0, 0.4), [0.8])]),
+        ("a caster removed", &[|packet, _| packet.instances.removed.push(InstanceId(1))]),
+        ("a skinned instance removed", &[|packet, _| packet.instances.removed.push(InstanceId(2))]),
+        (
+            "an instance moved into the lamp's reach",
+            &[|packet, stood| packet.instances.changed.push(instance(1, stood.still, at(1.2, 1.2)))],
+        ),
+        (
+            "a zone's swap",
+            &[
+                |packet, stood| {
+                    packet.instances.removed.extend([InstanceId(1), InstanceId(2)]);
+                    packet.instances.changed.push(instance(7, stood.skinned, at(-0.7, 0.3)));
+                    cut(packet);
+                },
+                |packet, stood| {
+                    packet.push_skinned(InstanceId(7), bend(0.6, 0.0), [0.2]);
+                    packet.instances.changed.push(instance(8, stood.still, at(0.9, 0.5)));
+                },
+            ],
+        ),
+    ];
+    let ui = screen();
+    for light_path in [LightPath::Clustered, LightPath::PerObject] {
+        for (case, packets) in cases {
+            let case = format!("{case}, {light_path:?}");
+            let settings = RenderSettings { light_path, ..RenderSettings::default() };
+            let mut held = Harness::new(settings);
+            let mut drawn = Harness::new(RenderSettings { hold_scene: false, ..settings });
+            let mut ends = Vec::new();
+            for harness in [&mut held, &mut drawn] {
+                let holding = harness.renderer.settings().hold_scene;
+                let renderer = &mut harness.renderer;
+                let stood = Stood {
+                    still: upload(renderer, &sphere(colored([0.2, 0.7, 0.9]))),
+                    skinned: upload(renderer, &skinned_sphere(colored([0.9, 0.5, 0.3]))),
+                };
+                let swapped = case.starts_with("a zone");
+                // The moved instance starts out of the lamp's reach, so its per-object light list must change.
+                let start = if case.starts_with("an instance moved") { at(-6.0, 0.0) } else { at(-1.2, 0.0) };
+                harness.draw_with(0.5, Some(&ui), false, &|packet| {
+                    lamp(packet);
+                    packet.instances.changed.push(instance(1, stood.still, start));
+                    packet.instances.changed.push(instance(2, stood.skinned, at(1.0, 0.0)));
+                    packet.push_skinned(InstanceId(2), bend(0.5, 0.1), [0.3]);
+                });
+                let before = harness.draw_with(0.5, Some(&ui), true, &lamp);
+                // A still frame, what's said once, and a still frame again.
+                harness.draw_with(0.5, Some(&ui), true, &lamp);
+                assert_eq!(harness.renderer.stats().hold.unprepared, holding, "{case}: nothing said");
+                for says in packets {
+                    let shown = harness.draw_with(0.5, Some(&ui), true, &|packet| {
+                        lamp(packet);
+                        says(packet, stood);
+                    });
+                    let stats = harness.renderer.stats();
+                    assert_eq!(stats.hold.held, holding, "{case}");
+                    assert_eq!(shown == before, holding, "{case}: a held frame shows the hold's first");
+                    assert_eq!(stats.skinning.ignored_poses, 0, "{case}");
+                }
+                let after = |packet: &mut FramePacket| {
+                    lamp(packet);
+                    if swapped {
+                        cut(packet);
+                        packet.views[0].cut = false;
+                    }
+                };
+                harness.draw_with(0.5, Some(&ui), true, &after);
+                assert_eq!(harness.renderer.stats().hold.unprepared, holding, "{case}: nothing said again");
+                let end = harness.draw_with(0.5, Some(&ui), false, &after);
+                assert!(end != before, "{case}: it shows");
+                let stats = harness.renderer.stats();
+                ends.push((end, (stats.instances, stats.draws, stats.skinning.instances)));
+            }
+            let [(held, held_stats), (drawn, drawn_stats)] = &ends[..] else { unreachable!() };
+            assert_eq!(held_stats, drawn_stats, "{case}: instances, draws and skinned instances");
+            let differ = held.iter().zip(drawn).filter(|(a, b)| a != b).count();
+            assert_eq!(differ, 0, "{case}: the frame after the hold is the never-holding renderer's");
+        }
+    }
+}
+
+/// A camera cut sent under a hold waits for the frame that ends it, whichever held frame says it: temporal AA
+/// drops its history there rather than reproject the old view.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_cut_under_a_hold_waits_for_the_next_frame_that_draws() {
+    let ui = screen();
+    let table = TierTable::shipped();
+    let tier = table.tiers().iter().find(|tier| tier.render_settings().temporal);
+    let mut held = Harness::new(tier.expect("a desktop tier").render_settings());
+    for hold in [false, false, true, true] {
+        held.draw(0.5, Some(&ui), hold);
+    }
+    let before = held.renderer.stats().temporal.resets;
+    held.draw_with(0.5, Some(&ui), true, &cut);
+    held.draw(0.5, Some(&ui), true);
+    assert_eq!(held.renderer.stats().temporal.resets, before, "no held frame resolves");
+    held.draw(0.5, Some(&ui), false);
+    let temporal = held.renderer.stats().temporal;
+    assert_eq!((temporal.resets, temporal.reset), (before + 1, Some(HistoryReset::Cut)));
+    held.draw(0.5, Some(&ui), false);
+    assert_eq!(held.renderer.stats().temporal.reset, None, "and once");
+}
+
+/// A held frame is a frame for what isn't drawn (a pause's trip still arrives): each starts the budget for raising
+/// textures over and counts its own raises, and the meshes freed under the hold go back to the device, the pool at
+/// its floor, while it lasts.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_held_frame_gives_memory_back_and_lets_texture_raises_go_on() {
+    let ui = screen();
+    let mut held = Harness::new(RenderSettings::default());
+    let meshes: Vec<_> =
+        (0..24).map(|_| upload(&mut held.renderer, &sphere(colored([0.2, 0.7, 0.9])))).collect();
+    let stand = |packet: &mut FramePacket| {
+        packet.instances.changed.push(instance(0, meshes[0], at(0.0, 0.0)));
+    };
+    held.draw_with(0.5, Some(&ui), false, &stand);
+    for _ in 0..2 {
+        held.draw(0.5, Some(&ui), true);
+    }
+    let full = held.renderer.stats();
+
+    // Every mesh but the one that stands, freed under the hold.
+    for &mesh in &meshes[1..] {
+        held.renderer.free_mesh(mesh);
+    }
+    held.renderer.compact_meshes();
+    // And a texture raised a level a frame, each the whole of a frame's budget.
+    let id = AssetId::from_bytes([9; 16]);
+    let desc = TextureDesc {
+        format: TextureFormat::Rgba8UnormSrgb,
+        width: 64,
+        height: 64,
+        mip_level_count: 7,
+        swizzle: Default::default(),
+    };
+    let data = |level: u32| vec![level as u8; desc.level_byte_len(level) as usize];
+    let levels: Vec<Vec<u8>> = (0..7).map(data).collect();
+    let tail = TextureTail {
+        texture: Texture {
+            desc: TextureDesc { width: 8, height: 8, mip_level_count: 4, ..desc },
+            levels: levels[3..].iter().map(Vec::as_slice).collect(),
+        },
+        above: 3,
+    };
+    let mut texture = GpuTexture::upload_tail(&held.gpu, &tail, "raised under a hold").expect("the tail");
+    held.renderer.set_mip_budget(1);
+    for level in (0..3u32).rev() {
+        assert!(held.renderer.may_raise(1 << 20), "level {level}: a frame's first raise always fits");
+        let cooked = TextureLevel {
+            texture: id,
+            level,
+            format: desc.format.vk_format(),
+            width: 64 >> level,
+            height: 64 >> level,
+            data: levels[level as usize].clone(),
+        }
+        .to_cooked()
+        .expect("cooked");
+        let raise = [TextureLevel::read(&cooked).expect("a valid level")];
+        held.renderer.raise_texture(id, &mut texture, &raise).expect("raised");
+        assert!(!held.renderer.may_raise(1), "level {level}: and spends it");
+        held.draw(0.5, Some(&ui), true);
+        let stats = held.renderer.stats();
+        assert!(stats.hold.unprepared, "{:?}", stats.hold);
+        assert_eq!(stats.mip_streaming.raises, 1, "level {level}: the frame's own count");
+    }
+    for _ in 0..12 {
+        held.gpu.device().poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+        held.draw(0.5, Some(&ui), true);
+        assert!(held.renderer.stats().hold.unprepared);
+    }
+    let stats = held.renderer.stats();
+    assert_eq!((stats.mip_streaming.raises, stats.mip_streaming.retiring), (0, 0), "the old textures went");
+    assert!(stats.mesh_pool_bytes < full.mesh_pool_bytes / 8, "the freed meshes' room came back");
+    assert!(held.renderer.meshes_at_floor() && !stats.mesh_pool.compacting, "{:?}", stats.mesh_pool);
+    assert_eq!(stats.mesh_pool.retired, 0);
+
+    // The frame that ends it draws what stands from where it now lies.
+    let mut never = Harness::new(RenderSettings::default());
+    let alone = upload(&mut never.renderer, &sphere(colored([0.2, 0.7, 0.9])));
+    never.draw_with(0.5, Some(&ui), false, &|packet| {
+        packet.instances.changed.push(instance(0, alone, at(0.0, 0.0)));
+    });
+    assert_eq!(held.draw(0.5, Some(&ui), false), never.draw(0.5, Some(&ui), false));
 }

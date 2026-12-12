@@ -4515,9 +4515,10 @@ impl Renderer {
                 "a packet named a mesh this renderer doesn't hold, or has freed: its instances draw nothing"
             );
         }
-        // A held frame (M6 F7, the `held` module) draws nothing of the world, so it prepares nothing of it: its
-        // instance deltas, just applied, wait for the next frame that draws, as a lost frame's do.
-        if self.hold.holds_unprepared(self.holds_without_world(packet)) {
+        // A held frame (M6 F7, the `held` module) draws nothing of the world, so it prepares nothing of it, unless
+        // its packet says something of the world that no later one says again.
+        let holds = self.holds_without_world(packet) && !self.says_once(packet);
+        if self.hold.holds_unprepared(holds) {
             self.prepare_held(queue, packet);
             return;
         }
@@ -5009,6 +5010,7 @@ impl Renderer {
         // leaves them unmet too.
         self.shadows.frame_lost();
         self.insets.frame_lost();
+        self.rung_lod_bias.frame_lost();
         // Grass's interaction buffer's frame is made in `prepare` too (M6 W15b).
         self.field.trail_frame_lost();
         let Some(recorded) = recorded else { return };
@@ -6853,10 +6855,30 @@ impl Renderer {
             && self.color_vision.dichromacy().is_none()
     }
 
+    /// Whether `packet`, its instance deltas just applied, says something of the world that no later packet says
+    /// again (M6 Z3): an instance added, moved, given another mesh or removed, or a mesh replaced under one, which
+    /// skinning, the light lists and the views' culling follow from this packet's lists; a pose; or a camera cut.
+    /// A move alone is in neither `freed` nor `meshed`, and the per-object light lists (`ObjectLists::update`) are
+    /// chosen again only for this packet's `changed` instances, so a move held unprepared would keep its old list:
+    /// `what_packets_say_once_under_a_hold_is_drawn_after_it`'s move into the lamp's reach fails without the clause.
+    /// What it says whole every frame (its lights, characters, effects and the rest) isn't asked: the next frame
+    /// that draws says it again. A paused world sends none of these, so its still frames prepare nothing.
+    fn says_once(&self, packet: &FramePacket) -> bool {
+        let slots = self.scene.slots();
+        !packet.instances.changed.is_empty()
+            || !slots.freed().is_empty()
+            || !slots.meshed().is_empty()
+            || !packet.skinned.is_empty()
+            || packet.main_view().is_some_and(|view| view.cut)
+    }
+
     /// A held frame's preparation (M6 F7, [`Self::prepare`]): the interface's alone. Nothing of the world is
-    /// culled, packed, shadowed, lit or uploaded, and nothing is prepared for [`Self::record`] to draw.
+    /// culled, packed, shadowed, lit or uploaded, and nothing is prepared for [`Self::record`] to draw. What was
+    /// freed still goes back to the device, and textures still rise, as under any frame (M6 Z3).
     fn prepare_held(&mut self, queue: &wgpu::Queue, packet: &FramePacket) {
         profiling::scope!("Renderer::prepare_held");
+        self.settle_freed();
+        self.stats.mip_streaming = self.mip_streaming.take_stats();
         self.prepared = None;
         self.checked_build(|renderer| renderer.ui.prepare_pipeline(&packet.ui, &renderer.shaders));
         self.ui.prepare(queue, &packet.ui);
@@ -7854,6 +7876,12 @@ impl Renderer {
         }
     }
 
+    /// The rung's bias the last frame prepared chose its levels by, for tests.
+    #[cfg(test)]
+    pub(crate) fn rung_lod_bias(&self) -> f32 {
+        self.rung_lod_bias.applied()
+    }
+
     /// The lens flares' step's state on the GPU (M6 V10b), read back with a wait: for tests.
     #[cfg(test)]
     pub(crate) fn flare_state(&self) -> crate::post::FlareState {
@@ -7870,6 +7898,12 @@ impl Renderer {
     #[cfg(test)]
     pub(crate) fn skinning(&self) -> &Skinning {
         &self.skinning
+    }
+
+    /// The skinning state, for tests that limit its buffers.
+    #[cfg(test)]
+    pub(crate) fn skinning_mut(&mut self) -> &mut Skinning {
+        &mut self.skinning
     }
 
     /// Temporal AA's state, for tests that read its history back.

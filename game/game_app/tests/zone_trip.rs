@@ -6,6 +6,8 @@
 //! where its scenario starts, rather than being carried through the rest of the trip (M3 Z3f), the stage taken
 //! back there by a trip of its own under the same wipe (M3 G1b). And a game's run restarted in the hub after its
 //! trip there goes home the same way, its run waiting at its first tick until the stage is there (M3 G1b).
+//! And a game sent to the background while its trip swaps the zone (M6 Z3), whose scene the pause's screen holds
+//! (M6 F7), draws the hub it comes back to as one whose renderer never holds.
 //! Each trip brings its zone's look (M5 M6): the hub's day, rigs and probe grid in it, and the stage's day and
 //! no grid again in the proving ground, which names the look-dev day.
 //!
@@ -34,10 +36,12 @@ use game_flow::flow::{FlowCommand, FlowState, Run};
 use game_flow::game::{FlowContent, Game, GameSetup};
 use game_ui::menus::{MenuDocument, PlayerSettings};
 use sapphire_gameplay::replay::RunStart;
-use sapphire_platform::{App, AppControl, AppInitError, AppMetadata, Event, Platform, RunOptions, run_with};
+use sapphire_platform::{
+    App, AppControl, AppInitError, AppMetadata, Event, Platform, RunOptions, Timestamp, run_with,
+};
 use sapphire_render::quality::{QualitySettings, TierId};
 use sapphire_rhi::wgpu;
-use sapphire_stage::{Content, Readback, Stage, StageDesc, headless_gpu};
+use sapphire_stage::{CaptureTextures, Content, Readback, Stage, StageDesc, headless_gpu};
 use sapphire_time::Stopwatch;
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -306,6 +310,7 @@ impl App for OutsideCaller {
         tier_change_after_the_trips(&mut stage)?;
         to_the_title_mid_trip(platform)?;
         restart_after_a_trip(platform)?;
+        suspended_mid_trip(platform)?;
         Ok(Self)
     }
 
@@ -526,6 +531,177 @@ fn restart_after_a_trip(platform: &mut Platform) -> Result<(), AppInitError> {
         stage.renderer.first_use_report()
     );
     println!("zone_trip: a restart in the hub went home in {held} held frames");
+    Ok(())
+}
+
+/// What [`suspend_mid_trip`] saw.
+struct Suspended {
+    /// Each frame from the first the run plays on in, with what it drew: instances, draws and skinned instances.
+    frames: Vec<(Vec<u8>, [u64; 3])>,
+    /// The frames the trip waited under its wipe until it ended, those before the pause among them.
+    waited: u32,
+    /// The frames that held the scene at a pause in the fight, those of them that prepared nothing of the world,
+    /// and the same of the still pause in the hub.
+    fight: [u32; 2],
+    hub: [u32; 2],
+    /// The run's step at the end, and its state's checksum.
+    stands: (u64, u64),
+}
+
+/// The longest the hub may take to come under a pause.
+const MOST_WAIT: Duration = Duration::from_secs(120);
+
+/// Frames a still pause is watched for.
+const PAUSED: u32 = 24;
+
+/// A still pause's frames, no step run, as the app runs none while paused: how many held the scene, and how many
+/// of those prepared nothing of the world.
+fn still_pause(stage: &mut Stage<GameShow>) -> Result<[u32; 2], AppInitError> {
+    let mut counts = [0; 2];
+    for _ in 0..PAUSED {
+        stage.show.drive_view(Duration::from_millis(16));
+        frame(stage)?;
+        let hold = stage.renderer.stats().hold;
+        counts[0] += u32::from(hold.held);
+        counts[1] += u32::from(hold.held && hold.unprepared);
+    }
+    Ok(counts)
+}
+
+/// The player comes back from the pause, its screens closed and the steps on again, as the app's next frame reads
+/// it, `seconds` in.
+fn resume(stage: &mut Stage<GameShow>, seconds: u64) {
+    stage.show.controls.set_paused(false);
+    stage.show.follow_input(Timestamp::from_nanos(seconds * 1_000_000_000));
+    assert!(!stage.show.controls.is_paused(), "the run goes on");
+}
+
+/// A run paused in the fight, then out through the proving ground's exit, the app sent to the background while the
+/// trip waits under its wipe for the hub, and back once the hub's in, on a renderer that holds the scene or not.
+/// On Mobile-Low, whose frame is what it draws and not what came before it: no temporal history, and no ground that
+/// reads the reflection probes, which keep the sky cube's faces as they stood when the hub's set was composed (M6
+/// E4). Its textures are whole, so how long they took to load doesn't show.
+fn suspend_mid_trip(platform: &mut Platform, holds: bool) -> Result<Suspended, AppInitError> {
+    let gpu = headless_gpu()?;
+    let documents = FightDocuments::read(platform.content()).map_err(AppInitError::msg)?;
+    let screens = MenuDocument::read(platform.content()).map_err(AppInitError::msg)?;
+    let player = QualitySettings { tier: Some(TierId::MobileLow), ..QualitySettings::default() };
+    let mut desc = fight_stage(StageDesc::new(platform.host(), &gpu, FORMAT, player));
+    assert!(!desc.settings.temporal, "a tier with no history");
+    desc.settings.hold_scene = holds;
+    let mut content = Content::new(platform.host(), desc.character, desc.sky)?;
+    let mut show = GameShow::new(documents, screens, PlayerSettings::default())?;
+    let option = CombatOption::Run {
+        scenario: "ground-trip".to_owned(),
+        start: RunStart::default(),
+        script: None,
+        keep: None,
+    };
+    let combat = show.shown.fight.prepare_stock_combat(&option, &mut content)?;
+    let mut stage = Stage::new_with_content(gpu, desc, content)?.with_show(show);
+    let Stage { show, scene, content, renderer, gpu, quality, .. } = &mut stage;
+    show.stand(combat, scene, content, renderer, gpu, quality.active().id)?;
+    stage.capture_textures = CaptureTextures::Whole;
+    stage.show.open_fight();
+    let ground = stage.scene.zone_on_stage();
+    for _ in 0..10 {
+        play(&mut stage)?;
+    }
+    stage.show.leave_foreground();
+    assert!(stage.show.controls.is_paused(), "someone's playing the run");
+    let fight = still_pause(&mut stage)?;
+    resume(&mut stage, 1);
+    for _ in 0..10 {
+        play(&mut stage)?;
+    }
+
+    let Stage { show, scene, content, .. } = &mut stage;
+    show.shown.fight.take_exit(scene, content, "to_proving_hub").map_err(AppInitError::msg)?;
+    let phase = |stage: &Stage<GameShow>| stage.show.shown.fight.show.trip_phase();
+    let mut waited = 0;
+    while phase(&stage) != Some(TripPhase::Swapping) {
+        assert!(waited < MOST_FRAMES, "the trip's wipe never covered");
+        play(&mut stage)?;
+        waited += 1;
+    }
+    stage.show.leave_foreground();
+    assert_eq!(stage.scene.zone_on_stage(), ground, "the hub's still to come");
+    let at = tick(&stage);
+    // In real time, since a held frame takes far less than one and the hub's load and builds take what they take.
+    // All of it that a paused frame brings in: its reflection probes are composed by frames that draw, so with the
+    // scene held the trip itself ends on the return, its wipe down until then.
+    let waiting = Stopwatch::start();
+    let came = |Stage { scene, content, .. }: &Stage<GameShow>| {
+        let (meshes, kinds) = (content.meshes_given_back(), content.zone_field_kinds_in());
+        scene.zone_on_stage() != ground
+            && scene.zone_settled()
+            && meshes
+            && kinds
+            && content.textures_at_plan()
+    };
+    while !came(&stage) {
+        assert!(waiting.elapsed() < MOST_WAIT, "the hub never came under the pause: {:?}", phase(&stage));
+        stage.show.drive_view(Duration::from_millis(16));
+        frame(&mut stage)?;
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    // What still came in as it settled, then a still pause.
+    still_pause(&mut stage)?;
+    let hub = still_pause(&mut stage)?;
+    assert_eq!(tick(&stage), at, "and no step ran");
+
+    resume(&mut stage, 2);
+    let mut frames = Vec::new();
+    let mut after = 0;
+    while after < 10 {
+        assert!(frames.len() < MOST_FRAMES as usize, "the trip never ended");
+        // While the trip still waits under its wipe, frames with no time in them, so both runs' clocks agree after.
+        let arriving = phase(&stage).is_some_and(TripPhase::holds_simulation);
+        if !arriving {
+            stage.step();
+        }
+        stage.show.drive_view(if arriving { Duration::ZERO } else { Duration::from_millis(16) });
+        let pixels = frame(&mut stage)?;
+        let stats = stage.renderer.stats();
+        assert!(!stats.hold.held, "the world draws again: {:?}", stats.hold);
+        if arriving {
+            waited += 1;
+            assert!(waited < MOST_FRAMES, "the hub never came whole on the return");
+            continue;
+        }
+        let drew = [stats.instances, stats.draws, stats.skinning.instances].map(u64::from);
+        frames.push((pixels, drew));
+        after += u32::from(phase(&stage).is_none());
+    }
+    let last = stage.show.shown.fight.show.last_trip().expect("it went");
+    assert!(last.error.is_none(), "{last:?}");
+    let combat = stage.show.shown.fight.combat.as_ref().expect("the run stands");
+    let stands = (combat.simulation().tick(), combat.simulation().checksum());
+    Ok(Suspended { frames, waited, fight, hub, stands })
+}
+
+/// The app sent to the background in the middle of a trip (M4 S6), while its wipe covers and the hub's still to
+/// come: the hub swaps in under the pause, whose screen holds the scene (M6 F7), and every frame from the return on
+/// is the one a renderer that never holds draws. And a still pause costs nothing of the world, in the fight and in
+/// the hub with its crowd.
+fn suspended_mid_trip(platform: &mut Platform) -> Result<(), AppInitError> {
+    let held = suspend_mid_trip(platform, true)?;
+    let drawn = suspend_mid_trip(platform, false)?;
+    println!(
+        "zone_trip: suspended mid-trip; of {PAUSED} paused frames, held and unprepared: {:?} in the fight, {:?} \
+         in the hub; the trip's own frames: {} held, {} drawn",
+        held.fight, held.hub, held.waited, drawn.waited
+    );
+    assert_eq!((drawn.fight, drawn.hub), ([0; 2], [0; 2]), "its renderer never holds");
+    assert!(held.fight[0] >= PAUSED - 2 && held.fight[1] >= held.fight[0] - 1, "{:?}", held.fight);
+    assert_eq!(held.hub, [PAUSED; 2], "a still pause prepares nothing of the world");
+    assert_eq!(held.stands, drawn.stands, "the run is where it was");
+    assert_eq!(held.frames.len(), drawn.frames.len());
+    for (index, (held, drawn)) in held.frames.iter().zip(&drawn.frames).enumerate() {
+        assert_eq!(held.1, drawn.1, "frame {index} from the return: instances, draws and skinned instances");
+        let differ = held.0.iter().zip(&drawn.0).filter(|(a, b)| a != b).count();
+        assert_eq!(differ, 0, "frame {index} from the return is the one a renderer that never holds draws");
+    }
     Ok(())
 }
 

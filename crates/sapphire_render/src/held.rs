@@ -9,12 +9,17 @@
 //!   held picture, with the insets' pictures it shows. No pass of the world's is recorded: no skinning, shadow,
 //!   prepass, main pass, temporal resolve, effects or post. The world's owners take the frame as one that never
 //!   ran (the renderer's `settle_last_frame`), so a frame after the hold carries on from the hold's first, as
-//!   after a lost frame; what the packets changed meanwhile (instances, poses) is uploaded by it.
+//!   after a lost frame; what the packets changed meanwhile (instances, poses, a cut) is drawn by it.
 //! - **Nor is any of the world prepared,** where the packet shows no inset (whether one redraws is the world's
-//!   preparation's to say): `prepare` applies the packet's instance deltas, kept for the next frame that draws,
-//!   and prepares the interface alone; nothing is culled, packed, lit, shadowed or staged for upload
-//!   ([`HoldStats::unprepared`]). A held frame's graph ages none of the pool's (`FrameGraph::mark_held`), so
+//!   preparation's to say) and says nothing once: `prepare` prepares the interface alone; nothing is culled,
+//!   packed, lit, shadowed or staged for upload ([`HoldStats::unprepared`]). What was freed still goes back to the
+//!   device and textures still rise. A held frame's graph ages none of the pool's (`FrameGraph::mark_held`), so
 //!   the frame after a long hold makes none again.
+//! - **A packet that says something once has the world prepared,** though not drawn (M6 Z3): an instance added,
+//!   moved, given another mesh or removed, a pose, a camera cut. Each is said to the renderer in one packet, and
+//!   its owners follow it from that packet alone (an instance placed in skinning's buffers and posed, the light
+//!   lists of one that moved, the cut temporal AA drops its history at), so a pause a trip ends under draws the
+//!   new zone whole when it lifts. A paused world changes none of them, so its still frames stay unprepared.
 //! - **A frame draws whole instead,** taking the hold again, where it can't be held as it is: the target's size
 //!   changed (which `prepare` knows where its caller said the size first, as a stage does every frame,
 //!   [`Renderer::set_target_size`](crate::Renderer::set_target_size); a frame no one said it of finds out at
@@ -50,8 +55,8 @@ pub struct HoldStats {
     pub passes: u32,
     /// The held picture's texture, while a hold keeps one.
     pub bytes: u64,
-    /// Whether the frame prepared nothing of the world either: a held frame whose packet shows no inset, which
-    /// applies its instance deltas for the next frame that draws and prepares the interface alone.
+    /// Whether the frame prepared nothing of the world either: a held frame whose packet shows no inset and says
+    /// nothing once (no instance delta, pose or cut), which prepares the interface alone.
     pub unprepared: bool,
 }
 
@@ -238,6 +243,9 @@ fn bytes(size: (u32, u32), format: wgpu::TextureFormat) -> u64 {
     let texel = format.block_copy_size(None).unwrap_or(4);
     u64::from(size.0) * u64::from(size.1) * u64::from(texel)
 }
+
+#[cfg(test)]
+mod gpu_tests;
 
 #[cfg(test)]
 mod tests {

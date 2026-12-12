@@ -261,8 +261,10 @@ pub struct FramePacket {
     /// that took the hold drew it, not drawn again, with this frame's interface over it. A game asks while a
     /// modal screen is up over a paused fight; the renderer draws the frame whole where it can't hold
     /// ([`RenderSettings::hold_scene`](crate::RenderSettings::hold_scene) off, an inset drawing, a debug view),
-    /// and the frame that asks first is drawn whole too. Its instance deltas, poses and the rest still apply,
-    /// for the frame that ends the hold. False, the default, draws every frame.
+    /// and the frame that asks first is drawn whole too. Its instance deltas, its poses and a camera cut still
+    /// apply, for the frame that ends the hold: a held frame with any of them has the world prepared, though not
+    /// drawn (M6 Z3), and one with none, as a paused fight's, only its interface. False, the default, draws every
+    /// frame.
     pub hold_scene: bool,
 }
 

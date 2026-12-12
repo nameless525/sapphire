@@ -162,6 +162,7 @@ On a phone, use `xcrun simctl io booted screenshot <png>` on the iOS Simulator, 
   Every pull request runs all three.
 - **Gates:** the mean error, the 99th-percentile error and the worst 16×16 tile's mean error, not the maximum, because hard two-tone edges flip whole pixels between backends. Spec §9 has the numbers.
 - **One scene:** `--scene <name>`. **A shard:** `--shard <index>/<count>`.
+- **The cook a scene draws:** the desktop's, a phone tier's scene too, unless its row says `cook: mobile` (the `cook-` scenes). Those draw what a phone ships, whose ASTC textures only Metal samples here: the run cooks it only when it draws one, and the other two families leave them out and say so. A look change on terrain, water or foliage is judged on both cooks.
 - **On failure:** `target/golden/` gets the capture (`.actual.png`) and a FLIP error map (`.diff.png`). CI uploads the folder for 7 days.
 - **A new scene or an intended change:**
   1. A scene is a row in `scenes.ron`.

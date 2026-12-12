@@ -8,8 +8,8 @@
 //! The kinds a zone's foliage document names ([`FieldKind`]: a static foliage mesh each, and whether
 //! it casts shadows), set once a zone ([`Renderer::set_field_kinds`](crate::Renderer::set_field_kinds)),
 //! and the cells a zone has active, each a list of chunks ([`FieldChunk`]: one kind's plants whose
-//! roots lie in one 16 m square, with the box around their roots), placed and taken out a cell at
-//! a time ([`Renderer::place_field_cell`](crate::Renderer::place_field_cell),
+//! roots lie in one 16 m square, the ring's grass in one 8 m block of it, with the box around their
+//! roots), placed and taken out a cell at a time ([`Renderer::place_field_cell`](crate::Renderer::place_field_cell),
 //! [`Renderer::remove_field_cell`](crate::Renderer::remove_field_cell): what the stage calls with
 //! the cells a zone's `CellHost::place_scatter` holds at their activation (M6 G2b), and the sandbox's
 //! `--foliage field` stand and the tests). Every
@@ -28,6 +28,8 @@
 //!   same boxes, as spheres, against its fit, and leaves out the kinds that cast no shadow: grass
 //!   (G6b's opaque blades) casts none on any tier, which only the field can keep, since no material
 //!   holds a shadow flag.
+//!   A chunk of the ring's grass whose nearest root lies past the ring ([`FieldSettings::grass_ring`]) is left out
+//!   too (M6 G11): the vertex stage would shrink every one of its plants to a point.
 //! - **Levels, by chunk and kind:** a chunk draws its kind's mesh at the level its nearest point's
 //!   distance from the camera reaches in [`FieldSettings::level_distances`], clamped to the levels
 //!   the mesh has, with hysteresis: it goes coarser as soon as it is past a distance, and comes back
@@ -260,7 +262,8 @@ pub struct FieldKind {
     /// plants shrink into the ground over the ring's last [`GRASS_FADE`] metres. Off for every
     /// other kind, grass placed otherwise among them (a stand's), which stands whole at any
     /// distance. Nothing refuses a kind both ring grass and casting: its casters wouldn't shrink
-    /// (`vs_foliage_field_caster`), so it would cast whole in the band. The zone never sets both.
+    /// (`vs_foliage_field_caster`), so it would cast whole in the band and, by chunks, past it. The
+    /// zone never sets both.
     pub ring_grass: bool,
     /// A tree's impostor atlas (M6 W16): drawn in its coarsest level's place in the main view. `None` for
     /// cover, or a tree without one: its coarsest level draws.
@@ -1353,7 +1356,12 @@ impl FieldLists {
             let vine = self.kinds[chunk.kind as usize].vine;
             let near_vines = vine && settings.vine_reach > 0;
             let beyond = vine && (!settings.vines || (near_vines && distance > settings.vine_reach as f32));
-            let drawable = kind.format.is_some() && chunk.count > 0 && !beyond;
+            // Ring grass past the ring (M6 G11): every plant of it a point (`foliage.wgsl`'s `field_grass_share`).
+            let gone = self.grass_ring > 0.0 && self.kinds[chunk.kind as usize].ring_grass && {
+                let nearest = eye.clamp(chunk.roots.0, chunk.roots.1) - eye;
+                nearest.x * nearest.x + nearest.z * nearest.z >= self.grass_ring * self.grass_ring
+            };
+            let drawable = kind.format.is_some() && chunk.count > 0 && !beyond && !gone;
             if !drawable || frame.frustum.excludes_box(min, max) {
                 self.stats.chunks_culled += 1;
                 (chunk.held, chunk.fade) = (None, None);

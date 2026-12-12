@@ -144,6 +144,28 @@ fn a_plants_transform_is_its_scale_then_yaw_then_root() {
     assert_eq!(&bytes[12..], &[64, 255, 9, 0]);
 }
 
+/// M6 G11: a chunk of the ring's grass is left out once its nearest root is past the ring across the ground, however
+/// far below the eye it lies; one the ring still reaches, a kind not of the ring, and any with no ring draw.
+#[test]
+fn ring_grass_past_the_ring_draws_nothing() {
+    let mut lists = lists(&[false, false], vec![kind(1), kind(1)]);
+    lists.kinds[0].ring_grass = true;
+    let (inside, past, other) =
+        (chunk_plants(-4.0, -27.0, 8), chunk_plants(-4.0, -60.0, 8), chunk_plants(-4.0, -60.0, 5));
+    lists.place([0, 0], &[chunk(0, &inside), chunk(0, &past), chunk(1, &other)]).unwrap();
+    let camera = camera();
+    let nearest = past.iter().map(|plant| Vec3::from(plant.position)).map(|at| at.x.hypot(at.z));
+    let nearest = nearest.fold(f32::MAX, f32::min);
+    let drawn = |lists: &mut FieldLists, grass_ring: u32| {
+        cull(lists, &frame(&camera, FieldSettings { grass_ring, ..FieldSettings::default() }));
+        lists.stats.plants_by_level.iter().sum::<u32>()
+    };
+    assert_eq!(drawn(&mut lists, nearest.ceil() as u32 + 1), 21, "the ring reaches it");
+    assert_eq!(drawn(&mut lists, 30), 13, "past the ring, and the other kind's drawn");
+    assert_eq!(lists.stats.chunks_culled, 1);
+    assert_eq!(drawn(&mut lists, 0), 21, "no ring");
+}
+
 #[test]
 fn chunks_out_of_view_draw_nothing_and_in_view_draw_once_a_kind_and_level() {
     let mut lists = lists(&[true, true], vec![kind(1), kind(1)]);

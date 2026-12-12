@@ -32,11 +32,11 @@ fn set(coord: [i32; 2]) -> AlignedVec {
     ScatterSet::from_placed(coord, vec![Placed { kind: 0, id: 0, instance }]).to_cooked().unwrap()
 }
 
-/// `count` clumps of grass, kind 1, along chunk `chunk`'s diagonal.
+/// `count` clumps of grass, kind 1, along one side of chunk `chunk`, a metre apart: in two of its quarters.
 fn clumps(chunk: [i32; 2], count: usize) -> Vec<(u32, ScatterInstance)> {
     let corner = chunk.map(|value| value as f32 * 16.0);
     (0..count)
-        .map(|at| (1, ScatterInstance::new([corner[0] + at as f32, 0.5, corner[1] + at as f32], 0, 0, 0, 0)))
+        .map(|at| (1, ScatterInstance::new([corner[0] + at as f32, 0.5, corner[1]], 0, 0, 0, 0)))
         .collect()
 }
 
@@ -68,9 +68,9 @@ fn a_cells_set_and_its_grass_go_together() {
     assert!(cells.settled());
     cells.place_grass([0, 0], [1, 1], &clumps([1, 1], 3));
     cells.place_grass([1, 0], [4, 0], &clumps([4, 0], 2));
-    assert_eq!(flush(&mut cells), [('+', [0, 0], vec![0, 1], 4), ('+', [1, 0], vec![1], 2)]);
+    assert_eq!(flush(&mut cells), [('+', [0, 0], vec![0, 1, 1], 4), ('+', [1, 0], vec![1, 1], 2)]);
     let stats = cells.stats();
-    assert_eq!((stats.cells, stats.chunks, stats.plants, stats.grass_sent), (2, 3, 6, 2));
+    assert_eq!((stats.cells, stats.chunks, stats.plants, stats.grass_sent), (2, 5, 6, 2));
     assert_eq!((stats.grass_chunks, stats.grass_plants, stats.resident_kinds), (2, 5, 1));
     assert_eq!(flush(&mut cells), [], "nothing changed");
     assert_eq!(cells.stats().grass_sent, 0);
@@ -88,7 +88,7 @@ fn grass_and_sets_leave_alone_and_an_empty_cell_goes() {
     flush(&mut cells);
     cells.remove([0, 0]);
     cells.remove_grass([1, 0], [4, 0]);
-    assert_eq!(flush(&mut cells), [('+', [0, 0], vec![1], 3), ('-', [1, 0], vec![], 0)]);
+    assert_eq!(flush(&mut cells), [('+', [0, 0], vec![1, 1], 3), ('-', [1, 0], vec![], 0)]);
     cells.remove_grass([0, 0], [1, 1]);
     cells.remove_grass([0, 0], [1, 1]);
     assert_eq!(flush(&mut cells), [('-', [0, 0], vec![], 0)]);
@@ -107,26 +107,35 @@ fn a_chunk_without_grass_sends_nothing() {
     cells.place_grass([0, 0], [2, 1], &clumps([2, 1], 2));
     flush(&mut cells);
     cells.place_grass([0, 0], [1, 1], &[]);
-    assert_eq!(flush(&mut cells), [('+', [0, 0], vec![1], 2)]);
+    assert_eq!(flush(&mut cells), [('+', [0, 0], vec![1, 1], 2)]);
 }
 
-/// A clump's kinds group into a chunk each, its box round their roots, whatever order they came in.
+/// A clump's kinds group into a chunk each a quarter of the square, its box round their roots, whatever order they
+/// came in and wherever the zone lies.
 #[test]
-fn a_grass_chunk_groups_its_clumps_by_kind() {
-    let mut cells = FieldCells::default();
-    let mut plants = clumps([0, 0], 3);
-    plants[1].0 = 0;
-    cells.place_grass([0, 0], [0, 0], &plants);
-    let mut chunks = Vec::new();
-    cells.flush(|change| {
-        if let FieldChange::Place { chunks: sent, .. } = change {
-            chunks = sent.to_vec();
-        }
-    });
-    assert_eq!(chunks.len(), 2);
-    assert_eq!((chunks[0].kind, chunks[0].plants.clone()), (0, 0..1));
-    assert_eq!((chunks[1].kind, chunks[1].plants.clone()), (1, 1..3));
-    assert_eq!((chunks[1].roots_min, chunks[1].roots_max), ([0.0, 0.5, 0.0], [2.0, 0.5, 2.0]));
+fn a_grass_chunk_groups_its_clumps_by_kind_and_quarter() {
+    for offset in [0.0f32, 1000.3] {
+        let at = |x: f32, z: f32| ScatterInstance::new([offset + x, 0.5, offset + z], 0, 0, 0, 0);
+        let mut plants = vec![(1, at(1.0, 1.0)), (0, at(15.0, 15.0)), (1, at(14.0, 2.0)), (1, at(3.0, 2.0))];
+        plants.extend([(1, at(2.0, 13.0)), (1, at(1.0, 15.0)), (0, at(13.0, 14.0)), (1, at(9.0, 9.0))]);
+        let mut cells = FieldCells::default();
+        cells.place_grass([0, 0], [0, 0], &plants);
+        let mut sent = Vec::new();
+        cells.flush(|change| {
+            if let FieldChange::Place { chunks, plants, .. } = change {
+                sent = chunks.to_vec();
+                assert_eq!(plants.len(), 8);
+            }
+        });
+        let found: Vec<_> = sent.iter().map(|chunk| (chunk.kind, chunk.plants.clone())).collect();
+        assert_eq!(found, [(0, 0..2), (1, 2..4), (1, 4..5), (1, 5..7), (1, 7..8)]);
+        let box_of = |chunk: &CellChunk| (chunk.roots_min, chunk.roots_max);
+        assert_eq!(box_of(&sent[1]), (at(1.0, 1.0).position, at(3.0, 2.0).position));
+        assert_eq!(box_of(&sent[3]), (at(1.0, 13.0).position, at(2.0, 15.0).position));
+        assert!(sent.iter().all(|chunk| {
+            [0, 2].iter().all(|&axis| chunk.roots_max[axis] - chunk.roots_min[axis] <= 8.0)
+        }));
+    }
 }
 
 /// Kinds set again (a new renderer's field, which holds no cell) send every cell again; a zone leaving takes

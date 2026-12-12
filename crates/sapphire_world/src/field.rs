@@ -7,7 +7,9 @@
 //! chunk at a time ([`FieldCells::place_grass`]), as the [ring](ring::GrassRing) places it, at most
 //! [`StreamBudget::grass_chunks`](crate::streaming::StreamBudget) chunks a frame (8 on the desktops, 4 on the
 //! phones), and goes to the field with the cell its square lies in, so the field holds a cell's plants, set
-//! and grass, as one. A cell taken out ([`FieldCells::remove`]) or a grass chunk let go of
+//! and grass, as one. A grass chunk's plants of a kind are sent as up to four chunks, a quarter of its square each
+//! (M6 G11), so the field leaves out what lies beside the view or past the ring by blocks of 8 metres and not of 16.
+//! A cell taken out ([`FieldCells::remove`]) or a grass chunk let go of
 //! ([`FieldCells::remove_grass`]) leaves the field at the next flush, so nothing it held is lost or left behind.
 //! Which kinds are grass is the zone's foliage's to say: a kind a grass rule places (`CookedFoliageKind::grass`).
 //!
@@ -28,7 +30,8 @@ use std::ops::Range;
 use sapphire_zone::foliage::{ArchivedCookedFoliageKind, FoliageModel, ScatterInstance};
 use sapphire_zone::{ArchivedFoliage, ArchivedScatterSet};
 
-/// One chunk of a placed cell: a kind's plants in one chunk square, and the box round their roots.
+/// One chunk of a placed cell: a kind's plants in one chunk square, grass in one quarter of it, and the box round
+/// their roots.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CellChunk {
     /// Its kind's index in the zone's foliage.
@@ -177,6 +180,7 @@ impl FieldCells {
 
     /// Holds grass chunk `chunk`'s `plants`, each a kind's index and its clump, already in the world's space,
     /// with cell `coord`, whose square its square lies in: they go to the field with the cell at the next flush.
+    /// Each kind's are parted by the chunk's quarters, each with a box of its own (see the [module docs](self)).
     /// A chunk with none is held as nothing, and sends its cell again only if it held grass there.
     pub fn place_grass(&mut self, coord: [i32; 2], chunk: [i32; 2], plants: &[(u32, ScatterInstance)]) {
         if plants.is_empty() {
@@ -185,12 +189,28 @@ impl FieldCells {
             return;
         }
         let mut part = Part::default();
+        // The quarters part at the middle of the plants' own box, so they hold wherever the zone lies.
+        let range = |axis: usize| {
+            plants
+                .iter()
+                .map(|(_, plant)| plant.position[axis])
+                .fold((f32::MAX, f32::MIN), |(low, high), at| (low.min(at), high.max(at)))
+        };
+        let middle = [0, 2].map(|axis| {
+            let (low, high) = range(axis);
+            (low + high) * 0.5
+        });
+        let quarter = |plant: &ScatterInstance| {
+            u32::from(plant.position[0] > middle[0]) + 2 * u32::from(plant.position[2] > middle[1])
+        };
         let mut sorted: Vec<&(u32, ScatterInstance)> = plants.iter().collect();
-        sorted.sort_by_key(|(kind, _)| *kind);
+        sorted.sort_by_key(|(kind, plant)| (*kind, quarter(plant)));
+        let mut block = None;
         for (kind, plant) in sorted {
+            let same = block.replace((*kind, quarter(plant))) == Some((*kind, quarter(plant)));
             let start = part.plants.len();
             part.plants.push(*plant);
-            match part.chunks.last_mut().filter(|last| last.kind == *kind) {
+            match part.chunks.last_mut().filter(|_| same) {
                 Some(last) => {
                     last.roots_min =
                         std::array::from_fn(|axis| last.roots_min[axis].min(plant.position[axis]));

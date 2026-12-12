@@ -4994,6 +4994,9 @@
             // at a storm's sea, its bands greyed and darkened, its ripples roughened by the storm and the rain, and
             // whitecaps breaking on its swell's crests, on Desktop-High; then Mobile-Low, whose flat sea neither rings
             // nor whitecaps and greys alone. The storm's fog would hide the sea from the beach, so it is pinned off.
+            // `--weather 1,1` lays the shares the storm has left once it has rained a while, which a state shown by the
+            // flag doesn't settle: the sand soaked dark on Desktop-High and dry on Mobile-Low, the player in the
+            // storm's cool key with no hard shadow on the sand, and a soft rim on her from the sky (M6 W24).
             // Mobile-Low's far sea speckles: that is the ripples' generated noise, which no pixel's footprint fades
             // (`water_ripple`, older than H6, on every body and tier), made plainer by the storm's darker bands and
             // the fog pinned off; it is the water look row's (H8a).
@@ -5001,16 +5004,18 @@
                 name: "ocean-storm-rain",
                 ticks: 600,
                 args: ["--zone", "nature", "--shedding", "off", "--zone-walk", "coast_dive:4", "--time-of-day", "10",
-                       "--weather-state", "storm", "--sea", "storm", "--tier", "desktop-high", "--capture-frames", "32",
-                       "--ao", "off", "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes", "--fog", "off"],
+                       "--weather-state", "storm", "--weather", "1,1", "--sea", "storm", "--tier", "desktop-high",
+                       "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes",
+                       "--no-fog-volumes", "--fog", "off"],
                 ci_seconds: (lavapipe: 21.6, warp: 118.1),
             ),
             (
                 name: "ocean-storm-rain-mobile-low",
                 ticks: 600,
                 args: ["--zone", "nature", "--shedding", "off", "--zone-walk", "coast_dive:4", "--time-of-day", "10",
-                       "--weather-state", "storm", "--sea", "storm", "--tier", "mobile-low", "--capture-frames", "32",
-                       "--ao", "off", "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes", "--fog", "off"],
+                       "--weather-state", "storm", "--weather", "1,1", "--sea", "storm", "--tier", "mobile-low",
+                       "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes",
+                       "--no-fog-volumes", "--fog", "off"],
                 ci_seconds: (lavapipe: 71.1, warp: 64.9),
             ),
             // Wet surfaces (M5 L4). The proving ground's yard at night after rain: its paving darkened, glossed

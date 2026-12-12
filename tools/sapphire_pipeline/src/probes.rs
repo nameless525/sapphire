@@ -87,8 +87,8 @@ pub(crate) mod bvh;
 #[cfg(test)]
 mod tests;
 
-use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use glam::{Quat, Vec2, Vec3, Vec4};
@@ -296,30 +296,33 @@ pub(crate) fn impostor_dependencies<'a>(
 }
 
 /// What a bake of `meshes` under `timeline` reads, for a source at `source`: each mesh and every material
-/// its slots name, by their keys, and the keys as they resolve. Checks that each mesh is one of the
-/// tree's, cooked.
+/// its slots name, each once by its key, and the keys as they resolve. A mesh is read once, however often it's
+/// placed. Checks that each mesh is one of the tree's, cooked.
 pub fn scene_dependencies<'a>(
     meshes: impl Iterator<Item = AssetId>,
     timeline: &BakeTimeline,
     source: &Path,
     input: impl Fn(AssetId) -> Option<ProbeInput<'a>>,
 ) -> Result<Vec<Dependency>, ProbeCookError> {
-    let mut dependencies = Vec::new();
+    let mut cooked = BTreeMap::new();
+    let mut read = HashSet::new();
     for mesh in meshes {
+        if !read.insert(mesh) {
+            continue;
+        }
         let (path, key) = cooked_mesh(mesh, &input)?;
-        dependencies.push(Dependency::Asset { id: mesh, key });
+        cooked.insert(mesh, key);
         for id in material_ids(&read_mesh(path)?) {
             if let Some((_, key)) = input(id).and_then(|material| material.cooked) {
-                dependencies.push(Dependency::Asset { id, key });
+                cooked.insert(id, key);
             }
         }
     }
+    let mut dependencies = by_key(cooked);
     dependencies.push(Dependency::File {
         path: KEYS_DEPENDENCY.to_owned(),
         hash: keys_hash(&keys(timeline, source)?),
     });
-    dependencies.sort_by(|a, b| format!("{a:?}").cmp(&format!("{b:?}")));
-    dependencies.dedup();
     Ok(dependencies)
 }
 

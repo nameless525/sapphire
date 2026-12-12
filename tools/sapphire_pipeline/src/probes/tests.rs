@@ -892,3 +892,39 @@ fn a_meshs_dependency_is_one_however_often_its_placed_in_the_order_its_text_sort
     let error = mesh_dependencies(missing.into_iter(), known).unwrap_err();
     assert!(matches!(error, ProbeCookError::NotAMesh { id: named } if named == id(1001)), "{error:?}");
 }
+
+/// What a bake depends on is each mesh it places and every material those name, once, and the day's keys, in the
+/// order their text sorts; and a mesh placed many times is read once (M6 C11b).
+#[test]
+fn a_bake_reads_each_mesh_once_however_often_its_placed() {
+    let scratch = TempDir::new("probe_dependencies");
+    let source = scratch.path().join("content");
+    write_tree(&source, [0.8, 0.2, 0.1, 1.0], Wall::Stone);
+    let options = CookOptions { cook: Cook::Desktop, cache: None, locked: true, editor: false };
+    let report = cook_dir(&source, &scratch.path().join("out"), &options).unwrap();
+    let by_name = |name: &str| report.assets.iter().find(|asset| asset.output.ends_with(name)).unwrap();
+    let court = by_name("court.smesh");
+    let settings = ImportSettings::Gltf(crate::meta::MeshSettings::default());
+    // A mesh is asked for once each time it's read.
+    let asked = std::cell::Cell::new(0);
+    let input = |id: AssetId| {
+        let asset = report.assets.iter().find(|asset| asset.id == id)?;
+        asked.set(asked.get() + usize::from(id == court.id));
+        Some(ProbeInput {
+            source: &asset.source,
+            settings: &settings,
+            mesh: id == court.id,
+            cooked: Some((asset.output.as_path(), asset.key)),
+        })
+    };
+    let placed = std::iter::repeat_n(court.id, 40);
+    let read = scene_dependencies(placed, &BakeTimeline::DefaultDay, Path::new(""), input).unwrap();
+    assert_eq!(asked.get(), 1);
+    let day = keys_hash(&keys(&BakeTimeline::DefaultDay, Path::new("")).unwrap());
+    let mut expected = vec![Dependency::File { path: KEYS_DEPENDENCY.to_owned(), hash: day }];
+    for asset in [court, by_name("wall.smat"), by_name("floor.smat")] {
+        expected.push(Dependency::Asset { id: asset.id, key: asset.key });
+    }
+    expected.sort_by(|a, b| format!("{a:?}").cmp(&format!("{b:?}")));
+    assert_eq!(read, expected);
+}

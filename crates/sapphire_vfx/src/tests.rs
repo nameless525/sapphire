@@ -20,6 +20,7 @@ mod levels;
 mod lights;
 mod meshes;
 mod strips;
+mod tint;
 
 const TICK: f32 = 1.0 / 60.0;
 
@@ -35,6 +36,7 @@ fn dots(name: &str, spawn: Spawn) -> EmitterDesc {
         facing: Facing::default(),
         light: Light::Emissive,
         step: None,
+        tinted: true,
         additive: 1.0,
         soft: 0.02,
         size_scale: (1.0, 1.0),

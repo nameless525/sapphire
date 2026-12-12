@@ -2,10 +2,14 @@
 //! each drawing on the systems the reference games' effects are made of. **Combat**: a blow's sparks with
 //! sub-emitters, a slash's crescent, a dash's ribbon, a critical blow's shards, a shield's shards, a parry, and the
 //! dust of a step and a landing in banded light on threes. **Magic**: a charge and its release (a ribbon wound up, a
-//! ring that bends the picture), a lance and a chain to a target (beams), a fireball whose embers leave banded smoke
-//! as they die, heat shimmer, an aura of ribbons and a rune circle (a decal, stateless motes). **The world**: a
-//! campfire, a torch, a chimney's smoke, a bank of mist (stateless), water splashing (collisions' events), petals
-//! drifting, breath in the cold and a dust devil (mesh particles).
+//! ring that bends the picture), a lance and a chain to a target (beams), a fireball whose embers leave banded smoke as
+//! they die, heat shimmer (sprites that bend the picture), an aura of ribbons and a rune circle (a decal, stateless
+//! motes). **The world**: a campfire, a torch, a chimney's smoke, a bank of mist (stateless), water splashing
+//! (collisions' events), petals drifting, breath in the cold and a dust devil (mesh particles).
+//!
+//! **Combat's read as drawn lines, not haze** (M6 N15): a white core a few pixels wide that no tint reaches, and a
+//! narrow coloured edge written near white, which whoever plays it tints to its fighter's element
+//! ([`VfxWorld::set_tint`](crate::VfxWorld::set_tint)).
 //!
 //! Combat's and magic's end by themselves, so a cue row can play them (rows refuse an endless effect); the world's
 //! play until they're stopped, as a zone's placed effects loop. Every shape is generated: a game lays painted sheets

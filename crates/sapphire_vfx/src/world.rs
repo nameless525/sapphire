@@ -7,8 +7,9 @@ use std::f32::consts::TAU;
 use glam::{Quat, Vec2, Vec3};
 use sapphire_look::vfx::stateless::particles_hash;
 use sapphire_look::{
-    StatelessEmitter, StatelessInstance, VfxBend, VfxBound, VfxFrame, VfxMeshParticle, VfxPointLight,
-    VfxRibbonPoint, VfxSheet, VfxSprite, VfxSpriteBend, VfxStatelessEmitter, VfxStats, drawing_time,
+    StatelessEmitter, StatelessInstance, VfxBend, VfxBound, VfxFrame, VfxMesh, VfxMeshParticle,
+    VfxPointLight, VfxRibbonPoint, VfxSheet, VfxSprite, VfxSpriteBend, VfxStatelessEmitter, VfxStats,
+    drawing_time,
 };
 use sapphire_serialize::AssetId;
 
@@ -204,7 +205,7 @@ struct Slot {
     /// The wind its particles' `Wind` forces carry them by in place of the world's, where its owner said
     /// ([`VfxWorld::set_air`], M6 G5): a falling leaf's, in a world whose own air is calm.
     air: Option<WindSample>,
-    /// What its particles' colours are multiplied by ([`VfxWorld::set_tint`], M6 G5): white unless said.
+    /// What its coloured layers are multiplied by ([`VfxWorld::set_tint`], M6 G5, N15): white unless said.
     tint: Vec3,
 }
 
@@ -814,8 +815,13 @@ impl VfxWorld {
         }
     }
 
-    /// Multiplies the colours `handle`'s particles draw in by `tint` from the next frame (M6 G5): a falling leaf takes
-    /// its tree's leaf colour so. Ignored unless it's finite and none of it is below 0.
+    /// Multiplies the colours `handle`'s effect draws in by `tint` from the next frame: a falling leaf takes its tree's
+    /// leaf colour so (M6 G5), and a blow its striker's element (M6 N15). It reaches every emitter's sprites, mesh
+    /// particles and strips and every mesh layer, but one whose document says `tinted: false`, and a trail's glow.
+    /// What it never reaches is a core, which stays as it's written: a strip's or a trail's bright line, an erosion's
+    /// burning edge. Nor does it reach what isn't the effect's own light: its decals, the lights it casts, and
+    /// stateless emitters, whose instances carry no colour. White, as until it's set, changes no bit. Ignored unless
+    /// it's finite and none of it is below 0.
     pub fn set_tint(&mut self, handle: EffectHandle, tint: Vec3) {
         if let Some(slot) = self.slot_mut(handle)
             && tint.is_finite()
@@ -1409,6 +1415,7 @@ impl VfxWorld {
             if let Render::Mesh { shape, align, .. } = emitter.render {
                 let mesh =
                     mesh_particle(particle, emitter, (shape, align), (slot.age, unplayed * slot.step), floor);
+                let mesh = VfxMeshParticle { color: tinted(mesh.color, emitter.tinted, slot.tint), ..mesh };
                 if slot.level == VfxLevel::Stopped {
                     slot.unseen.hold_mesh_particle(&mesh);
                 } else if slot.mesh_room > 0 {
@@ -1440,7 +1447,7 @@ impl VfxWorld {
                 .get(usize::from(slot.effect))
                 .and_then(|sheets| sheets.get(usize::from(particle.emitter)).copied().flatten());
             let mut sprite = sprite(particle, emitter, (slot.age, unplayed * slot.step), floor, sheet);
-            sprite.color *= slot.tint;
+            sprite.color = tinted(sprite.color, emitter.tinted, slot.tint);
             // A stopped effect's particles draw nothing (M6 N10): its distance is measured by where they'd be.
             if slot.level == VfxLevel::Stopped {
                 slot.unseen.hold_sprite(&sprite);
@@ -1469,7 +1476,7 @@ impl VfxWorld {
                 desc,
                 self.rings[index],
                 &self.samples[start..start + MAX_TRAIL_SAMPLES],
-                slot.age - unplayed * slot.step,
+                (slot.age - unplayed * slot.step, slot.tint),
                 (self.budget, first.ribbon_points),
                 &mut frame.ribbon_points,
                 &mut self.dropped_ribbon_points,
@@ -1797,7 +1804,10 @@ impl VfxWorld {
             budget.max_meshes,
             move |slot| library.effect(EffectId(slot.effect)).map_or(&[][..], |effect| &effect.meshes[..]),
             |layer: &MeshLayerDesc, _, age| (layer.has_color() && layer.shows(age)).then_some(layer.priority),
-            |layer, slot, age| layer.resolve(&slot.placement, age),
+            |layer, slot, age| {
+                let mesh = layer.resolve(&slot.placement, age)?;
+                Some(VfxMesh { color: tinted(mesh.color, layer.tinted, slot.tint), ..mesh })
+            },
             (&mut frame.meshes, &mut frame.owners.meshes),
         );
         *dropped_meshes = dropped_meshes.saturating_add(dropped);
@@ -2546,15 +2556,21 @@ fn sprite_bend(
     }
 }
 
-/// Appends the strip of a trail's samples up to the effect's `age` to `points`, smoothed between them,
-/// its look by each point's age then, as far as the budget's cap leaves room past `first`, where this world's
-/// points begin: a ribbon over it loses its oldest stretches. A frame that falls between two samples ends the strip
-/// there, on the spline the next frame will draw, so the head stays with the blade. Returns whether it drew.
+/// `color` as its effect's `tint` leaves it, where its layer takes one (M6 N15, [`VfxWorld::set_tint`]). A white tint
+/// gives the same bits back.
+fn tinted(color: Vec3, takes: bool, tint: Vec3) -> Vec3 {
+    if takes { color * tint } else { color }
+}
+
+/// Appends the strip of a trail's samples up to the effect's `age` to `points`, smoothed between them, its look by each
+/// point's age then, its glow in the effect's `tint`, as far as the budget's cap leaves room past `first`, where this
+/// world's points begin: a ribbon over it loses its oldest stretches. A frame that falls between two samples ends the
+/// strip there, on the spline the next frame will draw, so the head stays with the blade. Returns whether it drew.
 fn write_ribbon(
     desc: &TrailDesc,
     ring: TrailRing,
     samples: &[TrailSample],
-    age: f32,
+    (age, tint): (f32, Vec3),
     (budget, first): (VfxBudget, usize),
     points: &mut Vec<VfxRibbonPoint>,
     dropped: &mut u64,
@@ -2604,7 +2620,7 @@ fn write_ribbon(
         VfxRibbonPoint {
             base: anchor + (base - anchor) * width,
             tip: anchor + (tip - anchor) * width,
-            color: desc.color.sample_vec3(t),
+            color: desc.color.sample_vec3(t) * tint,
             alpha: desc.alpha.sample(t) * start,
             core: desc.core.color.sample_vec3(t),
             core_position: desc.core.position,

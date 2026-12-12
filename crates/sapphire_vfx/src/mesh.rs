@@ -13,7 +13,7 @@ use sapphire_math::det;
 use serde::{Deserialize, Serialize};
 
 use crate::curve::Curve;
-use crate::document::{Problem, curve_ok, default_soft, one, one_share, require, share_ok};
+use crate::document::{Problem, curve_ok, default_soft, is_yes, one, one_share, require, share_ok, yes};
 use crate::world::Placement;
 
 /// Mesh layers an effect may have.
@@ -214,6 +214,10 @@ pub struct MeshLayerDesc {
     /// light, which only a layer with a `distortion` may.
     #[serde(default = "Curve::empty", skip_serializing_if = "no_color")]
     pub color: Curve<[f32; 3]>,
+    /// As an emitter's (M6 N15): whether its effect's tint reaches its colour. An erosion's `edge_color` is a core's,
+    /// which no tint reaches.
+    #[serde(default = "yes", skip_serializing_if = "is_yes")]
+    pub tinted: bool,
     /// Its opacity over its life, over the pattern's coverage and the shape's own fades.
     #[serde(default = "one")]
     pub alpha: Curve<f32>,

@@ -9,7 +9,7 @@
 use glam::Vec3;
 use sapphire_look::VfxRibbonPoint;
 
-use super::{Particle, Seen, Slot, seen};
+use super::{Particle, Seen, Slot, seen, tinted};
 use crate::budget::VfxLevel;
 use crate::curve::Curve;
 use crate::document::{BeamEnd, EmitterDesc, Light, Render, RibbonUv};
@@ -161,7 +161,8 @@ impl Strip<'_> {
         VfxRibbonPoint {
             base: position,
             tip: position,
-            color,
+            // The glow alone takes a tint (M6 N15): its core is a line of its own colour, as a trail's is.
+            color: tinted(color, emitter.tinted, self.slot.tint),
             alpha: emitter.alpha.sample(t),
             core: color,
             core_position: 0.5,

@@ -487,6 +487,14 @@ pub(crate) fn one_share() -> f32 {
     1.0
 }
 
+pub(crate) fn yes() -> bool {
+    true
+}
+
+pub(crate) fn is_yes(value: &bool) -> bool {
+    *value
+}
+
 /// An emitter: its modules (when, from where, how they move, how they look) and its curves over a
 /// particle's life.
 #[derive(Reflect, Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -528,6 +536,11 @@ pub struct EmitterDesc {
     pub size: Curve<f32>,
     /// Linear color over its life (relative to the display if emissive; an albedo if lit).
     pub color: Curve<[f32; 3]>,
+    /// Whether its effect's tint ([`VfxWorld::set_tint`](crate::VfxWorld::set_tint)) reaches its colour (M6 N15): a
+    /// fighter's element on the coloured layers of a blow. Off for what keeps its own, a star's white core or the
+    /// ground's dust. Written only where it's off.
+    #[serde(default = "yes", skip_serializing_if = "is_yes")]
+    pub tinted: bool,
     /// Its opacity over its life.
     #[serde(default = "one")]
     pub alpha: Curve<f32>,
@@ -1536,6 +1549,7 @@ mod tests {
             facing: Facing::Velocity { stretch: 0.01 },
             light: Light::Emissive,
             step: None,
+            tinted: true,
             additive: 1.0,
             soft: 0.02,
             size_scale: (1.0, 1.0),

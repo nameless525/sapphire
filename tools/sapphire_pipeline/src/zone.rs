@@ -236,6 +236,11 @@
 //! extent, a 65th), which the cook writes into the `.szone`'s presentation by ascending ID: no file is read and no
 //! key moves. A zone without them cooks as it did but for the cooked version (24), and keeps its digest.
 //!
+//! # The look rule
+//!
+//! A day off the one look every zone holds (M6 W23: its far fog by day, its shadow tints) cooks, and warns on every
+//! cook of its zone ([`look_rule`]).
+//!
 //! # What it doesn't do
 //!
 //! The coplanar check runs within an assembly and not between placements, so two prefabs fighting in
@@ -281,6 +286,7 @@ use crate::probes::bake::BakeScene;
 pub mod claims;
 #[cfg(test)]
 mod levels_tests;
+pub mod look_rule;
 pub mod proxy;
 pub mod river;
 pub mod scatter;

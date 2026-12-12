@@ -11,6 +11,7 @@ use sapphire_zone::water::{WaterShape, WaterSurface};
 use sapphire_zone::foliage::FoliageDocument;
 
 use super::*;
+use crate::zone::look_rule;
 
 /// The repository's `bench/nature/`.
 fn dir() -> PathBuf {
@@ -476,27 +477,42 @@ fn the_units_hours_are_the_districts() {
     }
 }
 
-/// The nature day's air by day (M6 W20; W23's rule, checked here until W23's cook check holds every zone): from
-/// sunrise to golden hour every key's far fog is a pale sky blue (its tint on the horizon, white being the horizon
-/// itself, bluest in blue and within 0.2 of white), it shows no stars or nebula, and its shadow tint is clearly
-/// coloured (saturation 0.3 or more). Every nature material's distance desaturation is 0.15 or less, so the fog
-/// carries depth (the trees' and cover's, [`crate::tree::DESATURATION`], is the grounds' and grass's too).
+/// The nature day's air by day (M6 W20): it keeps the look rule every zone's day is held to (M6 W23,
+/// [`look_rule`]), and past it, from sunrise to golden hour, every key's far fog is a pale sky blue (its tint on
+/// the horizon bluest in blue) and it shows no stars or nebula. Its trees and cover lose no more colour with
+/// distance than the rule gives open land, wherever theirs ends, so the fog carries depth.
 #[test]
 fn the_day_keys_blue_air_and_no_night_by_day() {
     let day = sapphire_tod::TodTimeline::from_ron(&fs::read_to_string(dir().join(DAY)).unwrap()).unwrap();
-    let by_day: Vec<_> = day.keys().iter().filter(|key| (6.0..=18.0).contains(&key.time)).collect();
+    let by_day: Vec<_> = day.keys().iter().filter(|key| look_rule::DAY.contains(&key.time)).collect();
     assert_eq!(by_day.iter().map(|key| key.time).collect::<Vec<_>>(), [6.0, 7.0, 9.0, 13.0, 16.0, 18.0]);
-    let saturation = |[r, g, b]: [f32; 3]| 1.0 - r.min(g).min(b) / r.max(g).max(b);
+    assert_eq!(look_rule::day(&day), []);
     for key in by_day {
         let hours = key.time;
         let [r, g, b] = key.fog.as_ref().expect("fog").far.color;
-        assert!(b == 1.0 && g <= b && r <= g && (0.8..1.0).contains(&r), "{hours}: far fog ({r}, {g}, {b})");
+        assert!(b == 1.0 && g <= b && r <= g && r < 1.0, "{hours}: far fog ({r}, {g}, {b})");
         assert_eq!(key.stars, Some(0.0), "{hours}: stars");
         assert!(key.nebula.as_ref().is_none_or(|nebula| *nebula == Default::default()), "{hours}: a nebula");
-        let tint = key.shadow_tint.expect("shadow tint");
-        assert!(saturation(tint) >= 0.3, "{hours}: shadow tint {tint:?}");
+        assert!(key.shadow_tint.is_some(), "{hours}: a shadow tint");
     }
-    const { assert!(tree::DESATURATION <= 0.15) };
+    const { assert!(tree::DESATURATION <= look_rule::OPEN_DESATURATION) };
+}
+
+/// The zone's own materials keep the look rule (M6 W23), so its cook warns of none: all but the terrain's
+/// (`{TERRAIN_DIR}/{PART}.ground.material.ron`), left out until it names its own distance (M6 W21).
+#[test]
+fn the_zones_materials_keep_the_look_rule() {
+    let (sources, _) = generated(Preset::Ci);
+    let terrain = format!("{TERRAIN_DIR}/{PART}.ground.material.ron");
+    let materials: Vec<&Source> = sources
+        .values()
+        .filter(|source| crate::material::is_source(Path::new(&source.path)) && source.path != terrain)
+        .collect();
+    assert!(materials.len() >= 5, "its grounds among {}", materials.len());
+    for source in materials {
+        let document = crate::material::read(&source.bytes).unwrap();
+        assert_eq!(look_rule::material_warning(&document), None, "{}", source.path);
+    }
 }
 
 /// M6 W13a: each tile names its cell's mesh as its stand-in, the mesh an instance stands in the middle of that

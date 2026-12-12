@@ -1294,8 +1294,9 @@ pub struct CookedAsset {
     /// in the shared pack ([`crate::pack`]).
     pub ships_with: Vec<AssetId>,
     /// What the cook warns of it that its bytes leave out, on every cook of it, cooked, cached or up to date:
-    /// why a ragdoll profile is the cook's none, so its kinds play their authored defeats (M6 A13). `cook`
-    /// prints it as `warning: <source>: <this>`.
+    /// why a ragdoll profile is the cook's none, so its kinds play their authored defeats (M6 A13), or what a
+    /// zone's day or a material breaks of the look rule (M6 W23, [`zone::look_rule`]). `cook` prints it as
+    /// `warning: <source>: <this>`.
     pub warning: Option<String>,
     /// What the cook did to it past its source, when it cooked it here (neither from the cache nor up to
     /// date): how far a probe grid's bake grew its box past its bounds (M6 E3a). `cook` prints it as
@@ -3682,13 +3683,9 @@ fn finish_asset(
         && let Some(hash) = cache.output_hash(&key)?
     {
         if current == Some(hash) {
-            let warning = if *part == Part::Ragdoll {
-                let cooked =
-                    fs::read(output).map_err(|source| CookError::Read { path: output.clone(), source })?;
-                ragdoll_warning(path, meta.id, &cooked, assets)?
-            } else {
-                None
-            };
+            let cooked =
+                || fs::read(output).map_err(|source| CookError::Read { path: output.clone(), source });
+            let warning = asset_warning(planned, source, cooked, assets)?;
             return Ok(done(CookStatus::UpToDate, hash, warning, None));
         }
         cached = cache.get(&key)?;
@@ -3728,8 +3725,7 @@ fn finish_asset(
             .wrote(output, hash)
             .map_err(|source| CookError::Read { path: output.clone(), source })?;
     }
-    let warning =
-        if *part == Part::Ragdoll { ragdoll_warning(path, meta.id, &cooked, assets)? } else { None };
+    let warning = asset_warning(planned, source, || Ok(cooked), assets)?;
     Ok(done(status, hash, warning, note))
 }
 
@@ -3855,6 +3851,36 @@ fn cook_ragdoll(path: &Path, id: AssetId, assets: &Assets<'_>) -> Result<ragdoll
         None => ragdoll::Cooked::none("its rig names no humanoid bone"),
     }
     .map_err(|source| ragdoll_error(path, source))
+}
+
+/// What the cook warns of `planned`, its source hashing to `source` and cooking to `cooked`
+/// ([`CookedAsset::warning`]): made again from what its key covers on a cook, from the cache or up to date, since
+/// no cooked byte holds it. A ragdoll profile's, and the look rule's of a zone's day or a material (M6 W23,
+/// [`zone::look_rule`]).
+///
+/// The look rule's read their document again, seconds after the asset's key in a large tree, so a save, a delete
+/// or a half-written file in between can stop them. They warn of nothing then rather than fail: the rule never
+/// refuses, the asset has cooked by its key all the same, and the save gives it another key, so the next cook says
+/// what the document that stands then breaks. (A zone's day saved whole in between is judged as it now stands.)
+fn asset_warning(
+    planned: &Planned,
+    source: blake3::Hash,
+    cooked: impl FnOnce() -> Result<Vec<u8>, CookError>,
+    assets: &Assets<'_>,
+) -> Result<Option<String>, CookError> {
+    let SourceAsset { path, meta } = &planned.asset;
+    match (&planned.part, &meta.importer) {
+        (Part::Ragdoll, _) => ragdoll_warning(path, meta.id, &cooked()?, assets),
+        (Part::Own, ImportSettings::Zone(_)) => {
+            Ok(zone::look_rule::zone_warning(path, assets.zones[path].document()))
+        }
+        (Part::Own, ImportSettings::Material(_)) => {
+            let source = assets.last_source.read_as(path, source, assets.files).ok();
+            let document = source.and_then(|source| material::read(source.bytes(assets.files).ok()?).ok());
+            Ok(document.and_then(|document| zone::look_rule::material_warning(&document)))
+        }
+        _ => Ok(None),
+    }
 }
 
 /// The cook's warning for the ragdoll profile of the source `id` at `path`, `cooked` (M6 A13), if it is the
@@ -6551,7 +6577,8 @@ pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> Result<(), CookErro
 mod tests {
     use glam::Vec3;
     use sapphire_assets::material::{
-        AnimeCharacterMaterial, CharacterSurface, DiffuseMode, HairShading, RampDiffuse, TextureBinding,
+        AnimeCharacterMaterial, CharacterSurface, DiffuseMode, DistanceStylization, EnvironmentMaterial,
+        HairShading, RampDiffuse, TextureBinding,
     };
     use sapphire_assets::mesh::{PositionFormat, SlotMaterial};
     use sapphire_assets::texture::{Component, Swizzle};
@@ -7032,7 +7059,8 @@ mod tests {
     }
 
     /// Keys the source at `path`, runs `save`, and finishes it, as a worker reaches an asset long after
-    /// its key: the result, and what the cache then holds under that key.
+    /// its key: the result, and what the cache then holds under that key. A zone is planned first, as a cook
+    /// plans it.
     fn finish_after(
         scratch: &Scratch,
         path: &Path,
@@ -7053,7 +7081,15 @@ mod tests {
             output,
         }];
         let (by_id, sources, memory) = (HashMap::new(), HashMap::new(), CookMemory::new(COOK_MEMORY));
-        let zones = HashMap::new();
+        let mut zones = HashMap::new();
+        if let ImportSettings::Zone(_) = &plan[0].asset.meta.importer {
+            let (bytes, hash) = cache.stats().read(path, Role::Source).unwrap();
+            let whole =
+                zone::read_whole_as(path, &bytes, hash, &scratch.source(), None, cache.stats()).unwrap();
+            let zone =
+                ZonePlan::new(plan[0].id, whole, &HashMap::new(), &HashMap::new(), cache.stats()).unwrap();
+            zones.insert(path.to_owned(), zone);
+        }
         let tree = PlannedTree {
             plan: &plan,
             by_id: &by_id,
@@ -7133,6 +7169,47 @@ mod tests {
         let (result, cached) = finish_after(&scratch, &other, settings, || fs::remove_file(&gone).unwrap());
         assert!(result.is_err());
         assert_eq!(cached, None);
+    }
+
+    /// The look rule judges a document it reads again after its key (M6 W23), and never fails the cook for it: a
+    /// material saved or gone in between, and a zone's day half-written or gone, leave an asset that's up to date
+    /// so, with no warning, where each warns with nothing saved.
+    #[test]
+    fn a_document_saved_before_the_look_rule_reads_it_fails_no_cook() {
+        let scratch = Scratch::new("look_rule_saved");
+        fs::create_dir_all(scratch.source()).unwrap();
+        let drab = |desaturation| {
+            let distance = DistanceStylization { start: 30.0, end: 400.0, desaturation };
+            sapphire_serialize::to_ron(&EnvironmentMaterial { distance, ..Default::default() }).unwrap()
+        };
+        let ground = scratch.source().join("ground.material.ron");
+        let day = scratch.source().join("day.ron");
+        let grey = include_str!("../../../content/lookdev/lookdev_day.ron")
+            .replace("shadow_tint: (0.3, 0.42, 0.78)", "shadow_tint: (0.5, 0.5, 0.5)");
+        let zone = scratch.source().join("town.zone.ron");
+        let text = r#"(type: "sapphire::zone::ZoneDocument", version: 1, data: (grid: (cell_size: 16.0), day: Some("day.ron")))"#;
+        fs::write(&zone, text).unwrap();
+        let finish = |source: &Path, importer: &ImportSettings, save: &dyn Fn()| {
+            fs::write(&ground, drab(0.4)).unwrap();
+            fs::write(&day, &grey).unwrap();
+            let (result, _) = finish_after(&scratch, source, importer.clone(), save);
+            let asset = result.unwrap_or_else(|error| panic!("{}: {error:?}", source.display()));
+            (asset.status, asset.warning.is_some())
+        };
+        let hold = |source: &Path, importer: ImportSettings, saves: [&dyn Fn(); 2]| {
+            let name = source.display();
+            assert_eq!(finish(source, &importer, &|| {}), (CookStatus::Cooked, true), "{name}");
+            assert_eq!(finish(source, &importer, &|| {}), (CookStatus::UpToDate, true), "{name}");
+            for save in saves {
+                assert_eq!(finish(source, &importer, save), (CookStatus::UpToDate, false), "{name}");
+            }
+        };
+        let material = ImportSettings::Material(MaterialSettings::default());
+        let saved = || fs::write(&ground, drab(0.5)).unwrap();
+        hold(&ground, material, [&saved, &|| fs::remove_file(&ground).unwrap()]);
+        let zoned = ImportSettings::Zone(zone::ZoneSettings::default());
+        let half = || fs::write(&day, &grey[..grey.len() / 2]).unwrap();
+        hold(&zone, zoned, [&half, &|| fs::remove_file(&day).unwrap()]);
     }
 
     #[test]
@@ -9074,6 +9151,8 @@ mod tests {
 
 #[cfg(test)]
 mod clip_tests;
+#[cfg(test)]
+mod look_rule_tests;
 
 #[cfg(test)]
 mod animation_tests;

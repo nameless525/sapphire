@@ -970,6 +970,63 @@ fn a_walk_skipping_idle_textures_decides_as_the_walk_over_every_one() {
     assert!(mean <= 4, "at rest the skip walk visits a handful, not {mean} of {}", ids.len());
 }
 
+/// A texture that lowers and goes idle in the same update holds what it lowered to and nothing finer, whether its
+/// need went coarser or a level of its failed (M6 Z3): once the pool binds, the next update's starts are those of
+/// the walk over every texture, not short of the room it gave back.
+#[test]
+fn a_texture_idle_as_it_lowers_leaves_its_room_to_the_others_starts() {
+    for failed in [None, Some(3)] {
+        idle_as_it_lowers(failed);
+    }
+}
+
+/// The first of three textures, whole, lowers as its need goes to its tail, or under the level that `failed`, then
+/// the pool binds.
+fn idle_as_it_lowers(failed: Option<u32>) {
+    let ids: Vec<AssetId> = (1..=3u8).map(|byte| AssetId::from_bytes([byte; 16])).collect();
+    // Room for one of the three whole, beside the others' tails.
+    let pool = bytes_from(&whole(), 0) + 2 * bytes_from(&whole(), ABOVE);
+    let streaming = TextureStreaming { pool, raise: u64::MAX };
+    let mut walkers = [StreamerWalk::All, StreamerWalk::Skip].map(|walk| Walker::new(&ids, walk, streaming));
+    for walker in &mut walkers {
+        for &id in &ids {
+            walker.levels.bind(id, false);
+        }
+    }
+    let mut frame = 0;
+    let mut update = |walkers: &mut [Walker; 2], finest: [f32; 3]| {
+        frame += 1;
+        let reads: Vec<TextureCoverage> =
+            ids.iter().zip(finest).map(|(&id, finest)| read(id, finest)).collect();
+        for walker in walkers.iter_mut() {
+            walker.update(TextureCoverageFrame { frame, textures: &reads }, &[]);
+        }
+        let [all, skip] = walkers;
+        assert_eq!(all.tops, skip.tops, "update {frame}: the tops");
+        assert_eq!(all.levels.stats, skip.levels.stats, "update {frame}: the counters");
+        skip.tops.clone()
+    };
+    let coarse = 20.0;
+    assert_eq!(update(&mut walkers, [-1.0, coarse, coarse])[0], 0);
+    if failed.is_some() {
+        for walker in &mut walkers {
+            walker.levels.textures.get_mut(&ids[0]).expect("it's bound").failed = failed;
+            walker.levels.wake(ids[0]);
+        }
+    }
+    let first = if failed.is_some() { -1.0 } else { coarse };
+    let mut waited = 0;
+    while update(&mut walkers, [first, coarse, coarse])[0] == 0 {
+        waited += 1;
+        assert!(waited <= 2 * LOWER_AFTER, "it never lowered");
+    }
+    let (lowered, _, idle) = walkers[1].levels.choices().next().expect("three textures");
+    assert!(lowered == ids[0] && idle, "it leaves the walk as it lowers");
+    // Then the other two want more than the pool holds.
+    let tops = update(&mut walkers, [first, -1.0, -1.0]);
+    assert!(tops[1..].iter().any(|&top| top < ABOVE), "one of them starts in the room it left: {tops:?}");
+}
+
 /// What a choice decides, its debt's counters cleared: those follow the GPU, so a raise staged keeps its texture in
 /// debt until it lands (M6 J4).
 fn decided(mut choice: Choice) -> Choice {

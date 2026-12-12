@@ -1703,6 +1703,9 @@ impl TextureLevels {
             idle.add(&share);
             // As the next plan would leave them, which no walk visits now.
             (wanted.choice.start, wanted.choice.lower) = (None, false);
+            // What it holds is its top, and nothing finer it held as the update began: a plan over the pool wakes
+            // it past the pass that works this out.
+            wanted.lowest = wanted.shape.map_or(wanted.lowest, |texture| texture.top);
             wanted.idle = Some(share);
             false
         });

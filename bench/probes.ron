@@ -3419,6 +3419,33 @@
                 ],
                 settles: ["V14a"],
             ),
+            // V14b: froxel fog's lookups' price, on the two desktops: `froxel-night-lamps-rain`'s look-dev street at
+            // 21:00, its post lanterns' halos lit in froxels, the rain falling through them and the dust puff before
+            // the character. `on` and `lookups-off` light the grid (`--froxels on`); `lookups-off`
+            // (`--froxel-lookups off`, any build) draws the effects and the rain through their plain pipelines, as
+            // before V14b, so the difference is the lookups' alone: the rain's per-pixel read and the sprites'
+            // per-vertex one, in `gpu effects` and `gpu precipitation`. `froxels-off` lights no grid, so `on` against
+            // it is V14a's and V14b's together on the street in rain, what V14b's kill line (V14a's, 0.5 ms on
+            // Desktop-High and 0.6 on Desktop-Low) judges.
+            (
+                name: "froxel-lookups",
+                about: "the look-dev street at night in rain over froxel fog, the effects and the rain looking it up or not",
+                args: [
+                    "--lods", "off", "--look-dev", "street", "--time-of-day", "21", "--ao", "off", "--local-air", "off",
+                    "--weather-state", "rain", "--precipitation-kinds", "rain-snow", "--effect", "dust_puff@0.3",
+                    "--effect-place", "ground", "--no-hot-reload", "--live-link", "off",
+                ],
+                tiers: ["desktop-high", "desktop-low"],
+                frames: Count(3800),
+                read: [Cpu, Gpu, Counts],
+                variants: [
+                    (name: "on", args: ["--froxels", "on"]),
+                    (name: "lookups-off", args: ["--froxels", "on", "--froxel-lookups", "off"]),
+                    (name: "froxels-off", args: ["--froxels", "off"]),
+                ],
+                rows: ["gpu frame", "gpu effects", "gpu precipitation", "gpu froxels", "froxels lit"],
+                settles: ["V14b"],
+            ),
         ],
     ),
 )

@@ -143,13 +143,21 @@ impl GrassBed {
         Some(Self { zone, cover, foliage, around, reach, cell_size, planned })
     }
 
-    /// Chunk `chunk`'s clumps, among `near`, into `out`: on the cells `pushed` holds as the pushes left them.
-    fn place(&self, chunk: [i32; 2], pushed: &PushedGround, near: &[Placed], out: &mut Vec<Placed>) {
+    /// Chunk `chunk`'s clumps, among `near`, `share` of them (the tier's), into `out`: on the cells `pushed` holds as
+    /// the pushes left them.
+    fn place(
+        &self,
+        chunk: [i32; 2],
+        share: f32,
+        pushed: &PushedGround,
+        near: &[Placed],
+        out: &mut Vec<Placed>,
+    ) {
         match self.zone.view().simulation.terrain.as_ref() {
             Some(field) => {
                 let cooked = |x: f32, z: f32| field.height_at(x, z);
                 let ground = (field.spacing.to_native(), cooked, &self.cover);
-                place_on(&self.foliage, ground, pushed, &self.around, chunk, near, out);
+                place_on(&self.foliage, ground, pushed, &self.around, (chunk, share), near, out);
             }
             None => out.clear(),
         }
@@ -168,22 +176,22 @@ impl GrassBed {
     }
 }
 
-/// Chunk `chunk`'s clumps of `foliage`'s grass among `near` into `out`, on the cook's ground (`spacing` metres
-/// between its field's samples, `cooked` its height at a point, `cover` its tiles' cover) where `pushed` holds no
-/// cell, and on the pushed cells' heights and cover where it does (M6 W14c), by the same arithmetic.
+/// Chunk `chunk`'s clumps of `foliage`'s grass, `share` of them, among `near` into `out`, on the cook's ground
+/// (`spacing` metres between its field's samples, `cooked` its height at a point, `cover` its tiles' cover) where
+/// `pushed` holds no cell, and on the pushed cells' heights and cover where it does (M6 W14c), by the same arithmetic.
 fn place_on(
     foliage: &FoliageDocument,
     (spacing, cooked, cover): (f32, impl Fn(f32, f32) -> Option<f32>, &impl Cover),
     pushed: &PushedGround,
     around: &Surroundings,
-    chunk: [i32; 2],
+    (chunk, share): ([i32; 2], f32),
     near: &[Placed],
     out: &mut Vec<Placed>,
 ) {
     let height_at = |x: f32, z: f32| pushed.height_at(x, z).unwrap_or_else(|| cooked(x, z));
     let ground = |x: f32, z: f32| terrain_point(spacing, height_at, x, z);
     let cover = |x: f32, z: f32| pushed.cover_at(x, z).or_else(|| cover.at(x, z));
-    place_grass_chunk(foliage, &ground, &cover, around, chunk, near, out);
+    place_grass_chunk(foliage, &ground, &cover, around, chunk, share, near, out);
 }
 
 /// A chunk placed on the pool: its clumps and the microseconds it took.
@@ -282,6 +290,17 @@ impl InFlight {
     }
 }
 
+/// The tier's grass ring, as a follow takes it ([`ZoneGrass::follow`]).
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Ring {
+    /// How far from the eye grass is placed, in metres: 0 for none.
+    pub radius: f32,
+    /// The most chunks started a frame.
+    pub budget: u32,
+    /// How much of the grass the tier grows, in percent (M6 G11, `FieldSettings::grass_density`).
+    pub density: u32,
+}
+
 /// The zone on stage's grass: see the [module docs](self).
 #[derive(Default)]
 pub(crate) struct ZoneGrass {
@@ -301,6 +320,8 @@ pub(crate) struct ZoneGrass {
     again: Vec<[i32; 2]>,
     /// The chunks pushes marked to be placed again, over every zone it's held (R9, M6 W14d), for the dev overlay.
     placed_again: u32,
+    /// How much of the grass the tier grows, in percent ([`Ring::density`], M6 G11): the last follow's.
+    density: u32,
     /// The zone's space moved into the world's.
     offset: [f32; 3],
     start: Vec<[i32; 2]>,
@@ -427,7 +448,8 @@ impl ZoneGrass {
 
     /// Follows the eye at `eye`, in the zone's space (`[x, z]`), the zone's space `offset` from the world's: the
     /// chunks past the ring of `radius` metres let go of in `cells`, and at most `budget` it lacks started on
-    /// the pool. Makes the zone's bed first, once its foliage's kinds are in the field (`kinds_set`) and
+    /// the pool, of the ring's share of the grass: a tier that grows another share places every chunk again. Makes the
+    /// zone's bed first, once its foliage's kinds are in the field (`kinds_set`) and
     /// everything it's made of is in.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn follow(
@@ -438,7 +460,7 @@ impl ZoneGrass {
         cells: &mut FieldCells,
         eye: [f32; 2],
         offset: [f32; 3],
-        (radius, budget): (f32, u32),
+        Ring { radius, budget, density }: Ring,
     ) {
         if !kinds_set {
             return;
@@ -449,6 +471,10 @@ impl ZoneGrass {
         let Some(Some(bed)) = &self.bed else { return };
         let bed = Arc::clone(bed);
         self.place_again(&bed);
+        if std::mem::replace(&mut self.density, density) != density {
+            self.ring.again(|_| true);
+            self.batches.forget(|_| true);
+        }
         self.offset = offset;
         self.followed = true;
         self.start.clear();
@@ -474,8 +500,9 @@ impl ZoneGrass {
                 let stopwatch = Stopwatch::start();
                 let mut out = Vec::new();
                 // A panic places nothing rather than leave the next frame waiting.
-                let placed =
-                    std::panic::catch_unwind(AssertUnwindSafe(|| bed.place(chunk, &pushed, &near, &mut out)));
+                let placed = std::panic::catch_unwind(AssertUnwindSafe(|| {
+                    bed.place(chunk, density as f32 / 100.0, &pushed, &near, &mut out);
+                }));
                 if placed.is_err() {
                     out.clear();
                 }
@@ -661,7 +688,15 @@ mod tests {
         let bare = |_: f32, _: f32| Some([0, 0]);
         let place = |pushed: &PushedGround, chunk: [i32; 2]| {
             let mut out = Vec::new();
-            place_on(&foliage, (1.0, cooked, &bare), pushed, &Surroundings::default(), chunk, &[], &mut out);
+            place_on(
+                &foliage,
+                (1.0, cooked, &bare),
+                pushed,
+                &Surroundings::default(),
+                (chunk, 1.0),
+                &[],
+                &mut out,
+            );
             out
         };
         let none = PushedGround::default();

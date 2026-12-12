@@ -22,11 +22,36 @@ fn chunks() -> Vec<[i32; 2]> {
 
 /// Chunk `chunk` of `foliage` on `cover`, judged by what its rules placed round it.
 fn chunk_on(foliage: &FoliageDocument, cover: &impl Cover, chunk: [i32; 2]) -> Vec<Placed> {
+    thinned_on(foliage, cover, chunk, 1.0)
+}
+
+/// [`chunk_on`], of `share` of the grass.
+fn thinned_on(foliage: &FoliageDocument, cover: &impl Cover, chunk: [i32; 2], share: f32) -> Vec<Placed> {
     let region = chunk_region(chunk);
     let near = place_rules(foliage, &ground, &Surroundings::default(), region.grown(grass_reach(foliage)));
     let mut out = vec![Placed { kind: 9, id: 9, instance: ScatterInstance::new([0.0; 3], 0, 0, 0, 0) }];
-    place_grass_chunk(foliage, &ground, cover, &Surroundings::default(), chunk, &near, &mut out);
+    place_grass_chunk(foliage, &ground, cover, &Surroundings::default(), chunk, share, &near, &mut out);
     out
+}
+
+/// M6 G11: a tier that grows half the grass (Mobile-Low) grows half of each cover's, every clump one the whole
+/// grows, standing and looking as it does there, on a terrain and off one.
+#[test]
+fn a_thinner_tiers_grass_is_a_share_of_the_whole() {
+    let grove = grove();
+    let bytes = banded_tile().to_cooked().expect("writes");
+    let cover = TileCover::new(32.0, [TerrainTile::read(&bytes).expect("reads")]);
+    let all = |cover: &dyn Fn([i32; 2]) -> Vec<Placed>| -> BTreeSet<Bits> {
+        chunks().into_iter().flat_map(|chunk| cover(chunk).iter().map(bits).collect::<Vec<_>>()).collect()
+    };
+    for (whole, half) in [
+        (all(&|chunk| chunk_on(&grove, &NoCover, chunk)), all(&|at| thinned_on(&grove, &NoCover, at, 0.5))),
+        (all(&|chunk| chunk_on(&grove, &cover, chunk)), all(&|at| thinned_on(&grove, &cover, at, 0.5))),
+    ] {
+        assert!(half.is_subset(&whole), "a clump the whole doesn't grow");
+        let share = half.len() as f32 / whole.len() as f32;
+        assert!(whole.len() > 500 && (0.42..0.58).contains(&share), "{share} of {}", whole.len());
+    }
 }
 
 /// The row's proof: a ring's chunks placed byte for byte the same on one thread, on two and on as many as the
@@ -71,7 +96,7 @@ fn a_chunk_is_the_same_on_any_thread_count_and_however_its_reached() {
     let whole = Region { min: [-48.0, -48.0], max: [48.0, 48.0] };
     let near = place_rules(&grove, &ground, &around, whole.grown(grass_reach(&grove)));
     let mut all = Vec::new();
-    place_grass(&grove, 0, &ground, &NoCover, &around, whole, &near, &mut all);
+    place_grass(&grove, 0, &ground, &NoCover, &around, whole, 1.0, &near, &mut all);
     for (chunk, placed) in chunks.iter().zip(&one) {
         let region = chunk_region(*chunk);
         let cut: Vec<Bits> = (all.iter())

@@ -156,7 +156,7 @@ pub fn place_rules(
             let [u, v] = draws.jitter;
             let at =
                 [(x as f32 + 0.5 + JITTER * (u - 0.5)) * side, (z as f32 + 0.5 + JITTER * (v - 0.5)) * side];
-            if let Some(plant) = judge.plant(x, z, at, &draws, chance, true, ground) {
+            if let Some(plant) = judge.plant(x, z, at, &draws, (chance, 1.0), true, ground) {
                 kept.push(plant);
             }
         });
@@ -197,7 +197,8 @@ pub fn grass_reach(foliage: &FoliageDocument) -> f32 {
 
 /// Adds to `out` every clump `foliage`'s grass rule `rule` places in `region` of a zone `around` it, on `cover`
 /// where a terrain is. `near` holds what the rules placed over `region` grown by [`grass_reach`], from which it
-/// keeps its distance. See the [module docs](self).
+/// keeps its distance, and `share` how much of the grass the tier grows (1, all of it): that share of the candidates
+/// its cover and clusters keep. See the [module docs](self).
 #[allow(clippy::too_many_arguments)]
 pub fn place_grass(
     foliage: &FoliageDocument,
@@ -206,6 +207,7 @@ pub fn place_grass(
     cover: &impl Cover,
     around: &Surroundings,
     region: Region,
+    share: f32,
     near: &[Placed],
     out: &mut Vec<Placed>,
 ) {
@@ -220,10 +222,10 @@ pub fn place_grass(
             return;
         }
         let plant = match cover.at(at[0], at[1]) {
-            None => judge.plant(x, z, at, &draws, 1.0, true, ground),
+            None => judge.plant(x, z, at, &draws, (1.0, share), true, ground),
             Some([density, layer]) if judge.layers_on.contains(&layer) => {
                 // 255 is exactly 1: full cover keeps every candidate, as the outlines do.
-                judge.plant(x, z, at, &draws, f32::from(density) / 255.0, false, ground)
+                judge.plant(x, z, at, &draws, (f32::from(density) / 255.0, share), false, ground)
             }
             Some(_) => None,
         };
@@ -369,7 +371,9 @@ impl<'a> Judge<'a> {
     }
 
     /// The plant the candidate of square `(x, z)` at `at` makes, if its draws keep it against `chance` and, if
-    /// `outlined`, it stands inside one of its layers' outlines.
+    /// `outlined`, it stands inside one of its layers' outlines. `share` of what the chance keeps stays (M6 G11): it
+    /// multiplies the chance once its noise has raised it and it's held to 1, so half the share is half the plants
+    /// where the noise keeps every one too.
     #[allow(clippy::too_many_arguments)]
     fn plant(
         &self,
@@ -377,14 +381,16 @@ impl<'a> Judge<'a> {
         z: i32,
         at: [f32; 2],
         draws: &Draws,
-        chance: f32,
+        (chance, share): (f32, f32),
         outlined: bool,
         ground: &impl Ground,
     ) -> Option<Placed> {
         let factor = self.cluster.map_or(1.0, |(stream, scale, contrast)| {
             1.0 - contrast + contrast * 2.0 * noise(stream, scale, at[0], at[1])
         });
-        if draws.keep >= chance * factor || (outlined && !self.layers.iter().any(|layer| inside(layer, at))) {
+        if draws.keep >= (chance * factor).min(1.0) * share
+            || (outlined && !self.layers.iter().any(|layer| inside(layer, at)))
+        {
             return None;
         }
         let point = ground.at(at[0], at[1])?;

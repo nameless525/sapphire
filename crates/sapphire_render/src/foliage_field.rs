@@ -355,6 +355,11 @@ pub struct FieldSettings {
     /// comes nearer the camera than this, and none past it (0 places none, the sandbox's `--grass off`). 60,
     /// 45, 40 and 25 a tier.
     pub grass_ring: u32,
+    /// How much of a zone's grass the ring grows, in percent (M6 G11): its terrain's cover and its rules say all of
+    /// it, and a tier that grows less grows a share of the same clumps, each where it stands there. 100, and
+    /// Mobile-Low's 50.
+    #[serde(skip_serializing_if = "is_whole")]
+    pub grass_density: u32,
     /// Whether the kinds that cast shadows cast into the spot lights' tiles too (M6 G2d, the sandbox's
     /// `--field-spot-casters`); off, into the cascades alone.
     pub spot_casters: bool,
@@ -388,6 +393,10 @@ fn is_zero(value: &u32) -> bool {
     *value == 0
 }
 
+fn is_whole(percent: &u32) -> bool {
+    *percent == 100
+}
+
 fn is_on(value: &bool) -> bool {
     *value
 }
@@ -402,6 +411,7 @@ impl Default for FieldSettings {
             max_draws: 150,
             proxies: true,
             grass_ring: 60,
+            grass_density: 100,
             impostors: true,
             spot_casters: true,
             crossfade: true,
@@ -414,7 +424,7 @@ impl Default for FieldSettings {
 }
 
 impl FieldSettings {
-    /// Checks the distances ascend from above 0, and the cap is at least 1.
+    /// Checks the distances ascend from above 0, the cap is at least 1 and the grass a share from 1 to 100%.
     pub fn validate(&self) -> Result<(), (&'static str, &'static str)> {
         let distances = self.level_distances;
         let ascending = distances.windows(2).all(|pair| pair[0] < pair[1]);
@@ -423,6 +433,9 @@ impl FieldSettings {
         }
         if self.max_draws == 0 {
             return Err(("foliage_field.max_draws", "must be at least 1"));
+        }
+        if !(1..=100).contains(&self.grass_density) {
+            return Err(("foliage_field.grass_density", "must be 1 to 100 percent"));
         }
         Ok(())
     }

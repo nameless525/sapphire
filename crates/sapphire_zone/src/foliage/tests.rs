@@ -56,6 +56,7 @@ pub(super) fn clumps(foliage: &FoliageDocument) -> Vec<Placed> {
                 &NoCover,
                 &Surroundings::default(),
                 [x, z],
+                1.0,
                 &near,
                 &mut chunk,
             );
@@ -580,7 +581,7 @@ fn a_dense_cells_ids_are_unique() {
     let region = Region { min: [0.0, 0.0], max: [64.0, 64.0] };
     let mut placed = place_rules(&dense, &flat, &around, region.grown(grass_reach(&dense)));
     let mut grass = Vec::new();
-    place_grass(&dense, 0, &flat, &NoCover, &around, region, &placed, &mut grass);
+    place_grass(&dense, 0, &flat, &NoCover, &around, region, 1.0, &placed, &mut grass);
     placed.retain(|plant| region.holds(plant.instance.position[0], plant.instance.position[2]));
     placed.append(&mut grass);
     let set = ScatterSet::from_placed([0, 0], placed);

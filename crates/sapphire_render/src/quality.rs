@@ -2332,6 +2332,9 @@ mod tests {
                 "{id}: spec §3.4's mobile budget"
             );
             assert_eq!(settings.post_effects.radial_blur_taps, 8, "{id}");
+            // Mobile-Low grows half the meadow's grass in its 25 m ring (M6 G11), every other tier all of it.
+            let density = if id == TierId::MobileHigh { 100 } else { 50 };
+            assert_eq!(settings.foliage_field.grass_density, density, "{id}");
             let once = (settings.inset.supersample, settings.inset.cutin_supersample);
             assert_eq!(
                 once,

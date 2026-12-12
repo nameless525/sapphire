@@ -52,7 +52,7 @@ use sapphire_zone::terrain::TerrainTile;
 use sapphire_zone::{Foliage, Zone};
 
 use crate::LOG_TARGET;
-use crate::grass_ring::ZoneGrass;
+use crate::grass_ring::{Ring, ZoneGrass};
 use crate::texture_levels::TextureLevels;
 
 /// See the [module docs](self).
@@ -102,6 +102,8 @@ pub(crate) struct ZoneField {
     grass: ZoneGrass,
     /// The renderer's grass ring, in metres: 0 while its field draws nothing.
     grass_ring: f32,
+    /// And how much of the grass it grows, in percent (M6 G11).
+    grass_density: u32,
     /// Each update waits for the grass still on the jobs pool ([`Self::set_grass_waits`]).
     grass_waits: bool,
     /// A zone is on stage, from its opening to its closing: its streamer places the cells, and no editor's
@@ -237,7 +239,7 @@ impl ZoneField {
         offset: [f32; 3],
     ) {
         let parts = (zone, self.foliage.as_ref(), tiles);
-        let ring = (self.grass_ring, self.grass_chunks);
+        let ring = Ring { radius: self.grass_ring, budget: self.grass_chunks, density: self.grass_density };
         self.grass.follow(server, parts, self.kinds_set, &mut self.cells, eye, offset, ring);
     }
 
@@ -393,6 +395,7 @@ impl ZoneField {
         }
         let field = renderer.settings().foliage_field;
         self.grass_ring = if field.enabled { field.grass_ring as f32 } else { 0.0 };
+        self.grass_density = field.grass_density;
         self.grass.take_placed(&mut self.cells);
         let mut instances = Vec::new();
         self.cells.flush(|change| match change {

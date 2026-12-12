@@ -32,21 +32,24 @@ pub fn chunk_region([x, z]: [i32; 2]) -> Region {
 
 /// Into `out`, cleared first, every clump `foliage`'s grass rules place in chunk `chunk` of a zone `around` it,
 /// on `ground` and `cover`, rule after rule. `near` holds what its rules placed over the chunk's square grown by
-/// [`grass_reach`](super::grass_reach). `foliage` must be [checked](FoliageDocument::check). See the
-/// [module docs](self).
+/// [`grass_reach`](super::grass_reach). `share` is how much of the grass the tier grows (M6 G11, 1 for all of it):
+/// each candidate's chance, at most 1, times it, so a thinner tier's clumps are among a denser one's, each where it
+/// stands there. `foliage` must be [checked](FoliageDocument::check). See the [module docs](self).
+#[allow(clippy::too_many_arguments)]
 pub fn place_grass_chunk(
     foliage: &FoliageDocument,
     ground: &impl Ground,
     cover: &impl Cover,
     around: &Surroundings,
     chunk: [i32; 2],
+    share: f32,
     near: &[Placed],
     out: &mut Vec<Placed>,
 ) {
     out.clear();
     let region = chunk_region(chunk);
     for rule in 0..foliage.grass.len() {
-        place_grass(foliage, rule, ground, cover, around, region, near, out);
+        place_grass(foliage, rule, ground, cover, around, region, share, near, out);
     }
     out.truncate(MAX_CHUNK_CLUMPS);
 }

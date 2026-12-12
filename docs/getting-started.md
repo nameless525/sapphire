@@ -156,8 +156,8 @@ On a phone, use `xcrun simctl io booted screenshot <png>` on the iOS Simulator, 
 
 - **Families:**
   - `metal`: any Apple GPU;
-  - `vulkan-lavapipe`: Linux CI, in 10 shards;
-  - `dx12-warp`: Windows CI, in 12 shards.
+  - `vulkan-lavapipe`: Linux CI, in 12 shards;
+  - `dx12-warp`: Windows CI, in 16 shards.
 
   Every pull request runs all three.
 - **Gates:** the mean error, the 99th-percentile error and the worst 16×16 tile's mean error, not the maximum, because hard two-tone edges flip whole pixels between backends. Spec §9 has the numbers.

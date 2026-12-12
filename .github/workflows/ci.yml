@@ -417,12 +417,12 @@ jobs:
             "$RUNNER_TEMP/macos" --across-architectures
 
   golden-linux:
-    name: Golden images (vulkan-lavapipe ${{ matrix.shard }}/10)
+    name: Golden images (vulkan-lavapipe ${{ matrix.shard }}/12)
     needs: golden-build-linux
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     runs-on: ubuntu-24.04
     # Lavapipe is the runner's CPU, and runners differ: on run 43539383630 every scene took 0.81, 1.70
     # and 1.46 times main's time on the three shards' runners, and two were cancelled here with scenes
@@ -430,7 +430,9 @@ jobs:
     # scenes in all, one 2 minutes from this limit when a 300-second scene took 433; by the cost table six
     # come to 25 a shard (five to 30). Ten since M6 line 43 (2026-12-11): the table had grown to 238.4
     # minutes, so six were dealt 39.7 a shard, and run 48786289207 lost two at this limit with scenes left.
-    # Ten come to about 24 a shard, back under two thirds of it.
+    # Ten come to about 24 a shard, back under two thirds of it. Twelve since M6 line 45 (2026-12-12):
+    # scenes run about 1.09 times their table, and main's green run at a73ae4fcc reached 37.9 of 45. Ten
+    # would deal 24.2 a shard by the table, 28.5 on run 48918404902's times; twelve deal 20.2 and 24.0.
     timeout-minutes: 45
     env:
       SAPPHIRE_GPU_BACKEND: vulkan
@@ -452,7 +454,7 @@ jobs:
         with:
           family: vulkan-lavapipe
           shard: ${{ matrix.shard }}
-          shards: '10'
+          shards: '12'
           artifact: golden-inputs-vulkan-lavapipe
       - name: Gather crash diagnostics
         if: failure() || cancelled()
@@ -472,7 +474,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: golden-vulkan-lavapipe-${{ matrix.shard }}of10
+          name: golden-vulkan-lavapipe-${{ matrix.shard }}of12
           path: target/golden/
           if-no-files-found: ignore
           retention-days: 7
@@ -554,19 +556,22 @@ jobs:
           retention-days: 14
 
   golden-windows:
-    name: Golden images (dx12-warp ${{ matrix.shard }}/12)
+    name: Golden images (dx12-warp ${{ matrix.shard }}/16)
     needs: golden-build-windows
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
     runs-on: windows-2025
     # Twelve shards since M6 (2026-12-01): main's five green runs from 11-28 to 11-30 took 284 to 328 minutes
     # of scenes, their shards 35 to 44.5 minutes, and a PR's run lost two shards at this limit. Eight since
     # M5 X4, at 184. 60 minutes since M6 line 40 (2026-12-10): the cost table comes to 377 minutes, 31.4 a
     # shard, past two thirds of 45, and runners run up to 1.7 times the table. Run 48452563872 lost shard 3
     # at 45 minutes: its eleven new scenes had no times yet, so each counted as the costliest, and the deal
-    # left that shard both game-ward-gate ja scenes (43.6 minutes of scenes in all).
+    # left that shard both game-ward-gate ja scenes (43.6 minutes of scenes in all). Sixteen since M6 line 45
+    # (2026-12-12): the table came to 547 minutes, 45.6 a shard in twelve, and scenes ran about 1.075 times
+    # it; run 48918404902's shards took up to 58.7 minutes and lost shard 11 at this limit with a scene
+    # left. Sixteen deal 34.2 a shard by the table, 41.0 on that run's times: 1.7 times the table still fits.
     timeout-minutes: 60
     env:
       SAPPHIRE_GPU_BACKEND: dx12
@@ -578,7 +583,7 @@ jobs:
         with:
           family: dx12-warp
           shard: ${{ matrix.shard }}
-          shards: '12'
+          shards: '16'
           artifact: golden-inputs-dx12-warp
       - name: Gather crash diagnostics
         if: failure() || cancelled()
@@ -598,7 +603,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: golden-dx12-warp-${{ matrix.shard }}of12
+          name: golden-dx12-warp-${{ matrix.shard }}of16
           path: target/golden/
           if-no-files-found: ignore
           retention-days: 7

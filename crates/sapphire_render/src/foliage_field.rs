@@ -584,9 +584,9 @@ pub(crate) struct FieldDraw {
 }
 
 /// A field draw's record, `foliage.wgsl`'s `FieldDraw`: 80 bytes, at a dynamic offset (a stride of the device's
-/// uniform offset alignment, 256 on every backend we ship, so the palette's word costs no memory). An impostor draw's
-/// (M6 W16) holds its frame's centre in `position_offset`, and its radius and a view's share of the atlas's
-/// side in `position_scale`'s x and y.
+/// uniform offset alignment: 256 on macOS; where the alignment is smaller a block takes more than it did before the
+/// palette's word). An impostor draw's (M6 W16) holds its frame's centre in `position_offset`, and its radius and a
+/// view's share of the atlas's side in `position_scale`'s x and y.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
 pub(crate) struct FieldDrawBlock {

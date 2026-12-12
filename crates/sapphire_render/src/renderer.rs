@@ -3181,7 +3181,7 @@ impl Renderer {
     fn built(&self) -> Built {
         Built {
             sources: self.stats.shader_rebuilds,
-            mesh: (self.pipelines.generation(), self.pipelines.count()),
+            mesh: self.pipelines.fingerprint(),
             sky: self.sky.pipelines_built(),
             water: self.water.pipelines_built(),
             post: self.post.pipelines_built(),

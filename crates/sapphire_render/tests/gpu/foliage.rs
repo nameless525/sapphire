@@ -2048,36 +2048,121 @@ fn a_field_the_inventory_declares_is_built_before_its_kinds_are_set() {
 
 /// A load that declares grass (M6 W15b, `PipelineInventory::grass_trail`) builds its field's pipelines once, on the
 /// warm-up's threads, with the grass ring's edge (M6 G4b), with the trail's read and without it: the
-/// edge is the field's alone, so the mesh set the warm-up brings doesn't carry it, and a field step not matched to
-/// it was dropped and built again on the frame's thread.
+/// edge is the field's alone, so a field step not matched to it was dropped and built again on the frame's thread.
+/// So too after a load whose field held no grass, and with a storm and a probe grid in the same load, whose constants
+/// turn the field's generation as the edge does.
 #[test]
 #[ignore = "needs a GPU"]
 fn a_load_declaring_grass_builds_its_field_once_off_the_frame() {
+    use sapphire_render::PipelineInventory;
+    let load = |field: bool, grass: bool| PipelineInventory {
+        meshes: [foliage_key()].into_iter().collect(),
+        foliage_field: field,
+        grass_trail: grass,
+        ..PipelineInventory::default()
+    };
+    let shadows = ShadowSettings { clouds: true, ..ShadowSettings::default() };
+    for grass_trail in [GrassTrailSettings::default(), GrassTrailSettings::OFF] {
+        for arrival in ["grass", "a bare field, then grass", "grass with a storm and a probe grid"] {
+            // The pipelines this thread builds: the same with the field as without it.
+            let on_frame = [false, true].map(|field| {
+                let mut harness = Harness::new(RenderSettings {
+                    grass_trail,
+                    shadows: Some(shadows),
+                    ..RenderSettings::default()
+                });
+                if arrival == "a bare field, then grass" {
+                    harness.renderer.prewarm(&load(field, false));
+                    assert!(!harness.renderer.field_draws_grass_edge(), "no grass yet");
+                }
+                let lit = arrival == "grass with a storm and a probe grid";
+                harness.renderer.prewarm(&PipelineInventory {
+                    storm_sky: lit,
+                    probe_grid: lit,
+                    ..load(field, true)
+                });
+                assert!(harness.renderer.field_draws_grass_edge());
+                let pipelines = harness.renderer.stats().pipelines;
+                assert!(pipelines.warmed_off_frame > 0, "the warm-up built some");
+                if field {
+                    let plant = plant(&mut harness);
+                    let before = harness.renderer.stats().pipelines.first_use_builds;
+                    harness.renderer.set_field_kinds(&[grass_kind(plant)]).expect("kinds");
+                    let built = harness.renderer.stats().pipelines.first_use_builds - before;
+                    assert_eq!(built, 0, "{grass_trail:?}, {arrival}: its kinds find their pipelines built");
+                }
+                pipelines.prewarmed - pipelines.warmed_off_frame
+            });
+            assert_eq!(
+                on_frame[1], on_frame[0],
+                "{grass_trail:?}, {arrival}: the field's step adopted, not built again"
+            );
+        }
+    }
+}
+
+/// A kind of `mesh` holding grass, casting no shadow.
+fn grass_kind(mesh: MeshHandle) -> FieldKind {
+    FieldKind { mesh, casts_shadows: false, ring_grass: true, impostor: None, vine: false, palettes: 0 }
+}
+
+/// Kinds holding grass that no load declared, set while pipelines build off the frame's thread from a copy made
+/// before them, keep the grass ring's edge (M6 G4b) once those are taken in: the edge turns the field's generation
+/// alone, so with the trail's read off a mesh set told apart without it passed for current and took the edge away.
+/// So for a warm-up that brings a mesh set and for a shader reload that does.
+#[test]
+#[ignore = "needs a GPU"]
+fn undeclared_grass_keeps_its_edge_past_a_build_begun_before_it() {
     use sapphire_assets::PipelineKey;
     use sapphire_assets::material::{MaterialFamily, MaterialFlags};
-    use sapphire_render::PipelineInventory;
-    let key = PipelineKey {
-        family: MaterialFamily::Foliage,
-        flags: MaterialFlags::empty(),
-        format: PositionFormat::Float32,
-        reflection: false,
-    };
-    for grass_trail in [GrassTrailSettings::default(), GrassTrailSettings::OFF] {
-        // The pipelines this thread builds: the same with the field as without it.
-        let on_frame = [false, true].map(|field| {
-            let mut harness = Harness::new(RenderSettings { grass_trail, ..RenderSettings::default() });
-            harness.renderer.prewarm(&PipelineInventory {
-                meshes: [key].into_iter().collect(),
-                foliage_field: field,
-                grass_trail: true,
-                ..PipelineInventory::default()
-            });
-            assert!(harness.renderer.field_draws_grass_edge());
-            let pipelines = harness.renderer.stats().pipelines;
-            assert!(pipelines.warmed_off_frame > 0, "the warm-up built some");
-            pipelines.prewarmed - pipelines.warmed_off_frame
+    use sapphire_render::{PipelineInventory, ShaderFile};
+    for reload in [false, true] {
+        let mut harness = Harness::new(RenderSettings {
+            grass_trail: GrassTrailSettings::OFF,
+            ..RenderSettings::default()
         });
-        assert_eq!(on_frame[1], on_frame[0], "{grass_trail:?}: the field's step adopted, not built again");
+        let plant = plant(&mut harness);
+        // Nothing is taken in before the kinds are set, however fast it builds: only `prepare` or a prewarm does.
+        let request = if reload {
+            let mut sources = harness.renderer.shader_sources().clone();
+            let edited = format!("{}\n// Edited.\n", sources.get(ShaderFile::Foliage));
+            sources.set(ShaderFile::Foliage, edited);
+            harness.renderer.request_shader_sources(sources);
+            None
+        } else {
+            let key = PipelineKey {
+                family: MaterialFamily::Environment,
+                flags: MaterialFlags::empty(),
+                format: PositionFormat::Float32,
+                reflection: false,
+            };
+            let meshes = [key].into_iter().collect();
+            Some(harness.renderer.warm(&PipelineInventory { meshes, ..PipelineInventory::default() }))
+        };
+        harness.renderer.set_field_kinds(&[grass_kind(plant)]).expect("kinds");
+        assert!(harness.renderer.field_draws_grass_edge(), "the kinds hold grass");
+        let mut taken_in = false;
+        for _ in 0..30_000 {
+            harness.render();
+            taken_in = match request {
+                Some(request) => harness.renderer.is_warm(request),
+                None => {
+                    let outcomes: Vec<_> = harness.renderer.shader_outcomes().collect();
+                    assert!(outcomes.iter().all(|outcome| outcome.result.is_ok()), "{outcomes:?}");
+                    !outcomes.is_empty()
+                }
+            };
+            if taken_in {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(taken_in, "what was building is taken in (reload: {reload})");
+        assert!(harness.renderer.field_draws_grass_edge(), "the edge stays (reload: {reload})");
+        let before = harness.renderer.stats().pipelines.first_use_builds;
+        harness.render();
+        let after = harness.renderer.stats().pipelines.first_use_builds;
+        assert_eq!(after, before, "and its field builds nothing more (reload: {reload})");
     }
 }
 

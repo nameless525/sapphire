@@ -160,7 +160,8 @@ pub(crate) mod override_constant {
     /// the pipelines a weathered frame draws through.
     pub const WEATHER: &str = "FOLIAGE_WEATHER";
     /// The grass ring's edge (M6 G4b, [`FieldSettings::grass_edge`](crate::FieldSettings::grass_edge)), set only in
-    /// the field's main-pass surfaces of a load that declares grass.
+    /// the field's main-pass surfaces, from a renderer's first grass on, declared by a load or set as kinds: it
+    /// stays on in a later load without grass, and only a renderer that has had none is without it.
     pub const GRASS_EDGE: &str = "FOLIAGE_GRASS_EDGE";
 }
 

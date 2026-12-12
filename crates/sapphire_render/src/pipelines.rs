@@ -2510,6 +2510,18 @@ pub(crate) struct FieldWarm<'a> {
     pub grass_edge: bool,
 }
 
+/// What tells a renderer's mesh pipelines from a clone made from them ([`Pipelines::fingerprint`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct MeshFingerprint {
+    /// What they were built from ([`Pipelines::generation`]).
+    pub generation: u32,
+    /// What the foliage field's are built from ([`Pipelines::field_generation`]), which the grass ring's edge
+    /// turns alone (M6 G4b): without it a clone that lacks the edge would pass for the set that has it.
+    pub field_generation: u32,
+    pub count: u32,
+    pub scene_prepass: bool,
+}
+
 /// What a renderer's mesh pipelines have built, as pieces per [`PositionFormat::ALL`] entry
 /// ([`Pipelines::shape`], M4 T3), and for which weather (M5 L4).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -3583,10 +3595,15 @@ impl Pipelines {
         false
     }
 
-    /// What tells these apart from a clone they were made from, as built: their generation, their count and
-    /// whether they keep the scene prepass. A warm-up takes a clone in only where it is still the same.
-    pub(crate) fn fingerprint(&self) -> (u32, u32, bool) {
-        (self.generation, self.count(), self.scene_prepass)
+    /// What tells these apart from a clone they were made from, as built ([`MeshFingerprint`]). A warm-up or a
+    /// shader reload takes a clone in only where it is still the same.
+    pub(crate) fn fingerprint(&self) -> MeshFingerprint {
+        MeshFingerprint {
+            generation: self.generation,
+            field_generation: self.field_generation,
+            count: self.count(),
+            scene_prepass: self.scene_prepass,
+        }
     }
 
     /// What these have built, per position format (M4 T3): what a renderer for another tier builds for its own
@@ -4367,8 +4384,9 @@ impl Pipelines {
     /// A copy to build the foliage field's pipelines from off the frame's thread (M6 G2b): with `warm`'s ambient
     /// constants and read of grass's interaction buffer (M6 W15b), each if given, casting the storm deck's shadow
     /// where it says (M6 V12), keeping the weathers it keeps, whose weathered pieces it builds too (M6 G4), and the
-    /// field's generation [`Self::set_look_constants`] and [`Self::set_trail`] would give, building nothing else
-    /// again.
+    /// field's generation [`Self::set_look_constants`], [`Self::set_trail`] and [`Self::set_grass_edge`] would give,
+    /// building nothing else again. Whatever turns the field's generation here must turn it on the set in use
+    /// before the field's step is adopted (`FoliageField::adopt`), which takes a step of its own generation alone.
     pub(crate) fn for_field(&self, warm: FieldWarm<'_>) -> Self {
         let FieldWarm { ambient, clouds, kept, trail, grass_edge, .. } = warm;
         let mut copy = self.clone();

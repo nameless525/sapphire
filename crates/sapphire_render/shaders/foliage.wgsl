@@ -114,10 +114,11 @@ override FOLIAGE_FIELD: bool = false;
 // `grass_trail::TrailRead`, grass_trail.wgsl): 0 nothing (compiled out), 1 the buffer, 2 the nearest bodies alone
 // (Mobile-Low).
 override FOLIAGE_TRAIL: u32 = 0u;
-// The grass ring's edge (M6 G4b, `foliage_field::FieldSettings::grass_edge`): the field's main-pass surfaces in a
-// load that declares grass move a blade in the ring's last band toward the ground's colour under its root
-// (`field_edge`). Compiled out everywhere else: every entity's pipeline, the field's prepasses and casters, and a
-// load without grass.
+// The grass ring's edge (M6 G4b, `foliage_field::FieldSettings::grass_edge`): the field's main-pass surfaces move
+// a blade in the ring's last band toward the ground's colour under its root (`field_edge`), from the renderer's first
+// grass on, declared by a load or set as kinds, and in every load after.
+// Compiled out everywhere else: every entity's pipeline, the field's prepasses and casters, and a renderer that has
+// had no grass.
 override FOLIAGE_GRASS_EDGE: bool = false;
 // The ambient terms beyond the hemisphere, as the environment shader's (M1 W5,
 // `ambient::override_constant`): a probe grid, read per vertex on the tiers that say so, and the

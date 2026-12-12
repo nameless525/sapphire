@@ -984,7 +984,7 @@ pub(crate) struct Options {
     /// edge (M6 G4b, `FieldSettings::grass_edge`), the edge's timed arms. `None`, the default, is the tier's (on).
     pub grass_edge: Option<bool>,
     /// `--foliage-palette <n>` (`dev` builds): every field kind draws palette `n` of its materials, 0 to 3, in
-    /// place of its zone's choice (M6 G4b, `FieldSettings::palette`): the `foliage-palettes` golden's.
+    /// place of its zone's choice (M6 G4b, `FieldSettings::palette`): the `forest-palettes` golden's.
     pub foliage_palette: Option<u8>,
     /// `--foliage-weather on|off` (`dev` builds): whether foliage takes the frame's snow and wet (M6 G4,
     /// `FoliageSettings::weather`), the `foliage-weather` probe's two arms. `None`, the default, is the tier's.

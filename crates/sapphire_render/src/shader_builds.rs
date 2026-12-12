@@ -56,10 +56,10 @@
 //! material with a nebula, a post variant nothing prewarmed, a debug view), from the sources in
 //! use, into the set in use, as before. A build in flight then no longer covers everything built,
 //! so the renderer compares what was built when the snapshot was taken with what is built now
-//! (`Built`: the sources' generation and each owner's count of pipelines, and the mesh
-//! pipelines' generation, which a probe grid's ambient constants change) and, if anything was
-//! built since, starts the request again from a new snapshot rather than swap in a set that
-//! lacks it. The rebuild of what was already built again costs little where the backend caches
+//! (`Built`: the sources' generation, each owner's count of pipelines, and the mesh pipelines'
+//! fingerprint, whose generations a probe grid's ambient constants and the grass ring's edge turn)
+//! and, if anything was built since, starts the request again from a new snapshot rather than swap
+//! in a set that lacks it. The rebuild of what was already built again costs little where the backend caches
 //! compiled shaders (Metal, Vulkan's pipeline cache, DX12's shader cache), and lazy builds are
 //! few and finite, so this ends. Sources set on the frame thread meanwhile
 //! ([`Renderer::set_shader_sources`](crate::Renderer::set_shader_sources), or the fall back to the
@@ -100,7 +100,7 @@ use crate::froxels::FroxelPipelines;
 use crate::lights::clusters::ClusterPipelines;
 use crate::measure::MeasurePipelines;
 use crate::pipeline_builds::Rebuilding;
-use crate::pipelines::Pipelines;
+use crate::pipelines::{MeshFingerprint, Pipelines};
 use crate::post::RebuiltPipelines;
 use crate::renderer::ShaderUpdate;
 use crate::shaders::{self, Program, ShaderError, ShaderSources};
@@ -171,12 +171,12 @@ pub struct ShaderBuildStats {
 
 /// What the renderer had built when a build's snapshot was taken (`Renderer::built`): the
 /// sources' generation (`RenderStats::shader_rebuilds`), each owner's count of pipelines, and
-/// the mesh pipelines' generation. A build is swapped in only if it is still the same.
+/// the mesh pipelines' fingerprint. A build is swapped in only if it is still the same.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Built {
     pub sources: u32,
-    /// The mesh pipelines' generation and count.
-    pub mesh: (u32, u32),
+    /// The mesh pipelines' generations, the foliage field's among them (M6 G4b), and count.
+    pub mesh: MeshFingerprint,
     pub sky: u32,
     pub water: u32,
     pub post: u32,
@@ -614,7 +614,7 @@ mod tests {
             request: first,
             built: Built {
                 sources: 0,
-                mesh: (0, 0),
+                mesh: MeshFingerprint::default(),
                 sky: 0,
                 water: 0,
                 post: 0,

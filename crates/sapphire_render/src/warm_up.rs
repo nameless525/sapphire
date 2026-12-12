@@ -62,7 +62,7 @@ use crate::debug_draw::DebugDraw;
 use crate::foliage_field::WarmedField;
 use crate::froxels::FroxelDraw;
 use crate::pipeline_builds::PipelineInventory;
-use crate::pipelines::Pipelines;
+use crate::pipelines::{MeshFingerprint, Pipelines};
 use crate::post::WarmedPost;
 use crate::precipitation::{PrecipitationDraw, PrecipitationLookups};
 use crate::shader_builds::{Cancel, Step, scope_error};
@@ -372,7 +372,7 @@ struct Running {
     /// ([`RenderStats::shader_rebuilds`](crate::RenderStats::shader_rebuilds)).
     sources: u32,
     /// The mesh pipelines' fingerprint then.
-    mesh: (u32, u32, bool),
+    mesh: MeshFingerprint,
     steps: u32,
     done: Arc<AtomicU32>,
     cancel: Cancel,
@@ -384,7 +384,7 @@ pub(crate) struct Done {
     pub request: WarmUpRequest,
     pub inventory: PipelineInventory,
     pub sources: u32,
-    pub mesh: (u32, u32, bool),
+    pub mesh: MeshFingerprint,
     pub finished: Finished,
 }
 
@@ -434,7 +434,7 @@ impl WarmUps {
         request: WarmUpRequest,
         inventory: PipelineInventory,
         job: Job,
-        (sources, mesh): (u32, (u32, u32, bool)),
+        (sources, mesh): (u32, MeshFingerprint),
     ) {
         debug_assert!(self.running.is_none(), "one warm-up at a time");
         let (sender, finished) = mpsc::channel();
@@ -571,7 +571,7 @@ mod tests {
             request: first,
             inventory: ui,
             sources: 0,
-            mesh: (0, 0, false),
+            mesh: MeshFingerprint::default(),
             steps: 2,
             done: Arc::new(AtomicU32::new(1)),
             cancel: Cancel::default(),

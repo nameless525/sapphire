@@ -805,7 +805,7 @@
 //! - `--grass-edge on|off`: whether the grass ring's blades take the ground's colour as they shrink toward its
 //!   edge (M6 G4b, `on`), or keep their own (`off`). Unset, the tier's: on. The `grass-ring-edge` probe's arms.
 //! - `--foliage-palette <n>`: every field kind draws palette `n` (0 to 3) of its materials in place of its zone's
-//!   choice (M6 G4b); a material holding fewer draws its first. The `foliage-palettes` golden's.
+//!   choice (M6 G4b); a material holding fewer draws its first. The `forest-palettes` golden's.
 //!
 //! The character triangles by pass (`main character triangles` and the rest) are count rows in every build.
 //!

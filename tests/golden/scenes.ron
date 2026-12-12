@@ -4835,7 +4835,7 @@
                 args: ["--zone", "nature", "--shedding", "off", "--time-of-day", "10", "--tier", "desktop-high",
                        "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes",
                        "--no-fog-volumes"],
-                ci_seconds: (lavapipe: 52.0, warp: 81.0),
+                ci_seconds: (lavapipe: 25.1, warp: 81.0),
             ),
             (
                 name: "terrain-nature-desktop-low",
@@ -4843,7 +4843,7 @@
                 args: ["--zone", "nature", "--shedding", "off", "--time-of-day", "10", "--tier", "desktop-low",
                        "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes",
                        "--no-fog-volumes"],
-                ci_seconds: (lavapipe: 35.8, warp: 89.5),
+                ci_seconds: (lavapipe: 35.8, warp: 71.9),
             ),
             (
                 name: "terrain-nature-mobile-high",
@@ -4881,7 +4881,7 @@
                 args: ["--zone", "nature", "--shedding", "off", "--zone-walk", "edge", "--time-of-day", "10", "--tier",
                        "mobile-low", "--capture-frames", "32", "--ao", "off", "--no-probe-grid",
                        "--no-reflection-probes", "--no-fog-volumes"],
-                ci_seconds: (lavapipe: 78.9, warp: 60.0),
+                ci_seconds: (lavapipe: 78.9, warp: 44.5),
             ),
             // The nature zone's sea (M6 H1b), from the beach walked down toward it at mid-morning, on each tier: the ring
             // grid that follows the camera at the sea's height, out to its horizon skirt, shaded over its coast's band
@@ -4903,7 +4903,7 @@
                 args: ["--zone", "nature", "--shedding", "off", "--zone-walk", "coast_dive:4", "--time-of-day", "10",
                        "--tier", "desktop-low", "--capture-frames", "32", "--ao", "off", "--no-probe-grid",
                        "--no-reflection-probes", "--no-fog-volumes", "--footprints", "off"],
-                ci_seconds: (lavapipe: 27.9, warp: 79.8),
+                ci_seconds: (lavapipe: 27.9, warp: 63.1),
             ),
             (
                 name: "ocean-coast-mobile-high",
@@ -4919,7 +4919,7 @@
                 args: ["--zone", "nature", "--shedding", "off", "--zone-walk", "coast_dive:4", "--time-of-day", "10",
                        "--tier", "mobile-low", "--capture-frames", "32", "--ao", "off", "--no-probe-grid",
                        "--no-reflection-probes", "--no-fog-volumes", "--footprints", "off"],
-                ci_seconds: (lavapipe: 45.7, warp: 58.5),
+                ci_seconds: (lavapipe: 45.7, warp: 35.0),
             ),
             // Floaters (M6 H5): the nature lake from 5 m off its west shore at a sea of 0.6, its lily pads 7 to 13 m out,
             // its crates and moored boat about 25 m, each riding the twin's waves (the boat on its footprint's mean), at a
@@ -4980,7 +4980,7 @@
                 args: ["--zone", "nature", "--shedding", "off", "--zone-walk", "coast_dive:4", "--time-of-day", "10",
                        "--sea", "storm", "--tier", "desktop-high", "--capture-frames", "32", "--ao", "off",
                        "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes", "--footprints", "off"],
-                ci_seconds: (lavapipe: 14.7, warp: 73.4),
+                ci_seconds: (lavapipe: 14.7, warp: 49.2),
             ),
             (
                 name: "coast-shore-waves-mobile-low",
@@ -5003,7 +5003,7 @@
                 args: ["--zone", "nature", "--shedding", "off", "--zone-walk", "coast_dive:4", "--time-of-day", "10",
                        "--weather-state", "storm", "--sea", "storm", "--tier", "desktop-high", "--capture-frames", "32",
                        "--ao", "off", "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes", "--fog", "off"],
-                ci_seconds: (lavapipe: 45.9, warp: 118.1),
+                ci_seconds: (lavapipe: 21.6, warp: 118.1),
             ),
             (
                 name: "ocean-storm-rain-mobile-low",
@@ -5547,7 +5547,7 @@
                        "--no-reflection-probes", "--no-fog-volumes", "--weather-state", "clear:storm@0.25",
                        "--precipitation", "off", "--footprints", "off", "--foliage-weather", "off"],
                 dev: true,
-                ci_seconds: (lavapipe: 51.8, warp: 101.4),
+                ci_seconds: (lavapipe: 26.6, warp: 101.4),
             ),
             (
                 name: "cloud-shadows-storm-desktop-low",
@@ -5557,7 +5557,7 @@
                        "--no-reflection-probes", "--no-fog-volumes", "--weather-state", "clear:storm@0.25",
                        "--precipitation", "off", "--footprints", "off", "--foliage-weather", "off"],
                 dev: true,
-                ci_seconds: (lavapipe: 20.9, warp: 136.1),
+                ci_seconds: (lavapipe: 52.1, warp: 74.7),
             ),
             (
                 name: "cloud-shadows-storm-mobile-high",
@@ -5808,7 +5808,7 @@
                 ticks: 240,
                 args: ["--zone", "nature", "--shedding", "off", "--zone-walk", "valley", "--time-of-day", "17",
                        "--tier", "mobile-low", "--capture-frames", "32"],
-                ci_seconds: (lavapipe: 71.7, warp: 52.5),
+                ci_seconds: (lavapipe: 71.7, warp: 92.3),
             ),
             // Rain on surfaces (M6 W7): `rain-shelter` soaked through (wetness and puddles full) in the tool's rain.
             // The yard's paving darkens and floods, the rain ringing its puddles and streaking the shelter's
@@ -5976,7 +5976,7 @@
                 args: ["--zone", "nature", "--zone-walk", "forest:2", "--time-of-day", "10", "--wind", "1", "--tier",
                        "desktop-high", "--capture-frames", "90", "--capture-step", "4", "--ao", "off", "--no-probe-grid",
                        "--no-reflection-probes", "--no-fog-volumes"],
-                ci_seconds: (lavapipe: 66.3, warp: 151.1),
+                ci_seconds: (lavapipe: 66.3, warp: 235.4),
             ),
             (
                 name: "forest-leaves-wind-mobile-low",
@@ -6073,7 +6073,7 @@
                 args: ["--zone", "nature", "--shedding", "off", "--zone-walk", "falls", "--time-of-day", "10", "--tier",
                        "mobile-low", "--capture-frames", "32", "--ao", "off", "--no-probe-grid",
                        "--no-reflection-probes", "--no-fog-volumes"],
-                ci_seconds: (lavapipe: 79.0, warp: 41.6),
+                ci_seconds: (lavapipe: 79.0, warp: 67.3),
             ),
             // The water's debug views (M6 H7) on the same stand by the nature river's fall, on Desktop-High: its info
             // texture as cooked on its surface over the frame, with each view's legend. The bed's depth from 0
@@ -6102,7 +6102,7 @@
                 args: ["--zone", "nature", "--shedding", "off", "--zone-walk", "falls", "--time-of-day", "10", "--tier",
                        "desktop-high", "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes",
                        "--no-fog-volumes", "--debug-view", "water-flow"],
-                ci_seconds: (lavapipe: 40.5, warp: 89.4),
+                ci_seconds: (lavapipe: 40.5, warp: 146.7),
             ),
             // Darkness and carried light (M6 V3): the benchmark's nature zone (its `ci` preset) walked at 8 m/s up the
             // cave's mound at midday and 48 m through the tunnel into the chamber, its dark fog volume taking the light out of
@@ -6113,7 +6113,7 @@
                 ticks: 360,
                 args: ["--zone", "nature", "--shedding", "off", "--zone-walk", "cave:8", "--time-of-day", "13",
                        "--tier", "desktop-high", "--capture-frames", "32"],
-                ci_seconds: (lavapipe: 22.9, warp: 100.6),
+                ci_seconds: (lavapipe: 50.0, warp: 80.2),
             ),
             // The same on Desktop-Low: four lifts, its own post and shadows.
             (
@@ -6129,7 +6129,7 @@
                 ticks: 360,
                 args: ["--zone", "nature", "--shedding", "off", "--zone-walk", "cave:8", "--time-of-day", "13",
                        "--tier", "mobile-high", "--capture-frames", "32"],
-                ci_seconds: (lavapipe: 80.4, warp: 60.5),
+                ci_seconds: (lavapipe: 80.4, warp: 126.9),
             ),
             // On Mobile-Low: two lifts, the carried light's and the nearer torch's.
             (
@@ -6369,7 +6369,7 @@
                 args: ["--zone", "nature", "--shedding", "off", "--zone-walk", "edge", "--time-of-day", "16", "--tier",
                        "desktop-high", "--capture-frames", "32", "--ao", "off", "--no-probe-grid",
                        "--no-reflection-probes", "--no-fog-volumes"],
-                ci_seconds: (lavapipe: 23.7, warp: 60.6),
+                ci_seconds: (lavapipe: 23.7, warp: 94.5),
             ),
             (
                 name: "grass-ring-desktop-low",
@@ -6502,7 +6502,7 @@
                 args: ["--zone", "nature", "--shedding", "off", "--zone-walk", "pond", "--time-of-day", "13", "--tier",
                        "mobile-high", "--capture-frames", "32", "--ao", "off", "--no-probe-grid",
                        "--no-reflection-probes", "--no-fog-volumes", "--footprints", "off"],
-                ci_seconds: (lavapipe: 115.8, warp: 33.0),
+                ci_seconds: (lavapipe: 115.8, warp: 81.1),
             ),
             // On Mobile-Low: the cracks alone, and no glints.
             (
@@ -6598,7 +6598,7 @@
                 args: ["--zone", "nature", "--shedding", "off", "--time-of-day", "15", "--tier", "desktop-high",
                        "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes",
                        "--no-fog-volumes", "--weather-state", "mist", "--weather", "0.3,0"],
-                ci_seconds: (lavapipe: 19.0, warp: 60.9),
+                ci_seconds: (lavapipe: 19.0, warp: 95.1),
             ),
             // Screen-space reflections (M6 W10): `rain-shelter`'s place flooded under a dry sky (the tool's weather,
             // wetness full and puddles at 0.8), the character standing in the yard's puddles before the shelter. The
@@ -6694,37 +6694,39 @@
             // The nature zone's golden hour (M6 W20): `ocean-coast-desktop-high`'s walk down the beach toward the sea at
             // 18:00, the day's golden-hour key, under the sky every zone draws (the look-dev town's lit cumulus): the low
             // warm sun 21 degrees up on the left, the towers' sunward sides gold over violet-grey shade, a rose-violet sky,
-            // the sand warm, the character's long shadow running right, and the air over the far water rose. Desktop-High,
-            // Metal only.
+            // the sand warm, the character's long shadow running right, and the air over the far water rose. Desktop-High.
             (
                 name: "nature-golden-hour",
                 ticks: 600,
                 args: ["--zone", "nature", "--shedding", "off", "--zone-walk", "coast_dive:4", "--time-of-day", "18",
                        "--tier", "desktop-high", "--capture-frames", "32", "--ao", "off", "--no-probe-grid",
                        "--no-reflection-probes", "--no-fog-volumes", "--footprints", "off"],
+                ci_seconds: (lavapipe: 14.2, warp: 78.2),
             ),
             // Froxel fog's shafts (M6 V14a): `lookdev-town-golden`'s wide shot (and `shafts-golden-hour`'s, L13's screen-
             // space shafts, which this scene leaves off), the low sun over the rooftops on the left, the air lit in
             // froxels with half its in-scatter carried by the sun (`--froxels on --froxel-sun-share 0.5`: no shipped
             // zone opts in, and the look-dev town is no zone): the roofs, eaves and the tree within the cascades and
             // 120 m cast their shadows through the haze between the eye and the sun, which darkens in them. A fixed
-            // camera (no walk). Metal only.
+            // camera (no walk).
             (
                 name: "froxel-shafts-golden-hour",
                 ticks: 90,
                 args: ["--lods", "off", "--look-dev", "wide", "--time-of-day", "18.5", "--tier", "desktop-high", "--ao", "off",
                        "--capture-frames", "32", "--local-air", "off", "--froxels", "on", "--froxel-sun-share", "0.5"],
+                ci_seconds: (lavapipe: 87.1, warp: 114.5),
             ),
             (
                 name: "froxel-shafts-golden-hour-desktop-low",
                 ticks: 90,
                 args: ["--lods", "off", "--look-dev", "wide", "--time-of-day", "18.5", "--tier", "desktop-low", "--ao", "off",
                        "--capture-frames", "32", "--local-air", "off", "--froxels", "on", "--froxel-sun-share", "0.5"],
+                ci_seconds: (lavapipe: 29.7, warp: 84.9),
             ),
             // The lamp-lit night: `night-lamps-desktop-high`'s view and pins (no shedding, no weather on
             // foliage, so a `dev` build's) with the air lit in froxels. A lamp whose V10 beam draws keeps it,
             // and the grid leaves its air alone (one glow a lamp, the beam's); every third lamp has no beam,
-            // and its light hangs in the rain's fog about it as the grid's halo. Metal only.
+            // and its light hangs in the rain's fog about it as the grid's halo.
             (
                 name: "froxel-night-lamps",
                 ticks: 90,
@@ -6733,6 +6735,7 @@
                        "--precipitation-kinds", "rain-snow", "--froxels", "on", "--shedding", "off",
                        "--foliage-weather", "off"],
                 dev: true,
+                ci_seconds: (lavapipe: 59.1, warp: 190.3),
             ),
             (
                 name: "froxel-night-lamps-desktop-low",
@@ -6742,6 +6745,7 @@
                        "--precipitation-kinds", "rain-snow", "--froxels", "on", "--shedding", "off",
                        "--foliage-weather", "off"],
                 dev: true,
+                ci_seconds: (lavapipe: 35.7, warp: 136.2),
             ),
         ],
     ),

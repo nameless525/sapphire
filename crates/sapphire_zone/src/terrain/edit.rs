@@ -28,6 +28,10 @@
 //!   clear the bit of every square whose centre has a weight of at least half. A square's bit is in the tile that
 //!   owns its −X −Z sample, never on a tile's last row or column.
 //!
+//! **A foliage stroke's cover** ([`stroke_cover`], M6 G8): a stroke of a foliage document's on a kind its grass
+//! places is of the ground that grass reads, so it writes the cover of each sample within its capsule, with no
+//! falloff, as what it's called with says of the sample.
+//!
 //! **Seams hold.** A sample on a cell's edge is in two tiles, or four at a corner (`check_seams`): an edit works out
 //! each sample once, from the tile that owns it, and writes it into every tile that holds it, so neighbours stay
 //! equal after any edit. The header is never written.
@@ -47,6 +51,8 @@ use crate::document::ZoneError;
 use crate::grid::{CellCoord, Grid, MAX_COORDINATE};
 
 pub use crate::foliage::edit::{Write, apply};
+
+use crate::foliage::edit::Stroke;
 
 /// The widest a brush may be, in metres.
 pub const MAX_RADIUS: f32 = 256.0;
@@ -190,22 +196,27 @@ impl Brush {
     /// a caller hands [`stroke`], which also hold every neighbour smoothing reads.
     #[must_use]
     pub fn cells(&self, side: u32) -> Vec<CellCoord> {
-        let n = i64::from(side.max(2) - 1);
-        let [[x0, x1], [z0, z1]] = self.reach();
-        // Cell c holds samples c·n to c·n + n.
-        let first = |low: i64| (low - n).div_euclid(n) + i64::from((low - n).rem_euclid(n) != 0);
-        let range = |low: i64, high: i64| first(low)..=high.div_euclid(n);
-        let mut cells = Vec::new();
-        for x in range(x0, x1) {
-            for z in range(z0, z1) {
-                if let (Ok(x), Ok(z)) = (i32::try_from(x), i32::try_from(z)) {
-                    cells.push(CellCoord { x, z });
-                }
+        cells_holding(self.reach(), side)
+    }
+}
+
+/// The cells whose tiles of `side` samples a side hold a sample of `reach`, samples in X and Z with both ends
+/// included, by ascending `[x, z]`.
+fn cells_holding([[x0, x1], [z0, z1]]: [[i64; 2]; 2], side: u32) -> Vec<CellCoord> {
+    let n = i64::from(side.max(2) - 1);
+    // Cell c holds samples c·n to c·n + n.
+    let first = |low: i64| (low - n).div_euclid(n) + i64::from((low - n).rem_euclid(n) != 0);
+    let range = |low: i64, high: i64| first(low)..=high.div_euclid(n);
+    let mut cells = Vec::new();
+    for x in range(x0, x1) {
+        for z in range(z0, z1) {
+            if let (Ok(x), Ok(z)) = (i32::try_from(x), i32::try_from(z)) {
+                cells.push(CellCoord { x, z });
             }
         }
-        cells.sort_unstable();
-        cells
     }
+    cells.sort_unstable();
+    cells
 }
 
 /// The bytes of a new tile for a cell on `grid` of a terrain over `heights`: flat at `height` metres (to the
@@ -298,16 +309,9 @@ pub fn stroke(
 ) -> Result<Vec<(CellCoord, Vec<Write>)>, ZoneError> {
     brush.check()?;
     edit.check(heights)?;
-    let Some(side) = tiles.values().next().map(|tile| tile.side) else { return Ok(Vec::new()) };
-    if let Some((cell, tile)) = tiles.iter().find(|(_, tile)| tile.side != side) {
-        let problem =
-            format!("cell ({}, {})'s is {} samples a side among others' {side}", cell.x, cell.z, tile.side);
-        return Err(ZoneError::invalid("tiles", problem));
-    }
-    let field = Field { tiles, n: i64::from(side) - 1 };
+    let Some(field) = Field::of(tiles)? else { return Ok(Vec::new()) };
     let mut edited: BTreeMap<CellCoord, TileFile> = BTreeMap::new();
     let [[x0, x1], [z0, z1]] = brush.reach();
-    let metre = |at: i64| (at as f64 * f64::from(SPACING)) as f32;
     for gz in z0..=z1 {
         for gx in x0..=x1 {
             let Some((owner, at)) = field.owner(gx, gz) else { continue };
@@ -346,11 +350,91 @@ pub fn stroke(
             }
         }
     }
-    Ok(edited
+    Ok(all_writes(tiles, edited))
+}
+
+/// World sample `at`'s metre along its axis.
+fn metre(at: i64) -> f32 {
+    (at as f64 * f64::from(SPACING)) as f32
+}
+
+/// The writes that take each of `edited` from what `tiles` holds of it, by ascending cell: none for one left as it
+/// was.
+fn all_writes(
+    tiles: &BTreeMap<CellCoord, TileFile>,
+    edited: BTreeMap<CellCoord, TileFile>,
+) -> Vec<(CellCoord, Vec<Write>)> {
+    edited
         .into_iter()
         .map(|(cell, new)| (cell, writes(&tiles[&cell], &new)))
         .filter(|(_, writes)| !writes.is_empty())
-        .collect())
+        .collect()
+}
+
+/// The samples, in world steps of [`SPACING`], the foliage stroke `stroke` may hold in X and Z, both ends included.
+fn stroke_reach(stroke: &Stroke) -> [[i64; 2]; 2] {
+    let radius = f64::from(stroke.radius);
+    [0, 1].map(|axis| {
+        let (from, to) = (f64::from(stroke.from[axis]), f64::from(stroke.to[axis]));
+        [(from.min(to) - radius).ceil() as i64, (from.max(to) + radius).floor() as i64]
+    })
+}
+
+/// The cells whose tiles of `side` samples a side hold a sample the foliage stroke `stroke` may hold, by ascending
+/// `[x, z]`: the tiles a caller hands [`stroke_cover`] (M6 G8).
+#[must_use]
+pub fn cells_under(stroke: &Stroke, side: u32) -> Vec<CellCoord> {
+    cells_holding(stroke_reach(stroke), side)
+}
+
+/// Whether the foliage stroke `stroke` holds a sample of a terrain that reached everywhere: one thinner than the
+/// samples are apart may pass between them (M6 G8).
+#[must_use]
+pub fn holds_a_sample(stroke: &Stroke) -> bool {
+    let [[x0, x1], [z0, z1]] = stroke_reach(stroke);
+    (z0..=z1).any(|gz| (x0..=x1).any(|gx| under(stroke, [metre(gx), metre(gz)])))
+}
+
+/// The writes the foliage stroke `stroked` makes to the cover of `tiles`, a terrain's keyed by cell (M6 G8): each
+/// sample within its radius of the line between its ends takes what `cover` makes of the cover it has at its
+/// `[x, z]`, `[density, layer]` both; its own density is `cover`'s to read. One entry a tile it changed, as
+/// [`stroke`]'s are, a sample on a seam in every tile holding it. Refused for a stroke whose numbers aren't ones one
+/// may have (field `"stroke"`), or tiles of another side.
+pub fn stroke_cover(
+    tiles: &BTreeMap<CellCoord, TileFile>,
+    stroked: &Stroke,
+    cover: impl Fn([f32; 2], [u8; 2]) -> [u8; 2],
+) -> Result<Vec<(CellCoord, Vec<Write>)>, ZoneError> {
+    stroked.check().map_err(|problem| ZoneError::invalid("stroke", problem))?;
+    let Some(field) = Field::of(tiles)? else { return Ok(Vec::new()) };
+    let mut edited: BTreeMap<CellCoord, TileFile> = BTreeMap::new();
+    let [[x0, x1], [z0, z1]] = stroke_reach(stroked);
+    for gz in z0..=z1 {
+        for gx in x0..=x1 {
+            let at = [metre(gx), metre(gz)];
+            let Some((owner, index)) = field.owner(gx, gz).filter(|_| under(stroked, at)) else { continue };
+            let old = tiles[&owner].cover[index];
+            let new = cover(at, old);
+            if new == old {
+                continue;
+            }
+            for (cell, index) in field.holders(gx, gz).into_iter().flatten() {
+                let copy = edited.entry(cell).or_insert_with(|| tiles[&cell].clone());
+                Sample::Cover(new).put(copy, index);
+            }
+        }
+    }
+    Ok(all_writes(tiles, edited))
+}
+
+/// Whether `at` is within `stroke`'s radius of the line between its ends.
+fn under(stroke: &Stroke, at: [f32; 2]) -> bool {
+    let along = [stroke.to[0] - stroke.from[0], stroke.to[1] - stroke.from[1]];
+    let to = [at[0] - stroke.from[0], at[1] - stroke.from[1]];
+    let length = along[0] * along[0] + along[1] * along[1];
+    let t = if length > 0.0 { ((to[0] * along[0] + to[1] * along[1]) / length).clamp(0.0, 1.0) } else { 0.0 };
+    let off = [to[0] - along[0] * t, to[1] - along[1] * t];
+    off[0] * off[0] + off[1] * off[1] <= stroke.radius * stroke.radius
 }
 
 /// What an edit makes of one sample, for every tile holding it.
@@ -463,7 +547,20 @@ struct Field<'a> {
     n: i64,
 }
 
-impl Field<'_> {
+impl<'a> Field<'a> {
+    /// The field of `tiles`, `None` with none of them: refused for tiles of more than one side.
+    fn of(tiles: &'a BTreeMap<CellCoord, TileFile>) -> Result<Option<Self>, ZoneError> {
+        let Some(side) = tiles.values().next().map(|tile| tile.side) else { return Ok(None) };
+        if let Some((cell, tile)) = tiles.iter().find(|(_, tile)| tile.side != side) {
+            let problem = format!(
+                "cell ({}, {})'s is {} samples a side among others' {side}",
+                cell.x, cell.z, tile.side
+            );
+            return Err(ZoneError::invalid("tiles", problem));
+        }
+        Ok(Some(Self { tiles, n: i64::from(side) - 1 }))
+    }
+
     /// World sample `(gx, gz)`'s place in cell `cell`, which holds it.
     fn local(&self, cell: CellCoord, gx: i64, gz: i64) -> (u32, u32) {
         ((gx - i64::from(cell.x) * self.n) as u32, (gz - i64::from(cell.z) * self.n) as u32)

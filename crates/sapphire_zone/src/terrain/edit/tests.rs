@@ -445,3 +445,42 @@ fn writes_laid_on_a_tile_give_what_they_give_its_file() {
     assert!(matches!(apply_writes(&mut tile, &[good, spare]), Err(TileError::Sample { i: 0, j: 0, .. })));
     assert_eq!(tile, flat(1000), "none of a refused list lands");
 }
+
+/// A foliage stroke's cover (M6 G8): a capsule, hard-edged, each sample asked by its cover and its place, a seam's
+/// in every tile that holds it, nothing else of a tile touched.
+#[test]
+fn a_foliage_strokes_cover_is_its_capsule_on_both_sides_of_a_seam() {
+    let tiles = four(1000);
+    // Along z = 2 from x = 2 to x = 6, 1 m to each side: x 1 to 7, across the seam at x = 4.
+    let stroke = Stroke { from: [2.0, 2.0], to: [6.0, 2.0], radius: 1.0, density: 200 };
+    assert_eq!(cells_under(&stroke, SIDE), [CellCoord { x: 0, z: 0 }, CellCoord { x: 1, z: 0 }]);
+    let writes = stroke_cover(&tiles, &stroke, |[x, _], [density, _]| {
+        assert_eq!(density, 0, "each sample once, from the tiles as they were");
+        [stroke.density, u8::from(x >= 4.0)]
+    })
+    .expect("strokes");
+    let mut after = tiles.clone();
+    for (cell, writes) in &writes {
+        apply_writes(after.get_mut(cell).expect("one of the four"), writes).expect("writes a tile takes");
+    }
+    check_seams(after.iter().map(|(cell, tile)| (*cell, tile))).expect("the seam holds");
+    let covers = |cell: CellCoord, j: u32| -> Vec<[u8; 2]> {
+        let tile = &after[&cell];
+        (0..SIDE).map(|i| tile.cover[tile.index_of(i, j)]).collect()
+    };
+    let (west, east) = (CellCoord { x: 0, z: 0 }, CellCoord { x: 1, z: 0 });
+    assert_eq!(covers(west, 2), [[0, 0], [200, 0], [200, 0], [200, 0], [200, 1]]);
+    assert_eq!(covers(east, 2), [[200, 1], [200, 1], [200, 1], [200, 1], [0, 0]]);
+    // The caps are round: at z = 1 the line's own length, 2 to 6.
+    assert_eq!(covers(west, 1), [[0, 0], [0, 0], [200, 0], [200, 0], [200, 1]]);
+    assert_eq!(covers(west, 0), [[0, 0]; 5]);
+    for (cell, tile) in &after {
+        let before = TileFile { cover: tile.cover.clone(), ..tiles[cell].clone() };
+        assert_eq!(*tile, before, "only its cover");
+    }
+    // What leaves every sample as it is writes nothing, and a stroke that isn't one is refused.
+    assert!(stroke_cover(&after, &stroke, |_, cover| cover).expect("strokes").is_empty());
+    let error =
+        stroke_cover(&tiles, &Stroke { radius: 0.0, ..stroke }, |_, cover| cover).expect_err("refused");
+    assert!(error.to_string().contains("stroke"), "{error}");
+}

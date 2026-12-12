@@ -757,6 +757,10 @@ impl SceneShow for ShownFight {
         self.fight.filter_effects(frame);
     }
 
+    fn camera_motion(&self) -> f32 {
+        self.fight.camera_motion()
+    }
+
     fn adjust_post(&mut self, post: &mut sapphire_render::PostParams) {
         self.fight.adjust_post(post);
     }

@@ -822,6 +822,10 @@ pub struct Scene {
     /// Whether the zone's trees shed (`--shedding`, M6 G5): off, nothing falls, the frame as it was before them, the
     /// arm a probe prices them against.
     shedding_on: bool,
+    /// Whether the picture wobbles while the camera is under water (`--caustics`, M6 H4).
+    caustics_on: bool,
+    /// Whether it wobbles by the camera's sway rather than a bend ([`Self::set_world_tier`], M6 H4): the phones.
+    sways: bool,
     /// The zone's foliage's count of changes the shedding was last laid at.
     shed_generation: u64,
     /// Whether the weather's rain and snow fall (`--precipitation`, M6 W6): off, none draw and the frame is the
@@ -1108,6 +1112,8 @@ impl Scene {
             world_effects_on: true,
             shedding: Box::new(Shedding::new(leaf_budget(TierId::DesktopHigh))),
             shedding_on: true,
+            caustics_on: true,
+            sways: false,
             shed_generation: 0,
             precipitation_on: true,
             storm_sky_on: true,
@@ -2778,7 +2784,8 @@ impl Scene {
     /// distance (M6 N10, [`world_budget`]), whose change ends what plays and starts the placed loops again, and the
     /// ambient motes its zone's ambience lays within (M6 V9, [`ambient_motes`]) and the prints its footprints' pool
     /// holds (M6 V7, [`footprint_cap`]), together, so a tier change can't take one without the other: the trimmed
-    /// copies of a drop end with the rest. A stage's build, a zone stage's setup and the editor's tier picker call
+    /// copies of a drop end with the rest. And how the picture wobbles under water (M6 H4): the desktops bend it, the
+    /// phones sway the drawn camera. A stage's build, a zone stage's setup and the editor's tier picker call
     /// it; [`Self::set_motion_tier`] calls it with the springs, ragdolls and the stage's own animation levels.
     pub fn set_world_tier(&mut self, tier: TierId) {
         self.set_ambient_tier(tier);
@@ -2788,6 +2795,7 @@ impl Scene {
         self.ambient_life.set_motes(ambient_motes(tier));
         self.footprints.set_cap(footprint_cap(tier));
         self.shedding.set_budget(leaf_budget(tier));
+        self.sways = matches!(tier, TierId::MobileHigh | TierId::MobileLow);
     }
 
     /// The stage's ragdolls against its tier's cap (M6 A10), for whoever poses characters that fall as
@@ -3746,6 +3754,13 @@ impl Scene {
         self.shedding_on = on;
     }
 
+    /// Wobbles the picture while the camera is under water, or leaves it still (`--caustics off`, M6 H4): the
+    /// stage's side of the caustics, whose light is the water's own setting (`WaterSettings::caustics`). Off, the
+    /// frame is as it was before them.
+    pub fn set_caustics(&mut self, on: bool) {
+        self.caustics_on = on;
+    }
+
     /// A blow landed at `place`, in the world (M6 G5): a shedding tree it lands in, near the eye, bursts its
     /// leaves loose at the next step. What a fight's show calls with each hit's place.
     pub fn blow_canopy(&mut self, place: Vec3) {
@@ -4138,6 +4153,7 @@ impl Scene {
         let life_falling = &mut self.life_falling;
         let life_falling_framed = &mut self.life_falling_framed;
         let shedding = &mut *self.shedding;
+        let (caustics_on, sways) = (self.caustics_on, self.sways);
         let precipitation_on = self.precipitation_on;
         let storm_sky_on = self.storm_sky_on;
         let (sky_optics_on, moon_phase) = (self.sky_optics_on && !plain_sky, self.moon_phase);
@@ -4291,6 +4307,22 @@ impl Scene {
                 world_effects.set_wrap_center(eye);
                 world_effects.set_eye(Some(eye));
                 world_effects.append_frame(&mut packet.vfx, alpha);
+            }
+            // Under water the picture wobbles (M6 H4), by the eye's depth under the surface: a bend among the effects,
+            // which the settings just below scale or take out, or the drawn camera's sway.
+            if let Some(under) = packet.underwater.filter(|_| caustics_on)
+                && let Some(view) = packet.views.first_mut()
+            {
+                let share = under_water::share(under.surface_y, view.camera.position.y);
+                if sways {
+                    under_water::sway(&mut view.camera, share * show.camera_motion(), packet.time_seconds);
+                } else {
+                    packet.vfx.distortions.extend(under_water::bend(
+                        &view.camera,
+                        share,
+                        packet.time_seconds,
+                    ));
+                }
             }
             show.filter_effects(&mut packet.vfx);
             // What the audio hears of the weather (M6 Y3): the states' keys and the air at the listener, from the
@@ -4798,6 +4830,7 @@ pub use footprints::{Footfall, FootprintStats};
 mod layout;
 // The characters' breath in the cold (M6 Y7).
 mod breath;
+mod under_water;
 pub use breath::{BreathStats, breathers};
 // The shelter about the camera (M6 W6).
 mod shelter;

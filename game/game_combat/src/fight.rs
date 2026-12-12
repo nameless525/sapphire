@@ -2678,6 +2678,12 @@ impl SceneShow for FightShow {
         shown_bends(frame, !self.distortion_off, self.effect_scale.motion);
     }
 
+    fn camera_motion(&self) -> f32 {
+        // A share that isn't a number is none, as the bends take it.
+        let motion = self.effect_scale.motion;
+        if motion > 0.0 { motion.min(1.0) } else { 0.0 }
+    }
+
     fn adjust_post(&mut self, post: &mut PostParams) {
         if let Some(show) = &self.timeline {
             show.player().apply_post(post);
@@ -3465,6 +3471,10 @@ impl SceneShow for Fight {
 
     fn filter_effects(&mut self, frame: &mut VfxFrame) {
         self.show.filter_effects(frame);
+    }
+
+    fn camera_motion(&self) -> f32 {
+        self.show.camera_motion()
     }
 
     fn adjust_post(&mut self, post: &mut PostParams) {

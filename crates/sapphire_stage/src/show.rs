@@ -62,6 +62,12 @@ pub trait SceneShow {
     /// strength) goes from every effect drawn, whoever played it.
     fn filter_effects(&mut self, _frame: &mut VfxFrame) {}
 
+    /// The share of the camera's motion the player's settings leave, 0 to 1: what scales the drawn camera's sway
+    /// under water on the phones (M6 H4), as [`Self::filter_effects`] scales the bends.
+    fn camera_motion(&self) -> f32 {
+        1.0
+    }
+
     /// Moves the frame's post from what the look and the screen effects resolved. Nothing it writes here
     /// asks for a pipeline a renderer's compositing doesn't already have.
     fn adjust_post(&mut self, _post: &mut PostParams) {}

@@ -1309,6 +1309,10 @@ impl SceneShow for GameShow {
         self.shown.filter_effects(frame);
     }
 
+    fn camera_motion(&self) -> f32 {
+        self.shown.camera_motion()
+    }
+
     fn adjust_post(&mut self, post: &mut sapphire_render::PostParams) {
         self.shown.adjust_post(post);
         if let Some(photo) = self.photo.as_deref() {

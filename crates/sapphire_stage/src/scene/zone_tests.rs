@@ -24,6 +24,7 @@ use sapphire_assets::{
 use sapphire_livelink::LivePacks;
 use sapphire_platform::Os;
 use sapphire_render::graph::{FrameGraph, GraphExecutor};
+use sapphire_render::quality::TierTable;
 use sapphire_render::{RenderSettings, Renderer};
 use sapphire_rhi::{GpuContext, GpuContextDesc, GpuInstance, GpuInstanceDesc, wgpu};
 use sapphire_synthetic_zone::SyntheticZone;
@@ -1785,13 +1786,24 @@ fn a_layout_that_fails_partway_leaves_no_water_after_the_next() {
 
 /// A camera going under a pond's surface (M6 W4): the packet holds the pond's surface over the eye and its look
 /// while the eye is under it or within reach over it, as the twin answers there, and none above; the renderer draws
-/// the water's fog on those frames alone, its underside too from below; and going in and out builds no pipeline.
+/// the water's fog on those frames alone, its underside too from below, and the sun's caustics with the picture's
+/// wobble (M6 H4: a bend on the desktops, the camera's sway on the phones); and going in and out builds no pipeline.
 #[test]
 #[ignore = "needs a GPU"]
 fn a_camera_going_under_a_ponds_surface_draws_the_water_and_builds_nothing() {
     let settings = small_settings();
     let looks = [RoomLook { water: true, ..RoomLook::default() }, RoomLook::default()];
     let mut walk = Walk::dressed_rooms(SMALL, &looks, no_limits());
+    // Desktop-Low's renderer, which dives (M6 H4).
+    let tiers = TierTable::shipped();
+    let tier = tiers.tiers().iter().find(|tier| tier.id == TierId::DesktopLow).expect("a tier");
+    let _old = walk.content.renderer_rebuilt();
+    let mut renderer = Renderer::new(&walk.gpu, FORMAT, tier.render_settings()).expect("renderer");
+    walk.content.character(&mut renderer, &walk.gpu).expect("the character");
+    walk.renderer = renderer;
+    walk.scene.resend_instances();
+    walk.scene.set_world_tier(tier.id);
+    walk.scene.set_day(12.0, None);
     walk.look_from(Vec3::new(8.0, 2.0, 8.0));
     walk.trip(0, settings);
     walk.holds();
@@ -1821,12 +1833,39 @@ fn a_camera_going_under_a_ponds_surface_draws_the_water_and_builds_nothing() {
             assert_eq!(water.surface_y + stand.y, 0.5, "a still pond's surface");
             assert_eq!(water.tint, crate::water::UnderLook::default().tint, "the renderer's own water");
         }
+        // The picture bends under the surface alone, more the deeper (M6 H4).
+        let bends: Vec<f32> = packet.vfx.distortions.iter().map(|bend| bend.strength).collect();
+        assert_eq!(bends.len(), usize::from(y < 0.5), "at {y}: {bends:?}");
+        assert!(bends.iter().all(|&strength| strength > 0.0 && strength < 0.005), "at {y}: {bends:?}");
         let stats = walk.renderer.stats();
+        assert_eq!(stats.water.dive_passes, u32::from(under), "at {y}: the sun's caustics");
         assert_eq!(stats.fog.underwater, under, "at {y}: the water's fog");
         assert_eq!(stats.water.underside_draws, u32::from(y <= 0.5), "at {y}: the underside from below");
     }
     let built = walk.renderer.stats().pipelines.first_use_builds - first_uses;
     assert_eq!(built, 0, "in and out of the water, building nothing");
+
+    // The phones sway the drawn camera instead, and bend nothing; with the caustics off nothing wobbles (M6 H4).
+    let eye = Vec3::new(8.0, 0.05, 8.0) - stand;
+    let drawn = |walk: &mut Walk| {
+        walk.scene.camera_mut().set_view(eye, Vec3::new(1.0, 0.0, 0.2), 0.75);
+        let still = walk.scene.camera_mut().camera_data(1.0);
+        let mut seen = None;
+        walk.frame_seeing(|packet| seen = Some(packet.clone()));
+        let packet = seen.expect("a packet");
+        assert!(packet.underwater.is_some());
+        let camera = packet.main_view().expect("a view").camera;
+        (camera.view != still.view, camera.proj != still.proj, packet.vfx.distortions.len())
+    };
+    walk.scene.set_world_tier(TierId::MobileHigh);
+    let swayed = [drawn(&mut walk), drawn(&mut walk)];
+    assert!(swayed.iter().any(|&(rolls, ..)| rolls), "{swayed:?}");
+    assert!(swayed.iter().all(|&(_, zooms, _)| !zooms), "the field of view sizes the cascades: {swayed:?}");
+    assert!(swayed.iter().all(|&(.., bends)| bends == 0), "{swayed:?}");
+    walk.scene.set_caustics(false);
+    assert_eq!(drawn(&mut walk), (false, false, 0), "off on a phone");
+    walk.scene.set_world_tier(TierId::DesktopLow);
+    assert_eq!(drawn(&mut walk), (false, false, 0), "off on a desktop");
 }
 
 /// A trip brings the look of the zone it arrives in (M5 M6): its probe grid on the renderer in place of the

@@ -26,11 +26,11 @@
 # It keeps each line's reason, and writes a new difference under a placeholder that fails until it has one.
 
 # The foliage field's resident bytes (M6 G2e) count its plant, run and draw-block buffers, each sized to a power of
-# two of at least 256 bytes. A 64-byte draw block (`FieldDrawBlock`) is bound by a dynamic offset, so its slots are
-# strided to the device's `min_uniform_buffer_offset_alignment` (sapphire_render/src/foliage_field.rs, `block_stride`;
-# the alignment is the adapter's, sapphire_rhi's `required_limits`): 256 bytes on Metal on macOS, 64 on lavapipe, so
-# a block takes no padding there. The plants' 16 KiB is the same on both. At Desktop-High the walk's few draw blocks
-# take 2 KiB on Metal and 512 bytes on lavapipe (1,536 fewer); at Desktop-Low its two take 512 and 256 (256 fewer).
-# Only a 64-byte stride fits both figures. CI run 48755016932.
-nature-desktop-high-dusk | field resident bytes | total -1751040 worst -1536 p95 -1536 p50 -1536
+# two of at least 256 bytes. An 80-byte draw block (`FieldDrawBlock`; 64 before M6 G4b) is bound by a dynamic
+# offset, so its slots are strided to the device's `min_uniform_buffer_offset_alignment`
+# (sapphire_render/src/foliage_field.rs, `block_stride`; the alignment is the adapter's, sapphire_rhi's
+# `required_limits`): 256 bytes on Metal on macOS, 64 on lavapipe, where a block takes two, 128 bytes. The plants'
+# 16 KiB is the same on both. At Desktop-High the walk's few draw blocks take 2 KiB on Metal and 1 KiB on lavapipe
+# (1,024 fewer); at Desktop-Low its two take 512 and 256 (256 fewer), as they did at 64 bytes. CI run 49027233112.
+nature-desktop-high-dusk | field resident bytes | total -1167360 worst -1024 p95 -1024 p50 -1024
 nature-desktop-low-dusk | field resident bytes | total -291840 worst -256 p95 -256 p50 -256

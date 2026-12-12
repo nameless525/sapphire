@@ -6697,7 +6697,7 @@
             // materials' second palette where they hold one (`--foliage-palette 1`, `dev` builds), in place of the
             // zone's choice of their first: the broadleaf crowns' five tints and the meadow grass's, each plant's by its
             // tint byte, the broadleaf impostors past 160 m in their trees' tints, and the bark and every kind
-            // without a second palette as before. Desktop-High, Metal only.
+            // without a second palette as before. Desktop-High.
             (
                 name: "forest-palettes",
                 ticks: 300,
@@ -6705,6 +6705,7 @@
                        "--tier", "desktop-high", "--capture-frames", "32", "--ao", "off", "--no-probe-grid",
                        "--no-reflection-probes", "--no-fog-volumes", "--foliage-palette", "1"],
                 dev: true,
+                ci_seconds: (lavapipe: 31.0, warp: 114.3),
             ),
             // The nature zone's golden hour (M6 W20): `ocean-coast-desktop-high`'s walk down the beach toward the sea at
             // 18:00, the day's golden-hour key, under the sky every zone draws (the look-dev town's lit cumulus): the low
@@ -6767,13 +6768,14 @@
             // rain falling through them (`--weather-state rain`, W6's draw) and a puff of dust (`dust_puff`, which
             // covers what's behind it) thrown up from the ground before the character by the effect flags. The rain
             // and the dust draw after the grid's composite and add back the halos' light in front of them, for the
-            // share they cover; what's behind them they hide. Metal only.
+            // share they cover; what's behind them they hide.
             (
                 name: "froxel-night-lamps-rain",
                 ticks: 90,
                 args: ["--lods", "off", "--look-dev", "street", "--time-of-day", "21", "--tier", "desktop-high", "--ao", "off",
                        "--capture-frames", "32", "--local-air", "off", "--froxels", "on", "--weather-state", "rain",
                        "--precipitation-kinds", "rain-snow", "--effect", "dust_puff@0.3", "--effect-place", "ground"],
+                ci_seconds: (lavapipe: 56.0, warp: 75.1),
             ),
             (
                 name: "froxel-night-lamps-rain-desktop-low",
@@ -6781,16 +6783,18 @@
                 args: ["--lods", "off", "--look-dev", "street", "--time-of-day", "21", "--tier", "desktop-low", "--ao", "off",
                        "--capture-frames", "32", "--local-air", "off", "--froxels", "on", "--weather-state", "rain",
                        "--precipitation-kinds", "rain-snow", "--effect", "dust_puff@0.3", "--effect-place", "ground"],
+                ci_seconds: (lavapipe: 25.7, warp: 74.9),
             ),
             // Froxel fog over water (M6 V14b): the nature lake from its west shore at golden hour, the sun's share of
             // the in-scatter at a half: the grid's light added to the lake's pixels stops at its surface (the water's
-            // rest depth), so the air over the lake takes the shafts and its bed none. Metal only.
+            // rest depth), so the air over the lake takes the shafts and its bed none.
             (
                 name: "froxel-lake-golden-hour",
                 ticks: 90,
                 args: ["--zone", "nature", "--shedding", "off", "--zone-walk", "lake_shore:0.5", "--time-of-day", "18",
                        "--tier", "desktop-high", "--capture-frames", "32", "--ao", "off", "--no-probe-grid",
                        "--no-reflection-probes", "--no-fog-volumes", "--froxels", "on", "--froxel-sun-share", "0.5"],
+                ci_seconds: (lavapipe: 33.7, warp: 77.0),
             ),
             (
                 name: "froxel-lake-golden-hour-desktop-low",
@@ -6798,6 +6802,7 @@
                 args: ["--zone", "nature", "--shedding", "off", "--zone-walk", "lake_shore:0.5", "--time-of-day", "18",
                        "--tier", "desktop-low", "--capture-frames", "32", "--ao", "off", "--no-probe-grid",
                        "--no-reflection-probes", "--no-fog-volumes", "--froxels", "on", "--froxel-sun-share", "0.5"],
+                ci_seconds: (lavapipe: 27.2, warp: 54.2),
             ),
         ],
     ),

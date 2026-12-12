@@ -1290,6 +1290,19 @@ mod tests {
             {
                 assert!(pinned("--shedding", "off"), "{} pins the nature zone's shedding off", scene.name);
             }
+            // Water shows the sun's caustics since M6 H4, and the picture wobbles under it: every scene of a zone with
+            // water, and of the course with its pool's water drawn, says whether it shows them: off for those that
+            // drew before them, on for the caustics' own and any that takes them.
+            let zone = scene.value("--zone").and_then(|zone| zone.split(':').next());
+            if zone.is_some_and(|zone| zone == "nature" || zone == "water_garden") || scene.has("--zone-open")
+            {
+                let named = pinned("--caustics", "on") || pinned("--caustics", "off");
+                assert!(
+                    named,
+                    "{} says whether the water shows its caustics: --caustics on or off",
+                    scene.name
+                );
+            }
             if scene.name.starts_with("ambient-") {
                 assert!(pinned("--fog", "off"), "{}", scene.name);
             } else if scene.name.starts_with("zone-trip-") {

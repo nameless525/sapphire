@@ -252,12 +252,20 @@ impl Renderer {
         swap(&mut self.terrain, &mut next.terrain);
         swap(&mut self.terrain_built, &mut next.terrain_built);
         swap(&mut self.terrain_layout, &mut next.terrain_layout);
+        // Built from the sources this renderer's generation names, as the ice's below (M6 Z3).
+        let sources = self.stats.shader_rebuilds;
+        if let Some(terrain) = &mut self.terrain {
+            terrain.built.0 = sources;
+        }
+        if let Some((_, stamp)) = &mut self.terrain_built {
+            stamp.0 = sources;
+        }
         self.stats.terrain_pipelines = self.terrain.as_ref().map_or(0, |terrain| terrain.pipelines.count());
         // The ice's pipelines built for the new tier's target and layers (M6 V6), from the sources this renderer's
         // generation names (the take checked they're the build's).
         swap(&mut self.ice_built, &mut next.ice_built);
         if let Some((_, stamp)) = &mut self.ice_built {
-            stamp.0 = self.stats.shader_rebuilds;
+            stamp.0 = sources;
         }
         swap(&mut self.post, &mut next.post);
         swap(&mut self.insets, &mut next.insets);

@@ -18,9 +18,9 @@ use sapphire_rhi::{GpuContext, GpuContextDesc, GpuInstance, GpuInstanceDesc, wgp
 use super::{Gate, ShaderOutcome, ShaderRequest};
 use crate::graph::{FrameGraph, GraphExecutor};
 use crate::{
-    BloomParams, CameraData, ColorGrade, FramePacketRing, Inversion, PostEffects, PostParams, PostVariants,
-    RenderSettings, Renderer, ShaderError, ShaderFile, ShaderSources, ShaderUpdate, SkyGradient, ToneCurve,
-    ViewData, Vignette,
+    BloomParams, CameraData, ColorGrade, FramePacketRing, GrassTrailSettings, Inversion, PipelineInventory,
+    PostEffects, PostParams, PostVariants, RenderSettings, Renderer, ShaderError, ShaderFile, ShaderSources,
+    ShaderUpdate, SkyGradient, ToneCurve, ViewData, Vignette,
 };
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -81,9 +81,13 @@ struct Harness {
 
 impl Harness {
     fn new() -> Self {
+        Self::with(RenderSettings::default())
+    }
+
+    fn with(settings: RenderSettings) -> Self {
         let instance = GpuInstance::new(&GpuInstanceDesc::default()).expect("instance");
         let gpu = GpuContext::new(&instance, &GpuContextDesc::default(), None).expect("device");
-        let renderer = Renderer::new(&gpu, FORMAT, RenderSettings::default()).expect("renderer");
+        let renderer = Renderer::new(&gpu, FORMAT, settings).expect("renderer");
         let target = gpu.device().create_texture(&wgpu::TextureDescriptor {
             label: None,
             size: wgpu::Extent3d { width: SIZE, height: SIZE, depth_or_array_layers: 1 },
@@ -340,6 +344,35 @@ fn pipelines_built_during_a_build_are_built_again_from_its_sources() {
     // The inversion draws through the edited post without building anything on the frame.
     assert!(harness.render_with(inverted()) == edited_inversion);
     assert_eq!(harness.renderer.stats().post.first_use_builds, 0);
+}
+
+/// The grass ring's edge (M6 G4b), which a load declaring grass turns on for the foliage field alone: turned on
+/// while a build runs, it stays on once the build lands. The build's own pipelines know nothing of it, so it
+/// starts again.
+#[test]
+#[ignore = "needs a GPU"]
+fn the_grass_rings_edge_set_during_a_build_is_kept() {
+    // Without grass's interaction buffer, so the load changes the edge and none of the mesh families' pipelines.
+    let mut settings = RenderSettings { grass_trail: GrassTrailSettings::OFF, ..RenderSettings::default() };
+    settings.foliage_field.grass_edge = true;
+    let mut harness = Harness::with(settings);
+    let before = harness.render();
+    let compiled_in = ShaderSources::compiled_in();
+    let mut sources = compiled_in.clone();
+    sources.set(ShaderFile::Foliage, format!("{}\n// Edited.\n", compiled_in.get(ShaderFile::Foliage)));
+
+    let gate = harness.hold();
+    let request = harness.renderer.request_shader_sources(sources);
+    assert!(!harness.renderer.field_draws_grass_edge());
+    harness.renderer.prewarm(&PipelineInventory { grass_trail: true, ..PipelineInventory::default() });
+    assert!(harness.renderer.field_draws_grass_edge(), "the load turns it on");
+    gate.open();
+    let outcome = harness.until_answered(&before, &before);
+    assert_eq!(outcome.request, request);
+    outcome.result.expect("built");
+    assert!(harness.renderer.field_draws_grass_edge(), "and the build that lands leaves it on");
+    let stats = harness.renderer.stats();
+    assert_eq!((stats.shader_builds.started, stats.shader_builds.restarted), (2, 1));
 }
 
 #[test]

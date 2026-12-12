@@ -17,8 +17,8 @@ use sapphire_render::quality::{TierId, TierTable};
 use sapphire_render::terrain::{TerrainLook, TerrainShape, TerrainTile, TerrainTiles};
 use sapphire_render::{
     CameraData, DebugView, DirectionalLight, FramePacket, LightKind, LightPath, LocalLight, MainDepth, Msaa,
-    PipelineInventory, PrecipitationFrame, RenderSettings, RenderStats, ShadowSettings, ShelterMap, StormDeck,
-    StormSky, ViewData,
+    PipelineInventory, PrecipitationFrame, RenderSettings, RenderStats, ShaderFile, ShaderSources,
+    ShadowSettings, ShelterMap, StormDeck, StormSky, ViewData,
 };
 
 use super::vfx::{GREY, Harness, SIDE, flat_settings, temporal_settings};
@@ -211,6 +211,38 @@ fn a_tier_change_in_place_keeps_the_terrain_on_the_new_tiers_target() {
     assert_eq!(harness.renderer.settings().msaa, Msaa::X4, "the live tier stays");
     harness.render(view);
     assert_eq!(harness.gpu.errors(), errors);
+}
+
+/// Shaders edited and put back (a development build's reload), then a tier changed in place: the terrain goes over
+/// on the pipelines the tier's build built from those same sources, and the next frame builds none.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_tier_changed_after_a_reload_keeps_the_terrains_pipelines() {
+    let table = TierTable::shipped();
+    let mut harness = Harness::new(table.get(TierId::DesktopHigh).render_settings());
+    harness.renderer.set_terrain(Some(terrain())).expect("the test terrain draws");
+    harness.render(view);
+    let compiled_in = ShaderSources::compiled_in();
+    let mut edited = compiled_in.clone();
+    let text = format!("{}\n// Edited.\n", compiled_in.get(ShaderFile::Terrain));
+    edited.set(ShaderFile::Terrain, text);
+    for sources in [&edited, &compiled_in] {
+        harness.renderer.set_shader_sources(sources).expect("valid sources");
+        harness.render(view);
+    }
+    assert_eq!(harness.renderer.stats().shader_rebuilds, 2);
+
+    harness.change_tier(table.get(TierId::MobileHigh).render_settings());
+    let built = harness.renderer.stats().pipelines.first_use_builds;
+    harness.render(view);
+    let stats = harness.renderer.stats();
+    assert!(stats.terrain.patches_drawn() > 0, "{:?}", stats.terrain);
+    assert_eq!(stats.pipelines.first_use_builds, built, "the tier's build built them from these sources");
+
+    // The same terrain set again takes what's kept.
+    harness.renderer.set_terrain(Some(terrain())).expect("the test terrain draws");
+    harness.render(view);
+    assert_eq!(harness.renderer.stats().pipelines.first_use_builds, built);
 }
 
 /// A hole (M6 W13b): the quarters over it draw through the alpha-tested variants, so the sky shows through it in

@@ -57,6 +57,10 @@ pub struct LightRigRim {
     /// 0 to 1: how much of the rim's light gate and back-light weighting take this light rather
     /// than the key light. 0 keeps the key light's rim exactly.
     pub share: f32,
+    /// 0 to 1: the share it takes under a closed lid of cloud (M6 W24, [`Self::under`]), where the light comes from
+    /// the whole sky and the key light's side of a character is no longer the bright one: a back view then keeps a
+    /// soft edge against the sky. At or under [`Self::share`] a lid changes nothing.
+    pub sky: f32,
     /// Where it comes from around the character as the camera sees it.
     pub direction: CameraAngles,
 }
@@ -65,7 +69,17 @@ impl Default for LightRigRim {
     /// None, from behind the character on the camera's right and above, where a rim light
     /// stands.
     fn default() -> Self {
-        Self { share: 0.0, direction: CameraAngles { azimuth: 150.0, elevation: 35.0 } }
+        Self { share: 0.0, sky: 0.0, direction: CameraAngles { azimuth: 150.0, elevation: 35.0 } }
+    }
+}
+
+impl LightRigRim {
+    /// This rim under a lid that takes `fade` of the cast shadows' contrast away (`TodLook::shadow_fade`, 0 to 1):
+    /// its share as far toward [`Self::sky`], and exactly as it is under none. Its light stays the key light's, which
+    /// the lid has dimmed and cooled.
+    #[must_use]
+    pub fn under(&self, fade: f32) -> Self {
+        Self { share: self.share + (self.sky - self.share).max(0.0) * fade, ..*self }
     }
 }
 
@@ -179,6 +193,7 @@ impl LightRig {
         non_negative(self.local_light_ceiling, "local_light_ceiling")?;
         let rim = &self.camera_rim;
         within(rim.share, 0.0, 1.0, "camera_rim.share", UNIT)?;
+        within(rim.sky, 0.0, 1.0, "camera_rim.sky", UNIT)?;
         within(rim.direction.azimuth, -180.0, 180.0, "camera_rim.direction.azimuth", azimuth)?;
         within(rim.direction.elevation, -90.0, 90.0, "camera_rim.direction.elevation", ELEVATION)
     }

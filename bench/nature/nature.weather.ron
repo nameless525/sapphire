@@ -5,7 +5,7 @@
 // Every number is the presets', and a test holds the two the same: change them there first, then here.
 (
     type: "sapphire::world::WeatherDocument",
-    version: 4,
+    version: 5,
     data: (
         states: [
             (
@@ -21,8 +21,12 @@
                 // deck: none, the lid is its partial day's cloud, so the change to a storm is the deck closing
                 // under it (60 s). Nothing falls, so the shares dry as under `clear`.
                 name: "overcast",
-                key_light: [(time: 0.0, scale: 0.35), (time: 12.0, scale: 0.45)],
-                character_light: [(time: 0.0, scale: 0.68), (time: 12.0, scale: 0.72)],
+                key_light: [(time: 0.0, scale: 0.25), (time: 12.0, scale: 0.32)],
+                character_light: [
+                    (time: 0.0, scale: 0.68, tint: (0.96, 1.006, 1.061)),
+                    (time: 12.0, scale: 0.72, tint: (0.96, 1.006, 1.061)),
+                ],
+                shadow_fade: [(time: 0.0, fade: 0.65), (time: 12.0, fade: 0.65)],
                 look: (
                     keys: [
                         (
@@ -101,8 +105,12 @@
                 // rain at a quarter density, the most that draws no far sheets (they fade in past it), and Y2's
                 // shares: wet to 0.6 in two minutes, puddles a fifth over a quarter hour.
                 name: "drizzle",
-                key_light: [(time: 0.0, scale: 0.3), (time: 12.0, scale: 0.4)],
-                character_light: [(time: 0.0, scale: 0.65), (time: 12.0, scale: 0.7)],
+                key_light: [(time: 0.0, scale: 0.2), (time: 12.0, scale: 0.28)],
+                character_light: [
+                    (time: 0.0, scale: 0.65, tint: (0.937, 1.009, 1.1)),
+                    (time: 12.0, scale: 0.7, tint: (0.937, 1.009, 1.1)),
+                ],
+                shadow_fade: [(time: 0.0, fade: 0.65), (time: 12.0, fade: 0.65)],
                 look: (
                     keys: [
                         (
@@ -184,8 +192,12 @@
                 // far sheets, faint veils past 30 m at this density, its curl, and Y2's shares: soaked in under a
                 // minute, puddles past half in seven, the rings on them whole (W7). The nature zone's evenings.
                 name: "rain",
-                key_light: [(time: 0.0, scale: 0.25), (time: 12.0, scale: 0.35)],
-                character_light: [(time: 0.0, scale: 0.62), (time: 12.0, scale: 0.67)],
+                key_light: [(time: 0.0, scale: 0.16), (time: 12.0, scale: 0.24)],
+                character_light: [
+                    (time: 0.0, scale: 0.62, tint: (0.919, 1.011, 1.133)),
+                    (time: 12.0, scale: 0.67, tint: (0.919, 1.011, 1.133)),
+                ],
+                shadow_fade: [(time: 0.0, fade: 0.7), (time: 12.0, fade: 0.7)],
                 look: (
                     keys: [
                         (
@@ -268,8 +280,12 @@
                 // density with its curl and sheets, and Y2's shares: soaked in 20 s, puddles full in four
                 // minutes. Its 90 s from `clear` close the deck and build the rain together, as its weight grows.
                 name: "storm",
-                key_light: [(time: 0.0, scale: 0.2), (time: 12.0, scale: 0.25)],
-                character_light: [(time: 0.0, scale: 0.6), (time: 12.0, scale: 0.62)],
+                key_light: [(time: 0.0, scale: 0.14), (time: 12.0, scale: 0.18)],
+                character_light: [
+                    (time: 0.0, scale: 0.6, tint: (0.894, 1.012, 1.192)),
+                    (time: 12.0, scale: 0.62, tint: (0.894, 1.012, 1.192)),
+                ],
+                shadow_fade: [(time: 0.0, fade: 0.85), (time: 12.0, fade: 0.85)],
                 look: (
                     keys: [
                         (
@@ -349,8 +365,9 @@
                 // (its sheets faint at this density, the flakes curling a little) and Y2's snow and ice shares;
                 // `Cold` for Y7's breath and V6's ice.
                 name: "snow",
-                key_light: [(time: 0.0, scale: 0.4), (time: 12.0, scale: 0.5)],
+                key_light: [(time: 0.0, scale: 0.3), (time: 12.0, scale: 0.38)],
                 character_light: [(time: 0.0, scale: 0.7), (time: 12.0, scale: 0.75)],
+                shadow_fade: [(time: 0.0, fade: 0.6), (time: 12.0, fade: 0.6)],
                 look: (
                     keys: [
                         (
@@ -437,8 +454,12 @@
                 // storm. No deck: the sky is the fog. Its fog volumes 2.5 times as dense. Read against Y2's snow
                 // (whole in five minutes) and ice; `Freezing` for Y7's breath and V6's ice.
                 name: "blizzard",
-                key_light: [(time: 0.0, scale: 0.25), (time: 12.0, scale: 0.3)],
-                character_light: [(time: 0.0, scale: 0.62), (time: 12.0, scale: 0.65)],
+                key_light: [(time: 0.0, scale: 0.16), (time: 12.0, scale: 0.2)],
+                character_light: [
+                    (time: 0.0, scale: 0.62, tint: (0.903, 1.011, 1.18)),
+                    (time: 12.0, scale: 0.65, tint: (0.903, 1.011, 1.18)),
+                ],
+                shadow_fade: [(time: 0.0, fade: 0.8), (time: 12.0, fade: 0.8)],
                 look: (
                     keys: [
                         (
@@ -523,8 +544,12 @@
                 // come in over a minute. Read against Y5's hail (pellets hopping once off
                 // the paving and the roofs) and Y2's wetness and ice glaze.
                 name: "hail",
-                key_light: [(time: 0.0, scale: 0.3), (time: 12.0, scale: 0.35)],
-                character_light: [(time: 0.0, scale: 0.65), (time: 12.0, scale: 0.67)],
+                key_light: [(time: 0.0, scale: 0.2), (time: 12.0, scale: 0.24)],
+                character_light: [
+                    (time: 0.0, scale: 0.65, tint: (0.919, 1.011, 1.133)),
+                    (time: 12.0, scale: 0.67, tint: (0.919, 1.011, 1.133)),
+                ],
+                shadow_fade: [(time: 0.0, fade: 0.75), (time: 12.0, fade: 0.75)],
                 look: (
                     keys: [
                         (
@@ -605,8 +630,9 @@
                 // as dense. Read against Y2's sand share (most of the way in ten minutes); `Warm`, so nothing
                 // freezes.
                 name: "sandstorm",
-                key_light: [(time: 0.0, scale: 0.5), (time: 12.0, scale: 0.6)],
+                key_light: [(time: 0.0, scale: 0.42), (time: 12.0, scale: 0.5)],
                 character_light: [(time: 0.0, scale: 0.75), (time: 12.0, scale: 0.8)],
+                shadow_fade: [(time: 0.0, fade: 0.5), (time: 12.0, fade: 0.5)],
                 look: (
                     keys: [
                         (
@@ -680,8 +706,9 @@
                 // Y2's shares (a light damp in ten minutes, never a puddle); nothing falls, so no sheet draws, and
                 // the state's fog is the whole look, its fog volumes twice as dense.
                 name: "mist",
-                key_light: [(time: 0.0, scale: 0.55), (time: 12.0, scale: 0.65)],
+                key_light: [(time: 0.0, scale: 0.45), (time: 12.0, scale: 0.52)],
                 character_light: [(time: 0.0, scale: 0.8), (time: 12.0, scale: 0.85)],
+                shadow_fade: [(time: 0.0, fade: 0.5), (time: 12.0, fade: 0.5)],
                 look: (
                     keys: [
                         (

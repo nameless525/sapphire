@@ -4687,14 +4687,15 @@ impl Scene {
 
     /// Gives every light rig preset a camera rim (`--camera-rim`, M1 C8) taking `share` of the
     /// rim's gating, from the presets' own direction (behind the character on the camera's right,
-    /// and above, unless a preset says otherwise).
+    /// and above, unless a preset says otherwise), whatever the weather: the share a preset takes under a lid of
+    /// cloud (`LightRigRim::sky`, M6 W24) is `share` too, so 0 draws no camera rim in a storm either.
     pub fn set_camera_rim(&mut self, share: f32) -> Result<(), String> {
         let library = self.ecs.world().resource::<LightRigs>();
         let rigs = library
             .names()
             .map(|name| {
                 let rig = library.rig(library.find(name).expect("a listed preset"));
-                let camera_rim = LightRigRim { share, ..rig.camera_rim };
+                let camera_rim = LightRigRim { share, sky: share, ..rig.camera_rim };
                 NamedLightRig { name: name.to_owned(), rig: LightRig { camera_rim, ..*rig } }
             })
             .collect();

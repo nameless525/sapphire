@@ -6,6 +6,7 @@ use std::time::Duration;
 use bevy_ecs::prelude::{Res, ResMut, Resource};
 use sapphire_ecs::WorldClock;
 use sapphire_math::Vec3;
+use sapphire_math::color::luminance;
 use sapphire_render::{CameraData, CharacterLighting, FramePacket, MAX_PROBE_KEYS, ProbeKeys};
 use sapphire_time::{LocalClock, ScaledClock, Stopwatch};
 use sapphire_tod::weather::{WeatherBlend, WeatherDocument};
@@ -102,17 +103,19 @@ impl TodFrame {
     /// (world space): the preset resolved under this frame's key light and character key
     /// ([`TodLook::key_light`], [`TodLook::character_key`], [`ResolveRig::resolve`]), with a
     /// playing cutscene's rig over it by the track's weight (the key's direction along the great
-    /// circle, colors in OkLab), its shadow side in this frame's shadow hue (M1 C8). Allocates
-    /// nothing.
+    /// circle, colors in OkLab), its shadow side in this frame's shadow hue (M1 C8) and its camera rim
+    /// taking the share a lid of cloud gives it
+    /// ([`LightRigRim::under`](crate::light_rig::LightRigRim::under), M6 W24). Allocates nothing.
     pub fn character_lighting(&self, rig: &LightRig, camera: &CameraData, head: Vec3) -> CharacterLighting {
         let key_light = self.look.key_light();
         let character_light = self.look.character_key();
-        let own = rig.resolve(&key_light, &character_light, camera, head);
+        let resolve = |rig: &LightRig| {
+            let lit = LightRig { camera_rim: rig.camera_rim.under(self.look.shadow_fade), ..*rig };
+            lit.resolve(&key_light, &character_light, camera, head)
+        };
+        let own = resolve(rig);
         let lighting = match &self.shot_rig {
-            Some(shot) => {
-                let shot_lighting = shot.rig.resolve(&key_light, &character_light, camera, head);
-                mix(&own, &shot_lighting, shot.weight)
-            }
+            Some(shot) => mix(&own, &resolve(&shot.rig), shot.weight),
             None => own,
         };
         CharacterLighting { shade: self.look.character_shade, ..lighting }
@@ -313,11 +316,14 @@ impl TimeOfDay {
     /// 2. the weather's states as [`Self::set_weather_blend`] blends them (M6 W8a), at the same hour,
     ///    over it ([`WeatherDocument::apply_looks`]), the sun's and moon's light scaled by their share of the
     ///    key light and the character key by the characters' ([`WeatherDocument::key_light_over`],
-    ///    [`WeatherDocument::character_light_over`], M6 Y6); with [`Self::set_weather_shares`], the keyed weather
+    ///    [`WeatherDocument::character_light_over`], M6 Y6), that key tinted and the shadow tint moved toward
+    ///    white and the sun's hue toward grey by theirs ([`WeatherDocument::character_tint_over`],
+    ///    [`WeatherDocument::shadow_fade_over`], M6 W24); with [`Self::set_weather_shares`], the keyed weather
     ///    of these two steps cleared, the accumulated shares standing for it (M6 Y2); then a lightning strike's
     ///    flash, by [`Self::set_lightning_flash`]'s weight (M6 W8b);
     /// 3. each zone volume's timeline at the same hour, over them, by the volume's weight at the
-    ///    probe, in priority order;
+    ///    probe, in priority order: one that keys the shadow tint takes the weather's fade down by that
+    ///    weight, as a cutscene's keys do ([`TodLook::shadow_fade`]);
     /// 4. the playing cutscene track, by its weight: a crossfade to steps 1 to 3 at the shot's
     ///    hour, if it sets one, then its value keys over the result, and its light rig for
     ///    [`TodFrame::character_lighting`]. A track's weather state reaches step 2 through the weather
@@ -461,6 +467,18 @@ impl TimeOfDay {
             look.moon.intensity *= key_light;
             look.character_light.intensity *=
                 weather.character_light_over(self.weather_blend, self.weather_shot, hours);
+            // The lid's hue on that key, and the cast shadows' contrast it takes away (M6 W24): every receiver
+            // mixes the key light toward this tint in shadow, so a closed deck casts no sun shadow.
+            look.character_light.color *=
+                weather.character_tint_over(self.weather_blend, self.weather_shot, hours);
+            let fade = weather.shadow_fade_over(self.weather_blend, self.weather_shot, hours);
+            look.shadow_tint += (Vec3::ONE - look.shadow_tint) * fade;
+            look.shadow_fade = fade;
+            // What it scatters into the shade comes from the whole sky, so the sun's hue goes as far toward its
+            // grey: lifted alone, a golden noon's shade would glow warm under a grey sky. The moon keeps its blue,
+            // which is the night's look.
+            let sun = &mut look.sun.color;
+            *sun += (Vec3::splat(luminance(*sun)) - *sun) * fade;
         }
         if self.weather_shares {
             // The shares lie over the day's keyed weather; volumes and a cutscene's keys over them.

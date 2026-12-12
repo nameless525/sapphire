@@ -1,6 +1,7 @@
 //! The weather system: the shipped states, choosing by layer, transitions in world seconds, and the
 //! schedule as a pure function of the clock.
 
+use sapphire_math::color::luminance;
 use sapphire_tod::TodGroup;
 use sapphire_zone::{
     CookedWeatherRegion, WeatherChoice, WeatherOverride as ZoneOverride, WeatherSlot, ZoneShape,
@@ -102,6 +103,7 @@ fn the_shipped_states_are_the_twelve_and_read_back() {
                 );
                 assert!(!state.key_light.is_empty(), "{}: its share of the key light", state.name);
                 assert!(!state.character_light.is_empty(), "{}: the characters' share", state.name);
+                assert!(!state.shadow_fade.is_empty(), "{}: its shadows fade (M6 W24)", state.name);
             }
         }
         assert!(state.accumulation.is_some(), "{}: every state says where surfaces go", state.name);
@@ -122,6 +124,24 @@ fn the_shipped_states_are_the_twelve_and_read_back() {
         })
     };
     for hours in [0.0, 6.0, 12.0, 18.0] {
+        for (index, state) in shipped.states().iter().enumerate() {
+            // The characters' tint (M6 W24) turns their key's hue, never its brightness, which is the share's to
+            // say: cool under the lids of rain, snowstorm and cloud, white under the rest.
+            let settled = Some(WeatherBlend::settled(index));
+            let tint = shipped.character_tint_over(settled, None, hours);
+            let level = luminance(tint);
+            assert!((level - 1.0).abs() < 0.02, "{} at {hours}: a tint of luminance {level}", state.name);
+            let cool =
+                ["overcast", "drizzle", "rain", "storm", "blizzard", "hail"].contains(&state.name.as_str());
+            assert_eq!(tint.z > tint.x, cool, "{} at {hours}: {tint}", state.name);
+            assert!(cool || tint == Vec3::ONE, "{} at {hours}: {tint}", state.name);
+            // No state fades its shadows without dimming the key light they'd brighten the shade by.
+            let fade = shipped.shadow_fade_over(settled, None, hours);
+            let key = shipped.key_light_over(settled, None, hours);
+            assert!(fade == 0.0 || key < 0.7, "{} at {hours}: {fade} of {key}", state.name);
+            let open = state.name == "clear" || DAYS_AS_THEY_ARE.contains(&state.name.as_str());
+            assert_eq!(fade == 0.0, open, "{} at {hours}: {fade}", state.name);
+        }
         for (key, characters) in shares(hours) {
             assert!(characters >= key, "at {hours}: the characters' {characters} under the world's {key}");
             for (other_key, other) in shares(hours) {
@@ -448,7 +468,10 @@ fn the_system_hands_time_of_day_its_states() {
     system.write(&mut tod);
     let stormy = tod.resolve(Vec3::ZERO, 1.0).look;
     assert!(stormy.sky.horizon.length() < base.sky.horizon.length());
-    assert_eq!((stormy.sun.direction, stormy.sun.color), (base.sun.direction, base.sun.color), "never moved");
+    assert_eq!(stormy.sun.direction, base.sun.direction, "never moved");
+    let (sun, day) = (stormy.sun.color, base.sun.color);
+    assert!((luminance(sun) - luminance(day)).abs() < 1e-5, "nor dimmed past its share: {sun} of {day}");
+    assert!(sun.max_element() - sun.min_element() < day.max_element() - day.min_element(), "greyer: {sun}");
     let share = default_weather().key_light_over(Some(WeatherBlend::settled(storm)), None, 12.0);
     assert!((stormy.sun.intensity - share * base.sun.intensity).abs() < 1e-6, "dimmed under the lid (M6 Y6)");
 }

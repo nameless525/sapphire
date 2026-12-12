@@ -17,7 +17,11 @@
 //!   partial day can't dim the sun without keying where it is, so a lid of cloud dims it here instead.
 //! - **`character_light`** (M6 Y6): the same for the characters' key, which a partial day's `character` group
 //!   would replace rather than scale ([`WeatherDocument::character_light_over`]). It dims less than the world,
-//!   so a character stays readable under a lid.
+//!   so a character stays readable under a lid. Each of its keys may carry a **`tint`** (M6 W24), the hue the lid
+//!   gives that light ([`WeatherDocument::character_tint_over`]): rain's cool grey, not a dimmer sun.
+//! - **`shadow_fade`** (M6 W24): how much of the cast shadows' contrast a state's lid takes away, keyed and blended
+//!   the same way ([`WeatherDocument::shadow_fade_over`]). Under a closed deck the light comes from the whole sky,
+//!   so there is no sun to cast an edge.
 //!
 //! At most two states are live at once, as a [`WeatherBlend`]: the outgoing one and the incoming one
 //! by its weight. A change takes the document's `transitions` seconds, of world time, so an
@@ -29,7 +33,7 @@
 //! ```ron
 //! (
 //!     type: "sapphire::world::WeatherDocument",
-//!     version: 4,
+//!     version: 5,
 //!     data: (
 //!         states: [
 //!             (name: "clear"),
@@ -38,7 +42,8 @@
 //!                 look: Some((keys: [(time: 12.0, clouds: Some((lit: (0.6, 0.62, 0.66), shade: (0.3, 0.32, 0.36), coverage: 0.9, cirrus: 0.4)))])),
 //!                 precipitation: Some((kind: Rain, density: 0.7)),
 //!                 key_light: [(time: 12.0, scale: 0.5)],
-//!                 character_light: [(time: 12.0, scale: 0.75)],
+//!                 character_light: [(time: 12.0, scale: 0.75, tint: (0.9, 1.0, 1.1))],
+//!                 shadow_fade: [(time: 12.0, fade: 0.7)],
 //!                 wind: Some((strength: 1.6, gustiness: 0.5, turbulence: 0.2)),
 //!                 accumulation: Some((wetness: (target: 1.0, rise: 30.0), puddles: (target: 0.6, rise: 300.0))),
 //!             ),
@@ -53,11 +58,12 @@ use sapphire_look::{
     Accumulation, Precipitation, PrecipitationKind, ShareTarget, StormDeck, Temperature, WeatherAudio,
     WeatherEnvironment, WeatherFrame, WeatherWind,
 };
+use sapphire_math::Vec3;
 use sapphire_reflect::{Decoder, VersionError, Versioned};
 use sapphire_serialize::DocumentError;
 use serde::{Deserialize, Serialize};
 
-use crate::{DAY_HOURS, TodGroup, TodGroups, TodLook, TodTimeline};
+use crate::{DAY_HOURS, Rgb, TodGroup, TodGroups, TodLook, TodTimeline};
 
 /// The most states a document may hold.
 pub const MAX_STATES: usize = 64;
@@ -65,8 +71,10 @@ pub const MAX_STATES: usize = 64;
 pub const MAX_NAME: usize = 64;
 /// The longest a transition may take, in seconds of world time.
 pub const MAX_TRANSITION: f32 = 600.0;
-/// The most keys a state's `key_light`, or its `character_light`, may hold.
+/// The most keys a state's `key_light`, its `character_light` or its `shadow_fade` may hold.
 pub const MAX_KEY_LIGHT_KEYS: usize = 24;
+/// The most a channel of a character key's tint may be ([`CharacterLightKey::tint`]).
+pub const MAX_CHARACTER_TINT: f32 = 2.0;
 /// The most a state may multiply the zone's wind by.
 pub const MAX_WIND_SCALE: f32 = 8.0;
 /// The most a state may scale a kind's size or fall speed by.
@@ -117,12 +125,13 @@ pub struct WeatherDocument {
 impl Versioned for WeatherDocument {
     /// 1: M6 W8a. 2: M6 Y4's `sky` group, which a state without leaves out, so a version 1 document decodes as it
     /// is. 3: M6 V11's `environment.halo`, which a group without leaves at 0, so older documents decode as they are.
-    /// 4: M6 Y6's `key_light` and `character_light`, left out the same way.
-    const VERSION: u32 = 4;
+    /// 4: M6 Y6's `key_light` and `character_light`, left out the same way. 5: M6 W24's `shadow_fade` and the
+    /// characters' `tint`, which a state and a key without leave at none and white.
+    const VERSION: u32 = 5;
 
     fn upgrade<D: Decoder>(version: u32, data: D) -> Result<Self, VersionError<D::Error>> {
         match version {
-            1..=3 => data.decode().map_err(VersionError::Decode),
+            1..=4 => data.decode().map_err(VersionError::Decode),
             found => Err(VersionError::TooOld { found, oldest: 1 }),
         }
     }
@@ -178,18 +187,20 @@ pub struct WeatherState {
     /// How much of the key light it lets through, by the hour (M6 Y6): none keyed lets it all through.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub key_light: Vec<KeyLightKey>,
-    /// How much of the characters' key it lets through, by the hour (M6 Y6): none keyed lets it all through.
+    /// How much of the characters' key it lets through, by the hour (M6 Y6), and the hue it gives it (M6 W24):
+    /// none keyed lets it all through as it is.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub character_light: Vec<KeyLightKey>,
+    pub character_light: Vec<CharacterLightKey>,
+    /// How much of the cast shadows' contrast it takes away, by the hour (M6 W24): none keyed takes none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shadow_fade: Vec<ShadowFadeKey>,
 }
 
-/// A state's share of a light at an hour (M6 Y6): of the key light in its `key_light`, of the characters' key
-/// in its `character_light`. Between keys it runs straight, wrapping at midnight as a day's keys do; one key
-/// holds all day. The key light's scales the sun's and the moon's light: the lit side loses what's withheld,
-/// and the shade, which keeps the shadow tint's share of the key, loses that share of it, so the shadows fade
-/// toward the shade's tint and the ambient, the whole frame darker. Their softness is the renderer's. The
-/// characters' share scales the zone's own character key, never replacing it, and a lid keys it nearer 1 than
-/// the world's, so a character stays readable.
+/// A state's share of the key light at an hour (M6 Y6), in its `key_light`. Between keys it runs straight,
+/// wrapping at midnight as a day's keys do; one key holds all day. It scales the sun's and the moon's light: the
+/// lit side loses what's withheld, and the shade, which keeps the shadow tint's share of the key, loses that share
+/// of it, so the whole frame darkens and a shadow keeps its contrast with the light beside it. What a lid takes of
+/// that contrast is its `shadow_fade` ([`ShadowFadeKey`]).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Reflect)]
 #[type_path = "sapphire::world"]
 #[serde(deny_unknown_fields)]
@@ -200,22 +211,102 @@ pub struct KeyLightKey {
     pub scale: f32,
 }
 
-/// `keys`' share of their light at `hours` (see [`KeyLightKey`]): 1 with none.
-fn key_light_at(keys: &[KeyLightKey], hours: f32) -> f32 {
+/// A state's share of the characters' key at an hour (M6 Y6), and the hue its lid gives it (M6 W24), in its
+/// `character_light`, running between keys as [`KeyLightKey`]'s does. It scales and tints the zone's own character
+/// key, never replacing it, and a lid keys the share nearer 1 than the world's, so a character stays readable.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Reflect)]
+#[type_path = "sapphire::world"]
+#[serde(deny_unknown_fields)]
+pub struct CharacterLightKey {
+    /// The hour, from 0 to under 24; a state's keys rise.
+    pub time: f32,
+    /// Above 0 and at most 1: the share of the light that reaches the characters.
+    pub scale: f32,
+    /// Linear RGB the light is multiplied by, each channel at most [`MAX_CHARACTER_TINT`]: white, the default,
+    /// keeps its hue. Keep its luminance near 1, so `scale` alone says how bright a character is.
+    #[serde(default = "white", skip_serializing_if = "is_white")]
+    pub tint: Rgb,
+}
+
+/// How much of the cast shadows' contrast a state takes away at an hour (M6 W24), in its `shadow_fade`, running
+/// between keys as [`KeyLightKey`]'s share does. It moves the look's shadow tint, the share of the key light the
+/// shade keeps, toward white: at 0 the shadows are the day's, at 1 the shade takes the whole key and nothing casts.
+/// The shade brightens by it, so a state that fades its shadows keys its `key_light` lower to keep its exposure.
+/// Time of day takes the sun's own hue as far toward its grey with it, since that light comes from the whole sky.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Reflect)]
+#[type_path = "sapphire::world"]
+#[serde(deny_unknown_fields)]
+pub struct ShadowFadeKey {
+    /// The hour, from 0 to under 24; a state's keys rise.
+    pub time: f32,
+    /// 0 to 1: how far the shade's light moves toward the whole key.
+    pub fade: f32,
+}
+
+fn white() -> Rgb {
+    [1.0; 3]
+}
+
+fn is_white(tint: &Rgb) -> bool {
+    *tint == white()
+}
+
+/// A key of a state's light by the hour: what [`keyed_at`] runs between.
+trait HourKey<const N: usize> {
+    fn time(&self) -> f32;
+    fn values(&self) -> [f32; N];
+}
+
+impl HourKey<1> for KeyLightKey {
+    fn time(&self) -> f32 {
+        self.time
+    }
+
+    fn values(&self) -> [f32; 1] {
+        [self.scale]
+    }
+}
+
+/// The share, then the tint.
+impl HourKey<4> for CharacterLightKey {
+    fn time(&self) -> f32 {
+        self.time
+    }
+
+    fn values(&self) -> [f32; 4] {
+        let [r, g, b] = self.tint;
+        [self.scale, r, g, b]
+    }
+}
+
+impl HourKey<1> for ShadowFadeKey {
+    fn time(&self) -> f32 {
+        self.time
+    }
+
+    fn values(&self) -> [f32; 1] {
+        [self.fade]
+    }
+}
+
+/// `keys`' values at `hours`, straight between the two about it and wrapping at midnight (see [`KeyLightKey`]):
+/// `none` with no key.
+fn keyed_at<const N: usize, K: HourKey<N>>(keys: &[K], hours: f32, none: [f32; N]) -> [f32; N] {
     let (Some(first), Some(last)) = (keys.first(), keys.last()) else {
-        return 1.0;
+        return none;
     };
     let hours = hours.rem_euclid(DAY_HOURS);
-    let (from, to) = match keys.iter().position(|key| key.time > hours) {
+    let (from, to) = match keys.iter().position(|key| key.time() > hours) {
         Some(0) | None => (last, first),
         Some(next) => (&keys[next - 1], &keys[next]),
     };
-    let span = (to.time - from.time).rem_euclid(DAY_HOURS);
+    let span = (to.time() - from.time()).rem_euclid(DAY_HOURS);
     if span <= 0.0 {
-        return from.scale;
+        return from.values();
     }
-    let t = ((hours - from.time).rem_euclid(DAY_HOURS) / span).clamp(0.0, 1.0);
-    from.scale + (to.scale - from.scale) * t
+    let t = ((hours - from.time()).rem_euclid(DAY_HOURS) / span).clamp(0.0, 1.0);
+    let (from, to) = (from.values(), to.values());
+    std::array::from_fn(|value| from[value] + (to[value] - from[value]) * t)
 }
 
 /// What falls ([`PrecipitationKind`]), as documents spell it.
@@ -680,7 +771,8 @@ impl WeatherDocument {
     /// the other's. Time of day scales the sun's and the moon's light by it, over the states' looks and under
     /// atmosphere volumes. Allocates nothing.
     pub fn key_light_over(&self, blend: Option<WeatherBlend>, shot: Option<(usize, f32)>, hours: f32) -> f32 {
-        self.share_over(blend, shot, hours, |state| state.key_light.as_slice())
+        let [scale] = self.keyed_over((blend, shot), hours, [1.0], |state| state.key_light.as_slice());
+        scale.clamp(0.0, 1.0)
     }
 
     /// The share of the characters' key the same blend lets through at `hours` (M6 Y6), from each state's
@@ -693,25 +785,65 @@ impl WeatherDocument {
         shot: Option<(usize, f32)>,
         hours: f32,
     ) -> f32 {
-        self.share_over(blend, shot, hours, |state| state.character_light.as_slice())
+        let [scale, ..] = self.characters_over(blend, shot, hours);
+        scale.clamp(0.0, 1.0)
     }
 
-    /// The live states' `keys` at `hours` by their weights, and the day's whole light by what's left.
-    fn share_over(
+    /// The tint the same blend gives the characters' key at `hours` (M6 W24), linear RGB: each state's
+    /// [`CharacterLightKey::tint`] by its weight and white for what's left, so exactly white where no live state
+    /// keys one. Time of day multiplies the character key's colour by it at the step that scales it. Allocates
+    /// nothing.
+    pub fn character_tint_over(
         &self,
         blend: Option<WeatherBlend>,
         shot: Option<(usize, f32)>,
         hours: f32,
-        keys: impl Fn(&WeatherState) -> &[KeyLightKey],
+    ) -> Vec3 {
+        let [_, r, g, b] = self.characters_over(blend, shot, hours);
+        Vec3::new(r, g, b).max(Vec3::ZERO)
+    }
+
+    fn characters_over(
+        &self,
+        blend: Option<WeatherBlend>,
+        shot: Option<(usize, f32)>,
+        hours: f32,
+    ) -> [f32; 4] {
+        self.keyed_over((blend, shot), hours, [1.0; 4], |state| state.character_light.as_slice())
+    }
+
+    /// The share of the cast shadows' contrast the same blend takes away at `hours` (M6 W24): each state's
+    /// [`ShadowFadeKey`]s by its weight and none for what's left. Time of day moves its shadow tint that far toward
+    /// white at the step that dims the key light. Allocates nothing.
+    pub fn shadow_fade_over(
+        &self,
+        blend: Option<WeatherBlend>,
+        shot: Option<(usize, f32)>,
+        hours: f32,
     ) -> f32 {
+        let [fade] = self.keyed_over((blend, shot), hours, [0.0], |state| state.shadow_fade.as_slice());
+        fade.clamp(0.0, 1.0)
+    }
+
+    /// The live states' `keys` at `hours` by their weights, and `none`, the day as it is, by what's left.
+    fn keyed_over<const N: usize, K: HourKey<N>>(
+        &self,
+        (blend, shot): (Option<WeatherBlend>, Option<(usize, f32)>),
+        hours: f32,
+        none: [f32; N],
+        keys: impl Fn(&WeatherState) -> &[K],
+    ) -> [f32; N] {
         let (live, count) = live_over(blend, shot);
-        let mut scale = 1.0;
+        let mut values = none;
         for &(state, weight) in &live[..count] {
             if let Some(state) = self.states.get(state) {
-                scale += weight * (key_light_at(keys(state), hours) - 1.0);
+                let keyed = keyed_at(keys(state), hours, none);
+                for (value, (keyed, none)) in values.iter_mut().zip(keyed.into_iter().zip(none)) {
+                    *value += weight * (keyed - none);
+                }
             }
         }
-        scale.clamp(0.0, 1.0)
+        values
     }
 
     /// The states `live` at their weights, but for the dominant state's groups and the transition.
@@ -887,8 +1019,16 @@ impl WeatherState {
             range(environment.fog_density, 0.0, MAX_FOG_DENSITY)
                 .map_err(|problem| (field("environment.fog_density"), problem))?;
         }
-        check_shares("key_light", &self.key_light)?;
-        check_shares("character_light", &self.character_light)?;
+        // Above 0: the characters' key fades at the horizon by the keyed light still reaching the scene
+        // (`TodLook::character_key`), so a key light keyed to nothing would leave it nothing to fade by.
+        check_light_keys("key_light", &self.key_light, |key| named("scale", scale(key.scale, 1.0)))?;
+        check_light_keys("character_light", &self.character_light, |key| {
+            named("scale", scale(key.scale, 1.0))?;
+            key.tint
+                .into_iter()
+                .try_for_each(|channel| named("tint", range(channel, 0.0, MAX_CHARACTER_TINT)))
+        })?;
+        check_light_keys("shadow_fade", &self.shadow_fade, |key| named("fade", share(key.fade)))?;
         if let Some(sky) = self.sky {
             share(sky.cover).map_err(|problem| (field("sky.cover"), problem))?;
             range(sky.base, DECK_BASE.0, DECK_BASE.1).map_err(|problem| (field("sky.base"), problem))?;
@@ -922,26 +1062,33 @@ fn live_over(blend: Option<WeatherBlend>, shot: Option<(usize, f32)>) -> ([(usiz
     (live, count)
 }
 
-/// A state's `keys` for one light, `name`: at most [`MAX_KEY_LIGHT_KEYS`], each in the day and after the one
-/// before, each scale a share.
-fn check_shares(name: &str, keys: &[KeyLightKey]) -> Result<(), (String, String)> {
+/// A key's field and what's wrong with it, if anything is.
+fn named(field: &'static str, checked: Result<(), String>) -> Result<(), (&'static str, String)> {
+    checked.map_err(|problem| (field, problem))
+}
+
+/// A state's `keys` by the hour, `name`: at most [`MAX_KEY_LIGHT_KEYS`], each in the day and after the one before,
+/// each one's values as `check` has them.
+fn check_light_keys<const N: usize, K: HourKey<N>>(
+    name: &str,
+    keys: &[K],
+    check: impl Fn(&K) -> Result<(), (&'static str, String)>,
+) -> Result<(), (String, String)> {
     if keys.len() > MAX_KEY_LIGHT_KEYS {
         return Err((name.to_owned(), format!("{} keys are more than {MAX_KEY_LIGHT_KEYS}", keys.len())));
     }
     for (index, key) in keys.iter().enumerate() {
-        if !(key.time.is_finite() && (0.0..DAY_HOURS).contains(&key.time)) {
-            let problem = format!("{} isn't from 0 to under {DAY_HOURS}", key.time);
-            return Err((format!("{name}[{index}].time"), problem));
-        }
-        if index > 0 && key.time <= keys[index - 1].time {
+        let time = key.time();
+        if !(time.is_finite() && (0.0..DAY_HOURS).contains(&time)) {
             return Err((
                 format!("{name}[{index}].time"),
-                format!("{} isn't after the key before's", key.time),
+                format!("{time} isn't from 0 to under {DAY_HOURS}"),
             ));
         }
-        // Above 0: the characters' key fades at the horizon by the keyed light still reaching the scene
-        // (`TodLook::character_key`), so a key light keyed to nothing would leave it nothing to fade by.
-        scale(key.scale, 1.0).map_err(|problem| (format!("{name}[{index}].scale"), problem))?;
+        if index > 0 && time <= keys[index - 1].time() {
+            return Err((format!("{name}[{index}].time"), format!("{time} isn't after the key before's")));
+        }
+        check(key).map_err(|(field, problem)| (format!("{name}[{index}].{field}"), problem))?;
     }
     Ok(())
 }

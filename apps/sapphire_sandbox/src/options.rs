@@ -496,7 +496,7 @@ pub(crate) struct Options {
     /// hue by this share of their light, all day (M1 C8), into the day the scene runs on.
     pub shade_hue: Option<CharacterShadeKey>,
     /// `--camera-rim <share>`: give every light rig preset a camera rim taking this share of the
-    /// rim's gating, 0 to 1 (M1 C8).
+    /// rim's gating, 0 to 1 (M1 C8), whatever the weather (M6 W24).
     pub camera_rim: Option<f32>,
     /// `--swatches`: place the anime character shader swatches beside the character.
     pub swatches: bool,

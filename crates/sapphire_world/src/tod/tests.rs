@@ -1492,10 +1492,19 @@ fn a_lidded_preset_dims_the_characters_key_less_than_the_world_and_the_moon_too(
             // A rig's resolve takes the same share as the frame's character key (Y6's third review, N6).
             let rig = character_lighting(&lid).key.intensity / clear_rig;
             assert!((rig - share).abs() < 1e-4, "{name} at {hours}: the rig's {rig}, the frame's {share}");
-            assert_eq!(
-                character.color, clear_packet.character_light.color,
-                "{name}: the zone's own key, scaled"
-            );
+            // The zone's own key in the lid's hue (M6 W24), and the shadows' contrast faded by the lid's share.
+            let blend = Some(WeatherBlend::settled(state(name)));
+            let tint = presets.character_tint_over(blend, None, hours);
+            assert_eq!(character.color, clear_packet.character_light.color * tint, "{name}: its hue");
+            let fade = presets.shadow_fade_over(blend, None, hours);
+            let tints = (packet(&lid).shadow_tint, clear_packet.shadow_tint);
+            assert!(tints.0.abs_diff_eq(tints.1.lerp(Vec3::ONE, fade), 1e-5), "{name}: {tints:?} at {fade}");
+            assert_eq!(lid.look.shadow_fade, fade);
+            // The sun's hue goes to grey with them, its luminance kept, and the moon's stays.
+            let (sun, day) = (lid.look.sun.color, clear.look.sun.color);
+            assert!(sun.abs_diff_eq(day.lerp(Vec3::splat(luminance(day)), fade), 1e-5), "{name}: {sun}");
+            assert!((luminance(sun) - luminance(day)).abs() < 1e-5, "{name}: {sun} of {day}");
+            assert_eq!(lid.look.moon.color, clear.look.moon.color, "{name}");
             if hours == 0.0 {
                 let moon = lid.look.moon.intensity / clear.look.moon.intensity;
                 let keyed = presets.key_light_over(Some(WeatherBlend::settled(state(name))), None, 0.0);
@@ -1503,6 +1512,60 @@ fn a_lidded_preset_dims_the_characters_key_less_than_the_world_and_the_moon_too(
             }
         }
     }
+}
+
+/// M6 W24: a volume or a cutscene that keys the shadow tint takes the lid's fade down by its weight, with the rim's
+/// sky share, so a cave under a storm keeps the cave's light; a look that leaves the tint alone leaves both.
+#[test]
+fn a_look_that_keys_the_shadow_tint_takes_the_lids_fade_down_by_its_weight() {
+    use weather::WeatherBlend;
+    let presets = crate::weather::default_weather();
+    let storm = WeatherBlend::settled(presets.state("storm").expect("shipped"));
+    let (_, mut tod) = time_of_day(DAY);
+    tod.set_weather(Some(Arc::clone(&presets)));
+    tod.set_weather_blend(Some(storm));
+    let fade = presets.shadow_fade_over(Some(storm), None, DAY);
+    let rigs = crate::light_rig::default_rigs();
+    let rig = *rigs.rig(crate::light_rig::LightRigId::DEFAULT);
+    let camera =
+        sapphire_render::CameraData::look_at(Vec3::new(0.0, 1.5, 3.0), Vec3::Y, Vec3::Y, 0.8, 1.0, 0.1);
+    let rim = |frame: &TodFrame| frame.character_lighting(&rig, &camera, Vec3::Y).camera_rim.share;
+    let open = *tod.resolve(Vec3::ZERO, 0.0);
+    assert_eq!(open.look.shadow_fade, fade);
+    assert!(fade > 0.5 && (rim(&open) - rig.camera_rim.sky * fade).abs() < 1e-6, "the storm's rim outside");
+
+    let cave = Arc::new(
+        TodTimeline::from_ron(include_str!("../../../../content/looks/biomes/cave_day.ron"))
+            .expect("a preset reads"),
+    );
+    let shape = VolumeShape::Sphere { center: Vec3::ZERO, radius: 5.0 };
+    for strength in [1.0, 0.5] {
+        let id = tod.add_volume(TodVolume { strength, ..TodVolume::new(shape, Arc::clone(&cave)) });
+        let inside = *tod.resolve(Vec3::ZERO, 0.0);
+        let left = fade * (1.0 - strength);
+        assert!((inside.look.shadow_fade - left).abs() < 1e-6, "at {strength}: {}", inside.look.shadow_fade);
+        let share = rig.camera_rim.under(left).share;
+        assert!((rim(&inside) - share).abs() < 1e-6, "at {strength}: the rim's {}", rim(&inside));
+        if strength == 1.0 {
+            assert_eq!(inside.look.shadow_tint, cave.evaluate(DAY).shadow_tint, "the cave's shade");
+            assert_eq!(rim(&inside), rig.camera_rim.share, "and the rig's own rim");
+        }
+        tod.remove_volume(id);
+    }
+    let id = tod.add_volume(TodVolume::new(shape, zone(TodKey { exposure: Some(1.0), ..key(0.0) })));
+    assert_eq!(tod.resolve(Vec3::ZERO, 0.0).look.shadow_fade, fade, "a look that keys no tint");
+    tod.remove_volume(id);
+
+    let shot = TodKey { shadow_tint: Some([0.2, 0.3, 0.5]), ..key(0.0) };
+    let shot = TodCutscene::new(4.0, 1.0, 1.0, None, vec![shot], None).expect("valid");
+    tod.play_cutscene(Arc::new(shot));
+    tod.seek_cutscene(2.0);
+    assert_eq!(tod.resolve(Vec3::ZERO, 0.0).look.shadow_fade, 0.0, "a shot's own shade, fully in");
+    tod.seek_cutscene(0.5);
+    tod.resolve(Vec3::ZERO, 0.0);
+    let (weight, easing) = (tod.stats().cutscene_weight, tod.frame().look.shadow_fade);
+    assert!(weight > 0.0 && weight < 1.0, "easing in: {weight}");
+    assert!((easing - fade * (1.0 - weight)).abs() < 1e-6, "{easing} at {weight}");
 }
 
 /// M6 W8b's flash in time of day's order: over the weather's states, by its weight, and under the volumes, so a volume

@@ -10,6 +10,7 @@ use sapphire_serialize::DocumentError;
 use sapphire_time::ScaledClock;
 
 use super::*;
+use crate::tod::weather::WeatherBlend;
 use crate::tod::{TimeOfDay, TodCutscene, default_day};
 
 /// The character's head, which the cameras look at.
@@ -271,6 +272,41 @@ fn a_camera_rim_is_held_around_the_camera() {
     ] {
         let error = read(rig).expect_err(rig).to_string();
         assert!(error.contains(field), "{error}");
+    }
+}
+
+/// Under a lid (M6 W24) the shipped rigs' rim takes the sky's side by how far the lid fades the shadows, and by day,
+/// as with a share of its own past the sky's, it is as it was to the bit.
+#[test]
+fn a_lid_turns_the_rim_to_the_skys_side() {
+    let rim = LightRigRim { share: 0.25, sky: 0.75, ..LightRigRim::default() };
+    assert_eq!(rim.under(0.0), rim, "by day, exactly");
+    assert!((rim.under(0.5).share - 0.5).abs() < 1e-6);
+    assert!((rim.under(1.0).share - 0.75).abs() < 1e-6);
+    let held = LightRigRim { share: 0.8, sky: 0.75, ..LightRigRim::default() };
+    assert_eq!(held.under(1.0), held, "a rim held further than the sky's is the rig's own");
+    let without = LightRigRim { share: 0.8, ..LightRigRim::default() };
+    assert_eq!(without.under(1.0), without, "and one that asks no sky");
+
+    let presets = crate::weather::default_weather();
+    let state = |name: &str| Some(WeatherBlend::settled(presets.state(name).expect("shipped")));
+    let mut world = ScaledClock::new();
+    let clock = world.new_local_clock();
+    let mut tod = TimeOfDay::new(default_day(), clock, 10.0).expect("complete");
+    let camera = front_camera();
+    let day = tod.resolve(Vec3::ZERO, 0.0).character_lighting(&gameplay(), &camera, Vec3::Y);
+    assert_eq!(day.camera_rim, CameraRim::default(), "the shipped rig holds no rim by day");
+    tod.set_weather(Some(Arc::clone(&presets)));
+    tod.set_weather_blend(state("clear"));
+    let clear = tod.resolve(Vec3::ZERO, 0.0).character_lighting(&gameplay(), &camera, Vec3::Y);
+    assert_eq!(clear, day, "nor anything else under a clear sky");
+    for name in ["overcast", "rain", "storm"] {
+        tod.set_weather_blend(state(name));
+        let fade = presets.shadow_fade_over(state(name), None, 10.0);
+        let lid = tod.resolve(Vec3::ZERO, 0.0).character_lighting(&gameplay(), &camera, Vec3::Y);
+        let sky = gameplay().camera_rim.sky;
+        assert!(sky > 0.0 && (lid.camera_rim.share - sky * fade).abs() < 1e-6, "{name}: {lid:?}");
+        assert!(azimuth(lid.camera_rim.direction, &camera).abs() > 120.0, "{name}: from behind her");
     }
 }
 

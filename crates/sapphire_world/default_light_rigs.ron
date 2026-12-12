@@ -42,6 +42,10 @@
                         // Skin's ambient warmed, so its shadow side never reads grey or cold.
                         skin_tint: (1.12, 0.96, 0.86),
                     ),
+                    // Under a closed lid of cloud (M6 W24) most of the rim's gating turns to a light
+                    // held behind and above (the rim's default place), as the sky is there: a back view
+                    // in the rain keeps a soft edge against the sky. By day the rim is the key light's alone.
+                    camera_rim: (sky: 0.75),
                 ),
             ),
             (
@@ -61,6 +65,7 @@
                     ),
                     rim: 0.8,
                     local_light_ceiling: 1.5,
+                    camera_rim: (sky: 0.75),
                 ),
             ),
         ],

@@ -18,9 +18,11 @@ use sapphire_world::ambience::{AmbienceAir, AmbienceVolume, AmbientLife, ZoneAmb
 use sapphire_world::effects::{WorldEffects, world_budget};
 use sapphire_world::light_rig::LightRigId;
 use sapphire_world::screen_effects::{EffectLibrary, EffectStack};
+use sapphire_world::tod::weather::WeatherBlend;
 use sapphire_world::tod::{
     ShotTime, TimeOfDay, TodCutscene, TodKey, TodTimeline, TodVolume, VolumeShape, default_day,
 };
+use sapphire_world::weather::default_weather;
 use sapphire_zone::{Ambience, ArchivedCookedEffect, CookedEffect};
 
 #[global_allocator]
@@ -47,6 +49,13 @@ fn ticking_and_resolving_allocate_nothing() {
     )
     .expect("valid");
     tod.play_cutscene(Arc::new(shot));
+    // Rain closing to a storm, with a cutscene's overcast over it (M6 W24: the lid's shares, hue and fade).
+    let presets = default_weather();
+    let state = |name: &str| presets.state(name).expect("shipped");
+    let (rain, storm, overcast) = (state("rain"), state("storm"), state("overcast"));
+    tod.set_weather(Some(Arc::clone(&presets)));
+    tod.set_weather_blend(Some(WeatherBlend { from: Some(rain), to: storm, weight: 0.4 }));
+    tod.set_weather_shot(Some((overcast, 0.5)));
     let mut packet = FramePacket::default();
     packet.characters.reserve(2);
     let gameplay = rigs.rig(LightRigId::DEFAULT);
@@ -85,6 +94,7 @@ fn ticking_and_resolving_allocate_nothing() {
         assert_eq!(counts.allocations, 0, "rule R6");
     }
     assert!(tod.stats().resolves >= 3600);
+    assert!(tod.frame().look.shadow_fade > 0.5, "under the lid");
 }
 
 #[test]

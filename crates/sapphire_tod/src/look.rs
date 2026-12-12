@@ -43,6 +43,11 @@ pub struct TodLook {
     pub ambient: AmbientLight,
     pub fog: Fog,
     pub shadow_tint: Vec3,
+    /// How much of the cast shadows' contrast the weather's lid has taken away (M6 W24), 0 to 1: already in
+    /// [`Self::shadow_tint`], not keyed by a day, and what a character's rim takes the sky's side by
+    /// ([`crate::light_rig::LightRigRim::under`]). Keys blended over the shadow tint ([`Self::blend_keys`]: a cave's
+    /// volume, a cutscene's) take it down by their weight, since that share of the tint is theirs and no lid's.
+    pub shadow_fade: f32,
     /// The character key as keyed; see [`Self::character_key`] for the light characters take.
     pub character_light: CharacterLight,
     pub day_night: f32,
@@ -88,6 +93,7 @@ impl Default for TodLook {
             ambient: AmbientLight::default(),
             fog: Fog::default(),
             shadow_tint: Vec3::ZERO,
+            shadow_fade: 0.0,
             character_light: CharacterLight::default(),
             day_night: 0.0,
             exposure: post.exposure,
@@ -254,6 +260,9 @@ impl TodLook {
             segment,
             weight(TodGroup::ShadowTint),
         );
+        if from.shadow_tint.is_some() && to.shadow_tint.is_some() {
+            self.shadow_fade *= 1.0 - weight(TodGroup::ShadowTint);
+        }
         group(
             &mut self.character_light,
             from.character.as_ref(),
@@ -854,6 +863,7 @@ impl Mix for TodLook {
             ambient: self.ambient.mix(&other.ambient, t),
             fog: self.fog.mix(&other.fog, t),
             shadow_tint: self.shadow_tint.mix(&other.shadow_tint, t),
+            shadow_fade: self.shadow_fade.mix(&other.shadow_fade, t),
             character_light: self.character_light.mix(&other.character_light, t),
             day_night: self.day_night.mix(&other.day_night, t),
             exposure: self.exposure.mix(&other.exposure, t),

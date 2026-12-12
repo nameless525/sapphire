@@ -26,6 +26,10 @@ fn state(name: &str) -> WeatherState {
     WeatherState { name: name.to_owned(), ..WeatherState::default() }
 }
 
+fn light(time: f32, scale: f32, tint: Rgb) -> CharacterLightKey {
+    CharacterLightKey { time, scale, tint }
+}
+
 /// Four states and a day of four slots, the table below pins.
 fn schedule() -> WeatherSchedule {
     let slots = vec![
@@ -406,7 +410,7 @@ fn the_storm_deck_grows_in_by_the_blend() {
     assert!(near(between.cover, 0.875) && near(between.base, 800.0), "{between:?}");
     assert!(near(between.darkness, 0.5) && near(between.drift, 1.375), "{between:?}");
     let text = document.to_ron().expect("writes");
-    assert!(text.contains("version: 4"), "{text}");
+    assert!(text.contains("version: 5"), "{text}");
     assert_eq!(WeatherDocument::from_ron(&text).expect("reads back"), document);
 }
 
@@ -470,7 +474,7 @@ fn the_characters_share_is_keyed_and_blended_apart_from_the_key_lights() {
     let near = |a: f32, b: f32| (a - b).abs() < 1e-5;
     let mut lid = state("lid");
     lid.key_light = vec![KeyLightKey { time: 12.0, scale: 0.2 }];
-    lid.character_light = vec![KeyLightKey { time: 0.0, scale: 0.6 }, KeyLightKey { time: 12.0, scale: 0.7 }];
+    lid.character_light = vec![light(0.0, 0.6, [1.0; 3]), light(12.0, 0.7, [1.0; 3])];
     let document = WeatherDocument::new(vec![state("clear"), lid], Transitions::default()).expect("checks");
     let characters = |weight: f32, hours: f32| {
         document.character_light_over(Some(WeatherBlend { from: Some(0), to: 1, weight }), None, hours)
@@ -492,7 +496,7 @@ fn the_characters_share_is_keyed_and_blended_apart_from_the_key_lights() {
 }
 
 /// A version 3 document (M6 Y4's `sky` and V11's halo, before Y6's lights) reads as it is, with neither light
-/// keyed, and writes back as version 4.
+/// keyed, and writes back as version 5.
 #[test]
 fn a_version_3_document_reads_with_no_lights_keyed() {
     let text = r#"(type: "sapphire::world::WeatherDocument", version: 3, data: (states: [
@@ -508,7 +512,76 @@ fn a_version_3_document_reads_with_no_lights_keyed() {
         assert!(state.key_light.is_empty() && state.character_light.is_empty(), "{}", state.name);
     }
     assert_eq!(document.key_light_over(Some(WeatherBlend::settled(1)), None, 12.0), 1.0);
-    assert!(document.to_ron().expect("writes").contains("version: 4"));
+    assert!(document.to_ron().expect("writes").contains("version: 5"));
+}
+
+/// A version 4 document (M6 Y6's lights, before W24's tint and fade) reads as it is, its characters' light white and
+/// its shadows the day's, to the bit at any blend, and writes back as version 5 with neither named.
+#[test]
+fn a_version_4_document_reads_with_no_tint_and_no_fade() {
+    let text = r#"(type: "sapphire::world::WeatherDocument", version: 4, data: (states: [
+        (name: "clear"),
+        (name: "rain", key_light: [(time: 12.0, scale: 0.35)], character_light: [(time: 12.0, scale: 0.67)]),
+    ]))"#;
+    let document = WeatherDocument::from_ron(text).expect("a version 4 document reads");
+    let rain = &document.states()[1];
+    assert_eq!(rain.character_light, [light(12.0, 0.67, [1.0; 3])]);
+    assert!(rain.shadow_fade.is_empty());
+    for weight in [0.0, 0.3, 1.0] {
+        let blend = Some(WeatherBlend { from: Some(0), to: 1, weight });
+        assert_eq!(document.character_tint_over(blend, None, 7.0), Vec3::ONE);
+        assert_eq!(document.shadow_fade_over(blend, None, 7.0), 0.0);
+    }
+    let written = document.to_ron().expect("writes");
+    assert!(written.contains("version: 5"));
+    assert!(!written.contains("tint") && !written.contains("shadow_fade"), "{written}");
+}
+
+/// The characters' tint and the shadows' fade (M6 W24) run between their keys and blend by the states' weights as
+/// the shares do, a cutscene's state over the world's by its weight, and leave the shares alone.
+#[test]
+fn the_tint_and_the_fade_run_between_their_keys_and_blend_by_weight() {
+    let near = |a: f32, b: f32| (a - b).abs() < 1e-5;
+    let mut lid = state("lid");
+    lid.character_light = vec![light(0.0, 0.5, [0.6, 0.8, 1.2]), light(12.0, 0.5, [0.8, 1.0, 1.0])];
+    lid.shadow_fade = vec![ShadowFadeKey { time: 0.0, fade: 1.0 }, ShadowFadeKey { time: 12.0, fade: 0.6 }];
+    let mut haze = state("haze");
+    haze.shadow_fade = vec![ShadowFadeKey { time: 12.0, fade: 0.2 }];
+    let document =
+        WeatherDocument::new(vec![state("clear"), lid, haze], Transitions::default()).expect("checks");
+    let blend = |weight: f32| Some(WeatherBlend { from: Some(0), to: 1, weight });
+    let tint = document.character_tint_over(blend(1.0), None, 6.0);
+    assert!(tint.abs_diff_eq(Vec3::new(0.7, 0.9, 1.1), 1e-5), "halfway between its keys: {tint}");
+    let half = document.character_tint_over(blend(0.5), None, 12.0);
+    assert!(half.abs_diff_eq(Vec3::new(0.9, 1.0, 1.0), 1e-5), "half the lid, mid-transition: {half}");
+    assert!(near(document.shadow_fade_over(blend(1.0), None, 6.0), 0.8));
+    assert!(near(document.shadow_fade_over(blend(0.5), None, 12.0), 0.3));
+    assert!(near(document.character_light_over(blend(1.0), None, 6.0), 0.5), "the share apart from the tint");
+    let shot = Some((2, 0.5));
+    assert!(near(document.shadow_fade_over(blend(1.0), shot, 12.0), 0.4), "a shot's state over the world's");
+    let under = document.character_tint_over(blend(1.0), shot, 12.0);
+    assert!(under.abs_diff_eq(Vec3::new(0.9, 1.0, 1.0), 1e-5), "a shot keying no tint is white: {under}");
+    assert_eq!(document.character_tint_over(blend(0.0), None, 12.0), Vec3::ONE, "clear is exact");
+    assert_eq!(document.shadow_fade_over(None, None, 12.0), 0.0, "no weather, the day's shadows");
+}
+
+/// A tint past its range and a fade past a share are refused by their fields (M6 W24).
+#[test]
+fn a_tint_or_a_fade_out_of_range_is_refused() {
+    let refused = |lid: WeatherState| {
+        WeatherDocument::new(vec![lid], Transitions::default()).expect_err("refused").to_string()
+    };
+    let mut lid = state("lid");
+    lid.character_light = vec![light(12.0, 0.5, [1.0, 1.0, MAX_CHARACTER_TINT + 0.1])];
+    assert!(refused(lid).contains("character_light[0].tint"));
+    for fade in [-0.1, 1.1, f32::NAN] {
+        let mut lid = state("lid");
+        lid.shadow_fade = vec![ShadowFadeKey { time: 12.0, fade }];
+        assert!(refused(lid).contains("shadow_fade[0].fade"), "{fade}");
+    }
+    let mut lid = state("lid");
+    lid.shadow_fade = vec![ShadowFadeKey { time: 12.0, fade: 0.0 }, ShadowFadeKey { time: 6.0, fade: 1.0 }];
+    assert!(refused(lid).contains("shadow_fade[1].time"));
 }
 
 /// A share of 0 is refused (M6 Y6): the characters' key fades at the horizon by the share of the sun's and moon's
@@ -518,11 +591,11 @@ fn a_version_3_document_reads_with_no_lights_keyed() {
 fn a_share_of_nothing_is_refused() {
     for (name, keys) in [("key_light", true), ("character_light", false)] {
         let mut lid = state("lid");
-        let zero = vec![KeyLightKey { time: 0.0, scale: 0.4 }, KeyLightKey { time: 12.0, scale: 0.0 }];
+        let zero = [(0.0, 0.4), (12.0, 0.0)];
         if keys {
-            lid.key_light = zero;
+            lid.key_light = zero.map(|(time, scale)| KeyLightKey { time, scale }).to_vec();
         } else {
-            lid.character_light = zero;
+            lid.character_light = zero.map(|(time, scale)| light(time, scale, [1.0; 3])).to_vec();
         }
         let message =
             WeatherDocument::new(vec![lid], Transitions::default()).expect_err("refused").to_string();

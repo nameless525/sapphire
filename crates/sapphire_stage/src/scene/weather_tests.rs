@@ -23,6 +23,26 @@ fn steps(seconds: f32) -> usize {
     (seconds * TICK_HZ as f32).ceil() as usize + 1
 }
 
+/// `--camera-rim` sets the share a preset takes under a lid of cloud too (M6 W24), so 0 draws no camera rim in a
+/// storm, where the shipped presets do.
+#[test]
+fn a_set_camera_rim_holds_under_a_lid() {
+    let mut scene = Scene::new(BOUNDS, false);
+    let shares = |scene: &Scene, fade: f32| -> Vec<f32> {
+        let rigs = scene.ecs.world().resource::<LightRigs>();
+        rigs.names()
+            .map(|name| rigs.rig(rigs.find(name).expect("listed")).camera_rim.under(fade).share)
+            .collect()
+    };
+    assert!(shares(&scene, 0.85).iter().any(|&share| share > 0.5), "the shipped presets' under a storm");
+    for share in [0.0, 0.4] {
+        scene.set_camera_rim(share).expect("a share");
+        for fade in [0.0, 0.85, 1.0] {
+            assert!(shares(&scene, fade).iter().all(|&held| held == share), "{share} at a fade of {fade}");
+        }
+    }
+}
+
 /// A story flag the plan names brings its state over the schedule by a transition of its own seconds and holds
 /// it while the flag is set; a load, which keeps no override, shows it at once from the flags the save kept; a
 /// cleared flag gives the plan back by the document's seconds; and an override set by hand holds until the

@@ -153,7 +153,7 @@ desktop-high-dusk | fog volumes in the zone | not exercised
 desktop-high-dusk | foliage weather frames | not exercised
 desktop-high-dusk | foliage weather pipelines | not exercised
 desktop-high-dusk | frame thread loads | not exercised
-desktop-high-dusk | frame uniform bytes | p50 992 p95 992 worst 992 total 527744
+desktop-high-dusk | frame uniform bytes | p50 1056 p95 1056 worst 1056 total 561792
 desktop-high-dusk | frames waiting on a pipeline | not exercised
 desktop-high-dusk | frames with effects tested | not exercised
 desktop-high-dusk | frames with every effect culled | not exercised
@@ -374,6 +374,7 @@ desktop-high-dusk | vfx mesh particles | not exercised
 desktop-high-dusk | vfx mesh runs | not exercised
 desktop-high-dusk | vfx ribbon points | not exercised
 desktop-high-dusk | water bound pixels | not exercised
+desktop-high-dusk | water dive passes | not exercised
 desktop-high-dusk | water draws | not exercised
 desktop-high-dusk | water flowing | not exercised
 desktop-high-dusk | water frames under water | not exercised
@@ -567,7 +568,7 @@ desktop-high-night | fog volumes in the zone | not exercised
 desktop-high-night | foliage weather frames | not exercised
 desktop-high-night | foliage weather pipelines | not exercised
 desktop-high-night | frame thread loads | not exercised
-desktop-high-night | frame uniform bytes | p50 992 p95 992 worst 992 total 527744
+desktop-high-night | frame uniform bytes | p50 1056 p95 1056 worst 1056 total 561792
 desktop-high-night | frames waiting on a pipeline | not exercised
 desktop-high-night | frames with effects tested | not exercised
 desktop-high-night | frames with every effect culled | not exercised
@@ -788,6 +789,7 @@ desktop-high-night | vfx mesh particles | not exercised
 desktop-high-night | vfx mesh runs | not exercised
 desktop-high-night | vfx ribbon points | not exercised
 desktop-high-night | water bound pixels | not exercised
+desktop-high-night | water dive passes | not exercised
 desktop-high-night | water draws | not exercised
 desktop-high-night | water flowing | not exercised
 desktop-high-night | water frames under water | not exercised
@@ -981,7 +983,7 @@ desktop-low-dusk | fog volumes in the zone | not exercised
 desktop-low-dusk | foliage weather frames | not exercised
 desktop-low-dusk | foliage weather pipelines | not exercised
 desktop-low-dusk | frame thread loads | not exercised
-desktop-low-dusk | frame uniform bytes | p50 992 p95 992 worst 992 total 527744
+desktop-low-dusk | frame uniform bytes | p50 1056 p95 1056 worst 1056 total 561792
 desktop-low-dusk | frames waiting on a pipeline | not exercised
 desktop-low-dusk | frames with effects tested | not exercised
 desktop-low-dusk | frames with every effect culled | not exercised
@@ -1202,6 +1204,7 @@ desktop-low-dusk | vfx mesh particles | not exercised
 desktop-low-dusk | vfx mesh runs | not exercised
 desktop-low-dusk | vfx ribbon points | not exercised
 desktop-low-dusk | water bound pixels | not exercised
+desktop-low-dusk | water dive passes | not exercised
 desktop-low-dusk | water draws | not exercised
 desktop-low-dusk | water flowing | not exercised
 desktop-low-dusk | water frames under water | not exercised
@@ -1395,7 +1398,7 @@ desktop-low-night | fog volumes in the zone | not exercised
 desktop-low-night | foliage weather frames | not exercised
 desktop-low-night | foliage weather pipelines | not exercised
 desktop-low-night | frame thread loads | not exercised
-desktop-low-night | frame uniform bytes | p50 992 p95 992 worst 992 total 527744
+desktop-low-night | frame uniform bytes | p50 1056 p95 1056 worst 1056 total 561792
 desktop-low-night | frames waiting on a pipeline | not exercised
 desktop-low-night | frames with effects tested | not exercised
 desktop-low-night | frames with every effect culled | not exercised
@@ -1616,6 +1619,7 @@ desktop-low-night | vfx mesh particles | not exercised
 desktop-low-night | vfx mesh runs | not exercised
 desktop-low-night | vfx ribbon points | not exercised
 desktop-low-night | water bound pixels | not exercised
+desktop-low-night | water dive passes | not exercised
 desktop-low-night | water draws | not exercised
 desktop-low-night | water flowing | not exercised
 desktop-low-night | water frames under water | not exercised
@@ -1809,7 +1813,7 @@ mobile-high-dusk | fog volumes in the zone | not exercised
 mobile-high-dusk | foliage weather frames | not exercised
 mobile-high-dusk | foliage weather pipelines | not exercised
 mobile-high-dusk | frame thread loads | not exercised
-mobile-high-dusk | frame uniform bytes | p50 992 p95 992 worst 992 total 527744
+mobile-high-dusk | frame uniform bytes | p50 1056 p95 1056 worst 1056 total 561792
 mobile-high-dusk | frames waiting on a pipeline | not exercised
 mobile-high-dusk | frames with effects tested | not exercised
 mobile-high-dusk | frames with every effect culled | not exercised
@@ -2030,6 +2034,7 @@ mobile-high-dusk | vfx mesh particles | not exercised
 mobile-high-dusk | vfx mesh runs | not exercised
 mobile-high-dusk | vfx ribbon points | not exercised
 mobile-high-dusk | water bound pixels | not exercised
+mobile-high-dusk | water dive passes | not exercised
 mobile-high-dusk | water draws | not exercised
 mobile-high-dusk | water flowing | not exercised
 mobile-high-dusk | water frames under water | not exercised
@@ -2223,7 +2228,7 @@ mobile-high-night | fog volumes in the zone | not exercised
 mobile-high-night | foliage weather frames | not exercised
 mobile-high-night | foliage weather pipelines | not exercised
 mobile-high-night | frame thread loads | not exercised
-mobile-high-night | frame uniform bytes | p50 992 p95 992 worst 992 total 527744
+mobile-high-night | frame uniform bytes | p50 1056 p95 1056 worst 1056 total 561792
 mobile-high-night | frames waiting on a pipeline | not exercised
 mobile-high-night | frames with effects tested | not exercised
 mobile-high-night | frames with every effect culled | not exercised
@@ -2444,6 +2449,7 @@ mobile-high-night | vfx mesh particles | not exercised
 mobile-high-night | vfx mesh runs | not exercised
 mobile-high-night | vfx ribbon points | not exercised
 mobile-high-night | water bound pixels | not exercised
+mobile-high-night | water dive passes | not exercised
 mobile-high-night | water draws | not exercised
 mobile-high-night | water flowing | not exercised
 mobile-high-night | water frames under water | not exercised
@@ -2637,7 +2643,7 @@ mobile-low-dusk | fog volumes in the zone | not exercised
 mobile-low-dusk | foliage weather frames | not exercised
 mobile-low-dusk | foliage weather pipelines | not exercised
 mobile-low-dusk | frame thread loads | not exercised
-mobile-low-dusk | frame uniform bytes | p50 992 p95 992 worst 992 total 527744
+mobile-low-dusk | frame uniform bytes | p50 1056 p95 1056 worst 1056 total 561792
 mobile-low-dusk | frames waiting on a pipeline | not exercised
 mobile-low-dusk | frames with effects tested | not exercised
 mobile-low-dusk | frames with every effect culled | not exercised
@@ -2858,6 +2864,7 @@ mobile-low-dusk | vfx mesh particles | not exercised
 mobile-low-dusk | vfx mesh runs | not exercised
 mobile-low-dusk | vfx ribbon points | not exercised
 mobile-low-dusk | water bound pixels | not exercised
+mobile-low-dusk | water dive passes | not exercised
 mobile-low-dusk | water draws | not exercised
 mobile-low-dusk | water flowing | not exercised
 mobile-low-dusk | water frames under water | not exercised
@@ -3051,7 +3058,7 @@ mobile-low-night | fog volumes in the zone | not exercised
 mobile-low-night | foliage weather frames | not exercised
 mobile-low-night | foliage weather pipelines | not exercised
 mobile-low-night | frame thread loads | not exercised
-mobile-low-night | frame uniform bytes | p50 992 p95 992 worst 992 total 527744
+mobile-low-night | frame uniform bytes | p50 1056 p95 1056 worst 1056 total 561792
 mobile-low-night | frames waiting on a pipeline | not exercised
 mobile-low-night | frames with effects tested | not exercised
 mobile-low-night | frames with every effect culled | not exercised
@@ -3272,6 +3279,7 @@ mobile-low-night | vfx mesh particles | not exercised
 mobile-low-night | vfx mesh runs | not exercised
 mobile-low-night | vfx ribbon points | not exercised
 mobile-low-night | water bound pixels | not exercised
+mobile-low-night | water dive passes | not exercised
 mobile-low-night | water draws | not exercised
 mobile-low-night | water flowing | not exercised
 mobile-low-night | water frames under water | not exercised
@@ -3465,7 +3473,7 @@ nature-all-desktop-high-dusk | fog volumes in the zone | p50 11 p95 11 worst 11 
 nature-all-desktop-high-dusk | foliage weather frames | p50 1 p95 1 worst 1 total 951
 nature-all-desktop-high-dusk | foliage weather pipelines | p50 5 p95 5 worst 5 total 6000
 nature-all-desktop-high-dusk | frame thread loads | not exercised
-nature-all-desktop-high-dusk | frame uniform bytes | p50 992 p95 992 worst 992 total 1190400
+nature-all-desktop-high-dusk | frame uniform bytes | p50 1056 p95 1056 worst 1056 total 1267200
 nature-all-desktop-high-dusk | frames waiting on a pipeline | not exercised
 nature-all-desktop-high-dusk | frames with effects tested | p50 0 p95 1 worst 1 total 291
 nature-all-desktop-high-dusk | frames with every effect culled | p50 0 p95 1 worst 1 total 159
@@ -3536,7 +3544,7 @@ nature-all-desktop-high-dusk | planar characters | not exercised
 nature-all-desktop-high-dusk | planar frames | not exercised
 nature-all-desktop-high-dusk | poses evaluated | not exercised
 nature-all-desktop-high-dusk | poses held | not exercised
-nature-all-desktop-high-dusk | post draws | p50 10 p95 10 worst 10 total 12000
+nature-all-desktop-high-dusk | post draws | p50 10 p95 10 worst 11 total 12021
 nature-all-desktop-high-dusk | powered forced | not exercised
 nature-all-desktop-high-dusk | powered held | not exercised
 nature-all-desktop-high-dusk | powered late | not exercised
@@ -3686,6 +3694,7 @@ nature-all-desktop-high-dusk | vfx mesh particles | not exercised
 nature-all-desktop-high-dusk | vfx mesh runs | not exercised
 nature-all-desktop-high-dusk | vfx ribbon points | not exercised
 nature-all-desktop-high-dusk | water bound pixels | p50 57600 p95 115200 worst 117522 total 78193431
+nature-all-desktop-high-dusk | water dive passes | not exercised
 nature-all-desktop-high-dusk | water draws | p50 1 p95 3 worst 3 total 1941
 nature-all-desktop-high-dusk | water flowing | p50 0 p95 1 worst 1 total 449
 nature-all-desktop-high-dusk | water frames under water | p50 0 p95 0 worst 1 total 22
@@ -3879,7 +3888,7 @@ nature-all-desktop-low-dusk | fog volumes in the zone | p50 11 p95 11 worst 11 t
 nature-all-desktop-low-dusk | foliage weather frames | p50 1 p95 1 worst 1 total 951
 nature-all-desktop-low-dusk | foliage weather pipelines | p50 5 p95 5 worst 5 total 6000
 nature-all-desktop-low-dusk | frame thread loads | not exercised
-nature-all-desktop-low-dusk | frame uniform bytes | p50 992 p95 992 worst 992 total 1190400
+nature-all-desktop-low-dusk | frame uniform bytes | p50 1056 p95 1056 worst 1056 total 1267200
 nature-all-desktop-low-dusk | frames waiting on a pipeline | not exercised
 nature-all-desktop-low-dusk | frames with effects tested | p50 0 p95 1 worst 1 total 226
 nature-all-desktop-low-dusk | frames with every effect culled | p50 0 p95 1 worst 1 total 95
@@ -3950,7 +3959,7 @@ nature-all-desktop-low-dusk | planar characters | not exercised
 nature-all-desktop-low-dusk | planar frames | not exercised
 nature-all-desktop-low-dusk | poses evaluated | not exercised
 nature-all-desktop-low-dusk | poses held | not exercised
-nature-all-desktop-low-dusk | post draws | p50 10 p95 10 worst 10 total 12000
+nature-all-desktop-low-dusk | post draws | p50 10 p95 10 worst 11 total 12021
 nature-all-desktop-low-dusk | powered forced | not exercised
 nature-all-desktop-low-dusk | powered held | not exercised
 nature-all-desktop-low-dusk | powered late | not exercised
@@ -4100,6 +4109,7 @@ nature-all-desktop-low-dusk | vfx mesh particles | not exercised
 nature-all-desktop-low-dusk | vfx mesh runs | not exercised
 nature-all-desktop-low-dusk | vfx ribbon points | not exercised
 nature-all-desktop-low-dusk | water bound pixels | p50 57600 p95 115200 worst 117522 total 78193431
+nature-all-desktop-low-dusk | water dive passes | not exercised
 nature-all-desktop-low-dusk | water draws | p50 1 p95 3 worst 3 total 1941
 nature-all-desktop-low-dusk | water flowing | p50 0 p95 1 worst 1 total 449
 nature-all-desktop-low-dusk | water frames under water | p50 0 p95 0 worst 1 total 22
@@ -4293,7 +4303,7 @@ nature-all-mobile-high-dusk | fog volumes in the zone | p50 11 p95 11 worst 11 t
 nature-all-mobile-high-dusk | foliage weather frames | p50 1 p95 1 worst 1 total 951
 nature-all-mobile-high-dusk | foliage weather pipelines | p50 5 p95 5 worst 5 total 6000
 nature-all-mobile-high-dusk | frame thread loads | not exercised
-nature-all-mobile-high-dusk | frame uniform bytes | p50 992 p95 992 worst 992 total 1190400
+nature-all-mobile-high-dusk | frame uniform bytes | p50 1056 p95 1056 worst 1056 total 1267200
 nature-all-mobile-high-dusk | frames waiting on a pipeline | not exercised
 nature-all-mobile-high-dusk | frames with effects tested | p50 0 p95 1 worst 1 total 213
 nature-all-mobile-high-dusk | frames with every effect culled | p50 0 p95 1 worst 1 total 82
@@ -4514,6 +4524,7 @@ nature-all-mobile-high-dusk | vfx mesh particles | not exercised
 nature-all-mobile-high-dusk | vfx mesh runs | not exercised
 nature-all-mobile-high-dusk | vfx ribbon points | not exercised
 nature-all-mobile-high-dusk | water bound pixels | p50 57600 p95 115200 worst 117522 total 78193431
+nature-all-mobile-high-dusk | water dive passes | not exercised
 nature-all-mobile-high-dusk | water draws | p50 1 p95 3 worst 3 total 1941
 nature-all-mobile-high-dusk | water flowing | p50 0 p95 1 worst 1 total 449
 nature-all-mobile-high-dusk | water frames under water | p50 0 p95 0 worst 1 total 22
@@ -4707,7 +4718,7 @@ nature-all-mobile-low-dusk | fog volumes in the zone | p50 11 p95 11 worst 11 to
 nature-all-mobile-low-dusk | foliage weather frames | not exercised
 nature-all-mobile-low-dusk | foliage weather pipelines | not exercised
 nature-all-mobile-low-dusk | frame thread loads | not exercised
-nature-all-mobile-low-dusk | frame uniform bytes | p50 992 p95 992 worst 992 total 1190400
+nature-all-mobile-low-dusk | frame uniform bytes | p50 1056 p95 1056 worst 1056 total 1267200
 nature-all-mobile-low-dusk | frames waiting on a pipeline | not exercised
 nature-all-mobile-low-dusk | frames with effects tested | p50 0 p95 1 worst 1 total 184
 nature-all-mobile-low-dusk | frames with every effect culled | p50 0 p95 0 worst 1 total 55
@@ -4928,6 +4939,7 @@ nature-all-mobile-low-dusk | vfx mesh particles | not exercised
 nature-all-mobile-low-dusk | vfx mesh runs | not exercised
 nature-all-mobile-low-dusk | vfx ribbon points | not exercised
 nature-all-mobile-low-dusk | water bound pixels | p50 57600 p95 115200 worst 117522 total 78193431
+nature-all-mobile-low-dusk | water dive passes | not exercised
 nature-all-mobile-low-dusk | water draws | p50 1 p95 3 worst 3 total 1939
 nature-all-mobile-low-dusk | water flowing | p50 0 p95 1 worst 1 total 449
 nature-all-mobile-low-dusk | water frames under water | p50 0 p95 0 worst 1 total 22
@@ -5121,7 +5133,7 @@ nature-desktop-high-dusk | fog volumes in the zone | p50 11 p95 11 worst 11 tota
 nature-desktop-high-dusk | foliage weather frames | p50 1 p95 1 worst 1 total 1140
 nature-desktop-high-dusk | foliage weather pipelines | p50 5 p95 5 worst 5 total 5700
 nature-desktop-high-dusk | frame thread loads | not exercised
-nature-desktop-high-dusk | frame uniform bytes | p50 992 p95 992 worst 992 total 1130880
+nature-desktop-high-dusk | frame uniform bytes | p50 1056 p95 1056 worst 1056 total 1203840
 nature-desktop-high-dusk | frames waiting on a pipeline | not exercised
 nature-desktop-high-dusk | frames with effects tested | p50 1 p95 1 worst 1 total 1140
 nature-desktop-high-dusk | frames with every effect culled | not exercised
@@ -5342,6 +5354,7 @@ nature-desktop-high-dusk | vfx mesh particles | not exercised
 nature-desktop-high-dusk | vfx mesh runs | not exercised
 nature-desktop-high-dusk | vfx ribbon points | not exercised
 nature-desktop-high-dusk | water bound pixels | p50 115273 p95 119330 worst 172800 total 119010159
+nature-desktop-high-dusk | water dive passes | not exercised
 nature-desktop-high-dusk | water draws | p50 3 p95 3 worst 3 total 2875
 nature-desktop-high-dusk | water flowing | p50 1 p95 1 worst 1 total 849
 nature-desktop-high-dusk | water frames under water | not exercised
@@ -5535,7 +5548,7 @@ nature-desktop-low-dusk | fog volumes in the zone | p50 11 p95 11 worst 11 total
 nature-desktop-low-dusk | foliage weather frames | p50 1 p95 1 worst 1 total 1140
 nature-desktop-low-dusk | foliage weather pipelines | p50 5 p95 5 worst 5 total 5700
 nature-desktop-low-dusk | frame thread loads | not exercised
-nature-desktop-low-dusk | frame uniform bytes | p50 992 p95 992 worst 992 total 1130880
+nature-desktop-low-dusk | frame uniform bytes | p50 1056 p95 1056 worst 1056 total 1203840
 nature-desktop-low-dusk | frames waiting on a pipeline | not exercised
 nature-desktop-low-dusk | frames with effects tested | p50 1 p95 1 worst 1 total 1140
 nature-desktop-low-dusk | frames with every effect culled | p50 0 p95 0 worst 1 total 52
@@ -5756,6 +5769,7 @@ nature-desktop-low-dusk | vfx mesh particles | not exercised
 nature-desktop-low-dusk | vfx mesh runs | not exercised
 nature-desktop-low-dusk | vfx ribbon points | not exercised
 nature-desktop-low-dusk | water bound pixels | p50 115273 p95 119330 worst 172800 total 119010159
+nature-desktop-low-dusk | water dive passes | not exercised
 nature-desktop-low-dusk | water draws | p50 3 p95 3 worst 3 total 2875
 nature-desktop-low-dusk | water flowing | p50 1 p95 1 worst 1 total 849
 nature-desktop-low-dusk | water frames under water | not exercised
@@ -5949,7 +5963,7 @@ nature-mobile-high-dusk | fog volumes in the zone | p50 11 p95 11 worst 11 total
 nature-mobile-high-dusk | foliage weather frames | p50 1 p95 1 worst 1 total 1140
 nature-mobile-high-dusk | foliage weather pipelines | p50 5 p95 5 worst 5 total 5700
 nature-mobile-high-dusk | frame thread loads | not exercised
-nature-mobile-high-dusk | frame uniform bytes | p50 992 p95 992 worst 992 total 1130880
+nature-mobile-high-dusk | frame uniform bytes | p50 1056 p95 1056 worst 1056 total 1203840
 nature-mobile-high-dusk | frames waiting on a pipeline | not exercised
 nature-mobile-high-dusk | frames with effects tested | p50 1 p95 1 worst 1 total 1140
 nature-mobile-high-dusk | frames with every effect culled | p50 0 p95 1 worst 1 total 244
@@ -6170,6 +6184,7 @@ nature-mobile-high-dusk | vfx mesh particles | not exercised
 nature-mobile-high-dusk | vfx mesh runs | not exercised
 nature-mobile-high-dusk | vfx ribbon points | not exercised
 nature-mobile-high-dusk | water bound pixels | p50 115273 p95 119330 worst 172800 total 119010159
+nature-mobile-high-dusk | water dive passes | not exercised
 nature-mobile-high-dusk | water draws | p50 3 p95 3 worst 3 total 2875
 nature-mobile-high-dusk | water flowing | p50 1 p95 1 worst 1 total 849
 nature-mobile-high-dusk | water frames under water | not exercised
@@ -6363,7 +6378,7 @@ nature-mobile-low-dusk | fog volumes in the zone | p50 11 p95 11 worst 11 total 
 nature-mobile-low-dusk | foliage weather frames | not exercised
 nature-mobile-low-dusk | foliage weather pipelines | not exercised
 nature-mobile-low-dusk | frame thread loads | not exercised
-nature-mobile-low-dusk | frame uniform bytes | p50 992 p95 992 worst 992 total 1130880
+nature-mobile-low-dusk | frame uniform bytes | p50 1056 p95 1056 worst 1056 total 1203840
 nature-mobile-low-dusk | frames waiting on a pipeline | not exercised
 nature-mobile-low-dusk | frames with effects tested | p50 1 p95 1 worst 1 total 1102
 nature-mobile-low-dusk | frames with every effect culled | p50 0 p95 1 worst 1 total 404
@@ -6584,6 +6599,7 @@ nature-mobile-low-dusk | vfx mesh particles | not exercised
 nature-mobile-low-dusk | vfx mesh runs | not exercised
 nature-mobile-low-dusk | vfx ribbon points | not exercised
 nature-mobile-low-dusk | water bound pixels | p50 115273 p95 119330 worst 172800 total 119010159
+nature-mobile-low-dusk | water dive passes | not exercised
 nature-mobile-low-dusk | water draws | p50 3 p95 3 worst 3 total 2875
 nature-mobile-low-dusk | water flowing | p50 1 p95 1 worst 1 total 849
 nature-mobile-low-dusk | water frames under water | not exercised

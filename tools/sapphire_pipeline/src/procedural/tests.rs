@@ -51,6 +51,20 @@ fn plain() -> ProceduralTexture {
     ProceduralTexture { seed: 11, pattern: Pattern::Plain, joint_color: None, ..brick() }
 }
 
+/// Natural rock (M6 W21), as the nature zone's is laid out, at a small size.
+fn rock() -> ProceduralTexture {
+    ProceduralTexture {
+        seed: 24,
+        pattern: Pattern::Rock(ROCK),
+        grain: Grain { scale: 4, octaves: 3, depth: 0.2 },
+        relief: 0.05,
+        ..stones()
+    }
+}
+
+const ROCK: Rock =
+    Rock { facets: 3, bevel: 0.03, tilt: 0.6, strata: 7, banding: 0.6, cracks: 2, crack: 0.005 };
+
 fn texel_hash(image: &SourceImage) -> String {
     let mut hasher = blake3::Hasher::new();
     for pixel in &image.pixels {
@@ -65,7 +79,7 @@ fn texel_hash(image: &SourceImage) -> String {
 fn rasterizes_the_same_texels_on_every_machine() {
     // blake3 of every texel's f32 bits, little-endian: the same on x86-64 and AArch64, as the
     // rasterizer is the four operations, `floor` and `sqrt`, and det's sRGB decoding.
-    let pinned: [(&str, ProceduralTexture, [&str; 3]); 3] = [
+    let pinned: [(&str, ProceduralTexture, [&str; 3]); 4] = [
         (
             "brick",
             brick(),
@@ -93,6 +107,15 @@ fn rasterizes_the_same_texels_on_every_machine() {
                 "540f9a78834b2e74a783f91d33995ded03d92c8a55a6b641447ae9809ea40810",
             ],
         ),
+        (
+            "rock",
+            rock(),
+            [
+                "4a44c5c8bcd6fecd64312d39982882d3eae5bf2d512eb853ea4b98a195259286",
+                "8a8c0fb0215243c4e02d8f0da52cb0a2b113e953f5996bf40391423c5660795e",
+                "5848a3e41028a212213fc81c1c649c46d2435abbf041424b07d99fec826a9392",
+            ],
+        ),
     ];
     let mut wrong = Vec::new();
     for (name, surface, hashes) in &pinned {
@@ -110,7 +133,65 @@ fn rasterizes_the_same_texels_on_every_machine() {
 fn rasterizing_twice_makes_the_same_texels() {
     for map in SurfaceMap::ALL {
         assert_eq!(stones().rasterize(map), stones().rasterize(map));
+        assert_eq!(rock().rasterize(map), rock().rasterize(map));
     }
+}
+
+/// M6 W21: rock repeats with the texture: its faces, creases, strata and cracks line up across both edges.
+#[test]
+fn rock_repeats_with_the_texture() {
+    let small = rock();
+    let place = |u: f32, v: f32| rock_place(ROCK, u, v, noise::hash(small.seed));
+    for i in 0..97 {
+        let (u, v) = ((i as f32 * 0.137).fract(), (i as f32 * 0.291).fract());
+        for (du, dv) in [(1.0, 0.0), (0.0, 1.0), (-1.0, 1.0)] {
+            let (a, b) = (place(u, v), place(u + du, v + dv));
+            assert!(
+                (a.crease - b.crease).abs() < 1e-4
+                    && (a.crack - b.crack).abs() < 1e-4
+                    && (a.tone - b.tone).abs() < 1e-4
+                    && (a.lean - b.lean).abs() < 1e-4,
+                "rock at ({u}, {v}) + ({du}, {dv})"
+            );
+        }
+    }
+}
+
+/// M6 W21: natural rock has no grout: only its cracks take the joint colour, and they're sparse, long lines; its
+/// faces lean, so its normal map is faceted, not flat-topped as laid stone's is.
+#[test]
+fn rock_is_faceted_and_cracked_not_grouted() {
+    let surface = ProceduralTexture { size: 256, ..rock() };
+    let field = Field::new(&surface);
+    let texels = field.joint.len() as f32;
+    let cracked = field.joint.iter().filter(|&&joint| joint > 0.5).count() as f32 / texels;
+    assert!(cracked > 0.001 && cracked < 0.03, "{:.4} of the texels are crack", cracked);
+    let stone = Field::new(&ProceduralTexture { size: 256, ..stones() });
+    let grouted = stone.joint.iter().filter(|&&joint| joint > 0.5).count() as f32 / texels;
+    assert!(cracked < grouted * 0.5, "rock's cracks {cracked:.4} against stone's joints {grouted:.4}");
+    // A face's plane leans: few texels sit flat (a normal straight up) on rock's faces, most on laid stone's.
+    let flat = |surface: &ProceduralTexture| {
+        let normal = ProceduralTexture { grain: Grain { depth: 0.0, ..surface.grain }, ..surface.clone() }
+            .rasterize(SurfaceMap::Normal);
+        normal.pixels.iter().filter(|pixel| pixel[2] > 0.9999).count() as f32 / normal.pixels.len() as f32
+    };
+    let (rock_flat, stone_flat) = (flat(&surface), flat(&ProceduralTexture { size: 256, ..stones() }));
+    assert!(rock_flat < 0.2 && stone_flat > 0.5, "flat texels: rock {rock_flat:.3}, stone {stone_flat:.3}");
+}
+
+/// M6 W21: version 1 and version 2 documents read alike (`BRICK` is version 1, read as written in the tests above),
+/// a version 2 one holds rock, and each texture names the oldest version that holds it.
+#[test]
+fn both_versions_read_alike_and_each_texture_names_its_oldest() {
+    assert!(BRICK.contains("version: 1,"));
+    assert_eq!(
+        brick(),
+        ProceduralTexture::read(BRICK.replace("version: 1,", "version: 2,").as_bytes()).unwrap()
+    );
+    assert_eq!((brick().oldest_version(), rock().oldest_version()), (1, 2));
+    let text = sapphire_serialize::to_ron(&rock()).unwrap();
+    assert!(text.contains("version: 2,") && text.contains("Rock("), "{text}");
+    assert_eq!(ProceduralTexture::read(text.as_bytes()).unwrap(), rock());
 }
 
 #[test]
@@ -195,7 +276,19 @@ fn every_check_names_the_field_it_failed() {
     assert_eq!(field_of(ProceduralTexture { relief: -0.1, ..brick() }), "relief");
     assert_eq!(field_of(ProceduralTexture { roughness: (0.5, 1.5), ..brick() }), "roughness");
     assert_eq!(field_of(ProceduralTexture { specular: f32::NAN, ..brick() }), "specular");
-    assert!(plain().check().is_ok() && stones().check().is_ok());
+    let rocky = |change: fn(&mut Rock)| {
+        let mut layout = ROCK;
+        change(&mut layout);
+        ProceduralTexture { pattern: Pattern::Rock(layout), ..rock() }
+    };
+    assert_eq!(field_of(rocky(|r| r.facets = 0)), "pattern");
+    assert_eq!(field_of(rocky(|r| r.strata = 0)), "pattern");
+    assert_eq!(field_of(rocky(|r| r.crack = 0.5)), "pattern");
+    assert_eq!(field_of(rocky(|r| r.tilt = 1.5)), "pattern");
+    assert_eq!(field_of(ProceduralTexture { joint_color: None, ..rock() }), "joint_color");
+    let uncracked = ProceduralTexture { joint_color: None, ..rocky(|r| r.cracks = 0) };
+    assert!(uncracked.check().is_ok(), "rock with no cracks needs no joint colour");
+    assert!(plain().check().is_ok() && stones().check().is_ok() && rock().check().is_ok());
 }
 
 #[test]

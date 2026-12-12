@@ -2,7 +2,7 @@
 //! cooked as one of its maps, so a texture set costs a document in git and megabytes only in a cook.
 //!
 //! A `<name>.ptex.ron` document ([`ProceduralTexture`]) describes a tiling surface: a pattern of blocks
-//! (bricks, tiles, boards) or stones, a fractal grain over it, its colours and its relief. Its sidecar
+//! (bricks, tiles, boards), stones or natural rock, a fractal grain over it, its colours and its relief. Its sidecar
 //! says which of the surface's maps the source cooks to ([`ProceduralSettings`], `importer:
 //! ProceduralTexture((map: Normal))`), as a texture's sidecar names its class, and the map cooks as that
 //! class's texture does ([`crate::texture`]). Its sidecar caps its size per cook as a texture's does,
@@ -19,7 +19,7 @@
 //! ```ron
 //! (
 //!     type: "sapphire::pipeline::ProceduralTexture",
-//!     version: 1,
+//!     version: 2,
 //!     data: (
 //!         size: 2048,
 //!         seed: 7,
@@ -38,6 +38,18 @@
 //! at any `size`. Every surface tiles: the grain repeats every `scale` cells across, blocks and stones
 //! repeat with the texture, and a running bond's `stagger` times its `rows` must be whole.
 //!
+//! # Rock
+//!
+//! `Rock` (M6 W21, version 2) is natural rock rather than laid stone: faceted faces, each a plane of its own tilt
+//! about one of `facets` × `facets` scattered points, creased into their neighbours over `bevel` with no grout
+//! between; `strata` bands across the texture's rows, bent by a broad noise, moving the faces' tone by `banding`;
+//! and a few long cracks, the kept edges of a coarser `cracks` × `cracks` pattern, `crack` wide, which alone take
+//! the joint colour. At an 8 to 16 m repeat, three facets a side are faces of 2 to 6 m:
+//!
+//! ```ron
+//! pattern: Rock((facets: 3, bevel: 0.03, tilt: 0.6, strata: 7, banding: 0.6, cracks: 2, crack: 0.002)),
+//! ```
+//!
 //! # Determinism
 //!
 //! The rasterizer is integer hashes, `floor`, `sqrt` and the four operations, in a fixed order, and colours
@@ -49,7 +61,7 @@ use std::path::{Path, PathBuf};
 
 use bevy_reflect::TypePath;
 use sapphire_assets::texture::MAX_TEXTURE_DIMENSION;
-use sapphire_reflect::Versioned;
+use sapphire_reflect::{Decoder, VersionError, Versioned};
 use sapphire_serialize::DocumentError;
 use serde::{Deserialize, Serialize};
 
@@ -91,7 +103,7 @@ pub fn output_path(relative: &Path, extension: &str) -> PathBuf {
     relative.with_file_name(format!("{stem}.{extension}"))
 }
 
-/// A procedural texture document (`sapphire::pipeline::ProceduralTexture`, version 1): see the
+/// A procedural texture document (`sapphire::pipeline::ProceduralTexture`, version 2): see the
 /// [module docs](self).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TypePath)]
 #[type_path = "sapphire::pipeline"]
@@ -119,8 +131,15 @@ pub struct ProceduralTexture {
 }
 
 impl Versioned for ProceduralTexture {
-    /// 1: M5 B1.
-    const VERSION: u32 = 1;
+    /// 1: M5 B1. 2: the `Rock` pattern (M6 W21); a version 1 document reads as it was written.
+    const VERSION: u32 = 2;
+
+    fn upgrade<D: Decoder>(version: u32, data: D) -> Result<Self, VersionError<D::Error>> {
+        match version {
+            1 => data.decode().map_err(VersionError::Decode),
+            _ => Err(VersionError::TooOld { found: version, oldest: 1 }),
+        }
+    }
 }
 
 /// What a surface is laid out as.
@@ -133,6 +152,8 @@ pub enum Pattern {
     Blocks(Blocks),
     /// Irregular flagstones, one around each of `cells` × `cells` scattered points.
     Stones(Stones),
+    /// Natural rock (M6 W21): faceted faces, strata and long cracks, no grout (see [Rock](self#rock)).
+    Rock(Rock),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -158,6 +179,31 @@ pub struct Stones {
     /// How far in from a joint a stone's face rises to its full height, as a fraction of the side.
     #[serde(default)]
     pub bevel: f32,
+}
+
+/// Natural rock's layout (see [Rock](self#rock)).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Rock {
+    /// The faces' scattered points across the texture, on a side.
+    pub facets: u32,
+    /// How far in from the crease between two faces a face rises to its full height, as a fraction of the side.
+    #[serde(default)]
+    pub bevel: f32,
+    /// How far a face's plane leans, 0 to 1: the share of its height it gains or loses across a facet's cell.
+    #[serde(default)]
+    pub tilt: f32,
+    /// The bands across the texture's rows, a whole number, so they tile.
+    pub strata: u32,
+    /// How much the bands move the faces' tone, 0 to 1.
+    #[serde(default)]
+    pub banding: f32,
+    /// The coarser pattern whose kept edges crack, its cells on a side: 0 for no cracks.
+    #[serde(default)]
+    pub cracks: u32,
+    /// A crack's width, as a fraction of the texture's side.
+    #[serde(default)]
+    pub crack: f32,
 }
 
 /// Fractal value noise over the whole surface.
@@ -241,6 +287,15 @@ pub enum ProceduralError {
 }
 
 impl ProceduralTexture {
+    /// The oldest document version that holds this texture: 1, but for a [`Pattern::Rock`] (M6 W21), 2. A generator
+    /// writes a document at it, so a texture that uses nothing newer keeps its bytes when the version moves.
+    pub fn oldest_version(&self) -> u32 {
+        match self.pattern {
+            Pattern::Rock(_) => 2,
+            _ => 1,
+        }
+    }
+
     /// Reads a document.
     pub fn read(bytes: &[u8]) -> Result<Self, ProceduralError> {
         let text = std::str::from_utf8(bytes).map_err(|_| ProceduralError::NotUtf8)?;
@@ -282,8 +337,24 @@ impl ProceduralTexture {
                     return invalid("pattern", "a joint and a bevel are from 0 to under 0.5 of the side");
                 }
             }
+            Pattern::Rock(rock) => {
+                let cells = 1..=256;
+                if !cells.contains(&rock.facets) || !cells.contains(&rock.strata) || rock.cracks > 256 {
+                    return invalid(
+                        "pattern",
+                        "rock needs 1 to 256 facets and strata, and up to 256 cracks a side",
+                    );
+                }
+                if !joint(rock.crack) || !joint(rock.bevel) {
+                    return invalid("pattern", "a crack and a bevel are from 0 to under 0.5 of the side");
+                }
+                if !unit(rock.tilt) || !unit(rock.banding) {
+                    return invalid("pattern", "a tilt and a banding are from 0 to 1");
+                }
+            }
         }
-        if self.pattern != Pattern::Plain && self.joint_color.is_none() {
+        let joints = !matches!(self.pattern, Pattern::Plain | Pattern::Rock(Rock { cracks: 0, .. }));
+        if joints && self.joint_color.is_none() {
             return invalid("joint_color", "a pattern with joints needs their colour");
         }
         let grain = self.grain;
@@ -387,6 +458,23 @@ struct Place {
     tone: f32,
 }
 
+/// Where a texel is in natural rock: how far it is from the nearest crease between faces and from the nearest
+/// crack's middle, as fractions of the side (a texel with no crack near is a side away), the tone its face and
+/// its stratum give it, 0 to 1, and how high its face's leaning plane stands there, 0 to 1.
+struct RockPlace {
+    crease: f32,
+    crack: f32,
+    tone: f32,
+    lean: f32,
+}
+
+/// How high rock's face stands at a crease, as a share of its full height: a crease, never a joint's trench.
+const ROCK_CREASE_FLOOR: f32 = 0.7;
+
+/// The share of the coarser pattern's edges that crack, by a value both cells on an edge agree on: the rest stay
+/// whole, so the cracks end and never close into a net.
+const ROCK_CRACKS_KEPT: f32 = 0.3;
+
 impl Field {
     fn new(surface: &ProceduralTexture) -> Self {
         let size = surface.size as usize;
@@ -396,7 +484,7 @@ impl Field {
         let period = grain.scale as i32;
         let seed = noise::hash(surface.seed);
         let (joint, bevel) = match surface.pattern {
-            Pattern::Plain => (0.0, 0.0),
+            Pattern::Plain | Pattern::Rock(_) => (0.0, 0.0),
             Pattern::Blocks(blocks) => (blocks.joint, blocks.bevel),
             Pattern::Stones(stones) => (stones.joint, stones.bevel),
         };
@@ -409,13 +497,35 @@ impl Field {
         for y in 0..size {
             for x in 0..size {
                 let (u, v) = ((x as f32 + 0.5) * texel, (y as f32 + 0.5) * texel);
+                let at = glam::Vec2::new(u * grain.scale as f32, v * grain.scale as f32);
+                let g = noise::fbm(at, (period, period), grain.octaves, seed.wrapping_add(1));
+                let i = y * size + x;
+                if let Pattern::Rock(rock) = surface.pattern {
+                    let place = rock_place(rock, u, v, seed);
+                    let half = rock.crack * 0.5;
+                    let in_crack = if rock.crack > 0.0 {
+                        1.0 - noise::smoothstep(half - texel * 0.5, half + texel * 0.5, place.crack)
+                    } else {
+                        0.0
+                    };
+                    let rise = if rock.bevel > 0.0 {
+                        let up = noise::smoothstep(0.0, rock.bevel, place.crease);
+                        ROCK_CREASE_FLOOR + (1.0 - ROCK_CREASE_FLOOR) * up
+                    } else {
+                        1.0
+                    };
+                    field.height[i] = (1.0 - in_crack) * rise * place.lean * (1.0 - grain.depth * (1.0 - g));
+                    field.tone[i] = (place.tone + g) * 0.5;
+                    field.joint[i] = in_crack;
+                    field.grain[i] = g;
+                    continue;
+                }
                 let place = match surface.pattern {
                     Pattern::Plain => Place { edge: 1.0, tone: 0.5 },
                     Pattern::Blocks(blocks) => blocks_place(blocks, u, v, seed),
                     Pattern::Stones(stones) => stones_place(stones, u, v, seed),
+                    Pattern::Rock(_) => unreachable!("rock is placed above"),
                 };
-                let at = glam::Vec2::new(u * grain.scale as f32, v * grain.scale as f32);
-                let g = noise::fbm(at, (period, period), grain.octaves, seed.wrapping_add(1));
                 // Half a joint each side of its middle, softened over a texel so lines don't stair.
                 let half = joint * 0.5;
                 let in_joint = if joint > 0.0 {
@@ -424,7 +534,6 @@ impl Field {
                     0.0
                 };
                 let rise = if bevel > 0.0 { noise::smoothstep(half, half + bevel, place.edge) } else { 1.0 };
-                let i = y * size + x;
                 field.height[i] = (1.0 - in_joint) * rise * (1.0 - grain.depth * (1.0 - g));
                 field.tone[i] = if surface.pattern == Pattern::Plain { g } else { (place.tone + g) * 0.5 };
                 field.joint[i] = in_joint;
@@ -455,27 +564,90 @@ fn blocks_place(blocks: Blocks, u: f32, v: f32, seed: u32) -> Place {
 }
 
 fn stones_place(stones: Stones, u: f32, v: f32, seed: u32) -> Place {
-    let cells = stones.cells as i64;
-    let (px, py) = (u * stones.cells as f32, v * stones.cells as f32);
+    let cells = scattered(stones.cells, u * stones.cells as f32, v * stones.cells as f32, seed);
+    // Half the gap between the two nearest is about the distance to the edge between their stones.
+    Place { edge: cells.gap() / stones.cells as f32, tone: lattice(cells.nearest.0, cells.nearest.1, seed) }
+}
+
+/// The two scattered points nearest a point of a wrapping pattern of cells, a point jittered in each.
+struct Scattered {
+    /// How far the nearest and the next nearest are, in cells.
+    first: f32,
+    second: f32,
+    /// Their cells, wrapped onto the pattern.
+    nearest: (u32, u32),
+    next: (u32, u32),
+    /// From the nearest point to the point looked up, in cells.
+    offset: (f32, f32),
+}
+
+impl Scattered {
+    /// Half the gap between the two nearest: about the distance to the edge between their cells, in cells.
+    fn gap(&self) -> f32 {
+        (self.second - self.first) * 0.5
+    }
+}
+
+/// The scattered points nearest `(px, py)`, in cells of a pattern `cells` a side that wraps, over the 3 × 3 cells
+/// around it.
+fn scattered(cells: u32, px: f32, py: f32, seed: u32) -> Scattered {
+    let side = i64::from(cells);
     let (cx, cy) = (px.floor(), py.floor());
-    // The nearest point and the next nearest, over the 3 × 3 cells around, wrapping.
-    let (mut first, mut second, mut nearest) = (f32::MAX, f32::MAX, (0, 0));
+    let mut found =
+        Scattered { first: f32::MAX, second: f32::MAX, nearest: (0, 0), next: (0, 0), offset: (0.0, 0.0) };
     for dy in -1..=1 {
         for dx in -1..=1 {
             let (nx, ny) = (cx + dx as f32, cy + dy as f32);
-            let wrapped = ((nx as i64).rem_euclid(cells) as u32, (ny as i64).rem_euclid(cells) as u32);
+            let wrapped = ((nx as i64).rem_euclid(side) as u32, (ny as i64).rem_euclid(side) as u32);
             let jitter = |salt: u32| 0.15 + 0.7 * lattice(wrapped.0, wrapped.1, seed.wrapping_add(salt));
             let (fx, fy) = (nx + jitter(11) - px, ny + jitter(23) - py);
             let distance = (fx * fx + fy * fy).sqrt();
-            if distance < first {
-                (second, first, nearest) = (first, distance, wrapped);
-            } else if distance < second {
-                second = distance;
+            if distance < found.first {
+                (found.second, found.next) = (found.first, found.nearest);
+                (found.first, found.nearest, found.offset) = (distance, wrapped, (-fx, -fy));
+            } else if distance < found.second {
+                (found.second, found.next) = (distance, wrapped);
             }
         }
     }
-    // Half the gap between the two nearest is about the distance to the edge between their stones.
-    Place { edge: (second - first) * 0.5 / stones.cells as f32, tone: lattice(nearest.0, nearest.1, seed) }
+    found
+}
+
+/// Where `(u, v)` is in natural rock (see [Rock](self#rock)).
+fn rock_place(rock: Rock, u: f32, v: f32, seed: u32) -> RockPlace {
+    let facets = rock.facets as f32;
+    let face = scattered(rock.facets, u * facets, v * facets, seed);
+    // Each face a plane leaning its own way: up to `tilt` of its height either side of its point across a cell.
+    let lean = |salt: u32| 2.0 * lattice(face.nearest.0, face.nearest.1, seed.wrapping_add(salt)) - 1.0;
+    let rise = lean(31) * face.offset.0 + lean(37) * face.offset.1;
+    let plane = (1.0 - rock.tilt * 0.5 + rock.tilt * 0.5 * rise).clamp(0.0, 1.0);
+    // The strata: whole bands down the rows, bent by a broad noise that tiles, each a tone of its own with a soft
+    // boundary to the next.
+    let bend = noise::fbm(glam::Vec2::new(u * 2.0, v * 2.0), (2, 2), 2, seed.wrapping_add(5)) - 0.5;
+    let band = (v + 0.25 * bend) * rock.strata as f32;
+    let row = band.floor();
+    let strata = i64::from(rock.strata);
+    let tone_of = |row: f32| lattice((row as i64).rem_euclid(strata) as u32, 0, seed.wrapping_add(7));
+    let blend = noise::smoothstep(0.35, 0.65, band - row);
+    let stratum = tone_of(row) + (tone_of(row + 1.0) - tone_of(row)) * blend;
+    let facet = lattice(face.nearest.0, face.nearest.1, seed);
+    let tone = facet + (stratum - facet) * rock.banding;
+    // The cracks: the coarser pattern's edges a pair of cells either side keeps, looked up through a bend so they
+    // run long and crooked.
+    let crack = if rock.cracks == 0 {
+        1.0
+    } else {
+        let cracks = rock.cracks as f32;
+        let at = glam::Vec2::new(u * cracks * 2.0, v * cracks * 2.0);
+        let period = 2 * rock.cracks as i32;
+        let warp = |salt: u32| 0.35 * (noise::fbm(at, (period, period), 3, seed.wrapping_add(salt)) - 0.5);
+        let split =
+            scattered(rock.cracks, u * cracks + warp(41), v * cracks + warp(43), seed.wrapping_add(47));
+        let pair = lattice(split.nearest.0, split.nearest.1, seed.wrapping_add(53))
+            + lattice(split.next.0, split.next.1, seed.wrapping_add(53));
+        if pair.fract() < ROCK_CRACKS_KEPT { split.gap() / cracks } else { 1.0 }
+    };
+    RockPlace { crease: face.gap() / facets, crack, tone: tone.clamp(0.0, 1.0), lean: plane }
 }
 
 /// Piecewise-linear colour stops, ascending by tone, held past the ends.

@@ -1476,6 +1476,8 @@ pub struct Quality {
     refixed_for: Option<bool>,
     /// A scale held over the tier's and dynamic resolution's ([`Self::pin_render_scale`]).
     pinned: Option<f32>,
+    /// Whether the last frame [`Self::follow_world`] heard of drew the world.
+    draws_world: bool,
 }
 
 /// What the renderer that draws runs of MetalFX (M6 W17a), for [`Quality`].
@@ -1554,7 +1556,17 @@ impl Quality {
             running: Running::default(),
             refixed_for: None,
             pinned: None,
+            draws_world: true,
         }
+    }
+
+    /// Follows whether the frame about to be recorded draws the world
+    /// ([`Renderer::draws_world`](crate::Renderer::draws_world)): call it once a frame, after the renderer prepared it
+    /// and before [`Self::render_scale`] (M6 Z3). One that draws none, held under a modal screen say, takes a
+    /// fraction of the time, so dynamic resolution and the ladder's pressure stand where they were until the world
+    /// draws again ([`DynamicResolution::hold`], [`Ladder::hold`]); heat is still followed.
+    pub fn follow_world(&mut self, draws: bool) {
+        self.draws_world = draws;
     }
 
     /// Holds every frame's render scale at `scale` until called with `None`, over the tier's base and its
@@ -1599,7 +1611,11 @@ impl Quality {
     pub fn follow_heat(&mut self, now: Duration, reading: &ThermalReading) -> Option<LadderStep> {
         let forced = usize::try_from(RUNG.get()).ok();
         let asked = self.ladder.tier_request();
-        let step = self.ladder.update(now, reading, self.dynamic.pressure(), forced);
+        let step = if self.draws_world || !self.dynamic.is_enabled() {
+            self.ladder.update(now, reading, self.dynamic.pressure(), forced)
+        } else {
+            self.ladder.hold(now, reading, forced)
+        };
         let asking = self.ladder.tier_request();
         if asking != asked {
             tracing::info!(
@@ -1926,7 +1942,12 @@ impl Quality {
         self.dynamic.limit_floor(MIN_RENDER_SCALE / base);
         self.dynamic.set_ceiling(if held { 1.0 } else { self.ladder.state().scale });
         let (width, height) = scaled_size(size, base);
-        let factor = self.dynamic.update(timing, width as f32 * height as f32);
+        let factor = if self.draws_world {
+            self.dynamic.update(timing, width as f32 * height as f32)
+        } else {
+            self.dynamic.hold(timing);
+            self.dynamic.factor()
+        };
         self.base_scale = base;
         self.render_scale = (base * factor).clamp(MIN_RENDER_SCALE, 1.0);
         self.render_scale
@@ -3084,6 +3105,38 @@ mod tests {
         tier_changes_wait_for_the_game();
         a_tier_that_cant_be_built_falls_back_for_good();
         a_pinned_scale_holds_over_the_tiers_cap_and_dynamic_resolution();
+        a_frame_that_draws_no_world_moves_neither_the_scale_nor_the_ladder_but_for_heat();
+    }
+
+    /// M6 Z3: Desktop-High settled under load, its scale down and a rung taken, then a minute's pause whose frames
+    /// hold the world (0.2 ms each): the scale, the estimate and the rung stand, and heat still takes its own.
+    /// Here rather than a test of its own: the scale reads `r.render_scale`, which the test above sets.
+    fn a_frame_that_draws_no_world_moves_neither_the_scale_nor_the_ladder_but_for_heat() {
+        use sapphire_core::thermal::ThermalState;
+        let mut quality = quality(QualitySettings { dynamic_resolution: true, ..QualitySettings::default() });
+        let budget = quality.tier().resolution_budget().gpu_frame;
+        let reading = |state| ThermalReading { state, ..ThermalReading::default() };
+        let calm = reading(ThermalState::Nominal);
+        let draw = |quality: &mut Quality, frame: u64, world: bool, reading: &ThermalReading| {
+            // Three times the budget at full scale, in proportion to the pixels, then the pause's.
+            let full = budget.as_secs_f32() * 3.0 * quality.stats().render_scale.powi(2);
+            let time = Duration::from_secs_f32(if world { full } else { 0.0002 });
+            let gpu = (frame > 1).then(|| (frame - 1, time));
+            quality.follow_world(world);
+            quality.follow_heat(Duration::from_secs_f64(frame as f64 / 60.0), reading);
+            quality.render_scale((1920, 1080), &FrameTiming { frame, gpu, frame_time: Duration::ZERO })
+        };
+        for frame in 1..=240 {
+            draw(&mut quality, frame, true, &calm);
+        }
+        let settled = quality.stats();
+        assert!(settled.render_scale < 1.0 && settled.ladder.state.depth > 0, "{settled:?}");
+        for frame in 241..=4_200 {
+            assert_eq!(draw(&mut quality, frame, false, &calm), settled.render_scale, "frame {frame}");
+        }
+        assert_eq!(quality.stats(), settled);
+        draw(&mut quality, 4_201, false, &reading(ThermalState::Severe));
+        assert!(quality.ladder().state().depth > settled.ladder.state.depth, "heat's rungs at once");
     }
 
     /// M6 W18: a picture's pin holds over Desktop-Low's 1080 rows and over dynamic resolution under a load far

@@ -6841,6 +6841,15 @@ impl Renderer {
         Some(targets)
     }
 
+    /// Whether the frame just prepared draws the world to an output of `output`'s size, rather than the interface
+    /// alone: over the held picture ([`FramePacket::hold_scene`]), or with no view at all. What
+    /// [`Quality::follow_world`](crate::quality::Quality::follow_world) asks, since such a frame's time says
+    /// nothing of the world's. Between [`Self::prepare`] and [`Self::record`].
+    #[must_use]
+    pub fn draws_world(&self, output: (u32, u32)) -> bool {
+        self.prepared.is_some() && !self.hold.holds(output)
+    }
+
     /// Whether `packet` could hold with nothing of the world prepared (M6 F7): it asks, the arm is on, the
     /// interface can put the picture back, and nothing that needs the world shows: no inset (whether one redraws
     /// is the world's preparation's to say), debug view, debug lines or colour-vision view.

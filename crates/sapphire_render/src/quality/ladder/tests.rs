@@ -401,3 +401,55 @@ fn forced_depths_hold_whatever_the_heat() {
     let moves = run(&mut ladder, 3.0, 300.0, |_| (ThermalState::Nominal, Pressure::Unknown));
     assert_eq!(depths(&moves), [5, 4, 3, 2, 1, 0]);
 }
+
+/// As [`run`], each frame drawing no world.
+fn run_held(ladder: &mut Ladder, from: f64, to: f64, state: ThermalState) -> Moves {
+    let mut moves = Vec::new();
+    for tenths in (from * 10.0).round() as u64..(to * 10.0).round() as u64 {
+        let now = Duration::from_millis(tenths * 100);
+        if let Some(step) = ladder.hold(now, &reading(state), None) {
+            moves.push((now, step.to.depth, step.cause));
+        }
+    }
+    moves
+}
+
+/// M6 Z3: frames that draw no world take no rung and give none back, however long they go on: the pressure and the
+/// holds carry on from where they were. Heat is followed through them.
+#[test]
+fn frames_that_draw_no_world_move_only_for_heat() {
+    use ThermalState::{Moderate, Nominal};
+    let mut ladder = Ladder::new(&tier(TierId::DesktopHigh));
+    // Pressed for a second of the two it takes, a minute held, and the other second.
+    assert_eq!(run(&mut ladder, 0.0, 1.0, |_| (Nominal, Pressure::Over(0.7))), []);
+    assert_eq!(run_held(&mut ladder, 1.0, 61.0, Nominal), []);
+    let pressed = run(&mut ladder, 61.0, 63.0, |_| (Nominal, Pressure::Over(0.7)));
+    assert_eq!(pressed.iter().map(|&(at, ..)| at).collect::<Vec<_>>(), [secs(62.0)]);
+    // Calm for five of the ten seconds a rung holds, a minute held, and the rest of them.
+    let room = |_| (Nominal, Pressure::Within(0.3));
+    assert_eq!(run(&mut ladder, 63.0, 68.0, room), []);
+    assert_eq!(run_held(&mut ladder, 68.0, 128.0, Nominal), []);
+    let depth = ladder.state().depth;
+    let climbed = run(&mut ladder, 128.0, 133.5, room);
+    assert_eq!(depths(&climbed), [depth - 1]);
+    // Heat goes down through a hold, and cooling waits for a frame that draws.
+    run(&mut ladder, 133.5, 190.0, room);
+    assert_eq!(ladder.state().depth, 0);
+    let hot = run_held(&mut ladder, 190.0, 191.0, Moderate);
+    assert_eq!(hot, [(secs(190.0), 2, Cause::Heat(Moderate))]);
+    assert_eq!(run_held(&mut ladder, 191.0, 300.0, Nominal), []);
+}
+
+/// A tier asked for before a pause is still asked for through it, since a pause is where the game takes it.
+#[test]
+fn a_tier_asked_for_stays_asked_for_through_held_frames() {
+    use ThermalState::{Light, Nominal};
+    let high = Ladder::new(&tier(TierId::MobileHigh));
+    let mut low = Ladder::entered(&tier(TierId::MobileLow), &high, Some(TierId::MobileHigh), Duration::ZERO);
+    run(&mut low, 0.0, 200.0, |_| (Nominal, Pressure::Within(0.3)));
+    assert_eq!(low.tier_request(), Some(TierId::MobileHigh));
+    run_held(&mut low, 200.0, 260.0, Nominal);
+    assert_eq!(low.tier_request(), Some(TierId::MobileHigh));
+    run_held(&mut low, 260.0, 261.0, Light);
+    assert_eq!(low.tier_request(), None, "warm again");
+}

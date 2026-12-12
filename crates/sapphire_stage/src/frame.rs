@@ -983,6 +983,7 @@ impl<S: SceneShow, H: FrameHooks<S>> Stage<S, H> {
         let mut on_core = sapphire_platform::thread_cpu_time();
         let timing = FrameTiming::new(&self.graph, FRAME);
         self.quality.follow_renderer(&self.renderer);
+        self.quality.follow_world(self.renderer.draws_world((width, height)));
         // A pinned scale (a picture's) leaves the ladder and dynamic resolution where they stood.
         if self.quality.pinned_render_scale().is_none() {
             self.follow_heat()?;

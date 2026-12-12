@@ -59,6 +59,13 @@
 //! [`REDESCENT_WINDOW`] of coming up doubles its holds, up to [`MAX_BACKOFF`] times, until it has stood at
 //! its top for [`CALM_RESET`]: heat that comes and goes settles a rung lower instead of flapping.
 //!
+//! # Frames that draw no world
+//!
+//! A frame held under a modal screen (M6 F7) costs the GPU next to nothing and says nothing of the fight's load, so
+//! while dynamic resolution measures, the ladder's clock stands still through it ([`Ladder::hold`]): the pressure and
+//! every hold go on from where they were once the world draws again, and no rung comes back for a pause's light
+//! frames. Heat that asks for a deeper rung gets it all the same.
+//!
 //! # Sources
 //!
 //! Read 2026-11-10 (`research_notes/Ship readiness for M4/thermal.md` has the scout's notes):
@@ -310,9 +317,38 @@ pub struct Ladder {
     backoff: u32,
     raise: Option<TierId>,
     steps: u64,
+    clock: HoldClock,
     /// The render scale holds still (MetalFX's temporal scaler, M6 W17a): `Scale` rungs relieve nothing, so heat
     /// passes them and the state holds no scale.
     scale_held: bool,
+}
+
+/// The clock a ladder's holds count on: the app's, less the time that passed in frames that drew no world.
+#[derive(Clone, Copy, Debug, Default)]
+struct HoldClock {
+    /// The app's clock at the last frame.
+    last: Duration,
+    /// The time it stood still for.
+    stood: Duration,
+}
+
+impl HoldClock {
+    /// This clock where the app's says `now`.
+    fn at(&self, now: Duration) -> Duration {
+        now.saturating_sub(self.stood)
+    }
+
+    /// A frame at `now` that counts.
+    fn run(&mut self, now: Duration) -> Duration {
+        self.last = now;
+        self.at(now)
+    }
+
+    /// A frame at `now` that doesn't: the clock says what it said.
+    fn stand(&mut self, now: Duration) -> Duration {
+        self.stood += now.saturating_sub(self.last);
+        self.run(now)
+    }
 }
 
 impl Ladder {
@@ -336,6 +372,7 @@ impl Ladder {
             backoff: 1,
             raise: None,
             steps: 0,
+            clock: HoldClock::default(),
             scale_held: false,
         }
     }
@@ -375,7 +412,8 @@ impl Ladder {
         ladder.lowered_from = lowered_from;
         ladder.depth = ladder.soft;
         ladder.state = LadderState::of(&ladder.rungs[..ladder.soft]);
-        ladder.changed_at = Some(now);
+        ladder.clock = from.clock;
+        ladder.changed_at = Some(ladder.clock.at(now));
         ladder.rose_at = from.rose_at;
         ladder.backoff = from.backoff;
         ladder
@@ -425,6 +463,7 @@ impl Ladder {
         pressure: Pressure,
         forced: Option<usize>,
     ) -> Option<LadderStep> {
+        let now = self.clock.run(now);
         self.heat = heat(reading);
         self.raise = None;
         if self.backoff > 1
@@ -433,19 +472,10 @@ impl Ladder {
         {
             self.backoff = 1;
         }
-        if let Some(depth) = forced {
-            self.pressed_since = None;
-            self.calm_since = None;
-            self.top_since = None;
-            return self.go(depth.min(self.rungs.len()), now, Cause::Forced);
+        if let Some(step) = self.forced_or_hotter(now, forced) {
+            return step;
         }
         let heat_depth = self.heat_depth();
-        if heat_depth > self.depth {
-            self.pressed_since = None;
-            self.calm_since = None;
-            self.top_since = None;
-            return self.go(heat_depth, now, Cause::Heat(self.heat));
-        }
         if let Pressure::Over(factor) = pressure {
             self.calm_since = None;
             self.top_since = None;
@@ -473,6 +503,38 @@ impl Ladder {
         }
         self.calm_since = Some(now);
         self.go(self.depth - 1, now, Cause::Calm)
+    }
+
+    /// In place of [`Self::update`], for a frame that draws no world while dynamic resolution measures those that do
+    /// (one held under a modal screen): nothing says how loaded the GPU is, so the pressure and every hold stand
+    /// still, as if the frame took no time, no rung comes back, and a tier already asked for stays asked for (the
+    /// game takes it at such a pause). Heat that asks for a deeper rung still gets it at once.
+    pub fn hold(
+        &mut self,
+        now: Duration,
+        reading: &ThermalReading,
+        forced: Option<usize>,
+    ) -> Option<LadderStep> {
+        let now = self.clock.stand(now);
+        self.heat = heat(reading);
+        let step = self.forced_or_hotter(now, forced)?;
+        self.raise = None;
+        step
+    }
+
+    /// The move to `forced`, or to a deeper rung heat asks for, if either decides the depth: both come before the
+    /// pressure, and start its holds and calm's over.
+    fn forced_or_hotter(&mut self, now: Duration, forced: Option<usize>) -> Option<Option<LadderStep>> {
+        let heat_depth = self.heat_depth();
+        let (depth, cause) = match forced {
+            Some(depth) => (depth.min(self.rungs.len()), Cause::Forced),
+            None if heat_depth > self.depth => (heat_depth, Cause::Heat(self.heat)),
+            None => return None,
+        };
+        self.pressed_since = None;
+        self.calm_since = None;
+        self.top_since = None;
+        Some(self.go(depth, now, cause))
     }
 
     /// Whether the GPU has room for the rung above: the frame under the low-water mark at the budget it

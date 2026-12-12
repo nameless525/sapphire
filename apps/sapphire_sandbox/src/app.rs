@@ -829,8 +829,7 @@ impl App for SandboxApp {
         // The ladder steps, and `render` picks the render scale, for the renderer that draws (MetalFX's hold,
         // M6 W17a): nothing makes another before then.
         self.quality.follow_renderer(&self.renderer);
-        self.follow_heat(platform, &thermal);
-        let presented = match self.render(steps.alpha, &mut stopwatch, presentation) {
+        let presented = match self.render(steps.alpha, &mut stopwatch, presentation, (platform, &thermal)) {
             Ok(presented) => presented,
             Err(error) => {
                 // The graph is built in code, so it would fail the same way every frame.
@@ -1070,6 +1069,7 @@ impl SandboxApp {
         alpha: f32,
         stopwatch: &mut Stopwatch,
         presentation: Duration,
+        (platform, thermal): (&mut Platform, &ThermalReading),
     ) -> Result<bool, GraphError> {
         profiling::scope!("render");
         // A capture live link asked for draws this frame into a texture it reads back, in place
@@ -1126,6 +1126,10 @@ impl SandboxApp {
             }
             self.renderer.set_color_vision(sapphire_render::color_vision::COLOR_VISION.get());
             self.renderer.prepare(&self.gpu, packet);
+            // Heat after `prepare`, as the stage follows it, so the ladder reads whether this frame draws the
+            // world (M6 Z3); a frame with no target draws none.
+            self.quality.follow_world(target.is_some_and(|(_, size)| self.renderer.draws_world(size)));
+            follow_heat(&mut self.quality, &mut self.renderer, self.real.elapsed(), platform, thermal);
             if let Some((view, size)) = target {
                 let timing = FrameTiming::new(&self.graph, self.frame_time);
                 self.renderer.set_render_scale(self.quality.render_scale(size, &timing));
@@ -1393,25 +1397,6 @@ impl SandboxApp {
         self.graph.set_max_encoders(self.max_encoders());
         platform.set_frame_rate(self.quality.frame_rate());
         Ok(())
-    }
-
-    /// Follows heat and dynamic resolution's pressure along the tier's thermal ladder (M4 T2) on the
-    /// real clock: sheds the rung's passes in place on the renderer, so nothing builds, and paces to
-    /// its frame-rate cap. A tier the ladder asks for is logged and left, as a fight would leave it:
-    /// taking one belongs to the game, at a pause or a wipe (`r.tier` changes it here).
-    fn follow_heat(&mut self, platform: &mut Platform, thermal: &ThermalReading) {
-        let step = self.quality.follow_heat(self.real.elapsed(), thermal);
-        if step.is_some_and(|step| step.from.frame_rate != step.to.frame_rate) {
-            platform.set_frame_rate(self.quality.frame_rate());
-        }
-        // Every frame rather than on a step, so a renderer made since (a new tier, device loss) sheds too,
-        // and takes the rung's levels of detail (M5 D4).
-        let state = self.quality.ladder().state();
-        let applied =
-            self.renderer.set_shed(state.shed).and_then(|()| self.renderer.set_rung_lod_bias(state.lod_bias));
-        if let Err(error) = applied {
-            tracing::error!(target: LOG_TARGET, %error, "the thermal ladder's rung");
-        }
     }
 
     /// `--frames N`: exit successfully once N frames were presented, or fail once the run's
@@ -1923,6 +1908,31 @@ fn surface_target(handle: &SurfaceHandle) -> Result<SurfaceTarget, HandleError> 
         return Ok(SurfaceTarget::CoreAnimationLayer(layer));
     }
     Ok(SurfaceTarget::Raw { window: handle.raw_window_handle()?, display: handle.raw_display_handle()? })
+}
+
+/// Follows heat and dynamic resolution's pressure along the tier's thermal ladder (M4 T2) on the
+/// real clock, `now`: sheds the rung's passes in place on `renderer`, so nothing builds, and paces to
+/// its frame-rate cap. A tier the ladder asks for is logged and left, as a fight would leave it:
+/// taking one belongs to the game, at a pause or a wipe (`r.tier` changes it here). A free function,
+/// since the frame it follows after borrows the surface (M6 Z3).
+fn follow_heat(
+    quality: &mut Quality,
+    renderer: &mut Renderer,
+    now: Duration,
+    platform: &mut Platform,
+    thermal: &ThermalReading,
+) {
+    let step = quality.follow_heat(now, thermal);
+    if step.is_some_and(|step| step.from.frame_rate != step.to.frame_rate) {
+        platform.set_frame_rate(quality.frame_rate());
+    }
+    // Every frame rather than on a step, so a renderer made since (a new tier, device loss) sheds too,
+    // and takes the rung's levels of detail (M5 D4).
+    let state = quality.ladder().state();
+    let applied = renderer.set_shed(state.shed).and_then(|()| renderer.set_rung_lod_bias(state.lod_bias));
+    if let Err(error) = applied {
+        tracing::error!(target: LOG_TARGET, %error, "the thermal ladder's rung");
+    }
 }
 
 #[cfg(test)]

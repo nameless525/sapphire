@@ -129,11 +129,15 @@ impl Harness {
             self.renderer.set_target_size(size);
         }
         self.renderer.prepare(&self.gpu, self.ring.current());
+        // What dynamic resolution asks of each frame before it's recorded.
+        let draws = self.renderer.draws_world(size);
         let view = self.target.create_view(&wgpu::TextureViewDescriptor::default());
         let mut graph = FrameGraph::new();
         let target = graph.import_texture("target", &view);
         self.renderer.record(&mut graph, target);
         self.graph.execute(&self.gpu, graph).expect("a valid frame");
+        let hold = self.renderer.stats().hold;
+        assert_eq!(draws, !hold.held && !hold.unprepared, "{hold:?}");
         read_back(&self.gpu, &self.target)
     }
 

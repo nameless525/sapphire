@@ -18,6 +18,10 @@
 //!   has a part that doesn't scale with pixels (fixed per-pass costs), which makes every
 //!   prediction of a step up pessimistic and of a step down optimistic, so it settles from above
 //!   instead of overshooting.
+//! - **Only frames that draw the world count** ([`DynamicResolution::hold`]). One held under a modal screen, or
+//!   with no world at all, takes a fraction of the time at no scale, so judging by it would raise the scale for
+//!   the frames that draw again: through such frames the controller stands still, and their timings, which come
+//!   back late, are never used.
 //! - **After a change** it decides nothing until a sample of a frame drawn at the new scale has
 //!   come back: GPU timings arrive one to three frames late, and judging the new scale by old
 //!   frames is what makes naive controllers ring.
@@ -301,12 +305,7 @@ impl DynamicResolution {
     /// Frame numbers that go backwards mean a new frame graph executor (after device loss): the
     /// controller keeps its scale and estimate and starts counting frames again.
     pub fn update(&mut self, timing: &FrameTiming, base_pixels: f32) -> f32 {
-        let newest = self.history.iter().map(|&(frame, ..)| frame).max().unwrap_or(0);
-        if timing.frame < newest {
-            self.history = [(0, 1.0, 0.0); HISTORY];
-            self.sampled = 0;
-            self.changed_at = 0;
-        }
+        self.follow_executor(timing.frame);
         if self.enabled
             && let Some((signal, time, pixels)) = self.sample(timing)
         {
@@ -317,6 +316,25 @@ impl DynamicResolution {
         let slot = (timing.frame % HISTORY as u64) as usize;
         self.history[slot] = (timing.frame, factor, base_pixels * factor * factor);
         factor
+    }
+
+    /// In place of [`Self::update`], for a frame that draws no world (one held under a modal screen): the
+    /// controller keeps its scale, its estimate and its pressure, and takes nothing from `timing` but the frame's
+    /// number. The frame never enters its history, so its own timing, which comes back later, is never used, and
+    /// the hold on a raise counts only frames that draw.
+    pub fn hold(&mut self, timing: &FrameTiming) {
+        self.follow_executor(timing.frame);
+        self.changed_at = (self.changed_at + 1).min(timing.frame);
+    }
+
+    /// Starts the frame count again if `frame` is behind it: a new frame graph executor's.
+    fn follow_executor(&mut self, frame: u64) {
+        let newest = self.history.iter().map(|&(frame, ..)| frame).max().unwrap_or(0);
+        if frame < newest {
+            self.history = [(0, 1.0, 0.0); HISTORY];
+            self.sampled = 0;
+            self.changed_at = 0;
+        }
     }
 
     /// The fraction of the base scale the controller renders at now.
@@ -661,6 +679,31 @@ mod tests {
             held = frame_time(&mut controller, frame, BUDGET.frame / 4);
         }
         assert_eq!(held, 1.0);
+    }
+
+    /// Settled under its base, then a pause of 300 held frames of 0.2 ms each: the scale and the pressure the
+    /// ladder reads stand where they were, through it and through the pause's timings that come back after it, and
+    /// the world draws on at the scale it can hold.
+    #[test]
+    fn held_frames_are_never_measured() {
+        let mut controller = DynamicResolution::new(BUDGET, true);
+        controller.set_enabled(true);
+        let mut gpu = Gpu::new(1.0, 18.0, 2);
+        let mut timing = FrameTiming { frame: 1, ..FrameTiming::default() };
+        drive(&mut controller, &mut gpu, 1..200, |_| 1.0, &mut timing);
+        let settled = controller.stats();
+        assert!(settled.factor < 1.0 && matches!(settled.pressure, Pressure::Within(_)), "{settled:?}");
+
+        for frame in 200..500 {
+            controller.hold(&timing);
+            assert_eq!(controller.stats(), settled, "frame {frame}");
+            timing = gpu.run(frame, 0.0);
+            // A held frame's passes: the interface's, whatever the scene would cost.
+            *gpu.times.last_mut().expect("ran") = Duration::from_micros(200);
+        }
+        let factors = drive(&mut controller, &mut gpu, 500..700, |_| 1.0, &mut timing);
+        assert!(factors.iter().all(|&factor| factor == settled.factor), "it draws on where it was");
+        assert_eq!(controller.stats().changes, settled.changes);
     }
 
     #[test]

@@ -4863,10 +4863,11 @@
                        "--no-fog-volumes"],
                 ci_seconds: (lavapipe: 67.8, warp: 54.5),
             ),
-            // Terrain's look up close (M6 W13b): north along the forest's east edge, where the meadow meets the
-            // forest floor and the control map blends them, so the edge shows the material's height threshold and
-            // noise. (No ground but rock is steep enough for the slope rule in this land.) Desktop-High draws every
-            // part of the look; Mobile-Low four layers, no noise, no normal maps and no side-on sample. Desktop-High
+            // Terrain's look up close (M6 W13b): north along an edge where the control map blends two grounds, so
+            // the edge shows the material's height threshold and noise. Desktop-High walks the forest's east edge,
+            // the meadow against the forest floor; Mobile-Low the coast's west edge, the meadow against the sand
+            // (M6 W21), since its four layers draw the forest floor as the meadow. Desktop-High draws every part of
+            // the look; Mobile-Low four layers, no noise, no normal maps and no side-on sample. Desktop-High
             // pins its far trees at their coarsest level (`--tree-impostors off`, M6 W16), as before impostors.
             (
                 name: "terrain-blend-desktop-high",
@@ -4880,8 +4881,8 @@
             (
                 name: "terrain-blend-mobile-low",
                 ticks: 90,
-                args: ["--zone", "nature", "--shedding", "off", "--zone-walk", "edge", "--time-of-day", "10", "--tier",
-                       "mobile-low", "--capture-frames", "32", "--ao", "off", "--no-probe-grid",
+                args: ["--zone", "nature", "--shedding", "off", "--zone-walk", "shore_edge", "--time-of-day", "10",
+                       "--tier", "mobile-low", "--capture-frames", "32", "--ao", "off", "--no-probe-grid",
                        "--no-reflection-probes", "--no-fog-volumes"],
                 ci_seconds: (lavapipe: 78.9, warp: 44.5),
             ),

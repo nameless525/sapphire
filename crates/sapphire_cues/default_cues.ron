@@ -50,7 +50,7 @@
             (
                 cue: "hit_landed",
                 weight: Some(Medium),
-                effects: [(effect: "cut_spark")],
+                effects: [(effect: "impact_spark")],
                 sounds: ["f330373e-0979-47c3-bef2-3d150fd62eff"], // hit_medium
                 shake: Some((preset: "hit_light", strength: 1.8)),
                 screen: Some((preset: "medium_hit")),
@@ -121,7 +121,7 @@
             ),
             (
                 cue: "hit_counter",
-                effects: [(effect: "cut_spark")],
+                effects: [(effect: "impact_spark")],
                 sounds: ["f330373e-0979-47c3-bef2-3d150fd62eff"], // hit_medium
                 shake: Some((preset: "hit_light", strength: 1.8)),
                 screen: Some((preset: "medium_hit")),
@@ -247,6 +247,9 @@
             // blow's own hit fires its row as well.
             (cue: "ultimate_raise", screen: Some((preset: "ultimate_raise", center: Preset))),
             (cue: "ultimate_chop", screen: Some((preset: "ultimate_chop", center: Preset))),
+            // Where the ultimate's blow lands (M6 N15): a burst of rays, streaks and shards over the hit's own row, on
+            // the step it lands, so it opens inside the hitstop. `CueMarks` fires it for any move with a cinematic.
+            (cue: "ultimate_land", effects: [(effect: "crit_burst")]),
             // The ultimate's close-up (M5 L10) as its cinematic opens: the character's cut-in, `ultimate` in
             // `sapphire_world`'s `default_cutins.ron`, for whoever plays it.
             (cue: "ultimate_cutin", cutin: Some("ultimate")),

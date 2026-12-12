@@ -136,7 +136,10 @@ pub use dispatch::{
     CueDispatcher, CueStats, CueStep, CutInRequest, MAX_FRAME_CONTACTS, MAX_FRAME_CUTINS, MAX_FRAME_LINES,
     MAX_FRAME_SOUNDS, SaidLine, ShakeSink, actor_emitter, emitter_of, owner_of,
 };
-pub use marks::{CROWN_CLEARANCE, CueMarks, DODGE_WINDOW, NAMED_PHASE, Stand, named_phases};
+pub use marks::{
+    CROWN_CLEARANCE, CueMarks, DODGE_WINDOW, NAMED_PHASE, Stand, ULTIMATE_LAND, named_phases,
+    ultimate_landing,
+};
 pub use rumble::{MAX_RUMBLES, RumbleMixer, RumbleSink};
 pub use sapphire_assets::cue_table::{
     CueRow, CueTable, CueTableError, EffectFire, EffectOwner, EffectPlace, EventRow, MAX_ROW_EFFECTS,

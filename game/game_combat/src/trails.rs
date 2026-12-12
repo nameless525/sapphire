@@ -329,8 +329,15 @@ impl FighterTrail {
         }
     }
 
-    /// Takes what a step said of it, `None` for a fighter with no blade to draw a trail from.
-    fn read_step(&mut self, view: Option<&ActorView>, library: &MoveLibrary, world: &mut VfxWorld) {
+    /// Takes what a step said of it, `None` for a fighter with no blade to draw a trail from. A trail it starts glows
+    /// in the fighter's `tint` (M6 N15).
+    fn read_step(
+        &mut self,
+        view: Option<&ActorView>,
+        library: &MoveLibrary,
+        world: &mut VfxWorld,
+        tint: &impl Fn(ActorId) -> Vec3,
+    ) {
         let current = view.and_then(|view| view.moves.current.map(|current| (view, current)));
         let playing = current.map(|(view, current)| (view.id, current.serial));
         if playing != self.playing {
@@ -363,6 +370,9 @@ impl FighterTrail {
             let spawned = self
                 .effect
                 .and_then(|effect| world.spawn_trail(effect, owner_of(view.id), Placement::default()));
+            if let Some(handle) = spawned {
+                world.set_tint(handle, tint(view.id));
+            }
             self.running = spawned.map(|handle| Running {
                 handle,
                 cut,
@@ -461,18 +471,20 @@ impl BladeTrails {
 
     /// What the latest step said of each fighter, the player first, `None` for one with no blade drawn:
     /// call it after each step, before the effects' clocks move, so a cut's first tick ages from its start.
-    /// Allocates nothing, but for a fighter it hasn't been told of before.
+    /// `tint` is the colour each fighter's trail glows in ([`crate::elements`]). Allocates nothing, but for a fighter
+    /// it hasn't been told of before.
     pub(crate) fn read_step<'a>(
         &mut self,
         fighters: impl IntoIterator<Item = Option<&'a ActorView>>,
         library: &MoveLibrary,
         world: &mut VfxWorld,
+        tint: impl Fn(ActorId) -> Vec3,
     ) {
         for (place, view) in fighters.into_iter().enumerate() {
             if place == self.fighters.len() {
                 self.fighters.push(FighterTrail::new(self.warrior, Rails::WARRIOR, false));
             }
-            self.fighters[place].read_step(view, library, world);
+            self.fighters[place].read_step(view, library, world, &tint);
         }
     }
 
@@ -593,7 +605,12 @@ mod tests {
             self.combat.step(&mut no_bindings);
             let [player, enemy] = self.views();
             let sim = self.combat.simulation();
-            self.trails.read_step([player.as_ref(), enemy.as_ref()], sim.move_library(), &mut self.world);
+            self.trails.read_step(
+                [player.as_ref(), enemy.as_ref()],
+                sim.move_library(),
+                &mut self.world,
+                |_| Vec3::ONE,
+            );
             self.owners.clear();
             self.owners
                 .extend(sim.actors().map(|actor| (owner_of(actor.id), actor.clock_delta.as_secs_f32())));
@@ -873,7 +890,12 @@ mod tests {
             let [player, enemy] = bout.views();
             let sim = bout.combat.simulation();
             let after = way_out(player.expect("the player"), sim.move_library());
-            bout.trails.read_step([after.as_ref(), enemy.as_ref()], sim.move_library(), &mut bout.world);
+            bout.trails.read_step(
+                [after.as_ref(), enemy.as_ref()],
+                sim.move_library(),
+                &mut bout.world,
+                |_| Vec3::ONE,
+            );
             assert!(!bout.running(0), "{what}");
 
             let away = Mat4::from_translation(Vec3::splat(5.0));
@@ -937,9 +959,11 @@ mod tests {
                     && from.tip.distance(sockets.tip) > 2e-3
                 {
                     let is_head = |point: &&sapphire_render::VfxRibbonPoint| {
+                        // Its base is somewhere down the blade, a trail being as wide as its effect says (M6 N15).
+                        let along = sockets.base.distance(point.base) + point.base.distance(sockets.tip);
                         point.ends
                             && point.tip.distance(sockets.tip) < 2e-3
-                            && point.base.distance(sockets.base) < 2e-3
+                            && along - sockets.base.distance(sockets.tip) < 1e-4
                     };
                     let head = bout.frame.ribbon_points.iter().find(is_head);
                     assert!(head.is_some(), "{sockets:?} in {:?}", bout.frame.ribbon_points);
@@ -993,7 +1017,8 @@ mod tests {
         // Its fighters say the same as they did: it has only forgotten.
         let [player, enemy] = bout.views();
         let sim = bout.combat.simulation();
-        bout.trails.read_step([player.as_ref(), enemy.as_ref()], sim.move_library(), &mut bout.world);
+        bout.trails
+            .read_step([player.as_ref(), enemy.as_ref()], sim.move_library(), &mut bout.world, |_| Vec3::ONE);
         assert!(bout.running(0), "they're still in the cut, on a new strip");
         bout.draw(1.0);
         assert_eq!(bout.ribbons(), 0, "with one sample so far");
@@ -1113,7 +1138,12 @@ mod tests {
             bout.combat.step(&mut no_bindings);
             let sim = bout.combat.simulation();
             let views: Vec<_> = cast.iter().map(|id| sim.actor(*id)).collect();
-            bout.trails.read_step(views.iter().map(Option::as_ref), sim.move_library(), &mut bout.world);
+            bout.trails.read_step(
+                views.iter().map(Option::as_ref),
+                sim.move_library(),
+                &mut bout.world,
+                |_| Vec3::ONE,
+            );
             for (place, cut) in cut.iter_mut().enumerate() {
                 *cut |= bout.trails.runs_at(place);
             }
@@ -1133,7 +1163,7 @@ mod tests {
             let Bout { trails, world, combat, .. } = &mut bout;
             let library = combat.simulation().move_library();
             let ((), counts) = sapphire_core::alloc::count_in_scope(|| {
-                trails.read_step([player.as_ref(), enemy.as_ref()], library, world);
+                trails.read_step([player.as_ref(), enemy.as_ref()], library, world, |_| Vec3::ONE);
                 trails.follow_frame(drawn, 0.5, world);
             });
             allocations += counts.allocations;

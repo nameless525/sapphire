@@ -55,6 +55,8 @@ sapphire_livelink = { workspace = true, optional = true }
 sapphire_synthetic_zone = { workspace = true, optional = true }
 
 [dev-dependencies]
+# How far apart two elements' colours stay for a dichromat's eyes (M6 N15).
+sapphire_look.workspace = true
 sapphire_reflect.workspace = true
 # The benchmark district's builder, for the tests that play every committed replay (M5 B5).
 sapphire_synthetic_zone.workspace = true

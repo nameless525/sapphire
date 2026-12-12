@@ -21,6 +21,7 @@ pub mod cues;
 pub mod cutin;
 pub mod dialogue;
 pub mod documents;
+mod elements;
 pub mod enemy;
 mod faces;
 pub mod fight;

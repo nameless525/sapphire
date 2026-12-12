@@ -180,6 +180,9 @@ pub struct KindOfEnemy {
     /// The key of its name in the game's words, as its document names it (M4 X2): presentation, which no
     /// step reads.
     pub name: String,
+    /// Whether its document names it a boss (`EnemyDocument::boss`): presentation too, which no step reads (M6
+    /// N15, a boss's element).
+    pub boss: bool,
 }
 
 /// A playable kind one of a scenario's cast draws as (M5 C8): presentation, which no step reads, nor anything
@@ -399,7 +402,7 @@ impl ScenarioReads for ScenarioDocument {
         let planned = roster.planned()?;
         let kinds = roster.enemies.iter().zip(planned).map(|(path, plan)| {
             let set = crate::moves::MoveSetId(plan.set);
-            Ok(KindOfEnemy { set, kind: id_of(path)?, name: plan.document.name })
+            Ok(KindOfEnemy { set, kind: id_of(path)?, name: plan.document.name, boss: plan.document.boss })
         });
         kinds.collect()
     }
@@ -1232,7 +1235,7 @@ mod tests {
         let captain = id_of("content/combat/enemy/captain.enemy.ron").expect("a sidecar");
         let kinds = boss.kinds_of_enemy().expect("it plans");
         let set = crate::moves::MoveSetId(1);
-        assert_eq!(kinds, [KindOfEnemy { set, kind: captain, name: "boss-captain".to_owned() }]);
+        assert_eq!(kinds, [KindOfEnemy { set, kind: captain, name: "boss-captain".to_owned(), boss: true }]);
     }
 
     /// A cast member's playable kind is read as its scenario sets up, and one it can't draw as is that set-up's

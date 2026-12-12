@@ -46,6 +46,7 @@ use sapphire_time::{Stopwatch, TICK_HZ};
 use sapphire_vfx::{EffectLibrary as VfxLibrary, MAX_PARTY, OwnerId, OwnerSteps, VfxBudget, VfxWorld};
 use sapphire_world::screen_effects::{EffectLibrary as ScreenLibrary, EffectStack};
 
+use crate::elements::Elements;
 use crate::trails::BladeTrails;
 use sapphire_stage::audio::{CueSounds, RUNNING, ShowSounds};
 
@@ -72,6 +73,13 @@ pub const CAPTION_LINES: usize = 2;
 /// How a hurtbox's surface maps onto the character's: the test moves' capsule is 0.7 m across and 1.75 m
 /// tall, and the character about half as wide and 1.55 m tall, so a hit on one's edge lands on the other's.
 const ON_THE_CHARACTER: Vec3 = Vec3::new(0.5, 0.88, 0.5);
+
+/// The top of that capsule, over its feet.
+const HURTBOX_TOP: f32 = 1.75;
+
+/// How high over its feet the face kept clear on one character's stage ends (M6 N15): the character stands in for
+/// whichever fighter a blow lands on, so it's where the top of that fighter's hurtbox maps to, as its blows do.
+const CHARACTER_TOP: f32 = HURTBOX_TOP * ON_THE_CHARACTER.y;
 
 /// How many seconds a frame `alpha` of the way between its last two steps draws behind the latest:
 /// what a shake fired since the last frame starts from. Not a number draws the step before, as
@@ -119,8 +127,13 @@ pub(crate) enum CueStage<'a> {
     OneCharacter { stand: Vec3 },
     /// Where the simulation has its actors, which are drawn there: the arena. With a director on, it plays
     /// their shakes. `fighters` are those drawn, the player first, each a warrior's blade to leave a trail,
-    /// and the player only with `player_blade`.
-    Actors { director: Option<&'a mut CameraDirector>, fighters: &'a [Option<ActorView>], player_blade: bool },
+    /// and the player only with `player_blade`. `elements` says whose colours their effects are in (M6 N15).
+    Actors {
+        director: Option<&'a mut CameraDirector>,
+        fighters: &'a [Option<ActorView>],
+        player_blade: bool,
+        elements: Elements<'a>,
+    },
 }
 
 /// A fight's voice line on screen (M4 A2): its caption's key, whether the player's side said it, and how
@@ -524,22 +537,19 @@ impl CueShow {
         }
         self.tick = Some(run);
         let stopwatch = Stopwatch::start();
-        let (stand, shakes, fighters, player_blade): (Option<Vec3>, &mut dyn ShakeSink, _, _) = match stage {
-            CueStage::OneCharacter { stand } => (Some(stand), &mut self.shakes, &[][..], false),
-            CueStage::Actors { director: Some(director), fighters, player_blade } => {
-                (None, director, fighters, player_blade)
-            }
-            CueStage::Actors { director: None, fighters, player_blade } => {
-                (None, &mut self.shakes, fighters, player_blade)
-            }
-        };
-        // On one character's stage everyone stands where it does, as tall as they are.
-        let stand_of = |id| match stand {
-            Some(feet) => {
-                Some(Stand::of(sim, id).map_or(Stand::standing(feet, 0.0, 0.0), |at| at.moved_to(feet)))
-            }
-            None => Stand::of(sim, id),
-        };
+        let (stand, shakes, fighters, player_blade, elements): (Option<Vec3>, &mut dyn ShakeSink, _, _, _) =
+            match stage {
+                CueStage::OneCharacter { stand } => {
+                    (Some(stand), &mut self.shakes, &[][..], false, Elements::default())
+                }
+                CueStage::Actors { director: Some(director), fighters, player_blade, elements } => {
+                    (None, director, fighters, player_blade, elements)
+                }
+                CueStage::Actors { director: None, fighters, player_blade, elements } => {
+                    (None, &mut self.shakes, fighters, player_blade, elements)
+                }
+            };
+        let stand_of = |id| standing(sim, id, stand).map(|at| at.tinted(elements.tint(sim, id)));
         let mut step =
             CueStep { vfx: &mut self.world, screen, presets, shakes, view_projection, stand_of: &stand_of };
         // A move's `step` for a fighter whose pose judged its feet is heard from those (M6 A6), never twice.
@@ -568,7 +578,8 @@ impl CueShow {
         self.marks.read_step(sim, player, &mut self.dispatcher, &mut step);
         let blades = fighters.iter().enumerate();
         let blades = blades.map(|(place, view)| view.as_ref().filter(|_| place > 0 || player_blade));
-        self.trails.read_step(blades, sim.move_library(), &mut self.world);
+        let tint = |actor| elements.tint(sim, actor);
+        self.trails.read_step(blades, sim.move_library(), &mut self.world, tint);
         self.dispatcher.advance_effects(sim, &mut self.world);
         #[cfg(any(test, feature = "dev"))]
         self.lay_heavy(sim);
@@ -1086,6 +1097,23 @@ impl CueShow {
     }
 }
 
+/// Where `actor` stands for its cues, and the face a blow's light keeps clear of (M6 N15). On one character's stage,
+/// at `stand`, everyone stands where the character does, as tall as they are, with the character's face. In a fight the
+/// player's side has faces, each as high as its own body; a foe takes a blow where it lands.
+fn standing(sim: &Simulation, actor: ActorId, stand: Option<Vec3>) -> Option<Stand> {
+    let at = Stand::of(sim, actor);
+    match stand {
+        Some(feet) => {
+            let at = at.map_or(Stand::standing(feet, 0.0, 0.0), |at| at.moved_to(feet));
+            Some(at.with_face(CHARACTER_TOP))
+        }
+        None => at.map(|at| match Elements::ours(sim, actor) {
+            true => at.with_face(at.crown.y - at.feet.y),
+            false => at,
+        }),
+    }
+}
+
 /// `event` on the scene's character: a hit lands where it would on its target's own surface, with the
 /// target turned to face the way the character does. See the [module docs](self).
 fn on_stage(event: CueEvent, sim: &Simulation, stand: Vec3) -> CueEvent {
@@ -1245,7 +1273,11 @@ mod tests {
         let playable = show.playable().expect("the rows and trails play");
         assert!(!playable.has_banded() && !playable.has_stateless(), "no row plays them");
         assert!(playable.find("blade_trail").is_some(), "the trails play");
-        assert!(playable.find("impact_spark").is_none() && playable.find("drift_motes").is_none());
+        assert!(playable.find("slash_crescent").is_none() && playable.find("drift_motes").is_none());
+        assert!(
+            playable.find("impact_spark").is_some() && playable.find("crit_burst").is_some(),
+            "N15's rows"
+        );
         assert!(playable.has_decals() && playable.has_distortion() && playable.has_meshes(), "the rows' own");
         show.set_heavy(true);
         let heavy = show.playable().expect("the load plays");
@@ -1287,7 +1319,7 @@ mod tests {
 
     /// The heavy load (M6 N11) takes no point from the fight's blade trails: a trail drawn each frame under the load
     /// on every tier, on the suite's fight of 15, draws every point it draws without it, the strips' points past the
-    /// cap being the load's own, which Mobile-Low's cap refuses some of.
+    /// cap being the load's own, which a row with two thirds of Mobile-Low's points refuses some of.
     #[test]
     fn the_heavy_load_leaves_the_blade_trails_every_point() {
         use sapphire_gameplay::replay::{SCENARIOS, find_scenario};
@@ -1312,15 +1344,21 @@ mod tests {
             }
             (drawn, show.world.stats())
         };
-        for budget in
-            [VfxBudget::DESKTOP_HIGH, VfxBudget::DESKTOP_LOW, VfxBudget::MOBILE_HIGH, VfxBudget::MOBILE_LOW]
-        {
+        // Mobile-Low's particles run out before its points do, so a row with fewer points shows the cap met.
+        let tight = VfxBudget { max_ribbon_points: 256, ..VfxBudget::MOBILE_LOW };
+        for budget in [
+            VfxBudget::DESKTOP_HIGH,
+            VfxBudget::DESKTOP_LOW,
+            VfxBudget::MOBILE_HIGH,
+            VfxBudget::MOBILE_LOW,
+            tight,
+        ] {
             let (alone, _) = trail_points(budget, false);
             let (loaded, stats) = trail_points(budget, true);
             assert!(alone.iter().any(|&points| points > 0), "the trail draws");
             assert!(stats.ribbon_points > 0, "the load draws strips: {stats:?}");
-            // Mobile-Low's strips meet the cap, so the trail kept its points where points were refused.
-            if budget == VfxBudget::MOBILE_LOW {
+            // There the strips meet the cap, so the trail kept its points where points were refused.
+            if budget == tight {
                 assert!(stats.dropped_ribbon_points > 0, "the load's strips meet the cap: {stats:?}");
             }
             assert_eq!(loaded, alone, "{budget:?}");
@@ -1653,7 +1691,12 @@ mod tests {
                 if tick == 150 {
                     show.start_over(&mut screen);
                 }
-                let stage = CueStage::Actors { director: None, fighters: &[None; 2], player_blade: false };
+                let stage = CueStage::Actors {
+                    director: None,
+                    fighters: &[None; 2],
+                    player_blade: false,
+                    elements: Elements::default(),
+                };
                 show.step(&sim, &mut screen, &presets, Mat4::IDENTITY, stage);
                 let _ = show.end_frame(1.0 / 60.0, 1.0 / 60.0, 1.0, &mut ());
             });
@@ -1733,6 +1776,44 @@ mod tests {
         assert!(hit.normal.abs_diff_eq(Vec3::Z, 1e-4), "{}", hit.normal);
     }
 
+    /// A face is kept clear at its own height (M6 N15). On the look-dev character's stage that's where the top of the
+    /// hurtbox a blow landed on maps to, so a blow at the very top of one counts as at the top of the face. In the arena
+    /// it's the player's own body, and a foe has none.
+    #[test]
+    fn a_face_is_kept_clear_at_its_own_height() {
+        use sapphire_gameplay::replay::{SCENARIOS, find_scenario};
+
+        let start = |name| {
+            let scenario = find_scenario(&SCENARIOS, name).expect("listed");
+            scenario.start(scenario.config).expect("sets up")
+        };
+        let (sim, cast) = start("duel");
+        let feet = Vec3::new(1.0, 0.5, 2.0);
+        for &actor in &cast {
+            let body = Stand::of(&sim, actor).expect("there");
+            assert!((body.crown.y - body.feet.y - HURTBOX_TOP).abs() < 1e-5, "{body:?}");
+            let on_it = standing(&sim, actor, Some(feet)).expect("there");
+            assert_eq!((on_it.feet, on_it.face), (feet, Some(CHARACTER_TOP)));
+            let top = (body.crown - body.feet) * ON_THE_CHARACTER;
+            assert!((top.y - CHARACTER_TOP).abs() < 1e-5 && (1.5..1.6).contains(&CHARACTER_TOP), "{top}");
+        }
+        let (sim, cast) = start("arena-fight");
+        let (mut faces, mut foes) = (0, 0);
+        for &actor in &cast {
+            let at = standing(&sim, actor, None).expect("there");
+            match at.face {
+                // The player's capsule, 1.62 m.
+                Some(top) => {
+                    assert!((top - 1.62).abs() < 0.01, "{top}");
+                    faces += 1;
+                }
+                None => foes += 1,
+            }
+            assert_eq!(at.face.is_some(), Elements::ours(&sim, actor));
+        }
+        assert!(faces == 1 && foes >= 1, "{faces} and {foes}");
+    }
+
     #[test]
     fn a_cue_with_no_hit_is_left_as_it_is() {
         let scenario =
@@ -1769,6 +1850,7 @@ mod tests {
                     director: director.as_deref_mut(),
                     fighters: &[],
                     player_blade: false,
+                    elements: Elements::default(),
                 };
                 show.step(&sim, &mut screen, &presets, Mat4::IDENTITY, stage);
             }
@@ -1816,7 +1898,12 @@ mod tests {
         let until_a_sound = |sim: &mut Simulation, show: &mut CueShow, screen: &mut EffectStack| {
             for _ in 0..600 {
                 sim.step(&sapphire_gameplay::TickActions::NEUTRAL);
-                let stage = CueStage::Actors { director: None, fighters: &[], player_blade: false };
+                let stage = CueStage::Actors {
+                    director: None,
+                    fighters: &[],
+                    player_blade: false,
+                    elements: Elements::default(),
+                };
                 show.step(sim, screen, &presets, Mat4::IDENTITY, stage);
                 if !show.sounds().requests.is_empty() {
                     return;
@@ -2161,7 +2248,12 @@ mod tests {
         let (mut crossed, mut asked) = (None, None);
         while player.step() {
             let sim = player.simulation();
-            let stage = CueStage::Actors { director: None, fighters: &[], player_blade: false };
+            let stage = CueStage::Actors {
+                director: None,
+                fighters: &[],
+                player_blade: false,
+                elements: Elements::default(),
+            };
             show.step(sim, &mut screen, &presets, Mat4::IDENTITY, stage);
             if sim.cues().any(|cue| cue.actor == boss && cue.cue == enraged) {
                 crossed.get_or_insert(sim.tick());

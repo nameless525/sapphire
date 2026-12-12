@@ -70,6 +70,7 @@ use crate::combat::{Combat, CombatOption, no_bindings};
 use crate::combat_views::{CombatViews, Facade};
 use crate::cues::{CueShow, CueStage};
 use crate::cutin::CutIns;
+use crate::elements::Elements;
 use crate::enemy::{self, EnemyMeshes, Look};
 use crate::playable::{self, PartyKinds};
 #[cfg(feature = "dev")]
@@ -674,7 +675,7 @@ impl FightShow {
                 }
                 None => self.stand_by_kind(kind.kind, ground.clone(), content, renderer, gpu)?,
             };
-            table.push(StagedKind { set: kind.set, place, name: kind.name.clone() });
+            table.push(StagedKind { set: kind.set, place, name: kind.name.clone(), boss: kind.boss });
         }
         for place in 0..self.assets.kinds.len() {
             if !self.falls.has_kind(place) {
@@ -1718,9 +1719,10 @@ impl FightShow {
         let (posed, player_blade) = (self.fighters_posed, self.blade.is_some());
         let stage = match &mut self.arena {
             Some(arena) => {
-                let (director, fighters) = arena.cue_stage();
+                let (director, fighters, kinds) = arena.cue_stage();
                 let fighters = if posed { fighters } else { &[] };
-                CueStage::Actors { director, fighters, player_blade }
+                let elements = Elements { kinds, party: self.party_kinds.as_ref() };
+                CueStage::Actors { director, fighters, player_blade, elements }
             }
             None => CueStage::OneCharacter { stand },
         };

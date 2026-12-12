@@ -750,6 +750,8 @@ pub(crate) struct StagedKind {
     pub(crate) set: MoveSetId,
     pub(crate) place: usize,
     pub(crate) name: String,
+    /// Whether its document names it a boss (`KindOfEnemy::boss`), which a boss's element reads (M6 N15).
+    pub(crate) boss: bool,
 }
 
 /// A warrior of these sizes whose feet are at `position`, as the camera frames one.
@@ -1740,10 +1742,10 @@ impl ArenaActors {
         self.camera.as_mut().map(|camera| &mut camera.director)
     }
 
-    /// The director, if it's on, and what the last step said of each fighter, the player first: what a
-    /// fight's cues read together.
-    pub(crate) fn cue_stage(&mut self) -> (Option<&mut CameraDirector>, &[Option<ActorView>]) {
-        (self.camera.as_mut().map(|camera| &mut camera.director), &self.seen)
+    /// The director, if it's on, what the last step said of each fighter, the player first, and the kinds of
+    /// enemy that draw them: what a fight's cues read together.
+    pub(crate) fn cue_stage(&mut self) -> (Option<&mut CameraDirector>, &[Option<ActorView>], &[StagedKind]) {
+        (self.camera.as_mut().map(|camera| &mut camera.director), &self.seen, &self.kinds)
     }
 
     /// Holds the line from the player to whoever the soft lock has, or lets go: the director's own rig,
@@ -2925,7 +2927,9 @@ mod tests {
     fn staged(scenario: &sapphire_gameplay::replay::Scenario) -> Vec<StagedKind> {
         let kinds = scenario.kinds_of_enemy().expect("it plans");
         let staged = kinds.into_iter().enumerate();
-        staged.map(|(place, kind)| StagedKind { set: kind.set, place, name: kind.name }).collect()
+        staged
+            .map(|(place, kind)| StagedKind { set: kind.set, place, name: kind.name, boss: kind.boss })
+            .collect()
     }
 
     /// A boss's bar is a boss's kind's, named by the key its kind of enemy holds, the one its mind has; a

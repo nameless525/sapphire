@@ -11,7 +11,9 @@
 mod support;
 
 use sapphire_core::Name;
-use sapphire_cues::{CueMarks, CueTable, DODGE_WINDOW, EffectPlace, NAMED_PHASE};
+use sapphire_cues::{
+    CueMarks, CueTable, DODGE_WINDOW, EffectPlace, NAMED_PHASE, ULTIMATE_LAND, ultimate_landing,
+};
 use sapphire_gameplay::ActorId;
 use sapphire_look::VfxShape;
 use sapphire_look::color_vision::{APART, Dichromacy, distance};
@@ -107,21 +109,49 @@ fn every_pair_of_marks_stays_apart_under_each_dichromacy() {
     }
 }
 
-/// Two fighters' trails share a shape, a crescent off the blade, and are told apart by whose blade draws
-/// them; their colours stay apart under each dichromacy as well.
+/// Two fighters' trails share a shape, a line off the blade, and are told apart by whose blade draws them: both
+/// glow near white for their owner's element to hue (M6 N15; `game_combat`'s `elements` holds the elements apart
+/// under each dichromacy), and a warrior's is the dimmer, a warning rather than a flourish.
 #[test]
-fn the_players_and_a_warriors_trails_stay_apart_by_colour() {
+fn the_players_and_a_warriors_trails_take_their_owners_colour() {
     let effects = EffectLibrary::default_effects();
     let glow = |name: &str| {
         let effect = effects.find(name).and_then(|id| effects.effect(id)).expect("a trail");
-        shown(effect.trail.as_ref().expect("a trail").color.sample(0.0))
+        Vec3::from(effect.trail.as_ref().expect("a trail").color.sample(0.0))
     };
     let (player, warrior) = (glow("blade_trail"), glow("warrior_trail"));
-    for dichromacy in Dichromacy::ALL {
-        let seen = distance(dichromacy.simulate(player), dichromacy.simulate(warrior));
-        eprintln!("blade_trail / warrior_trail under {}: colour {seen:.3}", dichromacy.name());
-        assert!(seen >= APART, "under {}: {seen}", dichromacy.name());
+    for trail in [player, warrior] {
+        assert_eq!(trail, Vec3::splat(trail.x), "a grey, which a tint hues whole");
     }
+    assert!(warrior.x < player.x);
+}
+
+/// The player's ultimate lands as a cue of its own (M6 N15), on the step its hit does, with that hit's place and
+/// hitstop, once a step; and a fight with no ultimate lands none, however it hits.
+#[test]
+fn an_ultimates_landing_is_fired_on_the_step_its_blow_lands() {
+    let landings = |name: &str| {
+        let mut fight = Fight::new(name);
+        let (mut landed, mut hits) = (Vec::new(), 0);
+        while fight.player.step() {
+            let sim = fight.player.simulation();
+            let player = sim.party().on_field(fight.player.cast()[0]);
+            let blows: Vec<_> = sim.cues().filter(|cue| cue.actor == player && cue.hit.is_some()).collect();
+            hits += blows.len();
+            if let Some(landing) = ultimate_landing(sim, player) {
+                assert_eq!(landing.cue, Name::new(ULTIMATE_LAND));
+                assert_eq!(landing.hit, blows[0].hit, "the blow's own place and hitstop");
+                landed.push(landing);
+            }
+        }
+        (landed, hits)
+    };
+    let (landed, _) = landings("arena-ultimate");
+    assert!(
+        !landed.is_empty() && landed.iter().all(|landing| landing.hit.is_some_and(|hit| hit.hitstop > 0))
+    );
+    let (landed, hits) = landings("arena-fight-won");
+    assert!(landed.is_empty() && hits > 0, "{hits} plain hits");
 }
 
 /// The boss's recording crosses the phase where it enrages: the mark fires once, on the boss, on the step

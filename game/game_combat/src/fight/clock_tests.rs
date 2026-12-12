@@ -39,12 +39,12 @@ const RAMP: f32 = 60.0;
 /// inside and a tick's lead is far outside.
 const CLOSE: f32 = TICK * 0.01;
 
-/// One long-lived particle that flies straight along +Y of its placement, in `color`.
+/// One long-lived particle that flies straight along +Y of its placement, in `color` whoever it's fired for.
 fn probe_emitter(name: &str, color: [f32; 3]) -> String {
     let [r, g, b] = color;
     format!(
         "(name: \"{name}\", spawn: Burst(count: 1), lifetime: (50.0, 50.0), \
-         motion: (speed: ({FLIGHT:?}, {FLIGHT:?})), size: [(0.0, 0.1)], color: [(0.0, ({r:?}, {g:?}, {b:?}))])"
+         tinted: false, motion: (speed: ({FLIGHT:?}, {FLIGHT:?})), size: [(0.0, 0.1)], color: [(0.0, ({r:?}, {g:?}, {b:?}))])"
     )
 }
 
@@ -68,11 +68,11 @@ fn probe_presets() -> EffectLibrary {
     .expect("valid")
 }
 
-/// Fires the probes on the cue `cue`, which has to carry a hit: nothing else fires.
+/// Fires the probes on the cue `cue`, which has to carry a hit, at its target's feet: nothing else fires.
 fn probe_table(cue: &str) -> CueTable {
     CueTable::from_ron(&format!(
         "(type: \"sapphire::cues::CueTable\", version: 1, data: (rows: [(cue: \"{cue}\", \
-         effects: [(effect: \"world\"), (effect: \"actor\", clock: Actor)], \
+         effects: [(effect: \"world\", at: Feet), (effect: \"actor\", at: Feet, clock: Actor)], \
          screen: Some((preset: \"probe\", center: Preset)))]))"
     ))
     .expect("valid")
@@ -205,6 +205,8 @@ fn watch(replay: &str, cue: &str, steps: u32) -> Watched {
     let mut fight = Fight::new(replay, cue);
     let (event, hit) = fight.run_to_first_hit(cue);
     let attacker = event.actor;
+    // Where the probes start: at the feet of whoever it lands on, since a blow on a character's face draws off it.
+    let started = fight.simulation().actor(hit.target).expect("in the fight").position;
     let tick = fight.simulation().tick();
     let (world_at_hit, pose_at_hit) = (fight.world_ticks(1.0), fight.pose_ticks(attacker, 1.0));
     let ticks_to_seconds = |ticks: f64| ticks.max(0.0) / f64::from(TICK_HZ);
@@ -225,7 +227,7 @@ fn watch(replay: &str, cue: &str, steps: u32) -> Watched {
         for alpha in ALPHAS {
             let pose = fight.pose_ticks(attacker, alpha);
             let world = fight.world_ticks(alpha);
-            let drawn = fight.drawn(hit.point, alpha);
+            let drawn = fight.drawn(started, alpha);
             let frame = format!(
                 "{step} steps after tick {tick}, alpha {alpha}: world step {world_delta:?}, \
                  attacker's {:?}, pose {} ticks from the hit: {drawn:?}",
@@ -483,8 +485,11 @@ fn a_trail_leaves_the_sword_as_drawn_and_a_hitstop_holds_it() {
                 let (base, tip) = rails[place](blade);
                 let (_, began_tip) = *began[place].get_or_insert((base, tip));
                 if began_tip.distance(tip) > 2e-3 {
+                    // Its tip on the blade's, and its base somewhere down the blade: a trail is as wide as its
+                    // effect says, anchored at the tip (M6 N15).
                     let head = frame.heads.iter().find(|(head_base, head_tip)| {
-                        head_base.distance(base) < 2e-3 && head_tip.distance(tip) < 2e-3
+                        let along = base.distance(*head_base) + head_base.distance(tip);
+                        head_tip.distance(tip) < 2e-3 && along - base.distance(tip) < 1e-4
                     });
                     assert!(
                         head.is_some(),

@@ -55,7 +55,7 @@ fn an_effect_copied_from_a_preset_cooks_loads_and_fires_from_its_row() {
     let copied = effect_text(SHIPPED_EFFECTS, "impact_spark")
         .replacen(r#"name: "impact_spark","#, r#"name: "ember_hit","#, 1)
         .replacen(
-            "(0.0, (3.6, 3.0, 2.2)), (1.0, (2.2, 1.0, 0.35))",
+            "(0.0, (1.5, 1.5, 1.5)), (1.0, (1.2, 1.2, 1.2))",
             "(0.0, (0.6, 3.6, 1.0)), (1.0, (0.3, 2.2, 0.6))",
             1,
         );

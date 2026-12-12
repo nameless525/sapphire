@@ -12,14 +12,18 @@
 //!   boss's phases are marked with no row of their own: its documents stay under `content/` alone (exit
 //!   test 2). A row for the phase's own name still fires as well, for anything else it should show.
 //!
+//! One more is a blow's rather than a mark: [`ULTIMATE_LAND`], where the player's ultimate lands, on the step its
+//! hit does, so what its row plays opens inside that hit's own hitstop (M6 N15).
+//!
 //! Everything here reads the simulation and changes nothing in it, so no checksum moves.
 //!
 //! [`EffectPlace::Crown`]: crate::EffectPlace::Crown
 
 use sapphire_core::Name;
-use sapphire_gameplay::{ActorId, GroundMode, Simulation};
+use sapphire_gameplay::{ActorId, CueEvent, GroundMode, Simulation};
 use sapphire_math::Vec3;
 use sapphire_moves::Shape;
+use sapphire_vfx::Placement;
 
 use crate::{CueDispatcher, CueStep};
 
@@ -28,6 +32,11 @@ pub const DODGE_WINDOW: &str = "dodge_window";
 
 /// The cue [`CueMarks`] fires on an enemy whose named phase a hit just crossed.
 pub const NAMED_PHASE: &str = "named_phase";
+
+/// The cue [`CueMarks`] fires where a blow of the player's ultimate lands, carrying the blow's hit (M6 N15): once a
+/// step, however many it lands on. An ultimate is a move with a `cinematic`, so a new one's landing is dressed with
+/// no row of its own, and no move's document, whose bytes a recording is bound to, has to name this.
+pub const ULTIMATE_LAND: &str = "ultimate_land";
 
 /// How far over the top of its body a fighter's crown mark stands, in metres: clear of a raised blade
 /// or arm, and close enough to read as its.
@@ -53,7 +62,25 @@ pub struct Stand {
     /// it's in the air: the floor a cue's colliding particles land on (M6 N2). The simulation keeps no height
     /// for the ground under an airborne actor, so a jumping or launched one gives none.
     pub floor: Option<f32>,
+    /// What the effects its cues play draw their coloured layers in (M6 N15, [`VfxWorld::set_tint`]): its element, a
+    /// linear colour, which the game says ([`Self::tinted`]), as the simulation knows none. White otherwise.
+    ///
+    /// [`VfxWorld::set_tint`]: sapphire_vfx::VfxWorld::set_tint
+    pub tint: Vec3,
+    /// How high over its feet the top of its hair is, for a character whose face a blow mustn't cover (M6 N15,
+    /// [`Self::with_face`]): `None`, as for a foe, leaves a blow's effects where it lands.
+    pub face: Option<f32>,
 }
+
+/// How far down from the top of a character's hair its chin is, in metres, and how far over the hair a blow that
+/// landed between them draws ([`Stand::clear_of_the_face`]).
+const FACE: f32 = 0.34;
+const OVER_THE_HAIR: f32 = 0.08;
+
+/// How far under its chin a blow's effects still reach a face, and how far off the body, toward who struck, a blow
+/// that landed there draws.
+const UNDER_THE_CHIN: f32 = 0.3;
+const OFF_THE_BODY: f32 = 0.22;
 
 impl Stand {
     /// Where the simulation has `actor`: its feet at its position, its crown over them as high as the
@@ -89,14 +116,54 @@ impl Stand {
             ground,
             strike,
             floor,
+            tint: Vec3::ONE,
+            face: None,
         })
+    }
+
+    /// The same stand, its effects in `tint` (M6 N15).
+    #[must_use]
+    pub fn tinted(self, tint: Vec3) -> Self {
+        Self { tint, ..self }
+    }
+
+    /// The same stand with a face to keep clear, the top of its hair `top` over its feet (M6 N15).
+    #[must_use]
+    pub fn with_face(self, top: f32) -> Self {
+        Self { face: Some(top), ..self }
+    }
+
+    /// Where a blow placed at `at`, its +Y the blow's normal, draws on this one (M6 N15): there, but for a face to
+    /// keep clear. A blow on the face draws over the hair above it and opens upward, and one just under the chin a
+    /// little off the body, toward who struck and at its own height, whatever way the surface it landed on leans: a
+    /// star, its rays and its ring frame the face and never cross it.
+    pub(crate) fn clear_of_the_face(&self, at: Placement) -> Placement {
+        let Some(top) = self.face.map(|top| self.feet.y + top) else { return at };
+        let (chin, height) = (top - FACE, at.position.y);
+        if (chin..=top + OVER_THE_HAIR).contains(&height) {
+            Placement::at(Vec3::new(at.position.x, top + OVER_THE_HAIR, at.position.z))
+        } else if (chin - UNDER_THE_CHIN..chin).contains(&height) {
+            let out = (at.rotation * Vec3::Y).with_y(0.0).normalize_or_zero();
+            Placement { position: at.position + out * OFF_THE_BODY, ..at }
+        } else {
+            at
+        }
     }
 
     /// Standing at `feet` facing `yaw` on flat ground, its crown as high as `height`, with no strike to come:
     /// what a stage with no simulation behind it stands its effects on.
     #[must_use]
     pub fn standing(feet: Vec3, height: f32, yaw: f32) -> Self {
-        Self { feet, crown: feet + Vec3::Y * height, yaw, ground: Vec3::Y, strike: None, floor: Some(feet.y) }
+        Self {
+            feet,
+            crown: feet + Vec3::Y * height,
+            yaw,
+            ground: Vec3::Y,
+            strike: None,
+            floor: Some(feet.y),
+            tint: Vec3::ONE,
+            face: None,
+        }
     }
 
     /// The same stand moved to `feet`, its crown as high over them, facing as it did on the same ground, its
@@ -117,8 +184,8 @@ fn reach(shape: Shape) -> f32 {
     }
 }
 
-/// Fires the cues no document names (`dodge_window` and `named_phase`) through a [`CueDispatcher`]'s table,
-/// after each step. Allocates nothing once [`Self::reserve_actors`] made room.
+/// Fires the cues no document names (`dodge_window`, `named_phase` and `ultimate_land`) through a
+/// [`CueDispatcher`]'s table, after each step. Allocates nothing once [`Self::reserve_actors`] made room.
 #[derive(Clone, Debug, Default)]
 pub struct CueMarks {
     windows: DodgeWindows,
@@ -137,7 +204,8 @@ impl CueMarks {
 
     /// After a step, and after the dispatcher read its cues: fires [`NAMED_PHASE`] on each enemy that said
     /// a named phase in it, and [`DODGE_WINDOW`] on each foe of `player` whose strike just came within a
-    /// perfect dodge's reach. Without a player, no dodge windows.
+    /// perfect dodge's reach; and [`ULTIMATE_LAND`] where the player's ultimate landed in it (M6 N15). Without a
+    /// player, the phases alone.
     pub fn read_step(
         &mut self,
         sim: &Simulation,
@@ -146,6 +214,9 @@ impl CueMarks {
         step: &mut CueStep<'_>,
     ) {
         self.read(sim, player, |cue, actor| dispatcher.fire_on_actor(cue, actor, step));
+        if let Some(landing) = player.and_then(|player| ultimate_landing(sim, player)) {
+            dispatcher.fire(&landing, step);
+        }
     }
 
     /// [`Self::read_step`], calling `fire` with each cue and its actor instead of a dispatcher.
@@ -157,6 +228,15 @@ impl CueMarks {
             self.windows.read_step(sim, player, |foe| fire(Name::new(DODGE_WINDOW), foe));
         }
     }
+}
+
+/// The first hit `player` landed in the latest step with a move that has a cinematic, its ultimate, as
+/// [`ULTIMATE_LAND`].
+pub fn ultimate_landing(sim: &Simulation, player: ActorId) -> Option<CueEvent> {
+    let current = sim.actor(player)?.moves.current?;
+    sim.move_library().get(current.at)?.cinematic()?;
+    let hit = sim.cues().find(|cue| cue.actor == player && cue.hit.is_some())?;
+    Some(CueEvent { cue: Name::new(ULTIMATE_LAND), ..hit })
 }
 
 /// The actors whose cues in the latest step name one of their own named phases: what resolve says as a hit

@@ -421,7 +421,7 @@ impl CueDispatcher {
         self.fire_on(cue, Site::Actor { actor, hit: None }, step);
     }
 
-    fn fire(&mut self, event: &CueEvent, step: &mut CueStep<'_>) {
+    pub(crate) fn fire(&mut self, event: &CueEvent, step: &mut CueStep<'_>) {
         self.fire_on(event.cue, Site::Actor { actor: event.actor, hit: event.hit }, step);
     }
 
@@ -485,12 +485,15 @@ impl CueDispatcher {
     }
 
     fn fire_effect(&mut self, effect: &RowEffect, site: Site, step: &mut CueStep<'_>) {
-        let (placement, owner, strike, ground) = match site {
+        let (placement, owner, strike, ground, tint) = match site {
             Site::Actor { actor, hit } => {
                 let subject = hit.map_or(actor, |hit| hit.target);
                 let stand = (step.stand_of)(subject);
                 let placement = match (effect.at, hit) {
-                    (EffectPlace::Hit, Some(hit)) => Some(along_normal(&hit)),
+                    (EffectPlace::Hit, Some(hit)) => {
+                        let at = along_normal(&hit);
+                        Some(stand.map_or(at, |stand| stand.clear_of_the_face(at)))
+                    }
                     (EffectPlace::Crown, _) => {
                         stand.map(|stand| Placement::at(stand.crown + Vec3::Y * CROWN_CLEARANCE))
                     }
@@ -521,9 +524,12 @@ impl CueDispatcher {
                 let strike = stand
                     .and_then(|stand| stand.strike)
                     .filter(|_| effect.at == EffectPlace::Ground && on_its_clock);
-                (placement, owner, strike, stand.and_then(|stand| stand.floor))
+                // Whose colour it is (M6 N15): the one the cue is about, a blow's striker, wherever it plays.
+                let striker = if subject == actor { stand } else { (step.stand_of)(actor) };
+                let tint = striker.map_or(Vec3::ONE, |stand| stand.tint);
+                (placement, owner, strike, stand.and_then(|stand| stand.floor), tint)
             }
-            Site::Place(place) => (Some(Placement::at(place)), OwnerId::WORLD, None, None),
+            Site::Place(place) => (Some(Placement::at(place)), OwnerId::WORLD, None, None, Vec3::ONE),
         };
         let spawned = placement.and_then(|placement| step.vfx.spawn(effect.effect, owner, placement));
         // A ground effect on its subject's own clock learns when the subject next strikes, on that clock.
@@ -534,6 +540,11 @@ impl CueDispatcher {
         // A subject in the air has none to give, and the effect keeps its own: the height it was placed at.
         if let (Some(handle), Some(ground)) = (spawned, ground) {
             step.vfx.set_ground(handle, ground);
+        }
+        // A mark's colour is its warning's (M4 A5), whoever it stands over.
+        let marks = step.vfx.library().effect(effect.effect).is_some_and(|effect| effect.mark);
+        if let Some(handle) = spawned.filter(|_| !marks) {
+            step.vfx.set_tint(handle, tint);
         }
         match spawned {
             Some(_) => self.stats.effects += 1,
@@ -1174,6 +1185,93 @@ mod tests {
         assert!((arc.rotation * Vec3::Z - Vec3::X).length() < 1e-4, "{}", arc.rotation * Vec3::Z);
     }
 
+    /// A blow on a face to keep clear draws over its hair, opening upward (M6 N15), and one just under the chin off
+    /// the body, level, the way the blow's normal leans; one lower on the body, one well over the head and any on a foe draw where
+    /// they land.
+    #[test]
+    fn a_blow_on_a_face_draws_over_the_hair() {
+        let foe = Stand::standing(Vec3::new(1.0, 2.0, 0.0), 1.66, 0.0);
+        let character = foe.with_face(1.66);
+        let at =
+            |height: f32| Placement::turned(Vec3::new(1.2, 2.0 + height, 0.1), Quat::from_rotation_x(1.0));
+        for height in [0.5, 1.0, 1.75, 2.0] {
+            assert_eq!(character.clear_of_the_face(at(height)), at(height), "{height} up");
+        }
+        let under = character.clear_of_the_face(at(1.2));
+        assert_eq!(under, Placement { position: under.position, ..at(1.2) }, "turned as it landed");
+        let off = under.position - at(1.2).position;
+        assert!(off.length() > 0.2 && off.normalize().dot(Vec3::Z) > 0.999 && off.y == 0.0, "{off}");
+        // Off a shoulder's top, as an overhead lands: never up into the face, and nowhere where it has no way out.
+        for (lean, moves) in [(0.2, true), (-2.5, true), (0.0, false)] {
+            let blow = Placement { rotation: Quat::from_rotation_x(lean), ..at(1.2) };
+            let off = character.clear_of_the_face(blow).position - blow.position;
+            assert!(off.y == 0.0 && (off.length() > 0.2) == moves, "{lean}: {off}");
+        }
+        for height in [1.35, 1.5, 1.66, 1.7] {
+            assert_eq!(foe.clear_of_the_face(at(height)), at(height), "a foe's, {height} up");
+            let clear = character.clear_of_the_face(at(height));
+            assert!(clear.position.y > 2.0 + 1.66 + 0.05, "{clear:?}");
+            assert_eq!((clear.position.x, clear.position.z), (1.2, 0.1), "over where it landed");
+            assert_eq!(clear.rotation, Quat::IDENTITY);
+        }
+    }
+
+    /// Each effect takes the tint of the one its cue is about, a blow's striker, wherever it plays, on every layer
+    /// that takes one (M6 N15); a mark keeps its warning's colour, and one at a place, with no actor, its own.
+    #[test]
+    fn an_effect_is_tinted_by_whoever_its_cue_is_about() {
+        let tint_of =
+            |actor| if actor == ATTACKER { Vec3::new(0.5, 0.25, 1.0) } else { Vec3::new(1.0, 0.5, 0.125) };
+        let colors = |effect: &str, cue: CueEvent, tinted: bool| {
+            let mut dispatcher = dispatcher(vec![CueRow {
+                effects: vec![EffectFire {
+                    effect: effect.to_owned(),
+                    at: EffectPlace::Hit,
+                    clock: EffectOwner::World,
+                }],
+                ..row("hit")
+            }]);
+            let mut sinks = Sinks::new();
+            let stand_of = |actor| {
+                let stand = Stand::standing(Vec3::ZERO, 2.0, 0.0);
+                Some(if tinted { stand.tinted(tint_of(actor)) } else { stand })
+            };
+            let mut step = CueStep {
+                vfx: &mut sinks.vfx,
+                screen: &mut sinks.screen,
+                presets: &sinks.presets,
+                shakes: &mut sinks.shakes,
+                view_projection: Mat4::IDENTITY,
+                stand_of: &stand_of,
+            };
+            dispatcher.read_step(1, [cue], &mut step);
+            sinks.vfx.advance(&OwnerSteps { world: TICK, owners: &[] });
+            let mut frame = VfxFrame::default();
+            sinks.vfx.write_frame(&mut frame, 1.0);
+            frame.sprites.iter().map(|sprite| sprite.color).collect::<Vec<_>>()
+        };
+        let by_attacker = event("hit", Some(hit(Weight::Light)));
+        // The same blow struck back: the target's, landing on the attacker.
+        let struck = HitCue { target: ATTACKER, ..hit(Weight::Light) };
+        let by_target =
+            CueEvent { actor: by_attacker.hit.expect("a hit").target, hit: Some(struck), ..by_attacker };
+        for (cue, whose) in [(by_attacker, ATTACKER), (by_target, by_target.actor)] {
+            let (plain, tinted) = (colors("cut_spark", cue, false), colors("cut_spark", cue, true));
+            let told = plain.iter().zip(&tinted).filter(|(a, b)| **b == **a * tint_of(whose)).count();
+            let kept = plain.iter().zip(&tinted).filter(|(a, b)| a == b).count();
+            assert!(
+                told > 0 && kept > 0 && told + kept == plain.len(),
+                "{told} and {kept} of {}",
+                plain.len()
+            );
+        }
+        assert_eq!(
+            colors("dodge_glint", by_attacker, true),
+            colors("dodge_glint", by_attacker, false),
+            "a mark"
+        );
+    }
+
     /// `Ground` lays an effect on the ground under its subject, its +Y the ground's normal and its front the
     /// subject's; on the subject's own clock its decal learns when the subject next strikes and fills until then,
     /// and on the world's it plays its own length (M5 L7).
@@ -1499,8 +1597,9 @@ mod tests {
             shake: Some(ShakeFire { preset: "hit_light".to_owned(), strength: 1.0 }),
             ..row(cue)
         };
+        // `inversion` is a sample three frames long: no hit under a finish flashes since M6 N15.
         let rows =
-            vec![pushing("heavy", "heavy_hit"), pushing("light", "light_hit"), pushing("finish", "finish")];
+            vec![pushing("heavy", "inversion"), pushing("light", "light_hit"), pushing("finish", "finish")];
         // Fires `cue` at each frame of `frames`, 60 a second, from where the dispatcher's clock is, and says how
         // many shakes fired. Each firing is a step of its own: a dispatcher reads a step once.
         let mut ticks = 0;
@@ -1527,7 +1626,7 @@ mod tests {
         assert_eq!(shaken, 8, "each row's shake still fires");
         let stats = busy.stats();
         assert_eq!((stats.screens, stats.flashes_held), (2, 6), "frames 0 and 61");
-        // A light hit's split isn't a flash.
+        // A light hit's pull isn't a flash.
         fire(&mut busy, "light", &[0, 1, 2, 3, 4, 5]);
         assert_eq!((busy.stats().screens, busy.stats().flashes_held), (8, 6));
 

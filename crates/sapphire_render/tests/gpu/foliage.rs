@@ -3724,6 +3724,69 @@ fn a_weathered_load_with_no_field_builds_no_field_pipelines() {
     );
 }
 
+/// Foliage's weathered pipelines kept from a load that declared weather, and then a load that declares grass's
+/// interaction buffer (M6 W15b): the weathered ones read it too, so foliage bends in the snow as it would had one
+/// load declared both, which builds no more than its bare and weathered pipelines once each.
+#[test]
+#[ignore = "needs a GPU"]
+fn grass_declared_after_weather_bends_the_weathered_foliage_too() {
+    use sapphire_assets::material::MaterialFlags;
+    use sapphire_render::PipelineInventory;
+    // The plant's opaque bark and alpha-tested leaves.
+    let leaves = sapphire_assets::PipelineKey { flags: MaterialFlags::ALPHA_TEST, ..foliage_key() };
+    let meshes = PipelineInventory {
+        meshes: [foliage_key(), leaves].into_iter().collect(),
+        ..PipelineInventory::default()
+    };
+    let weather = PipelineInventory { cover_surfaces: true, ..meshes.clone() };
+    // The buffer's own refill is built with the field.
+    let grass = PipelineInventory { grass_trail: true, foliage_field: true, ..meshes };
+    let both = PipelineInventory { cover_surfaces: true, ..grass.clone() };
+    // Two plants as entities and a body walking by one, the frame dry or under snow.
+    let scene = |trail: GrassTrailSettings, loads: &[&PipelineInventory], snow: f32| {
+        let mut harness = Harness::new(RenderSettings {
+            msaa: Msaa::Off,
+            temporal: false,
+            grass_trail: trail,
+            ..RenderSettings::default()
+        });
+        harness.camera =
+            CameraData::look_at(Vec3::new(0.0, 1.6, 3.2), Vec3::new(0.0, 0.4, 0.0), Vec3::Y, 0.9, 1.0, 0.05);
+        for inventory in loads {
+            harness.renderer.prewarm(inventory);
+        }
+        let built = harness.renderer.stats().pipelines;
+        let plant = plant(&mut harness);
+        for root in [Vec3::new(-0.6, 0.0, 0.0), Vec3::new(0.5, 0.0, -0.4)] {
+            harness.add(
+                plant,
+                Mat4::from_scale_rotation_translation(Vec3::splat(2.0), glam::Quat::IDENTITY, root),
+            );
+        }
+        let mut last = harness.render();
+        harness.weather = Weather { snow, ..Weather::DRY };
+        for step in 1..=3 {
+            let place = Vec3::new(-0.9 + 0.05 * step as f32, 0.0, 0.0);
+            harness.time_seconds = f64::from(step) / 30.0;
+            harness.bodies = vec![CharacterBody::capsule(place, place + Vec3::Y * 1.4, 0.3)];
+            last = harness.render();
+        }
+        let stats = harness.renderer.stats();
+        assert_eq!(stats.pipelines.first_use_builds, built.first_use_builds, "every piece was declared");
+        (last.pixels, built.prewarmed)
+    };
+    let reads = GrassTrailSettings::default();
+    for snow in [0.0, 1.0] {
+        let (apart, _) = scene(reads, &[&weather, &grass], snow);
+        let (together, built) = scene(reads, &[&both], snow);
+        let (still, without) = scene(GrassTrailSettings::OFF, &[&both], snow);
+        assert!(together != still, "snow {snow}: the plants bend");
+        let differ = apart.iter().zip(&together).filter(|(a, b)| a != b).count();
+        assert_eq!(differ, 0, "snow {snow}: as a load declaring both draws them");
+        assert_eq!(built, without + 1, "a load declaring both builds each once, and the refill");
+    }
+}
+
 /// A load whose frames may go wet or take a cover (`PipelineInventory::wet_surfaces`, `cover_surfaces`) builds
 /// foliage's weathered pipelines beside the bare ones, the field's and the entities' alike, so the weather coming in
 /// builds nothing, a later inventory's too (a scene's tool weather, after its zone's); an undeclared one builds them

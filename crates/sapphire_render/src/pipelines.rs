@@ -4329,8 +4329,8 @@ impl Pipelines {
     }
 
     /// Sets what foliage's vertex stages read of grass's interaction buffer (M6 W15b) and builds every foliage
-    /// pipeline built so far again with it, where `on` says (the entities' surfaces, prepasses and casters), and
-    /// turns the field's generation, so the field builds its own again. Returns the pipelines built: none if it
+    /// pipeline built so far again with it, where `on` says (the entities' surfaces, the other weathers' kept beside
+    /// them, prepasses and casters), and turns the field's generation, so the field builds its own again. Returns the pipelines built: none if it
     /// didn't change.
     pub(crate) fn set_trail(&mut self, device: &wgpu::Device, read: TrailRead, on: BuildOn) -> u32 {
         if self.target.trail == read {
@@ -4360,7 +4360,9 @@ impl Pipelines {
             }
             built += pieces.len() as u32;
         }
-        built
+        // Foliage's kept for the other weathers read it as these do (M6 Z3): built again with it.
+        self.other_weather.twins.retain(|(_, _, variant, ..)| variant.shading != Shading::Foliage);
+        built + self.build_twins(device, on)
     }
 
     /// What foliage's vertex stages read of the trail ([`Self::set_trail`]).

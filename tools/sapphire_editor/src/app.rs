@@ -942,10 +942,16 @@ impl Editor {
             return;
         }
         let Some(id) = self.current else { return };
-        // What closing closes, and each of those documents' tiles (M6 G7), asked about if any has edits.
+        // What closing closes, and each of those documents' tiles (M6 G7), asked about if any has edits; so are a
+        // foliage document's terrain's, which its grass is stroked into and which stay open (M6 G8).
         let closes = self.closes_with(id);
         let tiles: Vec<AssetId> = closes.iter().flat_map(|document| self.owned_tiles(*document)).collect();
-        if closes.iter().chain(&tiles).any(|document| self.documents.is_dirty(*document)) {
+        if closes
+            .iter()
+            .chain(&tiles)
+            .chain(&self.strokes_beside(id))
+            .any(|document| self.documents.is_dirty(*document))
+        {
             self.closing = Some(id);
         } else {
             self.close(id);
@@ -999,7 +1005,8 @@ impl Editor {
     /// The documents with unsaved edits that stay open though closing `id` closes what they go with: for a zone,
     /// those a step joined to what it closes, since the author opened them (M6 T8b), so an encounter a step edited
     /// with the zone keeps its edits, the step's among them; for a foliage document, its tiles another open foliage
-    /// document names too (M6 G7's leftovers), which close with that one.
+    /// document names too (M6 G7's leftovers), which close with that one, and the tiles of the terrain beside it,
+    /// which its grass is stroked into (M6 G8).
     pub(super) fn stays_with(&self, id: AssetId) -> Vec<AssetId> {
         let closes = self.closes_with(id);
         let mut stays: Vec<AssetId> = if self.documents.get::<sapphire_zone::ZoneDocument>(id).is_some() {
@@ -1013,8 +1020,9 @@ impl Editor {
                 .filter(|document| !closes.contains(document) && self.documents.is_dirty(*document))
                 .collect()
         } else {
-            // A stroke's step joins a foliage document's tiles, which go or stay by who names them, below.
-            Vec::new()
+            // A stroke's step joins a foliage document's tiles, which go or stay by who names them, below; a stroke
+            // of its grass is its terrain's.
+            self.strokes_beside(id)
         };
         let elsewhere: BTreeSet<AssetId> = (self.documents.ids())
             .filter(|other| !closes.contains(other))
@@ -1038,7 +1046,7 @@ impl Editor {
 
     /// What the close the top bar asks about says besides that there are edits unsaved: each document that stays
     /// open with its edits (`stays_with`) by its file's name, a document a step joined to the zone's (M6 T8b)
-    /// or a tile another open foliage document names (M6 G7's leftovers).
+    /// or a tile another open foliage document (M6 G7's leftovers) or the terrain beside it (M6 G8) names.
     #[must_use]
     pub fn closing_note(&self) -> Option<String> {
         let closing = self.closing?;
@@ -1057,9 +1065,15 @@ impl Editor {
                  and close saves them with the zone, and Close without saving keeps them."
             )
         } else {
+            // A terrain's tile says no more than that it's edited: a stroke of grass and a raised bank are one to it.
+            let why = if self.strokes_beside(closing).iter().any(|tile| stays.contains(tile)) {
+                "terrain edits, strokes of grass or others, since the zone's terrain names it"
+            } else {
+                "strokes, since another open foliage document names it too"
+            };
             format!(
-                "{names} stays open with its unsaved strokes, since another open foliage document names it too: \
-                 Save and close saves them with this document, and Close without saving keeps them."
+                "{names} stays open with its unsaved {why}: Save and close saves them with this document, \
+                 and Close without saving keeps them."
             )
         })
     }
@@ -1668,16 +1682,17 @@ impl Editor {
     }
 
     /// What a save of `id` writes, `id` first (M6 T8b): each dirty document of its zone's family, then each
-    /// dirty one their steps joined, then each dirty open tile any of those names (M6 G7), since a stroke into
-    /// tiles a foliage document names already is a step of the tiles alone. Save and Save and close both go by
-    /// it, all or none.
+    /// dirty one their steps joined, then each dirty open tile any of those or of the family names (M6 G7), since a
+    /// stroke into tiles a foliage document names already is a step of the tiles alone, and a stroke of its grass one
+    /// of the tiles of the terrain beside it (M6 G8). Save and Save and close both go by it, all or none.
     fn saves_with(&self, id: AssetId) -> Vec<AssetId> {
         let family = self.family_of(id);
         let mut saves = vec![id];
         let joined: Vec<AssetId> = family.iter().flat_map(|member| self.documents.joined(*member)).collect();
         let dirty = |document: &AssetId| self.documents.is_dirty(*document);
         zone::push_new(&mut saves, family.iter().copied().chain(joined).filter(dirty));
-        let tiles: Vec<AssetId> = saves.iter().flat_map(|document| self.owned_tiles(*document)).collect();
+        let naming = saves.iter().chain(family.iter().filter(|member| !saves.contains(member)));
+        let tiles: Vec<AssetId> = naming.flat_map(|document| self.owned_tiles(*document)).collect();
         zone::push_new(&mut saves, tiles.into_iter().filter(dirty));
         saves
     }

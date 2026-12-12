@@ -3795,7 +3795,10 @@ impl Content {
     /// Draws the plants of `cells` in the foliage field as an editor's still view shows them (M6 G2c, G7's 3D
     /// preview): `foliage`'s kinds, from a mounted pack, with their meshes on `renderer` before this returns,
     /// and each cell's set in the zone's own space, as
-    /// [`Scene::lay_out_zone`](crate::scene::Scene::lay_out_zone) lays a zone out at the world's origin;
+    /// [`Scene::lay_out_zone`](crate::scene::Scene::lay_out_zone) lays a zone out at the world's origin, with its
+    /// grass (M6 G8): the cell's clumps as `sapphire_zone::foliage::place_grass_chunk` places them, the zone's ring's
+    /// own placement, handed to the field chunk by chunk as the ring hands them, so the grass fades and draws as a
+    /// zone's does;
     /// every cell held before goes. The kinds and the cells go into the field at the next [`Self::update`],
     /// every grass chunk at once, as a capture settles; again with the same `foliage` takes the kinds again,
     /// a new cook's. Only a stage with no zone on it previews, since its field is the zone's.
@@ -3807,7 +3810,7 @@ impl Content {
     pub fn preview_zone_field(
         &mut self,
         foliage: AssetId,
-        cells: &[([i32; 2], &sapphire_zone::ArchivedScatterSet)],
+        cells: &[([i32; 2], &sapphire_zone::ArchivedScatterSet, &[sapphire_zone::foliage::Placed])],
         renderer: &mut Renderer,
         gpu: &GpuContext,
     ) -> Result<(), AppInitError> {
@@ -3843,8 +3846,16 @@ impl Content {
             }
         }
         renderer.prewarm(&PipelineInventory { foliage_field: true, ..PipelineInventory::default() });
-        for &(coord, set) in cells {
+        for &(coord, set, grass) in cells {
             self.zone_field.cells.place(coord, set, [0.0; 3]);
+            let mut chunks: std::collections::BTreeMap<[i32; 2], Vec<_>> = std::collections::BTreeMap::new();
+            for clump in grass {
+                let chunk = sapphire_zone::foliage::chunk_of(clump.instance.position);
+                chunks.entry(chunk).or_default().push((clump.kind, clump.instance));
+            }
+            for (chunk, clumps) in chunks {
+                self.zone_field.cells.place_grass(coord, chunk, &clumps);
+            }
         }
         self.zone_field.grass_chunks = u32::MAX;
         Ok(())

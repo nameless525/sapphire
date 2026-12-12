@@ -3225,6 +3225,57 @@ fn a_stroke_dragged_on_the_foliage_plan_is_one_step_of_undo() {
     assert_eq!(bytes(&harness), painted, "the tile too");
 }
 
+/// A drag across the plan with a grass kind picked paints the terrain's cover (M6 G8): the pane says so under the
+/// row, and how much grass the cell holds; the stroke is one step of undo, which the foliage document has no part in.
+#[test]
+fn a_grass_stroke_dragged_on_the_foliage_plan_paints_the_terrains_cover() {
+    let dir = TestDir::new("foliage_grass_stroke");
+    let grove = foliage_cook::Grove::on_terrain(&dir.0);
+    grove.cook();
+    let editor = foliage_cook::editor(&grove);
+    let mut harness = Harness::builder()
+        .with_size((1400.0, 900.0))
+        .with_accessibility_check(false)
+        .with_step_dt(0.5)
+        .build_ui_state(|ui, editor: &mut Editor| editor.ui(ui), editor);
+    harness.state_mut().run(Command::OpenPane(Pane::Foliage)).expect("the foliage pane");
+    harness.state_mut().run(Command::FoliageCell(Some([-1, -1]))).expect("a cell");
+    harness.run_steps(3);
+    assert!(harness.query_by_label_contains("clumps, one in 8 drawn").is_some(), "its grass counted");
+    harness.get(By::new().role(Role::ComboBox).value("oak")).click();
+    harness.run_steps(2);
+    press(&mut harness, "clump");
+    assert!(harness.query_by_label_contains("A stroke paints the terrain's cover on `meadow`").is_some());
+    let cell = sapphire_zone::grid::CellCoord { x: -1, z: -1 };
+    let before = grove.tile(cell).to_bytes();
+    let (_, _, drawn) = harness.state().foliage_plan().expect("a plan");
+    let plan = drawn.expect("drawn");
+    let from = egui::pos2(plan.left() + plan.width() * 0.25, plan.center().y);
+    let to = egui::pos2(plan.left() + plan.width() * 0.75, plan.center().y);
+    for at in [from, to] {
+        harness.hover_at(at);
+        harness.run_steps(1);
+        if at == from {
+            harness.drag_at(at);
+            harness.run_steps(1);
+        }
+    }
+    harness.drop_at(to);
+    harness.run_steps(2);
+    let bytes = |harness: &Harness<'static, Editor>| {
+        let tile = harness.state().documents().binary(foliage_cook::Grove::tile_id(cell));
+        tile.unwrap_or_else(|| panic!("{:?}", harness.state().notice())).bytes().to_vec()
+    };
+    let painted = bytes(&harness);
+    assert_ne!(painted, before, "painted");
+    assert_eq!(text_of(&harness), foliage_cook::GROVE, "the document has no part in it");
+    undo(&mut harness);
+    assert_eq!(bytes(&harness), before, "one step");
+    harness.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z);
+    harness.run_steps(2);
+    assert_eq!(bytes(&harness), painted, "redone");
+}
+
 /// A tile stroked, its entry in `strokes` then taken out, is named on the foliage pane while its strokes are unsaved,
 /// and Cmd+S writes it with the document (M6 G7's leftovers).
 #[test]

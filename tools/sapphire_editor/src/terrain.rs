@@ -98,31 +98,77 @@ pub fn stroke(
     if let Edit::Paint(layer) = edit {
         check_layer(documents, &document, layer, "edit")?;
     }
+    let reached = reached(documents, &document, |side| brush.cells(side))?;
+    let writes =
+        edit::stroke(&reached.tiles, document.heights, edit, brush).map_err(|error| error.to_string())?;
+    reached.write(documents, edit.label(), writes)
+}
+
+/// Strokes the cover of terrain document `terrain` (open in `documents`) under the foliage stroke `stroke`, each
+/// sample taking what `cover` makes of the one it has at its `[x, z]` (M6 G8, [`edit::stroke_cover`]): one step of
+/// undo named `label`, refused as [`stroke`] refuses. Returns what it wrote, a tile it changed at a time.
+pub fn stroke_cover(
+    documents: &mut DocumentSet,
+    terrain: AssetId,
+    label: &str,
+    stroke: &sapphire_zone::foliage::edit::Stroke,
+    cover: impl Fn([f32; 2], [u8; 2]) -> [u8; 2],
+) -> Result<Stroked, String> {
+    stroke.check()?;
+    let document = read(documents, terrain)?;
+    let reached = reached(documents, &document, |side| edit::cells_under(stroke, side))?;
+    let writes = edit::stroke_cover(&reached.tiles, stroke, cover).map_err(|error| error.to_string())?;
+    reached.write(documents, label, writes)
+}
+
+/// The tiles a stroke reaches, open, and what each held as it began.
+struct Reached {
+    side: u32,
+    tiles: BTreeMap<CellCoord, TileFile>,
+    ids: BTreeMap<CellCoord, AssetId>,
+}
+
+/// Opens the tiles of terrain `document` at the cells `cells` gives for their side, those it names.
+fn reached(
+    documents: &mut DocumentSet,
+    document: &TerrainDocument,
+    cells: impl FnOnce(u32) -> Vec<CellCoord>,
+) -> Result<Reached, String> {
     let named: BTreeMap<CellCoord, AssetId> = document.tiles_by_cell().into_iter().collect();
     let first = *named.values().next().ok_or("the terrain names no tiles yet: write them first")?;
     open_tile(documents, first)?;
     let side = tile_of(documents, first)?.side;
-    let mut tiles = BTreeMap::new();
-    let mut ids = BTreeMap::new();
-    for cell in brush.cells(side) {
+    let mut reached = Reached { side, tiles: BTreeMap::new(), ids: BTreeMap::new() };
+    for cell in cells(side) {
         let Some(&id) = named.get(&cell) else { continue };
         open_tile(documents, id)?;
-        tiles.insert(cell, tile_of(documents, id)?);
-        ids.insert(cell, id);
+        reached.tiles.insert(cell, tile_of(documents, id)?);
+        reached.ids.insert(cell, id);
     }
-    let writes = edit::stroke(&tiles, document.heights, edit, brush).map_err(|error| error.to_string())?;
-    let label = edit.label();
-    documents.together(label, |set| {
-        for (cell, writes) in &writes {
-            let tile = set.edit_binary(ids[cell]).ok_or("a tile went as it was stroked")?;
-            let writes: Vec<(usize, Vec<u8>)> =
-                writes.iter().map(|write| (write.at, write.bytes.clone())).collect();
-            tile.write_all(label, &writes)
-                .map_err(|error| format!("cell ({}, {}): {error}", cell.x, cell.z))?;
-        }
-        Ok::<(), String>(())
-    })?;
-    Ok(Stroked { side, tiles: writes })
+    Ok(reached)
+}
+
+impl Reached {
+    /// Writes a stroke's `writes` into the tiles as one step of undo named `label`.
+    fn write(
+        self,
+        documents: &mut DocumentSet,
+        label: &str,
+        writes: Vec<(CellCoord, Vec<edit::Write>)>,
+    ) -> Result<Stroked, String> {
+        let Self { side, ids, .. } = self;
+        documents.together(label, |set| {
+            for (cell, writes) in &writes {
+                let tile = set.edit_binary(ids[cell]).ok_or("a tile went as it was stroked")?;
+                let writes: Vec<(usize, Vec<u8>)> =
+                    writes.iter().map(|write| (write.at, write.bytes.clone())).collect();
+                tile.write_all(label, &writes)
+                    .map_err(|error| format!("cell ({}, {}): {error}", cell.x, cell.z))?;
+            }
+            Ok::<(), String>(())
+        })?;
+        Ok(Stroked { side, tiles: writes })
+    }
 }
 
 /// Writes a tile for each cell of the terrain document `terrain` (open in `documents`) that has none, flat at

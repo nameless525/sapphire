@@ -104,7 +104,7 @@ use sapphire_time::{FixedStepConfig, FixedStepDriver, Stopwatch};
 use sapphire_timeline::{CameraKey, FocusOn, Timeline};
 use sapphire_ui::Atlas;
 use sapphire_vfx::VfxBudget;
-use sapphire_zone::foliage::ArchivedScatterSet;
+use sapphire_zone::foliage::{ArchivedScatterSet, Placed};
 use sapphire_zone::grid::CellCoord;
 use sapphire_zone::{ScatterSet, ZoneDocument};
 
@@ -408,7 +408,12 @@ impl OutsideView {
     /// A view from above and aside of a cell's plants, whole (M6 G2c): round their roots, or the cell's
     /// square at nought with none.
     #[must_use]
-    pub fn of_cell(set: Option<&ArchivedScatterSet>, cell: CellCoord, cell_size: f32) -> Self {
+    pub fn of_cell(
+        set: Option<&ArchivedScatterSet>,
+        grass: &[Placed],
+        cell: CellCoord,
+        cell_size: f32,
+    ) -> Self {
         let roots = set.into_iter().flat_map(|set| set.chunks.iter()).map(|chunk| {
             let min = chunk.roots_min.each_ref().map(|value| value.to_native());
             let max = chunk.roots_max.each_ref().map(|value| value.to_native());
@@ -418,7 +423,8 @@ impl OutsideView {
             Vec3::new(cell.x as f32 * cell_size, 0.0, cell.z as f32 * cell_size),
             Vec3::new((cell.x + 1) as f32 * cell_size, 0.0, (cell.z + 1) as f32 * cell_size),
         );
-        let (min, max) = roots.reduce(|(a, b), (c, d)| (a.min(c), b.max(d))).unwrap_or(square);
+        let clumps = grass.iter().map(|clump| [Vec3::from(clump.instance.position); 2]).map(|[a, b]| (a, b));
+        let (min, max) = roots.chain(clumps).reduce(|(a, b), (c, d)| (a.min(c), b.max(d))).unwrap_or(square);
         let focus = (min + max) * 0.5;
         let reach = (max - min).length() * 0.5;
         Self { focus, yaw: 0.6, pitch: 0.5, distance: ((reach + 3.0) * 1.8).clamp(5.0, 200.0), fov_y: 0.8 }
@@ -1812,18 +1818,18 @@ impl StageView {
             .and_then(|layout| {
                 let coord = [preview.cell.x, preview.cell.z];
                 content
-                    .preview_zone_field(preview.foliage, &[(coord, set?)], renderer, gpu)
+                    .preview_zone_field(preview.foliage, &[(coord, set?, &preview.grass)], renderer, gpu)
                     .map_err(|error| error.to_string())?;
                 Ok(layout)
             });
         pane.note = match drawn {
-            Ok(layout) if layout.missing.is_empty() => None,
+            Ok(layout) if layout.missing.is_empty() => preview.bare.clone(),
             Ok(layout) => Some(format!("{} of the cell's meshes aren't in the cook", layout.missing.len())),
             Err(error) => Some(format!("The cell's plants can't be drawn: {error}")),
         };
         if moved {
             let read = ScatterSet::read(&preview.set).ok();
-            show.outside = Some(OutsideView::of_cell(read, preview.cell, preview.cell_size));
+            show.outside = Some(OutsideView::of_cell(read, &preview.grass, preview.cell, preview.cell_size));
         }
         self.field = Some(key);
         self.settling = SETTLING_FRAMES;

@@ -421,7 +421,13 @@ impl Editor {
         // Its tiles before the document that names them, so a write that fails midway leaves no document naming a
         // tile that isn't written.
         let document = target.document();
+        // A stroke of grass wrote the tiles of the terrain beside the foliage document (M6 G8).
+        let terrain = match &self.brush.settings {
+            Some(BrushSettings { paints: Paints::Foliage { kind, .. }, .. }) => self.grown_on(document, kind),
+            _ => None,
+        };
         let mut saves: Vec<AssetId> = (self.owned_tiles(document).into_iter())
+            .chain(terrain.into_iter().flat_map(|terrain| self.owned_tiles(terrain)))
             .chain(std::iter::once(document))
             .filter(|id| self.documents.is_dirty(*id))
             .collect();
@@ -471,7 +477,8 @@ impl Editor {
                     radius: settings.radius,
                     density: *density,
                 };
-                self.stroke_foliage(foliage, kind, &stroke)
+                // What a dab doesn't paint isn't said: a stroke passes over ground with nothing to paint.
+                self.stroke_foliage(foliage, kind, &stroke).map(|_| ())
             }
             _ => Err("the brush paints another document than it was taken up on".to_owned()),
         };

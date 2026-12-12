@@ -6,7 +6,10 @@
 //! every other field in Properties beside it. A stroke is [`Command::FoliageStroke`], one step across the document and
 //! its tiles, which undo and redo take as one with the document's own steps ([`Editor::history_members`]), and which a
 //! save and a close of the document take with it. A drag across the plan is a stroke from where it began to where it
-//! ended (a click, one where it landed), of the kind, radius and density the row above the plan picks. The plan shows
+//! ended (a click, one where it landed), of the kind, radius and density the row above the plan picks. A stroke of a
+//! kind that grass places writes the terrain's cover instead, which is what its grass grows by (M6 G8,
+//! [`crate::foliage::stroke_grass`]): the terrain is the one named by the zone naming the document, opened beside it
+//! with that zone, so undo, redo and a save from any of the three take the stroke. The plan shows
 //! the cook: what's saved and cooked, not what's being edited, so a stroke shows once a save's cook lands. Which cell
 //! it shows is [`Command::FoliageCell`]. A wall stroke (M6 G10) is [`Command::FoliageWall`]: vines hung on the
 //! zone's steep faces, cast against its colliders as the cook of the zone holds them ([`crate::ground::Ground`]),
@@ -34,18 +37,21 @@ use std::sync::Arc;
 
 use egui::{Color32, RichText, Sense, Ui, vec2};
 use sapphire_assets::AssetId;
-use sapphire_document::{Document, PropertyPath, Refused};
+use sapphire_document::{Document, Kind, PropertyPath, Refused};
 use sapphire_render::FieldPreview;
-use sapphire_zone::foliage::FoliageModel;
 use sapphire_zone::foliage::edit::Stroke;
 use sapphire_zone::foliage::wall::{self, WallBrush};
+use sapphire_zone::foliage::{FoliageModel, Placed};
 use sapphire_zone::grid::CellCoord;
-use sapphire_zone::{FoliageDocument, ScatterSet, TerrainDocument, Zone};
+use sapphire_zone::{FoliageDocument, ScatterSet, TerrainDocument, Zone, ZoneDocument};
 
-use super::Editor;
+use super::{Editor, Notice};
 use crate::commands::Command;
 use crate::cooked::Cook;
-use crate::foliage::{CookedFoliage, FoliagePreview, PLAN_SIZE, Plan, kind_colour, plan, stroke};
+use crate::foliage::{
+    CookedFoliage, FoliagePreview, GRASS_SHARE, PLAN_SIZE, Plan, StrokedInto, kind_colour, plan, stroke,
+    stroke_grass, stroked_into,
+};
 use crate::ground::Ground;
 
 /// The pane's state: the cell it shows, and what it last read of the cook.
@@ -56,6 +62,11 @@ pub(super) struct FoliagePanel {
     /// The cook, opened once a landing.
     cook: Option<(u64, Result<Cook, String>)>,
     shown: Option<Shown>,
+    /// The cell's grass, placed once for the plan and the viewport's preview both (M6 G8), and what it was placed
+    /// for: an edit of the document or a pane drawn at another size places nothing again.
+    grass: Option<(PreviewKey, Grown)>,
+    /// How many times a cell's grass was placed.
+    grass_placed: u64,
     /// The plan's texture, and the context it's in: a capture draws in a context of its own.
     texture: Option<(egui::Context, egui::TextureHandle)>,
     /// Where the plan was last drawn, in points.
@@ -77,6 +88,9 @@ pub(super) struct FoliagePanel {
     /// What the viewport shows of the cell's plants: a level forced, the proxies drawn (M6 G2c).
     pub(super) view: FieldPreview,
 }
+
+/// A cell's grass, or why it can't be placed.
+type Grown = Result<Arc<[Placed]>, String>;
 
 /// What the viewport's preview was made from, so it's made again only when one moves: the document, the cook
 /// and the cell picked.
@@ -130,6 +144,8 @@ struct Made {
     cooked: CookedFoliage,
     cell: CellCoord,
     plan: Plan,
+    /// How much grass the cell holds, or why the plan shows none.
+    grass: Result<usize, String>,
 }
 
 /// What a drag of a rule's number is in the history.
@@ -150,16 +166,23 @@ impl Editor {
                         cooked.cells.first().map(|(cell, _)| *cell).ok_or("the cook places no cell of it")?
                     }
                 };
+                let grown = self.grown(key, &cooked, cell);
                 let Some(Ok(cook)) = self.foliage.cook.as_ref().map(|(_, cook)| cook) else {
                     return Err("the cook went".to_owned());
                 };
                 let pack = cook.pack_of(cooked.zone).ok_or("no pack holds the zone")?;
+                let (grass, bare) = match grown {
+                    Ok(grass) => (grass, None),
+                    Err(why) => (Arc::default(), Some(format!("The cell's grass isn't drawn: {why}"))),
+                };
                 Ok(FoliagePreview {
                     foliage: id,
                     pack,
                     cell,
                     cell_size: cooked.grid.cell_size,
                     set: cooked.read_set(cook, cell)?,
+                    grass,
+                    bare,
                     laid: cooked.laid_out(cook, cell)?,
                     landed: key.landed,
                 })
@@ -167,6 +190,30 @@ impl Editor {
             self.foliage.preview = Some((key, made));
         }
         self.foliage.preview.as_ref().map(|(_, made)| made.as_ref().map_err(String::as_str))
+    }
+
+    /// The grass of `cell`, which `key` picks of the cook's `cooked`: placed when `key` moves, and kept for both
+    /// views until it does.
+    fn grown(&mut self, key: PreviewKey, cooked: &CookedFoliage, cell: CellCoord) -> Grown {
+        if let Some((made, grown)) = &self.foliage.grass
+            && *made == key
+        {
+            return grown.clone();
+        }
+        let Some(Ok(cook)) = self.foliage.cook.as_ref().map(|(_, cook)| cook) else {
+            return Err("the cook went".to_owned());
+        };
+        let grown: Grown = cooked.grass(cook, cell).map(Arc::from);
+        self.foliage.grass_placed += 1;
+        self.foliage.grass = Some((key, grown.clone()));
+        grown
+    }
+
+    /// How many times the foliage pane has placed a cell's grass: once a cell and cook shown, however often it draws
+    /// and whatever is edited.
+    #[must_use]
+    pub fn foliage_grass_placed(&self) -> u64 {
+        self.foliage.grass_placed
     }
 
     /// What the viewport shows of the foliage pane's cell (M6 G2c): a level forced on every plant, and
@@ -283,11 +330,11 @@ impl Editor {
             return Ok(foliage);
         }
         let zone = self.current_zone().ok_or("no foliage document or zone to stroke")?;
-        let named = (self.documents.get::<sapphire_zone::ZoneDocument>(zone))
+        let named = (self.documents.get::<ZoneDocument>(zone))
             .and_then(Document::value)
             .and_then(|zone| zone.foliage);
         let foliage = named.ok_or("the zone names no foliage document")?;
-        self.open_named(foliage, sapphire_document::Kind::Foliage)
+        self.open_named(foliage, Kind::Foliage)
     }
 
     pub(super) fn foliage_stroke(&mut self, kind: &str, painted: &Stroke) {
@@ -298,18 +345,79 @@ impl Editor {
         if !self.take_typed() {
             return;
         }
-        let result = self.stroke_foliage(id, kind, painted);
+        // A command is a stroke of its own: each terrain tile it writes goes to a game whole.
+        self.live_whole.clear();
+        let (result, nothing) = match self.stroke_foliage(id, kind, painted) {
+            Ok(nothing) => (Ok(()), nothing),
+            Err(why) => (Err(why), None),
+        };
         self.after_property_edit(Some(id), result);
+        if let Some(text) = nothing {
+            // A script's run shows no notice of its own.
+            tracing::warn!("{text}");
+            self.say(Notice { text, trouble: false });
+        }
     }
 
     /// Strokes `kind` of foliage document `id` as `painted` says: what a [`Command::FoliageStroke`] and a foliage
-    /// brush's dab (M6 T13b) each write.
-    pub(super) fn stroke_foliage(&mut self, id: AssetId, kind: &str, painted: &Stroke) -> Result<(), String> {
+    /// brush's dab (M6 T13b) each write, in the document's tiles or, for grass, its terrain's (M6 G8): why it painted
+    /// nothing, for a stroke of grass that did.
+    pub(super) fn stroke_foliage(
+        &mut self,
+        id: AssetId,
+        kind: &str,
+        painted: &Stroke,
+    ) -> Result<Option<String>, String> {
+        let document = self.documents.get::<FoliageDocument>(id).and_then(Document::value);
+        let document = document.ok_or("the foliage document doesn't read now")?.clone();
+        if let StrokedInto::Cover(layers) = stroked_into(&document, kind)? {
+            let terrain = self.terrain_under(id, kind)?;
+            let (stroked, nothing) = stroke_grass(&mut self.documents, &document, terrain, &layers, painted)?;
+            self.live_terrain(terrain, stroked);
+            return Ok(nothing.map(|why| format!("the stroke of `{kind}` painted nothing: {why}")));
+        }
         let grid = self
             .foliage_cooked(id)
             .map_err(|why| format!("{why}: a stroke takes the zone's grid from its cook"))?
             .grid;
-        stroke(&mut self.documents, id, grid, kind, painted)
+        stroke(&mut self.documents, id, grid, kind, painted).map(|()| None)
+    }
+
+    /// The terrain the grass `kind` of foliage document `id` grows on, opened with the zone naming both if they
+    /// aren't open: the zone is the open one naming the document, else the one the cook found.
+    fn terrain_under(&mut self, id: AssetId, kind: &str) -> Result<AssetId, String> {
+        let zone = match self.zone_naming(id) {
+            Some(zone) => zone,
+            None => {
+                let cooked = self.foliage_cooked(id);
+                let zone = cooked.map_err(|why| format!("{why}: open the zone that names it first"))?.zone;
+                self.open_named(zone, Kind::Zone)?
+            }
+        };
+        let document = self.documents.get::<ZoneDocument>(zone);
+        let terrain = document.and_then(Document::value).and_then(|zone| zone.terrain).ok_or_else(|| {
+            format!(
+                "`{kind}` is grass, which grows on terrain alone, and the zone names none: give the zone a \
+                 `terrain`, or place `{kind}` by a rule"
+            )
+        })?;
+        self.open_named(terrain, Kind::Terrain)
+    }
+
+    /// The tiles with unsaved edits of the open terrain beside foliage document `id`, which strokes of its grass write:
+    /// none for any other document.
+    pub(super) fn strokes_beside(&self, id: AssetId) -> Vec<AssetId> {
+        let terrain = (self.documents.get::<FoliageDocument>(id))
+            .and_then(|_| self.open_terrain_of(self.zone_naming(id)?));
+        let tiles = terrain.map(|terrain| self.owned_tiles(terrain)).unwrap_or_default();
+        tiles.into_iter().filter(|tile| self.documents.is_dirty(*tile)).collect()
+    }
+
+    /// The open terrain a stroke of foliage document `id`'s kind `kind` paints: none for a kind its rules place.
+    pub(super) fn grown_on(&self, id: AssetId, kind: &str) -> Option<AssetId> {
+        let document = self.documents.get::<FoliageDocument>(id).and_then(Document::last_good)?;
+        matches!(stroked_into(document, kind), Ok(StrokedInto::Cover(_)))
+            .then(|| self.open_terrain_of(self.zone_naming(id)?))?
     }
 
     /// A wall stroke (M6 G10): `brush` cast against the zone's colliders and terrain, its vines written as stroke
@@ -473,6 +581,8 @@ impl Editor {
                 Some(cell) => cell,
                 None => cooked.cells.first().map(|(cell, _)| *cell).ok_or("the cook places no cell of it")?,
             };
+            let grass =
+                self.grown(PreviewKey { foliage: id, landed: key.landed, cell: key.cell }, &cooked, cell);
             let Some(Ok(cook)) = self.foliage.cook.as_ref().map(|(_, cook)| cook) else {
                 return Err("the cook went".to_owned());
             };
@@ -480,8 +590,10 @@ impl Editor {
             let set = ScatterSet::read(&bytes).map_err(|error| error.to_string())?;
             let document = self.documents.get::<FoliageDocument>(id).and_then(Document::last_good);
             let document = document.ok_or("the foliage document has never read")?;
-            let plan = plan(set, document, cooked.grid, cell, size);
-            Ok(Made { cooked, cell, plan })
+            let clumps = grass.as_deref().unwrap_or_default();
+            let plan = plan(set, clumps, document, cooked.grid, cell, size);
+            let grass = grass.map(|clumps| clumps.len());
+            Ok(Made { cooked, cell, plan, grass })
         });
         self.foliage.shown = Some(Shown { key, made, fresh: true });
     }
@@ -605,6 +717,9 @@ impl Editor {
             ui.add(egui::DragValue::new(&mut brush.radius).range(0.5..=64.0).speed(0.1).prefix("radius "));
             ui.add(egui::DragValue::new(&mut brush.density).speed(1.0).prefix("density "));
         });
+        if let Some(note) = brush.kind.as_deref().and_then(|kind| stroke_note(document, kind)) {
+            ui.label(RichText::new(note).small().weak());
+        }
     }
 
     /// What the viewport shows of the cell's plants: a level, Auto by distance, and the canopy proxies (M6
@@ -705,5 +820,42 @@ impl Editor {
             });
         }
         self.foliage.drawn = Some(rect);
+        match &made.grass {
+            Ok(0) => {}
+            Ok(clumps) => {
+                let note = format!("Grass: {clumps} clumps, one in {GRASS_SHARE} drawn");
+                ui.label(RichText::new(note).small().weak());
+            }
+            Err(why) => {
+                ui.label(RichText::new(format!("No grass on the plan: {why}.")).small().weak());
+            }
+        }
     }
+}
+
+/// What the stroke row says of a kind whose stroke isn't the document's own tiles' (M6 G8): the cover it paints, with
+/// what else grows there, or why it can't be stroked. Nothing for a kind its rules place.
+fn stroke_note(document: &FoliageDocument, kind: &str) -> Option<String> {
+    let layers = match stroked_into(document, kind) {
+        Ok(StrokedInto::Tiles) => return None,
+        Ok(StrokedInto::Cover(layers)) => layers,
+        Err(why) => return Some(format!("{why}.")),
+    };
+    let names: Vec<&str> = (layers.iter())
+        .filter_map(|&layer| Some(document.layers.get(usize::from(layer))?.name.as_str()))
+        .collect();
+    let first = names.first()?;
+    let on = match names.as_slice() {
+        [only] => format!("`{only}`"),
+        _ => format!("the first of `{}` whose outline holds the ground, else `{first}`", names.join("`, `")),
+    };
+    let beside: Vec<&str> = (document.grass.iter())
+        .filter(|grass| grass.kind != kind && grass.on.iter().any(|on| names.contains(&on.as_str())))
+        .map(|grass| grass.name.as_str())
+        .collect();
+    let beside = match beside.as_slice() {
+        [] => String::new(),
+        grass => format!(" Grass `{}` grows there too.", grass.join("`, `")),
+    };
+    Some(format!("A stroke paints the terrain's cover on {on}: 0 clears it, 255 is full.{beside}"))
 }

@@ -334,7 +334,9 @@ pub enum Command {
     /// a capsule `from` and `to` in X and Z, `radius` metres wide, setting the kind to `density` of what its rules
     /// place there (255 as they place, 0 none). One step of undo across the document and every tile it touches; a
     /// cell with no tile gets one, beside the document. The zone's grid is the cook's, so it needs a cook of the zone
-    /// naming the document.
+    /// naming the document. A kind its grass places (M6 G8) has the terrain's cover stroked instead, on the layer it
+    /// grows on: `density` is the cover's, every grass on that layer follows it, and the zone needs a terrain. One
+    /// that paints nothing says why in a notice.
     FoliageStroke { kind: String, from: [f32; 2], to: [f32; 2], radius: f32, density: u8 },
     /// Adds a rule to the current foliage document placing `kind` on its first layer, at one plant a hundred square
     /// metres and 2 m apart: one step of undo. Refused for a name a rule, grass or wall stroke has, or a kind it
@@ -856,7 +858,7 @@ const COMMANDS: &[Registered] = registry! {
     "FoliageCell", "FoliageCell(Some((0, 0)))", None, "Shows a cell's cooked plants in the foliage pane";
     "FoliageStroke",
         r#"FoliageStroke(kind: "fern", from: (0.0, 0.0), to: (8.0, 0.0), radius: 3.0, density: 0)"#, None,
-        "Strokes a kind of the foliage thinner or back toward what its rules place";
+        "Strokes a kind of the foliage thinner or back toward what its rules place, or the terrain's cover for grass";
     "AddFoliageRule", r#"AddFoliageRule(name: "ferns", kind: "fern")"#, None, "Adds a rule to the foliage";
     "FoliageWall",
         r#"FoliageWall(name: "ivy", kind: "vine", from: (0.0, 3.0, -2.0), to: (0.0, 3.0, 2.0), toward: (1.0, 0.0, 0.0), spacing: 0.6)"#,

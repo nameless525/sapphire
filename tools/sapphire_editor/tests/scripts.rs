@@ -3679,6 +3679,30 @@ mod panes {
         assert!(why.contains("`birch` isn't one of the document's kinds"), "{why}");
     }
 
+    /// The twin of a stroke of grass dragged on the foliage plan (M6 G8): the cover's, one step.
+    #[test]
+    fn a_grass_stroke_dragged_on_the_foliage_plan_paints_the_terrains_cover() {
+        let dir = TestDir::new("foliage_grass_stroke");
+        let grove = foliage_cook::Grove::on_terrain(&dir.0);
+        grove.cook();
+        let mut editor = foliage_cook::editor(&grove);
+        let cell = sapphire_zone::grid::CellCoord { x: -1, z: -1 };
+        let before = grove.tile(cell).to_bytes();
+        let stroke = r#"FoliageStroke(kind: "clump", from: (-24.0, -16.0), to: (-8.0, -16.0), radius: 4.0, density: 0)"#;
+        run(&mut editor, &dir, &format!("OpenPane(Foliage), {stroke}"));
+        let bytes = |editor: &Editor| {
+            let tile = editor.documents().binary(foliage_cook::Grove::tile_id(cell));
+            tile.expect("the terrain's tile open").bytes().to_vec()
+        };
+        let painted = bytes(&editor);
+        assert_ne!(painted, before, "painted");
+        assert_same(&text_of(&editor), foliage_cook::GROVE, "the document has no part in it");
+        run(&mut editor, &dir, "Undo");
+        assert_eq!(bytes(&editor), before, "one step");
+        run(&mut editor, &dir, "Redo");
+        assert_eq!(bytes(&editor), painted, "redone");
+    }
+
     /// The twin of a wall stroke (M6 G10): vines hung along the grove's wall where the casts meet its steep face,
     /// one step of undo back to the document's bytes; a stroke over the flat floor meets no steep face and is
     /// refused, as is a name taken.
@@ -5639,6 +5663,7 @@ mod foliage {
             cook: dir.0.join("cook"),
             foliage: dir.0.join("content/g/grove.foliage.ron"),
             instance: None,
+            terrain: false,
         };
         let mut again = on_the_grove(&grove);
         run(&mut again, &dir, OAKS);

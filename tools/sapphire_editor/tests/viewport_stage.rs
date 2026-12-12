@@ -4999,12 +4999,16 @@ fn release_too(cook: &Path, name: &str) {
 /// plants are real meshes the field draws: the pane shows plants a stage without the field doesn't, and the
 /// field drew them. The pane's Viewport row (G3's levels and proxies previewed) shows what a capture with the
 /// same renderer preview does too: every plant at its coarsest level, the trees drawing their canopy proxies.
+///
+/// The grove stands on a terrain (M6 G8), so its grass shows with its plants: the clumps the preview holds are the
+/// plan's, which `foliage_grass.rs` holds to the ring's placement by stable ID, and `sapphire_stage`'s `grass_ring`
+/// tests the ring to the same.
 #[test]
 #[ignore = "needs a GPU and a cook"]
 fn a_foliage_cell_shows_what_a_capture_of_its_field_does() {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("foliage_cell");
     let _ = std::fs::remove_dir_all(&dir);
-    let grove = foliage_cook::Grove::with(&dir, &sampled_grove());
+    let grove = foliage_cook::Grove::on_terrain_with(&dir, &sampled_grove());
     copy_folder(&cook(), &grove.cook);
     grove.cook();
     release_too(&grove.cook, "grove");
@@ -5032,25 +5036,28 @@ fn a_foliage_cell_shows_what_a_capture_of_its_field_does() {
     assert!(outside.is_some(), "a cell's view is from outside");
     let preview = harness.state_mut().foliage_preview().expect("a foliage document").expect("a preview");
     let (foliage, pack, cell) = (preview.foliage, preview.pack.clone(), preview.cell);
-    let (laid, set) = (preview.laid.clone(), preview.set.clone());
+    let (laid, set, grass) = (preview.laid.clone(), preview.set.clone(), preview.grass.clone());
+    assert!(grass.len() > 100, "the cell's grass: {} clumps", grass.len());
 
-    // A capture: a zone's stage, the cell laid out and its set placed in the field.
-    let capture_cell = |placed: bool, view: Option<FieldPreview>| {
-        let mut stage = stand_zone_stage(&Host::with_content_at(&grove.cook), &gpu).expect("stands");
-        stage.show.outside = outside;
-        capture(&mut stage, &[pixels], |stage, _| {
-            let Stage { scene, content, renderer, gpu, .. } = stage;
-            renderer.set_field_preview(view);
-            let layout = scene.lay_out_zone(content, &pack, &laid, renderer, gpu).expect("laid out");
-            assert!(layout.missing.is_empty(), "{layout:?}");
-            if placed {
-                let set = sapphire_zone::ScatterSet::read(&set).expect("a set");
-                content
-                    .preview_zone_field(foliage, &[([cell.x, cell.z], set)], renderer, gpu)
-                    .expect("placed");
-            }
-        })
-    };
+    // A capture: a zone's stage, the cell laid out, and its set and `grass` placed in the field.
+    let capture_with =
+        |placed: bool, grass: &[sapphire_zone::foliage::Placed], view: Option<FieldPreview>| {
+            let mut stage = stand_zone_stage(&Host::with_content_at(&grove.cook), &gpu).expect("stands");
+            stage.show.outside = outside;
+            capture(&mut stage, &[pixels], |stage, _| {
+                let Stage { scene, content, renderer, gpu, .. } = stage;
+                renderer.set_field_preview(view);
+                let layout = scene.lay_out_zone(content, &pack, &laid, renderer, gpu).expect("laid out");
+                assert!(layout.missing.is_empty(), "{layout:?}");
+                if placed {
+                    let set = sapphire_zone::ScatterSet::read(&set).expect("a set");
+                    content
+                        .preview_zone_field(foliage, &[([cell.x, cell.z], set, grass)], renderer, gpu)
+                        .expect("placed");
+                }
+            })
+        };
+    let capture_cell = |placed: bool, view: Option<FieldPreview>| capture_with(placed, &grass, view);
     let frame = capture_cell(true, None);
     is_a_picture(&frame, "foliage_cell");
     let (most, count, all) = differences(&frame, &shell, rect, 1.0, 0);
@@ -5059,6 +5066,10 @@ fn a_foliage_cell_shows_what_a_capture_of_its_field_does() {
     let bare = capture_cell(false, None);
     let (_, plants, _) = differences(&bare, &shell, rect, 1.0, 0);
     assert!(plants > 5000, "the plants show: {plants} pixels differ from the cell without them");
+    let mown = capture_with(true, &[], None);
+    let (_, blades, _) = differences(&mown, &shell, rect, 1.0, 0);
+    println!("the cell's grass is {blades} pixels");
+    assert!(blades > 1000, "the grass shows: {blades} pixels differ from the cell without it");
 
     // The pane's preview of G3's bake: every plant at LOD3 (each kind at its last), the trees' proxies drawn.
     let coarse = FieldPreview { level: Some(3), proxies: true, ..FieldPreview::default() };

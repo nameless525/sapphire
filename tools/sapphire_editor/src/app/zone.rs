@@ -773,7 +773,7 @@ impl Editor {
     }
 
     /// The open zone that names document `id` as its terrain or its foliage, if one does (M6 T13b).
-    fn zone_naming(&self, id: AssetId) -> Option<AssetId> {
+    pub(super) fn zone_naming(&self, id: AssetId) -> Option<AssetId> {
         self.documents
             .ids()
             .find(|zone| self.open_terrain_of(*zone) == Some(id) || self.open_foliage_of(*zone) == Some(id))

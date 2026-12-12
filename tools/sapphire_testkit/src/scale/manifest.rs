@@ -1006,6 +1006,22 @@ mod tests {
         );
     }
 
+    /// The devices' cold boot (M6 Z1) is W1b's every-feature walk, a frame in seven drawn, and comes first on each
+    /// device and tier: a walk before it would fill the pipeline cache it boots from empty.
+    #[test]
+    fn the_devices_boot_cold_into_the_every_feature_walk() {
+        let manifest = ScaleBench::parse(include_str!("../../../../bench/scale.ron")).unwrap();
+        let (boot, walk) = (manifest.run("device-nature").unwrap(), manifest.run("nature-all").unwrap());
+        assert_eq!(boot.args[..2], ["--draw-every", "7"]);
+        assert_eq!((&boot.args[2..], boot.frames), (&walk.args[..], walk.frames));
+        for device in 0..manifest.devices.len() {
+            for tier in ["mobile-high", "mobile-low"] {
+                let units = manifest.on_device(device, &[tier.to_owned()], None);
+                assert!(units[0].name.starts_with("device-nature."), "{tier}: {}", units[0].name);
+            }
+        }
+    }
+
     /// M6 B7's two runs are the batch's district fight, by its own arguments: on the phones alone with the compute
     /// pool at one thread, three and the machine's own (`fight-pool`, M6's probes since B9), and on every tier
     /// waiting for every frame and overlapped (the batch's `fight-overlap`).

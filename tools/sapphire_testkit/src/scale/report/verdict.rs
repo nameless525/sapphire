@@ -1395,6 +1395,9 @@ mod tests {
         std::fs::create_dir_all(&out).unwrap();
         let device = manifest.device("android").expect("the emulator");
         let unit = "device-streaming.mobile-high.android.r1";
+        let boot = "device-nature.mobile-high.android.r1";
+        let walked = "x INFO sapphire::sandbox: zone walk frames=7600 first_use=0 rebuilt=0 frame_thread=0 \
+                      frame_waits=0\n";
         let walk = |streamed: u64| {
             [
                 count("bytes over budget in use", 0, "Some(0)"),
@@ -1403,9 +1406,7 @@ mod tests {
                 count("frame thread loads", 0, "Some(0)"),
                 closed(true, 4 << 20, 4 << 20),
                 waits("4", 0),
-                "x INFO sapphire::sandbox: zone walk frames=7600 first_use=0 rebuilt=0 frame_thread=0 \
-                 frame_waits=0\n"
-                    .to_owned(),
+                walked.to_owned(),
             ]
             .concat()
         };
@@ -1418,6 +1419,8 @@ mod tests {
             command: String::new(),
         };
         status.write(&out, unit).unwrap();
+        status.write(&out, boot).unwrap();
+        std::fs::write(out.join(format!("{boot}.log")), walked).unwrap();
         let inputs = super::super::Inputs {
             manifest: &manifest,
             logs: &out,

@@ -391,7 +391,10 @@ emulator (M6 X4) each launch first stops the last one's app and waits for its pr
 launch whose app gets no surface (SDL runs no main function) within a minute is launched again, once, and a lock
 left in the AVD's folder by an emulator that was killed (`hardware-qemu.ini.lock`, `snapshot.lock.lock`) is
 deleted once the process it names is gone or isn't an emulator (its ID taken since).
-[m5-exit-run.md](m5-exit-run.md)'s exit test 2 says what it reads.
+[m5-exit-run.md](m5-exit-run.md)'s exit test 2 says what it reads. Each device and tier walks
+`device-nature` first (M6 Z1), W1's every-feature walk: an invocation's first tier boots from an empty pipeline
+cache, so that log's boot and warm-up lines are a cold boot's, and one `--tier` at a time keeps each cold
+([m6-exit-run.md](m6-exit-run.md), exit test 7).
 
 **Reading the report.** First the verdicts (M5 Z2): one line for each exit test and tier, pass, fail, or
 not judged here with why, by [m5-exit-run.md](m5-exit-run.md)'s rules, which say each one; the report exits

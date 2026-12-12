@@ -450,6 +450,26 @@
                 timed: false,
                 serves: [1, 7],
             ),
+            // The cold boot into W1's zone (M6 Z1, exit test 7): W1b's every-feature walk (`nature-all`'s arguments,
+            // a frame in seven drawn) on a device's fresh install, whose pipeline cache is empty, so the log's boot
+            // and warm-up lines are a cold boot's. It comes before the device's other walk, which would fill the
+            // cache, and only the first tier of an invocation is cold: give one `--tier` at a time.
+            (
+                name: "device-nature",
+                about: "a cold boot into the every-feature walk on a device, a frame in seven drawn",
+                args: [
+                    "--draw-every", "7", "--zone", "nature", "--zone-walk", "all:32", "--time-of-day", "18.75",
+                    "--day-length", "1440", "--no-hot-reload", "--live-link", "off",
+                ],
+                tiers: ["mobile-high", "mobile-low"],
+                frames: Count(8400),
+                phases: 1,
+                rounds: Some(1),
+                read: [Counts, Pipelines],
+                timed: false,
+                serves: [7],
+                devices: ["ios-sim", "android"],
+            ),
             // Exit test 2 where §1 says its counters run beside this Mac (M5 Z2): `counted-streaming`'s walk on the
             // Simulator and the emulator, `cargo xtask bench-scale device --platform ios-sim|android`, one round a
             // phone tier, paced as it is. Their bundles carry the `ci` district (the budget's is gigabytes), whose

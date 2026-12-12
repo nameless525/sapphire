@@ -1,0 +1,8 @@
+(
+    type: "sapphire::assets::AssetMeta",
+    version: 1,
+    data: (
+        id: "db504970-c627-4c02-af36-3edfab8033b6",
+        importer: TerrainLayers(()),
+    ),
+)

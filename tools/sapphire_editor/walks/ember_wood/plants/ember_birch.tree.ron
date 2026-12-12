@@ -1,0 +1,38 @@
+// Ember birch: the forest recipe's tree (docs/m6-handoff.md "A plant", M6 G8): a pale trunk under a small round
+// crown in autumn's colours, at one age so it cooks quickly. `sapphire_pipeline gen-plant` writes its sources.
+(
+    type: "sapphire::pipeline::TreeSpecies",
+    version: 3,
+    data: (
+        name: "ember_birch",
+        seed: 8801,
+        crown: (shape: Ellipsoid, base: 0.34, radius: 0.34, shell: 0.6),
+        growth: (steps: 36, influence: 7.0, kill: 1.5, leader: 0.42, tropism: 0.15, lean: 0.04),
+        wood: (
+            tip: 0.015,
+            exponent: 2.05,
+            thinnest: 0.022,
+            sides: (10, 4),
+            flare: 0.6,
+            root: "#8c8478",
+            top: "#d8d0c4",
+        ),
+        leaves: (
+            brush: Broad,
+            cards: 2,
+            fill: "#d98a3c",
+            light: "#f4c25a",
+            shade: "#8c4a4e",
+            accent: "#5a4636",
+            inner: "#7088a8",
+            translucency: "#d6ec78",
+        ),
+        wind: (sway: 0.09, bend: 0.12, flutter: 0.035, flutter_frequency: 2.2),
+        ages: [(name: "young", height: 5.0, points: 260, card: 0.8, clumps: 6)],
+        // What a zone's kind may name, after `default` (one white tint), which a kind naming none takes.
+        palettes: [
+            (name: "ember", tints: ["#ffffff", "#ffd9a0", "#f6b890"]),
+            (name: "late", tints: ["#e8a890", "#c88a80"]),
+        ],
+    ),
+)

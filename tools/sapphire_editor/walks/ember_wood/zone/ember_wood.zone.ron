@@ -1,0 +1,12 @@
+// The forest recipe's zone (docs/m6-handoff.md "A forest", M6 G8): a small wood on its own terrain.
+(
+    type: "sapphire::zone::ZoneDocument",
+    version: 2,
+    data: (
+        grid: (cell_size: 32.0),
+        colliders: Some("ee375106-a650-44f3-9624-b56f1b8ac5c6"),
+        spawners: [(name: "player_start", position: (8.0, 2.0, 8.0), spawns: "player")],
+        terrain: Some("1b0a8f30-22b9-4a71-a1b7-2e251e06ed5f"),
+        foliage: Some("d5cffdf9-f46c-4476-8cba-d8def202aa5f"),
+    ),
+)

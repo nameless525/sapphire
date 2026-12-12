@@ -1,0 +1,12 @@
+// Two by two cells of 32 m. `grow.commands.ron` writes its tiles and names them here.
+(
+    type: "sapphire::zone::TerrainDocument",
+    version: 1,
+    data: (
+        spacing: 1.0,
+        heights: (min: 0.0, max: 64.0),
+        layers: "db504970-c627-4c02-af36-3edfab8033b6",
+        cells: (min: (0, 0), max: (1, 1)),
+        tiles: [],
+    ),
+)

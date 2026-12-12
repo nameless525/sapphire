@@ -1,0 +1,16 @@
+// The forest recipe's first script (docs/m6-handoff.md "A forest", step 6, M6 G8): the terrain's tiles written flat, a
+// bank raised, and the grass's cover painted over all of it, then saved, which cooks the zone. Paths are from this
+// script's folder; run with `--run`, never a window.
+(
+    version: 1,
+    commands: [
+        Open("../../../../content/zones/ember_wood/ember_wood.zone.ron"),
+        Open("../../../../content/zones/ember_wood/ember_wood.terrain.ron"),
+        TerrainTiles(height: 2.0, layer: 0),
+        TerrainEdit(edit: Raise(4.0), centre: (44.0, 44.0), radius: 14.0, strength: 1.0, falloff: 1.0),
+        TerrainEdit(edit: Paint(1), centre: (44.0, 44.0), radius: 10.0, strength: 0.8, falloff: 0.6),
+        // `meadow` is the foliage document's second layer: cover names it by its place there, from 0.
+        TerrainEdit(edit: Cover(density: 255, layer: 1), centre: (32.0, 32.0), radius: 64.0, strength: 1.0, falloff: 0.0),
+        SaveAll,
+    ],
+)

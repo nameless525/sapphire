@@ -1,0 +1,10 @@
+// One rock: the ground is the terrain's.
+(
+    type: "sapphire::colliders::ColliderDocument",
+    version: 1,
+    data: (
+        colliders: [
+            (name: "rock", shape: Box(half_extents: (2.0, 1.5, 2.0)), position: (48.0, 3.0, 16.0), groups: [World]),
+        ],
+    ),
+)

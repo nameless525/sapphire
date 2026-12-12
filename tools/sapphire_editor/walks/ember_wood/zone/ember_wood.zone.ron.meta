@@ -1,0 +1,8 @@
+(
+    type: "sapphire::assets::AssetMeta",
+    version: 1,
+    data: (
+        id: "3fb952b9-968d-4f82-b084-a7d36a9b118c",
+        importer: Zone(()),
+    ),
+)

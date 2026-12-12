@@ -1,0 +1,8 @@
+(
+    type: "sapphire::assets::AssetMeta",
+    version: 1,
+    data: (
+        id: "d5cffdf9-f46c-4476-8cba-d8def202aa5f",
+        importer: Foliage(()),
+    ),
+)

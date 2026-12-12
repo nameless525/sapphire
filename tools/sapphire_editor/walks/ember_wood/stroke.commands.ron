@@ -1,0 +1,13 @@
+// The forest recipe's second script (docs/m6-handoff.md "A forest", step 8, M6 G8): a glade cleared of birches and of
+// grass, with the foliage document current, then saved, which cooks the zone again. It runs once the first script's
+// cook has landed, since a stroke of trees takes the zone's grid from its cook. Paths are from this script's folder.
+(
+    version: 1,
+    commands: [
+        Open("../../../../content/zones/ember_wood/ember_wood.zone.ron"),
+        Open("../../../../content/zones/ember_wood/ember_wood.foliage.ron"),
+        FoliageStroke(kind: "birch", from: (14.0, 18.0), to: (26.0, 18.0), radius: 7.0, density: 0),
+        FoliageStroke(kind: "grass", from: (16.0, 18.0), to: (24.0, 18.0), radius: 4.0, density: 0),
+        SaveAll,
+    ],
+)

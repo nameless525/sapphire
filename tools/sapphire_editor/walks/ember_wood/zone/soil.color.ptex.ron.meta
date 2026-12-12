@@ -1,0 +1,8 @@
+(
+    type: "sapphire::assets::AssetMeta",
+    version: 1,
+    data: (
+        id: "b1cb04cb-3377-478d-90f0-d8cfb21d5a6f",
+        importer: ProceduralTexture((map: Color)),
+    ),
+)

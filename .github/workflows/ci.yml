@@ -204,6 +204,11 @@ jobs:
           path: ${{ runner.temp }}/sapphire-windows-paths.json
           if-no-files-found: warn
           retention-days: 7
+      # docs/m6-handoff.md's "A plant" and "A forest", their own commands in their own order (M6 G8), on the pipeline
+      # and the editor the Test step built. `--workspace` keeps that step's features, so nothing builds again. Last,
+      # so its failure skips no other check.
+      - name: The plant and forest recipe
+        run: cargo test --workspace --locked --test forest_recipe -- --ignored
 
   # Spec §9's gates 2 and 4: every recorded combat replay reaches its checksums for the runner's
   # architecture, with no heap allocation in the fixed step. Linux and Windows compare against one

@@ -1,0 +1,8 @@
+(
+    type: "sapphire::assets::AssetMeta",
+    version: 1,
+    data: (
+        id: "ee375106-a650-44f3-9624-b56f1b8ac5c6",
+        importer: Colliders(()),
+    ),
+)

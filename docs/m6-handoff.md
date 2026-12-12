@@ -383,6 +383,109 @@ A zone's ground as a height field: tiles a cell, a layer table of textures, a te
 
 **Walked (M6 W14b, 2026-12-09):** steps 1 to 7 from these words, on a scratch zone of 2 × 2 cells of 32 m under `content/zones/`, never committed: two layers (meadow and rock, the benchmark's procedural surfaces at 256 texels), a material with rock past 22 degrees, the terrain document with `tiles: []` and the zone naming it, then step 4's script word for word, run headless by the `tools` build of the editor with `--content target/content/desktop` after a desktop cook. It wrote the four tiles with their sidecars, saved, and its cook landed (`zone_w14b_hills`); `--zone w14b_hills --capture` drew the painted rock patch soft-edged in the meadow, and the 8 m bank in rock by the slope rule under a meadow cap (the hole was in neither spawner's view). Then the live path: a script of the two `Open`s, `PlayInGame(Zone("w14b_hills"))`, two `TerrainEdit`s and `StopGame`, with `--game` naming the dev sandbox, reached the running offscreen game, which logged `live link took a terrain edit` for each (4 tiles, then 1, the renderer writing 4,680 and then 1,170 of the coarse map's texels), and the script passed on its answers. No Rust edit; the one trap was the script's paths, which are from its folder (a script under `target/` opens `../content/...`).
 
+### A plant: a species or a model, its palettes and its kind (M6 G8)
+
+A tree or a ground cover a zone can grow: a spec the pipeline grows into ordinary sources, or a model of your own baked as foliage, then a kind in a foliage document. The worked example is [tools/sapphire_editor/walks/ember_wood/](../tools/sapphire_editor/walks/ember_wood/), a birch and a grass no shipped zone has. Every command in a block below and in "A forest" runs as it's written, from the repository's root, in the order they come. CI runs them too, but for the capture, which needs a GPU, and the replays, which have a job of their own. Spec §5.12's "Foliage" notes are the reference.
+
+1. **The species:** write `<name>.tree.ron` (`sapphire::pipeline::TreeSpecies`, version 3) or `<name>.cover.ron` (`sapphire::pipeline::CoverSpecies`, version 2), named for its `name`, outside `content/`: no cook reads a spec. Start from one under [bench/trees/species/](../bench/trees/species/) or [bench/cover/species/](../bench/cover/species/), or the walk's two ([plants/](../tools/sapphire_editor/walks/ember_wood/plants/)), and change the `name` and `seed` first.
+   - **A tree** says its `crown`, `growth`, `wood` (its bark's `root` and `top` colours), `leaves` (a `brush`, and the `fill`, `light`, `shade`, `accent` and `inner` colours its atlas is painted in), `wind` and `ages`, one model each. **Sway** is `wind: (sway, bend, flutter, flutter_frequency)`, the first three in metres: `bend` is how far its crown leans in the wind, `flutter` how far a leaf shakes.
+   - **A cover** says its `form` (`Grass`, `Bush`, `Fern`, `Flower`, `Rock` or `Vine`, each with its own fields) and `variants: [(name, size)]`, one model each, `size` in metres.
+   - **`palettes`** are optional: up to three after `default`, which every material has first (one white tint), each `(name: "<name>", tints: ["#rrggbb", …])` of 1 to 8 tints. A plant takes one tint by its own hash, multiplied into its colour, so keep tints near white and let the spec's colours do the rest.
+   - **Levels** are the generator's: a tree has three after its first (half, a quarter and an eighth of its cards) and the proxy that casts its shadow; a clump of grass has one.
+2. **Its sources:** `gen-plant <spec> --out content/plants`, the walk's two:
+
+   ```sh
+   cargo run -p sapphire_pipeline --profile tools --locked -- gen-plant tools/sapphire_editor/walks/ember_wood/plants/ember_birch.tree.ron --out content/plants
+   cargo run -p sapphire_pipeline --profile tools --locked -- gen-plant tools/sapphire_editor/walks/ember_wood/plants/ember_grass.cover.ron --out content/plants
+   ```
+
+   Each writes `content/plants/<name>/`: a `.glb` an age or variant, its atlas and its materials, each with its sidecar. `--atlas <n>` sets the atlas's side (1,024 for a tree and 512 for a cover without it). It prints a line a model, `<id> <path>`: that ID is what a kind names. *Right:* `gen-plant: <n> generated, …`, then the IDs. *Wrong:* ``it names its species `<other>`: a spec's file is named for its species``; `an atlas of 100: a power of two from 64 to 1024`; `a plant's spec is a …`, for a file of another kind.
+   - **After a change to the spec, run it again with `--force`.** It replaces every file the spec makes otherwise now, changes you made by hand too, so make a change you want to keep in the spec. The IDs come from the files' names, so every zone still finds its plant. Without `--force` it keeps the old files, since it can't tell the last run's from a change by hand, and ends with a warning: `the plant isn't its spec's: … kept file(s) differ from what the spec makes now, …`.
+   - **A plant's name is its own** in the whole of `content/`, trees and covers alike, since its IDs come from it. *Wrong:* `… holds a tree of this name, and this is a cover: …`, from `gen-plant`; `… hold the same ID …`, from the cook, for one name in two folders: rename one spec and make it again, rather than delete a sidecar as the cook suggests.
+   - **Or a model of your own:** a glTF or GLB under `content/` whose sidecar bakes it as foliage (`foliage` in its mesh settings) and whose slots are bound to `sapphire::render::FoliageMaterial` documents. Blender's add-on sets the bake from its Foliage panel and exports both ([blender-addon.md](blender-addon.md), "Foliage"). Its palettes are the material's `palettes`, and its sway the material's `wind`. The ID a kind names is its sidecar's.
+3. **Its kind,** in a foliage document's `kinds` ("A forest", next, makes one): `(name: "<kind>", model: Tree("<id>"))` or `model: Cover("<id>")`. The rest has defaults, and is written only where you want it:
+
+   | Field | Default | What it does |
+   |---|---|---|
+   | `trunk: Some((radius: 0.2, height: 2.0))` | none | A tree's capsule, at scale 1: 0.05 to 4 m, and up to 64 m tall. Without it a fighter walks through the tree. It's in the simulation, so it moves the zone's replays |
+   | `impostor: true` | `false` | A tree past its last level draws as an impostor, which the cook bakes: at most 6 kinds a zone. Without it the tree draws its coarsest level out to the field's edge |
+   | `palette: Some("<name>")` | the material's first | The palette of its model's foliage materials its plants take |
+   | `shed: Some((effect: "<effect>", per_second: 0.4, burst: 6))` | none | Leaves a tree drops (G5): `falling_leaf`, `petal` or an effect of your own ("An effect", below), `per_second` for each 16 m square of it, `burst` as a blow lands in its crown |
+
+   *Wrong:* ``kinds[0].palette`: `<name>` isn't a palette of its model's foliage materials, which hold {…}``; `only a tree has a trunk: ground cover collides with nothing`; `only a tree is drawn as an impostor: ground cover never reaches the far field`.
+4. **See it:** a kind is drawn once a rule or a grass rule places it, so follow "A forest" to its step 7.
+
+### A forest: where plants grow, its grass and its strokes (M6 G8)
+
+A foliage document says what grows where, and the cook places every plant of its rules from it. Grass it doesn't cook: the stage places it about the camera, on **terrain alone**, by the cover painted on the terrain's tiles. So a forest with grass needs a terrain ("A terrain", above). The worked example is the same folder: its `zone/` holds every document of steps 2 to 6, and its two scripts are the editor's part, in steps 6 and 8.
+
+1. **Cook once, then make its folder.** Cook for the editor before any of the zone's files are in `content/`:
+
+   ```sh
+   cargo xtask content --cook editor
+   ```
+
+   It builds the pipeline the editor's saves cook with, and the packs the editor reads; once is enough for every zone. With the zone's files in and its terrain's tiles not written yet, the same command is refused: `` `tiles`: cell (0, 0) has no tile``. Then make `content/zones/<name>/`, where every file of steps 2 to 6 goes, beside its sidecar. To walk the example, copy its `zone/` folder there whole instead, under the zone's name, and read steps 2 to 5 against it:
+
+   ```sh
+   cp -R tools/sapphire_editor/walks/ember_wood/zone content/zones/ember_wood
+   ```
+
+2. **The document:** `<name>.foliage.ron` (`sapphire::zone::FoliageDocument`, version 5, a `Foliage(())` sidecar), with its `kinds` ("A plant", step 3). Names are identities: a rule renamed is a new rule, whose plants all move.
+3. **Its layers,** the ground plants may grow on: `layers: [(name: "wood", outlines: [[(x, z), …]])]`, in metres. A point inside an even number of a layer's outlines is out of it, so a second outline inside the first is a hole. Keep an outline just inside the terrain's edge: one lying on a cell's far edge plans the cell past it too, empty. Their order matters to grass: a terrain's cover names a layer by its place in this list, from 0.
+4. **Its rules,** placed in order, each a kind that isn't grass:
+
+   | Field | Default | What it does |
+   |---|---|---|
+   | `name`, `kind`, `on: ["<layer>"]` | needed | What it places and where |
+   | `per_100m2`, `spacing` | needed | Plants in 100 m², at most `100 / (4 × spacing²)`, and the closest two stand, from 0.25 m |
+   | `slope_degrees: (0.0, 35.0)` | `(0.0, 90.0)` | The ground's slope it grows on |
+   | `height: Some((low, high))` | any | The ground's height it grows between, in metres |
+   | `cluster: Some((scale: 24.0, contrast: 0.6))` | none | Patches about `scale` metres across; `contrast` 1 leaves bare ground between them |
+   | `avoid: […]` | none | What it keeps off, below |
+   | `scale: (0.8, 1.3)` | `(1.0, 1.0)` | Its plants' sizes, within 0.5 to 2 |
+   | `seed` | 0 | Moves where its plants stand |
+
+   **Keep-offs:** `Kinds(kinds: ["birch"], distance: 1.5)` (kinds an earlier rule placed), `Area(position: (x, y, z), shape: Sphere(radius: 6.0))` (a clearing), `Splines(names: ["path"], distance: 2.0)` (a path's verge; name the splines, since none named is every one), `Placements(distance: 1.0)` (buildings and rocks) and `Water(distance: 3.0)`. *Wrong:* ``rules[0].per_100m2`: 9 isn't above 0 and at most the 2.7777777 a spacing of 3 m allows``; `` `birch` is placed by no rule before this one``.
+5. **Its grass:** `grass: [(name: "floor", kind: "grass", on: ["meadow"], per_m2: 4.0, …)]`, after every rule: clumps a square metre, up to 64, with a rule's other fields but `spacing`. Its kind is its own, with no trunk, and it can't keep off `Placements`: paint the cover off a house instead. Where the terrain has tiles, the tiles' cover says where it grows, not the layer's outline: a sample on the layer at 255 grows it full, at 0 none. *Wrong:* `` `grass` is a rule's kind too: grass fades at the edge of its ring …``; `grass can't keep off placements yet: …`.
+6. **The zone,** then its terrain's tiles and cover. The zone names `foliage: Some("<id>")`, `terrain: Some("<id>")` and `colliders: Some("<id>")` (a zone with foliage needs a colliders document, though the terrain is its ground). New tiles are bare, so paint the cover in the same script that writes them: `TerrainEdit(edit: Cover(density: 255, layer: 1), centre: (32.0, 32.0), radius: 64.0, strength: 1.0, falloff: 0.0)`, `layer` the grass's layer by its place in the **foliage** document's list. The walk's script does both:
+
+   ```sh
+   cargo run -p sapphire_editor --profile tools --locked -- --content target/content/editor --run tools/sapphire_editor/walks/ember_wood/grow.commands.ron
+   ```
+
+   A script's paths are from its own folder. This one ends in `SaveAll`, which cooks, and waits for the cook. *Right:* exit code 0, and the zone's folder has a `.tile` a cell. *Wrong:* `the cook refused <source> at <field>: …`.
+7. **Look, in the editor:** open the `.foliage.ron`. The foliage pane draws a cell of the cook from above, each plant a dot and the grass one clump in eight, with the cell's count under it; the viewport draws the same cell in 3D, grass and all (the terrain itself it doesn't draw yet, so plants on one stand in the air). `FoliageCell(Some((x, z)))` picks a cell in a script. *Wrong:* `No grass on the plan: grass grows on terrain alone, and the zone has none`, or `… cell (x, z)'s terrain has no cook` (save, so it cooks).
+
+   **In the game,** by the zone's file name:
+
+   ```sh
+   cargo xtask content
+   SAPPHIRE_CONTENT_DIR=$PWD/target/content/desktop/ cargo run -p sapphire_sandbox --features dev --locked -- --zone ember_wood --tier desktop-high --capture target/forest.png
+   ```
+
+8. **Strokes,** where a rule is nearly right. In the pane, pick the kind, a radius and a density (0 clears, 255 is as the rule has it), and drag across the plan; on the viewport, the zone pane's brush does the same over the ground; a script says `FoliageStroke(kind: "birch", from: (x, z), to: (x, z), radius: 7.0, density: 0)` with the foliage document current. Each is one step of undo.
+   - **A kind a rule places:** the stroke thins what the rule placed, in a `.foliagetile` a cell beside the document, which names it in `strokes`. It adds no plant the rule didn't. It takes the zone's grid from its cook, so cook first.
+   - **A grass kind:** the stroke paints the terrain's cover, in the terrain's own tiles: the density is the cover's, and the layer the one the grass grows on (with several, the first whose outline holds the ground, which the pane says). It can make grass where there was none. Cover is a layer's, so all the grass on that layer follows: give two grasses you want to paint apart a layer each. A stroke that changes nothing says why: ``the stroke of `<kind>` painted nothing: the terrain has no tile there``, say, or that it's too thin. *Wrong:* `` `<kind>` is grass, which grows on terrain alone, and the zone names none: give the zone a `terrain`, or place `<kind>` by a rule``. Strokes of grass in a `.foliagetile` from before M6 G8 stay in the file and do nothing: `cargo xtask content-check` notes them (`its strokes of … do nothing`).
+   - **A wall's vines:** `FoliageWall(name: "<stroke>", kind: "<kind>", from: (x, y, z), to: (x, y, z), toward: (1.0, 0.0, 0.0), spacing: 1.0)` hangs a `Vine` cover's kind, which no rule or grass places, where the stroke meets a face 60° or steeper of the zone's colliders or its terrain (M6 G11). *Wrong:* `the stroke met no face 60° or more from level`.
+
+   The walk's, a glade cleared of birches and of grass, then saved and cooked:
+
+   ```sh
+   cargo run -p sapphire_editor --profile tools --locked -- --content target/content/editor --run tools/sapphire_editor/walks/ember_wood/stroke.commands.ron
+   ```
+
+9. **Its checks and its counts:**
+
+   ```sh
+   cargo xtask content-check
+   cargo xtask replay
+   ```
+
+   *Right:* `0 problem(s)`, and every replay at its checksums. Trunks are colliders, so a shipped zone's replays move when a rule, a stroke or a `trunk` moves a tree; grass, cover and palettes move none. `Q_COUNTS=1` on the zone's walk counts the plants held (`zone scatter plants held`), their draws (`field draws`) and the ring's clumps (`zone grass clumps held`). What a forest may cost is exit test 11's, on the benchmark's `nature-forest` ([m6-exit-run.md](m6-exit-run.md)). After walking the example, delete `content/plants/ember_birch/`, `content/plants/ember_grass/` and `content/zones/ember_wood/`: they're copies.
+
+**Walked (M6 G8, 2026-12-12):** both recipes by their blocks alone, in their order, from a checkout with nothing of the walk in `content/`, no packs and no pipeline built: a birch and a grass no zone has, and a zone of 2 × 2 cells of 32 m, deleted after. `gen-plant` made both at their default atlases with the IDs the forest names; the grow script wrote the four tiles and their cover, and its save cooked the wood; the stroke script cleared a glade and cooked again; `content-check` found 0 problems and the 52 replays kept their checksums. The capture drew birches in their `late` palette among dry grass on the terrain. In the walk before this one, a capture after the stroke and the foliage pane's plan showed the glade bare of both. Met by making the mistake, in one walk or the other: the cook with the zone in and no tiles, a changed spec without `--force`, a tree and a cover of one name, and each refusal under *Wrong* in "A plant" step 3 and "A forest" steps 4 and 5. What earlier walks got wrong is now in the steps: the cook before the zone's files, `--force`, an outline on the terrain's far edge, and the cover new tiles don't have. No Rust edit. CI's Test job reads these blocks and runs them on three OSes, but for the capture and the replays (`sapphire_editor`'s `forest_recipe`); the words and tables between them are a person's to walk.
+
 ### A zone's look: its weather, sky, wind and fog
 
 A zone's look is its own since M5 M6, as it opens and when a trip arrives in it: what it names replaces the stage's, and what it leaves out gives the stage's own back. It's all in the zone's presentation, so no replay moves. The worked example is [proving_hub.zone.ron](../content/zones/proving_hub/proving_hub.zone.ron), which the `zone-trip-hub` golden shows. Spec §5.21 ("As built (M5 M6)") is the reference.

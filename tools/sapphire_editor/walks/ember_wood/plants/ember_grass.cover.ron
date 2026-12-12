@@ -1,0 +1,23 @@
+// Ember grass: the forest recipe's grass (docs/m6-handoff.md "A plant", M6 G8): short dry clumps of opaque
+// blades. `sapphire_pipeline gen-plant` writes its sources.
+(
+    type: "sapphire::pipeline::CoverSpecies",
+    version: 2,
+    data: (
+        name: "ember_grass",
+        seed: 8802,
+        form: Grass((
+            blades: 24,
+            radius: 0.35,
+            shortest: 0.55,
+            width: 0.045,
+            lean: 0.35,
+            segments: 3,
+            root: "#7a6a3a",
+            tip: "#e6c46a",
+            wind: (sway: 0.05, bend: 0.25, flutter: 0.08, flutter_frequency: 2.4),
+        )),
+        variants: [(name: "clump", size: 0.35)],
+        palettes: [(name: "dry", tints: ["#ffffff", "#f4dca0"])],
+    ),
+)

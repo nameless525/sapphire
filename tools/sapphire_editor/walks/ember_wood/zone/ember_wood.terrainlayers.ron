@@ -1,0 +1,11 @@
+// The ground's two layers: turf, and bare soil under the trees.
+(
+    type: "sapphire::zone::TerrainLayersDocument",
+    version: 1,
+    data: (
+        layers: [
+            (name: "turf", albedo: "b27fb41e-0d0d-486b-a140-71455881dd36", normal: "03118f3d-d388-4830-a346-d134ceeeea83", tiling: 4.0),
+            (name: "soil", albedo: "b1cb04cb-3377-478d-90f0-d8cfb21d5a6f", normal: "f0e91f06-eca2-4123-834b-e8f0bfa3b977", tiling: 4.0),
+        ],
+    ),
+)

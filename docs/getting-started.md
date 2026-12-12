@@ -206,6 +206,7 @@ cargo deny check
 cargo xtask content --cook desktop                        # cook content/ into target/content/
 cargo xtask content-check                                 # what's wrong with content/, by document and field
 cargo xtask bench-content --preset ci                     # generate and cook the benchmark into target/bench/
+cargo run -p sapphire_pipeline --profile tools -- gen-plant <spec> --out content/plants  # a tree or ground cover from its spec
 cargo xtask bundle --platform android --release
 ```
 
@@ -213,6 +214,7 @@ cargo xtask bundle --platform android --release
 - **Sidecars:** the first cook of a new source asset creates its sidecar, which holds the asset's ID. Commit it with the source.
 - **CI** runs xtask as `cargo --locked xtask --locked …`, so a build that would change `Cargo.lock`, or a source without a committed sidecar, fails.
 - **`cargo xtask content-check [<file>...]`** prints everything wrong with `content/` by document and field, as the editor's Problems pane lists it: each document's parse failure or rules, the content rules of `sapphire_pipeline check`, and a cook's refusal. Its cook goes to `target/content-check/`, never `target/content/`. It fails on any problem; files it's given must be files under `content/`.
+- **`sapphire_pipeline gen-plant <spec> --out <dir>`** writes one plant's model, atlas, materials and sidecars from its species' spec (`.tree.ron` or `.cover.ron`) and prints the IDs a foliage document names. [m6-handoff.md](m6-handoff.md)'s "A plant" and "A forest" go from there to a wood in a zone.
 - **The smallest useful check** for each kind of edit is in [development-iteration.md](development-iteration.md).
 
 ### Checking content before a commit

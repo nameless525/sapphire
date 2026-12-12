@@ -1,0 +1,45 @@
+// The wood's plants (docs/m6-handoff.md "A forest", M6 G8): birches where `wood` is, off the rock, and grass where
+// the terrain's cover is `meadow`, off their trunks. `stroke.commands.ron` clears a glade in both.
+(
+    type: "sapphire::zone::FoliageDocument",
+    version: 5,
+    data: (
+        kinds: [
+            (
+                name: "birch",
+                model: Tree("e6cd6985-806d-8723-8da6-3a78f5ebaf70"),
+                trunk: Some((radius: 0.12, height: 2.0)),
+                impostor: true,
+                palette: Some("late"),
+            ),
+            (name: "grass", model: Cover("fdfe47e6-4326-868a-bc6b-91cafa09273c"), palette: Some("dry")),
+        ],
+        layers: [
+            (name: "wood", outlines: [[(4.0, 4.0), (60.0, 4.0), (60.0, 60.0), (4.0, 60.0)]]),
+            (name: "meadow", outlines: [[(1.0, 1.0), (63.0, 1.0), (63.0, 63.0), (1.0, 63.0)]]),
+        ],
+        rules: [
+            (
+                name: "birches",
+                kind: "birch",
+                on: ["wood"],
+                per_100m2: 2.0,
+                spacing: 3.0,
+                slope_degrees: (0.0, 35.0),
+                avoid: [Area(position: (48.0, 3.0, 16.0), shape: Sphere(radius: 4.0))],
+                scale: (0.8, 1.3),
+            ),
+        ],
+        grass: [
+            (
+                name: "floor",
+                kind: "grass",
+                on: ["meadow"],
+                per_m2: 4.0,
+                slope_degrees: (0.0, 40.0),
+                avoid: [Kinds(kinds: ["birch"], distance: 0.5)],
+                scale: (0.7, 1.2),
+            ),
+        ],
+    ),
+)

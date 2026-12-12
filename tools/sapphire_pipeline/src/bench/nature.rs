@@ -27,10 +27,18 @@
 //!   which the colliders stand for), its control map each sample's ground as a layer of
 //!   `ground/nature.terrainlayers.ron` blended across the areas' edges (W13b), the grounds' colour and normal
 //!   maps, its tint a broad macro tint (W13b), and its look `ground/nature.ground.material.ron` (W13b: the
-//!   family's defaults, rock over the steep slopes). The zone names it, so it collides, navigates and draws as
-//!   W12 and W13 have it, and the water's beds read it. Its one hole (W13c, `land::PIT`) is a cut at the cave
-//!   mound's west foot into a pit the simulation's colliders floor and wall, lined with rock blocks
-//!   (`prefabs/pit.assembly.ron`) merged into its cell.
+//!   family's defaults, rock over the steep slopes). The ground's look (M6 W21): the table's layers in an order of
+//!   their own ([`LAYER_ORDER`]: meadow, sand, rock, snow, then the forest floor, which Mobile-Low's four layers
+//!   draw as the meadow, so the pond's snow stays snow there); the rock a natural pattern (faceted faces, strata,
+//!   long cracks: [`crate::procedural`]'s `Rock`) repeating every 12 m, the other grounds every 4 m; the macro
+//!   tint ±13 to ±15% in value about each ground's middle, in patches of 48, 12 and 5 m, lighter and warmer on the
+//!   land's crowns and darker and cooler in its hollows (its curvature from `land`'s heights), ±3% on sand and
+//!   never darker on snow, blended across the areas' edges as the layers are; the slope rule a wide ramp, 28 to
+//!   48 degrees, read by the renderer from the ground's broad slope; and the zone's grounds' desaturation
+//!   (W20's). The zone names it, so it collides, navigates and draws as W12 and W13 have it, and the water's
+//!   beds read it. Its one hole (W13c, `land::PIT`) is a cut at the cave mound's west foot into a pit the
+//!   simulation's colliders floor and wall, lined with rock blocks (`prefabs/pit.assembly.ron`) merged into its
+//!   cell.
 //! - **Kinds of ground** (`surfaces`, W13c): the footsteps' kinds a layer of the terrain and the clearing's
 //!   ground, presentation alone. Snow's and sand's take a boot's print that falling snow or blown sand fills back
 //!   in, grass's and stone's none, so a walk leaves a trail on the frozen pond's snow and the coast's sand alone
@@ -73,7 +81,8 @@
 //!   clearing, out of every volume's reach; CI's backends hold those goldens too.
 //! - **Walks** (`walks`): rails a zone walk follows (`--zone-walk <name>`), each point at the terrain's height:
 //!   `walk` along the river and the lake to the clearing, `forest` into the forest block, `overlook` standing
-//!   over it, `edge` along its east edge where the meadow meets its floor (W13b), `coast` along the shore,
+//!   over it, `edge` along its east edge where the meadow meets its floor (W13b), `shore_edge` along the coast's
+//!   west edge where the meadow meets the sand (W21), `coast` along the shore,
 //!   `coast_dive` down the beach, `lake_shore` on the lake's west shore facing its floaters (M6 H5), `valley` down into
 //!   the valley's mist and out across its floor (M6 V2), `cave` up the mound and through the tunnel into the cave's
 //!   chamber (M6 V3), `pit` along the cave mound's foot to the cut (W13c), `trail` out across the frozen pond's snow
@@ -164,6 +173,18 @@ pub const TERRAIN_DIR: &str = "ground";
 const TERRAIN_TILING: f32 = 4.0;
 /// The ground the terrain's slope rule lays over steep ground (M6 W13b).
 const SLOPE_GROUND: &str = "rock";
+/// How far one repeat of the rock's textures reaches on the terrain, in metres (M6 W21): its faces are 2 to 6 m,
+/// so it repeats far wider than the other grounds' 4 m.
+const ROCK_TILING: f32 = 12.0;
+/// The slope rule's ramp, in degrees from level (M6 W21): wide, so rock comes in over a hillside's steepening
+/// rather than at a line, its noise breaking the line further where the tier draws it.
+const SLOPE_START: f32 = 28.0;
+const SLOPE_END: f32 = 48.0;
+/// The terrain's layers in the table's order (M6 W21), each a ground's stem: Mobile-Low draws the first
+/// [`MOBILE_LOW_LAYERS`] as they are and the rest as the zone's ground, so the meadow, sand, rock and snow keep
+/// their looks there and the forest floor, under its trees, stands in as the meadow. A ground not named here
+/// follows them, in the areas' order.
+const LAYER_ORDER: [&str; 5] = ["meadow", "sand", "rock", "snow", "forest_floor"];
 /// The grass tuft's one slot.
 pub const BLADES_SLOT: &str = "blades";
 /// The grass tuft's model, in the part's output.
@@ -1093,22 +1114,33 @@ fn probe_grid(
     }
 }
 
-/// The zone's terrain (M6 W13a): a tile a cell from the land's code ([`land::tile`]), its control map naming
-/// each sample's ground as a layer, its cover the forest block's grass (M6 W15a), the layer table of the zone's
-/// grounds (its own, then every area's, in order; a ground past the fourth stands in as the meadow's on
-/// Mobile-Low) and the terrain document naming them.
-/// Returns the document's ID, which the zone names.
-fn terrain_sources(
-    nature: &BenchNature,
-    grounds: &BTreeMap<String, Ground>,
-    sources: &mut Vec<Source>,
-) -> Result<AssetId, String> {
+/// The terrain's grounds in its layer table's order (M6 W21): the zone's own and every area's, ordered by
+/// [`LAYER_ORDER`], any it doesn't name after them in the areas' order.
+fn terrain_stems(nature: &BenchNature) -> Vec<&str> {
     let mut stems: Vec<&str> = vec![nature.ground.as_str()];
     for area in &nature.areas {
         if !stems.contains(&area.ground.as_str()) {
             stems.push(&area.ground);
         }
     }
+    // A stable sort: the grounds the order names by their place in it, the rest after, as they came.
+    stems.sort_by_key(|stem| LAYER_ORDER.iter().position(|named| named == stem).unwrap_or(LAYER_ORDER.len()));
+    stems
+}
+
+/// The zone's terrain (M6 W13a): a tile a cell from the land's code ([`land::tile`]), its control map naming
+/// each sample's ground as a layer, its tint the grounds' macro tint (M6 W21, [`macro_tint`]), its cover the forest
+/// block's grass (M6 W15a), the layer table of the zone's grounds (in [`terrain_stems`]' order; a ground past the
+/// fourth stands in as the zone's own on Mobile-Low) and the terrain document naming them.
+/// Returns the document's ID, which the zone names.
+fn terrain_sources(
+    nature: &BenchNature,
+    grounds: &BTreeMap<String, Ground>,
+    sources: &mut Vec<Source>,
+) -> Result<AssetId, String> {
+    let stems = terrain_stems(nature);
+    // What Mobile-Low draws past its layers: the zone's own ground, if it's among them, else the first.
+    let stand_in = stems.iter().position(|stem| *stem == nature.ground).filter(|&at| at < MOBILE_LOW_LAYERS);
     let mut layers = Vec::new();
     for (index, stem) in stems.iter().enumerate() {
         let ground = grounds.get(*stem).ok_or_else(|| format!("no surface `surfaces/{stem}.ptex.ron`"))?;
@@ -1116,17 +1148,23 @@ fn terrain_sources(
             name: (*stem).to_owned(),
             albedo: ground.color,
             normal: ground.normal,
-            tiling: TERRAIN_TILING,
-            low: (index >= MOBILE_LOW_LAYERS).then_some(0),
+            tiling: if *stem == SLOPE_GROUND { ROCK_TILING } else { TERRAIN_TILING },
+            low: (index >= MOBILE_LOW_LAYERS).then_some(stand_in.unwrap_or(0) as u8),
         });
     }
-    // Its look (M6 W13b): the family's defaults, and the rock ground over its steep slopes, if a ground is rock.
-    // The land is gentle: only the cave's mound passes the rule's 32 degrees, and the mound is rock already.
+    // Its look (M6 W13b): the family's defaults, and the rock ground over its steep slopes, if a ground is rock, on
+    // a wide ramp (M6 W21): the hills' flanks steepen into it, the cave's mound and the valley's walls take it.
+    // Desaturated as the zone's other grounds are (M6 W20's `tree::DESATURATION`).
     let material = TerrainMaterial {
-        slope: stems
-            .iter()
-            .position(|stem| *stem == SLOPE_GROUND)
-            .map(|layer| TerrainSlope { layer: layer as u8, ..TerrainSlope::default() }),
+        slope: stems.iter().position(|stem| *stem == SLOPE_GROUND).map(|layer| TerrainSlope {
+            layer: layer as u8,
+            start: SLOPE_START,
+            end: SLOPE_END,
+        }),
+        distance: DistanceStylization {
+            desaturation: tree::DESATURATION,
+            ..TerrainMaterial::default().distance
+        },
         ..TerrainMaterial::default()
     };
     material.validate().map_err(|error| format!("its terrain's material: {error}"))?;
@@ -1149,13 +1187,22 @@ fn terrain_sources(
                 let at = [corner[0] + i as f32 * SPACING, corner[1] + j as f32 * SPACING];
                 let ground = nature.ground_at(at);
                 let base = layer(ground);
-                let (overlay, blend) =
-                    edge_blend(nature, at, ground).map_or((0, 0), |(other, blend)| (layer(other), blend));
+                let edge = edge_blend(nature, at, ground);
+                let (overlay, blend) = edge.map_or((0, 0), |(other, blend)| (layer(other), blend));
                 // The land's holes stay (M6 W13c): they're the simulation's.
                 let land = tile.control(i, j);
                 let index = tile.index_of(i, j);
                 tile.control[index] = Control { base, overlay, blend, ..land }.pack();
-                tile.tint[index] = macro_tint(at);
+                // The tint across an edge as the layers are blended there, so it steps with neither.
+                let tint = macro_tint(at, ground);
+                tile.tint[index] = edge.map_or(tint, |(other, blend)| {
+                    let theirs = macro_tint(at, other);
+                    let share = f32::from(blend) / 255.0;
+                    std::array::from_fn(|c| {
+                        let mixed = f32::from(tint[c]) + (f32::from(theirs[c]) - f32::from(tint[c])) * share;
+                        mixed.round() as u8
+                    })
+                });
                 // The forest's grass grows on its block whole (M6 W15a), as its layer's outline says off the
                 // terrain: a full cover of its one layer there, bare everywhere else.
                 let grassy = nature.areas.iter().any(|area| area.forest && area.land().contains(at));
@@ -1226,12 +1273,70 @@ fn edge_blend<'a>(nature: &'a BenchNature, at: [f32; 2], ground: &str) -> Option
     })
 }
 
-/// The terrain's macro tint at `at` (M6 W13b), sRGB over the layers: broad patches a little darker and a little
-/// warmer or cooler, so a wide stretch of one ground doesn't read as one repeat. A function of the place alone,
-/// so neighbouring tiles agree on their shared edge.
-fn macro_tint(at: [f32; 2]) -> [u8; 4] {
-    let shade = 0.9 + 0.05 * (1.0 + land::value_noise(at[0] / 48.0, at[1] / 48.0, 0x7e47));
-    let warm = 0.04 * land::value_noise(at[0] / 23.0, at[1] / 23.0, 0x7e48);
+/// How the macro tint moves a ground (M6 W21): its value's middle and its swing either side, and its hue's swing,
+/// as shares (sRGB, over the layers).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct TintRange {
+    middle: f32,
+    value: f32,
+    hue: f32,
+}
+
+impl TintRange {
+    /// A ground's range by its stem: sand's ±3% (a beach reads pale and even); snow's none in value (at its middle
+    /// of 1 the hue's swing tilts it cool or warm, its brightest channel full, so it darkens by under 1% in luma);
+    /// rock's ±13% and no hue (its faces carry their own); the forest floor's ±13%, light enough to read under its
+    /// trees; the meadow's ±15%, which carries its broad lights and hollows over its fine texture.
+    fn of(ground: &str) -> Self {
+        match ground {
+            "sand" => Self { middle: 0.97, value: 0.03, hue: 0.02 },
+            "snow" => Self { middle: 1.0, value: 0.0, hue: 0.03 },
+            "rock" => Self { middle: 0.87, value: 0.13, hue: 0.0 },
+            "meadow" => Self { middle: 0.85, value: 0.15, hue: 0.1 },
+            _ => Self { middle: 0.87, value: 0.13, hue: 0.08 },
+        }
+    }
+}
+
+/// How far either side of a sample the macro tint reads the land's curvature, in metres.
+const CURVE_REACH: f32 = 6.0;
+/// The curvature (the heights' Laplacian, per metre) that takes the macro tint's full swing: about the land's
+/// roundest tenth, crowns and hollows (over the zone at a 10 m grid, M6 W21, its 5th and 95th percentiles were
+/// -0.0035 and 0.0028, with the bowls, mounds and banks past them).
+const CURVE_FULL: f32 = 0.003;
+
+/// The land's curvature at `at`, -1 (a hollow, at [`CURVE_FULL`] or more) to 1 (a crown): the heights' Laplacian
+/// [`CURVE_REACH`] either side, negated so that a crown is positive.
+fn crown(at: [f32; 2]) -> f32 {
+    let reach = CURVE_REACH;
+    let middle = land::height(at);
+    let around = land::height([at[0] + reach, at[1]])
+        + land::height([at[0] - reach, at[1]])
+        + land::height([at[0], at[1] + reach])
+        + land::height([at[0], at[1] - reach]);
+    let laplacian = (around - 4.0 * middle) / (reach * reach);
+    (-laplacian / CURVE_FULL).clamp(-1.0, 1.0)
+}
+
+/// How far the macro tint's patches are stretched before they're held to -1 to 1: a sum of value noise rarely
+/// leaves ±0.5, so unstretched it would draw under half of a ground's value swing.
+const PATCH_GAIN: f32 = 2.2;
+
+/// The terrain's macro tint at `at` on `ground` (M6 W13b, retuned in M6 W21), sRGB over the layers: patches at
+/// three scales, 48 m, 12 m and 5 m, darker and lighter by up to the ground's value swing ([`TintRange`]), lighter
+/// on the land's crowns and darker in its hollows, and warmer where it's lighter and cooler where it's darker, so a
+/// wide stretch of one ground reads as land, not as one repeat. The finer two weigh the most, so a view that stands
+/// whole in one broad patch keeps its own lights and darks. A function of the place and its ground alone, so
+/// neighbouring tiles agree on their shared edge.
+fn macro_tint(at: [f32; 2], ground: &str) -> [u8; 4] {
+    let range = TintRange::of(ground);
+    let crown = crown(at);
+    let broad = land::value_noise(at[0] / 48.0, at[1] / 48.0, 0x7e47);
+    let near = land::value_noise(at[0] / 12.0, at[1] / 12.0, 0x7e48);
+    let close = land::value_noise(at[0] / 5.0, at[1] / 5.0, 0x7e49);
+    let patches = (PATCH_GAIN * (0.2 * broad + 0.45 * near + 0.35 * close)).clamp(-1.0, 1.0);
+    let shade = range.middle + range.value * (0.75 * patches + 0.25 * crown);
+    let warm = range.hue * (0.5 * crown + 0.5 * patches);
     let byte = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
     [byte(shade * (1.0 + warm)), byte(shade), byte(shade * (1.0 - warm)), 255]
 }
@@ -1477,7 +1582,7 @@ fn cave_prefab() -> Vec<u8> {
     version: 1,
     data: (
         kits: {{}},
-        slots: [(name: \"stone\", tile: (2.0, 2.0))],
+        slots: [(name: \"stone\", tile: (12.0, 12.0))],
         surfaces: [],
         place: [
 {}
@@ -1657,7 +1762,7 @@ fn pit_prefab() -> Vec<u8> {
     version: 1,
     data: (
         kits: {{}},
-        slots: [(name: \"stone\", tile: (2.0, 2.0))],
+        slots: [(name: \"stone\", tile: (12.0, 12.0))],
         surfaces: [],
         place: [
 {}        ],

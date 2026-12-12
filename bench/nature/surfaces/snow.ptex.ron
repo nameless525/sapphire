@@ -1,4 +1,4 @@
-// Old, packed snow with a blue cast in its hollows. The frozen pond's ground.
+// Packed snow (M6 W21): blue-white and smooth, a cool blue in its faint hollows. The frozen pond's ground.
 (
     type: "sapphire::pipeline::ProceduralTexture",
     version: 1,
@@ -6,9 +6,9 @@
         size: 2048,
         seed: 25,
         pattern: Plain,
-        grain: (scale: 5, octaves: 6, depth: 0.1),
-        colors: [(0.0, "#a8b6c8"), (0.5, "#d4dde8"), (1.0, "#f2f4f8")],
-        relief: 0.002,
+        grain: (scale: 5, octaves: 5, depth: 0.05),
+        colors: [(0.0, "#c4d2e8"), (0.5, "#e0e8f4"), (1.0, "#f6f9fd")],
+        relief: 0.0015,
         roughness: (0.5, 0.8),
         specular: 0.3,
     ),

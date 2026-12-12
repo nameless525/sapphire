@@ -498,17 +498,15 @@ fn the_day_keys_blue_air_and_no_night_by_day() {
     const { assert!(tree::DESATURATION <= look_rule::OPEN_DESATURATION) };
 }
 
-/// The zone's own materials keep the look rule (M6 W23), so its cook warns of none: all but the terrain's
-/// (`{TERRAIN_DIR}/{PART}.ground.material.ron`), left out until it names its own distance (M6 W21).
+/// The zone's own materials keep the look rule (M6 W23), its terrain's among them, so its cook warns of none.
 #[test]
 fn the_zones_materials_keep_the_look_rule() {
     let (sources, _) = generated(Preset::Ci);
+    let materials: Vec<&Source> =
+        sources.values().filter(|source| crate::material::is_source(Path::new(&source.path))).collect();
     let terrain = format!("{TERRAIN_DIR}/{PART}.ground.material.ron");
-    let materials: Vec<&Source> = sources
-        .values()
-        .filter(|source| crate::material::is_source(Path::new(&source.path)) && source.path != terrain)
-        .collect();
-    assert!(materials.len() >= 5, "its grounds among {}", materials.len());
+    assert!(materials.len() >= 6, "its grounds among {}", materials.len());
+    assert!(materials.iter().any(|source| source.path == terrain), "the terrain's");
     for source in materials {
         let document = crate::material::read(&source.bytes).unwrap();
         assert_eq!(look_rule::material_warning(&document), None, "{}", source.path);
@@ -992,4 +990,126 @@ fn the_floaters_lie_on_their_water() {
     let pads = &lake[..floaters::LILY_PADS];
     assert!(pads.iter().all(|pad| distance(pad.at) < 13.0), "the pads near");
     assert!(lake.iter().all(|floater| distance(floater.at) < 30.0), "the boat and crates in view");
+}
+
+/// The generated terrain's layer table and its tiles, by cell.
+fn terrain_tiles(
+    sources: &BTreeMap<String, Source>,
+    zone: &ZoneDocument,
+) -> (TerrainLayersDocument, BTreeMap<[i32; 2], TileFile>) {
+    let by_id: BTreeMap<AssetId, &Source> =
+        sources.values().map(|source| (asset_id(PART, &source.path), source)).collect();
+    let text = std::str::from_utf8(&by_id[&zone.terrain.expect("terrain")].bytes).unwrap();
+    let document = TerrainDocument::from_ron(text).unwrap();
+    let table = TerrainLayersDocument::from_ron(std::str::from_utf8(&by_id[&document.layers].bytes).unwrap())
+        .unwrap();
+    let tiles = document
+        .tiles
+        .iter()
+        .map(|entry| (entry.cell, TileFile::read(&by_id[&entry.tile].bytes).unwrap()))
+        .collect();
+    (table, tiles)
+}
+
+/// M6 W21: Mobile-Low's four layers are the meadow, sand, rock and snow, in the table's order, and the forest floor
+/// past them stands in as the meadow, so the frozen pond's snow draws as snow there; the rock repeats at its own
+/// 12 m, the slope rule names it on its 28 to 48 degree ramp, and the terrain desaturates as the zone's other
+/// grounds do.
+#[test]
+fn mobile_lows_layers_keep_the_snow_and_the_forest_floor_stands_in_as_the_meadow() {
+    let (sources, zone) = generated(Preset::Ci);
+    let (table, _) = terrain_tiles(&sources, &zone);
+    let names: Vec<&str> = table.layers.iter().map(|layer| layer.name.as_str()).collect();
+    assert_eq!(names, ["meadow", "sand", "rock", "snow", "forest_floor"]);
+    let lows: Vec<Option<u8>> = table.layers.iter().map(|layer| layer.low).collect();
+    assert_eq!(lows, [None, None, None, None, Some(0)]);
+    let tilings: Vec<f32> = table.layers.iter().map(|layer| layer.tiling).collect();
+    assert_eq!(tilings, [4.0, 4.0, 12.0, 4.0, 4.0]);
+    let by_id: BTreeMap<AssetId, &Source> =
+        sources.values().map(|source| (asset_id(PART, &source.path), source)).collect();
+    let material = &by_id[&table.material.expect("a material")].bytes;
+    let material: TerrainMaterial =
+        sapphire_serialize::from_ron(std::str::from_utf8(material).unwrap()).unwrap();
+    assert_eq!(material.slope, Some(TerrainSlope { layer: 2, start: 28.0, end: 48.0 }));
+    assert_eq!(material.distance.desaturation, tree::DESATURATION);
+}
+
+/// M6 W21: the macro tint's range by ground: sand within ±3% of its pale middle, snow its brightest channel full and
+/// its luminance within 1%, rock grey (no hue of the tint's), the meadow within ±15% of its middle and spreading
+/// across most of it; warmer on the land's crowns than in its hollows.
+#[test]
+fn the_macro_tint_keeps_each_grounds_range() {
+    let unit = |byte: u8| f32::from(byte) / 255.0;
+    let mut spread = BTreeMap::<&str, (f32, f32)>::new();
+    let (mut warm_crowns, mut warm_hollows) = ((0.0, 0), (0.0, 0));
+    for step in 0..4_000 {
+        let at = [-1000.0 + (step % 80) as f32 * 25.3, -620.0 + (step / 80) as f32 * 24.7];
+        for ground in ["meadow", "forest_floor", "rock", "sand", "snow"] {
+            let [r, g, b, a] = macro_tint(at, ground);
+            assert_eq!(a, 255);
+            let value = unit(g);
+            let range = TintRange::of(ground);
+            assert!(
+                (value - range.middle).abs() <= range.value + 1.0 / 255.0,
+                "{ground} at {at:?}: {value} out of {range:?}"
+            );
+            if ground == "rock" {
+                assert!(r == g && g == b, "rock at {at:?}: {r} {g} {b}");
+            }
+            if ground == "snow" {
+                assert_eq!(r.max(g).max(b), 255, "snow at {at:?}");
+                let luminance = 0.2126 * unit(r) + 0.7152 * unit(g) + 0.0722 * unit(b);
+                assert!(luminance >= 0.99, "snow at {at:?}: {luminance}");
+            }
+            let held = spread.entry(ground).or_insert((f32::MAX, f32::MIN));
+            *held = (held.0.min(value), held.1.max(value));
+            if ground == "meadow" {
+                let crown = crown(at);
+                let warmth = unit(r) - unit(b);
+                if crown > 0.5 {
+                    warm_crowns = (warm_crowns.0 + warmth, warm_crowns.1 + 1);
+                } else if crown < -0.5 {
+                    warm_hollows = (warm_hollows.0 + warmth, warm_hollows.1 + 1);
+                }
+            }
+        }
+    }
+    let (low, high) = spread["meadow"];
+    assert!(high - low > 0.27, "the meadow's tint spans {low} to {high}");
+    assert!(warm_crowns.1 > 20 && warm_hollows.1 > 20, "{warm_crowns:?} crowns, {warm_hollows:?} hollows");
+    let mean = |(sum, count): (f32, u32)| sum / count as f32;
+    assert!(mean(warm_crowns) > 0.015 && mean(warm_hollows) < -0.015, "{warm_crowns:?}, {warm_hollows:?}");
+}
+
+/// M6 W21: the macro tint is the place's, so each tile's edge holds its neighbour's tint there, byte for byte,
+/// across every edge of the terrain's tiles.
+#[test]
+fn each_tiles_tint_agrees_with_its_neighbours_on_their_edge() {
+    let (sources, zone) = generated(Preset::Ci);
+    let (_, tiles) = terrain_tiles(&sources, &zone);
+    let mut edges = 0;
+    for (&[x, z], tile) in &tiles {
+        let last = tile.side - 1;
+        if let Some(east) = tiles.get(&[x + 1, z]) {
+            for j in 0..tile.side {
+                assert_eq!(
+                    tile.tint[tile.index_of(last, j)],
+                    east.tint[east.index_of(0, j)],
+                    "({x}, {z}) east {j}"
+                );
+            }
+            edges += 1;
+        }
+        if let Some(south) = tiles.get(&[x, z + 1]) {
+            for i in 0..tile.side {
+                assert_eq!(
+                    tile.tint[tile.index_of(i, last)],
+                    south.tint[south.index_of(i, 0)],
+                    "({x}, {z}) south {i}"
+                );
+            }
+            edges += 1;
+        }
+    }
+    assert!(edges > 1_000, "{edges} edges");
 }

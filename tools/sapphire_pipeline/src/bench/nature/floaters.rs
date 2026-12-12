@@ -1,5 +1,6 @@
 //! The nature zone's floaters (M6 H5): instances that ride the water, each its own small mesh made here, since no kit
-//! is under `bench/` (parametric shapes only), drawn with the zone's grounds.
+//! is under `bench/` (parametric shapes only), drawn with the zone's grounds, the crates and the boat in a plain brown
+//! of their own (`TIMBER_MATERIAL`, M6 W21).
 //!
 //! - **The lake** ([`LILY_PADS`] lily pads clustered off its west shore, three crates and a small boat moored beyond
 //!   them): what `water-floaters` shows from the shore (`--zone-walk lake_shore`), every one riding on every tier.
@@ -15,18 +16,21 @@
 use std::collections::BTreeMap;
 
 use sapphire_assets::AssetId;
+use sapphire_assets::material::{DistanceStylization, EnvironmentMaterial};
 use sapphire_synthetic_zone::nature as simulation;
 use sapphire_synthetic_zone::nature::land::{self, seed, unit};
 use sapphire_zone::Floats;
 use sapphire_zone::document::Instance;
 
 use super::{PART, glb};
-use crate::bench::{BenchError, Source, asset_id};
+use crate::bench::{BenchError, Source, asset_id, document_bytes};
 use crate::gltf_writer::Geometry;
+use crate::material::MaterialSettings;
 use crate::meta::{ImportSettings, MeshSettings};
 use crate::optimize::LodSettings;
 use crate::samples::noise;
 use crate::samples::shapes::{cuboid, prism, sphere};
+use crate::tree;
 
 /// How many lily pads float on the lake.
 pub const LILY_PADS: usize = 12;
@@ -44,7 +48,7 @@ pub const BUOY_SPACING: f32 = 4.0;
 /// How deep the sea must be under a buoy, in metres: none stands on the beach.
 const BUOY_DEPTH: f32 = 2.0;
 
-/// Each mesh's file in the part's output, its one slot's ground, and its shape.
+/// Each mesh's file in the part's output, its one slot's ground (none: timber), and its shape.
 const LILY_PAD: &str = "floaters/lily_pad.glb";
 const CRATE: &str = "floaters/crate.glb";
 const HULL: &str = "floaters/boat.glb";
@@ -52,23 +56,45 @@ const BUOY: &str = "floaters/buoy.glb";
 /// Their one slot.
 const SLOT: &str = "body";
 
-/// The floaters' meshes as sources, their slots drawn with `ground(stem)`'s material, and the instances that place
-/// them.
+/// The crates' and the hull's material (M6 W21), weathered timber: no ground's, so a ground's palette never turns
+/// them green, and no texture, since the nearest stands 25 m from its walk.
+const TIMBER_MATERIAL: &str = "materials/timber.material.ron";
+/// Its linear base colour.
+const TIMBER_BASE: [f32; 4] = [0.2, 0.125, 0.062, 1.0];
+
+fn timber_material() -> EnvironmentMaterial {
+    EnvironmentMaterial {
+        base_color: TIMBER_BASE,
+        roughness: 0.9,
+        specular_clamp: 0.25,
+        wrap: 0.4,
+        distance: DistanceStylization { start: 30.0, end: 400.0, desaturation: tree::DESATURATION },
+        ..EnvironmentMaterial::default()
+    }
+}
+
+/// The floaters' meshes as sources, their slots drawn with `ground(stem)`'s material or `TIMBER_MATERIAL`'s, and
+/// the instances that place them.
 pub fn floaters(
     ground: &dyn Fn(&str) -> Result<AssetId, BenchError>,
 ) -> Result<(Vec<Source>, Vec<Instance>), BenchError> {
-    let meshes: [(&str, &str, Geometry); 4] = [
-        (LILY_PAD, "meadow", prism(8, 0.5, 0.02)),
-        (CRATE, "forest_floor", cuboid([0.5, 0.5, 0.5])),
+    let meshes: [(&str, Option<&str>, Geometry); 4] = [
+        (LILY_PAD, Some("meadow"), prism(8, 0.5, 0.02)),
+        (CRATE, None, cuboid([0.5, 0.5, 0.5])),
         // Six sides about Y, a corner on +Z and -Z: stretched along Z by its instance, a hull pointed at either end.
-        (HULL, "forest_floor", prism(6, 1.0, 0.3)),
-        (BUOY, "snow", sphere(0.4, 12, 8)),
+        (HULL, None, prism(6, 1.0, 0.3)),
+        (BUOY, Some("snow"), sphere(0.4, 12, 8)),
     ];
-    let mut sources = Vec::new();
+    let timber = asset_id(PART, TIMBER_MATERIAL);
+    let mut sources = vec![Source::asset(
+        TIMBER_MATERIAL,
+        document_bytes(&timber_material()),
+        ImportSettings::Material(MaterialSettings::default()),
+    )];
     for (path, stem, geometry) in &meshes {
         let settings = MeshSettings {
             lods: LodSettings::none(),
-            materials: BTreeMap::from([(SLOT.to_owned(), ground(stem)?)]),
+            materials: BTreeMap::from([(SLOT.to_owned(), stem.map_or(Ok(timber), ground)?)]),
             ..MeshSettings::default()
         };
         let name = path.trim_start_matches("floaters/").trim_end_matches(".glb");

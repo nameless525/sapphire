@@ -1,4 +1,5 @@
-// Forest floor: dark earth under needles and leaf litter, a little moss. The forest block's ground.
+// Forest floor (M6 W21): a lifted olive, mossy green in its low patches and pale, dry leaf litter on its high
+// ones, light enough to read under the canopy's shade. The forest block's ground.
 (
     type: "sapphire::pipeline::ProceduralTexture",
     version: 1,
@@ -6,8 +7,8 @@
         size: 2048,
         seed: 22,
         pattern: Plain,
-        grain: (scale: 10, octaves: 7, depth: 0.35),
-        colors: [(0.0, "#2e2a1e"), (0.5, "#4a3e2a"), (1.0, "#5e6a34")],
+        grain: (scale: 10, octaves: 7, depth: 0.3),
+        colors: [(0.0, "#4e6a34"), (0.35, "#6a7a3e"), (0.7, "#80803e"), (1.0, "#a08c5a")],
         relief: 0.008,
         roughness: (0.85, 1.0),
         specular: 0.05,

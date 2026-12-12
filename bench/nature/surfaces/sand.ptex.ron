@@ -1,4 +1,4 @@
-// Pale beach sand, finely grained. The coast's ground.
+// Beach sand (M6 W21): pale cream, smooth and finely grained. The coast's ground.
 (
     type: "sapphire::pipeline::ProceduralTexture",
     version: 1,
@@ -6,9 +6,9 @@
         size: 2048,
         seed: 23,
         pattern: Plain,
-        grain: (scale: 12, octaves: 6, depth: 0.12),
-        colors: [(0.0, "#b8a682"), (0.5, "#d2c29c"), (1.0, "#e6d8b6")],
-        relief: 0.003,
+        grain: (scale: 12, octaves: 6, depth: 0.06),
+        colors: [(0.0, "#f0e8d6"), (0.5, "#f7f1e0"), (1.0, "#fdf9ee")],
+        relief: 0.002,
         roughness: (0.75, 0.95),
         specular: 0.1,
     ),

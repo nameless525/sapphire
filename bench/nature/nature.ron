@@ -85,6 +85,9 @@
             // North along the forest's east edge, 6 m out on the meadow, where the two grounds meet: the terrain's
             // blend up close (M6 W13b).
             (name: "edge", points: [(6.0, -40.0), (6.0, -160.0)], corridor: false),
+            // North along the coast's west edge, 6 m out on the meadow, where the meadow meets the sand: an edge
+            // between two of Mobile-Low's four layers (M6 W21), as `edge`'s forest floor draws as the meadow there.
+            (name: "shore_edge", points: [(826.0, -40.0), (826.0, -160.0)], corridor: false),
             // On the river's east bank below its fall (M6 H3b), a few steps toward it, then still: the fall, its
             // foot's foam and mist, and the rapids past the rock above it, for the falls' goldens.
             (name: "falls", points: [(247.0, -420.0), (245.1, -420.6)]),

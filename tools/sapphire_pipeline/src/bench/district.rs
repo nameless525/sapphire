@@ -1745,7 +1745,7 @@ fn texture_sets(
             path: path.clone(),
             why: format!("at {} texels: {error}", scale.texture_size),
         })?;
-        let text = document_bytes(&surface);
+        let text = surface_bytes(&surface);
         let name = format!("set_{set:03}");
         let maps = SurfaceMap::ALL.map(|map| {
             let path = format!("textures/{name}.{}.ptex.ron", map_name(map));
@@ -1808,6 +1808,17 @@ fn vary(family: &ProceduralTexture, set: u32, size: u32) -> ProceduralTexture {
         joint_color: family.joint_color.map(tint),
         ..family.clone()
     }
+}
+
+/// A surface's document at the oldest version that holds it ([`ProceduralTexture::oldest_version`]), so the
+/// district's textures keep their bytes when the document's version moves for a pattern they don't use (M6 W21's
+/// `Rock`).
+fn surface_bytes(surface: &ProceduralTexture) -> Vec<u8> {
+    let text = String::from_utf8(document_bytes(surface)).expect("a document is text");
+    let written = format!("\n    version: {},\n", ProceduralTexture::VERSION);
+    let oldest = format!("\n    version: {},\n", surface.oldest_version());
+    debug_assert!(text.contains(&written), "a document's envelope writes its version");
+    text.replacen(&written, &oldest, 1).into_bytes()
 }
 
 /// An environment material reading a set's maps: its colour, normal and mask.

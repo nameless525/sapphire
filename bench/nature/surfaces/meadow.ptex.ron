@@ -1,4 +1,7 @@
-// Meadow turf: soft, mottled green with a little earth showing. The ground of the nature zone outside its areas.
+// Meadow turf (M6 W21): a fresh yellow-green, cooler in its low grain and lighter on its high. Its grain is fine
+// (tufts of 25 cm at the terrain's 4 m repeat) so that the repeat averages out a few metres off and never reads as a
+// grid: the land's broad lights and hollows are the macro tint's (`bench::nature::macro_tint`). The ground of the
+// nature zone outside its areas.
 (
     type: "sapphire::pipeline::ProceduralTexture",
     version: 1,
@@ -6,9 +9,9 @@
         size: 2048,
         seed: 21,
         pattern: Plain,
-        grain: (scale: 6, octaves: 7, depth: 0.25),
-        colors: [(0.0, "#4a6a2e"), (0.55, "#6a8c3c"), (1.0, "#8ea852")],
-        relief: 0.006,
+        grain: (scale: 16, octaves: 6, depth: 0.25),
+        colors: [(0.0, "#60924c"), (0.35, "#74a24c"), (0.65, "#8ab250"), (1.0, "#a8c860")],
+        relief: 0.004,
         roughness: (0.8, 1.0),
         specular: 0.06,
     ),

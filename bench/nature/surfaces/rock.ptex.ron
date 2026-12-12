@@ -1,15 +1,18 @@
-// Grey-brown rock in broken slabs. The cave's and the valley's ground.
+// Natural rock (M6 W21): grey faces, warm in their lightest tones and blue-grey in their dark ones (so they read
+// blue-grey in shade, and the sun warms them), of 2 to 6 m at the terrain's 12 m repeat, each leaning its own way and
+// creased into the next, banded by strata and split by a few long cracks, with no grout. The cave's and the valley's
+// ground, and the slope rule's.
 (
     type: "sapphire::pipeline::ProceduralTexture",
-    version: 1,
+    version: 2,
     data: (
         size: 2048,
         seed: 24,
-        pattern: Stones((cells: 4, joint: 0.006, bevel: 0.02)),
-        grain: (scale: 8, octaves: 7, depth: 0.4),
-        colors: [(0.0, "#56524a"), (0.6, "#77716a"), (1.0, "#948c80")],
-        joint_color: "#2e2c28",
-        relief: 0.012,
+        pattern: Rock((facets: 3, bevel: 0.03, tilt: 0.6, strata: 7, banding: 0.6, cracks: 2, crack: 0.005)),
+        grain: (scale: 8, octaves: 7, depth: 0.25),
+        colors: [(0.0, "#747c8a"), (0.5, "#9a9ea2"), (1.0, "#c0beb6")],
+        joint_color: "#565a62",
+        relief: 0.03,
         roughness: (0.6, 0.9),
         specular: 0.2,
     ),

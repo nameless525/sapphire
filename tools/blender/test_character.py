@@ -13,8 +13,10 @@ from this checkout. With `--check`, it then runs the add-on's Check on the folde
 draws their sheet; with `--hull`, it shows the body's hull preview and confirms it doubles the body; with
 `--refusals`, it confirms what the export refuses and warns of (`confirm_refusals`). With
 `--send <content tree>` it exports with Send (M6 C4) into a content tree that holds `--out`, where a running
-`cargo xtask content --watch` cooks it; `--skin-shade r,g,b` changes the skin's shade color first, so a
-re-export changes something to see.
+`cargo xtask content --watch` cooks it. Two edits make a re-export change something to see: `--taller
+<metres>` raises the hair's crown by that much, moving the mesh and no joint, slot or region, and shows
+however the character's materials are bound; `--skin-shade r,g,b` changes the skin's shade color in the
+glTF's own material, which shows only until `new-character` has bound material documents in its place.
 
 The character is made here from numbers, so it is the project's own (MIT): a figure about 1.6 m tall, facing
 -Y, on a 17-joint armature, in four objects and four materials, each set with what the importer reads. Its
@@ -147,6 +149,13 @@ def parse_arguments():
         "--skin-shade",
         default="",
         help="the Skin material's shade color as r,g,b, in place of the committed character's: a changed export",
+    )
+    parser.add_argument(
+        "--taller",
+        type=float,
+        default=0.0,
+        metavar="METRES",
+        help="raise the hair's crown by this much: a changed mesh, its joints, slots and material IDs as they were",
     )
     return parser.parse_args(argv)
 
@@ -406,7 +415,7 @@ def head_parts(sapphire, collection, rig, proxy):
     return objects
 
 
-def hair(sapphire, collection, rig, proxy):
+def hair(sapphire, collection, rig, proxy, taller):
     bm = bmesh.new()
     made = bmesh.ops.create_icosphere(bm, subdivisions=2, radius=HEAD_RADIUS + 0.02)
     bmesh.ops.translate(bm, vec=(HEAD_CENTER[0], HEAD_CENTER[1] + 0.01, HEAD_CENTER[2]), verts=made["verts"])
@@ -421,6 +430,11 @@ def hair(sapphire, collection, rig, proxy):
             loop[uv].uv = (0.5 + 0.5 * math.atan2(co.y, co.x) / math.pi, (co.z - 1.5) / 0.25)
     bm.faces.index_update()
     band = [face.index for face in bm.faces if face.calc_center_median().z < HAIR_BAND]
+    if taller:
+        # Stretched from the band up, the crown by all of it, so the band, its faces and the cap's edge stay.
+        crown = max(vertex.co.z for vertex in bm.verts)
+        for vertex in bm.verts:
+            vertex.co.z += taller * max(vertex.co.z - HAIR_BAND, 0.0) / (crown - HAIR_BAND)
     rigid(bm, "head")
     obj = mesh_object("Hair", bm, [material(sapphire, "Hair")], collection, rig, HAIR_LOCAL)
     obj.data.shade_flat()
@@ -448,7 +462,7 @@ def proxy(name, collection, center, radii):
     return obj
 
 
-def build(sapphire):
+def build(sapphire, taller=0.0):
     collection = bpy.context.scene.collection
     rig = armature(collection)
     head_proxy = proxy("HeadProxy", collection, HEAD_CENTER, (HEAD_RADIUS,) * 3)
@@ -456,7 +470,7 @@ def build(sapphire):
     hair_proxy = proxy("HairProxy", collection, (0.0, 0.01, 1.58), (0.1, 0.11, 0.09))
     body(sapphire, collection, rig)
     head_parts(sapphire, collection, rig, head_proxy)
-    hair(sapphire, collection, rig, hair_proxy)
+    hair(sapphire, collection, rig, hair_proxy, taller)
     for removed in (head_proxy, hair_proxy):
         mesh = removed.data
         bpy.data.objects.remove(removed)
@@ -604,7 +618,7 @@ def main():
         MATERIALS["Skin"] = (base, {**extras, "shade_color": tuple(float(c) for c in args.skin_shade.split(","))})
     empty_scene()
     sapphire = enable_addon(args.installed)
-    build(sapphire)
+    build(sapphire, args.taller)
     if args.hull:
         confirm_hull(sapphire)
     out = os.path.abspath(args.out)

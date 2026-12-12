@@ -119,7 +119,7 @@ blender -b --factory-startup --python tools/blender/test_character.py -- \
     --check --pipeline target/tools/sapphire_pipeline
 ```
 
-`--hull` also confirms the hull preview, `--refusals` what the export refuses and warns of (into a temporary file), and `--bake <folder>` bakes the face's masks there and draws their sheet. `--send <content tree>` exports with Send into a tree that holds `--out`, and `--skin-shade r,g,b` changes the skin's shade color first, so a re-export into a running loop has something to show. It uses the add-on installed in Blender if there is one (`--installed` requires it), else the checkout's. Each run writes the same bytes on Blender 5.2.0 LTS.
+`--hull` also confirms the hull preview, `--refusals` what the export refuses and warns of (into a temporary file), and `--bake <folder>` bakes the face's masks there and draws their sheet. `--send <content tree>` exports with Send into a tree that holds `--out`, and two options give a re-export into a running loop something to show: `--taller <metres>` stretches the hair's cap up, and `--skin-shade r,g,b` changes the skin's shade color (which shows only until `new-character` binds the character's own material documents). It uses the add-on installed in Blender if there is one (`--installed` requires it), else the checkout's. Each run writes the same bytes on Blender 5.2.0 LTS.
 
 ## The test tree
 

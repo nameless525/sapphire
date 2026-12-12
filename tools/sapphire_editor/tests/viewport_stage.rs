@@ -19,7 +19,7 @@ use egui::mutex::RwLock;
 use egui_kittest::kittest::Queryable as _;
 use egui_kittest::{Harness, TestRenderer};
 use egui_wgpu::RendererOptions;
-use game_combat::combat::{CombatOption, no_bindings};
+use game_combat::combat::{Combat, CombatOption, no_bindings};
 use game_combat::documents::FightDocuments;
 use game_combat::fight::Fight;
 use sapphire_assets::ui::UiDocument;
@@ -36,8 +36,8 @@ use sapphire_editor::screen::{Aspect, StandIn};
 use sapphire_editor::shell::Pane;
 use sapphire_editor::viewport::GraphSource;
 use sapphire_editor::viewport::{
-    OutsideView, SETTLING_FRAMES, StageView, TimelineShown, ViewShow, ZoneMarks, on_pixels, play_frames,
-    play_timeline, stand, stand_zone_fight, stand_zone_stage,
+    OutsideView, SETTLING_FRAMES, StageView, TimelineShown, ViewShow, ZoneMarks, controls_of, on_pixels,
+    play_frames, play_timeline, stand, stand_fight, stand_zone_fight, stand_zone_stage,
 };
 use sapphire_editor::{Editor, Options};
 use sapphire_gameplay::replay::{LiveMoves, SCENARIOS, find_scenario};
@@ -51,8 +51,8 @@ use sapphire_rhi::{GpuContext, wgpu};
 use sapphire_stage::lookdev::{LookDevDesc, Shot};
 use sapphire_stage::scene::TownLook;
 use sapphire_stage::vfx::{EffectAt, EffectPlace};
-use sapphire_stage::{Content, Readback, Stage, headless_gpu, lookdev};
-use sapphire_time::Stopwatch;
+use sapphire_stage::{CaptureTextures, Content, Readback, Stage, headless_gpu, lookdev};
+use sapphire_time::{FixedStepConfig, FixedStepDriver, Stopwatch};
 use sapphire_tod::TodTimeline;
 use sapphire_tod::light_rig::LightRigLibrary;
 use sapphire_vfx::EffectLibrary;
@@ -869,15 +869,20 @@ fn simulated(view: &mut StageView) -> &Simulation {
 /// The fight with no renderer, editor or anything else: what `moves` and the script come to by themselves, set up
 /// from the cook's CPU content as the game's is.
 fn headless(moves: &LiveMoves, ticks: u64) -> u64 {
-    let mut content = Content::new(&host(), game_combat::playable::KIND, lookdev::SKY).expect("the cook");
-    let option = CombatOption::Fight { script: Some(SCRIPT.to_owned()), party: false };
+    headless_on(&host(), moves, Some(SCRIPT), ticks).simulation().checksum()
+}
+
+/// The fight on `host`'s cook played by `script`, or by nobody, after `ticks`.
+fn headless_on(host: &Host, moves: &LiveMoves, script: Option<&str>, ticks: u64) -> Combat {
+    let mut content = Content::new(host, game_combat::playable::KIND, lookdev::SKY).expect("the cook");
+    let option = CombatOption::Fight { script: script.map(str::to_owned), party: false };
     let mut fight = Fight::default();
-    fight.documents = FightDocuments::read(host().content()).expect("the cook's documents");
+    fight.documents = FightDocuments::read(host.content()).expect("the cook's documents");
     let mut combat = fight.prepare_stock_fight_on(&option, moves.clone(), &mut content).expect("sets up");
     for _ in 0..ticks {
         combat.step(&mut no_bindings);
     }
-    combat.simulation().checksum()
+    combat
 }
 
 /// Asks for a run by the script, and starts it with a frame.
@@ -4579,6 +4584,212 @@ fn a_ramps_stop_shows_on_the_look_pane_after_its_cook_as_a_capture_of_that_cook(
         assert!(disagree <= 48, "{tier:?}: the pane moved where the ramp isn't worn: {disagree} pixels");
     }
     assert_eq!(view.stands(), 3, "stood once, and again on each landed cook");
+    drop((harness, view));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The look-dev character's graph, by its sidecar's ID.
+const CHARACTER_GRAPH_ID: &str = "b7f2c9a4-6e13-4d8a-a5c0-1e94d7b23f68";
+
+/// Passes and frames, as a window runs them, until the editor has landed `count` cooks.
+fn land_cooks(
+    harness: &mut Harness<'_, Editor>,
+    view: &mut StageView,
+    gpu: &Arc<GpuContext>,
+    painter: &Painter,
+    count: u64,
+) {
+    let waited = Stopwatch::start();
+    while harness.state().cooks_landed() < count {
+        assert!(
+            waited.elapsed().as_secs() < 300,
+            "cook {count} never landed: {:?}",
+            harness.state().cook_refusal()
+        );
+        harness.step();
+        view.draw(gpu, &mut painter.renderer.write(), harness.state_mut().viewport_frame());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// A run the viewport played with no key held, for a stage of its own to play again: its moves and documents, and
+/// each frame's time and size. Its textures were brought whole from its second frame: a run streams them as the game
+/// does, a level landing on whichever frame its read finishes, and temporal AA carries the difference, so two captures
+/// of one streamed run differed in up to 3,435 pixels by up to 8 codes.
+struct Ran {
+    moves: LiveMoves,
+    documents: FightDocuments,
+    frames: Vec<(f64, (u32, u32))>,
+}
+
+/// The frame `ran` ended on, as a stage stood on `host`'s cook draws it: the run from its first step, a frame for
+/// each of its frames, over the same times and at the same sizes, its textures whole from its second frame, as the
+/// run's are ([`Ran`]).
+fn capture_run(host: &Host, gpu: &Arc<GpuContext>, ran: &Ran) -> Image {
+    let option = CombatOption::Fight { script: None, party: false };
+    let mut stage =
+        stand_fight(host, gpu, &option, ran.documents.clone(), ran.moves.clone()).expect("the run stands");
+    stage.show.controls = Some(controls_of(&ran.documents).expect("the game's bindings"));
+    let mut driver = FixedStepDriver::new(FixedStepConfig::default());
+    let mut last = ran.frames[0].0;
+    let mut image = None;
+    for (index, &(now, (width, height))) in ran.frames.iter().enumerate() {
+        let frame_time = Duration::from_secs_f64(now - std::mem::replace(&mut last, now));
+        let steps = driver.advance(frame_time);
+        for _ in 0..steps.count {
+            stage.fixed_step();
+        }
+        let dt = frame_time.as_secs_f32();
+        let show = &mut stage.show.fight.show;
+        show.drive_camera(dt, sapphire_math::Vec2::ZERO, 0.0);
+        show.end_cue_frame(&mut stage.scene, dt, dt, steps.alpha, &mut ());
+        let target = stage.target(width, height, wgpu::TextureUsages::COPY_SRC);
+        let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+        if index + 1 == ran.frames.len() {
+            let readback = Readback::new(&stage.gpu, width, height);
+            stage.render(&view, steps.alpha, |graph, target| readback.record(graph, target)).expect("draws");
+            stage.check_gpu().expect("no errors");
+            image = Some(Image { width, pixels: readback.read(&stage.gpu).expect("reads") });
+        } else {
+            stage.render(&view, steps.alpha, |_, _| {}).expect("draws");
+        }
+        stage.scene.end_frame();
+        stage.capture_textures = CaptureTextures::Whole;
+    }
+    image.expect("a frame")
+}
+
+/// Exit test 9's graph clause (M6 T17b, Z1). The graph pane draws no stage, so its half is its live state, by value,
+/// and the viewport beside it has the pixels. A script moves the heroine's standing sample off the ground blend's
+/// rest point, so standing plays a share of the slow walk, and saves; once the save's cook lands, a run in the
+/// viewport (a fighter the fixed step poses takes her graph's pose only once it has stepped):
+///
+/// - draws the frame a stage stood on a `cargo xtask content` cook of the same edit does after the same frames, to
+///   the bound two runs of the renderer agree to ([`assert_runs_agree`]), and not the one the unedited cook gives,
+///   with no pipeline built on first use;
+/// - shows on the pane the live state a fight with no renderer comes to on that cook at the same tick, value for
+///   value, and not the unedited cook's.
+///
+/// Its undo, saved and cooked, gives back the document's bytes, the pixels and the live state.
+#[test]
+#[ignore = "needs a GPU, this tree's pipeline and its cache: cargo xtask content and cargo xtask content --cook editor"]
+fn a_graphs_edit_shows_on_its_pane_and_the_stage_after_its_cook() {
+    // Long enough that temporal AA holds nothing of the first frame, whose textures streamed ([`Ran`]).
+    const TICK: u64 = 150;
+    let (dir, plan) = cooked_copy("graph_edit");
+    let graph = dir.join("content/lookdev/character/character.animgraph.ron");
+    let before = std::fs::read(&graph).expect("the graph");
+    let gpu = device();
+    let painter = Painter::new(&gpu, PLAIN);
+    let mut editor = Editor::new(Options {
+        file: Some(dir.join("content/combat/player/player.moves.ron")),
+        content: Some(plan.packs.clone()),
+        link: None,
+        pipeline: None,
+        game: None,
+    });
+    editor.documents_mut().set_roots(vec![dir.join("content")]);
+    editor.documents_mut().rescan().expect("a look");
+    editor.cook_with(Box::new(Pipeline::new(plan.clone())));
+    editor.shell_mut().open(Pane::Viewport);
+    let mut harness = harness_on(&painter, editor, (1400.0, 900.0), 1.0);
+    let mut view = StageView::default();
+    harness.state_mut().run(Command::Open(graph.clone())).expect("the heroine's graph opens");
+    harness.state_mut().run(Command::GraphScope(vec!["locomotion".to_owned()])).expect("its machine");
+    settle(&mut harness, &mut view, &gpu, &painter);
+
+    // A run in the viewport to [`TICK`] with no key held, so she stands: the shell then, the viewport's rectangle in it, the live state and the run.
+    let run = |harness: &mut Harness<'_, Editor>, view: &mut StageView| {
+        harness.state_mut().play_in_viewport(None);
+        assert!(harness.state_mut().viewport().asked_for().is_some(), "refused");
+        let mut frames = Vec::new();
+        loop {
+            harness.step();
+            let frame = harness.state_mut().viewport_frame();
+            let now = frame.now;
+            view.draw(&gpu, &mut painter.renderer.write(), frame);
+            assert_eq!(harness.state_mut().viewport().note(), None);
+            let drawn = view.frame().expect("drawn").size();
+            frames.push((now, (drawn.width, drawn.height)));
+            view.stage().expect("stood").capture_textures = CaptureTextures::Whole;
+            let tick = simulated(view).tick();
+            assert!(tick <= TICK, "a step a frame");
+            if tick == TICK {
+                break;
+            }
+        }
+        let shell = painter.paint(&gpu, harness);
+        let rect = harness.state_mut().viewport().rect().expect("shown");
+        let live = *harness.state_mut().viewport().graph_snapshot().expect("a run's graph is live");
+        let snapshot = view.snapshot().expect("a run");
+        let ran = Ran { moves: snapshot.moves().clone(), documents: snapshot.fight().clone(), frames };
+        // The pane reads it a pass behind the viewport's draw.
+        harness.run_steps(1);
+        let editor = harness.state();
+        let pane = editor.graph_view().expect("the pane shows the machine");
+        let ringed = pane.live().and_then(|key| pane.state_of(key)).expect("a state is ringed");
+        let machine = sapphire_core::Name::new("locomotion");
+        let trace = live.layers().iter().find(|trace| trace.machine == machine).expect("locomotion plays");
+        assert_eq!(sapphire_core::Name::intern(ringed), trace.state, "the pane rings the live state");
+        let stage = view.stage().expect("stood");
+        assert_eq!(fight_builds_on_frames(stage), (0, 0, 0), "{}", stage.renderer.first_use_report());
+        stop(harness, view, &gpu, &painter);
+        (shell, rect, live, ran)
+    };
+    // The same live state with no renderer, on `host`'s cook.
+    let alone = |host: &Host, ran: &Ran| {
+        let combat = headless_on(host, &ran.moves, None, TICK);
+        let [player, _] = combat.simulation().overhead_presentation_pair().expect("two bodies");
+        let mut live = sapphire_anim::GraphSnapshot::default();
+        assert!(combat.simulation().body_graph_snapshot(player, &mut live), "the heroine's graph");
+        live
+    };
+
+    let edit = r##"(version: 1, commands: [
+        SetProperty(path: "machines[\"locomotion\"].states[\"ground\"].plays[0].samples[0].at[1]", value: "-0.4"),
+        Save])"##;
+    harness.state_mut().run_script(&Script::parse(edit).expect("a script")).expect("runs");
+    assert_ne!(std::fs::read(&graph).expect("saved"), before, "saved");
+    land_cooks(&mut harness, &mut view, &gpu, &painter, 1);
+    settle(&mut harness, &mut view, &gpu, &painter);
+    assert_eq!(harness.state_mut().viewport().note(), None);
+
+    // `cargo xtask content`'s cook of the same copy, by its own command line, through the repository's cache.
+    let mut desktop =
+        CookPlan::for_cook(&dir.join("target/content/desktop"), Some(&plan.pipeline)).expect("a plan");
+    (desktop.cache, desktop.code) = (plan.cache.clone(), plan.code.clone());
+    std::fs::create_dir_all(&desktop.packs).expect("its folder");
+    let mut cooker = Cooker::new(Box::new(Pipeline::new(desktop.clone())));
+    cooker.ask(0.0);
+    let cooked = cooker.settle().expect("a cook ran");
+    assert!(cooked.is_ok(), "the copy cooks: {cooked:?}");
+    let ours = cooked_bytes(&plan.packs, CHARACTER_GRAPH_ID);
+    assert!(ours == cooked_bytes(&desktop.packs, CHARACTER_GRAPH_ID), "one graph from both cooks");
+    assert_ne!(ours, cooked_bytes(&cook(), CHARACTER_GRAPH_ID), "the edit is in the cooked graph");
+
+    let (edited_host, unedited_host) = (Host::with_content_at(&desktop.packs), host());
+    let (shell, rect, live, ran) = run(&mut harness, &mut view);
+    assert_eq!(live, alone(&edited_host, &ran), "the live state is that cook's");
+    assert_ne!(live.layers(), alone(&unedited_host, &ran).layers(), "and not the unedited cook's");
+    let frame = capture_run(&edited_host, &gpu, &ran);
+    is_a_picture(&frame, "graph_edit");
+    let (most, count, all) = differences(&frame, &shell, rect, 1.0, 0);
+    println!("the edit: {count} of {all} pixels differ from a capture of its cook, by at most {most}");
+    assert_runs_agree(most, count, "the edited graph");
+    let (most, count, _) = differences(&capture_run(&unedited_host, &gpu, &ran), &shell, rect, 1.0, 0);
+    println!("  and {count} from a capture of the unedited cook, by at most {most}");
+    assert!(most > 4 && count > 100, "the edit shows: {count} pixels, by at most {most}");
+
+    let undone = r##"(version: 1, commands: [Undo, Save])"##;
+    harness.state_mut().run_script(&Script::parse(undone).expect("a script")).expect("runs");
+    assert_eq!(std::fs::read(&graph).expect("saved"), before, "the document's bytes again");
+    land_cooks(&mut harness, &mut view, &gpu, &painter, 2);
+    settle(&mut harness, &mut view, &gpu, &painter);
+    let (shell, rect, live, ran) = run(&mut harness, &mut view);
+    assert_eq!(live, alone(&unedited_host, &ran), "the live state undone");
+    let (most, count, _) = differences(&capture_run(&unedited_host, &gpu, &ran), &shell, rect, 1.0, 0);
+    println!("undone: {count} pixels differ from a capture of the unedited cook, by at most {most}");
+    assert_runs_agree(most, count, "the graph undone");
     drop((harness, view));
     let _ = std::fs::remove_dir_all(dir);
 }

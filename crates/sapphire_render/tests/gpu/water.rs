@@ -24,7 +24,9 @@
 //! the surface takes no contact foam, while what stands through the surface keeps its line. And the characters'
 //! planar reflection (M6 W11): on Mobile-High a character over the water shows in it where its mirror image lies
 //! and nowhere else; Desktop-High draws the same with it on or off, and with no water or no character Mobile-High's
-//! mirror makes nothing and draws as off. Run with
+//! mirror makes nothing and draws as off. And froxel fog over water (M6 V14b): a lake's pixel takes the air's light
+//! down to its surface, from a lamp above it, and none from a lamp below it that lights the bed where no water is.
+//! Run with
 //! `cargo test -p sapphire_render --test gpu water:: -- --ignored --test-threads=1`.
 //!
 //! Post shows linear values as they are; the sky, the hemisphere and the key are set per test so a pixel holds
@@ -50,11 +52,12 @@ use sapphire_render::quality::{TierId, TierTable};
 use sapphire_render::water::storm_share;
 use sapphire_render::{
     AmbientLight, BloomParams, CameraData, CharacterBody, CharacterFace, CharacterInstance,
-    CharacterLighting, ColorGrade, DirectionalLight, FramePacketRing, InstanceId, MainDepth, MaterialDrive,
-    MaterialHandle, MeshInstance, Msaa, PipelineInventory, PostParams, PrecipitationFrame,
-    PrecipitationSettings, RenderSettings, RenderStats, Renderer, RingEvent, ScreenReflections, ShaderFile,
-    ShelterMap, SkyGradient, ToneCurve, Underwater, ViewData, Vignette, WaterFall, WaterFalls, WaterHandle,
-    WaterInfo, WaterLook, WaterSettings, WaterSurface, Weather,
+    CharacterLighting, ColorGrade, DirectionalLight, Fog, FramePacket, FramePacketRing, FroxelAir, HeightFog,
+    InstanceId, LightKind, LocalLight, MainDepth, MaterialDrive, MaterialHandle, MeshInstance, Msaa,
+    PipelineInventory, PostParams, PrecipitationFrame, PrecipitationSettings, RenderSettings, RenderStats,
+    Renderer, RingEvent, ScreenReflections, ShaderFile, ShelterMap, SkyGradient, ToneCurve, Underwater,
+    ViewData, Vignette, WaterFall, WaterFalls, WaterHandle, WaterInfo, WaterLook, WaterSettings,
+    WaterSurface, Weather,
 };
 use sapphire_rhi::{GpuContext, GpuContextDesc, GpuInstance, GpuInstanceDesc, wgpu};
 
@@ -300,6 +303,9 @@ impl Frame {
     }
 }
 
+/// What a test adds to a frame's packet (`Harness::fill`).
+pub(super) type Fill = fn(&mut FramePacket);
+
 pub(super) struct Harness {
     pub(super) gpu: Arc<GpuContext>,
     pub(super) renderer: Renderer,
@@ -325,6 +331,8 @@ pub(super) struct Harness {
     characters: Vec<CharacterInstance>,
     /// Opaque instances added with the next frame.
     added: Vec<MeshInstance>,
+    /// What a test adds to each frame's packet last (M6 V14b: fog and froxel fog, lamps).
+    pub(super) fill: Fill,
     /// The opaque instances added so far, the next one's ID.
     instances: u64,
 }
@@ -366,6 +374,7 @@ impl Harness {
             ring_events: Vec::new(),
             characters: Vec::new(),
             added: Vec::new(),
+            fill: |_| {},
             instances: 0,
         }
     }
@@ -415,6 +424,7 @@ impl Harness {
         packet.characters.extend_from_slice(&self.characters);
         packet.post = passthrough();
         packet.instances.changed.append(&mut self.added);
+        (self.fill)(packet);
         self.renderer.prepare(&self.gpu, self.packets.current());
         let view = self.target.create_view(&Default::default());
         let mut graph = FrameGraph::new();
@@ -2989,4 +2999,149 @@ fn the_water_views_draw_each_bodys_info_on_its_surface() {
     assert!(near(middle, rest), "still water at rest: {middle:?}");
     let lake = over_lake(&frame);
     assert!(lake.iter().all(|pixel| near(*pixel, rest)), "still water is the ramp's bottom, with no arrow");
+}
+
+/// Froxel fog over water (M6 V14b): the composite adds the air's light to the water's surface (its rest depth), not
+/// down to the bed the scene prepass holds. Straight down onto a lake over a bed 3 m under it: a lamp in the air above
+/// the surface lights the lake's pixels; one in the 3 m between the surface and the bed, which lights the bed's
+/// pixels with no lake, lights none of the lake's.
+#[test]
+#[ignore = "needs a GPU"]
+fn froxel_fog_stops_at_the_waters_surface() {
+    const BED: f32 = -3.0;
+    fn fog(packet: &mut FramePacket) {
+        packet.fog = Fog {
+            height: HeightFog { color: Vec3::splat(0.2), density: 0.03, falloff: 0.0, base: 0.0 },
+            characters: 1.0,
+            ..Fog::default()
+        };
+    }
+    fn lamp(packet: &mut FramePacket, y: f32) {
+        let color = Vec3::new(1.0, 0.7, 0.4);
+        let kind = LightKind::Point;
+        packet.lights.push(LocalLight {
+            position: Vec3::new(0.0, y, 0.0),
+            color,
+            intensity: 6.0,
+            range: 1.2,
+            kind,
+        });
+    }
+    let light = Light { ambient: 0.2, ..AMBIENT };
+    let settings = RenderSettings {
+        temporal: true,
+        msaa: Msaa::Off,
+        screen_reflections: ScreenReflections::Half,
+        froxels: true,
+        ..RenderSettings::default()
+    };
+    // The middle's light with the grid on less with it off.
+    let added = |lake: bool, [off, on]: [Fill; 2]| {
+        let frame = |fill| {
+            let mut harness = Harness::new(settings, light);
+            harness.floor(BED, 4.0, (4.0, -4.0));
+            if lake {
+                harness.lake(&Lake::new(OPEN, 4), None);
+            }
+            harness.fill = fill;
+            harness.settle(4)
+        };
+        let (off, on) = (frame(off), frame(on));
+        let lit = on.stats.froxels.passes;
+        (on.at(Vec3::ZERO) - off.at(Vec3::ZERO), lit, on.stats.screen_reflections.water)
+    };
+    let below: [Fill; 2] = [
+        |packet| {
+            fog(packet);
+            lamp(packet, -1.5);
+        },
+        |packet| {
+            fog(packet);
+            lamp(packet, -1.5);
+            packet.froxels = Some(FroxelAir::default());
+        },
+    ];
+    let above: [Fill; 2] = [
+        |packet| {
+            fog(packet);
+            lamp(packet, 2.0);
+        },
+        |packet| {
+            fog(packet);
+            lamp(packet, 2.0);
+            packet.froxels = Some(FroxelAir::default());
+        },
+    ];
+    let (bed, lit, _) = added(false, below);
+    assert_eq!(lit, 2, "the grid lights");
+    assert!(bed.min_element() > 0.02, "with no lake the lamp below lights the air over the bed: {bed}");
+    let (under, lit, traced) = added(true, below);
+    assert!(lit == 2 && traced, "lit, and the lake's rest depth drawn");
+    assert!(under.abs().max_element() < 0.01, "the lamp under the surface adds nothing to the lake: {under}");
+    let (over, _, _) = added(true, above);
+    assert!(over.min_element() > 0.02, "the lamp above it lights the air in front of the lake: {over}");
+}
+
+/// Froxel fog over the sea (M6 V14b): where a sea draws and the eye is above it, the composite stops at the sea's
+/// plane, with no rest depth (reflections off, so the plane alone stops it). Straight down onto a sea at 0 over a bed
+/// 3 m under it: a lamp between the plane and the bed, which lights the bed's pixels with no sea, lights none of the
+/// sea's; one in the air above the plane lights them.
+#[test]
+#[ignore = "needs a GPU"]
+fn froxel_fog_stops_at_the_seas_plane() {
+    const BED: f32 = -3.0;
+    fn fog(packet: &mut FramePacket) {
+        packet.fog = Fog {
+            height: HeightFog { color: Vec3::splat(0.2), density: 0.03, falloff: 0.0, base: 0.0 },
+            characters: 1.0,
+            ..Fog::default()
+        };
+    }
+    fn lamp(packet: &mut FramePacket, y: f32, froxels: bool) {
+        fog(packet);
+        let (color, kind) = (Vec3::new(1.0, 0.7, 0.4), LightKind::Point);
+        let position = Vec3::new(0.0, y, 0.0);
+        packet.lights.push(LocalLight { position, color, intensity: 6.0, range: 1.2, kind });
+        packet.froxels = froxels.then(FroxelAir::default);
+    }
+    let light = Light { ambient: 0.2, ..AMBIENT };
+    let settings = RenderSettings {
+        temporal: true,
+        msaa: Msaa::Off,
+        screen_reflections: ScreenReflections::Off,
+        froxels: true,
+        ..RenderSettings::default()
+    };
+    let look = |material| WaterLook {
+        material,
+        probe: None,
+        shore_margin: 0.0,
+        shown: true,
+        ..WaterLook::default()
+    };
+    // The middle's light with the grid on less with it off.
+    let added = |sea: bool, [off, on]: [Fill; 2]| {
+        let frame = |fill| {
+            let mut harness = Harness::new(settings, light);
+            harness.floor(BED, 4.0, (4.0, -4.0));
+            if sea {
+                let material = harness.material(&still());
+                harness.renderer.upload_sea(0.0, None, look(Some(material))).expect("a sea");
+            }
+            harness.fill = fill;
+            harness.settle(4)
+        };
+        let (off, on) = (frame(off), frame(on));
+        (on.at(Vec3::ZERO) - off.at(Vec3::ZERO), on.stats.froxels.passes, on.stats.screen_reflections.water)
+    };
+    let below: [Fill; 2] = [|packet| lamp(packet, -1.5, false), |packet| lamp(packet, -1.5, true)];
+    let above: [Fill; 2] = [|packet| lamp(packet, 2.0, false), |packet| lamp(packet, 2.0, true)];
+    let (bed, lit, _) = added(false, below);
+    assert_eq!(lit, 2, "the grid lights");
+    assert!(bed.min_element() > 0.02, "with no sea the lamp below lights the air over the bed: {bed}");
+    let (under, lit, traced) = added(true, below);
+    assert!(lit == 2 && !traced, "lit, and no rest depth drawn");
+    assert!(under.abs().max_element() < 0.01, "the lamp under the plane adds nothing to the sea: {under}");
+    let (over, _, _) = added(true, above);
+    assert!(over.min_element() > 0.02, "the lamp above it lights the air in front of the sea: {over}");
 }

@@ -106,6 +106,10 @@ struct PrecipitationLayer {
 @group(2) @binding(10) var precipitation_shelter: texture_2d<u32>;
 // Read only after the resolve.
 @group(2) @binding(11) var precipitation_scene_depth: texture_depth_2d;
+// Froxel fog's gathered light and its sampler (M6 V14b, `froxel_lookup.wgsl`), which only
+// `fs_precipitation_froxels` reads: its pipeline's group 3 alone binds them.
+@group(3) @binding(0) var precipitation_froxels: texture_3d<f32>;
+@group(3) @binding(1) var precipitation_froxel_sampler: sampler;
 
 struct PrecipitationVaryings {
     @builtin(position) clip_position: vec4<f32>,
@@ -470,6 +474,11 @@ fn fs_precipitation(in: PrecipitationVaryings) -> @location(0) vec4<f32> {
 // entry of its own, so the main pass's pipeline never binds the scene's depth.
 @fragment
 fn fs_precipitation_resolved(in: PrecipitationVaryings) -> @location(0) vec4<f32> {
+    return precipitation_resolved(in);
+}
+
+// `fs_precipitation_resolved`'s drop, which `fs_precipitation_froxels` takes too (M6 V14b).
+fn precipitation_resolved(in: PrecipitationVaryings) -> vec4<f32> {
     let depths = textureGather(
         precipitation_scene_depth,
         character_sampler,
@@ -490,4 +499,17 @@ fn fs_precipitation_resolved(in: PrecipitationVaryings) -> @location(0) vec4<f32
     }
     let alpha = precipitation_coverage(in) * in.color.a * fade;
     return vec4<f32>(in.color.rgb * alpha, alpha);
+}
+
+// `fs_precipitation_resolved` over froxel fog's grid (M6 V14b), on a frame that lights it: a drop covers what's
+// behind it, so the light the grid gathered in front of it, which the composite added to what's behind, joins its
+// light, read at its pixel and its own depth, to cover what it hides. A pixel of its own: the drops are thin.
+@fragment
+fn fs_precipitation_froxels(in: PrecipitationVaryings) -> @location(0) vec4<f32> {
+    let uv = in.clip_position.xy * view.viewport.zw / view.lines.x;
+    let own = view.clip_from_view[3][2] / in.clip_position.z;
+    let in_front = froxel_in_front(precipitation_froxels, precipitation_froxel_sampler, uv, own);
+    let drop = precipitation_resolved(in);
+    // Never below none: the grid takes back a fog volume's shadowed lobe, which the drop doesn't hold (V17's).
+    return vec4<f32>(max(drop.rgb + in_front * drop.a, vec3<f32>(0.0)), drop.a);
 }

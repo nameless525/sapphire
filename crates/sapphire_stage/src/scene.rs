@@ -842,6 +842,8 @@ pub struct Scene {
     froxels: Option<bool>,
     /// The froxel grid's sun share in place of the zone's (`--froxel-sun-share`, M6 V14a), or the zone's (`None`).
     froxel_sun_share: Option<f32>,
+    /// The draws after froxel fog's composite look its grid up (M6 V14b): on but where `--froxel-lookups off` asks.
+    froxel_lookups: bool,
     /// The zone's shelter tiles about the camera, laid into the map the frame's rain and snow stop at (M6 W6).
     shelter: shelter::ShelterWindow,
     /// Whether a dev arm lays the shipped stateless motes (`drift_motes`) in the world's own effects about the
@@ -1114,6 +1116,7 @@ impl Scene {
             beams_on: true,
             froxels: None,
             froxel_sun_share: None,
+            froxel_lookups: true,
             shelter: shelter::ShelterWindow::default(),
             stateless_motes: false,
             motes: Vec::new(),
@@ -3817,12 +3820,20 @@ impl Scene {
         self.froxel_sun_share = sun_share;
     }
 
+    /// Lets the draws after froxel fog's composite look its grid up, or not (M6 V14b, the sandbox's
+    /// `--froxel-lookups on|off`, a measurement's switch): [`FroxelAir::lookups_off`](sapphire_render::FroxelAir).
+    /// On by default.
+    pub fn set_froxel_lookups(&mut self, lookups: bool) {
+        self.froxel_lookups = lookups;
+    }
+
     /// The air this scene's frames light in froxels ([`Self::set_froxels`], [`Self::set_froxel_sun_share`]), if they
     /// light it: what the frame's packet carries.
     fn froxel_air(&self) -> Option<FroxelAir> {
         let zone = self.zone_air.froxels;
         self.froxels.unwrap_or(zone.is_some()).then(|| FroxelAir {
             sun_share: self.froxel_sun_share.or(zone.map(|air| air.sun_share)).unwrap_or(0.0),
+            lookups_off: !self.froxel_lookups,
         })
     }
 

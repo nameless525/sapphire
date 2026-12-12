@@ -7,16 +7,20 @@
 //! against `Fog::ray` for; with a sun share, a caster's shadow darkens the air behind it seen from the side; a lit
 //! grid takes the beam of a lamp inside it (one glow a lamp); and the composite draws after the resolve, so the
 //! history never holds it and a frame that doesn't light it goes through the graph as one that never did; and a
-//! frame under water lights none. Run with
+//! frame under water lights none. And the lookups (M6 V14b): an effect that covers what's behind it, inside a
+//! lamp's halo, adds back the halo's light in front of it and none from behind it; and the effects' and the rain's
+//! pipelines over the grid are built only where the grid is, declared with it so its first lit frame builds
+//! nothing, and a frame that doesn't light it draws as a renderer without it. Run with
 //! `cargo test -p sapphire_render --test gpu froxels:: -- --ignored --test-threads=1`.
 //!
 //! Over [`vfx`](super::vfx)'s harness: a flat grey sky, the camera at the origin looking down -Z.
 
 use glam::{Mat4, Vec3};
+use sapphire_look::{Precipitation, PrecipitationKind};
 use sapphire_render::quality::{TierId, TierTable};
 use sapphire_render::{
     Beam, BeamSettings, CameraData, DirectionalLight, Fog, FramePacket, FroxelAir, HeightFog, LightKind,
-    LocalLight, PipelineInventory, RenderSettings, ShadowSettings, Underwater,
+    LocalLight, PipelineInventory, RenderSettings, ShadowSettings, Underwater, VfxSprite,
 };
 
 use super::vfx::{Harness, temporal_settings};
@@ -359,7 +363,7 @@ fn a_floor_across_the_grids_far_end_shows_no_step() {
                 color: Vec3::ONE,
                 intensity: 1.0,
             };
-            packet.froxels = froxels.then_some(FroxelAir { sun_share: 1.0 });
+            packet.froxels = froxels.then_some(FroxelAir { sun_share: 1.0, ..FroxelAir::default() });
         }
     };
     let mut off = Harness::new(froxel_settings());
@@ -417,7 +421,7 @@ fn a_casters_shadow_darkens_the_air_seen_from_the_side() {
                 color: Vec3::ONE,
                 intensity: 1.0,
             };
-            packet.froxels = Some(FroxelAir { sun_share });
+            packet.froxels = Some(FroxelAir { sun_share, ..FroxelAir::default() });
         }
     };
     for (sun_share, darker) in [(1.0, true), (0.0, false)] {
@@ -617,4 +621,258 @@ fn a_sharp_spots_edge_is_widened_to_the_froxels() {
         |share: f32| row.iter().position(|&value| value < outside + share * (inside - outside)).unwrap();
     let rise = level(0.1) - level(0.9);
     assert!(rise >= 8, "the rim's 10–90% rise spans {rise} pixels: {row:?}");
+}
+
+/// A dim quad of half-width `half` at `z` on the view's axis that covers what's behind it (dust, smoke).
+fn covering(z: f32, half: f32) -> VfxSprite {
+    VfxSprite { additive: 0.0, ..super::vfx::dot(Vec3::new(0.0, 0.0, z), half, Vec3::splat(0.05)) }
+}
+
+/// The lookups (M6 V14b): a lamp's halo spans the view's axis from about 4 m to 10 m. A quad that covers what's
+/// behind it at 11 m, in front of a wall at 13 m, adds back the halo's light, as the composite adds it to the wall
+/// with no quad (within the per-vertex read's spread); one at 3 m, with the whole halo behind it, adds none.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_covering_effect_takes_the_halos_light_in_front_and_none_behind() {
+    let light = lamp(Vec3::new(0.0, 1.0, -7.0), 3.0);
+    let added = |sprite: Option<VfxSprite>| {
+        let mut off = Harness::new(froxel_settings());
+        let mut on = Harness::new(froxel_settings());
+        for harness in [&mut off, &mut on] {
+            harness.add_wall(-13.0, WALL);
+        }
+        let (mut a, mut b) = (off.render(|_| {}), on.render(|_| {}));
+        for _ in 0..3 {
+            for (harness, frame, lit) in [(&mut off, &mut a, false), (&mut on, &mut b, true)] {
+                *frame = harness.render(|packet| {
+                    foggy(lit)(packet);
+                    packet.lights.push(light);
+                    packet.vfx.sprites.extend(sprite);
+                });
+            }
+        }
+        assert_eq!(on.renderer.stats().froxels.passes, 2, "lit");
+        b.middle() - a.middle()
+    };
+    let wall = added(None);
+    assert!(wall.min_element() > 0.05, "the halo's light over the wall: {wall}");
+    let behind = added(Some(covering(-11.0, 0.6)));
+    assert!(behind.min_element() > 0.02, "the halo's light in front of the quad: {behind}");
+    let ratio = behind.element_sum() / wall.element_sum();
+    assert!((0.5..1.25).contains(&ratio), "as the composite adds it over the wall: {behind} against {wall}");
+    let in_front = added(Some(covering(-3.0, 0.6)));
+    assert!(in_front.abs().max_element() < 0.01, "none from the halo behind the quad: {in_front}");
+}
+
+/// Rain at its heaviest.
+fn rain(packet: &mut FramePacket) {
+    packet.precipitation.layers[0] =
+        Some(Precipitation { kind: PrecipitationKind::Rain, density: 1.0, size: 1.0, speed: 1.0 });
+}
+
+/// The effects' and the rain's pipelines over the grid (M6 V14b): a desktop's renderer whose frames have effects
+/// and rain but don't light the grid builds none and draws as one without the grid, byte for byte; its first lit
+/// frame builds the effects' twin and the rain's; and a load that declares the grid with effects and rain builds them
+/// all, so the first lit frame builds nothing.
+#[test]
+#[ignore = "needs a GPU"]
+fn the_lookups_are_built_only_where_the_grid_is() {
+    let busy = |lit: bool| {
+        move |packet: &mut FramePacket| {
+            foggy(lit)(packet);
+            packet.lights.push(lamp(Vec3::new(0.0, 1.0, -7.0), 3.0));
+            packet.vfx.sprites.push(covering(-11.0, 0.6));
+            rain(packet);
+        }
+    };
+    let mut plain = Harness::new(temporal_settings());
+    let mut tier = Harness::new(froxel_settings());
+    for harness in [&mut plain, &mut tier] {
+        harness.add_wall(-13.0, WALL);
+    }
+    for _ in 0..3 {
+        let (a, b) = (plain.render(busy(false)), tier.render(busy(false)));
+        assert_eq!(differing(&a.pixels, &b.pixels), 0, "byte for byte");
+    }
+    let (plain_stats, tier_stats) = (plain.renderer.stats(), tier.renderer.stats());
+    assert_eq!(tier.render_pipelines(), plain.render_pipelines(), "no pipeline");
+    assert_eq!(tier_stats.vfx.pipelines, plain_stats.vfx.pipelines);
+    assert_eq!((tier_stats.precipitation.pipelines, plain_stats.precipitation.pipelines), (1, 1));
+    let before = tier.render_pipelines();
+    tier.render(busy(true));
+    let stats = tier.renderer.stats();
+    assert_eq!(stats.froxels.passes, 2, "lit");
+    assert_eq!(stats.precipitation.pipelines, 2, "the rain's over the grid");
+    assert_eq!(stats.vfx.pipelines, plain_stats.vfx.pipelines + 1, "the sprites' colour twin");
+    assert_eq!(tier.render_pipelines(), before + 3, "the composite and the two lookups");
+
+    // Declared: the first lit frame builds nothing.
+    let mut declared = Harness::new(froxel_settings());
+    declared.add_wall(-13.0, WALL);
+    declared.render(|_| {});
+    let inventory = PipelineInventory {
+        froxels: true,
+        effects: true,
+        precipitation: true,
+        ..PipelineInventory::default()
+    };
+    assert!(declared.renderer.prewarm(&inventory) > 0, "the declaration builds them");
+    let (built, builds) = (declared.render_pipelines(), declared.renderer.stats().pipelines.first_use_builds);
+    declared.render(busy(true));
+    let stats = declared.renderer.stats();
+    assert_eq!(stats.froxels.passes, 2, "lit");
+    assert_eq!(stats.precipitation.pipelines, 2);
+    assert_eq!(declared.render_pipelines(), built, "none at the first lit frame");
+    assert_eq!(stats.pipelines.first_use_builds, builds, "and no first use");
+}
+
+/// A load's warm-up over a rain pass made already without the grid (a rainy zone before, M6 V14b's review): the
+/// warm-up's threads build the rain's pipeline over the grid, and taking it in builds nothing on this thread; the
+/// first lit frame then builds nothing either.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_warm_up_builds_the_rains_lookup_for_a_pass_made_already() {
+    let mut harness = Harness::new(froxel_settings());
+    harness.add_wall(-13.0, WALL);
+    for _ in 0..2 {
+        harness.render(|packet| {
+            foggy(false)(packet);
+            rain(packet);
+        });
+    }
+    assert_eq!(harness.renderer.stats().precipitation.pipelines, 1, "the rain's pass, plain");
+    let on_this_thread = |stats: sapphire_render::PipelineStats| stats.prewarmed - stats.warmed_off_frame;
+    let before = harness.renderer.stats().pipelines;
+    let inventory = PipelineInventory { froxels: true, precipitation: true, ..PipelineInventory::default() };
+    let request = harness.renderer.warm(&inventory);
+    for _ in 0..30_000 {
+        if harness.renderer.is_warm(request) {
+            break;
+        }
+        harness.renderer.take_in_warm_up();
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(harness.renderer.is_warm(request), "the warm-up is taken in");
+    let after = harness.renderer.stats().pipelines;
+    assert!(after.warmed_off_frame > before.warmed_off_frame, "the warm-up's threads built");
+    assert_eq!(on_this_thread(after), on_this_thread(before), "taking it in builds nothing on this thread");
+    assert_eq!(after.frame_thread_builds, before.frame_thread_builds);
+    let built = harness.render_pipelines();
+    harness.render(|packet| {
+        foggy(true)(packet);
+        packet.lights.push(lamp(Vec3::new(0.0, 1.0, -7.0), 3.0));
+        rain(packet);
+    });
+    let stats = harness.renderer.stats();
+    assert_eq!(stats.froxels.passes, 2, "lit");
+    assert_eq!(stats.precipitation.pipelines, 2, "the rain's over the grid, warmed");
+    assert_eq!(harness.render_pipelines(), built, "none at the first lit frame");
+    assert_eq!(stats.pipelines.first_use_builds, after.first_use_builds, "and no first use");
+}
+
+/// The phones (M6 V14b): a load that declares the grid with effects and rain, and frames that ask for the grid with
+/// a covering quad and rain, build no lookup: the pipelines and pixels of a renderer whose load declares the effects
+/// and rain alone and whose frames never ask.
+#[test]
+#[ignore = "needs a GPU"]
+fn the_phones_build_no_lookup_with_effects_and_rain_declared() {
+    let busy = |lit: bool| {
+        move |packet: &mut FramePacket| {
+            foggy(lit)(packet);
+            packet.lights.push(lamp(Vec3::new(0.0, 1.0, -7.0), 3.0));
+            packet.vfx.sprites.push(covering(-11.0, 0.6));
+            rain(packet);
+        }
+    };
+    let table = TierTable::shipped();
+    for id in [TierId::MobileHigh, TierId::MobileLow] {
+        let settings = table.get(id).render_settings();
+        let mut plain = Harness::new(settings);
+        let mut asked = Harness::new(settings);
+        for harness in [&mut plain, &mut asked] {
+            harness.add_wall(-13.0, WALL);
+        }
+        let without =
+            PipelineInventory { effects: true, precipitation: true, ..PipelineInventory::default() };
+        let declared = PipelineInventory { froxels: true, ..without.clone() };
+        assert_eq!(
+            asked.renderer.prewarm(&declared),
+            plain.renderer.prewarm(&without),
+            "{id}: the same builds"
+        );
+        for _ in 0..3 {
+            let (a, b) = (plain.render(busy(false)), asked.render(busy(true)));
+            assert_eq!(differing(&a.pixels, &b.pixels), 0, "{id}: byte for byte");
+        }
+        let (plain_stats, asked_stats) = (plain.renderer.stats(), asked.renderer.stats());
+        assert_eq!(asked_stats.froxels, Default::default(), "{id}: no grid");
+        assert_eq!(asked_stats.vfx.pipelines, plain_stats.vfx.pipelines, "{id}: no effects twin");
+        assert_eq!(
+            asked_stats.precipitation.pipelines, plain_stats.precipitation.pipelines,
+            "{id}: no rain's"
+        );
+        assert_eq!(asked.render_pipelines(), plain.render_pipelines(), "{id}: no pipeline");
+        assert_eq!(asked_stats.pipelines.first_use_builds, plain_stats.pipelines.first_use_builds, "{id}");
+    }
+}
+
+/// The rain's lookup by depth (M6 V14b): with the lamp's halo between 4 m and 10 m and a wall at 13 m, drops, many
+/// behind the halo, take its light with the lookups on (against the same frames with them off); with a roof over
+/// everything farther than 3 m, so every drop left falls in front of the halo, none take any, though the wall behind
+/// them has the halo in front of it (a drop reads at its own depth, not the scene's).
+#[test]
+#[ignore = "needs a GPU"]
+fn the_rain_takes_the_halos_light_in_front_and_none_behind() {
+    let light = lamp(Vec3::new(0.0, 1.0, -7.0), 3.0);
+    // Roofed far above the rain's box wherever z < -3 m: the drops under it collapse, out of view.
+    let near_only = {
+        let mut map = sapphire_render::ShelterMap::open([-20.0, -20.0], 1.0, 40);
+        for row in 0..=16 {
+            map.heights[row * 40..(row + 1) * 40].fill(sapphire_render::precipitation::encode_height(60.0));
+        }
+        std::sync::Arc::new(map)
+    };
+    let brighter = |roofed: bool| {
+        let settings = RenderSettings {
+            precipitation: sapphire_render::PrecipitationSettings {
+                splashes: false,
+                ..froxel_settings().precipitation
+            },
+            ..froxel_settings()
+        };
+        let mut off = Harness::new(settings);
+        let mut on = Harness::new(settings);
+        for harness in [&mut off, &mut on] {
+            harness.add_wall(-13.0, WALL);
+        }
+        let (mut a, mut b) = (off.render(|_| {}), on.render(|_| {}));
+        for _ in 0..3 {
+            for (harness, frame, lookups) in [(&mut off, &mut a, false), (&mut on, &mut b, true)] {
+                *frame = harness.render(|packet| {
+                    packet.fog = fog();
+                    packet.froxels = Some(FroxelAir { lookups_off: !lookups, ..FroxelAir::default() });
+                    packet.lights.push(light);
+                    rain(packet);
+                    packet.precipitation.shelter = roofed.then(|| near_only.clone());
+                });
+            }
+        }
+        let stats = on.renderer.stats();
+        assert!(stats.froxels.passes == 2 && stats.precipitation.drops > 0, "lit, raining");
+        assert_eq!(stats.precipitation.pipelines, 2, "the rain's over the grid");
+        let lit = |a: &[u8; 4], b: &[u8; 4]| (0..3).any(|channel| b[channel] >= a[channel].saturating_add(3));
+        let darker =
+            |a: &[u8; 4], b: &[u8; 4]| (0..3).any(|channel| a[channel] >= b[channel].saturating_add(3));
+        let brighter = a.pixels.iter().zip(&b.pixels).filter(|(a, b)| lit(a, b)).count();
+        let dimmer = a.pixels.iter().zip(&b.pixels).filter(|(a, b)| darker(a, b)).count();
+        (brighter, dimmer)
+    };
+    let (behind, dimmer) = brighter(false);
+    assert!(behind > 20, "drops behind the halo take its light: {behind} pixels");
+    assert_eq!(dimmer, 0, "and none darken");
+    let (in_front, dimmer) = brighter(true);
+    assert!(
+        in_front == 0 && dimmer == 0,
+        "drops in front of the halo take none: {in_front} and {dimmer} pixels"
+    );
 }

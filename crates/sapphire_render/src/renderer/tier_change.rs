@@ -25,6 +25,7 @@ use sapphire_rhi::{GpuContext, wgpu};
 use super::{RenderError, RenderSettings, Renderer, Shared};
 use crate::pipelines::MeshShape;
 use crate::post::PostShape;
+use crate::precipitation::PrecipitationDraw;
 use crate::shaders::BuildOn;
 use crate::temporal::TemporalStats;
 
@@ -44,6 +45,9 @@ struct Held {
     /// The rain's pass (M6 W6), made or not: its pipeline draws after temporal AA's resolve on a tier with it and
     /// at the end of the main pass on one without, so a tier's own is built.
     precipitation: bool,
+    /// Whether the rain's pass had its pipeline over froxel fog's grid (M6 V14b), built again where the next tier
+    /// draws the grid.
+    precipitation_lookups: bool,
     /// The beams' pass (M6 V10), made or not: after the resolve or in the main pass as the rain's.
     beams: bool,
     /// Froxel fog's grid and pipelines (M6 V14a), made or not: made again only on a tier that has them.
@@ -206,6 +210,7 @@ impl Renderer {
             effects: self.vfx.held(),
             sky: self.sky.ready(),
             precipitation: self.precipitation.is_some(),
+            precipitation_lookups: self.precipitation.as_deref().is_some_and(PrecipitationDraw::has_lookups),
             beams: self.beams.is_some(),
             froxels: self.froxels.is_some(),
             water: self.water.held(),
@@ -332,6 +337,8 @@ fn build(
     }
     next.post.build_held(&held.post, on);
     if let Some(parts) = held.effects {
+        // The sprites' twins over froxel fog's grid (M6 V14b) only where the next tier draws the grid.
+        let parts = crate::vfx::VfxParts { lookups: parts.lookups && next.froxels_drawn(), ..parts };
         next.vfx.build(&next.shaders, parts, on);
     }
     next.sky.build_ready(held.sky, on);
@@ -346,6 +353,10 @@ fn build(
     }
     if held.froxels {
         next.make_froxels();
+    }
+    // The rain's pipeline over the grid (M6 V14b), where it was built.
+    if held.precipitation_lookups {
+        next.make_precipitation_lookups();
     }
     next.water.build(&next.shaders, on, held.water);
     if held.terrain {

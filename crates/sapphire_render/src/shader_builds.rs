@@ -187,8 +187,9 @@ pub(crate) struct Built {
     pub debug_views: Option<u32>,
     /// Debug draw's pipeline, once a frame had lines.
     pub debug_draw: bool,
-    /// Precipitation's pipeline (M6 W6), once declared or a frame had drops.
-    pub precipitation: bool,
+    /// Precipitation's pipelines (M6 W6), once declared or a frame had drops: 1, or 2 with froxel fog's lookups
+    /// (M6 V14b).
+    pub precipitation: u32,
     /// The beams' pipeline (M6 V10), once declared or a frame had a beam.
     pub beams: bool,
     /// Deep snow's press's refill (M6 V8a), once a load declared a cover.
@@ -220,7 +221,7 @@ pub(crate) struct Job {
     pub ambient: Option<Step<AmbientPipelines>>,
     pub debug_views: Option<Step<RebuiltViews>>,
     pub debug_draw: Option<Step<wgpu::RenderPipeline>>,
-    pub precipitation: Option<Step<wgpu::RenderPipeline>>,
+    pub precipitation: Option<Step<crate::precipitation::PrecipitationPipelines>>,
     pub beams: Option<Step<wgpu::RenderPipeline>>,
     pub snow_press: Option<Step<wgpu::RenderPipeline>>,
     pub froxels: Option<Step<FroxelPipelines>>,
@@ -247,7 +248,7 @@ pub(crate) struct Rebuilt {
     pub ambient: Option<AmbientPipelines>,
     pub debug_views: Option<RebuiltViews>,
     pub debug_draw: Option<wgpu::RenderPipeline>,
-    pub precipitation: Option<wgpu::RenderPipeline>,
+    pub precipitation: Option<crate::precipitation::PrecipitationPipelines>,
     pub beams: Option<wgpu::RenderPipeline>,
     pub snow_press: Option<wgpu::RenderPipeline>,
     pub froxels: Option<FroxelPipelines>,
@@ -351,7 +352,7 @@ impl Job {
             + ambient.as_ref().map_or(0, AmbientPipelines::count)
             + debug_views.as_ref().map_or(0, RebuiltViews::count)
             + u32::from(debug_draw.is_some())
-            + u32::from(precipitation.is_some())
+            + precipitation.as_ref().map_or(0, crate::precipitation::PrecipitationPipelines::count)
             + u32::from(beams.is_some())
             + u32::from(snow_press.is_some())
             + if froxels.is_some() { FroxelPipelines::COUNT } else { 0 }
@@ -622,7 +623,7 @@ mod tests {
                 ambient: 0,
                 debug_views: None,
                 debug_draw: false,
-                precipitation: false,
+                precipitation: 0,
                 beams: false,
                 snow_press: false,
                 froxels: false,

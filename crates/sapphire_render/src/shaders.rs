@@ -134,6 +134,9 @@ pub enum ShaderFile {
     Beams,
     /// Froxel fog (M6 V14a), after lights.wgsl.
     Froxels,
+    /// Froxel fog's lookups (M6 V14b): the light the grid gathered in front of a point, which the draws after its
+    /// composite read; joined right after each file that reads it (`vfx.wgsl`, `precipitation.wgsl`).
+    FroxelLookup,
     /// Ring events on water and in puddles (M6 §5's ring include): W7 writes it, the environment's wet surfaces
     /// and the water surface loop over it.
     Rings,
@@ -172,7 +175,7 @@ pub enum ShaderFile {
 }
 
 impl ShaderFile {
-    pub const ALL: [Self; 55] = [
+    pub const ALL: [Self; 56] = [
         Self::Frame,
         Self::Materials,
         Self::Lights,
@@ -214,6 +217,7 @@ impl ShaderFile {
         Self::Precipitation,
         Self::Beams,
         Self::Froxels,
+        Self::FroxelLookup,
         Self::Rings,
         Self::Cover,
         Self::Ice,
@@ -274,6 +278,7 @@ impl ShaderFile {
             Self::Precipitation => "precipitation.wgsl",
             Self::Beams => "beams.wgsl",
             Self::Froxels => "froxels.wgsl",
+            Self::FroxelLookup => "froxel_lookup.wgsl",
             Self::Rings => "rings.wgsl",
             Self::Cover => "cover.wgsl",
             Self::Ice => "ice.wgsl",
@@ -297,10 +302,12 @@ impl ShaderFile {
     }
 
     /// The files a program joins right after this one, which it reads (M6 V16): `frame.wgsl`'s receivers take
-    /// the storm deck's shadow from `clouds.wgsl`.
+    /// the storm deck's shadow from `clouds.wgsl`, and the effects' and the precipitation's lookups read the froxel
+    /// grid through `froxel_lookup.wgsl` (M6 V14b).
     pub const fn includes(self) -> &'static [ShaderFile] {
         match self {
             Self::Frame => &[Self::Clouds],
+            Self::Vfx | Self::Precipitation => &[Self::FroxelLookup],
             _ => &[],
         }
     }
@@ -365,6 +372,7 @@ impl ShaderFile {
             Self::Precipitation => include_str!("../shaders/precipitation.wgsl"),
             Self::Beams => include_str!("../shaders/beams.wgsl"),
             Self::Froxels => include_str!("../shaders/froxels.wgsl"),
+            Self::FroxelLookup => include_str!("../shaders/froxel_lookup.wgsl"),
             Self::Rings => include_str!("../shaders/rings.wgsl"),
             Self::Cover => include_str!("../shaders/cover.wgsl"),
             Self::Ice => include_str!("../shaders/ice.wgsl"),

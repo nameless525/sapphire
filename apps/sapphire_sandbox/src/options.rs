@@ -99,6 +99,7 @@ Common options:
   --cold-characters on|off  Whether the characters breathe and frost in the cold (on), or neither (off)
   --froxels on|off          Froxel fog in every zone (on) or none (off), on the desktops; else as the zone says
   --froxel-sun-share <0..1> Froxel fog's sun share (the fog's in-scatter the sun lights) in place of the zone's
+  --froxel-lookups on|off   Whether effects and rain over froxel fog look its grid up (on), or not (off)
   --cover on|off            Whether snow, sand and frost lie on the world's surfaces (on), or none (off)
   --footprints on|off       Whether feet leave prints on ground that takes them (on), or none (off)
   --replay <file>           Play a recorded simulation
@@ -725,6 +726,9 @@ pub(crate) struct Options {
     /// shadow cascades, in place of the zone's (M6 V14a, `Scene::set_froxel_sun_share`); unsaid, the zone's (0 in a
     /// zone that doesn't opt in). Not `dev`-gated, so the shafts' golden can give it in a scene no zone opts in.
     pub froxel_sun_share: Option<f32>,
+    /// `--froxel-lookups on|off`: whether the effects and the rain over froxel fog's grid look it up (M6 V14b,
+    /// `Scene::set_froxel_lookups`); unsaid, they do. Not `dev`-gated: the `froxel-lookups` probe's `lookups-off` arm.
+    pub froxel_lookups: Option<bool>,
     /// `--spring-turns <n>`: the character takes turns with `n - 1` others, as a party member off the field
     /// does, in the tier's rotation (M5 C2), to see a waiting character's chains. Needs `--clip` or `--graph`.
     pub spring_turns: Option<u32>,
@@ -2534,6 +2538,13 @@ impl Options {
                         "on" => true,
                         "off" => false,
                         other => return Err(format!("--froxels expects on or off, got {other:?}")),
+                    });
+                }
+                "--froxel-lookups" => {
+                    options.froxel_lookups = Some(match value("--froxel-lookups")?.as_str() {
+                        "on" => true,
+                        "off" => false,
+                        other => return Err(format!("--froxel-lookups expects on or off, got {other:?}")),
                     });
                 }
                 "--cold-characters" => {
@@ -5620,6 +5631,13 @@ mod tests {
         }
         assert!(parse(&[&bench[..], &["--froxels", "thick"]].concat()).unwrap_err().contains("on or off"));
         assert_eq!(parse(&bench).unwrap().0.froxel_sun_share, None);
+        // Its lookups (M6 V14b): on unless it says off.
+        assert_eq!(parse(&bench).unwrap().0.froxel_lookups, None);
+        let off = parse(&[&bench[..], &["--froxel-lookups", "off"]].concat()).unwrap().0;
+        assert_eq!(off.froxel_lookups, Some(false));
+        assert!(
+            parse(&[&bench[..], &["--froxel-lookups", "dim"]].concat()).unwrap_err().contains("on or off")
+        );
         let share = parse(&[&bench[..], &["--froxel-sun-share", "0.5"]].concat()).unwrap().0.froxel_sun_share;
         assert_eq!(share, Some(0.5));
         assert!(

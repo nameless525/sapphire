@@ -259,6 +259,7 @@ impl App for SandboxApp {
         scene.set_wading(!options.wading_off);
         scene.set_froxels(options.froxels);
         scene.set_froxel_sun_share(options.froxel_sun_share);
+        scene.set_froxel_lookups(options.froxel_lookups.unwrap_or(true));
         scene.set_world_tier(quality.active().id);
         scene.set_sky_material(renderer.sky);
         if let Some(rig) = &options.character_rig {

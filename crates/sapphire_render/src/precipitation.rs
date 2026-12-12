@@ -45,6 +45,13 @@
 //! **Without it** (the phones, and `--aa msaa`), at the end of the main pass after the effects, against its
 //! depth. Each renderer builds the one of the two its antialiasing draws through.
 //!
+//! **Over froxel fog's grid (M6 V14b),** on a frame that lights it, a drop covers what's behind it, and so the
+//! share of the light the grid's composite added in front of it: it draws through a second pipeline, whose
+//! `fs_precipitation_froxels` adds the light the grid gathered in front of each pixel to the drop's own depth for the
+//! share it covers (`froxel_lookup.wgsl`; the `froxels` module's "Lookups"), its group 3 the grid's gathered texture
+//! and sampler. Built where the renderer's froxel pipelines are (a load that declares froxels, or the first frame
+//! that lights the grid); every other frame draws through the one pipeline as before.
+//!
 //! # The shelter
 //!
 //! A zone that may rain or snow cooks a shelter tile for each cell (`sapphire_zone::shelter`): the height of
@@ -310,7 +317,8 @@ pub struct PrecipitationStats {
     pub passes: u32,
     /// Bytes of the shelter map resident on the GPU: none until a stage hands it one.
     pub shelter_bytes: u64,
-    /// Pipelines built for it: 0 until a load declares it or a frame first has drops, then 1.
+    /// Pipelines built for it: 0 until a load declares it or a frame first has drops, then 1; 2 with froxel fog's
+    /// lookups (M6 V14b).
     pub pipelines: u32,
 }
 
@@ -573,6 +581,8 @@ pub(crate) struct PrecipitationDraw {
     layout: wgpu::BindGroupLayout,
     pipeline_layout: wgpu::PipelineLayout,
     pipeline: wgpu::RenderPipeline,
+    /// The pipeline over froxel fog's grid and its group 3 (M6 V14b), once built.
+    lookups: Option<PrecipitationLookups>,
     /// What its pipeline is built for, kept for a rebuild.
     key: PipelineKey,
     uniforms: wgpu::Buffer,
@@ -582,6 +592,30 @@ pub(crate) struct PrecipitationDraw {
     phases: [SheetPhase; MAX_LAYERS],
     /// The group its draws last read and what it was made of, made again only when one of those changes.
     bound: Mutex<Option<(BindKey, wgpu::BindGroup)>>,
+}
+
+/// The pass's pipelines, for a rebuild: the plain one and, once built, the one over froxel fog's grid (M6 V14b).
+#[derive(Debug)]
+pub(crate) struct PrecipitationPipelines {
+    plain: wgpu::RenderPipeline,
+    lookups: Option<wgpu::RenderPipeline>,
+}
+
+impl PrecipitationPipelines {
+    /// How many there are.
+    pub(crate) fn count(&self) -> u32 {
+        1 + u32::from(self.lookups.is_some())
+    }
+}
+
+/// The pipeline over froxel fog's grid (M6 V14b): its layout, whose group 3 is the grid's gathered texture and
+/// sampler, and that group, made again only if the grid's view changes.
+#[derive(Debug)]
+pub(crate) struct PrecipitationLookups {
+    layout: wgpu::BindGroupLayout,
+    pipeline_layout: wgpu::PipelineLayout,
+    pipeline: wgpu::RenderPipeline,
+    bound: Mutex<Option<(wgpu::TextureView, wgpu::BindGroup)>>,
 }
 
 /// One layer's draws this frame (M6 Y6): its far sheets, the first instances through its uniform at `offset`;
@@ -685,7 +719,7 @@ impl PrecipitationDraw {
             bind_group_layouts: &[Some(frame_layout), Some(view_layout), Some(&layout)],
             immediate_size: 0,
         });
-        let pipeline = build_pipeline(device, &pipeline_layout, &key, sources, builds);
+        let pipeline = build_pipeline(device, (&pipeline_layout, Entry::Plain), &key, sources, builds);
         let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some(PASS),
             // A layer's uniform, and a copy of it for its drops where it has far sheets (M6 Y6).
@@ -699,6 +733,7 @@ impl PrecipitationDraw {
             layout,
             pipeline_layout,
             pipeline,
+            lookups: None,
             key,
             uniforms,
             draws: Vec::with_capacity(MAX_LAYERS),
@@ -742,6 +777,77 @@ impl PrecipitationDraw {
         }
     }
 
+    /// Builds the pipeline over froxel fog's grid (M6 V14b) from `sources` on this thread, unless it's built or the
+    /// pass draws in the main pass (no grid there). `layouts` are the frame and view layouts [`Self::new`] took.
+    pub(crate) fn build_lookups(
+        &mut self,
+        layouts: (&wgpu::BindGroupLayout, &wgpu::BindGroupLayout),
+        sources: &ShaderSources,
+    ) {
+        if let Some(step) = self.lookups_step(layouts) {
+            self.lookups = Some(step(sources, &crate::shader_builds::Cancel::default()));
+        }
+    }
+
+    /// What builds its pipeline over froxel fog's grid (M6 V14b) from a frame's sources, for a warm-up's thread
+    /// and [`Self::adopt_lookups`]; `None` where it's built or the pass draws in the main pass (no grid there).
+    pub(crate) fn lookups_step(
+        &self,
+        (frame_layout, view_layout): (&wgpu::BindGroupLayout, &wgpu::BindGroupLayout),
+    ) -> Option<Step<PrecipitationLookups>> {
+        if self.lookups.is_some() || !self.key.after_resolve {
+            return None;
+        }
+        let (device, builds, key) = (self.device.clone(), self.builds.clone(), self.key.clone());
+        let layouts = (frame_layout.clone(), view_layout.clone(), self.layout.clone());
+        Some(Box::new(move |sources, _| {
+            let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("precipitation froxels"),
+                entries: &[
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                            view_dimension: wgpu::TextureViewDimension::D3,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                        count: None,
+                    },
+                ],
+            });
+            let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("precipitation froxels"),
+                bind_group_layouts: &[Some(&layouts.0), Some(&layouts.1), Some(&layouts.2), Some(&layout)],
+                immediate_size: 0,
+            });
+            let pipeline =
+                build_pipeline(&device, (&pipeline_layout, Entry::Lookups), &key, sources, &builds);
+            PrecipitationLookups { layout, pipeline_layout, pipeline, bound: Mutex::new(None) }
+        }))
+    }
+
+    /// Its pipeline over froxel fog's grid, given up for another pass of the same renderer to adopt.
+    pub(crate) fn take_lookups(&mut self) -> Option<PrecipitationLookups> {
+        self.lookups.take()
+    }
+
+    /// Takes in what [`Self::lookups_step`] built, unless one was built meanwhile.
+    pub(crate) fn adopt_lookups(&mut self, lookups: PrecipitationLookups) {
+        self.lookups.get_or_insert(lookups);
+    }
+
+    /// Whether its pipeline over froxel fog's grid is built (M6 V14b).
+    pub(crate) fn has_lookups(&self) -> bool {
+        self.lookups.is_some()
+    }
+
     /// Has the frame draw nothing.
     pub(crate) fn skip(&mut self) {
         self.draws.clear();
@@ -765,21 +871,31 @@ impl PrecipitationDraw {
             sheets: self.draws.iter().map(|draw| draw.sheets).sum(),
             passes: u32::from(self.key.after_resolve && self.has_drops()),
             shelter_bytes,
-            pipelines: 1,
+            pipelines: 1 + u32::from(self.lookups.is_some()),
         }
     }
 
-    /// Its pipeline, to build from new sources (shader hot reload, off the frame thread: `shader_builds`), for
-    /// [`Self::set_pipeline`] once every changed program built.
-    pub(crate) fn rebuild(&self) -> Step<wgpu::RenderPipeline> {
+    /// Its pipelines, to build from new sources (shader hot reload, off the frame thread: `shader_builds`), for
+    /// [`Self::set_pipelines`] once every changed program built.
+    pub(crate) fn rebuild(&self) -> Step<PrecipitationPipelines> {
         let (device, layout, builds) =
             (self.device.clone(), self.pipeline_layout.clone(), self.builds.clone());
+        let lookups = self.lookups.as_ref().map(|lookups| lookups.pipeline_layout.clone());
         let key = self.key.clone();
-        Box::new(move |sources, _| build_pipeline(&device, &layout, &key, sources, &builds))
+        Box::new(move |sources, _| PrecipitationPipelines {
+            plain: build_pipeline(&device, (&layout, Entry::Plain), &key, sources, &builds),
+            lookups: lookups
+                .map(|layout| build_pipeline(&device, (&layout, Entry::Lookups), &key, sources, &builds)),
+        })
     }
 
-    pub(crate) fn set_pipeline(&mut self, pipeline: wgpu::RenderPipeline) {
-        self.pipeline = pipeline;
+    /// Takes `pipelines` in; a lookups pipeline built since the rebuild began is kept, and one the rebuild made
+    /// replaces it.
+    pub(crate) fn set_pipelines(&mut self, pipelines: PrecipitationPipelines) {
+        self.pipeline = pipelines.plain;
+        if let (Some(lookups), Some(pipeline)) = (self.lookups.as_mut(), pipelines.lookups) {
+            lookups.pipeline = pipeline;
+        }
     }
 
     /// The group its draws read: the layers, the wind, the shelter and, after the resolve, the scene prepass's
@@ -824,8 +940,13 @@ impl PrecipitationDraw {
     /// Draws each layer into `pass`, groups 0 and 1 bound: four vertices a drop or a far sheet, two triangles.
     /// Every layer's far sheets first, farthest first (M6 Y5), then every layer's drops over them, so in a blend
     /// of two kinds a later layer's sheets never veil an earlier layer's drops (M6 Y6).
-    fn draw_layers(&self, pass: &mut wgpu::RenderPass<'_>, group: &wgpu::BindGroup) -> PassCounts {
-        pass.set_pipeline(&self.pipeline);
+    fn draw_layers(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        pipeline: &wgpu::RenderPipeline,
+        group: &wgpu::BindGroup,
+    ) -> PassCounts {
+        pass.set_pipeline(pipeline);
         // One layer draws in one call, as Y5's did: its sheets are its first instances, so they already lie under
         // its drops, and a steady rain's frame keeps its draw count.
         if let [draw] = self.draws.as_slice() {
@@ -859,20 +980,49 @@ impl PrecipitationDraw {
         }
         let group = self.bind(inputs, None);
         pass.set_bind_group(0, frame, &[]);
-        self.draw_layers(pass, &group)
+        self.draw_layers(pass, &self.pipeline, &group)
+    }
+
+    /// The group 3 of its pipeline over froxel fog's grid: the grid's gathered texture and its sampler (M6 V14b).
+    fn bind_lookups(
+        &self,
+        lookups: &PrecipitationLookups,
+        (grid, sampler): (&wgpu::TextureView, &wgpu::Sampler),
+    ) -> wgpu::BindGroup {
+        let mut bound = lookups.bound.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, group)) = bound.as_ref().filter(|(held, _)| held == grid) {
+            return group.clone();
+        }
+        let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("precipitation froxels"),
+            layout: &lookups.layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(grid) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(sampler) },
+            ],
+        });
+        *bound = Some((grid.clone(), group.clone()));
+        group
     }
 
     /// Draws over temporal AA's frame in a pass of its own, after the effects (`vfx::AfterResolveTargets`).
-    /// `frame` and `view` are groups 0 and 1.
+    /// `frame` and `view` are groups 0 and 1; `lookup` is froxel fog's grid on a frame that lights it (M6 V14b),
+    /// which it draws over through its pipeline for that, once built.
     pub(crate) fn record_after(
         &self,
         ctx: &mut PassContext<'_>,
         targets: AfterResolveTargets,
         (frame, view): (&wgpu::BindGroup, &wgpu::BindGroup),
         inputs: &DrawInputs<'_>,
+        lookup: Option<(&wgpu::TextureView, &wgpu::Sampler)>,
         labels: bool,
     ) -> PassCounts {
         let group = self.bind(inputs, Some(ctx.view(targets.depth)));
+        let lookups = self
+            .lookups
+            .as_ref()
+            .zip(lookup)
+            .map(|(lookups, lookup)| (&lookups.pipeline, self.bind_lookups(lookups, lookup)));
         let timestamp_writes = ctx.timestamp_writes();
         let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: labels.then_some(PASS),
@@ -887,7 +1037,14 @@ impl PrecipitationDraw {
         });
         pass.set_bind_group(0, frame, &[]);
         pass.set_bind_group(1, view, &[0]);
-        self.draw_layers(&mut pass, &group)
+        let pipeline = match &lookups {
+            Some((pipeline, grid)) => {
+                pass.set_bind_group(3, grid, &[]);
+                *pipeline
+            }
+            None => &self.pipeline,
+        };
+        self.draw_layers(&mut pass, pipeline, &group)
     }
 }
 
@@ -992,10 +1149,18 @@ const BLEND: wgpu::BlendState = wgpu::BlendState {
     },
 };
 
-/// Builds the pass's one pipeline (see the [module docs](self#where-it-draws)).
+/// Which fragment entry a pipeline draws through: the plain pipeline's, after the resolve or in the main pass, or
+/// the one over froxel fog's grid (M6 V14b), after the resolve alone.
+#[derive(Clone, Copy, Debug)]
+enum Entry {
+    Plain,
+    Lookups,
+}
+
+/// Builds one of the pass's pipelines (see the [module docs](self#where-it-draws)), on `layout` through `entry`.
 fn build_pipeline(
     device: &wgpu::Device,
-    layout: &wgpu::PipelineLayout,
+    (layout, entry): (&wgpu::PipelineLayout, Entry),
     key: &PipelineKey,
     sources: &ShaderSources,
     builds: &PipelineBuilds,
@@ -1034,10 +1199,10 @@ fn build_pipeline(
             multisample: wgpu::MultisampleState { count: samples, ..Default::default() },
             fragment: Some(wgpu::FragmentState {
                 module: &module,
-                entry_point: Some(if after_resolve {
-                    "fs_precipitation_resolved"
-                } else {
-                    "fs_precipitation"
+                entry_point: Some(match (entry, after_resolve) {
+                    (Entry::Lookups, _) => "fs_precipitation_froxels",
+                    (Entry::Plain, true) => "fs_precipitation_resolved",
+                    (Entry::Plain, false) => "fs_precipitation",
                 }),
                 compilation_options,
                 targets: &[Some(wgpu::ColorTargetState {

@@ -120,6 +120,20 @@
 //! nothing declared it. In a frame with a banded strip every fragment of the draw takes the ambient and two
 //! derivatives per pixel (N5 takes its ambient per vertex): the `banded-strips` probe judges that cost.
 //!
+//! # Over froxel fog's grid
+//!
+//! On a frame that lights froxel fog's grid (M6 V14b, the `froxels` module's "Lookups"), its composite has added the
+//! light each pixel's column gathered in front of the surface behind it, before the effects draw. A quad that covers
+//! what's behind it (dust, smoke: `additive` under 1) hides that share of it, the light in front of the quad
+//! included, so the sprites and ribbons draw through the **lookups variant**: a twin of each colour pipeline, its
+//! vertex stage `vs_vfx_froxels`, which adds the light the grid gathered to each vertex's depth to the fog's own light
+//! in front of it, for the share the quad covers. Light that adds to what's behind needs nothing: the light in front of
+//! it is in the frame already, and its own is dimmed by the analytic fog's transmittance, equal to the grid's medium's
+//! where no fog volume draws (a volume's is V17's). Its group 2 adds the grid's gathered texture (binding 4) and lets
+//! the vertex stage read the shapes' sampler. Built after the resolve alone, where a load declares froxels or a frame
+//! first lights the grid; every other frame draws through the plain twins, whose pixels are as they were. The effect
+//! meshes and the stateless particles keep the analytic fog alone (owed).
+//!
 //! # Mesh particles
 //!
 //! Particles drawn as shapes (M6 N7, `VfxFrame::mesh_particles`) are the effect meshes' (the `mesh` module): packed
@@ -669,6 +683,11 @@ struct Builder {
     layout: wgpu::PipelineLayout,
     /// The textured variant's (M6 N4b): group 3 with the atlas.
     sheet_layout: wgpu::PipelineLayout,
+    /// The lookups variant's (M6 V14b), plain and textured: group 2 with froxel fog's grid.
+    lookup_layout: wgpu::PipelineLayout,
+    sheet_lookup_layout: wgpu::PipelineLayout,
+    /// Whether it builds the lookups variant (M6 V14b): its colour pipelines read the grid ([`Self::over_grid`]).
+    lookups: bool,
     /// The main pass's sample count.
     samples: u32,
     /// The main pass's depth format (`pipelines::scene_depth_format`).
@@ -738,7 +757,13 @@ impl Builder {
             (true, false) => PipelineFamily::EffectSheets,
             (false, false) => PipelineFamily::Effects,
         };
-        let layout = if sheets { &self.sheet_layout } else { &self.layout };
+        let layout = match (sheets, self.lookups) {
+            (false, false) => &self.layout,
+            (true, false) => &self.sheet_layout,
+            (false, true) => &self.lookup_layout,
+            (true, true) => &self.sheet_lookup_layout,
+        };
+        let vertex = if self.lookups { "vs_vfx_froxels" } else { "vs_vfx" };
         let depth = (!after_resolve).then(|| wgpu::DepthStencilState {
             format: self.depth_format,
             depth_write_enabled: Some(false),
@@ -755,7 +780,7 @@ impl Builder {
                 layout: Some(layout),
                 vertex: wgpu::VertexState {
                     module,
-                    entry_point: Some("vs_vfx"),
+                    entry_point: Some(vertex),
                     compilation_options: compilation_options.clone(),
                     buffers: &[],
                 },
@@ -841,8 +866,16 @@ impl Builder {
         self.pipeline(module, "vfx sheets banded strips", fragment, COLOR_BLEND, write, resolve, parts)
     }
 
-    /// The pipeline `which` is.
-    fn build(&self, module: &wgpu::ShaderModule, which: Which) -> wgpu::RenderPipeline {
+    /// This builder for the lookups variant (M6 V14b): its colour pipelines read froxel fog's grid.
+    fn over_grid(&self) -> Self {
+        Self { lookups: true, ..self.clone() }
+    }
+
+    /// The pipeline `which` is, over froxel fog's grid if `lookups` (M6 V14b; colour pipelines only).
+    fn build(&self, module: &wgpu::ShaderModule, which: Which, lookups: bool) -> wgpu::RenderPipeline {
+        if lookups && !self.lookups {
+            return self.over_grid().build(module, which, true);
+        }
         match which {
             Which::Color => self.color(module),
             Which::Mask => self.mask(module),
@@ -869,6 +902,24 @@ enum Which {
     SheetStripBandedColor,
 }
 
+impl Which {
+    const ALL: [Self; 8] = [
+        Self::Color,
+        Self::Mask,
+        Self::SheetColor,
+        Self::SheetMask,
+        Self::BandedColor,
+        Self::SheetBandedColor,
+        Self::StripBandedColor,
+        Self::SheetStripBandedColor,
+    ];
+
+    /// Whether it draws colour, which the lookups variant has a twin of (M6 V14b): every one but the masks.
+    fn colours(self) -> bool {
+        !matches!(self, Self::Mask | Self::SheetMask)
+    }
+}
+
 /// The pipelines built so far, the sprites' and the meshes': what [`Vfx::rebuild`] builds. `None` is what
 /// wasn't rebuilt, which [`Vfx::set_pipelines`] keeps.
 #[derive(Clone, Debug, Default)]
@@ -893,22 +944,13 @@ impl VfxPipelines {
     }
 }
 
-/// The sprites' pipelines built so far, and the module later ones come from.
+/// The sprites' pipelines built so far, and the module later ones come from: each of [`Which`], and the lookups
+/// variant's twin of each colour one (M6 V14b).
 #[derive(Clone, Debug)]
 pub(crate) struct SpritePipelines {
     module: wgpu::ShaderModule,
-    color: Option<wgpu::RenderPipeline>,
-    mask: Option<wgpu::RenderPipeline>,
-    /// The textured variant's two (M6 N4b), for a frame with painted sheets.
-    sheet_color: Option<wgpu::RenderPipeline>,
-    sheet_mask: Option<wgpu::RenderPipeline>,
-    /// The banded variant's colour pipelines (M6 N5), for a frame with banded light: beside the plain one, and beside
-    /// the textured one.
-    banded_color: Option<wgpu::RenderPipeline>,
-    sheet_banded_color: Option<wgpu::RenderPipeline>,
-    /// The banded variant's ribbon path's (M6 N6b), for a frame with banded strips: beside each of those two.
-    strip_banded_color: Option<wgpu::RenderPipeline>,
-    sheet_strip_banded_color: Option<wgpu::RenderPipeline>,
+    plain: [Option<wgpu::RenderPipeline>; Which::ALL.len()],
+    lookups: [Option<wgpu::RenderPipeline>; Which::ALL.len()],
 }
 
 /// Which of the sprites' pipelines to build, or a frame wants (see [`VfxParts`]).
@@ -918,13 +960,16 @@ struct SpriteParts {
     sheets: bool,
     banded: bool,
     strip_bands: bool,
+    /// The lookups variant's twins of the colour pipelines (M6 V14b).
+    lookups: bool,
 }
 
 impl SpriteParts {
-    /// Each pipeline, and whether these want it.
-    fn wanted(self) -> [(Which, bool); 8] {
-        let Self { mask, sheets, banded, strip_bands } = self;
-        [
+    /// Each pipeline, over froxel fog's grid or not, that these want: an iterator, since `prepare` asks every frame
+    /// with sprites.
+    fn wanted(self) -> impl Iterator<Item = (Which, bool)> {
+        let Self { mask, sheets, banded, strip_bands, lookups } = self;
+        let plain = [
             (Which::Color, true),
             (Which::Mask, mask),
             (Which::SheetColor, sheets),
@@ -933,114 +978,73 @@ impl SpriteParts {
             (Which::SheetBandedColor, sheets && banded),
             (Which::StripBandedColor, strip_bands),
             (Which::SheetStripBandedColor, sheets && strip_bands),
-        ]
+        ];
+        let wanted = plain.into_iter().filter(|&(_, wanted)| wanted).map(|(which, _)| which);
+        wanted.flat_map(move |which| {
+            [(which, false)].into_iter().chain((lookups && which.colours()).then_some((which, true)))
+        })
     }
 }
 
 impl SpritePipelines {
     fn new(module: wgpu::ShaderModule) -> Self {
-        Self {
-            module,
-            color: None,
-            mask: None,
-            sheet_color: None,
-            sheet_mask: None,
-            banded_color: None,
-            sheet_banded_color: None,
-            strip_banded_color: None,
-            sheet_strip_banded_color: None,
-        }
+        Self { module, plain: Default::default(), lookups: Default::default() }
+    }
+
+    /// The pipeline `which`, over froxel fog's grid if `lookups`, if built.
+    fn get(&self, which: Which, lookups: bool) -> Option<&wgpu::RenderPipeline> {
+        (if lookups { &self.lookups } else { &self.plain })[which as usize].as_ref()
     }
 
     /// How many are built, for the shader builds' count.
     pub(crate) fn count(&self) -> u32 {
-        let slots = [
-            &self.color,
-            &self.mask,
-            &self.sheet_color,
-            &self.sheet_mask,
-            &self.banded_color,
-            &self.sheet_banded_color,
-            &self.strip_banded_color,
-            &self.sheet_strip_banded_color,
-        ];
-        slots.iter().map(|slot| u32::from(slot.is_some())).sum()
+        self.plain.iter().chain(&self.lookups).map(|slot| u32::from(slot.is_some())).sum()
     }
 
-    fn slot(&mut self, which: Which) -> &mut Option<wgpu::RenderPipeline> {
-        match which {
-            Which::Color => &mut self.color,
-            Which::Mask => &mut self.mask,
-            Which::SheetColor => &mut self.sheet_color,
-            Which::SheetMask => &mut self.sheet_mask,
-            Which::BandedColor => &mut self.banded_color,
-            Which::SheetBandedColor => &mut self.sheet_banded_color,
-            Which::StripBandedColor => &mut self.strip_banded_color,
-            Which::SheetStripBandedColor => &mut self.sheet_strip_banded_color,
-        }
+    fn slot(&mut self, which: Which, lookups: bool) -> &mut Option<wgpu::RenderPipeline> {
+        &mut (if lookups { &mut self.lookups } else { &mut self.plain })[which as usize]
+    }
+
+    /// Every pipeline built, over froxel fog's grid or not.
+    fn built(&self) -> Vec<(Which, bool)> {
+        let built = |lookups: bool| {
+            Which::ALL
+                .into_iter()
+                .filter(move |&which| self.get(which, lookups).is_some())
+                .map(move |which| (which, lookups))
+        };
+        built(false).chain(built(true)).collect()
     }
 
     /// Whether every pipeline `parts` ask for is built.
     fn holds(&self, parts: SpriteParts) -> bool {
-        let built = |which| match which {
-            Which::Color => &self.color,
-            Which::Mask => &self.mask,
-            Which::SheetColor => &self.sheet_color,
-            Which::SheetMask => &self.sheet_mask,
-            Which::BandedColor => &self.banded_color,
-            Which::SheetBandedColor => &self.sheet_banded_color,
-            Which::StripBandedColor => &self.strip_banded_color,
-            Which::SheetStripBandedColor => &self.sheet_strip_banded_color,
-        };
-        parts.wanted().into_iter().all(|(which, wanted)| !wanted || built(which).is_some())
+        parts.wanted().all(|(which, lookups)| self.get(which, lookups).is_some())
     }
 
     /// Builds the color pipeline and, with `mask`, the mask's, with `sheets` their textured variants (M6 N4b), and
-    /// with `banded` the banded colour pipelines (M6 N5), and with `strip_bands` their ribbon path's (M6 N6b), unless
-    /// built, where `on` says.
+    /// with `banded` the banded colour pipelines (M6 N5), and with `strip_bands` their ribbon path's (M6 N6b), and
+    /// with `lookups` each colour pipeline's twin over froxel fog's grid (M6 V14b), unless built, where `on` says.
     fn build_missing(&mut self, builder: &Builder, parts: SpriteParts, on: BuildOn) {
-        let wanted = parts.wanted();
-        let missing: Vec<Which> = wanted
-            .into_iter()
-            .filter(|&(which, wanted)| wanted && self.slot(which).is_none())
-            .map(|(which, _)| which)
-            .collect();
+        let missing: Vec<(Which, bool)> =
+            parts.wanted().filter(|&(which, lookups)| self.get(which, lookups).is_none()).collect();
         if missing.is_empty() {
             return;
         }
         let module = &self.module;
-        let builds = missing.iter().map(|&which| move || builder.build(module, which)).collect();
+        let builds =
+            missing.iter().map(|&(which, lookups)| move || builder.build(module, which, lookups)).collect();
         let built = on.run(builds);
-        for (which, pipeline) in missing.into_iter().zip(built) {
-            *self.slot(which) = Some(pipeline);
+        for ((which, lookups), pipeline) in missing.into_iter().zip(built) {
+            *self.slot(which, lookups) = Some(pipeline);
         }
     }
 
     /// Takes `warmed`'s pipelines where its own are missing.
     fn adopt(&mut self, warmed: Self) {
-        let Self {
-            color,
-            mask,
-            sheet_color,
-            sheet_mask,
-            banded_color,
-            sheet_banded_color,
-            strip_banded_color,
-            sheet_strip_banded_color,
-            ..
-        } = warmed;
-        let pairs = [
-            (Which::Color, color),
-            (Which::Mask, mask),
-            (Which::SheetColor, sheet_color),
-            (Which::SheetMask, sheet_mask),
-            (Which::BandedColor, banded_color),
-            (Which::SheetBandedColor, sheet_banded_color),
-            (Which::StripBandedColor, strip_banded_color),
-            (Which::SheetStripBandedColor, sheet_strip_banded_color),
-        ];
-        for (which, pipeline) in pairs {
-            let slot = self.slot(which);
+        let Self { plain, lookups, .. } = warmed;
+        for (slot, pipeline) in
+            self.plain.iter_mut().chain(&mut self.lookups).zip(plain.into_iter().chain(lookups))
+        {
             if slot.is_none() {
                 *slot = pipeline;
             }
@@ -1083,10 +1087,25 @@ impl VfxMaker {
             ],
             immediate_size: 0,
         });
+        let lookup_layout = |textures, label| {
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some(label),
+                bind_group_layouts: &[
+                    Some(&self.frame_layout),
+                    Some(&self.view_layout),
+                    Some(&layouts.buffers_lookups),
+                    Some(textures),
+                ],
+                immediate_size: 0,
+            })
+        };
         let builder = Builder {
             device: device.clone(),
             layout,
             sheet_layout,
+            lookup_layout: lookup_layout(&layouts.textures, "vfx froxels"),
+            sheet_lookup_layout: lookup_layout(&layouts.sheet_textures, "vfx sheets froxels"),
+            lookups: false,
             samples: self.samples,
             depth_format: self.depth_format,
             after_resolve: self.after_resolve,
@@ -1131,6 +1150,9 @@ pub(crate) struct VfxParts {
     pub strip_bands: bool,
     pub stateless: bool,
     pub stateless_sheets: bool,
+    /// With `sprites`, the lookups variant (M6 V14b): the colour pipelines' twins over froxel fog's grid, for a frame
+    /// that lights it. Built only after temporal AA's resolve.
+    pub lookups: bool,
 }
 
 impl VfxParts {
@@ -1146,6 +1168,7 @@ impl VfxParts {
             sheets: self.sheets,
             banded: self.banded,
             strip_bands: self.strip_bands,
+            lookups: self.lookups,
         }
     }
 }
@@ -1170,6 +1193,10 @@ pub(crate) struct VfxGpu {
     buffers_layout: wgpu::BindGroupLayout,
     /// Group 2, made again when a buffer grows.
     buffers_group: wgpu::BindGroup,
+    /// The lookups variant's group 2 (M6 V14b): its layout, and the group with froxel fog's grid and the view of it
+    /// it was made with, made when a frame first draws over the grid and again when a buffer grows.
+    buffers_lookups_layout: wgpu::BindGroupLayout,
+    lookups_group: Option<(wgpu::TextureView, wgpu::BindGroup)>,
     /// Group 3's layout: the map and the depth it reads.
     textures_layout: wgpu::BindGroupLayout,
     map: wgpu::TextureView,
@@ -1185,10 +1212,12 @@ pub(crate) struct VfxGpu {
     sheet_depth_groups: CachedBindGroup<3>,
 }
 
-/// What groups 2 and 3 are laid out as, and group 3 for the textured variant (M6 N4b).
+/// What groups 2 and 3 are laid out as, group 3 for the textured variant (M6 N4b) and group 2 for the lookups
+/// variant (M6 V14b).
 #[derive(Debug)]
 struct Layouts {
     buffers: wgpu::BindGroupLayout,
+    buffers_lookups: wgpu::BindGroupLayout,
     textures: wgpu::BindGroupLayout,
     sheet_textures: wgpu::BindGroupLayout,
 }
@@ -1207,31 +1236,45 @@ impl Layouts {
             },
             count: None,
         };
+        let uniforms = wgpu::BindGroupLayoutEntry {
+            binding: 2,
+            visibility: S::VERTEX_FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: wgpu::BufferSize::new(size_of::<GpuVfxUniforms>() as u64),
+            },
+            count: None,
+        };
+        let sampler = |visibility| wgpu::BindGroupLayoutEntry {
+            binding: 3,
+            visibility,
+            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+            count: None,
+        };
+        let sprites = storage(0, size_of::<GpuVfxSprite>());
+        let ribbon = storage(1, size_of::<GpuVfxRibbonPoint>());
         let buffers = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("vfx buffers"),
-            entries: &[
-                storage(0, size_of::<GpuVfxSprite>()),
-                storage(1, size_of::<GpuVfxRibbonPoint>()),
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: S::VERTEX_FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: wgpu::BufferSize::new(size_of::<GpuVfxUniforms>() as u64),
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 3,
-                    visibility: S::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-            ],
+            entries: &[sprites, ribbon, uniforms, sampler(S::FRAGMENT)],
+        });
+        // The lookups variant's (M6 V14b): its vertex stage reads froxel fog's grid through the shapes' sampler.
+        let grid = wgpu::BindGroupLayoutEntry {
+            binding: 4,
+            visibility: S::VERTEX,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D3,
+                multisampled: false,
+            },
+            count: None,
+        };
+        let buffers_lookups = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("vfx buffers froxels"),
+            entries: &[sprites, ribbon, uniforms, sampler(S::VERTEX_FRAGMENT), grid],
         });
         let (textures, sheet_textures) = texture_layouts(device);
-        Self { buffers, textures, sheet_textures }
+        Self { buffers, buffers_lookups, textures, sheet_textures }
     }
 }
 
@@ -1376,6 +1419,8 @@ impl VfxGpu {
             sampler,
             buffers_layout: layouts.buffers,
             buffers_group,
+            buffers_lookups_layout: layouts.buffers_lookups,
+            lookups_group: None,
             textures_layout: layouts.textures,
             map,
             main_group,
@@ -1404,6 +1449,26 @@ fn buffers_group(
             wgpu::BindGroupEntry { binding: 1, resource: ribbon.as_entire_binding() },
             wgpu::BindGroupEntry { binding: 2, resource: uniforms.as_entire_binding() },
             wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(sampler) },
+        ],
+    })
+}
+
+/// The lookups variant's group 2 (M6 V14b): [`buffers_group`]'s, with froxel fog's gathered texture.
+fn lookups_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    (sprites, ribbon, uniforms): (&wgpu::Buffer, &wgpu::Buffer, &wgpu::Buffer),
+    (sampler, grid): (&wgpu::Sampler, &wgpu::TextureView),
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("vfx buffers froxels"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry { binding: 0, resource: sprites.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 1, resource: ribbon.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 2, resource: uniforms.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(sampler) },
+            wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(grid) },
         ],
     })
 }
@@ -1456,6 +1521,9 @@ pub(crate) struct Vfx {
     emissive: f32,
     /// The frame's post reads scene color's alpha.
     mask_read: bool,
+    /// The frame lights froxel fog's grid, after temporal AA's resolve: the sprites draw through the lookups variant
+    /// (M6 V14b).
+    over_grid: bool,
     /// The share of the frame the prepared sprites and ribbons shade (the `pixels` module), all of them and the
     /// appended world's, which the record turns into [`VfxRenderStats::pixels`] and `world_pixels` at the size they
     /// draw at.
@@ -1511,6 +1579,7 @@ impl Vfx {
             steps: Vec::new(),
             emissive: 1.0,
             mask_read: false,
+            over_grid: false,
             sprite_worlds: Vec::new(),
             points_from: 0,
             screen_share: [0.0; 2],
@@ -1656,11 +1725,13 @@ impl Vfx {
         let sprites = self
             .gpu
             .as_ref()
-            .filter(|gpu| gpu.pipelines.color.is_some())
-            .map(|gpu| gpu.pipelines.mask.is_some());
-        let sheets = self.gpu.as_ref().is_some_and(|gpu| gpu.pipelines.sheet_color.is_some());
-        let banded = self.gpu.as_ref().is_some_and(|gpu| gpu.pipelines.banded_color.is_some());
-        let strip_bands = self.gpu.as_ref().is_some_and(|gpu| gpu.pipelines.strip_banded_color.is_some());
+            .filter(|gpu| gpu.pipelines.get(Which::Color, false).is_some())
+            .map(|gpu| gpu.pipelines.get(Which::Mask, false).is_some());
+        let built =
+            |which, lookups| self.gpu.as_ref().is_some_and(|gpu| gpu.pipelines.get(which, lookups).is_some());
+        let (sheets, banded) = (built(Which::SheetColor, false), built(Which::BandedColor, false));
+        let strip_bands = built(Which::StripBandedColor, false);
+        let lookups = built(Which::Color, true);
         let meshes = self.meshes.held();
         let decals = self.decals.held();
         let stamps = self.stamps.held();
@@ -1680,6 +1751,7 @@ impl Vfx {
                 strip_bands,
                 stateless: stateless.is_some(),
                 stateless_sheets: stateless.unwrap_or(false),
+                lookups,
             },
         )
     }
@@ -1780,8 +1852,9 @@ impl Vfx {
     /// The CPU half of a frame: orders the frame's effects, back to front from `camera`, sizes their
     /// buffers and builds what they first need from `sources`: the sprites' part only for sprites or
     /// ribbons, the meshes' only for meshes, the decals' only for decals, the bends' only for bends on a tier with
-    /// them. `exposure` is the frame's multiplier,
-    /// and `mask` whether post reads scene color's alpha. Empty, it costs this call alone.
+    /// them. `exposure` is the frame's multiplier and whether the frame lights froxel fog's grid (M6 V14b: the sprites
+    /// draw over it through the lookups variant, built for the first such frame), and `mask` whether post reads scene
+    /// color's alpha. Empty, it costs this call alone.
     ///
     /// It draws what [`Self::test_view`] kept of `frame` this frame, and builds for the whole of it, so an effect
     /// the test culled finds its pipelines built as it comes into view, as it would have without the test.
@@ -1793,7 +1866,7 @@ impl Vfx {
         frame: &VfxFrame,
         stamps: (&[VfxStamp], bool),
         camera: Option<&CameraData>,
-        exposure: f32,
+        (exposure, over_grid): (f32, bool),
         mask: bool,
         sources: &ShaderSources,
         on: BuildOn,
@@ -1801,7 +1874,8 @@ impl Vfx {
         profiling::scope!("Vfx::prepare");
         let kept = std::mem::take(&mut self.kept);
         let drawn = if self.culled { &kept } else { frame };
-        self.prepare_drawn(frame, drawn, camera, (exposure, mask), sources, on);
+        let over_grid = over_grid && self.after_resolve;
+        self.prepare_drawn(frame, drawn, camera, (exposure, mask, over_grid), sources, on);
         self.kept = kept;
         self.prepare_stamps(stamps, camera.is_some(), sources, on);
     }
@@ -1838,10 +1912,11 @@ impl Vfx {
         frame: &VfxFrame,
         drawn: &VfxFrame,
         camera: Option<&CameraData>,
-        (exposure, mask): (f32, bool),
+        (exposure, mask, over_grid): (f32, bool, bool),
         sources: &ShaderSources,
         on: BuildOn,
     ) {
+        self.over_grid = false;
         self.sprites.clear();
         self.points.clear();
         self.sprite_worlds.clear();
@@ -1908,6 +1983,7 @@ impl Vfx {
             stateless: !frame.stateless.is_empty(),
             stateless_sheets: !frame.stateless.is_empty()
                 && VfxStateless::frame_atlas(&frame.stateless_emitters, atlases).is_some(),
+            lookups: over_grid,
         };
         let (built, parts) = (parts_of(frame), parts_of(drawn));
         self.frame_atlas = frame_atlas(&drawn.sprites, &self.atlases);
@@ -1918,6 +1994,7 @@ impl Vfx {
             gpu.sheet_depth_groups = CachedBindGroup::default();
         }
         self.build(sources, built, on);
+        self.over_grid = over_grid;
         self.emissive = 1.0 / exposure.max(1e-6);
         self.mask_read = mask;
         if parts.sprites {
@@ -2072,16 +2149,18 @@ impl Vfx {
                 &gpu.uniforms,
                 &gpu.sampler,
             );
+            gpu.lookups_group = None;
         }
     }
 
     /// The frame's uploads and draws, for [`Renderer::record`](crate::Renderer::record): `None` when
     /// it has no effects. `output` is the target's size, and `post_input` the size of what post reads, which
-    /// the bends' offsets are a share of.
+    /// the bends' offsets are a share of; `grid` froxel fog's gathered texture on a frame that lights it (M6 V14b).
     pub(crate) fn split_for_record(
         &mut self,
         output: (u32, u32),
         post_input: (u32, u32),
+        grid: Option<&wgpu::TextureView>,
     ) -> Option<(VfxUpload<'_>, VfxDraw<'_>)> {
         // The sprites and ribbons draw at the output's size after the resolve, else at the scene's in the main pass,
         // which is what post reads there.
@@ -2097,31 +2176,46 @@ impl Vfx {
             .map(|atlas| &atlas.view);
         let device = &self.device;
         let (banded, strips) = (self.stats.banded_sprites > 0, self.stats.banded_strips > 0);
+        let grid = grid.filter(|_| self.over_grid);
         let sprites = self.gpu.as_mut().filter(|_| instances > 0).and_then(|gpu| {
+            if let Some(grid) = grid
+                && gpu.lookups_group.as_ref().is_none_or(|(held, _)| held != grid)
+            {
+                let group = lookups_group(
+                    device,
+                    &gpu.buffers_lookups_layout,
+                    (gpu.sprites.buffer(), gpu.ribbon.buffer(), &gpu.uniforms),
+                    (&gpu.sampler, grid),
+                );
+                gpu.lookups_group = Some((grid.clone(), group));
+            }
             let built = &gpu.pipelines;
-            let sheets = atlas.filter(|_| built.sheet_color.is_some());
+            let sheets = atlas.filter(|_| built.get(Which::SheetColor, false).is_some());
             // A frame with a banded strip draws through the banded variant's ribbon path, and one with a banded sprite
             // through the banded variant, once it's built; a pipeline without bands draws a banded sprite lit, and one
             // without the ribbon path a banded strip emissive.
-            let (color, mask) = match sheets {
+            let chosen = |[strip_banded, banded_color, color]: [Which; 3]| {
+                [(strip_banded, strips), (banded_color, banded), (color, true)]
+                    .into_iter()
+                    .find(|&(which, wanted)| wanted && built.get(which, false).is_some())
+                    .map(|(which, _)| which)
+            };
+            let (which, mask) = match sheets {
                 Some(_) => (
-                    built
-                        .sheet_strip_banded_color
-                        .as_ref()
-                        .filter(|_| strips)
-                        .or(built.sheet_banded_color.as_ref().filter(|_| banded))
-                        .or(built.sheet_color.as_ref())?,
-                    built.sheet_mask.as_ref(),
+                    chosen([Which::SheetStripBandedColor, Which::SheetBandedColor, Which::SheetColor])?,
+                    built.get(Which::SheetMask, false),
                 ),
                 None => (
-                    built
-                        .strip_banded_color
-                        .as_ref()
-                        .filter(|_| strips)
-                        .or(built.banded_color.as_ref().filter(|_| banded))
-                        .or(built.color.as_ref())?,
-                    built.mask.as_ref(),
+                    chosen([Which::StripBandedColor, Which::BandedColor, Which::Color])?,
+                    built.get(Which::Mask, false),
                 ),
+            };
+            let color = built.get(which, false)?;
+            // Over froxel fog's grid, after the resolve, through the chosen pipeline's twin once it's built (M6 V14b).
+            let over = grid.and(built.get(which, true)).zip(gpu.lookups_group.as_ref());
+            let (after_color, after_buffers) = match over {
+                Some((pipeline, (_, group))) => (pipeline, group),
+                None => (color, &gpu.buffers_group),
             };
             let uniforms = GpuVfxUniforms {
                 target_size: [
@@ -2160,16 +2254,16 @@ impl Vfx {
             };
             let after = self.after_resolve.then_some(match sheets {
                 Some(atlas) => SpriteAfter {
-                    color,
-                    buffers: &gpu.buffers_group,
+                    color: after_color,
+                    buffers: after_buffers,
                     textures_layout: &gpu.sheet_textures_layout,
                     map: &gpu.map,
                     atlas: Some(atlas),
                     depth_groups: &mut gpu.sheet_depth_groups,
                 },
                 None => SpriteAfter {
-                    color,
-                    buffers: &gpu.buffers_group,
+                    color: after_color,
+                    buffers: after_buffers,
                     textures_layout: &gpu.textures_layout,
                     map: &gpu.map,
                     atlas: None,
@@ -2252,28 +2346,15 @@ impl Vfx {
         stateless: bool,
     ) -> Option<Step<VfxPipelines>> {
         let sprites = self.gpu.as_ref().filter(|_| sprites).map(|gpu| {
-            let builder = gpu.builder.clone();
-            let built = &gpu.pipelines;
-            let (color, mask) = (built.color.is_some(), built.mask.is_some());
-            let (sheet_color, sheet_mask) = (built.sheet_color.is_some(), built.sheet_mask.is_some());
-            let (banded_color, sheet_banded_color) =
-                (built.banded_color.is_some(), built.sheet_banded_color.is_some());
-            let (strip_banded_color, sheet_strip_banded_color) =
-                (built.strip_banded_color.is_some(), built.sheet_strip_banded_color.is_some());
+            let (builder, built) = (gpu.builder.clone(), gpu.pipelines.built());
             move |sources: &ShaderSources| {
                 let module = shaders::module(&builder.device, Program::Vfx, sources);
-                SpritePipelines {
-                    color: color.then(|| builder.color(&module)),
-                    mask: mask.then(|| builder.mask(&module)),
-                    sheet_color: sheet_color.then(|| builder.sheet_color(&module)),
-                    sheet_mask: sheet_mask.then(|| builder.sheet_mask(&module)),
-                    banded_color: banded_color.then(|| builder.banded_color(&module)),
-                    sheet_banded_color: sheet_banded_color.then(|| builder.sheet_banded_color(&module)),
-                    strip_banded_color: strip_banded_color.then(|| builder.strip_banded_color(&module)),
-                    sheet_strip_banded_color: sheet_strip_banded_color
-                        .then(|| builder.sheet_strip_banded_color(&module)),
-                    module,
+                let mut pipelines = SpritePipelines::new(module);
+                for (which, lookups) in built {
+                    let pipeline = builder.build(&pipelines.module, which, lookups);
+                    *pipelines.slot(which, lookups) = Some(pipeline);
                 }
+                pipelines
             }
         });
         let meshes = meshes.then(|| self.meshes.rebuild()).flatten();

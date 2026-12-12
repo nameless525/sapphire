@@ -114,6 +114,9 @@ struct VfxUniforms {
 @group(2) @binding(1) var<storage, read> vfx_ribbon: array<VfxRibbonPoint>;
 @group(2) @binding(2) var<uniform> vfx: VfxUniforms;
 @group(2) @binding(3) var vfx_sampler: sampler;
+// Froxel fog's gathered light (M6 V14b, `froxel_lookup.wgsl`), which only `vs_vfx_froxels` reads, through the
+// sampler above: its pipelines' group 2 alone binds it.
+@group(2) @binding(4) var vfx_froxels: texture_3d<f32>;
 
 // The generated shapes, a layer each (`VfxShape`).
 @group(3) @binding(0) var vfx_map: texture_2d_array<f32>;
@@ -277,6 +280,25 @@ fn vs_vfx(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance:
         return vfx_sprite_vertex(instance, corner);
     }
     return vfx_ribbon_vertex(instance - vfx.sprite_count, corner);
+}
+
+// `vs_vfx` over froxel fog's grid (M6 V14b), on a frame that lights it: where the quad covers what's behind it, the
+// light the grid gathered in front of it, which the composite added to what's behind and the quad would hide, joins
+// the fog's own light in front of it (`air`), by the same share (`core.a`, 1 − additive). Read at the vertex, as the
+// fog is, at its place in the output.
+@vertex
+fn vs_vfx_froxels(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> VfxVaryings {
+    let corner = vec2<f32>(f32(vertex & 1u), f32((vertex >> 1u) & 1u));
+    var out: VfxVaryings;
+    if instance < vfx.sprite_count {
+        out = vfx_sprite_vertex(instance, corner);
+    } else {
+        out = vfx_ribbon_vertex(instance - vfx.sprite_count, corner);
+    }
+    let in_front = froxel_in_front_of_clip(vfx_froxels, vfx_sampler, out.clip_position);
+    // Never below none: the grid takes back a fog volume's shadowed lobe, which `air` doesn't hold (V17's).
+    out.air = vec4<f32>(max(out.air.rgb + in_front * out.core.a, vec3<f32>(0.0)), out.air.a);
+    return out;
 }
 
 // How the quad covers a pixel: light by the color and light by the core, and all it covers.

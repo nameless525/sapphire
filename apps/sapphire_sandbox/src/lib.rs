@@ -353,6 +353,9 @@
 //!   sun through the shadow cascades (so a caster's shadow darkens the air from every angle), in place of the
 //!   zone's (M6 V14a, `ZoneFroxels::sun_share`); unsaid, the zone's, 0 where it doesn't opt in. The
 //!   `froxel-shafts-*` goldens give it.
+//! - `--froxel-lookups on|off`: whether the effects and the rain drawn over froxel fog's grid look it up, adding back
+//!   the light in front of them for the share they cover (on, unsaid), or not (off, as before M6 V14b): the
+//!   `froxel-lookups` probe's `lookups-off` arm.
 //! - `--spring-turns <n>` (with `--clip` or `--graph`): the character takes its springs' turns among `n`, as a
 //!   party member off the field does (M5 C2), so a capture shows a waiting character's chains.
 //! - `--playable <name>` (with `--look-dev`): the character draws as the playable kind this build holds as

@@ -64,7 +64,7 @@ use crate::froxels::FroxelDraw;
 use crate::pipeline_builds::PipelineInventory;
 use crate::pipelines::Pipelines;
 use crate::post::WarmedPost;
-use crate::precipitation::PrecipitationDraw;
+use crate::precipitation::{PrecipitationDraw, PrecipitationLookups};
 use crate::shader_builds::{Cancel, Step, scope_error};
 use crate::shaders::ShaderSources;
 use crate::shadows::WarmedShadows;
@@ -145,6 +145,8 @@ pub(crate) struct Warmed {
     pub water: Option<WaterPipelines>,
     pub debug_draw: Option<DebugDraw>,
     pub precipitation: Option<PrecipitationDraw>,
+    /// The rain's pipeline over froxel fog's grid, for a pass already made (M6 V14b).
+    pub precipitation_lookups: Option<PrecipitationLookups>,
     pub beams: Option<BeamDraw>,
     pub froxels: Option<FroxelDraw>,
     pub terrain: Option<WarmedTerrain>,
@@ -185,6 +187,7 @@ enum Part {
     Water(Box<WaterPipelines>),
     DebugDraw(Box<DebugDraw>),
     Precipitation(Box<PrecipitationDraw>),
+    PrecipitationLookups(Box<PrecipitationLookups>),
     Beams(Box<BeamDraw>),
     Froxels(Box<FroxelDraw>),
     Terrain(Box<WarmedTerrain>),
@@ -210,6 +213,8 @@ pub(crate) struct Job {
     pub water: Option<Step<WaterPipelines>>,
     pub debug_draw: Option<Step<DebugDraw>>,
     pub precipitation: Option<Step<PrecipitationDraw>>,
+    /// The rain's pipeline over froxel fog's grid, where its pass is made already without it (M6 V14b).
+    pub precipitation_lookups: Option<Step<PrecipitationLookups>>,
     pub beams: Option<Step<BeamDraw>>,
     pub froxels: Option<Step<FroxelDraw>>,
     pub terrain: Option<Step<WarmedTerrain>>,
@@ -241,6 +246,7 @@ impl Job {
             water,
             debug_draw,
             precipitation,
+            precipitation_lookups,
             beams,
             froxels,
             terrain,
@@ -260,6 +266,7 @@ impl Job {
             part(water, |built| Part::Water(Box::new(built))),
             part(debug_draw, |draw| Part::DebugDraw(Box::new(draw))),
             part(precipitation, |draw| Part::Precipitation(Box::new(draw))),
+            part(precipitation_lookups, |built| Part::PrecipitationLookups(Box::new(built))),
             part(beams, |draw| Part::Beams(Box::new(draw))),
             part(froxels, |draw| Part::Froxels(Box::new(draw))),
             part(terrain, |built| Part::Terrain(Box::new(built))),
@@ -284,6 +291,7 @@ impl Job {
             self.water.is_some(),
             self.debug_draw.is_some(),
             self.precipitation.is_some(),
+            self.precipitation_lookups.is_some(),
             self.beams.is_some(),
             self.froxels.is_some(),
             self.terrain.is_some(),
@@ -338,6 +346,7 @@ impl Job {
                 Part::Water(water) => warmed.water = Some(*water),
                 Part::DebugDraw(draw) => warmed.debug_draw = Some(*draw),
                 Part::Precipitation(draw) => warmed.precipitation = Some(*draw),
+                Part::PrecipitationLookups(built) => warmed.precipitation_lookups = Some(*built),
                 Part::Beams(draw) => warmed.beams = Some(*draw),
                 Part::Froxels(draw) => warmed.froxels = Some(*draw),
                 Part::Terrain(built) => warmed.terrain = Some(*built),

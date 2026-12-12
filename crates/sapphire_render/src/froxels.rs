@@ -23,8 +23,8 @@
 //!   clustered light, where the analytic fog lifts by the four [`FogLift`](crate::fog::FogLift)s alone.
 //!
 //! So **a frame with no shadow, no local light and no sun share composes to the analytic picture exactly**: each
-//! term above is 0 there, and the composite adds 0. The analytic fog stays as every pass draws it, so transparents
-//! and water keep it alone (V14b's lookups give them the grid).
+//! term above is 0 there, and the composite adds 0. The analytic fog stays as every pass draws it; what draws after
+//! the composite looks the grid up (see "Lookups"), and water stops it at its surface.
 //!
 //! # The grid
 //!
@@ -62,6 +62,31 @@
 //! [`FAR`], since the light gathered in front of a surface is the same whatever lies behind it. So the value at the
 //! far end carries on and there is no step there. Characters, where the character prepass says one is nearest, take
 //! their share of it ([`Fog::characters`]), as `fogged` gives them.
+//!
+//! **Water stops it (M6 V14b).** The scene prepass doesn't draw water, so a pixel of a lake would take the air's
+//! light down to the lake's bed. The composite's depth is the nearer of the prepass's and the water's rest depth
+//! (W10's, which the renderer draws where it traces reflections: lakes and rivers make it trace), and, where the
+//! frame draws a sea and the eye is above it, the distance down the pixel's ray to the sea's plane
+//! (`GpuFroxels::with_sea`, from `Water::sea_drawn`). Water's own fragment takes nothing
+//! from the grid: what lies below the surface is fogged by the water, not the air, and the light in the air in front
+//! of the surface is what the composite adds.
+//!
+//! # Lookups
+//!
+//! What draws after the composite (the effects, the rain, the beams) draws over the light it added, which is the
+//! light in front of what lies behind them. Light that adds to the frame (a spark, a glow, a beam) needs nothing:
+//! the air's light in front of it is in the frame already, and its own is dimmed by the analytic fog's transmittance,
+//! equal to the grid's medium's where no fog volume draws (V2's volumes and V3's darkness on the draws after the
+//! resolve are V17's to take). A quad that covers what's behind it hides its share of that light, the light in front
+//! of it too, so it adds back what the grid gathered in front of its own depth, for the share it covers:
+//! `froxel_in_front` in `shaders/froxel_lookup.wgsl`, the composite's own read (trilinear, at the slice's far edge,
+//! scaled down through the first slice) at any view depth. The effects' sprites and ribbons read it per vertex
+//! (`vs_vfx_froxels`, the `vfx` module's "Over froxel fog's grid") and the rain and snow per pixel
+//! (`fs_precipitation_froxels`, the `precipitation` module's docs), each through a pipeline of its own, on a layout
+//! whose own group carries the gathered texture (`FroxelDraw::lookup`); the plain pipelines draw as they did, so a
+//! frame without the grid draws byte-identically. They're built where the froxel pipelines are: a load that declares
+//! froxels, or the first frame that lights the grid. The beams take the analytic transmittance already, which is the
+//! grid's where no fog volume draws (a volume's is V17's), so they're left as they are.
 //!
 //! # One glow a lamp
 //!
@@ -104,6 +129,17 @@
 //!   light lifts no air outside the authored cone. Which lights are left goes by position (a beam stands at its light's): a beamless light at the very
 //!   spot of a beamed one is left with it.
 //! - **Characters' share is linear:** the gathered light is scaled by it, where `fogged` scales optical depth.
+//! - **Water stops it only where reflections trace:** with screen-space reflections off (`--ssr off`) there's no
+//!   rest depth, and a lake takes the air's light to its bed; the sea's plane stops it on every tier with the grid.
+//! - **The effect meshes and the stateless particles don't look it up,** and a sprite's lookup is per vertex, so a
+//!   large covering quad across a lamp's halo takes the halo's light at its corners only.
+//! - **A fog volume's shadowed air:** the grid takes back the volume's lobe where the cascades shadow it, which a
+//!   draw after the resolve doesn't hold (its fog has no volumes until V17), so a covering quad's light plus the
+//!   lookup could go below none there: it's held at none.
+//! - **The rest depth is point-sampled at the trace's size** (half per axis on Desktop-High, a quarter on
+//!   Desktop-Low) and never resolved, so along water's far edge (against the far shore or the sky) the composite's
+//!   depth can snap in 2×2 or 4×4 blocks that crawl with the jitter; small at the lake golden's distances, unlooked
+//!   at 1080p. Taking the rest depth only within a few metres of the prepass's would end it.
 //! - **Not under water:** a frame with [`FramePacket::underwater`](crate::FramePacket::underwater) (M6 W4) lights
 //!   no grid and draws the analytic picture, since `froxel_medium` has no term for the water's fog that `fog_ray`
 //!   puts in front of the air's. Taking that term into the medium would light the air above the surface seen from
@@ -189,6 +225,9 @@ pub struct FroxelAir {
     /// share, so shadowed air darkens by it from every angle. 0, the default, leaves the analytic fog's in-scatter
     /// as it is, and a frame with no shadow and no local light composes to the analytic picture exactly.
     pub sun_share: f32,
+    /// A measurement's switch (M6 V14b, the sandbox's `--froxel-lookups off`): the draws after the composite take
+    /// nothing from the grid (the module's "Lookups"), as before V14b. Off, the default, they look it up.
+    pub lookups_off: bool,
 }
 
 /// The Henyey–Greenstein phase of asymmetry `g` at the cosine between the key light's travel and the way toward
@@ -205,7 +244,8 @@ pub(crate) struct GpuFroxels {
     pub depth: [f32; 4],
     /// x: [`LOCAL_SCATTER`]; y: the frame's sun share, held to 0 to 1; z: [`SUN_PHASE`]; w: 0.
     pub scatter: [f32; 4],
-    /// x: the main view's near plane, metres; yzw: 0.
+    /// x: the main view's near plane, metres; y: the sea's height, metres, and z 1, where the frame draws a sea's
+    /// surface (M6 V14b: the composite stops at its plane), else 0 and 0; w: 0.
     pub view: [f32; 4],
 }
 
@@ -217,6 +257,13 @@ impl GpuFroxels {
             scatter: [LOCAL_SCATTER, sun_share, SUN_PHASE, 0.0],
             view: [near, 0.0, 0.0, 0.0],
         }
+    }
+
+    /// These, with the sea's surface at `sea` metres where the frame draws one.
+    pub(crate) fn with_sea(self, sea: Option<f32>) -> Self {
+        let (height, drawn) =
+            sea.filter(|height| height.is_finite()).map_or((0.0, 0.0), |height| (height, 1.0));
+        Self { view: [self.view[0], height, drawn, 0.0], ..self }
     }
 }
 
@@ -337,10 +384,18 @@ pub(crate) struct FroxelDraw {
     groups: [wgpu::BindGroup; 2],
     /// The compute passes' group 0, made again whenever the renderer's frame groups are ([`Self::bind_frame`]).
     frame: Option<wgpu::BindGroup>,
-    /// The composite's group 2 and the depth views it was made with, made again when the pool hands out others.
-    bound: Mutex<Option<([wgpu::TextureView; 2], wgpu::BindGroup)>>,
+    /// The composite's group 2 and the depth views it was made with (the scene's, the characters' and the water's),
+    /// made again when the pool hands out others.
+    bound: Mutex<Option<([wgpu::TextureView; 3], wgpu::BindGroup)>>,
+    /// The 1 × 1 water depth the composite binds where the frame draws no lake or river (M6 V14b), at the far plane.
+    no_water: wgpu::TextureView,
+    /// The frame's uniforms, which the sea's height joins once the frame's water is known (`Self::follow_sea`).
+    written: GpuFroxels,
     /// Whether this frame lights the grid, and by how many local lights: drawn, and of those left to beams.
     runs: bool,
+    /// The draws after the composite look this frame's grid up (M6 V14b): it runs, and [`FroxelAir::lookups_off`]
+    /// isn't set.
+    looked_up: bool,
     lights: (u32, u32),
 }
 
@@ -389,6 +444,18 @@ impl FroxelDraw {
                 ],
             ),
         ];
+        let no_water = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("froxel no water"),
+                size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: crate::water::REST_DEPTH_FORMAT,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&wgpu::TextureViewDescriptor::default());
         Self {
             device: device.clone(),
             builds: builds.clone(),
@@ -401,7 +468,10 @@ impl FroxelDraw {
             groups,
             frame: None,
             bound: Mutex::new(None),
+            no_water,
+            written: GpuFroxels::default(),
             runs: false,
+            looked_up: false,
             lights: (0, 0),
         }
     }
@@ -434,13 +504,32 @@ impl FroxelDraw {
     /// `air`), by `lights` local lights.
     pub(crate) fn prepare(&mut self, queue: &wgpu::Queue, near: f32, air: FroxelAir, lights: (u32, u32)) {
         self.runs = true;
+        self.looked_up = !air.lookups_off;
         self.lights = lights;
-        queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&GpuFroxels::new(near, air)));
+        self.written = GpuFroxels::new(near, air);
+        queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&self.written));
+    }
+
+    /// Takes the sea whose surface the frame draws at `sea` metres, once its water is known (M6 V14b): the
+    /// composite stops at its plane. Writes the uniforms again only where the sea changes them.
+    pub(crate) fn follow_sea(&mut self, queue: &wgpu::Queue, sea: Option<f32>) {
+        let with = self.written.with_sea(sea);
+        if self.runs && with != self.written {
+            self.written = with;
+            queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&self.written));
+        }
+    }
+
+    /// What the draws after the composite look the grid up through on a frame that lights it (M6 V14b, the module's
+    /// "Lookups"): its gathered texture and the filtering sampler the composite reads it with. The texture is the
+    /// renderer's for its life. `None` on a frame that doesn't light it, or whose air turns the lookups off.
+    pub(crate) fn lookup(&self) -> Option<(&wgpu::TextureView, &wgpu::Sampler)> {
+        (self.runs() && self.looked_up).then_some((&self.grid.gathered, &self.sampler))
     }
 
     /// Has the frame light nothing.
     pub(crate) fn skip(&mut self) {
-        (self.runs, self.lights) = (false, (0, 0));
+        (self.runs, self.looked_up, self.lights) = (false, false, (0, 0));
     }
 
     /// Whether the frame lights the grid.
@@ -494,12 +583,19 @@ impl FroxelDraw {
         pass.dispatch_workgroups(GRID[0].div_ceil(COLUMNS), GRID[1].div_ceil(COLUMNS), 1);
     }
 
-    /// The composite's group 2: the uniforms, the gathered grid and its sampler, and the scene prepass's and the
-    /// character prepass's depths. Kept from the frame before while the views are the same.
-    fn bind_composite(&self, scene: &wgpu::TextureView, characters: &wgpu::TextureView) -> wgpu::BindGroup {
+    /// The composite's group 2: the uniforms, the gathered grid and its sampler, the scene prepass's and the
+    /// character prepass's depths and the water's rest depth (M6 V14b). Kept from the frame before while the views
+    /// are the same.
+    fn bind_composite(
+        &self,
+        scene: &wgpu::TextureView,
+        characters: &wgpu::TextureView,
+        water: &wgpu::TextureView,
+    ) -> wgpu::BindGroup {
         let mut bound = self.bound.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some((_, group)) =
-            bound.as_ref().filter(|(held, _)| held[0] == *scene && held[1] == *characters)
+        if let Some((_, group)) = bound
+            .as_ref()
+            .filter(|(held, _)| held[0] == *scene && held[1] == *characters && held[2] == *water)
         {
             return group.clone();
         }
@@ -513,23 +609,29 @@ impl FroxelDraw {
                 wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::Sampler(&self.sampler) },
                 wgpu::BindGroupEntry { binding: 8, resource: view(scene) },
                 wgpu::BindGroupEntry { binding: 9, resource: view(characters) },
+                wgpu::BindGroupEntry { binding: 10, resource: view(water) },
             ],
         });
-        *bound = Some(([scene.clone(), characters.clone()], group.clone()));
+        *bound = Some(([scene.clone(), characters.clone(), water.clone()], group.clone()));
         group
     }
 
     /// Lays what each column gathered over temporal AA's frame, in a pass of its own before the effects
     /// (`vfx::AfterResolveTargets`). `frame` and `view` are groups 0 and 1; `characters` is the character
-    /// prepass's depth.
+    /// prepass's depth, and `water` the lakes' and rivers' rest depth where the frame draws it (M6 V14b).
     pub(crate) fn record_composite(
         &self,
         ctx: &mut PassContext<'_>,
-        (targets, characters): (AfterResolveTargets, crate::graph::TextureId),
+        (targets, characters, water): (
+            AfterResolveTargets,
+            crate::graph::TextureId,
+            Option<crate::graph::TextureId>,
+        ),
         (frame, view): (&wgpu::BindGroup, &wgpu::BindGroup),
         labels: bool,
     ) -> PassCounts {
-        let group = self.bind_composite(ctx.view(targets.depth), ctx.view(characters));
+        let water = water.map_or(&self.no_water, |water| ctx.view(water));
+        let group = self.bind_composite(ctx.view(targets.depth), ctx.view(characters), water);
         let timestamp_writes = ctx.timestamp_writes();
         let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: labels.then_some(COMPOSITE_PASS),
@@ -643,6 +745,7 @@ fn layouts(
             },
             depth(8),
             depth(9),
+            depth(10),
         ]),
     ];
     let pipeline = |frame: &wgpu::BindGroupLayout, pass: &wgpu::BindGroupLayout| {
@@ -799,7 +902,11 @@ mod tests {
         assert_eq!(sun_phase(0.0, 0.3), 1.0, "no asymmetry, the even share");
         // A frame's share is held to 0 to 1, and one that isn't a number is none.
         for (given, held) in [(0.5, 0.5), (2.0, 1.0), (-1.0, 0.0), (f32::NAN, 0.0)] {
-            assert_eq!(GpuFroxels::new(0.1, FroxelAir { sun_share: given }).scatter[1], held, "{given}");
+            assert_eq!(
+                GpuFroxels::new(0.1, FroxelAir { sun_share: given, ..FroxelAir::default() }).scatter[1],
+                held,
+                "{given}"
+            );
         }
     }
 
@@ -809,5 +916,20 @@ mod tests {
     fn a_lit_column_with_no_lamp_gathers_nothing() {
         let lit: Vec<_> = (0..GRID[2]).map(|k| ([0.0; 3], 0.01 * k as f32)).collect();
         assert!(gather(&lit, 1.3).iter().all(|(gathered, _)| *gathered == [0.0; 3]));
+    }
+
+    /// The lookups' read (M6 V14b) slices the grid as it's built: `froxel_lookup.wgsl`'s depth, start and far end
+    /// are [`GRID`]'s, [`START`] and [`FAR`].
+    #[test]
+    fn the_lookups_read_the_grid_as_it_is_built() {
+        let source = include_str!("../shaders/froxel_lookup.wgsl");
+        let constant = |name: &str| {
+            let line =
+                source.lines().find(|line| line.starts_with(&format!("const {name}: f32 = "))).unwrap();
+            line.trim_end_matches(';').rsplit(' ').next().unwrap().parse::<f32>().unwrap()
+        };
+        assert_eq!(constant("FROXEL_LOOKUP_SLICES"), GRID[2] as f32);
+        assert_eq!(constant("FROXEL_LOOKUP_START"), START);
+        assert_eq!(constant("FROXEL_LOOKUP_FAR"), FAR);
     }
 }

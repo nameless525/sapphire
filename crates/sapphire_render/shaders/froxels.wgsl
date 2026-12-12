@@ -36,7 +36,8 @@ struct FroxelUniforms {
     // y: the sun share, the share of the medium's in-scatter the key light carries (the zone's, 0 to 1);
     // z: the key light's phase asymmetry, Henyey–Greenstein's g; w: 0.
     scatter: vec4<f32>,
-    // x: the main view's near plane, metres (view depth is x / reverse-Z depth); yzw: 0.
+    // x: the main view's near plane, metres (view depth is x / reverse-Z depth); y: the sea's height, metres;
+    // z: 1 where the frame draws a sea (M6 V14b); w: 0.
     view: vec4<f32>,
 }
 
@@ -51,6 +52,9 @@ struct FroxelUniforms {
 @group(2) @binding(7) var froxel_sampler: sampler;
 @group(2) @binding(8) var froxel_scene_depth: texture_depth_2d;
 @group(2) @binding(9) var froxel_character_depth: texture_depth_2d;
+// The lakes' and rivers' rest depth (M6 W10's, drawn at the reflections' size), or a 1 × 1 stand-in at the far
+// plane where the frame draws none (M6 V14b): the composite stops at a water surface.
+@group(2) @binding(10) var froxel_water_depth: texture_depth_2d;
 
 // The local lights' lists, read on the clustered path (the environment's `light_lists`).
 @group(0) @binding(2) var<storage, read> froxel_light_lists: array<u32>;
@@ -290,15 +294,27 @@ fn vs_froxel_composite(@builtin(vertex_index) index: u32) -> FroxelVaryings {
 // What a pixel's column gathered in front of what lies behind it, the light it adds over the analytic fog: to its
 // surface's depth inside the grid, to the grid's far end for the sky (depth 0) and everything past it, since the
 // light gathered in front of a surface is the same whatever lies behind (`gathered` at the far end carries on, so
-// there is no step there). Characters take their share (`fog_share`).
+// there is no step there). Characters take their share (`fog_share`). Water isn't in the scene prepass, so a water
+// pixel's surface is the nearer of the scene's and the water's (M6 V14b): a lake's or a river's rest depth, the sea's
+// plane seen from above it. The air's light stops there, and none is added through the water to its bed.
 @fragment
 fn fs_froxel_composite(in: FroxelVaryings) -> @location(0) vec4<f32> {
     let texel = vec2<i32>(in.clip_position.xy / view.lines.x);
-    let depth = textureLoad(froxel_scene_depth, texel, 0);
-    let character = textureLoad(froxel_character_depth, texel, 0);
     // The scene's texture coordinates: the resolved frame is the output's size, the scene's `lines.x` smaller.
     let uv = in.clip_position.xy / view.lines.x * view.viewport.zw;
-    let z = select(froxels.depth.y, min(froxels.view.x / max(depth, 1e-30), froxels.depth.y), depth > 0.0);
+    let water_size = textureDimensions(froxel_water_depth);
+    let water_texel = min(vec2<u32>(uv * vec2<f32>(water_size)), water_size - 1u);
+    let depth = max(textureLoad(froxel_scene_depth, texel, 0), textureLoad(froxel_water_depth, water_texel, 0));
+    let character = textureLoad(froxel_character_depth, texel, 0);
+    var z = select(froxels.depth.y, min(froxels.view.x / max(depth, 1e-30), froxels.depth.y), depth > 0.0);
+    if froxels.view.z > 0.0 {
+        // The sea's plane, where this pixel's ray falls to it from above.
+        let rise = froxel_world(uv, 1.0).y - view.position.y;
+        let fall = froxels.view.y - view.position.y;
+        if rise < 0.0 && fall < 0.0 {
+            z = min(z, fall / rise);
+        }
+    }
     // Grid depth: slice k's far edge lies at t = (k + 1) / FROXELS_Z, the texel centre (k + 0.5) / FROXELS_Z.
     let t = log(max(z, 1e-6) / froxels.depth.x) / froxels.depth.z;
     let w = t - 0.5 / f32(FROXELS_Z);

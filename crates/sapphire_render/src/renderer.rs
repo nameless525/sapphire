@@ -3178,7 +3178,7 @@ impl Renderer {
             ambient: self.ambient.pipelines_built(),
             debug_views: self.debug_views.as_ref().map(|views| views.pipelines_built()),
             debug_draw: self.debug_draw.is_some(),
-            precipitation: self.precipitation.is_some(),
+            precipitation: self.precipitation.as_ref().map_or(0, |draw| 1 + u32::from(draw.has_lookups())),
             beams: self.beams.is_some(),
             snow_press: self.field.trail().press().has_pipeline(),
             froxels: self.froxels.is_some(),
@@ -3302,8 +3302,8 @@ impl Renderer {
         if let (Some(pipeline), Some(draw)) = (debug_draw, self.debug_draw.as_mut()) {
             draw.set_pipeline(pipeline);
         }
-        if let (Some(pipeline), Some(draw)) = (precipitation, self.precipitation.as_mut()) {
-            draw.set_pipeline(pipeline);
+        if let (Some(pipelines), Some(draw)) = (precipitation, self.precipitation.as_mut()) {
+            draw.set_pipelines(pipelines);
         }
         if let (Some(pipeline), Some(draw)) = (beams, self.beams.as_mut()) {
             draw.set_pipeline(pipeline);
@@ -3384,10 +3384,16 @@ impl Renderer {
     /// itself; a renderer that's never given any makes none of this (see the [`vfx`] module). A
     /// [`Self::prewarm`], so it waits for the warm-up. With an effects atlas resident
     /// ([`Self::load_effect_atlas`], M6 N4b) it builds the textured pair too, as a prewarm of an inventory with
-    /// [`PipelineInventory::effect_sheets`] does: a game loads its libraries' atlases first, then calls it.
+    /// [`PipelineInventory::effect_sheets`] does: a game loads its libraries' atlases first, then calls it. Where
+    /// froxel fog's grid is made, the colour pipelines' twins over it too (M6 V14b).
     pub fn prewarm_vfx(&mut self) {
-        let effect_sheets = self.vfx.has_atlases();
-        self.prewarm(&PipelineInventory { effects: true, effect_sheets, ..PipelineInventory::default() });
+        let (effect_sheets, froxels) = (self.vfx.has_atlases(), self.froxels.is_some());
+        self.prewarm(&PipelineInventory {
+            effects: true,
+            effect_sheets,
+            froxels,
+            ..PipelineInventory::default()
+        });
     }
 
     /// Uploads an effects library's painted sheets, in the order its simulation lists them, as the library's
@@ -3600,8 +3606,15 @@ impl Renderer {
                 Box::new(move |sources, _| DebugDraw::new(&device, color_format, sources, &builds));
             step
         });
-        let precipitation =
-            (inventory.precipitation && self.precipitation.is_none()).then(|| self.precipitation_step());
+        // With its pipeline over froxel fog's grid where the load declares that too (M6 V14b).
+        let precipitation = (inventory.precipitation && self.precipitation.is_none())
+            .then(|| self.precipitation_step(inventory.froxels));
+        // Or just that pipeline, where the pass is made already without it (a rainy zone without the grid before).
+        let precipitation_lookups = self
+            .precipitation
+            .as_deref()
+            .filter(|_| inventory.precipitation && inventory.froxels && self.froxels_drawn())
+            .and_then(|draw| draw.lookups_step((self.layouts.frame(FrameGroup::World), &self.layouts.view)));
         let beams = (inventory.beams && self.beams.is_none()).then(|| self.beams_step());
         // Deep snow's press (M6 V8a), where the load may lay a cover.
         let press_lacking = !self.field.trail().press().has_pipeline();
@@ -3638,6 +3651,8 @@ impl Renderer {
                     strip_bands: inventory.effect_strip_bands,
                     stateless: inventory.stateless_effects,
                     stateless_sheets: inventory.stateless_effects && inventory.effect_sheets,
+                    // Over froxel fog's grid (M6 V14b), where the load declares it and the renderer draws it.
+                    lookups: inventory.froxels && self.froxels_drawn(),
                 },
                 on,
             ),
@@ -3657,6 +3672,7 @@ impl Renderer {
             ),
             debug_draw,
             precipitation,
+            precipitation_lookups,
             beams,
             froxels,
             // Live terrain too where the load turns the cloud shadows or a cover on (M6 V12, V5), though it may
@@ -3766,6 +3782,7 @@ impl Renderer {
             water,
             debug_draw,
             precipitation,
+            precipitation_lookups,
             beams,
             froxels,
             terrain,
@@ -3812,8 +3829,20 @@ impl Renderer {
         if let Some(draw) = debug_draw {
             self.debug_draw.get_or_insert_with(|| Box::new(draw));
         }
-        if let Some(draw) = precipitation {
-            self.precipitation.get_or_insert_with(|| Box::new(draw));
+        if let Some(mut draw) = precipitation {
+            match self.precipitation.as_deref_mut() {
+                // A frame with drops made the pass meanwhile: it's kept, with the warmed one's pipeline over froxel
+                // fog's grid (M6 V14b), built from the same layouts and key, so `warm_in` builds nothing.
+                Some(kept) => {
+                    if let Some(lookups) = draw.take_lookups() {
+                        kept.adopt_lookups(lookups);
+                    }
+                }
+                None => self.precipitation = Some(Box::new(draw)),
+            }
+        }
+        if let (Some(lookups), Some(draw)) = (precipitation_lookups, self.precipitation.as_deref_mut()) {
+            draw.adopt_lookups(lookups);
         }
         if let Some(draw) = beams {
             self.beams.get_or_insert_with(|| Box::new(draw));
@@ -3907,6 +3936,7 @@ impl Renderer {
                 strip_bands: inventory.effect_strip_bands,
                 stateless: inventory.stateless_effects,
                 stateless_sheets: inventory.stateless_effects && inventory.effect_sheets,
+                lookups: inventory.froxels && renderer.froxels_drawn(),
             };
             if parts.any() {
                 renderer.vfx.build(&renderer.shaders, parts, on);
@@ -3963,6 +3993,10 @@ impl Renderer {
             }
             if inventory.froxels {
                 renderer.make_froxels();
+            }
+            // The rain's pipeline over froxel fog's grid (M6 V14b), where the load declares both.
+            if inventory.froxels && inventory.precipitation {
+                renderer.make_precipitation_lookups();
             }
             // And live terrain where the load declares a cover or the cloud shadows (M6 V5, V12): a warm-up that
             // failed, or whose job was made before the terrain came, leaves them to the first frame that draws them.
@@ -4637,6 +4671,13 @@ impl Renderer {
             tracing::warn!(target: LOG_TARGET, unsupported_cards, "unsupported GPU fog cards were skipped");
         }
         self.stats.fog.unsupported_cards = unsupported_cards;
+        // Froxel fog (M6 V14a): on a tier with it, a frame that asks with fog to light, through its main view; never
+        // under water, whose fog the grid's medium doesn't take (M6 W4: `froxels`' "Not under water"). The draws after
+        // its composite look it up on such a frame (M6 V14b), so they know before they prepare.
+        let fogged = packet.fog.is_visible() || self.stats.fog.volumes_drawn > 0;
+        let air = packet.froxels.filter(|_| self.froxels_drawn() && fogged && packet.underwater.is_none());
+        let lit = packet.main_view().map(|view| view.camera).zip(air);
+        let looked_up = lit.is_some_and(|(_, air)| !air.lookups_off);
         // Effects, at the exposure post just settled, which build what the first one draws through.
         self.checked_build(|renderer| {
             let on = BuildOn::sources(renderer.edited_shaders);
@@ -4645,7 +4686,7 @@ impl Renderer {
                 &packet.vfx,
                 (&packet.stamps, renderer.settings.cover_surfaces.cover),
                 camera.as_ref(),
-                exposure,
+                (exposure, looked_up),
                 mask,
                 &renderer.shaders,
                 on,
@@ -4755,14 +4796,13 @@ impl Renderer {
             };
             let draw = self.precipitation.as_mut().expect("made above");
             draw.prepare(&self.queue, &frame);
+            // Over froxel fog's grid on a frame that lights it (M6 V14b): built on the frame where nothing declared it.
+            if looked_up {
+                self.checked_build(|renderer| renderer.make_precipitation_lookups());
+            }
         } else if let Some(draw) = &mut self.precipitation {
             draw.skip();
         }
-        // Froxel fog (M6 V14a): on a tier with it, a frame that asks with fog to light, through its main view; never
-        // under water, whose fog the grid's medium doesn't take (M6 W4: `froxels`' "Not under water").
-        let fogged = packet.fog.is_visible() || self.stats.fog.volumes_drawn > 0;
-        let air = packet.froxels.filter(|_| self.froxels_drawn() && fogged && packet.underwater.is_none());
-        let lit = packet.main_view().map(|view| view.camera).zip(air);
         if let Some((camera, air)) = lit {
             self.checked_build(|renderer| renderer.make_froxels());
             let lights = (self.stats.lights.drawn, self.lights.left_to_beams());
@@ -4883,14 +4923,28 @@ impl Renderer {
     /// Makes falling weather's pass state (M6 W6), with its pipeline, unless it's made.
     fn make_precipitation(&mut self) {
         if self.precipitation.is_none() {
-            let draw = self.precipitation_step()(&self.shaders, &Cancel::default());
+            let draw = self.precipitation_step(false)(&self.shaders, &Cancel::default());
             self.precipitation = Some(Box::new(draw));
         }
     }
 
+    /// Builds falling weather's pipeline over froxel fog's grid (M6 V14b) on this thread, where its pass is made and
+    /// the renderer draws the grid, unless it's built.
+    fn make_precipitation_lookups(&mut self) {
+        if !self.froxels_drawn() {
+            return;
+        }
+        let layouts = (self.layouts.frame(FrameGroup::World), &self.layouts.view);
+        if let Some(draw) = self.precipitation.as_deref_mut() {
+            draw.build_lookups(layouts, &self.shaders);
+        }
+    }
+
     /// What builds falling weather's pass state from a frame's sources: after temporal AA's resolve where the
-    /// renderer has it, at the end of the main pass otherwise.
-    fn precipitation_step(&self) -> Step<PrecipitationDraw> {
+    /// renderer has it, at the end of the main pass otherwise; with `lookups`, its pipeline over froxel fog's grid
+    /// too, where the renderer draws the grid (M6 V14b).
+    fn precipitation_step(&self, lookups: bool) -> Step<PrecipitationDraw> {
+        let lookups = lookups && self.froxels_drawn();
         let (device, builds) = (self.device.clone(), self.pipeline_builds.clone());
         let layouts = (self.layouts.frame(FrameGroup::World).clone(), self.layouts.view.clone());
         let key = PrecipitationKey::new(
@@ -4900,7 +4954,12 @@ impl Renderer {
             &self.settings.wind,
         );
         Box::new(move |sources, _| {
-            PrecipitationDraw::new(&device, (&layouts.0, &layouts.1), key.clone(), sources, &builds)
+            let mut draw =
+                PrecipitationDraw::new(&device, (&layouts.0, &layouts.1), key.clone(), sources, &builds);
+            if lookups {
+                draw.build_lookups((&layouts.0, &layouts.1), sources);
+            }
+            draw
         })
     }
 
@@ -5131,6 +5190,10 @@ impl Renderer {
         self.follow_ice();
         // The water's bodies that draw, and their uniforms from their materials' blocks (M6 W3b).
         self.water.prepare(Some((camera.position, clip_from_world, size)), &self.materials, &self.queue);
+        // Froxel fog's composite stops at the sea's plane where its surface draws (M6 V14b).
+        if let Some(draw) = self.froxels.as_deref_mut() {
+            draw.follow_sea(&self.queue, self.water.sea_drawn());
+        }
         // And their surfaces a water debug view draws (M6 H7).
         if let Some((draws, depth_format)) = self.debug_views.as_deref_mut().and_then(DebugViews::water_draws)
         {
@@ -5531,7 +5594,9 @@ impl Renderer {
         // AA's resolve at the target's size, or scene color at the render scale's: the bends' offsets are a share
         // of it (M5 L6).
         let post_input = if temporal.is_some() { output } else { size };
-        let (vfx_upload, vfx_draw) = vfx.split_for_record(output, post_input).unzip();
+        // Over froxel fog's grid on a frame that lights it (M6 V14b): the sprites look its gathered light up.
+        let grid = froxels.as_deref().and_then(FroxelDraw::lookup).map(|(grid, _)| grid);
+        let (vfx_upload, vfx_draw) = vfx.split_for_record(output, post_input, grid).unzip();
         let (vfx_main, vfx_after, vfx_decals, vfx_stamps, vfx_distortion) = match vfx_draw {
             Some(draw) => (Some(draw.main), draw.after, draw.decals, draw.stamps, draw.distortion),
             None => (None, None, None, None, None),
@@ -5933,6 +5998,8 @@ impl Renderer {
         // read them: from the scene prepass's targets, which its reads make run, and the water's rest depth, drawn
         // first, into the last resolved frame.
         let tracing = screen_reflections.as_deref_mut().filter(|_| tracing);
+        // Froxel fog's composite stops at the same rest depth (M6 V14b), where it's drawn.
+        let mut water_rest_depth = None;
         if let (Some(pass), Some(temporal), Some(velocity)) = (tracing, temporal_targets, targets.velocity) {
             // At the trace's size: the march reads one texel of it a traced pixel, and its neighbours there.
             let (width, height) = pass.size();
@@ -5962,6 +6029,7 @@ impl Renderer {
                 });
                 depth
             });
+            water_rest_depth = water;
             let inputs = TraceInputs {
                 depth: targets.depth,
                 normals: targets.normals,
@@ -6453,9 +6521,13 @@ impl Renderer {
                 let characters = targets.character_depth;
                 let mut add = graph.add_pass(crate::froxels::COMPOSITE_PASS);
                 add = add.read(frame).read(targets.depth).read(characters).write(frame);
+                if let Some(water) = water_rest_depth {
+                    add = add.read(water);
+                }
                 add.record(move |ctx| {
                     let groups = (frame_bind_groups.get(FrameGroup::World), view_bind_group);
-                    let drawn = draw.record_composite(ctx, (pass, characters), groups, labels);
+                    let drawn =
+                        draw.record_composite(ctx, (pass, characters, water_rest_depth), groups, labels);
                     counts.get(Counted::Temporal).add(&drawn);
                 });
             }
@@ -6474,7 +6546,8 @@ impl Renderer {
                 add = add.read(frame).read(targets.depth).write(frame);
                 add.record(move |ctx| {
                     let groups = (frame_bind_groups.get(FrameGroup::World), view_bind_group);
-                    let drawn = draw.record_after(ctx, pass, groups, &fall_inputs, labels);
+                    let lookup = froxels.and_then(FroxelDraw::lookup);
+                    let drawn = draw.record_after(ctx, pass, groups, &fall_inputs, lookup, labels);
                     counts.get(Counted::Temporal).add(&drawn);
                 });
             }

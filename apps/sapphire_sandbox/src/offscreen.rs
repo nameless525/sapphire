@@ -539,6 +539,7 @@ impl LookDevSteps<ShownFight> for Flags<'_> {
         scene.set_wading(!options.wading_off);
         scene.set_froxels(options.froxels);
         scene.set_froxel_sun_share(options.froxel_sun_share);
+        scene.set_froxel_lookups(options.froxel_lookups.unwrap_or(true));
         if let Some(rig) = &options.character_rig {
             scene.set_character_rig(rig).map_err(AppInitError::msg)?;
         }

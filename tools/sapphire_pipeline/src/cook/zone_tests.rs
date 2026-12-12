@@ -1278,6 +1278,50 @@ fn a_placement_and_the_collider_it_names_move_together_or_the_cook_refuses() {
     assert!(text.contains("`placements[1].colliders[1]`") && text.contains("`wall`"), "`{text}`");
 }
 
+/// A `.szone`'s key holds its prefabs through its meshes' keys alone, so a kit piece saved after those were made and
+/// before its colliders are held to it (M6 C11 fix) is refused: stored under the old piece's key, the `.szone` would
+/// pass the check without it ever again.
+#[test]
+fn a_piece_saved_before_its_colliders_are_held_to_it_fails_the_cook() {
+    let tree = tree("zone-claims-piece-saved");
+    // A box about the crate at (2, 0, 2), a slab `side` a side from there.
+    let colliders = |side: f32| {
+        let (half, at) = (side / 2.0, 2.0 + side / 2.0);
+        format!(
+            r##"(type: "sapphire::colliders::ColliderDocument", version: 1, data: (colliders: [
+                (name: "crate", shape: Box(half_extents: ({half:?}, 0.5, {half:?})), position: ({at:?}, 0.0, {at:?})),
+            ]))"##
+        )
+    };
+    tree.write("kit/crate.glb", &slab_glb(1.0));
+    let path = tree.write("zone.colliders.ron", colliders(1.0).as_bytes());
+    tree.sidecar(&path, COLLIDERS, ImportSettings::Colliders(Default::default()));
+    let claimed =
+        placements().replacen("at: (2.0, 0.0, 2.0))", r#"at: (2.0, 0.0, 2.0), colliders: ["crate"])"#, 1);
+    write_zone(&tree, &format!(r##"colliders: Some("{COLLIDERS}"), {claimed}"##));
+    tree.cook();
+
+    // The collider grows, and the piece with it once the cells are up to date.
+    tree.write_at(&path, colliders(3.0).as_bytes());
+    let result = tree.try_cook_through(&|stage| {
+        if stage == CookStage::ClipsCooked {
+            tree.write("kit/crate.glb", &slab_glb(3.0));
+        }
+    });
+    let changed = |result: &Result<CookReport, CookError>| match result {
+        Err(CookError::SourceChanged { path }) => path.ends_with("kit/crate.glb"),
+        _ => false,
+    };
+    assert!(changed(&result), "{:?}", result.map(|_| ()));
+
+    // The piece as it was: the collider is refused, nothing having been kept for it.
+    tree.write("kit/crate.glb", &slab_glb(1.0));
+    let text = chain(&tree.try_cook(false).expect_err("a collider grown alone"));
+    assert!(text.contains("collider `crate`"), "`{text}`");
+    tree.write("kit/crate.glb", &slab_glb(3.0));
+    tree.cook();
+}
+
 /// A zone's surfaces (M6 A6) cook into its presentation, rows by collider name, when every row names a collider of
 /// its set; a row naming one the set doesn't have is refused by its field, and so is one the colliders' document
 /// loses later, since the zone's key holds the colliders' when a row names one.
@@ -2915,6 +2959,43 @@ fn a_zones_sets_read_what_they_share_once_and_again_after_each_cooks() {
     let stroke = edit::Stroke { from: [2.0, 8.0], to: [14.0, 8.0], radius: 5.0, density: 0 };
     tree.write_at(&tile, &fern_tile(&[stroke]));
     assert_eq!(cooked(&tree.cook()), [CellCoord { x: 0, z: 0 }]);
+}
+
+/// A kit piece saved after the cells cooked and before the first set is keyed (M6 C11 fix): the plan keeps the
+/// geometry the cells imported, so the sets would keep off the old piece under the new one's key, and no later cook
+/// would notice. The cook is refused, and the next makes every set a clean cook's.
+#[test]
+fn a_piece_saved_before_the_first_set_is_keyed_fails_the_cook() {
+    let ferns = "avoid: [\n                    Kinds(kinds: [\"oak\"], distance: 1.5),";
+    let keeping =
+        "avoid: [Placements(distance: 3.0),\n                    Kinds(kinds: [\"oak\"], distance: 1.5),";
+    let grove = |name: &str| {
+        let (tree, _, foliage) = foliage_tree(name, &placements());
+        tree.write_at(&foliage, grove_text().replace(ferns, keeping).as_bytes());
+        tree
+    };
+    let sets = |tree: &Tree| -> Vec<(CacheKey, Vec<u8>)> {
+        let report = tree.cook();
+        let sets = grove_cells().into_iter().map(|cell| by_id(&report, scatter_id(cell.x, cell.z)));
+        sets.map(|set| (set.key, fs::read(&set.output).unwrap())).collect()
+    };
+    let saved = slab_glb(9.0);
+    let tree = grove("zone-foliage-piece-saved");
+    let result = tree.try_cook_through(&|stage| {
+        if stage == CookStage::ClipsCooked {
+            tree.write("kit/crate.glb", &saved);
+        }
+    });
+    let refused =
+        matches!(&result, Err(CookError::SourceChanged { path }) if path.ends_with("kit/crate.glb"));
+    assert!(refused, "{:?}", result.map(|_| ()));
+
+    let clean = grove("zone-foliage-piece-clean");
+    let before = sets(&clean);
+    clean.write("kit/crate.glb", &saved);
+    let after = sets(&clean);
+    assert!(before.iter().zip(&after).any(|(before, after)| before.1 != after.1), "the save moves plants");
+    assert!(sets(&tree) == after, "the next cook's sets are a clean cook's");
 }
 
 /// A flat square `side` metres a side from the origin along +X and +Z, as a glTF: a mesh whose cooked bounds

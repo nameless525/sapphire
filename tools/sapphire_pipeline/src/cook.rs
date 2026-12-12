@@ -130,7 +130,10 @@
 //! its cook, so a file saved in between, the source or anything else its key covers, fails the cook
 //! (`SourceChanged`) rather than store another version's output under that key. So does a save after
 //! the plan read a source, since what it took from the file holds for that version alone, and a save of
-//! a clip's source after the clip cooked and before a move set bakes from it.
+//! a clip's source after the clip cooked and before a move set bakes from it. A kit piece is held to its
+//! version at the first key that reads it (`KitFiles`), since a zone's parts share one import of it, and the
+//! cook fails with `SourceChanged` if a later key finds another version; one saved after the last key that
+//! reads it lands on the old piece, and the next cook recooks it.
 //!
 //! Texture encoding is what a cold cook spends its time on, 58% of 17.6 s on the M5. Each worker's
 //! encoders cut a large level into strips of whole block rows and encode them on threads of their own
@@ -1773,6 +1776,7 @@ fn cook_dir_checked(
         sources.entry(planned.asset.meta.id).or_insert(&planned.asset);
     }
     let memory = CookMemory::new(COOK_MEMORY);
+    let kit = KitFiles::default();
     let screen_characters = OnceLock::new();
     let clocks = AssetClocks::new(plan.len());
     let tree = PlannedTree {
@@ -1783,6 +1787,7 @@ fn cook_dir_checked(
         cache: cache.as_ref(),
         files,
         cook: options.cook,
+        kit: &kit,
         memory: &memory,
         fluent: &fluent,
         flags: &flags,
@@ -2940,6 +2945,8 @@ struct PlannedTree<'a> {
     /// What the cache's stat cache knows of files, or one kept nowhere.
     files: &'a StatCache,
     cook: Cook,
+    /// What the assemblies' pieces were when first keyed.
+    kit: &'a KitFiles,
     memory: &'a CookMemory,
     fluent: &'a FluentFiles,
     /// The content root's flag registry, which dialogues read.
@@ -2971,6 +2978,7 @@ impl<'a> PlannedTree<'a> {
             impostors: &remembered.last_impostor,
             shelter: &remembered.last_shelter,
             scatter: &remembered.last_scatter,
+            kit: self.kit,
             memory: self.memory,
             fluent: self.fluent,
             flags: self.flags,
@@ -3030,6 +3038,8 @@ struct Assets<'a> {
     /// What the scatter sets of the zone this thread keyed last all read (M6 C11b), their own cells' strokes aside.
     /// It holds files as they stood, so a key made again reads it again ([`asset_key_again`]).
     scatter: &'a LastZone,
+    /// What the assemblies' pieces were when first keyed.
+    kit: &'a KitFiles,
     memory: &'a CookMemory,
     fluent: &'a FluentFiles,
     flags: &'a Registry,
@@ -3483,6 +3493,25 @@ impl LastZone {
     }
 }
 
+/// What each file an assembly's pieces are read from hashed to when the cook first keyed something by it: a glTF
+/// or a buffer beside it. A zone's plan imports a prefab once for every part that asks, so a part keyed after a
+/// save would be cooked from the pieces as they were, under the new ones' key, and the key made again would agree
+/// (M6 C11 fix). Every key is held to the first instead, as a prefab's document is to the plan's.
+#[derive(Default)]
+struct KitFiles(Mutex<HashMap<PathBuf, blake3::Hash>>);
+
+impl KitFiles {
+    /// Holds the file at `path`, read just now as `hash`, to what it was first.
+    fn hold(&self, path: &Path, hash: blake3::Hash) -> Result<(), CookError> {
+        let mut first = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if *first.entry(path.to_owned()).or_insert(hash) == hash {
+            Ok(())
+        } else {
+            Err(CookError::SourceChanged { path: path.to_owned() })
+        }
+    }
+}
+
 /// Whether a source's own asset is a static mesh, as [`Planned::is_static_mesh`] judges it once the tree is
 /// planned: a mesh that shares no rig and has no skeleton of its own. `check` holds a foliage kind's model to
 /// it without planning the tree (M6 G1a).
@@ -3602,6 +3631,13 @@ fn asset_key_again(
     cook: Cook,
 ) -> Result<CacheKey, CookError> {
     assets.scatter.forget();
+    // A `.szone`'s cook holds colliders to the prefabs that name them, which its key holds through its meshes'
+    // keys alone: those were made before, so a piece saved since moves none of them.
+    if planned.part == Part::Own
+        && let Some(plan) = assets.zones.get(&planned.asset.path)
+    {
+        prefab_dependencies(plan.claimed_prefab_files(), assets)?;
+    }
     asset_key(planned, source, assets, cook)
 }
 
@@ -4988,7 +5024,7 @@ fn source_dependencies(
                 // An assembly never merges: planning refuses its `merge:` (`MergeError::Assembly`), so
                 // `merged` is empty and its key holds no merge's inputs.
                 debug_assert!(merged.is_empty(), "an assembly's merge is refused before its key");
-                return assembly_dependencies(path, bytes()?, assets.files);
+                return assembly_dependencies(path, bytes()?, assets);
             }
             let files = gltf::external_files(bytes()?)
                 .map_err(|source| CookError::Import { path: path.to_owned(), source })?;
@@ -5754,14 +5790,7 @@ fn zone_references(path: &Path, part: &Part, assets: &Assets<'_>) -> Result<Vec<
                 return Err(CookError::NotAMaterial { path: path.to_owned(), slot: field, id });
             }
         }
-        let mut dependencies = Vec::new();
-        for (id, prefab, hash) in prefabs {
-            // What's merged is the document the plan read: a save since then cooks again from the top.
-            let bytes = read_as_planned(prefab, hash, assets.files)?;
-            dependencies.push(Dependency::File { path: format!("#prefab {id}"), hash });
-            dependencies.extend(assembly_dependencies(prefab, &bytes, assets.files)?);
-        }
-        return Ok(dependencies);
+        return prefab_dependencies(prefabs, assets);
     }
 
     let document = plan.document();
@@ -5890,11 +5919,7 @@ fn zone_references(path: &Path, part: &Part, assets: &Assets<'_>) -> Result<Vec<
         let mut dependencies: Vec<Dependency> = [colliders].into_iter().chain(foliage).collect();
         // The footprints it keeps off are its prefabs' (M6 G1b).
         if plan.scatter_reads_prefabs() {
-            for (id, prefab, hash) in plan.prefab_files() {
-                let bytes = read_as_planned(prefab, hash, assets.files)?;
-                dependencies.push(Dependency::File { path: format!("#prefab {id}"), hash });
-                dependencies.extend(assembly_dependencies(prefab, &bytes, assets.files)?);
-            }
+            dependencies.extend(prefab_dependencies(plan.prefab_files(), assets)?);
             // And its mesh instances' cooked bounds (M6 G2c), by their meshes' bytes.
             for id in plan.kept_meshes() {
                 dependencies.push(cooked_bytes(id, "instances".to_owned(), "a static mesh")?);
@@ -6090,8 +6115,29 @@ fn exit_target<'a>(
     Ok((other, plan))
 }
 
-/// The pieces an assembly at `path` places: files it reads, by the path it names them with.
-fn assembly_dependencies(path: &Path, bytes: &[u8], files: &StatCache) -> Result<Vec<Dependency>, CookError> {
+/// What `prefabs`, a zone's by their IDs, paths and the hashes the plan read, are made of: their documents and the
+/// pieces those place. What's drawn is what the plan read: a save since then cooks again from the top.
+fn prefab_dependencies(
+    prefabs: Vec<(AssetId, &Path, blake3::Hash)>,
+    assets: &Assets<'_>,
+) -> Result<Vec<Dependency>, CookError> {
+    let mut dependencies = Vec::new();
+    for (id, prefab, hash) in prefabs {
+        let bytes = read_as_planned(prefab, hash, assets.files)?;
+        dependencies.push(Dependency::File { path: format!("#prefab {id}"), hash });
+        dependencies.extend(assembly_dependencies(prefab, &bytes, assets)?);
+    }
+    Ok(dependencies)
+}
+
+/// The pieces an assembly at `path` places: files it reads, by the path it names them with, each held to what it
+/// was when the cook first keyed something by it ([`KitFiles`]).
+fn assembly_dependencies(
+    path: &Path,
+    bytes: &[u8],
+    assets: &Assets<'_>,
+) -> Result<Vec<Dependency>, CookError> {
+    let files = assets.files;
     let fail = |source| CookError::Assembly { path: path.to_owned(), source: Box::new(source) };
     let assembly = assembly::read(bytes).map_err(fail)?;
     let mut dependencies = Vec::new();
@@ -6101,6 +6147,7 @@ fn assembly_dependencies(path: &Path, bytes: &[u8], files: &StatCache) -> Result
         let (piece, hash) = files
             .read(&full, Role::Source)
             .map_err(|source| CookError::Read { path: full.clone(), source })?;
+        assets.kit.hold(&full, hash)?;
         // A piece's external buffers are read with it.
         let dir = Path::new(&file).parent().unwrap_or(Path::new(""));
         for buffer in
@@ -6108,7 +6155,9 @@ fn assembly_dependencies(path: &Path, bytes: &[u8], files: &StatCache) -> Result
         {
             let buffer_path = full.parent().unwrap_or(Path::new("")).join(&buffer);
             let name = dir.join(&buffer).to_string_lossy().replace('\\', "/");
-            dependencies.push(Dependency::File { path: name, hash: file_hash(&buffer_path, files)? });
+            let hash = file_hash(&buffer_path, files)?;
+            assets.kit.hold(&buffer_path, hash)?;
+            dependencies.push(Dependency::File { path: name, hash });
         }
         dependencies.push(Dependency::File { path: file, hash });
     }
@@ -6952,6 +7001,7 @@ mod tests {
                 cache: None,
                 files: &StatCache::none(),
                 cook: Cook::Desktop,
+                kit: &KitFiles::default(),
                 memory: &memory,
                 fluent: &FluentFiles::new(),
                 flags: &Registry::default(),
@@ -7012,6 +7062,7 @@ mod tests {
             cache: Some(&cache),
             files: cache.stats(),
             cook: Cook::Desktop,
+            kit: &KitFiles::default(),
             memory: &memory,
             fluent: &FluentFiles::new(),
             flags: &Registry::default(),

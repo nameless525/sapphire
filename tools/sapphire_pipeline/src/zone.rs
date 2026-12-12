@@ -1329,6 +1329,16 @@ impl ZonePlan {
         ids.into_iter().map(|id| (id, self.prefabs[&id].path.as_path(), self.prefabs[&id].hash)).collect()
     }
 
+    /// Each prefab whose placement or instance names colliders, once, for a key made again: what [`claims::check`]
+    /// holds those to.
+    pub fn claimed_prefab_files(&self) -> Vec<(AssetId, &Path, blake3::Hash)> {
+        let placements = self.document.placements.iter().map(|of| (of.prefab, &of.colliders));
+        let instances = self.document.instances.iter().map(|of| (of.mesh, &of.colliders));
+        let claiming = placements.chain(instances).filter(|(_, claims)| !claims.is_empty());
+        let ids: BTreeSet<AssetId> = claiming.map(|(id, _)| id).collect();
+        ids.into_iter().map(|id| (id, self.prefabs[&id].path.as_path(), self.prefabs[&id].hash)).collect()
+    }
+
     /// The ID of its trunks, its document's colliders with its trees' trunks joined, which it has if its foliage
     /// has a rule placing a kind with a trunk, whether or not one stands (M6 G1b, [`trunks`]). A zone without
     /// has none, colliders or not.
@@ -2299,7 +2309,8 @@ impl Prefab {
         self.assembly.slots.iter().any(|spec| spec.name == slot)
     }
 
-    /// What it's made of, imported by whichever cell asks first while the others wait.
+    /// What it's made of, imported by whichever cell asks first while the others wait, and kept for the whole cook:
+    /// whatever reads it must refuse a piece saved since, as `cook`'s `KitFiles` does for a key that holds them.
     fn geometry(&self, detail: Detail) -> Result<Arc<PrefabGeometry>, AssemblyError> {
         let mut geometry = self.geometry.lock().unwrap_or_else(PoisonError::into_inner);
         let geometry = &mut geometry[match detail {

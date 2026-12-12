@@ -284,6 +284,7 @@ use crate::optimize::{self, LodSettings};
 use crate::probes::bake::BakeScene;
 
 pub mod claims;
+pub mod faces;
 #[cfg(test)]
 mod levels_tests;
 pub mod look_rule;

@@ -747,6 +747,24 @@ impl ArchivedCookedTerrainField {
         self.cells.get(index)
     }
 
+    /// The field as a cook wrote it, for a tool that keeps it past the bytes it was read from (the editor's wall
+    /// strokes, M6 G11).
+    #[must_use]
+    pub fn to_field(&self) -> CookedTerrainField {
+        let cell = |cell: &ArchivedCookedFieldCell| CookedFieldCell {
+            coord: cell.coord(),
+            heights: cell.heights.iter().map(|height| height.to_native()).collect(),
+            holes: cell.holes.iter().map(|word| word.to_native()).collect(),
+        };
+        CookedTerrainField {
+            spacing: self.spacing.to_native(),
+            side: self.side.to_native(),
+            height_min: self.height_min.to_native(),
+            height_max: self.height_max.to_native(),
+            cells: self.cells.iter().map(cell).collect(),
+        }
+    }
+
     /// A height in metres ([`metres`]).
     #[must_use]
     pub fn metres(&self, value: u16) -> f32 {

@@ -30,15 +30,15 @@
 //! the viewport.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use egui::{Color32, RichText, Sense, Ui, vec2};
 use sapphire_assets::AssetId;
 use sapphire_document::{Document, PropertyPath, Refused};
-use sapphire_math::Vec3;
 use sapphire_render::FieldPreview;
 use sapphire_zone::foliage::FoliageModel;
 use sapphire_zone::foliage::edit::Stroke;
-use sapphire_zone::foliage::wall::{self, FacePoint, WallBrush};
+use sapphire_zone::foliage::wall::{self, WallBrush};
 use sapphire_zone::grid::CellCoord;
 use sapphire_zone::{FoliageDocument, ScatterSet, TerrainDocument, Zone};
 
@@ -46,8 +46,7 @@ use super::Editor;
 use crate::commands::Command;
 use crate::cooked::Cook;
 use crate::foliage::{CookedFoliage, FoliagePreview, PLAN_SIZE, Plan, kind_colour, plan, stroke};
-use crate::gizmo::Ray;
-use crate::ground::{Ground, Meeting};
+use crate::ground::Ground;
 
 /// The pane's state: the cell it shows, and what it last read of the cook.
 #[derive(Default)]
@@ -313,8 +312,8 @@ impl Editor {
         stroke(&mut self.documents, id, grid, kind, painted)
     }
 
-    /// A wall stroke (M6 G10): `brush` cast against the zone's colliders, its vines written as stroke `name` of
-    /// `kind` into the current foliage document's `walls`, one step of undo.
+    /// A wall stroke (M6 G10): `brush` cast against the zone's colliders and terrain, its vines written as stroke
+    /// `name` of `kind` into the current foliage document's `walls`, one step of undo.
     pub(super) fn foliage_wall(&mut self, name: &str, kind: &str, brush: &WallBrush) {
         let Some(id) = self.current_foliage() else {
             return self.refuse("no foliage document to hang vines in");
@@ -322,21 +321,13 @@ impl Editor {
         if !self.take_typed() {
             return;
         }
-        let ground = match self.foliage_colliders(id) {
+        let ground = match self.foliage_faces(id) {
             Ok(ground) => ground,
-            Err(why) => return self.refuse(format!("{why}: a wall stroke meets the zone's colliders")),
-        };
-        let face = |from: [f32; 3], along: [f32; 3], reach: f32| {
-            let origin = Vec3::from(from);
-            let direction = Vec3::from(along).normalize_or_zero();
-            match ground.meet(Ray { origin, direction }) {
-                Meeting::At { point, normal } if point.distance(origin) <= reach => {
-                    Some(FacePoint { position: point.to_array(), normal: normal.to_array() })
-                }
-                Meeting::At { .. } | Meeting::Nothing | Meeting::Inside => None,
+            Err(why) => {
+                return self.refuse(format!("{why}: a wall stroke meets the zone's colliders and terrain"));
             }
         };
-        let vines = match wall::paint(&face, brush) {
+        let vines = match wall::paint(&ground, brush) {
             Ok(vines) if vines.is_empty() => {
                 return self.refuse(format!(
                     "the stroke met no face {}° or more from level",
@@ -389,17 +380,23 @@ impl Editor {
         self.after_property_edit(Some(id), result.map(|_| ()).map_err(|error| error.to_string()));
     }
 
-    /// The colliders of the zone whose cook names the foliage document `id`, as that cook holds them.
-    fn foliage_colliders(&mut self, id: AssetId) -> Result<Ground, String> {
+    /// The colliders and the terrain (M6 G11) of the zone whose cook names the foliage document `id`, as that cook
+    /// holds them.
+    fn foliage_faces(&mut self, id: AssetId) -> Result<Ground, String> {
         let zone = self.foliage_cooked(id)?.zone;
         let Some((_, Ok(cook))) = &self.foliage.cook else { unreachable!("opened by the find") };
         let bytes = cook.read(zone)?.ok_or_else(|| format!("the cook has no zone {zone}"))?;
         let read = Zone::read(&bytes).map_err(|error| format!("zone {zone}: {error}"))?;
-        let Some(colliders) = read.simulation.colliders.as_ref().copied() else {
-            return Err("the zone has no colliders".to_owned());
+        let terrain = read.simulation.terrain.as_ref().map(|field| Arc::new(field.to_field()));
+        let ground = match read.simulation.colliders.as_ref().copied() {
+            Some(id) => {
+                let bytes = cook.read(id)?.ok_or_else(|| format!("the cook has no colliders {id}"))?;
+                Ground::from_cooked(&bytes)?
+            }
+            None if terrain.is_some() => Ground::none(),
+            None => return Err("the zone has no colliders and no terrain".to_owned()),
         };
-        let bytes = cook.read(colliders)?.ok_or_else(|| format!("the cook has no colliders {colliders}"))?;
-        Ground::from_cooked(&bytes)
+        Ok(ground.on_terrain(terrain))
     }
 
     pub(super) fn add_foliage_rule(&mut self, name: &str, kind: &str) {

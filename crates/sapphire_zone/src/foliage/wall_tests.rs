@@ -172,3 +172,29 @@ fn a_wall_stroke_is_checked_by_field() {
     let far = |document: &mut FoliageDocument| document.walls[0].vines[3].position[0] = f32::INFINITY;
     assert!(refused(&far).contains("walls[0].vines[3].position"));
 }
+
+/// Each vine a stroke hangs is on its face, upright or leaning; a face moved half a metre either way leaves
+/// every one off it, and so does one levelled (M6 G11).
+#[test]
+fn a_face_that_moves_leaves_its_vines_off_it() {
+    for lean in [0.0, 25.0] {
+        let face = cliff(lean);
+        let vines = wall::paint(&face, &across_the_face()).expect("paints");
+        assert!(!vines.is_empty());
+        for vine in &vines {
+            assert!(wall::hangs_on(&face, vine), "{vine:?} on a face leaning {lean}");
+            for moved in [-0.5, 0.5] {
+                let moved = |from: [f32; 3], along: [f32; 3], reach: f32| {
+                    let hit = face.cast([from[0] - moved, from[1], from[2]], along, reach)?;
+                    let [x, y, z] = hit.position;
+                    Some(FacePoint { position: [x + moved, y, z], normal: hit.normal })
+                };
+                assert!(!wall::hangs_on(&moved, vine), "{vine:?} off a face moved");
+            }
+            let level = |_: [f32; 3], _: [f32; 3], _: f32| {
+                Some(FacePoint { position: vine.position, normal: [0.1, 1.0, 0.0] })
+            };
+            assert!(!wall::hangs_on(&level, vine), "no slope a plant stands on is a wall");
+        }
+    }
+}

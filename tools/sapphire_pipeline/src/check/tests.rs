@@ -1213,3 +1213,57 @@ fn a_terrain_is_refused_by_its_field() {
     assert!(found[2].1.contains("terrain.tiles (0, 0)") && found[2].1.contains("33"), "{}", found[2].1);
     assert!(report.failures().all(|finding| finding.rule == Rule::TerrainDocument), "{report}");
 }
+
+/// A wall stroke's vines on a collider's face are quiet; the collider moved since warns, by the stroke, of every
+/// vine left in the air, and fails nothing (M6 G11).
+#[test]
+fn a_vine_left_off_its_face_is_warned_of() {
+    let tree = Tree::new("vines");
+    let wall = |x: f32| {
+        format!(
+            r#"(type: "sapphire::colliders::ColliderDocument", version: 1, data: (colliders: [
+                (name: "wall", shape: Box(half_extents: (0.5, 2.0, 4.0)), position: ({x:?}, 2.0, 0.0), groups: [World]),
+            ]))"#
+        )
+    };
+    let vines = r#"(type: "sapphire::zone::FoliageDocument", version: 4, data: (
+        kinds: [(name: "ivy", model: Cover("8f5a7c1e-0c3d-4e1b-a2f6-3d9e4b7c5a10"))],
+        layers: [],
+        rules: [],
+        walls: [(name: "north", kind: "ivy", vines: [
+            (position: (2.5, 3.0, -1.0), yaw: 192),
+            (position: (2.5, 3.0, 1.0), yaw: 192),
+        ])],
+    ))"#;
+    let foliage = tree.source(
+        "g/ivy.foliage.ron",
+        vines.as_bytes(),
+        ImportSettings::Foliage(foliage::FoliageDocumentSettings::default()),
+        None,
+    );
+    for (name, x) in [("kept", 3.0), ("moved", 4.0)] {
+        let colliders = tree.source(
+            &format!("g/{name}.colliders.ron"),
+            wall(x).as_bytes(),
+            ImportSettings::Colliders(crate::colliders::ColliderSettings::default()),
+            None,
+        );
+        let zone = format!(
+            r#"(type: "sapphire::zone::ZoneDocument", version: 2, data: (grid: (cell_size: 16.0), colliders: Some("{colliders}"), foliage: Some("{foliage}")))"#
+        );
+        let importer = ImportSettings::Zone(zone::ZoneSettings::default());
+        tree.source(&format!("g/{name}.zone.ron"), zone.as_bytes(), importer, None);
+    }
+    let report = tree.check();
+    let found: Vec<&Finding> =
+        report.findings.iter().filter(|finding| finding.rule == Rule::VineOffFace).collect();
+    let [finding] = found.as_slice() else { panic!("the moved wall alone: {report}") };
+    assert_eq!(finding.source, "g/ivy.foliage.ron");
+    assert!(
+        finding.message.contains("`walls[0]`: 2 of \"north\"'s 2 vines")
+            && finding.message.contains("g/moved.zone.ron"),
+        "{}",
+        finding.message
+    );
+    assert!(!finding.fails(), "a warning");
+}

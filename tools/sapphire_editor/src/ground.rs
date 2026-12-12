@@ -3,7 +3,7 @@
 //! own ray. What the ray sees is every collider of the zone's authored document but those the object itself names:
 //! a placement standing in its own collider would otherwise land on its own roof. A snap never reads the cooked
 //! pack, which can be older than the document. A wall stroke (M6 G10) does: [`Ground::from_cooked`] is the zone's
-//! last cook's colliders, so its faces miss unsaved collider edits.
+//! last cook's colliders, with that cook's terrain (M6 G11), so its faces miss unsaved edits of either.
 //!
 //! [`Ground::below`] is what [`crate::commands::Command::SnapToGround`] drops an object by; [`Ground::meet`] is
 //! where a ray first meets it, and on which face, for a drag from the browser to place at (T10).
@@ -31,6 +31,7 @@ use sapphire_colliders::ColliderDocument;
 use sapphire_document::DocumentSet;
 use sapphire_math::Vec3;
 use sapphire_physics::{Group, GroupMask, PhysicsWorld, QueryFilter};
+use sapphire_zone::foliage::wall::{Face, FacePoint};
 use sapphire_zone::grid::CellCoord;
 use sapphire_zone::terrain::{
     CookedFieldCell, CookedTerrainField, SPACING, TerrainDocument, TileFile, field_cell,
@@ -156,6 +157,20 @@ impl Ground {
     #[must_use]
     pub fn under(&self, point: Vec3) -> Meeting {
         self.meet(Ray { origin: point + Vec3::Y * LIFT, direction: Vec3::NEG_Y })
+    }
+}
+
+/// What a wall stroke hangs vines on (M6 G10): the first collider or terrain face its cast meets.
+impl Face for Ground {
+    fn cast(&self, from: [f32; 3], along: [f32; 3], reach: f32) -> Option<FacePoint> {
+        let origin = Vec3::from(from);
+        let direction = Vec3::from(along).normalize_or_zero();
+        match self.meet(Ray { origin, direction }) {
+            Meeting::At { point, normal } if point.distance(origin) <= reach => {
+                Some(FacePoint { position: point.to_array(), normal: normal.to_array() })
+            }
+            Meeting::At { .. } | Meeting::Nothing | Meeting::Inside => None,
+        }
     }
 }
 
@@ -395,6 +410,31 @@ mod tests {
 
     /// The ground under a point is the top of what's below it, leaving out what's left out: never what hangs over
     /// it, nor a blocker, nor one it starts inside.
+    /// A wall stroke's casts meet a terrain's cliff as they meet a collider's wall (M6 G11): vines half way up its
+    /// face, turned out of it, and none on the flat ground at its foot.
+    #[test]
+    fn a_wall_stroke_meets_a_terrains_cliff() {
+        use sapphire_zone::foliage::wall::{WallBrush, hangs_on, paint};
+        let side: u32 = 21;
+        let heights = (0..side * side).map(|index| if index % side > 10 { 60_000 } else { 0 }).collect();
+        let holes = vec![0; ((side - 1) * (side - 1)).div_ceil(32) as usize];
+        let cells = vec![CookedFieldCell { coord: [0, 0], heights, holes }];
+        let field = CookedTerrainField { spacing: 1.0, side, height_min: 0.0, height_max: 6.553_5, cells };
+        let ground = Ground::none().on_terrain(Some(Arc::new(field)));
+        let brush =
+            WallBrush { from: [9.0, 3.0, 2.5], to: [9.0, 3.0, 17.5], toward: [1.0, 0.0, 0.0], spacing: 1.0 };
+        let vines = paint(&ground, &brush).expect("paints");
+        assert_eq!(vines.len(), 16);
+        for vine in &vines {
+            let [x, y, _] = vine.position;
+            assert!((x - 10.5).abs() < 0.02 && (y - 3.0).abs() < 0.1, "on the face: {vine:?}");
+            assert_eq!(vine.yaw, 192, "out of it, toward -X");
+            assert!(hangs_on(&ground, vine));
+        }
+        let down = WallBrush { to: [9.0, 3.0, 9.0], toward: [0.0, -1.0, 0.0], ..brush };
+        assert!(paint(&ground, &down).expect("paints").is_empty(), "flat ground takes none");
+    }
+
     #[test]
     fn the_ground_is_the_first_top_below() {
         let blocker = ColliderEntry {

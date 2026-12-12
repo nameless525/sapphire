@@ -154,6 +154,22 @@ pub fn paint(face: &impl Face, brush: &WallBrush) -> Result<Vec<WallVine>, WallE
     Ok(vines)
 }
 
+/// How far out of a face, or into it, a vine may hang and still be on it, in metres ([`hangs_on`]).
+pub const FACE_TOLERANCE: f32 = 0.25;
+
+/// Whether `vine` still hangs on `face` (M6 G11): a cast into the way its yaw says its face looks out of meets a
+/// face [`WALL_SLOPE_DEGREES`] or steeper within [`FACE_TOLERANCE`] of it. A face that moved since the stroke was
+/// painted leaves its vines in the air or inside it, where this is false: paint them again.
+pub fn hangs_on(face: &impl Face, vine: &WallVine) -> bool {
+    let turn = f32::from(vine.yaw) * std::f32::consts::TAU / 256.0;
+    let out = [det::sin(turn), 0.0, det::cos(turn)];
+    let from: [f32; 3] = std::array::from_fn(|i| vine.position[i] + out[i] * FACE_TOLERANCE);
+    let Some(hit) = face.cast(from, out.map(|value| -value), 2.0 * FACE_TOLERANCE) else { return false };
+    let [nx, ny, nz] = hit.normal;
+    let normal = (nx * nx + ny * ny + nz * nz).sqrt();
+    normal > 0.0 && (ny / normal).abs() <= det::cos(WALL_SLOPE_DEGREES.to_radians())
+}
+
 /// The yaw byte that turns a model's +Z to the level direction `(x, z)`.
 fn yaw_byte(x: f32, z: f32) -> u8 {
     let turns = det::atan2(x, z) / std::f32::consts::TAU;

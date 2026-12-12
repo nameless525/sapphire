@@ -44,6 +44,7 @@
 //! | `unmarked-export` | warning | A glTF source that authors outline normals (`_OUTLINE_NORMAL`) with no mark of the Sapphire Blender add-on ([`gltf::addon_export`]): if Blender's exporter wrote it without the add-on, or the add-on before 0.3.1, its outline normals on a turned or scaled rig may be in another space than its normals, so re-export it with the add-on. Also a glTF whose JSON doesn't read, so its mark can't be (the cook refuses it with the reason). Only the JSON is read, a GLB's JSON chunk without its buffers ([`gltf::read_json`]). |
 //! | `sheet` | error | An effect sheet whose document names a wrong field ([`EffectSheetDocument::problem`]) or doesn't read, whose painting is missing or isn't its grid's size, an effects library that doesn't read (so its sheets can't be checked), or one whose emitter names an ID that's no sheet of the tree (M6 N4a). |
 //! | `atlas-budget` | error | An effects library whose sheets' frames take more than its atlas holds on a cook: [`ATLAS_BUDGET_DESKTOP`] or [`ATLAS_BUDGET_MOBILE`], each layer at its whole chain, or more than [`ATLAS_MAX_LAYERS`] layers, the most a device's texture array holds. |
+//! | `vine-off-face` | warning | A wall stroke's vine (M6 G10) of a foliage document that hangs on no face 60° or steeper of a zone that names the document: a collider or the terrain moved since it was painted, so paint it again ([`wall::hangs_on`], M6 G11). One finding a stroke, with how many of its vines. Read from the zone's colliders' document and its terrain; a tree's trunk, which joins a zone's colliders as it cooks, and a placed prefab's collider (the bench's marker stone) aren't among them, so a vine hung on one is warned of falsely, and this never fails a check. |
 //! | `stale-waiver`, `unexplained-waiver` | error | A waiver nothing needs, or one with no reason. |
 //! | `foliage-document` | error | A foliage document (M6 G1a) that doesn't read, a field of it that's wrong, named, a kind's model that isn't a static mesh source of the tree, or a `strokes` entry naming no foliage tile of the tree or one that doesn't read (M6 G7). |
 //! | `zone-document` | error | A zone document that doesn't read, a field of it that's wrong, named (an atmosphere volume's shape, blend or strength among them, a wind volume's shape, radius, falloff, kind or count, M6 Y1b, and a fog volume's shape, density, colour, falloff, edge or count, M6 V2), or an atmosphere volume's look (M6 V1) that's missing, doesn't read as a day or keys `grade`. |
@@ -120,6 +121,7 @@ use sapphire_assets::effect_sheet::{
 };
 use sapphire_assets::material::{AnyMaterialDocument, RegionGi};
 use sapphire_assets::mesh::{Mesh, SlotMaterial};
+use sapphire_zone::foliage::wall;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize, Serializer};
 
@@ -149,7 +151,8 @@ use crate::{audit, character_maps, merge, procedural};
 /// 3: M6 W12a, the terrain's rules.
 /// 4: M6 T8b, the `zone-document` rule reads a zone with its layers, so it finds what one of them holds wrong, and
 /// says a cook's whole chain of reasons, not the document's alone.
-pub const CHECKER: Stage = Stage { name: "content check", version: 4 };
+/// 5: M6 G11, the `vine-off-face` rule.
+pub const CHECKER: Stage = Stage { name: "content check", version: 5 };
 
 /// The cook a check runs beside, under whose keys it keeps what it measures of each source
 /// ([`check_resolved`]).
@@ -336,6 +339,7 @@ pub enum Rule {
     CueGroup,
     Variant,
     TerrainDocument,
+    VineOffFace,
 }
 
 impl Rule {
@@ -364,6 +368,7 @@ impl Rule {
             Self::CueGroup => "cue-group",
             Self::Variant => "variant",
             Self::TerrainDocument => "terrain-document",
+            Self::VineOffFace => "vine-off-face",
         }
     }
 
@@ -374,7 +379,8 @@ impl Rule {
             | Self::VroidRegionLight
             | Self::DuplicateSpringName
             | Self::DuplicateTexture
-            | Self::UnmarkedExport => Severity::Warning,
+            | Self::UnmarkedExport
+            | Self::VineOffFace => Severity::Warning,
             Self::Triangles
             | Self::Joints
             | Self::Slots
@@ -645,6 +651,7 @@ pub fn check_resolved(
     check.foliage_documents(&assets)?;
     check.zone_documents(&assets)?;
     check.terrain_documents(&assets)?;
+    check.wall_vines(&assets)?;
     check.cue_groups(&assets)?;
     let Checker { mut findings, work, .. } = check;
     waive(&assets, root, &mut findings);
@@ -1520,6 +1527,57 @@ impl<'a> Checker<'a> {
         }
         for (asset, message) in found {
             self.find(asset, Rule::TerrainDocument, None, message);
+        }
+        Ok(())
+    }
+
+    /// `vine-off-face`: each zone's foliage document's wall strokes (M6 G10) against the faces the zone has now. What
+    /// doesn't read is the other rules' to say.
+    fn wall_vines(&mut self, assets: &[&SourceAsset]) -> Result<(), CheckError> {
+        let mut found = Vec::new();
+        for asset in assets.iter().filter(|asset| matches!(asset.meta.importer, ImportSettings::Zone(_))) {
+            let Ok(whole) = zone::read_whole(&asset.path, &read(asset)?, self.root, None) else { continue };
+            let document = whole.document();
+            let Some(foliage) = document.foliage.and_then(|id| self.by_id.get(&id).copied()) else {
+                continue;
+            };
+            let Ok(plants) = foliage::read(&read(foliage)?) else { continue };
+            if plants.walls.is_empty() {
+                continue;
+            }
+            let colliders = match document.colliders.and_then(|id| self.by_id.get(&id).copied()) {
+                Some(source) => match crate::colliders::cook(&read(source)?) {
+                    Ok(cooked) => Some(cooked),
+                    Err(_) => continue,
+                },
+                None => None,
+            };
+            let terrain = match document.terrain {
+                Some(id) => {
+                    let plan = zone::terrain::TerrainPlan::read(id, document, self.by_id, &StatCache::none());
+                    match plan.and_then(|plan| plan.field()) {
+                        Ok(field) => Some(field),
+                        Err(_) => continue,
+                    }
+                }
+                None => None,
+            };
+            let Ok(faces) = zone::faces::Faces::new(colliders.as_deref(), terrain) else { continue };
+            for (index, stroke) in plants.walls.iter().enumerate() {
+                let off = stroke.vines.iter().filter(|vine| !wall::hangs_on(&faces, vine)).count();
+                if off > 0 {
+                    let message = format!(
+                        "`walls[{index}]`: {off} of {:?}'s {} vines hang on no steep face of {}: paint it again",
+                        stroke.name,
+                        stroke.vines.len(),
+                        self.name(&asset.path)
+                    );
+                    found.push((foliage, message));
+                }
+            }
+        }
+        for (asset, message) in found {
+            self.find(asset, Rule::VineOffFace, None, message);
         }
         Ok(())
     }

@@ -4868,13 +4868,14 @@
             // the meadow against the forest floor; Mobile-Low the coast's west edge, the meadow against the sand
             // (M6 W21), since its four layers draw the forest floor as the meadow. Desktop-High draws every part of
             // the look; Mobile-Low four layers, no noise, no normal maps and no side-on sample. Desktop-High
-            // pins its far trees at their coarsest level (`--tree-impostors off`, M6 W16), as before impostors.
+            // pins its far trees at their coarsest level (`--tree-impostors off`, M6 W16), as before impostors. Both
+            // leave the meadow's grass out (`--grass off`, M6 G11), which would hide the edge.
             (
                 name: "terrain-blend-desktop-high",
                 ticks: 90,
                 args: ["--zone", "nature", "--shedding", "off", "--zone-walk", "edge", "--time-of-day", "10", "--tier",
                        "desktop-high", "--capture-frames", "32", "--ao", "off", "--no-probe-grid",
-                       "--no-reflection-probes", "--no-fog-volumes", "--tree-impostors", "off"],
+                       "--no-reflection-probes", "--no-fog-volumes", "--tree-impostors", "off", "--grass", "off"],
                 dev: true,
                 ci_seconds: (lavapipe: 26.1, warp: 86.2),
             ),
@@ -4883,7 +4884,8 @@
                 ticks: 90,
                 args: ["--zone", "nature", "--shedding", "off", "--zone-walk", "shore_edge", "--time-of-day", "10",
                        "--tier", "mobile-low", "--capture-frames", "32", "--ao", "off", "--no-probe-grid",
-                       "--no-reflection-probes", "--no-fog-volumes"],
+                       "--no-reflection-probes", "--no-fog-volumes", "--grass", "off"],
+                dev: true,
                 ci_seconds: (lavapipe: 78.9, warp: 44.5),
             ),
             // The nature zone's sea (M6 H1b), from the beach walked down toward it at mid-morning, on each tier: the ring
@@ -6017,11 +6019,12 @@
                 ci_seconds: (lavapipe: 117.1, warp: 49.5),
             ),
             // Grass that reacts (M6 W15b): the nature zone's meadow walked along its `tufts` rail, which keeps no
-            // corridor clear. The lane: at 4 m/s, a frame a tick (`--capture-step 1`), the walker crosses a tuft and the
-            // lane it leaves in Desktop-High's interaction buffer bends the tuft behind it (its root 1 m behind at the
-            // last frame). The stands: the walker stands still on another tuft, which lies down under it, from the
-            // buffer on Desktop-High and from its body alone on Mobile-Low, which keeps no buffer and so no lane. Each
-            // against its `--grass-trail off` twin, only the tufts at and behind the walker, and their shadows, move.
+            // corridor clear. The lane: at 4 m/s, a frame a tick (`--capture-step 1`), the walker wades through the
+            // meadow's grass and the lane it leaves in Desktop-High's interaction buffer bends the clumps behind it
+            // (since G11 the ring's dense meadow, W1's tufts before). The stands: the walker stands still in it, the
+            // clumps lying down, from the buffer on Desktop-High and from its body alone on Mobile-Low, which keeps no
+            // buffer and so no lane. Each against its `--grass-trail off` twin, only the grass at and behind the
+            // walker moves.
             (
                 name: "grass-trail-lane-desktop-high",
                 ticks: 489,
@@ -6677,12 +6680,10 @@
                        "0.1,0,1,0,0.2", "--cold-characters", "off", "--shedding", "off"],
                 ci_seconds: (lavapipe: 52.6, warp: 82.5),
             ),
-            // Wet foliage (M6 G4): the meadow's grass trail walk (`tufts`), its tufts close about the character in the
-            // tool's rain, soaked through (`--weather`: wetness 1, puddles 0.4), its wind blowing the blades, and the
-            // forest's edge in the fog beyond. Blades and leaves go darker and deeper in colour by the wetness. No fern
-            // or flower stands near any walk's end, so the scene shows grass alone, as its name doesn't: G11's meadow,
-            // whose flowers stand in the ring, makes a flowered view worth taking again. Taken from the meadow's edge
-            // walk until G4b, whose rain fog hid the plants; the zone's first palettes, white, as every nature scene's.
+            // Wet foliage (M6 G4): the meadow's grass trail walk (`tufts`), its grass and flowers (the meadow's since M6
+            // G11) close about the character in the tool's rain, soaked through (`--weather`: wetness 1, puddles 0.4),
+            // its wind blowing the blades, and the fog beyond. Blades and leaves go darker and deeper in colour by the
+            // wetness.
             (
                 name: "meadow-flowers-wind",
                 ticks: 90,
@@ -6691,8 +6692,8 @@
                        "--no-fog-volumes", "--weather-state", "rain", "--weather", "1,0.4", "--shedding", "off"],
                 ci_seconds: (lavapipe: 37.3, warp: 106.7),
             ),
-            // Mobile-Low's, which takes no wet on foliage (its weather is snow alone): the meadow's tufts as dry ones
-            // over the wet ground.
+            // Mobile-Low's, which takes no wet on foliage (its weather is snow alone): the meadow's grass and
+            // flowers, half as dense, as dry ones over the wet ground.
             (
                 name: "meadow-flowers-wind-mobile-low",
                 ticks: 90,
@@ -6702,18 +6703,36 @@
                 ci_seconds: (lavapipe: 111.9, warp: 67.1),
             ),
             // Foliage palettes (M6 G4b): `forest-impostor-switch`'s overlook at midday, every field kind drawing its
-            // materials' second palette where they hold one (`--foliage-palette 1`, `dev` builds), in place of the
-            // zone's choice of their first: the broadleaf crowns' five tints and the meadow grass's, each plant's by its
-            // tint byte, the broadleaf impostors past 160 m in their trees' tints, and the bark and every kind
-            // without a second palette as before. Desktop-High.
+            // materials' first palette, one white tint (`--foliage-palette 0`, `dev` builds), in place of the zone's
+            // choice, which since M6 G11 is `varied` for its trees and grass: so its crowns, their impostors past 160 m
+            // and the grass stand in their own colours, where `forest-impostor-switch` has each in one of its kind's
+            // tints by its tint byte. Desktop-High.
             (
                 name: "forest-palettes",
                 ticks: 300,
                 args: ["--zone", "nature", "--shedding", "off", "--zone-walk", "overlook", "--time-of-day", "13",
                        "--tier", "desktop-high", "--capture-frames", "32", "--ao", "off", "--no-probe-grid",
-                       "--no-reflection-probes", "--no-fog-volumes", "--foliage-palette", "1"],
+                       "--no-reflection-probes", "--no-fog-volumes", "--foliage-palette", "0"],
                 dev: true,
                 ci_seconds: (lavapipe: 31.0, warp: 114.3),
+            ),
+            // The meadow (M6 G11): its grass at 60 to 90% of the ring about the camera, blue-green roots to yellow-green
+            // tips, daisies and starflowers standing over it, at the forest's edge at 17:00: a willow grove massed on the
+            // left, conifers beyond it and the open meadow's blossoms ahead, from the `edge` rail, the walker in the
+            // grass. On Desktop-High and Mobile-High. Metal only.
+            (
+                name: "meadow-grass",
+                ticks: 900,
+                args: ["--zone", "nature", "--shedding", "off", "--zone-walk", "edge", "--time-of-day", "17", "--tier",
+                       "desktop-high", "--capture-frames", "32", "--ao", "off", "--no-probe-grid",
+                       "--no-reflection-probes", "--no-fog-volumes"],
+            ),
+            (
+                name: "meadow-grass-mobile-high",
+                ticks: 900,
+                args: ["--zone", "nature", "--shedding", "off", "--zone-walk", "edge", "--time-of-day", "17", "--tier",
+                       "mobile-high", "--capture-frames", "32", "--ao", "off", "--no-probe-grid",
+                       "--no-reflection-probes", "--no-fog-volumes"],
             ),
             // The nature zone's golden hour (M6 W20): `ocean-coast-desktop-high`'s walk down the beach toward the sea at
             // 18:00, the day's golden-hour key, under the sky every zone draws (the look-dev town's lit cumulus): the low

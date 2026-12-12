@@ -3563,7 +3563,7 @@ impl Renderer {
         // So does a load that declares V5's cover over terrain built bare: a later inventory than the one that built
         // the ground (a zone's warm-up builds terrain, and a stage's covering weather, or a tool's snow, comes after
         // it).
-        let covers = kept.covered && !self.terrain_covers();
+        let covers = self.weathers_terrain(kept) && !self.terrain_covers();
         let field = (self.settings.foliage_field.enabled && (inventory.foliage_field || rewarms))
             .then(|| {
                 let foliage = |format| {
@@ -3700,8 +3700,8 @@ impl Renderer {
                     let fog_volumes = self.expected_fog_volumes(inventory);
                     let fog_volumes =
                         fog_volumes.unwrap_or_else(|| self.pipelines.fog_volume_constants().to_vec());
-                    // With the covered pipelines where the load may draw a cover (M6 V5).
-                    let covered = kept.covered || self.terrain_covers();
+                    // With the covered pipelines where the load may draw a cover (M6 V5) or rain (M6 W24).
+                    let covered = self.weathers_terrain(kept) || self.terrain_covers();
                     let clouds = self.expected_clouds(inventory) || self.pipelines.casts_clouds();
                     self.warm_terrain(ambient, fog_volumes, covered, clouds)
                 })
@@ -4021,7 +4021,8 @@ impl Renderer {
             // And live terrain where the load declares a cover or the cloud shadows (M6 V5, V12): a warm-up that
             // failed, or whose job was made before the terrain came, leaves them to the first frame that draws them.
             // Nothing where they're built so.
-            if inventory.terrain || (renderer.terrain.is_some() && (kept.covered || clouds)) {
+            let weathered = renderer.weathers_terrain(kept);
+            if inventory.terrain || (renderer.terrain.is_some() && (weathered || clouds)) {
                 renderer.terrain_pipelines();
             }
             if inventory.ice && renderer.settings.ice_surfaces.ice {
@@ -4191,14 +4192,22 @@ impl Renderer {
         )
     }
 
+    /// Whether terrain draws through the main pass's covered pipelines in a frame of `weather`: one with a cover (M6
+    /// V5), and a wet one where the tier's ground takes the wet (M6 W24, `TerrainSettings::wet`). Neither where the
+    /// tier draws no cover, which is how the wet pixel reads none of it then.
+    fn weathers_terrain(&self, weather: SurfaceWeather) -> bool {
+        let wet = weather.wet && self.settings.terrain.wet;
+        self.settings.cover_surfaces.cover && (weather.covered || wet)
+    }
+
     /// Whether terrain's pipelines hold the main pass's covered ones (M6 V5, `TerrainPipelines::covered`): from the
-    /// first covered frame on, or from a load that declared a cover (as the environment's surfaces keep theirs),
-    /// and kept once built, so a bare frame after a covered one builds nothing. The first covered frame of a load
-    /// that didn't declare one builds the covered pipelines alone, as first uses, and keeps the rest.
+    /// first frame drawn through them ([`Self::weathers_terrain`]) on, or from a load that declared a cover (as the
+    /// environment's surfaces keep theirs), and kept once built, so a bare frame after a covered one builds nothing.
+    /// The first covered frame of a load that didn't declare one builds the covered pipelines alone, as first uses,
+    /// and keeps the rest.
     fn terrain_covers(&self) -> bool {
-        let pipelines = &self.pipelines;
-        pipelines.weather().covered
-            || pipelines.kept_weather().covered
+        self.weathers_terrain(self.pipelines.weather())
+            || self.weathers_terrain(self.pipelines.kept_weather())
             || self.terrain_built.as_ref().is_some_and(|(built, _)| built.covered.is_some())
     }
 
@@ -5268,6 +5277,7 @@ impl Renderer {
         let terrain_drawn = self.prepare_terrain(&camera);
         // Its quarters walk their lists only on a frame where a light reaches one (M6 W13d, `TerrainMain::lit`).
         let terrain_lit = self.stats.terrain.patches_lit > 0;
+        let terrain_covered = self.weathers_terrain(self.pipelines.weather());
         // The characters' capsules by cluster (M5 L18), for the main view as it is drawn.
         let masks = self.bin_capsules(&camera, size, jitter);
         constants = constants.with_capsules(masks, self.lights.capsule_bins().capacity());
@@ -6250,7 +6260,6 @@ impl Renderer {
             // after it.
             let counter = &view_draws.counter;
             let terrain = terrain.as_deref().filter(|_| terrain_drawn);
-            let terrain_covered = pipelines.weather().covered;
             let field_draws = field.view(FieldView::Main);
             let world = groups.frame.get(FrameGroup::World);
             let ice = ice_draw.as_ref().zip(ice_built.as_ref().map(|(built, _)| built));
@@ -6265,8 +6274,8 @@ impl Renderer {
                     pass.set_bind_group(0, world, &[]);
                     // Its `Equal` twin where the main pass tests against the prepass's depth (M6 F5), which
                     // terrain's prepass drew.
-                    // And its covered ones on a frame with the weather's cover (M6 V5), its lit ones on a frame
-                    // with a quarter a light reaches (M6 W13d).
+                    // And its covered ones on a frame whose weather its ground takes (M6 V5, W24), its lit ones on a
+                    // frame with a quarter a light reaches (M6 W13d).
                     let equal = main_depth == MainDepth::FromPrepass;
                     let pipelines = terrain.pipelines.drawn(terrain_covered, terrain_lit, equal);
                     counter.add(&terrain.draw(pass, pipelines));

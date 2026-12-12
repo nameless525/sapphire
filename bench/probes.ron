@@ -3225,6 +3225,59 @@
                 rows: ["gpu frame", "gpu main", "foliage weather frames", "foliage weather pipelines"],
                 settles: ["G4"],
             ),
+            // W24: the rain's wet on terrain, on the batch's `nature-rain` storm arm by its exact arguments, whose
+            // plan's rain wets the ground. The pair prices the whole covered path on a wet frame, not the wet's few
+            // instructions: `on` (what the desktops and Mobile-High ship) draws terrain through V5's covered pipelines (the shelter
+            // map's four loads, the cover's patch noise and its shares, all at a cover of 0, and the wet albedo), `off`
+            // (`--terrain-wet off`, `dev` builds alone) through the bare ones, as before W24. It says nothing of a dry
+            // frame, which draws through the bare ones in both, nor of the rim, which both arms draw (`weather-rim-fight`).
+            // `on` is what each tier ships, so on Mobile-Low it prices the wet without shelter (`wet_open`): a
+            // pipeline constant in the bare pipelines, about ten instructions a pixel, against the same pipelines dry.
+            // The kill line (W24's row): any rise of `gpu main`, on against off, over the pair's own spread; then
+            // the terrain's wet goes from that tier (`wet: false`, or `wet_open: false` on Mobile-Low, in `tiers.ron`).
+            (
+                name: "terrain-wet",
+                about: "the nature walk's first half in the storm, its ground wet or dry",
+                args: [
+                    "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
+                    "off", "--weather-state", "storm",
+                ],
+                tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
+                frames: Count(3800),
+                read: [Cpu, Gpu, Counts],
+                variants: [
+                    (name: "on", args: []),
+                    (name: "off", args: ["--terrain-wet", "off"]),
+                ],
+                rows: ["gpu frame", "gpu main"],
+                settles: ["W24"],
+            ),
+            // W24: the rim from the sky's side, read in a fight. The shipped rigs hold no camera rim by day, so the
+            // character pixel skipped it; under a lid's fade it takes the branch on every tier (`anime_character.wgsl`'s
+            // `camera_rim.w > 0`: two rim lights and a step on each rim-masked pixel). `cold-characters-fight`'s exact
+            // arguments in the tool's storm, the party of three against six in view, since coverage is the price: the
+            // nature walk's one small character shows the rim on 0.12 to 0.33% of the pixels, where a rise of 0 would
+            // mean too few to see, not free, so no walk is paired. `rim-on` is what ships, `rim-off` (`--camera-rim 0`)
+            // the frame without it; the ground, wet where it ships wet, is both arms'. The clearing names no rigs, so
+            // the shipped ones light it; the proving ground, the ward and the hub name rigs of their own, which no lid
+            // moves. A dry, clear frame takes no branch in either arm. The replay needs a `dev` build, as the prepared
+            // sandbox is. The kill line (W24's row) is `terrain-wet`'s: any rise of `gpu main`, on against off, over
+            // the pair's own spread on any tier; then that tier's rim keeps the rig's own share under a lid (the
+            // spec's "Owed" says what that takes).
+            (
+                name: "weather-rim-fight",
+                about: "the clearing's encounter in the storm, the party of three against six, their rims from the sky's side drawn or not",
+                args: [
+                    "--arena", "--replay", "{replays}/nature-encounter.sreplay", "--party", "--time-of-day", "19.75",
+                    "--hud", "live", "--no-hot-reload", "--live-link", "off", "--weather-state", "storm",
+                ],
+                tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
+                frames: Count(1600),
+                read: [Cpu, Gpu, Counts],
+                variants: [(name: "rim-on", args: []), (name: "rim-off", args: ["--camera-rim", "0"])],
+                rows: ["gpu frame", "gpu main"],
+                settles: ["W24"],
+            ),
             // V15: the nature walk at night with its lamps lit, `night-lamps`' exact arguments and lap on the two
             // desktops that have glare, its star of arms drawn or not (`--glare off`): six arms on Desktop-High, four on
             // Desktop-Low, made in bloom's up pass at the eighth at both desktops' sizes (its twin), so `gpu post` holds

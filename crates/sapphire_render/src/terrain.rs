@@ -150,6 +150,15 @@ pub struct TerrainSettings {
     /// W13d); off, the ground there takes no local light. The clustered path lights it by cluster whatever this
     /// says. On every tier.
     pub object_lights: bool,
+    /// Whether a wet frame darkens the ground where the sky reaches it (M6 W24): drawn through the covered
+    /// pipelines, so only where the tier draws the weather's cover ([`crate::CoverSurfaceSettings::cover`]); a
+    /// load whose weather rains builds them with the rest (`Renderer::weathers_terrain`). Off on Mobile-Low, whose
+    /// ground darkens through [`Self::wet_open`].
+    pub wet: bool,
+    /// Whether a wet frame darkens the ground without its shelter (M6 W24), in the plain pipelines: by the same
+    /// porosity and share as [`Self::wet`], but read nowhere near the shelter map, so ground under a roof or a
+    /// canopy darkens too. A pipeline constant alone, so no pipeline is added. Mobile-Low's, in place of `wet`.
+    pub wet_open: bool,
 }
 
 /// Settings compare whole (`RenderSettings` is `Eq`): `near` and `morph` are finite where they're used
@@ -159,8 +168,8 @@ impl Eq for TerrainSettings {}
 impl Default for TerrainSettings {
     /// The desktop tiers': 16-square patches, the finest level out to five patches (80 m at 1 m), seven
     /// levels, a fifth of each range to morph over, and pages for levels 0 and 1, at most 512 of them; the look
-    /// whole, eight layers with noise, normal maps, the slope rule's second sample and the broader sample; and
-    /// local lights by quarter on the per-object path.
+    /// whole, eight layers with noise, normal maps, the slope rule's second sample and the broader sample;
+    /// local lights by quarter on the per-object path; and the rain's wet.
     fn default() -> Self {
         Self {
             patch: 16,
@@ -175,6 +184,8 @@ impl Default for TerrainSettings {
             slope_side: true,
             broad: true,
             object_lights: true,
+            wet: true,
+            wet_open: false,
         }
     }
 }
@@ -185,6 +196,8 @@ pub(crate) mod override_constant {
     pub const NORMAL_MAPS: &str = "TERRAIN_NORMAL_MAPS";
     pub const SIDE: &str = "TERRAIN_SIDE";
     pub const BROAD: &str = "TERRAIN_BROAD";
+    pub const WET: &str = "TERRAIN_WET";
+    pub const WET_OPEN: &str = "TERRAIN_WET_OPEN";
     /// The main pass's alpha-tested variant (`TerrainPipelines`' second of each), not a tier's.
     pub const HOLES: &str = "TERRAIN_HOLES";
     /// Each quarter walks its light list (M6 W13d): set in a second set of the main pass's pipelines, on a renderer
@@ -218,6 +231,9 @@ impl TerrainSettings {
         if self.pages == 0 {
             return Err(("terrain.pages", "must be at least 1"));
         }
+        if self.wet && self.wet_open {
+            return Err(("terrain.wet_open", "is the wet of a tier without the covered one: not with wet"));
+        }
         if !(LOW_LAYERS as u32..=MAX_LAYERS as u32).contains(&self.layers) {
             return Err((
                 "terrain.layers",
@@ -228,14 +244,16 @@ impl TerrainSettings {
     }
 
     /// The main pass's constants for the look: each of [`Self::noise`], [`Self::normal_maps`],
-    /// [`Self::slope_side`] and [`Self::broad`], on or off.
-    pub(crate) fn constants(&self) -> [(&'static str, f64); 4] {
+    /// [`Self::slope_side`], [`Self::broad`], [`Self::wet`] and [`Self::wet_open`], on or off.
+    pub(crate) fn constants(&self) -> [(&'static str, f64); 6] {
         let on = |on: bool| f64::from(u8::from(on));
         [
             (override_constant::NOISE, on(self.noise)),
             (override_constant::NORMAL_MAPS, on(self.normal_maps)),
             (override_constant::SIDE, on(self.slope_side)),
             (override_constant::BROAD, on(self.broad)),
+            (override_constant::WET, on(self.wet)),
+            (override_constant::WET_OPEN, on(self.wet_open)),
         ]
     }
 

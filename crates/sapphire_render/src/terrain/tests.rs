@@ -29,6 +29,8 @@ pub(super) const SETTINGS: TerrainSettings = TerrainSettings {
     slope_side: true,
     broad: true,
     object_lights: true,
+    wet: true,
+    wet_open: false,
 };
 
 /// Rolling ground with a ridge, smooth enough that a pop shows as more than a step of the eye moves it.

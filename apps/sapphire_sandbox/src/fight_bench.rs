@@ -1834,6 +1834,7 @@ mod tests {
                                 || arg == "--terrain"
                                 || arg == "--terrain-broad"
                                 || arg == "--terrain-object-lights"
+                                || arg == "--terrain-wet"
                                 || arg.starts_with("--stateless")
                                 || arg.starts_with("--effects-heavy")
                                 || arg.starts_with("--vfx-ribbons")

@@ -20,6 +20,12 @@
 // as the environment's surfaces take them. Only in the main pass's covered pipelines (`COVER_SURFACES`,
 // `TerrainPipelines::covered`), which a frame with a cover draws through, so a bare frame draws as before.
 //
+// The weather's wet (M6 W24), in the same pipelines, which a wet frame draws through too on every tier but
+// Mobile-Low (`TERRAIN_WET`): under any cover, the ground darker by the frame's wetness where the sky reaches it, as
+// far as the environment's porous surfaces (TERRAIN_WET_DARKENING), pale ground soaking most (`terrain_porosity`).
+// Mobile-Low takes the same darkening in every pipeline with no shelter read (`TERRAIN_WET_OPEN`), so its ground
+// under a roof darkens too. No gloss and no puddles: terrain has no highlight.
+//
 // Holes: the quarters over a hole draw through an alpha-tested variant of each pipeline (`TerrainPipelines::holes`),
 // discarding where the field's hole bit is set (`terrain_hole`), and every other quarter through the plain ones,
 // which keep early depth: the main pass's (`TERRAIN_HOLES`), the scene prepass's and the caster's (their
@@ -32,6 +38,10 @@ override TERRAIN_SIDE: bool = true;
 // The weather's cover and its glints (M6 V5): set in the covered pipelines alone.
 override COVER_SURFACES: bool = false;
 override COVER_GLINTS: bool = false;
+// The rain's wet on the ground (M6 W24), read in the covered pipelines alone.
+override TERRAIN_WET: bool = true;
+// The rain's wet without the shelter (M6 W24, `TerrainSettings::wet_open`): Mobile-Low's, in every pipeline.
+override TERRAIN_WET_OPEN: bool = false;
 override TERRAIN_BROAD: bool = true;
 // The per-object path's local lights (M6 W13d, `terrain::override_constant::OBJECT_LIGHTS`): each quarter walks its
 // own list, at the room's base plus its draw index (`TerrainUniforms::lists`). Set only in the main pass's second
@@ -60,6 +70,19 @@ const TERRAIN_BROAD_SHARE: f32 = 0.4;
 // crossed by a second, wider set), its full share past the second, where the repeat reads as a grid.
 const TERRAIN_BROAD_NEAR: f32 = 2.0;
 const TERRAIN_BROAD_FAR: f32 = 6.0;
+
+// How much darker the rain leaves ground it soaks whole (M6 W24): environment.wgsl's `WET_DARKENING`. Darker alone,
+// where a wet wall goes richer too: the ground's layers are painted saturated, and richer still, turf by night lost
+// its blue.
+const TERRAIN_WET_DARKENING: f32 = 0.4;
+// How porous the ground is (M6 W24), by its own albedo's luminance: pale ground is dry and loose, sand above all,
+// and soaks whole; dark ground, soil and what grows on it, holds water already and soaks this share, which darkens
+// a lawn as far as the grass standing on it (foliage.wgsl's `FOLIAGE_WET_DARKENING`). The window sits above rock's
+// luminance (about 0.2 to 0.45 under its tint), so rock, which isn't porous, darkens about as far as soil, and
+// only ground paler than it soaks whole.
+const TERRAIN_SOAK_DARK: f32 = 0.75;
+const TERRAIN_SOAK_FROM: f32 = 0.35;
+const TERRAIN_SOAK_TO: f32 = 0.6;
 
 override AMBIENT_PROBES: bool = false;
 override AMBIENT_PROBES_PER_VERTEX: bool = false;
@@ -262,6 +285,11 @@ fn terrain_tilt(slot: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> vec2<
     return material_swizzle(sampled, swizzles, 1u).xy * 2.0 - 1.0;
 }
 
+// How much of the rain the ground of `albedo` soaks up, 0 to 1 (see TERRAIN_SOAK_DARK).
+fn terrain_porosity(albedo: vec3<f32>) -> f32 {
+    return mix(TERRAIN_SOAK_DARK, 1.0, smoothstep(TERRAIN_SOAK_FROM, TERRAIN_SOAK_TO, dot(albedo, LUMINANCE)));
+}
+
 // The ground's look at a pixel: its albedo (colour and tint in) and its normal.
 struct TerrainGround {
     albedo: vec3<f32>,
@@ -365,6 +393,10 @@ fn fs_terrain(in: TerrainVaryings) -> @location(0) vec4<f32> {
     let v = to_camera / max(distance, 1e-6);
     let look = terrain_draw.look;
     var ground = terrain_ground(in.world_position, geometric, position_dx, position_dy);
+    // The rain's wet with no shelter read (M6 W24, Mobile-Low's): ground under a roof darkens too.
+    if TERRAIN_WET_OPEN {
+        ground.albedo *= 1.0 - TERRAIN_WET_DARKENING * terrain_porosity(ground.albedo) * saturate(frame.weather.x);
+    }
     // The weather's cover (M6 V5): only in the covered pipelines. Its patches' level is taken in uniform control
     // flow, for its screen derivative.
     let cover_frame = COVER_SURFACES;
@@ -374,6 +406,11 @@ fn fs_terrain(in: TerrainVaryings) -> @location(0) vec4<f32> {
         let level = cover_level(in.world_position.xz);
         let shares = vec3<f32>(frame.weather.z, frame.weather.w, frame.cover.x);
         let exposure = cover_exposure(shelter_map, frame.shelter, in.world_position, geometric);
+        if TERRAIN_WET {
+            // The rain's wet under any cover (M6 W24).
+            let soak = terrain_porosity(ground.albedo) * saturate(frame.weather.x) * exposure;
+            ground.albedo *= 1.0 - TERRAIN_WET_DARKENING * soak;
+        }
         cover = surface_cover(shares, cover_up(geometric, ground.normal), level, fwidth(level), exposure);
         covered = cover_hides(cover);
         if covered > 0.0 {

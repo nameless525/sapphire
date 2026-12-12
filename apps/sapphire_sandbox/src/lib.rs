@@ -790,6 +790,10 @@
 //!   takes a list of its most influential local lights and its pixels walk them (M6 W13d, `on`), or the ground takes
 //!   no local light there (`off`, as before W13d). Unset, the tier's: on. The `terrain-object-lights` probe's two
 //!   arms.
+//! - `--terrain-wet on|off`: whether a wet frame darkens terrain where the sky reaches it (M6 W24, `on`), drawing it
+//!   through its covered pipelines, or the ground stays dry in the rain and draws through its bare ones (`off`, as
+//!   before W24). Unset, the tier's: on but on Mobile-Low, whose ground darkens in the plain pipelines with no
+//!   shelter read, which either value clears. The `terrain-wet` probe's two arms.
 //! - `--tree-proxies on|off`: whether a field tree whose mesh carries a canopy proxy (M6 G3) casts it in the
 //!   cascades in its leaves' place (`on`), or casts its cards (`off`). Unset, the tier's: on. The `tree-proxies`
 //!   probe's two arms.

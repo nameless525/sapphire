@@ -8,13 +8,16 @@
 //! The scenes are `vfx`'s: linear values as they are, over a flat grey sky. The camera stands over the middle of
 //! a gently rolling terrain of four by four cells, looking down at it.
 
+use std::sync::Arc;
+
 use glam::Vec3;
 use sapphire_render::debug_view::{WIREFRAME_TONES, heat, overdraw_position, region_color};
+use sapphire_render::precipitation::encode_height;
 use sapphire_render::quality::{TierId, TierTable};
 use sapphire_render::terrain::{TerrainLook, TerrainShape, TerrainTile, TerrainTiles};
 use sapphire_render::{
     CameraData, DebugView, DirectionalLight, FramePacket, LightKind, LightPath, LocalLight, MainDepth, Msaa,
-    PipelineInventory, RenderSettings, RenderStats, ViewData,
+    PipelineInventory, PrecipitationFrame, RenderSettings, RenderStats, ShelterMap, ViewData,
 };
 
 use super::vfx::{GREY, Harness, SIDE, flat_settings, temporal_settings};
@@ -907,6 +910,102 @@ fn snow_lies_on_terrain_through_its_covered_pipelines_and_a_bare_frame_draws_as_
         "a cover declared later builds nothing"
     );
     assert_eq!(harness.renderer.stats().terrain_pipelines, plain + 2);
+}
+
+/// The test's view in full rain, wet and puddled.
+fn rained(packet: &mut FramePacket) {
+    view(packet);
+    packet.weather = sapphire_render::Weather { wetness: 1.0, puddles: 1.0, ..sapphire_render::Weather::DRY };
+}
+
+/// The rain's wet on terrain (M6 W24): a wet frame draws the ground through the covered pipelines, darker wherever
+/// the sky reaches it and to the byte as dry under a roof; a dry frame before and after it draws through the plain
+/// ones, to the byte; a load that declares wet surfaces builds them with the rest, so its first rain builds nothing;
+/// and Mobile-Low's ground, or a tier that draws no cover, stays dry in the plain ones.
+#[test]
+#[ignore = "needs a GPU"]
+fn rain_darkens_terrain_where_the_sky_reaches_it_and_a_dry_frame_draws_as_before() {
+    let mut harness = Harness::new(flat_settings());
+    let declared = PipelineInventory { terrain: true, wet_surfaces: true, ..PipelineInventory::default() };
+    harness.render(view);
+    assert!(harness.renderer.prewarm(&declared) > 0);
+    harness.renderer.set_terrain(Some(terrain())).expect("the test terrain draws");
+    let dry = harness.render(view);
+    let built = harness.renderer.stats().pipelines.first_use_builds;
+    let wet = harness.render(rained);
+    assert_eq!(harness.renderer.stats().pipelines.first_use_builds, built, "a declared rain builds nothing");
+    let ground = |x: u32, y: u32| (x, SIDE / 2 + y / 2);
+    let each = || (0..SIDE).step_by(3).flat_map(|x| (0..SIDE).step_by(3).map(move |y| ground(x, y)));
+    let darker = |frame: &super::vfx::Frame, pixel| {
+        let (before, after) = (dry.linear(pixel), frame.linear(pixel));
+        after.max_element() < before.max_element() * 0.85
+    };
+    let (seen, dark) = (each().count(), each().filter(|&pixel| darker(&wet, pixel)).count());
+    assert!(dark * 20 > seen * 19, "the rain darkens the ground: {dark} of {seen}");
+
+    // A roof 8 m up over half of it, x under 0: to the byte as dry beneath, as wet beyond.
+    let mut roof = ShelterMap::open([-128.0; 2], 0.5, 128);
+    for row in roof.heights.as_chunks_mut::<128>().0 {
+        row[..64].fill(encode_height(8.0));
+    }
+    let roof = Arc::new(roof);
+    let sheltered = |packet: &mut FramePacket| {
+        rained(packet);
+        packet.precipitation =
+            PrecipitationFrame { shelter: Some(Arc::clone(&roof)), ..PrecipitationFrame::default() };
+    };
+    let half = harness.render(sheltered);
+    let (mut under, mut open) = (0, 0);
+    for pixel in each() {
+        under += usize::from(half.linear(pixel) == dry.linear(pixel));
+        open += usize::from(half.linear(pixel) == wet.linear(pixel));
+    }
+    assert!(under * 10 > seen * 3, "dry under the roof: {under} of {seen}");
+    assert!(open * 10 > seen * 3, "wet in the open: {open} of {seen}");
+    assert_eq!(harness.render(view).pixels, dry.pixels, "a dry frame after the rain draws as before");
+
+    // Built bare, and dry: the plain pipelines alone, which draw the same.
+    let mut bare = Harness::new(flat_settings());
+    bare.render(view);
+    bare.renderer.set_terrain(Some(terrain())).expect("the test terrain draws");
+    assert_eq!(bare.render(view).pixels, dry.pixels, "declared or not, a dry frame is the plain pipelines'");
+    let plain = bare.renderer.stats().terrain_pipelines;
+    bare.render(rained);
+    assert_eq!(
+        bare.renderer.stats().terrain_pipelines,
+        plain + 2,
+        "the covered pair as the rain comes, no other"
+    );
+
+    // Mobile-Low's ground takes no wet, nor does a tier that draws no cover.
+    assert!(!TierTable::shipped().get(TierId::MobileLow).render_settings().terrain.wet);
+    for wet in [false, true] {
+        let mut settings = flat_settings();
+        settings.terrain.wet = wet;
+        settings.cover_surfaces.cover = !wet;
+        let mut harness = Harness::new(settings);
+        harness.render(view);
+        harness.renderer.set_terrain(Some(terrain())).expect("the test terrain draws");
+        assert_eq!(harness.render(view).pixels, dry.pixels);
+        assert_eq!(harness.render(rained).pixels, dry.pixels, "dry ground in the rain");
+        assert_eq!(harness.renderer.stats().terrain_pipelines, plain, "through the plain pipelines");
+    }
+
+    // Mobile-Low's wet without shelter: as dark in the rain through the plain pipelines, under the roof too, and
+    // dry as before when it stops.
+    assert!(TierTable::shipped().get(TierId::MobileLow).render_settings().terrain.wet_open);
+    let mut settings = flat_settings();
+    (settings.terrain.wet, settings.terrain.wet_open) = (false, true);
+    let mut open = Harness::new(settings);
+    open.render(view);
+    open.renderer.set_terrain(Some(terrain())).expect("the test terrain draws");
+    assert_eq!(open.render(view).pixels, dry.pixels, "a dry frame draws as before");
+    let soaked = open.render(rained);
+    assert_eq!(open.renderer.stats().terrain_pipelines, plain, "through the plain pipelines");
+    let dark = each().filter(|&pixel| darker(&soaked, pixel)).count();
+    assert!(dark * 20 > seen * 19, "the rain darkens the ground: {dark} of {seen}");
+    let roofed = open.render(sheltered);
+    assert!(each().all(|pixel| roofed.linear(pixel) == soaked.linear(pixel)), "no shelter read");
 }
 
 /// Terrain in the wireframe view (M6 W13c): its quarters' edges in the environment's tone, a line along every

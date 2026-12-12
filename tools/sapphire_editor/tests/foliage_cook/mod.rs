@@ -159,7 +159,8 @@ impl Grove {
             PackAsset::encode(id, kind, Codec::None, bytes, references, 1).expect("encoded")
         };
         let text = fs::read_to_string(&self.foliage).expect("the grove");
-        let kinds = FoliageDocument::from_ron(&text).expect("it reads").cook(foliage);
+        let kinds = (FoliageDocument::from_ron(&text).expect("it reads").cook(foliage, |_| Vec::new()))
+            .expect("cooks");
         let mut assets = vec![
             encode(ZONE, AssetKind::Zone, &zone.to_cooked().expect("cooked")),
             encode(foliage, AssetKind::Foliage, &kinds.to_cooked().expect("cooked")),

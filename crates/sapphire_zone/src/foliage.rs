@@ -4,14 +4,15 @@
 //! ```ron
 //! (
 //!     type: "sapphire::zone::FoliageDocument",
-//!     version: 3,
+//!     version: 5,
 //!     data: (
 //!         // What grows: a species the tree generator grows, at one age, or a ground-cover model, each a
 //!         // mesh by its sidecar's ID.
 //!         kinds: [
 //!             (name: "oak", model: Tree("2b0f0d43-6d4e-4b59-9b1f-5f3c6f0b8e21"), trunk: Some((radius: 0.3, height: 4.0)),
 //!              shed: Some((effect: "falling_leaf", per_second: 0.4, burst: 6))),
-//!             (name: "fern", model: Cover("8f5a7c1e-0c3d-4e1b-a2f6-3d9e4b7c5a10")),
+//!             // A kind may name one of its model's foliage materials' palettes (M6 G4b): its plants' tints.
+//!             (name: "fern", model: Cover("8f5a7c1e-0c3d-4e1b-a2f6-3d9e4b7c5a10"), palette: Some("autumn")),
 //!             (name: "clump", model: Cover("4c1d9e2a-7b3f-4a8e-9d6c-2e5f8a1b3c47")),
 //!             (name: "ivy", model: Cover("6e3b8d1f-2a4c-4f7e-8b9d-1c5a7e3f9b20")),
 //!         ],
@@ -34,6 +35,16 @@
 //!     ),
 //! )
 //! ```
+//!
+//! # Palettes
+//!
+//! A foliage material holds up to four named palettes of up to eight tints (`FoliageMaterial::palettes`, M6
+//! G4b), and a kind may name one ([`FoliageKind::palette`]): a pure function of the zone and the kind, never
+//! blended. Each plant's tint byte (its instance's bits 16 to 23, placement's hash) picks one of the palette's
+//! tints, `byte × count / 256`, multiplied into its albedo; a kind naming none takes each material's first.
+//! The cook resolves the name for each material its model draws with, by its slot: at least one must hold it,
+//! and each that does draws it wherever it stands among its own palettes ([`CookedFoliageKind::palettes`]); a
+//! material without it (a trunk's bark, say) draws with its first.
 //!
 //! # Walls
 //!
@@ -180,6 +191,14 @@ pub const MAX_SHED_PER_SECOND: f32 = 16.0;
 /// The most a blow in a kind's canopy shakes loose ([`Shed::burst`]): the most leaves any tier keeps falling.
 pub const MAX_SHED_BURST: u32 = 48;
 
+/// The most palettes a foliage material holds (M6 G4b), `sapphire_assets::material::MAX_PALETTES`, which the
+/// pipeline's tests hold this to: a cooked kind's palette is an index below it.
+pub const MAX_PALETTES: usize = 4;
+
+/// The material slots of a kind's model whose palettes it resolves (M6 G4b): two bits each in
+/// [`CookedFoliageKind::palettes`]; a slot past them draws its first.
+pub const PALETTE_SLOTS: usize = 16;
+
 /// A foliage document (see the [module docs](self)).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Reflect)]
 #[type_path = "sapphire::zone"]
@@ -205,14 +224,15 @@ pub struct FoliageDocument {
 }
 
 impl Versioned for FoliageDocument {
-    /// 1: M6 G1a. 2: `strokes` (M6 G7). 3: a kind's `shed` (M6 G5). 4: `walls` (M6 G10).
-    const VERSION: u32 = 4;
+    /// 1: M6 G1a. 2: `strokes` (M6 G7). 3: a kind's `shed` (M6 G5). 4: `walls` (M6 G10). 5: a kind's `palette`
+    /// (M6 G4b).
+    const VERSION: u32 = 5;
 
-    /// A version 1 document is one with no strokes, one of 1 or 2 has no kind that sheds, and one of 1 to 3 has no
-    /// walls, which they can't name.
+    /// A version 1 document is one with no strokes, one of 1 or 2 has no kind that sheds, one of 1 to 3 has no
+    /// walls, and one of 1 to 4 has no kind naming a palette, which they can't name.
     fn upgrade<D: Decoder>(version: u32, data: D) -> Result<Self, VersionError<D::Error>> {
         match version {
-            1..=3 => data.decode::<Self>().map_err(VersionError::Decode),
+            1..=4 => data.decode::<Self>().map_err(VersionError::Decode),
             found => Err(VersionError::TooOld { found, oldest: 1 }),
         }
     }
@@ -240,6 +260,11 @@ pub struct FoliageKind {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[reflect(default)]
     pub shed: Option<Shed>,
+    /// The palette its plants take, by name, of its model's foliage materials (see the
+    /// [module docs](self#palettes)): none takes each material's first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[reflect(default)]
+    pub palette: Option<String>,
 }
 
 /// What falls from a tree kind's canopy (M6 G5, see the [module docs](self#shedding)): the same plain value in the
@@ -960,13 +985,28 @@ impl FoliageDocument {
     /// Its kinds, cooked as the document whose sidecar's ID is `id`: what a renderer loads beside a zone's
     /// scatter sets, and the document itself where it has grass, which the run time places (M6 W15a). Each kind
     /// with `impostor` names its impostor atlas ([`ImpostorAtlas::of`]), which the cook bakes beside the
-    /// document (M6 W16). A kind a wall stroke hangs is a vine (M6 G10).
-    #[must_use]
-    pub fn cook(&self, id: AssetId) -> Foliage {
-        let kinds = self
-            .kinds
-            .iter()
-            .map(|kind| CookedFoliageKind {
+    /// document (M6 W16). A kind a wall stroke hangs is a vine (M6 G10). A kind naming a palette cooks to its
+    /// place in each material that holds it (M6 G4b), resolved against `palettes` of its model: each of the
+    /// model's material slots' palette names, in slot order, none for a material of another family (see the
+    /// [module docs](self#palettes)); it's asked only of a kind naming one.
+    ///
+    /// # Errors
+    ///
+    /// A kind's palette that none of its model's foliage materials holds, or that one past its model's first
+    /// [`PALETTE_SLOTS`] materials holds.
+    pub fn cook(
+        &self,
+        id: AssetId,
+        palettes: impl Fn(FoliageModel) -> Vec<Vec<String>>,
+    ) -> Result<Foliage, ZoneError> {
+        let mut kinds = Vec::with_capacity(self.kinds.len());
+        for (index, kind) in self.kinds.iter().enumerate() {
+            let palettes = match &kind.palette {
+                Some(name) => palette_places(name, &palettes(kind.model))
+                    .map_err(|problem| ZoneError::invalid(format!("kinds[{index}].palette"), problem))?,
+                None => 0,
+            };
+            kinds.push(CookedFoliageKind {
                 id: Name::new(&kind.name).as_u64(),
                 name: kind.name.clone(),
                 model: kind.model,
@@ -974,14 +1014,15 @@ impl FoliageDocument {
                 vine: self.walls.iter().any(|wall| wall.kind == kind.name),
                 impostor: kind.impostor.then(|| ImpostorAtlas::of(id, &kind.name)),
                 shed: kind.shed.clone(),
-            })
-            .collect();
+                palettes,
+            });
+        }
         let grass = if self.grass.is_empty() {
             String::new()
         } else {
             sapphire_serialize::to_ron(self).expect("a foliage document writes")
         };
-        Foliage { kinds, grass }
+        Ok(Foliage { kinds, grass })
     }
 
     /// The names of the kinds that ask for an impostor atlas, in order (M6 W16): trees alone, at most
@@ -1008,6 +1049,33 @@ impl FoliageDocument {
         }
         Ok(())
     }
+}
+
+/// Where `name` stands among each of a model's material slots' palettes (`materials`, each slot's palettes' names,
+/// none for a material of another family), two bits a slot ([`CookedFoliageKind::palettes`]): 0 where a slot's
+/// material doesn't hold it, so that it draws its first. At least one must hold it, within the first
+/// [`PALETTE_SLOTS`].
+fn palette_places(name: &str, materials: &[Vec<String>]) -> Result<u32, String> {
+    let mut places = 0u32;
+    let mut held = false;
+    for (slot, palettes) in materials.iter().enumerate() {
+        let Some(place) = palettes.iter().position(|palette| palette == name) else { continue };
+        if slot >= PALETTE_SLOTS {
+            return Err(format!(
+                "`{name}` is held by material slot {slot}, past the {PALETTE_SLOTS} a kind resolves"
+            ));
+        }
+        if place >= MAX_PALETTES {
+            return Err(format!("`{name}` is palette {place}, past the {MAX_PALETTES} a material holds"));
+        }
+        places |= (place as u32) << (2 * slot);
+        held = true;
+    }
+    if !held {
+        let all: BTreeSet<&str> = materials.iter().flatten().map(String::as_str).collect();
+        return Err(format!("`{name}` isn't a palette of its model's foliage materials, which hold {all:?}"));
+    }
+    Ok(places)
 }
 
 /// Whether a value is finite and within `low..=high`, or what's wrong with it.
@@ -1056,8 +1124,8 @@ pub struct Foliage {
 impl Versioned for Foliage {
     /// 1: M6 G1a. 2: a kind's `grass` (M6 G2b). 3: the document for its grass (M6 W15a). 4: a tree kind's
     /// `impostor` (M6 W16). 5: a kind's `shed` (M6 G5). 6: unused: a draft's number, never shipped. 7: a kind's
-    /// `vine` (M6 G10).
-    const VERSION: u32 = 7;
+    /// `vine` (M6 G10). 8: a kind's `palette` (M6 G4b).
+    const VERSION: u32 = 8;
 }
 
 /// A kind, cooked: see [`FoliageKind`].
@@ -1078,6 +1146,25 @@ pub struct CookedFoliageKind {
     pub impostor: Option<ImpostorAtlas>,
     /// What falls from its canopy (M6 G5): a tree's, if it sheds.
     pub shed: Option<Shed>,
+    /// The palette its plants take (M6 G4b) in each of its model's first [`PALETTE_SLOTS`] material slots, two
+    /// bits a slot from the lowest: the place the kind's palette stands among that material's palettes, or 0, its
+    /// first, where it doesn't hold it, as in every slot where the document names none ([`Self::palette_of`]).
+    pub palettes: u32,
+}
+
+impl CookedFoliageKind {
+    /// The palette material slot `slot` draws ([`Self::palettes`]): its first past [`PALETTE_SLOTS`].
+    #[must_use]
+    pub fn palette_of(&self, slot: usize) -> u8 {
+        palette_of(self.palettes, slot)
+    }
+}
+
+/// The palette material slot `slot` draws by a kind's [`CookedFoliageKind::palettes`] (M6 G4b): its two bits, or
+/// 0, its first, past [`PALETTE_SLOTS`].
+#[must_use]
+pub fn palette_of(palettes: u32, slot: usize) -> u8 {
+    if slot < PALETTE_SLOTS { ((palettes >> (2 * slot)) & 3) as u8 } else { 0 }
 }
 
 /// A tree kind's impostor atlas (M6 W16): two textures of 12 × 12 views of its LOD0, baked by the cook

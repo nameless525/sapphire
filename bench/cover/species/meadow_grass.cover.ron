@@ -5,7 +5,7 @@
 // Sizes in metres (a variant's size is its tallest blade); the rest as shares (`sapphire_pipeline::tree::cover`).
 (
     type: "sapphire::pipeline::CoverSpecies",
-    version: 1,
+    version: 2,
     data: (
         name: "meadow_grass",
         seed: 6511,
@@ -21,5 +21,7 @@
             wind: (sway: 0.05, bend: 0.25, flutter: 0.08, flutter_frequency: 2.4),
         )),
         variants: [(name: "clump", size: 0.35)],
+        // A varied meadow (M6 G4b): clumps a little warmer, cooler or drier, which a zone's kind may name.
+        palettes: [(name: "varied", tints: ["#ffffff", "#fff2b8", "#d4ecd8", "#f4dca0", "#e4f4c0"])],
     ),
 )

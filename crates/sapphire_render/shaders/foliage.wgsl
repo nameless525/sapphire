@@ -180,6 +180,9 @@ struct FoliageVaryings {
     // A field draw's crossfade word (M6 G2c, `field_fade_covers`): 0, as every entity's, but for a
     // crossfading chunk's levels.
     @location(8) @interpolate(flat) crossfade: u32,
+    // The plant's palette tint (M6 G4b, `foliage_tint`), multiplying its albedo: an entity's its material's first
+    // palette's first, a field plant's its kind's palette's by its tint byte.
+    @location(9) @interpolate(flat) tint: vec3<f32>,
 }
 
 // How far the wind `state` moves a vertex at world position `position` (before wind), of an
@@ -311,12 +314,28 @@ fn vs_foliage(
     out.material = draw.material;
     out.instance = draw.instance;
     out.card = index;
+    // An entity has no tint byte: its material's first palette's first tint.
+    out.tint = foliage_tint(draw.material, 0u, 0u);
     if AMBIENT_PROBES && AMBIENT_PROBES_PER_VERTEX {
         let normal = safe_normalize(out.world_normal);
         let grid = grid_lookup(world, normal, safe_normalize(view.position.xyz - world));
         out.probe = vec4<f32>(grid_irradiance(grid, normal), grid.weight);
     }
     return out;
+}
+
+// The tint a plant whose tint byte is `byte` takes of palette `palette` of `material` (M6 G4b,
+// `sapphire_assets::material::FoliageParams::tints`): of the palette's tints, the `byte × count / 256`th, so the
+// bytes share them evenly (`tint_index`); a palette the material lacks is its first. A material's one white tint
+// unpacks to exactly 1, which multiplies nothing.
+fn foliage_tint(material: u32, palette: u32, byte: u32) -> vec3<f32> {
+    let table = foliage_materials[material].modes.z;
+    var entry = (table >> (8u * min(palette, 3u))) & 255u;
+    if (entry >> 4u) == 0u {
+        entry = table & 255u;
+    }
+    let index = (entry & 15u) + byte * (entry >> 4u) / 256u;
+    return unpack4x8unorm(foliage_materials[material].tints[index / 4u][index % 4u]).rgb;
 }
 
 // Texture slot `slot` at `uv`, through the slot's swizzle.
@@ -487,7 +506,7 @@ fn shade_foliage(in: FoliageVaryings) -> FoliageShade {
     let canopy = mix(1.0 - root.w, 1.0, gradient);
     let occlusion = in.shape.x * mask.g * canopy;
     let stylization = foliage_materials[material].distance;
-    let tinted = base.rgb * mix(root.rgb, tip, gradient);
+    let tinted = (base.rgb * mix(root.rgb, tip, gradient)) * in.tint;
     var albedo = mix(tinted, vec3<f32>(dot(tinted, LUMINANCE)), stylization.z * distance_amount(distance, stylization));
     var keep = frame.shadow_tint.rgb * foliage_materials[material].shadow_tint.rgb;
     var thickness = mask.r * mix(0.35, 1.0, gradient);
@@ -762,7 +781,7 @@ fn fs_foliage_caster(in: FoliageCasterVaryings) {
 // an entity at the same transform shade alike. Plants stand still: last frame's transform is this
 // one's, and only the wind moves them. The main pass's fragment stages are the entities' own.
 
-// A field draw's record: `foliage_field::FieldDrawBlock`.
+// A field draw's record: `foliage_field::FieldDrawBlock`, 80 bytes.
 struct FieldDraw {
     position_offset: vec3<f32>,
     material: u32,
@@ -777,6 +796,8 @@ struct FieldDraw {
     fade: f32,
     // 0, or a crossfading chunk's level's crossfade word (`field_fade_covers`).
     crossfade: u32,
+    // Its kind's palette (M6 G4b, `foliage_tint`).
+    palette: u32,
 }
 
 // The share of a grass plant standing at `root` (M6 W15a): 1 short of the ring's last band, falling
@@ -842,6 +863,11 @@ struct FieldPlant {
 // finds a pixel's lights by its cluster).
 @group(2) @binding(4) var<storage, read> field_runs: array<vec4<u32>>;
 @group(2) @binding(5) var<storage, read> field_plants: array<FieldPlant>;
+
+// A field plant's palette tint (M6 G4b): its kind's palette's, by its tint byte (`packed`'s bits 16 to 23).
+fn field_tint(plant: FieldPlant) -> vec3<f32> {
+    return foliage_tint(field_draw.material, field_draw.palette, (plant.packed >> 16u) & 255u);
+}
 
 // The draw's record, as an entity's draw record holds it (its instance unused).
 fn field_record() -> DrawRecord {
@@ -915,7 +941,8 @@ fn vs_foliage_field(
     let draw = field_record();
     let vertex = decode_vertex(packed, draw);
     let run = field_run(plant_index);
-    let world_from_object = field_world_from_object(field_plant_in(run, plant_index));
+    let plant = field_plant_in(run, plant_index);
+    let world_from_object = field_world_from_object(plant);
     let root = world_from_object[3].xyz;
     let response = foliage_materials[draw.material].wind;
     let swayed = foliage_position(wind.current, 0u, world_from_object, vertex.position, foliage.wind, response);
@@ -932,6 +959,7 @@ fn vs_foliage_field(
     out.instance = run.z;
     out.card = index;
     out.crossfade = field_draw.crossfade;
+    out.tint = field_tint(plant);
     if AMBIENT_PROBES && AMBIENT_PROBES_PER_VERTEX {
         let normal = safe_normalize(out.world_normal);
         let grid = grid_lookup(world, normal, safe_normalize(view.position.xyz - world));
@@ -1044,6 +1072,8 @@ struct ImpostorVaryings {
     // Its draw's crossfade word (M6 G2c, `field_fade_covers`): a fade from the tree's last level to its
     // impostor, or back.
     @location(5) @interpolate(flat) crossfade: u32,
+    // The plant's palette tint (M6 G4b, `field_tint`), as its last level takes it: the atlas bakes untinted.
+    @location(6) @interpolate(flat) tint: vec3<f32>,
 }
 
 // A view's screen axes, right (level) and up, looking along `-direction`
@@ -1090,7 +1120,8 @@ fn vs_foliage_impostor(
     @builtin(vertex_index) index: u32,
     @builtin(instance_index) plant_index: u32,
 ) -> ImpostorVaryings {
-    let world_from_object = field_world_from_object(field_plant(plant_index));
+    let plant = field_plant(plant_index);
+    let world_from_object = field_world_from_object(plant);
     let scale = world_from_object[1].y;
     let yaw = vec2<f32>(world_from_object[0].x, world_from_object[2].x) / scale;
     let radius = field_draw.position_scale.x;
@@ -1114,6 +1145,7 @@ fn vs_foliage_impostor(
     out.yaw = vec4<f32>(yaw, radius * scale, field_draw.position_scale.y);
     out.material = field_draw.material;
     out.crossfade = field_draw.crossfade;
+    out.tint = field_tint(plant);
     return out;
 }
 
@@ -1152,7 +1184,8 @@ fn fs_foliage_impostor(in: ImpostorVaryings) -> @location(0) vec4<f32> {
     let covered = w * vec4<f32>(t00.albedo.a, t10.albedo.a, t01.albedo.a, t11.albedo.a);
     let coverage = covered.x + covered.y + covered.z + covered.w;
     let share = covered / max(coverage, 1e-4);
-    let rgb = share.x * t00.albedo.rgb + share.y * t10.albedo.rgb + share.z * t01.albedo.rgb + share.w * t11.albedo.rgb;
+    let baked = share.x * t00.albedo.rgb + share.y * t10.albedo.rgb + share.z * t01.albedo.rgb + share.w * t11.albedo.rgb;
+    let rgb = baked * in.tint;
     let surface = share.x * t00.surface + share.y * t10.surface + share.z * t01.surface + share.w * t11.surface;
     let object_normal = share.x * impostor_normal(t00.surface.xy) + share.y * impostor_normal(t10.surface.xy)
         + share.z * impostor_normal(t01.surface.xy) + share.w * impostor_normal(t11.surface.xy);

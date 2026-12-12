@@ -47,8 +47,11 @@ use std::path::{Path, PathBuf};
 use bevy_reflect::TypePath;
 use glam::Vec3;
 use sapphire_assets::AssetId;
-use sapphire_assets::material::{DistanceStylization, FoliageGradient, FoliageMaterial, Translucency, Wind};
-use sapphire_reflect::Versioned;
+use sapphire_assets::material::{
+    DistanceStylization, FoliageGradient, FoliageMaterial, FoliagePalette, MAX_PALETTE_TINTS, MAX_PALETTES,
+    MAX_TINTS, Translucency, Wind,
+};
+use sapphire_reflect::{Decoder, VersionError, Versioned};
 use sapphire_serialize::DocumentError;
 use serde::{Deserialize, Serialize};
 
@@ -100,10 +103,74 @@ pub struct TreeSpecies {
     pub wind: TreeWind,
     /// Youngest first.
     pub ages: Vec<Age>,
+    /// Its leaves' palettes after the first (M6 G4b), which is always one white tint, `default`: what a zone's
+    /// kind of it may name to vary its plants (`sapphire_zone::FoliageKind::palette`). Its wood has the first
+    /// alone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub palettes: Vec<SpeciesPalette>,
 }
 
 impl Versioned for TreeSpecies {
-    const VERSION: u32 = 1;
+    /// 1: M6 G6a. 2: its `palettes` (M6 G4b), which a version 1 species has none of.
+    const VERSION: u32 = 2;
+
+    fn upgrade<D: Decoder>(version: u32, data: D) -> Result<Self, VersionError<D::Error>> {
+        match version {
+            1 => data.decode::<Self>().map_err(VersionError::Decode),
+            found => Err(VersionError::TooOld { found, oldest: 1 }),
+        }
+    }
+}
+
+/// A named palette of a species' leaves or blades (M6 G4b), its tints `"#rrggbb"` (sRGB, as every colour of a
+/// species), each multiplying the albedo of the plants whose tint byte picks it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpeciesPalette {
+    pub name: String,
+    pub tints: Vec<String>,
+}
+
+/// Checks a species' `palettes`, which follow the first: at most three, each of its own name and 1 to
+/// [`MAX_PALETTE_TINTS`] colours that read, and with the first's one tint no more than a material's
+/// [`MAX_TINTS`] in all.
+pub(crate) fn check_palettes(palettes: &[SpeciesPalette]) -> Result<(), String> {
+    if palettes.len() >= MAX_PALETTES {
+        return Err(format!("{} palettes: at most {} after the first", palettes.len(), MAX_PALETTES - 1));
+    }
+    for (index, palette) in palettes.iter().enumerate() {
+        let names =
+            std::iter::once(FoliagePalette::DEFAULT).chain(palettes[..index].iter().map(|p| p.name.as_str()));
+        if palette.name.trim().is_empty() || names.into_iter().any(|name| name == palette.name) {
+            return Err(format!("palettes[{index}].name: {:?} isn't a name of its own", palette.name));
+        }
+        if !(1..=MAX_PALETTE_TINTS).contains(&palette.tints.len()) {
+            return Err(format!(
+                "palettes[{index}].tints: {} tints, 1 to {MAX_PALETTE_TINTS}",
+                palette.tints.len()
+            ));
+        }
+        for (at, text) in palette.tints.iter().enumerate() {
+            color(text)
+                .ok_or_else(|| format!("palettes[{index}].tints[{at}] is {text:?}, not \"#rrggbb\""))?;
+        }
+    }
+    let tints = 1 + palettes.iter().map(|palette| palette.tints.len()).sum::<usize>();
+    if tints > MAX_TINTS {
+        return Err(format!(
+            "palettes: {tints} tints with the first's, more than the {MAX_TINTS} a material holds"
+        ));
+    }
+    Ok(())
+}
+
+/// A material's palettes from a species' (checked): the first one white tint, then the species' own.
+pub(crate) fn material_palettes(palettes: &[SpeciesPalette]) -> Vec<FoliagePalette> {
+    let own = palettes.iter().map(|palette| FoliagePalette {
+        name: palette.name.clone(),
+        tints: palette.tints.iter().map(|text| color(text).expect("a checked colour").to_array()).collect(),
+    });
+    std::iter::once(FoliagePalette::default()).chain(own).collect()
 }
 
 /// The volume the attraction points fill, in fractions of the tree's height.
@@ -346,7 +413,7 @@ impl TreeSpecies {
             within(&what("card"), age.card, 0.05, 5.0)?;
             within(&what("clumps"), age.clumps as f32, 1.0, MAX_CLUMPS as f32)?;
         }
-        Ok(())
+        check_palettes(&self.palettes)
     }
 
     /// The seed age `age` grows from.
@@ -379,7 +446,10 @@ impl TreeSpecies {
     /// low sun.
     pub fn leaves_material(&self, atlas: AssetId) -> FoliageMaterial {
         let rgb = |text: &str| color(text).expect("a checked colour").to_array();
-        card_material(atlas, rgb(&self.leaves.inner), rgb(&self.leaves.translucency), self.wind.into())
+        FoliageMaterial {
+            palettes: material_palettes(&self.palettes),
+            ..card_material(atlas, rgb(&self.leaves.inner), rgb(&self.leaves.translucency), self.wind.into())
+        }
     }
 }
 

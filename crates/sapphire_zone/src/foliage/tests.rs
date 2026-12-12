@@ -466,7 +466,7 @@ fn a_tipped_footprint_lies_along_the_ground() {
 #[test]
 fn cooked_kinds_read_back_and_refuse_what_the_document_would() {
     let id = AssetId::from_bytes([0x30; 16]);
-    let cooked = grove().cook(id);
+    let cooked = grove().cook(id, no_palettes).expect("cooks");
     // A kind opted in (the grove's one tree) names its impostor atlas's two maps, sub-assets of the document
     // (M6 W16); cover names none.
     for (kind, source) in cooked.kinds.iter().zip(&grove().kinds) {
@@ -498,11 +498,11 @@ fn a_kinds_shed_cooks_and_a_document_without_one_reads_as_before() {
     let shed = Shed { effect: "falling_leaf".to_owned(), per_second: 0.4, burst: 6, color: None };
     assert_eq!(grove.kinds[0].shed, Some(shed.clone()), "the grove's oaks shed");
     assert!(grove.kinds[1..].iter().all(|kind| kind.shed.is_none()));
-    let bytes = grove.cook(id).to_cooked().expect("writes");
+    let bytes = grove.cook(id, no_palettes).expect("cooks").to_cooked().expect("writes");
     let read = Foliage::read(&bytes).expect("reads");
     assert_eq!(read.kinds[0].shed.as_ref().map(ArchivedShed::to_native), Some(shed));
     assert!(read.kinds[1].shed.is_none());
-    let older = GROVE.replace("version: 3,", "version: 2,").replace(
+    let older = GROVE.replace("version: 5,", "version: 2,").replace(
         r#"Tree("2b0f0d43-6d4e-4b59-9b1f-5f3c6f0b8e21"), shed: Some((effect: "falling_leaf", per_second: 0.4, burst: 6))"#,
         r#"Tree("2b0f0d43-6d4e-4b59-9b1f-5f3c6f0b8e21")"#,
     );
@@ -510,7 +510,7 @@ fn a_kinds_shed_cooks_and_a_document_without_one_reads_as_before() {
     let older = FoliageDocument::from_ron(&older).expect("a version 2 document reads");
     assert!(older.kinds.iter().all(|kind| kind.shed.is_none()));
     assert_eq!(older.rules, grove.rules, "and places as it did");
-    let mut cooked = grove.cook(id);
+    let mut cooked = grove.cook(id, no_palettes).expect("cooks");
     cooked.kinds[1].shed = cooked.kinds[0].shed.clone();
     assert!(Foliage::read(&cooked.to_cooked().expect("writes")).is_err(), "ground cover that sheds");
     cooked.kinds[1].shed = None;
@@ -588,4 +588,56 @@ fn a_dense_cells_ids_are_unique() {
     let unique: BTreeSet<u64> = set.ids.iter().copied().collect();
     assert_eq!(unique.len(), set.ids.len(), "IDs repeat");
     ScatterSet::read(&set.to_cooked().expect("writes")).expect("reads");
+}
+
+/// A model's foliage materials' palettes, for a cook of kinds that name none (M6 G4b): never asked.
+pub(super) fn no_palettes(model: FoliageModel) -> Vec<Vec<String>> {
+    panic!("no kind names a palette, so none of {model:?}'s is asked for")
+}
+
+/// M6 G4b: a kind's palette cooks, slot by slot, to where it stands in each of its model's materials, so two
+/// materials holding it at different places each draw it, and a material without it (a trunk's bark, a slot of
+/// another family) draws its first, whatever it holds at the name's place elsewhere; a name none holds, or one held
+/// past the slots a kind resolves, is refused, naming the field; and a version 4 document, which can't name one,
+/// reads with none.
+#[test]
+fn a_kinds_palette_cooks_to_its_place_in_each_material_and_a_bad_one_is_refused() {
+    let id = AssetId::from_bytes([0x30; 16]);
+    let names = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>();
+    let mut grove = grove();
+    grove.kinds[1].palette = Some("autumn".to_owned());
+    let fern = grove.kinds[1].model;
+    // The bark holds a second palette, `dry`, where the fronds hold `autumn`: it must draw its first, not `dry`.
+    let palettes = |model: FoliageModel| {
+        assert_eq!(model, fern, "only the kind naming a palette asks");
+        vec![names(&["default", "dry"]), names(&["default", "dry", "autumn"]), Vec::new(), names(&["autumn"])]
+    };
+    let cooked = grove.cook(id, palettes).expect("cooks");
+    assert_eq!(cooked.kinds.iter().map(|kind| kind.palettes).collect::<Vec<_>>(), [0, 2 << 2, 0]);
+    let fronds = &cooked.kinds[1];
+    let drawn: Vec<u8> = (0..5).map(|slot| fronds.palette_of(slot)).collect();
+    assert_eq!(
+        drawn,
+        [0, 2, 0, 0, 0],
+        "the bark and the stone their first, the fronds and the blooms `autumn`"
+    );
+    let read = Foliage::read(&cooked.to_cooked().expect("writes")).expect("reads").kinds[1].palettes;
+    assert_eq!(read, 2 << 2);
+    assert_eq!(palette_of(u32::MAX, PALETTE_SLOTS), 0, "a slot past the sixteen draws its first");
+
+    let refused = |materials: Vec<Vec<String>>| {
+        let error = grove.cook(id, |_| materials.clone()).expect_err("refused").to_string();
+        assert!(error.contains("kinds[1].palette"), "{error}");
+        error
+    };
+    assert!(refused(vec![names(&["default", "dry"])]).contains("isn't a palette"));
+    let mut far = vec![Vec::new(); PALETTE_SLOTS];
+    far.push(names(&["default", "autumn"]));
+    assert!(refused(far).contains("past the 16"));
+    let error = refused(vec![names(&["a", "b", "c", "d", "autumn"])]);
+    assert!(error.contains("past the 4"), "{error}");
+
+    let older =
+        FoliageDocument::from_ron(&GROVE.replace("version: 5,", "version: 4,")).expect("version 4 reads");
+    assert!(older.kinds.iter().all(|kind| kind.palette.is_none()));
 }

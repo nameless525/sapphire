@@ -1,6 +1,6 @@
 (
     type: "sapphire::render::FoliageMaterial",
-    version: 1,
+    version: 2,
     data: (
         base_color: (1.0, 1.0, 1.0, 1.0),
         base_color_map: Some("e23a7846-ca32-4369-9832-661a15dd4efd"),
@@ -31,5 +31,13 @@
             end: 150.0,
             desaturation: 0.5,
         ),
+        palettes: [
+            (
+                name: "default",
+                tints: [
+                    (1.0, 1.0, 1.0),
+                ],
+            ),
+        ],
     ),
 )

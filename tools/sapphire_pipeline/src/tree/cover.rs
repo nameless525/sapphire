@@ -49,12 +49,12 @@ use sapphire_assets::AssetId;
 use sapphire_assets::material::{
     DistanceStylization, EnvironmentMaterial, FoliageGradient, FoliageMaterial, Terminator, Translucency,
 };
-use sapphire_reflect::Versioned;
+use sapphire_reflect::{Decoder, VersionError, Versioned};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Age, BARK_SLOT, Crown, Growth, LEAVES_SLOT, Leaves, TREE_LEVELS, TreeError, TreeSpecies, TreeWind, Wood,
-    atlas, card_material, color, grow, mesh, plain_name, wood_material,
+    Age, BARK_SLOT, Crown, Growth, LEAVES_SLOT, Leaves, SpeciesPalette, TREE_LEVELS, TreeError, TreeSpecies,
+    TreeWind, Wood, atlas, card_material, color, grow, mesh, plain_name, wood_material,
 };
 use crate::bake::foliage::{FoliageSettings, HangFrom, MAX_CLUMPS, NormalTransfer};
 
@@ -87,10 +87,22 @@ pub struct CoverSpecies {
     pub form: Form,
     /// Smallest first.
     pub variants: Vec<Variant>,
+    /// Its leaves' or blades' palettes after the first, one white tint (M6 G4b, a tree's
+    /// [`TreeSpecies::palettes`]); stems, wood and rock have the first alone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub palettes: Vec<SpeciesPalette>,
 }
 
 impl Versioned for CoverSpecies {
-    const VERSION: u32 = 1;
+    /// 1: M6 G6b. 2: its `palettes` (M6 G4b), which a version 1 species has none of.
+    const VERSION: u32 = 2;
+
+    fn upgrade<D: Decoder>(version: u32, data: D) -> Result<Self, VersionError<D::Error>> {
+        match version {
+            1 => data.decode::<Self>().map_err(VersionError::Decode),
+            found => Err(VersionError::TooOld { found, oldest: 1 }),
+        }
+    }
 }
 
 /// One model of a species.
@@ -357,6 +369,7 @@ impl CoverSpecies {
         if !(1..=MAX_VARIANTS).contains(&self.variants.len()) {
             return Err(format!("{} variants: 1 to {MAX_VARIANTS}", self.variants.len()));
         }
+        super::check_palettes(&self.palettes)?;
         for (index, variant) in self.variants.iter().enumerate() {
             if !plain_name(&variant.name)
                 || self.variants[..index].iter().any(|other| other.name == variant.name)
@@ -476,6 +489,7 @@ impl CoverSpecies {
             leaves: bush.leaves.clone(),
             wind: bush.wind,
             ages: ages.collect(),
+            palettes: self.palettes.clone(),
         }
     }
 
@@ -553,7 +567,7 @@ impl CoverSpecies {
             Form::Fern(fern) => vec![(
                 LEAVES_SLOT,
                 "leaves.material.ron",
-                CoverMaterial::Foliage(fern.leaves.material(atlas(), fern.wind)),
+                CoverMaterial::Foliage(self.varied(fern.leaves.material(atlas(), fern.wind))),
             )],
             Form::Flower(flower) => {
                 let (root, top) = &flower.stalk;
@@ -566,14 +580,18 @@ impl CoverSpecies {
                     (
                         LEAVES_SLOT,
                         "leaves.material.ron",
-                        CoverMaterial::Foliage(flower.bloom.material(atlas(), flower.wind)),
+                        CoverMaterial::Foliage(self.varied(flower.bloom.material(atlas(), flower.wind))),
                     ),
                 ]
             }
             Form::Grass(grass) => vec![(
                 BLADES_SLOT,
                 "blades.material.ron",
-                CoverMaterial::Foliage(blades_material(rgb(&grass.root), rgb(&grass.tip), grass.wind)),
+                CoverMaterial::Foliage(self.varied(blades_material(
+                    rgb(&grass.root),
+                    rgb(&grass.tip),
+                    grass.wind,
+                ))),
             )],
             Form::Rock(_) => {
                 vec![(ROCK_SLOT, "rock.material.ron", CoverMaterial::Environment(stone_material(atlas())))]
@@ -581,9 +599,14 @@ impl CoverSpecies {
             Form::Vine(vine) => vec![(
                 LEAVES_SLOT,
                 "leaves.material.ron",
-                CoverMaterial::Foliage(vine.leaves.material(atlas(), vine.wind)),
+                CoverMaterial::Foliage(self.varied(vine.leaves.material(atlas(), vine.wind))),
             )],
         }
+    }
+
+    /// `material`, its leaves' or blades', with the species' palettes (M6 G4b).
+    fn varied(&self, material: FoliageMaterial) -> FoliageMaterial {
+        FoliageMaterial { palettes: super::material_palettes(&self.palettes), ..material }
     }
 
     /// The foliage bake variant `variant`'s sidecar asks for: a bush's leaves' normals from its clumps, a

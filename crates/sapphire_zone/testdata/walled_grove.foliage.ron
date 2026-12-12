@@ -3,7 +3,7 @@
 // Each stroke hangs a kind of its own, `ivy` and `moss`, which no rule or grass places.
 (
     type: "sapphire::zone::FoliageDocument",
-    version: 4,
+    version: 5,
     data: (
         walls: [
             (name: "cliff ivy", kind: "ivy", vines: [

@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 
 use sapphire_assets::AssetId;
 use sapphire_assets::texture::AstcBlock;
+use sapphire_zone::foliage::FoliageModel;
 use sapphire_zone::{Foliage, FoliageDocument, ZoneError};
 use serde::{Deserialize, Serialize};
 
@@ -81,10 +82,15 @@ pub fn read(bytes: &[u8]) -> Result<FoliageDocument, FoliageCookError> {
     Ok(FoliageDocument::from_ron(std::str::from_utf8(bytes)?)?)
 }
 
-/// Cooks the bytes of the document whose sidecar's ID is `id`: its kinds, each tree naming its impostor atlas,
-/// read again through the runtime's check.
-pub fn cook(bytes: &[u8], id: AssetId) -> Result<Vec<u8>, FoliageCookError> {
-    let cooked = read(bytes)?.cook(id).to_cooked()?;
+/// Cooks the bytes of the document whose sidecar's ID is `id`: its kinds, each tree naming its impostor atlas and
+/// each naming a palette resolved against `palettes` of its model (its material slots' palettes' names, slot by slot,
+/// none for a slot of another family, M6 G4b), read again through the runtime's check.
+pub fn cook(
+    bytes: &[u8],
+    id: AssetId,
+    palettes: impl Fn(FoliageModel) -> Vec<Vec<String>>,
+) -> Result<Vec<u8>, FoliageCookError> {
+    let cooked = read(bytes)?.cook(id, palettes)?.to_cooked()?;
     Foliage::read(&cooked)?;
     Ok(cooked.into_vec())
 }
@@ -225,8 +231,9 @@ mod tests {
 
     #[test]
     fn a_document_cooks_to_its_kinds_and_the_same_bytes_twice() {
-        let cooked = cook(GROVE, GROVE_ID).expect("cooks");
-        assert_eq!(cooked, cook(GROVE, GROVE_ID).expect("cooks"));
+        let cooked = cook(GROVE, GROVE_ID, |_| Vec::new()).expect("cooks");
+        assert_eq!(cooked, cook(GROVE, GROVE_ID, |_| Vec::new()).expect("cooks"));
+        assert_eq!(sapphire_zone::foliage::MAX_PALETTES, sapphire_assets::material::MAX_PALETTES);
         let mut aligned: sapphire_serialize::cooked::AlignedVec =
             sapphire_serialize::cooked::AlignedVec::new();
         aligned.extend_from_slice(&cooked);
@@ -269,7 +276,7 @@ mod tests {
     #[test]
     fn a_malformed_document_is_refused_by_its_field() {
         let text = std::str::from_utf8(GROVE).unwrap().replace("spacing: 4.0", "spacing: -4.0");
-        let error = cook(text.as_bytes(), GROVE_ID).expect_err("refused").to_string();
+        let error = cook(text.as_bytes(), GROVE_ID, |_| Vec::new()).expect_err("refused").to_string();
         assert!(error.contains("rules[0].spacing"), "{error}");
     }
 }

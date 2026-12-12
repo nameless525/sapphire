@@ -3708,3 +3708,80 @@ fn a_zones_ambience_cooks_into_it_and_recooks_on_a_save() {
     assert_eq!(read.presentation.ambience.to_native().kinds[1].ambience.motes, 150);
     assert_eq!(read.simulation_digest(|_| None).unwrap(), digest, "presentation only");
 }
+
+/// M6 G4b: a foliage document whose kind names the broadleaf's `varied` palette cooks it end to end: the cook reads
+/// the cooked tree's material slots and each foliage material's document, and the kind draws `varied` (its second)
+/// in the leaves' slot and its first in the bark's, which lacks it; the leaves' document is among the
+/// `.sfoliage`'s inputs, so a change to the palette there cooks it again, and a change to nothing it reads doesn't.
+#[test]
+fn a_kind_naming_a_species_palette_cooks_it_by_its_materials() {
+    use crate::bench::asset_id;
+    use crate::bench::trees::{self, PART};
+    use crate::tree::{BARK_SLOT, LEAVES_SLOT};
+    let tree = Tree::new("foliage-palette-cook");
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bench/trees");
+    let broadleaf = trees::species(&dir)
+        .unwrap()
+        .into_iter()
+        .find(|species| species.name == "broadleaf")
+        .expect("the broadleaf");
+    let mut sources = Vec::new();
+    trees::species_sources(&broadleaf, 64, &mut sources).unwrap();
+    let mut model = None;
+    let mut leaves = None;
+    for source in &sources {
+        let path = tree.write(&source.path, &source.bytes);
+        let id = asset_id(PART, &source.path);
+        if let Some((importer, cook)) = &source.sidecar {
+            let meta =
+                AssetMeta { id, importer: importer.clone(), cook: *cook, budget: source.budget.clone() };
+            fs::write(sidecar_path(&path), sapphire_serialize::to_ron(&meta).unwrap()).unwrap();
+        }
+        if source.path.ends_with(".glb") && model.is_none() {
+            model = Some(id);
+        }
+        if source.path.ends_with("leaves.material.ron") {
+            leaves = Some(path);
+        }
+    }
+    let (model, leaves) = (model.expect("a model"), leaves.expect("the leaves' material"));
+    let document = format!(
+        r##"(type: "sapphire::zone::FoliageDocument", version: 5, data: (
+            kinds: [(name: "broad", model: Tree("{model}"), palette: Some("varied"))],
+        ))"##
+    );
+    let foliage = tree.write("broad.foliage.ron", document.as_bytes());
+    tree.sidecar(&foliage, FOLIAGE, ImportSettings::Foliage(Default::default()));
+
+    let report = tree.cook();
+    let kinds = |report: &CookReport| {
+        let bytes = read_aligned(&by_id(report, FOLIAGE).output);
+        let cooked = Foliage::read(&bytes).unwrap();
+        let kind = &cooked.kinds[0];
+        (0..4)
+            .map(|slot| sapphire_zone::foliage::palette_of(kind.palettes.to_native(), slot))
+            .collect::<Vec<u8>>()
+    };
+    let bytes = read_aligned(&by_id(&report, model).output);
+    let mesh = Mesh::read(&bytes).unwrap();
+    let slots: Vec<&str> = mesh.materials.iter().map(|slot| slot.name.as_str()).collect();
+    let leaves_slot = slots.iter().position(|&slot| slot == LEAVES_SLOT).expect("the leaves' slot");
+    assert!(slots.len() == 2 && slots.contains(&BARK_SLOT), "the bark's and the leaves': {slots:?}");
+    let expected: Vec<u8> = (0..4).map(|slot| u8::from(slot == leaves_slot)).collect();
+    assert_eq!(kinds(&report), expected, "`varied` in the leaves' slot alone, the bark's first: {slots:?}");
+
+    let again = tree.cook();
+    assert_ne!(by_id(&again, FOLIAGE).status, CookStatus::Cooked, "nothing it reads changed");
+    let text = fs::read_to_string(&leaves).unwrap();
+    let swapped = text.replacen("name: \"varied\"", "name: \"autumn\"", 1);
+    assert_ne!(swapped, text, "the leaves name `varied`");
+    tree.write_at(&leaves, swapped.as_bytes());
+    let error = tree.try_cook(false).expect_err("a palette the leaves no longer hold");
+    let mut reason = error.to_string();
+    let mut source = Error::source(&error);
+    while let Some(inner) = source {
+        reason.push_str(&format!(": {inner}"));
+        source = inner.source();
+    }
+    assert!(reason.contains("kinds[0].palette") && reason.contains("varied"), "{reason}");
+}

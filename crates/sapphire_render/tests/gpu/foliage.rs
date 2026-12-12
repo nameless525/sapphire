@@ -15,7 +15,7 @@ use half::f16;
 use sapphire_assets::AssetId;
 use sapphire_assets::material::{
     AnimeCharacterMaterial, DistanceStylization, EnvironmentMaterial, FoliageGradient, FoliageMaterial,
-    Material, MaterialDocument, Terminator, Translucency, Wind as WindResponse,
+    FoliagePalette, Material, MaterialDocument, Terminator, Translucency, Wind as WindResponse, tint_index,
 };
 use sapphire_assets::mesh::{
     FoliageVertex, Lod, MaterialSlot, Mesh, MorphDelta, MorphTarget, PositionFormat, Submesh,
@@ -904,9 +904,19 @@ fn plant(harness: &mut Harness) -> MeshHandle {
 /// swaying by `sway` and fluttering as far, its two top corners in their own phases, so a card
 /// shrunk to its root before the wind would still have an area after it. Still at 0.
 fn plant_swaying(harness: &mut Harness, sway: f32) -> MeshHandle {
+    plant_of(harness, sway, &[])
+}
+
+/// [`plant_swaying`] whose leaves hold a second palette of `tints` (M6 G4b), none if empty; its bark holds only
+/// the first, white.
+fn plant_of(harness: &mut Harness, sway: f32, tints: &[[f32; 3]]) -> MeshHandle {
     let map = card_map(&harness.gpu, |u, v| if (u - 0.5).abs() + (v - 0.5).abs() < 0.45 { 1.0 } else { 0.0 });
     let response = WindResponse { sway, flutter: sway, ..STILL };
-    let leaves = harness.material(&flat(0.5, 0.5, response), &[(CARD, &map)]);
+    let mut palettes = vec![FoliagePalette::default()];
+    if !tints.is_empty() {
+        palettes.push(FoliagePalette { name: "varied".into(), tints: tints.to_vec() });
+    }
+    let leaves = harness.material(&FoliageMaterial { palettes, ..flat(0.5, 0.5, response) }, &[(CARD, &map)]);
     let bark = harness.material(&flat(0.3, 0.0, response), &[(CARD, &map)]);
     // A card's corners are its foot's two, then its top's (`square`).
     let top = if sway > 0.0 { 1.0 } else { 0.0 };
@@ -989,6 +999,7 @@ fn plants_on_ground_in(
                 ring_grass: !casts_shadows,
                 impostor: None,
                 vine: false,
+                palettes: 0,
             };
             harness.renderer.set_field_kinds(&[kind]).expect("kinds");
         }
@@ -999,6 +1010,7 @@ fn plants_on_ground_in(
                 ring_grass: !casts_shadows,
                 impostor: None,
                 vine: false,
+                palettes: 0,
             };
             harness.renderer.set_field_kinds(&[kind]).expect("kinds");
             let plants: Vec<FieldInstance> =
@@ -1059,6 +1071,65 @@ fn a_field_plant_draws_the_pixels_of_an_entity_of_its_mesh() {
         differing.len(),
         differing.first().map(|i| (i % SIDE, i / SIDE))
     );
+}
+
+/// Two field plants (M6 G4b) side by side before the eye, at -0.6 and 0.6 m along X, their tint bytes `bytes`, of
+/// a kind naming its materials' palette `palette`: the leaves' second is red, then green, and the bark has only
+/// its first, white.
+fn palette_plants(palette: u8, bytes: [u8; 2]) -> Frame {
+    let mut harness = Harness::exact();
+    harness.camera =
+        CameraData::look_at(Vec3::new(0.0, 0.6, 3.0), Vec3::new(0.0, 0.6, 0.0), Vec3::Y, 0.9, 1.0, 0.05);
+    let plant = plant_of(&mut harness, 0.0, &[[1.0, 0.25, 0.25], [0.25, 1.0, 0.25]]);
+    let kind = FieldKind {
+        mesh: plant,
+        casts_shadows: false,
+        ring_grass: false,
+        impostor: None,
+        vine: false,
+        // Both slots, the bark's (0) and the leaves' (1), at `palette`, as a renderer given a palette the bark
+        // lacks never is (the cook gives it 0): its count of none draws its first all the same.
+        palettes: u32::from(palette) | u32::from(palette) << 2,
+    };
+    harness.renderer.set_field_kinds(&[kind]).expect("kinds");
+    let roots = [Vec3::new(-0.6, 0.0, 0.0), Vec3::new(0.6, 0.0, 0.0)];
+    let plants = [0, 1].map(|plant| FieldInstance::new(roots[plant], 0, 127, bytes[plant], 0));
+    let chunk = FieldChunk { kind: 0, roots_min: roots[0], roots_max: roots[1], instances: &plants };
+    harness.renderer.place_field_cell([0, 0], &[chunk]).expect("a cell");
+    harness.render();
+    harness.render()
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn a_field_plant_takes_its_palettes_tint_by_its_byte() {
+    // M6 G4b: a palette of two tints takes tint `byte × 2 / 256`, so bytes 127 and 128 fall either side of the
+    // split, on the CPU and on the GPU alike: the left plant's leaves red, the right one's green, its bark white
+    // in both. The first palette, white, draws as a kind of no palette; a palette the material lacks, its first.
+    assert_eq!((tint_index(127, 2), tint_index(128, 2)), (0, 1));
+    let white = palette_plants(0, [127, 128]);
+    let tinted = palette_plants(1, [127, 128]);
+    let lacking = palette_plants(2, [127, 128]);
+    assert_eq!(lacking.pixels, white.pixels, "a palette the leaves lack draws their first");
+    let (mut red, mut green, mut kept) = ([0; 2], [0; 2], 0);
+    for i in 0..SIDE * SIDE {
+        let (x, y) = (i % SIDE, i / SIDE);
+        let (before, after) = (white.linear(x, y), tinted.linear(x, y));
+        if before.max_element() < 0.02 {
+            continue;
+        }
+        let side = usize::from(x >= SIDE / 2);
+        if after.y < 0.5 * before.y && after.x > 0.8 * before.x {
+            red[side] += 1;
+        } else if after.x < 0.5 * before.x && after.y > 0.8 * before.y {
+            green[side] += 1;
+        } else if (after - before).abs().max_element() < 0.01 {
+            kept += 1;
+        }
+    }
+    assert!(red[0] > 20 && green[1] > 20, "red leaves {red:?}, green leaves {green:?}");
+    assert_eq!((red[1], green[0]), (0, 0), "red leaves {red:?}, green leaves {green:?}");
+    assert!(kept > 20, "the bark keeps its colour: {kept} pixels");
 }
 
 #[test]
@@ -1204,7 +1275,14 @@ fn trail_trip(
     }
     let plant = plant(&mut harness);
     let roots = [Vec3::new(-0.6, 0.0, 0.0), Vec3::new(0.5, 0.0, -0.4)];
-    let kind = FieldKind { mesh: plant, casts_shadows: false, ring_grass: true, impostor: None, vine: false };
+    let kind = FieldKind {
+        mesh: plant,
+        casts_shadows: false,
+        ring_grass: true,
+        impostor: None,
+        vine: false,
+        palettes: 0,
+    };
     let plants: Vec<FieldInstance> =
         roots.iter().map(|&root| FieldInstance::new(root, 0, 255, 0, 0)).collect();
     let set_field = |renderer: &mut Renderer| {
@@ -1365,7 +1443,14 @@ fn kinds_without_grass_leave_a_declared_trail_as_it_is() {
     let plant = plant(&mut harness);
     let builds = |harness: &Harness| harness.renderer.stats().pipelines.first_use_builds;
     let before = builds(&harness);
-    let kind = FieldKind { mesh: plant, casts_shadows: true, ring_grass: false, impostor: None, vine: false };
+    let kind = FieldKind {
+        mesh: plant,
+        casts_shadows: true,
+        ring_grass: false,
+        impostor: None,
+        vine: false,
+        palettes: 0,
+    };
     harness.renderer.set_field_kinds(&[kind]).expect("kinds");
     assert_eq!(builds(&harness), before, "kinds without grass build nothing again");
     harness.camera =
@@ -1415,6 +1500,7 @@ fn a_field_chunk_out_of_view_draws_nothing() {
             ring_grass: false,
             impostor: None,
             vine: false,
+            palettes: 0,
         }])
         .expect("kinds");
     // A chunk behind the camera at z = 2, looking down -z.
@@ -1475,6 +1561,7 @@ fn field_plants_in_a_breeze_draw_the_fresh_held_cascades_every_frame() {
                 ring_grass: false,
                 impostor: None,
                 vine: false,
+                palettes: 0,
             }])
             .expect("kinds");
         let roots = [Vec3::new(-0.6, 0.0, 0.0), Vec3::new(0.5, 0.0, -0.4)];
@@ -1554,6 +1641,7 @@ fn crown_shadows(proxies: bool) -> (Frame, sapphire_render::RenderStats) {
             ring_grass: false,
             impostor: None,
             vine: false,
+            palettes: 0,
         }])
         .expect("kinds");
     let roots = [Vec3::new(-0.6, 0.0, 0.0), Vec3::new(0.5, 0.0, -0.4)];
@@ -1660,6 +1748,7 @@ fn swaying_card_shadow(
                 ring_grass: false,
                 impostor: None,
                 vine: false,
+                palettes: 0,
             }])
             .expect("kinds");
         let plant = [FieldInstance::new(Vec3::ZERO, 0, 128, 0, 0)];
@@ -1760,6 +1849,7 @@ fn a_field_the_inventory_declares_is_built_before_its_kinds_are_set() {
                 ring_grass: false,
                 impostor: None,
                 vine: false,
+                palettes: 0,
             }])
             .expect("kinds");
         let built = harness.renderer.stats().pipelines.first_use_builds - before;
@@ -1812,6 +1902,7 @@ fn a_load_that_may_storm_after_a_field_builds_nothing_at_its_first_deck() {
             ring_grass: false,
             impostor: None,
             vine: false,
+            palettes: 0,
         }])
         .expect("kinds");
     let roots = [Vec3::new(-0.6, 0.0, 0.0), Vec3::new(0.5, 0.0, -0.4)];
@@ -1861,6 +1952,7 @@ fn a_tier_change_builds_the_field_in_its_own_build_and_keeps_its_plants() {
             ring_grass: false,
             impostor: None,
             vine: false,
+            palettes: 0,
         }])
         .expect("kinds");
     let plants = [FieldInstance::new(Vec3::ZERO, 0, 128, 0, 0)];
@@ -1920,6 +2012,7 @@ fn field_under_a_lamp(roots: &[Vec3], casts_shadows: bool) -> [(Frame, sapphire_
             ring_grass: false,
             impostor: None,
             vine: false,
+            palettes: 0,
         }])
         .expect("kinds");
     for (cell, &root) in roots.iter().enumerate() {
@@ -2016,6 +2109,7 @@ fn plants_by_a_lamp(field: Option<bool>, lamp: bool) -> (Frame, sapphire_render:
                 ring_grass: false,
                 impostor: None,
                 vine: false,
+                palettes: 0,
             }])
             .expect("kinds");
         let plants: Vec<FieldInstance> =
@@ -2091,6 +2185,7 @@ fn a_near_field_plant_asks_for_finer_levels_of_its_texture() {
                 ring_grass: false,
                 impostor: None,
                 vine: false,
+                palettes: 0,
             }])
             .expect("kinds");
         if let Some(root) = root {
@@ -2114,10 +2209,18 @@ fn a_near_field_plant_asks_for_finer_levels_of_its_texture() {
 /// whose every view is a green, front-facing disc, or without one. Returns the frame, the field's counters and
 /// the pipelines the field built.
 fn far_tree(atlas: bool) -> (Frame, sapphire_render::FieldStats) {
+    far_tree_in(atlas, None)
+}
+
+/// [`far_tree`] whose leaves hold a second palette of `tint` alone, its kind naming it (M6 G4b).
+fn far_tree_in(atlas: bool, tint: Option<[f32; 3]>) -> (Frame, sapphire_render::FieldStats) {
     let mut harness = Harness::exact();
     harness.camera =
         CameraData::look_at(Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, 1.0, -1.0), Vec3::Y, 0.02, 1.0, 0.05);
-    let plant = plant(&mut harness);
+    let plant = match tint {
+        Some(tint) => plant_of(&mut harness, 0.0, &[tint]),
+        None => plant(&mut harness),
+    };
     let side = 48;
     let disc = |u: f32, v: f32| {
         // Each view's cell is a twelfth of the side: a disc in each.
@@ -2135,7 +2238,10 @@ fn far_tree(atlas: bool) -> (Frame, sapphire_render::FieldStats) {
         bytes: albedo.bytes() + surface.bytes(),
         skipped: 0,
     });
-    let kinds = [FieldKind { mesh: plant, casts_shadows: true, ring_grass: false, impostor, vine: false }];
+    // Both slots, the bark's and the leaves', at the second palette where it's tinted.
+    let palettes = u32::from(tint.is_some()) * 0b101;
+    let kinds =
+        [FieldKind { mesh: plant, casts_shadows: true, ring_grass: false, impostor, vine: false, palettes }];
     harness.renderer.set_field_kinds(&kinds).expect("kinds");
     let plants = [FieldInstance::new(Vec3::new(0.0, 0.0, -200.0), 0, 255, 0, 0)];
     let at = Vec3::from(plants[0].position);
@@ -2171,6 +2277,39 @@ fn a_far_tree_with_an_atlas_draws_an_impostor_and_builds_its_one_pipeline() {
 
 #[test]
 #[ignore = "needs a GPU"]
+fn an_impostor_takes_the_tint_its_trees_last_level_takes() {
+    // M6 G4b: a far tree whose leaves hold a palette of one tint, its kind naming it. Its last level's leaves
+    // take the tint and its bark doesn't; its impostor, baked untinted, takes the leaves' tint over the whole
+    // card. Each pixel that moves moves by the tint, channel by channel, in both.
+    let tint = Vec3::new(1.0, 0.5, 0.25);
+    // Each moved pixel's channels bright enough to read a ratio from: how far the worst is off the tint's.
+    let moved = |before: &Frame, after: &Frame| {
+        let mut moved = Vec::new();
+        for i in 0..SIDE * SIDE {
+            let (x, y) = (i % SIDE, i / SIDE);
+            let (before, after) = (before.linear(x, y), after.linear(x, y));
+            if (after - before).abs().max_element() > 0.005 {
+                let off =
+                    (0..3).filter(|&c| before[c] > 0.02).map(|c| (after[c] / before[c] - tint[c]).abs());
+                moved.push(off.fold(0.0, f32::max));
+            }
+        }
+        moved
+    };
+    let ((level, _), (level_tinted, _)) = (far_tree_in(false, None), far_tree_in(false, Some(tint.into())));
+    let ((card, _), (card_tinted, stats)) = (far_tree_in(true, None), far_tree_in(true, Some(tint.into())));
+    assert_eq!(stats.impostor_draws, 1, "{stats:?}");
+    for (name, moved) in
+        [("last level", moved(&level, &level_tinted)), ("impostor", moved(&card, &card_tinted))]
+    {
+        assert!(moved.len() > 10, "{name}: {} pixels take the tint", moved.len());
+        let worst = moved.iter().copied().fold(0.0, f32::max);
+        assert!(worst < 0.15, "{name}: a pixel off the tint by {worst}");
+    }
+}
+
+#[test]
+#[ignore = "needs a GPU"]
 fn a_tier_change_carries_the_impostor_pipeline_and_draws_the_live_fields_atlases() {
     let mut harness = Harness::exact();
     harness.camera =
@@ -2194,6 +2333,7 @@ fn a_tier_change_carries_the_impostor_pipeline_and_draws_the_live_fields_atlases
             ring_grass: false,
             impostor,
             vine: false,
+            palettes: 0,
         }])
         .expect("kinds");
     let plants = [FieldInstance::new(Vec3::new(0.0, 0.0, -200.0), 0, 255, 0, 0)];
@@ -2252,6 +2392,7 @@ fn a_kinds_atlas_from_another_top_draws_at_once_and_builds_nothing() {
             ring_grass: false,
             impostor,
             vine: false,
+            palettes: 0,
         }])
         .expect("kinds");
     let plants = [FieldInstance::new(Vec3::new(0.0, 0.0, -200.0), 0, 255, 0, 0)];
@@ -2341,6 +2482,7 @@ fn turned_tree(yaw: u8) -> Frame {
             ring_grass: false,
             impostor,
             vine: false,
+            palettes: 0,
         }])
         .expect("kinds");
     let plants = [FieldInstance::new(Vec3::new(0.0, 0.0, -200.0), yaw, 255, 0, 0)];
@@ -2489,8 +2631,14 @@ fn fading_square(fading: Fading, times: &[f64]) -> Faded {
         Lod { vertex_count, error: 0.01, submeshes: vec![Submesh { material: 0, ..parts[1] }] },
     ];
     let square = harness.mesh(&built, &[leaf, leaf]);
-    let kind =
-        FieldKind { mesh: square, casts_shadows: false, ring_grass: false, impostor: None, vine: false };
+    let kind = FieldKind {
+        mesh: square,
+        casts_shadows: false,
+        ring_grass: false,
+        impostor: None,
+        vine: false,
+        palettes: 0,
+    };
     harness.renderer.set_field_kinds(&[kind]).expect("kinds");
     let plants = [FieldInstance::new(Vec3::ZERO, 0, 127, 0, 0)];
     let chunk = FieldChunk { kind: 0, roots_min: Vec3::ZERO, roots_max: Vec3::ZERO, instances: &plants };
@@ -2674,7 +2822,14 @@ fn fading_impostor(arm: ImpostorFade, times: &[f64]) -> (Vec<Frame>, sapphire_re
         bytes: albedo.bytes() + surface.bytes(),
         skipped: 0,
     });
-    let kinds = [FieldKind { mesh: tree, casts_shadows: false, ring_grass: false, impostor, vine: false }];
+    let kinds = [FieldKind {
+        mesh: tree,
+        casts_shadows: false,
+        ring_grass: false,
+        impostor,
+        vine: false,
+        palettes: 0,
+    }];
     harness.renderer.set_field_kinds(&kinds).expect("kinds");
     let plants = [FieldInstance::new(Vec3::ZERO, 0, 127, 0, 0)];
     let chunk = FieldChunk { kind: 0, roots_min: Vec3::ZERO, roots_max: Vec3::ZERO, instances: &plants };
@@ -3010,8 +3165,14 @@ fn weathered_cards(settings: RenderSettings, field: bool, weathers: &[Weather]) 
     let data = stored(FoliageVertex { sway: 0.0, bend: 0.0, flutter: 0.0, phase: 0.0, gradient: 1.0 });
     let plant = harness.mesh(&mesh(vec![lying, standing], Some(data)), &[grey, grey]);
     if field {
-        let kind =
-            FieldKind { mesh: plant, casts_shadows: false, ring_grass: false, impostor: None, vine: false };
+        let kind = FieldKind {
+            mesh: plant,
+            casts_shadows: false,
+            ring_grass: false,
+            impostor: None,
+            vine: false,
+            palettes: 0,
+        };
         harness.renderer.set_field_kinds(&[kind]).expect("kinds");
         // Scale 2 about its root (scale byte 255), as the entity's.
         let plants = [FieldInstance::new(Vec3::ZERO, 0, 255, 0, 0)];
@@ -3166,8 +3327,14 @@ fn a_weathered_load_with_no_field_builds_no_field_pipelines() {
     let blade = square(Vec3::ZERO, Vec3::Y, Vec3::X, 0.1);
     let data = stored(FoliageVertex { sway: 0.0, bend: 0.0, flutter: 0.0, phase: 0.0, gradient: 1.0 });
     let grass = harness.mesh(&mesh(vec![blade], Some(data)), &[grey]);
-    let kind =
-        FieldKind { mesh: grass, casts_shadows: false, ring_grass: false, impostor: None, vine: false };
+    let kind = FieldKind {
+        mesh: grass,
+        casts_shadows: false,
+        ring_grass: false,
+        impostor: None,
+        vine: false,
+        palettes: 0,
+    };
     harness.renderer.set_field_kinds(&[kind]).expect("kinds");
     // Grass that casts nothing, with no scene prepass read: its bare pieces are its surfaces, opaque and
     // alpha-tested, and each takes one weathered twin.
@@ -3221,8 +3388,14 @@ fn declared_weather_builds_foliage_s_weathered_pipelines_ahead_and_none_where_of
         harness.add(plant, Mat4::from_translation(Vec3::new(-0.4, 0.0, 0.0)));
         harness.render();
         harness.renderer.prewarm(inventory);
-        let kind =
-            FieldKind { mesh: plant, casts_shadows: false, ring_grass: false, impostor: None, vine: false };
+        let kind = FieldKind {
+            mesh: plant,
+            casts_shadows: false,
+            ring_grass: false,
+            impostor: None,
+            vine: false,
+            palettes: 0,
+        };
         harness.renderer.set_field_kinds(&[kind]).expect("kinds");
         let at = Vec3::new(0.4, 0.0, 0.0);
         let plants = [FieldInstance::new(at, 0, 0, 0, 0)];

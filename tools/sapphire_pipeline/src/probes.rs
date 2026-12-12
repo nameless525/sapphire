@@ -640,17 +640,14 @@ pub(crate) fn impostor_scene<'a>(
 
 /// A foliage material as an impostor's atlas reads it (M6 W16), with its base color map's texels where it has
 /// one that is an image source; `None` for a material of another family, or one the input doesn't have.
+///
+/// It bakes untinted: a plant's palette tint (M6 G4b) multiplies the atlas's albedo in `fs_foliage_impostor` as it
+/// does its last level's, so the bake never reads the palettes.
 fn impostor_material<'a>(
     id: AssetId,
     input: &impl Fn(AssetId) -> Option<ProbeInput<'a>>,
 ) -> Result<Option<ImpostorMaterial>, ProbeCookError> {
-    let Some(source) = input(id).map(|input| input.source) else { return Ok(None) };
-    let bytes = std::fs::read(source)
-        .map_err(|error| ProbeCookError::Read { path: source.to_owned(), source: error })?;
-    let text = String::from_utf8_lossy(&bytes);
-    let document = AnyMaterialDocument::from_ron(&text)
-        .map_err(|error| ProbeCookError::Material { path: source.to_owned(), source: Box::new(error) })?;
-    let AnyMaterialDocument::Foliage(material) = document else { return Ok(None) };
+    let Some(material) = foliage_document(id, input)? else { return Ok(None) };
     let map = color_map(material.base_color_map, input)?.map(|map| ImpostorMap {
         width: map.width,
         height: map.height,
@@ -664,6 +661,43 @@ fn impostor_material<'a>(
         map,
         alpha_cutoff: material.alpha_cutoff,
     }))
+}
+
+/// The foliage material document of material `id`, read from its source; `None` for another family's, or one the
+/// input doesn't have.
+fn foliage_document<'a>(
+    id: AssetId,
+    input: &impl Fn(AssetId) -> Option<ProbeInput<'a>>,
+) -> Result<Option<FoliageMaterial>, ProbeCookError> {
+    let Some(source) = input(id).map(|input| input.source) else { return Ok(None) };
+    let bytes = std::fs::read(source)
+        .map_err(|error| ProbeCookError::Read { path: source.to_owned(), source: error })?;
+    let text = String::from_utf8_lossy(&bytes);
+    let document = AnyMaterialDocument::from_ron(&text)
+        .map_err(|error| ProbeCookError::Material { path: source.to_owned(), source: Box::new(error) })?;
+    let AnyMaterialDocument::Foliage(material) = document else { return Ok(None) };
+    Ok(Some(material))
+}
+
+/// Each of `mesh`'s material slots' palettes' names (M6 G4b), in slot order, read from their foliage materials'
+/// documents: what a foliage document's kind naming a palette of `mesh` resolves it against, slot by slot
+/// (`sapphire_zone::FoliageDocument::cook`). A slot of another family, or embedded, holds none.
+pub(crate) fn foliage_palettes<'a>(
+    mesh: AssetId,
+    input: impl Fn(AssetId) -> Option<ProbeInput<'a>>,
+) -> Result<Vec<Vec<String>>, ProbeCookError> {
+    let (path, _) = cooked_mesh(mesh, &input)?;
+    let mut palettes = Vec::new();
+    for slot in &read_mesh(path)?.materials {
+        let names = match slot.material {
+            SlotMaterial::Asset(id) => foliage_document(id, &input)?
+                .map(|material| material.palette_names().map(str::to_owned).collect())
+                .unwrap_or_default(),
+            SlotMaterial::Embedded(_) => Vec::new(),
+        };
+        palettes.push(names);
+    }
+    Ok(palettes)
 }
 
 /// A color map's texels as the bake reads them: linear color, and alpha.

@@ -241,6 +241,7 @@ pub fn place_stand(renderer: &mut Renderer, meshes: &mut FoliageMeshes) -> Resul
         ring_grass: false,
         impostor: None,
         vine: false,
+        palettes: 0,
     });
     renderer.set_field_kinds(&kinds)?;
     let stand = stand();

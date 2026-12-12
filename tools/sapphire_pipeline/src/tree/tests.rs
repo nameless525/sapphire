@@ -234,6 +234,24 @@ fn a_spec_out_of_range_is_refused_by_its_field() {
     assert!(sapphire_serialize::from_ron::<TreeSpecies>(&unknown).is_err(), "unknown fields are refused");
 }
 
+/// M6 G4b: a species' palettes and the first's one white tint fill a material's tints and no more, though each is
+/// within a palette's own count.
+#[test]
+fn a_species_holds_no_more_tints_than_a_material() {
+    let palettes = |counts: [usize; 2]| {
+        ["red", "gold"].iter().zip(counts).map(|(name, count)| SpeciesPalette {
+            name: (*name).to_owned(),
+            tints: vec!["#c08040".to_owned(); count],
+        })
+    };
+    let mut spec = species().remove(0);
+    spec.palettes = palettes([MAX_PALETTE_TINTS, MAX_TINTS - MAX_PALETTE_TINTS - 1]).collect();
+    spec.validate().expect("as many as a material holds");
+    spec.palettes = palettes([MAX_PALETTE_TINTS; 2]).collect();
+    let error = spec.validate().unwrap_err();
+    assert!(error.contains("palettes: 17 tints") && error.contains("the 16 a material holds"), "{error}");
+}
+
 /// Every age's sidecar bakes its leaves' normals from its clumps, binds both slots, and keeps one level.
 #[test]
 fn every_model_bakes_its_clumps_and_binds_its_materials() {

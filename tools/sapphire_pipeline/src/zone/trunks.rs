@@ -118,6 +118,7 @@ mod tests {
             trunk,
             impostor: false,
             shed: None,
+            palette: None,
         };
         let mesh = AssetId::from_bytes([7; 16]);
         FoliageDocument {

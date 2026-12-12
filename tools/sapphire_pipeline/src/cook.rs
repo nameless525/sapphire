@@ -1733,8 +1733,10 @@ fn cook_dir_checked(
     // textures they reference, so everything else cooks first; clips,
     // key-pose documents and meshes sharing a skeleton read skeletons and rigs, so those go before
     // them; key-pose documents read those meshes' morph targets, so the meshes go before clips, and
-    // move sets read clips' keys, so those go before move sets; probe grids and a zone's reflection
-    // probes and its shelter tiles read cooked meshes and their materials, variants and terrain layer tables read what they name, a
+    // move sets read clips' keys, so those go before move sets; probe grids, a zone's reflection
+    // probes and its shelter tiles, a foliage document's impostor maps, and the document itself, whose
+    // kinds' palettes (M6 G4b) are resolved against their models' material slots, read cooked meshes and
+    // their materials; variants and terrain layer tables read what they name; a
     // zone's scatter sets and water surfaces read cooked colliders, its colliders
     // with trunks joined read its sets, its navmesh reads those or its document's, and a zone's `.szone` reads its
     // meshes and holds its navmesh's key, so those cook last, in that order. `others` read none of what those cook.
@@ -1746,8 +1748,9 @@ fn cook_dir_checked(
         rest.into_iter().partition(|&index| plan[index].part == Part::Trunks);
     let (navigation, rest): (Vec<usize>, Vec<usize>) =
         rest.into_iter().partition(|&index| plan[index].part == Part::Navigation);
-    let (probe_grids, rest): (Vec<usize>, Vec<usize>) = rest.into_iter().partition(|&index| {
+    let (mesh_readers, rest): (Vec<usize>, Vec<usize>) = rest.into_iter().partition(|&index| {
         plan[index].is_probe_grid()
+            || plan[index].is_foliage_document()
             || matches!(
                 plan[index].part,
                 Part::Reflections | Part::Shelter(_) | Part::Impostor { .. } | Part::ImpostorLevel { .. }
@@ -1808,7 +1811,7 @@ fn cook_dir_checked(
     in_turn(vec![shared_meshes, clips])?;
     reached(CookStage::ClipsCooked);
     timings.ended(Phase::Clips, &mut watch);
-    in_turn(vec![move_sets, materials, variants, probe_grids, scatter, trunks, navigation, own_zones])?;
+    in_turn(vec![move_sets, materials, variants, mesh_readers, scatter, trunks, navigation, own_zones])?;
     timings.ended(Phase::Dependent, &mut watch);
     let verified = verify.map_or(Ok(0), |verify| verify_hits(tree, &cooked, verify))?;
     if verify.is_some() {
@@ -2842,6 +2845,11 @@ impl Planned {
 
     fn is_probe_grid(&self) -> bool {
         matches!(self.asset.meta.importer, ImportSettings::ProbeGrid(_))
+    }
+
+    /// Whether it's a foliage document's own `.sfoliage` (not its impostors' maps).
+    fn is_foliage_document(&self) -> bool {
+        matches!(self.asset.meta.importer, ImportSettings::Foliage(_)) && self.part == Part::Own
     }
 
     fn is_move_set(&self) -> bool {
@@ -3993,8 +4001,22 @@ fn cook_source(
             let _held = assets.memory.hold(effect_sheet::cook_memory(&document));
             effect_sheet::cook(&document, &image, cook).map_err(sheet_error)
         }
-        ImportSettings::Foliage(_) => foliage::cook(bytes, id)
-            .map_err(|source| CookError::FoliageDocument { path: path.to_owned(), source: Box::new(source) }),
+        ImportSettings::Foliage(_) => {
+            let error =
+                |source| CookError::FoliageDocument { path: path.to_owned(), source: Box::new(source) };
+            // A kind naming a palette (M6 G4b) resolves it against its model's foliage materials.
+            let mut palettes = HashMap::new();
+            for kind in
+                foliage::read(bytes).map_err(error)?.kinds.iter().filter(|kind| kind.palette.is_some())
+            {
+                let mesh = kind.model.mesh();
+                let names =
+                    probes::foliage_palettes(mesh, |id| assets.probe_input(id)).map_err(probe_error(path))?;
+                palettes.insert(mesh, names);
+            }
+            foliage::cook(bytes, id, |model| palettes.get(&model.mesh()).cloned().unwrap_or_default())
+                .map_err(error)
+        }
         ImportSettings::Colliders(_) => colliders::cook(bytes)
             .map_err(|source| CookError::Colliders { path: path.to_owned(), source: Box::new(source) }),
         ImportSettings::Timeline(_) => timeline::cook(bytes)
@@ -5006,12 +5028,24 @@ fn source_dependencies(
                     probes::impostor_dependencies(*mesh, |id| assets.probe_input(id))
                         .map_err(probe_error(path))
                 }
-                // Its kinds name their atlases by the document's ID.
-                _ if document.impostor_kinds().next().is_some() => Ok(vec![Dependency::File {
-                    path: format!("#impostors of {id}"),
-                    hash: blake3::hash(b""),
-                }]),
-                _ => Ok(Vec::new()),
+                _ => {
+                    let mut dependencies = Vec::new();
+                    // Its kinds name their atlases by the document's ID.
+                    if document.impostor_kinds().next().is_some() {
+                        let path = format!("#impostors of {id}");
+                        dependencies.push(Dependency::File { path, hash: blake3::hash(b"") });
+                    }
+                    // A kind naming a palette (M6 G4b) reads its model's materials, as the impostors' bake does.
+                    for kind in document.kinds.iter().filter(|kind| kind.palette.is_some()) {
+                        let input = |id| assets.probe_input(id);
+                        let read = probes::impostor_dependencies(kind.model.mesh(), input)
+                            .map_err(probe_error(path))?;
+                        dependencies.extend(read);
+                    }
+                    dependencies.sort_by(|a, b| format!("{a:?}").cmp(&format!("{b:?}")));
+                    dependencies.dedup();
+                    Ok(dependencies)
+                }
             }
         }
         ImportSettings::CharacterMap(settings, _) => {

@@ -115,7 +115,10 @@ pub use self::common::{
 use self::common::{GpuBlock, bound_bits, pack_swizzles};
 pub use self::environment::{EnvironmentMaterial, EnvironmentParams, Terminator, TerminatorBand};
 pub use self::fog_card::{CardFacing, FogCardMaterial, FogCardParams};
-pub use self::foliage::{FoliageGradient, FoliageMaterial, FoliageParams, Translucency, Wind};
+pub use self::foliage::{
+    FoliageGradient, FoliageMaterial, FoliagePalette, FoliageParams, MAX_PALETTE_TINTS, MAX_PALETTES,
+    MAX_TINTS, Translucency, Wind, pack_tint, tint_index,
+};
 pub use self::sky::{CloudLayer, CloudShading, Disc, Moon, SkyMaterial, SkyParams, Stars};
 pub use self::terrain::{
     TERRAIN_LAYERS, TerrainBlend, TerrainLayerLook, TerrainMaterial, TerrainParams, TerrainSlope,
@@ -382,6 +385,9 @@ pub struct Material {
 }
 
 impl Versioned for Material {
+    /// 19: the foliage family's palettes (M6 G4b, [`FoliageParams::tints`]): its block grows by 64 bytes of
+    /// tints and `modes.z` holds their table; no block an importer generates changes (only the tree generator
+    /// and documents make foliage materials), so meshes keep version 18.
     /// 18: the water family's running water (M6 H3b, [`WaterParams::flow`]): its block grows by a vector, 16 bytes;
     /// no block an importer generates changes, so meshes keep version 18.
     /// 17: the terrain family's look (M6 W13b): each layer's colour and height bias, the blend's sharpness
@@ -425,7 +431,7 @@ impl Versioned for Material {
     /// texture slots change: the cache key holds it, so every material recooks, and meshes, whose
     /// generated materials embed blocks, must bump `Mesh::VERSION` with it unless no block an
     /// importer generates can change (a compile-time check in `mesh` pairs the two).
-    const VERSION: u32 = 18;
+    const VERSION: u32 = 19;
 }
 
 /// What one texture slot binds.

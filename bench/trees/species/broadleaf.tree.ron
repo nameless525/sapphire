@@ -6,7 +6,7 @@
 // (`sapphire_pipeline::tree`).
 (
     type: "sapphire::pipeline::TreeSpecies",
-    version: 1,
+    version: 2,
     data: (
         name: "broadleaf",
         seed: 1101,
@@ -37,5 +37,7 @@
             (name: "mature", height: 8.5, points: 700, card: 1.1, clumps: 12),
             (name: "old", height: 13.0, points: 1300, card: 1.5, clumps: 20),
         ],
+        // A varied wood (M6 G4b): crowns a little warmer, cooler or turning, which a zone's kind may name.
+        palettes: [(name: "varied", tints: ["#ffffff", "#ffe6a8", "#c8e4e0", "#f6c890", "#e2f2b0"])],
     ),
 )

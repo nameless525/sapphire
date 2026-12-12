@@ -146,7 +146,7 @@ fn a_wall_stroke_s_vines_join_their_cells_sets_and_move_nothing_else() {
     assert!(text.contains("walls:") && text.contains("cliff ivy"), "{text}");
     assert_eq!(FoliageDocument::from_ron(&text).expect("reads"), walled);
     assert!(!sapphire_serialize::to_ron(&grove).expect("writes").contains("walls"), "no walls, no field");
-    assert_eq!(FoliageDocument::VERSION, 4);
+    const { assert!(FoliageDocument::VERSION >= 4, "walls since 4") };
 }
 
 /// A wall stroke hangs one of the document's cover kinds that no rule or grass places, under a name no rule or

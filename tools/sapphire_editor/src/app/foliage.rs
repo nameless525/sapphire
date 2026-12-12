@@ -20,8 +20,14 @@
 //! in the shadows drawn in their cards' place, a renderer's preview ([`sapphire_render::FieldPreview`]) that
 //! no capture or game has.
 //!
-//! Joins later: G4's palettes, W16's and G2b's impostors as previews beside the plan, and T13b's brush for a stroke
-//! (and a wall stroke) drawn on the viewport.
+//! Each kind's row names the palette of its materials the zone chooses (M6 G4b, `FoliageKind::palette`, set in
+//! Properties), quoted, or "its materials' first palettes" where it names none: the choice alone, listing none of the
+//! materials' palettes.
+//!
+//! Joins later: each kind's palettes, their names and tints, beside its row (its model's materials' documents,
+//! which the pane doesn't read),
+//! W16's and G2b's impostors as previews beside the plan, and T13b's brush for a stroke (and a wall stroke) drawn on
+//! the viewport.
 
 use std::collections::BTreeMap;
 
@@ -511,7 +517,13 @@ impl Editor {
                     FoliageModel::Tree(_) => "tree",
                     FoliageModel::Cover(_) => "ground cover",
                 };
-                ui.label(format!("{}: {model}", kind.name));
+                // The zone's choice of its materials' palettes (M6 G4b), each material's first where it names none
+                // (whatever that one is called): a name is quoted, so a palette named `first` doesn't read as none.
+                let palette = match &kind.palette {
+                    Some(name) => format!("palette {name:?}"),
+                    None => "its materials' first palettes".to_owned(),
+                };
+                ui.label(format!("{}: {model}, {palette}", kind.name));
             });
         }
         ui.label(RichText::new("Layers").strong());

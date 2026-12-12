@@ -586,6 +586,7 @@ fn foliage_kinds(root: AssetId) -> Vec<PackAsset> {
             vine: false,
             impostor,
             shed: None,
+            palettes: 0,
         });
     }
     let foliage = Foliage { kinds, grass: String::new() }.to_cooked().expect("a synthetic foliage writes");

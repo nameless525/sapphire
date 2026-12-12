@@ -147,6 +147,8 @@ Measuring the character pixel (dev builds; never a shipping look):
   --tree-impostors on|off        Far field trees drawn as impostors (the tier's), or at their coarsest level
   --field-crossfade on|off       Field level switches crossfade by dither (the tier's), or pop
   --vines on|off                 The vines wall strokes hang drawn (the tier's), or none
+  --grass-edge on|off            Ring grass takes the ground's colour toward the ring's edge (on), or not
+  --foliage-palette <n>          Every field kind draws its materials' palette n, not the zone's choice
   --foliage-weather on|off       Snow and wet on foliage in a weathered frame (the tier's), or none
   --effect-sheets on|off         Fight's sparks and dust as N4a's placeholder sheets
   --effect-terms on|off          Those sheets on twos and the dust in banded light (needs the sheets)
@@ -978,6 +980,12 @@ pub(crate) struct Options {
     /// `--vines on|off` (`dev` builds): whether the field draws the vines a zone's wall strokes hang (M6 G10,
     /// `FieldSettings::vines`), the `hanging-plants` probe's two arms. `None`, the default, is the tier's (on).
     pub vines: Option<bool>,
+    /// `--grass-edge on|off` (`dev` builds): whether the grass ring's blades take the ground's colour toward its
+    /// edge (M6 G4b, `FieldSettings::grass_edge`), the edge's timed arms. `None`, the default, is the tier's (on).
+    pub grass_edge: Option<bool>,
+    /// `--foliage-palette <n>` (`dev` builds): every field kind draws palette `n` of its materials, 0 to 3, in
+    /// place of its zone's choice (M6 G4b, `FieldSettings::palette`): the `foliage-palettes` golden's.
+    pub foliage_palette: Option<u8>,
     /// `--foliage-weather on|off` (`dev` builds): whether foliage takes the frame's snow and wet (M6 G4,
     /// `FoliageSettings::weather`), the `foliage-weather` probe's two arms. `None`, the default, is the tier's.
     pub foliage_weather: Option<bool>,
@@ -1760,6 +1768,8 @@ impl Options {
                 impostors: self.tree_impostors.unwrap_or(tier.foliage_field.impostors),
                 crossfade: self.field_crossfade.unwrap_or(tier.foliage_field.crossfade),
                 vines: self.vines.unwrap_or(tier.foliage_field.vines),
+                grass_edge: self.grass_edge.unwrap_or(tier.foliage_field.grass_edge),
+                palette: self.foliage_palette.or(tier.foliage_field.palette),
                 ..tier.foliage_field
             },
             grass_trail: if self.grass_trail == Some(false) {
@@ -3557,6 +3567,31 @@ impl Options {
                         "off" => false,
                         other => return Err(format!("{name} expects on or off, got {other:?}")),
                     });
+                }
+                "--grass-edge" => {
+                    if cfg!(not(feature = "dev")) {
+                        return Err(format!(
+                            "{name} prices the grass ring's edge against blades that keep their colour, which only \
+                             `dev` builds measure (`--features dev`)"
+                        ));
+                    }
+                    options.grass_edge = Some(match value(name)?.as_str() {
+                        "on" => true,
+                        "off" => false,
+                        other => return Err(format!("{name} expects on or off, got {other:?}")),
+                    });
+                }
+                "--foliage-palette" => {
+                    if cfg!(not(feature = "dev")) {
+                        return Err(format!(
+                            "{name} overrides a zone's choice of palettes, which only `dev` builds do (`--features dev`)"
+                        ));
+                    }
+                    let text = value(name)?;
+                    options.foliage_palette = match text.parse::<u8>() {
+                        Ok(palette) if palette < 4 => Some(palette),
+                        _ => return Err(format!("{name} expects a palette from 0 to 3, got {text:?}")),
+                    };
                 }
                 "--foliage-weather" => {
                     if cfg!(not(feature = "dev")) {

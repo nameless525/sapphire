@@ -355,6 +355,7 @@ impl ZoneField {
                         ring_grass: kind.grass,
                         impostor,
                         vine: kind.vine,
+                        palettes: kind.palettes.to_native(),
                     })
                 });
                 kinds.collect::<Option<Vec<_>>>().unwrap_or_else(|| {
@@ -620,6 +621,27 @@ mod tests {
         assert_eq!(atlas_top(TierId::DesktopLow), AtlasTop::Half);
         for tier in [TierId::DesktopHigh, TierId::MobileHigh, TierId::MobileLow] {
             assert_eq!(atlas_top(tier), AtlasTop::Whole, "{tier}");
+        }
+    }
+
+    /// M6 G4b: the renderer, which doesn't read the zone's format, reads a kind's cooked palettes as the zone does,
+    /// slot by slot and past the slots they hold.
+    #[test]
+    fn the_field_reads_a_kinds_palettes_as_the_zone_cooks_them() {
+        use sapphire_zone::foliage::{PALETTE_SLOTS, palette_of};
+        for palettes in [0, u32::MAX, 0x1b2d_9ce4] {
+            let kind = FieldKind {
+                mesh: MeshHandle::from_raw(0),
+                casts_shadows: false,
+                ring_grass: false,
+                impostor: None,
+                vine: false,
+                palettes,
+            };
+            for slot in 0..2 * PALETTE_SLOTS {
+                let drawn = kind.palette_of(slot as u32);
+                assert_eq!(drawn, u32::from(palette_of(palettes, slot)), "{palettes:#x} slot {slot}");
+            }
         }
     }
 }

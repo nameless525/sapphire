@@ -186,7 +186,7 @@ fn a_tile_claims_and_frees_its_kinds_slots() {
 #[test]
 fn a_documents_strokes_are_a_tile_a_cell() {
     let first =
-        FoliageDocument::from_ron(&GROVE.replace("version: 2,", "version: 1,")).expect("version 1 reads");
+        FoliageDocument::from_ron(&GROVE.replace("version: 5,", "version: 1,")).expect("version 1 reads");
     assert_eq!(first, grove(), "with no strokes");
     let tile = |n: u8| format!("\"00000000-0000-4000-8000-0000000000{n:02x}\"");
     let with = |strokes: &str| {

@@ -379,7 +379,7 @@ fn swizzles_pack_two_slots_to_a_word() {
 #[test]
 fn gpu_blocks_have_their_documented_sizes() {
     let sizes = MaterialFamily::ALL.map(MaterialFamily::params_size);
-    assert_eq!(sizes, [1872, 144, 160, 96, 80, 384, 224]);
+    assert_eq!(sizes, [1872, 144, 224, 96, 80, 384, 224]);
     assert!(sizes.iter().all(|size| size % 16 == 0), "WGSL storage arrays stride by 16");
     assert_eq!(size_of::<AnimeCharacterRegion>(), 96);
     for family in MaterialFamily::ALL {
@@ -1440,4 +1440,71 @@ fn a_water_materials_waves_pack_and_are_refused_by_field_with_their_number() {
         };
         assert_eq!(read, WaterMaterial::default());
     }
+}
+
+/// A version 1 foliage document reads with one palette of one white tint (M6 G4b): no variety, and a block whose
+/// one tint unpacks to exactly 1, so it draws as before.
+#[test]
+fn version_1_foliage_documents_read_with_no_variety() {
+    let text = r#"(type: "sapphire::render::FoliageMaterial", version: 1, data: (wrap: 0.4))"#;
+    let AnyMaterialDocument::Foliage(material) = AnyMaterialDocument::from_ron(text).unwrap() else {
+        panic!("a foliage material");
+    };
+    assert_eq!(material.wrap, 0.4);
+    assert_eq!(material.palettes, vec![FoliagePalette { name: "default".to_owned(), tints: vec![[1.0; 3]] }]);
+    let block = material.gpu_params(&[Swizzle::IDENTITY; 2]);
+    assert_eq!(block.modes[2], 1 << 4, "one palette: its first tint 0, its count 1");
+    assert_eq!(block.tints[0], [u32::MAX, 0, 0, 0]);
+    assert_eq!(block.tints[1..], [[0; 4]; 3]);
+}
+
+/// The palettes pack one after another into the block's tints, each a byte of the table: its first tint and
+/// count; a plant's byte picks `byte × count / 256`.
+#[test]
+fn foliage_palettes_pack_compactly_into_the_block() {
+    let palette = |name: &str, tints: Vec<[f32; 3]>| FoliagePalette { name: name.to_owned(), tints };
+    let material = FoliageMaterial {
+        palettes: vec![
+            palette("default", vec![[1.0; 3]]),
+            palette("autumn", vec![[1.0, 0.5, 0.0], [0.0, 0.0, 1.0], [0.2, 0.4, 0.6]]),
+            palette("dry", vec![[0.5; 3]; 8]),
+        ],
+        ..FoliageMaterial::default()
+    };
+    material.validate().expect("valid");
+    let block = material.gpu_params(&[Swizzle::IDENTITY; 2]);
+    assert_eq!(block.modes[2], 0x10 | (1 | 3 << 4) << 8 | (4 | 8 << 4) << 16);
+    let words: [u32; MAX_TINTS] = bytemuck::cast(block.tints);
+    assert_eq!(words[1], 0xff00_80ff, "orange: R 255, G 128, B 0");
+    assert_eq!(words[2], 0xffff_0000);
+    assert_eq!(words[3], pack_tint([0.2, 0.4, 0.6]));
+    assert_eq!(words[4..12], [pack_tint([0.5; 3]); 8]);
+    assert_eq!(words[12..], [0; 4]);
+    assert_eq!([0, 85, 86, 170, 171, 255].map(|byte| tint_index(byte, 3)), [0, 0, 1, 1, 2, 2]);
+    assert_eq!((0..=255).filter(|&byte| tint_index(byte, 8) == 7).count(), 32);
+}
+
+#[test]
+fn foliage_palettes_are_refused_past_their_limits() {
+    let palette =
+        |name: &str, count: usize| FoliagePalette { name: name.to_owned(), tints: vec![[0.5; 3]; count] };
+    let refused = |palettes: Vec<FoliagePalette>| {
+        let material = FoliageMaterial { palettes, ..FoliageMaterial::default() };
+        match material.validate() {
+            Err(MaterialError::Invalid { field, .. }) => field,
+            other => panic!("refused, not {other:?}"),
+        }
+    };
+    assert_eq!(refused(Vec::new()), "palettes");
+    assert_eq!(refused((0..5).map(|index| palette(&format!("p{index}"), 1)).collect()), "palettes");
+    assert_eq!(refused(vec![palette("a", 1), palette("a", 1)]), "palettes[1].name");
+    assert_eq!(refused(vec![palette(" ", 1)]), "palettes[0].name");
+    assert_eq!(refused(vec![palette("a", 0)]), "palettes[0].tints");
+    assert_eq!(refused(vec![palette("a", 9)]), "palettes[0].tints");
+    assert_eq!(refused(vec![palette("a", 8), palette("b", 8), palette("c", 1)]), "palettes");
+    let bright = FoliagePalette { name: "a".to_owned(), tints: vec![[1.5, 0.0, 0.0]] };
+    assert_eq!(refused(vec![bright]), "palettes[0].tints[0]");
+    let full =
+        FoliageMaterial { palettes: vec![palette("a", 8), palette("b", 8)], ..FoliageMaterial::default() };
+    full.validate().expect("16 tints in all fit");
 }

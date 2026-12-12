@@ -305,9 +305,12 @@ struct FoliageParams {
     // x: desaturation start; y: end; z: amount.
     distance: vec4<f32>,
     // x: bound slots; y: each slot's texture's levels missing above its bound top, 4 bits a slot
-    // (the renderer's, M5 M5).
+    // (the renderer's, M5 M5); z: the palette table (M6 G4b), a byte a palette: its first tint in `tints` in
+    // the low 4 bits, its count in the high 4, 0 for a palette the material lacks.
     modes: vec4<u32>,
     swizzles: vec4<u32>,
+    // Every palette's tints, one after another, as RGBA8 words (linear RGB), four a vector.
+    tints: array<vec4<u32>, 4>,
 }
 
 // --- Sky (`SkyParams`): W2's shader. Time of day supplies the sky's colors.

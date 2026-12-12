@@ -144,6 +144,7 @@ pub fn document(nature: &BenchNature, scale: NatureScale) -> FoliageDocument {
             trunk: None,
             shed,
             impostor,
+            palette: None,
         });
         rules.push(FoliageRule {
             name: name.clone(),
@@ -171,6 +172,7 @@ pub fn document(nature: &BenchNature, scale: NatureScale) -> FoliageDocument {
             trunk: None,
             impostor: false,
             shed: None,
+            palette: None,
         });
         rules.push(FoliageRule {
             name: name.clone(),
@@ -197,6 +199,7 @@ pub fn document(nature: &BenchNature, scale: NatureScale) -> FoliageDocument {
                 trunk: None,
                 impostor: false,
                 shed: None,
+                palette: None,
             });
             GrassRule {
                 name: name.clone(),
@@ -226,6 +229,7 @@ pub fn document(nature: &BenchNature, scale: NatureScale) -> FoliageDocument {
                     trunk: None,
                     impostor: false,
                     shed: None,
+                    palette: None,
                 });
             }
             // Along the face's top edge, a hand's width in front of it, looking at it.

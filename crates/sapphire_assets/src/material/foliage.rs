@@ -6,25 +6,28 @@
 
 use bevy_reflect::Reflect;
 use bytemuck::{Pod, Zeroable};
-use sapphire_reflect::Versioned;
+use sapphire_reflect::{Decoder, VersionError, Versioned};
 use sapphire_serialize::ReflectDocument;
 use serde::{Deserialize, Serialize};
 
 use super::common::{
-    DistanceStylization, bound_bits, color, finite, gpu_block, non_negative, pack_swizzles, rgb_w, unit,
+    DistanceStylization, bound_bits, color, finite, gpu_block, invalid, non_negative, pack_swizzles, rgb_w,
+    unit,
 };
 use super::{MaterialDocument, MaterialError, MaterialFamily, MaterialFlags, TextureSlot, TextureUsage};
 use crate::AssetId;
 use crate::texture::Swizzle;
 
-/// A foliage material, as a document (`sapphire::render::FoliageMaterial`, version 1).
+/// A foliage material, as a document (`sapphire::render::FoliageMaterial`, version 2).
 ///
 /// Wrapped N·L on the cook-time sphere or hull normals a foliage mesh carries, through the
 /// environment's terminator remap (a width that grows with distance) and time of day's shadow
 /// tint; canopy occlusion and a color gradient along the mesh's cooked gradient coordinate
 /// (root to tip, the canopy's inside to its outside); light through thin leaves seen against
 /// the key light; three levels of wind. Cards are alpha-tested (alpha-to-coverage under MSAA);
-/// an `alpha_cutoff` of 0 draws opaque, for trunks, branches and solid canopies.
+/// an `alpha_cutoff` of 0 draws opaque, for trunks, branches and solid canopies. Its named
+/// [`palettes`](Self::palettes) vary a kind's plants (M6 G4b): a zone's foliage document picks one a kind,
+/// and each plant's tint byte picks one of that palette's tints.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Reflect)]
 #[type_path = "sapphire::render"]
 #[reflect(Document)]
@@ -54,10 +57,56 @@ pub struct FoliageMaterial {
     pub gradient: FoliageGradient,
     pub wind: Wind,
     pub distance: DistanceStylization,
+    /// Its palettes (M6 G4b), 1 to [`MAX_PALETTES`], each 1 to [`MAX_PALETTE_TINTS`] tints and
+    /// [`MAX_TINTS`] in all: a zone names one for each kind (`sapphire_zone`'s `FoliageKind::palette`, its
+    /// first where it names none), and a field plant's tint byte picks one of its tints ([`tint_index`]),
+    /// multiplied into the albedo. A plant drawn as an entity, which has no tint byte, takes the first
+    /// palette's first tint. The default is one palette of one white tint: no variety.
+    pub palettes: Vec<FoliagePalette>,
 }
 
 impl Versioned for FoliageMaterial {
-    const VERSION: u32 = 1;
+    /// 1: M1 W6. 2: [`FoliageMaterial::palettes`] (M6 G4b), which a version 1 document leaves out: it reads
+    /// with one palette of one white tint, and draws as before.
+    const VERSION: u32 = 2;
+
+    fn upgrade<D: Decoder>(version: u32, data: D) -> Result<Self, VersionError<D::Error>> {
+        match version {
+            1 => data.decode::<Self>().map_err(VersionError::Decode),
+            found => Err(VersionError::TooOld { found, oldest: 1 }),
+        }
+    }
+}
+
+/// The most palettes a foliage material holds (M6 G4b): its block's palette table has a byte for each.
+pub const MAX_PALETTES: usize = 4;
+
+/// The most tints one palette holds: a plant's tint byte picks among them.
+pub const MAX_PALETTE_TINTS: usize = 8;
+
+/// The most tints a foliage material's palettes hold together: its block packs them in 16 words.
+pub const MAX_TINTS: usize = 16;
+
+/// One named palette of a foliage material (M6 G4b): the tints a kind's plants vary between, each a linear
+/// RGB multiplier of the albedo from 0 to 1, packed to 8 bits a channel.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Reflect)]
+#[type_path = "sapphire::render"]
+#[serde(deny_unknown_fields)]
+pub struct FoliagePalette {
+    /// Unique among the material's palettes: what a zone's foliage document names.
+    pub name: String,
+    pub tints: Vec<[f32; 3]>,
+}
+
+impl Default for FoliagePalette {
+    fn default() -> Self {
+        Self { name: Self::DEFAULT.to_owned(), tints: vec![[1.0; 3]] }
+    }
+}
+
+impl FoliagePalette {
+    /// The name of a version 1 document's one palette, and the default's.
+    pub const DEFAULT: &str = "default";
 }
 
 impl Default for FoliageMaterial {
@@ -76,6 +125,7 @@ impl Default for FoliageMaterial {
             gradient: FoliageGradient::default(),
             wind: Wind::default(),
             distance: DistanceStylization::default(),
+            palettes: vec![FoliagePalette::default()],
         }
     }
 }
@@ -137,7 +187,7 @@ impl Default for Wind {
     }
 }
 
-/// The foliage family's GPU block (WGSL `FoliageParams`). 160 bytes.
+/// The foliage family's GPU block (WGSL `FoliageParams`). 224 bytes.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub struct FoliageParams {
@@ -157,11 +207,18 @@ pub struct FoliageParams {
     pub wind: [f32; 4],
     /// x: start; y: end; z: desaturation; w: 0.
     pub distance: [f32; 4],
-    /// x: flags (bit `i` for texture slot `i`).
+    /// x: flags (bit `i` for texture slot `i`); y: the renderer's (each slot's missing levels); z: the palette
+    /// table (M6 G4b), a byte a palette, its first tint in [`Self::tints`] in the low 4 bits and its count in
+    /// the high 4, 0 for a palette the material lacks.
     pub modes: [u32; 4],
     /// Each texture slot's swizzle code, two to a word.
     pub swizzles: [u32; 4],
+    /// Every palette's tints, one after another, as RGBA8 words ([`pack_tint`]), four a vector, the rest 0: a
+    /// white tint is `0xffff_ffff`, which the shader unpacks to exactly 1.
+    pub tints: [[u32; 4]; MAX_TINTS / 4],
 }
+
+const _: () = assert!(size_of::<FoliageParams>() == 224);
 
 gpu_block!(FoliageParams {
     base_color,
@@ -196,10 +253,84 @@ impl FoliageMaterial {
             gradient_tip: rgb_w(self.gradient.tip, 0.0),
             wind: [self.wind.sway, self.wind.bend, self.wind.flutter, self.wind.flutter_frequency],
             distance: self.distance.gpu(),
-            modes: [bound_bits(&self.textures()), 0, 0, 0],
+            modes: [bound_bits(&self.textures()), 0, self.palette_table(), 0],
             swizzles: pack_swizzles(swizzles),
+            tints: self.packed_tints(),
         }
     }
+
+    /// The names of its palettes, in order: what a zone's foliage document may name, and the index it cooks to.
+    pub fn palette_names(&self) -> impl Iterator<Item = &str> {
+        self.palettes.iter().map(|palette| palette.name.as_str())
+    }
+
+    /// The block's palette table (`modes.z`): each palette's first tint and count, a byte each.
+    fn palette_table(&self) -> u32 {
+        let mut table = 0;
+        let mut first = 0;
+        for (index, palette) in self.palettes.iter().take(MAX_PALETTES).enumerate() {
+            let count = palette.tints.len().min(MAX_PALETTE_TINTS);
+            table |= ((first & 15) | (count << 4)) << (8 * index);
+            first += count;
+        }
+        table as u32
+    }
+
+    /// Every palette's tints as RGBA8 words, one after another, the rest 0.
+    fn packed_tints(&self) -> [[u32; 4]; MAX_TINTS / 4] {
+        let mut words = [0; MAX_TINTS];
+        let tints = self.palettes.iter().flat_map(|palette| palette.tints.iter().take(MAX_PALETTE_TINTS));
+        for (word, tint) in words.iter_mut().zip(tints) {
+            *word = pack_tint(*tint);
+        }
+        bytemuck::cast(words)
+    }
+
+    fn validate_palettes(&self) -> Result<(), MaterialError> {
+        if self.palettes.is_empty() || self.palettes.len() > MAX_PALETTES {
+            return Err(invalid("palettes", "must hold 1 to 4 palettes"));
+        }
+        let mut tints = 0;
+        for (index, palette) in self.palettes.iter().enumerate() {
+            let field = |name: &str| format!("palettes[{index}].{name}");
+            if palette.name.trim().is_empty() {
+                return Err(invalid(&field("name"), "must not be empty"));
+            }
+            if self.palettes[..index].iter().any(|other| other.name == palette.name) {
+                return Err(invalid(&field("name"), "must be unique among the material's palettes"));
+            }
+            if palette.tints.is_empty() || palette.tints.len() > MAX_PALETTE_TINTS {
+                return Err(invalid(&field("tints"), "must hold 1 to 8 tints"));
+            }
+            for (at, tint) in palette.tints.iter().enumerate() {
+                if !tint.iter().all(|channel| (0.0..=1.0).contains(channel)) {
+                    return Err(invalid(
+                        &field(&format!("tints[{at}]")),
+                        "must be between 0 and 1 in every channel",
+                    ));
+                }
+            }
+            tints += palette.tints.len();
+        }
+        if tints > MAX_TINTS {
+            return Err(invalid("palettes", "must hold at most 16 tints in all"));
+        }
+        Ok(())
+    }
+}
+
+/// A linear RGB tint, 0 to 1 a channel, as an RGBA8 word (WGSL `unpack4x8unorm`), alpha 255.
+#[must_use]
+pub fn pack_tint(tint: [f32; 3]) -> u32 {
+    let byte = |channel: f32| (channel.clamp(0.0, 1.0) * 255.0).round() as u32;
+    byte(tint[0]) | byte(tint[1]) << 8 | byte(tint[2]) << 16 | 255 << 24
+}
+
+/// Which of a palette of `count` tints a plant's tint byte `byte` picks: `byte × count / 256`, so the bytes
+/// share the tints evenly (`foliage.wgsl`'s `foliage_tint`).
+#[must_use]
+pub fn tint_index(byte: u8, count: usize) -> usize {
+    usize::from(byte) * count / 256
 }
 
 impl MaterialDocument for FoliageMaterial {
@@ -227,7 +358,8 @@ impl MaterialDocument for FoliageMaterial {
         non_negative("wind.bend", self.wind.bend)?;
         non_negative("wind.flutter", self.wind.flutter)?;
         non_negative("wind.flutter_frequency", self.wind.flutter_frequency)?;
-        self.distance.validate("distance")
+        self.distance.validate("distance")?;
+        self.validate_palettes()
     }
 
     fn textures(&self) -> Vec<Option<AssetId>> {

@@ -268,6 +268,24 @@ pub struct FieldKind {
     /// Hung by a wall stroke (M6 G10): its plants count as vines, and a tier with a
     /// [`FieldSettings::vine_reach`] draws them only that near, at their coarsest level.
     pub vine: bool,
+    /// The palette its plants take in each of its mesh's first 16 material slots (`PALETTE_SLOTS`, M6 G4b,
+    /// `sapphire_zone::CookedFoliageKind::palettes`), two bits a slot from the lowest: the place the kind's palette
+    /// stands among that slot's material's palettes, 0 (its first) where the material doesn't hold it and past
+    /// those slots. Each plant's tint byte picks one of the palette's tints (`foliage.wgsl`'s `foliage_tint`).
+    pub palettes: u32,
+}
+
+/// The material slots [`FieldKind::palettes`] holds a palette for, two bits each:
+/// `sapphire_zone::foliage::PALETTE_SLOTS`, which the renderer doesn't read: the stage's tests hold the two
+/// readings equal.
+const PALETTE_SLOTS: u32 = u32::BITS / 2;
+
+impl FieldKind {
+    /// The palette its mesh's material slot `slot` draws ([`Self::palettes`]).
+    #[must_use]
+    pub fn palette_of(&self, slot: u32) -> u32 {
+        if slot < PALETTE_SLOTS { (self.palettes >> (2 * slot)) & 3 } else { 0 }
+    }
 }
 
 /// A tree kind's impostor atlas (M6 W16, `sapphire_zone::foliage::ImpostorAtlas`) on the GPU: 12 × 12 views of its
@@ -356,6 +374,14 @@ pub struct FieldSettings {
     /// the field holds their chunks and draws and casts none. Every tier's is on.
     #[serde(skip_serializing_if = "is_on")]
     pub vines: bool,
+    /// Whether the grass ring's blades take the ground's colour as they shrink toward its edge (M6 G4b, the
+    /// sandbox's `--grass-edge`, the edge's timed arms). Every tier's is on.
+    #[serde(skip_serializing_if = "is_on")]
+    pub grass_edge: bool,
+    /// A tool's palette for every kind in place of its own (M6 G4b, the sandbox's `--foliage-palette`, `dev`): a
+    /// material holding fewer takes its first. `None`, every tier's, draws each kind's own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub palette: Option<u8>,
 }
 
 fn is_zero(value: &u32) -> bool {
@@ -381,6 +407,8 @@ impl Default for FieldSettings {
             crossfade: true,
             vine_reach: 0,
             vines: true,
+            grass_edge: true,
+            palette: None,
         }
     }
 }
@@ -555,7 +583,8 @@ pub(crate) struct FieldDraw {
     pub crossfade: u32,
 }
 
-/// A field draw's record, `foliage.wgsl`'s `FieldDraw`: 64 bytes, at a dynamic offset. An impostor draw's
+/// A field draw's record, `foliage.wgsl`'s `FieldDraw`: 80 bytes, at a dynamic offset (a stride of the device's
+/// uniform offset alignment, 256 on every backend we ship, so the palette's word costs no memory). An impostor draw's
 /// (M6 W16) holds its frame's centre in `position_offset`, and its radius and a view's share of the atlas's
 /// side in `position_scale`'s x and y.
 #[repr(C)]
@@ -574,6 +603,9 @@ pub(crate) struct FieldDrawBlock {
     pub fade: f32,
     /// 0, or a crossfading chunk's level's crossfade word ([`fade_words`]).
     pub crossfade: u32,
+    /// Its kind's palette (by its mesh slot, [`FieldKind::palette_of`], M6 G4b).
+    pub palette: u32,
+    pub padding: [u32; 3],
 }
 
 /// The band inside the grass ring's edge over which a grass kind's plants shrink into the ground,
@@ -582,7 +614,7 @@ pub(crate) struct FieldDrawBlock {
 /// (`sapphire_world::field::ring::MARGIN`), so every root in it is past the edge.
 pub const GRASS_FADE: f32 = 8.0;
 
-const _: () = assert!(size_of::<FieldDrawBlock>() == 64);
+const _: () = assert!(size_of::<FieldDrawBlock>() == 80);
 
 /// A run of the plant buffer in a draw: its first plant, how many of the draw's plants come before
 /// it, the light list its plants take on the per-object path (M6 G2d; 0 on the clustered path), and
@@ -641,6 +673,8 @@ struct KindSubmesh {
     indices: (u32, u32),
     material: MaterialHandle,
     slot: u32,
+    /// Its material's slot in its mesh, which [`FieldKind::palette_of`] reads (M6 G4b).
+    mesh_slot: u32,
     coverage: Coverage,
 }
 
@@ -791,6 +825,8 @@ struct FieldLists {
     resolved: Vec<KindDraws>,
     /// The frame's grass ring, in metres: its grass kinds' draws fade toward it (M6 W15a).
     grass_ring: f32,
+    /// The frame's [`FieldSettings::palette`].
+    palette: Option<u8>,
     /// Whether the frame's tier draws vines only within a reach (M6 G10): their coarsest level is then near
     /// by construction, so the cap ranks it with the finest.
     vines_near: bool,
@@ -1205,6 +1241,7 @@ impl FieldLists {
         let (eye, settings, preview) = (frame.eye, frame.settings, frame.preview);
         self.grass_ring = settings.grass_ring as f32;
         self.vines_near = settings.vine_reach > 0;
+        self.palette = settings.palette;
         self.listed.clear();
         // The chunks' lights on the per-object path (M6 G2d), chosen again when the frame's change.
         if frame.lights.is_some_and(|lights| lights.changed) || frame.lights.is_some() != self.lit_last {
@@ -1531,6 +1568,10 @@ impl FieldLists {
                     ring: 0.0,
                     fade: GRASS_FADE,
                     crossfade,
+                    palette: self
+                        .palette
+                        .map_or_else(|| self.kinds[kind as usize].palette_of(submesh.mesh_slot), u32::from),
+                    padding: [0; 3],
                 });
                 self.draws.push(FieldDraw {
                     block,
@@ -1578,6 +1619,10 @@ impl FieldLists {
                     ring: if self.kinds[kind as usize].ring_grass { self.grass_ring } else { 0.0 },
                     fade: GRASS_FADE,
                     crossfade,
+                    palette: self
+                        .palette
+                        .map_or_else(|| self.kinds[kind as usize].palette_of(submesh.mesh_slot), u32::from),
+                    padding: [0; 3],
                 });
                 // A fading level's dither discards, which only the alpha-tested variants do.
                 let faded = crossfade != 0 && submesh.coverage == Coverage::Opaque;
@@ -2327,10 +2372,16 @@ fn resolve(record: &MeshRecord, materials: &[MaterialRecord], into: &mut KindDra
     else {
         return;
     };
+    // A submesh's material's slot in the mesh, by the slot's record: the first slot past the palettes' 16 where
+    // none matches, so that it draws its first palette.
+    let mesh_slot = |matches: &dyn Fn(&crate::mesh_pool::SlotRecord) -> bool| {
+        record.slots.iter().position(matches).map_or(u32::MAX, |slot| slot as u32)
+    };
     into.levels.resize_with(record.lods.len().min(LEVELS), Vec::new);
     for (submeshes, level) in record.lods.iter().zip(&mut into.levels) {
         level.clear();
-        level.extend(submeshes.iter().filter(|submesh| submesh.index_count > 0).filter_map(|submesh| {
+        let enumerated = submeshes.iter().enumerate().filter(|(_, submesh)| submesh.index_count > 0);
+        level.extend(enumerated.filter_map(|(place, submesh)| {
             let material = materials.get(submesh.material.handle.index())?;
             if material.family != MaterialFamily::Foliage {
                 return None;
@@ -2340,6 +2391,9 @@ fn resolve(record: &MeshRecord, materials: &[MaterialRecord], into: &mut KindDra
                 indices: (submesh.first_index, submesh.index_count),
                 material: submesh.material.handle,
                 slot: submesh.material.slot,
+                mesh_slot: mesh_slot(&|slot: &crate::mesh_pool::SlotRecord| {
+                    slot.submesh.map(usize::from) == Some(place)
+                }),
                 coverage: variant.coverage,
             })
         }));
@@ -2351,6 +2405,7 @@ fn resolve(record: &MeshRecord, materials: &[MaterialRecord], into: &mut KindDra
             indices: (proxy.first_index, proxy.index_count),
             material: proxy.material.handle,
             slot: proxy.material.slot,
+            mesh_slot: mesh_slot(&|slot: &crate::mesh_pool::SlotRecord| slot.material == proxy.material),
             coverage: Coverage::Opaque,
         })
     });

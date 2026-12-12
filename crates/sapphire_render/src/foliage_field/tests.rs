@@ -34,6 +34,7 @@ fn kind(levels: usize) -> KindDraws {
         indices: (level * 300, 300),
         material: MaterialHandle::from_raw(1),
         slot: 7,
+        mesh_slot: 0,
         coverage: Coverage::Opaque,
     };
     KindDraws {
@@ -65,6 +66,7 @@ fn lists(kinds: &[bool], resolved: Vec<KindDraws>) -> FieldLists {
         ring_grass: false,
         impostor: None,
         vine: false,
+        palettes: 0,
     });
     FieldLists { kinds: kinds.collect(), resolved, ..FieldLists::default() }
 }
@@ -524,6 +526,7 @@ fn tree(levels: usize) -> KindDraws {
         indices: (0, 300),
         material: MaterialHandle::from_raw(2),
         slot: 9,
+        mesh_slot: 0,
         coverage: Coverage::AlphaTest,
     };
     let frame = Sphere { center: Vec3::new(0.0, 4.0, 0.0), radius: 6.0 };
@@ -675,6 +678,7 @@ fn proxied_tree() -> KindDraws {
         indices: (first, 100),
         material: MaterialHandle::from_raw(1),
         slot: 7,
+        mesh_slot: 0,
         coverage,
     };
     KindDraws {
@@ -1045,4 +1049,19 @@ fn a_second_listing_counts_the_impostors_once() {
     let main = &lists.draws[lists.main.clone()];
     assert_eq!(main.iter().filter(|draw| draw.impostor.is_some()).count(), 2, "{main:?}");
     assert_eq!((lists.stats.impostors, lists.stats.impostor_draws), (2, 2), "{:?}", lists.stats);
+}
+
+/// M6 G4b: a kind's palettes draw two bits a mesh slot, the first [`PALETTE_SLOTS`], and every later slot its first palette.
+#[test]
+fn a_kind_draws_its_palette_by_its_meshs_slot() {
+    let kind = FieldKind {
+        mesh: MeshHandle::from_raw(0),
+        casts_shadows: false,
+        ring_grass: false,
+        impostor: None,
+        vine: false,
+        palettes: 1 << 2 | 3 << 30,
+    };
+    let drawn: Vec<u32> = [0, 1, 2, 15, 16, u32::MAX].iter().map(|&slot| kind.palette_of(slot)).collect();
+    assert_eq!(drawn, [0, 1, 0, 3, 0, 0]);
 }

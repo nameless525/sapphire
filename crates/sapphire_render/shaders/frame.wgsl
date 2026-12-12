@@ -35,7 +35,8 @@ struct FrameUniforms {
     sky_horizon: vec4<f32>,
     sky_ground: vec4<f32>,
     // x: time in seconds. The app wraps it (to an hour in the sandbox) to keep f32 precision,
-    // so use it only for effects that are periodic or tolerate the jump.
+    // so use it only for effects that are periodic or tolerate the jump. y: how much of the sun's light gathers into
+    // caustics under water (M6 H4, `water::sun_gathers`), 0 to 1. zw: 0.
     time: vec4<f32>,
     // Local lights and their lists, and the cluster grid's depth slices (see lights.wgsl).
     lights: vec4<u32>,
@@ -84,6 +85,10 @@ struct FrameUniforms {
     cover: vec4<f32>,
     // The water the main view's camera is in (M6 W4; see "Under water" below): zeros out of any.
     under_water: UnderwaterUniforms,
+    // Where the caustics' pattern stands at the frame's time (M6 H4, `water::CausticFrame`, water_caustics.wgsl): its
+    // bends' phases; its first and second lattices' drifts; its third's and fourth's; and its fifth's, then how far
+    // along X and Z the sun's ray in water leans a metre down.
+    caustics: array<vec4<f32>, 4>,
 }
 
 // The water the main view's camera is in (M6 W4, `sapphire_render::fog::GpuUnderwater`).

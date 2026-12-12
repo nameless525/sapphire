@@ -1966,7 +1966,7 @@ fn is_zero(value: &u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Supersample;
+    use crate::{Supersample, WaterCaustics};
 
     /// A device whose adapter reports no vendor and no name, which the GPU table never knows.
     fn device(class: FormFactor, gpu: GpuKind, backend: GpuBackend, ram_gib: u32) -> DeviceProfile {
@@ -2287,13 +2287,22 @@ mod tests {
                 // Spec §3.3's proposed row (M6 N8b): 24,000 and 16,000 stateless particles.
                 stateless_particles: if id == TierId::DesktopHigh { 24_000 } else { 16_000 },
                 // The sea's grid (M6 H1b): Desktop-Low 6 rings of 48 squares, Desktop-High the default 7 of 64; both
-                // refract (M6 W4).
+                // refract (M6 W4) and draw the sun's caustics, with the dive pass (M6 H4).
                 water: if id == TierId::DesktopHigh {
-                    WaterSettings { refraction: true, ..WaterSettings::default() }
+                    WaterSettings {
+                        refraction: true,
+                        caustics: WaterCaustics::Dive,
+                        ..WaterSettings::default()
+                    }
                 } else {
                     let ocean =
                         crate::OceanSettings { rings: 6, cells: 48, ..crate::OceanSettings::default() };
-                    WaterSettings { ocean, refraction: true, ..WaterSettings::default() }
+                    WaterSettings {
+                        ocean,
+                        refraction: true,
+                        caustics: WaterCaustics::Dive,
+                        ..WaterSettings::default()
+                    }
                 },
                 // Spec §3.4's grass rings (M6 W15a): 60 and 45 m.
                 foliage_field: FieldSettings {

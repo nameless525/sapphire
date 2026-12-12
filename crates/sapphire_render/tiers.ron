@@ -81,6 +81,11 @@
 //   32 and 16); the rest hold their rest pose. The stage's, on the CPU, each a twin sample (five for a hull).
 //   `ring_events` (M6 W5): the most ring events at points the water draws, a swimmer's strokes, entries and wake,
 //   those that show most (32, 32, 16 and 8); the stage keeps them, the water reads them from its own buffer.
+//   `caustics` (M6 H4): the sunlight the surface gathers into lines: `Surface`, on the bed through the surface
+//   (Mobile-High); `Dive`, also on everything under it while the camera is under, in a pass of its own, with the
+//   picture's wobble through the bends (the desktops, which read the scene's depth); none on Mobile-Low (left out,
+//   off). H4's kill lines: the dive pass over 0.15 ms at 1440p on Desktop-High (probe `water-caustics`), the lines
+//   through the surface over 0.03 ms (`water-caustics-surface`).
 // - `foliage_field` (M6 G2a): the foliage field's distances, in whole metres, past which a chunk
 //   of plants draws its mesh's level 1, 2 and 3 (finer again only within 90% of a switch), and the
 //   most field draws a view makes, the exit test 11 foliage row's 150 / 150 / 60 / 40, the coarsest
@@ -434,7 +439,7 @@
                 beams: (cap: 8),
                 water: (scene_depth: true, reflection: ProbeBox, ripple_layers: 2, sparkles: true, bed_band: true, waves: 4,
                     flow_phases: 2, ocean: (rings: 7, cells: 64, spacing: 0.5, waves: true, shore: true), refraction: true,
-                    rain_rings: 3, whitecaps: true, floaters: 64, ring_events: 32),
+                    rain_rings: 3, whitecaps: true, floaters: 64, ring_events: 32, caustics: Dive),
                 foliage_field: (enabled: true, level_distances: (40, 90, 160), max_draws: 150, proxies: true, crossfade: true, impostors: true, grass_ring: 60),
                 grass_trail: (texels: 256, extent: 32, near_bodies: 0),
                 snow_press: (texels: 512),
@@ -510,7 +515,7 @@
                 beams: (cap: 8),
                 water: (scene_depth: true, reflection: ProbeBox, ripple_layers: 2, sparkles: true, bed_band: true, waves: 4,
                     flow_phases: 2, ocean: (rings: 6, cells: 48, spacing: 0.5, waves: true, shore: true), refraction: true,
-                    rain_rings: 3, whitecaps: true, floaters: 64, ring_events: 32),
+                    rain_rings: 3, whitecaps: true, floaters: 64, ring_events: 32, caustics: Dive),
                 foliage_field: (enabled: true, level_distances: (40, 90, 160), max_draws: 150, proxies: true, crossfade: true, impostors: true, grass_ring: 45),
                 grass_trail: (texels: 256, extent: 32, near_bodies: 0),
                 snow_press: (texels: 512),
@@ -586,7 +591,7 @@
                 beams: (cap: 4),
                 water: (scene_depth: false, reflection: Probe, ripple_layers: 2, sparkles: false, bed_band: false, waves: 4,
                     flow_phases: 2, ocean: (rings: 5, cells: 32, spacing: 1.0, waves: true, shore: true),
-                    rain_rings: 1, whitecaps: true, floaters: 32, ring_events: 16),
+                    rain_rings: 1, whitecaps: true, floaters: 32, ring_events: 16, caustics: Surface),
                 foliage_field: (enabled: true, level_distances: (30, 70, 120), max_draws: 60, proxies: true, crossfade: false, impostors: true, grass_ring: 40),
                 grass_trail: (texels: 128, extent: 32, near_bodies: 0),
                 snow_press: (texels: 256),

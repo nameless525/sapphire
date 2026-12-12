@@ -28,6 +28,7 @@ use crate::post::PostShape;
 use crate::precipitation::PrecipitationDraw;
 use crate::shaders::BuildOn;
 use crate::temporal::TemporalStats;
+use crate::vfx::VfxParts;
 
 /// What the live renderer had built when a tier's build started: what the build builds, and what it checks
 /// again when it's taken.
@@ -39,7 +40,7 @@ struct Held {
     /// ([`Ambient::held`](crate::ambient::Ambient)).
     ambient: (bool, bool, bool),
     /// The effects' pipelines, the sprites' and the meshes', with the mask's or not.
-    effects: Option<crate::vfx::VfxParts>,
+    effects: Option<VfxParts>,
     /// The sky's variants, as bits.
     sky: u8,
     /// The rain's pass (M6 W6), made or not: its pipeline draws after temporal AA's resolve on a tier with it and
@@ -338,7 +339,7 @@ fn build(
     next.post.build_held(&held.post, on);
     if let Some(parts) = held.effects {
         // The sprites' twins over froxel fog's grid (M6 V14b) only where the next tier draws the grid.
-        let parts = crate::vfx::VfxParts { lookups: parts.lookups && next.froxels_drawn(), ..parts };
+        let parts = VfxParts { lookups: parts.lookups && next.froxels_drawn(), ..parts };
         next.vfx.build(&next.shaders, parts, on);
     }
     next.sky.build_ready(held.sky, on);
@@ -359,6 +360,12 @@ fn build(
         next.make_precipitation_lookups();
     }
     next.water.build(&next.shaders, on, held.water);
+    // The bends with them where the tier dives (M6 H4), as a load with water declares them there: the tier left may
+    // have had none.
+    if held.water != crate::water::WaterParts::default() && next.water.has_dive() {
+        next.vfx.build(&next.shaders, VfxParts { distortion: true, ..VfxParts::default() }, on);
+        next.post.build_distortion(on);
+    }
     if held.terrain {
         // Kept for the take's terrain, which finds them built so.
         next.terrain_pipelines();

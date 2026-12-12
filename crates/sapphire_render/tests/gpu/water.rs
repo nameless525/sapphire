@@ -26,11 +26,13 @@
 //! and nowhere else; Desktop-High draws the same with it on or off, and with no water or no character Mobile-High's
 //! mirror makes nothing and draws as off. And froxel fog over water (M6 V14b): a lake's pixel takes the air's light
 //! down to its surface, from a lamp above it, and none from a lamp below it that lights the bed where no water is.
-//! Run with
+//! And the sun's caustics (M6 H4), in `water/caustics.rs`. Run with
 //! `cargo test -p sapphire_render --test gpu water:: -- --ignored --test-threads=1`.
 //!
 //! Post shows linear values as they are; the sky, the hemisphere and the key are set per test so a pixel holds
 //! only the light the test reads.
+
+mod caustics;
 
 use std::sync::Arc;
 
@@ -45,7 +47,7 @@ use sapphire_assets::mesh::{
 };
 use sapphire_assets::texture::Swizzle;
 use sapphire_look::water::{MAX_WAVES, ResolvedWaves, SeaState, ShoreMap, ShoreTrain};
-use sapphire_look::{Precipitation, PrecipitationKind};
+use sapphire_look::{Celestial, Precipitation, PrecipitationKind};
 use sapphire_render::graph::{FrameGraph, GraphExecutor};
 use sapphire_render::precipitation::encode_height;
 use sapphire_render::quality::{TierId, TierTable};
@@ -54,10 +56,10 @@ use sapphire_render::{
     AmbientLight, BloomParams, CameraData, CharacterBody, CharacterFace, CharacterInstance,
     CharacterLighting, ColorGrade, DirectionalLight, Fog, FramePacket, FramePacketRing, FroxelAir, HeightFog,
     InstanceId, LightKind, LocalLight, MainDepth, MaterialDrive, MaterialHandle, MeshInstance, Msaa,
-    PipelineInventory, PostParams, PrecipitationFrame, PrecipitationSettings, RenderSettings, RenderStats,
-    Renderer, RingEvent, ScreenReflections, ShaderFile, ShelterMap, SkyGradient, ToneCurve, Underwater,
-    ViewData, Vignette, WaterFall, WaterFalls, WaterHandle, WaterInfo, WaterLook, WaterSettings,
-    WaterSurface, Weather,
+    PipelineInventory, PostEffects, PostParams, PrecipitationFrame, PrecipitationSettings, RenderSettings,
+    RenderStats, Renderer, RingEvent, ScreenReflections, ShaderFile, ShelterMap, SkyGradient, ToneCurve,
+    Underwater, VfxBend, VfxDistortion, ViewData, Vignette, WaterFall, WaterFalls, WaterHandle, WaterInfo,
+    WaterLook, WaterSettings, WaterSurface, Weather,
 };
 use sapphire_rhi::{GpuContext, GpuContextDesc, GpuInstance, GpuInstanceDesc, wgpu};
 
@@ -321,6 +323,16 @@ pub(super) struct Harness {
     still_water: bool,
     /// The water the camera is in (M6 W4): none unless a test puts it under.
     underwater: Option<Underwater>,
+    /// The fog over the frame (M6 H4): none unless a test lays some.
+    fog: Fog,
+    /// How far into the night the frame is (M6 H4): day unless a test says.
+    day_night: f32,
+    /// The sun and the moon in the sky (M6 H4): the sun overhead unless a test sets it.
+    celestial: Celestial,
+    /// The screen effects (M6 H4): none unless a test asks.
+    effects: PostEffects,
+    /// A bend over the frame (M6 H4): none unless a test lays one.
+    bend: Option<VfxDistortion>,
     /// What falls and the shelter over it (M6 H6): dry unless a test rains.
     precipitation: PrecipitationFrame,
     /// The weather's wetness inputs (M5 L4): dry unless a test wets the frame.
@@ -369,6 +381,11 @@ impl Harness {
             sea: 0.0,
             still_water: false,
             underwater: None,
+            fog: Fog::default(),
+            day_night: 0.0,
+            celestial: Celestial::default(),
+            effects: PostEffects::default(),
+            bend: None,
             precipitation: PrecipitationFrame::default(),
             weather: Weather::DRY,
             ring_events: Vec::new(),
@@ -418,11 +435,15 @@ impl Harness {
         packet.sea = self.sea;
         packet.still_water = self.still_water;
         packet.underwater = self.underwater;
+        packet.fog = self.fog;
+        packet.celestial = self.celestial;
         packet.precipitation = self.precipitation.clone();
         packet.weather = self.weather;
         packet.ring_events.clone_from(&self.ring_events);
         packet.characters.extend_from_slice(&self.characters);
-        packet.post = passthrough();
+        packet.post = PostParams { effects: self.effects, ..passthrough() };
+        packet.day_night = self.day_night;
+        packet.vfx.distortions.extend(self.bend);
         packet.instances.changed.append(&mut self.added);
         (self.fill)(packet);
         self.renderer.prepare(&self.gpu, self.packets.current());

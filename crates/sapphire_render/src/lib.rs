@@ -1115,8 +1115,9 @@ pub use screen_reflections::{ScreenReflectionStats, ScreenReflections};
 pub use snow_press::{SnowPressSettings, SnowPressStats};
 pub use unseen::UnseenDraws;
 pub use water::{
-    MAX_FALLS, MAX_RING_EVENTS, OceanSettings, RING_EVENT_LIFE, RING_EVENT_SPEED, RingEvent, WaterFall,
-    WaterFalls, WaterHandle, WaterInfo, WaterLook, WaterReflection, WaterSettings, WaterStats, WaterSurface,
+    MAX_FALLS, MAX_RING_EVENTS, OceanSettings, RING_EVENT_LIFE, RING_EVENT_SPEED, RingEvent, WaterCaustics,
+    WaterFall, WaterFalls, WaterHandle, WaterInfo, WaterLook, WaterReflection, WaterSettings, WaterStats,
+    WaterSurface,
 };
 pub use wind::WindSettings;
 // The frame's look, which the packet carries and time of day resolves: plain data of a crate of

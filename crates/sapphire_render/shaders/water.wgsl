@@ -3,7 +3,7 @@
 // the fog cards, blended over what the pass drew under it and writing no depth. The program is frame.wgsl,
 // materials.wgsl, lights.wgsl, ambient.wgsl, the probes' read and reflections.wgsl (the light, fog and probe
 // helpers it shares with the environment, called as they stand), then rings.wgsl (W7's ring include), waves.wgsl
-// (H1a's waves), ocean_grid.wgsl (H1b's ring grid) and this file.
+// (H1a's waves), ocean_grid.wgsl (H1b's ring grid), water_caustics.wgsl (H4's caustics) and this file.
 //
 // - **The sea** (M6 H1b) draws through its own pair of pipelines: `vs_ocean` stands each ring's vertex of the grid
 //   that follows the camera (`ocean_grid.wgsl`) at the sea's height (`WaterBody::shape.y`), and the same
@@ -68,6 +68,8 @@
 //   started the pixel's ray on the body's rest surface, facing up (`vs_water_rest`'s depth, or the sea's rest
 //   plane), and the read moves by the waves' and ripples' tilt, so the bank and whoever stands on it waver in the
 //   lake as its probe does; where the trace misses or leaves the screen, the probe, its box or the sky stays.
+// - **Caustics** (M6 H4, `WATER_CAUSTICS`: all but Mobile-Low): the sun's light in lines on the bed, seen through the
+//   surface where it lets the bed show (`water_caustics`), the pattern read once, riding a river's current.
 // - **Out:** premultiplied, `One, OneMinusSrcAlpha`: the background keeps what neither the water's body nor the
 //   reflection covers. The fog in front covers it as it does any surface, for the share it covers. Scene
 //   colour's alpha (post's character mask) is kept.
@@ -229,6 +231,8 @@ override WATER_WHITECAPS: bool = false;
 override WATER_RING_EVENTS: u32 = 0u;
 // The foam a ring event's crest draws at its steepest (M6 W5): the white rings a stroke and a wake leave.
 const WATER_EVENT_LIP: f32 = 0.4;
+// Whether the bed shows the sun's caustics through the surface (M6 H4; `WaterSettings::caustics`).
+override WATER_CAUSTICS: bool = false;
 // Screen-space reflections are read (M6 W10, `screen_reflections::override_constant::READ`): a renderer that
 // traces them, the desktops'.
 override SCREEN_REFLECTIONS: bool = false;
@@ -717,6 +721,50 @@ fn water_reflection(position: vec3<f32>, reflected: vec3<f32>, roughness: f32) -
     return light;
 }
 
+// The reach of running water's ride, metres, from which the caustics' contrast goes all the way down where a phase
+// starts over: one shorter moves them by less than their edges are wide.
+const WATER_CAUSTIC_REACH: f32 = 0.005;
+
+// The caustics' ride on running water (M6 H4): how far down the current the pattern lies at `time`, metres, and how
+// much of its contrast shows, at `speed`, `rate` and `start` as `water_ride` takes them. The pattern rides the leading
+// phase alone, so it's read once, easing to its mean where the next takes over and it starts over half a reach
+// upstream; by the ride's reach, so water coming to rest, whose ride is nothing, keeps its whole pattern. The
+// lines go out twice a cycle, so a material's shorter than a second (`flow.cycle` goes down to a quarter) is taken as
+// one: they never go out more than twice a second.
+fn water_caustic_ride(time: f32, rate: f32, speed: f32, start: f32) -> vec2<f32> {
+    let calm = min(rate, 1.0);
+    let first = water_ride(time, calm, speed, start, 0u);
+    let second = water_ride(time, calm, speed, start, 1u);
+    let ride = select(second, first, first.y >= second.y);
+    let eased = water_step(0.0, WATER_CAUSTIC_REACH, speed / max(calm, 1e-4));
+    return vec2<f32>(ride.x, mix(1.0, 2.0 * ride.y - 1.0, eased));
+}
+
+// The caustics' light on the bed `depth` metres under the surface at `position`, seen along `dir` (M6 H4), before what
+// the water lets through of it: the sun's light on a level bed (`sun`) in the pattern's lines, coloured by the body's
+// bed. On running water the pattern rides the current (`running` from `water_running`).
+fn water_caustics(
+    position: vec3<f32>,
+    dir: vec3<f32>,
+    flow: vec2<f32>,
+    running: vec3<f32>,
+    depth: f32,
+    footprint: f32,
+    sun: vec3<f32>,
+) -> vec3<f32> {
+    let params = water_body.params;
+    var bed = position.xz + dir.xz * (depth / max(abs(dir.y), 0.1));
+    var shown = 1.0;
+    if water_body.flow.x > 0.0 {
+        let ride = water_caustic_ride(frame.time.x, params.flow.y, running.x * params.flow.x, running.y);
+        bed -= flow / max(length(flow), 1e-4) * ride.x;
+        shown = ride.y;
+    }
+    let gathered = mix(CAUSTIC_MEAN, caustic_gathered(bed, depth, footprint), shown);
+    let light = CAUSTIC_THROUGH * gathered * smoothstep(0.0, CAUSTIC_FOCUS, depth);
+    return params.bed.rgb * sun * (light * saturate(frame.sun_direction.y));
+}
+
 // A premultiplied colour with the frame's fog in front of it, for the share of the pixel it covers.
 fn water_fogged(color: vec4<f32>, position: vec3<f32>) -> vec4<f32> {
     var result = color;
@@ -1032,7 +1080,16 @@ fn fs_water(in: WaterVaryings) -> @location(0) vec4<f32> {
     let film = WATER_WET_FILM * (1.0 - water_step(0.0, margin, -info.shore)) * f32(info.shore < 0.0);
 
     let water_cover = 1.0 - (1.0 - cover) * (1.0 - fresnel);
-    let rgb = body * cover * (1.0 - fresnel) + env * fresnel + shine;
+    var rgb = body * cover * (1.0 - fresnel) + env * fresnel + shine;
+    if WATER_CAUSTICS {
+        // Of the share of the bed the surface lets through, none on the bank past the shore, and as the hour and the
+        // storm have it (`frame.time.y`, M6 H4): worked out only where some of it shows.
+        let open = (1.0 - water_cover) * water_step(0.0, WATER_EDGE, info.shore);
+        let shown = open * lit * frame.time.y;
+        if shown > 0.0 {
+            rgb += shown * water_caustics(in.world_position, dir, info.flow, running, depth, footprint, sun);
+        }
+    }
     let alpha = 1.0 - (1.0 - water_cover) * (1.0 - film);
     var color = water_fogged(vec4<f32>(rgb * (1.0 - film), alpha), in.world_position);
     if WATER_REFRACTION {

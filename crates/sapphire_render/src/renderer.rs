@@ -1252,8 +1252,8 @@ pub struct Renderer {
     view_bind_group: wgpu::BindGroup,
     /// Bytes between views in [`Self::view_uniforms`]: a view's size, aligned for dynamic offsets.
     view_stride: u32,
-    /// The sky's pipelines, uniforms, default material and cube.
-    sky: Sky,
+    /// The sky's pipelines, uniforms, default material and cube, boxed for the renderer's size (M6 H4).
+    sky: Box<Sky>,
     /// The frame's local lights, their lists and the cluster pass.
     lights: Lights,
     /// The frame's characters and their light rigs.
@@ -1264,6 +1264,8 @@ pub struct Renderer {
     /// pool hands the same texture, so steady frames create none, and let go on a frame that doesn't
     /// share (or has no view), so it never keeps a texture the pool let go.
     character_values_group: crate::bind_cache::CachedBindGroup<1>,
+    /// The dive pass's group of the scene prepass's depth and normals (M6 H4), kept and let go as the one above.
+    water_dive_group: crate::bind_cache::CachedBindGroup<2>,
     /// Scratch for counting the characters with the bangs' shadow.
     character_scratch: Vec<u32>,
     /// The key light's shadow maps, their passes and each frame's plan. Boxed: with the spot tiles it
@@ -1408,6 +1410,8 @@ struct Shared {
 #[derive(Debug)]
 struct PreparedFrame {
     camera: CameraData,
+    /// The camera is under water while the sun gathers into caustics (M6 H4): the frame may take the dive pass.
+    dives: bool,
     constants: FrameUniforms,
     /// How hard the packet's wind field pushes foliage, which grows its bounds for culling.
     wind: WindPush,
@@ -1839,11 +1843,12 @@ impl Renderer {
             view_uniforms,
             view_bind_group,
             view_stride,
-            sky,
+            sky: Box::new(sky),
             lights,
             characters,
             character_prepass,
             character_values_group: Default::default(),
+            water_dive_group: Default::default(),
             character_scratch: Vec::new(),
             shadows: Box::new(shadows),
             wind,
@@ -3647,7 +3652,7 @@ impl Renderer {
                 inventory.insets,
                 &inventory.color_vision,
                 inventory.focus,
-                inventory.distortion,
+                self.declares_bends(inventory),
                 on,
             ),
             vfx: self.vfx.warm(
@@ -3656,7 +3661,7 @@ impl Renderer {
                     meshes: inventory.effect_meshes,
                     decals: inventory.decals,
                     stamps: inventory.footprints,
-                    distortion: inventory.distortion,
+                    distortion: self.declares_bends(inventory),
                     mask: true,
                     sheets: inventory.effect_sheets,
                     banded: inventory.effect_bands,
@@ -3751,6 +3756,12 @@ impl Renderer {
             constants.push((crate::fog::override_constant::UNDER_WATER, 1.0));
         }
         constants
+    }
+
+    /// Whether a load that declares `inventory` declares the bends (M5 L6): its effects bend the picture, or it has
+    /// water on a tier that dives, whose picture wobbles while the camera is under (M6 H4).
+    fn declares_bends(&self, inventory: &PipelineInventory) -> bool {
+        inventory.distortion || ((inventory.water || inventory.ocean) && self.water.has_dive())
     }
 
     /// Whether a load that declares `inventory` makes the receivers cast the storm deck's shadow (M6 V12): it may
@@ -3948,7 +3959,7 @@ impl Renderer {
                 meshes: inventory.effect_meshes,
                 decals: inventory.decals,
                 stamps: inventory.footprints,
-                distortion: inventory.distortion,
+                distortion: renderer.declares_bends(inventory),
                 mask: true,
                 sheets: inventory.effect_sheets,
                 banded: inventory.effect_bands,
@@ -3970,7 +3981,7 @@ impl Renderer {
             if inventory.focus {
                 renderer.post.build_focus(on);
             }
-            if inventory.distortion {
+            if renderer.declares_bends(inventory) {
                 renderer.post.build_distortion(on);
             }
             for &dichromacy in &inventory.color_vision {
@@ -4602,6 +4613,7 @@ impl Renderer {
         self.prepared =
             main_view.zip(fog.as_ref()).zip(volumes).map(|((view, fog), volumes)| PreparedFrame {
                 camera: view.camera,
+                dives: underwater.on() && crate::water::sun_gathers(packet) > 0.0,
                 constants: FrameUniforms::new(packet, lights, self.outline_distance, fog.uniforms)
                     .with_fog_volumes(volumes)
                     .with_rain(rain, place)
@@ -4694,6 +4706,7 @@ impl Renderer {
             self.fog_cards.no_view();
             // As the cards' groups: a stretch with no view records nothing, while the pool still evicts.
             self.character_values_group = Default::default();
+            self.water_dive_group = Default::default();
             0
         };
         if unsupported_cards != 0 && self.stats.fog.unsupported_cards == 0 {
@@ -5170,7 +5183,7 @@ impl Renderer {
             }
             return self.record_held(graph, target, output);
         }
-        let PreparedFrame { camera, mut constants, wind } = self.prepared.take()?;
+        let PreparedFrame { camera, dives, mut constants, wind } = self.prepared.take()?;
         let cut = self.pending_cut;
         let output = graph.size(target);
         // On a lost device the frame's work would do nothing, and the staging belt can't map the
@@ -5223,6 +5236,8 @@ impl Renderer {
         if let Some(draw) = self.froxels.as_deref_mut() {
             draw.follow_sea(&self.queue, self.water.sea_drawn());
         }
+        // And the dive's caustics (M6 H4), where the camera is under water by day.
+        self.water.set_dive(dives);
         // And their surfaces a water debug view draws (M6 H7).
         if let Some((draws, depth_format)) = self.debug_views.as_deref_mut().and_then(DebugViews::water_draws)
         {
@@ -5371,6 +5386,7 @@ impl Renderer {
             ref mut characters,
             ref character_prepass,
             ref mut character_values_group,
+            ref mut water_dive_group,
             ref shadows,
             ref wind,
             ref field,
@@ -6143,6 +6159,7 @@ impl Renderer {
         let card_depth = (card_depth_fade && !card_draws.is_empty()).then_some(targets.depth);
         // The water reads the same depth for its thickness where its tier does (M6 W3b).
         let water_depth = (water.reads_depth() && water.draws()).then_some(targets.depth);
+        let dive = water.dive_draw();
         let mut main = graph
             .add_pass(MAIN_PASS)
             .weight(pass_weight::SCENE)
@@ -6371,6 +6388,42 @@ impl Renderer {
                 view_draws.counter.add(&drawn);
             }
         });
+        // The dive's caustics (M6 H4): a triangle multiplying what's drawn under the water's surface, before the
+        // resolve, its points from the scene prepass's depth and normals.
+        if let Some(dive) = dive {
+            graph
+                .add_pass(crate::water::DIVE_PASS)
+                .read(targets.depth)
+                .read(targets.normals)
+                .read(scene_color)
+                .write(scene_color)
+                .record(move |ctx| {
+                    let reads = water_dive_group.get_at(
+                        device,
+                        labels.then_some(crate::water::DIVE_PASS),
+                        &dive.layout,
+                        &[ctx.view(targets.depth), ctx.view(targets.normals)],
+                        &crate::water::DIVE_BINDINGS,
+                    );
+                    let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: labels.then_some(crate::water::DIVE_PASS),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: ctx.view(scene_color),
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                        })],
+                        timestamp_writes: ctx.timestamp_writes(),
+                        ..Default::default()
+                    });
+                    bind(&mut pass);
+                    let world = groups.frame.get(FrameGroup::World);
+                    view_draws.counter.add(&dive.draw(&mut pass, world, reads));
+                });
+        } else {
+            // As the character values' group: a frame that doesn't dive lets the pool's targets go.
+            *water_dive_group = Default::default();
+        }
         // The unseen draws' pass (M6 J7), over the depth the main pass finished with: its own, or the scene
         // prepass's it tested `Equal` against.
         if let Some(counter) = unseen {

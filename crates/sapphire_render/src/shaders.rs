@@ -153,6 +153,8 @@ pub enum ShaderFile {
     GrassTrail,
     /// The sea's ring grid (M6 H1b): where a ring's vertex stands and how far the waves move it, after waves.wgsl.
     OceanGrid,
+    /// The sun's caustics (M6 H4), in the water's program before its own file: the surface's and the dive pass's.
+    WaterCaustics,
     /// The water surface (M6 W3b).
     Water,
     /// Terrain's vertex stage (M6 W13a): where a patch's vertex stands and its height, which terrain's
@@ -175,7 +177,7 @@ pub enum ShaderFile {
 }
 
 impl ShaderFile {
-    pub const ALL: [Self; 56] = [
+    pub const ALL: [Self; 57] = [
         Self::Frame,
         Self::Materials,
         Self::Lights,
@@ -224,6 +226,7 @@ impl ShaderFile {
         Self::Waves,
         Self::GrassTrail,
         Self::OceanGrid,
+        Self::WaterCaustics,
         Self::Water,
         Self::Terrain,
         Self::TerrainFetch,
@@ -285,6 +288,7 @@ impl ShaderFile {
             Self::Waves => "waves.wgsl",
             Self::GrassTrail => "grass_trail.wgsl",
             Self::OceanGrid => "ocean_grid.wgsl",
+            Self::WaterCaustics => "water_caustics.wgsl",
             Self::Water => "water.wgsl",
             Self::Terrain => "terrain.wgsl",
             Self::TerrainFetch => "terrain_fetch.wgsl",
@@ -379,6 +383,7 @@ impl ShaderFile {
             Self::Waves => include_str!("../shaders/waves.wgsl"),
             Self::GrassTrail => include_str!("../shaders/grass_trail.wgsl"),
             Self::OceanGrid => include_str!("../shaders/ocean_grid.wgsl"),
+            Self::WaterCaustics => include_str!("../shaders/water_caustics.wgsl"),
             Self::Water => include_str!("../shaders/water.wgsl"),
             Self::Terrain => include_str!("../shaders/terrain.wgsl"),
             Self::TerrainFetch => include_str!("../shaders/terrain_fetch.wgsl"),
@@ -567,6 +572,7 @@ impl Program {
                 F::Rings,
                 F::Waves,
                 F::OceanGrid,
+                F::WaterCaustics,
                 F::Water,
             ],
             Self::Terrain => &[
@@ -622,6 +628,7 @@ impl Program {
                 F::Rings,
                 F::Waves,
                 F::OceanGrid,
+                F::WaterCaustics,
                 F::Water,
             ],
             (Self::Outline, ProbeRead::CubeArray) => &[
@@ -1337,7 +1344,7 @@ mod tests {
             Program::Froxels,
             &["cs_froxel_light", "cs_froxel_integrate", "vs_froxel_composite", "fs_froxel_composite"],
         ),
-        (Program::Water, &["vs_water", "fs_water", "fs_water_underside"]),
+        (Program::Water, &["vs_water", "fs_water", "fs_water_underside", "vs_water_dive", "fs_water_dive"]),
         (
             Program::Terrain,
             &[
@@ -2284,6 +2291,7 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
                     shelter,
                     cover,
                     under_water,
+                    caustics,
                 }),
             ),
             ("FogUniforms", offsets!(GpuFog { near, far, height, shape, light })),

@@ -28,7 +28,8 @@ pub(crate) struct FrameUniforms {
     /// authored rates complete whole cycles in it, so they never jump at the wrap: the anime
     /// character family packs its breaths, drift and sparkle so ([`material::whole_cycles`], review
     /// RS-003), and fog cards round their drift in the shader; star twinkle needn't. Motion that
-    /// isn't periodic (cloud drift) is reduced on the CPU in `f64` instead.
+    /// isn't periodic (cloud drift) is reduced on the CPU in `f64` instead. y: how much of the sun's light gathers
+    /// into caustics under water, 0 to 1 (M6 H4, `water::sun_gathers`); zw: 0.
     pub time: [f32; 4],
     /// Light and list counts (see `LightUniforms`).
     pub lights: [u32; 4],
@@ -77,6 +78,8 @@ pub(crate) struct FrameUniforms {
     /// The water the main view's camera is in (M6 W4, `FramePacket::underwater`), WGSL's `under_water`: zeros out
     /// of any, and in every view but the main one. Set by [`Self::with_underwater`].
     pub under_water: GpuUnderwater,
+    /// Where the water's caustics stand at the frame's time (M6 H4), WGSL's `caustics`.
+    pub caustics: crate::water::CausticFrame,
 }
 
 impl FrameUniforms {
@@ -94,7 +97,7 @@ impl FrameUniforms {
             sky_horizon: frame.sky.horizon.extend(1.0).to_array(),
             sky_ground: frame.sky.ground.extend(1.0).to_array(),
             // NaN clamps to 0, so a bad packet draws day rather than spreading NaN.
-            time: [material::shader_time(frame.time_seconds), 0.0, 0.0, 0.0],
+            time: [material::shader_time(frame.time_seconds), crate::water::sun_gathers(frame), 0.0, 0.0],
             lights: lights.lights,
             clusters: lights.clusters,
             day_night: frame.day_night,
@@ -116,6 +119,7 @@ impl FrameUniforms {
             fog,
             fog_volumes: GpuFogVolumes::default(),
             under_water: GpuUnderwater::default(),
+            caustics: crate::water::CausticFrame::new(frame.time_seconds, toward_sun),
         }
     }
 

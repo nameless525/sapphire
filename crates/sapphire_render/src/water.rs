@@ -89,6 +89,21 @@
 //!   [`RING_EVENT_SPEED`], slower than a swimmer, so behind her they meet in a V. No pipeline, pass or texture is
 //!   added. The buffer's header holds the count in its first word; its second and third carry the characters'
 //!   mirror's plane height and gate width (M6 W11, f32 bits, `Water::set_mirror`), and its fourth is free.
+//! - **Caustics** (M6 H4, [`WaterSettings::caustics`], `shaders/water_caustics.wgsl`): the sunlight the moving surface
+//!   gathers into lines on what lies under it, a generated pattern (no texture) that leans with the sun, eases to
+//!   its mean where its lines grow finer than a pixel, and is gone in shadow, at night and in a full storm. How much
+//!   of the light gathers (`sun_gathers`, from the sun's own height, so the moon makes none, and less in a storm)
+//!   and where the pattern stands at the frame's time (`CausticFrame`) are the frame's uniforms, worked out here
+//!   once. **Through the surface** ([`WaterCaustics::Surface`], all but Mobile-Low) the surface's own pixels add it
+//!   to the bed they let through, one read of the pattern a pixel, under the `WATER_CAUSTICS` override. **The dive
+//!   pass** ([`WaterCaustics::Dive`], the desktops, [`DIVE_PASS`]): on a frame whose camera is under water by day,
+//!   short of a full storm, one triangle after the main pass multiplies what's drawn under the surface by one more
+//!   than the light there, its points rebuilt from the scene prepass's depth: no copy, no target, and scene colour's
+//!   alpha left alone. The light fades with the frame's fog (the water's, the layers' and the volumes'), as what it
+//!   falls on does. The pass's pipeline is built with the pairs, so a load that declares water and a tier change
+//!   bring it, and a crossing builds nothing. A tier that dives also bends the picture while under
+//!   (`Renderer::declares_bends`): the stage's one `Shimmer` in the bends' buffer ([`crate::vfx`]'s `distortion`),
+//!   whose pipelines a load with water declares.
 //! - **Counters** ([`WaterStats`], rule R9): bodies, draws, triangles, the screen pixels the drawn bodies'
 //!   bounds cover (an upper bound of what the water shades), the bytes of the info textures and meshes, the
 //!   info textures' also a row of the memory ledger, the waves the drawn bodies sum, the sea's rings and
@@ -157,6 +172,7 @@ mod override_constant {
     pub const RAIN_RINGS: &str = "WATER_RAIN_RINGS";
     pub const WHITECAPS: &str = "WATER_WHITECAPS";
     pub const RING_EVENTS: &str = "WATER_RING_EVENTS";
+    pub const CAUSTICS: &str = "WATER_CAUSTICS";
 }
 
 /// How many metres of the water's depth the refraction bends the bed by at the most (M6 W4; `water.wgsl`'s
@@ -179,7 +195,7 @@ pub(crate) fn refraction_size((width, height): (u32, u32)) -> (u32, u32) {
 /// the ring include's (M6 H6), each named once in `override_constant`. The grid's and the tests' reads go by name
 /// (`constant_of`), never by place, so a new override grows this count and its list, and a list that drops one
 /// fails to build.
-const SURFACE_CONSTANTS: usize = 12;
+const SURFACE_CONSTANTS: usize = 13;
 
 /// How many the sea's grid takes: the surface's, then its own, the rings' squares a side (`OCEAN_CELLS`, M6 H1b)
 /// and its coast (`OCEAN_SHORE`, M6 H2).
@@ -243,6 +259,20 @@ impl WaterReflection {
     }
 }
 
+/// Where the sun's caustics draw ([`WaterSettings::caustics`], M6 H4).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, bevy_reflect::Reflect)]
+#[type_path = "sapphire::render"]
+pub enum WaterCaustics {
+    /// Nowhere (Mobile-Low).
+    #[default]
+    Off,
+    /// On the bed through the surface (Mobile-High).
+    Surface,
+    /// And on everything under the surface while the camera is under it, in a pass of its own, where the frame reads
+    /// the scene prepass's depth (the desktops); the picture wobbles there too.
+    Dive,
+}
+
 /// The water's settings for a renderer, from its quality tier (`tiers.ron`; see the [module docs](self)).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, bevy_reflect::Reflect)]
 #[type_path = "sapphire::render"]
@@ -282,6 +312,9 @@ pub struct WaterSettings {
     /// stage keeps those that show most ([`FramePacket::ring_events`](crate::FramePacket::ring_events)); 0 draws
     /// none and compiles their loop out.
     pub ring_events: u8,
+    /// Where the sun's caustics draw (M6 H4): the dive on the desktops, through the surface alone on Mobile-High, and
+    /// nowhere on Mobile-Low.
+    pub caustics: WaterCaustics,
 }
 
 impl Eq for WaterSettings {}
@@ -346,6 +379,7 @@ impl Default for WaterSettings {
             whitecaps: true,
             floaters: 64,
             ring_events: MAX_RING_EVENTS as u8,
+            caustics: WaterCaustics::Off,
         }
     }
 }
@@ -398,6 +432,12 @@ impl WaterSettings {
         self.refraction && self.scene_depth && prepass
     }
 
+    /// Whether a renderer that runs the scene prepass if `prepass` draws the dive's caustics (M6 H4): its points come
+    /// from the scene's depth.
+    pub fn dives(&self, prepass: bool) -> bool {
+        self.caustics == WaterCaustics::Dive && self.scene_depth && prepass
+    }
+
     /// The rain's ring layers the water walks on a frame whose puddles walk `frame` (M6 H6).
     pub fn ring_layers(&self, frame: u32) -> u32 {
         u32::from(self.rain_rings).min(MAX_RING_LAYERS).min(frame)
@@ -428,6 +468,7 @@ impl WaterSettings {
             (override_constant::WHITECAPS, 0.0),
             (crate::rain_surfaces::RAIN_RINGS, flag(self.ring_layers(MAX_RING_LAYERS) > 0)),
             (override_constant::RING_EVENTS, self.ring_event_count() as f64),
+            (override_constant::CAUSTICS, flag(self.caustics != WaterCaustics::Off)),
         ]
     }
 
@@ -471,7 +512,9 @@ pub struct WaterStats {
     pub info_bytes: u64,
     /// Bytes of the bodies' vertices and indices.
     pub mesh_bytes: u64,
-    /// Pipelines built: 0, 2 (the bodies' surface and underside, or the sea's grid's) or 4 (both pairs, M6 H1b).
+    /// Pipelines built: 0, 2 (the bodies' surface and underside, or the sea's grid's) or 4 (both pairs, M6 H1b), and
+    /// with them the cooked bodies' rest depth (M6 W10), the refraction copy's (M6 W4) and the dive's (M6 H4), each
+    /// where the tier has it.
     pub pipelines: u32,
     /// The Gerstner waves the drawn bodies sum this frame, at the frame's sea state and the tier's count (M6 H1a):
     /// none on a calm frame.
@@ -488,6 +531,8 @@ pub struct WaterStats {
     pub refraction_copies: u32,
     /// Bytes of that copy: a half-sized `Rgba16Float`.
     pub refraction_bytes: u64,
+    /// Dive passes this frame (M6 H4): 1 with the camera under water by day on a tier that dives, else 0.
+    pub dive_passes: u32,
     /// The rain's ring layers the drawn water walked this frame (M6 H6): the tier's, at most the frame's, while
     /// rain rings and a body draws; 0 otherwise.
     pub rain_rings: u32,
@@ -726,6 +771,9 @@ pub(crate) struct WaterBuilder {
     /// The refraction copy's (M6 W4), where the tier refracts: its group 2 alone, the scene's colour and the
     /// sampler.
     copy_layout: Option<wgpu::PipelineLayout>,
+    /// The dive pass's (M6 H4), where the tier dives: the frame's and the view's groups, and its own of the scene
+    /// prepass's depth and normals.
+    dive_layout: Option<wgpu::PipelineLayout>,
     samples: u32,
     depth_format: wgpu::TextureFormat,
     builds: PipelineBuilds,
@@ -766,23 +814,26 @@ struct Sides {
 }
 
 /// The water's pipelines: each pair once something asked for it, and with them, where the tier refracts, the
-/// refraction copy's (M6 W4).
+/// refraction copy's (M6 W4), and where it dives, the dive pass's (M6 H4).
 #[derive(Clone, Debug, Default)]
 pub(crate) struct WaterPipelines {
     bodies: Option<Sides>,
     sea: Option<Sides>,
     copy: Option<wgpu::RenderPipeline>,
+    dive: Option<wgpu::RenderPipeline>,
 }
 
 impl WaterPipelines {
-    /// Each pair `parts` lists, from one module, in one batch, and the refraction copy's with them where the
-    /// builder refracts.
+    /// Each pair `parts` lists, from one module, in one batch, and the refraction copy's and the dive's with them
+    /// where the builder refracts and dives.
     fn build(builder: &WaterBuilder, sources: &ShaderSources, on: BuildOn, parts: WaterParts) -> Self {
         let module = shaders::module(&builder.device, Program::Water, sources);
         let module = &module;
         let wanted = [(false, parts.bodies), (true, parts.sea)];
         let copy = builder.copy_layout.as_ref().filter(|_| parts.any());
-        // The cooked bodies' rest depth (M6 W10) after their pair, where the renderer traces; then the copy (M6 W4).
+        let dive = builder.dive_layout.as_ref().filter(|_| parts.any());
+        // The cooked bodies' rest depth (M6 W10) after their pair, where the renderer traces; then the copy (M6 W4)
+        // and the dive (M6 H4).
         let rest = builder.rest_layout.is_some();
         let builds: Vec<_> = wanted
             .iter()
@@ -796,6 +847,7 @@ impl WaterPipelines {
                 }) as Build<'_>
             })
             .chain(copy.map(|layout| Box::new(move || builder.copy_pipeline(module, layout)) as Build<'_>))
+            .chain(dive.map(|layout| Box::new(move || builder.dive_pipeline(module, layout)) as Build<'_>))
             .collect();
         let mut built = on.run(builds).into_iter();
         let mut pair = |wanted: bool, sea: bool| {
@@ -808,7 +860,8 @@ impl WaterPipelines {
         let bodies = pair(parts.bodies, false);
         let sea = pair(parts.sea, true);
         let copy = copy.map(|_| built.next().expect("the copy built"));
-        Self { bodies, sea, copy }
+        let dive = dive.map(|_| built.next().expect("the dive built"));
+        Self { bodies, sea, copy, dive }
     }
 
     /// The pairs it holds.
@@ -816,8 +869,8 @@ impl WaterPipelines {
         WaterParts { bodies: self.bodies.is_some(), sea: self.sea.is_some() }
     }
 
-    /// Pipelines it holds: two a pair, the cooked bodies' rest depth where the renderer traces (M6 W10), and the
-    /// refraction copy's.
+    /// Pipelines it holds: two a pair, the cooked bodies' rest depth where the renderer traces (M6 W10), the
+    /// refraction copy's and the dive's (M6 H4).
     pub(crate) fn count(&self) -> u32 {
         [&self.bodies, &self.sea]
             .into_iter()
@@ -825,6 +878,7 @@ impl WaterPipelines {
             .map(|sides| 2 + u32::from(sides.rest.is_some()))
             .sum::<u32>()
             + u32::from(self.copy.is_some())
+            + u32::from(self.dive.is_some())
     }
 
     /// `parts` as a [`WaterParts`] missing from these.
@@ -832,7 +886,7 @@ impl WaterPipelines {
         WaterParts { bodies: parts.bodies && self.bodies.is_none(), sea: parts.sea && self.sea.is_none() }
     }
 
-    /// Takes each pair of `built` these lack, and its copy's.
+    /// Takes each pair of `built` these lack, and its copy's and dive's.
     fn fill(&mut self, built: Self) {
         if self.bodies.is_none() {
             self.bodies = built.bodies;
@@ -843,6 +897,9 @@ impl WaterPipelines {
         if self.copy.is_none() {
             self.copy = built.copy;
         }
+        if self.dive.is_none() {
+            self.dive = built.dive;
+        }
     }
 }
 
@@ -851,6 +908,17 @@ const BLEND: wgpu::BlendState = wgpu::BlendState {
     color: wgpu::BlendComponent {
         src_factor: wgpu::BlendFactor::One,
         dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+        operation: wgpu::BlendOperation::Add,
+    },
+    alpha: wgpu::BlendComponent::REPLACE,
+};
+
+/// The dive pass's (M6 H4): what's drawn multiplied by one more than the source, scene colour's alpha (the
+/// character mask) left as it is.
+const DIVE_BLEND: wgpu::BlendState = wgpu::BlendState {
+    color: wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::Dst,
+        dst_factor: wgpu::BlendFactor::One,
         operation: wgpu::BlendOperation::Add,
     },
     alpha: wgpu::BlendComponent::REPLACE,
@@ -936,6 +1004,46 @@ impl WaterBuilder {
                         format: REFRACTION_FORMAT,
                         blend: None,
                         write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: self.builds.cache(),
+            },
+        )
+    }
+
+    /// The dive pass's pipeline (M6 H4): a triangle over the scene's colour, multiplying it, with the surface's
+    /// constants, its receivers' shadows among them.
+    fn dive_pipeline(
+        &self,
+        module: &wgpu::ShaderModule,
+        layout: &wgpu::PipelineLayout,
+    ) -> wgpu::RenderPipeline {
+        let compilation_options =
+            wgpu::PipelineCompilationOptions { constants: &self.constants, ..Default::default() };
+        self.builds.render(
+            &self.device,
+            PipelineFamily::Water,
+            &wgpu::RenderPipelineDescriptor {
+                label: Some(DIVE_PASS),
+                layout: Some(layout),
+                vertex: wgpu::VertexState {
+                    module,
+                    entry_point: Some("vs_water_dive"),
+                    compilation_options: compilation_options.clone(),
+                    buffers: &[],
+                },
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module,
+                    entry_point: Some("fs_water_dive"),
+                    compilation_options,
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: SCENE_COLOR_FORMAT,
+                        blend: Some(DIVE_BLEND),
+                        write_mask: wgpu::ColorWrites::COLOR,
                     })],
                 }),
                 multiview_mask: None,
@@ -1058,6 +1166,65 @@ impl WaterBuilder {
     }
 }
 
+/// The dive pass's name in the frame graph and its timings (M6 H4).
+pub const DIVE_PASS: &str = "water dive";
+
+/// Where the dive pass's group binds the scene prepass's depth, as the surface's does, and its normals.
+pub(crate) const DIVE_BINDINGS: [u32; 2] = [2, 6];
+
+/// The sun's height, its direction's y, over which the caustics come in (M6 H4): none from a sun on the horizon.
+const CAUSTIC_SUN: [f32; 2] = [0.05, 0.35];
+
+/// How much of `packet`'s sunlight gathers into caustics (M6 H4), 0 to 1, which both passes take (`frame.time.y`)
+/// and a frame at 0 draws no dive pass for: by day, from the sun's own height and not the key light's, which turns to
+/// the moon before the night is whole; less by the storm's share ([`storm_share`]), so a full storm's dark sky makes
+/// none; and none from a key that gives no light.
+pub(crate) fn sun_gathers(packet: &crate::FramePacket) -> f32 {
+    let height = -packet.celestial.sun.direction.normalize_or(Vec3::Y).y;
+    let t = ((height - CAUSTIC_SUN[0]) / (CAUSTIC_SUN[1] - CAUSTIC_SUN[0])).clamp(0.0, 1.0);
+    let day = (1.0 - packet.day_night).clamp(0.0, 1.0) * (1.0 - storm_share(packet.sea));
+    let gathers = day * t * t * (3.0 - 2.0 * t);
+    // A packet that holds a NaN gathers nothing.
+    if gathers > 0.0 && packet.sun.intensity * packet.sun.color.max_element() > 0.0 { gathers } else { 0.0 }
+}
+
+/// Where the caustics' pattern stands at a frame's time (M6 H4), WGSL's `FrameUniforms::caustics`
+/// (`water_caustics.wgsl`): what each of the frame's pixels would work out alike.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+pub(crate) struct CausticFrame {
+    /// The phases of the bends in the lattices, radians.
+    waves: [f32; 4],
+    /// The five lattices' drifts, cells, two a lattice, each within a cell.
+    drifts: [f32; 10],
+    /// How far along X and Z the sunlight in the water leans for each metre it goes down.
+    lean: [f32; 2],
+}
+
+impl CausticFrame {
+    /// The whole turns an hour, the shaders' clock's period, that each phase and drift takes, so none jumps as the
+    /// clock wraps.
+    const WAVES: [f64; 4] = [630.0, 516.0, 401.0, 458.0];
+    const DRIFTS: [f64; 10] = [360.0, 144.0, -288.0, 252.0, 180.0, -360.0, -288.0, -115.0, 230.0, -202.0];
+    /// Water's index of refraction, `water.wgsl`'s `WATER_IOR`.
+    const IOR: f32 = 1.33;
+
+    /// At `seconds` on the world's clock, `toward_sun` the unit vector to the key light.
+    pub(crate) fn new(seconds: f64, toward_sun: Vec3) -> Self {
+        let hours = seconds / sapphire_assets::material::SHADER_TIME_PERIOD;
+        let turn = |turns: f64| {
+            let at = (turns * hours).fract();
+            if at.is_finite() { at } else { 0.0 }
+        };
+        let bent = Vec2::new(toward_sun.x, toward_sun.z) / Self::IOR;
+        Self {
+            waves: Self::WAVES.map(|turns| (turn(turns) * std::f64::consts::TAU) as f32),
+            drifts: Self::DRIFTS.map(|turns| turn(turns) as f32),
+            lean: (bent / (1.0 - bent.length_squared()).max(0.25).sqrt()).to_array(),
+        }
+    }
+}
+
 /// The rest depth's pass's name in the frame graph and its timings (M6 W10).
 pub const REST_PASS: &str = "water rest depth";
 
@@ -1158,6 +1325,8 @@ pub(crate) struct Water {
     /// The refraction copy (M6 W4), where the tier refracts: its group's layout, a 1×1 colour the bodies' groups bind
     /// where no copy is taken, and its group with the scene's colour it reads, the two used last.
     refraction: Option<Refraction>,
+    /// The dive pass's group's layout (M6 H4), where the tier dives: the scene prepass's depth and normals.
+    dive: Option<wgpu::BindGroupLayout>,
     pipelines: WaterPipelines,
     bodies: Vec<Option<Body>>,
     generations: Vec<u32>,
@@ -1276,6 +1445,7 @@ impl Water {
         // The copy is of the resolved scene, which the water's pass draws into straight only with one sample.
         let settings =
             WaterSettings { refraction: maker.settings.refraction && maker.samples == 1, ..maker.settings };
+        let dives = settings.dives(maker.prepass);
         let entry =
             |binding, visibility, ty| wgpu::BindGroupLayoutEntry { binding, visibility, ty, count: None };
         use wgpu::ShaderStages as S;
@@ -1317,6 +1487,29 @@ impl Water {
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("water refraction copy"),
                 bind_group_layouts: &[None, None, Some(&refraction.group_layout)],
+                immediate_size: 0,
+            })
+        });
+        // The dive's group (M6 H4): the scene prepass's depth where the surface binds it, and its normals.
+        let dive = dives.then(|| {
+            let texture = |sample_type| wgpu::BindingType::Texture {
+                sample_type,
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            };
+            let normals = texture(wgpu::TextureSampleType::Float { filterable: false });
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some(DIVE_PASS),
+                entries: &[
+                    entry(DIVE_BINDINGS[0], S::FRAGMENT, texture(wgpu::TextureSampleType::Depth)),
+                    entry(DIVE_BINDINGS[1], S::FRAGMENT, normals),
+                ],
+            })
+        });
+        let dive_layout = dive.as_ref().map(|group| {
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some(DIVE_PASS),
+                bind_group_layouts: &[Some(maker.frame_layout), Some(maker.view_layout), Some(group)],
                 immediate_size: 0,
             })
         });
@@ -1382,6 +1575,7 @@ impl Water {
                 device: device.clone(),
                 layout,
                 copy_layout,
+                dive_layout,
                 samples: maker.samples,
                 depth_format: maker.depth_format,
                 builds: maker.builds.clone(),
@@ -1395,6 +1589,7 @@ impl Water {
             colour_stand_in,
             reads_depth,
             refraction,
+            dive,
             pipelines: WaterPipelines::default(),
             bodies: Vec::new(),
             generations: Vec::new(),
@@ -1513,6 +1708,23 @@ impl Water {
         Some(RefractionCopy { pipeline, group: group.clone() })
     }
 
+    /// Whether the tier dives (M6 H4): it draws the caustics and bends the picture while the camera is under water.
+    pub(crate) fn has_dive(&self) -> bool {
+        self.dive.is_some()
+    }
+
+    /// Takes the dive pass this frame (M6 H4) where `lit`, the camera under water by day, the tier dives and its
+    /// pipeline is built; after [`Self::prepare`].
+    pub(crate) fn set_dive(&mut self, lit: bool) {
+        self.stats.dive_passes = u32::from(lit && self.pipelines.dive.is_some());
+    }
+
+    /// The frame's dive pass's draw (M6 H4): `None` on a frame that takes none ([`Self::set_dive`]).
+    pub(crate) fn dive_draw(&self) -> Option<DiveDraw> {
+        let pipeline = self.pipelines.dive.clone().filter(|_| self.stats.dive_passes > 0)?;
+        Some(DiveDraw { pipeline, layout: self.dive.clone()? })
+    }
+
     /// Builds the pairs `parts` lists, unless they're built.
     pub(crate) fn build(&mut self, sources: &ShaderSources, on: BuildOn, parts: WaterParts) {
         let missing = self.pipelines.missing(parts);
@@ -1629,7 +1841,7 @@ impl Water {
 
     /// Replaces the pairs it holds with a rebuild's.
     pub(crate) fn set_pipelines(&mut self, pipelines: WaterPipelines) {
-        let WaterPipelines { bodies, sea, copy } = pipelines;
+        let WaterPipelines { bodies, sea, copy, dive } = pipelines;
         if self.pipelines.bodies.is_some() && bodies.is_some() {
             self.pipelines.bodies = bodies;
         }
@@ -1638,6 +1850,9 @@ impl Water {
         }
         if self.pipelines.copy.is_some() && copy.is_some() {
             self.pipelines.copy = copy;
+        }
+        if self.pipelines.dive.is_some() && dive.is_some() {
+            self.pipelines.dive = dive;
         }
         // Built from the sources the next frame showing a view hands it.
         self.debug = None;
@@ -2014,6 +2229,7 @@ impl Water {
         self.stats.flowing = 0;
         self.stats.refraction_copies = 0;
         self.stats.refraction_bytes = 0;
+        self.stats.dive_passes = 0;
         self.stats.rain_rings = 0;
         self.stats.ring_events = 0;
         self.stats.ring_events_dropped = 0;
@@ -2612,6 +2828,31 @@ impl RefractionCopy {
     }
 }
 
+/// The dive pass's draw (M6 H4, [`Water::dive_draw`]).
+#[derive(Debug)]
+pub(crate) struct DiveDraw {
+    pipeline: wgpu::RenderPipeline,
+    /// Its group's, the scene prepass's depth and normals at [`DIVE_BINDINGS`].
+    pub layout: wgpu::BindGroupLayout,
+}
+
+impl DiveDraw {
+    /// Draws the caustics over the scene's colour, the view's group bound: one triangle with `frame`, the world's
+    /// frame group, and `reads`, its own.
+    pub(crate) fn draw(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        frame: &wgpu::BindGroup,
+        reads: &wgpu::BindGroup,
+    ) -> PassCounts {
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, frame, &[]);
+        pass.set_bind_group(2, reads, &[]);
+        pass.draw(0..3, 0..1);
+        PassCounts::fullscreen()
+    }
+}
+
 /// The frame's water draws in the main pass, or in the fog cards' pass after it (see the module docs for where).
 #[derive(Debug)]
 pub(crate) struct WaterDraw<'a> {
@@ -3127,6 +3368,82 @@ mod tests {
         let off = WaterSettings { ring_events: 0, ..WaterSettings::default() };
         assert_eq!(constant_of(&off.constants(true), override_constant::RING_EVENTS), Some(0.0));
         assert!(WaterSettings { ring_events: 33, ..WaterSettings::default() }.validate().is_err());
+    }
+
+    /// The caustics (M6 H4): a dive pass on the desktops, through the surface alone on Mobile-High, none on
+    /// Mobile-Low; the dive only over the scene prepass's depth.
+    #[test]
+    fn the_desktops_dive_and_mobile_high_shows_caustics_through_the_surface() {
+        let table = crate::quality::TierTable::shipped();
+        let tiers: Vec<_> = table
+            .tiers()
+            .iter()
+            .map(|tier| {
+                let settings = tier.render_settings();
+                let shows = constant_of(&settings.water.constants(true), override_constant::CAUSTICS);
+                (settings.water.caustics, shows, settings.water.dives(settings.temporal))
+            })
+            .collect();
+        assert_eq!(
+            tiers,
+            [
+                (WaterCaustics::Dive, Some(1.0), true),
+                (WaterCaustics::Dive, Some(1.0), true),
+                (WaterCaustics::Surface, Some(1.0), false),
+                (WaterCaustics::Off, Some(0.0), false),
+            ]
+        );
+        let dive = WaterSettings { caustics: WaterCaustics::Dive, ..WaterSettings::default() };
+        assert!(dive.dives(true) && !dive.dives(false));
+        assert!(!WaterSettings { scene_depth: false, ..dive }.dives(true));
+    }
+
+    /// Caustics by day from a sun over the horizon alone, by its own height, never the moon's (M6 H4).
+    #[test]
+    fn the_sun_gathers_by_day_alone() {
+        let toward = |height: f32| -Vec3::new((1.0 - height * height).sqrt(), height, 0.0);
+        let packet = |day_night: f32, height: f32, intensity: f32| {
+            let mut packet = crate::FramePacket { day_night, ..Default::default() };
+            packet.celestial.sun.direction = toward(height);
+            packet.sun.direction = toward(height);
+            packet.sun.color = Vec3::ONE;
+            packet.sun.intensity = intensity;
+            packet
+        };
+        assert_eq!(sun_gathers(&packet(0.0, 0.8, 1.0)), 1.0);
+        let low = sun_gathers(&packet(0.5, 0.2, 1.0));
+        assert!((low - 0.25).abs() < 1e-6, "half up its rise, half way to night: {low}");
+        assert_eq!(sun_gathers(&packet(1.0, 0.8, 1.0)), 0.0, "at night");
+        assert_eq!(sun_gathers(&packet(0.0, 0.04, 1.0)), 0.0, "on the horizon");
+        assert_eq!(sun_gathers(&packet(0.0, 0.8, 0.0)), 0.0, "with no light");
+        assert_eq!(sun_gathers(&packet(f32::NAN, 0.8, 1.0)), 0.0);
+        // A storm takes them as it grows, from half the sea's share, with no step on the way, and the whole of one all.
+        let storm = |sea: f32| sun_gathers(&crate::FramePacket { sea, ..packet(0.0, 0.8, 1.0) });
+        assert_eq!((storm(STORM_FROM), storm(0.75), storm(1.0)), (1.0, 0.5, 0.0));
+        let grows: Vec<f32> = (0..=200).map(|i| storm(i as f32 / 200.0)).collect();
+        assert!(grows.windows(2).all(|pair| (0.0..0.0101).contains(&(pair[0] - pair[1]))), "{grows:?}");
+        // After sunset the key is the moon's, high, while the night is still coming in.
+        let mut dusk = packet(0.7, -0.2, 1.0);
+        dusk.sun.direction = toward(0.8);
+        dusk.celestial.moon.direction = toward(0.8);
+        assert_eq!(sun_gathers(&dusk), 0.0, "the moon gathers none");
+    }
+
+    /// The pattern's phases and drifts end the clock's hour where they began, and the lean is Snell's (M6 H4).
+    #[test]
+    fn the_caustics_meet_themselves_as_the_clock_wraps() {
+        let source = shaders::ShaderFile::Water.compiled_in();
+        assert!(source.contains(&format!("const WATER_IOR: f32 = {:?};", CausticFrame::IOR)));
+        let sun = Vec3::new(0.6, 0.8, 0.0);
+        let period = sapphire_assets::material::SHADER_TIME_PERIOD;
+        let (start, end) = (CausticFrame::new(0.0, sun), CausticFrame::new(period, sun));
+        assert_eq!(start, end);
+        assert_eq!((start.waves, start.drifts), ([0.0; 4], [0.0; 10]));
+        let refracted = (0.6_f32 / CausticFrame::IOR).asin().tan();
+        assert!((start.lean[0] - refracted).abs() < 1e-5 && start.lean[1] == 0.0, "{:?}", start.lean);
+        let later = CausticFrame::new(5.0, sun);
+        assert!((later.drifts[0] - 0.5).abs() < 1e-6 && (later.drifts[2] + 0.4).abs() < 1e-6, "{later:?}");
+        assert_eq!(CausticFrame::new(f64::NAN, sun), start);
     }
 
     #[test]

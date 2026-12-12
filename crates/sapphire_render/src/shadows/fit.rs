@@ -374,6 +374,35 @@ mod tests {
         assert!(ahead.holds(&Sphere { center: sphere.center, radius: 0.0 }));
     }
 
+    /// A still camera that only rolls about its view axis, as the phones' sway under water has it (M6 H4), keeps
+    /// every cascade where it stands; a field of view breathing by half a percent wouldn't, the far one's size
+    /// stepping over and over.
+    #[test]
+    fn a_rolling_camera_keeps_its_cascades() {
+        let light = LightSpace::new(quantize(Vec3::new(0.4, 0.7, 0.3)));
+        let still = camera(Vec3::new(12.3, -0.8, 41.7), Vec3::new(9.1, -1.6, 36.2));
+        let splits = split_distances(0.05, 60.0, 2);
+        let fits = |camera: &CameraData| {
+            let frustum = Frustum::of(camera);
+            [(0.05, splits[0]), (splits[0], splits[1])]
+                .map(|(from, to)| CascadeFit::new(light, slice_sphere(camera, &frustum, from, to), 1024))
+        };
+        let held = fits(&still);
+        let (mut breathed, mut last) = (0, held[1].radius);
+        for frame in 0..600 {
+            let wave = (frame as f32 / 60.0 * std::f32::consts::TAU / 5.0).sin();
+            let rolled = CameraData { view: Mat4::from_rotation_z(0.005_236 * wave) * still.view, ..still };
+            assert_eq!(fits(&rolled), held, "frame {frame}");
+            let mut breathing = still;
+            breathing.proj.x_axis.x *= 1.0 + 0.005 * wave;
+            breathing.proj.y_axis.y *= 1.0 + 0.005 * wave;
+            let radius = fits(&breathing)[1].radius;
+            breathed += u32::from(radius != last);
+            last = radius;
+        }
+        assert!(breathed > 4, "the field of view sizes the far cascade: {breathed} steps in ten seconds");
+    }
+
     #[test]
     fn slice_spheres_hold_their_corners() {
         let camera = camera(Vec3::new(1.0, 2.0, 3.0), Vec3::new(-2.0, 0.0, -5.0));

@@ -2969,6 +2969,7 @@ impl<'a> PlannedTree<'a> {
             last_source: &remembered.last_source,
             textures: &remembered.last_texture,
             impostors: &remembered.last_impostor,
+            shelter: &remembered.last_shelter,
             memory: self.memory,
             fluent: self.fluent,
             flags: self.flags,
@@ -3000,6 +3001,7 @@ struct Remembered {
     last_source: LastSource,
     last_texture: LastTexture,
     last_impostor: LastImpostor,
+    last_shelter: LastZone,
 }
 
 /// The content tree's assets by ID, with what has cooked so far.
@@ -3020,6 +3022,9 @@ struct Assets<'a> {
     textures: &'a LastTexture,
     /// The impostor atlas this thread baked last (M6 W16b).
     impostors: &'a LastImpostor,
+    /// What the shelter tiles of the zone this thread keyed last read (M6 C11b). Every mesh a zone places has
+    /// cooked before its first tile is keyed and a tile reads nothing else, so it stands for the whole cook.
+    shelter: &'a LastZone,
     memory: &'a CookMemory,
     fluent: &'a FluentFiles,
     flags: &'a Registry,
@@ -3431,6 +3436,38 @@ impl LastTexture {
         let chain = Rc::new(chain);
         *self.0.borrow_mut() = Some((path.to_owned(), hash, Rc::clone(&chain)));
         Ok(chain)
+    }
+}
+
+/// What one kind of part of the zone keyed last depends on (M6 C11b), the same for every part of that kind: each
+/// shelter tile measures all the zone places. It's read for the first keyed, the checks of what the zone names
+/// among it, rather than once a part; a refusal is the first part's, which ends the cook.
+#[derive(Default)]
+struct LastZone(RefCell<Option<(PathBuf, Vec<Dependency>)>>);
+
+#[cfg(test)]
+thread_local! {
+    /// How often this thread's [`LastZone`]s have read what they keep.
+    static ZONE_READINGS: Cell<usize> = const { Cell::new(0) };
+}
+
+impl LastZone {
+    /// What each of the kind's parts of the zone at `zone` depends on, by `read` the first time.
+    fn dependencies(
+        &self,
+        zone: &Path,
+        read: impl FnOnce() -> Result<Vec<Dependency>, CookError>,
+    ) -> Result<Vec<Dependency>, CookError> {
+        if let Some((last, dependencies)) = &*self.0.borrow()
+            && last == zone
+        {
+            return Ok(dependencies.clone());
+        }
+        #[cfg(test)]
+        ZONE_READINGS.set(ZONE_READINGS.get() + 1);
+        let dependencies = read()?;
+        *self.0.borrow_mut() = Some((zone.to_owned(), dependencies.clone()));
+        Ok(dependencies)
     }
 }
 
@@ -5611,18 +5648,26 @@ fn zone_dependencies(path: &Path, part: &Part, assets: &Assets<'_>) -> Result<Ve
         let source = Box::new(ZoneCookError::invalid(local, problem));
         Some(CookError::ZoneLayer { zone: path.to_owned(), named, layer, source })
     };
-    zone_references(path, part, assets).map_err(|error| match &error {
-        CookError::ZoneReference { field, what, id, .. } => {
-            in_layer(field, format!("names {id}, which is not {what} of this content tree that cooks"))
-                .unwrap_or(error)
-        }
-        CookError::NotAMaterial { slot, id, .. } => in_layer(
-            slot,
-            format!("binds a material slot to {id}, which is not a material document of this content tree"),
-        )
-        .unwrap_or(error),
-        _ => error,
-    })
+    let read = || {
+        zone_references(path, part, assets).map_err(|error| match &error {
+            CookError::ZoneReference { field, what, id, .. } => {
+                in_layer(field, format!("names {id}, which is not {what} of this content tree that cooks"))
+                    .unwrap_or(error)
+            }
+            CookError::NotAMaterial { slot, id, .. } => in_layer(
+                slot,
+                format!(
+                    "binds a material slot to {id}, which is not a material document of this content tree"
+                ),
+            )
+            .unwrap_or(error),
+            _ => error,
+        })
+    };
+    match part {
+        Part::Shelter(_) => assets.shelter.dependencies(path, read),
+        _ => read(),
+    }
 }
 
 /// [`zone_dependencies`], every refusal by the zone's merged fields.

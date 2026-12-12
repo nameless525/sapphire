@@ -87,6 +87,8 @@ pub(crate) mod bvh;
 #[cfg(test)]
 mod tests;
 
+use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 use std::path::{Path, PathBuf};
 
 use glam::{Quat, Vec2, Vec3, Vec4};
@@ -257,20 +259,24 @@ pub fn dependencies<'a>(
     scene_dependencies(document.meshes.iter().map(|placed| placed.mesh), &document.timeline, source, input)
 }
 
-/// What a reading of `meshes`' shapes alone reads (M6 W6, a zone's shelter): each mesh, by its key. Checks that each
-/// is one of the tree's, cooked.
+/// What a reading of `meshes`' shapes alone reads (M6 W6, a zone's shelter): each mesh once, by its key, in their
+/// IDs' order, however often it's placed. Checks that each is one of the tree's, cooked.
 pub fn mesh_dependencies<'a>(
     meshes: impl Iterator<Item = AssetId>,
     input: impl Fn(AssetId) -> Option<ProbeInput<'a>>,
 ) -> Result<Vec<Dependency>, ProbeCookError> {
-    let mut dependencies = Vec::new();
+    let mut keys = BTreeMap::new();
     for mesh in meshes {
-        let (_, key) = cooked_mesh(mesh, &input)?;
-        dependencies.push(Dependency::Asset { id: mesh, key });
+        if let Entry::Vacant(entry) = keys.entry(mesh) {
+            entry.insert(cooked_mesh(mesh, &input)?.1);
+        }
     }
-    dependencies.sort_by(|a, b| format!("{a:?}").cmp(&format!("{b:?}")));
-    dependencies.dedup();
-    Ok(dependencies)
+    Ok(by_key(keys))
+}
+
+/// Assets read, each once by its key, in their IDs' order.
+fn by_key(keys: BTreeMap<AssetId, CacheKey>) -> Vec<Dependency> {
+    keys.into_iter().map(|(id, key)| Dependency::Asset { id, key }).collect()
 }
 
 /// What a tree's impostor atlas reads (M6 W16): its mesh and every material its slots name, by their keys

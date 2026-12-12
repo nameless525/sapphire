@@ -864,3 +864,31 @@ fn a_grid_bakes_under_the_day_its_document_names() {
     let message = timeline(&wrong, &grid).unwrap_err().to_string();
     assert!(message.contains("no_such_day.ron"), "{message}");
 }
+
+/// Meshes' dependencies are each mesh once, in the order their text sorts, however often each is placed: the list
+/// made by sorting one dependency a placing by its `Debug` text and dropping the repeats.
+#[test]
+fn a_meshs_dependency_is_one_however_often_its_placed_in_the_order_its_text_sorts() {
+    // IDs whose bytes differ at every place and in both hex digits' halves.
+    let id =
+        |n: u32| AssetId::from_bytes(blake3::hash(&n.to_le_bytes()).as_bytes()[..16].try_into().unwrap());
+    let key = |id: AssetId| CacheKey::reach(&blake3::hash(id.to_string().as_bytes()), COOKER);
+    let settings = ImportSettings::Gltf(crate::meta::MeshSettings::default());
+    let path = Path::new("placed.glb");
+    let input = |id| {
+        Some(ProbeInput { source: path, settings: &settings, mesh: true, cooked: Some((path, key(id))) })
+    };
+    let placed: Vec<AssetId> = (0..900).map(|n| id(n * 7 % 300)).collect();
+    let mut sorted: Vec<Dependency> =
+        placed.iter().map(|&id| Dependency::Asset { id, key: key(id) }).collect();
+    sorted.sort_by(|a, b| format!("{a:?}").cmp(&format!("{b:?}")));
+    sorted.dedup();
+    assert_eq!(sorted.len(), 300);
+    assert_eq!(mesh_dependencies(placed.iter().copied(), input).unwrap(), sorted);
+
+    // One that isn't a mesh of the tree is refused, the first placed.
+    let missing = [id(3), id(1001), id(1000), id(1001)];
+    let known = |wanted| if wanted == id(3) { input(wanted) } else { None };
+    let error = mesh_dependencies(missing.into_iter(), known).unwrap_err();
+    assert!(matches!(error, ProbeCookError::NotAMesh { id: named } if named == id(1001)), "{error:?}");
+}

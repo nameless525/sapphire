@@ -3632,6 +3632,119 @@ fn a_zone_asking_for_shelter_cooks_a_tile_for_each_cell_it_lists_keyed_by_its_in
     assert!(statuses(&report).iter().all(|status| *status == CookStatus::Cooked), "{:?}", statuses(&report));
 }
 
+/// [`sheltered`] with a second lamp and a third beside the first: a mesh placed three times.
+fn sheltered_by_three_lamps() -> String {
+    let lamp = |x: f32| format!(r##"(mesh: "{LAMP}", at: ({x:?}, 0.0, 8.0))"##);
+    sheltered(40.0, 1.0).replace(&lamp(40.0), &[lamp(40.0), lamp(4.0), lamp(42.0)].join(", "))
+}
+
+/// Every shelter tile holds every mesh the zone places: a changed mesh, a moved instance and a moved placement each
+/// recook them all, and a moved light none.
+#[test]
+fn a_change_to_what_a_zone_places_recooks_every_shelter_tile_and_a_moved_light_none() {
+    let tree = tree("zone-shelter-recooks");
+    add_lamp(&tree);
+    let data = sheltered_by_three_lamps();
+    let saved = |data: &str| -> Vec<CookStatus> {
+        write_zone(&tree, data);
+        let report = tree.cook();
+        let (_, tiled, _) = listed_and_sheltered(&report);
+        assert_eq!(tiled, [[-1, -1], [0, 0], [1, 0], [2, 0]]);
+        tiled.iter().map(|&[x, z]| by_id(&report, shelter_id(x, z)).status).collect()
+    };
+    assert_eq!(saved(&data), [CookStatus::Cooked; 4]);
+
+    let light = data.replace("(40.0, 3.0, 8.0)", "(41.0, 2.5, 7.0)");
+    assert_ne!(light, data);
+    assert_eq!(saved(&light), [CookStatus::UpToDate; 4], "a moved light");
+    let instance = light.replace("at: (42.0, 0.0, 8.0)", "at: (43.0, 0.0, 8.0)");
+    assert_ne!(instance, light);
+    assert_eq!(saved(&instance), [CookStatus::Cooked; 4], "a moved instance");
+    let placement = instance.replace("(20.0, 0.0, 4.0)", "(21.0, 0.0, 4.0)");
+    assert_ne!(placement, instance);
+    assert_eq!(saved(&placement), [CookStatus::Cooked; 4], "a moved placement");
+    let lamp = tree.content().join("lamp.assembly.ron");
+    let taller = fs::read_to_string(&lamp).unwrap().replace("(0.0, 1.0, 0.0)", "(0.0, 2.0, 0.0)");
+    tree.write_at(&lamp, taller.as_bytes());
+    assert_eq!(saved(&placement), [CookStatus::Cooked; 4], "a changed mesh");
+    assert_eq!(saved(&placement), [CookStatus::UpToDate; 4], "nothing changed");
+}
+
+/// What a zone's tiles share is worked out once a zone, not once a tile (M6 C11b), and each key is the one made
+/// from every instance for itself, so no cache went cold: each placed mesh a dependency, sorted as their text
+/// sorts and the repeats dropped, and the instances encoded and hashed. Recooking the hits agrees.
+#[test]
+fn a_zones_shelter_tiles_work_its_placed_meshes_out_once_and_key_as_if_each_had() {
+    let tree = tree("zone-shelter-once");
+    add_lamp(&tree);
+    write_zone(&tree, &sheltered_by_three_lamps());
+    let readings = || ZONE_READINGS.replace(0);
+    readings();
+    let report = tree.cook();
+    assert_eq!(readings(), 1, "once for the four tiles' keys and the keys made again as each cooked");
+    let again = tree.cook();
+    assert_eq!(again.count(CookStatus::UpToDate), again.assets.len());
+    assert_eq!(readings(), 1, "once for the four tiles' keys");
+
+    // As the three lamps' `InstanceRecipe`s encode: a turn of 0 and no `rotation`, which is left out.
+    let one = [1.0_f32; 3];
+    let instances: Vec<(AssetId, [f32; 3], f32, [f32; 3])> =
+        [40.0, 4.0, 42.0].map(|x| (LAMP, [x, 0.0, 8.0], 0.0, one)).to_vec();
+    let cells = [cell(-1, -1), cell(0, 0), cell(1, 0), Place::Backdrop];
+    let (_, tiled, _) = listed_and_sheltered(&report);
+    assert_eq!(tiled.len(), 4);
+    for [x, z] in tiled {
+        let hash = blake3::hash(&sapphire_serialize::postcard::to_allocvec(&instances).unwrap());
+        let coord = CellCoord { x, z };
+        let grid = sapphire_zone::grid::Grid { cell_size: 16.0 };
+        let placed = cells.map(cell_id).into_iter().chain(instances.iter().map(|(mesh, ..)| *mesh));
+        let mut dependencies: Vec<Dependency> =
+            placed.map(|id| Dependency::Asset { id, key: by_id(&report, id).key }).collect();
+        dependencies.sort_by(|a, b| format!("{a:?}").cmp(&format!("{b:?}")));
+        dependencies.dedup();
+        assert_eq!(dependencies.len(), 5, "four merged meshes and the lamp's");
+        let expected = CacheKey::new(&KeyInputs {
+            source: zone::shelter::recipe(grid, coord, Cook::Desktop, *hash.as_bytes()),
+            recipe: &Recipe::zone_shelter(),
+            settings: &ImportSettings::Zone(zone::ZoneSettings::default()),
+            cook: Cook::Desktop,
+            dependencies: &dependencies,
+        });
+        assert_eq!(by_id(&report, shelter_id(x, z)).key, expected, "({x}, {z})");
+        assert_eq!(by_id(&again, shelter_id(x, z)).key, expected, "({x}, {z})");
+    }
+
+    let cache = tree.dir.path().join("cache");
+    let options = CookOptions { cook: Cook::Desktop, cache: Some(&cache), locked: true, editor: false };
+    let verify = Some(VerifyHits { count: usize::MAX, seed: 1 });
+    let checked = cook_dir_checked(&tree.content(), &tree.out(), &options, 1, &|_| {}, verify).unwrap();
+    assert_eq!(checked.verified, checked.assets.len());
+}
+
+/// Two zones' tiles in one tree each hold what their own zone places: the keys each gets cooked alone, whichever
+/// zone is keyed first (M6 C11b).
+#[test]
+fn two_zones_shelter_tiles_each_hold_their_own_zones_meshes() {
+    let market = format!(r##"placements: [(prefab: "{BLOCK}", at: (2.0, 0.0, 2.0))], shelter: true,"##);
+    let part = sapphire_zone::shelter::shelter_part(CellCoord { x: 0, z: 0 });
+    let keys = |name: &str, zones: &[AssetId]| -> Vec<CacheKey> {
+        let tree = tree(name);
+        add_lamp(&tree);
+        if zones.contains(&ZONE) {
+            write_zone(&tree, &sheltered(40.0, 1.0));
+        }
+        if zones.contains(&MARKET) {
+            let path = tree.write("market.zone.ron", zone_text(&market).as_bytes());
+            tree.sidecar(&path, MARKET, ImportSettings::Zone(zone::ZoneSettings::default()));
+        }
+        let report = tree.cook();
+        zones.iter().map(|zone| by_id(&report, zone.sub_asset(&part)).key).collect()
+    };
+    let alone = [keys("zone-shelter-town", &[ZONE]), keys("zone-shelter-market", &[MARKET])].concat();
+    assert_ne!(alone[0], alone[1]);
+    assert_eq!(keys("zone-shelter-both", &[ZONE, MARKET]), alone);
+}
+
 #[test]
 fn shelter_tiles_cook_the_same_bytes_twice_and_on_one_and_eight_threads() {
     let cook = |name: &str, on: Cook, workers: usize| {

@@ -245,7 +245,7 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Component, Path, PathBuf};
 use std::str::Utf8Error;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use glam::{Mat3, Mat4, Quat, Vec3};
 use sapphire_assets::mesh::{Lod, PositionFormat, Submesh, Vertex, VertexFlags};
@@ -789,6 +789,8 @@ pub struct ZonePlan {
     shelter: Vec<CellCoord>,
     /// What its shelter tiles measure, read by the first that cooks.
     shelter_occluders: shelter::SharedOccluders,
+    /// The hash of where its instances stand, which every shelter tile's key holds, made by the first that's keyed.
+    shelter_instances: OnceLock<blake3::Hash>,
     /// Where the whole zone's entries came from, and each layer's bytes' hash when it was read (M6 T8b).
     origins: Origins,
     /// Whether its sidecar asks for its cells' proxies (M6 J7b, [`ZoneSettings::proxies`]).
@@ -1064,6 +1066,7 @@ impl ZonePlan {
             terrain: None,
             shelter: Vec::new(),
             shelter_occluders: shelter::SharedOccluders::default(),
+            shelter_instances: OnceLock::new(),
             origins,
             proxied: false,
             palette: Vec::new(),
@@ -1207,8 +1210,10 @@ impl ZonePlan {
 
     /// What the key of a cell's shelter tile holds in place of the document's hash on `cook` ([`shelter`]).
     pub fn shelter_recipe(&self, cell: CellCoord, cook: Cook) -> blake3::Hash {
-        let instances = postcard::to_allocvec(&self.instance_recipes()).expect("instances always encode");
-        shelter::recipe(self.document.grid, cell, cook, *blake3::hash(&instances).as_bytes())
+        let instances = self.shelter_instances.get_or_init(|| {
+            blake3::hash(&postcard::to_allocvec(&self.instance_recipes()).expect("instances always encode"))
+        });
+        shelter::recipe(self.document.grid, cell, cook, *instances.as_bytes())
     }
 
     /// What its shelter tiles measure, from the scene `read` reads for the first that cooks, its faces found by

@@ -833,8 +833,9 @@ fn spent(profile: &ResolvedProfile, state: &ControllerState) -> bool {
     profile.stamina().is_some_and(|stamina| state.stamina_spent >= stamina)
 }
 
-/// A press in the air that grabbed nothing (M6 A18): the best anchor in reach, if one is in sight, starts the set's
-/// grapple toward it. Counts its ray and what it refused, and says whether it started.
+/// A press in the air that grabbed nothing (M6 A18): the best anchor in reach that is in sight, of the first
+/// [`GRAPPLE_RAYS`], starts the set's grapple toward it. Counts its rays and what it refused, and says whether it
+/// started.
 fn grapple_press(
     characters: &CharacterWorld,
     library: &MoveLibrary,

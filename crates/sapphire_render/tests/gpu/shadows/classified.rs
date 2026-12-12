@@ -5,6 +5,8 @@
 //! by up to 45 codes in line 44's CI, for a cause not yet found). Each cascade's bounds hold the extremes
 //! of its map as it stands, a cached cascade's after it is drawn again too.
 
+use std::io::Write;
+
 use super::*;
 
 /// `settings` with its shadows classifying, or not.
@@ -110,11 +112,14 @@ fn classified_lookups_read_what_the_tent_reads() {
             let (count, largest) = differences(&a, &b);
             if metal {
                 assert_eq!(count, 0, "{name}, frame {frame}: classified pixels differ from the tent's");
-            } else if count > 0 {
-                eprintln!(
+            } else {
+                // Straight to stderr, which the test harness doesn't capture as it does `eprintln!`: CI's
+                // lavapipe and WARP jobs show a passing frame's figures too, a frame that agrees among them.
+                let report = format!(
                     "{name}, frame {frame}: {count} classified pixels differ from the tent's, by up to \
-                     {largest} codes (not judged off Metal)"
+                     {largest} codes (not judged off Metal)\n"
                 );
+                std::io::stderr().write_all(report.as_bytes()).expect("stderr");
             }
         }
         // The shade tone counted is the character family's ground's, crossed by the poles' lines; the

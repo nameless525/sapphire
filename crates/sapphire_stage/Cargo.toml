@@ -46,6 +46,8 @@ sapphire_livelink = { workspace = true, optional = true }
 [dev-dependencies]
 # The tests hold allocations to their budgets, so they count them as an app does.
 sapphire_core = { workspace = true, features = ["mimalloc"] }
+# Reads the shipped key-pose documents, for the breath's test. Tools may be dev-dependencies (xtask check-layers).
+sapphire_pipeline.workspace = true
 # A zone with no art, for streaming's tests.
 sapphire_synthetic_zone.workspace = true
 # The player's languages through a real settings file, to show the voice's survives a save apart from

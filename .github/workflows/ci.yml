@@ -891,7 +891,7 @@ jobs:
           tests --package sapphire_sandbox --features dev --test live_tuning
           tests --package sapphire_sandbox --features dev --test flashes
           tests --package sapphire_sandbox --features dev --test terrain_link
-          tests --package sapphire_editor --test preview --test sandbox_push --test viewport_stage
+          tests --package sapphire_editor --test preview --test sandbox_push --test play_in_game --test viewport_stage
           cargo build --package sapphire_sandbox --package sapphire_livelink --features sapphire_sandbox/dev --locked
       # The desktop cook (`target/content/desktop`) and the `ci` district beside it, as the golden producers
       # cook them.
@@ -1120,6 +1120,16 @@ jobs:
         run: |
           python3 .github/scripts/app_tests_bundle.py run preview -- --ignored --test-threads=1
           python3 .github/scripts/app_tests_bundle.py run sandbox_push -- --ignored --test-threads=1
+      # Play in game from a script with no window (M6 T19): the dev sandbox plays the arena's fight, takes a graph's,
+      # a cue table's and an effect's edit over live link, draws a frame after them, and leaves at Stop and at its
+      # input's end. It had failed on main for days unseen, since only a local run had it. 7 s on an M5's Metal; the
+      # lane's other tests ran 18 to 24 times as long here as there, so 2 to 3 minutes.
+      - name: Play in game's session (dev sandbox, offscreen)
+        if: matrix.lane == 'the-rest'
+        timeout-minutes: 10
+        run: >-
+          python3 .github/scripts/app_tests_bundle.py run play_in_game -- --ignored --test-threads=1 --nocapture
+          --exact a_scripted_session_reaches_the_running_game
       # The real renderer in an editor's pane on Vulkan: a lost device leaves the documents and draws what
       # a capture does, at a scale other than 1, and a run from a snapshot reaches a headless fight's
       # checksum with no first-use pipeline and leaves the documents alone (m3-plan E3, E4), and a still

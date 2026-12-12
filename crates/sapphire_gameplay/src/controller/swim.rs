@@ -5,8 +5,9 @@
 //!
 //! The water comes in with the tick ([`super::ControllerInput::water`]): what `sapphire_zone`'s
 //! [`WaterVolumes::at`](sapphire_zone::WaterVolumes::at) answers at the feet as the tick starts, the floor's depth
-//! by its one ray down from the surface. The zone's bodies are W2's volumes, flat at rest; the simulation sees no
-//! current and no waves (m6-plan §3, "Water beyond the lake").
+//! by its rays from the surface, one down and, where that floor doesn't stand over the feet, one up (M6 W2b). The
+//! zone's bodies are W2's volumes, flat at rest; the simulation sees no current and no waves (m6-plan §3, "Water
+//! beyond the lake").
 //!
 //! - **In** ([`enters`]): liquid water a character swims in, standing over the feet by at least the profile's
 //!   [`swim_line`] (`swim_depth` of its height), or over them at all on a plunge, a fall faster than
@@ -35,7 +36,8 @@
 //! - **A plunge:** water takes a fall faster than the line's speed off at [`PLUNGE_BRAKE`], from the surface for
 //!   a fall faster than [`PLUNGE_SPEED`], so a high fall sinks a little way under the line and comes back up.
 //! - It moves as anyone in the air does, one slide along what it meets, so a pool's walls and floor stop it, and
-//!   casts nothing of its own: the water's sample is the caller's, a body's column with at most one ray.
+//!   casts nothing of its own: the water's sample is the caller's, a body's column by its rays from the surface,
+//!   one down and, where that floor doesn't stand over the feet, one up (M6 W2b).
 //!
 //! Nobody jumps in water: a press of jump at the surface is a climb out over the edge in front, by A15's ledge
 //! probe from where it floats ([`crate::traversal`]), and does nothing else.

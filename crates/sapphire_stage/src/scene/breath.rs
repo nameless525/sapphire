@@ -290,6 +290,9 @@ fn stagger(entity: Entity) -> f64 {
 
 #[cfg(test)]
 mod tests {
+    use std::path::{Path, PathBuf};
+
+    use sapphire_moves::{Button, MoveSetDocument};
     use sapphire_vfx::{EffectLibrary, VfxBudget};
 
     use super::*;
@@ -482,16 +485,9 @@ mod tests {
     /// clock the heroine's dodge quickens the breath, where on the world's its every frame reads as a snap.
     #[test]
     fn a_perfect_dodge_quickens_the_breath_on_the_dodgers_own_clock() {
-        let heroine = [
-            (0.0, 0.0),
-            (2.0, 0.26),
-            (4.0, 0.7),
-            (6.0, 1.2),
-            (8.0, 1.63),
-            (10.0, 2.0),
-            (12.0, 2.257),
-            (16.0, 2.4),
-        ];
+        let (_, shipped) = shipped_evasions();
+        let heroine = shipped.iter().find(|(name, _)| name == "player.moves.ron dodge's clip");
+        let (_, heroine) = heroine.expect("the heroine's dodge");
         let most = |own: bool| {
             let mut breathing = Breathing::default();
             let mut effects = world(VfxBudget::WORLD_DESKTOP_HIGH);
@@ -499,7 +495,7 @@ mod tests {
             for _ in 0..120 {
                 // Triggered on its second tick, at half a second: the world runs at 0.2 for 30 steps.
                 let slowed = (0.5 + 2.0 / 60.0..0.5 + 32.0 / 60.0).contains(&mine);
-                let root = Vec3::new(0.0, 0.0, -along(&heroine, ((mine - 0.5) * 60.0).max(0.0) as f32));
+                let root = Vec3::new(0.0, 0.0, -along(heroine, ((mine - 0.5) * 60.0).max(0.0) as f32));
                 let head = root + Vec3::Y * 1.6;
                 breathing.begin(world_seconds);
                 let clock = own.then_some(mine);
@@ -515,52 +511,83 @@ mod tests {
         assert!(most(false) < 1.0, "on the world's clock its frames are snaps");
     }
 
-    /// Every shipped evasive move quickens the breath, read from its root keys, at 20, 30, 60 and 144 frames a
-    /// second and whichever sixteenth of two frames it starts on: the heroine's dodge (her clip's keys,
-    /// `content/combat/player/dodge.keypose.ron`), Aster's and Wren's (`hero.moves.ron`, `wren.moves.ron`) and the
-    /// lancer's backstep (`lancer.moves.ron`'s keys, and its clip's). The slowest, the backstep, reads 8.7 m/s or
-    /// more against 7.5 (`EXERTING_SPEED`).
+    /// How far a root has gone by each tick: the tick, then metres.
+    type Travel = Vec<(f32, f32)>;
+
+    /// How far back a root has gone by each tick, from its keys on the floor, starting where it stands.
+    fn travelled(keys: impl Iterator<Item = (u32, [f32; 3])>) -> Travel {
+        let mut keys: Vec<_> = keys.map(|(at, [x, _, z])| (at as f32, x.hypot(z))).collect();
+        if keys.first().is_none_or(|&(at, _)| at > 0.0) {
+            keys.insert(0, (0.0, 0.0));
+        }
+        keys
+    }
+
+    /// The sets of moves the game ships, read from `content/combat`, and their evasive moves, each with how far
+    /// its root has gone by each tick: the move the dodge button starts, or a brain's `backstep`. A move's own root
+    /// keys and its clip's, the key-pose document beside it of its name, are each an entry.
+    fn shipped_evasions() -> (Vec<String>, Vec<(String, Travel)>) {
+        let combat = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content/combat");
+        let folder = |path: &Path| -> Vec<PathBuf> {
+            let entries = std::fs::read_dir(path).expect("a folder");
+            let mut paths: Vec<_> = entries.map(|entry| entry.expect("an entry").path()).collect();
+            paths.sort();
+            paths
+        };
+        let read = |path: &Path| std::fs::read_to_string(path).expect("a document");
+        let (mut files, mut evasions) = (Vec::new(), Vec::new());
+        for kind in folder(&combat).into_iter().filter(|path| path.is_dir()) {
+            let sets =
+                folder(&kind).into_iter().filter(|path| path.to_string_lossy().ends_with(".moves.ron"));
+            for path in sets {
+                let file = path.file_name().expect("a file").to_string_lossy().into_owned();
+                let set = MoveSetDocument::parse(&read(&path)).expect("a shipped set");
+                let evades = |name: &str| {
+                    let intent = set.intents.iter().find(|intent| intent.name == name);
+                    intent.is_some_and(|intent| intent.button == Some(Button::Dodge) || name == "backstep")
+                };
+                for allow in set.neutral.iter().filter(|allow| evades(&allow.intent)) {
+                    let found = set.moves.iter().find(|candidate| candidate.name == allow.target);
+                    let motion = &found.expect("a move of the set").motion;
+                    let clip = kind.join(format!("{}.keypose.ron", allow.target));
+                    assert!(!motion.root.is_empty() || clip.is_file(), "{file}: {}'s root", allow.target);
+                    if !motion.root.is_empty() {
+                        let keys = travelled(motion.root.iter().map(|key| (key.at, key.offset)));
+                        evasions.push((format!("{file} {}", allow.target), keys));
+                    }
+                    if clip.is_file() {
+                        let clip = sapphire_pipeline::keypose::read(read(&clip).as_bytes()).expect("a clip");
+                        let keys = clip.keys.iter().filter_map(|key| Some((u32::from(key.tick), key.root?)));
+                        evasions.push((format!("{file} {}'s clip", allow.target), travelled(keys)));
+                    }
+                }
+                files.push(file);
+            }
+        }
+        (files, evasions)
+    }
+
+    /// Every shipped evasive move quickens the breath, its root's keys read from the shipped documents
+    /// ([`shipped_evasions`]), at 20, 30, 60 and 144 frames a second and whichever sixteenth of two frames it
+    /// starts on. The slowest, the lancer's backstep, reads 8.7 m/s or more against 7.5 (`EXERTING_SPEED`).
     #[test]
     fn every_shipped_dodge_and_backstep_quickens_the_breath() {
-        let heroine = [
-            (0.0, 0.0),
-            (1.0, 0.105),
-            (2.0, 0.26),
-            (4.0, 0.7),
-            (6.0, 1.2),
-            (8.0, 1.63),
-            (9.0, 1.825),
-            (10.0, 2.0),
-            (11.0, 2.137),
-            (12.0, 2.257),
-            (13.0, 2.335),
-            (16.0, 2.4),
-        ];
-        let aster_and_wren = [
-            (0.0, 0.0),
-            (1.0, 0.105),
-            (2.0, 0.26),
-            (4.0, 0.7),
-            (6.0, 1.2),
-            (8.0, 1.63),
-            (10.0, 2.0),
-            (12.0, 2.257),
-            (16.0, 2.4),
-        ];
-        let backstep = [(0.0, 0.0), (10.0, 0.25), (16.0, 1.3), (21.0, 2.0)];
-        let backstep_clip = [
-            (6.0, 0.0),
-            (8.0, 0.0625),
-            (10.0, 0.25),
-            (12.0, 0.5222),
-            (14.0, 1.0278),
-            (16.0, 1.3),
-            (18.0, 1.412),
-            (20.0, 1.748),
-            (21.0, 2.0),
-        ];
-        let moves: [&[(f32, f32)]; 4] = [&heroine, &aster_and_wren, &backstep, &backstep_clip];
-        for (index, keys) in moves.into_iter().enumerate() {
+        let (files, moves) = shipped_evasions();
+        // A new kind's set changes the count, so whoever adds it looks for its evasive move, adds it below, and
+        // teaches `shipped_evasions` one that no dodge button starts and isn't called `backstep`.
+        assert_eq!(files.len(), 6, "the sets shipped: {files:?}");
+        let names: Vec<&str> = moves.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "hero.moves.ron dodge",
+                "lancer.moves.ron backstep",
+                "lancer.moves.ron backstep's clip",
+                "player.moves.ron dodge's clip",
+                "wren.moves.ron dodge",
+            ]
+        );
+        for (name, keys) in &moves {
             for hz in [20u32, 30, 60, 144] {
                 for offset in 0..16u32 {
                     let lead = 0.4 + f64::from(offset) / (8.0 * f64::from(hz));
@@ -582,7 +609,7 @@ mod tests {
                         most = most.max(breathing.breathers[&entity(9)].exertion);
                         breathing.end(&mut effects, Some(Temperature::Freezing), 6);
                     }
-                    assert_eq!(most, 1.0, "move {index} at {hz} frames a second, from {lead} s");
+                    assert_eq!(most, 1.0, "{name} at {hz} frames a second, from {lead} s");
                 }
             }
         }

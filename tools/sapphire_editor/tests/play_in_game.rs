@@ -873,7 +873,7 @@ fn sandbox_binary() -> PathBuf {
 /// command as a person's buttons run them.
 const SESSION: &str = r#"(version: 1, commands: [
     PlayInGame(Arena(script: "attempts")),
-    Open("character.animgraph.ron"), SetProperty(path: "locomotion.smoothing", value: "4.5"), Save,
+    Open("character.animgraph.ron"), SetProperty(path: "smoothing", value: "4.5"), Save,
     Open("default_cues.ron"), SetProperty(path: "rows[1].shake?.strength", value: "1.5"), Save,
     Open("default_effects.ron"), SetProperty(path: "effects[0].emitters[0].lifetime[1]", value: "0.12"), Save,
 ])"#;

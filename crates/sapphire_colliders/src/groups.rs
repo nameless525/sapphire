@@ -40,6 +40,24 @@ pub enum Group {
     Ice = 6,
 }
 
+/// The first of a mask's bits that is a mark ([`GroupMask::mark`]); every group's is under it.
+const FIRST_MARK: u32 = 8;
+
+// A group on a mark's bit would be one of a fight's factions, so a group that reaches them doesn't compile.
+const _: () = {
+    use Group::*;
+    let groups = [World, Character, Hurtbox, CharacterBlocker, CameraBlocker, Climbable, Ice];
+    let mut index = 0;
+    while index < groups.len() {
+        // Lists every group, so one added to the enum is added here, and to the array above.
+        match groups[index] {
+            World | Character | Hurtbox | CharacterBlocker | CameraBlocker | Climbable | Ice => {}
+        }
+        assert!((groups[index] as u32) < FIRST_MARK, "a group takes a mark's bit");
+        index += 1;
+    }
+};
+
 impl Group {
     /// The mask of this group alone.
     pub const fn mask(self) -> GroupMask {
@@ -58,14 +76,14 @@ impl GroupMask {
     pub const ALL: Self = Self(u32::MAX);
 
     /// How many marks there are. See [`Self::mark`].
-    pub const MARKS: u32 = 24;
+    pub const MARKS: u32 = u32::BITS - FIRST_MARK;
 
     /// A bit no [`Group`] ever takes, from 0 to [`Self::MARKS`] less one, for a game to tell apart some
-    /// of a group's bodies, as a fight's factions do their hurtboxes. Bits 6 and 7 stay for groups.
+    /// of a group's bodies, as a fight's factions do their hurtboxes. Bit 7 stays for a group.
     #[must_use]
     pub const fn mark(number: u32) -> Self {
         assert!(number < Self::MARKS);
-        Self(1 << (8 + number))
+        Self(1 << (FIRST_MARK + number))
     }
 
     /// The mask with these bits, as cooked data stores it.

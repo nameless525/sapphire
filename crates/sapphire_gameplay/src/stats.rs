@@ -75,9 +75,10 @@ pub struct SimStats {
     /// Presses of jump in front of nothing a traversal move takes, so far: they jumped, or grabbed a face.
     pub ledges_refused: u64,
     /// Casts climbing made so far (M6 A16a, [`crate::traversal`]): one on a press of jump looking for a face,
-    /// one on a tick a climber hangs still, two or three on a tick it moves on a flat face, three on an inside
-    /// corner, up to seven round an outside one, at most ten on a tick that tries everything, and a top-out's
-    /// four.
+    /// one on a tick a climber hangs still, two or three on a tick it moves on a flat face, four on the tick that
+    /// finds an inside corner (two if a sweep met it), six on the one that finds an outside one, one on each tick
+    /// of a corner's turn and two or three on its last (M6 A16c), at most ten on a tick that tries everything, and
+    /// a top-out's four.
     pub climb_casts: u64,
     /// Climbable faces grabbed so far.
     pub climbs_started: u64,
@@ -88,13 +89,14 @@ pub struct SimStats {
     pub glide_casts: u64,
     /// Glides opened so far.
     pub glides_started: u64,
-    /// Casts grappling made so far (M6 A18, [`crate::traversal`]): one on a press of jump in the air toward the
-    /// best anchor in reach, and none where no anchor passes, which is weighed by distance and angles alone.
+    /// Casts grappling made so far (M6 A18, [`crate::traversal`]): on a press of jump in the air, one for each
+    /// anchor tried, best first, until one is in sight, at most [`GRAPPLE_RAYS`](crate::traversal::GRAPPLE_RAYS);
+    /// none where no anchor passes, which is weighed by distance and angles alone.
     pub grapple_casts: u64,
     /// Grapples started so far.
     pub grapples_started: u64,
     /// Presses in the air, for a set that grapples in a zone with anchors, that grappled nothing, so far: none in
-    /// reach, or the one in reach out of sight. They went on to a glide's press.
+    /// reach, or none of those tried in sight. They went on to a glide's press.
     pub grapples_refused: u64,
     /// Rays the water's samples cast so far (M6 A19, the controller's `swim`): on a tick a character's feet are
     /// under the surface of a zone's water, one down from a body's surface for its floor and, where that floor

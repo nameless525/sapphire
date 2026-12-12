@@ -123,7 +123,8 @@
 // and `arena-party-third` play a party's fight (M2 G7), and only they and `game-hud-party-*` run `--party`. `cutscene-gate-*` stand
 // the arena's stage in the Lantern Ward's court for a replay that watches its gate cutscene (M3 Q3), and only
 // they play a cutscene from a fight. `arena-ultimate-chop` plays the player's ultimate (M3 Q3b) on the
-// arena's own stage, the only scene in a move's cinematic. `arena-skirmish` plays eight fighters (M3 B1), on
+// arena's own stage, the only scene in a move's cinematic, with the fight's cues on its landing (M6 N15) and its
+// cut-in off. `arena-skirmish` plays eight fighters (M3 B1), on
 // the director. `arena-boss` plays a boss (M3 B3), just past the phase where it enrages, with its bar and
 // phase marks. `arena-captain` draws two kinds of enemy at once, each as itself (M3 B3b). `traverse-*` (M6 A16b)
 // stand the traversal course in the square as stone blocks (`--zone-blocks`), the only scenes that do, on the
@@ -1395,7 +1396,8 @@
             (
                 name: "arena-ultimate-chop",
                 ticks: 126,
-                args: ["--lods", "off", "--arena", "--replay", "tests/replays/arena-ultimate.sreplay", "--time-of-day", "10",
+                args: ["--lods", "off", "--cues", "--decals", "off", "--distortion", "off", "--cutins", "off", "--arena",
+                       "--replay", "tests/replays/arena-ultimate.sreplay", "--time-of-day", "10",
                        "--tier", "desktop-high", "--ao", "off", "--blade", "on", "--capture-frames", "32",
                        "--character-shadows", "own"],
                 ci_seconds: (lavapipe: 34.8, warp: 106.6),
@@ -2508,9 +2510,9 @@
                 ci_seconds: (lavapipe: 1.7, warp: 3.4),
             ),
             // A fight's hits as the cue table fires them (M2 E3), from G3's recording, landing on the
-            // look-dev character until fighters are drawn: a medium hit two ticks in, which a spark and a
-            // little aberration carry; a guard breaking, in ink, with the ring opening round it; the last
-            // blow, seven ticks in, against the dusk.
+            // look-dev character until fighters are drawn: a medium hit two ticks in, its star over her
+            // hair; a guard breaking, with warm lines round the frame and the ring opening over her; the
+            // last blow, seven ticks in, the world in ink against the dusk.
             (
                 name: "hit-medium-noon",
                 ticks: 71,
@@ -3849,7 +3851,7 @@
                        "--render-scale", "0.378205"],
                 ci_seconds: (lavapipe: 3.2, warp: 15.2),
             ),
-            // The Lantern Ward's street from where a game starts, and a medium hit's spark and aberration on
+            // The Lantern Ward's street from where a game starts, and a medium hit's star over the hair of
             // the look-dev character, on the low tiers that the ladder's passes are measured on (M4 T5 adds
             // the other tiers, floors and rungs below).
             (

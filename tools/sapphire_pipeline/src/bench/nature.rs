@@ -28,7 +28,7 @@
 //!   `ground/nature.terrainlayers.ron` blended across the areas' edges (W13b), the grounds' colour and normal
 //!   maps, its tint a broad macro tint (W13b), and its look `ground/nature.ground.material.ron` (W13b: the
 //!   family's defaults, rock over the steep slopes). The ground's look (M6 W21): the table's layers in an order of
-//!   their own ([`LAYER_ORDER`]: meadow, sand, rock, snow, then the forest floor, which Mobile-Low's four layers
+//!   their own (`LAYER_ORDER`: meadow, sand, rock, snow, then the forest floor, which Mobile-Low's four layers
 //!   draw as the meadow, so the pond's snow stays snow there); the rock a natural pattern (faceted faces, strata,
 //!   long cracks: [`crate::procedural`]'s `Rock`) repeating every 12 m, the other grounds every 4 m; the macro
 //!   tint ±13 to ±15% in value about each ground's middle, in patches of 48, 12 and 5 m, lighter and warmer on the

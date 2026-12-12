@@ -58,8 +58,8 @@ override TERRAIN_OBJECT_LIGHTS: bool = false;
 const TERRAIN_HEIGHT_SHARE: f32 = 0.5;
 
 // How far the blend's noise moves the slope rule's edge (M6 W21), as the ground normal's Y at the material's full
-// noise (its `blend.y` of 1; the nature zone's 0.5 moves it about 5° either way), and its two octaves' lattices,
-// as multiples of the blend noise's.
+// noise (its `blend.y` of 1; the nature zone's 0.5 moves it up to about 6° either way), and its two octaves'
+// lattices, as multiples of the blend noise's.
 const TERRAIN_SLOPE_NOISE: f32 = 0.25;
 const TERRAIN_SLOPE_NOISE_SCALE: vec2<f32> = vec2<f32>(0.5, 1.5);
 

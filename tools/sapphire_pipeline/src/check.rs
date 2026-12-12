@@ -47,6 +47,7 @@
 //! | `vine-off-face` | warning | A wall stroke's vine (M6 G10) of a foliage document that hangs on no face 60° or steeper of a zone that names the document: a collider or the terrain moved since it was painted, so paint it again ([`wall::hangs_on`], M6 G11). One finding a stroke, with how many of its vines. Read from the zone's colliders' document and its terrain; a tree's trunk, which joins a zone's colliders as it cooks, and a placed prefab's collider (the bench's marker stone) aren't among them, so a vine hung on one is warned of falsely, and this never fails a check. |
 //! | `stale-waiver`, `unexplained-waiver` | error | A waiver nothing needs, or one with no reason. |
 //! | `foliage-document` | error | A foliage document (M6 G1a) that doesn't read, a field of it that's wrong, named, a kind's model that isn't a static mesh source of the tree, or a `strokes` entry naming no foliage tile of the tree or one that doesn't read (M6 G7). |
+//! | `idle-strokes` | warning | A foliage document's tile holding strokes of a kind that grass alone places (M6 G8): a tile thins what a cook places, and grass is placed at run time by the terrain's cover, so they do nothing. `content-check` says it as a note. |
 //! | `zone-document` | error | A zone document that doesn't read, a field of it that's wrong, named (an atmosphere volume's shape, blend or strength among them, a wind volume's shape, radius, falloff, kind or count, M6 Y1b, and a fog volume's shape, density, colour, falloff, edge or count, M6 V2), or an atmosphere volume's look (M6 V1) that's missing, doesn't read as a day or keys `grade`. |
 //! | `cue-group` | error | A cue whose `group` names a voice group no mix of the tree has (M6 U3's backfill): it would play limited by no group. A cue that doesn't read is the cook's to refuse. |
 //! | `terrain-document` | error | A terrain document (M6 W12a) that doesn't read or a field of it that's wrong, named: an empty or non-finite height range, a tile outside its cells or a cell with none; its layer table that isn't one of the tree's or doesn't read; a tile that isn't one of the tree's or whose header is malformed. For each zone that names a terrain, the terrain read against the zone's grid as a cook would: a cell size that isn't whole 2 m steps, a tile of the wrong size, a control map's layer past the table, spare bits set, and neighbours whose edge samples differ. |
@@ -152,7 +153,8 @@ use crate::{audit, character_maps, merge, procedural};
 /// 4: M6 T8b, the `zone-document` rule reads a zone with its layers, so it finds what one of them holds wrong, and
 /// says a cook's whole chain of reasons, not the document's alone.
 /// 5: M6 G11, the `vine-off-face` rule.
-pub const CHECKER: Stage = Stage { name: "content check", version: 5 };
+/// 6: M6 G8, the `idle-strokes` rule.
+pub const CHECKER: Stage = Stage { name: "content check", version: 6 };
 
 /// The cook a check runs beside, under whose keys it keeps what it measures of each source
 /// ([`check_resolved`]).
@@ -335,6 +337,7 @@ pub enum Rule {
     StaleWaiver,
     UnexplainedWaiver,
     FoliageDocument,
+    IdleStrokes,
     ZoneDocument,
     CueGroup,
     Variant,
@@ -364,6 +367,7 @@ impl Rule {
             Self::StaleWaiver => "stale-waiver",
             Self::UnexplainedWaiver => "unexplained-waiver",
             Self::FoliageDocument => "foliage-document",
+            Self::IdleStrokes => "idle-strokes",
             Self::ZoneDocument => "zone-document",
             Self::CueGroup => "cue-group",
             Self::Variant => "variant",
@@ -380,7 +384,8 @@ impl Rule {
             | Self::DuplicateSpringName
             | Self::DuplicateTexture
             | Self::UnmarkedExport
-            | Self::VineOffFace => Severity::Warning,
+            | Self::VineOffFace
+            | Self::IdleStrokes => Severity::Warning,
             Self::Triangles
             | Self::Joints
             | Self::Slots
@@ -1432,7 +1437,12 @@ impl<'a> Checker<'a> {
                                     cell.x, cell.z
                                 ))
                             }
-                            Ok(_) => None,
+                            Ok(read) => {
+                                if let Some(message) = idle_strokes(&document, &read, &field) {
+                                    self.find(asset, Rule::IdleStrokes, None, message);
+                                }
+                                None
+                            }
                         }
                     }
                 };
@@ -1726,6 +1736,33 @@ impl fmt::Display for Report {
             count(|finding| finding.waived.is_some()),
         )
     }
+}
+
+/// What `idle-strokes` says of the tile `tile`, named at `field` of `foliage` (M6 G8): the kinds it holds strokes of
+/// that grass alone places. A tile thins what a cook places, and no cook places grass, so they do nothing.
+fn idle_strokes(
+    foliage: &sapphire_zone::FoliageDocument,
+    tile: &sapphire_zone::foliage::StrokeTile<'_>,
+    field: &str,
+) -> Option<String> {
+    use sapphire_zone::foliage::edit::{AS_PLACED, kind_key};
+    let idle: Vec<&str> = (foliage.kinds.iter())
+        .map(|kind| kind.name.as_str())
+        .filter(|kind| foliage.grass.iter().any(|grass| grass.kind == *kind))
+        .filter(|kind| foliage.rules.iter().all(|rule| rule.kind != *kind))
+        .filter(|kind| {
+            let slot = tile.slot_of(kind_key(kind));
+            slot.is_some_and(|slot| tile.plane_of(slot).iter().any(|&byte| byte != AS_PLACED))
+        })
+        .collect();
+    if idle.is_empty() {
+        return None;
+    }
+    let idle = idle.join("`, `");
+    Some(format!(
+        "`{field}`: its strokes of `{idle}` do nothing: grass places it, and grass reads the terrain's cover, which a \
+         stroke of it in the editor paints"
+    ))
 }
 
 #[cfg(test)]

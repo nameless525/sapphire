@@ -580,6 +580,56 @@ fn a_malformed_foliage_document_is_refused_by_its_field() {
     assert!(report.failures().all(|finding| finding.rule == Rule::FoliageDocument), "{report}");
 }
 
+/// Strokes a tile holds of a kind that grass alone places (M6 G8), which no cook reads, are a warning by the tile and
+/// the kind, never a refusal; a rule's kind's beside them and a slot back to as placed say nothing.
+#[test]
+fn a_tiles_strokes_of_grass_are_said_to_do_nothing() {
+    use sapphire_zone::foliage::StrokeTile;
+    use sapphire_zone::foliage::edit::{self, Stroke};
+    let tree = Tree::new("idle_strokes");
+    let gltf = || ImportSettings::Gltf(MeshSettings::default());
+    let grove = include_str!("../../../../crates/sapphire_zone/testdata/grove.foliage.ron");
+    let ids = [
+        "2b0f0d43-6d4e-4b59-9b1f-5f3c6f0b8e21",
+        "8f5a7c1e-0c3d-4e1b-a2f6-3d9e4b7c5a10",
+        "4d2c6b8a-1e3f-4a5b-9c7d-0e1f2a3b4c5d",
+    ];
+    let grove = ids.into_iter().enumerate().fold(grove.to_owned(), |text, (n, from)| {
+        let mesh = tree.source(&format!("plants/{n}.glb"), &plant(), gltf(), None);
+        text.replace(from, &mesh.to_string())
+    });
+    let grid = sapphire_zone::grid::Grid { cell_size: 32.0 };
+    let tile = |x: i32, strokes: &[(&str, u8)]| {
+        let mut bytes = edit::new_tile(grid, sapphire_zone::grid::CellCoord { x, z: 0 });
+        for &(kind, density) in strokes {
+            let at = [x as f32 * 32.0 + 8.0, 8.0];
+            let stroke = Stroke { from: at, to: at, radius: 4.0, density };
+            let writes = edit::paint(&StrokeTile::read(&bytes).unwrap(), grid, kind, &stroke).unwrap();
+            edit::apply(&mut bytes, &writes);
+        }
+        let settings = ImportSettings::FoliageTile(foliage::FoliageTileSettings::default());
+        tree.source(&format!("wood/grove.{x}.0.foliagetile"), &bytes, settings, None)
+    };
+    let (old, fine) = (tile(0, &[("oak", 0), ("clump", 0)]), tile(1, &[("fern", 0)]));
+    let cleared = tile(2, &[("clump", 0), ("clump", 255)]);
+    let strokes = format!(
+        "        strokes: [(cell: (0, 0), tile: \"{old}\"), (cell: (1, 0), tile: \"{fine}\"), (cell: (2, 0), tile: \
+         \"{cleared}\")],\n        kinds: ["
+    );
+    let text = grove.replace("        kinds: [", &strokes);
+    let importer = ImportSettings::Foliage(foliage::FoliageDocumentSettings::default());
+    tree.source("wood/grove.foliage.ron", text.as_bytes(), importer, None);
+
+    let report = tree.check();
+    let idle: Vec<&str> = (report.findings.iter())
+        .filter(|finding| finding.rule == Rule::IdleStrokes)
+        .map(|finding| finding.message.as_str())
+        .collect();
+    let [message] = idle.as_slice() else { panic!("one tile's: {report}") };
+    assert!(message.starts_with("`strokes[0].tile`: its strokes of `clump` do nothing"), "{message}");
+    assert!(report.passes(), "a warning, so the document stays as it is: {report}");
+}
+
 /// A zone's atmosphere volume (M6 V1) naming a look that's missing, isn't a day or keys `grade`, or with a
 /// negative blend, is refused by its field as the cook refuses it, and a zone whose volume names a day passes.
 #[test]

@@ -49,6 +49,9 @@ pub struct Options<'a> {
 pub struct Checked {
     /// Every problem of the tree.
     pub problems: Vec<Problem>,
+    /// What's no problem and an author should hear: a foliage document's strokes that do nothing, since grass places
+    /// their kind ([`check::Rule::IdleStrokes`], M6 G8). None fails the check.
+    pub notes: Vec<Problem>,
     /// How many documents of a kind the editor opens it read.
     pub documents: usize,
 }
@@ -85,6 +88,7 @@ pub fn content_check(options: &Options<'_>, touched: &[PathBuf]) -> Result<Check
         }
     }
     let mut found = Vec::new();
+    let mut notes = Vec::new();
     let documents = documents_of(options.source);
     for path in &documents {
         let Some(kind) = Kind::of(path) else { continue };
@@ -106,6 +110,9 @@ pub fn content_check(options: &Options<'_>, touched: &[PathBuf]) -> Result<Check
                 };
                 found_here.message = format!("{} [{}{cook}]", finding.message, finding.rule);
                 found.push(found_here);
+            }
+            for note in report.findings.iter().filter(|finding| finding.rule == check::Rule::IdleStrokes) {
+                notes.push(Problem::check(&options.source.join(&note.source), &note.message));
             }
         }
         Err(error) => found.push(could_not_check(&error, options.source)),
@@ -147,7 +154,7 @@ pub fn content_check(options: &Options<'_>, touched: &[PathBuf]) -> Result<Check
     }
     let problems = problem::deduplicated(found);
     let documents = documents.iter().filter(|path| Kind::of(path).is_some()).count();
-    Ok(Checked { problems, documents })
+    Ok(Checked { problems, notes, documents })
 }
 
 /// A check that couldn't be made, on the source it stopped at.
@@ -190,10 +197,14 @@ fn documents_of(root: &Path) -> Vec<PathBuf> {
     found
 }
 
-/// What `content-check` prints: the problems as the pane lists them, then a line saying what it looked at.
+/// What `content-check` prints: the problems as the pane lists them, then its notes, then a line saying what it looked
+/// at.
 #[must_use]
 pub fn report(checked: &Checked) -> String {
     let mut text = problem::report(&checked.problems);
+    for note in &checked.notes {
+        text.push_str(&format!("note: {}: {}\n", note.document.display(), note.message));
+    }
     text.push_str(&format!(
         "content-check: {} document(s) read, the rules and a cook run; {} problem(s)",
         checked.documents,

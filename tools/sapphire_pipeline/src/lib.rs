@@ -18,6 +18,8 @@
 //!   whose MToon materials map onto anime character materials, and a
 //!   [`CharacterRig`](sapphire_assets::rig::CharacterRig): humanoid, expressions, look-at,
 //!   spring bones and constraints.
+//! - [`plant`]: the `gen-plant` command (M6 G8), a tree's or a cover's sources written into a content tree from its
+//!   species' spec.
 //! - [`sidecar_edit`]: the `set-foliage` command (M6 G9), one field of a sidecar changed where it stands,
 //!   every other byte kept: what the Blender add-on's foliage panel writes through.
 //! - [`extract`]: the `extract-materials` command, which writes a mesh's materials out as
@@ -184,6 +186,7 @@ pub mod moves;
 pub mod nav;
 pub mod optimize;
 pub mod pack;
+pub mod plant;
 pub mod playable;
 pub mod preset;
 pub mod probes;

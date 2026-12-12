@@ -32,6 +32,7 @@ use sapphire_pipeline::loc::{Stale, Untranslated};
 use sapphire_pipeline::lookdev;
 use sapphire_pipeline::meta::{self, IdSource, ImportSettings, MeshSettings};
 use sapphire_pipeline::pack::{self, PackReport, PackStatus};
+use sapphire_pipeline::plant;
 use sapphire_pipeline::procedural::{self, ProceduralTexture, SurfaceMap};
 use sapphire_pipeline::refusal::Refusal;
 use sapphire_pipeline::release::{self, ReleaseOptions};
@@ -65,6 +66,13 @@ Usage:
       Write every figure spec's model and maps (each <name>.figure.ron in --specs, such as
       tools/figures) under the content directory --out, in the folder each spec names. Missing
       files only, as gen-samples, unless --force.
+  sapphire_pipeline gen-plant <SPEC> --out <DIR> [--atlas <N>] [--force]
+      Write one plant's sources (its models, atlas and materials, each with its sidecar) from its species'
+      spec, a <name>.tree.ron or <name>.cover.ron, into the folder <name>/ of DIR, a folder of a content
+      tree, and print each model's ID, which a foliage document's kinds name. --atlas is the side of the
+      atlas it paints (default 1024 for a tree, 512 for ground cover). A file there that differs is kept,
+      and it says so: pass --force after a change to the spec, which replaces changes made by hand too.
+      Refused where <name>/ holds a tree and the spec is a cover, or the other way about.
   sapphire_pipeline gen-bench --bench <DIR> --preset <PRESET> [--cook <COOK>] [--cell-levels on|off]
                              --out <DIR>
       Write the benchmark's sources that the documents under --bench (bench/) describe, at a preset's
@@ -293,6 +301,12 @@ enum Command {
         out: PathBuf,
         force: bool,
     },
+    GenPlant {
+        spec: PathBuf,
+        atlas: Option<u32>,
+        out: PathBuf,
+        force: bool,
+    },
     GenBench {
         bench: PathBuf,
         preset: Preset,
@@ -455,6 +469,20 @@ fn run(command: Command) -> anyhow::Result<()> {
                 format!("failed to write the figures from {} to {}", specs.display(), out.display())
             })?;
             print_generated(&generated, "gen-figures");
+        }
+        Command::GenPlant { spec, atlas, out, force } => {
+            let plant = plant::write(&spec, atlas, &out, existing(force)).with_context(|| {
+                format!("failed to make the plant {} into {}", spec.display(), out.display())
+            })?;
+            print_generated(&plant.generated, "gen-plant");
+            // What a foliage document's kinds name, for its author to copy.
+            for (model, id) in &plant.models {
+                println!("{id} {}", model.display());
+            }
+            // Last, so it isn't read as done.
+            if let Some(note) = plant.kept_note() {
+                eprintln!("warning: gen-plant: {note}");
+            }
         }
         Command::GenBench { bench, preset, cook, cells, out } => {
             let generated = bench::generate_with(&bench, preset, cook, cells, &out).with_context(|| {
@@ -1123,6 +1151,12 @@ fn parse(args: impl IntoIterator<Item = String>) -> anyhow::Result<Command> {
             out: options.required("--out")?,
             force: options.flag("--force"),
         },
+        "gen-plant" => {
+            let (atlas, out, force) =
+                (options.value("--atlas")?, options.required("--out")?, options.flag("--force"));
+            let [spec] = options.positional()?;
+            Command::GenPlant { spec: spec.into(), atlas, out, force }
+        }
         "gen-bench" => Command::GenBench {
             bench: options.required("--bench")?,
             preset: options.required("--preset")?,
@@ -1456,6 +1490,15 @@ mod tests {
         assert_eq!(
             parse(&["gen-figures", "--specs", "figures", "--out", "content", "--force"]).unwrap(),
             Command::GenFigures { specs: "figures".into(), out: "content".into(), force: true }
+        );
+        assert_eq!(
+            parse(&["gen-plant", "ember.tree.ron", "--out", "content/w", "--atlas", "256"]).unwrap(),
+            Command::GenPlant {
+                spec: "ember.tree.ron".into(),
+                atlas: Some(256),
+                out: "content/w".into(),
+                force: false,
+            }
         );
         assert_eq!(
             parse(&["cook-mesh", "a.glb", "--cook=mobile", "b.smesh", "--weld-tolerance", "0.001"]).unwrap(),

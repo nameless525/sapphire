@@ -18,6 +18,7 @@ use std::num::NonZeroU32;
 use std::path::Path;
 
 use bevy_reflect::TypePath;
+use sapphire_assets::AssetId;
 use sapphire_assets::material::MaterialDocument;
 use sapphire_reflect::Versioned;
 use serde::{Deserialize, Serialize};
@@ -112,7 +113,18 @@ pub fn species_sources(
     atlas: u32,
     sources: &mut Vec<Source>,
 ) -> Result<(), BenchError> {
-    let id = |name: &str| asset_id(PART, &path(species, name));
+    species_sources_as(species, atlas, &|path| asset_id(PART, path), sources)
+}
+
+/// [`species_sources`], each found by the ID `id_of` gives its path: the benchmark's, or a game's own plant's
+/// ([`crate::plant`], M6 G8).
+pub(crate) fn species_sources_as(
+    species: &CoverSpecies,
+    atlas: u32,
+    id_of: &dyn Fn(&str) -> AssetId,
+    sources: &mut Vec<Source>,
+) -> Result<(), BenchError> {
+    let id = |name: &str| id_of(&path(species, name));
     let painted = species.atlas(atlas)?;
     let atlas_id = painted.as_ref().map(|painted| id(painted.name));
     let materials = species.materials(atlas_id);

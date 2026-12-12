@@ -241,6 +241,19 @@ impl Source {
     pub fn with_budget(self, budget: Budget) -> Self {
         Self { budget: Some(budget), ..self }
     }
+
+    /// The files it is at `name`, a path with `/` between parts: its sidecar, with the ID `id`, if it has one,
+    /// then itself.
+    pub(crate) fn into_outputs(self, name: String, id: AssetId) -> Vec<Output> {
+        let Self { bytes, sidecar, budget, .. } = self;
+        let sidecar = sidecar.map(|(importer, cook)| {
+            let meta = AssetMeta { id, importer, cook, budget };
+            let text = sapphire_serialize::to_ron(&meta).expect("a sidecar serializes");
+            let path = meta::sidecar_path(Path::new(&name)).to_string_lossy().replace('\\', "/");
+            Output::plain(path, move || text.into_bytes())
+        });
+        sidecar.into_iter().chain([Output::plain(name, move || bytes)]).collect()
+    }
 }
 
 /// The ID of the generated source at `path` in `part`'s folder: the same on every run and machine.
@@ -335,16 +348,11 @@ pub fn generate_with(
             if !plain || source.path.contains('\\') || !written.insert(name.clone()) {
                 return Err(BenchError::Path { part, path: source.path });
             }
-            if let Some((importer, cook)) = source.sidecar {
-                let meta =
-                    AssetMeta { id: asset_id(part, &source.path), importer, cook, budget: source.budget };
-                let text = sapphire_serialize::to_ron(&meta).expect("a sidecar serializes");
-                let sidecar = meta::sidecar_path(Path::new(&name)).to_string_lossy().replace('\\', "/");
-                written.insert(sidecar.clone());
-                outputs.push(Output::plain(sidecar, move || text.into_bytes()));
+            let id = asset_id(part, &source.path);
+            for output in source.into_outputs(name, id) {
+                written.insert(output.name.clone());
+                outputs.push(output);
             }
-            let bytes = source.bytes;
-            outputs.push(Output::plain(name, move || bytes));
         }
     }
     fs::create_dir_all(out)?;

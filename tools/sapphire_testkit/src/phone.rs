@@ -926,7 +926,7 @@ mod tests {
         Target { os: Os::Ios, phone: false, name: "ios-sim".to_owned() }
     }
 
-    /// The shipped session holds every reading X3's row names, in its order, each feeding something.
+    /// The shipped session holds every reading X3's row names, in its order, then the nature zone's (M6 Z1).
     #[test]
     fn the_session_takes_the_rows_readings_in_order() {
         let session = session();
@@ -947,6 +947,7 @@ mod tests {
                 "interpolation-fraction",
                 "lazy-memory",
                 "character-prepass",
+                "nature-zone",
             ]
         );
         // The cold cache is the install's, so the warm-up reads first.
@@ -961,6 +962,12 @@ mod tests {
         let pre_rotation = session.readings.iter().find(|r| r.name == "pre-rotation").unwrap();
         assert_eq!(pre_rotation.only_on, Some(Os::Android));
         assert!(matches!(pre_rotation.step, Step::Window { read: Some(DeviceRead::Surfaces), .. }));
+        // The nature zone's reading is the batch's every-feature walk, by its arguments and frames.
+        assert_eq!(runs("nature-zone"), ["phone-nature"]);
+        let batch = ScaleBench::parse(include_str!("../../../bench/scale.ron")).unwrap();
+        let (walk, probes) = (batch.run("nature-all").unwrap(), probes());
+        let phone = probes.run("phone-nature").unwrap();
+        assert_eq!((&phone.args, phone.frames), (&walk.args, walk.frames));
     }
 
     /// A session naming a probe the manifest lacks, or none on a phone tier, is refused; so is a mark past its

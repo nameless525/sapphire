@@ -3481,6 +3481,24 @@
                 rows: ["gpu frame", "gpu main", "main draws"],
                 settles: ["G4b"],
             ),
+            // The nature zone on a phone (M6 Z1): the batch's every-feature walk (`bench/scale.ron`'s `nature-all`) by
+            // its own arguments and frames, so the session reads W1's zone on a device. One round, and none of
+            // it timed on this Mac, whose rounds are the batch's nature units.
+            (
+                name: "phone-nature",
+                about: "the nature zone's every-feature walk on the phones: the forest, the pond's ice, the cave, the valley's mist, the coast and under the sea, as the plan's rain starts",
+                args: [
+                    "--zone", "nature", "--zone-walk", "all:32", "--time-of-day", "18.75", "--day-length", "1440",
+                    "--no-hot-reload", "--live-link", "off",
+                ],
+                tiers: ["mobile-high", "mobile-low"],
+                frames: Count(8400),
+                phases: 1,
+                rounds: Some(1),
+                read: [Cpu, Gpu, Counts, Pipelines],
+                timed: false,
+                settles: ["X3"],
+            ),
         ],
     ),
 )

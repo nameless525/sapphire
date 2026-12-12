@@ -149,6 +149,13 @@
                 step: Probes(["character-prepass-phones", "phone-prepass-far"]),
                 needs: [GpuCounters],
             ),
+            (
+                name: "nature-zone",
+                title: "The nature zone's every-feature walk",
+                decides: "Whether W1's zone holds a phone's frame with every look, foliage, water, weather and effect feature as its tier draws it (Mobile-High's 13 ms and Mobile-Low's 26 of GPU frame), and builds no pipeline in play there. Every other zone reading here is the district's.",
+                feeds: ["W1", "exit test 11", "exit test 7"],
+                step: Probes(["phone-nature"]),
+            ),
         ],
     ),
 )

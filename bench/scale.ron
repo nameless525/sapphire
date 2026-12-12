@@ -653,7 +653,7 @@
             // order stay as they were.
             (
                 name: "nature-walk",
-                about: "the nature walk at dusk in the plan's rain, a lap at every tier: down the river, past the lake, toward the clearing (the lake and river drawn since W3b; rain falls from W6 and W8b)",
+                about: "the nature walk at dusk in the plan's rain, a lap at every tier: down the river, past the lake, toward the clearing (the lake and river drawn since W3b, with screen-space reflections on the desktops since W10; rain falls from W6 and W8b)",
                 args: [
                     "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
                     "off",
@@ -663,7 +663,7 @@
             ),
             (
                 name: "nature-rain",
-                about: "the nature walk's first half with the storm's, the blizzard's and the sandstorm's look laid over the plan's rain (`--weather-state`, the tool's blend: the world's state and its shares stay the plan's rain, so no arm settles snow or sand; driving the world's state per arm waits on a bench override, while W6's rain and snow fall by the blend and the storm's arm strikes lightning (W8b) by it; the water isn't drawn until W3). The snow arm (V5) lays the snow's shares by the tool's `--weather` too, so the cover draws its snow and frost (the `weather-cover` probe prices it with `--cover off`); the blizzard's arm keys frost (0.8) and the sandstorm's none, so since V5 the blizzard's frames are covered and its figures aren't comparable with earlier sittings'",
+                about: "the nature walk's first half with the storm's, the blizzard's and the sandstorm's look laid over the plan's rain (`--weather-state`, the tool's blend: the world's state and its shares stay the plan's rain, so no arm settles snow or sand; driving the world's state per arm waits on a bench override, while W6's rain and snow fall by the blend and the storm's arm strikes lightning (W8b) by it; the lake and river are drawn since W3b, and screen-space reflections, on the desktops, since W10). The snow arm (V5) lays the snow's shares by the tool's `--weather` too, so the cover draws its snow and frost (the `weather-cover` probe prices it with `--cover off`); the blizzard's arm keys frost (0.8) and the sandstorm's none, so since V5 the blizzard's frames are covered and its figures aren't comparable with earlier sittings'",
                 args: [
                     "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
                     "off",
@@ -680,7 +680,7 @@
             ),
             (
                 name: "nature-fight",
-                about: "the clearing's encounter at dusk in the rain: the party of three against six (the lake and river drawn since W3b; rain falls from W6 and W8b)",
+                about: "the clearing's encounter at dusk in the rain: the party of three against six (the lake and river drawn since W3b, with screen-space reflections on the desktops since W10; rain falls from W6 and W8b)",
                 args: [
                     "--arena", "--replay", "{replays}/nature-encounter.sreplay", "--party", "--time-of-day", "19.75",
                     "--hud", "live", "--no-hot-reload", "--live-link", "off",
@@ -703,7 +703,7 @@
             ),
             (
                 name: "nature-coast",
-                about: "the coast walked, and walked down the beach toward the sea and under it (H1b's sea, its underside and, since W4, its water around the camera on the dive arm)",
+                about: "the coast walked, and walked down the beach toward the sea and under it (H1b's sea, breaking on the shore with its swash since H2, with screen-space reflections on the desktops since W10; its underside and, since W4, its water around the camera on the dive arm)",
                 args: ["--zone", "nature", "--time-of-day", "19.75", "--no-hot-reload", "--live-link", "off"],
                 frames: Count(3800),
                 read: [Cpu, Gpu, Counts],
@@ -734,7 +734,7 @@
             // `counted-day` does.
             (
                 name: "counted-nature",
-                about: "the nature walk's counts at dusk in the plan's rain, a lap at every tier, a frame in seven drawn (the lake and river drawn since W3b; rain falls from W6 and W8b)",
+                about: "the nature walk's counts at dusk in the plan's rain, a lap at every tier, a frame in seven drawn (the lake and river drawn since W3b, with screen-space reflections on the desktops since W10; rain falls from W6 and W8b)",
                 args: [
                     "--draw-every", "7", "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75",
                     "--no-hot-reload", "--live-link", "off",
@@ -775,7 +775,7 @@
             // which V3's cave then darkens.
             (
                 name: "nature-cave-mouth",
-                about: "the cave's mouth at midday, from the open meadow into the shade of the cave's hill, a lap at every tier (a rock mound until V2's and V3's cave darkens it)",
+                about: "the cave's mouth at midday, from the open meadow into the shade of the cave's hill, a lap at every tier (the cave dark inside since V3)",
                 args: [
                     "--zone", "nature", "--zone-walk", "cave_mouth", "--time-of-day", "13", "--no-hot-reload",
                     "--live-link", "off",
@@ -804,11 +804,13 @@
                 read: [Cpu, Gpu, Counts, Pipelines],
             ),
         ],
-        // Where a run with `devices` walks (M5 Z2). Each device's bundle is the release `dev` sandbox with the
-        // mobile cook and its preset's district beside it; its walks read counts only, never a time.
+        // Where a run with `devices` walks (M5 Z2), each named as the report prints it: the emulator by its AVD, the
+        // one xtask boots, since Android there calls its hardware `ranchu` whichever AVD it is. Each device's bundle
+        // is the release `dev` sandbox with the mobile cook and its preset's district beside it; its walks read
+        // counts only, never a time.
         devices: [
             (name: "ios-sim", about: "the iOS Simulator", preset: "ci"),
-            (name: "android", about: "the Android emulator", preset: "ci"),
+            (name: "android", about: "the Android emulator (`sapphire_api36`)", preset: "ci"),
         ],
     ),
 )

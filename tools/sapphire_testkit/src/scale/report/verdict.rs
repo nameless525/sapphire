@@ -1436,7 +1436,7 @@ mod tests {
                 .map(|row| (row.test, row.tier, row.verdict))
                 .collect::<Vec<_>>()
         };
-        let android = |tier: &str| format!("{tier}, the Android emulator");
+        let android = |tier: &str| format!("{tier}, {}", manifest.devices[device].about);
         assert_eq!(
             verdicts(walk(12 << 20)),
             [
@@ -1455,7 +1455,7 @@ mod tests {
         section(&mut text, &mut failures, &inputs, &units, &statuses);
         let mac = text.lines().find(|line| line.starts_with("| 2 | Mobile-High | ")).expect(&text);
         assert!(mac.contains("not judged here") && !mac.contains("device-streaming"), "{mac}");
-        assert!(text.contains("| 2 | Mobile-High, the Android emulator | **fail** |"), "{text}");
+        assert!(text.contains(&format!("| 2 | {} | **fail** |", android("Mobile-High"))), "{text}");
         assert!(failures.iter().any(|failure| failure.contains("the Android emulator")), "{failures:?}");
         std::fs::remove_dir_all(&out).unwrap();
     }

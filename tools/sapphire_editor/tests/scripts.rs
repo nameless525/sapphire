@@ -2926,8 +2926,8 @@ mod panes {
         assert_same(
             &text_of(&editor),
             &EFFECTS.replacen(
-                "size: [(0.0, 0.04), (0.2, 0.24), (1.0, 0.07)]",
-                "size: [(0.0, 0.04), (0.5, 0.12), (1.0, 0.07)]",
+                "size: [(0.0, 0.16), (0.3, 0.3), (1.0, 0.04)]",
+                "size: [(0.0, 0.16), (0.5, 0.12), (1.0, 0.04)]",
                 1,
             ),
             "the key moved",
@@ -2937,7 +2937,7 @@ mod panes {
         // Past its neighbour, it's refused, and the bytes stay.
         let why = refused(&mut editor, &format!("MoveCurveKey({SIZE}, key: 1, at: 1.5, value: [0.12])"));
         assert!(why.contains("0 to 1") || why.contains("past"), "{why}");
-        let why = refused(&mut editor, &format!("MoveCurveKey({SIZE}, key: 0, at: 0.3, value: [0.04])"));
+        let why = refused(&mut editor, &format!("MoveCurveKey({SIZE}, key: 0, at: 0.35, value: [0.16])"));
         assert!(why.contains("past"), "{why}");
         assert_same(&text_of(&editor), EFFECTS, "refused");
     }
@@ -2960,8 +2960,8 @@ mod panes {
         assert_same(
             &text_of(&editor),
             &EFFECTS.replacen(
-                "size: [(0.0, 0.04), (0.2, 0.24), (1.0, 0.07)]",
-                "size: [(0.0, 0.1), (0.2, 0.24), (1.0, 0.07)]",
+                "size: [(0.0, 0.16), (0.3, 0.3), (1.0, 0.04)]",
+                "size: [(0.0, 0.1), (0.3, 0.3), (1.0, 0.04)]",
                 1,
             ),
             "only the value moved",
@@ -2975,10 +2975,10 @@ mod panes {
         let dir = TestDir::new("curve_keys");
         let path = dir.write("fx/default_effects.ron", EFFECTS);
         let mut editor = editor(&dir, Some(&path));
-        run(&mut editor, &dir, &format!("AddCurveKey({SIZE}, at: 0.6)"));
+        run(&mut editor, &dir, &format!("AddCurveKey({SIZE}, at: 0.65)"));
         let added = text_of(&editor);
         assert_ne!(added, EFFECTS);
-        assert!(added.contains("size: [(0.0, 0.04), (0.2, 0.24), (0.6, 0.15"), "halfway, on the curve");
+        assert!(added.contains("size: [(0.0, 0.16), (0.3, 0.3), (0.65, 0.1"), "halfway, on the curve");
         run(&mut editor, &dir, &format!("RemoveCurveKey({SIZE}, key: 2)"));
         assert_same(&text_of(&editor), EFFECTS, "taken out to the bytes");
         run(&mut editor, &dir, "Undo");
@@ -2999,11 +2999,11 @@ mod panes {
         assert_same(&text_of(&editor), EFFECTS, "five steps back");
 
         // A curve keeps its last key.
-        let ring = r#"curve: "effects[0].emitters[1].alpha""#;
-        run(&mut editor, &dir, &format!("RemoveCurveKey({ring}, key: 1)"));
-        let why = refused(&mut editor, &format!("RemoveCurveKey({ring}, key: 0)"));
+        let rays = r#"curve: "effects[0].emitters[3].alpha""#;
+        run(&mut editor, &dir, &format!("RemoveCurveKey({rays}, key: 2), RemoveCurveKey({rays}, key: 1)"));
+        let why = refused(&mut editor, &format!("RemoveCurveKey({rays}, key: 0)"));
         assert!(why.contains("at least one"), "{why}");
-        run(&mut editor, &dir, "Undo");
+        run(&mut editor, &dir, "Undo, Undo");
         assert_same(&text_of(&editor), EFFECTS, "the last key stays");
 
         // A layer that only bends has no colour: no key is shaped by it, and nothing panics.
@@ -3025,11 +3025,11 @@ mod panes {
             &mut editor,
             &dir,
             &format!(
-                r#"Begin("move a curve's key"), MoveCurveKey({alpha}, key: 1, at: 0.45, value: [0.5]), End"#
+                r#"Begin("move a curve's key"), MoveCurveKey({alpha}, key: 1, at: 0.5, value: [0.5]), End"#
             ),
         );
         let (was, now) =
-            ("alpha: [(0.0, 1.0), (0.45, 1.0), (1.0, 0.0)]", "alpha: [(0.0, 1.0), (0.45, 0.5), (1.0, 0.0)]");
+            ("alpha: [(0.0, 1.0), (0.5, 0.9), (1.0, 0.0)]", "alpha: [(0.0, 1.0), (0.5, 0.5), (1.0, 0.0)]");
         assert_same(&text_of(&editor), &EFFECTS.replacen(was, now, 1), "the key came back");
         sapphire_vfx::EffectLibrary::from_ron(&text_of(&editor)).expect("it reads");
         run(&mut editor, &dir, "Undo");
@@ -3121,7 +3121,7 @@ mod panes {
                 SetProperty({lifetime}, value: "0.28"), End"#
             ),
         );
-        assert!(text_of(&editor).contains("lifetime: (0.08, 0.28)"), "dropped there");
+        assert!(text_of(&editor).contains("lifetime: (0.1, 0.28)"), "dropped there");
         run(&mut editor, &dir, "Undo");
         assert_same(&text_of(&editor), EFFECTS, "one step");
     }
@@ -7000,7 +7000,7 @@ mod effects_v5 {
                     SetProperty(path: "{SPARKS}.events[0].inherit", value: "0.25"), End"#
                 ),
                 &format!(r#"PickVariant(path: "{SPARKS}.events[0].on", variant: "Birth")"#),
-                &format!(r#"SetProperty(path: "{SPARKS}.events[0].emitter", value: "\"ring\"")"#),
+                &format!(r#"SetProperty(path: "{SPARKS}.events[0].emitter", value: "\"core\"")"#),
                 &format!(r#"RemoveEntry("{SPARKS}.events[0]")"#),
             ],
         );
@@ -7008,7 +7008,7 @@ mod effects_v5 {
         assert_eq!((events(0)[0].on, events(0)[0].emitter.as_str()), (EventTrigger::Death, "motes"));
         assert_eq!(events(1)[0].inherit, 0.25);
         assert_eq!(events(2)[0].on, EventTrigger::Birth);
-        assert_eq!(events(3)[0].emitter, "ring");
+        assert_eq!(events(3)[0].emitter, "core");
         assert!(events(4).is_empty());
         refused_as_was(&mut editor, &event("Collide", "motes"), "needs a ground");
         refused_as_was(&mut editor, &event("Death", "embers"), "events");

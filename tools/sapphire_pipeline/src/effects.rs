@@ -140,7 +140,7 @@ mod tests {
     /// as well as macOS). If it fails everywhere, the shipped library, the effects schema's writer or the
     /// envelope changed on purpose: update it, and bump [`COOKER`] or [`IMPORTER`] if the same document now
     /// cooks otherwise.
-    const SHIPPED_HASH: &str = "c4f68e87385f363eb4461d548107489ce6afc6fe15f2561a8871af03819bee44";
+    const SHIPPED_HASH: &str = "9db846eb88246b3fcf7130dcf4390b8c68a53e9fbaca13756b9713aba2dc5601";
 
     /// A cooked library's bytes, aligned as a pack's reader hands them over.
     fn aligned(bytes: &[u8]) -> AlignedVec {
@@ -243,7 +243,7 @@ mod tests {
     #[test]
     fn a_bad_field_fails_the_cook_naming_it() {
         let text =
-            String::from_utf8_lossy(SHIPPED).replacen("lifetime: (0.08, 0.1),", "lifetime: (0.1, 0.08),", 1);
+            String::from_utf8_lossy(SHIPPED).replacen("lifetime: (0.14, 0.3),", "lifetime: (0.3, 0.14),", 1);
         let error = cook(text.as_bytes()).expect_err("a backward lifetime").to_string();
         assert!(error.contains("`lifetime`") && error.contains("hit_spark"), "{error}");
     }

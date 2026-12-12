@@ -330,14 +330,11 @@ mod tests {
     fn another_library_or_effect_draws_what_a_fresh_world_does() {
         let budget = VfxBudget::DESKTOP_HIGH;
         let mut player = EffectPlayer::new(at("hit_spark", 8), budget).expect("shipped");
-        // The ring, which lives past 8 ticks (the flash doesn't), opens wider.
+        // The motes, which live past 8 ticks (the flash doesn't), are bigger.
         let shipped = include_str!("../../../sapphire_vfx/default_effects.ron");
-        let text = shipped.replacen(
-            "size: [(0.0, 0.03), (0.4, 0.2), (1.0, 0.3)]",
-            "size: [(0.0, 0.03), (0.4, 0.6), (1.0, 0.3)]",
-            1,
-        );
-        assert_ne!(text, shipped, "the ring's size is where it was");
+        let text =
+            shipped.replacen("size: [(0.0, 0.009), (1.0, 0.004)]", "size: [(0.0, 0.03), (1.0, 0.004)]", 1);
+        assert_ne!(text, shipped, "the motes' size is where it was");
         let edited = Arc::new(EffectLibrary::from_ron(&text).expect("an edit"));
         let edit = |effect: &str, ticks| EffectAt { library: Arc::clone(&edited), ..at(effect, ticks) };
         for (shown, name) in [

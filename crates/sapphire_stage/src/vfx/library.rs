@@ -27,7 +27,14 @@ pub(super) struct Laid {
     pub target: Option<Vec3>,
     /// Its age at the period's [`MOMENT`], in ticks: when it reads best (the world's ignore it).
     pub age: u32,
+    /// What multiplies its coloured layers (`VfxWorld::set_tint`, M6 N15): combat's presets are written near white,
+    /// for whoever strikes to colour, so the show lends them two fighters' elements. White leaves a preset's own.
+    pub tint: Vec3,
 }
+
+/// The two elements the combat set is shown in: a cool one, the blade's, and a warm one, a foe's.
+const COOL: Vec3 = Vec3::new(0.16, 0.67, 1.0);
+const WARM: Vec3 = Vec3::new(1.0, 0.2, 0.04);
 
 impl Laid {
     pub(super) fn placement(&self) -> Placement {
@@ -40,19 +47,27 @@ impl Laid {
 }
 
 const fn laid(name: &'static str, at: Vec3, age: u32) -> Laid {
-    Laid { name, at, turn: 0.0, target: None, age }
+    Laid { name, at, turn: 0.0, target: None, age, tint: Vec3::ONE }
+}
+
+const fn tinted(tint: Vec3, laid: Laid) -> Laid {
+    Laid { tint, ..laid }
 }
 
 /// The camera stands on +Z looking along -Z, the character at the origin facing it.
 const COMBAT: [Laid; 8] = [
-    laid("impact_spark", Vec3::new(-0.75, 1.35, -0.9), 6),
+    tinted(WARM, laid("impact_spark", Vec3::new(-0.75, 1.35, -0.9), 6)),
     // Round the character at blade height.
-    laid("slash_crescent", Vec3::new(0.0, 0.0, -0.2), 8),
+    tinted(COOL, laid("slash_crescent", Vec3::new(0.0, 0.0, -0.2), 8)),
     // Running across the view, right to left, behind the character.
-    Laid { turn: -std::f32::consts::FRAC_PI_2, ..laid("dash_streak", Vec3::new(1.2, 0.45, -2.2), 12) },
-    laid("crit_burst", Vec3::new(0.95, 1.25, -1.3), 6),
-    laid("guard_shards", Vec3::new(-1.35, 0.0, -2.6), 14),
-    laid("parry_flash", Vec3::new(0.45, 1.75, -0.7), 4),
+    Laid {
+        turn: -std::f32::consts::FRAC_PI_2,
+        tint: COOL,
+        ..laid("dash_streak", Vec3::new(1.2, 0.45, -2.2), 12)
+    },
+    tinted(COOL, laid("crit_burst", Vec3::new(0.95, 1.25, -1.3), 6)),
+    tinted(COOL, laid("guard_shards", Vec3::new(-1.35, 0.0, -2.6), 14)),
+    tinted(WARM, laid("parry_flash", Vec3::new(0.45, 1.75, -0.7), 4)),
     laid("step_dust", Vec3::new(0.55, 0.02, -1.0), 10),
     laid("land_dust", Vec3::new(1.45, 0.0, -3.0), 16),
 ];
@@ -142,13 +157,13 @@ impl LibraryShow {
         }
     }
 
-    /// The presets to lay on world tick `tick`, with where: combat's and magic's each at its period's tick, the
-    /// world's all at the first.
-    pub(super) fn laid_at(&self, tick: u32) -> impl Iterator<Item = (EffectId, Placement)> + '_ {
+    /// The presets to lay on world tick `tick`, with where and their tints: combat's and magic's each at its period's
+    /// tick, the world's all at the first.
+    pub(super) fn laid_at(&self, tick: u32) -> impl Iterator<Item = (EffectId, Placement, Vec3)> + '_ {
         let world = self.set == PresetSet::World;
         layout(self.set).iter().zip(self.effects).filter_map(move |(laid, id)| {
             let due = if world { tick == 0 } else { (tick + laid.age) % PERIOD == MOMENT % PERIOD };
-            due.then(|| (id, laid.placement()))
+            due.then(|| (id, laid.placement(), laid.tint))
         })
     }
 }

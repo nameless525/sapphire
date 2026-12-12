@@ -1,6 +1,6 @@
 //! The look's terms on a stage (M6 N5): stepped timing and banded light laid over a copy of the shipped library,
-//! whose effects the cue rows play take neither (the presets at its end, M6 N11, take both), so the fight that ships
-//! draws as it did.
+//! whose effects the cue rows play take no banded light, and of which a blow's sparks alone are on twos as shipped (M6
+//! N15); the presets at its end (M6 N11) take both.
 //!
 //! - **The placeholder map's terms** ([`lay_placeholder_terms`]): every emitter [`PLACEHOLDER_SHEETS`] paints, on
 //!   twos, and of those the lit ones (the dust's puffs) in banded light. A development build's `--effect-terms on`
@@ -178,9 +178,9 @@ mod tests {
         effect.emitters.iter().find(|e| e.name == emitter).expect("its emitter")
     }
 
-    /// Every row of the map lands on the shipped library, whose effects but the presets (M6 N11, drawn in both terms
-    /// and played by no cue row) take neither term (but N6's `arc_beam`, on twos, which no move plays); the lit puffs
-    /// alone go banded, and nothing but the terms moves.
+    /// Every row of the map lands on the shipped library, whose effects but the presets (M6 N11, drawn in both terms)
+    /// take no banded light, and no stepped timing but a blow's sparks, on twos (M6 N15), and N6's `arc_beam`, which no
+    /// move plays; the lit puffs alone go banded, and nothing but the terms moves.
     #[test]
     fn the_terms_land_on_the_maps_emitters_and_nothing_else() {
         let all = EffectLibrary::default_effects();
@@ -201,7 +201,11 @@ mod tests {
                 .filter(|e| e.step.is_some())
                 .count()
         };
-        assert_eq!(stepped(&shipped), 0, "nor stepped timing");
+        let blows = ["hit_spark", "cut_spark", "heavy_spark", "finish_burst"];
+        for blow in blows {
+            assert_eq!(emitter(&shipped, blow, "sparks").step, Some(Stepping::Twos), "{blow}");
+        }
+        assert_eq!(stepped(&shipped), blows.len(), "and no other stepped timing");
         let mut laid = shipped.clone();
         assert_eq!(lay_placeholder_terms(&mut laid), PLACEHOLDER_SHEETS.len());
         assert_eq!(stepped(&laid), PLACEHOLDER_SHEETS.len());
@@ -212,8 +216,8 @@ mod tests {
         for (effect, name, _) in PLACEHOLDER_SHEETS {
             let id = laid.find(effect).expect("an effect");
             let place = laid.effect(id).and_then(|e| e.emitters.iter().position(|e| e.name == name));
-            let light = emitter(&shipped, effect, name).light;
-            assert!(laid.set_look(id, place.expect("an emitter"), light, None));
+            let (light, step) = (emitter(&shipped, effect, name).light, emitter(&shipped, effect, name).step);
+            assert!(laid.set_look(id, place.expect("an emitter"), light, step));
         }
         assert_eq!(laid, shipped);
     }

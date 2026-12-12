@@ -8,7 +8,7 @@
 //! `hit` show's, or a key press's) freezes them through it, and world effects keep running.
 //!
 //! The `mesh-*` shows play the shipped effect meshes (M5 L5): one effect each, started again each second, for
-//! their goldens; `mesh-one` and `mesh-eight` keep one or eight of the skill's arcs always playing round the
+//! their goldens; `mesh-one` and `mesh-eight` keep one or four of the skill's two-mesh arcs always playing round the
 //! character, the bench's load.
 //!
 //! The `decal-*` shows play the shipped ground decals (M5 L7): `decal-slope` a telegraph filling toward its
@@ -104,9 +104,10 @@ pub enum VfxShow {
     MeshErosion,
     /// A burst's flipbook on a card every second (M5 L5).
     MeshFlipbook,
-    /// One of the skill's arcs, always playing in front of the character (the meshes' bench).
+    /// One of the skill's arcs, always playing in front of the character (the meshes' bench): two meshes since M6 N15,
+    /// its crescent and its edge.
     MeshOne,
-    /// Eight of them, always playing all round it.
+    /// Four of them, always playing all round it: eight meshes, Mobile-Low's whole budget.
     MeshEight,
     /// A telegraph's sector filling toward its strike every second, and a scorch every three, on the slope
     /// `--ik-ground slope` builds (M5 L7).
@@ -411,7 +412,7 @@ pub(crate) struct VfxPlayer {
     /// The effect a `mesh-*` show plays, if it's one.
     mesh: Option<EffectId>,
     /// The arcs `mesh-one` and `mesh-eight` keep playing.
-    arcs: [Option<EffectHandle>; 8],
+    arcs: [Option<EffectHandle>; 4],
     /// The telegraph's and the scorch's decals, for a `decal-*` show.
     decals: Option<(EffectId, EffectId)>,
     /// The scorch, whose shockwave and haze bend, for a `distort-*` show (M5 L6).
@@ -543,7 +544,7 @@ impl VfxPlayer {
             sword,
             dust,
             mesh,
-            arcs: [None; 8],
+            arcs: [None; 4],
             decals,
             landing,
             forces,
@@ -800,7 +801,7 @@ impl VfxPlayer {
         }
     }
 
-    /// Starts again each of the bench's arcs that has ended, so one or eight always play: turned an eighth of a
+    /// Starts again each of the bench's arcs that has ended, so one or four always play: turned a quarter of a
     /// turn apart round the character. After the step that ended them, so no frame is short of one.
     fn keep_arcs_playing(&mut self) {
         let Some(arc) = self.mesh else { return };
@@ -808,7 +809,7 @@ impl VfxPlayer {
         for (index, slot) in self.arcs.iter_mut().take(count).enumerate() {
             if slot.is_none_or(|handle| !self.world.is_playing(handle)) {
                 let rotation =
-                    sapphire_math::det::quat_from_rotation_y(index as f32 * std::f32::consts::FRAC_PI_4);
+                    sapphire_math::det::quat_from_rotation_y(index as f32 * std::f32::consts::FRAC_PI_2);
                 *slot = self.world.spawn(arc, OwnerId::WORLD, Placement::turned(Vec3::ZERO, rotation));
             }
         }
@@ -903,8 +904,10 @@ impl VfxPlayer {
         if show.set == PresetSet::World && self.world_ticks == 0 {
             self.world.set_wind(library::BREEZE);
         }
-        for (effect, placement) in show.laid_at(self.world_ticks) {
-            self.world.spawn(effect, OwnerId::WORLD, placement);
+        for (effect, placement, tint) in show.laid_at(self.world_ticks) {
+            if let Some(handle) = self.world.spawn(effect, OwnerId::WORLD, placement) {
+                self.world.set_tint(handle, tint);
+            }
         }
     }
 
@@ -1173,14 +1176,14 @@ mod tests {
         }
     }
 
-    /// Each mesh show draws its meshes: the goldens' at their schedule, and the bench's one or eight always.
+    /// Each mesh show draws its meshes: the goldens' at their schedule, and the bench's two or eight always.
     #[test]
     fn the_mesh_shows_draw_their_meshes() {
         for (show, meshes) in [
             (VfxShow::MeshScroll, 2),
             (VfxShow::MeshErosion, 1),
             (VfxShow::MeshFlipbook, 1),
-            (VfxShow::MeshOne, 1),
+            (VfxShow::MeshOne, 2),
         ] {
             let (_, frame) = frame_after(show, VfxBudget::DESKTOP_HIGH, 16);
             assert_eq!(frame.meshes.len(), meshes, "{show:?}");

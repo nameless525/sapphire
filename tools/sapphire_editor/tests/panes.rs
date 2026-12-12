@@ -2663,7 +2663,7 @@ fn press(harness: &mut Harness<'static, Editor>, label: &str) {
 }
 
 /// The shipped effects library open on the effects pane, its first effect's first emitter picked and its size
-/// curve, `[(0.0, 0.04), (0.2, 0.24), (1.0, 0.07)]`, in view (M6 T14).
+/// curve, `[(0.0, 0.16), (0.3, 0.3), (1.0, 0.04)]`, in view (M6 T14).
 fn on_the_effects_pane(dir: &TestDir) -> Harness<'static, Editor> {
     let path = dir.write("fx/default_effects.ron", EFFECTS);
     let mut harness = harness(&path);
@@ -2682,10 +2682,10 @@ fn plot_of(harness: &Harness<'static, Editor>, label: &str) -> egui::Rect {
 }
 
 /// Where a time and value of the size curve stand on its widget as it is now ([`plot_of`]), from 0 to a sixth over
-/// the curve's greatest, 0.24 (0.276).
+/// the curve's greatest, 0.3 (0.345).
 fn on_size(harness: &Harness<'static, Editor>, t: f32, value: f32) -> egui::Pos2 {
     let plot = plot_of(harness, "Curve Size");
-    egui::pos2(plot.left() + plot.width() * t, plot.bottom() - plot.height() * value / 0.276)
+    egui::pos2(plot.left() + plot.width() * t, plot.bottom() - plot.height() * value / 0.345)
 }
 
 /// A press and a release where nothing moves: a click on the curve widget, which picks the key under it.
@@ -2710,7 +2710,7 @@ fn an_effect_curves_key_dragged_is_one_step_of_undo() {
     let dir = TestDir::new("curve_drag");
     let mut harness = on_the_effects_pane(&dir);
     let (key, between, later) =
-        (on_size(&harness, 0.2, 0.24), on_size(&harness, 0.35, 0.18), on_size(&harness, 0.5, 0.12));
+        (on_size(&harness, 0.3, 0.3), on_size(&harness, 0.4, 0.2), on_size(&harness, 0.5, 0.12));
     harness.hover_at(key);
     harness.run_steps(1);
     harness.drag_at(key);
@@ -2739,7 +2739,7 @@ fn an_effect_curves_key_dragged_is_one_step_of_undo() {
 fn an_effect_curves_first_key_dragged_keeps_its_time() {
     let dir = TestDir::new("curve_first");
     let mut harness = on_the_effects_pane(&dir);
-    let (first, sideways) = (on_size(&harness, 0.0, 0.04), on_size(&harness, 0.3, 0.1));
+    let (first, sideways) = (on_size(&harness, 0.0, 0.16), on_size(&harness, 0.3, 0.1));
     harness.hover_at(first);
     harness.run_steps(1);
     harness.drag_at(first);
@@ -2763,7 +2763,7 @@ fn a_curves_key_dragged_past_its_bounds_is_held_and_comes_back() {
     let mut harness = on_the_effects_pane(&dir);
     press(&mut harness, "Alpha");
     bring(&mut harness, "Curve Alpha");
-    // `[(0.0, 1.0), (0.45, 1.0), (1.0, 0.0)]`: its plot spans 0 to 1.15.
+    // `[(0.0, 1.0), (0.5, 0.9), (1.0, 0.0)]`: its plot spans 0 to 1.15.
     let rect = harness.get_by_label("Curve Alpha").rect();
     let plot = plot_of(&harness, "Curve Alpha");
     let on = |t: f32, value: f32| {
@@ -2773,21 +2773,21 @@ fn a_curves_key_dragged_past_its_bounds_is_held_and_comes_back() {
         let library = sapphire_vfx::EffectLibrary::from_ron(&text_of(harness)).expect("it reads");
         library.effects()[0].emitters[0].alpha.0.clone()
     };
-    let (key, above) = (on(0.45, 1.0), egui::pos2(on(0.45, 1.0).x, rect.top() - 40.0));
+    let (key, above) = (on(0.5, 0.9), egui::pos2(on(0.5, 0.9).x, rect.top() - 40.0));
     harness.hover_at(key);
     harness.run_steps(1);
     harness.drag_at(key);
     harness.run_steps(1);
     harness.hover_at(above);
     harness.run_steps(1);
-    assert_eq!(alpha(&harness), [(0.0, 1.0), (0.45, 1.0), (1.0, 0.0)], "held at 1, above the widget");
-    harness.hover_at(on(0.45, 0.5));
+    assert_eq!(alpha(&harness), [(0.0, 1.0), (0.5, 1.0), (1.0, 0.0)], "held at 1, above the widget");
+    harness.hover_at(on(0.5, 0.5));
     harness.run_steps(1);
-    harness.drop_at(on(0.45, 0.5));
+    harness.drop_at(on(0.5, 0.5));
     harness.run_steps(2);
     let keys = alpha(&harness);
     assert!(
-        (keys[1].0 - 0.45).abs() < 0.01 && (keys[1].1 - 0.5).abs() < 0.01,
+        (keys[1].0 - 0.5).abs() < 0.01 && (keys[1].1 - 0.5).abs() < 0.01,
         "back to 0.5: {keys:?}, {:?}",
         harness.state().notice()
     );
@@ -2912,14 +2912,14 @@ fn a_particle_bends_strength_is_a_curve_in_the_effects_pane() {
 fn an_effect_curves_keys_are_added_removed_and_refused() {
     let dir = TestDir::new("curve_keys");
     let mut harness = on_the_effects_pane(&dir);
-    let key = on_size(&harness, 0.2, 0.24);
+    let key = on_size(&harness, 0.3, 0.3);
     click_at(&mut harness, key);
     press(&mut harness, "Add key");
     let added = text_of(&harness);
     let size = size_keys(&mut harness);
     assert_eq!(size.len(), 4, "{size:?} {:?}", harness.state().notice());
     assert!(
-        (size[2].0 - 0.6).abs() < 1e-6 && (size[2].1 - 0.155).abs() < 1e-5,
+        (size[2].0 - 0.65).abs() < 1e-6 && (size[2].1 - 0.17).abs() < 1e-5,
         "halfway, on the curve: {size:?}"
     );
     press(&mut harness, "Remove key");
@@ -2929,9 +2929,9 @@ fn an_effect_curves_keys_are_added_removed_and_refused() {
     undo(&mut harness);
     assert_eq!(text_of(&harness), EFFECTS, "and the addition");
 
-    // Each key added is picked, and the next goes halfway past it: 0.6, 0.8, 0.9, 0.95 and 0.975 make eight.
+    // Each key added is picked, and the next goes halfway past it: 0.65, 0.825, 0.9125 and on make eight.
     bring(&mut harness, "Curve Size");
-    let key = on_size(&harness, 0.2, 0.24);
+    let key = on_size(&harness, 0.3, 0.3);
     click_at(&mut harness, key);
     for _ in 0..5 {
         press(&mut harness, "Add key");
@@ -2969,7 +2969,8 @@ fn a_layer_number_dragged_and_dropped_in_a_frame_is_one_step() {
     harness.run_steps(2);
     let text = text_of(&harness);
     assert_ne!(text, EFFECTS, "moved");
-    assert!(!text.contains("lifetime: (0.08, 0.1)"), "the flash's lifetime moved");
+    let library = sapphire_vfx::EffectLibrary::from_ron(&text).expect("it reads");
+    assert_ne!(library.effects()[0].emitters[0].lifetime, (0.1, 0.1), "the flash's lifetime moved");
     undo(&mut harness);
     assert_eq!(text_of(&harness), EFFECTS, "one step");
 }

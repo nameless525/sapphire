@@ -113,10 +113,11 @@
 //!   and a hitstop, dust on the ground, or a duel's worst moment held still, as the bench's load.
 //!   They play around the world's origin, where every stage but `--look-dev street` stands its
 //!   character. `mesh-scroll`, `mesh-erosion` and `mesh-flipbook` play an effect mesh each second (M5 L5): a
-//!   scrolling slash arc, an eroding dome and a flipbook card; `mesh-one` and `mesh-eight` keep one or eight
-//!   slash arcs playing, as the bench's load. `decal-slope` lays a telegraph filling toward its strike and a
-//!   scorch on the slope of `--ik-ground slope` (M5 L7); `decal-one` and `decal-full` keep one telegraph, or
-//!   as many telegraphs and scorches as the tier's cap, on the ground, as the bench's load.
+//!   scrolling slash arc, an eroding dome and a flipbook card; `mesh-one` and `mesh-eight` keep one or four
+//!   slash arcs of two meshes each playing, as the bench's load. `decal-slope` lays a telegraph filling
+//!   toward its strike and a scorch on the slope of `--ik-ground slope` (M5 L7); `decal-one` and
+//!   `decal-full` keep one telegraph, or as many telegraphs and scorches as the tier's cap, on the ground, as
+//!   the bench's load.
 //!   `distort-shockwave` lands a heavy's scorch behind the character each second, its shockwave bending the
 //!   paving (M5 L6), and `distort-haze` one at the start, its haze shimmering over the burn; `distort-one` and
 //!   `distort-full` keep one landing, or the tier's cap of bends, playing, as the bench's load.

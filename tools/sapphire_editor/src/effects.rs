@@ -1134,9 +1134,9 @@ mod tests {
         assert!(emitter_terms(&effect("spark_burst").emitters[0]).iter().any(|term| term.contains("events")));
         let motes = emitter_terms(&effect("drift_motes").emitters[0]);
         assert!(motes.contains(&"stateless, wrapping".to_owned()), "{motes:?}");
-        let hit = effect("hit_spark");
-        assert!(hit.emitters.iter().all(|emitter| emitter_terms(emitter).is_empty()));
-        assert_eq!(Layer::all(hit).len(), hit.emitters.len());
+        let dust = effect("dust_puff");
+        assert!(dust.emitters.iter().all(|emitter| emitter_terms(emitter).is_empty()));
+        assert_eq!(Layer::all(dust).len(), dust.emitters.len());
     }
 
     /// Every shipped emitter's forces, ground, source and wrap are within the bounds the pane holds a drag to, and

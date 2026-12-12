@@ -1279,6 +1279,19 @@ mod tests {
             "N15's rows"
         );
         assert!(playable.has_decals() && playable.has_distortion() && playable.has_meshes(), "the rows' own");
+        // Each family past the sprites' own that a fight's inventory declares (`FightShow::declare_pipelines`). Three
+        // before combat's effects were redrawn in lines (M6 N15), shards and the ultimate's landing among them since.
+        let families = [
+            playable.has_meshes(),
+            playable.has_sheets(),
+            playable.has_banded(),
+            playable.has_banded_meshes(),
+            playable.has_banded_strips(),
+            playable.has_stateless(),
+            playable.has_decals(),
+            playable.has_distortion(),
+        ];
+        assert_eq!(families.into_iter().filter(|&declared| declared).count(), 3, "{families:?}");
         show.set_heavy(true);
         let heavy = show.playable().expect("the load plays");
         assert!(heavy.has_banded() && heavy.has_banded_meshes() && heavy.has_stateless(), "the presets'");
@@ -1881,6 +1894,52 @@ mod tests {
             moved,
             "and it plays on from there"
         );
+    }
+
+    /// A fight with two kinds of enemy (M6 N15): on the step a blow lands, what it plays is in its striker's element,
+    /// the player's, a warrior's and the captain's each seen.
+    #[test]
+    fn a_blows_effects_are_in_its_strikers_element() {
+        use sapphire_gameplay::replay::{Player, Replay, SCENARIOS};
+
+        let presets = ScreenLibrary::default_effects();
+        let mut screen = EffectStack::new(sapphire_time::ScaledClock::new().new_local_clock());
+        let mut show = CueShow::new(VfxBudget::DESKTOP_HIGH, &presets).expect("resolves");
+        let bytes = include_bytes!("../../../tests/replays/arena-captain.sreplay");
+        let replay = Replay::decode(bytes).expect("reads");
+        let kinds: Vec<_> = crate::combat::kinds_of_enemy_in(replay.scenario())
+            .expect("its kinds")
+            .into_iter()
+            .enumerate()
+            .map(|(place, kind)| crate::arena::StagedKind { set: kind.set, place, name: kind.name, boss: kind.boss })
+            .collect();
+        assert!(kinds.len() > 1, "{kinds:?}");
+        let elements = Elements { kinds: &kinds, party: None };
+        let mut player = Player::new(replay, &SCENARIOS).expect("recorded on these");
+        let mut seen = Vec::new();
+        while player.step() {
+            let sim = player.simulation();
+            let stage = CueStage::Actors { director: None, fighters: &[], player_blade: false, elements };
+            show.step(sim, &mut screen, &presets, Mat4::IDENTITY, stage);
+            let _ = show.end_frame(1.0 / 60.0, 1.0 / 60.0, 1.0, &mut ());
+            let mut frame = VfxFrame::default();
+            show.write(&mut frame, 1.0);
+            for cue in sim.cues().filter(|cue| cue.hit.is_some()) {
+                let tint = elements.tint(sim, cue.actor);
+                let in_it =
+                    |color: Vec3| color.length() > 0.0 && color.normalize().dot(tint.normalize()) > 0.9999;
+                assert!(
+                    frame.sprites.iter().any(|sprite| in_it(sprite.color)),
+                    "{:?} at {}: nothing in {tint}",
+                    cue.actor,
+                    sim.tick()
+                );
+                if !seen.contains(&tint) {
+                    seen.push(tint);
+                }
+            }
+        }
+        assert!(seen.len() >= 3, "the player's and two kinds of foe's: {seen:?}");
     }
 
     /// A new fight, in the frame's second step, say: the sounds the last one's first step asked for go

@@ -139,7 +139,7 @@ fn a_look_dev_capture_of_an_effect_draws_the_typed_stands_capture_at_every_tier(
     let shipped =
         fs::read_to_string(workspace.join("crates/sapphire_vfx/default_effects.ron")).expect("the library");
     let (was, now) =
-        ("size: [(0.0, 0.04), (0.2, 0.24), (1.0, 0.07)]", "size: [(0.0, 0.04), (0.4, 0.4), (1.0, 0.07)]");
+        ("size: [(0.0, 0.16), (0.3, 0.3), (1.0, 0.04)]", "size: [(0.0, 0.16), (0.5, 0.5), (1.0, 0.04)]");
     assert_eq!(shipped.matches(was).count(), 1, "hit_spark's flash");
     let text = shipped.replace(was, now);
     let file = dir.join("edited.effects.ron");

@@ -6884,6 +6884,33 @@
                        "rain-snow", "--cold-characters", "off"],
                 cook: mobile,
             ),
+            // The nature river's fall: the cliff's rock by slope at 2 m, the river cut in 4 m squares, its shore from
+            // an info texture of 2 m texels.
+            (
+                name: "cook-falls-mobile-high",
+                ticks: 90,
+                args: ["--zone", "nature", "--shedding", "off", "--zone-walk", "falls", "--time-of-day", "10", "--tier",
+                       "mobile-high", "--capture-frames", "32", "--ao", "off", "--no-probe-grid",
+                       "--no-reflection-probes", "--no-fog-volumes"],
+                cook: mobile,
+            ),
+            (
+                name: "cook-falls-mobile-low",
+                ticks: 90,
+                args: ["--zone", "nature", "--shedding", "off", "--zone-walk", "falls", "--time-of-day", "10", "--tier",
+                       "mobile-low", "--capture-frames", "32", "--ao", "off", "--no-probe-grid",
+                       "--no-reflection-probes", "--no-fog-volumes"],
+                cook: mobile,
+            ),
+            // The nature zone's pit: terrain up close at 2 m, its layers in ASTC, their splat's edges and the cut hole's.
+            (
+                name: "cook-pit-mobile-low",
+                ticks: 90,
+                args: ["--zone", "nature", "--shedding", "off", "--zone-walk", "pit", "--time-of-day", "10", "--tier",
+                       "mobile-low", "--capture-frames", "32", "--ao", "off", "--no-probe-grid",
+                       "--no-reflection-probes", "--no-fog-volumes"],
+                cook: mobile,
+            ),
         ],
     ),
 )

@@ -133,33 +133,31 @@
             ),
             // Combat's (M2 E3), each pushed by `sapphire_cues` at the hit's point on screen, which
             // takes the place of the centers here. A step up in weight adds a kind of effect, so the
-            // eye learns the grammar: a light hit shudders; a medium one pulls in as well; a heavy
-            // one takes the world to ink for its first frames; a poise break flashes as well; a
-            // finish holds. Impact frames are on `Real`, in frames (1/60 s).
+            // eye learns the grammar (M6 N15): a light hit pulls in a little, a medium one more; a
+            // heavy one draws its lines as well; a poise break's lines are more and warmer; and a
+            // finish alone takes the world to ink, and alone splits its colors, by a hairline. The
+            // blow itself is its effect's to draw, in lines; the frame only leans with it. Impact
+            // frames are on `Real`, in frames (1/60 s).
             //
-            // The ink is dark, not paper: with its threshold high, most of a sunlit town falls below
-            // it, so a character in color and a spark's light stand out against it, where a world of
-            // paper floods the frame with its brightest tone. Blurs and splits stay small and brief,
-            // since they cover characters too, and a hit you can't read the fighter through is worse
-            // than a quiet one.
+            // The ink is dark, not paper, in two broad bands: with its threshold high, most of a
+            // sunlit town falls below it, so a character in color and a spark's light stand out
+            // against it, where a world of paper floods the frame with its brightest tone. Blurs stay
+            // small and brief, since they cover characters too, and a hit you can't read the fighter
+            // through is worse than a quiet one.
             (
-                // Barely there, so a string of them doesn't tire: a split a few frames long.
+                // Barely there, so a string of them doesn't tire: a pull a few frames long.
                 name: "light_hit",
                 layers: [
                     (
-                        chromatic_aberration: (center: (0.5, 0.5), strength: 0.005),
+                        radial_blur: (center: (0.5, 0.5), strength: 0.006),
                         envelope: Pulse(hold: 0.033, release: 0.08),
                     ),
                 ],
             ),
             (
-                // A pull toward the hit, and a heavier split.
+                // A pull toward the hit.
                 name: "medium_hit",
                 layers: [
-                    (
-                        chromatic_aberration: (center: (0.5, 0.5), strength: 0.008),
-                        envelope: Pulse(hold: 0.05, release: 0.12),
-                    ),
                     (
                         radial_blur: (center: (0.5, 0.5), strength: 0.012),
                         envelope: Pulse(hold: 0.033, release: 0.1),
@@ -167,21 +165,9 @@
                 ],
             ),
             (
-                // Three frames of ink behind characters kept in their colors, then pale lines and a
-                // blur fading through the rest of its hitstop.
+                // Pale lines behind the characters and a pull, fading through its hitstop.
                 name: "heavy_hit",
                 layers: [
-                    (
-                        duotone: (
-                            dark: (0.012, 0.012, 0.035),
-                            light: (0.95, 0.9, 0.82),
-                            threshold: 0.74,
-                            softness: 0.04,
-                            mask: World,
-                        ),
-                        envelope: Keys([(0.0, 1.0), (0.05, 1.0)]),
-                        clock: Real,
-                    ),
                     (
                         speed_lines: (
                             opacity: 0.75,
@@ -200,33 +186,13 @@
                         radial_blur: (center: (0.5, 0.5), strength: 0.018),
                         envelope: Pulse(hold: 0.05, release: 0.12),
                     ),
-                    (
-                        chromatic_aberration: (center: (0.5, 0.5), strength: 0.01),
-                        envelope: Pulse(hold: 0.067, release: 0.12),
-                    ),
                 ],
             ),
             (
-                // A guard giving way: ink gone warm, the lines bursting from the point of the break, and
-                // a frame of negative on the characters, which keep their colors otherwise.
+                // A guard giving way: warm lines bursting from the point of the break, more of them than a
+                // heavy hit's, and a longer pull.
                 name: "poise_break",
                 layers: [
-                    (
-                        duotone: (
-                            dark: (0.035, 0.008, 0.012),
-                            light: (1.0, 0.68, 0.36),
-                            threshold: 0.72,
-                            softness: 0.05,
-                            mask: World,
-                        ),
-                        envelope: Keys([(0.0, 1.0), (0.1, 1.0)]),
-                        clock: Real,
-                    ),
-                    (
-                        inversion: (amount: 1.0, mask: Characters),
-                        envelope: Keys([(0.0, 1.0), (0.017, 1.0)]),
-                        clock: Real,
-                    ),
                     (
                         speed_lines: (
                             opacity: 0.85,
@@ -245,20 +211,20 @@
                         radial_blur: (center: (0.5, 0.5), strength: 0.024),
                         envelope: Pulse(hold: 0.07, release: 0.16),
                     ),
-                    (
-                        chromatic_aberration: (center: (0.5, 0.5), strength: 0.012),
-                        envelope: Pulse(hold: 0.08, release: 0.16),
-                    ),
                 ],
             ),
             (
                 // The last blow: the world in ink and paper for as long as a freeze lasts, the lines
-                // redrawn across it, and a slow fall back into color.
+                // redrawn across it, a hairline split, and a slow fall back into color. The ink is a warm black: over
+                // a red field (a market's awning), one far from red in chromaticity counts as a red transition, which
+                // the Lantern Ward's walk checks (`flashes_in_the_ward`). Keep it over 0.005 in luminance as it
+                // shows: that test reads anything darker as having no hue, and the warmth counts for nothing. A test
+                // in `sapphire_cues` holds every ink a cue plays over that.
                 name: "finish",
                 layers: [
                     (
                         duotone: (
-                            dark: (0.008, 0.006, 0.02),
+                            dark: (0.012, 0.0042, 0.0072),
                             light: (0.98, 0.93, 0.84),
                             threshold: 0.7,
                             softness: 0.03,
@@ -287,20 +253,20 @@
                         clock: Real,
                     ),
                     (
-                        chromatic_aberration: (center: (0.5, 0.5), strength: 0.014),
+                        chromatic_aberration: (center: (0.5, 0.5), strength: 0.0047),
                         envelope: Pulse(hold: 0.13, release: 0.35),
                         clock: Real,
                     ),
                 ],
             ),
             (
-                // Time drawn out: the world drained of its color and cooled behind characters kept in
-                // theirs (M5 L9), with thin lines rushing past, held on real time as long as slow motion
+                // Time drawn out: the world drained to a cool blue-grey behind characters kept in their
+                // colors (M5 L9, N15), with thin lines rushing past, held on real time as long as slow motion
                 // usually runs. Its light stays, but its reds turn grey, so it counts as a flash.
                 name: "perfect_dodge",
                 layers: [
                     (
-                        desaturation: (amount: 0.85, tint: (0.78, 0.88, 1.0), mask: World),
+                        desaturation: (amount: 0.85, tint: (0.6, 0.76, 1.0), mask: World),
                         envelope: Pulse(attack: 0.05, hold: 0.45, release: 0.25),
                         clock: Real,
                     ),
@@ -346,10 +312,6 @@
                     (
                         radial_blur: (center: (0.5, 0.5), strength: 0.012),
                         envelope: Pulse(hold: 0.02, release: 0.12),
-                    ),
-                    (
-                        chromatic_aberration: (center: (0.5, 0.5), strength: 0.005),
-                        envelope: Pulse(hold: 0.033, release: 0.1),
                     ),
                 ],
             ),
@@ -441,15 +403,16 @@
                 name: "ultimate_chop",
                 layers: [
                     (
-                        flash: (amount: 0.7, color: (1.0, 0.96, 0.88), mask: World),
-                        envelope: Keys([(0.0, 1.0), (0.05, 1.0), (0.35, 0.0)]),
+                        flash: (amount: 0.5, color: (1.0, 0.96, 0.88), mask: World),
+                        envelope: Keys([(0.0, 1.0), (0.04, 1.0), (0.2, 0.0)]),
                         clock: Real,
                     ),
                 ],
             ),
             (
                 // A boss crossing into a named phase: the picture tears for a fifth of a second, and the
-                // television's lines fade out after it, Zenless Zone Zero's broadcast look.
+                // television's lines show with it and are gone within a third of one, before they'd read as a
+                // grid over the fight: Zenless Zone Zero's broadcast look.
                 name: "phase_shift",
                 layers: [
                     (
@@ -459,7 +422,7 @@
                     ),
                     (
                         crt: (lines: 240.0, depth: 0.4, grille: 0.2, corner: 0.05),
-                        envelope: Pulse(attack: 0.05, hold: 0.2, release: 0.45),
+                        envelope: Pulse(attack: 0.03, hold: 0.17, release: 0.1),
                         clock: Real,
                     ),
                 ],

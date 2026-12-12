@@ -825,6 +825,8 @@ fn a_flash_is_an_inversion_a_duotone_a_flash_a_glitch_or_a_desaturation_for_as_l
         "speed_lines",
         "light_hit",
         "medium_hit",
+        "heavy_hit",
+        "poise_break",
         "skill_flash",
         "halftone",
         "crt",
@@ -832,11 +834,10 @@ fn a_flash_is_an_inversion_a_duotone_a_flash_a_glitch_or_a_desaturation_for_as_l
     ] {
         assert_eq!(seconds(quiet), None, "{quiet}");
     }
-    assert!(close(seconds("heavy_hit").expect("a flash"), 0.05));
-    assert!(close(seconds("poise_break").expect("a flash"), 0.1), "the longer of its duotone and inversion");
+    assert!(close(seconds("inversion").expect("a flash"), 0.05));
     assert!(close(seconds("finish").expect("a flash"), 0.7), "to the end of its fall");
     assert!(close(seconds("flash").expect("a flash"), 0.25));
-    assert!(close(seconds("ultimate_chop").expect("a flash"), 0.35));
+    assert!(close(seconds("ultimate_chop").expect("a flash"), 0.2));
     assert!(close(seconds("glitch").expect("a flash"), 0.2));
     assert!(close(seconds("phase_shift").expect("a flash"), 0.2), "its glitch, not its CRT's fade");
     assert!(close(seconds("perfect_dodge").expect("a flash"), 0.75), "its reds turn grey: a red flash");
@@ -852,4 +853,27 @@ fn a_flash_is_an_inversion_a_duotone_a_flash_a_glitch_or_a_desaturation_for_as_l
     assert!(close(held.flash_seconds().expect("a flash"), 0.6), "a sustained one, what's known of it");
     let both = preset(&[invert(0.0, pulse(0.0, 0.1, 0.0)), blur(0.2, [0.5, 0.5], pulse(0.0, 2.0, 0.0))]);
     assert!(close(both.flash_seconds().expect("a flash"), 0.1), "the blur's length isn't the flash's");
+}
+
+/// Combat's grammar (M6 N15): of the presets a blow pushes, only the finish takes the world to ink and only it splits
+/// the colours, by under a hundredth of the frame; and a boss's phase shows its grid for no more than 0.3 s.
+#[test]
+fn only_a_finish_takes_the_world_to_ink_or_splits_its_colours() {
+    let library = EffectLibrary::default_effects();
+    let preset = |name: &str| library.preset(library.find(name).expect(name)).expect(name);
+    let kinds = |name: &str| preset(name).layers.iter().map(|layer| layer.effect.kind()).collect::<Vec<_>>();
+    for blow in ["light_hit", "medium_hit", "heavy_hit", "poise_break", "skill_flash"] {
+        for kind in [EffectKind::Duotone, EffectKind::Inversion, EffectKind::ChromaticAberration] {
+            assert!(!kinds(blow).contains(&kind), "{blow}: {kind:?}");
+        }
+    }
+    assert!(kinds("finish").contains(&EffectKind::Duotone));
+    let split = preset("finish").layers.iter().find_map(|layer| match &layer.effect {
+        ScreenEffect::ChromaticAberration(split) => Some(split.strength),
+        _ => None,
+    });
+    assert!(split.expect("a hairline") < 0.005);
+    let grid = preset("phase_shift").layers.iter().find(|layer| layer.effect.kind() == EffectKind::Crt);
+    let seconds = grid.expect("its grid").envelope.end(None);
+    assert!(seconds <= 0.3 + 1e-4, "{seconds}");
 }

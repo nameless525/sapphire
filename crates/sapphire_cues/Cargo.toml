@@ -44,6 +44,8 @@ sapphire_pipeline.workspace = true
 # plays every committed replay, the benchmark district's fight among them, as `cargo xtask replay` does (M6 U16).
 sapphire_script.workspace = true
 sapphire_synthetic_zone.workspace = true
+# The flash analyser's black, which every ink a cue plays stays over (M6 N15).
+sapphire_testkit.workspace = true
 # The bench's clock and the pillar test's clocks: rule R2 keeps this crate itself off the OS's.
 sapphire_time.workspace = true
 

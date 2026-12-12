@@ -28,7 +28,7 @@
                 day_night: 0.7,
                 exposure: 0.7,
                 grade: (temperature: -0.1, saturation: 1.12, lift: (0.0, 0.015, 0.045), gain: (1.0, 1.0, 1.02)),
-                bloom: (threshold: 0.8, knee: 0.5, intensity: 0.35, scatter: 0.78),
+                bloom: (threshold: 0.8, knee: 0.5, intensity: 0.35, scatter: 0.5),
                 vignette: (intensity: 0.26, start: 0.42, color: (0.05, 0.05, 0.16)),
                 discs: (
                     sun: (color: (1.0, 0.45, 0.3), intensity: 0.0, glow: (0.3, 0.12, 0.18), glow_size: 55.0),

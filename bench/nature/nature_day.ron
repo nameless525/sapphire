@@ -51,7 +51,7 @@
                 day_night: 0.35,
                 exposure: 0.25,
                 grade: (temperature: 0.05, tint: 0.04, contrast: 1.04, saturation: 1.18, lift: (0.01, 0.005, 0.03), gain: (1.02, 0.99, 0.96)),
-                bloom: (threshold: 0.9, knee: 0.5, intensity: 0.33, scatter: 0.76),
+                bloom: (threshold: 0.9, knee: 0.5, intensity: 0.33, scatter: 0.5),
                 vignette: (intensity: 0.2, start: 0.45),
                 discs: (
                     sun: (color: (1.0, 0.68, 0.45), intensity: 24.0, glow: (0.95, 0.52, 0.28), glow_size: 50.0),
@@ -97,7 +97,7 @@
                 day_night: 0.0,
                 exposure: 0.1,
                 grade: (temperature: 0.0333, tint: 0.0267, contrast: 1.04, saturation: 1.18, lift: (0.0067, 0.0073, 0.03), gain: (1.02, 0.9933, 0.9633)),
-                bloom: (threshold: 0.9333, knee: 0.5, intensity: 0.3133, scatter: 0.7567),
+                bloom: (threshold: 0.9333, knee: 0.5, intensity: 0.3133, scatter: 0.5),
                 vignette: (intensity: 0.1933, start: 0.45),
                 discs: (
                     sun: (color: (1.0, 0.77, 0.5833), intensity: 29.33, glow: (0.74, 0.44, 0.2533), glow_size: 42.0),
@@ -140,7 +140,7 @@
                 day_night: 0.0,
                 exposure: -0.2,
                 grade: (contrast: 1.04, saturation: 1.18, lift: (0.0, 0.012, 0.03), gain: (1.02, 1.0, 0.97)),
-                bloom: (threshold: 1.0, knee: 0.5, intensity: 0.28, scatter: 0.75),
+                bloom: (threshold: 1.0, knee: 0.5, intensity: 0.28, scatter: 0.5),
                 vignette: (intensity: 0.18, start: 0.45),
                 discs: (
                     sun: (color: (1.0, 0.95, 0.85), intensity: 40.0, glow: (0.32, 0.28, 0.2), glow_size: 26.0),
@@ -184,7 +184,7 @@
                 day_night: 0.0,
                 exposure: -0.2,
                 grade: (contrast: 1.04, saturation: 1.18, lift: (0.0, 0.012, 0.03), gain: (1.02, 1.0, 0.97)),
-                bloom: (threshold: 1.0, knee: 0.5, intensity: 0.28, scatter: 0.75),
+                bloom: (threshold: 1.0, knee: 0.5, intensity: 0.28, scatter: 0.5),
                 vignette: (intensity: 0.18, start: 0.45),
                 discs: (
                     sun: (color: (1.0, 0.96, 0.88), intensity: 40.0, glow: (0.3, 0.27, 0.2), glow_size: 24.0),
@@ -233,7 +233,7 @@
                 day_night: 0.0,
                 exposure: -0.25,
                 grade: (temperature: 0.02, contrast: 1.03, saturation: 1.16, lift: (0.0, 0.01, 0.032), gain: (1.03, 1.0, 0.96)),
-                bloom: (threshold: 0.95, knee: 0.5, intensity: 0.3, scatter: 0.76),
+                bloom: (threshold: 0.95, knee: 0.5, intensity: 0.3, scatter: 0.5),
                 vignette: (intensity: 0.2, start: 0.45),
                 discs: (
                     sun: (color: (1.0, 0.9, 0.72), intensity: 36.0, glow: (0.5, 0.38, 0.22), glow_size: 32.0),
@@ -276,7 +276,7 @@
                 day_night: 0.05,
                 exposure: -0.05,
                 grade: (temperature: 0.04, contrast: 1.05, saturation: 1.18, lift: (0.0, 0.005, 0.035), gain: (1.04, 0.99, 0.92)),
-                bloom: (threshold: 0.9, knee: 0.5, intensity: 0.35, scatter: 0.78),
+                bloom: (threshold: 0.9, knee: 0.5, intensity: 0.35, scatter: 0.5),
                 vignette: (intensity: 0.22, start: 0.42, color: (0.1, 0.05, 0.12)),
                 discs: (
                     sun: (color: (1.0, 0.8, 0.5), intensity: 30.0, glow: (3.0, 1.3, 0.35), glow_size: 70.0),
@@ -318,7 +318,7 @@
                 day_night: 0.7,
                 exposure: 0.7,
                 grade: (temperature: -0.1, saturation: 1.12, lift: (0.0, 0.015, 0.045), gain: (1.0, 1.0, 1.02)),
-                bloom: (threshold: 0.8, knee: 0.5, intensity: 0.35, scatter: 0.78),
+                bloom: (threshold: 0.8, knee: 0.5, intensity: 0.35, scatter: 0.5),
                 vignette: (intensity: 0.26, start: 0.42, color: (0.05, 0.05, 0.16)),
                 discs: (
                     sun: (color: (1.0, 0.45, 0.3), intensity: 0.0, glow: (0.3, 0.12, 0.18), glow_size: 55.0),
@@ -360,7 +360,7 @@
                 day_night: 1.0,
                 exposure: 0.8,
                 grade: (temperature: -0.15, contrast: 1.03, saturation: 1.12, lift: (0.0, 0.015, 0.05)),
-                bloom: (threshold: 0.75, knee: 0.5, intensity: 0.4, scatter: 0.8),
+                bloom: (threshold: 0.75, knee: 0.5, intensity: 0.4, scatter: 0.5),
                 vignette: (intensity: 0.3, start: 0.4, color: (0.02, 0.03, 0.12)),
                 discs: (
                     sun: (color: (1.0, 0.55, 0.35), intensity: 0.0),

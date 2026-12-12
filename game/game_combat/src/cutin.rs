@@ -108,15 +108,20 @@ impl CutIns {
 
     /// Hears a row's ask for the cut-in named `name` (its place in the table's names), from `actor`'s cue or a
     /// place's: the player's, `player`, or a place's plays; another's is counted.
-    pub fn ask(&mut self, name: u16, actor: Option<ActorId>, player: Option<ActorId>) {
+    /// What it will show: the seconds the longest entry by that name sweeps across the frame, a full-screen change
+    /// the flash limiter counts (M6 N15); `None` for one it won't play.
+    pub fn ask(&mut self, name: u16, actor: Option<ActorId>, player: Option<ActorId>) -> Option<f32> {
         if !self.on {
-            return;
+            return None;
         }
         if actor.is_some() && player.is_some() && actor != player {
             self.stats.unplayable += 1;
-            return;
+            return None;
         }
         self.asked = Some((name, 0.0));
+        let name = self.names.get(usize::from(name))?;
+        let named = self.library.cutins().iter().filter(|cutin| cutin.name == **name);
+        named.map(|cutin| cutin.panel.seconds()).reduce(f32::max)
     }
 
     /// Moves a playing cut-in, and one asked for and not yet stood, on by `view_dt` seconds of the presentation's

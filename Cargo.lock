@@ -4441,6 +4441,7 @@ dependencies = [
  "sapphire_script",
  "sapphire_serialize",
  "sapphire_synthetic_zone",
+ "sapphire_testkit",
  "sapphire_time",
  "sapphire_vfx",
  "sapphire_world",

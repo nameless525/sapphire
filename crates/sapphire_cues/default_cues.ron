@@ -102,7 +102,7 @@
                 effects: [(effect: "finish_burst"), (effect: "dust_puff", at: Feet)],
                 sounds: ["b6bef59d-261b-4a26-aaf8-72a05ee24133"], // finish
                 shake: Some((preset: "finish")),
-                screen: Some((preset: "finish")),
+                screen: Some((preset: "finish", rank: Finish)),
                 rumble: Some((low: 1.0, high: 0.8, seconds: 0.45)),
             ),
             // M2 G4 publishes this one, with slow motion of its own on the simulation's side.
@@ -246,7 +246,7 @@
             // printed in a halftone behind the character, and the chop, a white flash over the world. The
             // blow's own hit fires its row as well.
             (cue: "ultimate_raise", screen: Some((preset: "ultimate_raise", center: Preset))),
-            (cue: "ultimate_chop", screen: Some((preset: "ultimate_chop", center: Preset))),
+            (cue: "ultimate_chop", screen: Some((preset: "ultimate_chop", center: Preset, rank: Ultimate))),
             // Where the ultimate's blow lands (M6 N15): a burst of rays, streaks and shards over the hit's own row, on
             // the step it lands, so it opens inside the hitstop. `CueMarks` fires it for any move with a cinematic.
             (cue: "ultimate_land", effects: [(effect: "crit_burst")]),

@@ -93,6 +93,28 @@ pub enum ScreenCenter {
     Preset,
 }
 
+/// What a row's full-screen flash is to the flash limiter (M6 N15, line 47's review). It holds an ordinary flash
+/// near others, never more than two a second; a finish's or an ultimate's is let through, the fight's big moment
+/// never lost to a smaller one, and holds what would come third. An ultimate's is held only within the second of its
+/// cut-in, whose panel already changed the frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Reflect)]
+#[type_path = "sapphire::cues"]
+#[reflect(Serialize, Deserialize)]
+pub enum FlashRank {
+    #[default]
+    Ordinary,
+    /// A fight's finish: the last foe down.
+    Finish,
+    /// An ultimate's own flash, its chop.
+    Ultimate,
+}
+
+impl FlashRank {
+    fn is_ordinary(&self) -> bool {
+        *self == Self::Ordinary
+    }
+}
+
 /// An effect a row spawns, from `sapphire_vfx`'s library. It has to end by itself: nothing keeps its
 /// handle, so a trail or a rate with no duration is refused ([`CueTableError::EndlessEffect`]).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Reflect)]
@@ -129,6 +151,9 @@ pub struct ScreenFire {
     pub preset: String,
     #[serde(default)]
     pub center: ScreenCenter,
+    /// What its flash is to the limiter, if the preset flashes; written only when it isn't ordinary.
+    #[serde(default, skip_serializing_if = "FlashRank::is_ordinary")]
+    pub rank: FlashRank,
 }
 
 /// What one cue fires.

@@ -1012,6 +1012,12 @@ impl CueShow {
         self.dispatcher.cutins()
     }
 
+    /// Notes a cut-in's panel, `seconds` long from now, as a flash let through (M6 N15), so a screen flash of the
+    /// table's near it is held as near any, and the ultimate's own within its second.
+    pub(crate) fn note_cutin(&mut self, seconds: f32) {
+        self.dispatcher.note_cutin(seconds);
+    }
+
     /// The names of the cut-ins its table's rows ask for, each once.
     pub(crate) fn cutin_names(&self) -> &[Box<str>] {
         self.dispatcher.cutin_names()
@@ -1911,7 +1917,12 @@ mod tests {
             .expect("its kinds")
             .into_iter()
             .enumerate()
-            .map(|(place, kind)| crate::arena::StagedKind { set: kind.set, place, name: kind.name, boss: kind.boss })
+            .map(|(place, kind)| crate::arena::StagedKind {
+                set: kind.set,
+                place,
+                name: kind.name,
+                boss: kind.boss,
+            })
             .collect();
         assert!(kinds.len() > 1, "{kinds:?}");
         let elements = Elements { kinds: &kinds, party: None };

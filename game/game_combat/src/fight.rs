@@ -1767,8 +1767,16 @@ impl FightShow {
         if let Some(cutins) = &mut self.cutins {
             // Asked for by this frame's steps, before the frame's end clears them, then moved on by the view's time.
             let player = self.fixed_fighters[0].as_ref().map(|fixed| fixed.actor);
+            let mut shown: Option<f32> = None;
             for request in cues.cutin_requests() {
-                cutins.ask(request.name, request.actor, player);
+                if let Some(seconds) = cutins.ask(request.name, request.actor, player) {
+                    shown = Some(shown.map_or(seconds, |longest| longest.max(seconds)));
+                }
+            }
+            // Its panel is a full-screen change too, and the ultimate's flash (M6 N15): the chop within its second
+            // is held.
+            if let Some(seconds) = shown {
+                cues.note_cutin(seconds);
             }
             cutins.advance(view_dt);
         }

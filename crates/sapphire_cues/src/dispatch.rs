@@ -22,8 +22,8 @@ use crate::contacts::Contact;
 use crate::marks::{CROWN_CLEARANCE, Stand};
 use crate::rumble::{RumbleMixer, RumbleSink};
 use crate::{
-    CueRow, CueTable, CueTableError, EffectFire, EffectOwner, EffectPlace, EventRow, MAX_ROW_EFFECTS,
-    MAX_ROW_SOUNDS, Rumble, ScreenCenter,
+    CueRow, CueTable, CueTableError, EffectFire, EffectOwner, EffectPlace, EventRow, FlashRank,
+    MAX_ROW_EFFECTS, MAX_ROW_SOUNDS, Rumble, ScreenCenter,
 };
 
 /// The most sounds a frame can ask for: as many voices as the mixer keeps live, real and virtual, so up to 320 a
@@ -180,6 +180,8 @@ struct Row {
     screen: Option<(EffectPresetId, ScreenCenter)>,
     /// How long its screen effect changes the whole frame's light, if it's a full-screen flash (M4 A3).
     flash: Option<f32>,
+    /// What that flash is to the limiter (M6 N15).
+    rank: FlashRank,
     rumble: Option<Rumble>,
 }
 
@@ -211,6 +213,7 @@ impl Row {
             shake: None,
             screen: None,
             flash: None,
+            rank: FlashRank::Ordinary,
             rumble: row.rumble,
         };
         for (slot, EffectFire { effect, at, clock }) in resolved.effects.iter_mut().zip(&row.effects) {
@@ -240,6 +243,7 @@ impl Row {
             })?;
             resolved.screen = Some((id, screen.center));
             resolved.flash = presets.preset(id).and_then(EffectPreset::flash_seconds);
+            resolved.rank = screen.rank;
         }
         Ok(resolved)
     }
@@ -465,9 +469,9 @@ impl CueDispatcher {
         if let Some((id, center)) = row.screen
             && let Some(preset) = step.presets.preset(id)
         {
-            // A full-screen flash within a second of another shows nothing, at every setting, unless it's the
-            // bigger; the rest of its row still fires.
-            let held = row.flash.is_some_and(|length| !self.flashes.admit(self.seconds, length));
+            // A full-screen flash near others shows nothing, at every setting, by `FlashRate`'s rule; the rest of
+            // its row still fires.
+            let held = row.flash.is_some_and(|length| !self.flashes.admit(self.seconds, length, row.rank));
             if held {
                 self.stats.flashes_held += 1;
             } else {
@@ -744,21 +748,43 @@ impl CueDispatcher {
     pub fn stats(&self) -> CueStats {
         self.stats
     }
+
+    /// Notes a cut-in's panel, sweeping across the frame for `length` seconds from now, as a full-screen flash
+    /// it let through (M6 N15). Never held. A flash of its own near it is held as near any, and the ultimate's
+    /// own (`FlashRank::Ultimate`) within its second, so the chop doesn't count again in the second its
+    /// cut-in already counted in.
+    pub fn note_cutin(&mut self, length: f32) {
+        self.flashes.note(self.seconds, length, FlashRank::Ordinary);
+        self.flashes.cutin = Some(self.seconds);
+    }
 }
 
 /// The last two full-screen flashes let through, oldest first, each by when it started and ended in real
-/// seconds and how long it changed the frame's light (M4 A3). A flash is two transitions, its start and its end,
-/// and WCAG 2.3.1 allows six in any second. One is near another when it starts within a second of the other's
-/// start, or ends within a second of its end. A flash near none is let through; so is one longer than every
-/// flash it's near, a guard break's after a heavy hit's or a finish's after both, so a fight's big moment is
-/// never lost to a smaller one before it, and so is one starting while the last still shows, which blends into
-/// it, a finish's on a perfect dodge's. Anything else near a flash is held: one flash a second, two
-/// transitions, leaving four of the six to the fight itself, its camera, its fighters and their effects, and
-/// more only as a rising run, which is short and rare. Measured on the stress fight, a camera passing a pillar takes four on its own; three flashes
-/// a second, as WCAG would allow alone, failed it.
+/// seconds and how long it changed the frame's light (M4 A3), and when the last cut-in started (M6 N15). A flash is
+/// two transitions, its start and its end, and WCAG 2.3.1 allows six in any second. One is near another when it
+/// starts within a second of the other's start, or ends within a second of its end. The rule, as one (M6 N15,
+/// line 47's reviews):
+/// - **Two at most:** an ordinary flash near two others is held, whatever its length or whether it blends, so a
+///   ladder of ever-longer
+///   beats (a skill's flash, a heavy hit's, a guard break's, a finish, a perfect dodge) shows two in its second,
+///   four transitions, leaving the rest of the six to the fight itself, its camera, its fighters and their effects.
+///   Measured on the stress fight, a camera passing a pillar takes four on its own.
+/// - **Near one:** an ordinary flash near one other shows only if it's longer, so a fight's bigger moment is never
+///   lost to a smaller one before it; near none, it shows.
+/// - **Blended:** one starting while the last still shows blends into it, one longer change on screen (a finish's
+///   on a perfect dodge's), so it shows if it's the second.
+/// - **A finish or an ultimate** ([`FlashRank`]) shows near one other whatever its length, holding what would
+///   come third, but never as a third itself, and one a second at most: one near a finish's or an ultimate's
+///   flash already shown is held, so a group kill spread over frames, a finish an enemy, shows the first
+///   (line 47's re-review). An ultimate's within the second of its cut-in ([`CueDispatcher::note_cutin`]), whose
+///   panel already changed the frame, is held.
+///
+/// A heavy hit's and a guard break's speed lines aren't flashes (M6 N15), so nothing holds those.
 #[derive(Clone, Copy, Debug, Default)]
 struct FlashRate {
     last: [Option<Flash>; 2],
+    /// When the last cut-in's panel started, in real seconds.
+    cutin: Option<f64>,
 }
 
 /// A flash [`FlashRate`] let through.
@@ -767,6 +793,8 @@ struct Flash {
     start: f64,
     end: f64,
     length: f32,
+    /// A cut-in's panel is [`FlashRank::Ordinary`]'s: its ultimate's own flash is held by its own rule.
+    rank: FlashRank,
 }
 
 impl Flash {
@@ -776,18 +804,38 @@ impl Flash {
 }
 
 impl FlashRate {
-    /// Whether a flash `length` seconds long may start at `now`, which it then does.
-    fn admit(&mut self, now: f64, length: f32) -> bool {
+    /// Whether a flash `length` seconds long, of `rank`, may start at `now`, which it then does.
+    fn admit(&mut self, now: f64, length: f32, rank: FlashRank) -> bool {
         let end = now + f64::from(length);
         let near = |flash: &Option<Flash>| flash.is_some_and(|flash| flash.is_near(now, end));
+        match rank {
+            FlashRank::Ultimate if self.cutin.is_some_and(|cutin| now - cutin < 1.0) => return false,
+            FlashRank::Finish | FlashRank::Ultimate => {
+                let ranked = |flash: &Option<Flash>| {
+                    near(flash) && flash.is_some_and(|f| f.rank != FlashRank::Ordinary)
+                };
+                let admitted = !self.last.iter().all(near) && !self.last.iter().any(ranked);
+                if admitted {
+                    self.note(now, length, rank);
+                }
+                return admitted;
+            }
+            FlashRank::Ordinary => {}
+        }
         let longer = |flash: &Option<Flash>| !near(flash) || flash.is_some_and(|flash| length > flash.length);
         // One starting while the last still shows blends into it, one longer change on screen.
         let over = self.last[1].is_some_and(|last| now < last.end);
-        let admitted = over || self.last.iter().all(longer);
+        let admitted = !self.last.iter().all(near) && (over || self.last.iter().all(longer));
         if admitted {
-            self.last = [self.last[1], Some(Flash { start: now, end, length })];
+            self.note(now, length, rank);
         }
         admitted
+    }
+
+    /// Takes a flash `length` seconds long of `rank`, starting at `now`, as let through.
+    fn note(&mut self, now: f64, length: f32, rank: FlashRank) {
+        let end = now + f64::from(length);
+        self.last = [self.last[1], Some(Flash { start: now, end, length, rank })];
     }
 }
 
@@ -1424,7 +1472,11 @@ mod tests {
     fn a_screen_effect_centers_on_the_hit() {
         // A preset with no attack, so it shows at once.
         let split = |center| CueRow {
-            screen: Some(ScreenFire { preset: "chromatic_aberration".to_owned(), center }),
+            screen: Some(ScreenFire {
+                preset: "chromatic_aberration".to_owned(),
+                center,
+                rank: FlashRank::Ordinary,
+            }),
             ..row("hit")
         };
         let center_after = |row: CueRow, hit: Option<HitCue>| {
@@ -1463,7 +1515,8 @@ mod tests {
             ..effect
         };
         assert!(matches!(resolve(effect), CueTableError::UnknownEffect { .. }));
-        let screen = ScreenFire { preset: "nope".to_owned(), center: ScreenCenter::Hit };
+        let screen =
+            ScreenFire { preset: "nope".to_owned(), center: ScreenCenter::Hit, rank: FlashRank::Ordinary };
         assert!(matches!(
             resolve(CueRow { screen: Some(screen), ..row("a") }),
             CueTableError::UnknownPreset { .. }
@@ -1593,7 +1646,11 @@ mod tests {
     #[test]
     fn a_full_screen_flash_a_second_comes_through() {
         let pushing = |cue: &str, preset: &str| CueRow {
-            screen: Some(ScreenFire { preset: preset.to_owned(), center: ScreenCenter::Hit }),
+            screen: Some(ScreenFire {
+                preset: preset.to_owned(),
+                center: ScreenCenter::Hit,
+                rank: FlashRank::Ordinary,
+            }),
             shake: Some(ShakeFire { preset: "hit_light".to_owned(), strength: 1.0 }),
             ..row(cue)
         };
@@ -1638,15 +1695,147 @@ mod tests {
         let stats = busy.stats();
         assert_eq!((stats.screens, stats.flashes_held), (2, 1), "the one at 61 ends 0.37 s past the finish");
 
-        // A finish after a heavy hit still shows, a longer flash than the one it's near, and one while it shows
-        // blends into it; one after it ends, within a second of it, doesn't.
-        let mut rising = dispatcher(rows);
+        // A longer flash after a heavy hit still shows, the one it's near being shorter; a third in their second
+        // doesn't, though it would blend into the second (M6 N15), and nor does one no longer than the one it's near.
+        let mut rising = dispatcher(rows.clone());
         fire(&mut rising, "heavy", &[0]);
         fire(&mut rising, "finish", &[20]);
         fire(&mut rising, "heavy", &[10]);
         fire(&mut rising, "finish", &[35]);
         let stats = rising.stats();
-        assert_eq!((stats.screens, stats.flashes_held), (3, 1), "all but the last finish");
+        assert_eq!((stats.screens, stats.flashes_held), (2, 2), "the first two");
+        // One starting while the last still shows blends into it, as the second in its second.
+        let mut blend = dispatcher(rows.clone());
+        fire(&mut blend, "finish", &[0]);
+        fire(&mut blend, "heavy", &[30]);
+        assert_eq!(
+            (blend.stats().screens, blend.stats().flashes_held),
+            (2, 0),
+            "the heavy hit within the finish"
+        );
+
+        // A cut-in's panel, 0.84 s across the frame, is noted as a flash let through (M6 N15): a heavy hit's
+        // flash within its second is held, and one past it shows.
+        let mut cut = dispatcher(rows.clone());
+        cut.note_cutin(0.84);
+        fire(&mut cut, "heavy", &[57, 125]);
+        let stats = cut.stats();
+        assert_eq!((stats.screens, stats.flashes_held), (1, 1), "the one at 57 is near the cut-in");
+
+        // A finish and an ultimate show near one other, holding what comes third, but the ultimate's own within its
+        // cut-in's second is held: the panel was its flash. Past that second it shows, near one other.
+        let ranked = |cue: &str, rank: FlashRank| CueRow {
+            screen: Some(ScreenFire { preset: "finish".to_owned(), center: ScreenCenter::Hit, rank }),
+            ..row(cue)
+        };
+        let mut rows = rows;
+        rows.extend([ranked("defeated", FlashRank::Finish), ranked("chop", FlashRank::Ultimate)]);
+        let mut big = dispatcher(rows.clone());
+        fire(&mut big, "finish", &[0]);
+        fire(&mut big, "defeated", &[12]);
+        fire(&mut big, "heavy", &[12]);
+        assert_eq!(
+            (big.stats().screens, big.stats().flashes_held),
+            (2, 1),
+            "the finish near one, the heavy hit third in the second"
+        );
+        // A group kill spread over frames, a finish an enemy (line 47's re-review): the first shows, and the two
+        // near it are held, one finish or ultimate a second.
+        let mut group = dispatcher(rows.clone());
+        fire(&mut group, "defeated", &[0, 15, 30]);
+        assert_eq!((group.stats().screens, group.stats().flashes_held), (1, 2), "the first enemy's");
+        // A finish on two ordinary flashes in its second would be a third start: held, the cap first.
+        let mut capped = dispatcher(rows.clone());
+        fire(&mut capped, "heavy", &[0]);
+        fire(&mut capped, "finish", &[20]);
+        fire(&mut capped, "defeated", &[20]);
+        assert_eq!((capped.stats().screens, capped.stats().flashes_held), (2, 1), "two starts in the second");
+        // Past its second, the next enemy's shows.
+        fire(&mut group, "defeated", &[50]);
+        assert_eq!((group.stats().screens, group.stats().flashes_held), (2, 2), "a second on");
+        let mut ultimate = dispatcher(rows);
+        ultimate.note_cutin(0.84);
+        fire(&mut ultimate, "chop", &[57]);
+        fire(&mut ultimate, "chop", &[10]);
+        let stats = ultimate.stats();
+        assert_eq!(
+            (stats.screens, stats.flashes_held),
+            (1, 1),
+            "the chop at 57 held, the one past the second shown"
+        );
+    }
+
+    /// A ladder of ever-longer full-screen beats, one every 12 frames (M6 N15, W27's review): at most two flashes
+    /// start in any second, at the shipped table's lengths and at six rising ones. Before, each longer beat came
+    /// through, up to ten transitions a second.
+    #[test]
+    fn a_ladder_of_rising_flashes_shows_two_a_second() {
+        let presets = ScreenLibrary::default_effects();
+        let table = crate::default_table();
+        let flash_of = |cue: &str, weight: Option<Weight>| {
+            let row = table.rows().iter().find(|row| row.cue == cue && row.weight == weight).expect(cue);
+            let screen = row.screen.as_ref()?;
+            let preset =
+                presets.preset(presets.find(&screen.preset).expect("shipped")).expect("in the library");
+            Some((preset.flash_seconds()?, screen.rank))
+        };
+        let shipped = [
+            flash_of("skill_flash", None),
+            flash_of("hit_landed", Some(Weight::Heavy)),
+            flash_of("poise_broken", None),
+            flash_of("defeated", None),
+            flash_of("perfect_dodge", None),
+        ];
+        let rising = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6].map(|length| Some((length, FlashRank::Ordinary)));
+        for ladder in [&shipped[..], &rising[..]] {
+            let mut rate = FlashRate::default();
+            let shown: Vec<f64> = (0..3)
+                .flat_map(|_| ladder)
+                .enumerate()
+                .filter_map(|(beat, flash)| {
+                    let at = beat as f64 * 0.2;
+                    flash.filter(|&(length, rank)| rate.admit(at, length, rank)).map(|_| at)
+                })
+                .collect();
+            for (place, start) in shown.iter().enumerate() {
+                let within = shown[place..].iter().take_while(|&&later| later - start < 1.0).count();
+                assert!(within <= 2, "{within} start within a second of {start}: {shown:?} of {ladder:?}");
+            }
+            assert!(shown.len() >= 3, "a ladder still flashes: {shown:?}");
+        }
+        // At N15's lengths the skill's flash and the lines aren't flashes; W27's longer ones may make them so.
+        assert!(shipped.iter().flatten().count() >= 2, "the shipped ladder has flashes: {shipped:?}");
+    }
+
+    /// Every ink the shipped table's cues take the world to keeps its hue on screen (M6 N15): its luminance, each channel
+    /// rounded down to a display code, stays over the flash analyser's black, under which a colour counts as having no
+    /// hue. Over a red field an ink near red in hue makes no red transition, and a blacker one may. The library's
+    /// `duotone` and `impact_frame` samples, which no cue plays, are darker.
+    #[test]
+    fn an_ink_a_cue_plays_stays_over_the_flash_analysers_black() {
+        use sapphire_math::color::{linear_to_srgb, srgb_to_linear};
+        use sapphire_testkit::flashes::BLACK;
+        use sapphire_world::screen_effects::ScreenEffect;
+
+        let presets = ScreenLibrary::default_effects();
+        let table = crate::default_table();
+        let mut inks = std::collections::BTreeMap::new();
+        for fire in table.rows().iter().filter_map(|row| row.screen.as_ref()) {
+            let preset =
+                presets.preset(presets.find(&fire.preset).expect("shipped")).expect("in the library");
+            for layer in &preset.layers {
+                let ink = match &layer.effect {
+                    ScreenEffect::Duotone(duotone) => duotone.dark,
+                    ScreenEffect::Halftone(halftone) => halftone.ink,
+                    _ => continue,
+                };
+                let code = |linear: f32| srgb_to_linear((linear_to_srgb(linear) * 255.0).floor() / 255.0);
+                let [r, g, b] = ink.map(code);
+                inks.insert(preset.name.as_str(), 0.2126 * r + 0.7152 * g + 0.0722 * b);
+            }
+        }
+        assert!(inks.contains_key("finish"), "{inks:?}");
+        assert!(inks.values().all(|&luminance| luminance > BLACK), "over {BLACK}: {inks:?}");
     }
 
     /// The table's screen presets draw through these, and a preset nothing pushes adds nothing.
@@ -1655,7 +1844,11 @@ mod tests {
         let presets = ScreenLibrary::default_effects();
         let pushing = |preset: &str| {
             dispatcher(vec![CueRow {
-                screen: Some(ScreenFire { preset: preset.to_owned(), center: ScreenCenter::Hit }),
+                screen: Some(ScreenFire {
+                    preset: preset.to_owned(),
+                    center: ScreenCenter::Hit,
+                    rank: FlashRank::Ordinary,
+                }),
                 ..row("hit")
             }])
             .post_variants(&presets)

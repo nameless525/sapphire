@@ -142,7 +142,7 @@ pub use marks::{
 };
 pub use rumble::{MAX_RUMBLES, RumbleMixer, RumbleSink};
 pub use sapphire_assets::cue_table::{
-    CueRow, CueTable, CueTableError, EffectFire, EffectOwner, EffectPlace, EventRow, MAX_ROW_EFFECTS,
-    MAX_ROW_SOUNDS, Rumble, ScreenCenter, ScreenFire, ShakeFire,
+    CueRow, CueTable, CueTableError, EffectFire, EffectOwner, EffectPlace, EventRow, FlashRank,
+    MAX_ROW_EFFECTS, MAX_ROW_SOUNDS, Rumble, ScreenCenter, ScreenFire, ShakeFire,
 };
 pub use table::default_table;

@@ -40,6 +40,7 @@ class AppTestsBundleTests(unittest.TestCase):
         files = {
             "target/debug/sapphire_sandbox": b"sandbox bytes",
             "target/debug/sapphire_livelink": b"live-link bytes",
+            "target/tools/sapphire_pipeline": b"pipeline bytes",
             "target/debug/deps/wins_the_ward-0123abcd": b"walk test bytes",
             "target/debug/deps/replays-4567ef01": b"replays test bytes",
             "target/content/desktop/shared.spack": b"shared pack bytes",
@@ -54,6 +55,7 @@ class AppTestsBundleTests(unittest.TestCase):
             # Neither the loose cook nor another build's output goes along.
             "target/content/loose/desktop/mesh.smesh": b"loose bytes",
             "target/debug/deps/libsapphire_core-89ab.rlib": b"library bytes",
+            "target/content/cache/ab/abcd": b"a cached cook",
         }
         for name, content in files.items():
             path = self.workspace / name
@@ -117,10 +119,12 @@ class AppTestsBundleTests(unittest.TestCase):
             self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), record["sha256"])
             if os.name != "nt":
                 self.assertEqual(path.stat().st_mode & 0o777, record["mode"])
-        self.assertEqual(actual["files"]["target/debug/sapphire_sandbox"]["mode"], 0o755)
+        for name in app_tests_bundle.BINARIES:
+            self.assertEqual(actual["files"][name]["mode"], 0o755, name)
         self.assertEqual(actual["files"]["target/debug/deps/replays-4567ef01"]["mode"], 0o755)
         self.assertEqual(actual["files"]["target/content/desktop/shared.spack"]["mode"], 0o644)
         self.assertFalse((self.consumer / "target/content/loose").exists())
+        self.assertFalse((self.consumer / "target/content/cache").exists(), "a lane that cooks fills its own")
         # The district's folder travels as its own files; the cook is laid out in it again on unpack.
         district = self.consumer / app_tests_bundle.DISTRICT
         self.assertEqual(
@@ -187,7 +191,7 @@ class AppTestsBundleTests(unittest.TestCase):
         self.assertFalse((self.consumer / "target/content").exists())
 
     def test_tests_only_refuses_the_sandbox_or_the_cook(self):
-        for name in ("target/debug/sapphire_sandbox", "target/content/desktop/shared.spack"):
+        for name in (*app_tests_bundle.BINARIES, "target/content/desktop/shared.spack"):
             with self.subTest(name=name):
                 self.fixture_tests_only()
                 def mutate(entries):
@@ -227,9 +231,12 @@ class AppTestsBundleTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "completed desktop cook"):
             app_tests_bundle.create(self.workspace, self.archive, self.commit, [self.messages])
         (self.workspace / "target/content/desktop/shared.spack").write_bytes(b"shared pack bytes")
-        (self.workspace / "target/debug/sapphire_livelink").unlink()
-        with self.assertRaisesRegex(ValueError, "Missing"):
-            app_tests_bundle.create(self.workspace, self.archive, self.commit, [self.messages])
+        for name in ("target/debug/sapphire_livelink", "target/tools/sapphire_pipeline"):
+            with self.subTest(missing=name):
+                self.fixture()
+                (self.workspace / name).unlink()
+                with self.assertRaisesRegex(ValueError, "Missing"):
+                    app_tests_bundle.create(self.workspace, self.archive, self.commit, [self.messages])
 
     def test_a_district_in_parts_travels_whole(self):
         part = app_tests_bundle.DISTRICT + "/zone_district.1.spack"

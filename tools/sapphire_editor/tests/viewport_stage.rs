@@ -5,7 +5,7 @@
 //! panel's, then `cargo test -p sapphire_editor --test viewport_stage -- --ignored --test-threads=1`. Costs are
 //! worth reading optimized, as `cargo xtask editor` builds: `--profile tools`, with `--nocapture`.
 //!
-//! CI runs only the four its App tests job names, on a CPU rasterizer; the rest run on a real GPU alone, and
+//! CI runs only the five its App tests job names, on a CPU rasterizer; the rest run on a real GPU alone, and
 //! `a_screen_shows_what_its_golden_does` compares with the Metal goldens, so run the whole file on a Mac when
 //! a change touches the viewport, the game's screens or what they show.
 
@@ -4659,6 +4659,32 @@ fn capture_run(host: &Host, gpu: &Arc<GpuContext>, ran: &Ran) -> Image {
     image.expect("a frame")
 }
 
+/// Holds the viewport in `shell`, where a run ended, to `frame`, [`capture_run`]'s of `ran` on `host`'s cook, by
+/// [`assert_runs_agree`]. On a miss it captures the run on that cook again and says how far the two captures stand
+/// apart before it fails: as far as the pane from the first, and the renderer wobbles here; not at all, and the
+/// pane draws something else. The three are kept, as `viewport_<name>_{capture,again,shell}.png`.
+fn assert_draws_the_run(
+    (host, gpu, ran): (&Host, &Arc<GpuContext>, &Ran),
+    frame: &Image,
+    (shell, rect): (&Image, egui::Rect),
+    name: &str,
+) {
+    let (most, count, all) = differences(frame, shell, rect, 1.0, 0);
+    println!("{name}: {count} of {all} pixels differ from a capture of its cook, by at most {most}");
+    if most > 1 || count > 4 {
+        let again = capture_run(host, gpu, ran);
+        let whole = egui::Rect::from_min_size(egui::Pos2::ZERO, rect.size());
+        let (apart, pixels, _) = differences(frame, &again, whole, 1.0, 0);
+        println!(
+            "{name}: two captures of that run on one cook differ in {pixels} pixels, by at most {apart}"
+        );
+        for (image, which) in [(frame, "capture"), (&again, "again"), (shell, "shell")] {
+            keep(image, &format!("{name}_{which}"));
+        }
+    }
+    assert_runs_agree(most, count, name);
+}
+
 /// Exit test 9's graph clause (M6 T17b, Z1). The graph pane draws no stage, so its half is its live state, by value,
 /// and the viewport beside it has the pixels. A script moves the heroine's standing sample off the ground blend's
 /// rest point, so standing plays a share of the slow walk, and saves; once the save's cook lands, a run in the
@@ -4672,13 +4698,14 @@ fn capture_run(host: &Host, gpu: &Arc<GpuContext>, ran: &Ran) -> Image {
 ///
 /// Its undo, saved and cooked, gives back the document's bytes, the pixels and the live state.
 #[test]
-#[ignore = "needs a GPU, this tree's pipeline and its cache: cargo xtask content and cargo xtask content --cook editor"]
+#[ignore = "needs a GPU, the desktop cook and this tree's pipeline (cargo xtask content makes both); its cooks fill the cache"]
 fn a_graphs_edit_shows_on_its_pane_and_the_stage_after_its_cook() {
     // Long enough that temporal AA holds nothing of the first frame, whose textures streamed ([`Ran`]).
     const TICK: u64 = 150;
     let (dir, plan) = cooked_copy("graph_edit");
     let graph = dir.join("content/lookdev/character/character.animgraph.ron");
     let before = std::fs::read(&graph).expect("the graph");
+    let cooked_before = cooked_bytes(&plan.packs, CHARACTER_GRAPH_ID);
     let gpu = device();
     let painter = Painter::new(&gpu, PLAIN);
     let mut editor = Editor::new(Options {
@@ -4765,7 +4792,7 @@ fn a_graphs_edit_shows_on_its_pane_and_the_stage_after_its_cook() {
     assert!(cooked.is_ok(), "the copy cooks: {cooked:?}");
     let ours = cooked_bytes(&plan.packs, CHARACTER_GRAPH_ID);
     assert!(ours == cooked_bytes(&desktop.packs, CHARACTER_GRAPH_ID), "one graph from both cooks");
-    assert_ne!(ours, cooked_bytes(&cook(), CHARACTER_GRAPH_ID), "the edit is in the cooked graph");
+    assert_ne!(ours, cooked_before, "the edit is in the cooked graph");
 
     let (edited_host, unedited_host) = (Host::with_content_at(&desktop.packs), host());
     let (shell, rect, live, ran) = run(&mut harness, &mut view);
@@ -4773,11 +4800,9 @@ fn a_graphs_edit_shows_on_its_pane_and_the_stage_after_its_cook() {
     assert_ne!(live.layers(), alone(&unedited_host, &ran).layers(), "and not the unedited cook's");
     let frame = capture_run(&edited_host, &gpu, &ran);
     is_a_picture(&frame, "graph_edit");
-    let (most, count, all) = differences(&frame, &shell, rect, 1.0, 0);
-    println!("the edit: {count} of {all} pixels differ from a capture of its cook, by at most {most}");
-    assert_runs_agree(most, count, "the edited graph");
     let (most, count, _) = differences(&capture_run(&unedited_host, &gpu, &ran), &shell, rect, 1.0, 0);
-    println!("  and {count} from a capture of the unedited cook, by at most {most}");
+    println!("graph_edit: {count} pixels differ from a capture of the unedited cook, by at most {most}");
+    assert_draws_the_run((&edited_host, &gpu, &ran), &frame, (&shell, rect), "graph_edit");
     assert!(most > 4 && count > 100, "the edit shows: {count} pixels, by at most {most}");
 
     let undone = r##"(version: 1, commands: [Undo, Save])"##;
@@ -4787,9 +4812,8 @@ fn a_graphs_edit_shows_on_its_pane_and_the_stage_after_its_cook() {
     settle(&mut harness, &mut view, &gpu, &painter);
     let (shell, rect, live, ran) = run(&mut harness, &mut view);
     assert_eq!(live, alone(&unedited_host, &ran), "the live state undone");
-    let (most, count, _) = differences(&capture_run(&unedited_host, &gpu, &ran), &shell, rect, 1.0, 0);
-    println!("undone: {count} pixels differ from a capture of the unedited cook, by at most {most}");
-    assert_runs_agree(most, count, "the graph undone");
+    let frame = capture_run(&unedited_host, &gpu, &ran);
+    assert_draws_the_run((&unedited_host, &gpu, &ran), &frame, (&shell, rect), "graph_undone");
     drop((harness, view));
     let _ = std::fs::remove_dir_all(dir);
 }

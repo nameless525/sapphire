@@ -843,8 +843,8 @@ jobs:
   # on M3's last run (2026-11-10): 19 to build cold, 7 to cook, then the whole walk 36 (its two tiers
   # 16 and 20) and the sandbox's replays 31, a wave's bench 23 of them. The lanes are the walk's two
   # tiers, the bench, and the rest, each 12 to 23 minutes of tests on the runners of M3's last runs.
-  # `app_tests_bundle.py` carries the build: every test executable, the dev sandbox, the live-link tool
-  # and the cook, each put back where Cargo built it, so the paths the tests were compiled with hold, and
+  # `app_tests_bundle.py` carries the build: every test executable, the dev sandbox, the live-link tool,
+  # the pipeline and the cook, each put back where Cargo built it, so the paths the tests were compiled with hold, and
   # the benchmark's `ci` district beside the cook, which the district's play mounts (M5 B5): the bundle
   # carries the district's pack and its folder's manifest, and the lanes lay the cook out beside them.
   app-tests-build:
@@ -1120,26 +1120,16 @@ jobs:
         run: |
           python3 .github/scripts/app_tests_bundle.py run preview -- --ignored --test-threads=1
           python3 .github/scripts/app_tests_bundle.py run sandbox_push -- --ignored --test-threads=1
-      # Play in game from a script with no window (M6 T19): the dev sandbox plays the arena's fight, takes a graph's,
-      # a cue table's and an effect's edit over live link, draws a frame after them, and leaves at Stop and at its
-      # input's end. It had failed on main for days unseen, since only a local run had it. 7 s on an M5's Metal; the
-      # lane's other tests ran 18 to 24 times as long here as there, so 2 to 3 minutes.
-      - name: Play in game's session (dev sandbox, offscreen)
-        if: matrix.lane == 'the-rest'
-        timeout-minutes: 10
-        run: >-
-          python3 .github/scripts/app_tests_bundle.py run play_in_game -- --ignored --test-threads=1 --nocapture
-          --exact a_scripted_session_reaches_the_running_game
       # The real renderer in an editor's pane on Vulkan: a lost device leaves the documents and draws what
       # a capture does, at a scale other than 1, and a run from a snapshot reaches a headless fight's
       # checksum with no first-use pipeline and leaves the documents alone (m3-plan E3, E4), and a still
       # view's textures are whole from its first frame (M5 M4), and an edit of a screen's document and a
       # value typed for one of its paths both show in its preview (M3 E5). By name, because a stage stands
-      # in 10 to 20 s here and a frame takes a second or two: these four are 7 stands and about 160 frames,
+      # in 10 to 20 s here and a frame up to a second: these four are 7 stands and about 160 frames,
       # 2 to 5 minutes (48 and 29 s for the first two on 11-14; the screen's is a flat backdrop, 0.3 s on
-      # an M5's Metal against their 1.7 and 0.9). The rest of the file is about 45 stands,
-      # `a_screen_shows_what_its_golden_does` compares with the Metal goldens, and the costs only print,
-      # so they stay on a real GPU.
+      # an M5's Metal against their 1.7 and 0.9). A step near the lane's end runs the graph's. The rest of the
+      # file is about 45 stands, `a_screen_shows_what_its_golden_does` compares with the Metal goldens, and the
+      # costs only print, so they stay on a real GPU.
       - name: The viewport (real cook)
         if: matrix.lane == 'the-rest'
         timeout-minutes: 10
@@ -1230,6 +1220,42 @@ jobs:
           path: target/live-link-smoke/
           if-no-files-found: ignore
           retention-days: 7
+      # Exit test 9's graph clause (M6 Z1): a script's edit of the heroine's graph, saved and cooked, then the
+      # viewport's stage against a capture of that cook, to the bound two runs agree to, and the undo. The test
+      # cooks a copy of `content/` with the bundle's pipeline. The lane has no cook cache, so its first cook is
+      # whole, 70 s on the producer (run 48983811770); its three others take from that. Then about 750 frames and
+      # six stands of the fight: 8 to 14 minutes at the pace of the viewport's step above, whose 7 stands and 160
+      # frames took 89 to 130 s, and near 20 on a slow runner. Lavapipe holds the 4-pixel bound for that step's
+      # settled views; a run of 150 ticks is new to it here, so on a miss the test says how far two captures of
+      # one run stand apart. Last but the session's, which runs after it either way, so that a miss hides no
+      # other step.
+      - name: A graph's edit on the stage (the bundle's pipeline, real cook)
+        id: graph
+        if: matrix.lane == 'the-rest'
+        timeout-minutes: 25
+        run: >-
+          python3 .github/scripts/app_tests_bundle.py run viewport_stage -- --ignored --test-threads=1 --nocapture
+          --exact a_graphs_edit_shows_on_its_pane_and_the_stage_after_its_cook
+      - name: Upload the graph's captures
+        if: failure() && steps.graph.outcome == 'failure'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: graph-edit-captures
+          path: target/tmp/viewport_graph_*.png
+          if-no-files-found: ignore
+          retention-days: 7
+      # Play in game from a script with no window (M6 T19): the dev sandbox plays the arena's fight, takes a graph's,
+      # a cue table's and an effect's edit over live link, draws a frame after them, and leaves at Stop and at its
+      # input's end. It had failed on main for days unseen, since only a local run had it. 7 s on an M5's Metal; the
+      # lane's other tests ran 18 to 24 times as long here as there, so 2 to 3 minutes.
+      # After the graph's, whatever came of it: neither has run here yet, so neither hides the other or the
+      # lane's long-standing steps (line 47's review).
+      - name: Play in game's session (dev sandbox, offscreen)
+        if: ${{ !cancelled() && matrix.lane == 'the-rest' }}
+        timeout-minutes: 10
+        run: >-
+          python3 .github/scripts/app_tests_bundle.py run play_in_game -- --ignored --test-threads=1 --nocapture
+          --exact a_scripted_session_reaches_the_running_game
 
   # Exit test 6's flashes (M4 A3, Z3c, A7): every frame at 480 × 270 on Desktop-High with the fights' cues,
   # judged by WCAG 2.3.1's general and red flash tests, with flashes reduced and at the default. The arena's

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Package the App tests' build once, then verify the same bytes on each lane's runner and run them there.
 
-The producer builds every test executable the lanes run, the dev sandbox and the live-link tool, and cooks
-the desktop content with the benchmark's `ci` district beside it (`cargo xtask bench-content --with-content`).
+The producer builds every test executable the lanes run, the dev sandbox, the live-link tool and the pipeline,
+and cooks the desktop content with the benchmark's `ci` district beside it (`cargo xtask bench-content --with-content`).
 A lane restores each file where Cargo put it, so the absolute paths the tests were
 compiled with (`CARGO_BIN_EXE_*`, `CARGO_MANIFEST_DIR`, `CARGO_TARGET_TMPDIR`) hold on any runner with the
 same checkout path, and runs a test executable from its package's directory, as `cargo test` does.
@@ -33,8 +33,9 @@ from golden_bundle import digest, verify_checkout
 
 FORMAT = 3
 # What the lanes run beside the tests: the sandbox the tests start (`CARGO_BIN_EXE_sapphire_sandbox`, the
-# editor's tests and the live-link smoke) and the live-link tool.
-BINARIES = ("target/debug/sapphire_sandbox", "target/debug/sapphire_livelink")
+# editor's tests and the live-link smoke), the live-link tool, and the pipeline the cook was made with, which an
+# editor's test cooks an edited copy of `content/` with, into a cache of the lane's own (M6 Z1).
+BINARIES = ("target/debug/sapphire_sandbox", "target/debug/sapphire_livelink", "target/tools/sapphire_pipeline")
 CONTENT = "target/content/desktop"
 TESTS = "target/debug/deps"
 # The desktop cook with the `ci` benchmark's zones beside it (M5 B5, M6 W1, M6 W5), and the files of it that

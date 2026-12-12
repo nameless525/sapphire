@@ -3552,6 +3552,35 @@
                 timed: false,
                 settles: ["X3"],
             ),
+            // W21: the ground's look on the nature walk by day (10:00, where W20 judged the day). Its palettes, rock
+            // pattern and macro tint are cook data, priced by running the probe prepared at W21's base and again at
+            // its head; its slope rule from the broad slope (past the vertex's own, four heights a vertex at level
+            // 0, eight where it morphs, and four at level 1 on the desktops; four at level 0 alone on the phones) has a switch, so its two arms alternate in one sitting: `broad` is the tiers' (on,
+            // every tier), `plain` (`--terrain-broad-slope off`, `dev` builds alone) reads each vertex's own normal,
+            // as before W21. The level 0 and 1 patches say how many vertices pay the fetches. The kill line (W21's
+            // row): `broad` over `plain` by more than 0.03 ms of `gpu main` on Desktop-High turns the broad slope off
+            // there (`tiers.ron`), and by any on Mobile-Low turns it off on Mobile-Low alone; the steep noise is
+            // already compiled out there.
+            (
+                name: "terrain-look",
+                about: "the nature walk by day, terrain's slope rule from the broad slope or each vertex's own normal",
+                args: [
+                    "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "10", "--no-hot-reload", "--live-link",
+                    "off",
+                ],
+                tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
+                frames: Lap,
+                read: [Gpu, Counts],
+                variants: [
+                    (name: "broad", args: []),
+                    (name: "plain", args: ["--terrain-broad-slope", "off"]),
+                ],
+                rows: [
+                    "gpu frame", "gpu main", "terrain patches", "terrain patches at level 0", "terrain patches at level 1",
+                    "draw calls",
+                ],
+                settles: ["W21"],
+            ),
         ],
     ),
 )

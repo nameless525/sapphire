@@ -6747,6 +6747,43 @@
                 dev: true,
                 ci_seconds: (lavapipe: 35.7, warp: 136.2),
             ),
+            // Froxel fog's lookups (M6 V14b) at a lamp-lit night: the look-dev town's street at 21:00 (no shipped zone
+            // opts in, and the town is no zone), its post lanterns' lamps beamless, so the grid lights their halos;
+            // rain falling through them (`--weather-state rain`, W6's draw) and a puff of dust (`dust_puff`, which
+            // covers what's behind it) thrown up from the ground before the character by the effect flags. The rain
+            // and the dust draw after the grid's composite and add back the halos' light in front of them, for the
+            // share they cover; what's behind them they hide. Metal only.
+            (
+                name: "froxel-night-lamps-rain",
+                ticks: 90,
+                args: ["--lods", "off", "--look-dev", "street", "--time-of-day", "21", "--tier", "desktop-high", "--ao", "off",
+                       "--capture-frames", "32", "--local-air", "off", "--froxels", "on", "--weather-state", "rain",
+                       "--precipitation-kinds", "rain-snow", "--effect", "dust_puff@0.3", "--effect-place", "ground"],
+            ),
+            (
+                name: "froxel-night-lamps-rain-desktop-low",
+                ticks: 90,
+                args: ["--lods", "off", "--look-dev", "street", "--time-of-day", "21", "--tier", "desktop-low", "--ao", "off",
+                       "--capture-frames", "32", "--local-air", "off", "--froxels", "on", "--weather-state", "rain",
+                       "--precipitation-kinds", "rain-snow", "--effect", "dust_puff@0.3", "--effect-place", "ground"],
+            ),
+            // Froxel fog over water (M6 V14b): the nature lake from its west shore at golden hour, the sun's share of
+            // the in-scatter at a half: the grid's light added to the lake's pixels stops at its surface (the water's
+            // rest depth), so the air over the lake takes the shafts and its bed none. Metal only.
+            (
+                name: "froxel-lake-golden-hour",
+                ticks: 90,
+                args: ["--zone", "nature", "--shedding", "off", "--zone-walk", "lake_shore:0.5", "--time-of-day", "18",
+                       "--tier", "desktop-high", "--capture-frames", "32", "--ao", "off", "--no-probe-grid",
+                       "--no-reflection-probes", "--no-fog-volumes", "--froxels", "on", "--froxel-sun-share", "0.5"],
+            ),
+            (
+                name: "froxel-lake-golden-hour-desktop-low",
+                ticks: 90,
+                args: ["--zone", "nature", "--shedding", "off", "--zone-walk", "lake_shore:0.5", "--time-of-day", "18",
+                       "--tier", "desktop-low", "--capture-frames", "32", "--ao", "off", "--no-probe-grid",
+                       "--no-reflection-probes", "--no-fog-volumes", "--froxels", "on", "--froxel-sun-share", "0.5"],
+            ),
         ],
     ),
 )

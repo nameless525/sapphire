@@ -6362,7 +6362,7 @@
             // The grass ring (M6 W15a): north along the forest's east edge from the meadow, where `terrain-blend-*`
             // stand, in the afternoon's lower light, the forest block's grass placed about the camera on the jobs
             // pool out to the tier's ring (60, 45, 40 and 25 m), its blades shrinking into the ground over the
-            // ring's last 8 m ahead along the edge.
+            // ring's last 8 m ahead along the edge, and taking its colour as they go (M6 G4b).
             (
                 name: "grass-ring-desktop-high",
                 ticks: 90,
@@ -6669,27 +6669,42 @@
                        "0.1,0,1,0,0.2", "--cold-characters", "off", "--shedding", "off"],
                 ci_seconds: (lavapipe: 52.6, warp: 82.5),
             ),
-            // Wet foliage (M6 G4): `grass-ring-desktop-high`'s walk along the forest's east edge from the meadow in
-            // the tool's rain, soaked through (`--weather`: wetness 1, puddles 0.4), its wind blowing the blades and
-            // flowers. Leaves and blades go darker and deeper in colour by the wetness; the palettes' variety (G4's
-            // other half) isn't built yet, and takes this scene again when it is.
+            // Wet foliage (M6 G4): the meadow's grass trail walk (`tufts`), its tufts close about the character in the
+            // tool's rain, soaked through (`--weather`: wetness 1, puddles 0.4), its wind blowing the blades, and the
+            // forest's edge in the fog beyond. Blades and leaves go darker and deeper in colour by the wetness. No fern
+            // or flower stands near any walk's end, so the scene shows grass alone, as its name doesn't: G11's meadow,
+            // whose flowers stand in the ring, makes a flowered view worth taking again. Taken from the meadow's edge
+            // walk until G4b, whose rain fog hid the plants; the zone's first palettes, white, as every nature scene's.
             (
                 name: "meadow-flowers-wind",
                 ticks: 90,
-                args: ["--zone", "nature", "--zone-walk", "edge", "--time-of-day", "16", "--tier", "desktop-high",
+                args: ["--zone", "nature", "--zone-walk", "tufts", "--time-of-day", "16", "--tier", "desktop-high",
                        "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes",
                        "--no-fog-volumes", "--weather-state", "rain", "--weather", "1,0.4", "--shedding", "off"],
                 ci_seconds: (lavapipe: 37.3, warp: 106.7),
             ),
-            // Mobile-Low's, which takes no wet on foliage (its weather is snow alone): the meadow's plants as dry ones
+            // Mobile-Low's, which takes no wet on foliage (its weather is snow alone): the meadow's tufts as dry ones
             // over the wet ground.
             (
                 name: "meadow-flowers-wind-mobile-low",
                 ticks: 90,
-                args: ["--zone", "nature", "--zone-walk", "edge", "--time-of-day", "16", "--tier", "mobile-low",
+                args: ["--zone", "nature", "--zone-walk", "tufts", "--time-of-day", "16", "--tier", "mobile-low",
                        "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes",
                        "--no-fog-volumes", "--weather-state", "rain", "--weather", "1,0.4", "--shedding", "off"],
                 ci_seconds: (lavapipe: 111.9, warp: 67.1),
+            ),
+            // Foliage palettes (M6 G4b): `forest-impostor-switch`'s overlook at midday, every field kind drawing its
+            // materials' second palette where they hold one (`--foliage-palette 1`, `dev` builds), in place of the
+            // zone's choice of their first: the broadleaf crowns' five tints and the meadow grass's, each plant's by its
+            // tint byte, the broadleaf impostors past 160 m in their trees' tints, and the bark and every kind
+            // without a second palette as before. Desktop-High, Metal only.
+            (
+                name: "forest-palettes",
+                ticks: 300,
+                args: ["--zone", "nature", "--shedding", "off", "--zone-walk", "overlook", "--time-of-day", "13",
+                       "--tier", "desktop-high", "--capture-frames", "32", "--ao", "off", "--no-probe-grid",
+                       "--no-reflection-probes", "--no-fog-volumes", "--foliage-palette", "1"],
+                dev: true,
             ),
             // The nature zone's golden hour (M6 W20): `ocean-coast-desktop-high`'s walk down the beach toward the sea at
             // 18:00, the day's golden-hour key, under the sky every zone draws (the look-dev town's lit cumulus): the low

@@ -90,7 +90,8 @@
 //   near" row: 1.2, 1.0, 0.9 and 0.6 ms with the field's draws); its levels are its mesh's four,
 //   chosen at these distances. `grass_ring` (M6 W15a): how far from the camera, in whole metres, a
 //   zone's grass is placed at run time, in 16 m chunks on the jobs pool, none past it (the macro tint
-//   carries the ground beyond): 60, 45, 40 and 25. Its kill line (over twice the grass row on
+//   carries the ground beyond, and the blades take the ground's colour over the ring's last 8 m,
+//   M6 G4b's `grass_edge`, on every tier): 60, 45, 40 and 25. Its kill line (over twice the grass row on
 //   Desktop-High) shrinks the rings before the grass goes. `impostors` (M6 W16): a tree kind with a
 //   baked impostor atlas draws a card a tree in its coarsest level's place past the last level
 //   distance, in the main view, on every tier; the switch to it crossfades where `crossfade` is on,

@@ -94,6 +94,7 @@ Common options:
   --effect-place ground|hit Where --effect plays: on the paving (ground) or at a blade's hit
   --world-effects on|off    Whether the world's own effects step and draw (on), the bench's arm without them
   --shedding on|off         Whether the zone's trees shed leaves and petals (on), the frame before them with off
+  --caustics on|off         The sun's caustics on and under water, and the wobble there (the tier's: on), or neither
   --precipitation on|off    Whether the weather's precipitation falls (on), the frame before it with off
   --precipitation-kinds all|rain-snow  Every kind with far sheets and curl (all), or W6's rain and snow alone
   --storm-sky on|off        Whether the weather's storm sky draws (on), the plain sky with off
@@ -686,6 +687,11 @@ pub(crate) struct Options {
     /// On unless it says off: off is the frame before them, which older scenes of a zone whose trees shed pin and
     /// the `falling-leaves` probe prices them against.
     pub shedding: Option<bool>,
+    /// `--caustics on|off`: the sun's caustics through the water and under it, with the picture's wobble while the
+    /// camera is under (M6 H4, `WaterSettings::caustics` and `Scene::set_caustics`). The tier's unless it says off:
+    /// off is the frame before them, which older scenes that show water pin and the `water-caustics` probes price
+    /// them against.
+    pub caustics: Option<bool>,
     /// `--precipitation on|off`: whether the weather's precipitation falls, every kind (M6 W6 and Y5,
     /// `Scene::set_precipitation`).
     /// On unless it says off: off is the frame before them exactly, which older scenes that rain pin and the
@@ -1831,6 +1837,11 @@ impl Options {
             },
             water: WaterSettings {
                 refraction: tier.water.refraction && !self.water_refraction_off,
+                caustics: if self.caustics == Some(false) {
+                    sapphire_render::WaterCaustics::Off
+                } else {
+                    tier.water.caustics
+                },
                 ocean: OceanSettings {
                     shore: self.shore_waves.unwrap_or(tier.water.ocean.shore),
                     ..tier.water.ocean
@@ -2493,6 +2504,13 @@ impl Options {
                         "on" => true,
                         "off" => false,
                         other => return Err(format!("--shedding expects on or off, got {other:?}")),
+                    });
+                }
+                "--caustics" => {
+                    options.caustics = Some(match value("--caustics")?.as_str() {
+                        "on" => true,
+                        "off" => false,
+                        other => return Err(format!("--caustics expects on or off, got {other:?}")),
                     });
                 }
                 "--precipitation" => {
@@ -5733,6 +5751,18 @@ mod tests {
         assert_eq!(parse(&[&bench[..], &["--shedding", "off"]].concat()).unwrap().0.shedding, Some(false));
         assert_eq!(parse(&[&bench[..], &["--shedding", "on"]].concat()).unwrap().0.shedding, Some(true));
         assert!(parse(&[&bench[..], &["--shedding", "some"]].concat()).unwrap_err().contains("on or off"));
+        // Caustics (M6 H4): the tier's unless it says off, which leaves the rest of the water as it is.
+        let mut diving = RenderSettings::default();
+        diving.water.caustics = sapphire_render::WaterCaustics::Dive;
+        let water = |args: &[&str]| parse(args).unwrap().0.render_settings_quietly(diving).water;
+        assert_eq!((water(&[]), water(&["--caustics", "on"])), (diving.water, diving.water));
+        assert_eq!(water(&["--caustics", "off"]).caustics, sapphire_render::WaterCaustics::Off);
+        assert_eq!(
+            WaterSettings { caustics: diving.water.caustics, ..water(&["--caustics=off"]) },
+            diving.water
+        );
+        assert_eq!(parse(&[&bench[..], &["--caustics", "off"]].concat()).unwrap().0.caustics, Some(false));
+        assert!(parse(&["--caustics", "some"]).unwrap_err().contains("on or off"));
         // Rain and snow (M6 W6): on unless it says off.
         assert_eq!(parse(&bench).unwrap().0.precipitation, None);
         let off = parse(&[&bench[..], &["--precipitation", "off"]].concat()).unwrap().0;

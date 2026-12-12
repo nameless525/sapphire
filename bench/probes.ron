@@ -2511,6 +2511,48 @@
                 rows: ["gpu frame", "gpu main", "cpu frame"],
                 settles: ["W4"],
             ),
+            // H4: the sun's caustics (`--caustics on|off`: off is the frame before them, with no wobble under water
+            // either) on `nature-coast`'s dive arm, down the beach and under the sea, but at 13:00: the batch's walk is
+            // at dusk in the rain, when the low sun gathers next to none. Under the surface the desktops take the dive
+            // pass (`gpu dive`, over the frames that took it alone, which the count `water dive passes` says against
+            // `water frames under water`) and bend the picture (in `gpu effects`); the phones sway the camera, which
+            // costs no pass. The kill line (H4's row): the pass, `gpu dive`, over 0.15 ms at 1440p on Desktop-High. The
+            // bend is outside that line, so `gpu effects` (its card and the copy it bends) and `gpu post` (which bends
+            // the picture) stand beside it, on against off.
+            (
+                name: "water-caustics",
+                about: "the coast's dive in the midday sun with the caustics' pass and the wobble under water and without",
+                args: [
+                    "--zone", "nature", "--zone-walk", "coast_dive", "--time-of-day", "13", "--no-hot-reload", "--live-link",
+                    "off",
+                ],
+                tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
+                frames: Count(3800),
+                read: [Cpu, Gpu, Counts],
+                variants: [(name: "on", args: ["--caustics", "on"]), (name: "off", args: ["--caustics", "off"])],
+                rows: [
+                    "gpu frame", "gpu dive", "gpu effects", "gpu post", "gpu main", "cpu frame", "water dive passes",
+                    "water frames under water",
+                ],
+                settles: ["H4"],
+            ),
+            // And the lines through the surface, on the coast's walk at 13:00, the sea in view and the camera never
+            // under it: one read of the pattern on each of the water's pixels, in the main pass (`gpu main`). Not on
+            // Mobile-Low, whose arms are the same pixels, the pair's noise. The kill line: over 0.03 ms between the arms.
+            (
+                name: "water-caustics-surface",
+                about: "the coast walked in the midday sun with the sun's caustics seen through its sea and without",
+                args: [
+                    "--zone", "nature", "--zone-walk", "coast", "--time-of-day", "13", "--no-hot-reload", "--live-link",
+                    "off",
+                ],
+                tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
+                frames: Count(3800),
+                read: [Cpu, Gpu, Counts],
+                variants: [(name: "on", args: ["--caustics", "on"]), (name: "off", args: ["--caustics", "off"])],
+                rows: ["gpu frame", "gpu main"],
+                settles: ["H4"],
+            ),
             // H6: the rain's rings on water and the sea's whitecaps (`--rain-on-water on|off`, dev builds; off rings no
             // water and breaks no whitecaps), on the batch's `nature-rain` storm arm by its exact arguments (the tool's
             // storm over the plan's rain, its sea 1.0, a storm share of 1), whose walk runs down the river and past the

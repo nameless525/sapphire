@@ -335,6 +335,9 @@
 //! - `--shedding on|off`: whether the zone's trees shed their leaves and petals near the camera, in the wind and at a
 //!   blow, on by default (M6 G5). Off, the frame before them: the older scenes of the nature zone pin it, and it's
 //!   the `falling-leaves` probe's arm.
+//! - `--caustics on|off`: the sun's caustics on the bed through the water and, with the camera under it, on
+//!   everything there, and the picture's wobble there: the tier's by default (M6 H4). Off, the frame before them:
+//!   older scenes that show water pin it, and it's the `water-caustics` probes' arm.
 //! - `--precipitation on|off`: whether the weather's precipitation (every kind) falls, on by default (M6 W6).
 //!   Off, the frame before it exactly: older scenes whose weather rains pin it, and the `precipitation` probe's arm.
 //! - `--precipitation-kinds all|rain-snow`: which kinds fall and how (M6 Y5). `all`, the default, draws hail and

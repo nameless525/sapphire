@@ -151,6 +151,8 @@ struct GpuTimes {
     /// and `water::REST_PASS`): none on a frame that traced none (one where nothing asks, or a phone's, which never
     /// does).
     ssr: Option<Duration>,
+    /// The sun's caustics under water (M6 H4, `water::DIVE_PASS`): none on a frame that took no dive pass.
+    dive: Option<Duration>,
     /// The characters mirrored in water (M6 W11, `planar_reflection::PASS`): none on a frame that mirrored none (no
     /// water drawn, no character within reach of it, or a tier that doesn't mirror, all but Mobile-High).
     planar: Option<Duration>,
@@ -218,6 +220,7 @@ impl GpuTimes {
             precipitation: sum(&[sapphire_render::precipitation::PASS]),
             beams: sum(&[sapphire_render::beams::PASS]),
             ssr: sum(&[sapphire_render::screen_reflections::PASS, sapphire_render::water::REST_PASS]),
+            dive: sum(&[sapphire_render::water::DIVE_PASS]),
             planar: sum(&[sapphire_render::planar_reflection::PASS]),
             grass_trail: sum(&[sapphire_render::grass_trail::PASS]),
             froxels: sum(&[sapphire_render::froxels::PASS, sapphire_render::froxels::COMPOSITE_PASS]),
@@ -388,7 +391,7 @@ const fn low(desktop: u32, mobile: u32) -> [Option<u32>; 4] {
 const UNBUDGETED: [Option<u32>; 4] = [None; 4];
 
 /// What's logged, in the order of spec §3: the whole, §3.2's rows, what §3.2 has no row for, §3.3's.
-const ROWS: [Row; 59] = [
+const ROWS: [Row; 60] = [
     cpu_row("cpu frame", |t| Some(t.cpu), [Some(8_000), Some(12_000), Some(12_000), Some(22_000)]),
     cpu_row("game side", |t| Some(t.cpu.saturating_sub(t.laps.prepare + t.laps.record)), low(6_000, 13_600)),
     cpu_row("simulation", |t| Some(t.laps.simulation), low(1_000, 3_000)),
@@ -503,6 +506,9 @@ const ROWS: [Row; 59] = [
     // Screen-space reflections' trace on a wet frame (M6 W10): §3.3's proposed row, 0.6 and 0.4 ms on the desktops
     // (W10's kill line is Desktop-High's 0.6), shown and judged on nothing, as a proposal is. The phones trace none.
     Row { proposed: [Some(600), Some(400), None, None], ..gpu_row("gpu ssr", |t| t.gpu.ssr, UNBUDGETED) },
+    // The sun's caustics under water (M6 H4, spec §3.3's "Caustics' dive pass"), on the desktops' frames that took
+    // the pass; nobody's on the phones.
+    Row { proposed: [Some(150), Some(100), None, None], ..gpu_row("gpu dive", |t| t.gpu.dive, UNBUDGETED) },
     // The characters mirrored in water on Mobile-High (M6 W11, a spike): its kill line, 0.3 ms, as a proposal on that
     // tier alone, shown and judged on nothing. The other tiers mirror none.
     Row { proposed: [None, None, Some(300), None], ..gpu_row("gpu planar", |t| t.gpu.planar, UNBUDGETED) },

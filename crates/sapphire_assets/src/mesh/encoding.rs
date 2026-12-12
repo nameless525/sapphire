@@ -272,8 +272,9 @@ packed!(
     /// A foliage vertex's wind weights and color coordinate (M1 W6), the optional foliage stream
     /// ([`VertexStreams::foliage`](super::VertexStreams::foliage)): unorm8 × 4 of wind data (the
     /// trunk sway, branch bend and leaf flutter weights, then the phase as a fraction of a cycle),
-    /// then the gradient coordinate as unorm8 and three reserved zero bytes. 8 bytes, read as two
-    /// `Unorm8x4`; [`FoliageVertex`](super::FoliageVertex) has what each holds.
+    /// then the gradient coordinate and the depth below a hang point as unorm8, and two reserved
+    /// zero bytes. 8 bytes, read as two `Unorm8x4`; [`FoliageVertex`](super::FoliageVertex) has
+    /// what each holds.
     ///
     /// 8 bits are plenty: the weights scale displacements of centimeters, and a phase step is
     /// 1/255 of a cycle (1.4°). The reserved bytes keep the stream at a multiple of 4 (vertex
@@ -283,10 +284,10 @@ packed!(
 );
 
 impl VertexFoliage {
-    /// Packs `[sway, bend, flutter, phase]` and `gradient`, each clamped to 0..=1.
-    pub fn new(wind: [f32; 4], gradient: f32) -> Self {
+    /// Packs `[sway, bend, flutter, phase]`, `gradient` and `hang`, each clamped to 0..=1.
+    pub fn new(wind: [f32; 4], gradient: f32, hang: f32) -> Self {
         let [sway, bend, flutter, phase] = wind.map(unorm8);
-        Self([sway, bend, flutter, phase, unorm8(gradient), 0, 0, 0])
+        Self([sway, bend, flutter, phase, unorm8(gradient), unorm8(hang), 0, 0])
     }
 
     /// `[sway, bend, flutter, phase]`, as the vertex shaders read them.
@@ -300,9 +301,15 @@ impl VertexFoliage {
         from_unorm8(self.0[4])
     }
 
+    /// How far it hangs below its hang point, as a share of [`HANG_SPAN`](super::HANG_SPAN) (M6 G11): 0 on every
+    /// vertex that doesn't hang, as a mesh cooked before it has throughout.
+    pub fn hang(self) -> f32 {
+        from_unorm8(self.0[5])
+    }
+
     /// The reserved bytes, which must be zero.
-    pub fn reserved(self) -> [u8; 3] {
-        [self.0[5], self.0[6], self.0[7]]
+    pub fn reserved(self) -> [u8; 2] {
+        [self.0[6], self.0[7]]
     }
 }
 
@@ -664,16 +671,17 @@ pub(crate) mod tests {
     fn foliage_vertices_keep_their_weights_within_half_a_step() {
         // Half an 8-bit step, and f32's rounding of the decode.
         const HALF_STEP: f32 = 0.5 / 255.0 + 1e-6;
-        let foliage = VertexFoliage::new([0.0, 0.5, 1.0, 0.25], 0.75);
-        assert_eq!(foliage.to_bytes(), [0, 128, 255, 64, 191, 0, 0, 0]);
+        let foliage = VertexFoliage::new([0.0, 0.5, 1.0, 0.25], 0.75, 0.3);
+        assert_eq!(foliage.to_bytes(), [0, 128, 255, 64, 191, 77, 0, 0]);
         let [sway, bend, flutter, phase] = foliage.wind();
         assert_eq!((sway, flutter), (0.0, 1.0));
         assert!((bend - 0.5).abs() <= HALF_STEP && (phase - 0.25).abs() <= HALF_STEP);
         assert!((foliage.gradient() - 0.75).abs() <= HALF_STEP);
-        assert_eq!(foliage.reserved(), [0; 3]);
+        assert!((foliage.hang() - 0.3).abs() <= HALF_STEP);
+        assert_eq!(foliage.reserved(), [0; 2]);
         // Out of range values clamp, and NaN is 0.
-        let clamped = VertexFoliage::new([-1.0, 2.0, f32::NAN, 1.0], 9.0);
-        assert_eq!(clamped.to_bytes(), [0, 255, 0, 255, 255, 0, 0, 0]);
+        let clamped = VertexFoliage::new([-1.0, 2.0, f32::NAN, 1.0], 9.0, 2.0);
+        assert_eq!(clamped.to_bytes(), [0, 255, 0, 255, 255, 255, 0, 0]);
     }
 
     #[test]

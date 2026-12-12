@@ -385,5 +385,8 @@ fn a_vine_hangs_from_its_top_and_thins_at_the_trees_levels() {
         assert_eq!(foliage.sway, 1.0, "every card rides the top's sway, which a vine's material has none of");
         assert!((foliage.bend - depth).abs() < 1e-5, "its bend is its depth: {} at {depth}", foliage.bend);
         assert_eq!(foliage.flutter, 1.0);
+        // The depth its droop swings on (M6 G11), in metres over the span it's stored over.
+        let hang = (top - vertex.position[1]) / sapphire_assets::mesh::HANG_SPAN;
+        assert!((foliage.hang - hang).abs() < 1e-5, "{} at {depth}", foliage.hang);
     }
 }

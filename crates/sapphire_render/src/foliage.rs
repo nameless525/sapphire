@@ -124,7 +124,7 @@ use std::f32::consts::TAU;
 use bevy_reflect::Reflect;
 use glam::Vec3;
 use sapphire_assets::material::Wind as WindResponse;
-use sapphire_assets::mesh::FoliageVertex;
+use sapphire_assets::mesh::{FoliageVertex, HANG_SPAN};
 use sapphire_look::wind::{WindState, cycles, fract};
 use sapphire_rhi::wgpu;
 use serde::{Deserialize, Serialize};
@@ -329,6 +329,7 @@ pub(crate) fn offset(
     levels: u32,
     response: [f32; 4],
     weights: [f32; 4],
+    hang: f32,
     position: Vec3,
     origin: Vec3,
 ) -> Vec3 {
@@ -355,7 +356,7 @@ pub(crate) fn offset(
         offset += wander * (response[2] * weights[2]);
     }
     offset *= strength * gust;
-    droop(offset, position, origin)
+    droop(offset, position, origin, hang)
 }
 
 /// How far the field's `local` air (turbulence and volumes, as
@@ -364,12 +365,14 @@ pub(crate) fn offset(
 /// without gusts, drooping alike, and exactly nothing where there is none. `foliage.wgsl`'s
 /// `wind_local_offset`, operation for operation; kept apart so a frame without local air draws
 /// exactly as before the field.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn local_offset(
     state: &WindState,
     local: Vec3,
     levels: u32,
     response: [f32; 4],
     weights: [f32; 4],
+    hang: f32,
     position: Vec3,
     origin: Vec3,
 ) -> Vec3 {
@@ -394,14 +397,16 @@ pub(crate) fn local_offset(
         let wander = Vec3::new(a.sin(), 0.6 * (2.0 * a + 1.3).sin(), (3.0 * a + 0.4).cos());
         offset += wander * (response[2] * weights[2] * speed);
     }
-    droop(offset, position, origin)
+    droop(offset, position, origin, hang)
 }
 
-/// Bending, not shearing: what moves sideways drops a little, as a point on a bending stem.
-fn droop(mut offset: Vec3, position: Vec3, origin: Vec3) -> Vec3 {
-    let height = (position.y - origin.y).max(0.0);
+/// Bending, not shearing: what moves sideways drops a little, as a point on a bending stem, its arm its height over
+/// the root, or its depth below its hang point if that's longer (`hang`, in meters, M6 G11): `foliage.wgsl`'s
+/// `wind_droop`.
+fn droop(mut offset: Vec3, position: Vec3, origin: Vec3, hang: f32) -> Vec3 {
+    let arm = (position.y - origin.y).max(0.0).max(hang);
     let sideways = offset.x * offset.x + offset.z * offset.z;
-    offset.y -= (sideways / (2.0 * height.max(0.1))).min(sideways.sqrt());
+    offset.y -= (sideways / (2.0 * arm.max(0.1))).min(sideways.sqrt());
     offset
 }
 
@@ -466,7 +471,7 @@ impl WindPush {
 /// sampled), for tests and for gameplay that must follow what the GPU draws. `position` is the
 /// vertex's world position before the wind, `origin` its instance's (the plant's root, its
 /// transform's translation), `vertex` its cooked foliage data as the stream holds it
-/// ([`FoliageVertex::decode`]) and `response` its material's
+/// ([`FoliageVertex::decode`]; a scaled instance's `hang` times its scale) and `response` its material's
 /// [`Wind`](sapphire_assets::material::Wind). The GPU's `sin` differs from the CPU's in the last
 /// bits, so expect agreement to a few micrometers per meter of response.
 pub fn wind_offset(
@@ -480,15 +485,16 @@ pub fn wind_offset(
 ) -> Vec3 {
     let response = [response.sway, response.bend, response.flutter, response.flutter_frequency];
     let weights = [vertex.sway, vertex.bend, vertex.flutter, vertex.phase];
+    let hang = vertex.hang * HANG_SPAN;
     let resolved = wind.resolve(time_seconds);
     let (levels, volumes) = (settings.foliage.wind_levels, settings.wind.volumes as usize);
-    let mut moved = offset(&resolved.state, levels, response, weights, position, origin);
+    let mut moved = offset(&resolved.state, levels, response, weights, hang, position, origin);
     // As the shader branches: only a tier that takes local air, on a frame with some, adds it.
     let local_air = settings.foliage.local_air;
     if local_air != LocalAir::Off && resolved.state.has_local(volumes) {
         let at = if local_air == LocalAir::Root { origin } else { position };
         let local = resolved.local(at, volumes);
-        moved += local_offset(&resolved.state, local, levels, response, weights, position, origin);
+        moved += local_offset(&resolved.state, local, levels, response, weights, hang, position, origin);
     }
     moved
 }
@@ -510,7 +516,7 @@ mod tests {
 
     /// The global wind alone, as foliage swayed before the field.
     fn global(wind: &Wind, seconds: f64, levels: u32, weights: [f32; 4], at: Vec3, origin: Vec3) -> Vec3 {
-        offset(&WindState::new(wind, seconds), levels, RESPONSE, weights, at, origin)
+        offset(&WindState::new(wind, seconds), levels, RESPONSE, weights, 0.0, at, origin)
     }
 
     #[test]
@@ -522,8 +528,8 @@ mod tests {
         assert_ne!(global(&breeze(), 17.0, 3, TIP, at, Vec3::ZERO), Vec3::ZERO);
         // Local air alone sways a plant in calm, and not with no levels.
         let calm = WindState::new(&Wind::default(), 17.0);
-        assert_ne!(local_offset(&calm, Vec3::X, 3, RESPONSE, TIP, at, Vec3::ZERO), Vec3::ZERO);
-        assert_eq!(local_offset(&calm, Vec3::X, 0, RESPONSE, TIP, at, Vec3::ZERO), Vec3::ZERO);
+        assert_ne!(local_offset(&calm, Vec3::X, 3, RESPONSE, TIP, 0.0, at, Vec3::ZERO), Vec3::ZERO);
+        assert_eq!(local_offset(&calm, Vec3::X, 0, RESPONSE, TIP, 0.0, at, Vec3::ZERO), Vec3::ZERO);
     }
 
     #[test]
@@ -545,6 +551,32 @@ mod tests {
         }
     }
 
+    /// M6 G11: a vine's vertex, below its root, drops as a pendulum of its depth below its hang point does, where its
+    /// height over the root alone had it drop nearly as far as it swung; a vertex that stands, and one that hangs
+    /// less than it stands high, drop as before to the bit.
+    #[test]
+    fn a_vines_foot_drops_as_a_pendulums() {
+        let (root, depth) = (Vec3::new(3.0, 4.0, 1.0), 2.4f32);
+        let foot = root - Vec3::Y * depth;
+        for swing in [0.05f32, 0.18, 0.5] {
+            let moved = Vec3::new(swing * 0.6, 0.0, swing * 0.8);
+            let pendulum = depth - (depth * depth - swing * swing).sqrt();
+            let dropped = -droop(moved, foot, root, depth).y;
+            assert!((dropped - pendulum).abs() < 0.1 * pendulum, "{dropped} against {pendulum} at {swing} m");
+            let before = -droop(moved, foot, root, 0.0).y;
+            assert!((before - (5.0 * swing * swing).min(swing)).abs() < 1e-6, "{before}: as it did");
+        }
+        let moved = Vec3::new(0.2, 0.03, -0.1);
+        for height in [0.0, 0.04, 1.0, 6.0] {
+            let at = root + Vec3::Y * height;
+            let stands = droop(moved, at, root, 0.0);
+            let sideways = moved.x * moved.x + moved.z * moved.z;
+            let arm = (at.y - root.y).max(0.0).max(0.1);
+            assert_eq!(stands.y, moved.y - (sideways / (2.0 * arm)).min(sideways.sqrt()), "{height} m up");
+            assert_eq!(droop(moved, at, root, height * 0.5), stands, "a strand {height} m up");
+        }
+    }
+
     #[test]
     fn local_air_adds_exactly_nothing_where_there_is_none() {
         // Turbulence 0 and no volume reaching the plant, on a tier that takes local air: the
@@ -554,7 +586,8 @@ mod tests {
         let foliage = FoliageSettings { local_air: LocalAir::Vertex, ..FoliageSettings::default() };
         let settings = RenderSettings { foliage, ..RenderSettings::default() };
         let response = WindResponse { sway: 0.2, bend: 0.15, flutter: 0.03, flutter_frequency: 2.3 };
-        let vertex = FoliageVertex { sway: 1.0, bend: 0.8, flutter: 1.0, phase: 0.37, gradient: 1.0 };
+        let vertex =
+            FoliageVertex { sway: 1.0, bend: 0.8, flutter: 1.0, phase: 0.37, gradient: 1.0, hang: 0.0 };
         for step in 0..300 {
             let seconds = f64::from(step) * 0.29;
             let at = Vec3::new(step as f32 * 0.1 - 9.0, 1.0 + (step % 5) as f32, -(step as f32) * 0.07);
@@ -572,7 +605,8 @@ mod tests {
         let mut field = WindField::CALM;
         field.push(WindVolume::directional(root, 1.5, Vec3::X * 2.0).with_falloff(1.0));
         let response = WindResponse { sway: 0.2, bend: 0.0, flutter: 0.0, flutter_frequency: 1.0 };
-        let trunk = FoliageVertex { sway: 1.0, bend: 0.0, flutter: 0.0, phase: 0.0, gradient: 1.0 };
+        let trunk =
+            FoliageVertex { sway: 1.0, bend: 0.0, flutter: 0.0, phase: 0.0, gradient: 1.0, hang: 0.0 };
         let tip = root + Vec3::Y * 1.2;
         let taking = |local_air| RenderSettings {
             foliage: FoliageSettings { local_air, ..FoliageSettings::default() },
@@ -630,8 +664,8 @@ mod tests {
             let resolved = field.resolve(seconds);
             let local = resolved.local(at, settings.wind.volumes as usize);
             let weights = [1.0, 1.0, 1.0, phase];
-            let offset = offset(&resolved.state, 3, RESPONSE, weights, at, origin)
-                + local_offset(&resolved.state, local, 3, RESPONSE, weights, at, origin);
+            let offset = offset(&resolved.state, 3, RESPONSE, weights, 0.0, at, origin)
+                + local_offset(&resolved.state, local, 3, RESPONSE, weights, 0.0, at, origin);
             farthest = farthest.max(offset.length());
         }
         assert!(farthest <= margin, "{farthest} past {margin}");
@@ -661,7 +695,8 @@ mod tests {
     #[test]
     fn the_public_mirror_reads_materials_and_cooked_vertices() {
         let response = WindResponse { sway: 0.2, bend: 0.15, flutter: 0.03, flutter_frequency: 2.3 };
-        let vertex = FoliageVertex { sway: 1.0, bend: 0.8, flutter: 1.0, phase: 0.37, gradient: 1.0 };
+        let vertex =
+            FoliageVertex { sway: 1.0, bend: 0.8, flutter: 1.0, phase: 0.37, gradient: 1.0, hang: 0.0 };
         let (at, origin) = (Vec3::new(1.0, 3.0, 0.5), Vec3::ZERO);
         let expected = global(&breeze(), 9.0, 3, TIP, at, origin);
         let field = WindField::new(breeze());

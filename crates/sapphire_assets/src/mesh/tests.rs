@@ -134,6 +134,7 @@ fn quad_foliage() -> [FoliageVertex; 4] {
         flutter: x * y / 2.0,
         phase: 0.25 * (x + y),
         gradient: 1.0 - y / 2.0,
+        hang: 0.4 * y / 2.0,
     };
     [foliage(0.0, 0.0), foliage(1.0, 0.0), foliage(1.0, 2.0), foliage(0.0, 2.0)]
 }
@@ -160,6 +161,7 @@ fn foliage_streams_round_trip_and_are_optional() {
             (decoded.flutter, expected.flutter),
             (decoded.phase, expected.phase),
             (decoded.gradient, expected.gradient),
+            (decoded.hang, expected.hang),
         ];
         assert!(pairs.iter().all(|(a, b)| (a - b).abs() <= 0.5 / 255.0 + 1e-6), "{decoded:?} {expected:?}");
     }

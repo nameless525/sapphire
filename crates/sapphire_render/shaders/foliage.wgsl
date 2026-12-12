@@ -159,7 +159,8 @@ const FOLIAGE_WET_SATURATION: f32 = 0.2;
 struct FoliageVertex {
     // x sway, y bend, z flutter weights; w the branch's phase in cycles.
     @location(11) wind: vec4<f32>,
-    // x: the gradient coordinate; yzw reserved.
+    // x: the gradient coordinate; y: how far it hangs below its hang point, as a share of `HANG_SPAN` (M6 G11), 0
+    // where it stands; zw reserved.
     @location(12) shape: vec4<f32>,
 }
 
@@ -193,15 +194,30 @@ struct FoliageVaryings {
     @location(9) @interpolate(flat) tint: vec2<u32>,
 }
 
+// The deepest a hanging vertex's depth is stored, in metres (`sapphire_assets::mesh::HANG_SPAN`).
+const HANG_SPAN: f32 = 8.0;
+
+// Bending, not shearing: what `offset` moves sideways drops a little, as a point on a bending stem does as it swings
+// about the root, its arm the height over it. A vertex that hangs (`hang` meters, M6 G11) swings about its hang point,
+// its arm its depth below it where that's longer: a vine's hangs below its root, so height alone has it drop as far
+// as it swings. A vertex that stands (`hang` 0) drops exactly as it did. `foliage::droop` mirrors it.
+fn wind_droop(offset: vec3<f32>, position: vec3<f32>, origin: vec3<f32>, hang: f32) -> f32 {
+    let arm = max(max(position.y - origin.y, 0.0), hang);
+    let sideways = dot(offset.xz, offset.xz);
+    return min(sideways / (2.0 * max(arm, 0.1)), sqrt(sideways));
+}
+
 // How far the wind `state` moves a vertex at world position `position` (before wind), of an
 // instance whose origin (the plant's root) is at `origin`, with cooked `weights` (sway, bend,
-// flutter, phase) under a material whose response is `response` (sway, bend and flutter in
-// meters at unit strength, flutter frequency). `foliage::wind_offset` mirrors it for tests.
+// flutter, phase), hanging `hang` meters below its hang point, under a material whose response is
+// `response` (sway, bend and flutter in meters at unit strength, flutter frequency).
+// `foliage::wind_offset` mirrors it for tests.
 fn wind_offset(
     state: WindState,
     position: vec3<f32>,
     origin: vec3<f32>,
     weights: vec4<f32>,
+    hang: f32,
     response: vec4<f32>,
 ) -> vec3<f32> {
     let strength = state.direction.w;
@@ -232,11 +248,8 @@ fn wind_offset(
         let wander = vec3<f32>(sin(a), 0.6 * sin(2.0 * a + 1.3), cos(3.0 * a + 0.4));
         offset += wander * (response.z * weights.z);
     }
-    // Bending, not shearing: what moves sideways drops a little, as a point on a bending stem.
     offset *= strength * gust;
-    let height = max(position.y - origin.y, 0.0);
-    let sideways = dot(offset.xz, offset.xz);
-    offset.y -= min(sideways / (2.0 * max(height, 0.1)), sqrt(sideways));
+    offset.y -= wind_droop(offset, position, origin, hang);
     return offset;
 }
 
@@ -251,6 +264,7 @@ fn wind_local_offset(
     position: vec3<f32>,
     origin: vec3<f32>,
     weights: vec4<f32>,
+    hang: f32,
     response: vec4<f32>,
 ) -> vec3<f32> {
     let t = state.time.x;
@@ -273,29 +287,30 @@ fn wind_local_offset(
         let wander = vec3<f32>(sin(a), 0.6 * sin(2.0 * a + 1.3), cos(3.0 * a + 0.4));
         offset += wander * (response.z * weights.z * speed);
     }
-    let height = max(position.y - origin.y, 0.0);
-    let sideways = dot(offset.xz, offset.xz);
-    offset.y -= min(sideways / (2.0 * max(height, 0.1)), sqrt(sideways));
+    offset.y -= wind_droop(offset, position, origin, hang);
     return offset;
 }
 
 // A vertex's world position under the wind `state` and its local air from volume `first` on
-// (wind.wgsl's `wind_local`), through `world_from_object`.
+// (wind.wgsl's `wind_local`), through `world_from_object`, hanging `hang` of `HANG_SPAN` below its hang point.
 fn foliage_position(
     state: WindState,
     first: u32,
     world_from_object: mat4x4<f32>,
     object: vec3<f32>,
     weights: vec4<f32>,
+    hang: f32,
     response: vec4<f32>,
 ) -> vec3<f32> {
     let world = (world_from_object * vec4<f32>(object, 1.0)).xyz;
     let origin = world_from_object[3].xyz;
-    var moved = world + wind_offset(state, world, origin, weights, response);
+    // Its depth below its hang point as the instance's scale has it, in meters.
+    let depth = hang * HANG_SPAN * length(world_from_object[1].xyz);
+    var moved = world + wind_offset(state, world, origin, weights, depth, response);
     // A tier that takes local air pays for it only on frames with some (a uniform branch).
     if FOLIAGE_LOCAL_AIR != 0u && wind_has_local(state) {
         let local = wind_local(state, first, select(world, origin, FOLIAGE_LOCAL_AIR == 2u));
-        moved += wind_local_offset(state, local, world, origin, weights, response);
+        moved += wind_local_offset(state, local, world, origin, weights, depth, response);
     }
     return moved;
 }
@@ -310,7 +325,7 @@ fn vs_foliage(
     let vertex = decode_vertex(packed, draw);
     let instance = instances[draw.instance];
     let response = foliage_materials[draw.material].wind;
-    let swayed = foliage_position(wind.current, 0u, instance.world_from_object, vertex.position, foliage.wind, response);
+    let swayed = foliage_position(wind.current, 0u, instance.world_from_object, vertex.position, foliage.wind, foliage.shape.y, response);
     let root = instance.world_from_object[3].xyz;
     let world = foliage_trailed(swayed, root, foliage.shape.x, foliage_trail(root, false));
     var out: FoliageVaryings;
@@ -688,7 +703,7 @@ fn vs_foliage_prepass(
     let vertex = decode_vertex(packed, draw);
     let instance = instances[draw.instance];
     let response = foliage_materials[draw.material].wind;
-    let swayed = foliage_position(wind.current, 0u, instance.world_from_object, vertex.position, foliage.wind, response);
+    let swayed = foliage_position(wind.current, 0u, instance.world_from_object, vertex.position, foliage.wind, foliage.shape.y, response);
     let root = instance.world_from_object[3].xyz;
     let world = foliage_trailed(swayed, root, foliage.shape.x, foliage_trail(root, false));
     var out: FoliagePrepassVaryings;
@@ -701,6 +716,7 @@ fn vs_foliage_prepass(
             instance.previous_world_from_object,
             previous_object,
             foliage.wind,
+            foliage.shape.y,
             response,
         );
         let previous_root = instance.previous_world_from_object[3].xyz;
@@ -766,7 +782,7 @@ fn vs_foliage_caster(
     let instance = instances[draw.instance];
     let response = foliage_materials[draw.material].wind;
     let object = object_position(position, draw);
-    let swayed = foliage_position(wind.current, 0u, instance.world_from_object, object, foliage.wind, response);
+    let swayed = foliage_position(wind.current, 0u, instance.world_from_object, object, foliage.wind, foliage.shape.y, response);
     let root = instance.world_from_object[3].xyz;
     let world = foliage_trailed(swayed, root, foliage.shape.x, foliage_trail(root, false));
     var out: FoliageCasterVaryings;
@@ -1037,7 +1053,7 @@ fn vs_foliage_field(
     let world_from_object = field_world_from_object(plant);
     let root = world_from_object[3].xyz;
     let response = foliage_materials[draw.material].wind;
-    let swayed = foliage_position(wind.current, 0u, world_from_object, vertex.position, foliage.wind, response);
+    let swayed = foliage_position(wind.current, 0u, world_from_object, vertex.position, foliage.wind, foliage.shape.y, response);
     let trailed = foliage_trailed(swayed, root, foliage.shape.x, foliage_trail(root, false));
     let share = field_grass_share(root);
     let world = field_grass_shrink(trailed, root, share);
@@ -1076,7 +1092,7 @@ fn vs_foliage_field_prepass(
     let root = world_from_object[3].xyz;
     let share = field_grass_share(root);
     let response = foliage_materials[draw.material].wind;
-    let swayed = foliage_position(wind.current, 0u, world_from_object, vertex.position, foliage.wind, response);
+    let swayed = foliage_position(wind.current, 0u, world_from_object, vertex.position, foliage.wind, foliage.shape.y, response);
     let trailed = foliage_trailed(swayed, root, foliage.shape.x, foliage_trail(root, false));
     let world = field_grass_shrink(trailed, root, share);
     var out: FoliagePrepassVaryings;
@@ -1090,6 +1106,7 @@ fn vs_foliage_field_prepass(
             world_from_object,
             previous_object,
             foliage.wind,
+            foliage.shape.y,
             response,
         );
         let previous_trailed = foliage_trailed(previous_swayed, root, foliage.shape.x, foliage_trail(root, true));
@@ -1117,7 +1134,7 @@ fn vs_foliage_field_caster(
     let response = foliage_materials[draw.material].wind;
     let object = object_position(position, draw);
     let weights = caster_weights(foliage.wind);
-    let swayed = foliage_position(wind.current, 0u, world_from_object, object, weights, response);
+    let swayed = foliage_position(wind.current, 0u, world_from_object, object, weights, foliage.shape.y, response);
     // Bushes cast where they're pushed to (blades cast nothing).
     let root = world_from_object[3].xyz;
     let world = foliage_trailed(swayed, root, foliage.shape.x, foliage_trail(root, false));
@@ -1229,7 +1246,7 @@ fn vs_foliage_impostor(
     // The trunk's sway alone: its weight the corner's height over the card's, squared, as the bake's.
     let height = saturate((world.y - origin.y) / max(2.0 * radius * scale, 1e-4));
     let response = foliage_materials[field_draw.material].wind;
-    world += wind_offset(wind.current, world, origin, vec4<f32>(height * height, 0.0, 0.0, 0.0), response);
+    world += wind_offset(wind.current, world, origin, vec4<f32>(height * height, 0.0, 0.0, 0.0), 0.0, response);
     var out: ImpostorVaryings;
     out.clip_position = view.clip_from_world * vec4<f32>(world, 1.0);
     out.world_position = world;

@@ -87,7 +87,7 @@ pub(super) fn card<D: MaterialDocument>(document: &D, swaying: bool) -> Mesh {
     let mut mesh =
         Mesh::from_vertices(&vertices, vec![0, 1, 2, 0, 2, 3], submeshes, slots, PositionFormat::Unorm16);
     if swaying {
-        let sway = FoliageVertex { sway: 1.0, bend: 0.0, flutter: 0.0, phase: 0.0, gradient: 1.0 };
+        let sway = FoliageVertex { sway: 1.0, bend: 0.0, flutter: 0.0, phase: 0.0, gradient: 1.0, hang: 0.0 };
         mesh.streams = mesh.streams.clone().with_foliage(&[FoliageVertex::decode(sway.encode()); 4]);
     }
     mesh

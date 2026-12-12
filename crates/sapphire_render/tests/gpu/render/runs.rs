@@ -196,7 +196,8 @@ fn card_with_levels(foliage: bool) -> Mesh {
     let indices = vec![0, 1, 2, 0, 2, 3, 0, 1, 2];
     let mut mesh = Mesh::from_vertices(&vertices, indices, submeshes, slots, PositionFormat::Unorm16);
     if foliage {
-        let still = FoliageVertex { sway: 0.0, bend: 0.0, flutter: 0.0, phase: 0.0, gradient: 1.0 };
+        let still =
+            FoliageVertex { sway: 0.0, bend: 0.0, flutter: 0.0, phase: 0.0, gradient: 1.0, hang: 0.0 };
         mesh.streams = mesh.streams.clone().with_foliage(&[FoliageVertex::decode(still.encode()); 4]);
     }
     let coarse = vec![Submesh { first_index: 6, index_count: 3, material: 0 }];

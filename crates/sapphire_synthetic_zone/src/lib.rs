@@ -557,6 +557,7 @@ fn foliage_kinds(root: AssetId) -> Vec<PackAsset> {
             flutter: 0.0,
             phase: 0.0,
             gradient: vertex.position[1] / size,
+            hang: 0.0,
         };
         let data: Vec<FoliageVertex> = vertices.iter().map(wind).collect();
         mesh.streams = mesh.streams.clone().with_foliage(&data);

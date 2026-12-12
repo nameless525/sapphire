@@ -2753,6 +2753,7 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
             ("WIND_AXIS_FLOOR", wind::AXIS_FLOOR),
             ("WIND_LEAN", foliage::LEAN),
             ("WIND_SWING", foliage::SWING),
+            ("HANG_SPAN", sapphire_assets::mesh::HANG_SPAN),
             ("TAU", std::f32::consts::TAU),
         ];
         for (name, value) in numbers {

@@ -116,7 +116,7 @@ fn plant(color: Vec3) -> Mesh {
         .expect("valid");
     let mut mesh = square(color, 2);
     mesh.materials = vec![MaterialSlot::embedded("leaves", leaves)];
-    let still = FoliageVertex { sway: 0.0, bend: 0.0, flutter: 0.0, phase: 0.0, gradient: 1.0 };
+    let still = FoliageVertex { sway: 0.0, bend: 0.0, flutter: 0.0, phase: 0.0, gradient: 1.0, hang: 0.0 };
     let count = mesh.streams.len();
     mesh.streams = mesh.streams.clone().with_foliage(&vec![FoliageVertex::decode(still.encode()); count]);
     mesh

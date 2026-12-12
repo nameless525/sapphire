@@ -78,18 +78,17 @@
 //!
 //! Flutter, phase and gradient are the table's. The canopy proxy (G3) hangs each clump's hull from its
 //! clump's top alike, so the shadows swing with the cards; the impostor (W16) holds still, as every tree's
-//! does. Nothing in the shader changes: the weights are data. Its droop (what moves sideways drops) still
-//! takes height over the root, `min(s² / (2·max(h, 0.1)), s)` for a sideways move `s` at height `h`, and a
-//! vine's vertices hang below theirs (h = 0), so they drop `min(5·s², s)`: at unit strength the long vine's
-//! foot (2.4 m) swings about 0.18 m and drops 0.16 m, where a pendulum of its length would drop 0.007 m (about
-//! 24 times less), and past a 0.2 m swing (gusts, storms) it drops as far as it swings. Droop by depth below
-//! the hang point needs the vertex stage to know the hang height: G11's, a follow-up.
+//! does. The weights are data, and so is the **hang** each vertex carries (M6 G11): its depth below where it
+//! hangs from, which the shader's droop (what moves sideways drops) takes as the arm it swings on where that's
+//! longer than its height over the root. A vine's vertices hang below their root, so before G11 they dropped
+//! `min(5·s², s)` for a sideways move `s`, about 24 times a pendulum's: 0.16 m at the long vine's foot (2.4 m) for a
+//! swing of 0.18 m, where it now drops 0.007 m, as a pendulum of its length.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::f32::consts::TAU;
 
 use glam::Vec3;
-use sapphire_assets::mesh::FoliageVertex;
+use sapphire_assets::mesh::{FoliageVertex, HANG_SPAN};
 use sapphire_math::det;
 use serde::{Deserialize, Serialize};
 
@@ -389,7 +388,8 @@ pub fn bake(
         .map(|(index, ((vertex, &leaf), phase))| {
             let p = Vec3::from(vertex.position);
             let height = stance.height(p);
-            let (sway, bend) = stance.wind(p, tops.get(index).copied().flatten());
+            let top = tops.get(index).copied().flatten();
+            let (sway, bend) = stance.wind(p, top);
             FoliageVertex {
                 sway,
                 bend: if up { height } else { bend },
@@ -400,6 +400,7 @@ pub fn bake(
                 },
                 phase,
                 gradient: if leaf && !up { canopy.depth(p) } else { height },
+                hang: stance.hang(p, top),
             }
         })
         .collect();
@@ -448,6 +449,14 @@ impl Stance {
         let (sway, bend) = standing(Vec3::new(p.x, top, p.z));
         let depth = ((top - p.y) / hanging.longest.max(f32::EPSILON)).clamp(0.0, 1.0);
         (sway, bend * crown + hanging.share * depth)
+    }
+
+    /// How far a vertex at `p` hangs below height `top`, as [`FoliageVertex::hang`] holds it: 0 for one that stands.
+    fn hang(&self, p: Vec3, top: Option<f32>) -> f32 {
+        match (self.hanging, top) {
+            (Some(_), Some(top)) => ((top - p.y) / HANG_SPAN).clamp(0.0, 1.0),
+            _ => 0.0,
+        }
     }
 
     /// Its height as a share of the mesh's, 0 at the root and 1 at the top.

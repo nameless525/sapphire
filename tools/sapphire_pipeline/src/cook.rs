@@ -335,7 +335,8 @@ pub struct Recipe {
 /// 7: meshoptimizer builds without floating-point contraction, the test poses' pivots invert through
 /// `sapphire_math::det::mat4_inverse`, and bounds take their zeros' signs from `det::min` and `max`, so a
 /// mesh cooks to the same bytes on x86-64 and AArch64 (M4 C6).
-pub const MESH_COOKER: Stage = Stage { name: "smesh", version: 7 };
+/// 8: a hanging vertex of foliage carries its depth below its hang point (M6 G11).
+pub const MESH_COOKER: Stage = Stage { name: "smesh", version: 8 };
 
 /// What a source's skeleton's ID is derived from.
 pub const SKELETON: &str = sapphire_assets::skeleton::SKELETON_SUB_ASSET;

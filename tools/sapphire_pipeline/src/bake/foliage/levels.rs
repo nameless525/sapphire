@@ -288,7 +288,14 @@ fn proxy(mesh: &mut ImportedMesh, clumps: &Clumps, positions: &[Vec3], material:
             mesh.vertices.push(vertex);
             mesh.authored_outline.push(false);
             let (sway, bend) = stance.wind(p, Some(tops[clump]));
-            mesh.foliage.push(FoliageVertex { sway, bend, flutter: 0.0, phase, gradient: 1.0 });
+            mesh.foliage.push(FoliageVertex {
+                sway,
+                bend,
+                flutter: 0.0,
+                phase,
+                gradient: 1.0,
+                hang: stance.hang(p, Some(tops[clump])),
+            });
         }
         mesh.indices.extend(triangles.iter().flatten().map(|&index| base + index));
     }

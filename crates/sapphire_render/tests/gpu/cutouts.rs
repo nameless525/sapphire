@@ -111,7 +111,8 @@ fn mesh((vertices, indices): (Vec<Vertex>, Vec<u32>), foliage: bool) -> Mesh {
     let count = vertices.len();
     let mut mesh = Mesh::from_vertices(&vertices, indices, submeshes, slots, PositionFormat::Float32);
     if foliage {
-        let still = FoliageVertex { sway: 0.0, bend: 0.0, flutter: 0.0, phase: 0.0, gradient: 1.0 };
+        let still =
+            FoliageVertex { sway: 0.0, bend: 0.0, flutter: 0.0, phase: 0.0, gradient: 1.0, hang: 0.0 };
         mesh.streams = mesh.streams.clone().with_foliage(&vec![FoliageVertex::decode(still.encode()); count]);
     }
     mesh

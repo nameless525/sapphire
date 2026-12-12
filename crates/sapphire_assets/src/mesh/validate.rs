@@ -242,7 +242,7 @@ impl ArchivedVertexStreams {
         }
         // Reserved for M2's camera-facing leaf clusters, as the flag bits above are for later
         // character data.
-        if let Some(vertex) = self.foliage.iter().position(|foliage| foliage.reserved() != [0; 3]) {
+        if let Some(vertex) = self.foliage.iter().position(|foliage| foliage.reserved() != [0; 2]) {
             return Err(MeshError::ReservedFoliage { vertex });
         }
         match &self.positions {

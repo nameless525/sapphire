@@ -420,7 +420,8 @@ impl Harness {
         let material =
             self.renderer.upload_material(Material::read(&bytes).expect("read"), |_| map).expect("upload");
         let mut mesh = mesh(part);
-        let still = FoliageVertex { sway: 0.0, bend: 0.0, flutter: 0.0, phase: 0.0, gradient: 1.0 };
+        let still =
+            FoliageVertex { sway: 0.0, bend: 0.0, flutter: 0.0, phase: 0.0, gradient: 1.0, hang: 0.0 };
         mesh.streams = mesh.streams.clone().with_foliage(&vec![still; mesh.streams.len()]);
         let mesh = self.mesh(&mesh, material);
         self.add(mesh)

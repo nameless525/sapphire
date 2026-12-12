@@ -24,7 +24,7 @@
 //! | positions (alternative) | 12 | f32 xyz ([`FloatPosition`]) | none |
 //! | shading | 8 | normal (object space) and outline normal (in the normal's tangent frame, [`outline_frame`]), octahedral snorm16 × 2 each ([`VertexShading`]) | < 0.008° (outline < 0.016°) |
 //! | surface | 8 | UV unorm16 × 2 across [`VertexStreams::uv_bounds`], vertex color RGB unorm8, [`VertexFlags`] u8 ([`VertexSurface`]) | `range / 131 070`: 0.016 texels of a 2K map |
-//! | foliage (optional) | 8 | wind weights and phase unorm8 × 4, the gradient coordinate unorm8, three reserved bytes ([`VertexFoliage`]) | 1/510 |
+//! | foliage (optional) | 8 | wind weights and phase unorm8 × 4, the gradient coordinate and the depth below a hang point (M6 G11) unorm8, two reserved bytes ([`VertexFoliage`]) | 1/510 |
 //!
 //! That is 24 bytes a vertex where M0 read 48, and 32 for foliage. The element docs give the
 //! reasons for each encoding. [`PositionFormat::Float32`] is for meshes whose extent makes 16
@@ -393,18 +393,25 @@ pub struct FoliageVertex {
     /// The material's color gradient coordinate: 0 at the root, or deep inside the canopy; 1 at
     /// the tip, or on the canopy's outer surface.
     pub gradient: f32,
+    /// How far it hangs below where it hangs from, as a share of [`HANG_SPAN`] (M6 G11): a vine's or a willow
+    /// strand's, which droops as a pendulum of that length as it swings. 0 for a vertex that stands.
+    pub hang: f32,
 }
+
+/// The deepest a hanging vertex's depth is stored, in metres ([`FoliageVertex::hang`]): a strand longer than this
+/// droops as one of this length, less than a centimetre more at a half-metre swing.
+pub const HANG_SPAN: f32 = 8.0;
 
 impl FoliageVertex {
     /// The packed element.
     pub fn encode(&self) -> VertexFoliage {
-        VertexFoliage::new([self.sway, self.bend, self.flutter, self.phase], self.gradient)
+        VertexFoliage::new([self.sway, self.bend, self.flutter, self.phase], self.gradient, self.hang)
     }
 
     /// The data a packed element holds, as the shaders read it.
     pub fn decode(foliage: VertexFoliage) -> Self {
         let [sway, bend, flutter, phase] = foliage.wind();
-        Self { sway, bend, flutter, phase, gradient: foliage.gradient() }
+        Self { sway, bend, flutter, phase, gradient: foliage.gradient(), hang: foliage.hang() }
     }
 }
 

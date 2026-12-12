@@ -501,7 +501,8 @@ fn card_map(gpu: &GpuContext, alpha: impl Fn(f32, f32) -> f32) -> GpuTexture {
 #[ignore = "needs a GPU"]
 fn velocity_compares_with_the_wind_of_the_last_frame_that_ran() {
     let response = WindResponse { sway: 0.4, ..STILL };
-    let data = stored(FoliageVertex { sway: 1.0, bend: 0.0, flutter: 0.0, phase: 0.0, gradient: 1.0 });
+    let data =
+        stored(FoliageVertex { sway: 1.0, bend: 0.0, flutter: 0.0, phase: 0.0, gradient: 1.0, hang: 0.0 });
     let run = |lost: bool| {
         let mut harness = Harness::exact();
         harness.wind = Wind { direction: Vec3::X, strength: 1.0, gustiness: 0.0 }.into();
@@ -538,6 +539,59 @@ fn velocity_compares_with_the_wind_of_the_last_frame_that_ran() {
     assert_eq!(run(true), whole);
 }
 
+/// M6 G11: a vine's foot 2.4 m below its root swings in the breeze and drops as a pendulum of that length, where the
+/// shader draws it and where `wind_offset` says, and so does one of half the length drawn at twice the scale; the
+/// same vertex with no depth stored drops as it did before, by far more.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_hanging_card_droops_by_its_depth_below_its_hang_point() {
+    let response = WindResponse { sway: 0.0, bend: 0.3, flutter: 0.0, flutter_frequency: 1.0 };
+    let wind = WindField::new(Wind { direction: Vec3::X, strength: 1.0, gustiness: 0.0 });
+    let foot = Vec3::new(0.0, -2.4, 0.0);
+    let mut drops = Vec::new();
+    for (depth, scale) in [(0.0, 1.0), (2.4, 1.0), (1.2, 2.0)] {
+        let hang = depth / sapphire_assets::mesh::HANG_SPAN;
+        let data =
+            stored(FoliageVertex { sway: 0.0, bend: 1.0, flutter: 0.0, phase: 0.0, gradient: 1.0, hang });
+        // As the instance's scale has it, where `wind_offset` is given its world's position.
+        let scaled = FoliageVertex { hang: data.hang * scale, ..data };
+        let mut harness = Harness::exact();
+        harness.wind = wind;
+        harness.camera = CameraData::look_at(foot + Vec3::new(0.0, 0.0, 2.0), foot, Vec3::Y, 0.9, 1.0, 0.05);
+        let map = card_map(&harness.gpu, |_, _| 1.0);
+        let material = harness.material(&flat(0.5, 0.0, response), &[(CARD, &map)]);
+        let card = mesh(vec![square(foot / scale, Vec3::Z, Vec3::X, 0.4 / scale)], Some(data));
+        let card = harness.mesh(&card, &[material]);
+        harness.add(card, Mat4::from_scale(Vec3::splat(scale)));
+        // The branch's swing is a wave about zero: the time of a second it swings farthest.
+        let settings = RenderSettings::default();
+        let offset = |time: f64| wind_offset(&wind, time, &settings, &response, &scaled, foot, Vec3::ZERO);
+        let time = (0..200)
+            .map(|step| f64::from(step) * 0.05)
+            .max_by(|&a, &b| offset(a).x.abs().total_cmp(&offset(b).x.abs()))
+            .expect("some");
+        harness.time_seconds = time;
+        let now = offset(time);
+        let frame = harness.render();
+        let edges =
+            [foot - Vec3::Y * 0.4, foot + Vec3::Y * 0.4].map(|at| frame.uv_of(at + now).1 * SIDE as f32);
+        let drawn = frame.drawn_bounds();
+        let near = |pixel: u32, edge: f32| (pixel as f32 + 0.5 - edge).abs() <= 1.0;
+        assert!(
+            near(drawn.1, edges[0].min(edges[1])) && near(drawn.3, edges[0].max(edges[1])),
+            "hanging {depth} at {scale}: drawn over {drawn:?}, the wind says {edges:?} ({now})"
+        );
+        drops.push((now.x.abs(), now.y));
+    }
+    let [(swing, before), (same, dropped), (larger, twice)] = drops[..] else { unreachable!() };
+    assert_eq!((swing, swing), (same, larger), "the same swing whichever way");
+    assert!((twice - dropped).abs() < 1e-3, "twice the scale hangs twice as deep: {twice} against {dropped}");
+    let bob = before + (5.0 * swing * swing).min(swing);
+    let pendulum = 2.4 - (2.4 * 2.4 - swing * swing).sqrt();
+    assert!(swing > 0.1, "it swings: {swing}");
+    assert!((bob - dropped - pendulum).abs() < 1e-3, "it drops {} against {pendulum}", bob - dropped);
+}
+
 #[test]
 #[ignore = "needs a GPU"]
 fn wind_moves_cards_in_every_pass_and_their_velocity_follows() {
@@ -546,7 +600,8 @@ fn wind_moves_cards_in_every_pass_and_their_velocity_follows() {
     // (M6 Y1) wide enough to blow the whole card at its full speed, across the wind, on a tier
     // that takes local air.
     let response = WindResponse { sway: 0.4, ..STILL };
-    let data = stored(FoliageVertex { sway: 1.0, bend: 0.0, flutter: 0.0, phase: 0.0, gradient: 1.0 });
+    let data =
+        stored(FoliageVertex { sway: 1.0, bend: 0.0, flutter: 0.0, phase: 0.0, gradient: 1.0, hang: 0.0 });
     let breeze = WindField::new(Wind { direction: Vec3::X, strength: 1.0, gustiness: 0.0 });
     let mut draught = breeze;
     draught.push(WindVolume::directional(Vec3::new(0.0, 2.0, 0.0), 10.0, Vec3::Z * 1.5).with_falloff(0.25));
@@ -667,7 +722,8 @@ fn slanted_edge(settings: RenderSettings) -> (Frame, f32) {
     let map = card_map(&harness.gpu, |u, v| 0.8 * u + 0.4 * v - 0.1);
     let grey = 0.5;
     let material = harness.material(&flat(grey, 0.5, STILL), &[(CARD, &map)]);
-    let data = stored(FoliageVertex { sway: 0.0, bend: 0.0, flutter: 0.0, phase: 0.0, gradient: 1.0 });
+    let data =
+        stored(FoliageVertex { sway: 0.0, bend: 0.0, flutter: 0.0, phase: 0.0, gradient: 1.0, hang: 0.0 });
     let card = mesh(vec![square(Vec3::ZERO, Vec3::Z, Vec3::X, 2.0)], Some(data));
     let card = harness.mesh(&card, &[material]);
     harness.add(card, Mat4::IDENTITY);
@@ -734,7 +790,8 @@ fn card_shadow(alpha_cutoff: f32) -> Frame {
     // Leaves on the half of the card toward +z; the other half's alpha is 0.
     let map = card_map(&harness.gpu, |u, _| if u > 0.5 { 1.0 } else { 0.0 });
     let leaves = harness.material(&flat(0.5, alpha_cutoff, STILL), &[(CARD, &map)]);
-    let data = stored(FoliageVertex { sway: 0.0, bend: 0.0, flutter: 0.0, phase: 0.0, gradient: 1.0 });
+    let data =
+        stored(FoliageVertex { sway: 0.0, bend: 0.0, flutter: 0.0, phase: 0.0, gradient: 1.0, hang: 0.0 });
     let card = mesh(vec![square(Vec3::new(0.0, 0.5, 0.0), Vec3::X, Vec3::Z, 0.5)], Some(data));
     let card = harness.mesh(&card, &[leaves]);
     harness.add(card, Mat4::IDENTITY);
@@ -785,7 +842,8 @@ fn the_scene_prepass_cuts_cards_out_as_the_main_pass_does() {
         card_map(&harness.gpu, |u, v| f32::from(((u * 6.0) as u32 + (v * 6.0) as u32).is_multiple_of(2)));
     let response = WindResponse { sway: 0.05, bend: 0.08, flutter: 0.04, flutter_frequency: 2.0 };
     let material = harness.material(&flat(0.5, 0.5, response), &[(CARD, &map)]);
-    let data = stored(FoliageVertex { sway: 0.6, bend: 0.8, flutter: 1.0, phase: 0.3, gradient: 0.7 });
+    let data =
+        stored(FoliageVertex { sway: 0.6, bend: 0.8, flutter: 1.0, phase: 0.3, gradient: 0.7, hang: 0.0 });
     let card = mesh(vec![square(Vec3::ZERO, Vec3::Z, Vec3::X, 0.6)], Some(data));
     let card = harness.mesh(&card, &[material]);
     harness.add(card, Mat4::IDENTITY);
@@ -832,7 +890,8 @@ fn the_frame_s_fog_covers_foliage_as_the_world() {
     let map = card_map(&harness.gpu, |_, _| 1.0);
     let grey = 0.4;
     let leaves = harness.material(&flat(grey, 0.0, STILL), &[(CARD, &map)]);
-    let data = stored(FoliageVertex { sway: 0.0, bend: 0.0, flutter: 0.0, phase: 0.0, gradient: 1.0 });
+    let data =
+        stored(FoliageVertex { sway: 0.0, bend: 0.0, flutter: 0.0, phase: 0.0, gradient: 1.0, hang: 0.0 });
     let wall = mesh(vec![square(Vec3::new(0.0, 1.5, -12.0), Vec3::Z, Vec3::X, 8.0)], Some(data));
     let wall = harness.mesh(&wall, &[leaves]);
     harness.add(wall, Mat4::IDENTITY);
@@ -873,7 +932,8 @@ fn foliage_needs_its_stream_on_a_static_mesh_and_is_counted() {
     let bare = mesh(vec![quad()], None);
     assert!(matches!(harness.try_mesh(&bare, &[leaves]), Err(RenderError::NoFoliageStream)));
     // Morphed: foliage draws on static meshes alone.
-    let data = stored(FoliageVertex { sway: 0.0, bend: 0.0, flutter: 0.0, phase: 0.0, gradient: 1.0 });
+    let data =
+        stored(FoliageVertex { sway: 0.0, bend: 0.0, flutter: 0.0, phase: 0.0, gradient: 1.0, hang: 0.0 });
     let mut morphed = mesh(vec![quad()], Some(data));
     morphed.morph_targets =
         vec![MorphTarget { name: "still".into(), default_weight: 0.0, first_delta: 0, delta_count: 1 }];
@@ -922,7 +982,7 @@ fn plant_of(harness: &mut Harness, sway: f32, tints: &[[f32; 3]]) -> MeshHandle 
     // A card's corners are its foot's two, then its top's (`square`).
     let top = if sway > 0.0 { 1.0 } else { 0.0 };
     let data = [(0.0, 0.0), (0.0, 0.0), (top, 0.0), (top, 0.4 * top)].map(|(weight, phase)| {
-        stored(FoliageVertex { sway: weight, bend: 0.0, flutter: weight, phase, gradient: 0.6 })
+        stored(FoliageVertex { sway: weight, bend: 0.0, flutter: weight, phase, gradient: 0.6, hang: 0.0 })
     });
     let trunk = square(
         Vec3::new(0.0, 0.25, 0.0),
@@ -1727,7 +1787,14 @@ fn field_plants_in_a_breeze_draw_the_fresh_held_cascades_every_frame() {
         let map =
             card_map(&harness.gpu, |u, v| if (u - 0.5).abs() + (v - 0.5).abs() < 0.45 { 1.0 } else { 0.0 });
         let leaves = harness.material(&flat(0.5, 0.5, response), &[(CARD, &map)]);
-        let data = stored(FoliageVertex { sway: 1.0, bend: 0.0, flutter: 0.0, phase: 0.0, gradient: 0.6 });
+        let data = stored(FoliageVertex {
+            sway: 1.0,
+            bend: 0.0,
+            flutter: 0.0,
+            phase: 0.0,
+            gradient: 0.6,
+            hang: 0.0,
+        });
         let crown = square(Vec3::new(0.0, 0.6, 0.0), Vec3::new(-0.2, 0.1, 1.0).normalize(), Vec3::X, 0.3);
         let plant = harness.mesh(&mesh(vec![crown], Some(data)), &[leaves]);
         harness
@@ -1775,7 +1842,8 @@ fn octahedron(center: Vec3, radii: Vec3) -> (Vec<Vertex>, Vec<u32>) {
 fn crown(harness: &mut Harness, proxy: bool) -> MeshHandle {
     let map = card_map(&harness.gpu, |u, v| if (u - 0.5).abs() + (v - 0.5).abs() < 0.45 { 1.0 } else { 0.0 });
     let leaves = harness.material(&flat(0.5, 0.5, STILL), &[(CARD, &map)]);
-    let data = stored(FoliageVertex { sway: 0.0, bend: 0.0, flutter: 0.0, phase: 0.0, gradient: 0.6 });
+    let data =
+        stored(FoliageVertex { sway: 0.0, bend: 0.0, flutter: 0.0, phase: 0.0, gradient: 0.6, hang: 0.0 });
     let (mut vertices, mut indices) = (Vec::new(), Vec::new());
     for index in 0..9 {
         let (i, j) = ((index % 3) as f32 - 1.0, (index / 3) as f32 - 1.0);
@@ -1969,8 +2037,8 @@ fn shadow_pixels_differ(first: &Frame, second: &Frame) -> usize {
 #[test]
 #[ignore = "needs a GPU"]
 fn a_caster_past_the_first_cascade_sways_and_bends_but_does_not_flutter() {
-    let flutter = FoliageVertex { sway: 0.0, bend: 0.0, flutter: 1.0, phase: 0.3, gradient: 0.6 };
-    let sway = FoliageVertex { sway: 1.0, bend: 0.0, flutter: 0.0, phase: 0.3, gradient: 0.6 };
+    let flutter = FoliageVertex { sway: 0.0, bend: 0.0, flutter: 1.0, phase: 0.3, gradient: 0.6, hang: 0.0 };
+    let sway = FoliageVertex { sway: 1.0, bend: 0.0, flutter: 0.0, phase: 0.3, gradient: 0.6, hang: 0.0 };
     let fluttering = WindResponse { flutter: 0.15, flutter_frequency: 2.0, ..STILL };
     let swaying = WindResponse { sway: 0.3, ..STILL };
     // Near (the first cascade): the shadow flutters.
@@ -2915,7 +2983,8 @@ fn fading_square(fading: Fading, times: &[f64]) -> Faded {
     harness.renderer.set_field_preview(forced);
     let map = card_map(&harness.gpu, |_, _| 1.0);
     let leaf = harness.material(&flat(0.8, 0.0, STILL), &[(CARD, &map)]);
-    let data = stored(FoliageVertex { sway: 0.0, bend: 0.0, flutter: 0.0, phase: 0.0, gradient: 0.6 });
+    let data =
+        stored(FoliageVertex { sway: 0.0, bend: 0.0, flutter: 0.0, phase: 0.0, gradient: 0.6, hang: 0.0 });
     let (dark_z, lit_z) = if fading.dark_in_front { (0.25, 0.0) } else { (0.0, 0.25) };
     let mut occluded = square(Vec3::new(0.0, 0.5, dark_z), Vec3::Z, Vec3::X, 0.5);
     occluded.0.iter_mut().for_each(|vertex| vertex.color = [0; 3]);
@@ -3099,7 +3168,8 @@ fn fading_impostor(arm: ImpostorFade, times: &[f64]) -> (Vec<Frame>, sapphire_re
     harness.sky = SkyGradient { zenith: grey, horizon: grey, ground: grey };
     let map = card_map(&harness.gpu, |_, _| 1.0);
     let leaf = harness.material(&flat(0.8, 0.0, STILL), &[(CARD, &map)]);
-    let data = stored(FoliageVertex { sway: 0.0, bend: 0.0, flutter: 0.0, phase: 0.0, gradient: 0.6 });
+    let data =
+        stored(FoliageVertex { sway: 0.0, bend: 0.0, flutter: 0.0, phase: 0.0, gradient: 0.6, hang: 0.0 });
     let lit = square(Vec3::new(0.0, 0.5, 0.25), Vec3::Z, Vec3::X, 0.5);
     let mut behind = square(Vec3::new(0.0, 0.5, -0.25), Vec3::Z, Vec3::X, 0.5);
     behind.0.iter_mut().for_each(|vertex| vertex.color = [0; 3]);
@@ -3459,7 +3529,8 @@ fn weathered_cards(settings: RenderSettings, field: bool, weathers: &[Weather]) 
     let grey = harness.material(&flat(0.5, 0.5, STILL), &[(CARD, &map)]);
     let lying = square(Vec3::new(-0.125, 0.0, 0.0), Vec3::Y, Vec3::X, 0.1);
     let standing = square(Vec3::new(0.125, 0.1, 0.0), Vec3::Z, Vec3::X, 0.1);
-    let data = stored(FoliageVertex { sway: 0.0, bend: 0.0, flutter: 0.0, phase: 0.0, gradient: 1.0 });
+    let data =
+        stored(FoliageVertex { sway: 0.0, bend: 0.0, flutter: 0.0, phase: 0.0, gradient: 1.0, hang: 0.0 });
     let plant = harness.mesh(&mesh(vec![lying, standing], Some(data)), &[grey, grey]);
     if field {
         let kind = FieldKind {
@@ -3622,7 +3693,8 @@ fn a_weathered_load_with_no_field_builds_no_field_pipelines() {
     let map = card_map(&harness.gpu, |_, _| 1.0);
     let grey = harness.material(&flat(0.5, 0.5, STILL), &[(CARD, &map)]);
     let blade = square(Vec3::ZERO, Vec3::Y, Vec3::X, 0.1);
-    let data = stored(FoliageVertex { sway: 0.0, bend: 0.0, flutter: 0.0, phase: 0.0, gradient: 1.0 });
+    let data =
+        stored(FoliageVertex { sway: 0.0, bend: 0.0, flutter: 0.0, phase: 0.0, gradient: 1.0, hang: 0.0 });
     let grass = harness.mesh(&mesh(vec![blade], Some(data)), &[grey]);
     let kind = FieldKind {
         mesh: grass,

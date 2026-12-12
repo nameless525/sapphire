@@ -4,8 +4,8 @@
 # Rewrite it with `cargo xtask counts --update` when a count moves on purpose, and say why in the change.
 #
 # preset: ci
-# sources: 9e74ffcf097eb254 (the generated benchmark, FNV-1a 64 over paths, lengths and bytes)
-# sources-mobile: 4971f90d4796ebb4 (the phones' benchmark, which the phone tiers' walks read, the same digest)
+# sources: 41d698bfb96cccb3 (the generated benchmark, FNV-1a 64 over paths, lengths and bytes)
+# sources-mobile: ef290ce4c8947b8f (the phones' benchmark, which the phone tiers' walks read, the same digest)
 # walks: --bench 3720 --draw-every 7 --size 320x180 --zone district --zone-walk tour --compute-threads 3 --mount zone_proving_hub --ambient on --no-probe-grid --no-reflection-probes, at each tier's settings and cook
 # nature-walks: --bench 7980 --draw-every 7 --size 320x180 --zone nature --zone-walk walk --compute-threads 3, at each tier's settings and cook
 # nature-all-walks: --bench 8400 --draw-every 7 --size 320x180 --zone nature --zone-walk all:32 --compute-threads 3 --day-length 1440, at each tier's settings and cook

@@ -1515,17 +1515,30 @@ fn the_every_feature_walk_plays_with_no_hitch_cold_and_warm() {
 /// Each run's row reads no first use, nothing built on the frame's thread, no wait and nothing rebuilt; and its count
 /// rows show precipitation fell, the snow covered and the cave's dark drew. The storm's first strike and the aurora
 /// have no count row: they're met by their hours falling within the walk. One in seven drawn, as Y9's walk: the
-/// shortest of them, the lightning's flash, lives 33 frames.
+/// shortest of them, the lightning's flash, lives 33 frames. A test a tier, each a CI lane of its own: the four walks
+/// in one outran the lane's 75 minutes on lavapipe (M6 line 45's CI, 2026-12-12).
 #[cfg(feature = "dev")]
 #[test]
 #[ignore = "needs a GPU and the `ci` benchmark beside the cooked content (`cargo xtask bench-content --preset ci --with-content`)"]
-fn the_exit_runs_day_plays_with_no_hitch_cold_and_warm() {
+fn the_exit_runs_day_plays_with_no_hitch_cold_and_warm_on_desktop_high() {
+    exit_runs_day("desktop-high");
+}
+
+/// Exit test 15's day on Mobile-Low: see [`the_exit_runs_day_plays_with_no_hitch_cold_and_warm_on_desktop_high`].
+#[cfg(feature = "dev")]
+#[test]
+#[ignore = "needs a GPU and the `ci` benchmark beside the cooked content (`cargo xtask bench-content --preset ci --with-content`)"]
+fn the_exit_runs_day_plays_with_no_hitch_cold_and_warm_on_mobile_low() {
+    exit_runs_day("mobile-low");
+}
+
+/// Exit test 15's day walked cold and then warm on `tier`, each run held to no hitch, with its count rows.
+#[cfg(feature = "dev")]
+fn exit_runs_day(tier: &str) {
     let content = district_content();
     assert!(content.join("zone_nature.spack").is_file(), "no nature zone in {}", content.display());
     let plan = workspace().join("bench").join("nature").join("day.weather_plan.ron");
-    for (tier, cache) in
-        [("desktop-high", "cold"), ("desktop-high", "warm"), ("mobile-low", "cold"), ("mobile-low", "warm")]
-    {
+    for cache in ["cold", "warm"] {
         let what = format!("{tier}, {cache}");
         let args = [
             "--bench",

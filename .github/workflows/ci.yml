@@ -916,12 +916,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        lane: [walk-desktop-low, walk-mobile-low, walk-mobile-high, wave-bench, district-play, nature-walks, exit-day,
-               app-replays, the-rest]
+        lane: [walk-desktop-low, walk-mobile-low, walk-mobile-high, wave-bench, district-play, nature-walks,
+               exit-day-desktop-high, exit-day-mobile-low, app-replays, the-rest]
     runs-on: ubuntu-24.04
     # Each lane's tests took 12 to 23 minutes on M3's last runs, and a lane adds about 2 to set up. On M4's
-    # line the Desktop-Low walk began 21 minutes in and needs about 17 more.
-    timeout-minutes: 75
+    # line the Desktop-Low walk began 21 minutes in and needs about 17 more. 90 since M6 line 45 (2026-12-12):
+    # run 48946940234's `app-replays` took 71 minutes of 75 and `nature-walks` 64. Exit test 15's day walks
+    # four times 7,000 frames, a frame in seven drawn; all four in one lane outran 75 minutes there, so it runs
+    # a tier a lane, with 120 until its times are known.
+    timeout-minutes: ${{ startsWith(matrix.lane, 'exit-day-') && 120 || 90 }}
     env:
       SAPPHIRE_GPU_BACKEND: vulkan
       SAPPHIRE_GPU_DEBUG: none
@@ -929,7 +932,8 @@ jobs:
       WAVE_BENCH: a_wave_comes_on_in_a_bench_with_no_heap_in_its_steps
       # The district's play, a lane of its own too, by the same rule.
       DISTRICT_PLAY: the_district_encounter_plays_with_no_hitch_cold_and_warm
-      # The nature zone's two long walks (M6 W1b), a lane each by the same rule.
+      # The nature zone's two long walks (M6 W1b), lanes of their own by the same rule: the day's a tier a lane,
+      # its tests this name and `_on_desktop_high` or `_on_mobile_low`.
       EVERY_FEATURE_WALK: the_every_feature_walk_plays_with_no_hitch_cold_and_warm
       EXIT_RUNS_DAY: the_exit_runs_day_plays_with_no_hitch_cold_and_warm
     steps:
@@ -1028,11 +1032,16 @@ jobs:
         if: matrix.lane == 'nature-walks'
         run: python3 .github/scripts/app_tests_bundle.py run replays -- --ignored --test-threads=1 --exact "$EVERY_FEATURE_WALK"
       # Exit test 15's day (M6 Y9) held as the every-feature walk is (M6 W1b): its storm, strike, cave, snow and
-      # aurora, four walks of 7,000 frames, a frame in seven drawn (1,000) at 64x36, cold then warm on the same two
-      # tiers. Untimed here until its first run.
+      # aurora, walks of 7,000 frames, a frame in seven drawn (1,000) at 64x36, cold then warm on the same two
+      # tiers, a tier a lane.
       - name: Exit test 15's day in the app (dev sandbox, offscreen)
-        if: matrix.lane == 'exit-day'
-        run: python3 .github/scripts/app_tests_bundle.py run replays -- --ignored --test-threads=1 --exact "$EXIT_RUNS_DAY"
+        if: startsWith(matrix.lane, 'exit-day-')
+        env:
+          LANE: ${{ matrix.lane }}
+        run: |
+          tier="${LANE#exit-day-}"
+          python3 .github/scripts/app_tests_bundle.py run replays -- --ignored --test-threads=1 \
+            --exact "${EXIT_RUNS_DAY}_on_${tier//-/_}"
       # What a game or the editor does with a stage: make it, step it, and read a frame back, with
       # only its public surface (m3-plan S1).
       - name: A stage from outside its crate

@@ -53,9 +53,9 @@ impl Family {
 
 /// Each scene's cost on `family`, in tenths of a second: its CI time, or the costliest scene's when it has
 /// none yet. All equal without a family.
-pub(crate) fn costs(scenes: &[Scene], family: Option<Family>) -> Vec<u32> {
+pub(crate) fn costs(scenes: &[&Scene], family: Option<Family>) -> Vec<u32> {
     let Some(family) = family else { return vec![1; scenes.len()] };
-    let timed = |scene: &Scene| scene.ci_seconds.map(|seconds| family.seconds(seconds));
+    let timed = |scene: &&Scene| scene.ci_seconds.map(|seconds| family.seconds(seconds));
     let costliest = scenes.iter().filter_map(timed).fold(0.0, f32::max);
     // Tenths: whole numbers keep the split exact and the same on every host.
     scenes.iter().map(|scene| (timed(scene).unwrap_or(costliest) * 10.0).round() as u32).collect()

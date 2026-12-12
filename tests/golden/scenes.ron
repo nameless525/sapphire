@@ -21,6 +21,10 @@
 //   development build alone carries, such as a replay on a zone code builds (the traversal course, M6 A16b).
 //   `cargo xtask golden` builds that sandbox only when a scene it runs says so, and CI's golden inputs carry
 //   both (`sapphire_sandbox_dev`).
+// - `cook`: `mobile` for a phone tier's scene that draws the mobile cook, what a phone ships, rather than the
+//   desktop cook every other scene draws (M6 C18). Only Metal samples its ASTC textures, so such a scene has a
+//   Metal golden alone and no `ci_seconds`; lavapipe's and WARP's runs leave it out and say so. `cargo xtask
+//   golden` cooks it only when a scene it runs says so, and CI's last Metal shard draws them all.
 //
 // A new golden is a row here and its Metal PNG (`cargo xtask golden --update --scene <name>`). Its first CI
 // run fails on the missing lavapipe and WARP goldens and uploads their captures with each shard's
@@ -6830,6 +6834,55 @@
                        "--tier", "desktop-low", "--capture-frames", "32", "--ao", "off", "--no-probe-grid",
                        "--no-reflection-probes", "--no-fog-volumes", "--froxels", "on", "--froxel-sun-share", "0.5"],
                 ci_seconds: (lavapipe: 27.2, warp: 54.2),
+            ),
+            // The phones' tiers on the phones' own cook (M6 C18): every other scene of a phone tier draws the desktop
+            // cook, so nothing it holds shows what the mobile cook changes: terrain and shelter at half the samples,
+            // water in 4 m squares, meshes without their finest level, people merged further, foliage atlases at half
+            // size, textures capped and in ASTC, the face's SDF in 8 bits. Each is another scene's command line with
+            // `cook: mobile`, so the two images side by side show what the cook does. Metal alone draws them. An
+            // image that moves with its twin's is re-taken with it, and a look change on terrain, water or foliage is
+            // judged on both cooks. They stay few: `cargo xtask golden`'s last line gives their price.
+            //
+            // The benchmark district's street at dusk with the proving hub's people in it: assemblies, palettes, merged
+            // people.
+            (
+                name: "cook-street-mobile-high",
+                ticks: 1000,
+                args: ["--zone", "district", "--zone-walk", "tour", "--time-of-day", "19.75",
+                       "--tier", "mobile-high", "--mount", "zone_proving_hub", "--capture-frames", "32",
+                       "--no-probe-grid", "--no-reflection-probes"],
+                cook: mobile,
+            ),
+            // The Lantern Ward's street: a shipped zone's textures, meshes and probes.
+            (
+                name: "cook-ward-mobile-low",
+                size: "1280x592",
+                ticks: 90,
+                args: ["--upscaler", "bilinear", "--lods", "off",
+                       "--zone", "lantern_ward:player_start", "--time-of-day", "14", "--tier", "mobile-low",
+                       "--render-scale", "0.504274"],
+                cook: mobile,
+            ),
+            // The face up close: its SDF in 8 bits, ASTC on its ramps and masks.
+            (
+                name: "cook-face-mobile-low",
+                size: "1280x592",
+                ticks: 90,
+                args: ["--upscaler", "bilinear",
+                       "--look-dev", "face", "--time-of-day", "13", "--tier", "mobile-low",
+                       "--render-scale", "0.504274"],
+                cook: mobile,
+            ),
+            // The proving ground's hut in snow: the ring of bare ground its roof keeps, at the mobile cook's 1 m shelter
+            // texel.
+            (
+                name: "cook-snow-shelter-mobile-low",
+                ticks: 90,
+                args: ["--zone", "proving_ground:-24,0,25,0", "--time-of-day", "13", "--tier", "mobile-low",
+                       "--ao", "off", "--capture-frames", "32", "--weather-state", "snow", "--weather",
+                       "0.1,0,1,0,0.2", "--wet-characters", "off", "--precipitation-kinds",
+                       "rain-snow", "--cold-characters", "off"],
+                cook: mobile,
             ),
         ],
     ),

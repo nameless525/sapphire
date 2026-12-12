@@ -57,7 +57,26 @@ struct Row {
     /// scene that needs what a development build alone carries, such as a zone code builds (M6 A16b).
     #[serde(default)]
     dev: bool,
+    /// The cook it draws: `mobile` only for a phone tier's scene (M6 C18).
+    #[serde(default)]
+    cook: Cook,
 }
+
+/// The cook a scene draws, the row's `cook` (M6 C18).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Cook {
+    /// What the desktop platforms ship, which every adapter reads: the phone tiers' scenes draw it too unless
+    /// they say otherwise.
+    #[default]
+    Desktop,
+    /// What a phone ships: terrain, water, foliage, meshes and probes cooked coarser, and ASTC textures, which
+    /// neither lavapipe nor WARP samples, so only a Metal run draws it.
+    Mobile,
+}
+
+/// The tiers whose devices read the mobile cook.
+const PHONE_TIERS: [&str; 2] = ["mobile-high", "mobile-low"];
 
 /// A scene's own FLIP gates, each the default's where absent.
 #[derive(Debug, Default, Deserialize)]
@@ -166,7 +185,31 @@ impl Row {
         ]);
         args.extend(base.iter().cloned());
         args.extend(self.args);
-        Ok(Scene { name: self.name, args, thresholds, ci_seconds: self.ci_seconds, dev: self.dev })
+        let scene = Scene {
+            name: self.name,
+            args,
+            thresholds,
+            ci_seconds: self.ci_seconds,
+            dev: self.dev,
+            cook: self.cook,
+        };
+        if scene.cook == Cook::Mobile {
+            let tier = scene.value("--tier");
+            if !tier.is_some_and(|tier| PHONE_TIERS.contains(&tier)) {
+                return Err(format!(
+                    "it draws the mobile cook (`cook: mobile`), which only a phone reads, on {}: give it `--tier \
+                     mobile-high` or `mobile-low`",
+                    tier.map_or_else(|| "no tier of its own".to_owned(), |tier| format!("tier {tier}"))
+                ));
+            }
+            if scene.ci_seconds.is_some() {
+                return Err(
+                    "it draws the mobile cook, which lavapipe and WARP can't, so it has no `ci_seconds`"
+                        .to_owned(),
+                );
+            }
+        }
+        Ok(scene)
     }
 }
 
@@ -245,6 +288,19 @@ mod tests {
     }
 
     #[test]
+    fn a_row_draws_the_desktop_cook_unless_a_phone_s_says_mobile() {
+        let phone = "base: \"pins\", args: [\"--tier\", \"mobile-low\"]";
+        let scenes = resolve(&format!(
+            "(name: \"plain\", ticks: 1, {phone}), (name: \"said\", ticks: 1, {phone}, cook: desktop), \
+             (name: \"phone\", ticks: 1, {phone}, cook: mobile)"
+        ))
+        .unwrap();
+        let cooks: Vec<Cook> = scenes.iter().map(|scene| scene.cook).collect();
+        assert_eq!(cooks, [Cook::Desktop, Cook::Desktop, Cook::Mobile]);
+        assert_eq!(scenes[0].args, scenes[2].args, "the cook is the runner's to hand over, not an argument");
+    }
+
+    #[test]
     fn a_wrong_row_is_an_error_naming_it() {
         let scene = "base: \"pins\"";
         for (row, problem) in [
@@ -264,6 +320,22 @@ mod tests {
                 format!("(name: \"a\", ticks: 1, {scene}, ci_seconds: (lavapipe: 1.0, warp: -1.0))"),
                 "ci_seconds",
             ),
+            // Only a phone reads the mobile cook, and only Metal draws it.
+            (
+                format!(
+                    "(name: \"a\", ticks: 1, {scene}, args: [\"--tier\", \"desktop-low\"], cook: mobile)"
+                ),
+                "only a phone reads, on tier desktop-low",
+            ),
+            (format!("(name: \"a\", ticks: 1, {scene}, cook: mobile)"), "on no tier of its own"),
+            (
+                format!(
+                    "(name: \"a\", ticks: 1, {scene}, args: [\"--tier\", \"mobile-low\"], cook: mobile, \
+                     ci_seconds: (lavapipe: 1.0, warp: 1.0))"
+                ),
+                "has no `ci_seconds`",
+            ),
+            (format!("(name: \"a\", ticks: 1, {scene}, cook: editor)"), "editor"),
             // Unknown fields are refused, so a typo can't drop a pin or a gate unseen.
             (format!("(name: \"a\", ticks: 1, {scene}, arg: [\"--fog\", \"off\"])"), "arg"),
             (format!("(name: \"a\", ticks: 1, {scene}, gates: (p99: 0.1))"), "p99"),

@@ -21,6 +21,11 @@
 //! all (scene, family, seconds, status), rewritten after each scene so a cancelled run keeps what
 //! it had. `--shard` splits the scenes by those times as measured in CI ([`Shard`], review
 //! BC-107).
+//!
+//! A scene draws the desktop cook, a phone tier's too, unless its row says `cook: mobile` (M6 C18): then it
+//! draws what a phone ships, whose ASTC textures only Metal samples here. A run on another backend leaves those
+//! scenes out and says so, in its log and as `left-out` in `timings.json`, and one that asks for such a scene by
+//! name fails. Their lines say `(mobile cook)`, and a run that draws any ends with what they and their cook took.
 
 mod costs;
 pub mod document;
@@ -36,7 +41,7 @@ use std::time::Duration;
 use sapphire_time::Stopwatch;
 
 use self::costs::{Family, costs};
-pub use self::document::{CiSeconds, SceneListError};
+pub use self::document::{CiSeconds, Cook, SceneListError};
 use crate::golden::{self, Image, Thresholds, backend_key};
 
 /// The environment variable the sandbox reads its cooked content from.
@@ -72,9 +77,19 @@ pub struct Scene {
     pub ci_seconds: Option<CiSeconds>,
     /// Whether it plays in the development sandbox ([`Paths::dev_sandbox`]), the row's `dev: true`.
     pub dev: bool,
+    /// The cook it draws ([`Paths::content`] or [`Paths::mobile`]), the row's `cook`.
+    pub cook: Cook,
 }
 
 impl Scene {
+    /// Its name in the run's lines, with the cook it drew when that isn't the desktop's.
+    fn label(&self) -> String {
+        match self.cook {
+            Cook::Desktop => self.name.clone(),
+            Cook::Mobile => format!("{} (mobile cook)", self.name),
+        }
+    }
+
     /// Whether its command line holds `arg`.
     pub fn has(&self, arg: &str) -> bool {
         self.args.iter().any(|given| given == arg)
@@ -102,15 +117,26 @@ pub struct Paths {
     /// The sandbox executable: the shipping build, which every scene plays in but those that say `dev: true`.
     pub sandbox: PathBuf,
     /// The development sandbox (`--features dev`), for the scenes that say `dev: true`; a run that selects one
-    /// without it stops before any scene ([`needs_dev`] says whether a selection does).
+    /// without it stops before any scene ([`needs`] says whether a selection does).
     pub dev_sandbox: Option<PathBuf>,
-    /// Cooked desktop content.
+    /// Cooked desktop content, which every scene draws but those that say `cook: mobile`.
     pub content: PathBuf,
+    /// The mobile cook, for the scenes that say `cook: mobile`; as with [`Paths::dev_sandbox`], a run that
+    /// selects one without it stops before any scene.
+    pub mobile: Option<MobileContent>,
     /// `tests/golden`.
     pub goldens: PathBuf,
     /// Captures, actuals, diffs, the scenes' logs and `timings.json`; emptied first. Its tree
     /// must be disjoint from all inputs, including existing symlink aliases.
     pub out: PathBuf,
+}
+
+/// The mobile cook, as a run is handed it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MobileContent {
+    pub dir: PathBuf,
+    /// How long cooking it took the run's caller, for the run's last line.
+    pub cook: Option<Duration>,
 }
 
 /// Which scenes a run renders.
@@ -133,6 +159,9 @@ pub enum Selection<'a> {
 /// lavapipe's, `dx12` WARP's): each scene's `ci_seconds` in the document. Without them (another backend, or a
 /// local run that forces none) every scene costs the same, which deals them out in turn. The split
 /// depends on nothing else, so each of a family's runners computes the same one.
+///
+/// The scenes that draw the mobile cook (M6 C18) all go to the last slice, whatever the count, so CI cooks it on
+/// one runner, and the others are split as if they weren't in the list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Shard {
     pub index: usize,
@@ -180,19 +209,66 @@ pub fn run(
     timeout: Duration,
 ) -> Result<Vec<String>, String> {
     let scenes = scenes(&paths.goldens)?;
-    let family = std::env::var(BACKEND_ENV).ok().and_then(|backend| Family::from_backend(&backend));
-    let selected = select(&scenes, selection, family)?;
+    let adapter = Adapter::of_this_run();
+    let selected = select(&scenes, selection, adapter)?;
     if paths.dev_sandbox.is_none()
-        && let Some(scene) = selected.iter().find(|scene| scene.dev)
+        && let Some(scene) = selected.drawn.iter().find(|scene| scene.dev)
     {
         return Err(format!("{} plays in the development sandbox: pass --dev-sandbox <exe>", scene.name));
     }
+    if paths.mobile.is_none()
+        && let Some(scene) = selected.drawn.iter().find(|scene| scene.cook == Cook::Mobile)
+    {
+        return Err(format!("{} draws the mobile cook: pass --mobile-content <dir>", scene.name));
+    }
+    if let Some(mobile) = &paths.mobile {
+        check_mobile_cook(&mobile.dir)?;
+    }
     let sandbox = |scene: &Scene| {
         let mut command = Command::new(sandbox_for(paths, scene));
-        command.env(CONTENT_DIR_ENV, &paths.content);
+        command.env(CONTENT_DIR_ENV, content_for(paths, scene));
         command
     };
-    run_scenes(&selected, paths, mode, timeout, &sandbox)
+    let failures = run_scenes(&selected, paths, mode, timeout, &sandbox)?;
+    if mode == Mode::Update && adapter.mobile_cook && failures.is_empty() {
+        for name in left_to_retake(&scenes, &selected) {
+            eprintln!("{name} draws this frame on the mobile cook: judge it and re-take it too");
+        }
+    }
+    Ok(failures)
+}
+
+/// The scenes that draw the mobile cook, aren't in `updated` and draw the frame of one that is (the same command
+/// line): a golden re-taken without them leaves a pair that shows two commits, not two cooks.
+fn left_to_retake<'s>(scenes: &'s [Scene], updated: &Selected<'_>) -> Vec<&'s str> {
+    let drawn = |scene: &Scene| updated.drawn.iter().any(|drawn| drawn.name == scene.name);
+    scenes
+        .iter()
+        .filter(|scene| scene.cook == Cook::Mobile && !drawn(scene))
+        .filter(|scene| updated.drawn.iter().any(|drawn| drawn.args == scene.args))
+        .map(|scene| scene.name.as_str())
+        .collect()
+}
+
+/// Refuses a `--mobile-content` that isn't the mobile cook: a Mac draws the desktop's as readily, and the scenes
+/// would show the wrong one without a word. The release manifest every cook writes names its cook, after 36 bytes
+/// and its keys (the layout in `sapphire_assets::manifest`, too much to depend on for one word).
+fn check_mobile_cook(dir: &Path) -> Result<(), String> {
+    let path = dir.join("release.smanifest");
+    let bytes = fs::read(&path).map_err(|e| io_error("failed to read", &path, e))?;
+    let cook = match (bytes.get(28), bytes.get(29)) {
+        (Some(&keys), Some(&len)) => {
+            bytes.get(36 + 32 * usize::from(keys)..).and_then(|b| b.get(..len.into()))
+        }
+        _ => None,
+    };
+    match cook {
+        Some(b"mobile") => Ok(()),
+        _ => Err(format!(
+            "--mobile-content {} isn't the mobile cook: its manifest doesn't say so",
+            dir.display()
+        )),
+    }
 }
 
 /// The sandbox `scene` plays in: the development one for a scene that says `dev: true`, the shipping one for every
@@ -204,43 +280,113 @@ fn sandbox_for<'p>(paths: &'p Paths, scene: &Scene) -> &'p Path {
     }
 }
 
-/// Whether any scene `selection` picks from the document in `goldens` plays in the development sandbox, with the
-/// shards split as [`run`] splits them: what `cargo xtask golden` asks before building one.
-pub fn needs_dev(goldens: &Path, selection: Selection<'_>) -> Result<bool, String> {
+/// The cook `scene` draws, as [`sandbox_for`] is its sandbox.
+fn content_for<'p>(paths: &'p Paths, scene: &Scene) -> &'p Path {
+    match (&paths.mobile, scene.cook) {
+        (Some(mobile), Cook::Mobile) => &mobile.dir,
+        _ => &paths.content,
+    }
+}
+
+/// What a selection's scenes need beside the shipping sandbox and the desktop cook.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Needs {
+    /// The development sandbox ([`Paths::dev_sandbox`]).
+    pub dev_sandbox: bool,
+    /// The mobile cook ([`Paths::mobile`]).
+    pub mobile_content: bool,
+}
+
+/// What the scenes `selection` picks from the document in `goldens` need, with the shards split and the scenes
+/// left out as [`run`] does: what `cargo xtask golden` asks before building or cooking it.
+pub fn needs(goldens: &Path, selection: Selection<'_>) -> Result<Needs, String> {
+    needs_on(goldens, selection, Adapter::of_this_run())
+}
+
+fn needs_on(goldens: &Path, selection: Selection<'_>, adapter: Adapter) -> Result<Needs, String> {
     let scenes = scenes(goldens)?;
-    let family = std::env::var(BACKEND_ENV).ok().and_then(|backend| Family::from_backend(&backend));
-    Ok(select(&scenes, selection, family)?.iter().any(|scene| scene.dev))
+    let drawn = select(&scenes, selection, adapter)?.drawn;
+    Ok(Needs {
+        dev_sandbox: drawn.iter().any(|scene| scene.dev),
+        mobile_content: drawn.iter().any(|scene| scene.cook == Cook::Mobile),
+    })
+}
+
+/// What picking a run's scenes depends on about where it draws them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Adapter {
+    /// Whose CI times split the shards.
+    family: Option<Family>,
+    /// Whether it draws the mobile cook, whose textures are ASTC: Metal on Apple silicon samples it, and neither
+    /// lavapipe nor WARP does.
+    mobile_cook: bool,
+}
+
+impl Adapter {
+    fn of_this_run() -> Self {
+        Self::new(std::env::var(BACKEND_ENV).ok().as_deref(), std::env::consts::OS)
+    }
+
+    /// From the backend the run forces, if it does, and the host it runs on, which picks one otherwise: Metal on a
+    /// Mac alone.
+    fn new(backend: Option<&str>, os: &str) -> Self {
+        let backend = backend.map(str::trim).filter(|backend| !backend.is_empty());
+        let metal = match backend {
+            Some(backend) => ["metal", "mtl"].iter().any(|name| backend.eq_ignore_ascii_case(name)),
+            None => os == "macos",
+        };
+        Self { family: backend.and_then(Family::from_backend), mobile_cook: metal }
+    }
+}
+
+/// The scenes a run draws, and those it was asked for and can't, each in the document's order.
+#[derive(Debug, Default)]
+struct Selected<'s> {
+    drawn: Vec<&'s Scene>,
+    left_out: Vec<&'s Scene>,
 }
 
 /// The scenes `selection` names, in their order.
 fn select<'s>(
     scenes: &'s [Scene],
     selection: Selection<'_>,
-    family: Option<Family>,
-) -> Result<Vec<&'s Scene>, String> {
+    adapter: Adapter,
+) -> Result<Selected<'s>, String> {
+    // Those the run's adapter can't draw, taken out of `picked`.
+    let split_off = |picked: Vec<&'s Scene>| {
+        let (drawn, left_out) =
+            picked.into_iter().partition(|scene| adapter.mobile_cook || scene.cook == Cook::Desktop);
+        Selected { drawn, left_out }
+    };
     match selection {
-        Selection::All => Ok(scenes.iter().collect()),
+        Selection::All => Ok(split_off(scenes.iter().collect())),
         Selection::Scene(name) => match scenes.iter().find(|scene| scene.name == name) {
-            Some(scene) => Ok(vec![scene]),
+            // Asked for by name, it's the whole run: leaving it out would read as a pass.
+            Some(scene) if scene.cook == Cook::Mobile && !adapter.mobile_cook => {
+                Err(format!("{name} {CANT_DRAW_MOBILE}"))
+            }
+            Some(scene) => Ok(split_off(vec![scene])),
             None => {
                 let names: Vec<&str> = scenes.iter().map(|scene| scene.name.as_str()).collect();
                 Err(format!("no golden scene named {name:?}; scenes: {}", names.join(", ")))
             }
         },
         Selection::Shard(shard) => {
-            let costs = costs(scenes, family);
+            let family = adapter.family;
+            let dealt: Vec<&Scene> = scenes.iter().filter(|scene| scene.cook == Cook::Desktop).collect();
+            let costs = costs(&dealt, family);
             let slices = split(&costs, shard.count);
             let held: Vec<usize> =
-                (0..scenes.len()).filter(|&position| slices[position] == shard.index - 1).collect();
+                (0..dealt.len()).filter(|&position| slices[position] == shard.index - 1).collect();
             if held.is_empty() {
                 return Err(format!(
                     "shard {}/{} holds none of the {} scenes",
                     shard.index,
                     shard.count,
-                    scenes.len()
+                    dealt.len()
                 ));
             }
-            let (index, count, total) = (shard.index, shard.count, scenes.len());
+            let (index, count, total) = (shard.index, shard.count, dealt.len());
             match family {
                 Some(family) => {
                     let minutes = |tenths: u64| tenths as f64 / 600.0;
@@ -261,7 +407,19 @@ fn select<'s>(
                     held.len()
                 ),
             }
-            Ok(held.into_iter().map(|position| &scenes[position]).collect())
+            let mobile = scenes.len() - dealt.len();
+            if index == count && mobile > 0 && adapter.mobile_cook {
+                eprintln!(
+                    "shard {index}/{count}: and the {mobile} that draw the mobile cook, which the last shard takes"
+                );
+            }
+            // The list's order: the slices are in the order of the scenes dealt out.
+            let mut slices = slices.into_iter();
+            let picked = scenes.iter().filter(|scene| match scene.cook {
+                Cook::Desktop => slices.next() == Some(index - 1),
+                Cook::Mobile => index == count,
+            });
+            Ok(split_off(picked.collect()))
         }
     }
 }
@@ -282,6 +440,8 @@ enum Status {
     Error,
     /// Killed at its deadline.
     TimedOut,
+    /// Never started: it draws the mobile cook, and the run's adapter can't.
+    LeftOut,
 }
 
 impl Status {
@@ -293,6 +453,7 @@ impl Status {
             Self::Failed => "failed",
             Self::Error => "error",
             Self::TimedOut => "timed-out",
+            Self::LeftOut => "left-out",
         }
     }
 }
@@ -308,6 +469,7 @@ struct Outcome {
 /// One scene's entry in `timings.json`.
 struct Timing {
     scene: String,
+    cook: Cook,
     family: Option<String>,
     seconds: f64,
     status: Status,
@@ -316,7 +478,7 @@ struct Timing {
 /// Runs `selected` with the sandbox `sandbox` starts for each (its program and environment; the
 /// capture's arguments are added here).
 fn run_scenes(
-    selected: &[&Scene],
+    selected: &Selected<'_>,
     paths: &Paths,
     mode: Mode,
     timeout: Duration,
@@ -324,6 +486,7 @@ fn run_scenes(
 ) -> Result<Vec<String>, String> {
     let mut inputs = vec![paths.goldens.as_path(), &paths.content, &paths.sandbox];
     inputs.extend(paths.dev_sandbox.as_deref());
+    inputs.extend(paths.mobile.as_ref().map(|mobile| mobile.dir.as_path()));
     crate::output_paths::disjoint(&paths.out, &inputs)?;
     if paths.out.exists() {
         fs::remove_dir_all(&paths.out).map_err(|e| io_error("failed to empty", &paths.out, e))?;
@@ -334,13 +497,25 @@ fn run_scenes(
 
     let run_clock = Stopwatch::start();
     let mut failures = Vec::new();
-    let mut timings = Vec::with_capacity(selected.len());
-    for &scene in selected {
+    let mut timings = Vec::with_capacity(selected.left_out.len() + selected.drawn.len());
+    for scene in &selected.left_out {
+        eprintln!("{:<8} {}: {CANT_DRAW_MOBILE}", Status::LeftOut.name(), scene.label());
+        timings.push(Timing {
+            scene: scene.name.clone(),
+            cook: scene.cook,
+            family: None,
+            seconds: 0.0,
+            status: Status::LeftOut,
+        });
+    }
+    write_timings(&timings_path, &timings)?;
+    for &scene in &selected.drawn {
         let clock = Stopwatch::start();
         let outcome = run_scene(scene, paths, mode, timeout, in_ci, sandbox, &clock)?;
         failures.extend(outcome.failure);
         timings.push(Timing {
             scene: scene.name.clone(),
+            cook: scene.cook,
             family: outcome.family,
             seconds: clock.elapsed().as_secs_f64(),
             status: outcome.status,
@@ -348,12 +523,43 @@ fn run_scenes(
         write_timings(&timings_path, &timings)?;
     }
     eprintln!(
-        "{} scene(s) in {:.1} min; their times are in {}",
-        timings.len(),
+        "{} scene(s) in {:.1} min{}; their times are in {}",
+        selected.drawn.len(),
         run_clock.elapsed().as_secs_f64() / 60.0,
+        match selected.left_out.len() {
+            0 => String::new(),
+            count => format!(", and {count} left out, which draw the mobile cook"),
+        },
         timings_path.display()
     );
+    if let Some(line) = mobile_cook_cost(&timings, paths.mobile.as_ref().and_then(|mobile| mobile.cook)) {
+        eprintln!("{line}");
+    }
     Ok(failures)
+}
+
+/// Why a run on another backend than Metal leaves a scene out.
+const CANT_DRAW_MOBILE: &str =
+    "draws the mobile cook, whose ASTC textures lavapipe and WARP can't sample: only a Metal run draws it";
+
+/// What the mobile cook cost a run, so whoever adds a scene that draws it knows the price (M6 C18): its scenes'
+/// time, and the cook's own if the run's caller gave it. `None` if the run drew none.
+fn mobile_cook_cost(timings: &[Timing], cook: Option<Duration>) -> Option<String> {
+    let drawn: Vec<f64> = timings
+        .iter()
+        .filter(|timing| timing.cook == Cook::Mobile && timing.status != Status::LeftOut)
+        .map(|timing| timing.seconds)
+        .collect();
+    if drawn.is_empty() {
+        return None;
+    }
+    let scenes = drawn.iter().sum::<f64>() / 60.0;
+    let mut line = format!("the mobile cook: {} scene(s) in {scenes:.1} min", drawn.len());
+    if let Some(cook) = cook {
+        let cook = cook.as_secs_f64() / 60.0;
+        let _ = write!(line, " after cooking it in {cook:.1}, {:.1} min of this run", scenes + cook);
+    }
+    Some(line)
 }
 
 /// What the sandbox is given for an argument of a scene. A path under `tests/`, such as a committed
@@ -385,13 +591,13 @@ fn run_scene(
     let exit = run_with_deadline(&mut command, &log, timeout)
         .map_err(|e| format!("failed to run the sandbox for {} ({}): {e}", scene.name, log.display()))?;
     let error = |status: Status, family: Option<String>, what: String| {
-        eprintln!("{:<8} {}: {what} (log: {})", status.name(), scene.name, log.display());
+        eprintln!("{:<8} {}: {what} (log: {})", status.name(), scene.label(), log.display());
         Outcome {
             status,
             family,
             failure: Some(format!(
                 "{}: {what}; its log, {}, ends:\n{}",
-                scene.name,
+                scene.label(),
                 log.display(),
                 log_tail(&log)
             )),
@@ -445,7 +651,7 @@ fn run_scene(
         keep()?;
         let message = format!(
             "{} [{family}] {:.1} s: no golden yet; the capture is at {} (`cargo xtask golden --update` adds it)",
-            scene.name,
+            scene.label(),
             seconds(),
             kept.display()
         );
@@ -463,7 +669,7 @@ fn run_scene(
     };
     let summary = format!(
         "{} [{family}] {:.1} s: mean {:.4} (≤ {}), p{} {:.4} (≤ {}), worst tile {:.4} (≤ {}), max {:.3}",
-        scene.name,
+        scene.label(),
         seconds(),
         comparison.mean,
         scene.thresholds.mean,
@@ -574,18 +780,24 @@ pub(crate) fn log_tail(path: &Path) -> String {
     }
 }
 
-/// Writes every scene's time so far as a JSON array of `{scene, family, seconds, status}`. A run
+/// Writes every scene's time so far as a JSON array of `{scene, cook, family, seconds, status}`. A run
 /// renders every scene on one backend, so a scene that left no adapter record (it timed out, say)
-/// takes the family the others named.
+/// takes the family the others named; a scene left out was drawn on none.
 fn write_timings(path: &Path, timings: &[Timing]) -> Result<(), String> {
     let run_family = timings.iter().find_map(|timing| timing.family.as_deref());
     let mut json = String::from("[\n");
     for (i, timing) in timings.iter().enumerate() {
+        let run_family = run_family.filter(|_| timing.status != Status::LeftOut);
         let family = timing.family.as_deref().or(run_family).map_or_else(|| "null".to_owned(), json_string);
+        let cook = match timing.cook {
+            Cook::Desktop => "desktop",
+            Cook::Mobile => "mobile",
+        };
         let comma = if i + 1 < timings.len() { "," } else { "" };
         let _ = writeln!(
             json,
-            "  {{\"scene\": {}, \"family\": {family}, \"seconds\": {:.3}, \"status\": \"{}\"}}{comma}",
+            "  {{\"scene\": {}, \"cook\": \"{cook}\", \"family\": {family}, \"seconds\": {:.3}, \
+             \"status\": \"{}\"}}{comma}",
             json_string(&timing.scene),
             timing.seconds,
             timing.status.name()
@@ -653,8 +865,14 @@ mod tests {
             thresholds: Thresholds::default(),
             ci_seconds: None,
             dev: false,
+            cook: Cook::Desktop,
         }
     }
+
+    /// CI's Metal job, and its lavapipe and WARP ones.
+    const METAL: Adapter = Adapter { family: None, mobile_cook: true };
+    const LAVAPIPE: Adapter = Adapter { family: Some(Family::Lavapipe), mobile_cook: false };
+    const WARP: Adapter = Adapter { family: Some(Family::Warp), mobile_cook: false };
 
     /// The families with committed goldens.
     const GOLDEN_FAMILIES: [&str; 3] = ["metal", "vulkan-lavapipe", "dx12-warp"];
@@ -719,6 +937,13 @@ mod tests {
                 "{0} has no Metal golden: `cargo xtask golden --update --scene {0}`",
                 scene.name
             );
+            if scene.cook == Cook::Mobile {
+                assert!(
+                    !has("vulkan-lavapipe") && !has("dx12-warp"),
+                    "{} draws the mobile cook, which only Metal does",
+                    scene.name
+                );
+            }
             if has("vulkan-lavapipe") && has("dx12-warp") {
                 assert!(
                     scene.ci_seconds.is_some(),
@@ -771,15 +996,15 @@ mod tests {
 
     /// The shard counts CI runs (lavapipe 12, WARP 16, Metal 2), one, and a few more.
     const SHARD_COUNTS: [usize; 11] = [1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 16];
-    const FAMILIES: [Option<Family>; 3] = [None, Some(Family::Lavapipe), Some(Family::Warp)];
+    const ADAPTERS: [Adapter; 3] = [METAL, LAVAPIPE, WARP];
 
-    /// Each shard's scenes, by name, as `select` picks them.
-    fn shards(scenes: &[Scene], count: usize, family: Option<Family>) -> Vec<Vec<&str>> {
+    /// Each shard's scenes, by name, as `select` picks them for an adapter to draw.
+    fn shards(scenes: &[Scene], count: usize, adapter: Adapter) -> Vec<Vec<&str>> {
         (1..=count)
             .map(|index| {
                 let held =
-                    select(scenes, Selection::Shard(Shard { index, count }), family).unwrap_or_default();
-                held.iter().map(|scene| scene.name.as_str()).collect()
+                    select(scenes, Selection::Shard(Shard { index, count }), adapter).unwrap_or_default();
+                held.drawn.iter().map(|scene| scene.name.as_str()).collect()
             })
             .collect()
     }
@@ -787,26 +1012,192 @@ mod tests {
     #[test]
     fn shards_hold_every_scene_once_in_order() {
         let scenes = committed_scenes();
-        let names: Vec<&str> = scenes.iter().map(|scene| scene.name.as_str()).collect();
-        for family in FAMILIES {
+        for adapter in ADAPTERS {
+            let names: Vec<&str> = scenes
+                .iter()
+                .filter(|scene| adapter.mobile_cook || scene.cook == Cook::Desktop)
+                .map(|scene| scene.name.as_str())
+                .collect();
             for count in SHARD_COUNTS {
-                let shards = shards(&scenes, count, family);
+                let shards = shards(&scenes, count, adapter);
                 assert!(
                     shards.iter().all(|shard| !shard.is_empty()),
-                    "{family:?}, {count} shards: an empty one"
+                    "{adapter:?}, {count} shards: an empty one"
                 );
                 for shard in &shards {
                     let positions: Vec<usize> =
                         shard.iter().map(|name| names.iter().position(|n| n == name).unwrap()).collect();
-                    assert!(positions.is_sorted(), "{family:?}, {count} shards: out of order");
+                    assert!(positions.is_sorted(), "{adapter:?}, {count} shards: out of order");
                 }
                 let mut held: Vec<&str> = shards.concat();
                 held.sort_unstable();
                 let mut all = names.clone();
                 all.sort_unstable();
-                assert_eq!(held, all, "{family:?}, {count} shards: every scene exactly once");
+                assert_eq!(held, all, "{adapter:?}, {count} shards: every scene it draws exactly once");
             }
         }
+    }
+
+    #[test]
+    fn the_last_shard_takes_every_mobile_cook_scene_and_the_rest_are_dealt_without_them() {
+        // A shard that draws one cooks the mobile content first, minutes on CI's runners, so one shard pays it.
+        let scenes = committed_scenes();
+        let (mobile, desktop): (Vec<Scene>, Vec<Scene>) =
+            scenes.iter().cloned().partition(|scene| scene.cook == Cook::Mobile);
+        assert!(!mobile.is_empty(), "the document has scenes that draw the mobile cook");
+        for adapter in ADAPTERS {
+            for count in SHARD_COUNTS {
+                let mut with = shards(&scenes, count, adapter);
+                let last = with.last_mut().expect("a shard");
+                let held = last.iter().filter(|name| mobile.iter().any(|scene| scene.name == **name)).count();
+                assert_eq!(held, if adapter.mobile_cook { mobile.len() } else { 0 }, "{adapter:?}, {count}");
+                last.retain(|name| desktop.iter().any(|scene| scene.name == *name));
+                assert_eq!(
+                    with,
+                    shards(&desktop, count, adapter),
+                    "{adapter:?}, {count} shards: the same deal"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_run_that_can_t_draw_the_mobile_cook_names_the_scenes_it_leaves_out() {
+        let scenes = committed_scenes();
+        let mobile: Vec<&Scene> = scenes.iter().filter(|scene| scene.cook == Cook::Mobile).collect();
+        for adapter in [LAVAPIPE, WARP] {
+            let all = select(&scenes, Selection::All, adapter).unwrap();
+            assert_eq!(all.left_out, mobile, "{adapter:?}");
+            assert_eq!(all.drawn.len() + all.left_out.len(), scenes.len(), "{adapter:?}");
+            // In shards, the one that would have drawn them says so, and no other.
+            for index in 1..=3 {
+                let shard = select(&scenes, Selection::Shard(Shard { index, count: 3 }), adapter).unwrap();
+                assert_eq!(shard.left_out, if index == 3 { mobile.clone() } else { Vec::new() });
+            }
+            // Asked for by name, it's a failure: a run of nothing would read as a pass.
+            let refused = select(&scenes, Selection::Scene(&mobile[0].name), adapter).unwrap_err();
+            assert!(refused.contains(&mobile[0].name) && refused.contains("only a Metal run"), "{refused}");
+        }
+        assert!(select(&scenes, Selection::All, METAL).unwrap().left_out.is_empty());
+        // The backend the run forces decides, and the host where it forces none.
+        assert_eq!(Adapter::new(Some("metal"), "macos"), METAL);
+        assert_eq!(Adapter::new(Some("vulkan"), "linux"), LAVAPIPE);
+        assert_eq!(Adapter::new(Some("DX12"), "windows"), WARP);
+        assert_eq!(Adapter::new(None, "macos"), METAL);
+        assert_eq!(Adapter::new(Some(" "), "macos"), METAL, "a blank override forces none");
+        assert!(
+            !Adapter::new(None, "linux").mobile_cook && !Adapter::new(Some("vulkan"), "macos").mobile_cook
+        );
+    }
+
+    #[test]
+    fn a_selection_asks_for_the_mobile_cook_only_if_it_draws_it() {
+        let scenes = committed_scenes();
+        let needs = |selection, adapter| needs_on(&goldens(), selection, adapter).unwrap().mobile_content;
+        for scene in &scenes {
+            let mobile = scene.cook == Cook::Mobile;
+            assert_eq!(needs(Selection::Scene(&scene.name), METAL), mobile, "{}", scene.name);
+        }
+        assert!(needs(Selection::All, METAL));
+        assert!(!needs(Selection::All, LAVAPIPE) && !needs(Selection::All, WARP));
+        // CI's two Metal shards: the first cooks nothing more.
+        assert!(!needs(Selection::Shard(Shard { index: 1, count: 2 }), METAL));
+        assert!(needs(Selection::Shard(Shard { index: 2, count: 2 }), METAL));
+        // A run that selects one and wasn't given the cook stops before any scene.
+        let mobile = scenes.iter().find(|scene| scene.cook == Cook::Mobile).expect("one");
+        let content = |mobile| Paths {
+            sandbox: PathBuf::new(),
+            dev_sandbox: None,
+            content: PathBuf::from("desktop"),
+            mobile,
+            goldens: PathBuf::new(),
+            out: PathBuf::new(),
+        };
+        let given = content(Some(MobileContent { dir: PathBuf::from("mobile"), cook: None }));
+        assert_eq!(content_for(&given, mobile), Path::new("mobile"));
+        assert_eq!(content_for(&given, &scene("desktop", &[])), Path::new("desktop"));
+        if Adapter::of_this_run().mobile_cook {
+            let paths = Paths { goldens: goldens(), ..content(None) };
+            let refused = run(&paths, Mode::Compare, Selection::Scene(&mobile.name), DEFAULT_SCENE_TIMEOUT)
+                .unwrap_err();
+            assert!(refused.contains("--mobile-content"), "{refused}");
+        }
+    }
+
+    #[test]
+    fn a_mobile_cook_scene_is_another_scene_s_frame_on_the_other_cook() {
+        // Its twin draws the desktop cook with the same command line, so the two images side by side show what the
+        // mobile cook does and nothing else. Whoever changes one's arguments changes the other's.
+        let scenes = committed_scenes();
+        for scene in &scenes {
+            let mobile = scene.cook == Cook::Mobile;
+            assert_eq!(scene.name.starts_with("cook-"), mobile, "{}: `cook-` names these scenes", scene.name);
+            if mobile {
+                let twin = scenes
+                    .iter()
+                    .find(|other| other.cook == Cook::Desktop && other.args == scene.args)
+                    .unwrap_or_else(|| panic!("{} has no twin on the desktop cook", scene.name));
+                assert_eq!(twin.dev, scene.dev, "{} and {} play in one sandbox", scene.name, twin.name);
+                assert_eq!(twin.thresholds, scene.thresholds, "{} and {} share gates", scene.name, twin.name);
+            }
+        }
+    }
+
+    #[test]
+    fn re_taking_a_twin_alone_names_its_mobile_cook_scene() {
+        let scenes = committed_scenes();
+        let after = |selection| left_to_retake(&scenes, &select(&scenes, selection, METAL).unwrap());
+        assert_eq!(
+            after(Selection::Scene("cover-snow-shelter-mobile-low")),
+            ["cook-snow-shelter-mobile-low"]
+        );
+        assert!(after(Selection::Scene("cook-snow-shelter-mobile-low")).is_empty(), "it was just re-taken");
+        assert!(after(Selection::Scene("turntable")).is_empty(), "it has no scene on the mobile cook");
+        assert!(after(Selection::All).is_empty(), "a Metal run re-takes both");
+    }
+
+    #[test]
+    fn a_folder_that_isn_t_the_mobile_cook_is_refused() {
+        let dir = std::env::temp_dir().join(format!("sapphire_testkit_mobile_cook_{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        assert!(check_mobile_cook(&dir).is_err(), "it has no manifest");
+        let manifest = |keys: u8, cook: &str| {
+            let mut bytes = vec![0; 36 + 32 * usize::from(keys)];
+            bytes[28] = keys;
+            bytes[29] = cook.len() as u8;
+            bytes.extend(cook.bytes());
+            bytes.extend(b"\x05audio");
+            fs::write(dir.join("release.smanifest"), bytes).unwrap();
+        };
+        for keys in [0, 2] {
+            manifest(keys, "mobile");
+            assert_eq!(check_mobile_cook(&dir), Ok(()));
+            manifest(keys, "desktop");
+            assert!(check_mobile_cook(&dir).unwrap_err().contains("isn't the mobile cook"));
+        }
+        fs::write(dir.join("release.smanifest"), b"SMAN").unwrap();
+        assert!(check_mobile_cook(&dir).is_err(), "it's cut short");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_run_s_last_line_gives_the_mobile_cook_s_price() {
+        let timing =
+            |cook, status| Timing { scene: String::new(), cook, family: None, seconds: 30.0, status };
+        let desktop = timing(Cook::Desktop, Status::Ok);
+        let cook = Some(Duration::from_secs(300));
+        assert_eq!(mobile_cook_cost(&[desktop], cook), None);
+        assert_eq!(mobile_cook_cost(&[timing(Cook::Mobile, Status::LeftOut)], None), None);
+        let drawn = [
+            timing(Cook::Desktop, Status::Ok),
+            timing(Cook::Mobile, Status::Ok),
+            timing(Cook::Mobile, Status::Failed),
+        ];
+        assert_eq!(
+            mobile_cook_cost(&drawn, cook).as_deref(),
+            Some("the mobile cook: 2 scene(s) in 1.0 min after cooking it in 5.0, 6.0 min of this run")
+        );
+        assert_eq!(mobile_cook_cost(&drawn, None).as_deref(), Some("the mobile cook: 2 scene(s) in 1.0 min"));
     }
 
     #[test]
@@ -816,7 +1207,8 @@ mod tests {
             let slices = split(&[1; 95], count);
             assert!(slices.iter().enumerate().all(|(position, &slice)| slice == position % count), "{count}");
         }
-        assert_eq!(costs(&committed_scenes(), None), vec![1; committed_scenes().len()]);
+        let scenes = committed_scenes();
+        assert_eq!(costs(&scenes.iter().collect::<Vec<_>>(), None), vec![1; scenes.len()]);
         assert_eq!(Family::from_backend("metal"), None);
         assert_eq!(Family::from_backend("Vulkan"), Some(Family::Lavapipe));
         assert_eq!(Family::from_backend("dx12"), Some(Family::Warp));
@@ -826,13 +1218,14 @@ mod tests {
     fn a_scene_without_a_cost_still_lands_in_one_shard() {
         let mut scenes = committed_scenes();
         scenes.insert(3, scene("scene-added-since", &[]));
-        for family in [Family::Lavapipe, Family::Warp] {
-            let costs = costs(&scenes, Some(family));
-            assert_eq!(costs[3], *costs.iter().max().unwrap(), "{family:?}: counts as the costliest");
+        scenes.retain(|scene| scene.cook == Cook::Desktop);
+        for adapter in [LAVAPIPE, WARP] {
+            let costs = costs(&scenes.iter().collect::<Vec<_>>(), adapter.family);
+            assert_eq!(costs[3], *costs.iter().max().unwrap(), "{adapter:?}: counts as the costliest");
             for count in SHARD_COUNTS {
-                let shards = shards(&scenes, count, Some(family));
+                let shards = shards(&scenes, count, adapter);
                 let holding = shards.iter().filter(|shard| shard.contains(&"scene-added-since")).count();
-                assert_eq!(holding, 1, "{family:?}, {count} shards");
+                assert_eq!(holding, 1, "{adapter:?}, {count} shards");
                 assert_eq!(shards.iter().map(Vec::len).sum::<usize>(), scenes.len());
             }
         }
@@ -841,9 +1234,10 @@ mod tests {
     #[test]
     fn splitting_by_cost_shortens_ci_s_slowest_shard() {
         // CI's split: lavapipe in 5, WARP in 12.
-        let scenes = committed_scenes();
+        let scenes: Vec<Scene> =
+            committed_scenes().into_iter().filter(|scene| scene.cook == Cook::Desktop).collect();
         for (family, count) in [(Family::Lavapipe, 5), (Family::Warp, 12)] {
-            let costs = costs(&scenes, Some(family));
+            let costs = costs(&scenes.iter().collect::<Vec<_>>(), Some(family));
             let slowest = |slices: &[usize]| {
                 let mut loads = vec![0_u64; count];
                 slices.iter().zip(&costs).for_each(|(&slice, &cost)| loads[slice] += u64::from(cost));
@@ -864,8 +1258,9 @@ mod tests {
         // ambient scenes pin fog off instead. A zone's brings its grid and pins nothing, since it's its look, but
         // the benchmark district's: it gained a grid and reflection probes in M6 B4, and its scenes pin both off,
         // as M5 drew it; and the benchmark nature zone's, which pin off the fog volumes M6 V2 gave it.
+        // A `cook-` scene (M6 C18) is another's frame on the mobile cook, its arguments that one's.
         let (mut district, mut nature) = (0, 0);
-        for scene in committed_scenes() {
+        for scene in committed_scenes().into_iter().filter(|scene| scene.cook == Cook::Desktop) {
             let pinned = |flag: &str, value: &str| scene.args.windows(2).any(|pair| pair == [flag, value]);
             if scene.value("--zone").is_some_and(|zone| zone == "district" || zone.starts_with("district:")) {
                 assert!(
@@ -956,7 +1351,8 @@ mod tests {
     #[test]
     fn only_the_hud_scenes_draw_the_interface_and_they_cover_spec_5_17_s_aspect_ratios() {
         let mut sizes = Vec::new();
-        for scene in committed_scenes() {
+        // But the `cook-` scenes (M6 C18), each its twin's frame at its twin's size.
+        for scene in committed_scenes().into_iter().filter(|scene| scene.cook == Cook::Desktop) {
             let hud = scene.has("--hud");
             // `arena-fight-hit`, `arena-skirmish`, `arena-boss`, `arena-captain` and the ward's fights show the
             // bars reading a real fight. A cut-in (M5 L10) plays under the HUD, so every `cutin-` scene draws it.
@@ -1047,6 +1443,7 @@ mod tests {
             sandbox: PathBuf::new(),
             dev_sandbox: None,
             content: PathBuf::new(),
+            mobile: None,
             goldens: goldens(),
             out: PathBuf::new(),
         };
@@ -1187,6 +1584,7 @@ mod tests {
             sandbox: PathBuf::from("unused"),
             dev_sandbox: None,
             content: PathBuf::from("unused"),
+            mobile: None,
             goldens: goldens(),
             out: PathBuf::from("unused"),
         };
@@ -1205,6 +1603,7 @@ mod tests {
             sandbox: PathBuf::from("shipping"),
             dev_sandbox: Some(PathBuf::from("dev")),
             content: PathBuf::new(),
+            mobile: None,
             goldens: PathBuf::new(),
             out: PathBuf::new(),
         };
@@ -1224,17 +1623,18 @@ mod tests {
             sandbox: PathBuf::from("unused"),
             dev_sandbox: None,
             content: PathBuf::from("unused"),
+            mobile: None,
             goldens: goldens(),
             out: PathBuf::from("unused"),
         };
         let scenes = committed_scenes();
-        let needs = |name: &str| needs_dev(&paths.goldens, Selection::Scene(name)).unwrap();
+        let needs = |selection| needs_on(&paths.goldens, selection, METAL).unwrap().dev_sandbox;
         let shipping = scenes.iter().find(|scene| !scene.dev).expect("a shipping scene");
-        assert!(!needs(&shipping.name));
+        assert!(!needs(Selection::Scene(&shipping.name)));
         let dev: Vec<&Scene> = scenes.iter().filter(|scene| scene.dev).collect();
-        assert_eq!(needs_dev(&paths.goldens, Selection::All).unwrap(), !dev.is_empty());
+        assert_eq!(needs(Selection::All), !dev.is_empty());
         for scene in dev {
-            assert!(needs(&scene.name), "{}", scene.name);
+            assert!(needs(Selection::Scene(&scene.name)), "{}", scene.name);
             let refused =
                 run(&paths, Mode::Compare, Selection::Scene(&scene.name), DEFAULT_SCENE_TIMEOUT).unwrap_err();
             assert!(refused.contains("--dev-sandbox"), "{refused}");
@@ -1390,11 +1790,14 @@ mod tests {
             sandbox: PathBuf::from("unused"),
             dev_sandbox: None,
             content: PathBuf::from("unused"),
+            mobile: None,
             goldens: dir.join("goldens"),
             out: dir.join("out"),
         };
         let scenes: Vec<Scene> = expected.iter().map(|&(name, _)| scene(name, &["--plain-post"])).collect();
-        let selected: Vec<&Scene> = scenes.iter().collect();
+        // A fake is lavapipe's (its adapter record), which leaves out a scene that draws the mobile cook.
+        let phone = Scene { cook: Cook::Mobile, ..scene("fake-phone", &["--tier", "mobile-low"]) };
+        let selected = Selected { drawn: scenes.iter().collect(), left_out: vec![&phone] };
         let timeout = Duration::from_secs(3);
         let golden_of = |name: &str| paths.goldens.join(format!("{name}.vulkan-lavapipe.png"));
         if mode == Mode::Compare {
@@ -1456,10 +1859,15 @@ mod tests {
         // Timings cover every scene in order, with the original real-time deadline and slack.
         let timings = fs::read_to_string(paths.out.join("timings.json")).unwrap();
         let entries: Vec<&str> = timings.lines().filter(|line| line.contains("\"scene\"")).collect();
-        assert_eq!(entries.len(), expected.len(), "{timings}");
-        for (entry, &(scene, status)) in entries.iter().zip(expected) {
+        assert_eq!(entries.len(), 1 + expected.len(), "{timings}");
+        // The one left out is there, as that and not as passed, on no family.
+        let left_out = r#""scene": "fake-phone", "cook": "mobile", "family": null, "seconds": 0.000, "status": "left-out""#;
+        assert!(entries[0].contains(left_out), "{timings}");
+        assert!(!paths.out.join("fake-phone.log").exists(), "it never started");
+        for (entry, &(scene, status)) in entries[1..].iter().zip(expected) {
             assert!(entry.contains(&format!("\"scene\": \"{scene}\"")), "{entry}");
             assert!(entry.contains(&format!("\"status\": \"{status}\"")), "{entry}");
+            assert!(entry.contains("\"cook\": \"desktop\""), "{entry}");
             assert!(entry.contains("\"family\": \"vulkan-lavapipe\""), "{entry}");
             let seconds: f64 = entry
                 .split("\"seconds\": ")

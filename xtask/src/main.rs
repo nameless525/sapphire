@@ -206,7 +206,9 @@ Commands:
       no golden for this backend family fails in CI and is skipped locally. --update
       writes this family's goldens instead. --shard renders slice <index> of <count>
       (from 1), split by the scenes' CI times on the backend family SAPPHIRE_GPU_BACKEND
-      forces; CI splits the slow backends' scenes across runners with it. A scene still
+      forces; CI splits the slow backends' scenes across runners with it. A scene that says
+      `cook: mobile` draws the mobile cook, which the run cooks only then and only Metal
+      draws: they are all in the last shard, and another backend leaves them out. A scene still
       running after --scene-timeout (default 900) is stopped and fails. Each scene's
       output is in target/golden/<scene>.log, and their times in timings.json there.
   counts [--update] [--differences <file>] [--walk <name>]... [--walk-timeout <seconds>]

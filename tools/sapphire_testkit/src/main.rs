@@ -13,26 +13,32 @@ use sapphire_testkit::flashes::{FlashAnalyser, Verdict};
 use sapphire_testkit::golden::{self, Image, Thresholds};
 use sapphire_testkit::look::{Lines, Region, Spread};
 use sapphire_testkit::scale::{self, manifest::ScaleBench};
-use sapphire_testkit::scenes::{self, DEFAULT_SCENE_TIMEOUT, Mode, Paths, Selection};
+use sapphire_testkit::scenes::{self, DEFAULT_SCENE_TIMEOUT, MobileContent, Mode, Paths, Selection};
 use sapphire_testkit::store_shots;
 
 const USAGE: &str = "\
 Usage:
-  sapphire_testkit golden --sandbox <exe> [--dev-sandbox <exe>] --content <dir> --goldens <dir>
-                          --out <dir> [--update] [--scene <name> | --shard <index>/<count>]
-                          [--scene-timeout <seconds>]
+  sapphire_testkit golden --sandbox <exe> [--dev-sandbox <exe>] --content <dir>
+                          [--mobile-content <dir> [--mobile-cook-seconds <seconds>]]
+                          --goldens <dir> --out <dir> [--update]
+                          [--scene <name> | --shard <index>/<count>] [--scene-timeout <seconds>]
       Render the golden scenes with the sandbox and compare them with the goldens. A scene
       that says `dev: true` plays in --dev-sandbox, the sandbox built with `--features dev`;
-      a run that selects one without it fails before any scene.
+      a run that selects one without it fails before any scene. --content is the desktop cook,
+      and --mobile-content the mobile one, which a scene that says `cook: mobile` draws, with
+      the same rule: only Metal draws those, so a run on another backend leaves them out and
+      names them. --mobile-cook-seconds is how long that cook took, for the run's last line.
       --shard renders slice <index> of <count> (from 1), so CI can split a backend's scenes
       across runners: split by the scenes' CI times for the family SAPPHIRE_GPU_BACKEND
-      forces (vulkan: lavapipe, dx12: WARP), otherwise every <count>-th scene.
+      forces (vulkan: lavapipe, dx12: WARP), otherwise every <count>-th scene. The last slice
+      takes every scene that draws the mobile cook, so one runner cooks it.
       --scene-timeout stops a scene's sandbox after that long and fails the scene
       (default 900). Each scene's output is in <out>/<scene>.log, and every scene's time
       in <out>/timings.json.
-  sapphire_testkit golden-needs-dev --goldens <dir> [--scene <name> | --shard <index>/<count>]
-      Print `dev` if a scene the same selection picks plays in the development sandbox, else
-      `shipping`: what `cargo xtask golden` asks before building one.
+  sapphire_testkit golden-needs --goldens <dir> [--scene <name> | --shard <index>/<count>]
+      Print what the scenes the same selection picks need past the shipping sandbox and the
+      desktop cook, a line each: `dev-sandbox`, `mobile-content`. `cargo xtask golden` asks
+      before building or cooking either.
   sapphire_testkit store-shots --sandbox <exe> --content <dir> --tests <dir> --out <dir>
                                [--scene-timeout <seconds>]
       Draw the stores' screenshots (sapphire_testkit::store_shots) into <out>/<store>/<size>/
@@ -133,7 +139,7 @@ fn main() -> ExitCode {
 fn run(mut args: Vec<String>) -> Result<Vec<String>, String> {
     match args.first().map(String::as_str) {
         Some("golden" | "store-shots") => {}
-        Some("golden-needs-dev") => return golden_needs_dev(args.split_off(1)).map(|()| Vec::new()),
+        Some("golden-needs") => return golden_needs(args.split_off(1)).map(|()| Vec::new()),
         Some("measure") => return measure(&args[1..]).map(|()| Vec::new()),
         Some("compare") => return compare(&args[1..]).map(|()| Vec::new()),
         Some("flashes") => return flashes(&args[1..]),
@@ -142,7 +148,7 @@ fn run(mut args: Vec<String>) -> Result<Vec<String>, String> {
         Some("phone") => return phone(args.split_off(1)),
         _ => {
             return Err(
-                "expected the `golden`, `golden-needs-dev`, `store-shots`, `counts`, `scale`, `phone`, `measure`, \
+                "expected the `golden`, `golden-needs`, `store-shots`, `counts`, `scale`, `phone`, `measure`, \
                  `compare` or `flashes` command"
                     .into(),
             );
@@ -157,12 +163,19 @@ fn run(mut args: Vec<String>) -> Result<Vec<String>, String> {
         (i < args.len()).then(|| args.remove(i)).map(Some).ok_or_else(|| format!("{name} needs a value"))
     };
     let dev_sandbox = value("--dev-sandbox")?.map(PathBuf::from);
+    let mobile_content = value("--mobile-content")?.map(PathBuf::from);
+    let mobile_cook = value("--mobile-cook-seconds")?
+        .map(|text| whole_seconds("--mobile-cook-seconds", &text))
+        .transpose()?;
     let mut path = |name: &str| value(name)?.map(PathBuf::from).ok_or_else(|| format!("missing {name}"));
     if shots {
         if dev_sandbox.is_some() {
             return Err(
                 "store-shots plays every shot in the shipping sandbox: it takes no --dev-sandbox".into()
             );
+        }
+        if mobile_content.is_some() || mobile_cook.is_some() {
+            return Err("store-shots draws the desktop cook alone: it takes no --mobile-content".into());
         }
         let paths = store_shots::Paths {
             sandbox: path("--sandbox")?,
@@ -176,10 +189,14 @@ fn run(mut args: Vec<String>) -> Result<Vec<String>, String> {
         }
         return store_shots::run(&paths, timeout);
     }
+    if mobile_content.is_none() && mobile_cook.is_some() {
+        return Err("--mobile-cook-seconds is --mobile-content's".into());
+    }
     let paths = Paths {
         sandbox: path("--sandbox")?,
         dev_sandbox,
         content: path("--content")?,
+        mobile: mobile_content.map(|dir| MobileContent { dir, cook: mobile_cook }),
         goldens: path("--goldens")?,
         out: path("--out")?,
     };
@@ -202,9 +219,9 @@ fn selection(scene: Option<&str>, shard: Option<scenes::Shard>) -> Result<Select
     }
 }
 
-/// `golden-needs-dev`: whether the selection plays a scene in the development sandbox.
-#[allow(clippy::print_stdout, reason = "the word is the command's output, for xtask to read")]
-fn golden_needs_dev(mut args: Vec<String>) -> Result<(), String> {
+/// `golden-needs`: what the selection's scenes need that a run doesn't always build or cook.
+#[allow(clippy::print_stdout, reason = "the words are the command's output, for xtask to read")]
+fn golden_needs(mut args: Vec<String>) -> Result<(), String> {
     let mut value = |name: &str| -> Result<Option<String>, String> {
         let Some(i) = args.iter().position(|arg| arg == name) else { return Ok(None) };
         args.remove(i);
@@ -216,8 +233,13 @@ fn golden_needs_dev(mut args: Vec<String>) -> Result<(), String> {
     if let Some(unexpected) = args.first() {
         return Err(format!("unexpected argument `{unexpected}`"));
     }
-    let dev = scenes::needs_dev(&goldens, selection(scene.as_deref(), shard)?)?;
-    println!("{}", if dev { "dev" } else { "shipping" });
+    let needs = scenes::needs(&goldens, selection(scene.as_deref(), shard)?)?;
+    if needs.dev_sandbox {
+        println!("dev-sandbox");
+    }
+    if needs.mobile_content {
+        println!("mobile-content");
+    }
     Ok(())
 }
 
@@ -454,12 +476,13 @@ fn timeout(text: Option<String>) -> Result<Duration, String> {
 
 /// A flag's whole seconds from 1, or `default`.
 fn seconds(flag: &str, text: Option<String>, default: Duration) -> Result<Duration, String> {
-    match text {
-        Some(text) => match text.parse::<u64>() {
-            Ok(seconds) if seconds > 0 => Ok(Duration::from_secs(seconds)),
-            _ => Err(format!("invalid {flag} {text:?}: expected whole seconds from 1")),
-        },
-        None => Ok(default),
+    text.map_or(Ok(default), |text| whole_seconds(flag, &text))
+}
+
+fn whole_seconds(flag: &str, text: &str) -> Result<Duration, String> {
+    match text.parse::<u64>() {
+        Ok(seconds) if seconds > 0 => Ok(Duration::from_secs(seconds)),
+        _ => Err(format!("invalid {flag} {text:?}: expected whole seconds from 1")),
     }
 }
 

@@ -597,7 +597,7 @@
                 wind: (volumes: 4, cpu_volumes: 4),
                 precipitation: (drops: 3000, splashes: true, far_sheets: 2, curl: true),
                 beams: (cap: 4),
-                water: (scene_depth: false, reflection: Probe, ripple_layers: 2, sparkles: false, bed_band: false, waves: 4,
+                water: (scene_depth: false, reflection: Probe, ripple_layers: 2, sparkles: false, bed_band: true, waves: 4,
                     flow_phases: 2, ocean: (rings: 5, cells: 32, spacing: 1.0, waves: true, shore: true),
                     rain_rings: 1, whitecaps: true, floaters: 32, ring_events: 16, caustics: Surface),
                 foliage_field: (enabled: true, level_distances: (30, 70, 120), max_draws: 60, proxies: true, crossfade: false, impostors: true, grass_ring: 40),

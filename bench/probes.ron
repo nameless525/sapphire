@@ -2863,6 +2863,45 @@
                 share: Some((of: "the trace's pixels on the sea", row: 40, part: "ssr marched", whole: Some("ssr pixels"))),
                 seen: [(row: "ssr marched", least: 60000, tier_least: {"mobile-high": 48000, "mobile-low": 48000}, counted: true)],
             ),
+            // H8a: the water's look (`--water-look on|off`, dev builds: off draws every foam line, film and ripple as
+            // they were, over the same info textures, presets and colours), on `nature-walk`'s arguments past the river
+            // and the lake (a lap, as it runs) and `nature-coast`'s along the sea, both at 13:00. All of it is in the
+            // main pass, so its price is `gpu main`'s. The subject drew if `water look draws` reaches 1 on the `on` arm
+            // on every tier, and 0 on `off`. The kill line (H8a's row): over 0.1 ms of `gpu main` at 1440p on
+            // Desktop-High or 0.05 ms on Mobile-High, where the second ripple layer goes first. Only the coast's
+            // prices the bank: the beach the margin's copy shades, up to 10 m inland, lies inside the sea's bounds,
+            // which fill the picture already, so its cost shows in `gpu main` alone; `water bank draws` says the copy
+            // drew, and it draws none on `off`.
+            (
+                name: "water-look",
+                about: "the nature walk in the midday sun, its river and lake with the water's look as it ships and without",
+                args: [
+                    "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "13", "--no-hot-reload", "--live-link",
+                    "off",
+                ],
+                tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
+                frames: Lap,
+                read: [Cpu, Gpu, Counts],
+                variants: [(name: "on", args: ["--water-look", "on"]), (name: "off", args: ["--water-look", "off"])],
+                rows: ["gpu frame", "gpu main", "water look draws", "water bound pixels"],
+                settles: ["H8a"],
+                seen: [(row: "water look draws", arm: Some("on"), least: 1)],
+            ),
+            (
+                name: "water-look-coast",
+                about: "the coast walked in the midday sun, its sea and beach with the water's look as it ships and without",
+                args: [
+                    "--zone", "nature", "--zone-walk", "coast", "--time-of-day", "13", "--no-hot-reload", "--live-link",
+                    "off",
+                ],
+                tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
+                frames: Count(3800),
+                read: [Cpu, Gpu, Counts],
+                variants: [(name: "on", args: ["--water-look", "on"]), (name: "off", args: ["--water-look", "off"])],
+                rows: ["gpu frame", "gpu main", "water look draws", "water bank draws", "water bound pixels"],
+                settles: ["H8a"],
+                seen: [(row: "water look draws", arm: Some("on"), least: 1)],
+            ),
             // H6: the rain's rings on water and the sea's whitecaps (`--rain-on-water on|off`, dev builds; off rings no
             // water and breaks no whitecaps), from the lake's shore (`water-surface`'s view) in `nature-rain`'s storm
             // arm's weather (the tool's storm over the plan's rain, its sea 1.0, a storm share of 1); on every tier but

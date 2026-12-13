@@ -57,9 +57,9 @@ use sapphire_render::{
     CharacterLighting, ColorGrade, DirectionalLight, Fog, FramePacket, FramePacketRing, FroxelAir, HeightFog,
     InstanceId, LightKind, LocalLight, MainDepth, MaterialDrive, MaterialHandle, MeshInstance, Msaa,
     PipelineInventory, PostEffects, PostParams, PrecipitationFrame, PrecipitationSettings, RenderSettings,
-    RenderStats, Renderer, RingEvent, ScreenReflections, ShaderFile, ShelterMap, SkyGradient, ToneCurve,
-    Underwater, VfxBend, VfxDistortion, ViewData, Vignette, WaterFall, WaterFalls, WaterHandle, WaterInfo,
-    WaterLook, WaterSettings, WaterSurface, Weather,
+    RenderStats, Renderer, RingEvent, ScreenReflections, ShaderFile, ShaderSources, ShelterMap, SkyGradient,
+    ToneCurve, Underwater, VfxBend, VfxDistortion, ViewData, Vignette, WaterFall, WaterFalls, WaterHandle,
+    WaterInfo, WaterLook, WaterSettings, WaterSurface, Weather,
 };
 use sapphire_rhi::{GpuContext, GpuContextDesc, GpuInstance, GpuInstanceDesc, wgpu};
 use sapphire_zone::water::drawn::{INLAND, InfoTexel, OPEN_SEA, read, texel};
@@ -723,7 +723,8 @@ fn a_body_draws_its_own_material_and_the_renderers_without_one() {
     );
 }
 
-/// Foam covers a strip on the shore line whole and leaves one two metres out with none, its band alone.
+/// Foam lies where the water moves (M6 H8a): along the shore of a fast current, whole on the shore line and none two
+/// metres out, its band alone there; and none at all on still water, or along a slow current's bank.
 #[test]
 #[ignore = "needs a GPU"]
 fn foam_lies_along_the_shore_alone() {
@@ -737,7 +738,19 @@ fn foam_lies_along_the_shore_alone() {
     };
     let mut harness = Harness::new(settings(), AMBIENT);
     let material = harness.material(&document);
-    harness.lake(&lake, Some(material));
+    let still = harness.lake(&lake, Some(material));
+    let calm = harness.settle(2);
+    harness.renderer.free_water(still);
+    let slow = harness.lake(&Lake::new(strips, 4).running(1.0), Some(material));
+    let slowly = harness.settle(2);
+    harness.renderer.free_water(slow);
+    for index in 0..4 {
+        for (frame, name) in [(&calm, "still water"), (&slowly, "a slow current")] {
+            let seen = frame.at(Lake::strip(index));
+            assert!(seen.y < 0.1 * seen.x.max(0.1), "{name} draws no foam in strip {index}: {seen}");
+        }
+    }
+    harness.lake(&Lake::new(strips, 4).running(3.0), Some(material));
     let frame = harness.settle(2);
     let at = |index| frame.at(Lake::strip(index));
     assert!(at(0).y > 0.9 && at(0).x < 0.05, "foam on the shore line: {}", at(0));
@@ -787,7 +800,7 @@ fn sparkles_hold_their_light_under_quarter_pixel_turns() {
 }
 
 /// From above, the surface draws and the underside doesn't; from below, the underside alone; a camera at the
-/// surface's height draws both. Each draw counts its triangles.
+/// surface's height draws both. Each draw counts its triangles, the surface's bank copy's too (M6 H8a).
 #[test]
 #[ignore = "needs a GPU"]
 fn the_underside_draws_only_from_below() {
@@ -796,7 +809,8 @@ fn the_underside_draws_only_from_below() {
     harness.lake(&lake, None);
     let above = harness.settle(2);
     assert_eq!((above.stats.water.draws, above.stats.water.underside_draws), (1, 0));
-    assert_eq!(above.stats.water.triangles, lake.indices.len() as u64 / 3);
+    assert_eq!(above.stats.water.bank_draws, 1);
+    assert_eq!(above.stats.water.triangles, 2 * (lake.indices.len() as u64 / 3));
     assert!(above.covered() > 100, "the surface drawn from above");
     assert!(above.stats.water.bound_pixels > 0);
 
@@ -984,7 +998,7 @@ fn foam_rings_what_stands_in_the_water() {
         let document = WaterMaterial { foam: Foam { width, ..Foam::default() }, ..still() };
         let material = harness.material(&document);
         harness.wall(WALL, 1.0, (-1.5, 1.0));
-        harness.lake(&Lake::new(OPEN, 4), Some(material));
+        harness.lake(&Lake::new(OPEN, 4).running(3.0), Some(material));
         harness.settle(16)
     };
     let (bare, foamed) = (draw(0.0), draw(0.35));
@@ -1042,7 +1056,7 @@ fn foam_leaves_what_stays_under_the_surface() {
             Vec3::new(-FRONT, top, -FRONT),
         ];
         harness.quad(corners, Vec3::Y, &EnvironmentMaterial::default());
-        harness.lake(&Lake::new(OPEN, 4), Some(material));
+        harness.lake(&Lake::new(OPEN, 4).running(3.0), Some(material));
         harness.settle(16)
     };
     let foamed = |top: f32| {
@@ -1221,7 +1235,7 @@ fn cs_waves(@builtin(global_invocation_id) id: vec3<u32>) {{
     let point = points[id.x];
     let count = u32(point.w);
     results[2u * id.x] = vec4<f32>(waves_displacement(tested, count, point.xy, point.z), 0.0);
-    results[2u * id.x + 1u] = vec4<f32>(waves_slope(tested, count, point.xy, point.z), 0.0, 0.0);
+    results[2u * id.x + 1u] = vec4<f32>(waves_slope(tested, count, point.xy, point.z, 0.0), 0.0, 0.0);
 }}
 ",
             ShaderFile::join_compiled_in(&[ShaderFile::Frame, ShaderFile::Materials, ShaderFile::Waves]),
@@ -1878,7 +1892,7 @@ fn cs_shore(@builtin(global_invocation_id) id: vec3<u32>) {{
     let train = coast[1].xy;
     let keep = coast[1].z;
     let swell = waves_displacement(tested, count, point.xy, point.z);
-    let slope = waves_slope(tested, count, point.xy, point.z);
+    let slope = waves_slope(tested, count, point.xy, point.z, 0.0);
     results[2u * id.x] = vec4<f32>(shore_moved(swell, info, train, point.z, keep), info.depth);
     results[2u * id.x + 1u] = vec4<f32>(shore_slope(slope, info, train, point.z, keep), info.shore, 0.0);
 }}
@@ -2723,7 +2737,7 @@ fn foam_leaves_a_swimmers_back_just_under_the_surface() {
             Vec3::new(-HALF_TOP, top, -HALF_TOP),
         ];
         harness.quad(corners, Vec3::Y, &EnvironmentMaterial::default());
-        harness.lake(&Lake::new(OPEN, 4), Some(material));
+        harness.lake(&Lake::new(OPEN, 4).running(3.0), Some(material));
         harness.settle(16)
     };
     let foamed = |top: f32, front: bool| {
@@ -3164,4 +3178,109 @@ fn froxel_fog_stops_at_the_seas_plane() {
     assert!(under.abs().max_element() < 0.01, "the lamp under the plane adds nothing to the sea: {under}");
     let (over, _, _) = added(true, above);
     assert!(over.min_element() > 0.02, "the lamp above it lights the air in front of the sea: {over}");
+}
+
+/// Every water pixel is drawn once on a shore (M6 H8a), on every shipped tier: a lake's gentle bank, a pool's steep
+/// one, a river's and the sea's beach, seen from the land out over the water. The surface's own shading is swapped
+/// for a fixed half-transparent red over the black frame, so a pixel drawn once holds 0.5 and one drawn twice 0.75
+/// or more; the wet bank's film is green. The bank's copy of the margin draws the film alone: where its ray reaches
+/// the water, the flat surface draws it. Where the frame reads no scene depth, the film shows on the bank.
+#[test]
+#[ignore = "needs a GPU"]
+fn every_water_pixel_on_a_shore_is_drawn_once() {
+    let instance = GpuInstance::new(&GpuInstanceDesc::default()).expect("instance");
+    let gpu = Arc::new(GpuContext::new(&instance, &GpuContextDesc::default(), None).expect("device"));
+    let mut marking = ShaderSources::compiled_in();
+    let mut water = marking.get(ShaderFile::Water).to_string();
+    for (from, to) in [
+        (
+            "@fragment\nfn fs_water(vertex: WaterVaryings) -> @location(0) vec4<f32> {",
+            "fn fs_water_shaded(vertex: WaterVaryings) -> vec4<f32> {",
+        ),
+        ("return water_bank(margin, dir, footprint);", "return vec4<f32>(-1.0);"),
+    ] {
+        assert_eq!(water.matches(from).count(), 1, "{from}");
+        water = water.replace(from, to);
+    }
+    water.push_str(
+        "
+@fragment
+fn fs_water(vertex: WaterVaryings) -> @location(0) vec4<f32> {
+    let shaded = fs_water_shaded(vertex);
+    return select(vec4<f32>(0.5, 0.0, 0.0, 0.5), vec4<f32>(0.0, 0.5, 0.0, 0.5), shaded.a < 0.0);
+}
+",
+    );
+    marking.set(ShaderFile::Water, water);
+    // A lake whose two −x strips are its bank, `ground` metres over the water and 1.5 and 0.5 m from the shore, and
+    // whose two +x strips are water `depth` metres deep, 0.5 and 1.5 m out.
+    let banked = |ground: [f32; 2], depth: [f32; 2]| {
+        let mut lake = Lake::new(OPEN, 8);
+        let side = (2.0 * HALF) as usize;
+        let strips = [(-ground[0], -1.5), (-ground[1], -0.5), (depth[0], 0.5), (depth[1], 1.5)];
+        for (index, held) in lake.texels.iter_mut().enumerate() {
+            let (depth, shore) = strips[index % side];
+            *held = texel(depth, shore, [0.0; 2]);
+        }
+        lake
+    };
+    let (origin, size, (width, height), texels) = beach();
+    let coast = WaterInfo { origin, texel: size, width, height, texels: &texels, flow_scale: 0.0 };
+    // The linear red and green each pixel holds.
+    let channels = |frame: &Frame| -> Vec<(f32, f32)> {
+        frame.pixels.iter().map(|pixel| (srgb_to_linear(pixel[0]), srgb_to_linear(pixel[1]))).collect()
+    };
+    for tier in TierTable::shipped().tiers() {
+        let settings = tier.render_settings();
+        for shore in ["lake", "pool", "river", "coast"] {
+            let mut harness = Harness::on(gpu.clone(), settings, AMBIENT);
+            harness.renderer.set_shader_sources(&marking).expect("the marked water builds");
+            let material = harness.material(&still());
+            let look =
+                WaterLook { material: Some(material), probe: None, shown: true, ..WaterLook::default() };
+            match shore {
+                "coast" => {
+                    harness.camera = CameraData::look_at(
+                        Vec3::new(-9.0, 2.5, 0.0),
+                        Vec3::new(6.0, -1.0, 0.0),
+                        Vec3::Y,
+                        FOV,
+                        1.0,
+                        0.05,
+                    );
+                    harness.renderer.upload_sea(0.0, Some(coast), look).expect("a sea");
+                }
+                _ => {
+                    harness.camera = CameraData::look_at(
+                        Vec3::new(-3.5, 1.2, 0.0),
+                        Vec3::new(1.5, 0.0, 0.0),
+                        Vec3::Y,
+                        FOV,
+                        1.0,
+                        0.05,
+                    );
+                    let lake = match shore {
+                        "lake" => banked([0.3, 0.1], [0.2, 0.6]),
+                        "pool" => banked([0.5, 0.45], [1.2, 1.5]),
+                        _ => banked([0.3, 0.1], [0.2, 0.6]).running(1.5),
+                    };
+                    harness.lake(&lake, Some(material));
+                }
+            }
+            let frame = harness.settle(3);
+            let drawn = channels(&frame);
+            let once = drawn.iter().filter(|(red, _)| *red > 0.4).count();
+            let twice = drawn.iter().filter(|(red, _)| *red > 0.62).count();
+            let film = drawn.iter().filter(|(_, green)| *green > 0.3).count();
+            assert!(
+                once > (SIDE * SIDE / 8) as usize,
+                "{:?}, {shore}: the water draws: {once} pixels",
+                tier.id
+            );
+            assert_eq!(twice, 0, "{:?}, {shore}: water drawn twice at {twice} pixels of {once}", tier.id);
+            if !settings.water.scene_depth {
+                assert!(film > 0, "{:?}, {shore}: the bank's copy draws the film", tier.id);
+            }
+        }
+    }
 }

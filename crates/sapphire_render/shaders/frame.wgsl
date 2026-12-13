@@ -784,6 +784,10 @@ const UNDER_WATER_RISE: f32 = 0.6;
 // into it, the sky and the key light, so a dive is bright by day and dark at night and under a storm, lighter towards
 // the surface. Never by the ambient light from below, the ground's, which leaves open water near black at noon.
 fn under_water_light(dir: vec3<f32>) -> vec3<f32> {
+    if frame.under_water.surface.z <= 0.5 {
+        // Without the water's look, by the light from below, as before it.
+        return frame.under_water.color.rgb * ambient_light(vec3<f32>(0.0, -1.0, 0.0));
+    }
     // The sun's alone, by day, as much as it gathers into caustics (`frame.time.y`): the moon's light leaves the night
     // dark, and a storm's sea a storm's.
     let key = frame.sun_radiance.rgb * (UNDER_WATER_KEY * saturate(frame.sun_direction.y) * frame.time.y);

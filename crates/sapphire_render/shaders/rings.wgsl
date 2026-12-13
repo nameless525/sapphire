@@ -21,7 +21,7 @@
 //
 // Ring events at points (M6 W5, `sapphire_render::water::RingEvent`): a swimmer's stroke, an entry, a dive, a leave,
 // or a point of a moving swimmer's wake, each a ring of its own from where and when it started, its age given by
-// the CPU, so nothing wraps with the clock. `event_ring_slope` is one event's slope, as `ring_in_cell` is one rain
+// the CPU, so nothing wraps with the clock. `event_ring` is one event's slope, as `ring_in_cell` is one rain
 // cell's: a packet of longer waves than the rain's, spreading at EVENT_RING_SPEED and fading over EVENT_RING_LIFE,
 // both by the event's size. A wake is a run of such rings along the swimmer's path, one every so many metres: each
 // spreads slower than she swims, so behind her they meet in a V at the angle whose sine is their speed over hers,
@@ -75,8 +75,15 @@ fn ring_hash(cell: vec2<i32>, salt: u32) -> vec4<f32> {
     return vec4<f32>(v >> vec4<u32>(8u)) * (1.0 / 16777216.0);
 }
 
-// The slope one cell's ring raises at `point`, in cell units of layer `index`'s lattice, at `time`.
-fn ring_in_cell(cell: vec2<f32>, index: u32, point: vec2<f32>, time: f32) -> vec2<f32> {
+// How far the rings' crests' foam shows at a pixel covering `footprint` meters (M6 H8a): a crest is the whole packet's
+// width, over twice its waves' length, so it shows twice as far as they do.
+fn ring_crest_fade(footprint: f32) -> f32 {
+    return ring_fade(0.5 * footprint);
+}
+
+// The slope one cell's ring raises at `point`, in cell units of layer `index`'s lattice, at `time` (xy), and its
+// packet's strength there, 0 to 1 of RING_TILT's (z): a smooth bump over its crest, which the waves in it don't break.
+fn ring_in_cell(cell: vec2<f32>, index: u32, point: vec2<f32>, time: f32) -> vec3<f32> {
     let lattice = vec2<i32>(cell);
     // When in the period the cell's rings start, then where this period's starts and whether it does.
     let start = ring_hash(lattice, index * 0x632be5abu).x;
@@ -87,13 +94,13 @@ fn ring_in_cell(cell: vec2<f32>, index: u32, point: vec2<f32>, time: f32) -> vec
     let hour = bitcast<u32>(i32(period) % 3600);
     let ring = ring_hash(lattice, index * 0x632be5abu + 0x85ebca6bu + hour * 0x27d4eb2fu);
     if age >= RING_LIFE || ring.z >= frame.rain.y {
-        return vec2<f32>(0.0);
+        return vec3<f32>(0.0);
     }
     let toward = (point - (cell + ring.xy)) * RING_CELL;
     let radius = length(toward);
     let off = radius - RING_SPEED * age;
     if abs(off) >= RING_HALF_WIDTH {
-        return vec2<f32>(0.0);
+        return vec3<f32>(0.0);
     }
     // The packet: (1 - (off / w)²)² × sin(k off) / k, a few waves under a smooth bump; its rise along the radius.
     let k = 6.2831853 / RING_WAVELENGTH;
@@ -103,14 +110,15 @@ fn ring_in_cell(cell: vec2<f32>, index: u32, point: vec2<f32>, time: f32) -> vec
     let rise = bump_rise * sin(k * off) / k + bump * cos(k * off);
     let fade = 1.0 - age / RING_LIFE;
     let strength = RING_TILT * fade * fade * (0.6 + 0.4 * ring.w);
-    return toward / max(radius, 1e-4) * (strength * rise);
+    return vec3<f32>(toward / max(radius, 1e-4) * (strength * rise), strength * bump / RING_TILT);
 }
 
 // The slope (rise per metre along world X and Z) the rain's ring layer `index` raises on a surface at `ground`
-// (world XZ) at `time` (the shaders' clock, `frame.time.x`); 0 past the frame's layers.
-fn ring_slope(index: u32, ground: vec2<f32>, time: f32) -> vec2<f32> {
+// (world XZ) at `time` (the shaders' clock, `frame.time.x`) (xy), and its packets' strength there (z); 0 past the
+// frame's layers.
+fn ring_layer(index: u32, ground: vec2<f32>, time: f32) -> vec3<f32> {
     if index >= u32(frame.rain.x) {
-        return vec2<f32>(0.0);
+        return vec3<f32>(0.0);
     }
     let shift = fract(vec2<f32>(0.37, 0.71) * f32(index));
     let point = ground / RING_CELL + shift;
@@ -121,6 +129,11 @@ fn ring_slope(index: u32, ground: vec2<f32>, time: f32) -> vec2<f32> {
     slope += ring_in_cell(low + vec2<f32>(0.0, 1.0), index, point, time);
     slope += ring_in_cell(low + vec2<f32>(1.0, 1.0), index, point, time);
     return slope;
+}
+
+// The slope alone (`ring_layer`).
+fn ring_slope(index: u32, ground: vec2<f32>, time: f32) -> vec2<f32> {
+    return ring_layer(index, ground, time).xy;
 }
 
 // A ring event's crest speed at size 1, metres a second (`water::RING_EVENT_SPEED`), and how long one lasts, seconds
@@ -146,21 +159,27 @@ fn event_ring_fade(footprint: f32) -> f32 {
     return 1.0 - smoothstep(EVENT_RING_FADE.x, EVENT_RING_FADE.y, footprint);
 }
 
+// How far their crests' foam shows (M6 H8a), twice as far, as the rain's (`ring_crest_fade`).
+fn event_ring_crest_fade(footprint: f32) -> f32 {
+    return event_ring_fade(0.5 * footprint);
+}
+
 // The slope (rise per metre along world X and Z) the ring event `place` (where it started, xyz, and its age, w,
 // seconds) and `motion` (its swimmer's velocity along X and Z, its strength, its size) raises on the surface at
-// `point`: 0 past its life, past its packet, or more than EVENT_RING_REACH above or below it.
-fn event_ring_slope(point: vec3<f32>, place: vec4<f32>, motion: vec4<f32>) -> vec2<f32> {
+// `point` (xy), and its packet's strength there, 0 to 1 of EVENT_RING_TILT's (z): 0 past its life, past its packet,
+// or more than EVENT_RING_REACH above or below it.
+fn event_ring(point: vec3<f32>, place: vec4<f32>, motion: vec4<f32>) -> vec3<f32> {
     let age = place.w;
     let size = motion.w;
     if age < 0.0 || age >= EVENT_RING_LIFE || abs(point.y - place.y) > EVENT_RING_REACH {
-        return vec2<f32>(0.0);
+        return vec3<f32>(0.0);
     }
     let toward = point.xz - place.xz;
     let radius = length(toward);
     let width = size * (EVENT_RING_HALF_WIDTH + EVENT_RING_WIDENING * age);
     let off = radius - size * EVENT_RING_SPEED * age;
     if abs(off) >= width {
-        return vec2<f32>(0.0);
+        return vec3<f32>(0.0);
     }
     // The packet, as the rain's: (1 - (off / w)²)² × sin(k off) / k, its rise along the radius.
     let k = 6.2831853 / (size * EVENT_RING_WAVELENGTH);
@@ -174,5 +193,5 @@ fn event_ring_slope(point: vec3<f32>, place: vec4<f32>, motion: vec4<f32>) -> ve
     let ahead = saturate(dot(out, motion.xy / max(pace, 1e-4))) * saturate(pace / EVENT_RING_SPEED - 1.0);
     let fade = 1.0 - age / EVENT_RING_LIFE;
     let strength = EVENT_RING_TILT * motion.z * fade * fade * (1.0 - EVENT_RING_AHEAD * ahead);
-    return out * (strength * rise);
+    return vec3<f32>(out * (strength * rise), strength * bump / EVENT_RING_TILT);
 }

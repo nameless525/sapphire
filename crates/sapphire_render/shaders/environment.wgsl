@@ -819,6 +819,17 @@ fn fs_environment(in: EnvironmentVaryings) -> @location(0) vec4<f32> {
         let ice = ice_surface(base.rgb, in.world_position, up, surface.view_dir, footprint, ICE_LAYERS);
         base = vec4<f32>(ice.albedo, base.a);
         surface.normal = ice.normal;
+        // Its frosted rim along the bank (M6 H8a), by the body's own shore, which the renderer binds in the emission's
+        // slot with its place in the block's emission: x and z of its corner, its width; 0 wide for none.
+        let place = environment_materials[material].emission.xyz;
+        if place.z > 0.0 {
+            let size = vec2<f32>(textureDimensions(emission_map));
+            let at = (in.world_position.xz - place.xy) / (place.z * vec2<f32>(1.0, size.y / size.x));
+            let shore = textureSampleLevel(emission_map, ramp_sampler, at, 0.0).g;
+            let rim = ice_rim(in.world_position.xz, shore);
+            base = vec4<f32>(mix(base.rgb, ICE_RIM_PALE, rim), base.a);
+            surface.roughness = mix(surface.roughness, ICE_RIM_ROUGHNESS, rim);
+        }
     }
 
     // Distance desaturation, on the albedo alone: the frame's light keeps its hue.
@@ -939,6 +950,10 @@ fn fs_environment(in: EnvironmentVaryings) -> @location(0) vec4<f32> {
     }
     let emission_params = environment_materials[material].emission;
     var emission = emission_params.rgb * mix(frame.emission_scale, 1.0, emission_params.a);
+    if ICE_SURFACES {
+        // The shore's place, not a glow (above).
+        emission = vec3<f32>(0.0);
+    }
     if material_has_texture(modes, ENVIRONMENT_EMISSION) {
         emission *= sample_material(emission_map, swizzles, ENVIRONMENT_EMISSION, uv).rgb;
     }

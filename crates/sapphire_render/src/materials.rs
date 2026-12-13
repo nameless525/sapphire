@@ -34,8 +34,8 @@
 use sapphire_assets::AssetId;
 use sapphire_assets::character_maps::layer_mask;
 use sapphire_assets::material::{
-    AnimeCharacterMaterial, AnimeCharacterParams, ArchivedMaterial, FogCardParams, FoliageParams,
-    MaterialFamily, MaterialFlags, TextureUsage,
+    AnimeCharacterMaterial, AnimeCharacterParams, ArchivedMaterial, EnvironmentMaterial, EnvironmentParams,
+    FogCardParams, FoliageParams, MaterialFamily, MaterialFlags, TextureUsage,
 };
 use sapphire_rhi::wgpu;
 
@@ -543,6 +543,35 @@ impl Materials {
         }
         let bind_group = self.bind_group(device, &layouts[family.index()], family, &slots);
         Ok(Group3 { bind_group, slots, tops })
+    }
+
+    /// Hands `handle`, a frozen body's ice material, its body's shore (M6 H8a): the info texture `view` in the
+    /// emission's slot, which an ice material leaves empty, and where it lies in the block's emission, `[x, z, width]`
+    /// in metres, which only the ice's pipelines read so (`environment.wgsl`'s `ICE_SURFACES`). Until the material's
+    /// next update, which takes both back. A stale handle hands nothing.
+    pub(crate) fn bind_ice_shore(
+        &mut self,
+        device: &wgpu::Device,
+        layouts: &[wgpu::BindGroupLayout],
+        handle: MaterialHandle,
+        view: &wgpu::TextureView,
+        [x, z, width]: [f32; 3],
+    ) {
+        let Some(record) = self.record(handle) else { return };
+        let (family, slot) = (record.family, record.slot);
+        let Some(group) = record.group.as_ref().filter(|_| family == MaterialFamily::Environment) else {
+            return;
+        };
+        let (mut slots, tops) = (group.slots.clone(), group.tops);
+        slots[EnvironmentMaterial::EMISSION] = (None, view.clone());
+        let bind_group = self.bind_group(device, &layouts[family.index()], family, &slots);
+        self.records[handle.index()].group = Some(Group3 { bind_group, slots, tops });
+        let buffer = &mut self.families[family.index()];
+        let start = slot as usize * buffer.stride();
+        let Some(block) = buffer.mirror.get(start..start + buffer.stride()) else { return };
+        let mut params: EnvironmentParams = bytemuck::pod_read_unaligned(block);
+        params.emission = [x, z, width, 0.0];
+        buffer.write(slot, bytemuck::bytes_of(&params));
     }
 
     /// Writes material record `index`'s texture tops into its block if it's foliage's, whose shader scales

@@ -19,18 +19,19 @@
 //   `WATER_WAVES` of them at most, the tier's), and each pixel bends by their slope at its rest point, which the
 //   vertex stage passes on; the CPU's twin (`sapphire_look::water::ResolvedWaves`) sums the same. A calm body sums
 //   none and draws as flat water did.
-// - **Depth:** the bed's, from the body's info texture (R, 0.1 m a step), and where the frame has a readable
+// - **Depth:** the bed's, from the body's info texture (R, metres), and where the frame has a readable
 //   scene depth (`WATER_SCENE_DEPTH`: the desktops, whose temporal AA runs the scene prepass) the water's own
 //   thickness down to whatever the prepass holds behind it, if that's shallower: a rock, a pier's post, a
 //   swimmer's body. Alpha follows it (`water_alpha`), so every shore and everything standing in the water fades
 //   in without a seam, on every tier.
-// - **Bands:** the bed's colour through the shallows (`WATER_BED_BAND`: the desktops; the phones start at the
-//   middle band), the middle and the deep, their edges soft; or a ramp's row across depth.
+// - **Bands:** the bed's colour through the shallows (`WATER_BED_BAND`: all but Mobile-Low, which starts at
+//   the middle band), the middle and the deep, their edges soft; or a ramp's row across depth.
 // - **The info texture** is sampled bilinearly at `(xz − origin) / (size · texel)`. Its G is a signed distance
 //   to the shore in metres, which across a straight shore is linear in position whatever its direction, so the
 //   filtered value draws a diagonal river's banks (2 m texels on the desktops) straight, never stair-stepped.
 // - **Ripples:** a normal map read at two sizes scrolling two ways (`WATER_RIPPLE_LAYERS`, one on Mobile-Low), or
-//   with none bound, the renderer's own gradient noise; then the waves' slope (`water_wave_slope`) and the live
+//   with none bound, the renderer's own gradient noise, each octave fading to its mean, flat water, where a pixel
+//   outgrows its cells (M6 H8a), the sun's glint widening by what it loses; then the waves' slope (`water_wave_slope`) and the live
 //   rings' slopes (`rings.wgsl`).
 // - **Rain on water** (M6 H6): where the pipelines ring (`RAIN_RINGS`, `WATER_RAIN_RINGS` of the frame's ring
 //   layers at most, the tier's), the rain's rings bend the slope as they do a puddle's, faded where a pixel is wider
@@ -39,7 +40,7 @@
 //   the water under it still.
 // - **Ring events at points** (M6 W5): where the pipelines read them (`WATER_RING_EVENTS`, the tier's most), the
 //   frame's events (`water_ring_events`, the stage's that show most: a swimmer's strokes, entries, dives and
-//   leaves, and the points of her wake) each bend the slope by their own ring (`rings.wgsl`'s `event_ring_slope`),
+//   leaves, and the points of her wake) each bend the slope by their own ring (`rings.wgsl`'s `event_ring`),
 //   faded where a pixel is wider than their waves, their crests drawing pale foam as the rain's lips do.
 // - **The storm sea** (M6 H6): past half the sea's share its storm's share (`probe.y`'s bits) roughens the
 //   ripples where a pixel can show them, greys and darkens the bands, and on the sea's grid where the tier draws
@@ -59,12 +60,21 @@
 //   highlight; **sparkles**, footprint-sized glints of the sun, one a world cell where its hash passes the
 //   threshold, their edges filtered over the pixel's footprint so a turn of the camera moves their light little
 //   (`WATER_SPARKLES`, off on the phones); a foam line by the shore distance, and where the scene depth is read
-//   one around what stands in the water by the ray's run through the water to it (M6 W4); and on land, inside
-//   the drawn margin, a wet film darkening the bank.
+//   one around what stands in the water by the ray's run through the water to it (M6 W4), both only where the water
+//   moves (`water_moving`, and the sea's by its swell; M6 H8a).
+// - **The bank** (M6 H8a): the water's own surface lies flat; the draw's second instance is a copy of the margin
+//   (`WaterVaryings::copy`; on the sea's grid, each ring's second record, `w` past 1.5) whose vertices on the land
+//   past the shore stand on the ground beside it (`water_bank_lift`, the info texture's R below 0), so its pixels lie
+//   over the bank instead of under it, and whose vertices no square of which reaches the bank sink out of the depth
+//   test (`water_bank_far`). Each of its pixels is carried back along its ray to the water's plane (`water_margin`):
+//   where the ray meets the ground first, it draws the wet film over it (`water_bank`): darker, a little glossy at a
+//   low look, its landward edge broken; anywhere else nothing, so the flat surface draws each water pixel once. A
+//   lake's or a river's reaches half a metre; a beach's metres, as far as the swash runs. Under the water's edge the
+//   film is gone within 0.3 m, so the shallows ease to the bed's band.
 // - **Reflection:** Fresnel's share of the body's reflection probe, through its box (`WATER_REFLECTION` 2, the
 //   desktops), along the reflected ray as it is (1, Mobile-High), or the sky alone (0, Mobile-Low), and the sky
 //   where the body has no probe shown. On the desktops (`SCREEN_REFLECTIONS`, M6 W10) the frame's traced
-//   reflection goes over that by its confidence and the water's roughness (`screen_reflection_over`): the march
+//   reflection goes over that by its confidence and the water's roughness (`water_reflection_over`): the march
 //   started the pixel's ray on the body's rest surface, facing up (`vs_water_rest`'s depth, or the sea's rest
 //   plane), and the read moves by the waves' and ripples' tilt, so the bank and whoever stands on it waver in the
 //   lake as its probe does; where the trace misses or leaves the screen, the probe, its box or the sky stays.
@@ -176,6 +186,51 @@ const WATER_SHORE_SWELL: f32 = 0.1;
 const WATER_SHORE_CREST: f32 = 0.85;
 const WATER_SHORE_SHEET: f32 = 0.6;
 
+// Foam only where the water moves (M6 H8a): the current's speeds, metres a second, over which the foam along the
+// shore and round what stands in the water comes in; the sea's comes by its swell; a storm's is the surf's and the
+// whitecaps'.
+const WATER_MOVING: vec2<f32> = vec2<f32>(1.2, 2.8);
+// Over how many metres from the shore the water's depth comes in, so a steep bank's edge is as soft as a beach's.
+const WATER_SHORE_SOFT: f32 = 0.4;
+// The wet bank (M6 H8a): the land past the waterline the water wets, drawn by the water's own margin, whose vertices
+// stand on the ground there: how far over it, metres; the most of its height they climb, on a lake's or a river's
+// bank and on the sea's beach; and how far inland, metres, at least: past the wet band's reach by a square of the
+// lakes' meshes (2 m, 4 on the phones), so the squares across its edge cover it.
+const WATER_BANK_LIFT: f32 = 0.08;
+const WATER_BANK_CLIMB: vec2<f32> = vec2<f32>(0.6, 1.5);
+const WATER_BANK_INLAND: vec2<f32> = vec2<f32>(5.0, 10.0);
+// How far the band reaches: on a lake's or a river's bank, metres, and the height over the water it wets there; on
+// the sea's beach, metres, at rest and as the swash stands highest.
+const WATER_BANK_REACH: f32 = 0.5;
+const WATER_BANK_HEIGHT: f32 = 0.35;
+const WATER_BEACH_REACH: vec2<f32> = vec2<f32>(3.0, 6.0);
+// How much of the ground's light the band takes at the waterline (a lake's or a river's bank, whose grass is dark
+// already; the sea's sand), how broken its landward edge is, the size of what breaks it, metres, and how much of the
+// sky it takes at a grazing look, of the band's share: wet ground is darker and a little glossier, never a pale rim.
+const WATER_BANK_FILM: vec2<f32> = vec2<f32>(0.12, 0.36);
+const WATER_BANK_BREAK: f32 = 0.5;
+const WATER_BANK_CELL: f32 = 0.9;
+const WATER_BANK_GLOSS: f32 = 0.35;
+// How far a low look may carry a pixel of the margin along its ray to the water's plane, metres.
+const WATER_BANK_SHIFT: f32 = 6.0;
+// Over which heights of the reflected ray (its rise, 0 to 1) the hour's own sky takes the place of a body's probe's
+// (M6 H8a).
+const WATER_SKY_HIGH: vec2<f32> = vec2<f32>(0.2, 0.7);
+// The turn of the second ripple layer's lattice off the first's (M6 H8a), 37°.
+const WATER_RIPPLE_TURN: mat2x2<f32> = mat2x2<f32>(0.8, 0.6, -0.6, 0.8);
+// How rough the ripples a pixel is too wide to show make the sun's glint, a multiple of their strength.
+const WATER_GLINT_CALM: f32 = 0.5;
+// Running water's streaks (M6 H8a): the pattern's cells a metre across and along the current, how much paler they are,
+// and the current's speeds, metres a second, over which they come in; how slow the water runs at its banks and how
+// fast in the middle, a multiple of its current, and how far from the bank the middle is, metres.
+const WATER_STREAK: vec2<f32> = vec2<f32>(1.1, 0.12);
+const WATER_STREAK_PALE: f32 = 0.16;
+const WATER_STREAK_SPEED: vec2<f32> = vec2<f32>(0.3, 1.2);
+const WATER_MID_RIVER: vec2<f32> = vec2<f32>(0.6, 1.25);
+const WATER_MID_REACH: f32 = 4.0;
+// How much of their length across the current running water's ripples keep along it: drawn out twice as long.
+const WATER_RIDDEN_DRAWN: f32 = 0.5;
+
 // Whether the frame's scene prepass depth is read (the desktops).
 override WATER_SCENE_DEPTH: bool = false;
 // 0 the sky alone, 1 the body's probe along the reflected ray, 2 through the probe's box.
@@ -184,7 +239,7 @@ override WATER_REFLECTION: u32 = 0u;
 override WATER_RIPPLE_LAYERS: u32 = 2u;
 // Whether sparkles are drawn.
 override WATER_SPARKLES: bool = false;
-// Whether the bed's band is drawn (the desktops).
+// Whether the bed's band is drawn (all but Mobile-Low).
 override WATER_BED_BAND: bool = false;
 // The most Gerstner waves summed, 0 to 4 (M6 H1a; `WaterSettings::waves`).
 override WATER_WAVES: u32 = 4u;
@@ -236,6 +291,11 @@ override SCREEN_REFLECTIONS: bool = false;
 // mirrors them, Mobile-High's, which traces nothing.
 override PLANAR_REFLECTIONS: bool = false;
 
+// The water's look (M6 H8a; `WaterSettings::look`): ripples that calm where a pixel is wider than they are, foam only
+// where the water moves, the current's streaks and the wet bank. Off, only for a measurement (the sandbox's
+// `--water-look off`), the surface as it drew before.
+override WATER_LOOK: bool = true;
+
 // One body's uniforms (`water::GpuWaterBody`). 512 bytes.
 struct WaterBody {
     params: WaterParams,
@@ -245,7 +305,8 @@ struct WaterBody {
     // (M6 H2), their amplitude offshore, metres, and their whole cycles in the hour, else 0.
     shape: vec4<f32>,
     // x: the body's reflection probe, its place among the probes shown, or `NO_WATER_PROBE`; y: the storm's share,
-    // 0 to 1, past half the sea's (M6 H6), its `f32` bits (`water_storm`; `shape.zw` is H2's); zw: 0.
+    // 0 to 1, past half the sea's (M6 H6), its `f32` bits (`water_storm`; `shape.zw` is H2's); z: a cooked mesh's
+    // longest edge, metres, its `f32` bits (M6 H8a, the bank's copy's reach; 0 for the sea); w: 0.
     probe: vec4<u32>,
     // Running water (M6 H3b): x the info texture's flow scale, metres a second (0 for still water, which draws
     // none of it); y its falls, as a float; z, w where its current comes to rest along it (the ribbon's `v`), w 0
@@ -308,7 +369,36 @@ struct WaterVaryings {
     @location(2) rest: vec2<f32>,
     // Its height at rest, before the waves (M6 W11): the characters' mirror's gate.
     @location(3) rest_height: f32,
+    // How far the bank's copy of the margin stands over the water there, on the ground of the bank, metres (M6 H8a):
+    // 0 where the water itself draws.
+    @location(4) bank: f32,
+    // 1 on the bank's copy of the margin (M6 H8a), which draws the wet bank alone, never the water; 0 on the water's
+    // own surface, which lies flat.
+    @location(5) @interpolate(flat) copy: u32,
 }
+
+// How far a vertex of the bank's copy of the margin on the land past the shore is lifted onto its ground (M6 H8a),
+// metres: `shore` its signed distance from the shore, `ground` the ground's height over the water at rest, `moved`
+// how far the waves and the swash lift the water there, so a trough never sinks it under the bank. 0 in the water,
+// and past the margin, which lies under the land.
+fn water_bank_lift(shore: f32, ground: f32, moved: f32, sea: bool) -> f32 {
+    let climb = select(WATER_BANK_CLIMB.x, WATER_BANK_CLIMB.y, sea);
+    let inland = select(WATER_BANK_INLAND.x, WATER_BANK_INLAND.y, sea);
+    let beside = WATER_LOOK && shore < 0.0 && shore > -inland && ground < climb;
+    return select(0.0, max(ground + WATER_BANK_LIFT - moved, 0.0), beside);
+}
+
+// Whether a vertex of the bank's copy lies too far from the bank for any of its squares to reach it (M6 H8a): out in
+// the water or deep inland by more than its mesh's longest edge (`side` metres) past the band's reach. The
+// copy sinks such a vertex far under the bed, so the squares that only touch the water fail the depth test there.
+fn water_bank_far(shore: f32, side: f32, sea: bool) -> bool {
+    let inland = select(WATER_BANK_INLAND.x, WATER_BANK_INLAND.y, sea);
+    let past = 1.5 * side;
+    return shore > past || shore < -(inland + past);
+}
+
+// How far the bank's copy sinks a vertex no square of which reaches the bank, metres.
+const WATER_BANK_SINK: f32 = 1000.0;
 
 // The waves (M6 H1a): how far the rest surface's point `rest` moves at `time`, metres.
 fn water_displacement(rest: vec3<f32>, time: f32) -> vec3<f32> {
@@ -316,9 +406,9 @@ fn water_displacement(rest: vec3<f32>, time: f32) -> vec3<f32> {
 }
 
 // The waves: the surface's slope (rise per metre along world X and Z) where the point at rest at `rest` has moved
-// to at `time`; at the sea's coast, its breakers' (M6 H2).
-fn water_wave_slope(rest: vec2<f32>, time: f32) -> vec2<f32> {
-    var slope = waves_slope(water_body.params.waves, WATER_WAVES, rest, time);
+// to at `time`, as far as a pixel `footprint` metres wide shows it; at the sea's coast, its breakers' (M6 H2).
+fn water_wave_slope(rest: vec2<f32>, time: f32, footprint: f32) -> vec2<f32> {
+    var slope = waves_slope(water_body.params.waves, WATER_WAVES, rest, time, select(0.0, footprint, WATER_LOOK));
     if OCEAN_SHORE == 2u {
         let info = shore_info(water_info, water_body.info, rest);
         let train = water_body.shape.zw;
@@ -329,9 +419,25 @@ fn water_wave_slope(rest: vec2<f32>, time: f32) -> vec2<f32> {
 }
 
 @vertex
-fn vs_water(vertex: WaterVertex) -> WaterVaryings {
-    let world = vertex.position + water_displacement(vertex.position, frame.time.x);
+fn vs_water(vertex: WaterVertex, @builtin(instance_index) instance: u32) -> WaterVaryings {
+    var world = vertex.position + water_displacement(vertex.position, frame.time.x);
     var out: WaterVaryings;
+    out.bank = 0.0;
+    out.copy = 0u;
+    if instance > 0u {
+        // The bank's copy of the margin (M6 H8a, the draw's second instance): past the shore it stands on the bank,
+        // where it draws the ground the water wets, unmoved along the ground; the water's own surface stays flat.
+        out.copy = 1u;
+        let info = shore_info(water_info, water_body.info, vertex.position.xz);
+        out.bank = water_bank_lift(info.shore, info.ground, world.y - vertex.position.y, false);
+        if out.bank > 0.0 {
+            world = vec3<f32>(vertex.position.x, world.y, vertex.position.z);
+        }
+        world.y += out.bank;
+        if water_bank_far(info.shore, bitcast<f32>(water_body.probe.z), false) {
+            world.y -= WATER_BANK_SINK;
+        }
+    }
     out.clip_position = view.clip_from_world * vec4<f32>(world, 1.0);
     out.world_position = world;
     out.uv = vertex.uv;
@@ -351,17 +457,35 @@ fn vs_water_rest(vertex: WaterVertex) -> @builtin(position) vec4<f32> {
 // squares' side, w 1 where a coarser ring meets its outer edge), at the sea's height.
 @vertex
 fn vs_ocean(@builtin(vertex_index) index: u32, @location(0) ring: vec4<f32>) -> WaterVaryings {
-    let point = ocean_point(index, ring, OCEAN_CELLS, water_body.params.waves, WATER_WAVES, view.position.xz, frame.time.x);
+    let record = vec4<f32>(ring.xyz, select(ring.w, ring.w - 2.0, ring.w > 1.5));
+    let body_waves = water_body.params.waves;
+    let point = ocean_point(index, record, OCEAN_CELLS, body_waves, WATER_WAVES, view.position.xz, frame.time.x);
     var moved = point.moved;
-    if OCEAN_SHORE == 2u {
-        // The coast (M6 H2): its breakers and swash at the rest point, from the sea's info texture.
+    var out: WaterVaryings;
+    out.bank = 0.0;
+    out.copy = select(0u, 1u, ring.w > 1.5);
+    if OCEAN_SHORE > 0u {
+        // The coast (M6 H2): its breakers and swash at the rest point, from the sea's info texture; and, on the bank's
+        // copy of the rings (their records' `w` past 1.5, M6 H8a), the sand past the swash, which it stands on to
+        // wet it, unmoved along the sand.
         let info = shore_info(water_info, water_body.info, point.rest);
-        let train = water_body.shape.zw;
-        let keep = ocean_shore_keep(info, train, length(point.rest - view.position.xz), f32(OCEAN_CELLS) / 16.0);
-        moved = shore_moved(moved, info, train, frame.time.x, keep);
+        if OCEAN_SHORE == 2u {
+            let train = water_body.shape.zw;
+            let keep = ocean_shore_keep(info, train, length(point.rest - view.position.xz), f32(OCEAN_CELLS) / 16.0);
+            moved = shore_moved(moved, info, train, frame.time.x, keep);
+        }
+        if out.copy != 0u {
+            out.bank = water_bank_lift(info.shore, info.ground, moved.y, true);
+            if out.bank > 0.0 {
+                moved = vec3<f32>(0.0, moved.y, 0.0);
+            }
+            moved.y += out.bank;
+            if water_bank_far(info.shore, ring.z, true) {
+                moved.y -= WATER_BANK_SINK;
+            }
+        }
     }
     let world = vec3<f32>(point.rest.x, water_body.shape.y, point.rest.y) + moved;
-    var out: WaterVaryings;
     out.clip_position = view.clip_from_world * vec4<f32>(world, 1.0);
     out.world_position = world;
     out.uv = point.rest;
@@ -370,12 +494,13 @@ fn vs_ocean(@builtin(vertex_index) index: u32, @location(0) ring: vec4<f32>) -> 
     return out;
 }
 
-// What the body's info texture says at a point: the bed's depth and the signed shore distance, metres, and the
-// current, (x, z) metres a second.
+// What the body's info texture says at a point: the bed's depth and the signed shore distance, metres, the
+// current, (x, z) metres a second, and how far the ground stands over the surface, metres, 0 in the water.
 struct WaterInfo {
     depth: f32,
     shore: f32,
     flow: vec2<f32>,
+    ground: f32,
 }
 
 fn water_info_at(ground: vec2<f32>) -> WaterInfo {
@@ -392,10 +517,10 @@ fn water_info_at(ground: vec2<f32>) -> WaterInfo {
         return info;
     }
     let texel = textureSampleLevel(water_info, water_info_sampler, uv, 0.0);
-    // On land the texture's depth is the ground's height over the water, negative: no depth there.
     info.depth = max(texel.r, 0.0);
     info.shore = texel.g;
     info.flow = texel.ba;
+    info.ground = max(-texel.r, 0.0);
     return info;
 }
 
@@ -431,6 +556,12 @@ fn water_foam(params: WaterParams, shore: f32) -> f32 {
     return select(0.0, (1.0 - water_step(width - soft, width, max(shore, 0.0))) * bank, width > 0.0);
 }
 
+// How much the water moves, 0 to 1 (M6 H8a), which its foam comes by: a current of `speed` metres a second, or the
+// storm's share. A calm lake or pond draws none.
+fn water_moving(speed: f32) -> f32 {
+    return select(1.0, water_step(WATER_MOVING.x, WATER_MOVING.y, speed), WATER_LOOK);
+}
+
 // The foam the sea's coast adds at a pixel `shore` metres from the shore whose rest point is `rest` (M6 H2): its
 // foam line widened as the swash rises, on every tier that draws the coast; where the sea moves (`OCEAN_SHORE` 2),
 // its breakers' crests where they've broken, and over the sand, where the swash lifts the sea, a sheet of foam.
@@ -442,7 +573,9 @@ fn water_shore_foam(params: WaterParams, shore: f32, rest: vec2<f32>, time: f32)
     let width = params.foam.a * (1.0 + WATER_SHORE_BREATH * shore_rise(train, time) * swell);
     let soft = clamp(params.surface.x, 1e-4, max(width, 1e-4));
     let bank = water_step(-WATER_FOAM_BANK, 0.0, shore);
-    var foam = select(0.0, (1.0 - water_step(width - soft, width, max(shore, 0.0))) * bank, width > 0.0);
+    // A calm sea draws no line (M6 H8a): it comes with the swell.
+    let line = select(0.0, (1.0 - water_step(width - soft, width, max(shore, 0.0))) * bank, width > 0.0);
+    var foam = line * select(1.0, swell, WATER_LOOK);
     var envelope = 0.0;
     if OCEAN_SHORE == 2u {
         let info = shore_info(water_info, water_body.info, rest);
@@ -553,14 +686,19 @@ fn water_ridden_ripples(
     let params = water_body.params;
     var slope = vec2<f32>(0.0);
     var weights = 0.0;
+    // Drawn out along the current (M6 H8a), the ripples' slope along it as much gentler.
+    let drawn = vec2<f32>(1.0, select(1.0, WATER_RIDDEN_DRAWN, WATER_LOOK));
+    let dx = uv_dx * drawn;
+    let dy = uv_dy * drawn;
     for (var phase = 0u; phase < WATER_FLOW_PHASES; phase++) {
         let ride = water_ride(frame.time.x, params.flow.y, speed, start, phase);
         let weight = water_phase_weight(ride);
-        let uv = in.uv - vec2<f32>(0.0, ride.x) + water_phase_jump(close, phase);
-        var layers = water_ripple(uv, params.ripple_sizes.x, params.ripple_scroll.xy, 0u, uv_dx, uv_dy);
+        let uv = (in.uv - vec2<f32>(0.0, ride.x) + water_phase_jump(close, phase)) * drawn;
+        var layers = water_ripple(uv, params.ripple_sizes.x, params.ripple_scroll.xy, 0u, dx, dy);
         if WATER_RIPPLE_LAYERS > 1u {
-            layers += water_ripple(uv, params.ripple_sizes.y, params.ripple_scroll.zw, 1u, uv_dx, uv_dy);
+            layers += water_ripple(uv, params.ripple_sizes.y, params.ripple_scroll.zw, 1u, dx, dy);
         }
+        layers *= drawn;
         slope += weight * layers;
         weights += weight;
     }
@@ -597,6 +735,17 @@ fn water_ridden_noise(uv: vec2<f32>, speed: f32, start: f32, close: f32, scale: 
         weights += weight;
     }
     return noise / max(weights, 1e-4);
+}
+
+// Running water's streaks at a pixel (M6 H8a), 0 to 1: pale threads drawn out along the current, riding it, so a river
+// reads as running the way it runs, faster in its middle (`water_running`), fading where a pixel is wider than they are.
+fn water_streaks(uv: vec2<f32>, shore: f32, running: vec3<f32>, footprint: f32) -> f32 {
+    let shown = water_step(WATER_STREAK_SPEED.x, WATER_STREAK_SPEED.y, running.x) * water_octave(footprint * WATER_STREAK.x);
+    if shown <= 0.0 {
+        return 0.0;
+    }
+    let speed = running.x * water_body.params.flow.x * water_mid_river(shore);
+    return shown * water_step(0.5, 0.85, water_ridden_noise(uv, speed, running.y, running.z, WATER_STREAK, 37u));
 }
 
 // 1 from `before` metres ahead of `at` along `v` to `after` past it, easing out over half a metre either side.
@@ -649,7 +798,24 @@ fn water_running_foam(info: WaterInfo, uv: vec2<f32>, current: f32, start: f32, 
     return saturate(foam);
 }
 
-// One ripple layer's slope at `uv` (metres along the surface's UV), drifting at `rate` repeats a second.
+// How much of a noise's octave a pixel covering `cells` of its cells shows (M6 H8a): all of it under a quarter of one,
+// none past three quarters, where point samples of it would glitter: it fades to its mean, a calm surface.
+fn water_octave(cells: f32) -> f32 {
+    return select(1.0, 1.0 - smoothstep(0.25, 0.75, cells), WATER_LOOK);
+}
+
+// A ripple octave's slope: the noise's at `p`, whose pixel covers `cells` of its cells, read only where it shows.
+fn water_ripple_octave(p: vec2<f32>, salt: u32, cells: f32) -> vec2<f32> {
+    let shown = water_octave(cells);
+    if shown <= 0.0 {
+        return vec2<f32>(0.0);
+    }
+    return shown * water_noise_slope(p, salt);
+}
+
+// One ripple layer's slope at `uv` (metres along the surface's UV), drifting at `rate` repeats a second, `dx` and `dy`
+// the UV's steps to the next pixels. With no map, two octaves of noise, a repeat four cells wide, read as a height's
+// slope: the second layer turned off the first's lattice (M6 H8a), so no grid shows in their sum.
 fn water_ripple(uv: vec2<f32>, size: f32, rate: vec2<f32>, layer: u32, dx: vec2<f32>, dy: vec2<f32>) -> vec2<f32> {
     let scale = 1.0 / max(size, 1e-3);
     let repeats = round(rate * WATER_TIME_PERIOD);
@@ -661,8 +827,12 @@ fn water_ripple(uv: vec2<f32>, size: f32, rate: vec2<f32>, layer: u32, dx: vec2<
         let n = material_swizzle(sampled, water_body.params.swizzles, WATER_NORMAL_MAP).xy * 2.0 - 1.0;
         slope = n;
     } else {
-        // Two octaves of noise, a repeat four cells wide, read as a height's slope.
-        slope = 0.25 * water_noise_slope(at * 4.0, layer) + 0.125 * water_noise_slope(at * 8.0 + 0.37, layer + 2u);
+        let wide = max(length(dx), length(dy)) * scale;
+        let turned = WATER_LOOK && layer == 1u;
+        let p = select(at, WATER_RIPPLE_TURN * at, turned);
+        slope = 0.25 * water_ripple_octave(p * 4.0, layer, wide * 4.0)
+            + 0.125 * water_ripple_octave(p * 8.0 + 0.37, layer + 2u, wide * 8.0);
+        slope = select(slope, slope * WATER_RIPPLE_TURN, turned);
     }
     return slope;
 }
@@ -713,7 +883,11 @@ fn water_reflection(position: vec3<f32>, reflected: vec3<f32>, roughness: f32) -
             direction = position + reflected * distance - probe.position.xyz;
         }
         let level = roughness * (probe_cube_levels() - 1.0);
-        light = probe_cube_sample(direction, index, level);
+        let probed = probe_cube_sample(direction, index, level);
+        // The hour's own sky high up the reflection (M6 H8a), where the probe holds the sky alone and greyer: in its
+        // place, never over it, and none down at the horizon, where the probe holds what stands round the water.
+        let sky = water_step(WATER_SKY_HIGH.x, WATER_SKY_HIGH.y, reflected.y);
+        light = mix(probed, light, select(0.0, sky, WATER_LOOK));
     }
     return light;
 }
@@ -787,6 +961,12 @@ fn water_running(info: WaterInfo, uv: vec2<f32>) -> vec3<f32> {
     return vec3<f32>(base * kept, start, water_phase_close(base * water_body.params.flow.x, closing));
 }
 
+// How much faster than its current a river's surface rides `shore` metres from its bank (M6 H8a): slower at its banks
+// than in its middle. Its ripples and streaks alone: the foam keeps the cook's speeds.
+fn water_mid_river(shore: f32) -> f32 {
+    return select(1.0, mix(WATER_MID_RIVER.x, WATER_MID_RIVER.y, water_step(0.0, WATER_MID_REACH, shore)), WATER_LOOK);
+}
+
 // The surface's slope at a pixel: the ripples (riding the current on running water, `running` from
 // `water_running`), roughened by the storm's share; the waves; and the rain's rings, faded where the pixel,
 // `footprint` metres wide, is wider than they show, the ripples roughened by the rain there instead, and none of
@@ -795,6 +975,7 @@ fn water_slope(
     in: WaterVaryings,
     uv_dx: vec2<f32>,
     uv_dy: vec2<f32>,
+    info: WaterInfo,
     running: vec3<f32>,
     footprint: f32,
     lip: ptr<function, f32>,
@@ -802,7 +983,12 @@ fn water_slope(
     let params = water_body.params;
     var slope: vec2<f32>;
     if water_body.flow.x > 0.0 {
-        slope = water_ridden_ripples(in, uv_dx, uv_dy, running.x * params.flow.x, running.y, running.z);
+        slope = water_ridden_ripples(in, uv_dx, uv_dy, running.x * params.flow.x * water_mid_river(info.shore), running.y, running.z);
+        if WATER_LOOK {
+            // From across and along the river to the world's X and Z (M6 H8a), by the way the current runs.
+            let way = info.flow / max(length(info.flow), 1e-4);
+            slope = slope.x * vec2<f32>(-way.y, way.x) + slope.y * way;
+        }
     } else {
         slope = water_ripple(in.uv, params.ripple_sizes.x, params.ripple_scroll.xy, 0u, uv_dx, uv_dy);
         if WATER_RIPPLE_LAYERS > 1u {
@@ -820,18 +1006,25 @@ fn water_slope(
         let fade = ring_fade(footprint);
         // Where a pixel is too wide for the rings, the rain roughens the ripples by its rate instead.
         strength *= 1.0 + WATER_RAIN_CHOP * frame.rain.y * open * (1.0 - fade) * near;
-        let shown = fade * open;
-        if shown > 0.0 {
+        // The lip is its packet's strength (M6 H8a), a smooth crest that shows past where the waves in it do: by their
+        // slope it broke at every half wave, so it had to end before they did.
+        // Without the look, the lip by the slope, and only where the waves show.
+        let crests = select(fade, ring_crest_fade(footprint), WATER_LOOK) * open;
+        if crests > 0.0 {
+            var layered = vec3<f32>(0.0);
             for (var ring = 0u; ring < layers; ring++) {
-                rings += ring_slope(ring, in.world_position.xz, frame.time.x);
+                layered += ring_layer(ring, in.world_position.xz, frame.time.x);
             }
-            rings *= shown;
-            // The lip's strength repeats every half wavelength, so it fades at twice the footprint the slope does.
-            *lip = WATER_RING_LIP * saturate(length(rings) / RING_TILT) * ring_fade(2.0 * footprint);
+            rings = layered.xy * (fade * open);
+            *lip = select(
+                WATER_RING_LIP * saturate(length(rings) / RING_TILT) * ring_fade(2.0 * footprint),
+                WATER_RING_LIP * saturate(layered.z) * crests,
+                WATER_LOOK,
+            );
         }
     }
     slope *= strength;
-    slope += water_wave_slope(in.rest, frame.time.x);
+    slope += water_wave_slope(in.rest, frame.time.x, footprint);
     if WATER_RING_EVENTS > 0u {
         rings += water_event_rings(in.world_position, footprint, lip);
     }
@@ -842,19 +1035,20 @@ fn water_slope(
 // their waves; `lip` takes their crests' foam where it is more than the rain's.
 fn water_event_rings(point: vec3<f32>, footprint: f32, lip: ptr<function, f32>) -> vec2<f32> {
     let count = min(water_ring_events.count.x, WATER_RING_EVENTS);
-    let fade = event_ring_fade(footprint);
-    var marks = vec2<f32>(0.0);
-    if count == 0u || fade <= 0.0 {
-        return marks;
+    let crests = select(event_ring_fade(footprint), event_ring_crest_fade(footprint), WATER_LOOK);
+    if count == 0u || crests <= 0.0 {
+        return vec2<f32>(0.0);
     }
+    var marks = vec3<f32>(0.0);
     for (var index = 0u; index < count; index++) {
         let event = water_ring_events.events[index];
-        marks += event_ring_slope(point, event.place, event.motion);
+        marks += event_ring(point, event.place, event.motion);
     }
-    marks *= fade;
-    // The lip's strength repeats every half wavelength, so it fades at twice the footprint the slope does.
-    *lip = max(*lip, WATER_EVENT_LIP * saturate(length(marks) / EVENT_RING_TILT) * event_ring_fade(2.0 * footprint));
-    return marks;
+    // The lip is the packets' strength, as the rain's is; without the look, by the slope.
+    let faded = marks.xy * event_ring_fade(footprint);
+    let by_slope = WATER_EVENT_LIP * saturate(length(faded) / EVENT_RING_TILT) * event_ring_fade(2.0 * footprint);
+    *lip = max(*lip, select(by_slope, WATER_EVENT_LIP * saturate(marks.z) * crests, WATER_LOOK));
+    return faded;
 }
 
 // The storm's share of this body, 0 to 1 (M6 H6): `probe.y`'s bits, since `shape.zw` is H2's breakers.
@@ -928,39 +1122,164 @@ fn water_scene_point(at: vec2<i32>, offset: vec3<f32>, surface: f32) -> vec4<f32
     return vec4<f32>(offset * (scene / max(surface, 1e-6)), scene);
 }
 
+// The margin at a pixel (M6 H8a): what its ray meets, the water or the bank it stands on.
+struct WaterMargin {
+    // Where the ray meets the water's plane under the lifted margin, as the vertex stage would have passed it.
+    surface: WaterVaryings,
+    // Whether it meets the bank before that, where (world X and Z), and how far over the water, metres.
+    on_bank: bool,
+    ground: vec2<f32>,
+    rise: f32,
+}
+
+// The margin's pixel `in` seen along `dir`, `scene_point` what the frame's depth holds there (`WATER_SCENE_DEPTH`). The
+// margin's squares reach from the water up onto the bank, so a pixel of one stands over the water's plane: it is
+// carried along its ray down to it, and there it is the water as if no square had been lifted, or past the shore, the
+// bank: the desktops' by the depth itself, the phones' where the ray passes under the ground the info texture holds, by
+// one straight step between the two.
+fn water_margin(in: WaterVaryings, dir: vec3<f32>, scene_point: vec3<f32>) -> WaterMargin {
+    var margin: WaterMargin;
+    margin.surface = in;
+    let fall = min(in.bank / max(-dir.y, 1e-3), WATER_BANK_SHIFT);
+    let shift = dir * fall;
+    margin.surface.world_position = in.world_position + shift;
+    margin.surface.rest = in.rest + shift.xz;
+    let info = water_info_at(margin.surface.world_position.xz);
+    var along = shift.xz;
+    if water_body.flow.x > 0.0 {
+        // A river's UV runs across it and along it.
+        let way = info.flow / max(length(info.flow), 1e-4);
+        along = vec2<f32>(dot(shift.xz, vec2<f32>(-way.y, way.x)), dot(shift.xz, way));
+    }
+    margin.surface.uv = in.uv + along;
+    let level = in.world_position.y - in.bank;
+    if WATER_SCENE_DEPTH {
+        margin.on_bank = dot(scene_point - margin.surface.world_position, dir) < 0.0;
+        margin.ground = scene_point.xz;
+        margin.rise = scene_point.y - level;
+    } else {
+        margin.on_bank = info.shore < 0.0;
+        let over = max(in.bank - water_info_at(in.world_position.xz).ground, 0.0);
+        let under = max(info.ground, 1e-3);
+        let share = over / (over + under);
+        margin.ground = in.world_position.xz + shift.xz * share;
+        margin.rise = in.bank * (1.0 - share);
+    }
+    return margin;
+}
+
+// How much of the ground's light the water that wet it takes (M6 H8a), at `ground` (world X and Z), `shore` metres
+// from the shore (negative on land) and `rise` metres over the water, its pixel `footprint` metres wide: whole at the
+// waterline and fading out up the bank over an edge the noise breaks, a lake's and a river's within half a metre; a
+// beach's metres wide, as far as the swash runs, darker while it stands high; and under the water gone within its
+// first 0.3 m, so the shallows ease to the bed's band.
+fn water_bank_film(ground: vec2<f32>, shore: f32, rise: f32, depth: f32, footprint: f32) -> f32 {
+    var reach = WATER_BANK_REACH;
+    var height = WATER_BANK_HEIGHT;
+    var fresh = 1.0;
+    if OCEAN_SHORE > 0u {
+        let train = water_body.shape.zw;
+        let swell = saturate(train.x / WATER_SHORE_SWELL);
+        let run = shore_rise(train, frame.time.x);
+        reach = mix(WATER_BEACH_REACH.x, WATER_BEACH_REACH.y, swell * (0.5 + 0.5 * run));
+        height = WATER_BANK_HEIGHT + 1.5 * train.x;
+        fresh = mix(0.85, 1.0, run * swell);
+    }
+    var broken = 0.0;
+    let cells = footprint / WATER_BANK_CELL;
+    if shore < 0.0 && cells < 0.75 {
+        broken = (water_value_noise(ground / WATER_BANK_CELL, 31u) - 0.5) * WATER_BANK_BREAK * water_octave(cells);
+    }
+    let land = max(-shore, 0.0) / reach;
+    let up = 1.0 - water_step(0.5, 1.0, rise / height);
+    let band = (1.0 - water_step(0.45, 1.0, land + broken * saturate(4.0 * land))) * up * fresh;
+    // Under the water it eases out as the water deepens, and within the band's reach of the line: wet ground, not
+    // a shallow far from any shore.
+    let under = (1.0 - water_step(0.0, 0.3, depth)) * (1.0 - water_step(0.0, reach, shore));
+    return water_bank_strength() * band * under;
+}
+
+// How much of the ground's light the film takes at the waterline (M6 H8a): the sea's beach's, else a bank's.
+fn water_bank_strength() -> f32 {
+    return select(WATER_BANK_FILM.x, WATER_BANK_FILM.y, OCEAN_SHORE > 0u);
+}
+
+// The wet bank at a pixel (M6 H8a): the ground darkened by the film, and a little of the sky or the probe over it at a
+// low look; in the fog.
+fn water_bank(margin: WaterMargin, dir: vec3<f32>, footprint: f32) -> vec4<f32> {
+    let info = water_info_at(margin.ground);
+    let position = vec3<f32>(margin.ground.x, margin.surface.world_position.y + margin.rise, margin.ground.y);
+    var film = water_bank_film(margin.ground, min(info.shore, 0.0), margin.rise, 0.0, footprint);
+    if WATER_SCENE_DEPTH {
+        // Only the ground takes it: what stands on the bank is over the ground the texture holds.
+        film *= 1.0 - water_step(0.1, 0.3, margin.rise - info.ground);
+    }
+    if film <= 0.0 {
+        return vec4<f32>(0.0);
+    }
+    let up = vec3<f32>(0.0, 1.0, 0.0);
+    let grazing = pow(1.0 - saturate(-dir.y), 5.0);
+    let gloss = WATER_BANK_GLOSS * grazing * film;
+    let light = water_reflection(position, vec3<f32>(dir.x, abs(dir.y), dir.z), 0.45);
+    return water_fogged(vec4<f32>(light * gloss, 1.0 - (1.0 - film) * (1.0 - gloss)), position);
+}
+
 @fragment
-fn fs_water(in: WaterVaryings) -> @location(0) vec4<f32> {
+fn fs_water(vertex: WaterVaryings) -> @location(0) vec4<f32> {
     let params = water_body.params;
     // Derivatives first, in uniform control flow: the maps are sampled on branches.
-    let uv_dx = dpdx(in.uv);
-    let uv_dy = dpdy(in.uv);
-    let footprint = max(length(dpdx(in.world_position)), length(dpdy(in.world_position)));
+    let uv_dx = dpdx(vertex.uv);
+    let uv_dy = dpdy(vertex.uv);
+    let along_x = dpdx(vertex.world_position);
+    let along_y = dpdy(vertex.world_position);
+    let footprint = max(length(along_x), length(along_y));
+    // Reverse-Z with an infinite far plane: view depth is near / depth.
+    let near = view.clip_from_view[3][2];
+    let vertex_surface = near / vertex.clip_position.z;
+    let surface_dx = dpdx(vertex_surface);
+    let surface_dy = dpdy(vertex_surface);
 
+    let vertex_offset = vertex.world_position - view.position.xyz;
+    let vertex_distance = max(length(vertex_offset), 1e-6);
+    let dir = vertex_offset / vertex_distance;
+    var scene = FOG_SKY_DISTANCE;
+    if WATER_SCENE_DEPTH {
+        // A pixel nothing covered (depth 0) is as far as the sky.
+        let behind = textureLoad(water_scene_depth, vec2<i32>(vertex.clip_position.xy), 0);
+        scene = select(FOG_SKY_DISTANCE, near / behind, behind > 0.0);
+    }
+    // Metres along the ray for a metre of view depth.
+    let slant = vertex_distance / max(vertex_surface, 1e-6);
+    let in = vertex;
+    if vertex.copy != 0u {
+        // The bank's copy draws the wet bank where its ray meets the bank before the water's plane, and nothing else:
+        // where the ray reaches the water, the flat surface draws it, once.
+        if WATER_LOOK && vertex.bank > 0.0 {
+            let margin = water_margin(vertex, dir, view.position.xyz + dir * (scene * slant));
+            if margin.on_bank {
+                return water_bank(margin, dir, footprint);
+            }
+        }
+        discard;
+    }
     let offset = in.world_position - view.position.xyz;
     let distance = max(length(offset), 1e-6);
-    let dir = offset / distance;
+    let surface = distance / slant;
     let info = water_info_at(in.world_position.xz);
     var depth = info.depth;
+    if WATER_LOOK {
+        depth *= water_step(0.0, WATER_SHORE_SOFT, info.shore);
+    }
     var contact = 0.0;
     if WATER_SCENE_DEPTH {
-        // Reverse-Z with an infinite far plane: view depth is near / depth, and a pixel nothing covered (depth 0)
-        // is as far as the sky. The view depth between the surface and what lies behind it, along the ray and
-        // then straight down.
-        let near = view.clip_from_view[3][2];
-        let behind = textureLoad(water_scene_depth, vec2<i32>(in.clip_position.xy), 0);
-        let scene = select(FOG_SKY_DISTANCE, near / behind, behind > 0.0);
-        let surface = near / in.clip_position.z;
-        let run = max(scene - surface, 0.0) * (distance / max(surface, 1e-6));
+        // The view depth between the surface and what lies behind it, along the ray and then straight down.
+        let run = max(scene - surface, 0.0) * slant;
         let through = run * abs(dir.y);
         depth = min(depth, through);
         // The foam's distance is the ray's whole run through the water to what it meets: a ring keeps its width in
         // metres along the ray however low the camera looks, narrowing across the water as the look steepens, and a
         // top under the surface takes none where its run is longer than the line, as one deeper than the line is.
         // A fall's face isn't the flat water things stand in: its cliff behind it is no rock in the stream.
-        let along_x = dpdx(in.world_position);
-        let along_y = dpdy(in.world_position);
-        let surface_dx = dpdx(surface);
-        let surface_dy = dpdy(surface);
         let face = cross(along_x, along_y);
         let level = abs(face.y) / max(length(face), 1e-12);
         contact = water_foam(params, run) * water_step(WATER_CONTACT_LOW, WATER_CONTACT_HIGH, info.depth - through)
@@ -977,8 +1296,9 @@ fn fs_water(in: WaterVaryings) -> @location(0) vec4<f32> {
     if water_body.flow.x > 0.0 {
         running = water_running(info, in.uv);
     }
+    let moving = water_moving(running.x);
     var lip = 0.0;
-    let slope = water_slope(in, uv_dx, uv_dy, running, footprint, &lip);
+    let slope = water_slope(in, uv_dx, uv_dy, info, running, footprint, &lip);
     let n = normalize(vec3<f32>(-slope.x, 1.0, -slope.y));
     let v = -dir;
     let n_dot_v = saturate(dot(n, v));
@@ -1006,8 +1326,15 @@ fn fs_water(in: WaterVaryings) -> @location(0) vec4<f32> {
     if storm > 0.0 {
         band = water_storm_band(band, storm);
     }
-    var foam = water_foam(params, info.shore);
+    var foam = 0.0;
+    if OCEAN_SHORE == 0u || !WATER_LOOK {
+        foam = water_foam(params, info.shore) * moving;
+    }
     if water_body.flow.x > 0.0 {
+        if WATER_LOOK {
+            let streaks = WATER_STREAK_PALE * water_streaks(in.uv, info.shore, running, footprint);
+            band = mix(band, params.foam.rgb, streaks);
+        }
         foam = max(foam, water_running_foam(info, in.uv, running.x, running.y, running.z));
     }
     // Where the sea gives way to its breakers (M6 H2), so do its whitecaps (M6 H6): the coast's read, once.
@@ -1018,7 +1345,9 @@ fn fs_water(in: WaterVaryings) -> @location(0) vec4<f32> {
         give_way = 1.0 - shore.y;
     }
     if WATER_SCENE_DEPTH {
-        foam = max(foam, contact);
+        // Round what stands in water that moves: the sea's by its swell.
+        let swell = saturate(water_body.shape.z / WATER_SHORE_SWELL);
+        foam = max(foam, contact * max(moving, select(0.0, swell, OCEAN_SHORE > 0u)));
     }
     if WATER_WHITECAPS && storm > 0.0 {
         foam = max(foam, give_way * water_whitecap(in.rest, depth, footprint, storm));
@@ -1036,7 +1365,11 @@ fn fs_water(in: WaterVaryings) -> @location(0) vec4<f32> {
     let fresnel = (WATER_F0 + (1.0 - WATER_F0) * pow(1.0 - n_dot_v, 5.0)) * params.surface.w * edge;
     var env = water_reflection(in.world_position, vec3<f32>(reflected_dir.x, abs(reflected_dir.y), reflected_dir.z), roughness);
     if SCREEN_REFLECTIONS {
-        env = screen_reflection_over(env, in.clip_position.xy, n, up, roughness);
+        if WATER_LOOK {
+            env = water_reflection_over(env, in.world_position, dir, n, up, roughness);
+        } else {
+            env = screen_reflection_over(env, in.clip_position.xy, n, up, roughness);
+        }
     }
     // The characters mirrored in water (M6 W11): only water whose rest height lies on the mirrored body's plane,
     // whatever its waves do, the plane's height and the gate's width in the ring-events header's second and third
@@ -1054,7 +1387,10 @@ fn fs_water(in: WaterVaryings) -> @location(0) vec4<f32> {
     let h = normalize(l + v);
     // The sun's glint, painted: its size a multiple of the roughness, its peak stepped into bands where the
     // material asks, tinted and scaled (the defaults give the plain lobe).
-    let glint_roughness = max(roughness * params.depths.w, 0.02);
+    // What the pixel is too wide to show of the ripples widens it instead (M6 H8a), so far water holds a calm band of
+    // light where its ripples would glitter.
+    let calmed = select(0.0, params.surface.y * WATER_GLINT_CALM * (1.0 - water_octave(4.0 * footprint / max(params.ripple_sizes.x, 1e-3))), WATER_LOOK);
+    let glint_roughness = max(sqrt(roughness * roughness + calmed * calmed) * params.depths.w, 0.02);
     var lobe_d = water_ggx(saturate(dot(n, h)), glint_roughness);
     let steps = params.ripple_sizes.w;
     if steps > 0.0 {
@@ -1074,7 +1410,14 @@ fn fs_water(in: WaterVaryings) -> @location(0) vec4<f32> {
 
     // The bank inside the drawn margin: a wet film, darker at the waterline.
     let margin = max(water_body.shape.x, 1e-3);
-    let film = WATER_WET_FILM * (1.0 - water_step(0.0, margin, -info.shore)) * f32(info.shore < 0.0);
+    var film = WATER_WET_FILM * (1.0 - water_step(0.0, margin, -info.shore)) * f32(info.shore < 0.0);
+    var gloss = 0.0;
+    if WATER_LOOK {
+        film = water_bank_film(in.world_position.xz, info.shore, 0.0, depth, footprint);
+        // The wet ground's gloss as the bank draws it, where the water's own reflection hasn't come in yet, so the
+        // waterline is no darker than the ground either side of it.
+        gloss = WATER_BANK_GLOSS * pow(1.0 - saturate(-dir.y), 5.0) * film * (1.0 - edge);
+    }
 
     let water_cover = 1.0 - (1.0 - cover) * (1.0 - fresnel);
     var rgb = body * cover * (1.0 - fresnel) + env * fresnel + shine;
@@ -1087,8 +1430,10 @@ fn fs_water(in: WaterVaryings) -> @location(0) vec4<f32> {
             rgb += shown * water_caustics(in.world_position, dir, info.flow, running, depth, footprint, sun);
         }
     }
-    let alpha = 1.0 - (1.0 - water_cover) * (1.0 - film);
-    var color = water_fogged(vec4<f32>(rgb * (1.0 - film), alpha), in.world_position);
+    // Foam lies on the water, over the film.
+    film *= 1.0 - foam;
+    let alpha = 1.0 - (1.0 - water_cover) * (1.0 - film) * (1.0 - gloss);
+    var color = water_fogged(vec4<f32>(rgb * (1.0 - film) + env * gloss, alpha), in.world_position);
     if WATER_REFRACTION {
         color = water_refracted(color, in.clip_position, in.world_position, n, depth);
     }
@@ -1151,11 +1496,13 @@ fn fs_water_underside(in: WaterVaryings) -> @location(0) vec4<f32> {
     let distance = max(length(offset), 1e-6);
     let dir = offset / distance;
     var running = vec3<f32>(0.0);
+    var info: WaterInfo;
     if water_body.flow.x > 0.0 {
-        running = water_running(water_info_at(in.world_position.xz), in.uv);
+        info = water_info_at(in.world_position.xz);
+        running = water_running(info, in.uv);
     }
     var lip = 0.0;
-    let slope = water_slope(in, uv_dx, uv_dy, running, footprint, &lip);
+    let slope = water_slope(in, uv_dx, uv_dy, info, running, footprint, &lip);
     // Seen from below, the surface's normal looks down.
     let n = normalize(vec3<f32>(slope.x, -1.0, slope.y));
     let cos_in = saturate(dot(-dir, n));
@@ -1166,8 +1513,7 @@ fn fs_water_underside(in: WaterVaryings) -> @location(0) vec4<f32> {
     let sky = sky_color(select(vec3<f32>(0.0, 1.0, 0.0), through, dot(through, through) > 0.0));
     // With the camera in the water (M6 W4), the deep it reflects is the water's own light, dimmed by the camera's
     // depth as its fog is, so past the window the surface and the water around it are one colour where they meet.
-    let tint = select(params.deep.rgb, frame.under_water.color.rgb, under_water_on());
-    let deep = tint * ambient_light(vec3<f32>(0.0, -1.0, 0.0));
+    let deep = select(params.deep.rgb * ambient_light(vec3<f32>(0.0, -1.0, 0.0)), under_water_light(reflect(dir, n)), under_water_on());
     let color = mix(deep, sky, window);
     return water_fogged(vec4<f32>(color, 1.0), in.world_position);
 }

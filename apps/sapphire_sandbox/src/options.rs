@@ -171,6 +171,7 @@ Measuring the character pixel (dev builds; never a shipping look):
   --far-sheets on|off            The weather's far sheets behind its drops (the tier's: on), or none
   --ice on|off                   Frozen water drawn as ice (the tier's: on), or not drawn
   --cloud-shadows on|off         The storm deck's shadow on the world, or none (the tier's)
+  --water-look on|off            The water's calming ripples, moving foam, streaks and wet bank, or none of them
   --water-refraction on|off      The bed bent through the water from a half-sized copy, or not (the tier's)
   --rain-on-water on|off         Rain's rings and the storm's whitecaps on water, or neither (the tier's: on)
   --ssr on|off                   Screen-space reflections, or none (the desktop tiers': on)
@@ -1060,6 +1061,10 @@ pub(crate) struct Options {
     /// `WaterSettings::refraction` off), the arm the `water-refraction` probe prices the desktops' copy against; `on`
     /// is the tier's, the default.
     pub water_refraction_off: bool,
+    /// `--water-look on|off` (a `dev` build): whether the water draws its look as it ships (M6 H8a,
+    /// `WaterSettings::look`), or without its calming ripples, moving foam, streaks and wet bank: the `water-look`
+    /// probe's arm.
+    pub water_look_off: bool,
     /// `--rain-on-water on|off` (`dev` builds): `off` rings no water in the rain and breaks no whitecaps in a storm
     /// (M6 H6, `WaterSettings::rain_rings` at 0 and `whitecaps` off), the arm the `rain-on-water` probe prices the
     /// tier's two override constants against; `on` is the tier's, the default.
@@ -1915,6 +1920,7 @@ impl Options {
             },
             water: WaterSettings {
                 refraction: tier.water.refraction && !self.water_refraction_off,
+                look: tier.water.look && !self.water_look_off,
                 caustics: if self.caustics == Some(false) {
                     sapphire_render::WaterCaustics::Off
                 } else {
@@ -3519,6 +3525,19 @@ impl Options {
                         ));
                     }
                     options.water_refraction_off = match value(name)?.as_str() {
+                        "on" => false,
+                        "off" => true,
+                        other => return Err(format!("{name} expects on or off, got {other:?}")),
+                    };
+                }
+                "--water-look" => {
+                    if cfg!(not(feature = "dev")) {
+                        return Err(format!(
+                            "{name} prices the water's look against the water without it, which only `dev` builds measure \
+                             (`--features dev`)"
+                        ));
+                    }
+                    options.water_look_off = match value(name)?.as_str() {
                         "on" => false,
                         "off" => true,
                         other => return Err(format!("{name} expects on or off, got {other:?}")),
@@ -5922,6 +5941,16 @@ mod tests {
         );
         assert_eq!(parse(&[&bench[..], &["--caustics", "off"]].concat()).unwrap().0.caustics, Some(false));
         assert!(parse(&["--caustics", "some"]).unwrap_err().contains("on or off"));
+        // The water's look (M6 H8a): as it ships unless a dev build says off, the rest of the water the same
+        // either way; a build without `dev` refuses the switch.
+        if cfg!(feature = "dev") {
+            assert_eq!((water(&[]).look, water(&["--water-look", "on"]).look), (true, true));
+            assert_eq!(WaterSettings { look: true, ..water(&["--water-look", "off"]) }, diving.water);
+            assert!(parse(&["--water-look", "some"]).unwrap_err().contains("on or off"));
+        } else {
+            assert!(water(&[]).look);
+            assert!(parse(&["--water-look", "off"]).unwrap_err().contains("dev"));
+        }
         // Rain and snow (M6 W6): on unless it says off.
         assert_eq!(parse(&bench).unwrap().0.precipitation, None);
         let off = parse(&[&bench[..], &["--precipitation", "off"]].concat()).unwrap().0;
@@ -7968,15 +7997,15 @@ mod tests {
     /// `--far-proxies`, N4b's `--effect-sheets`, N5's `--effect-terms`, N8b's `--stateless`, V2's `--fog-volumes`, V17's
     /// `--late-fog-volumes` and `--walk-camps`, W7's `--ripples`, N10's
     /// `--effects-heavy`, N6's `--vfx-ribbons`, H3b's `--river-flow`, V3's `--darkness`, V10's `--beams`, V9's
-    /// `--ambience`, Y5's `--far-sheets`, V6's `--ice`, V12's `--cloud-shadows`, W4's `--water-refraction`, H6's
-    /// `--rain-on-water`, W10's `--ssr`, H5's `--floaters`, H5b's `--floater-collisions`, W5's `--wakes`, H6b's
-    /// `--wading`, W11's
+    /// `--ambience`, Y5's `--far-sheets`, V6's `--ice`, V12's `--cloud-shadows`, W4's `--water-refraction`, H8a's
+    /// `--water-look`, H6's `--rain-on-water`, W10's `--ssr`, H5's `--floaters`, H5b's `--floater-collisions`,
+    /// W5's `--wakes`, H6b's `--wading`, W11's
     /// `--planar-reflection`, N13's `--vfx-lights` and `--vfx-bends`, N6b's `--strip-bands`, and S3's three shadow
     /// switches and `--shadow-classify`) sets its one switch in a dev build, the default is the shipping pixel, and a
     /// build without `dev` refuses them all.
     #[test]
     fn each_measure_flag_sets_its_one_switch_in_dev_builds_alone() {
-        let flags: [&[&str]; 72] = [
+        let flags: [&[&str]; 73] = [
             &["--measure-no-rim"],
             &["--measure-no-local-lights"],
             &["--measure-light-cap", "8"],
@@ -8045,6 +8074,7 @@ mod tests {
             &["--cloud-shadows", "off"],
             &["--vfx-mesh-particles", "on", "--capture", "x.png", "--replay", "a.sreplay", "--cues"],
             &["--water-refraction", "off"],
+            &["--water-look", "off"],
             &["--rain-on-water", "off"],
             &["--ssr", "off"],
             &["--floaters", "off"],
@@ -8120,6 +8150,7 @@ mod tests {
                 && plain.cloud_shadows.is_none()
                 && !plain.vfx_mesh_particles
                 && !plain.water_refraction_off
+                && !plain.water_look_off
                 && !plain.rain_on_water_off
                 && !plain.ssr_off
                 && !plain.floaters_still
@@ -8194,6 +8225,7 @@ mod tests {
                 + usize::from(options.cloud_shadows.is_some())
                 + usize::from(options.vfx_mesh_particles)
                 + usize::from(options.water_refraction_off)
+                + usize::from(options.water_look_off)
                 + usize::from(options.rain_on_water_off)
                 + usize::from(options.ssr_off)
                 + usize::from(options.floaters_still)

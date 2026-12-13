@@ -109,6 +109,9 @@ const ROUGHENING: f32 = 0.06;
 const ROUGHNESS: (f32, f32) = (0.1, 0.45);
 /// The ice material's wrap: a soft falloff on the lit side, as painted snow and ice take light.
 const WRAP: f32 = 0.3;
+/// The least luminance of the ice's tint (M6 H8a): ice scatters, so it is never darker than the renderer's own water's
+/// middle band (about 0.3) would make it; a dark preset's (a pond's) is lifted to it, hue kept.
+const ICE_LEAST_LUMINANCE: f32 = 0.29;
 
 /// What ice draws on a tier (M6 V6, `tiers.ron`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Reflect)]
@@ -148,11 +151,15 @@ impl IceSurfaceSettings {
 }
 
 /// The ice material a frozen body draws with, made from its water material's block (`water`): the water's middle
-/// band its tint, its roughness a little more than the water's, its highlight held under [`ICE_SPECULAR_CLAMP`]. An
-/// environment material, as the ice's pipelines shade the environment's way.
+/// band its tint, lifted to a luminance of 0.29 if darker (`ICE_LEAST_LUMINANCE`), its roughness a little more than
+/// the water's, its highlight held under [`ICE_SPECULAR_CLAMP`]. An environment material, as the ice's pipelines
+/// shade the environment's way.
 #[must_use]
 pub fn ice_material(water: &WaterParams) -> EnvironmentMaterial {
     let [r, g, b, _] = water.middle;
+    let luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    let lift = if luminance > 0.0 { (ICE_LEAST_LUMINANCE / luminance).max(1.0) } else { 1.0 };
+    let [r, g, b] = [r * lift, g * lift, b * lift];
     let roughness = (water.surface[2] + ROUGHENING).clamp(ROUGHNESS.0, ROUGHNESS.1);
     EnvironmentMaterial {
         base_color: [r, g, b, 1.0],
@@ -289,6 +296,11 @@ mod tests {
         assert!((ice.roughness - (water.roughness + ROUGHENING)).abs() < 1e-6);
         assert_eq!(ice.specular_clamp, ICE_SPECULAR_CLAMP);
         assert!(ice.validate().is_ok());
+        // A dark middle band, a pond's, is lifted to the least luminance, its hue kept.
+        let dark = WaterParams { middle: [0.02, 0.26, 0.27, 1.0], ..params };
+        let [r, g, b, _] = ice_material(&dark).base_color;
+        assert!((0.2126 * r + 0.7152 * g + 0.0722 * b - ICE_LEAST_LUMINANCE).abs() < 1e-5);
+        assert!((g / b - 0.26 / 0.27).abs() < 1e-5);
         let mirror = WaterParams { surface: [0.0; 4], ..params };
         assert_eq!(ice_material(&mirror).roughness, ROUGHNESS.0);
     }

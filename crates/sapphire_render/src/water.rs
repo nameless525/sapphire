@@ -29,8 +29,8 @@
 //!   look up; a body whose bounds lie wholly below the camera draws the surface alone, wholly above the underside
 //!   alone, and one the camera's height crosses both.
 //! - **Tiers** ([`WaterSettings`], `tiers.ron`): the desktops read the scene's depth, two ripple layers,
-//!   sparkles, the bed's band and the probe through its box; Mobile-High the probe along the reflected ray, no
-//!   sparkles, no bed band; Mobile-Low one ripple layer and the sky alone. The row's kill line drops the
+//!   sparkles, the bed's band and the probe through its box; Mobile-High the bed's band and the probe along the
+//!   reflected ray, no sparkles; Mobile-Low one ripple layer, no bed band and the sky alone. The row's kill line drops the
 //!   sparkles and the second layer by the same settings.
 //! - **Waves** (M6 H1a; `sapphire_look::water`): a body's material holds its waves at a storm's sea share
 //!   ([`WaterParams::waves`]); each frame the renderer scales them by the frame's share
@@ -83,7 +83,7 @@
 //!   swimmer's wake, which the stage keeps and sends those that show most first. The tier's most
 //!   ([`WaterSettings::ring_events`]: 32, 32, 16 and 8) go into one read-only storage buffer of [`MAX_RING_EVENTS`]
 //!   records that every body's group binds (group 2's binding 5), written only while a body draws, and the surface
-//!   walks them past the rain's layers (`rings.wgsl`'s `event_ring_slope`, under the `WATER_RING_EVENTS` override,
+//!   walks them past the rain's layers (`rings.wgsl`'s `event_ring`, under the `WATER_RING_EVENTS` override,
 //!   which 0 compiles out): each bends the slope where the surface lies within a metre of its height and draws pale
 //!   foam on its crests, faded where a pixel is wider than its waves. A wake is a run of rings: each spreads at
 //!   [`RING_EVENT_SPEED`], slower than a swimmer, so behind her they meet in a V. No pipeline, pass or texture is
@@ -104,6 +104,17 @@
 //!   bring it, and a crossing builds nothing. A tier that dives also bends the picture while under
 //!   (`Renderer::declares_bends`): the stage's one `Shimmer` in the bends' buffer ([`crate::vfx`]'s `distortion`),
 //!   whose pipelines a load with water declares.
+//! - **The look** (M6 H8a, [`WaterSettings::look`], the `WATER_LOOK` override): what makes a body read as water rather
+//!   than as a pool, all of it in the surface's own pixels and vertices: no pass, pipeline or binding. Ripples calm to
+//!   their mean where a pixel outgrows them, so far water mirrors instead of glittering; foam lies only where the water
+//!   moves (a current past a brisk walk, the sea's swell); a current draws its ripples out along it, faster in the
+//!   middle than at the banks, with pale streaks; and **the bank**: the surface draws a copy of its margin as its
+//!   second instance ([`WaterStats::bank_draws`]), whose vertices on the land past the shore climb onto the ground the
+//!   info texture holds there (at most `BANK_CLIMB`), where it darkens and glosses what the water wets and draws
+//!   nothing else: half a metre of a lake's or a river's bank, the sea's beach as far as its swash runs. The water's
+//!   own surface lies flat, so each of its pixels is drawn once. Off (`--water-look off`), Mobile-High's bed band,
+//!   W10's bend, the rings' lip and the dive's light are as they were before it too. What a body's own colours,
+//!   ripples and glint are is its material's: the presets under `content/water/`.
 //! - **Counters** ([`WaterStats`], rule R9): bodies, draws, triangles, the screen pixels the drawn bodies'
 //!   bounds cover (an upper bound of what the water shades), the bytes of the info textures and meshes, the
 //!   info textures' also a row of the memory ledger, the waves the drawn bodies sum, the sea's rings and
@@ -173,6 +184,7 @@ mod override_constant {
     pub const WHITECAPS: &str = "WATER_WHITECAPS";
     pub const RING_EVENTS: &str = "WATER_RING_EVENTS";
     pub const CAUSTICS: &str = "WATER_CAUSTICS";
+    pub const LOOK: &str = "WATER_LOOK";
 }
 
 /// How many metres of the water's depth the refraction bends the bed by at the most (M6 W4; `water.wgsl`'s
@@ -182,6 +194,10 @@ pub const REFRACTION_REACH: f32 = 2.0;
 /// Over how many metres of depth the refraction's share fades in from the shore (M6 W4; `water.wgsl`'s
 /// `WATER_REFRACTION_FADE`).
 pub const REFRACTION_FADE: f32 = 0.3;
+
+/// The most the water's margin climbs the ground beside it, metres (M6 H8a; `water.wgsl`'s `WATER_BANK_CLIMB`): on a
+/// lake's or a river's bank, and on the sea's beach.
+pub(crate) const BANK_CLIMB: [f32; 2] = [0.6, 1.5];
 
 /// The refraction copy's format: the scene's colour's.
 const REFRACTION_FORMAT: wgpu::TextureFormat = SCENE_COLOR_FORMAT;
@@ -195,7 +211,7 @@ pub(crate) fn refraction_size((width, height): (u32, u32)) -> (u32, u32) {
 /// the ring include's (M6 H6), each named once in `override_constant`. The grid's and the tests' reads go by name
 /// (`constant_of`), never by place, so a new override grows this count and its list, and a list that drops one
 /// fails to build.
-const SURFACE_CONSTANTS: usize = 13;
+const SURFACE_CONSTANTS: usize = 14;
 
 /// How many the sea's grid takes: the surface's, then its own, the rings' squares a side (`OCEAN_CELLS`, M6 H1b)
 /// and its coast (`OCEAN_SHORE`, M6 H2).
@@ -318,6 +334,9 @@ pub struct WaterSettings {
     /// Where the sun's caustics draw (M6 H4): the dive on the desktops, through the surface alone on Mobile-High, and
     /// nowhere on Mobile-Low.
     pub caustics: WaterCaustics,
+    /// The water's look as it ships (M6 H8a): ripples that calm with the pixel's footprint, foam only where the water
+    /// moves, a current's streaks and the wet bank. Off only for a measurement (the sandbox's `--water-look off`).
+    pub look: bool,
 }
 
 impl Eq for WaterSettings {}
@@ -383,6 +402,7 @@ impl Default for WaterSettings {
             floaters: 64,
             ring_events: MAX_RING_EVENTS as u8,
             caustics: WaterCaustics::Off,
+            look: true,
         }
     }
 }
@@ -462,7 +482,8 @@ impl WaterSettings {
                 f64::from(self.ripple_layers.clamp(1, Self::MAX_RIPPLE_LAYERS)),
             ),
             (override_constant::SPARKLES, flag(self.sparkles)),
-            (override_constant::BED_BAND, flag(self.bed_band)),
+            // The look (M6 H8a) adds the bed's band where the tier reads no scene depth (Mobile-High): off, as before.
+            (override_constant::BED_BAND, flag(self.bed_band && (self.look || self.scene_depth))),
             (override_constant::WAVES, self.wave_count() as f64),
             (override_constant::FLOW_PHASES, f64::from(self.flow_phases.clamp(1, Self::MAX_FLOW_PHASES))),
             (override_constant::REFRACTION, flag(self.refracts(prepass))),
@@ -472,6 +493,7 @@ impl WaterSettings {
             (crate::rain_surfaces::RAIN_RINGS, flag(self.ring_layers(MAX_RING_LAYERS) > 0)),
             (override_constant::RING_EVENTS, self.ring_event_count() as f64),
             (override_constant::CAUSTICS, flag(self.caustics != WaterCaustics::Off)),
+            (override_constant::LOOK, flag(self.look)),
         ]
     }
 
@@ -529,6 +551,12 @@ pub struct WaterStats {
     pub grid_vertices: u64,
     /// Drawn bodies whose water runs (M6 H3b): a river's, whose info texture holds a current.
     pub flowing: u32,
+    /// Surface draws with the water's look as it ships ([`WaterSettings::look`], M6 H8a): every one of them, or none
+    /// on the measurement without it.
+    pub look_draws: u32,
+    /// Those that draw the bank's copy of their margin too (M6 H8a): a second instance of the surface, a cooked
+    /// body's, or the sea's rings where it has a coast; its triangles are in [`Self::triangles`].
+    pub bank_draws: u32,
     /// Copies of the scene's colour taken for refraction this frame (M6 W4): 1 where a body's surface draws on a
     /// tier that refracts, else 0.
     pub refraction_copies: u32,
@@ -583,7 +611,7 @@ pub const RING_EVENT_SPEED: f32 = 0.8;
 /// A ring spreading on the water from a point (M6 W5, [`FramePacket::ring_events`](crate::FramePacket::ring_events)):
 /// a swimmer's stroke, an entry, a dive, a leave, or one of the points a moving swimmer's wake leaves behind it.
 /// Every drawn body's surface reads it where it lies within a metre of `at`'s height (`rings.wgsl`'s
-/// `event_ring_slope`): a packet of waves spreading at [`RING_EVENT_SPEED`] times its size and fading over
+/// `event_ring`): a packet of waves spreading at [`RING_EVENT_SPEED`] times its size and fading over
 /// [`RING_EVENT_LIFE`], pale foam on its steepest crests.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct RingEvent {
@@ -720,8 +748,9 @@ pub struct WaterLook {
 /// What a body draws.
 #[derive(Debug)]
 enum Surface {
-    /// A lake's or a river's cooked mesh.
-    Mesh { vertices: wgpu::Buffer, indices: wgpu::Buffer, index_count: u32 },
+    /// A lake's or a river's cooked mesh, and its longest edge seen from above, metres (M6 H8a: how far a square of
+    /// the bank's copy can reach from the bank).
+    Mesh { vertices: wgpu::Buffer, indices: wgpu::Buffer, index_count: u32, side: f32 },
     /// The sea at its height, through the grid (M6 H1b), with its coast's info texture if `coast` (M6 H2).
     Sea { height: f32, coast: bool },
 }
@@ -1994,6 +2023,16 @@ impl Water {
             .create_view(&Default::default())
     }
 
+    /// Whether `surface` draws the bank's copy of its margin (M6 H8a): with the look, a cooked body's, and the sea's
+    /// where it has a coast the tier draws.
+    fn banks(&self, surface: &Surface) -> bool {
+        self.settings.look
+            && match *surface {
+                Surface::Mesh { .. } => true,
+                Surface::Sea { coast, .. } => coast && self.ocean.shore_code() > 0,
+            }
+    }
+
     /// Uploads `surface` as a body drawn with `look`, building the bodies' pipelines if they aren't and it's shown
     /// and not frozen (a load-time cost a prewarm saves; a body a trip brings unshown doesn't know yet whether it's
     /// frozen), and the renderer's own material with the first body.
@@ -2036,9 +2075,10 @@ impl Water {
         let placement = info_placement(info.origin, info.texel, info.width, info.height);
         let index_count = surface.indices.len() as u32;
         let mesh_bytes = (size_of_val(surface.vertices) + size_of_val(surface.indices)) as u64;
+        let side = longest_edge(surface.vertices, surface.indices);
         Ok(self.place(
             slot,
-            Surface::Mesh { vertices, indices, index_count },
+            Surface::Mesh { vertices, indices, index_count, side },
             (texture, placement, texels * size_of::<InfoTexel>() as u64, info.flow_scale),
             (surface.bounds, mesh_bytes),
             look,
@@ -2106,7 +2146,8 @@ impl Water {
         );
         let rings = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("water sea rings"),
-            size: RING_BYTES * MAX_RINGS as u64,
+            // Each ring's record and its bank's copy (M6 H8a).
+            size: 2 * RING_BYTES * MAX_RINGS as u64,
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -2157,6 +2198,13 @@ impl Water {
             stale.push((handle, body.ice.as_ref().map(|(material, _)| *material), made));
         }
         stale
+    }
+
+    /// A body's info texture and where it lies, `[x, z, width]` in metres (M6 H8a): its ice's shore.
+    pub(crate) fn shore(&self, handle: WaterHandle) -> Option<(&wgpu::TextureView, [f32; 3])> {
+        let body = self.bodies.get(handle.slot as usize)?.as_ref()?;
+        let [x, z, per_width, _] = body.placement;
+        (body.generation == handle.generation).then_some((&body.info, [x, z, per_width.recip()]))
     }
 
     /// Sets a frozen body's ice material, `made` as it says (M6 V6, [`Self::stale_ice`]).
@@ -2244,6 +2292,8 @@ impl Water {
         self.stats.grid_draws = 0;
         self.stats.grid_vertices = 0;
         self.stats.flowing = 0;
+        self.stats.look_draws = 0;
+        self.stats.bank_draws = 0;
         self.stats.refraction_copies = 0;
         self.stats.refraction_bytes = 0;
         self.stats.dive_passes = 0;
@@ -2315,7 +2365,10 @@ impl Water {
                 None => body.bounds,
             };
             let (min, max) = (bounds.0 - grow, bounds.1 + grow);
-            let pixels = bound_pixels(clip_from_world, min, max, size);
+            // Its margin stands on the bank beside it (M6 H8a): in view while that is.
+            let climb = if sea.is_some() { BANK_CLIMB[1] } else { BANK_CLIMB[0] };
+            let seen = max + Vec3::Y * if self.settings.look { climb } else { 0.0 };
+            let pixels = bound_pixels(clip_from_world, min, seen, size);
             if pixels == 0 {
                 continue;
             }
@@ -2326,17 +2379,23 @@ impl Water {
             let sides = u64::from(surface) + u64::from(underside);
             self.stats.draws += u32::from(surface);
             self.stats.underside_draws += u32::from(underside);
+            self.stats.look_draws += u32::from(surface && self.settings.look);
+            let banks = surface && self.banks(&body.surface);
+            self.stats.bank_draws += u32::from(banks);
             let triangles = match (&body.surface, &self.grid) {
                 (Surface::Mesh { index_count, .. }, _) => u64::from(index_count / 3),
                 (Surface::Sea { .. }, Some(grid)) => {
                     sea_drawn = true;
                     let cells = u32::from(self.ocean.cells);
                     self.rings = Rings::about(eye, usize::from(self.ocean.rings), cells, self.ocean.spacing);
-                    queue.write_buffer(
-                        &grid.rings,
-                        0,
-                        bytemuck::cast_slice(&self.rings.records[..self.rings.count]),
-                    );
+                    // Each ring's record, then its bank's copy's (M6 H8a): `w` past 1.5, the second instance.
+                    let mut records = [[[0.0_f32; 4]; 2]; MAX_RINGS];
+                    for (pair, &[x, z, side, coarser]) in
+                        records.iter_mut().zip(&self.rings.records[..self.rings.count])
+                    {
+                        *pair = [[x, z, side, coarser], [x, z, side, coarser + 2.0]];
+                    }
+                    queue.write_buffer(&grid.rings, 0, bytemuck::cast_slice(&records[..self.rings.count]));
                     self.stats.grid_draws += (self.rings.count as u32 + 1) * sides as u32;
                     self.stats.grid_vertices += grid::vertices_drawn(self.rings.count, cells);
                     let ranges = &grid.ranges;
@@ -2348,7 +2407,7 @@ impl Water {
                 }
                 (Surface::Sea { .. }, None) => 0,
             };
-            self.stats.triangles += triangles * sides;
+            self.stats.triangles += triangles * (sides + u64::from(banks));
             self.stats.bound_pixels += pixels;
             self.stats.waves += params.waves.wave_count() as u32;
             let height = sea.map_or(0.0, |(height, _)| height);
@@ -2365,11 +2424,20 @@ impl Water {
             } else {
                 (WaterFalls::default(), [0.0; 4])
             };
+            let side = match body.surface {
+                Surface::Mesh { side, .. } => side,
+                Surface::Sea { .. } => 0.0,
+            };
             let uniforms = GpuWaterBody {
                 params,
                 info: body.placement,
                 shape: [margin, height, train.amplitude, train.cycles],
-                probe: [body.look.probe.unwrap_or(NO_PROBE), storm_share(self.sea).to_bits(), 0, 0],
+                probe: [
+                    body.look.probe.unwrap_or(NO_PROBE),
+                    storm_share(self.sea).to_bits(),
+                    side.to_bits(),
+                    0,
+                ],
                 flow,
                 falls: falls.gpu(),
             };
@@ -2446,7 +2514,7 @@ impl Water {
         let mut meshes: [Option<(wgpu::Buffer, wgpu::Buffer, u32)>; MAX_BODIES] = Default::default();
         let mut any = false;
         for (mesh, drawn) in meshes.iter_mut().zip(self.drawn.iter().filter(|drawn| drawn.surface)) {
-            if let Some(Body { surface: Surface::Mesh { vertices, indices, index_count }, .. }) =
+            if let Some(Body { surface: Surface::Mesh { vertices, indices, index_count, .. }, .. }) =
                 self.bodies[drawn.slot as usize].as_ref()
             {
                 *mesh = Some((vertices.clone(), indices.clone(), *index_count));
@@ -2514,7 +2582,7 @@ impl Water {
             let Some(material) = records.get(drawn.material.index()) else { continue };
             let Some((_, group)) = body.groups[body.last_group].as_ref() else { continue };
             let shape = match (&body.surface, &self.grid) {
-                (Surface::Mesh { vertices, indices, index_count }, _) => {
+                (Surface::Mesh { vertices, indices, index_count, .. }, _) => {
                     DrawnShape::Mesh { vertices, indices, index_count: *index_count }
                 }
                 (Surface::Sea { .. }, Some(grid)) => DrawnShape::Grid {
@@ -2525,8 +2593,10 @@ impl Water {
                 },
                 (Surface::Sea { .. }, None) => continue,
             };
+            let banks = self.banks(&body.surface);
             *draw = Some(BodyDraw {
                 shape,
+                copies: if banks { 2 } else { 1 },
                 group,
                 material: material.bind_group(),
                 surface: drawn.surface,
@@ -2547,7 +2617,7 @@ impl Water {
         let mut bodies = [None; MAX_BODIES];
         for (draw, &(slot, material)) in bodies.iter_mut().zip(&self.iced) {
             let Some(body) = self.bodies[slot as usize].as_ref() else { continue };
-            let Surface::Mesh { vertices, indices, index_count } = &body.surface else { continue };
+            let Surface::Mesh { vertices, indices, index_count, .. } = &body.surface else { continue };
             let Some(record) = records.get(material.index()) else { continue };
             *draw = Some(IceBodyDraw {
                 vertices,
@@ -2569,7 +2639,7 @@ impl Water {
         let mut bodies = std::array::from_fn(|_| None);
         for (draw, &(slot, material)) in bodies.iter_mut().zip(&self.iced) {
             let Some(body) = self.bodies[slot as usize].as_ref() else { continue };
-            let Surface::Mesh { vertices, indices, index_count } = &body.surface else { continue };
+            let Surface::Mesh { vertices, indices, index_count, .. } = &body.surface else { continue };
             if records.get(material.index()).is_some() {
                 *draw = Some((vertices.clone(), indices.clone(), *index_count));
             }
@@ -2599,7 +2669,7 @@ impl Water {
         into.pipeline = Some(pipeline.clone());
         for drawn in self.drawn.iter().filter(|drawn| drawn.surface) {
             let Some(body) = self.bodies[drawn.slot as usize].as_mut() else { continue };
-            let Surface::Mesh { vertices, indices, index_count } = &body.surface else { continue };
+            let Surface::Mesh { vertices, indices, index_count, .. } = &body.surface else { continue };
             let group = body.debug_group.get_or_insert_with(|| {
                 builder.device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("water body debug view"),
@@ -2747,6 +2817,8 @@ enum DrawnShape<'a> {
 #[derive(Clone, Copy, Debug)]
 struct BodyDraw<'a> {
     shape: DrawnShape<'a>,
+    /// Its surface's instances: 2 with the look's bank copy of its margin (M6 H8a), else 1.
+    copies: u32,
     group: &'a wgpu::BindGroup,
     material: &'a wgpu::BindGroup,
     surface: bool,
@@ -2902,15 +2974,17 @@ impl WaterDraw<'_> {
                     }
                     pass.set_bind_group(2, body.group, &[]);
                     pass.set_bind_group(3, body.material, &[]);
+                    // The surface draws the bank's copy of its margin as its second instance (M6 H8a).
+                    let copies = if underside { 1 } else { body.copies };
                     counts = counts.plus(&match body.shape {
                         DrawnShape::Mesh { vertices, indices, index_count } => {
                             pass.set_vertex_buffer(0, vertices.slice(..));
                             pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
-                            pass.draw_indexed(0..index_count, 0, 0..1);
-                            PassCounts::call(1, u64::from(index_count / 3))
+                            pass.draw_indexed(0..index_count, 0, 0..copies);
+                            PassCounts::call(1, u64::from(index_count / 3 * copies))
                         }
                         DrawnShape::Grid { rings, indices, ranges, placed } => {
-                            draw_grid(pass, (rings, indices), ranges, &placed)
+                            draw_grid(pass, (rings, indices), ranges, &placed, copies)
                         }
                     });
                 }
@@ -2940,22 +3014,38 @@ impl WaterRestDraw {
     }
 }
 
-/// The sea's rings, each through its range of `ranges` with its record in `rings`, then the skirt with the
-/// outermost's record.
+/// A cooked mesh's longest edge seen from above, metres: `vertices` (x, y, z, then UV) through `indices`' triangles
+/// (M6 H8a). 0 for none.
+fn longest_edge(vertices: &[[f32; 5]], indices: &[u32]) -> f32 {
+    let at = |index: u32| vertices.get(index as usize).map(|v| [v[0], v[2]]);
+    let mut longest = 0.0_f32;
+    for triangle in indices.as_chunks::<3>().0 {
+        for k in 0..3 {
+            if let (Some(a), Some(b)) = (at(triangle[k]), at(triangle[(k + 1) % 3])) {
+                longest = longest.max((a[0] - b[0]).hypot(a[1] - b[1]));
+            }
+        }
+    }
+    longest
+}
+
+/// The sea's rings, each through its range of `ranges` with its record in `rings` (each record followed by its bank's
+/// copy's, M6 H8a, drawn as the second of `copies` instances), then the skirt with the outermost's record.
 fn draw_grid(
     pass: &mut wgpu::RenderPass<'_>,
     (rings, indices): (&wgpu::Buffer, &wgpu::Buffer),
     ranges: &GridIndices,
     placed: &Rings,
+    copies: u32,
 ) -> PassCounts {
     let mut counts = PassCounts::default();
     pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint16);
-    let record = |ring: usize| rings.slice(ring as u64 * RING_BYTES..(ring as u64 + 1) * RING_BYTES);
+    let record = |ring: usize| rings.slice(2 * ring as u64 * RING_BYTES..(2 * ring as u64 + 2) * RING_BYTES);
     for ring in 0..placed.count {
         let range = ranges.range(placed.ranges[ring]);
         pass.set_vertex_buffer(0, record(ring));
-        pass.draw_indexed(range.clone(), 0, 0..1);
-        counts = counts.plus(&PassCounts::call(1, u64::from(range.len() as u32 / 3)));
+        pass.draw_indexed(range.clone(), 0, 0..copies);
+        counts = counts.plus(&PassCounts::call(1, u64::from(range.len() as u32 / 3 * copies)));
     }
     if placed.count > 0 {
         pass.set_vertex_buffer(0, record(placed.count - 1));
@@ -3221,6 +3311,53 @@ mod tests {
             function("water_phase_jump"),
         ]
         .concat()
+    }
+
+    /// The water's functions `names`, as `water.wgsl` holds them, for a test to evaluate with the look on (M6 H8a).
+    fn look_functions(names: &[&str]) -> String {
+        let text = shaders::ShaderFile::Water.compiled_in();
+        let constants = text.lines().filter(|line| line.starts_with("const WATER_"));
+        let mut source = String::from("const WATER_LOOK: bool = true;\n");
+        source.extend(constants.flat_map(|line| [line, "\n"]));
+        for name in names {
+            let start = text.find(&format!("fn {name}(")).expect(name);
+            let end = text[start..].find("\n}\n").expect("its end") + start + 3;
+            source.push_str(&text[start..end]);
+        }
+        source
+    }
+
+    /// The ripples calm instead of glittering (M6 H8a): a noise octave's slope has no mean, so fading it out leaves the
+    /// surface flat, not tilted; and what a pixel shows of it falls from all, where the pixel is small beside its
+    /// cells, to nothing where it's as wide as three quarters of one, never rising in between.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn ripples_fade_to_a_calm_surface_as_a_pixel_outgrows_them() {
+        let source =
+            look_functions(&["water_hash", "water_noise_slope", "water_octave", "water_ripple_octave"]);
+        let slopes = |cells: f32| {
+            let inputs: Vec<[f32; 4]> = (0..64 * 64)
+                .map(|at| [(at % 64) as f32 * 0.37, (at / 64) as f32 * 0.37, cells, 0.0])
+                .collect();
+            let found = shaders::evaluate_on_gpu(
+                &source,
+                None,
+                "vec4<f32>(water_ripple_octave(input.xy, 3u, input.z), 0.0, 0.0)",
+                &inputs,
+            );
+            let count = found.len() as f32;
+            let mean =
+                found.iter().fold([0.0f32; 2], |sum, at| [sum[0] + at[0] / count, sum[1] + at[1] / count]);
+            let strength = (found.iter().map(|at| at[0] * at[0] + at[1] * at[1]).sum::<f32>() / count).sqrt();
+            (mean, strength)
+        };
+        let (mean, whole) = slopes(0.0);
+        assert!(whole > 0.3, "the ripples' strength: {whole}");
+        assert!(mean.iter().all(|mean| mean.abs() < 0.05 * whole), "no tilt left: {mean:?} of {whole}");
+        let shown: Vec<f32> = (0..=20).map(|step| slopes(step as f32 * 0.05).1 / whole).collect();
+        assert!(shown.windows(2).all(|pair| pair[1] <= pair[0] + 1e-5), "it only falls: {shown:?}");
+        assert!(shown[4] > 0.999, "whole at a fifth of a cell: {shown:?}");
+        assert!(shown[15..].iter().all(|&shown| shown == 0.0), "none past three quarters: {shown:?}");
     }
 
     /// Slow running water never pops (M6 H3b): at every speed up to a running river's, from at rest through the

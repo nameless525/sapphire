@@ -482,6 +482,10 @@ pub(crate) struct Counted {
     pub water_grid_vertices: u64,
     /// Drawn bodies whose water runs (M6 H3b, `WaterStats::flowing`): a river's.
     pub water_flowing: u32,
+    /// The water's surface draws with its look as it ships (M6 H8a).
+    pub water_look_draws: u32,
+    /// Those drawing the bank's copy of their margin too (M6 H8a).
+    pub water_bank_draws: u32,
     /// Darkness (M6 V3): the dark volumes the frame drew and the lights lifting them (`FogStats::dark_volumes`,
     /// `FogStats::lifts_drawn`), and the priority lights it drew, the party's carried light while it is on
     /// (`LightStats::priority`), which a phone's cap never drops.
@@ -868,6 +872,8 @@ impl Counted {
             water_grid_draws: render.water.grid_draws,
             water_grid_vertices: render.water.grid_vertices,
             water_flowing: render.water.flowing,
+            water_look_draws: render.water.look_draws,
+            water_bank_draws: render.water.bank_draws,
             dark_volumes: render.fog.dark_volumes,
             fog_lifts: render.fog.lifts_drawn,
             carried_lights: render.lights.priority,
@@ -1096,7 +1102,7 @@ const GROUPS: [&str; 26] = [
 /// to it (M6 G2b), its trees' casters (M6 G3) and its grass ring (M6 W15a), a zone's terrain's (M6 W13a) with its
 /// light lists (M6 W13d), the fog's volumes (M6 V2), eye adaptation's (M6 V4), the footprints (M6 V7), the glare's
 /// (M6 V15) and froxel fog's (M6 V14a).
-pub(crate) static COUNT_ROWS: [CountRow; 416] = [
+pub(crate) static COUNT_ROWS: [CountRow; 418] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -1626,6 +1632,10 @@ pub(crate) static COUNT_ROWS: [CountRow; 416] = [
     row(WATER, "water grid vertices", |c| c.water_grid_vertices),
     // Running water (M6 H3b): the drawn bodies whose ripples ride a current, foam gathers and falls draw.
     row(WATER, "water flowing", |c| u64::from(c.water_flowing)),
+    // Its surface draws with the look as it ships (M6 H8a): all of them, none on the `water-look` probe's `off` arm.
+    row(WATER, "water look draws", |c| u64::from(c.water_look_draws)),
+    // Those drawing the bank's copy of the margin too (M6 H8a), the bank's cost; none on the `off` arm.
+    row(WATER, "water bank draws", |c| u64::from(c.water_bank_draws)),
     // Ice (M6 V6): the frames that drew a frozen body as ice, its draws, the pixels their bounds cover and its
     // pipelines, which the `ice-pond` probe reads (none where the tier or `--ice off` draws none).
     row(WATER, "ice frames", |c| u64::from(c.ice_frames)),

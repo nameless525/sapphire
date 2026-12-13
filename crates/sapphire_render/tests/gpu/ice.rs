@@ -88,6 +88,33 @@ fn a_frozen_body_draws_once_through_ice_never_through_water() {
     assert_eq!(freed.stats.ice_surfaces.draws, 0, "freed, nothing");
 }
 
+/// The frosted rim lies along the ice's bank alone (M6 H8a): the same sheet, its info texture telling of a bank at
+/// its first strip's edge and then of none within reach, draws that strip paler with the bank and every strip two
+/// metres and more out the same either way, to a code value.
+#[test]
+#[ignore = "needs a GPU"]
+fn the_rim_lies_along_the_bank_alone() {
+    let draw = |strips: [(u8, u8); 4]| {
+        let mut harness = Harness::new(settings(), AMBIENT);
+        harness.body(&Lake::new(strips, 4), frozen());
+        harness.settle(2)
+    };
+    // G is the signed shore distance, 4 a metre past 128.
+    let banked = draw([(40, 128), (40, 138), (40, 146), (40, 154)]);
+    let open = draw([(40, 160), (40, 160), (40, 160), (40, 160)]);
+    let light = |frame: &Frame, index| frame.at(Lake::strip(index)).element_sum();
+    assert!(
+        light(&banked, 0) > 1.05 * light(&open, 0),
+        "the bank's strip is paler: {} against {}",
+        light(&banked, 0),
+        light(&open, 0)
+    );
+    for index in [2, 3] {
+        let (near, far) = (light(&banked, index), light(&open, index));
+        assert!((near - far).abs() < 0.02, "strip {index} takes no rim: {near} against {far}");
+    }
+}
+
 /// A renderer that never saw a frozen body has no ice pipelines after its frames, a liquid body's among them; a
 /// zone of ice alone builds the main pass's ice pipeline and no water pipeline; a renderer whose load declared ice
 /// built them then, and the body builds nothing; and a tier that draws no ice builds none and draws the frozen body

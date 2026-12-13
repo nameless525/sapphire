@@ -228,3 +228,18 @@ fn ice_glint(
     let above = select(0.0, 1.0, dot(up, view_dir) > 0.0);
     return above * cover_glint(position, up, view_dir, light_dir, footprint, strength);
 }
+
+// The rim (M6 H8a): the frosted band along the bank, where ice freezes to the shore and the snow blows onto it.
+// How far out it reaches, metres, at its least and its most, the size of what breaks its edge, metres; its colour,
+// the snow's; and how rough it is.
+const ICE_RIM: vec2<f32> = vec2<f32>(0.45, 1.1);
+const ICE_RIM_CELL: f32 = 0.7;
+const ICE_RIM_PALE: vec3<f32> = vec3<f32>(0.86, 0.91, 0.98);
+const ICE_RIM_ROUGHNESS: f32 = 0.85;
+
+// How much of the rim covers a point of the sheet `shore` metres from its bank, 0 to 1: whole at the bank, fading out
+// over an edge the noise draws in and out.
+fn ice_rim(ground: vec2<f32>, shore: f32) -> f32 {
+    let reach = mix(ICE_RIM.x, ICE_RIM.y, ice_noise(ground, ICE_RIM_CELL, 51u));
+    return 1.0 - smoothstep(0.25 * reach, reach, shore);
+}

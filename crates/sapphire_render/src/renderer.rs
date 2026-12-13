@@ -4717,7 +4717,7 @@ impl Renderer {
         self.stats.fog.frame_uniform_bytes = size_of::<FrameUniforms>() as u32;
         // The water the camera is in (M6 W4): its fog in front of the air's, by the frame's uniforms alone.
         let underwater = main_view.map_or_else(GpuUnderwater::default, |view| {
-            GpuUnderwater::new(packet.underwater.as_ref(), &view.camera)
+            GpuUnderwater::new(packet.underwater.as_ref(), &view.camera).with_look(self.settings.water.look)
         });
         self.stats.fog.underwater = underwater.on();
         self.pending_cut |= main_view.is_some_and(|view| view.cut);
@@ -7422,6 +7422,10 @@ impl Renderer {
         if drawn {
             for (body, held, made) in self.water.stale_ice(&self.materials) {
                 if let Some(material) = self.make_ice_material(held, &made) {
+                    if let Some((shore, placement)) = self.water.shore(body) {
+                        let layouts = &self.layouts.materials;
+                        self.materials.bind_ice_shore(&self.device, layouts, material, shore, placement);
+                    }
                     self.water.set_ice(body, material, made);
                 }
             }

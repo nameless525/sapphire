@@ -940,12 +940,20 @@ pub(crate) struct GpuUnderwater {
     pub color: [f32; 4],
     /// xyz: the camera's unit forward; w: its near plane's distance, metres.
     pub forward: [f32; 4],
-    /// x: the surface's height; y: the waterline band's half width on the near plane, metres; z: 0; w: 1 while the
-    /// near plane may reach under the surface, 0 out of the water.
+    /// x: the surface's height; y: the waterline band's half width on the near plane, metres; z: 1 where the water's
+    /// look lights it from above (M6 H8a, `WaterSettings::look`), else 0; w: 1 while the near plane may reach under
+    /// the surface, 0 out of the water.
     pub surface: [f32; 4],
 }
 
 impl GpuUnderwater {
+    /// The same, its water lit from above by the water's look (M6 H8a) if `look`, else by the light from below, as
+    /// before it.
+    pub(crate) fn with_look(mut self, look: bool) -> Self {
+        self.surface[2] = if look && self.on() { 1.0 } else { 0.0 };
+        self
+    }
+
     /// `water` for `camera`, the main view's (a reverse-Z perspective with an infinite far plane): zeros where
     /// there is none, where a value isn't finite or the water has no density, or where every corner of the near
     /// plane and its band lie over the surface, so the frame is drawn as if out of the water.

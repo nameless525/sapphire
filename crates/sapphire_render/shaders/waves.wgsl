@@ -47,9 +47,16 @@ fn waves_displacement(waves: Waves, count: u32, rest: vec2<f32>, time: f32) -> v
     return moved;
 }
 
+// How much of a wave of `frequency` cycles a metre a pixel `footprint` metres wide shows (M6 H8a): all of it up to a
+// quarter of its length, none past half, where it would alias into glitter, so it fades to its mean, a calm surface.
+fn waves_shown(frequency: f32, footprint: f32) -> f32 {
+    return 1.0 - smoothstep(0.2, 0.5, footprint * frequency);
+}
+
 // The surface's slope where the point at rest at `rest` has moved to at `time`: the first `count` waves at most,
-// through the move's Jacobian, and the detail normals.
-fn waves_slope(waves: Waves, count: u32, rest: vec2<f32>, time: f32) -> vec2<f32> {
+// through the move's Jacobian, and the detail normals, each as far as a pixel `footprint` metres wide shows it (the
+// twin's sum, which no pixel sees, is at 0).
+fn waves_slope(waves: Waves, count: u32, rest: vec2<f32>, time: f32, footprint: f32) -> vec2<f32> {
     var held = waves;
     var gradient = vec2<f32>(0.0);
     // The Jacobian, symmetric: xx, xz, zz.
@@ -62,7 +69,7 @@ fn waves_slope(waves: Waves, count: u32, rest: vec2<f32>, time: f32) -> vec2<f32
         let s = sin(theta);
         let c = cos(theta);
         let heading = travel.xy;
-        gradient += heading * (shape.w * c);
+        gradient += heading * (shape.w * c * waves_shown(travel.z, footprint));
         let fold = shape.z * s;
         jacobian.x -= fold * heading.x * heading.x;
         jacobian.y -= fold * heading.x * heading.y;
@@ -76,8 +83,11 @@ fn waves_slope(waves: Waves, count: u32, rest: vec2<f32>, time: f32) -> vec2<f32
     let details = min(held.live.y, WAVES_DETAILS);
     for (var j = 0u; j < details; j++) {
         let travel = held.detail_travel[j];
-        let c = cos(waves_phase(travel, rest, time));
-        slope += travel.xy * (held.detail_slope[j] * c);
+        let shown = waves_shown(travel.z, footprint);
+        if shown > 0.0 {
+            let c = cos(waves_phase(travel, rest, time));
+            slope += travel.xy * (held.detail_slope[j] * c * shown);
+        }
     }
     return slope;
 }
@@ -125,8 +135,10 @@ const SHORE_GRAVITY: f32 = 9.81;
 const WATER_INFO_REACH: f32 = 32.0;
 
 // What the coast's info texture says at a point: the bed's depth and the signed shore distance, metres, and each
-// one's rise per metre along world X and Z (`ShoreInfo`).
+// one's rise per metre along world X and Z (`ShoreInfo`); and how far the ground stands over the sea there, metres, 0
+// in the water (M6 H8a: what the wet sand is drawn on; drawn only, so the twin has no copy).
 struct ShoreInfo {
+    ground: f32,
     depth: f32,
     shore: f32,
     depth_gradient: vec2<f32>,
@@ -156,11 +168,11 @@ fn shore_ease(edge0: f32, edge1: f32, x: f32) -> f32 {
     return t * t * (3.0 - 2.0 * t);
 }
 
-// A texel's depth and shore distance, metres: on land the texture's depth is the ground's height, negative, and the
-// sea has none.
-fn shore_read(map: texture_2d<f32>, at: vec2<f32>) -> vec2<f32> {
+// A texel's depth, shore distance and ground over the sea, metres: on land the texture's depth is the ground's
+// height, negative, and the sea has none.
+fn shore_read(map: texture_2d<f32>, at: vec2<f32>) -> vec3<f32> {
     let texel = textureLoad(map, vec2<i32>(at), 0);
-    return vec2<f32>(max(texel.r, 0.0), texel.g);
+    return vec3<f32>(max(texel.r, 0.0), texel.g, max(-texel.r, 0.0));
 }
 
 // The info texture `map` placed at `placement` (xy its origin, zw one over its width and height in metres) at
@@ -175,6 +187,7 @@ fn shore_info(map: texture_2d<f32>, placement: vec4<f32>, ground: vec2<f32>) -> 
         var outside: ShoreInfo;
         outside.depth = edge.x;
         outside.shore = edge.y;
+        outside.ground = edge.z;
         return outside;
     }
     let at = uv * size - 0.5;
@@ -190,6 +203,7 @@ fn shore_info(map: texture_2d<f32>, placement: vec4<f32>, ground: vec2<f32>) -> 
     var info: ShoreInfo;
     info.depth = shore_lerp(shore_lerp(t00.x, t10.x, f.x), shore_lerp(t01.x, t11.x, f.x), f.y);
     info.shore = shore_lerp(shore_lerp(t00.y, t10.y, f.x), shore_lerp(t01.y, t11.y, f.x), f.y);
+    info.ground = shore_lerp(shore_lerp(t00.z, t10.z, f.x), shore_lerp(t01.z, t11.z, f.x), f.y);
     info.depth_gradient = vec2<f32>(
         shore_lerp(t10.x - t00.x, t11.x - t01.x, f.y) * per_metre.x,
         shore_lerp(t01.x - t00.x, t11.x - t10.x, f.x) * per_metre.y,

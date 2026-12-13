@@ -156,6 +156,32 @@ fn screen_reflection_over(
     return light * (1.0 - traced.a * share) + traced.rgb * share;
 }
 
+// How far the mirrored world is taken to lie from water's surface along the reflected ray, metres (M6 H8a): the trace
+// keeps no distance, so one stands for all: a far bank's trees and the sky bend a little less than they should.
+const SCREEN_REFLECTION_REACH: f32 = 8.0;
+
+// `light`, the reflection water read, with the frame's trace over it as `screen_reflection_over` lays it, read where
+// the tilted surface at `position`, seen along `dir`, sees it (M6 H8a): the trace holds what each pixel's ray sees off
+// the flat surface, so what the ray off `normal` sees at SCREEN_REFLECTION_REACH, mirrored back under the flat surface,
+// is at the pixel it stands behind. A low look draws a ripple's mirror out down the picture, as water does; a tilt
+// alone moved it as far across as down.
+fn water_reflection_over(
+    light: vec3<f32>,
+    position: vec3<f32>,
+    dir: vec3<f32>,
+    normal: vec3<f32>,
+    geometric: vec3<f32>,
+    roughness: f32,
+) -> vec3<f32> {
+    let seen = reflect(reflect(dir, normal), geometric);
+    let clip = view.clip_from_world * vec4<f32>(position + seen * SCREEN_REFLECTION_REACH, 1.0);
+    let ahead = clip.w > 0.0;
+    let at = clip.xy / select(1.0, clip.w, ahead) * vec2<f32>(0.5, -0.5) + 0.5;
+    let traced = textureSampleLevel(screen_reflections, ambient_sampler, at, 0.0);
+    let share = select(0.0, screen_reflection_share(roughness), ahead);
+    return light * (1.0 - traced.a * share) + traced.rgb * share;
+}
+
 // `light`, the reflection water read, with the characters mirrored through its plane over it (M6 W11,
 // `sapphire_render::planar_reflection`): on a renderer that mirrors them, binding 25 holds the mirrored view at half
 // the scene's size, drawn flipped left for right over opaque black: the character pipelines write alpha 0 where a

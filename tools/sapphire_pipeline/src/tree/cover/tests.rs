@@ -44,8 +44,8 @@ fn bytes(sources: &[Source]) -> Vec<(&str, &[u8])> {
     sources.iter().map(|source| (source.path.as_str(), source.bytes.as_slice())).collect()
 }
 
-/// The row's ground cover (m6-plan, G6): a bush, a fern, two flowers, two grass clumps and rocks; and G10's
-/// vine.
+/// The row's ground cover (m6-plan, G6): a bush, a fern, two flowers, two grass clumps and rocks; G10's vine; and
+/// W22's outcrops, rocks of 4 to 20 m.
 #[test]
 fn the_species_are_a_bush_a_fern_two_flowers_two_grasses_rocks_and_a_vine() {
     let forms: Vec<(String, &str, usize)> = species()
@@ -71,6 +71,7 @@ fn the_species_are_a_bush_a_fern_two_flowers_two_grasses_rocks_and_a_vine() {
         ("tall_grass", "grass", 1),
         ("rock", "rock", 3),
         ("vine", "vine", 2),
+        ("outcrop", "rock", 4),
     ];
     assert_eq!(forms, expected.map(|(name, form, variants)| (name.to_owned(), form, variants)));
 }
@@ -107,10 +108,11 @@ fn cover_is_the_same_bytes_twice_from_two_checkouts_and_on_eight_threads() {
     for sources in &eight {
         assert_eq!(bytes(sources), bytes(&again));
     }
-    // Thirteen models; an atlas and its materials a species, the grass clumps' one material and no atlas each.
-    assert_eq!(again.iter().filter(|source| source.path.ends_with(".glb")).count(), 13);
-    assert_eq!(again.iter().filter(|source| source.path.ends_with(".png")).count(), 6);
-    assert_eq!(again.iter().filter(|source| source.path.ends_with(".material.ron")).count(), 11);
+    // Seventeen models (M6 W22's four outcrops); an atlas and its materials a species, the grass clumps' one
+    // material and no atlas each.
+    assert_eq!(again.iter().filter(|source| source.path.ends_with(".glb")).count(), 17);
+    assert_eq!(again.iter().filter(|source| source.path.ends_with(".png")).count(), 7);
+    assert_eq!(again.iter().filter(|source| source.path.ends_with(".material.ron")).count(), 12);
 }
 
 /// Every variant of every species meets the cover row on both cooks, as `sapphire_pipeline check` judges a
@@ -127,7 +129,7 @@ fn every_variant_passes_the_check_at_the_cover_row() {
     let report = check::check(scratch.path()).unwrap();
     assert!(report.passes(), "{report}");
     assert!(report.findings.is_empty(), "{report}");
-    assert_eq!(report.meshes.len(), 13, "{report}");
+    assert_eq!(report.meshes.len(), 17, "{report}");
     let slots: BTreeMap<String, usize> = species
         .iter()
         .flat_map(|species| {
@@ -338,6 +340,12 @@ fn a_spec_out_of_range_is_refused_by_its_field() {
     let mut rock = by_name("rock");
     rock.variants[2].name = "small".to_owned();
     assert!(rock.validate().unwrap_err().contains("variants[2].name"));
+    // A rock as wide as an outcrop's tor stands (M6 W22); one wider doesn't.
+    let mut rock = by_name("rock");
+    rock.variants[2].size = MAX_SIZE;
+    rock.validate().unwrap();
+    rock.variants[2].size = MAX_SIZE + 0.5;
+    assert!(rock.validate().unwrap_err().starts_with("variants[2].size"));
     // A bush's size and card are refused under the cover's own names, before the tree's check sees them.
     let mut bush = by_name("bush");
     bush.variants[0].size = 0.4;

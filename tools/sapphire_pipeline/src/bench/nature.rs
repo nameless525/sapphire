@@ -47,10 +47,11 @@
 //!   the probe grid bakes against, and the ground the terrain's drawing is measured against. Each draws the
 //!   ground of the area its middle stands in.
 //! - **The named areas** (`areas`): the forest block (1 km², its plants a foliage document's since G2b), the
-//!   coast, the cave, the valley and the frozen pond, each plain ground shaped as its row asks with a stone
-//!   marker at its middle: the placeholders later packages fill, each in its own pull request. The valley's
-//!   bowl holds mist (`fog_volumes`, M6 V2): ten fog volumes, more than any tier draws, so a frame's nearest
-//!   choose. The cave's mound holds the cave (M6 V3, `prefabs/cave.assembly.ron` in place of its marker): a
+//!   coast, the cave, the valley and the frozen pond, each ground shaped as its row asks; the forest keeps a stone
+//!   marker at its middle, which G10's vines hang on (the others went with M6 W22). The valley's bowl steps down in
+//!   terraces to a floor in swells (W22, `land`'s shaping), its ground the meadow's with rock on its steps by the
+//!   slope rule (W21's), and holds mist (`fog_volumes`, M6 V2): ten fog volumes, more than any tier draws, so a
+//!   frame's nearest choose. The cave's mound holds the cave (M6 V3, `prefabs/cave.assembly.ron` in place of its marker): a
 //!   tunnel from the mound's west into a roofed chamber, rock boxes of the generator's own, with no collider, so
 //!   the simulation stands on the mound's terrain alone. A dark fog volume fills it and two flickering torches light it
 //!   (`fog_volumes`' `cave_dark` and `lights`).
@@ -61,6 +62,16 @@
 //!   names: the scatter cook places its rules' plants in the block's cells, and the grass grows about the camera
 //!   (W15a) where the terrain's cover says, `meadow_cover`'s over the meadow: 60 to 90% with bare patches, none on a
 //!   walk, by the water or on the clearing.
+//! - **The land's shape** (M6 W22, `land`'s shaping): a rim of hills along the zone's edge, a cliff across the river
+//!   at its fall with the pool at its foot, the valley's terraces and two rocky points running from the coast into
+//!   the sea, each nothing on the land's paths (`land::PATHS`, every walk one of them) or over the probes' ground.
+//! - **Rocks** (M6 W22, `sapphire_synthetic_zone::nature::ROCKS`): the cover's stones in the river (H3b's rapids'
+//!   rock among them, where its block stood) and its outcrops (`bench/cover/species/outcrop.cover.ron`, 4 to 20 m)
+//!   either side of the falls' lip, on the valley's terraces, on the coast's points and alone as landmarks, each an
+//!   instance of the cover part's model scaled to its width; those by the water and the falls collide.
+//! - **The far ring** (M6 W22, [`ring`], `ring/`): two ranges past the edge, forested ridges from its foot and pale
+//!   massifs at 2 to 3 km, and three islands in the open sea to the east, in sectors placed in the backdrop over a
+//!   palette of their own, each with a coarser level the phones draw.
 //! - **Floaters** (M6 H5, [`floaters`]): lily pads, crates and a small boat on the lake, two tethered crates on the
 //!   river and a line of buoys along the coast's sea, each its own mesh, riding the water's waves.
 //! - **The look:** `nature_day.ron` and a weather plan over `nature.weather.ron` (clear by day, rain from 19:00),
@@ -137,13 +148,13 @@ use crate::foliage::FoliageDocumentSettings;
 use crate::gltf_writer::{Geometry, GltfWriter};
 use crate::material::MaterialSettings;
 use crate::meta::{ImportSettings, MeshSettings};
-use crate::optimize::LodSettings;
+use crate::optimize::{LodLevel, LodSettings};
 use crate::probes::{
     BakeBounds, BakeMesh, BakeTimeline, PerCook, ProbeGridDocument, ProbeGridSettings, ShOrder,
 };
 use crate::procedural::{self, ProceduralSettings, ProceduralTexture, SurfaceMap};
 use crate::samples::noise;
-use crate::texture::MaxSize;
+use crate::texture::{ColorSettings, MaxSize, TextureClass, TextureSettings};
 use crate::tree;
 use crate::zone::ZoneSettings;
 
@@ -399,6 +410,11 @@ pub fn generate(dir: &Path, preset: Preset, _cook: Cook) -> Result<Vec<Source>, 
         }
     }
 
+    // The far ring (M6 W22, [`ring`]): its sectors and islands in the backdrop, over a palette of its own.
+    ring_sources(&mut sources, &mut instances)?;
+    // The zone's rocks (M6 W22): the cover's stones and outcrops where the simulation stands them.
+    instances.extend(rock_instances(dir)?);
+
     // The walks, each point at the terrain's height.
     let walks: Vec<Spline> = nature
         .walks
@@ -481,8 +497,8 @@ pub fn generate(dir: &Path, preset: Preset, _cook: Cook) -> Result<Vec<Source>, 
         }),
     ));
 
-    // The areas' markers: a stone block at each one's middle, merged into its cell; the cave's mound has the cave
-    // there instead (M6 V3).
+    // The forest's marker: a stone block at its middle, merged into its cell, which G10's vines hang on; the cave's
+    // mound has the cave there (M6 V3), and the other areas none since their fills came (M6 W22).
     for (path, bytes) in [(MARKER_PREFAB, marker_prefab()), (CAVE_PREFAB, cave_prefab())] {
         sources.push(Source::uncooked(
             path,
@@ -508,15 +524,16 @@ pub fn generate(dir: &Path, preset: Preset, _cook: Cook) -> Result<Vec<Source>, 
     let mut placements: Vec<Placement> = nature
         .areas
         .iter()
-        .map(|area| {
+        .filter_map(|area| {
             let middle = area.middle();
-            let prefab = if area.name == CAVE { CAVE_PREFAB } else { MARKER_PREFAB };
-            placed(prefab, [middle[0], land.height(middle), middle[1]])
+            let prefab = match area.name.as_str() {
+                CAVE => CAVE_PREFAB,
+                MARKED => MARKER_PREFAB,
+                _ => return None,
+            };
+            Some(placed(prefab, [middle[0], land.height(middle), middle[1]]))
         })
         .collect();
-    // The river's rock (M6 H3b), drawn as the same stone block over its collider: its foot under the surface.
-    let [x, y, z] = simulation::RIVER_ROCK;
-    placements.push(placed(MARKER_PREFAB, [x, y - simulation::RIVER_ROCK_HALF[1], z]));
     // The pit under the terrain's cut at the cave mound's foot (M6 W13c), lined with rock, merged into its cell.
     sources.push(Source::uncooked(
         PIT_PREFAB,
@@ -631,6 +648,111 @@ pub fn generate(dir: &Path, preset: Preset, _cook: Cook) -> Result<Vec<Source>, 
     ));
     sources.push(Source::asset(ZONE, document_bytes(&zone), ImportSettings::Zone(ZoneSettings::default())));
     Ok(sources)
+}
+
+/// The far ring's sources (M6 W22, [`ring`]): its palette, its material, and each piece a mesh with one coarser
+/// level for the phones (its border locked, so neighbours meet there too), placed in the backdrop at its middle.
+fn ring_sources(sources: &mut Vec<Source>, instances: &mut Vec<Instance>) -> Result<(), BenchError> {
+    let palette = asset_id(PART, ring::PALETTE);
+    sources.push(Source::asset(
+        ring::PALETTE,
+        ring::palette_png()?,
+        ImportSettings::Texture(TextureSettings {
+            class: TextureClass::Color(ColorSettings::default()),
+            max_size: MaxSize::NONE,
+        }),
+    ));
+    let material = ring_material(palette);
+    material
+        .validate()
+        .map_err(|error| BenchError::Invalid { path: ring::MATERIAL.into(), why: format!("{error:#}") })?;
+    sources.push(Source::asset(
+        ring::MATERIAL,
+        document_bytes(&material),
+        ImportSettings::Material(MaterialSettings::default()),
+    ));
+    let lods = LodSettings::new(vec![LodLevel { triangle_ratio: RING_COARSE, max_error: RING_ERROR }], 1)
+        .expect("one level, skipped on the phones")
+        .lock_border(true);
+    for piece in ring::pieces() {
+        let (bytes, middle) = ring::glb(&piece.geometry);
+        let settings = MeshSettings {
+            lods: lods.clone(),
+            materials: BTreeMap::from([(ring::SLOT.to_owned(), asset_id(PART, ring::MATERIAL))]),
+            ..MeshSettings::default()
+        };
+        sources.push(Source::asset(&piece.path, bytes, ImportSettings::Gltf(settings)));
+        instances.push(Instance {
+            id: String::new(),
+            mesh: asset_id(PART, &piece.path),
+            at: middle,
+            turn: 0.0,
+            rotation: None,
+            scale: [1.0; 3],
+            backdrop: true,
+            colliders: Vec::new(),
+            floats: None,
+        });
+    }
+    Ok(())
+}
+
+/// The ring's coarser level: this share of a sector's triangles, within this share of its extent (about 4 m on a
+/// near sector, 10 m on a far one): what the phones draw.
+const RING_COARSE: f32 = 0.4;
+const RING_ERROR: f32 = 0.004;
+
+/// The ring's look: the look-dev town's mountains' environment material, over the ring's palette, its distance
+/// stylization starting where the ring does and desaturating as the zone's grounds do (W20's).
+fn ring_material(palette: AssetId) -> EnvironmentMaterial {
+    EnvironmentMaterial {
+        base_color: [1.0; 4],
+        base_color_map: Some(palette),
+        roughness: 0.95,
+        roughness_range: [0.5, 1.0],
+        specular_clamp: 0.0,
+        wrap: 0.35,
+        terminator: Terminator { width: 0.12, growth: 0.0002, band: None },
+        shadow_tint: [1.0, 1.05, 1.15],
+        distance: DistanceStylization { start: 300.0, end: 3200.0, desaturation: tree::DESATURATION },
+        ..EnvironmentMaterial::default()
+    }
+}
+
+/// The zone's rocks (M6 W22, `sapphire_synthetic_zone::nature::ROCKS`): each its cover species' variant (`bench/cover/`,
+/// beside `dir`), scaled to its width, its foot where the simulation stands it: the river's stones in their cells,
+/// the outcrops in the backdrop with the far ring, landmarks seen from across the zone that a measure leaves out
+/// with it (`--far-land off`).
+fn rock_instances(dir: &Path) -> Result<Vec<Instance>, BenchError> {
+    let cover = dir.parent().unwrap_or(dir).join(super::cover::PART);
+    let species = super::cover::species(&cover)?;
+    simulation::ROCKS
+        .iter()
+        .map(|rock| {
+            let invalid = || BenchError::Invalid {
+                path: cover.join("cover.ron"),
+                why: format!(
+                    "rock `{}` is drawn as `{}`'s `{}`, which isn't there",
+                    rock.name, rock.species, rock.variant
+                ),
+            };
+            let kind = species.iter().find(|kind| kind.name == rock.species).ok_or_else(invalid)?;
+            let variant =
+                kind.variants.iter().position(|variant| variant.name == rock.variant).ok_or_else(invalid)?;
+            let scale = rock.width / kind.variants[variant].size;
+            Ok(Instance {
+                id: String::new(),
+                mesh: asset_id(super::cover::PART, &super::cover::model_path(kind, variant)),
+                at: [rock.at[0], rock.foot(), rock.at[1]],
+                turn: rock.turn,
+                rotation: None,
+                scale: [scale; 3],
+                backdrop: rock.species == OUTCROP,
+                colliders: Vec::new(),
+                floats: None,
+            })
+        })
+        .collect()
 }
 
 /// The world's effects the zone places (M6 N10, N9's placements), so `nature-storm-effects` measures placements:
@@ -1560,6 +1682,10 @@ const MARKER_PREFAB: &str = "prefabs/marker.assembly.ron";
 const CAVE_PREFAB: &str = "prefabs/cave.assembly.ron";
 /// The area the cave stands in.
 const CAVE: &str = "cave";
+/// The cover species the zone's outcrops are (M6 W22).
+const OUTCROP: &str = "outcrop";
+/// The area whose marker stands (M6 W22): the forest's, which G10's vines hang on.
+const MARKED: &str = "forest";
 
 /// The cave, rock boxes in the one `stone` slot about the mound's middle at its ground (+X east): a tunnel 4 m wide
 /// and 4.5 m tall running east from its mouth at x = -12 to a chamber 16 m square and 7 m tall from x = 0, its
@@ -1847,6 +1973,7 @@ fn from_polyline(at: [f32; 2], points: &[[f32; 2]]) -> f32 {
 
 pub mod floaters;
 pub mod forest;
+pub mod ring;
 
 #[cfg(test)]
 mod tests;

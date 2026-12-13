@@ -9,7 +9,7 @@
     type: "sapphire::pipeline::BenchCover",
     version: 1,
     data: (
-        species: ["bush", "fern", "daisy", "starflower", "meadow_grass", "tall_grass", "rock", "vine"],
+        species: ["bush", "fern", "daisy", "starflower", "meadow_grass", "tall_grass", "rock", "vine", "outcrop"],
         presets: (
             ci: (atlas: 256),
             // The cover row's map (`sapphire_pipeline check`): 512 a side, capped to 256 on the phones.

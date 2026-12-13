@@ -17,7 +17,7 @@
 //! The zone is [`HALF_EXTENT`] either way of the origin, in cells of [`CELL_SIZE`]: +X is east, +Z south. The
 //! water is a lake in the meadow east of the middle, a river running into it from the north and a frozen pond
 //! in the south-west, every surface at [`WATER_HEIGHT`] but the river's upper reach: since M6 H3b it runs
-//! [`FALL_DROP`] higher, fast and shallow past a rock ([`RIVER_ROCK`]) and over a fall down to the rest, so its
+//! [`FALL_DROP`] higher, fast and shallow past rocks ([`ROCKS`]) and over a fall down to the rest, so its
 //! cook reads rapids, a fall and the fall's foot; and since M6 H1b the sea at [`SEA_HEIGHT`], which the coast
 //! falls into at the zone's east edge, the only ground lower ([`water`]). The clearing is a flat square of ground
 //! [`FLAT_HALF`] either way of [`CLEARING`], south-west of the lake. The player starts at its south edge
@@ -28,7 +28,7 @@
 //! # What a body meets
 //!
 //! The terrain everywhere ([`land::terrain_field`]), and over the clearing [`colliders`], the flat ground under
-//! the fight, its top at 0, where the terrain is 0 too, and the river's rock; [`navmesh`] is the clearing's
+//! the fight, its top at 0, where the terrain is 0 too, and a box in each rock a body may meet ([`ROCKS`]); [`navmesh`] is the clearing's
 //! square, a body's radius in from its edge. Trees and grass are presentation, and nothing collides with them.
 //! Where the terrain is cut, at the cave mound's foot ([`land::PIT`], M6 W13c), a body falls through into a pit the
 //! colliders floor and wall, which the navmesh, the clearing's alone, leaves out.
@@ -87,9 +87,10 @@ const NAV_CELL: f32 = 0.5;
 /// How far the river's upper reach runs over the rest of the water, in metres (M6 H3b): what its fall drops.
 pub const FALL_DROP: f32 = 4.0;
 /// The river's points, `(x, z, width, speed, rise)`, from the zone's north edge south into the lake, each
-/// `rise` metres over [`WATER_HEIGHT`]. Its upper reach narrows and quickens past [`RIVER_ROCK`], then drops
+/// `rise` metres over [`WATER_HEIGHT`]. Its upper reach narrows and quickens past its first rock ([`ROCKS`]), then drops
 /// [`FALL_DROP`] over 2.7 m across the ground (56°, past the 50° of a fall) and runs on as it did (M6 H3b); the
-/// four points from the rock's down lie on one line.
+/// four points from the rock's down lie on one line. Since M6 W22 the land stands the upper reach on a shelf
+/// ending in a cliff across the river ([`land::CLIFF`]), the pool at its foot.
 const RIVER: [[f32; 5]; 10] = [
     [180.0, -640.0, 10.0, 1.4, FALL_DROP],
     [200.0, -480.0, 10.0, 1.4, FALL_DROP],
@@ -102,12 +103,305 @@ const RIVER: [[f32; 5]; 10] = [
     [420.0, 60.0, 16.0, 0.8, 0.0],
     [440.0, 130.0, 16.0, 0.6, 0.0],
 ];
-/// The rock in the river's rapids (M6 H3b), its middle `(x, y, z)` on the upper reach's surface: a block 2 m a
-/// side standing [`RIVER_ROCK_HALF`] up and down through the surface, a closed solid the river cook reads as an
-/// obstacle, drawn by the generator as an area's stone marker is.
-pub const RIVER_ROCK: [f32; 3] = [218.9, WATER_HEIGHT + FALL_DROP, -444.5];
-/// Half the rock's extent along X, Y and Z, in metres.
-pub const RIVER_ROCK_HALF: [f32; 3] = [1.0, 1.5, 1.0];
+/// A rock the zone stands (M6 W22): one of the benchmark's cover species' variants (`bench/cover/`), which the
+/// generator draws, and, if a body may meet it (in the water, or beside a walk or the falls), a box inside it the
+/// simulation collides with. Its place is the simulation's, so the colliders and the drawing agree.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rock {
+    /// Its collider's name, when it has one, and its own.
+    pub name: &'static str,
+    /// The cover species and variant it's drawn as, scaled to `width` metres across.
+    pub species: &'static str,
+    pub variant: &'static str,
+    pub width: f32,
+    /// Its foot's middle `(x, z)`, and the height its foot stands at: the land's there, or, in the water, a share
+    /// of its width under the surface ([`Rock::foot`]).
+    pub at: [f32; 2],
+    pub wet: Option<f32>,
+    /// How far under the land a dry rock's foot stands, in metres, where the ground falls away under its downhill
+    /// side (a terrace's riser, the cliff's step, a point's flank), so no gap opens under it.
+    pub sink: f32,
+    /// Its turn about +Y, in whole degrees.
+    pub turn: f32,
+    pub collides: bool,
+}
+
+/// What share of a river stone's width its collider's half-extent is, and how far over its foot the box's middle
+/// stands: a box inside the drawn stone's planes, whichever way it's turned (the cover's `Rock` form cuts a sphere
+/// no deeper than its `rough` share, so 0.15 of the width stays in).
+pub const ROCK_BOX: [(&str, f32, f32); 1] = [("rock", 0.15, 0.225)];
+
+/// An outcrop's box (M6 W22, line 47's review): fitted inside its variant's drawn stone (a search over the box's
+/// height, shape and turn against every face of the cover's mesh, with 2% to spare), its half-extents `(x, y, z)`
+/// and its middle's height over the foot as shares of the width, and its turn about +Y over the stone's, in
+/// degrees.
+pub type OutcropBox = ([f32; 3], f32, f32);
+
+/// Each outcrop variant's colliders: a tall box, to a quarter of the width over the foot and more, and, where it
+/// stands, a low wide one at the foot, reaching further out where the stone flares into the ground. Both stay
+/// inside the stone; at a body's knee the cliff's two stones' faces stand at most 2.05 m (`cliff_west`) and 1.23 m
+/// (`cliff_east`) beyond them, where the old cube (0.12 of the width) left 2.93 and 1.64 m. A mesh collider of
+/// the stone's own faces would meet it exactly; the simulation can't build the cover's mesh, so that waits.
+pub const OUTCROP_BOX: [(&str, &[OutcropBox]); 4] = [
+    ("spur", &[([0.128, 0.163, 0.140], 0.167, 0.0), ([0.176, 0.065, 0.158], 0.067, 52.5)]),
+    ("block", &[([0.211, 0.147, 0.190], 0.133, 0.0), ([0.217, 0.065, 0.228], 0.067, 75.0)]),
+    ("crag", &[([0.130, 0.179, 0.137], 0.183, 0.0)]),
+    ("tor", &[([0.130, 0.179, 0.143], 0.183, 0.0)]),
+];
+
+/// How far under the water's surface a wet rock's foot stands, as a share of its width: its collider's box stands
+/// through the surface.
+pub const WET_SINK: f32 = 0.2;
+
+impl Rock {
+    /// The height its foot stands at.
+    #[must_use]
+    pub fn foot(&self) -> f32 {
+        self.wet.map_or_else(|| land::height(self.at) - self.sink, |surface| surface - WET_SINK * self.width)
+    }
+
+    /// Its colliders' names, middles, half-extents and turns about +Y in degrees: a river stone's one box by
+    /// [`ROCK_BOX`], unturned and named as the rock; an outcrop's by its variant's [`OUTCROP_BOX`], turned with the
+    /// stone, the first named as the rock and the second `<name>_foot`.
+    #[must_use]
+    pub fn colliders(&self) -> Vec<(String, [f32; 3], [f32; 3], f32)> {
+        let foot = self.foot();
+        if self.species == "outcrop" {
+            let (_, boxes) = OUTCROP_BOX
+                .iter()
+                .find(|(variant, _)| *variant == self.variant)
+                .expect("a variant OUTCROP_BOX names");
+            return boxes
+                .iter()
+                .enumerate()
+                .map(|(index, &(half, lift, turn))| {
+                    let name = if index == 0 { self.name.to_owned() } else { format!("{}_foot", self.name) };
+                    let middle = [self.at[0], foot + lift * self.width, self.at[1]];
+                    (name, middle, half.map(|share| share * self.width), self.turn + turn)
+                })
+                .collect();
+        }
+        let (_, half, lift) = *ROCK_BOX
+            .iter()
+            .find(|(species, ..)| *species == self.species)
+            .expect("a species ROCK_BOX names");
+        vec![(
+            self.name.to_owned(),
+            [self.at[0], foot + lift * self.width, self.at[1]],
+            [half * self.width; 3],
+            0.0,
+        )]
+    }
+}
+
+/// The upper reach's surface, where the river's rocks above its fall stand.
+const UPPER: f32 = WATER_HEIGHT + FALL_DROP;
+
+/// The zone's rocks (M6 W22): four in the river (H3b's rapids' rock first, where its block stood, one more above
+/// the fall and two in its pool), each standing through the surface, so the river's cook reads an obstacle and
+/// rapids there; outcrops either side of the falls' lip, on the lips of the valley's terraces' risers, on the
+/// coast's two points and alone as landmarks, each sunk where the ground falls away under it ([`Rock::sink`]).
+/// Those by the water collide; the rest stand where no walk comes.
+pub const ROCKS: [Rock; 18] = [
+    Rock {
+        name: "river_rock",
+        species: "rock",
+        variant: "large",
+        width: 2.2,
+        at: [218.9, -444.5],
+        wet: Some(UPPER),
+        sink: 0.0,
+        turn: 30.0,
+        collides: true,
+    },
+    Rock {
+        name: "river_rock_above",
+        species: "rock",
+        variant: "medium",
+        width: 1.4,
+        at: [212.2, -451.1],
+        wet: Some(UPPER),
+        sink: 0.0,
+        turn: 105.0,
+        collides: true,
+    },
+    Rock {
+        name: "river_rock_pool_east",
+        species: "rock",
+        variant: "large",
+        width: 2.6,
+        at: [231.4, -423.4],
+        wet: Some(WATER_HEIGHT),
+        sink: 0.0,
+        turn: 60.0,
+        collides: true,
+    },
+    Rock {
+        name: "river_rock_pool_west",
+        species: "rock",
+        variant: "medium",
+        width: 1.6,
+        at: [224.2, -420.9],
+        wet: Some(WATER_HEIGHT),
+        sink: 0.0,
+        turn: 165.0,
+        collides: true,
+    },
+    Rock {
+        name: "cliff_west",
+        species: "outcrop",
+        variant: "block",
+        width: 8.0,
+        at: [216.6, -426.0],
+        wet: None,
+        sink: 0.0,
+        turn: 15.0,
+        collides: true,
+    },
+    Rock {
+        name: "cliff_east",
+        species: "outcrop",
+        variant: "spur",
+        width: 6.0,
+        at: [234.6, -435.0],
+        wet: None,
+        sink: 0.0,
+        turn: 75.0,
+        collides: true,
+    },
+    Rock {
+        name: "valley_east",
+        species: "outcrop",
+        variant: "crag",
+        width: 13.0,
+        at: [721.0, -410.3],
+        wet: None,
+        sink: 0.7,
+        turn: 45.0,
+        collides: false,
+    },
+    Rock {
+        name: "valley_west",
+        species: "outcrop",
+        variant: "block",
+        width: 9.0,
+        at: [477.0, -510.9],
+        wet: None,
+        sink: 1.15,
+        turn: 120.0,
+        collides: false,
+    },
+    Rock {
+        name: "valley_north",
+        species: "outcrop",
+        variant: "crag",
+        width: 12.0,
+        at: [635.3, -560.5],
+        wet: None,
+        sink: 0.85,
+        turn: 210.0,
+        collides: false,
+    },
+    Rock {
+        name: "valley_south",
+        species: "outcrop",
+        variant: "block",
+        width: 8.0,
+        at: [545.1, -317.0],
+        wet: None,
+        sink: 1.4,
+        turn: 300.0,
+        collides: false,
+    },
+    Rock {
+        name: "valley_ledge",
+        species: "outcrop",
+        variant: "spur",
+        width: 5.0,
+        at: [739.0, -327.1],
+        wet: None,
+        sink: 1.8,
+        turn: 90.0,
+        collides: false,
+    },
+    Rock {
+        name: "point_north",
+        species: "outcrop",
+        variant: "crag",
+        width: 12.0,
+        at: [962.0, -384.0],
+        wet: None,
+        sink: 0.0,
+        turn: 30.0,
+        collides: false,
+    },
+    Rock {
+        name: "point_north_tip",
+        species: "outcrop",
+        variant: "block",
+        width: 8.0,
+        at: [990.0, -374.0],
+        wet: None,
+        sink: 1.7,
+        turn: 150.0,
+        collides: false,
+    },
+    Rock {
+        name: "point_south",
+        species: "outcrop",
+        variant: "crag",
+        width: 10.0,
+        at: [964.0, 298.0],
+        wet: None,
+        sink: 0.0,
+        turn: 255.0,
+        collides: false,
+    },
+    Rock {
+        name: "landmark_meadow",
+        species: "outcrop",
+        variant: "tor",
+        width: 18.0,
+        at: [120.0, -300.0],
+        wet: None,
+        sink: 0.0,
+        turn: 60.0,
+        collides: false,
+    },
+    Rock {
+        name: "landmark_pond",
+        species: "outcrop",
+        variant: "tor",
+        width: 16.0,
+        at: [-200.0, 540.0],
+        wet: None,
+        sink: 0.0,
+        turn: 195.0,
+        collides: false,
+    },
+    Rock {
+        name: "landmark_east",
+        species: "outcrop",
+        variant: "tor",
+        width: 20.0,
+        at: [760.0, 140.0],
+        wet: None,
+        sink: 0.0,
+        turn: 330.0,
+        collides: false,
+    },
+    Rock {
+        name: "landmark_forest",
+        species: "outcrop",
+        variant: "crag",
+        width: 14.0,
+        at: [-700.0, -450.0],
+        wet: None,
+        sink: 0.0,
+        turn: 15.0,
+        collides: false,
+    },
+];
 
 /// The clearing's encounter, by the ID the generator gives it: `nature/clearing.encounter.ron` under the benchmark.
 #[must_use]
@@ -234,10 +528,11 @@ pub fn encounter() -> EncounterDocument {
 /// How thick the pit's floor and walls are, in metres.
 const PIT_WALL: f32 = 0.5;
 
-/// The zone's colliders: the clearing's flat ground, its top at 0, the river's rock (M6 H3b), and the pit under the
-/// terrain's cut (M6 W13c, [`land::PIT`]): its floor, a box whose top is the pit's floor, and a wall outside each
-/// edge of the cut, from under the floor up to just under the lowest ground over it, so no wall stands out of the
-/// terrain beside the cut.
+/// The zone's colliders: the clearing's flat ground, its top at 0, the pit under the terrain's cut (M6 W13c,
+/// [`land::PIT`]): its floor, a box whose top is the pit's floor, and a wall outside each edge of the cut, from
+/// under the floor up to just under the lowest ground over it, so no wall stands out of the terrain beside the
+/// cut; then a box inside each of [`ROCKS`] a body may meet (M6 W22), the river's among them, which its cook reads
+/// as obstacles (H3b's rapids).
 #[must_use]
 pub fn colliders() -> ColliderDocument {
     let box_of = |name: &str, min: [f32; 3], max: [f32; 3]| ColliderEntry {
@@ -267,19 +562,26 @@ pub fn colliders() -> ColliderDocument {
             [CLEARING[0] - FLAT_HALF, -1.0, CLEARING[1] - FLAT_HALF],
             [CLEARING[0] + FLAT_HALF, 0.0, CLEARING[1] + FLAT_HALF],
         ),
-        ColliderEntry {
-            name: "river_rock".to_owned(),
-            shape: ColliderShape::Box { half_extents: RIVER_ROCK_HALF },
-            position: RIVER_ROCK,
-            rotation: Rotation::None,
-            groups: vec![Group::World],
-        },
         box_of("pit_floor", [x0 - w, floor - w * 2.0, z0 - w], [x1 + w, floor, z1 + w]),
         wall("pit_wall_west", [x0 - w, z0 - w], [x0, z1 + w]),
         wall("pit_wall_east", [x1, z0 - w], [x1 + w, z1 + w]),
         wall("pit_wall_north", [x0, z0 - w], [x1, z0]),
         wall("pit_wall_south", [x0, z1], [x1, z1 + w]),
     ];
+    let rocks = ROCKS.iter().filter(|rock| rock.collides).flat_map(Rock::colliders).map(
+        |(name, position, half_extents, turn)| ColliderEntry {
+            name,
+            shape: ColliderShape::Box { half_extents },
+            position,
+            rotation: if turn == 0.0 {
+                Rotation::None
+            } else {
+                Rotation::AxisAngle { axis: [0.0, 1.0, 0.0], degrees: turn }
+            },
+            groups: vec![Group::World],
+        },
+    );
+    let colliders = colliders.into_iter().chain(rocks).collect();
     ColliderDocument { colliders }
 }
 
@@ -556,5 +858,25 @@ mod tests {
         assert_eq!(built.document.colliders, Some(colliders_id()));
         assert_eq!(built.encounters, [(encounter_id(), encounter())]);
         assert!(super::built(&[]).is_err());
+    }
+
+    /// Each dry rock stands into its ground all round (M6 W22, line 47's review): the stone's buried share of its
+    /// width (the outcrop's cover sinks a quarter of its 0.7 height) reaches below the lowest land under it, half
+    /// its width out and nearer, so no gap opens under its downhill side.
+    #[test]
+    fn every_dry_rock_stands_into_its_ground() {
+        for rock in ROCKS.iter().filter(|rock| rock.wet.is_none()) {
+            let reach = 0.5 * rock.width;
+            let mut lowest = f32::MAX;
+            for k in 0..64 {
+                let (sin, cos) = sapphire_math::det::sin_cos(k as f32 / 64.0 * std::f32::consts::TAU);
+                for share in [0.5, 0.75, 1.0] {
+                    let at = [rock.at[0] + share * reach * cos, rock.at[1] + share * reach * sin];
+                    lowest = lowest.min(land::height(at));
+                }
+            }
+            let gap = (rock.foot() - 0.175 * rock.width) - lowest;
+            assert!(gap < 0.0, "{} stands {gap} m over its lowest ground", rock.name);
+        }
     }
 }

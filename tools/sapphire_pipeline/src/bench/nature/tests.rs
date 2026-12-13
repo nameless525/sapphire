@@ -190,7 +190,7 @@ fn the_walks_keep_to_land_and_the_nature_walk_ends_in_the_clearing() {
 }
 
 /// The named areas are the row's: a forest block of 1 to 2 km², the coast, the cave, the valley and the frozen
-/// pond, which holds the frozen body; each has its marker, and the forest's trees stand only in the forest.
+/// pond, which holds the frozen body; the forest keeps its marker, and the forest's trees stand only in the forest.
 #[test]
 fn the_named_areas_are_reserved() {
     let nature = document();
@@ -208,13 +208,11 @@ fn the_named_areas_are_reserved() {
         let id = asset_id(PART, prefab);
         zone.placements.iter().filter(move |placement| placement.prefab == id)
     };
-    // A marker an area but the cave's, whose mound has the cave (M6 V3), and the river's rock above its fall, the
-    // same stone block (M6 H3b).
-    assert_eq!(
-        placed(MARKER_PREFAB).count(),
-        nature.areas.len(),
-        "a marker an area but the cave's, and the rock's"
-    );
+    // The forest's marker alone, which G10's vines hang on (M6 W22: the coast's, the valley's and the pond's gone,
+    // and the river's rock drawn as a stone); the cave's mound has the cave (M6 V3).
+    let markers: Vec<_> = placed(MARKER_PREFAB).collect();
+    assert_eq!(markers.len(), 1, "the forest's marker alone");
+    assert!(nature.areas[0].contains([markers[0].at[0], markers[0].at[2]]));
     assert_eq!(placed(CAVE_PREFAB).count(), 1);
     // And the pit's lining under the terrain's cut (M6 W13c), in the cave's area.
     let lining: Vec<_> = placed(PIT_PREFAB).collect();
@@ -223,8 +221,8 @@ fn the_named_areas_are_reserved() {
     // Then the walk lamps' heads (M6 V10b).
     assert_eq!(
         zone.placements.len() - placed(LAMP_HEAD_PREFAB).count(),
-        nature.areas.len() + 2,
-        "the areas', the rock's and the lining's"
+        3,
+        "the forest's marker, the cave and the lining"
     );
 }
 
@@ -285,7 +283,14 @@ fn a_preset_scatters_trees() {
         assert_eq!(tiles, 32 * 20, "{preset}");
         let tree_count = count(&zone, &|mesh| trees.contains(&mesh));
         let floating = zone.instances.iter().filter(|instance| instance.floats.is_some()).count();
-        assert_eq!(zone.instances.len(), tiles + tree_count + floating, "{preset}: nothing else");
+        // The far ring's sectors and the rocks (M6 W22), each placed once.
+        let ring = ring::pieces().len();
+        let rocks = simulation::ROCKS.len();
+        assert_eq!(
+            zone.instances.len(),
+            tiles + tree_count + floating + ring + rocks,
+            "{preset}: nothing else"
+        );
         for instance in zone.instances.iter().filter(|i| trees.contains(&i.mesh)) {
             let at = [instance.at[0], instance.at[2]];
             assert!(land.water_reach(at) > WATER_CLEAR, "{preset}: {at:?}");
@@ -479,8 +484,10 @@ fn the_meadows_cover_is_dense_and_keeps_clear() {
                     let at = [x as f32 * 64.0 + i as f32 * SPACING, z as f32 * 64.0 + j as f32 * SPACING];
                     let [density, layer] = tile.cover[tile.index_of(i, j)];
                     let slope = Land.normal(at, SPACING)[1].acos().to_degrees();
+                    // A named area grows none of the meadow's, though its ground be the meadow's (M6 W22's valley).
                     if !nature.dry_and_clear(at, &corridors)
                         || nature.ground_at(at) != nature.ground
+                        || nature.areas.iter().any(|area| !area.forest && area.contains(at))
                         || slope >= forest::GRASS_SLOPE
                     {
                         assert_eq!(density, 0, "grass at {at:?}");
@@ -728,15 +735,18 @@ fn the_cave_holds_its_dark_and_its_torches() {
     let (sources, zone) = generated(Preset::Ci);
     let cave = land::AREAS.iter().find(|area| area.name == CAVE).unwrap();
     let prefabs: Vec<AssetId> = zone.placements.iter().map(|placement| placement.prefab).collect();
-    let at = nature.areas.iter().position(|area| area.name == CAVE).unwrap();
-    assert_eq!(prefabs[at], asset_id(PART, CAVE_PREFAB));
-    // The areas' own placements come first; the river's rock and the pit's lining (M6 W13c) follow them.
-    assert!(
-        prefabs[..nature.areas.len()]
-            .iter()
-            .enumerate()
-            .all(|(n, &prefab)| n == at || prefab == asset_id(PART, MARKER_PREFAB))
-    );
+    // The two areas' own placements come first, in the document's order: the forest's marker and the cave (M6
+    // W22 took the other markers); the pit's lining (M6 W13c) and the lamps' heads follow them.
+    let placed: Vec<&str> = (nature.areas.iter())
+        .filter_map(|area| match area.name.as_str() {
+            CAVE => Some(CAVE_PREFAB),
+            MARKED => Some(MARKER_PREFAB),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(placed.len(), 2);
+    let ids: Vec<AssetId> = placed.iter().map(|path| asset_id(PART, path)).collect();
+    assert_eq!(prefabs[..2], ids[..]);
     assert!(sources.contains_key(CAVE_PREFAB));
     let [dark] = zone.fog_volumes.iter().filter(|volume| volume.darkness > 0.0).collect::<Vec<_>>()[..]
     else {
@@ -1254,4 +1264,168 @@ fn each_tiles_tint_agrees_with_its_neighbours_on_their_edge() {
         }
     }
     assert!(edges > 1_000, "{edges} edges");
+}
+
+/// Every walk is one of the land's paths, point for point (M6 W22, `land::PATHS`), so the land under it stands as
+/// W13a made it and its rail, and what stands along it, hold.
+#[test]
+fn every_walk_is_one_of_the_lands_paths() {
+    let nature = document();
+    for walk in &nature.walks {
+        let path = land::PATHS.iter().find(|(name, _)| *name == walk.name);
+        assert_eq!(path.map(|(_, points)| points.to_vec()), Some(walk.points.clone()), "{}", walk.name);
+    }
+    assert_eq!(nature.walks.len(), land::PATHS.len());
+}
+
+/// Every walk clears every rock's collider by a metre (M6 W22): no rail runs into a box, nor within a metre of
+/// one, at any height it stands at; a turned box by the circle about its corners.
+#[test]
+fn every_walk_clears_every_rock() {
+    let (_, zone) = generated(Preset::Ci);
+    let colliders = simulation::colliders();
+    for (name, ..) in
+        simulation::ROCKS.iter().filter(|rock| rock.collides).flat_map(simulation::Rock::colliders)
+    {
+        let entry = colliders.colliders.iter().find(|entry| entry.name == name).expect("its collider");
+        let sapphire_colliders::ColliderShape::Box { half_extents } = entry.shape else { panic!("a box") };
+        for spline in &zone.splines {
+            for pair in spline.points.windows(2) {
+                for t in 0..=8 {
+                    let t = t as f32 / 8.0;
+                    let at: [f32; 3] =
+                        std::array::from_fn(|axis| pair[0][axis] + (pair[1][axis] - pair[0][axis]) * t);
+                    let round = half_extents[0].hypot(half_extents[2]);
+                    let across = distance([at[0], at[2]], [entry.position[0], entry.position[2]]);
+                    let above = ((at[1] - entry.position[1]).abs() - half_extents[1]).max(0.0);
+                    let gap = (across - round).max(0.0).max(above);
+                    assert!(gap > 1.0, "{} passes {gap} m from {name}", spline.name);
+                }
+            }
+        }
+    }
+}
+
+/// Each of the river's rocks stands through its surface and makes rapids beside it (M6 W22): the river's cook
+/// reads its collider as an obstacle, as H3b's block was.
+#[test]
+fn the_rivers_rocks_make_rapids() {
+    use sapphire_zone::water::river::WaterSiteKind;
+    let cooked = simulation::colliders().cook().unwrap().to_cooked().unwrap().into_vec();
+    let ground = crate::zone::scatter::ColliderGround::from_cooked(&cooked).unwrap();
+    let field = land::terrain_field();
+    let river = simulation::water().into_iter().find(|body| body.name == "river").unwrap();
+    let WaterShape::River { points } = river.shape else { panic!("a river") };
+    let water = crate::zone::water::WaterGround { colliders: Some(&ground), terrain: Some(&field) };
+    let read = crate::zone::river::cook(&points, water).unwrap();
+    let rapids: Vec<[f32; 3]> = read
+        .sites
+        .iter()
+        .filter(|site| site.kind == WaterSiteKind::Rapids)
+        .map(|site| site.position)
+        .collect();
+    for rock in simulation::ROCKS.iter().filter(|rock| rock.wet.is_some()) {
+        let [(_, middle, half, _)] = rock.colliders().try_into().unwrap();
+        let surface = rock.wet.unwrap();
+        assert!(
+            middle[1] - half[1] < surface && middle[1] + half[1] > surface,
+            "{} through the surface",
+            rock.name
+        );
+        // A rock in the pool under the fall stands in its foot's spray, which speaks for it.
+        let near = rapids.iter().any(|site| distance([site[0], site[2]], rock.at) < 8.0);
+        let pool = distance(rock.at, land::CLIFF.pool) < land::CLIFF.pool_radius + 2.0;
+        assert!(near || pool, "no rapids by {}: {rapids:?}", rock.name);
+    }
+    assert_eq!(read.falls.len(), 1, "the one fall");
+}
+
+/// Each rock is drawn as its cover species' variant (M6 W22), scaled to its width, each of its colliders' boxes
+/// inside the drawn stone, turned as the collider turns: every corner behind every face's plane. And the cliff's
+/// outcrops' boxes fill their stones better (line 47's review): at a body's knee, 0.4 m over the foot, the drawn
+/// stone's face stands at most 2.05 m beyond the boxes in any direction on `cliff_west` and 1.23 m on `cliff_east`,
+/// where the old cube, 0.12 of the width, left 2.93 and 1.64 m.
+#[test]
+fn each_rocks_collider_is_inside_its_stone() {
+    let species =
+        crate::bench::cover::species(&dir().parent().unwrap().join(crate::bench::cover::PART)).unwrap();
+    for rock in simulation::ROCKS.iter().filter(|rock| rock.collides) {
+        let kind = species.iter().find(|kind| kind.name == rock.species).unwrap();
+        let variant = kind.variants.iter().position(|variant| variant.name == rock.variant).unwrap();
+        let tree::cover::Form::Rock(form) = &kind.form else { panic!("{} is a rock", rock.name) };
+        let size = kind.variants[variant].size;
+        let geometry = tree::cover::build::rock(form, size, kind.variant_seed(variant));
+        let faces: Vec<(glam::Vec3, glam::Vec3)> = geometry
+            .indices
+            .chunks(3)
+            .map(|triangle| {
+                let [a, b, c] = [0, 1, 2].map(|k| glam::Vec3::from(geometry.positions[triangle[k] as usize]));
+                (a, (b - a).cross(c - a))
+            })
+            .filter(|(_, normal)| normal.length_squared() > 1e-12)
+            .collect();
+        let scale = rock.width / size;
+        let foot = glam::Vec3::new(rock.at[0], rock.foot(), rock.at[1]);
+        let (sin, cos) = sapphire_math::det::sin_cos(rock.turn.to_radians());
+        // Into the stone's own space: unplaced, unturned, unscaled.
+        let local = |world: glam::Vec3| {
+            let d = world - foot;
+            glam::Vec3::new(cos * d.x - sin * d.z, d.y, sin * d.x + cos * d.z) / scale
+        };
+        let boxes = rock.colliders();
+        for (name, middle, half, turn) in &boxes {
+            let (box_sin, box_cos) = sapphire_math::det::sin_cos(turn.to_radians());
+            for corner in 0..8 {
+                let sign = |bit: u32| if corner >> bit & 1 == 1 { 1.0 } else { -1.0 };
+                // The box's own corner, turned about +Y as the collider's rotation turns it.
+                let (x, z) = (sign(0) * half[0], sign(2) * half[2]);
+                let world = glam::Vec3::new(
+                    middle[0] + box_cos * x + box_sin * z,
+                    middle[1] + sign(1) * half[1],
+                    middle[2] - box_sin * x + box_cos * z,
+                );
+                let at = local(world);
+                for (a, normal) in &faces {
+                    assert!(normal.dot(at - *a) <= 1e-3, "{name}'s corner {corner} outside its stone");
+                }
+            }
+        }
+        if rock.species != OUTCROP {
+            continue;
+        }
+        // Out from the stone's middle at a body's knee, every 10 degrees: where the stone's face stands, and how far
+        // the furthest box reaches.
+        let knee = foot + glam::Vec3::Y * 0.4;
+        let mut widest = 0.0f32;
+        for step in 0..36 {
+            let (s, c) = sapphire_math::det::sin_cos((step as f32 * 10.0).to_radians());
+            let way = glam::Vec3::new(c, 0.0, s);
+            let (from, toward) = (local(knee), (local(knee + way) - local(knee)).normalize());
+            let face = faces
+                .iter()
+                .filter(|(_, normal)| normal.dot(toward) > 1e-6)
+                .map(|(a, normal)| normal.dot(*a - from) / normal.dot(toward))
+                .fold(f32::MAX, f32::min)
+                * scale;
+            let reach = boxes
+                .iter()
+                .filter(|(_, middle, half, _)| (knee.y - middle[1]).abs() < half[1])
+                .map(|(_, middle, half, turn)| {
+                    let (box_sin, box_cos) = sapphire_math::det::sin_cos(turn.to_radians());
+                    let d = knee - glam::Vec3::from(*middle);
+                    // The way and the start in the box's own frame; the ray leaves its slab x or z first.
+                    let own = |v: glam::Vec3| {
+                        glam::Vec3::new(box_cos * v.x - box_sin * v.z, 0.0, box_sin * v.x + box_cos * v.z)
+                    };
+                    let (o, w) = (own(d), own(way));
+                    let exit = |o: f32, w: f32, h: f32| {
+                        if w.abs() < 1e-6 { f32::MAX } else { ((h * w.signum()) - o) / w }
+                    };
+                    exit(o.x, w.x, half[0]).min(exit(o.z, w.z, half[2])).max(0.0)
+                })
+                .fold(0.0, f32::max);
+            widest = widest.max(face - reach);
+        }
+        assert!(widest < 2.1, "{}'s face stands {widest} m beyond its boxes", rock.name);
+    }
 }

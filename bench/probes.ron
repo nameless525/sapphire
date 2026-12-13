@@ -4223,6 +4223,28 @@
                 settles: ["G2f"],
                 seen: [(row: "field impostors for the cap", arm: Some("on"), least: 1)],
             ),
+            // W22: the nature zone's land beyond its edge, on `nature-walk`'s exact arguments and its lap on every
+            // tier: the far ring's sectors and islands and the zone's outcrops, its backdrop, placed (`on`, the
+            // default) or left unplaced (`--far-land off`, a `dev` flag), the zone's own land, its shaping included,
+            // drawn the same either way. The kill line (W22's row): `on` over `off` by more than 0.05 ms of `gpu main`
+            // on Desktop-High or 0.03 ms on Mobile-Low, and the ring is cut to fewer, coarser sectors (by equal angle
+            // about the zone's middle, its far range split, W22's As built) and measured again. `main draws` says
+            // what the backdrop adds.
+            (
+                name: "nature-land",
+                about: "the nature walk with the land beyond the zone's edge and its outcrops placed or left out",
+                args: [
+                    "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
+                    "off",
+                ],
+                tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
+                frames: Lap,
+                read: [Gpu, Counts],
+                variants: [(name: "on", args: ["--far-land", "on"]), (name: "off", args: ["--far-land", "off"])],
+                rows: ["gpu main", "main draws"],
+                settles: ["W22"],
+                unseen: Some("no row counts the backdrop alone: `main draws` between the arms is what it adds"),
+            ),
         ],
     ),
 )

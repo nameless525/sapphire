@@ -10,8 +10,8 @@
         // The land's hills and each area's rectangle and shape are the simulation's, compiled in
         // (`sapphire_synthetic_zone::nature::land`), since the zone stands on its terrain (M6 W13a).
         ground: "meadow",
-        // The named areas, each the land's of its name, with its ground and a stone marker at its middle, until the
-        // package named fills it in its own pull request (m6-plan, W1).
+        // The named areas, each the land's of its name, with its ground; the forest alone keeps W1's stone marker at
+        // its middle (the others' packages filled theirs in, the last of them W22).
         areas: [
             (
                 name: "forest",
@@ -31,8 +31,8 @@
             ),
             (
                 name: "valley",
-                about: "the valley: a rock bowl holding V2's mist (`fog_volumes`), until V3's valley",
-                ground: "rock",
+                about: "the valley: a bowl stepped in terraces (W22) holding V2's mist (`fog_volumes`), its floor in swells, meadow ground with rock on its steps by the slope rule",
+                ground: "meadow",
             ),
             (
                 name: "frozen_pond",

@@ -153,9 +153,37 @@ fn body_edge(at: [f32; 2], body: &WaterBody) -> (f32, f32) {
     }
 }
 
-/// The land's height at `at`, in metres, before a tile's 16 bits hold it.
+/// The land's height at `at`, in metres, before a tile's 16 bits hold it: W13a's land ([`base_height`]), shaped
+/// since M6 W22 into the falls' cliff, the valley's terraces and floor, the coast's points and the rim of hills at
+/// the zone's edge (`shaped`), each of them nothing on a path or over the probes' ground ([`free`]), where the
+/// land stands as it did, to the bit.
 #[must_use]
 pub fn height(at: [f32; 2]) -> f32 {
+    let ground = hills_and_areas(at);
+    let (reach, surface) = nearest_water(at);
+    let original = clear(at, wet(ground, reach, surface));
+    let shaping = shaped(at, reach);
+    let step = cliff(at, ground, reach, original);
+    if shaping == 0.0 && step == 0.0 {
+        return original;
+    }
+    let whole = whole_from(shaping);
+    let nearest = kept_distance(at, whole);
+    original
+        + shaping * smoothstep(PATH_KEPT, whole, nearest)
+        + step * smoothstep(PATH_KEPT, PATH_FREE, nearest)
+}
+
+/// The land as M6 W13a made it, unshaped: the hills, the areas, the water's beds and banks and the clearing. What
+/// [`height`] keeps on the paths and over the probes' ground.
+#[must_use]
+pub fn base_height(at: [f32; 2]) -> f32 {
+    let (reach, surface) = nearest_water(at);
+    clear(at, wet(hills_and_areas(at), reach, surface))
+}
+
+/// The hills, shaped by each named area.
+fn hills_and_areas(at: [f32; 2]) -> f32 {
     let Hills { amplitude, wavelength, octaves, seed } = HILLS;
     // Fractal value noise: each octave half the last's cell and weight.
     let (mut hills, mut size, mut weight, mut total) = (0.0, wavelength, 1.0, 0.0);
@@ -181,16 +209,355 @@ pub fn height(at: [f32; 2]) -> f32 {
             }
         };
     }
-    // Under every body, a bed sloping down from its edge; beside it, a bank rising to the land: the ground meets
-    // the surface at the body's edge, so no dry trench lies under a surface drawn to it.
-    let (reach, surface) = nearest_water(at);
+    height
+}
+
+/// `height` under and beside the water whose nearest edge is `reach` metres away and whose surface stands at
+/// `surface`: under every body, a bed sloping down from its edge; beside it, a bank rising to the land. The ground
+/// meets the surface at the body's edge, so no dry trench lies under a surface drawn to it.
+fn wet(height: f32, reach: f32, surface: f32) -> f32 {
     let bed = if reach < 0.0 { surface + (0.25 * reach).max(-2.5) } else { surface + 0.1 * reach };
     let wet = 1.0 - smoothstep(0.0, 30.0, reach);
-    height = height + (bed - height) * wet;
-    // The clearing, flat at 0 over the colliders' ground and easing into the hills past it.
+    height + (bed - height) * wet
+}
+
+/// `height` over the clearing: flat at 0 over the colliders' ground and easing into the hills past it.
+fn clear(at: [f32; 2], height: f32) -> f32 {
     let [x, z] = CLEARING;
     let out = (at[0] - x).abs().max((at[1] - z).abs()) - FLAT_HALF;
     height * smoothstep(0.0, 24.0, out)
+}
+
+/// The paths through the zone (M6 W22): where the land stands as W13a made it, so the walks laid along them
+/// (`bench/nature/nature.ron`'s, each one of these, point for point), the lamps beside the nature walk and what
+/// stands on them hold. Each `(x, z)` in turn.
+pub const PATHS: [(&str, &[[f32; 2]]); 20] = [
+    (
+        "walk",
+        &[
+            [200.0, -420.0],
+            [225.0, -330.0],
+            [250.0, -220.0],
+            [300.0, -80.0],
+            [340.0, 40.0],
+            [365.0, 150.0],
+            [370.0, 235.0],
+            [335.0, 300.0],
+            [322.0, 330.0],
+        ],
+    ),
+    (
+        "forest",
+        &[
+            [-16.0, -100.0],
+            [-120.0, -140.0],
+            [-260.0, -90.0],
+            [-420.0, -160.0],
+            [-600.0, -120.0],
+            [-800.0, -200.0],
+        ],
+    ),
+    ("overlook", &[[40.0, -118.0], [24.0, -120.0]]),
+    ("afar", &[[120.0, -118.0], [110.0, -120.0]]),
+    ("edge", &[[6.0, -40.0], [6.0, -160.0]]),
+    ("shore_edge", &[[826.0, -40.0], [826.0, -160.0]]),
+    ("falls", &[[247.0, -420.0], [245.1, -420.6]]),
+    ("pit", &[[584.0, 540.0], [584.0, 527.0]]),
+    (
+        "trail",
+        &[
+            [-400.0, 460.0],
+            [-382.0, 460.0],
+            [-382.0, 457.5],
+            [-600.0, 457.5],
+            [-600.0, 600.0],
+            [-360.0, 600.0],
+            [-360.0, 457.5],
+        ],
+    ),
+    ("coast", &[[900.0, -560.0], [900.0, 560.0]]),
+    ("coast_dive", &[[850.0, 0.0], [1010.0, 0.0]]),
+    ("lake_shore", &[[406.0, 141.0], [409.0, 141.5]]),
+    ("valley", &[[470.0, -300.0], [560.0, -400.0], [608.0, -448.0], [680.0, -520.0], [740.0, -590.0]]),
+    ("cave", &[[632.0, 512.0], [660.0, 512.0], [676.0, 512.0], [684.0, 512.0]]),
+    ("cave_mouth", &[[672.0, 290.0], [672.0, 380.0], [672.0, 440.0]]),
+    ("pond", &[[-560.0, 512.0], [-521.0, 512.0]]),
+    ("tufts", &[[322.5, -64.0], [322.7, -32.4], [323.5, -22.9]]),
+    ("vines", &[[-498.0, -126.0], [-504.0, -127.0]]),
+    (
+        "day",
+        &[
+            [740.0, -590.0],
+            [680.0, -520.0],
+            [608.0, -448.0],
+            [560.0, -400.0],
+            [600.0, -290.0],
+            [610.0, 300.0],
+            [600.0, 512.0],
+            [632.0, 512.0],
+            [660.0, 512.0],
+            [684.0, 512.0],
+            [632.0, 512.0],
+            [560.0, 470.0],
+            [-560.0, 470.0],
+            [-560.0, 512.0],
+            [-521.0, 512.0],
+            [-525.0, 460.0],
+            [250.0, 360.0],
+            [322.0, 330.0],
+            [335.0, 300.0],
+            [370.0, 235.0],
+            [372.0, 160.0],
+        ],
+    ),
+    (
+        "all",
+        &[
+            [320.0, 352.0],
+            [0.0, 370.0],
+            [-200.0, 150.0],
+            [-400.0, 380.0],
+            [-560.0, 470.0],
+            [-560.0, 512.0],
+            [-521.0, 512.0],
+            [-525.0, 460.0],
+            [560.0, 470.0],
+            [600.0, 512.0],
+            [632.0, 512.0],
+            [660.0, 512.0],
+            [684.0, 512.0],
+            [632.0, 512.0],
+            [610.0, 300.0],
+            [600.0, -290.0],
+            [560.0, -400.0],
+            [608.0, -448.0],
+            [680.0, -520.0],
+            [740.0, -590.0],
+            [880.0, -300.0],
+            [900.0, 0.0],
+            [1010.0, 0.0],
+        ],
+    ),
+];
+
+/// How far from a path the land stands as it did, and by how far its shaping has come in whole at the least, in
+/// metres: a path's tread and the corridor trees keep, then a bank of a dozen metres or more ([`BANK_GRADE`]).
+pub const PATH_KEPT: f32 = 4.0;
+pub const PATH_FREE: f32 = 16.0;
+
+/// The steepest the bank between a path's kept land and its shaped land stands, rise over run (about 18 degrees):
+/// the bank widens past [`PATH_FREE`] with the shaping it climbs, so a path under the rim or through the valley's
+/// terraces runs in a shallow dip, never a trench (line 47's review of W22).
+pub const BANK_GRADE: f32 = 0.325;
+
+/// The probe grid's ground, least `(x, z)` and greatest (`bench/nature/nature.ron`'s `probe_grid`): the lake, its
+/// shore and the clearing, whose land the shaping leaves as it was.
+pub const PROBED: ([f32; 2], [f32; 2]) = ([256.0, 96.0], [544.0, 376.0]);
+
+/// How much of `shaping`, the metres the rim, the terraces and the points add at `at`, the land there takes: none
+/// within [`PATH_KEPT`] of a path or over [`PROBED`], all of it [`PATH_FREE`] out or as far as the bank needs to
+/// stay at [`BANK_GRADE`], easing between. The ease is a smoothstep, whose steepest is 1.5 times its mean. The
+/// falls' cliff eases over the fixed [`PATH_FREE`] (`free(at, 0.0)`): it is a cliff, and the nature walk's start
+/// and the falls' viewpoint stand by it, so a wider bank would flatten the shelf H8b's fall stands on.
+#[must_use]
+pub fn free(at: [f32; 2], shaping: f32) -> f32 {
+    let whole = whole_from(shaping);
+    smoothstep(PATH_KEPT, whole, kept_distance(at, whole))
+}
+
+/// How far from a path the shaping `shaping` comes in whole ([`free`]).
+fn whole_from(shaping: f32) -> f32 {
+    PATH_KEPT + (1.5 * shaping.abs() / BANK_GRADE).max(PATH_FREE - PATH_KEPT)
+}
+
+/// How far `at` is from the nearest path or from [`PROBED`], in metres, or any distance at `within` or more where
+/// none is nearer: 0 over the probes' ground.
+fn kept_distance(at: [f32; 2], within: f32) -> f32 {
+    let (min, max) = PROBED;
+    let outside = (min[0] - at[0]).max(at[0] - max[0]).max(min[1] - at[1]).max(at[1] - max[1]);
+    let mut nearest = outside.max(0.0);
+    if outside <= 0.0 {
+        return 0.0;
+    }
+    for (_, path) in &PATHS {
+        for leg in path.windows(2) {
+            let (a, b) = (leg[0], leg[1]);
+            // A leg's box, grown by the reach that counts: most legs are passed by here.
+            let reach = within.min(nearest);
+            if at[0] < a[0].min(b[0]) - reach
+                || at[0] > a[0].max(b[0]) + reach
+                || at[1] < a[1].min(b[1]) - reach
+                || at[1] > a[1].max(b[1]) + reach
+            {
+                continue;
+            }
+            nearest = nearest.min(segment(at, a, b).1);
+        }
+    }
+    nearest
+}
+
+/// The rim of hills along the zone's edge (M6 W22): up to [`RIM_RISE`] metres at the edge, rising over the outer
+/// [`RIM_WIDTH`] metres, in swells and ridges, so the edge stands behind a skyline and the far ring's foot dips
+/// under it. It falls away toward the coast's sea, and from the water, where the river leaves the zone through a
+/// gap of its own.
+pub const RIM_RISE: f32 = 16.0;
+pub const RIM_WIDTH: f32 = 120.0;
+
+/// The falls' cliff (M6 W22): the river's upper reach stands on a shelf [`FALL_DROP`](super::FALL_DROP) over the
+/// rest, ending in one step across the river [`CLIFF_BACK`] metres above its lip, so the water goes over a ledge
+/// of rock, the pool at its foot.
+pub struct Cliff {
+    /// The fall's lip `(x, z)` and the way the river runs over it, a unit vector.
+    pub lip: [f32; 2],
+    pub along: [f32; 2],
+    /// How far either side of the river the shelf stands whole, west and east, then how far past that it fades.
+    pub west: f32,
+    pub east: f32,
+    pub fade: f32,
+    /// The pool at its foot: its middle `(x, z)`, its radius and how much deeper than the river's bed it lies.
+    pub pool: [f32; 2],
+    pub pool_radius: f32,
+    pub pool_depth: f32,
+}
+
+/// How far above the lip, along the river, the cliff's step stands, and how wide the step is, in metres: the
+/// ground drops a sample upstream of the sheet's top on both cooks, so no ground crosses the falling water.
+pub const CLIFF_BACK: f32 = 2.0;
+pub const CLIFF_STEP: f32 = 1.0;
+
+/// The falls' cliff: 14 m to the west of the river whole, where the nature walk's start keeps its ground, 28 m
+/// to the east, fading over 10 m more; the pool 4 m below the lip, 7 m across and 2 m deeper than the bed.
+pub const CLIFF: Cliff = Cliff {
+    lip: [226.0, -428.0],
+    along: [0.447_213_6, 0.894_427_2],
+    west: 14.0,
+    east: 28.0,
+    fade: 10.0,
+    pool: [227.8, -424.4],
+    pool_radius: 7.0,
+    pool_depth: 2.0,
+};
+
+/// A rocky point running from the coast's sand east into the sea (M6 W22): its ridge along `z`, wandering
+/// [`POINT_WANDER`] metres either way, from `from` east to `to` at the zone's edge, rising to `rise` metres over the
+/// beach and `half_width` either side of its ridge.
+pub struct Point {
+    pub z: f32,
+    pub from: f32,
+    pub to: f32,
+    pub rise: f32,
+    pub half_width: f32,
+    pub salt: u32,
+}
+
+/// How far a point's ridge wanders north and south, in metres.
+pub const POINT_WANDER: f32 = 10.0;
+
+/// The coast's two points, north and south of the beach the coast's dive walks down, both east of the coast walk.
+pub const POINTS: [Point; 2] = [
+    Point { z: -380.0, from: 916.0, to: 1024.0, rise: 16.0, half_width: 24.0, salt: 0x7031 },
+    Point { z: 300.0, from: 916.0, to: 1024.0, rise: 14.0, half_width: 20.0, salt: 0x7032 },
+];
+
+/// The valley's terraces (M6 W22): its bowl's sides in [`TERRACES`] steps, each falling evenly over the last
+/// [`RISER`] of its width, a face of rock at about 50 degrees past W21's blend from grass, and its floor in swells
+/// up to [`FLOOR_SWELL`] metres over the bowl's.
+pub const TERRACES: f32 = 3.0;
+pub const RISER: f32 = 0.14;
+pub const FLOOR_SWELL: f32 = 3.0;
+
+/// What the shaping but the falls' cliff (`cliff`) adds to the land at `at`, the nearest water's edge `reach`
+/// metres away ([`height`]).
+fn shaped(at: [f32; 2], reach: f32) -> f32 {
+    let dry = smoothstep(WATER_KEPT, WATER_KEPT + 36.0, reach);
+    let mut add = 0.0;
+    // The rim, falling away toward the coast.
+    let [half_x, half_z] = HALF_EXTENT;
+    let edge = (half_x - at[0].abs()).min(half_z - at[1].abs());
+    if edge < RIM_WIDTH && dry > 0.0 {
+        let swell = 0.7
+            + 0.3 * value_noise(at[0] / 140.0, at[1] / 140.0, 0x7249)
+            + 0.2 * value_noise(at[0] / 45.0, at[1] / 45.0, 0x724a);
+        let toward_sea = 1.0 - smoothstep(640.0, 860.0, at[0]);
+        add += RIM_RISE * (1.0 - smoothstep(0.0, RIM_WIDTH, edge)) * swell * toward_sea * dry;
+    }
+    // The valley's terraces and floor.
+    let valley = &AREAS[3];
+    if let AreaShape::Bowl(depth) = valley.shape {
+        let weight = valley.weight(at);
+        if weight > 0.0 {
+            let steps = weight * TERRACES;
+            let riser = ((steps - steps.floor() - (1.0 - RISER)) / RISER).clamp(0.0, 1.0);
+            let stair = (steps.floor() + riser) / TERRACES;
+            let swell = 0.5
+                + 0.5 * value_noise(at[0] / 38.0, at[1] / 38.0, 0x7666)
+                + 0.25 * value_noise(at[0] / 13.0, at[1] / 13.0, 0x7667);
+            let floor = smoothstep(0.8, 1.0, weight);
+            add += (-depth * (stair - weight) + FLOOR_SWELL * swell.clamp(0.0, 1.0) * floor) * dry;
+        }
+    }
+    // The coast's points.
+    for point in &POINTS {
+        let ridge = point.z + POINT_WANDER * value_noise(at[0] / 60.0, 0.5, point.salt);
+        let across = (at[1] - ridge).abs() / point.half_width;
+        if across >= 1.0 || at[0] <= point.from || at[0] >= point.to {
+            continue;
+        }
+        let u = (at[0] - point.from) / (point.to - point.from);
+        let along = smoothstep(0.0, 0.3, u) * (1.0 - smoothstep(0.6, 1.0, u));
+        let rough = 0.8 + 0.2 * value_noise(at[0] / 14.0, at[1] / 14.0, point.salt ^ 0x55);
+        let s = 1.0 - across * across;
+        add += point.rise * along * s * s * rough;
+    }
+    add
+}
+
+/// How far from the water the shaping keeps clear of its beds and banks, in metres.
+const WATER_KEPT: f32 = 4.0;
+
+/// What the falls' cliff adds to the land at `at` (`shaped`): within its reach, the land as it would stand were
+/// the river's surface the upper reach's on its shelf and the lower's below it, stepping between them at the
+/// cliff, with the pool sunk at its foot; nothing past its reach.
+fn cliff(at: [f32; 2], ground: f32, reach: f32, original: f32) -> f32 {
+    let Cliff { lip, along, west, east, fade, pool, pool_radius, pool_depth } = CLIFF;
+    let (dx, dz) = (at[0] - lip[0], at[1] - lip[1]);
+    let s = dx * along[0] + dz * along[1];
+    // East of the river is positive: `along` turned a quarter toward +X.
+    let t = dx * along[1] - dz * along[0];
+    let side = if t < 0.0 {
+        1.0 - smoothstep(west, west + fade, -t)
+    } else {
+        1.0 - smoothstep(east, east + fade, t)
+    };
+    let reach_along = smoothstep(-70.0, -40.0, s) * (1.0 - smoothstep(8.0, 16.0, s));
+    let weight = side * reach_along;
+    if weight == 0.0 {
+        return 0.0;
+    }
+    let lower = WATER_HEIGHT;
+    let upper = lower + super::FALL_DROP;
+    let mut below = wet(ground, reach, lower);
+    let sunk = 1.0 - smoothstep(0.0, pool_radius, distance(at, pool));
+    below -= pool_depth * sunk * (1.0 - smoothstep(-1.0, 0.5, reach));
+    let above = wet(ground + super::FALL_DROP, reach, upper);
+    let step = cliff_step(t);
+    let up = 1.0 - smoothstep(step - CLIFF_STEP, step, s);
+    let target = below + (above - below) * up;
+    (target - original) * weight
+}
+
+/// How far the falls' cliff wanders upstream of its step over the river, in metres, away from the river.
+pub const CLIFF_WANDER: f32 = 2.0;
+
+/// Where along the river the falls' cliff steps down `t` metres across it, east positive: [`CLIFF_BACK`] above the
+/// lip within 6 m of the river, so the fall's lip, its sheet and its pool stand as H8b measured them, and
+/// wandering up to [`CLIFF_WANDER`] further upstream past 12 m, on noise across the cliff, so its face isn't a rule's
+/// straight line.
+#[must_use]
+pub fn cliff_step(t: f32) -> f32 {
+    let wander = 0.5 + 0.5 * value_noise(t / 9.0, 0.5, 0x7c1f);
+    -CLIFF_BACK - CLIFF_WANDER * wander * smoothstep(6.0, 12.0, t.abs())
 }
 
 /// A cut in the terrain (M6 W13c): every square whose −X −Z sample lies in it, `min` to `max` `(x, z)` in whole
@@ -479,6 +846,169 @@ mod tests {
         assert_eq!(PIT.rim(), low);
         assert!(high - low < 6.0, "{low}..{high}");
         assert_eq!(PIT.floor(), low - PIT.depth);
+    }
+
+    /// The shaping (M6 W22) leaves the land on every path and over the probes' ground as W13a made it, to the bit:
+    /// a sample every half metre along each path and its tread either side, and every metre over [`PROBED`],
+    /// clearing included.
+    #[test]
+    fn the_paths_and_the_probed_ground_keep_their_land() {
+        let mut checked = 0;
+        for (name, path) in &PATHS {
+            for leg in path.windows(2) {
+                let (a, b) = (leg[0], leg[1]);
+                let length = distance(a, b);
+                let steps = (length / 0.5).ceil().max(1.0) as u32;
+                let across =
+                    if length > 0.0 { [(a[1] - b[1]) / length, (b[0] - a[0]) / length] } else { [0.0; 2] };
+                for step in 0..=steps {
+                    let t = step as f32 / steps as f32;
+                    for side in [-PATH_KEPT + 0.5, 0.0, PATH_KEPT - 0.5] {
+                        let at = [
+                            a[0] + (b[0] - a[0]) * t + across[0] * side,
+                            a[1] + (b[1] - a[1]) * t + across[1] * side,
+                        ];
+                        assert_eq!(height(at).to_bits(), base_height(at).to_bits(), "{name} at {at:?}");
+                        checked += 1;
+                    }
+                }
+            }
+        }
+        let (min, max) = PROBED;
+        for z in min[1] as i32..=max[1] as i32 {
+            for x in min[0] as i32..=max[0] as i32 {
+                let at = [x as f32, z as f32];
+                assert_eq!(height(at).to_bits(), base_height(at).to_bits(), "the probed ground at {at:?}");
+            }
+        }
+        assert!(checked > 20_000, "{checked} samples on the paths");
+    }
+
+    /// Beside every path, the bank from its kept land up or down to the shaped land (M6 W22) is no steeper than
+    /// [`BANK_GRADE`] and a little: the grade the easing adds, the shaping's own slopes (the valley's risers, the
+    /// cliff, the rim's swells) aside, a sample every metre out from the tread to the bank's far side and every
+    /// two metres along each path, both sides.
+    #[test]
+    fn every_paths_bank_is_gentle() {
+        let mut checked = 0;
+        let mut steepest = (0.0_f32, "", [0.0; 2]);
+        for (name, path) in &PATHS {
+            for leg in path.windows(2) {
+                let (a, b) = (leg[0], leg[1]);
+                let length = distance(a, b);
+                if length == 0.0 {
+                    continue;
+                }
+                let across = [(a[1] - b[1]) / length, (b[0] - a[0]) / length];
+                let steps = (length / 2.0).ceil() as u32;
+                for step in 0..=steps {
+                    let t = step as f32 / steps as f32;
+                    let on = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+                    for side in [-1.0, 1.0] {
+                        let out = |d: f32| [on[0] + across[0] * d * side, on[1] + across[1] * d * side];
+                        for d in PATH_KEPT as u32..90 {
+                            let (near, far) = (out(d as f32), out(d as f32 + 1.0));
+                            let rise = shaped(near, nearest_water(near).0);
+                            let bank = (rise * (free(far, rise) - free(near, rise))).abs();
+                            if bank > steepest.0 {
+                                steepest = (bank, name, near);
+                            }
+                            checked += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(steepest.0 <= BANK_GRADE * 1.05, "a bank of {steepest:?}");
+        assert!(checked > 500_000, "{checked} samples");
+    }
+
+    /// The falls' cliff (M6 W22): across the river and either side of it, the land a few metres above the step
+    /// stands 3 to 5 m over the land a few metres below it, whole within the cliff's width, with the step a sample
+    /// or two upstream of the fall's lip on both cooks and wandering further upstream away from the river; the
+    /// pool at its foot lies deeper than the bed.
+    #[test]
+    fn the_falls_stand_on_a_cliff_over_their_pool() {
+        let Cliff { lip, along, west, east, pool, pool_depth, .. } = CLIFF;
+        let across = [along[1], -along[0]];
+        let at =
+            |s: f32, t: f32| [lip[0] + along[0] * s + across[0] * t, lip[1] + along[1] * s + across[1] * t];
+        for t in [-west + 2.0, -8.0, -5.0, 0.0, 5.0, 10.0, 20.0, east - 2.0] {
+            let step = cliff_step(t);
+            assert!((-CLIFF_BACK - CLIFF_WANDER..=-CLIFF_BACK).contains(&step), "the step at {step} m");
+            if t.abs() <= 6.0 {
+                assert_eq!(step, -CLIFF_BACK, "the step over the river");
+            }
+            let (above, below) = (height(at(step - CLIFF_STEP - 1.0, t)), height(at(step + 1.0, t)));
+            let drop = above - below;
+            assert!((3.0..=5.5).contains(&drop), "the cliff drops {drop} m {t} m across");
+        }
+        // Downstream of the step, nothing stands over the fall's sheet's top or the lower reach's surface beside it.
+        for t in [-3.0, 0.0, 3.0] {
+            for s in [-CLIFF_BACK + 0.5, 0.0, 1.5, 2.7] {
+                let ground = height(at(s, t));
+                assert!(ground < WATER_HEIGHT, "{ground} m under the fall at {s}, {t}");
+            }
+        }
+        let bed = height(at(14.0, 0.0));
+        assert!(height(pool) < bed - pool_depth * 0.5, "the pool at {} m, the bed at {bed} m", height(pool));
+    }
+
+    /// The rim (M6 W22) stands the zone's edge higher than the land inside it, but toward the coast's sea and
+    /// where the river leaves the zone; the coast's points rise over the sea and sink under it by the edge.
+    #[test]
+    fn the_rim_stands_at_the_edge_and_the_points_run_into_the_sea() {
+        let [half_x, half_z] = HALF_EXTENT;
+        let mut raised = 0;
+        let edge: Vec<[f32; 2]> = (0..64)
+            .map(|k| -half_x + 16.0 + k as f32 * 28.0)
+            .flat_map(|x| [[x, -half_z + 2.0], [x, half_z - 2.0]])
+            .filter(|at| at[0] < 500.0)
+            .collect();
+        for &at in &edge {
+            let lift = height(at) - base_height(at);
+            if lift > 6.0 {
+                raised += 1;
+            }
+        }
+        assert!(raised * 10 > edge.len() * 7, "{raised} of {} edge samples raised", edge.len());
+        // The river's gap at the north edge.
+        assert_eq!(height([180.0, -638.0]).to_bits(), base_height([180.0, -638.0]).to_bits());
+        for point in &POINTS {
+            let crest = (point.from as i32..point.to as i32)
+                .map(|x| height([x as f32, point.z]))
+                .fold(f32::MIN, f32::max);
+            assert!(crest > super::super::SEA_HEIGHT + 8.0, "a point's crest at {crest} m");
+            assert!(height([1020.0, point.z]) < super::super::SEA_HEIGHT, "a point at the edge");
+        }
+    }
+
+    /// The valley (M6 W22) steps down to its floor in terraces: along a line from its rim to its middle, the land
+    /// falls in risers steeper than the slope rule's 28 degrees between flatter treads, and its floor is no longer
+    /// one level.
+    #[test]
+    fn the_valley_steps_down_in_terraces() {
+        let valley = &AREAS[3];
+        let middle = valley.middle();
+        let (mut steep, mut flat) = (0, 0);
+        let mut previous = height([middle[0] + 158.0, middle[1] + 30.0]);
+        for k in 1..100 {
+            let at = [middle[0] + 158.0 - k as f32, middle[1] + 30.0];
+            let here = height(at);
+            let slope = (previous - here).abs();
+            if slope > 0.55 {
+                steep += 1;
+            } else if slope < 0.2 {
+                flat += 1;
+            }
+            previous = here;
+        }
+        assert!(steep >= 3 && flat >= 30, "{steep} steep metres, {flat} flat");
+        let floor: Vec<f32> =
+            (0..9).map(|k| height([middle[0] - 40.0 + 10.0 * k as f32, middle[1] - 20.0])).collect();
+        let (low, high) =
+            floor.iter().fold((f32::MAX, f32::MIN), |(low, high), &h| (low.min(h), high.max(h)));
+        assert!(high - low > 0.8, "the floor from {low} to {high} m");
     }
 
     /// The field covers the zone a tile a cell, by ascending cell, and two tiles agree on their shared edge.

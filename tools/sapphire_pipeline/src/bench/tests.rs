@@ -65,6 +65,7 @@ fn the_ci_preset_generates_the_same_bytes_on_every_machine() {
         ("cover/daisy", "42ba6a2e0e922ca7f5a12b3ecacfd57e8b2dec424b1a764f1a8cab76d2ed8724"),
         ("cover/fern", "7ad725465fbc6f6b35f07af8f0ecdd23dc0c8da18ec62166eab00cc09dc08af4"),
         ("cover/meadow_grass", "18a7139698ff6683c3409e992c3705fb6d02d8e088945b7a3ecb9bb081f70772"),
+        ("cover/outcrop", "9c4246266ad6e1547223e6c821ab8bbef885dc1b4c730c2100da88dd0d7634ad"),
         ("cover/rock", "b926d4be6a58915818dd5e533a95f17cc61d690d340938b5a46f6cb619dc9260"),
         ("cover/starflower", "be4ecd392c57afba158531d0c8054b9e885bd243a5a529a8ecd0a359adea4550"),
         ("cover/tall_grass", "1f0b91a2b3516d1dd2b5285e388bcc8a1be7f37dadd2a81c7b45dcba9b6acd17"),
@@ -74,13 +75,14 @@ fn the_ci_preset_generates_the_same_bytes_on_every_machine() {
         ("district/materials", "57aaa0fc00432b725fe541e79abfa9e0b89db350aad58b9d6045af8e407685b0"),
         ("district/prefabs", "fd7f488cd15839048f1ecd7c2dc0f05d588fed511ddaedc1270d2e4b4923476c"),
         ("district/textures", "3e8613b7430eec9bb2d03163a999abe8ff34be45744a6c7908f0b94d853005c0"),
-        ("nature", "446b166c9f0722e7c3a1ec167a9e594565080a6ad434db7fc38e72ee0e2e633e"),
+        ("nature", "f4ffa2f7ce381b5c1f7a1a8e4aa64fee6e72614dc050053d9c87019369ec60bd"),
         ("nature/ambience", "0040b1268c3c56f5114752e01c6d40fd1d99a28ee259846e9989649ba5043924"),
         ("nature/floaters", "664ed32cac1972050d3a98be0d4d1a18ac8adfd061f510e698c958dfe4702230"),
-        ("nature/ground", "a08758ee3e808f4a1039f1ba8f0d792023f7a8e8522ed9ffe5697b41b2db8baf"),
+        ("nature/ground", "4727ab912cb3ebfc43b934f5905603706335b126c6c3766040c531fb834c2b35"),
         ("nature/materials", "6318e2cb47ac9035bd7863b0017237416f0714778fb1e621f6ee069bfa80280c"),
-        ("nature/prefabs", "9e6009942f78312137a5ad37613578ea900f5415885aaddfc87501daac76b3be"),
-        ("nature/terrain", "1e4789b5cc631aa1dd3c05bdb4c529cc12a3a50515f7f6c1fa194d02e31e8d06"),
+        ("nature/prefabs", "27f514c8bf9c455fa02bcdcf403acb208b0d36e40d93c98dc8193c451f430308"),
+        ("nature/ring", "af7f8661c2190d8146b568c6edb0f9831c2368a9a5ffed6f70d817dcfd9c39bd"),
+        ("nature/terrain", "e6a5ccaf11aae3c6c33243c39abf9fb19536cf9f25ba254e74f4f457ea9f95c6"),
         ("nature/textures", "41e66b0ba694bf5a7e9dbebe8d61a65cd055dd7b234b5d6d9edd533979e45c43"),
         ("nature/water", "094c015e88144f78bc8e2c9b9483f5217e53ce722ef51f4e8507342ce58152ac"),
         ("trees/blossom", "bbb2385f6b8e1409d0fe479b01a473e2a5b739147f652f0484e8f0d83da9bacc"),
@@ -111,7 +113,8 @@ fn the_ci_preset_generates_the_same_bytes_on_every_machine() {
 /// lengths and bytes, in path order, as the `ci` tree's folders are above. Its terrain, water, scatter and
 /// cover are integer hashes, the four operations, `floor`, `ceil` and `sqrt`, so these hold on every machine. A
 /// package that fills one of its areas moves them on purpose (m6-plan, W1): pin them again then, and the
-/// orchestrator re-baselines the units the change moves. N16's mist moved them last, after G11's meadow (its cover, the
+/// orchestrator re-baselines the units the change moves. W22's land and horizon moved them last (the land's shaping,
+/// the rocks and outcrops, the far ring and the markers gone), after N16's mist, then G11's meadow (its cover, the
 /// clearing's short grass, its grass rules and groves, and W1's tufts gone), after W21's ground look (its surfaces,
 /// rock, tint and layer order), N15's bloom scatter, W24's weather states, G4b's foliage documents (`FoliageDocument`
 /// 5), W1b's `all` rail, W20's day and desaturation, Y9's `day` rail and the bench days' morning key, H5's floaters,
@@ -121,13 +124,13 @@ fn the_nature_zone_generates_the_same_bytes_on_every_machine() {
     const PINNED: &[(Preset, &str)] = &[
         (
             Preset::Ci,
-            "8ab9614d84e54d8d2511105d76e2f77f19447017df4e6f09c9b6b384dbf30245 \
-             583861e066abf034f9947feae76f85300b52d0d0bad94f891f83da8c961688e5",
+            "1834a22ec8c0f708effba53cbad824e292b5a7874403e7c6a2fdd26096e627c4 \
+             902c8913e6c5f9ae5255653d66c40560ac5d30470f7a2cbc7a618b697c2828d9",
         ),
         (
             Preset::Budget,
-            "53ed5f36f37e28b297e1b1760681983b55edf13db05d7760d15bd776efc80a90 \
-             07115262c2cbddfbd872a06e7d0f7fd75357a4469684568ed40f24dcbe34ee9a",
+            "4a3e6d39ba49dc20fc0bff1623996edcf9474f681ba643e8bb8ed3e97cb9e10d \
+             22e0aa013c3ed4d0480f3ecadc0832fea0e0a5838968deb76a387102d427e595",
         ),
     ];
     let dir = TempDir::new("bench_nature");
@@ -165,12 +168,12 @@ fn a_preset_scales_the_district_and_the_cast() {
     // The district's sets, and the nature zone's five grounds (M6 W1) at every preset.
     assert_eq!(count(Preset::Ci, ".ptex.ron"), 4 * 3 + 5 * 3);
     assert_eq!(count(Preset::Budget, ".ptex.ron"), 160 * 3 + 5 * 3);
-    // The cast's models, the trees' four species at three ages, the ground cover's thirteen variants (M6 G6b, and
-    // G10's two vines), and the nature zone's 32 × 20 terrain cells and its floaters' four meshes
-    // (M6 H5) at every preset.
-    let nature = 32 * 20 + 4;
-    assert_eq!((count(Preset::Ci, ".vrm"), count(Preset::Ci, ".glb")), (1, 3 + 12 + 13 + nature));
-    assert_eq!((count(Preset::Budget, ".vrm"), count(Preset::Budget, ".glb")), (3, 3 + 6 + 12 + 13 + nature));
+    // The cast's models, the trees' four species at three ages, the ground cover's seventeen variants (M6 G6b,
+    // G10's two vines and W22's four outcrops), and the nature zone's 32 × 20 terrain cells, its floaters' four
+    // meshes (M6 H5) and its far ring's pieces (M6 W22) at every preset.
+    let nature = 32 * 20 + 4 + nature::ring::pieces().len();
+    assert_eq!((count(Preset::Ci, ".vrm"), count(Preset::Ci, ".glb")), (1, 3 + 12 + 17 + nature));
+    assert_eq!((count(Preset::Budget, ".vrm"), count(Preset::Budget, ".glb")), (3, 3 + 6 + 12 + 17 + nature));
 
     // Every source but the control maps, the face's threshold masks, the district's day and the nature zone's
     // day and weather states has a sidecar, every sidecar's ID is its own, and the zone reaches every material.

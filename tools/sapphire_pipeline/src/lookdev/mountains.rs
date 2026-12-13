@@ -124,11 +124,11 @@ impl Cascades {
 }
 
 /// The palette map's size: U across (rockiness), and a band of rows per range down V.
-const PALETTE_WIDTH: u32 = 64;
-const BAND_ROWS: u32 = 256;
+pub(crate) const PALETTE_WIDTH: u32 = 64;
+pub(crate) const BAND_ROWS: u32 = 256;
 /// How much of a band's rows V keeps clear at its top and bottom, so bilinear filtering never
 /// reads the next band.
-const BAND_MARGIN: f32 = 0.04;
+pub(crate) const BAND_MARGIN: f32 = 0.04;
 
 /// A peak placed by hand to compose the shots: where it stands (degrees from −Z, positive toward
 /// +X, and meters from the square), its height and footprint radius in meters, and how much of a
@@ -560,7 +560,7 @@ impl<'a> Field<'a> {
 }
 
 /// A rounded bump, 1 at its middle and 0 from `t = 1` out, flat at both: `(1 − t²)²`.
-fn bell(t: f32) -> f32 {
+pub(crate) fn bell(t: f32) -> f32 {
     let s = (1.0 - t * t).max(0.0);
     s * s
 }
@@ -574,7 +574,7 @@ fn karst(t: f32) -> f32 {
 }
 
 /// The larger of `a` and `b`, rounded over `k` where they meet.
-fn smooth_max(a: f32, b: f32, k: f32) -> f32 {
+pub(crate) fn smooth_max(a: f32, b: f32, k: f32) -> f32 {
     let h = (k - (a - b).abs()).max(0.0) / k;
     a.max(b) + h * h * k * 0.25
 }
@@ -582,7 +582,7 @@ fn smooth_max(a: f32, b: f32, k: f32) -> f32 {
 /// Ridged fractal noise in 0..1 at `p` (in lattice cells): sharp crests where each octave's
 /// value noise crosses its middle, later octaves weighted by the crests before them, each octave
 /// turned so the lattice doesn't line up.
-fn ridged(p: Vec2, octaves: u32, seed: u32) -> f32 {
+pub(crate) fn ridged(p: Vec2, octaves: u32, seed: u32) -> f32 {
     // A turn of about 37° between octaves, as a rotation's cosine and sine.
     const TURN: Vec2 = Vec2::new(0.8, 0.6);
     let (mut sum, mut total, mut amplitude, mut weight) = (0.0, 0.0, 0.5, 1.0);
@@ -601,19 +601,19 @@ fn ridged(p: Vec2, octaves: u32, seed: u32) -> f32 {
 }
 
 /// Linear RGB from 8-bit sRGB.
-fn rgb(r: u8, g: u8, b: u8) -> Vec3 {
+pub(crate) fn rgb(r: u8, g: u8, b: u8) -> Vec3 {
     Vec3::new(f32::from(r), f32::from(g), f32::from(b)).map(|c| srgb_to_linear(c / 255.0))
 }
 
 /// One range's colors in the palette.
-struct Band {
+pub(crate) struct Band {
     /// Forest on the lower slopes, and grass and scrub higher up.
-    forest: Vec3,
-    meadow: Vec3,
+    pub forest: Vec3,
+    pub meadow: Vec3,
     /// Rock, a darker stratum and the crests' pale rock.
-    rock: Vec3,
-    stratum: Vec3,
-    crest: Vec3,
+    pub rock: Vec3,
+    pub stratum: Vec3,
+    pub crest: Vec3,
 }
 
 /// The bands, nearest first: teal-green forest and warm grey rock near; bluer, paler and less
@@ -650,15 +650,20 @@ fn bands() -> [Band; 3] {
 /// plants hold on, darker beds between paler ones, the ledges thinning out toward the barest rock
 /// (U 1). The highest ground pales toward the crest's color.
 pub fn palette_png() -> io::Result<Vec<u8>> {
-    let bands = bands();
-    let height = BAND_ROWS * RANGES.len() as u32;
+    palette_of(&bands(), 0x6e10)
+}
+
+/// A palette of `bands`, nearest first, as [`palette_png`] paints the ranges': the nature zone's far ring
+/// (M6 W22) paints its own, its strata seeded from `seed`.
+pub(crate) fn palette_of(bands: &[Band], seed: u32) -> io::Result<Vec<u8>> {
+    let height = BAND_ROWS * bands.len() as u32;
     let image = image::RgbImage::from_fn(PALETTE_WIDTH, height, |x, y| {
         let u = (x as f32 + 0.5) / PALETTE_WIDTH as f32;
         let band = (y / BAND_ROWS) as usize;
         let within = ((y % BAND_ROWS) as f32 + 0.5) / BAND_ROWS as f32;
         let elevation = ((1.0 - within - BAND_MARGIN) / (1.0 - 2.0 * BAND_MARGIN)).clamp(0.0, 1.0);
         let colors = &bands[band];
-        let seed = 0x6e10 + band as u32;
+        let seed = seed + band as u32;
         let green = colors.forest.lerp(colors.meadow, smoothstep(0.1, 0.8, elevation));
         // Strata: beds of uneven thickness, about 1/36 of the band tall on average, each its own
         // shade; along the tops of some, a ledge of green, more of them where the rock is less
@@ -682,7 +687,7 @@ pub fn palette_png() -> io::Result<Vec<u8>> {
 }
 
 /// A random value in 0..1 for `id` under `seed`.
-fn random(id: u32, seed: u32) -> f32 {
+pub(crate) fn random(id: u32, seed: u32) -> f32 {
     hash(id ^ hash(seed)) as f32 / 4_294_967_296.0
 }
 

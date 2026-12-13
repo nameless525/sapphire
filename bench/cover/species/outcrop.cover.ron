@@ -1,0 +1,27 @@
+// Outcrops (M6 W22): the nature zone's rock masses, 4 to 20 m across, on the valley's terraces, either side of the
+// falls' lip, on the coast's points and alone as landmarks. Few planes, so each reads as a faceted block with broad
+// faces, in W21's rock's colours: warm grey in the light, blue-grey in the shade, a little moss on the faces turned
+// up. Placed by the zone (`sapphire_synthetic_zone::nature::ROCKS`), not by the foliage.
+//
+// Sizes in metres (a variant's size is its width); the height and the sink as shares
+// (`sapphire_pipeline::tree::cover`).
+(
+    type: "sapphire::pipeline::CoverSpecies",
+    version: 1,
+    data: (
+        name: "outcrop",
+        seed: 7231,
+        form: Rock((
+            planes: 9,
+            height: 0.7,
+            sink: 0.25,
+            rough: 0.35,
+            fill: "#9c9a94",
+            light: "#c0beb6",
+            shade: "#747c8a",
+            moss: "#6e9a4c",
+            mossy: 0.2,
+        )),
+        variants: [(name: "spur", size: 4.0), (name: "block", size: 8.0), (name: "crag", size: 13.0), (name: "tor", size: 20.0)],
+    ),
+)

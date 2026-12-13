@@ -36,7 +36,7 @@
 //! the face holds its top still. It thins at the trees' levels (G3's card-thinned [`TREE_LEVELS`]), casts its
 //! cards (no proxy) and has no impostor.
 
-mod build;
+pub(crate) mod build;
 mod paint;
 #[cfg(test)]
 mod tests;
@@ -70,6 +70,10 @@ pub const ROCK_SLOT: &str = "Rock";
 
 /// The most variants a species has.
 pub const MAX_VARIANTS: usize = 4;
+
+/// The widest a variant may be, in metres: the nature zone's outcrops reach 20 m (M6 W22; 10 before). A bush is
+/// held to the tree's 10 m besides.
+pub const MAX_SIZE: f32 = 20.0;
 
 /// A rock's swatches' side, in texels, at every preset: each face samples one flat swatch, so more texels
 /// show nothing more.
@@ -379,7 +383,7 @@ impl CoverSpecies {
                     variant.name
                 ));
             }
-            within(&format!("variants[{index}].size"), variant.size, 0.05, 10.0)?;
+            within(&format!("variants[{index}].size"), variant.size, 0.05, MAX_SIZE)?;
         }
         match &self.form {
             Form::Bush(bush) => {
@@ -467,7 +471,7 @@ impl CoverSpecies {
     }
 
     /// The seed variant `variant` grows from, as a tree's age's is.
-    fn variant_seed(&self, variant: usize) -> u32 {
+    pub(crate) fn variant_seed(&self, variant: usize) -> u32 {
         crate::samples::noise::hash(self.seed ^ crate::samples::noise::hash(variant as u32 + 1))
     }
 

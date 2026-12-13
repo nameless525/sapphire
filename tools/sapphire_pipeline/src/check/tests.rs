@@ -1292,6 +1292,30 @@ fn variants_sharing_an_attachment_measure_it_once_a_cook() {
     assert_eq!(work.meshes, Counted { anew: 4, kept: 0 });
 }
 
+/// A check of a subfolder judges no map it can't see, and says so (M6 Z3): a role mesh binding a material from
+/// outside the tree checked, and one of its own naming a map from outside it, gets one warning naming both.
+#[test]
+fn a_check_of_a_subfolder_names_the_maps_it_skipped() {
+    let tree = Tree::new("subfolder");
+    let shared_map = tree.texture("shared/palette.png", 4, MaxSize::NONE, None);
+    let shared = tree.material("shared/hero.material.ron", shared_map);
+    let own = tree.material("hero/own.material.ron", shared_map);
+    let mut settings = MeshSettings::default();
+    settings.materials.insert("slot0".to_owned(), shared);
+    settings.materials.insert("slot1".to_owned(), own);
+    tree.source("hero/hero.glb", &figure(8, 2, 3), ImportSettings::Gltf(settings), role(Role::Hero));
+    assert!(tree.check().findings.is_empty(), "the whole tree: {}", tree.check());
+
+    let report = check(&tree.root().join("hero")).unwrap();
+    assert_eq!(found(&report), [("hero.glb", Rule::UncheckedMap, None, false)], "{report}");
+    let message = &report.findings[0].message;
+    assert!(
+        message.contains(&format!("material {shared}")) && message.contains(&format!("map {shared_map}")),
+        "{message}"
+    );
+    assert!(message.contains("`map-size`") && report.passes(), "a warning: {message}");
+}
+
 /// A terrain (M6 W12a) is held by its field as a cook holds it: a zone whose cells don't fit its tiles, a document
 /// naming a tile that isn't one of the tree's, and a tile whose header is malformed; the same terrain under a zone
 /// of the right cells passes.

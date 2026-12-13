@@ -37,6 +37,7 @@
 //! | `device-size` | error | Any texture, procedural texture or generated map (a ramp's width among them) a cook can't store within what every GPU of its tier loads ([`texture::stored_limit`]: 8192 on desktop, 4096 on mobile), since it has no mips to drop to it; or one whose sidecar's `max_size` asks a cook for more than that, which the cook holds to the limit whatever it says (M6 Z3). A waiver passes `check`, never the cook. |
 //! | `non-ascii-path` | error | A source whose path under the root isn't ASCII: file systems store such names in different forms (macOS decomposes them), so a tree checked out elsewhere can name another file. |
 //! | `misplaced-role` | error | A role on a sidecar that isn't a mesh's. |
+//! | `unchecked-map` | warning | A role mesh binding a material or map that isn't in the tree checked (a check of a subfolder): `map-size` judges none of them, and one warning names them all (M6 Z3). |
 //! | `unbound-slot` | warning | A role mesh's slot no material document is bound to: it draws the material its importer made. |
 //! | `vroid-eye-layer` | warning | A VRM's unbound slot named as VRoid Studio names an eye's part (`EyeExtra_00_EYE`) that [`vroid_eye_layer`] doesn't know: it fell back to drawing no eye layer. |
 //! | `vroid-region-light` | warning | A VRM's unbound slot named as VRoid names hair or skin but without its group (`Hair_00_hair`): it fell back to no region light ([`vroid_region_gi`]). |
@@ -160,6 +161,7 @@ use crate::{audit, character_maps, merge, procedural};
 /// 7: M6 Z3, the `device-size` rule over every map of the tree.
 /// 7, too: each row rule's message names the sidecar field that meets it, or its waiver.
 /// 7, too: `terrain-document` names a layers or tile file by its path under the root.
+/// 7, too: `unchecked-map`, of a role mesh's materials and maps outside the tree checked.
 pub const CHECKER: Stage = Stage { name: "content check", version: 7 };
 
 /// The cook a check runs beside, under whose keys it keeps what it measures of each source
@@ -357,6 +359,7 @@ pub enum Rule {
     Variant,
     TerrainDocument,
     VineOffFace,
+    UncheckedMap,
 }
 
 impl Rule {
@@ -388,6 +391,7 @@ impl Rule {
             Self::Variant => "variant",
             Self::TerrainDocument => "terrain-document",
             Self::VineOffFace => "vine-off-face",
+            Self::UncheckedMap => "unchecked-map",
         }
     }
 
@@ -400,7 +404,8 @@ impl Rule {
             | Self::DuplicateTexture
             | Self::UnmarkedExport
             | Self::VineOffFace
-            | Self::IdleStrokes => Severity::Warning,
+            | Self::IdleStrokes
+            | Self::UncheckedMap => Severity::Warning,
             Self::Triangles
             | Self::Joints
             | Self::Slots
@@ -1129,21 +1134,45 @@ impl<'a> Checker<'a> {
 
     /// Every map the materials `materials` name, each once, in their order; an ID that's no material document of
     /// the tree names none.
+    ///
+    /// A material or map that isn't in the tree checked (a check of a subfolder, its bindings outside it) is
+    /// judged by no rule: one `unchecked-map` warning on `asset` names them all, so a pass isn't taken for one.
     fn maps_of<'m>(
-        &self,
+        &mut self,
+        asset: &SourceAsset,
         materials: impl IntoIterator<Item = &'m AssetId>,
     ) -> Result<Vec<AssetId>, CheckError> {
         let mut maps: Vec<AssetId> = Vec::new();
+        let mut skipped: Vec<String> = Vec::new();
         for id in materials {
-            let Some(material) = self.by_id.get(id) else { continue };
+            let Some(material) = self.by_id.get(id) else {
+                let entry = format!("material {id}");
+                if !skipped.contains(&entry) {
+                    skipped.push(entry);
+                }
+                continue;
+            };
             if !matches!(material.meta.importer, ImportSettings::Material(_)) {
                 continue;
             }
             for map in read_material(material, self.files)?.textures().into_iter().flatten() {
-                if !maps.contains(&map) {
+                if !self.by_id.contains_key(&map) {
+                    let entry = format!("map {map}");
+                    if !skipped.contains(&entry) {
+                        skipped.push(entry);
+                    }
+                } else if !maps.contains(&map) {
                     maps.push(map);
                 }
             }
+        }
+        if !skipped.is_empty() {
+            let message = format!(
+                "{} aren't cooked sources of the tree checked (outside it, missing, or `cook: false`), so `map-size` \
+                 judged none of them: check the content root, or bind a source that cooks",
+                skipped.join(", ")
+            );
+            self.find(asset, Rule::UncheckedMap, None, message);
         }
         Ok(maps)
     }
@@ -1156,7 +1185,7 @@ impl<'a> Checker<'a> {
         bindings: &BTreeMap<String, AssetId>,
         meshes: [&MeshFacts; 2],
     ) -> Result<Judged, CheckError> {
-        let maps = self.maps_of(bindings.values())?;
+        let maps = self.maps_of(asset, bindings.values())?;
         self.judge_counts(asset, role, &maps, meshes.map(|mesh| Counts::of(mesh, &[])))
     }
 
@@ -1311,7 +1340,7 @@ impl<'a> Checker<'a> {
             }
             counts.push(worn);
         }
-        let maps = self.maps_of(&drawn)?;
+        let maps = self.maps_of(asset, &drawn)?;
         let counts: [Counts; 2] = counts.try_into().expect("a count a cook");
         let first = self.findings.len();
         let judged = self.judge_counts(asset, role, &maps, counts)?;

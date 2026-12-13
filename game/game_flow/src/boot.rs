@@ -685,8 +685,8 @@ impl Boot {
                     let content = self.content.as_mut().expect("content until the stage stands");
                     // The first zone's pack, mounted, so the packs' keys are its too.
                     let zone = self.plan.as_ref().expect("taken above").zone_stem();
-                    let mut inventory = content.zone_pipelines(zone)?;
-                    inventory.add(&PipelineInventory {
+                    content.expect_zone(zone)?;
+                    let inventory = PipelineInventory {
                         skinning: true,
                         effects: true,
                         // The shipped cue table's skill arc (M5 L5), and its telegraphs and scorches (M5 L7).
@@ -694,7 +694,7 @@ impl Boot {
                         decals: true,
                         ui: true,
                         ..content.pipeline_inventory()
-                    });
+                    };
                     self.step = Step::Packs(renderer.warm(&inventory));
                     self.renderer = Some(Box::new(renderer));
                 }

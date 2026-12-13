@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use game_combat::combat::CombatOption;
-use game_combat::fight::fight_stage;
+use game_combat::fight::{StandPlan, fight_stage};
 use game_ui::hud::OffscreenDisplay;
 use sapphire_platform::{
     AppInitError, Event, Host, KeyEvent, Keycode, Modifiers, Scancode, Timestamp, WindowId,
@@ -148,6 +148,8 @@ pub fn capture_with(
         }
         let mut content = Content::new(host, desc.character, desc.sky)?;
         let combat = show.shown.fight.prepare_stock_combat(first, &mut content)?;
+        desc.first_zone =
+            Some(StandPlan::of_combat(&combat).map_err(AppInitError::msg)?.zone_stem().to_owned());
         let mut stage = Stage::new_with_content(gpu, desc, content)?.with_show(show);
         let Stage { show, scene, content, renderer, gpu, quality, .. } = &mut stage;
         if let Some(wind) = capture.spring_wind {

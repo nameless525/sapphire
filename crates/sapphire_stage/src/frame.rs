@@ -11,6 +11,11 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::LOG_TARGET;
+use crate::content::{self, Content, LaidWeather, UploadWatcher};
+use crate::material_overrides::MaterialOverrides;
+use crate::scene::Scene;
+use crate::show::SceneShow;
 use sapphire_assets::AssetId;
 use sapphire_audio::AudioStats;
 use sapphire_core::alloc::{AllocCounts, AllocScope};
@@ -27,12 +32,6 @@ use sapphire_render::{
 };
 use sapphire_rhi::{GpuContext, GpuContextDesc, GpuInstance, GpuInstanceDesc, TransientDesc, wgpu};
 use sapphire_time::Stopwatch;
-
-use crate::LOG_TARGET;
-use crate::content::{self, Content, UploadWatcher};
-use crate::material_overrides::MaterialOverrides;
-use crate::scene::Scene;
-use crate::show::SceneShow;
 
 /// CPU stage measurements, for a caller that reads and resets them each frame. These are
 /// scoped observations, not an end-to-end frame or presentation latency: caller input/events,
@@ -169,6 +168,13 @@ pub struct StageDesc {
     /// capture doesn't, for the same reason a renderer builds nothing a frame can't run: a software GPU's run would
     /// pay for the whole pack. It builds what its uploads draw through, under [`Self::warm_load`].
     pub prewarm_packs: bool,
+    /// The zone the load opens first, by its source's stem, which `prewarm_packs` builds for too
+    /// ([`Content::expect_zone`]): what the packs' meshes draw through takes constants the zone decides, and would be
+    /// built again when it opens (M6 Z1c). `None` for a load that opens none.
+    pub first_zone: Option<String>,
+    /// The weather a tool lays over that zone's, and the surfaces' shares it sets, which the load declares with it
+    /// ([`Content::expect_weather`]).
+    pub first_weather: Option<LaidWeather>,
     /// The entry of [`Content::pipeline_inventory`] left out of `prewarm_packs`, by its name: what proves a miss
     /// fails.
     pub inventory_without: Option<String>,
@@ -202,6 +208,8 @@ impl StageDesc {
             material_overrides: MaterialOverrides::default(),
             skinned: false,
             prewarm_packs: false,
+            first_zone: None,
+            first_weather: None,
             inventory_without: None,
             warm_load: false,
         }
@@ -357,12 +365,20 @@ impl Stage {
             material_overrides,
             skinned,
             prewarm_packs,
+            first_zone,
+            first_weather,
             inventory_without,
             warm_load,
         } = desc;
         content.set_tier(quality.tier());
         let load_warmup = warm_load.then(|| renderer.warm_load());
         if prewarm_packs {
+            if let Some(laid) = first_weather {
+                content.expect_weather(laid);
+            }
+            if let Some(stem) = &first_zone {
+                content.expect_zone(stem)?;
+            }
             let mut inventory = content.pipeline_inventory();
             if let Some(entry) = &inventory_without
                 && !inventory.remove(entry)

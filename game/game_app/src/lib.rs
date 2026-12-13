@@ -101,7 +101,7 @@ pub mod build_info {
 use std::sync::{Mutex, Once};
 
 use game_combat::combat::CombatOption;
-use game_combat::fight::fight_stage;
+use game_combat::fight::{StandPlan, fight_stage};
 use game_ui::version::{BuildVersion, is_version_flag};
 use sapphire_core::alloc::EngineAllocator;
 use sapphire_core::log::{LogConfig, LogSink};
@@ -168,9 +168,10 @@ pub fn stand_game(
     first: &CombatOption,
 ) -> Result<Stage<GameShow>, AppInitError> {
     let quality = tiers::starting_quality(&show, host.system_info().device_class);
-    let desc = fight_stage(StageDesc::new(host, &gpu, format, quality));
+    let mut desc = fight_stage(StageDesc::new(host, &gpu, format, quality));
     let mut content = Content::new(host, desc.character, desc.sky)?;
     let combat = show.shown.fight.prepare_stock_combat(first, &mut content)?;
+    desc.first_zone = Some(StandPlan::of_combat(&combat).map_err(AppInitError::msg)?.zone_stem().to_owned());
     let mut stage = Stage::new_with_content(gpu, desc, content)?.with_show(show);
     let Stage { show, scene, content, renderer, gpu, quality, .. } = &mut stage;
     show.stand(combat, scene, content, renderer, gpu, quality.active().id)?;

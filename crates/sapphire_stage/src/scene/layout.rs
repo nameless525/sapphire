@@ -21,7 +21,7 @@ use sapphire_rhi::GpuContext;
 use sapphire_zone::Zone;
 
 use super::{LOG_TARGET, Scene};
-use crate::content::{Content, ZoneLookPipelines};
+use crate::content::Content;
 use crate::extract::{RenderMesh, RenderTransform};
 
 /// One thing to lay out: a mesh of the zone's pack, and where it goes in the zone.
@@ -103,7 +103,7 @@ impl Scene {
             let zone = if water {
                 content.mount_zone_layout(pack, renderer, gpu)?
             } else {
-                content.mount_zone_pack(pack, ZoneLookPipelines::default(), renderer)?;
+                content.mount_zone_pack(pack, sapphire_render::PipelineInventory::default(), renderer)?;
                 None
             };
             self.layout = Some(ZoneLayout {

@@ -181,13 +181,12 @@ pub enum ZoneLoad {
 /// How far along a zone coming next is.
 enum Coming {
     Mounting,
-    /// Its pipelines.
-    Prewarming,
     /// The zone, and what it depends on.
     Zone(Handle<Zone>),
     /// Its day, rigs, weather and volumes' looks, parsed on a job off the frame's thread (exit test 2), the zone in.
     Reading(Handle<Zone>, Receiver<Result<ParsedLook, String>>),
-    /// The meshes around where it's arrived at, boxed: a streamer is most of what a zone coming holds.
+    /// Its pipelines, everything it draws through at once, then the meshes around where it's arrived at, boxed:
+    /// a streamer is most of what a zone coming holds.
     Near(Box<Streamer<ZoneEntity>>),
     Failed(String),
 }
@@ -231,6 +230,8 @@ struct ComingLook {
     ground: GroundBuild,
     /// Its day, rigs and air, read as the zone came in: one that doesn't read can't come.
     read: Option<ZoneLook>,
+    /// What it draws through, as its trip declared it.
+    draws: PipelineInventory,
     /// All are in, or the zone names none.
     ready: bool,
 }
@@ -263,6 +264,7 @@ impl ComingLook {
             foliage_atlases: None,
             ground: GroundBuild::default(),
             read: None,
+            draws: PipelineInventory::default(),
             ready: false,
         })
     }
@@ -337,8 +339,12 @@ impl NextZone {
                 let (server, _) = content.streaming_parts();
                 match server.mount_state(pack) {
                     MountState::Mounted => {
-                        content.queue_zone_prewarm(pack);
-                        self.coming = Coming::Prewarming;
+                        // The zone before its pipelines: which constants they're built with is the zone's to say
+                        // (M6 Z1c), and neither it nor its colliders draw.
+                        self.coming = match server.load_with(self.target.zone, self.priority()) {
+                            Ok(zone) => Coming::Zone(zone),
+                            Err(error) => Coming::Failed(error.to_string()),
+                        };
                     }
                     MountState::Mounting => {}
                     MountState::Failed(error) => self.coming = Coming::Failed(error.to_string()),
@@ -347,16 +353,6 @@ impl NextZone {
                             self.coming = Coming::Failed(error.to_string());
                         }
                     }
-                }
-            }
-            Coming::Prewarming => {
-                if !content.prewarms_pack(pack) {
-                    let priority = self.priority();
-                    let (server, _) = content.streaming_parts();
-                    self.coming = match server.load_with(self.target.zone, priority) {
-                        Ok(zone) => Coming::Zone(zone),
-                        Err(error) => Coming::Failed(error.to_string()),
-                    };
                 }
             }
             Coming::Zone(zone) => {
@@ -394,16 +390,16 @@ impl NextZone {
                 };
                 let (reflects, grids) = (content.reflects_probes(), content.uses_probe_grids());
                 let falls = content.uses_precipitation();
-                let storms_on = content.uses_storm_sky();
-                let optics_on = content.uses_sky_optics();
-                let beams = content.uses_beams();
-                let prints_on = content.uses_footprints();
-                let lights_froxels = content.lights_froxels(false);
-                let forced_froxels = content.lights_froxels(true);
                 let draws_water = content.draws_water();
                 let draws_fog_volumes = content.draws_fog_volumes();
                 let content_sea = content.sea_draw().filter(|_| draws_water);
                 let ground = content.zone_ground();
+                let cooked = content.read(zone).expect("the zone is ready");
+                let carried = carried(cooked.presentation.weather_plan.is_some());
+                let air = reach(&cooked.presentation, parsed.as_ref().ok(), tool_weather, carried);
+                let mut draws = content.zone_draws(pack, cooked, air);
+                // And its placed effects' (M6 N9).
+                EffectPipelines::placed(&cooked.presentation, library).declare(&mut draws);
                 let (server, _) = content.streaming_parts();
                 self.focus = arrival(server, zone, self.target.arrive);
                 let cooked = server.get(zone).expect("the zone is ready");
@@ -415,64 +411,6 @@ impl NextZone {
                 let water = if draws_water { drawn_water(cooked) } else { Vec::new() };
                 // Its sea (M6 H1b), through the grid or as the probe's plane.
                 let sea = content_sea.and_then(|draw| zone_sea(cooked).zip(Some(draw)));
-                // Its wet surfaces, off the frame, if it may go wet (M5 L4): the pack's prewarm
-                // couldn't say, with the zone unread.
-                let day_wet = matches!(&parsed, Ok(look) if look.day.as_ref().is_some_and(TodTimeline::may_be_wet)
-                    || look.volumes.iter().any(|volume| volume.timeline.may_be_wet()));
-                let plan_wet =
-                    || matches!(&parsed, Ok(ParsedLook { weather: Some(setup), .. }) if setup.may_be_wet());
-                let carried = carried(presentation.weather_plan.is_some());
-                let wet =
-                    !tool_weather && (own_weather_wets(presentation, plan_wet) || day_wet || carried.wet);
-                // Its rain and snow (M6 W6), if a state its plan may show, or the weather the trip keeps, lets
-                // them fall.
-                let plan_falls =
-                    matches!(&parsed, Ok(ParsedLook { weather: Some(setup), .. }) if setup.may_precipitate());
-                let precipitation = falls && (plan_falls || carried.falls);
-                // Its storm sky (M6 Y4), as its rain.
-                let plan_storms =
-                    matches!(&parsed, Ok(ParsedLook { weather: Some(setup), .. }) if setup.may_storm());
-                let storm_sky = storms_on && (plan_storms || carried.storms);
-                // Its sky's optics (M6 V11): a rainbow where it may go wet, a halo or an aurora a state its plan
-                // may show or the weather the trip keeps draws, or a moon its day or a look volume keys in a phase.
-                let plan_optics = matches!(&parsed, Ok(ParsedLook { weather: Some(setup), .. }) if setup.may_show_halo_or_aurora());
-                let day_moon = matches!(&parsed, Ok(look) if look.day.as_ref().is_some_and(TodTimeline::keys_a_moon_phase)
-                    || look.volumes.iter().any(|volume| volume.timeline.keys_a_moon_phase()));
-                let sky_optics =
-                    optics_on && (wet || carried.wet || plan_optics || carried.optics || day_moon);
-                // Its cover (M6 V5), as its rain: a tool's weather is declared with the scene's.
-                let plan_covers =
-                    matches!(&parsed, Ok(ParsedLook { weather: Some(setup), .. }) if setup.may_cover());
-                let cover_surfaces = plan_covers || carried.covers;
-                // And its placed effects' (M6 N9), as unsaid.
-                // And terrain's (M6 W13a), for a zone whose ground it draws.
-                let terrain = ground == ZoneGround::Terrain && presentation.terrain.is_some();
-                // And its fog volumes' constants (M6 V2), unless the stage draws none.
-                let fog_volumes = draws_fog_volumes && !presentation.fog_volumes.is_empty();
-                // Its lights' beams' (M6 V10), if it has one.
-                let beams = beams && !presentation.beams.is_empty();
-                // And its footprints' (M6 V7), if its ground takes a print and feet leave them.
-                let footprints = prints_on && takes_prints(presentation);
-                // Its froxels' (M6 V14a), if its air is lit in them, or the stage lights them everywhere.
-                let froxels = if presentation.froxels.is_some() { forced_froxels } else { lights_froxels };
-                let mut look = PipelineInventory {
-                    wet_surfaces: wet,
-                    cover_surfaces,
-                    precipitation,
-                    storm_sky,
-                    sky_optics,
-                    beams,
-                    froxels,
-                    water: water.iter().any(|body| !body.look.frozen)
-                        || matches!(sea, Some((_, SeaDraw::Plane))),
-                    ocean: matches!(sea, Some((_, SeaDraw::Grid))),
-                    ice: water.iter().any(|body| body.look.frozen),
-                    terrain,
-                    fog_volumes,
-                    footprints,
-                    ..PipelineInventory::default()
-                };
-                EffectPipelines::placed(presentation, library).declare(&mut look);
                 // Its day and rigs read before it's ready, so a look that doesn't read fails the trip
                 // before the arrival switches anything (Z3 review F4).
                 let read = parsed
@@ -490,6 +428,7 @@ impl NextZone {
                     ComingLook::ask(server, names, (&water, sea), twin, priority).map(|look| ComingLook {
                         read: Some(read),
                         terrain,
+                        draws: draws.clone(),
                         ..look
                     })
                 }) {
@@ -503,19 +442,19 @@ impl NextZone {
                     }
                     Err(error) => Coming::Failed(error),
                 };
-                content.queue_look_prewarm(pack, look);
+                content.queue_zone_prewarm(pack, draws);
             }
             Coming::Near(_) | Coming::Failed(_) => {}
         }
         if let Coming::Near(streamer) = &mut self.coming {
+            // No mesh of it is asked for before what it draws through is built.
+            if content.prewarms_pack(pack) {
+                return;
+            }
             let (server, _) = content.streaming_parts();
             streamer.prefetch(self.focus, server, self.hurried);
             if let Err(error) = self.look.follow(server, self.priority()) {
                 self.coming = Coming::Failed(error);
-            }
-            // Its wet surfaces are part of its look: not ready until they're built.
-            if content.prewarms_pack(pack) {
-                self.look.ready = false;
             }
         }
     }
@@ -934,6 +873,41 @@ pub(crate) fn weather_reach(presentation: &ArchivedZonePresentation) -> WeatherR
             || day().is_some_and(TodTimeline::keys_a_moon_phase)
             || looks(TodTimeline::keys_a_moon_phase),
         covers: asks(WeatherSetup::may_cover),
+    }
+}
+
+/// [`weather_reach`] for a trip (M5 M6), from what its job `parsed` of the zone's texts, if they read, so nothing is
+/// parsed on the frame's thread: with the weather the trip brings beside the zone's own (`carried`), and under
+/// `tool_weather`, a tool's weather over every zone's, which is declared with the scene's, nothing of the zone's own
+/// wets.
+fn reach(
+    presentation: &ArchivedZonePresentation,
+    parsed: Option<&ParsedLook>,
+    tool_weather: bool,
+    carried: Carried,
+) -> WeatherReach {
+    let plan =
+        |ask: fn(&WeatherSetup) -> bool| parsed.and_then(|look| look.weather.as_ref()).is_some_and(ask);
+    // Its day, or the look of one of its atmosphere volumes.
+    let day = |ask: fn(&TodTimeline) -> bool| {
+        parsed.is_some_and(|look| {
+            look.day.as_ref().is_some_and(ask) || look.volumes.iter().any(|volume| ask(&volume.timeline))
+        })
+    };
+    let wet = !tool_weather
+        && (own_weather_wets(presentation, || plan(WeatherSetup::may_be_wet))
+            || day(TodTimeline::may_be_wet)
+            || carried.wet);
+    WeatherReach {
+        wet,
+        falls: plan(WeatherSetup::may_precipitate) || carried.falls,
+        storms: plan(WeatherSetup::may_storm) || carried.storms,
+        optics: wet
+            || carried.wet
+            || plan(WeatherSetup::may_show_halo_or_aurora)
+            || carried.optics
+            || day(TodTimeline::keys_a_moon_phase),
+        covers: plan(WeatherSetup::may_cover) || carried.covers,
     }
 }
 
@@ -1721,6 +1695,7 @@ impl Scene {
             .map(|exit| exit.pack.as_str().to_owned())
             .collect();
         let foliage = (look.foliage, look.foliage_meshes, look.foliage_atlases);
+        content.arrive_zone_draws(look.draws);
         content.arrive_in_zone(look.grid, look.sky, look.reflections, look.water, look.terrain, foliage);
         // The arrived zone's water (M6 W5), as `open_zone` takes it: its splashes declared while it holds water it
         // draws.
@@ -2021,6 +1996,7 @@ impl Scene {
         // ground's layers (M6 W13c).
         content.leave_zone_terrain();
         content.leave_zone_sea();
+        content.leave_zone_draws();
         // Its plants leave the foliage field with its foliage (M6 G2b); an arrival's field takes the next zone's.
         content.close_zone_field();
         self.ground_layers = None;

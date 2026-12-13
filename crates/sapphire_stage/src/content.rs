@@ -137,7 +137,7 @@ use sapphire_render::texture::GpuTexture;
 use sapphire_render::{
     MaterialHandle, MeshHandle, PipelineInventory, RaiseStaging, ReflectionProbesHandle, Renderer,
     StreamedTops, VariantSlot, WarmUpProgress, WarmUpRequest, WaterFall, WaterFalls, WaterHandle, WaterInfo,
-    WaterLook, WaterSurface, texture_streams,
+    WaterLook, WaterSurface, Weather, texture_streams,
 };
 use sapphire_rhi::GpuContext;
 use sapphire_time::Stopwatch;
@@ -175,6 +175,7 @@ use sapphire_world::effects::WorldEffects;
 use sapphire_world::field::FieldCellStats;
 use sapphire_world::shed::Shedding;
 use sapphire_world::streaming::{StreamBudget, StreamPace, StreamSettings, Streamer};
+use sapphire_world::weather::WeatherSystem;
 use sapphire_zone::water::{
     ArchivedWaterKind, ArchivedWaterShape, WaterShape, WaterSurface as ZoneWaterSurface,
 };
@@ -225,41 +226,6 @@ pub const SKY: AssetId = AssetId::from_text("22d0ccf1-d03c-4387-a00f-42891c86866
 const SCREENS_ALONE_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 /// The longest a counting walk's update waits for one read or decode in flight ([`Content::set_stream_pace`]).
 const LANDS_WITHIN: std::time::Duration = std::time::Duration::from_secs(30);
-
-/// What a zone's look asks its pack's pipelines for ([`Content::mount_zone_pack`]).
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct ZoneLookPipelines {
-    /// Lit by a probe grid: the ambient pass and the grid's constants.
-    pub probe_grid: bool,
-    /// Reflecting reflection probes (M5 L3).
-    pub reflection_probes: bool,
-    /// It may go wet: the environment's wet surfaces (M5 L4).
-    pub wet: bool,
-    /// Rain or snow may fall in it: the precipitation pipeline (M6 W6).
-    pub falls: bool,
-    /// Its weather may storm: the sky's storm variants (M6 Y4).
-    pub storms: bool,
-    /// Its weather or day may show the sky's optics (M6 V11): their variants.
-    pub optics: bool,
-    /// Its lights have beams (M6 V10): the beams' pipeline.
-    pub beams: bool,
-    /// Its air is lit in froxels (M6 V14a): their grid and pipelines, on a tier with them.
-    pub froxels: bool,
-    /// A cover may lie in it: the environment's cover surfaces (M6 V5).
-    pub covers: bool,
-    /// It has water bodies with drawn surfaces (M6 W3b): the water's pipelines, for those that aren't frozen.
-    pub water: bool,
-    /// It has a sea drawn through the grid (M6 H1b): the grid's pipelines.
-    pub ocean: bool,
-    /// It has a frozen body with a drawn surface (M6 V6): the ice's pipelines.
-    pub ice: bool,
-    /// Its ground is terrain the renderer draws (M6 W13a): terrain's pipelines.
-    pub terrain: bool,
-    /// It places plants in the foliage field (M6 G2b): the field's pipelines for its foliage meshes.
-    pub foliage_field: bool,
-    /// Its ground takes a print (M6 V7): the footprints' pipeline.
-    pub footprints: bool,
-}
 
 /// What warms up off the frame from [`Content::update`]: what a zone coming next draws through
 /// ([`Content::queue_zone_prewarm`]), or what a load left for after its screen ([`Content::warm_after_load`]).
@@ -1318,6 +1284,29 @@ impl HeldGraph {
     }
 }
 
+/// What a tool's weather, laid over every zone's from a load on, brings to what the zones draw through (M6 Z1c,
+/// [`Content::expect_weather`]): a storm deck, whose shadow every receiver takes as a constant, and a cover, whose
+/// terrain is a set of its own. What else it brings adds pipelines and changes none, so the scene's own declaration
+/// builds it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LaidWeather {
+    pub storms: bool,
+    pub covers: bool,
+}
+
+impl LaidWeather {
+    /// What `weather`, holding a tool's plan or state as the scene will, and the surfaces' `shares` where the tool
+    /// sets them, bring.
+    #[must_use]
+    pub fn of(weather: &WeatherSystem, shares: Option<Weather>) -> Self {
+        Self {
+            storms: weather.may_storm(),
+            covers: weather.may_cover()
+                || shares.is_some_and(|shares| shares.is_covered() || shares.ice > 0.0),
+        }
+    }
+}
+
 /// A zone's look asked for a part before it's lit ([`Content::ask_for_zone_look`]): its handles, which keep it
 /// loading. Never read: [`Content::begin_zone`] asks for the same and takes on what has come.
 struct AskedLook {
@@ -1391,6 +1380,11 @@ pub struct Content {
     zone_field: ZoneField,
     /// What [`Self::ask_for_zone_look`] asked for, held loading until [`Self::begin_zone`] takes it on.
     asked_look: Option<AskedLook>,
+    /// What the zone on stage draws through ([`Self::zone_draws`]), or the one a load expects
+    /// ([`Self::expect_zone`]).
+    zone_drawn: Option<PipelineInventory>,
+    /// What a tool's weather laid over the zones brings to the zone a load expects ([`Self::expect_weather`]).
+    laid_weather: LaidWeather,
     /// The zone on stage's water: each body's drawn surface and the materials they name (M6 W3b), which the
     /// renderer holds once uploaded. Let go of with the zone.
     zone_water: Vec<Handle<WaterMesh>>,
@@ -1643,13 +1637,13 @@ impl Content {
         (self.character_asked, self.sky_id)
     }
 
-    /// What the mounted packs' meshes draw through, and the skinning that deforms theirs (M3 K1), and the zone on
-    /// stage's water, ice and terrain (M6 W3b, V6, W13a) and its plants' foliage field (M6 G2b): for a renderer to
-    /// prewarm before any of them is uploaded.
+    /// What the mounted packs' meshes draw through, and the skinning that deforms theirs (M3 K1), and everything the
+    /// zone on stage, or the one a load expects ([`Self::expect_zone`]), draws through and with (M6 Z1c), a layout's
+    /// water, ice and terrain among it: for a renderer to prewarm before any of them is uploaded.
     pub fn pipeline_inventory(&self) -> PipelineInventory {
         let frozen =
             |body: &Handle<WaterMesh>| self.gpu.water_looks.get(&body.id()).is_some_and(|look| look.frozen);
-        PipelineInventory {
+        let mut inventory = PipelineInventory {
             meshes: self.server.pipeline_keys(),
             skinning: true,
             probe_grid: self.zone_probes.is_some(),
@@ -1665,7 +1659,11 @@ impl Content {
             // read once declared, so kinds without grass never turn it off within the load.
             grass_trail: self.zone_field.foliage().is_some(),
             ..PipelineInventory::default()
+        };
+        if let Some(zone) = &self.zone_drawn {
+            inventory.add(zone);
         }
+        inventory
     }
 
     /// Leaves `entry` of [`PipelineInventory::entries`] out of what a zone builds as it opens, as a load's
@@ -1833,31 +1831,16 @@ impl Content {
         self.storm_sky = false;
     }
 
-    /// Whether the storm sky draws ([`Self::without_storm_sky`]).
-    pub(crate) fn uses_storm_sky(&self) -> bool {
-        self.storm_sky
-    }
-
     /// Draws no sky optics from here on (`--sky-optics off`, M6 V11, beside `Scene::set_sky_optics`): no zone
     /// declares their variants.
     pub fn without_sky_optics(&mut self) {
         self.sky_optics = false;
     }
 
-    /// Whether the sky's optics draw ([`Self::without_sky_optics`]).
-    pub(crate) fn uses_sky_optics(&self) -> bool {
-        self.sky_optics
-    }
-
     /// Draws no light beam from here on (`--beams off`, M6 V10, beside `Scene::set_beams`): no zone declares their
     /// pipeline.
     pub fn without_beams(&mut self) {
         self.beams = false;
-    }
-
-    /// Whether zones' light beams draw ([`Self::without_beams`]).
-    pub(crate) fn uses_beams(&self) -> bool {
-        self.beams
     }
 
     /// The layers the open zone's terrain paints, built now (M6 V7: the zone walk's prints, on the kind each foot
@@ -1877,11 +1860,6 @@ impl Content {
     /// declares their pipeline or builds their atlas, so the off arm is the build before them.
     pub fn without_footprints(&mut self) {
         self.footprints = false;
-    }
-
-    /// Whether feet leave prints ([`Self::without_footprints`]).
-    pub(crate) fn uses_footprints(&self) -> bool {
-        self.footprints
     }
 
     /// Lights froxel fog in every zone (`Some(true)`, `--froxels on`), in none (`Some(false)`) or as each zone's
@@ -2099,6 +2077,8 @@ impl Content {
             zone_terrain: None,
             ground: ZoneGround::Terrain,
             asked_look: None,
+            zone_drawn: None,
+            laid_weather: LaidWeather::default(),
             zone_water: Vec::new(),
             zone_water_materials: Vec::new(),
             zone_twin: Vec::new(),
@@ -2982,52 +2962,80 @@ impl Content {
         let remaining = || SCREENS_ALONE_WAIT.saturating_sub(stopwatch.elapsed());
         let read = self.server.finish_cpu(&zone, &remaining);
         let read = read.map_err(|error| AppInitError::msg(format!("zone {stem} didn't load: {error}")))?;
-        let probe_grid = self.probe_grids && read.view().presentation.probes.is_some();
-        let reflection_probes = self.reflection_probes && read.view().presentation.reflections.is_some();
-        // The zone's weather plan read once (M6 Y4): whether it may wet, fall and storm.
-        let air = scene::weather_reach(&read.view().presentation);
-        let wet_surfaces = air.wet;
-        let cover_surfaces = air.covers;
-        let precipitation = self.precipitation && air.falls;
-        let storm_sky = self.storm_sky && air.storms;
-        let sky_optics = self.sky_optics && air.optics;
-        let sea = self.sea_to_draw(read.view()).map(|(_, draw)| draw);
-        let drawn = if self.water { drawn_water(read.view()) } else { Vec::new() };
-        let water = drawn.iter().any(|body| !body.look.frozen) || sea == Some(SeaDraw::Plane);
-        let ice = drawn.iter().any(|body| body.look.frozen);
-        let ocean = sea == Some(SeaDraw::Grid);
-        let terrain = self.draws_terrain(&read.view().presentation);
-        let fog_volumes = self.fog_volumes && !read.view().presentation.fog_volumes.is_empty();
-        let foliage_field = read.view().presentation.foliage.is_some();
-        let beams = self.beams && !read.view().presentation.beams.is_empty();
-        let footprints = self.footprints && scene::takes_prints(&read.view().presentation);
-        let froxels = self.lights_froxels(read.view().presentation.froxels.is_some());
         let pack = sapphire_zone::pack_name(stem);
-        let mut inventory = PipelineInventory {
-            meshes: self.server.pipeline_keys_of(&pack),
-            probe_grid,
-            reflection_probes,
-            wet_surfaces,
-            cover_surfaces,
-            precipitation,
-            storm_sky,
-            sky_optics,
-            beams,
-            froxels,
-            water,
-            ocean,
-            ice,
-            terrain,
-            fog_volumes,
-            foliage_field,
-            footprints,
-            grass_trail: foliage_field,
-            ..PipelineInventory::default()
-        };
+        let air = self.zone_air(&read.view().presentation);
+        let mut inventory = self.zone_draws(&pack, read.view(), air);
         if let Some(entry) = &self.left_out_of_zones {
             inventory.remove(entry);
         }
         Ok(inventory)
+    }
+
+    /// Declares the zone whose source's stem is `stem` with the packs from here on ([`Self::pipeline_inventory`]):
+    /// the first zone a load opens, said before the renderer builds anything, so that what the packs' meshes draw
+    /// through is built once, with the constants the zone decides (its fog volumes', its water's fog, its probe
+    /// grid's, the storm deck's shadow), and its open builds nothing (M6 Z1c). Mounts its pack and reads the zone, as
+    /// [`Self::zone_pipelines`]. A load that opens no zone declares none and warms its packs as they are.
+    pub fn expect_zone(&mut self, stem: &str) -> Result<(), AppInitError> {
+        self.zone_drawn = Some(self.zone_pipelines(stem)?);
+        Ok(())
+    }
+
+    /// Says what a tool's weather, laid over every zone's from the load on, brings to the zone [`Self::expect_zone`]
+    /// declares next and to every zone a load opens after it (M6 Z1c).
+    pub fn expect_weather(&mut self, laid: LaidWeather) {
+        self.laid_weather = laid;
+    }
+
+    /// How far a zone's weather reaches, of `presentation`, with what a tool's laid over it brings: its weather plan
+    /// and day read once (M6 Y4), whether it may wet, fall and storm. The one place a zone's load and a declaration
+    /// before it read it from, so that a renderer made anew (a lost device) under a tool's storm declares its deck.
+    fn zone_air(&self, presentation: &ArchivedZonePresentation) -> scene::WeatherReach {
+        let mut air = scene::weather_reach(presentation);
+        air.storms |= self.laid_weather.storms;
+        air.covers |= self.laid_weather.covers;
+        air
+    }
+
+    /// What `zone`, of pack `pack`, draws through as this content draws it, its weather reaching `air`: its pack's
+    /// keys, and everything its presentation brings that a pipeline is built for or with. The one place a zone's
+    /// load, a boot's warm-up before it and a trip's say it from (M6 Z1c), so that none leaves out a constant
+    /// another brings, which would build every pipeline that takes it twice.
+    pub(crate) fn zone_draws(
+        &self,
+        pack: &str,
+        zone: &ArchivedZone,
+        air: scene::WeatherReach,
+    ) -> PipelineInventory {
+        let presentation = &zone.presentation;
+        let scene::WeatherReach { wet, falls, storms, optics, covers } = air;
+        // Each water body's drawn surface, and how it draws (M6 W3b), and its sea (H1b).
+        let water = if self.water { drawn_water(zone) } else { Vec::new() };
+        let (water, ocean, ice) = water_pipelines(&water, self.sea_to_draw(zone));
+        // Foliage reads grass's interaction buffer wherever a zone has plants (M6 W15b): its grass rules are in its
+        // foliage document, which nothing before its load can read.
+        let foliage_field = presentation.foliage.is_some();
+        PipelineInventory {
+            meshes: self.server.pipeline_keys_of(pack),
+            probe_grid: self.probe_grids && presentation.probes.is_some(),
+            reflection_probes: self.reflection_probes && presentation.reflections.is_some(),
+            wet_surfaces: wet,
+            cover_surfaces: covers,
+            precipitation: self.precipitation && falls,
+            storm_sky: self.storm_sky && storms,
+            sky_optics: self.sky_optics && optics,
+            beams: self.beams && !presentation.beams.is_empty(),
+            froxels: self.lights_froxels(presentation.froxels.is_some()),
+            water,
+            ocean,
+            ice,
+            terrain: self.draws_terrain(presentation),
+            fog_volumes: self.fog_volumes && !presentation.fog_volumes.is_empty(),
+            foliage_field,
+            footprints: self.footprints && scene::takes_prints(presentation),
+            grass_trail: foliage_field,
+            ..PipelineInventory::default()
+        }
     }
 
     /// Mounts zone `id`'s pack, builds what its meshes draw through, and loads until the zone is ready,
@@ -3094,55 +3102,22 @@ impl Content {
         self.server
             .finish(&zone, |upload| assets.upload(upload, renderer, gpu))
             .map_err(|error| AppInitError::msg(format!("zone {id} didn't load: {error}")))?;
-        let (probes, sky, reflections, air, foliage) =
-            self.server.get(&zone).map_or((None, None, None, scene::WeatherReach::default(), None), |zone| {
-                let presentation = &zone.presentation;
-                let reflections = presentation.reflections.as_ref().copied();
-                let air = scene::weather_reach(presentation);
-                let foliage = presentation.foliage.as_ref().map(|foliage| foliage.foliage);
-                let (probes, sky) =
-                    (presentation.probes.as_ref().copied(), presentation.sky.as_ref().copied());
-                (probes, sky, reflections, air, foliage)
-            });
-        let beams =
-            self.beams && self.server.get(&zone).is_some_and(|zone| !zone.presentation.beams.is_empty());
-        let froxels = self
-            .lights_froxels(self.server.get(&zone).is_some_and(|zone| zone.presentation.froxels.is_some()));
-        let scene::WeatherReach { wet, falls, storms, optics, covers } = air;
-        // Each water body's drawn surface, and how it draws (M6 W3b); and its shape, for the twin (M6 H1a).
-        let water: Vec<DrawnWater> =
-            self.server.get(&zone).filter(|_| self.water).map_or_else(Vec::new, drawn_water);
-        let terrain = self.server.get(&zone).is_some_and(|zone| self.draws_terrain(&zone.presentation));
-        let footprints = self.footprints
-            && self.server.get(&zone).is_some_and(|zone| scene::takes_prints(&zone.presentation));
-        self.zone_twin = self.server.get(&zone).map_or_else(Vec::new, twin_water);
-        // Its sea (M6 H1b), which the next update puts on the renderer.
-        let sea = self.server.get(&zone).and_then(|zone| self.sea_to_draw(zone));
-        let (probes, reflections) =
-            (probes.filter(|_| self.probe_grids), reflections.filter(|_| self.reflection_probes));
-        let (probe_grid, reflection_probes) = (probes.is_some(), reflections.is_some());
-        let (water_pipeline, ocean_pipeline, ice_pipeline) = water_pipelines(&water, sea);
-        let falls = falls && self.precipitation;
-        let storms = storms && self.storm_sky;
-        let optics = optics && self.sky_optics;
-        let look = ZoneLookPipelines {
-            probe_grid,
-            reflection_probes,
-            wet,
-            falls,
-            storms,
-            optics,
-            beams,
-            froxels,
-            covers,
-            water: water_pipeline,
-            ocean: ocean_pipeline,
-            ice: ice_pipeline,
-            terrain,
-            foliage_field: foliage.is_some(),
-            footprints,
+        let Some(read) = self.server.get(&zone) else {
+            return Err(AppInitError::msg(format!("zone {id} isn't resident")));
         };
-        self.mount_zone_pack(pack, look, renderer)?;
+        let presentation = &read.presentation;
+        let probes = presentation.probes.as_ref().copied().filter(|_| self.probe_grids);
+        let sky = presentation.sky.as_ref().copied();
+        let reflections = presentation.reflections.as_ref().copied().filter(|_| self.reflection_probes);
+        let foliage = presentation.foliage.as_ref().map(|foliage| foliage.foliage);
+        // Each water body's drawn surface, and how it draws (M6 W3b); its sea (M6 H1b), which the next update puts
+        // on the renderer; and its water's shape, for the twin (M6 H1a).
+        let water: Vec<DrawnWater> = if self.water { drawn_water(read) } else { Vec::new() };
+        let sea = self.sea_to_draw(read);
+        let twin = twin_water(read);
+        let draws = self.zone_draws(pack, read, self.zone_air(presentation));
+        self.zone_twin = twin;
+        self.zone_drawn = Some(self.mount_zone_pack(pack, draws, renderer)?);
         // A zone with no grid leaves the renderer the one it had, as a load screen always has.
         if probes.is_some() {
             self.gpu.wanted_grid = probes;
@@ -3371,6 +3346,22 @@ impl Content {
         self.zone_terrain = None;
     }
 
+    /// Declares the arriving zone's `draws`, what its trip warmed up for it, in place of the last zone's
+    /// ([`Self::pipeline_inventory`], M6 Z1c): what a renderer made from here on builds for it.
+    /// Leaves out what `--inventory-without` does, as the trip's warm-up did.
+    pub(crate) fn arrive_zone_draws(&mut self, mut draws: PipelineInventory) {
+        if let Some(entry) = &self.left_out_of_zones {
+            draws.remove(entry);
+        }
+        self.zone_drawn = Some(draws);
+    }
+
+    /// Declares the zone on stage no more ([`Self::pipeline_inventory`], M6 Z1c): a renderer made from here on builds
+    /// nothing for it. A zone's close.
+    pub(crate) fn leave_zone_draws(&mut self) {
+        self.zone_drawn = None;
+    }
+
     /// Lets go of the zone on stage's sea: the next update takes it off the renderer (M6 H1b). A zone's close.
     pub(crate) fn leave_zone_sea(&mut self) {
         self.gpu.zone_sea = None;
@@ -3436,58 +3427,25 @@ impl Content {
         streamer
     }
 
-    /// Warms up what zone pack `pack` draws through, off the frame (M4 H1, `Renderer::warm`), lit by a probe grid if
-    /// the pack holds one: a zone that may come next, whose first mesh mustn't be asked for until [`Self::prewarms_pack`] says it's done, so that no
-    /// upload finds one unbuilt. No frame in a hub builds any of it or waits for it.
-    pub(crate) fn queue_zone_prewarm(&mut self, pack: &str) {
-        // A zone's grid is in its pack, which is mounted, where the zone itself isn't read yet (M5 M6).
-        let reflections = !self.server.assets_of_kind(pack, AssetKind::ReflectionProbes).is_empty();
-        let mut inventory = PipelineInventory {
-            meshes: self.server.pipeline_keys_of(pack),
-            probe_grid: self.probe_grids
-                && !self.server.assets_of_kind(pack, AssetKind::ProbeGrid).is_empty(),
-            reflection_probes: self.reflection_probes && reflections,
-            // Terrain's, for a pack holding a terrain whose ground is drawn as terrain (M6 W13a).
-            terrain: self.ground == ZoneGround::Terrain
-                && !self.server.assets_of_kind(pack, AssetKind::TerrainLayers).is_empty(),
-            // Its plants' (M6 G2b): a pack with scatter sets has a zone that places them; and foliage's reading of
-            // grass's interaction buffer (M6 W15b), declared with them, since a zone's grass rules are in its
-            // foliage document, which no inventory before its load can read.
-            foliage_field: !self.server.assets_of_kind(pack, AssetKind::Scatter).is_empty(),
-            grass_trail: !self.server.assets_of_kind(pack, AssetKind::Scatter).is_empty(),
-            ..PipelineInventory::default()
-        };
+    /// Warms up what a zone that may come next draws through, `draws` ([`Self::zone_draws`]), off the frame (M4 H1,
+    /// `Renderer::warm`): the zone of pack `pack`, whose first mesh mustn't be asked for until
+    /// [`Self::prewarms_pack`] says it's done, so that no upload finds one unbuilt. No frame in a hub builds any of it
+    /// or waits for it. All at once, its zone read, rather than its pack's keys first and its look's after (M6 Z1c),
+    /// which built the pack's again with the look's constants.
+    pub(crate) fn queue_zone_prewarm(&mut self, pack: &str, mut draws: PipelineInventory) {
         if let Some(entry) = &self.left_out_of_zones {
-            inventory.remove(entry);
+            draws.remove(entry);
         }
-        self.zone_prewarms.push(OffFrameWarm { pack: Some(pack.to_owned()), inventory, request: None });
-    }
-
-    /// Warms up what zone pack `pack`'s zone's look draws through off the frame, `inventory`: the environment's wet
-    /// surfaces if it may go wet (M5 L4), and its placed effects' pipelines (M6 N9): what
-    /// [`Self::queue_zone_prewarm`] couldn't say before the zone was read. Nothing for an empty one.
-    /// [`Self::prewarms_pack`] says when it's done, and a load that declared them already finds it done at once.
-    pub(crate) fn queue_look_prewarm(&mut self, pack: &str, mut inventory: PipelineInventory) {
-        if let Some(entry) = &self.left_out_of_zones {
-            inventory.remove(entry);
-        }
-        if inventory != PipelineInventory::default() {
-            self.zone_prewarms.push(OffFrameWarm { pack: Some(pack.to_owned()), inventory, request: None });
-        }
+        self.zone_prewarms.push(OffFrameWarm {
+            pack: Some(pack.to_owned()),
+            inventory: draws,
+            request: None,
+        });
     }
 
     /// Whether what [`Self::queue_zone_prewarm`] asked for has yet to be built.
     pub(crate) fn prewarms_pack(&self, pack: &str) -> bool {
         self.zone_prewarms.iter().any(|prewarm| prewarm.pack.as_deref() == Some(pack))
-    }
-
-    /// What [`Self::queue_zone_prewarm`] asked for `pack`, while it waits.
-    #[cfg(all(test, feature = "dev"))]
-    pub(crate) fn zone_prewarm_inventory(&self, pack: &str) -> Option<&PipelineInventory> {
-        self.zone_prewarms
-            .iter()
-            .find(|prewarm| prewarm.pack.as_deref() == Some(pack))
-            .map(|prewarm| &prewarm.inventory)
     }
 
     /// Lets go of what [`Self::queue_zone_prewarm`] asked for.
@@ -3623,7 +3581,7 @@ impl Content {
             self.server.mount_now(pack).map_err(AppInitError::msg)?;
         }
         let Some(id) = self.server.assets_of_kind(pack, AssetKind::Zone).first().copied() else {
-            self.mount_zone_pack(pack, ZoneLookPipelines::default(), renderer)?;
+            self.mount_zone_pack(pack, PipelineInventory::default(), renderer)?;
             return Ok(None);
         };
         let zone: Handle<Zone> =
@@ -3632,79 +3590,38 @@ impl Content {
         self.server
             .finish(&zone, |upload| assets.upload(upload, renderer, gpu))
             .map_err(|error| AppInitError::msg(format!("zone {id} didn't load: {error}")))?;
-        let water: Vec<DrawnWater> =
+        let bodies: Vec<DrawnWater> =
             self.server.get(&zone).filter(|_| self.water).map_or_else(Vec::new, drawn_water);
         let sea = self.server.get(&zone).and_then(|zone| self.sea_to_draw(zone));
         // The water on stage is the layout's from its first change on, so the next layout lets go of whatever a
         // mount that fails partway (a water material or surface that doesn't load) left: its twin, looks and sea.
         self.layout_water = true;
         self.zone_twin = self.server.get(&zone).map_or_else(Vec::new, twin_water);
-        let (water_pipeline, ocean_pipeline, ice_pipeline) = water_pipelines(&water, sea);
-        let look = ZoneLookPipelines {
-            water: water_pipeline,
-            ocean: ocean_pipeline,
-            ice: ice_pipeline,
-            ..ZoneLookPipelines::default()
-        };
-        self.mount_zone_pack(pack, look, renderer)?;
-        self.take_zone_water(id, &water, sea, renderer, gpu)?;
+        let (water, ocean, ice) = water_pipelines(&bodies, sea);
+        let draws = PipelineInventory { water, ocean, ice, ..PipelineInventory::default() };
+        self.mount_zone_pack(pack, draws, renderer)?;
+        self.take_zone_water(id, &bodies, sea, renderer, gpu)?;
         Ok(Some(zone))
     }
 
-    /// Mounts zone pack `pack` if it isn't, and builds what every mesh in it draws through on `renderer`, for
-    /// what its zone's `look` says.
+    /// Mounts zone pack `pack` if it isn't, and builds what every mesh in it and what `draws` lists beside them
+    /// draws through on `renderer`. Returns all it listed.
     pub(crate) fn mount_zone_pack(
         &mut self,
         pack: &str,
-        look: ZoneLookPipelines,
+        mut draws: PipelineInventory,
         renderer: &mut Renderer,
-    ) -> Result<(), AppInitError> {
+    ) -> Result<PipelineInventory, AppInitError> {
         if !self.server.is_mounted(pack) {
             self.server.mount_now(pack).map_err(AppInitError::msg)?;
         }
-        let ZoneLookPipelines {
-            probe_grid,
-            reflection_probes,
-            wet,
-            falls,
-            storms,
-            optics,
-            beams,
-            froxels,
-            covers,
-            water,
-            ocean,
-            ice,
-            terrain,
-            foliage_field,
-            footprints,
-        } = look;
-        let mut inventory = PipelineInventory {
-            meshes: self.server.pipeline_keys_of(pack),
-            probe_grid,
-            reflection_probes,
-            wet_surfaces: wet,
-            cover_surfaces: covers,
-            precipitation: falls,
-            storm_sky: storms,
-            sky_optics: optics,
-            beams,
-            froxels,
-            water,
-            ocean,
-            ice,
-            terrain,
-            foliage_field,
-            footprints,
-            grass_trail: foliage_field,
-            ..PipelineInventory::default()
-        };
+        draws.meshes.extend(self.server.pipeline_keys_of(pack));
         if let Some(entry) = &self.left_out_of_zones {
-            inventory.remove(entry);
+            draws.remove(entry);
         }
-        let built = renderer.prewarm(&inventory);
-        tracing::info!(target: LOG_TARGET, pack, keys = inventory.meshes.len(), built, "a zone's pipelines prewarmed");
-        Ok(())
+        let built = renderer.prewarm(&draws);
+        tracing::info!(target: LOG_TARGET, pack, keys = draws.meshes.len(), built, "a zone's pipelines prewarmed");
+        Ok(draws)
     }
 
     /// Brings what `streamer` holds to `renderer`, a new one.
@@ -6806,6 +6723,8 @@ mod tests {
             material_overrides: MaterialOverrides::default(),
             skinned: false,
             prewarm_packs: false,
+            first_zone: None,
+            first_weather: None,
             inventory_without: None,
             warm_load: false,
         };

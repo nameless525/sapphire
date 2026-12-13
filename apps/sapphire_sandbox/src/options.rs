@@ -25,8 +25,8 @@ use sapphire_world::ambience::AmbienceArm;
 use sapphire_world::streaming::{StreamBudget, StreamSettings};
 use sapphire_world::tod::CharacterShadeKey;
 use sapphire_world::tod::weather::{WeatherBlend, WeatherDocument};
-use sapphire_world::weather::WeatherSetup;
 use sapphire_world::weather::lightning::Strike;
+use sapphire_world::weather::{WeatherSetup, WeatherSystem};
 
 use crate::screen::{DialoguePreview, ScreenOptions};
 use game_combat::arena::ArenaShot;
@@ -35,6 +35,7 @@ use game_combat::combat_views::CombatViews;
 use game_flow::flow::FlowCommand;
 use game_ui::hud::{HudMode, HudOptions};
 use sapphire_render::RaiseStaging;
+use sapphire_stage::LaidWeather;
 use sapphire_stage::anim_graph::GraphScript;
 use sapphire_stage::animate::{ClearanceSchedule, SpringEntry};
 use sapphire_stage::audio::CueOption;
@@ -1619,6 +1620,49 @@ impl Options {
     /// Whether the scene is the look-dev town: `--look-dev`, or `--arena`, which fights in it.
     pub fn in_town(&self) -> bool {
         self.look_dev.is_some() || self.arena.is_some()
+    }
+
+    /// The stem of the zone these options open first, if any: `--zone`'s, or the one its trip starts from, the zone
+    /// the fight's `scenario` stands in, or the look-dev town's. What a load declares before its renderer builds anything
+    /// ([`sapphire_stage::Content::expect_zone`], M6 Z1c).
+    pub fn first_zone(&self, scenario: Option<&str>) -> Result<Option<String>, String> {
+        if self.stream == StreamChoice::Off {
+            return Ok(None);
+        }
+        if let Some((stem, _)) = &self.zone {
+            let from = self.trip_from.as_ref().map(|(from, _)| from);
+            return Ok(Some(from.unwrap_or(stem).clone()));
+        }
+        if !self.in_town() {
+            return Ok(None);
+        }
+        // As `Flags::elsewhere` stands it: the zone's boxes in the town's square unless it's open about them.
+        let fought = match scenario {
+            Some(scenario) if self.arena.is_some() && (!self.zone_blocks || self.zone_open) => {
+                game_combat::arena::FightPlace::of(scenario).map_err(|error| error.to_string())?.zone
+            }
+            _ => None,
+        };
+        Ok(Some(fought.map_or(lookdev::TOWN_STEM, |(stem, _)| stem).to_owned()))
+    }
+
+    /// What the weather these options lay over the zones' (`--weather-plan`, `--weather-state`), as [`Self::apply_to`]
+    /// lays it on the scene, and the shares they set (`--weather`) bring, if any: what a load declares with its first
+    /// zone ([`sapphire_stage::Content::expect_weather`], M6 Z1c). A state the shipped weather hasn't is left to the scene,
+    /// which refuses it or finds it in the zone's own.
+    pub fn first_weather(&self) -> Result<Option<LaidWeather>, String> {
+        if self.weather_plan.is_none() && self.weather_state.is_none() && self.weather.is_none() {
+            return Ok(None);
+        }
+        let mut weather = WeatherSystem::default();
+        if let Some(path) = &self.weather_plan {
+            let WeatherSetup { document, plan } = read_weather_plan(path)?;
+            weather.set_plan(document, Some(plan));
+        }
+        if let Some(Ok(blend)) = self.weather_state.as_ref().map(|state| state.blend(weather.document())) {
+            weather.set_tool(Some(blend)).map_err(|error| format!("--weather-state: {error}"))?;
+        }
+        Ok(Some(LaidWeather::of(&weather, self.weather)))
     }
 
     /// Whether the look-dev character, its pose and its sky are on stage: in the town or in a zone.

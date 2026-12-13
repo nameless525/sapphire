@@ -270,6 +270,8 @@ fn scene_stage(host: &Host, options: &Options) -> Result<SceneStage, AppInitErro
     desc.skinned = options.skinned;
     desc.prewarm_packs =
         options.offscreen.as_ref().is_some_and(|run| matches!(run.mode, OffscreenMode::Bench { .. }));
+    desc.first_zone = options.first_zone(combat.as_ref().map(Combat::scenario)).map_err(AppInitError::msg)?;
+    desc.first_weather = options.first_weather().map_err(AppInitError::msg)?;
     // A capture builds what its load uploads as it goes, and none of that stalls a frame: what it logs as a first
     // use is what one of its frames built.
     let capture = options.offscreen.as_ref().is_some_and(|run| {

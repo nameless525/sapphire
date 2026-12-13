@@ -2305,14 +2305,15 @@ fn a_stage_without_probe_grids_brings_none() {
     assert!(walk.content.zone_probe_grid().is_none());
     assert!(!walk.renderer.stats().ambient.grid, "nor on the renderer");
     assert_eq!(walk.scene.time_of_day().timeline(), &lookdev::day(), "its day all the same");
-    // Nor does a trip's off-frame prewarm build the grid's pipelines, though the pack holds one.
+    // Nor does what it declares hold the grid's pipelines, for its load, a boot's or a trip's, though the pack
+    // holds one.
     let pack = room_pack(0);
     let (server, _) = walk.content.streaming_parts();
     assert!(!server.assets_of_kind(&pack, AssetKind::ProbeGrid).is_empty(), "the pack holds a grid");
-    walk.content.queue_zone_prewarm(&pack);
-    let inventory = walk.content.zone_prewarm_inventory(&pack).expect("queued");
-    assert!(!inventory.probe_grid, "the prewarm leaves the grid out");
-    walk.content.drop_zone_prewarm(&pack);
+    let zone = walk.scene.zone.as_ref().expect("on stage").streamer.zone();
+    let read = walk.content.read(zone).expect("resident");
+    let draws = walk.content.zone_draws(&pack, read, WeatherReach::default());
+    assert!(!draws.probe_grid, "the declaration leaves the grid out");
 }
 
 /// Light rigs that read as a library's by their type, as a cook checks them, but name one preset twice.
@@ -2934,6 +2935,32 @@ fn lighting_a_zone_stood_in_waits_for_no_read() {
     walk.scene
         .finish_stand_in_zone(standing, &mut walk.content, &mut walk.renderer, &walk.gpu)
         .expect("the zone stood in");
+}
+
+/// A tool's weather stays declared once the zone it was declared with opens (M6 Z1c's review, R2): the zone's load
+/// said it again without, so a renderer made anew under a tool's storm (a lost device) built every receiver without
+/// the deck's shadow, and its first frame with a deck built them all again.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_tools_weather_stays_declared_once_its_zone_opens() {
+    let looks = [RoomLook::default()];
+    let mut walk = Walk::dressed_rooms(SMALL, &looks, no_limits());
+    walk.content.expect_weather(crate::LaidWeather { storms: true, covers: true });
+    walk.content.expect_zone("room_0").expect("declared");
+    let declared = walk.content.pipeline_inventory();
+    assert!(declared.storm_sky && declared.cover_surfaces, "declared: {declared:?}");
+    let figure = walk.scene.figure();
+    let show = ZoneShow {
+        stem: "room_0",
+        at: "16, 0, 16, 0",
+        walk: None,
+        settings: small_settings(),
+        pose: RenderPose::default(),
+        figure,
+    };
+    walk.scene.stand_in_zone(show, &mut walk.content, &mut walk.renderer, &walk.gpu).expect("stood in");
+    let open = walk.content.pipeline_inventory();
+    assert!(open.storm_sky && open.cover_surfaces, "open: {open:?}");
 }
 
 /// [`small_settings`] with `entities` and `grass` chunks a frame: a budget the foliage field's tests can outrun.

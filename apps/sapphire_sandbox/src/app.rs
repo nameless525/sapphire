@@ -199,6 +199,16 @@ impl App for SandboxApp {
                 )));
             }
         }
+        // The zone it opens first and the weather laid over it, declared with the packs, so each pipeline is built
+        // once (M6 Z1c).
+        if let Some(laid) = options.first_weather().map_err(AppInitError::msg)? {
+            content.expect_weather(laid);
+        }
+        if let Some(stem) =
+            options.first_zone(combat.as_ref().map(Combat::scenario)).map_err(AppInitError::msg)?
+        {
+            content.expect_zone(&stem)?;
+        }
         // A device lost while the renderer is made gets a new device and another try, under
         // `CreationLosses`' policy, rather than a renderer of dead objects.
         let mut losses = CreationLosses::default();

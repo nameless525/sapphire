@@ -144,8 +144,11 @@ pub fn stand_with<S: SceneShow>(
     show: S,
     steps: &mut impl LookDevSteps<S>,
 ) -> Result<Stage<S>, AppInitError> {
-    let LookDevDesc { shot, hour, look, fog_cards, effect, stage: desc } = desc;
+    let LookDevDesc { shot, hour, look, fog_cards, effect, stage: mut desc } = desc;
     let kind = desc.character;
+    if steps.stream(desc.quality.active().id, &desc.settings).is_some() {
+        desc.first_zone = Some(super::TOWN_STEM.to_owned());
+    }
     let mut stage = Stage::new_with_content(gpu, desc, content)?.with_show(show);
     stage.capture_textures = CaptureTextures::Whole;
     stage.content.set_texture_streaming(false);

@@ -34,7 +34,8 @@
             // `heroine.motion.ron`: the shared springs' numbers, with her hair and shirt in the air (M6 Y3).
             motion: Some("cb7f27bd-266f-49a6-89fe-2e91cf71159e"),
         ),
-        // Her other looks (M6 W19), in the order the wardrobe lists them after her own: `looks/dusk.variant.ron`.
-        looks: ["8f6a9009-2c86-4dea-9dd5-bc69006c8f18"],
+        // Her other looks (M6 W19), in the order the wardrobe lists them after her own: `looks/dusk.variant.ron`
+        // and `looks/hip_blade.variant.ron`, the sword worn at her hip (M6 W19b).
+        looks: ["8f6a9009-2c86-4dea-9dd5-bc69006c8f18", "e4265b9b-96a1-4ed0-bb9a-79438df656c8"],
     ),
 )

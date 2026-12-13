@@ -40,6 +40,8 @@ fn the_content_passes_its_check() {
             ("combat/lancer/lancer.glb", Role::Enemy),
             // The player's dusk look (M6 W19), a variant judged as worn at its base's role (M6 C9).
             ("combat/player/looks/dusk.variant.ron", Role::Hero),
+            // And her hip-blade look (M6 W19b), which attaches the sword at her hip.
+            ("combat/player/looks/hip_blade.variant.ron", Role::Hero),
             ("combat/wren/wren.vrm", Role::Hero),
             ("lookdev/character/character.vrm", Role::Hero),
         ],
@@ -47,7 +49,8 @@ fn the_content_passes_its_check() {
     );
 
     // What's waived, and only that: the look-dev character's 13 slots, and her dusk look's (M6 W19), which
-    // wears no more than she does and so keeps her waiver (M6 C9). Her 155 joints and Aster's 200 meet the
+    // wears no more than she does and so keeps her waiver (M6 C9); her hip-blade look's 14, the sword's slot over
+    // hers, are a new judgment its own sidecar waives (M6 W19b). Her 155 joints and Aster's 200 meet the
     // phones' 140, which their sidecars cut the mobile cook's skeletons to (M6 C8).
     let waived: Vec<(&str, Rule, Option<Cook>)> = report
         .findings
@@ -60,6 +63,8 @@ fn the_content_passes_its_check() {
         [
             ("combat/player/looks/dusk.variant.ron", Rule::Slots, Some(Cook::Desktop)),
             ("combat/player/looks/dusk.variant.ron", Rule::Slots, Some(Cook::Mobile)),
+            ("combat/player/looks/hip_blade.variant.ron", Rule::Slots, Some(Cook::Desktop)),
+            ("combat/player/looks/hip_blade.variant.ron", Rule::Slots, Some(Cook::Mobile)),
             ("lookdev/character/character.vrm", Rule::Slots, Some(Cook::Desktop)),
             ("lookdev/character/character.vrm", Rule::Slots, Some(Cook::Mobile)),
         ],

@@ -1,0 +1,20 @@
+// The heroine's third look (M6 W19b): her own, with the sword worn at her left hip, a part on her hips'
+// joint (`attached`), which the stage holds there as it holds the sword in her hand. A playable kind's `looks`
+// name it (`heroine.playable.ron`). Made from what the repository holds: her look-dev mesh and the sword.
+(
+    type: "sapphire::assets::CharacterVariant",
+    version: 1,
+    data: (
+        // `content/lookdev/character/character.vrm`.
+        base: "6f8a81b6-29c4-485f-b161-847b001d561f",
+        // `../sword.glb`, its pommel at its origin and its blade along +Y, its flats facing X: along the outside of
+        // her left thigh, its pommel a little forward at her hip and its blade 65° below level (nearer 50° as she stands, her hips tipped), down and back. The
+        // hips' joint (not a thigh's) keeps it with her pelvis, out of her stride.
+        attached: [(
+            mesh: "c4a07ad2-6d0e-4f3c-9b21-7e5a1f0c8d34",
+            joint: "J_Bip_C_Hips",
+            offset: (0.2, -0.32, -0.22),
+            rotation: (-0.9763, 0.0, 0.0, 0.2164),
+        )],
+    ),
+)

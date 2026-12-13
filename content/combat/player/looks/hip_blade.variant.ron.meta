@@ -1,0 +1,16 @@
+(
+    type: "sapphire::assets::AssetMeta",
+    version: 1,
+    data: (
+        id: "e4265b9b-96a1-4ed0-bb9a-79438df656c8",
+        importer: Variant(()),
+        budget: (
+            waive: [
+                (
+                    rule: Slots,
+                    why: "her own 13 slots, which her base waives (pixiv's sample, M5 L15), and the sword's one: a part on a joint draws as a mesh and a material of its own (M6 W19b)",
+                ),
+            ],
+        ),
+    ),
+)

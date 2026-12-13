@@ -18,6 +18,13 @@
 //!   downstream, negative) and `v` along it in metres from its first point, rising downstream, its two ends
 //!   grown by the margin too. The volume's rounded ends, half a width past its first and last points, aren't
 //!   drawn: a river ends in a lake, the sea or the zone's edge.
+//! - **A river's falls** (M6 H8b): over each fall ([`river::stretch_falls`](super::river::stretch_falls)'s run of
+//!   steep stretches) and a few metres either side its sections stand a quarter to half a metre apart, and its
+//!   sheet curves: level to its lip, as the simulation's water is, it leaves the lip along the reach above and is
+//!   thrown out a little in front of the straight line to its foot, never more than 0.3 m off the river's own points,
+//!   which the simulation reads, and never back under itself. Its `v` is the curve's length as a share of the ground's
+//!   metres from lip to foot, so it meets the ribbon either side with no seam. The renderer takes the sheet's slope
+//!   from the drawn triangles, so a vertex carries no normal.
 //! - **The sea's** is none (M6 H2): it draws through the renderer's grid about the camera, and its `.swater`
 //!   holds only its coast's info texture (below).
 //!
@@ -182,8 +189,9 @@ pub struct WaterMesh {
 
 impl Versioned for WaterMesh {
     /// 1: M6 W3a. 2: M6 H2, the sea's `.swater`: its coast's info texture and no mesh. 3: M6 H8a, the info texture in
-    /// metres as half floats, its shore the true line between its texels.
-    const VERSION: u32 = 3;
+    /// metres as half floats, its shore the true line between its texels. 5: M6 H8b, a fall's sheet curving past its
+    /// lip, cut finely (4 was its unlanded first draft's, a vertex with a normal: no cook of it reads as 5).
+    const VERSION: u32 = 5;
 }
 
 impl WaterMesh {

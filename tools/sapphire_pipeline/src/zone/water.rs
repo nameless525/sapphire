@@ -66,6 +66,7 @@ use sapphire_zone::water::drawn::{
     self, INLAND, InfoTexture, MAX_DEPTH, MAX_INFO_SIDE, OPEN_SEA, REACH, SEA_BAND_DEPTH, WaterMesh,
     WaterVertex,
 };
+use sapphire_zone::water::river::stretch_falls;
 use sapphire_zone::{RiverPoint, WaterBody, WaterKind, WaterShape};
 use serde::Serialize;
 
@@ -74,8 +75,9 @@ use crate::cache::Stage;
 use crate::cook::Cook;
 
 /// The `.swater` writer. Bump the version whenever it changes output for the same body, sizes and colliders.
-/// 2: M6 H2, the sea's coast. 3: M6 H8a, the info texture in metres, its shore between its texels.
-pub const WATER_COOKER: Stage = Stage { name: "swater", version: 3 };
+/// 2: M6 H2, the sea's coast. 3: M6 H8a, the info texture in metres, its shore between its texels. 5: M6 H8b, a fall's
+/// sheet curving past its lip, cut finely (4 was its unlanded first draft's).
+pub const WATER_COOKER: Stage = Stage { name: "swater", version: 5 };
 
 /// What a texel of an info texture costs, in bytes: four half floats.
 pub const TEXEL_BYTES: u64 = size_of::<drawn::InfoTexel>() as u64;
@@ -96,6 +98,25 @@ const SEA_MAX_TEXEL: f32 = 64.0;
 
 /// The most squares a body's mesh is cut into (see the [module docs](self#sizes)).
 pub const MAX_QUADS: u64 = 1 << 16;
+
+/// How far either side of a river's fall its sections stand a fall's step apart, metres across the ground (M6 H8b).
+pub const FALL_REACH: f64 = 2.0;
+
+/// A fall's sections' least and most spacing along the water, metres (M6 H8b): an eighth of the river's square,
+/// within these.
+pub const FALL_STEP: [f64; 2] = [0.25, 0.5];
+
+/// How far a fall's sheet is thrown out in front of its straight line at most, metres (M6 H8b), and that as a share of
+/// the line's length: under [`FALL_STRAY`].
+const FALL_THROW: f64 = 0.25;
+const FALL_THROW_SHARE: f64 = 0.06;
+
+/// The farthest a fall's drawn sheet stands from the river's own points, which the simulation reads, metres
+/// (M6 H8b): a body at the lip stands this near the drawn curve at worst.
+pub const FALL_STRAY: f64 = 0.3;
+
+/// How far a fall's inner points may stand off the line from its lip to its foot for its sheet to curve, metres.
+const FALL_ON_LINE: f64 = 0.01;
 
 /// How far a lake's grown outline mitres a corner before it bevels it, as a share of its margin.
 const MITRE_LIMIT: f64 = 2.0;
@@ -496,6 +517,18 @@ fn quads(body: &WaterBody, spacing: f32) -> u64 {
                 .windows(2)
                 .map(|pair| (length(pair[0].at, pair[1].at) / size).ceil().max(1.0) as u64)
                 .sum();
+            // A fall's sections a fall's step apart along the water over it and beside it (M6 H8b).
+            let fine: u64 = points
+                .windows(2)
+                .filter(|pair| stretch_falls(pair[0].at, pair[1].at))
+                .map(|pair| {
+                    let (across, rise) =
+                        (length(pair[0].at, pair[1].at), f64::from(pair[0].at[1] - pair[1].at[1]));
+                    (((across * across + rise * rise).sqrt() + 2.0 * FALL_REACH) / fall_step(size)).ceil()
+                        as u64
+                })
+                .sum();
+            let sections = sections + fine;
             let ends = if body.shore_margin > 0.0 { 2 } else { 0 };
             sections.saturating_add(ends).saturating_mul(columns(points, body.shore_margin, spacing))
         }
@@ -1010,6 +1043,220 @@ fn bank_corners(points: &[RiverPoint], margin: f32) -> Vec<[f64; 2]> {
     corners
 }
 
+/// A fall's sections' spacing along the water on a cook whose river is cut at `size` metres (M6 H8b): an eighth
+/// of it, from [`FALL_STEP`]'s least to its most, a quarter of a metre on the desktops and half on the phones.
+fn fall_step(size: f64) -> f64 {
+    (size / 8.0).clamp(FALL_STEP[0], FALL_STEP[1])
+}
+
+/// A river's fall as its mesh draws it (M6 H8b): where its sections stand a fall's step apart, along the ribbon's
+/// `v`, and the curve its sheet takes, if it takes one.
+struct Fall {
+    fine: [f64; 2],
+    curve: Option<Curve>,
+}
+
+/// A fall's sheet, curving (M6 H8b, see [`sapphire_zone::water::drawn`]): `w` metres down the straight line from its
+/// lip to its foot, it stands at [`Curve::at`], thrown out in front of the line by `w (1 − w/length) g(w)`, where
+/// `g(w) = sin a / (cos a + w sin a / throw)` and `a` is the turn from the reach above into the line. So where the
+/// river runs straight on over its lip it leaves the lip along the reach above, level where that is (where it turns
+/// in plan at the lip it leaves at the turn's slope, its throw in the line's own upright plane, and its first row
+/// against the lip's mitred one a crease in the light; past a quarter turn it isn't thrown at all), is never more than
+/// `throw` in front of the line, and comes back to it at the foot steeper than it. Nothing upstream of the lip moves:
+/// the water stands level to the brink, as the simulation's does. `throw` is small enough on a steep fall that the
+/// sheet always moves on downstream, never back under itself, and no row is thrown more than halfway to the foot's
+/// turned row (`bend`'s `stop`).
+struct Curve {
+    lip: [f64; 3],
+    /// The lip's and the foot's places along the ribbon's `v`, metres across the ground.
+    along: [f64; 2],
+    /// The way down the straight line from lip to foot, a unit vector, the way out of it away from the cliff, square
+    /// to it and up, and its length.
+    down: [f64; 3],
+    out: [f64; 3],
+    length: f64,
+    /// The sine and cosine of the turn from the reach above into the line.
+    turn: [f64; 2],
+    throw: f64,
+    /// The foot's point among the river's.
+    foot: usize,
+}
+
+/// A vector's length.
+fn magnitude(v: [f64; 3]) -> f64 {
+    (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
+}
+
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+/// `a + b × s`.
+fn along3(a: [f64; 3], b: [f64; 3], s: f64) -> [f64; 3] {
+    [a[0] + b[0] * s, a[1] + b[1] * s, a[2] + b[2] * s]
+}
+
+impl Curve {
+    /// The sheet's point `w` metres down the straight line from its lip, thrown out `most` metres at most.
+    fn at(&self, w: f64, most: f64) -> [f64; 3] {
+        let [sin, cos] = self.turn;
+        let throw = if self.throw > 0.0 && w > 0.0 {
+            (w * (1.0 - w / self.length) * sin / (cos + w * sin / self.throw)).min(most)
+        } else {
+            0.0
+        };
+        along3(along3(self.lip, self.down, w), self.out, throw)
+    }
+
+    /// Stands `sections` on the curve: each past the lip to the foot, its `v` the curve's length from the lip, as
+    /// its share of the ground's metres from the lip to the foot, so it meets the ribbon either side with no seam.
+    /// A section `stop` metres down the ribbon or past it would cross the foot's turned row (its fold line, the
+    /// foot's inner bank), so each is thrown at most halfway to it: the rows keep their order and stay clear.
+    fn bend(&self, sections: &mut [Section], stop: f64) {
+        let [lip, foot] = self.along;
+        let Some(first) = sections.iter().position(|section| section.along > lip) else { return };
+        let Some(last) = sections.iter().rposition(|section| section.along <= foot) else { return };
+        if first == 0 || last <= first {
+            return;
+        }
+        // How far a metre of throw carries a section across the ground.
+        let forward = (self.out[0] * self.out[0] + self.out[2] * self.out[2]).sqrt();
+        for section in &mut sections[first..=last] {
+            let most =
+                if forward > 0.0 { 0.5 * (stop - section.along).max(0.0) / forward } else { f64::INFINITY };
+            let point = self.at((section.along - lip) / (foot - lip) * self.length, most);
+            section.middle = [point[0], point[2]];
+            section.height = point[1];
+        }
+        let place = |section: &Section| [section.middle[0], section.height, section.middle[1]];
+        let steps: Vec<f64> = (first..=last)
+            .map(|index| {
+                let (from, to) = (place(&sections[index - 1]), place(&sections[index]));
+                magnitude([to[0] - from[0], to[1] - from[1], to[2] - from[2]])
+            })
+            .collect();
+        let whole: f64 = steps.iter().sum();
+        let (start, end) = (sections[first - 1].along, sections[last].along);
+        let mut walked = 0.0;
+        for (section, step) in sections[first..last].iter_mut().zip(&steps) {
+            walked += step;
+            section.along = start + (end - start) * walked / whole;
+        }
+    }
+}
+
+/// A river's falls as its mesh draws them (M6 H8b): each run of stretches [`stretch_falls`] reads as falling, its
+/// sections a [`fall_step`] apart over it and [`FALL_REACH`] either side, and its sheet curving where it falls on one
+/// line from lip to foot.
+fn falls(points: &[RiverPoint], stretches: &[([f64; 2], f64)]) -> Vec<Fall> {
+    let place = |index: usize| points[index].at.map(f64::from);
+    let mut alongs = vec![0.0];
+    for &(_, length) in stretches {
+        alongs.push(alongs[alongs.len() - 1] + length);
+    }
+    let mut falls = Vec::new();
+    let mut index = 0;
+    while index < stretches.len() {
+        if !stretch_falls(points[index].at, points[index + 1].at) {
+            index += 1;
+            continue;
+        }
+        let lip = index;
+        while index < stretches.len() && stretch_falls(points[index].at, points[index + 1].at) {
+            index += 1;
+        }
+        let foot = index;
+        let fine = [alongs[lip] - FALL_REACH, alongs[foot] + FALL_REACH];
+        let (top, bottom) = (place(lip), place(foot));
+        let line = [bottom[0] - top[0], bottom[1] - top[1], bottom[2] - top[2]];
+        let length = magnitude(line);
+        let down = line.map(|value| value / length);
+        // Only a fall whose points lie on its line curves: its sheet is that line's.
+        let straight = (lip + 1..foot).all(|inner| {
+            let off = [place(inner)[0] - top[0], place(inner)[1] - top[1], place(inner)[2] - top[2]];
+            let beside = dot(off, down);
+            magnitude(along3(off, down, -beside)) <= FALL_ON_LINE
+        });
+        let curve = straight.then(|| {
+            // Its level way: the line's, or on a fall straight down, the reach above's.
+            let level = |v: [f64; 3]| (v[0] * v[0] + v[2] * v[2]).sqrt();
+            let into = if lip > 0 {
+                let above = place(lip - 1);
+                let way = [top[0] - above[0], top[1] - above[1], top[2] - above[2]];
+                way.map(|value| value / magnitude(way))
+            } else {
+                let flat = level(down);
+                if flat > 1e-9 { [down[0] / flat, 0.0, down[2] / flat] } else { [1.0, 0.0, 0.0] }
+            };
+            let (flat, drop) = (level(down), -down[1]);
+            let sideways = if flat > 1e-9 {
+                [down[0] / flat, down[2] / flat]
+            } else {
+                let reach = level(into).max(1e-9);
+                [into[0] / reach, into[2] / reach]
+            };
+            // Square to the line, up and away from the cliff.
+            let out = [sideways[0] * drop, flat, sideways[1] * drop];
+            let cos = dot(into, down).clamp(-1.0, 1.0);
+            let sin = (1.0 - cos * cos).max(0.0).sqrt();
+            // On a steep fall the throw is held to half what keeps the sheet moving on downstream at its foot,
+            // where the curve comes back to the line by `throw / length` a metre.
+            let forward = if drop > 0.0 { 0.5 * length * flat / drop } else { FALL_THROW };
+            Curve {
+                lip: top,
+                along: [alongs[lip], alongs[foot]],
+                down,
+                out,
+                length,
+                turn: [sin, cos],
+                // A river turning more than a quarter into its fall would throw its sheet out a step at once past
+                // the brink: its sheet is the straight line.
+                throw: if cos > 0.0 { FALL_THROW.min(FALL_THROW_SHARE * length).min(forward) } else { 0.0 },
+                foot,
+            }
+        });
+        falls.push(Fall { fine, curve });
+    }
+    falls
+}
+
+/// Where a stretch `length` metres across the ground, `along` metres down the ribbon, is cut between its ends, metres
+/// from its start: `start` from it and `end` short of its other end it is cut evenly at most `size` apart, and at most
+/// `fine` over a fall and beside it, the fall's ends among the cuts.
+fn cuts(start: f64, end: f64, length: f64, along: f64, size: f64, fine: f64, falls: &[Fall]) -> Vec<f64> {
+    let stop = length - end;
+    let mut edges: Vec<f64> = falls
+        .iter()
+        .flat_map(|fall| fall.fine)
+        .map(|edge| edge - along)
+        .filter(|&edge| edge > start && edge < stop)
+        .collect();
+    let within = |at: f64| falls.iter().any(|fall| fall.fine[0] - along <= at && at <= fall.fine[1] - along);
+    let mut cuts = Vec::new();
+    if edges.is_empty() {
+        // A straight run's cuts as they always were.
+        let clear = length - start - end;
+        let step = if within(start + 0.5 * clear) { fine } else { size };
+        let count = (clear / step).ceil().max(1.0) as u32;
+        cuts.extend((1..count).map(|cut| start + clear * f64::from(cut) / f64::from(count)));
+        return cuts;
+    }
+    edges.sort_by(f64::total_cmp);
+    edges.dedup();
+    let mut from = start;
+    for to in edges.into_iter().chain([stop]) {
+        let span = to - from;
+        let step = if within(from + 0.5 * span) { fine } else { size };
+        let count = (span / step).ceil().max(1.0) as u32;
+        cuts.extend((1..count).map(|cut| from + span * f64::from(cut) / f64::from(count)));
+        if to < stop {
+            cuts.push(to);
+        }
+        from = to;
+    }
+    cuts
+}
+
 /// A river's mesh: its ribbon, its banks grown by `margin`, cut by `spacing` (see
 /// [`sapphire_zone::water::drawn`]).
 fn river(
@@ -1026,16 +1273,57 @@ fn river(
     let field = |index: usize| format!("shape.points[{index}]");
     let frames = frames(points, &stretches)
         .map_err(|index| (field(index), "the river turns back on itself here".to_owned()))?;
+    // A bend's inner bank falls back along the stretch by its fold. Over a fall the ribbon's width changes within a
+    // few centimetres of ground, so there the fold is measured at the wider end, or the wider end's corner would
+    // stand behind the narrower end's mitred row (M6 H8b's review).
+    let folds = |index: usize| {
+        let falls = stretch_falls(points[index].at, points[index + 1].at);
+        let (near, far) = if falls {
+            (half(index).max(half(index + 1)), half(index).max(half(index + 1)))
+        } else {
+            (half(index), half(index + 1))
+        };
+        (near * frames[index].fold, far * frames[index + 1].fold)
+    };
     for (index, &(_, length)) in stretches.iter().enumerate() {
-        let (start, end) = (half(index) * frames[index].fold, half(index + 1) * frames[index + 1].fold);
+        let (start, end) = folds(index);
         // The two ends' inner corners fold over each other only on the same bank: an S's lie on opposite ones.
         let same_bank = frames[index].inner == frames[index + 1].inner;
         if start.max(end) > length || (same_bank && start + end > length) {
             let at = if frames[index + 1].fold > 0.0 { index + 1 } else { index };
-            let problem = format!(
-                "the river turns too tightly here for its width: its inner bank folds back over the {length:.2} m \
-                 stretch beside it; ease the turn, narrow it or lengthen the stretch"
-            );
+            let problem = if stretch_falls(points[index].at, points[index + 1].at) {
+                // A fall's stretch is a short run of ground, so the turn its ends allow is small: name the fall,
+                // the turn and what one end may take (a fold is half × tan(turn / 2)), and where to turn instead.
+                let widest = half(index).max(half(index + 1));
+                let turn = 2.0 * libm::atan(frames[at].fold).to_degrees();
+                let most = 2.0 * libm::atan(length / widest).to_degrees();
+                let alone = start.max(end) > length;
+                let (end, instead) =
+                    if at == index { ("lip", "above the lip") } else { ("foot", "below the foot") };
+                if alone {
+                    format!(
+                        "the river turns {turn:.0}° at this fall's {end}, more than a fall this steep and this wide \
+                         allows (at most {most:.0}° at one end); turn it a few metres {instead} instead"
+                    )
+                } else {
+                    // Each end within what it may take alone, but both folding the same bank, which their sum
+                    // passes: name both turns.
+                    let (lip, foot) = (
+                        2.0 * libm::atan(frames[index].fold).to_degrees(),
+                        2.0 * libm::atan(frames[index + 1].fold).to_degrees(),
+                    );
+                    format!(
+                        "the river turns {lip:.0}° at this fall's lip and {foot:.0}° at its foot, to one side, more \
+                         together than a fall this steep and this wide allows (at most {most:.0}° at one end, less at \
+                         each when both turn one way); turn it a few metres above the lip or below the foot instead"
+                    )
+                }
+            } else {
+                format!(
+                    "the river turns too tightly here for its width: its inner bank folds back over the {length:.2} \
+                     m stretch beside it; ease the turn, narrow it or lengthen the stretch"
+                )
+            };
             return Err((field(at), problem));
         }
     }
@@ -1067,6 +1355,7 @@ fn river(
     }
 
     let size = f64::from(spacing);
+    let falls = falls(points, &stretches);
     let height = |index: usize| f64::from(points[index].at[1]);
     let mut sections = Vec::new();
     let joint = |index: usize, along: f64| Section {
@@ -1090,20 +1379,21 @@ fn river(
     for (index, &(way, length)) in stretches.iter().enumerate() {
         // A bend's inner bank falls back along the stretch by its fold, so the sections between stand clear of
         // both ends' (the check above leaves room), or a square there would turn over.
-        let (start, end) = (half(index) * frames[index].fold, half(index + 1) * frames[index + 1].fold);
-        let clear = length - start - end;
-        let cuts = (clear / size).ceil().max(1.0) as u32;
+        let (start, end) = folds(index);
         sections.push(joint(index, along));
         let (from, to) = (xz(index), xz(index + 1));
-        for cut in 1..cuts {
-            let t = (start + clear * f64::from(cut) / f64::from(cuts)) / length;
+        // Over a fall and beside it the sections stand a fall's step apart along the water, not the ground.
+        let rise = height(index + 1) - height(index);
+        let fine = fall_step(size) * length / (length * length + rise * rise).sqrt();
+        for cut in cuts(start, end, length, along, size, fine, &falls) {
+            let t = cut / length;
             let half = half(index) + (half(index + 1) - half(index)) * t;
             sections.push(Section {
                 middle: [from[0] + (to[0] - from[0]) * t, from[1] + (to[1] - from[1]) * t],
                 across: right(way),
                 reach: half,
                 half,
-                height: height(index) + (height(index + 1) - height(index)) * t,
+                height: height(index) + rise * t,
                 along: along + length * t,
             });
         }
@@ -1118,6 +1408,9 @@ fn river(
             along: along + margin,
             ..joint(count - 1, along)
         });
+    }
+    for curve in falls.iter().filter_map(|fall| fall.curve.as_ref()) {
+        curve.bend(&mut sections, curve.along[1] - folds(curve.foot - 1).1);
     }
 
     let mut vertices = Vec::with_capacity(sections.len() * (columns as usize + 1));
@@ -1603,6 +1896,280 @@ mod tests {
         assert!(first[0].position[2] < first[row - 1].position[2] && first[0].uv[0] < 0.0);
     }
 
+    /// The nature river's fall, along +X then turned `turn` (its cosine and sine) about up: 30 m of level reach 4 m up
+    /// and 8 m wide, a drop of 4 m over 2.683 m across the ground (56°), and 27.3 m of pool 10 m wide.
+    fn falls_race(turn: [f32; 2]) -> WaterBody {
+        steep_race(turn, 2.683)
+    }
+
+    /// [`falls_race`] with its 4 m drop over `across` metres of ground.
+    fn steep_race(turn: [f32; 2], across: f32) -> WaterBody {
+        let [c, s] = turn;
+        let at = |x: f32, y: f32| [x * c, y, x * s];
+        river(
+            &[
+                (at(0.0, 4.0), 8.0, 3.0),
+                (at(30.0, 4.0), 8.0, 3.0),
+                (at(30.0 + across, 0.0), 10.0, 2.0),
+                (at(60.0, 0.0), 10.0, 1.2),
+            ],
+            1.0,
+        )
+    }
+
+    /// A fall of 4 m over `across` metres of ground along +X from (30, 4, 0), its 30 m reach above coming in turned
+    /// `lip` degrees about up and its 30 m pool going on turned `foot` degrees, 8 m wide above and 10 m below.
+    fn bent_race(across: f32, lip: f32, foot: f32) -> WaterBody {
+        let (lip, foot) = (lip.to_radians(), foot.to_radians());
+        river(
+            &[
+                ([30.0 - 30.0 * lip.cos(), 4.0, -30.0 * lip.sin()], 8.0, 3.0),
+                ([30.0, 4.0, 0.0], 8.0, 3.0),
+                ([30.0 + across, 0.0, 0.0], 10.0, 2.0),
+                ([30.0 + across + 30.0 * foot.cos(), 0.0, 30.0 * foot.sin()], 10.0, 1.2),
+            ],
+            1.0,
+        )
+    }
+
+    /// The distance from `p` to the segment from `a` to `b`.
+    fn off_segment(p: [f64; 3], a: [f64; 3], b: [f64; 3]) -> f64 {
+        let (ab, ap) = ([b[0] - a[0], b[1] - a[1], b[2] - a[2]], [p[0] - a[0], p[1] - a[1], p[2] - a[2]]);
+        let t = (dot(ap, ab) / dot(ab, ab)).clamp(0.0, 1.0);
+        magnitude(along3(ap, ab, -t))
+    }
+
+    /// The middle of each row of `mesh`, a ribbon `row` vertices across, and its `v`.
+    fn middles(mesh: &WaterMesh, row: usize) -> Vec<([f64; 3], f32)> {
+        mesh.vertices
+            .chunks(row)
+            .map(|vertices| {
+                let (left, right) = (vertices[0].position, vertices[row - 1].position);
+                (
+                    std::array::from_fn(|axis| 0.5 * (f64::from(left[axis]) + f64::from(right[axis]))),
+                    vertices[0].uv[1],
+                )
+            })
+            .collect()
+    }
+
+    /// A fall's sheet curves (M6 H8b): the reach above stands level to the brink, where the simulation's and the
+    /// twin's water stands (within 2 cm of [`WaterShape::column`] at the lip and up to a metre above it); past the lip
+    /// its rows leave along the reach, shallower than the straight line, are thrown out in front of that line and
+    /// come to the foot, which the last of them stands on, steeper than it; every row within `FALL_STRAY` of the
+    /// river's own points, a fall's step apart along the water over the fall and 2 m either side, its `v` the curve's
+    /// length as a share of the ground's metres from lip to foot, meeting the ribbon either side as it was. On both
+    /// cooks, turned or not, every triangle faces up, and the fall adds a few hundred vertices to the ribbon.
+    #[test]
+    fn a_falls_sheet_curves_over_its_lip_and_stands_in_front_of_its_line() {
+        for (turn, spacing) in
+            [([1.0, 0.0], 2.0), ([0.866_025_4, 0.5], 2.0), ([1.0, 0.0], 4.0), ([0.866_025_4, 0.5], 4.0)]
+        {
+            let row = (12.0 / spacing) as usize + 1; // (10 + 2) / spacing columns
+            let body = falls_race(turn);
+            let mesh = cook(&body, WaterGround::NONE, Sizes { spacing, texel: 1.0 }).expect("cooks");
+            assert!(facing(&mesh).iter().all(|&twice| twice > 0.0), "every triangle faces up");
+            let rows = middles(&mesh, row);
+            let WaterShape::River { points } = &body.shape else { unreachable!() };
+            let place = |index: usize| points[index].at.map(f64::from);
+            let (above, lip, foot, below) = (place(0), place(1), place(2), place(3));
+            let (lip_v, foot_v) = (30.0f32, 30.0 + 2.683f32);
+            let fine = fall_step(f64::from(spacing));
+            let down = [foot[0] - lip[0], foot[1] - lip[1], foot[2] - lip[2]];
+            let line_slope = -down[1] / down[0].hypot(down[2]);
+            let out = {
+                let flat = down[0].hypot(down[2]);
+                let length = magnitude(down);
+                [down[0] / flat * -down[1] / length, flat / length, down[2] / flat * -down[1] / length]
+            };
+            let mut moved = 0;
+            let mut rate: Option<f64> = None;
+            for pair in rows.windows(2) {
+                let ((here, v), (next, next_v)) = (pair[0], pair[1]);
+                let rise = next[1] - here[1];
+                let run = (next[0] - here[0]).hypot(next[2] - here[2]);
+                let step = magnitude([next[0] - here[0], rise, next[2] - here[2]]);
+                if v >= lip_v - 2.0 && next_v <= foot_v + 2.0 {
+                    assert!(step <= fine * 1.2, "{spacing} m cook: a {step} m step at v {v}");
+                }
+                let stray = off_segment(next, above, lip)
+                    .min(off_segment(next, lip, foot))
+                    .min(off_segment(next, foot, below));
+                assert!(
+                    stray <= FALL_STRAY || !(0.0..=60.0).contains(&next_v),
+                    "{stray} m off the line at v {next_v}"
+                );
+                // Level to the brink, where the twin stands.
+                if (lip_v - 1.0..=lip_v).contains(&next_v) {
+                    let (twin, _) =
+                        body.shape.column(next[0] as f32, next[2] as f32).expect("over the river");
+                    assert!(
+                        (next[1] - f64::from(twin)).abs() <= 0.02,
+                        "{} under the twin at v {next_v}",
+                        f64::from(twin) - next[1]
+                    );
+                }
+                if v >= lip_v && next_v <= foot_v {
+                    moved += 1;
+                    if v == lip_v {
+                        assert!(-rise / run < line_slope, "the sheet leaves the lip shallower than its line");
+                    }
+                    if next_v == foot_v {
+                        assert!(-rise / run > line_slope, "the sheet meets its foot steeper than its line");
+                    }
+                    // In front of the straight line, never behind it.
+                    let ahead = dot([next[0] - lip[0], next[1] - lip[1], next[2] - lip[2]], out);
+                    assert!(ahead >= -1e-4, "behind the line by {ahead} m at v {next_v}");
+                    // Its v runs with the curve's length.
+                    let per = f64::from(next_v - v) / step;
+                    if let Some(rate) = rate {
+                        assert!(
+                            (per - rate).abs() <= 1e-3 * rate,
+                            "v by {per} a metre, not {rate}, at v {next_v}"
+                        );
+                    }
+                    rate = Some(per);
+                }
+            }
+            assert!(moved >= (4.0 / fine) as usize, "{moved} rows on the curve");
+            let rate = rate.expect("a curve");
+            assert!((0.5..=0.56).contains(&rate), "the ground's share of the curve: {rate}");
+            let (foot_row, _) = rows.iter().find(|(_, v)| *v == foot_v).expect("the foot's row");
+            assert!(magnitude(along3(*foot_row, foot, -1.0)) < 1e-4);
+            let first_fine = rows.iter().position(|(_, v)| *v > lip_v - 2.0).expect("the reach");
+            assert_eq!(rows[first_fine - 1].1, lip_v - 2.0, "the fine reach starts on a row");
+            // A ribbon cut alike with no fall: its rows a few hundred vertices fewer.
+            let coarse = (32.683 / spacing).ceil() as usize + ((60.0 - 32.683) / spacing).ceil() as usize + 3;
+            let extra = mesh.vertices.len() - coarse * row;
+            assert!(extra < 400, "the fall adds {extra} vertices");
+        }
+    }
+
+    /// However steep a fall, up to nearly sheer (M6 H8b's review), its sheet moves on downstream and never folds back
+    /// under itself: on both cooks, turned, every triangle faces up, every row stands farther down the river than the
+    /// one before, every vertex is a number, and the mesh reads back.
+    #[test]
+    fn a_steep_falls_sheet_never_folds_back_under_itself() {
+        for degrees in [56.0f32, 65.0, 70.0, 76.0, 80.0, 83.0, 86.0, 89.0] {
+            let across = 4.0 / degrees.to_radians().tan();
+            for spacing in [2.0, 4.0] {
+                let turn = [0.866_025_4f32, 0.5];
+                let body = steep_race(turn, across);
+                let mesh = cook(&body, WaterGround::NONE, Sizes { spacing, texel: 1.0 }).expect("cooks");
+                assert!(
+                    mesh.vertices.iter().all(|vertex| vertex
+                        .position
+                        .iter()
+                        .chain(&vertex.uv)
+                        .all(|value| value.is_finite())),
+                    "{degrees}°: a vertex that isn't a number"
+                );
+                assert!(
+                    facing(&mesh).iter().all(|&twice| twice > 0.0),
+                    "{degrees}°, {spacing} m: a triangle faces down"
+                );
+                let rows = middles(&mesh, (12.0 / spacing) as usize + 1);
+                let way = [f64::from(turn[0]), 0.0, f64::from(turn[1])];
+                for pair in rows.windows(2) {
+                    let ((here, _), (next, v)) = (pair[0], pair[1]);
+                    let on = dot([next[0] - here[0], 0.0, next[2] - here[2]], way);
+                    assert!(on > 0.0, "{degrees}°, {spacing} m: the sheet goes back {on} m at v {v}");
+                }
+                WaterMesh::read(&mesh.to_cooked().expect("writes")).expect("reads back");
+            }
+        }
+        // A river that turns at the fall's lip or its foot (round 2's review): the turned joints' rows, mitred, and
+        // the sheet's rows beside them never cross, either way about, at whatever turn the river's own room check
+        // lets through.
+        let (mut cooked, mut down) = (0, Vec::new());
+        for degrees in [56.0f32, 65.0, 70.0, 76.0, 83.0, 89.0] {
+            let across = 4.0 / degrees.to_radians().tan();
+            for (lip, foot) in [0.0f32, 10.0, -10.0, 30.0, -30.0, 60.0, -60.0]
+                .into_iter()
+                .flat_map(|turn| [(turn, 0.0), (0.0, turn), (turn, turn), (turn, -turn)])
+            {
+                for spacing in [2.0, 4.0] {
+                    let Ok(mesh) =
+                        cook(&bent_race(across, lip, foot), WaterGround::NONE, Sizes { spacing, texel: 1.0 })
+                    else {
+                        continue;
+                    };
+                    cooked += 1;
+                    assert!(
+                        mesh.vertices.iter().all(|vertex| vertex
+                            .position
+                            .iter()
+                            .chain(&vertex.uv)
+                            .all(|value| value.is_finite())),
+                        "{degrees}°, lip {lip}°, foot {foot}°, {spacing} m: a vertex that isn't a number"
+                    );
+                    let worst = facing(&mesh).into_iter().fold(f64::INFINITY, f64::min);
+                    if worst <= 0.0 {
+                        down.push(format!("{degrees}°, lip {lip}°, foot {foot}°, {spacing} m: {worst:.4}"));
+                    }
+                    WaterMesh::read(&mesh.to_cooked().expect("writes")).expect("reads back");
+                }
+            }
+        }
+        assert!(down.is_empty(), "a triangle faces down at {down:#?}");
+        assert!(cooked > 100, "most of the turned falls cook: {cooked}");
+    }
+
+    /// A fall turned at its lip more than its short run of ground allows is refused at the lip, by a message that names
+    /// the fall, the turn, the most one end may take and where to turn instead (M6 H8b's review); turned at its foot,
+    /// likewise; turned at both ends to one side, by one naming both turns; and turned a few metres above the lip, the
+    /// same fall draws.
+    #[test]
+    fn a_turned_falls_refusal_says_where_to_turn_instead() {
+        // 4 m down at 83°, 0.49 m of ground, 8 m wide into a 10 m pool with a 1 m margin: one end may take 9°.
+        let across = 4.0 / 83.0f32.to_radians().tan();
+        let (field, problem) =
+            cook(&bent_race(across, 10.0, 0.0), WaterGround::NONE, SIZES).expect_err("refused");
+        assert_eq!(field, "shape.points[1]");
+        assert_eq!(
+            problem,
+            "the river turns 10° at this fall's lip, more than a fall this steep and this wide allows (at most 9° at \
+             one end); turn it a few metres above the lip instead"
+        );
+        let (field, problem) =
+            cook(&bent_race(across, 0.0, -10.0), WaterGround::NONE, SIZES).expect_err("refused");
+        assert_eq!(field, "shape.points[2]");
+        assert!(
+            problem.contains("at this fall's foot") && problem.contains("below the foot instead"),
+            "{problem}"
+        );
+        // Turned 6° at both ends, each within its 9°: an S draws, but both to one side fold one bank past the ground
+        // between them, and the refusal names both turns.
+        let refused: Vec<_> = [6.0, -6.0]
+            .into_iter()
+            .filter_map(|foot| cook(&bent_race(across, 6.0, foot), WaterGround::NONE, SIZES).err())
+            .collect();
+        assert_eq!(refused.len(), 1, "one way an S, the other a bend to one side: {refused:?}");
+        assert!(
+            refused[0].1.starts_with("the river turns 6° at this fall's lip and 6° at its foot, to one side"),
+            "{refused:?}"
+        );
+        // Turned 10° 30 m above the lip instead, over a run of ground: it draws.
+        let above = river(
+            &[
+                ([30.0 - 30.0 * 10f32.to_radians().cos(), 4.0, -30.0 * 10f32.to_radians().sin()], 8.0, 3.0),
+                ([25.0, 4.0, 0.0], 8.0, 3.0),
+                ([30.0, 4.0, 0.0], 8.0, 3.0),
+                ([30.0 + across, 0.0, 0.0], 10.0, 2.0),
+                ([60.0 + across, 0.0, 0.0], 10.0, 1.2),
+            ],
+            1.0,
+        );
+        assert!(cook(&above, WaterGround::NONE, SIZES).is_ok());
+    }
+
+    /// A ribbon with no fall keeps its cuts.
+    #[test]
+    fn a_river_with_no_fall_is_cut_as_it_was() {
+        let mesh = cook(&race(), WaterGround::NONE, SIZES).expect("cooks");
+        assert_eq!(mesh.vertices.len(), 19 * 5, "its rows as before M6 H8b");
+    }
+
     /// A river that turns back on itself, or so tightly for its width that its inner bank folds over the stretch
     /// beside it, is refused at that point.
     #[test]
@@ -1981,17 +2548,23 @@ mod tests {
             blake3::hash(&bytes).to_hex().to_string()
         };
         let pond = lake(&ELL, 1.5, 1.0);
-        for body in [&pond, &race()] {
+        let falls = falls_race([0.866_025_4, 0.5]);
+        for body in [&pond, &race(), &falls] {
             assert_eq!(digest(body), digest(body));
         }
         assert_eq!(
+            digest(&falls),
+            "64694c84725665afe694b1a568224a4c8f676fbeb1e43154e12c26161b090667",
+            "the falls' bytes moved"
+        );
+        assert_eq!(
             digest(&pond),
-            "35f19c6c24891cd87cb6adc54df2071fd491fdf83f56b916fd7c383edc5e6540",
+            "8e830077db6ffbb764275b046d8505217fd91fd53b844d9dad5c94833c7a59ff",
             "the pond's bytes moved"
         );
         assert_eq!(
             digest(&race()),
-            "02ee6a93e183f881bc4376f3c02b09198366a45796a47b0ee650d94aaaa946c2",
+            "5c297352c0abb80808d54a915bc0b542c4b24cb2dbdb0e567c0bd665aef43f4b",
             "the race's bytes moved"
         );
     }
@@ -2085,7 +2658,7 @@ mod tests {
         assert_eq!(mobile.info.texel, 2.0, "the mobile cook's texel");
         assert_eq!(
             blake3::hash(&cooked).to_hex().to_string(),
-            "e6c80bd8db1e195bfa8c9255e7bbe6bda5b14147ee41a3c6b982422d26a4f381",
+            "cabd101b011d6f6fbdf82279421cb35cbb1238bbbe3d652d725273b6463c8652",
             "the coast's bytes moved"
         );
     }

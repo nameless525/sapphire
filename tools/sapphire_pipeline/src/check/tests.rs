@@ -6,7 +6,7 @@ use sapphire_assets::material::AnimeCharacterMaterial;
 use serde_json::json;
 
 use super::*;
-use crate::character_maps::{MapSettings, RampBakeSettings};
+use crate::character_maps::{MapKind, MapSettings, RampBakeSettings};
 use crate::cook::{CookOptions, CookReport, CookStatus, cook_dir};
 use crate::effect_sheet::EffectSheetSettings;
 use crate::effects::EffectsSettings;
@@ -171,6 +171,27 @@ fn a_figure_over_its_role_s_row_fails_each_row_by_name_on_each_cook() {
         ],
         "{report}"
     );
+    // Each says what to do, by the sidecar field that does it, and that a waiver may stand instead (M6 Z3).
+    for (rule, field) in [
+        (Rule::Triangles, "`waive: [(rule: Triangles, …)]`"),
+        (Rule::Joints, "`joints: (desktop: "),
+        (Rule::Slots, "`merge`"),
+        (Rule::MapSize, "`max_size: (desktop: "),
+    ] {
+        for finding in report.of(mesh, rule) {
+            let message = &finding.message;
+            assert!(message.contains(field) && message.contains("or waive it"), "{rule}: {message}");
+        }
+    }
+    let joints = report.of(mesh, Rule::Joints).find(|finding| finding.cook == mobile).unwrap();
+    assert!(joints.message.contains("`joints: (desktop: …, mobile: Some(64))`"), "{}", joints.message);
+    let map = report.of(mesh, Rule::MapSize).find(|finding| finding.cook == mobile).unwrap();
+    assert!(
+        map.message.contains("figure/figure_palette.png's sidecar")
+            && map.message.contains("mobile: Some(512)"),
+        "{}",
+        map.message
+    );
     // The two slots no document is bound to draw what the importer made.
     assert_eq!(report.of(mesh, Rule::UnboundSlot).count(), 2, "{report}");
     assert!(!report.passes());
@@ -202,12 +223,22 @@ fn a_map_past_what_a_cook_s_devices_load_is_named_by_device_size() {
         ImportSettings::CharacterMap(wide, MaxSize::NONE),
         None,
     );
+    // A map document's cap has no field name: the remedy gives it in its place (M6 Z3).
+    let ilm = r#"(type: "sapphire::pipeline::IlmMap", version: 1, data: (size: Some((4, 4))))"#;
+    let capped = MaxSize { desktop: None, mobile: NonZeroU32::new(8192) };
+    tree.source(
+        "skin/skin.ilm.ron",
+        ilm.as_bytes(),
+        ImportSettings::CharacterMap(MapKind::Ilm.default_settings(), capped),
+        None,
+    );
 
     let report = tree.check();
     let mobile = Some(Cook::Mobile);
     assert_eq!(
         found(&report),
         [
+            ("skin/skin.ilm.ron", Rule::DeviceSize, mobile, false),
             ("skin/skin.ramp.ron", Rule::DeviceSize, mobile, false),
             ("sky/asked.png", Rule::DeviceSize, mobile, false)
         ],
@@ -215,7 +246,15 @@ fn a_map_past_what_a_cook_s_devices_load_is_named_by_device_size() {
     );
     let message = |source| report.of(source, Rule::DeviceSize).next().unwrap().message.clone();
     let asked = message("sky/asked.png");
-    assert!(asked.contains("`max_size` asks the mobile cook for 8192 a side, over 4096"), "{asked}");
+    assert!(asked.contains("asks the mobile cook for 8192 a side, over 4096"), "{asked}");
+    assert!(asked.contains("(`max_size: (desktop: …, mobile: Some(4096))`)"), "{asked}");
+    let document = message("skin/skin.ilm.ron");
+    assert!(
+        document
+            .contains("the cap after its map settings, `CharacterMap(…, (desktop: …, mobile: Some(4096)))`")
+            && !document.contains("max_size"),
+        "{document}"
+    );
     let wide = message("skin/skin.ramp.ron");
     assert!(wide.starts_with("4100 × ") && wide.contains("is over 4096 a side"), "{wide}");
 }
@@ -305,6 +344,8 @@ fn paths_copies_misplaced_roles_and_waivers_are_found_by_name() {
         failing,
         [Rule::MisplacedRole, Rule::StaleWaiver, Rule::UnexplainedWaiver, Rule::NonAsciiPath]
     );
+    let misplaced = report.of("maps/hero.png", Rule::MisplacedRole).next().unwrap();
+    assert!(misplaced.message.contains("remove `budget.role` from its sidecar"), "{}", misplaced.message);
 }
 
 #[test]
@@ -321,7 +362,8 @@ fn a_waived_row_passes_and_a_cook_lists_the_waiver() {
     assert_eq!(waived, [(Rule::Joints, Some(Cook::Desktop)), (Rule::Joints, Some(Cook::Mobile))], "{report}");
     assert!(report.passes(), "{report}");
     assert!(report.to_string().contains(
-        "waived[joints] a/a.glb (mobile): 71 joints, over the ambient row's 64\n  waived: a test of seventy"
+        "waived[joints] a/a.glb (mobile): 71 joints, over the ambient row's 64: reduce the skin's joints (a VRM's \
+         sidecar cuts them with `joints: (desktop: …, mobile: Some(64))`), or waive it\n  waived: a test of seventy"
     ));
 
     let out = TempDir::new("check_waived_out");

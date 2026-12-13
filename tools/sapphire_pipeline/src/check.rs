@@ -158,6 +158,7 @@ use crate::{audit, character_maps, merge, procedural};
 /// 5: M6 G11, the `vine-off-face` rule.
 /// 6: M6 G8, the `idle-strokes` rule.
 /// 7: M6 Z3, the `device-size` rule over every map of the tree.
+/// 7, too: each row rule's message names the sidecar field that meets it, or its waiver.
 pub const CHECKER: Stage = Stage { name: "content check", version: 7 };
 
 /// The cook a check runs beside, under whose keys it keeps what it measures of each source
@@ -630,7 +631,7 @@ pub fn check_resolved(
         let Some(settings) = asset.meta.importer.mesh() else {
             if role.is_some() {
                 let message = "a role is a mesh's, and this source isn't one: it has no triangles or joints to \
-                               judge";
+                               judge, so remove `budget.role` from its sidecar";
                 check.find(asset, Rule::MisplacedRole, None, message.to_owned());
             }
             continue;
@@ -938,9 +939,10 @@ impl<'a> Checker<'a> {
         for (cook, planned) in Cook::ALL.into_iter().zip(planned) {
             let limit = texture::stored_limit(cook);
             if let Some(cap) = max_size.of(cook).filter(|cap| cap.get() > limit) {
+                let field = cap_field(&source.meta.importer, cook, limit);
                 let message = format!(
-                    "its sidecar's `max_size` asks the {cook} cook for {cap} a side, over {limit}, the most every GPU \
-                     it's for loads: the cook stores at most {limit} whatever it says, so cap it at {limit} or less"
+                    "its sidecar asks the {cook} cook for {cap} a side, over {limit}, the most every GPU it's for \
+                     loads: the cook stores at most {limit} whatever it says, so cap it at {limit} or less ({field})"
                 );
                 self.find(source, Rule::DeviceSize, Some(cook), message);
             }
@@ -992,7 +994,8 @@ impl<'a> Checker<'a> {
                     Some(Cook::Mobile),
                     format!(
                         "a character's map, it stores {width} × {height} on mobile, over {MOBILE_MAP} a side: \
-                         cap it in its sidecar (`max_size: (desktop: None, mobile: Some({MOBILE_MAP}))`)"
+                         cap it in its sidecar ({})",
+                        cap_field(&map.meta.importer, Cook::Mobile, MOBILE_MAP)
                     ),
                 );
             }
@@ -1174,30 +1177,61 @@ impl<'a> Checker<'a> {
                 let (width, height) = shape.cooked(cook);
                 largest = largest.max(width.max(height));
                 if width.max(height) > limits.map {
-                    let map = self.name(&self.by_id[&id].path);
+                    let source = self.by_id[&id];
+                    let map = self.name(&source.path);
+                    let field = cap_field(&source.meta.importer, cook, limits.map);
                     self.find(
                         asset,
                         Rule::MapSize,
                         Some(cook),
                         format!(
-                            "{map} stores {width} × {height}, over the {role_name} row's {} a side",
+                            "{map} stores {width} × {height}, over the {role_name} row's {} a side: cap it in \
+                             {map}'s sidecar ({field}), or waive it in this model's",
                             limits.map
                         ),
                     );
                 }
             }
-            for (rule, found, limit, what) in [
-                (Rule::Triangles, triangles, limits.triangles, "triangles at LOD0"),
-                (Rule::Joints, joints, limits.joints, "joints"),
-                (Rule::Slots, slots, limits.slots, "material slots after merges"),
+            let vrm = matches!(asset.meta.importer, ImportSettings::Vrm(_));
+            for (rule, found, limit) in [
+                (Rule::Triangles, triangles, limits.triangles),
+                (Rule::Joints, joints, limits.joints),
+                (Rule::Slots, slots, limits.slots),
             ] {
                 if found > limit {
-                    self.find(
-                        asset,
-                        rule,
-                        Some(cook),
-                        format!("{found} {what}, over the {role_name} row's {limit}"),
-                    );
+                    let message = match rule {
+                        Rule::Triangles => {
+                            let fewer = match cook {
+                                Cook::Desktop => "reduce the model's triangles",
+                                Cook::Mobile => {
+                                    "skip another level on the phones (its sidecar's `lods`' \
+                                                 `mobile_skip`), reduce the model's triangles"
+                                }
+                            };
+                            format!(
+                                "{found} triangles at LOD0, over the {role_name} row's {limit}: {fewer}, or waive \
+                                 it (its sidecar's `budget`, `waive: [(rule: Triangles, …)]`)"
+                            )
+                        }
+                        Rule::Joints => {
+                            let cut = format!("`joints: {}`", capped(cook, limit, "…"));
+                            let fewer = if vrm {
+                                format!(
+                                    "cut its deepest spring-chain joints with {cut} in its sidecar's `Vrm((…))`"
+                                )
+                            } else {
+                                format!("reduce the skin's joints (a VRM's sidecar cuts them with {cut})")
+                            };
+                            format!(
+                                "{found} joints, over the {role_name} row's {limit}: {fewer}, or waive it"
+                            )
+                        }
+                        _ => format!(
+                            "{found} material slots after merges, over the {role_name} row's {limit}: merge slots \
+                             in its sidecar's `merge`, or waive it"
+                        ),
+                    };
+                    self.find(asset, rule, Some(cook), message);
                 }
             }
             cooks.push(Measured { cook, triangles, joints, slots, map: largest, limits });
@@ -1698,6 +1732,26 @@ fn chain(error: &dyn std::error::Error) -> String {
         source = next.source();
     }
     message
+}
+
+/// A cap of `side` on `cook`, the other cook's `other`, as a sidecar's `max_size` or a VRM's `joints` writes it.
+fn capped(cook: Cook, side: u32, other: &str) -> String {
+    match cook {
+        Cook::Desktop => format!("(desktop: Some({side}), mobile: {other})"),
+        Cook::Mobile => format!("(desktop: {other}, mobile: Some({side}))"),
+    }
+}
+
+/// How a sidecar caps a map at `side` on `cook`, for a message's remedy: a texture's `max_size` field, or a map
+/// document's cap, which has no name and follows its map settings (`CharacterMap(Ilm(…), (desktop: …, …))`).
+fn cap_field(importer: &ImportSettings, cook: Cook, side: u32) -> String {
+    let cap = capped(cook, side, "…");
+    match importer {
+        ImportSettings::CharacterMap(..) => {
+            format!("the cap after its map settings, `CharacterMap(…, {cap})`")
+        }
+        _ => format!("`max_size: {cap}`"),
+    }
 }
 
 /// A source's bytes.

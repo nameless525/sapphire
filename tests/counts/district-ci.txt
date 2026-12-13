@@ -3537,7 +3537,7 @@ nature-all-desktop-high-dusk | moving shadow casters | p50 0 p95 0 worst 10 tota
 nature-all-desktop-high-dusk | outline draws | p50 14 p95 14 worst 14 total 16800
 nature-all-desktop-high-dusk | pipelines built on first use | not exercised
 nature-all-desktop-high-dusk | pipelines built on the frame's thread | not exercised
-nature-all-desktop-high-dusk | pipelines prewarmed | p50 224 p95 224 worst 224 total 224
+nature-all-desktop-high-dusk | pipelines prewarmed | p50 136 p95 136 worst 136 total 136
 nature-all-desktop-high-dusk | pipelines rebuilt | not exercised
 nature-all-desktop-high-dusk | pipelines set | p50 38 p95 163 worst 189 total 75886
 nature-all-desktop-high-dusk | planar characters | not exercised
@@ -3952,7 +3952,7 @@ nature-all-desktop-low-dusk | moving shadow casters | p50 0 p95 0 worst 9 total 
 nature-all-desktop-low-dusk | outline draws | p50 14 p95 14 worst 14 total 16800
 nature-all-desktop-low-dusk | pipelines built on first use | not exercised
 nature-all-desktop-low-dusk | pipelines built on the frame's thread | not exercised
-nature-all-desktop-low-dusk | pipelines prewarmed | p50 224 p95 224 worst 224 total 224
+nature-all-desktop-low-dusk | pipelines prewarmed | p50 136 p95 136 worst 136 total 136
 nature-all-desktop-low-dusk | pipelines rebuilt | not exercised
 nature-all-desktop-low-dusk | pipelines set | p50 38 p95 163 worst 189 total 74870
 nature-all-desktop-low-dusk | planar characters | not exercised
@@ -4367,7 +4367,7 @@ nature-all-mobile-high-dusk | moving shadow casters | p50 0 p95 0 worst 5 total 
 nature-all-mobile-high-dusk | outline draws | p50 7 p95 14 worst 14 total 8953
 nature-all-mobile-high-dusk | pipelines built on first use | not exercised
 nature-all-mobile-high-dusk | pipelines built on the frame's thread | not exercised
-nature-all-mobile-high-dusk | pipelines prewarmed | p50 220 p95 220 worst 220 total 220
+nature-all-mobile-high-dusk | pipelines prewarmed | p50 128 p95 128 worst 128 total 128
 nature-all-mobile-high-dusk | pipelines rebuilt | not exercised
 nature-all-mobile-high-dusk | pipelines set | p50 25 p95 78 worst 89 total 40981
 nature-all-mobile-high-dusk | planar characters | p50 0 p95 1 worst 1 total 79
@@ -4782,7 +4782,7 @@ nature-all-mobile-low-dusk | moving shadow casters | p50 0 p95 0 worst 4 total 2
 nature-all-mobile-low-dusk | outline draws | p50 7 p95 7 worst 7 total 8400
 nature-all-mobile-low-dusk | pipelines built on first use | not exercised
 nature-all-mobile-low-dusk | pipelines built on the frame's thread | not exercised
-nature-all-mobile-low-dusk | pipelines prewarmed | p50 179 p95 179 worst 179 total 179
+nature-all-mobile-low-dusk | pipelines prewarmed | p50 100 p95 100 worst 100 total 100
 nature-all-mobile-low-dusk | pipelines rebuilt | not exercised
 nature-all-mobile-low-dusk | pipelines set | p50 25 p95 69 worst 75 total 38088
 nature-all-mobile-low-dusk | planar characters | not exercised
@@ -5197,7 +5197,7 @@ nature-desktop-high-dusk | moving shadow casters | p50 0 p95 10 worst 13 total 7
 nature-desktop-high-dusk | outline draws | p50 14 p95 14 worst 14 total 15960
 nature-desktop-high-dusk | pipelines built on first use | not exercised
 nature-desktop-high-dusk | pipelines built on the frame's thread | not exercised
-nature-desktop-high-dusk | pipelines prewarmed | p50 224 p95 224 worst 224 total 224
+nature-desktop-high-dusk | pipelines prewarmed | p50 136 p95 136 worst 136 total 136
 nature-desktop-high-dusk | pipelines rebuilt | not exercised
 nature-desktop-high-dusk | pipelines set | p50 40 p95 44 worst 46 total 45193
 nature-desktop-high-dusk | planar characters | not exercised
@@ -5612,7 +5612,7 @@ nature-desktop-low-dusk | moving shadow casters | not exercised
 nature-desktop-low-dusk | outline draws | p50 14 p95 14 worst 14 total 15960
 nature-desktop-low-dusk | pipelines built on first use | not exercised
 nature-desktop-low-dusk | pipelines built on the frame's thread | not exercised
-nature-desktop-low-dusk | pipelines prewarmed | p50 224 p95 224 worst 224 total 224
+nature-desktop-low-dusk | pipelines prewarmed | p50 136 p95 136 worst 136 total 136
 nature-desktop-low-dusk | pipelines rebuilt | not exercised
 nature-desktop-low-dusk | pipelines set | p50 40 p95 44 worst 46 total 45055
 nature-desktop-low-dusk | planar characters | not exercised
@@ -6027,7 +6027,7 @@ nature-mobile-high-dusk | moving shadow casters | not exercised
 nature-mobile-high-dusk | outline draws | p50 7 p95 7 worst 7 total 7980
 nature-mobile-high-dusk | pipelines built on first use | not exercised
 nature-mobile-high-dusk | pipelines built on the frame's thread | not exercised
-nature-mobile-high-dusk | pipelines prewarmed | p50 220 p95 220 worst 220 total 220
+nature-mobile-high-dusk | pipelines prewarmed | p50 128 p95 128 worst 128 total 128
 nature-mobile-high-dusk | pipelines rebuilt | not exercised
 nature-mobile-high-dusk | pipelines set | p50 25 p95 28 worst 29 total 28754
 nature-mobile-high-dusk | planar characters | not exercised
@@ -6442,7 +6442,7 @@ nature-mobile-low-dusk | moving shadow casters | not exercised
 nature-mobile-low-dusk | outline draws | p50 7 p95 7 worst 7 total 7980
 nature-mobile-low-dusk | pipelines built on first use | not exercised
 nature-mobile-low-dusk | pipelines built on the frame's thread | not exercised
-nature-mobile-low-dusk | pipelines prewarmed | p50 179 p95 179 worst 179 total 179
+nature-mobile-low-dusk | pipelines prewarmed | p50 100 p95 100 worst 100 total 100
 nature-mobile-low-dusk | pipelines rebuilt | not exercised
 nature-mobile-low-dusk | pipelines set | p50 25 p95 28 worst 29 total 28781
 nature-mobile-low-dusk | planar characters | not exercised

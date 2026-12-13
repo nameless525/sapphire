@@ -6496,6 +6496,21 @@
                        "--weather-state", "clear", "--shedding", "off"],
                 ci_seconds: (lavapipe: 29.0, warp: 104.0),
             ),
+            // The moon's shafts (M6 V16b): `moon-flare-night`'s shot under a broken deck (`clear:storm@0.15`, the
+            // `cloud-shafts-*` goldens' sky, its rain pinned off), the shafts asked by `cloud-shafts`' warm look for a
+            // low sun, since no shipped day keys any. The moon streams them through the deck's gaps in her glow's cool
+            // hue, never brighter than the glow: a soft blue beam down past the grass, not the golden hour's warm wash
+            // the key's own light gave her before V16b. Desktop-High; the tiers are the GPU test's and the moonlit
+            // counted walks'.
+            (
+                name: "moon-shafts-night",
+                ticks: 90,
+                args: ["--zone", "nature", "--caustics", "off",
+                       "--time-of-day", "23", "--view", "205,-12", "--tier", "desktop-high",
+                       "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes",
+                       "--weather-state", "clear:storm@0.15", "--precipitation", "off", "--shafts-look",
+                       "0.35,0.7,1,0.72,0.45", "--shedding", "off"],
+            ),
             // A zone's ambient life (M6 V9): the proving ground's own fireflies (`night_fireflies.ambience.ron`, from
             // 23:00 to 3:00, which no older scene's hour plays) about the eye at the start at midnight, a world
             // stateless effect wrapping about the camera, drawn at one tick at 60 frames a second and at 30: the two

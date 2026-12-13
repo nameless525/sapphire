@@ -101,8 +101,8 @@ pub struct Walk {
     /// Its name in the table: the tour's prefix ([`Tour::prefix`]), the tier, then the hour's key ([`key`]).
     pub name: &'static str,
     pub tier: &'static str,
-    /// `--time-of-day`: dusk's key, 19:45 (18:45 for the every-feature walk), night's, 23:00, the exit day's
-    /// morning, 07:00, or the fight's noon, 13:00.
+    /// `--time-of-day`: dusk's key, 19:45 (18:45 for the every-feature walk), night's, 23:00 (the moonlit leg's
+    /// 21:00, M6 V16b), the exit day's morning, 07:00, or the fight's noon, 13:00.
     pub time_of_day: &'static str,
     /// The zone and rail it walks, or the fight it plays.
     pub tour: Tour,
@@ -220,6 +220,24 @@ pub const EFFECTS_HEAVY: Tour = Tour {
     files: &[("--replay", "tests/replays/district-ultimate.sreplay")],
     dev: true,
 };
+/// The frames each moonlit walk runs (M6 V16b): `walk`'s first half, about 380 m down the river's west bank and
+/// across the meadow, heading 13° to 20° east of north, so the moon at 21:00 (17° up, 52° east of north) stands
+/// just past the frame's top right and her shafts stream into it on every frame drawn.
+pub const NATURE_MOON_FRAMES: u32 = 3_800;
+/// The nature walk's moonlit leg (M6 V16b): `walk` at 21:00 under a broken deck (`clear:storm@0.15`, the
+/// `cloud-shafts-*` goldens' sky), shafts asked by the `cloud-shafts` probe's look, since no shipped day keys any.
+/// The one walk whose shafts stream from the moon, through the deck's gaps: `moon shafts` and `cloud shafts` 1 on
+/// every drawn frame on the three tiers with shafts, neither on Mobile-Low. Under the nature plan's rain, or a
+/// whole storm, every lid keys the moon's disc out, and the sky streams no shafts from a moon it doesn't draw.
+/// CI's scale lane walks Desktop-High's, its one guard on both rows.
+pub const NATURE_MOON: Tour = Tour {
+    course: Course::Zone { zone: "nature", rail: "walk" },
+    frames: NATURE_MOON_FRAMES,
+    prefix: "nature-moon-",
+    extra: &["--weather-state", "clear:storm@0.15", "--shafts-look", "0.35,0.7,1,0.72,0.45"],
+    files: &[],
+    dev: false,
+};
 /// Every how many frames a walk draws: a frame in seven, every 0.7 m of the tour at a step a frame, so a
 /// software GPU draws 531 of its frames. Seven shares no factor with the renderer's time-sliced work (its
 /// quarters, faces and cascades every second or fourth frame), so the frames drawn see every slice.
@@ -233,9 +251,10 @@ pub const SIZE: &str = "320x180";
 /// The lane's walks: the district at each tier at dusk and at night, then the nature zone (M6 W1) at each tier
 /// at dusk, in its rain, then its every-feature walk (M6 W1b) at each tier, as the rain starts, then exit test 15's
 /// day and the fight with effects at their caps (M6 Z3) on Desktop-High and Mobile-Low, the tiers those exit tests
-/// judge. CI walks the desktop tiers' first two nature walks on every change and Desktop-Low's every-feature walk
-/// nightly; the rest are the local gate's (`cargo xtask counts`).
-pub const WALKS: [Walk; 20] = [
+/// judge, then the nature zone's moonlit leg (M6 V16b) at each tier at 21:00. CI walks the desktop tiers' first two
+/// nature walks and Desktop-High's moonlit walk on every change, and Desktop-Low's every-feature walk nightly; the
+/// rest are the local gate's (`cargo xtask counts`).
+pub const WALKS: [Walk; 24] = [
     Walk { name: "desktop-high-dusk", tier: "desktop-high", time_of_day: "19.75", tour: DISTRICT },
     Walk { name: "desktop-high-night", tier: "desktop-high", time_of_day: "23", tour: DISTRICT },
     Walk { name: "desktop-low-dusk", tier: "desktop-low", time_of_day: "19.75", tour: DISTRICT },
@@ -271,12 +290,21 @@ pub const WALKS: [Walk; 20] = [
         time_of_day: "13",
         tour: EFFECTS_HEAVY,
     },
+    Walk {
+        name: "nature-moon-desktop-high-night",
+        tier: "desktop-high",
+        time_of_day: "21",
+        tour: NATURE_MOON,
+    },
+    Walk { name: "nature-moon-desktop-low-night", tier: "desktop-low", time_of_day: "21", tour: NATURE_MOON },
+    Walk { name: "nature-moon-mobile-high-night", tier: "mobile-high", time_of_day: "21", tour: NATURE_MOON },
+    Walk { name: "nature-moon-mobile-low-night", tier: "mobile-low", time_of_day: "21", tour: NATURE_MOON },
 ];
 
 /// The key a walk's name ends with for its hour (`--time-of-day`).
 pub fn key(time_of_day: &str) -> &'static str {
     match time_of_day {
-        "23" => "night",
+        "21" | "23" => "night",
         "7" => "day",
         "13" => "noon",
         _ => "dusk",
@@ -630,7 +658,7 @@ fn header(digest: Option<&str>, mobile_digest: Option<&str>) -> Vec<String> {
             "{MOBILE_SOURCES}{digest} (the phones' benchmark, which the phone tiers' walks read, the same digest)"
         ));
     }
-    for tour in [DISTRICT, NATURE, NATURE_ALL, EXIT_DAY, EFFECTS_HEAVY] {
+    for tour in [DISTRICT, NATURE, NATURE_ALL, EXIT_DAY, EFFECTS_HEAVY, NATURE_MOON] {
         let course = match tour.course {
             Course::Zone { zone, rail } => format!(" --zone {zone} --zone-walk {rail}"),
             Course::Fight => String::new(),
@@ -1005,7 +1033,8 @@ mod tests {
     /// The lane's district walks count the crowd as the timed walks draw it: the proving hub's crowd mounted,
     /// the ambient characters on. The district's eight walks come first and keep their arguments, so their rows
     /// stay the ones M5 took; the nature zone's (M6 W1) follow, under its probes, then its every-feature walks (M6
-    /// W1b), exit test 15's day and the fight with effects at their caps (M6 Z3), whose crowd is the hub's too.
+    /// W1b), exit test 15's day and the fight with effects at their caps (M6 Z3), whose crowd is the hub's too, then
+    /// the nature zone's moonlit leg (M6 V16b).
     #[test]
     fn the_lanes_walks_count_the_crowd() {
         for (at, walk) in WALKS.into_iter().enumerate() {
@@ -1015,7 +1044,8 @@ mod tests {
                 8..12 => NATURE,
                 12..16 => NATURE_ALL,
                 16..18 => EXIT_DAY,
-                _ => EFFECTS_HEAVY,
+                18..20 => EFFECTS_HEAVY,
+                _ => NATURE_MOON,
             };
             assert_eq!(walk.tour, tour, "{}", walk.name);
             let crowd = args.windows(2).any(|pair| pair == ["--mount", "zone_proving_hub"])

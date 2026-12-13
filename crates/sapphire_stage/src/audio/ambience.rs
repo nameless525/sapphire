@@ -54,6 +54,9 @@ pub const AMBIENCE_STREAMS: usize = 3;
 /// The most one-shots a scatterer asks for in a frame: a clock that ran fast skips the rest.
 const MOST_FIRES: usize = 4;
 
+/// The most starts the ambience asks for in a frame: each bed and emitter handed over, and every scatterer's most.
+pub(crate) const MOST_REQUESTS: usize = MAX_HEARD + MAX_SCATTERERS * MOST_FIRES;
+
 /// How far past its reach an emitter already handed over stays, and a bed past its edge, in metres, so one at the
 /// edge doesn't come and go.
 const STAY: f32 = 2.0;
@@ -214,7 +217,7 @@ impl Ambience {
             scattering: Vec::with_capacity(MAX_SCATTERERS),
             points: Vec::with_capacity(MAX_HEARD),
             beds: Vec::with_capacity(MAX_HEARD),
-            requests: Vec::with_capacity(MAX_HEARD + MAX_SCATTERERS * MOST_FIRES),
+            requests: Vec::with_capacity(MOST_REQUESTS),
             indoors: 0.0,
             indoors_fade: LEAVING_FADE,
             stats: AmbienceStats::default(),

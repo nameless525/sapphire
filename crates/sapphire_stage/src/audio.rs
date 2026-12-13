@@ -781,8 +781,13 @@ impl DeviceAudio {
     }
 }
 
-/// Room for a frame's starts without growing: far more than a fight asks for, and the ambience's most.
-const REQUESTS: usize = 64 + MAX_HEARD + 4 * sapphire_zone::sounds::MAX_SCATTERERS + MAX_THUNDERS;
+/// The most sounds a fight's dispatcher hands over a frame: `sapphire_cues::MAX_FRAME_SOUNDS`, every live voice the
+/// mixer keeps, real and virtual, which the stage names from the mixer's side.
+const FIGHT_SOUNDS: usize = sapphire_audio::MAX_VOICES + sapphire_audio::MAX_VIRTUAL_VOICES;
+
+/// Room for a frame's starts without growing: the most a fight hands over, the ambience's most and every thunder due
+/// (fixed after M6 Z3's audio review: 214, room for 64 of the fight's, where the fight may hand over 320).
+const REQUESTS: usize = FIGHT_SOUNDS + ambience::MOST_REQUESTS + MAX_THUNDERS;
 
 /// What a frame hands the mixer besides the fight's own: the emitters and starts it gathers into, the occlusion
 /// it measures and the zone's ambience it chooses (M6 U7), one path for the device and an offline mix.
@@ -800,7 +805,7 @@ impl Gathered<'_> {
     /// Gathers the frame's emitters (the character's, the fight's, the ambience's points, then its beds) and starts
     /// (`cues`, then the ambience's), measures the emitters' occlusion, beds left out, and gives the frame's
     /// parameters, the fight's with the ambience's over them, and how many of the starts are `cues`, the rest being
-    /// the ambience's. Allocates nothing past the fight's own growth.
+    /// the ambience's. Allocates nothing: the fight's, the ambience's and the thunders' most fit `REQUESTS`.
     fn gather<B: AudioBackend>(
         &mut self,
         system: &AudioSystem<B>,
@@ -2346,6 +2351,58 @@ mod tests {
 
     impl sapphire_reflect::Versioned for Settings {
         const VERSION: u32 = 1;
+    }
+
+    /// M6 Z3's audio review: a frame of the most a fight hands over, every live voice's worth, with every thunder due
+    /// fits the starts' room, so gathering it allocates nothing, even on the first such frame after a quiet one.
+    #[test]
+    fn a_frame_of_a_full_fight_and_every_thunder_allocates_nothing() {
+        use sapphire_audio::MockBackend;
+
+        let mut system = AudioSystem::new(MockBackend::new());
+        let thunder = Cue::from_document(include_str!("../../../content/audio/ambience/thunder.cue.ron"))
+            .expect("the shipped thunder");
+        system.add_cue(THUNDER_CUE, thunder);
+        assert!(system.cue_reach(THUNDER_CUE).is_some(), "the thunder is asked for");
+        let hit = AssetId::from_text("5c0e0000-0000-4000-8000-0000000002b1");
+        let fight = vec![CueRequest::new(hit, CueTarget::Flat); FIGHT_SOUNDS];
+        let strike = Thunder { place: Vec3::new(40.0, 0.0, 0.0), distance: 40.0 };
+        let scene = |thunders| SceneSound {
+            listener: Listener::default(),
+            world_time_scale: 1.0,
+            character: Vec3::ZERO,
+            hitstop: false,
+            tier: TierId::DesktopHigh,
+            rooms: None,
+            rooms_origin: Vec3::ZERO,
+            weather: WeatherAudio::default(),
+            ambience: None,
+            hour: 12.0,
+            wetness: 0.0,
+            seconds: 0.0,
+            thunders,
+        };
+        let (mut emitters, mut requests) =
+            (Vec::with_capacity(occlusion::MAX_MEASURED), Vec::with_capacity(REQUESTS));
+        let (mut occlusion, mut ambience, mut thunders) = (Occlusion::new(), Ambience::new(), 0);
+        let mut gathered = Gathered {
+            emitters: &mut emitters,
+            requests: &mut requests,
+            occlusion: &mut occlusion,
+            ambience: &mut ambience,
+            ambience_streams: &[],
+            thunders: &mut thunders,
+        };
+        // Warm, on a quiet frame.
+        gathered.gather(&system, 1.0 / 60.0, &scene(Default::default()), &CueSounds::NONE, &[]);
+        let full = scene([Some(strike); MAX_THUNDERS]);
+        let ((_, starts), counts) = sapphire_core::alloc::count_in_scope(|| {
+            gathered.gather(&system, 1.0 / 60.0, &full, &CueSounds::NONE, &fight)
+        });
+        assert_eq!(counts.allocations, 0, "the fight's {FIGHT_SOUNDS} and {MAX_THUNDERS} thunders fit");
+        assert_eq!(starts, FIGHT_SOUNDS);
+        assert_eq!(requests.len(), FIGHT_SOUNDS + MAX_THUNDERS);
+        assert_eq!(thunders, MAX_THUNDERS as u64);
     }
 
     /// M6 Z3 (plan §3, "Voice languages": per line): a line whose sound is cut short, so it won't decode, is left out

@@ -30,7 +30,8 @@ use crate::{
 /// frame it's the mixer's ranking (M6 U3) that chooses which play, by each cue's priority, and not the order a
 /// frame's cues fired in (fixed after M6 U3's review: at 32, a boss's roar fired after 32 footsteps was dropped
 /// here unranked). Past 320 a frame, event order decides: what's past it is counted and dropped, unranked. The
-/// room is made once, so the table never allocates.
+/// room is made once, so the table never allocates. `sapphire_stage`'s audio restates it as `FIGHT_SOUNDS`, its room
+/// for a frame's starts (M6 Z3), so a change here moves that too.
 pub const MAX_FRAME_SOUNDS: usize = sapphire_audio::MAX_VOICES + sapphire_audio::MAX_VIRTUAL_VOICES;
 
 /// The most voice lines a frame can start: more at once is a crowd, not a voice. Past it they're

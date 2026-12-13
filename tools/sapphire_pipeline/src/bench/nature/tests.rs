@@ -262,9 +262,9 @@ fn each_walk_lamp_hangs_a_glowing_head_lit_by_night_alone() {
 }
 
 /// What each preset scatters: the budget's denser than `ci`'s, every tree one of the trees part's models, and
-/// a tile a cell; no tree or tuft stands in the water or on the clearing's flat ground.
+/// a tile a cell; no tree stands in the water or on the clearing's flat ground.
 #[test]
-fn a_preset_scatters_trees_and_grass() {
+fn a_preset_scatters_trees() {
     let nature = document();
     let land = Land;
     let count = |zone: &ZoneDocument, mesh: &dyn Fn(AssetId) -> bool| {
@@ -277,7 +277,6 @@ fn a_preset_scatters_trees_and_grass() {
             kind.ages.iter().map(move |age| asset_id("trees", &format!("{0}/{0}_{age}.glb", kind.species)))
         })
         .collect();
-    let grass = asset_id(PART, GRASS);
     let mut counted = Vec::new();
     for preset in [Preset::Ci, Preset::Budget] {
         let (sources, zone) = generated(preset);
@@ -285,14 +284,9 @@ fn a_preset_scatters_trees_and_grass() {
             sources.keys().filter(|path| path.starts_with("terrain/") && path.ends_with(".glb")).count();
         assert_eq!(tiles, 32 * 20, "{preset}");
         let tree_count = count(&zone, &|mesh| trees.contains(&mesh));
-        let tuft_count = count(&zone, &|mesh| mesh == grass);
         let floating = zone.instances.iter().filter(|instance| instance.floats.is_some()).count();
-        assert_eq!(
-            zone.instances.len(),
-            tiles + tree_count + tuft_count + floating,
-            "{preset}: nothing else"
-        );
-        for instance in zone.instances.iter().filter(|i| i.mesh == grass || trees.contains(&i.mesh)) {
+        assert_eq!(zone.instances.len(), tiles + tree_count + floating, "{preset}: nothing else");
+        for instance in zone.instances.iter().filter(|i| trees.contains(&i.mesh)) {
             let at = [instance.at[0], instance.at[2]];
             assert!(land.water_reach(at) > WATER_CLEAR, "{preset}: {at:?}");
             let [x, z] = simulation::CLEARING;
@@ -300,17 +294,17 @@ fn a_preset_scatters_trees_and_grass() {
             // The forest block's plants are its foliage document's (M6 G2b).
             assert!(!nature.areas.iter().any(|area| area.forest && area.contains(at)), "{preset}: {at:?}");
         }
-        counted.push((tree_count, tuft_count));
+        counted.push(tree_count);
     }
-    let [(ci_trees, ci_grass), (budget_trees, budget_grass)] = counted[..] else { unreachable!() };
+    let [ci_trees, budget_trees] = counted[..] else { unreachable!() };
     assert!(ci_trees > 300 && budget_trees > 2 * ci_trees, "{ci_trees} against {budget_trees}");
-    assert!(ci_grass > 500 && budget_grass > 3 * ci_grass, "{ci_grass} against {budget_grass}");
 }
 
 /// The forest block is a foliage document the zone names (M6 G2b): every species of the trees part at every age
-/// the zone lists, as trees, and G6b's plants and grass clumps as cover, each a model the parts make; placed on the
-/// forest's rectangle alone, clear of the walks and the water; checked as the cook checks it; the same bytes each
-/// time it's generated, and `budget`'s cover and grass four times `ci`'s.
+/// the zone lists, as trees, and G6b's plants and grass clumps as cover, each a model the parts make; placed clear of
+/// the walks and the water; checked as the cook checks it; the same bytes each time it's generated, and `budget`'s
+/// cover four times `ci`'s, its grass the same (M6 G11: no cook holds it). The meadow's grass and flowers are grass
+/// rules on its own layer.
 #[test]
 fn the_forest_is_a_foliage_document_the_zone_names() {
     use sapphire_zone::foliage::{Avoid, FoliageModel};
@@ -326,29 +320,51 @@ fn the_forest_is_a_foliage_document_the_zone_names() {
     read.check().unwrap();
     let trees = read.kinds.iter().filter(|kind| matches!(kind.model, FoliageModel::Tree(_))).count();
     assert_eq!(trees, 12, "four species at three ages");
-    assert_eq!(read.kinds.len(), 12 + 6 + 2 + 2, "and G10's two vines");
+    assert_eq!(read.kinds.len(), 12 + 6 + 2 + 2 + 2, "with the meadow's two flowers and G10's two vines");
     // G10's vines, hung by two wall strokes on the forest's marker stone: none on the ground.
     let walls: Vec<(&str, &str, usize)> =
         read.walls.iter().map(|wall| (wall.name.as_str(), wall.kind.as_str(), wall.vines.len())).collect();
     assert_eq!(walls, [("forest_vine_long", "vine_long", 3), ("forest_vine_short", "vine_short", 3)]);
     assert!(read.rules.iter().all(|rule| !rule.kind.starts_with("vine")), "a vine hangs, never stands");
-    assert_eq!(read.rules.len(), 18);
-    let grass: Vec<&str> = read.grass.iter().map(|rule| rule.kind.as_str()).collect();
-    assert_eq!(grass, ["meadow_grass_clump", "tall_grass_clump"]);
+    // A tree kind stands in its species' groves and singly over the block (M6 G11).
+    assert_eq!(read.rules.len(), 2 * 12 + 6);
+    let grass: Vec<(&str, &str)> =
+        read.grass.iter().map(|rule| (rule.on[0].as_str(), rule.kind.as_str())).collect();
+    assert_eq!(
+        grass,
+        [
+            ("forest", "meadow_grass_clump"),
+            ("forest", "tall_grass_clump"),
+            ("meadow", "meadow_grass_clump"),
+            ("meadow", "tall_grass_clump"),
+            ("meadow", "meadow_daisy"),
+            ("meadow", "meadow_starflower"),
+            ("clearing", "meadow_grass_clump"),
+        ]
+    );
     for kind in &read.kinds {
         let (part, mesh) = match kind.model {
             FoliageModel::Tree(mesh) => ("trees", mesh),
             FoliageModel::Cover(mesh) => ("cover", mesh),
         };
-        let species = kind.name.rsplit_once('_').unwrap().0;
-        assert_eq!(mesh, asset_id(part, &format!("{species}/{}.glb", kind.name)), "{}", kind.name);
+        let model = match kind.name.strip_prefix("meadow_") {
+            Some(flower @ ("daisy" | "starflower")) => format!("{flower}_clump"),
+            _ => kind.name.clone(),
+        };
+        let species = model.rsplit_once('_').unwrap().0;
+        assert_eq!(mesh, asset_id(part, &format!("{species}/{model}.glb")), "{}", kind.name);
+        let varies = part == "trees" || model.contains("grass");
+        assert_eq!(kind.palette.as_deref(), varies.then_some("varied"), "{}", kind.name);
         assert!(kind.trunk.is_none(), "{}", kind.name);
     }
     let forest = nature.areas[0].land();
     assert_eq!(
-        read.layers[0].outlines,
+        read.layers[usize::from(forest::FOREST_LAYER)].outlines,
         [vec![forest.min, [forest.max[0], forest.min[1]], forest.max, [forest.min[0], forest.max[1]]]]
     );
+    let meadow = &read.layers[usize::from(forest::MEADOW_LAYER)];
+    assert_eq!((meadow.name.as_str(), meadow.outlines.len()), ("meadow", 2 + nature.areas.len()));
+    assert_eq!(read.layers[usize::from(forest::CLEARING_LAYER)].name, "clearing");
     for avoid in read.rules.iter().map(|rule| &rule.avoid).chain(read.grass.iter().map(|rule| &rule.avoid)) {
         assert!(avoid.iter().any(|avoid| matches!(avoid, Avoid::Water { .. })));
         assert!(
@@ -378,11 +394,137 @@ fn the_forest_is_a_foliage_document_the_zone_names() {
                 _ => Vec::new(),
             })
             .collect();
-        assert_eq!(clear, tree_names[..index.min(12)], "{}", rule.name);
+        assert_eq!(clear, tree_names[..(index / 2).min(12)], "{}", rule.name);
     }
     let budget = forest::document(&nature, *nature.presets.get(Preset::Budget));
-    assert!((budget.grass[0].per_m2 - 4.0 * read.grass[0].per_m2).abs() < 1e-6);
+    assert_eq!(budget.grass, read.grass, "placed at run time, so every preset's");
+    assert!((budget.rules[24].per_100m2 - 4.0 * read.rules[24].per_100m2).abs() < 1e-4, "the cover");
     assert!(budget.rules[0].per_100m2 > 3.0 * read.rules[0].per_100m2, "the trees at 12 m against 24 m");
+}
+
+/// M6 G11: the forest's trees mass in groves of one species: none meets another, its band about its edge included,
+/// or leaves the block, every species has some, and over the block the trees are as many as W1's one to a
+/// `forest_spacing` square, most of them in the groves.
+#[test]
+fn the_forest_stands_in_groves() {
+    use sapphire_zone::foliage::{GroundPoint, Region, Surroundings, place_rules};
+    let nature = document();
+    let land = nature.areas[0].land();
+    let groves = forest::groves(&nature);
+    assert!(groves.len() > 80, "{} groves", groves.len());
+    for species in 0..nature.trees.len() {
+        let stand = groves.iter().filter(|grove| grove.species == species).count();
+        assert!(stand >= 10, "{}: {stand} groves", nature.trees[species].species);
+    }
+    let reach = |grove: &forest::Grove| grove.reaches.iter().copied().fold(0.0, f32::max) + 4.0;
+    for (index, grove) in groves.iter().enumerate() {
+        for axis in [0, 1] {
+            let (low, high) = (grove.middle[axis] - reach(grove), grove.middle[axis] + reach(grove));
+            assert!(land.min[axis] <= low && high <= land.max[axis], "grove {index} leaves the block");
+        }
+        for other in &groves[..index] {
+            let apart = [0, 1]
+                .map(|axis| (grove.middle[axis] - other.middle[axis]).abs() - reach(grove) - reach(other));
+            assert!(apart[0].max(apart[1]) >= -1e-3, "two groves meet: {apart:?}");
+        }
+    }
+    // Placed as the cook places them, on flat ground with nothing about.
+    let scale = *nature.presets.get(Preset::Ci);
+    let mut document = forest::document(&nature, scale);
+    for rule in &mut document.rules {
+        rule.avoid.retain(|avoid| matches!(avoid, sapphire_zone::foliage::Avoid::Kinds { .. }));
+    }
+    let flat = |_: f32, _: f32| Some(GroundPoint { height: 0.0, normal: [0.0, 1.0, 0.0] });
+    let placed =
+        place_rules(&document, &flat, &Surroundings::default(), Region { min: land.min, max: land.max });
+    let trees: Vec<_> = placed.iter().filter(|plant| plant.kind < 12).collect();
+    let square = (land.max[0] - land.min[0]) * (land.max[1] - land.min[1]);
+    let even = square / (scale.forest_spacing * scale.forest_spacing);
+    let share = trees.len() as f32 / even;
+    assert!((0.8..1.1).contains(&share), "{} trees against {even}", trees.len());
+    let grouped = (trees.iter())
+        .filter(|tree| {
+            let [x, _, z] = tree.instance.position;
+            let species = tree.kind as usize / 3;
+            (groves.iter().filter(|grove| grove.species == species)).any(|grove| {
+                let [dx, dz] = [x - grove.middle[0], z - grove.middle[1]];
+                (dx * dx + dz * dz).sqrt() < reach(grove)
+            })
+        })
+        .count();
+    assert!(grouped as f32 > 0.78 * trees.len() as f32, "{grouped} of {} in groves", trees.len());
+}
+
+/// M6 G11: the terrain's cover grows the meadow's grass: 60 to 90% of it over open ground but for bare patches, none
+/// on a walk, by the water, on ground of 32 degrees or steeper or on another ground; 30 to 50% of the clearing's
+/// short grass about its middle, the two layers mixing over the rim; the forest's whole; and a tile's edge holds
+/// what its neighbour's does.
+#[test]
+fn the_meadows_cover_is_dense_and_keeps_clear() {
+    let nature = document();
+    let (sources, _) = generated(Preset::Ci);
+    let read = |[x, z]: [i32; 2]| {
+        let path = format!("{TERRAIN_DIR}/{PART}.{x}.{z}{TILE_SUFFIX}");
+        TileFile::read(&sources[&path].bytes).expect("a tile reads")
+    };
+    let corridors = corridors(&nature);
+    let (mut open, mut bare, mut within) = (0u32, 0u32, 0u32);
+    let (mut clearing, mut thin, mut rim, mut steep) = (0u32, 0u32, [0u32; 2], 0u32);
+    // The cells along the nature walk: the river, the open meadow, the lake and the clearing.
+    for z in -7..6 {
+        for x in 2..8 {
+            let tile = read([x, z]);
+            for j in (0..tile.side).step_by(4) {
+                for i in (0..tile.side).step_by(4) {
+                    let at = [x as f32 * 64.0 + i as f32 * SPACING, z as f32 * 64.0 + j as f32 * SPACING];
+                    let [density, layer] = tile.cover[tile.index_of(i, j)];
+                    let slope = Land.normal(at, SPACING)[1].acos().to_degrees();
+                    if !nature.dry_and_clear(at, &corridors)
+                        || nature.ground_at(at) != nature.ground
+                        || slope >= forest::GRASS_SLOPE
+                    {
+                        assert_eq!(density, 0, "grass at {at:?}");
+                        steep += u32::from(slope >= forest::GRASS_SLOPE);
+                        continue;
+                    }
+                    let [x, z] = simulation::CLEARING;
+                    let from = (at[0] - x).abs().max((at[1] - z).abs());
+                    if from < 24.0 {
+                        assert_eq!(layer, forest::CLEARING_LAYER, "{at:?}");
+                        clearing += 1;
+                        thin += u32::from((76..=128).contains(&density));
+                        continue;
+                    }
+                    if from < simulation::FLAT_HALF + 8.0 {
+                        rim[usize::from(layer == forest::MEADOW_LAYER)] += 1;
+                        continue;
+                    }
+                    assert_eq!(layer, forest::MEADOW_LAYER);
+                    // The band that thins it, 26 to 32 degrees, aside.
+                    if slope > 25.9 {
+                        continue;
+                    }
+                    open += 1;
+                    bare += u32::from(density == 0);
+                    within += u32::from((153..=230).contains(&density));
+                }
+            }
+        }
+    }
+    let [bare, within] = [bare, within].map(|count| count as f32 / open as f32);
+    assert!(open > 10_000, "{open} samples");
+    assert!((0.02..0.2).contains(&bare), "{bare} bare");
+    assert!(within > 0.75, "{within} at 60 to 90%");
+    assert!(clearing > 100 && thin == clearing, "{thin} of {clearing} at 30 to 50% in the clearing");
+    assert!(rim.iter().all(|&layer| layer > 100), "the rim mixes both layers: {rim:?}");
+    assert!(steep > 0, "no steep ground sampled");
+    let (west, east) = (read([4, 0]), read([5, 0]));
+    for j in 0..west.side {
+        let edge = [west.cover[west.index_of(west.side - 1, j)], east.cover[east.index_of(0, j)]];
+        assert_eq!(edge[0], edge[1], "row {j}");
+    }
+    let middle = read([-8, -2]);
+    assert!(middle.cover.iter().all(|&cover| cover == [255, forest::FOREST_LAYER]), "the forest's, whole");
 }
 
 /// The look: the day and the weather plan's states ride beside the zone, the plan rains from 19:00, the probe
@@ -443,7 +585,7 @@ fn a_wrong_document_is_an_error() {
     no_probe.reflections.retain(|probe| probe.name != "lake");
     assert!(check(&no_probe, scale).is_err(), "the lake reflects no probe");
     assert!(check(&nature, NatureScale { texture_size: 300, ..scale }).is_err(), "not a power of two");
-    assert!(check(&nature, NatureScale { grass_spacing: 0.0, ..scale }).is_err(), "no spacing");
+    assert!(check(&nature, NatureScale { cover_spacing: 0.0, ..scale }).is_err(), "no spacing");
     assert!(check(&nature, NatureScale { tile_quads: 16, ..scale }).is_ok());
     assert!(check(&nature, NatureScale { tile_quads: 12, ..scale }).is_err(), "quads not whole metres");
 }
@@ -718,7 +860,7 @@ fn the_day_walks_the_exit_runs_places_at_their_hours() {
 /// The every-feature walk (M6 W1b), the `all` rail: through the forest block, beside the frozen pond's ice, into the
 /// cave's dark and the valley's mist, along the coast, and down the beach until the walker is 8 m under the sea, so
 /// the camera behind it and over it (about 3 m, on the slope) goes 5 m under; laid at the terrain's height and
-/// clearing nothing (`corridor: false`), so no tree or tuft moves.
+/// clearing nothing (`corridor: false`), so no tree or grass moves.
 #[test]
 fn the_every_feature_walk_crosses_every_area_and_ends_under_the_sea() {
     let nature = document();

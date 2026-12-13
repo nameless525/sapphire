@@ -4,7 +4,7 @@
 // the zone runs 1,024 m either way east to west and 640 m north to south.
 (
     type: "sapphire::pipeline::BenchNature",
-    version: 3,
+    version: 4,
     data: (
         cell_size: 64.0,
         // The land's hills and each area's rectangle and shape are the simulation's, compiled in
@@ -49,16 +49,6 @@
             (species: "conifer", ages: ["young", "mature", "old"], impostors: ["mature", "old"]),
             (species: "willow", ages: ["young", "mature", "old"], impostors: ["old"]),
         ],
-        grass: (
-            blades: 48,
-            radius: 1.0,
-            height: (0.3, 0.6),
-            width: 0.06,
-            root: (0.05, 0.12, 0.03),
-            tip: (0.35, 0.55, 0.16),
-            wind: (sway: 0.0, bend: 0.12, flutter: 0.02, flutter_frequency: 1.6),
-            reach: 24.0,
-        ),
         corridor: 3.0,
         // The rails a zone walk follows (`--zone-walk <name>`), each point at the terrain's height.
         walks: [
@@ -127,9 +117,9 @@
             // ice toward the day's sun (M6 V6): the `pond` view, the ice about 30% of the frame. A walk keeps 4 m
             // from open water, but may stand beside ice.
             (name: "pond", points: [(-560.0, 512.0), (-521.0, 512.0)], corridor: false),
-            // Through the meadow's grass east of the nature walk (M6 W15b), north over the tufts as they stand,
-            // clearing nothing: over one rooted at (322.7, -32.4), then still on another at (323.5, -22.9), for
-            // the grass trail's goldens (a lane behind a walker, a body standing in grass).
+            // Through the meadow's grass east of the nature walk (M6 W15b), north through it as it stands,
+            // clearing nothing, then still in it, for the grass trail's goldens (a lane behind a walker, a body
+            // standing in grass) and the meadow's (M6 G11).
             (name: "tufts", points: [(322.5, -64.0), (322.7, -32.4), (323.5, -22.9)], corridor: false),
             // Up to the forest's marker stone from the east (M6 G10), a few steps west, then still 7 m off its east
             // face: the vines two wall strokes hang down its east (+X) and −Z faces, and the forest's willows about it,
@@ -249,14 +239,14 @@
             ],
         )),
         presets: (
-            // Small: the route end to end, its trees and grass sparse, its tiles and probe bricks coarse.
+            // Small: the route end to end, its trees and their cover sparse, its tiles and probe bricks coarse.
             ci: (
-                texture_size: 256, forest_spacing: 24.0, meadow_spacing: 48.0, grass_spacing: 6.0, tile_quads: 8,
+                texture_size: 256, forest_spacing: 24.0, meadow_spacing: 48.0, cover_spacing: 6.0, tile_quads: 8,
                 probe_spacing: (desktop: 8.0, mobile: 16.0),
             ),
-            // The shipped game's: the forest at 12 m, grass at 3 m, tiles of 16 quads and probe bricks at 4 m.
+            // The shipped game's: the forest at 12 m, its cover as 3 m thins it, tiles of 16 quads and probe bricks at 4 m.
             budget: (
-                texture_size: 1024, forest_spacing: 12.0, meadow_spacing: 32.0, grass_spacing: 3.0, tile_quads: 16,
+                texture_size: 1024, forest_spacing: 12.0, meadow_spacing: 32.0, cover_spacing: 3.0, tile_quads: 16,
                 probe_spacing: (desktop: 4.0, mobile: 8.0),
             ),
         ),

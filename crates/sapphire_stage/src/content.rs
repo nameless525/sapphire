@@ -1661,7 +1661,7 @@ impl Content {
             terrain: self.zone_terrain.is_some(),
             foliage_field: self.zone_field.foliage().is_some(),
             // Its foliage reads grass's interaction buffer (M6 W15b), declared with its plants: the field's grass
-            // and its entities' tufts and bushes alike, before its grass rules can be read. The renderer keeps the
+            // and an entity's clumps and bushes alike, before its grass rules can be read. The renderer keeps the
             // read once declared, so kinds without grass never turn it off within the load.
             grass_trail: self.zone_field.foliage().is_some(),
             ..PipelineInventory::default()

@@ -40,8 +40,8 @@
 //!   writes a ring flattening and bending the plants away from its centre while it lives, the stronger the faster
 //!   it blows (a full push at [`BLAST_FULL_SPEED`]), on top of the local air that already sways them.
 //!
-//! Foliage's vertex stages read it (`foliage.wgsl`, `FOLIAGE_TRAIL`), an entity's (a zone's placed tufts and
-//! bushes) and the field's alike: each plant at its root, every pass that displaces it (the main pass, the scene
+//! Foliage's vertex stages read it (`foliage.wgsl`, `FOLIAGE_TRAIL`), an entity's (a zone's placed clumps
+//! and bushes) and the field's alike: each plant at its root, every pass that displaces it (the main pass, the scene
 //! prepass, whose velocity reads last frame's buffer at last frame's origin, or this frame's on the buffer's
 //! first, and the casters), after the wind and before the field's grass ring shrinks it. A plant outside the
 //! buffer reads rest, exactly (the read rounds to whole units). The push fades over the plant's height
@@ -65,7 +65,7 @@
 //!
 //! The refill's one pipeline is built with the field's, and foliage's pipelines (an entity's and the field's) with
 //! the trail's constant, from a load that declares the inventory's `grass-trail` entry (a zone with a foliage
-//! document: its grass and its tufts) or kinds of the field that hold grass
+//! document: its grass and its bushes) or kinds of the field that hold grass
 //! ([`FieldKind::ring_grass`](crate::FieldKind)). The renderer keeps the read from then on: kinds without grass
 //! never turn it off, so nothing is built again within a load.
 //!

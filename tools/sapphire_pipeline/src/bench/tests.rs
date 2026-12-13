@@ -74,11 +74,10 @@ fn the_ci_preset_generates_the_same_bytes_on_every_machine() {
         ("district/materials", "57aaa0fc00432b725fe541e79abfa9e0b89db350aad58b9d6045af8e407685b0"),
         ("district/prefabs", "fd7f488cd15839048f1ecd7c2dc0f05d588fed511ddaedc1270d2e4b4923476c"),
         ("district/textures", "3e8613b7430eec9bb2d03163a999abe8ff34be45744a6c7908f0b94d853005c0"),
-        ("nature", "08da35dba644a52a717fe61422b6e58a233304f50275be3547c843c787241fae"),
+        ("nature", "b1c5d355cea06e6304b4bdf07e0b851f60cf222af45437ff973c1e320e1d34b0"),
         ("nature/ambience", "0040b1268c3c56f5114752e01c6d40fd1d99a28ee259846e9989649ba5043924"),
         ("nature/floaters", "664ed32cac1972050d3a98be0d4d1a18ac8adfd061f510e698c958dfe4702230"),
-        ("nature/grass", "18987e483e2b684e82caa7239a5bbae87d798a00bf88413ada493422485aff57"),
-        ("nature/ground", "fcaa2cce810a5383b48789d385c80b22ec78c984c0bddcf9d6e5a03bce4e5622"),
+        ("nature/ground", "a08758ee3e808f4a1039f1ba8f0d792023f7a8e8522ed9ffe5697b41b2db8baf"),
         ("nature/materials", "6318e2cb47ac9035bd7863b0017237416f0714778fb1e621f6ee069bfa80280c"),
         ("nature/prefabs", "9e6009942f78312137a5ad37613578ea900f5415885aaddfc87501daac76b3be"),
         ("nature/terrain", "1e4789b5cc631aa1dd3c05bdb4c529cc12a3a50515f7f6c1fa194d02e31e8d06"),
@@ -110,24 +109,25 @@ fn the_ci_preset_generates_the_same_bytes_on_every_machine() {
 
 /// The nature zone's part (M6 W1), pinned whole at `ci` and `budget`: blake3 over each of its files' paths,
 /// lengths and bytes, in path order, as the `ci` tree's folders are above. Its terrain, water, scatter and
-/// tufts are integer hashes, the four operations, `floor`, `ceil` and `sqrt`, so these hold on every machine. A
+/// cover are integer hashes, the four operations, `floor`, `ceil` and `sqrt`, so these hold on every machine. A
 /// package that fills one of its areas moves them on purpose (m6-plan, W1): pin them again then, and the
-/// orchestrator re-baselines the units the change moves. W21's ground look (its surfaces, rock, tint and layer order)
-/// moved them last, after N15's bloom scatter, W24's weather states, G4b's foliage documents (`FoliageDocument` 5),
-/// W1b's `all` rail, W20's day and desaturation, Y9's `day` rail and the bench days' morning key, H5's floaters, V9's
-/// ambient life and V10's lamps along the walk.
+/// orchestrator re-baselines the units the change moves. G11's meadow moved them last (its cover, the clearing's
+/// short grass, its grass rules and groves, and W1's tufts gone), after W21's ground look (its surfaces, rock, tint and
+/// layer order), N15's bloom scatter, W24's weather states, G4b's foliage documents (`FoliageDocument` 5), W1b's `all`
+/// rail, W20's day and desaturation, Y9's `day` rail and the bench days' morning key, H5's floaters, V9's ambient life
+/// and V10's lamps along the walk.
 #[test]
 fn the_nature_zone_generates_the_same_bytes_on_every_machine() {
     const PINNED: &[(Preset, &str)] = &[
         (
             Preset::Ci,
-            "524aaee7ce0ac312a1834a7175ed821dab00be7ef7e2247cba23da654690b80e \
-             f327950972863092acf83f1fe07bcd96de6de5a853245f053d56d6098be47386",
+            "4beb8b8e13bb09ca4c5a3c1649ea81459c236635a81374f4d686ab8718e24141 \
+             2fbb52da383421f2d4277a352e1be6ccd246b78894624f25d787aa64fc9dafa1",
         ),
         (
             Preset::Budget,
-            "070f2837bf2e2bc94ec1b419f6c4eefd214c94278f82621aabc7a1631b98b671 \
-             3be6c84fae005413261cade147f3e341fe09f4fa0ed783cc4c14a35a77aa583a",
+            "15c747ac6626d74e94c31a275e49ffa3029d6c69a6762d716070b13177be14b2 \
+             f64a169fd13e2f2ecc42f084bf5bb6d70ad1ce08f4dd77309b150c26f1e8be98",
         ),
     ];
     let dir = TempDir::new("bench_nature");
@@ -166,9 +166,9 @@ fn a_preset_scales_the_district_and_the_cast() {
     assert_eq!(count(Preset::Ci, ".ptex.ron"), 4 * 3 + 5 * 3);
     assert_eq!(count(Preset::Budget, ".ptex.ron"), 160 * 3 + 5 * 3);
     // The cast's models, the trees' four species at three ages, the ground cover's thirteen variants (M6 G6b, and
-    // G10's two vines), and the nature zone's 32 × 20 terrain cells, its grass tuft and its floaters' four meshes
+    // G10's two vines), and the nature zone's 32 × 20 terrain cells and its floaters' four meshes
     // (M6 H5) at every preset.
-    let nature = 32 * 20 + 1 + 4;
+    let nature = 32 * 20 + 4;
     assert_eq!((count(Preset::Ci, ".vrm"), count(Preset::Ci, ".glb")), (1, 3 + 12 + 13 + nature));
     assert_eq!((count(Preset::Budget, ".vrm"), count(Preset::Budget, ".glb")), (3, 3 + 6 + 12 + 13 + nature));
 

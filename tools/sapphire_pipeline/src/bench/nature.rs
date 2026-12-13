@@ -7,7 +7,7 @@
 //!
 //! | File | What |
 //! |---|---|
-//! | `nature.ron` | [`BenchNature`]: the hills, the named areas, the trees, the grass, the walks, the look, the probes and each preset's scale |
+//! | `nature.ron` | [`BenchNature`]: the hills, the named areas, the trees, the walks, the look, the probes and each preset's scale |
 //! | `nature_day.ron` | The zone's day (M6 W20): the look-dev town's sunrise, morning, midday, afternoon and golden hour brought to open land, Y9's morning, and the district's dusk and night keys word for word |
 //! | `nature.weather.ron` | The weather states its plan and the units' arms name: the shipped presets |
 //! | `day.weather_plan.ron`, `day_sandstorm.weather_plan.ron` | Exit test 15's day (M6 Y9) and its sandstorm arm: plans the sandbox lays over the zone's own (`--weather-plan`), walked by the `day` rail; never cooked |
@@ -56,14 +56,13 @@
 //!   (`fog_volumes`' `cave_dark` and `lights`).
 //! - **Trees** (`trees`): the trees part's species at their ages (`bench/trees/`, by ID), instances on a jittered
 //!   grid sparse over the meadow, clear of water, the clearing and the walks.
-//! - **The forest** (M6 G2b, [`forest`], `forest.foliage.ron`): the forest block's trees, G6b's cover and its
-//!   grass as a foliage document the zone names, which the scatter cook places in the block's cells and the
-//!   foliage field draws.
+//! - **The forest and the meadow's grass** (M6 G2b, M6 G11, [`forest`], `forest.foliage.ron`): the forest block's
+//!   trees in groves, G6b's cover and grass, and the open meadow's grass and flowers, as a foliage document the zone
+//!   names: the scatter cook places its rules' plants in the block's cells, and the grass grows about the camera
+//!   (W15a) where the terrain's cover says, `meadow_cover`'s over the meadow: 60 to 90% with bare patches, none on a
+//!   walk, by the water or on the clearing.
 //! - **Floaters** (M6 H5, [`floaters`]): lily pads, crates and a small boat on the lake, two tethered crates on the
 //!   river and a line of buoys along the coast's sea, each its own mesh, riding the water's waves.
-//! - **Grass** (`grass`): one generated tuft of blades with W6's foliage stream (blades lit as the ground, by
-//!   `NormalTransfer::Up`), instanced on a jittered grid near the walks and about the clearing. G1a's scatter cook
-//!   takes this over.
 //! - **The look:** `nature_day.ron` and a weather plan over `nature.weather.ron` (clear by day, rain from 19:00),
 //!   wind and fog; no sky of its own, by decision (M6 W20): the sandbox draws the look-dev town's (its cumulus lit
 //!   by the key light) in every zone, so a copy named here changed no pixel and packed the town's maps a second
@@ -92,7 +91,7 @@
 //!
 //! # Presets
 //!
-//! A preset changes only the grounds' texture size and how dense the trees and grass stand ([`NatureScale`]):
+//! A preset changes only the grounds' texture size and how dense the trees and the forest's cover stand ([`NatureScale`]):
 //! the layout, terrain, water, walks and the simulation half are every preset's, so one replay plays on any. The
 //! phones' tree is the desktop's.
 //!
@@ -109,8 +108,8 @@ use std::path::Path;
 use bevy_reflect::TypePath;
 use sapphire_assets::AssetId;
 use sapphire_assets::material::{
-    DetailNormal, DistanceStylization, EnvironmentMaterial, FoliageGradient, FoliageMaterial, GerstnerWave,
-    MaterialDocument, Terminator, TerrainMaterial, TerrainSlope, Translucency, WaterMaterial, Waves, Wind,
+    DetailNormal, DistanceStylization, EnvironmentMaterial, GerstnerWave, MaterialDocument, Terminator,
+    TerrainMaterial, TerrainSlope, WaterMaterial, Waves,
 };
 use sapphire_reflect::Versioned;
 use sapphire_synthetic_zone::nature as simulation;
@@ -132,7 +131,6 @@ use serde_json::json;
 
 use super::{BenchError, Preset, Presets, Source, asset_id, document_bytes, read_document};
 use crate::ambience::AmbienceSettings;
-use crate::bake::foliage::{FoliageSettings, NormalTransfer};
 use crate::colliders::ColliderSettings;
 use crate::cook::Cook;
 use crate::foliage::FoliageDocumentSettings;
@@ -185,12 +183,8 @@ const SLOPE_END: f32 = 48.0;
 /// their looks there and the forest floor, under its trees, stands in as the meadow. A ground not named here
 /// follows them, in the areas' order.
 const LAYER_ORDER: [&str; 5] = ["meadow", "sand", "rock", "snow", "forest_floor"];
-/// The grass tuft's one slot.
-pub const BLADES_SLOT: &str = "blades";
-/// The grass tuft's model, in the part's output.
-pub const GRASS: &str = "grass/tuft.glb";
 
-/// The most trees or grass tufts a preset may stand: well under a zone's entries, so a typo can't make millions.
+/// The most trees a preset may stand: well under a zone's entries, so a typo can't make millions.
 const MAX_SCATTERED: usize = 100_000;
 /// How far apart a walk's points are laid, in metres, each at the terrain's height.
 const WALK_STEP: f32 = 8.0;
@@ -231,7 +225,6 @@ pub struct BenchNature {
     pub areas: Vec<Area>,
     /// The tree models the zone stands, by the trees part's species and ages (`bench/trees/`).
     pub trees: Vec<TreeKind>,
-    pub grass: Grass,
     /// Half the width kept clear of trees and grass along every walk, in metres.
     pub corridor: f32,
     pub walks: Vec<WalkRail>,
@@ -264,8 +257,9 @@ pub struct BenchNature {
 impl Versioned for BenchNature {
     /// 1: M6 W1. 2: M6 W13a, the hills and each area's rectangle and shape moved into the simulation's code
     /// (`sapphire_synthetic_zone::nature::land`), since the zone stands on its terrain.
-    /// 3: M6 V3, the zone's `lights`.
-    const VERSION: u32 = 3;
+    /// 3: M6 V3, the zone's `lights`. 4: M6 G11, the meadow's grass is the foliage document's, so `grass`, W1's
+    /// tufts, is gone, and `grass_spacing` is `cover_spacing`.
+    const VERSION: u32 = 4;
 }
 
 /// A named area of the zone: a rectangle a later package fills, plain ground until then. Its rectangle and how
@@ -293,24 +287,6 @@ pub struct TreeKind {
     /// Those of `ages` drawn as impostors past the last level (M6 W16): six at most over the zone's trees.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub impostors: Vec<String>,
-}
-
-/// The grass tuft: blades in a disc, and where tufts stand.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Grass {
-    pub blades: u32,
-    /// The disc's radius, in metres.
-    pub radius: f32,
-    /// A blade's least and greatest height, and its width at the root, in metres.
-    pub height: [f32; 2],
-    pub width: f32,
-    /// Linear RGB at a blade's root and tip.
-    pub root: [f32; 3],
-    pub tip: [f32; 3],
-    pub wind: Wind,
-    /// How far from a walk, or from the clearing's middle, tufts stand, in metres.
-    pub reach: f32,
 }
 
 /// A rail through the zone, its points `(x, z)`: the terrain gives each its height.
@@ -354,10 +330,11 @@ pub struct NatureGrid {
 pub struct NatureScale {
     /// Texels on a side of every ground map.
     pub texture_size: u32,
-    /// Metres between the forest's trees, between the meadow's, and between grass tufts.
+    /// Metres between the forest's trees, between the meadow's, and the spacing the forest's bushes, ferns and
+    /// flowers thin with. Grass is every preset's, as it's placed at run time and no cook holds it.
     pub forest_spacing: f32,
     pub meadow_spacing: f32,
-    pub grass_spacing: f32,
+    pub cover_spacing: f32,
     /// Terrain quads along a cell's side.
     pub tile_quads: u32,
     /// The probe grid's bricks' spacing, in metres, on each cook: `ci` proves the route with a coarse grid and
@@ -432,17 +409,10 @@ pub fn generate(dir: &Path, preset: Preset, _cook: Cook) -> Result<Vec<Source>, 
             closed: false,
         })
         .collect();
-    let corridors: Vec<&WalkRail> = nature.walks.iter().filter(|walk| walk.corridor).collect();
-    let near_walk =
-        |at: [f32; 2], reach: f32| corridors.iter().any(|walk| from_polyline(at, &walk.points) < reach);
     // Where nothing scattered stands: water, the clearing's flat ground, a walk's corridor, the zone's edge.
+    let kept_clear = corridors(&nature);
     let open = |at: [f32; 2]| {
-        land.water_reach(at) > WATER_CLEAR
-            && !near_walk(at, nature.corridor)
-            && (at[0] - simulation::CLEARING[0]).abs().max((at[1] - simulation::CLEARING[1]).abs())
-                > simulation::FLAT_HALF + 4.0
-            && at[0].abs() < half_x - 4.0
-            && at[1].abs() < half_z - 4.0
+        nature.open_at(at, &kept_clear) && at[0].abs() < half_x - 4.0 && at[1].abs() < half_z - 4.0
     };
 
     // Trees: dense in the forest's areas, sparse in no area at all.
@@ -462,20 +432,8 @@ pub fn generate(dir: &Path, preset: Preset, _cook: Cook) -> Result<Vec<Source>, 
             .into_iter()
             .filter(|&(at, _)| !nature.areas.iter().any(|area| area.contains(at))),
     );
-    let grass_reach = nature.grass.reach;
-    let grass: Vec<([f32; 2], u32)> =
-        scatter([-half_x, -half_z], [half_x, half_z], scale.grass_spacing, 0x6772_6173, &|at| {
-            open(at)
-                && !nature.areas.iter().any(|area| area.contains(at))
-                && (near_walk(at, grass_reach + nature.corridor)
-                    || distance(at, simulation::CLEARING) < grass_reach + simulation::FLAT_HALF)
-        });
-    if trees.len() > MAX_SCATTERED || grass.len() > MAX_SCATTERED {
-        return Err(invalid(format!(
-            "{preset}: {} trees and {} tufts: at most {MAX_SCATTERED} each",
-            trees.len(),
-            grass.len()
-        )));
+    if trees.len() > MAX_SCATTERED {
+        return Err(invalid(format!("{preset}: {} trees: at most {MAX_SCATTERED}", trees.len())));
     }
     let stand = |mesh: AssetId, (at, roll): ([f32; 2], u32)| Instance {
         id: String::new(),
@@ -493,18 +451,10 @@ pub fn generate(dir: &Path, preset: Preset, _cook: Cook) -> Result<Vec<Source>, 
         .map(|&(at, roll)| stand(models[noise::hash(roll) as usize % models.len()], (at, roll)))
         .collect();
     instances.extend(tree_instances.iter().cloned());
-    let grass_id = asset_id(PART, GRASS);
-    instances.extend(grass.iter().map(|&spot| stand(grass_id, spot)));
     // The floaters (M6 H5): on the lake, the river and the sea, each its own mesh.
     let (floater_sources, floater_instances) = floaters::floaters(&ground)?;
     sources.extend(floater_sources);
     instances.extend(floater_instances);
-    sources.push(grass_sources(&nature.grass)?);
-    sources.push(Source::asset(
-        "grass/grass.material.ron",
-        document_bytes(&grass_material(&nature.grass)),
-        ImportSettings::Material(MaterialSettings::default()),
-    ));
     sources.push(Source::asset(
         LAKE_MATERIAL,
         document_bytes(&lake_material()),
@@ -747,15 +697,6 @@ fn check(nature: &BenchNature, scale: NatureScale) -> Result<(), String> {
     if nature.trees.is_empty() || nature.trees.iter().any(|kind| kind.ages.is_empty()) {
         return Err("`trees` names at least one species, each at an age".to_owned());
     }
-    let Grass { blades, radius, height, width, reach, .. } = nature.grass;
-    if !(1..=512).contains(&blades)
-        || !(0.1..=4.0).contains(&radius)
-        || !(0.05 <= height[0] && height[0] <= height[1] && height[1] <= 2.0)
-        || !(0.005..=0.5).contains(&width)
-        || !(0.0..=256.0).contains(&reach)
-    {
-        return Err("`grass` is 1 to 512 blades in a disc of 0.1 to 4 m, at most 2 m tall".to_owned());
-    }
     if !nature.walks.iter().any(|walk| walk.name == WALK) {
         return Err(format!("`walks` has no `{WALK}`, the nature walk's"));
     }
@@ -773,7 +714,7 @@ fn check(nature: &BenchNature, scale: NatureScale) -> Result<(), String> {
         texture_size,
         forest_spacing,
         meadow_spacing,
-        grass_spacing,
+        cover_spacing,
         tile_quads,
         probe_spacing,
     } = scale;
@@ -790,7 +731,7 @@ fn check(nature: &BenchNature, scale: NatureScale) -> Result<(), String> {
     if !texture_size.is_power_of_two() || !(64..=4096).contains(&texture_size) {
         return Err("`texture_size` is a power of two from 64 to 4,096".to_owned());
     }
-    if [forest_spacing, meadow_spacing, grass_spacing].iter().any(|spacing| !(1.0..=512.0).contains(spacing))
+    if [forest_spacing, meadow_spacing, cover_spacing].iter().any(|spacing| !(1.0..=512.0).contains(spacing))
     {
         return Err("every spacing is 1 to 512 m".to_owned());
     }
@@ -825,6 +766,25 @@ impl BenchNature {
     fn ground_at(&self, at: [f32; 2]) -> &str {
         self.areas.iter().find(|area| area.contains(at)).map_or(&self.ground, |area| &area.ground)
     }
+
+    /// Whether grass may grow at `at`: clear of the water and of `corridors`, the walks that keep one.
+    fn dry_and_clear(&self, at: [f32; 2], corridors: &[&WalkRail]) -> bool {
+        Land.water_reach(at) > WATER_CLEAR
+            && corridors.iter().all(|walk| from_polyline(at, &walk.points) >= self.corridor)
+    }
+
+    /// Whether a tree may stand at `at`: clear of the water, of the clearing's flat ground and of `corridors`, the
+    /// walks that keep one.
+    fn open_at(&self, at: [f32; 2], corridors: &[&WalkRail]) -> bool {
+        self.dry_and_clear(at, corridors)
+            && (at[0] - simulation::CLEARING[0]).abs().max((at[1] - simulation::CLEARING[1]).abs())
+                > simulation::FLAT_HALF + 4.0
+    }
+}
+
+/// The walks plants keep clear of.
+fn corridors(nature: &BenchNature) -> Vec<&WalkRail> {
+    nature.walks.iter().filter(|walk| walk.corridor).collect()
 }
 
 /// The land, as the simulation's code has it ([`land`]), and what the generator makes of it.
@@ -1075,7 +1035,7 @@ fn push_triangle(geometry: &mut Geometry, [a, b, c]: [u32; 3]) {
 }
 
 /// The zone's probe grid: its box from the document over the walks' ground, seeing every terrain tile and tree
-/// whose middle stands in it, under the zone's day. Grass is left out: a tuft is too small to light the grid.
+/// whose middle stands in it, under the zone's day. Grass is left out: a clump is too small to light the grid.
 fn probe_grid(
     grid: &NatureGrid,
     spacing: PerCook<f32>,
@@ -1129,8 +1089,8 @@ fn terrain_stems(nature: &BenchNature) -> Vec<&str> {
 }
 
 /// The zone's terrain (M6 W13a): a tile a cell from the land's code ([`land::tile`]), its control map naming
-/// each sample's ground as a layer, its tint the grounds' macro tint (M6 W21, [`macro_tint`]), its cover the forest
-/// block's grass (M6 W15a), the layer table of the zone's grounds (in [`terrain_stems`]' order; a ground past the
+/// each sample's ground as a layer, its tint the grounds' macro tint (M6 W21, [`macro_tint`]), its cover the zone's
+/// grass ([`grass_cover`]), the layer table of the zone's grounds (in [`terrain_stems`]' order; a ground past the
 /// fourth stands in as the zone's own on Mobile-Low) and the terrain document naming them.
 /// Returns the document's ID, which the zone names.
 fn terrain_sources(
@@ -1193,6 +1153,7 @@ fn terrain_sources(
     table.check().map_err(|error| format!("its terrain's layers: {error}"))?;
     let layer =
         |stem: &str| stems.iter().position(|held| *held == stem).expect("every ground is a layer") as u8;
+    let corridors = corridors(nature);
     let mut tiles = Vec::new();
     for cell in land::CELLS.iter() {
         let mut tile = land::tile(cell);
@@ -1218,10 +1179,7 @@ fn terrain_sources(
                         mixed.round() as u8
                     })
                 });
-                // The forest's grass grows on its block whole (M6 W15a), as its layer's outline says off the
-                // terrain: a full cover of its one layer there, bare everywhere else.
-                let grassy = nature.areas.iter().any(|area| area.forest && area.land().contains(at));
-                tile.cover[index] = if grassy { [255, forest::GRASS_LAYER] } else { [0, 0] };
+                tile.cover[index] = grass_cover(nature, &corridors, at);
             }
         }
         let path = format!("{TERRAIN_DIR}/{PART}.{}.{}{TILE_SUFFIX}", cell.x, cell.z);
@@ -1250,6 +1208,65 @@ fn terrain_sources(
     ));
     sources.push(Source::asset(path, document_bytes(&document), ImportSettings::Terrain(Default::default())));
     Ok(id)
+}
+
+/// The terrain's cover at `at`: how dense grass grows there and of which of the foliage document's layers (M6 W15a).
+/// The forest's grows on its block whole, as its layer's outline says off the terrain; the open meadow's (M6 G11) by
+/// [`meadow_cover`], easing into the fight's clearing, whose short grass is thinner ([`clearing_cover`]); none on any
+/// other ground, on a walk or by the water. All of it thins to nothing as the ground steepens ([`grass_slope`]). A
+/// function of the place alone, so neighbouring tiles agree on their shared edge.
+fn grass_cover(nature: &BenchNature, corridors: &[&WalkRail], at: [f32; 2]) -> [u8; 2] {
+    let (share, layer) = match nature.areas.iter().find(|area| area.contains(at)) {
+        Some(area) if area.forest => (1.0, forest::FOREST_LAYER),
+        Some(_) => return [0, 0],
+        None if !nature.dry_and_clear(at, corridors) => return [0, 0],
+        None => {
+            let out = out_of_clearing(at);
+            let share = clearing_cover(at) * (1.0 - out) + meadow_cover(at) * out;
+            // The rim's clumps are of one or the other, more of the meadow's the farther out, so its tall grass
+            // comes in by tufts and not along a line.
+            let tuft = 0.5 + 0.5 * land::value_noise(at[0] / 1.9, at[1] / 1.9, 0x636c);
+            (share, if tuft < out { forest::MEADOW_LAYER } else { forest::CLEARING_LAYER })
+        }
+    };
+    [(share * grass_slope(at) * 255.0).round() as u8, layer]
+}
+
+/// How dense the open meadow's grass grows at `at` (M6 G11), as a share: 0.6 to 0.9 in broad swells, and nothing in
+/// bare patches some ten metres across, whose edges thin out over a metre or two.
+fn meadow_cover(at: [f32; 2]) -> f32 {
+    let noise = |scale: f32, salt: u32| land::value_noise(at[0] / scale, at[1] / scale, salt);
+    let swell = 0.6 + 0.15 * (1.0 + noise(38.0, 0x6d63));
+    let patch = 0.7 * noise(17.0, 0x6d64) + 0.3 * noise(6.0, 0x6d65);
+    swell * land::smoothstep(-0.56, -0.42, patch)
+}
+
+/// How dense the short grass of the fight's clearing grows at `at` (M6 G11), as a share: 0.3 to 0.5, so the ground
+/// and what a fight lays on it show between the clumps.
+fn clearing_cover(at: [f32; 2]) -> f32 {
+    0.4 + 0.1 * land::value_noise(at[0] / 9.0, at[1] / 9.0, 0x636d)
+}
+
+/// How far `at` is out of the fight's clearing (M6 G11): 0 over its inner ground, 1 in the meadow, easing between over
+/// a rim some 14 metres wide about the edge of its flat square, which a slow noise bends so that it reads as no square.
+fn out_of_clearing(at: [f32; 2]) -> f32 {
+    let [x, z] = [0, 1].map(|axis| (at[axis] - simulation::CLEARING[axis]).abs());
+    // A square with its corners rounded off.
+    let corner = simulation::FLAT_HALF * 0.5;
+    let past = [(x - corner).max(0.0), (z - corner).max(0.0)];
+    let reach = corner + (past[0] * past[0] + past[1] * past[1]).sqrt();
+    let bend = 5.0 * land::value_noise(at[0] / 13.0, at[1] / 13.0, 0x636e);
+    land::smoothstep(simulation::FLAT_HALF - 12.0, simulation::FLAT_HALF + 2.0, reach + bend)
+}
+
+/// The cosines of the slopes the grass starts to thin at, 26 degrees, and is gone by, [`forest::GRASS_SLOPE`]'s 32: the
+/// terrain's rock shows from about there (M6 W21).
+const GRASS_THINS: f32 = 0.898_794;
+const GRASS_ENDS: f32 = 0.848_048;
+
+/// How much of its grass the ground at `at` keeps for its slope (M6 G11).
+fn grass_slope(at: [f32; 2]) -> f32 {
+    land::smoothstep(GRASS_ENDS, GRASS_THINS, Land.normal(at, SPACING)[1])
 }
 
 /// Where the cell mesh of the cell `[column, row]` cells from the zone's north-west corner is written: the ground of
@@ -1448,64 +1465,6 @@ fn map_name(map: SurfaceMap) -> &'static str {
         SurfaceMap::Color => "color",
         SurfaceMap::Normal => "normal",
         SurfaceMap::Mask => "mask",
-    }
-}
-
-/// The grass tuft: `blades` blades in a disc, each a narrow triangle from a root on the ground to a leaning tip,
-/// both faces wound outward (opaque foliage culls back faces), with W6's foliage stream, lit as the ground.
-fn grass_sources(grass: &Grass) -> Result<Source, BenchError> {
-    let mut geometry = Geometry::default();
-    for blade in 0..grass.blades {
-        let roll = |salt: u32| unit(seed(&[0x626c_6164, blade, salt]));
-        // A point in the disc, by rejection-free square-root spread on a whole number of turns' sixteenths.
-        let r = grass.radius * roll(0).sqrt();
-        let [c, s] = sapphire_synthetic_zone::DIRECTIONS[(seed(&[blade, 1]) % 16) as usize];
-        let root = [r * c, 0.0, r * s];
-        let [lc, ls] = sapphire_synthetic_zone::DIRECTIONS[(seed(&[blade, 2]) % 16) as usize];
-        let height = grass.height[0] + (grass.height[1] - grass.height[0]) * roll(3);
-        let lean = height * 0.3 * roll(4);
-        let tip = [root[0] + lc * lean, height, root[2] + ls * lean];
-        // The blade's width lies across its lean.
-        let half = [-ls * grass.width * 0.5, 0.0, lc * grass.width * 0.5];
-        let base = geometry.positions.len() as u32;
-        for at in
-            [[root[0] - half[0], 0.0, root[2] - half[2]], [root[0] + half[0], 0.0, root[2] + half[2]], tip]
-        {
-            geometry.positions.push(at);
-            geometry.normals.push([0.0, 1.0, 0.0]);
-            geometry.uvs.push([0.5, 1.0 - at[1] / height]);
-        }
-        geometry.indices.extend([base, base + 1, base + 2, base, base + 2, base + 1]);
-    }
-    let mesh = MeshSettings {
-        lods: LodSettings::none(),
-        materials: BTreeMap::from([(BLADES_SLOT.to_owned(), asset_id(PART, "grass/grass.material.ron"))]),
-        foliage: Some(FoliageSettings {
-            normals: NormalTransfer::Up,
-            slots: vec![BLADES_SLOT.to_owned()],
-            blend: 1.0,
-            ..FoliageSettings::default()
-        }),
-        ..MeshSettings::default()
-    };
-    Ok(Source::asset(GRASS, glb("tuft", &[(BLADES_SLOT, &geometry)]), ImportSettings::Gltf(mesh)))
-}
-
-/// The blades' material: opaque, its gradient root to tip, swaying in the zone's wind.
-fn grass_material(grass: &Grass) -> FoliageMaterial {
-    FoliageMaterial {
-        base_color: [1.0; 4],
-        alpha_cutoff: 0.0,
-        wrap: 0.5,
-        terminator_width: 0.16,
-        terminator_growth: 0.006,
-        shadow_tint: [0.95, 0.95, 1.08],
-        canopy_occlusion: 0.0,
-        translucency: Translucency { strength: 0.0, ..Translucency::default() },
-        gradient: FoliageGradient { root: grass.root, tip: grass.tip },
-        wind: grass.wind,
-        distance: DistanceStylization { start: 15.0, end: 140.0, desaturation: tree::DESATURATION },
-        ..FoliageMaterial::default()
     }
 }
 

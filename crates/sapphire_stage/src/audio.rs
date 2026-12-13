@@ -34,7 +34,9 @@
 //! ([`DeviceAudio::set_voice_language`]), which starts as `LocaleSettings`' default and is the
 //! player's to change, apart from the text's. A line that language lacks is spoken in
 //! [`BASE_VOICE_LANGUAGE`], and one neither has is its caption alone (M6 U13a): `AudioStats`' `lines_in_base`
-//! and `lines_missing` count each, in the stats line and the overlay.
+//! and `lines_missing` count each, in the stats line and the overlay. A line whose cue won't load or whose take won't
+//! decode is left out of its table and falls back alone, counted in `lines_unloaded` (M6 Z3); an effect's that won't
+//! is an error.
 //!
 //! A conversation's line with a voice (M5 C6) comes as [`CueSounds::speech`]: the mixer starts it, holds it
 //! through a pause and cuts it at the next line, and [`DeviceAudio::said`] reads the sound's cooked mouth
@@ -744,6 +746,7 @@ impl DeviceAudio {
             lines = stats.lines_asked,
             lines_in_base = stats.lines_in_base,
             lines_missing = stats.lines_missing,
+            lines_unloaded = stats.lines_unloaded,
             phase_changes = stats.music_phase_changes,
             transitions = stats.music_transitions,
             stingers = stats.music_stingers,
@@ -1047,18 +1050,47 @@ fn read(
     }
     let lines: HashSet<AssetId> =
         voices.iter().flat_map(|lines| lines.lines.iter().map(|line| line.cue)).collect();
+    // A line's cue alone, which no effect or zone shares: one that won't load leaves its lines out (M6 Z3), and
+    // they fall back as lines their language lacks do (plan §3, "Voice languages": per line). Any other is fatal.
+    // The score's stingers aren't known yet: one that's a line's cue too is loaded again with them, fatally.
+    let mut line_cues = lines_alone(sounds, &[], lines.iter().copied());
     let mut cues = sounds.cues.clone();
     cues.extend(lines.iter().copied());
     cues.extend(sounds.ambience.iter().copied());
     cues.sort_unstable();
     cues.dedup();
-    let mut cues = cues
-        .iter()
-        .map(|&id| {
-            let (cue, sounds) = content.load_cue(id, &mut read, renderer, gpu)?;
-            Ok((id, cue, sounds))
+    // A line's cue a residency settled without making ready (M6 Z3: it failed, or no mounted pack has it) is left
+    // out as it is. Loading it again would retry it, and wait on the frame for it to fail again, where a residency's
+    // read waits on nothing. The boot's read, which waits on everything, loads each again.
+    let unready: Vec<(AssetId, String)> = match &held {
+        Some(held) => {
+            (line_cues.iter()).filter_map(|&id| content.unready_cue(held, id).map(|why| (id, why))).collect()
+        }
+        None => Vec::new(),
+    };
+    let mut load = |id: AssetId| match unready.iter().find(|(unready, _)| *unready == id) {
+        Some((_, why)) => Err(AppInitError::msg(format!("the cue {id}: {why}"))),
+        None => content.load_cue(id, &mut read, renderer, gpu),
+    };
+    let mut unloaded = Vec::new();
+    let mut cues = (cues.iter())
+        .filter_map(|&id| match load(id) {
+            Ok((cue, sounds)) => Some(Ok((id, cue, sounds))),
+            Err(error) if line_cues.binary_search(&id).is_ok() => {
+                tracing::warn!(
+                    target: LOG_TARGET,
+                    cue = %id,
+                    %error,
+                    "a voice line's cue didn't load: its lines fall back to the base language or their captions"
+                );
+                unloaded.push(id);
+                None
+            }
+            Err(error) => Some(Err(error)),
         })
         .collect::<Result<Vec<_>, AppInitError>>()?;
+    let lines_unloaded = leave_out_lines(&mut voices, &unloaded);
+    line_cues.retain(|id| !unloaded.contains(id));
     let score = match sounds.score {
         Some(id) => {
             Some(content.load_score(id, &mut read, renderer, gpu).map(|(score, stems)| (id, score, stems))?)
@@ -1075,6 +1107,8 @@ fn read(
             cues.push((id, cue, sounds));
         }
     }
+    // A stinger is an effect, whose sound that won't decode is fatal, even where a line speaks by it too.
+    let line_cues = lines_alone(sounds, &stingers, line_cues.into_iter());
     let uses = sound_uses(
         sounds,
         &stingers,
@@ -1136,7 +1170,34 @@ fn read(
         );
     }
     let mix = sounds.mix.map(|id| content.load_mix(id, renderer, gpu)).transpose()?;
-    Ok(Read { cues, score, voices, mix, kept, ambience, ambience_streams, took: stopwatch.elapsed() })
+    Ok(Read {
+        cues,
+        score,
+        voices,
+        line_cues,
+        lines_unloaded,
+        mix,
+        kept,
+        ambience,
+        ambience_streams,
+        took: stopwatch.elapsed(),
+    })
+}
+
+/// Takes the lines whose cue is one of `cues` out of `voices`' tables (M6 Z3): cues that didn't load or decode, each
+/// logged where it failed. How many lines went. A table left with none stays, so its language is still known to the
+/// mixer and isn't read again; each of its lines falls back.
+fn leave_out_lines(voices: &mut [VoiceLines], cues: &[AssetId]) -> u64 {
+    if cues.is_empty() {
+        return 0;
+    }
+    let mut left_out = 0;
+    for table in voices {
+        let before = table.lines.len();
+        table.lines.retain(|line| !cues.contains(&line.cue));
+        left_out += (before - table.lines.len()) as u64;
+    }
+    left_out
 }
 
 /// How each sound of `cues` and `score` is used, over all of them together, `sounds` and `stingers` saying what
@@ -1149,6 +1210,20 @@ fn sound_uses<'a>(
     score: Option<&Score>,
 ) -> SoundUses {
     sound_uses_of(cues.map(|(id, cue)| (cue_role(sounds, stingers, &id), cue)), score)
+}
+
+/// Of `lines`, the voice lines' cues, those the load takes for a line's alone ([`cue_role`]), sorted: those whose
+/// lines a cue or sound that won't load leaves out (M6 Z3), where any other cue's is fatal.
+fn lines_alone(
+    sounds: &ShowSounds,
+    stingers: &[AssetId],
+    lines: impl Iterator<Item = AssetId>,
+) -> Vec<AssetId> {
+    let mut alone: Vec<AssetId> =
+        lines.filter(|id| cue_role(sounds, stingers, id) == CueRole::Line).collect();
+    alone.sort_unstable();
+    alone.dedup();
+    alone
 }
 
 /// What the load takes a cue for, the one rule [`sound_uses`] holds its sounds by and the zone's held cues are seeded
@@ -1201,6 +1276,10 @@ struct Read {
     cues: Vec<ReadCue>,
     score: Option<ReadScore>,
     voices: Vec<VoiceLines>,
+    /// The cues of `cues` only a voice line uses, sorted: one whose sound won't decode leaves its lines out (M6 Z3).
+    line_cues: Vec<AssetId>,
+    /// The lines left out of `voices` because their cue didn't load (M6 Z3).
+    lines_unloaded: u64,
     mix: Option<Mix>,
     /// The streamed sounds whose cooked copies the asset server still holds after the read (M6 U8b): none, the
     /// mixer's copy being the one resident.
@@ -1215,54 +1294,66 @@ struct Read {
 
 impl Read {
     /// Each sound held as [`Holding::of`] says, those held whole decoded: [`load`]'s second half, wherever it runs.
-    /// A streamed sound is never decoded; each stem's and line's choice is logged.
+    /// A streamed sound is never decoded; each stem's and line's choice is logged. A line's sound that won't decode
+    /// leaves its cue's lines out (M6 Z3); any other sound that won't is an error.
     fn decode(self) -> Result<Loaded, String> {
         let stopwatch = Stopwatch::start();
         let mut mouths = HashMap::new();
-        let mut hold = |sounds: Vec<(AssetId, Sound, SoundUse)>| {
-            sounds
-                .into_iter()
-                .map(|(id, mut sound, used)| {
-                    // The line's mouth is the mixer's to read, out of the sound either way.
-                    if let Some(mouth) = sound.mouth.take() {
-                        mouths.insert(id, mouth);
-                    }
-                    let holding = Holding::of(&sound, used);
-                    if used != SoundUse::Effect {
-                        let seconds = f64::from(sound.frames) / f64::from(sound.sample_rate.max(1));
-                        tracing::info!(
-                            target: LOG_TARGET,
-                            sound = %id,
-                            ?used,
-                            seconds = format_args!("{seconds:.2}"),
-                            ?holding,
-                            "a sound's holding"
-                        );
-                    }
-                    if holding.streams() {
-                        return Ok((id, Held::Streamed(Arc::new(sound))));
-                    }
-                    let decoded = sound.decode().map_err(|error| format!("the sound {id}: {error}"))?;
-                    Ok((id, Held::Whole(decoded)))
-                })
-                .collect::<Result<Vec<_>, String>>()
+        let mut failed = Vec::new();
+        let (mut cues, mut score) = {
+            let mut hold = |sounds: Vec<(AssetId, Sound, SoundUse)>| -> Vec<(AssetId, Held)> {
+                (sounds.into_iter())
+                    .filter_map(|(id, mut sound, used)| {
+                        // The line's mouth is the mixer's to read, out of the sound either way.
+                        if let Some(mouth) = sound.mouth.take() {
+                            mouths.insert(id, mouth);
+                        }
+                        let holding = Holding::of(&sound, used);
+                        if used != SoundUse::Effect {
+                            let seconds = f64::from(sound.frames) / f64::from(sound.sample_rate.max(1));
+                            tracing::info!(
+                                target: LOG_TARGET,
+                                sound = %id,
+                                ?used,
+                                seconds = format_args!("{seconds:.2}"),
+                                ?holding,
+                                "a sound's holding"
+                            );
+                        }
+                        if holding.streams() {
+                            return Some((id, Held::Streamed(Arc::new(sound))));
+                        }
+                        match sound.decode() {
+                            Ok(decoded) => Some((id, Held::Whole(decoded))),
+                            Err(error) => {
+                                failed.push((id, format!("the sound {id}: {error}")));
+                                None
+                            }
+                        }
+                    })
+                    .collect()
+            };
+            let cues: Vec<LoadedCue> =
+                self.cues.into_iter().map(|(id, cue, sounds)| (id, cue, hold(sounds))).collect();
+            // A score's stems loop whole, from their first frame.
+            let score = self.score.map(|(id, score, stems)| (id, score, hold(stems)));
+            (cues, score)
         };
-        let cues = self
-            .cues
-            .into_iter()
-            .map(|(id, cue, sounds)| Ok((id, cue, hold(sounds)?)))
-            .collect::<Result<Vec<_>, String>>()?;
-        let score = self
-            .score
-            .map(|(id, score, stems)| {
-                // A score's stems loop whole, from their first frame.
-                Ok::<_, String>((id, score, hold(stems)?))
-            })
-            .transpose()?;
+        let mut voices = self.voices;
+        let lines_unloaded = self.lines_unloaded
+            + leave_out_undecoded(
+                &mut cues,
+                score.as_mut(),
+                &mut voices,
+                &mut mouths,
+                &self.line_cues,
+                &failed,
+            )?;
         let loaded = Loaded {
             cues,
             score,
-            voices: self.voices,
+            voices,
+            lines_unloaded,
             mix: self.mix,
             mouths,
             kept: self.kept,
@@ -1294,6 +1385,65 @@ impl Read {
         );
         Ok(loaded)
     }
+}
+
+/// Takes the cues of `line_cues` that play a sound of `failed` (sounds that didn't decode) out of `cues`, and their
+/// lines out of `voices` (M6 Z3): how many lines went. Each sound a cue taken out brought that a cue kept plays goes
+/// to that cue, or to the score's stems if it's a stem (read with the cue, which is read first); the rest, and the
+/// failed sounds' mouths, go. An error, the sound's, if the score or any other cue plays one: a broken effect or score
+/// is a build's fault, and the game stops at its load.
+fn leave_out_undecoded(
+    cues: &mut Vec<LoadedCue>,
+    mut score: Option<&mut LoadedScore>,
+    voices: &mut [VoiceLines],
+    mouths: &mut HashMap<AssetId, MouthCurve>,
+    line_cues: &[AssetId],
+    failed: &[(AssetId, String)],
+) -> Result<u64, String> {
+    if failed.is_empty() {
+        return Ok(0);
+    }
+    let plays_failed = |sounds: &[AssetId]| failed.iter().find(|(id, _)| sounds.contains(id));
+    if let Some((_, score, _)) = score.as_deref()
+        && let Some((_, error)) = plays_failed(&score.sounds().collect::<Vec<_>>())
+    {
+        return Err(error.clone());
+    }
+    let mut left_out = Vec::new();
+    for (id, cue, _) in cues.iter() {
+        if let Some((_, error)) = plays_failed(&cue.sounds()) {
+            if line_cues.binary_search(id).is_err() {
+                return Err(error.clone());
+            }
+            tracing::warn!(
+                target: LOG_TARGET,
+                cue = %id,
+                %error,
+                "a voice line's sound didn't decode: its lines fall back to the base language or their captions"
+            );
+            left_out.push(*id);
+        }
+    }
+    let (gone, mut kept): (Vec<LoadedCue>, Vec<LoadedCue>) =
+        std::mem::take(cues).into_iter().partition(|(id, _, _)| left_out.contains(id));
+    for (_, _, sounds) in gone {
+        for (sound, held) in sounds {
+            let stems =
+                (score.as_deref_mut()).filter(|(_, score, _)| score.sounds().any(|stem| stem == sound));
+            if let Some((_, _, sounds)) = kept.iter_mut().find(|(_, cue, _)| cue.sounds().contains(&sound)) {
+                sounds.push((sound, held));
+            } else if let Some((_, _, stems)) = stems {
+                stems.push((sound, held));
+            } else {
+                mouths.remove(&sound);
+            }
+        }
+    }
+    for (sound, _) in failed {
+        mouths.remove(sound);
+    }
+    *cues = kept;
+    Ok(leave_out_lines(voices, &left_out))
 }
 
 /// Gives `system` what [`load`] loaded, the mix first.
@@ -1337,6 +1487,7 @@ fn add_sounds<B: AudioBackend>(system: &mut AudioSystem<B>, loaded: &mut Loaded)
     for lines in &loaded.voices {
         system.add_voice_lines(lines).map_err(|error| AppInitError::msg(format!("voice lines: {error}")))?;
     }
+    system.count_unloaded_lines(std::mem::take(&mut loaded.lines_unloaded));
     for (id, mouth) in std::mem::take(&mut loaded.mouths) {
         system.add_mouth(id, mouth);
     }
@@ -1677,6 +1828,8 @@ struct Loaded {
     cues: Vec<LoadedCue>,
     score: Option<LoadedScore>,
     voices: Vec<VoiceLines>,
+    /// The lines left out of `voices` because their cue didn't load or their sound didn't decode (M6 Z3).
+    lines_unloaded: u64,
     mix: Option<Mix>,
     /// The voice sounds' mouth curves, out of their sounds.
     mouths: HashMap<AssetId, MouthCurve>,
@@ -1693,6 +1846,7 @@ impl Loaded {
     /// cue at a time ([`decode_each`]), which brings no score, voice lines or mix.
     fn join(mut self, other: Self) -> Self {
         self.cues.extend(other.cues);
+        self.lines_unloaded += other.lines_unloaded;
         self.mouths.extend(other.mouths);
         self.kept += other.kept;
         self.ambience.extend(other.ambience);
@@ -2194,6 +2348,215 @@ mod tests {
         const VERSION: u32 = 1;
     }
 
+    /// M6 Z3 (plan §3, "Voice languages": per line): a line whose sound is cut short, so it won't decode, is left out
+    /// of its table and falls back alone, counted, while the rest of its language speaks. In the base language the
+    /// mixer still opens, and that line is its caption alone. An effect's sound that won't decode stays an error, a
+    /// score's stinger's too, even where a line speaks by the same cue.
+    #[test]
+    fn a_line_whose_sound_wont_decode_falls_back_alone() {
+        use sapphire_assets::cue::{Bus, CueNode, HitstopResponse};
+        use sapphire_assets::voice::VoiceLine;
+        use sapphire_audio::{LineKey, Spoken};
+
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content/vo/en/perfect-dodge.ogg");
+        // Under a second, so a line's take is held whole and decoded at the load.
+        let whole = Sound::from_vorbis(std::fs::read(path).unwrap()).unwrap();
+        let cut = Sound { vorbis: whole.vorbis[..whole.vorbis.len() / 2].to_vec(), ..whole.clone() };
+        assert!(cut.decode().is_err(), "a take cut short won't decode to its cooked length");
+        let [en_dodge, en_swap, ja_dodge, ja_swap] = [
+            "5c0e0000-0000-4000-8000-0000000002a1",
+            "5c0e0000-0000-4000-8000-0000000002a2",
+            "5c0e0000-0000-4000-8000-0000000002a3",
+            "5c0e0000-0000-4000-8000-0000000002a4",
+        ]
+        .map(AssetId::from_text);
+        let tables =
+            [("en", en_dodge, en_swap), ("ja", ja_dodge, ja_swap)].map(|(locale, dodge, swap)| VoiceLines {
+                locale: locale.to_owned(),
+                lines: vec![
+                    VoiceLine { key: "perfect-dodge".to_owned(), cue: dodge },
+                    VoiceLine { key: "swap-in".to_owned(), cue: swap },
+                ],
+            });
+        // Each line its own cue and take; `broken`'s takes cut short. `effects` are the show's and `stingers` the
+        // score's, not a line's alone.
+        let read = |broken: &[AssetId], effects: &[AssetId], stingers: &[AssetId]| {
+            let cues = [en_dodge, en_swap, ja_dodge, ja_swap].map(|id| {
+                let take = id.sub_asset("take");
+                let cue = Cue {
+                    play: CueNode::one_of(vec![take]),
+                    attenuation: None,
+                    bus: Bus::Voice,
+                    hitstop: HitstopResponse::Ignore,
+                    ..Cue::default()
+                };
+                let sound = if broken.contains(&id) { cut.clone() } else { whole.clone() };
+                (id, cue, vec![(take, sound, SoundUse::Line)])
+            });
+            let show = ShowSounds { cues: effects.to_vec(), ..ShowSounds::default() };
+            let line_cues = lines_alone(&show, stingers, [en_dodge, en_swap, ja_dodge, ja_swap].into_iter());
+            Read {
+                cues: cues.to_vec(),
+                score: None,
+                voices: tables.to_vec(),
+                line_cues,
+                lines_unloaded: 0,
+                mix: None,
+                kept: 0,
+                ambience: Vec::new(),
+                ambience_streams: Vec::new(),
+                took: Duration::ZERO,
+            }
+        };
+        let (dodge, swap) = (LineKey::of("perfect-dodge"), LineKey::of("swap-in"));
+
+        // A downloaded language's broken take: its other line is spoken in it, the broken one in the base.
+        let loaded = read(&[ja_swap], &[], &[]).decode().expect("a line that won't decode is no error");
+        let mut audio = OfflineAudio::with_loaded(loaded, None).expect("the mixer opens");
+        assert!(audio.set_voice_language("ja"));
+        let route = audio.voice_route();
+        assert_eq!(route.line(dodge), Spoken::Chosen(ja_dodge));
+        assert_eq!(route.line(swap), Spoken::Base(en_swap), "this line alone falls back");
+        assert_eq!(audio.stats().lines_unloaded, 1);
+
+        // The base language's: the mixer opens, its other line is spoken, and the broken one is its caption alone.
+        let loaded = read(&[en_swap], &[], &[]).decode().expect("a line that won't decode is no error");
+        let audio = OfflineAudio::with_loaded(loaded, None).expect("the mixer opens");
+        let route = audio.voice_route();
+        assert_eq!(route.language(), Some("en"));
+        assert_eq!(route.line(dodge), Spoken::Chosen(en_dodge));
+        assert_eq!(route.line(swap), Spoken::Unvoiced, "neither the chosen nor the base language has it");
+        assert_eq!(audio.stats().lines_unloaded, 1);
+
+        // The same take where an effect plays it too is a build's fault, a score's stinger as much as the show's.
+        let take = en_swap.sub_asset("take").to_string();
+        let error = read(&[en_swap], &[en_swap], &[]).decode().err();
+        assert!(error.is_some_and(|error| error.contains(&take)), "an effect's");
+        let error = read(&[en_swap], &[], &[en_swap]).decode().err();
+        assert!(error.is_some_and(|error| error.contains(&take)), "a stinger's");
+    }
+
+    /// M6 Z3 (plan §3, "Voice languages": per line), through the stage's load from packs: a voice table naming a
+    /// line whose cue is in no pack, whose take is cut short or whose take's cooked bytes are damaged, loads, and
+    /// only that line falls back, counted. The base language's at the mixer's opening, which still opens; a
+    /// downloaded language's as it joins, which still joins, its residency settling on the lines that won't load,
+    /// which its read leaves out as they are, loading nothing again.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn a_line_that_wont_load_falls_back_alone_in_the_base_and_a_downloaded_language() {
+        use sapphire_assets::cue::{Bus, CueNode, HitstopResponse};
+        use sapphire_assets::pack::{Codec, PackAsset, write_pack};
+        use sapphire_assets::voice::{VoiceLine, pack_name};
+        use sapphire_assets::{AssetKind, MemoryPackSource};
+        use sapphire_audio::{LineKey, Spoken};
+        use sapphire_render::RenderSettings;
+
+        let id = |n: u8| AssetId::from_bytes([0x5c, 0x0e, n, 0, 0, 0, 0x40, 0, 0x80, 0, 0, 0, 0, 0, 0, 0x2b]);
+        let (en_table, ja_table) = (id(1), id(2));
+        let [en_dodge, en_swap, en_greet, en_lost] = [id(3), id(4), id(5), id(6)];
+        let [ja_dodge, ja_swap, ja_greet] = [id(7), id(8), id(9)];
+        let (en_damaged, ja_damaged) = (id(10), id(11));
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content/vo/en/perfect-dodge.ogg");
+        let whole = Sound::from_vorbis(std::fs::read(path).unwrap()).unwrap();
+        let cut = Sound { vorbis: whole.vorbis[..whole.vorbis.len() / 2].to_vec(), ..whole.clone() };
+        // Each with what it references as its dependencies, as a cook packs it: the table its cues, a cue its take.
+        let encode = |id, kind: AssetKind, bytes: &[u8]| {
+            let dependencies = kind.references(bytes).unwrap();
+            PackAsset::encode(id, kind, Codec::Lz4, bytes, dependencies, 3).unwrap()
+        };
+        // A line's cue and its take, the take whole unless it's `cut`.
+        let line = |cue: AssetId, sound: &Sound| {
+            let take = cue.sub_asset("take");
+            let played = Cue {
+                play: CueNode::one_of(vec![take]),
+                attenuation: None,
+                bus: Bus::Voice,
+                hitstop: HitstopResponse::Ignore,
+                ..Cue::default()
+            };
+            [
+                encode(cue, AssetKind::Cue, &played.to_cooked().unwrap()),
+                encode(take, AssetKind::Sound, &sound.to_cooked().unwrap()),
+            ]
+        };
+        let table = |id, locale: &str, lines: &[(&str, AssetId)]| {
+            let lines = VoiceLines {
+                locale: locale.to_owned(),
+                lines: lines.iter().map(|&(key, cue)| VoiceLine { key: key.to_owned(), cue }).collect(),
+            };
+            encode(id, AssetKind::VoiceLines, &lines.to_cooked().unwrap())
+        };
+        let (dodge, swap, greet, lost, damaged) =
+            ("perfect-dodge", "swap-in", "guide-greet", "lost-line", "damaged-take");
+        let source = MemoryPackSource::new();
+        source.insert(sapphire_assets::sound::AUDIO_PACK, write_pack(Vec::new()).unwrap());
+        // English, the base: `lost`'s cue is in no pack.
+        let mut en = vec![table(
+            en_table,
+            "en",
+            &[(dodge, en_dodge), (swap, en_swap), (greet, en_greet), (lost, en_lost), (damaged, en_damaged)],
+        )];
+        en.extend([en_dodge, en_swap, en_greet, en_damaged].into_iter().flat_map(|cue| line(cue, &whole)));
+        source.insert(&pack_name("en"), write_pack(en).unwrap());
+        // Japanese, downloaded: `swap`'s cue is in no pack, `greet`'s take is cut short, so it won't decode at the
+        // stage, and `damaged`'s take's cooked bytes are, so it fails in the asset server, and its cue with it.
+        let mut ja = vec![table(
+            ja_table,
+            "ja",
+            &[(dodge, ja_dodge), (swap, ja_swap), (greet, ja_greet), (damaged, ja_damaged)],
+        )];
+        ja.extend(line(ja_dodge, &whole));
+        ja.extend(line(ja_greet, &cut));
+        let [cue, _] = line(ja_damaged, &whole);
+        let mut bytes = whole.to_cooked().unwrap().into_vec();
+        bytes.truncate(bytes.len() / 2);
+        let take =
+            PackAsset::encode(ja_damaged.sub_asset("take"), AssetKind::Sound, Codec::Lz4, &bytes, vec![], 3);
+        ja.extend([cue, take.unwrap()]);
+        source.insert(&pack_name("ja"), write_pack(ja).unwrap());
+        let mut content = crate::content::new_renderer_tests::content_over(source);
+        let gpu = crate::headless_gpu().expect("a device");
+        let mut renderer =
+            Renderer::new(&gpu, sapphire_rhi::wgpu::TextureFormat::Rgba8UnormSrgb, RenderSettings::default())
+                .unwrap();
+
+        let sounds = ShowSounds { voices: vec![en_table, ja_table], ..ShowSounds::default() };
+        let mut audio = OfflineAudio::for_show(&sounds, &mut content, &mut renderer, &gpu)
+            .expect("the base's broken line");
+        let line_of = |audio: &OfflineAudio, key| audio.voice_route().line(LineKey::of(key));
+        assert!(!audio.voice_route().has("ja"), "not chosen, so not mounted");
+        assert_eq!(line_of(&audio, dodge), Spoken::Chosen(en_dodge));
+        assert_eq!(line_of(&audio, lost), Spoken::Unvoiced, "the base's broken line is its caption alone");
+        assert_eq!(audio.stats().lines_unloaded, 1);
+
+        let failures = content.stats().failures;
+        let mut load = audio.begin_voice_language("ja", &sounds, &mut content).expect("not added yet");
+        let mut joined = None;
+        for _ in 0..2_000 {
+            content.update(&mut renderer, &gpu);
+            joined = audio.finish_voice_language(&mut load, &mut content, &mut renderer, &gpu);
+            if joined.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(joined.expect("done").expect("a downloaded language's broken lines"), "joined");
+        // The damaged take and its cue failed twice each in the residency, which waits on nothing: with the table,
+        // then as it asked for the cue, which tries a failed asset again. The read leaves the cue out as the
+        // residency settled it, not loaded again, which would wait on the frame (the asset server's `finish`, which
+        // drains the whole upload queue) for both to fail a third time (6 before M6 Z3's second round).
+        assert_eq!(content.stats().failures - failures, 4, "nothing loaded again as it joins");
+        assert!(audio.set_voice_language("ja"));
+        assert_eq!(line_of(&audio, dodge), Spoken::Chosen(ja_dodge));
+        assert_eq!(line_of(&audio, swap), Spoken::Base(en_swap), "a cue in no pack falls back alone");
+        assert_eq!(line_of(&audio, greet), Spoken::Base(en_greet), "a take cut short falls back alone");
+        assert_eq!(line_of(&audio, damaged), Spoken::Base(en_damaged), "a damaged take falls back alone");
+        assert_eq!(line_of(&audio, lost), Spoken::Unvoiced);
+        assert_eq!(audio.stats().lines_unloaded, 4, "the base's one and the download's three");
+    }
+
     #[test]
     fn the_voice_language_survives_a_save_apart_from_the_texts() {
         use sapphire_assets::cue::{Bus, CueNode, HitstopResponse};
@@ -2236,6 +2599,7 @@ mod tests {
             cues: vec![line(english), line(japanese)],
             score: None,
             voices: voices.to_vec(),
+            lines_unloaded: 0,
             mix: None,
             mouths: HashMap::new(),
             kept: 0,
@@ -2322,6 +2686,7 @@ mod tests {
                     locale: "en".to_owned(),
                     lines: vec![VoiceLine { key: "guide_greet".to_owned(), cue: cue_id }],
                 }],
+                lines_unloaded: 0,
                 mix: None,
                 mouths: HashMap::from([(sound_id, curve.clone())]),
                 kept: 0,
@@ -2526,6 +2891,7 @@ mod tests {
                 cues: Vec::new(),
                 score: Some((score_id, score.clone(), vec![(stem_id, Held::Whole(stem.clone()))])),
                 voices: Vec::new(),
+                lines_unloaded: 0,
                 mix: None,
                 mouths: HashMap::new(),
                 kept: 0,

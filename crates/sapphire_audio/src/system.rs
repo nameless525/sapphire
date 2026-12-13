@@ -423,6 +423,9 @@ pub struct AudioStats {
     /// Lines neither the voice language nor the base language has, all told: the last fallback, the subtitle
     /// alone.
     pub lines_missing: u64,
+    /// Lines whose cue or sound didn't load or decode (M6 Z3), all told: each left out of its table at load, so it
+    /// falls back as a line its language lacks does, the others of its language speaking as they are.
+    pub lines_unloaded: u64,
     /// Changes to a phase the score has, all told.
     pub music_phase_changes: u64,
     /// Changes to a phase the score lacks, which leave the stems as they were.
@@ -1141,6 +1144,12 @@ impl<B: AudioBackend> AudioSystem<B> {
     /// Makes one language's voice lines speakable, once their cues are added. Load-time work.
     pub fn add_voice_lines(&mut self, lines: &VoiceLines) -> Result<(), VoiceRouteError> {
         self.voice.add(lines)
+    }
+
+    /// Counts `lines` the loader left out of their tables because their cue or sound didn't load or decode (M6 Z3):
+    /// [`AudioStats::lines_unloaded`]. Load-time work.
+    pub fn count_unloaded_lines(&mut self, lines: u64) {
+        self.stats.lines_unloaded += lines;
     }
 
     /// Takes one language's voice lines out of the mixer (M6 U13b: its pack is to be deleted), with every voice they

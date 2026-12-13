@@ -4385,8 +4385,9 @@ impl Content {
     }
 
     /// Moves `residency` on, without waiting: `None` while its packs mount or its loads are in flight, then once
-    /// whether all of it is resident. A pack that won't mount, or a load that fails, is an error. Its handles keep
-    /// its assets resident until it's dropped.
+    /// whether all of it is resident. A pack that won't mount, or a table that won't load, is an error. A line's cue
+    /// or sound that won't load is not (M6 Z3): it's settled, and the read after finds it so and leaves that line
+    /// out, to fall back alone. Its handles keep its assets resident until it's dropped.
     pub fn poll_voice_language(
         &mut self,
         residency: &mut VoiceResidency,
@@ -4460,17 +4461,16 @@ impl Content {
                     }
                     cues.sort_unstable();
                     cues.dedup();
-                    for id in cues {
-                        match self.server.load_with::<Cue>(id, LoadPriority::Prefetch) {
-                            Ok(handle) => residency.cues.push(handle),
-                            Err(error) => return Some(Err(failed(&error))),
-                        }
-                    }
+                    // A line's cue that won't load is the read's to leave out (M6 Z3).
+                    residency.cues.extend(
+                        cues.into_iter()
+                            .filter_map(|id| self.server.load_with::<Cue>(id, LoadPriority::Prefetch).ok()),
+                    );
                     residency.step = Residing::Cues;
                 }
                 Residing::Cues => {
-                    if let Err(waiting) = all_ready(&self.server, &residency.cues) {
-                        return waiting.map(|error| Err(failed(&error)));
+                    if !all_settled(&self.server, &residency.cues) {
+                        return None;
                     }
                     let mut sounds = Vec::new();
                     for cue in &residency.cues {
@@ -4480,22 +4480,33 @@ impl Content {
                     }
                     sounds.sort_unstable();
                     sounds.dedup();
-                    for id in sounds {
-                        match self.server.load_with::<Sound>(id, LoadPriority::Prefetch) {
-                            Ok(handle) => residency.sounds.push(handle),
-                            Err(error) => return Some(Err(failed(&error))),
-                        }
-                    }
+                    // As a cue's: a sound that won't load leaves its lines out at the read.
+                    residency.sounds.extend(
+                        sounds
+                            .into_iter()
+                            .filter_map(|id| self.server.load_with::<Sound>(id, LoadPriority::Prefetch).ok()),
+                    );
                     residency.step = Residing::Sounds;
                 }
                 Residing::Sounds => {
-                    if let Err(waiting) = all_ready(&self.server, &residency.sounds) {
-                        return waiting.map(|error| Err(failed(&error)));
+                    if !all_settled(&self.server, &residency.sounds) {
+                        return None;
                     }
                     residency.step = Residing::Resident;
                 }
                 Residing::Resident => return Some(Ok(())),
             }
+        }
+    }
+
+    /// Why `held` didn't make cue `id` ready (M6 Z3), or None if it did: its load failed (it, or a sound of it), or
+    /// no mounted pack has it, so the residency never loaded it.
+    pub(crate) fn unready_cue(&self, held: &VoiceResidency, id: AssetId) -> Option<String> {
+        match held.cues.iter().find(|cue| cue.id() == id).map(|cue| self.server.state(cue)) {
+            Some(LoadState::Ready) => None,
+            Some(LoadState::Failed(error)) => Some(error.to_string()),
+            Some(LoadState::Loading) => Some("still loading".to_owned()),
+            None => Some("not loaded by its language's residency".to_owned()),
         }
     }
 
@@ -4622,7 +4633,8 @@ impl Content {
         Ok(())
     }
 
-    /// Each of `sounds` not in `read` yet, resident and then copied out to decode, added to `read`.
+    /// Each of `sounds` not in `read` yet, resident and then copied out to decode, added to `read`. On an error none
+    /// of them is added, so a voice line's cue that fails (M6 Z3) takes no sound from a cue read after it.
     fn read_sounds(
         &mut self,
         sounds: &[AssetId],
@@ -4632,7 +4644,10 @@ impl Content {
     ) -> Result<Vec<(AssetId, Sound)>, String> {
         let assets = &mut self.gpu;
         let mut out = Vec::with_capacity(sounds.len());
-        for &sound in sounds.iter().filter(|&&sound| read.insert(sound)) {
+        for &sound in sounds {
+            if read.contains(&sound) || out.iter().any(|(id, _)| *id == sound) {
+                continue;
+            }
             let handle = self
                 .server
                 .load_with::<Sound>(sound, LoadPriority::Critical)
@@ -4642,6 +4657,7 @@ impl Content {
             let cooked = self.server.get(&handle).ok_or("a sound isn't loaded")?;
             out.push((sound, cooked.to_sound()));
         }
+        read.extend(out.iter().map(|(id, _)| *id));
         Ok(out)
     }
 
@@ -5451,6 +5467,11 @@ enum Residing {
     Resident,
 }
 
+/// Whether none of `handles` is still loading: each ready or failed.
+fn all_settled<T: Asset>(server: &AssetServer, handles: &[Handle<T>]) -> bool {
+    handles.iter().all(|handle| !matches!(server.state(handle), LoadState::Loading))
+}
+
 /// `Ok` once every one of `handles` is ready; else `Err(None)` while one loads, or `Err(Some(error))` once one
 /// failed.
 fn all_ready<T: Asset>(server: &AssetServer, handles: &[Handle<T>]) -> Result<(), Option<LoadError>> {
@@ -5495,7 +5516,7 @@ pub(crate) mod new_renderer_tests {
     }
 
     /// As [`content`], over `source` with the character's pack added.
-    fn content_over(source: MemoryPackSource) -> Content {
+    pub(crate) fn content_over(source: MemoryPackSource) -> Content {
         content_sharing(source, Vec::new())
     }
 

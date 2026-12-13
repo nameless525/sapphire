@@ -668,6 +668,7 @@ mod tests {
                 cues: vec![(HIT, looped(0.0), vec![(HIT, Held::Whole(flat_sound()))])],
                 score: None,
                 voices: Vec::new(),
+                lines_unloaded: 0,
                 mix: Some(shipped()),
                 mouths: std::collections::HashMap::new(),
                 kept: 0,

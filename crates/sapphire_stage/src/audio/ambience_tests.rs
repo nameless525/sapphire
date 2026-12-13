@@ -55,6 +55,7 @@ fn loaded() -> Loaded {
         ],
         score: None,
         voices: Vec::new(),
+        lines_unloaded: 0,
         mix: None,
         mouths: HashMap::new(),
         kept: 0,

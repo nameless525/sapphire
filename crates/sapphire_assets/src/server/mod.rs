@@ -1213,7 +1213,9 @@ impl AssetServer {
     }
 
     /// Loads `ids`, the dependencies of the asset in `key`, and returns their handles, or why one
-    /// can't load. They become its children only through [`Self::set_children`] or
+    /// can't load. A kind that stands without failed dependencies
+    /// ([`AssetKind::stands_without_failed_dependencies`], M6 Z3) leaves out one that can't, logged, unless it's of a
+    /// kind it may not depend on. They become its children only through [`Self::set_children`] or
     /// [`Self::link`].
     fn load_dependencies(&mut self, key: SlotKey, ids: &[AssetId]) -> Result<Vec<UntypedHandle>, LoadError> {
         let slot = &self.slots[key];
@@ -1229,6 +1231,12 @@ impl AssetServer {
             };
             match child {
                 Ok(child) => children.push(child),
+                Err(error)
+                    if kind.stands_without_failed_dependencies()
+                        && !matches!(error, LoadError::DependencyKind { .. }) =>
+                {
+                    tracing::warn!(target: LOG_TARGET, %id, %dependency, %error, "dependency failed to load: left out");
+                }
                 Err(error) => {
                     tracing::warn!(target: LOG_TARGET, %id, %dependency, %error, "dependency failed to load");
                     return Err(match error {
@@ -1773,13 +1781,15 @@ impl AssetServer {
     }
 
     /// Queues a decoded asset for the GPU once every dependency is ready, or fails it if one
-    /// failed.
+    /// failed: once every one is ready or failed, for a kind that stands without failed dependencies (M6 Z3).
     fn try_queue(&mut self, key: SlotKey) {
         let Some(slot) = self.slots.get(key).filter(|slot| slot.state == SlotState::Waiting) else { return };
+        let stands = slot.handle.kind().stands_without_failed_dependencies();
         let mut failed = None;
         for child in &slot.children {
             match &self.slots[child.key()].state {
                 SlotState::Ready => {}
+                SlotState::Failed(_) if stands => {}
                 SlotState::Failed(_) => {
                     failed = Some(LoadError::Dependency { id: slot.handle.id(), dependency: child.id() });
                     break;
@@ -1839,8 +1849,14 @@ impl AssetServer {
         for parent in self.parents(key) {
             let Some(parent_slot) = self.slots.get(parent) else { continue };
             let error = LoadError::Dependency { id: parent_slot.handle.id(), dependency: child.id() };
+            let stands = parent_slot.handle.kind().stands_without_failed_dependencies();
             if matches!(parent_slot.state, SlotState::Loading | SlotState::Waiting | SlotState::Queued) {
-                self.fail(parent, error);
+                if stands {
+                    // It goes on without this one, once the rest are in (M6 Z3).
+                    self.try_queue(parent);
+                } else {
+                    self.fail(parent, error);
+                }
             } else if parent_slot.next.as_ref().is_some_and(|next| next.children.contains(&child)) {
                 self.fail_next(parent, error);
             }

@@ -451,6 +451,16 @@ impl AssetKind {
         matches!(self, Self::Material)
     }
 
+    /// Whether an asset of this kind is ready with the dependencies that loaded when some fail, rather than failing
+    /// itself (M6 Z3, m6-plan §3's "Voice languages": per line): a voice table, whose reader loads each line's cue
+    /// itself and leaves out a line whose cue won't load, which then falls back alone. Every other kind fails with
+    /// a dependency that fails, and a dependency of a kind it may not depend on fails even these. A first load
+    /// honours it, not a hot reload's new version, which fails with a cue that fails, though not one in no pack:
+    /// harmless while nothing reads a table again (the old version stays when a reload fails).
+    pub const fn stands_without_failed_dependencies(self) -> bool {
+        matches!(self, Self::VoiceLines)
+    }
+
     /// Whether an asset of this kind may depend on one of `kind`: meshes on materials and skeletons,
     /// materials on textures, texture levels on their textures, clips on skeletons, cues on sounds, scores on sounds and their stingers' cues (M6 U9), voice lines on cues, animation
     /// graphs on clips, zones on collider sets, navmeshes and encounters, font chains on fonts, enemies on

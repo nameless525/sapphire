@@ -1541,3 +1541,51 @@ fn a_kept_meshs_copy_is_made_with_its_decode() {
         .unwrap();
     assert_eq!(copy, None, "its read was issued before");
 }
+
+/// M6 Z3 (m6-plan §3, "Voice languages": per line): a voice table is ready with the cues that loaded, one in no
+/// pack and one whose sound fails left out, so its reader can leave those lines out alone; a cue whose sound fails
+/// fails, as every other kind does with a dependency that fails.
+#[test]
+fn a_voice_table_stands_without_a_cue_that_wont_load() {
+    use crate::cue::{Cue, CueNode};
+    use crate::sound::Sound;
+    use crate::voice::{VoiceLine, VoiceLines};
+
+    let (table, whole, broken, gone, take, bad_take) = (id(10), id(11), id(12), id(13), id(14), id(15));
+    let cue = |sound| Cue { play: CueNode::one_of(vec![sound]), ..Cue::default() }.to_cooked().unwrap();
+    let lines = VoiceLines {
+        locale: "ja".to_owned(),
+        lines: [("a", whole), ("b", broken), ("c", gone)]
+            .map(|(key, cue)| VoiceLine { key: key.to_owned(), cue })
+            .to_vec(),
+    };
+    let sound =
+        Sound::from_vorbis(include_bytes!("../../../../content/vo/en/perfect-dodge.ogg").to_vec()).unwrap();
+    let mut bad = sound.to_cooked().unwrap().into_vec();
+    bad.truncate(bad.len() / 2);
+    let assets = vec![
+        packed(table, AssetKind::VoiceLines, &lines.to_cooked().unwrap()),
+        packed(whole, AssetKind::Cue, &cue(take)),
+        packed(broken, AssetKind::Cue, &cue(bad_take)),
+        packed(take, AssetKind::Sound, &sound.to_cooked().unwrap()),
+        PackAsset::encode(bad_take, AssetKind::Sound, Codec::Lz4, &bad, Vec::new(), 3).unwrap(),
+    ];
+    let (mut server, _) = serve(assets, unlimited());
+    let handle: Handle<VoiceLines> = server.load(table).unwrap();
+    server.finish(&handle, |_| Ok(())).expect("the table stands without two of its cues");
+    assert_eq!(
+        server.get(&handle).map(|table| table.lines.len()),
+        Some(3),
+        "its lines are the reader's to sort"
+    );
+    let cue_of = |server: &mut AssetServer, id| {
+        let handle: Handle<Cue> = server.load(id).unwrap();
+        server.finish(&handle, |_| Ok(()))
+    };
+    assert!(cue_of(&mut server, whole).is_ok());
+    assert!(
+        matches!(cue_of(&mut server, broken), Err(LoadError::Dependency { .. })),
+        "a cue falls with its sound"
+    );
+    assert!(matches!(server.load::<Cue>(gone), Err(LoadError::NotFound(_))));
+}

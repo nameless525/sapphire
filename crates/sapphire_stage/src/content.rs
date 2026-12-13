@@ -3331,7 +3331,7 @@ impl Content {
                 Ok::<_, AppInitError>(foliage)
             })
             .transpose()?;
-        self.zone_field.take(foliage, Vec::new(), None);
+        self.zone_field.take(foliage, Vec::new(), None, None);
         self.zone_field.zone_on_stage = true;
         // Its kinds' meshes, which the foliage names but doesn't depend on, on the renderer before it draws.
         let meshes = self
@@ -3380,7 +3380,7 @@ impl Content {
         reflections: Option<AssetId>,
         water: ComingWater,
         mut terrain: Option<ZoneTerrain>,
-        (foliage, meshes, atlases): ComingFoliage,
+        (foliage, meshes, atlases, far): ComingFoliage,
     ) {
         if let Some(terrain) = &mut terrain {
             // Read before the arriving zone's cells are placed: none needs placing again for them.
@@ -3395,7 +3395,7 @@ impl Content {
                 None
             }
         });
-        self.zone_field.take(foliage, meshes, atlases);
+        self.zone_field.take(foliage, meshes, atlases, far);
         self.zone_field.zone_on_stage = true;
         self.gpu.wanted_grid = grid.as_ref().map(Handle::id);
         self.gpu.wanted_reflections = reflections.as_ref().map(Handle::id);
@@ -3885,10 +3885,12 @@ impl Content {
 
     /// Follows the eye at `eye`, in `zone`'s space (`[x, z]`), with the zone on stage's grass ring (M6 W15a), the
     /// zone's space `offset` from the world's: its chunks started on the jobs pool go in the field at a later
-    /// update, the next if [`Self::set_grass_waits`].
+    /// update, the next if [`Self::set_grass_waits`]. And its far trees (M6 W16c), asked for once and held in the
+    /// field's cells once they're in.
     pub(crate) fn follow_zone_grass(&mut self, zone: &Handle<Zone>, eye: [f32; 2], offset: [f32; 3]) {
         let tiles = self.zone_terrain.as_ref().map_or(&[][..], |terrain| terrain.handles().1);
         self.zone_field.follow_grass(&self.server, zone, tiles, eye, offset);
+        self.zone_field.follow_far(&mut self.server, zone, offset);
     }
 
     /// Whether each update waits for the zone's grass chunks still on the jobs pool (M6 W15a): `true` where what's
@@ -3916,7 +3918,7 @@ impl Content {
 
     /// Lets go of the zone on stage's foliage: the field is cleared at the next update (M6 G2b).
     pub(crate) fn close_zone_field(&mut self) {
-        self.zone_field.take(None, Vec::new(), None);
+        self.zone_field.take(None, Vec::new(), None, None);
         self.zone_field.zone_on_stage = false;
     }
 
@@ -3953,7 +3955,7 @@ impl Content {
         self.server
             .finish(&handle, |upload| assets.upload(upload, renderer, gpu))
             .map_err(|error| AppInitError::msg(format!("a preview's foliage: {error}")))?;
-        self.zone_field.take(Some(handle), Vec::new(), None);
+        self.zone_field.take(Some(handle), Vec::new(), None, None);
         let meshes = self
             .zone_field
             .ask_meshes(&mut self.server, LoadPriority::Critical)
@@ -9570,10 +9572,14 @@ fn water_looks(water: &[DrawnWater]) -> HashMap<AssetId, BodyLook> {
     water.iter().map(|body| (body.mesh, body.look)).collect()
 }
 
-/// The foliage of a zone a trip is bringing, held in by its coming look: the foliage (M6 G2b), its kinds' meshes
-/// and their impostor atlases (M6 W16).
-pub(crate) type ComingFoliage =
-    (Option<Handle<Foliage>>, Vec<Handle<Mesh>>, Option<Vec<Handle<TextureAsset>>>);
+/// The foliage of a zone a trip is bringing, held in by its coming look: the foliage (M6 G2b), its kinds' meshes,
+/// their impostor atlases (M6 W16) and its far trees (M6 W16c).
+pub(crate) type ComingFoliage = (
+    Option<Handle<Foliage>>,
+    Vec<Handle<Mesh>>,
+    Option<Vec<Handle<TextureAsset>>>,
+    Option<Handle<ScatterSet>>,
+);
 
 /// The water of a zone a trip is bringing (M6 W3b), asked for ahead of its arrival with the rest of its look:
 /// its surfaces, uploaded unshown as they come, the materials they name, and how each draws, which

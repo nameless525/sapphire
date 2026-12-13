@@ -229,6 +229,10 @@ struct ComingLook {
     /// Its trees' impostor atlases (M6 W16), asked for once every one of the meshes is in and waited for, so
     /// the arrival's field draws them at once; one that fails leaves its kind drawing its coarsest level.
     foliage_atlases: Option<Vec<Handle<TextureAsset>>>,
+    /// Its far trees (M6 W16c), asked for with its foliage and waited for, so the arrival's field holds them from its
+    /// first frame; ones in no mounted pack are warned of here, ones that fail to load at the arrival, and either way
+    /// the zone draws no tree past its cells.
+    far_trees: Option<Handle<sapphire_zone::ScatterSet>>,
     /// The layers its terrain paints, for its footsteps, built on a job once its tiles are in (M6 W13c): the
     /// arrival gives them to the stage ([`Scene::ground_layers`]).
     ground: GroundBuild,
@@ -240,16 +244,16 @@ struct ComingLook {
     ready: bool,
 }
 
-/// The assets of a zone's look its presentation names: its probe grid, sky material, reflection probes and
-/// foliage.
-type LookNames = (Option<AssetId>, Option<AssetId>, Option<AssetId>, Option<AssetId>);
+/// The assets of a zone's look its presentation names: its probe grid, sky material, reflection probes, foliage
+/// and far trees (M6 W16c).
+type LookNames = (Option<AssetId>, Option<AssetId>, Option<AssetId>, Option<AssetId>, Option<AssetId>);
 
 impl ComingLook {
-    /// Asks for the grid, sky and foliage a zone's presentation names and the water it draws, at `priority`, and
-    /// names its reflection probes.
+    /// Asks for the grid, sky, foliage and far trees a zone's presentation names and the water it draws, at
+    /// `priority`, and names its reflection probes.
     fn ask(
         server: &mut AssetServer,
-        (grid, sky, reflections, foliage): LookNames,
+        (grid, sky, reflections, foliage, far_trees): LookNames,
         water: (&[DrawnWater], Option<(ZoneSea, SeaDraw)>),
         twin: Vec<TwinWater>,
         priority: LoadPriority,
@@ -257,6 +261,16 @@ impl ComingLook {
         let grid = grid.map(|grid| server.load_with(grid, priority)).transpose();
         let sky = sky.map(|sky| server.load_with(sky, priority)).transpose();
         let foliage = foliage.map(|foliage| server.load_with(foliage, priority)).transpose();
+        // Decoration, as an impostor atlas is (`ask_atlases`): one in no mounted pack is warned of, and the zone
+        // arrives drawing no tree past its cells.
+        let far_trees = far_trees.and_then(|far| {
+            server
+                .load_with(far, priority)
+                .inspect_err(|error| {
+                    tracing::warn!(target: LOG_TARGET, %error, "a coming zone's far trees can't be asked for");
+                })
+                .ok()
+        });
         Ok(Self {
             grid: grid.map_err(|error| error.to_string())?,
             sky: sky.map_err(|error| error.to_string())?,
@@ -266,6 +280,7 @@ impl ComingLook {
             foliage: foliage.map_err(|error| error.to_string())?,
             foliage_meshes: Vec::new(),
             foliage_atlases: None,
+            far_trees,
             ground: GroundBuild::default(),
             read: None,
             draws: PipelineInventory::default(),
@@ -314,6 +329,10 @@ impl ComingLook {
                 }
                 let atlases = self.foliage_atlases.as_deref().unwrap_or_default();
                 if atlases.iter().any(|atlas| matches!(server.state(atlas), LoadState::Loading)) {
+                    return Ok(());
+                }
+                let far = self.far_trees.as_ref().map(|far| server.state(far));
+                if matches!(far, Some(LoadState::Loading)) {
                     return Ok(());
                 }
                 self.ready = self.water.follow(server)?;
@@ -423,7 +442,8 @@ impl NextZone {
                 let reflections = presentation.reflections.as_ref().copied().filter(|_| reflects);
                 let probes = presentation.probes.as_ref().copied().filter(|_| grids);
                 let foliage = presentation.foliage.as_ref().map(|foliage| foliage.foliage);
-                let names = (probes, presentation.sky.as_ref().copied(), reflections, foliage);
+                let far_trees = presentation.far_trees.as_ref().copied();
+                let names = (probes, presentation.sky.as_ref().copied(), reflections, foliage, far_trees);
                 let water = if draws_water { drawn_water(cooked) } else { Vec::new() };
                 // Its sea (M6 H1b), through the grid or as the probe's plane.
                 let sea = content_sea.and_then(|draw| zone_sea(cooked).zip(Some(draw)));
@@ -1718,7 +1738,7 @@ impl Scene {
             .filter(|exit| exit.prefetch)
             .map(|exit| exit.pack.as_str().to_owned())
             .collect();
-        let foliage = (look.foliage, look.foliage_meshes, look.foliage_atlases);
+        let foliage = (look.foliage, look.foliage_meshes, look.foliage_atlases, look.far_trees);
         content.arrive_zone_draws(look.draws);
         content.arrive_in_zone(look.grid, look.sky, look.reflections, look.water, look.terrain, foliage);
         // The arrived zone's water (M6 W5), as `open_zone` takes it: its splashes declared while it holds water it

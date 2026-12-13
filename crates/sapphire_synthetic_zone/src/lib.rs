@@ -216,6 +216,65 @@ impl SyntheticZone {
         self.pack_under(ROOT, Vec::new(), extra, |zone| zone.presentation.foliage = Some(foliage))
     }
 
+    /// As [`Self::foliage_pack`], with the zone's far trees (M6 W16c): every cell's trees, gathered from its sets
+    /// as a cook gathers them, in one set the presentation names ([`Self::far_trees_id`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::foliage_pack`].
+    ///
+    /// # Panics
+    ///
+    /// If the sets it builds can't be read back, which they always can.
+    pub fn far_foliage_pack(self, mut extra: Vec<PackAsset>) -> Result<Vec<u8>, PackError> {
+        let (plants, foliage) = self.foliage_under(ROOT, true);
+        let (far, far_id) = self.far_trees_under(ROOT);
+        extra.extend(plants);
+        extra.push(far);
+        self.pack_under(ROOT, Vec::new(), extra, |zone| {
+            zone.presentation.foliage = Some(foliage);
+            zone.presentation.far_trees = Some(far_id);
+        })
+    }
+
+    /// The far trees [`Self::far_foliage_pack`]'s zone names.
+    #[must_use]
+    pub fn far_trees_id() -> AssetId {
+        ROOT.sub_asset(sapphire_zone::foliage::FAR_TREES_PART)
+    }
+
+    /// The far trees [`Self::room_far_trees`] makes for room `room`.
+    #[must_use]
+    pub fn room_far_trees_id(room: u32) -> AssetId {
+        room_root(room).sub_asset(sapphire_zone::foliage::FAR_TREES_PART)
+    }
+
+    /// Room `room`'s far trees (M6 W16c), of [`Self::room_foliage`]'s sets as [`Self::far_foliage_pack`] has
+    /// them: the asset to pack, and the ID its zone's presentation names.
+    ///
+    /// # Panics
+    ///
+    /// If the sets it builds can't be read back, which they always can.
+    #[must_use]
+    pub fn room_far_trees(self, room: u32) -> (PackAsset, AssetId) {
+        self.far_trees_under(room_root(room))
+    }
+
+    /// The far trees of the sets [`Self::foliage_under`] makes under `root`: every cell's trees, gathered as a
+    /// cook gathers them, and their ID.
+    fn far_trees_under(self, root: AssetId) -> (PackAsset, AssetId) {
+        use sapphire_zone::foliage::ScatterSet;
+        let sets: Vec<_> = (0..self.side / 2)
+            .flat_map(|x| (0..self.side).map(move |z| (x, z)))
+            .map(|(x, z)| self.cell_set(x, z).to_cooked().expect("a synthetic set writes"))
+            .collect();
+        let read: Vec<_> =
+            sets.iter().map(|bytes| ScatterSet::read(bytes).expect("a synthetic set reads")).collect();
+        let far = ScatterSet::far_trees(read, |kind| kind == 0).expect("a synthetic zone's trees fit");
+        let id = root.sub_asset(sapphire_zone::foliage::FAR_TREES_PART);
+        (asset(id, AssetKind::Scatter, &far.to_cooked().expect("writes")), id)
+    }
+
     /// The foliage [`Self::room_foliage`] names for room `room`.
     #[must_use]
     pub fn room_foliage_id(room: u32) -> AssetId {
@@ -235,24 +294,29 @@ impl SyntheticZone {
         self.foliage_under(room_root(room), true)
     }
 
+    /// Cell `[x, z]`'s scatter set: `x + 1` trees of kind 0 along its diagonal.
+    fn cell_set(self, x: i32, z: i32) -> sapphire_zone::foliage::ScatterSet {
+        use sapphire_zone::foliage::{Placed, ScatterInstance, ScatterSet};
+        let corner = [x as f32 * self.cell_size, z as f32 * self.cell_size];
+        let placed: Vec<Placed> = (0..=x)
+            .map(|plant| {
+                let along = (plant as f32 + 0.5) / (x + 1) as f32 * self.cell_size;
+                let at = [corner[0] + along, 0.0, corner[1] + along];
+                Placed { kind: 0, id: plant as u64, instance: ScatterInstance::new(at, 0, 128, 0, 0) }
+            })
+            .collect();
+        ScatterSet::from_placed([x, z], placed)
+    }
+
     /// The scatter sets of the cells in the square's west half under `root`: `x + 1` trees of kind 0 along the
     /// cell's diagonal; and with `grass` the foliage they name, its tree and its grass, and its kinds' meshes and
     /// materials too. The sets hold no grass, as no cooked set has since M6 W15a.
     fn foliage_under(self, root: AssetId, grass: bool) -> (Vec<PackAsset>, sapphire_zone::CookedZoneFoliage) {
-        use sapphire_zone::foliage::{Placed, ScatterInstance, ScatterSet};
         let mut extra = Vec::new();
         let mut cells = Vec::new();
         for x in 0..self.side / 2 {
             for z in 0..self.side {
-                let corner = [x as f32 * self.cell_size, z as f32 * self.cell_size];
-                let placed: Vec<Placed> = (0..=x)
-                    .map(|plant| {
-                        let along = (plant as f32 + 0.5) / (x + 1) as f32 * self.cell_size;
-                        let at = [corner[0] + along, 0.0, corner[1] + along];
-                        Placed { kind: 0, id: plant as u64, instance: ScatterInstance::new(at, 0, 128, 0, 0) }
-                    })
-                    .collect();
-                let set = ScatterSet::from_placed([x, z], placed);
+                let set = self.cell_set(x, z);
                 let bytes = set.to_cooked().expect("a synthetic set writes");
                 let id = root.sub_asset(&format!("scatter/{x}/{z}"));
                 extra.push(asset(id, AssetKind::Scatter, &bytes));
@@ -463,6 +527,7 @@ impl SyntheticZone {
                 floaters: Vec::new(),
                 far: Vec::new(),
                 froxels: None,
+                far_trees: None,
             },
         };
         dress(&mut zone);

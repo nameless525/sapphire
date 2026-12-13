@@ -327,6 +327,10 @@ pub struct FieldChunk<'a> {
     pub roots_min: Vec3,
     pub roots_max: Vec3,
     pub instances: &'a [FieldInstance],
+    /// It's its cell's far trees of its kind (M6 W16c), placed while the cell's own set isn't: drawn in the main
+    /// view as its kind's impostors (its coarsest level where the tier draws none, or the kind has no atlas), past
+    /// the cap's cut as the atlas kinds are, never cast, and with no light of its own.
+    pub far: bool,
 }
 
 /// Why the field refuses kinds or a cell.
@@ -389,6 +393,10 @@ pub struct FieldSettings {
     /// Off, the cap leaves out the coarsest first, impostors included, as before G2f. Every tier's is on.
     #[serde(skip_serializing_if = "is_on")]
     pub cap_impostors: bool,
+    /// Whether a zone's far trees draw (M6 W16c, the sandbox's `--far-trees`, `dev`, the `tree-impostors` probe's arm
+    /// without them): off, the field holds a cell's far chunks and draws none of them. Every tier's is on.
+    #[serde(skip_serializing_if = "is_on")]
+    pub far_trees: bool,
     /// How near, in whole metres from the camera to a chunk's nearest point, a vine kind's chunks draw and
     /// cast, each at its coarsest level (M6 G10): Mobile-Low's 30. 0 (the default) draws vines as every other
     /// kind, at the level their distance chooses, as far as the field reaches. A preview's forced level (M6 G2c,
@@ -436,6 +444,7 @@ impl Default for FieldSettings {
             spot_casters: true,
             crossfade: true,
             cap_impostors: true,
+            far_trees: true,
             vine_reach: 0,
             vines: true,
             grass_edge: true,
@@ -566,6 +575,10 @@ pub struct FieldStats {
     /// drawn, within the cap.
     pub vines: u32,
     pub vines_drawn: u32,
+    /// The zone's far trees the field holds (M6 W16c: the cells' whose set it doesn't hold), and those the main view
+    /// drew, as impostors or, where the tier draws none, at their kind's coarsest level.
+    pub far_trees: u32,
+    pub far_drawn: u32,
     /// The main view's plants drawn as impostors (M6 W16), and its impostor draws, within the cap.
     pub impostors: u32,
     pub impostor_draws: u32,
@@ -681,6 +694,8 @@ struct Chunk {
     lit: u64,
     /// Its crossfade from the level it switched from, while one runs.
     fade: Option<Fade>,
+    /// Its cell's far trees of its kind (M6 W16c, [`FieldChunk::far`]).
+    far: bool,
 }
 
 /// A chunk's crossfade: the level it switched from, and the frame time it switched.
@@ -891,7 +906,8 @@ struct FieldLists {
     cells: BTreeMap<[i32; 2], Cell>,
     /// Every placed plant, each chunk's in a range of its own, as the plant buffer holds them (M6 G2e).
     plants: PlantBuffer,
-    /// Per kind, its plants placed.
+    /// Per kind, its plants placed that may cast: a far chunk's (M6 W16c) never do, so a field holding only
+    /// far trees of a casting kind keeps the cascades as an empty one does, however the wind moves them.
     placed: Vec<u32>,
     /// The cells changed since [`Self::placed`] was counted: a frame counts them, and lays the plants out
     /// if an arrival found no room, once, however many cells were placed or taken out before it
@@ -1146,7 +1162,7 @@ impl FieldLists {
             let count = chunk.instances.len() as u32;
             let roots = (chunk.roots_min, chunk.roots_max);
             let (held, cast, lights, lit, fade) = (None, None, ObjectLightList::default(), 0, None);
-            let kind = chunk.kind;
+            let (kind, far) = (chunk.kind, chunk.far);
             placed.chunks.push(Chunk {
                 kind,
                 roots,
@@ -1158,6 +1174,7 @@ impl FieldLists {
                 lights,
                 lit,
                 fade,
+                far,
             });
         }
         let others: usize =
@@ -1187,7 +1204,7 @@ impl FieldLists {
         for (coord, cell) in &self.cells {
             for (index, chunk) in cell.chunks.iter().enumerate() {
                 let reach = self.cast_reach.get(chunk.kind as usize).copied().flatten();
-                let Some((reach, moves)) = reach.filter(|_| chunk.count > 0) else { continue };
+                let Some((reach, moves)) = reach.filter(|_| chunk.count > 0 && !chunk.far) else { continue };
                 if !fit.holds(&box_sphere(chunk.roots.0 - reach, chunk.roots.1 + reach)) {
                     continue;
                 }
@@ -1275,17 +1292,19 @@ impl FieldLists {
         Some(Self::cast_plants(&self.kinds, &removed).next().is_some())
     }
 
-    /// A cell's chunks of a kind that casts, with their plants: what its shadows are drawn from.
+    /// A cell's chunks of a kind that casts, with their plants: what its shadows are drawn from. Far trees (M6 W16c)
+    /// cast none.
     fn cast_plants<'a>(
         kinds: &'a [FieldKind],
         cell: &'a Cell,
     ) -> impl Iterator<Item = (u32, (Vec3, Vec3), &'a [FieldInstance])> + 'a {
-        let casts = |chunk: &&Chunk| chunk.count > 0 && kinds[chunk.kind as usize].casts_shadows;
+        let casts =
+            |chunk: &&Chunk| chunk.count > 0 && !chunk.far && kinds[chunk.kind as usize].casts_shadows;
         cell.chunks.iter().filter(casts).map(move |chunk| (chunk.kind, chunk.roots, cell.plants_of(chunk)))
     }
 
-    /// If a cell changed since the plants were last counted, counts them by kind, and lays them out if an
-    /// arrival's range found no room.
+    /// If a cell changed since the plants were last counted, counts those that may cast by kind, and lays the
+    /// plants out if an arrival's range found no room.
     fn settle(&mut self) {
         if !std::mem::take(&mut self.cells_changed) {
             return;
@@ -1295,7 +1314,7 @@ impl FieldLists {
         }
         self.placed.clear();
         self.placed.resize(self.kinds.len(), 0);
-        for chunk in self.cells.values().flat_map(|cell| &cell.chunks) {
+        for chunk in self.cells.values().flat_map(|cell| &cell.chunks).filter(|chunk| !chunk.far) {
             self.placed[chunk.kind as usize] += chunk.count;
         }
     }
@@ -1333,6 +1352,10 @@ impl FieldLists {
             plants: self.cells.values().map(|cell| cell.plants.len() as u32).sum(),
             vines: (self.cells.values().flat_map(|cell| cell.chunks.iter()))
                 .filter(|chunk| self.kinds[chunk.kind as usize].vine)
+                .map(|chunk| chunk.count)
+                .sum(),
+            far_trees: (self.cells.values().flat_map(|cell| cell.chunks.iter()))
+                .filter(|chunk| chunk.far)
                 .map(|chunk| chunk.count)
                 .sum(),
             resident_bytes: self.stats.resident_bytes,
@@ -1404,7 +1427,10 @@ impl FieldLists {
                 let nearest = eye.clamp(chunk.roots.0, chunk.roots.1) - eye;
                 nearest.x * nearest.x + nearest.z * nearest.z >= self.grass_ring * self.grass_ring
             };
-            let drawable = kind.format.is_some() && chunk.count > 0 && !beyond && !gone;
+            // A cell's far trees (M6 W16c) draw where the tier lets them.
+            let far = chunk.far;
+            let drawable =
+                kind.format.is_some() && chunk.count > 0 && !beyond && !gone && (!far || settings.far_trees);
             if !drawable || frame.frustum.excludes_box(min, max) {
                 self.stats.chunks_culled += 1;
                 (chunk.held, chunk.fade) = (None, None);
@@ -1414,8 +1440,10 @@ impl FieldLists {
                 // impostor's, whatever levels its mesh has.
                 let impostor = settings.impostors && kind.impostor.is_some();
                 let levels = if impostor { LEVELS } else { kind.levels.len() };
-                let level = if near_vines {
-                    kind.levels.len().clamp(1, LEVELS) as u8 - 1
+                // Far trees always draw as the kind's last: its impostor, else its coarsest level, whatever their
+                // distance or a preview's level, so a far chunk the streamer hasn't yet handed over leaves no hole.
+                let level = if near_vines || far {
+                    levels.clamp(1, LEVELS) as u8 - 1
                 } else {
                     preview.level(&settings, distance, levels, held)
                 };
@@ -1434,7 +1462,7 @@ impl FieldLists {
                 // A switch from a held level that draws otherwise starts a crossfade from what it drew, afresh
                 // where one ran: between two of the mesh's levels, or from its last to its impostor and back.
                 chunk.fade = match held.map(drawn_as) {
-                    _ if !settings.crossfade || preview.level.is_some() || preview.still => None,
+                    _ if far || !settings.crossfade || preview.level.is_some() || preview.still => None,
                     Some(from) if from != to => Some(Fade { from, since: frame.time }),
                     // A fade from an impostor the tier no longer draws has nothing to fade from.
                     Some(_) => chunk.fade.filter(|fade| impostor || fade.from != IMPOSTOR_LEVEL),
@@ -1443,6 +1471,9 @@ impl FieldLists {
                 let step =
                     chunk.fade.and_then(|fade| fade_step((frame.time - fade.since) / CROSSFADE_SECONDS));
                 self.stats.chunks_drawn += 1;
+                if far {
+                    self.stats.far_drawn += chunk.count;
+                }
                 if to != IMPOSTOR_LEVEL {
                     self.stats.plants_by_level[usize::from(to)] += chunk.count;
                 }
@@ -1452,8 +1483,9 @@ impl FieldLists {
                 }
                 // An impostor (M6 W16) reads no local light: its chunk takes the empty list, choosing none. A
                 // mesh level, the outgoing one of a fade to the impostor's included, takes its chunk's.
-                let meshed =
-                    to != IMPOSTOR_LEVEL || fading.is_some_and(|(fade, _)| fade.from != IMPOSTOR_LEVEL);
+                // Far trees take none either, at whatever level.
+                let meshed = !far
+                    && (to != IMPOSTOR_LEVEL || fading.is_some_and(|(fade, _)| fade.from != IMPOSTOR_LEVEL));
                 let mesh_list = match frame.lights {
                     Some(lights) if meshed => {
                         if chunk.lit != self.light_turn {
@@ -1519,7 +1551,7 @@ impl FieldLists {
             // The level its plants cast at in every cascade: the main view's, or by distance, of its mesh's
             // levels (an impostor's plants cast its coarsest, and so does a tier's near vine, on screen or off).
             let last = kind.levels.len().max(1) as u8 - 1;
-            let cast = (drawable && self.kinds[chunk.kind as usize].casts_shadows).then(|| {
+            let cast = (drawable && !far && self.kinds[chunk.kind as usize].casts_shadows).then(|| {
                 let level = if near_vines {
                     last
                 } else {
@@ -1566,7 +1598,8 @@ impl FieldLists {
             self.listed.clear();
             for (order, chunk) in self.cells.values().flat_map(|cell| cell.chunks.iter()).enumerate() {
                 let kind = &self.resolved[chunk.kind as usize];
-                if kind.format.is_none() || chunk.count == 0 {
+                // Far trees (M6 W16c) cast nothing.
+                if kind.format.is_none() || chunk.count == 0 || chunk.far {
                     continue;
                 }
                 let (min, max) = (chunk.roots.0 - kind.reach, chunk.roots.1 + kind.reach);

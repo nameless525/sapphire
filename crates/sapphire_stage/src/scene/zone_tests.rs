@@ -205,6 +205,12 @@ impl Walk {
         Self::opening(pack, settings, start, AssetBudgets::UNLIMITED, None, None)
     }
 
+    /// As [`Self::foliage`], over [`SyntheticZone::far_foliage_pack`]'s zone, with its far trees (M6 W16c).
+    fn far_foliage(zone: SyntheticZone, settings: StreamSettings, start: Vec3) -> Self {
+        let pack = zone.far_foliage_pack(vec![character(), listing(vec![FOLIAGE_KEY])]).expect("a pack");
+        Self::opening(pack, settings, start, AssetBudgets::UNLIMITED, None, None)
+    }
+
     /// The stage with the zone in `pack` open, its first focus at `start`, its zones paced by `paced` over
     /// [`SlowReads`] where it says.
     fn opening(
@@ -585,6 +591,10 @@ struct RoomLook {
     beams: bool,
     /// It has [`SyntheticZone::room_foliage`]'s plants (M6 G2d).
     foliage: bool,
+    /// With its plants, its far trees ([`SyntheticZone::room_far_trees`], M6 W16c).
+    far_trees: bool,
+    /// Its far trees named but in no pack (a stale or partial cook): a trip to it warns and arrives.
+    far_trees_unpacked: bool,
     /// It stands on terrain, one cell of it, whose `surfaces` name a kind for its second layer (M6 W13c).
     terrain: bool,
     /// Its ground takes a print (M6 V7): one kind, `grass`, whose print is a boot's, all its ground; on its
@@ -744,6 +754,13 @@ impl RoomLook {
             assets.push(listing_as(listed, vec![FOLIAGE_KEY]));
             foliage
         });
+        let far_trees = (self.foliage && self.far_trees).then(|| {
+            let (far, id) = zone.room_far_trees(room);
+            if !self.far_trees_unpacked {
+                assets.push(far);
+            }
+            id
+        });
         let terrain = self.terrain.then(|| {
             let (layers, tile, field) = Self::terrain(SMALL.cell_size);
             let (layers_id, tile_id) = Self::terrain_ids(room);
@@ -785,6 +802,7 @@ impl RoomLook {
         let dress = move |zone: &mut Zone| {
             zone.presentation.foliage = foliage;
             zone.presentation.shelter = roof;
+            zone.presentation.far_trees = far_trees;
             if let Some((drawn, field)) = terrain {
                 zone.simulation.terrain = Some(field);
                 zone.presentation.terrain = Some(drawn);
@@ -3240,6 +3258,56 @@ fn a_zones_cells_reach_the_field_at_once_and_leave_it_with_the_focus() {
     assert_eq!((field.cells, field.plants), (0, 0), "nothing left behind: {field:?}");
 }
 
+/// A zone's far trees (M6 W16c) stand in for every cell whose set the streamer doesn't hold: once they're in, the
+/// field holds each of the zone's trees once, every frame, whatever the streamer holds, as the focus walks in and
+/// then off past the zone's edge, and its far trees stay with it. The stage waits for them to settle.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_zones_far_trees_stand_in_for_each_cell_it_doesnt_hold_every_frame() {
+    // The synthetic zone's west half: `x + 1` trees a cell, `side` cells a column.
+    let trees: u32 = (0..SMALL.side / 2).map(|x| (x as u32 + 1) * SMALL.side as u32).sum();
+    let mut walk = Walk::far_foliage(SMALL, field_settings(1_000, 2), Vec3::new(16.0, 0.0, 16.0));
+    let mut settled = None;
+    for frame in 0..200 {
+        walk.frame();
+        walk.field_follows_its_cells(frame);
+        let cells = walk.content.zone_field_stats();
+        if cells.far_trees > 0 {
+            assert_eq!(cells.far_trees, trees, "frame {frame}: every tree of the zone's in the list");
+            assert_eq!(cells.plants, trees, "frame {frame}: each tree once, own or far: {cells:?}");
+        }
+        if walk.content.zone_field_settled() && cells.far_trees > 0 && frame > 2 {
+            settled = Some(cells);
+            break;
+        }
+    }
+    let settled = settled.expect("the far trees settled");
+    assert!(settled.far_cells > 0, "some cells unheld by the streamer: {settled:?}");
+    let streamed = walk.scene.stream_stats().expect("a zone is open").scatter_sets;
+    assert!(streamed > 0 && streamed < SMALL.side as u32 * SMALL.side as u32 / 2, "{streamed} sets held");
+    let field = walk.renderer.stats().foliage_field;
+    assert!(field.far_trees > 0 && field.far_trees < trees && field.plants == trees, "{field:?}");
+
+    // Off past the zone's east edge: the sets go, and their far trees take their place.
+    walk.look_from(Vec3::new(240.0, 0.0, 240.0));
+    for frame in 0..200 {
+        walk.frame();
+        walk.field_follows_its_cells(frame);
+        let cells = walk.content.zone_field_stats();
+        assert_eq!(cells.plants, trees, "frame {frame}: each tree once: {cells:?}");
+        if cells.far_cells == (SMALL.side * SMALL.side / 2) as u32 {
+            break;
+        }
+    }
+    let cells = walk.content.zone_field_stats();
+    assert_eq!(
+        cells.far_cells,
+        (SMALL.side * SMALL.side / 2) as u32,
+        "every cell with trees, by its far trees"
+    );
+    assert_eq!(walk.renderer.stats().foliage_field.far_trees, trees);
+}
+
 /// A trip from a zone with foliage into another with foliage (M6 G2b, proved here for G2d): the coming zone's kinds
 /// and their meshes are in before its arrival ends, the field never holds the last zone's plants in the next,
 /// and the last zone's meshes are held until the field has let them go.
@@ -3323,6 +3391,80 @@ fn a_trip_brings_the_plants_of_the_zone_it_arrives_in() {
         "room 0's let go (its pack mounted: {mounted}; the field: {field:?})"
     );
     assert!(mesh(1).iter().all(|&id| walk.content.mesh_on_renderer(id).is_some()));
+}
+
+/// A trip into a zone with far trees (M6 W16c) brings them with its look, as it brings its kinds: from the first
+/// frame the field holds any of the arrived zone's plants, under the wipe, it holds every tree of the zone, its own
+/// set's or its far trees', so its horizon never fills in after its near cells.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_trip_brings_the_far_trees_of_the_zone_it_arrives_in() {
+    let settings = small_settings();
+    let trees: u32 = (0..SMALL.side / 2).map(|x| (x as u32 + 1) * SMALL.side as u32).sum();
+    let looks = [
+        RoomLook { foliage: true, ..RoomLook::default() },
+        RoomLook { foliage: true, far_trees: true, ..RoomLook::default() },
+        RoomLook::default(),
+    ];
+    let mut walk = Walk::dressed_rooms(SMALL, &looks, no_limits());
+    walk.look_from(Vec3::new(16.0, 0.0, 16.0));
+    walk.trip(0, settings);
+    walk.settle();
+    walk.frame();
+    assert_eq!(walk.renderer.stats().foliage_field.far_trees, 0, "room 0 names no far trees");
+
+    let target = room(1);
+    walk.scene.prefetch_zone(target.clone(), settings);
+    walk.scene.hurry_zone(target.zone);
+    let mut frames = 0;
+    while walk.scene.zone_load(target.zone) != ZoneLoad::Ready {
+        walk.frame();
+        frames += 1;
+        assert!(frames < 100_000, "it never came");
+        std::thread::sleep(Duration::from_micros(100));
+    }
+    assert!(
+        walk.content.is_resident(SyntheticZone::room_far_trees_id(1)),
+        "room 1's far trees came with its look"
+    );
+    walk.scene.arrive_in_zone(target.zone, &mut walk.content).expect("it's ready");
+    // The first frame the field draws room 1's kinds, it holds every tree of room 1, its own set's or its far trees'.
+    let mut frames = 0;
+    loop {
+        walk.frame();
+        frames += 1;
+        if walk.renderer.stats().foliage_field.plants > 0 {
+            break;
+        }
+        assert!(frames < 100, "room 1's plants never came: {:?}", walk.content.zone_field_stats());
+    }
+    let cells = walk.content.zone_field_stats();
+    assert_eq!(cells.far_trees, trees, "frame {frames}: the list in with the kinds: {cells:?}");
+    let field = walk.renderer.stats().foliage_field;
+    assert_eq!(field.plants, trees, "frame {frames}: every tree once, own or far: {field:?}");
+    assert!(field.far_trees > 0, "{field:?}");
+}
+
+/// A zone whose far trees (M6 W16c) are in no mounted pack can still be travelled to: the coming look warns and asks
+/// for none, as it does an impostor atlas it can't find, and the zone draws no tree past its cells.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_trip_arrives_in_a_zone_whose_far_trees_are_in_no_pack() {
+    let settings = small_settings();
+    let looks = [
+        RoomLook { foliage: true, ..RoomLook::default() },
+        RoomLook { foliage: true, far_trees: true, far_trees_unpacked: true, ..RoomLook::default() },
+        RoomLook::default(),
+    ];
+    let mut walk = Walk::dressed_rooms(SMALL, &looks, no_limits());
+    walk.look_from(Vec3::new(16.0, 0.0, 16.0));
+    walk.trip(0, settings);
+    walk.settle();
+    walk.trip(1, settings);
+    walk.settle();
+    walk.frame();
+    let field = walk.renderer.stats().foliage_field;
+    assert!(field.plants > 0 && field.far_trees == 0, "room 1's own plants, no far trees: {field:?}");
 }
 
 /// A new renderer (a device lost, or the sandbox's new tier: M6 W16) takes the zone's foliage, its kinds' meshes

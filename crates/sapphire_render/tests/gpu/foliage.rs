@@ -1081,6 +1081,7 @@ fn plants_on_ground_in(
                 roots_min: roots[0].min(roots[1]),
                 roots_max: roots[0].max(roots[1]),
                 instances: &plants,
+                far: false,
             };
             harness.renderer.place_field_cell([0, 0], &[chunk]).expect("a cell");
         }
@@ -1155,7 +1156,8 @@ fn palette_plants(palette: u8, bytes: [u8; 2]) -> Frame {
     harness.renderer.set_field_kinds(&[kind]).expect("kinds");
     let roots = [Vec3::new(-0.6, 0.0, 0.0), Vec3::new(0.6, 0.0, 0.0)];
     let plants = [0, 1].map(|plant| FieldInstance::new(roots[plant], 0, 127, bytes[plant], 0));
-    let chunk = FieldChunk { kind: 0, roots_min: roots[0], roots_max: roots[1], instances: &plants };
+    let chunk =
+        FieldChunk { kind: 0, roots_min: roots[0], roots_max: roots[1], instances: &plants, far: false };
     harness.renderer.place_field_cell([0, 0], &[chunk]).expect("a cell");
     harness.render();
     harness.render()
@@ -1288,6 +1290,7 @@ fn plants_on(ground: TerrainTiles, held: Option<u32>, ring_grass: bool, ring: u3
         roots_min: roots[0].min(roots[1]),
         roots_max: roots[0].max(roots[1]),
         instances: &plants,
+        far: false,
     };
     harness.renderer.place_field_cell([0, 0], &[chunk]).expect("a cell");
     harness.render();
@@ -1529,6 +1532,7 @@ fn trail_trip(
             roots_min: roots[0].min(roots[1]),
             roots_max: roots[0].max(roots[1]),
             instances: &plants,
+            far: false,
         };
         renderer.place_field_cell([0, 0], &[chunk]).expect("a cell");
     };
@@ -1745,7 +1749,10 @@ fn a_field_chunk_out_of_view_draws_nothing() {
     let at = Vec3::from(behind[0].position);
     harness
         .renderer
-        .place_field_cell([0, 0], &[FieldChunk { kind: 0, roots_min: at, roots_max: at, instances: &behind }])
+        .place_field_cell(
+            [0, 0],
+            &[FieldChunk { kind: 0, roots_min: at, roots_max: at, instances: &behind, far: false }],
+        )
         .expect("a cell");
     let frame = harness.render();
     let counters = harness.renderer.stats().foliage_field;
@@ -1756,7 +1763,10 @@ fn a_field_chunk_out_of_view_draws_nothing() {
     let at = Vec3::from(ahead[0].position);
     harness
         .renderer
-        .place_field_cell([0, 0], &[FieldChunk { kind: 0, roots_min: at, roots_max: at, instances: &ahead }])
+        .place_field_cell(
+            [0, 0],
+            &[FieldChunk { kind: 0, roots_min: at, roots_max: at, instances: &ahead, far: false }],
+        )
         .expect("a cell");
     let frame = harness.render();
     let counters = harness.renderer.stats().foliage_field;
@@ -1770,8 +1780,9 @@ fn field_plants_in_a_breeze_draw_the_fresh_held_cascades_every_frame() {
     use sapphire_render::CascadeCache;
     // Held, as every tier ships: a still camera keeps the cascades' maps, but plants the wind moves
     // change the fresh ones every frame, as a windy instance does. Field plants alone, no instance,
-    // so no cascade is skipped as empty either.
-    let drawn = |response: WindResponse| -> Vec<u32> {
+    // so no cascade is skipped as empty either. Far trees (M6 W16c) cast nothing, so a field of them
+    // alone keeps the maps however the wind moves them.
+    let drawn = |response: WindResponse, far: bool| -> Vec<u32> {
         let shadows = ShadowSettings { cache: CascadeCache::Held, ..ShadowSettings::default() };
         let settings = RenderSettings {
             msaa: Msaa::Off,
@@ -1812,7 +1823,7 @@ fn field_plants_in_a_breeze_draw_the_fresh_held_cascades_every_frame() {
         let plants: Vec<FieldInstance> =
             roots.iter().map(|&root| FieldInstance::new(root, 0, 255, 0, 0)).collect();
         let (roots_min, roots_max) = (roots[0].min(roots[1]), roots[0].max(roots[1]));
-        let chunk = FieldChunk { kind: 0, roots_min, roots_max, instances: &plants };
+        let chunk = FieldChunk { kind: 0, roots_min, roots_max, instances: &plants, far };
         harness.renderer.place_field_cell([0, 0], &[chunk]).expect("a cell");
         (0..6)
             .map(|_| {
@@ -1822,10 +1833,12 @@ fn field_plants_in_a_breeze_draw_the_fresh_held_cascades_every_frame() {
             })
             .collect()
     };
-    let still = drawn(STILL);
+    let still = drawn(STILL, false);
     assert_eq!(still[4..], [0, 0], "still plants: the held maps stay drawn: {still:?}");
-    let swaying = drawn(WindResponse { sway: 0.4, ..STILL });
+    let swaying = drawn(WindResponse { sway: 0.4, ..STILL }, false);
     assert!(swaying.iter().all(|&drawn| drawn >= 2), "the two fresh cascades every frame: {swaying:?}");
+    let far = drawn(WindResponse { sway: 0.4, ..STILL }, true);
+    assert_eq!(far[4..], [0, 0], "swaying far trees: the held maps stay drawn: {far:?}");
 }
 
 /// An octahedron of radii `radii` about `center`, wound outward: a closed low hull.
@@ -1897,6 +1910,7 @@ fn crown_shadows(proxies: bool) -> (Frame, sapphire_render::RenderStats) {
         roots_min: roots[0].min(roots[1]),
         roots_max: roots[0].max(roots[1]),
         instances: &plants,
+        far: false,
     };
     harness.renderer.place_field_cell([0, 0], &[chunk]).expect("a cell");
     let ground = EnvironmentMaterial {
@@ -1997,7 +2011,13 @@ fn swaying_card_shadow(
             }])
             .expect("kinds");
         let plant = [FieldInstance::new(Vec3::ZERO, 0, 128, 0, 0)];
-        let chunk = FieldChunk { kind: 0, roots_min: Vec3::ZERO, roots_max: Vec3::ZERO, instances: &plant };
+        let chunk = FieldChunk {
+            kind: 0,
+            roots_min: Vec3::ZERO,
+            roots_max: Vec3::ZERO,
+            instances: &plant,
+            far: false,
+        };
         harness.renderer.place_field_cell([0, 0], &[chunk]).expect("a cell");
     } else {
         // An entity's caster keeps flutter in every cascade.
@@ -2278,6 +2298,7 @@ fn a_load_that_may_storm_after_a_field_builds_nothing_at_its_first_deck() {
         roots_min: roots[0].min(roots[1]),
         roots_max: roots[0].max(roots[1]),
         instances: &plants,
+        far: false,
     };
     harness.renderer.place_field_cell([0, 0], &[chunk]).expect("a cell");
     harness.render();
@@ -2321,7 +2342,8 @@ fn a_tier_change_builds_the_field_in_its_own_build_and_keeps_its_plants() {
         }])
         .expect("kinds");
     let plants = [FieldInstance::new(Vec3::ZERO, 0, 128, 0, 0)];
-    let chunk = FieldChunk { kind: 0, roots_min: Vec3::ZERO, roots_max: Vec3::ZERO, instances: &plants };
+    let chunk =
+        FieldChunk { kind: 0, roots_min: Vec3::ZERO, roots_max: Vec3::ZERO, instances: &plants, far: false };
     harness.renderer.place_field_cell([0, 0], &[chunk]).expect("a cell");
     harness.render();
     assert!(harness.renderer.stats().foliage_field.draws > 0);
@@ -2382,7 +2404,7 @@ fn field_under_a_lamp(roots: &[Vec3], casts_shadows: bool) -> [(Frame, sapphire_
         .expect("kinds");
     for (cell, &root) in roots.iter().enumerate() {
         let plants = [FieldInstance::new(root, 0, 255, 0, 0)];
-        let chunk = FieldChunk { kind: 0, roots_min: root, roots_max: root, instances: &plants };
+        let chunk = FieldChunk { kind: 0, roots_min: root, roots_max: root, instances: &plants, far: false };
         harness.renderer.place_field_cell([cell as i32, 0], &[chunk]).expect("a cell");
     }
     let ground = EnvironmentMaterial {
@@ -2484,6 +2506,7 @@ fn plants_by_a_lamp(field: Option<bool>, lamp: bool) -> (Frame, sapphire_render:
             roots_min: roots[0].min(roots[1]),
             roots_max: roots[0].max(roots[1]),
             instances: &plants,
+            far: false,
         };
         harness.renderer.place_field_cell([0, 0], &[chunk]).expect("a cell");
     } else if field == Some(false) {
@@ -2555,7 +2578,8 @@ fn a_near_field_plant_asks_for_finer_levels_of_its_texture() {
             .expect("kinds");
         if let Some(root) = root {
             let plants = [FieldInstance::new(root, 0, 127, 0, 0)];
-            let chunk = FieldChunk { kind: 0, roots_min: root, roots_max: root, instances: &plants };
+            let chunk =
+                FieldChunk { kind: 0, roots_min: root, roots_max: root, instances: &plants, far: false };
             harness.renderer.place_field_cell([0, 0], &[chunk]).expect("a cell");
         }
         harness.render();
@@ -2610,7 +2634,7 @@ fn far_tree_in(atlas: bool, tint: Option<[f32; 3]>) -> (Frame, sapphire_render::
     harness.renderer.set_field_kinds(&kinds).expect("kinds");
     let plants = [FieldInstance::new(Vec3::new(0.0, 0.0, -200.0), 0, 255, 0, 0)];
     let at = Vec3::from(plants[0].position);
-    let chunk = FieldChunk { kind: 0, roots_min: at, roots_max: at, instances: &plants };
+    let chunk = FieldChunk { kind: 0, roots_min: at, roots_max: at, instances: &plants, far: false };
     harness.renderer.place_field_cell([0, 0], &[chunk]).expect("a cell");
     harness.render();
     let frame = harness.render();
@@ -2638,6 +2662,76 @@ fn a_far_tree_with_an_atlas_draws_an_impostor_and_builds_its_one_pipeline() {
     assert!(green.count() > 20, "the impostor's disc is drawn");
     let drawn = |frame: &Frame| (0..SIDE * SIDE).filter(|&i| frame.drawn(i % SIDE, i / SIDE)).count();
     assert!(drawn(&level) > 0 && drawn(&card) > 0);
+}
+
+/// A far forest's handover (M6 W16c): two cells of trees 200 m ahead through a narrow lens, the nearer's set held
+/// throughout, the farther's drawn by its far trees and then by its own set (in two chunks, with a ground cover
+/// kind the far list never holds, out of view), and back. Each frame is the same bytes: the streamer swapping a cell's far trees
+/// for its set, or its set for them, moves no pixel past the last switch.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_cells_set_and_its_far_trees_draw_the_same_frame() {
+    let mut harness = Harness::exact();
+    harness.camera =
+        CameraData::look_at(Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, 1.0, -1.0), Vec3::Y, 0.05, 1.0, 0.05);
+    let plant = plant(&mut harness);
+    let side = 48;
+    let disc = |u: f32, v: f32| {
+        let (x, y) = ((u * 12.0).fract() - 0.5, (v * 12.0).fract() - 0.5);
+        x * x + y * y < 0.16
+    };
+    let albedo =
+        half_texture(&harness.gpu, side, |u, v| if disc(u, v) { [0.1, 0.6, 0.1, 1.0] } else { [0.0; 4] });
+    let surface = half_texture(&harness.gpu, side, |_, _| [0.5, 0.5, 1.0, 0.5]);
+    let impostor = Some(FieldImpostor {
+        albedo: albedo.view().clone(),
+        surface: surface.view().clone(),
+        size: side,
+        bytes: albedo.bytes() + surface.bytes(),
+        skipped: 0,
+    });
+    let tree =
+        FieldKind { mesh: plant, casts_shadows: true, ring_grass: false, impostor, vine: false, palettes: 0 };
+    let cover = FieldKind { casts_shadows: false, impostor: None, ..tree.clone() };
+    harness.renderer.set_field_kinds(&[tree, cover]).expect("kinds");
+    let row = |z: f32, n: usize| -> Vec<FieldInstance> {
+        (0..n)
+            .map(|i| FieldInstance::new(Vec3::new(i as f32 * 1.5 - 3.0, 0.0, z), (i * 40) as u8, 200, 0, 0))
+            .collect()
+    };
+    fn chunk(kind: u32, plants: &[FieldInstance], far: bool) -> FieldChunk<'_> {
+        let (roots_min, roots_max) = bounds(plants);
+        FieldChunk { kind, roots_min, roots_max, instances: plants, far }
+    }
+    fn bounds(plants: &[FieldInstance]) -> (Vec3, Vec3) {
+        let min = plants.iter().fold(Vec3::splat(f32::MAX), |min, plant| min.min(plant.position.into()));
+        let max = plants.iter().fold(Vec3::splat(f32::MIN), |max, plant| max.max(plant.position.into()));
+        (min, max)
+    }
+    let (near, far_trees) = (row(-200.0, 4), [row(-230.0, 5), row(-236.0, 3)].concat());
+    let (first, second) = far_trees.split_at(5);
+    // The set's ground cover stands behind the eye: a cover kind drawn where it's in view is the set's own.
+    let ground = row(40.0, 6);
+    harness.renderer.place_field_cell([0, 0], &[chunk(0, &near, false)]).expect("a cell");
+    harness.renderer.place_field_cell([0, -1], &[chunk(0, &far_trees, true)]).expect("its far trees");
+    harness.render();
+    let before = harness.render();
+    let stats = harness.renderer.stats().foliage_field;
+    assert_eq!((stats.far_trees, stats.far_drawn, stats.impostor_draws), (8, 8, 1), "{stats:?}");
+    let green = (0..SIDE * SIDE).filter(|&i| {
+        let pixel = before.linear(i % SIDE, i / SIDE);
+        pixel.y > 2.0 * pixel.x && pixel.y > 0.01
+    });
+    assert!(green.count() > 20, "the forest is drawn");
+
+    let own = [chunk(0, first, false), chunk(0, second, false), chunk(1, &ground, false)];
+    harness.renderer.place_field_cell([0, -1], &own).expect("its set");
+    let held = harness.render();
+    let stats = harness.renderer.stats().foliage_field;
+    assert_eq!((stats.far_trees, stats.impostor_draws), (0, 1), "{stats:?}");
+    assert!(held.pixels == before.pixels, "the set's frame is its far trees'");
+    harness.renderer.place_field_cell([0, -1], &[chunk(0, &far_trees, true)]).expect("its far trees again");
+    assert!(harness.render().pixels == before.pixels, "and back");
 }
 
 #[test]
@@ -2703,7 +2797,7 @@ fn a_tier_change_carries_the_impostor_pipeline_and_draws_the_live_fields_atlases
         .expect("kinds");
     let plants = [FieldInstance::new(Vec3::new(0.0, 0.0, -200.0), 0, 255, 0, 0)];
     let at = Vec3::from(plants[0].position);
-    let chunk = FieldChunk { kind: 0, roots_min: at, roots_max: at, instances: &plants };
+    let chunk = FieldChunk { kind: 0, roots_min: at, roots_max: at, instances: &plants, far: false };
     harness.renderer.place_field_cell([0, 0], &[chunk]).expect("a cell");
     harness.render();
     assert_eq!(harness.renderer.stats().foliage_field.impostor_draws, 1);
@@ -2762,7 +2856,7 @@ fn a_kinds_atlas_from_another_top_draws_at_once_and_builds_nothing() {
         .expect("kinds");
     let plants = [FieldInstance::new(Vec3::new(0.0, 0.0, -200.0), 0, 255, 0, 0)];
     let at = Vec3::from(plants[0].position);
-    let chunk = FieldChunk { kind: 0, roots_min: at, roots_max: at, instances: &plants };
+    let chunk = FieldChunk { kind: 0, roots_min: at, roots_max: at, instances: &plants, far: false };
     harness.renderer.place_field_cell([0, 0], &[chunk]).expect("a cell");
     harness.render();
     let before = harness.renderer.stats();
@@ -2852,7 +2946,7 @@ fn turned_tree(yaw: u8) -> Frame {
         .expect("kinds");
     let plants = [FieldInstance::new(Vec3::new(0.0, 0.0, -200.0), yaw, 255, 0, 0)];
     let at = Vec3::from(plants[0].position);
-    let chunk = FieldChunk { kind: 0, roots_min: at, roots_max: at, instances: &plants };
+    let chunk = FieldChunk { kind: 0, roots_min: at, roots_max: at, instances: &plants, far: false };
     harness.renderer.place_field_cell([0, 0], &[chunk]).expect("a cell");
     harness.render();
     harness.render()
@@ -3007,7 +3101,8 @@ fn fading_square(fading: Fading, times: &[f64]) -> Faded {
     };
     harness.renderer.set_field_kinds(&[kind]).expect("kinds");
     let plants = [FieldInstance::new(Vec3::ZERO, 0, 127, 0, 0)];
-    let chunk = FieldChunk { kind: 0, roots_min: Vec3::ZERO, roots_max: Vec3::ZERO, instances: &plants };
+    let chunk =
+        FieldChunk { kind: 0, roots_min: Vec3::ZERO, roots_max: Vec3::ZERO, instances: &plants, far: false };
     harness.renderer.place_field_cell([0, 0], &[chunk]).expect("a cell");
     let at = |z: f32| {
         CameraData::look_at(Vec3::new(0.0, 0.5, z), Vec3::new(0.0, 0.5, 0.0), Vec3::Y, 0.9, 1.0, 0.05)
@@ -3199,7 +3294,8 @@ fn fading_impostor(arm: ImpostorFade, times: &[f64]) -> (Vec<Frame>, sapphire_re
     }];
     harness.renderer.set_field_kinds(&kinds).expect("kinds");
     let plants = [FieldInstance::new(Vec3::ZERO, 0, 127, 0, 0)];
-    let chunk = FieldChunk { kind: 0, roots_min: Vec3::ZERO, roots_max: Vec3::ZERO, instances: &plants };
+    let chunk =
+        FieldChunk { kind: 0, roots_min: Vec3::ZERO, roots_max: Vec3::ZERO, instances: &plants, far: false };
     harness.renderer.place_field_cell([0, 0], &[chunk]).expect("a cell");
     let at = |z: f32| {
         CameraData::look_at(Vec3::new(0.0, 0.5, z), Vec3::new(0.0, 0.5, 0.0), Vec3::Y, 0.5, 1.0, 0.05)
@@ -3572,7 +3668,13 @@ fn weathered_cards(settings: RenderSettings, field: bool, weathers: &[Weather]) 
         harness.renderer.set_field_kinds(&[kind]).expect("kinds");
         // Scale 2 about its root (scale byte 255), as the entity's.
         let plants = [FieldInstance::new(Vec3::ZERO, 0, 255, 0, 0)];
-        let chunk = FieldChunk { kind: 0, roots_min: Vec3::ZERO, roots_max: Vec3::ZERO, instances: &plants };
+        let chunk = FieldChunk {
+            kind: 0,
+            roots_min: Vec3::ZERO,
+            roots_max: Vec3::ZERO,
+            instances: &plants,
+            far: false,
+        };
         harness.renderer.place_field_cell([0, 0], &[chunk]).expect("a cell");
     } else {
         harness.add(plant, Mat4::from_scale(Vec3::splat(2.0)));
@@ -3859,7 +3961,7 @@ fn declared_weather_builds_foliage_s_weathered_pipelines_ahead_and_none_where_of
         harness.renderer.set_field_kinds(&[kind]).expect("kinds");
         let at = Vec3::new(0.4, 0.0, 0.0);
         let plants = [FieldInstance::new(at, 0, 0, 0, 0)];
-        let chunk = FieldChunk { kind: 0, roots_min: at, roots_max: at, instances: &plants };
+        let chunk = FieldChunk { kind: 0, roots_min: at, roots_max: at, instances: &plants, far: false };
         harness.renderer.place_field_cell([0, 0], &[chunk]).expect("a cell");
         harness.render();
         harness

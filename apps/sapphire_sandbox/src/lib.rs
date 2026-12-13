@@ -822,6 +822,9 @@
 //! - `--cap-impostors on|off`: whether a field tree the main view's draw cap has no room for draws as its kind's
 //!   impostors (M6 G2f, `on`), or is left out, the coarsest first and impostors before any level (`off`, as before).
 //!   Unset, the tier's: on. The `mobile-low-far-trees` probe's two arms.
+//! - `--far-trees on|off`: whether a zone's far trees (M6 W16c), its trees of kinds with an impostor atlas past its
+//!   held cells, draw (`on`), or none past the cells (`off`). Unset, the tier's: on. The `tree-impostors` probe's arm
+//!   without them.
 //! - `--field-crossfade on|off`: whether a field chunk's level switch crossfades by dither over 0.25 s, its
 //!   two levels alpha-tested (`on`, M6 G2c), or pops (`off`). Unset, the tier's: on on the
 //!   desktops, off on the phones. The `field-crossfade` probe's two arms.

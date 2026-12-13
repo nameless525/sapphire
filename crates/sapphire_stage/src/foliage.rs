@@ -257,7 +257,7 @@ pub fn place_stand(renderer: &mut Renderer, meshes: &mut FoliageMeshes) -> Resul
                 instances.iter().fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(min, max), plant| {
                     (min.min(plant.position.into()), max.max(plant.position.into()))
                 });
-            FieldChunk { kind: kind as u32, roots_min, roots_max, instances }
+            FieldChunk { kind: kind as u32, roots_min, roots_max, instances, far: false }
         })
         .collect();
     renderer.place_field_cell([0, 0], &chunks)?;

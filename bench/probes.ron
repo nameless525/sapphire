@@ -2515,14 +2515,12 @@
             ),
             // W16: the forest's far trees as impostors against their coarsest level, from `nature-forest`'s overlook
             // (30 m up off the block's east edge, looking west over the canopy at dusk). `on` is the tiers' (every tier
-            // draws them past its last level distance); `off` (`--tree-impostors off`, `dev` builds alone) draws each
-            // far tree's coarsest level, as before W16. Until the far layer lands this reads the switch's band alone,
-            // from the last level distance (160 m on the desktops, 120 on Mobile-High, 100 on Mobile-Low) out to the
-            // streamer's activation radius, not the row's 2 km: the reading is reported, not judged, and W16's kill
-            // line is judged once the far layer exists. The phones aren't run: their caps of 60 and 40 draws are spent
-            // before the band, so their arms match. `field impostors drawn`, `field impostor draws` and `field atlas
-            // bytes` say what each arm drew. It settles nothing until the far layer lands, whose package lists W16
-            // again.
+            // draws them past its last level distance, and past the streamed cells the zone's far trees, W16c's);
+            // `off` (`--tree-impostors off`, `dev` builds alone) draws each far tree's coarsest level, the far trees'
+            // too, as before W16: meshes against impostors out to the forest's far edge, W16's row's reading. The
+            // phones aren't run: their caps of 60 and 40 draws keep the impostors first, so their arms are each
+            // other's cap. `field impostors drawn`, `field impostor draws` and `field atlas bytes` say what each arm
+            // drew.
             (
                 name: "tree-impostors",
                 about: "the forest's far trees drawn as impostors against their coarsest level, from its overlook",
@@ -2541,6 +2539,31 @@
                 rows: ["gpu frame", "gpu main", "render", "main draws", "main triangles", "field impostors drawn"],
                 settles: [],
                 seen: [(row: "field impostors drawn", arm: Some("on"), least: 17)],
+            ),
+            // W16c: the zone's far trees against none past the streamed cells, from the same overlook at dusk. `on`
+            // is the tiers'; `no-far` (`--far-trees off`, `dev` builds alone) draws no tree past the cells, as before
+            // W16c. The kill line (W16c's row): over 0.15 ms of `gpu main` on Desktop-High or 0.3 ms on Mobile-Low.
+            // `field far trees drawn` says how many each arm drew, all of them inside `field impostors drawn`.
+            (
+                name: "far-trees",
+                about: "the forest's far trees past the streamed cells against none, from its overlook",
+                args: [
+                    "--zone", "nature", "--zone-walk", "overlook", "--time-of-day", "19.75", "--no-hot-reload",
+                    "--live-link", "off",
+                ],
+                tiers: ["desktop-high", "mobile-low"],
+                frames: Lap,
+                stands: Some("over the forest from its overlook, its canopy filling the view"),
+                read: [Cpu, Gpu, Counts],
+                variants: [
+                    (name: "on", args: ["--far-trees", "on"]),
+                    (name: "no-far", args: ["--far-trees", "off"]),
+                ],
+                rows: [
+                    "gpu frame", "gpu main", "render", "main draws", "field impostors drawn", "field far trees drawn",
+                ],
+                settles: [],
+                seen: [(row: "field far trees drawn", arm: Some("on"), least: 1)],
             ),
             // G2c: the field's level crossfade against popping, on `nature-forest`'s walk into the forest
             // (its trees, cover and grass in the field, switching levels at the tier's distances as the

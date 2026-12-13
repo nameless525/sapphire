@@ -202,7 +202,13 @@ impl Steps {
 /// A chunk of `plants`, a box of a point for none.
 fn any_chunk(kind: u32, plants: &[FieldInstance]) -> FieldChunk<'_> {
     if plants.is_empty() {
-        return FieldChunk { kind, roots_min: Vec3::ZERO, roots_max: Vec3::ZERO, instances: plants };
+        return FieldChunk {
+            kind,
+            roots_min: Vec3::ZERO,
+            roots_max: Vec3::ZERO,
+            instances: plants,
+            far: false,
+        };
     }
     chunk(kind, plants)
 }

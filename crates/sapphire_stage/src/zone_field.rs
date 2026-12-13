@@ -49,7 +49,7 @@ use sapphire_world::field::{FieldCellStats, FieldCells, FieldChange};
 use sapphire_world::shed::ShedKind;
 use sapphire_zone::foliage::ScatterInstance;
 use sapphire_zone::terrain::TerrainTile;
-use sapphire_zone::{Foliage, Zone};
+use sapphire_zone::{Foliage, ScatterSet, Zone};
 
 use crate::LOG_TARGET;
 use crate::grass_ring::{Ring, ZoneGrass};
@@ -96,6 +96,18 @@ pub(crate) struct ZoneField {
     /// renderer's press follows ([`Renderer::declare_cover`]).
     covers: bool,
     pub(crate) cells: FieldCells,
+    /// The zone on stage's far trees (M6 W16c), asked for at the first follow after it opens or arrives and handed
+    /// to the cells once they're in and the kinds are set ([`Self::follow_far`]): the zone they're of, by its ID,
+    /// the handle, if it has any, and whether they're in the cells (or failed, warned of once).
+    far_zone: Option<AssetId>,
+    far: Option<Handle<ScatterSet>>,
+    far_placed: bool,
+    /// The far trees a trip brought with the zone it arrived in ([`Self::take`]), taken as its own at the next follow
+    /// rather than asked for then, so they go in the cells with its kinds.
+    far_coming: Option<Handle<ScatterSet>>,
+    /// The zone on stage's cell size and its space's offset from the world's, at the last follow: where its far
+    /// trees go.
+    far_at: (f32, [f32; 3]),
     /// Grass chunks a frame, the streamer's.
     pub(crate) grass_chunks: u32,
     /// The zone's grass about the camera (M6 W15a).
@@ -112,13 +124,15 @@ pub(crate) struct ZoneField {
 }
 
 impl ZoneField {
-    /// Takes `foliage` as the zone on stage's, with its kinds' `meshes` if they're asked for already (a trip's),
-    /// its kinds set at the next update, every cell held let go of: the zone opening, arriving or closing.
+    /// Takes `foliage` as the zone on stage's, with its kinds' `meshes` if they're asked for already (a trip's), and
+    /// its `far` trees if they're asked for already too (a trip's, M6 W16c), its kinds set at the next update, every
+    /// cell held let go of: the zone opening, arriving or closing.
     pub(crate) fn take(
         &mut self,
         foliage: Option<Handle<Foliage>>,
         meshes: Vec<Handle<Mesh>>,
         atlases: Option<Vec<Handle<TextureAsset>>>,
+        far: Option<Handle<ScatterSet>>,
     ) {
         let last = std::mem::replace(&mut self.foliage, foliage);
         let meshes = std::mem::replace(&mut self.meshes, meshes);
@@ -129,6 +143,7 @@ impl ZoneField {
         }
         self.cells.clear();
         self.grass.clear();
+        (self.far_zone, self.far, self.far_placed, self.far_coming) = (None, None, false, far);
         self.kinds_wanted = true;
         self.kinds_set = false;
         self.atlas_levels.clear();
@@ -219,7 +234,64 @@ impl ZoneField {
     /// are still to be cleared at the next update.
     pub(crate) fn settled(&self) -> bool {
         let nothing = self.foliage.is_none() && !self.renderer_kinds && self.cells.settled();
-        nothing || (self.kinds_in() && (!self.kinds_set || (self.cells.settled() && self.grass.settled())))
+        nothing
+            || (self.kinds_in()
+                && (!self.kinds_set || (self.cells.settled() && self.grass.settled() && !self.far_waits())))
+    }
+
+    /// Whether the zone on stage's far trees are still to go in the cells (M6 W16c): not yet asked for, or asked
+    /// for and not in. A stage with no zone on it (an editor's preview) waits for none.
+    fn far_waits(&self) -> bool {
+        self.zone_on_stage && (self.far_zone.is_none() || (self.far.is_some() && !self.far_placed))
+    }
+
+    /// Follows `zone`, the zone on stage, its space `offset` from the world's, with its far trees (M6 W16c): asks for
+    /// them once a zone, the first time it reads, unless its trip brought them, and once they're in and the kinds
+    /// are set, holds them in the cells, each cell's going to the field where its set isn't held
+    /// ([`FieldCells::place_far`]). Ones that fail to load are warned of once, and the zone draws no tree past its
+    /// cells.
+    pub(crate) fn follow_far(&mut self, server: &mut AssetServer, zone: &Handle<Zone>, offset: [f32; 3]) {
+        let Some(read) = server.get(zone) else { return };
+        let cell_size = read.presentation.cell_size.to_native();
+        if self.far_zone != Some(zone.id()) {
+            let wanted = read.presentation.far_trees.as_ref().copied();
+            if std::mem::take(&mut self.far_placed) {
+                self.cells.clear_far();
+            }
+            self.far_zone = Some(zone.id());
+            let brought = self.far_coming.take().filter(|far| Some(far.id()) == wanted);
+            self.far = brought.or_else(|| {
+                wanted.and_then(|id| match server.load_with(id, LoadPriority::High) {
+                    Ok(handle) => Some(handle),
+                    Err(error) => {
+                        tracing::warn!(target: LOG_TARGET, %error, "a zone's far trees can't be asked for");
+                        None
+                    }
+                })
+            });
+        }
+        self.far_at = (cell_size, offset);
+        self.place_far(server);
+    }
+
+    /// Holds the zone on stage's far trees in the cells once they're in and the kinds are set, at the follow or at
+    /// the update that sets the kinds, whichever comes first: a trip brings them in, so they go in the field with
+    /// the arrived zone's kinds, at the same flush (M6 W16c).
+    fn place_far(&mut self, server: &AssetServer) {
+        let Some(far) = self.far.as_ref().filter(|_| self.kinds_set && !self.far_placed) else { return };
+        match server.state(far) {
+            LoadState::Failed(error) => {
+                tracing::warn!(target: LOG_TARGET, %error, "a zone's far trees didn't load: none draws past its cells");
+                self.far_placed = true;
+            }
+            _ => {
+                if let Some(set) = server.get(far) {
+                    let (cell_size, offset) = self.far_at;
+                    self.cells.place_far(set, cell_size, offset);
+                    self.far_placed = true;
+                }
+            }
+        }
     }
 
     /// What the cells held and did at the last update, and the grass ring (rule R9).
@@ -393,6 +465,7 @@ impl ZoneField {
         if !self.kinds_set {
             return;
         }
+        self.place_far(server);
         let field = renderer.settings().foliage_field;
         self.grass_ring = if field.enabled { field.grass_ring as f32 } else { 0.0 };
         self.grass_density = field.grass_density;
@@ -408,6 +481,7 @@ impl ZoneField {
                         roots_min: chunk.roots_min.into(),
                         roots_max: chunk.roots_max.into(),
                         instances: &instances[chunk.plants.clone()],
+                        far: chunk.far,
                     })
                     .collect();
                 if let Err(error) = renderer.place_field_cell(coord, &chunks) {

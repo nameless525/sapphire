@@ -1861,6 +1861,7 @@ mod tests {
                                 || arg.starts_with("--field-spot-casters")
                                 || arg.starts_with("--tree-impostors")
                                 || arg == "--cap-impostors"
+                                || arg == "--far-trees"
                                 || arg.starts_with("--field-crossfade")
                                 || arg == "--vines"
                                 || arg == "--grass-edge"

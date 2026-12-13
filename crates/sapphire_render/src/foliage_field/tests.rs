@@ -55,7 +55,7 @@ fn chunk_plants(x: f32, z: f32, n: usize) -> Vec<FieldInstance> {
 fn chunk(kind: u32, plants: &[FieldInstance]) -> FieldChunk<'_> {
     let min = plants.iter().fold(Vec3::splat(f32::MAX), |min, plant| min.min(plant.position.into()));
     let max = plants.iter().fold(Vec3::splat(f32::MIN), |max, plant| max.max(plant.position.into()));
-    FieldChunk { kind, roots_min: min, roots_max: max, instances: plants }
+    FieldChunk { kind, roots_min: min, roots_max: max, instances: plants, far: false }
 }
 
 /// Lists with `kinds`, whose casting each says, resolved as `resolved`.
@@ -972,6 +972,111 @@ fn an_impostor_chooses_no_lights_and_reads_no_texture() {
     assert_eq!(lists.stats.lights_chosen, 1);
     assert!(lists.runs.iter().all(|run| run[2] == 101), "{:?}", lists.runs);
     assert_eq!(lists.main_reads.len(), draws.len());
+}
+
+fn far(kind: u32, plants: &[FieldInstance]) -> FieldChunk<'_> {
+    FieldChunk { far: true, ..chunk(kind, plants) }
+}
+
+/// The plants each main-view impostor draw of `lists` draws, by value, in its order.
+fn impostor_plants(lists: &FieldLists) -> Vec<(Option<u32>, Vec<FieldInstance>)> {
+    let image = lists.plants.image();
+    (lists.draws[lists.main.clone()].iter())
+        .filter(|draw| draw.impostor.is_some())
+        .map(|draw| {
+            let block = lists.blocks[draw.block as usize];
+            let plants = (0..draw.plants).map(|index| image[plant_of(&lists.runs, &block, index) as usize]);
+            (draw.impostor, plants.collect())
+        })
+        .collect()
+}
+
+#[test]
+fn far_trees_draw_as_impostors_at_any_distance_cast_nothing_and_take_no_light() {
+    // M6 W16c: a cell's far trees stand in for its set while it isn't held, so a far chunk draws its kind's
+    // impostors even nearer than the last switch (where a cell still loading can be), casts into no view and
+    // chooses no light.
+    let mut lists = lists(&[true], vec![tree(4)]);
+    let settings = FieldSettings { crossfade: false, ..FieldSettings::default() };
+    let plants = chunk_plants(-1.0, -30.0, 3);
+    lists.place([0, 0], &[far(0, &plants)]).unwrap();
+    let everything = |_: &Sphere| true;
+    let cascades = [Some(&everything as &dyn Fn(&Sphere) -> bool), None, None, None];
+    let lamp = crate::LocalLight {
+        position: Vec3::new(0.0, 1.0, -30.0),
+        color: Vec3::ONE,
+        intensity: 1.0,
+        range: 5.0,
+        kind: crate::LightKind::Point,
+    };
+    let lamps = [crate::lights::GpuLight::new(&lamp).expect("a light")];
+    let lit = RoomLights { lights: &lamps, changed: true, base: 100, room: 8 };
+    let camera = camera();
+    cull(&mut lists, &CullFrame { cascades, lights: Some(lit), ..frame(&camera, settings) });
+    let draws = lists.draws[lists.main.clone()].to_vec();
+    assert_eq!(draws.iter().map(|draw| (draw.impostor, draw.plants)).collect::<Vec<_>>(), [(Some(0), 3)]);
+    assert!(lists.cascades.iter().all(|cascade| cascade.is_empty()), "far trees cast nothing");
+    assert_eq!(lists.cells[&[0, 0]].chunks[0].cast, None);
+    assert_eq!((lists.stats.caster_chunks, lists.stats.lights_chosen), (0, 0), "{:?}", lists.stats);
+    assert!(lists.runs.iter().all(|run| run[2] == 100), "the empty list: {:?}", lists.runs);
+    assert_eq!((lists.stats.far_trees, lists.stats.far_drawn, lists.stats.impostors), (3, 3, 3));
+    // Nor count as a casting kind's plants placed, which would keep the fresh cascade stale in the wind.
+    assert_eq!(lists.placed, [0], "far trees are no kind's casters");
+    lists.place([2, 2], &[chunk(0, &plants)]).unwrap();
+    lists.settle();
+    assert_eq!(lists.placed, [3], "a set's are");
+    lists.remove([2, 2]);
+
+    // Nor into a spot's: far trees under a lamp's tile give it no casting chunk.
+    let under = chunk_plants(-1.0, 0.0, 2);
+    lists.place([1, 1], &[far(0, &under)]).unwrap();
+    let mut spots = [None; MAX_SPOT_SHADOWS];
+    spots[0] = Some(spot_fit());
+    cull(&mut lists, &CullFrame { spots, cut: true, ..frame(&camera, settings) });
+    assert_eq!(lists.stats.spot_chunks, 0, "{:?}", lists.stats);
+    assert!(lists.spots.iter().all(|spot| spot.is_empty()));
+    lists.remove([1, 1]);
+
+    // Impostors off (the `tree-impostors` probe's other arm): its coarsest level, still casting nothing.
+    let off = FieldSettings { impostors: false, ..settings };
+    cull(&mut lists, &CullFrame { cascades, cut: true, ..frame(&camera, off) });
+    let draws = lists.draws[lists.main.clone()].to_vec();
+    assert_eq!(draws.iter().map(|draw| (draw.impostor, draw.level)).collect::<Vec<_>>(), [(None, 3)]);
+    assert!(lists.cascades.iter().all(|cascade| cascade.is_empty()));
+    // Far trees off (the probe's arm without them): the field holds them and draws none.
+    let none = FieldSettings { far_trees: false, ..settings };
+    cull(&mut lists, &CullFrame { cut: true, ..frame(&camera, none) });
+    assert!(lists.main.is_empty());
+    assert_eq!((lists.stats.far_trees, lists.stats.far_drawn), (3, 0));
+}
+
+#[test]
+fn a_cells_set_taking_over_from_its_far_trees_draws_the_same_impostors() {
+    // M6 W16c: past the last switch, a cell's far trees and its own set's trees of the same kinds draw the same
+    // plants in the same order, so the frame doesn't move when the streamer hands one over for the other. Two
+    // cells, the nearer's set held throughout and the farther's handed over; its set brings grass the far
+    // list never had, drawn at its own level.
+    let mut lists = lists(&[true, false], vec![tree(4), kind(1)]);
+    let settings = FieldSettings { crossfade: false, ..FieldSettings::default() };
+    let last = settings.level_distances[2] as f32;
+    let near = [chunk_plants(-2.0, -(last + 20.0), 3), chunk_plants(1.0, -(last + 24.0), 2)];
+    let (trees, grass) = (chunk_plants(-1.0, -(last + 60.0), 4), chunk_plants(0.0, -(last + 61.0), 9));
+    lists.place([0, 0], &[chunk(0, &near[0]), chunk(0, &near[1])]).unwrap();
+    lists.place([0, 1], &[far(0, &trees)]).unwrap();
+    let camera = camera();
+    cull(&mut lists, &frame(&camera, settings));
+    let before = impostor_plants(&lists);
+    assert_eq!(before.len(), 1, "one draw a kind");
+    assert_eq!(before[0].1.len(), 9);
+
+    lists.place([0, 1], &[chunk(0, &trees), chunk(1, &grass)]).unwrap();
+    cull(&mut lists, &frame(&camera, settings));
+    assert_eq!(impostor_plants(&lists), before);
+    assert_eq!((lists.stats.far_trees, lists.stats.far_drawn), (0, 0));
+    // And back: the set let go, its far trees again.
+    lists.place([0, 1], &[far(0, &trees)]).unwrap();
+    cull(&mut lists, &frame(&camera, settings));
+    assert_eq!(impostor_plants(&lists), before);
 }
 
 /// A tree of 4 levels, each its wood (opaque) and its cards (alpha-tested), with a canopy proxy.

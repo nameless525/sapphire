@@ -495,11 +495,13 @@ impl Editor {
                 Ok(seconds) => self.weather.view.day_seconds = seconds,
                 Err(why) => self.refuse(why),
             },
+            Command::WeatherState(name) => self.weather_state(name),
             Command::AddWeatherRegion { name, state, at } => self.add_weather_region(name, state, *at),
             Command::WaterView(name) => self.water_view(name),
             Command::ShowRivers(on) => self.show_rivers(*on),
             Command::PlaceWaterProbe { body, at } => self.place_water_probe(body, *at),
             Command::FoliageCell(cell) => self.foliage_cell(*cell),
+            Command::FoliageView { level, proxies } => self.foliage_view_to(*level, *proxies),
             Command::FoliageStroke { kind, from, to, radius, density } => {
                 let stroke = sapphire_zone::foliage::edit::Stroke {
                     from: *from,

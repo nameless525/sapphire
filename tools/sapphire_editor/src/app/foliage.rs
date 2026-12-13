@@ -18,7 +18,7 @@
 //! The viewport draws the same cell in 3D (M6 G2c, [`Editor::foliage_preview`]): the cook's set of it in the
 //! renderer's foliage field, as a zone's streamer places a cell, on a stage laying out the zone's own meshes
 //! there, so a rule's edit or a stroke shows there too once its cook lands. The row under the stroke's picks
-//! what the viewport shows of G3's bake ([`Editor::set_foliage_view`]): every plant at a level (Auto by
+//! what the viewport shows of G3's bake ([`Command::FoliageView`]): every plant at a level (Auto by
 //! distance, or LOD0 to LOD3, each kind at its last if it has fewer), and the canopy proxies the trees cast
 //! in the shadows drawn in their cards' place, a renderer's preview ([`sapphire_render::FieldPreview`]) that
 //! no capture or game has.
@@ -91,6 +91,9 @@ pub(super) struct FoliagePanel {
 
 /// A cell's grass, or why it can't be placed.
 type Grown = Result<Arc<[Placed]>, String>;
+
+/// The levels the foliage pane's Viewport row picks among: Auto, by distance, then each level forced.
+const LEVELS: [Option<u8>; 5] = [None, Some(0), Some(1), Some(2), Some(3)];
 
 /// What the viewport's preview was made from, so it's made again only when one moves: the document, the cook
 /// and the cell picked.
@@ -223,10 +226,16 @@ impl Editor {
         self.foliage.view
     }
 
-    /// Sets what the viewport shows of the foliage pane's cell (M6 G2c): a preview, not a document's edit, so
-    /// no step of undo; the pane's Level and Proxies pick it.
-    pub fn set_foliage_view(&mut self, view: FieldPreview) {
-        self.foliage.view = view;
+    /// What [`Command::FoliageView`] does (M6 G2c): a preview, not a document's edit, so no step of undo; the
+    /// pane's Level and Proxies ask for it.
+    pub(super) fn foliage_view_to(&mut self, level: Option<u8>, proxies: bool) {
+        if !LEVELS.contains(&level) {
+            return self.refuse(format!(
+                "no LOD{}: the foliage preview's level is 0 to 3, or None for Auto",
+                level.unwrap_or_default()
+            ));
+        }
+        self.foliage.view = FieldPreview { level, proxies, ..self.foliage.view };
     }
 
     /// The plan the foliage pane shows and where it was last drawn, in points, if it shows one (M6 G7).
@@ -612,7 +621,7 @@ impl Editor {
         let size = (ui.available_width().floor() as u32).clamp(32, PLAN_SIZE);
         self.foliage_shown(id, size);
         self.foliage_brush_ui(ui, &document);
-        self.foliage_view_ui(ui);
+        self.foliage_view_ui(ui, &mut asked);
         self.foliage_plan_ui(ui, &mut asked);
         ui.separator();
         ui.label(RichText::new("Kinds").strong());
@@ -724,27 +733,31 @@ impl Editor {
 
     /// What the viewport shows of the cell's plants: a level, Auto by distance, and the canopy proxies (M6
     /// G2c).
-    fn foliage_view_ui(&mut self, ui: &mut Ui) {
-        let view = &mut self.foliage.view;
+    fn foliage_view_ui(&self, ui: &mut Ui, asked: &mut Vec<Command>) {
+        let shown = self.foliage.view;
+        let (mut level, mut proxies) = (shown.level, shown.proxies);
         let named =
             |level: Option<u8>| level.map_or_else(|| "Auto".to_owned(), |level| format!("LOD{level}"));
         ui.horizontal_wrapped(|ui| {
             ui.label("Viewport");
             egui::ComboBox::from_id_salt("foliage preview level")
-                .selected_text(named(view.level))
+                .selected_text(named(level))
                 .show_ui(ui, |ui| {
-                    for level in [None, Some(0), Some(1), Some(2), Some(3)] {
-                        ui.selectable_value(&mut view.level, level, named(level));
+                    for picked in LEVELS {
+                        ui.selectable_value(&mut level, picked, named(picked));
                     }
                 })
                 .response
                 .on_hover_text(
                     "Every plant at this level, a kind with fewer at its last; Auto chooses by distance",
                 );
-            ui.checkbox(&mut view.proxies, "Proxies").on_hover_text(
+            ui.checkbox(&mut proxies, "Proxies").on_hover_text(
                 "Trees draw the canopy proxies they cast in the shadows, in their cards' place",
             );
         });
+        if (level, proxies) != (shown.level, shown.proxies) {
+            asked.push(Command::FoliageView { level, proxies });
+        }
     }
 
     /// The cell picker and the plan, or why there's none.

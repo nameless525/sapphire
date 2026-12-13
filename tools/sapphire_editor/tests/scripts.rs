@@ -3490,6 +3490,21 @@ mod panes {
         dir.write("w/weather_day.zone.ron", WEATHER_DAY)
     }
 
+    /// The twin of a state picked on the weather pane: `WeatherState` scrubs it all day, and a name the library hasn't
+    /// is refused.
+    #[test]
+    fn a_weather_state_picked_is_recorded_and_replays() {
+        let dir = TestDir::new("weather_state");
+        let path = dir.write("w/presets.weather.ron", PRESETS);
+        let mut editor = editor(&dir, Some(&path));
+        run(&mut editor, &dir, r#"WeatherState("drizzle")"#);
+        let blend = editor.weather_scrub().expect("a scrub").expect("it reads").blend;
+        assert_eq!(blend.to, 2, "drizzle, all day");
+        let why = refused(&mut editor, r#"WeatherState("sleet")"#);
+        assert!(why.contains("sleet"), "{why}");
+        assert_same(&text_of(&editor), PRESETS, "picking edits nothing");
+    }
+
     /// The twin of the weather pane's key drag: the drag's frames as one step, which the stage takes.
     #[test]
     fn a_weather_states_key_dragged_is_one_step_of_undo() {
@@ -3647,6 +3662,19 @@ mod panes {
         let mut editor = foliage_cook::editor(&grove);
         run(&mut editor, dir, "OpenPane(Foliage)");
         (editor, grove)
+    }
+
+    /// The twin of the foliage pane's Viewport row: `FoliageView` sets what the viewport shows of the cell.
+    #[test]
+    fn the_foliage_view_picked_is_recorded_and_replays() {
+        let dir = TestDir::new("foliage_view");
+        let (mut editor, _grove) = on_the_grove(&dir, false);
+        run(&mut editor, &dir, "FoliageView(level: Some(2), proxies: true)");
+        let shown = editor.foliage_view();
+        assert_eq!((shown.level, shown.proxies), (Some(2), true));
+        let why = refused(&mut editor, "FoliageView(level: Some(4), proxies: false)");
+        assert!(why.contains("LOD4"), "{why}");
+        assert_same(&text_of(&editor), foliage_cook::GROVE, "picking edits nothing");
     }
 
     /// The twin of a rule's density typed on the foliage pane: one step.

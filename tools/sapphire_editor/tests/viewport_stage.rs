@@ -5073,7 +5073,10 @@ fn a_foliage_cell_shows_what_a_capture_of_its_field_does() {
 
     // The pane's preview of G3's bake: every plant at LOD3 (each kind at its last), the trees' proxies drawn.
     let coarse = FieldPreview { level: Some(3), proxies: true, ..FieldPreview::default() };
-    harness.state_mut().set_foliage_view(coarse);
+    harness
+        .state_mut()
+        .run(Command::FoliageView { level: coarse.level, proxies: coarse.proxies })
+        .expect("a view");
     settle(&mut harness, &mut view, &gpu, &painter);
     let field = view.stage().expect("stood").renderer.stats().foliage_field;
     println!("the field previewed: {field:?}");

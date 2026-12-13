@@ -313,6 +313,10 @@ pub enum Command {
     WeatherStand(Option<String>),
     /// Sets how many seconds of world time the weather pane's day lasts, which a change's seconds are measured in.
     WeatherDay(f32),
+    /// Picks the weather library's state by its name, on the weather pane: the one whose numbers and partial day it
+    /// edits, and which the stage shows all day while no zone's plan names the library. Refused for a name the
+    /// library hasn't, and with no library.
+    WeatherState(String),
     /// Adds a weather region to the current zone's plan, a sphere of 4 m about `at`, with a state of its library:
     /// one step of undo. Refused for a name it has, and with no plan.
     AddWeatherRegion { name: String, state: String, at: [f32; 3] },
@@ -330,6 +334,10 @@ pub enum Command {
     /// Shows a cell's plan in the foliage pane (M6 G7), drawn from the set the last cook made of it, by its `[x, z]`
     /// on the zone's grid; or the first cell the cook has.
     FoliageCell(Option<[i32; 2]>),
+    /// What the viewport shows of the foliage pane's cell (M6 G2c): every plant at a level (`LOD0` to `LOD3`, each kind
+    /// at its last at most), or by distance with `None`, and the trees' canopy proxies in their cards' place, as the
+    /// cascades cast them. A preview, no step of undo. Refused for a level past 3.
+    FoliageView { level: Option<u8>, proxies: bool },
     /// Strokes a kind of the current foliage document, or the current zone's (M6 T13b), across the ground (M6 G7):
     /// a capsule `from` and `to` in X and Z, `radius` metres wide, setting the kind to `density` of what its rules
     /// place there (255 as they place, 0 none). One step of undo across the document and every tile it touches; a
@@ -634,11 +642,13 @@ impl Command {
             Self::WeatherAdaptation(_) => "WeatherAdaptation",
             Self::WeatherStand(_) => "WeatherStand",
             Self::WeatherDay(_) => "WeatherDay",
+            Self::WeatherState(_) => "WeatherState",
             Self::AddWeatherRegion { .. } => "AddWeatherRegion",
             Self::WaterView(_) => "WaterView",
             Self::ShowRivers(_) => "ShowRivers",
             Self::PlaceWaterProbe { .. } => "PlaceWaterProbe",
             Self::FoliageCell(_) => "FoliageCell",
+            Self::FoliageView { .. } => "FoliageView",
             Self::FoliageStroke { .. } => "FoliageStroke",
             Self::AddFoliageRule { .. } => "AddFoliageRule",
             Self::FoliageWall { .. } => "FoliageWall",
@@ -849,6 +859,8 @@ const COMMANDS: &[Registered] = registry! {
     "WeatherStand", r#"WeatherStand(Some("drizzle"))"#, None,
         "Stands the weather pane in a weather region or atmosphere volume of the zone, or nowhere";
     "WeatherDay", "WeatherDay(1440.0)", None, "Sets the seconds of world time in the weather pane's day";
+    "WeatherState", r#"WeatherState("rain")"#, None,
+        "Picks the weather library's state to edit, which the stage shows all day with no plan naming it";
     "AddWeatherRegion", r#"AddWeatherRegion(name: "drizzle", state: "rain", at: (0.0, 0.0, 0.0))"#, None,
         "Adds a weather region to the zone's plan";
     "WaterView", r#"WaterView("water-depth")"#, None, "Shows the viewport in a water view: depth, shore, flow or off";
@@ -856,6 +868,8 @@ const COMMANDS: &[Registered] = registry! {
     "PlaceWaterProbe", r#"PlaceWaterProbe(body: "pond", at: (0.0, 2.0, 0.0))"#, None,
         "Gives a water body a reflection probe of its own, to move";
     "FoliageCell", "FoliageCell(Some((0, 0)))", None, "Shows a cell's cooked plants in the foliage pane";
+    "FoliageView", "FoliageView(level: Some(3), proxies: true)", None,
+        "Shows the foliage pane's cell on the viewport at a level, or Auto with None, and the trees' proxies or not";
     "FoliageStroke",
         r#"FoliageStroke(kind: "fern", from: (0.0, 0.0), to: (8.0, 0.0), radius: 3.0, density: 0)"#, None,
         "Strokes a kind of the foliage thinner or back toward what its rules place, or the terrain's cover for grass";

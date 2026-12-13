@@ -3131,6 +3131,28 @@ fn a_weather_states_key_dragged_is_one_step_of_undo() {
     assert_eq!(text_of(&harness), PRESETS, "one step");
 }
 
+/// The state picked on the weather pane is a command (Z3's fix): the recording holds `WeatherState`, and the recording
+/// replayed scrubs the state the pane drew all day.
+#[test]
+fn a_weather_state_picked_is_recorded_and_replays() {
+    let dir = TestDir::new("weather_state");
+    let path = dir.write("w/presets.weather.ron", PRESETS);
+    let mut harness = harness(&path);
+    harness.run_steps(2);
+    harness.state_mut().record_to(dir.0.join(format!("session{SCRIPT_SUFFIX}")));
+    press(&mut harness, "drizzle");
+    let drawn = harness.state_mut().weather_scrub().expect("a scrub").expect("it reads").blend;
+    assert_eq!(drawn.to, 2, "drizzle, all day");
+    let script = harness.state().recorded().expect("recorded").clone();
+    let texts: Vec<String> = script.commands.iter().map(Command::to_text).collect();
+    assert!(texts.iter().any(|text| text == r#"WeatherState("drizzle")"#), "{texts:?}");
+    let mut again = Editor::new(Options::default());
+    again.run_script(&script).unwrap_or_else(|error| panic!("{error}"));
+    let replayed = again.weather_scrub().expect("a scrub").expect("it reads").blend;
+    assert_eq!(replayed, drawn, "the replay draws the state the pane did");
+    assert_eq!(text_of(&harness), PRESETS, "picking edits nothing");
+}
+
 /// A choice of a slot weighted on the weather pane, by its number typed, is one step of undo (M6 Y8).
 #[test]
 fn a_slots_choice_weighted_on_the_weather_pane_is_one_step() {
@@ -3226,6 +3248,31 @@ fn a_foliage_rules_density_typed_is_one_step_of_undo() {
     assert_eq!(text_of(&harness), typed, "{:?}", harness.state().notice());
     undo(&mut harness);
     assert_eq!(text_of(&harness), foliage_cook::GROVE, "one step");
+}
+
+/// The foliage pane's Viewport row is a command (Z3's fix): the level and Proxies picked are `FoliageView` in the
+/// recording, which replayed shows the cell as the pane did.
+#[test]
+fn the_foliage_view_picked_is_recorded_and_replays() {
+    let dir = TestDir::new("foliage_view");
+    let (mut harness, _grove) = on_the_grove(&dir, false);
+    harness.state_mut().record_to(dir.0.join(format!("session{SCRIPT_SUFFIX}")));
+    bring(&mut harness, "Proxies");
+    harness.get_by_value("Auto").click();
+    harness.run_steps(2);
+    harness.get_by_label("LOD2").click();
+    harness.run_steps(2);
+    harness.get_by_label("Proxies").click();
+    harness.run_steps(2);
+    let shown = harness.state().foliage_view();
+    assert_eq!((shown.level, shown.proxies), (Some(2), true), "LOD2 and the proxies");
+    let script = harness.state().recorded().expect("recorded").clone();
+    let texts: Vec<String> = script.commands.iter().map(Command::to_text).collect();
+    assert!(texts.iter().any(|text| text.starts_with("FoliageView(")), "{texts:?}");
+    let mut again = Editor::new(Options::default());
+    again.run_script(&script).unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(again.foliage_view(), shown, "the replay shows what the pane did");
+    assert_eq!(text_of(&harness), foliage_cook::GROVE, "picking edits nothing");
 }
 
 /// A rule added on the foliage pane and taken out again is a step of undo each (M6 G7).

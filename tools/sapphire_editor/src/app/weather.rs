@@ -259,6 +259,29 @@ impl Editor {
         Ok(args)
     }
 
+    /// What [`Command::WeatherState`] does: picks the library's state by its name, letting go of the last one's key.
+    pub(super) fn weather_state(&mut self, name: &str) {
+        let Some(pair) = self.weather_pair() else {
+            return self.refuse("no weather library is open, or named by the current zone's plan");
+        };
+        let found = match &self.weather_read(pair).states {
+            Ok(states) => Ok(states.states().iter().position(|state| state.name == name)),
+            Err(why) => Err(format!("the weather library doesn't read: {why}")),
+        };
+        let found = match found {
+            Ok(found) => found,
+            Err(why) => return self.refuse(why),
+        };
+        match found {
+            Some(index) if index != self.weather.state => {
+                self.weather.state = index;
+                self.weather.keys = KeyHold::default();
+            }
+            Some(_) => {}
+            None => self.refuse(format!("the weather library has no state {name:?}")),
+        }
+    }
+
     /// What [`Command::WeatherStand`] does: stands where the zone the pane follows names, or nowhere in particular.
     pub(super) fn weather_stand(&mut self, name: Option<&str>) {
         if let Some(name) = name {
@@ -499,16 +522,17 @@ impl Editor {
     fn states_ui(&mut self, ui: &mut Ui, id: AssetId, states: &WeatherDocument, asked: &mut Vec<Command>) {
         ui.separator();
         let count = states.states().len();
+        // A state taken out of the library leaves the last picked, as the scrub clamps it, so a replay, which draws no
+        // pane, shows the state the window did.
         if self.weather.state >= count {
-            self.weather.state = 0;
+            self.weather.state = count.saturating_sub(1);
         }
         ui.horizontal_wrapped(|ui| {
             for (index, state) in states.states().iter().enumerate() {
                 if ui.selectable_label(self.weather.state == index, &state.name).clicked()
                     && self.weather.state != index
                 {
-                    self.weather.state = index;
-                    self.weather.keys = KeyHold::default();
+                    asked.push(Command::WeatherState(state.name.clone()));
                 }
             }
         });

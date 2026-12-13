@@ -732,18 +732,7 @@ fn gpu_reading(backend: wgpu::Backend, serial: bool, frames: &[&Traced], in_flig
         slow_shares(&values.iter().map(|&(at, value)| (value, in_flight[at])).collect::<Vec<_>>())
     };
     let ((taa_flight, taa_quiet), (post_flight, post_quiet)) = (shares(&taa), shares(&post));
-    // The frames over the 95th percentile of TAA or of post, pooled, as one beat slows them both.
-    let over = |values: &[(usize, Duration)]| -> Vec<usize> {
-        let p95 =
-            spread(values.iter().map(|&(at, value)| (value, at as u64))).map_or(Duration::MAX, |s| s.p95);
-        values.iter().filter(|&&(_, value)| value > p95).map(|&(at, _)| at).collect()
-    };
-    let mut slow = over(&taa);
-    slow.extend(over(&post));
-    slow.sort_unstable();
-    slow.dedup();
-    let ends: Vec<f64> =
-        slow.iter().filter_map(|&at| frames[at].gpu.end).map(|end| end.as_secs_f64() * 1e6).collect();
+    let ends = slow_ends(&taa, &post, |at| frames[at].gpu.end);
     let lock = display_lock(&ends);
     tracing::info!(
         target: LOG_TARGET,
@@ -762,6 +751,59 @@ fn gpu_reading(backend: wgpu::Backend, serial: bool, frames: &[&Traced], in_flig
         lock_period_us = %lock.map_or_else(|| "-".to_owned(), |(_, period)| format!("{period:.3}")),
         "fight gpu reading",
     );
+}
+
+/// When the GPU finished each frame that was slow in TAA or in post (each pass by frame, `end` a frame's), in µs:
+/// those over either's 95th percentile, pooled, as one beat slows them both. What [`display_lock`] reads.
+fn slow_ends(
+    taa: &[(usize, Duration)],
+    post: &[(usize, Duration)],
+    end: impl Fn(usize) -> Option<Duration>,
+) -> Vec<f64> {
+    let over = |values: &[(usize, Duration)]| -> Vec<usize> {
+        let p95 =
+            spread(values.iter().map(|&(at, value)| (value, at as u64))).map_or(Duration::MAX, |s| s.p95);
+        values.iter().filter(|&&(_, value)| value > p95).map(|&(at, _)| at).collect()
+    };
+    let mut slow = over(taa);
+    slow.extend(over(post));
+    slow.sort_unstable();
+    slow.dedup();
+    slow.iter().filter_map(|&at| end(at)).map(|end| end.as_secs_f64() * 1e6).collect()
+}
+
+/// A plain bench's timed frames, kept for the display's lock (M6 Z3): read as a fight's GPU phase reads its own, so
+/// a round beside a display drawing at 60 Hz is void there too.
+#[derive(Default)]
+pub(crate) struct Beats {
+    frames: Vec<GpuTimes>,
+}
+
+impl Beats {
+    pub(crate) fn push(&mut self, timings: &GpuTimings, bloom_levels: u32, bloom_chain: bool) {
+        self.frames.push(GpuTimes::of(timings, bloom_levels, bloom_chain));
+    }
+
+    /// Logs `bench gpu reading`: the backend and whether its passes overlapped, the timed frames, the slow ones and
+    /// their lock, `-` with too few to read one.
+    pub(crate) fn log(&self, backend: wgpu::Backend, serial: bool) {
+        let pass = |read: fn(&GpuTimes) -> Option<Duration>| -> Vec<(usize, Duration)> {
+            self.frames.iter().enumerate().filter_map(|(at, frame)| Some((at, read(frame)?))).collect()
+        };
+        let ends = slow_ends(&pass(|gpu| gpu.taa), &pass(|gpu| gpu.post), |at| self.frames[at].end);
+        let lock = display_lock(&ends);
+        tracing::info!(
+            target: LOG_TARGET,
+            phase = Phase::Gpu.name(),
+            backend = backend.to_str(),
+            overlaps = passes_overlap(backend, serial),
+            timed_frames = self.frames.len(),
+            slow_frames = ends.len(),
+            lock = %lock.map_or_else(|| "-".to_owned(), |(lock, _)| format!("{lock:.3}")),
+            lock_period_us = %lock.map_or_else(|| "-".to_owned(), |(_, period)| format!("{period:.3}")),
+            "bench gpu reading",
+        );
+    }
 }
 
 /// Of a GPU phase's `frames`, the timed ones the rows read and the timed ones of the sitting, every one that isn't a

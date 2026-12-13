@@ -4,14 +4,14 @@
 //! - **Times** are one round's own (M6 B1): a row reads the round a verdict reads, the least p95 of the valid
 //!   rounds, named, with that round's p50 and worst frame and the metres walked where it fell. A GPU row leaves out
 //!   the rounds the display's 60 Hz lock voids, so every GPU figure a table reads is one a verdict could rest on;
-//!   a CPU row reads every round. Where the backend overlaps its passes a GPU pass row's verdict reads its frames
+//!   a CPU row reads every round but one a busy machine voids. Where the backend overlaps its passes a GPU pass row's verdict reads its frames
 //!   with no upload in flight, so the table prints that figure beside the every-frame one, from the round the
 //!   verdict reads, named, and marks only it against the budget (fixed after B1's review, M6 backfill). Beside
 //!   them, where they differ, each statistic's least over every round, void ones too (B4's reading, which can
 //!   print a frame no round produced), is shown as a diagnostic, never judged. Each
 //!   timed run's rounds table prints a row a round: its lock, the lock's floor for the round's slow frames, the
-//!   chance of reading it with no lock, and whether it is void. A unit read above the manifest's load bound is
-//!   marked, never dropped. A pair's GPU pass rows print their frames with no upload in flight beside the
+//!   chance of reading it with no lock, and whether it is void. A round that started or ended above the
+//!   manifest's load bound is void too, its CPU rows with it (M6 Z3). A pair's GPU pass rows print their frames with no upload in flight beside the
 //!   every-frame figure, a diagnostic (M6 Z1, B9's owed figure).
 //! - **Work, waits and frames left out** (M6 B3): beside the CPU rows, each span's wall time (the CPU frame, its
 //!   record, its wait for the GPU) beside the frame thread's CPU time over it, from one round, and that round's
@@ -149,11 +149,13 @@ pub struct Inputs<'a> {
     pub smoke: bool,
 }
 
-/// One round's log of a unit, with the load it started at.
+/// One round's log of a unit.
 struct Round {
     round: u32,
     log: Log,
-    load: Option<f64>,
+    /// The machine's load, where a timed round read it over the manifest's bound as it started or as it ended (M6
+    /// Z3): nothing timed in it counts.
+    busy: Option<f64>,
     trace: Option<String>,
 }
 
@@ -164,9 +166,31 @@ impl Round {
         Some(Lock { lock: reading.lock?, slow_frames: reading.slow_frames })
     }
 
-    /// Whether the display's lock voids the round's GPU rows (the exit run's rule, M5 Z2).
+    /// Whether the round's GPU rows are void: by the display's lock (the exit run's rule, M5 Z2) or by a busy
+    /// machine (M6 Z3).
     fn void(&self) -> bool {
-        self.lock().is_some_and(Lock::void)
+        self.busy.is_some() || self.lock().is_some_and(Lock::void)
+    }
+
+    /// Whether a row timed in `phase` counts: the display's lock voids the GPU's rows alone, a busy machine every
+    /// one.
+    fn valid(&self, phase: &str) -> bool {
+        if phase == "gpu" { !self.void() } else { self.busy.is_none() }
+    }
+
+    /// The row as a pair reads it, (p50, p95) in µs and the phase it was timed in: a fight bench's row, the GPU's
+    /// phase first, or a plain bench's field, which is one figure for both. A row the round didn't exercise cost
+    /// nothing in it. `None` where the round is void for it or never logged it.
+    fn pair_figure(&self, row: &str) -> Option<(f64, f64)> {
+        for phase in ["gpu", "cpu"] {
+            match self.log.timed(phase, row) {
+                Some(Entry::Read(timed)) => return self.valid(phase).then_some((timed.p50, timed.p95)),
+                Some(Entry::NotExercised) => return self.valid(phase).then_some((0.0, 0.0)),
+                None => {}
+            }
+        }
+        let value = *self.log.fields.get(row)?;
+        (row.contains("_us") && self.valid(phase_of_field(row))).then_some((value, value))
     }
 }
 
@@ -242,7 +266,8 @@ enum TimedCell {
     Round(u32, Timed),
     NotExercised,
     Missing,
-    /// Every round that read the row is void by the display's lock: no figure a verdict could rest on.
+    /// Every round that read the row is void, by the display's lock or a busy machine: no figure a verdict could
+    /// rest on.
     Void,
 }
 
@@ -253,7 +278,7 @@ enum QuietCell {
     Round(u32, NoUpload, Option<f64>),
     /// Valid rounds read the row, none with a tenth of its timed frames free of uploads: judged on nothing.
     Few,
-    /// Every round that read the row is void by the display's lock.
+    /// Every round that read the row is void, by the display's lock or a busy machine.
     Void,
     /// No round read the row.
     Unread,
@@ -269,15 +294,15 @@ enum CountCell {
 }
 
 impl Rounds {
-    /// The row as a verdict reads it: the round with the least p95, every round's on the CPU and the valid
-    /// rounds' on the GPU, with that round's own p50 and worst frame, so the figures are a frame a round produced.
+    /// The row as a verdict reads it: the round with the least p95 of those that count ([`Round::valid`]), with that
+    /// round's own p50 and worst frame, so the figures are a frame a round produced.
     fn judged(&self, phase: &str, row: &str) -> TimedCell {
         let (mut logged, mut void, mut least) = (false, false, None::<(u32, Timed)>);
         for round in &self.rounds {
             let Some(entry) = round.log.timed(phase, row) else { continue };
             logged = true;
             let Entry::Read(timed) = entry else { continue };
-            if phase == "gpu" && round.void() {
+            if !round.valid(phase) {
                 void = true;
             } else if least.is_none_or(|(_, least)| timed.p95 < least.p95) {
                 least = Some((round.round, timed));
@@ -298,6 +323,20 @@ impl Rounds {
         self.rounds.iter().any(|round| round.log.gpu_reading.as_ref().is_some_and(|reading| reading.overlaps))
     }
 
+    /// A round's pass row on its frames with no upload in flight, where the round counts and at least a tenth of its
+    /// timed frames are free of uploads.
+    fn quiet_in(round: &Round, phase: &str, row: &str) -> Option<NoUpload> {
+        let (timed, free) = round
+            .log
+            .gpu_reading
+            .as_ref()
+            .map_or((0, 0), |reading| (reading.timed_frames, reading.no_upload_frames));
+        round
+            .log
+            .no_upload(phase, row)
+            .filter(|quiet| !round.void() && free * 10 >= timed && quiet.samples > 0)
+    }
+
     /// A pass row as a verdict reads it where the backend overlaps its passes: on the frames with no upload in
     /// flight, the least p95 over the valid rounds with at least a tenth of their timed frames free of uploads,
     /// with that round's own p50. The verdict and the tables both read it here, so they can't disagree.
@@ -309,18 +348,13 @@ impl Rounds {
                 void = true;
                 continue;
             }
-            let (timed_frames, no_upload_frames) = round
-                .log
-                .gpu_reading
-                .as_ref()
-                .map_or((0, 0), |reading| (reading.timed_frames, reading.no_upload_frames));
-            match round.log.no_upload(phase, row) {
-                Some(quiet) if no_upload_frames * 10 >= timed_frames && quiet.samples > 0 => {
+            match Self::quiet_in(round, phase, row) {
+                Some(quiet) => {
                     if least.is_none_or(|(_, least, _)| quiet.p95 < least.p95) {
                         least = Some((round.round, quiet, timed.budget));
                     }
                 }
-                _ => few = true,
+                None => few = true,
             }
         }
         match least {
@@ -380,17 +414,19 @@ impl Rounds {
         }
     }
 
-    fn highest_load(&self) -> Option<f64> {
-        self.rounds
-            .iter()
-            .filter_map(|round| round.load)
-            .fold(None, |most, load| Some(most.map_or(load, |m: f64| m.max(load))))
+    /// The least of the valid rounds' readings of a plain bench's field; `Err` where every round that read it is
+    /// void, `None` where none did.
+    fn field(&self, name: &str) -> Option<Result<f64, ()>> {
+        let read = || self.rounds.iter().filter_map(|round| Some((round, *round.log.fields.get(name)?)));
+        read().next()?;
+        let valid = read().filter(|(round, _)| round.valid(phase_of_field(name)));
+        Some(valid.map(|(_, value)| value).reduce(f64::min).ok_or(()))
     }
+}
 
-    /// The least of the rounds' readings of a plain bench's field.
-    fn field(&self, name: &str) -> Option<f64> {
-        self.rounds.iter().filter_map(|round| round.log.fields.get(name).copied()).reduce(f64::min)
-    }
+/// The phase a plain bench's field is timed in: its `gpu_` fields the GPU's.
+fn phase_of_field(name: &str) -> &'static str {
+    if name.starts_with("gpu_") { "gpu" } else { "cpu" }
 }
 
 /// The report, and what in it fails: counts that should be exact and moved between rounds, phases of a running
@@ -409,7 +445,7 @@ pub fn report(inputs: &Inputs<'_>) -> (String, Vec<String>) {
         out,
         "The `{}` district{}, {} round(s) of each run. A time is one round's own, named: the round a verdict \
          reads, the least p95 of every round on the CPU and of the valid rounds on the GPU, where a round the \
-         display's lock voids is left out; where each statistic's least over every round, void ones too, \
+         display's lock voids is left out; a round a busy machine voids is left out of both; where each statistic's least over every round, void ones too, \
          differs from it, that is shown beside as a diagnostic, judged on nothing, since no round need have read \
          it. Each timed run's rounds table gives every round's lock beside its floor and its chance with no \
          lock. A counting run reads the same counts in every round; a timed walk's counts follow what streaming \
@@ -421,8 +457,8 @@ pub fn report(inputs: &Inputs<'_>) -> (String, Vec<String>) {
          prepasses and shadows as one depth-only row and a pass on the frames with no upload in flight (the exit \
          run's rules), a GPU table printing a pass row's figure on those frames, from the round its verdict \
          reads, beside its every frame. Where they don't overlap, every GPU row is judged on every frame, the \
-         prepasses and shadows apart. The display's 60 Hz lock voids a round either way. A unit started above a \
-         load of {} is marked where it is read. Times in ms: p50 / p95 / worst @ metres along the walk, the \
+         prepasses and shadows apart. The display's 60 Hz lock voids a round either way. A unit that started or \
+         ended above a load of {} is void, on the CPU too, and its run says so. Times in ms: p50 / p95 / worst @ metres along the walk, the \
          budget in brackets; **bold is over** its budget, and the last column says by how much. A verdict reads \
          a p95 alone, so a bold p50 or worst frame is over its budget without failing anything; a figure no \
          verdict reads is unmarked, in a run's column and its baseline's: a pass row's every-frame figure where \
@@ -516,7 +552,10 @@ pub fn report(inputs: &Inputs<'_>) -> (String, Vec<String>) {
             out,
             "Each pair's variants alternated inside one sitting a round, the order turned each round. A time is the \
              round a verdict reads (p50 / p95, the round named), the GPU's from the valid rounds; a plain bench's \
-             field, which reads no lock, the least any round read; counts p50 / worst. Beside a GPU pass row, \
+             field the least of the valid rounds; counts p50 / worst. Two arms' cells can come from two rounds, \
+             so no cell less another is a cost: the differences under each table are, each arm less the base \
+             arm in the same round, over the rounds valid in both, their median beside the base arm's own spread \
+             from round to round, and *beyond the spread* or *within it*. Beside a GPU pass row, \
              its frames with no upload in flight (no new asset's bytes and no raised texture level from two frames \
              before to one after; a frame's own buffer writes are still in), from the valid round with the least \
              p95 there, a diagnostic: an upload lands in whichever passes are drawing, so arms that upload \
@@ -546,6 +585,7 @@ pub fn report(inputs: &Inputs<'_>) -> (String, Vec<String>) {
                 let cells: Vec<String> = variants.iter().map(|rounds| pair_cell(rounds, row)).collect();
                 let _ = writeln!(out, "| {} | {row} | {} |", title(&tier.name), cells.join(" | "));
             }
+            differences_table(&mut notes, run, tier, &variants);
             if run.read.contains(&Read::Cpu) {
                 let tails: Vec<Option<String>> = variants.iter().map(tails_cell).collect();
                 if tails.iter().any(Option::is_some) {
@@ -557,6 +597,7 @@ pub fn report(inputs: &Inputs<'_>) -> (String, Vec<String>) {
             for (variant, rounds) in run.variants.iter().zip(&variants) {
                 let what = format!("{} {}", title(&tier.name), variant.name);
                 load_note(&mut notes, manifest, rounds, &what);
+                exercised_note(&mut notes, &mut failures, run, tier, rounds, &variant.name);
                 locks_note(&mut notes, rounds, &what);
             }
         }
@@ -676,6 +717,7 @@ fn section(
         return;
     }
     load_note(out, manifest, rounds, "");
+    exercised_note(out, failures, run, tier, rounds, "");
     if run.timed {
         rounds_table(out, rounds);
     }
@@ -743,15 +785,167 @@ fn section(
     }
 }
 
+/// The rounds a busy machine voids, each with its load (M6 Z3).
 fn load_note(out: &mut String, manifest: &ScaleBench, rounds: &Rounds, what: &str) {
-    if let Some(load) = rounds.highest_load().filter(|&load| load > f64::from(manifest.load_bound)) {
+    let busy: Vec<String> = rounds
+        .rounds
+        .iter()
+        .filter_map(|round| Some(format!("r{} at {:.1}", round.round, round.busy?)))
+        .collect();
+    if !busy.is_empty() {
         let what = if what.is_empty() { String::new() } else { format!("{what}: ") };
         let _ = writeln!(
             out,
-            "{what}**read at a load of {load:.1},** above the bound of {}: its times say little.\n",
+            "{what}**void, the machine busy:** {}, above the load of {} as the round started or ended; its times \
+             count for nothing.\n",
+            busy.join(", "),
             manifest.load_bound
         );
     }
+}
+
+/// The rows of [`Run::exercised`] that a round didn't read above nothing, each with its round (M6 Z3).
+fn unexercised(run: &Run, rounds: &Rounds) -> Vec<String> {
+    let phase = phase_of_counts(rounds);
+    let mut missed = Vec::new();
+    for row in &run.exercised {
+        for round in &rounds.rounds {
+            let timed = ["gpu", "cpu"]
+                .iter()
+                .any(|phase| matches!(round.log.timed(phase, row), Some(Entry::Read(_))));
+            let counted = match round.log.counted(phase, row) {
+                Some(Entry::Read(counted)) => counted.worst > 0,
+                _ => false,
+            };
+            if !timed && !counted && round.log.fields.get(row).is_none_or(|value| *value <= 0.0) {
+                missed.push(format!("{row:?} not exercised in r{}", round.round));
+            }
+        }
+    }
+    missed
+}
+
+/// Fails a run whose named rows weren't exercised ([`Run::exercised`]), and says which.
+fn exercised_note(
+    out: &mut String,
+    failures: &mut Vec<String>,
+    run: &Run,
+    tier: &Tier,
+    rounds: &Rounds,
+    arm: &str,
+) {
+    let missed = unexercised(run, rounds);
+    if missed.is_empty() {
+        return;
+    }
+    let arm = if arm.is_empty() { String::new() } else { format!(" ({arm})") };
+    let _ =
+        writeln!(out, "{}{arm}: **its subject didn't draw:** {}.\n", title(&tier.name), missed.join(", "));
+    failures.push(format!("{}{arm} on {}: {}", run.name, tier.name, missed.join(", ")));
+}
+
+/// What each arm of a pair adds to its base arm, row by row (M6 Z3): the arm less the base in the same round, over
+/// the rounds valid in both, so no drift between rounds is in it; the median of those differences; and beside it the
+/// base arm's own spread over its valid rounds, which says whether the difference is one a round could have drawn by
+/// itself. Nothing for a row no arm timed.
+fn differences_table(out: &mut String, run: &Run, tier: &Tier, variants: &[Rounds]) {
+    let base = run.base_arm();
+    let mut lines = Vec::new();
+    for row in &run.rows {
+        if !variants.iter().flat_map(|arm| &arm.rounds).any(|round| timed_in(round, row)) {
+            continue;
+        }
+        for (arm, rounds) in variants.iter().enumerate().filter(|(arm, _)| *arm != base) {
+            let names = format!("{} − {}", run.variants[arm].name, run.variants[base].name);
+            lines.push(format!(
+                "| {row} | {names} | {} |",
+                Difference::of(rounds, &variants[base], row).cells()
+            ));
+        }
+    }
+    if lines.is_empty() {
+        return;
+    }
+    let _ = writeln!(out, "{}, round by round:\n", title(&tier.name));
+    let _ = writeln!(out, "| Row | Arms | Rounds valid in both | p50 | p95 |");
+    let _ = writeln!(out, "|---|---|---|---|---|");
+    for line in lines {
+        let _ = writeln!(out, "{line}");
+    }
+    let _ = writeln!(out);
+}
+
+/// Whether the round timed the row, void or not.
+fn timed_in(round: &Round, row: &str) -> bool {
+    ["gpu", "cpu"].iter().any(|phase| matches!(round.log.timed(phase, row), Some(Entry::Read(_))))
+        || row.contains("_us") && round.log.fields.contains_key(row)
+}
+
+/// An arm less its base arm on one row.
+struct Difference {
+    /// The rounds valid in both arms.
+    rounds: Vec<u32>,
+    /// The median of the rounds' differences and the base arm's spread over its valid rounds, in µs, at p50 and at
+    /// p95; no spread where fewer than two of them are valid. Where the base arm doesn't run the row at all, its
+    /// figure is nothing in every round, so the spread is the arm's own.
+    at: [(f64, Option<f64>); 2],
+}
+
+impl Difference {
+    fn of(arm: &Rounds, base: &Rounds, row: &str) -> Self {
+        let read = |rounds: &Rounds| -> BTreeMap<u32, (f64, f64)> {
+            rounds.rounds.iter().filter_map(|round| Some((round.round, round.pair_figure(row)?))).collect()
+        };
+        let (arm, base) = (read(arm), read(base));
+        let both: Vec<u32> = arm.keys().filter(|round| base.contains_key(round)).copied().collect();
+        let at = |pick: fn(&(f64, f64)) -> f64| {
+            let differences: Vec<f64> =
+                both.iter().map(|round| pick(&arm[round]) - pick(&base[round])).collect();
+            let mut values: Vec<f64> = base.values().map(pick).collect();
+            if values.iter().all(|value| *value == 0.0) {
+                values = arm.values().map(pick).collect();
+            }
+            (median(differences), spread(&values))
+        };
+        Self { at: [at(|read| read.0), at(|read| read.1)], rounds: both }
+    }
+
+    /// "r1, r2 | +0.040, beyond the spread (0.012) | −0.010, within the spread (0.050)".
+    fn cells(&self) -> String {
+        if self.rounds.is_empty() {
+            return "**none:** no round is valid in both arms | not judged | not judged".to_owned();
+        }
+        let rounds: Vec<String> = self.rounds.iter().map(|round| format!("r{round}")).collect();
+        let each = self.at.map(|(difference, spread)| {
+            let sign = if difference < 0.0 { "−" } else { "+" };
+            let said = match spread {
+                Some(spread) if difference.abs() > spread => {
+                    format!("**beyond the spread** ({})", ms(spread))
+                }
+                Some(spread) => format!("within the spread ({})", ms(spread)),
+                None => "one valid round: no spread to read it against".to_owned(),
+            };
+            format!("{sign}{}, {said}", ms(difference.abs()))
+        });
+        format!("{} | {} | {}", rounds.join(", "), each[0], each[1])
+    }
+}
+
+/// The middle value, the mean of the two middle ones of an even number; 0 of none.
+fn median(mut values: Vec<f64>) -> f64 {
+    values.sort_by(f64::total_cmp);
+    match values.len() {
+        0 => 0.0,
+        n if n % 2 == 1 => values[n / 2],
+        n => f64::midpoint(values[n / 2 - 1], values[n / 2]),
+    }
+}
+
+/// The most less the least of two values or more.
+fn spread(values: &[f64]) -> Option<f64> {
+    let least = values.iter().copied().reduce(f64::min)?;
+    let most = values.iter().copied().reduce(f64::max)?;
+    (values.len() >= 2).then_some(most - least)
 }
 
 /// A pair variant's rounds on one line (M6 B1), each with its lock beside its floor and its chance with no lock,
@@ -765,6 +959,9 @@ fn locks_note(out: &mut String, rounds: &Rounds, what: &str) {
         .iter()
         .map(|round| {
             let void = if round.void() { " **void**" } else { "" };
+            if let Some(load) = round.busy {
+                return format!("r{}{void} by a load of {load:.1}", round.round);
+            }
             match (round.lock(), &round.log.gpu_reading) {
                 (Some(lock), _) => format!("r{}{void} lock {}", round.round, lock.describe()),
                 (None, Some(reading)) => {
@@ -1052,7 +1249,8 @@ fn overlap_table(out: &mut String, rounds: &Rounds) {
 fn rounds_table(out: &mut String, rounds: &Rounds) {
     let _ = writeln!(
         out,
-        "Rounds: the display's 60 Hz lock voids a round at {:.2} (the exit run's rule), and a void round's GPU \
+        "Rounds: the display's 60 Hz lock voids a round at {:.2} (the exit run's rule), as does a busy machine, \
+         which voids its CPU rows too, and a void round's GPU \
          rows are judged on nothing and read only in the diagnostic. Beside each lock, its floor, about 1/√N for \
          the N slow frames it is read over, which chance alone reads, and the chance N frames spread evenly read \
          a lock this high at one period (Rayleigh's test; the bench takes the highest of the periods it tries, so \
@@ -1083,7 +1281,12 @@ fn rounds_table(out: &mut String, rounds: &Rounds) {
             _ if round.void() => "void".to_owned(),
             Some(Entry::Read(timed)) => figures(&timed, true),
             Some(Entry::NotExercised) => "not exercised".to_owned(),
-            None => "missing".to_owned(),
+            // A plain bench's is a mean over its timed frames.
+            None => round
+                .log
+                .fields
+                .get("gpu_frame_us")
+                .map_or_else(|| "missing".to_owned(), |mean| format!("{} mean", ms(*mean))),
         };
         let name =
             if round.void() { format!("r{} **void**", round.round) } else { format!("r{}", round.round) };
@@ -1769,9 +1972,10 @@ fn pair_cell(rounds: &Rounds, row: &str) -> String {
     match rounds.field(row) {
         // The share of frames that took the prepass's depth (M6 B9, F5): a prepass arm prices the prepass only
         // at all of them, so a mix says so.
-        Some(value) if row == MAIN_DEPTH_PREPASS => main_depth_share(value),
-        Some(value) if row.contains("_us") => ms(value),
-        Some(value) => trim(value),
+        Some(Ok(value)) if row == MAIN_DEPTH_PREPASS => main_depth_share(value),
+        Some(Ok(value)) if row.contains("_us") => ms(value),
+        Some(Ok(value)) => trim(value),
+        Some(Err(())) => "every round void".to_owned(),
         None => "missing".to_owned(),
     }
 }
@@ -1821,7 +2025,12 @@ fn gather(
             continue;
         };
         let trace = std::fs::read_to_string(inputs.logs.join(format!("{}.csv", unit.name))).ok();
-        rounds.push(Round { round: unit.round, log: Log::parse(&text), load: status.load, trace });
+        // A round of counts alone reads no time, so no load voids it.
+        let busy =
+            [status.load, status.load_end].into_iter().flatten().reduce(f64::max).filter(|&load| {
+                inputs.manifest.runs[run].timed && load > f64::from(inputs.manifest.load_bound)
+            });
+        rounds.push(Round { round: unit.round, log: Log::parse(&text), busy, trace });
     }
     rounds.sort_by_key(|round| round.round);
     Rounds { rounds }
@@ -1834,7 +2043,7 @@ fn baseline(inputs: &Inputs<'_>, manifest: &ScaleBench, name: &str, tier: &Tier)
         .filter_map(|round| {
             let text =
                 std::fs::read_to_string(folder.join(format!("{name}.{}.r{round}.log", tier.name))).ok()?;
-            Some(Round { round, log: Log::parse(&text), load: None, trace: None })
+            Some(Round { round, log: Log::parse(&text), busy: None, trace: None })
         })
         .collect();
     (!rounds.is_empty()).then_some(Rounds { rounds })
@@ -1926,7 +2135,7 @@ mod tests {
         Rounds {
             rounds: (1..)
                 .zip(logs)
-                .map(|(round, text)| Round { round, log: Log::parse(text), load: None, trace: None })
+                .map(|(round, text)| Round { round, log: Log::parse(text), busy: None, trace: None })
                 .collect(),
         }
     }
@@ -2374,7 +2583,9 @@ mod tests {
             out
         };
         let manifest = ScaleBench::parse(include_str!("../../../../bench/scale.ron")).unwrap();
-        let run = manifest.run("district-fight").expect("the fight");
+        // These rounds log only the rows the test is about, not the ones the batch's fight must exercise.
+        let run =
+            &Run { exercised: Vec::new(), ..manifest.run("district-fight").expect("the fight").clone() };
         let tier = manifest.tier("desktop-low").expect("a tier").clone();
         let judge = |fight: &Rounds| verdict::judge(1, run, "district-fight", &tier, fight);
 
@@ -2459,7 +2670,9 @@ mod tests {
         .concat();
         let fight = rounds(&[&serial]);
         let manifest = ScaleBench::parse(include_str!("../../../../bench/scale.ron")).unwrap();
-        let run = manifest.run("district-fight").expect("the fight");
+        // These rounds log only the rows the test is about, not the ones the batch's fight must exercise.
+        let run =
+            &Run { exercised: Vec::new(), ..manifest.run("district-fight").expect("the fight").clone() };
         let tier = manifest.tier("desktop-low").expect("a tier").clone();
         let findings = verdict::judge(1, run, "district-fight", &tier, &fight);
         assert_eq!(
@@ -2521,9 +2734,15 @@ mod tests {
         assert_eq!(
             line,
             "| Desktop-Low | gpu main | 2.786 / 4.905 (r1); no upload (diagnostic) 2.600 / 4.500 (r1, 6,100 \
-             frames) | 3.100 / 5.200 (r1); no upload (diagnostic): under a tenth of its frames free of uploads |"
+             frames) | every round void |"
         );
-        assert!(text.contains("**read at a load of 9.5,**"), "a unit above the bound is marked");
+        assert!(text.contains("**void, the machine busy:** r1 at 9.5"), "a unit above the bound is void");
+        // The same arm on a quiet machine.
+        let off = std::fs::read_to_string(fixtures().join("lods.desktop-low.off.r1.log")).unwrap();
+        assert_eq!(
+            pair_cell(&rounds(&[&off]), "gpu main"),
+            "3.100 / 5.200 (r1); no upload (diagnostic): under a tenth of its frames free of uploads"
+        );
     }
 
     /// The no-upload figure is the valid round with the least no-upload p95, which need not be the round the
@@ -2557,6 +2776,107 @@ mod tests {
     }
 
     /// An unbudgeted CPU row's line, as the sandbox writes it.
+    /// A pair's difference is read inside each round valid in both arms (M6 Z3): with `on` void in r1 and `off` in
+    /// r2 its two cells come from two rounds, 0.5 ms apart by drift alone, and the table says no round has both.
+    #[test]
+    fn a_pairs_difference_is_read_inside_a_round() {
+        let run = manifest().runs.iter().find(|run| run.variants.len() == 2).expect("a pair").clone();
+        let pair = Run {
+            variants: ["on", "off"]
+                .map(|name| super::super::manifest::Variant {
+                    name: name.into(),
+                    args: Vec::new(),
+                    content: None,
+                })
+                .into(),
+            rows: vec!["gpu frame".into()],
+            base: None,
+            ..run
+        };
+        let tier = manifest().tiers[0].clone();
+        let round = |gpu: f64, lock: &'static str| fight_round(2_000.0, [gpu, gpu, gpu], Some((lock, 100)));
+        let table = |on: [(f64, &'static str); 3], off: [(f64, &'static str); 3]| {
+            let arm = |read: [(f64, &'static str); 3]| {
+                let logs = read.map(|(gpu, lock)| round(gpu, lock));
+                rounds(&[&logs[0], &logs[1], &logs[2]])
+            };
+            let mut out = String::new();
+            differences_table(&mut out, &pair, &tier, &[arm(on), arm(off)]);
+            out
+        };
+        let (valid, void) = ("0.04", "0.30");
+        // `on` reads r2's 6.0 and `off` r1's 5.5 in their cells, and no round is valid in both.
+        let apart = table(
+            [(5_500.0, void), (6_000.0, valid), (6_000.0, void)],
+            [(5_500.0, valid), (6_000.0, void), (6_000.0, void)],
+        );
+        assert!(
+            apart.contains("| gpu frame | on − off | **none:** no round is valid in both arms"),
+            "{apart}"
+        );
+        // +0.30, +0.32 and +0.10 ms round by round, though the rounds drift by 1 ms: a median of +0.30, inside
+        // `off`'s own spread of 1 ms.
+        let drifted = table(
+            [(5_300.0, valid), (5_820.0, valid), (6_100.0, valid)],
+            [(5_000.0, valid), (5_500.0, valid), (6_000.0, valid)],
+        );
+        assert!(drifted.contains("r1, r2, r3 | +0.300, within the spread (1.000)"), "{drifted}");
+        // The same cost over rounds that agree is beyond it.
+        let steady = table(
+            [(5_300.0, valid), (5_320.0, valid), (5_310.0, valid)],
+            [(5_000.0, valid), (5_010.0, valid), (5_000.0, valid)],
+        );
+        assert!(steady.contains("+0.310, **beyond the spread** (0.010)"), "{steady}");
+    }
+
+    /// A machine that got busy as a round ran voids it, its CPU rows too (M6 Z3): the status file's load as the
+    /// round ended was read by nothing.
+    #[test]
+    fn a_round_a_busy_machine_ended_is_void() {
+        let folder = std::env::temp_dir().join(format!("testkit_busy_round_{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut batch = manifest();
+        batch.runs.retain(|run| run.timed && run.variants.is_empty() && run.devices.is_empty());
+        batch.runs.truncate(1);
+        batch.tiers.retain(|tier| batch.runs[0].on(&tier.name));
+        batch.tiers.truncate(1);
+        let units = batch.units(None);
+        for (unit, (cpu, load_end)) in units.iter().zip([(2_000.0, 13.0), (3_000.0, 2.0)]) {
+            let log = fight_round(cpu, [5_000.0, 6_000.0, 7_000.0], Some(("0.04", 100)));
+            std::fs::write(folder.join(format!("{}.log", unit.name)), log).unwrap();
+            let status = Status {
+                exit: Some(0),
+                timed_out: false,
+                seconds: 60.0,
+                load: Some(2.0),
+                load_end: Some(load_end),
+                command: String::new(),
+            };
+            status.write(&folder, &unit.name).unwrap();
+        }
+        let statuses: BTreeMap<&str, Option<Status>> =
+            units.iter().map(|unit| (unit.name.as_str(), Status::read(&folder, &unit.name))).collect();
+        let inputs = Inputs {
+            manifest: &batch,
+            logs: &folder,
+            baseline: None,
+            reference: None,
+            commit: "",
+            smoke: false,
+        };
+        let rounds = gather(&inputs, &units, &statuses, 0, 0, None, None);
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(rounds.rounds.len(), 2);
+        assert!(rounds.rounds[0].void() && !rounds.rounds[1].void());
+        for (phase, row, p95) in [("cpu", "cpu frame", 3_000.0), ("gpu", "gpu frame", 6_000.0)] {
+            let TimedCell::Round(round, timed) = rounds.judged(phase, row) else { panic!("{row} unread") };
+            assert_eq!((round, timed.p95), (2, p95), "{row}");
+        }
+        let mut note = String::new();
+        load_note(&mut note, &batch, &rounds, "");
+        assert!(note.contains("**void, the machine busy:** r1 at 13.0"), "{note}");
+    }
+
     fn cpu_line(row: &str, [p50, p95, worst]: [f64; 3]) -> String {
         format!(
             "x INFO sapphire::sandbox: fight row phase=\"cpu\" row=\"{row}\" samples=100 p50_us={p50:.1} \

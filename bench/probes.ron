@@ -3402,6 +3402,10 @@
                     "precipitation drops", "precipitation layers", "cloud shadows",
                 ],
                 settles: ["Y9"],
+                // Exit test 15: the storm within 1.5× its rows' sum, on each of two valid rounds.
+                lines: [
+                    (test: 15, row: "gpu frame", arm: Some("storm"), less: Some("clear"), times: 1.5, ms: {"desktop-high": 0.55, "desktop-low": 0.5, "mobile-high": 0.55, "mobile-low": 0.35}),
+                ],
             ),
             (
                 name: "day-snowy-night",
@@ -3421,6 +3425,10 @@
                     "precipitation drops", "precipitation layers", "characters breathing",
                 ],
                 settles: ["Y9"],
+                // Exit test 15: the snowy night within 1.5× its rows' sum on the two tiers the test names.
+                lines: [
+                    (test: 15, row: "gpu frame", arm: Some("snow"), less: Some("clear"), times: 1.5, ms: {"desktop-high": 0.66, "mobile-low": 0.22}),
+                ],
             ),
             // V16: light shafts through the storm deck's gaps, on `cloud-shadows`' walk by its exact arguments, the
             // evening's low sun streaming shafts by `shafts-golden-hour`'s look (no shipped day asks for them). The

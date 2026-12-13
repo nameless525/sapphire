@@ -24,6 +24,14 @@
 // - `settles`: the packages (docs/m6-plan.md's IDs) whose "Measure first" or "Kill if" reads it (M6 B9), which the
 //   report lists and spec §3.9 gives a go or kill from; `bench/probes.ron` holds M6's probes, the runs no exit test
 //   reads, which `cargo xtask bench-scale run --probes` runs apart from this batch.
+// - `exercised`: the rows, timed or counted, every complete round must have read above nothing on every tier (M6
+//   Z3): a run whose subject stopped drawing fails on them, where "not exercised" would judge nothing.
+// - `lines`: what docs/m6-plan.md's exit tests hold a row to in their own words (M6 Z3), by `test`, `row` and `ms`
+//   a tier: read at p95 on each valid round, two of them at least, through the reference's factor, in place of the
+//   bench's budget for that row. `arm` takes one arm, `less` takes another's figure off it in the same round, and
+//   `times` is the test's "within 1.5×". `proposals: Some(1.5)` holds M6's new rows, which carry only a proposal,
+//   to that many times it.
+// - `base`: the arm a pair's others are read against (M6 Z3), where it isn't the one named `off` or `base`.
 // - `devices`: the devices it walks on in place of this Mac, by the `devices` list's names: a run of counts
 //   alone, run only by `cargo xtask bench-scale device --platform <name>` (M5 Z2), whose logs are
 //   `<run>.<tier>.<device>.r<n>.log` and whose verdicts are lines of their own.
@@ -45,6 +53,7 @@
         preset: "budget",
         rounds: 2,
         sitting_seconds: 600,
+        // A round whose machine read more than this as it started or as it ended is void (M6 Z3).
         load_bound: 8.0,
         gaps: [],
         // Where the batch measures an exit test otherwise than its words, by the orchestrator's rulings (M5 Z2).
@@ -77,6 +86,7 @@
                 read: [Cpu, Gpu, Counts, Memory],
                 beside: Some("tour-dusk"),
                 serves: [1],
+                exercised: ["cpu frame", "gpu frame", "main draws", "lights"],
             ),
             (
                 name: "tour-night",
@@ -89,6 +99,7 @@
                 read: [Cpu, Gpu, Counts, Memory],
                 beside: Some("tour-night"),
                 serves: [1],
+                exercised: ["cpu frame", "gpu frame", "main draws", "lights"],
             ),
             // Exit test 1's walk: dusk into night along the lap (3.25 hours over 126.67 s), the crowd about.
             (
@@ -104,6 +115,7 @@
                 trace: true,
                 beside: Some("tour-dusk"),
                 serves: [1, 7],
+                exercised: ["cpu frame", "gpu frame", "main draws", "lights"],
             ),
             (
                 name: "night-weather",
@@ -118,6 +130,7 @@
                 variants: [(name: "dry", args: ["--weather", "dry"]), (name: "wet", args: ["--weather", "0.8,0.4"])],
                 rows: ["cpu frame", "gpu frame", "gpu main", "gpu post", "draw calls"],
                 serves: [1],
+                exercised: ["cpu frame", "gpu frame", "main draws", "lights"],
             ),
             // Exit test 2: the streamer under a pool that binds, the district's textures twice it: exactly half of
             // what each cook's walk holds whole, in whole MiB, rounded down (M5 Z2). That whole is the `texture pool
@@ -146,6 +159,7 @@
                 read: [Memory, Streaming],
                 trace: true,
                 serves: [2],
+                exercised: ["cpu frame", "gpu frame", "main draws", "streamed texture bytes"],
             ),
             (
                 name: "trip",
@@ -156,6 +170,7 @@
                 trace: true,
                 serves: [2],
                 stands_in: Some("a trip from the district to another zone and back"),
+                exercised: ["cpu frame", "gpu frame", "main draws"],
             ),
             // The crowd: its densest stretch held still (313.7 m along the tour, heading west), and the tour.
             (
@@ -172,6 +187,7 @@
                 variants: [(name: "on", args: ["--ambient", "on"]), (name: "off", args: ["--ambient", "off"])],
                 rows: ["cpu_us_p50", "cpu_us_p99", "anim_us_p50", "spring_us_p50", "gpu_frame_us", "gpu_main_us", "gpu_skinning_us", "surface_draws"],
                 serves: [6],
+                exercised: ["gpu_frame_us", "main draws"],
             ),
             (
                 name: "crowd-tour",
@@ -186,6 +202,7 @@
                 variants: [(name: "on", args: ["--ambient", "on"]), (name: "off", args: ["--ambient", "off"])],
                 rows: ["cpu frame", "animation and ik", "secondary motion", "gpu frame", "gpu main", "gpu skinning", "ambient characters in view", "skinned vertices"],
                 serves: [5, 6],
+                exercised: ["cpu frame", "gpu frame", "main draws"],
             ),
             // Exit tests 1 and 5 at once: the district's encounter (M5 B5), its party of three kinds up the avenue
             // into the plaza's twelve Ember Lancers at night, the hub's people about. Its scenario stands on a zone
@@ -203,6 +220,13 @@
                 trace: true,
                 beside: Some("tour-night"),
                 serves: [1, 5, 7],
+                exercised: ["cpu frame", "gpu frame", "main draws", "lights", "skinned instances"],
+                // Exit test 2: 5% under the spec's 12 ms on Desktop-High, on each of two valid rounds. Exit test 12: the falls
+                // stay inside the Physical animation row.
+                lines: [
+                    (test: 2, row: "gpu frame", ms: {"desktop-high": 11.4, "desktop-low": 14, "mobile-high": 13, "mobile-low": 26}),
+                    (test: 12, row: "physical animation", ms: {"desktop-high": 0.3, "desktop-low": 0.2, "mobile-high": 0.2, "mobile-low": 0.4}),
+                ],
             ),
             // The district's fight with CPU and GPU overlapped (M6 B7, `--bench-overlap`): each frame waits for the
             // frame two back rather than for everything, as behind a swapchain of two, beside the batch's way. Its
@@ -225,6 +249,7 @@
                 rows: ["cpu frame", "gpu wait"],
                 serves: [3],
                 settles: ["B7"],
+                exercised: ["cpu frame", "gpu frame", "main draws"],
             ),
             // Exit test 5's fight (M5 C12b): the heroine, Aster and Wren against twelve Ember Lancers on the arena,
             // from the root that holds the kinds at the preset's rows (`bench/kinds.ron`): Aster at 80,000
@@ -239,6 +264,7 @@
                 frames: Count(600),
                 read: [Cpu, Gpu, Counts, Cast, Pipelines],
                 serves: [5],
+                exercised: ["cpu frame", "gpu frame", "main draws", "skinned instances"],
             ),
             // A conversation's close-up (M6 B8): the heroine speaking at close range on the arena, her face filling
             // the frame, her mouth and expression moving as her idle breathes, from `dialogue_closeup`'s
@@ -253,6 +279,7 @@
                 frames: Count(1000),
                 read: [Cpu, Gpu, Counts],
                 settles: ["B8"],
+                exercised: ["cpu frame", "gpu frame", "main draws", "skinned instances"],
             ),
             // Each package's own on/off pair.
             (
@@ -268,6 +295,7 @@
                 variants: [(name: "on", args: ["--lods", "on"]), (name: "off", args: ["--lods", "off"])],
                 rows: ["gpu frame", "gpu main", "gpu shadows", "gpu prepasses", "triangles", "lod1+ draws", "level switches"],
                 serves: [3],
+                exercised: ["cpu frame", "gpu frame", "main draws", "triangles"],
             ),
             // D6's pair (M5 Z2): the district's cells cooked with their levels against cooked with one, the second
             // the content `prepare` puts beside each cook's (`content/<preset>/<cook>-no-cell-levels/`).
@@ -287,6 +315,7 @@
                     "mesh pool floor",
                 ],
                 serves: [3],
+                exercised: ["cpu frame", "gpu frame", "main draws", "main triangles"],
             ),
             (
                 name: "character-lods",
@@ -301,6 +330,7 @@
                 variants: [(name: "on", args: ["--character-lods", "on"]), (name: "off", args: ["--character-lods", "off"])],
                 rows: ["gpu main", "gpu skinning", "gpu prepasses", "skinned vertices", "skinned instances"],
                 serves: [3],
+                exercised: ["cpu frame", "gpu frame", "main draws", "skinned instances"],
             ),
             (
                 name: "character-lods-crowd",
@@ -311,6 +341,7 @@
                 variants: [(name: "on", args: ["--character-lods", "on"]), (name: "off", args: ["--character-lods", "off"])],
                 rows: ["gpu main", "gpu skinning", "animation and ik", "skinned vertices", "skinned instances"],
                 serves: [3],
+                exercised: ["cpu frame", "gpu frame", "main draws", "skinned instances"],
             ),
             (
                 name: "draw-runs",
@@ -324,6 +355,7 @@
                 variants: [(name: "off", args: ["--draw-runs", "off"]), (name: "shadows", args: ["--draw-runs", "shadows"])],
                 rows: ["cpu frame", "render", "gpu frame", "gpu shadows", "draw calls", "draw instances"],
                 serves: [3],
+                exercised: ["cpu frame", "gpu frame", "main draws"],
             ),
             (
                 name: "shadow-cache",
@@ -337,6 +369,7 @@
                 variants: [(name: "held", args: ["--shadow-cache", "held"]), (name: "turns", args: ["--shadow-cache", "turns"])],
                 rows: ["cpu frame", "render", "gpu frame", "gpu shadows", "shadow triangles", "cascades drawn"],
                 serves: [3],
+                exercised: ["cpu frame", "gpu frame", "main draws", "cascades drawn"],
             ),
             (
                 name: "capsule-bins",
@@ -351,6 +384,7 @@
                 variants: [(name: "on", args: ["--capsule-bins", "on"]), (name: "off", args: ["--capsule-bins", "off"])],
                 rows: ["gpu frame", "gpu main", "gpu clustering and ao"],
                 serves: [3],
+                exercised: ["cpu frame", "gpu frame", "main draws"],
             ),
             (
                 name: "capsule-bins-hub",
@@ -362,6 +396,7 @@
                 variants: [(name: "on", args: ["--capsule-bins", "on"]), (name: "off", args: ["--capsule-bins", "off"])],
                 rows: ["gpu_frame_us", "gpu_main_us", "gpu_clustering_ao_us"],
                 serves: [3],
+                exercised: ["gpu_frame_us", "main draws"],
             ),
             (
                 name: "upscaler",
@@ -375,6 +410,7 @@
                 variants: [(name: "edge", args: ["--upscaler", "edge"]), (name: "bilinear", args: ["--upscaler", "bilinear"])],
                 rows: ["gpu_frame_us", "gpu_upscale_us", "gpu_post_total_us"],
                 serves: [3],
+                exercised: ["gpu_frame_us", "gpu_upscale_us"],
             ),
             // Exit test 7 by counts: a frame in seven drawn along the lap fails on any pipeline built after the
             // load, with whole textures and with the streamer binding, where a frame could wait on a level.
@@ -392,6 +428,7 @@
                 read: [Counts, Pipelines],
                 timed: false,
                 serves: [1, 6, 7],
+                exercised: ["main draws", "lights"],
             ),
             (
                 name: "counted-streaming",
@@ -416,6 +453,7 @@
                 read: [Counts, Streaming, Pipelines],
                 timed: false,
                 serves: [2, 7],
+                exercised: ["main draws", "streamed texture bytes"],
             ),
             // Exit test 1's draws and lights by counts where the timed runs go (M5 Z2): the tour at night, held dry
             // and held wet, and the district's fight, a frame in seven drawn. Each fails on a pipeline built after
@@ -434,6 +472,7 @@
                 variants: [(name: "dry", args: ["--weather", "dry"]), (name: "wet", args: ["--weather", "0.8,0.4"])],
                 timed: false,
                 serves: [1, 7],
+                exercised: ["main draws", "lights"],
             ),
             (
                 name: "counted-fight",
@@ -449,6 +488,7 @@
                 read: [Counts, Pipelines],
                 timed: false,
                 serves: [1, 7],
+                exercised: ["main draws", "lights"],
             ),
             // The cold boot into W1's zone (M6 Z1, exit test 7): W1b's every-feature walk (`nature-all`'s arguments,
             // a frame in seven drawn) on a device's fresh install, whose pipeline cache is empty, so the log's boot
@@ -469,6 +509,7 @@
                 timed: false,
                 serves: [7],
                 devices: ["ios-sim", "android"],
+                exercised: ["main draws", "terrain patches"],
             ),
             // Exit test 2 where §1 says its counters run beside this Mac (M5 Z2): `counted-streaming`'s walk on the
             // Simulator and the emulator, `cargo xtask bench-scale device --platform ios-sim|android`, one round a
@@ -500,6 +541,7 @@
                 timed: false,
                 serves: [2, 7],
                 devices: ["ios-sim", "android"],
+                exercised: ["main draws", "streamed texture bytes"],
             ),
             // M6 B4: the district as a shipped zone would be, at midday (`district_day.ron`'s 13:00 key, the sun up)
             // with its probe grid (the environment's and characters' ambient by the grid, per pixel on the desktops)
@@ -517,6 +559,7 @@
                 ],
                 frames: Lap,
                 read: [Cpu, Gpu, Counts, Memory],
+                exercised: ["cpu frame", "gpu frame", "main draws"],
             ),
             (
                 name: "tour-day-probes",
@@ -537,6 +580,7 @@
                 rows: ["cpu frame", "gpu frame", "gpu main", "gpu clustering and ao", "gpu shadows", "ambient dispatches",
                     "probe dispatches"],
                 settles: ["E3", "E4"],
+                exercised: ["cpu frame", "gpu frame", "main draws"],
             ),
             (
                 name: "district-fight-day",
@@ -548,6 +592,7 @@
                 frames: Count(1600),
                 read: [Cpu, Gpu, Counts, Cast, Pipelines],
                 trace: true,
+                exercised: ["cpu frame", "gpu frame", "main draws", "skinned instances"],
             ),
             (
                 name: "district-fight-day-probes",
@@ -568,6 +613,7 @@
                 rows: ["cpu frame", "gpu frame", "gpu main", "gpu clustering and ao", "gpu shadows", "ambient dispatches",
                     "probe dispatches"],
                 settles: ["E3", "E4"],
+                exercised: ["cpu frame", "gpu frame", "main draws", "skinned instances"],
             ),
             // M6 B4's day by counts: the tour at midday with the grid and the probes, a frame in seven drawn, failing on
             // any pipeline built after the load, as `counted` does.
@@ -582,6 +628,7 @@
                 phases: 1,
                 read: [Counts, Pipelines],
                 timed: false,
+                exercised: ["main draws"],
             ),
             // M6 B5: the fight that ships, the unit M6's exit test 3 judges against each tier's GPU frame line (12, 14,
             // 13 and 26 ms). B4's district at midday with the probe grid and the reflection probes, and the fight as a
@@ -602,6 +649,7 @@
                 read: [Cpu, Gpu, Counts, Cast, Pipelines],
                 trace: true,
                 settles: ["E1"],
+                exercised: ["cpu frame", "gpu frame", "main draws", "gpu effects", "effect pixels", "skinned instances"],
             ),
             // The cut-in's own cost in that fight (spec §5.17 measured +1.02 ms of GPU and +1.05 ms of CPU on
             // Desktop-High in the arena): its frames alone (`--bench-ticks`, the 50 ticks a trace of the fight shows
@@ -622,6 +670,7 @@
                     "gpu post", "inset draws"],
                 serves: [3],
                 settles: ["E2", "J1"],
+                exercised: ["cpu frame", "gpu frame", "main draws", "skinned instances"],
             ),
             // The fight that ships by counts, a frame in seven drawn, failing on any pipeline built after the load, as
             // `counted-fight` does: whatever its cues and cut-in draw is in its load's inventory.
@@ -638,6 +687,7 @@
                 read: [Counts, Pipelines],
                 timed: false,
                 settles: ["E1"],
+                exercised: ["main draws", "effect pixels"],
             ),
             // M6 N10: the fight that ships with combat's effects at their caps, the particles' combat unit beside
             // `nature-storm-effects`, the world's. What fills them is a dev build's `--effects-heavy on`: each step, while
@@ -663,6 +713,12 @@
                 frames: Count(1600),
                 read: [Cpu, Gpu, Counts, Cast, Pipelines],
                 trace: true,
+                exercised: ["cpu frame", "gpu frame", "main draws", "gpu effects", "combat particles"],
+                // Exit test 14: combat's effects inside their own row, the CPU's simulation inside §3.2's.
+                lines: [
+                    (test: 14, row: "gpu effects", ms: {"desktop-high": 0.6, "desktop-low": 0.9, "mobile-high": 0.7, "mobile-low": 2.2}),
+                    (test: 14, row: "vfx simulation", ms: {"desktop-high": 0.25, "desktop-low": 0.3, "mobile-high": 0.4, "mobile-low": 0.6}),
+                ],
             ),
             // M6 W1: the nature zone (`bench/nature/`, `--zone nature`), the unit every world-look, foliage, water,
             // weather and environment package is priced and judged on. Terrain as cell meshes, a lake and a river, grass
@@ -680,6 +736,12 @@
                 ],
                 frames: Lap,
                 read: [Cpu, Gpu, Counts, Memory],
+                exercised: ["cpu frame", "gpu frame", "main draws", "terrain patches"],
+                // Exit test 11: the frame under exit test 2's line, each new row within 1.5× its proposal.
+                lines: [
+                    (test: 11, row: "gpu frame", ms: {"desktop-high": 11.4, "desktop-low": 14, "mobile-high": 13, "mobile-low": 26}),
+                ],
+                proposals: Some(1.5),
             ),
             (
                 name: "nature-rain",
@@ -697,6 +759,14 @@
                     (name: "snow", args: ["--weather-state", "snow", "--weather", "0.1,0,0.8,0,0.2"]),
                 ],
                 rows: ["cpu frame", "gpu frame", "gpu main", "gpu post", "gpu shadows", "draw calls"],
+                exercised: ["cpu frame", "gpu frame", "main draws", "terrain patches"],
+                // Exit test 11 reads these three arms; the snow's is V5's.
+                lines: [
+                    (test: 11, row: "gpu frame", arm: Some("storm"), ms: {"desktop-high": 11.4, "desktop-low": 14, "mobile-high": 13, "mobile-low": 26}),
+                    (test: 11, row: "gpu frame", arm: Some("blizzard"), ms: {"desktop-high": 11.4, "desktop-low": 14, "mobile-high": 13, "mobile-low": 26}),
+                    (test: 11, row: "gpu frame", arm: Some("sandstorm"), ms: {"desktop-high": 11.4, "desktop-low": 14, "mobile-high": 13, "mobile-low": 26}),
+                ],
+                proposals: Some(1.5),
             ),
             (
                 name: "nature-fight",
@@ -708,6 +778,11 @@
                 frames: Count(1600),
                 read: [Cpu, Gpu, Counts, Cast, Pipelines],
                 trace: true,
+                exercised: ["cpu frame", "gpu frame", "main draws", "terrain patches"],
+                lines: [
+                    (test: 11, row: "gpu frame", ms: {"desktop-high": 11.4, "desktop-low": 14, "mobile-high": 13, "mobile-low": 26}),
+                ],
+                proposals: Some(1.5),
             ),
             (
                 name: "nature-forest",
@@ -720,6 +795,11 @@
                     (name: "walk", args: ["--zone-walk", "forest"]),
                 ],
                 rows: ["cpu frame", "gpu frame", "gpu main", "gpu shadows", "draw calls", "main triangles"],
+                exercised: ["cpu frame", "gpu frame", "main draws", "field draws"],
+                lines: [
+                    (test: 11, row: "gpu frame", ms: {"desktop-high": 11.4, "desktop-low": 14, "mobile-high": 13, "mobile-low": 26}),
+                ],
+                proposals: Some(1.5),
             ),
             (
                 name: "nature-coast",
@@ -732,6 +812,11 @@
                     (name: "dive", args: ["--zone-walk", "coast_dive"]),
                 ],
                 rows: ["cpu frame", "gpu frame", "gpu main", "gpu post", "draw calls"],
+                exercised: ["cpu frame", "gpu frame", "main draws", "terrain patches"],
+                lines: [
+                    (test: 11, row: "gpu frame", ms: {"desktop-high": 11.4, "desktop-low": 14, "mobile-high": 13, "mobile-low": 26}),
+                ],
+                proposals: Some(1.5),
             ),
             (
                 name: "nature-storm-effects",
@@ -749,6 +834,12 @@
                 // instances at their levels, under the world's caps.
                 variants: [(name: "on", args: ["--world-effects", "on"]), (name: "off", args: ["--world-effects", "off"])],
                 rows: ["cpu frame", "gpu frame", "gpu effects", "vfx simulation", "world vfx simulation"],
+                exercised: ["cpu frame", "gpu frame", "main draws", "terrain patches"],
+                // Exit test 14: what the world's effects add inside their own row, the CPU's simulation inside §3.2's.
+                lines: [
+                    (test: 14, row: "gpu effects", arm: Some("on"), less: Some("off"), ms: {"desktop-high": 0.2, "desktop-low": 0.3, "mobile-high": 0.3, "mobile-low": 0.8}),
+                    (test: 14, row: "vfx simulation", arm: Some("on"), ms: {"desktop-high": 0.25, "desktop-low": 0.3, "mobile-high": 0.4, "mobile-low": 0.6}),
+                ],
             ),
             // The nature walk by counts, a frame in seven drawn, failing on any pipeline built after the load, as
             // `counted-day` does.
@@ -763,6 +854,7 @@
                 phases: 1,
                 read: [Counts, Pipelines],
                 timed: false,
+                exercised: ["main draws", "terrain patches"],
             ),
             // M6 V2: the valley walked at dusk, down into its mist and across its floor, the tier's nearest fog
             // volumes drawn a frame (8, 8, 6 and 4 of the zone's ten). `bench/probes.ron`'s `fog-volumes` prices
@@ -776,6 +868,7 @@
                 ],
                 frames: Lap,
                 read: [Cpu, Gpu, Counts],
+                exercised: ["cpu frame", "gpu frame", "main draws", "fog volumes drawn"],
             ),
             // M6 V3: up the cave's mound by day and through its tunnel into the dark chamber, the lead's carried
             // light coming on at the mouth, the torches flickering and the tier's lights lifting the dark (4, 4, 4
@@ -789,6 +882,7 @@
                 ],
                 frames: Lap,
                 read: [Cpu, Gpu, Counts],
+                exercised: ["cpu frame", "gpu frame", "main draws", "dark fog volumes drawn"],
             ),
             // M6 V4: the cave's mouth by day, from the open meadow into the cave's hill's shade, a lap at every tier:
             // the walk eye adaptation is judged on (its probe, `eye-adaptation`, runs it with adaptation on and off),
@@ -802,6 +896,7 @@
                 ],
                 frames: Lap,
                 read: [Cpu, Gpu, Counts],
+                exercised: ["cpu frame", "gpu frame", "main draws", "terrain patches"],
             ),
             // M6 W1b: W1's arm with every feature on, the walk Z1's cold boots on the iOS Simulator and the
             // Android emulator take (exit test 7): the zone's `all` rail, 4.4 km at 32 m/s, from the clearing
@@ -822,6 +917,7 @@
                 ],
                 frames: Count(8400),
                 read: [Cpu, Gpu, Counts, Pipelines],
+                exercised: ["cpu frame", "gpu frame", "main draws", "terrain patches"],
             ),
         ],
         // Where a run with `devices` walks (M5 Z2), each named as the report prints it: the emulator by its AVD, the

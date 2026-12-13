@@ -38,6 +38,10 @@
 //! sharpen's pass (M6 F1), so `gpu_ui_us` and `gpu_debug_draw_us` read nothing there and
 //! `gpu_upscale_sharpen_us` holds them; a dev build's `--measure-unfolded-overlays` keeps their passes, so all
 //! three read apart.
+//! Those frames log the display's 60 Hz lock too, as a fight's GPU phase does (`bench gpu reading`, M6 Z3): a round
+//! beside a display drawing is void here as there. And every measured frame of a bench that draws them all logs the
+//! count rows (`fight_bench::DrawnCounts`, M6 Z3), read after the frame's times, so a probe's log says whether its
+//! subject drew.
 //! Timing comes last so it doesn't touch the CPU and allocation numbers, which stay comparable
 //! with builds that have none.
 //!
@@ -71,14 +75,14 @@ use sapphire_core::frame_loads::{self, FrameLoads, InPlay};
 use sapphire_platform::{AppInitError, Platform};
 use sapphire_render::{
     CHARACTER_PREPASS, DISTORTION_PASS, MAIN_PASS, PREPASSES, UI_PASS, ambient, debug_draw, debug_view,
-    inset, post, shadows, temporal, vfx,
+    froxels, inset, post, precipitation, shadows, temporal, vfx,
 };
 use sapphire_rhi::wgpu;
 use sapphire_time::Stopwatch;
 
 use crate::LOG_TARGET;
 use crate::bench::overlap::{GpuWait, Sample};
-use crate::fight_bench::DrawnCounts;
+use crate::fight_bench::{Beats, DrawnCounts};
 use crate::offscreen::Stage;
 use crate::options::Options;
 use game_combat::combat::CombatOption;
@@ -102,8 +106,9 @@ fn springs_tier(scene: &sapphire_stage::scene::Scene) -> &'static str {
 /// Frames run before measuring: first-use pipeline work and buffer growth settle here.
 const WARMUP_FRAMES: u32 = 60;
 
-/// Frames run with GPU timing on, after the CPU measurement.
-const TIMED_FRAMES: u32 = 240;
+/// Frames run with GPU timing on, after the CPU measurement: enough that the slowest twentieth of them in TAA and in
+/// post are the 20 the display's lock is read from, at the least (M6 Z3; 240 before, which could hold 12).
+const TIMED_FRAMES: u32 = 480;
 
 /// What a walk through a zone costs, each frame from the first, warm-up and all: the walk's first steps
 /// are what a warm-up would hide.
@@ -537,12 +542,16 @@ pub(crate) fn run(
     // graph, so a pipeline any of them builds still counts, on the frame it's built or the next one drawn.
     let draw_every = options.draw_every.map(|every| u64::from(every.get()));
     // What a zone stage's drawn frames submitted, as count rows, walking (M5 X4) or held (M5 C11).
-    let mut drawn = draw_every.filter(|_| options.zone.is_some()).map(|every| {
+    // A measured bench's every frame counts too (M6 Z3), read after the frame's times: what a plain probe's figures
+    // are of is in its own log.
+    let mut drawn = (draw_every.is_none() || options.zone.is_some()).then(|| {
+        let every = draw_every.unwrap_or(1);
         // `--bench-trace` on a counting walk writes every frame measured, drawn or not (M5 X4).
-        DrawnCounts::new(&stage, (u64::from(frames) / every + 1) as usize, options.bench_trace.is_some())
+        let trace = draw_every.is_some() && options.bench_trace.is_some();
+        DrawnCounts::new(&stage, (u64::from(frames) / every + 1) as usize, trace)
     });
     // A counting walk (M5 Z3) holds at its start through the warm-up and draws its first step.
-    let counting_walk = drawn.is_some() && options.zone_walk.is_some();
+    let counting_walk = draw_every.is_some() && drawn.is_some() && options.zone_walk.is_some();
     // Its waits for a texture's level from here, logged at its end as a fight's bench logs a phase's (M5 Z2).
     stage.content.start_texture_waits_over();
     // The walk's first load is a zone's arrival, which a trip's wipe covers in the game (M5 Z2): until the first
@@ -678,14 +687,16 @@ pub(crate) fn run(
     zone_walk.log(&stage, options);
     if let Some(drawn) = &drawn {
         drawn.log(&stage);
-        if let Some(path) = &options.bench_trace {
+        if let Some(path) = options.bench_trace.as_ref().filter(|_| draw_every.is_some()) {
             drawn
                 .write_trace(path)
                 .map_err(|error| AppInitError::msg(format!("--bench-trace {}: {error}", path.display())))?;
         }
-        streamer.log();
-        // Exit test 2's waits over the counting walk, as its one phase, `drawn` (while streaming).
-        crate::fight_bench::report_texture_waits("drawn", &stage.content.texture_streaming_stats());
+        if draw_every.is_some() {
+            streamer.log();
+            // Exit test 2's waits over the counting walk, as its one phase, `drawn` (while streaming).
+            crate::fight_bench::report_texture_waits("drawn", &stage.content.texture_streaming_stats());
+        }
     }
     #[cfg(feature = "dev")]
     if let Some(trip) = &trip {
@@ -826,7 +837,7 @@ pub(crate) fn run(
     if !alloc::is_installed() {
         tracing::warn!(target: LOG_TARGET, "no counting allocator: allocation counts are zero");
     }
-    gpu_times(&mut stage, &view, (settings.bloom_levels, spin), &mut waits)?;
+    gpu_times(&mut stage, &view, (settings.bloom_levels, spin, options.serial_passes), &mut waits)?;
     stage.check_gpu()?;
     stage.show.fight.finish().map_err(AppInitError::msg)
 }
@@ -906,12 +917,12 @@ fn ui_medians(frames: &[(Duration, Duration)]) -> (Duration, f64) {
 /// Runs [`TIMED_FRAMES`] frames with GPU timing on and logs the mean GPU times: each pass's
 /// `exclusive` time (what it added to the frame; see `sapphire_render::graph::PassTime`) and its
 /// start-to-end `duration`, and the frame's span, with the UI pass's medians
-/// ([`ui_medians`]). `bloom_levels` is the renderer's. Overlapping (`waits`, M6 B7), its frames wait as the
+/// ([`ui_medians`]), then the display's lock over them ([`Beats`]). `bloom_levels` is the renderer's. Overlapping (`waits`, M6 B7), its frames wait as the
 /// measured ones did and are read as `bench overlap` ([`overlap::log`]).
 fn gpu_times(
     stage: &mut Stage,
     view: &wgpu::TextureView,
-    (bloom_levels, spin): (u32, f32),
+    (bloom_levels, spin, serial): (u32, f32, bool),
     waits: &mut GpuWait,
 ) -> Result<(), AppInitError> {
     if !stage.gpu.caps().timestamp_query {
@@ -936,6 +947,9 @@ fn gpu_times(
     let mut insets = zero;
     // The characters mirrored in water (M6 W11).
     let mut planar = zero;
+    // Froxel fog's grid and composite, and rain and snow's own pass (M6 Z3), as the fight bench's rows group them.
+    let (mut froxel_fog, mut rain) = (zero, zero);
+    let mut beats = Beats::default();
     // Depth of field's three passes on the main view, and an inset's soft backdrop (M5 L8).
     let (mut focus, mut soft_backdrop) = (zero, zero);
     // Each of the three's exclusive time, in `post::FOCUS_PASSES`' order.
@@ -991,7 +1005,7 @@ fn gpu_times(
             // and with its bloom chain is §3.3's "Bloom + tonemap + LUT".
             // The ambient pass (M1 W5): the grid's work and GTAO. A debug view's replay and its pass
             // over the frame (M1 F5): what showing it costs.
-            let groups: [(&[&str], &mut Sums); 20] = [
+            let groups: [(&[&str], &mut Sums); 22] = [
                 (&["skinning"], &mut skinning),
                 (&["sky cube"], &mut sky_cube),
                 (&[MAIN_PASS], &mut main),
@@ -1012,6 +1026,8 @@ fn gpu_times(
                 (&post::FOCUS_PASSES, &mut focus),
                 (&[post::FOCUS_BACKDROP_PASS], &mut soft_backdrop),
                 (&post::SHAFT_PASSES, &mut shafts),
+                (&[froxels::PASS, froxels::COMPOSITE_PASS], &mut froxel_fog),
+                (&[precipitation::PASS], &mut rain),
             ];
             for (sum, name) in focus_each.iter_mut().zip(post::FOCUS_PASSES) {
                 *sum += timings.get(name).map_or(Duration::ZERO, |pass| pass.exclusive);
@@ -1032,6 +1048,7 @@ fn gpu_times(
                 sums.2 += u32::from(ran);
             }
             let chain = stage.renderer.stats().post.bloom_chain;
+            beats.push(timings, bloom_levels, chain);
             let post_passes = || post::frame_passes(bloom_levels, chain);
             if timings.get(MAIN_PASS).is_some() && post_passes().all(|name| timings.get(name).is_some()) {
                 for name in post_passes() {
@@ -1121,6 +1138,10 @@ fn gpu_times(
         gpu_shafts_us = format_args!("{:.1}", micros(shafts.0, shafts.2)),
         gpu_shafts_duration_us = format_args!("{:.1}", micros(shafts.1, shafts.2)),
         shafts_frames = shafts.2,
+        gpu_froxels_us = format_args!("{:.1}", micros(froxel_fog.0, froxel_fog.2)),
+        froxel_frames = froxel_fog.2,
+        gpu_precipitation_us = format_args!("{:.1}", micros(rain.0, rain.2)),
+        precipitation_frames = rain.2,
         gpu_focus_prepare_us = format_args!("{:.1}", micros(focus_each[0], focus.2)),
         gpu_focus_gather_us = format_args!("{:.1}", micros(focus_each[1], focus.2)),
         gpu_focus_composite_us = format_args!("{:.1}", micros(focus_each[2], focus.2)),
@@ -1131,6 +1152,7 @@ fn gpu_times(
         capsule_bins = ?stage.renderer.stats().capsule_bins,
         "bench gpu",
     );
+    beats.log(stage.gpu.caps().backend(), serial);
     if overlapping {
         overlap::log("gpu", stage.quality.stats().tier.id.name(), &samples);
     }

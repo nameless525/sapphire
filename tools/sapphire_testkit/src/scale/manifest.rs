@@ -22,7 +22,9 @@ pub struct ScaleBench {
     pub rounds: u32,
     /// The longest a sitting may plan, in seconds, by its units' stated lengths: one whole-machine hold.
     pub sitting_seconds: u32,
-    /// The machine's one-minute load above which a timed reading is marked as read above it.
+    /// The machine's one-minute load above which, as a timed unit started or as it ended, its round is void: the
+    /// machine wasn't quiet. 8 is what a sitting waits for (`slot --load 8`): the 410 timed units recorded for M6
+    /// started at 6.5 or under (2.1 at the median, 5.0 at p95), and a machine with a build on it reads 13 or more.
     pub load_bound: f32,
     /// What the batch can't measure yet, each said once at the top of the report: a run that closes one takes
     /// its line out.
@@ -221,6 +223,55 @@ pub struct Run {
     /// report lists each package's runs, which spec §3.9 gives its go or kill from.
     #[serde(default)]
     pub settles: Vec<String>,
+    /// The rows, timed or counted, every complete round must have read above nothing on every tier it runs on: a
+    /// run whose subject stopped drawing fails on them, where "not exercised" would otherwise judge nothing (M6
+    /// Z3).
+    #[serde(default)]
+    pub exercised: Vec<String>,
+    /// The lines docs/m6-plan.md's exit tests state for this run in their own words, judged on the Mac Studio
+    /// through the reference (M6 Z3): each in place of the bench's budget for its row.
+    #[serde(default)]
+    pub lines: Vec<Stated>,
+    /// Holds each of M6's new rows, which carry only a proposal (spec §3.2's and §3.3's), to this many times it
+    /// (M6 Z3): exit test 11's "each new row is within 1.5× its proposal".
+    #[serde(default)]
+    pub proposals: Option<f64>,
+    /// The arm the others are read against, whose rounds' spread says what a difference must pass (M6 Z3): the one
+    /// named `off` or `base`, else the first, unless the run says so here.
+    #[serde(default)]
+    pub base: Option<String>,
+}
+
+/// A line an exit test of docs/m6-plan.md states for a run's timed row, read at p95 on each valid round, of which
+/// it needs two (M6 Z3).
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Stated {
+    /// The exit test that states it, by docs/m6-plan.md §1's number.
+    pub test: u32,
+    pub row: String,
+    /// The arm it's stated for, by name; every arm of a pair where none is named.
+    #[serde(default)]
+    pub arm: Option<String>,
+    /// The arm whose figure is taken off in the same round, where the line is on what `arm` adds.
+    #[serde(default)]
+    pub less: Option<String>,
+    /// The line in ms, by tier: a tier not named has none.
+    pub ms: BTreeMap<String, f64>,
+    /// How many times `ms` the test allows ("within 1.5×"): once, unless it says so.
+    #[serde(default = "once")]
+    pub times: f64,
+}
+
+impl Stated {
+    /// The line on `tier`, in ms.
+    pub fn on(&self, tier: &str) -> Option<f64> {
+        self.ms.get(tier).map(|ms| ms * self.times)
+    }
+}
+
+fn once() -> f64 {
+    1.0
 }
 
 fn three() -> u32 {
@@ -343,6 +394,32 @@ impl ScaleBench {
             }
             if let Some(package) = run.settles.iter().find(|package| !package_ok(package)) {
                 return Err(format!("{what} settles {package:?}: a package is the plan's ID, `P1` or `A5a`"));
+            }
+            let arm = |name: &Option<String>| {
+                name.as_ref().is_none_or(|name| run.variants.iter().any(|variant| variant.name == *name))
+            };
+            if !arm(&run.base) {
+                return Err(format!("{what}: its base {:?} isn't one of its variants", run.base));
+            }
+            if run.proposals.is_some_and(|times| !(times.is_finite() && times > 0.0)) {
+                return Err(format!(
+                    "{what}: `proposals` is how many times a proposal a row may read, above 0"
+                ));
+            }
+            for line in &run.lines {
+                if !arm(&line.arm) || !arm(&line.less) || line.less.is_some() && line.arm.is_none() {
+                    return Err(format!("{what}: its line on {:?} names an arm it doesn't have", line.row));
+                }
+                if line.ms.is_empty()
+                    || line.ms.keys().any(|tier| !tiers.contains(tier.as_str()) || !run.on(tier))
+                    || line.ms.values().chain([&line.times]).any(|value| !(value.is_finite() && *value > 0.0))
+                {
+                    return Err(format!(
+                        "{what}: its line on {:?} needs a figure above 0 for each tier it names, each one the run \
+                         is on",
+                        line.row
+                    ));
+                }
             }
         }
         for run in &self.runs {
@@ -647,6 +724,12 @@ impl Run {
         Some(args.next().and_then(|rate| rate.parse().ok()).unwrap_or(0))
     }
 
+    /// The arm a pair's others are read against ([`Run::base`]), by its index.
+    pub fn base_arm(&self) -> usize {
+        let named = |name: &str| self.variants.iter().position(|variant| variant.name == name);
+        self.base.as_deref().and_then(named).or_else(|| named("off")).or_else(|| named("base")).unwrap_or(0)
+    }
+
     /// Whether any tier's walk is paced: timed work all the same, planned into sittings, even of counts alone.
     pub fn paced(&self) -> bool {
         self.args.iter().chain(self.tier_args.values().flatten()).any(|arg| arg == PACE_FLAG)
@@ -722,6 +805,53 @@ mod tests {
     fn small() -> String {
         // The counting run's `--bench-trace` is the runner's: take it out for the manifest that parses.
         SMALL.replace(r#", "--bench-trace", "x""#, "")
+    }
+
+    /// A committed manifest of `bench/`, by its file's name.
+    fn committed(name: &str) -> ScaleBench {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bench").join(name);
+        ScaleBench::parse(&std::fs::read_to_string(path).expect("the manifest")).expect("it parses")
+    }
+
+    /// Every unit of the batch names rows its subject can't be there without (M6 Z3), so none passes by drawing
+    /// nothing; and the lines M6's exit tests state in their own words are the manifest's, which the bench's budgets
+    /// would judge otherwise: 11.4 ms on Desktop-High where §3.3 says 12.
+    #[test]
+    fn the_batch_names_its_rows_and_holds_the_exit_tests_lines() {
+        let (batch, probes) = (committed("scale.ron"), committed("probes.ron"));
+        let bare: Vec<&str> =
+            batch.runs.iter().filter(|run| run.exercised.is_empty()).map(|run| run.name.as_str()).collect();
+        assert!(bare.is_empty(), "these name no row they must exercise: {bare:?}");
+        let held = |manifest: &ScaleBench, run: &str, test: u32, tier: &str| -> Vec<(String, f64)> {
+            let run = manifest.run(run).unwrap_or_else(|| panic!("{run}"));
+            let lines = run.lines.iter().filter(|line| line.test == test);
+            lines.filter_map(|line| Some((line.row.clone(), line.on(tier)?))).collect()
+        };
+        let frame = |ms: f64| vec![("gpu frame".to_owned(), ms)];
+        for (tier, ms) in
+            [("desktop-high", 11.4), ("desktop-low", 14.0), ("mobile-high", 13.0), ("mobile-low", 26.0)]
+        {
+            assert_eq!(held(&batch, "district-fight", 2, tier), frame(ms));
+            for (unit, arms) in [
+                ("nature-walk", 1),
+                ("nature-rain", 3),
+                ("nature-fight", 1),
+                ("nature-forest", 1),
+                ("nature-coast", 1),
+            ] {
+                assert_eq!(held(&batch, unit, 11, tier), vec![("gpu frame".to_owned(), ms); arms], "{unit}");
+                assert_eq!(batch.run(unit).unwrap().proposals, Some(1.5), "{unit}");
+            }
+        }
+        assert_eq!(
+            held(&batch, "district-fight", 12, "mobile-low"),
+            [("physical animation".to_owned(), 0.4)]
+        );
+        assert_eq!(held(&batch, "fight-effects-heavy", 14, "desktop-low").len(), 2);
+        assert_eq!(held(&batch, "nature-storm-effects", 14, "desktop-low").len(), 2);
+        let storm = held(&probes, "day-storm", 15, "desktop-high");
+        assert!((storm[0].1 - 0.825).abs() < 1e-9, "{storm:?}");
+        assert!(held(&probes, "day-snowy-night", 15, "desktop-low").is_empty());
     }
 
     #[test]

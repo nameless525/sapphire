@@ -365,7 +365,7 @@ impl Log {
                         over_4ms: int("cpu_over_4ms"),
                     },
                 ));
-            } else if has(line, "fight gpu reading") {
+            } else if has(line, "fight gpu reading") || has(line, "bench gpu reading") {
                 log.gpu_reading = Some(GpuReading {
                     backend: field("backend").unwrap_or_default().to_owned(),
                     overlaps: field("overlaps") == Some("true"),

@@ -15,7 +15,10 @@
 //!   frame. Elsewhere every row is judged as logged.
 //! - **A round with the display's 60 Hz lock is void** (M5 Z2): its GPU rows are left out of the least of the
 //!   rounds and shown as void with the lock's figure, its floor and its chance with no lock (M6 B1), and a row
-//!   with every round void isn't judged.
+//!   with every round void isn't judged. A round a busy machine voids ([`ScaleBench::load_bound`](crate::scale::manifest::ScaleBench::load_bound), M6 Z3) leaves
+//!   out its CPU rows too.
+//! - **A row the run names as exercised** ([`Run::exercised`], M6 Z3) fails where a round read nothing above zero:
+//!   a subject that stopped drawing is a broken run, never a cheap one.
 //! - **A count** fails on any round's worst frame over its budget.
 //! - **A wait for a texture's level**, on a run paced at the tier's rate (M5 Z2: an unpaced run's waits are shown
 //!   with its frame time and judged on nothing), fails on a phase's 99th percentile over 30 frames (an `N+` bin is over), a
@@ -394,6 +397,9 @@ pub(super) fn judge(test: u32, run: &Run, name: &str, tier: &Tier, rounds: &Roun
         findings.notes.push(format!("{name} stands in for {stands_in}: read beside, judged on nothing"));
         return findings;
     }
+    for missed in super::unexercised(run, rounds) {
+        findings.fail(format!("{name} {missed}"));
+    }
     match test {
         1 => {
             if run.timed {
@@ -506,7 +512,12 @@ fn timed_rows(findings: &mut Findings, name: &str, rounds: &Rounds, keep: impl F
     if rows.iter().any(|(phase, _)| phase == "gpu") {
         for round in &rounds.rounds {
             let read = reading(round);
-            if let Some(lock) = round.lock().filter(|_| round.void()) {
+            if let Some(load) = round.busy {
+                findings
+                    .notes
+                    .push(format!("{name} r{} void: the machine busy, at a load of {load:.1}", round.round));
+            }
+            if let Some(lock) = round.lock().filter(|lock| lock.void()) {
                 let frame = match round.log.timed("gpu", "gpu frame") {
                     Some(Entry::Read(timed)) => format!(", its GPU frame p95 {} ms", ms(timed.p95)),
                     _ => String::new(),
@@ -533,7 +544,14 @@ fn timed_rows(findings: &mut Findings, name: &str, rounds: &Rounds, keep: impl F
     }
     for (phase, row) in rows {
         if phase == "cpu" {
-            let TimedCell::Round(_, timed) = rounds.judged(&phase, &row) else { continue };
+            let timed = match rounds.judged(&phase, &row) {
+                TimedCell::Round(_, timed) => timed,
+                TimedCell::Void => {
+                    findings.unjudged.push(format!("{name} {row}: every round void"));
+                    continue;
+                }
+                _ => continue,
+            };
             unadopted(findings, &row, timed.budget, timed.proposed);
             against(findings, name, &row, timed.p95, timed.budget, timed.proposed);
             continue;
@@ -602,7 +620,8 @@ fn against(
 }
 
 /// Count rows `rows` in `phases`: every round's worst against its budget. A row the phase didn't log fails; one
-/// logged as not exercised passes, as read nowhere above zero; one with no budget logged goes unjudged.
+/// logged as not exercised passes, as read nowhere above zero, unless the run names it ([`Run::exercised`]); one
+/// with no budget logged goes unjudged.
 fn counts(findings: &mut Findings, name: &str, rounds: &Rounds, phases: &[&str], rows: &[&str]) {
     for phase in phases {
         for row in rows {
@@ -875,14 +894,18 @@ mod tests {
         Rounds {
             rounds: (1..)
                 .zip(logs)
-                .map(|(round, text)| Round { round, log: Log::parse(text), load: None, trace: None })
+                .map(|(round, text)| Round { round, log: Log::parse(text), busy: None, trace: None })
                 .collect(),
         }
     }
 
+    /// The batch, its runs naming no row they must exercise: these logs hold only the rows each test is about.
     fn manifest() -> ScaleBench {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bench/scale.ron");
-        ScaleBench::parse(&std::fs::read_to_string(path).expect("the batch")).expect("the batch parses")
+        let mut batch =
+            ScaleBench::parse(&std::fs::read_to_string(path).expect("the batch")).expect("the batch parses");
+        batch.runs.iter_mut().for_each(|run| run.exercised.clear());
+        batch
     }
 
     fn tier(manifest: &ScaleBench, name: &str) -> Tier {
@@ -936,6 +959,28 @@ mod tests {
             "arrived_at_update=41\n",
             &format!("arrived_at_update=41 arrival_held_to_bound={held}\n"),
         )
+    }
+
+    /// A subject that stopped drawing fails the rows its run names (M6 Z3): "not exercised" passed in silence, a
+    /// count's as read nowhere above zero and a timed row's as a row nothing read.
+    #[test]
+    fn a_row_the_run_names_fails_when_nothing_exercised_it() {
+        let manifest = manifest();
+        let tier = tier(&manifest, "desktop-low");
+        let idle = |message: &str, phase: &str, row: &str| {
+            format!("x INFO sapphire::sandbox: {message} not exercised phase=\"{phase}\" row=\"{row}\"\n")
+        };
+        let mut counted = manifest.run("counted").expect("the counting walk").clone();
+        counted.exercised = vec!["main draws".into(), "lights".into()];
+        let log = count("main draws", 900, "Some(2500)") + &idle("count row", "drawn", "lights");
+        let findings = judge(1, &counted, "counted", &tier, &rounds(&[&log]));
+        assert_eq!(findings.failed, ["counted \"lights\" not exercised in r1"]);
+        let mut fight = manifest.run("district-fight").expect("the fight").clone();
+        fight.exercised = vec!["gpu effects".into()];
+        let log = timed("gpu", "gpu frame", 8_000.0, 9_000.0, "Some(14000)", "None")
+            + &idle("fight row", "gpu", "gpu effects");
+        let findings = judge(1, &fight, "district-fight", &tier, &rounds(&[&log]));
+        assert_eq!(findings.failed, ["district-fight \"gpu effects\" not exercised in r1"]);
     }
 
     fn no_upload(row: &str, samples: u32, p95: f64) -> String {

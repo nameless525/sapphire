@@ -44,7 +44,9 @@ pub struct MemoryLedger {
     /// the upload queue (M5 B4).
     pub decoded_waiting: u64,
     /// The decoded samples the mixer holds (M6 U1, `sapphire_audio::AudioStats::decoded_bytes`): 0 where nothing
-    /// plays sound. The asset server's resident bytes hold the same sounds again, cooked.
+    /// plays sound. The asset server's resident bytes hold the same sounds again, cooked. Every voice language a
+    /// session chose stays in the mixer until it's deleted (M6 U13b), so this is the base's lines and every language
+    /// chosen since the boot, not one language's.
     pub audio_decoded: u64,
     /// The streamed sounds' cooked Ogg Vorbis bytes the mixer holds (M6 U8b,
     /// `sapphire_audio::StreamStats::encoded_bytes`), its one copy of them: the asset server lets its own go.

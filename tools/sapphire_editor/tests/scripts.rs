@@ -1500,6 +1500,57 @@ mod panes {
 )
 "#;
 
+    /// The kittest's press on the Moves list is `SelectMove`, and its arrow the timeline's `Tick`, with the zone still
+    /// current.
+    #[test]
+    fn space_after_a_press_on_the_moves_list_with_a_zone_current() {
+        let dir = TestDir::new("moves_list");
+        let moves = dir.write("player.moves.ron", PLAYER);
+        dir.write("z/every_kind.zone.ron", include_str!("zones/every_kind.zone.ron"));
+        let mut editor = editor(&dir, Some(&moves));
+        let name = parse(PLAYER).moves[1].name.clone();
+        run(&mut editor, &dir, &format!(r#"Open("z/every_kind.zone.ron"), SelectMove({name:?}), Tick(1)"#));
+        assert_eq!(editor.tick(), 1, "the playhead stepped");
+        assert_eq!(editor.current().expect("a file").file_name(), "every_kind.zone.ron");
+    }
+
+    /// The kittest's keys with the zone current run nothing; its Delete with the post selected is `DeleteObjects`, and
+    /// with the timeline pressed again, the timeline's `Delete`.
+    #[test]
+    fn the_timelines_keys_leave_its_moves_alone_while_a_zone_is_current() {
+        let dir = TestDir::new("keys_zone");
+        let moves = dir.write("player.moves.ron", PLAYER);
+        dir.write("z/every_kind.zone.ron", include_str!("zones/every_kind.zone.ron"));
+        let mut editor = editor(&dir, Some(&moves));
+        run(&mut editor, &dir, &format!(r#"Select(Some({HIT})), Open("z/every_kind.zone.ron")"#));
+        run(&mut editor, &dir, r#"SelectPlacement(Some("post")), DeleteObjects"#);
+        assert_eq!(
+            editor.current().expect("a file").file_name(),
+            "every_kind.zone.ron",
+            "the zone stays current"
+        );
+        assert!(!text_of(&editor).contains(r#"id: "post""#), "the post taken out");
+        assert!(editor.selection().is_empty());
+        let documents = editor.documents();
+        let id = documents
+            .ids()
+            .find(|id| documents.path(*id).is_some_and(|path| path.ends_with("player.moves.ron")));
+        let id = id.expect("open");
+        let held = documents.any(id).expect("the moves");
+        assert_same(held.text(), PLAYER, "the moves untouched");
+        assert_eq!(held.history(), (0, 0), "no step of them");
+        run(&mut editor, &dir, &format!("Select(Some({HIT})), Delete"));
+        assert_eq!(
+            editor.current().expect("a file").file_name(),
+            "player.moves.ron",
+            "the timeline's document"
+        );
+        assert_eq!(
+            parse(&text_of(&editor)).moves[0].hitboxes.len() + 1,
+            parse(PLAYER).moves[0].hitboxes.len()
+        );
+    }
+
     #[test]
     fn three_placements_selected_take_one_edit_and_one_undo() {
         let dir = TestDir::new("three_placements");

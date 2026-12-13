@@ -892,6 +892,15 @@ impl Editor {
         }
     }
 
+    /// Whether what's selected holds an object of the current zone or of a layer of it open: what Delete takes out.
+    pub(super) fn zone_has_selected(&self) -> bool {
+        let Some(zone) = self.current_zone() else { return false };
+        self.selection.iter().any(|object| {
+            object.document == zone
+                || self.zone.cache.as_ref().is_some_and(|cache| cache.holds(object.document))
+        })
+    }
+
     /// The current document, if it's a zone.
     pub(super) fn current_zone(&self) -> Option<AssetId> {
         let id = self.current?;

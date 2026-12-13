@@ -1106,6 +1106,96 @@ fn three_placements_selected_take_one_edit_and_one_undo() {
     assert_eq!(open_text(&mut harness, &colliders).as_deref(), Some(YARD_COLLIDERS), "and their colliders");
 }
 
+const EVERY_KIND: &str = include_str!("zones/every_kind.zone.ron");
+
+/// What a document's undo and redo hold, in bytes and steps, by its path.
+fn history_of(harness: &Harness<'static, Editor>, path: &Path) -> (usize, usize) {
+    let documents = harness.state().documents();
+    let id = documents.ids().find(|id| documents.path(*id) == Some(path)).expect("open");
+    documents.any(id).expect("a document").history()
+}
+
+/// The timeline's keys are its own only while its document is current or the timeline was pressed last (Z3's fix):
+/// with a zone current and an entry still selected on the timeline, they leave the moves alone, the zone stays
+/// current and nothing takes a step; Delete takes out the zone's selection; and a press on the timeline gives its keys
+/// back.
+#[test]
+fn the_timelines_keys_leave_its_moves_alone_while_a_zone_is_current() {
+    let dir = TestDir::new("keys_zone");
+    let moves = dir.write("player.moves.ron", PLAYER);
+    let zone = dir.write("z/every_kind.zone.ron", EVERY_KIND);
+    let mut harness = harness(&moves);
+    harness.run_steps(3);
+    harness.get_by_label("hit volumes light_1_hit 7..11").click();
+    harness.run_steps(3);
+    assert!(harness.state().selected_entry().is_some(), "an entry selected on the timeline");
+    harness.state_mut().run(Command::Open(zone.clone())).expect("the zone opens");
+    harness.run_steps(2);
+    harness.state_mut().set_tick(5);
+    for (modifiers, key) in [
+        (Modifiers::NONE, Key::Delete),
+        (Modifiers::NONE, Key::Backspace),
+        (Modifiers::NONE, Key::OpenBracket),
+        (Modifiers::NONE, Key::CloseBracket),
+        (Modifiers::ALT, Key::ArrowRight),
+        (Modifiers::NONE, Key::ArrowRight),
+        (Modifiers::NONE, Key::End),
+        (Modifiers::NONE, Key::Space),
+    ] {
+        harness.key_press_modifiers(modifiers, key);
+        harness.run_steps(2);
+        assert_eq!(name_of(&harness), "every_kind.zone.ron", "{key:?}: the zone stays current");
+        // The playhead's keys show a key reached the timeline with no cook to play the moves.
+        assert_eq!(harness.state().tick(), 5, "{key:?}: the moves' playhead stays");
+    }
+    assert_eq!(open_text(&mut harness, &moves).as_deref(), Some(PLAYER), "the moves untouched");
+    assert_eq!(history_of(&harness, &moves), (0, 0), "no step of the moves");
+    assert_eq!(history_of(&harness, &zone), (0, 0), "nor of the zone, with nothing selected in it");
+
+    harness.state_mut().run(Command::SelectPlacement(Some("post".to_owned()))).expect("the post selected");
+    harness.run_steps(2);
+    harness.key_press(Key::Delete);
+    harness.run_steps(2);
+    assert_eq!(name_of(&harness), "every_kind.zone.ron");
+    assert!(!text_of(&harness).contains(r#"id: "post""#), "the post taken out: {}", text_of(&harness));
+    assert!(harness.state().selection().is_empty(), "and let go of");
+    assert_eq!(history_of(&harness, &zone).1, 1, "one step of the zone");
+    assert_eq!(open_text(&mut harness, &moves).as_deref(), Some(PLAYER), "the moves still untouched");
+    assert_eq!(history_of(&harness, &moves), (0, 0));
+
+    harness.get_by_label("hit volumes light_1_hit 7..11").click();
+    harness.run_steps(3);
+    harness.key_press(Key::Delete);
+    harness.run_steps(3);
+    assert_eq!(name_of(&harness), "player.moves.ron", "a press on the timeline gives it its keys");
+    let deleted = MoveSetDocument::parse(&text_of(&harness)).expect("reads").moves[0].hitboxes.len();
+    let before = MoveSetDocument::parse(PLAYER).expect("reads").moves[0].hitboxes.len();
+    assert_eq!(deleted + 1, before, "the entry deleted");
+}
+
+/// A press in the Moves list, a pane of the moves as the timeline is, gives the timeline its keys with a zone current
+/// (the line review of Z3's fix): the arrow steps the playhead.
+#[test]
+fn space_after_a_press_on_the_moves_list_with_a_zone_current() {
+    let dir = TestDir::new("moves_list");
+    let moves = dir.write("player.moves.ron", PLAYER);
+    let zone = dir.write("z/every_kind.zone.ron", EVERY_KIND);
+    let mut harness = harness(&moves);
+    harness.run_steps(3);
+    harness.state_mut().run(Command::Open(zone.clone())).expect("the zone opens");
+    harness.run_steps(2);
+    harness.state_mut().run(Command::OpenPane(Pane::Moves)).expect("the moves list in front");
+    harness.run_steps(2);
+    let name = MoveSetDocument::parse(PLAYER).expect("reads").moves[1].name.clone();
+    harness.get_by_label_contains(&format!("{name}  (")).click();
+    harness.run_steps(2);
+    assert_eq!(harness.state().tick(), 0, "a move picked starts at 0");
+    harness.key_press(Key::ArrowRight);
+    harness.run_steps(2);
+    assert_eq!(harness.state().tick(), 1, "the arrow after a press on the Moves list steps the playhead");
+    assert_eq!(name_of(&harness), "every_kind.zone.ron", "a step of the playhead goes to no document");
+}
+
 /// A timeline opens the sequencer, whose playhead Play moves a frame of a game's at a time on the pass's clock,
 /// stopping at the end, and a press on the tracks puts where it was pressed.
 #[test]

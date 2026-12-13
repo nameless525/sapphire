@@ -61,6 +61,13 @@ pub enum Pane {
 }
 
 impl Pane {
+    /// Whether it shows the moves on the timeline: the list of its moves, the timeline itself or its preview. A press
+    /// in one gives the timeline its keys.
+    #[must_use]
+    pub const fn shows_the_moves(self) -> bool {
+        matches!(self, Self::Moves | Self::Timeline | Self::Preview)
+    }
+
     pub const ALL: [Self; 20] = [
         Self::Browser,
         Self::Moves,

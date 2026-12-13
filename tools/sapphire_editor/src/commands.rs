@@ -769,7 +769,7 @@ const COMMANDS: &[Registered] = registry! {
     "SetValue", r#"SetValue(entry: (mv: 0, track: Hitboxes, index: 0), path: "", value: "")"#, None,
         "Sets a value of an entry";
     "Add", "Add(Cues)", None, "Adds an entry to a track at the playhead";
-    "Delete", "Delete", Some("Delete"), "Deletes the selected entry";
+    "Delete", "Delete", Some("Delete, Backspace"), "Deletes the selected entry";
     "StartAtPlayhead", "StartAtPlayhead", Some("["), "Puts the selected window's start at the playhead";
     "EndAtPlayhead", "EndAtPlayhead", Some("]"), "Puts the selected window's end at the playhead";
     "Nudge", "Nudge(1)", Some("Alt+Left, Alt+Right"), "Moves the selected entry by ticks";
@@ -802,7 +802,7 @@ const COMMANDS: &[Registered] = registry! {
     "SnapToGround", "SnapToGround", None, "Puts what's selected on the zone's colliders below it";
     "Duplicate", "Duplicate", None, "Copies what's selected in the zone, with its colliders";
     "DuplicateAs", r#"DuplicateAs(["3fa91c07"])"#, None, "Copies what's selected in the zone, with the IDs given";
-    "DeleteObjects", "DeleteObjects", None, "Takes out what's selected in the zone, with the colliders only it names";
+    "DeleteObjects", "DeleteObjects", Some("Delete, Backspace"), "Takes out what's selected in the zone, with the colliders only it names";
     "ShowNavigation", "ShowNavigation(true)", None, "Draws the zone's navmesh as the last cook made it";
     "ShowColliders", "ShowColliders(true)", None, "Draws the zone's colliders as their document reads now";
     "ShowRefusals", "ShowRefusals(true)", None, "Marks each point of the zone the last cook refused";

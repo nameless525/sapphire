@@ -238,6 +238,9 @@ pub struct Editor {
     moves: Option<AssetId>,
     /// The document the top bar acts on.
     current: Option<AssetId>,
+    /// The pane the pointer last pressed in: the timeline's keys are its own while the timeline was pressed last, or
+    /// while its document is current, and no other pane's.
+    pressed_pane: Option<Pane>,
     shell: Shell,
     /// Where the layout lasts, and what it last said there, or nothing until a pass has drawn it: the first
     /// tidies the tree, which is no change anyone made.
@@ -459,6 +462,7 @@ impl Editor {
             documents: DocumentSet::new(Vec::new()),
             moves: None,
             current: None,
+            pressed_pane: None,
             shell: Shell::new(),
             layout: None,
             browser: browser::Browser::default(),
@@ -901,6 +905,10 @@ impl Editor {
     fn go_to(&mut self, id: AssetId) {
         if self.current != Some(id) {
             self.current = Some(id);
+            // A press on the moves' panes is forgotten once another document is gone to, by the palette as by a click.
+            if self.moves != Some(id) && self.pressed_pane.is_some_and(Pane::shows_the_moves) {
+                self.pressed_pane = None;
+            }
             // What a device last said was about another file.
             self.link.clear_push();
         }
@@ -2252,6 +2260,12 @@ impl Editor {
         if typing {
             return;
         }
+        // The timeline's keys edit and play its document, so they're its own only while that's current or a pane of
+        // the moves (the list, the timeline, the preview) was pressed last; Delete otherwise takes out what's selected
+        // in a current zone.
+        let timeline = self.moves.is_some()
+            && (self.current == self.moves || self.pressed_pane.is_some_and(Pane::shows_the_moves));
+        let zone_selected = !timeline && self.zone_has_selected();
         let keys = [
             (Modifiers::NONE, Key::Space),
             (Modifiers::ALT, Key::ArrowLeft),
@@ -2268,10 +2282,12 @@ impl Editor {
             (Modifiers::NONE, Key::Backspace),
         ];
         for (modifiers, key) in keys {
-            if !pressed(modifiers, key) {
+            let deletes = matches!(key, Key::Delete | Key::Backspace);
+            if !(timeline || (deletes && zone_selected)) || !pressed(modifiers, key) {
                 continue;
             }
             let command = match key {
+                Key::Delete | Key::Backspace if !timeline => Command::DeleteObjects,
                 Key::Space if self.playing.is_some() => Command::Stop,
                 Key::Space => Command::Play,
                 Key::ArrowLeft if modifiers.alt => Command::Nudge(-1),
@@ -2291,6 +2307,9 @@ impl Editor {
 
 impl PaneUi for Editor {
     fn pane_ui(&mut self, ui: &mut Ui, pane: Pane) {
+        if ui.input(|input| input.pointer.any_pressed()) && ui.rect_contains_pointer(ui.max_rect()) {
+            self.pressed_pane = Some(pane);
+        }
         let margin = egui::Frame::new().inner_margin(4);
         margin.show(ui, |ui| match pane {
             Pane::Browser => self.browser_panel(ui),

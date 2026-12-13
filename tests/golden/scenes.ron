@@ -6768,9 +6768,9 @@
             // Trenches (M6 V8b): `footprints-snow`'s walk with the prints off, so what the snow shows is the trench the
             // walker's body pressed into it (deep snow's press, V8a, read by the cover's pipelines). Captured 2 m into
             // the way back, at 16:30, the low sun raking the snow from the walker's left: behind her the trench she
-            // lays, the 2.5 m across at the turn and the way out running off to the left, each a groove with a lit wall
-            // and a shaded one, a loose rim along its edges and its floor pressed darker and cooler, the way out's far
-            // end filling back in under the falling snow. The press is made only on drawn frames, so the walk plays
+            // lays, the 2.5 m across at the turn and the way out running off to the left, each a furrow, its floor in
+            // snow's cool shade and a lit wall beside a shaded one, the way out fainter as the falling snow fills it
+            // back, never a ridge (the frame picked for that leg). The press is made only on drawn frames, so the walk plays
             // its 430 ticks before the capture, one frame a tick, one in ten drawn (a lost frame's sweep carries over
             // to the next drawn frame, so the trench runs unbroken). Desktop-Low draws the desktops' press; Mobile-High
             // its own at 256 texels with one relief read at the pressed depth (two reads a pressed pixel); Mobile-Low

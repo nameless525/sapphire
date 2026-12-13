@@ -946,6 +946,8 @@ jobs:
       WAVE_BENCH: a_wave_comes_on_in_a_bench_with_no_heap_in_its_steps
       # The district's play, a lane of its own too, by the same rule.
       DISTRICT_PLAY: the_district_encounter_plays_with_no_hitch_cold_and_warm
+      # Each load's pipelines built once (M6 Z1c), in the district's lane by the same rule.
+      LOADS_ONCE: a_load_builds_each_pipeline_once_on_every_tier
       # The nature zone's two long walks (M6 W1b), lanes of their own by the same rule: the day's a tier a lane,
       # its tests this name and `_on_desktop_high` or `_on_mobile_low`.
       EVERY_FEATURE_WALK: the_every_feature_walk_plays_with_no_hitch_cold_and_warm
@@ -1036,6 +1038,13 @@ jobs:
       - name: The district's play in the app (dev sandbox, offscreen)
         if: matrix.lane == 'district-play'
         run: python3 .github/scripts/app_tests_bundle.py run replays -- --ignored --test-threads=1 --exact "$DISTRICT_PLAY"
+      # Exit test 7's other half (M6 Z1c): twenty loads by the dev sandbox's bench, the nature zone under its own
+      # weather and under its exit day's, the district, the town and the arena on four tiers, a few frames each at
+      # 64x36, none building a pipeline twice. Beside the district's play, the shortest lane that reads the
+      # benchmark. 3.6 minutes on a Mac Studio under other builds, untimed here until its first run.
+      - name: Each load's pipelines built once (dev sandbox, offscreen)
+        if: matrix.lane == 'district-play'
+        run: python3 .github/scripts/app_tests_bundle.py run replays -- --ignored --test-threads=1 --exact "$LOADS_ONCE"
       # Exit test 7's hitches in W1's zone (M6 W1b): the every-feature walk with a trip into the nature zone from the
       # district, rain starting and the camera going under the sea, counted by the dev sandbox's zone walk bench cold
       # and then warm on Desktop-High and Mobile-Low (the desktop cook for both, as the district's play reads it):
@@ -1113,7 +1122,8 @@ jobs:
         if: matrix.lane == 'app-replays'
         run: |
           python3 .github/scripts/app_tests_bundle.py run replays -- --ignored --test-threads=1 --skip "$WAVE_BENCH" \
-            --skip "$DISTRICT_PLAY" --skip "$EVERY_FEATURE_WALK" --skip "$EXIT_RUNS_DAY"
+            --skip "$DISTRICT_PLAY" --skip "$EVERY_FEATURE_WALK" --skip "$EXIT_RUNS_DAY" \
+            --skip "$LOADS_ONCE"
       # An edit of a move reaches a running fight's next attempt, over live link and through hot
       # reload, and a bad one changes nothing (m2-plan T2, exit test 2).
       - name: Live tuning (dev sandbox, offscreen)

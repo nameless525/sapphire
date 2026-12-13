@@ -1432,6 +1432,54 @@ fn walked_with_no_hitch(content: &Path, what: &str, tier: &str, args: &[&str]) -
     log
 }
 
+/// Exit test 7's loads (M6 Z1c): the nature zone, the district, the look-dev town and the arena each build every
+/// pipeline once on all four tiers, and so does the nature zone under the exit run's day, whose storm and snow a tool's
+/// plan lays over the zone's. A bench fails when its load built one twice, the first time without a constant the
+/// zone decides (its fog volumes', its water's fog, its probe grid's, the storm deck's shadow), naming it
+/// (`check_built_once`); and as a name can't tell every pipeline from another, the load's builds are the pipelines
+/// its device holds after it, since one built again is dropped for its second. The phones read the desktop cook, as
+/// the encounters do.
+#[cfg(feature = "dev")]
+#[test]
+#[ignore = "needs a GPU and the `ci` benchmark beside the cooked content (`cargo xtask bench-content --preset ci --with-content`)"]
+fn a_load_builds_each_pipeline_once_on_every_tier() {
+    // The debug panels' pipeline, which egui builds itself.
+    const EGUI: u64 = 1;
+    let content = district_content();
+    let plan = workspace().join("bench").join("nature").join("day.weather_plan.ron");
+    let plan = plan.to_str().expect("UTF-8");
+    let loads: [(&str, &[&str]); 5] = [
+        ("nature", &["--zone", "nature", "--time-of-day", "18.75"]),
+        ("nature's day", &["--zone", "nature", "--time-of-day", "7", "--weather-plan", plan]),
+        ("district", &["--zone", "district", "--time-of-day", "19.75"]),
+        ("town", &["--look-dev", "hero"]),
+        ("arena", &["--arena"]),
+    ];
+    for tier in ["desktop-high", "desktop-low", "mobile-high", "mobile-low"] {
+        for (load, flags) in loads {
+            let mut args = vec!["--bench", "1", "--tier", tier, "--size", "64x36"];
+            args.extend(flags);
+            args.extend(["--no-hot-reload", "--live-link", "off"]);
+            let log = log_of(&{
+                let output = sandbox(&args, &content);
+                assert!(output.status.success(), "{load}, {tier}: {}", log_of(&output));
+                output
+            });
+            let row = log.lines().find(|line| line.contains("load pipelines"));
+            let row = row.unwrap_or_else(|| panic!("{load}, {tier}: {log}"));
+            let figure = |name: &str| -> u64 {
+                let at = row.find(&format!(" {name}=")).unwrap_or_else(|| panic!("no {name}: {row}"));
+                let value = row[at + name.len() + 2..].split(' ').next();
+                value.and_then(|value| value.parse().ok()).unwrap_or_else(|| panic!("{name}: {row}"))
+            };
+            assert_eq!(figure("built_twice"), 0, "{load}, {tier}: {row}");
+            assert!(figure("built") > 0, "{load}, {tier}: {row}");
+            let alive = figure("alive");
+            assert_eq!(figure("built") + EGUI, alive, "{load}, {tier}: one it built is gone: {row}");
+        }
+    }
+}
+
 /// A count row's figure `field` (`p50`, `worst`, `total`) from a bench's log.
 #[cfg(feature = "dev")]
 fn count_row(log: &str, row: &str, field: &str) -> u64 {

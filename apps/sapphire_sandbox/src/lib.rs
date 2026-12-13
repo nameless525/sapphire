@@ -898,6 +898,10 @@ pub fn startup() {
             sapphire_platform::sdl_log(tracing::Level::WARN, &format!("logging setup failed: {error}"));
         }
 
+        // A dev build's GPU traces name each pipeline by its whole key (M6 Z1c).
+        #[cfg(feature = "dev")]
+        sapphire_render::label_pipelines_by_key(true);
+
         let guard = install_crash_capture();
         *CRASH_GUARD.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = guard;
 

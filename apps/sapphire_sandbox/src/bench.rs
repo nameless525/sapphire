@@ -197,6 +197,29 @@ pub(crate) fn check_first_uses(stage: &Stage) -> Result<(), AppInitError> {
     Err(AppInitError::msg(format!("the load's pipeline inventory missed: {report}")))
 }
 
+/// Exit test 7's other half (M6 Z1c): a load builds each pipeline once. One built before the load knew a constant it
+/// takes, its zone's fog volumes' say, is built again when it does, which costs the load as much as another pipeline
+/// would. Says how many it built, and how many the device holds.
+fn check_built_once(stage: &Stage) -> Result<(), AppInitError> {
+    let built = stage.renderer.built_pipelines();
+    let twice = sapphire_render::built_twice(&built);
+    tracing::info!(
+        target: LOG_TARGET,
+        built = built.len(),
+        built_twice = twice.len(),
+        alive = crate::fight_bench::pipelines(stage),
+        "load pipelines"
+    );
+    if twice.is_empty() {
+        return Ok(());
+    }
+    let names: String = twice.iter().map(|built| format!("\n  {built}")).collect();
+    Err(AppInitError::msg(format!(
+        "the load built {} pipeline(s) twice, the first time as:{names}",
+        twice.len()
+    )))
+}
+
 /// Exit test 1 for a zone walk (M5 Z3): a frame that waited on the pipelines' warm-up stalled as surely as one
 /// that built, so a walk fails on any wait, as a fight's bench report does.
 pub(crate) fn check_no_waits(builds: sapphire_render::PipelineStats) -> Result<(), String> {
@@ -462,6 +485,7 @@ pub(crate) fn run(
     let startup = startup.elapsed();
     // After the stage, which starts the job system with the app's settings.
     schedule(stage.max_encoders());
+    check_built_once(&stage)?;
     if let Some(fight @ (CombatOption::Replay { .. } | CombatOption::Fight { .. })) = &options.combat {
         return crate::fight_bench::run(&mut stage, Some(fight), options, (frames, width, height), startup);
     }

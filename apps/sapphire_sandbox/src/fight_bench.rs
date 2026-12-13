@@ -814,7 +814,7 @@ struct Run<'a> {
 }
 
 /// The render and compute pipelines the stage's device has: zero where its backend can't say.
-fn pipelines(stage: &Stage) -> usize {
+pub(crate) fn pipelines(stage: &Stage) -> usize {
     stage.gpu.instance().raw().generate_report().map_or(0, |report| {
         report.hub.render_pipelines.num_kept_from_user + report.hub.compute_pipelines.num_kept_from_user
     })

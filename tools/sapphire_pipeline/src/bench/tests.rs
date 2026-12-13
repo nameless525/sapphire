@@ -75,15 +75,15 @@ fn the_ci_preset_generates_the_same_bytes_on_every_machine() {
         ("district/materials", "57aaa0fc00432b725fe541e79abfa9e0b89db350aad58b9d6045af8e407685b0"),
         ("district/prefabs", "fd7f488cd15839048f1ecd7c2dc0f05d588fed511ddaedc1270d2e4b4923476c"),
         ("district/textures", "3e8613b7430eec9bb2d03163a999abe8ff34be45744a6c7908f0b94d853005c0"),
-        ("nature", "beb25382fb67ec86348e6b3e634e88709692d032ffcad308f08ac7c529e66f19"),
+        ("nature", "f4266659e884a0f14f849a6b282aa13f794cc50ece9d29cd166fdea6526a85ab"),
         ("nature/ambience", "0040b1268c3c56f5114752e01c6d40fd1d99a28ee259846e9989649ba5043924"),
         ("nature/floaters", "664ed32cac1972050d3a98be0d4d1a18ac8adfd061f510e698c958dfe4702230"),
-        ("nature/ground", "aa6858ee598730bd6b4591b750bdb5ec03388e22373fe5962a9fbabcbb557c23"),
-        ("nature/materials", "67c98e81f453b30d8645f12991ddd3918695d3d0ed2a078dfaa287ffb2a091f0"),
-        ("nature/prefabs", "658c41cb9be3f1419ed8a6812757239e7eba96940dd09434a414dfbd01ede5d6"),
+        ("nature/ground", "b63397d0656c8ed69601c884a78275aab252a10786328d49cac7c406beebc8c2"),
+        ("nature/materials", "32b4069a4e2f2878b5da3fb63fe8263047637347f3811d763920e4400691d08e"),
+        ("nature/prefabs", "ea5ad796868dbe252e6850f474d62073718fc4551472f1dcb2a19c6be8c9880e"),
         ("nature/ring", "af7f8661c2190d8146b568c6edb0f9831c2368a9a5ffed6f70d817dcfd9c39bd"),
         ("nature/terrain", "e6a5ccaf11aae3c6c33243c39abf9fb19536cf9f25ba254e74f4f457ea9f95c6"),
-        ("nature/textures", "41e66b0ba694bf5a7e9dbebe8d61a65cd055dd7b234b5d6d9edd533979e45c43"),
+        ("nature/textures", "88081cbbb1d8557fa3e8c27f75b8e1a0fb192c2df1737a2e3a9433624915900f"),
         ("nature/water", "6b31b5ee3d750680db9a905024e18d1e01abd7037e50381b759e9bdc56694acb"),
         ("trees/blossom", "bbb2385f6b8e1409d0fe479b01a473e2a5b739147f652f0484e8f0d83da9bacc"),
         ("trees/broadleaf", "f9c3eb01e6c8092c895dd4229b60782822726303f967db213f74a88f44e6e4b9"),
@@ -113,24 +113,25 @@ fn the_ci_preset_generates_the_same_bytes_on_every_machine() {
 /// bytes, in path order, as the `ci` tree's folders are above. Its terrain, water, scatter and cover are integer
 /// hashes, the four operations, `floor`, `ceil` and `sqrt`, so these hold on every machine. A package that fills one of
 /// its areas moves them on purpose (m6-plan, W1): pin them again then, and the orchestrator re-baselines the units the
-/// change moves. H8a's water presets and info textures moved them last, after V10c's lamp posts and light, after W22's
-/// land and horizon (the land's shaping, the rocks and outcrops, the far ring and the markers gone), after N16's mist,
-/// then G11's meadow (its cover, the clearing's short grass, its grass rules and groves, and W1's tufts gone), after
-/// W21's ground look (its surfaces, rock, tint and layer order), N15's bloom scatter, W24's weather states, G4b's
-/// foliage documents (`FoliageDocument` 5), W1b's `all` rail, W20's day and desaturation, Y9's `day` rail and the bench
-/// days' morning key, H5's floaters, V9's ambient life and V10's lamps along the walk.
+/// change moves. W22b's scale cues (the ruins, the fences and the worn path), the rocks' keep-offs and the far rocks
+/// flagged as far dressing moved them last, after H8a's water presets and info textures, after V10c's lamp posts and
+/// light, after W22's land and horizon (the land's shaping, the rocks and outcrops, the far ring and the markers gone),
+/// after N16's mist, then G11's meadow (its cover, the clearing's short grass, its grass rules and groves, and W1's
+/// tufts gone), after W21's ground look (its surfaces, rock, tint and layer order), N15's bloom scatter, W24's weather
+/// states, G4b's foliage documents (`FoliageDocument` 5), W1b's `all` rail, W20's day and desaturation, Y9's `day` rail
+/// and the bench days' morning key, H5's floaters, V9's ambient life and V10's lamps along the walk.
 #[test]
 fn the_nature_zone_generates_the_same_bytes_on_every_machine() {
     const PINNED: &[(Preset, &str)] = &[
         (
             Preset::Ci,
-            "634c61ab7973858e60efd3e8f8a660a54485ae9fb68fdb6b8a068e39d3a5471e \
-             863415baa36adcee42905c118418ecd2ec91f8f45912c537d0b4f6e3cbcfe7c3",
+            "66860acdee58dd44a401509a7ce398abd99387293cf07edabc9145a8b0ca8fde \
+             2395122f89e53d06f13ba2ef8d63c960e4e36addcea9ee47e52ddf0d46966dcb",
         ),
         (
             Preset::Budget,
-            "643dc2fae342360210375e28f916f50700360d6b85a204a1226e7a03844e8954 \
-             65f9afcb8827cfaadbd5bc547026498f5cdc896eb343d5e87a9660fadb7a484b",
+            "517eb47252b0ca422d27e93d6fd77f3703b03310df38ce70f45f6f49c46cefed \
+             60602b9e7d68e0324bbe75c5aaaa07a4be3656bc0ace7be8eda0d68b814b61fc",
         ),
     ];
     let dir = TempDir::new("bench_nature");
@@ -165,9 +166,10 @@ fn a_preset_scales_the_district_and_the_cast() {
         generate(&bench_dir(), preset, Cook::Desktop, &out).unwrap();
         tree(&out).keys().filter(|path| path.ends_with(pattern)).count()
     };
-    // The district's sets, and the nature zone's five grounds (M6 W1) at every preset.
-    assert_eq!(count(Preset::Ci, ".ptex.ron"), 4 * 3 + 5 * 3);
-    assert_eq!(count(Preset::Budget, ".ptex.ron"), 160 * 3 + 5 * 3);
+    // The district's sets, and the nature zone's five grounds (M6 W1) and its walks' worn path (M6 W22b) at every
+    // preset.
+    assert_eq!(count(Preset::Ci, ".ptex.ron"), 4 * 3 + 6 * 3);
+    assert_eq!(count(Preset::Budget, ".ptex.ron"), 160 * 3 + 6 * 3);
     // The cast's models, the trees' four species at three ages, the ground cover's seventeen variants (M6 G6b,
     // G10's two vines and W22's four outcrops), and the nature zone's 32 × 20 terrain cells, its floaters' four
     // meshes (M6 H5) and its far ring's pieces (M6 W22) at every preset.

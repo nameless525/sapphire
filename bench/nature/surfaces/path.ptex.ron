@@ -1,0 +1,16 @@
+// A worn path (M6 W22b): packed earth, a pale dusty grey-brown, darker in its low grain and pale where it's trodden
+// smooth, with no green. The terrain draws it along the walks' treads over the meadow and the forest floor.
+(
+    type: "sapphire::pipeline::ProceduralTexture",
+    version: 1,
+    data: (
+        size: 2048,
+        seed: 26,
+        pattern: Plain,
+        grain: (scale: 14, octaves: 6, depth: 0.2),
+        colors: [(0.0, "#78705c"), (0.4, "#8a8068"), (0.75, "#9e927a"), (1.0, "#b2a68e")],
+        relief: 0.004,
+        roughness: (0.8, 1.0),
+        specular: 0.05,
+    ),
+)

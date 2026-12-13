@@ -68,7 +68,14 @@
 //! - **Rocks** (M6 W22, `sapphire_synthetic_zone::nature::ROCKS`): the cover's stones in the river (H3b's rapids'
 //!   rock among them, where its block stood) and its outcrops (`bench/cover/species/outcrop.cover.ron`, 4 to 20 m)
 //!   either side of the falls' lip, on the valley's terraces, on the coast's points and alone as landmarks, each an
-//!   instance of the cover part's model scaled to its width; those by the water and the falls collide.
+//!   instance of the cover part's model scaled to its width; those by the water and the falls collide. The far
+//!   outcrops, every one no body meets, are far dressing (M6 W22b, `Instance::far`), which Mobile-Low leaves out, so
+//!   it draws fewer rocks. Nothing grows in a rock (M6 W22b): the meadow's trees keep a crown's reach off each, the
+//!   forest's rules keep off the one in the block by a clearing each, and the terrain's cover grows no grass in one.
+//! - **Scale cues** (M6 W22b, `cues`): two ruins of the town's builtins in stone beside the valley walk and the
+//!   trail, and three fence runs beside the nature walk and on the coast's dunes, clear of every walk and lamp; and
+//!   a worn path of packed earth along the treads of the walks that keep a corridor, a terrain layer the control map
+//!   overlays there over the meadow and the forest floor.
 //! - **The far ring** (M6 W22, [`ring`], `ring/`): two ranges past the edge, forested ridges from its foot and pale
 //!   massifs at 2 to 3 km, and three islands in the open sea to the east, in sectors placed in the backdrop over a
 //!   palette of their own, each with a coarser level the phones draw.
@@ -157,6 +164,7 @@ use crate::samples::noise;
 use crate::texture::{ColorSettings, MaxSize, TextureClass, TextureSettings};
 use crate::tree;
 use crate::zone::ZoneSettings;
+use cues::{CUE_TREE_CLEAR, cue_sources, scale_cues};
 
 /// This part's folder, under `bench/` and in the output.
 pub const PART: &str = "nature";
@@ -193,7 +201,20 @@ const SLOPE_END: f32 = 48.0;
 /// [`MOBILE_LOW_LAYERS`] as they are and the rest as the zone's ground, so the meadow, sand, rock and snow keep
 /// their looks there and the forest floor, under its trees, stands in as the meadow. A ground not named here
 /// follows them, in the areas' order.
-const LAYER_ORDER: [&str; 5] = ["meadow", "sand", "rock", "snow", "forest_floor"];
+const LAYER_ORDER: [&str; 6] = ["meadow", "sand", "rock", "snow", "forest_floor", PATH_GROUND];
+/// The worn path's ground (M6 W22b): packed earth the terrain lays along the treads of the walks that keep a
+/// corridor, over the meadow and the forest floor ([`PATH_ON`]), as its control map's overlay ([`worn`]). Past
+/// Mobile-Low's four layers, so it draws there as the meadow in its own colour.
+const PATH_GROUND: &str = "path";
+/// The grounds a path wears into: not sand, snow or rock, whose own grounds a walk's tread already reads on.
+const PATH_ON: [&str; 2] = ["meadow", "forest_floor"];
+/// Half the width of a walk's tread its path wears whole, and how far from its rail the path has frayed to nothing,
+/// in metres: a footpath a body and a half wide, inside the corridor the grass keeps clear.
+const PATH_TREAD: [f32; 2] = [0.7, 1.7];
+
+/// The shortest walk whose tread wears a path, in metres (M6 W22b): a shorter one is a standpoint a view is taken
+/// from (`falls`, `vines`), not a way anyone walks, so it wears no patch of earth that leads nowhere.
+const PATH_SHORTEST: f32 = 20.0;
 
 /// The most trees a preset may stand: well under a zone's entries, so a typo can't make millions.
 const MAX_SCATTERED: usize = 100_000;
@@ -465,10 +486,17 @@ pub fn generate(dir: &Path, preset: Preset, _cook: Cook) -> Result<Vec<Source>, 
             closed: false,
         })
         .collect();
-    // Where nothing scattered stands: water, the clearing's flat ground, a walk's corridor, the zone's edge.
+    // The walk's lamps (M6 V10), and the scale cues (M6 W22b), which keep the lamps' spots clear.
+    let lamps = walk_lamps(&nature, &land);
+    let cues = scale_cues(&nature, &lamps);
+    // Where nothing scattered stands: water, the clearing's flat ground, a walk's corridor, a rock, a cue, the zone's
+    // edge.
     let kept_clear = corridors(&nature);
     let open = |at: [f32; 2]| {
-        nature.open_at(at, &kept_clear) && at[0].abs() < half_x - 4.0 && at[1].abs() < half_z - 4.0
+        nature.open_at(at, &kept_clear)
+            && cues.from(at) > CUE_TREE_CLEAR
+            && at[0].abs() < half_x - 4.0
+            && at[1].abs() < half_z - 4.0
     };
 
     // Trees: dense in the forest's areas, sparse in no area at all.
@@ -546,7 +574,7 @@ pub fn generate(dir: &Path, preset: Preset, _cook: Cook) -> Result<Vec<Source>, 
             .collect();
         sources.push(Source::uncooked(
             path,
-            lamp_assembly(what, pieces),
+            boxes_assembly(what, pieces),
             ImportSettings::Assembly(MeshSettings { materials, ..MeshSettings::default() }),
         ));
     }
@@ -600,8 +628,10 @@ pub fn generate(dir: &Path, preset: Preset, _cook: Cook) -> Result<Vec<Source>, 
     let pit = land::PIT.middle();
     placements.push(placed(PIT_PREFAB, [pit[0], 0.0, pit[1]]));
     // A lamp at each walk lamp's light (M6 V10b, V10c): its head about the light, its post beyond it from the walk.
-    let lamps = walk_lamps(&nature, &land);
     placements.extend(lamps.iter().flat_map(|lamp| lamp_placements(lamp, &land, &placed)));
+    // The scale cues (M6 W22b): the ruins and the fences, each merged into its cell.
+    cue_sources(&mut sources, ground("rock")?);
+    placements.extend(cues.placements(&land, &placed));
 
     // The simulation half, as `sapphire_synthetic_zone::nature` builds it, and the look.
     let encounter = asset_id(PART, ENCOUNTER);
@@ -1367,9 +1397,9 @@ fn probe_grid(
 /// [`LAYER_ORDER`], any it doesn't name after them in the areas' order.
 fn terrain_stems(nature: &BenchNature) -> Vec<&str> {
     let mut stems: Vec<&str> = vec![nature.ground.as_str()];
-    for area in &nature.areas {
-        if !stems.contains(&area.ground.as_str()) {
-            stems.push(&area.ground);
+    for stem in nature.areas.iter().map(|area| area.ground.as_str()).chain([PATH_GROUND]) {
+        if !stems.contains(&stem) {
+            stems.push(stem);
         }
     }
     // A stable sort: the grounds the order names by their place in it, the rest after, as they came.
@@ -1388,6 +1418,14 @@ fn terrain_sources(
     sources: &mut Vec<Source>,
 ) -> Result<AssetId, String> {
     let stems = terrain_stems(nature);
+    // The legs of the walks whose treads wear a path (M6 W22b), each with its box grown by the path's reach: the
+    // walks that keep a corridor, but the standpoints.
+    let treads: Vec<Tread> = (corridors(nature).iter())
+        .filter(|walk| {
+            walk.points.windows(2).map(|leg| distance(leg[0], leg[1])).sum::<f32>() >= PATH_SHORTEST
+        })
+        .flat_map(|walk| walk.points.windows(2).map(|leg| Tread::new(leg[0], leg[1])))
+        .collect();
     // What Mobile-Low draws past its layers: the zone's own ground, if it's among them, else the first.
     let stand_in = stems.iter().position(|stem| *stem == nature.ground).filter(|&at| at < MOBILE_LOW_LAYERS);
     let surface =
@@ -1453,7 +1491,9 @@ fn terrain_sources(
                 let ground = nature.ground_at(at);
                 let base = layer(ground);
                 let edge = edge_blend(nature, at, ground);
-                let (overlay, blend) = edge.map_or((0, 0), |(other, blend)| (layer(other), blend));
+                let worn = if PATH_ON.contains(&ground) { worn(at, &treads) } else { 0.0 };
+                let (overlay, blend) =
+                    overlaid(edge, worn).map_or((0, 0), |(other, blend)| (layer(other), blend));
                 // The land's holes stay (M6 W13c): they're the simulation's.
                 let land = tile.control(i, j);
                 let index = tile.index_of(i, j);
@@ -1527,6 +1567,53 @@ fn grass_cover(nature: &BenchNature, corridors: &[&WalkRail], at: [f32; 2]) -> [
 fn grass_by_rocks(at: [f32; 2]) -> f32 {
     let edge = 0.5 * ROCK_CLEAR;
     land::smoothstep(edge, edge + 1.0, from_rocks(at))
+}
+
+/// A leg of a walk whose tread wears a path (M6 W22b): its ends, and its box grown by [`PATH_TREAD`]'s reach and the
+/// fray's, which a sample outside of is no nearer than that.
+struct Tread {
+    ends: [[f32; 2]; 2],
+    min: [f32; 2],
+    max: [f32; 2],
+}
+
+impl Tread {
+    fn new(a: [f32; 2], b: [f32; 2]) -> Self {
+        let reach = PATH_TREAD[1] + PATH_FRAY;
+        Self {
+            ends: [a, b],
+            min: [a[0].min(b[0]) - reach, a[1].min(b[1]) - reach],
+            max: [a[0].max(b[0]) + reach, a[1].max(b[1]) + reach],
+        }
+    }
+}
+
+/// The one overlay a texel of the control map takes (M6 W22b): an edge's other ground or the worn path, whichever
+/// blends in more, so where a walk crosses an edge the path's rim fades into the edge's blend and not to bare base.
+fn overlaid(edge: Option<(&str, u8)>, worn: f32) -> Option<(&str, u8)> {
+    let path = (worn > 0.0).then(|| (PATH_GROUND, (worn * 255.0).round() as u8));
+    match (edge, path) {
+        (Some(edge), Some(path)) => Some(if path.1 > edge.1 { path } else { edge }),
+        (edge, path) => edge.or(path),
+    }
+}
+
+/// How far the path's edge frays in and out along it, in metres: a slow noise, so it reads as worn and not ruled.
+const PATH_FRAY: f32 = 0.35;
+
+/// How worn the ground at `at` is (M6 W22b), from 1 within [`PATH_TREAD`]'s first of the nearest tread's rail to 0 past
+/// its second, the edge frayed by a noise of a metre or so ([`PATH_FRAY`]).
+fn worn(at: [f32; 2], treads: &[Tread]) -> f32 {
+    let near = treads
+        .iter()
+        .filter(|tread| (0..2).all(|axis| (tread.min[axis]..=tread.max[axis]).contains(&at[axis])))
+        .map(|tread| segment(at, tread.ends[0], tread.ends[1]).1)
+        .fold(f32::MAX, f32::min);
+    if near == f32::MAX {
+        return 0.0;
+    }
+    let fray = PATH_FRAY * land::value_noise(at[0] / 1.3, at[1] / 1.3, 0x7061);
+    1.0 - land::smoothstep(PATH_TREAD[0], PATH_TREAD[1], near + fray)
 }
 
 /// How dense the open meadow's grass grows at `at` (M6 G11), as a share: 0.6 to 0.9 in broad swells, and nothing in
@@ -1966,7 +2053,7 @@ fn lamp_foot_pieces() -> [Piece; 1] {
 }
 
 /// An assembly of `pieces` in the slots its pieces name, as the generator writes one, with `what` its comment.
-fn lamp_assembly(what: &str, pieces: &[Piece]) -> Vec<u8> {
+fn boxes_assembly(what: &str, pieces: &[Piece]) -> Vec<u8> {
     let mut slots: Vec<&str> = pieces.iter().map(|&(_, _, slot)| slot).collect();
     slots.sort_unstable();
     slots.dedup();
@@ -2204,6 +2291,7 @@ fn from_rocks(at: [f32; 2]) -> f32 {
     simulation::ROCKS.iter().map(|rock| distance(at, rock.at) - rock.width / 2.0).fold(f32::MAX, f32::min)
 }
 
+mod cues;
 pub mod floaters;
 pub mod forest;
 pub mod ring;

@@ -236,6 +236,8 @@
                 (layer: "sand", surface: "sand"),
                 (layer: "rock", surface: "stone"),
                 (layer: "snow", surface: "snow"),
+                // The walks' worn path (M6 W22b): packed earth, as soft underfoot as the turf.
+                (layer: "path", surface: "grass"),
             ],
         )),
         presets: (

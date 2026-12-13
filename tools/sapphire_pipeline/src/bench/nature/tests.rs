@@ -47,7 +47,8 @@ fn cooked_field(sources: &BTreeMap<String, Source>, zone: &ZoneDocument) -> Cook
         .into_iter()
         .map(|(cell, id)| {
             let tile = TileFile::read(&by_id[&id].bytes).unwrap();
-            tile.check(side, zone.grid.cell_size, 5).unwrap();
+            // Six layers: the five grounds and the walks' worn path (M6 W22b).
+            tile.check(side, zone.grid.cell_size, 6).unwrap();
             (cell, tile)
         })
         .collect();
@@ -273,12 +274,17 @@ fn the_named_areas_are_reserved() {
     let lining: Vec<_> = placed(PIT_PREFAB).collect();
     assert_eq!(lining.len(), 1);
     assert!(nature.areas[2].contains([lining[0].at[0], lining[0].at[2]]));
-    // Then the walk lamps (M6 V10b, V10c): a head, a post and a footing each.
+    // Then the walk lamps (M6 V10b, V10c): a head, a post and a footing each; and the scale cues (M6 W22b), two ruins
+    // and the fences' posts and rails.
+    let cues =
+        [cues::RUIN_WALL_PREFAB, cues::RUIN_ARCH_PREFAB, cues::FENCE_POST_PREFAB, cues::FENCE_RAILS_PREFAB]
+            .map(|prefab| placed(prefab).count());
     assert_eq!(
-        zone.placements.len() - 3 * placed(LAMP_PREFAB).count(),
+        zone.placements.len() - 3 * placed(LAMP_PREFAB).count() - cues.iter().sum::<usize>(),
         3,
         "the forest's marker, the cave and the lining"
     );
+    assert_eq!(cues[..2], [1, 1], "a ruin each");
 }
 
 /// The walk's lamps' heads (M6 V10b): one glowing cube about each walk lamp's light, its glow all the time of day's
@@ -1152,14 +1158,19 @@ fn the_zone_names_a_kind_for_each_layer_its_ground_draws() {
         let tile = TileFile::read(&by_id[&id].bytes).unwrap();
         for j in 0..tile.side {
             for i in 0..tile.side {
-                ground[usize::from(tile.control(i, j).base)] += 1;
+                let control = tile.control(i, j);
+                ground[usize::from(control.base)] += 1;
+                // The worn path (M6 W22b) is drawn as an overlay along the walks, never a sample's base.
+                if control.blend > 0 {
+                    ground[usize::from(control.overlay)] += 1;
+                }
             }
         }
     }
     for (layer, samples) in table.layers.iter().zip(&ground) {
         let kind = named.get(layer.name.as_str()).unwrap_or_else(|| panic!("no kind for `{}`", layer.name));
         assert!(kinds.contains(kind), "`{}`'s kind `{kind}` isn't the zone's", layer.name);
-        assert!(*samples > 0, "`{}` is nowhere the ground", layer.name);
+        assert!(*samples > 0, "`{}` is nowhere drawn", layer.name);
     }
     assert_eq!(named.len(), table.layers.len(), "a row names a layer the table lacks");
     assert_eq!((named["meadow"], named["rock"]), ("grass", "stone"));
@@ -1375,19 +1386,19 @@ fn terrain_tiles(
 }
 
 /// M6 W21: Mobile-Low's four layers are the meadow, sand, rock and snow, in the table's order, and the forest floor
-/// past them stands in as the meadow, so the frozen pond's snow draws as snow there; the rock repeats at its own
-/// 12 m, the slope rule names it on its 28 to 48 degree ramp, and the terrain desaturates as the zone's other
-/// grounds do.
+/// and the walks' worn path (M6 W22b) past them stand in as the meadow, so the frozen pond's snow draws as snow
+/// there; the rock repeats at its own 12 m, the slope rule names it on its 28 to 48 degree ramp, and the terrain
+/// desaturates as the zone's other grounds do.
 #[test]
 fn mobile_lows_layers_keep_the_snow_and_the_forest_floor_stands_in_as_the_meadow() {
     let (sources, zone) = generated(Preset::Ci);
     let (table, _) = terrain_tiles(&sources, &zone);
     let names: Vec<&str> = table.layers.iter().map(|layer| layer.name.as_str()).collect();
-    assert_eq!(names, ["meadow", "sand", "rock", "snow", "forest_floor"]);
+    assert_eq!(names, ["meadow", "sand", "rock", "snow", "forest_floor", "path"]);
     let lows: Vec<Option<u8>> = table.layers.iter().map(|layer| layer.low).collect();
-    assert_eq!(lows, [None, None, None, None, Some(0)]);
+    assert_eq!(lows, [None, None, None, None, Some(0), Some(0)]);
     let tilings: Vec<f32> = table.layers.iter().map(|layer| layer.tiling).collect();
-    assert_eq!(tilings, [4.0, 4.0, 12.0, 4.0, 4.0]);
+    assert_eq!(tilings, [4.0, 4.0, 12.0, 4.0, 4.0, 4.0]);
     let by_id: BTreeMap<AssetId, &Source> =
         sources.values().map(|source| (asset_id(PART, &source.path), source)).collect();
     let material = &by_id[&table.material.expect("a material")].bytes;
@@ -1717,6 +1728,25 @@ fn no_tree_or_cover_stands_in_a_rock() {
     }
 }
 
+/// Where a walk's worn path crosses an edge between grounds (M6 W22b), the control map's one overlay is whichever
+/// blends in more, so the path's rim fades into the edge's blend: the overlay's share never drops below the edge's
+/// as the path wears in from nothing, and the path holds the middle.
+#[test]
+fn the_worn_path_fades_into_an_edges_blend() {
+    let edge = Some(("forest_floor", 100));
+    assert_eq!(overlaid(edge, 0.0), edge, "no path, the edge");
+    assert_eq!(overlaid(None, 0.0), None);
+    assert_eq!(overlaid(None, 0.5), Some((PATH_GROUND, 128)));
+    assert_eq!(overlaid(edge, 0.1), edge, "the path's rim, under the edge's blend");
+    assert_eq!(overlaid(edge, 1.0), Some((PATH_GROUND, 255)), "the tread");
+    let mut last = 0;
+    for step in 0..=100 {
+        let (_, blend) = overlaid(edge, step as f32 / 100.0).expect("an overlay");
+        assert!(blend >= 100 && blend >= last, "step {step}: {blend} after {last}");
+        last = blend;
+    }
+}
+
 /// Mobile-Low draws fewer rocks (M6 W22b): every outcrop no body meets, the four landmarks, the valley's five and the
 /// coast's three, is far dressing, which that tier leaves out, each 40 m or more from every walk, so no walk passes
 /// one it leaves out; the falls' two, which collide, and the river's stones are every tier's.
@@ -1742,4 +1772,82 @@ fn mobile_low_leaves_out_the_far_rocks() {
     assert_eq!(far.len(), 12, "{far:?}");
     assert!(far.iter().filter(|name| name.starts_with("landmark_")).count() == 4, "{far:?}");
     assert!(zone.instances.iter().filter(|instance| instance.far).count() == far.len());
+}
+
+/// The scale cues (M6 W22b): both ruins stand, each on ground varying under 0.8 m across it, and each fence run's
+/// posts, most of them, with a rail between each two that stand; every cue clears every walk's rail by a metre and
+/// the lamps' lights and posts by [`cues::LAMP_CLEAR`], stands out of the water and off every rock, and far from the
+/// falls' shelf (H8b's: its pool 7 m about (227.8, -424.4)); no meadow tree stands within [`CUE_TREE_CLEAR`] of
+/// one; and each assembly builds at both details.
+#[test]
+fn the_scale_cues_stand_clear_of_the_walks_and_the_lamps() {
+    let nature = document();
+    let lamps = walk_lamps(&nature, &Land);
+    let cues = scale_cues(&nature, &lamps);
+    let spots: Vec<[f32; 2]> = lamps
+        .iter()
+        .flat_map(|lamp| {
+            let [x, _, z] = lamp.light.position;
+            let (sin, cos) = det::sin_cos(lamp.turn.to_radians());
+            [[x, z], [x + cos * LAMP_POST_OUT, z - sin * LAMP_POST_OUT]]
+        })
+        .collect();
+    let clear = |at: [f32; 2], reach: f32, what: &str| {
+        for walk in &nature.walks {
+            let off = from_polyline(at, &walk.points) - reach;
+            assert!(off >= cues::CUE_CLEAR, "{what} {off} m from `{}`", walk.name);
+        }
+        for spot in &spots {
+            assert!(distance(at, *spot) - reach >= cues::LAMP_CLEAR, "{what} at a lamp, {spot:?}");
+        }
+        assert!(Land.water_reach(at) > reach + WATER_CLEAR, "{what} in the water");
+        assert!(from_rocks(at) > reach, "{what} in a rock");
+        assert!(distance(at, [227.8, -424.4]) > 7.0 + reach + 20.0, "{what} on the falls' shelf");
+    };
+    assert_eq!(cues.ruins.len(), 2, "both ruins stand");
+    for ruin in &cues.ruins {
+        clear([ruin.at[0], ruin.at[2]], ruin.reach, ruin.prefab);
+        let [high, low] = ruin.ground;
+        assert!(high - low < 0.8, "{} on ground {} m uneven", ruin.prefab, high - low);
+    }
+    assert_eq!(cues.fences.len(), 3);
+    for posts in &cues.fences {
+        let standing = posts.iter().flatten().count();
+        assert!(standing >= 10 && standing * 10 >= posts.len() * 8, "{standing} of {} posts", posts.len());
+        for pair in posts.windows(2) {
+            match pair {
+                [Some(a), Some(b)] => {
+                    for t in 0..=10 {
+                        let t = t as f32 / 10.0;
+                        let at = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+                        clear(at, 0.06, "a fence");
+                    }
+                }
+                [Some(a), None] | [None, Some(a)] => clear(*a, 0.06, "a post"),
+                _ => {}
+            }
+        }
+    }
+    let trees: Vec<AssetId> = (nature.trees.iter())
+        .flat_map(|kind| {
+            kind.ages.iter().map(move |age| asset_id("trees", &format!("{0}/{0}_{age}.glb", kind.species)))
+        })
+        .collect();
+    for preset in [Preset::Ci, Preset::Budget] {
+        let (_, zone) = generated(preset);
+        for tree in zone.instances.iter().filter(|instance| trees.contains(&instance.mesh)) {
+            let off = cues.from([tree.at[0], tree.at[2]]);
+            assert!(off > CUE_TREE_CLEAR, "{preset}: a tree {off} m from a cue");
+        }
+    }
+    let mut sources = Vec::new();
+    cue_sources(&mut sources, asset_id(PART, "materials/rock.material.ron"));
+    for source in sources.iter().filter(|source| source.path.ends_with(".assembly.ron")) {
+        let assembly = crate::assembly::read(&source.bytes).unwrap();
+        for detail in [crate::assembly::Detail::Full, crate::assembly::Detail::Light] {
+            let mesh =
+                crate::assembly::assemble(&assembly, detail, &mut |file| panic!("no piece file: {file}"));
+            assert!(mesh.is_ok(), "{}: {:?}", source.path, mesh.err());
+        }
+    }
 }

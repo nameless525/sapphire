@@ -2,9 +2,9 @@
 // recipe (docs/m6-handoff.md), with no Rust of its own. Its ground (`prefabs/garden_ground.assembly.ron`) is 48 m
 // of paving with a pond's basin stepped from a 0.3 m shelf to 2.5 m at its north end, and a brook's channel 0.8 m
 // deep across it from west to east; `water_garden.colliders.ron` holds the same boxes, which the water's cook
-// reads as each body's bed. The pond and the brook each draw with their own material (`pond.material.ron`,
-// `brook.material.ron`; a body naming none draws with the renderer's own look), and each reflects the probe the
-// cook places over it. Its pack is `zone_water_garden`; its
+// reads as each body's bed. The pond, a tiled basin, and the brook each name a preset (`content/water/pool.material.ron`
+// and `brook.material.ron`, M6 H8a; a body naming none draws with the renderer's own look), and each reflects the probe
+// the cook places over it. Its pack is `zone_water_garden`; its
 // paving is the town's material.
 (
     type: "sapphire::zone::ZoneDocument",
@@ -20,7 +20,7 @@
             (
                 name: "pond",
                 shape: Lake(outline: [(-8.0, -16.0), (8.0, -16.0), (8.0, -2.0), (-8.0, -2.0)], height: 0.0),
-                material: Some("2f7cf494-795f-417c-90cd-e25afad018ce"),
+                material: Some("4b1eacc9-4e65-4298-ad1d-464ea0bb9985"),
             ),
             (
                 name: "brook",
@@ -28,7 +28,7 @@
                     (at: (-24.0, 0.0, 8.0), width: 4.0, speed: 0.8),
                     (at: (24.0, 0.0, 8.0), width: 4.0, speed: 0.8),
                 ]),
-                material: Some("1c3b1949-a61b-47bf-87e3-8d9aaf068937"),
+                material: Some("e731b691-fe1a-471e-926a-19f705a4b0d8"),
             ),
         ],
         spawners: [

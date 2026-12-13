@@ -1,0 +1,41 @@
+// A lake (M6 H8a): clear teal shallows, a saturated blue-green, then deep blue, calm enough to hold the land and the
+// clouds in long streaks.
+(
+    type: "sapphire::render::WaterMaterial",
+    version: 3,
+    data: (
+        bands: (
+            bed: (0.26, 0.5, 0.42),
+            middle: (0.012, 0.25, 0.31),
+            middle_depth: 0.6,
+            deep: (0.004, 0.085, 0.19),
+            deep_depth: 1.9,
+            softness: 0.25,
+        ),
+        clear_depth: 2.6,
+        foam: (color: (0.9, 0.96, 0.96), width: 0.4, softness: 0.25),
+        ripples: (
+            (size: 12.0, scroll: (0.06, 0.03)),
+            (size: 4.0, scroll: (-0.04, 0.06)),
+        ),
+        ripple_strength: 0.1,
+        roughness: 0.06,
+        reflection: 0.7,
+        sparkles: (size: 0.12, threshold: 0.94, intensity: 5.0),
+        highlight: (color: (1.0, 0.95, 0.84), intensity: 1.6, size: 1.6, steps: 3),
+        // A storm's waves (M6 H1a), which the weather's sea share scales: flat in calm weather. Each is 16 m or longer,
+        // four squares or more of every tier's mesh, so none aliases; the chop is two detail normals.
+        waves: (
+            gerstner: [
+                (direction: (1.0, 0.3), wavelength: 24.0, amplitude: 0.32, steepness: 0.7),
+                (direction: (0.4, 1.0), wavelength: 20.0, amplitude: 0.2, steepness: 0.7),
+                (direction: (-0.8, 1.0), wavelength: 17.0, amplitude: 0.12, steepness: 0.6),
+                (direction: (1.0, -0.5), wavelength: 16.0, amplitude: 0.06, steepness: 0.6),
+            ],
+            details: [
+                (direction: (0.3, 1.0), wavelength: 2.2, amplitude: 0.015),
+                (direction: (-1.0, 0.2), wavelength: 1.4, amplitude: 0.008),
+            ],
+        ),
+    ),
+)

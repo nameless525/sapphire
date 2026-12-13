@@ -119,8 +119,7 @@ use std::path::Path;
 use bevy_reflect::TypePath;
 use sapphire_assets::AssetId;
 use sapphire_assets::material::{
-    DetailNormal, DistanceStylization, EnvironmentMaterial, GerstnerWave, MaterialDocument, Terminator,
-    TerrainMaterial, TerrainSlope, WaterMaterial, Waves,
+    DistanceStylization, EnvironmentMaterial, MaterialDocument, Terminator, TerrainMaterial, TerrainSlope,
 };
 use sapphire_math::det;
 use sapphire_reflect::Versioned;
@@ -506,16 +505,13 @@ pub fn generate(dir: &Path, preset: Preset, _cook: Cook) -> Result<Vec<Source>, 
     let (floater_sources, floater_instances) = floaters::floaters(&ground)?;
     sources.extend(floater_sources);
     instances.extend(floater_instances);
-    sources.push(Source::asset(
-        LAKE_MATERIAL,
-        document_bytes(&lake_material()),
-        ImportSettings::Material(MaterialSettings::default()),
-    ));
-    sources.push(Source::asset(
-        SEA_MATERIAL,
-        document_bytes(&sea_material()),
-        ImportSettings::Material(MaterialSettings::default()),
-    ));
+    for (path, document) in WATER {
+        sources.push(Source::asset(
+            path,
+            document.to_vec(),
+            ImportSettings::Material(MaterialSettings::default()),
+        ));
+    }
 
     // The walk lamps (M6 V10b, V10c): a glowing head about each lamp's light, in its own emissive material, hung
     // from an iron post's arm.
@@ -657,8 +653,10 @@ pub fn generate(dir: &Path, preset: Preset, _cook: Cook) -> Result<Vec<Source>, 
                 probe: (body.name != simulation::SEA).then(|| body.name.clone()),
                 material: match body.name.as_str() {
                     "lake" => Some(asset_id(PART, LAKE_MATERIAL)),
+                    "river" => Some(asset_id(PART, RIVER_MATERIAL)),
+                    "frozen_pond" => Some(asset_id(PART, POND_MATERIAL)),
                     simulation::SEA => Some(asset_id(PART, SEA_MATERIAL)),
-                    _ => None,
+                    other => unreachable!("the land has no water named {other}"),
                 },
                 ..body
             })
@@ -1741,65 +1739,22 @@ fn map_name(map: SurfaceMap) -> &'static str {
     }
 }
 
-/// The lake's water material (M6 H1a), which the river and the frozen pond don't name.
+/// The water bodies' materials (M6 H8a), the shipped presets' bytes under `water/`, so the zone's water is the
+/// presets' and no body draws with the renderer's own look. The lake's and the sea's have a storm's waves (M6 H1a,
+/// H1b), which the plan's sea share scales (the rain's 0.45 at dusk, so the walks see them): the lake's each 16 m or
+/// longer, four squares of every tier's mesh, so none aliases, the drawn surface parting from the twin's between its
+/// vertices by at most 4 cm at a storm on the desktops and 14 cm on the phones; the sea's longer, 24 to 48 m, each
+/// held whole out to `cells / 16` of its wavelengths from the eye, and Mobile-Low's sea lies flat.
+pub const WATER: [(&str, &[u8]); 4] = [
+    (LAKE_MATERIAL, include_bytes!("../../../../content/water/lake.material.ron")),
+    (RIVER_MATERIAL, include_bytes!("../../../../content/water/river.material.ron")),
+    (POND_MATERIAL, include_bytes!("../../../../content/water/pond.material.ron")),
+    (SEA_MATERIAL, include_bytes!("../../../../content/water/sea.material.ron")),
+];
 pub const LAKE_MATERIAL: &str = "water/lake.material.ron";
-
-/// The lake's look (M6 H1a): the renderer's own, with a storm's waves that the plan's sea share scales (the rain's
-/// 0.45 at dusk, so the walks see them), each 16 m or longer, four squares of every tier's mesh, so none aliases;
-/// between the vertices the drawn surface parts from the twin's by at most 4 cm at a storm on the desktops and 14 cm
-/// on the phones. Two detail normals carry the chop. The waves' timed probe (`water-waves`) draws the lake calm and
-/// at a storm's.
-fn lake_material() -> WaterMaterial {
-    let wave = |direction, wavelength, amplitude, steepness| GerstnerWave {
-        direction,
-        wavelength,
-        amplitude,
-        steepness,
-        speed: None,
-    };
-    let detail =
-        |direction, wavelength, amplitude| DetailNormal { direction, wavelength, amplitude, speed: None };
-    let waves = Waves {
-        gerstner: vec![
-            wave([1.0, 0.3], 24.0, 0.32, 0.7),
-            wave([0.4, 1.0], 20.0, 0.2, 0.7),
-            wave([-0.8, 1.0], 17.0, 0.12, 0.6),
-            wave([1.0, -0.5], 16.0, 0.06, 0.6),
-        ],
-        details: vec![detail([0.3, 1.0], 2.2, 0.015), detail([-1.0, 0.2], 1.4, 0.008)],
-    };
-    WaterMaterial { waves, ..WaterMaterial::default() }
-}
-
-/// The sea's water material (M6 H1b).
+pub const RIVER_MATERIAL: &str = "water/river.material.ron";
+pub const POND_MATERIAL: &str = "water/pond.material.ron";
 pub const SEA_MATERIAL: &str = "water/sea.material.ron";
-
-/// The sea's look (M6 H1b): the renderer's own, with a storm's swell longer than the lake's (four
-/// waves 24 to 48 m, a storm's 0.3 m at most each), which the plan's rain at dusk (a sea of 0.45) shows on the coast
-/// walk; the grid holds each wave whole out to `cells / 16` of its wavelengths from the eye (4 on Desktop-High, 2 on
-/// Mobile-High), fading it out by twice that, and Mobile-Low's sea lies flat. Two detail normals carry the chop, as
-/// the lake's.
-fn sea_material() -> WaterMaterial {
-    let wave = |direction, wavelength, amplitude, steepness| GerstnerWave {
-        direction,
-        wavelength,
-        amplitude,
-        steepness,
-        speed: None,
-    };
-    let detail =
-        |direction, wavelength, amplitude| DetailNormal { direction, wavelength, amplitude, speed: None };
-    let waves = Waves {
-        gerstner: vec![
-            wave([-1.0, 0.2], 48.0, 0.3, 0.6),
-            wave([-1.0, -0.5], 36.0, 0.22, 0.6),
-            wave([-0.6, 1.0], 29.0, 0.14, 0.5),
-            wave([-1.0, 0.9], 24.0, 0.08, 0.5),
-        ],
-        details: vec![detail([-0.4, 1.0], 2.8, 0.02), detail([-1.0, -0.3], 1.7, 0.01)],
-    };
-    WaterMaterial { waves, ..WaterMaterial::default() }
-}
 
 /// A named area's marker, a stone block 2 m a side and 3 m tall in one slot, which its cell merges.
 const MARKER_PREFAB: &str = "prefabs/marker.assembly.ron";

@@ -95,7 +95,15 @@ fn the_waters_beds_lie_on_the_terrain() {
     let deep = |ground: WaterGround<'_>, index: usize, sizes| {
         let mesh = drawn::cook(&bodies[index], ground, sizes).expect("cooks");
         let texels = &mesh.info.texels;
-        (texels.iter().filter(|texel| texel[0] == u8::MAX).count(), texels.len())
+        (
+            texels
+                .iter()
+                .filter(|texel| {
+                    sapphire_zone::water::drawn::read(**texel)[0] == sapphire_zone::water::drawn::MAX_DEPTH
+                })
+                .count(),
+            texels.len(),
+        )
     };
     assert_eq!(bodies.len(), 4, "the lake, the river, the frozen pond and the sea");
     // The sea (M6 H1b) has no cooked mesh, so no bed: the grid draws it.
@@ -112,6 +120,53 @@ fn the_waters_beds_lie_on_the_terrain() {
             assert_eq!(after, 0, "the lake: {after} of {before} still deep on the terrain");
         }
         assert!(after * 1_000 <= texels, "body {index}: {after} of {texels} still deep on the terrain");
+    }
+}
+
+/// The info texture's texels are 8 bytes since M6 H8a (four half floats), twice W3a's, and every body still fits at
+/// its cook's texel: the lake, the river and the frozen pond at 1 m on the desktops and 2 m on the phones (the river
+/// once more where its length passes the most a side holds, as before), inside the zone's budget; the sea's coast in the room they leave, doubled only for its length, as before, which the counts' `water
+/// info bytes` reads. Printed: each body's bytes on each cook, for the hand-back.
+#[test]
+fn every_body_keeps_its_texel_in_the_info_budget() {
+    use crate::cook::Cook;
+    use crate::zone::water::{self as drawn, WaterGround};
+    let bodies = simulation::water();
+    let field = land::terrain_field();
+    let ground = WaterGround { colliders: None, terrain: Some(&field) };
+    for cook in [Cook::Desktop, Cook::Mobile] {
+        let sizes = drawn::sizes(&bodies, cook);
+        let mut total = 0;
+        for (index, body) in bodies.iter().enumerate().take(3) {
+            let sizes = sizes[index].expect("a lake or a river has its sizes");
+            let info = drawn::cook(body, ground, sizes).expect("cooks").info;
+            let bytes = info.texels.len() as u64 * drawn::TEXEL_BYTES;
+            eprintln!(
+                "{} on {cook:?}: {bytes} bytes at {} m, {} by {}",
+                body.name, sizes.texel, info.width, info.height
+            );
+            // Only a side past the most a texture holds doubles a texel here, never the budget.
+            let longest = info.width.max(info.height);
+            assert!(
+                sizes.texel == drawn::texel(cook)
+                    || 2 * longest + 2 > sapphire_zone::water::drawn::MAX_INFO_SIDE,
+                "{} on {cook:?} doubled for the budget: {} m",
+                body.name,
+                sizes.texel
+            );
+            total += bytes;
+        }
+        let room = drawn::sea_room(&bodies, cook);
+        let coast = drawn::cook_sea(&bodies[3], ground, cook, room).info;
+        let bytes = coast.texels.len() as u64 * drawn::TEXEL_BYTES;
+        eprintln!("the sea on {cook:?}: {bytes} bytes at {} m, in {room}", coast.texel);
+        let longest = coast.width.max(coast.height);
+        assert!(
+            coast.texel == drawn::texel(cook) || 2 * longest + 2 > sapphire_zone::water::drawn::MAX_INFO_SIDE,
+            "the coast doubled for the budget: {} m on {cook:?}",
+            coast.texel
+        );
+        assert!(total + bytes <= drawn::info_budget(cook), "{total} and {bytes} on {cook:?}");
     }
 }
 
@@ -713,16 +768,17 @@ fn the_zone_brings_its_day_weather_and_probes() {
             "{}",
             body.name
         );
-        // The lake and the sea have waves (M6 H1a, H1b): their materials, generated beside them; the river and the
-        // pond draw flat.
+        // Each names its preset (M6 H8a): none draws with the renderer's own look.
         let material = match body.name.as_str() {
-            "lake" => Some(asset_id(PART, LAKE_MATERIAL)),
-            simulation::SEA => Some(asset_id(PART, SEA_MATERIAL)),
-            _ => None,
+            "lake" => LAKE_MATERIAL,
+            "river" => RIVER_MATERIAL,
+            "frozen_pond" => POND_MATERIAL,
+            simulation::SEA => SEA_MATERIAL,
+            other => panic!("{other}"),
         };
-        assert_eq!(body.material, material, "{}", body.name);
+        assert_eq!(body.material, Some(asset_id(PART, material)), "{}", body.name);
+        assert!(sources.contains_key(material), "{material}");
     }
-    assert!(sources.contains_key(LAKE_MATERIAL) && sources.contains_key(SEA_MATERIAL));
 }
 
 #[test]

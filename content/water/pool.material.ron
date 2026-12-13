@@ -1,0 +1,43 @@
+// A tiled pool (M6 H8a): a built basin of clear water over pale tiles, the brightest of the presets: a sea-glass
+// shelf, a clear cyan middle and a deeper cyan past two metres, handed over softly so no slab shows at its deep end,
+// clear for three metres and reflecting less than a pond, so the tiles and their cyan read from the edge, as a pool in
+// the reference games does. Natural ponds take `pond`.
+(
+    type: "sapphire::render::WaterMaterial",
+    version: 3,
+    data: (
+        bands: (
+            bed: (0.45, 0.75, 0.66),
+            middle: (0.04, 0.56, 0.6),
+            middle_depth: 0.6,
+            deep: (0.03, 0.36, 0.5),
+            deep_depth: 2.0,
+            softness: 0.5,
+        ),
+        clear_depth: 3.0,
+        foam: (color: (0.92, 0.98, 0.97), width: 0.35, softness: 0.2),
+        ripples: (
+            (size: 6.0, scroll: (0.04, 0.02)),
+            (size: 2.2, scroll: (-0.03, 0.04)),
+        ),
+        ripple_strength: 0.1,
+        roughness: 0.06,
+        reflection: 0.45,
+        sparkles: (size: 0.1, threshold: 0.9, intensity: 5.0),
+        highlight: (color: (1.0, 0.96, 0.86), intensity: 1.8, size: 1.6, steps: 3),
+        // A storm's waves (M6 H1a), which the weather's sea share scales: flat in calm weather. Each is 16 m or longer,
+        // four squares or more of every tier's mesh, so none aliases; the chop is two detail normals.
+        waves: (
+            gerstner: [
+                (direction: (1.0, 0.35), wavelength: 22.0, amplitude: 0.1, steepness: 0.8),
+                (direction: (0.5, 1.0), wavelength: 19.0, amplitude: 0.07, steepness: 0.8),
+                (direction: (-0.7, 1.0), wavelength: 17.0, amplitude: 0.04, steepness: 0.7),
+                (direction: (1.0, -0.4), wavelength: 16.0, amplitude: 0.03, steepness: 0.7),
+            ],
+            details: [
+                (direction: (0.2, 1.0), wavelength: 1.6, amplitude: 0.012),
+                (direction: (-1.0, 0.3), wavelength: 0.9, amplitude: 0.007),
+            ],
+        ),
+    ),
+)

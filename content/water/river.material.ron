@@ -1,0 +1,28 @@
+// A river (M6 H8a): a clear, green-blue run over its bed, its ripples drawn out along the current and pale streaks on it,
+// no foam but where it quickens past a rock or over a fall.
+(
+    type: "sapphire::render::WaterMaterial",
+    version: 3,
+    data: (
+        bands: (
+            bed: (0.32, 0.48, 0.36),
+            middle: (0.025, 0.25, 0.25),
+            middle_depth: 0.45,
+            deep: (0.008, 0.1, 0.14),
+            deep_depth: 1.5,
+            softness: 0.2,
+        ),
+        clear_depth: 2.0,
+        foam: (color: (0.9, 0.96, 0.96), width: 0.5, softness: 0.3),
+        ripples: (
+            (size: 6.0, scroll: (0.02, 0.1)),
+            (size: 2.2, scroll: (-0.03, 0.08)),
+        ),
+        ripple_strength: 0.22,
+        roughness: 0.09,
+        reflection: 0.65,
+        sparkles: (size: 0.1, threshold: 0.92, intensity: 4.0),
+        highlight: (color: (1.0, 0.95, 0.84), intensity: 1.4, size: 1.8, steps: 2),
+        flow: (speed: 1.0, cycle: 2.0, rapids: 0.8, falls: 1.0),
+    ),
+)

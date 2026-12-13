@@ -75,7 +75,7 @@ fn the_ci_preset_generates_the_same_bytes_on_every_machine() {
         ("district/materials", "57aaa0fc00432b725fe541e79abfa9e0b89db350aad58b9d6045af8e407685b0"),
         ("district/prefabs", "fd7f488cd15839048f1ecd7c2dc0f05d588fed511ddaedc1270d2e4b4923476c"),
         ("district/textures", "3e8613b7430eec9bb2d03163a999abe8ff34be45744a6c7908f0b94d853005c0"),
-        ("nature", "6c6407d8bacc8ddfb9b6e8f23d84a6f3ed9775d9c13bfa62dd9d037f47adf6a5"),
+        ("nature", "89efffa04ca49d98cec0c412ed496d23d8c56c71ba78123bd547c2c12a130a45"),
         ("nature/ambience", "0040b1268c3c56f5114752e01c6d40fd1d99a28ee259846e9989649ba5043924"),
         ("nature/floaters", "664ed32cac1972050d3a98be0d4d1a18ac8adfd061f510e698c958dfe4702230"),
         ("nature/ground", "4727ab912cb3ebfc43b934f5905603706335b126c6c3766040c531fb834c2b35"),
@@ -84,7 +84,7 @@ fn the_ci_preset_generates_the_same_bytes_on_every_machine() {
         ("nature/ring", "af7f8661c2190d8146b568c6edb0f9831c2368a9a5ffed6f70d817dcfd9c39bd"),
         ("nature/terrain", "e6a5ccaf11aae3c6c33243c39abf9fb19536cf9f25ba254e74f4f457ea9f95c6"),
         ("nature/textures", "41e66b0ba694bf5a7e9dbebe8d61a65cd055dd7b234b5d6d9edd533979e45c43"),
-        ("nature/water", "094c015e88144f78bc8e2c9b9483f5217e53ce722ef51f4e8507342ce58152ac"),
+        ("nature/water", "6b31b5ee3d750680db9a905024e18d1e01abd7037e50381b759e9bdc56694acb"),
         ("trees/blossom", "bbb2385f6b8e1409d0fe479b01a473e2a5b739147f652f0484e8f0d83da9bacc"),
         ("trees/broadleaf", "f9c3eb01e6c8092c895dd4229b60782822726303f967db213f74a88f44e6e4b9"),
         ("trees/conifer", "c8759cc52dc43015ea04e65ad94ea8fed885c0bc52dfa088d097a3ff301cd4b7"),
@@ -109,28 +109,28 @@ fn the_ci_preset_generates_the_same_bytes_on_every_machine() {
     assert!(found == pinned, "the ci preset's folders hash otherwise; found:\n{found:#?}");
 }
 
-/// The nature zone's part (M6 W1), pinned whole at `ci` and `budget`: blake3 over each of its files' paths,
-/// lengths and bytes, in path order, as the `ci` tree's folders are above. Its terrain, water, scatter and
-/// cover are integer hashes, the four operations, `floor`, `ceil` and `sqrt`, so these hold on every machine. A
-/// package that fills one of its areas moves them on purpose (m6-plan, W1): pin them again then, and the
-/// orchestrator re-baselines the units the change moves. V10c's lamp posts and light moved them last, after W22's land
-/// and horizon (the land's shaping, the rocks and outcrops, the far ring and the markers gone), after N16's mist, then
-/// G11's meadow (its cover, the clearing's short grass, its grass rules and groves, and W1's tufts gone), after W21's
-/// ground look (its surfaces, rock, tint and layer order), N15's bloom scatter, W24's weather states, G4b's foliage
-/// documents (`FoliageDocument` 5), W1b's `all` rail, W20's day and desaturation, Y9's `day` rail and the bench days'
-/// morning key, H5's floaters, V9's ambient life and V10's lamps along the walk.
+/// The nature zone's part (M6 W1), pinned whole at `ci` and `budget`: blake3 over each of its files' paths, lengths and
+/// bytes, in path order, as the `ci` tree's folders are above. Its terrain, water, scatter and cover are integer
+/// hashes, the four operations, `floor`, `ceil` and `sqrt`, so these hold on every machine. A package that fills one of
+/// its areas moves them on purpose (m6-plan, W1): pin them again then, and the orchestrator re-baselines the units the
+/// change moves. H8a's water presets and info textures moved them last, after V10c's lamp posts and light, after W22's
+/// land and horizon (the land's shaping, the rocks and outcrops, the far ring and the markers gone), after N16's mist,
+/// then G11's meadow (its cover, the clearing's short grass, its grass rules and groves, and W1's tufts gone), after
+/// W21's ground look (its surfaces, rock, tint and layer order), N15's bloom scatter, W24's weather states, G4b's
+/// foliage documents (`FoliageDocument` 5), W1b's `all` rail, W20's day and desaturation, Y9's `day` rail and the bench
+/// days' morning key, H5's floaters, V9's ambient life and V10's lamps along the walk.
 #[test]
 fn the_nature_zone_generates_the_same_bytes_on_every_machine() {
     const PINNED: &[(Preset, &str)] = &[
         (
             Preset::Ci,
-            "33c453390f4597496dc953a70f47292e3abe88f1b42daa1747a12b8cff74f360 \
-             e1889bb7d7233087be82ca0fd7ba9f168b765314a9012ac32c307f21ae4d1dac",
+            "ff42561453af1cdb33fe0ce50bd0781d04a2dfba4e8f3b07c41ff11f3896a2be \
+             6c76c1023de7cbb05c871221779888b8e4d4252acf39c9ca822fe62cd02ef851",
         ),
         (
             Preset::Budget,
-            "44793d99e80ba51bfed981bd070e0c6822578b2e13597f01070c405c89fbb3e6 \
-             2a96380d37fd5c3e370185588a01ae8e5ad5b3971a4c026d445256318e20b13c",
+            "e1736dc68bf90cb9c17121390d509477d456b91d6149a29680356dc8f7e46a77 \
+             e9ea80c364d77a2b0b85ed74cce800d61d948cafc24f67cc5f12298aa4a48d03",
         ),
     ];
     let dir = TempDir::new("bench_nature");

@@ -1,0 +1,8 @@
+(
+    type: "sapphire::assets::AssetMeta",
+    version: 1,
+    data: (
+        id: "4b1eacc9-4e65-4298-ad1d-464ea0bb9985",
+        importer: Material(()),
+    ),
+)

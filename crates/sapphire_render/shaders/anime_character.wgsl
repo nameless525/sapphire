@@ -283,9 +283,11 @@
 // sum through a select on a condition the drive never holds, and works out its own GI: a dry pixel is
 // the sum as it was, to the byte.
 // - **Wetness** soaks the albedo on both sides of the split darker and richer (`character_wet`, the
-//   environment's `wet_albedo` by the same numbers), the GI's light on it too; skin soaks by half
-//   (`CHARACTER_WET_SKIN`), and eyes take none. A wet film lifts the rim, a hair's highlight band and,
-//   on bodies, a small hard sheen of the key light on the lit side.
+//   environment's `wet_albedo` by the same numbers), the GI's light on it too; skin, a face's or a
+//   body's alike (`wet_skin`, M6 Z3), soaks by half (`CHARACTER_WET_SKIN`), and eyes take none. A wet
+//   film lifts the rim, a hair's highlight band and, on faces and bodies, a small hard sheen of the key
+//   light on the lit side, fainter and softer on skin
+//   (`CHARACTER_WET_SKIN_SHEEN`).
 // - **Dusting** lays snow's white over what faces the sky (`CHARACTER_DUST_FACING`), its shadow side
 //   by the same tint, so it takes the split and the ramp as the albedo under it does. It hides the
 //   wet film's lift under it.
@@ -348,14 +350,17 @@ const MTOON_BLACK: f32 = 1e-4;
 // `WET_DARKENING` in environment.wgsl), so a character and the paving under it darken alike.
 const CHARACTER_WET_SATURATION: f32 = 0.3;
 const CHARACTER_WET_DARKENING: f32 = 0.4;
-// Skin isn't porous: a face soaks this share of the wetness.
+// Skin isn't porous: a face and a body's skin (`wet_skin`) soak this share of the wetness.
 const CHARACTER_WET_SKIN: f32 = 0.5;
 // The wet film's lift, at full wetness: the rim's light by this share again, a hair's highlight band
-// by this, and the body's sheen of the key light, a thresholded spot on N·H past its edge.
+// by this, and a face's and a body's sheen of the key light, a thresholded spot on N·H past its edge.
 const CHARACTER_WET_RIM: f32 = 0.6;
 const CHARACTER_WET_HAIR_GLOSS: f32 = 0.6;
 const CHARACTER_WET_SHEEN: f32 = 0.25;
 const CHARACTER_WET_SHEEN_EDGE: vec2<f32> = vec2<f32>(0.96, 0.015);
+// The sheen's share and its edge's width on skin (M6 Z3), the same on a face as on the neck under it: fainter
+// and softer than on cloth, since a face is broad flat triangles whose outline a hard spot would draw.
+const CHARACTER_WET_SKIN_SHEEN: vec2<f32> = vec2<f32>(0.4, 0.04);
 // Snow's albedo, a little blue, and the up-facing share of the normal over which it settles.
 const CHARACTER_SNOW: vec3<f32> = vec3<f32>(0.86, 0.9, 0.95);
 const CHARACTER_DUST_FACING: vec2<f32> = vec2<f32>(0.25, 0.7);
@@ -1311,6 +1316,16 @@ fn character_wet(albedo: vec3<f32>, soak: f32) -> vec3<f32> {
     return richer * (1.0 - CHARACTER_WET_DARKENING * soak);
 }
 
+// Whether a point of region `region` at `uv`, the surface's own coordinates, is skin to the weather (M6 Z3):
+// 1 for skin, else 0. By its tile of the material's maps: a merged body (M5 L15) draws skin and cloth over
+// one region, each in a tile of its own, and every other material is one tile.
+fn wet_skin(material: u32, region: u32, uv: vec2<f32>) -> f32 {
+    let grid = materials[material].dissolve.z;
+    let cell = clamp(floor(uv * grid), vec2<f32>(0.0), vec2<f32>(grid - 1.0));
+    let tile = u32(cell.y * grid + cell.x);
+    return f32((u32(materials[material].control_regions[region].w) >> tile) & 1u);
+}
+
 struct ShadedCharacter {
     color: vec3<f32>,
     // The base color's alpha: transparent surfaces' coverage.
@@ -1831,9 +1846,9 @@ fn shade_character(in: CharacterVaryings) -> ShadedCharacter {
             soak = max(soak, below);
             dust *= 1.0 - below;
         }
-        if PERMUTATION_FACE {
-            soak *= CHARACTER_WET_SKIN;
-        }
+        // Skin soaks by its share, on a face as on the neck beside it.
+        let skin = wet_skin(material, region, in.uv);
+        soak *= mix(1.0, CHARACTER_WET_SKIN, skin);
         // What the branch takes from the sum, each through a select on a condition the drive never
         // holds (its shares are packed at 0 or over): Metal's fast math otherwise shares the branch's
         // products with the sum's and fuses the sum differently, moving a dry pixel by a code value
@@ -1882,11 +1897,15 @@ fn shade_character(in: CharacterVaryings) -> ShadedCharacter {
                 let band = light_step(1.0 - params.y, width_in, input_in) * mask_in;
                 let strength = params.x * band * mix(HAIR_HIGHLIGHT_SHADOW, 1.0, lit_in);
                 lift += materials[material].surface_color.rgb * radiance_in * (strength * CHARACTER_WET_HAIR_GLOSS * film);
-            } else if !PERMUTATION_FACE {
+            } else {
+                // On the lit side of the light split alone: a face's eyes and brows, lit whatever the light,
+                // take none.
                 let h = safe_normalize(key_in + view_in);
-                let edge = CHARACTER_WET_SHEEN_EDGE;
-                let sheen = light_step(edge.x, edge.y, dot(normal_in, h)) * lit_in;
-                lift += radiance_in * (CHARACTER_WET_SHEEN * film * sheen);
+                let edge = mix(CHARACTER_WET_SHEEN_EDGE.y, CHARACTER_WET_SKIN_SHEEN.y, skin);
+                let split = lit_in * (1.0 - select(always_lit, 0.0, apart));
+                let sheen = light_step(CHARACTER_WET_SHEEN_EDGE.x, edge, dot(normal_in, h)) * split;
+                let share = CHARACTER_WET_SHEEN * mix(1.0, CHARACTER_WET_SKIN_SHEEN.x, skin);
+                lift += radiance_in * (share * film * sheen);
             }
         }
         // What the nose line leaves: the line itself is drawn, not lit.

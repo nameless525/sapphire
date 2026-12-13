@@ -35,6 +35,7 @@
                     sphere: 0.0,
                     skin: 0.0,
                 ),
+                wet_skin: true,
                 matcap: (
                     channel: Rgb,
                     blend: Add,

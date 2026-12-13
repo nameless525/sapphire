@@ -100,14 +100,15 @@ struct AnimeCharacterParams {
     stocking_weave: vec4<f32>,
     layer_regions: array<CharacterLayerRegion, 8>,
     // The dissolve (M5 L11; `Dissolve`): x the noise's cells to a UV unit; y the edge's width in
-    // noise.
+    // noise; z how many tiles a side the maps hold, 1 but for a merged body's atlas (M6 Z3).
     dissolve: vec4<f32>,
     // rgb: the dissolve edge's glow × intensity.
     dissolve_edge: vec4<f32>,
     // Per region (M6 K4), what the anime character shader takes without a control map, or with
     // one the cook folded into these: x the highlight's mask, y the shadow bias, z the
     // highlight's threshold (`CharacterRegion::specular_mask`, `shadow_bias`,
-    // `specular_threshold`).
+    // `specular_threshold`); w which of the maps' tiles are skin to the weather there (M6 Z3), a
+    // bit each (`CharacterRegion::wet_skin`, `MergedSkin`).
     control_regions: array<vec4<f32>, 8>,
 }
 

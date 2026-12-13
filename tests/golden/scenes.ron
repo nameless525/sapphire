@@ -5975,6 +5975,23 @@
                        "--precipitation-kinds", "rain-snow"],
                 ci_seconds: (lavapipe: 5.8, warp: 26.7),
             ),
+            // Her face and neck in the rain (M6 Z3), `lookdev-face`'s close-up under the shipped `rain`: the neck
+            // soaks as the jaw above it does, its sheen as faint and soft, from the front on Desktop-High and from
+            // three-quarters on Mobile-High. The nose line's own drawing in the rain is a GPU test's (`face::`): her
+            // mask's line is two texels wide, and lies on the nose's outline at these angles.
+            (
+                name: "rain-face-wet",
+                ticks: 90,
+                args: ["--look-dev", "face", "--time-of-day", "13", "--tier", "desktop-high", "--ao", "off",
+                       "--capture-frames", "32", "--weather-state", "rain", "--precipitation-kinds", "rain-snow"],
+            ),
+            (
+                name: "rain-face-wet-mobile-high",
+                ticks: 90,
+                args: ["--look-dev", "face", "--view", "30,0", "--time-of-day", "13", "--tier", "mobile-high",
+                       "--ao", "off", "--capture-frames", "32", "--weather-state", "rain",
+                       "--precipitation-kinds", "rain-snow"],
+            ),
             // `snow-shelter`'s frame with the weather on the character: snow's white settled over what faces the
             // sky (her shoulders, her hair's crown), lit by the same split. Its snow is `Cold`, and it keeps her
             // breath and frost off (`--cold-characters off`, M6 Y7), as W9 drew it; so does `snow-shelter`. No cover

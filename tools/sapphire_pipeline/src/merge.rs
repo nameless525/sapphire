@@ -15,9 +15,10 @@
 //! # What merges
 //!
 //! Every member is bound to an anime character material document whose parameters are the others'
-//! apart from the textures its UVs address (the base color, control, normal and layer maps). Its
-//! regions are a prefix of the member with the most regions (the *standing* member, the first of
-//! equals), whose document the merged material is; the cook proves each member's control map (or,
+//! apart from the textures its UVs address (the base color, control, normal and layer maps) and which
+//! of its regions are skin to the weather, which the merged material keeps by tile
+//! ([`GroupPlan::merged_skin`], M6 Z3). Its regions are a prefix of the member with the most
+//! regions (the *standing* member, the first of equals), whose document the merged material is; the cook proves each member's control map (or,
 //! without one, its vertices) names only its own regions, so no texel reaches a region its own
 //! material didn't have. Its ramp and matcap are the standing member's asset or bake to the same
 //! texels. Everything else is refused, slot by slot, with its reason ([`Reason`]): the face, eyes and
@@ -70,7 +71,8 @@ use std::path::{Path, PathBuf};
 use sapphire_assets::AssetId;
 use sapphire_assets::character_maps::ilm;
 use sapphire_assets::material::{
-    AlphaMode, AnimeCharacterMaterial, AnyMaterialDocument, CharacterSurface, DiffuseMode,
+    AlphaMode, AnimeCharacterMaterial, AnyMaterialDocument, CharacterRegion, CharacterSurface, DiffuseMode,
+    MergedSkin,
 };
 use sapphire_assets::rig::CharacterRig;
 use sapphire_assets::texture::MAX_TEXTURE_DIMENSION;
@@ -96,7 +98,7 @@ pub const ATLAS_IMPORTER: Stage =
     Stage { name: "merge atlas", version: character_maps::with_image_importer(1) };
 
 /// Making the merged material's document from its members', as cache keys know it.
-pub const MATERIAL_IMPORTER: Stage = Stage { name: "merge material", version: 1 };
+pub const MATERIAL_IMPORTER: Stage = Stage { name: "merge material", version: 2 };
 
 /// How many levels below an atlas's stored top hold each tile's own texels exactly: the padding and a
 /// tile's place are aligned to the block size times `2^EXACT_LEVELS` (and the levels the cap drops).
@@ -611,6 +613,7 @@ fn compare(member: &AnimeCharacterMaterial, standing: &AnimeCharacterMaterial) -
         emission,
         double_sided,
         dissolve,
+        merged_skin: _,
     } = member;
     let same_diffuse = match (diffuse, &standing.diffuse) {
         (DiffuseMode::Bands(a), DiffuseMode::Bands(b)) => a == b,
@@ -643,7 +646,11 @@ fn compare(member: &AnimeCharacterMaterial, standing: &AnimeCharacterMaterial) -
     ];
     let mut reasons: Vec<Reason> =
         checks.into_iter().filter(|(_, same)| !same).map(|(field, _)| Reason::Differs { field }).collect();
-    let prefix = regions.len() <= standing.regions.len() && *regions == standing.regions[..regions.len()];
+    // Skin to the weather is the tile's to say (M6 Z3), not the region's.
+    let same = |(own, standing): (&CharacterRegion, &CharacterRegion)| {
+        *own == CharacterRegion { wet_skin: own.wet_skin, ..*standing }
+    };
+    let prefix = regions.len() <= standing.regions.len() && regions.iter().zip(&standing.regions).all(same);
     if !prefix {
         reasons.push(Reason::Regions);
     }
@@ -825,14 +832,30 @@ impl GroupPlan {
         Ok(layout)
     }
 
+    /// Which of the group's tiles are skin to the weather (M6 Z3), region by region: each member's own regions
+    /// say it of its tile.
+    pub fn merged_skin(&self, layout: &Layout) -> MergedSkin {
+        let mut tiles = [0; _];
+        for (member, tile) in self.members.iter().zip(0..) {
+            for (tiles, region) in tiles.iter_mut().zip(&member.document.regions) {
+                if region.is_skin() {
+                    // A tile past the block's bits leaves one set that its validation refuses.
+                    *tiles |= 1u32 << u32::min(tile, MergedSkin::MAX_TILES);
+                }
+            }
+        }
+        MergedSkin { grid: layout.grid, tiles }
+    }
+
     /// The merged material's document: the standing member's, its maps the atlases, its dissolve's noise
-    /// scaled to keep its cells.
+    /// scaled to keep its cells, and which tiles are skin.
     pub fn document(&self, mesh: AssetId, layout: &Layout) -> AnimeCharacterMaterial {
         let mut document = self.standing().document.clone();
         for &(map, _) in &self.maps {
             map.set(&mut document, atlas_id(mesh, &self.name, map));
         }
         document.dissolve.scale *= layout.scale();
+        document.merged_skin = Some(self.merged_skin(layout));
         document
     }
 

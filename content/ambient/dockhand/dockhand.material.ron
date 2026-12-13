@@ -23,6 +23,7 @@
                 // Skin: a warm rose shadow and a soft line.
                 rim_color: (1.0, 0.86, 0.78),
                 outline_color: (0.16, 0.07, 0.05),
+                wet_skin: true,
                 matcap: (channel: Off),
             ),
             (

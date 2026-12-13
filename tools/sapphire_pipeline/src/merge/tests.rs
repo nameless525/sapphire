@@ -8,7 +8,7 @@ use std::path::PathBuf;
 
 use sapphire_assets::character_maps::{MaterialId, ilm as ilm_encoding};
 use sapphire_assets::material::{
-    CharacterRegion, EyeShading, FaceShading, HairShading, Matcap, RampDiffuse, Specular,
+    CharacterRegion, EyeShading, FaceShading, HairShading, Matcap, MaterialDocument, RampDiffuse, Specular,
 };
 use sapphire_assets::mesh::{Lod, Submesh, Vertex, VertexFlags};
 use sapphire_assets::rig::{
@@ -140,6 +140,37 @@ fn equal_documents_merge_and_the_member_with_most_regions_stands() {
     };
     assert!(plan(&mobile, Cook::Mobile, &tree.lookup()).unwrap().is_empty());
     assert!(!merges(&mobile, Cook::Mobile) && merges(&mobile, Cook::Desktop));
+}
+
+/// A skin and a jacket that share a region merge, and the merged material says which tile is skin to the
+/// weather (M6 Z3): the skin's, for the region its document says, wherever it stands in the group.
+#[test]
+fn a_merged_body_keeps_its_skin_by_tile() {
+    let mut tree = Tree::new("merge_skin");
+    let maps: Vec<AssetId> =
+        (0..3).map(|seed| tree.color(&format!("map{seed}"), 64, seed, color_settings())).collect();
+    let top = body(maps[0], 2);
+    let mut skin = body(maps[1], 1);
+    skin.regions[0].wet_skin = true;
+    let mut gear = body(maps[2], 3);
+    gear.regions[2].wet_skin = true;
+    let ids = [("top", &top), ("skin", &skin), ("gear", &gear)]
+        .map(|(name, document)| (name, tree.material(name, document)));
+    let settings = settings(&ids, &["top", "skin", "gear"]);
+    let plans = plan(&settings, Cook::Desktop, &tree.lookup()).unwrap();
+    let layout = plans[0].layout(Cook::Desktop, &tree.lookup()).unwrap();
+    let merged = plans[0].merged_skin(&layout);
+    assert_eq!((merged.grid, merged.tiles), (2, [0b010, 0, 0b100, 0, 0, 0, 0, 0]));
+    let document = plans[0].document(maps[0], &layout);
+    assert_eq!(document.merged_skin, Some(merged));
+    MaterialDocument::validate(&document).unwrap();
+
+    // A parameter a dry pixel reads still refuses the slot.
+    skin.regions[0].gi.skin = 1.0;
+    let tinted = tree.material("tinted", &skin);
+    let settings = self::settings(&[ids[0], ("skin", tinted), ids[2]], &["top", "skin", "gear"]);
+    let refused = refusals(plan(&settings, Cook::Desktop, &tree.lookup()).unwrap_err());
+    assert_eq!(refused, [("skin".to_owned(), vec![Reason::Regions])]);
 }
 
 /// A group's key names its members by ID, never by path: the same tree at another root keys the same, so a

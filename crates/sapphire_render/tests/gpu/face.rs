@@ -17,8 +17,9 @@ use sapphire_assets::AssetId;
 use sapphire_assets::character_maps::face_sdf::{self, HeadLight};
 use sapphire_assets::character_maps::{MaterialId, ilm};
 use sapphire_assets::material::{
-    AlphaMode, AnimeCharacterMaterial, CharacterRegion, CharacterSurface, DiffuseMode, FaceShading,
-    HairHighlight, HairShading, LightSplit, Material, MaterialDocument, Outline, RampDiffuse, Rim,
+    AlphaMode, AnimeCharacterMaterial, AnimeCharacterParams, CharacterRegion, CharacterSurface, DiffuseMode,
+    FaceShading, HairHighlight, HairShading, LightSplit, Material, MaterialDocument, MergedSkin, Outline,
+    RampDiffuse, Rim,
 };
 use sapphire_assets::mesh::{MaterialSlot, Mesh, PositionFormat, Submesh, Vertex, VertexFlags};
 use sapphire_assets::rig::{ExpressionBinds, MaterialColor, MaterialColorBind, TextureTransformBind};
@@ -1116,4 +1117,104 @@ fn the_weather_leaves_the_nose_line_as_it_was_drawn() {
     assert_near(dry.at(line), [0.16, 0.07, 0.055], "the line, dry and tilted");
     let dusted = CharacterWeather { dusting: 1.0, ..CharacterWeather::DRY };
     holds(&mut harness, "under snow", dusted, &dry);
+}
+
+/// Skin is skin on a face or a neck (M6 Z3): a face and a body beside it, of one colour and one region, draw
+/// alike in any weather, lit and shaded, so no step shows where a head meets its neck.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_face_and_the_skin_beside_it_take_the_weather_alike() {
+    let mut harness = Harness::new();
+    // Lit whole from the front, shaded whole from behind.
+    let sdf = harness.sdf(|_| 0.5, never);
+    let mut face = face_material(plain_face());
+    face.base_color = [0.9, 0.7, 0.6, 1.0];
+    face.regions[0].wet_skin = true;
+    let neck = AnimeCharacterMaterial { surface: CharacterSurface::Body, ..face.clone() };
+    let cloth = AnimeCharacterMaterial {
+        regions: vec![CharacterRegion { wet_skin: false, ..neck.regions[0] }],
+        ..neck.clone()
+    };
+    let at = |x: f32| Mat4::from_translation(Vec3::new(x, 0.0, 0.0)) * Mat4::from_scale(Vec3::splat(0.3));
+    let spots = [-0.66f32, 0.0, 0.66];
+    let squares = [&face, &neck, &cloth].map(|document| {
+        let material = harness.material(document, &[(SDF, &sdf)]);
+        harness.mesh(&square(), material)
+    });
+    let ids: Vec<InstanceId> = squares.iter().zip(spots).map(|(&mesh, x)| harness.add(mesh, at(x))).collect();
+    // From the camera, where the wet sheen lies on it; off it, where none does; and from behind.
+    for (light, toward_key) in
+        [("in front", toward(0.0, 0.0)), ("to the side", toward(50.0, 20.0)), ("behind", toward(170.0, 0.0))]
+    {
+        for wetness in [0.0, 0.7, 1.0] {
+            for &id in &ids {
+                harness.character(id, toward_key, HeadBasis::REST, FaceExpression::default());
+                harness.weather(id, CharacterWeather { wetness, ..CharacterWeather::DRY });
+            }
+            let frame = harness.render();
+            let [face, neck, cloth] = spots.map(|x| {
+                let (x, y) = frame.pixel_of(Vec3::new(x, 0.0, 0.0));
+                frame.pixels[y * SIDE as usize + x]
+            });
+            let step = face.iter().zip(neck).map(|(a, b)| a.abs_diff(b)).max();
+            assert!(step <= Some(1), "{light}, wetness {wetness}: the face {face:?}, the neck {neck:?}");
+            if wetness > 0.0 && light != "in front" {
+                let darker = cloth.iter().zip(neck).take(3).all(|(cloth, neck)| *cloth < neck);
+                assert!(darker, "{light}, wetness {wetness}: cloth {cloth:?} soaks past skin {neck:?}");
+            }
+        }
+    }
+}
+
+/// A merged body says which of its tiles are skin (M6 Z3): on a 2 × 2 atlas whose second tile (the top right:
+/// u past a half, v short of it) alone is skin, that quarter soaks as a body all of skin does and the other three
+/// as cloth, to a code value; dry, all draw alike.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_merged_body_soaks_its_skin_by_tile() {
+    let mut harness = Harness::new();
+    let sdf = harness.sdf(|_| 0.5, never);
+    let mut skin = face_material(plain_face());
+    skin.surface = CharacterSurface::Body;
+    skin.base_color = [0.9, 0.7, 0.6, 1.0];
+    skin.regions[0].wet_skin = true;
+    let cloth = AnimeCharacterMaterial {
+        regions: vec![CharacterRegion { wet_skin: false, ..skin.regions[0] }],
+        ..skin.clone()
+    };
+    let mut tiles = [0; AnimeCharacterParams::MAX_REGIONS];
+    tiles[0] = 0b0010;
+    let merged = AnimeCharacterMaterial { merged_skin: Some(MergedSkin { grid: 2, tiles }), ..cloth.clone() };
+    let at = |x: f32| Mat4::from_translation(Vec3::new(x, 0.0, 0.0)) * Mat4::from_scale(Vec3::splat(0.3));
+    let spots = [-0.66f32, 0.0, 0.66];
+    let squares = [&merged, &skin, &cloth].map(|document| {
+        let material = harness.material(document, &[(SDF, &sdf)]);
+        harness.mesh(&square(), material)
+    });
+    let ids: Vec<InstanceId> = squares.iter().zip(spots).map(|(&mesh, x)| harness.add(mesh, at(x))).collect();
+    // The quarters' middles, by tile: the top left, the top right, the bottom left, the bottom right.
+    let quarters = [(-0.15, 0.15), (0.15, 0.15), (-0.15, -0.15), (0.15, -0.15)];
+    for wetness in [0.0, 1.0] {
+        for &id in &ids {
+            harness.character(id, toward(50.0, 20.0), HeadBasis::REST, FaceExpression::default());
+            harness.weather(id, CharacterWeather { wetness, ..CharacterWeather::DRY });
+        }
+        let frame = harness.render();
+        let read = |x: f32, (dx, dy): (f32, f32)| {
+            let (x, y) = frame.pixel_of(Vec3::new(x + dx, dy, 0.0));
+            frame.pixels[y * SIDE as usize + x]
+        };
+        let near = |a: [u8; 4], b: [u8; 4]| a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 1);
+        for (tile, &quarter) in quarters.iter().enumerate() {
+            let (merged, skin, cloth) =
+                (read(spots[0], quarter), read(spots[1], quarter), read(spots[2], quarter));
+            let like = if tile == 1 { skin } else { cloth };
+            assert!(near(merged, like), "wetness {wetness}, tile {tile}: {merged:?}, not {like:?}");
+            if wetness > 0.0 {
+                assert!(!near(skin, cloth), "tile {tile}: skin {skin:?} and cloth {cloth:?} soak apart");
+            } else {
+                assert!(near(skin, cloth), "dry, tile {tile}: skin {skin:?} and cloth {cloth:?} draw alike");
+            }
+        }
+    }
 }

@@ -347,7 +347,14 @@ fn figure_sources(
             base_color_map: Some(id(&stem(group, "_palette.png"))),
             control_map: Some(id(&stem(group, ".ilm.ron"))),
             diffuse: DiffuseMode::Ramp(RampDiffuse { map: id(&stem(group, ".ramp.ron")), mix: 1.0 }),
-            regions: vec![CharacterRegion::default(); group.regions.len()],
+            // The figures' skins are named for it (`skin`, `face_skin`), and soak as skin does (M6 Z3).
+            regions: regions
+                .iter()
+                .map(|name| CharacterRegion {
+                    wet_skin: name.ends_with("skin"),
+                    ..CharacterRegion::default()
+                })
+                .collect(),
             // Only a body takes the layers and the matcap: a face's and hair's shading reads masks of
             // their own there, which these figures don't paint.
             matcap: body.then(|| Matcap { map: id(&matcap), strength: 1.0, shadow_strength: 0.55 }),

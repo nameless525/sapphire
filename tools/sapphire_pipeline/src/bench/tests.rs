@@ -56,10 +56,10 @@ fn generating_twice_writes_the_same_bytes() {
 fn the_ci_preset_generates_the_same_bytes_on_every_machine() {
     const PINNED: &[(&str, &str)] = &[
         (".", "cf2cdaca935a3bdde3fe9ab9de1e40c800aa7ada5c7371e8f23155de27b1dd72"),
-        ("cast/ambient_a_00", "ca116e6c2b29652625bf6293d1355c8e7f1484f96bbbeaf03e82c6cda46c2859"),
-        ("cast/ambient_b_00", "5278b74d328bd1372bbbf8eb057cc8bc2caa3ae1bbde85b5cc9b03a0eeec86ed"),
+        ("cast/ambient_a_00", "207b0ca04b97fca22dea03682a4d8ad7fe6898e499017eb4c8e91612963f2e66"),
+        ("cast/ambient_b_00", "9cca31c37eafa563be9baa4010952a2d1be97ce45ad89a2e8f1a8c9c5e744d2e"),
         ("cast/enemy_00", "ebbd68bc1694cba4cd88ed102a59daf2735ecb5926cec53629b857ac68c60b16"),
-        ("cast/hero_00", "c7ac29eb798c5e3a44bf192a515c76c32d8985b7441f26d7e8a31a540b416d6d"),
+        ("cast/hero_00", "6878c9c29e8e75707d230385dcd1d48bbf2302f831cb52d46a29610ec8cdd410"),
         ("course", "f7118b494967a64162033f769992748acc340b12f12b2f44469bd3c85fb6b66d"),
         ("cover/bush", "be5476eac91f4580fe8d766685160b5f5411a3b87a02182e6a23f5c23e91d629"),
         ("cover/daisy", "42ba6a2e0e922ca7f5a12b3ecacfd57e8b2dec424b1a764f1a8cab76d2ed8724"),

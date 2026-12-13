@@ -152,7 +152,9 @@ pub struct Mesh {
 }
 
 impl Versioned for Mesh {
-    /// 18: an optional canopy proxy ([`Mesh::proxy`], M6 G3). 17: embedded materials of `Material::VERSION` 13 (M6 K4's per-region control values, which
+    /// 19: embedded materials of `Material::VERSION` 20 (M6 Z3's skin to the weather, which every
+    /// anime character block carries). 18: an optional canopy proxy ([`Mesh::proxy`], M6 G3).
+    /// 17: embedded materials of `Material::VERSION` 13 (M6 K4's per-region control values, which
     /// every anime character block carries). 16: embedded materials of `Material::VERSION` 12 (M5
     /// L11's see-through regions, glass and
     /// dissolve, which every anime character block carries). 15: meshes carry an optional
@@ -177,15 +179,16 @@ impl Versioned for Mesh {
     /// from alpha to G, whose byte holds [`VertexFlags`] now. 3 added material slots (M1 A3); 2
     /// embedded M0's fixed 64-byte material parameters; 1 was M0's flat `SPMS` layout of 48-byte
     /// float vertices.
-    const VERSION: u32 = 18;
+    const VERSION: u32 = 19;
 }
 
 // Meshes embed generated materials, so a new material block layout or packing is a new mesh
 // format too, unless it can't change a block an importer generates (`Material::VERSION` 13; 14, M6 W3b's water
 // family, 15, M6 W13a's terrain family, 16, M6 H1a's water waves, 17, M6 W13b's terrain look, 18, M6 H3b's
-// running water, and 19, M6 G4b's foliage palettes, change none: no importer generates a foliage block).
+// running water, and 19, M6 G4b's foliage palettes, change none: no importer generates a foliage block; 20, M6
+// Z3's skin to the weather, does).
 const _: () = assert!(
-    Mesh::VERSION == 18 && Material::VERSION == 19,
+    Mesh::VERSION == 19 && Material::VERSION == 20,
     "Material::VERSION changed: bump Mesh::VERSION with it, then update this pair"
 );
 

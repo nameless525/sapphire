@@ -20,6 +20,7 @@
 //! | `<slot>.layers.ron` | skin and cloth | Every channel 1, what an unbound layer mask reads | Unless the material has one (a face's and hair's own masks take its place, so they have none) |
 //! | `<slot>.facesdf.ron`, `<slot>_threshold_<angle>.png` | faces | Masks every 15° baked from the slot's own normals, as the figures' are (`figure::face`) | `surface: Face` |
 //!
+//! Skin of one region says it is skin to the weather (`wet_skin`, M6 Z3), which changes no dry frame.
 //! Hair takes `surface: Hair` with its highlight at the defaults; eyes keep what the importer made of
 //! them. A layer mask is a body's alone, so one the importer bound on a face or hair (a VRM's rim and
 //! glow) is unbound, its document left under `maps/`. So the scaffolded character draws nearly as its
@@ -596,6 +597,8 @@ fn finish(
             document.surface = CharacterSurface::Hair(HairShading::default());
             document.layer_mask = None;
         }
+        // Skin soaks in the rain as the face does (M6 Z3). With several regions, which are skin is the artist's.
+        Part::Skin if document.regions.len() == 1 => document.regions[0].wet_skin = true,
         Part::Skin | Part::Face | Part::Hair | Part::Eye | Part::Cloth => {}
     }
     // A layer mask is a body's: a face's or hair's own masks take its place.

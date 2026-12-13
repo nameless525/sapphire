@@ -23,6 +23,7 @@
                 // Skin: tanned, a warm rose shadow.
                 rim_color: (1.0, 0.82, 0.7),
                 outline_color: (0.14, 0.06, 0.03),
+                wet_skin: true,
                 matcap: (channel: Off),
             ),
             (

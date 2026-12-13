@@ -106,8 +106,9 @@ pub use self::character::{
     AnimeCharacterMaterial, AnimeCharacterParams, AnimeCharacterRegion, BandDiffuse, CharacterLayerRegion,
     CharacterRegion, CharacterSurface, DiffuseMode, Dissolve, Emission, EyeLayer, EyeShading,
     FabricDirection, FaceShading, GLASS_MIN_COVER, HairHighlight, HairShading, HairShadow, HairTransmission,
-    HighlightMotion, HighlightStyle, IrisShape, LightSplit, Matcap, MatcapBlend, MatcapChannel, Outline,
-    OutlineCurve, RampDiffuse, RegionGi, RegionMatcap, Rim, Specular, SpecularModel, Stockings, ThroughHair,
+    HighlightMotion, HighlightStyle, IrisShape, LightSplit, Matcap, MatcapBlend, MatcapChannel, MergedSkin,
+    Outline, OutlineCurve, RampDiffuse, RegionGi, RegionMatcap, Rim, Specular, SpecularModel, Stockings,
+    ThroughHair,
 };
 pub use self::common::{
     AlphaMode, DistanceStylization, SHADER_TIME_PERIOD, SWIZZLE_BITS, shader_time, swizzle_code, whole_cycles,
@@ -385,6 +386,10 @@ pub struct Material {
 }
 
 impl Versioned for Material {
+    /// 20: the anime character family's regions say which of them are skin to the weather (M6 Z3,
+    /// [`CharacterRegion::wet_skin`]), in the control values' spare component, a bit a tile of the material's
+    /// maps, and the dissolve's says how many tiles a side ([`MergedSkin`]). Meshes bump with it: an importer's
+    /// generated block holds them.
     /// 19: the foliage family's palettes (M6 G4b, [`FoliageParams::tints`]): its block grows by 64 bytes of
     /// tints and `modes.z` holds their table; no block an importer generates changes (only the tree generator
     /// and documents make foliage materials), so meshes keep version 18.
@@ -431,7 +436,7 @@ impl Versioned for Material {
     /// texture slots change: the cache key holds it, so every material recooks, and meshes, whose
     /// generated materials embed blocks, must bump `Mesh::VERSION` with it unless no block an
     /// importer generates can change (a compile-time check in `mesh` pairs the two).
-    const VERSION: u32 = 19;
+    const VERSION: u32 = 20;
 }
 
 /// What one texture slot binds.

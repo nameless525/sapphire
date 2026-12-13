@@ -140,6 +140,11 @@ pub struct AnimeCharacterMaterial {
     /// default, so documents from before it read and write as they did.
     #[serde(skip_serializing_if = "Dissolve::is_default")]
     pub dissolve: Dissolve,
+    /// Which tiles of its maps are skin to the weather (M6 Z3), where the cook merged several materials
+    /// into this one. The merge sets it on the material it makes; no document says it.
+    #[serde(skip)]
+    #[reflect(ignore)]
+    pub merged_skin: Option<MergedSkin>,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -183,6 +188,7 @@ impl Default for AnimeCharacterMaterial {
             emission: Emission::default(),
             double_sided: false,
             dissolve: Dissolve::default(),
+            merged_skin: None,
         }
     }
 }
@@ -778,6 +784,12 @@ pub struct CharacterRegion {
     pub outline_width: f32,
     /// How the character rig's stylized GI treats this region.
     pub gi: RegionGi,
+    /// Whether the region is skin to the weather (M6 Z3): skin isn't porous, so it soaks half as much
+    /// as cloth does and takes only a little of the wet film's sheen. A dry character draws the same
+    /// whatever it says. For skin whose ambient light takes no tint ([`RegionGi::skin`]), which says
+    /// the same from a half up; a face's regions are skin whatever they say. Written only when set.
+    #[serde(skip_serializing_if = "is_false")]
+    pub wet_skin: bool,
     /// The matcap's channel, blend and tint here, where the material has a matcap (M1 C7).
     pub matcap: RegionMatcap,
     /// How strongly the region reflects (M1 C7; WuWa's metallic, a reflection strength rather
@@ -827,6 +839,33 @@ impl CharacterRegion {
     pub fn sees_through(&self) -> bool {
         self.opacity < 1.0
     }
+
+    /// Whether a body's region is skin to the weather (M6 Z3): it says so, or its ambient light takes the
+    /// skin tint.
+    pub fn is_skin(&self) -> bool {
+        self.wet_skin || self.gi.skin >= 0.5
+    }
+}
+
+/// Which of a merged body's tiles are skin to the weather (M6 Z3). A merge (M5 L15) draws several
+/// materials as one, each in its own tile of a square atlas, over one set of regions: a figure's skin and
+/// its jacket may both be region 0, so the region alone can't say which is skin, and the tile does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MergedSkin {
+    /// Tiles a side, at least 1.
+    pub grid: u32,
+    /// Per region: a bit for each tile, row by row from the first, where the region is skin.
+    pub tiles: [u32; AnimeCharacterParams::MAX_REGIONS],
+}
+
+impl MergedSkin {
+    /// The most tiles it can name: the whole numbers a float of the GPU block holds exactly.
+    pub const MAX_TILES: u32 = 24;
+
+    /// Whether the block can hold it.
+    pub fn is_valid(&self) -> bool {
+        self.grid > 0 && self.tiles.iter().all(|tiles| tiles >> Self::MAX_TILES == 0)
+    }
 }
 
 impl Default for CharacterRegion {
@@ -849,6 +888,7 @@ impl Default for CharacterRegion {
             outline_color: [0.08, 0.06, 0.1],
             outline_width: 1.0,
             gi: RegionGi::default(),
+            wet_skin: false,
             matcap: RegionMatcap::default(),
             metallic: 0.0,
             roughness: 0.3,
@@ -1506,13 +1546,16 @@ pub struct AnimeCharacterParams {
     /// Per region: its layers (M1 C7), and whether it sees through (M5 L11).
     pub layer_regions: [CharacterLayerRegion; AnimeCharacterParams::MAX_REGIONS],
     /// The dissolve ([`Dissolve`], M5 L11): x the noise's cells to a UV unit; y the edge's
-    /// width in noise; z, w: zero.
+    /// width in noise; z: how many tiles a side the maps hold, 1 but for a merged body's atlas
+    /// ([`MergedSkin::grid`], M6 Z3); w: zero.
     pub dissolve: [f32; 4],
     /// rgb: the dissolve edge's glow × intensity; w: zero.
     pub dissolve_edge: [f32; 4],
     /// Per region (M6 K4), what the shader takes without a control map: x the highlight's mask, y
     /// the shadow bias, z the highlight's threshold ([`CharacterRegion::specular_mask`],
-    /// `shadow_bias`, `specular_threshold`); w zero.
+    /// `shadow_bias`, `specular_threshold`); w the region's tiles that are skin to the weather (M6
+    /// Z3), a bit each from the first, as a whole number: an unmerged material is one tile, skin on a
+    /// face and where [`CharacterRegion::is_skin`] says; a merged body's are [`MergedSkin::tiles`].
     pub control_regions: [[f32; 4]; AnimeCharacterParams::MAX_REGIONS],
 }
 
@@ -1758,7 +1801,16 @@ impl AnimeCharacterMaterial {
         let mut control_regions = [[0.0; 4]; AnimeCharacterParams::MAX_REGIONS];
         for ((rim, control), region) in rim_regions.iter_mut().zip(&mut control_regions).zip(&self.regions) {
             *rim = [region.rim_strength, region.rim_width, region.rim_overlap, 0.0];
-            *control = [region.specular_mask, region.shadow_bias, region.specular_threshold, 0.0];
+            let skin = matches!(self.surface, CharacterSurface::Face(_)) || region.is_skin();
+            let skin = f32::from(u8::from(skin));
+            *control = [region.specular_mask, region.shadow_bias, region.specular_threshold, skin];
+        }
+        let mut skin_grid = 1;
+        if let Some(MergedSkin { grid, tiles }) = self.merged_skin {
+            skin_grid = grid;
+            for (control, tiles) in control_regions.iter_mut().zip(tiles) {
+                control[3] = tiles as f32;
+            }
         }
         flags |= self.layer_flags();
         let mut layer_regions = [CharacterLayerRegion::default(); AnimeCharacterParams::MAX_REGIONS];
@@ -1823,7 +1875,7 @@ impl AnimeCharacterMaterial {
             stocking_sheen: rgb_w(stockings.sheen, stockings.sheen_sharpness),
             stocking_weave: [stockings.weave_strength, along_v, 0.0, 0.0],
             layer_regions,
-            dissolve: [dissolve.scale, dissolve.edge, 0.0, 0.0],
+            dissolve: [dissolve.scale, dissolve.edge, skin_grid as f32, 0.0],
             dissolve_edge: rgb_w(dissolve.edge_color, 0.0),
             control_regions,
         }
@@ -1930,6 +1982,9 @@ impl MaterialDocument for AnimeCharacterMaterial {
             if region.sees_through() && matches!(self.alpha, AlphaMode::Blend) {
                 return Err(invalid(&field("opacity"), "a blended material sees through by its alpha"));
             }
+        }
+        if self.merged_skin.is_some_and(|skin| !skin.is_valid()) {
+            return Err(invalid("merged_skin", "names at most 24 tiles of a grid"));
         }
         self.dissolve.validate()?;
         self.rim.validate()?;
@@ -2087,6 +2142,7 @@ impl From<v1::AnimeCharacterMaterial> for AnimeCharacterMaterial {
             emission: Emission::default(),
             double_sided: false,
             dissolve: Dissolve::default(),
+            merged_skin: None,
         }
     }
 }

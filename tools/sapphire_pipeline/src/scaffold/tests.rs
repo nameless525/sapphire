@@ -133,6 +133,12 @@ fn the_test_character_scaffolds_every_slot_by_its_part() {
         };
         material
     };
+    let wet = |slot: &str| document(slot).regions.iter().any(|region| region.wet_skin);
+    assert_eq!(
+        (wet("Skin"), wet("Cloth"), wet("Hair")),
+        (true, false, false),
+        "only skin takes the rain as skin"
+    );
     let id_of = |name: &str| {
         meta::read(&meta::sidecar_path(&dir.path().join(format!("test_character/shading/{name}"))))
             .unwrap()

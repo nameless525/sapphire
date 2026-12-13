@@ -843,9 +843,35 @@ fn regions_carry_their_control_values_after_the_dissolve() {
     let params = document.gpu_params(&swizzles);
     assert_eq!(params.control_regions[..3], [[1.0, 0.5, 0.5, 0.0], [0.2, 0.6, 0.4, 0.0], [0.0; 4]]);
 
+    // Skin to the weather (M6 Z3) in the spare component: an unmerged material is one tile, skin where its
+    // region says so or takes the GI's skin tint, and everywhere on a face; a merged body's tiles are its own.
+    let says = CharacterRegion { wet_skin: true, ..CharacterRegion::default() };
+    let tinted = CharacterRegion { gi: RegionGi { sphere: 0.0, skin: 1.0 }, ..CharacterRegion::default() };
+    let mut skins = AnimeCharacterMaterial {
+        regions: vec![CharacterRegion::default(), says, tinted],
+        ..AnimeCharacterMaterial::default()
+    };
+    let packed = |material: &AnimeCharacterMaterial| {
+        let params = material.gpu_params(&swizzles);
+        (params.dissolve[2], [0, 1, 2, 3].map(|region| params.control_regions[region][3]))
+    };
+    assert_eq!(packed(&skins), (1.0, [0.0, 1.0, 1.0, 0.0]));
+    assert_eq!(from_ron::<AnimeCharacterMaterial>(&to_ron(&skins).unwrap()).unwrap(), skins);
+    skins.surface = CharacterSurface::Face(FaceShading::new(AssetId::from_bytes([1; 16])));
+    assert_eq!(packed(&skins), (1.0, [1.0, 1.0, 1.0, 0.0]));
+    skins.surface = CharacterSurface::Body;
+    skins.merged_skin = Some(MergedSkin { grid: 2, tiles: [0b1001, 0, 0b10, 0, 0, 0, 0, 0] });
+    assert_eq!(packed(&skins), (2.0, [9.0, 0.0, 2.0, 0.0]));
+    assert!(!to_ron(&skins).unwrap().contains("merged_skin"), "the cook's, never a document's");
+    skins.merged_skin = Some(MergedSkin { grid: 5, tiles: [1 << MergedSkin::MAX_TILES; 8] });
+    assert!(
+        skins.validate().unwrap_err().to_string().contains("merged_skin"),
+        "a tile past the block's bits"
+    );
+
     // The defaults aren't written, and a document without them reads them.
     let text = to_ron(&AnimeCharacterMaterial::default()).unwrap();
-    for field in ["specular_mask", "shadow_bias", "specular_threshold", "control_fold"] {
+    for field in ["specular_mask", "shadow_bias", "specular_threshold", "control_fold", "wet_skin"] {
         assert!(!text.contains(field), "{field} in {text}");
     }
     let read: AnimeCharacterMaterial = from_ron(&text).unwrap();
@@ -972,14 +998,14 @@ fn materials_without_the_new_settings_pack_and_write_as_before() {
         params.modes[0] & (AnimeCharacterParams::FLAG_GLASS | AnimeCharacterParams::FLAG_SEE_THROUGH),
         0
     );
-    assert_eq!(params.dissolve, [20.0, 0.08, 0.0, 0.0]);
+    assert_eq!(params.dissolve, [20.0, 0.08, 1.0, 0.0]);
     assert_eq!(params.dissolve_edge, [1.6, 0.8, 0.3, 0.0]);
     let dissolve = Dissolve { scale: 8.0, edge: 0.2, edge_color: [0.2, 0.6, 2.0] };
     let custom = AnimeCharacterMaterial { dissolve, ..document };
     let read: AnimeCharacterMaterial = from_ron(&to_ron(&custom).unwrap()).unwrap();
     assert_eq!(read.dissolve, dissolve);
     let params = custom.gpu_params(&[Swizzle::IDENTITY; 8]);
-    assert_eq!((params.dissolve, params.dissolve_edge), ([8.0, 0.2, 0.0, 0.0], [0.2, 0.6, 2.0, 0.0]));
+    assert_eq!((params.dissolve, params.dissolve_edge), ([8.0, 0.2, 1.0, 0.0], [0.2, 0.6, 2.0, 0.0]));
 }
 
 #[test]
